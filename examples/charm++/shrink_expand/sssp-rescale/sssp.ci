@@ -1,0 +1,25 @@
+mainmodule sssp {
+
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Block blocks;
+  readonly int scale;
+  readonly int avgDegree;
+  readonly int numBlocks;
+  readonly int batchSize;
+  readonly int sliceSize;
+  readonly unsigned long long graphSeed;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void quiet();
+    entry void reported(CkReductionMsg *m);
+  };
+
+  array [1D] Block {
+    entry Block();
+    entry void startSource(int epoch, long long src);
+    entry void updates(int epoch, int n, Update u[n]);
+    entry void work();
+    entry void report(int epoch);
+  };
+};
