@@ -135,6 +135,7 @@ opt_randomized_msgq=0
 opt_reconverse=1 # fake argument for now
 opt_fetch_reconverse_tag=""
 opt_fetch_reconverse_dir=""
+opt_fetch_lci_dir=""
 opt_reconverse_fetch_lci=1
 opt_refnum_type="unsigned short"
 opt_replay=0
@@ -365,6 +366,14 @@ function processArgs() {
         ;;
       --with-fetch-reconverse-dir=*)
         opt_fetch_reconverse_dir=${arg#*=}
+        ;;
+      --with-fetch-lci-dir=*)
+        # Build LCI from a local checkout instead of autofetching the pinned
+        # upstream tag. The shrink/expand work carries LCI-side commits
+        # (membership-change reconfigure among them) that upstream does not
+        # have, so a container or CI build must point this at the patched
+        # tree.
+        opt_fetch_lci_dir=${arg#*=}
         ;;
       --without-reconverse-fetch-lci)
         opt_reconverse_fetch_lci=0
@@ -674,6 +683,9 @@ if [[ -n "$opt_fetch_reconverse_tag" ]]; then
 fi
 if [[ -n "$opt_fetch_reconverse_dir" ]]; then
   CMAKE_EXTRA_ARGS+=(-DFETCHCONTENT_SOURCE_DIR_RECONVERSE="$opt_fetch_reconverse_dir")
+fi
+if [[ -n "$opt_fetch_lci_dir" ]]; then
+  CMAKE_EXTRA_ARGS+=(-DFETCHCONTENT_SOURCE_DIR_LCI="$opt_fetch_lci_dir")
 fi
 if (( ${#opt_cmake_extra_args[@]} > 0 )); then
   CMAKE_EXTRA_ARGS+=("${opt_cmake_extra_args[@]}")
