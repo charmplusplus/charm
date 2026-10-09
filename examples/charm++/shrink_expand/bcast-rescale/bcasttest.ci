@@ -1,0 +1,27 @@
+mainmodule bcasttest {
+
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Caster casters;
+  readonly int perPhase;
+  readonly double hitWorkSec;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void sent(int phase, int n);
+    entry void quiet();
+    entry void tally(int phase, int gotGo, long long received, long long dups);
+    entry void collected();
+  };
+
+  group [migratable] Caster {
+    entry Caster();
+    entry void go(int phase);
+    entry void step(int phase, int left);
+    entry void hit(int phase, unsigned long long src, int seq);
+    entry void collect(int phase);
+  };
+
+  array [1D] Ballast {
+    entry Ballast();
+  };
+};

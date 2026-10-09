@@ -12,6 +12,7 @@
 #      BIN, APPDIR, PROGRESS  run another application (PROGRESS is the regex
 #               of one progress line)
 #      RUNS     where logs go (default /tmp/qd-rescale-runs)
+#      CHARM_LIB  Charm++ library directory (default: this tree's lib)
 #      LCI_LIB  LCI library directory; must be a CUDA-free build when the GPU
 #               driver is unhealthy (LCI calls cuInit unconditionally)
 #
@@ -47,7 +48,7 @@ export CHARM_COORDINATOR_PUSH_RECONFIG=1
 export CHARM_COORDINATOR_PORT=$coordport
 export CHARM_COORDINATOR_LOG=$coordlog
 export CHARM_COORDINATOR_HOST=127.0.0.1
-export LD_LIBRARY_PATH=${LCI_LIB:-$HOME/lci_install/lib}:$CHARM/lib
+export LD_LIBRARY_PATH=${LCI_LIB:-$HOME/lci_install/lib}:${CHARM_LIB:-$CHARM/lib}
 
 extra=${EXTRA:-}
 rtflags=(${rtbase//_/ } ${extra//_/ })
@@ -58,7 +59,7 @@ cd "$DIR" || exit 2
 
 phases()  { grep -c -E "$progress_re" "$log" 2>/dev/null; }
 commits() { grep -c "COMMIT" "$coordlog" 2>/dev/null; }
-failed()  { grep -qE "QDTEST FAIL|SSSP FAIL|Called CmiAbort|Rescale invariant violated|Segmentation|SIGSEGV|CkAbort|Assertion" "$log" "$nlog" 2>/dev/null; }
+failed()  { grep -qE "QDTEST FAIL|SSSP FAIL|BCAST FAIL|Called CmiAbort|Rescale invariant violated|Segmentation|SIGSEGV|CkAbort|Assertion" "$log" "$nlog" 2>/dev/null; }
 verdict() { echo "RESULT $tag: $1"; pkill -x "$(basename "${bin%_norand}")"; sleep 1; exit "$2"; }
 
 # wait_for <description> <timeout s> <command...>: poll until the command succeeds.

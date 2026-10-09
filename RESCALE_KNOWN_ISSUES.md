@@ -224,14 +224,35 @@ inherited queue like any other migrant. Exercised by every jacobi2d
 campaign: `begin_iteration` is an array broadcast per iteration on the
 critical path, so a lost or duplicated broadcast hangs or corrupts the run.
 
-### B2. Broadcast in flight at the cut (believed covered; not stress-tested)
+### B2. Broadcast in flight at the cut (FIXED 2026-10-09 for spanning-tree broadcasts)
 
-Reconverse broadcasts relay when the holding PE *processes* the message
-(`CmiBcastForward` via the swapped handler), so the doomed-PE pump triggers
-forwarding and the forwarded copies are flush-counted sends: no reduction-
-style silent state loss. The replay of broadcasts captured in `_buffQ` during
-the restore (old-world epoch stamps entering the new world) has not been
-exercised under heavy broadcast traffic.
+With `SPANTREE` off -- the default on this branch until the 2026-10-09
+cherry-picks -- `CmiSyncBroadcast` sends a copy from the sender straight to
+every PE: every copy is a counted send and the flush drains it.
+
+With `SPANTREE` on (upstream's default since reconverse #251), a PE relays a
+broadcast only when its scheduler processes the copy, recomputing the tree
+from the root node stored in the message and the *current* numbering. A
+survivor stops scheduling for the cut, so a copy reaching it then stayed
+unrelayed: the flush cannot see copies never sent, and after the restore the
+relay ran on renumbered nodes. Its old subtree never received the broadcast,
+and since QD counted every copy at the sender, QD then never fired.
+Reproduced with `examples/charm++/shrink_expand/bcast-rescale` (every PE
+streams group broadcasts; 8 PEs so the width-4 tree has relays; shrink-only
+chains with interior PEs): 3 of 4 runs stalled after the first commit.
+
+Fix (reconverse): every survivor runs a relay pass in each flush round
+(`CmiRescaleRelayQueuedBroadcasts`), relaying every queued spanning-tree copy
+in the old tree and leaving it as a plain local delivery; relays count as
+flush activity. Departing PEs already relayed through their pump. After the
+fix 6/6 (1-173 copies relayed per survivor per cut), and qdtest and sssp
+pass 8→7→6→7→8 chains with `SPANTREE` on.
+
+Prerequisite, cherry-picked from upstream: #249 (the spanning-tree broadcast
+had borrowed the seed balancer's header slots -- every Charm++ broadcast
+went to the wrong handler, so `SPANTREE=ON` hung Charm++ at startup) and #251
+(`SPANTREE` on by default). #249 grows `CmiMessageHeader` from 20 to 24 bytes:
+every Charm++ application must be recompiled, not relinked.
 
 ### B3. springCleaning across the rescale window (LOW)
 
