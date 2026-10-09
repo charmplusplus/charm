@@ -179,7 +179,6 @@ they're passed to the user's client function.
 */
 
 #if CMK_SHRINK_EXPAND
-extern "C" void CkRescaleFlushDoomedReductions(void);
 extern "C" int CmiRescaleOldPeToNew(int oldPe);
 #endif
 
@@ -188,11 +187,6 @@ CkReductionMgr::CkReductionMgr()
   thisProxy(thisgroup),
   isDestroying(false)
 {
-#if CMK_SHRINK_EXPAND
-  // idempotent: every construction (re)installs the departing-PE hook
-  CmiRescaleDoomedFlushFn = CkRescaleFlushDoomedReductions;
-#endif
- 
 #ifdef BINOMIAL_TREE
   init_BinomialTree();
 #else
@@ -279,85 +273,78 @@ void CkReductionMgr::resetReductionForRescale()
   rebuildTreeForRescale();
 }
 
-// Rebuild only the parent/kids spanning tree against the new CkNumPes()
-// without touching redNo/futureMsgs/contributor state. Used by chare-array
-// reduction managers (CkArray) where contributorInfo::redNo is preserved
-// across the longjmp on each surviving array element — flushing manager
-// state would desync against those contributors and silently park
-// post-rescale contributions in futureMsgs forever.
-// See the header. finishReduction() early-returns when !inProgress, so this is
-// a no-op on every manager that was not mid-round at the cut.
-void CkReductionMgr::driveCompletionAfterRescale() { finishReduction(); }
-
-#if CMK_SHRINK_EXPAND
-void CkReductionMgr::reEvaluateActivityAfterRescale() { checkIsActive(); }
-
-/* Called when the settling window closes. While it was open no PE was allowed
-   to declare itself barren (see checkIsActive), and a PE that the post-rescale
-   load balancing round left with no elements has no later event that would
-   make it announce -- contributorLeaving and round completion have both
-   already happened. Its parent, back on the ordinary completion gate, then
-   waits for a contribution that is never coming: observed as the whole job
-   frozen with the root at nRemote=3 of kids=4 and an empty inactive list. */
-void CkReEvaluateReductionActivity(void)
+// The manager side of the collective gate. See the header for the contract.
+int CkReductionMgr::closeRescaleCollectiveGate()
 {
-  int numGroups = CkpvAccess(_groupIDTable)->size();
-  for (int i = 0; i < numGroups; i++) {
-    CkGroupID gID = (*CkpvAccess(_groupIDTable))[i];
-    IrrGroup* obj = CkpvAccess(_groupTable)->find(gID).getObj();
-    if (obj && obj->isReductionMgr())
-      ((CkReductionMgr*)obj)->reEvaluateActivityAfterRescale();
+  gateClosed = true;
+  int hi = -1;
+  // Anything for the current round -- in progress, or contributions already
+  // queued -- means this round must complete before the cut.
+  if (inProgress || nContrib > 0 || nRemote > 0 || msgs.length() > 0)
+    hi = redNo;
+  // Anything queued for a later round is state that would otherwise sit in
+  // these queues across the cut: a kid's subtree message here carries
+  // old-world counts, and a local contribution here belongs to an element
+  // the post-restore round may move. Both are exactly the era-mixed state
+  // the gate exists to forbid, so the round they name must drain too.
+  for (int i = 0; i < futureMsgs.length(); i++)
+    if (futureMsgs[i] && futureMsgs[i]->redNo > hi) hi = futureMsgs[i]->redNo;
+  for (int i = 0; i < futureRemoteMsgs.length(); i++)
+    if (futureRemoteMsgs[i] && futureRemoteMsgs[i]->redNo > hi)
+      hi = futureRemoteMsgs[i]->redNo;
+  // And every round this PE has already completed: completing a round SENT
+  // its subtree message, and that message may still be climbing the tree on
+  // slower PEs. Report it, or the cluster gates below a round whose data is
+  // already in flight -- observed in barrier-less mode as a kid's subtree
+  // for G*+1 parked at the root across the cut (the restore-entry assert
+  // caught it). Local state alone cannot see this: by definition the state
+  // has left this PE.
+  if (completedRedNo > hi) hi = completedRedNo;
+  gateRound = (hi >= 0) ? hi : redNo - 1;
+  return hi;
+}
+
+void CkReductionMgr::raiseRescaleCollectiveGate(int g)
+{
+  if (!gateClosed || g <= gateRound) return;
+  gateRound = g;
+  // Raising the gate licenses rounds that were refused between the local
+  // close and this raise -- their contributions are parked in msgs with the
+  // round never started, and nothing else will start it: startReduction runs
+  // on arrivals, and every element that was going to contribute already has.
+  // Drive it now or the drain waits on a round that cannot move.
+  if (nContrib > 0 || msgs.length() > 0) {
+    startReduction(redNo, CkMyPe());
+    finishReduction();
   }
 }
-#endif
 
-#if CMK_SHRINK_EXPAND
-void CkReductionMgr::flushForDoomedExit()
+void CkReductionMgr::reopenRescaleCollectiveGate()
 {
-  doomedPassThrough = true;
-  if (!hasParent()) return;  // PE 0 is never doomed; defensive
-  const int parent = treeParent();
-  int fwdRemote = 0, fwdLocal = 0, fwdFuture = 0;
-  CkMsgQ<CkReductionMsg> locals;
-  while (msgs.length() > 0)
-  {
-    CkReductionMsg* m = msgs.deq();
-    if (m == NULL) continue;
-    if (m->fromPE >= 0)
-    {
-      // A kid's subtree message: forward untouched. Its fromPE is what the
-      // survivor parent's per-kid gate matches against the promoted kid.
-      thisProxy[parent].RecvMsg(m);
-      fwdRemote++;
-    }
-    else
-      locals.enq(m);
+  if (!gateClosed) return;
+  gateClosed = false;
+  // A PE the rescale left barren has no later occasion to say so; give it
+  // one now, against the rebuilt tree. is_inactive must be cleared first:
+  // the restore's rebuildTreeForRescale already ran a checkIsActive whose
+  // announcement the gate suppressed (deliberately -- it would have carried
+  // old-world PE numbering), but that call still set the flag, and
+  // checkIsActive only announces on a false-to-true transition. Without the
+  // clear the parent never hears, and its round waits for this PE forever.
+  is_inactive = false;
+  checkIsActive();
+  // Whatever parked behind the gate starts now. finishReduction is a no-op
+  // unless the round can actually complete. Deliberately NOT driven by
+  // maxStartRequest alone: on a manager that never reduces (TCharm's array,
+  // for one) maxStartRequest=0 >= redNo=0 holds forever, and starting its
+  // round 0 here leaves it inProgress with contributions that will never
+  // come -- which the next rescale's drain would then wait on, fatally. A
+  // real pending round always has queued contributions somewhere; prompts
+  // re-arrive through the ordinary inactive-list machinery.
+  if (nContrib > 0 || msgs.length() > 0) {
+    startReduction(redNo, CkMyPe());
+    finishReduction();
   }
-  if (locals.length() > 0)
-  {
-    fwdLocal = locals.length();
-    CkReductionMsg* part = reduceMessages(locals);
-    part->redNo = redNo;
-    part->fromPE = CkMyPe();
-    thisProxy[parent].RecvMsg(part);
-  }
-  // Future rounds' data must survive too; the parent future-queues them.
-  while (futureRemoteMsgs.length() > 0)
-  {
-    CkReductionMsg* m = futureRemoteMsgs.deq();
-    if (m) { thisProxy[parent].RecvMsg(m); fwdFuture++; }
-  }
-  while (futureMsgs.length() > 0)
-  {
-    CkReductionMsg* m = futureMsgs.deq();
-    if (m) { if (m->fromPE < 0) m->fromPE = CkMyPe(); thisProxy[parent].RecvMsg(m); fwdFuture++; }
-  }
-  if (fwdRemote || fwdLocal || fwdFuture)
-    CmiPrintf("[%d] Rescale: doomed PE flushed reduction g%d upward to %d "
-              "(%d subtree, %d local, %d future)\n",
-              CkMyPe(), thisgroup.idx, parent, fwdRemote, fwdLocal, fwdFuture);
 }
-#endif
 
 void CkReductionMgr::debugDumpRescale()
 {
@@ -374,14 +361,6 @@ void CkReductionMgr::debugDumpRescale()
       fprintf(stderr, "SEDUMP[%d]   adj[redNo+%zu] lcount=%d gcount=%d\n", CkMyPe(), i,
               adjVec[i].lcount, adjVec[i].gcount);
 }
-
-#if CMK_SHRINK_EXPAND
-/* Set for the window between a rescale restore and the end of the load
-   balancing round that follows it -- the round that hands a newcomer its
-   elements, or moves work off a PE emptied by evacuation. See
-   checkIsActive() for what it turns off and why. */
-bool _rescaleReductionSettling = false;
-#endif
 
 #if CMK_SHRINK_EXPAND
 /* Opt-in tracing of the barren-PE protocol, for diagnosing rounds that
@@ -621,26 +600,6 @@ void CkReductionMgr::checkIsActive() {
   DEBR((AA "CheckIsActive redNo %d, kids %d(inactive %d), lcount %d\n" AB, redNo,
     numKids, c_inactive, lcount));
 
-#if CMK_SHRINK_EXPAND
-  if (_rescaleReductionSettling) {
-    /* Declaring inactivity is a promise to the parent: "I will not contribute
-       to this round or any later one." A PE cannot keep that promise while
-       migration is still moving elements toward it -- a newcomer is barren for
-       exactly as long as it takes the post-rescale round to populate it, and
-       an element landing there contributes to the round the PE just excused
-       itself from. The parent has closed that round by then, and the arriving
-       contribution aborts it ("Recv'd late remote contribution!", seen on an
-       interior node whose kid was the newcomer).
-
-       So for the length of the settling window the optimization is simply off:
-       nobody goes quiet, the parent waits for every kid, and a barren kid
-       answers each round with an empty contribution. startReduction prompts
-       every kid rather than only the quiet ones, so nothing stalls waiting to
-       be asked. */
-    is_inactive = false;
-    return;
-  }
-#endif
   if(numKids == c_inactive && lcount == 0) {
     if(!is_inactive) {
       informParentInactive();
@@ -710,10 +669,23 @@ void CkReductionMgr::checkAndRemoveFromInactiveList(int id, int red_no) {
 void CkReductionMgr::informParentInactive() {
   REDN_TRACE("[%d] INACTIVE from redNo=%d lcount=%d group=%d\n", CkMyPe(), redNo,
              lcount, (int)thisgroup.idx);
+#if CMK_SHRINK_EXPAND
+  // Once every gated round is done here, an announcement can no longer help
+  // any round that will run before the cut -- but it CAN still be in flight
+  // at the cut, arriving after the restore with a PE number from the old
+  // world. Stay silent; the reopen sweep re-announces against the new tree.
+  if (gateClosed && redNo > gateRound) return;
+#endif
   if (hasParent()) {
     DEBR((AA "Inform parent to add to inactivelist red_no %d\n" AB, redNo));
-    thisProxy[treeParent()].AddToInactiveList(
-      new CkReductionInactiveMsg(CkMyPe(), redNo));
+    CkReductionInactiveMsg* im = new CkReductionInactiveMsg(CkMyPe(), redNo);
+#if CMK_SHRINK_EXPAND
+    {
+      extern int _rescaleGeneration;
+      im->worldGen = _rescaleGeneration;
+    }
+#endif
+    thisProxy[treeParent()].AddToInactiveList(im);
   }
 }
 
@@ -729,23 +701,6 @@ void CkReductionMgr::sendReductionStartingToKids(int red_no) {
     thisProxy[kids[k]].ReductionStarting(new CkReductionNumberMsg(redNo));
   }
 #else
-#if CMK_SHRINK_EXPAND
-  if (_rescaleReductionSettling) {
-    // No kid is on the inactive list during the settling window (see
-    // checkIsActive), so prompt them all: a kid with nothing to contribute
-    // still has to be told the round exists before it can answer.
-    //
-    // The window opens before the trees are rebuilt, so kids[] can still name
-    // a PE that left in this rescale. Sending there aborts the job ("Destnode
-    // N out of range N"), and the prompt is advisory in any case -- the kid
-    // starts the round on its own as soon as it has something to contribute.
-    for (int k = 0; k < treeKids(); k++) {
-      if (kids[k] < 0 || kids[k] >= CkNumPes()) continue;
-      thisProxy[kids[k]].ReductionStarting(new CkReductionNumberMsg(red_no));
-    }
-    return;
-  }
-#endif
   std::unordered_map<int, int>::iterator it;
   for (it = inactiveList.begin(); it != inactiveList.end(); it++) {
     if (it->second <= red_no) {
@@ -821,6 +776,16 @@ void CkReductionMgr::startReduction(int number,int srcPE)
     startRequested=true;
     return;
   }
+#if CMK_SHRINK_EXPAND
+  if (gateClosed && number > gateRound)
+  {
+    // A rescale is between its drain and its restore. Contributions for this
+    // round stay queued exactly where the normal machinery queued them; the
+    // reopen sweep at the end of the restore starts the round then.
+    DEBR((AA "Gated: not starting #%d past gate %d\n" AB, number, gateRound));
+    return;
+  }
+#endif
 
 //If none of these cases, we need to start the reduction--
   DEBR((AA "Starting reduction #%d  %d %d \n" AB,redNo,completedRedNo,number));
@@ -885,24 +850,6 @@ void CkReductionMgr::finishReduction(void)
   }
 
   bool remoteReady = (nRemote >= treeKids());
-#if CMK_SHRINK_EXPAND
-  if (postRescaleRound) {
-    // Across a rescale cut, nRemote counts OLD-tree messages while treeKids()
-    // is the NEW tree, so the count comparison can pass with a surviving
-    // kid's contribution still in flight. Require every current kid to have
-    // actually reported (or to have declared itself inactive for this round).
-    remoteReady = true;
-    for (int k = 0; k < treeKids(); k++) {
-      const int kid = kids[k];
-      if (kidsSeen.count(kid)) continue;
-      auto it = inactiveList.find(kid);
-      if (it != inactiveList.end() && it->second <= redNo) continue;
-      DEBR((AA "post-rescale round: kid %d has not reported yet\n" AB, kid));
-      remoteReady = false;
-      break;
-    }
-  }
-#endif
   if (!remoteReady) {
     if (msgs.length() > 1 && CkReduction::reducerTable()[msgs.peek()->reducer].streamable) {
       partialReduction = true;
@@ -921,12 +868,6 @@ void CkReductionMgr::finishReduction(void)
   DEBR((AA "Reducing data... %d %d\n" AB,nContrib,(lcount+adj(redNo).lcount)));
   CkReductionMsg *result=reduceMessages(msgs);
   result->fromPE = CkMyPe();
-#if CMK_SHRINK_EXPAND
-  {
-    extern int _rescaleGeneration;
-    result->worldGen = _rescaleGeneration;
-  }
-#endif
   result->redNo=redNo;
   DEBR((AA "Reduced gcount=%d; sourceFlag=%d\n" AB,result->gcount,result->sourceFlag));
 
@@ -946,32 +887,6 @@ void CkReductionMgr::finishReduction(void)
   {//We are root-- pass data to client
     DEBR((AA "Final gcount is %d+%d+%d.\n" AB,result->gcount,gcount,adj(redNo).gcount));
     int totalElements=result->gcount+gcount+adj(redNo).gcount;
-#if CMK_SHRINK_EXPAND
-    // First round after a rescale: the era-mixed gcount total is unreliable
-    // (see rebaseCountersForRescale). Every current-tree child subtree has
-    // reported (we are past the nRemote<treeKids gate) and all locals are in,
-    // so every element's data is present regardless of what totalElements
-    // computes to. Complete on that structural fact rather than waiting for
-    // migrants that already contributed under the old world.
-    // Only when this round actually carries a pre-rescale message. Truncating
-    // on every first post-rescale round instead was unsound: an element
-    // migrating during the round (evacuation before a shrink, the populate
-    // round after an expand) is counted in neither PE's locals, so the
-    // shortfall looks identical to era-mixed noise -- the round completed
-    // without it and its contribution then arrived at a closed round
-    // ("Recv'd late remote contribution!", roughly one expansion in three).
-    // With no old-world message in the round the counts are consistent, and
-    // the ordinary test below correctly waits for the migrant.
-    if (postRescaleRound && eraMixedRound && totalElements != result->nSources())
-    {
-      DEBR((AA "post-rescale round: accepting %d sources over era-mixed count %d\n" AB,
-            result->nSources(), totalElements));
-      DEBR((AA "post-rescale round %d completed on structural predicate "
-            "(%d sources, era-mixed count %d)\n" AB, redNo, result->nSources(),
-            totalElements));
-      totalElements = result->nSources();
-    }
-#endif
     if (totalElements>result->nSources()) 
     {
       DEBR((AA "Only got %d of %d contributions (c'mon, migrators!)\n" AB,result->nSources(),totalElements));
@@ -980,54 +895,25 @@ void CkReductionMgr::finishReduction(void)
     } else if (totalElements<result->nSources()) {
       DEBR((AA "Got %d of %d contributions\n" AB,result->nSources(),totalElements));
 #if CMK_SHRINK_EXPAND
-      if (countsRebased)
       {
-        // The rebase at the cut set every survivor's gcount to its lcount, and
-        // anything in flight at that moment was in neither, so the cluster sum
-        // is short by however many elements were between PEs. This is the first
-        // round in which that is measurable: every child subtree has reported
-        // and all locals are in, so the sources that arrived are the real
-        // contributor count and the difference is exactly what the rebase
-        // dropped.
-        //
-        // Repair it rather than complete and forget. Only the root sums gcount,
-        // so adding the shortfall to the root's own makes the cluster total
-        // right from here on -- and it has to be made right, because the
-        // mismatch is otherwise permanent and every later round would arrive
-        // at this same branch.
-        const int shortfall = result->nSources() - totalElements;
-        gcount += shortfall;
-        DEBR((AA "post-rescale: gcount short by %d after the rebase, repaired\n"
-              AB, shortfall));
-        totalElements = result->nSources();
-      }
-      else
-      {
-        // Say which of the three terms is wrong before dying. Without this the
-        // abort names only itself.
+        // Say which of the three terms is wrong before dying. Under the
+        // collective gate no round spans a cut, so this can only be a genuine
+        // accounting bug -- there is no rescale case to tolerate.
         extern int _rescaleGeneration;
         fprintf(stderr,
                 "[%d] too many contributions at root: %d sources but "
                 "totalElements=%d (result->gcount=%d + gcount=%d + adj=%d); "
-                "redNo=%d completed=%d postRescale=%d eraMixed=%d "
-                "lcount=%d nContrib=%d nRemote=%d kids=%d gen=%d group=%d\n",
+                "redNo=%d completed=%d lcount=%d nContrib=%d nRemote=%d "
+                "kids=%d gen=%d group=%d\n",
                 CkMyPe(), result->nSources(), totalElements, result->gcount,
-                gcount, adj(redNo).gcount, redNo, completedRedNo,
-                (int)postRescaleRound, (int)eraMixedRound, lcount, nContrib,
-                nRemote, treeKids(), _rescaleGeneration, (int)thisgroup.idx);
+                gcount, adj(redNo).gcount, redNo, completedRedNo, lcount,
+                nContrib, nRemote, treeKids(), _rescaleGeneration,
+                (int)thisgroup.idx);
         fflush(stderr);
-        CkAbort("ERROR! Too many contributions at root!\n");
       }
-#else
+#endif
       CkAbort("ERROR! Too many contributions at root!\n");
-#endif
     }
-#if CMK_SHRINK_EXPAND
-    // The counts have now been reconciled for this manager, either because
-    // they already agreed or because the shortfall was just repaired. The
-    // licence to repair must not outlive the round that measured it.
-    countsRebased = false;
-#endif
     DEBR((AA "Passing result to client function\n" AB));
     CkSetRefNum(result, result->getUserFlag());
     if (!result->callback.isInvalid())
@@ -1048,11 +934,6 @@ void CkReductionMgr::finishReduction(void)
   //Shift the count adjustment vector down one slot (to match new redNo)
   int i;
   completedRedNo++;
-#if CMK_SHRINK_EXPAND
-  postRescaleRound = false;  // the post-rescale round has now completed
-  eraMixedRound = false;     // as kidsSeen, this is per round
-  kidsSeen.clear();          // arrivals tracked per round
-#endif
   adjVec.erase(adjVec.begin());
 
   inProgress=false;
@@ -1087,45 +968,6 @@ void CkReductionMgr::finishReduction(void)
 //Sent up the reduction tree with reduced data
   void CkReductionMgr::RecvMsg(CkReductionMsg *m)
 {
-#if CMK_SHRINK_EXPAND
-  {
-    extern int _rescaleGeneration;
-    if (m->worldGen != _rescaleGeneration)
-    {
-      if (m->worldGen == _rescaleGeneration - 1)
-      {
-        // Built one rescale ago: its fromPE uses the previous numbering (an
-        // interior-hole shrink renumbers every PE above the hole). Translate
-        // through the old->new survivor mapping so the per-kid completion
-        // gate matches the sender's promoted identity; a doomed sender maps
-        // to -1, which no gate consults. Without this the gate can pass
-        // without the flushed subtree (a silently partial reduction) and the
-        // late replay then aborts ("Recv'd late remote contribution!").
-        if (m->fromPE >= 0) m->fromPE = CmiRescaleOldPeToNew(m->fromPE);
-        m->worldGen = _rescaleGeneration;
-        // This round now has an old-world subtree count in it, which is what
-        // makes the count arithmetic below untrustworthy. Nothing else does.
-        eraMixedRound = true;
-      }
-      else
-      {
-        // Two or more generations old: no valid translation exists.
-        CmiPrintf("[%d] Rescale: dropping reduction msg from generation %d "
-                  "(now %d)\n", CkMyPe(), m->worldGen, _rescaleGeneration);
-        delete m;
-        return;
-      }
-    }
-  }
-  if (doomedPassThrough && hasParent())
-  {
-    // Departing PE after its exit flush: relay unmerged, preserving fromPE.
-    // A chain of doomed PEs composes hop by hop -- each relays to its own
-    // parent while the exit pump keeps delivering.
-    thisProxy[treeParent()].RecvMsg(m);
-    return;
-  }
-#endif
   if (isPresent(m->redNo)) { //Is a regular, in-order reduction message
     DEBR((AA "Recv'd remote contribution %d for #%d\n" AB,nRemote,m->redNo));
     // If the remote contribution is real, then check whether we can remove the
@@ -1136,9 +978,6 @@ void CkReductionMgr::finishReduction(void)
     startReduction(m->redNo, CkMyPe());
     msgs.enq(m);
     nRemote++;
-#if CMK_SHRINK_EXPAND
-    kidsSeen.insert(m->fromPE);  // per-kid arrival, for the rescale gate
-#endif
     finishReduction();
   }
   else if (isFuture(m->redNo)) {
@@ -1147,35 +986,17 @@ void CkReductionMgr::finishReduction(void)
   }
   else {
 #if CMK_SHRINK_EXPAND
-    // A message with no sources is, by the definition in ckreduction.h, "a
-    // placeholder message (meaning: nothing to report)". The settling window
-    // opened after a rescale makes every barren PE send one of these per round
-    // instead of declaring itself inactive, and closing the window does not
-    // recall the ones already in flight -- so one can arrive after the round it
-    // names has completed. Dropping it loses nothing: it carried no
-    // contribution, the round finished without needing it, and an empty message
-    // never touches the inactive list either. A message that actually carries
-    // sources still means the round closed while data was outstanding, and that
-    // is still fatal.
-    //
-    // Reachable with one reduction tree and near-certain with several: each
-    // communicator in an AMPI job is its own manager with its own barren PEs,
-    // so the number of placeholders in flight at the moment the window closes
-    // scales with the number of trees.
-    if (m->nSources() == 0) {
-      delete m;
-      return;
-    }
     {
-      // Say what was lost before dying. Without this the abort names only
-      // itself, and every diagnosis of it starts by adding this line back.
+      // Under the collective gate no round spans a rescale cut, so a late
+      // remote contribution is a protocol bug wherever it comes from. Say
+      // what was lost before dying: the abort alone names only itself.
       extern int _rescaleGeneration;
       fprintf(stderr,
               "[%d] late contribution to a closed round: message redNo=%d "
-              "fromPE=%d nSources=%d worldGen=%d; this manager is at redNo=%d "
+              "fromPE=%d nSources=%d; this manager is at redNo=%d "
               "(completed %d, nContrib=%d nRemote=%d lcount=%d gcount=%d "
               "parent=%d kids=%d) in generation %d, group %d\n",
-              CkMyPe(), m->redNo, m->fromPE, m->nSources(), m->worldGen, redNo,
+              CkMyPe(), m->redNo, m->fromPE, m->nSources(), redNo,
               completedRedNo, nContrib, nRemote, lcount, gcount, treeParent(),
               treeKids(), _rescaleGeneration, (int)thisgroup.idx);
       fflush(stderr);
@@ -1188,6 +1009,19 @@ void CkReductionMgr::finishReduction(void)
 void CkReductionMgr::AddToInactiveList(CkReductionInactiveMsg *m) {
   int id = m->id;
   int last_redno = m->redno;
+#if CMK_SHRINK_EXPAND
+  {
+    // The id is a PE number in the sender's world. An announcement that was
+    // in flight at a rescale cut is redelivered here naming a PE that is now
+    // somebody else; acting on it would mark an active kid inactive and
+    // complete rounds without its data.
+    extern int _rescaleGeneration;
+    if (m->worldGen != _rescaleGeneration) {
+      delete m;
+      return;
+    }
+  }
+#endif
   delete m;
 
   DEBR((AA "Parent add kid %d to inactive list from redno %d\n" AB,
@@ -1357,6 +1191,27 @@ void CkReductionMgr::pup(PUP::er &p)
   p|futureRemoteMsgs;
   p|finalMsgs;
   p|adjVec;
+#if CMK_SHRINK_EXPAND
+  p|gateClosed;
+  p|gateRound;
+  {
+    // A newcomer's managers are built by unpacking PE 0's. The gate state and
+    // round numbers must come along -- they are the cluster's -- but the
+    // queued contributions must not: they are PE 0's parked local data, and a
+    // copy here would contribute twice. Same for the counters and per-round
+    // adjustments that describe elements PE 0 holds and this PE does not.
+    extern bool _shrinkexpand_isNewcomer;
+    if (p.isUnpacking() && _shrinkexpand_isNewcomer) {
+      while (!msgs.isEmpty()) delete msgs.deq();
+      while (!futureMsgs.isEmpty()) delete futureMsgs.deq();
+      while (!futureRemoteMsgs.isEmpty()) delete futureRemoteMsgs.deq();
+      while (!finalMsgs.isEmpty()) delete finalMsgs.deq();
+      nContrib = nRemote = 0;
+      inProgress = false;
+      adjVec.assign(adjVec.size(), countAdjustment());
+    }
+  }
+#endif
   p|storedCallback;
     // handle CkReductionClientBundle
   if (storedCallback.type == CkCallback::callCFn && storedCallback.d.cfn.fn == CkReductionClientBundle::callbackCfn) 
@@ -1590,14 +1445,6 @@ CkReductionMsg *CkReductionMsg::buildNew(int NdataSize,const void *srcData,
   ret->gcount=0;
   ret->migratableContributor = true;
   ret->fromPE = -1;  // meaningful only on tree-forwarded messages (finishReduction stamps it)
-#if CMK_SHRINK_EXPAND
-  {
-    extern int _rescaleGeneration;
-    ret->worldGen = _rescaleGeneration;
-  }
-#else
-  ret->worldGen = 0;
-#endif
   return ret;
 }
 
@@ -2667,7 +2514,6 @@ void CkNodeReductionMgr::LateMigrantMsg(CkReductionMsg *m){
 /** check if the nodegroup reduction is finished at this node. In that case send it
 up the reduction tree **/
 
-void CkNodeReductionMgr::driveCompletionAfterRescale() { finishReduction(); }
 
 void CkNodeReductionMgr::finishReduction(void)
 {
@@ -2939,44 +2785,117 @@ void CkNodeReductionMgr::pup(PUP::er &p)
 }
 
 #if CMK_SHRINK_EXPAND
-// Called from the restore tail (CkRecvGroupROData) once buffered messages have
-// drained. Re-drives every reduction manager whose in-progress round became
-// completable when the tree was rebuilt with fewer kids -- see
-// CkReductionMgr::driveCompletionAfterRescale.
-// Departing-PE hook, invoked by reconverse's ConverseCleanup (through
-// CmiRescaleDoomedFlushFn) before the exit flush loop: every reduction
-// manager on this doomed PE forwards its held state upward while the
-// transport still includes everyone. The forwarded sends are counted, so the
-// flush loop drains them like any other message.
-extern "C" void CkRescaleFlushDoomedReductions(void)
+/* The collective gate, cluster side. See ckreduction.h for the manager side
+   and QUIESCENT_RESCALE_PLAN.md for the design. The sweeps below walk every
+   reduction manager on this PE and act on the ones the gate applies to
+   (application/array managers -- gateCollectivesForRescale()). */
+
+static void CkForEachGatedReductionMgr(void (*fn)(CkReductionMgr*, void*),
+                                       void* arg)
 {
   int numGroups = CkpvAccess(_groupIDTable)->size();
   for (int i = 0; i < numGroups; i++) {
     CkGroupID gID = (*CkpvAccess(_groupIDTable))[i];
-    IrrGroup *obj = CkpvAccess(_groupTable)->find(gID).getObj();
-    if (obj && obj->isReductionMgr())
-      ((CkReductionMgr *)obj)->flushForDoomedExit();
+    IrrGroup* obj = CkpvAccess(_groupTable)->find(gID).getObj();
+    if (obj && obj->isReductionMgr()) {
+      CkReductionMgr* mgr = (CkReductionMgr*)obj;
+      if (mgr->gateCollectivesForRescale()) fn(mgr, arg);
+    }
   }
 }
 
-void CkDriveReductionsAfterRescale(void)
+// Close every gate on this PE and report, per manager, the highest round any
+// local state exists for. The caller ships the (group idx, round) pairs to
+// PE 0, which computes the cluster max per manager.
+void CkCloseRescaleCollectiveGates(std::vector<int>& gids,
+                                   std::vector<int>& rounds)
 {
-  int numGroups = CkpvAccess(_groupIDTable)->size();
-  for (int i = 0; i < numGroups; i++) {
-    CkGroupID gID = (*CkpvAccess(_groupIDTable))[i];
-    IrrGroup *obj = CkpvAccess(_groupTable)->find(gID).getObj();
-    if (obj && obj->isReductionMgr())
-      ((CkReductionMgr *)obj)->driveCompletionAfterRescale();
-  }
-  if (CkMyRank() == 0) {
-    int numNodeGroups = CksvAccess(_nodeGroupIDTable).size();
-    for (int i = 0; i < numNodeGroups; i++) {
-      CkGroupID gID = CksvAccess(_nodeGroupIDTable)[i];
-      IrrGroup *obj = CksvAccess(_nodeGroupTable)->find(gID).getObj();
-      if (obj && obj->isNodeGroup())
-        ((CkNodeReductionMgr *)obj)->driveCompletionAfterRescale();
-    }
-  }
+  struct Out { std::vector<int>* g; std::vector<int>* r; } out{&gids, &rounds};
+  CkForEachGatedReductionMgr(
+      [](CkReductionMgr* mgr, void* a) {
+        Out* o = (Out*)a;
+        int hi = mgr->closeRescaleCollectiveGate();
+        if (hi >= 0) {
+          o->g->push_back((int)mgr->ckGetGroupID().idx);
+          o->r->push_back(hi);
+        }
+      },
+      &out);
+}
+
+// Raise this PE's gates to the cluster-wide agreed rounds. A manager not in
+// the list was idle everywhere and stays fully parked.
+void CkRaiseRescaleCollectiveGates(int n, const int* gids, const int* rounds)
+{
+  struct In { int n; const int* g; const int* r; } in{n, gids, rounds};
+  CkForEachGatedReductionMgr(
+      [](CkReductionMgr* mgr, void* a) {
+        In* in = (In*)a;
+        const int idx = (int)mgr->ckGetGroupID().idx;
+        for (int i = 0; i < in->n; i++)
+          if (in->g[i] == idx) { mgr->raiseRescaleCollectiveGate(in->r[i]); break; }
+      },
+      &in);
+}
+
+// PE 0 only: every manager's spanning tree is rooted here, so this PE alone
+// observes the completion of every round. The drain is finished when each
+// listed manager has completed its agreed round.
+bool CkRescaleCollectiveGatesDrained(int n, const int* gids, const int* rounds)
+{
+  struct In { int n; const int* g; const int* r; bool ok; } in{n, gids, rounds, true};
+  CkForEachGatedReductionMgr(
+      [](CkReductionMgr* mgr, void* a) {
+        In* in = (In*)a;
+        const int idx = (int)mgr->ckGetGroupID().idx;
+        for (int i = 0; i < in->n; i++)
+          if (in->g[i] == idx && !mgr->rescaleGateDrainedTo(in->r[i]))
+            in->ok = false;
+      },
+      &in);
+  return in.ok;
+}
+
+// The invariant the gate establishes, checked where the spanning-round
+// machinery used to run. A violation here means a round crossed the cut --
+// the class of state this design exists to make impossible -- so it is fatal
+// and loud, never silently tolerated.
+void CkAssertReductionsQuiescentForRescale(const char* where)
+{
+  CkForEachGatedReductionMgr(
+      [](CkReductionMgr* mgr, void* a) {
+        if (!mgr->quiescentForRescaleCut()) {
+          mgr->debugDumpRescale();
+          CmiPrintf("[%d] Rescale: reduction manager %d crossed the cut with "
+                    "a round in flight (checked at %s)\n",
+                    CkMyPe(), (int)mgr->ckGetGroupID().idx, (const char*)a);
+          CkAbort("Rescale invariant violated: a reduction spanned the cut\n");
+        }
+      },
+      (void*)where);
+}
+
+// Diagnostic sweep for the drain ceiling: name every gated manager's state,
+// so a drain that cannot converge says which round is stuck and why.
+void CkRescaleDumpAllRedMgrs(void)
+{
+  CkForEachGatedReductionMgr(
+      [](CkReductionMgr* mgr, void*) { mgr->debugDumpRescale(); }, NULL);
+}
+
+// Reopen after the restore: everything that queued up behind the gate starts
+// now, against the rebuilt tree and the rebased counters.
+void CkReopenRescaleCollectiveGates(void)
+{
+  int n = 0;
+  CkForEachGatedReductionMgr(
+      [](CkReductionMgr* mgr, void* a) {
+        (*(int*)a)++;
+        mgr->reopenRescaleCollectiveGate();
+      },
+      &n);
+  if (getenv("CHARM_RESCALE_TRACE"))
+    fprintf(stderr, "[%d] Rescale: reopened %d collective gates\n", CkMyPe(), n);
 }
 #endif
 

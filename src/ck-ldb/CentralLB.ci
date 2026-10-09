@@ -33,6 +33,9 @@ group [migratable] CentralLB : BaseLB {
   entry void MissMigrate(int);
   entry void CallLB();
   entry void CheckForRealloc();
+  entry void RescaleGateClose();
+  entry void RescaleGateReport(int n, int gids[n], int rounds[n]);
+  entry void RescaleGateRaise(int n, int gids[n], int rounds[n]);
   entry void RescaleEarlyResume();
   entry [reductiontarget] void RescaleEarlyResumeDone();
   entry void RescaleQuietProbe(std::vector<int> doomed);

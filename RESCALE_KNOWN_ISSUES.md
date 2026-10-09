@@ -207,6 +207,23 @@ Same class as the already-fixed `CkSyncBarrier::curEpoch` pup. Not hit today
 only because the test app broadcasts strictly after the post-restore reduction
 completes, so no broadcast ever spans the cut or lands on a cold newcomer.
 
+**Verified stale (2026-08-26, during R16):** the premise does not hold in
+this tree. A newcomer's groups are built by migration constructor and then
+unpacked with the full polymorphic pup; `CkArray::pup` carries `listeners`,
+and `CkArrayBroadcaster::pup` carries both `bcastSendEpoch` and
+`storedBcasts`. The newcomer therefore inherits PE 0's epoch and PE 0's
+retained broadcast queue at admission -- exactly the fix direction above,
+already in effect through the ordinary pup path. Four structural facts make
+broadcasts sound under the collective gate: the epoch serializer is PE 0,
+which is never doomed; epoch numbers are a monotone counter with no PE
+numbering in them, so they stay meaningful across a cut; a broadcast in
+flight at the cut between survivors is redelivered through the ordinary
+buffered-message path and lands in `storedBcasts` under its original epoch;
+and an element migrating to the newcomer is brought up to date from the
+inherited queue like any other migrant. Exercised by every jacobi2d
+campaign: `begin_iteration` is an array broadcast per iteration on the
+critical path, so a lost or duplicated broadcast hangs or corrupts the run.
+
 ### B2. Broadcast in flight at the cut (believed covered; not stress-tested)
 
 Reconverse broadcasts relay when the holding PE *processes* the message
@@ -467,6 +484,57 @@ it, and the abort still fires for any mismatch a rebase does not explain.
 
 Not reproduced in 8 further attempts, having reproduced on the first attempt
 before.
+
+### R16. The collective gate replaced the spanning-round machinery (2026-08-26)
+
+`QUIESCENT_RESCALE_PLAN.md`, implemented. Instead of making a reduction
+round survive the cut, the runtime now guarantees no round is crossing it:
+after the rescale's migrations complete, every application (array) reduction
+manager closes a gate, the cluster agrees per manager on the highest round
+any PE holds state for, rounds drain to that mark, and only then does the
+sequence proceed to the cut. The restore reopens the gates and drives
+whatever queued behind them.
+
+This *deletes* rather than supersedes: the doomed-exit flush and pass-through
+(R1), the generation stamp and fromPE translation on reduction messages, the
+per-kid completion gate (R2), the structural predicate and its era-mixed
+licence (R2b), the settling window and placeholder protocol (R6b, and with
+them R14's tolerance), and the counter repair (R15) are all gone from the
+tree. The counter rebase is exactly `gcount = lcount`, correct because the
+gate makes "nothing in flight" true rather than assumed. R6's hazard is
+retired the same way: `adjVec` is no longer cleared, and any adjustment
+still alive at a cut belongs to a gated future round the normal machinery
+handles when it runs.
+
+Where the old machinery ran, assertions now stand: a round in flight at
+restore entry, a late remote contribution, or a count mismatch at the root
+is fatal and named, never silently tolerated -- there is nothing left to
+fall back to, by design.
+
+One residual piece of cut-awareness remains in the protocol: inactivity
+announcements (`CkReductionInactiveMsg`) carry the membership generation,
+because one in flight at the cut names a PE in old-world numbering; stale
+generations are dropped, and the reopen re-announces against the new tree.
+
+Entries R1, R2, R2b, R6, R6b, R14 and R15 above are retained as history of
+the counting problem this replaced.
+
+Four gate bugs were found and fixed during validation, all local to the
+gate's ~150 lines rather than spread across the deleted machinery: the
+reopen must clear `is_inactive` before re-announcing (a suppressed
+announcement is otherwise never re-made); the reopen must not be driven by
+`maxStartRequest` (never-reducing arrays would wedge the next drain); the
+close-report must include `completedRedNo` (a completed round's subtree
+message may still be climbing the tree elsewhere — caught by the
+restore-entry assertion in the first barrier-less campaign); and the raise
+must drive parked rounds, not merely permit them (nothing else starts a
+round whose contributions have all already arrived).
+
+Validated: AMPI multi-tree 4/4 + 3/3 reordered, AMPI single-tree 4/4
+reordered, Charm++ hold-boundary 3/3, early release 4/4, and — for the
+first time ever — **barrier-less 5/5** (4→3→2→3→4 chains, no AtSync in the
+application, collective drains of 33–93 ms per rescale with rounds
+genuinely in flight).
 
 ## Residual failures on long chains (2026-08-25, OPEN)
 

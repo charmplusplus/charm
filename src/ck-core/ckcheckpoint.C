@@ -1012,15 +1012,13 @@ void CkArmRescaleCut(const char* dirname, const CkCallback& cb,
 CkCallback globalCb;
 void CkRecvGroupROData(char* msg)
 {
-  // Open the reduction settling window first thing, before any group is
-  // constructed or restored. A newcomer's reduction managers come into
-  // existence inside CkPupGroupData below with no local contributors, and a
-  // barren manager announces itself inactive as soon as it exists -- which is
-  // the announcement that has to be suppressed. See
-  // CkReductionMgr::checkIsActive for what the window turns off and why.
-  {
-    extern bool _rescaleReductionSettling;
-    _rescaleReductionSettling = true;
+  // The collective gate promised that no reduction round was in flight when
+  // the transport was cut. A survivor's managers are untouched since that
+  // moment, so this is the place to hold the promise to account -- loudly,
+  // never as a silent fallback to machinery that no longer exists.
+  if (!_shrinkexpand_isNewcomer) {
+    extern void CkAssertReductionsQuiescentForRescale(const char*);
+    CkAssertReductionsQuiescentForRescale("restore entry");
   }
 
   char* origMsg = msg;
@@ -1163,13 +1161,14 @@ void CkRecvGroupROData(char* msg)
     CkArmDeferredRescalePoint();
   }
   {
-    // Re-drive any reduction whose in-progress round became completable when
-    // its tree lost a doomed child at the cut; the root would otherwise sit
-    // inProgress forever and the application's reduction callback never fire.
-    // After the buffered drain, so the callback (and the iteration it kicks
-    // off) fires only once the world is whole.
-    extern void CkDriveReductionsAfterRescale(void);
-    CkDriveReductionsAfterRescale();
+    // The restore is done: reopen the collective gates. Everything the
+    // application queued behind them -- on survivors and on the newcomer's
+    // freshly unpacked managers alike -- starts now, against the rebuilt
+    // trees and rebased counters. The post-restore load balancing round runs
+    // with the gates open; migration during a live round is the normal,
+    // steady-state case the ordinary machinery handles.
+    extern void CkReopenRescaleCollectiveGates(void);
+    CkReopenRescaleCollectiveGates();
   }
   set_in_restart(false);
 

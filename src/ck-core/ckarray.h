@@ -895,6 +895,11 @@ public:
 #if CMK_SHRINK_EXPAND
   void resetReductionForRescale() override;
   void debugDumpRescale();
+  // Application collectives run on array managers; these are the managers the
+  // rescale's collective gate closes. Runtime groups (the LB among them) keep
+  // reducing through a rescale and stay exempt -- the rescale is driven by
+  // their reductions.
+  bool gateCollectivesForRescale() const override { return true; }
   // Re-key one chare's entry in localElems and the PE-level array_objs fast-path
   // hash after CkLocMgr re-encodes its ID (homePe shifted on rescale). The
   // underlying CkMigratable* and its offset in localElemVec stay the same — only

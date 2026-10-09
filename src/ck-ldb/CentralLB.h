@@ -9,6 +9,7 @@
 #include "BaseLB.h"
 #include "CentralLB.decl.h"
 
+#include <map>
 #include <vector>
 #include <unordered_map>
 #include "pup_stl.h"
@@ -138,6 +139,14 @@ public:
   void RescaleEarlyResume();
   void RescaleEarlyResumeDone();
   void StartRescaleQuietWatch();
+  // The collective gate handshake: close every application manager's gate,
+  // agree cluster-wide on the highest in-progress round per manager, drain to
+  // it, and only then proceed toward the cut. See QUIESCENT_RESCALE_PLAN.md.
+  void RescaleGateClose();
+  void RescaleGateReport(int n, int* gids, int* rounds);
+  void RescaleGateRaise(int n, int* gids, int* rounds);
+  void PollRescaleGateDrain();
+  void ProceedToRescaleCut();
   void RescaleQuietProbe(std::vector<int> doomed);
   void RescaleQuietReport(long* data, int n);
   void RescaleCutArmed();
@@ -294,6 +303,11 @@ private:
   std::vector<long> quietPrev;    // summed report being accumulated this round
   int quietReports = 0;           // reports received this round
   std::vector<int>  quietDoomed;  // doomed PE list for this round
+  // Collective-gate handshake state (PE 0).
+  std::map<int,int> gateMax;      // per-manager max in-progress round
+  int gateReports = 0;            // close-phase replies received
+  std::vector<int> gateGids, gateRounds;  // the agreed drain targets
+  double gateDrainT0 = 0;         // for the drain ceiling
   double quietT0 = 0.0;           // watch start (CkWallTimer)
   int quietProbes = 0;
   bool quietMatchedPrev = false;  // matched-twice guard

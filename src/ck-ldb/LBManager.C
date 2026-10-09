@@ -1296,24 +1296,6 @@ void LBManager::ResumeClientsIfHeld()
 void LBManager::ResumeClients()
 {
 #if CMK_LBDB_ON
-#if CMK_SHRINK_EXPAND
-  // A load balancing round has finished: whatever it was going to move has
-  // moved, so the reduction settling window opened by the rescale restore can
-  // close and the inactive-kid optimization can come back on. For an expand
-  // this is the populate round that gave the newcomer its elements.
-  {
-    extern bool _rescaleReductionSettling;
-    if (_rescaleReductionSettling)
-    {
-      _rescaleReductionSettling = false;
-      // Closing the window is not enough: a PE this round left barren was not
-      // allowed to say so while the window was open, and has no later occasion
-      // to. Give every manager one chance to notice now.
-      extern void CkReEvaluateReductionActivity(void);
-      CkReEvaluateReductionActivity();
-    }
-  }
-#endif
   if (_lb_args.metaLbOn())
   {
     if (metabalancer == NULL)

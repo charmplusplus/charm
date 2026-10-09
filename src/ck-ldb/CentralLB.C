@@ -1281,12 +1281,108 @@ void CentralLB::CheckForRealloc(){
     double end_lb_time = CkWallTimer();
     CkPrintf("CharmLB> %s: PE [%d] step %d finished at %f duration %f s\n\n",
         lbname, cur_ld_balancer, step()-1, end_lb_time,	end_lb_time-start_lb_time);
+    // Before anything moves toward the cut: quiesce the application's
+    // collectives. Close the gate on every array reduction manager, agree
+    // cluster-wide on the highest round any manager holds state for, and
+    // drain to it. Only when PE 0 -- the root of every reduction tree -- has
+    // seen those rounds complete does the sequence continue, in
+    // ProceedToRescaleCut(). This is what lets the cut assume no reduction
+    // round exists anywhere: the invariant that replaced the spanning-round
+    // machinery.
+    gateMax.clear();
+    gateReports = 0;
+    gateGids.clear();
+    gateRounds.clear();
+    gateDrainT0 = CkWallTimer();
+    thisProxy.RescaleGateClose();
+  } else {
+    thisProxy.MigrationDoneImpl(1);
+  }
+#endif
+}
+
+#if CMK_SHRINK_EXPAND
+// Every PE: close the gates and report what must drain.
+void CentralLB::RescaleGateClose()
+{
+  extern void CkCloseRescaleCollectiveGates(std::vector<int>&, std::vector<int>&);
+  std::vector<int> gids, rounds;
+  CkCloseRescaleCollectiveGates(gids, rounds);
+  thisProxy[0].RescaleGateReport((int)gids.size(), gids.data(), rounds.data());
+}
+
+// PE 0: merge the per-PE maxima; when everyone has reported, broadcast the
+// agreed rounds.
+void CentralLB::RescaleGateReport(int n, int* gids, int* rounds)
+{
+  for (int i = 0; i < n; i++) {
+    auto it = gateMax.find(gids[i]);
+    if (it == gateMax.end() || it->second < rounds[i]) gateMax[gids[i]] = rounds[i];
+  }
+  if (++gateReports < CkNumPes()) return;
+  gateGids.clear();
+  gateRounds.clear();
+  for (auto& kv : gateMax) {
+    gateGids.push_back(kv.first);
+    gateRounds.push_back(kv.second);
+  }
+  if (_lb_args.debug())
+    CkPrintf("CharmLB> Rescale: collective gate closed on %d PEs; %d "
+             "manager(s) have rounds to drain.\n", CkNumPes(),
+             (int)gateGids.size());
+  thisProxy.RescaleGateRaise((int)gateGids.size(), gateGids.data(),
+                             gateRounds.data());
+}
+
+// Every PE: raise the local gates to the agreed rounds. PE 0 then watches its
+// own managers -- it is the root of every tree, so a round's completion here
+// is its completion everywhere.
+void CentralLB::RescaleGateRaise(int n, int* gids, int* rounds)
+{
+  extern void CkRaiseRescaleCollectiveGates(int, const int*, const int*);
+  CkRaiseRescaleCollectiveGates(n, gids, rounds);
+  if (CkMyPe() == 0) PollRescaleGateDrain();
+}
+
+void CentralLB::PollRescaleGateDrain()
+{
+  extern bool CkRescaleCollectiveGatesDrained(int, const int*, const int*);
+  if (CkRescaleCollectiveGatesDrained((int)gateGids.size(), gateGids.data(),
+                                      gateRounds.data()))
+  {
+    CkPrintf("CharmLB> Rescale: collectives drained in %.2f ms; proceeding "
+             "to the cut.\n", (CkWallTimer() - gateDrainT0) * 1000.0);
+    ProceedToRescaleCut();
+    return;
+  }
+  // A round that cannot complete -- an element that will never reach its
+  // contribute because the application stopped iterating -- would hold this
+  // poll forever. Bound it and fail naming the state, never proceed: a cut
+  // with a round in flight is exactly what the gate exists to prevent, and
+  // doing it silently would be strictly worse than the abort.
+  const double kDrainCeilingMs = 60000.0;
+  if ((CkWallTimer() - gateDrainT0) * 1000.0 > kDrainCeilingMs)
+  {
+    extern void CkRescaleDumpAllRedMgrs(void);
+    CkRescaleDumpAllRedMgrs();
+    CkAbort("Rescale: collective drain did not converge -- an application "
+            "collective cannot complete. A rescale point must be a point "
+            "where the application's collectives can finish.\n");
+  }
+  CcdCallFnAfterOnPE(
+      [](void* arg, double) { ((CentralLB*)arg)->PollRescaleGateDrain(); },
+      (void*)this, 1, CkMyPe());
+}
+
+// The original continuation of CheckForRealloc: choose how to reach the cut.
+void CentralLB::ProceedToRescaleCut()
+{
     // On a barrier-less round the application is still running: the doomed
-    // PEs hold in-flight state their evacuated elements left behind (queued
-    // ghosts to forward, reduction partials to flush upward), and cutting now
-    // loses it. Let it land first -- everything keeps running through the
-    // grace, and the cut fires afterwards. A boundary round needs no grace:
-    // the application is quiescent at the cut by construction.
+    // PEs may hold in-flight non-collective state their evacuated elements
+    // left behind (queued ghosts to forward), and cutting now loses it. Let
+    // it land first -- everything keeps running through the grace, and the
+    // cut fires afterwards. A boundary round needs no grace: the application
+    // is quiescent at the cut by construction.
     extern bool _rescaleBarrierlessRound;
     extern int _rescaleGraceMs;
     // No expand-populate hook needed here: the rescale checkpoint path sets
@@ -1306,10 +1402,11 @@ void CentralLB::CheckForRealloc(){
     // the evacuation migrations are complete, so nothing the application does
     // from here on changes the rescale. Resume every chare now -- survivors
     // keep iterating through the drain and cut; only real data dependencies
-    // (a ghost owed by a just-migrated neighbor) pace anyone. Expand keeps
-    // the hold: its populate round runs post-restore and resumes clients at
-    // its own end. The reduction handshake in RescaleEarlyResume guarantees
-    // every PE resumed before the quiet watch starts.
+    // (a ghost owed by a just-migrated neighbor) pace anyone. Their
+    // collectives stay behind the gate until the restore reopens it. Expand
+    // keeps the hold: its populate round runs post-restore and resumes
+    // clients at its own end. The reduction handshake in RescaleEarlyResume
+    // guarantees every PE resumed before the quiet watch starts.
     extern bool _rescaleHoldBoundary;
     if (!_rescaleHoldBoundary && pending_realloc_state == SHRINK_IN_PROGRESS &&
         _rescaleGraceMs > 0)
@@ -1322,11 +1419,8 @@ void CentralLB::CheckForRealloc(){
     // do checkpoint
     CkCallback cb(CkIndex_CentralLB::RescaleCutArmed(), thisProxy[0]);
     CkArmRescaleCut(_shrinkexpand_basedir, cb, se_avail_snapshot);
-  } else {
-    thisProxy.MigrationDoneImpl(1);
-  }
-#endif
 }
+#endif
 
 #if CMK_SHRINK_EXPAND
 // The flat grace timer guessed how long the doomed PEs needed to finish

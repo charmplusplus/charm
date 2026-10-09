@@ -331,7 +331,19 @@ Two identities change at the cut and get first-class treatment:
 
 ## 4. Reductions across the cut
 
-The hardest state to carry across a barrier-less cut is a reduction round in
+> **Superseded 2026-08-26 — this section is history.** The five mechanisms
+> below were deleted, not improved: the collective gate
+> (`QUIESCENT_RESCALE_PLAN.md`, R16 in `RESCALE_KNOWN_ISSUES.md`) now
+> guarantees that no reduction round is in flight at the cut, so there is
+> no spanning round for any of this to rescue. After the rescale's
+> migrations complete, every array reduction manager gates, the cluster
+> agrees per manager on the highest round holding state, rounds drain to
+> that mark (observed ~40 ms with rounds genuinely in flight, ~2 ms when
+> the app was already quiescent), and only then does the cut proceed.
+> Where the machinery below used to run, assertions now stand. The text
+> is kept because it documents what the counting problem actually was.
+
+The hardest state to carry across a barrier-less cut was a reduction round in
 flight — by design the application may be mid-`contribute` on every PE at the
 moment of the cut. The machinery, in the order it fires:
 
@@ -454,12 +466,12 @@ never mark PE 0 for removal.
 
 ## 9. Known limitations
 
-See `RESCALE_KNOWN_ISSUES.md` for the live list. Highlights: only the first
-post-rescale reduction round gets the per-kid gate (pipelined/streamable
-reductions unhandled, R3); nodegroup reductions have no rescale machinery
-(R4); an element that contributes and then migrates inside the evacuation
-window can wedge the spanning round's local gate (R6, unobserved); newcomer
-broadcast-epoch alignment is unaudited under broadcast-across-cut traffic
-(B1). The doomed-exit reduction flush fires only when a departing PE actually
-holds state at the cut — it has been observed firing and passing, but a
-dedicated stress that forces a held partial does not exist yet.
+See `RESCALE_KNOWN_ISSUES.md` for the live list. The 2026-08-26 collective
+gate (R16) retired the reduction entries that used to dominate it: R3, R6
+and the doomed-exit flush concern all described hazards of a round spanning
+the cut, and no round spans the cut any more. What remains: nodegroup
+reductions are neither gated nor asserted (R4); an application whose
+collectives cannot complete at a rescale point will hit the drain ceiling
+and abort with the stuck manager named — that is the stated contract, not a
+bug; and non-collective in-flight state (the reordering hazards in §3) is
+unchanged by the gate.
