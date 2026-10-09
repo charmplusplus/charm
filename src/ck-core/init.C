@@ -489,6 +489,13 @@ static void _seCharmDump(int)
 {
   extern int CkRescaleBuffQLen(void);
   fprintf(stderr, "SEDUMP[%d] _buffQ=%d\n", CkMyPe(), CkRescaleBuffQLen());
+  {
+    QdState *qd = CpvAccess(_qd);
+    fprintf(stderr, "SEDUMP[%d] qd stage=%d created=%lld processed=%lld "
+            "callbacks=%d gated=%d\n", CkMyPe(), qd->getStage(),
+            (long long)qd->getCreated(), (long long)qd->getProcessed(),
+            qd->numCallbacks(), (int)qd->rescaleGated);
+  }
   int numGroups = CkpvAccess(_groupIDTable)->size();
   for (int i = 0; i < numGroups; i++)
   {
@@ -928,6 +935,9 @@ static inline void _processBufferedMsgs(void)
       {
         CmiPrintf("[%d] rescale drain: dropped stale balancer msg (gid %d ep %d)\n",
                   CkMyPe(), g.idx, env->getEpIdx());
+        // Its send was counted, and the outstanding count carried across
+        // the cut includes it: account for it, or QD waits on it forever.
+        CpvAccess(_qd)->process();
         CmiFree(env);
         continue;
       }
@@ -1359,7 +1369,22 @@ extern int _dummy_dq;
 void initQd(char **argv)
 {
 	CpvInitialize(QdState*, _qd);
+#if CMK_SHRINK_EXPAND
+	// A survivor keeps its QdState across the rescale -- pending requests
+	// included -- and restarts the counters from the outstanding count the
+	// exit flush carried. Replacing it would lose the requests and leave the
+	// messages still queued from the old world counted as processed but
+	// never created, so no later QD could ever fire.
+	extern void CkQdRestoreAfterRescale(QdState *);
+	extern void CkQdInstallRescaleHook(void);
+	if (_reuseRegistrationStateOnRestart && CpvAccess(_qd) != NULL)
+		CkQdRestoreAfterRescale(CpvAccess(_qd));
+	else
+		CpvAccess(_qd) = new QdState();
+	CkQdInstallRescaleHook();
+#else
 	CpvAccess(_qd) = new QdState();
+#endif
 	if (CmiMyRank() == 0) {
 #if !defined(CMK_CPV_IS_SMP)
 	CpvAccessOther(_qd, 1) = new QdState(); // for i/o interrupt

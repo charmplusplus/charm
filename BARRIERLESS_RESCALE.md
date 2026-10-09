@@ -48,7 +48,8 @@ subgraph A["PHASE A — APPLICATION RUNNING"]
   A4 --> A5["evacuate-only placement on PE 0 — survivors keep their objects"]
   A5 --> A6["ApplyDecision → migrate doomed-PE objects (anytime migration)"]
   A6 --> A7["MigrationDone barrier"]
-  A7 --> A8["quiet probe: p2p to all PEs, direct reports to PE 0"]
+  A7 --> AG["gate: reduction rounds drain; QD stops starting rounds, new ones wait"]
+  AG --> A8["quiet probe: p2p to all PEs, direct reports to PE 0"]
   A8 --> Q{"sent == arrived for every doomed PE?"}
   Q -- "no · next tick" --> A8
   Q -- "ceiling passed · warn" --> B1
@@ -57,9 +58,8 @@ end
 
 subgraph B["PHASE B — THE CUT"]
   B1["CkArmRescaleCut: publish avail, arm rescale-pending, stash resume cb — nothing saved"]
-  B1 --> B2["ConverseCleanup: doomed PEs flush held reduction state upward, enter pass-through"]
-  B2 --> B3["survivors repoint handlers to buffering"]
-  B3 --> B4["global flush: drain / barrier / allreduce until stable twice — doomed PEs pump"]
+  B1 --> B3["ConverseCleanup: survivors repoint handlers to buffering"]
+  B3 --> B4["global flush: drain / barrier / allreduce until stable twice — doomed PEs pump; carries QD's outstanding count"]
   B4 --> B5["coordinator COMMIT: epoch++, renumber"]
   B5 --> D{"departing?"}
   D -- "yes" --> X["exit(0)"]
@@ -67,14 +67,14 @@ subgraph B["PHASE B — THE CUT"]
 end
 
 subgraph C["PHASE C — RESTORE (survivors)"]
-  B6 --> C1["early init replay: identical handler registration"]
+  B6 --> C1["early init replay: identical handler registration; QD tree rebuilt, counters rebased"]
   C1 --> C2["group resets: reduction trees rebuilt + rebased, locations re-keyed + informed"]
-  C2 --> C3["buffered-message drain: stale-balancer filter, generation translation"]
-  C3 --> C4["re-drive completable reductions"]
-  C4 --> C5["replay deferred rescale request, if any"]
+  C2 --> C3["buffered-message drain: stale-balancer filter"]
+  C3 --> C5["replay deferred rescale request, if any"]
+  C5 --> C4["reopen gates: queued reductions run, pending QD requests get a fresh round"]
 end
 
-C5 --> Z["application continues — it was never suspended"]
+C4 --> Z["application continues — it was never suspended"]
 
 classDef run fill:#E7F2EA,stroke:#2E7D4F,color:#1B1E22
 classDef cut fill:#F7E8E3,stroke:#B3402A,color:#1B1E22
@@ -82,8 +82,8 @@ classDef res fill:#E6EEF5,stroke:#2C5F8A,color:#1B1E22
 classDef dec fill:#F6EDD8,stroke:#B07C10,color:#1B1E22
 classDef term fill:#2E7D4F,stroke:#2E7D4F,color:#FFFFFF
 classDef exit fill:#5C6066,stroke:#5C6066,color:#FFFFFF
-class A1,A2,A3,A4,A5,A6,A7,A8 run
-class B1,B2,B3,B4,B5,B6 cut
+class A1,A2,A3,A4,A5,A6,A7,AG,A8 run
+class B1,B3,B4,B5,B6 cut
 class C1,C2,C3,C4,C5 res
 class Q,D dec
 class Z term
@@ -167,10 +167,35 @@ computing. Messages that arrive for an already-departed element are forwarded
 by the doomed PE's (still live) location layer. The `MigrationDone` barrier
 fires when every ordered migration has landed.
 
+### 2.5a The gate: no reduction round and no QD round crosses the cut
+
+After `MigrationDone`, `CheckForRealloc` broadcasts `RescaleGateClose`.
+Two kinds of distributed protocol state are brought to rest before anything
+moves toward the cut; requests for new instances of either wait behind the
+gate until the restore reopens it.
+
+- **Reductions** (R16 in `RESCALE_KNOWN_ISSUES.md`): every array reduction
+  manager reports the highest round it holds state for, PE 0 raises the
+  gates to the cluster-wide maximum, and the rounds drain to it.
+- **Quiescence detection** (R17): PE 0 — where every QD round starts —
+  stops starting rounds. A `CkStartQD` request that arrives meanwhile is
+  queued, not started. A round already under way is *not* waited for: it
+  advances only as PEs go idle, which in a busy application can mean until
+  the phase's work runs out (measured: 60–250 ms when the first version
+  waited). It is cancelled instead. PE 0 stamps every round with the
+  membership generation, the restore resets every PE's round state, and a
+  message of an older round that turns up later — in flight, or parked on
+  an idle-condition list across the longjmp — is dropped.
+
+`PollRescaleGateDrain` on PE 0 proceeds when the reduction rounds are at
+rest, with a 60 s ceiling that aborts naming the stuck manager. Pending QD
+requests survive the cut in PE 0's `QdState`; §2.8 describes how the counts
+survive with them.
+
 ### 2.6 The quiet drain (replaces the old flat grace)
 
-After `MigrationDone`, `CheckForRealloc` on PE 0 starts the **quiet watch**
-(`StartRescaleQuietWatch`) instead of sleeping a fixed 100 ms. The question
+After the gate drains, `ProceedToRescaleCut` on PE 0 starts the **quiet
+watch** (`StartRescaleQuietWatch`) instead of sleeping a fixed 100 ms. The question
 it answers: *has point-to-point traffic toward every doomed PE drained?* —
 i.e. the forwards and location repairs its evacuated elements left behind
 have all landed.
@@ -223,9 +248,10 @@ saved)`).
 Arming → `WillIbekilled` (each PE learns its new number from the bitmap) →
 `StartCleanup` → `CkCleanup` → reconverse `ConverseCleanup`:
 
-1. **Doomed-exit flush hook** (`CmiRescaleDoomedFlushFn` →
-   `CkRescaleFlushDoomedReductions`): each departing PE forwards every held
-   reduction message to its tree parent — see §4.
+1. *(Retired.)* The doomed-exit reduction flush that used to run here was
+   deleted with the collective gate (§4): no reduction state is held at the
+   cut. Reconverse still offers the hook (`CmiRescaleDoomedFlushFn`);
+   nothing sets it.
 2. **Handler repoint** (`_rescaleExitRepointHandlers`): survivors switch
    `_charmHandlerIdx` to a buffering handler (`_buffQ` survives the longjmp);
    departing PEs keep handlers live so they can still forward.
@@ -236,6 +262,13 @@ Arming → `WillIbekilled` (each PE learns its new number from the bitmap) →
    stray triggers its forward while the transport still includes everyone.
    Counters then reset (`CmiRescaleResetAmCounters`) — a departing process
    takes its share of both sums with it, so zero is the one agreed value.
+   The same allreduce carries a fourth value from Charm++
+   (`CmiRescaleFlushCountFn`): each node's QD created-minus-processed count.
+   Its sum in the converged round — taken over the old world, departing
+   nodes included, with nothing in flight and nothing being delivered — is
+   exactly the number of Charm++ messages still owed processing, all of them
+   now queued on survivors. Reconverse keeps it for the restore
+   (`CmiRescaleFlushCarried`).
 4. **Commit**: node 0 drives the coordinator COMMIT (epoch bump, kill list,
    admissions). Departing processes wait for DIE and exit. Survivors apply
    the membership delta, reconfigure the comm backend, and **longjmp** back
@@ -262,7 +295,13 @@ Arming → `WillIbekilled` (each PE learns its new number from the bitmap) →
 ### 2.8 Restore
 
 Survivors re-run early init (handler registration must replay identically —
-see the init-gating notes in `SHRINK_EXPAND_ARCHITECTURE.md`), then
+see the init-gating notes in `SHRINK_EXPAND_ARCHITECTURE.md`). Early init
+also restores quiescence detection: `initQd` keeps the survivor's `QdState`
+rather than allocating a new one — `CkCoreState` and handlers registered
+with it hold the pointer, and its queue holds the pending requests —
+rebuilds its spanning tree for the new numbering, and restarts its counters:
+zero everywhere except PE 0, which takes the carried outstanding count. QD
+only ever compares cluster-wide sums, so this is exact. Then
 `CkRestartMain` / `CkRecvGroupROData` drives, in order:
 
 1. **Group resets**, per group:
@@ -282,12 +321,15 @@ see the init-gating notes in `SHRINK_EXPAND_ARCHITECTURE.md`), then
    the buffering handler collected since the longjmp landing is delivered —
    after the resets, so location informs repair caches first. A filter drops
    old-world load-balancer protocol fragments (gid = `_lbmgr` /
-   `loadbalancer`); dead-world *location requests* are range-guarded at the
+   `loadbalancer`), counting each as processed for QD — its send is in the
+   carried count; dead-world *location requests* are range-guarded at the
    reply site instead.
-3. **`CkDriveReductionsAfterRescale`**: re-drives any reduction round left
-   completable by the tree shrink (§4).
-4. **Deferred request replay** (`CkArmDeferredRescalePoint`): a rescale
+3. **Deferred request replay** (`CkArmDeferredRescalePoint`): a rescale
    request that arrived mid-rescale starts its round now.
+4. **Gate reopen**: reduction contributions queued behind the gate start
+   (`CkReopenRescaleCollectiveGates`), and PE 0 starts one QD round for every
+   request pending since before the cut or made while the gate was closed
+   (`CkQdReopenAfterRescale`).
 5. Resume: for a barrier-less shrink nothing was ever suspended — the drain
    itself resumes execution. (`_rescaleResumeCb` = `ResumeClients` is
    effectively a no-op here; on expand it is `StartLB`, the populate round.)
@@ -475,3 +517,12 @@ collectives cannot complete at a rescale point will hit the drain ceiling
 and abort with the stuck manager named — that is the stated contract, not a
 bug; and non-collective in-flight state (the reordering hazards in §3) is
 unchanged by the gate.
+
+Quiescence detection (R17, 2026-10-08) now survives the cut: requests are
+kept, a round in progress is cancelled and restarted, and the counters are
+carried. Before that a survivor replaced its `QdState` at restore, losing
+every pending request and leaving the counters permanently unbalanced, so no
+`CkStartQD` after a rescale could ever fire. The carried count needs
+Reconverse; on the UCX machine layer pending requests survive but the
+counters restart from zero, which is exact only if nothing is queued at the
+cut.

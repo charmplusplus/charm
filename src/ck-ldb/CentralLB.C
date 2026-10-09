@@ -1306,6 +1306,10 @@ void CentralLB::CheckForRealloc(){
 void CentralLB::RescaleGateClose()
 {
   extern void CkCloseRescaleCollectiveGates(std::vector<int>&, std::vector<int>&);
+  // Quiescence detection is gated too: PE 0 stops starting rounds. The round
+  // in progress, if any, is not waited for; the cut cancels it (see qd.h).
+  extern void CkQdCloseForRescale(void);
+  CkQdCloseForRescale();
   std::vector<int> gids, rounds;
   CkCloseRescaleCollectiveGates(gids, rounds);
   thisProxy[0].RescaleGateReport((int)gids.size(), gids.data(), rounds.data());

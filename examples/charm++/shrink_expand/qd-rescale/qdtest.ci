@@ -1,0 +1,21 @@
+mainmodule qdtest {
+
+  readonly CProxy_Main mainProxy;
+  readonly int numElems;
+  readonly int tokensPerElem;
+  readonly int hopsPerToken;
+  readonly double hopWorkSec;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void quiet();
+    entry void checked(CkReductionMsg *m);
+  };
+
+  array [1D] Worker {
+    entry Worker();
+    entry void startPhase(int phase);
+    entry void token(int phase, int remaining);
+    entry void report(int phase);
+  };
+};

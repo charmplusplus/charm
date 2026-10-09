@@ -536,6 +536,74 @@ first time ever — **barrier-less 5/5** (4→3→2→3→4 chains, no AtSync in
 application, collective drains of 33–93 ms per rescale with rounds
 genuinely in flight).
 
+### R17. Quiescence detection did not survive a rescale (FIXED 2026-10-08)
+
+Every survivor re-runs `_initCharm` after the longjmp, and `initQd` allocated
+a fresh `QdState` unconditionally. Three consequences, the third the worst:
+
+1. PE 0's queue of pending `CkStartQD` callbacks was discarded, so a request
+   outstanding at the cut never fired.
+2. A detection round in flight at the cut met fresh state in the wrong stage
+   (`_handlePhase2`'s stage assertion; compiled out in production builds, so
+   silent corruption there).
+3. The counters restarted at zero while survivors still held messages
+   created before the cut. Those were later counted as processed against no
+   creation, so the cluster-wide sums could never be equal again: **no QD
+   after any rescale could fire**, request pending at the cut or not, unless
+   nothing at all was queued at the cut.
+
+Reproduced with `examples/charm++/shrink_expand/qd-rescale` (every phase ends
+by QD alone, so a request is always pending): one barrier-less 4→3 shrink,
+COMMIT seen, then no phase ever completed.
+
+Fix:
+- **Requests survive.** A survivor keeps its `QdState` (`initQd` →
+  `CkQdRestoreAfterRescale`); `CkCoreState` and handlers registered with it
+  hold that pointer anyway. The spanning tree is rebuilt for the new
+  numbering.
+- **Rounds are cancelled, not waited for.** At `RescaleGateClose` PE 0 stops
+  starting rounds and queues new requests directly. A round already under
+  way is abandoned: the restore resets every PE's round state, PE 0 stamps
+  each round with the membership generation (`_rescaleGeneration`), and
+  stale round messages are dropped wherever they turn up (Ccd condition
+  lists are thread-local and survive the longjmp, so parked ones do turn
+  up). The first version waited for the round instead and measured 60–250
+  ms of gate drain in a busy application — a QD round advances only as PEs
+  go idle; cancelling brought it back to 0.4–5 ms.
+- **Counts are carried.** Reconverse's exit flush carries a fourth value in
+  its allreduce (`CmiRescaleFlushCountFn`): each node's created-minus-
+  processed. Its sum in the converged round — old world, departing nodes
+  included, nothing in flight — is exactly the number of Charm++ messages
+  still owed processing. After the restore every survivor's counters are
+  zero except PE 0's, which takes that sum (`CmiRescaleFlushCarried`); QD
+  compares only sums, so this is exact.
+- **Deliberate drops are counted.** The restore's filter that drops
+  old-world balancer messages now counts each as processed; otherwise the
+  carried count stays ahead forever and QD never fires. Any future drop
+  site on the rescale path has the same obligation.
+- `CkQdReopenAfterRescale` (next to the collective gates' reopen) starts one
+  fresh round for everything queued.
+
+Any lasting imbalance in either direction makes QD hang rather than fire
+early, so a QD-terminated phase completing after a cut is itself the check
+that the carried count is exact; the test also verifies each phase's token
+count, which catches early firing.
+
+Validated (4 PE, barrier-less, every chain 4→3→2→3→4 with interior holes
+unless noted; a step passes only on a new COMMIT followed by ≥5 more
+QD-terminated phases with exact token counts): long phases 4/4, short
+phases (QD firing every few ms, so the gate window often contains a phase
+boundary) 3/3, `+randomizedqueue 8` 2/2, tail-only 1/1. A traced run showed
+the round in progress cancelled at 3 of 4 cuts, stale phase-0 and phase-1
+messages dropped after them, and 45–73 outstanding messages carried per cut.
+Regressions with the change in: jacobi2d barrier-less 3/3 and boundary mode
+(early release) 3/3, same chains.
+
+Edges: on the UCX machine layer there is no carried count (requests survive,
+counters restart at zero). TreeLB's rescale path bypasses the gate; the
+cancellation and the carried count still apply there, only the stop on new
+rounds before the cut does not.
+
 ### R18. A renumbered survivor's checkpoint writer named a dead PE (FIXED 2026-10-08)
 
 `CkCheckpointWriteMgr` (a nodegroup, kept by survivors across the longjmp)

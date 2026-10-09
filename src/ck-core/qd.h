@@ -80,6 +80,38 @@ class QdState {
       cCreated = 0; cProcessed = 0; cDirty = 0;
       oProcessed = 0;
     }
+    int numCallbacks(void) { return callbacks->length(); }
+
+    // Shrink/expand. A pending QD request survives a rescale; a detection
+    // round does not. When the collective gate closes, PE 0 stops starting
+    // rounds (requests that arrive meanwhile are queued, not started). A
+    // round already under way is not waited for -- it advances only as PEs go
+    // idle, which in a busy application can take until the work runs out --
+    // but cancelled: the restore resets every PE's protocol state, and PE 0
+    // stamps each round with the membership generation, so a message of an
+    // old round that turns up afterwards is dropped. After the restore the
+    // gate reopens and one fresh round starts for whatever is queued. The
+    // member is last so the layout of the fields above, which ck.h reaches
+    // inline, does not move.
+    bool rescaleGated = false;  // PE 0 only
+
+    // Survivor restore. The object itself is kept: CkCoreState and handlers
+    // registered with it hold this pointer, and its callback queue holds the
+    // application's pending requests. Round state is discarded, the spanning
+    // tree is rebuilt for the new numbering, and the counters restart from
+    // the old world's outstanding count (created minus processed, summed over
+    // every PE at the cut), which PE 0 carries alone -- QD only ever compares
+    // sums.
+    void resetForRescale(CmiInt8 outstanding) {
+      stage = 0; nReported = 0;
+      cCreated = 0; cProcessed = 0; cDirty = 0;
+      mCreated = outstanding; mProcessed = 0; oProcessed = 0;
+      oldCount = -1;
+      nChildren = CmiNumSpanTreeChildren(CmiMyPe());
+      parent = CmiSpanTreeParent(CmiMyPe());
+      children.assign(nChildren, 0);
+      if (nChildren != 0) CmiSpanTreeChildren(CmiMyPe(), children.data());
+    }
 };
 
 extern void _qdHandler(envelope *);

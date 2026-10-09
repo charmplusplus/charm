@@ -1182,6 +1182,10 @@ void CkRecvGroupROData(char* msg)
     // steady-state case the ordinary machinery handles.
     extern void CkReopenRescaleCollectiveGates(void);
     CkReopenRescaleCollectiveGates();
+    // Likewise quiescence detection: requests made while the gate was
+    // closed, or pending since before the cut, get a fresh round now.
+    extern void CkQdReopenAfterRescale(void);
+    CkQdReopenAfterRescale();
   }
   set_in_restart(false);
 
