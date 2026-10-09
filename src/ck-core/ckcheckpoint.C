@@ -299,8 +299,12 @@ static FILE* openCheckpointFile(const char *dirname, const char *basename,
 class CkCheckpointWriteMgr : public CBase_CkCheckpointWriteMgr
 {
 private:
-  const int firstPE = CkNodeFirst(CkMyNode());
-  const int nodeSize = CkMyNodeSize();
+  // Refreshed by refreshNodeRange() on every request: a survivor keeps this
+  // nodegroup across a rescale, and a shrink that removes an interior PE
+  // renumbers every PE above it, so a value cached at construction names a PE
+  // of the old world (observed: "Destnode 3 out of range 3" at the next cut).
+  int firstPE = CkNodeFirst(CkMyNode());
+  int nodeSize = CkMyNodeSize();
   int numWriters = CkMyNodeSize();
   int numComplete = 0;
   int index = 0;
@@ -315,6 +319,13 @@ public:
 
   CkCheckpointWriteMgr(CkMigrateMessage* m) : CBase_CkCheckpointWriteMgr(m) {}
 
+  void refreshNodeRange()
+  {
+    firstPE = CkNodeFirst(CkMyNode());
+    nodeSize = CkMyNodeSize();
+    numWriters = std::min(numWriters, nodeSize);
+  }
+
   void Checkpoint(const char* dirname, CkCallback cb, bool requestStatus = false,
                   int writersPerNode = 0)
   {
@@ -322,6 +333,7 @@ public:
     if (inProgress) return;
     inProgress = true;
     numComplete = 0;
+    refreshNodeRange();
 
     if (writersPerNode > 0) numWriters = std::min(writersPerNode, nodeSize);
 
@@ -341,6 +353,7 @@ public:
     if (inProgress) return;
     inProgress = true;
     numComplete = 0;
+    refreshNodeRange();
 
     set_shrinkexpand_exit(true); // Set this flag to indicate that we are in the process of shrinking/expanding
 

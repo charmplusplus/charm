@@ -536,6 +536,16 @@ first time ever — **barrier-less 5/5** (4→3→2→3→4 chains, no AtSync in
 application, collective drains of 33–93 ms per rescale with rounds
 genuinely in flight).
 
+### R18. A renumbered survivor's checkpoint writer named a dead PE (FIXED 2026-10-08)
+
+`CkCheckpointWriteMgr` (a nodegroup, kept by survivors across the longjmp)
+cached `firstPE = CkNodeFirst(CkMyNode())` at construction. A shrink that
+removes an interior PE renumbers every PE above it; at the *next* rescale
+that survivor's `ArmRescaleCut` sent its own checkpoint step to its old
+number — "Destnode 3 out of range 3" on a 4→3 (remove PE 2) → 2 chain.
+Tail-only chains never renumber anyone, which is why earlier campaigns never
+hit it. The node range is now refreshed on every request.
+
 ## Residual failures on long chains (2026-08-25, OPEN)
 
 With R2b, R6b, R7, R8, R10 and the R9 requirement understood, campaigns pass
