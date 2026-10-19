@@ -9,7 +9,7 @@ sssp: sssp.o
 sssp.decl.h: sssp.ci
 	$(CHARMC) sssp.ci
 
-sssp.o: sssp.C sssp.decl.h sssp_types.h
+sssp.o: sssp.C sssp.decl.h sssp_types.h sssp_common.h
 	$(CHARMC) -c sssp.C
 
 clean:

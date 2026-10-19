@@ -1,0 +1,5 @@
+#!/bin/bash
+# Launch sssp_gpu with address-space randomization off; see
+# ../jacobi2d-noatsync/jacobi2d_norand for why every process needs this.
+d="$(cd "$(dirname "$0")" && pwd)"
+exec setarch "$(uname -m)" -R "$d/sssp_gpu" "$@"
