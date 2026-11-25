@@ -725,6 +725,9 @@ extern "C" {
     QdProcess(1);
     LoopBackMsg* recv_msg = (LoopBackMsg*)arg;
     CkRdmaDeviceRecvHandler(recv_msg->msg);
+    // The NcpyOperationInfo copy made for the bounce: nothing keeps it (the
+    // handler reads the op, the context and the registrations out of it).
+    CmiFree(recv_msg->msg);
     CmiFree(recv_msg);
     return NULL;
   }
@@ -1178,6 +1181,7 @@ struct DevicePersistentRdmaCtx {
   CmiNcpyBuffer local_reg;
 };
 static void persistentRdmaDone(DevicePersistentRdmaCtx* ctx);
+static void deviceRecvWatchDrop(DeviceRdmaInfo* info);  // defined by the stall watch below
 
 void CkRdmaDeviceRecvHandler(void* data)
 {
@@ -1290,8 +1294,11 @@ void CkRdmaDeviceRecvHandler(void* data)
 
     enqueueNcpyMessage(op->dest_pe, info->msg);
 
-    // Free RDMA metadata
-    // CmiFree(info);
+    // Free RDMA metadata: the last completion is the last reader of the block
+    // CkRdmaDeviceIssueRgets allocated (it was left commented out here, one
+    // block per cross-host message for the life of the run).
+    deviceRecvWatchDrop(info);
+    CmiFree(info);
   }
 }
 static void deviceRecvWatchDrop(DeviceRdmaInfo* info);  // defined by the stall watch below
