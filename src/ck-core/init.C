@@ -1539,6 +1539,7 @@ void _initCharm(int unused_argc, char **argv)
   device_restage_meta_handler = CmiRegisterHandler((CmiHandler) device_restage_meta_bridge);
   device_restage_put_done_handler = CmiRegisterHandler((CmiHandler) device_restage_put_done_bridge);
   device_forward_redirect_handler = CmiRegisterHandler((CmiHandler) device_forward_redirect_bridge);
+  device_src_release_handler = CmiRegisterHandler((CmiHandler) device_src_release_bridge);
   _deferredMigrateHandlerIdx = CmiRegisterHandler((CmiHandler) _deferredMigrateHandler);
   device_channel_credit_handler = CmiRegisterHandler((CmiHandler) device_channel_credit_bridge);
   device_channel_closing_handler = CmiRegisterHandler((CmiHandler) device_channel_closing_bridge);

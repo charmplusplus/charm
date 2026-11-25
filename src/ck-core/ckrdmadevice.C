@@ -575,6 +575,9 @@ static CmiNcpyBuffer acquireDeviceRegistration(const void* ptr, size_t cnt,
   // The registration spans at least [ptr, ptr+cnt); the transfer must still
   // be sized by the request, not by the registered extent.
   out.cnt = cnt;
+  // The entry owns the registration: a transfer's completion must not release
+  // it (see "Release on completion" below). Eviction does, through the entry.
+  out.deregMode = CMK_BUFFER_NODEREG;
   return out;
 }
 
@@ -592,6 +595,124 @@ void CkRdmaDeviceDropRegistrations(CkLocRec* owner)
       ++it;
     }
   }
+}
+
+// ---- Release on completion -------------------------------------------------
+//
+// Every registration made for one transfer alone -- CmiNcpyBuffer(ptr, cnt)
+// with deregMode CMK_BUFFER_DEREG: a one-shot CkDeviceBuffer's source and
+// destination without the cache or the pool, a correction put's two ends, the
+// local side of a persistent transfer whose endpoint was never opened -- is
+// released when that transfer completes, once, by the process that made it.
+// Before this nothing released them: every freed device buffer that had crossed
+// the network stayed pinned by the NIC, device memory grew by the size of every
+// message on both ends, and long runs ended in "out of device memory" or
+// fi_mr_enable ENOSPC. (Main's charmplusplus/charm#3960/#3961 does the same for
+// its own device path; this branch's paths are separate and never had it.)
+//
+//   destination: released by the receiver where the completion is finished
+//                (CkRdmaDeviceRecvHandler, on the destination PE);
+//   source:      the receiver sends the registration back to the sender's PE
+//                together with the source callback, and the sender releases it
+//                BEFORE firing the callback, so an application that frees or
+//                reuses its buffer on the callback never touches memory the
+//                NIC still has pinned. Sent even when there is no callback.
+//
+// Registrations that outlive a transfer carry CMK_BUFFER_NODEREG and are never
+// released here: a pool arena's (it lives as long as the process) and a cache
+// entry's (released when the entry is evicted: CkRdmaDeviceDropRegistrations,
+// or a larger re-registration in acquireDeviceRegistration).
+static void deviceReleaseAnnounce()
+{
+  static bool done = false;
+  if (!done) {
+    done = true;
+    if (CkMyPe() == 0)
+      CmiPrintf("CkRdmaDevice> per-transfer device RDMA registrations released on completion\n");
+  }
+}
+
+static inline bool deviceRegOwedRelease(bool isRegistered, unsigned short deregMode)
+{
+  return isRegistered && deregMode == CMK_BUFFER_DEREG;
+}
+
+// Receiver -> the PE that registered the source: release it, then fire the
+// source callback that follows the fixed part (cbBytes of a pupped CkCallback).
+struct DeviceSrcReleaseMsg {
+  char header[CmiMsgHeaderSizeBytes];
+  const void* ptr;
+  int pe;
+  unsigned short regMode;
+  int cbBytes;
+  char mr[CMK_NOCOPY_DIRECT_BYTES];   // the layer's handle, as CmiDeregisterMem takes it
+};
+
+extern "C" {
+  int device_src_release_handler;
+  void* device_src_release_bridge(void* arg) {
+    QdProcess(1);   // the QdCreate in deviceReleaseOnCompletion
+    DeviceSrcReleaseMsg* m = (DeviceSrcReleaseMsg*)arg;
+    CmiDeregisterMem(m->ptr, m->mr, m->pe, m->regMode);
+    CkCallback cb(CkCallback::ignore);
+    if (m->cbBytes > 0) {
+      PUP::fromMem p((char*)m + sizeof(DeviceSrcReleaseMsg));
+      p | cb;
+    }
+    CmiFree(m);
+    if (cb.type != CkCallback::ignore) cb.send();
+    return NULL;
+  }
+}
+
+// A local source registration that no network transfer will read: the
+// receiver is in the sender's process (a send made without a confirmed
+// destination, which registers for any process) and copies on the device.
+// The registration is this process's, so release it in place.
+static void deviceReleaseLocalSource(CmiNcpyBuffer& src)
+{
+  if (!deviceRegOwedRelease(src.isRegistered, src.deregMode)) return;
+  if (CmiNodeOf(src.pe) != CmiMyNode()) return;   // not this process's handle
+  deviceReleaseAnnounce();
+  CmiDeregisterMem(src.ptr, src.layerInfo + CmiGetRdmaCommonInfoSize(), src.pe, src.regMode);
+  src.isRegistered = false;
+}
+
+// Receiver: the get described by `info` is complete. Releases the destination
+// here, and owes the source back to its owner together with *src_cb (which is
+// then consumed: deleted and set to NULL, for the owner fires it). Leaves
+// *src_cb alone when the source needs no release.
+static void deviceReleaseOnCompletion(NcpyOperationInfo* info, CkCallback** src_cb)
+{
+  if (deviceRegOwedRelease(info->isDestRegistered, info->destDeregMode)) {
+    deviceReleaseAnnounce();
+    CmiDeregisterMem(info->destPtr, info->destLayerInfo + CmiGetRdmaCommonInfoSize(),
+                     info->destPe, info->destRegMode);
+    info->isDestRegistered = 0;
+  }
+  if (!deviceRegOwedRelease(info->isSrcRegistered, info->srcDeregMode)) return;
+  deviceReleaseAnnounce();
+  CkCallback* cb = (src_cb != NULL) ? *src_cb : NULL;
+  int cbBytes = 0;
+  if (cb != NULL) { PUP::sizer s; s | *cb; cbBytes = (int)s.size(); }
+  const int bytes = (int)sizeof(DeviceSrcReleaseMsg) + cbBytes;
+  DeviceSrcReleaseMsg* m = (DeviceSrcReleaseMsg*)CmiAlloc(bytes);
+  CmiEnforce(m);
+  m->ptr = info->srcPtr;
+  m->pe = info->srcPe;
+  m->regMode = info->srcRegMode;
+  m->cbBytes = cbBytes;
+  memcpy(m->mr, info->srcLayerInfo + CmiGetRdmaCommonInfoSize(), CMK_NOCOPY_DIRECT_BYTES);
+  if (cb != NULL) {
+    PUP::toMem p((char*)m + sizeof(DeviceSrcReleaseMsg));
+    p | *cb;
+    delete cb;
+    *src_cb = NULL;
+  }
+  info->isSrcRegistered = 0;
+  CmiSetHandler(m, device_src_release_handler);
+  QdCreate(1);   // matched in device_src_release_bridge
+  CmiSyncSendAndFree(info->srcPe, bytes, (char*)m);
 }
 
 struct LoopBackMsg {
@@ -612,7 +733,7 @@ extern "C" {
 }
 
 // Sender side of a correction put; defined with the rest of the protocol below.
-static void notifyDeviceRestagePut(int dest_pe, void* dest_op);
+static void notifyDeviceRestagePut(NcpyOperationInfo* info);
 
 // Neither completion handler below releases the migration stand-downs the
 // message's receives took: those release when the completion message itself
@@ -1050,6 +1171,11 @@ struct DevicePersistentRdmaCtx {
   void* hdr_dst;                 // and a copy of the region's registration block
   const void* hdr_dst_layer;
   std::array<char, CMK_NOCOPY_DIRECT_BYTES> hdr_dst_layer_copy;
+  // The initiator's registration of its own buffer, when it was taken for this
+  // transfer alone (persistentLocalRegistration on an endpoint never opened):
+  // released by persistentRdmaDone once every chunk has completed.
+  bool release_local;   // value-initialised (false) by the aggregate initialisers below
+  CmiNcpyBuffer local_reg;
 };
 static void persistentRdmaDone(DevicePersistentRdmaCtx* ctx);
 
@@ -1086,8 +1212,18 @@ void CkRdmaDeviceRecvHandler(void* data)
     // followed here -- so tell the receiver the payload has landed and let it
     // resolve the op. destPe is a plain int in the ncpyOpInfo, so it is the one
     // piece of the destination that is safe to read from this side.
-    notifyDeviceRestagePut(ncpy_op_info->destPe,
-                           ncpy_op_info->deviceRdmaOpInfo);
+    //
+    // The source was registered for this put alone (issueDeviceRestagePut) in
+    // this process: release it now. The destination's registration is the
+    // receiver's, and goes back to it with the notification.
+    if (deviceRegOwedRelease(ncpy_op_info->isSrcRegistered, ncpy_op_info->srcDeregMode)) {
+      deviceReleaseAnnounce();
+      CmiDeregisterMem(ncpy_op_info->srcPtr,
+                       ncpy_op_info->srcLayerInfo + CmiGetRdmaCommonInfoSize(),
+                       ncpy_op_info->srcPe, ncpy_op_info->srcRegMode);
+      ncpy_op_info->isSrcRegistered = 0;
+    }
+    notifyDeviceRestagePut(ncpy_op_info);
     return;
   }
 
@@ -1097,6 +1233,9 @@ void CkRdmaDeviceRecvHandler(void* data)
         int infoSize = ncpy_op_info->ncpyOpInfoSize;
         NcpyOperationInfo* copy = (NcpyOperationInfo*)CmiAlloc(infoSize);
         memcpy(copy, ncpy_op_info, infoSize);
+        // The copy's layer-info pointers still point into the original, which
+        // the layer frees once this returns; the release below reads them.
+        resetNcpyOpInfoPointers(copy);
 
         LoopBackMsg* conv_msg = (LoopBackMsg*)CmiAlloc(sizeof(LoopBackMsg));
         conv_msg->msg = copy;
@@ -1109,6 +1248,16 @@ void CkRdmaDeviceRecvHandler(void* data)
 
   QdProcess(1);
   DeviceRdmaInfo* info = op->info;
+
+  // The get is complete: release its per-transfer registrations, here on the
+  // destination PE, exactly once (a bounced completion is released only by
+  // its copy, on arrival here). A source owed back to the sender takes the
+  // source callback with it, so the sender releases before the callback.
+  {
+    CkCallback* src_cb = (CkCallback*)op->src_cb;
+    deviceReleaseOnCompletion(ncpy_op_info, &src_cb);
+    op->src_cb = src_cb;
+  }
 
   // Invoke source callbacks
   if (op->src_cb) {
@@ -1359,6 +1508,10 @@ static void persistentStreamCallbacks(hapiStream_t stream, CkDevicePersistent& a
 static void persistentRdmaDone(DevicePersistentRdmaCtx* ctx) {
   if (--ctx->remaining > 0) return;   // more chunks of this transfer in flight
   QdProcess(1);   // raised when the transfer was requested
+  if (ctx->release_local) {
+    deviceReleaseAnnounce();
+    ctx->local_reg.deregisterMem();
+  }
   if (ctx->local_cb.type != CkCallback::ignore) ctx->local_cb.send(ctx->local_msg);
   if (ctx->remote_cb.type != CkCallback::ignore) ctx->remote_cb.send(ctx->remote_msg);
   delete ctx;
@@ -1412,10 +1565,18 @@ static int persistentPutChunks() {
 
 // The initiator's registration of its own buffer: the one taken at open(), or
 // one taken now for a buffer that was never opened (a send buffer that no peer
-// addresses need not be).
+// addresses need not be). One taken now for this transfer alone is released
+// when the transfer completes (noteLocalRegistration).
 static CmiNcpyBuffer persistentLocalRegistration(CkDevicePersistent& e) {
   if (e.rdma_registered) return e.rdma;
   return acquireDeviceRegistration(e.ptr, e.cnt, nullptr);
+}
+static void noteLocalRegistration(DevicePersistentRdmaCtx* ctx, const CkDevicePersistent& e,
+                                  const CmiNcpyBuffer& reg) {
+  if (!e.rdma_registered && deviceRegOwedRelease(reg.isRegistered, reg.deregMode)) {
+    ctx->release_local = true;
+    ctx->local_reg = reg;
+  }
 }
 
 CkDeviceStatus CkDevicePersistent::get(CkDevicePersistent& src) {
@@ -1448,6 +1609,7 @@ CkDeviceStatus CkDevicePersistent::get(CkDevicePersistent& src) {
     CmiNcpyBuffer src_ncpy = src.rdma;
     src_ncpy.cnt = src.cnt;
     DevicePersistentRdmaCtx* ctx = persistentRdmaBegin(*this, src);
+    noteLocalRegistration(ctx, *this, dst_ncpy);
     ctx->info = dst_ncpy.createNcpyOpInfo(src_ncpy, dst_ncpy, /*ackSize=*/0, NULL, NULL,
                                           /*rootNode=*/-1, CMK_DEVICE_PERSISTENT_OP, ctx);
     CmiIssueRget(ctx->info);
@@ -1484,6 +1646,7 @@ CkDeviceStatus CkDevicePersistent::put(CkDevicePersistent& dst) {
     CmiNcpyBuffer dst_ncpy = dst.rdma;
     dst_ncpy.cnt = cnt;
     DevicePersistentRdmaCtx* ctx = persistentRdmaBegin(*this, dst);
+    noteLocalRegistration(ctx, *this, src_ncpy);
     if (DeviceChannelSignalReq* rq = device_channel_signal_req) {
       // The channel asked for the note as immediate data: the header goes by
       // a raw put from this PE's ring to the owner process's header region.
@@ -5025,6 +5188,13 @@ struct DeviceRestageMeta {         // sender -> receiver, same node
 struct DeviceRestagePutDone {      // sender -> receiver, inter-node put
   char header[CmiMsgHeaderSizeBytes];
   void* dest_op;                   // receiver's DeviceRdmaOp*
+  // The landing buffer's registration, made by the receiver for this put
+  // alone (requestDeviceRestage): released there on arrival.
+  bool dest_release;
+  const void* dest_ptr;
+  int dest_reg_pe;
+  unsigned short dest_reg_mode;
+  char dest_mr[CMK_NOCOPY_DIRECT_BYTES];
 };
 
 extern "C" {
@@ -5039,11 +5209,17 @@ extern "C" {
 // then, from the local write completion, sends a FIN carrying the receiver's
 // context pointer -- ordering the notification behind the payload by waiting
 // for the write rather than by trusting the network to order two operations.
-static void notifyDeviceRestagePut(int dest_pe, void* dest_op)
+static void notifyDeviceRestagePut(NcpyOperationInfo* info)
 {
+  const int dest_pe = info->destPe;
   auto* m = (DeviceRestagePutDone*)CmiAlloc(sizeof(DeviceRestagePutDone));
   CmiEnforce(m);
-  m->dest_op = dest_op;
+  m->dest_op = info->deviceRdmaOpInfo;
+  m->dest_release = deviceRegOwedRelease(info->isDestRegistered, info->destDeregMode);
+  m->dest_ptr = info->destPtr;
+  m->dest_reg_pe = info->destPe;
+  m->dest_reg_mode = info->destRegMode;
+  memcpy(m->dest_mr, info->destLayerInfo + CmiGetRdmaCommonInfoSize(), CMK_NOCOPY_DIRECT_BYTES);
   // No QdCreate: the count raised before the put is still outstanding and is
   // handed to this message, so quiescence stays blocked across the whole
   // correction rather than reopening between the write and the notification.
@@ -5057,6 +5233,11 @@ extern "C" void* device_restage_put_done_bridge(void* arg)
 {
   QdProcess(1);
   auto* m = (DeviceRestagePutDone*)arg;
+  // The put has landed: the landing buffer's registration is done with.
+  if (m->dest_release) {
+    deviceReleaseAnnounce();
+    CmiDeregisterMem(m->dest_ptr, m->dest_mr, m->dest_reg_pe, m->dest_reg_mode);
+  }
   // No stand-down release here: it happens when the completion message is
   // freed (CkRdmaDeviceMsgFreed), the same as an uncorrected receive, so a
   // corrected op must not release a second time.
@@ -5954,6 +6135,9 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
     if (mode == CkNcpyModeDevice::MEMCPY && !sender_exported) {
       // Same process: the copy is issued by deviceRecvIssue once the sender's
       // producing work and the destination's earlier work are both complete.
+      // A sender with no confirmed destination registered its buffer for a
+      // network read that will not happen (the copy below is on the device).
+      deviceReleaseLocalSource(source.lci_ncpy_buffer);
       deviceRecvNoteDestination(save_op, postStructs[i]);
       DeviceRecvPending pr;
       pr.op = &save_op;
@@ -6255,6 +6439,7 @@ bool CkRdmaDeviceStageParked(envelope* env)
       op.ipc_event_idx = source.event_idx;
     }
     if (mode == CkNcpyModeDevice::MEMCPY && !sender_exported) {
+      deviceReleaseLocalSource(source.lci_ncpy_buffer);   // as in CkRdmaDeviceIssueRgets
       if (source.memcpy_event != NULL)
         hapiCheck(hapiStreamWaitEvent(st, (hapiEvent_t)source.memcpy_event, 0));
       hapiCheck(hapiMemcpyAsync((void*)dest.ptr, source.ptr, dest.cnt, hapiMemcpyDefault, st));

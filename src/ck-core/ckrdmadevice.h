@@ -548,6 +548,10 @@ extern "C" {
   void* device_restage_req_bridge(void* arg);
   void* device_restage_meta_bridge(void* arg);
   void* device_restage_put_done_bridge(void* arg);
+  // Release on completion: the receiver hands a per-transfer source
+  // registration back to the PE that made it (see ckrdmadevice.C).
+  void* device_src_release_bridge(void* arg);
+  extern int device_src_release_handler;
   extern int device_restage_req_handler;
   extern int device_restage_meta_handler;
   extern int device_restage_put_done_handler;
