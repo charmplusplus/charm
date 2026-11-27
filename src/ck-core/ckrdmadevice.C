@@ -188,7 +188,26 @@ void zcRecordRecvTime(int slot, size_t bytes, double seconds);
 struct DeviceMrEntry {
   CmiNcpyBuffer reg;   // registered once; copies differ only in ref and cnt
   CkLocRec* owner;     // whose migration retires this entry
+  unsigned long long alloc_id;   // the allocation it was taken on (deviceAllocId), 0 if unknown
 };
+
+// The driver's id of the allocation holding p: unique for the life of the
+// process, so a freed-and-reallocated address gets a new one. 0 when unknown.
+// The cache keys by address, and CUDA hands a freed address out again; without
+// this a new allocation at a cached address reused the old allocation's
+// registration -- pages the NIC pinned before the free -- and a receiver read
+// stale bytes (devxfer fresh buffers under CHARM_DEVICE_MR_CACHE, 2026-11-26).
+#if !CMK_HIP
+#include <cuda.h>
+static unsigned long long deviceAllocId(const void* p)
+{
+  unsigned long long id = 0;
+  if (cuPointerGetAttribute(&id, CU_POINTER_ATTRIBUTE_BUFFER_ID, (CUdeviceptr)p) != CUDA_SUCCESS) return 0;
+  return id;
+}
+#else
+static unsigned long long deviceAllocId(const void*) { return 0; }
+#endif
 
 // Keyed by pointer alone, not (ptr, cnt): the particle-exchange pattern sends
 // from a fixed buffer with a different count every iteration, and a
@@ -552,11 +571,21 @@ static CmiNcpyBuffer acquireDeviceRegistration(const void* ptr, size_t cnt,
   DeviceMrCache* cache = CkpvAccess(device_mr_cache);
   if (cache == NULL) return CmiNcpyBuffer(ptr, cnt);
 
+  const unsigned long long alloc_id = deviceAllocId(ptr);
   auto it = cache->find(ptr);
+  if (it != cache->end() && it->second.alloc_id != alloc_id) {
+    // The cached allocation was freed and this address handed out again: its
+    // registration names the old pages. Nothing may still be reading a freed
+    // buffer, so release it and register the new allocation.
+    it->second.reg.deregisterMem();
+    cache->erase(it);
+    it = cache->end();
+  }
   if (it == cache->end()) {
     DeviceMrEntry entry;
     entry.reg = CmiNcpyBuffer(ptr, cnt);   // the one real registration
     entry.owner = owner;
+    entry.alloc_id = alloc_id;
     it = cache->emplace(ptr, entry).first;
   } else {
     if (cnt > it->second.reg.cnt) {
