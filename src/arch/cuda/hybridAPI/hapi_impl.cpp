@@ -1193,6 +1193,13 @@ void hapiPrepareCuptiLoads(uint64_t epoch) {
   gm.cupti_loads_epoch_ = epoch;
 }
 
+void hapiCuptiRoundOver() {
+  GPUManager& gm = CsvAccess(gpu_manager);
+  std::lock_guard<std::mutex> lk(gm.cupti_prepare_lock_);
+  gm.cupti_loads_ready_ = false;
+  gm.cupti_loads_epoch_ = 0;
+}
+
 void hapiClearCuptiData() {
   GPUManager& gm = CsvAccess(gpu_manager);
   // Same lock as hapiPrepareCuptiLoads: this drops the maps that function
@@ -1216,6 +1223,7 @@ void hapiProcessCuptiBuffers() {}
 void hapiNormalizeCuptiLoads() {}
 void hapiPrepareCuptiLoads(uint64_t epoch) {}
 void hapiClearCuptiData() {}
+void hapiCuptiRoundOver() {}
 
 #endif /* HAPI_CUPTI_LB */
 

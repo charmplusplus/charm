@@ -520,9 +520,9 @@ void MetaBalancer::ContributeStats(int it_n) {
 
 #if CMK_GPU
   if (report_device) {
-    // Cumulative since the last hapiClearCuptiData, so what is read here is this
-    // PE's share of its device's load over the whole window since the last LB
-    // round -- exactly the quantity whose max/avg across devices we want.
+    // Built once per sample per process (the epoch), from the records since the
+    // process's previous build -- its previous sample or LB round -- so what is
+    // read here is this PE's share of its device's load over that window.
     hapiPrepareCuptiLoads((uint64_t)it_n);
     lbmanager->SetObjGPULoad(CsvAccess(gpu_manager).cupti_obj_norm_load_);
     lb_data[METALB_DEV_BASE] = metalbDevIdToSlot(metalbMyDeviceId());

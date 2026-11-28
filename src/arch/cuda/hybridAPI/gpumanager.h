@@ -257,7 +257,7 @@ struct GPUManager {
   // can: a PE waiting here waits on a PE that is running, not on one that has
   // yet to arrive.
   std::mutex cupti_prepare_lock_;
-  // Set once this round's loads are built; cleared by hapiClearCuptiData.
+  // Set once this round's loads are built; cleared by hapiCuptiRoundOver.
   bool cupti_loads_ready_ = false;
   // Epoch the built loads correspond to, so a second caller in the same round
   // reads what the first built instead of rebuilding it.

@@ -1308,6 +1308,11 @@ void CentralLB::MigrationDoneImpl (int balancing)
   migrates_expected = -1;
   // clear load stats
   if (balancing) lbmgr->ClearLoads();
+#if CMK_CUDA
+  // Every PE of the process read this round's GPU loads before its stats left
+  // (gpuLoadsReady), so the next round can build its own.
+  if (CkMyRank() == 0) hapiCuptiRoundOver();
+#endif
   // Increment to next step
   lbmgr->incStep();
 	DEBUGF(("[%d] Incrementing Step %d \n",CkMyPe(),step()));
