@@ -53,22 +53,37 @@ public:
     // double utilization;
     int pe;			// processor id
     bool available;
-#if CMK_CUDA
+#if CMK_GPU
+    // Device memory as the memory contract reads it (hapiLBDeviceMemory):
+    // free device bytes; this process's free pool bytes on the device (or the
+    // +gpulbbuffer region's, without the pool); the pool's arena quantum (0
+    // without it); the pool's capacity on the device, free or not, which the
+    // contract's reserve is measured against (0: not reported; format 6); and
+    // the IPC event slots a batch may use from this PE.
+    size_t gpu_mem_remaining;
+    size_t pool_buff_mem_remaining;
+    size_t gpu_pool_arena_bytes;
+    size_t gpu_pool_capacity_bytes;
+    int gpu_ipc_slots;
+#endif
     /// GPU this PE is mapped to, as (physical node id << 32 | device index),
     /// so that the same physical device is one value across every process that
-    /// shares it. -1 when this PE has no GPU. PEs with equal values form the
-    /// GPU group a GPU-aware strategy balances across.
+    /// shares it. -1 when this PE has no GPU, and on every PE of a build
+    /// without one, so a strategy that groups PEs by device sees one group.
+    /// PEs with equal values form the GPU group a GPU-aware strategy balances
+    /// across.
     uint64_t gpu_device_id;
     /// SM count of that GPU, 0 if it could not be queried.
     int gpu_total_sms;
-#endif
     ProcStats(): n_objs(0), pe_speed(1), total_walltime(0.0), idletime(0.0),
 #if CMK_LB_CPUTIMER
 		 total_cputime(0.0), bg_cputime(0.0),
 #endif
-#if CMK_CUDA
-		 gpu_device_id((uint64_t)-1), gpu_total_sms(0),
+#if CMK_GPU
+		 gpu_mem_remaining(0), pool_buff_mem_remaining(0),
+		 gpu_pool_arena_bytes(0), gpu_pool_capacity_bytes(0), gpu_ipc_slots(0),
 #endif
+		 gpu_device_id((uint64_t)-1), gpu_total_sms(0),
 	   	 bg_walltime(0.0), pe(-1), available(true) {}
     inline void clearBgLoad() {
       idletime = bg_walltime = 
@@ -91,9 +106,15 @@ public:
       }
       p|available; p|n_objs;
       if (_lb_args.lbversion()>=2) p|pe;
-#if CMK_CUDA
+#if CMK_GPU
       p|gpu_device_id;
       p|gpu_total_sms;
+      // Format 5 adds the device memory the contract reads; format 6 the pool's capacity.
+      if (_lb_args.lbversion() > 4) {
+        p|gpu_mem_remaining; p|pool_buff_mem_remaining;
+        p|gpu_pool_arena_bytes; p|gpu_ipc_slots;
+      }
+      if (_lb_args.lbversion() > 5) p|gpu_pool_capacity_bytes;
 #endif
     }
   };
@@ -242,6 +263,10 @@ public:
   // The PE that runs the next centralized step, carried so the scatter needs
   // nothing from the broadcast it replaces.
   int next_lb;
+  // Batched migration execution (the memory contract's I-batch): which batch
+  // of the step's decision this message carries, out of how many.
+  int lb_batch;
+  int lb_nbatches;
   // Arrivals the balancer holds its barrier for, and arrivals it does not,
   // per PE in the span.
   int *numMigratesPerPe;
@@ -253,6 +278,8 @@ public:
     firstPeInSpan = firstPe;
     lastPeInSpan = lastPe;
     next_lb = 0;
+    lb_batch = 0;
+    lb_nbatches = 1;
   }
 };
 
@@ -273,12 +300,19 @@ public:
 
   double * expectedLoad;	// expected load for future
 
+  // Batched migration execution (the memory contract's I-batch): which batch
+  // of the step's decision this message carries, out of how many.
+  int lb_batch;
+  int lb_nbatches;
+
 public:
-  LBMigrateMsg(): level(0), n_moves(0), next_lb(0) {}
+  LBMigrateMsg(): level(0), n_moves(0), next_lb(0), lb_batch(0), lb_nbatches(1) {}
   void pup(PUP::er &p) {
     int i;
     p | level;
     p | n_moves;
+    p | lb_batch;
+    p | lb_nbatches;
     // Warning: it relies on the fact that the message has been allocated already
     // with the correct number of moves!
     p | next_lb;

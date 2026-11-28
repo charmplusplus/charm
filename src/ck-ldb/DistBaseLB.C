@@ -7,7 +7,17 @@
 #include "DistBaseLB.h"
 #include "DistBaseLB.def.h"
 
+#if CMK_CUDA
+#include "hapi.h"
+#include "gpumanager.h"
+CsvExtern(GPUManager, gpu_manager);
+#endif
+
 #define  DEBUGF(x)      // CmiPrintf x;
+
+#if CMK_GLOBAL_LOCATION_UPDATE
+extern void UpdateLocation(MigrateInfo& migData);
+#endif
 
 void DistBaseLB::barrierDone() {
 #if CMK_LBDB_ON
@@ -43,6 +53,36 @@ void DistBaseLB::barrierDone() {
     }
   }
 
+#if CMK_CUDA
+  // Turn the CUPTI kernel timeline into a per-object GPU load before
+  // AssembleStats copies object data out of the LB database, as
+  // CentralLB::InvokeLB does; without it LDObjData::gpuTime is zero for every
+  // distributed strategy, and a device-bound application's load is invisible
+  // because the host only enqueues kernels.
+  //
+  // Built by the LAST PE of the process to get here, not the first: this
+  // barrier fires when this PE's own objects are at AtSync, but the records
+  // are shared by the whole process, and a drain by the first arrival drops
+  // every kernel the other PEs' objects were still finishing. The earlier
+  // arrivals continue from gpuLoadsReady.
+  if (!hapiCuptiArrive((uint64_t)step(), CkNodeSize(CkMyNode()))) return;
+  hapiPrepareCuptiLoads();
+  const int first = CkNodeFirst(CkMyNode());
+  for (int r = 0; r < CkNodeSize(CkMyNode()); r++)
+    thisProxy[first + r].gpuLoadsReady();
+#else
+  gpuLoadsReady();
+#endif
+#endif
+}
+
+// The round's GPU loads exist (or there are none to build): copy this PE's
+// share out, assemble its stats and start the strategy.
+void DistBaseLB::gpuLoadsReady() {
+#if CMK_LBDB_ON
+#if CMK_CUDA
+  lbmgr->SetObjGPULoad(CsvAccess(gpu_manager).cupti_obj_norm_load_);
+#endif
   AssembleStats();
   thisProxy[CkMyPe()].LoadBalance();
 #endif
@@ -103,6 +143,12 @@ void DistBaseLB::AssembleStats() {
   lbmgr->IdleTime(&myStats.idletime);
 
   myStats.move = true; 
+
+#if CMK_CUDA
+  hapiLBDeviceMemory(&myStats.gpu_mem_remaining, &myStats.pool_buff_mem_remaining,
+                     &myStats.gpu_pool_arena_bytes, &myStats.gpu_ipc_slots);
+  myStats.gpu_pool_capacity_bytes = hapiLBDevicePoolCapacity();
+#endif
 
   myStats.objData.clear();
   myStats.objData.resize(lbmgr->GetObjDataSz());
@@ -192,6 +238,10 @@ void DistBaseLB::ProcessMigrationDecision(LBMigrateMsg *migrateMsg) {
     }
   }
 
+#if CMK_GLOBAL_LOCATION_UPDATE
+  BroadcastLocationUpdate(migrateMsg);
+#endif
+
   if (CkMyPe() == 0) {
     double strat_end_time = CkWallTimer();
     if (_lb_args.debug())
@@ -200,8 +250,9 @@ void DistBaseLB::ProcessMigrationDecision(LBMigrateMsg *migrateMsg) {
   }
 
   // The message is this function's to free: its caller builds it, hands it
-  // over and forgets it. Freed before MigrationDone, which can run the whole
-  // tail of the step.
+  // over and forgets it, and BroadcastLocationUpdate above copies rather than
+  // keeping it. Freed before MigrationDone, which can run the whole tail of
+  // the step.
   delete migrateMsg;
 
   if (ledger) {
@@ -221,6 +272,33 @@ void DistBaseLB::ProcessMigrationDecision(LBMigrateMsg *migrateMsg) {
 #endif
 }
 
+#if CMK_GLOBAL_LOCATION_UPDATE
+// Each PE only knows the moves it is the source of -- there is no global move
+// list to hand a bystander PE the way CentralLB::ReceiveMigration does. So the
+// source broadcasts its own moves, and every PE that is neither the source nor
+// the destination of a given move (the migration mechanics already update
+// those two directly) refreshes its cache for it.
+void DistBaseLB::BroadcastLocationUpdate(LBMigrateMsg* migrateMsg) {
+  if (migrateMsg->n_moves == 0) return;
+  void* copy = CkCopyMsg((void**)&migrateMsg);
+  thisProxy.ReceiveLocationUpdate((LBMigrateMsg*)copy);
+}
+
+#endif
+
+void DistBaseLB::ReceiveLocationUpdate(LBMigrateMsg* msg) {
+#if CMK_GLOBAL_LOCATION_UPDATE
+  const int me = CkMyPe();
+  for (int i = 0; i < msg->n_moves; i++) {
+    MigrateInfo& move = msg->moves[i];
+    if (move.from_pe != me && move.to_pe != me) {
+      UpdateLocation(move);
+    }
+  }
+#endif
+  delete msg;
+}
+
 void DistBaseLB::MigrationDone(int balancing) {
 #if CMK_LBDB_ON
   // Reset the lb_started flag to indicate that the lb is done
@@ -228,6 +306,11 @@ void DistBaseLB::MigrationDone(int balancing) {
   // Increment to next step
   lbmgr->incStep();
   lbmgr->ClearLoads();
+#if CMK_CUDA
+  // Every PE of the process read this round's GPU loads before its strategy
+  // started (gpuLoadsReady), so the next round can build its own.
+  if (CkMyRank() == 0) hapiCuptiRoundOver();
+#endif
 
   // if sync resume invoke a barrier
   if (balancing && _lb_args.syncResume()) {

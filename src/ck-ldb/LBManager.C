@@ -32,6 +32,17 @@ static int pendingAsyncRequest = -1;
 
 CkpvDeclare(LBUserDataLayout, lbobjdatalayout);
 CkpvDeclare(int, _lb_obj_index);
+// The per-object device footprint slot the memory contract reads, as a plain
+// global: every PE registers the layout in the same order, so the value is
+// identical on all of them, and a strategy helper thread has no Ckpv to read.
+// -1 while no footprint producer has registered one; the contract then prices
+// every object at its serialized device size (LBMemoryModel::footprint).
+static std::atomic<int> _lb_obj_index_any{-1};
+int lbObjFootprintSlot() { return _lb_obj_index_any.load(std::memory_order_relaxed); }
+void lbSetObjFootprintSlot(int slot) { _lb_obj_index_any.store(slot, std::memory_order_relaxed); }
+// Which load the group dimension carries this step (LBLoadDim.h): 0 device
+// time, 1 driver time. Process-wide; set by the resolvers on the deciding PE.
+int _lb_groupDimLaunch = 0;
 
 CkpvDeclare(bool, lbmanagerInited); /**< true if lbdatabase is inited */
 CkpvDeclare(int, _lbStepRequested);
@@ -214,6 +225,15 @@ void _loadbalancerInit()
   CkpvInitialize(LBUserDataLayout, lbobjdatalayout);
   CkpvInitialize(int, _lb_obj_index);
   CkpvAccess(_lb_obj_index) = -1;
+#if CMK_GPU
+  // Per-object device footprint slot of the LB memory contract
+  // (LBMemoryContract.h). Registered here, not in a balancer's initLB: every
+  // balancer family reads it, and layout claims must precede object
+  // registration. A slot nothing writes reads as zero, and every reader
+  // floors it at the object's staged size.
+  CkpvAccess(_lb_obj_index) = LBRegisterObjUserData(sizeof(size_t));
+  lbSetObjFootprintSlot(CkpvAccess(_lb_obj_index));
+#endif
 
   char** argv = CkGetArgv();
   char* balancer = NULL;
@@ -475,6 +495,20 @@ void _loadbalancerInit()
   if(CkMyPe()==0 && lbcommOff)
     CmiPrintf("Warning: Ignoring the deprecated +LBCommOff option as communication is off by default.\n");
 
+  _lb_args.diffusionGpuDim() = CmiGetArgFlagDesc(
+      argv, "+LBDiffusionGpuDim",
+      "Balance device occupancy across nodes/GPU groups (default: whichever dimension binds)");
+  _lb_args.diffusionHostDim() = CmiGetArgFlagDesc(
+      argv, "+LBDiffusionHostDim",
+      "Balance host time across nodes/GPU groups (default: whichever dimension binds)");
+  CmiGetArgDoubleDesc(argv, "+LBLoadVectorAbove", &_lb_args.loadVectorAbove(),
+                      "Balance both load dimensions (host time and device occupancy) when neither "
+                      "has slack below this fraction of the binding one (default 0.5; >1 never)");
+  // Transfer-cost table for MetisLB's cross-group edges; without it, the
+  // built-in table.
+  CmiGetArgStringDesc(argv, "+LBCostConfig", (char**)&_lb_args.costConfig(),
+                      "Path to the transfer-cost table MetisLB prices cross-group edges with");
+
   // set alpha and beta
   _lb_args.alpha() = PER_MESSAGE_SEND_OVERHEAD_DEFAULT;
   _lb_args.beta() = PER_BYTE_SEND_OVERHEAD_DEFAULT;
@@ -562,6 +596,10 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBOff");
   _registerCommandLineOpt("+LBCommOn");
   _registerCommandLineOpt("+LBCommOff");
+  _registerCommandLineOpt("+LBDiffusionGpuDim");
+  _registerCommandLineOpt("+LBDiffusionHostDim");
+  _registerCommandLineOpt("+LBLoadVectorAbove");
+  _registerCommandLineOpt("+LBCostConfig");
   _registerCommandLineOpt("+MetaLB");
   _registerCommandLineOpt("+MetaLBGpuTrigger");
   _registerCommandLineOpt("+MetaLBGpuTolerance");
