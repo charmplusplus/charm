@@ -26,8 +26,8 @@ void LBObjLoadsCcsHandler(char* msg);
 
 CkGroupID _lbmgr;
 // CkLBSetAsync called before the LBManager group exists (see LBMgrInit):
-// remembered here and broadcast once it does.
-static bool lbmgrCreated = false;
+// remembered here and broadcast once it does. Whether it exists is whether the
+// readonly _lbmgr is set, which a restart restores before any user code runs.
 static int pendingAsyncRequest = -1;
 
 CkpvDeclare(LBUserDataLayout, lbobjdatalayout);
@@ -163,7 +163,6 @@ LBMgrInit::LBMgrInit(CkArgMsg* m)
 {
 #if CMK_LBDB_ON
   _lbmgr = CProxy_LBManager::ckNew();
-  lbmgrCreated = true;
   // An application main chare that ran before this one asked for asynchronous
   // balancing: tell every PE now that the group exists.
   if (pendingAsyncRequest >= 0)
@@ -890,9 +889,14 @@ void LBManager::maybeFireLedger()
 void LBManager::ledgerWatch(void* arg)
 {
   LBManager* mgr = (LBManager*)arg;
-  if (!mgr->ledgerActive || mgr->ledgerEntries.empty()) return;
+  if (!mgr->ledgerActive || mgr->ledgerEntries.empty() || quietModeRequested) return;
+  // A slow step is not a stuck one: without +LBDebug the report waits two
+  // minutes, then repeats every minute while the ledger does not drain.
   const double now = CkWallTimer();
-  if (now - mgr->ledgerLastWarn < 10.0) return;
+  const double first = _lb_args.debug() ? 10.0 : 120.0;
+  const double every = _lb_args.debug() ? 10.0 : 60.0;
+  if (now - mgr->ledgerOpenTime < first) return;
+  if (mgr->ledgerLastWarn > mgr->ledgerOpenTime && now - mgr->ledgerLastWarn < every) return;
   mgr->ledgerLastWarn = now;
   CkPrintf("[%d] LBManager: step %d has %zu move(s) outstanding after %.0f s%s:\n",
            CkMyPe(), mgr->ledgerStep, mgr->ledgerEntries.size(),
@@ -1028,7 +1032,7 @@ void CkLBSetAsync(bool on)
     CmiPrintf("CharmLB> asynchronous balancing %s by the application%s\n", on ? "on" : "off",
               _lb_args.asyncFromFlag() ? " (ignored: +LBAsync was given)" : "");
 #if CMK_LBDB_ON
-  if (lbmgrCreated)
+  if (!_lbmgr.isZero())
     CProxy_LBManager(_lbmgr).setAsyncMode(on);
   else
     pendingAsyncRequest = on ? 1 : 0;
@@ -1130,6 +1134,14 @@ void LBManager::pup(PUP::er& p)
   }
   p | mystep;
   p | useBarrier;  // init() sets it from the initproc-time manualOn; restore the run's value
+  // Asynchronous balancing as the run had it, whether from +LBAsync or from
+  // CkLBSetAsync: a restart runs no main chare, so an application that chose
+  // the mode there would otherwise come back without it, and every process
+  // applies what its own branches unpack, so they all agree. +LBAsync given to
+  // the restarted run still wins (lbApplyAsync).
+  bool asyncMode = _lb_args.lbAsync();
+  p | asyncMode;
+  if (p.isUnpacking()) lbApplyAsync(asyncMode);
   if (p.isUnpacking())
   {
     if (_lb_args.metaLbOn())
