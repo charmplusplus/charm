@@ -3534,8 +3534,10 @@ The detailed APIs of these two methods are described as follows:
    element whether it still owes ``AtSyncWait()`` to a step, including
    one it was joined to after ``AtSyncStart()`` returned ``Blocked``,
    and ``AtSyncPending()`` whether its next ``AtSyncStart()`` will join
-   a step, so that work needed only before a migration (draining device
-   streams, say) can be skipped otherwise.
+   a step -- or stop at one whose iteration MetaBalancer is still
+   agreeing, from which the element can be joined -- so that work needed
+   only before a migration (draining device streams, say) can be skipped
+   otherwise.
 
    Without *+LBAsync* a joined element still waits for the step: the
    step finishes only after every element has joined, as with
@@ -3559,6 +3561,20 @@ The detailed APIs of these two methods are described as follows:
    DistributedLB, finishes its step under *+LBAsync* only once the
    application has gone quiet, for example with its elements stopped in
    ``AtSyncWait()``.
+
+   An element that joins with ``AtSync(0)`` or ``AtSyncStart(0)`` (an
+   AMPI rank migrating asynchronously, for one) is an asynchronous
+   arrival wherever the step moves it: the balancer does not hold its
+   destination's resume for it, and the element is resumed on arrival if
+   the destination has already resumed the step. TreeLB, the default
+   balancer, does not support such arrivals and stops with an error; use
+   a balancer derived from CentralLB, given with *+balancer*.
+
+   A disk checkpoint (``CkStartCheckpoint``) started while a load
+   balancing step is in flight on any PE -- possible under *+LBAsync*,
+   where elements keep running through a step -- waits until the step is
+   over everywhere, so an element that has not joined the step yet holds
+   the checkpoint until it does.
 
    .. note:: In AtSync mode, Applications that use dynamic insertion or
 	     deletion of array elements must not be doing so when any element
@@ -3585,6 +3601,12 @@ The detailed APIs of these two methods are described as follows:
 	     reduction after ``ResumeFromSync()`` before any element moves (see
 	     issue #4195). Outside a step, that is after such a reduction and
 	     before the next ``AtSync()``, ``migrateMe()`` is fully supported.
+
+	     Under *+LBAsync* elements keep running through a step, so one
+	     may be deleted during it. A balancer derived from CentralLB, and
+	     a DistBaseLB balancer under *+LBSyncResume* (which *+LBAsync*
+	     implies), then drop the move ordered for it, and its destination
+	     stops waiting for it; the other balancers stop with an error.
 
 #. **Periodic load balancing mode**: This mode uses a timer to perform
    load balancing periodically at a user-specified interval. In order
@@ -3838,7 +3860,8 @@ Below are the descriptions about the compiler and runtime options:
         is set in the environment). Under +LBSyncResume a distributed
         balancer's step ends once every migration it ordered has been
         acknowledged by the element's registration at its destination;
-        a move still outstanding after ten seconds is reported by name.
+        a move still outstanding after two minutes (ten seconds with
+        *+LBDebug*) is reported by name.
 
    -  | *+LBPeerDecision*
       | A centralized balancer sends each PE only the moves it is the

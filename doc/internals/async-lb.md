@@ -20,7 +20,7 @@ Balancing Chare Arrays".
 | `waitParked` | the element is stopped in `AtSyncWait()` |
 | `lbWaitEpoch` | `LBManager::resumeEpoch()` when it joined |
 | `lbMeasurementClosed` | its measurement window is closed (below) |
-| `lbStepSeen`, `lbIterNo`, `lbStepBlocked`, `metaLBStreamJoinedPe` | GPU trigger state (below) |
+| `lbStepSeen`, `lbIterNo`, `lbStepBlocked`, `lbStepBlockedWait`, `metaLBStreamJoinedPe` | GPU trigger state (below) |
 
 All but `metaLBStreamJoinedPe` are pupped on migration (not on checkpoint, like
 the barrier epoch).
@@ -47,7 +47,12 @@ by exactly one of:
 - `lbCheckWaitRelease` on arrival (below).
 
 `ResumeFromSyncHelper` with `lbStepPending` set and `waitParked` clear only
-clears `lbStepPending`; `AtSyncWait()` later finds the step over.
+clears `lbStepPending`; `AtSyncWait()` later finds the step over. It does
+nothing for an element whose `lbWaitEpoch` is not below the PE's
+`resumeEpoch()`: that element joined a later step, on a PE that had already
+resumed this one, and was then moved here (by a move the application made, or
+one an earlier step ordered that ran late); it waits for its own step's
+resume.
 
 `AtSyncWait()` re-asserts `ReadyMigrate(true)` for a step joined with
 `waitForMigration`, so a move buffered in `nextPe` by an element that narrowed
@@ -55,30 +60,61 @@ its window departs when its entry method returns (`checkBufferedMigration`). A
 step joined with `AtSyncStart(0)` leaves readiness to the application (TCharm
 moves its thread only at `allow_migrate`).
 
-`+LBAsync` forces `+LBSyncResume`, so every PE runs `LBManager::ResumeClients`
-once per step from a global reduction and `resume_epoch` advances in step on
-all PEs. An element stopped in `AtSyncWait()` and moved by the step it waits
-on carries `lbStepPending`/`waitParked`/`lbWaitEpoch`; on arrival
-(`immigrateWithDevice`, `processAfterActiveRgetsCompleted`)
-`lbCheckWaitRelease` hands it back if its new PE's epoch is already past
-`lbWaitEpoch`.
+Every PE runs `LBManager::ResumeClients` once per step, in every mode: under
+`+LBSyncResume` (which `+LBAsync` forces) from a global reduction, otherwise
+when its own share of the step is done. So `resume_epoch` counts the same steps
+on every PE. An element moved by the step it joined carries
+`lbStepPending`/`waitParked`/`lbWaitEpoch`; on arrival (`immigrateWithDevice`,
+`processAfterActiveRgetsCompleted`) `lbCheckWaitRelease` hands it back if its
+new PE's epoch is already past `lbWaitEpoch`. Nothing holds a destination's
+resume for an asynchronous arrival (`AtSync(0)`), with or without `+LBAsync`,
+so this is the usual path for one.
+
+TCharm's `async_migrate()` joins with `AtSync(0)` and lets its thread keep
+running; `TCharm::ResumeFromSync` consumes that step's resume
+(`asyncStepResumes`) instead of waking the thread, which its arrival
+(`ckJustMigrated`) restarts if the step moves it.
 
 The framework is one step at a time: CentralLB and DistBaseLB both hold the
 AtSync barrier off (`RegisteringObjects`) from the start of a step until its
 clients are resumed, so an element still running cannot start the next step.
 
 Under `+LBAsync`, `CkLocRec::recvMigrate` does not pack the element inline in
-the decision loop: it posts an `LBDeferredMoveMsg` to the PE's own queue
-(`_lbDeferredMoveHandler`, registered in init.C), which takes the move by
-element id when it runs, or buffers it in `nextPe` if the element has closed
-its window since.
+the decision loop: it enters the move in the PE's table of posted moves
+(`lbPostedMoves`, by sequence number) and posts an `LBDeferredMoveMsg` carrying
+the number to the PE's own queue (`_lbDeferredMoveHandler`, registered in
+init.C), which takes the move by element id when it runs, or buffers it in
+`nextPe` if the element has closed its window since. `LBManager::ResumeClients`
+takes every move still in the table first (`CkTakePostedLBMoves`), so a step's
+moves leave before the step is handed back on their source, however the
+scheduler orders the posted message against the resume; the message then finds
+nothing to do. Until its message has run, a posted move counts as a migration
+in progress (`CkMigrationStarted`/`CkMigrationFinished`) and as a message for
+quiescence detection (`QdCreate`/`QdProcess`).
+
+`recvMigrate` also records the move's destination and the kind of arrival the
+balancer counts it as (`lbOrderedTo`, `lbOrderedAsync`, from the element's
+`AtSync` argument at its join). `emigrate` stamps the message with that kind,
+not the element's current one, and clears the record; a record destroyed with
+the move still to be made calls `LBManager::OrderedMoveDropped`, and the
+balancer's `MoveDropped` tells the destination to stop waiting (CentralLB:
+`MissMigrate`; the others abort). The ledger retires a recorded move itself.
 
 Arrival accounting: the migration message carries "ordered by the balancer"
 (`ignoreArrival` false) and "asynchronous" (`asyncArrival`, from
 `AtSync(0)`) separately. An ordered asynchronous arrival is reported as
-`Migrated(h, false)`; CentralLB counts it in `future_migrates_completed` and
-holds the end of the step (`CheckMigrationComplete`) until all are in. TreeLB
-refuses asynchronous arrivals.
+`Migrated(h, false)` once the element has registered (after
+`pupElementsFor`): CentralLB counts it in `future_migrates_completed` and holds
+the end of the step (`CheckMigrationComplete`) until all are in, and the last
+one can turn the AtSync barrier on inside the call. TreeLB refuses
+asynchronous arrivals.
+
+An element destroyed during a step: `LBDatabase::Migrate` checks a move's slot
+and object id, so a dead object, or another one in its slot, is not moved and
+the caller is told (CentralLB sends `MissMigrate`, on both the broadcast and the
+scatter path; DistBaseLB under the ledger records nothing; DistBaseLB counting
+arrivals, HybridBaseLB and TreeLB abort). A move delivered but not yet made is
+covered by `OrderedMoveDropped` above.
 
 ## The move ledger
 
@@ -98,7 +134,8 @@ Under `+LBSyncResume` a DistBaseLB step ends on the ledger in `LBManager`
 5. A record destroyed with its tag set retires its entry locally.
 
 An ack that matches no entry aborts; `ledgerWatch` (once a second) prints the
-outstanding entries of a ledger that has not drained after ten seconds. The
+outstanding entries of a ledger that has not drained after two minutes, and
+every minute after (ten seconds with `+LBDebug`; never with `++quiet`). The
 key is (location manager group, element id) because element ids are unique
 only within one location manager. A source's MigrationDone no longer waits for
 its own arrivals; the global resume waits for every source's ledger, which
@@ -116,7 +153,9 @@ next step's decision PE (`next_lb`). Spans of at most `+LBScatterThreshold`
 PEs (32) are broadcast. `ProcessMigrationDecision` sets the two expected
 counts and issues its own moves; a move whose object died since the
 statistics sends `MissMigrate` (`LBDatabase::Migrate` returns 0 for an
-unregistered handle).
+unregistered slot or a different object id, which `MigrateDecision` carries).
+The left half of the tree starts at PE 0, which need not be the PE that made
+the decision (`+LBCentPE`).
 
 ## MetaBalancer's GPU trigger
 
@@ -140,10 +179,30 @@ max/mean above `+MetaLBGpuTolerance` it opens a vote:
 
 `AtSyncStart` increments `lbIterNo` on every call; with a step requested it
 continues until the agreed count, or stops at the tentative floor
-(`Blocked`, `lbStepBlocked`) while the count is open. `recvLBPeriod` joins a
-stopped element whose count is reached (under +LBAsync handing it back at
-once; otherwise marking it stopped in `AtSyncWait` before joining) or lets it
-continue.
+(`Blocked`, `lbStepBlocked`, remembering its `waitForMigration` in
+`lbStepBlockedWait`) while the count is open. `recvLBPeriod` joins a stopped
+element whose count is reached, with that `waitForMigration` (under +LBAsync
+handing it back at once; otherwise marking it stopped in `AtSyncWait` before
+joining), or lets it continue. `AtSyncPending()` is true while the count is
+open if the next `AtSyncStart` would stop at the floor, since the element can
+be joined from there without returning to the application.
+
+`lb_step_in_flight_` (samples taken during a step are flagged) is set by the
+vote (`GpuCollectIter`) and `RequestLBStep` only for a step this PE has not
+resumed yet: under the trigger the k-th step is the one with sequence number
+k, and `gpu_steps_resumed_` counts them. A PE without elements does not wait
+for `RequestLBStep`, which can therefore reach it after its resume.
+
+A PE without objects registers with PE 0 (`HandleAdaptiveNoObj` ->
+`RegisterNoObjCallback`, once per PE), which asks it for the sample index it is
+waiting on, and after each evaluation (or each index it gives up when more
+than 64 are open) for the next one (`GpuEmptyReport`). The empty PE reports
+that index with zero load on its device and moves its own counters there, so
+elements that arrive later join the stream where the other PEs are.
+
+A newcomer's credit (`AdjustCountForNewContributor`) can complete an index: the
+indices it credits are contributed, in order, when their count reaches the
+object count, as `AdjustCountForDeadContributor` does for a departure.
 
 An element joins its PE's sample stream at its first sample, and at its first
 sample after arriving on another PE (`metaLBStreamJoinedPe`); the source's
@@ -161,9 +220,9 @@ stop recording its traffic and `EstObjGPULoad` ignores a declared device load
 (counted under `+LBDebug`), and HAPI pushes the no-object correlation for its
 entry methods (`hapiCuptiObjectJoinedStep`), leaving its kernels unattributed.
 
-`LBObj` banks the time its window was open (`LDObjData::windowTime`, LB format
-6) and the span it was active, from its first `StartTimer` after `ClearLoads`
-to its join. `LBDatabase::GetObjData` multiplies host and cpu load by
+`LBObj` banks the time its window was open (`windowTime()`) and the span it
+was active, from its first `StartTimer` after `ClearLoads` to its join (the
+statistics carry neither; the LB format is unchanged). `LBDatabase::GetObjData` multiplies host and cpu load by
 `activeSpan / windowTime` (`sampleScale`, at most 10), `GetCommData` each
 record by its sender's factor (`LBCommTable::GetCommData(data, scale)`). Under
 the barrier span and window coincide. Device load is not scaled.
@@ -173,6 +232,20 @@ Under `+LBAsync` HAPI flushes CUPTI without `CUPTI_ACTIVITY_FLAG_FLUSH_FORCED`
 with incomplete records that CUPTI later completes from inside a launch on
 another, still running PE, after the buffer has been freed. The cost is that
 the kernels in the buffer being filled are read one round late.
+
+## Checkpoints
+
+A disk checkpoint (`CkStartCheckpoint`) waits until no PE has a load balancing
+step in flight: its `CountMigrations` reduction also sums, per PE, whether the
+AtSync barrier fired and the step has not resumed its clients
+(`CkSyncBarrier::stepInFlight`) and the elements in a step or stopped for one
+(`CkLocMgr::lbStepHolds`, `CkMigratable::lbStepHeld`). None of that is saved: a
+CentralLB written between `ProcessAtSync` and `SendStats` would refuse every
+later step after a restart (`reduction_started`), and an element stopped in
+`AtSyncWait` would never be resumed. Node 0 checks again every millisecond and
+says so after ten seconds; an element that never joins holds the checkpoint
+with the step. The shrink/expand checkpoint, taken from inside a step, does not
+wait. The mode `CkLBSetAsync` chose is pupped with `LBManager`.
 
 ## Helper thread
 
