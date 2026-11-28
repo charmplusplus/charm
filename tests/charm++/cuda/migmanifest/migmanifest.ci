@@ -1,0 +1,16 @@
+mainmodule migmanifest {
+  readonly CProxy_Main mainProxy;
+  readonly int nElems;
+  readonly int elemKB;
+  readonly int rounds;
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry void done(int ok, int moved);
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void iterate();
+  };
+};

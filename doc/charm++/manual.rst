@@ -10680,42 +10680,85 @@ The pool hands out buffers from segments it maps once and never gives back,
 with one of two backends chosen by ``+gpupoolalloc``. The default,
 ``buddy``, uses arenas, large device allocations grown on demand whose blocks
 are powers of two (``+gpupoolsize <MB>``, or ``CK_GPU_ARENA_MB`` in the
-environment, sets the arena size, default 256, rounded up to a power of two).
-``vmm`` reserves one virtual address range per device and backs it in place
-with physical chunks of ``+gpupoolchunk <MB>`` (default 256), so blocks are
-rounded only to 256 bytes and the pool grows by mapping just what a request
-is short of; ``+gpupoolreserve <MB>`` sizes the range (default twice the
-device's memory). A segment -- an arena, or under ``vmm`` the chunk holding
-the buffer -- is registered with the network the first time a buffer in it is
-sent or received into, whole, and stays registered; segments whose buffers
-never cross the network are never registered. Under ``vmm`` a buffer sent to
-another node must lie within one chunk, so ``+gpupoolchunk`` has to exceed
-the largest such buffer, and stay below 2048 MB, the largest registration the
-network accepts. The pool is per device: a request is served from the
-segments of the calling PE's device, so a process that drives several GPUs
-gets one segment set per device. Buffers from the pool need no release per
+environment, sets the arena size, default 256, rounded up to a power of two,
+at most 1024). ``vmm`` reserves one virtual address range per device and
+backs it in place with physical chunks of ``+gpupoolchunk <MB>`` (default
+256, below 2048), so blocks are rounded only to 256 bytes, never cross a
+chunk, and the pool grows by mapping just what a request is short of;
+``+gpupoolreserve <MB>`` sizes the range (default twice the device's memory).
+``vmm`` runs in one process only: the network layer finds the device of a
+buffer it sends through the buffer's CUDA context, which memory mapped this
+way does not have, so a job of more than one process refuses it at startup.
+A segment -- an arena, or under ``vmm`` the chunk holding the buffer -- is
+registered with the network the first time a buffer in it is sent or
+received into, whole, and stays registered; segments whose buffers never
+cross the network are never registered. The network takes a registration's
+length as an ``int``, which is why no segment reaches 2048 MB; a request
+larger than a segment can hold (a 1024 MB arena, or one chunk) is served by
+the vendor's allocator and registered per message like any buffer outside
+the pool. The pool is per device: a request is served from the segments of
+the calling PE's current device, so a process that drives several GPUs gets
+one segment set per device. Buffers from the pool need no release per
 message, and a process sending from many such buffers holds one registration
 per segment rather than one per buffer. The pool owns its segments, so
 freeing and reallocating pool buffers is safe with respect to registration.
+``+gpupoolverbose`` prints a line for every segment opened, grown or
+registered.
 
 ``CkDeviceFree`` returns a block at once and does not wait for device work
-that still reads it; free such a block with ``hapiFreeAsync(ptr, stream)``
-instead, which holds the block until the work queued on ``stream`` so far has
+that still reads it, and under ``+gpupool`` neither does ``hapiFree``, unlike
+``cudaFree``: free such a block with ``hapiFreeAsync(ptr, stream)`` instead,
+which holds the block until the work queued on ``stream`` so far has
 completed.
 
 ``+gpupool`` makes the pool the runtime's own allocation policy as well:
 ``hapiMalloc`` and ``hapiFree`` take and return pool blocks (a pointer that
-did not come from the pool is still freed with the vendor's free), migration
-payloads and receive buffers come from the pool, and the arenas named by
+did not come from the pool is still freed with the vendor's free),
+``hapiMalloc`` returns ``cudaErrorMemoryAllocation`` when the device has no
+memory left for the request, and migration payloads and receive buffers come
+from the pool. A thread that is not a PE -- an OpenMP worker, a
+``std::thread`` -- allocates with the vendor's allocator. The arenas named by
 ``+gpupoolarenas <n>`` (default 1; under ``vmm``, that many arena sizes
-mapped) are opened at startup, since the load balancer plans migrations only
-within the memory the pool already has.
+mapped) are opened at startup on every PE's device, so that an application's
+first allocations do not each grow the pool. The load balancer's memory
+contract counts the bytes the pool has free on a device together with the
+device's free memory, which the pool grows into.
+
+Under ``+gpupool`` the device memory a migration needs is also checked
+while it runs. A migration's device payload is sent only once its
+destination has taken from the pool the receive buffer for the payload and
+the blocks the chare's unpack will allocate -- the blocks its ``hapiMalloc``
+calls held at its source -- while keeping free what that process still owes,
+on that device, for departures the balancer ordered and that have not been
+packed yet. The pool's free blocks are tried first, and the pool grows into
+free device memory when they do not fit. An arrival that does not fit waits,
+and after 120 seconds is admitted anyway with a warning. This check is what
+bounds the migrations of balancers that do not plan against device memory
+(the strategies of ``TreeLB`` and ``DistributedLB``) and of ``migrateMe``.
+
+A migrating chare carries its device buffers in its ``pup`` routine in one of
+two ways. ``p(ptr, n, PUP::PUPMode::DEVICE)`` copies into a buffer the chare
+owns, so the unpacking chare allocates ``ptr`` before the call.
+``p.pup_buffer_device(ptr, n)`` leaves the buffer to the runtime system: the
+unpacking chare must not allocate ``ptr``, and receives either a fresh buffer
+holding the data or, under ``+gpupool``, a pointer into the pool block the
+migration's device payload arrived in, which then belongs to the chare and is
+not copied again; an empty buffer (``n`` of 0) unpacks as ``nullptr``.
+Either way such a buffer is freed with ``hapiFreeMigratable(ptr)``, never
+``hapiFree``. Device state is not checkpointed: a chare restarted from a
+checkpoint finds its ``pup_buffer_device`` pointers set to ``nullptr`` and
+rebuilds that state. The device payload of a migration carries the size of
+every buffer packed, and an unpack that asks for a different buffer, or for
+fewer buffers, aborts. The pack copies are ordered behind work queued on the
+legacy default stream; a chare whose device state is written on its own
+non-blocking stream calls ``p.pup_device_order(stream)`` (or
+``p.pup_device_order_event(event)``) before pupping those buffers.
 
 ``CkDeviceMalloc`` is for buffers that are going to be sent or received
-into, not a general device allocator. Registration is per arena and covers
-the whole arena, so anything else allocated from the pool -- scratch space,
+into, not a general device allocator. Registration is per segment and covers
+the whole segment, so anything else allocated from the pool -- scratch space,
 temporaries -- is pinned along with the communication buffers that share
-its arena. Allocate scratch with ``cudaMalloc``/``hipMalloc`` as usual.
+its segment. Allocate scratch with ``cudaMalloc``/``hipMalloc`` as usual.
 
 The pool answers the registration question only. When a send buffer may be
 overwritten is still decided by the callback on ``CkDeviceBuffer`` or by

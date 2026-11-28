@@ -14,21 +14,23 @@ static const size_t MiB = 1u << 20;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
 
-static RangeHeap makeHeap(size_t reserve, size_t chunk, size_t* mappedCalls = nullptr,
-                          size_t refuseAfterBytes = (size_t)-1) {
-  RangeHeap h(0x100000000ull, reserve, chunk);
-  size_t* calls = mappedCalls;
-  h.mapper = [calls, refuseAfterBytes, &h](uintptr_t addr, size_t bytes) {
-    if (calls) (*calls)++;
-    if (h.mappedBytes() + bytes > refuseAfterBytes) return false;
-    return addr == h.mappedEnd() && bytes % h.chunkBytes() == 0;
+// The mapper refers to the heap it serves, so the heap is built in place by
+// the caller and never copied or moved afterwards.
+static const uintptr_t kBase = 0x100000000ull;
+static void setMapper(RangeHeap& h, size_t* mappedCalls = nullptr,
+                      size_t refuseAfterBytes = (size_t)-1) {
+  RangeHeap* hp = &h;
+  h.mapper = [mappedCalls, refuseAfterBytes, hp](uintptr_t addr, size_t bytes) {
+    if (mappedCalls) (*mappedCalls)++;
+    if (hp->mappedBytes() + bytes > refuseAfterBytes) return false;
+    return addr == hp->mappedEnd() && bytes % hp->chunkBytes() == 0;
   };
-  return h;
 }
 
 static void testBasics() {
   size_t calls = 0;
-  RangeHeap h = makeHeap(64 * MiB, 8 * MiB, &calls);
+  RangeHeap h(kBase, 64 * MiB, 8 * MiB);
+  setMapper(h, &calls);
   CHECK(h.malloc(100) == nullptr);           // nothing mapped: no growth by itself
   CHECK(h.grow(100));
   CHECK(h.mappedBytes() == 8 * MiB && calls == 1);
@@ -52,7 +54,8 @@ static void testBasics() {
 
 static void testGrowInPlace() {
   size_t calls = 0;
-  RangeHeap h = makeHeap(64 * MiB, 8 * MiB, &calls);
+  RangeHeap h(kBase, 64 * MiB, 8 * MiB);
+  setMapper(h, &calls);
   CHECK(h.grow(1));
   void* a = h.malloc(6 * MiB);
   CHECK(a);
@@ -70,7 +73,8 @@ static void testGrowInPlace() {
 
 static void testMapperRefusal() {
   size_t calls = 0;
-  RangeHeap h = makeHeap(1024 * MiB, 8 * MiB, &calls, 16 * MiB);
+  RangeHeap h(kBase, 1024 * MiB, 8 * MiB);
+  setMapper(h, &calls, 16 * MiB);
   CHECK(h.grow(8 * MiB) && h.grow(16 * MiB));
   CHECK(h.mappedBytes() == 16 * MiB);
   CHECK(h.grow(17 * MiB) == false);          // the mapper (registration cap) said no
@@ -83,7 +87,8 @@ static void testMapperRefusal() {
 static void testSph2dShape() {
   const size_t pcap = 11337856, ecap = 9070080, small = 1417232;
   size_t calls = 0;
-  RangeHeap h = makeHeap(48ull * 1024 * MiB, 256 * MiB, &calls);
+  RangeHeap h(kBase, 48ull * 1024 * MiB, 256 * MiB);
+  setMapper(h, &calls);
   struct Patch { std::vector<void*> b; };
   auto allocPatch = [&](Patch& p) {
     const size_t sizes[] = {pcap, pcap, ecap, ecap, ecap, 2 * ecap, small, small, small, small};
@@ -127,7 +132,8 @@ static void testSph2dShape() {
 
 static void testRandomChurn() {
   srand(7);
-  RangeHeap h = makeHeap(4096 * MiB, 64 * MiB);
+  RangeHeap h(kBase, 4096 * MiB, 64 * MiB);
+  setMapper(h);
   std::vector<std::pair<void*, size_t>> live;
   size_t liveBytes = 0;
   for (int i = 0; i < 20000; i++) {
@@ -163,7 +169,8 @@ static void testRandomChurn() {
 static void testChunkBoundary() {
   srand(11);
   const size_t chunk = 16 * MiB;
-  RangeHeap h = makeHeap(8192 * MiB, chunk);
+  RangeHeap h(kBase, 8192 * MiB, chunk);
+  setMapper(h);
   // A block bigger than a chunk spans one boundary, by necessity, and grow()
   // still keeps its promise for it (checked on the fresh heap: the churn
   // below maps the whole reserve).
@@ -201,6 +208,26 @@ static void testChunkBoundary() {
          placed, chunk / MiB, h.mappedBytes() / (double)MiB);
 }
 
+// Sizes near SIZE_MAX are refused rather than rounded around to a small
+// block, and a free of anything the heap did not hand out reports false and
+// changes nothing.
+static void testEdges() {
+  RangeHeap h(kBase, 64 * MiB, 8 * MiB);
+  setMapper(h);
+  CHECK(h.grow(1));
+  CHECK(h.malloc((size_t)-1) == nullptr);
+  CHECK(h.malloc((size_t)-1 - 100) == nullptr);
+  CHECK(h.grow((size_t)-1) == false);
+  CHECK(h.mappedBytes() == 8 * MiB);
+  char* a = (char*)h.malloc(1 * MiB);
+  CHECK(a != nullptr);
+  CHECK(h.free(a + 256) == false);   // interior
+  CHECK(h.liveAllocations() == 1);
+  CHECK(h.free(a));
+  CHECK(h.free(a) == false);         // second free
+  CHECK(h.freeRanges() == 1 && h.freeBytes() == 8 * MiB);
+}
+
 int main() {
   testBasics();
   testGrowInPlace();
@@ -208,6 +235,7 @@ int main() {
   testSph2dShape();
   testRandomChurn();
   testChunkBoundary();
+  testEdges();
   if (fails) { printf("rangeheap_test: %d FAILURE(S)\n", fails); return 1; }
   printf("rangeheap_test: all passed\n");
   return 0;

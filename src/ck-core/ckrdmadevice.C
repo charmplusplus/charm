@@ -209,18 +209,20 @@ static const DeviceRegion* deviceRegionFind(const void* ptr, size_t cnt) {
   auto it = device_regions.find(key);
   if (it != device_regions.end()) return &it->second;
   DeviceRegion r;
+  // The length is an int; the pool keeps every segment below 2^31 bytes.
   CmiSetRdmaBufferInfo(r.layerInfo, base, extent, CMK_BUFFER_REG);
-  CmiPrintf("CkRdmaDevice> [%d] device pool %s at %p (%zu MB) registered on first use\n",
-            CkMyPe(), hapiDevPoolIsVmm() ? "chunk run" : "arena", base, extent >> 20);
+  if (hapiDevPoolVerbose())
+    CmiPrintf("CkRdmaDevice> [%d] device pool %s at %p (%zu MB) registered on first use\n",
+              CkMyPe(), hapiDevPoolIsVmm() ? "chunk" : "arena", base, extent >> 20);
   return &device_regions.emplace(key, r).first->second;
 }
 
 void* CkDeviceMalloc(size_t size) {
-  return hapiDevPoolMalloc(size, CpvAccess(my_device_id));
-}
-
-void* CkDeviceMallocNoGrow(size_t size) {
-  return hapiDevPoolMallocNoGrow(size, CpvAccess(my_device_id));
+  void* p = hapiDevPoolMalloc(size);
+  if (p == nullptr && size > 0)
+    CkAbort("CkDeviceMalloc: no device memory for %zu bytes on device %d", size,
+            hapiDevPoolDevice());
+  return p;
 }
 
 void CkDeviceFree(void* ptr) { hapiDevPoolFree(ptr); }

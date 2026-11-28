@@ -47,9 +47,12 @@ public:
   // spans two of them but fails the first transfer on it (lci poll_comp Err 5;
   // job 22217038: every 512 MB two-chunk run died, 166 single-chunk runs ran
   // clean). A block larger than a chunk necessarily spans and takes the start
-  // of its range. nullptr when nothing fits. Never grows: the pool decides
-  // whether growth is allowed (hapiDevPoolMallocNoGrow).
+  // of its range; the device pool never asks for one (it serves such a
+  // request from the vendor's allocator). nullptr when nothing fits, or when
+  // the request is larger than the whole reserve. Never grows: the pool
+  // decides whether growth is allowed (hapiDevPoolMallocNoGrow).
   void* malloc(size_t size) {
+    if (size > reserve_) return nullptr;   // also keeps roundUp from wrapping
     size = roundUp(size ? size : 1, align_);
     for (auto it = bySize_.lower_bound(size); it != bySize_.end(); ++it) {
       const size_t sz = it->first;
@@ -84,6 +87,7 @@ public:
   // boundaries: it ends on one, so either it holds a whole chunk or it lies
   // inside one.)
   bool grow(size_t need) {
+    if (need > reserve_) return false;   // also keeps roundUp from wrapping
     need = roundUp(need ? need : 1, align_);
     size_t tail = 0;
     if (!byAddr_.empty()) {
@@ -99,14 +103,16 @@ public:
     return true;
   }
 
-  // Returns the range to the free list, merging with its neighbours. A
-  // pointer this heap did not hand out is ignored.
-  void free(void* p) {
+  // Returns the range to the free list, merging with its neighbours. False,
+  // and nothing changes, for a pointer this heap did not hand out (an
+  // interior pointer, or a second free).
+  bool free(void* p) {
     auto it = allocs_.find((uintptr_t)p);
-    if (it == allocs_.end()) return;
+    if (it == allocs_.end()) return false;
     const size_t size = it->second;
     allocs_.erase(it);
     insertRange((uintptr_t)p, size);
+    return true;
   }
 
   bool blockSize(const void* p, size_t* size) const {

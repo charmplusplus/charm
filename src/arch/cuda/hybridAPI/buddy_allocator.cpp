@@ -73,7 +73,9 @@ namespace buddy {
     return (size_t)(ptr - base_ptr) / size;
   }
 
-  allocator::allocator(size_t _comm_lb_size, size_t _comm_size) : min_size(4), base_ptr(NULL) {
+  allocator::allocator(size_t _comm_lb_size, size_t _comm_size, bool* ok)
+      : min_size(4), base_ptr(NULL), buckets(nullptr) {
+    if (ok) *ok = true;
     if (_comm_size == 0) {
       fprintf(stderr, "Allocator size has to be larger than 0 bytes\n");
       abort();
@@ -96,6 +98,12 @@ namespace buddy {
     hapiError_t status = hapiMallocUnattributed(&base_ptr, _comm_lb_size);
     this->comm_size = _comm_size;
     if (status != hapiSuccess) {
+      if (ok) {
+        (void)hapiGetLastError();   // the caller reports it; do not leave it to the application
+        base_ptr = NULL;
+        *ok = false;
+        return;
+      }
       fprintf(stderr, "Failed to allocate GPU memory\n");
       abort();
     }
@@ -150,6 +158,7 @@ namespace buddy {
   }
 
   allocator::~allocator() {
+    if (base_ptr == NULL) return;   // a failed construction holds nothing
     // Free GPU memory
     hapiError_t status = hapiFreeRaw(base_ptr);
     if (status != hapiSuccess) {

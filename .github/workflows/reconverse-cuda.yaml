@@ -57,6 +57,10 @@ on:
       - 'src/ck-core/init.C'
       - 'src/ck-core/ck.C'
       - 'src/ck-core/ckdyn.*'
+      # The device half of PUP (bytes_device, pup_buffer_device and the device
+      # manifest) compiles only in a CUDA or HIP build.
+      - 'src/util/pup.h'
+      - 'src/util/pup_util.C'
       - 'CMakeLists.txt'
       - 'cmake/**'
       # The reconverse submodule gitlink. Moving the reconverse pin used to
@@ -110,6 +114,10 @@ on:
       - 'src/ck-core/init.C'
       - 'src/ck-core/ck.C'
       - 'src/ck-core/ckdyn.*'
+      # The device half of PUP (bytes_device, pup_buffer_device and the device
+      # manifest) compiles only in a CUDA or HIP build.
+      - 'src/util/pup.h'
+      - 'src/util/pup_util.C'
       - 'CMakeLists.txt'
       - 'cmake/**'
       # The reconverse submodule gitlink. Moving the reconverse pin used to
@@ -323,3 +331,9 @@ jobs:
             echo "::error::libcharm.so has an undefined CUDA device-runtime symbol and cannot be loaded"
             exit 1
           fi
+      - name: migmanifest compiles
+        # pup_buffer_device, the device manifest and hapiFreeMigratable: the
+        # staged migration's arena receive.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/migmanifest \
+            OPTS="-g"

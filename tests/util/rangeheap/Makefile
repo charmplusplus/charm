@@ -2,7 +2,7 @@
 # with the host compiler, not charmc, and runs as a plain program whatever the
 # test launcher settings. The header is found through the source file's real
 # path, which also holds in a build tree whose tests are symlinks.
-CXX ?= g++
+# CXX is make's default (g++) unless the environment sets it.
 HEAPDIR := $(dir $(realpath rangeheap_test.C))../../../src/arch/cuda/hybridAPI
 
 all: rangeheap_test

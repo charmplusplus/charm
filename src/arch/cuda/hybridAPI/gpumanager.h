@@ -203,7 +203,7 @@ struct GPUManager {
   // The device pool (hapiDevPool* in hapi_impl.cpp). CkDeviceMalloc takes from
   // it whatever these say; +gpupool (device_pool_on) also makes it the
   // runtime's allocation policy: hapiMalloc, migration payloads and receive
-  // arenas come from it, and the migration admission check and window are on.
+  // arenas come from it, and the migration admission check is on.
   //   device_pool_arena_bytes   +gpupoolsize: an arena (buddy) or the startup
   //                             mapping unit (vmm); 0 for CK_GPU_ARENA_MB / 256 MB
   //   device_pool_arenas        +gpupoolarenas: arenas opened per device at
@@ -212,7 +212,10 @@ struct GPUManager {
   //   device_pool_chunk_bytes   +gpupoolchunk: vmm chunk (0: 256 MB)
   //   device_pool_reserve_bytes +gpupoolreserve: vmm range per device (0:
   //                             twice the device's memory)
+  //   device_pool_verbose       +gpupoolverbose: a line for every segment the
+  //                             pool opens, grows or registers
   bool device_pool_on;
+  bool device_pool_verbose;
   size_t device_pool_arena_bytes;
   int device_pool_arenas;
   int device_pool_backend;
@@ -378,6 +381,7 @@ struct GPUManager {
 
     // Device pool: on demand only, buddy arenas of the default size
     device_pool_on = false;
+    device_pool_verbose = false;
     device_pool_arena_bytes = 0;
     device_pool_arenas = 0;
     device_pool_backend = 0;

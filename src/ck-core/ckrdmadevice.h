@@ -126,10 +126,9 @@ extern "C" {
 // network layer's registration cache to do. Allocation and free are host-side
 // bookkeeping; a free does not wait for device work on the block, so a block
 // still being read must not be freed (or must go through hapiFreeAsync).
+// Aborts when the device has no memory for the request (hapiMalloc under
+// +gpupool returns the error instead).
 void* CkDeviceMalloc(size_t size);
-// The same, but nullptr instead of growing the pool when nothing fits: what
-// the migration admission check reserves with (cklocation.C).
-void* CkDeviceMallocNoGrow(size_t size);
 void CkDeviceFree(void* ptr);
 // +gpupool: the pool is the runtime's allocation policy (hapiMalloc, migration
 // payloads and receive arenas come from it).
