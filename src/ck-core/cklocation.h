@@ -700,6 +700,9 @@ public:
   /// work that finds an element again after an asynchronous event (a device
   /// channel's completion, a migration deferred for it).
   CkLocRec* localRecord(CmiUInt8 id) const { return elementNrec(id); }
+  // Number of local elements in a load balancing step or stopped waiting for
+  // one (CkMigratable::lbStepHeld).
+  int lbStepHolds() const;
 
   // Interface used by external users:
   /// Home mapping. One home per element, computable from the index or from the id

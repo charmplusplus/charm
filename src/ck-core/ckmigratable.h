@@ -163,6 +163,11 @@ public:
   // returned Blocked: the application cannot see that join itself.
   bool AtSyncStepInFlight() const { return lbStepPending; }
 
+  // This element is in a load balancing step, or stopped waiting for one to
+  // be agreed: state a disk checkpoint does not save, so one waits until no
+  // element anywhere holds it (CkStartCheckpoint).
+  bool lbStepHeld() const { return lbStepPending || lbStepBlocked; }
+
   // Release an element that stopped in AtSyncWait() and was then migrated by
   // the step it was waiting on, arriving after its destination had already
   // resumed. Called from the migration arrival paths in CkLocMgr.
@@ -191,6 +196,7 @@ public:
   void AtSyncSample() { }
   bool AtSyncPending() const { return false; }
   bool AtSyncStepInFlight() const { return false; }
+  bool lbStepHeld() const { return false; }
   void lbCheckWaitRelease() { }
   void setMigratable(int migratable)  { }
   void setPupSize(size_t obj_pup_size) { }

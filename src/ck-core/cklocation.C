@@ -4204,6 +4204,18 @@ void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_arg_t fn, void* dat
   }
 }
 
+int CkLocMgr::lbStepHolds() const
+{
+  int n = 0;
+  for (const auto& rec : hash)
+    for (const auto& mgr : managers)
+    {
+      CkMigratable* el = mgr.second->getEltFromArrMgr(rec.first);
+      if (el && el->lbStepHeld()) n++;
+    }
+  return n;
+}
+
 /// return a list of migratables in this local record
 void CkLocMgr::migratableList(CkLocRec* rec, std::vector<CkMigratable*>& list)
 {
