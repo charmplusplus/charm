@@ -227,7 +227,8 @@ void _loadbalancerInit()
   CkpvAccess(_lb_obj_index) = -1;
 #if CMK_GPU
   // Per-object device footprint slot of the LB memory contract
-  // (LBMemoryContract.h). Registered here, not in a balancer's initLB: every
+  // (LBMemoryContract.h), which CkMigratable::AtSync writes on CUDA, where the
+  // footprint ledger is. Registered here, not in a balancer's initLB: every
   // balancer family reads it, and layout claims must precede object
   // registration. A slot nothing writes reads as zero, and every reader
   // floors it at the object's staged size.
