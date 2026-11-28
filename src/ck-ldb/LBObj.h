@@ -19,6 +19,14 @@ public:
     data.handle = _h;
     data.migratable = _migratable;
     data.asyncArrival = _asyncArrival;
+    // Unknown until the application declares them (setPupSize/setGPUPupSize).
+    // Left uninitialised these reached the cost model as garbage -- 10^16
+    // bytes per object, a migration priced at 10^8 seconds -- and every priced
+    // decision refused to move anything.
+    data.pupSize = 0;
+#if CMK_GPU
+    data.gpuPupSize = 0;
+#endif
     Clear();
 //    data.cpuTime = 0.;
 //    data.wallTime = 0.;
@@ -114,6 +122,18 @@ public:
     const double f = span / w;
     return f > kMaxSampleScale ? kMaxSampleScale : f;
   }
+
+  // The application declared this object's device load for the current
+  // interval (EstObjGPULoad), so the CUPTI attribution must not replace it.
+  // An application that declares knows its cost before the work runs -- moe
+  // prices an expert at its token count times a measured rate -- and the
+  // attribution can be far off it: measured on moe, CUPTI credited the
+  // experts with 17% of the interval while the devices were 68-77% busy.
+  // Cleared with the loads at each balancing step, so an object that stops
+  // declaring goes back to being measured.
+  bool gpuDeclared = false;
+  inline void setGPUDeclared(bool v) { gpuDeclared = v; }
+  inline bool hasGPUDeclared(void) const { return gpuDeclared; }
 
   inline void StartTimer(void) {
 	startWTime = CkWallTimer();
