@@ -282,8 +282,8 @@ void CentralLB::ProcessAtSync()
   CkCallback cb;
   if (concurrent)
     cb = CkCallback(CkReductionTarget(CentralLB, ReceiveCounts), thisProxy); // every PE receives counts
-  else
-    cb = CkCallback(CkReductionTarget(CentralLB, ReceiveCounts), thisProxy[0]);
+  else  // the PE the statistics go to (SendStats), which is not PE 0 under +LBCentPE
+    cb = CkCallback(CkReductionTarget(CentralLB, ReceiveCounts), thisProxy[cur_ld_balancer]);
   contribute(2*sizeof(int), counts, CkReduction::sum_int, cb);
   reduction_started = true;
 #else
@@ -362,10 +362,10 @@ float CentralLB::getTemp(int cpu)
 #endif
 
 
-// called only on 0 (or every PE if concurrent=true)
+// called only on the central PE (or every PE if concurrent=true)
 void CentralLB::ReceiveCounts(int *counts, int n)
 {
-  if (!concurrent) CmiAssert(CkMyPe() == 0);
+  if (!concurrent) CmiAssert(CkMyPe() == cur_ld_balancer);
   if (statsData == NULL) statsData = new LDStats;
 
     // check that only 2 counts are sent
@@ -917,7 +917,12 @@ void CentralLB::InitiateScatter(LBMigrateMsg *msg) {
   thisProxy[middlePe].ScatterMigrationResults(rightMsg);
 
   delete msg;
-  ScatterMigrationResults(leftMsg);
+  // The left half starts at PE 0, which is this PE unless the decision was
+  // made elsewhere (+LBCentPE).
+  if (CkMyPe() == 0)
+    ScatterMigrationResults(leftMsg);
+  else
+    thisProxy[0].ScatterMigrationResults(leftMsg);
 }
 
 void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
