@@ -2190,14 +2190,19 @@ void CkMigratable::AtSyncWait()
   if (!myRec->isAsyncMigrate()) ReadyMigrate(true);
 }
 
-// An element that stopped in AtSyncWait() and was then moved by the very step
-// it was waiting on can arrive at its destination after that PE resumed its
-// clients, so nothing there would ever call it back. Under +LBSyncResume, which
-// +LBAsync forces on, the resume epoch advances globally in step, so comparing
-// the destination's against the one the element stopped at settles it.
+// An element that joined a step and was then moved by it can arrive at its
+// destination after that PE resumed its clients, so nothing there would ever
+// call it back. Nothing holds a destination's resume for an asynchronous
+// arrival (AtSync(0), AtSyncStart(0)), with or without +LBAsync, and under
+// +LBAsync nothing holds it for any arrival on a PE whose own share of the step
+// is done. Every PE resumes each step once, in every mode -- under
+// +LBSyncResume (which +LBAsync forces) from one global reduction, otherwise
+// each PE when its share is done -- so LBManager::resumeEpoch() counts the same
+// steps on every PE, and comparing the destination's against the one the
+// element joined at settles it.
 void CkMigratable::lbCheckWaitRelease()
 {
-  if (!_lb_args.lbAsync() || !lbStepPending) return;
+  if (!lbStepPending) return;
   if (myRec->getLBMgr()->resumeEpoch() <= lbWaitEpoch) return;
 
   lbStepPending = false;
@@ -2214,6 +2219,12 @@ void CkMigratable::ReadyMigrate(bool ready) { myRec->ReadyMigrate(ready); }
 void CkMigratable::ResumeFromSyncHelper()
 {
   DEBL((AA "Element %s resuming from sync\n" AB, idx2str(thisIndexMax)));
+
+  // This resume is for a step this element has not joined: it joined a later
+  // one, on a PE that had already resumed this step, and was then moved here
+  // (by a move the application made, or one an earlier step ordered that ran
+  // late). It keeps waiting for the resume of the step it joined.
+  if (lbStepPending && lbWaitEpoch >= myRec->getLBMgr()->resumeEpoch()) return;
 
   if (_lb_args.metaLbOn())
   {

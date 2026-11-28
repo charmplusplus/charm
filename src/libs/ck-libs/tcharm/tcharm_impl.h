@@ -108,6 +108,13 @@ class TCharm: public CBase_TCharm
 	//when thread is brought back into core, ResumeFromSync is called
 	//so if the thread has finished its stuff, it should not start again
 	bool isStopped, exitWhenDone, isSelfDone, asyncMigrate;
+	// Steps joined by async_migrate() whose ResumeFromSync has not come yet.
+	// The thread does not stop for such a step: it keeps running, and is
+	// started again by its arrival if the step moves it (ckJustMigrated). So
+	// that step's resume -- which can reach it on its new PE as well as on its
+	// old one -- is consumed here rather than waking a thread that is running,
+	// or blocked on something else.
+	int asyncStepResumes;
 
 	//Informational data about the current thread:
 	class ThreadInfo {
