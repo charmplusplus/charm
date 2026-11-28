@@ -231,6 +231,7 @@ void MetaBalancer::init(void) {
 
   lb_step_in_flight_ = false;
   lb_step_seq_ = 0;
+  gpu_steps_resumed_ = 0;
   gpu_start_no_ = 0;
   gpu_vote_seq_ = -1;
   gpu_vote_count_ = 0;
@@ -293,6 +294,11 @@ void MetaBalancer::ResumeClients() {
   // in the wall-time path only because its period agreement guarantees every PE
   // has contributed the same number of times by now -- would desynchronize them.
   if (gpuTriggerOn()) {
+    // Without +LBSyncResume this PE can be asked for the next step (the vote,
+    // GpuCollectIter) before it resumes this one; its samples belong to that
+    // step from then on.
+    gpu_steps_resumed_++;
+    lb_step_in_flight_ = CkpvAccess(_lbStepRequested) > gpu_steps_resumed_;
     if (lb_in_progress) {
       lbdb_no_obj_callback.clear();
       lb_in_progress = false;
@@ -351,6 +357,19 @@ void MetaBalancer::AdjustCountForNewContributor(int it_n) {
     index = i % VEC_SIZE;
     total_count_vec[index]++;
   }
+
+  // The credit can be the last contribution an index was waiting for: under
+  // the GPU trigger an element joins a stream at its first sample there, after
+  // the other elements of its PE have contributed. Close such indices now, in
+  // order, stopping at the first one still short -- ContributeStats moves
+  // finished_iteration_no forward, so an index left open here would be skipped
+  // for good, and its ring slot would hold a stale count when it came round
+  // again.
+  for (int i = (get_finished_iteration()+1); i <= it_n; i++) {
+    index = i % VEC_SIZE;
+    if (total_count_vec[index] != lbmanager->GetObjDataSz()) break;
+    ContributeStats(i);
+  }
 #endif
 }
 
@@ -376,6 +395,12 @@ void MetaBalancer::AdjustCountForDeadContributor(int it_n) {
     if (total_count_vec[index] != (lbmanager->GetObjDataSz() - 1)) break;
     ContributeStats(i);
   }
+
+  // The last object left this PE (migrateMe, deletion): under the GPU trigger
+  // it reports as an empty PE from now on, or PE 0 waits for its samples until
+  // an object arrives. Emptied by a step, it registers at the step's resume.
+  if (gpuTriggerOn() && lbmanager->GetObjDataSz() <= 1)
+    thisProxy[0].RegisterNoObjCallback(CkMyPe());
 #endif
 }
 
@@ -524,7 +549,13 @@ void MetaBalancer::ContributeStats(int it_n) {
     // process's previous build -- its previous sample or LB round -- so what is
     // read here is this PE's share of its device's load over that window.
     hapiPrepareCuptiLoads((uint64_t)it_n);
-    lbmanager->SetObjGPULoad(CsvAccess(gpu_manager).cupti_obj_norm_load_);
+    {
+      // Another PE of this process, or the LB helper thread, can be rebuilding
+      // the map for a later epoch: read it under the lock that build holds.
+      GPUManager& gm = CsvAccess(gpu_manager);
+      std::lock_guard<std::mutex> lk(gm.cupti_prepare_lock_);
+      lbmanager->SetObjGPULoad(gm.cupti_obj_norm_load_);
+    }
     lb_data[METALB_DEV_BASE] = metalbDevIdToSlot(metalbMyDeviceId());
     lb_data[METALB_DEV_BASE + 1] = lbmanager->GetTotalObjGPULoad();
   }
@@ -573,9 +604,16 @@ void MetaBalancer::ReceiveGpuSample(int n, double* data) {
   if (acc.pes_reported < CkNumPes()) {
     // A PE whose objects are all parked can be several samples behind, so a few
     // indices are legitimately open at once. Cap it so a PE that stops
-    // reporting for good cannot grow this without bound.
-    while (gpu_samples_.size() > METALB_MAX_OPEN_SAMPLES)
-      gpu_samples_.erase(gpu_samples_.begin());
+    // reporting for good cannot grow this without bound. An index dropped here
+    // is given up for good: a late report of it is stale, and the PEs without
+    // objects, which report only when asked, are asked for the next one.
+    if (gpu_samples_.size() > METALB_MAX_OPEN_SAMPLES) {
+      while (gpu_samples_.size() > METALB_MAX_OPEN_SAMPLES) {
+        gpu_sample_evaluated_ = gpu_samples_.begin()->first;
+        gpu_samples_.erase(gpu_samples_.begin());
+      }
+      RequestEmptyReports(gpu_sample_evaluated_ + 1);
+    }
     return;
   }
 
@@ -592,9 +630,7 @@ void MetaBalancer::ReceiveGpuSample(int n, double* data) {
 void MetaBalancer::EvaluateGpuSample(int sample_no, const GpuSampleAcc& acc) {
   // Keep PEs that hold no objects reporting, or their samples never arrive and
   // no index ever completes.
-  for (int i = 0; i < lbdb_no_obj_callback.size(); i++) {
-    thisProxy[lbdb_no_obj_callback[i]].TriggerAdaptiveReduction();
-  }
+  RequestEmptyReports(sample_no + 1);
 
   // Some PE took this sample across a ClearLoads and a round of migrations, or
   // the step we asked for last time has not finished. Either way the loads here
@@ -645,7 +681,7 @@ void MetaBalancer::GpuCollectIter(int seq, int tentative) {
     CkpvAccess(_lbStepRequested) = seq;
     CkpvAccess(_lbStepTentative) = tentative;
     CkpvAccess(_lbStepPeriod) = 0;  // not agreed yet
-    lb_step_in_flight_ = true;
+    if (seq > gpu_steps_resumed_) lb_step_in_flight_ = true;
   }
   thisProxy[0].GpuReportIter(seq, gpu_start_no_);
 }
@@ -674,6 +710,11 @@ void MetaBalancer::GpuReportIter(int seq, int iter) {
 // application iteration on every chare. Nothing parks waiting for it.
 void MetaBalancer::RequestLBStep(int seq, int period) {
   if (seq < CkpvAccess(_lbStepRequested)) return;
+  // The step is over here already: this PE has no elements, so its part did not
+  // wait for this message. Flagging the samples now would flag every later one.
+  // No element here needs the count either: any that arrives or is created
+  // from now on has seen this step (lbStepSeen).
+  if (seq <= gpu_steps_resumed_) return;
   lb_step_in_flight_ = true;
   CkpvAccess(_lbStepRequested) = seq;
   CkpvAccess(_lbStepPeriod) = period;
@@ -1255,6 +1296,14 @@ void MetaBalancer::checkForNoObj(void *ad) {
 // Called by LBManager to indicate that no objs are there in this processor
 void MetaBalancer::HandleAdaptiveNoObj() {
 #if CMK_LBDB_ON
+  if (gpuTriggerOn()) {
+    // A PE without objects reports the samples PE 0 asks it for, by index
+    // (GpuEmptyReport), starting with the one PE 0 is waiting on when this
+    // registration reaches it. Reporting a count of its own instead would
+    // follow nothing: the sample stream is keyed by index.
+    if (lbmanager->GetObjDataSz() == 0) thisProxy[0].RegisterNoObjCallback(CkMyPe());
+    return;
+  }
   if (lbmanager->GetObjDataSz() == 0) {
     adaptive_struct.finished_iteration_no++;
     adaptive_struct.lb_iteration_no++;
@@ -1275,8 +1324,18 @@ void MetaBalancer::RegisterNoObjCallback(int index) {
     lbdb_no_obj_callback.clear();
     lb_in_progress = false;
   }
-  lbdb_no_obj_callback.push_back(index);
+  // Once per PE: a PE asked twice per index would report ahead of the stream.
+  if (std::find(lbdb_no_obj_callback.begin(), lbdb_no_obj_callback.end(), index) ==
+      lbdb_no_obj_callback.end())
+    lbdb_no_obj_callback.push_back(index);
   DEBAD(("Registered %d to have no objs.\n", index));
+  if (gpuTriggerOn()) {
+    // The index this PE 0 is waiting on now, whatever the empty PE reported
+    // before: anything older is decided or given up. Elements never contribute
+    // index 0 (sampleMetaLBLoad), so the stream starts at 1.
+    thisProxy[index].GpuEmptyReport(std::max(1, gpu_sample_evaluated_ + 1));
+    return;
+  }
 
   // If collection has already happened and this is second iteration, then
   // trigger reduction.
@@ -1287,11 +1346,38 @@ void MetaBalancer::RegisterNoObjCallback(int index) {
   }
 }
 
+// On PE 0: ask every registered PE without objects for its sample of `index`.
+void MetaBalancer::RequestEmptyReports(int index) {
+  for (int i = 0; i < lbdb_no_obj_callback.size(); i++)
+    thisProxy[lbdb_no_obj_callback[i]].GpuEmptyReport(index);
+}
+
+// On a PE without objects, under the GPU trigger: report sample `index` unless
+// this PE has reported it already, and follow the stream there, so that an
+// element arriving here joins it where the other PEs are.
+void MetaBalancer::GpuEmptyReport(int index) {
+#if CMK_LBDB_ON
+  if (lbmanager->GetObjDataSz() != 0) return;  // has objects again; they report
+  if (index <= adaptive_struct.finished_iteration_no) return;
+  adaptive_struct.finished_iteration_no = index;
+  adaptive_struct.lb_iteration_no = index;
+  SendEmptySample(index);
+#endif
+}
+
 void MetaBalancer::TriggerAdaptiveReduction() {
 #if CMK_LBDB_ON
   if (lbmanager->GetObjDataSz() == 0) {
     adaptive_struct.finished_iteration_no++;
     adaptive_struct.lb_iteration_no++;
+    SendEmptySample(adaptive_struct.finished_iteration_no);
+  }
+#endif
+}
+
+void MetaBalancer::SendEmptySample(int index) {
+#if CMK_LBDB_ON
+  {
     // Zero-initialized: the reducer reads every scalar slot, and the min-valued
     // ones below would otherwise merge whatever was on the stack.
 #if CMK_GPU
@@ -1301,7 +1387,7 @@ void MetaBalancer::TriggerAdaptiveReduction() {
 #endif
     std::vector<double> payload(metalbPayloadDoubles(report_device ? 1 : 0), 0.0);
     double* lb_data = payload.data();
-    lb_data[ITER_NO] = adaptive_struct.finished_iteration_no;
+    lb_data[ITER_NO] = index;
     lb_data[NUM_PROCS] = 1;
     lb_data[MIN_LOAD] = 0.0;
     lb_data[MIN_BG] = 0.0;

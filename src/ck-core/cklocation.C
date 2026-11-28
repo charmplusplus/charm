@@ -1613,6 +1613,7 @@ void CkMigratable::commonInit(void)
   lbStepSeen = 0;
   lbIterNo = 0;
   lbStepBlocked = false;
+  lbStepBlockedWait = 1;
   metaLBStreamJoinedPe = -1;
 
 #if CMK_LBDB_ON
@@ -1689,6 +1690,7 @@ void CkMigratable::pup(PUP::er& p)
     p | lbStepSeen;
     p | lbIterNo;
     p | lbStepBlocked;
+    p | lbStepBlockedWait;
     if (p.isUnpacking()) lbSetMeasurementClosed(lbMeasurementClosed);
   }
 
@@ -1823,12 +1825,14 @@ void CkMigratable::recvLBPeriod(void* data)
     const int agreed = *((int*)data);
     if (lbIterNo >= agreed)
     {
+      // Joined as the AtSyncStart that returned Blocked would have joined it,
+      // with the waitForMigration the application passed there.
       if (_lb_args.lbAsync())
       {
         // Joining never stops an element under +LBAsync, and its AtSyncStart
         // already returned, so it is handed back to the application here; it
         // owes AtSyncWait to the step (AtSyncStepInFlight).
-        lbJoinStep(1);
+        lbJoinStep(lbStepBlockedWait);
         ResumeFromSync();
       }
       else
@@ -1836,7 +1840,7 @@ void CkMigratable::recvLBPeriod(void* data)
         // Stopped, as in AtSyncWait, so the step's resume hands it back --
         // set before the join, which can finish the step inside the call.
         waitParked = true;
-        lbJoinStep(1);
+        lbJoinStep(lbStepBlockedWait);
       }
     }
     else
@@ -2040,7 +2044,11 @@ bool CkMigratable::AtSyncPending() const
     // agreed for: a step can be requested many iterations before its count.
     if (CkpvAccess(_lbStepRequested) <= lbStepSeen) return false;
     const int agreed = CkpvAccess(_lbStepPeriod);
-    return agreed > 0 && lbIterNo + 1 >= agreed;
+    // While the count is being agreed, the next AtSyncStart stops at the
+    // tentative floor (Blocked), and from there the element can be joined to
+    // the step without returning to the application: it has to be ready then.
+    if (agreed == 0) return lbIterNo + 1 >= CkpvAccess(_lbStepTentative);
+    return lbIterNo + 1 >= agreed;
   }
   bool is_tentative;
   return atsync_iteration + 1 >=
@@ -2097,6 +2105,7 @@ CkMigratable::AtSyncStatus CkMigratable::lbStart(int waitForMigration, bool spli
       // the agreed count is one no element has passed.
       if (lbIterNo < CkpvAccess(_lbStepTentative)) return AtSyncStatus::Continue;
       lbStepBlocked = true;
+      lbStepBlockedWait = waitForMigration;
       return AtSyncStatus::Blocked;
     }
     if (lbIterNo < agreed) return AtSyncStatus::Continue;

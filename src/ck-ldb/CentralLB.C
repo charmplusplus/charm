@@ -247,7 +247,13 @@ void CentralLB::gpuLoadsReady()
 {
 #if CMK_LBDB_ON
 #if CMK_CUDA
-  lbmgr->SetObjGPULoad(CsvAccess(gpu_manager).cupti_obj_norm_load_);
+  {
+    // Under the lock the build holds, as every reader of the map does
+    // (MetaBalancer::ContributeStats).
+    GPUManager& gm = CsvAccess(gpu_manager);
+    std::lock_guard<std::mutex> lk(gm.cupti_prepare_lock_);
+    lbmgr->SetObjGPULoad(gm.cupti_obj_norm_load_);
+  }
 #endif
   thisProxy [CkMyPe()].ProcessAtSync();
 #endif

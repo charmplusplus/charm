@@ -37,13 +37,15 @@ private:
   // the application makes them on a fixed cadence, so every element's k-th
   // call is the same iteration, and the step is agreed as a value of this
   // counter. lbStepBlocked: AtSyncStart stopped the element at the tentative
-  // floor while the count was being agreed; released by recvLBPeriod.
+  // floor while the count was being agreed; released by recvLBPeriod, which
+  // joins it with lbStepBlockedWait, the waitForMigration of that AtSyncStart.
   // metaLBStreamJoinedPe: the PE whose sample stream this element has joined,
   // or -1; an element that arrives on another PE joins that PE's stream at
   // its next sample. All but the last are pupped.
   int lbStepSeen;
   int lbIterNo;
   bool lbStepBlocked;
+  int lbStepBlockedWait;
   int metaLBStreamJoinedPe;
 protected:
   bool usesAtSync;//You must set this in the constructor to use AtSync().
@@ -153,9 +155,11 @@ public:
   // no-op without MetaBalancer.
   void AtSyncSample();
 
-  // True when the next AtSyncStart() will actually join a step, so an
-  // application can do its pre-migration work -- draining device streams, say
-  // -- only on the iterations where that work is needed.
+  // True when the next AtSyncStart() will actually join a step, or will stop
+  // (Blocked) at one whose iteration is still being agreed -- from there the
+  // runtime can join the element without returning to it -- so an application
+  // can do its pre-migration work -- draining device streams, say -- only on
+  // the iterations where that work is needed.
   bool AtSyncPending() const;
 
   // True while this element owes AtSyncWait() to a step it has already joined,

@@ -134,6 +134,7 @@ public:
   void RequestLBStep(int seq, int period);
   void GpuCollectIter(int seq, int tentative);
   void GpuReportIter(int seq, int iter);
+  void GpuEmptyReport(int index);
   void LoadBalanceDecision(int, int);
   void LoadBalanceDecisionFinal(int, int);
   void MetaLBCallLBOnChares();
@@ -260,6 +261,12 @@ private:
   // On PE 0 only: sequence number of the last step requested. Chares compare it
   // against the one they last joined, so it only has to increase.
   int lb_step_seq_;
+  // On every PE: steps resumed here. Under the GPU trigger every step is one
+  // the trigger requested, in order, so the step with sequence number k is the
+  // k-th resumed: a request for a sequence number at or below this one is for
+  // a step this PE has already finished (a late RequestLBStep on a PE without
+  // elements, whose part in the step does not wait for it).
+  int gpu_steps_resumed_;
 
   // Iteration agreement for the GPU trigger. The step is scheduled as a value
   // of CkMigratable::lbIterNo rather than "join at your next AtSyncStart", so
@@ -309,12 +316,20 @@ private:
   int gpu_sample_evaluated_ = -1;
 
   void EvaluateGpuSample(int sample_no, const GpuSampleAcc& acc);
+  // On PE 0: the PEs without objects that registered (RegisterNoObjCallback)
+  // report the sample index given here; see GpuEmptyReport.
+  void RequestEmptyReports(int index);
+  // A PE without objects reports a sample with nothing on it but its device.
+  void SendEmptySample(int index);
 
 public:
   bool lb_in_progress;
   bool ignore_periodic;
 
   inline bool gpuTriggerOn() const { return _lb_args.metaLbGpuTrigger(); }
+  // On PE 0, under the GPU trigger: the highest sample index decided so far
+  // (evaluated, or given up), -1 before the first.
+  int gpuSamplesDecided() const { return gpu_sample_evaluated_; }
 };
 
 class MetaBalancerRedn : public CBase_MetaBalancerRedn {
