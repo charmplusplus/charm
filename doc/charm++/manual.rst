@@ -3595,7 +3595,7 @@ The detailed APIs of these two methods are described as follows:
 	     and ``ResumeFromSync()``. PEs finish a step at different times, and
 	     an element that arrives on a PE still in a step is resumed with that
 	     PE's elements, so it receives a ``ResumeFromSync()`` it did not ask
-	     for. There is currently no notification that every PE has resumed,
+	     for, unless that step already resumed it on the PE it left. There is currently no notification that every PE has resumed,
 	     so a program that mixes ``migrateMe()`` with load balancing must
 	     keep the two apart by its own synchronization, for example a
 	     reduction after ``ResumeFromSync()`` before any element moves (see

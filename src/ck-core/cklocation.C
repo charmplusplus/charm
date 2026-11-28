@@ -1609,6 +1609,7 @@ void CkMigratable::commonInit(void)
   lbStepPending = false;
   waitParked = false;
   lbWaitEpoch = 0;
+  lbResumedEpoch = -1;
   lbMeasurementClosed = false;
   lbStepSeen = 0;
   lbIterNo = 0;
@@ -1686,6 +1687,7 @@ void CkMigratable::pup(PUP::er& p)
     p | lbStepPending;
     p | waitParked;
     p | lbWaitEpoch;
+    p | lbResumedEpoch;
     p | lbMeasurementClosed;
     p | lbStepSeen;
     p | lbIterNo;
@@ -2234,6 +2236,7 @@ void CkMigratable::lbCheckWaitRelease()
   if (myRec->getLBMgr()->resumeEpoch() <= lbWaitEpoch) return;
 
   lbStepPending = false;
+  lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
   if (!waitParked) return;  // AtSyncWait() will find the step over
   waitParked = false;
   DEBL((AA "Element %s released after migrating into a resumed PE\n" AB,
@@ -2253,6 +2256,13 @@ void CkMigratable::ResumeFromSyncHelper()
   // (by a move the application made, or one an earlier step ordered that ran
   // late). It keeps waiting for the resume of the step it joined.
   if (lbStepPending && lbWaitEpoch >= myRec->getLBMgr()->resumeEpoch()) return;
+  // This step was handed back to this element already, on the PE it then left
+  // (a TCharm thread's own move at allow_migrate, or one the application
+  // made): it arrived here while this PE was still in the same step.
+  if (!lbStepPending && !waitParked &&
+      lbResumedEpoch >= myRec->getLBMgr()->resumeEpoch())
+    return;
+  lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
 
   if (_lb_args.metaLbOn())
   {

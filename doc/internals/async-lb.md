@@ -19,6 +19,7 @@ Balancing Chare Arrays".
 | `lbStepPending` | the element has joined a step that has not been handed back |
 | `waitParked` | the element is stopped in `AtSyncWait()` |
 | `lbWaitEpoch` | `LBManager::resumeEpoch()` when it joined |
+| `lbResumedEpoch` | `resumeEpoch()` when its last step ended here, or -1 |
 | `lbMeasurementClosed` | its measurement window is closed (below) |
 | `lbStepSeen`, `lbIterNo`, `lbStepBlocked`, `lbStepBlockedWait`, `metaLBStreamJoinedPe` | GPU trigger state (below) |
 
@@ -52,7 +53,10 @@ nothing for an element whose `lbWaitEpoch` is not below the PE's
 `resumeEpoch()`: that element joined a later step, on a PE that had already
 resumed this one, and was then moved here (by a move the application made, or
 one an earlier step ordered that ran late); it waits for its own step's
-resume.
+resume. Nor does it resume an element with neither flag set whose
+`lbResumedEpoch` is not below `resumeEpoch()`: that step was handed back to it
+already, on the PE it left (a TCharm thread's own move at `allow_migrate`,
+say), and it arrived while this PE was still in the step.
 
 `AtSyncWait()` re-asserts `ReadyMigrate(true)` for a step joined with
 `waitForMigration`, so a move buffered in `nextPe` by an element that narrowed

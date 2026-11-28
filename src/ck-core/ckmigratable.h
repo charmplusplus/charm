@@ -24,6 +24,12 @@ private:
   bool lbStepPending;
   bool waitParked;
   int lbWaitEpoch;
+  // The resume epoch at which this element's last step ended (it was handed
+  // back, or AtSyncWait was left to), or -1. Pupped across migration: an
+  // element handed back on one PE and moved, by a move it made at its own safe
+  // point, to a PE still in the same step must not be resumed for it again
+  // there (ResumeFromSyncHelper).
+  int lbResumedEpoch;
   // This element's measurement window is closed: from its join until the
   // step is handed back to it, its work is not billed to it (LBObj::
   // setJoinedStep, hapiCuptiObjectJoinedStep). Pupped across migration, since
