@@ -32,7 +32,7 @@ void LBObj::Clear(void)
   data.gpuTime = 0.;
   data.gpuPupSize = 0;
 #endif
-  data.windowTime = 0.;
+  bankedWindow = 0.;
   windowOpenedAt = joinedStep ? -1.0 : CkWallTimer();
   activeSince = -1.0;
   closedAt = -1.0;

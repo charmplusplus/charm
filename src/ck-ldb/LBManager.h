@@ -17,9 +17,7 @@
 #include "json_fwd.hpp"
 using json = nlohmann::json;
 
-// 6 adds LDObjData::windowTime. (4 and 5 belong to fields this tree does not
-// carry; a dump of one of those versions is not readable here.)
-#define LB_FORMAT_VERSION 6
+#define LB_FORMAT_VERSION 3
 
 #define LB_MANAGER_VERSION 1
 

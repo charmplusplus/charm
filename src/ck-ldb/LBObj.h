@@ -56,8 +56,9 @@ public:
   // window opens again.
   bool declaredWhileJoined = false;
   // When this object's measurement window last opened, or -1 while it is
-  // closed. Its open time accumulates into data.windowTime.
+  // closed. Its open time accumulates into bankedWindow.
   double windowOpenedAt = -1.0;
+  double bankedWindow = 0.0;
   // The span this interval's load stands for: from the object's first
   // activity after ClearLoads (activeSince, set by StartTimer) to its join
   // (closedAt), or to now while it is open. Under +LBAsync an object keeps
@@ -72,7 +73,7 @@ public:
   inline void setJoinedStep(bool v) {
     if (v && !joinedStep) {            // closing: bank the time it was open
       const double now = CkWallTimer();
-      if (windowOpenedAt >= 0.0) data.windowTime += now - windowOpenedAt;
+      if (windowOpenedAt >= 0.0) bankedWindow += now - windowOpenedAt;
       windowOpenedAt = -1.0;
       closedAt = now;
     } else if (!v && joinedStep) {     // opening
@@ -85,12 +86,12 @@ public:
   inline bool hasJoinedStep(void) const { return joinedStep; }
   // The window time so far this interval, the open tail included.
   inline double windowTime() const {
-    return data.windowTime + (windowOpenedAt >= 0.0 ? CkWallTimer() - windowOpenedAt : 0.0);
+    return bankedWindow + (windowOpenedAt >= 0.0 ? CkWallTimer() - windowOpenedAt : 0.0);
   }
   // A new interval starts: nothing banked, and a window that is open restarts
   // its clock here, where the interval's own clock restarts (ClearLoads).
   inline void clearWindow(double now) {
-    data.windowTime = 0.0;
+    bankedWindow = 0.0;
     if (windowOpenedAt >= 0.0) windowOpenedAt = now;
     activeSince = -1.0;
     closedAt = -1.0;

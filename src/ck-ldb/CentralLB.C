@@ -1762,7 +1762,11 @@ void CentralLB::readStatsMsgs(const char* filename)
   if (_lb_args.lbversion() > 1) {
     p|_lb_args.lbversion();		// write version number
     CkPrintf("LB> File version detected: %d\n", _lb_args.lbversion());
-    CmiAssert(_lb_args.lbversion() <= LB_FORMAT_VERSION);
+    // Not an assertion: a production build compiles those out, and a dump from
+    // a newer format would then be misread without a word.
+    if (_lb_args.lbversion() > LB_FORMAT_VERSION)
+      CkAbort("LB> %s is LB format %d; this build reads formats up to %d\n",
+              filename, _lb_args.lbversion(), LB_FORMAT_VERSION);
   }
   p|stats_msg_count;
 

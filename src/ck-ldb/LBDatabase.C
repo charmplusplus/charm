@@ -224,7 +224,6 @@ void LBDatabase::GetObjData(LDObjData *dp)
     if (!obj || (migOnly && !obj->data.migratable)) continue;
     if (obj->declaredWhileJoined) lateDeclared++;
     LDObjData d = obj->ObjData();
-    d.windowTime = obj->windowTime();
     const double f = obj->sampleScale();
     if (f != 1.0) {
       d.wallTime *= f;
