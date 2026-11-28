@@ -349,16 +349,20 @@ int LBDatabase::Migrate(LDObjHandle h, int dest)
   if (h.handle >= objs.size()) {
     CmiAbort("[%d] LBDB::Migrate: Handle %d out of range 0-%zu\n",CkMyPe(),h.handle,objs.size());
   }
-  else if (!(objs[h.handle].obj)) {
+  LBObj* const obj = objs[h.handle].obj;
+  if (!obj || obj->GetLDObjHandle().id != h.id) {
     // The object died between the statistics the strategy planned from and
-    // this decision. That is legal -- more so under +LBAsync, where elements
-    // keep running through the step -- and the caller tells the destination to
-    // stop expecting it (CentralLB::MissMigrate).
+    // this decision, and its slot is empty or now holds another object. That
+    // is legal for a CentralLB balancer, which tells the destination to stop
+    // expecting it (CentralLB::MissMigrate), and for a DistBaseLB one under
+    // +LBSyncResume, whose move ledger never records the move; the other
+    // balancers stop with an error. See the manual's note on deleting elements
+    // during a load balancing step.
     return 0;
   }
 
-  LBOM *const om = oms[(objs[h.handle].obj)->parentOM().handle];
-  om->Migrate(h, dest);
+  LBOM *const om = oms[obj->parentOM().handle];
+  om->Migrate(obj->GetLDObjHandle(), dest);
   return 1;
 }
 

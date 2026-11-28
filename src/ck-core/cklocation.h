@@ -187,6 +187,9 @@ static inline CkGroupID CkCreatePropMap(void) { return CProxy_PropMap::ckNew(); 
 
 extern void _propMapInit(void);
 extern void _CkMigratable_initInfoInit(void);
+// Takes every balancer move posted to this PE's queue under +LBAsync and not
+// taken yet (CkLocRec::recvMigrate). LBManager::ResumeClients calls it.
+void CkTakePostedLBMoves();
 
 #include "cklocrec.h"
 

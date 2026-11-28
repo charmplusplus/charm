@@ -608,6 +608,10 @@ class LBManager : public CBase_LBManager
   };
 
   void Migrated(LDObjHandle h, int waitBarrier = 1);
+  // A move the current balancer ordered will not be made: the element was
+  // destroyed first (CkLocRec's destructor). Tells the balancer, so that the
+  // destination stops waiting for the arrival.
+  void OrderedMoveDropped(int toPe, int waitBarrier);
 
   LDBarrierClient AddLocalBarrierClient(Chare* obj, std::function<void()> fn);
   template <typename T>

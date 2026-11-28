@@ -122,6 +122,7 @@ public:
   void ProcessMigrationDecision();
   void ProcessReceiveMigration();
   void MissMigrate(int waitForBarrier);
+  void MoveDropped(int toPe, int waitBarrier) override;
 
   //Shrink-Expand related functions
   void CheckForRealloc ();

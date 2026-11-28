@@ -173,6 +173,16 @@ public:
 //  virtual void AtSync(void) {  CmiAbort("AtSync not implemented"); } // Everything is at the PE barrier
   virtual void InvokeLB(void) { CmiAbort("InvokeLB not implemented"); }
   virtual void Migrated(int waitBarrier=1) { CmiAbort("Migrated not implemented"); }
+  // An element was destroyed with a move this balancer ordered for it still to
+  // be made. A balancer that tolerates that (CentralLB) tells the destination;
+  // the others stop here rather than leave the destination waiting forever.
+  virtual void MoveDropped(int toPe, int waitBarrier)
+  {
+    CkAbort("[%d] %s: an element was destroyed while a move this balancer ordered "
+            "for it (to PE %d) was still to be made; this balancer does not support "
+            "destroying elements during a load balancing step\n",
+            CkMyPe(), lbname, toPe);
+  }
 
   CkGroupID getGroupID() {return thisgroup;}
 };
@@ -198,6 +208,9 @@ struct MigrateInfo {
 
 struct MigrateDecision {
   LDObjIndex dbIndex;
+  // The object's id, checked against the one in dbIndex when the move is made:
+  // the slot of an object destroyed since the statistics can hold another one.
+  CmiUInt8 objId;
   int fromPe;
   int toPe;
   // Whether the balancer holds its migration barrier for this arrival. The
@@ -207,6 +220,7 @@ struct MigrateDecision {
 
   MigrateDecision &operator=(const MigrateInfo &mInfo) {
     dbIndex = mInfo.obj.handle;
+    objId = mInfo.obj.id;
     fromPe = mInfo.from_pe;
     toPe = mInfo.to_pe;
     asyncArrival = mInfo.async_arrival;

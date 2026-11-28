@@ -1560,9 +1560,28 @@ static void _CkMigratable_prefetchInit(void)
 
 CkpvDeclare(CkMigratable_initInfo, mig_initInfo);
 
+#if CMK_LBDB_ON
+// Moves CkLocRec::recvMigrate posted to this PE's queue under +LBAsync and not
+// taken yet, by the sequence number their message carries. See recvMigrate.
+struct LBPostedMove
+{
+  CkGroupID mgrGid;
+  CmiUInt8 id;
+  int toPe;
+};
+typedef std::map<CmiUInt8, LBPostedMove> LBPostedMoves;
+CkpvStaticDeclare(LBPostedMoves, lbPostedMoves);
+CkpvStaticDeclare(CmiUInt8, lbPostedMoveSeq);
+#endif
+
 void _CkMigratable_initInfoInit(void)
 {
   CkpvInitialize(CkMigratable_initInfo, mig_initInfo);
+#if CMK_LBDB_ON
+  CkpvInitialize(LBPostedMoves, lbPostedMoves);
+  CkpvInitialize(CmiUInt8, lbPostedMoveSeq);
+  CkpvAccess(lbPostedMoveSeq) = 0;
+#endif
 #if CMK_OUT_OF_CORE
   _CkMigratable_prefetchInit();
 #endif
@@ -2342,6 +2361,12 @@ CkLocRec::~CkLocRec()
   // Retired here, or the step never resumes.
   if (lbLedgerStep >= 0)
     lbmgr->ledgerRetireLocal(myLocMgr->ckGetGroupID().idx, getID(), "element destroyed");
+  // A move a balancer ordered and nobody will make: its destination is told to
+  // stop waiting for it, as for an element that died before the decision
+  // reached it (LBDatabase::Migrate returning 0). The ledger has already
+  // retired a move it recorded.
+  else if (lbOrderedTo >= 0)
+    lbmgr->OrderedMoveDropped(lbOrderedTo, !lbOrderedAsync);
   stopTiming();
   DEBL((AA "Unregistering element %s from load balancer\n" AB, idx2str(idx)));
   lbmgr->UnregisterObj(ldHandle);
@@ -2552,14 +2577,14 @@ extern int _lbDeferredMoveHandlerIdx;
 struct LBDeferredMoveMsg
 {
   char header[CmiMsgHeaderSizeBytes];
-  CkGroupID mgrGid;
-  CmiUInt8 id;
-  int toPe;
+  CmiUInt8 seq;  // key in lbPostedMoves
 };
 
 void CkLocRec::recvMigrate(int toPe)
 {
   lbOrderedMigrate = true;  // only these arrivals count towards the balancer's step
+  lbOrderedTo = toPe;
+  lbOrderedAsync = asyncMigrate;
   // The one point every move a balancer orders passes through, before any
   // deferral (the readyMigrate buffer, the +LBAsync post, device-channel
   // work). If a step is recording its moves, enter this one in its ledger and
@@ -2572,11 +2597,20 @@ void CkLocRec::recvMigrate(int toPe)
   {
     if (_lb_args.lbAsync())
     {
+      // Entered in this PE's table of posted moves, which LBManager::
+      // ResumeClients empties (CkTakePostedLBMoves) before it resumes the
+      // step: a move this step ordered leaves before the step is handed back
+      // on its source, however the scheduler orders the posted message against
+      // the resume. Counted as a migration in progress until its message has
+      // run, for a disk checkpoint (CkMigrationStarted) and for quiescence
+      // detection (QdCreate), neither of which would otherwise see it.
+      const CmiUInt8 seq = ++CkpvAccess(lbPostedMoveSeq);
+      CkpvAccess(lbPostedMoves)[seq] = LBPostedMove{myLocMgr->ckGetGroupID(), getID(), toPe};
       LBDeferredMoveMsg* m = (LBDeferredMoveMsg*)CmiAlloc(sizeof(LBDeferredMoveMsg));
-      m->mgrGid = myLocMgr->ckGetGroupID();
-      m->id = getID();
-      m->toPe = toPe;
+      m->seq = seq;
       CmiSetHandler(m, _lbDeferredMoveHandlerIdx);
+      CkMigrationStarted();
+      QdCreate(1);
       CmiPushPE(CmiMyRank(), m);
       return;
     }
@@ -2650,16 +2684,50 @@ void CkLocRec::setGPUPupSize(size_t obj_gpu_pup_size)
 
 #endif
 
+#if CMK_LBDB_ON
+// Take one posted move. An element that moved or died since the post makes it
+// moot: a move left to make for an element that died is reported by its
+// record's destructor (LBManager::OrderedMoveDropped).
+static void lbTakePostedMove(const LBPostedMove& mv)
+{
+  CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(mv.mgrGid);
+  CkLocRec* rec = mgr ? mgr->localRecord(mv.id) : NULL;
+  if (rec != NULL) rec->takeDeferredMove(mv.toPe);
+}
+#endif
+
+// Every move posted on this PE and not taken yet, taken now, in the order they
+// were posted. Called by LBManager::ResumeClients before it hands the step back.
+void CkTakePostedLBMoves()
+{
+#if CMK_LBDB_ON
+  LBPostedMoves& posted = CkpvAccess(lbPostedMoves);
+  while (!posted.empty())
+  {
+    const LBPostedMove mv = posted.begin()->second;
+    posted.erase(posted.begin());
+    lbTakePostedMove(mv);
+  }
+#endif
+}
+
 // Registered in init.C whatever the build; only +LBAsync posts to it.
 int _lbDeferredMoveHandlerIdx;
 extern "C" void _lbDeferredMoveHandler(void* arg)
 {
 #if CMK_LBDB_ON
   LBDeferredMoveMsg* m = (LBDeferredMoveMsg*)arg;
-  CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(m->mgrGid);
-  CkLocRec* rec = mgr ? mgr->localRecord(m->id) : NULL;
-  // An element that moved or died since the post makes it moot.
-  if (rec != NULL) rec->takeDeferredMove(m->toPe);
+  LBPostedMoves& posted = CkpvAccess(lbPostedMoves);
+  // Gone from the table: the step's resume took it already.
+  auto it = posted.find(m->seq);
+  if (it != posted.end())
+  {
+    const LBPostedMove mv = it->second;
+    posted.erase(it);
+    lbTakePostedMove(mv);
+  }
+  CkMigrationFinished();
+  QdProcess(1);
 #endif
   CmiFree(arg);
 }
@@ -4249,7 +4317,11 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
                                                     bufSize,
                                                     newEpoch, life, gpuBufSize > 0);
 #if CMK_LBDB_ON
-  msg->asyncArrival = rec->isAsyncMigrate();
+  // The kind of arrival the balancer counts this as, from the step that ordered
+  // it (see CkLocRec::lbOrderedTo). The order is taken here, so the record's
+  // destructor, which runs below, does not report it as dropped.
+  msg->asyncArrival = rec->isLBOrderedMigrate() ? rec->lbOrderedAsync : rec->isAsyncMigrate();
+  rec->lbOrderedTo = -1;
   // A move recorded in a step's move ledger: the destination acks this PE once
   // the element has registered there. The tag is consumed here, so the record's
   // destructor, which runs below, does not retire the move a second time.
@@ -4390,15 +4462,10 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
   insertID(idx, msg->id);
 
   // Create a record for this element. The record tells the balancer of an
-  // arrival it holds its barrier for; an asynchronous one is counted here.
+  // arrival it holds its barrier for; an asynchronous one is reported below,
+  // once the element has registered.
   CkLocRec* rec = createLocal(idx, true, msg->ignoreArrival || msg->asyncArrival,
                               false /* home told on departure */, msg->epoch, msg->life);
-#if CMK_LBDB_ON
-  // CentralLB tallies these in future_migrates_completed and holds the end of
-  // the step -- and with it the next step -- until every one of them is in.
-  if (!msg->ignoreArrival && msg->asyncArrival)
-    getLBMgr()->Migrated(rec->getLdHandle(), false);
-#endif
 
   CmiAssert(CpvAccess(newZCPupGets).empty());  // Ensure that vector is empty
   // Create the new elements as we unpack the message
@@ -4424,6 +4491,13 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
   }
 
 #if CMK_LBDB_ON
+  // An asynchronous arrival, reported once the element is registered as a
+  // client of the AtSync barrier: CentralLB tallies these in
+  // future_migrates_completed and holds the end of the step -- and with it the
+  // next step -- until every one of them is in, and the last one can release
+  // the barrier inside this call, which must not fire without the element.
+  if (!msg->ignoreArrival && msg->asyncArrival)
+    getLBMgr()->Migrated(rec->getLdHandle(), false);
   // The element is registered here: retire its entry in the source's move
   // ledger. This ack is what releases the source's share of the step's resume.
   if (msg->lbLedgerSrcPe >= 0)

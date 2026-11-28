@@ -495,6 +495,15 @@ void CentralLB::MissMigrate(int waitForBarrier)
   Migrated(waitForBarrier);
 }
 
+// An element destroyed after this balancer's move for it was delivered to its
+// PE but before the move was made (posted under +LBAsync, or buffered until the
+// element is ready to migrate): its destination stops waiting for it, as for
+// one that died before the decision reached its PE.
+void CentralLB::MoveDropped(int toPe, int waitBarrier)
+{
+  thisProxy[toPe].MissMigrate(waitBarrier);
+}
+
 // build a complete data from bufferred messages
 // not used when USE_REDUCTION = 1
 void CentralLB::buildStats()
@@ -1134,12 +1143,14 @@ void CentralLB::ProcessMigrationDecision() {
             CkMyPe());
       }
       DEBUGF(("[%d] migrating object to %d\n", move.fromPe, move.toPe));
-      // migrate object, in case it is already gone, inform toPe
-      LDObjHandle objInfo = lbmgr->GetObjHandle(move.dbIndex);
-
-      // The object died between the statistics this decision was planned from
-      // and now: tell the destination to stop expecting it, as the broadcast
-      // path does.
+      // The object by its database slot and its id: LBDatabase::Migrate checks
+      // both, so an object that died between the statistics this decision was
+      // planned from and now -- its slot empty, or reused by another object --
+      // is not moved, and the destination is told to stop expecting it, as the
+      // broadcast path does.
+      LDObjHandle objInfo;
+      objInfo.handle = move.dbIndex;
+      objInfo.id = move.objId;
       if (lbmgr->Migrate(objInfo,move.toPe) == 0)
         thisProxy[move.toPe].MissMigrate(!move.asyncArrival);
     }

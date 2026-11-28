@@ -105,6 +105,16 @@ public:
   // whom to ack once the element registers there. Survives any deferral in
   // between; never pupped (the message carries it instead).
   int lbLedgerStep = -1;
+  // The destination of the move a balancer ordered for this element and the
+  // kind of arrival it counts it as (AtSync(0): one it does not hold its
+  // migration barrier for), from recvMigrate until emigrate takes the move.
+  // The kind is the one the element joined the ordering step with: by the time
+  // a buffered or posted move runs, the element may have joined a later step
+  // with a different waitForMigration. If the element is destroyed while the
+  // move is still to be made, the balancer is told (LBManager::OrderedMoveDropped)
+  // so that the destination stops waiting for it.
+  int lbOrderedTo = -1;
+  bool lbOrderedAsync = false;
   void ReadyMigrate(bool ready) { readyMigrate = ready; } ///called from user
   bool isReadyMigrate()	{ return readyMigrate; }
   bool checkBufferedMigration();	// check and execute pending migration

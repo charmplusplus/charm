@@ -805,6 +805,11 @@ void LBManager::Migrated(LDObjHandle h, int waitBarrier)
   if (loadbalancers.size() > 0) loadbalancers[currentLBIndex]->Migrated(waitBarrier);
 }
 
+void LBManager::OrderedMoveDropped(int toPe, int waitBarrier)
+{
+  if (loadbalancers.size() > 0) loadbalancers[currentLBIndex]->MoveDropped(toPe, waitBarrier);
+}
+
 // ---- Move ledger (see LBManager.h for the contract) --------------------------
 
 void LBManager::ledgerOpen(int step)
@@ -1181,6 +1186,14 @@ void LBManager::ResetAdaptive()
 void LBManager::ResumeClients()
 {
 #if CMK_LBDB_ON
+  // Every move this step ordered from this PE leaves before the step is handed
+  // back here. Under +LBAsync a move is posted to this PE's queue
+  // (CkLocRec::recvMigrate), and the message that drives this resume -- the
+  // end of a global reduction -- can be scheduled ahead of it: the element
+  // would then be resumed, could reopen its measurement window or join the
+  // next step, and only then move. A move taken here reaches a destination
+  // that may have resumed already; lbCheckWaitRelease hands it back there.
+  CkTakePostedLBMoves();
   resume_epoch++;
   if (_lb_args.metaLbOn())
   {
