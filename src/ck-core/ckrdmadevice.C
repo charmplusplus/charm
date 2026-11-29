@@ -1317,6 +1317,7 @@ void CkRdmaDeviceRecvHandler(void* data)
   // If so, invoke regular entry method
   if (info->counter == info->n_ops) {
     if (info->msg == nullptr) {  // a staged pull for a parked message: nothing to deliver
+      deviceRecvWatchDrop(info);
       CmiFree(info);
       return;
     }
