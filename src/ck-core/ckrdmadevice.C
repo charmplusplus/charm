@@ -573,7 +573,11 @@ static CmiNcpyBuffer acquireDeviceRegistration(const void* ptr, size_t cnt,
 
   const unsigned long long alloc_id = deviceAllocId(ptr);
   auto it = cache->find(ptr);
-  if (it != cache->end() && it->second.alloc_id != alloc_id) {
+  // 0 on either side means the driver could not say (an older driver, memory
+  // it does not track): unknown, not stale, so the entry -- possibly under a
+  // transfer in flight -- is kept.
+  if (it != cache->end() && alloc_id != 0 && it->second.alloc_id != 0 &&
+      it->second.alloc_id != alloc_id) {
     // The cached allocation was freed and this address handed out again: its
     // registration names the old pages. Nothing may still be reading a freed
     // buffer, so release it and register the new allocation.
