@@ -3118,6 +3118,34 @@ infrastructure:
   Charm++, so there is no need to separately get this
   dependence. (``+balancer MetisLB``)
 
+  It partitions in two levels: first across GPU groups (the PEs that share
+  a device; on a build without GPUs every PE is in one group), on whichever
+  load dimension binds the step, host time or device time, with the
+  objects' device memory as a constraint; then over the PEs of each group
+  on host time. Non-migratable objects count as fixed load on their PE. A
+  new mapping is applied only when it pays: the step's bound (the load of
+  the busiest resource) must fall by at least ``+LBMetisMinGain`` (a
+  fraction of the bound, default 0.03), the
+  communication cut across groups may not rise by more than
+  ``+LBMetisMaxCutRise`` (a fraction of the current cut, default 0), and
+  the migration cost is charged against the gain. Cross-group edges are
+  priced from a transfer-cost table (``+LBCostConfig <file>``, otherwise a
+  built-in table chosen by device). The new parts are renamed to the PEs
+  they overlap most, so a nearly unchanged partition moves few objects
+  (``+LBMetisNoRemap`` turns this off). Host weights are message counts
+  when some object carries device load and host time otherwise
+  (``+LBMetisHostByMsgs`` or ``+LBMetisHostByTime`` forces either);
+  ``+LBMetisHostTight`` holds the host dimension within 1.1 of an even
+  spread. ``+LBDiffusionGpuDim`` or ``+LBDiffusionHostDim`` forces the
+  balanced dimension, and ``+LBLoadVectorAbove`` (default 0.5) sets how
+  little slack the other dimension must have before both are balanced.
+  An object's device memory is what it declares with
+  ``setGPUPupSize(bytes)`` in each interval before it joins the step (the
+  declaration is cleared with the loads), or, under ``+MetaLB``, the bytes
+  its ``pup`` moves with ``PUP::PUPMode::DEVICE``, measured when it joins;
+  an object with neither counts as holding none. The same figure decides,
+  on a GPU build, whether a CentralLB decision is executed in batches.
+
 - **ScotchLB**: Uses the `SCOTCH
   <http://www.labri.fr/perso/pelegrin/scotch/>`__ library for
   partitioning the object communication graph, while also taking
