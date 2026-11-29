@@ -173,6 +173,7 @@ void MetaBalancer::init(void) {
   node_switch_acks = 0;
   model_features_iter = -1;
   stats_without_step = -1;
+  no_obj_trigger_held = false;
   if (_lb_args.metaLbOn()) {
     periodicCall((void *) this);
   }
@@ -227,6 +228,7 @@ void MetaBalancer::ResumeClients() {
   adaptive_struct.total_syncs_called = 0;
   model_features_iter = -1;
   stats_without_step = -1;
+  no_obj_trigger_held = false;
 
   prev_idle = 0.0;
   prev_bytes = prev_msgs = 0;
@@ -548,10 +550,14 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
     total_ovld_pes = ovld_pes;
   }
 
-  // For processors with  no  objs, trigger MetaBalancer reduction
+  // PEs with no objects contribute to the next iteration's reduction, unless
+  // this iteration balances. While a period decision is pending that is not
+  // known yet, and LoadBalanceDecisionFinal sends the trigger.
   if (adaptive_struct.final_lb_period != iteration_n) {
-    for (int i = 0; i < lbdb_no_obj_callback.size(); i++) {
-      thisProxy[lbdb_no_obj_callback[i]].TriggerAdaptiveReduction();
+    if (adaptive_struct.in_progress) {
+      no_obj_trigger_held = true;
+    } else {
+      TriggerNoObjPes();
     }
   }
 
@@ -570,8 +576,8 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
   }
 
 
-  // The final decision for this iteration may not have been delivered here
-  // yet; LoadBalanceDecisionFinal then starts the step.
+  // While a period decision is pending, LoadBalanceDecisionFinal starts the
+  // step if this iteration turns out to be the period.
   if (adaptive_struct.final_lb_period == iteration_n) {
     StartLBStep(iteration_n);
   } else {
@@ -919,9 +925,21 @@ void MetaBalancer::LoadBalanceDecisionFinal(int req_no, int period) {
   adaptive_struct.tentative_period = period;
   adaptive_struct.final_lb_period = period;
   lbmanager->MetaLBResumeWaitingChares(period);
-  // The statistics of the period reached PE 0 before this decision did.
-  if (CkMyPe() == 0 && stats_without_step == period) {
-    StartLBStep(period);
+  if (CkMyPe() == 0) {
+    adaptive_struct.in_progress = false;
+    if (stats_without_step == period) {
+      // The statistics of the period reached PE 0 before this decision did.
+      StartLBStep(period);
+    } else if (no_obj_trigger_held) {
+      TriggerNoObjPes();
+    }
+    no_obj_trigger_held = false;
+  }
+}
+
+void MetaBalancer::TriggerNoObjPes() {
+  for (int i = 0; i < lbdb_no_obj_callback.size(); i++) {
+    thisProxy[lbdb_no_obj_callback[i]].TriggerAdaptiveReduction();
   }
 }
 
@@ -991,8 +1009,8 @@ void MetaBalancer::ReceiveIterationNo(int local_iter_no) {
       adaptive_struct.tentative_period = adaptive_struct.final_lb_period;
       DEBAD(("Final lb_period NOT CHANGED!%d\n", adaptive_struct.tentative_period));
     }
+    // in_progress ends when this broadcast is delivered on PE 0.
     thisProxy.LoadBalanceDecisionFinal(adaptive_struct.lb_msg_recv_no, adaptive_struct.tentative_period);
-    adaptive_struct.in_progress = false;
 }
 
 int MetaBalancer::getPredictedLBPeriod(bool& is_tentative) {

@@ -130,6 +130,7 @@ public:
   void HandleAdaptiveNoObj();
   void RegisterNoObjCallback(int index);
   void TriggerAdaptiveReduction();
+  void TriggerNoObjPes();
   void PreviousAvgLoad(double avg);
 
   bool generatePlan(int& period, double& ratio_at_t);
@@ -183,6 +184,7 @@ private:
   std::vector<double> model_features; // PE 0: model input from the latest statistics
   int model_features_iter; // PE 0: iteration of model_features, -1 if none
   int stats_without_step; // PE 0: latest iteration whose statistics started no step, -1 if none
+  bool no_obj_trigger_held; // PE 0: a trigger for PEs with no objects waits for the final decision
   ForestModel* rFmodel;
 
   struct AdaptiveData {
