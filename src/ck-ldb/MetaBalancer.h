@@ -123,6 +123,7 @@ public:
   void MetaLBCallLBOnChares();
   void MetaLBSetLBOnChares(int switchFrom, int switchTo);
   void MetaLBSwitchDone();
+  void MetaLBNodeSwitchDone();
   void ReceiveIterationNo(int); // Receives the current iter no
   static void periodicCall(void *ad);
   static void checkForNoObj(void *ad);
@@ -177,7 +178,8 @@ private:
   double pe_ld_skewness;
   int total_ovld_pes;
   int current_balancer;
-  int switch_acks; // PE 0: PEs that have switched strategy for the coming step
+  int switch_acks; // first PE of a process: its PEs that have switched for the coming step
+  int node_switch_acks; // PE 0: processes whose PEs have all switched
   std::vector<double> model_features; // PE 0: model input from the latest statistics
   int model_features_iter; // PE 0: iteration of model_features, -1 if none
   int stats_without_step; // PE 0: latest iteration whose statistics started no step, -1 if none

@@ -170,6 +170,7 @@ void MetaBalancer::init(void) {
 
   is_prev_lb_refine = -1;
   switch_acks = 0;
+  node_switch_acks = 0;
   model_features_iter = -1;
   stats_without_step = -1;
   if (_lb_args.metaLbOn()) {
@@ -926,7 +927,7 @@ void MetaBalancer::LoadBalanceDecisionFinal(int req_no, int period) {
 
 // On PE 0: start the balancing step of iteration it_n. With a model, every PE
 // first switches to the strategy predicted from that iteration's statistics
-// and reports to PE 0 (MetaLBSwitchDone), which then broadcasts
+// and reports it (MetaLBSwitchDone, counted per process); PE 0 then broadcasts
 // MetaLBCallLBOnChares, so no PE starts the step before all have switched.
 void MetaBalancer::StartLBStep(int it_n) {
   stats_without_step = -1;
@@ -947,13 +948,22 @@ void MetaBalancer::MetaLBCallLBOnChares() {
 
 void MetaBalancer::MetaLBSetLBOnChares(int switchFrom, int switchTo) {
   lbmanager->switchLoadbalancer(switchFrom, switchTo);
-  thisProxy[0].MetaLBSwitchDone();
+  thisProxy[CkNodeFirst(CkMyNode())].MetaLBSwitchDone();
 }
 
-// On PE 0: start the step once every PE has switched.
+// On the first PE of a process: report to PE 0 once every PE of the process
+// has switched.
 void MetaBalancer::MetaLBSwitchDone() {
-  if (++switch_acks == CkNumPes()) {
+  if (++switch_acks == CkNodeSize(CkMyNode())) {
     switch_acks = 0;
+    thisProxy[0].MetaLBNodeSwitchDone();
+  }
+}
+
+// On PE 0: start the step once every process has switched.
+void MetaBalancer::MetaLBNodeSwitchDone() {
+  if (++node_switch_acks == CkNumNodes()) {
+    node_switch_acks = 0;
     thisProxy.MetaLBCallLBOnChares();
   }
 }
