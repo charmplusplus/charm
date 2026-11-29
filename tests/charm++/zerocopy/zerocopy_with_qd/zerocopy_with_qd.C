@@ -16,6 +16,7 @@ class Main : public CBase_Main {
   int srcCompletedCounter;
   int destCompletedCounter;
   CProxy_testArr arr1;
+  CProxy_testGroup grp1;
   bool reductionCompleted;
 
   public:
@@ -45,6 +46,7 @@ class Main : public CBase_Main {
       testIndex = 1;
 
       arr1 = CProxy_testArr::ckNew(numElements);
+      grp1 = CProxy_testGroup::ckNew();
 
       // Start QD
       CkStartQD(CkCallback(CkIndex_Main::qdReached(), mProxy));
@@ -129,6 +131,28 @@ class Main : public CBase_Main {
                   CkAssert(srcCompletedCounter == 3);
                   CkAssert(reductionCompleted == true);
                   CkPrintf("[%d][%d][%d] Test 6: QD has been reached for EM Bcast Post API\n", CmiMyPe(), CmiMyNode(), CmiMyRank());
+                  testIndex++;
+                  reductionCompleted = false;
+                  srcCompletedCounter = destCompletedCounter = 0;
+                  grp1[0].testEmBcastPostApi();
+                  CkStartQD(CkCallback(CkIndex_Main::qdReached(), mProxy));
+                  break;
+
+        case 7 :
+                  CkAssert(srcCompletedCounter == 3);
+                  CkAssert(reductionCompleted == true);
+                  CkPrintf("[%d][%d][%d] Test 7: QD has been reached for EM Bcast Post API to a group\n", CmiMyPe(), CmiMyNode(), CmiMyRank());
+                  testIndex++;
+                  reductionCompleted = false;
+                  srcCompletedCounter = destCompletedCounter = 0;
+                  grp1[0].testEmBcastPostApiInline();
+                  CkStartQD(CkCallback(CkIndex_Main::qdReached(), mProxy));
+                  break;
+
+        case 8 :
+                  CkAssert(srcCompletedCounter == 3);
+                  CkAssert(reductionCompleted == true);
+                  CkPrintf("[%d][%d][%d] Test 8: QD has been reached for EM Bcast Post API to a group with inline posting\n", CmiMyPe(), CmiMyNode(), CmiMyRank());
                   CkExit();
                   break;
 
@@ -287,5 +311,63 @@ class testArr : public CBase_testArr {
                                     CkSendBuffer(buff3, srcCompletionCb), size3);
     }
 
+};
+
+class testGroup : public CBase_testGroup {
+  int size1, size2, size3;
+  char *buff1, *buff2, *buff3;
+
+  CkCallback reductionCb, srcCompletionCb;
+
+  public:
+    testGroup() {
+      size1 = 2001;
+      size2 = 67;
+      size3 = 4578;
+
+      buff1 = new char[size1];
+      buff2 = new char[size2];
+      buff3 = new char[size3];
+
+      reductionCb = CkCallback(CkReductionTarget(Main, done), mProxy);
+      srcCompletionCb = CkCallback(CkIndex_Main::zcSrcCompleted(NULL), mProxy);
+    }
+
+    void testEmBcastPostApi() {
+      thisProxy.recvEmPostApiBuffer(CkSendBuffer(buff1, srcCompletionCb), size1,
+                                    CkSendBuffer(buff2, srcCompletionCb), size2,
+                                    CkSendBuffer(buff3, srcCompletionCb), size3);
+    }
+
+    void recvEmPostApiBuffer(char *buff1, int size1, char *buff2, int size2, char *buff3, int size3, CkNcpyBufferPost *ncpyPost) {
+      int tag1 = CkNewPostTag(), tag2 = CkNewPostTag(), tag3 = CkNewPostTag();
+      CkMatchBuffer(ncpyPost, 0, tag1);
+      CkMatchBuffer(ncpyPost, 1, tag2);
+      CkMatchBuffer(ncpyPost, 2, tag3);
+
+      CkPostBuffer(this->buff1, size1, tag1);
+      CkPostBuffer(this->buff2, size2, tag2);
+      CkPostBuffer(this->buff3, size3, tag3);
+    }
+
+    void recvEmPostApiBuffer(char *buff1, int size1, char *buff2, int size2, char *buff3, int size3) {
+      contribute(reductionCb);
+    }
+
+    void testEmBcastPostApiInline() {
+      thisProxy.recvEmPostApiBufferInline(CkSendBuffer(buff1, srcCompletionCb), size1,
+                                          CkSendBuffer(buff2, srcCompletionCb), size2,
+                                          CkSendBuffer(buff3, srcCompletionCb), size3);
+    }
+
+    void recvEmPostApiBufferInline(char *&buff1, int &size1, char *&buff2, int &size2, char *&buff3, int &size3, CkNcpyBufferPost *ncpyPost) {
+      buff1 = this->buff1;
+      buff2 = this->buff2;
+      buff3 = this->buff3;
+    }
+
+    void recvEmPostApiBufferInline(char *buff1, int size1, char *buff2, int size2, char *buff3, int size3) {
+      contribute(reductionCb);
+    }
 };
 #include "zerocopy_with_qd.def.h"
