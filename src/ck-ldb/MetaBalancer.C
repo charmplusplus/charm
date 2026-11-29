@@ -1045,15 +1045,16 @@ void MetaBalancer::TriggerAdaptiveReduction() {
   if (lbmanager->GetObjDataSz() == 0) {
     adaptive_struct.finished_iteration_no++;
     adaptive_struct.lb_iteration_no++;
-    double lb_data[STATS_COUNT];
+    // A PE with load 0 and no objects: every entry is 0 except the count of
+    // PEs, the identity of the minimum over objects, and the deviation of
+    // load 0 from the average.
+    double lb_data[STATS_COUNT] = {0};
     lb_data[ITER_NO] = adaptive_struct.finished_iteration_no;
     lb_data[NUM_PROCS] = 1;
-    lb_data[TOTAL_LOAD] = 0.0;
-    lb_data[MAX_LOAD] = 0.0;
-    lb_data[IDLE_TIME] = 0.0;
-    lb_data[UTILIZATION] = 0.0;
-    lb_data[TOTAL_LOAD_W_BG] = 0.0;
-    lb_data[MAX_LOAD_W_BG] = 0.0;
+    lb_data[MIN_OBJ_LOAD] = MAXDOUBLE;
+    lb_data[LOAD_STDEV2] = prev_avg_load * prev_avg_load;
+    lb_data[LOAD_SKEWNESS] = -prev_avg_load * prev_avg_load * prev_avg_load;
+    lb_data[LOAD_KURTOSIS] = lb_data[LOAD_STDEV2] * lb_data[LOAD_STDEV2];
 
     DEBAD(("[%d] Triggered adaptive reduction for noobj %d\n", CkMyPe(),
           adaptive_struct.finished_iteration_no));
