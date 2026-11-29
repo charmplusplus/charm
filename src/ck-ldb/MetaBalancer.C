@@ -170,6 +170,7 @@ void MetaBalancer::init(void) {
 
   is_prev_lb_refine = -1;
   switch_acks = 0;
+  model_features_iter = -1;
   if (_lb_args.metaLbOn()) {
     periodicCall((void *) this);
   }
@@ -222,6 +223,7 @@ void MetaBalancer::ResumeClients() {
   adaptive_struct.lb_msg_send_no = 0;
   adaptive_struct.lb_msg_recv_no = 0;
   adaptive_struct.total_syncs_called = 0;
+  model_features_iter = -1;
 
   prev_idle = 0.0;
   prev_bytes = prev_msgs = 0;
@@ -475,7 +477,6 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
       Min Util : %lf for %lf procs\n",iteration_n, avg, max, avg_utilization,
       min_utilization, load[1]));
 
-  bool switch_sent = false;
    if(!adaptive_lbdb.history_data.empty()){ // probably a better check exists than this
     double mslope, aslope, mc, ac;
     double new_load_percent = max/avg;
@@ -506,47 +507,36 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
          internal_bytes_frac, avg_comm_neighbors, mslope, aslope, avg_hops,
          avg_hop_Kbytes, comm_comp_ratio, chare_pup_size, app_iteration_time));
 
-    // Read test data as a data structure
+    // The model's input for this iteration; StartLBStep evaluates the model if
+    // this is the iteration that balances.
     if (_lb_args.metaLbModelDir() != NULL) {
-      std::vector<double> test_data{pe_imbalance,
-                                    pe_load_std_frac,
-                                    pe_with_bg_imb,
-                                    0,
-                                    bg_load_frac,
-                                    pe_gain,
-                                    avg_utilization,
-                                    min_utilization,
-                                    max_utilization,
-                                    avg_obj_load,
-                                    min_obj_load,
-                                    max_obj_load,
-                                    total_objs / pe_count,
-                                    pe_count,
-                                    total_Kbytes,
-                                    total_Kmsgs,
-                                    total_outsidepeKbytes / total_Kbytes,
-                                    total_outsidepeKmsgs / total_Kmsgs,
-                                    internal_bytes_frac,
-                                    (total_Kbytes - total_outsidepeKbytes) / total_Kmsgs,
-                                    avg_comm_neighbors,
-                                    mslope,
-                                    aslope,
-                                    avg_hops,
-                                    avg_hop_Kbytes,
-                                    comm_comp_ratio};
-      // Model returns value [1,num_lbs]
-      int predicted_lb = rFmodel->forestTest(test_data, 1, 26);
-      DEBAD(("***********Final classification = %d *****************\n", predicted_lb));
-
-      // predicted_lb-1 since predicted_lb class count in the model starts at 1
-      // The strategy is switched only in the iteration that balances. Every PE
-      // switches before any PE starts the step: each one reports to PE 0
-      // (MetaLBSwitchDone), which then broadcasts MetaLBCallLBOnChares.
-      if (adaptive_struct.final_lb_period == iteration_n) {
-        thisProxy.MetaLBSetLBOnChares(current_balancer, predicted_lb - 1);
-        switch_sent = true;
-      }
-      current_balancer = predicted_lb - 1;
+      model_features_iter = iteration_n;
+      model_features = {pe_imbalance,
+                        pe_load_std_frac,
+                        pe_with_bg_imb,
+                        0,
+                        bg_load_frac,
+                        pe_gain,
+                        avg_utilization,
+                        min_utilization,
+                        max_utilization,
+                        avg_obj_load,
+                        min_obj_load,
+                        max_obj_load,
+                        total_objs / pe_count,
+                        pe_count,
+                        total_Kbytes,
+                        total_Kmsgs,
+                        total_outsidepeKbytes / total_Kbytes,
+                        total_outsidepeKmsgs / total_Kmsgs,
+                        internal_bytes_frac,
+                        (total_Kbytes - total_outsidepeKbytes) / total_Kmsgs,
+                        avg_comm_neighbors,
+                        mslope,
+                        aslope,
+                        avg_hops,
+                        avg_hop_Kbytes,
+                        comm_comp_ratio};
     }
     DEBAD(("mslope %lf aslope %lf\n", mslope, aslope));
 
@@ -577,9 +567,8 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
   }
 
 
-  // After a switch, MetaLBSwitchDone calls LB.
-  if (adaptive_struct.final_lb_period == iteration_n && !switch_sent) {
-    thisProxy.MetaLBCallLBOnChares();
+  if (adaptive_struct.final_lb_period == iteration_n) {
+    StartLBStep(iteration_n);
   }
 
   // If lb period inform is in progress, dont inform again.
@@ -923,6 +912,22 @@ void MetaBalancer::LoadBalanceDecisionFinal(int req_no, int period) {
   adaptive_struct.tentative_period = period;
   adaptive_struct.final_lb_period = period;
   lbmanager->MetaLBResumeWaitingChares(period);
+}
+
+// On PE 0: start the balancing step of iteration it_n. With a model, every PE
+// first switches to the strategy predicted from that iteration's statistics
+// and reports to PE 0 (MetaLBSwitchDone), which then broadcasts
+// MetaLBCallLBOnChares, so no PE starts the step before all have switched.
+void MetaBalancer::StartLBStep(int it_n) {
+  if (_lb_args.metaLbModelDir() != NULL && model_features_iter == it_n) {
+    // The model's classes start at 1.
+    int predicted_lb = rFmodel->forestTest(model_features, 1, model_features.size()) - 1;
+    DEBAD(("***********Final classification = %d *****************\n", predicted_lb));
+    thisProxy.MetaLBSetLBOnChares(current_balancer, predicted_lb);
+    current_balancer = predicted_lb;
+  } else {
+    thisProxy.MetaLBCallLBOnChares();
+  }
 }
 
 void MetaBalancer::MetaLBCallLBOnChares() {

@@ -119,6 +119,7 @@ public:
   void TriggerSoon(int iteration_no, double imbalance_ratio, double tolerate_imb);
   void LoadBalanceDecision(int, int);
   void LoadBalanceDecisionFinal(int, int);
+  void StartLBStep(int iteration);
   void MetaLBCallLBOnChares();
   void MetaLBSetLBOnChares(int switchFrom, int switchTo);
   void MetaLBSwitchDone();
@@ -177,6 +178,8 @@ private:
   int total_ovld_pes;
   int current_balancer;
   int switch_acks; // PE 0: PEs that have switched strategy for the coming step
+  std::vector<double> model_features; // PE 0: model input from the latest statistics
+  int model_features_iter; // PE 0: iteration of model_features, -1 if none
   ForestModel* rFmodel;
 
   struct AdaptiveData {
