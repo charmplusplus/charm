@@ -180,6 +180,7 @@ private:
   int switch_acks; // PE 0: PEs that have switched strategy for the coming step
   std::vector<double> model_features; // PE 0: model input from the latest statistics
   int model_features_iter; // PE 0: iteration of model_features, -1 if none
+  int stats_without_step; // PE 0: latest iteration whose statistics started no step, -1 if none
   ForestModel* rFmodel;
 
   struct AdaptiveData {

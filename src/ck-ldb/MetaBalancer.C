@@ -171,6 +171,7 @@ void MetaBalancer::init(void) {
   is_prev_lb_refine = -1;
   switch_acks = 0;
   model_features_iter = -1;
+  stats_without_step = -1;
   if (_lb_args.metaLbOn()) {
     periodicCall((void *) this);
   }
@@ -224,6 +225,7 @@ void MetaBalancer::ResumeClients() {
   adaptive_struct.lb_msg_recv_no = 0;
   adaptive_struct.total_syncs_called = 0;
   model_features_iter = -1;
+  stats_without_step = -1;
 
   prev_idle = 0.0;
   prev_bytes = prev_msgs = 0;
@@ -567,8 +569,12 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
   }
 
 
+  // The final decision for this iteration may not have been delivered here
+  // yet; LoadBalanceDecisionFinal then starts the step.
   if (adaptive_struct.final_lb_period == iteration_n) {
     StartLBStep(iteration_n);
+  } else {
+    stats_without_step = iteration_n;
   }
 
   // If lb period inform is in progress, dont inform again.
@@ -912,6 +918,10 @@ void MetaBalancer::LoadBalanceDecisionFinal(int req_no, int period) {
   adaptive_struct.tentative_period = period;
   adaptive_struct.final_lb_period = period;
   lbmanager->MetaLBResumeWaitingChares(period);
+  // The statistics of the period reached PE 0 before this decision did.
+  if (CkMyPe() == 0 && stats_without_step == period) {
+    StartLBStep(period);
+  }
 }
 
 // On PE 0: start the balancing step of iteration it_n. With a model, every PE
@@ -919,6 +929,7 @@ void MetaBalancer::LoadBalanceDecisionFinal(int req_no, int period) {
 // and reports to PE 0 (MetaLBSwitchDone), which then broadcasts
 // MetaLBCallLBOnChares, so no PE starts the step before all have switched.
 void MetaBalancer::StartLBStep(int it_n) {
+  stats_without_step = -1;
   if (_lb_args.metaLbModelDir() != NULL && model_features_iter == it_n) {
     // The model's classes start at 1.
     int predicted_lb = rFmodel->forestTest(model_features, 1, model_features.size()) - 1;
