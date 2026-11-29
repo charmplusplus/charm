@@ -59,6 +59,9 @@ its handler runs no action, and the destroy rules wait for the last round's acti
 only for its *firing* (4.2, 4.8, 5.3, 10.2); `CmiAttachTargets` returns nothing (3.2); open question 15
 asks how the Charm++ runtime makes the round trip that *puts* without a counter need at teardown.
 
+Revised 2026-11-29: open questions 16 (a *firing* that starts GPU work through a stream wait, without a
+host launch) and 17 (CUDA and HIP graphs for an owner's device work), both for phase 6 (8.2, 15).
+
 ## In brief: the calls added, kept and removed
 
 The receiver, called the **owner**, registers a buffer once (a **region**) and an atomic count with an
@@ -988,6 +991,8 @@ across hosts, only when an application needs them.
 ### 8.2 Proposed paths
 
 The counter is always the host word of section 5; the action always runs on the owner PE's host thread.
+Open question 16 asks whether a *firing* may instead write a word that a GPU stream waits on, and
+open question 17 whether CUDA and HIP graphs should carry the owner's device work.
 
 | locality | data movement | when the *decrement* happens |
 |---|---|---|
@@ -1778,7 +1783,8 @@ Each phase is a PR with tests; measurements gate the next phase.
    `halo3d` with all faces. Gated on `halo3d` beating messages with the raised eager limit (7.3).
 6. **device memory** after the three checks of 8.5, and after finding out whether the slow GPUDirect
    write on A100 and A40 nodes is a node configuration problem (8.2). `CkChannel`'s device paths become
-   the family's (13), and the cross-host write with a signal is added beside its read.
+   the family's (13), and the cross-host write with a signal is added beside its read. The *firing* through
+   a stream wait (open question 16) and graphs (open question 17) are explored here.
 7. **messages:** eager default change (after the many-to-one and rate tests); per-pair rings only if a
    gap remains (12.2).
 8. **NAMD's PME on the persistent family, then remove the reconverse persistent API;** compatibility
@@ -1837,6 +1843,49 @@ Each phase is a PR with tests; measurements gate the next phase.
     `r.destroy(cb)` reaches only the processes whose registrations have arrived, and a registration can
     still be on its way. Who knows the origins: the owner object, which sent each one its target, or the
     runtime, if packing a target records where it is sent?
+16. A *firing* that starts GPU work without a host launch (8.2; phase 6). Today the action runs on the
+    owner PE's host thread, so a stencil whose counter waits for six faces pays, after the last face
+    lands, a scheduler pass and a kernel launch. Proposed for phase 6: a counter action kind that, instead
+    of calling a host function, writes the round number into a 32-bit word in pinned host or device
+    memory. The owner enqueues each round's kernel ahead of time behind a stream wait on that word
+    (`cuStreamWaitValue32` with GEQ on CUDA, `hipStreamWaitValue32` on HIP), and the GPU starts the
+    kernel once the word is written.
+    - The host still polls the network and *decrements* the counter (5, W10). Reconverse has no
+      communication thread, so a PE busy in a long entry method still delays the *firing*. What leaves the
+      path is the scheduler pass between *firing* and action, and the kernel launch.
+    - On GPUs that do not order GPUDirect writes, the runtime flushes (8.4) before it writes the word.
+      Whether that call may run at poll time (W7), and its cost per *firing* (8.5, item 2), are open.
+    - To check: whether stream memory operations are enabled on Delta's and Frontier's drivers (a device
+      attribute on CUDA; older drivers needed a module option); how QD counts a round whose action is a
+      word write (4.8). The round number only grows, so a *re-arm* never resets the word.
+    - Measure first, on jacobi3d with six faces (Delta A40 and A100, Frontier MI250X): the time from the
+      last face's completion to the kernel's start, with the host action and with the stream wait.
+    - Further, outside this design: each neighbor writes its face and then a round number into its own
+      word in the owner's GPU memory, and a kernel or six stream waits watch the six words. The owner's
+      host then does nothing. It needs GPUDirect write ordering at the GPU (8.4); six words, not one
+      counter (W10); on cxi without native `fi_writedata`, the second write only after the first
+      completes (5.4); and the origin's host still issues both writes, unless the GPU does (a non-goal,
+      section 1).
+17. CUDA graphs and HIP graphs (phase 6). A graph records GPU operations once (kernels, copies, memsets,
+    event waits and, on CUDA, stream memory operations as batch mem-op nodes) and runs them with one
+    launch. Nothing in charm or reconverse uses graphs today. To explore:
+    - One iteration of an owner's device work as a graph: the stream wait of question 16, the unpack and
+      stencil kernels, the pack, and the face copies to same-process and same-host neighbors, into their
+      regions through the IPC mappings (8.2). That is one launch per iteration instead of several; the host
+      keeps only the network *puts* and the *decrements*.
+    - A time loop with no host launch where every neighbor is on the same host: CUDA's conditional
+      (WHILE) nodes or device-side graph launch repeat the iteration. Each neighbor's copy is followed in
+      its stream by a write of the round number into the owner's word for that neighbor: one word per
+      neighbor, since a stream write sets a value and does not add. Whether HIP has mem-op nodes,
+      conditional nodes and device-side launch is to be checked.
+    - What invalidates a graph: it holds fixed addresses, so a migration (10.3), a region created again
+      after AMR or a new set of neighbors must rebuild it or update its nodes (`cudaGraphExecUpdate`,
+      `hipGraphExecUpdate`) from the move hooks (10.5). The stream wait's value changes every round, so
+      either the node's value is updated before each launch, or the waits alternate between two words by
+      round parity, as the stencil's double buffering already alternates its buffers.
+    - HAPI (#4315) sees a graph launch as one operation on its stream, so one completion per iteration.
+    - Measure on the channels' jacobi3d at 128 KiB faces, where the measured gain was removed host work
+      (8.1).
 
 ## 17. Existing applications (G6)
 
