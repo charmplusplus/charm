@@ -1010,7 +1010,12 @@ void MetaBalancer::RegisterNoObjCallback(int index) {
     lbdb_no_obj_callback.clear();
     lb_in_progress = false;
   }
-  lbdb_no_obj_callback.push_back(index);
+  // A PE registers again after every step (ResumeClients); PE 0 keeps one
+  // entry per PE, so each gets one trigger per iteration.
+  if (std::find(lbdb_no_obj_callback.begin(), lbdb_no_obj_callback.end(), index) ==
+      lbdb_no_obj_callback.end()) {
+    lbdb_no_obj_callback.push_back(index);
+  }
   DEBAD(("Registered %d to have no objs.\n", index));
 
   // If collection has already happened and this is second iteration, then
