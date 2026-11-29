@@ -115,6 +115,10 @@ configure_file(${_reconverse_src}/include/persistent.h ${CMAKE_BINARY_DIR}/inclu
 # that this copy does not include converse.h itself, so anything including it
 # directly has to include converse.h first.
 configure_file(${_reconverse_src}/include/taskqueue.h ${CMAKE_BINARY_DIR}/include/ COPYONLY)
+# The persistent family's Converse API (reconverse #343: regions, counters and
+# targets; CmiPut, CmiGet, CmiSignal). converse.h does not include it; it
+# includes converse.h itself.
+configure_file(${_reconverse_src}/include/conv-region.h ${CMAKE_BINARY_DIR}/include/ COPYONLY)
 # CCS lives in libreconverse: the server-side API (conv-ccs.h and what it
 # includes) and the client-side header for programs linking ccs-client.
 # cmake/converse.cmake keeps the classic copies out of the include tree.
