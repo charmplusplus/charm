@@ -512,9 +512,9 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
          internal_bytes_frac, avg_comm_neighbors, mslope, aslope, avg_hops,
          avg_hop_Kbytes, comm_comp_ratio, chare_pup_size, app_iteration_time));
 
-    // The model's input for this iteration; StartLBStep evaluates the model if
-    // this is the iteration that balances.
-    if (_lb_args.metaLbModelDir() != NULL) {
+    // The model's input for the highest iteration seen; StartLBStep evaluates
+    // the model if that is the iteration that balances.
+    if (_lb_args.metaLbModelDir() != NULL && iteration_n > model_features_iter) {
       model_features_iter = iteration_n;
       model_features = {pe_imbalance,
                         pe_load_std_frac,
@@ -550,10 +550,15 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
     total_ovld_pes = ovld_pes;
   }
 
+  // This iteration balances if it is the final period and no period decision
+  // is pending. A pending decision can still move the period, so then
+  // LoadBalanceDecisionFinal starts the step or sends the trigger.
+  const bool step_now =
+      adaptive_struct.final_lb_period == iteration_n && !adaptive_struct.in_progress;
+
   // PEs with no objects contribute to the next iteration's reduction, unless
-  // this iteration balances. While a period decision is pending that is not
-  // known yet, and LoadBalanceDecisionFinal sends the trigger.
-  if (adaptive_struct.final_lb_period != iteration_n) {
+  // this iteration balances.
+  if (!step_now) {
     if (adaptive_struct.in_progress) {
       no_obj_trigger_held = true;
     } else {
@@ -576,12 +581,10 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
   }
 
 
-  // While a period decision is pending, LoadBalanceDecisionFinal starts the
-  // step if this iteration turns out to be the period.
-  if (adaptive_struct.final_lb_period == iteration_n) {
+  if (step_now) {
     StartLBStep(iteration_n);
   } else {
-    stats_without_step = iteration_n;
+    stats_without_step = std::max(stats_without_step, iteration_n);
   }
 
   // If lb period inform is in progress, dont inform again.
@@ -947,6 +950,7 @@ void MetaBalancer::TriggerNoObjPes() {
 // first switches to the strategy predicted from that iteration's statistics
 // and reports it (MetaLBSwitchDone, counted per process); PE 0 then broadcasts
 // MetaLBCallLBOnChares, so no PE starts the step before all have switched.
+// Without model input for it_n (no load history yet) the strategy is kept.
 void MetaBalancer::StartLBStep(int it_n) {
   stats_without_step = -1;
   if (_lb_args.metaLbModelDir() != NULL && model_features_iter == it_n) {
@@ -1091,7 +1095,7 @@ void MetaBalancer::TriggerAdaptiveReduction() {
     adaptive_struct.lb_iteration_no++;
     // A PE with load 0 and no objects: every entry is 0 except the count of
     // PEs, the identity of the minimum over objects, and the deviation of
-    // load 0 from the average.
+    // load 0 from the previous average load.
     double lb_data[STATS_COUNT] = {0};
     lb_data[ITER_NO] = adaptive_struct.finished_iteration_no;
     lb_data[NUM_PROCS] = 1;

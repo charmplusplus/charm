@@ -181,9 +181,9 @@ private:
   int current_balancer;
   int switch_acks; // first PE of a process: its PEs that have switched for the coming step
   int node_switch_acks; // PE 0: processes whose PEs have all switched
-  std::vector<double> model_features; // PE 0: model input from the latest statistics
-  int model_features_iter; // PE 0: iteration of model_features, -1 if none
-  int stats_without_step; // PE 0: latest iteration whose statistics started no step, -1 if none
+  std::vector<double> model_features; // PE 0: model input from the statistics of model_features_iter
+  int model_features_iter; // PE 0: highest iteration whose statistics arrived with history, -1 if none
+  int stats_without_step; // PE 0: highest iteration whose statistics started no step, -1 if none
   bool no_obj_trigger_held; // PE 0: a trigger for PEs with no objects waits for the final decision
   ForestModel* rFmodel;
 
