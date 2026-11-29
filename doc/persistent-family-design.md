@@ -54,6 +54,11 @@ rules for *gets* and signals during a move; a staged *put* needs no credit (4.9)
 messages per attached process; migration needs one call in the owner's PUP (10.5); open question 14 is
 answered: a forwarded hop is not expedited on recharm.
 
+Revised 2026-11-28, after Ritvik's review of reconverse#343: once a counter's destroy has been called,
+its handler runs no action, and the destroy rules wait for the last round's action to have started, not
+only for its *firing* (4.2, 4.8, 5.3, 10.2); `CmiAttachTargets` returns nothing (3.2); open question 15
+asks how the Charm++ runtime makes the round trip that *puts* without a counter need at teardown.
+
 ## In brief: the calls added, kept and removed
 
 The receiver, called the **owner**, registers a buffer once (a **region**) and an atomic count with an
@@ -303,7 +308,7 @@ CmiAttachment CmiAttachTarget(const CmiTarget *t);  /* a handle for this target,
 void       CmiDetachTarget(CmiAttachment a,         /* the last reference detaches (10.2); done, */
                            CmiDoneFn done, void *arg);  /* if not NULL, runs once the owner has
                                                        applied the detach notice */
-int        CmiAttachTargets(const CmiTarget *t, int n, CmiAttachment *out);  /* batch forms: one  */
+void       CmiAttachTargets(const CmiTarget *t, int n, CmiAttachment *out);  /* batch forms: one  */
 void       CmiDetachTargets(CmiAttachment *a, int n,                         /* message per owner */
                             CmiDoneFn done, void *arg);                     /* process */
 int        CmiPut(CmiAttachment t, size_t offset,   /* offset within the target's piece */
@@ -472,6 +477,13 @@ has a weight k: 1 for a *put*, k for a batch of k same-host device *puts* (8.2).
 - **Re-arm is legal only after that round's action has started** (the counter's handler has run, 5.3). Before
   that, a second *firing* would push the counter's one preallocated message while it is still queued. In
   case (b) that corrupts the owner's intrusive IPC receive stack. Error-checking builds check it.
+- **A destroy drops a round whose action has not started.** Once `CmiCounterDestroy` has been called
+  (C++ `c.destroy(cb)`), the counter's handler runs neither the action nor an automatic *re-arm*. A round
+  that *fired* before the call and whose handler had not started is counted as processed (4.8) and its
+  action is dropped, whether the destroy completes before the handler runs or after. Otherwise which of
+  the two came first would decide whether the action ran, and an action that ran could *re-arm* a
+  counter being destroyed or read a region whose destroy had completed. So the destroy rules of 10.2 wait
+  for the last round's action to have started, not only for its *firing*.
 - **Automatic re-arm** is opt-in for each counter: the flag `CMI_COUNTER_AUTO_REARM` in
   `CmiCounterCreate` (C++ `CkCounter::AutoRearm`). It is not a build option; counters with and without
   it coexist. The runtime *re-arms* the counter just before running its action. It is safe only when both hold:
@@ -538,8 +550,9 @@ what the Post API's delayed post does for messages (13).
 - **Created count.** A *put*, or a signal (`CmiSignal`), increments it on the origin's PE when it is
   issued.
 - **Processed count.** It is raised in bulk on the owner PE when the round's action runs from the
-  scheduler. The amount is the round's N: with manual *re-arm*, the N that round was armed with. The
-  other-process origins of case (b) never touch QD counters. The poll-time handler touches only
+  scheduler, or when the counter's handler drops the action after a destroy (4.2). The amount is the
+  round's N: with manual *re-arm*, the N that round was armed with. The other-process origins of case
+  (b) never touch QD counters. The poll-time handler touches only
   the QD counters of the PE it runs on, for *puts* without a counter (below); that is safe because the
   handler runs on that PE's own thread, and QD sums the counts over all PEs.
 - **The action message** is not counted separately; the bulk step stands for it. Between the *firing* and
@@ -726,8 +739,9 @@ The contribution that took the word to zero *fires*:
   queues the action without a priority; whether a priority takes a second hop, as Charm++'s messages
   take through `_skipCldHandler`, or a priority-aware push is decided in phase 4.)
   Its handler, a runtime function (the counter's handler), runs on the owner PE when the scheduler
-  takes the message off the queue: it reads the counter index, *re-arms* the counter if the counter is
-  automatic, then runs the action.
+  takes the message off the queue: it reads the counter index; if the counter's destroy has been
+  called, it stops there (4.2); otherwise it *re-arms* the counter if the counter is automatic, then
+  runs the action.
   - An entry method on the owner PE is invoked directly from the handler, with a message allocated there
     (an empty one for a method without parameters), as an inline callback is. That costs one scheduler
     entry and keeps the priority; queueing a second Charm++ message would cost two and lose the priority
@@ -1136,7 +1150,10 @@ the same id-block code would serve them.
 ### 10.2 Teardown
 
 1. The application stops *putting* into the region; its logic knows the last round. The owner calls
-   destroy only after that round has *fired*, so that every origin's contributions have landed.
+   destroy only after that round's action has started (for a counter without an action, once its value
+   is at most 0). The *firing* means every origin's contributions have landed; the action has to have
+   started as well, because the round *fires* when its action is queued, and an action that runs after
+   the region's destroy has completed reads freed memory (4.2).
    *Puts* without a counter have no *firing* to wait for. For them the application needs a sign that
    every origin's *puts* have landed, and an application message from the origin is not one, since
    it can overtake the origin's registration. The sign is the detach's completion callback: it runs on
@@ -1176,8 +1193,9 @@ the same id-block code would serve them.
      counter also serves another region still in use, or a target with no region (a signal without
      data), their contributions land in the same count and can make up for a *put* of this region
      that is still in flight. So the **shared-counter rule**: **destroy such a region only after the
-     counter has *fired* the last round that a *put* into the region counted toward.** That round's firing
-     means every contribution to it, this region's among them, has landed.
+     action of the last round that a *put* into the region counted toward has started.** That round's
+     *firing* means every contribution to it, this region's among them, has landed, and its action, which
+     runs as long as the counter lives, then no longer reads the region after the region is freed.
      - A stencil whose 6 ghost faces are pieces of one allocation (3.3) has one region and is not
        affected; its destroy may be called at any time after step 1.
      - A stencil whose 6 ghost faces are separately allocated buffers has 6 regions sharing one
@@ -1812,6 +1830,13 @@ Each phase is a PR with tests; measurements gate the next phase.
       to the application's `arrived` callback.
     - Measure with the deep-queue test (chantest `-d 100` and `-d 400`, `CHARM_CHANNEL_STATS`): how long
       attaches and staged *puts* wait, before and after.
+15. *Puts* without a counter at teardown in Charm++ (10.2, step 1). In Converse each origin detaches with
+    a completion callback and sends the owner its message from it: one round trip per origin, made by
+    the application. Ritvik (review of reconverse#343) suggests that the Charm++ layer make that round
+    trip itself, so that applications never see the rule. The owner's process cannot do it alone:
+    `r.destroy(cb)` reaches only the processes whose registrations have arrived, and a registration can
+    still be on its way. Who knows the origins: the owner object, which sent each one its target, or the
+    runtime, if packing a target records where it is sent?
 
 ## 17. Existing applications (G6)
 
