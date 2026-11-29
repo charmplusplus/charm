@@ -7335,6 +7335,46 @@ be called multiple times with only the first having any effect until
 If you do not specify one, the system will choose a processor to create
 an array element on based on the current map object.
 
+``insert(...)`` is asynchronous: it sends a message to the processor that
+will hold the element, and the constructor runs when that message is
+delivered. ``doneInserting()`` does not wait for the constructors. What the
+array may be used for, and when, follows from three rules:
+
+- A message to a single element may be sent at any time. It is kept until
+  the element exists.
+- A broadcast to the array reaches an inserted element if the broadcast
+  arrives on the inserting processor after that processor's ``insert(...)``
+  call, even when the constructor runs later: the runtime keeps the
+  broadcast and delivers it when the element is constructed. A broadcast that
+  arrives on the inserting processor before the ``insert(...)`` call is not
+  delivered to that element. Therefore send the first broadcast only after
+  every ``insert(...)`` call has been made. The runtime keeps a broadcast for
+  elements not yet constructed for at least one minute.
+- A reduction over the array does not start on a processor until
+  ``doneInserting()`` has arrived there, and it waits for every element
+  whose ``insert(...)`` call preceded it. Therefore call ``doneInserting()``
+  only after every ``insert(...)`` call has been made. Elements may then
+  contribute from their constructors.
+
+When one chare makes all the ``insert(...)`` calls, as in the code above,
+calling ``doneInserting()`` and broadcasting after the loop satisfies these
+rules. When chares on several processors insert, for example when each
+element of one array inserts an element of another, no single processor
+knows when the last ``insert(...)`` call has been made, and the program must
+arrange it. The usual way is for every inserting chare to contribute to a
+reduction after its ``insert(...)`` calls; the reduction's target calls
+``doneInserting()`` and starts the first broadcast. To wait until the
+elements have been constructed as well, set an initialization callback with
+``CkArrayOptions::setInitCallback``, or have the new elements contribute to
+a reduction from their constructors. Quiescence detection (see
+:numref:`sec:qd`) also works, at the cost of waiting for the whole program.
+
+A broadcast started from the constructor of one of the new elements, or from
+a callback that such a constructor passes to a library, breaks the first
+rule: it follows only that element's own ``insert(...)`` call, and an element
+that another processor inserts after the broadcast arrives there never
+receives it.
+
 A demonstration of dynamic insertion is available:
 ``examples/charm++/hello/fancyarray``
 
