@@ -308,7 +308,17 @@ void CkRdmaDirectAckHandler(void *ack) {
    *
    * The device handler does its own QD accounting, so return before the
    * QdProcess below rather than after it. */
-  if (((NcpyOperationInfo *)ack)->deviceRdmaOpInfo != nullptr) {
+  /* The device path's own operations are recognised by their opMode first:
+   * a persistent endpoint's put or get (CMK_DEVICE_PERSISTENT_OP) carries its
+   * context in refPtr, not in deviceRdmaOpInfo, and its destination may be an
+   * endpoint unpacked from a peer, whose CmiNcpyBuffer never sets that field;
+   * a correction put (CMK_DEVICE_RESTAGE_PUT) completes on its sender. The
+   * device path relies on this routing: it never swaps the process-wide
+   * handler (it once did, and every later host-side ack then reached the
+   * device handler with a null deviceRdmaOpInfo). */
+  NcpyOperationInfo *dinfo = (NcpyOperationInfo *)ack;
+  if (dinfo->opMode == CMK_DEVICE_PERSISTENT_OP || dinfo->opMode == CMK_DEVICE_RESTAGE_PUT ||
+      dinfo->deviceRdmaOpInfo != nullptr) {
     CkRdmaDeviceRecvHandler(ack);
     return;
   }

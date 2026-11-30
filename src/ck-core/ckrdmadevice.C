@@ -1562,8 +1562,8 @@ static DevicePersistentRdmaCtx* persistentRdmaBegin(CkDevicePersistent& local,
                                                     CkDevicePersistent& remote) {
   auto* ctx = new DevicePersistentRdmaCtx{1, {}, CkMyPe(), local.cb, local.cb_msg, remote.cb,
                                           remote.cb_msg, nullptr, -1, nullptr, 0, 0, 0, nullptr, nullptr, -1, nullptr, nullptr, {}};
-  // Completions of one-sided device transfers all come through this handler.
-  CmiSetDirectNcpyAckHandler(CkRdmaDeviceRecvHandler);
+  // The completion reaches CkRdmaDeviceRecvHandler through CkRdmaDirectAckHandler,
+  // which routes CMK_DEVICE_PERSISTENT_OP there (ckrdma.C).
   QdCreate(1);   // released by persistentRdmaDone
   return ctx;
 }
@@ -5327,7 +5327,8 @@ static void issueDeviceRestagePut(DeviceRestageReq* req, const void* src_ptr)
   // a notification to the target instead of being resolved locally. Without
   // that the receiver is never told, and the run stalls with the bytes
   // already in place and zero load balancing steps.
-  CmiSetDirectNcpyAckHandler(CkRdmaDeviceRecvHandler);
+  // The completion reaches CkRdmaDeviceRecvHandler through CkRdmaDirectAckHandler,
+  // which routes CMK_DEVICE_RESTAGE_PUT there (ckrdma.C).
   CmiNcpyBuffer src_ncpy(src_ptr, req->cnt);
   NcpyOperationInfo* info = src_ncpy.createNcpyOpInfo(
       src_ncpy, req->dest_ncpy, /*ackSize=*/0, NULL, NULL, /*rootNode=*/-1,
@@ -6277,7 +6278,8 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
 #if CMK_GPU_COMM
       // Machine layer supports GPU-aware communication
       QdCreate(1);
-      CmiSetDirectNcpyAckHandler(CkRdmaDeviceRecvHandler);
+      // The completion reaches CkRdmaDeviceRecvHandler through CkRdmaDirectAckHandler
+      // (ckrdma.C), by the deviceRdmaOpInfo set on the destination below.
       // The destination registration is cached against the element this
       // receive is addressed to, whose migration frees the posted buffer and
       // retires the entry. A receive with no element behind it (a migration
