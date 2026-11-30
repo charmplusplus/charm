@@ -6,10 +6,12 @@ MPICXX ?= mpicxx
 NP ?= 2
 LAUNCH ?= mpirun -np $(NP)
 PES ?= 2
+# Further Charm++ arguments, e.g. TESTOPTS="+backend lcw".
+TESTOPTS ?=
 # Bounds each testexit run where the timeout command exists.
 TIMEOUT ?= $(shell command -v timeout >/dev/null 2>&1 && echo "timeout 120")
 
-all: mpi_interop mpi_exitcode mpi_main_exit mpi_main_exit_charmc
+all: mpi_interop mpi_exitcode mpi_main_exit mpi_main_exit_charmc mpi_barrier
 
 phaselib.decl.h: phaselib.ci
 	$(CHARMC) $<
@@ -25,6 +27,12 @@ mpi_interop.o: mpi_interop.cpp phaselib.h
 
 mpi_interop: mpi_interop.o libmodulephaselib.a
 	$(CHARMC) -ld++ $(MPICXX) -mpi -nomain-module -o $@ mpi_interop.o -L. -module phaselib
+
+mpi_barrier.o: mpi_barrier.cpp phaselib.h
+	$(CHARMC) -c++ $(MPICXX) -c $< -o $@
+
+mpi_barrier: mpi_barrier.o libmodulephaselib.a
+	$(CHARMC) -ld++ $(MPICXX) -mpi -nomain-module -o $@ mpi_barrier.o -L. -module phaselib
 
 exitcode.decl.h: exitcode.ci
 	$(CHARMC) $<
@@ -53,7 +61,7 @@ mpi_main_exit_charmc: exitcode.o
 	$(CHARMC) -ld++ $(MPICXX) -mpi-main -o $@ exitcode.o
 
 test: all
-	$(LAUNCH) ./mpi_interop $(NP) +pe $(PES)
+	$(LAUNCH) ./mpi_interop $(NP) +pe $(PES) $(TESTOPTS)
 	@$(MAKE) --no-print-directory testabort
 	@$(MAKE) --no-print-directory testexit
 	@$(MAKE) --no-print-directory testmain
@@ -66,7 +74,7 @@ test: all
 # Without the hook only the aborting process ends; mpirun then ends the
 # others, but srun without --kill-on-bad-exit does not.
 testabort: all
-	@$(LAUNCH) ./mpi_interop $(NP) abort +pe $(PES) > abort.out 2>&1; rc=$$?; \
+	@$(LAUNCH) ./mpi_interop $(NP) abort +pe $(PES) $(TESTOPTS) > abort.out 2>&1; rc=$$?; \
 	cat abort.out; \
 	if [ $$rc -eq 0 ]; then echo "testabort: expected a nonzero exit"; exit 1; fi; \
 	if ! grep -q "mpi_interop: deliberate abort" abort.out; then \
@@ -81,7 +89,7 @@ testabort: all
 # guards against is a hang in CharmLibExit, hence TIMEOUT (exit status 124).
 testexit: mpi_exitcode
 	@for code in 0 3; do \
-	  $(TIMEOUT) $(LAUNCH) ./mpi_exitcode $$code +pe $(PES) > exit.out 2>&1; rc=$$?; \
+	  $(TIMEOUT) $(LAUNCH) ./mpi_exitcode $$code +pe $(PES) $(TESTOPTS) > exit.out 2>&1; rc=$$?; \
 	  cat exit.out; \
 	  if [ -n "$(TIMEOUT)" ] && [ $$rc -eq 124 ]; then \
 	    echo "testexit: the run with code $$code did not end within the time limit ($(TIMEOUT))"; exit 1; fi; \
@@ -103,7 +111,7 @@ testexit: mpi_exitcode
 # without MPI_Finalize makes mpirun fail the code 0 run.
 testmain: mpi_main_exit mpi_main_exit_charmc
 	@for prog in mpi_main_exit mpi_main_exit_charmc; do for code in 0 3; do \
-	  $(TIMEOUT) $(LAUNCH) ./exitstatus.sh ./$$prog $$code mpi +pe $(PES) > main.out 2>&1; rc=$$?; \
+	  $(TIMEOUT) $(LAUNCH) ./exitstatus.sh ./$$prog $$code mpi +pe $(PES) $(TESTOPTS) > main.out 2>&1; rc=$$?; \
 	  cat main.out; \
 	  if [ -n "$(TIMEOUT)" ] && [ $$rc -eq 124 ]; then \
 	    echo "testmain: $$prog with code $$code did not end within the time limit ($(TIMEOUT))"; exit 1; fi; \
@@ -123,9 +131,24 @@ testmain: mpi_main_exit mpi_main_exit_charmc
 	done; done; \
 	echo "mpi_main_exit testmain passed"
 
+# Rank 0 sends a 1 MB Charm++ message and blocks in MPI_Barrier; the other
+# ranks enter the barrier only when the message has arrived. It passes where
+# the sender's MPI call also carries Charm++ traffic: the LCW backend over MPI
+# (TESTOPTS="+backend lcw"). With LCI beside MPI a message of this size needs
+# the sender to poll LCI, which it does not do inside MPI_Barrier, and the run
+# hangs; so "test" does not run this target.
+testbarrier: mpi_barrier
+	@$(TIMEOUT) $(LAUNCH) ./mpi_barrier 1048576 +pe $(PES) $(TESTOPTS) > barrier.out 2>&1; rc=$$?; \
+	cat barrier.out; \
+	if [ -n "$(TIMEOUT)" ] && [ $$rc -eq 124 ]; then \
+	  echo "testbarrier: the run did not end within the time limit ($(TIMEOUT))"; exit 1; fi; \
+	if [ $$rc -ne 0 ] || ! grep -q "^PASS" barrier.out; then \
+	  echo "testbarrier: failed with exit status $$rc"; exit 1; fi; \
+	echo "mpi_barrier testbarrier passed"
+
 # Main mode: a CkAbort on the last PE must end the whole job through MPI_Abort.
 testmainabort: mpi_main_exit
-	@$(TIMEOUT) $(LAUNCH) ./mpi_main_exit 0 abort +pe $(PES) > mainabort.out 2>&1; rc=$$?; \
+	@$(TIMEOUT) $(LAUNCH) ./mpi_main_exit 0 abort +pe $(PES) $(TESTOPTS) > mainabort.out 2>&1; rc=$$?; \
 	cat mainabort.out; \
 	if [ -n "$(TIMEOUT)" ] && [ $$rc -eq 124 ]; then \
 	  echo "testmainabort: the run did not end within the time limit ($(TIMEOUT))"; exit 1; fi; \
@@ -138,4 +161,4 @@ testmainabort: mpi_main_exit
 
 clean:
 	rm -f mpi_main_exit mpi_main_exit_charmc main.out mainabort.out mpimain*.o
-	rm -f mpi_interop mpi_exitcode *.o *.a *.decl.h *.def.h charmrun charm_all_libs.sh abort.out exit.out
+	rm -f mpi_barrier barrier.out mpi_interop mpi_exitcode *.o *.a *.decl.h *.def.h charmrun charm_all_libs.sh abort.out exit.out
