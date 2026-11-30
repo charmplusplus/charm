@@ -10692,7 +10692,9 @@ The sections that follow describe library mode;
 :ref:`sec:mpiinterop_main` describes main mode. In both modes a
 ``CkAbort`` ends the whole MPI job through ``MPI_Abort``, and both need
 MPI initialized with ``MPI_THREAD_SERIALIZED`` when a process has
-several PEs.
+several PEs. :ref:`sec:mpiinterop_lcw` describes the alternative in which
+Charm++ messages travel through MPI itself; the requirements differ
+there.
 
 Control Flow and Memory Structure
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -10959,6 +10961,41 @@ not rely on it.
 
 ``tests/charm++/mpi-interop`` has a working example (``exitcode.C`` with
 ``mpi_main.cpp``, and the same program linked with ``-mpi-main``).
+
+.. _sec:mpiinterop_lcw:
+
+Charm++ Messages over MPI: the LCW Backend
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In both modes Charm++ can send its own messages through the program's
+MPI library instead of LCI. Build Charm++ with the LCW backend and an MPI
+compiler wrapper on the path
+(``./build charm++ <arch> --with-cmake-args="-DRECONVERSE_AUTOFETCH_LCW=ON"``)
+and run the program with ``+backend lcw`` among the arguments given to
+``CharmLibInit`` or ``CharmMpiMain``. Such a build links the MPI library
+into the runtime, so it cannot be used for AMPI programs. Then:
+
+-  ``CharmLibInit`` and ``CharmMpiMain`` set up no TCP rendezvous and
+   ``LCT_PMI_BACKEND`` plays no part. Charm++ uses a duplicate of the
+   communicator, and Charm++ process *i* is rank *i* of it.
+-  The communicator given to ``CharmLibInit`` may be any
+   intracommunicator. Charm++ then runs on the ranks of that communicator
+   only, and all of them must call ``CharmLibInit``. Several disjoint
+   communicators can each run their own Charm++ instance.
+-  Every PE calls MPI. With several PEs per process MPI must provide
+   ``MPI_THREAD_MULTIPLE``; with one PE per process
+   ``MPI_THREAD_FUNNELED`` is enough if the thread that calls
+   ``CharmLibInit`` initialized MPI, ``MPI_THREAD_SERIALIZED`` otherwise.
+   The run aborts at startup, naming both levels, if MPI provides less.
+   ``CharmMpiMain`` requests ``MPI_THREAD_MULTIPLE``. A program can ask
+   ``CmiInteropMpiTransport(argv)`` (nonzero for this transport) before
+   it calls ``MPI_Init_thread``.
+-  MPI and Charm++ share one progress engine, so the stall described
+   above does not occur: a Charm++ message that a process has sent is
+   delivered while that process is blocked in an MPI call.
+   ``make testbarrier`` in ``tests/charm++/mpi-interop`` shows the case.
+-  Zero-copy sends, persistent channels and regions travel as ordinary
+   messages, since LCW has no one-sided transfers.
 
 User Driven Mode
 ~~~~~~~~~~~~~~~~
