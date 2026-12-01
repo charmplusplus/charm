@@ -3,8 +3,10 @@
 // process and enters MPI_Barrier without running the Charm++ scheduler; every
 // other rank enters the barrier only once the message has arrived. The run
 // ends only if the message is delivered while its sender is inside
-// MPI_Barrier. Usage: mpi_barrier <message bytes> [Charm++ args], on at
-// least 2 ranks.
+// MPI_Barrier, which holds when Charm++ messages travel through MPI (the LCW
+// backend). With any other transport the program does not run the case: it
+// prints a line starting with SKIP and exits with status 0.
+// Usage: mpi_barrier <message bytes> [Charm++ args], on at least 2 ranks.
 #include <mpi.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,13 +15,22 @@
 
 int main(int argc, char **argv) {
   int provided = MPI_THREAD_SINGLE;
+  bool overMpi = CmiInteropMpiTransport(argv);
   MPI_Init_thread(&argc, &argv,
-                  CmiInteropMpiTransport(argv) ? MPI_THREAD_MULTIPLE
-                                               : MPI_THREAD_SERIALIZED,
+                  overMpi ? MPI_THREAD_MULTIPLE : MPI_THREAD_SERIALIZED,
                   &provided);
   int rank, size;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &size);
+  if (!overMpi) {
+    if (rank == 0) {
+      printf("SKIP: Charm++ messages do not travel through MPI in this run "
+             "(needs the LCW backend, +backend lcw)\n");
+      fflush(stdout);
+    }
+    MPI_Finalize();
+    return 0;
+  }
   int bytes = argc > 1 ? atoi(argv[1]) : 0;
   if (bytes <= 0 || size < 2) {
     fprintf(stderr, "usage: %s <message bytes> [Charm++ args], on at least 2 "

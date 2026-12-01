@@ -10788,6 +10788,13 @@ with a pure MPI program:
    ``StartCharmScheduler()`` should be made from the interface functions
    to start the message reception by Charm++ RTS.
 
+-  End each Charm++ phase before calling MPI: an interface function
+   should return (``CkExit``) only when the work it started is complete,
+   for example from the target of a reduction over that work or from a
+   quiescence callback. With LCI as the transport, a Charm++ message
+   that is still on its way when the program enters a blocking MPI call
+   may not be delivered until the next Charm++ phase.
+
 Writing Interoperable MPI Programs
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -10842,122 +10849,15 @@ function call). For a clean boundary between phases, end a Charm++ phase
 with ``CkStartQD`` and call ``CkExit`` from the quiescence callback.
 
 The same holds for a blocking MPI call made from Charm++ code, such as
-an entry method, during a Charm++ phase. A Charm++ send or broadcast that has returned may still need
-communication progress, on the sending process and on the receiving
-processes, before the message is delivered. A PE blocked inside an MPI
-call makes no such progress. With one PE per process, entering a
-blocking MPI call right after sending or broadcasting messages
-(especially large ones), or while other processes are still sending to
-this one, can therefore stall the job: for example, an MPI collective
-never completes if the broadcast that tells the other processes to enter
-it has not left the process that is already blocked in it. With several
-PEs per process, the other PEs keep the blocked PE's messages moving only
-if they poll the same LCI device. With the default ``+lci_ndevices 1``
-they do. With ``+lci_ndevices`` equal to the number of PEs per process,
-each PE polls only its own device, so a PE blocked in an MPI call can
-stall the job just as with one PE per process. Work to complete sends
-without further progress in this situation is under way; until then, do
-not rely on it.
-
-Compilation and Execution
-~~~~~~~~~~~~~~~~~~~~~~~~~
-
-An interoperable Charm++ library can be compiled as usual using
-*charmc*. Instead of producing an executable in the end, one should
-create a library (\*.a) as shown in
-``examples/charm++/mpi-coexist/libs/hi/Makefile``. The compilation process
-of the MPI program, however, needs modification. One has to include the
-charm directory (``-I$(CHARMDIR)/include``) to help the compiler find the
-location of included ``mpi-interoperate.h``. The linking step to create
-the executable should be done using ``charmc``, which in turn uses the
-compiler used to build charm. In the linking step, it is required to
-pass ``-mpi`` as an argument because of which *charmc* performs the
-linking for interoperation. The charm libraries, which one wants to be
-linked, should be passed using ``-module`` option. Refer to
-``examples/charm++/mpi-coexist/Makefile`` to view a working example.
-
-Launch the program with the launcher your MPI library requires (for
-example, ``srun --mpi=cray_shasta`` for Cray MPICH under Slurm). With a
-launcher that does not match the MPI library, each process becomes its
-own one-rank MPI job; ``CharmLibInit`` prints a warning when it detects
-this.
-
-A ``CkAbort`` (or ``CmiAbort``) in any process ends the whole job:
-``CharmLibInit`` registers an abort hook (``CmiSetAbortHook``) that calls
-``MPI_Abort``, and ``CharmLibExit`` removes it. With several PEs per
-process, the PE that aborts calls ``MPI_Abort`` from a thread MPI did not
-create, so initialize MPI with
-``MPI_Init_thread(&argc, &argv, MPI_THREAD_SERIALIZED, &provided)``
-instead of ``MPI_Init``; while Charm++ runs, the main thread makes no MPI
-call. A process that dies of a signal, such as a segmentation fault, does
-not reach ``CmiAbort`` or the hook, so under ``srun`` add
-``--kill-on-bad-exit`` as well; without it, after such a crash the other
-processes wait until the job's time limit.
-
-On HPE Slingshot (the CXI libfabric provider), export
-``FI_CXI_RX_MATCH_MODE=hybrid`` in the job script. Reconverse sets it
-before LCI starts, but in an MPI program ``MPI_Init`` has already
-initialized libfabric, so that setting may come too late.
-
-.. _sec:mpiinterop_main:
-
-Main Mode: an Ordinary Charm++ Run inside an MPI Job
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-A Charm++ program with a mainchare that calls MPI from its entry methods
-(directly or through an MPI-based library) can run unchanged inside an
-MPI job. Its ``main`` is
-
-.. code-block:: c++
-
-   #include <mpi.h>
-   #include "mpi-interoperate.h"
-
-   int main(int argc, char **argv) { return CharmMpiMain(argc, argv); }
-
-or the program has no ``main`` at all and is linked with
-``charmc -ld++ mpicxx -mpi-main``, which compiles this ``main`` at link
-time with the MPI compiler given to ``charmc`` (the Charm++ build itself
-has no MPI). With a ``main`` of its own, link with ``-nomain``.
-
-**int CharmMpiMain(int argc, char \**argv)**
-
-``CharmMpiMain`` calls ``MPI_Init_thread`` requesting
-``MPI_THREAD_SERIALIZED`` (if MPI is already initialized it keeps that
-initialization), starts Charm++ on every rank of ``MPI_COMM_WORLD`` as
-``CharmLibInit`` does, with Charm++ process *i* on rank *i*, and then
-runs the program as an ordinary Charm++ run. It does not return.
-``CkExit(code)`` behaves as in any Charm++ program: it does not return to
-its caller, and every process exits with ``code`` after Charm++ has
-called ``MPI_Finalize`` on the thread that called ``CharmMpiMain``. The
-Charm++ source files need no change. The source files of chares must not
-include ``mpi-interoperate.h``: it redefines ``CkExit`` to the library
-mode function that returns to its caller. Only the file with ``main``
-includes it.
-
-If a process has several PEs and MPI provides a thread level below
-``MPI_THREAD_SERIALIZED``, the run aborts at startup. With
-``MPI_THREAD_SERIALIZED``, at most one PE of a process may be inside an
-MPI call at a time; this holds, for example, when the MPI calls are made
-from nodegroup entry methods that carry the ``[exclusive]`` attribute,
-or from the entry methods of a single chare per process.
-
-A Charm++ send or broadcast that has returned may still need
-communication progress, on the sending process and on the receiving
-processes, before the message is delivered. A PE blocked inside an MPI
-call makes no such progress. With one PE per process, entering a
-blocking MPI call right after sending or broadcasting messages
-(especially large ones), or while other processes are still sending to
-this one, can therefore stall the job: for example, an MPI collective
-never completes if the broadcast that tells the other processes to enter
-it has not left the process that is already blocked in it. With several
-PEs per process, the other PEs keep the blocked PE's messages moving only
-if they poll the same LCI device. With the default ``+lci_ndevices 1``
-they do. With ``+lci_ndevices`` equal to the number of PEs per process,
-each PE polls only its own device, so a PE blocked in an MPI call can
-stall the job just as with one PE per process. Work to complete sends
-without further progress in this situation is under way; until then, do
-not rely on it.
+an entry method, during a Charm++ phase. Entry methods that call blocking MPI functions need, with LCI as the
+transport, at least two PEs per process, or else the LCW backend
+(:ref:`sec:mpiinterop_lcw`). A process whose only PE is blocked in an MPI
+call makes no LCI progress, so messages it has already posted, including
+its runtime's forwarding of a broadcast, may not leave it: an MPI
+collective then never completes if the broadcast that tells the other
+processes to enter it is among them. With two or more PEs per process
+another PE keeps polling LCI, provided ``+lci_ndevices`` is left at its
+default of 1 (with one device per PE each PE polls only its own).
 
 ``tests/charm++/mpi-interop`` has a working example (``exitcode.C`` with
 ``mpi_main.cpp``, and the same program linked with ``-mpi-main``).
@@ -10975,17 +10875,21 @@ and run the program with ``+backend lcw`` among the arguments given to
 ``CharmLibInit`` or ``CharmMpiMain``. Such a build links the MPI library
 into the runtime, so it cannot be used for AMPI programs. Then:
 
+-  The program and Charm++ must be built with the same MPI library.
+   ``+lcw_backend`` must be left at its default, ``mpi``.
 -  ``CharmLibInit`` and ``CharmMpiMain`` set up no TCP rendezvous and
    ``LCT_PMI_BACKEND`` plays no part. Charm++ uses a duplicate of the
    communicator, and Charm++ process *i* is rank *i* of it.
 -  The communicator given to ``CharmLibInit`` may be any
    intracommunicator. Charm++ then runs on the ranks of that communicator
-   only, and all of them must call ``CharmLibInit``. Several disjoint
-   communicators can each run their own Charm++ instance.
+   only, and all of them must call ``CharmLibInit``. The program may free
+   the communicator after ``CharmLibInit`` has returned. Several disjoint
+   communicators can each run their own Charm++ instance; a ``CkAbort``
+   in one ends the whole MPI job.
 -  Every PE calls MPI. With several PEs per process MPI must provide
-   ``MPI_THREAD_MULTIPLE``; with one PE per process
-   ``MPI_THREAD_FUNNELED`` is enough if the thread that calls
-   ``CharmLibInit`` initialized MPI, ``MPI_THREAD_SERIALIZED`` otherwise.
+   ``MPI_THREAD_MULTIPLE``; with one PE per process any level will do,
+   plain ``MPI_Init`` included, if the thread that calls ``CharmLibInit``
+   initialized MPI, and ``MPI_THREAD_SERIALIZED`` is needed otherwise.
    The run aborts at startup, naming both levels, if MPI provides less.
    ``CharmMpiMain`` requests ``MPI_THREAD_MULTIPLE``. A program can ask
    ``CmiInteropMpiTransport(argv)`` (nonzero for this transport) before
@@ -10993,7 +10897,7 @@ into the runtime, so it cannot be used for AMPI programs. Then:
 -  MPI and Charm++ share one progress engine, so the stall described
    above does not occur: a Charm++ message that a process has sent is
    delivered while that process is blocked in an MPI call.
-   ``make testbarrier`` in ``tests/charm++/mpi-interop`` shows the case.
+   ``mpi_barrier`` in ``tests/charm++/mpi-interop`` shows the case.
 -  Zero-copy sends, persistent channels and regions travel as ordinary
    messages, since LCW has no one-sided transfers.
 

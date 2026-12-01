@@ -66,6 +66,7 @@ test: all
 	@$(MAKE) --no-print-directory testexit
 	@$(MAKE) --no-print-directory testmain
 	@$(MAKE) --no-print-directory testmainabort
+	@$(MAKE) --no-print-directory testbarrier
 
 # A CkAbort on the last PE must end the whole job through MPI_Abort, the
 # abort hook CharmLibInit registers (reconverse #321): the run must fail, show
@@ -132,19 +133,21 @@ testmain: mpi_main_exit mpi_main_exit_charmc
 	echo "mpi_main_exit testmain passed"
 
 # Rank 0 sends a 1 MB Charm++ message and blocks in MPI_Barrier; the other
-# ranks enter the barrier only when the message has arrived. It passes where
-# the sender's MPI call also carries Charm++ traffic: the LCW backend over MPI
-# (TESTOPTS="+backend lcw"). With LCI beside MPI a message of this size needs
-# the sender to poll LCI, which it does not do inside MPI_Barrier, and the run
-# hangs; so "test" does not run this target.
+# ranks enter the barrier only when the message has arrived. The case runs
+# where the sender's MPI call also carries Charm++ traffic, the LCW backend
+# over MPI (TESTOPTS="+backend lcw"), and must print PASS. With any other
+# transport the program prints SKIP and exits 0: with LCI beside MPI and one
+# PE per process, a message of this size needs the sender to poll LCI, which
+# it does not do inside MPI_Barrier.
 testbarrier: mpi_barrier
 	@$(TIMEOUT) $(LAUNCH) ./mpi_barrier 1048576 +pe $(PES) $(TESTOPTS) > barrier.out 2>&1; rc=$$?; \
 	cat barrier.out; \
 	if [ -n "$(TIMEOUT)" ] && [ $$rc -eq 124 ]; then \
 	  echo "testbarrier: the run did not end within the time limit ($(TIMEOUT))"; exit 1; fi; \
-	if [ $$rc -ne 0 ] || ! grep -q "^PASS" barrier.out; then \
+	if [ $$rc -ne 0 ] || ! grep -q -E "^(PASS|SKIP)" barrier.out; then \
 	  echo "testbarrier: failed with exit status $$rc"; exit 1; fi; \
-	echo "mpi_barrier testbarrier passed"
+	if grep -q "^SKIP" barrier.out; then echo "mpi_barrier testbarrier skipped"; \
+	else echo "mpi_barrier testbarrier passed"; fi
 
 # Main mode: a CkAbort on the last PE must end the whole job through MPI_Abort.
 testmainabort: mpi_main_exit
