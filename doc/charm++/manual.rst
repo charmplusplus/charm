@@ -3574,7 +3574,15 @@ The detailed APIs of these two methods are described as follows:
    balancing step is in flight on any PE -- possible under *+LBAsync*,
    where elements keep running through a step -- waits until the step is
    over everywhere, so an element that has not joined the step yet holds
-   the checkpoint until it does.
+   the checkpoint until it does. Since the checkpoint is written after the
+   step ends, nothing the step needs may wait for the checkpoint: an
+   element that waits for the checkpoint's callback calls
+   ``AtSyncWait()`` first (or reopens its window with
+   ``ReadyMigrate(true)``, if it closed it), every element that the step
+   waits for joins it before waiting on the checkpoint, and in manual
+   mode ``CkStartLB()`` is called before. Otherwise the step and the
+   checkpoint wait for each other; after ten seconds the checkpoint says
+   that it is waiting for a step.
 
    .. note:: In AtSync mode, Applications that use dynamic insertion or
 	     deletion of array elements must not be doing so when any element

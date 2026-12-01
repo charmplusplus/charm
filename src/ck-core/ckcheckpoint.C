@@ -244,6 +244,7 @@ private:
   long long lastFinished = -1;  // on node 0
   double stepWaitSince = -1.0;  // on node 0: since when a balancing step holds the write
   bool stepWaitReported = false;
+  double stepWaitDelayMs = 1.0;  // on node 0: until the next count while a step holds it
 
   static void recount(void*, double)
   {
@@ -278,7 +279,11 @@ public:
   // On node 0: if all migrations started by this count had finished by the
   // previous one, none was in progress between them (four-counter method).
   // The write also waits while a load balancing step is in flight anywhere
-  // (counts[2], see CountMigrations), checking again every millisecond.
+  // (counts[2], see CountMigrations), checking again after a delay that starts
+  // at a millisecond and doubles up to 100 ms: each check is a broadcast and a
+  // reduction over every PE, and traffic that never stops can keep quiescence
+  // detection -- which ends some balancers' steps (DistributedLB) -- from
+  // finding the quiet it needs.
   void MigrationCounts(CkReductionMsg* m)
   {
     const long long* counts = (const long long*)m->getData();
@@ -299,12 +304,17 @@ public:
       {
         stepWaitReported = true;
         CkPrintf("Checkpoint> waiting for a load balancing step in flight (%lld PEs "
-                 "and elements in it)\n", inStep);
+                 "and elements in it). A checkpoint started during a step is written "
+                 "after the step ends, so nothing the step needs may wait for the "
+                 "checkpoint: call AtSyncWait() (or ReadyMigrate(true), or CkStartLB) "
+                 "before waiting on it.\n", inStep);
       }
-      CcdCallFnAfter(recount, nullptr, 1.0);
+      CcdCallFnAfter(recount, nullptr, stepWaitDelayMs);
+      stepWaitDelayMs = std::min(2.0 * stepWaitDelayMs, 100.0);
       return;
     }
     stepWaitSince = -1.0;
+    stepWaitDelayMs = 1.0;
     stepWaitReported = false;
     bool settled = started == lastFinished;
     lastFinished = settled ? -1 : finished;

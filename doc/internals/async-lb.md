@@ -279,9 +279,12 @@ AtSync barrier fired and the step has not resumed its clients
 (`CkLocMgr::lbStepHolds`, `CkMigratable::lbStepHeld`). None of that is saved: a
 CentralLB written between `ProcessAtSync` and `SendStats` would refuse every
 later step after a restart (`reduction_started`), and an element stopped in
-`AtSyncWait` would never be resumed. Node 0 checks again every millisecond and
-says so after ten seconds; an element that never joins holds the checkpoint
-with the step. The shrink/expand checkpoint, taken from inside a step, does not
+`AtSyncWait` would never be resumed. Node 0 checks again after a delay that
+doubles from 1 ms to 100 ms (each check is a broadcast and a reduction, and
+traffic that never stops can keep quiescence detection from ending a
+DistributedLB step), and after ten seconds says so and states the rule: nothing
+the step needs may wait for the checkpoint. An element that never joins holds
+the checkpoint with the step. The shrink/expand checkpoint, taken from inside a step, does not
 wait. The mode `CkLBSetAsync` chose is pupped with `LBManager`.
 
 ## Helper thread
