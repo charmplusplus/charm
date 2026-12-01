@@ -413,7 +413,23 @@ void LBDatabase::SetObjJoinedStep(const LDObjHandle &_h, bool joined)
 {
 #if CMK_LBDB_ON
   LBObj *const obj = LbObj(_h);
-  if (obj != NULL) obj->setJoinedStep(joined);
+  if (obj == NULL) return;
+  // The window closes or opens inside the entry method that is running
+  // (AtSyncStart, AtSyncWait), while ObjectStop bills the whole entry by the
+  // window as it stands at the entry's end. So the part of the entry before a
+  // close, which belongs to the round being read, is billed here, and the part
+  // before an open, which does not, is left out by restarting the entry's
+  // clock. The process's object time still counts the whole entry.
+  auto *activeRec = CkActiveLocRec();
+  if (StatsOn() && activeRec != NULL && activeRec->getLdHandle() == _h &&
+      joined != obj->hasJoinedStep()) {
+    LBRealType walltime, cputime;
+    obj->StopTimer(&walltime, &cputime);
+    obj->IncrementTime(walltime, cputime);  // nothing while joined
+    MeasuredObjTime(walltime, cputime);
+    obj->StartTimer();
+  }
+  obj->setJoinedStep(joined);
 #endif
 }
 

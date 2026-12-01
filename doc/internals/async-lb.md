@@ -246,6 +246,12 @@ stop recording its traffic and `EstObjGPULoad` ignores a declared device load
 (counted under `+LBDebug`), and HAPI pushes the no-object correlation for its
 entry methods (`hapiCuptiObjectJoinedStep`), leaving its kernels unattributed.
 
+The window closes and opens inside an entry method (`AtSyncStart`,
+`AtSyncWait`), while `ObjectStop` bills the whole entry by the window at its
+end. `LBDatabase::SetObjJoinedStep` therefore bills the running object's entry
+up to a close and restarts its clock at an open; the process's object time
+counts the whole entry.
+
 `LBObj` banks the time its window was open (`windowTime()`) and the span it
 was active, from its first `StartTimer` after `ClearLoads` to its join (the
 statistics carry neither; the LB format is unchanged). `LBDatabase::GetObjData` multiplies host and cpu load by
