@@ -62,6 +62,10 @@ asks how the Charm++ runtime makes the round trip that *puts* without a counter 
 Revised 2026-11-29: open questions 16 (a *firing* that starts GPU work through a stream wait, without a
 host launch) and 17 (CUDA and HIP graphs for an owner's device work), both for phase 6 (8.2, 15).
 
+Revised 2026-11-30: open question 16 records a hazard of stream memory operations that Aditya found in
+#4315 (waits and writes may share one front-end channel per context, which blocked and deadlocked
+HAPI's flag writes), and the check it calls for before a stream-wait action is built.
+
 ## In brief: the calls added, kept and removed
 
 The receiver, called the **owner**, registers a buffer once (a **region**) and an atomic count with an
@@ -1858,6 +1862,20 @@ Each phase is a PR with tests; measurements gate the next phase.
     - To check: whether stream memory operations are enabled on Delta's and Frontier's drivers (a device
       attribute on CUDA; older drivers needed a module option); how QD counts a round whose action is a
       word write (4.8). The round number only grows, so a *re-arm* never resets the word.
+    - A hazard Aditya found while choosing how HAPI detects completions (#4315; the comment on the flag
+      writer in `src/arch/cuda/hybridAPI/hapi_impl.cpp`): CUDA runs all of a context's stream memory
+      operations through one front-end channel. A `cuStreamWriteValue32` queued behind a cross-process
+      `cudaStreamWaitEvent` stopped every later one in the process, and two processes waiting on each
+      other's IPC events deadlocked. HAPI writes its flags with a memset or a kernel instead. The stream
+      wait proposed here is also a stream memory operation. If waits share that channel, one owner's wait
+      for a late round holds up every later stream memory operation in its process (the other owners'
+      waits, and any cross-process event wait), so every owner on the GPU starts no earlier than the
+      slowest, and two processes whose owners wait on each other's rounds can deadlock. To check before
+      building anything: whether waits on independent streams of one context block each other, on CUDA
+      and on HIP, and on which drivers; and what Aditya observed (driver, GPU, the operations involved).
+      The same check applies to the six waits of the further option below and to a graph's mem-op nodes
+      (17). If they do block each other, a kernel that spins on the word avoids the front-end channel,
+      at the cost of the part of an SM it holds while it waits.
     - Measure first, on jacobi3d with six faces (Delta A40 and A100, Frontier MI250X): the time from the
       last face's completion to the kernel's start, with the host action and with the stream wait.
     - Further, outside this design: each neighbor writes its face and then a round number into its own
