@@ -325,6 +325,16 @@ class LBManager : public CBase_LBManager
   // is waiting on can tell, on arrival, that its destination already resumed.
   int resumeEpoch() const { return resume_epoch; }
 
+  // In-memory checkpoint recovery flushes every group on every PE, and a
+  // restarted PE's LBManager starts at epoch 0. The survivors start there too:
+  // an element moved from one of them to the restarted PE would otherwise be
+  // taken there for one that joined a later step, and never resumed.
+  void flushStates()
+  {
+    CBase_LBManager::flushStates();
+    resume_epoch = 0;
+  }
+
   LBManager(void) { init(); }
   LBManager(CkMigrateMessage* m) : CBase_LBManager(m) { init(); }
   ~LBManager() { delete lbdb_obj; }

@@ -304,10 +304,13 @@ void hapiProcessCuptiBuffers();
 void hapiNormalizeCuptiLoads();
 void hapiClearCuptiData();
 
-// A load balancing round is over in this process: the next
+// A load balancing round is over on the calling PE: the next
 // hapiPrepareCuptiLoads, of the next round or of a sampler, builds again from
-// the records since this round's build. The maps stay as built until then, so
-// a PE still reading them is not disturbed. Called once per process per round.
+// the records since this round's build. Called by every PE at the end of its
+// round, since without +LBSyncResume a PE can take its next sample before
+// another PE of its process ends the round; the first call resets the round's
+// build, and the others find it gone. The maps stay as built until the next
+// build, so a PE still reading them is not disturbed.
 void hapiCuptiRoundOver();
 
 // Arrival gate in front of hapiPrepareCuptiLoads for a load-balancing round.

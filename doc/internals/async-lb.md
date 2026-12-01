@@ -81,9 +81,12 @@ when its own share of the step is done. So `resume_epoch` counts the same steps
 on every PE. An element moved by the step it joined carries
 `lbStepPending`/`waitParked`/`lbWaitEpoch`; on arrival (`immigrateWithDevice`,
 `processAfterActiveRgetsCompleted`) `lbCheckWaitRelease` hands it back if its
-new PE's epoch is already past `lbWaitEpoch`. Nothing holds a destination's
-resume for an asynchronous arrival (`AtSync(0)`), with or without `+LBAsync`,
-so this is the usual path for one.
+new PE's epoch is already past `lbWaitEpoch`, and clears its MetaBalancer state
+as the barrier's resume does. Nothing holds a destination's resume for an
+asynchronous arrival (`AtSync(0)`), with or without `+LBAsync`, so this is the
+usual path for one. In-memory checkpoint recovery flushes every group, and
+`LBManager::flushStates` sets `resume_epoch` back to 0 on every PE, where a
+restarted PE starts.
 
 TCharm's `async_migrate()` joins with `AtSync(0)` and lets its thread keep
 running; `TCharm::ResumeFromSync` consumes that step's resume
@@ -249,6 +252,11 @@ statistics carry neither; the LB format is unchanged). `LBDatabase::GetObjData` 
 `activeSpan / windowTime` (`sampleScale`, at most 10), `GetCommData` each
 record by its sender's factor (`LBCommTable::GetCommData(data, scale)`). Under
 the barrier span and window coincide. Device load is not scaled.
+
+Every PE ends its CUPTI round (`hapiCuptiRoundOver`, from `MigrationDoneImpl`):
+without `+LBSyncResume` a PE can take its next sample before another PE of its
+process ends the round, and would read the round's map. The first call resets
+the round's build; a sampler's build since then stays.
 
 Under `+LBAsync` HAPI flushes CUPTI without `CUPTI_ACTIVITY_FLAG_FLUSH_FORCED`
 (`hapiCuptiSetAsyncLB`, `hapiCuptiFlushFlag`): a forced flush returns buffers

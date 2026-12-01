@@ -1196,6 +1196,9 @@ void hapiPrepareCuptiLoads(uint64_t epoch) {
 void hapiCuptiRoundOver() {
   GPUManager& gm = CsvAccess(gpu_manager);
   std::lock_guard<std::mutex> lk(gm.cupti_prepare_lock_);
+  // Only the round's own build: the first PE of the process to end the round
+  // resets it, and a sampler may have built since, which stays.
+  if (gm.cupti_loads_epoch_ != HAPI_CUPTI_EPOCH_LB_ROUND) return;
   gm.cupti_loads_ready_ = false;
   gm.cupti_loads_epoch_ = 0;
 }
