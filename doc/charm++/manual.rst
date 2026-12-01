@@ -7342,14 +7342,15 @@ array may be used for, and when, follows from three rules:
 
 - A message to a single element may be sent at any time. It is kept until
   the element exists.
-- A broadcast to the array reaches an inserted element if the broadcast
-  arrives on the inserting processor after that processor's ``insert(...)``
-  call, even when the constructor runs later: the runtime keeps the
-  broadcast and delivers it when the element is constructed. A broadcast that
-  arrives on the inserting processor before the ``insert(...)`` call is not
-  delivered to that element. Therefore send the first broadcast only after
-  every ``insert(...)`` call has been made. The runtime keeps a broadcast for
-  elements not yet constructed for at least one minute.
+- A broadcast to the array reaches an inserted element if it is sent after
+  the ``insert(...)`` call, by a chare that knows the call was made, even
+  when the constructor runs later: the runtime keeps the broadcast and
+  delivers it when the element is constructed. A broadcast that reached the
+  inserting processor before the ``insert(...)`` call does not reach the
+  element, and one sent before the call may or may not, since broadcasts can
+  arrive out of order. Therefore send the first broadcast only after every
+  ``insert(...)`` call has been made. The runtime keeps a broadcast for
+  elements not yet constructed for at least one minute after it was sent.
 - A reduction over the array does not start on a processor until
   ``doneInserting()`` has arrived there, and it waits for every element
   whose ``insert(...)`` call preceded it. Therefore call ``doneInserting()``
@@ -7370,10 +7371,10 @@ a reduction from their constructors. Quiescence detection (see
 :numref:`sec:qd`) also works, at the cost of waiting for the whole program.
 
 A broadcast started from the constructor of one of the new elements, or from
-a callback that such a constructor passes to a library, breaks the first
-rule: it follows only that element's own ``insert(...)`` call, and an element
-that another processor inserts after the broadcast arrives there never
-receives it.
+a callback that such a constructor passes to a library, breaks the rule for
+broadcasts: it follows only that element's own ``insert(...)`` call, and an
+element that another processor inserts after the broadcast arrives there
+never receives it.
 
 A demonstration of dynamic insertion is available:
 ``examples/charm++/hello/fancyarray``
