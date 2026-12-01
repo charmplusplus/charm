@@ -10835,15 +10835,19 @@ future is not resumed. ``main`` can return the code after
 
 ``tests/charm++/mpi-interop/mpi_exitcode.cpp`` is a working example.
 
-The rule in library mode: end each Charm++ phase before calling MPI. An
-interface function should return (``CkExit``) only after the work it
-started is complete, for example from the target of a reduction over
-that work or from a quiescence callback (``CkStartQD``). Charm++ makes no
-progress while control is in MPI: messages still queued or on their way
-when ``CkExit`` returns control to MPI are delivered only when Charm++ is
-next entered (``StartCharmScheduler`` in the next interface function
-call). A blocking MPI call made from an entry method during a Charm++
-phase is subject to the rule of main mode (:ref:`sec:mpiinterop_main`).
+The rule in library mode: end each Charm++ phase before calling MPI.
+Every message sent during a phase must have been received before the
+phase ends on its destination process. A quiescence callback
+(``CkStartQD``) that calls ``CkExit`` guarantees this. The target of a
+reduction guarantees it only if every message is one its receiver needs
+before contributing; a message sent after contributing, for example a
+boundary for the next phase, may still be on its way. Charm++ makes no
+progress while control is in MPI, so such a message is not delivered
+while its destination is in MPI, and with one PE per process its sender
+may wait for it before returning. Classic Charm++ on its MPI layer had
+the same requirement. A blocking MPI call made from an entry method
+during a Charm++ phase is subject to the rule of main mode
+(:ref:`sec:mpiinterop_main`).
 
 Compilation and Execution
 ~~~~~~~~~~~~~~~~~~~~~~~~~
