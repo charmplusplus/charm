@@ -2270,6 +2270,13 @@ void CkMigratable::ResumeFromSyncHelper()
   // (by a move the application made, or one an earlier step ordered that ran
   // late). It keeps waiting for the resume of the step it joined.
   if (lbStepPending && lbWaitEpoch >= myRec->getLBMgr()->resumeEpoch()) return;
+  // A move this step ordered is still waiting for the element's device-channel
+  // work. Handed back here, the element would run on, and could join the next
+  // step, before a move made for a stopped element left. It stays joined and is
+  // handed back where it lands: by that PE's resume, or on arrival if that PE
+  // has resumed (lbCheckWaitRelease). An AtSync(0) move is the element's own
+  // to make after the resume, and is not held.
+  if (lbStepPending && myRec->orderedMoveWaiting()) return;
   // This step was handed back to this element already, on the PE it then left
   // (a TCharm thread's own move at allow_migrate, or one the application
   // made): it arrived here while this PE was still in the same step.
@@ -2401,7 +2408,7 @@ CkLocRec::~CkLocRec()
   // reached it (LBDatabase::Migrate returning 0). The ledger has already
   // retired a move it recorded.
   else if (lbOrderedTo >= 0)
-    lbmgr->OrderedMoveDropped(lbOrderedTo, !lbOrderedAsync);
+    lbmgr->OrderedMoveDropped(lbOrderedTo, !lbOrderedAsync, lbOrderedBy);
   stopTiming();
   DEBL((AA "Unregistering element %s from load balancer\n" AB, idx2str(idx)));
   lbmgr->UnregisterObj(ldHandle);
@@ -2620,6 +2627,7 @@ void CkLocRec::recvMigrate(int toPe)
   lbOrderedMigrate = true;  // only these arrivals count towards the balancer's step
   lbOrderedTo = toPe;
   lbOrderedAsync = asyncMigrate;
+  lbOrderedBy = lbmgr->currentLB();
   // The one point every move a balancer orders passes through, before any
   // deferral (the readyMigrate buffer, the +LBAsync post, device-channel
   // work). If a step is recording its moves, enter this one in its ledger and
@@ -4351,13 +4359,30 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   }
 #endif
 
+#if CMK_LBDB_ON
+  // A move made somewhere other than where a balancer ordered it (a migrateMe
+  // between the decision and the move, outside the AtSync contract): the
+  // ordered move will never be made, so its destination is told to stop
+  // waiting for it, as for an element destroyed first, and this arrival is not
+  // one the balancer counts. A move ledger that recorded the move retires it
+  // when the element registers wherever it lands.
+  bool countedArrival = rec->isLBOrderedMigrate();
+  if (countedArrival && rec->lbOrderedTo >= 0 && rec->lbOrderedTo != toPe)
+  {
+    if (rec->lbLedgerStep < 0)
+      lbmgr->OrderedMoveDropped(rec->lbOrderedTo, !rec->lbOrderedAsync, rec->lbOrderedBy);
+    rec->lbOrderedTo = -1;
+    countedArrival = false;
+  }
+#endif
+
   // Allocate and pack into message
   CkArrayElementMigrateMessage* msg =
       new (bufSize, 0) CkArrayElementMigrateMessage(idx, id,
 #if CMK_LBDB_ON
                                                     // The balancer counts the arrivals it ordered;
                                                     // a migrateMe is not one of them.
-                                                    !rec->isLBOrderedMigrate(),
+                                                    !countedArrival,
 #else
                                                     false,
 #endif
@@ -4367,7 +4392,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   // The kind of arrival the balancer counts this as, from the step that ordered
   // it (see CkLocRec::lbOrderedTo). The order is taken here, so the record's
   // destructor, which runs below, does not report it as dropped.
-  msg->asyncArrival = rec->isLBOrderedMigrate() ? rec->lbOrderedAsync : rec->isAsyncMigrate();
+  msg->asyncArrival = countedArrival ? rec->lbOrderedAsync : rec->isAsyncMigrate();
   rec->lbOrderedTo = -1;
   // A move recorded in a step's move ledger: the destination acks this PE once
   // the element has registered there. The tag is consumed here, so the record's

@@ -60,7 +60,14 @@ one an earlier step ordered that ran late); it waits for its own step's
 resume. Nor does it resume an element with neither flag set whose
 `lbResumedEpoch` is not below `resumeEpoch()`: that step was handed back to it
 already, on the PE it left (a TCharm thread's own move at `allow_migrate`,
-say), and it arrived while this PE was still in the step.
+say), and it arrived while this PE was still in the step. On a GPU build it
+also leaves joined an element whose move this step ordered, with
+`waitForMigration`, is still waiting for the element's device-channel work
+(`CkLocRec::orderedMoveWaiting`, `pendingMigrateTo`): handed back on the
+source, the element would run on before a move made for a stopped element left.
+It is handed back where it lands. Holding the PE's resume instead could stop
+two PEs for good: a put waiting for credit holds its sender until the receiving
+application frees its buffer.
 
 `AtSyncWait()` re-asserts `ReadyMigrate(true)` for a step joined with
 `waitForMigration`, so a move buffered in `nextPe` by an element that narrowed
@@ -100,13 +107,17 @@ nothing to do. Until its message has run, a posted move counts as a migration
 in progress (`CkMigrationStarted`/`CkMigrationFinished`) and as a message for
 quiescence detection (`QdCreate`/`QdProcess`).
 
-`recvMigrate` also records the move's destination and the kind of arrival the
+`recvMigrate` also records the move's destination, the kind of arrival the
 balancer counts it as (`lbOrderedTo`, `lbOrderedAsync`, from the element's
-`AtSync` argument at its join). `emigrate` stamps the message with that kind,
-not the element's current one, and clears the record; a record destroyed with
-the move still to be made calls `LBManager::OrderedMoveDropped`, and the
-balancer's `MoveDropped` tells the destination to stop waiting (CentralLB:
-`MissMigrate`; the others abort). The ledger retires a recorded move itself.
+`AtSync` argument at its join) and the balancer that ordered it
+(`lbOrderedBy`; a PE can switch balancers before a buffered move is made).
+`emigrate` stamps the message with that kind, not the element's current one,
+and clears the record; a record destroyed with the move still to be made calls
+`LBManager::OrderedMoveDropped`, and the ordering balancer's `MoveDropped`
+tells the destination to stop waiting (CentralLB: `MissMigrate`; the others
+abort). A move made somewhere else (a `migrateMe` between the decision and the
+move) is reported the same way and sent as an arrival the balancer does not
+count. The ledger retires a recorded move itself.
 
 Arrival accounting: the migration message carries "ordered by the balancer"
 (`ignoreArrival` false) and "asynchronous" (`asyncArrival`, from
@@ -276,7 +287,8 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
   its elements stopped in `AtSyncWait()`.
 - Device transport: an element with device zerocopy sends or receives in
   flight is not held back from a deferred move here; the runtime's existing
-  device-channel deferral (`outstandingChannelWork`) still applies.
+  device-channel deferral (`outstandingChannelWork`) still applies, and the
+  element is handed back where it lands (above).
 - The GPU trigger needs a GPU build; without one it never fires.
 
 ## Where in the source

@@ -173,14 +173,16 @@ public:
 //  virtual void AtSync(void) {  CmiAbort("AtSync not implemented"); } // Everything is at the PE barrier
   virtual void InvokeLB(void) { CmiAbort("InvokeLB not implemented"); }
   virtual void Migrated(int waitBarrier=1) { CmiAbort("Migrated not implemented"); }
-  // An element was destroyed with a move this balancer ordered for it still to
-  // be made. A balancer that tolerates that (CentralLB) tells the destination;
-  // the others stop here rather than leave the destination waiting forever.
+  // A move this balancer ordered will not be made: the element was destroyed
+  // first, or moved elsewhere (migrateMe) before it. A balancer that tolerates
+  // that (CentralLB) tells the destination; the others stop here rather than
+  // leave the destination waiting forever.
   virtual void MoveDropped(int toPe, int waitBarrier)
   {
-    CkAbort("[%d] %s: an element was destroyed while a move this balancer ordered "
-            "for it (to PE %d) was still to be made; this balancer does not support "
-            "destroying elements during a load balancing step\n",
+    CkAbort("[%d] %s: a move this balancer ordered (to PE %d) will not be made: "
+            "the element was destroyed, or moved elsewhere with migrateMe, before "
+            "it. This balancer does not support either during a load balancing "
+            "step\n",
             CkMyPe(), lbname, toPe);
   }
 

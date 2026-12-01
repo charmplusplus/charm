@@ -804,9 +804,11 @@ void LBManager::Migrated(LDObjHandle h, int waitBarrier)
   if (loadbalancers.size() > 0) loadbalancers[currentLBIndex]->Migrated(waitBarrier);
 }
 
-void LBManager::OrderedMoveDropped(int toPe, int waitBarrier)
+void LBManager::OrderedMoveDropped(int toPe, int waitBarrier, int lbIndex)
 {
-  if (loadbalancers.size() > 0) loadbalancers[currentLBIndex]->MoveDropped(toPe, waitBarrier);
+  // To the balancer that ordered the move, not the current one.
+  if (lbIndex >= 0 && lbIndex < (int)loadbalancers.size() && loadbalancers[lbIndex])
+    loadbalancers[lbIndex]->MoveDropped(toPe, waitBarrier);
 }
 
 // ---- Move ledger (see LBManager.h for the contract) --------------------------

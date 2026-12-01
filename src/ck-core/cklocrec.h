@@ -115,6 +115,17 @@ public:
   // so that the destination stops waiting for it.
   int lbOrderedTo = -1;
   bool lbOrderedAsync = false;
+  int lbOrderedBy = -1;  // the ordering balancer's index in LBManager
+  // A move a balancer ordered, joined with waitForMigration, that is still
+  // waiting for this element's device-channel work (CkLocMgr::emigrate).
+  bool orderedMoveWaiting() const
+  {
+#if CMK_CUDA || CMK_HIP
+    return pendingMigrateTo != -1 && lbOrderedTo >= 0 && !lbOrderedAsync;
+#else
+    return false;
+#endif
+  }
   void ReadyMigrate(bool ready) { readyMigrate = ready; } ///called from user
   bool isReadyMigrate()	{ return readyMigrate; }
   bool checkBufferedMigration();	// check and execute pending migration
