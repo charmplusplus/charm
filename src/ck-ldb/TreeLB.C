@@ -490,7 +490,9 @@ void TreeLB::objMovedIn(bool waitBarrier)
     CkAbort("TreeLB does not support asynchronous arrivals (an element that joined "
             "the step with AtSync(0) or AtSyncStart(0), such as an AMPI rank "
             "migrating asynchronously); use a CentralLB balancer, given with "
-            "+balancer\n");
+            "+balancer, such as MetisLB, RecBipartLB or GreedyRefineCentralGPULB. "
+            "GreedyLB, GreedyRefineLB, RefineLB, RandCentLB, DummyLB and RotateLB "
+            "are strategies of TreeLB\n");
 
   int level = 0;
   // Only arrivals this balancer ordered are reported here (CkLocMgr::emigrate marks

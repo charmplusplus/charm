@@ -3556,6 +3556,10 @@ The detailed APIs of these two methods are described as follows:
    measured from the end of one step to its join of the next; the work
    it does between its join and its resume is not billed to it, and the
    load balancer scales its measured load to the time it was active.
+   A disk checkpoint keeps the mode: a restarted run balances
+   asynchronously if the checkpointed run did, whether it was set by
+   *+LBAsync* or by ``CkLBSetAsync``, and *+LBAsync* on the restart's
+   command line turns it on in any case.
 
    A balancer whose step ends by quiescence detection, such as
    DistributedLB, finishes its step under *+LBAsync* only once the
@@ -3568,7 +3572,10 @@ The detailed APIs of these two methods are described as follows:
    destination's resume for it, and the element is resumed on arrival if
    the destination has already resumed the step. TreeLB, the default
    balancer, does not support such arrivals and stops with an error; use
-   a balancer derived from CentralLB, given with *+balancer*.
+   a balancer derived from CentralLB, given with *+balancer*: MetisLB,
+   RecBipartLB or GreedyRefineCentralGPULB in the default build. The
+   names GreedyLB, GreedyRefineLB, RefineLB, RandCentLB, DummyLB and
+   RotateLB select strategies of TreeLB, not CentralLB balancers.
 
    A disk checkpoint (``CkStartCheckpoint``) started while a load
    balancing step is in flight on any PE -- possible under *+LBAsync*,
@@ -3615,6 +3622,8 @@ The detailed APIs of these two methods are described as follows:
 	     a DistBaseLB balancer under *+LBSyncResume* (which *+LBAsync*
 	     implies), then drop the move ordered for it, and its destination
 	     stops waiting for it; the other balancers stop with an error.
+	     Inserting elements during a step is still not supported, under
+	     *+LBAsync* or not.
 
 #. **Periodic load balancing mode**: This mode uses a timer to perform
    load balancing periodically at a user-specified interval. In order

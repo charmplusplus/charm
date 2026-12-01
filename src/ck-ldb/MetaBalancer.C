@@ -186,7 +186,7 @@ void _metabalancerInit() {
   CkpvAccess(metalbInited) = 0;
   char **argv = CkGetArgv();
 	CmiGetArgDoubleDesc(argv, "+MetaLBNoObjTimer", &_nobj_timer,
-			"Time in seconds before triggering reduction for no objs");
+			"Time in milliseconds before triggering reduction for no objs");
 }
 
 void MetaBalancer::initnodeFn() {
