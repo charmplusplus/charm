@@ -11,6 +11,33 @@ std::vector<int> num_vec1;
 int numElements;
 CProxy_Main mProxy;
 
+static int pendingTest;
+static const int qdTimeoutSec = 60;
+
+static void qdTimeout(void *arg, double) {
+  int test = (int)(size_t)arg;
+  if(pendingTest == test)
+    CkAbort("Test %d: QD not reached within %d s\n", test, qdTimeoutSec);
+}
+
+static void startQdWithTimeout(int test, const CkCallback &cb) {
+  pendingTest = test;
+  CcdCallFnAfter(qdTimeout, (void *)(size_t)test, qdTimeoutSec * 1000.0);
+  CkStartQD(cb);
+}
+
+static char pattern(int i, int seed) { return (char)(i * 7 + seed); }
+
+static void fillPattern(char *buf, int size, int seed) {
+  for(int i=0; i<size; i++) buf[i] = pattern(i, seed);
+}
+
+static void checkPattern(const char *buf, int size, int seed, int test) {
+  for(int i=0; i<size; i++)
+    if(buf[i] != pattern(i, seed))
+      CkAbort("Test %d: PE %d received wrong data at byte %d of %d\n", test, CkMyPe(), i, size);
+}
+
 class Main : public CBase_Main {
   int testIndex;
   int srcCompletedCounter;
@@ -135,7 +162,7 @@ class Main : public CBase_Main {
                   reductionCompleted = false;
                   srcCompletedCounter = destCompletedCounter = 0;
                   grp1[0].testEmBcastPostApi();
-                  CkStartQD(CkCallback(CkIndex_Main::qdReached(), mProxy));
+                  startQdWithTimeout(testIndex, CkCallback(CkIndex_Main::qdReached(), mProxy));
                   break;
 
         case 7 :
@@ -146,7 +173,7 @@ class Main : public CBase_Main {
                   reductionCompleted = false;
                   srcCompletedCounter = destCompletedCounter = 0;
                   grp1[0].testEmBcastPostApiInline();
-                  CkStartQD(CkCallback(CkIndex_Main::qdReached(), mProxy));
+                  startQdWithTimeout(testIndex, CkCallback(CkIndex_Main::qdReached(), mProxy));
                   break;
 
         case 8 :
@@ -316,6 +343,7 @@ class testArr : public CBase_testArr {
 class testGroup : public CBase_testGroup {
   int size1, size2, size3;
   char *buff1, *buff2, *buff3;
+  char *sbuff1, *sbuff2, *sbuff3;
 
   CkCallback reductionCb, srcCompletionCb;
 
@@ -329,14 +357,31 @@ class testGroup : public CBase_testGroup {
       buff2 = new char[size2];
       buff3 = new char[size3];
 
+      sbuff1 = new char[size1];
+      sbuff2 = new char[size2];
+      sbuff3 = new char[size3];
+
       reductionCb = CkCallback(CkReductionTarget(Main, done), mProxy);
       srcCompletionCb = CkCallback(CkIndex_Main::zcSrcCompleted(NULL), mProxy);
     }
 
+    void fillSendBuffers(int seed) {
+      fillPattern(sbuff1, size1, seed);
+      fillPattern(sbuff2, size2, seed + 1);
+      fillPattern(sbuff3, size3, seed + 2);
+    }
+
+    void checkRecvBuffers(int seed, int test) {
+      checkPattern(this->buff1, size1, seed, test);
+      checkPattern(this->buff2, size2, seed + 1, test);
+      checkPattern(this->buff3, size3, seed + 2, test);
+    }
+
     void testEmBcastPostApi() {
-      thisProxy.recvEmPostApiBuffer(CkSendBuffer(buff1, srcCompletionCb), size1,
-                                    CkSendBuffer(buff2, srcCompletionCb), size2,
-                                    CkSendBuffer(buff3, srcCompletionCb), size3);
+      fillSendBuffers(10);
+      thisProxy.recvEmPostApiBuffer(CkSendBuffer(sbuff1, srcCompletionCb), size1,
+                                    CkSendBuffer(sbuff2, srcCompletionCb), size2,
+                                    CkSendBuffer(sbuff3, srcCompletionCb), size3);
     }
 
     void recvEmPostApiBuffer(char *buff1, int size1, char *buff2, int size2, char *buff3, int size3, CkNcpyBufferPost *ncpyPost) {
@@ -351,13 +396,15 @@ class testGroup : public CBase_testGroup {
     }
 
     void recvEmPostApiBuffer(char *buff1, int size1, char *buff2, int size2, char *buff3, int size3) {
+      checkRecvBuffers(10, 7);
       contribute(reductionCb);
     }
 
     void testEmBcastPostApiInline() {
-      thisProxy.recvEmPostApiBufferInline(CkSendBuffer(buff1, srcCompletionCb), size1,
-                                          CkSendBuffer(buff2, srcCompletionCb), size2,
-                                          CkSendBuffer(buff3, srcCompletionCb), size3);
+      fillSendBuffers(20);
+      thisProxy.recvEmPostApiBufferInline(CkSendBuffer(sbuff1, srcCompletionCb), size1,
+                                          CkSendBuffer(sbuff2, srcCompletionCb), size2,
+                                          CkSendBuffer(sbuff3, srcCompletionCb), size3);
     }
 
     void recvEmPostApiBufferInline(char *&buff1, int &size1, char *&buff2, int &size2, char *&buff3, int &size3, CkNcpyBufferPost *ncpyPost) {
@@ -367,6 +414,7 @@ class testGroup : public CBase_testGroup {
     }
 
     void recvEmPostApiBufferInline(char *buff1, int size1, char *buff2, int size2, char *buff3, int size3) {
+      checkRecvBuffers(20, 8);
       contribute(reductionCb);
     }
 };
