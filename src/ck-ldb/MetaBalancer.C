@@ -345,15 +345,22 @@ int MetaBalancer::get_finished_iteration() {
   return adaptive_struct.finished_iteration_no;
 }
 
+// The first sample index still open on this PE. No element contributes index
+// 0 (sampleMetaLBLoad increments before contributing), so the count loops
+// start at 1 even while nothing has finished: a credit to index 0 would stop
+// the closing loop there, and would sit in ring slot 0 until index VEC_SIZE.
+static inline int firstOpenIndex(int finished) { return finished + 1 > 1 ? finished + 1 : 1; }
+
 void MetaBalancer::AdjustCountForNewContributor(int it_n) {
 #if CMK_LBDB_ON
   int index;
+  const int first = firstOpenIndex(get_finished_iteration());
 
   // it_n is the first iteration this chare will contribute to.
   // If the finished_iteration_no is < it_n, then we need to update the counts
   // of all the other iterations from finished_iteration_no + 1 to it_n to
   // discount the newly added chares.
-  for (int i = (get_finished_iteration()+1); i <= it_n; i++) {
+  for (int i = first; i <= it_n; i++) {
     index = i % VEC_SIZE;
     total_count_vec[index]++;
   }
@@ -365,7 +372,7 @@ void MetaBalancer::AdjustCountForNewContributor(int it_n) {
   // finished_iteration_no forward, so an index left open here would be skipped
   // for good, and its ring slot would hold a stale count when it came round
   // again.
-  for (int i = (get_finished_iteration()+1); i <= it_n; i++) {
+  for (int i = first; i <= it_n; i++) {
     index = i % VEC_SIZE;
     if (total_count_vec[index] != lbmanager->GetObjDataSz()) break;
     ContributeStats(i);
@@ -379,7 +386,7 @@ void MetaBalancer::AdjustCountForDeadContributor(int it_n) {
   // it_n is the last iteration this chare contributed to.
   // If the finished_iteration_no is < it_n, then we need to update the counts
   // of all the other iterations from finished_iteration_no + 1 to it_n.
-  for (int i = (get_finished_iteration() + 1); i <= it_n; i++) {
+  for (int i = firstOpenIndex(get_finished_iteration()); i <= it_n; i++) {
     index = i % VEC_SIZE;
     total_count_vec[index]--;
   }
@@ -395,10 +402,17 @@ void MetaBalancer::AdjustCountForDeadContributor(int it_n) {
     if (total_count_vec[index] != (lbmanager->GetObjDataSz() - 1)) break;
     ContributeStats(i);
   }
+#endif
+}
 
-  // The last object left this PE (migrateMe, deletion): under the GPU trigger
-  // it reports as an empty PE from now on, or PE 0 waits for its samples until
-  // an object arrives. Emptied by a step, it registers at the step's resume.
+// An element is leaving this PE (migrateMe, a step's move, deletion), whether
+// or not it ever joined the sample stream; it is still counted here. If it was
+// the last one, under the GPU trigger the PE reports as an empty PE from now
+// on, or PE 0 waits for its samples until an object arrives. Registering also
+// asks it for the index PE 0 is waiting on now, which covers a report dropped
+// earlier while an element that never sampled was here (GpuEmptyReport).
+void MetaBalancer::NoteDeparture() {
+#if CMK_LBDB_ON
   if (gpuTriggerOn() && lbmanager->GetObjDataSz() <= 1)
     thisProxy[0].RegisterNoObjCallback(CkMyPe());
 #endif

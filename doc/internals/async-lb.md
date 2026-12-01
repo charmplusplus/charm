@@ -41,10 +41,14 @@ by exactly one of:
 - `AtSyncWait()` with `lbStepPending` clear: no step, or the step is over.
   Opens the window, calls `ResumeFromSync()`.
 - `ResumeFromSyncHelper` (the barrier's resume) with `waitParked` set: the
-  element is stopped in `AtSyncWait()`.
-- `ResumeFromSyncHelper` with neither flag set: MetaBalancer's wall-time path,
-  which stops the element (`Blocked`) and joins it through `metaLBCallLB()`, or
-  the second step of a repeated `AtSync()`.
+  element is stopped in `AtSyncWait()`, or was stopped by an `AtSyncStart()`
+  that returned `Blocked` and then joined: by `recvLBPeriod` under the GPU
+  trigger, or by `metaLBCallLB()` on MetaBalancer's wall-time path, which
+  records the join as `lbJoinStep` does (`lbStepPending`, `lbWaitEpoch`,
+  `waitParked`) so that a move of the element onto a PE that has resumed is
+  handed back there.
+- `ResumeFromSyncHelper` with neither flag set: the second step of a repeated
+  `AtSync()`.
 - `lbCheckWaitRelease` on arrival (below).
 
 `ResumeFromSyncHelper` with `lbStepPending` set and `waitParked` clear only
@@ -198,7 +202,9 @@ k, and `gpu_steps_resumed_` counts them. A PE without elements does not wait
 for `RequestLBStep`, which can therefore reach it after its resume.
 
 A PE without objects registers with PE 0 (`HandleAdaptiveNoObj` ->
-`RegisterNoObjCallback`, once per PE), which asks it for the sample index it is
+`RegisterNoObjCallback`, once per PE; also `MetaBalancer::NoteDeparture`, from
+`~CkMigratable`, when the last element leaves, whether or not it ever
+sampled), which asks it for the sample index it is
 waiting on, and after each evaluation (or each index it gives up when more
 than 64 are open) for the next one (`GpuEmptyReport`). The empty PE reports
 that index with zero load on its device and moves its own counters there, so
@@ -206,7 +212,9 @@ elements that arrive later join the stream where the other PEs are.
 
 A newcomer's credit (`AdjustCountForNewContributor`) can complete an index: the
 indices it credits are contributed, in order, when their count reaches the
-object count, as `AdjustCountForDeadContributor` does for a departure.
+object count, as `AdjustCountForDeadContributor` does for a departure. No
+element contributes index 0, so both start at 1 (`firstOpenIndex`) even while
+nothing has finished.
 
 An element joins its PE's sample stream at its first sample, and at its first
 sample after arriving on another PE (`metaLBStreamJoinedPe`); the source's

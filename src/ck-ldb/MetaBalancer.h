@@ -143,6 +143,7 @@ public:
   static void periodicCall(void *ad);
   static void checkForNoObj(void *ad);
   void HandleAdaptiveNoObj();
+  void NoteDeparture();
   void RegisterNoObjCallback(int index);
   void TriggerAdaptiveReduction();
   void PreviousAvgLoad(double avg);

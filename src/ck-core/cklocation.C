@@ -1749,6 +1749,7 @@ CkMigratable::~CkMigratable()
   {
     myRec->getMetaBalancer()->AdjustCountForDeadContributor(atsync_iteration);
   }
+  if (_lb_args.metaLbOn()) myRec->getMetaBalancer()->NoteDeparture();
 #endif
   myRec->destroy(); /* Attempt to delete myRec if it's no longer in use */
   // To detect use-after-delete
@@ -1882,10 +1883,21 @@ void CkMigratable::recvLBPeriod(void* data)
   local_state = DECIDED;
 }
 
+// MetaBalancer joins the step for an element its AtSyncStart stopped
+// (Blocked). The join is recorded as lbJoinStep records it, so that a move of
+// this element that lands on a PE which has already resumed the step hands it
+// back there (lbCheckWaitRelease): without it such an AtSync(0) arrival waits
+// for good, and a TCharm thread keeps the resume it owes.
 void CkMigratable::metaLBCallLB()
 {
-  if (usesAtSync)
-    myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
+  if (!usesAtSync) return;
+  // Stopped since AtSyncStart, so the step's resume hands it back -- set
+  // before the join, which can finish the step inside the call.
+  waitParked = true;
+  lbStepPending = true;
+  lbWaitEpoch = myRec->getLBMgr()->resumeEpoch();
+  if (_lb_args.lbAsync()) lbSetMeasurementClosed(true);
+  myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
 }
 
 void CkMigratable::ckFinishConstruction(int epoch)
@@ -2237,6 +2249,8 @@ void CkMigratable::lbCheckWaitRelease()
 
   lbStepPending = false;
   lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
+  // As ResumeFromSyncHelper does for the elements the step resumes.
+  if (_lb_args.metaLbOn()) clearMetaLBData();
   if (!waitParked) return;  // AtSyncWait() will find the step over
   waitParked = false;
   DEBL((AA "Element %s released after migrating into a resumed PE\n" AB,
@@ -2286,8 +2300,10 @@ void CkMigratable::ResumeFromSyncHelper()
     // too would resume it twice.
     return;
   }
-  // Otherwise the element was stopped without AtSyncWait(): MetaBalancer's
-  // path, where AtSyncStart() returned Blocked and metaLBCallLB() joined.
+  // Stopped: in AtSyncWait(), or by an AtSyncStart() that returned Blocked
+  // and was then joined (recvLBPeriod, metaLBCallLB). Neither joined nor
+  // stopped: the later of two steps an unsplit AtSync() joined before the
+  // first resumed (see lbStart), resumed once for it as before.
 
   // Handed back: this element's measurement window opens again.
   lbSetMeasurementClosed(false);
