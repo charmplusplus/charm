@@ -3,10 +3,12 @@ mainmodule async_arrival {
   readonly CProxy_Main mainProxy;
   readonly int num_elements;
   readonly int shuffle;
+  readonly int killStep;
 
   mainchare Main {
     entry Main(CkArgMsg* msg);
     entry [reductiontarget] void stepDone(int maxResumes, int negMinResumes, int maxMigrations);
+    entry void died();
   };
 
   array [1D] Blk {

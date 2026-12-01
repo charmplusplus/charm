@@ -31,27 +31,34 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # elements stop in AtSyncWait and the application goes quiet (an element that
 # keeps polling, as split=1 does here, would hold the step open). The
 # runs without +balancer have no balancer at all, so a step finishes inside the
-# AtSyncStart call that completes a PE's barrier.
+# AtSyncStart call that completes a PE's barrier. The runs whose failures
+# depend on message order (an arrival racing its destination's resume, a
+# posted move racing the source's) use +randomized_msgq. The sample = 2 run has
+# an element join its PE's sample stream late, and runs past the 50-slot ring;
+# the kill runs destroy elements with a move ordered for them still to be made.
 test: async_arrival
-	$(call run, ./async_arrival 4 0 0 +p2 +balancer GreedyRefineCentralGPULB)
-	$(call run, ./async_arrival 4 0 0 +p4 +balancer GreedyRefineCentralGPULB)
+	$(call run, ./async_arrival 4 0 0 +p2 +balancer GreedyRefineCentralGPULB +randomized_msgq)
+	$(call run, ./async_arrival 4 0 0 +p4 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 1 1 +p4 +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 4 1 1 +p4 +LBAsync +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 4 1 0 +p4 +LBAsync +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBAsync +balancer GreedyRefineCentralGPULB)
-	$(call run, ./async_arrival 4 0 0 +p4 +LBPeerDecision +LBScatterThreshold 1 +balancer GreedyRefineCentralGPULB)
+	$(call run, ./async_arrival 4 0 0 +p4 +LBPeerDecision +LBScatterThreshold 1 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 1 1 +p4 +LBAsync +LBScatterThreshold 1 +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 4 1 1 +p4 +LBAsync +LBScatterThreshold 1 +LBCentPE 1 +balancer GreedyRefineCentralGPULB)
-	$(call run, ./async_arrival 6 0 0 +p4 +LBAsync +balancer GreedyRefineCentralGPULB)
-	$(call run, ./async_arrival 6 0 0 +p8 +LBAsync +LBScatterThreshold 1 +balancer GreedyRefineCentralGPULB)
+	$(call run, ./async_arrival 6 0 0 +p4 +LBAsync +balancer GreedyRefineCentralGPULB +randomized_msgq)
+	$(call run, ./async_arrival 6 0 0 +p8 +LBAsync +LBScatterThreshold 1 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 6 1 0 +p4 +LBAsync +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 4 1 1 0 1 +p4 +LBAsync +balancer GreedyRefineCentralGPULB)
+	$(call run, ./async_arrival 4 1 1 0 0 0 2 +p4 +balancer GreedyRefineCentralGPULB +randomized_msgq)
+	$(call run, ./async_arrival 4 1 1 0 0 0 2 +p4 +LBAsync +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 0 1 +p4 +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBSyncResume +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBAsync +balancer DistributedLB)
 	$(call run, ./async_arrival 4 1 1 1 +p4 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 70 1 1 1 0 1 +p2 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 40 1 1 1 0 2 +p2 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)
+	$(call run, ./async_arrival 70 1 1 2 +p2 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 3 0 1 +p2)
 	$(call run, ./async_arrival 3 1 1 +p2)
 	$(call run, ./async_arrival 3 1 1 +p2 +LBAsync)
