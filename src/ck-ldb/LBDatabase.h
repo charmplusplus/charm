@@ -194,6 +194,15 @@ public:
 #endif
     return total;
   }
+  // The largest of them.
+  inline LBRealType GetMaxObjGPULoad(void) const {
+    LBRealType largest = 0.0;
+#if CMK_CUDA
+    for (const LBObjEntry &e : objs)
+      if (e.obj != nullptr && e.obj->data.gpuTime > largest) largest = e.obj->data.gpuTime;
+#endif
+    return largest;
+  }
 
   inline void ObjectStart(const LDObjHandle &h) {
     if (StatsOn()) {

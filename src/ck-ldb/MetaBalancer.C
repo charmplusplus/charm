@@ -136,6 +136,7 @@ CkReductionMsg* lbDataCollection(int nMsg, CkReductionMsg** msgs) {
     lb_data[LOAD_KURTOSIS] += m[LOAD_KURTOSIS];
     lb_data[TOTAL_OVERLOADED_PES] += m[TOTAL_OVERLOADED_PES];
     lb_data[STEP_IN_FLIGHT] += m[STEP_IN_FLIGHT];
+    lb_data[MAX_OBJ_GPU_LOAD] = max(m[MAX_OBJ_GPU_LOAD], lb_data[MAX_OBJ_GPU_LOAD]);
 
     if (m[ITER_NO] != lb_data[ITER_NO]) {
       CkPrintf("Error!!! Reduction is intermingled between iteration %lf \
@@ -584,6 +585,7 @@ void MetaBalancer::ContributeStats(int it_n) {
     }
     lb_data[METALB_DEV_BASE] = metalbDevIdToSlot(metalbMyDeviceId());
     lb_data[METALB_DEV_BASE + 1] = lbmanager->GetTotalObjGPULoad();
+    lb_data[MAX_OBJ_GPU_LOAD] = lbmanager->GetMaxObjGPULoad();
   }
 #endif
 
@@ -623,6 +625,7 @@ void MetaBalancer::ReceiveGpuSample(int n, double* data) {
   if (data[STEP_IN_FLIGHT] > 0.0) acc.step_in_flight = true;
   acc.host_sum += data[TOTAL_LOAD];
   acc.host_obj_max = std::max(acc.host_obj_max, data[MAX_OBJ_LOAD]);
+  acc.dev_obj_max = std::max(acc.dev_obj_max, data[MAX_OBJ_GPU_LOAD]);
   const int n_dev = metalbDeviceCount(n);
   for (int d = 0; d < n_dev; d++) {
     const double* pair = data + METALB_DEV_BASE + 2 * d;
@@ -653,10 +656,13 @@ void MetaBalancer::ReceiveGpuSample(int n, double* data) {
 
 // PE 0: decide from the merged per-device GPU loads whether to ask everyone to
 // balance. Only while the device dimension binds, decided by the arithmetic
-// the strategies use (LBLoadDim.h): when the host binds, a strategy balances
-// host time and leaves the devices as they are, so their imbalance would ask
-// for a step at every sample. Unlike the wall-time path below, this predicts
-// no period. The step is requested now and every chare joins it at its next
+// the strategies use (LBLoadDim.h): when the host binds the step, evening out
+// the devices does not shorten it, so a step would pay for its migrations and
+// gain nothing, and the devices' imbalance would ask for one at every sample.
+// That holds whatever the strategy balances: MetisLB balances host time then,
+// and GreedyRefineCentralGPULB, which balances device time whichever binds,
+// is not asked for a step. Unlike the wall-time path below, this predicts no
+// period. The step is requested now and every chare joins it at its next
 // AtSyncStart, one application iteration later, however many iterations apart
 // the samples are.
 void MetaBalancer::EvaluateGpuSample(int sample_no, const GpuSampleAcc& acc) {
@@ -682,7 +688,8 @@ void MetaBalancer::EvaluateGpuSample(int sample_no, const GpuSampleAcc& acc) {
   c.gpus = n_dev;
   c.sumHost = acc.host_sum;
   c.maxHost = acc.host_obj_max;
-  c.sumDev = sum_dev;  // no per-object device maximum here: the even spread
+  c.sumDev = sum_dev;
+  c.maxDev = acc.dev_obj_max;
   const bool deviceBinds = lbResolveDeviceDim(c);
 
   const double avg_dev = sum_dev / n_dev;

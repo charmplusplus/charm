@@ -3458,8 +3458,12 @@ On a GPU build, *+MetaLBGpuTrigger* makes Metabalancer decide from the
 device loads instead: it balances when the most loaded device carries
 more than *+MetaLBGpuTolerance* ``<ratio>`` (default 1.1) times the mean
 device load, while device time rather than host time is the dimension
-that binds the step (see MetisLB above; a strategy balancing host time
-would leave the devices as they are). The loads are sampled through ``AtSyncSample()``, which an
+that binds the step, decided as MetisLB decides it (see above). While the
+host binds the step, evening out the devices cannot shorten it, so no step
+is asked for, whatever the strategy: GreedyRefineCentralGPULB, which
+balances device time whichever dimension binds, is not run for a
+host-bound imbalance either; the wall-time trigger (*+MetaLB* alone) or
+a fixed period serves such a run. The loads are sampled through ``AtSyncSample()``, which an
 element calls every few iterations; every element calls
 ``AtSyncStart()``/``AtSyncWait()`` every iteration, and once an
 imbalance is seen all elements join the step at the same iteration,

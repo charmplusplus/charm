@@ -483,6 +483,7 @@ class LBManager : public CBase_LBManager
     lbdb_obj->GetObjGPULoad(h, gputime);
   };
   LBRealType GetTotalObjGPULoad(void) { return lbdb_obj->GetTotalObjGPULoad(); }
+  LBRealType GetMaxObjGPULoad(void) { return lbdb_obj->GetMaxObjGPULoad(); }
   // Copy a round's normalized per-object GPU loads (built by
   // hapiPrepareCuptiLoads) into this PE's LB objects, just before its stats
   // are sent.
