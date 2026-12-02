@@ -17,6 +17,6 @@ mainmodule async_arrival {
     entry void run();
     entry void waitForStep();
     entry void depart();
-    entry void proceed();
+    entry void finishUnsampled();
   };
 };

@@ -31,11 +31,18 @@
 // Under the GPU trigger, with shuffle, PE 0 checks at the end that its sample
 // stream decided indices up to within a few of the last step.
 // shuffle = 3 (MetaBalancer's wall-time path, sample = 0): after every step
-//            that balanced, the first element of PE 1, if it is there, moves
-//            itself to PE 2 two milliseconds into its first iteration -- after
-//            the other elements of PE 1 have counted that iteration, and
-//            before it has itself. PE 1 must close that iteration without it.
-//            At least one such move must have been made by the end.
+//            that balanced, the first element of PE 1, if it is there, skips
+//            its first iteration's AtSync (it still finishes the iteration),
+//            so it has not sampled since the step's resume, and moves itself
+//            to PE 2 two milliseconds into its second iteration -- after the
+//            other elements of PE 1 have counted that iteration's sample
+//            (index 1; index 0 is never contributed), and before it has. PE 1
+//            must close index 1 without it. On PE 2 the migration constructor
+//            credits it with the index PE 2 is on, so it finishes that
+//            iteration without a sample (with one, it would block for the next
+//            step an iteration before its peers, which wait for it in this
+//            test's per-step reduction). At least one such move must have been
+//            made by the end.
 // kill = k (split = 1, wait = 1): from step k on, elements close their
 //            migration window (ReadyMigrate(false)) after joining. The first
 //            element on each PE that is then ordered to move destroys itself
@@ -191,6 +198,7 @@ class Blk : public CBase_Blk
   int skipped = 0;      // samples skipped (sample = 2)
   bool killWatch = false;  // window closed this step, watching for an ordered move
   int departEpoch = 0;     // shuffle = 3: the last step this element left PE 1 after
+  bool skippedSample = false;  // shuffle = 3: skipped this interval's first AtSync
   bool departing = false;  // shuffle = 3: moving, the iteration to finish on arrival
 
   // Hot or cold this step. The hot half rotates by one element per step.
@@ -228,7 +236,15 @@ public:
       const int epoch = getCkLocRec()->getLBMgr()->resumeEpoch();
       if (epoch > departEpoch)
       {
+        // The first iteration after a step: finished without a sample.
         departEpoch = epoch;
+        skippedSample = true;
+        ResumeFromSync();
+        return;
+      }
+      if (skippedSample)
+      {
+        skippedSample = false;
         departing = true;
         CcdCallFnAfter(retryWait,
                        new CkCallback(CkIndex_Blk::depart(), thisProxy[thisIndex]), 2);
@@ -245,6 +261,10 @@ public:
     mainProxy.departed();
     migrateMe(2);
   }
+
+  // shuffle = 3: the iteration in which this element moved, finished on arrival
+  // without a sample.
+  void finishUnsampled() { ResumeFromSync(); }
 
   // The rest of an iteration, after the spin.
   void proceed()
@@ -348,7 +368,7 @@ public:
     if (departing)
     {
       departing = false;
-      thisProxy[thisIndex].proceed();
+      thisProxy[thisIndex].finishUnsampled();
     }
   }
 
@@ -397,6 +417,7 @@ public:
     p | skipped;
     p | killWatch;
     p | departEpoch;
+    p | skippedSample;
     p | departing;
   }
 };
