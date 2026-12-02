@@ -244,12 +244,6 @@ struct LDObjData {
   // SM-utilization-normalized GPU load, in seconds of whole-device occupancy.
   // Computed in-process by hapiNormalizeCuptiLoads before the stats are sent.
   LBRealType gpuTime;
-  // The object's share of its process's driver time: the host time spent
-  // inside GPU runtime calls, which several PEs on one context serialise
-  // between them -- the launch term of LBLoadDim.h. Zero unless the runtime
-  // attributes runtime-API time to objects, which this runtime does not yet;
-  // the group dimension is then device time.
-  LBRealType driverTime;
 #endif
 #if CMK_LB_CPUTIMER
   LBRealType cpuTime;
@@ -439,9 +433,6 @@ inline void LDObjData::pup(PUP::er &p) {
   p|wallTime;
 #if CMK_GPU
   p|gpuTime;
-  // Format 4 adds the driver time; an older dump has none.
-  if (_lb_version > 3) p|driverTime;
-  else if (p.isUnpacking()) driverTime = 0;
 #endif
 #if CMK_LB_CPUTIMER
   p|cpuTime;

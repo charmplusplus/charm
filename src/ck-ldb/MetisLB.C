@@ -323,11 +323,10 @@ void MetisLB::work(LDStats* stats)
   {
     const LBCriticality c = lbCriticalityOf(stats);
     CkPrintf("[%d] MetisLB load dimension: %s by %s (T_h %.6f over %d PEs, T_g %.6f over "
-             "%d GPUs, T_l %.6f over %d processes; alpha_h %.2f, alpha_g %.2f, alpha_l %.2f)\n",
+             "%d GPUs; alpha_h %.2f, alpha_g %.2f)\n",
              CkMyPe(), lbLoadDimName(ogr->deviceDim),
              lbLoadDimOverride() == LB_DIM_AUTO ? "criticality" : "flag", c.boundHost(),
-             c.pes, c.boundDev(), c.gpus, c.boundDrv(), c.procs, c.alphaHost(), c.alphaGpu(),
-             c.alphaDrv());
+             c.pes, c.boundDev(), c.gpus, c.alphaHost(), c.alphaDev());
     lbPrintExplained("[MetisLB]", c);
   }
 
@@ -389,7 +388,7 @@ void MetisLB::work(LDStats* stats)
   }
   auto slackOf = [&](int i) {
     return ogr->deviceDim ? hostW[i]
-                          : lbObjGroupLoad(stats->objData[i]);
+                          : lbObjDeviceLoad(stats->objData[i]);
   };
 #endif
 
@@ -954,8 +953,6 @@ void MetisLB::work(LDStats* stats)
 #if CMK_GPU
   if (memAware)
   {
-    MemoryLedger memLedger;
-    memLedger.init(&memModel, 0.95, /*waveStaging=*/false);
     for (int i = 0; i < numVertices; i++)
     {
       const int pe = ogr->vertices[i].getCurrentPe();
@@ -965,14 +962,13 @@ void MetisLB::work(LDStats* stats)
     for (idx_t g = 0; g < nGroups; g++)
     {
       const int d = memModel.deviceIndexOf(stats->procs[grpPes[g][0]].gpu_device_id);
-      if (d >= 0) memCap[g] += (double)memLedger.memAvailOn(d) * memRatio;
+      if (d >= 0) memCap[g] += (double)memModel.finalRoom(d, 0.95) * memRatio;
     }
   }
 #endif
 
-  // Level one: migratable objects to GPU groups, on device load (and device
-  // memory), each group's share proportional to how many PEs feed it less what
-  // it already carries.
+  // Level one: migratable objects to GPU groups, on the binding dimension (and
+  // device memory), each group's share of it less what it already carries.
   double movCross = 0.0, movMem = 0.0, movSlack = 0.0;
   for (int v : migVerts)
   {
@@ -1343,7 +1339,7 @@ void MetisLB::work(LDStats* stats)
     const bool devBinds = ogr->deviceDim;
     const int nPe = (int)parr->procs.size();
     auto hostOf = [&](int i) { return hostW[i]; };
-    auto devOf = [&](int i) { return lbObjGroupLoad(stats->objData[i]); };
+    auto devOf = [&](int i) { return lbObjDeviceLoad(stats->objData[i]); };
     auto peOfObj = [&](int i) {
       return newPe[i] >= 0 ? newPe[i] : ogr->vertices[i].getCurrentPe();
     };
@@ -1573,7 +1569,7 @@ void MetisLB::work(LDStats* stats)
       {
         const int pe = peUnder(i, fresh);
         if (pe < 0 || pe >= nPe || groupOfPe[pe] < 0) continue;
-        grpDev[groupOfPe[pe]] += lbObjGroupLoad(stats->objData[i]);
+        grpDev[groupOfPe[pe]] += lbObjDeviceLoad(stats->objData[i]);
         peHost[pe] += (byMsgs ? hw[i] : hostW[i]) / peSpeed[pe];
       }
       if (costCfg.calibrated)
@@ -1770,15 +1766,11 @@ void MetisLB::work(LDStats* stats)
       double msgs = 0.0, bytes = 0.0;
       for (const CkEdge& e : v.sendToList) { msgs += e.getNumMsgs(); bytes += e.getNumBytes(); }
       const LDObjData& od = stats->objData[i];
-      CkPrintf("[MetisLB obj] v=%d id=%llx pe=%d to=%d host=%.6f gpu=%.6f drv=%.6f comp=%.6f "
+      CkPrintf("[MetisLB obj] v=%d id=%llx pe=%d to=%d host=%.6f gpu=%.6f comp=%.6f "
                "msgs=%.0f bytes=%.0f mig=%d\n",
                i, (unsigned long long)od.objID(), v.getCurrentPe(),
                newPe[i] >= 0 ? newPe[i] : v.getCurrentPe(), (double)od.wallTime,
-#if CMK_GPU
-               (double)od.gpuTime, (double)od.driverTime,
-#else
-               0.0, 0.0,
-#endif
+               lbObjDeviceLoad(od),
                v.getCompLoad(), msgs, bytes, (int)od.migratable);
     }
     for (int pe = 0; pe < (int)parr->procs.size(); pe++)

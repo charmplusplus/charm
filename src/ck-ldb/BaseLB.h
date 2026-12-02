@@ -55,18 +55,14 @@ public:
     bool available;
 #if CMK_GPU
     // Device memory as the memory contract reads it (hapiLBDeviceMemory):
-    // free device bytes; this process's free pool bytes on the device (or the
-    // +gpulbbuffer region's, without the pool); the pool's arena quantum (0
-    // without it); the pool's capacity on the device, free or not, which the
-    // contract's reserve is measured against (0: not reported; format 6); and
-    // the IPC event slots a batch may use from this PE.
+    // free device bytes; under +gpushm the free bytes of this process's
+    // communication buffer on the device, and the IPC event slots a batch may
+    // use from this PE (both 0 without +gpushm).
     size_t gpu_mem_remaining;
-    size_t pool_buff_mem_remaining;
-    size_t gpu_pool_arena_bytes;
-    size_t gpu_pool_capacity_bytes;
+    size_t gpu_comm_free;
     int gpu_ipc_slots;
 #endif
-    /// GPU this PE is mapped to, as (physical node id << 32 | device index),
+    /// GPU this PE is mapped to, as (physical node id << 32 | PCI address),
     /// so that the same physical device is one value across every process that
     /// shares it. -1 when this PE has no GPU, and on every PE of a build
     /// without one, so a strategy that groups PEs by device sees one group.
@@ -80,8 +76,7 @@ public:
 		 total_cputime(0.0), bg_cputime(0.0),
 #endif
 #if CMK_GPU
-		 gpu_mem_remaining(0), pool_buff_mem_remaining(0),
-		 gpu_pool_arena_bytes(0), gpu_pool_capacity_bytes(0), gpu_ipc_slots(0),
+		 gpu_mem_remaining(0), gpu_comm_free(0), gpu_ipc_slots(0),
 #endif
 		 gpu_device_id((uint64_t)-1), gpu_total_sms(0),
 	   	 bg_walltime(0.0), pe(-1), available(true) {}
@@ -109,12 +104,10 @@ public:
 #if CMK_GPU
       p|gpu_device_id;
       p|gpu_total_sms;
-      // Format 5 adds the device memory the contract reads; format 6 the pool's capacity.
-      if (_lb_args.lbversion() > 4) {
-        p|gpu_mem_remaining; p|pool_buff_mem_remaining;
-        p|gpu_pool_arena_bytes; p|gpu_ipc_slots;
+      // Format 4 adds the device memory the contract reads.
+      if (_lb_args.lbversion() > 3) {
+        p|gpu_mem_remaining; p|gpu_comm_free; p|gpu_ipc_slots;
       }
-      if (_lb_args.lbversion() > 5) p|gpu_pool_capacity_bytes;
 #endif
     }
   };

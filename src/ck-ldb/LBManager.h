@@ -17,11 +17,10 @@
 #include "json_fwd.hpp"
 using json = nlohmann::json;
 
-// 4 adds an object's driver time to LDObjData.
-// 5 adds device memory, the device pool's arena quantum and the IPC slot
-//   budget to ProcStats (the memory contract's inputs).
-// 6 adds the device pool's capacity to ProcStats.
-#define LB_FORMAT_VERSION 6
+// 4 adds, on a GPU build, the device memory and IPC slot budget the memory
+//   contract reads to ProcStats, and a flag after the version number that
+//   says whether the dump was written by a GPU build.
+#define LB_FORMAT_VERSION 4
 
 #define LB_MANAGER_VERSION 1
 

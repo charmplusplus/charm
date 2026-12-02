@@ -62,7 +62,7 @@ set(ldb-h-sources ../ck-ldb/BaseLB.h ../ck-ldb/CentralLBMsg.h
     ../ck-ldb/GreedyRefineCentralGPULB.h
     ../ck-ldb/LBComm.h
     ../ck-ldb/LBDatabase.h ../ck-ldb/LBLoadDim.h ../ck-ldb/LBManager.h ../ck-ldb/LBMachineUtil.h
-    ../ck-ldb/LBMemoryContract.h ../ck-ldb/LBMigrateWindow.h ../ck-ldb/LBOM.h
+    ../ck-ldb/LBMemoryContract.h ../ck-ldb/LBOM.h
     ../ck-ldb/LBObj.h ../ck-ldb/LBSimulation.h
     ../ck-ldb/MetaBalancer.h ../ck-ldb/MetisLB.h
     ../ck-ldb/RandomForestModel.h

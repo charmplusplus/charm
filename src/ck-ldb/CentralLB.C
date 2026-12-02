@@ -419,12 +419,10 @@ void CentralLB::BuildStatsMsg()
 #if CMK_CUDA
   msg->gpu_device_id = hapiMyDevice();
   msg->gpu_total_sms = hapiMyDeviceTotalSMs();
-  // Device memory for the memory contract. Under a device pool the pool's
-  // free bytes and the device's are reported apart: the pool is per process
-  // and the device is shared, so LBMemoryModel combines them per device.
-  hapiLBDeviceMemory(&msg->gpu_mem_remaining, &msg->pool_buff_mem_remaining,
-                     &msg->gpu_pool_arena_bytes, &msg->gpu_ipc_slots);
-  msg->gpu_pool_capacity_bytes = hapiLBDevicePoolCapacity();
+  // Device memory for the memory contract, combined per device by
+  // LBMemoryModel: the device is shared by the processes on it.
+  hapiLBDeviceMemory(&msg->gpu_mem_remaining, &msg->gpu_comm_free,
+                     &msg->gpu_ipc_slots);
 #endif
 
   DEBUGF(("Processor %d Total time (wall,cpu) = %f %f Idle = %f Bg = %f %f\n", CkMyPe(),msg->total_walltime,msg->total_cputime,msg->idletime,msg->bg_walltime,msg->bg_cputime));
@@ -573,9 +571,7 @@ void CentralLB::depositData(CLBStatsMsg *m)
   procStat.gpu_device_id = m->gpu_device_id;
   procStat.gpu_total_sms = m->gpu_total_sms;
   procStat.gpu_mem_remaining = m->gpu_mem_remaining;
-  procStat.pool_buff_mem_remaining = m->pool_buff_mem_remaining;
-  procStat.gpu_pool_arena_bytes = m->gpu_pool_arena_bytes;
-  procStat.gpu_pool_capacity_bytes = m->gpu_pool_capacity_bytes;
+  procStat.gpu_comm_free = m->gpu_comm_free;
   procStat.gpu_ipc_slots = m->gpu_ipc_slots;
 #endif
 
@@ -657,9 +653,7 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
       procStat.gpu_device_id = m->gpu_device_id;
       procStat.gpu_total_sms = m->gpu_total_sms;
       procStat.gpu_mem_remaining = m->gpu_mem_remaining;
-      procStat.pool_buff_mem_remaining = m->pool_buff_mem_remaining;
-      procStat.gpu_pool_arena_bytes = m->gpu_pool_arena_bytes;
-      procStat.gpu_pool_capacity_bytes = m->gpu_pool_capacity_bytes;
+      procStat.gpu_comm_free = m->gpu_comm_free;
       procStat.gpu_ipc_slots = m->gpu_ipc_slots;
 #endif
       //procStat.utilization = 1.0;
@@ -1928,6 +1922,13 @@ void CentralLB::simulationRead() {
   CkExit();
 }
 
+// Whether this build's statistics carry the device fields (the dump's flag).
+#if CMK_GPU
+static const int kLBDumpGpuLayout = 1;
+#else
+static const int kLBDumpGpuLayout = 0;
+#endif
+
 void CentralLB::readStatsMsgs(const char* filename) 
 {
 #if CMK_LBDB_ON
@@ -1962,6 +1963,15 @@ void CentralLB::readStatsMsgs(const char* filename)
       CkAbort("LB> %s is LB format %d; this build reads formats up to %d\n",
               filename, _lb_args.lbversion(), LB_FORMAT_VERSION);
   }
+  // A GPU build's statistics carry device fields a build without a GPU does
+  // not have; from format 4 on the dump says which kind wrote it.
+  if (_lb_args.lbversion() > 3) {
+    int gpuLayout = 0;
+    p|gpuLayout;
+    if (gpuLayout != kLBDumpGpuLayout)
+      CkAbort("LB> %s was written by a build %s a GPU; this build is %s one\n", filename,
+              gpuLayout ? "with" : "without", kLBDumpGpuLayout ? "" : "not");
+  }
   p|stats_msg_count;
 
   CmiPrintf("readStatsMsgs for %d pes starts ... \n", stats_msg_count);
@@ -1992,6 +2002,10 @@ void CentralLB::writeStatsMsgs(const char* filename)
   p((char *)&machInfo, sizeof(machInfo));	// machine info
 
   p|_lb_args.lbversion();		// write version number
+  if (_lb_args.lbversion() > 3) {
+    int gpuLayout = kLBDumpGpuLayout;
+    p|gpuLayout;
+  }
   p|stats_msg_count;
   statsData->pup(p);
 
@@ -2076,9 +2090,7 @@ void CLBStatsMsg::pup(PUP::er &p) {
   p|gpu_device_id;
   p|gpu_total_sms;
   p|gpu_mem_remaining;
-  p|pool_buff_mem_remaining;
-  p|gpu_pool_arena_bytes;
-  p|gpu_pool_capacity_bytes;
+  p|gpu_comm_free;
   p|gpu_ipc_slots;
 #endif
   p|total_walltime;

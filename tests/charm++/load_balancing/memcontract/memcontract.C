@@ -1,26 +1,29 @@
 // The LB memory contract (src/ck-ldb/LBMemoryContract.h) on synthetic stats.
 //
 // A single-process build cannot put two PEs in different processes, on one
-// host, or on different GPUs, which is where every interesting case of the
-// contract lives. So the stats here are built by hand and the topology is
-// substituted: the model, verifier and batch planner run exactly as they do
-// inside CentralLB, and an independent checker replays each plan batch by
-// batch to confirm it keeps the invariants.
+// host, or on different GPUs, which is where most cases of the contract live.
+// So the stats here are built by hand and the topology is substituted: the
+// model, verifier and batch planner run exactly as they do inside CentralLB,
+// and an independent checker replays each plan batch by batch to confirm it
+// keeps the invariants. It needs a GPU build, and runs on a GPU machine: a
+// GPU build initializes a device at startup.
 
 #include "charm++.h"
 #include "memcontract.decl.h"
-#include "../../../../src/ck-ldb/LBMemoryContract.h"
+#include "LBMemoryContract.h"
 
+#include <climits>
 #include <cstdio>
 #include <string>
 #include <vector>
 
-#if CMK_CUDA
+#if CMK_GPU
 
 namespace
 {
 
 const size_t MB = 1024 * 1024;
+const double kHeadroom = 0.95;
 
 void fail(const char* test, const std::string& detail)
 {
@@ -37,19 +40,17 @@ void expect(bool condition, const char* test, const std::string& detail)
 struct Topo : public LBMemoryTopology
 {
   int pesPerProc = 1, procsPerHost = 1;
-  bool handoff = true;
   int nodeOf(int pe) const override { return pe / pesPerProc; }
   bool samePhysicalNode(int a, int b) const override
   {
     return nodeOf(a) / procsPerHost == nodeOf(b) / procsPerHost;
   }
-  bool intraProcessHandoff() const override { return handoff; }
 };
 
 struct Pe
 {
   uint64_t gpu;
-  size_t devFree, poolFree, arena;
+  size_t devFree, commFree;
   int slots;
 };
 
@@ -61,36 +62,31 @@ struct Scenario
 
   explicit Scenario(int npes) : stats(npes), pes(npes) {}
 
-  void pe(int p, uint64_t gpu, size_t devFree, size_t poolFree, size_t arena, int slots)
+  // slots > 0 stands for +gpushm, with commFree free in the process's buffer.
+  void pe(int p, uint64_t gpu, size_t devFree, size_t commFree = 0, int slots = 0)
   {
     BaseLB::ProcStats& ps = stats.procs[p];
     ps.pe = p;
     ps.available = true;
     ps.gpu_device_id = gpu;
     ps.gpu_mem_remaining = devFree;
-    ps.pool_buff_mem_remaining = poolFree;
-    ps.gpu_pool_arena_bytes = arena;
+    ps.gpu_comm_free = commFree;
     ps.gpu_ipc_slots = slots;
-    pes[p] = Pe{gpu, devFree, poolFree, arena, slots};
+    pes[p] = Pe{gpu, devFree, commFree, slots};
   }
 
-  // The pool's capacity on a PE's device (C_g). Left at 0 -- not reported --
-  // the contract's reserve is taken from the free bytes, which is what every
-  // scenario written before the capacity existed expects.
-  void capacity(int p, size_t bytes) { stats.procs[p].gpu_pool_capacity_bytes = bytes; }
-
-  void obj(int from, int to, size_t pup, size_t footprint, double load = 0.0)
+  int obj(int from, int to, size_t bytes, double load = 0.0, bool async = false)
   {
     LDObjData od;
     od.migratable = true;
     od.wallTime = load;   // the verifier ranks refusals by load per byte
     od.gpuTime = 0;
-    od.driverTime = 0;
-    od.gpuPupSize = pup;
-    *(size_t*)od.getUserData(CkpvAccess(_lb_obj_index)) = footprint;
+    od.gpuPupSize = bytes;
+    od.asyncArrival = async;
     stats.objData.push_back(od);
     stats.from_proc.push_back(from);
     stats.to_proc.push_back(to);
+    return (int)stats.objData.size() - 1;
   }
 
   int verify()
@@ -99,28 +95,21 @@ struct Scenario
     for (int i = 0; i < (int)stats.objData.size(); i++)
       if (stats.to_proc[i] != stats.from_proc[i])
         moves.push_back(ContractVerifier::Move{i, stats.from_proc[i], &stats.to_proc[i]});
-    return ContractVerifier::verifyAndRepair(&stats, moves, 0.95, &topo);
+    return ContractVerifier::verifyAndRepair(&stats, moves, kHeadroom, &topo);
   }
 
+  bool moves(int i) const { return stats.to_proc[i] != stats.from_proc[i]; }
   int moved() const
   {
     int n = 0;
     for (size_t i = 0; i < stats.objData.size(); i++)
-      if (stats.to_proc[i] != stats.from_proc[i]) n++;
+      if (moves((int)i)) n++;
     return n;
   }
 };
 
-size_t block(size_t b)
-{
-  if (b == 0) return 0;
-  size_t r = 4;
-  while (r < b) r <<= 1;
-  return r;
-}
-
-// The contract re-derived from the stats alone, independently of the header:
-// what each device can reach, and then every batch in order against it.
+// The contract re-derived from the stats alone, independently of the header,
+// and every batch replayed in order against it.
 void checkPlan(const char* test, Scenario& sc, const std::vector<int>& batchOf, int nb)
 {
   BaseLB::LDStats& st = sc.stats;
@@ -137,305 +126,228 @@ void checkPlan(const char* test, Scenario& sc, const std::vector<int>& batchOf, 
     devOf[p] = d;
   }
   const int D = (int)gpus.size();
-  std::vector<long long> reach(D, 0), staging(D, 0);
-  std::vector<bool> pooled(D, false);
-  for (int d = 0; d < D; d++)
-  {
-    size_t devFree = SIZE_MAX, pool = 0, arena = 0, legacy = 0;
-    std::vector<int> procs;
-    for (int p = 0; p < P; p++)
-    {
-      if (devOf[p] != d) continue;
-      devFree = std::min(devFree, sc.pes[p].devFree);
-      if (legacy == 0) legacy = sc.pes[p].poolFree;
-      if (sc.pes[p].arena == 0) continue;
-      arena = sc.pes[p].arena;
-      const int node = sc.topo.nodeOf(p);
-      if (std::find(procs.begin(), procs.end(), node) == procs.end())
-      {
-        procs.push_back(node);
-        pool += sc.pes[p].poolFree;
-      }
-    }
-    pooled[d] = arena > 0;
-    // A pooled device reaches only what its arenas have free: growth is not
-    // credited (T_g in LBMemoryContract.h).
-    reach[d] = (long long)(pooled[d] ? pool : devFree);
-    staging[d] = pooled[d] ? reach[d] : (long long)legacy;
-  }
-  const bool anyPooled = std::find(pooled.begin(), pooled.end(), true) != pooled.end();
+  std::vector<long long> room(D, LLONG_MAX);
+  for (int p = 0; p < P; p++)
+    room[devOf[p]] = std::min(room[devOf[p]], (long long)(sc.pes[p].devFree * kHeadroom));
+  const std::vector<long long> room0 = room;
+  size_t sigmaMax = 0;
+  for (size_t i = 0; i < st.objData.size(); i++)
+    sigmaMax = std::max(sigmaMax, st.objData[i].gpuPupSize);
 
-  std::vector<long long> avail(D);
-  for (int d = 0; d < D; d++)
-  {
-    avail[d] = (long long)(reach[d] * 0.95);
-    // L_g: one migration window of landings per PE of a pooled device, at
-    // most a quarter of its reach (LBMigrateWindow.h).
-    if (pooled[d])
-    {
-      int pes = 0;
-      for (int p = 0; p < P; p++) if (devOf[p] == d) pes++;
-      avail[d] -= (long long)lbLandingReserveBytes((size_t)reach[d], (size_t)pes);
-      if (avail[d] < 0) avail[d] = 0;
-    }
-  }
+  // A process's buffer on a device, by its first PE.
+  auto bufferOf = [&](int from, int to) {
+    if (sc.pes[from].slots == 0) return -1;
+    if (sc.topo.nodeOf(from) == sc.topo.nodeOf(to) || !sc.topo.samePhysicalNode(from, to))
+      return -1;
+    for (int p = 0; p < P; p++)
+      if (sc.topo.nodeOf(p) == sc.topo.nodeOf(from) && devOf[p] == devOf[from]) return p;
+    return -1;
+  };
 
   for (size_t i = 0; i < st.objData.size(); i++)
     if (st.to_proc[i] != st.from_proc[i] && (batchOf[i] < 0 || batchOf[i] >= nb))
       fail(test, "a move has no batch");
 
+  std::vector<long long> net(D, 0);
   for (int k = 0; k < nb; k++)
   {
-    std::vector<long long> staged(D, 0), landed(D, 0), dep(D, 0), arr(D, 0);
+    std::vector<long long> use(D, 0), comm(P, 0), change(D, 0);
     std::vector<int> ipc(P, 0);
     for (size_t i = 0; i < st.objData.size(); i++)
     {
       const int from = st.from_proc[i], to = st.to_proc[i];
       if (from == to || batchOf[i] != k) continue;
+      if (st.objData[i].asyncArrival && k != nb - 1)
+        fail(test, "an asynchronous arrival is not in the last batch");
+      const long long sig = (long long)st.objData[i].gpuPupSize;
+      if (sig == 0) continue;
       const int s = devOf[from], d = devOf[to];
-      const bool sameProc = sc.topo.nodeOf(from) == sc.topo.nodeOf(to);
-      if (sameProc && s == d && sc.topo.handoff) continue;  // handoff: no bytes
-      const long long sig =
-          (long long)(anyPooled ? block(st.objData[i].gpuPupSize) : st.objData[i].gpuPupSize);
-      const long long phi = std::max(
-          (long long)*(size_t*)st.objData[i].getUserData(CkpvAccess(_lb_obj_index)), sig);
-      staged[s] += sig;
-      if (!pooled[d]) landed[d] += sig;
-      if (s != d) { dep[s] += phi; arr[d] += phi; }
-      if (sig > 0 && !sameProc && sc.topo.samePhysicalNode(from, to)) ipc[from]++;
+      use[s] += sig;                  // the staging block
+      use[d] += 2 * sig;              // the landing block and the unpacked state
+      if (s != d) { change[s] -= sig; change[d] += sig; }
+      const int b = bufferOf(from, to);
+      if (b >= 0) { comm[b] += sig; ipc[from]++; }
+    }
+    for (int d = 0; d < D; d++)
+      if (use[d] > room[d])
+        fail(test, "batch " + std::to_string(k) + " overfills device " + std::to_string(d) +
+                       ": " + std::to_string(use[d]) + " > " + std::to_string(room[d]));
+    for (int p = 0; p < P; p++)
+    {
+      if (comm[p] > (long long)sc.pes[p].commFree)
+        fail(test, "batch " + std::to_string(k) + " overfills the buffer of PE " +
+                       std::to_string(p));
+      if (sc.pes[p].slots > 0 && ipc[p] > sc.pes[p].slots)
+        fail(test, "batch " + std::to_string(k) + " exceeds PE " + std::to_string(p) +
+                       "'s IPC slots");
     }
     for (int d = 0; d < D; d++)
     {
-      char buf[256];
-      if (pooled[d])
-      {
-        snprintf(buf, sizeof(buf), "batch %d device %d: staged %lld over A %lld", k, d,
-                 staged[d], avail[d]);
-        expect(staged[d] <= avail[d], test, buf);
-        snprintf(buf, sizeof(buf), "batch %d device %d: peak %lld over A %lld", k, d,
-                 staged[d] - dep[d] + arr[d], avail[d]);
-        expect(staged[d] - dep[d] + arr[d] <= avail[d], test, buf);
-      }
-      else
-      {
-        snprintf(buf, sizeof(buf), "batch %d device %d: staging %lld over S %lld", k, d,
-                 staged[d] + landed[d], staging[d]);
-        expect(staged[d] + landed[d] <= staging[d], test, buf);
-        snprintf(buf, sizeof(buf), "batch %d device %d: net %lld over A %lld", k, d,
-                 arr[d] - dep[d], avail[d]);
-        expect(arr[d] - dep[d] <= avail[d], test, buf);
-      }
-      avail[d] -= arr[d] - dep[d];
+      room[d] -= change[d];
+      net[d] += change[d];
     }
-    for (int p = 0; p < P; p++)
-      if (sc.pes[p].slots > 0)
-      {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "batch %d PE %d: %d IPC moves over %d slots", k, p, ipc[p],
-                 sc.pes[p].slots);
-        expect(ipc[p] <= sc.pes[p].slots, test, buf);
-      }
   }
+  for (int d = 0; d < D; d++)
+    if (net[d] > room0[d] - (long long)sigmaMax)
+      fail(test, "the final placement overfills device " + std::to_string(d));
 }
 
-int plan(Scenario& sc, std::vector<int>& batchOf, int* refused)
+int planAndCheck(const char* test, Scenario& sc, int* refused = nullptr)
 {
-  return LBBatchPlanner::plan(&sc.stats, batchOf, refused, 0.95, &sc.topo);
+  std::vector<int> batchOf;
+  int r = 0;
+  const int nb = LBBatchPlanner::plan(&sc.stats, batchOf, &r, kHeadroom, &sc.topo);
+  checkPlan(test, sc, batchOf, nb);
+  if (refused) *refused = r;
+  return nb;
 }
 
-// Two processes on one host, each with its own device and plenty of memory:
-// only the IPC slots bind.
-void testSlotsSplitAWaveThatFitsByBytes()
+// Moves without device bytes: one batch, nothing refused.
+void testNoDeviceBytes()
 {
-  const char* test = "slot term";
-  for (int slots : {64, 0})
-  {
-    Scenario sc(2);
-    sc.topo.procsPerHost = 2;
-    sc.pe(0, 0, 0, 10240 * MB, 256 * MB, slots);
-    sc.pe(1, 1, 0, 10240 * MB, 256 * MB, slots);
-    for (int i = 0; i < 200; i++) sc.obj(0, 1, 1000, 1024);
-    expect(sc.verify() == 0, test, "verifier refused a move that fits");
-    std::vector<int> batchOf;
-    int refused = 0;
-    const int nb = plan(sc, batchOf, &refused);
-    char buf[96];
-    snprintf(buf, sizeof(buf), "%d slot(s): %d batches", slots, nb);
-    expect(nb == (slots ? 4 : 1), test, buf);
-    expect(refused == 0, test, "planner refused a move");
-    checkPlan(test, sc, batchOf, nb);
-  }
+  const char* t = "no device bytes";
+  Scenario sc(2);
+  sc.pe(0, 0, 1 * MB);
+  sc.pe(1, 1, 1 * MB);
+  for (int i = 0; i < 8; i++) sc.obj(0, 1, 0);
+  expect(sc.verify() == 0, t, "a move was refused");
+  int refused = 0;
+  expect(planAndCheck(t, sc, &refused) == 1 && refused == 0, t, "split or refused");
 }
 
-// Different hosts, so no slots: final placement binds, and the verifier cuts
-// the one-way wave to what the destination can hold less one payload.
+// One-way moves into a device with room for two of four: the two with the
+// most load per byte stay in the plan.
 void testInfeasibleOneWayMoves()
 {
-  const char* test = "infeasible one-way";
+  const char* t = "one-way moves";
   Scenario sc(2);
-  sc.pe(0, 0, 0, 100 * MB, 256 * MB, 0);
-  sc.pe(1, 1, 0, 100 * MB, 256 * MB, 0);
-  for (int i = 0; i < 40; i++) sc.obj(0, 1, 4 * MB, 4 * MB);
-  const int refused = sc.verify();
-  // The destination packs nothing, so it holds no payload back, but it does
-  // hold L_g for landings in flight (one PE: min(256 MB, 100 MB / 4) = 25 MB):
-  // H = 0.95 * 100 MB - 25 MB = 70 MB, and 17 arrivals of 4 MB fit. (The
-  // expectation here predated L_g and had been failing since it landed.)
-  char buf[96];
-  snprintf(buf, sizeof(buf), "refused %d, kept %d", refused, sc.moved());
-  expect(sc.moved() == 17 && refused == 23, test, buf);
-  std::vector<int> batchOf;
-  int pr = 0;
-  const int nb = plan(sc, batchOf, &pr);
-  expect(pr == 0, test, "planner refused after the verifier");
-  checkPlan(test, sc, batchOf, nb);
+  sc.pe(0, 0, 1024 * MB);
+  sc.pe(1, 1, 35 * MB);   // H = 0.95 * 35 - 10 = 23.25 MB
+  int o[4];
+  for (int i = 0; i < 4; i++) o[i] = sc.obj(0, 1, 10 * MB, 1.0 + i);
+  expect(sc.verify() == 2, t, "expected 2 refusals");
+  expect(!sc.moves(o[0]) && !sc.moves(o[1]) && sc.moves(o[2]) && sc.moves(o[3]), t,
+         "kept the wrong moves");
+  planAndCheck(t, sc);
 }
 
-// Both devices full, objects trade places. Neither arrival fits before its
-// partner leaves; the verifier must take the departure credit and the planner
-// must stage the swap in pieces rather than refuse it.
+// A swap between two full devices nets to zero and runs in one batch.
 void testSwapOnFullDevices()
 {
-  const char* test = "swap on full devices";
+  const char* t = "swap";
   Scenario sc(2);
-  sc.pe(0, 0, 0, 10 * MB, 256 * MB, 0);
-  sc.pe(1, 1, 0, 10 * MB, 256 * MB, 0);
-  for (int i = 0; i < 3; i++) sc.obj(0, 1, 3 * MB, 8 * MB);
-  for (int i = 0; i < 3; i++) sc.obj(1, 0, 3 * MB, 8 * MB);
-  char buf[96];
-  const int refused = sc.verify();
-  snprintf(buf, sizeof(buf), "verifier refused %d move(s) of a swap", refused);
-  expect(refused == 0, test, buf);
-  std::vector<int> batchOf;
-  int pr = 0;
-  const int nb = plan(sc, batchOf, &pr);
-  snprintf(buf, sizeof(buf), "planner refused %d, %d batches", pr, nb);
-  expect(pr == 0 && nb >= 2 && sc.moved() == 6, test, buf);
-  checkPlan(test, sc, batchOf, nb);
+  sc.pe(0, 0, 32 * MB);   // batch room 30.4 MB: 10 staged + 20 landed
+  sc.pe(1, 1, 32 * MB);
+  sc.obj(0, 1, 10 * MB, 1.0);
+  sc.obj(1, 0, 10 * MB, 1.0);
+  expect(sc.verify() == 0, t, "a swap was refused");
+  expect(planAndCheck(t, sc) == 1, t, "a swap was split");
 }
 
-// Two processes share one device. Their moves change no device's final
-// footprint, but each stages a payload and lands an arena in the shared pool.
-void testProcessesSharingADevice()
+// Landings take twice the payload while they unpack, so a device that can
+// hold the final placement takes it in batches.
+void testLandingsSplitTheStep()
 {
-  const char* test = "processes sharing a device";
+  const char* t = "landings";
   Scenario sc(2);
-  sc.topo.procsPerHost = 2;
-  sc.pe(0, 7, 0, 8 * MB, 256 * MB, 0);
-  sc.pe(1, 7, 0, 8 * MB, 256 * MB, 0);
-  for (int i = 0; i < 10; i++) sc.obj(0, 1, 2 * MB, 2 * MB);
-  expect(sc.verify() == 0, test, "verifier refused a same-device move");
-  std::vector<int> batchOf;
-  int pr = 0;
-  const int nb = plan(sc, batchOf, &pr);
-  // T = 16 MB (two processes' pools), A = 15.2 MB, 2 MB blocks: 7 a batch.
-  char buf[64];
-  snprintf(buf, sizeof(buf), "%d batches", nb);
-  expect(nb == 2 && pr == 0, test, buf);
-  checkPlan(test, sc, batchOf, nb);
+  sc.pe(0, 0, 1024 * MB);
+  sc.pe(1, 1, 50 * MB);   // H 37.5 MB, batch room 47.5 MB
+  for (int i = 0; i < 4; i++) sc.obj(0, 1, 10 * MB, 1.0);
+  expect(sc.verify() == 1, t, "expected 1 refusal");
+  int refused = 0;
+  expect(planAndCheck(t, sc, &refused) == 2 && refused == 0, t, "expected 2 batches");
 }
 
-// One process, one device: the chare is handed over, nothing is staged.
-void testHandoffMovesNoBytes()
+// A move between PEs on one device stages and lands like any other.
+void testSameDeviceStages()
 {
-  const char* test = "handoff";
+  const char* t = "same device";
   Scenario sc(2);
   sc.topo.pesPerProc = 2;
-  sc.pe(0, 0, 0, 1 * MB, 256 * MB, 16);
-  sc.pe(1, 0, 0, 1 * MB, 256 * MB, 16);
-  for (int i = 0; i < 10; i++) sc.obj(0, 1, 2 * MB, 2 * MB);
-  expect(sc.verify() == 0, test, "verifier refused a handoff");
-  std::vector<int> batchOf;
-  int pr = 0;
-  expect(plan(sc, batchOf, &pr) == 1 && pr == 0, test, "a handoff was batched");
+  sc.pe(0, 0, 25 * MB);   // room 23.75 MB < 10 + 20
+  sc.pe(1, 0, 25 * MB);
+  sc.obj(0, 1, 10 * MB, 1.0);
+  expect(sc.verify() == 1, t, "a move that cannot stage and land was kept");
 
-  // With the handoff disabled the same moves stage.
-  sc.topo.handoff = false;
-  expect(sc.verify() == 10, test, "a 2 MB payload fit a 1 MB pool");
+  Scenario ok(2);
+  ok.topo.pesPerProc = 2;
+  ok.pe(0, 0, 40 * MB);
+  ok.pe(1, 0, 40 * MB);
+  ok.obj(0, 1, 10 * MB, 1.0);
+  expect(ok.verify() == 0, t, "a move that fits was refused");
+  expect(planAndCheck(t, ok) == 1, t, "expected 1 batch");
 }
 
-// Without the pool, staging is the +gpulbbuffer region, charged on both ends.
-void testSeparateStagingRegion()
+// Under +gpushm a move to another process on the node is copied into the
+// source process's communication buffer.
+void testCommunicationBuffer()
 {
-  const char* test = "separate staging";
+  const char* t = "communication buffer";
   Scenario sc(2);
-  sc.pe(0, 0, 1000 * MB, 10 * MB, 0, 0);
-  sc.pe(1, 1, 1000 * MB, 10 * MB, 0, 0);
-  for (int i = 0; i < 6; i++) sc.obj(0, 1, 4 * MB, 4 * MB);
-  expect(sc.verify() == 0, test, "verifier refused a move that fits");
-  std::vector<int> batchOf;
-  int pr = 0;
-  const int nb = plan(sc, batchOf, &pr);
-  char buf[64];
-  snprintf(buf, sizeof(buf), "%d batches", nb);
-  expect(nb == 3 && pr == 0, test, buf);
-  checkPlan(test, sc, batchOf, nb);
+  sc.topo.procsPerHost = 2;
+  sc.pe(0, 0, 1024 * MB, 25 * MB, 64);
+  sc.pe(1, 1, 1024 * MB, 25 * MB, 64);
+  for (int i = 0; i < 4; i++) sc.obj(0, 1, 10 * MB, 1.0);
+  expect(sc.verify() == 0, t, "a move was refused");
+  expect(planAndCheck(t, sc) == 2, t, "expected 2 batches");
+
+  // Without +gpushm the same moves go over the network: no buffer, no slots.
+  Scenario net(2);
+  net.topo.procsPerHost = 2;
+  net.pe(0, 0, 1024 * MB);
+  net.pe(1, 1, 1024 * MB);
+  for (int i = 0; i < 4; i++) net.obj(0, 1, 10 * MB, 1.0);
+  expect(planAndCheck(t, net) == 1, t, "expected 1 batch without +gpushm");
 }
 
-// A device the balancer keeps feeding. With the reserve taken from the bytes
-// free at each step, every step could fill most of what the last one left and
-// the device converged on full; taken from the pool's capacity it is the same
-// at every step, so a device already inside its reserve takes nothing more.
-void testReserveDoesNotShrinkWithTheRoom()
+// The source PE's IPC slots bound its moves to other processes per batch.
+void testSlots()
 {
-  const char* test = "reserve measured against capacity";
-  char buf[96];
-  {
-    // 1000 MB pool, 100 MB free: inside the 50 MB margin + 250 MB of L_g.
-    Scenario sc(2);
-    sc.pe(0, 0, 0, 900 * MB, 256 * MB, 0);
-    sc.pe(1, 1, 0, 100 * MB, 256 * MB, 0);
-    sc.capacity(0, 1000 * MB);
-    sc.capacity(1, 1000 * MB);
-    for (int i = 0; i < 4; i++) sc.obj(0, 1, 1 * MB, 10 * MB);
-    const int refused = sc.verify();
-    snprintf(buf, sizeof(buf), "refused %d of 4 arrivals into a device inside its reserve",
-             refused);
-    expect(refused == 4, test, buf);
-  }
-  {
-    // The same device with 395 MB free: 395 - 300 = 95 MB of room (nothing
-    // resides there, so its sigma_max is 0): nine 10 MB arrivals of ten.
-    Scenario sc(2);
-    sc.pe(0, 0, 0, 900 * MB, 256 * MB, 0);
-    sc.pe(1, 1, 0, 395 * MB, 256 * MB, 0);
-    sc.capacity(0, 1000 * MB);
-    sc.capacity(1, 1000 * MB);
-    for (int i = 0; i < 10; i++) sc.obj(0, 1, 1 * MB, 10 * MB);
-    const int refused = sc.verify();
-    snprintf(buf, sizeof(buf), "refused %d of 10 arrivals with 95 MB of room", refused);
-    expect(refused == 1, test, buf);
-  }
-  {
-    // No capacity reported: the free bytes stand in, the rule as it was.
-    // 0.95 * 105 - 26.25 (L_g) = 73.5 MB: seven of eight.
-    Scenario sc(2);
-    sc.pe(0, 0, 0, 900 * MB, 256 * MB, 0);
-    sc.pe(1, 1, 0, 105 * MB, 256 * MB, 0);
-    for (int i = 0; i < 8; i++) sc.obj(0, 1, 1 * MB, 10 * MB);
-    const int refused = sc.verify();
-    snprintf(buf, sizeof(buf), "refused %d of 8 arrivals without a capacity", refused);
-    expect(refused == 1, test, buf);
-  }
-}
-
-// When memory forces refusals, the arrivals that bring the least load per byte
-// go first: the bytes are what the device is short of, the load is what the
-// strategy moved the object for.
-void testRefusalsKeepTheLoad()
-{
-  const char* test = "refusals keep the load";
+  const char* t = "slots";
   Scenario sc(2);
-  sc.pe(0, 0, 0, 900 * MB, 256 * MB, 0);
-  sc.pe(1, 1, 0, 325 * MB, 256 * MB, 0);   // 325 - 300 = 25 MB of room: two of six
-  sc.capacity(0, 1000 * MB);
-  sc.capacity(1, 1000 * MB);
-  for (int i = 0; i < 6; i++) sc.obj(0, 1, 1 * MB, 10 * MB, (i == 1 || i == 4) ? 3.0 : 0.0);
-  const int refused = sc.verify();
-  char buf[96];
-  snprintf(buf, sizeof(buf), "refused %d of 6; loaded arrivals to PE %d and %d", refused,
-           sc.stats.to_proc[1], sc.stats.to_proc[4]);
-  expect(refused == 4 && sc.stats.to_proc[1] == 1 && sc.stats.to_proc[4] == 1, test, buf);
+  sc.topo.procsPerHost = 2;
+  sc.pe(0, 0, 1024 * MB, 1024 * MB, 2);
+  sc.pe(1, 1, 1024 * MB, 1024 * MB, 2);
+  for (int i = 0; i < 5; i++) sc.obj(0, 1, 1 * MB, 1.0);
+  expect(planAndCheck(t, sc) == 3, t, "expected 3 batches");
+}
+
+// Asynchronous arrivals ride the last batch; one that does not fit there is
+// refused rather than run earlier.
+void testAsyncArrivalsLast()
+{
+  const char* t = "asynchronous arrivals";
+  Scenario sc(2);
+  sc.pe(0, 0, 1024 * MB);
+  sc.pe(1, 1, 70 * MB);   // H 56.5 MB, batch room 66.5 MB
+  for (int i = 0; i < 5; i++) sc.obj(0, 1, 10 * MB, 1.0);
+  const int a = sc.obj(0, 1, 1 * MB, 1.0, true);
+  const int b = sc.obj(0, 1, 5 * MB, 1.0, true);
+  expect(sc.verify() == 0, t, "a move was refused by the verifier");
+  int refused = 0;
+  std::vector<int> batchOf;
+  const int nb = LBBatchPlanner::plan(&sc.stats, batchOf, &refused, kHeadroom, &sc.topo);
+  checkPlan(t, sc, batchOf, nb);
+  expect(nb == 3, t, "expected 3 batches, got " + std::to_string(nb));
+  expect(sc.moves(a) && batchOf[a] == nb - 1, t, "the arrival that fits is not in the last batch");
+  expect(!sc.moves(b) && refused == 1, t, "the arrival that does not fit was not refused");
+}
+
+// Two PEs on each of two devices: every move fits one batch.
+void testPesSharingADevice()
+{
+  const char* t = "PEs sharing a device";
+  Scenario sc(4);
+  sc.topo.pesPerProc = 2;
+  sc.pe(0, 0, 100 * MB);
+  sc.pe(1, 0, 100 * MB);
+  sc.pe(2, 1, 100 * MB);
+  sc.pe(3, 1, 100 * MB);
+  for (int i = 0; i < 4; i++) sc.obj(i % 2, 2 + i % 2, 10 * MB, 1.0);
+  expect(sc.verify() == 0, t, "a move was refused");
+  int refused = 0;
+  planAndCheck(t, sc, &refused);
+  expect(refused == 0, t, "a move was refused by the planner");
 }
 
 }  // namespace
@@ -446,15 +358,15 @@ public:
   Main(CkArgMsg* m)
   {
     delete m;
-    expect(CkpvAccess(_lb_obj_index) >= 0, "setup", "no footprint slot registered");
-    testSlotsSplitAWaveThatFitsByBytes();
+    testNoDeviceBytes();
     testInfeasibleOneWayMoves();
     testSwapOnFullDevices();
-    testProcessesSharingADevice();
-    testHandoffMovesNoBytes();
-    testSeparateStagingRegion();
-    testReserveDoesNotShrinkWithTheRoom();
-    testRefusalsKeepTheLoad();
+    testLandingsSplitTheStep();
+    testSameDeviceStages();
+    testCommunicationBuffer();
+    testSlots();
+    testAsyncArrivalsLast();
+    testPesSharingADevice();
     CkPrintf("memcontract test passed\n");
     CkExit(0);
   }
@@ -468,7 +380,7 @@ public:
   Main(CkArgMsg* m)
   {
     delete m;
-    CkPrintf("memcontract test skipped: not a CUDA build\n");
+    CkPrintf("memcontract test skipped: not a GPU build\n");
     CkExit(0);
   }
 };

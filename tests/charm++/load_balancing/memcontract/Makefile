@@ -10,7 +10,7 @@ memcontract: memcontract.o
 memcontract.decl.h memcontract.def.h: memcontract.ci
 	$(CHARMC) memcontract.ci
 
-memcontract.o: memcontract.C memcontract.decl.h ../../../../src/ck-ldb/LBMemoryContract.h
+memcontract.o: memcontract.C memcontract.decl.h
 	$(CHARMC) -c memcontract.C
 
 test: memcontract

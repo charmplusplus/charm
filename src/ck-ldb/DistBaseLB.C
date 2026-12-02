@@ -144,12 +144,6 @@ void DistBaseLB::AssembleStats() {
 
   myStats.move = true; 
 
-#if CMK_CUDA
-  hapiLBDeviceMemory(&myStats.gpu_mem_remaining, &myStats.pool_buff_mem_remaining,
-                     &myStats.gpu_pool_arena_bytes, &myStats.gpu_ipc_slots);
-  myStats.gpu_pool_capacity_bytes = hapiLBDevicePoolCapacity();
-#endif
-
   myStats.objData.clear();
   myStats.objData.resize(lbmgr->GetObjDataSz());
   lbmgr->GetObjData(myStats.objData.data());
