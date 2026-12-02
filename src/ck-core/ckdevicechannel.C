@@ -796,11 +796,11 @@ static inline void deviceChannelProgress() { ++CkpvAccess(device_channel_progres
 static void deviceChannelLateInit();
 
 // The protocol's control messages: the closing, its ack, the resolution, the
-// credit and the DONE. Ordinary sends; where the network has an urgent queue
-// that the destination serves ahead of its scheduler queue, this is the place
-// to use it (each hop otherwise waits for the queue's depth).
+// credit and the DONE. Sent urgent, so that the destination PE runs them ahead
+// of its queued work (a send to this same PE would otherwise wait behind its
+// whole scheduler queue); no step of the protocol relies on message order.
 static inline void chanSendControl(int pe, int size, void* m) {
-  CmiSyncSendAndFree(pe, size, (char*)m);
+  CmiSyncSendAndFreeUrgent(pe, size, (char*)m);
 }
 
 /****************************** Same host: shared memory ******************************/
@@ -1146,6 +1146,18 @@ static uint64_t deviceChannelToken() {
   return ((uint64_t)CkMyPe() << 40) | (++CkpvAccess(device_channel_counter));
 }
 
+// A sender's copy is bound to the PE whose table holds its token (that of its
+// first put or attach): the credits, closings and DONEs for it are handled
+// there, on counters that are not atomic. Called where a copy is used.
+static inline void chanCheckSenderPe(uint64_t token, uint64_t channel, const char* call) {
+  const int bound = (int)(token >> 40);
+  if (token != 0 && bound != CkMyPe())
+    CkAbort("CkChannel::%s: channel %llx's sending copy is bound to PE %d, where its first put or attach ran, "
+            "but is used on PE %d; a nodegroup's entry methods run on any PE of the process, so a nodegroup "
+            "sender must make every put on a channel from one PE\n",
+            call, (unsigned long long)channel, bound, CkMyPe());
+}
+
 static CkChannel* deviceChannelSender(uint64_t token) {
   DeviceChannelTable& tab = *CkpvAccess(device_channel_senders);
   auto it = tab.find(token);
@@ -1444,6 +1456,7 @@ CkChannel::CkChannel(void* dst_, size_t capacity, CkMem kind, int device, const 
 // the parameter dies.
 void CkChannel::takeOver(const CkChannel& c) {
   CkChannel& o = const_cast<CkChannel&>(c);
+  chanCheckSenderPe(o.my_token, o.channel_id, "copy");   // the token's table entry is on its own PE
   memcpy(hist, o.hist, sizeof(hist)); hist_n = o.hist_n;
   if (o.my_token != 0) (*CkpvAccess(device_channel_senders))[o.my_token] = this;
   if (o.channel_id != 0) {
@@ -2162,6 +2175,7 @@ void CkChannel::packForMigration() {
 CkDeviceStatus CkChannel::put(const void* src, size_t bytes, hapiStream_t stream,
                                     const CkCallback& src_done, uint64_t tag) {
   checkLive("put (CkPut)");
+  chanCheckSenderPe(my_token, channel_id, "put (CkPut)");
   deviceChannelProgress();
   deviceChannelLateInit();
   if (channel_id == 0) {
@@ -2241,6 +2255,7 @@ void CkChannel::noteHolder() {
 
 void CkChannel::attach() {
   checkLive("attach");
+  chanCheckSenderPe(my_token, channel_id, "attach");
   if (channel_id == 0) CkAbort("CkChannel::attach: the channel was never constructed by its receiver\n");
   if (destroyed) {
     CkAbort("CkChannel::attach: channel %llx was destroyed by its owner\n", (unsigned long long)channel_id);

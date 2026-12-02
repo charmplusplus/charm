@@ -10748,7 +10748,10 @@ CUDA/HIP IPC mapping when they are in different processes on one host
 messages); and otherwise, between hosts or where the IPC handle does not open,
 the sender announces the put and the receiver reads it with RDMA, which needs
 no credit. Device memory is registered with the network the first time a
-transfer needs it.
+transfer needs it. The protocol's own messages (credits, the answer to an
+attach, the closing and its acknowledgement, and the note that the receiver
+has read a put) are sent as urgent messages: the receiving PE runs them ahead
+of the work in its scheduler queue.
 
 **Migration.** Neither side has to exchange the channel again after a
 migration. A receiving element that is chosen to migrate does not move until
@@ -10774,6 +10777,13 @@ element packs. ``unseenBytes()`` says how many bytes of it are such a put, so
 a ``pup`` can carry only what is needed; it is ``SIZE_MAX`` when that is not
 known and the whole buffer must go. Channels work in elements of chare arrays;
 a channel opened in a group or a singleton chare has no element to follow.
+
+A sender's copy of a channel is bound to the PE of its first put or
+``attach``, where the runtime system handles the credits and acknowledgements
+for it; a sending element that migrates binds its copy again at its new home.
+A nodegroup sender, whose entry methods run on any PE of its process, must
+therefore make every put on a channel from one PE: a put, ``attach`` or copy
+of the channel on another PE aborts.
 
 RDMA reads abort with a message when the network layer moves RDMA data through
 host memory (the LCW backend, or ``+nordma``), when a buffer is 2 GiB or
