@@ -1,0 +1,17 @@
+mainmodule region_ckpt {
+  readonly CProxy_Main mainProxy;
+
+  mainchare [migratable] Main {
+    entry Main(CkArgMsg *m);
+    entry void ready();
+    entry void resumed();
+    entry void used();
+  };
+
+  array [1D] E {
+    entry E();
+    entry void takeTarget(CkTarget t);
+    entry void action(CkDataMsg *m);
+    entry void use(int mode);
+  };
+};

@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC = ../../../bin/charmc $(OPTS)
 
-PROGS = region_basic region_teardown region_sdag region_qd region_errors region_gone
+PROGS = region_basic region_teardown region_sdag region_qd region_errors region_gone region_ckpt
 
 all: $(PROGS)
 
@@ -60,6 +60,15 @@ region_gone.decl.h: region_gone.ci
 region_gone.o: region_gone.C region_gone.decl.h
 	$(CHARMC) -c region_gone.C
 
+region_ckpt: region_ckpt.o
+	$(CHARMC) -language charm++ -o $@ region_ckpt.o
+
+region_ckpt.decl.h: region_ckpt.ci
+	$(CHARMC) region_ckpt.ci
+
+region_ckpt.o: region_ckpt.C region_ckpt.decl.h
+	$(CHARMC) -c region_ckpt.C
+
 MIGRATE_MSG = regions migrate with milestone 2 of phase 4
 ORIGIN_MSG = a target can be used only by the origin object it was made for
 CHARE_MSG = name a chare origin by the chare's own thisProxy
@@ -76,6 +85,22 @@ define expect_abort
 	  cat abort-$(2).out; echo "$(1) $(2): abort message missing"; exit 1; \
 	else \
 	  echo "$(1) $(2) passed (exit $$rc)"; \
+	fi
+endef
+
+CKPT_MSG = restored from a checkpoint cannot be used
+
+# $(1): a mode run after a restart from region_ckpt.log, which must exit
+# nonzero and print CKPT_MSG. Written and restarted in one process (an abort
+# in one process of an lcrun job may leave the other running).
+define expect_restart_abort
+	@TESTRUN_PROCS=1 $(call run, ./region_ckpt +p2 +restart region_ckpt.log $(1) ) > abort-$(1).out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-$(1).out; echo "region_ckpt $(1): expected a nonzero exit"; exit 1; \
+	elif ! grep "$(CKPT_MSG)" abort-$(1).out > /dev/null; then \
+	  cat abort-$(1).out; echo "region_ckpt $(1): abort message missing"; exit 1; \
+	else \
+	  echo "region_ckpt $(1) passed (exit $$rc)"; \
 	fi
 endef
 
@@ -108,6 +133,12 @@ test: all
 	$(call expect_abort,region_teardown,about_migrate,$(MIGRATE_MSG))
 	$(call expect_abort,region_sdag,ng_wrong_pe,$(NG_PE_MSG))
 	$(call expect_abort,region_sdag,ng_origin,$(NG_ORIGIN_MSG))
+	-rm -rf region_ckpt.log
+	TESTRUN_PROCS=1 $(call run, ./region_ckpt +p2 write )
+	$(call expect_restart_abort,use_target)
+	$(call expect_restart_abort,use_region)
+	$(call expect_restart_abort,use_counter)
+	-rm -rf region_ckpt.log
 	$(call expect_abort,region_errors,past_piece,do not fit in the target's piece)
 	$(call expect_abort,region_errors,past_offset,do not fit in the target's piece)
 	$(call expect_abort,region_errors,get_past,do not fit in the target's piece)
@@ -136,4 +167,4 @@ smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )
 
 clean:
-	rm -f *.decl.h *.def.h *.o $(PROGS) charmrun abort-*.out
+	rm -rf *.decl.h *.def.h *.o $(PROGS) charmrun abort-*.out region_ckpt.log

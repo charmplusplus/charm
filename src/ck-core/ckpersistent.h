@@ -67,6 +67,10 @@
  * owner's destroy waits for that element's reply forever (error-checking
  * builds say so after 10 s).
  *
+ * A region, counter or target restored from a disk checkpoint aborts when
+ * used: tear down before checkpointing, and set up again after a restart.
+ * Regions and counters are outside record-replay (+record warns).
+ *
  * Until milestone 2 of phase 4, an array element that owns a region or counter
  * not yet destroyed, or holds an attachment made by a target's first use,
  * cannot migrate: the migration aborts. Destroy before migrating (wait for

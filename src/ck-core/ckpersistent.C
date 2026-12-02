@@ -91,6 +91,9 @@ struct PersistentPe {
   // CkPersistentScope: the element the runtime calls, while scopeActive runs
   Chare* scopeObj = nullptr;
   Chare* scopeActive = nullptr;
+  // Projections user events (builds with tracing)
+  int evPut = -1, evGet = -1, evSignal = -1, evRound = -1;
+  bool replayWarned = false;
 };
 
 CkpvStaticDeclare(PersistentPe*, persistentPe);
@@ -739,6 +742,9 @@ void ckCounterFired(void* arg, CmiCounter) {
   auto* c = static_cast<CkCounterImpl*>(arg);
   if (c->state != CkPersistentState::Live) return;  // a destroy drops the round
   const uint32_t round = ++c->round;
+#if CMK_TRACE_ENABLED
+  traceUserEvent(pe().evRound);  // before the action's entry method, on the owner's PE
+#endif
   const CkCallback& cb = c->action;
   const int ep = cb.epIndex();
   void* msg;
@@ -1036,6 +1042,9 @@ struct CkTargetPath {
   }
   static void put(const CkTarget& t, const void* src, size_t bytes, size_t offset, const CkPutOpts* opts) {
     CkTargetCache* e = enter(t, bytes, offset, "CkPut");
+#if CMK_TRACE_ENABLED
+    traceUserEvent(pe().evPut);
+#endif
     CmiCounter local = opts ? localOf(*opts, opts->local_ ? opts->local_->impl : nullptr, "CkPut") : nullptr;
     int rc = CmiPut(e->handle, offset, src, bytes, NULL, local, NULL);
     if (rc != CMI_REGION_OK) CkAbort("CkPut: CmiPut failed (%d)\n", rc);
@@ -1043,6 +1052,9 @@ struct CkTargetPath {
   }
   static void get(void* dst, size_t bytes, const CkTarget& t, size_t offset, const CkPutOpts* opts) {
     CkTargetCache* e = enter(t, bytes, offset, "CkGet");
+#if CMK_TRACE_ENABLED
+    traceUserEvent(pe().evGet);
+#endif
     CmiCounter local = opts ? localOf(*opts, opts->local_ ? opts->local_->impl : nullptr, "CkGet") : nullptr;
     int rc = CmiGet(dst, bytes, NULL, e->handle, offset, local, NULL);
     if (rc != CMI_REGION_OK) CkAbort("CkGet: CmiGet failed (%d)\n", rc);
@@ -1066,6 +1078,9 @@ void CkSignal(const CkTarget& t) {
     CkAbort("CkSignal: through a target of %s with no counter\n", describe(t.owner, b, sizeof(b)));
   recordEdge(e, t.owner.id, t.conv.ownerPe, 0);
   if (e->state != CkTargetCache::Attached) prepare(e, t.owner, "CkSignal");
+#if CMK_TRACE_ENABLED
+  traceUserEvent(pe().evSignal);
+#endif
   int rc = CmiSignal(e->handle);
   if (rc != CMI_REGION_OK) CkAbort("CkSignal: CmiSignal failed (%d)\n", rc);
   e->issued += 1;
@@ -1280,6 +1295,14 @@ CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, bool alloc, const C
     CkAbort("%s: device regions come with phase 6; use CkChannel for device memory\n", call);
   if (simple != nullptr && !hasAction(*simple))
     CkAbort("%s: the simple form needs a callback\n", call);
+#if CMK_REPLAYSYSTEM
+  if (_ckRecordReplay && !pe().replayWarned) {
+    pe().replayWarned = true;
+    CkPrintf("Charm++> Warning: PE %d: regions and counters are outside record-replay; a put lands without a "
+             "message, so a replay can differ from the recorded run\n",
+             CkMyPe());
+  }
+#endif
   CkPersistentObj* po = runningRecord(call);
   auto* r = new CkRegionImpl();
   r->obj = po;
@@ -1493,6 +1516,13 @@ void CkPersistentInit(char** argv) {
   CkpvAccess(persistentCtlHandlerIdx) = CmiRegisterHandler((CmiHandler)ctlHandler);
   // process-wide; before any contribution
   CmiRegionSetQdHook(qdHook);
+#if CMK_TRACE_ENABLED
+  // the same order on every PE, so the same ids
+  pe().evPut = traceRegisterUserEvent("CkPut", -1);
+  pe().evGet = traceRegisterUserEvent("CkGet", -1);
+  pe().evSignal = traceRegisterUserEvent("CkSignal", -1);
+  pe().evRound = traceRegisterUserEvent("counter round", -1);
+#endif
 }
 
 void CkPersistentBeforeMigrate(CkLocRec* rec) {

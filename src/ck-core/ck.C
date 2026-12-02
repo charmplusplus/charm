@@ -2531,6 +2531,7 @@ void CkDeleteChares() {
 #include "crc32.h"
 
 CkpvDeclare(int, envelopeEventID);
+int _ckRecordReplay = 0;  // +record or +replay (ckpersistent.C warns: regions are not recorded)
 int _recplay_crc = 0;
 int _recplay_checksum = 0;
 int _recplay_logsize = 1024*1024;
@@ -3012,6 +3013,7 @@ void CkMessageWatcherInit(char **argv,CkCoreState *ck) {
     }
     if (CmiGetArgFlagDesc(argv,"+record","Record message processing order")) {
 #if CMK_REPLAYSYSTEM
+      _ckRecordReplay = 1;
       if (CkMyPe() == 0) {
         CmiPrintf("Charm++> record mode.\n");
         if (!CmiMemoryIs(CMI_MEMORY_IS_CHARMDEBUG)) {
@@ -3047,6 +3049,7 @@ void CkMessageWatcherInit(char **argv,CkCoreState *ck) {
 	}
 	if (CmiGetArgFlagDesc(argv,"+replay","Replay recorded message stream") || forceReplay) {
 #if CMK_REPLAYSYSTEM
+	  _ckRecordReplay = 1;
 	  if (CkMyPe() == 0)  {
 	    CmiPrintf("Charm++> replay mode.\n");
 	    if (!CmiMemoryIs(CMI_MEMORY_IS_CHARMDEBUG)) {
