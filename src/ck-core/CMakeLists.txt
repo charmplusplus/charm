@@ -143,6 +143,30 @@ target_include_directories(ck PRIVATE . ../ck-ldb ../ck-perf ../ck-cp ../util/to
 if(TARGET LCI::lct)
   target_include_directories(ck PRIVATE
       $<TARGET_PROPERTY:LCI::lct,INTERFACE_INCLUDE_DIRECTORIES>)
+  # Report whether that lct.h defines the macro (build-tree paths only).
+  get_target_property(_ck_lct_inc LCI::lct INTERFACE_INCLUDE_DIRECTORIES)
+  string(REGEX REPLACE "\\$<BUILD_INTERFACE:([^>]*)>" "\\1" _ck_lct_inc "${_ck_lct_inc}")
+  string(REGEX REPLACE "\\$<INSTALL_INTERFACE:[^>]*>" "" _ck_lct_inc "${_ck_lct_inc}")
+  list(REMOVE_ITEM _ck_lct_inc "")
+  include(CheckCXXSourceCompiles)
+  set(CMAKE_REQUIRED_INCLUDES ${_ck_lct_inc})
+  set(CMAKE_REQUIRED_QUIET ON)
+  unset(CK_LCT_HAS_MASTER_FD CACHE)
+  check_cxx_source_compiles("#include \"lct.h\"
+#ifndef LCT_PMI_HAS_MASTER_FD
+#error no LCT_PMI_HAS_MASTER_FD
+#endif
+int main() { return 0; }" CK_LCT_HAS_MASTER_FD)
+  unset(CMAKE_REQUIRED_INCLUDES)
+  unset(CMAKE_REQUIRED_QUIET)
+  if(CK_LCT_HAS_MASTER_FD)
+    set(_ck_lct_fd "yes (MPI interop hands the rendezvous socket to LCT)")
+  else()
+    set(_ck_lct_fd "no (MPI interop closes the rendezvous socket before LCI starts)")
+  endif()
+  message(STATUS "ck: lct include dirs ${_ck_lct_inc}; LCT_MASTER_FD: ${_ck_lct_fd}")
+else()
+  message(STATUS "ck: no LCI::lct target, no lct include dirs; LCT_MASTER_FD: no")
 endif()
 if(HAPI_CUPTI_LB AND BUILD_CUDA AND CUPTI_LIBRARY)
   target_include_directories(ck PRIVATE "${CUDA_DIR}/extras/CUPTI/include")

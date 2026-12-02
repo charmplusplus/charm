@@ -192,16 +192,28 @@ void CharmLibInitWorld(int argc, char **argv) {
 
 // Rendezvous socket opened by CharmInteropPickRendezvous; -1 if none.
 static int _interopMasterFd = -1;
-// Whether CharmInteropSetTcpBootstrap set LCT_MASTER_FD to it.
+// Whether CharmInteropSetTcpBootstrap set LCT_MASTER_FD to it. A user-set
+// LCT_MASTER_FD is never unset.
 static bool _interopMasterFdEnv = false;
 
+// Closes the rendezvous socket. Safe while PE threads run.
 static void _interopCloseRendezvous() {
 #if !defined(_WIN32)
-  if (_interopMasterFdEnv) unsetenv("LCT_MASTER_FD");
-  _interopMasterFdEnv = false;
   if (_interopMasterFd < 0) return;
   close(_interopMasterFd);
   _interopMasterFd = -1;
+#endif
+}
+
+// Closes the socket and unsets the LCT_MASTER_FD that Charm++ set. Only on the
+// program's main thread with no PE threads running (unsetenv races getenv).
+// Main mode does not call it after Charm++ starts, so its processes end with
+// the variable naming a closed fd; LCT reads it only when LCI starts.
+static void _interopClearRendezvous() {
+#if !defined(_WIN32)
+  if (_interopMasterFdEnv) unsetenv("LCT_MASTER_FD");
+  _interopMasterFdEnv = false;
+  _interopCloseRendezvous();
 #endif
 }
 
@@ -233,10 +245,15 @@ int CharmInteropPickRendezvous(char *host, int hostlen) {
       snprintf(host, hostlen, "%s", ip);
     freeaddrinfo(res);
   }
-  _interopCloseRendezvous();
+  _interopClearRendezvous();
+#ifdef SOCK_CLOEXEC
+  int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return -1;
+#else
   int fd = socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) return -1;
   fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
   struct sockaddr_in addr;
   memset(&addr, 0, sizeof(addr));
   addr.sin_family = AF_INET;
@@ -267,7 +284,7 @@ void CharmInteropSetTcpBootstrap(int rank, int size, int local_rank,
   CmiAbort("MPI interop is not supported on Windows");
 #else
   const bool userPmi = getenv("LCT_PMI_BACKEND") != nullptr;
-  if (userPmi || rank != 0) _interopCloseRendezvous();
+  if (userPmi || rank != 0) _interopClearRendezvous();
   if (!userPmi) {
     char buf[32];
     setenv("LCT_PMI_BACKEND", "tcp", 1);
@@ -376,6 +393,8 @@ int CharmLibExit() {
       // The program may call MPI_Finalize next: CharmLibInit's abort hook
       // must not call MPI_Abort after that.
       CmiSetAbortHook(nullptr);
+      // The other PE threads have been joined.
+      _interopClearRendezvous();
       _libExitReturned = true;
     }
   }
