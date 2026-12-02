@@ -15,12 +15,14 @@ period_selection: period_selection.decl.h period_selection.C
 period_selection.decl.h: period_selection.ci
 	$(CHARMC) period_selection.ci
 
-# The model line has MetaBalancer pick the strategy with its random forest
-# model (src/ck-ldb/rf_model).
+# The -emptype line leaves one PE without objects, which MetaBalancer handles
+# separately. The model line has MetaBalancer pick the strategy with its
+# random forest model (src/ck-ldb/rf_model).
 test: period_selection
 	$(call run, +p1 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p2 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype +balancer RotateLB +MetaLB +LBObjOnly)
 ifeq ($(HAVE_ZLIB),1)
 	$(call run, +p4 ./period_selection -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly)
 else
