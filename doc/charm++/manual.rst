@@ -10482,6 +10482,12 @@ device IPC events per PE (default is 16). The size and pool options are
 parsed but ignored, with a note printed on PE 0, unless ``+gpushm`` is also
 given.
 
+At startup each process opens the IPC handles of the other processes on its
+host, if it sees their GPUs. Under per-task GPU binding (for example Slurm's
+``--gpus-per-task=1``) a process sees only its own GPU: device buffers sent to
+it from another process go by RDMA instead, and PE 0 prints how many pairs
+of processes on its host do so.
+
 ``+gpushm`` is opt-in and its absence is silent: without the flag,
 same-node transfers go through the network interface like any other, and
 nothing says so. It is also not uniformly faster. Measured against the
