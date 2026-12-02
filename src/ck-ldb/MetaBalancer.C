@@ -1338,10 +1338,13 @@ void MetaBalancer::RegisterNoObjCallback(int index) {
     lbdb_no_obj_callback.clear();
     lb_in_progress = false;
   }
-  // Once per PE: a PE asked twice per index would report ahead of the stream.
+  // A PE registers again after every step (ResumeClients) and, under the GPU
+  // trigger, on each departure that empties it; PE 0 keeps one entry per PE,
+  // so each gets one trigger per iteration.
   if (std::find(lbdb_no_obj_callback.begin(), lbdb_no_obj_callback.end(), index) ==
-      lbdb_no_obj_callback.end())
+      lbdb_no_obj_callback.end()) {
     lbdb_no_obj_callback.push_back(index);
+  }
   DEBAD(("Registered %d to have no objs.\n", index));
   if (gpuTriggerOn()) {
     // The index this PE 0 is waiting on now, whatever the empty PE reported
