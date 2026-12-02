@@ -17,6 +17,9 @@
 //            Under +LBAsync a hot element checks at its join, inside the entry
 //            method that spun, that its load as the balancer will read it
 //            already holds the spin.
+// measure = 0: the load is set (UserSetLBLoad: 100 hot, 1 cold). Under
+//            +LBAsync an element checks at every join that its load as the
+//            balancer will read it is exactly the one it set.
 // shuffle = 1: elements move themselves (migrateMe) between samples: after
 //            step 5 every element that started on PE 1 moves to PE 0, and
 //            after step 10 two of them move back to the now empty PE 1. With
@@ -27,6 +30,12 @@
 //            sample stream has to keep deciding indices without objects there.
 // Under the GPU trigger, with shuffle, PE 0 checks at the end that its sample
 // stream decided indices up to within a few of the last step.
+// shuffle = 3 (MetaBalancer's wall-time path, sample = 0): after every step
+//            that balanced, the first element of PE 1, if it is there, moves
+//            itself to PE 2 two milliseconds into its first iteration -- after
+//            the other elements of PE 1 have counted that iteration, and
+//            before it has itself. PE 1 must close that iteration without it.
+//            At least one such move must have been made by the end.
 // kill = k (split = 1, wait = 1): from step k on, elements close their
 //            migration window (ReadyMigrate(false)) after joining. The first
 //            element on each PE that is then ordered to move destroys itself
@@ -82,6 +91,7 @@ class Main : public CBase_Main
 {
   int step = 0, num_steps;
   int deaths = 0;
+  int departures = 0;
   CProxy_Blk blocks;
 
   static void watchdog(void* arg, double)
@@ -103,6 +113,7 @@ public:
     killStep = (msg->argc > 7) ? atoi(msg->argv[7]) : 0;
     delete msg;
     if (shuffle && CkNumPes() < 2) CkAbort("async_arrival: shuffle needs at least 2 PEs");
+    if (shuffle == 3 && CkNumPes() < 3) CkAbort("async_arrival: shuffle = 3 needs at least 3 PEs");
     if (killStep && (!split || !wait)) CkAbort("async_arrival: kill needs split = 1 and wait = 1");
 
     mainProxy = thisProxy;
@@ -115,6 +126,7 @@ public:
   }
 
   void died() { deaths++; }
+  void departed() { departures++; }
 
   // Driven from a reduction, so that a step boundary means "every element has
   // resumed", not "this one has".
@@ -140,7 +152,14 @@ public:
         if (deaths == 0)
           CkAbort("async_arrival: no element was ordered to move from step %d on", killStep);
       }
-      if (shuffle && _lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger())
+      if (shuffle == 3)
+      {
+        CkPrintf("[TEST] %d moves out of PE 1 before the first sample after a step\n",
+                 departures);
+        if (departures == 0)
+          CkAbort("async_arrival: no step balanced, so no element left PE 1 after one");
+      }
+      if ((shuffle == 1 || shuffle == 2) && _lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger())
       {
         // Element samples start at index 1; the last steps' reports may still
         // be on their way.
@@ -171,6 +190,8 @@ class Blk : public CBase_Blk
   bool joined = false;  // this step's AtSyncStart joined a step
   int skipped = 0;      // samples skipped (sample = 2)
   bool killWatch = false;  // window closed this step, watching for an ordered move
+  int departEpoch = 0;     // shuffle = 3: the last step this element left PE 1 after
+  bool departing = false;  // shuffle = 3: moving, the iteration to finish on arrival
 
   // Hot or cold this step. The hot half rotates by one element per step.
   bool hot() const { return (thisIndex + resumes) % num_elements < num_elements / 2; }
@@ -202,6 +223,32 @@ public:
       const double until = CkWallTimer() + (hot() ? 1e-3 : 1e-5);
       while (CkWallTimer() < until) {}
     }
+    if (shuffle == 3 && thisIndex == OBJS_PER_PE && CkMyPe() == 1)
+    {
+      const int epoch = getCkLocRec()->getLBMgr()->resumeEpoch();
+      if (epoch > departEpoch)
+      {
+        departEpoch = epoch;
+        departing = true;
+        CcdCallFnAfter(retryWait,
+                       new CkCallback(CkIndex_Blk::depart(), thisProxy[thisIndex]), 2);
+        return;
+      }
+    }
+    proceed();
+  }
+
+  // shuffle = 3: leave PE 1 with this iteration not yet counted there.
+  void depart()
+  {
+    selfMove = true;
+    mainProxy.departed();
+    migrateMe(2);
+  }
+
+  // The rest of an iteration, after the spin.
+  void proceed()
+  {
     if (sample == 2 && thisIndex == OBJS_PER_PE && skipped < 2)
       skipped++;
     else if (sample)
@@ -215,6 +262,7 @@ public:
     if (s == AtSyncStatus::Blocked) return;
     joined = (s == AtSyncStatus::Started);
     if (joined && measure && _lb_args.lbAsync()) checkMeasuredLoad();
+    if (joined && !measure && _lb_args.lbAsync()) checkSetLoad();
     if (joined && killStep && runs >= killStep && !killedHere)
     {
       ReadyMigrate(false);
@@ -238,6 +286,23 @@ public:
       CkAbort("async_arrival: element %d spun 1 ms before joining step %d, but its load "
               "reads %.3f ms",
               thisIndex, runs, seen * 1e3);
+  }
+
+  // Under +LBAsync the window closed at this element's join, after
+  // UserSetLBLoad set its load: an element that does not measure itself has no
+  // entry timer, so nothing may be added to the load it set.
+  void checkSetLoad()
+  {
+    CkLocRec* rec = getCkLocRec();
+    LBObj* obj = rec->getLBMgr()->getLBDB()->LbObj(rec->getLdHandle());
+    LBRealType w, c;
+    obj->getTime(&w, &c);
+    const double seen = w * obj->sampleScale();  // as LBDatabase::GetObjData reports it
+    const double set = hot() ? 100.0 : 1.0;
+    if (seen != set)
+      CkAbort("async_arrival: element %d set its load to %g at its join in step %d, but it "
+              "reads %.9f",
+              thisIndex, set, runs, seen);
   }
 
   void waitForStep()
@@ -280,6 +345,11 @@ public:
     // so the closed state must have come across with it.
     if (balancerMove && _lb_args.lbAsync() && !windowClosed())
       CkAbort("async_arrival: migration reopened the measurement window");
+    if (departing)
+    {
+      departing = false;
+      thisProxy[thisIndex].proceed();
+    }
   }
 
   void UserSetLBLoad() override { setObjTime(hot() ? 100.0 : 1.0); }
@@ -296,7 +366,7 @@ public:
     int r[3] = {resumes, -resumes, migrations};
     contribute(3 * sizeof(int), r, CkReduction::max_int,
                CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
-    if (shuffle)
+    if (shuffle == 1 || shuffle == 2)
     {
       const bool fromPe1 = thisIndex >= OBJS_PER_PE && thisIndex < 2 * OBJS_PER_PE;
       int to = -1;
@@ -326,6 +396,8 @@ public:
     p | joined;
     p | skipped;
     p | killWatch;
+    p | departEpoch;
+    p | departing;
   }
 };
 

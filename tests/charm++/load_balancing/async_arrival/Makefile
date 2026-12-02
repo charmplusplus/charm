@@ -36,6 +36,10 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # posted move racing the source's) use +randomized_msgq. The sample = 2 run has
 # an element join its PE's sample stream late, and runs past the 50-slot ring;
 # the kill runs destroy elements with a move ordered for them still to be made.
+# The +MetaLB runs without the GPU trigger take MetaBalancer's wall-time path,
+# which predicts the balancing period from the measured loads; the shuffle = 3
+# run has an element leave its PE after a step, before its first sample there.
+# The measure = 0 runs under +LBAsync check the set loads exactly at each join.
 test: async_arrival
 	$(call run, ./async_arrival 4 0 0 +p2 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 0 0 +p4 +balancer GreedyRefineCentralGPULB +randomized_msgq)
@@ -59,6 +63,9 @@ test: async_arrival
 	$(call run, ./async_arrival 70 1 1 1 0 1 +p2 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 40 1 1 1 0 2 +p2 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 70 1 1 2 +p2 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)
+	$(call run, ./async_arrival 60 0 0 0 1 +p4 +MetaLB)
+	$(call run, ./async_arrival 60 0 1 0 1 +p4 +MetaLB)
+	$(call run, ./async_arrival 60 0 1 0 1 3 +p4 +MetaLB +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 3 0 1 +p2)
 	$(call run, ./async_arrival 3 1 1 +p2)
 	$(call run, ./async_arrival 3 1 1 +p2 +LBAsync)
