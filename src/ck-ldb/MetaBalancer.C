@@ -394,8 +394,11 @@ void MetaBalancer::AdjustCountForDeadContributor(int it_n) {
   // Check whether any of the future iterations now become valid. Strictly in
   // order, stopping at the first one that is still short: ContributeStats moves
   // finished_iteration_no forward, so closing a later index before an earlier
-  // one would skip the earlier one for good.
-  for (int i = (it_n + 1); i <= adaptive_struct.lb_iteration_no; i++) {
+  // one would skip the earlier one for good. It starts at the first index
+  // still open: an element that has not sampled since the last resume has
+  // it_n -1, and index 0 is never contributed.
+  const int closeFrom = std::max(it_n + 1, firstOpenIndex(get_finished_iteration()));
+  for (int i = closeFrom; i <= adaptive_struct.lb_iteration_no; i++) {
     index = i % VEC_SIZE;
     // When this contributor dies, the objDataCount gets updated only later so
     // we need to account for that by -1
@@ -1340,7 +1343,8 @@ void MetaBalancer::RegisterNoObjCallback(int index) {
   }
   // A PE registers again after every step (ResumeClients) and, under the GPU
   // trigger, on each departure that empties it; PE 0 keeps one entry per PE,
-  // so each gets one trigger per iteration.
+  // so each gets one trigger per iteration. Under the GPU trigger a PE asked
+  // twice for one index would also report ahead of the sample stream.
   if (std::find(lbdb_no_obj_callback.begin(), lbdb_no_obj_callback.end(), index) ==
       lbdb_no_obj_callback.end()) {
     lbdb_no_obj_callback.push_back(index);
