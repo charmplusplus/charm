@@ -1651,6 +1651,9 @@ void _initCharm(int unused_argc, char **argv)
   _channelMigrateKickHandlerIdx = CmiRegisterHandler((CmiHandler) _channelMigrateKickHandler);
   CkDeviceChannelInit(argv);
 #endif
+  // Regions, counters and targets: handlers, and the quiescence hook before
+  // any contribution.
+  CkPersistentInit(argv);
 
 #if CMK_USE_SHMEM
   CmiIpcInit(argv);

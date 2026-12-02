@@ -293,6 +293,8 @@ void ArrayElement::ckJustRestored(void)
   // empty for out-of-core emulation
 }
 
+void ArrayElement::ckPersistentControl(CkMessage* m) { CkPersistentControl(this, m); }
+
 void ArrayElement::ckDeviceChannelControl(CkMessage* m)
 {
 #if CMK_CUDA || CMK_HIP

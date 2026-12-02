@@ -393,6 +393,8 @@ public:
   // A device channel's control event (ckdevicechannel.C), addressed to this
   // element so it follows it through migration.
   void ckDeviceChannelControl(CkMessage* m);
+  // A control message for this element's regions, counters and targets (ckpersistent.C).
+  void ckPersistentControl(CkMessage* m);
 
 #ifdef _PIPELINED_ALLREDUCE_
   void contribute2(CkArrayIndex myIndex, int dataSize, const void* data,

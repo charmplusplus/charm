@@ -1,0 +1,33 @@
+mainmodule region_basic {
+  readonly CProxy_Main mainProxy;
+  readonly int nElems;
+  readonly int nRounds;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry [reductiontarget] void ready();
+    entry [reductiontarget] void roundDone(int r);
+    entry [reductiontarget] void allDone();
+    entry void quiet();
+    entry [reductiontarget] void tornDown(int actions);
+  };
+
+  array [1D] Block {
+    entry Block(int mode);
+    entry void takeTarget(int slot, CkTarget t);
+    entry void start();
+    entry void go(int round);
+    entry void ack(int slot, int round);
+    entry void fetch(int slot, int round);
+    entry void gotIt(int round);
+    entry void action(CkDataMsg *m);
+    entry void action2(CkDataMsg *m);
+    entry void srcFree(CkDataMsg *m);
+    entry void srcDone0();
+    entry void srcDone1();
+    entry void getDone0();
+    entry void getDone1(CkDataMsg *m);
+    entry void teardown();
+    entry void destroyed();
+  };
+};

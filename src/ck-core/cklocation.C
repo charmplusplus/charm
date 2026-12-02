@@ -2404,6 +2404,7 @@ CkLocRec::~CkLocRec()
 {
   if (deletedMarker != NULL)
     *deletedMarker = true;
+  if (persistent != nullptr) CkPersistentRecGone(this);
 #if CMK_LBDB_ON
   // A move recorded in a step's ledger that will now never be made: the
   // element is destroyed without having left (emigrate consumes the tag).
@@ -4285,6 +4286,8 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   CK_MAGICNUMBER_CHECK
   if (toPe == CkMyPe())
     return;  // You're already there!
+
+  if (rec->persistent != nullptr) CkPersistentBeforeMigrate(rec);
 
 #if CMK_CUDA || CMK_HIP
   // Device channels this element receives on: their senders are told the
