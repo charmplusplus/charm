@@ -201,21 +201,24 @@ static double metisMinGain()
 }
 
 // How much a new mapping may raise the cross-group cut, as a fraction of the
-// current cut, and still be applied, when no cost table prices the cut. Zero
-// by default: a repartition must not cost locality. METIS partitions from
-// scratch under a balance constraint and minimises the cut it makes, not the
-// cut it adds; against a placement that is already local it reaches its
-// balance by moving objects away from what they talk to, and every later step
-// pays for that. The bound the floor judges cannot see it: a maximum over
-// resources, against which the cut lands as a per-PE sum. Refused, a step
-// moves nothing. +LBMetisMaxCutRise overrides.
+// current cut, and still be applied, when no cost table prices the cut
+// (+LBMetisMaxCutRise); negative, the default, is no limit. METIS partitions
+// from scratch under a balance constraint and minimises the cut it makes, not
+// the cut it adds, so against a placement that is already local it can reach
+// its balance by moving objects away from what they talk to; the bound the
+// floor judges cannot see that. Without a table, though, the cut is in bytes
+// and the bound in seconds, and nothing says how much of one is worth how
+// much of the other: a limit keeps every imbalance whose placement is local.
+// With one PE per device every PE is a group, and balancing objects that
+// communicate raises the cut almost always.
 static double metisMaxCutRise()
 {
   static const double frac = []() {
-    double f = 0.0;
+    double f = -1.0;
     CmiGetArgDoubleDesc(CkGetArgv(), "+LBMetisMaxCutRise", &f,
-                        "MetisLB: largest rise in the cross-group cut, as a fraction of the "
-                        "current cut, for a new mapping to be applied (default 0)");
+                        "MetisLB: without +LBCostConfig, largest rise in the cross-group cut, "
+                        "as a fraction of the current cut, for a new mapping to be applied "
+                        "(default: no limit)");
     return f;
   }();
   return frac;
@@ -584,7 +587,8 @@ void MetisLB::work(LDStats* stats)
   // of the two happened.
   //
   // The current placement does not enter the graph: what a repartition costs
-  // is judged on the whole mapping, by the floor and the cut ceiling below.
+  // is judged on the whole mapping, by the floor and, when one is given, the
+  // cut ceiling below.
   auto partitionSubset = [&](const std::vector<int>& verts, idx_t nparts,
                              const std::vector<real_t>* tpwgts,
                              const std::vector<idx_t>& weights,
@@ -1534,7 +1538,8 @@ void MetisLB::work(LDStats* stats)
   // bounds, the busiest GPU's device time and the busiest PE's host time,
   // which is the most the step can shorten by; the loads say nothing about
   // the rest of it. Without a table nothing is priced, and a mapping that
-  // raises the cross-group cut by more than metisMaxCutRise is kept out. The
+  // raises the cross-group cut by more than metisMaxCutRise, if one is given,
+  // is kept out. The
   // memory contract is no reason to skip this: the current mapping is where
   // the objects already reside, so keeping it cannot exceed a capacity they
   // already occupy.
@@ -1742,12 +1747,12 @@ void MetisLB::work(LDStats* stats)
                (shNew + ohNew) > 0 ? 100.0 * ohNew / (shNew + ohNew) : 0.0);
     }
     const double maxRise = metisMaxCutRise();
-    // Priced (a cost table is always present now): the bound already carries
-    // every edge's cost at its tier and the migration amortised over the
-    // placement's lifetime, so a mapping is applied when the priced bound falls
-    // by the floor, whatever the raw cut does. The raw-cut ceiling only guards
-    // the uncalibrated case, where bytes and seconds cannot be compared.
-    const bool local = costCfg.calibrated ||
+    // Priced (+LBCostConfig): the bound already carries every edge's cost at
+    // its tier and the migration amortised over the placement's lifetime, so a
+    // mapping is applied when the priced bound falls by the floor, whatever the
+    // raw cut does. The raw-cut ceiling, when one is given, only guards the
+    // uncalibrated case, where bytes and seconds cannot be compared.
+    const bool local = costCfg.calibrated || maxRise < 0.0 ||
                        crossNew <= crossOld * (1.0 + maxRise) * (1.0 + 1e-9);
     const bool saves = gain > 0.0 && gain >= minGain;
     const bool worth = moving > 0 && (evacuating > 0 || (local && saves));
@@ -1769,22 +1774,27 @@ void MetisLB::work(LDStats* stats)
     }
     if (_lb_args.debug() > 0 && CkMyPe() == cur_ld_balancer)
     {
+      char ceiling[48];
+      if (costCfg.calibrated || maxRise < 0.0)
+        snprintf(ceiling, sizeof(ceiling), "no ceiling");
+      else
+        snprintf(ceiling, sizeof(ceiling), "a ceiling of %+.1f%%", 100.0 * maxRise);
       if (costCfg.calibrated)
         CkPrintf("[%d] MetisLB priced: step bound %.6f -> %.6f, comm and migration included "
                  "(saves %.6f s/interval, %.1f%% against a floor of %.1f%%); cross-group cut "
-                 "%.6f -> %.6f (%+.1f%% against a ceiling of %+.1f%%); job cut %.6f -> %.6f; "
+                 "%.6f -> %.6f (%+.1f%%, %s); job cut %.6f -> %.6f; "
                  "%d migration(s) %.6f s, over %.0f interval(s); %s\n",
                  CkMyPe(), boundOld, boundNew, gain,
                  boundOld > 0.0 ? 100.0 * gain / boundOld : 0.0, 100.0 * metisMinGain(),
-                 crossOld, crossNew, risePct, 100.0 * maxRise, cutOld, cutNew, moving, migration,
+                 crossOld, crossNew, risePct, ceiling, cutOld, cutNew, moving, migration,
                  costCfg.placementLifetimeIntervals, verdict);
       else
         CkPrintf("[%d] MetisLB decision: step bound %.6f -> %.6f (saves %.6f s/interval, %.1f%% "
-                 "against a floor of %.1f%%); cross-group cut %.6g -> %.6g bytes (%+.1f%% "
-                 "against a ceiling of %+.1f%%); %d migration(s); %s\n",
+                 "against a floor of %.1f%%); cross-group cut %.6g -> %.6g bytes (%+.1f%%, "
+                 "%s); %d migration(s); %s\n",
                  CkMyPe(), boundOld, boundNew, gain,
                  boundOld > 0.0 ? 100.0 * gain / boundOld : 0.0, 100.0 * metisMinGain(),
-                 crossOld, crossNew, risePct, 100.0 * maxRise, moving, verdict);
+                 crossOld, crossNew, risePct, ceiling, moving, verdict);
     }
     if (!worth) std::fill(newPe.begin(), newPe.end(), -1);
   }

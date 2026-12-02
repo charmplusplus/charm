@@ -3129,10 +3129,12 @@ infrastructure:
 
   A new mapping is applied only when it pays: the step's bound (the load of
   the busiest resource) must fall by at least ``+LBMetisMinGain`` (a
-  fraction of the bound, default 0.03). Without a transfer-cost table the
-  communication cut across groups, in bytes, may also not rise by more
-  than ``+LBMetisMaxCutRise`` (a fraction of the current cut, default 0).
-  With one (``+LBCostConfig <file>``) the communication and the migrations
+  fraction of the bound, default 0.03). Without a transfer-cost table,
+  ``+LBMetisMaxCutRise f`` also keeps out a mapping that raises the
+  communication cut across groups, in bytes, by more than the fraction
+  ``f`` of the current cut; by default there is no such limit, since with
+  one PE per device balancing objects that communicate nearly always raises
+  that cut. With one (``+LBCostConfig <file>``) the communication and the migrations
   are priced into the bound instead: each edge cut between two PEs is
   charged to both, at the tier the two PEs make (one process, two processes
   sharing a device, two devices on one host, or two hosts), and each
