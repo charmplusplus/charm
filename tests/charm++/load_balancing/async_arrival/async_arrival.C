@@ -50,6 +50,11 @@
 //            the window so that their moves leave. The destination must stop
 //            waiting for the dropped arrival, and at least one element must
 //            have died this way by the end.
+// kill = -k: as k, but the element moves itself (migrateMe) to a PE that is
+//            neither its own nor the ordered destination, between the decision
+//            and the ordered move. The destination must stop waiting for the
+//            move that is not made, and the element must still be handed the
+//            step back where it lands.
 //
 // split = 0: each step is AtSync(wait).
 // split = 1: each step is AtSyncStart(wait); the element keeps receiving
@@ -70,6 +75,8 @@
 // elements are hot and the hot half rotates by one element every step: the
 // previous mapping is never balanced for the new loads. With a balancer, the
 // run fails unless some element migrated.
+
+#include <cstdlib>
 
 #include "async_arrival.decl.h"
 #include "cklocrec.h"
@@ -122,6 +129,7 @@ public:
     if (shuffle && CkNumPes() < 2) CkAbort("async_arrival: shuffle needs at least 2 PEs");
     if (shuffle == 3 && CkNumPes() < 3) CkAbort("async_arrival: shuffle = 3 needs at least 3 PEs");
     if (killStep && (!split || !wait)) CkAbort("async_arrival: kill needs split = 1 and wait = 1");
+    if (killStep < 0 && CkNumPes() < 3) CkAbort("async_arrival: kill < 0 needs at least 3 PEs");
 
     mainProxy = thisProxy;
     num_elements = CkNumPes() * OBJS_PER_PE;
@@ -155,9 +163,11 @@ public:
         CkAbort("async_arrival: the balancer moved no element in %d steps", num_steps);
       if (killStep)
       {
-        CkPrintf("[TEST] %d elements destroyed with an ordered move still to be made\n", deaths);
+        CkPrintf("[TEST] %d elements %s with an ordered move still to be made\n", deaths,
+                 killStep > 0 ? "destroyed" : "moved elsewhere");
         if (deaths == 0)
-          CkAbort("async_arrival: no element was ordered to move from step %d on", killStep);
+          CkAbort("async_arrival: no element was ordered to move from step %d on",
+                  std::abs(killStep));
       }
       if (shuffle == 3)
       {
@@ -283,7 +293,7 @@ public:
     joined = (s == AtSyncStatus::Started);
     if (joined && measure && _lb_args.lbAsync()) checkMeasuredLoad();
     if (joined && !measure && _lb_args.lbAsync()) checkSetLoad();
-    if (joined && killStep && runs >= killStep && !killedHere)
+    if (joined && killStep && runs >= std::abs(killStep) && !killedHere)
     {
       ReadyMigrate(false);
       killWatch = true;
@@ -334,7 +344,22 @@ public:
       {
         killedHere = true;
         mainProxy.died();
-        thisProxy[thisIndex].ckDestroy();
+        if (killStep > 0)
+        {
+          thisProxy[thisIndex].ckDestroy();
+          return;
+        }
+        // Elsewhere than ordered, with the window still closed: the ordered move
+        // stays buffered, and the element leaves when migrateMe's request runs.
+        // (Reopening the window first would release the ordered move as this
+        // entry returns, and the request would then move the element again.)
+        // The polling below follows the element.
+        const int ordered = getCkLocRec()->lbOrderedTo;
+        int to = 0;
+        while (to == CkMyPe() || to == ordered) to++;
+        selfMove = true;
+        migrateMe(to);
+        thisProxy[thisIndex].waitForStep();
         return;
       }
       ReadyMigrate(true);  // the move leaves when this entry method returns

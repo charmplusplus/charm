@@ -35,7 +35,8 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # depend on message order (an arrival racing its destination's resume, a
 # posted move racing the source's) use +randomized_msgq. The sample = 2 run has
 # an element join its PE's sample stream late, and runs past the 50-slot ring;
-# the kill runs destroy elements with a move ordered for them still to be made.
+# the kill runs destroy elements with a move ordered for them still to be made,
+# or (kill < 0) move them elsewhere first.
 # The +MetaLB runs without the GPU trigger take MetaBalancer's wall-time path,
 # which predicts the balancing period from the measured loads; the shuffle = 3
 # run has an element leave its PE after a step, before its first sample there.
@@ -56,6 +57,8 @@ test: async_arrival
 	$(call run, ./async_arrival 4 1 1 0 1 +p4 +LBAsync +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 4 1 1 0 0 0 2 +p4 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 1 1 0 0 0 2 +p4 +LBAsync +balancer GreedyRefineCentralGPULB +randomized_msgq)
+	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +balancer GreedyRefineCentralGPULB +randomized_msgq)
+	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +LBAsync +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 0 1 +p4 +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBSyncResume +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBAsync +balancer DistributedLB)
