@@ -3429,7 +3429,9 @@ to collect load statistics.
 On a GPU build, *+MetaLBGpuTrigger* makes Metabalancer decide from the
 device loads instead: it balances when the most loaded device carries
 more than *+MetaLBGpuTolerance* ``<ratio>`` (default 1.1) times the mean
-device load. The loads are sampled through ``AtSyncSample()``, which an
+device load, while device time rather than host time is the dimension
+that binds the step (see MetisLB above; a strategy balancing host time
+would leave the devices as they are). The loads are sampled through ``AtSyncSample()``, which an
 element calls every few iterations; every element calls
 ``AtSyncStart()``/``AtSyncWait()`` every iteration, and once an
 imbalance is seen all elements join the step at the same iteration,

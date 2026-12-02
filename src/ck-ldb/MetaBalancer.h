@@ -321,6 +321,8 @@ private:
     int pes_reported = 0;
     bool step_in_flight = false;
     std::map<CmiUInt8, double> device_load;
+    // Host object load: the sum over PEs and the largest object.
+    double host_sum = 0.0, host_obj_max = 0.0;
   };
   std::map<int, GpuSampleAcc> gpu_samples_;
   // Highest sample index already evaluated; anything at or below it is stale.
