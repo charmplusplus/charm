@@ -742,6 +742,7 @@ CkCounterImpl* newCounter(CkPersistentObj* po, int n, const CkCallback& action, 
   }
   auto* c = new CkCounterImpl();
   c->obj = po;
+  c->owner = po->self;
   c->ownerPe = CkMyPe();
   c->id = po->nextCounterId++;
   c->action = action;
@@ -798,19 +799,23 @@ CmiCounter localOf(const CkPutOpts& opts, CkCounterImpl* c, const char* call) {
 /****************************** checks ******************************/
 
 void checkLiveRegion(const CkRegionImpl* r, bool restored, const char* call) {
+  char b[96];
   if (r == nullptr)
     CkAbort(restored ? "%s: a region restored from a checkpoint cannot be used; set it up again\n"
                      : "%s: an empty region (default-constructed, moved from, or unpacked)\n",
             call);
-  if (r->state != CkPersistentState::Live) CkAbort("%s: the region is destroyed\n", call);
+  if (r->state != CkPersistentState::Live)
+    CkAbort("%s: the region of %s is destroyed\n", call, describe(r->owner, b, sizeof(b)));
 }
 
 void checkLiveCounter(const CkCounterImpl* c, bool restored, const char* call) {
+  char b[96];
   if (c == nullptr)
     CkAbort(restored ? "%s: a counter restored from a checkpoint cannot be used; set it up again\n"
                      : "%s: an empty counter (default-constructed, moved from, or unpacked)\n",
             call);
-  if (c->state != CkPersistentState::Live) CkAbort("%s: the counter is destroyed\n", call);
+  if (c->state != CkPersistentState::Live)
+    CkAbort("%s: the counter of %s, round %u, is destroyed\n", call, describe(c->owner, b, sizeof(b)), c->round);
 }
 
 void checkOrigin(const CkOrigin& origin, const char* call) {
@@ -837,18 +842,20 @@ void attach(CkTargetCache* e) {
 }
 
 // A transfer through an entry that is not attached.
-void prepare(CkTargetCache* e, const char* call) {
+void prepare(CkTargetCache* e, const CkObjId& owner, const char* call) {
+  char b[96];
   switch (e->state) {
     case CkTargetCache::Unattached:
       attach(e);
       break;
     case CkTargetCache::Destroyed:
-      CkAbort("%s: through a target whose owner destroyed its region or counter\n", call);
+      CkAbort("%s: through a target whose owner, %s, destroyed its region or counter\n", call,
+              describe(owner, b, sizeof(b)));
       break;
     default:
-      CkAbort("%s: through a target whose owner is migrating; regions migrate with milestone 2 of "
+      CkAbort("%s: through a target whose owner, %s, is migrating; regions migrate with milestone 2 of "
               "phase 4\n",
-              call);
+              call, describe(owner, b, sizeof(b)));
   }
 }
 
@@ -948,13 +955,15 @@ struct CkTargetPath {
   static CkTargetCache* enter(const CkTarget& t, size_t bytes, size_t offset, const char* call) {
     CkTargetCache* e = t.cache;
     if (e == nullptr) e = CkTargetFirstUse(t, call);
+    char b[96];
     if (t.regionId == CkTarget::kNone)
-      CkAbort("%s: through a target with no region (CkCounter::target)\n", call);
+      CkAbort("%s: through a target of %s with no region (CkCounter::target)\n", call,
+              describe(t.owner, b, sizeof(b)));
     if (bytes > t.conv.pieceBytes || offset > t.conv.pieceBytes - bytes)
-      CkAbort("%s: %zu bytes at offset %zu do not fit in the target's piece of %" PRIu64 " bytes\n", call,
-              bytes, offset, (uint64_t)t.conv.pieceBytes);
+      CkAbort("%s: %zu bytes at offset %zu do not fit in the target's piece of %" PRIu64 " bytes, of %s\n",
+              call, bytes, offset, (uint64_t)t.conv.pieceBytes, describe(t.owner, b, sizeof(b)));
     recordEdge(e, t.owner.id, t.conv.ownerPe, bytes);
-    if (e->state != CkTargetCache::Attached) prepare(e, call);
+    if (e->state != CkTargetCache::Attached) prepare(e, t.owner, call);
     return e;
   }
   static void put(const CkTarget& t, const void* src, size_t bytes, size_t offset, const CkPutOpts* opts) {
@@ -984,9 +993,11 @@ void CkGet(void* dst, size_t bytes, const CkTarget& t, const CkPutOpts& opts) {
 void CkSignal(const CkTarget& t) {
   CkTargetCache* e = t.cache;
   if (e == nullptr) e = CkTargetFirstUse(t, "CkSignal");
-  if (t.counterId == CkTarget::kNone) CkAbort("CkSignal: through a target with no counter\n");
+  char b[96];
+  if (t.counterId == CkTarget::kNone)
+    CkAbort("CkSignal: through a target of %s with no counter\n", describe(t.owner, b, sizeof(b)));
   recordEdge(e, t.owner.id, t.conv.ownerPe, 0);
-  if (e->state != CkTargetCache::Attached) prepare(e, "CkSignal");
+  if (e->state != CkTargetCache::Attached) prepare(e, t.owner, "CkSignal");
   int rc = CmiSignal(e->handle);
   if (rc != CMI_REGION_OK) CkAbort("CkSignal: CmiSignal failed (%d)\n", rc);
   e->issued += 1;
@@ -1093,6 +1104,17 @@ CkCounter::~CkCounter() { releaseCounter(impl); }
 void CkCounter::rearm(int n) {
   checkLiveCounter(impl, restored, "CkCounter::rearm");
   checkOwnerCall(impl->obj, impl->ownerPe, "CkCounter::rearm");
+  char b[96];
+  if (impl->flags & AutoRearm)
+    CkAbort("CkCounter::rearm: the counter of %s re-arms itself (CkCounter::AutoRearm)\n",
+            describe(impl->owner, b, sizeof(b)));
+  if (hasAction(impl->action)) {
+    if (impl->round < impl->armed)
+      CkAbort("CkCounter::rearm: the counter of %s, round %u: re-armed before the round's action started; "
+              "re-arm in the action or after it\n",
+              describe(impl->owner, b, sizeof(b)), impl->armed);
+    impl->armed++;
+  }
   CmiCounterRearm(impl->conv, n);
 }
 
@@ -1150,6 +1172,7 @@ CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, bool alloc, const C
   CkPersistentObj* po = runningRecord(call);
   auto* r = new CkRegionImpl();
   r->obj = po;
+  r->owner = po->self;
   r->ownerPe = CkMyPe();
   r->id = po->nextRegionId++;
   r->bytes = bytes;
@@ -1220,8 +1243,12 @@ CkTarget CkRegion::makeTarget(int piece, const CkCounterImpl* c, const CkOrigin&
   checkLiveRegion(impl, restored, call);
   checkOwnerCall(impl->obj, impl->ownerPe, call);
   if (c != nullptr && c->state != CkPersistentState::Live) CkAbort("%s: the counter is destroyed\n", call);
-  if (c != nullptr && c->obj != impl->obj)
-    CkAbort("%s: a target's region and counter must belong to one object (design 10.3 step 3)\n", call);
+  if (c != nullptr && c->obj != impl->obj) {
+    char b1[96], b2[96];
+    CkAbort("%s: a target's region and counter must belong to one object (design 10.3 step 3); the region is "
+            "%s's, the counter %s's\n",
+            call, describe(impl->owner, b1, sizeof(b1)), describe(c->owner, b2, sizeof(b2)));
+  }
   checkOrigin(origin, call);
   CkTarget t;
   t.conv = CmiTargetMake(impl->conv, piece, c ? c->conv : nullptr);

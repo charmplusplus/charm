@@ -77,6 +77,8 @@ struct CkCounterImpl {
   CkEntryOptions* prio = nullptr;  // the action's priority, or null
   uint32_t id = 0;
   uint32_t round = 0;            // rounds whose action has started
+  uint32_t armed = 1;            // rounds armed (counters without AutoRearm)
+  CkObjId owner;                 // for messages
   int ownerPe = -1;
   CkPersistentState state = CkPersistentState::Live;
   bool handleGone = false;       // the CkCounter was destroyed: free this once Destroyed
@@ -97,6 +99,7 @@ struct CkRegionImpl {
   std::vector<std::pair<size_t, size_t>> pieces;  // offset, bytes
   uint32_t id = 0;               // never reused within the owner object
   CkCounterImpl* own = nullptr;  // the simple form's counter, or null
+  CkObjId owner;                 // for messages
   int ownerPe = -1;
   CkPersistentState state = CkPersistentState::Live;
   bool handleGone = false;

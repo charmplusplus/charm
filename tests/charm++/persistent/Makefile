@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC = ../../../bin/charmc $(OPTS)
 
-PROGS = region_basic region_teardown region_sdag region_qd
+PROGS = region_basic region_teardown region_sdag region_qd region_errors
 
 all: $(PROGS)
 
@@ -41,6 +41,15 @@ region_qd.decl.h: region_qd.ci
 
 region_qd.o: region_qd.C region_qd.decl.h
 	$(CHARMC) -c region_qd.C
+
+region_errors: region_errors.o
+	$(CHARMC) -language charm++ -o $@ region_errors.o
+
+region_errors.decl.h: region_errors.ci
+	$(CHARMC) region_errors.ci
+
+region_errors.o: region_errors.C region_errors.decl.h
+	$(CHARMC) -c region_errors.C
 
 MIGRATE_MSG = regions migrate with milestone 2 of phase 4
 ORIGIN_MSG = a target can be used only by the origin object it was made for
@@ -86,6 +95,22 @@ test: all
 	$(call expect_abort,region_teardown,about_migrate,$(MIGRATE_MSG))
 	$(call expect_abort,region_sdag,ng_wrong_pe,$(NG_PE_MSG))
 	$(call expect_abort,region_sdag,ng_origin,$(NG_ORIGIN_MSG))
+	$(call expect_abort,region_errors,past_piece,do not fit in the target's piece)
+	$(call expect_abort,region_errors,past_offset,do not fit in the target's piece)
+	$(call expect_abort,region_errors,get_past,do not fit in the target's piece)
+	$(call expect_abort,region_errors,no_region,with no region)
+	$(call expect_abort,region_errors,no_counter,with no counter)
+	$(call expect_abort,region_errors,two_objects,must belong to one object)
+	$(call expect_abort,region_errors,after_destroy,destroyed its region or counter)
+	$(call expect_abort,region_errors,rearm_early,re-armed before the round's action started)
+	$(call expect_abort,region_errors,rearm_auto,re-arms itself)
+	$(call expect_abort,region_errors,destroyed_use,is destroyed)
+	$(call expect_abort,region_errors,destroy_twice,is destroyed)
+	$(call expect_abort,region_errors,device,device regions come with phase 6)
+	$(call expect_abort,region_errors,local_and_done,give .local or .done)
+	$(call expect_abort,region_errors,not_simple,only for a region made with a callback)
+	$(call expect_abort,region_errors,bad_action,must take no parameters)
+	$(call expect_abort,region_errors,wrong_object,called outside the owner object)
 
 testp: all
 	$(call run, ./region_basic +p$(P) all )
