@@ -839,16 +839,23 @@ void CentralLB::ApplyDecision() {
 //  calculate predicted load
 //  very time consuming though, so only happen when debugging is on
   if (_lb_args.printSummary()) {
+      // A batched step's message carries only batch 0's moves: the summary is
+      // of the whole decision, and every batch carries the expected loads, the
+      // last one included, which ends the step.
+      const bool batched = migrateMsg->lb_nbatches > 1;
+      LBMigrateMsg* whole = batched ? createMigrateMsg(statsData) : migrateMsg;
       LBInfo info(clients);
         // not take comm data
-      getPredictedLoadWithMsg(statsData, clients, migrateMsg, info, 0);
+      getPredictedLoadWithMsg(statsData, clients, whole, info, 0);
       LBRealType mLoad, mCpuLoad, totalLoad;
       info.getSummary(mLoad, mCpuLoad, totalLoad);
       int nmsgs, nbytes;
       statsData->computeNonlocalComm(nmsgs, nbytes);
       CkPrintf("[%d] Load Summary (after LB): max (with bg load): %f max (obj only): %f average: %f at step %d nonlocal: %d msgs %.2fKB useMem: %.2fKB.\n", CkMyPe(), mLoad, mCpuLoad, totalLoad/clients, step(), nmsgs, 1.0*nbytes/1024, (1.0*useMem())/1024);
-      for (int i=0; i<clients; i++)
-        migrateMsg->expectedLoad[i] = info.peLoads[i];
+      if (batched) delete whole;
+      for (LBMigrateMsg* m : batched ? lbBatchMsgs : std::vector<LBMigrateMsg*>{migrateMsg})
+        for (int i=0; i<clients; i++)
+          m->expectedLoad[i] = info.peLoads[i];
   }
 
   DEBUGF(("[%d]calling recv migration\n",CkMyPe()));
@@ -1288,9 +1295,9 @@ void CentralLB::ProcessMigrationDecision() {
   // reduction in ReceiveMigration, which every PE reaches first.
   //
   // Under batched execution (the memory contract's I-batch) the arrivals the
-  // barrier does not hold for are counted over the whole step: each batch
-  // boundary waits for all of them so far (releaseBatchWhenLanded), the end
-  // of the step for the total (Migrated).
+  // barrier does not hold for are all in the last batch (batchDecision), so
+  // no boundary waits for one; they are counted over the whole step, and the
+  // end of the step waits for the total (Migrated).
   lbCurBatch = m->lb_batch;
   lbCurNBatches = m->lb_nbatches;
   lbBatchPe = m->lb_batch_pe;
@@ -1689,9 +1696,10 @@ void CentralLB::strategyCompute(LDStats* stats)
 
 #if CMK_CUDA
   // Memory contract: every strategy's output passes through the verifier,
-  // memory-aware or not. Moves that would violate a device's headroom are
-  // refused (the object stays home -- always feasible); strategies that plan
-  // with the ledger produce plans that pass untouched.
+  // memory-aware or not. Moves that would overfill a device are refused (the
+  // object stays where it is, which is always feasible). MetisLB plans with
+  // the same capacities as a constraint, so only what its tolerance leaves
+  // over is refused.
   {
     std::vector<ContractVerifier::Move> cvMoves;
     for (int i = 0; i < (int)stats->objData.size(); i++) {

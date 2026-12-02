@@ -3122,10 +3122,14 @@ infrastructure:
   a device; on a build without GPUs every PE is in one group), on whichever
   load dimension binds the step, host time or device time, with the
   objects' device memory as a constraint; each group's share is one
-  device's worth of device time and its PEs' worth of host time. Then over
-  the PEs of each group on host time, after which objects move from the
-  busiest PE of a group to the least busy while that lowers the busier of
-  the two. Non-migratable objects count as fixed load on their PE.
+  device's worth of device time and its PEs' worth of host time. After
+  that, objects move from the busiest group to the least busy while that
+  lowers the busier of the two and the receiving device has the memory for
+  them. Then over the PEs of each group on host time, after which objects
+  move the same way between the PEs of a group. In both refinements, of the
+  moves that leave the two sides nearly as level, the one that cuts the
+  least communication is made. Non-migratable objects count as fixed load
+  on their PE.
 
   A new mapping is applied only when it pays: the step's bound (the load of
   the busiest resource) must fall by at least ``+LBMetisMinGain`` (a
@@ -3134,7 +3138,8 @@ infrastructure:
   communication cut across groups, in bytes, by more than the fraction
   ``f`` of the current cut; by default there is no such limit, since with
   one PE per device balancing objects that communicate nearly always raises
-  that cut. With one (``+LBCostConfig <file>``) the communication and the migrations
+  that cut. It has no effect without GPUs, where all PEs form one group,
+  nor while the current cut is zero. With one (``+LBCostConfig <file>``) the communication and the migrations
   are priced into the bound instead: each edge cut between two PEs is
   charged to both, at the tier the two PEs make (one process, two processes
   sharing a device, two devices on one host, or two hosts), and each
@@ -3144,17 +3149,20 @@ infrastructure:
   byte) for the tiers ``intra_process``, ``intra_process_peer`` (optional),
   ``ipc_same_gpu``, ``ipc_cross_gpu`` and ``inter_node``;
   ``migrate_alpha``, ``migrate_beta_host`` and ``migrate_beta_device``; and
-  optionally ``placement_lifetime_intervals`` (default 4). A mapping that
-  moves objects off PEs that are no longer available is applied whatever
-  it saves. With ``+LBDebug`` MetisLB prints the bound, the cut and its
-  verdict each step.
+  optionally ``placement_lifetime_intervals`` (default 4). With a table,
+  METIS's own partition, before the refinements, is priced as well, and
+  the one with the lower bound is judged. When objects have to leave PEs
+  that are no longer available, those moves are made, and the rest of the
+  new mapping only if it saves the floor over them. With ``+LBDebug``
+  MetisLB prints the bound, the cut and its verdict each step.
 
   The new parts are renamed to the PEs they overlap most, so a nearly
   unchanged partition moves few objects (``+LBMetisNoRemap`` turns this
   off). Host weights are message counts when some object carries device
   load and host time otherwise (``+LBMetisHostByMsgs`` or
-  ``+LBMetisHostByTime`` forces either); ``+LBMetisHostTight`` holds the
-  host dimension within 1.1 of an even spread. ``+LBDiffusionGpuDim`` or
+  ``+LBMetisHostByTime`` forces either); on a GPU build, while both
+  dimensions count, ``+LBMetisHostTight`` holds the host dimension within
+  1.1 of an even spread. ``+LBDiffusionGpuDim`` or
   ``+LBDiffusionHostDim`` forces the balanced dimension, and
   ``+LBLoadVectorAbove`` (default 0.5) sets how little slack the other
   dimension must have before both are balanced.
@@ -3172,7 +3180,10 @@ infrastructure:
   source PE's IPC event slots. Moves that would overfill a device are
   refused, the rest run in batches that each fit, and an object that joined
   with ``AtSync(0)`` or ``AtSyncStart(0)`` moves in the last batch.
-  ``+LBForceBatches <k>`` runs every decision in ``k`` batches, for tests.
+  ``+LBForceBatches <k>`` runs every decision in ``k`` batches, for tests:
+  the moves are dealt to the batches in turn, in place of the batches the
+  device memory calls for, so on a GPU build forced batches are not held to
+  device memory.
 
 - **ScotchLB**: Uses the `SCOTCH
   <http://www.labri.fr/perso/pelegrin/scotch/>`__ library for
