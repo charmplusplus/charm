@@ -22,7 +22,6 @@ mainmodule region_teardown {
     entry void getDone();
     entry void phase2();
     entry void go();
-    entry void checkQuiet();
     entry void teardown();
     entry void doSync();
     entry void cycle();

@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC = ../../../bin/charmc $(OPTS)
 
-PROGS = region_basic region_teardown region_sdag
+PROGS = region_basic region_teardown region_sdag region_qd
 
 all: $(PROGS)
 
@@ -32,6 +32,15 @@ region_sdag.decl.h: region_sdag.ci
 
 region_sdag.o: region_sdag.C region_sdag.decl.h
 	$(CHARMC) -c region_sdag.C
+
+region_qd: region_qd.o
+	$(CHARMC) -language charm++ -o $@ region_qd.o
+
+region_qd.decl.h: region_qd.ci
+	$(CHARMC) region_qd.ci
+
+region_qd.o: region_qd.C region_qd.decl.h
+	$(CHARMC) -c region_qd.C
 
 MIGRATE_MSG = regions migrate with milestone 2 of phase 4
 ORIGIN_MSG = a target can be used only by the origin object it was made for
@@ -65,6 +74,8 @@ test: all
 	$(call run, ./region_teardown +p4 resync +balancer RotateLB )
 	$(call run, ./region_sdag +p1 all )
 	$(call run, ./region_sdag +p4 all )
+	$(call run, ./region_qd +p1 all )
+	$(call run, ./region_qd +p4 all )
 	$(call expect_abort,region_basic,migrate_owner,$(MIGRATE_MSG))
 	$(call expect_abort,region_basic,migrate_origin,$(MIGRATE_MSG))
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
@@ -80,6 +91,7 @@ testp: all
 	$(call run, ./region_basic +p$(P) all )
 	$(call run, ./region_teardown +p$(P) all )
 	$(call run, ./region_sdag +p$(P) all )
+	$(call run, ./region_qd +p$(P) all )
 
 smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )

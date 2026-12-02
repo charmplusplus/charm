@@ -29,8 +29,6 @@
  *              in the destroy's callback; the origin's data must be intact.
  *   shared     six regions share one counter of 6; the action destroys the six
  *              regions and the counter.
- *   qd         quiescence is started right after a round's puts are issued;
- *              when it fires, every round's action must have run.
  *   justmigrated    element 0 migrates and sets up its region in
  *              ckJustMigrated, where the location manager is the running
  *              object; the region is the element's.
@@ -65,11 +63,11 @@
 /*readonly*/ int nElems;
 
 enum Mode { REUSE, UNCOUNTED, NOTUSED, DELETED_OWNER, DELETED_ORIGIN, ARRAY_DESTROYED, MIDROUND, GETS, SHARED,
-            QD, JUSTMIGRATED, RESYNC, REINSERT, NEVER_USED, DISCARDED, THREADED_KEPT, SDAG_KEPT, NMODES,
+            JUSTMIGRATED, RESYNC, REINSERT, NEVER_USED, DISCARDED, THREADED_KEPT, SDAG_KEPT, NMODES,
             MIGRATE_RESUMED = NMODES, ABOUT_MIGRATE, NALL, REINSERTED = NALL };
 static const char* modeNames[NALL] = {"reuse",          "uncounted",       "unused",       "deleted_owner",
                                       "deleted_origin", "array_destroyed", "midround",     "gets",
-                                      "shared",         "qd",              "justmigrated", "resync",
+                                      "shared",         "justmigrated",    "resync",
                                       "reinsert",       "never_used",      "discarded",    "threaded_kept",
                                       "sdag_kept",      "migrate_resumed", "about_migrate"};
 static inline bool keptMode(int m) { return m >= NEVER_USED && m <= SDAG_KEPT; }
@@ -97,7 +95,7 @@ class Main : public CBase_Main {
   std::vector<int> modes;
   size_t next = 0;
   int cur = -1, phase = 0, events = 0, expected = 0;
-  enum { NEXT, TEARDOWN, CHECK, SYNC, KILL } onQuiet = NEXT;
+  enum { NEXT, TEARDOWN, SYNC, KILL } onQuiet = NEXT;
   CProxy_Block blocks;
   CProxy_Origin origins;
 
@@ -166,11 +164,6 @@ public:
           origins.ckDestroy();
           onQuiet = TEARDOWN;
           break;
-        case QD:
-          // every origin holds its targets: the round, and quiescence at once
-          blocks.go();
-          onQuiet = CHECK;
-          break;
         case RESYNC:
           onQuiet = SYNC;  // nothing in flight: every element may migrate
           break;
@@ -191,7 +184,6 @@ public:
   void quiet() {
     switch (onQuiet) {
       case TEARDOWN: blocks.teardown(); break;
-      case CHECK: blocks.checkQuiet(); break;
       case SYNC: blocks.doSync(); break;
       case KILL:
         // the origins are deleted; once that has settled, the owners destroy
@@ -325,12 +317,6 @@ public:
         }
         break;
       }
-      case QD:
-        piecesRegion(2, B);
-        ctr = CkCounter(2, cbOf(CkIndex_Block::action(NULL)));
-        thisProxy[wrap(i + 1)].takeTarget(0, i, reg.target(0, ctr, thisProxy[wrap(i + 1)]));
-        thisProxy[wrap(i - 1)].takeTarget(1, i, reg.target(1, ctr, thisProxy[wrap(i - 1)]));
-        break;
       case JUSTMIGRATED:
       case MIGRATE_RESUMED:
         phase = 1;
@@ -476,9 +462,6 @@ public:
         CkGet(dst.data(), BIG, tgt[0], CkPutOpts().done(cbOf(CkIndex_Block::getDone())));
         thisProxy[owner].issued();
         break;
-      case QD:
-        if (targets == 2) mainProxy.event();
-        break;
     }
   }
   void go() {
@@ -487,13 +470,8 @@ public:
       else mainProxy.event();  // nothing to migrate to
       return;
     }
-    if (mode == JUSTMIGRATED || mode == MIGRATE_RESUMED) {
-      if (CkNumPes() > 1) migrateMe((CkMyPe() + 1) % CkNumPes());
-      else setupForPartner();
-      return;
-    }
-    putOnce(0, B, 1);
-    putOnce(1, B, 1);
+    if (CkNumPes() > 1) migrateMe((CkMyPe() + 1) % CkNumPes());
+    else setupForPartner();
   }
   void getDone() {
     check(dst.data(), BIG, owners[0], me, 1, "get");
@@ -555,18 +533,9 @@ public:
         for (int k = 0; k < 6; k++) check(buf.data() + k * B, B, i, wrap(i + k + 1), 1, "shared");
         destroyAll();  // after the action started, for the last round of every region
         break;
-      case QD:
-        check(buf.data(), B, i, wrap(i + 1), 1, "qd piece 0");
-        check(buf.data() + B, B, i, wrap(i - 1), 1, "qd piece 1");
-        break;
       default:
         CkAbort("region_teardown: element %d: an action in mode %s\n", i, modeNames[mode]);
     }
-  }
-  void checkQuiet() {
-    if (actions != 1)
-      CkAbort("region_teardown: element %d: quiescence with %d actions run, expected 1\n", me, actions);
-    destroyAll();
   }
   void teardown() { destroyAll(); }
   void destroyed() {
