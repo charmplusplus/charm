@@ -14,7 +14,9 @@
 #include "charm++.h"
 #include "memcontract.decl.h"
 #include "LBMemoryContract.h"
+#if CMK_GPU
 #include "buddy_allocator.h"
+#endif
 
 #include <climits>
 #include <cstdio>
@@ -183,7 +185,7 @@ void checkPlan(const char* test, Scenario& sc, const std::vector<int>& batchOf, 
       {
         auto& a = buffers[b];
         if (!a) a.reset(new buddy::allocator(sc.pes[b].commFree, sc.pes[b].commFree));
-        void* block = a->malloc((size_t)sig);
+        void* block = a->malloc((size_t)sig, true);
         if (block == nullptr)
           fail(test, "batch " + std::to_string(k) + " does not fit the buffer of PE " +
                          std::to_string(b) + " (" + std::to_string(a->get_free_size()) +
