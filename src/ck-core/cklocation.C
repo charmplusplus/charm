@@ -17,10 +17,13 @@
 #include "hapi.h"
 #include "ckrdmadevice.h"
 #include <atomic>
-// Staged payloads not yet freed, process-wide: CentralLB's batch boundary
-// waits for them (the next batch is planned on the memory they hold).
+// Staged payloads and landing blocks not yet freed, process-wide: CentralLB's
+// batch boundary waits for both (the next batch is planned on the memory they
+// hold).
 static std::atomic<int> ckStagedDeviceBlocksHeld{0};
 int ckStagedDeviceBlocks() { return ckStagedDeviceBlocksHeld.load(std::memory_order_relaxed); }
+static std::atomic<int> ckLandingDeviceBlocksHeld{0};
+int ckLandingDeviceBlocks() { return ckLandingDeviceBlocksHeld.load(std::memory_order_relaxed); }
 #endif
 #include "cksyncbarrier.h"
 #include "hilbert.h"
@@ -4598,6 +4601,7 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
     // landed payload, so the landing buffer is finished with. The sender's
     // staged copy is not this side's concern: its source callback releases it.
     hapiCheck(hapiFree(gpuData));
+    ckLandingDeviceBlocksHeld.fetch_sub(1, std::memory_order_relaxed);
   }
 #endif
 
@@ -4656,6 +4660,7 @@ void CkLocMgr::immigrateGPU(CmiUInt8& id, int& size, char*& data,
 {
   void* landing = nullptr;
   hapiCheck(hapiMalloc(&landing, (size_t)size));
+  ckLandingDeviceBlocksHeld.fetch_add(1, std::memory_order_relaxed);
   data = (char*)landing;
   postedDeviceBuffers[id] = landing;
 }

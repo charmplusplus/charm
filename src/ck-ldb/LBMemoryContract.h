@@ -14,9 +14,11 @@
 //     device state into it and destroys the object, which frees that state;
 //     the transport frees the block once it has read it;
 //   - to another process on the same physical node under +gpushm, the payload
-//     is first copied into the source process's communication buffer on s,
-//     which the destination reads through CUDA IPC, and the copy holds one of
-//     the source PE's IPC event slots until then;
+//     is first copied into a block of the source process's communication
+//     buffer on s, which the destination reads through CUDA IPC, and the copy
+//     holds one of the source PE's IPC event slots until then. The buffer's
+//     buddy allocator serves the copy from the smallest power-of-two block
+//     that holds it (beta below);
 //   - the destination allocates a landing block of sigma on d, the object's
 //     unpack allocates its device state there and copies the payload in, and
 //     the landing block is freed.
@@ -30,8 +32,10 @@
 //               H_g = (1-eps) T_g - sigma_max
 //   I-batch:  for each batch, in the order the batches run,
 //               sum_{leave g} sigma + sum_{arrive at g} (sigma + phi)  <=  A_g
-//             for each process's communication buffer on a device (+gpushm):
-//               the payloads it copies for other processes        <=  its free bytes
+//             for each process's communication buffer b on a device (+gpushm),
+//               with C_b its free bytes when the statistics were taken:
+//               sum of beta over the payloads it copies for other
+//               processes                                         <=  (1-eps) C_b
 //             for each source PE p (+gpushm): its moves to other
 //               processes on its node                             <=  slots(p)
 //
@@ -40,9 +44,16 @@
 // moves it by its net change. A move within one device counts on g both as a
 // departure and as an arrival. A departure frees its state at pack, but
 // nothing orders a batch's departures before its arrivals, so a batch gets no
-// credit for them. A batch boundary waits for every arrival of the batch and
-// for every staging block to be freed (CentralLB::batchLanded), so the next
-// batch starts from the memory the last one left.
+// credit for them. A batch boundary waits for every arrival of the batch, for
+// every staging block to be freed and for every landing block to be unpacked
+// and freed (CentralLB::batchLanded), so the next batch starts from the
+// device memory the last one left. A staging block is freed only once its
+// destination has read the copy, so by then every block the batch took from
+// a communication buffer has been read too, and a send that finds the buffer
+// short returns every such block first (hapiReclaimCommBlocks): each batch has
+// the whole of C_b. The margin is there for the application's own sends,
+// which under +LBAsync use the buffer during the step; a send that still finds
+// it full goes by RDMA (CkRdmaDeviceOnSender).
 //
 // ContractVerifier repairs any strategy's moves to I-final, and LBBatchPlanner
 // splits what is left into batches for I-batch. Header-only; device memory
@@ -155,6 +166,18 @@ public:
   // The communication buffers (+gpushm), one per process and device.
   int numCommBuffers() const { return (int)commFree_.size(); }
   size_t commFree(int c) const { return commFree_[c]; }
+  // beta: the block a buffer's buddy allocator serves object i's payload
+  // from, the smallest power of two of at least 4 bytes that holds it
+  // (buddy::allocator::malloc).
+  size_t commBlock(int i) const {
+    size_t b = 4;
+    while (b < stagedSize(i)) b <<= 1;
+    return b;
+  }
+  // What one batch may take from buffer c: (1-eps) C_b.
+  long long commRoom(int c, double headroom) const {
+    return (long long)((double)commFree_[c] * headroom);
+  }
   // The buffer a move from fromPe to toPe copies its payload into, or -1: a
   // move to another process on the same physical node, under +gpushm. Such a
   // move also holds one of fromPe's IPC event slots.
@@ -272,7 +295,7 @@ public:
           (s == d) ? 2 * sig + phi <= model.batchRoom(s, headroom)
                    : sig <= model.batchRoom(s, headroom) &&
                          sig + phi <= model.batchRoom(d, headroom);
-      if (!fits || (c >= 0 && sig > (long long)model.commFree(c))) {
+      if (!fits || (c >= 0 && (long long)model.commBlock(m.obj) > model.commRoom(c, headroom))) {
         refuse(m, "payload larger than one batch can stage and land");
         continue;
       }
@@ -354,7 +377,7 @@ public:
     const int C = model.numCommBuffers();
     const int P = stats->nprocs();
 
-    struct Mv { int obj, from, s, d, comm; long long sig, phi; };
+    struct Mv { int obj, from, s, d, comm; long long sig, phi, blk; };
     std::vector<Mv> mv;
     std::vector<int> held, async, asyncPlain;
     for (int i = 0; i < n; i++) {
@@ -369,7 +392,8 @@ public:
         continue;  // batch 0
       }
       (isAsync ? async : held).push_back((int)mv.size());
-      mv.push_back(Mv{i, from, s, d, model.commBufferOf(i, from, to), sig, phi});
+      mv.push_back(Mv{i, from, s, d, model.commBufferOf(i, from, to), sig, phi,
+                      (long long)model.commBlock(i)});
     }
     if (mv.empty()) return 1;
 
@@ -383,7 +407,7 @@ public:
       u.dev[m.s] += sign * m.sig;
       u.dev[m.d] += sign * (m.sig + m.phi);
       if (m.comm >= 0) {
-        u.comm[m.comm] += sign * m.sig;
+        u.comm[m.comm] += sign * m.blk;
         u.ipc[m.from] += sign;
       }
     };
@@ -418,7 +442,7 @@ public:
         shed(onDev[g], [&]() { return u.dev[g] > room[g]; },
              [&](int a, int b) { return shareOn(mv[a], g) > shareOn(mv[b], g); });
       for (int c = 0; c < C; c++)
-        shed(onComm[c], [&]() { return u.comm[c] > (long long)model.commFree(c); }, bySig);
+        shed(onComm[c], [&]() { return u.comm[c] > model.commRoom(c, headroom); }, bySig);
       for (int p = 0; p < P; p++) {
         const int slots = model.slotsOf(p);
         if (slots > 0) shed(onPe[p], [&]() { return u.ipc[p] > slots; }, bySig);

@@ -954,16 +954,17 @@ void CentralLB::sendDecision(LBMigrateMsg* migrateMsg)
 }
 
 // A batch has landed on this PE once its arrivals are in (MigrationDoneImpl)
-// and, on a GPU build, the transport has freed the payloads this process
-// staged (ckStagedDeviceBlocks): the next batch is planned on the memory they
-// hold. No arrival the barrier does not hold for is made before the last
+// and, on a GPU build, the payloads this process staged have been read and
+// freed (ckStagedDeviceBlocks) and the landing blocks it posted have been
+// unpacked and freed (ckLandingDeviceBlocks): the next batch is planned on the
+// memory they hold. No arrival the barrier does not hold for is made before the last
 // batch (batchDecision). Then this PE's share goes to the PE that holds the
 // batches -- the one that decided, which need not be the next balancer PE.
 void CentralLB::batchLanded(void* lbp)
 {
   CentralLB* lb = (CentralLB*)lbp;
 #if CMK_CUDA
-  if (ckStagedDeviceBlocks() > 0) {
+  if (ckStagedDeviceBlocks() > 0 || ckLandingDeviceBlocks() > 0) {
     CcdCallOnCondition(CcdSCHEDLOOP, batchLanded, lbp);
     return;
   }
