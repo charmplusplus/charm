@@ -10670,7 +10670,9 @@ feature, ``+gpucommbuffer [size]`` specifies the size of the communication buffe
 allocated on each GPU (default is 64MB), and ``+gpuipceventpool`` determines the number of
 device IPC events per PE (default is 16). The size and pool options are
 parsed but ignored, with a note printed on PE 0, unless ``+gpushm`` is also
-given.
+given. A send that finds its process's communication buffer or its PE's
+IPC events all in use goes through the network interface instead, and the
+first such send in a process prints a note.
 
 At startup each process opens the IPC handles of the other processes on its
 host, if it sees their GPUs. Under per-task GPU binding (for example Slurm's

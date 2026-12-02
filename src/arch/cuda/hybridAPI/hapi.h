@@ -336,7 +336,8 @@ bool hapiCuptiTracingActive();
 //               on the device
 //   commFree    under +gpushm, the free bytes of this process's communication
 //               buffer on the device, which a move to another process on the
-//               node is copied into; 0 without +gpushm
+//               node is copied into, counting the blocks receivers have
+//               finished reading as free; 0 without +gpushm
 //   ipcSlots    under +gpushm, the CUDA IPC event slots this PE may spend on
 //               migrations in one batch: three quarters of its slice, since
 //               application sends draw on the same slots; 0 without +gpushm

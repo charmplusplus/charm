@@ -42,6 +42,7 @@
  *    directly performa true device-to-device transfer.
  */
 
+#include <atomic>
 #ifndef _WIN32
 #include <pthread.h>
 #endif
@@ -702,7 +703,10 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
     // here, so copy on the device and release the registration afterwards.
     const bool unknown_dest = (source.dest_pe == CK_DEVICE_DEST_UNKNOWN);
     CkNcpyModeDevice mode = pair_mode;
-    if (unknown_dest && mode == CkNcpyModeDevice::IPC) mode = CkNcpyModeDevice::RDMA;
+    // A sender whose communication buffer was full sent this one by RDMA and
+    // gave it no IPC event slot (CkRdmaDeviceOnSender).
+    if ((unknown_dest || source.event_idx < 0) && mode == CkNcpyModeDevice::IPC)
+      mode = CkNcpyModeDevice::RDMA;
     if (!unknown_dest && CmiNodeOf(source.dest_pe) != CmiMyNode()) {
       CmiPrintf("PE %d (process %d) received a device buffer the sender (PE %d) "
                 "addressed to PE %d (process %d)\n",
@@ -780,13 +784,17 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
   }
 }
 
-// Reclaims IPC events whose transfers have completed, then hands out a free
-// one. Two events are used per message:
+// Whether this process has printed that a send fell back to RDMA.
+static std::atomic<bool> commBufferFallbackReported{false};
+
+// Hands out a free IPC event pair from this PE's slice of the pool, for the
+// block at comm_offset. Two events are used per message:
 //   1) recorded by the sender after 'source buffer -> device comm buffer'.
 //      The receiver waits on it before starting its own copy.
 //   2) recorded by the receiver after 'device comm buffer -> dest buffer'.
-//      The sender polls it to know when the comm-buffer block is reusable.
-// Returns -1 when the pool is exhausted.
+//      The sender polls it (hapiReclaimCommBlocks) to know when the
+//      comm-buffer block is reusable.
+// Returns -1 when the slice is exhausted.
 static int findFreeIpcEvent(DeviceManager* dm, const size_t comm_offset, int cpv_my_device_id) {
   GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
   int pool_size = csv_gpu_manager.hapi_ipc_event_pool_size_pe;
@@ -795,33 +803,6 @@ static int findFreeIpcEvent(DeviceManager* dm, const size_t comm_offset, int cpv
     csv_gpu_manager.device_count * CmiMyNodeRankLocal() + cpv_my_device_id;
   hapi_ipc_device_info& my_device_info =
     csv_gpu_manager.hapi_ipc_device_infos[my_device_index];
-
-  // Free IPC events that are complete
-  // TODO: Don't do this every time but only when the event pool is somewhat empty
-  for (int i = pool_start; i < pool_start + pool_size; i++) {
-    int& event_flag = my_device_info.event_pool_flags[i];
-    hapiEvent_t& ev = my_device_info.dst_event_pool[i];
-    size_t& buff_offset = my_device_info.event_pool_buff_offsets[i];
-    if (event_flag == 0) continue;
-
-    // Only worth querying once the receiver says it has issued its copy
-    hapi_ipc_event_shared* shm_event_shared =
-      (hapi_ipc_event_shared*)((char*)csv_gpu_manager.shm_ptr
-          + csv_gpu_manager.shm_chunk_size * my_device_index
-          + sizeof(hapiIpcMemHandle_t)) + i;
-    if (!__atomic_load_n(&shm_event_shared->dst_flag, __ATOMIC_ACQUIRE)) continue;
-
-    if (hapiEventQuery(ev) == hapiSuccess) {
-      // The receiver is done reading, so the block can go back to the allocator
-      if (event_flag != 1) {
-        CkAbort("Retrieved hapiSuccess for a free IPC event");
-      }
-      dm->free_comm_buffer(buff_offset);
-
-      event_flag = 0;
-      __atomic_store_n(&shm_event_shared->dst_flag, 0, __ATOMIC_RELEASE);
-    }
-  }
 
   for (int i = pool_start; i < pool_start + pool_size; i++) {
     int& event_flag = my_device_info.event_pool_flags[i];
@@ -886,28 +867,41 @@ void CkRdmaDeviceOnSender(int dest_pe, int numops, CkDeviceBuffer** buffers) {
 #if CMK_SMP
       CmiLock(dm->lock);
 #endif
+      hapiReclaimCommBlocks(dm, false);
       void* alloc_comm_buffer;
       if (is_lb_buffer) {
         alloc_comm_buffer = const_cast<void*>(buffers[i]->ptr);
       } else {
         alloc_comm_buffer = dm->alloc_comm_buffer(buffers[i]->cnt);
         if (alloc_comm_buffer == nullptr) {
-          CkAbort("PE %d, device %d: Not enough memory on device communication buffer (%zu free)",
-              CkMyPe(), dm->global_index, dm->get_comm_buffer_free_size());
+          hapiReclaimCommBlocks(dm, true);
+          alloc_comm_buffer = dm->alloc_comm_buffer(buffers[i]->cnt);
         }
       }
-      buffers[i]->comm_offset = (char*)alloc_comm_buffer - (char*)dm->comm_buffer->base_ptr;
-      buffers[i]->device_idx = csv_gpu_manager.device_count * CmiMyNodeRankLocal() + cpv_my_device_id;
-      buffers[i]->event_idx = findFreeIpcEvent(dm, buffers[i]->comm_offset, cpv_my_device_id);
-      // FIXME: Instead of aborting, we could create IPC events on demand
-      // (though they cannot then be shared through the shared memory region
-      // allocated at init time)
-      if (buffers[i]->event_idx == -1) {
-        CkAbort("GPU IPC event pool empty");
+      int event_idx = -1;
+      if (alloc_comm_buffer != nullptr) {
+        buffers[i]->comm_offset = (char*)alloc_comm_buffer - (char*)dm->comm_buffer->base_ptr;
+        event_idx = findFreeIpcEvent(dm, buffers[i]->comm_offset, cpv_my_device_id);
+        if (event_idx == -1 && !is_lb_buffer) dm->free_comm_buffer(buffers[i]->comm_offset);
       }
 #if CMK_SMP
       CmiUnlock(dm->lock);
 #endif
+      if (event_idx == -1) {
+        // The communication buffer or this PE's event slots are full: this
+        // buffer goes by RDMA, as to another host. The receiver reads a
+        // buffer without an event slot that way.
+        if (!commBufferFallbackReported.exchange(true))
+          CkPrintf("HAPI> PE %d: device communication buffer or IPC event slots full; "
+                   "such sends go by RDMA (reported once)\n", CkMyPe());
+        buffers[i]->event_idx = -1;
+        hapiCheck(hapiStreamSynchronize(buffers[i]->hapi_stream));
+        deviceNcpyBufferInit(buffers[i]->lci_ncpy_buffer, buffers[i]->ptr, buffers[i]->cnt, nullptr);
+        buffers[i]->ack_id = deviceMintAck(buffers[i]->lci_ncpy_buffer, buffers[i]->cb);
+        continue;
+      }
+      buffers[i]->device_idx = csv_gpu_manager.device_count * CmiMyNodeRankLocal() + cpv_my_device_id;
+      buffers[i]->event_idx = event_idx;
 
       if (!is_lb_buffer) {
         hapiCheck(hapiMemcpyAsync(alloc_comm_buffer, buffers[i]->ptr, buffers[i]->cnt,

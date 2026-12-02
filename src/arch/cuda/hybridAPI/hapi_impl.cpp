@@ -3143,6 +3143,28 @@ int hapiMyDeviceTotalSMs() {
   return dm.multi_processor_count;
 }
 
+void hapiReclaimCommBlocks(DeviceManager* dm, bool all_pes) {
+  GPUManager& gm = CsvAccess(gpu_manager);
+  const int device_index = gm.device_count * CmiMyNodeRankLocal() + CpvAccess(my_device_id);
+  hapi_ipc_device_info& info = gm.hapi_ipc_device_infos[device_index];
+  const int slice = gm.hapi_ipc_event_pool_size_pe;
+  const int begin = all_pes ? 0 : CmiMyRank() * slice;
+  const int end = all_pes ? (int)info.event_pool_flags.size() : begin + slice;
+  hapi_ipc_event_shared* shared = (hapi_ipc_event_shared*)((char*)gm.shm_ptr
+      + gm.shm_chunk_size * device_index + sizeof(hapiIpcMemHandle_t));
+  for (int i = begin; i < end; i++) {
+    int& flag = info.event_pool_flags[i];
+    if (flag == 0) continue;
+    // Only worth querying once the receiver says it has issued its copy
+    if (!__atomic_load_n(&shared[i].dst_flag, __ATOMIC_ACQUIRE)) continue;
+    if (hapiEventQuery(info.dst_event_pool[i]) == hapiSuccess) {
+      dm->free_comm_buffer(info.event_pool_buff_offsets[i]);
+      flag = 0;
+      __atomic_store_n(&shared[i].dst_flag, 0, __ATOMIC_RELEASE);
+    }
+  }
+}
+
 void hapiLBDeviceMemory(size_t* devFree, size_t* commFree, int* ipcSlots) {
   GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
   size_t freeMem = 0, totalMem = 0;
@@ -3152,8 +3174,19 @@ void hapiLBDeviceMemory(size_t* devFree, size_t* commFree, int* ipcSlots) {
   *ipcSlots = 0;
   if (csv_gpu_manager.use_shm) {
     auto it = csv_gpu_manager.device_map.find(CmiMyPe());
-    if (it != csv_gpu_manager.device_map.end() && it->second != nullptr)
-      *commFree = it->second->get_comm_buffer_free_size();
+    if (it != csv_gpu_manager.device_map.end() && it->second != nullptr) {
+      // The other PEs of the process allocate and free under the lock while
+      // the statistics are built. Blocks already read count as free.
+      DeviceManager* dm = it->second;
+#if CMK_SMP
+      CmiLock(dm->lock);
+#endif
+      hapiReclaimCommBlocks(dm, true);
+      *commFree = dm->get_comm_buffer_free_size();
+#if CMK_SMP
+      CmiUnlock(dm->lock);
+#endif
+    }
     const int slice = csv_gpu_manager.hapi_ipc_event_pool_size_pe;
     *ipcSlots = slice >= 4 ? slice * 3 / 4 : (slice > 0 ? 1 : 0);
   }
