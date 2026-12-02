@@ -18,8 +18,7 @@ ProcArray::ProcArray(BaseLB::LDStats *stats) {
   const int numPes = stats->procs.size();
   // fill the processor array
   procs.resize(numPes);
-  availPeMap.clear();
-  availPeMap.reserve(numPes);
+  availProcSize = 0;
 
   // Loop through the LDStats structure, copying data into this array and calculating
   //   the average 'totalLoad' of all the PEs
@@ -30,24 +29,10 @@ ProcArray::ProcArray(BaseLB::LDStats *stats) {
     procs[pe].setTotalLoad(stats->procs[pe].total_walltime - stats->procs[pe].idletime);
     procs[pe].available = stats->procs[pe].available;
     avgLoad += procs[pe].getTotalLoad();
-    // availPeMap[k] is the PE that the k-th available processor is. A graph
-    // partitioner numbers its parts 0..availProcSize-1 over the available PEs
-    // only, and reassignPeMapToAvailable turns a part number back into a real
-    // PE by indexing this. It used to be filled the other way round -- PE to
-    // running index -- with a second stray increment on every unavailable PE,
-    // and then truncated to availProcSize. With every PE available that is the
-    // identity and works; with even one unavailable it hands back the wrong PE
-    // or the -1 fill, and -1 goes on to setNewPe as a migration destination.
-    if (procs[pe].available) availPeMap.push_back(pe);
+    if (procs[pe].available) availProcSize++;
 //		CkPrintf("PE%d overhead:%f totalLoad:%f \n",pe,procs[pe].overhead(),procs[pe].totalLoad());
   }
-  availProcSize = availPeMap.size();
   avgLoad /= numPes;
-}
-
-void ProcArray::reassignPeMapToAvailable(std::vector<int32_t> &pemap) {
-  for (int i = 0; i < pemap.size(); i++)
-    pemap[i] = availPeMap[pemap[i]];
 }
 
 void ProcArray::resetTotalLoad() {

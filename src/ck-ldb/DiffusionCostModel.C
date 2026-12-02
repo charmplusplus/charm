@@ -1,15 +1,9 @@
-// Implementation of the cost-model config loader and tier resolution.
-// Compiled into libck, since MetisLB prices its edge cut from the same table
-// DiffusionLB prices its moves from and the two are separate modules. The
-// standalone lbsim still includes it textually after the header; the guards
-// make that harmless.
+// The transfer-cost table's loader and tier resolution. Compiled into libck:
+// MetisLB, a separate module, prices its edge cut from it.
 
 #include "DiffusionCostModel.h"
 #include <string>
 #include "charm++.h"
-#if CMK_GPU
-#include "hapi.h"
-#endif
 
 const char* DiffusionCostConfig::tierName(DiffusionTier t)
 {
@@ -24,139 +18,17 @@ const char* DiffusionCostConfig::tierName(DiffusionTier t)
   }
 }
 
-// Devices per physical host, and hence which device a PE drives. Taken from the
-// config file rather than probed: the balancer runs on every PE but can only ask
-// CUDA about its own device, and the calibration benchmark that wrote the file
-// measured this very machine. Zero means "not stated", in which case the
-// same-GPU/cross-GPU distinction cannot be drawn and the cross-GPU tier is used
-// -- the common one-device-per-process layout, and the more expensive of the two,
-// so an unstated layout errs toward leaving objects where they are.
-static int diffCfgDevicesPerHost = 0;
-
-// The device this PE drives, from the runtime (hapiMyDevice() carries it in
-// its low 32 bits); -1 without a GPU build.
-static int diffMyDevice()
-{
-#if CMK_GPU
-  return (int)(hapiMyDevice() & 0xffffffffu);
-#else
-  return -1;
-#endif
-}
-
-static int diffDeviceOfPe(int pe)
-{
-  // The runtime's own mapping for this PE; for any other PE, the block map the
-  // config file's devices_per_host implies.
-  if (pe == CkMyPe()) {
-    const int d = diffMyDevice();
-    if (d >= 0) return d;
-  }
-  if (diffCfgDevicesPerHost <= 0) return -1;
-  const int host = CmiPhysicalNodeID(pe);
-  const int pesHere = CmiNumPesOnPhysicalNode(host);
-  if (pesHere <= 0) return -1;
-  // The same block map HAPI applies from PE-rank to device, lifted to the host.
-  return (CmiPhysicalRank(pe) * diffCfgDevicesPerHost) / pesHere;
-}
-
-DiffusionTier DiffusionCostConfig::tierBetween(int pe1, int pe2)
-{
-  if (!CmiPeOnSamePhysicalNode(pe1, pe2)) return DIFF_TIER_INTER_NODE;
-  const int d1 = diffDeviceOfPe(pe1), d2 = diffDeviceOfPe(pe2);
-  if (CmiNodeOf(pe1) == CmiNodeOf(pe2))
-  {
-    // One process: a memcpy on one device, a peer copy between two of its devices. An unknown
-    // device (no mapping yet) is taken as the same one, the historical answer.
-    return (d1 >= 0 && d2 >= 0 && d1 != d2) ? DIFF_TIER_INTRA_PROCESS_PEER
-                                            : DIFF_TIER_INTRA_PROCESS;
-  }
-  if (d1 >= 0 && d1 == d2) return DIFF_TIER_IPC_SAME_GPU;
-  return DIFF_TIER_IPC_CROSS_GPU;
-}
-
+// The tier between two PEs, from their device identities
+// (ProcStats::gpu_device_id). A PE beyond this run's (+LBSimProcs) has no
+// place in the topology here, and is priced at the network.
 DiffusionTier DiffusionCostConfig::tierBetween(int pe1, int pe2, uint64_t dev1, uint64_t dev2)
 {
-  if (!CmiPeOnSamePhysicalNode(pe1, pe2)) return DIFF_TIER_INTER_NODE;
+  if (pe1 < 0 || pe2 < 0 || pe1 >= CmiNumPes() || pe2 >= CmiNumPes() ||
+      !CmiPeOnSamePhysicalNode(pe1, pe2))
+    return DIFF_TIER_INTER_NODE;
   if (CmiNodeOf(pe1) == CmiNodeOf(pe2))
     return (dev1 != dev2) ? DIFF_TIER_INTRA_PROCESS_PEER : DIFF_TIER_INTRA_PROCESS;
   return (dev1 == dev2) ? DIFF_TIER_IPC_SAME_GPU : DIFF_TIER_IPC_CROSS_GPU;
-}
-
-// The name of the device this PE drives, for choosing a built-in table; empty
-// without a GPU build.
-static std::string diffDeviceName()
-{
-#if CMK_GPU
-  const int d = diffMyDevice();
-  if (d >= 0)
-  {
-    hapiDeviceProp prop;
-    if (hapiGetDeviceProperties(&prop, d) == hapiSuccess) return prop.name;
-  }
-#endif
-  return std::string();
-}
-
-bool DiffusionCostConfig::loadBuiltin(const char* why)
-{
-  diffCfgDevicesPerHost = 4;
-  const std::string dev = diffDeviceName();
-  const char* which;
-  if (dev.find("A100") != std::string::npos)
-  {
-    // benchmarks/charm++/cuda/gpudirect/lbcalib/lbcost.a100.2n.chan.conf (job 23637513,
-    // 2026-11-07, gpua010 and gpua029: A100-SXM4-40GB x4 per host, every pair on four
-    // NVLink lanes, Slingshot between hosts; 8 PEs, 64 B .. 4 MB tiers, 200 timed
-    // iterations).
-    which = "Delta A100, lbcalib by channels 2026-11-07";
-    tier[DIFF_TIER_INTRA_PROCESS].alpha = 3.539371984e-05;
-    tier[DIFF_TIER_INTRA_PROCESS].beta = 9.644288548e-12;
-    tier[DIFF_TIER_IPC_SAME_GPU].alpha = 3.539371984e-05;
-    tier[DIFF_TIER_IPC_SAME_GPU].beta = 9.644288548e-12;
-    tier[DIFF_TIER_IPC_CROSS_GPU].alpha = 3.539371984e-05;
-    tier[DIFF_TIER_IPC_CROSS_GPU].beta = 9.644288548e-12;
-    tier[DIFF_TIER_INTRA_PROCESS_PEER] = tier[DIFF_TIER_IPC_CROSS_GPU];
-    tier[DIFF_TIER_INTER_NODE].alpha = 2.203699425e-05;
-    tier[DIFF_TIER_INTER_NODE].beta = 5.175327229e-11;
-    migrateAlpha = 2.219108047e-05;
-    migrateBetaHost = 3.389214890e-10;
-    migrateBetaDevice = 1.800491336e-11;
-  }
-  else
-  {
-    // benchmarks/charm++/cuda/gpudirect/lbcalib/lbcost.a40.2n.chan2.conf (job 23637512,
-    // 2026-11-07, gpub011 and gpub095: A40 x4 per host on PCIe, Slingshot between
-    // hosts; 8 PEs, 64 B .. 4 MB tiers, 200 timed iterations). alpha seconds per message, beta seconds per byte. The
-    // intra-process tiers were not measured and take the cross-GPU IPC figures, as
-    // load() does for a file without them. This is the table for the A40 nodes
-    // and the default for any other device.
-    which = "Delta A40, lbcalib by channels 2026-11-07";
-    tier[DIFF_TIER_INTRA_PROCESS].alpha = 3.435739021e-05;
-    tier[DIFF_TIER_INTRA_PROCESS].beta = 3.953828829e-11;
-    tier[DIFF_TIER_IPC_SAME_GPU].alpha = 3.435739021e-05;
-    tier[DIFF_TIER_IPC_SAME_GPU].beta = 3.953828829e-11;
-    tier[DIFF_TIER_IPC_CROSS_GPU].alpha = 3.435739021e-05;
-    tier[DIFF_TIER_IPC_CROSS_GPU].beta = 3.953828829e-11;
-    tier[DIFF_TIER_INTRA_PROCESS_PEER] = tier[DIFF_TIER_IPC_CROSS_GPU];
-    tier[DIFF_TIER_INTER_NODE].alpha = 2.031688685e-05;
-    tier[DIFF_TIER_INTER_NODE].beta = 5.491234402e-11;
-    migrateAlpha = 2.335390015e-05;
-    migrateBetaHost = 3.297443444e-10;
-    migrateBetaDevice = 4.707438766e-11;
-  }
-  calibrated = true;
-  if (CkMyPe() == 0)
-    CkPrintf("CharmLB> transfer-cost model: built-in table (%s) for device \"%s\"%s%s; "
-             "+LBCostConfig <file> overrides it\n", which, dev.empty() ? "unknown" : dev.c_str(),
-             why ? " " : "", why ? why : "");
-  return true;
-}
-
-void DiffusionCostConfig::loadDefault(const char* path)
-{
-  if (path != NULL && path[0] != '\0' && load(path)) return;
-  loadBuiltin(path != NULL && path[0] != '\0' ? "because the named file did not load" : NULL);
 }
 
 bool DiffusionCostConfig::load(const char* path)
@@ -169,8 +41,7 @@ bool DiffusionCostConfig::load(const char* path)
   {
     if (CkMyPe() == 0)
       CkPrintf("CharmLB> transfer-cost model: cannot open '%s'; running "
-               "without a cost model (every quota-driven move is accepted, as "
-               "before).\n",
+               "without one.\n",
                path);
     return false;
   }
@@ -202,7 +73,6 @@ bool DiffusionCostConfig::load(const char* path)
       continue;
     }
 
-    if (strcmp(key, "devices_per_host") == 0) { diffCfgDevicesPerHost = (int)val; continue; }
     if (strcmp(key, "migrate_alpha") == 0) { migrateAlpha = val; seenMigAlpha = true; continue; }
     if (strcmp(key, "migrate_beta_host") == 0) { migrateBetaHost = val; seenMigHost = true; continue; }
     if (strcmp(key, "migrate_beta_device") == 0) { migrateBetaDevice = val; seenMigDev = true; continue; }
@@ -223,9 +93,9 @@ bool DiffusionCostConfig::load(const char* path)
   }
   fclose(f);
 
-  // Tables written before the peer tier existed do not name it. A same-process peer copy crosses
-  // the same PCIe link as a cross-process cross-GPU transfer, so that tier stands in until
-  // lbcalib measures it (the loader still insists on the cross-GPU tier itself below).
+  // A table that does not name the peer tier: a same-process peer copy crosses the same link as
+  // a cross-process cross-GPU transfer, so that tier stands in (the loader still insists on the
+  // cross-GPU tier itself below).
   const bool peerGiven = seen[DIFF_TIER_INTRA_PROCESS_PEER][0] && seen[DIFF_TIER_INTRA_PROCESS_PEER][1];
   if (!peerGiven)
   {
@@ -255,14 +125,18 @@ bool DiffusionCostConfig::load(const char* path)
   if (CkMyPe() == 0)
   {
     CkPrintf("CharmLB> transfer-cost model loaded from '%s'"
-             " (devices_per_host=%d, placement lifetime %.1f intervals)\n",
-             path, diffCfgDevicesPerHost, placementLifetimeIntervals);
+             " (placement lifetime %.1f intervals)\n",
+             path, placementLifetimeIntervals);
     if (!peerGiven)
-      CkPrintf("CharmLB>   intra_process_peer not in the table: priced as ipc_cross_gpu until "
-               "lbcalib measures it\n");
+      CkPrintf("CharmLB>   intra_process_peer not in the table: priced as ipc_cross_gpu\n");
     for (int t = 0; t < DIFF_TIER_COUNT; t++)
       CkPrintf("CharmLB>   %-14s alpha=%.6es beta=%.6es/byte\n",
                tierName((DiffusionTier)t), tier[t].alpha, tier[t].beta);
   }
   return true;
+}
+
+void DiffusionCostConfig::loadDefault(const char* path)
+{
+  if (path != NULL && path[0] != '\0') load(path);
 }

@@ -3121,30 +3121,56 @@ infrastructure:
   It partitions in two levels: first across GPU groups (the PEs that share
   a device; on a build without GPUs every PE is in one group), on whichever
   load dimension binds the step, host time or device time, with the
-  objects' device memory as a constraint; then over the PEs of each group
-  on host time. Non-migratable objects count as fixed load on their PE. A
-  new mapping is applied only when it pays: the step's bound (the load of
+  objects' device memory as a constraint; each group's share is one
+  device's worth of device time and its PEs' worth of host time. Then over
+  the PEs of each group on host time, after which objects move from the
+  busiest PE of a group to the least busy while that lowers the busier of
+  the two. Non-migratable objects count as fixed load on their PE.
+
+  A new mapping is applied only when it pays: the step's bound (the load of
   the busiest resource) must fall by at least ``+LBMetisMinGain`` (a
-  fraction of the bound, default 0.03), the
-  communication cut across groups may not rise by more than
-  ``+LBMetisMaxCutRise`` (a fraction of the current cut, default 0), and
-  the migration cost is charged against the gain. Cross-group edges are
-  priced from a transfer-cost table (``+LBCostConfig <file>``, otherwise a
-  built-in table chosen by device). The new parts are renamed to the PEs
-  they overlap most, so a nearly unchanged partition moves few objects
-  (``+LBMetisNoRemap`` turns this off). Host weights are message counts
-  when some object carries device load and host time otherwise
-  (``+LBMetisHostByMsgs`` or ``+LBMetisHostByTime`` forces either);
-  ``+LBMetisHostTight`` holds the host dimension within 1.1 of an even
-  spread. ``+LBDiffusionGpuDim`` or ``+LBDiffusionHostDim`` forces the
-  balanced dimension, and ``+LBLoadVectorAbove`` (default 0.5) sets how
-  little slack the other dimension must have before both are balanced.
+  fraction of the bound, default 0.03). Without a transfer-cost table the
+  communication cut across groups, in bytes, may also not rise by more
+  than ``+LBMetisMaxCutRise`` (a fraction of the current cut, default 0).
+  With one (``+LBCostConfig <file>``) the communication and the migrations
+  are priced into the bound instead: each edge cut between two PEs is
+  charged to both, at the tier the two PEs make (one process, two processes
+  sharing a device, two devices on one host, or two hosts), and each
+  migration to the PE it leaves, divided by the intervals the placement is
+  expected to last. The file has one ``key = value`` per line:
+  ``<tier>_alpha`` (seconds per message) and ``<tier>_beta`` (seconds per
+  byte) for the tiers ``intra_process``, ``intra_process_peer`` (optional),
+  ``ipc_same_gpu``, ``ipc_cross_gpu`` and ``inter_node``;
+  ``migrate_alpha``, ``migrate_beta_host`` and ``migrate_beta_device``; and
+  optionally ``placement_lifetime_intervals`` (default 4). A mapping that
+  moves objects off PEs that are no longer available is applied whatever
+  it saves. With ``+LBDebug`` MetisLB prints the bound, the cut and its
+  verdict each step.
+
+  The new parts are renamed to the PEs they overlap most, so a nearly
+  unchanged partition moves few objects (``+LBMetisNoRemap`` turns this
+  off). Host weights are message counts when some object carries device
+  load and host time otherwise (``+LBMetisHostByMsgs`` or
+  ``+LBMetisHostByTime`` forces either); ``+LBMetisHostTight`` holds the
+  host dimension within 1.1 of an even spread. ``+LBDiffusionGpuDim`` or
+  ``+LBDiffusionHostDim`` forces the balanced dimension, and
+  ``+LBLoadVectorAbove`` (default 0.5) sets how little slack the other
+  dimension must have before both are balanced.
+
   An object's device memory is what it declares with
   ``setGPUPupSize(bytes)`` in each interval before it joins the step (the
   declaration is cleared with the loads), or, under ``+MetaLB``, the bytes
   its ``pup`` moves with ``PUP::PUPMode::DEVICE``, measured when it joins;
-  an object with neither counts as holding none. The same figure decides,
-  on a GPU build, whether a CentralLB decision is executed in batches.
+  an object with neither counts as holding none. On a GPU build every
+  CentralLB decision is held to the device memory its moves need: a move
+  stages the object's device bytes on the source device and lands them on
+  the destination device, where the object unpacks into memory of its own,
+  and between two processes on one node under ``+gpushm`` it also copies
+  them into the source process's communication buffer and holds one of the
+  source PE's IPC event slots. Moves that would overfill a device are
+  refused, the rest run in batches that each fit, and an object that joined
+  with ``AtSync(0)`` or ``AtSyncStart(0)`` moves in the last batch.
+  ``+LBForceBatches <k>`` runs every decision in ``k`` batches, for tests.
 
 - **ScotchLB**: Uses the `SCOTCH
   <http://www.labri.fr/perso/pelegrin/scotch/>`__ library for

@@ -47,6 +47,10 @@ LBS += RotateLB,+balancer,DummyLB,+LBLoop:-expect,rotate/dummy/rotate
 # every element has called AtSync.
 LBS += GreedyLB:-expect,improve,-manual,1
 LBS += MetisLB:-expect,improve,-tol,1.5,-manual,1
+# MetisLB with every 16th element fixed, at a tolerance that sees one element
+# over on a PE: METIS's partition alone is within its own tolerance there.
+LBS += MetisLB:-expect,improve,-tol,1.02,-profile,uniform
+LBS += MetisLB:-expect,improve,-tol,1.05,-profile,ramp
 # A decision run in batches (+LBForceBatches), decided on PE 1 (+LBCentPE),
 # which holds the batches, with and without +LBAsync.
 LBS += GreedyRefineCentralGPULB,+LBForceBatches,3,+LBCentPE,1:-expect,improve

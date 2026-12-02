@@ -23,15 +23,22 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <set>
 #include <unordered_map>
 #include <metis.h>
 
 extern int quietModeRequested;
 
+static void metisReadOptions();
+
 static void lbinit()
 {
   LBRegisterBalancer<MetisLB>("MetisLB", "Use Metis(tm) to partition object graph");
   LBTurnCommOn();
+  // The +LBMetis* options, read here: an initnode call runs before the runtime
+  // checks argv for options nothing parsed, and before the application sees
+  // argv, which a constructor would not.
+  metisReadOptions();
 }
 
 // +LBMetisHostTight: hold the host dimension to 1.1 of its even spread, as a
@@ -86,14 +93,22 @@ static bool metisHostByMsgs(const BaseLB::LDStats* stats)
 #endif
   return false;
 }
+// Where a PE is, as this run knows it: under +LBSimProcs a PE beyond the
+// run's own has no place in its topology, and is given a process and a host
+// of its own.
+static int metisProcOf(int pe) { return (pe >= 0 && pe < CmiNumPes()) ? CmiNodeOf(pe) : -1 - pe; }
+static int metisHostOf(int pe)
+{
+  return (pe >= 0 && pe < CmiNumPes()) ? CmiPhysicalNodeID(pe) : -1 - pe;
+}
+static bool metisSameHost(int a, int b) { return metisHostOf(a) == metisHostOf(b); }
+
 static bool metisRemapOn();
 static double metisMinGain();
 static double metisMaxCutRise();
 
-// The transfer-cost table, loaded once per process. Choosing the built-in
-// table asks HAPI which device this PE drives, which only a PE's own thread
-// can do, so the constructors load it and work(), which may run on the LB
-// helper thread, only reads it.
+// The transfer-cost table (+LBCostConfig), loaded once per process by the
+// constructors; work(), which may run on the LB helper thread, only reads it.
 static const DiffusionCostConfig& metisCostConfig()
 {
   static const DiffusionCostConfig cfg = [] {
@@ -118,16 +133,6 @@ MetisLB::MetisLB(const CkLBOptions& opt) : CBase_MetisLB(opt)
   // loaded: safe on the LB helper thread.
   strategyOffThreadOk = true;
   metisCostConfig();
-  // Read the options now, at startup. Converse removes an option from argv
-  // when it is read, and reading +LBMetisStickiness lazily at the first
-  // balance left its value in argv for the application to parse: leanmd took
-  // the 0.5 as one of its positional arguments, zeroed its balancing period,
-  // and died of a divide by zero in its step test (SIGFPE in Cell::_if_7).
-  metisRemapOn();
-  metisMinGain();
-  metisMaxCutRise();
-  metisHostTight();
-  metisHostWeightFlag();
   // A partitioner is only as good as its edges. Communication instrumentation
   // is off by default, and MetisLB run on its own had been partitioning a
   // graph with no edges at all (every cut reported 0.0): its output was an
@@ -136,6 +141,16 @@ MetisLB::MetisLB(const CkLBOptions& opt) : CBase_MetisLB(opt)
   LBTurnCommOn();
   if (CkMyPe() == 0 && !quietModeRequested)
     CkPrintf("CharmLB> MetisLB created.\n");
+}
+
+// Every +LBMetis* option, read once per process (each reader keeps its value).
+static void metisReadOptions()
+{
+  metisRemapOn();
+  metisMinGain();
+  metisMaxCutRise();
+  metisHostTight();
+  metisHostWeightFlag();
 }
 
 // ---- scratch-remap: relabel the parts for overlap --------------------------------
@@ -147,12 +162,9 @@ MetisLB::MetisLB(const CkLBOptions& opt) : CBase_MetisLB(opt)
 // without touching the partition itself; only parts with equal target shares
 // may exchange labels, so the balance is exactly what METIS produced. This is
 // the remap half of Schloegel, Karypis and Kumar's scratch-remap, and it is
-// what makes a from-scratch partition a repartitioner for a large
-// perturbation. Measured on a 128x128 stencil over 256 nodes with a 12x hot
-// disc: one step from 4.49x to 1.12x with 67% of the objects moving once,
-// where diffusion took eight steps and five times the migrations to 1.9x.
-// Off with +LBMetisNoRemap. Read once per process, since Converse removes an
-// option from argv when it is read and every PE of a process shares one argv.
+// what makes a from-scratch partition a repartitioner. Off with
+// +LBMetisNoRemap. Read once per process, since Converse removes an option
+// from argv when it is read and every PE of a process shares one argv.
 static bool metisRemapOn()
 {
   static const bool on = []() {
@@ -176,9 +188,9 @@ static bool metisRemapOn()
 static double metisMinGain()
 {
   static const double frac = []() {
-    // 3% of the current bound: MetisLB's decision is priced (communication and
-    // migration included), so a small real fall is worth taking; sph3d's 10-20%
-    // drift was missed at 10% (2026-10-08). DiffusionLB keeps its own floor.
+    // 3% of the current bound: the decision is priced when a cost table is
+    // given (communication and migration included), so a small real fall is
+    // worth taking.
     double f = 0.03;
     CmiGetArgDoubleDesc(CkGetArgv(), "+LBMetisMinGain", &f,
                         "MetisLB: least fall in the step bound, as a fraction of the current "
@@ -189,22 +201,14 @@ static double metisMinGain()
 }
 
 // How much a new mapping may raise the cross-group cut, as a fraction of the
-// current cut, and still be applied. Zero by default: a repartition must not
-// cost locality. METIS partitions from scratch under a balance constraint and
-// minimises the cut it makes, not the cut it adds; against a placement that
-// is already local it reaches its balance by moving objects away from what
-// they talk to, and the step pays for that on every step afterwards. Measured
-// 14 Sep 2026 on leanmd 8x8x8 (computes tied to immovable cells, initial
-// placement local): five Metis partitions raised the cross-GPU cut 20-118%
-// and ran 235-367 ms/step, the one that doubled it slowest, while
-// DiffusionLB, which balances by flipping the computes that already cross,
-// ran 231. The bound gate above cannot see this: it is a maximum over
-// resources, the cut lands as a per-PE sum far below the busiest GPU, and
-// the busiest GPU is not what holds a latency-bound step open. Where the
-// current placement is the bad one (sph2d's initial layout) the partition
-// cuts far less than before and passes. Refused, a step moves nothing and
-// the next balancer in the +balancer list (DiffusionLB) takes the next one.
-// +LBMetisMaxCutRise overrides.
+// current cut, and still be applied, when no cost table prices the cut. Zero
+// by default: a repartition must not cost locality. METIS partitions from
+// scratch under a balance constraint and minimises the cut it makes, not the
+// cut it adds; against a placement that is already local it reaches its
+// balance by moving objects away from what they talk to, and every later step
+// pays for that. The bound the floor judges cannot see it: a maximum over
+// resources, against which the cut lands as a per-PE sum. Refused, a step
+// moves nothing. +LBMetisMaxCutRise overrides.
 static double metisMaxCutRise()
 {
   static const double frac = []() {
@@ -230,12 +234,16 @@ static double metisMaxCutRise()
 // most that fraction of a share, inside the 10% it was allowed anyway.
 static const double kRelabelShareTolerance = 0.05;
 
+// What giving a part a label is worth, per part: label -> weight. Sparse, as
+// only the labels a part's vertices touch carry any: a dense parts x labels
+// matrix is P^2 doubles when the parts are every PE of a build without a GPU.
+typedef std::vector<std::map<int, double>> LabelOverlap;
+
 // The greedy assignment both relabels share: overlap[part][label] is what
 // giving `part` the name `label` is worth -- how many of its vertices carry
 // that label now (relabelForOverlap), or how much traffic its vertices have
 // with the fixed objects under that label (the anchored partition in work()).
-static std::vector<int> relabelByWeight(const std::vector<std::vector<double>>& overlap,
-                                        int nparts,
+static std::vector<int> relabelByWeight(const LabelOverlap& overlap, int nparts,
                                         const std::vector<std::vector<double>>& target)
 {
   auto sameShare = [&](int a, int b) {
@@ -250,9 +258,10 @@ static std::vector<int> relabelByWeight(const std::vector<std::vector<double>>& 
   };
   struct Pair { double n; int part, label; };
   std::vector<Pair> pairs;
-  for (int p = 0; p < nparts; p++)
-    for (int l = 0; l < nparts; l++)
-      if (overlap[p][l] > 0.0 && sameShare(p, l)) pairs.push_back(Pair{overlap[p][l], p, l});
+  for (int p = 0; p < nparts && p < (int)overlap.size(); p++)
+    for (const auto& lw : overlap[p])
+      if (lw.second > 0.0 && lw.first >= 0 && lw.first < nparts && sameShare(p, lw.first))
+        pairs.push_back(Pair{lw.second, p, lw.first});
   std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) {
     if (a.n != b.n) return a.n > b.n;
     if (a.part != b.part) return a.part < b.part;
@@ -266,32 +275,43 @@ static std::vector<int> relabelByWeight(const std::vector<std::vector<double>>& 
       sigma[pr.part] = pr.label;
       used[pr.label] = 1;
     }
-  // What is left keeps its own number where it can, else takes any free label
-  // of equal share; one always exists, since parts and labels are one set.
+  // What is left keeps its own number where it can, else takes the free label
+  // nearest its share, of equal share if one is near, else any; one always
+  // exists, since parts and labels are one set.
   for (int p = 0; p < nparts; p++)
     if (sigma[p] < 0 && !used[p])
     {
       sigma[p] = p;
       used[p] = 1;
     }
+  auto key = [&](int l) { return target[l].empty() ? 0.0 : target[l][0]; };
+  std::set<std::pair<double, int>> freeLabels;
+  for (int l = 0; l < nparts; l++)
+    if (!used[l]) freeLabels.insert(std::make_pair(key(l), l));
   for (int p = 0; p < nparts; p++)
-    if (sigma[p] < 0)
-      for (int l = 0; l < nparts; l++)
-        if (!used[l] && sameShare(p, l))
-        {
-          sigma[p] = l;
-          used[l] = 1;
-          break;
-        }
-  for (int p = 0; p < nparts; p++)
-    if (sigma[p] < 0)
-      for (int l = 0; l < nparts; l++)
-        if (!used[l])
-        {
-          sigma[p] = l;
-          used[l] = 1;
-          break;
-        }
+  {
+    if (sigma[p] >= 0) continue;
+    auto it = freeLabels.lower_bound(std::make_pair(key(p), -1));
+    auto pick = freeLabels.end();
+    // The nearest few on either side by the first share.
+    auto lo = it, hi = it;
+    for (int k = 0; k < 8 && pick == freeLabels.end(); k++)
+    {
+      if (hi != freeLabels.end())
+      {
+        if (sameShare(p, hi->second)) pick = hi;
+        else ++hi;
+      }
+      if (pick == freeLabels.end() && lo != freeLabels.begin())
+      {
+        --lo;
+        if (sameShare(p, lo->second)) pick = lo;
+      }
+    }
+    if (pick == freeLabels.end()) pick = freeLabels.begin();
+    sigma[p] = pick->second;
+    freeLabels.erase(pick);
+  }
   return sigma;
 }
 
@@ -299,7 +319,7 @@ static std::vector<int> relabelForOverlap(const std::vector<idx_t>& partOf, int 
                                           const std::vector<int>& current,
                                           const std::vector<std::vector<double>>& target)
 {
-  std::vector<std::vector<double>> overlap(nparts, std::vector<double>(nparts, 0.0));
+  LabelOverlap overlap(nparts);
   for (size_t k = 0; k < partOf.size(); k++)
     if (current[k] >= 0 && current[k] < nparts) overlap[partOf[k]][current[k]] += 1.0;
   return relabelByWeight(overlap, nparts, target);
@@ -420,7 +440,8 @@ void MetisLB::work(LDStats* stats)
     for (const auto& inEdge : ogr->vertices[i].recvFromList)
       addEdge(inEdge.getNeighborId(), inEdge.getNumBytes(), inEdge.getNumMsgs());
   }
-  if (selfLoops || outOfRange || duplicates)
+  if ((selfLoops || outOfRange || duplicates) && _lb_args.debug() > 0 &&
+      CkMyPe() == cur_ld_balancer)
     CkPrintf("CharmLB> MetisLB: dropped %d self-loop(s) and %d out-of-range "
              "edge(s), merged %d duplicate edge(s) of %zu\n",
              selfLoops, outOfRange, duplicates, rawEdges);
@@ -445,24 +466,11 @@ void MetisLB::work(LDStats* stats)
                  "%.0f messages\n", CkMyPe(), 1e6 * perMsg, sumM);
     }
   }
-  // What an edge costs if the partition cuts it. With the table DiffusionLB
-  // prices moves from (+LBCostConfig, written by lbcalib), that is the
-  // transfer cost per interval at the tier the cut lands on: alpha seconds
-  // per message plus beta per byte. Without it, the byte count, as before.
-  //
-  // Bytes alone say a boundary through objects that exchange nothing is
-  // free, and it is not: every edge cut costs a message a step whatever it
-  // carries. On sph2d at 60k particles per patch, where three quarters of
-  // the patches are empty and exchange zero-length halos, the byte-weighted
-  // cut ran through the empty region -- a third of the bytes, on paper --
-  // and the host work per step rose 40-55% from the messages that created,
-  // taking the step from 4.4 to 6.9 ms while the balance it was asked for
-  // improved. The per-message term is what makes that cut expensive.
+  // What an edge costs if the partition cuts it. With a cost table
+  // (+LBCostConfig), the transfer cost per interval at the tier the cut lands
+  // on: alpha seconds per message plus beta per byte, so a boundary through
+  // objects that exchange empty messages is not free. Without one, the bytes.
   const DiffusionCostConfig& costCfg = metisCostConfig();
-  // An uncalibrated cut is weighed by bytes. Weighing it by message count,
-  // direct k-way, more partitions and the tolerance in either direction were
-  // all measured on leanmd 8x8x8 in alternation with DiffusionLB: no change
-  // (steps 22-40 at 226-234 ms against 195-205).
   auto edgeCost = [&](const EdgeSum& e, DiffusionTier t) -> double {
     if (!costCfg.calibrated) return (double)e.bytes;
     return costCfg.tier[t].alpha * (double)e.msgs + costCfg.tier[t].beta * (double)e.bytes;
@@ -537,19 +545,10 @@ void MetisLB::work(LDStats* stats)
   std::array<idx_t, METIS_NOPTIONS> options;
   METIS_SetDefaultOptions(options.data());
   options[METIS_OPTION_NUMBERING] = 0;   // C style numbering
-  // Experiment knobs: how many partitions METIS computes before keeping the
-  // best cut, and how many refinement passes each gets (METIS defaults 1 and
-  // 10). Environment, not argv: read at the first balance, an argv option
-  // would still be there for the application to parse (see the constructor).
-  // Measured on leanmd 8x8x8 with the anchors pinned and stickiness 0.5:
-  // 1 / 4 / 8 partitions left 485 / 492 / 460 MB of cross-GPU traffic per
-  // window against the block map's 243 (this file's own accounting, below),
-  // and the steps after the balance at 229 / 235 / 242 ms -- no gain. Do not
-  // compare those figures with DiffusionLB's per-neighbour bytes: those are
-  // sender-side records keyed by the receiver's last-known PE, stale for an
-  // object that just moved, and undercount the traffic to migrated objects.
   // Edges to fixed objects the last partitionSubset call kept (see below).
   long long lastFixedEdges = 0;
+  // A METIS call returned an error: the step keeps the current mapping.
+  int metisError = 0;
 
   // Partition the subgraph induced by `verts` into `nparts`, returning a part
   // number per entry of `verts`. Edges leaving the subset are dropped: at the
@@ -560,14 +559,10 @@ void MetisLB::work(LDStats* stats)
   // two PEs of a process.
   //
   // Edges to FIXED objects are kept. A non-migratable object is not a vertex
-  // of the subgraph, but it sits in one of the parts being cut and the
-  // traffic between it and a migratable object is paid exactly as any other
-  // cut edge is, unless the object lands in that part. Dropping those edges
-  // -- what this did -- left leanmd's computes, which talk only to their
-  // (non-migratable) cells, as a graph with no edges at all: METIS balanced
-  // their device load and scattered them, every position and force message
-  // crossed a process, and the step after the balance ran slower than with
-  // no balancing (276 vs 250 ms, host and launch terms up by half).
+  // of the subgraph, but it sits in one of the parts being cut, and the
+  // traffic between it and a migratable object is paid as any other cut edge
+  // is, unless the object lands in that part. Without them, objects that talk
+  // only to fixed ones are a graph with no edges, and METIS scatters them.
   //
   // METIS has no fixed vertices, so the traffic is carried by one anchor
   // vertex per part: an edge from a migratable vertex to the anchor of part p
@@ -577,28 +572,19 @@ void MetisLB::work(LDStats* stats)
   // talk to it.
   //
   // An anchor must also be ALONE in its part, or the encoding says nothing:
-  // METIS balances load, not cell membership, and on leanmd's gradient the
-  // two light GPUs' computes together fit one part's share, so the cheapest
-  // cut merged both anchors into one part and split the heavy GPUs' computes
-  // over the other three -- the same device balance DiffusionLB reaches, but
-  // with three to five times the moves and a slower step from the computes
-  // that landed away from their cells. So the anchors get a balance
-  // constraint of their own (see below) that allows exactly one per part, and
-  // the anchor's part is then its label. Should METIS still fail to keep them
-  // apart, the caller relabels the parts to the fixed objects their vertices
-  // talk to most (fixedOverlap[part][label], the summed edge cost, filled in
-  // only then). `fixedPartOf` says which part a vertex outside the subset is
-  // fixed in, or -1 for one that is not fixed here (a migratable vertex of
-  // another group at the second level, whose edge stays dropped as before).
-  // `anchorsPinned` reports which of the two happened.
+  // METIS balances load, not anchor membership, and the cheapest cut can merge
+  // two anchors into one part. So the anchors get a balance constraint of
+  // their own (see below) that allows exactly one per part, and the anchor's
+  // part is then its label. Should METIS still fail to keep them apart, the
+  // caller relabels the parts to the fixed objects their vertices talk to most
+  // (fixedOverlap[part][label], the summed edge cost, filled in only then).
+  // `fixedPartOf` says which part a vertex outside the subset is fixed in, or
+  // -1 for one that is not fixed here (a migratable vertex of another group at
+  // the second level, whose edge stays dropped). `anchorsPinned` reports which
+  // of the two happened.
   //
-  // The current placement does not enter the graph. A stay edge to the
-  // anchor of the part a vertex is in now was tried in two weights, a
-  // fraction of the vertex's traffic and its measured migration cost, and
-  // neither addressed what makes a repartition expensive: not the moves,
-  // which are cheap, but the cut the new placement carries on every step
-  // after them. That is judged where it can be, in the gate on the whole
-  // mapping (metisMaxCutRise), and METIS partitions from scratch here.
+  // The current placement does not enter the graph: what a repartition costs
+  // is judged on the whole mapping, by the floor and the cut ceiling below.
   auto partitionSubset = [&](const std::vector<int>& verts, idx_t nparts,
                              const std::vector<real_t>* tpwgts,
                              const std::vector<idx_t>& weights,
@@ -606,7 +592,7 @@ void MetisLB::work(LDStats* stats)
                              const std::vector<real_t>* ubvecIn,
                              DiffusionTier tier,
                              const std::function<int(int)>& fixedPartOf,
-                             std::vector<std::vector<double>>* fixedOverlap,
+                             LabelOverlap* fixedOverlap,
                              bool* anchorsPinned) -> std::vector<idx_t>
   {
     const idx_t nv = (idx_t)verts.size();
@@ -769,7 +755,7 @@ void MetisLB::work(LDStats* stats)
       if (bad || unpaired || dup)
         CkAbort("MetisLB: invalid graph handed to METIS (see the check line above)");
       // CHARM_DEBUG_METIS=<dir>: write the exact call so it can be replayed
-      // against libmetis off the machine (tests/.../metis_replay.C).
+      // against libmetis off the machine.
       static const char* dumpDir = getenv("CHARM_DEBUG_METIS");
       if (dumpDir != nullptr)
       {
@@ -793,9 +779,16 @@ void MetisLB::work(LDStats* stats)
         }
       }
     }
-    METIS_PartGraphRecursive(&nv_arg, &ncon, xadj.data(), adjncy.data(), lvwgt.data(),
-                             nullptr, adjwgt.data(), &np, tp, ubvec.data(), options.data(),
-                             &edgecut, partsAll.data());
+    const int status =
+        METIS_PartGraphRecursive(&nv_arg, &ncon, xadj.data(), adjncy.data(), lvwgt.data(),
+                                 nullptr, adjwgt.data(), &np, tp, ubvec.data(), options.data(),
+                                 &edgecut, partsAll.data());
+    if (status != METIS_OK)
+    {
+      metisError = status;
+      if (anchorsPinned) *anchorsPinned = false;
+      return parts;
+    }
     std::copy(partsAll.begin(), partsAll.begin() + nv, parts.begin());
     if (anchorsPinned) *anchorsPinned = false;
     if (anchored)
@@ -837,7 +830,7 @@ void MetisLB::work(LDStats* stats)
       }
       else if (fixedOverlap)
       {
-        fixedOverlap->assign(nparts, std::vector<double>(nparts, 0.0));
+        fixedOverlap->assign(nparts, std::map<int, double>());
         for (idx_t k = 0; k < nv; k++)
           for (const auto& fa : fixedAff[k])
             (*fixedOverlap)[partsAll[k]][fa.first] += fa.second;
@@ -846,15 +839,14 @@ void MetisLB::work(LDStats* stats)
     return parts;
   };
 
-  // Two-level, the way GreedyRefineCentralGPULB and DiffusionLB's GPU
-  // dimension are: the resource an object contends for is the GPU, and on this
-  // machine several PEs share one. Partitioning straight into availProcSize
-  // parts balances per-PE load and minimises PE-to-PE edge cut, when what
-  // decides the step time is the aggregate load per GPU, and traffic between
-  // PEs sharing a GPU costs almost nothing. So cut across GPU groups first,
-  // then split each group's objects over the PEs that drive that GPU. With one
-  // group (a CPU-only run, where gpu_device_id is unset and identical) this
-  // reduces to exactly the flat partition it replaces.
+  // Two-level, as GreedyRefineCentralGPULB is: the resource an object
+  // contends for is the GPU, and several PEs share one. Partitioning straight
+  // into availProcSize parts balances per-PE load and minimises PE-to-PE edge
+  // cut, when what decides the step time is the aggregate load per GPU, and
+  // traffic between PEs sharing a GPU costs almost nothing. So cut across GPU
+  // groups first, then split each group's objects over the PEs that drive that
+  // GPU. With one group (a build without a GPU, where gpu_device_id is the same
+  // everywhere) this reduces to the flat partition.
   std::vector<std::vector<int>> grpPes;
   std::unordered_map<uint64_t, int> gpuIdToIdx;
   for (int pe = 0; pe < (int)parr->procs.size(); pe++)
@@ -898,7 +890,7 @@ void MetisLB::work(LDStats* stats)
       if (!grpPes[g].empty())
         CkPrintf("[%d] MetisLB group %d: %d PE(s) %d-%d, process %d, physical node %d, device id %llx\n",
                  CkMyPe(), (int)g, (int)grpPes[g].size(), grpPes[g].front(), grpPes[g].back(),
-                 CmiNodeOf(grpPes[g].front()), CmiPhysicalNodeID(grpPes[g].front()),
+                 metisProcOf(grpPes[g].front()), metisHostOf(grpPes[g].front()),
                  (unsigned long long)stats->procs[grpPes[g].front()].gpu_device_id);
 
   // Relative PE speed. normalize_speed() has already scaled these against the
@@ -987,10 +979,9 @@ void MetisLB::work(LDStats* stats)
   {
     std::vector<double> want((size_t)nGroups * nConstraints, 0.0);
     std::vector<double> sum(nConstraints, 0.0);
-    // What fraction of the whole each group should end up with. When the
-    // balanced resource is the device, that is how many GPUs the group has --
-    // one -- so groups are equal up to how many PEs feed them. When it is the
-    // host (no GPU dimension), capacity is the summed speed of its PEs.
+    // What fraction of the whole each group should end up with, per
+    // dimension. Of device load, one device's worth: every group is one GPU.
+    // Of host load, the summed speed of its PEs.
     double speedAll = 0.0;
     for (idx_t g2 = 0; g2 < nGroups; g2++)
       for (int pe : grpPes[g2]) speedAll += peSpeed[pe];
@@ -1001,10 +992,11 @@ void MetisLB::work(LDStats* stats)
     {
       double grpSpeed = 0.0;
       for (int pe : grpPes[g]) grpSpeed += peSpeed[pe];
-      const double share = deviceIsResource
-          ? (double)grpPes[g].size() / (double)parr->availProcSize
-          : (speedAll > 0.0 ? grpSpeed / speedAll
-                            : (double)grpPes[g].size() / (double)parr->availProcSize);
+      const double devShare = 1.0 / (double)nGroups;
+      const double hostShare = speedAll > 0.0
+          ? grpSpeed / speedAll
+          : (double)grpPes[g].size() / (double)parr->availProcSize;
+      const double share = deviceIsResource ? devShare : hostShare;
       double* wg = &want[(size_t)g * nConstraints];
       wg[0] = std::max(1e-6, allCross * share - fixedCross[g]);
       sum[0] += wg[0];
@@ -1020,9 +1012,10 @@ void MetisLB::work(LDStats* stats)
       }
       if (slackIdx >= 0)
       {
-        // Same share as the binding dimension: a group of ppn PEs takes ppn
-        // PEs' worth of host time, one GPU's worth of device time.
-        wg[slackIdx] = std::max(1e-6, allSlack * share - fixedSlack[g]);
+        // The other dimension's share: a group of ppn PEs takes ppn PEs' worth
+        // of host time and one GPU's worth of device time.
+        const double slackShare = deviceIsResource ? hostShare : devShare;
+        wg[slackIdx] = std::max(1e-6, allSlack * slackShare - fixedSlack[g]);
         sum[slackIdx] += wg[slackIdx];
       }
     }
@@ -1041,9 +1034,10 @@ void MetisLB::work(LDStats* stats)
                CkMyPe(), memUbvec, memCapAll > 0.0 ? allMem / memCapAll : 0.0);
   }
 
-  CkPrintf("Metis partitioning %d migratable of %d objects over %d GPU group(s) "
-           "of %d PEs\n", (int)migVerts.size(), (int)numVertices, (int)nGroups,
-           parr->availProcSize);
+  if (_lb_args.debug() > 0 && CkMyPe() == cur_ld_balancer)
+    CkPrintf("[%d] MetisLB partitioning %d migratable of %d objects over %d GPU group(s) "
+             "of %d PEs\n", CkMyPe(), (int)migVerts.size(), (int)numVertices, (int)nGroups,
+             parr->availProcSize);
 
   // The tier a cross-group edge is paid at. Groups are GPUs: two on one host
   // talk over CUDA IPC, two on different hosts over the network. METIS takes
@@ -1054,38 +1048,17 @@ void MetisLB::work(LDStats* stats)
   DiffusionTier crossTier = DIFF_TIER_IPC_CROSS_GPU;
   for (idx_t g = 1; g < nGroups; g++)
     if (!grpPes[g].empty() && !grpPes[0].empty() &&
-        !CmiPeOnSamePhysicalNode(grpPes[0][0], grpPes[g][0]))
+        !metisSameHost(grpPes[0][0], grpPes[g][0]))
       crossTier = DIFF_TIER_INTER_NODE;
 
   std::vector<real_t> ubvecCross(nConstraints, (real_t)1.1);
   // The load tolerance across groups: 1.01, not METIS's usual 1.1. METIS
   // minimises the cut and promises the load only WITHIN the tolerance, so
   // where in that band a partition lands is an accident of the input -- and
-  // the input is measured loads, which differ in the eighth digit between runs
-  // of one command, which to a multilevel partitioner is a different graph.
-  // sph2d strong, N=1, 20 runs at 1.1: the priced step bound ranged 17.9 to
-  // 21.3 against a per-GPU mean of 17.8, and the step time followed it, 116 to
-  // 131 ms (64.8 + 2.93 x bound), swamping the sync/async difference being
-  // measured. Replayed offline on three captured calls
-  // (tests/.../lbdriver/metis_replay, 65 seeds each), the most loaded group
-  // against the mean:
-  //     1.10   1.007 .. 1.208, median 1.11-1.14 (the memory constraint beside
-  //            it lets METIS overshoot the tolerance)
-  //     1.03   1.007 .. 1.061
-  //     1.01   1.005 .. 1.021, for 1.5-2% more cut
-  // and on the machine at 1.01: bound 17.92-18.11 on every run, 114.6-116.4
-  // ms/step in both arms, whichever layout METIS chose, and DiffusionLB left
-  // with nothing to repair (0 cross-node moves a step; it made 2-40 before).
-  //
-  // leanmd does not gain from it and at a small size loses: 8x8x8 at 1.03 came
-  // out at max/avg 1.07 instead of 1.14 and the step got SLOWER (275-280 vs
-  // 243-258 ms) with more cross-GPU traffic -- after the balance every GPU ran
-  // at 11-19% utilisation, the step latency-bound, and at 1.25-1.4 it improved
-  // to 231-234 only because DiffusionLB finished the balance a step later. At
-  // the strong-scaling size (16 8 8 on one node) 1.01 changes nothing: sync
-  // 1677.9 vs 1680.8, async 1607.7 vs 1613.6, the bound 26.9 vs 29.9. So the
-  // default serves the device-bound case; CHARM_METIS_UBVEC sets it per run
-  // (1.1 is the old behaviour).
+  // the input is measured loads, which differ between runs of one command,
+  // which to a multilevel partitioner is a different graph. At 1.1 the most
+  // loaded group lands anywhere from the mean to 1.2 times it; at 1.01 within
+  // about 2% of it, for a slightly larger cut. CHARM_METIS_UBVEC sets it.
   if (!ubvecCross.empty()) ubvecCross[0] = (real_t)1.01;
   if (memAware) ubvecCross[1] = (real_t)memUbvec;
   if (slackIdx >= 0) ubvecCross[slackIdx] = (real_t)slackUbvec;
@@ -1103,7 +1076,7 @@ void MetisLB::work(LDStats* stats)
     const int pe = ogr->vertices[v].getCurrentPe();
     return (pe >= 0 && pe < (int)groupOfPe.size()) ? groupOfPe[pe] : -1;
   };
-  std::vector<std::vector<double>> fixedOverlap;
+  LabelOverlap fixedOverlap;
   bool anchorsPinned = false;
   const std::vector<idx_t> groupOf = partitionSubset(
       migVerts, nGroups, nGroups > 1 ? &tpwgts : nullptr, vwgtCross, nConstraints, &ubvecCross,
@@ -1201,7 +1174,7 @@ void MetisLB::work(LDStats* stats)
     for (size_t k = 0; k < migVerts.size(); k++) grpOfVertex[migVerts[k]] = (int)groupLabel[k];
     std::vector<int> grpNode(nGroups, -1);
     for (idx_t g = 0; g < nGroups; g++)
-      if (!grpPes[g].empty()) grpNode[g] = CmiPhysicalNodeID(grpPes[g][0]);
+      if (!grpPes[g].empty()) grpNode[g] = metisHostOf(grpPes[g][0]);
     const double usIntra = 3.3, usNode = 1.6, usXnode = 5.5;
     double sumOld = 0.0, sumNew = 0.0;
     std::vector<double> w(numVertices, 0.0);
@@ -1240,8 +1213,9 @@ void MetisLB::work(LDStats* stats)
 
   // Level two: within a group, over the PEs sharing that GPU, on host load --
   // every PE here drives the same device, so device time cannot separate them.
-  // These are real PE ids already, so no remapping through availPeMap.
   std::vector<int> newPe(numVertices, -1);
+  // A PE's index among its group's PEs.
+  std::vector<int> peIdxInGroup(parr->procs.size(), -1);
   for (idx_t g = 0; g < nGroups; g++)
   {
     const std::vector<int>& pes = grpPes[g];
@@ -1269,14 +1243,16 @@ void MetisLB::work(LDStats* stats)
 
     // A fixed object's PE within this group, for the edges to it; one in
     // another group is not this level's to place around.
+    for (size_t j = 0; j < pes.size(); j++) peIdxInGroup[pes[j]] = (int)j;
+    auto idxInGroup = [&](int pe) {
+      return (pe >= 0 && pe < (int)peIdxInGroup.size() && groupOfPe[pe] == (int)g)
+                 ? peIdxInGroup[pe] : -1;
+    };
     auto fixedPeIdxOf = [&](int v) -> int {
       if (ogr->vertices[v].isMigratable()) return -1;
-      const int pe = ogr->vertices[v].getCurrentPe();
-      for (size_t j = 0; j < pes.size(); j++)
-        if (pes[j] == pe) return (int)j;
-      return -1;
+      return idxInGroup(ogr->vertices[v].getCurrentPe());
     };
-    std::vector<std::vector<double>> fixedOverlap2;
+    LabelOverlap fixedOverlap2;
     bool anchorsPinned2 = false;
     const std::vector<idx_t> peOf = partitionSubset(
         grpVerts[g], (idx_t)pes.size(), pes.size() > 1 ? &tpwgts2 : nullptr,
@@ -1294,15 +1270,7 @@ void MetisLB::work(LDStats* stats)
     {
       std::vector<int> cur(grpVerts[g].size(), -1);
       for (size_t k = 0; k < grpVerts[g].size(); k++)
-      {
-        const int pe = ogr->vertices[grpVerts[g][k]].getCurrentPe();
-        for (size_t j = 0; j < pes.size(); j++)
-          if (pes[j] == pe)
-          {
-            cur[k] = (int)j;
-            break;
-          }
-      }
+        cur[k] = idxInGroup(ogr->vertices[grpVerts[g][k]].getCurrentPe());
       std::vector<std::vector<double>> shares(pes.size());
       for (size_t j = 0; j < pes.size(); j++) shares[j].push_back(tpwgts2[j]);
       const std::vector<int> sigma =
@@ -1334,6 +1302,79 @@ void MetisLB::work(LDStats* stats)
   // stays under target; stop when no such move exists. Unexercised on a real
   // workload as of 12 Sep 2026: both measured applications sit at alpha ~ 0.2
   // on their slack dimension, where no group ever trips the check.
+  // METIS meets its balance only to within its tolerance at each bisection,
+  // which with fixed objects -- anchor vertices and a balance constraint of
+  // their own -- leaves a PE an object or more over its share of a uniform
+  // load, and the floor below then keeps that mapping step after step. So
+  // each group's PEs are refined: an object moves from the busiest PE to the
+  // least busy while that lowers the busier of the two, the object that
+  // leaves the two nearest level first.
+  int refined = 0;
+  for (idx_t g = 0; g < nGroups && metisError == 0; g++)
+  {
+    const std::vector<int>& pes = grpPes[g];
+    if (pes.size() < 2 || grpVerts[g].empty()) continue;
+    for (size_t j = 0; j < pes.size(); j++) peIdxInGroup[pes[j]] = (int)j;
+    std::vector<double> load(pes.size(), 0.0);  // host seconds
+    std::vector<std::vector<int>> on(pes.size());
+    for (size_t j = 0; j < pes.size(); j++) load[j] = stats->procs[pes[j]].bg_walltime;
+    for (int i = 0; i < numVertices; i++)
+    {
+      if (ogr->vertices[i].isMigratable()) continue;
+      const int pe = ogr->vertices[i].getCurrentPe();
+      if (pe >= 0 && pe < (int)groupOfPe.size() && groupOfPe[pe] == (int)g)
+        load[peIdxInGroup[pe]] += stats->objData[i].wallTime;
+    }
+    for (int v : grpVerts[g])
+    {
+      const int j = peIdxInGroup[newPe[v]];
+      load[j] += hostW[v];
+      on[j].push_back(v);
+    }
+    auto at = [&](size_t j, double l) { return l / peSpeed[pes[j]]; };
+    for (size_t iter = 0; iter < grpVerts[g].size(); iter++)
+    {
+      size_t hi = 0, lo = 0;
+      for (size_t j = 1; j < pes.size(); j++)
+      {
+        if (at(j, load[j]) > at(hi, load[hi])) hi = j;
+        if (at(j, load[j]) < at(lo, load[lo])) lo = j;
+      }
+      const double top = at(hi, load[hi]);
+      int best = -1;
+      double bestGap = std::numeric_limits<double>::max();
+      for (size_t k = 0; k < on[hi].size(); k++)
+      {
+        const double w = hostW[on[hi][k]];
+        const double hiAfter = at(hi, load[hi] - w), loAfter = at(lo, load[lo] + w);
+        if (w <= 0.0 || std::max(hiAfter, loAfter) >= top * (1.0 - 1e-9)) continue;
+        const double gap = std::fabs(hiAfter - loAfter);
+        if (gap < bestGap) { bestGap = gap; best = (int)k; }
+      }
+      if (best < 0) break;
+      const int v = on[hi][best];
+      load[hi] -= hostW[v];
+      load[lo] += hostW[v];
+      on[hi].erase(on[hi].begin() + best);
+      on[lo].push_back(v);
+      newPe[v] = pes[lo];
+      refined++;
+    }
+  }
+  if (_lb_args.debug() > 0 && CkMyPe() == cur_ld_balancer && refined > 0)
+    CkPrintf("[%d] MetisLB refinement: %d object(s) moved between the PEs of a group\n",
+             CkMyPe(), refined);
+  if (metisError != 0)
+  {
+    if (CkMyPe() == cur_ld_balancer)
+      CkPrintf("CharmLB> MetisLB: METIS returned %d; the current mapping is kept\n",
+               metisError);
+    ogr->convertDecisions(stats);
+    delete parr;
+    delete ogr;
+    return;
+  }
+
 #if CMK_GPU
   {
     const bool devBinds = ogr->deviceDim;
@@ -1473,7 +1514,7 @@ void MetisLB::work(LDStats* stats)
     }
     double slackAfter = 0.0;
     for (idx_t g = 0; g < nGroups; g++) slackAfter = std::max(slackAfter, slackTerm((int)g));
-    if ((_lb_args.debug() > 0 || repaired > 0) && CkMyPe() == cur_ld_balancer)
+    if (_lb_args.debug() > 0 && CkMyPe() == cur_ld_balancer)
       CkPrintf("[%d] MetisLB %s dimension partitioned to %.6f; %s dimension max %.6f -> %.6f "
                "against limit %.6f; %d repair move(s)%s\n",
                CkMyPe(), lbLoadDimName(devBinds), target, lbLoadDimName(!devBinds),
@@ -1484,36 +1525,30 @@ void MetisLB::work(LDStats* stats)
 
   // ---- is the new mapping worth what it costs? ----------------------------
   //
-  // METIS returns the least cut it can find subject to balance, and until now
-  // whatever it returned was applied. That is the right rule only when moving
-  // is free. With a table it is priced: a mapping is applied when the step
-  // time it saves per interval exceeds what it costs per interval -- the
-  // communication its cut adds over the current mapping's, plus the
-  // migrations, amortised over the intervals the placement is expected to
-  // last. It is the trade DiffusionLB's metric makes per move, made once here
-  // for the whole partition. The saving is the fall in the larger of the two
+  // METIS returns the least cut it can find subject to balance, which is the
+  // right mapping only when moving is free. With a cost table it is priced: a
+  // mapping is applied when the step time it saves per interval exceeds what
+  // it costs per interval -- the communication its cut adds over the current
+  // mapping's, plus the migrations, amortised over the intervals the placement
+  // is expected to last. The saving is the fall in the larger of the two
   // bounds, the busiest GPU's device time and the busiest PE's host time,
   // which is the most the step can shorten by; the loads say nothing about
-  // the rest of it. Without a table nothing is priced, only the floor below
-  // applies. The memory contract is no reason to skip this: the
-  // current mapping is where the objects already reside, so keeping it
-  // cannot exceed a capacity they already occupy.
-  //
-  // sph2d at 60k particles per patch is the case this is for: a 1.55 host
-  // imbalance, a partition that cuts the priced graph no better than the
-  // block map it replaces (1.84 -> 1.88 s per interval) and moves 82 of 128
-  // patches to bring the busiest PE down 13%, and a step that came out no
-  // faster for it.
+  // the rest of it. Without a table nothing is priced, and a mapping that
+  // raises the cross-group cut by more than metisMaxCutRise is kept out. The
+  // memory contract is no reason to skip this: the current mapping is where
+  // the objects already reside, so keeping it cannot exceed a capacity they
+  // already occupy.
   //
   // Before any of that, and with or without a table: the bound must fall by
-  // at least metisMinGain() of itself, or the current mapping is kept.
+  // at least metisMinGain() of itself, or the current mapping is kept -- unless
+  // the mapping moves objects off PEs that are no longer available.
   {
     const int nPe = (int)parr->procs.size();
     auto peUnder = [&](int i, bool fresh) {
       const int cur = ogr->vertices[i].getCurrentPe();
       return (fresh && newPe[i] >= 0) ? newPe[i] : cur;
     };
-    const DiffusionCostModel model(costCfg, DIFF_TIER_INTRA_PROCESS);
+    const DiffusionCostModel model(costCfg);
     // The step bound under a mapping: busiest GPU or busiest PE, host time
     // with the PE's background and its speed, as the levels above count them,
     // and the communication and migration the mapping puts on that same PE.
@@ -1555,7 +1590,7 @@ void MetisLB::work(LDStats* stats)
             const int q = peUnder(nb.first, fresh);
             const double us = (p < 0 || q < 0) ? 5.5
                               : (stats->procs[p].gpu_device_id == stats->procs[q].gpu_device_id) ? 3.3
-                              : CmiPeOnSamePhysicalNode(p, q) ? 1.6 : 5.5;
+                              : metisSameHost(p, q) ? 1.6 : 5.5;
             hw[i] += us * 1e-6 * (double)nb.second.msgs;
           }
           sumT += (double)stats->objData[i].wallTime;
@@ -1627,14 +1662,21 @@ void MetisLB::work(LDStats* stats)
       }
       return c;
     };
-    double migration = 0.0;
-    int moving = 0;
+    double migration = 0.0;  // one-off, seconds
+    int moving = 0, evacuating = 0;
     for (int i = 0; i < numVertices; i++)
-      if (newPe[i] >= 0 && newPe[i] != ogr->vertices[i].getCurrentPe())
+    {
+      const int cur = ogr->vertices[i].getCurrentPe();
+      if (newPe[i] >= 0 && newPe[i] != cur)
       {
         if (costCfg.calibrated) migration += model.migrateCost(stats->objData[i]);
         moving++;
+        // An object on a PE that is no longer available: the current mapping
+        // is not one the step can keep, and its bound does not count the load
+        // there, so no comparison with it says anything.
+        if (cur < 0 || cur >= nPe || groupOfPe[cur] < 0) evacuating++;
       }
+    }
     // Both bounds already carry the communication and the migration each PE
     // bears, so this is the whole trade: the busiest resource under the new
     // mapping against the busiest under the current one. What remains is the
@@ -1684,7 +1726,7 @@ void MetisLB::work(LDStats* stats)
           const int q = peUnder(nb.first, fresh);
           const int gq = (q >= 0 && q < (int)groupOfPe.size()) ? groupOfPe[q] : -1;
           if (gp == gq || p < 0 || q < 0) continue;
-          if (CmiPhysicalNodeID(p) == CmiPhysicalNodeID(q)) sameHost += (double)nb.second.msgs;
+          if (metisSameHost(p, q)) sameHost += (double)nb.second.msgs;
           else otherHost += (double)nb.second.msgs;
         }
       }
@@ -1707,35 +1749,37 @@ void MetisLB::work(LDStats* stats)
     // the uncalibrated case, where bytes and seconds cannot be compared.
     const bool local = costCfg.calibrated ||
                        crossNew <= crossOld * (1.0 + maxRise) * (1.0 + 1e-9);
-    const bool worth = moving > 0 && local && gain >= minGain;
+    const bool saves = gain > 0.0 && gain >= minGain;
+    const bool worth = moving > 0 && (evacuating > 0 || (local && saves));
     const char* verdict = moving == 0        ? "nothing moves"
+                          : evacuating > 0   ? "applied: it moves objects off unavailable PEs"
                           : !local           ? "raises the cross-group cut, current mapping kept"
-                          : gain < minGain   ? "below the floor, current mapping kept"
+                          : !saves           ? "below the floor, current mapping kept"
                                              : "applied";
     const double risePct = crossOld > 0.0 ? 100.0 * (crossNew - crossOld) / crossOld
                            : crossNew > 0.0 ? 100.0 : 0.0;
     // Reported, not priced: the job-wide cut over every tier says how much
     // traffic the partition makes in all, which is worth seeing next to the
-    // cross-group part the gate judges.
+    // cross-group part the cut ceiling judges.
     double cutOld = 0.0, cutNew = 0.0;
     if (costCfg.calibrated)
     {
       cutOld = cutCost(false);
       cutNew = cutCost(true);
     }
-    if (CkMyPe() == cur_ld_balancer)
+    if (_lb_args.debug() > 0 && CkMyPe() == cur_ld_balancer)
     {
       if (costCfg.calibrated)
         CkPrintf("[%d] MetisLB priced: step bound %.6f -> %.6f, comm and migration included "
                  "(saves %.6f s/interval, %.1f%% against a floor of %.1f%%); cross-group cut "
                  "%.6f -> %.6f (%+.1f%% against a ceiling of %+.1f%%); job cut %.6f -> %.6f; "
-                 "%d migration(s) %.6f s/interval over %.0f interval(s); %s\n",
+                 "%d migration(s) %.6f s, over %.0f interval(s); %s\n",
                  CkMyPe(), boundOld, boundNew, gain,
                  boundOld > 0.0 ? 100.0 * gain / boundOld : 0.0, 100.0 * metisMinGain(),
                  crossOld, crossNew, risePct, 100.0 * maxRise, cutOld, cutNew, moving, migration,
                  costCfg.placementLifetimeIntervals, verdict);
       else
-        CkPrintf("[%d] MetisLB gate: step bound %.6f -> %.6f (saves %.6f s/interval, %.1f%% "
+        CkPrintf("[%d] MetisLB decision: step bound %.6f -> %.6f (saves %.6f s/interval, %.1f%% "
                  "against a floor of %.1f%%); cross-group cut %.6g -> %.6g bytes (%+.1f%% "
                  "against a ceiling of %+.1f%%); %d migration(s); %s\n",
                  CkMyPe(), boundOld, boundNew, gain,

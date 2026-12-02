@@ -1,40 +1,16 @@
 #ifndef _DIFFUSION_COST_MODEL_H
 #define _DIFFUSION_COST_MODEL_H
 
-// Cost model for DiffusionLB's across-node phase.
+// The transfer-cost table MetisLB prices its cut and its migrations with
+// (+LBCostConfig), and the tiers a transfer between two PEs resolves to.
 //
-// The across-node loop sheds load until its diffusion quota is met and never
-// asks what a move costs: popBestObject chooses *which* object crosses, never
-// *whether* one should. On a device-zerocopy run that is the whole ballgame. A
-// cross-"node" move here is a cross-process move, and it converts a ghost
-// exchange that was a same-process device memcpy into an IPC or inter-node
-// transfer -- permanently, for every iteration until the next rebalance.
-// Measured on pic2d (2048^2, 32 PEs, 2 nodes): balancing drops the same-process
-// share of device transfers from 70.0% to ~61.6% and the run goes 8.1 -> 13.5 s,
-// with run time monotonic in how much load is shed.
-//
-// The asymmetry that makes this worth modelling: migration cost is paid once,
-// but the communication change is paid every interval until the next LB. Over K
-// intervals the comparison is
-//
-//     K * loadGain   vs   migrateCost + K * commDelta
-//
-// so per interval it is
-//
-//     loadGain   vs   migrateCost/K + commDelta
-//
-// Note where the horizon sits. commDelta needs no multiplier: LBDatabase::Send
-// records object communication only while instrumentation is on, the same
-// window the loads are measured over, so load and traffic describe the same
-// sampled work, the balancing interval. The quantities here are per-interval
-// rates, the migration charge is amortised over whole intervals, and the
-// horizon is common to both sides of the comparison.
+// Migration is paid once and a cut edge every interval until the next
+// balance, so per interval a mapping is charged its communication plus its
+// migrations divided by the intervals the placement is expected to last.
 
 #include "lbdb.h"
 
-// Transport tiers a device transfer can resolve to, cheapest first. These are
-// the four the runtime actually distinguishes, and the four the calibration
-// benchmark measures.
+// Transport tiers a transfer can resolve to.
 enum DiffusionTier
 {
   DIFF_TIER_INTRA_PROCESS = 0,  // same process, same device: device-to-device memcpy
@@ -46,31 +22,26 @@ enum DiffusionTier
 };
 
 // Per-tier linear transfer cost: alpha seconds per message, beta seconds per
-// byte. Populated by DiffusionCostConfig, whose defaults are deliberately
-// useless (see below) so that an uncalibrated run is obvious rather than
-// quietly mis-costed.
+// byte.
 struct DiffusionTierCost
 {
   double alpha = 0.0;
   double beta = 0.0;
 };
 
-// Loaded once from the file named by +LBCostConfig. Written by the calibration
-// benchmark in benchmarks/charm++/cuda/gpudirect/lbcalib.
+// Loaded once from the file named by +LBCostConfig: `key = value` lines, a
+// <tier>_alpha and <tier>_beta for every tier (tierName), migrate_alpha,
+// migrate_beta_host, migrate_beta_device and optionally
+// placement_lifetime_intervals.
 class DiffusionCostConfig
 {
 public:
-  // True once a config file has been read successfully. Without one the model
-  // must not be used to reject moves: guessing constants here reproduces the
-  // very regression the model exists to prevent, only with a false air of
-  // authority. Callers fall back to the historical unconditional behaviour.
+  // True once a table has been read successfully. Without one nothing is
+  // priced: the cut is weighed in bytes.
   bool calibrated = false;
 
   DiffusionTierCost tier[DIFF_TIER_COUNT];
   // Seconds per byte of device state a migration must pack, ship and unpack.
-  // Distinct from the tier betas: a migration moves the object's whole device
-  // footprint once, over a path that stages through the migration buffer rather
-  // than the steady-state ghost path.
   double migrateBetaDevice = 0.0;
   // Same, for the host-side pupped bytes.
   double migrateBetaHost = 0.0;
@@ -79,97 +50,46 @@ public:
   double migrateAlpha = 0.0;
 
   // How many balancer intervals a placement is assumed to survive, used to
-  // amortise the one-off migration cost. Overwritten at runtime once the
-  // balancer has seen enough steps to measure its own period.
+  // amortise the one-off migration cost.
   double placementLifetimeIntervals = 4.0;
 
-  // Reads the key = value file written by the calibration benchmark. Returns
+  // Reads the table from path. Returns
   // false (leaving calibrated == false) if the file cannot be read or omits a
   // required key; the reason is printed once on PE 0.
   bool load(const char* path);
-  // The tables lbcalib measured on Delta, chosen by the name of the device this
-  // PE drives: the A100 nodes (x4 per host on NVLink, 2026-11-06) or, for an A40
-  // and any other device, the A40 nodes (x4 per host on PCIe, 2026-09-15, fan
-  // sweep 2026-11-05); Slingshot between hosts in both. The runtime's default
-  // when no +LBCostConfig names a file, so every balancer prices communication
-  // and migration without being told to. A file still overrides it (another
-  // machine).
-  bool loadBuiltin(const char* why);
-  // Either the file named by +LBCostConfig (when it loads) or the built-in table.
+  // The table named by +LBCostConfig, when one is named.
   void loadDefault(const char* path);
 
-  // Resolves which tier a transfer between two PEs would use. Same process is a
-  // memcpy; same host splits on whether the two processes drive the same device;
-  // otherwise the network.
-  static DiffusionTier tierBetween(int pe1, int pe2);
-  // The same for a balancer that holds every PE's device identity (ProcStats::gpu_device_id, as
-  // hapiMyDevice() stamps it): no mapping arithmetic, and exact for PEs on any host.
+  // Which tier a transfer between two PEs uses, given the devices they drive
+  // (ProcStats::gpu_device_id): one process is a copy, one host splits on
+  // whether the two processes drive the same device, otherwise the network.
   static DiffusionTier tierBetween(int pe1, int pe2, uint64_t dev1, uint64_t dev2);
 
   static const char* tierName(DiffusionTier t);
 };
 
-// Evaluates one candidate move. Holds no state of its own: every figure comes
-// from the MetricComm arrays, which updateState keeps current as moves are
-// accepted, so a greedy loop sees the partition its earlier choices created.
+// Prices one object's migration.
 class DiffusionCostModel
 {
 public:
-  DiffusionCostModel(const DiffusionCostConfig& cfg, DiffusionTier localTier)
-      : cfg_(cfg), localTier_(localTier)
-  {
-  }
+  explicit DiffusionCostModel(const DiffusionCostConfig& cfg) : cfg_(cfg) {}
 
-  // Change in this node's per-interval communication time if an object with the
-  // given incident traffic moves to a neighbour reached over `destTier`.
-  //
-  //   internal*  traffic with objects that stay here -- becomes cut
-  //   external*  traffic with objects on the destination -- becomes local
-  //
-  // Both are incident figures (both directions of every edge) on the same basis;
-  // see the note in DiffusionMetric.C about how the external side's inbound half
-  // is recovered. Positive means the move makes steady-state communication worse.
-  double commDelta(double internalBytes, double internalMsgs, double externalBytes,
-                   double externalMsgs, DiffusionTier destTier) const
-  {
-    const double dAlpha = cfg_.tier[destTier].alpha - cfg_.tier[localTier_].alpha;
-    const double dBeta = cfg_.tier[destTier].beta - cfg_.tier[localTier_].beta;
-    return dBeta * (internalBytes - externalBytes) +
-           dAlpha * (internalMsgs - externalMsgs);
-  }
-
-  // One-off cost of moving the object, amortised over the intervals the
-  // placement is expected to survive so it can be compared against per-interval
-  // load and communication figures. Sizes the application never declared are
-  // zero (LBObj), so such an object is priced at the per-migration constant
-  // alone -- an under-estimate, and the reason declaring them matters.
+  // One-off cost of moving the object, in seconds. Sizes the application
+  // never declared are zero (LBObj), so such an object is priced at the
+  // per-migration constant alone.
   double migrateCost(const LDObjData& o) const
   {
-    double hostBytes = (double)pup_decodeSize(o.pupSize);
+    const double hostBytes = (double)pup_decodeSize(o.pupSize);
     double devBytes = 0.0;
 #if CMK_GPU
-    // What the pack ships: Stable buffers go at the decision, off this path.
     devBytes = (double)o.gpuPupSize;
 #endif
-    const double oneOff = cfg_.migrateAlpha + cfg_.migrateBetaHost * hostBytes +
-                          cfg_.migrateBetaDevice * devBytes;
-    const double k = (cfg_.placementLifetimeIntervals > 1.0)
-                         ? cfg_.placementLifetimeIntervals
-                         : 1.0;
-    return oneOff / k;
-  }
-
-  // The benefit of shedding this object, capped at the node's remaining
-  // obligation: load shed past the fair share buys nothing, so an object larger
-  // than the remaining excess is credited only with the excess it removes.
-  static double loadBenefit(double objLoad, double loadStillToShed)
-  {
-    return (objLoad < loadStillToShed) ? objLoad : loadStillToShed;
+    return cfg_.migrateAlpha + cfg_.migrateBetaHost * hostBytes +
+           cfg_.migrateBetaDevice * devBytes;
   }
 
 private:
   const DiffusionCostConfig& cfg_;
-  DiffusionTier localTier_;
 };
 
 #endif
