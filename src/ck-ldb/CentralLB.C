@@ -5,6 +5,7 @@
 /*@{*/
 
 #include <algorithm>
+#include <string>
 #include <charm++.h>
 #include "ck.h"
 #include "envelope.h"
@@ -898,11 +899,21 @@ LBMigrateMsg* CentralLB::batchDecision(LBMigrateMsg* migrateMsg)
   }
 
   int nMoves = 0;
+  std::vector<int> perBatch(nBatches, 0);
   for (int i = 0; i < n; i++)
-    if (stats->to_proc[i] != stats->from_proc[i]) nMoves++;
+    if (stats->to_proc[i] != stats->from_proc[i])
+    {
+      nMoves++;
+      if (batchOf[i] >= 0 && batchOf[i] < nBatches) perBatch[batchOf[i]]++;
+    }
   if (_lb_args.debug())
-    CkPrintf("CharmLB> %s: executing this step's %d migrations in %d batches\n",
-             lbname, nMoves, nBatches);
+  {
+    std::string counts;
+    for (int k = 0; k < nBatches; k++)
+      counts += (k ? "/" : "") + std::to_string(perBatch[k]);
+    CkPrintf("CharmLB> %s: executing this step's %d migrations in %d batches (%s)\n",
+             lbname, nMoves, nBatches, counts.c_str());
+  }
   std::vector<int> savedTo = stats->to_proc;
   lbBatchMsgs.clear();
   for (int k = 0; k < nBatches; k++) {

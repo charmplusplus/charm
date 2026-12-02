@@ -4,16 +4,22 @@
 // host, or on different GPUs, which is where most cases of the contract live.
 // So the stats here are built by hand and the topology is substituted: the
 // model, verifier and batch planner run exactly as they do inside CentralLB,
-// and an independent checker replays each plan batch by batch to confirm it
-// keeps the invariants. It needs a GPU build, and runs on a GPU machine: a
-// GPU build initializes a device at startup.
+// and a checker replays each plan batch by batch to confirm it keeps the
+// invariants. The communication buffers are replayed through the runtime's
+// own allocator (buddy::allocator), so a plan that fits the model but not the
+// allocator fails here. It needs a GPU build, and runs on a GPU machine: a
+// GPU build initializes a device at startup, and the allocator takes its
+// buffer from the device.
 
 #include "charm++.h"
 #include "memcontract.decl.h"
 #include "LBMemoryContract.h"
+#include "buddy_allocator.h"
 
 #include <climits>
 #include <cstdio>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -62,7 +68,8 @@ struct Scenario
 
   explicit Scenario(int npes) : stats(npes), pes(npes) {}
 
-  // slots > 0 stands for +gpushm, with commFree free in the process's buffer.
+  // slots > 0 stands for +gpushm, with commFree free in the process's buffer:
+  // a power of two, as the runtime sizes the buffer (+gpucommbuffer).
   void pe(int p, uint64_t gpu, size_t devFree, size_t commFree = 0, int slots = 0)
   {
     BaseLB::ProcStats& ps = stats.procs[p];
@@ -109,7 +116,10 @@ struct Scenario
 };
 
 // The contract re-derived from the stats alone, independently of the header,
-// and every batch replayed in order against it.
+// and every batch replayed in order against it. Each process's communication
+// buffer is a real buddy::allocator of its free bytes: a batch's copies are
+// allocated from it, and returned at the batch's end, as the boundary lets the
+// runtime return them (hapiReclaimCommBlocks).
 void checkPlan(const char* test, Scenario& sc, const std::vector<int>& batchOf, int nb)
 {
   BaseLB::LDStats& st = sc.stats;
@@ -148,11 +158,14 @@ void checkPlan(const char* test, Scenario& sc, const std::vector<int>& batchOf, 
     if (st.to_proc[i] != st.from_proc[i] && (batchOf[i] < 0 || batchOf[i] >= nb))
       fail(test, "a move has no batch");
 
+  std::map<int, std::unique_ptr<buddy::allocator>> buffers;  // by first PE
+
   std::vector<long long> net(D, 0);
   for (int k = 0; k < nb; k++)
   {
-    std::vector<long long> use(D, 0), comm(P, 0), change(D, 0);
+    std::vector<long long> use(D, 0), change(D, 0);
     std::vector<int> ipc(P, 0);
+    std::vector<std::pair<int, void*>> held;
     for (size_t i = 0; i < st.objData.size(); i++)
     {
       const int from = st.from_proc[i], to = st.to_proc[i];
@@ -166,17 +179,26 @@ void checkPlan(const char* test, Scenario& sc, const std::vector<int>& batchOf, 
       use[d] += 2 * sig;              // the landing block and the unpacked state
       if (s != d) { change[s] -= sig; change[d] += sig; }
       const int b = bufferOf(from, to);
-      if (b >= 0) { comm[b] += sig; ipc[from]++; }
+      if (b >= 0)
+      {
+        auto& a = buffers[b];
+        if (!a) a.reset(new buddy::allocator(sc.pes[b].commFree, sc.pes[b].commFree));
+        void* block = a->malloc((size_t)sig);
+        if (block == nullptr)
+          fail(test, "batch " + std::to_string(k) + " does not fit the buffer of PE " +
+                         std::to_string(b) + " (" + std::to_string(a->get_free_size()) +
+                         " bytes free for " + std::to_string(sig) + ")");
+        held.emplace_back(b, block);
+        ipc[from]++;
+      }
     }
+    for (const auto& h : held) buffers[h.first]->free(h.second);
     for (int d = 0; d < D; d++)
       if (use[d] > room[d])
         fail(test, "batch " + std::to_string(k) + " overfills device " + std::to_string(d) +
                        ": " + std::to_string(use[d]) + " > " + std::to_string(room[d]));
     for (int p = 0; p < P; p++)
     {
-      if (comm[p] > (long long)sc.pes[p].commFree)
-        fail(test, "batch " + std::to_string(k) + " overfills the buffer of PE " +
-                       std::to_string(p));
       if (sc.pes[p].slots > 0 && ipc[p] > sc.pes[p].slots)
         fail(test, "batch " + std::to_string(k) + " exceeds PE " + std::to_string(p) +
                        "'s IPC slots");
@@ -278,18 +300,35 @@ void testSameDeviceStages()
   expect(planAndCheck(t, ok) == 1, t, "expected 1 batch");
 }
 
-// Under +gpushm a move to another process on the node is copied into the
-// source process's communication buffer.
+// Under +gpushm a move to another process on the node is copied into a block
+// of the source process's communication buffer, the smallest power of two that
+// holds it: a 10 MB payload takes 16 MB, so 3 fit 0.95 of 64 MB.
 void testCommunicationBuffer()
 {
   const char* t = "communication buffer";
   Scenario sc(2);
   sc.topo.procsPerHost = 2;
-  sc.pe(0, 0, 1024 * MB, 25 * MB, 64);
-  sc.pe(1, 1, 1024 * MB, 25 * MB, 64);
+  sc.pe(0, 0, 1024 * MB, 64 * MB, 64);
+  sc.pe(1, 1, 1024 * MB, 64 * MB, 64);
   for (int i = 0; i < 4; i++) sc.obj(0, 1, 10 * MB, 1.0);
   expect(sc.verify() == 0, t, "a move was refused");
   expect(planAndCheck(t, sc) == 2, t, "expected 2 batches");
+
+  // The review's runs: a 2 MB buffer (+gpucommbuffer 2). Three 600 KB moves
+  // fit it in bytes but take a 1 MB block each, and one 1 MB block is all
+  // that fits 0.95 of it.
+  for (size_t bytes : {(size_t)600 * 1024, (size_t)1 * MB})
+  {
+    Scenario two(2);
+    two.topo.procsPerHost = 2;
+    two.pe(0, 0, 1024 * MB, 2 * MB, 64);
+    two.pe(1, 1, 1024 * MB, 2 * MB, 64);
+    for (int i = 0; i < 3; i++) two.obj(0, 1, bytes, 1.0);
+    expect(two.verify() == 0, t, "a move into a 2 MB buffer was refused");
+    int refused = 0;
+    expect(planAndCheck(t, two, &refused) == 3 && refused == 0, t,
+           "expected 3 batches into a 2 MB buffer");
+  }
 
   // Without +gpushm the same moves go over the network: no buffer, no slots.
   Scenario net(2);
@@ -306,8 +345,8 @@ void testSlots()
   const char* t = "slots";
   Scenario sc(2);
   sc.topo.procsPerHost = 2;
-  sc.pe(0, 0, 1024 * MB, 1024 * MB, 2);
-  sc.pe(1, 1, 1024 * MB, 1024 * MB, 2);
+  sc.pe(0, 0, 1024 * MB, 64 * MB, 2);
+  sc.pe(1, 1, 1024 * MB, 64 * MB, 2);
   for (int i = 0; i < 5; i++) sc.obj(0, 1, 1 * MB, 1.0);
   expect(planAndCheck(t, sc) == 3, t, "expected 3 batches");
 }
@@ -346,7 +385,7 @@ void testPesSharingADevice()
   for (int i = 0; i < 4; i++) sc.obj(i % 2, 2 + i % 2, 10 * MB, 1.0);
   expect(sc.verify() == 0, t, "a move was refused");
   int refused = 0;
-  planAndCheck(t, sc, &refused);
+  expect(planAndCheck(t, sc, &refused) == 1, t, "expected 1 batch");
   expect(refused == 0, t, "a move was refused by the planner");
 }
 

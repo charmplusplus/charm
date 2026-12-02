@@ -51,16 +51,22 @@ LBS += MetisLB:-expect,improve,-tol,1.5,-manual,1
 # over on a PE: METIS's partition alone is within its own tolerance there.
 LBS += MetisLB:-expect,improve,-tol,1.02,-profile,uniform
 LBS += MetisLB:-expect,improve,-tol,1.05,-profile,ramp
-# A decision run in batches (+LBForceBatches), decided on PE 1 (+LBCentPE),
-# which holds the batches, with and without +LBAsync.
-LBS += GreedyRefineCentralGPULB,+LBForceBatches,3,+LBCentPE,1:-expect,improve
-LBS += MetisLB,+LBForceBatches,3,+LBCentPE,1,+LBAsync:-expect,improve,-tol,1.5
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
 define lbline
 	$(call run, ./lbsweep +p4 $(call lbargs,2,$(1)) $(EXTRA) +balancer $(call lbargs,1,$(1)))
 
+endef
+
+# A run whose decisions are executed in 3 batches (+LBForceBatches 3): with
+# +LBDebug 1 CentralLB prints each batched step, and the run fails unless one
+# was.
+define batched
+	$(call run, $(1) +LBForceBatches 3 +LBDebug 1) > batched.out 2>&1 || { cat batched.out; exit 1; }
+	cat batched.out
+	grep -q "in 3 batches" batched.out
+	rm -f batched.out
 endef
 
 # The LBDump run stops the program (CkExit) right after writing the step 1
@@ -76,6 +82,12 @@ endif
 
 test: lbsweep
 	$(foreach e,$(LBS),$(call lbline,$(e)))
+	# Batches decided off PE 0: on PE 1 (+LBCentPE 1), with and without
+	# +LBAsync, and by the concurrent search of the GPU greedy-refine
+	# balancer, where the PE with the best solution decides.
+	$(call batched, ./lbsweep +p4 -expect improve +LBCentPE 1 +balancer GreedyRefineCentralGPULB)
+	$(call batched, ./lbsweep +p4 -expect improve -tol 1.5 +LBCentPE 1 +LBAsync +balancer MetisLB)
+	$(call batched, ./lbsweep +p4 -expect improve +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralGPULB)
 	$(call run, ./lbsweep +p4 -profile ramp -nonmig 0 -expect improve +balancer GreedyLB)
 	$(call run, ./lbsweep +p4 -profile uniform -nonmig 0 -expect improve -tol 1.5 +balancer RefineLB)
 	$(call run, ./lbsweep +p4 -n 3 -nonmig 0 -expect improve +balancer GreedyLB)
@@ -97,4 +109,4 @@ endif
 smptest: all
 
 clean:
-	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out
+	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out
