@@ -138,6 +138,12 @@ endforeach()
 configure_file(mpi-main.C ${CMAKE_BINARY_DIR}/include/ COPYONLY)
 
 target_include_directories(ck PRIVATE . ../ck-ldb ../ck-perf ../ck-cp ../util/topomanager ../conv-perf)
+# mpi-interoperate.C reads LCT_PMI_HAS_MASTER_FD from the lct.h of the LCI
+# that reconverse uses.
+if(TARGET LCI::lct)
+  target_include_directories(ck PRIVATE
+      $<TARGET_PROPERTY:LCI::lct,INTERFACE_INCLUDE_DIRECTORIES>)
+endif()
 if(HAPI_CUPTI_LB AND BUILD_CUDA AND CUPTI_LIBRARY)
   target_include_directories(ck PRIVATE "${CUDA_DIR}/extras/CUPTI/include")
   target_link_libraries(ck ${CUPTI_LIBRARY})

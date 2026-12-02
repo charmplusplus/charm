@@ -9,6 +9,15 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#if __has_include("lct.h")
+#include "lct.h"
+#endif
+#endif
+// Whether the LCI in use listens on a socket passed in LCT_MASTER_FD.
+#if defined(LCT_PMI_HAS_MASTER_FD)
+#define CMK_INTEROP_MASTER_FD 1
+#else
+#define CMK_INTEROP_MASTER_FD 0
 #endif
 //#define PERFORM_DEBUG 1
 #if PERFORM_DEBUG
@@ -198,11 +207,12 @@ static void _interopCloseRendezvous() {
 
 // Picks a TCP rendezvous endpoint for LCT's tcp bootstrap: this host's
 // address (the IPv4 address its hostname resolves to, or the hostname itself)
-// and a port the kernel chose. The socket bound to the port stays open
-// (close-on-exec) and listening, so no other process can take the port;
-// CharmInteropSetTcpBootstrap hands it to LCT, and it is closed once LCI has
-// started. Returns the port, or -1 on failure (always on Windows, where MPI
-// interop is not supported).
+// and a port the kernel chose. If LCI reads LCT_MASTER_FD, the socket bound to
+// the port stays open (close-on-exec) and listening, so no other process can
+// take the port; CharmInteropSetTcpBootstrap hands it to LCT, and it is closed
+// once LCI has started. Otherwise it is closed here, and another process can
+// take the port before LCT binds it. Returns the port, or -1 on failure
+// (always on Windows, where MPI interop is not supported).
 int CharmInteropPickRendezvous(char *host, int hostlen) {
 #if defined(_WIN32)
   return -1;
@@ -238,7 +248,7 @@ int CharmInteropPickRendezvous(char *host, int hostlen) {
       listen(fd, SOMAXCONN) == 0 &&
       getsockname(fd, (struct sockaddr *)&addr, &len) == 0)
     port = ntohs(addr.sin_port);
-  if (port < 0)
+  if (port < 0 || !CMK_INTEROP_MASTER_FD)
     close(fd);
   else
     _interopMasterFd = fd;
@@ -249,8 +259,8 @@ int CharmInteropPickRendezvous(char *host, int hostlen) {
 // Selects LCT's tcp bootstrap for the LCI start that follows. It needs no PMI
 // client and no MPI in LCI: the caller supplies rank, size and the rendezvous
 // endpoint (rank 0 listens there, on the socket CharmInteropPickRendezvous
-// opened, passed in LCT_MASTER_FD; this needs an LCI that reads it). An
-// LCT_PMI_BACKEND set by the user is left alone, and the socket is closed.
+// left open, if any, passed in LCT_MASTER_FD). An LCT_PMI_BACKEND set by the
+// user is left alone, and the socket is closed.
 void CharmInteropSetTcpBootstrap(int rank, int size, int local_rank,
                                  int local_size, const char *host, int port) {
 #if defined(_WIN32)
