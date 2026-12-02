@@ -24,5 +24,6 @@ mainmodule region_teardown {
     entry void go();
     entry void checkQuiet();
     entry void teardown();
+    entry void doSync();
   };
 };

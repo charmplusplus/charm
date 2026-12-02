@@ -16,7 +16,7 @@ region_basic.o: region_basic.C region_basic.decl.h
 	$(CHARMC) -c region_basic.C
 
 region_teardown: region_teardown.o
-	$(CHARMC) -language charm++ -o $@ region_teardown.o
+	$(CHARMC) -language charm++ -o $@ region_teardown.o -module CommonLBs
 
 region_teardown.decl.h: region_teardown.ci
 	$(CHARMC) region_teardown.ci
@@ -28,16 +28,16 @@ MIGRATE_MSG = regions migrate with milestone 2 of phase 4
 ORIGIN_MSG = a target can be used only by the origin object it was made for
 CHARE_MSG = name a chare origin by the chare's own thisProxy
 
-# $(1): a mode that must exit nonzero and print $(2). One process: an abort
-# in one process of an lcrun job may leave the other running.
+# $(1) $(2): a program and a mode that must exit nonzero and print $(3). One
+# process: an abort in one process of an lcrun job may leave the other running.
 define expect_abort
-	@TESTRUN_PROCS=1 $(call run, ./region_basic +p2 $(1) ) > abort-$(1).out 2>&1; rc=$$?; \
+	@TESTRUN_PROCS=1 $(call run, ./$(1) +p2 $(2) ) > abort-$(2).out 2>&1; rc=$$?; \
 	if [ $$rc -eq 0 ]; then \
-	  cat abort-$(1).out; echo "region_basic $(1): expected a nonzero exit"; exit 1; \
-	elif ! grep "$(2)" abort-$(1).out > /dev/null; then \
-	  cat abort-$(1).out; echo "region_basic $(1): abort message missing"; exit 1; \
+	  cat abort-$(2).out; echo "$(1) $(2): expected a nonzero exit"; exit 1; \
+	elif ! grep "$(3)" abort-$(2).out > /dev/null; then \
+	  cat abort-$(2).out; echo "$(1) $(2): abort message missing"; exit 1; \
 	else \
-	  echo "region_basic $(1) passed (exit $$rc)"; \
+	  echo "$(1) $(2) passed (exit $$rc)"; \
 	fi
 endef
 
@@ -51,12 +51,14 @@ test: all
 	$(call run, ./region_teardown +p4 all )
 	$(call run, ./region_teardown +p4 uncounted +region_test_completion_delay 20000 )
 	$(call run, ./region_teardown +p4 gets +region_test_completion_delay 20000 )
-	$(call expect_abort,migrate_owner,$(MIGRATE_MSG))
-	$(call expect_abort,migrate_origin,$(MIGRATE_MSG))
-	$(call expect_abort,wrong_origin,$(ORIGIN_MSG))
-	$(call expect_abort,wrong_group,$(ORIGIN_MSG))
-	$(call expect_abort,wrong_chare,$(ORIGIN_MSG))
-	$(call expect_abort,chare_cknew,$(CHARE_MSG))
+	$(call run, ./region_teardown +p4 resync +balancer RotateLB )
+	$(call expect_abort,region_basic,migrate_owner,$(MIGRATE_MSG))
+	$(call expect_abort,region_basic,migrate_origin,$(MIGRATE_MSG))
+	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
+	$(call expect_abort,region_basic,wrong_group,$(ORIGIN_MSG))
+	$(call expect_abort,region_basic,wrong_chare,$(ORIGIN_MSG))
+	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
+	$(call expect_abort,region_teardown,migrate_resumed,$(MIGRATE_MSG))
 
 testp: all
 	$(call run, ./region_basic +p$(P) all )

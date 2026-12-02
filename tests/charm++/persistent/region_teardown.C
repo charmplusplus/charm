@@ -11,7 +11,7 @@
  *              up again for the same origin, which keeps its copy of the old
  *              target; the origin's first use of the new target.
  *   uncounted  each origin puts into its partner's region without a counter,
- *              four puts of 64 KB, and sends an ordinary "issued" message;
+ *              four puts of 2 MB, and sends an ordinary "issued" message;
  *              the owner destroys at once, and its callback finds every byte.
  *   unused     an origin that never uses its targets (a piece and a
  *              counter-only target) is detached.
@@ -31,6 +31,15 @@
  *              regions and the counter.
  *   qd         quiescence is started right after a round's puts are issued;
  *              when it fires, every round's action must have run.
+ *   justmigrated    element 0 migrates and sets up its region in
+ *              ckJustMigrated, where the location manager is the running
+ *              object; the region is the element's.
+ *   resync     every element destroys its region after a round, calls AtSync,
+ *              and sets up again in ResumeFromSync (with a balancer, called by
+ *              the sync barrier after the migrations).
+ *
+ * migrate_resumed must abort (run alone, 2 PEs or more): element 0 sets up a
+ * region in ckJustMigrated, then migrates again with it live.
  */
 #include "region_teardown.decl.h"
 #include <cstring>
@@ -41,10 +50,11 @@
 /*readonly*/ int nElems;
 
 enum Mode { REUSE, UNCOUNTED, NOTUSED, DELETED_OWNER, DELETED_ORIGIN, ARRAY_DESTROYED, MIDROUND, GETS, SHARED,
-            QD, NMODES };
-static const char* modeNames[NMODES] = {"reuse",          "uncounted",       "unused",   "deleted_owner",
-                                        "deleted_origin", "array_destroyed", "midround", "gets",
-                                        "shared",         "qd"};
+            QD, JUSTMIGRATED, RESYNC, NMODES, MIGRATE_RESUMED = NMODES, NALL };
+static const char* modeNames[NALL] = {"reuse",          "uncounted",       "unused",       "deleted_owner",
+                                      "deleted_origin", "array_destroyed", "midround",     "gets",
+                                      "shared",         "qd",              "justmigrated", "resync",
+                                      "migrate_resumed"};
 
 static const size_t B = 3000;
 static const size_t BIG = 8 * 1024 * 1024;
@@ -69,7 +79,7 @@ class Main : public CBase_Main {
   std::vector<int> modes;
   size_t next = 0;
   int cur = -1, phase = 0, events = 0, expected = 0;
-  enum { NEXT, TEARDOWN, CHECK } onQuiet = NEXT;
+  enum { NEXT, TEARDOWN, CHECK, SYNC } onQuiet = NEXT;
   CProxy_Block blocks;
   CProxy_Origin origins;
 
@@ -77,8 +87,8 @@ public:
   Main(CkArgMsg* m) {
     nElems = CkNumPes() * 2 < 8 ? 8 : CkNumPes() * 2;
     std::string which = m->argc > 1 ? m->argv[1] : "all";
-    for (int k = 0; k < NMODES; k++)
-      if (which == "all" || which == modeNames[k]) modes.push_back(k);
+    for (int k = 0; k < NALL; k++)
+      if ((which == "all" && k < NMODES) || which == modeNames[k]) modes.push_back(k);
     if (modes.empty()) CkAbort("region_teardown: unknown mode %s\n", which.c_str());
     delete m;
     mainProxy = thisProxy;
@@ -94,7 +104,9 @@ public:
     cur = modes[next++];
     phase = events = 0;
     switch (cur) {
-      case REUSE: expected = 1; break;
+      case REUSE:
+      case JUSTMIGRATED:
+      case MIGRATE_RESUMED: expected = 1; break;
       case DELETED_OWNER:
       case DELETED_ORIGIN: expected = nElems / 2; break;
       case GETS: expected = 2 * nElems; break;
@@ -121,6 +133,9 @@ public:
           blocks.go();
           onQuiet = CHECK;
           break;
+        case RESYNC:
+          onQuiet = SYNC;  // nothing in flight: every element may migrate
+          break;
         default:
           onQuiet = NEXT;
       }
@@ -133,6 +148,7 @@ public:
     switch (onQuiet) {
       case TEARDOWN: blocks.teardown(); break;
       case CHECK: blocks.checkQuiet(); break;
+      case SYNC: blocks.doSync(); break;
       case NEXT:
         CkPrintf("region_teardown: %s passed\n", modeNames[cur]);
         runNext();
@@ -188,11 +204,13 @@ class Block : public CBase_Block {
     fill(srcs[slot].data(), bytes, owners[slot], me, round);
     CkPut(tgt[slot], srcs[slot].data(), bytes);
   }
-  void setupReuse() {
+  // a region and counter of 1 for the partner, which puts once into it
+  void setupForPartner() {
     piecesRegion(1, B);
     ctr = CkCounter(1, cbOf(CkIndex_Block::action(NULL)));
-    thisProxy[partner(0)].takeTarget(phase, 0, reg.target(0, ctr, thisProxy[partner(0)]));
+    thisProxy[partner(me)].takeTarget(phase, me, reg.target(0, ctr, thisProxy[partner(me)]));
   }
+  void setupReuse() { setupForPartner(); }
 
 public:
   Block(int mode_, CProxy_Origin origins_) : mode(mode_), me(thisIndex), origins(origins_) {
@@ -262,6 +280,16 @@ public:
         thisProxy[wrap(i + 1)].takeTarget(0, i, reg.target(0, ctr, thisProxy[wrap(i + 1)]));
         thisProxy[wrap(i - 1)].takeTarget(1, i, reg.target(1, ctr, thisProxy[wrap(i - 1)]));
         break;
+      case JUSTMIGRATED:
+      case MIGRATE_RESUMED:
+        phase = 1;
+        if (i == 0) thisProxy[0].go();
+        break;
+      case RESYNC:
+        usesAtSync = true;
+        phase = 1;
+        setupForPartner();
+        break;
     }
   }
   Block(CkMigrateMessage*) {}
@@ -287,8 +315,18 @@ public:
   void ckJustMigrated() {
     ArrayElement::ckJustMigrated();
     if (mode == REUSE) thisProxy[thisIndex].phase2();
+    if (mode == JUSTMIGRATED || mode == MIGRATE_RESUMED) setupForPartner();
   }
-  void phase2() { setupReuse(); }
+  void phase2() {
+    if (mode == MIGRATE_RESUMED) migrateMe((CkMyPe() + 1) % CkNumPes());  // with a live region: aborts
+    else setupReuse();
+  }
+  void doSync() { AtSync(); }
+  void ResumeFromSync() {
+    if (mode != RESYNC) return;
+    phase = 2;
+    setupForPartner();
+  }
 
   // origin side
   void takeTarget(int slot, int owner, CkTarget t) {
@@ -297,7 +335,10 @@ public:
     targets++;
     switch (mode) {
       case REUSE:
-        // the copy of the phase-1 target stays in tgt[1], Destroyed
+      case JUSTMIGRATED:
+      case MIGRATE_RESUMED:
+      case RESYNC:
+        // reuse, resync: the copy of the phase-1 target stays in tgt[1], Destroyed
         putOnce(slot, B, slot);
         break;
       case UNCOUNTED: {
@@ -331,6 +372,11 @@ public:
     }
   }
   void go() {
+    if (mode == JUSTMIGRATED || mode == MIGRATE_RESUMED) {
+      if (CkNumPes() > 1) migrateMe((CkMyPe() + 1) % CkNumPes());
+      else setupForPartner();
+      return;
+    }
     putOnce(0, B, 1);
     putOnce(1, B, 1);
   }
@@ -350,8 +396,13 @@ public:
     delete m;
     switch (mode) {
       case REUSE:
-        check(buf.data(), B, 0, partner(0), phase, "reuse");
+      case JUSTMIGRATED:
+      case RESYNC:
+        check(buf.data(), B, i, partner(i), phase, modeNames[mode]);
         destroyAll();
+        break;
+      case MIGRATE_RESUMED:
+        thisProxy[thisIndex].phase2();
         break;
       case DELETED_OWNER:
         check(buf.data(), B, i, i + 1, 1, "deleted owner piece 0");

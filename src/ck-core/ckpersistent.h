@@ -16,7 +16,8 @@
  * (CkCounter::AutoRearm).
  *
  * Owner calls (the constructors, addPiece, target, rearm, destroy) run in the
- * owner object, on its PE, in an entry method or constructor. Origin
+ * owner object, on its PE: in an entry method or constructor, or for an array
+ * element in its ckJustMigrated, ckAboutToMigrate or ResumeFromSync. Origin
  * calls run in the origin object the target was made for: the first use of
  * each copy of a target checks this and attaches to the owner's memory; later
  * transfers check nothing. The check covers copies that arrive by message or
@@ -272,5 +273,15 @@ void CkPersistentRecGone(CkLocRec* rec);
 void CkPersistentElementDeleted(CkMigratable* elt);
 // ArrayElement::ckPersistentControl: a control message for this element.
 void CkPersistentControl(CkMigratable* elt, void* msg);
+// Around the runtime's calls of an element's methods (ckJustMigrated,
+// ckAboutToMigrate, ResumeFromSync, ...), made while one of the runtime's
+// groups is the running object: owner calls and first uses there belong to
+// the element. Load-balancer timing is not changed.
+struct CkPersistentScope {
+  explicit CkPersistentScope(Chare* el);
+  ~CkPersistentScope();
+  Chare* prevObj;
+  Chare* prevActive;
+};
 
 #endif

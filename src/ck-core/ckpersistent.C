@@ -5,7 +5,9 @@
 #include "ck.h"
 #include "qd.h"
 #include "register.h"
+#include "cksyncbarrier.h"
 #if CMK_LBDB_ON
+#include "BaseLB.h"
 #include "LBManager.h"
 #endif
 #include <algorithm>
@@ -81,6 +83,9 @@ struct PersistentPe {
   std::unordered_map<uint64_t, Teardown> teardowns;
   uint64_t nextToken = 1;
   std::vector<DoneSlot*> freeDone;
+  // CkPersistentScope: the element the runtime calls, while scopeActive runs
+  Chare* scopeObj = nullptr;
+  Chare* scopeActive = nullptr;
 };
 
 CkpvStaticDeclare(PersistentPe*, persistentPe);
@@ -177,9 +182,40 @@ CkPersistentObj* recordOf(Chare* obj, const CkObjId& id, bool create) {
   return recordOfOther(id, create);
 }
 
+// One of the runtime's groups that call an element's methods. (Every Group
+// is a reduction manager, so that is not a sign.)
+const char* runtimeGroup(Chare* obj) {
+  IrrGroup* g = dynamic_cast<IrrGroup*>(obj);
+  if (g == nullptr) return nullptr;
+  if (g->isLocMgr()) return "location manager";
+  if (g->isArrMgr()) return "array manager";
+  if (dynamic_cast<CkSyncBarrier*>(g) != nullptr) return "sync barrier";
+#if CMK_LBDB_ON
+  if (dynamic_cast<LBManager*>(g) != nullptr) return "load balancer manager";
+  if (dynamic_cast<BaseLB*>(g) != nullptr) return "load balancer";
+#endif
+  return nullptr;
+}
+
+// The object a call is made for: the running object, or the element the
+// runtime is calling (CkPersistentScope). A runtime group is never an owner
+// or origin.
+Chare* runningObject(const char* call) {
+  Chare* a = CkActiveObj();
+  if (pe().scopeObj != nullptr && a == pe().scopeActive) return pe().scopeObj;
+  if (a != nullptr) {
+    if (const char* g = runtimeGroup(a))
+      CkAbort("%s: called while the runtime's %s is the running object; call it from an entry method or "
+              "constructor of the owner or origin object, or from an array element's ckJustMigrated, "
+              "ckAboutToMigrate or ResumeFromSync\n",
+              call, g);
+  }
+  return a;
+}
+
 // The record of the running object, which makes an owner call.
 CkPersistentObj* runningRecord(const char* call) {
-  Chare* obj = CkActiveObj();
+  Chare* obj = runningObject(call);
   if (obj == nullptr)
     CkAbort("%s: called outside an entry method or constructor of the owner object\n", call);
   CkObjId id;
@@ -211,7 +247,7 @@ void checkOwnerCall(const CkPersistentObj* po, int ownerPe, const char* call) {
     CkAbort("%s: called on PE %d; the owner, %s, is on PE %d\n", call, CkMyPe(),
             describe(po->self, b, sizeof(b)), ownerPe);
 #if CMK_ERROR_CHECKING
-  Chare* obj = CkActiveObj();
+  Chare* obj = runningObject(call);
   CkObjId me;
   if (obj != nullptr) objIdOf(obj, me);
   if (obj == nullptr || !sameObj(me, po->self))
@@ -813,7 +849,7 @@ CkTargetCache* CkTargetFirstUse(const CkTarget& t, const char* call) {
   if (!t.valid()) CkAbort("%s: an invalid (default-constructed) target\n", call);
   if (t.flags & CkTarget::RestoredFromCheckpoint)
     CkAbort("%s: a target restored from a checkpoint cannot be used; set it up again\n", call);
-  Chare* obj = CkActiveObj();
+  Chare* obj = runningObject(call);
   if (obj == nullptr)
     CkAbort("%s: a target can be used only by the origin object it was made for, %s, in one of its "
             "entry methods; no object is running\n",
@@ -1316,6 +1352,20 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
   qdCreate(1);
   po->pendingDetaches++;
   CmiDetachTargets(handles.data(), (int)handles.size(), goneDone, ctx);
+}
+
+CkPersistentScope::CkPersistentScope(Chare* el) {
+  PersistentPe& p = pe();
+  prevObj = p.scopeObj;
+  prevActive = p.scopeActive;
+  p.scopeObj = el;
+  p.scopeActive = CkActiveObj();
+}
+
+CkPersistentScope::~CkPersistentScope() {
+  PersistentPe& p = pe();
+  p.scopeObj = prevObj;
+  p.scopeActive = prevActive;
 }
 
 void CkPersistentControl(CkMigratable* elt, void* msg) {

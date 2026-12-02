@@ -1775,6 +1775,14 @@ void CkMigratable::UserSetLBLoad()
   CkAbort("::UserSetLBLoad() not defined for this array element!\n");
 }
 
+// An element's ResumeFromSync, which the sync barrier may call while it is the
+// running object: regions set up there belong to the element.
+static void resumeFromSync(CkMigratable* el)
+{
+  CkPersistentScope scope(el);
+  el->ResumeFromSync();
+}
+
 #if CMK_LBDB_ON  // For load balancing:
 // user can call this helper function to set obj load (for model-based lb)
 void CkMigratable::setObjTime(double cputime) { myRec->setObjTime(cputime); }
@@ -1836,7 +1844,7 @@ void CkMigratable::recvLBPeriod(void* data)
         // already returned, so it is handed back to the application here; it
         // owes AtSyncWait to the step (AtSyncStepInFlight).
         lbJoinStep(lbStepBlockedWait);
-        ResumeFromSync();
+        resumeFromSync(this);
       }
       else
       {
@@ -1848,7 +1856,7 @@ void CkMigratable::recvLBPeriod(void* data)
     }
     else
     {
-      ResumeFromSync();
+      resumeFromSync(this);
     }
     return;
   }
@@ -1872,7 +1880,7 @@ void CkMigratable::recvLBPeriod(void* data)
     if (atsync_iteration < lb_period)
     {
       local_state = DECIDED;
-      ResumeFromSync();
+      resumeFromSync(this);
       return;
     }
     local_state = LOAD_BALANCE;
@@ -2222,7 +2230,7 @@ void CkMigratable::AtSyncWait()
     // No step joined, or the step is already over: hand the element back now,
     // and the element's measurement window opens again here.
     lbSetMeasurementClosed(false);
-    ResumeFromSync();
+    resumeFromSync(this);
     return;
   }
   waitParked = true;
@@ -2263,7 +2271,7 @@ void CkMigratable::lbCheckWaitRelease()
   DEBL((AA "Element %s released after migrating into a resumed PE\n" AB,
         idx2str(thisIndexMax)));
   lbSetMeasurementClosed(false);
-  ResumeFromSync();
+  resumeFromSync(this);
 }
 
 void CkMigratable::ReadyMigrate(bool ready) { myRec->ReadyMigrate(ready); }
@@ -2330,7 +2338,7 @@ void CkMigratable::ResumeFromSyncHelper()
   }
   else
   {
-    ResumeFromSync();
+    resumeFromSync(this);
   }
 }
 
@@ -3637,7 +3645,7 @@ void CkLocMgr::processAfterActiveRgetsCompleted(CmiUInt8 id)
   auto iter2 = toBeResumeFromSynced.find(id);
   if (iter2 != toBeResumeFromSynced.end())
   {
-    iter2->second->ResumeFromSync();
+    resumeFromSync(iter2->second);
     toBeResumeFromSynced.erase(iter2);
   }
 
@@ -4242,7 +4250,10 @@ void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_t fn)
   {
     CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
     if (el)
+    {
+      CkPersistentScope scope(el);  // regions made here belong to el
       (el->*fn)();
+    }
   }
 }
 
@@ -4253,7 +4264,10 @@ void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_arg_t fn, void* dat
   {
     CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
     if (el)
+    {
+      CkPersistentScope scope(el);
       (el->*fn)(data);
+    }
   }
 }
 
