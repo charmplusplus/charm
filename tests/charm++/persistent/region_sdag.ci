@@ -9,6 +9,28 @@ mainmodule region_sdag {
     entry void quiet();
     entry void act(CkDataMsg *m);
     entry void destroyed();
+    entry void pfiller();
+    entry void pactDefault(CkDataMsg *m);
+    entry void pactLow(CkDataMsg *m);
+    entry void pdestroyed();
+  };
+
+  group PG {
+    entry PG();
+    entry void filler();
+    entry void actDefault(CkDataMsg *m);
+    entry void actLow(CkDataMsg *m);
+    entry void teardown();
+    entry void destroyed();
+  };
+
+  chare PC {
+    entry PC();
+    entry void filler();
+    entry void actDefault(CkDataMsg *m);
+    entry void actLow(CkDataMsg *m);
+    entry void teardown();
+    entry void destroyed();
   };
 
   array [1D] Blk {

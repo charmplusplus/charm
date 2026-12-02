@@ -10860,9 +10860,10 @@ scheduler entry per round, not one per transfer. The API is in
 - **Origin**: an object that transfers through a target: ``CkPut`` writes into
   the piece, ``CkGet`` reads from it, ``CkSignal`` counts toward the counter
   with no data.
-- **Target** (``CkTarget``): a small value that names a piece, the counter
-  that counts transfers into it, and the one origin object that will use it.
-  The owner makes it and sends it to that object in an ordinary entry method.
+- **Target** (``CkTarget``): a value of 272 bytes that names a piece, the
+  counter that counts transfers into it, and the one origin object that will
+  use it. The owner makes it and sends it to that object in an ordinary entry
+  method, once, at setup.
 
 **Example: a halo exchange.** Each block receives one face from each of its 6
 neighbors per iteration.
@@ -10912,10 +10913,12 @@ Setting Up
 The owner makes these calls in its own entry methods or constructor, on its
 own PE (an array element also in its ``ckJustMigrated`` and
 ``ResumeFromSync``). A nodegroup's region or counter belongs to the PE that
-created it, and its owner calls must run on that PE; its counter's action is
-delivered there, so it may re-arm there, and a ``destroy`` called on another
-PE of the node is carried out on the owner's PE. An owner call on another PE
-aborts.
+created it, and its owner calls must run on that PE; a ``destroy`` called on
+another PE of the node is carried out on the owner's PE. Its counter's action,
+if it is an entry method of the node's own branch and the counter has no
+priority, runs on the owner's PE, so it may re-arm there; with a priority it
+is queued for the node, may run on another PE, and must not re-arm there. An
+owner call on another PE aborts.
 
 The runtime system checks owner calls and the first use of a target against
 the running object. A ``[threaded]`` entry method that suspends and resumes
@@ -10952,9 +10955,13 @@ suspends, or in other entry methods.
   combine with ``|``.
 - ``CkCounter(n)`` has no action: the owner reads ``c.value()`` (transfers
   still expected; 0 or less once complete).
-- By default the action runs ahead of every queued entry method, whatever its
-  priority. Pass a ``CkEntryOptions*`` as the fourth argument to queue it
-  with that priority instead (one more scheduler entry).
+- By default an action that is an entry method of an object on the owner's
+  PE (the owner itself, as a rule) runs ahead of every queued entry method,
+  whatever its priority, in the scheduler entry that handles the round. Pass
+  a ``CkEntryOptions*`` as the fourth argument to queue it with that priority
+  instead (one more scheduler entry). An action for an object on another PE,
+  an ``[immediate]`` entry method or a callback of another kind is sent as
+  the callback sends it.
 - The action's entry method takes a ``CkDataMsg*`` (or a ``CkMessage*``),
   which holds the round number, or no parameters. An entry method with other
   parameters is refused. A ``CkCounter`` cannot be copied, only moved.
@@ -11085,6 +11092,9 @@ or after a reduction that decides to stop.
   started (the shared-counter rule).
 - A counter's destroy completes after the regions it counts are destroyed:
   destroy both, in either order, without waiting for one before the other.
+  Quiescence detection waits for a destroy until it completes, so a program
+  that destroys a counter and then waits for quiescence must destroy the
+  counter's regions too.
 - Deleting an owner object with live regions or counters starts their
   teardown without a callback. If a region uses the owner's own memory, call
   ``destroy`` and wait for ``cb`` before deleting the object (or use
@@ -11128,8 +11138,12 @@ transfer past the end of its piece; a put or get through a counter-only target;
 a signal through a target with no counter; a target used by an object other
 than its origin; a target whose region and counter belong to two objects; an
 owner call on another PE than the owner's; re-arming before the action has
-started, or re-arming an ``AutoRearm`` counter; any use after a destroy, and a
-second destroy; device memory; ``r.target(origin)`` on a region not made with a
+started, or re-arming an ``AutoRearm`` counter; a use of a destroyed region or
+counter by its owner, and a second destroy; a transfer through a copy of a
+target that the destroy detached (a copy that arrives after the destroy is
+caught by the Converse layer instead, before the copy within the owner's
+process, and from another process where it lands, in most cases but not
+all); device memory; ``r.target(origin)`` on a region not made with a
 callback; an action entry method with parameters; ``.local`` and ``.done``
 together, or ``.local`` naming another PE's counter; a default-constructed
 target; a target, region or counter restored from a checkpoint; a migration
@@ -11154,23 +11168,33 @@ wait for readiness, and on the round check of ``CkCounter::CheckRounds``.
    * - a put within the owner's process
      - a ``memcpy`` in ``CkPut``; no message
    * - a put to another process
-     - one network write that also updates the counter; where the network
-       has no write with notification (Slingshot, cxi), the write and one
-       small message, and a put small enough for one eager message
-       (``+put_message_max_bytes``) goes as that message instead
+     - one network write that also updates the counter. Where the network
+       has no write with notification (Slingshot, cxi), a put of at most
+       LCI's eager size goes, by default, as one message carrying the data
+       and the count (the default of ``+put_message_max_bytes`` on those
+       networks), and a larger one as the write and one small message. With
+       ``+ipc``, a process on the owner's host copies into a region from
+       ``CkRegion::alloc`` through shared memory, with no network
+       operation. With ``+nordma``, every put to another process is a
+       message
    * - a round
      - one scheduler entry for the action (one more with a priority)
    * - a destroy
-     - per origin object: one message each way
+     - per origin object, one message each way; per origin process with
+       attachments, the Converse layer's notice and its reply
 
 In builds with tracing, Projections shows user events for each ``CkPut``,
 ``CkGet`` and ``CkSignal`` (on the origin's PE) and each counter round (on the
-owner's PE, before the action).
+owner's PE, before the action). A chare's or the main chare's action, run in
+the round's scheduler entry, is not recorded as an entry method execution;
+array, group and nodegroup actions are.
 
 Examples are in ``tests/charm++/persistent``: ``region_basic`` (the readiness
 patterns, gets, source completion, group and chare origins), ``region_sdag``
-(SDAG actions, priorities, nodegroup and main-chare owners) and
-``region_teardown`` (teardown cases, setting up again after a migration).
+(SDAG actions, priorities, group, chare, nodegroup and main-chare owners),
+``region_teardown`` (teardown cases, setting up again after a migration),
+``region_gone`` (origin elements deleted while they hold targets) and
+``region_qd`` (quiescence detection with transfers and destroys in flight).
 
 .. _sec:mpiinterop:
 

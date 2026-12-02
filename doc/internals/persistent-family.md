@@ -116,8 +116,8 @@ copies a priority into `prio`, maps `AutoRearm` and `CheckRounds` to
 Converse's flags, and creates the `CmiCounter` with `ckCounterFired` as its
 action function, or with no action.
 
-A target is made by `CkRegion::makeTarget` or `CkCounter::target`:
-`CmiTargetMake` fills `conv`; the value also carries the owner's id with its
+A target (272 bytes on a 64-bit build; it packs to 264) is made by
+`CkRegion::makeTarget` or `CkCounter::target`: `CmiTargetMake` fills `conv`; the value also carries the owner's id with its
 incarnation, the origin's id, the region id (`kNone` for a counter-only
 target), the piece, the counter id (`kNone` for an uncounted target), the
 owner's `epoch` (0 in milestone 1), flags (`SimpleForm`,
@@ -192,16 +192,25 @@ counting and firing). It does nothing for a counter that is not `Live` (a
 destroy drops the round), increments `round`, records the Projections event,
 and builds the action's message: a `CkDataMsg` holding the round as a
 `uint32_t` for an entry method that takes a `CkDataMsg*` or `CkMessage*`, a
-system message otherwise, with the priority if the counter has one. The reference number is the round (its low
-`CMK_REFNUM_TYPE` bits), unless the callback carries its own. Delivery:
+system message otherwise, with the priority if the counter has one. The
+reference number is the round (its low `CMK_REFNUM_TYPE` bits), unless the
+callback carries its own. Delivery, for an entry method that is not
+`[immediate]` and a counter without a priority:
 
-- without a priority, an action for an array element is sent with
-  `CK_MSG_INLINE`, so an element on this PE runs it in the same scheduler
-  entry;
-- without a priority, a nodegroup's action runs inline on this PE
+- an action for an array element is sent with `CK_MSG_INLINE`, so an element
+  on this PE runs it in the same scheduler entry;
+- an action for a group branch on this PE runs inline
+  (`CkSendMsgBranchInline`);
+- an action for this node's nodegroup branch runs inline on this PE
   (`CkSendMsgNodeBranchInline`), the owner's PE, where owner calls may be
   made;
-- otherwise `CkCallback::send`, which queues it.
+- an action for a chare or the main chare on this PE runs inline
+  (`CkSendMsgInline`). That call is not traced, so Projections shows the
+  round's user event but no entry method execution for it.
+
+Otherwise, and always for a counter with a priority, `CkCallback::send`
+queues it. A nodegroup's action with a priority is queued for the node and
+may run on another PE of it, where `rearm` aborts.
 
 `rearm` aborts for an `AutoRearm` counter, and, for a counter with an action,
 when `round < armed` (the current round's action has not started); it then
@@ -234,8 +243,9 @@ in milestone 1.
 
 `CkRegion::destroy` and `CkCounter::destroy` check the handle, forward a
 nodegroup's call made on another PE of the node (`forwardDestroy`, which sets
-`destroySent` on the handle's record so that a later release does not start a
-second teardown), check the owner call, and start the teardown:
+`destroySent` on the handle's record before it sends `OpDestroy`, so that a
+release that reaches the owner's PE first does not start a second teardown),
+check the owner call, and start the teardown:
 
 1. `regionStartDestroy` or `counterStartDestroy` sets the state to
    `Destroying` (for a region, also its own counter's), stores the callback,
@@ -273,7 +283,8 @@ second teardown), check the owner call, and start the teardown:
 
 Converse's counter destroy completes after the regions paired with the
 counter in `CmiTargetMake` are destroyed, which gives the rule that a
-counter's destroy completes after its regions'. A reply that answers no
+counter's destroy completes after its regions'; until then the counter's
+destroy also holds its quiescence count. A reply that answers no
 waiting teardown (a deleted origin's notice answered it first, or an element
 re-inserted at the same index answered a detach buffered for its index) is
 dropped.
@@ -328,7 +339,8 @@ finds the record and is answered as if the object were alive.
 `ckAboutToMigrate`: it aborts if any record of the element has a live region
 or counter or holds an attachment (the migration abort). An origin with no
 attachment migrates, and `CkPersistentPupElement`, called by
-`pupElementsFor` before the element's own pup at a migration, carries its
+`pupElementsFor` before the element's own pup at a migration (when packing,
+only for an element with a record; the caller packs a 0 otherwise), carries its
 `Unattached` entries, so that its deletion at the new PE still notifies
 their owners, and its `Destroyed` entries that a copy refers to, so that
 a use of that copy still aborts. The copies in the element's state

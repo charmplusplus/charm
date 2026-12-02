@@ -163,10 +163,11 @@ Programming model and language bindings:
   Only the origin named in a target may use it; the check runs once
   per copy, not per transfer. destroy(cb) detaches every origin before
   the memory may be freed, and deleting an owner or an origin element
-  tears down what it held. In this version an array element that owns
-  regions or counters not yet destroyed, or holds a target it has
-  used, aborts when it migrates; a later version lets owners and
-  origins migrate. Manual: "Regions, Counters and Targets"; internals
+  tears down what it held. In this version an array element aborts
+  when it migrates if it owns regions or counters not yet destroyed,
+  or holds an attachment: has used a target whose region or counter
+  is not yet destroyed. A later version lets owners and origins
+  migrate. Manual: "Regions, Counters and Targets"; internals
   in doc/internals/persistent-family.md; tests/charm++/persistent.
   CkMem and CkPutOpts moved from ckdevicechannel.h to ckpersistent.h,
   which ckdevicechannel.h includes, so CkChannel code is unchanged,

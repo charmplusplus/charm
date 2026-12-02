@@ -735,9 +735,9 @@ inline bool takesDataMsg(int ep) {
 
 // The action of a counter's round, from Converse's counter handler on the
 // owner's PE: the callback's message carries the round as its reference
-// number. An action for an array element living on this PE is delivered
-// inline, traced as the element's entry method, so the round costs one
-// scheduler entry.
+// number. Without a priority, an action for an object on this PE (an array
+// element, a group branch, this node's nodegroup branch, a chare or the main
+// chare) is delivered inline, so the round costs one scheduler entry.
 void ckCounterFired(void* arg, CmiCounter) {
   auto* c = static_cast<CkCounterImpl*>(arg);
   if (c->state != CkPersistentState::Live) return;  // a destroy drops the round
@@ -766,6 +766,18 @@ void ckCounterFired(void* arg, CmiCounter) {
     // a nodegroup's action runs here, on the owner's PE, where owner calls may be made
     if (cb.d.group.hasRefnum) CkSetRefNum(msg, cb.d.group.refnum);
     CkSendMsgNodeBranchInline(ep, msg, CkMyNode(), cb.d.group.id, 0);
+  } else if (c->prio == nullptr && ep >= 0 && !_entryTable[ep]->isImmediate &&
+             (cb.type == CkCallback::sendGroup || cb.type == CkCallback::isendGroup) &&
+             cb.d.group.onPE == CkMyPe()) {
+    if (cb.d.group.hasRefnum) CkSetRefNum(msg, cb.d.group.refnum);
+    CkSendMsgBranchInline(ep, msg, CkMyPe(), cb.d.group.id, 0);
+  } else if (c->prio == nullptr && ep >= 0 && !_entryTable[ep]->isImmediate &&
+             (cb.type == CkCallback::sendChare || cb.type == CkCallback::isendChare) &&
+             cb.d.chare.id.onPE == CkMyPe()) {
+    // CkSendMsgInline does not record the call in Projections; the round's
+    // user event does
+    if (cb.d.chare.hasRefnum) CkSetRefNum(msg, cb.d.chare.refnum);
+    CkSendMsgInline(ep, msg, &cb.d.chare.id, 0);
   } else {
     cb.send(msg);
   }
@@ -1126,10 +1138,11 @@ CkOrigin::CkOrigin(const CProxy_Chare& p) {
 namespace {
 // A nodegroup's destroy called on another PE of its node is carried out on the
 // owner's PE (owner calls must run there; a nodegroup's entry methods run on
-// any PE of its node). The handle's flag, written before the message is sent,
-// keeps a release that overtakes it from starting another teardown.
-bool forwardDestroy(const CkObjId& owner, int ownerPe, void* impl, int what, const CkCallback& cb,
-                    const char* call) {
+// any PE of its node). The record's flag (destroySent), set before the message
+// is sent, keeps a release that overtakes the message from starting another
+// teardown.
+bool forwardDestroy(const CkObjId& owner, int ownerPe, void* impl, bool& destroySent, int what,
+                    const CkCallback& cb, const char* call) {
   if (owner.kind != CkObjId::NodeGroupBranch || CkMyPe() == ownerPe || CkNodeOf(ownerPe) != CkMyNode())
     return false;
 #if CMK_ERROR_CHECKING
@@ -1154,6 +1167,7 @@ bool forwardDestroy(const CkObjId& owner, int ownerPe, void* impl, int what, con
   memcpy(buf.data(), &h, sizeof(h));
   PUP::toMem pm(buf.data() + sizeof(h));
   pm | c;
+  destroySent = true;
   sendConverse(ownerPe, buf.data(), buf.size());
   return true;
 }
@@ -1266,10 +1280,8 @@ void CkCounter::destroy(const CkCallback& cb) {
   char b[96];
   if (impl->destroySent)
     CkAbort("CkCounter::destroy: the counter of %s is destroyed\n", describe(impl->owner, b, sizeof(b)));
-  if (forwardDestroy(impl->owner, impl->ownerPe, impl, 2, cb, "CkCounter::destroy")) {
-    impl->destroySent = true;
+  if (forwardDestroy(impl->owner, impl->ownerPe, impl, impl->destroySent, 2, cb, "CkCounter::destroy"))
     return;
-  }
   checkOwnerCall(impl->obj, impl->ownerPe, "CkCounter::destroy");
   counterStartDestroy(impl, cb);
 }
@@ -1428,10 +1440,8 @@ void CkRegion::destroy(const CkCallback& cb) {
   char b[96];
   if (impl->destroySent)
     CkAbort("CkRegion::destroy: the region of %s is destroyed\n", describe(impl->owner, b, sizeof(b)));
-  if (forwardDestroy(impl->owner, impl->ownerPe, impl, 1, cb, "CkRegion::destroy")) {
-    impl->destroySent = true;
+  if (forwardDestroy(impl->owner, impl->ownerPe, impl, impl->destroySent, 1, cb, "CkRegion::destroy"))
     return;
-  }
   checkOwnerCall(impl->obj, impl->ownerPe, "CkRegion::destroy");
   regionStartDestroy(impl, cb);
 }
@@ -1600,10 +1610,13 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
 // owners; and Destroyed ones a copy refers to, so that its use still aborts.
 void CkPersistentPupElement(PUP::er& p, CkMigratable* elt) {
   CkObjId me;
-  objIdOf(elt, me);
   CkLocRec* rec = elt->getCkLocRec();
-  CkPersistentObj* po = (!p.isUnpacking() && rec->persistent) ? recordOfArray(rec, me, false) : nullptr;
+  CkPersistentObj* po = nullptr;
   std::vector<CkTargetCache*> out;
+  if (!p.isUnpacking() && rec->persistent != nullptr) {
+    objIdOf(elt, me);
+    po = recordOfArray(rec, me, false);
+  }
   if (po != nullptr)
     for (auto& kv : po->used)
       if (kv.second.state == CkTargetCache::Unattached ||
@@ -1612,7 +1625,10 @@ void CkPersistentPupElement(PUP::er& p, CkMigratable* elt) {
   int n = (int)out.size();
   p | n;
   if (n == 0) return;
-  if (p.isUnpacking()) po = recordOfArray(rec, me, true);
+  if (p.isUnpacking()) {
+    objIdOf(elt, me);
+    po = recordOfArray(rec, me, true);
+  }
   for (int i = 0; i < n; i++) {
     CkTargetCache tmp;
     CkTargetCache* src = p.isUnpacking() ? &tmp : out[i];

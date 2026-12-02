@@ -16,7 +16,10 @@
  *              8 entry methods for itself at priority -100: the counter
  *              without a priority must run before them, the one at priority
  *              -1000 before them, and the one at priority 100 (a CkDataMsg
- *              action) after them.
+ *              action) after them. Each group branch, a chare (on the last
+ *              PE) and the main chare do the same with two pieces: the
+ *              action without a priority before the fillers, the one at
+ *              priority 100 after them.
  *   owners     each group branch, each nodegroup branch (on the PE that runs
  *              its constructor, whose action runs there and re-arms, and whose
  *              destroy runs on any PE of the node) and the main chare own a
@@ -69,9 +72,63 @@ static inline int partner(int i) { return wrap(i + nElems / 2); }
 static inline int groupOwner(int pe) { return nElems + pe; }
 static inline int ngOwner(int node) { return nElems + CkNumPes() + node; }
 static inline int mainOwner() { return nElems + CkNumPes() + CkNumNodes(); }
+static inline int chareOwner() { return mainOwner() + 1; }
 static inline int groupOrigin(int pe) { return pe % nElems; }
 static inline int ngOrigin(int node) { return wrap(nElems - 1 - node); }
 static inline int mainOrigin() { return CkNumPes() % nElems; }
+
+// priority, for a group branch, a chare and the main chare: the owner, as its
+// own origin, puts into its region's two pieces after queuing nFillers entry
+// methods for itself at priority -100. The action without a priority must run
+// before them (inline, on the owner's PE), the one at priority 100 after them.
+struct PrioOwner {
+  int owner = -1, fillers = 0, ranDefault = -1, ranLow = -1, destroys = 0;
+  std::vector<char> buf, src;
+  CkRegion reg;
+  CkCounter ctr, cLow;
+  CkTarget t0, t1;
+
+  void setup(int owner_, const CkCallback& def, const CkCallback& low, const CkOrigin& self) {
+    owner = owner_;
+    buf.assign(2 * B, 0);
+    reg = CkRegion(buf.data(), 2 * B);
+    reg.addPiece(0, B);
+    reg.addPiece(B, B);
+    CkEntryOptions lowOpts;
+    lowOpts.setPriority(100);
+    ctr = CkCounter(1, def);
+    cLow = CkCounter(1, low, 0, &lowOpts);
+    t0 = reg.target(0, ctr, self);
+    t1 = reg.target(1, cLow, self);
+  }
+  // after the fillers are queued
+  void puts() {
+    src.resize(B);
+    fill(src.data(), B, owner, owner, 1);
+    CkPut(t0, src.data(), B);
+    CkPut(t1, src.data(), B);
+  }
+  // true once both actions have run, in the expected order
+  bool ran(CkDataMsg* m, bool low, const char* who) {
+    roundOf(m, who);
+    delete m;
+    check(buf.data() + (low ? B : 0), B, owner, owner, 1, who);
+    (low ? ranLow : ranDefault) = fillers;
+    if (ranDefault < 0 || ranLow < 0) return false;
+    if (ranDefault != 0 || ranLow != nFillers)
+      CkAbort("region_sdag: %s: fillers run before the actions: no priority %d (expected 0), priority 100 %d "
+              "(expected %d)\n",
+              who, ranDefault, ranLow, nFillers);
+    return true;
+  }
+  void teardown(const CkCallback& cb) {
+    destroys = 0;
+    reg.destroy(cb);
+    ctr.destroy(cb);
+    cLow.destroy(cb);
+  }
+  bool destroyed() { return ++destroys == 3; }
+};
 
 class Main : public CBase_Main {
   std::vector<int> modes;
@@ -81,9 +138,12 @@ class Main : public CBase_Main {
   CProxy_Blk blocks;
   CProxy_G groups;
   CProxy_NG ngs;
+  CProxy_PG pgroups;
+  CProxy_PC pchare;
   std::vector<char> buf;
   CkRegion reg;
   CkCounter ctr;
+  PrioOwner prio;
 
 public:
   Main(CkArgMsg* m) {
@@ -112,6 +172,7 @@ public:
     phase = events = 0;
     tearing = false;
     expected = cur == OWNERS ? CkNumPes() + CkNumNodes() + 1 : cur == NG_WRONG_PE ? 1 : nElems;
+    if (cur == PRIORITY) expected = nElems + CkNumPes() + 2;  // elements, group branches, chare, main
     blocks = CProxy_Blk::ckNew(cur, nElems);
     if (cur == OWNERS) {
       groups = CProxy_G::ckNew(blocks);
@@ -127,7 +188,26 @@ public:
       ngs = CProxy_NG::ckNew(cur, blocks);
     } else if (cur == PRIORITY) {
       blocks.start();
+      pgroups = CProxy_PG::ckNew();
+      pchare = CProxy_PC::ckNew(CkNumPes() - 1);
+      prio = PrioOwner();
+      prio.setup(mainOwner(), CkCallback(CkIndex_Main::pactDefault(NULL), thishandle),
+                 CkCallback(CkIndex_Main::pactLow(NULL), thishandle), thisProxy);
+      CkEntryOptions opts;
+      opts.setPriority(-100);
+      for (int f = 0; f < nFillers; f++) thisProxy.pfiller(&opts);
+      prio.puts();
     }
+  }
+  void pfiller() { prio.fillers++; }
+  void pactDefault(CkDataMsg* m) {
+    if (prio.ran(m, false, "main chare, no priority")) event();
+  }
+  void pactLow(CkDataMsg* m) {
+    if (prio.ran(m, true, "main chare, priority 100")) event();
+  }
+  void pdestroyed() {
+    if (prio.destroyed()) event();
   }
   void act(CkDataMsg* m) {
     const int r = roundOf(m, "main action");
@@ -152,8 +232,13 @@ public:
   void quiet() {
     if (phase++ == 0) {
       tearing = true;
-      expected = nElems + (cur == OWNERS ? CkNumPes() + CkNumNodes() + 1 : 0);
+      expected = nElems + (cur == OWNERS ? CkNumPes() + CkNumNodes() + 1 : cur == PRIORITY ? CkNumPes() + 2 : 0);
       blocks.teardown();
+      if (cur == PRIORITY) {
+        pgroups.teardown();
+        pchare.teardown();
+        prio.teardown(CkCallback(CkIndex_Main::pdestroyed(), thishandle));
+      }
       if (cur == OWNERS) {
         groups.teardown();
         ngs.teardown();
@@ -166,6 +251,59 @@ public:
     }
     CkPrintf("region_sdag: %s passed\n", modeNames[cur]);
     runNext();
+  }
+};
+
+// priority: each group branch (see PrioOwner)
+class PG : public CBase_PG {
+  PrioOwner prio;
+
+public:
+  PG() {
+    const int g = CkMyPe();
+    prio.setup(groupOwner(g), CkCallback(CkIndex_PG::actDefault(NULL), thisProxy[g]),
+               CkCallback(CkIndex_PG::actLow(NULL), thisProxy[g]), thisProxy[g]);
+    CkEntryOptions opts;
+    opts.setPriority(-100);
+    for (int f = 0; f < nFillers; f++) thisProxy[g].filler(&opts);
+    prio.puts();
+  }
+  void filler() { prio.fillers++; }
+  void actDefault(CkDataMsg* m) {
+    if (prio.ran(m, false, "group branch, no priority")) mainProxy.event();
+  }
+  void actLow(CkDataMsg* m) {
+    if (prio.ran(m, true, "group branch, priority 100")) mainProxy.event();
+  }
+  void teardown() { prio.teardown(CkCallback(CkIndex_PG::destroyed(), thisProxy[CkMyPe()])); }
+  void destroyed() {
+    if (prio.destroyed()) mainProxy.event();
+  }
+};
+
+// priority: a chare (see PrioOwner), named by its own thisProxy
+class PC : public CBase_PC {
+  PrioOwner prio;
+
+public:
+  PC() {
+    prio.setup(chareOwner(), CkCallback(CkIndex_PC::actDefault(NULL), thishandle),
+               CkCallback(CkIndex_PC::actLow(NULL), thishandle), thisProxy);
+    CkEntryOptions opts;
+    opts.setPriority(-100);
+    for (int f = 0; f < nFillers; f++) thisProxy.filler(&opts);
+    prio.puts();
+  }
+  void filler() { prio.fillers++; }
+  void actDefault(CkDataMsg* m) {
+    if (prio.ran(m, false, "chare, no priority")) mainProxy.event();
+  }
+  void actLow(CkDataMsg* m) {
+    if (prio.ran(m, true, "chare, priority 100")) mainProxy.event();
+  }
+  void teardown() { prio.teardown(CkCallback(CkIndex_PC::destroyed(), thishandle)); }
+  void destroyed() {
+    if (prio.destroyed()) mainProxy.event();
   }
 };
 

@@ -172,9 +172,10 @@ public:
 // reference number, so SDAG can match rounds: `when halosDone[r](CkDataMsg*
 // m)`. An entry method without parameters also runs once per round, but
 // carries no round: SDAG cannot match it by reference number. An entry method
-// taking other parameters or messages is refused. By default the action runs
-// ahead of every queued entry method; with opts it is queued with their
-// priority.
+// taking other parameters or messages is refused. By default an action that is
+// an entry method of an object on this PE runs ahead of every queued entry
+// method (inline, in the scheduler entry that handles the round); with opts it
+// is queued with their priority. Other callbacks are sent as they send.
 class CkCounter {
 public:
   enum : int { AutoRearm = 0x1, CheckRounds = 0x2 };
@@ -313,7 +314,9 @@ void CkPersistentElementDeleted(CkMigratable* elt);
 void CkPersistentExit();
 // ArrayElement::ckPersistentControl: a control message for this element.
 void CkPersistentControl(CkMigratable* elt, void* msg);
-// CkLocMgr::pupElementsFor at a migration, before the element's own pup.
+// CkLocMgr::pupElementsFor at a migration, before the element's own pup: an
+// int, then the entries it counts. When packing it is called only for an
+// element with a record (CkLocRec::persistent); the caller packs 0 otherwise.
 void CkPersistentPupElement(PUP::er& p, CkMigratable* elt);
 // Around the runtime's calls of an element's methods (ckJustMigrated,
 // ckAboutToMigrate, ResumeFromSync, its pup at arrival, ...), made while one of
