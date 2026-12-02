@@ -3577,6 +3577,14 @@ The detailed APIs of these two methods are described as follows:
    names GreedyLB, GreedyRefineLB, RefineLB, RandCentLB, DummyLB and
    RotateLB select strategies of TreeLB, not CentralLB balancers.
 
+   On a GPU build without *+LBSyncResume*, an element that joined with
+   ``waitForMigration`` and that the step orders to move stays stopped
+   while the move waits for the element's own device-channel work (a put
+   waiting for credit, for one): it is handed the step back where it
+   lands, not on the PE it leaves. So a receiver must not wait for a
+   message from such an element before calling ``release()`` on the
+   channel that element is putting into.
+
    A disk checkpoint (``CkStartCheckpoint``) started while a load
    balancing step is in flight on any PE -- possible under *+LBAsync*,
    where elements keep running through a step -- waits until the step is
