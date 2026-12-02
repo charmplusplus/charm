@@ -122,10 +122,13 @@ public:
 	startCTime = CkCpuTimer();
 #endif
   }
+  // A stopped timer holds no start, so an interval is billed once, from the
+  // StartTimer that opened it, and never from a stale start.
   inline void StopTimer(LBRealType* walltime, LBRealType* cputime) {
 	if (startWTime >= 0.0) {	// in case startOn in middle of entry
           const double endWTime = CkWallTimer();
 	  *walltime = endWTime - startWTime;
+	  startWTime = -1.0;
 #if CMK_LB_CPUTIMER
           const double endCTime = CkCpuTimer();
 	  *cputime = endCTime - startCTime;

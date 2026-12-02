@@ -131,6 +131,7 @@ public:
   bool checkBufferedMigration();	// check and execute pending migration
   int   MigrateToPe();
   inline void setMeasure(bool status) { enable_measure = status; }
+  inline bool isMeasured() const { return enable_measure; }
 #else
   void AsyncMigrate(bool use){};
 #endif
