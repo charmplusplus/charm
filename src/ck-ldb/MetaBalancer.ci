@@ -24,6 +24,8 @@ module MetaBalancer {
     entry [expedited] void GpuEmptyReport(int index);
     entry [expedited] void MetaLBCallLBOnChares();
     entry [expedited] void MetaLBSetLBOnChares(int switchFrom, int switchTo);
+    entry [expedited] void MetaLBSwitchDone();
+    entry [expedited] void MetaLBNodeSwitchDone();
     entry [expedited] void PreviousAvgLoad(double avg);
   }
 

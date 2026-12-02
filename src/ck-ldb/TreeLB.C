@@ -145,6 +145,19 @@ void TreeLB::configure(LBTreeBuilder& builder, json& config)
     CkPrintf("[%d] Reconfiguring TreeLB\n", CkMyPe());
   }
 
+  // Reconfiguring deletes the level logic and clears the step counters, so it is
+  // an error while this PE is in a step at any level: awaiting a decision, or
+  // holding statistics from its comm-tree children before its own are ready.
+  // Both vectors are empty before the first configuration.
+  bool in_step = false;
+  for (bool awaiting : awaitingLB) in_step = in_step || awaiting;
+  for (LevelLogic* l : comm_logic)
+    in_step = in_step || (l != nullptr && l->numStatsReceived() > 0);
+  if (in_step)
+    CkAbort("TreeLB: PE %d was reconfigured during load balancing step %d. A "
+            "configuration change must reach every PE before the step starts.\n",
+            CkMyPe(), lbmgr->step());
+
   mcast_bfactor = builder.getProperty("mcast_bfactor", mcast_bfactor, config);
   step_report_lb_times =
       builder.getProperty("report_lb_times_at_step", step_report_lb_times, config);

@@ -252,6 +252,11 @@ void MetaBalancer::init(void) {
   ignore_periodic = false;
 
   is_prev_lb_refine = -1;
+  switch_acks = 0;
+  node_switch_acks = 0;
+  model_features_iter = -1;
+  stats_without_step = -1;
+  no_obj_trigger_held = false;
   if (_lb_args.metaLbOn()) {
     periodicCall((void *) this);
   }
@@ -325,6 +330,9 @@ void MetaBalancer::ResumeClients() {
   adaptive_struct.lb_msg_send_no = 0;
   adaptive_struct.lb_msg_recv_no = 0;
   adaptive_struct.total_syncs_called = 0;
+  model_features_iter = -1;
+  stats_without_step = -1;
+  no_obj_trigger_held = false;
 
   prev_idle = 0.0;
   prev_bytes = prev_msgs = 0;
@@ -827,41 +835,36 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
          internal_bytes_frac, avg_comm_neighbors, mslope, aslope, avg_hops,
          avg_hop_Kbytes, comm_comp_ratio, chare_pup_size, app_iteration_time));
 
-    // Read test data as a data structure
-    if (_lb_args.metaLbModelDir() != NULL) {
-      std::vector<double> test_data{pe_imbalance,
-                                    pe_load_std_frac,
-                                    pe_with_bg_imb,
-                                    0,
-                                    bg_load_frac,
-                                    pe_gain,
-                                    avg_utilization,
-                                    min_utilization,
-                                    max_utilization,
-                                    avg_obj_load,
-                                    min_obj_load,
-                                    max_obj_load,
-                                    total_objs / pe_count,
-                                    pe_count,
-                                    total_Kbytes,
-                                    total_Kmsgs,
-                                    total_outsidepeKbytes / total_Kbytes,
-                                    total_outsidepeKmsgs / total_Kmsgs,
-                                    internal_bytes_frac,
-                                    (total_Kbytes - total_outsidepeKbytes) / total_Kmsgs,
-                                    avg_comm_neighbors,
-                                    mslope,
-                                    aslope,
-                                    avg_hops,
-                                    avg_hop_Kbytes,
-                                    comm_comp_ratio};
-      // Model returns value [1,num_lbs]
-      int predicted_lb = rFmodel->forestTest(test_data, 1, 26);
-      DEBAD(("***********Final classification = %d *****************\n", predicted_lb));
-
-      // predicted_lb-1 since predicted_lb class count in the model starts at 1
-      thisProxy.MetaLBSetLBOnChares(current_balancer, predicted_lb - 1);
-      current_balancer = predicted_lb - 1;
+    // The model's input for the highest iteration seen; StartLBStep evaluates
+    // the model if that is the iteration that balances.
+    if (_lb_args.metaLbModelDir() != NULL && iteration_n > model_features_iter) {
+      model_features_iter = iteration_n;
+      model_features = {pe_imbalance,
+                        pe_load_std_frac,
+                        pe_with_bg_imb,
+                        0,
+                        bg_load_frac,
+                        pe_gain,
+                        avg_utilization,
+                        min_utilization,
+                        max_utilization,
+                        avg_obj_load,
+                        min_obj_load,
+                        max_obj_load,
+                        total_objs / pe_count,
+                        pe_count,
+                        total_Kbytes,
+                        total_Kmsgs,
+                        total_outsidepeKbytes / total_Kbytes,
+                        total_outsidepeKmsgs / total_Kmsgs,
+                        internal_bytes_frac,
+                        (total_Kbytes - total_outsidepeKbytes) / total_Kmsgs,
+                        avg_comm_neighbors,
+                        mslope,
+                        aslope,
+                        avg_hops,
+                        avg_hop_Kbytes,
+                        comm_comp_ratio};
     }
     DEBAD(("mslope %lf aslope %lf\n", mslope, aslope));
 
@@ -870,10 +873,19 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
     total_ovld_pes = ovld_pes;
   }
 
-  // For processors with  no  objs, trigger MetaBalancer reduction
-  if (adaptive_struct.final_lb_period != iteration_n) {
-    for (int i = 0; i < lbdb_no_obj_callback.size(); i++) {
-      thisProxy[lbdb_no_obj_callback[i]].TriggerAdaptiveReduction();
+  // This iteration balances if it is the final period and no period decision
+  // is pending. A pending decision can still move the period, so then
+  // LoadBalanceDecisionFinal starts the step or sends the trigger.
+  const bool step_now =
+      adaptive_struct.final_lb_period == iteration_n && !adaptive_struct.in_progress;
+
+  // PEs with no objects contribute to the next iteration's reduction, unless
+  // this iteration balances.
+  if (!step_now) {
+    if (adaptive_struct.in_progress) {
+      no_obj_trigger_held = true;
+    } else {
+      TriggerNoObjPes();
     }
   }
 
@@ -892,8 +904,10 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
   }
 
 
-  if (adaptive_struct.final_lb_period == iteration_n) {
-    thisProxy.MetaLBCallLBOnChares();
+  if (step_now) {
+    StartLBStep(iteration_n);
+  } else {
+    stats_without_step = std::max(stats_without_step, iteration_n);
   }
 
   // If lb period inform is in progress, dont inform again.
@@ -1237,6 +1251,40 @@ void MetaBalancer::LoadBalanceDecisionFinal(int req_no, int period) {
   adaptive_struct.tentative_period = period;
   adaptive_struct.final_lb_period = period;
   lbmanager->MetaLBResumeWaitingChares(period);
+  if (CkMyPe() == 0) {
+    adaptive_struct.in_progress = false;
+    if (stats_without_step == period) {
+      // The statistics of the period reached PE 0 before this decision did.
+      StartLBStep(period);
+    } else if (no_obj_trigger_held) {
+      TriggerNoObjPes();
+    }
+    no_obj_trigger_held = false;
+  }
+}
+
+void MetaBalancer::TriggerNoObjPes() {
+  for (int i = 0; i < lbdb_no_obj_callback.size(); i++) {
+    thisProxy[lbdb_no_obj_callback[i]].TriggerAdaptiveReduction();
+  }
+}
+
+// On PE 0: start the balancing step of iteration it_n. With a model, every PE
+// first switches to the strategy predicted from that iteration's statistics
+// and reports it (MetaLBSwitchDone, counted per process); PE 0 then broadcasts
+// MetaLBCallLBOnChares, so no PE starts the step before all have switched.
+// Without model input for it_n (no load history yet) the strategy is kept.
+void MetaBalancer::StartLBStep(int it_n) {
+  stats_without_step = -1;
+  if (_lb_args.metaLbModelDir() != NULL && model_features_iter == it_n) {
+    // The model's classes start at 1.
+    int predicted_lb = rFmodel->forestTest(model_features, 1, model_features.size()) - 1;
+    DEBAD(("***********Final classification = %d *****************\n", predicted_lb));
+    thisProxy.MetaLBSetLBOnChares(current_balancer, predicted_lb);
+    current_balancer = predicted_lb;
+  } else {
+    thisProxy.MetaLBCallLBOnChares();
+  }
 }
 
 void MetaBalancer::MetaLBCallLBOnChares() {
@@ -1245,6 +1293,24 @@ void MetaBalancer::MetaLBCallLBOnChares() {
 
 void MetaBalancer::MetaLBSetLBOnChares(int switchFrom, int switchTo) {
   lbmanager->switchLoadbalancer(switchFrom, switchTo);
+  thisProxy[CkNodeFirst(CkMyNode())].MetaLBSwitchDone();
+}
+
+// On the first PE of a process: report to PE 0 once every PE of the process
+// has switched.
+void MetaBalancer::MetaLBSwitchDone() {
+  if (++switch_acks == CkNodeSize(CkMyNode())) {
+    switch_acks = 0;
+    thisProxy[0].MetaLBNodeSwitchDone();
+  }
+}
+
+// On PE 0: start the step once every process has switched.
+void MetaBalancer::MetaLBNodeSwitchDone() {
+  if (++node_switch_acks == CkNumNodes()) {
+    node_switch_acks = 0;
+    thisProxy.MetaLBCallLBOnChares();
+  }
 }
 
 void MetaBalancer::ReceiveIterationNo(int local_iter_no) {
@@ -1270,8 +1336,8 @@ void MetaBalancer::ReceiveIterationNo(int local_iter_no) {
       adaptive_struct.tentative_period = adaptive_struct.final_lb_period;
       DEBAD(("Final lb_period NOT CHANGED!%d\n", adaptive_struct.tentative_period));
     }
+    // in_progress ends when this broadcast is delivered on PE 0.
     thisProxy.LoadBalanceDecisionFinal(adaptive_struct.lb_msg_recv_no, adaptive_struct.tentative_period);
-    adaptive_struct.in_progress = false;
 }
 
 int MetaBalancer::getPredictedLBPeriod(bool& is_tentative) {
@@ -1399,8 +1465,10 @@ void MetaBalancer::TriggerAdaptiveReduction() {
 void MetaBalancer::SendEmptySample(int index) {
 #if CMK_LBDB_ON
   {
-    // Zero-initialized: the reducer reads every scalar slot, and the min-valued
-    // ones below would otherwise merge whatever was on the stack.
+    // A PE with load 0 and no objects: every entry is 0 except the count of
+    // PEs, the identity of the minimum over objects, the deviation of load 0
+    // from the previous average load, and the GPU trigger's slots. Zeroed
+    // first: the reducer reads every scalar slot.
 #if CMK_GPU
     const bool report_device = gpuTriggerOn();
 #else
@@ -1412,7 +1480,10 @@ void MetaBalancer::SendEmptySample(int index) {
     lb_data[NUM_PROCS] = 1;
     lb_data[MIN_LOAD] = 0.0;
     lb_data[MIN_BG] = 0.0;
-    lb_data[MIN_OBJ_LOAD] = 0.0;
+    lb_data[MIN_OBJ_LOAD] = MAXDOUBLE;
+    lb_data[LOAD_STDEV2] = prev_avg_load * prev_avg_load;
+    lb_data[LOAD_SKEWNESS] = -prev_avg_load * prev_avg_load * prev_avg_load;
+    lb_data[LOAD_KURTOSIS] = lb_data[LOAD_STDEV2] * lb_data[LOAD_STDEV2];
     lb_data[STEP_IN_FLIGHT] = lb_step_in_flight_ ? 1.0 : 0.0;
     lb_data[METALB_NDEV_SLOT] = report_device ? 1.0 : 0.0;
 #if CMK_GPU
