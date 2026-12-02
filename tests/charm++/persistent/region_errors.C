@@ -20,8 +20,9 @@
  *   local_and_done  a put with both .local and .done
  *   not_simple      r.target(origin) on a region made without a callback
  *   bad_action      a counter whose action takes marshalled parameters
- *   wrong_object    (error-checking builds) element 1 calls addPiece on
- *                   element 0's region
+ *   wrong_object    element 1 calls addPiece on element 0's region (checked in
+ *                   error-checking builds; elsewhere the mode says it skips,
+ *                   with the expected message)
  *
  * A target used by another object than its origin, migrations with live
  * regions, chare and nodegroup origins: region_basic, region_teardown and
@@ -145,6 +146,10 @@ public:
         CkPut(tgt, src.data(), B, CkPutOpts().local(&local).done(cbOf(CkIndex_E::destroyed())));
         break;
       case WRONG_OBJECT: {
+#if !CMK_ERROR_CHECKING
+        // the object check is made in error-checking builds only
+        CkAbort("region_errors: wrong_object skipped (no error checking): called outside the owner object\n");
+#endif
         E* zero = thisProxy[0].ckLocal();
         zero->reg.addPiece(0, 1);
         break;

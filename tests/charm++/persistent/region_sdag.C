@@ -18,8 +18,9 @@
  *              -1000 before them, and the one at priority 100 (a CkDataMsg
  *              action) after them.
  *   owners     each group branch, each nodegroup branch (on the PE that runs
- *              its constructor, with an AutoRearm counter) and the main chare
- *              own a region an array element writes, round after round.
+ *              its constructor, whose action runs there and re-arms, and whose
+ *              destroy runs on any PE of the node) and the main chare own a
+ *              region an array element writes, round after round.
  *
  * Must abort (run alone, 2 PEs in one process): ng_wrong_pe, a nodegroup's
  * owner call on another PE of its node than the one that created the region;
@@ -207,8 +208,8 @@ public:
 };
 
 // owners: the branch of node n owns a region, on the PE that ran this
-// constructor, written by ngOrigin(n); its counter re-arms itself, and its
-// action may run on any PE of the node. Owner calls go to ownerPe.
+// constructor, written by ngOrigin(n). Its action runs on that PE, where it
+// re-arms; its destroy may be called on any PE of the node.
 class NG : public CBase_NG {
   int mode, ownerPe;
   CProxy_Blk blocks;
@@ -226,7 +227,7 @@ public:
       return;
     }
     reg.addPiece(0, B);
-    ctr = CkCounter(1, CkCallback(CkIndex_NG::act(NULL), thisProxy[n]), CkCounter::AutoRearm);
+    ctr = CkCounter(1, CkCallback(CkIndex_NG::act(NULL), thisProxy[n]));
     blocks[ngOrigin(n)].takeTarget(SLOT_NG, ngOwner(n), reg.target(0, ctr, blocks[ngOrigin(n)]));
   }
   void act(CkDataMsg* m) {
@@ -234,11 +235,16 @@ public:
     delete m;
     if (r != ++round) CkAbort("region_sdag: nodegroup branch %d: round %d, expected %d\n", n, r, round);
     check(buf.data(), B, ngOwner(n), ngOrigin(n), r, "nodegroup owner");
-    if (r < nRounds) blocks[ngOrigin(n)].ownerAck(SLOT_NG, r);
-    else mainProxy.event();
+    if (CkMyPe() != ownerPe) CkAbort("region_sdag: nodegroup action on PE %d, owner PE %d\n", CkMyPe(), ownerPe);
+    if (r < nRounds) {
+      ctr.rearm(1);
+      blocks[ngOrigin(n)].ownerAck(SLOT_NG, r);
+    } else {
+      mainProxy.event();
+    }
   }
   void teardown() {
-    if (CkMyPe() != ownerPe) {  // until a PE of the node that is the owner's takes it
+    if (CkMyNodeSize() > 1 && CkMyPe() == ownerPe) {  // destroy from another PE of the node
       thisProxy[CkMyNode()].teardown();
       return;
     }

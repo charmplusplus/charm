@@ -209,6 +209,7 @@ public:
   CkArrayIndex numInitial;
   int listenerData[CK_ARRAYLISTENER_MAXLEN];
   bool fromMigration;
+  ArrayElement* allocated;  // allocated, its constructor not yet entered (CkArrayElementConstructing)
 };
 
 CkpvStaticDeclare(ArrayElement_initInfo, initInfo);
@@ -250,6 +251,7 @@ void ArrayElement::initBasics(void)
   grid_queue_threshold = CmiGridQueueGetThreshold();
 #endif
   ArrayElement_initInfo& info = CkpvAccess(initInfo);
+  info.allocated = nullptr;
   thisArray = info.thisArray;
   thisArrayID = info.thisArrayID;
   numInitialElements = info.numInitial.getCombinedCount();
@@ -898,6 +900,7 @@ static void CkCreateArrayAsync(void* vmsg)
 void _ckArrayInit(void)
 {
   CkpvInitialize(ArrayElement_initInfo, initInfo);
+  CkpvAccess(initInfo).allocated = nullptr;
   CkpvInitialize(DeferredArraySends, deferredArraySends);
   CkDisableTracing(CkIndex_CkArray::insertElement(0, CkArrayIndex(), 0));
   CkDisableTracing(CkIndex_CkArray::recvBroadcast(0));
@@ -1100,7 +1103,20 @@ ArrayElement* CkArray::allocate(int elChareType, CkMessage* msg, bool fromMigrat
   init.fromMigration = fromMigration;
 
   // Build the element
-  return (ArrayElement *)CkAllocateChare(elChareType);
+  init.allocated = (ArrayElement *)CkAllocateChare(elChareType);
+  return init.allocated;
+}
+
+// For ckpersistent.C: obj is an array element allocated and not yet
+// constructed (its constructor's parameters are being unpacked), whose
+// location record and array these are.
+bool CkArrayElementConstructing(Chare* obj, CkLocRec*& rec, CkArrayID& aid)
+{
+  ArrayElement_initInfo& info = CkpvAccess(initInfo);
+  if (info.allocated == nullptr || (Chare*)info.allocated != obj) return false;
+  rec = CkpvAccess(mig_initInfo).locRec;
+  aid = info.thisArrayID;
+  return rec != nullptr;
 }
 
 void CkArray::insertElement(CkMarshalledMessage&& m, const CkArrayIndex& idx,

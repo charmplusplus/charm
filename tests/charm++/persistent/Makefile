@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC = ../../../bin/charmc $(OPTS)
 
-PROGS = region_basic region_teardown region_sdag region_qd region_errors
+PROGS = region_basic region_teardown region_sdag region_qd region_errors region_gone
 
 all: $(PROGS)
 
@@ -51,6 +51,15 @@ region_errors.decl.h: region_errors.ci
 region_errors.o: region_errors.C region_errors.decl.h
 	$(CHARMC) -c region_errors.C
 
+region_gone: region_gone.o
+	$(CHARMC) -language charm++ -o $@ region_gone.o
+
+region_gone.decl.h: region_gone.ci
+	$(CHARMC) region_gone.ci
+
+region_gone.o: region_gone.C region_gone.decl.h
+	$(CHARMC) -c region_gone.C
+
 MIGRATE_MSG = regions migrate with milestone 2 of phase 4
 ORIGIN_MSG = a target can be used only by the origin object it was made for
 CHARE_MSG = name a chare origin by the chare's own thisProxy
@@ -85,6 +94,10 @@ test: all
 	$(call run, ./region_sdag +p4 all )
 	$(call run, ./region_qd +p1 all )
 	$(call run, ./region_qd +p4 all )
+	$(call run, ./region_gone +p1 all )
+	$(call run, ./region_gone +p2 all )
+	$(call run, ./region_gone +p2 split_gone -regdelay 1500 +region_test_registration_delay 1500 )
+	$(call run, ./region_teardown +p4 gets +region_test_registration_delay 500 )
 	$(call expect_abort,region_basic,migrate_owner,$(MIGRATE_MSG))
 	$(call expect_abort,region_basic,migrate_origin,$(MIGRATE_MSG))
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
@@ -117,6 +130,7 @@ testp: all
 	$(call run, ./region_teardown +p$(P) all )
 	$(call run, ./region_sdag +p$(P) all )
 	$(call run, ./region_qd +p$(P) all )
+	$(call run, ./region_gone +p$(P) all )
 
 smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )

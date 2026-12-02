@@ -15,6 +15,7 @@
 #include <cstring>
 #include <atomic>
 #include <map>
+#include <tuple>
 
 namespace {
 
@@ -205,18 +206,23 @@ const char* runtimeGroup(Chare* obj) {
 }
 
 // The object a call is made for: the running object, or the element the
-// runtime is calling (CkPersistentScope).
-Chare* currentObject() {
+// runtime is calling (CkPersistentScope). raw: the running object is memory
+// whose constructor has not run yet (its parameters are being unpacked), which
+// must not be touched.
+Chare* currentObject(bool& raw) {
   Chare* a = CkActiveObj();
+  raw = false;
   if (pe().scopeObj != nullptr && a == pe().scopeActive) return pe().scopeObj;
+  if (a != nullptr && !a->ckInitialized) raw = true;
   return a;
 }
 
 // The same, for an owner call or a first use: a runtime group is never an
-// owner or origin.
+// owner or origin, and an object not yet constructed is none.
 Chare* runningObject(const char* call) {
   Chare* a = CkActiveObj();
   if (pe().scopeObj != nullptr && a == pe().scopeActive) return pe().scopeObj;
+  if (a != nullptr && !a->ckInitialized) return nullptr;
   if (a != nullptr) {
     if (const char* g = runtimeGroup(a))
       CkAbort("%s: called while the runtime's %s is the running object; call it from an entry method or "
@@ -292,8 +298,11 @@ CkTargetKey keyOf(const CkObjId& owner, uint32_t regionId, int32_t piece, uint32
 //   waits (an owner does not migrate while a destroy is pending);
 // - an origin's notice that it was deleted, to each owner's PE, which owns
 //   regions it made targets for and so cannot have migrated;
-// - a release of a region or counter handle dropped on another PE, to the owner's PE.
-enum CtlOp : int32_t { OpDetach = 1, OpDetachReply = 2, OpOriginGone = 3, OpRelease = 4 };
+// - a release of a region or counter handle dropped on another PE, and a
+//   nodegroup's destroy called on another PE of its node, to the owner's PE.
+// A detach to an element deleted meanwhile stays buffered at the element's home
+// PE (the location manager's default), counted as processed for quiescence.
+enum CtlOp : int32_t { OpDetach = 1, OpDetachReply = 2, OpOriginGone = 3, OpRelease = 4, OpDestroy = 5 };
 
 struct CtlHdr {
   int32_t op;
@@ -463,6 +472,20 @@ void counterConvDone(void* arg) {
 
 void counterDetached(CkCounterImpl* c) { CmiCounterDestroy(c->conv, 0, counterConvDone, c); }
 
+#if CMK_ERROR_CHECKING
+// A destroy still waiting after 10 s says for whom (a reply that cannot come,
+// for example from an element deleted with a target on its way to it).
+void teardownWatch(void* arg, double) {
+  auto it = pe().teardowns.find((uint64_t)(uintptr_t)arg);
+  if (it == pe().teardowns.end()) return;
+  char b[96], o[96];
+  CkPrintf("ckpersistent: PE %d: a destroy of %s still waits after 10 s for %zu origin objects:", CkMyPe(),
+           describe(it->second.owner->self, o, sizeof(o)), it->second.waiting.size());
+  for (auto& kv : it->second.waiting) CkPrintf(" %s;", describe(kv.first, b, sizeof(b)));
+  CkPrintf("\n");
+}
+#endif
+
 // Registers a destroy that waits for `waiting`, or finishes it at once.
 void startTeardown(CkPersistentObj* po, CkRegionImpl* r, CkCounterImpl* c, uint64_t token,
                    OriginIssues&& waiting) {
@@ -476,6 +499,9 @@ void startTeardown(CkPersistentObj* po, CkRegionImpl* r, CkCounterImpl* c, uint6
   td.owner = po;
   td.waiting = std::move(waiting);
   po->teardowns.push_back(token);
+#if CMK_ERROR_CHECKING
+  CcdCallFnAfter(teardownWatch, (void*)(uintptr_t)token, 10000.0);
+#endif
 }
 
 void finishTeardown(uint64_t token) {
@@ -630,18 +656,22 @@ void handleDetach(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey* keys)
   CmiDetachTargets(handles.data(), (int)handles.size(), detachDone, ctx);
 }
 
+// A deleted element's targets of one Converse registration (one owner's
+// region, or counter for a counter-only target): its notice to that owner.
 struct GoneCtx {
   CkPersistentObj* po;
-  std::map<std::pair<int, CmiUInt8>, std::vector<CkTargetCount>> byOwner;  // (owner PE, incarnation)
+  int ownerPe;
+  CmiUInt8 ownerInc;
+  std::vector<CkTargetCount> counts;
 };
 
+// Not counted for quiescence: a destroy waiting for this notice holds its own count.
 void goneDone(void* arg) {
   auto* ctx = static_cast<GoneCtx*>(arg);
-  for (auto& kv : ctx->byOwner) sendCounts(OpOriginGone, kv.first.first, 0, kv.first.second, ctx->po->self, kv.second);
+  sendCounts(OpOriginGone, ctx->ownerPe, 0, ctx->ownerInc, ctx->po->self, ctx->counts);
   ctx->po->pendingDetaches--;
   maybeFree(ctx->po);
   delete ctx;
-  qdProcess(1);
 }
 
 void dispatch(CkPersistentObj* po, const CtlHdr* h) {
@@ -657,6 +687,8 @@ void dispatch(CkPersistentObj* po, const CtlHdr* h) {
 
 void releaseRegion(CkRegionImpl* r);
 void releaseCounter(CkCounterImpl* c);
+void checkLiveRegion(const CkRegionImpl* r, bool restored, const char* call);
+void checkLiveCounter(const CkCounterImpl* c, bool restored, const char* call);
 
 // Converse handler: a reply, an origin's deletion or a release, for an owner's
 // PE, or a detach for a group branch or chare.
@@ -671,6 +703,21 @@ void ctlHandler(void* msg) {
       if (h->aux == 1) releaseRegion((CkRegionImpl*)(uintptr_t)h->token);
       else releaseCounter((CkCounterImpl*)(uintptr_t)h->token);
       break;
+    case OpDestroy: {
+      CkCallback cb;
+      PUP::fromMem p(h + 1);
+      p | cb;
+      if (h->aux == 1) {
+        auto* r = (CkRegionImpl*)(uintptr_t)h->token;
+        checkLiveRegion(r, false, "CkRegion::destroy");
+        regionStartDestroy(r, cb);
+      } else {
+        auto* c = (CkCounterImpl*)(uintptr_t)h->token;
+        checkLiveCounter(c, false, "CkCounter::destroy");
+        counterStartDestroy(c, cb);
+      }
+      break;
+    }
     default: dispatch(recordOfOther(h->dest, true), h);
   }
   CmiFree(msg);
@@ -707,6 +754,12 @@ void ckCounterFired(void* arg, CmiCounter) {
     CkSetMsgArrayIfNotThere(msg, _entryTable[ep]->ifNotThere);
     CProxyElement_ArrayBase(cb.d.array.id, cb.d.array.idx.asChild())
         .ckSend((CkArrayMessage*)msg, ep, CK_MSG_INLINE);
+  } else if (c->prio == nullptr && ep >= 0 && !_entryTable[ep]->isImmediate &&
+             (cb.type == CkCallback::sendNodeGroup || cb.type == CkCallback::isendNodeGroup) &&
+             cb.d.group.onPE == CkMyNode()) {
+    // a nodegroup's action runs here, on the owner's PE, where owner calls may be made
+    if (cb.d.group.hasRefnum) CkSetRefNum(msg, cb.d.group.refnum);
+    CkSendMsgNodeBranchInline(ep, msg, CkMyNode(), cb.d.group.id, 0);
   } else {
     cb.send(msg);
   }
@@ -876,8 +929,7 @@ inline void recordEdge(const CkTargetCache* e, CmiUInt8 ownerId, int ownerPe, si
 /****************************** origin: first use ******************************/
 
 // The object's entry for t, created if needed; t's cache points to it.
-CkTargetCache* CkTargetRegister(const CkTarget& t, Chare* obj, const CkObjId& me) {
-  CkPersistentObj* po = recordOf(obj, me, true);
+CkTargetCache* CkTargetRegister(const CkTarget& t, CkPersistentObj* po) {
   bool created;
   CkTargetCache* e = newEntry(po, keyOf(t.owner, t.regionId, t.piece, t.counterId), created);
   if (created) {
@@ -916,19 +968,35 @@ CkTargetCache* CkTargetFirstUse(const CkTarget& t, const char* call) {
     CkAbort("%s: a target can be used only by the origin object it was made for, %s; it was used by "
             "%s\n",
             call, describe(t.origin, b1, sizeof(b1)), describe(me, b2, sizeof(b2)));
-  return CkTargetRegister(t, obj, me);
+  return CkTargetRegister(t, recordOf(obj, me, true));
 }
 
 // A copy unpacked while its origin object is the current one (an entry method
 // parameter, or the object's own pup at a migration) is registered at once,
 // so that the object's deletion tells the owner even if the copy is never
 // used. One comparison at unpacking, none per transfer.
+// An object not yet constructed is not touched: an array element (a target
+// passed to insert) is known from its location record, which exists already;
+// a group or chare is not registered (no deletion of theirs needs it).
 void CkTargetUnpacked(const CkTarget& t) {
-  Chare* obj = currentObject();
+  bool raw;
+  Chare* obj = currentObject(raw);
   if (obj == nullptr) return;
   CkObjId me;
+  if (raw) {
+    CkLocRec* rec;
+    CkArrayID aid;
+    if (!CkArrayElementConstructing(obj, rec, aid)) return;
+    memset(&me, 0, sizeof(me));
+    me.kind = CkObjId::ArrayElement;
+    me.mgr = ((CkGroupID)aid).idx;
+    me.id = rec->getID();
+    me.idx = rec->getIndex();
+    if (sameObj(me, t.origin)) CkTargetRegister(t, recordOfArray(rec, me, true));
+    return;
+  }
   objIdOf(obj, me);
-  if (sameObj(me, t.origin)) CkTargetRegister(t, obj, me);
+  if (sameObj(me, t.origin)) CkTargetRegister(t, recordOf(obj, me, true));
 }
 
 void CkTargetAddRef(CkTargetCache* e) {
@@ -1041,6 +1109,40 @@ CkOrigin::CkOrigin(const CProxy_Chare& p) {
 /****************************** CkCounter ******************************/
 
 namespace {
+// A nodegroup's destroy called on another PE of its node is carried out on the
+// owner's PE (owner calls must run there; a nodegroup's entry methods run on
+// any PE of its node). The handle's flag, written before the message is sent,
+// keeps a release that overtakes it from starting another teardown.
+bool forwardDestroy(const CkObjId& owner, int ownerPe, void* impl, int what, const CkCallback& cb,
+                    const char* call) {
+  if (owner.kind != CkObjId::NodeGroupBranch || CkMyPe() == ownerPe || CkNodeOf(ownerPe) != CkMyNode())
+    return false;
+#if CMK_ERROR_CHECKING
+  char b[96];
+  Chare* obj = runningObject(call);
+  CkObjId me;
+  if (obj != nullptr) objIdOf(obj, me);
+  if (obj == nullptr || me.kind != owner.kind || me.mgr != owner.mgr)
+    CkAbort("%s: called outside the owner object, %s\n", call, describe(owner, b, sizeof(b)));
+#else
+  (void)call;
+#endif
+  CkCallback c = cb;
+  PUP::sizer sz;
+  sz | c;
+  CtlHdr h;
+  memset(&h, 0, sizeof(h));
+  h.op = OpDestroy;
+  h.token = (uint64_t)(uintptr_t)impl;
+  h.aux = what;
+  std::vector<char> buf(sizeof(h) + sz.size());
+  memcpy(buf.data(), &h, sizeof(h));
+  PUP::toMem pm(buf.data() + sizeof(h));
+  pm | c;
+  sendConverse(ownerPe, buf.data(), buf.size());
+  return true;
+}
+
 void forwardRelease(int ownerPe, void* impl, int what) {
   CtlHdr h;
   memset(&h, 0, sizeof(h));
@@ -1058,7 +1160,8 @@ void releaseCounter(CkCounterImpl* c) {
     forwardRelease(c->ownerPe, c, 2);
     return;
   }
-  if (c->state == CkPersistentState::Live) counterStartDestroy(c, CkCallback(CkCallback::ignore));
+  if (c->state == CkPersistentState::Live && !c->destroySent)
+    counterStartDestroy(c, CkCallback(CkCallback::ignore));
   if (c->state == CkPersistentState::Destroyed)
     deleteCounterImpl(c);
   else
@@ -1071,7 +1174,8 @@ void releaseRegion(CkRegionImpl* r) {
     forwardRelease(r->ownerPe, r, 1);
     return;
   }
-  if (r->state == CkPersistentState::Live) regionStartDestroy(r, CkCallback(CkCallback::ignore));
+  if (r->state == CkPersistentState::Live && !r->destroySent)
+    regionStartDestroy(r, CkCallback(CkCallback::ignore));
   if (r->state == CkPersistentState::Destroyed)
     deleteRegionImpl(r);
   else
@@ -1144,6 +1248,13 @@ CkTarget CkCounter::target(const CkOrigin& origin) const {
 
 void CkCounter::destroy(const CkCallback& cb) {
   checkLiveCounter(impl, restored, "CkCounter::destroy");
+  char b[96];
+  if (impl->destroySent)
+    CkAbort("CkCounter::destroy: the counter of %s is destroyed\n", describe(impl->owner, b, sizeof(b)));
+  if (forwardDestroy(impl->owner, impl->ownerPe, impl, 2, cb, "CkCounter::destroy")) {
+    impl->destroySent = true;
+    return;
+  }
   checkOwnerCall(impl->obj, impl->ownerPe, "CkCounter::destroy");
   counterStartDestroy(impl, cb);
 }
@@ -1291,6 +1402,13 @@ void CkRegion::reopen(void*) {
 
 void CkRegion::destroy(const CkCallback& cb) {
   checkLiveRegion(impl, restored, "CkRegion::destroy");
+  char b[96];
+  if (impl->destroySent)
+    CkAbort("CkRegion::destroy: the region of %s is destroyed\n", describe(impl->owner, b, sizeof(b)));
+  if (forwardDestroy(impl->owner, impl->ownerPe, impl, 1, cb, "CkRegion::destroy")) {
+    impl->destroySent = true;
+    return;
+  }
   checkOwnerCall(impl->obj, impl->ownerPe, "CkRegion::destroy");
   regionStartDestroy(impl, cb);
 }
@@ -1412,28 +1530,86 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
   objIdOf(elt, me);
   CkPersistentObj* po = recordOfArray(rec, me, false);
   if (po == nullptr) return;
-  auto* ctx = new GoneCtx{po, {}};
-  std::map<std::pair<int, CmiUInt8>, std::vector<CkTargetCount>> now;  // unattached
-  std::vector<CmiAttachment> handles;
+  // one notice per Converse registration (owner incarnation; region, or
+  // counter for a counter-only target), sent once that registration's own
+  // detach is applied, or at once if this element attached nothing there:
+  // another region's notice, which waits for this process's other objects,
+  // never holds it back
+  struct Reg {
+    int ownerPe;
+    std::vector<CkTargetCount> counts;
+    std::vector<CmiAttachment> handles;
+  };
+  std::map<std::tuple<CmiUInt8, uint32_t, uint32_t>, Reg> regs;
   for (auto it = po->used.begin(); it != po->used.end();) {
     if (it->second.state == CkTargetCache::Destroyed) {
       ++it;
       continue;
     }
-    std::vector<CkTargetCount> one;
-    const std::pair<int, CmiUInt8> owner(it->second.conv.ownerPe, it->second.key.ownerInc);
-    const bool attached = it->second.state == CkTargetCache::Attached;
-    it = endEntry(po, it, handles, one);
-    (attached ? ctx->byOwner : now)[owner].push_back(one[0]);
+    const CkTargetKey& k = it->second.key;
+    Reg& r = regs[std::make_tuple(k.ownerInc, k.regionId, k.regionId == CkTarget::kNone ? k.counterId : 0u)];
+    r.ownerPe = it->second.conv.ownerPe;
+    it = endEntry(po, it, r.handles, r.counts);
   }
-  for (auto& kv : now) sendCounts(OpOriginGone, kv.first.first, 0, kv.first.second, po->self, kv.second);
-  if (handles.empty()) {
-    delete ctx;
-    return;
+  for (auto& kv : regs) {
+    Reg& r = kv.second;
+    const CmiUInt8 inc = std::get<0>(kv.first);
+    if (r.handles.empty()) {
+      sendCounts(OpOriginGone, r.ownerPe, 0, inc, po->self, r.counts);
+      continue;
+    }
+    po->pendingDetaches++;
+    auto* ctx = new GoneCtx{po, r.ownerPe, inc, std::move(r.counts)};
+    CmiDetachTargets(r.handles.data(), (int)r.handles.size(), goneDone, ctx);
   }
-  qdCreate(1);
-  po->pendingDetaches++;
-  CmiDetachTargets(handles.data(), (int)handles.size(), goneDone, ctx);
+}
+
+// At a migration, with the element's own data (before it): the entries of
+// targets registered here, which do not travel otherwise when the element
+// keeps no copy, so that its deletion at the new home still tells their
+// owners; and Destroyed ones a copy refers to, so that its use still aborts.
+void CkPersistentPupElement(PUP::er& p, CkMigratable* elt) {
+  CkObjId me;
+  objIdOf(elt, me);
+  CkLocRec* rec = elt->getCkLocRec();
+  CkPersistentObj* po = (!p.isUnpacking() && rec->persistent) ? recordOfArray(rec, me, false) : nullptr;
+  std::vector<CkTargetCache*> out;
+  if (po != nullptr)
+    for (auto& kv : po->used)
+      if (kv.second.state == CkTargetCache::Unattached ||
+          (kv.second.state == CkTargetCache::Destroyed && kv.second.refs > 0))
+        out.push_back(&kv.second);
+  int n = (int)out.size();
+  p | n;
+  if (n == 0) return;
+  if (p.isUnpacking()) po = recordOfArray(rec, me, true);
+  for (int i = 0; i < n; i++) {
+    CkTargetCache tmp;
+    CkTargetCache* src = p.isUnpacking() ? &tmp : out[i];
+    uint8_t state = src->state;
+    p((char*)&src->key, sizeof(src->key));
+    p((char*)&src->conv, sizeof(src->conv));
+    p | src->epoch;
+    p | src->countIt;
+    p | src->issue;
+    p | state;
+    if (!p.isUnpacking()) continue;
+    bool created;
+    CkTargetCache* e = newEntry(po, tmp.key, created);
+    if (created) {
+      e->conv = tmp.conv;
+      e->epoch = tmp.epoch;
+      e->countIt = tmp.countIt;
+      if (tmp.key.ownerKind == CkObjId::ArrayElement) {
+        CkGroupID g;
+        g.idx = tmp.key.ownerMgr;
+        CkArray* a = (CkArray*)CkLocalBranch(g);
+        e->ownerLocMgr = a ? a->getLocMgr() : nullptr;
+      }
+    }
+    e->issue = std::max(e->issue, tmp.issue);
+    if (state == CkTargetCache::Destroyed) e->state = CkTargetCache::Destroyed;
+  }
 }
 
 void CkPersistentExit() { g_exited.store(true, std::memory_order_relaxed); }

@@ -18,9 +18,18 @@
  *   pending    after a round, the origins are kept busy while the owners
  *              destroy and quiescence starts: it must wait for the detach
  *              replies, so every destroy's callback has run when it fires.
+ *   ctrfirst   each element destroys its counter while the region it counts
+ *              is live (the destroy waits for the region's) and quiescence
+ *              starts; the region is destroyed from a timer 0.3 s later, which
+ *              quiescence does not see: only the destroy's own count keeps
+ *              quiescence from completing before both callbacks.
  *
- * Quiescence after a counter destroyed in a partly filled round is checked by
- * region_teardown midround.
+ * partial checks that contributions are counted (the hook), ctrfirst the
+ * destroy's count. inflight, uncounted and pending check the same counts
+ * where transfers and replies take time (a real network); on one machine
+ * they land before quiescence could complete anyway. Quiescence after a
+ * counter destroyed in a partly filled round is checked by region_teardown
+ * midround.
  */
 #include "region_qd.decl.h"
 #include <cstring>
@@ -30,8 +39,8 @@
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int nElems;
 
-enum Mode { INFLIGHT, PARTIAL, UNCOUNTED, PENDING, NMODES };
-static const char* modeNames[NMODES] = {"inflight", "partial", "uncounted", "pending"};
+enum Mode { INFLIGHT, PARTIAL, UNCOUNTED, PENDING, CTRFIRST, NMODES };
+static const char* modeNames[NMODES] = {"inflight", "partial", "uncounted", "pending", "ctrfirst"};
 
 static const size_t B = 3000;
 static const size_t BIG = 2 * 1024 * 1024;
@@ -91,7 +100,7 @@ public:
   void advance() {
     switch (step++) {
       case 0:  // setup reported
-        if (cur == INFLIGHT || cur == PARTIAL) qs.go();  // and quiescence at once
+        if (cur == INFLIGHT || cur == PARTIAL || cur == CTRFIRST) qs.go();  // and quiescence at once
         startQD();
         break;
       case 1:  // quiescence
@@ -168,6 +177,15 @@ public:
         ctr = CkCounter(1, cbOf(CkIndex_Q::action(NULL)));
         thisProxy[partner(i)].takeTarget(0, i, reg.target(0, ctr, thisProxy[partner(i)]));
         break;
+      case CTRFIRST:
+        // a target pairs the counter with the region
+        buf.assign(B, 0);
+        reg = CkRegion(buf.data(), B);
+        reg.addPiece(0, B);
+        ctr = CkCounter(1, cbOf(CkIndex_Q::action(NULL)));
+        tgt[0] = reg.target(0, ctr, thisProxy[i]);
+        mainProxy.event();
+        break;
     }
   }
 
@@ -195,11 +213,21 @@ public:
     delete p;
   }
   void go() {
+    if (mode == CTRFIRST) {
+      destroys = 0;
+      destroysExpected = 2;
+      ctr.destroy(cbOf(CkIndex_Q::destroyed()));
+      CcdCallFnAfter(timerFn, new CProxyElement_Q(thisProxy[thisIndex]), 300.0);
+      return;
+    }
     put(0, B);
     if (mode == INFLIGHT) put(1, B);
     else CcdCallFnAfter(timerFn, new CProxyElement_Q(thisProxy[thisIndex]), 300.0);
   }
-  void putLate() { put(1, B); }
+  void putLate() {
+    if (mode == CTRFIRST) reg.destroy(cbOf(CkIndex_Q::destroyed()));
+    else put(1, B);
+  }
   void action(CkDataMsg* m) {
     const int i = me;
     actions++;
@@ -233,6 +261,7 @@ public:
         destroyAll();
         break;
       case PENDING:
+      case CTRFIRST:
         if (destroysExpected == 0 || destroys != destroysExpected)
           CkAbort("region_qd: element %d: quiescence with %d of %d destroys complete\n", me, destroys,
                   destroysExpected);
@@ -241,7 +270,7 @@ public:
     }
   }
   void destroyed() {
-    if (++destroys == destroysExpected && mode != PENDING) mainProxy.event();
+    if (++destroys == destroysExpected && mode != PENDING && mode != CTRFIRST) mainProxy.event();
   }
 };
 

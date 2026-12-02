@@ -323,6 +323,10 @@ public:
 
 // Simple C-like API:
 void CkSetMsgArrayIfNotThere(void* msg, CkArray_IfNotThere policy = CkArray_IfNotThere_buffer);
+// ckpersistent.C: whether obj is an array element allocated and not yet
+// constructed, and its location record and array.
+bool CkArrayElementConstructing(Chare* obj, CkLocRec*& rec, CkArrayID& aid);
+
 void CkSendMsgArray(int entryIndex, void* msg, CkArrayID aID, const CkArrayIndex& idx,
                     int opts = 0);
 void CkSendMsgArrayInline(int entryIndex, void* msg, CkArrayID aID,

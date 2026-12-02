@@ -1,6 +1,10 @@
 #ifndef CKPERSISTENT_H
 #define CKPERSISTENT_H
 
+/* Included by charm++.h (and ckdevicechannel.h); it needs CkCallback,
+ * CkArrayIndexBase and PUP::er complete, so include charm++.h rather than this
+ * header directly. */
+
 /* Regions, counters and targets: the Charm++ layer of the persistent family
  * (doc/persistent-family-design.md), over Converse's conv-region.h.
  *
@@ -47,12 +51,21 @@
  * origins' processes report, and then runs cb, after which the memory of a
  * region may be freed. Call it once no origin will transfer through its
  * targets again; to keep the last round's action, after that action has
- * started. A target delivered to its origin object (as an entry method
- * parameter, or with the object at a migration) is registered there; an
- * origin array element that is deleted detaches what it attached and tells
- * each owner of a registered target, whose destroys then do not wait for it.
- * A target still on its way to an element when the element is deleted is not
- * covered: its owner's destroy waits for that element's reply forever.
+ * started. A counter's destroy completes after the regions it counts are
+ * destroyed: destroy both, in either order, without waiting for one before
+ * the other. Deleting an owner element starts the teardown of its live regions
+ * and counters with no callback; if a region uses the element's own memory,
+ * destroy it and wait for the callback before deleting the element (or use
+ * CkRegion::alloc), since a put still in flight could land in freed memory.
+ *
+ * A target delivered to its origin object (as an entry method parameter,
+ * including a constructor's, or with the object at a migration) is registered
+ * there; an origin array element that is deleted detaches what it attached
+ * and tells each owner of a registered target, whose destroys then do not wait
+ * for it. A target made for an element and not delivered to it before the
+ * element is deleted (still on its way, or never sent) is not covered: its
+ * owner's destroy waits for that element's reply forever (error-checking
+ * builds say so after 10 s).
  *
  * Until milestone 2 of phase 4, an array element that owns a region or counter
  * not yet destroyed, or holds an attachment made by a target's first use,
@@ -63,6 +76,7 @@
  * Device memory and layouts are refused. */
 
 #include "conv-region.h"
+#include <cstddef>
 #include <stddef.h>
 #include <stdint.h>
 #include <type_traits>
@@ -82,6 +96,7 @@ class CProxy_Chare;
 class Chare;
 struct CkRegionImpl;
 struct CkCounterImpl;
+struct CkPersistentObj;
 struct CkTargetCache;
 
 // The identity of an owner or origin object, as targets and the runtime's
@@ -128,9 +143,12 @@ public:
   // The stream that produces device data (CkChannel): a cudaStream_t or
   // hipStream_t (hapiStream_t), or void*.
   template <class S> CkPutOpts& stream(S s) {
-    static_assert(std::is_pointer<S>::value || std::is_null_pointer<S>::value,
-                  "CkPutOpts::stream takes a stream (a pointer)");
+    static_assert(std::is_pointer<S>::value, "CkPutOpts::stream takes a stream (a pointer)");
     stream_ = (void*)s;
+    return *this;
+  }
+  CkPutOpts& stream(std::nullptr_t) {  // the default stream
+    stream_ = nullptr;
     return *this;
   }
   // CkChannel only: the tag the receiver's event carries.
@@ -240,7 +258,7 @@ public:
   enum : uint32_t { SimpleForm = 0x1, RestoredFromCheckpoint = 0x2 };
   // Registers a copy just unpacked in its origin object (ckpersistent.C).
   friend void CkTargetUnpacked(const CkTarget& t);
-  friend CkTargetCache* CkTargetRegister(const CkTarget& t, Chare* obj, const CkObjId& me);
+  friend CkTargetCache* CkTargetRegister(const CkTarget& t, CkPersistentObj* po);
 
 private:
   void copyData(const CkTarget& o);
@@ -291,6 +309,8 @@ void CkPersistentElementDeleted(CkMigratable* elt);
 void CkPersistentExit();
 // ArrayElement::ckPersistentControl: a control message for this element.
 void CkPersistentControl(CkMigratable* elt, void* msg);
+// CkLocMgr::pupElementsFor at a migration, before the element's own pup.
+void CkPersistentPupElement(PUP::er& p, CkMigratable* elt);
 // Around the runtime's calls of an element's methods (ckJustMigrated,
 // ckAboutToMigrate, ResumeFromSync, its pup at arrival, ...), made while one of
 // the runtime's groups is the running object: owner calls and first uses there

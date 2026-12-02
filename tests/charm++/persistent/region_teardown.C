@@ -51,8 +51,9 @@
  * region in ckJustMigrated, then migrates again with it live; about_migrate,
  * element 0 makes a region in ckAboutToMigrate.
  *
- * With +region_test_completion_delay in a build that does not have it (one
- * without reconverse's error checks), the run is skipped.
+ * With +region_test_completion_delay or +region_test_registration_delay in a
+ * build that does not have them (one without error checking), the run is
+ * skipped.
  */
 #include "region_teardown.decl.h"
 #include <cstring>
@@ -104,8 +105,9 @@ public:
     nElems = CkNumPes() * 2 < 8 ? 8 : CkNumPes() * 2;
     std::string which = m->argc > 1 ? m->argv[1] : "all";
     for (int i = 1; i < m->argc; i++)
-      if (!strcmp(m->argv[i], "+region_test_completion_delay")) {
-        CkPrintf("region_teardown: +region_test_completion_delay is not in this build; skipping\n");
+      if (!strcmp(m->argv[i], "+region_test_completion_delay") ||
+          !strcmp(m->argv[i], "+region_test_registration_delay")) {
+        CkPrintf("region_teardown: %s is not in this build; skipping\n", m->argv[i]);
         CkExit();
         return;
       }

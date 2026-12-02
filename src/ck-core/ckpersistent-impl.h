@@ -82,6 +82,7 @@ struct CkCounterImpl {
   int ownerPe = -1;
   CkPersistentState state = CkPersistentState::Live;
   bool handleGone = false;       // the CkCounter was destroyed: free this once Destroyed
+  bool destroySent = false;      // a nodegroup's destroy, sent to the owner's PE
   bool ownedByRegion = false;    // the simple form's counter
   int repliesPending = 0;        // detach replies the destroy waits for
   uint64_t token = 0;            // the destroy's entry in the PE's teardown table
@@ -102,6 +103,7 @@ struct CkRegionImpl {
   CkObjId owner;                 // for messages
   int ownerPe = -1;
   CkPersistentState state = CkPersistentState::Live;
+  bool destroySent = false;      // a nodegroup's destroy, sent to the owner's PE
   bool handleGone = false;
   int repliesPending = 0;
   int convPending = 0;           // Converse destroys (the region, its own counter) not yet done

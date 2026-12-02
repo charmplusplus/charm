@@ -4213,6 +4213,7 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
     if (elt != NULL)
     {
       CkPersistentScope scope(elt);  // targets unpacked here are the element's
+      if (p.isMigration()) CkPersistentPupElement(p, elt);
       elt->virtual_pup(p);
 #if CMK_ERROR_CHECKING
       if (p.isUnpacking())
