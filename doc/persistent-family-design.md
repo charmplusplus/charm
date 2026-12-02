@@ -304,8 +304,10 @@ CmiRegion  CmiRegionCreate(void *base, size_t bytes, CmiMemKind kind, int devId,
 void      *CmiRegionAlloc(size_t bytes, CmiMemKind kind, int devId, int flags, CmiRegion *out);
 int        CmiRegionAddPiece(CmiRegion r, size_t offset, size_t bytes, const CmiLayout *layout,
                              int flags);              /* CMI_PIECE_VARSIZE (4.6) */
-void       CmiRegionDestroy(CmiRegion r, CmiDoneFn done, void *arg);
-                     /* done(arg) runs on the owner PE once the memory may be freed (10.2) */
+void       CmiRegionDestroy(CmiRegion r, int flags, CmiDoneFn done, void *arg);
+                     /* flags: 0, or CMI_DESTROY_DETACH_ALL, which also sends each attached
+                        process a detach request; done(arg) runs on the owner PE once
+                        the memory may be freed (10.2) */
 
 /* Counters */
 CmiCounter CmiCounterCreate(int32_t n, CmiCounterAction action, int flags);
@@ -313,7 +315,7 @@ CmiCounter CmiCounterCreate(int32_t n, CmiCounterAction action, int flags);
                         this counter re-arms itself before its action runs (4.2) */
 void       CmiCounterRearm(CmiCounter c, int32_t n);  /* where the round's data is no longer used */
 int32_t    CmiCounterValue(CmiCounter c);
-void       CmiCounterDestroy(CmiCounter c, CmiDoneFn done, void *arg);
+void       CmiCounterDestroy(CmiCounter c, int flags, CmiDoneFn done, void *arg);
 
 /* Targets, made by the owner: one piece of a region and one counter */
 CmiTarget  CmiTargetMake(CmiRegion r, int piece, CmiCounter c);
