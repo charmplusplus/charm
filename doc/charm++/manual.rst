@@ -6058,10 +6058,13 @@ in the .C file will be:
 
      ncpyPost[0].deregMode = CK_BUFFER_DEREG; // specify the deregMode for the 0th pointer
 
-     CkMatchBuffer(ncpyPost, 0, 22);
+     myTag = CkNewPostTag(); // myTag is a member of the chare
+
+     CkMatchBuffer(ncpyPost, 0, myTag);
    }
 
-As seen in the above example, the ``CkMatchBuffer`` call associates the 0th source buffer with tag 22.
+As seen in the above example, the ``CkMatchBuffer`` call associates the 0th source buffer with the tag ``myTag``,
+which ``CkNewPostTag`` (described below) returned.
 It has the following signature:
 
 .. code-block:: c++
@@ -6075,18 +6078,18 @@ Post Entry Method. The second parameter is the index of the nocopypost buffer am
 in the entry method, starting with 0. For example, for 1 nocopypost buffer sent in the entry method, the index will
 always be 0. For 2 nocopypost buffers, the index will be 0 for the first buffer and 1 for the second buffer. For n
 buffers, it will be 0 for the first buffer, 1 for the second buffer, 2 for the third buffer up to (n-1) for the nth buffer.
-The third parameter is a user provided integer tag (22 in this case), used to associate the 0th source buffer of this
-entry method with tag 22.
+The third parameter is an integer tag (``myTag`` in this case), used to associate the 0th source buffer of this
+entry method with that tag.
 
-In order to post a buffer when ready, the user has to also call ``CkPostBuffer`` with the same tag (22) to associate
-the tag (22) with a receiver or destination buffer. As mentioned earlier, this function can be called at any time the user
+In order to post a buffer when ready, the user has to also call ``CkPostBuffer`` with the same tag (``myTag``) to associate
+the tag with a receiver or destination buffer. As mentioned earlier, this function can be called at any time the user
 is ready to post a buffer. The following code illustrates the usage of ``CkPostBuffer``, which is called in a function
 when the user is ready to supply a destination buffer.
 
 .. code-block:: c++
 
    void readyToPost() {
-     CkPostBuffer(myBuffer, mySize, 22);
+     CkPostBuffer(myBuffer, mySize, myTag);
    }
 
 As seen in the above example, the ``CkPostBuffer`` call has the following signature:
@@ -6101,12 +6104,27 @@ The first parameter is the destination buffer pointer where the user wants the s
 is the size of the destination buffer. This size must be smaller than or equal to the size of the source buffer; a larger posted
 size aborts the run. When it is smaller, only that many bytes are transferred, and the size argument of the regular entry method
 still carries the sender's size, so the receiver must use its own record of what it posted (see issue #3989).
-The third parameter is the same user provided integer tag (22 in this case) that was used in the corresponding ``CkMatchBuffer``
+The third parameter is the same integer tag (``myTag`` in this case) that was used in the corresponding ``CkMatchBuffer``
 call inside the Post Entry Method.
 
-It is important to associate a unique tag with the ``CkMatchBuffer`` and ``CkPostBuffer`` calls for a single buffer on that PE.
-Using the same tag on the PE when the RDMA transfer is in progress triggers an abort from the runtime system because
-the same tag cannot be used to denote two different buffers in the internal PE-level data structures.
+The runtime system keeps the tags in tables per PE that every chare and library on the PE shares, so a tag must be
+unique among all of them while its transfer is in progress. A second ``CkMatchBuffer``, or a second ``CkPostBuffer``,
+with a tag that is in use aborts the run. A ``CkMatchBuffer`` and a ``CkPostBuffer`` with the same tag are paired even
+when they come from different chares, and the data then lands in the other chare's buffer. A constant tag is therefore
+safe only while one chare on the PE uses it.
+
+``CkNewPostTag`` returns a tag that no earlier call on the PE has returned:
+
+.. code-block:: c++
+
+   int CkNewPostTag();
+
+It hands out the negative tags in turn, CkIO takes its tags from it too, and a tag comes back only after about two
+billion calls on the PE. The chare keeps the tag, as ``myTag`` above, until it has made both calls with it, and needs
+one tag for each buffer in transfer. When the buffer is posted before the data arrives, the chare takes the tag before
+``CkPostBuffer`` and passes the same tag to ``CkMatchBuffer`` in the Post Entry Method. A tag that the application
+picks itself must be 0 or more and unique on the PE, for example a separate offset for each collection plus the
+element's index.
 
 After the execution of the Post Entry Method with the ``CkMatchBuffer`` calls and corresponding ``CkPostBuffer`` calls,
 the regular entry method is executed to signal the completion of all zero copy transfers into the posted receiver buffers.
@@ -6137,21 +6155,23 @@ In the .C file, we define a post entry method and a regular entry method:
 
     ncpyPost[0].regMode = CK_BUFFER_UNREG;
     ncpyPost[0].deregMode = CK_BUFFER_DEREG;
-    CkMatchBuffer(ncpyPost, 0, 60);
+    myTag1 = CkNewPostTag();
+    CkMatchBuffer(ncpyPost, 0, myTag1);
 
     ncpyPost[1].regMode = CK_BUFFER_PREREG; // myBuffer2 is allocated using CkRdmaAlloc
     ncpyPost[1].deregMode = CK_BUFFER_NODEREG;
-    CkMatchBuffer(ncpyPost, 1, 61);
+    myTag2 = CkNewPostTag();
+    CkMatchBuffer(ncpyPost, 1, myTag2);
   }
 
   void otherFn1() {
     // somewhere else in the code
-    CkPostBuffer(myBuffer1, mySize1, 60);
+    CkPostBuffer(myBuffer1, mySize1, myTag1);
   }
 
   void otherFn2() {
     // somewhere else in the code
-    CkPostBuffer(myBuffer2, mySize2, 61);
+    CkPostBuffer(myBuffer2, mySize2, myTag2);
   }
 
   // regular entry method
@@ -6178,7 +6198,8 @@ Similar to the PE-level API, it is important to associate a unique tag with the
 ``CkMatchNodeBuffer`` and ``CkPostNodeBuffer`` calls for a single buffer on that node.
 Using the same tag on the node when the RDMA transfer is in progress triggers an abort
 from the runtime system because the same tag cannot be used to denote two different buffers
-in the internal node-level data structures.
+in the internal node-level data structures. ``CkNewPostTag`` keeps tags unique only on a PE,
+so it is not for the node-level calls.
 
 Similar to the Zero Copy Entry Method Send API, it should be noted that calls to
 entry methods with nocopypost specified parameters are currently supported for
@@ -7313,6 +7334,47 @@ be called multiple times with only the first having any effect until
 
 If you do not specify one, the system will choose a processor to create
 an array element on based on the current map object.
+
+``insert(...)`` is asynchronous: it sends a message to the processor that
+will hold the element, and the constructor runs when that message is
+delivered. ``doneInserting()`` does not wait for the constructors. What the
+array may be used for, and when, follows from three rules:
+
+- A message to a single element may be sent at any time. It is kept until
+  the element exists.
+- A broadcast to the array reaches an inserted element if it is sent after
+  the ``insert(...)`` call, by a chare that knows the call was made, even
+  when the constructor runs later: the runtime keeps the broadcast and
+  delivers it when the element is constructed. A broadcast that reached the
+  inserting processor before the ``insert(...)`` call does not reach the
+  element, and one sent before the call may or may not, since broadcasts can
+  arrive out of order. Therefore send the first broadcast only after every
+  ``insert(...)`` call has been made. The runtime keeps a broadcast for
+  elements not yet constructed for at least one minute after it was sent.
+- A reduction over the array does not start on a processor until
+  ``doneInserting()`` has arrived there, and it waits for every element
+  whose ``insert(...)`` call preceded it. Therefore call ``doneInserting()``
+  only after every ``insert(...)`` call has been made. Elements may then
+  contribute from their constructors.
+
+When one chare makes all the ``insert(...)`` calls, as in the code above,
+calling ``doneInserting()`` and broadcasting after the loop satisfies these
+rules. When chares on several processors insert, for example when each
+element of one array inserts an element of another, no single processor
+knows when the last ``insert(...)`` call has been made, and the program must
+arrange it. The usual way is for every inserting chare to contribute to a
+reduction after its ``insert(...)`` calls; the reduction's target calls
+``doneInserting()`` and starts the first broadcast. To wait until the
+elements have been constructed as well, set an initialization callback with
+``CkArrayOptions::setInitCallback``, or have the new elements contribute to
+a reduction from their constructors. Quiescence detection (see
+:numref:`sec:qd`) also works, at the cost of waiting for the whole program.
+
+A broadcast started from the constructor of one of the new elements, or from
+a callback that such a constructor passes to a library, breaks the rule for
+broadcasts: it follows only that element's own ``insert(...)`` call, and an
+element that another processor inserts after the broadcast arrives there
+never receives it.
 
 A demonstration of dynamic insertion is available:
 ``examples/charm++/hello/fancyarray``
@@ -9087,7 +9149,9 @@ The API to checkpoint the application is:
 The string ``dirname`` is the destination directory where the checkpoint
 files will be stored, and ``cb`` is the callback function which will be
 invoked after the checkpoint is done, as well as when the restart is
-complete. If ``CkStartCheckpoint`` is called again before ``cb`` has
+complete. The checkpoint is written once no array element is migrating,
+so an element that called ``migrateMe`` before ``CkStartCheckpoint`` is
+written on its new PE. If ``CkStartCheckpoint`` is called again before ``cb`` has
 been called, the new request may be silently dropped. When the
 optional parameter ``requestStatus`` is true, the callback ``cb`` is
 sent a message of type ``CkCheckpointStatusMsg`` which includes an
@@ -10639,6 +10703,38 @@ selects a different LCI bootstrap backend instead. An example program to demonst
 ``examples/charm++/mpi-coexist``. In the following text, we will refer to
 this example program for the ease of understanding.
 
+There are two modes:
+
+.. list-table::
+   :header-rows: 1
+
+   * -
+     - Library mode
+     - Main mode
+   * - Use
+     - An MPI program calls Charm++ libraries in phases
+     - A Charm++ program with a mainchare runs inside an MPI job and
+       calls MPI from its entry methods
+   * - Start
+     - ``main`` calls ``MPI_Init_thread``, then ``CharmLibInit``
+     - ``main`` is ``return CharmMpiMain(argc, argv);``, or is supplied
+       by ``charmc -mpi-main``; MPI is initialized there
+   * - ``CkExit``
+     - Returns to its caller; ends a phase (``mpi-interoperate.h``), or
+       ends Charm++ and gives ``CharmLibExit`` its code
+     - As in an ordinary run: does not return to its caller, and its
+       code is the exit status of every process
+   * - End
+     - ``CharmLibExit`` returns; the program calls ``MPI_Finalize``
+     - Charm++ calls ``MPI_Finalize`` on each process just before the
+       process exits
+
+The sections that follow describe library mode;
+:ref:`sec:mpiinterop_main` describes main mode. In both modes a
+``CkAbort`` ends the whole MPI job through ``MPI_Abort``, and both need
+MPI initialized with ``MPI_THREAD_SERIALIZED`` when a process has
+several PEs.
+
 Control Flow and Memory Structure
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -10745,13 +10841,62 @@ interface functions. One may look at
 on the way interfaces are defined, a library can be invoked multiple
 times. In the end, one should call ``CharmLibExit`` to free resources
 reserved by Charm++. ``CharmLibExit`` returns; the program can continue to
-use MPI afterwards and must call ``MPI_Finalize`` itself.
+use MPI afterwards and must call ``MPI_Finalize`` itself. Call
+``CharmLibInit`` and ``CharmLibExit`` once per process: Charm++ cannot be
+started again after ``CharmLibExit``, and a second call to either one
+prints a message and aborts.
+
+A complete Charm++ program with a mainchare can also run under an MPI
+``main``: link its main module without ``-nomain-module`` and do not
+include ``mpi-interoperate.h`` in its Charm++ source files, so that
+``CkExit`` keeps its ordinary meaning. The program then runs inside
+``CharmLibInit`` from the mainchare's constructor until it calls
+``CkExit(code)``, which ends Charm++ for good; ``CkExit`` returns to its
+caller in this mode. ``CharmLibExit`` returns ``int``: the code given to
+``CkExit``, the same value on every process, or 0 if the program never
+called the ordinary ``CkExit``. After ``CkExit`` in this mode, entry
+methods are discarded, but Converse-level work that is already scheduled
+(a thread that yields, timer callbacks) can still run until
+``CharmLibExit`` returns. A thread suspended waiting for a message or a
+future is not resumed. ``main`` can return the code after
+``MPI_Finalize``:
+
+.. code-block:: c++
+
+   int main(int argc, char **argv) {
+     int provided;
+     MPI_Init_thread(&argc, &argv, MPI_THREAD_SERIALIZED, &provided);
+     CharmLibInit(MPI_COMM_WORLD, argc, argv); // runs until CkExit(code)
+     int code = CharmLibExit();
+     MPI_Finalize();
+     return code;
+   }
+
+``tests/charm++/mpi-interop/mpi_exitcode.cpp`` is a working example.
 
 Charm++ makes no progress while control is in MPI. Messages still queued
 when ``CkExit`` returns control to MPI stay queued and are delivered when
 Charm++ is next entered (``StartCharmScheduler`` in the next interface
 function call). For a clean boundary between phases, end a Charm++ phase
 with ``CkStartQD`` and call ``CkExit`` from the quiescence callback.
+
+The same holds for a blocking MPI call made from Charm++ code, such as
+an entry method, during a Charm++ phase. A Charm++ send or broadcast that has returned may still need
+communication progress, on the sending process and on the receiving
+processes, before the message is delivered. A PE blocked inside an MPI
+call makes no such progress. With one PE per process, entering a
+blocking MPI call right after sending or broadcasting messages
+(especially large ones), or while other processes are still sending to
+this one, can therefore stall the job: for example, an MPI collective
+never completes if the broadcast that tells the other processes to enter
+it has not left the process that is already blocked in it. With several
+PEs per process, the other PEs keep the blocked PE's messages moving only
+if they poll the same LCI device. With the default ``+lci_ndevices 1``
+they do. With ``+lci_ndevices`` equal to the number of PEs per process,
+each PE polls only its own device, so a PE blocked in an MPI call can
+stall the job just as with one PE per process. Work to complete sends
+without further progress in this situation is under way; until then, do
+not rely on it.
 
 Compilation and Execution
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -10792,6 +10937,69 @@ On HPE Slingshot (the CXI libfabric provider), export
 ``FI_CXI_RX_MATCH_MODE=hybrid`` in the job script. Reconverse sets it
 before LCI starts, but in an MPI program ``MPI_Init`` has already
 initialized libfabric, so that setting may come too late.
+
+.. _sec:mpiinterop_main:
+
+Main Mode: an Ordinary Charm++ Run inside an MPI Job
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A Charm++ program with a mainchare that calls MPI from its entry methods
+(directly or through an MPI-based library) can run unchanged inside an
+MPI job. Its ``main`` is
+
+.. code-block:: c++
+
+   #include <mpi.h>
+   #include "mpi-interoperate.h"
+
+   int main(int argc, char **argv) { return CharmMpiMain(argc, argv); }
+
+or the program has no ``main`` at all and is linked with
+``charmc -ld++ mpicxx -mpi-main``, which compiles this ``main`` at link
+time with the MPI compiler given to ``charmc`` (the Charm++ build itself
+has no MPI). With a ``main`` of its own, link with ``-nomain``.
+
+**int CharmMpiMain(int argc, char \**argv)**
+
+``CharmMpiMain`` calls ``MPI_Init_thread`` requesting
+``MPI_THREAD_SERIALIZED`` (if MPI is already initialized it keeps that
+initialization), starts Charm++ on every rank of ``MPI_COMM_WORLD`` as
+``CharmLibInit`` does, with Charm++ process *i* on rank *i*, and then
+runs the program as an ordinary Charm++ run. It does not return.
+``CkExit(code)`` behaves as in any Charm++ program: it does not return to
+its caller, and every process exits with ``code`` after Charm++ has
+called ``MPI_Finalize`` on the thread that called ``CharmMpiMain``. The
+Charm++ source files need no change. The source files of chares must not
+include ``mpi-interoperate.h``: it redefines ``CkExit`` to the library
+mode function that returns to its caller. Only the file with ``main``
+includes it.
+
+If a process has several PEs and MPI provides a thread level below
+``MPI_THREAD_SERIALIZED``, the run aborts at startup. With
+``MPI_THREAD_SERIALIZED``, at most one PE of a process may be inside an
+MPI call at a time; this holds, for example, when the MPI calls are made
+from nodegroup entry methods that carry the ``[exclusive]`` attribute,
+or from the entry methods of a single chare per process.
+
+A Charm++ send or broadcast that has returned may still need
+communication progress, on the sending process and on the receiving
+processes, before the message is delivered. A PE blocked inside an MPI
+call makes no such progress. With one PE per process, entering a
+blocking MPI call right after sending or broadcasting messages
+(especially large ones), or while other processes are still sending to
+this one, can therefore stall the job: for example, an MPI collective
+never completes if the broadcast that tells the other processes to enter
+it has not left the process that is already blocked in it. With several
+PEs per process, the other PEs keep the blocked PE's messages moving only
+if they poll the same LCI device. With the default ``+lci_ndevices 1``
+they do. With ``+lci_ndevices`` equal to the number of PEs per process,
+each PE polls only its own device, so a PE blocked in an MPI call can
+stall the job just as with one PE per process. Work to complete sends
+without further progress in this situation is under way; until then, do
+not rely on it.
+
+``tests/charm++/mpi-interop`` has a working example (``exitcode.C`` with
+``mpi_main.cpp``, and the same program linked with ``-mpi-main``).
 
 User Driven Mode
 ~~~~~~~~~~~~~~~~

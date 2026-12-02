@@ -168,47 +168,6 @@ public:
   std::unordered_map<int, bool> dynamicIns;
 };
 
-#if CMK_CHARM4PY
-
-extern int (*ArrayMapProcNumExtCallback)(int, int, const int*);
-
-class ArrayMapExt : public CkArrayMap
-{
-public:
-  ArrayMapExt(void* impl_msg);
-
-  static void __ArrayMapExt(void* impl_msg, void* impl_obj_void)
-  {
-    new (impl_obj_void) ArrayMapExt(impl_msg);
-  }
-
-  static void __entryMethod(void* impl_msg, void* impl_obj_void)
-  {
-    // fprintf(stderr, "ArrayMapExt:: entry method invoked\n");
-    ArrayMapExt* obj = static_cast<ArrayMapExt*>(impl_obj_void);
-    CkMarshallMsg* impl_msg_typed = (CkMarshallMsg*)impl_msg;
-    char* impl_buf = impl_msg_typed->msgBuf;
-    PUP::fromMem implP(impl_buf);
-    int msgSize;
-    implP | msgSize;
-    int ep;
-    implP | ep;
-    int dcopy_start;
-    implP | dcopy_start;
-    GroupMsgRecvExtCallback(obj->thisgroup.idx, ep, msgSize, impl_buf + (3 * sizeof(int)),
-                            dcopy_start);
-  }
-
-  int procNum(int arrayHdl, const CkArrayIndex& element)
-  {
-    return ArrayMapProcNumExtCallback(thisgroup.idx, element.getDimension(),
-                                      element.data());
-    // fprintf(stderr, "[%d] ArrayMapExt - procNum is %d\n", CkMyPe(), pe);
-  }
-};
-
-#endif
-
 /*@}*/
 
 /**
@@ -721,6 +680,8 @@ public:
   /// The id of an element of this manager's primary array, from its payload (used
   /// for load balancer object ids; CkArray::makeID gives the per-array id).
   ck::ObjID makeID(CmiUInt8 eid) const { return ck::ObjID(collectionNumber, eid, wideCollection); }
+  /// The load balancer's id for an element (out of line: user code is compiled without CMK_GLOBAL_LOCATION_UPDATE).
+  CmiUInt8 lbObjID(CmiUInt8 eid) const;
 
   CkLocRec* registerNewElement(const CkArrayIndex& idx);
 
@@ -775,6 +736,17 @@ public:
     }
     const int pe = cache->getPe(id);
     if (ck::objid::_objidDiag && pe == -1) ck::objid::locTable().counters().missNoLocation++;
+    return pe;
+  }
+  /// whichPe(idx); on a miss for an index with an id, also ask the home (once per
+  /// process) so that a later lookup has the answer. A send to an element that lives
+  /// at its home is delivered there directly and never brings this PE its location.
+  /// An index without an id is asked for by the send itself (bufferForLocation).
+  int whichPeOrRequest(const CkArrayIndex& idx)
+  {
+    const int pe = whichPe(idx);
+    CmiUInt8 id;
+    if (pe == -1 && lookupID(idx, id)) return requestLocation(id);
     return pe;
   }
 

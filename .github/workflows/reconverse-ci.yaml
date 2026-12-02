@@ -99,6 +99,7 @@ env:
     tests/charm++/objid_bindasync
     tests/charm++/objid_boundmany
     tests/charm++/io_sessions
+    tests/charm++/io_post_tag
     tests/charm++/groupdep_creator
     tests/charm++/objid_boundrecreate
     tests/charm++/anytime_bcastred
@@ -119,10 +120,12 @@ env:
     tests/charm++/ckcoro
     tests/charm++/sparse-coro
     tests/charm++/ckpt_restart
+    tests/charm++/ckpt_inflight
     tests/charm++/restart_manual_lb
     tests/charm++/arraymap_insert_abort
     tests/charm++/qd
     tests/charm++/within_node_bcast
+    tests/charm++/nodegroup_lookup
     tests/charm++/zerocopy/zerocopy_with_qd
     tests/charm++/zerocopy/direct_api
     tests/charm++/zerocopy/large_bcast
@@ -135,6 +138,7 @@ env:
     tests/charm++/zerocopy/zc_post_noleak
     tests/charm++/bcast_zcpup
     tests/charm++/proxy_delctor
+    tests/charm++/bcast_priority
     examples/charm++/user-driven-interop
     examples/charm++/hello/local
 
@@ -249,6 +253,19 @@ jobs:
         env:
           LCI_ATTR_BACKEND: ofi
         run: timeout 300 make -C tests/charm++/mpi-interop testabort NP=2 PES=4 LAUNCH="mpirun --oversubscribe --bind-to none -n 2"
+      - name: testexit (mainchare program, CkExit code; 2 MPI ranks of 2 PEs and 1 rank of 4 PEs, mpirun)
+        env:
+          LCI_ATTR_BACKEND: ofi
+        run: |
+          timeout 300 make -C tests/charm++/mpi-interop testexit NP=2 PES=4 LAUNCH="mpirun --oversubscribe --bind-to none -n 2"
+          timeout 300 make -C tests/charm++/mpi-interop testexit NP=1 PES=4 LAUNCH="mpirun --oversubscribe --bind-to none -n 1"
+      - name: testmain, testmainabort (main mode, CharmMpiMain; 2 ranks of 2 PEs, 2 ranks of 1 PE, 1 rank of 4 PEs, mpirun)
+        env:
+          LCI_ATTR_BACKEND: ofi
+        run: |
+          timeout 300 make -C tests/charm++/mpi-interop testmain testmainabort NP=2 PES=4 LAUNCH="mpirun --oversubscribe --bind-to none -n 2"
+          timeout 300 make -C tests/charm++/mpi-interop testmain NP=2 PES=2 LAUNCH="mpirun --oversubscribe --bind-to none -n 2"
+          timeout 300 make -C tests/charm++/mpi-interop testmain NP=1 PES=4 LAUNCH="mpirun --oversubscribe --bind-to none -n 1"
 
   # --build-shared: libreconverse and LCI's libraries are in lib_so/. Links one
   # program against the static Charm++ libraries and once with -charm-shared,

@@ -10,6 +10,7 @@ DIRS = \
   provisioning \
   load_balancing \
   ckpt_restart \
+  ckpt_inflight \
   restart_manual_lb \
   delegation \
   sdag \
@@ -22,6 +23,7 @@ DIRS = \
   io \
   io_read \
   io_sessions \
+  io_post_tag \
   groupdep_creator \
   sparse \
   sparse-coro \
@@ -34,6 +36,7 @@ DIRS = \
   ckcoro \
   zerocopy \
   within_node_bcast \
+  nodegroup_lookup \
   longIdle \
   periodic \
   bombard \
@@ -72,6 +75,7 @@ DIRS = \
   bcast_zcpup \
   arraymap_insert_abort \
   proxy_delctor \
+  bcast_priority \
 
 FTDIRS = \
   jacobi3d \

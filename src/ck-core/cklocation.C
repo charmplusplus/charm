@@ -1972,10 +1972,7 @@ CkLocRec::CkLocRec(CkLocMgr* mgr, bool fromMigration, bool ignoreArrival,
   lbmgr = mgr->getLBMgr();
   if (_lb_args.metaLbOn())
     the_metalb = mgr->getMetaBalancer();
-#  if CMK_GLOBAL_LOCATION_UPDATE
-  id_ = mgr->makeID(id_).getID();
-#  endif
-  ldHandle = lbmgr->RegisterObj(mgr->getOMHandle(), id_, (void*)this, 1);
+  ldHandle = lbmgr->RegisterObj(mgr->getOMHandle(), mgr->lbObjID(id_), (void*)this, 1);
   if (fromMigration)
   {
     DEBL((AA "Element %s migrated in\n" AB, idx2str(idx)));
@@ -3094,6 +3091,8 @@ CkLocRec* CkLocMgr::createLocal(const CkArrayIndex& idx, bool forMigration,
 // Used to handle messages that were buffered because of active rgets in progress
 void CkLocMgr::processAfterActiveRgetsCompleted(CmiUInt8 id)
 {
+  // The migration finishes now that the element's zero-copy buffers are filled
+  CkMigrationFinished();
   // Call ckJustMigrated
   CkLocRec* myLocRec = elementNrec(id);
   callMethod(myLocRec, &CkMigratable::ckJustMigrated);
@@ -3237,6 +3236,15 @@ bool CkLocMgr::requestLocation(const CkArrayIndex& idx, const int peToTell)
   DEBN(("%d Buffering ID/location req for %s\n", CkMyPe(), idx2str(idx)));
   bufferedLocationRequests[idx].push_back(peToTell);
   return false;
+}
+
+CmiUInt8 CkLocMgr::lbObjID(CmiUInt8 eid) const
+{
+#if CMK_GLOBAL_LOCATION_UPDATE
+  return makeID(eid).getID();
+#else
+  return eid;
+#endif
 }
 
 bool CkLocMgr::recoverIndex(CmiUInt8 id, CkArrayIndex& idx) const
@@ -3853,6 +3861,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 
   DEBM((AA "Migrated index size %s to %d \n" AB, idx2str(idx), toPe));
 
+  CkMigrationStarted();
   thisProxy[toPe].immigrate(msg);
 
 #if CMK_CUDA
@@ -3994,6 +4003,7 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
 
   if (!zcRgetsActive)
   {
+    CkMigrationFinished();
     // Let all the elements know we've arrived
     callMethod(rec, &CkMigratable::ckJustMigrated);
   }

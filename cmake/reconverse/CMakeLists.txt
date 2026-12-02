@@ -93,12 +93,6 @@ add_subdirectory(${_reconverse_src} ${CMAKE_BINARY_DIR}/reconverse)
 
 set(BUILD_SHARED_LIBS ${_save_BUILD_SHARED_LIBS} CACHE INTERNAL "")
 
-# Charm4py's extension registers CCS handlers through CcsRegisterHandlerExt,
-# which libreconverse compiles only when CMK_CHARM4PY is defined; reconverse
-# is its own project and does not see Charm++'s configuration macros.
-if("${TARGET}" STREQUAL "charm4py")
-  target_compile_definitions(reconverse PRIVATE CMK_CHARM4PY=1)
-endif()
 # The directory properties cleared above drop Charm++'s CMK_OPTIMIZE, and
 # reconverse only sets its own when it is the root project.
 target_compile_definitions(reconverse PRIVATE CMK_OPTIMIZE=${CMK_OPTIMIZE})
@@ -121,6 +115,10 @@ configure_file(${_reconverse_src}/include/persistent.h ${CMAKE_BINARY_DIR}/inclu
 # that this copy does not include converse.h itself, so anything including it
 # directly has to include converse.h first.
 configure_file(${_reconverse_src}/include/taskqueue.h ${CMAKE_BINARY_DIR}/include/ COPYONLY)
+# The persistent family's Converse API (reconverse #343: regions, counters and
+# targets; CmiPut, CmiGet, CmiSignal). converse.h does not include it; it
+# includes converse.h itself.
+configure_file(${_reconverse_src}/include/conv-region.h ${CMAKE_BINARY_DIR}/include/ COPYONLY)
 # CCS lives in libreconverse: the server-side API (conv-ccs.h and what it
 # includes) and the client-side header for programs linking ccs-client.
 # cmake/converse.cmake keeps the classic copies out of the include tree.
