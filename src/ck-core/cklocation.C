@@ -1883,20 +1883,26 @@ void CkMigratable::recvLBPeriod(void* data)
   local_state = DECIDED;
 }
 
-// MetaBalancer joins the step for an element its AtSyncStart stopped
-// (Blocked). The join is recorded as lbJoinStep records it, so that a move of
-// this element that lands on a PE which has already resumed the step hands it
-// back there (lbCheckWaitRelease): without it such an AtSync(0) arrival waits
-// for good, and a TCharm thread keeps the resume it owes.
+// MetaBalancer joins the step for every element of the PE. For an element its
+// AtSyncStart stopped (Blocked: PAUSE or LOAD_BALANCE) the join is recorded as
+// lbJoinStep records it, so that a move of this element that lands on a PE
+// which has already resumed the step hands it back there (lbCheckWaitRelease):
+// without it such an AtSync(0) arrival waits for good, and a TCharm thread
+// keeps the resume it owes. An element still running -- it arrived after this
+// PE closed the period's last index -- is only counted at the barrier; its next
+// AtSyncStart returns Blocked as before.
 void CkMigratable::metaLBCallLB()
 {
   if (!usesAtSync) return;
-  // Stopped since AtSyncStart, so the step's resume hands it back -- set
-  // before the join, which can finish the step inside the call.
-  waitParked = true;
-  lbStepPending = true;
-  lbWaitEpoch = myRec->getLBMgr()->resumeEpoch();
-  if (_lb_args.lbAsync()) lbSetMeasurementClosed(true);
+  if (local_state == PAUSE || local_state == LOAD_BALANCE)
+  {
+    // Stopped since AtSyncStart, so the step's resume hands it back -- set
+    // before the join, which can finish the step inside the call.
+    waitParked = true;
+    lbStepPending = true;
+    lbWaitEpoch = myRec->getLBMgr()->resumeEpoch();
+    if (_lb_args.lbAsync()) lbSetMeasurementClosed(true);
+  }
   myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
 }
 
@@ -2249,8 +2255,9 @@ void CkMigratable::lbCheckWaitRelease()
 
   lbStepPending = false;
   lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
-  // As ResumeFromSyncHelper does for the elements the step resumes.
-  if (_lb_args.metaLbOn()) clearMetaLBData();
+  // MetaBalancer's state needs no reset here, unlike ResumeFromSyncHelper's:
+  // the migration constructor (commonInit) placed the element in this PE's
+  // sample stream, at the index this PE is on now.
   if (!waitParked) return;  // AtSyncWait() will find the step over
   waitParked = false;
   DEBL((AA "Element %s released after migrating into a resumed PE\n" AB,

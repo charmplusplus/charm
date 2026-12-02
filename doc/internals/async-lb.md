@@ -46,7 +46,10 @@ by exactly one of:
   trigger, or by `metaLBCallLB()` on MetaBalancer's wall-time path, which
   records the join as `lbJoinStep` does (`lbStepPending`, `lbWaitEpoch`,
   `waitParked`) so that a move of the element onto a PE that has resumed is
-  handed back there.
+  handed back there. `metaLBCallLB()` records it only for an element in
+  `PAUSE` or `LOAD_BALANCE`, the states a `Blocked` return leaves; an element
+  still running (it arrived after its PE closed the period's last index) is
+  counted at the barrier and nothing else.
 - `ResumeFromSyncHelper` with neither flag set: the second step of a repeated
   `AtSync()`.
 - `lbCheckWaitRelease` on arrival (below).
@@ -81,8 +84,8 @@ when its own share of the step is done. So `resume_epoch` counts the same steps
 on every PE. An element moved by the step it joined carries
 `lbStepPending`/`waitParked`/`lbWaitEpoch`; on arrival (`immigrateWithDevice`,
 `processAfterActiveRgetsCompleted`) `lbCheckWaitRelease` hands it back if its
-new PE's epoch is already past `lbWaitEpoch`, and clears its MetaBalancer state
-as the barrier's resume does. Nothing holds a destination's resume for an
+new PE's epoch is already past `lbWaitEpoch`. Its MetaBalancer state is left
+as the migration constructor set it, at this PE's current sample index. Nothing holds a destination's resume for an
 asynchronous arrival (`AtSync(0)`), with or without `+LBAsync`, so this is the
 usual path for one. In-memory checkpoint recovery flushes every group, and
 `LBManager::flushStates` sets `resume_epoch` back to 0 on every PE, where a
