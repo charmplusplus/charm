@@ -696,7 +696,7 @@ void ckCounterFired(void* arg, CmiCounter) {
   const int ep = cb.epIndex();
   void* msg;
   if (ep >= 0 && takesDataMsg(ep))
-    msg = CkDataMsg::buildNew((int)sizeof(round), &round);
+    msg = CkDataMsg::buildNew((int)sizeof(round), &round, c->prio);
   else
     msg = CkAllocSysMsg(c->prio);
   CkSetRefNum(msg, (CMK_REFNUM_TYPE)round);
@@ -739,8 +739,6 @@ CkCounterImpl* newCounter(CkPersistentObj* po, int n, const CkCallback& action, 
     if (e->marshallUnpack != nullptr || (e->msgIdx != 0 && !takesDataMsg(ep)))
       CkAbort("%s: the action's entry method %s must take no parameters, a CkDataMsg* or a CkMessage*\n", call,
               e->name);
-    if (opts != nullptr && takesDataMsg(ep))
-      CkAbort("%s: a counter with a priority needs an action entry method without parameters\n", call);
   }
   auto* c = new CkCounterImpl();
   c->obj = po;

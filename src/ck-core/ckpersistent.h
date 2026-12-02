@@ -19,7 +19,10 @@
  * owner object, on its PE: in an entry method or constructor, or for an array
  * element in its ckJustMigrated or ResumeFromSync (in ckAboutToMigrate a
  * region, counter or attachment made there, or a destroy not yet complete,
- * aborts the migration until milestone 2 of phase 4). Origin
+ * aborts the migration until milestone 2 of phase 4). A nodegroup's region or
+ * counter belongs to the PE that created it, and its owner calls must run on
+ * that PE (an entry method of a nodegroup may run on any PE of its node).
+ * Origin
  * calls run in the origin object the target was made for: the first use of
  * each copy of a target checks this and attaches to the owner's memory; later
  * transfers check nothing. The check covers copies that arrive by message or

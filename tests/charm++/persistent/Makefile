@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC = ../../../bin/charmc $(OPTS)
 
-PROGS = region_basic region_teardown
+PROGS = region_basic region_teardown region_sdag
 
 all: $(PROGS)
 
@@ -24,9 +24,20 @@ region_teardown.decl.h: region_teardown.ci
 region_teardown.o: region_teardown.C region_teardown.decl.h
 	$(CHARMC) -c region_teardown.C
 
+region_sdag: region_sdag.o
+	$(CHARMC) -language charm++ -o $@ region_sdag.o
+
+region_sdag.decl.h: region_sdag.ci
+	$(CHARMC) region_sdag.ci
+
+region_sdag.o: region_sdag.C region_sdag.decl.h
+	$(CHARMC) -c region_sdag.C
+
 MIGRATE_MSG = regions migrate with milestone 2 of phase 4
 ORIGIN_MSG = a target can be used only by the origin object it was made for
 CHARE_MSG = name a chare origin by the chare's own thisProxy
+NG_PE_MSG = the owner, nodegroup
+NG_ORIGIN_MSG = a nodegroup cannot be a target's origin
 
 # $(1) $(2): a program and a mode that must exit nonzero and print $(3). One
 # process: an abort in one process of an lcrun job may leave the other running.
@@ -52,6 +63,8 @@ test: all
 	$(call run, ./region_teardown +p4 uncounted +region_test_completion_delay 20000 )
 	$(call run, ./region_teardown +p4 gets +region_test_completion_delay 20000 )
 	$(call run, ./region_teardown +p4 resync +balancer RotateLB )
+	$(call run, ./region_sdag +p1 all )
+	$(call run, ./region_sdag +p4 all )
 	$(call expect_abort,region_basic,migrate_owner,$(MIGRATE_MSG))
 	$(call expect_abort,region_basic,migrate_origin,$(MIGRATE_MSG))
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
@@ -60,10 +73,13 @@ test: all
 	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
 	$(call expect_abort,region_teardown,migrate_resumed,$(MIGRATE_MSG))
 	$(call expect_abort,region_teardown,about_migrate,$(MIGRATE_MSG))
+	$(call expect_abort,region_sdag,ng_wrong_pe,$(NG_PE_MSG))
+	$(call expect_abort,region_sdag,ng_origin,$(NG_ORIGIN_MSG))
 
 testp: all
 	$(call run, ./region_basic +p$(P) all )
 	$(call run, ./region_teardown +p$(P) all )
+	$(call run, ./region_sdag +p$(P) all )
 
 smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )
