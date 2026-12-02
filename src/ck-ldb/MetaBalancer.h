@@ -119,14 +119,18 @@ public:
   void TriggerSoon(int iteration_no, double imbalance_ratio, double tolerate_imb);
   void LoadBalanceDecision(int, int);
   void LoadBalanceDecisionFinal(int, int);
+  void StartLBStep(int iteration);
   void MetaLBCallLBOnChares();
   void MetaLBSetLBOnChares(int switchFrom, int switchTo);
+  void MetaLBSwitchDone();
+  void MetaLBNodeSwitchDone();
   void ReceiveIterationNo(int); // Receives the current iter no
   static void periodicCall(void *ad);
   static void checkForNoObj(void *ad);
   void HandleAdaptiveNoObj();
   void RegisterNoObjCallback(int index);
   void TriggerAdaptiveReduction();
+  void TriggerNoObjPes();
   void PreviousAvgLoad(double avg);
 
   bool generatePlan(int& period, double& ratio_at_t);
@@ -175,6 +179,12 @@ private:
   double pe_ld_skewness;
   int total_ovld_pes;
   int current_balancer;
+  int switch_acks; // first PE of a process: its PEs that have switched for the coming step
+  int node_switch_acks; // PE 0: processes whose PEs have all switched
+  std::vector<double> model_features; // PE 0: model input from the statistics of model_features_iter
+  int model_features_iter; // PE 0: highest iteration whose statistics arrived with history, -1 if none
+  int stats_without_step; // PE 0: highest iteration whose statistics started no step, -1 if none
+  bool no_obj_trigger_held; // PE 0: a trigger for PEs with no objects waits for the final decision
   ForestModel* rFmodel;
 
   struct AdaptiveData {
