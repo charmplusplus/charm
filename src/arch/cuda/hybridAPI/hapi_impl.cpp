@@ -3093,9 +3093,24 @@ void hapiErrorDie(hapiError_t retCode, const char* code, const char* file, int l
 }
 
 uint64_t hapiMyDevice() {
-  int physical_node_id = CmiPhysicalNodeID(CmiMyPe());
-  int my_device = CpvAccess(my_device);
-  return (static_cast<uint64_t>(physical_node_id) << 32) | my_device;
+  // The device by its PCI address, not by its index among the devices this
+  // process can see: under a per-process binding (CUDA_VISIBLE_DEVICES, or
+  // Slurm's --gpus-per-task) every process sees its own device as device 0.
+  static thread_local int64_t pci = -1;
+  if (pci < 0) {
+    const int dev = CpvAccess(my_device);
+    int domain = 0, bus = 0, device = 0;
+    if (hapiDeviceGetAttribute(&domain, hapiDevAttrPciDomainId, dev) != hapiSuccess ||
+        hapiDeviceGetAttribute(&bus, hapiDevAttrPciBusId, dev) != hapiSuccess ||
+        hapiDeviceGetAttribute(&device, hapiDevAttrPciDeviceId, dev) != hapiSuccess) {
+      hapiGetLastError();  // clear it; the index stands in
+      pci = dev;
+    } else {
+      pci = ((int64_t)(domain & 0xffff) << 16) | ((bus & 0xff) << 8) | (device & 0xff);
+    }
+  }
+  const int physical_node_id = CmiPhysicalNodeID(CmiMyPe());
+  return (static_cast<uint64_t>(physical_node_id) << 32) | (uint64_t)pci;
 }
 
 int hapiMyDeviceTotalSMs() {

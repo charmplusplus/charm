@@ -37,6 +37,9 @@ extern "C++" {
 
 #define hapiDevAttrClockRate cudaDevAttrClockRate
 #define hapiDevAttrMultiProcessorCount cudaDevAttrMultiProcessorCount
+#define hapiDevAttrPciDomainId cudaDevAttrPciDomainId
+#define hapiDevAttrPciBusId cudaDevAttrPciBusId
+#define hapiDevAttrPciDeviceId cudaDevAttrPciDeviceId
 #define hapiDeviceGetAttribute(a,b,c) cudaDeviceGetAttribute(a,b,c)
 
 /* Added in CUDA 11.0. Gated on the runtime version, not #ifdef on the name
@@ -214,6 +217,9 @@ static inline cudaError_t hapiFreeHost(void* ptr) {
 #define hapiDeviceGetByPCIBusId(dev, busId) hipDeviceGetByPCIBusId(dev, busId)
 #define hapiDevAttrClockRate hipDeviceAttributeClockRate
 #define hapiDevAttrMultiProcessorCount hipDeviceAttributeMultiprocessorCount
+#define hapiDevAttrPciDomainId hipDeviceAttributePciDomainID
+#define hapiDevAttrPciBusId hipDeviceAttributePciBusId
+#define hapiDevAttrPciDeviceId hipDeviceAttributePciDeviceId
 #define hapiDeviceGetAttribute(a,b,c) hipDeviceGetAttribute(a,b,c)
 
 /* See the CUDA side: HAPI_HAS_MAX_BLOCKS_PER_SM says whether the attribute is

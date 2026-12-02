@@ -56,7 +56,8 @@ AMPI_CUSTOM_FUNC(hapiError_t, hapiPoolFree, void*)
 // Provides support for detecting errors with CUDA API calls.
 AMPI_CUSTOM_FUNC(void, hapiErrorDie, hapiError_t, const char*, const char*, int)
 
-// Returns the GPU device index this PE is mapped to (set during hapiMapping).
+// The GPU this PE is mapped to, as (physical node id << 32 | PCI domain,
+// bus and device), the same value in every process that uses that device.
 AMPI_CUSTOM_FUNC(uint64_t, hapiMyDevice, void)
 // SM count of that device, or 0 if it has not been queried yet. A GPU-aware
 // balancer needs it to compare devices of different sizes.
