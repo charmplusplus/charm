@@ -51,6 +51,10 @@ LBS += MetisLB:-expect,improve,-tol,1.5,-manual,1
 # over on a PE: METIS's partition alone is within its own tolerance there.
 LBS += MetisLB:-expect,improve,-tol,1.02,-profile,uniform
 LBS += MetisLB:-expect,improve,-tol,1.05,-profile,ramp
+# MetisLB over two device groups on a build without GPUs (+LBTestDevices 2):
+# level one, the refinement across groups, level two and its refinement.
+LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.5
+LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.5,-profile,ramp
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))

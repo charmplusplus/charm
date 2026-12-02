@@ -3934,6 +3934,13 @@ Below are the descriptions about the compiler and runtime options:
         processors at runtime. The load balancer may use this
         measurement to perform speed-aware load balancing.
 
+   -  | *+LBTestDevices* ``<k>``
+      | For tests, on a build without GPUs: the central strategies see
+        the PEs in ``k`` groups of consecutive PEs, as if each group
+        shared a device, so a strategy that balances across devices and
+        then within them (MetisLB, GreedyRefineCentralGPULB) runs both
+        levels on host time.
+
    -  | *+LBObjOnly*
       | This tells load balancer to ignore processor background load
         when making migration decisions.

@@ -348,6 +348,9 @@ void _loadbalancerInit()
   CmiGetArgIntDesc(argv, "+LBCentPE", &_lb_args.central_pe(), "CentralLB processor");
   CmiGetArgIntDesc(argv, "+LBForceBatches", &_lb_args.forceBatches(),
                    "CentralLB runs every decision's moves in this many batches (for tests)");
+  CmiGetArgIntDesc(argv, "+LBTestDevices", &_lb_args.testDevices(),
+                   "Without GPUs, the central strategies see the PEs in this many "
+                   "device groups (for tests)");
   CmiGetArgIntDesc(argv, "+LBPercentMovesAllowed", &_lb_args.percentMovesAllowed(),
                    "For the greedy-refine balancers, the percentage of chares that can be moved");
   CmiGetArgDoubleDesc(argv, "+LBGreedyRefineTolerance", &_lb_args.greedyRefineTolerance(),
@@ -557,6 +560,7 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBVersion");
   _registerCommandLineOpt("+LBCentPE");
   _registerCommandLineOpt("+LBForceBatches");
+  _registerCommandLineOpt("+LBTestDevices");
   _registerCommandLineOpt("+LBPercentMovesAllowed");
   _registerCommandLineOpt("+LBDump");
   _registerCommandLineOpt("+LBDumpSteps");

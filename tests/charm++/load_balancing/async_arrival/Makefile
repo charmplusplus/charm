@@ -74,6 +74,7 @@ test: async_arrival
 	$(call batched, ./async_arrival 4 1 1 +p4 +LBAsync +LBCentPE 1 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call batched, ./async_arrival 4 0 0 +p4 +LBAsync +LBCentPE 1 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call batched, ./async_arrival 4 0 1 +p4 +LBCentPE 1 +balancer MetisLB)
+	$(call run, ./async_arrival 4 0 1 +p4 +LBTestDevices 2 +balancer MetisLB +randomized_msgq)
 	$(call batched, ./async_arrival 4 0 2 +p4 +LBCentPE 1 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call batched, ./async_arrival 4 1 2 +p4 +LBAsync +LBCentPE 1 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +balancer GreedyRefineCentralGPULB +randomized_msgq)

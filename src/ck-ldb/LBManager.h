@@ -58,6 +58,7 @@ class CkLBArgs
   double _lb_loadVectorAbove;
   int _lb_central_pe;      // processor number for centralized strategy
   int _lb_forceBatches;    // CentralLB runs every decision in this many batches (tests)
+  int _lb_testDevices;     // a build without GPUs groups its PEs into this many devices (tests)
   int _lb_maxDistPhases;   // Specifies the max number of LB phases in DistributedLB
   double _lb_targetRatio;  // Specifies the target load ratio for LBs that aim for a
                            // particular load ratio
@@ -103,6 +104,7 @@ class CkLBArgs
     _lb_loop = false;
     _lb_central_pe = 0;
     _lb_forceBatches = 0;
+    _lb_testDevices = 0;
     _lb_maxDistPhases = 10;
     _lb_targetRatio = 1.05;
     _lb_async = false;
@@ -136,6 +138,7 @@ class CkLBArgs
   inline double& loadVectorAbove() { return _lb_loadVectorAbove; }
   inline int& central_pe() { return _lb_central_pe; }
   inline int& forceBatches() { return _lb_forceBatches; }
+  inline int& testDevices() { return _lb_testDevices; }
   inline double& alpha() { return _lb_alpha; }
   inline double& beta() { return _lb_beta; }
   inline int& maxDistPhases() { return _lb_maxDistPhases; }

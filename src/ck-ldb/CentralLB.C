@@ -116,6 +116,16 @@ static inline int broadcastThreshold() { return _lb_args.scatterThreshold(); }
 static void getPredictedLoadWithMsg(BaseLB::LDStats* stats, int count, 
 		             LBMigrateMsg *, LBInfo &info, int considerComm);
 
+#if !CMK_CUDA
+// +LBTestDevices k on a build without GPUs: PE pe's device as the strategies
+// see it, k groups of consecutive PEs; no device (-1) without the option.
+static inline uint64_t testDeviceOf(int pe)
+{
+  const int k = _lb_args.testDevices();
+  return k > 0 ? (uint64_t)((long long)pe * k / CkNumPes()) : (uint64_t)-1;
+}
+#endif
+
 void CentralLB::initLB(const CkLBOptions &opt)
 {
 #if CMK_LBDB_ON
@@ -574,6 +584,8 @@ void CentralLB::depositData(CLBStatsMsg *m)
   procStat.gpu_mem_remaining = m->gpu_mem_remaining;
   procStat.gpu_comm_free = m->gpu_comm_free;
   procStat.gpu_ipc_slots = m->gpu_ipc_slots;
+#else
+  procStat.gpu_device_id = testDeviceOf(pe);
 #endif
 
   //procStat.utilization = 1.0;
@@ -656,6 +668,8 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
       procStat.gpu_mem_remaining = m->gpu_mem_remaining;
       procStat.gpu_comm_free = m->gpu_comm_free;
       procStat.gpu_ipc_slots = m->gpu_ipc_slots;
+#else
+      procStat.gpu_device_id = testDeviceOf(pe);
 #endif
       //procStat.utilization = 1.0;
       procStat.available = true;
