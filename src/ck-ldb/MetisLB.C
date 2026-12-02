@@ -1159,6 +1159,73 @@ void MetisLB::work(LDStats* stats)
   for (size_t k = 0; k < migVerts.size(); k++)
     grpVerts[groupLabel[k]].push_back(migVerts[k]);
 
+  // METIS meets its balance only to within its tolerance at each bisection,
+  // which with fixed objects -- anchor vertices and a balance constraint of
+  // their own -- leaves a part an object or more over its share of a uniform
+  // load, and the floor below then keeps that mapping step after step. So the
+  // groups are refined in the dimension level one balanced: an object moves
+  // from the group with the most of it (per unit of host speed, for host time)
+  // to the group with the least while that lowers the busier of the two, the
+  // object that leaves the two nearest level first. With one PE per device
+  // every group is one PE, and this is the only refinement there is.
+  int refinedGroups = 0;
+  if (nGroups > 1 && metisError == 0)
+  {
+    const bool devBinds = ogr->deviceDim;
+    std::vector<double> grpLoad(nGroups, 0.0), grpSpeedOf(nGroups, 0.0);
+    for (idx_t g = 0; g < nGroups; g++)
+      for (int pe : grpPes[g])
+      {
+        grpSpeedOf[g] += peSpeed[pe];
+        if (!devBinds) grpLoad[g] += stats->procs[pe].bg_walltime;
+      }
+    for (int i = 0; i < numVertices; i++)
+    {
+      if (ogr->vertices[i].isMigratable()) continue;
+      const int pe = ogr->vertices[i].getCurrentPe();
+      if (pe >= 0 && pe < (int)groupOfPe.size() && groupOfPe[pe] >= 0)
+        grpLoad[groupOfPe[pe]] += ogr->vertices[i].getCompLoad();
+    }
+    for (idx_t g = 0; g < nGroups; g++)
+      for (int v : grpVerts[g]) grpLoad[g] += ogr->vertices[v].getCompLoad();
+    auto at = [&](idx_t g, double l) {
+      return (!devBinds && grpSpeedOf[g] > 0.0) ? l / grpSpeedOf[g] : l;
+    };
+    for (size_t iter = 0; iter < migVerts.size(); iter++)
+    {
+      idx_t hi = -1, lo = -1;
+      for (idx_t g = 0; g < nGroups; g++)
+      {
+        if (grpPes[g].empty()) continue;
+        if (hi < 0 || at(g, grpLoad[g]) > at(hi, grpLoad[hi])) hi = g;
+        if (lo < 0 || at(g, grpLoad[g]) < at(lo, grpLoad[lo])) lo = g;
+      }
+      if (hi < 0 || hi == lo) break;
+      const double top = at(hi, grpLoad[hi]);
+      int best = -1;
+      double bestGap = std::numeric_limits<double>::max();
+      for (size_t k = 0; k < grpVerts[hi].size(); k++)
+      {
+        const double w = ogr->vertices[grpVerts[hi][k]].getCompLoad();
+        const double hiAfter = at(hi, grpLoad[hi] - w), loAfter = at(lo, grpLoad[lo] + w);
+        if (w <= 0.0 || std::max(hiAfter, loAfter) >= top * (1.0 - 1e-9)) continue;
+        const double gap = std::fabs(hiAfter - loAfter);
+        if (gap < bestGap) { bestGap = gap; best = (int)k; }
+      }
+      if (best < 0) break;
+      const int v = grpVerts[hi][best];
+      const double w = ogr->vertices[v].getCompLoad();
+      grpLoad[hi] -= w;
+      grpLoad[lo] += w;
+      grpVerts[hi].erase(grpVerts[hi].begin() + best);
+      grpVerts[lo].push_back(v);
+      refinedGroups++;
+    }
+    if (_lb_args.debug() > 0 && CkMyPe() == cur_ld_balancer && refinedGroups > 0)
+      CkPrintf("[%d] MetisLB refinement: %d object(s) moved between groups\n", CkMyPe(),
+               refinedGroups);
+  }
+
   if (hostByMsgs)
   {
     // Level one has fixed every object's group, so each of its edges now has a
@@ -1175,7 +1242,8 @@ void MetisLB::work(LDStats* stats)
       const int pe = ogr->vertices[i].getCurrentPe();
       if (pe >= 0 && pe < (int)groupOfPe.size()) grpOfVertex[i] = groupOfPe[pe];
     }
-    for (size_t k = 0; k < migVerts.size(); k++) grpOfVertex[migVerts[k]] = (int)groupLabel[k];
+    for (idx_t g = 0; g < nGroups; g++)
+      for (int v : grpVerts[g]) grpOfVertex[v] = (int)g;
     std::vector<int> grpNode(nGroups, -1);
     for (idx_t g = 0; g < nGroups; g++)
       if (!grpPes[g].empty()) grpNode[g] = metisHostOf(grpPes[g][0]);
@@ -1288,31 +1356,10 @@ void MetisLB::work(LDStats* stats)
       newPe[grpVerts[g][k]] = pes[peLabel[k]];
   }
 
-  // ---- the dimension that was not partitioned ----------------------------
-  //
-  // Level one balanced the binding dimension across groups and level two
-  // spread host time within each group. Nothing above looked at the other
-  // dimension. With the device binding, a group can leave here
-  // device-balanced and still hold more host work than its PEs can finish in
-  // the step; with the host binding, a group can be handed more device time
-  // than its one GPU can run in it. Check every group against the step the
-  // partition achieved in the binding dimension, and repair the groups the
-  // slack dimension would hold open -- the verify-and-repair the memory
-  // contract applies after the partition, in the other dimension.
-  //
-  // Repair is greedy and bounded: from the group whose slack term is highest
-  // over the target, move the object carrying the most of that dimension to
-  // the group that ends up lowest in it, provided the binding dimension there
-  // stays under target; stop when no such move exists. Unexercised on a real
-  // workload as of 12 Sep 2026: both measured applications sit at alpha ~ 0.2
-  // on their slack dimension, where no group ever trips the check.
-  // METIS meets its balance only to within its tolerance at each bisection,
-  // which with fixed objects -- anchor vertices and a balance constraint of
-  // their own -- leaves a PE an object or more over its share of a uniform
-  // load, and the floor below then keeps that mapping step after step. So
-  // each group's PEs are refined: an object moves from the busiest PE to the
-  // least busy while that lowers the busier of the two, the object that
-  // leaves the two nearest level first.
+  // Level two meets its balance only to within METIS's tolerance too, so each
+  // group's PEs are refined the same way: an object moves from the busiest PE
+  // to the least busy while that lowers the busier of the two, the object
+  // that leaves the two nearest level first.
   int refined = 0;
   for (idx_t g = 0; g < nGroups && metisError == 0; g++)
   {
@@ -1379,6 +1426,24 @@ void MetisLB::work(LDStats* stats)
     return;
   }
 
+  // ---- the dimension that was not partitioned ----------------------------
+  //
+  // Level one balanced the binding dimension across groups and level two
+  // spread host time within each group. Nothing above looked at the other
+  // dimension. With the device binding, a group can leave here
+  // device-balanced and still hold more host work than its PEs can finish in
+  // the step; with the host binding, a group can be handed more device time
+  // than its one GPU can run in it. Check every group against the step the
+  // partition achieved in the binding dimension, and repair the groups the
+  // slack dimension would hold open -- the verify-and-repair the memory
+  // contract applies after the partition, in the other dimension.
+  //
+  // Repair is greedy and bounded: from the group whose slack term is highest
+  // over the target, move the object carrying the most of that dimension to
+  // the group that ends up lowest in it, provided the binding dimension there
+  // stays under target; stop when no such move exists. Unexercised on a real
+  // workload as of 12 Sep 2026: both measured applications sit at alpha ~ 0.2
+  // on their slack dimension, where no group ever trips the check.
 #if CMK_GPU
   {
     const bool devBinds = ogr->deviceDim;
