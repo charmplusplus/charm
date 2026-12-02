@@ -15,10 +15,6 @@ CsvExtern(GPUManager, gpu_manager);
 
 #define  DEBUGF(x)      // CmiPrintf x;
 
-#if CMK_GLOBAL_LOCATION_UPDATE
-extern void UpdateLocation(MigrateInfo& migData);
-#endif
-
 void DistBaseLB::barrierDone() {
 #if CMK_LBDB_ON
   if (lb_started) {
@@ -232,10 +228,6 @@ void DistBaseLB::ProcessMigrationDecision(LBMigrateMsg *migrateMsg) {
     }
   }
 
-#if CMK_GLOBAL_LOCATION_UPDATE
-  BroadcastLocationUpdate(migrateMsg);
-#endif
-
   if (CkMyPe() == 0) {
     double strat_end_time = CkWallTimer();
     if (_lb_args.debug())
@@ -244,9 +236,8 @@ void DistBaseLB::ProcessMigrationDecision(LBMigrateMsg *migrateMsg) {
   }
 
   // The message is this function's to free: its caller builds it, hands it
-  // over and forgets it, and BroadcastLocationUpdate above copies rather than
-  // keeping it. Freed before MigrationDone, which can run the whole tail of
-  // the step.
+  // over and forgets it. Freed before MigrationDone, which can run the whole
+  // tail of the step.
   delete migrateMsg;
 
   if (ledger) {
@@ -264,33 +255,6 @@ void DistBaseLB::ProcessMigrationDecision(LBMigrateMsg *migrateMsg) {
     MigrationDone(1);
   }
 #endif
-}
-
-#if CMK_GLOBAL_LOCATION_UPDATE
-// Each PE only knows the moves it is the source of -- there is no global move
-// list to hand a bystander PE the way CentralLB::ReceiveMigration does. So the
-// source broadcasts its own moves, and every PE that is neither the source nor
-// the destination of a given move (the migration mechanics already update
-// those two directly) refreshes its cache for it.
-void DistBaseLB::BroadcastLocationUpdate(LBMigrateMsg* migrateMsg) {
-  if (migrateMsg->n_moves == 0) return;
-  void* copy = CkCopyMsg((void**)&migrateMsg);
-  thisProxy.ReceiveLocationUpdate((LBMigrateMsg*)copy);
-}
-
-#endif
-
-void DistBaseLB::ReceiveLocationUpdate(LBMigrateMsg* msg) {
-#if CMK_GLOBAL_LOCATION_UPDATE
-  const int me = CkMyPe();
-  for (int i = 0; i < msg->n_moves; i++) {
-    MigrateInfo& move = msg->moves[i];
-    if (move.from_pe != me && move.to_pe != me) {
-      UpdateLocation(move);
-    }
-  }
-#endif
-  delete msg;
 }
 
 void DistBaseLB::MigrationDone(int balancing) {

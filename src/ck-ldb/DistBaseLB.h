@@ -28,10 +28,6 @@ public:
   void ResumeClients(int balancing);
   // Migrated-element callback
   void Migrated(int waitBarrier);
-  // Entry method: another PE's moves (see BroadcastLocationUpdate). With
-  // CMK_GLOBAL_LOCATION_UPDATE off nothing sends it and the body just frees
-  // the message.
-  void ReceiveLocationUpdate(LBMigrateMsg* msg);
 
   struct LDStats {  // Passed to Strategy
     int from_pe;
@@ -63,12 +59,6 @@ protected:
   virtual void Strategy(const LDStats* const myStats);
   void ProcessMigrationDecision(LBMigrateMsg* migrateMsg);
   void MigrationDone(int balancing);  // Call when migration is complete
-#if CMK_GLOBAL_LOCATION_UPDATE
-  // Broadcasts this PE's own moves (the only ones it knows about) so every
-  // other PE's location cache stays current for them too. Safe to call with
-  // zero moves; a no-op in that case.
-  void BroadcastLocationUpdate(LBMigrateMsg* migrateMsg);
-#endif
 
   LDStats myStats;
   int migrates_expected;
