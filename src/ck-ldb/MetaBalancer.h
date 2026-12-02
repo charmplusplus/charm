@@ -93,7 +93,7 @@ enum metalb_stats_types{
 
 // The fixed part of a MetaBalancer stats reduction. A contribution is
 //   [STATS_COUNT scalars][n_devices][{device id, gpu load} * n_devices]
-// where the device ids carry the bit pattern of a uint64 hapiMyDevice() rather
+// where the device ids carry the bit pattern of a uint64 hapiMyDeviceKey() rather
 // than its numeric value, so no identity is lost above 2^53.
 #define METALB_STATS_COUNT (STEP_IN_FLIGHT + 1)
 

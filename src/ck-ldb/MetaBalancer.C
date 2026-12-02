@@ -51,10 +51,10 @@ static inline int metalbDeviceCount(int n_doubles) {
   return (n_doubles <= METALB_DEV_BASE) ? 0 : (n_doubles - METALB_DEV_BASE) / 2;
 }
 
-// Device ids are uint64 (hapiMyDevice() packs a physical node number and a
-// device number) and travel in double slots. Move the bit pattern rather than
-// the value: the numeric conversion is lossy above 2^53 and two devices that
-// round to the same double would merge into one.
+// Device ids are uint64 (hapiMyDeviceKey() packs a physical node number and a
+// hash of the device's UUID) and travel in double slots. Move the bit pattern
+// rather than the value: the numeric conversion is lossy above 2^53 and two
+// devices that round to the same double would merge into one.
 static inline double metalbDevIdToSlot(CmiUInt8 id) {
   double d;
   memcpy(&d, &id, sizeof(d));
@@ -69,7 +69,7 @@ static inline CmiUInt8 metalbSlotToDevId(double d) {
 #if CMK_GPU
 // The device this PE's work runs on.
 static CmiUInt8 metalbMyDeviceId() {
-  return (CmiUInt8)hapiMyDevice();
+  return (CmiUInt8)hapiMyDeviceKey();
 }
 #endif
 

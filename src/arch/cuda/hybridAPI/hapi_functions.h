@@ -56,9 +56,14 @@ AMPI_CUSTOM_FUNC(hapiError_t, hapiPoolFree, void*)
 // Provides support for detecting errors with CUDA API calls.
 AMPI_CUSTOM_FUNC(void, hapiErrorDie, hapiError_t, const char*, const char*, int)
 
-// The GPU this PE is mapped to, as (physical node id << 32 | PCI domain,
-// bus and device), the same value in every process that uses that device.
+// The GPU this PE is mapped to, as (physical node id << 32 | its index among
+// the devices this process can see).
 AMPI_CUSTOM_FUNC(uint64_t, hapiMyDevice, void)
+// The same GPU named the same way in every process that uses it, however the
+// process was bound to it: (physical node id << 32 | a 32-bit hash of the
+// device's UUID). A MIG instance has a UUID of its own. The balancers group
+// PEs into devices by it.
+AMPI_CUSTOM_FUNC(uint64_t, hapiMyDeviceKey, void)
 // SM count of that device, or 0 if it has not been queried yet. A GPU-aware
 // balancer needs it to compare devices of different sizes.
 AMPI_CUSTOM_FUNC(int, hapiMyDeviceTotalSMs, void)

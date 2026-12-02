@@ -417,7 +417,7 @@ void CentralLB::BuildStatsMsg()
   msg->pe_speed = myspeed;
 #endif
 #if CMK_CUDA
-  msg->gpu_device_id = hapiMyDevice();
+  msg->gpu_device_id = hapiMyDeviceKey();
   msg->gpu_total_sms = hapiMyDeviceTotalSMs();
   // Device memory for the memory contract, combined per device by
   // LBMemoryModel: the device is shared by the processes on it.

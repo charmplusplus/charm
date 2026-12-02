@@ -62,9 +62,8 @@ public:
     size_t gpu_comm_free;
     int gpu_ipc_slots;
 #endif
-    /// GPU this PE is mapped to, as (physical node id << 32 | PCI address),
-    /// so that the same physical device is one value across every process that
-    /// shares it. -1 when this PE has no GPU, and on every PE of a build
+    /// GPU this PE is mapped to, as hapiMyDeviceKey() names it, so that the
+    /// same device is one value across every process that shares it. -1 when this PE has no GPU, and on every PE of a build
     /// without one, so a strategy that groups PEs by device sees one group.
     /// PEs with equal values form the GPU group a GPU-aware strategy balances
     /// across.

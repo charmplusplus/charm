@@ -3093,24 +3093,38 @@ void hapiErrorDie(hapiError_t retCode, const char* code, const char* file, int l
 }
 
 uint64_t hapiMyDevice() {
-  // The device by its PCI address, not by its index among the devices this
-  // process can see: under a per-process binding (CUDA_VISIBLE_DEVICES, or
-  // Slurm's --gpus-per-task) every process sees its own device as device 0.
-  static thread_local int64_t pci = -1;
-  if (pci < 0) {
+  int physical_node_id = CmiPhysicalNodeID(CmiMyPe());
+  int my_device = CpvAccess(my_device);
+  return (static_cast<uint64_t>(physical_node_id) << 32) | my_device;
+}
+
+uint64_t hapiMyDeviceKey() {
+  // By UUID, not by index: under a per-process binding (CUDA_VISIBLE_DEVICES,
+  // or Slurm's --gpus-per-task) every process sees its own device as device 0.
+  static thread_local int64_t key = -1;
+  if (key < 0) {
     const int dev = CpvAccess(my_device);
-    int domain = 0, bus = 0, device = 0;
-    if (hapiDeviceGetAttribute(&domain, hapiDevAttrPciDomainId, dev) != hapiSuccess ||
-        hapiDeviceGetAttribute(&bus, hapiDevAttrPciBusId, dev) != hapiSuccess ||
-        hapiDeviceGetAttribute(&device, hapiDevAttrPciDeviceId, dev) != hapiSuccess) {
-      hapiGetLastError();  // clear it; the index stands in
-      pci = dev;
-    } else {
-      pci = ((int64_t)(domain & 0xffff) << 16) | ((bus & 0xff) << 8) | (device & 0xff);
+    unsigned char uuid[16];
+#if CMK_HIP
+    hipDevice_t d;
+    hipUUID u;
+    hapiCheck(hipDeviceGet(&d, dev));
+    hapiCheck(hipDeviceGetUuid(&u, d));
+    memcpy(uuid, u.bytes, sizeof(uuid));
+#else
+    cudaDeviceProp prop;
+    hapiCheck(cudaGetDeviceProperties(&prop, dev));
+    memcpy(uuid, prop.uuid.bytes, sizeof(uuid));
+#endif
+    uint32_t h = 2166136261u;  // FNV-1a
+    for (unsigned char b : uuid) {
+      h ^= b;
+      h *= 16777619u;
     }
+    key = h;
   }
   const int physical_node_id = CmiPhysicalNodeID(CmiMyPe());
-  return (static_cast<uint64_t>(physical_node_id) << 32) | (uint64_t)pci;
+  return (static_cast<uint64_t>(physical_node_id) << 32) | (uint64_t)key;
 }
 
 int hapiMyDeviceTotalSMs() {
