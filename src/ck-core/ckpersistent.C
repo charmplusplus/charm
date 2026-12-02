@@ -646,6 +646,18 @@ void prepare(CkTargetCache* e, const char* call) {
   }
 }
 
+// The transfer's bytes on the origin's edge to an array owner, for the load
+// balancers' communication graph, keyed by the owner's location manager.
+inline void recordEdge(const CkTargetCache* e, CmiUInt8 ownerId, int ownerPe, size_t bytes) {
+#if CMK_LBDB_ON
+  CkLocMgr* m = e->ownerLocMgr;
+  if (m != nullptr && m->getLBMgr()->CollectingCommStats())
+    m->getLBMgr()->Send(m->getOMHandle(), m->lbObjID(ownerId), (unsigned int)bytes, ownerPe, 1);
+#else
+  (void)e; (void)ownerId; (void)ownerPe; (void)bytes;
+#endif
+}
+
 }  // namespace
 
 /****************************** origin: first use ******************************/
@@ -697,6 +709,7 @@ void CkPut(const CkTarget& t, const void* src, size_t bytes, const CkPutOpts& op
   if (bytes > t.conv.pieceBytes || opts.offset_ > t.conv.pieceBytes - bytes)
     CkAbort("CkPut: %zu bytes at offset %zu do not fit in the target's piece of %" PRIu64 " bytes\n", bytes,
             opts.offset_, (uint64_t)t.conv.pieceBytes);
+  recordEdge(e, t.owner.id, t.conv.ownerPe, bytes);
   if (e->state != CkTargetCache::Attached) prepare(e, "CkPut");
   CmiCounter local = localOf(opts, opts.local_ ? opts.local_->impl : nullptr, "CkPut");
   int rc = CmiPut(e->handle, opts.offset_, src, bytes, NULL, local, NULL);
@@ -712,6 +725,7 @@ void CkGet(void* dst, size_t bytes, const CkTarget& t, const CkPutOpts& opts) {
   if (bytes > t.conv.pieceBytes || opts.offset_ > t.conv.pieceBytes - bytes)
     CkAbort("CkGet: %zu bytes at offset %zu do not fit in the target's piece of %" PRIu64 " bytes\n", bytes,
             opts.offset_, (uint64_t)t.conv.pieceBytes);
+  recordEdge(e, t.owner.id, t.conv.ownerPe, bytes);
   if (e->state != CkTargetCache::Attached) prepare(e, "CkGet");
   CmiCounter local = localOf(opts, opts.local_ ? opts.local_->impl : nullptr, "CkGet");
   int rc = CmiGet(dst, bytes, NULL, e->handle, opts.offset_, local, NULL);
@@ -722,6 +736,7 @@ void CkSignal(const CkTarget& t) {
   CkTargetCache* e = t.cache;
   if (e == nullptr) e = CkTargetFirstUse(t, "CkSignal");
   if (t.counterId == CkTarget::kNone) CkAbort("CkSignal: through a target with no counter\n");
+  recordEdge(e, t.owner.id, t.conv.ownerPe, 0);
   if (e->state != CkTargetCache::Attached) prepare(e, "CkSignal");
   int rc = CmiSignal(e->handle);
   if (rc != CMI_REGION_OK) CkAbort("CkSignal: CmiSignal failed (%d)\n", rc);

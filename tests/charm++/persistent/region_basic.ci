@@ -2,6 +2,7 @@ mainmodule region_basic {
   readonly CProxy_Main mainProxy;
   readonly int nElems;
   readonly int nRounds;
+  readonly CProxy_Feeder feeders;
 
   mainchare Main {
     entry Main(CkArgMsg *m);
@@ -10,6 +11,14 @@ mainmodule region_basic {
     entry [reductiontarget] void allDone();
     entry void quiet();
     entry [reductiontarget] void tornDown(int actions);
+    entry void takeTarget(int elem, CkTarget t);
+    entry void ackMain(int elem, int round);
+  };
+
+  group Feeder {
+    entry Feeder();
+    entry void takeTarget(int elem, CkTarget t);
+    entry void ack(int elem, int round);
   };
 
   array [1D] Block {

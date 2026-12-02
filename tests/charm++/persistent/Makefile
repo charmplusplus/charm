@@ -5,8 +5,9 @@ PROGS = region_basic
 
 all: $(PROGS)
 
+# CommonLBs: a balancer that collects the communication graph (+LBCommOn)
 region_basic: region_basic.o
-	$(CHARMC) -language charm++ -o $@ region_basic.o
+	$(CHARMC) -language charm++ -o $@ region_basic.o -module CommonLBs
 
 region_basic.decl.h: region_basic.ci
 	$(CHARMC) region_basic.ci
@@ -35,6 +36,7 @@ endef
 test: all
 	$(call run, ./region_basic +p1 all )
 	$(call run, ./region_basic +p4 all )
+	$(call run, ./region_basic +p2 all +balancer GreedyLB +LBCommOn )
 	$(call expect_abort,migrate_owner,$(MIGRATE_MSG))
 	$(call expect_abort,migrate_origin,$(MIGRATE_MSG))
 	$(call expect_abort,wrong_origin,$(ORIGIN_MSG))

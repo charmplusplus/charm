@@ -20,7 +20,8 @@
  *           producer's counter-only target once it has read the round; that
  *           counter's action puts the next round (pattern 3).
  *   auto    a counter of 2 with CkCounter::AutoRearm, written by both
- *           neighbors; the action acks each of them.
+ *           neighbors into a region from CkRegion::alloc; the action acks
+ *           each of them.
  *   get     each element's uncounted region is read by both neighbors with
  *           CkGet, one with .done and one with .local.
  *   local   as auto with an explicit re-arm; the origins' sources are reused
@@ -29,6 +30,9 @@
  *   many    every element owns a region with one piece per element and a
  *           counter of nElems; every element puts into every region each
  *           round (origins on the owner's PE, other PEs, other processes).
+ *   group   origins that are not array elements: each element's region has
+ *           a piece written by a group branch and one by the main chare,
+ *           counted by one counter of 2; the action acks both.
  *
  * Modes that must abort, run alone with at least 2 PEs. Until milestone 2 of
  * phase 4 a migration aborts for an element that owns a live region or holds
@@ -47,12 +51,13 @@
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int nElems;
 /*readonly*/ int nRounds;
+/*readonly*/ CProxy_Feeder feeders;
 
 // "all" runs the first NMODES; the migrate modes abort and are run alone.
-enum Mode { SIMPLE, HALO, PARITY, CREDIT, AUTO, GET, LOCAL, DONE, MANY, NMODES,
+enum Mode { SIMPLE, HALO, PARITY, CREDIT, AUTO, GET, LOCAL, DONE, MANY, GROUP, NMODES,
             MIGRATE_OWNER = NMODES, MIGRATE_ORIGIN, WRONG_ORIGIN, NALL };
 static const char* modeNames[NALL] = {"simple", "halo", "parity", "credit", "auto", "get",
-                                      "local", "done", "many", "migrate_owner", "migrate_origin",
+                                      "local", "done", "many", "group", "migrate_owner", "migrate_origin",
                                       "wrong_origin"};
 
 // Bytes per piece.
@@ -88,6 +93,9 @@ static void check(const char* p, size_t n, int owner, int origin, int round, con
               origin, round, k, (unsigned char)p[k], pat(owner, origin, round, k));
 }
 static inline int wrap(int i) { return ((i % nElems) + nElems) % nElems; }
+// The origin numbers of the group branch on PE g and of the main chare, in the byte pattern.
+static inline int feederId(int g) { return nElems + g; }
+static inline int mainId() { return nElems + CkNumPes(); }
 static const int parityOffsets[4] = {+1, -1, +2, -2};
 
 class Main : public CBase_Main {
@@ -95,6 +103,8 @@ class Main : public CBase_Main {
   size_t next = 0;
   int cur = -1;
   CProxy_Block blocks;
+  std::vector<CkTarget> tgt;  // group mode: one per element
+  std::vector<std::vector<char>> srcs;
 
 public:
   Main(CkArgMsg* m) {
@@ -110,6 +120,7 @@ public:
     if (modes.empty()) CkAbort("region_basic: unknown mode %s\n", which.c_str());
     delete m;
     mainProxy = thisProxy;
+    feeders = CProxy_Feeder::ckNew();
     CkPrintf("region_basic: %d elements, %d rounds, %d PEs\n", nElems, nRounds, CkNumPes());
     runNext();
   }
@@ -129,12 +140,44 @@ public:
   }
   void allDone() { CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy)); }
   void quiet() { blocks.teardown(); }
+  // group mode: the main chare is an origin of every element
+  void takeTarget(int elem, CkTarget t) {
+    tgt.resize(nElems);
+    srcs.resize(nElems, std::vector<char>(pieceBytes(GROUP)));
+    tgt[elem] = t;
+    putTo(elem, 1);
+  }
+  void ackMain(int elem, int round) { putTo(elem, round + 1); }
+  void putTo(int elem, int round) {
+    fill(srcs[elem].data(), srcs[elem].size(), elem, mainId(), round);
+    CkPut(tgt[elem], srcs[elem].data(), srcs[elem].size());
+  }
   void tornDown(int actions) {
     if (actions != nElems * expectedActions(cur))
       CkAbort("region_basic: %s: %d actions in all, expected %d\n", modeNames[cur], actions,
               nElems * expectedActions(cur));
     CkPrintf("region_basic: %s passed (%d actions)\n", modeNames[cur], actions);
     runNext();
+  }
+};
+
+// group mode: the branch on PE g is an origin of the elements i with i % PEs == g
+class Feeder : public CBase_Feeder {
+  std::vector<CkTarget> tgt;
+  std::vector<std::vector<char>> srcs;
+
+public:
+  Feeder() {}
+  void takeTarget(int elem, CkTarget t) {
+    tgt.resize(nElems);
+    srcs.resize(nElems, std::vector<char>(pieceBytes(GROUP)));
+    tgt[elem] = t;
+    putTo(elem, 1);
+  }
+  void ack(int elem, int round) { putTo(elem, round + 1); }
+  void putTo(int elem, int round) {
+    fill(srcs[elem].data(), srcs[elem].size(), elem, feederId(CkMyPe()), round);
+    CkPut(tgt[elem], srcs[elem].data(), srcs[elem].size());
   }
 };
 
@@ -192,8 +235,13 @@ public:
       case LOCAL:
       case DONE:
         // piece 0 from the right neighbor (its slot 0), piece 1 from the left (its slot 1)
-        buf.assign(2 * B, 0);
-        reg = CkRegion(buf.data(), 2 * B);
+        if (mode == AUTO) {
+          reg = CkRegion::alloc(2 * B);
+          if (reg.data() == nullptr || reg.size() != 2 * B) CkAbort("region_basic: CkRegion::alloc\n");
+        } else {
+          buf.assign(2 * B, 0);
+          reg = CkRegion(buf.data(), 2 * B);
+        }
         reg.addPiece(0, B);
         reg.addPiece(B, B);
         ctr = CkCounter(2, cbOf(CkIndex_Block::action(NULL)), mode == AUTO ? CkCounter::AutoRearm : 0);
@@ -268,6 +316,18 @@ public:
         tgt.resize(nElems);
         targetsExpected = nElems;
         break;
+      case GROUP: {
+        // piece 0 from the group branch on PE i % PEs, piece 1 from the main chare
+        const int g = i % CkNumPes();
+        buf.assign(2 * B, 0);
+        reg = CkRegion(buf.data(), 2 * B);
+        reg.addPiece(0, B);
+        reg.addPiece(B, B);
+        ctr = CkCounter(2, cbOf(CkIndex_Block::action(NULL)));
+        feeders[g].takeTarget(i, reg.target(0, ctr, feeders[g]));
+        mainProxy.takeTarget(i, reg.target(1, ctr, mainProxy));
+        break;
+      }
       case MIGRATE_OWNER:
       case MIGRATE_ORIGIN:
       case WRONG_ORIGIN:
@@ -390,8 +450,11 @@ public:
       case LOCAL:
       case DONE:
         r = roundOf(m, seq1, "action");
-        check(buf.data(), B, i, wrap(i + 1), r, "piece 0");
-        check(buf.data() + B, B, i, wrap(i - 1), r, "piece 1");
+        {
+          const char* b = mode == AUTO ? (const char*)reg.data() : buf.data();
+          check(b, B, i, wrap(i + 1), r, "piece 0");
+          check(b + B, B, i, wrap(i - 1), r, "piece 1");
+        }
         if (mode != AUTO && r < nRounds) ctr.rearm(2);
         if (r < nRounds) {
           thisProxy[wrap(i + 1)].ack(0, r);
@@ -413,6 +476,18 @@ public:
         return;
       }
       case PARITY: parityAction(0, m); delete m; return;
+      case GROUP:
+        r = roundOf(m, seq1, "group action");
+        check(buf.data(), B, i, feederId(i % CkNumPes()), r, "group branch piece");
+        check(buf.data() + B, B, i, mainId(), r, "main chare piece");
+        if (r < nRounds) {
+          ctr.rearm(2);
+          feeders[i % CkNumPes()].ack(i, r);
+          mainProxy.ackMain(i, r);
+        } else {
+          ownerDone = originDone = true;
+        }
+        break;
       case CREDIT:
         r = roundOf(m, seq1, "data action");
         check(buf.data(), B, i, wrap(i - 1), r, "credit data");
