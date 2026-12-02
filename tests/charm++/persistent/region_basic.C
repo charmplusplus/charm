@@ -33,6 +33,10 @@
  *   group   origins that are not array elements: each element's region has
  *           a piece written by a group branch and one by the main chare,
  *           counted by one counter of 2; the action acks both.
+ *   sdag    as simple, with a counter whose action takes a CkDataMsg* and is
+ *           matched by SDAG on the round: when act[r](CkDataMsg* m).
+ *   chare   a singleton chare, named by its own thisProxy, is the origin of
+ *           every element's region.
  *
  * Modes that must abort, run alone with at least 2 PEs. Until milestone 2 of
  * phase 4 a migration aborts for an element that owns a live region or holds
@@ -42,8 +46,17 @@
  *                   migrateMe.
  *   wrong_origin    element 0 makes a target for element 1 and sends it to
  *                   element 2, which puts through it.
+ *   wrong_group     the same with a target made for the group branch on PE 0,
+ *                   used by the branch on PE 1.
+ *   wrong_chare     the same with a target made for the main chare, used by
+ *                   another chare.
+ *   chare_cknew     element 0 names a chare origin by the proxy ckNew returned.
+ *
+ * -lbcheck (with +balancer and +LBCommOn): the halo mode checks that the
+ * balancer's communication graph holds the puts.
  */
 #include "region_basic.decl.h"
+#include "LBManager.h"
 #include <cstring>
 #include <string>
 #include <vector>
@@ -52,13 +65,15 @@
 /*readonly*/ int nElems;
 /*readonly*/ int nRounds;
 /*readonly*/ CProxy_Feeder feeders;
+/*readonly*/ int lbCheck;
 
 // "all" runs the first NMODES; the migrate modes abort and are run alone.
-enum Mode { SIMPLE, HALO, PARITY, CREDIT, AUTO, GET, LOCAL, DONE, MANY, GROUP, NMODES,
-            MIGRATE_OWNER = NMODES, MIGRATE_ORIGIN, WRONG_ORIGIN, NALL };
+enum Mode { SIMPLE, HALO, PARITY, CREDIT, AUTO, GET, LOCAL, DONE, MANY, GROUP, SDAGM, CHARE, NMODES,
+            MIGRATE_OWNER = NMODES, MIGRATE_ORIGIN, WRONG_ORIGIN, WRONG_GROUP, WRONG_CHARE, CHARE_CKNEW, NALL };
 static const char* modeNames[NALL] = {"simple", "halo", "parity", "credit", "auto", "get",
-                                      "local", "done", "many", "group", "migrate_owner", "migrate_origin",
-                                      "wrong_origin"};
+                                      "local", "done", "many", "group", "sdag", "chare", "migrate_owner",
+                                      "migrate_origin", "wrong_origin", "wrong_group", "wrong_chare",
+                                      "chare_cknew"};
 
 // Bytes per piece.
 static size_t pieceBytes(int mode) {
@@ -96,6 +111,7 @@ static inline int wrap(int i) { return ((i % nElems) + nElems) % nElems; }
 // The origin numbers of the group branch on PE g and of the main chare, in the byte pattern.
 static inline int feederId(int g) { return nElems + g; }
 static inline int mainId() { return nElems + CkNumPes(); }
+static inline int workerId() { return nElems + CkNumPes() + 1; }
 static const int parityOffsets[4] = {+1, -1, +2, -2};
 
 class Main : public CBase_Main {
@@ -109,10 +125,12 @@ class Main : public CBase_Main {
 public:
   Main(CkArgMsg* m) {
     nRounds = 5;
+    lbCheck = 0;
     nElems = CkNumPes() * 2 < 8 ? 8 : CkNumPes() * 2;
     std::string which = "all";
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-r") && i + 1 < m->argc) nRounds = atoi(m->argv[++i]);
+      else if (!strcmp(m->argv[i], "-lbcheck")) lbCheck = 1;
       else which = m->argv[i];
     }
     for (int k = 0; k < NALL; k++)
@@ -131,8 +149,15 @@ public:
       return;
     }
     cur = modes[next++];
-    blocks = CProxy_Block::ckNew(cur, nElems);
+    if (cur == CHARE) {
+      CProxy_Worker::ckNew(cur, 1 % CkNumPes());  // workerReady brings its own proxy
+    } else if (cur == CHARE_CKNEW || cur == WRONG_CHARE) {
+      blocks = CProxy_Block::ckNew(cur, CProxy_Worker::ckNew(cur, 1 % CkNumPes()), nElems);
+    } else {
+      blocks = CProxy_Block::ckNew(cur, CProxy_Worker(), nElems);
+    }
   }
+  void workerReady(CProxy_Worker w) { blocks = CProxy_Block::ckNew(cur, w, nElems); }
   void ready() { blocks.start(); }
   void roundDone(int r) {
     if (r < nRounds) blocks.go(r + 1);
@@ -181,7 +206,32 @@ public:
   }
 };
 
+// chare mode: the origin of every element; wrong_chare: uses a target made for main
+class Worker : public CBase_Worker {
+  std::vector<CkTarget> tgt;
+  std::vector<std::vector<char>> srcs;
+
+public:
+  Worker(int mode) {
+    if (mode == CHARE) mainProxy.workerReady(thisProxy);
+  }
+  void takeTarget(int elem, CkTarget t) {
+    tgt.resize(nElems);
+    srcs.resize(nElems, std::vector<char>(pieceBytes(CHARE)));
+    tgt[elem] = t;
+    putTo(elem, 1);
+  }
+  void ack(int elem, int round) { putTo(elem, round + 1); }
+  void putTo(int elem, int round) {
+    fill(srcs[elem].data(), srcs[elem].size(), elem, workerId(), round);
+    CkPut(tgt[elem], srcs[elem].data(), srcs[elem].size());
+  }
+};
+
 class Block : public CBase_Block {
+  Block_SDAG_CODE
+  CProxy_Worker worker;
+  int sdagR = 0;
   int mode, me;
   size_t B;
   std::vector<char> buf, buf2, dst[2];
@@ -221,9 +271,39 @@ class Block : public CBase_Block {
   }
 
 public:
-  Block(int mode_) : mode(mode_), me(thisIndex), B(pieceBytes(mode_)) {
+  Block(int mode_, CProxy_Worker worker_) : worker(worker_), mode(mode_), me(thisIndex), B(pieceBytes(mode_)) {
     const int i = me;
     switch (mode) {
+      case SDAGM:
+        buf.assign(B, 0);
+        reg = CkRegion(buf.data(), B);
+        reg.addPiece(0, B);
+        ctr = CkCounter(1, cbOf(CkIndex_Block::act(NULL)));
+        sendTarget(wrap(i + 1), 0, reg.target(0, ctr, thisProxy[wrap(i + 1)]));
+        tgt.resize(1);
+        targetsExpected = 1;
+        break;
+      case CHARE:
+        buf.assign(B, 0);
+        reg = CkRegion(buf.data(), B);
+        reg.addPiece(0, B);
+        ctr = CkCounter(1, cbOf(CkIndex_Block::action(NULL)));
+        worker.takeTarget(i, reg.target(0, ctr, worker));
+        contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
+        break;
+      case CHARE_CKNEW:
+      case WRONG_GROUP:
+      case WRONG_CHARE:
+        if (i == 0) {
+          buf.assign(B, 0);
+          reg = CkRegion(buf.data(), B);
+          reg.addPiece(0, B);
+          if (mode == CHARE_CKNEW) worker.takeTarget(0, reg.target(0, worker));
+          else if (mode == WRONG_CHARE) worker.takeTarget(0, reg.target(0, mainProxy));
+          else feeders[1 % CkNumPes()].takeTarget(0, reg.target(0, feeders[0]));
+        }
+        contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
+        break;
       case SIMPLE:
         buf.assign(B, 0);
         reg = CkRegion(buf.data(), B, cbOf(CkIndex_Block::action(NULL)));
@@ -385,6 +465,10 @@ public:
   void start() {
     switch (mode) {
       case SIMPLE: putTo(0, wrap(me - 1), 1); break;
+      case SDAGM:
+        thisProxy[me].sdagLoop();  // round 1 may arrive before the loop waits
+        putTo(0, wrap(me - 1), 1);
+        break;
       case AUTO:
         putTo(0, wrap(me - 1), 1);
         putTo(1, wrap(me + 1), 1);
@@ -430,7 +514,7 @@ public:
   void ack(int slot, int round) {
     if (round != ackRound[slot] + 1) CkAbort("region_basic: element %d: ack %d after %d\n", me, round, ackRound[slot]);
     ackRound[slot] = round;
-    if (mode == SIMPLE) putTo(0, wrap(me - 1), round + 1);
+    if (mode == SIMPLE || mode == SDAGM) putTo(0, wrap(me - 1), round + 1);
     else if (mode == AUTO) putTo(slot, slot == 0 ? wrap(me - 1) : wrap(me + 1), round + 1);
     else tryNextLD();
   }
@@ -476,6 +560,16 @@ public:
         return;
       }
       case PARITY: parityAction(0, m); delete m; return;
+      case CHARE:
+        r = roundOf(m, seq1, "chare action");
+        check(buf.data(), B, i, workerId(), r, "chare piece");
+        if (r < nRounds) {
+          ctr.rearm(1);
+          worker.ack(i, r);
+        } else {
+          ownerDone = originDone = true;
+        }
+        break;
       case GROUP:
         r = roundOf(m, seq1, "group action");
         check(buf.data(), B, i, feederId(i % CkNumPes()), r, "group branch piece");
@@ -583,8 +677,38 @@ public:
     thisProxy[wrap(me - 1)].fetch(1, gotRound);
   }
 
+  // sdag: the round SDAG matched
+  void sdagRound(CkDataMsg* m) {
+    const int r = roundOf(m, seq1, "sdag action");
+    if (r != sdagR) CkAbort("region_basic: element %d: SDAG matched round %d as %d\n", me, r, sdagR);
+    delete m;
+    check(buf.data(), B, me, wrap(me + 1), r, "sdag");
+    if (r < nRounds) {
+      ctr.rearm(1);
+      thisProxy[wrap(me + 1)].ack(0, r);
+    } else {
+      ownerDone = originDone = true;
+      maybeFinish();
+    }
+  }
+
+  // The balancer's communication graph on this PE holds an edge with this
+  // mode's puts of a whole run (only puts are that large).
+  void checkLbEdge() {
+#if CMK_LBDB_ON
+    LBManager* lb = getLBMgr();
+    std::vector<LDCommData> d(lb->GetCommDataSz());
+    if (!d.empty()) lb->GetCommData(d.data());
+    for (const LDCommData& c : d)
+      if ((size_t)c.bytes >= B * nRounds) return;
+    CkAbort("region_basic: PE %d: no communication edge of %zu bytes (%zu records)\n", CkMyPe(), B * nRounds,
+            d.size());
+#endif
+  }
+
   void teardown() {
     if (!contributed && mode != HALO && mode != MANY) CkAbort("region_basic: element %d torn down before finishing\n", me);
+    if (lbCheck && mode == HALO) checkLbEdge();
     CkCallback cb = cbOf(CkIndex_Block::destroyed());
     for (CkRegion* r : {&reg, &reg2})
       if (r->valid()) {

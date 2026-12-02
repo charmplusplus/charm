@@ -3,6 +3,13 @@ mainmodule region_basic {
   readonly int nElems;
   readonly int nRounds;
   readonly CProxy_Feeder feeders;
+  readonly int lbCheck;
+
+  chare Worker {
+    entry Worker(int mode);
+    entry void takeTarget(int elem, CkTarget t);
+    entry void ack(int elem, int round);
+  };
 
   mainchare Main {
     entry Main(CkArgMsg *m);
@@ -13,6 +20,7 @@ mainmodule region_basic {
     entry [reductiontarget] void tornDown(int actions);
     entry void takeTarget(int elem, CkTarget t);
     entry void ackMain(int elem, int round);
+    entry void workerReady(CProxy_Worker w);
   };
 
   group Feeder {
@@ -22,7 +30,7 @@ mainmodule region_basic {
   };
 
   array [1D] Block {
-    entry Block(int mode);
+    entry Block(int mode, CProxy_Worker worker);
     entry void takeTarget(int slot, CkTarget t);
     entry void start();
     entry void go(int round);
@@ -38,5 +46,11 @@ mainmodule region_basic {
     entry void getDone1(CkDataMsg *m);
     entry void teardown();
     entry void destroyed();
+    entry void act(CkDataMsg *m);
+    entry void sdagLoop() {
+      for (sdagR = 1; sdagR <= nRounds; sdagR++) {
+        when act[sdagR](CkDataMsg *m) serial { sdagRound(m); }
+      }
+    };
   };
 };

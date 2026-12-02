@@ -7,13 +7,17 @@
 
 #include "charm++.h"
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct CkPersistentObj;
 
-// An origin object's key for one target it uses: the owner, and the region,
-// piece and counter the target names. Copies of a target share one entry.
+// An origin object's key for one target it uses: the owner (its incarnation,
+// unique in the job, so that an owner set up again after a destroy and a
+// migration, or re-created, gets new keys), and the region, piece and counter
+// the target names. Copies of a target share one entry.
 struct CkTargetKey {
+  CmiUInt8 ownerInc;
   int32_t ownerKind, ownerMgr;
   CmiUInt8 ownerId;
   uint32_t regionId;
@@ -21,19 +25,26 @@ struct CkTargetKey {
   uint32_t counterId;
   int32_t pad;
   bool operator==(const CkTargetKey& o) const {
-    return ownerKind == o.ownerKind && ownerMgr == o.ownerMgr && ownerId == o.ownerId &&
-           regionId == o.regionId && piece == o.piece && counterId == o.counterId;
+    return ownerInc == o.ownerInc && ownerKind == o.ownerKind && ownerMgr == o.ownerMgr &&
+           ownerId == o.ownerId && regionId == o.regionId && piece == o.piece && counterId == o.counterId;
   }
 };
 
 struct CkTargetKeyHash {
   size_t operator()(const CkTargetKey& k) const {
-    uint64_t h = k.ownerId * 0x9e3779b97f4a7c15ull;
+    uint64_t h = (k.ownerInc ^ k.ownerId) * 0x9e3779b97f4a7c15ull;
     h ^= ((uint64_t)(uint32_t)k.ownerMgr << 32 | (uint32_t)k.ownerKind) + 0x632be59bd9b4e019ull + (h << 6) + (h >> 2);
     h ^= ((uint64_t)k.regionId << 32 | k.counterId) + 0x8cb92ba72f3d8dd7ull + (h << 6) + (h >> 2);
     h ^= (uint64_t)(uint32_t)k.piece + (h << 6) + (h >> 2);
     return (size_t)h;
   }
+};
+
+// What an origin object reports for one target in a detach reply or when it
+// is deleted: its transfers since its last report.
+struct CkTargetCount {
+  CkTargetKey key;
+  uint64_t issued, staged;
 };
 
 // An origin object's entry for one target; the put path reads only this.
@@ -49,6 +60,9 @@ struct CkTargetCache {
   uint64_t staged = 0;           // staged messages since the last reply (milestone 2)
   CkLocMgr* ownerLocMgr = nullptr;  // an array owner's location manager (load-balancer edge)
   CkPersistentObj* obj = nullptr;
+  uint32_t refs = 0;             // copies of the target whose cache points here; a
+                                 // Destroyed entry is erased when it reaches 0
+  CkTargetKey key;
 };
 
 enum class CkPersistentState : uint8_t { Live, Destroying, Destroyed };
@@ -100,21 +114,34 @@ struct CkOriginRec {
   uint32_t counterId;
 };
 
+struct CkOriginRecHash {
+  size_t operator()(const CkOriginRec& o) const;
+};
+struct CkOriginRecEq {
+  bool operator()(const CkOriginRec& a, const CkOriginRec& b) const;
+};
+
 // One per object that owns a region or counter, or has used a target. An
 // array element's records hang from its CkLocRec (one per bound array); other
-// objects' are found by id in their PE's table.
+// objects' are found by id in their PE's table. Every record is also found by
+// its incarnation in its PE's table, for the messages of deleted origins.
 struct CkPersistentObj {
   CkLocRec* rec = nullptr;       // null for other objects, and once the element is gone
   CkPersistentObj* next = nullptr;  // the next bound array's record on the same CkLocRec
-  CkObjId self;
+  CkObjId self;                  // self.inc: unique in the job; with nextRegionId and
+                                 // nextCounterId it must travel with a migration (milestone 2)
   uint32_t epoch = 0;            // migrations so far, as an owner
   uint32_t nextRegionId = 0, nextCounterId = 0;
   int live = 0;                  // regions and counters not yet destroyed
   int handles = 0;               // entries holding a Converse attachment
   int pendingDetaches = 0;       // detach callbacks not yet run
+  uint64_t copies = 0;           // references of target copies to entries (CkTargetCache::refs)
   bool inTable = false;          // in the PE's table (not an array element)
   // owner side
-  std::vector<CkOriginRec> origins;
+  std::unordered_set<CkOriginRec, CkOriginRecHash, CkOriginRecEq> origins;
+  std::unordered_map<uint32_t, CkRegionImpl*> regions;    // not yet destroyed, by id
+  std::unordered_map<uint32_t, CkCounterImpl*> counters;  // not yet destroyed, by id
+  std::vector<uint64_t> teardowns;  // this owner's destroys waiting for replies
   // origin side
   std::unordered_map<CkTargetKey, CkTargetCache, CkTargetKeyHash> used;
 };

@@ -420,6 +420,7 @@ int ArrayElement::getRedNo(void) const
 void ArrayElement::ckDestroy(void)
 {
   CK_ARRAYLISTENER_LOOP(thisArray->listeners, l->ckElementDied(this));
+  if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDeleted(this);
   thisArray->deleteElt(CkMigratable::ckGetID());
 }
 

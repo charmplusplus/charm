@@ -1,0 +1,28 @@
+mainmodule region_teardown {
+  readonly CProxy_Main mainProxy;
+  readonly int nElems;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void event();
+    entry void quiet();
+  };
+
+  array [1D] Origin {
+    entry Origin();
+    entry void takeTarget(int owner, CkTarget t);
+  };
+
+  array [1D] Block {
+    entry Block(int mode, CProxy_Origin origins);
+    entry void takeTarget(int slot, int owner, CkTarget t);
+    entry void issued();
+    entry void action(CkDataMsg *m);
+    entry void destroyed();
+    entry void getDone();
+    entry void phase2();
+    entry void go();
+    entry void checkQuiet();
+    entry void teardown();
+  };
+};

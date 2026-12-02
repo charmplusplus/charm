@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC = ../../../bin/charmc $(OPTS)
 
-PROGS = region_basic
+PROGS = region_basic region_teardown
 
 all: $(PROGS)
 
@@ -15,8 +15,18 @@ region_basic.decl.h: region_basic.ci
 region_basic.o: region_basic.C region_basic.decl.h
 	$(CHARMC) -c region_basic.C
 
+region_teardown: region_teardown.o
+	$(CHARMC) -language charm++ -o $@ region_teardown.o
+
+region_teardown.decl.h: region_teardown.ci
+	$(CHARMC) region_teardown.ci
+
+region_teardown.o: region_teardown.C region_teardown.decl.h
+	$(CHARMC) -c region_teardown.C
+
 MIGRATE_MSG = regions migrate with milestone 2 of phase 4
 ORIGIN_MSG = a target can be used only by the origin object it was made for
+CHARE_MSG = name a chare origin by the chare's own thisProxy
 
 # $(1): a mode that must exit nonzero and print $(2). One process: an abort
 # in one process of an lcrun job may leave the other running.
@@ -36,13 +46,21 @@ endef
 test: all
 	$(call run, ./region_basic +p1 all )
 	$(call run, ./region_basic +p4 all )
-	$(call run, ./region_basic +p2 all +balancer GreedyLB +LBCommOn )
+	$(call run, ./region_basic +p2 all -lbcheck +balancer GreedyLB +LBCommOn )
+	$(call run, ./region_teardown +p1 all )
+	$(call run, ./region_teardown +p4 all )
+	$(call run, ./region_teardown +p4 uncounted +region_test_completion_delay 20000 )
+	$(call run, ./region_teardown +p4 gets +region_test_completion_delay 20000 )
 	$(call expect_abort,migrate_owner,$(MIGRATE_MSG))
 	$(call expect_abort,migrate_origin,$(MIGRATE_MSG))
 	$(call expect_abort,wrong_origin,$(ORIGIN_MSG))
+	$(call expect_abort,wrong_group,$(ORIGIN_MSG))
+	$(call expect_abort,wrong_chare,$(ORIGIN_MSG))
+	$(call expect_abort,chare_cknew,$(CHARE_MSG))
 
 testp: all
 	$(call run, ./region_basic +p$(P) all )
+	$(call run, ./region_teardown +p$(P) all )
 
 smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )

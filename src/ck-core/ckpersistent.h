@@ -10,32 +10,49 @@
  * which alone may use it, and sends it there. The origin writes into the piece
  * with CkPut (reads with CkGet, or counts without data with CkSignal); each
  * counted transfer lowers the counter by one, and the transfer that brings it
- * to zero runs the counter's action on the owner's PE, a CkCallback, with the
- * round number (1, 2, ...) as the message's reference number. The owner
- * re-arms the counter for the next round with rearm(n), or the counter re-arms
- * itself (CkCounter::AutoRearm).
+ * to zero runs the counter's action on the owner's PE, a CkCallback (see
+ * CkCounter for the message it gets). The owner re-arms the counter for the
+ * next round with rearm(n), or the counter re-arms itself
+ * (CkCounter::AutoRearm).
  *
  * Owner calls (the constructors, addPiece, target, rearm, destroy) run in the
- * owner object, on its PE. Origin calls run in the origin object the target
- * was made for: the first use of each copy of a target checks this and
- * attaches to the owner's memory; later transfers check nothing. Readiness is
+ * owner object, on its PE, in an entry method or constructor. Origin
+ * calls run in the origin object the target was made for: the first use of
+ * each copy of a target checks this and attaches to the owner's memory; later
+ * transfers check nothing. The check covers copies that arrive by message or
+ * migration; a copy handed to another object by a C++ call (a [local] entry
+ * method, a pointer) is not checked, and must not be used there. Readiness is
  * the program's: an origin puts into a piece only when the program's logic
  * says the owner no longer needs its previous contents. Misuse aborts.
+ *
+ * The checks rely on the runtime's record of the running object, which a
+ * [threaded] entry method that suspends and resumes keeps only where a thread
+ * listener restores it (array elements in builds with load balancing, and
+ * groups): make owner calls and first uses before a [threaded] method
+ * suspends, or in other entry methods.
  *
  * destroy(cb) ends a region or counter: the runtime asks each origin object of
  * its targets to detach, waits for every reply and for every transfer the
  * origins' processes report, and then runs cb, after which the memory of a
  * region may be freed. Call it once no origin will transfer through its
  * targets again; to keep the last round's action, after that action has
- * started.
+ * started. An origin element deleted while it holds attachments detaches them
+ * and tells each owner, whose destroys then do not wait for it; one deleted
+ * before using a target it holds does not, and its owner's destroy waits for
+ * its reply forever.
  *
- * Until milestone 2 of phase 4, an array element that owns a live region or
- * counter, or holds an attachment made by a target's first use, cannot
- * migrate: the migration aborts. Device memory and layouts are refused. */
+ * Until milestone 2 of phase 4, an array element that owns a region or counter
+ * not yet destroyed, or holds an attachment made by a target's first use,
+ * cannot migrate: the migration aborts. Destroy before migrating (wait for
+ * destroy's callback), and set up again after it. An origin with no
+ * attachment may migrate; a target of a destroyed region it used before is
+ * then caught by Converse where the transfer lands, not always before it.
+ * Device memory and layouts are refused. */
 
 #include "conv-region.h"
 #include <stddef.h>
 #include <stdint.h>
+#include <type_traits>
 
 // The kind of memory a region or a channel's buffer is. Regions take host
 // memory only until phase 6; CkChannel takes device memory only.
@@ -49,6 +66,7 @@ class CProxyElement_ArrayBase;
 class CProxyElement_Group;
 class CProxyElement_NodeGroup;
 class CProxy_Chare;
+class Chare;
 struct CkRegionImpl;
 struct CkCounterImpl;
 struct CkTargetCache;
@@ -60,12 +78,16 @@ struct CkObjId {
   int32_t kind;
   int32_t mgr;           // array or group id; a chare's PE
   CmiUInt8 id;           // an owner element's id; a branch's PE; a chare's object
+  CmiUInt8 inc;          // an owner's incarnation, unique in the job; 0 for an origin
   CkArrayIndexBase idx;  // an array element's index
 };
 
 // The one object that may use a target: an array element proxy (thisProxy[i]),
-// a group element proxy (proxy[pe]) or a singleton chare's proxy. Nodegroup
-// origins are not supported in phase 4: a target made for one aborts.
+// a group element proxy (proxy[pe]) or a chare's proxy. A chare is named by
+// its own thisProxy (or a proxy made from the CkChareID that creation with a
+// CkChareID* fills in): the proxy ckNew returns names a virtual id, which
+// aborts here. Nodegroup origins are not supported in phase 4: a target made
+// for one aborts.
 class CkOrigin {
 public:
   CkOrigin(const CProxyElement_ArrayBase& p);
@@ -92,7 +114,12 @@ public:
   CkPutOpts& done(const CkCallback& cb) { done_ = cb; return *this; }
   // The stream that produces device data (CkChannel): a cudaStream_t or
   // hipStream_t (hapiStream_t), or void*.
-  template <class S> CkPutOpts& stream(S s) { stream_ = (void*)s; return *this; }
+  template <class S> CkPutOpts& stream(S s) {
+    static_assert(std::is_pointer<S>::value || std::is_null_pointer<S>::value,
+                  "CkPutOpts::stream takes a stream (a pointer)");
+    stream_ = (void*)s;
+    return *this;
+  }
   // CkChannel only: the tag the receiver's event carries.
   CkPutOpts& tag(uint64_t t) { tag_ = t; return *this; }
   void* stream_;
@@ -104,11 +131,15 @@ public:
 
 // A count kept on the owner's PE. Each counted CkPut or CkSignal through a
 // target with this counter is one contribution; the n-th of a round runs the
-// action on this PE (once the scheduler takes the counter's message), with the
-// round number as the reference number of the action's message, which is a
-// CkDataMsg holding the round (a uint32_t) when the entry method takes one,
-// and an empty message otherwise. By default the action runs ahead of every
-// queued entry method; with opts it is queued with their priority.
+// action on this PE (once the scheduler takes the counter's message). An
+// action entry method that takes a CkDataMsg* (or a CkMessage*) gets one
+// holding the round (a uint32_t, 1 for the first round) with the round as its
+// reference number, so SDAG can match rounds: `when halosDone[r](CkDataMsg*
+// m)`. An entry method without parameters also runs once per round, but
+// carries no round: SDAG cannot match it by reference number. An entry method
+// taking other parameters or messages is refused. By default the action runs
+// ahead of every queued entry method; with opts it is queued with their
+// priority.
 class CkCounter {
 public:
   enum : int { AutoRearm = 0x1, CheckRounds = 0x2 };
@@ -133,9 +164,11 @@ private:
   CkCounterImpl* impl;
   bool restored;
   friend class CkRegion;
-  friend void CkPut(const CkTarget&, const void*, size_t, const CkPutOpts&);
-  friend void CkGet(void*, size_t, const CkTarget&, const CkPutOpts&);
+  friend struct CkTargetPath;
 };
+
+void CkTargetAddRef(CkTargetCache* e);
+void CkTargetRelease(CkTargetCache* e);
 
 // Memory of the owner that origins write into (and read from) directly.
 class CkRegion {
@@ -174,10 +207,16 @@ private:
 
 // A piece, a counter or both of one owner, for one origin object. Plain data:
 // copy it, send it as an entry method parameter. Copies inside the origin
-// object share its attachment.
+// object share its attachment; they count references to it on the origin's
+// PE, and must not be copied or destroyed on another PE.
 class CkTarget {
 public:
   CkTarget();
+  CkTarget(const CkTarget& o);
+  CkTarget& operator=(const CkTarget& o);
+  ~CkTarget() {
+    if (cache != nullptr) CkTargetRelease(cache);
+  }
   bool valid() const { return conv.magic == CMI_TARGET_MAGIC; }
   size_t capacity() const;  // the piece's bytes; 0 for a counter-only target
   bool hasRegion() const;
@@ -188,6 +227,7 @@ public:
   enum : uint32_t { SimpleForm = 0x1, RestoredFromCheckpoint = 0x2 };
 
 private:
+  void copyData(const CkTarget& o);
   CmiTarget conv;
   CkObjId owner;
   CkObjId origin;
@@ -202,15 +242,20 @@ private:
   friend class CkRegion;
   friend class CkCounter;
   friend void CkPut(const CkTarget&, const void*, size_t, const CkPutOpts&);
+  friend void CkPut(const CkTarget&, const void*, size_t);
   friend void CkGet(void*, size_t, const CkTarget&, const CkPutOpts&);
+  friend void CkGet(void*, size_t, const CkTarget&);
   friend void CkSignal(const CkTarget&);
   friend CkTargetCache* CkTargetFirstUse(const CkTarget&, const char*);
+  friend struct CkTargetPath;
 };
 
 // Origin calls, in the origin object the target was made for. They return
 // once the transfer is issued; misuse aborts.
-void CkPut(const CkTarget& t, const void* src, size_t bytes, const CkPutOpts& opts = CkPutOpts());
-void CkGet(void* dst, size_t bytes, const CkTarget& t, const CkPutOpts& opts = CkPutOpts());
+void CkPut(const CkTarget& t, const void* src, size_t bytes);
+void CkPut(const CkTarget& t, const void* src, size_t bytes, const CkPutOpts& opts);
+void CkGet(void* dst, size_t bytes, const CkTarget& t);
+void CkGet(void* dst, size_t bytes, const CkTarget& t, const CkPutOpts& opts);
 void CkSignal(const CkTarget& t);
 
 // Runtime hooks (ckpersistent.C).
@@ -222,6 +267,9 @@ void CkPersistentInit(char** argv);
 void CkPersistentBeforeMigrate(CkLocRec* rec);
 // ~CkLocRec: the element's records lose their location record.
 void CkPersistentRecGone(CkLocRec* rec);
+// ArrayElement::ckDestroy, before the element is deleted (not at migration):
+// its attachments are detached and their owners told.
+void CkPersistentElementDeleted(CkMigratable* elt);
 // ArrayElement::ckPersistentControl: a control message for this element.
 void CkPersistentControl(CkMigratable* elt, void* msg);
 
