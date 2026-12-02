@@ -17,7 +17,9 @@
  *
  * Owner calls (the constructors, addPiece, target, rearm, destroy) run in the
  * owner object, on its PE: in an entry method or constructor, or for an array
- * element in its ckJustMigrated, ckAboutToMigrate or ResumeFromSync. Origin
+ * element in its ckJustMigrated or ResumeFromSync (in ckAboutToMigrate a
+ * region, counter or attachment made there, or a destroy not yet complete,
+ * aborts the migration until milestone 2 of phase 4). Origin
  * calls run in the origin object the target was made for: the first use of
  * each copy of a target checks this and attaches to the owner's memory; later
  * transfers check nothing. The check covers copies that arrive by message or
@@ -25,6 +27,11 @@
  * method, a pointer) is not checked, and must not be used there. Readiness is
  * the program's: an origin puts into a piece only when the program's logic
  * says the owner no longer needs its previous contents. Misuse aborts.
+ *
+ * A target travels only as an entry method parameter or through PUP (a
+ * member of a pupped object); it must not be copied by bytes (a member of a
+ * message class, a PUPbytes struct, memcpy), since a copy refers to its
+ * origin's record on its PE.
  *
  * The checks rely on the runtime's record of the running object, which a
  * [threaded] entry method that suspends and resumes keeps only where a thread
@@ -37,10 +44,12 @@
  * origins' processes report, and then runs cb, after which the memory of a
  * region may be freed. Call it once no origin will transfer through its
  * targets again; to keep the last round's action, after that action has
- * started. An origin element deleted while it holds attachments detaches them
- * and tells each owner, whose destroys then do not wait for it; one deleted
- * before using a target it holds does not, and its owner's destroy waits for
- * its reply forever.
+ * started. A target delivered to its origin object (as an entry method
+ * parameter, or with the object at a migration) is registered there; an
+ * origin array element that is deleted detaches what it attached and tells
+ * each owner of a registered target, whose destroys then do not wait for it.
+ * A target still on its way to an element when the element is deleted is not
+ * covered: its owner's destroy waits for that element's reply forever.
  *
  * Until milestone 2 of phase 4, an array element that owns a region or counter
  * not yet destroyed, or holds an attachment made by a target's first use,
@@ -85,10 +94,10 @@ struct CkObjId {
 
 // The one object that may use a target: an array element proxy (thisProxy[i]),
 // a group element proxy (proxy[pe]) or a chare's proxy. A chare is named by
-// its own thisProxy (or a proxy made from the CkChareID that creation with a
-// CkChareID* fills in): the proxy ckNew returns names a virtual id, which
-// aborts here. Nodegroup origins are not supported in phase 4: a target made
-// for one aborts.
+// its own thisProxy, which the chare sends to the owner: the proxy ckNew
+// returns, and the CkChareID that ckNew with a CkChareID* fills in, name a
+// virtual id, which aborts here. Nodegroup origins are not supported in phase
+// 4: a target made for one aborts.
 class CkOrigin {
 public:
   CkOrigin(const CProxyElement_ArrayBase& p);
@@ -226,6 +235,9 @@ public:
 
   enum : uint32_t { kNone = 0xffffffffu };
   enum : uint32_t { SimpleForm = 0x1, RestoredFromCheckpoint = 0x2 };
+  // Registers a copy just unpacked in its origin object (ckpersistent.C).
+  friend void CkTargetUnpacked(const CkTarget& t);
+  friend CkTargetCache* CkTargetRegister(const CkTarget& t, Chare* obj, const CkObjId& me);
 
 private:
   void copyData(const CkTarget& o);
@@ -237,7 +249,7 @@ private:
   uint32_t counterId; // kNone for a target without a counter
   uint32_t epoch;     // the owner's migrations when conv was made
   uint32_t flags;
-  uint32_t pad;
+  uint32_t issue;     // the owner's number for this target, increasing (origin records)
   mutable CkTargetCache* cache;  // not packed: this object's entry for the target
 
   friend class CkRegion;
@@ -269,14 +281,20 @@ void CkPersistentBeforeMigrate(CkLocRec* rec);
 // ~CkLocRec: the element's records lose their location record.
 void CkPersistentRecGone(CkLocRec* rec);
 // ArrayElement::ckDestroy, before the element is deleted (not at migration):
-// its attachments are detached and their owners told.
+// its attachments are detached and the owners of its targets told.
 void CkPersistentElementDeleted(CkMigratable* elt);
+// The end of the exit sequence on this PE: handles released later (static
+// objects) touch nothing.
+void CkPersistentExit();
 // ArrayElement::ckPersistentControl: a control message for this element.
 void CkPersistentControl(CkMigratable* elt, void* msg);
 // Around the runtime's calls of an element's methods (ckJustMigrated,
-// ckAboutToMigrate, ResumeFromSync, ...), made while one of the runtime's
-// groups is the running object: owner calls and first uses there belong to
-// the element. Load-balancer timing is not changed.
+// ckAboutToMigrate, ResumeFromSync, its pup at arrival, ...), made while one of
+// the runtime's groups is the running object: owner calls and first uses there
+// belong to the element. Load-balancer timing is not changed. It is a saved
+// pair, not a stack per thread: a [threaded] method that suspends inside one
+// may see another set and restored around the suspension, which is harmless
+// where the scope's element is the running object itself.
 struct CkPersistentScope {
   explicit CkPersistentScope(Chare* el);
   ~CkPersistentScope();

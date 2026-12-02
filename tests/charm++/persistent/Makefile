@@ -59,6 +59,7 @@ test: all
 	$(call expect_abort,region_basic,wrong_chare,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
 	$(call expect_abort,region_teardown,migrate_resumed,$(MIGRATE_MSG))
+	$(call expect_abort,region_teardown,about_migrate,$(MIGRATE_MSG))
 
 testp: all
 	$(call run, ./region_basic +p$(P) all )

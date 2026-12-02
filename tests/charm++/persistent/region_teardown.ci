@@ -25,5 +25,14 @@ mainmodule region_teardown {
     entry void checkQuiet();
     entry void teardown();
     entry void doSync();
+    entry void cycle();
+    entry void wantTarget();
+    entry void killOdd();
+    entry void takeDiscard(int owner, CkTarget t);
+    entry [threaded] void takeThreaded(int owner, CkTarget t);
+    entry void takeSdag(int owner, CkTarget t);
+    entry void waitSdag() {
+      when takeSdag(int owner, CkTarget t) serial { }
+    };
   };
 };

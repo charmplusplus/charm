@@ -38,8 +38,23 @@
  *              and sets up again in ResumeFromSync (with a balancer, called by
  *              the sync barrier after the migrations).
  *
- * migrate_resumed must abort (run alone, 2 PEs or more): element 0 sets up a
- * region in ckJustMigrated, then migrates again with it live.
+ *   reinsert   element 1 uses element 0's target and is deleted and inserted
+ *              again at the same index, and the new element 1 gets a target
+ *              for the same piece and counter while the old one's notice of
+ *              its deletion is still on its way (element 0 is kept busy); then
+ *              element 0 destroys, which must wait for the new element only.
+ *   never_used, discarded, threaded_kept, sdag_kept    odd elements receive a
+ *              target from the previous element and never use it: they keep
+ *              it, drop it, keep it in a [threaded] entry method, or leave it
+ *              in a message SDAG has buffered. They are deleted; then the
+ *              owners destroy.
+ *
+ * Must abort (run alone, 2 PEs or more): migrate_resumed, element 0 sets up a
+ * region in ckJustMigrated, then migrates again with it live; about_migrate,
+ * element 0 makes a region in ckAboutToMigrate.
+ *
+ * With +region_test_completion_delay in a build that does not have it (one
+ * without reconverse's error checks), the run is skipped.
  */
 #include "region_teardown.decl.h"
 #include <cstring>
@@ -50,11 +65,14 @@
 /*readonly*/ int nElems;
 
 enum Mode { REUSE, UNCOUNTED, NOTUSED, DELETED_OWNER, DELETED_ORIGIN, ARRAY_DESTROYED, MIDROUND, GETS, SHARED,
-            QD, JUSTMIGRATED, RESYNC, NMODES, MIGRATE_RESUMED = NMODES, NALL };
+            QD, JUSTMIGRATED, RESYNC, REINSERT, NEVER_USED, DISCARDED, THREADED_KEPT, SDAG_KEPT, NMODES,
+            MIGRATE_RESUMED = NMODES, ABOUT_MIGRATE, NALL, REINSERTED = NALL };
 static const char* modeNames[NALL] = {"reuse",          "uncounted",       "unused",       "deleted_owner",
                                       "deleted_origin", "array_destroyed", "midround",     "gets",
                                       "shared",         "qd",              "justmigrated", "resync",
-                                      "migrate_resumed"};
+                                      "reinsert",       "never_used",      "discarded",    "threaded_kept",
+                                      "sdag_kept",      "migrate_resumed", "about_migrate"};
+static inline bool keptMode(int m) { return m >= NEVER_USED && m <= SDAG_KEPT; }
 
 static const size_t B = 3000;
 static const size_t BIG = 8 * 1024 * 1024;
@@ -79,7 +97,7 @@ class Main : public CBase_Main {
   std::vector<int> modes;
   size_t next = 0;
   int cur = -1, phase = 0, events = 0, expected = 0;
-  enum { NEXT, TEARDOWN, CHECK, SYNC } onQuiet = NEXT;
+  enum { NEXT, TEARDOWN, CHECK, SYNC, KILL } onQuiet = NEXT;
   CProxy_Block blocks;
   CProxy_Origin origins;
 
@@ -87,6 +105,12 @@ public:
   Main(CkArgMsg* m) {
     nElems = CkNumPes() * 2 < 8 ? 8 : CkNumPes() * 2;
     std::string which = m->argc > 1 ? m->argv[1] : "all";
+    for (int i = 1; i < m->argc; i++)
+      if (!strcmp(m->argv[i], "+region_test_completion_delay")) {
+        CkPrintf("region_teardown: +region_test_completion_delay is not in this build; skipping\n");
+        CkExit();
+        return;
+      }
     for (int k = 0; k < NALL; k++)
       if ((which == "all" && k < NMODES) || which == modeNames[k]) modes.push_back(k);
     if (modes.empty()) CkAbort("region_teardown: unknown mode %s\n", which.c_str());
@@ -106,15 +130,29 @@ public:
     switch (cur) {
       case REUSE:
       case JUSTMIGRATED:
-      case MIGRATE_RESUMED: expected = 1; break;
+      case REINSERT:
+      case MIGRATE_RESUMED:
+      case ABOUT_MIGRATE: expected = 1; break;
       case DELETED_OWNER:
-      case DELETED_ORIGIN: expected = nElems / 2; break;
+      case DELETED_ORIGIN:
+      case NEVER_USED:
+      case DISCARDED:
+      case THREADED_KEPT:
+      case SDAG_KEPT: expected = nElems / 2; break;
       case GETS: expected = 2 * nElems; break;
       default: expected = nElems;
     }
     origins = CProxy_Origin();
     if (cur == ARRAY_DESTROYED) origins = CProxy_Origin::ckNew(nElems);
-    blocks = CProxy_Block::ckNew(cur, origins, nElems);
+    if (cur == REINSERT) {
+      // element 1 is deleted and inserted again
+      blocks = CProxy_Block::ckNew();
+      blocks[0].insert(cur, origins, 0);
+      blocks[1].insert(cur, origins, 1 % CkNumPes());
+      blocks.doneInserting();
+    } else {
+      blocks = CProxy_Block::ckNew(cur, origins, nElems);
+    }
   }
   void event() {
     if (++events < expected) return;
@@ -136,6 +174,12 @@ public:
         case RESYNC:
           onQuiet = SYNC;  // nothing in flight: every element may migrate
           break;
+        case NEVER_USED:
+        case DISCARDED:
+        case THREADED_KEPT:
+        case SDAG_KEPT:
+          onQuiet = KILL;
+          break;
         default:
           onQuiet = NEXT;
       }
@@ -149,6 +193,12 @@ public:
       case TEARDOWN: blocks.teardown(); break;
       case CHECK: blocks.checkQuiet(); break;
       case SYNC: blocks.doSync(); break;
+      case KILL:
+        // the origins are deleted; once that has settled, the owners destroy
+        blocks.killOdd();
+        onQuiet = TEARDOWN;
+        CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+        break;
       case NEXT:
         CkPrintf("region_teardown: %s passed\n", modeNames[cur]);
         runNext();
@@ -174,6 +224,7 @@ public:
 };
 
 class Block : public CBase_Block {
+  Block_SDAG_CODE
   int mode = 0, me = 0, phase = 0, destroys = 0, destroysExpected = 0, actions = 0, targets = 0;
   CProxy_Origin origins;
   std::vector<char> buf, dst;
@@ -290,6 +341,39 @@ public:
         phase = 1;
         setupForPartner();
         break;
+      case REINSERT:
+        phase = 1;
+        if (i == 0) {
+          piecesRegion(1, B);
+          ctr = CkCounter(1, cbOf(CkIndex_Block::action(NULL)));
+          thisProxy[1].takeTarget(1, 0, reg.target(0, ctr, thisProxy[1]));
+        }
+        break;
+      case REINSERTED:  // the new element 1 asks element 0 for a target
+        thisProxy[0].wantTarget();
+        break;
+      case NEVER_USED:
+      case DISCARDED:
+      case THREADED_KEPT:
+      case SDAG_KEPT:
+        if (i % 2 == 0) {
+          piecesRegion(1, B);
+          ctr = CkCounter(1, cbOf(CkIndex_Block::action(NULL)));
+          CkTarget t = reg.target(0, ctr, thisProxy[i + 1]);
+          if (mode == NEVER_USED) thisProxy[i + 1].takeTarget(0, i, t);
+          else if (mode == DISCARDED) thisProxy[i + 1].takeDiscard(i, t);
+          else if (mode == THREADED_KEPT) thisProxy[i + 1].takeThreaded(i, t);
+          else {
+            // buffered by SDAG at the origin: no waitSdag runs; quiescence
+            // before the deletions ensures it has arrived
+            thisProxy[i + 1].takeSdag(i, t);
+            mainProxy.event();
+          }
+        }
+        break;
+      case ABOUT_MIGRATE:
+        if (i == 0) thisProxy[0].go();
+        break;
     }
   }
   Block(CkMigrateMessage*) {}
@@ -312,6 +396,10 @@ public:
     p | owners;
   }
 
+  void ckAboutToMigrate() {
+    ArrayElement::ckAboutToMigrate();
+    if (mode == ABOUT_MIGRATE) piecesRegion(1, B);  // the migration then aborts
+  }
   void ckJustMigrated() {
     ArrayElement::ckJustMigrated();
     if (mode == REUSE) thisProxy[thisIndex].phase2();
@@ -322,6 +410,23 @@ public:
     else setupReuse();
   }
   void doSync() { AtSync(); }
+  void cycle() {
+    CProxy_Block p = thisProxy;
+    CProxy_Origin o = origins;
+    const int pe = CkMyPe();
+    ckDestroy();
+    p[1].insert((int)REINSERTED, o, pe);
+  }
+  void wantTarget() { thisProxy[1].takeTarget(2, 0, reg.target(0, ctr, thisProxy[1])); }
+  void killOdd() {
+    if (me % 2 == 1) ckDestroy();
+  }
+  void takeDiscard(int, CkTarget) { mainProxy.event(); }
+  void takeThreaded(int owner, CkTarget t) {
+    tgt[0] = t;
+    owners[0] = owner;
+    mainProxy.event();
+  }
   void ResumeFromSync() {
     if (mode != RESYNC) return;
     phase = 2;
@@ -338,8 +443,13 @@ public:
       case JUSTMIGRATED:
       case MIGRATE_RESUMED:
       case RESYNC:
+      case REINSERT:
+      case REINSERTED:
         // reuse, resync: the copy of the phase-1 target stays in tgt[1], Destroyed
         putOnce(slot, B, slot);
+        break;
+      case NEVER_USED:
+        mainProxy.event();
         break;
       case UNCOUNTED: {
         srcs[0].resize(BIG);
@@ -372,6 +482,11 @@ public:
     }
   }
   void go() {
+    if (mode == ABOUT_MIGRATE) {
+      if (CkNumPes() > 1) migrateMe((CkMyPe() + 1) % CkNumPes());
+      else mainProxy.event();  // nothing to migrate to
+      return;
+    }
     if (mode == JUSTMIGRATED || mode == MIGRATE_RESUMED) {
       if (CkNumPes() > 1) migrateMe((CkMyPe() + 1) % CkNumPes());
       else setupForPartner();
@@ -392,9 +507,26 @@ public:
   void action(CkDataMsg* m) {
     const int i = me;
     actions++;
-    if (CkGetRefNum(m) != 1) CkAbort("region_teardown: element %d: action of round %d\n", i, (int)CkGetRefNum(m));
+    const int round = mode == REINSERT ? phase : 1;
+    if (CkGetRefNum(m) != round)
+      CkAbort("region_teardown: element %d: action of round %d, expected %d\n", i, (int)CkGetRefNum(m), round);
     delete m;
     switch (mode) {
+      case REINSERT:
+        check(buf.data(), B, 0, 1, phase, "reinsert");
+        if (phase == 1) {
+          ctr.rearm(1);
+          phase = 2;
+          thisProxy[1].cycle();
+          // stay busy, so that the new element's request for a target can come
+          // before the old element's notice of its deletion is handled here
+          const double t0 = CkWallTimer();
+          while (CkWallTimer() - t0 < 0.3) {
+          }
+        } else {
+          destroyAll();
+        }
+        break;
       case REUSE:
       case JUSTMIGRATED:
       case RESYNC:

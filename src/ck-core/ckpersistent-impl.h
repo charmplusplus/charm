@@ -45,6 +45,8 @@ struct CkTargetKeyHash {
 struct CkTargetCount {
   CkTargetKey key;
   uint64_t issued, staged;
+  uint32_t issue;  // the largest issue number among the copies this object registered
+  uint32_t pad;
 };
 
 // An origin object's entry for one target; the put path reads only this.
@@ -62,6 +64,7 @@ struct CkTargetCache {
   CkPersistentObj* obj = nullptr;
   uint32_t refs = 0;             // copies of the target whose cache points here; a
                                  // Destroyed entry is erased when it reaches 0
+  uint32_t issue = 0;            // the largest issue number among those copies
   CkTargetKey key;
 };
 
@@ -112,6 +115,7 @@ struct CkOriginRec {
   uint32_t regionId;
   int32_t piece;
   uint32_t counterId;
+  mutable uint32_t issue;  // the latest target made for it (not part of the key)
 };
 
 struct CkOriginRecHash {
@@ -132,6 +136,7 @@ struct CkPersistentObj {
                                  // nextCounterId it must travel with a migration (milestone 2)
   uint32_t epoch = 0;            // migrations so far, as an owner
   uint32_t nextRegionId = 0, nextCounterId = 0;
+  uint32_t nextIssue = 0;        // targets made, as an owner
   int live = 0;                  // regions and counters not yet destroyed
   int handles = 0;               // entries holding a Converse attachment
   int pendingDetaches = 0;       // detach callbacks not yet run

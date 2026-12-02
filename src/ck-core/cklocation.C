@@ -1777,7 +1777,7 @@ void CkMigratable::UserSetLBLoad()
 
 // An element's ResumeFromSync, which the sync barrier may call while it is the
 // running object: regions set up there belong to the element.
-static void resumeFromSync(CkMigratable* el)
+[[maybe_unused]] static void resumeFromSync(CkMigratable* el)
 {
   CkPersistentScope scope(el);
   el->ResumeFromSync();
@@ -4212,6 +4212,7 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
     CkMigratable* elt = m.second->getEltFromArrMgr(rec->getID());
     if (elt != NULL)
     {
+      CkPersistentScope scope(elt);  // targets unpacked here are the element's
       elt->virtual_pup(p);
 #if CMK_ERROR_CHECKING
       if (p.isUnpacking())
@@ -4335,6 +4336,8 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 
   // Let all the elements know we're leaving
   callMethod(rec, &CkMigratable::ckAboutToMigrate);
+  // a region, counter or attachment made in ckAboutToMigrate cannot go along
+  if (rec->persistent != nullptr) CkPersistentBeforeMigrate(rec);
 #if CMK_MEM_CHECKPOINT
   CkMemCheckPTNoteMigration();  // a rollback is refused after a migration
 #endif

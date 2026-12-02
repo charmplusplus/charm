@@ -698,6 +698,7 @@ void _resume_charm_message()
 // The end of the exit sequence on this PE.
 static void _converseExit()
 {
+  CkPersistentExit();
 #if (CMK_CUDA || CMK_HIP) && CMK_GPU_COMM
   CkRdmaDeviceExit();
 #endif
