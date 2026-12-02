@@ -166,9 +166,10 @@ void CharmInit(int argc, char** argv) {
 }
 
 // MPI interop entry point behind the inline CharmLibInit in
-// mpi-interoperate.h, which has already checked that the communicator is
-// MPI_COMM_WORLD (up to congruence). Charm++ runs on every process of the job
-// and CharmLibExit returns, so the program can keep using MPI afterwards.
+// mpi-interoperate.h, which has set up the transport: over LCI on every
+// process of MPI_COMM_WORLD, over LCW's MPI backend on the ranks of the
+// program's communicator. CharmLibExit returns, so the program can keep
+// using MPI afterwards.
 // No MPI call is made here; libck does not depend on MPI.
 void CharmLibInitWorld(int argc, char **argv) {
   if (_libExitReturned) _libOncePerProcess("CharmLibInit called");
