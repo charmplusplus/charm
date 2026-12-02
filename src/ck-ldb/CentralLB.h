@@ -277,18 +277,19 @@ private:
   bool  reduction_started;
   bool  use_thread;
 
-  // Batched migration execution (memory contract I-batch). The decision PE
-  // stashes one message per batch and releases them sequentially; every PE
-  // tracks which batch it is executing so MigrationDone can distinguish a
-  // batch boundary (reset counters, contribute to ReleaseNextBatch) from the
-  // end of the step (resume clients).
+  // Batched migration execution (batchDecision). The decision PE stashes one
+  // message per batch and releases them sequentially; every PE tracks which
+  // batch it is executing, and which PE holds the rest, so MigrationDone can
+  // tell a batch boundary (reset counters, contribute to ReleaseNextBatch on
+  // lbBatchPe) from the end of the step (resume clients).
   std::vector<LBMigrateMsg*> lbBatchMsgs;
   int lbNextBatch = 0;
   int lbCurBatch = 0;
   int lbCurNBatches = 1;
-  bool lbBatchEnding = false;   // at a batch boundary, waiting to contribute
+  int lbBatchPe = 0;
   void sendDecision(LBMigrateMsg* msg);
-  void releaseBatchWhenLanded();
+  LBMigrateMsg* batchDecision(LBMigrateMsg* migrateMsg);
+  static void batchLanded(void* lb);
 
   FutureModel *predicted_model;
 

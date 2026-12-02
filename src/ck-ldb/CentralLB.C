@@ -496,26 +496,15 @@ void CentralLB::Migrated(int waitBarrier)
   else {
     future_migrates_completed ++;
     DEBUGF(("[%d] An object migrated with no barrier! %d expected: %d\n",CkMyPe(),future_migrates_completed,future_migrates_expected));
-    if (lbCurBatch < lbCurNBatches - 1)
-      releaseBatchWhenLanded();   // the step goes on with its next batch
-    else if (future_migrates_completed == future_migrates_expected)  {
+    // Under batched execution such arrivals are made only in the last batch
+    // (batchDecision); one that lands before this PE has that batch's message
+    // is counted here and checked by ResumeClients.
+    if (lbCurBatch == lbCurNBatches - 1 &&
+        future_migrates_completed == future_migrates_expected)  {
 	CheckMigrationComplete();
     }
   }
 #endif
-}
-
-// At a batch boundary, once the arrivals the barrier does not hold for are in
-// as well as the others (MigrationDoneImpl), this PE's share of the batch is
-// done. They count too because the next batch is planned on the device memory
-// this one leaves free.
-void CentralLB::releaseBatchWhenLanded()
-{
-  if (!lbBatchEnding) return;
-  if (future_migrates_completed < future_migrates_expected) return;
-  lbBatchEnding = false;
-  contribute(CkCallback(CkReductionTarget(CentralLB, ReleaseNextBatch),
-                        thisProxy[cur_ld_balancer]));
 }
 
 void CentralLB::MissMigrate(int waitForBarrier)
@@ -844,49 +833,7 @@ void CentralLB::ApplyDecision() {
   CpdHandleLBMessage(&migrateMsg);
 #endif
   
-#if CMK_CUDA
-  // Memory contract, I-batch: partition the decision so each batch fits what
-  // every device can stage and receive, and every PE's IPC slots. One batch
-  // (the usual case) takes the unmodified path below; multiple batches are
-  // stashed here and released sequentially by ReleaseNextBatch as each
-  // completes.
-  {
-    std::vector<int> batchOf;
-    int refused = 0;
-    const int nBatches = LBBatchPlanner::plan(statsData, batchOf, &refused);
-    if (nBatches == 1 && refused > 0) {
-      // The planner took moves back; the message must not carry them.
-      delete migrateMsg;
-      migrateMsg = createMigrateMsg(statsData);
-    }
-    if (nBatches > 1) {
-      int nMoves = 0;
-      for (int i = 0; i < (int)statsData->objData.size(); i++)
-        if (statsData->to_proc[i] != statsData->from_proc[i]) nMoves++;
-      CkPrintf("CharmLB> memory contract: executing this step's %d migrations "
-               "in %d batches\n", nMoves, nBatches);
-      std::vector<int> savedTo = statsData->to_proc;
-      lbBatchMsgs.clear();
-      for (int k = 0; k < nBatches; k++) {
-        for (int i = 0; i < (int)statsData->objData.size(); i++)
-          if (savedTo[i] != statsData->from_proc[i] && batchOf[i] != k)
-            statsData->to_proc[i] = statsData->from_proc[i];
-          else
-            statsData->to_proc[i] = savedTo[i];
-        LBMigrateMsg* bm = createMigrateMsg(statsData);
-        bm->lb_batch = k;
-        bm->lb_nbatches = nBatches;
-        LBManagerObj()->get_avail_vector(bm->avail_vector);
-        bm->next_lb = LBManagerObj()->new_lbbalancer();
-        lbBatchMsgs.push_back(bm);
-      }
-      statsData->to_proc = savedTo;
-      delete migrateMsg;
-      migrateMsg = lbBatchMsgs[0];
-      lbNextBatch = 1;
-    }
-  }
-#endif
+  migrateMsg = batchDecision(migrateMsg);
 
   LBManagerObj()->get_avail_vector(migrateMsg->avail_vector);
   migrateMsg->next_lb = LBManagerObj()->new_lbbalancer();
@@ -919,6 +866,74 @@ void CentralLB::ApplyDecision() {
 #endif
 }
 
+// Batched execution: the step's moves run in batches, one after another. The
+// memory contract splits a step whose moves the devices cannot stage at once
+// (LBBatchPlanner); +LBForceBatches k splits any step into k, for tests. An
+// arrival the barrier does not hold for (AtSync(0), AtSyncStart(0)) is made
+// only in the last batch: its move can wait for the step to resume -- a TCharm
+// thread departs only where it calls allow_migrate -- so no batch boundary
+// waits for one. One batch takes the message as it is; with more, this PE
+// keeps one message per batch, sends the first and releases each next one
+// from ReleaseNextBatch.
+LBMigrateMsg* CentralLB::batchDecision(LBMigrateMsg* migrateMsg)
+{
+#if CMK_LBDB_ON
+  LDStats* stats = statsData;
+  const int n = (int)stats->objData.size();
+  std::vector<int> batchOf;
+  int nBatches = 1, refused = 0;
+#if CMK_CUDA
+  nBatches = LBBatchPlanner::plan(stats, batchOf, &refused);
+#endif
+  const int forced = _lb_args.forceBatches();
+  if (forced > 1) {
+    nBatches = forced;
+    batchOf.assign(n, 0);
+    int k = 0;
+    for (int i = 0; i < n; i++)
+      if (stats->to_proc[i] != stats->from_proc[i])
+        batchOf[i] = stats->objData[i].asyncArrival ? forced - 1 : (k++ % forced);
+  }
+  if (nBatches == 1) {
+    if (refused > 0) {
+      // The planner took moves back; the message must not carry them.
+      delete migrateMsg;
+      migrateMsg = createMigrateMsg(stats);
+    }
+    return migrateMsg;
+  }
+
+  int nMoves = 0;
+  for (int i = 0; i < n; i++)
+    if (stats->to_proc[i] != stats->from_proc[i]) nMoves++;
+  if (_lb_args.debug())
+    CkPrintf("CharmLB> %s: executing this step's %d migrations in %d batches\n",
+             lbname, nMoves, nBatches);
+  std::vector<int> savedTo = stats->to_proc;
+  lbBatchMsgs.clear();
+  for (int k = 0; k < nBatches; k++) {
+    for (int i = 0; i < n; i++)
+      if (savedTo[i] != stats->from_proc[i] && batchOf[i] != k)
+        stats->to_proc[i] = stats->from_proc[i];
+      else
+        stats->to_proc[i] = savedTo[i];
+    LBMigrateMsg* bm = createMigrateMsg(stats);
+    bm->lb_batch = k;
+    bm->lb_nbatches = nBatches;
+    bm->lb_batch_pe = CkMyPe();
+    LBManagerObj()->get_avail_vector(bm->avail_vector);
+    bm->next_lb = LBManagerObj()->new_lbbalancer();
+    lbBatchMsgs.push_back(bm);
+  }
+  stats->to_proc = savedTo;
+  delete migrateMsg;
+  lbNextBatch = 1;
+  return lbBatchMsgs[0];
+#else
+  return migrateMsg;
+#endif
+}
+
 void CentralLB::t_LoadBalance()
 {
     LoadBalance();
@@ -944,8 +959,27 @@ void CentralLB::sendDecision(LBMigrateMsg* migrateMsg)
     thisProxy.ReceiveMigration(migrateMsg);
 }
 
-// Reduction target on the decision PE: the previous batch has completed on
-// every PE, so release the next one. The final batch flows into the normal
+// A batch has landed on this PE once its arrivals are in (MigrationDoneImpl)
+// and, on a GPU build, the transport has freed the payloads this process
+// staged (ckStagedDeviceBlocks): the next batch is planned on the memory they
+// hold. No arrival the barrier does not hold for is made before the last
+// batch (batchDecision). Then this PE's share goes to the PE that holds the
+// batches -- the one that decided, which need not be the next balancer PE.
+void CentralLB::batchLanded(void* lbp)
+{
+  CentralLB* lb = (CentralLB*)lbp;
+#if CMK_CUDA
+  if (ckStagedDeviceBlocks() > 0) {
+    CcdCallOnCondition(CcdSCHEDLOOP, batchLanded, lbp);
+    return;
+  }
+#endif
+  lb->contribute(CkCallback(CkReductionTarget(CentralLB, ReleaseNextBatch),
+                            lb->thisProxy[lb->lbBatchPe]));
+}
+
+// Reduction target on the PE that holds the batches (lb_batch_pe): the
+// previous batch has completed on every PE, so release the next one. The final batch flows into the normal
 // MigrationDone path, which resumes clients.
 void CentralLB::ReleaseNextBatch()
 {
@@ -975,6 +1009,7 @@ void CentralLB::InitiateScatter(LBMigrateMsg *msg) {
   leftMsg->next_lb = rightMsg->next_lb = msg->next_lb;
   leftMsg->lb_batch = rightMsg->lb_batch = msg->lb_batch;
   leftMsg->lb_nbatches = rightMsg->lb_nbatches = msg->lb_nbatches;
+  leftMsg->lb_batch_pe = rightMsg->lb_batch_pe = msg->lb_batch_pe;
 
   int *migrateTally = new int[CkNumPes()];
   memset(migrateTally, 0, CkNumPes() * sizeof(int));
@@ -1038,6 +1073,7 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
           LBScatterMsg(msg->firstPeInSpan, msg->lastPeInSpan);
         msgCopy->lb_batch = msg->lb_batch;
         msgCopy->lb_nbatches = msg->lb_nbatches;
+        msgCopy->lb_batch_pe = msg->lb_batch_pe;
         msgCopy->numMigrates = msg->numMigrates;
         msgCopy->next_lb = msg->next_lb;
         memcpy(msgCopy->numMigratesPerPe, msg->numMigratesPerPe,
@@ -1064,6 +1100,7 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
       rightMsg->next_lb = leftMsg->next_lb;
       rightMsg->lb_batch = leftMsg->lb_batch;
       rightMsg->lb_nbatches = leftMsg->lb_nbatches;
+      rightMsg->lb_batch_pe = leftMsg->lb_batch_pe;
       leftMsg->numMigrates = 0;
       leftMsg->lastPeInSpan = middlePe - 1;
       for (int i = 0; i < numMigrates; i++) {
@@ -1250,6 +1287,7 @@ void CentralLB::ProcessMigrationDecision() {
   // of the step for the total (Migrated).
   lbCurBatch = m->lb_batch;
   lbCurNBatches = m->lb_nbatches;
+  lbBatchPe = m->lb_batch_pe;
   const int myIdx = CkMyPe() - m->firstPeInSpan;
   migrates_expected = m->numMigratesPerPe[myIdx];
   future_migrates_expected = (m->lb_batch == 0 ? 0 : future_migrates_expected)
@@ -1295,6 +1333,7 @@ void CentralLB::ProcessReceiveMigration()
 
   lbCurBatch = m->lb_batch;
   lbCurNBatches = m->lb_nbatches;
+  lbBatchPe = m->lb_batch_pe;
 
   if (_lb_args.debug() > 1) 
     if (CkMyPe()%1024==0) CmiPrintf("[%d] Starting ReceiveMigration step %d at %f\n",CkMyPe(),step(), CmiWallTimer());
@@ -1442,16 +1481,15 @@ void CentralLB::MigrationDoneImpl (int balancing)
 
 #if CMK_LBDB_ON
   // Batch boundary, not the end of the step: reset the arrival accounting
-  // and tell the decision PE, once this batch's other arrivals are in too,
-  // to release the next batch. The clients are not resumed (under +LBAsync
-  // they keep running, as through the rest of the step); loads, step
-  // counters and callbacks are untouched until the final batch flows
-  // through below.
+  // and, once the batch has landed here (batchLanded), tell the PE that holds
+  // the batches to release the next one. The clients are not resumed (under
+  // +LBAsync they keep running, as through the rest of the step); loads, step
+  // counters and callbacks are untouched until the final batch flows through
+  // below.
   if (lbCurBatch < lbCurNBatches - 1) {
     migrates_completed = 0;
     migrates_expected = -1;
-    lbBatchEnding = true;
-    releaseBatchWhenLanded();
+    batchLanded(this);
     return;
   }
   lbCurBatch = 0;

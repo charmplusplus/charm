@@ -16,6 +16,11 @@
 // CkDeviceBuffer hands it to the device zerocopy layer.
 #include "hapi.h"
 #include "ckrdmadevice.h"
+#include <atomic>
+// Staged payloads not yet freed, process-wide: CentralLB's batch boundary
+// waits for them (the next batch is planned on the memory they hold).
+static std::atomic<int> ckStagedDeviceBlocksHeld{0};
+int ckStagedDeviceBlocks() { return ckStagedDeviceBlocksHeld.load(std::memory_order_relaxed); }
 #endif
 #include "cksyncbarrier.h"
 #include "hilbert.h"
@@ -4365,6 +4370,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     // Handing the destination the element's own buffers instead would mean
     // keeping the element alive across the transfer.
     hapiCheck(hapiMalloc(&gpuMsg, gpuBufSize));
+    ckStagedDeviceBlocksHeld.fetch_add(1, std::memory_order_relaxed);
   }
 #endif
 
@@ -4617,6 +4623,7 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
 static void gpuMigrateStagedFree(void* param, void* msg)
 {
   hapiCheck(hapiFree(param));
+  ckStagedDeviceBlocksHeld.fetch_sub(1, std::memory_order_relaxed);
 }
 
 void CkLocMgr::sendGPUMsg(CmiUInt8 id)

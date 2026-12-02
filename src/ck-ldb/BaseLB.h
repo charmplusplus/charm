@@ -264,9 +264,11 @@ public:
   // nothing from the broadcast it replaces.
   int next_lb;
   // Batched migration execution (the memory contract's I-batch): which batch
-  // of the step's decision this message carries, out of how many.
+  // of the step's decision this message carries, out of how many, and the PE
+  // that holds the batches still to run.
   int lb_batch;
   int lb_nbatches;
+  int lb_batch_pe;
   // Arrivals the balancer holds its barrier for, and arrivals it does not,
   // per PE in the span.
   int *numMigratesPerPe;
@@ -280,6 +282,7 @@ public:
     next_lb = 0;
     lb_batch = 0;
     lb_nbatches = 1;
+    lb_batch_pe = 0;
   }
 };
 
@@ -301,18 +304,22 @@ public:
   double * expectedLoad;	// expected load for future
 
   // Batched migration execution (the memory contract's I-batch): which batch
-  // of the step's decision this message carries, out of how many.
+  // of the step's decision this message carries, out of how many, and the PE
+  // that holds the batches still to run.
   int lb_batch;
   int lb_nbatches;
+  int lb_batch_pe;
 
 public:
-  LBMigrateMsg(): level(0), n_moves(0), next_lb(0), lb_batch(0), lb_nbatches(1) {}
+  LBMigrateMsg(): level(0), n_moves(0), next_lb(0), lb_batch(0), lb_nbatches(1),
+                  lb_batch_pe(0) {}
   void pup(PUP::er &p) {
     int i;
     p | level;
     p | n_moves;
     p | lb_batch;
     p | lb_nbatches;
+    p | lb_batch_pe;
     // Warning: it relies on the fact that the message has been allocated already
     // with the correct number of moves!
     p | next_lb;

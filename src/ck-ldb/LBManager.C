@@ -366,6 +366,8 @@ void _loadbalancerInit()
   CmiGetArgIntDesc(argv, "+LBVersion", &_lb_args.lbversion(),
                    "LB database file version number");
   CmiGetArgIntDesc(argv, "+LBCentPE", &_lb_args.central_pe(), "CentralLB processor");
+  CmiGetArgIntDesc(argv, "+LBForceBatches", &_lb_args.forceBatches(),
+                   "CentralLB runs every decision's moves in this many batches (for tests)");
   CmiGetArgIntDesc(argv, "+LBPercentMovesAllowed", &_lb_args.percentMovesAllowed(),
                    "For the greedy-refine balancers, the percentage of chares that can be moved");
   CmiGetArgDoubleDesc(argv, "+LBGreedyRefineTolerance", &_lb_args.greedyRefineTolerance(),
@@ -574,6 +576,7 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBPredictorWindow");
   _registerCommandLineOpt("+LBVersion");
   _registerCommandLineOpt("+LBCentPE");
+  _registerCommandLineOpt("+LBForceBatches");
   _registerCommandLineOpt("+LBPercentMovesAllowed");
   _registerCommandLineOpt("+LBDump");
   _registerCommandLineOpt("+LBDumpSteps");
@@ -641,7 +644,9 @@ void LBManager::setTimer()
 void LBManager::init(void)
 {
   mystep = 0;
-  new_ld_balancer = 0;
+  // The PE every centralized step decides on, carried by each decision as its
+  // next_lb (+LBCentPE; the first available PE once that one is not).
+  new_ld_balancer = _lb_args.central_pe();
   chare_count = 0;
   metabalancer = nullptr;
   lbdb_obj = new LBDatabase();

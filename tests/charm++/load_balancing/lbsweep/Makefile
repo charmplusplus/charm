@@ -47,6 +47,10 @@ LBS += RotateLB,+balancer,DummyLB,+LBLoop:-expect,rotate/dummy/rotate
 # every element has called AtSync.
 LBS += GreedyLB:-expect,improve,-manual,1
 LBS += MetisLB:-expect,improve,-tol,1.5,-manual,1
+# A decision run in batches (+LBForceBatches), decided on PE 1 (+LBCentPE),
+# which holds the batches, with and without +LBAsync.
+LBS += GreedyRefineCentralGPULB,+LBForceBatches,3,+LBCentPE,1:-expect,improve
+LBS += MetisLB,+LBForceBatches,3,+LBCentPE,1,+LBAsync:-expect,improve,-tol,1.5
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))

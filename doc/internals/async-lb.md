@@ -134,17 +134,22 @@ the end of the step (`CheckMigrationComplete`) until all are in, and the last
 one can turn the AtSync barrier on inside the call. TreeLB refuses
 asynchronous arrivals.
 
-On a GPU build the memory contract can split a CentralLB decision into
-batches that run one after another (`LBBatchPlanner`, `ReleaseNextBatch`).
-The step is then one step with several decision messages: `lbCurBatch` and
-`lbCurNBatches` come with each, the barrier arrivals are counted per batch,
-and the asynchronous ones over the whole step. A PE contributes to the next
-batch's release once its barrier arrivals for the batch and every
-asynchronous arrival so far are in (`releaseBatchWhenLanded`), since the
-next batch is planned on the memory this one frees; `CheckMigrationComplete`
-is reached only after the last batch. Under `+LBAsync` the elements keep
-running through the batches, and the step resumes its clients once, after
-the last.
+A CentralLB decision can run in batches, one after another
+(`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the
+memory contract cannot stage all its moves at once (`LBBatchPlanner`), and
+on any build under `+LBForceBatches`. The step is then one step with several
+decision messages: `lbCurBatch`, `lbCurNBatches` and the PE that holds the
+remaining batches (`lb_batch_pe`, the PE that decided) come with each, and
+the barrier arrivals are counted per batch. An asynchronous arrival is made
+only in the last batch: its move can wait for the step to resume (a TCharm
+thread departs only where it calls `allow_migrate`), so no batch boundary
+waits for one, and those arrivals are counted over the step as before. A PE
+contributes to the next batch's release once its barrier arrivals for the
+batch are in and, on a GPU build, every payload its process staged has been
+freed (`batchLanded`), since the next batch is planned on the memory this one
+leaves; `CheckMigrationComplete` is reached only after the last batch. Under
+`+LBAsync` the elements keep running through the batches, and the step
+resumes its clients once, after the last.
 
 An element destroyed during a step: `LBDatabase::Migrate` checks a move's slot
 and object id, so a dead object, or another one in its slot, is not moved and

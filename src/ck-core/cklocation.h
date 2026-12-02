@@ -208,6 +208,10 @@ CkpvExtern(int, CkSaveRestorePrefetch);
 #include "ckmigratable.h"
 
 #if CMK_CUDA
+/// Device migration payloads this process has staged and the transport has
+/// not yet finished reading (CkLocMgr::emigrate, gpuMigrateStagedFree).
+int ckStagedDeviceBlocks();
+
 /// A device migration payload staged on the source, waiting for the
 /// destination to read it. The buffer is a copy of the element's device state,
 /// not the state itself, so the element can be destroyed as soon as the pack
