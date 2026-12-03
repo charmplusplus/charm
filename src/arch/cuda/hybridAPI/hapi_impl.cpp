@@ -1956,9 +1956,7 @@ hapiWorkRequest::hapiWorkRequest() :
     grid_dim(0), block_dim(0), shared_mem(0), runKernel(NULL), state(0),
     user_data(NULL), free_user_data(false)
 {
-#ifdef HAPI_TRACE
   trace_name = "";
-#endif
 #ifdef HAPI_INSTRUMENT_WRS
   chare_index = -1;
 #endif
