@@ -2915,7 +2915,7 @@ static size_t zcBuildPrefix(CkDynMsgBuilder *b, std::vector<char> &out) {
 enum { DP_MEMCPY = 0, DP_MODE_IPC = 1, DP_RDMA = 2 };
 #if CMK_CUDA || CMK_HIP
 static void dpAnnounce(const char *what, int mode);
-static bool dpUseShm();
+static bool dpIpcPath(int destPe);
 #endif
 
 /* A device message's sender-side work, once the destination PE is known:
@@ -2950,7 +2950,7 @@ static void zcDevicePrepare(CkDynMsg *m, int destPe) {
   for (int i = 0; i < n; i++) bp[i] = &dbs[i];
   dpAnnounce("DEVICE slots", unknownDest ? (CkNumNodes() == 1 ? DP_MEMCPY : DP_RDMA)
              : CmiNodeOf(destPe) == CkMyNode() ? DP_MEMCPY
-             : (CmiPeOnSamePhysicalNode(destPe, CkMyPe()) && dpUseShm()) ? DP_MODE_IPC : DP_RDMA);
+             : dpIpcPath(destPe) ? DP_MODE_IPC : DP_RDMA);
   CkRdmaDeviceOnSender(destPe, n, bp.data());
   PUP::toMem pm(buf);
   pm | n;
@@ -3235,7 +3235,7 @@ struct CkDynDevPersist {
 
 struct DpOp { CkDynDevPersist *p; uint32_t refnum; };
 
-static bool dpUseShm() { return CsvAccess(gpu_manager).use_shm; }
+static bool dpIpcPath(int destPe) { return CsvAccess(gpu_manager).ipcPath(CkMyNode(), CmiNodeOf(destPe)); }
 
 /* One line per process and mode the first time DEVICE slots use it. */
 static void dpAnnounce(const char *what, int mode) {
