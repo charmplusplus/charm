@@ -40,13 +40,17 @@ on:
       - 'src/xlat-i/xi-Parameter.C'
       # Device channels (CkChannel), and core files with code that only a CUDA
       # or HIP build compiles: the channels' migration hooks and the device
-      # migration payload (cklocation.C, cklocrec.h), the elements' channel
-      # control entry (ckarray.*) and the channel handlers' registration (init.C).
+      # migration payload with its entries (cklocation.*, cklocrec.h), the
+      # elements' channel control entry (ckarray.*), the channel handlers'
+      # registration (init.C), the copy batch flushed after each entry method
+      # (ck.C) and CkDyn's persistent device buffers (ckdyn.*).
       - 'src/ck-core/ckdevicechannel.*'
-      - 'src/ck-core/cklocation.C'
+      - 'src/ck-core/cklocation.*'
       - 'src/ck-core/cklocrec.h'
       - 'src/ck-core/ckarray.*'
       - 'src/ck-core/init.C'
+      - 'src/ck-core/ck.C'
+      - 'src/ck-core/ckdyn.*'
       - 'CMakeLists.txt'
       - 'cmake/**'
       # The reconverse submodule gitlink. Moving the reconverse pin used to
@@ -83,13 +87,17 @@ on:
       - 'src/xlat-i/xi-Parameter.C'
       # Device channels (CkChannel), and core files with code that only a CUDA
       # or HIP build compiles: the channels' migration hooks and the device
-      # migration payload (cklocation.C, cklocrec.h), the elements' channel
-      # control entry (ckarray.*) and the channel handlers' registration (init.C).
+      # migration payload with its entries (cklocation.*, cklocrec.h), the
+      # elements' channel control entry (ckarray.*), the channel handlers'
+      # registration (init.C), the copy batch flushed after each entry method
+      # (ck.C) and CkDyn's persistent device buffers (ckdyn.*).
       - 'src/ck-core/ckdevicechannel.*'
-      - 'src/ck-core/cklocation.C'
+      - 'src/ck-core/cklocation.*'
       - 'src/ck-core/cklocrec.h'
       - 'src/ck-core/ckarray.*'
       - 'src/ck-core/init.C'
+      - 'src/ck-core/ck.C'
+      - 'src/ck-core/ckdyn.*'
       - 'CMakeLists.txt'
       - 'cmake/**'
       # The reconverse submodule gitlink. Moving the reconverse pin used to
