@@ -2732,9 +2732,10 @@ void CkChannel::issueStaged(const void* src, size_t bytes, hapiStream_t stream,
     hapiCheck(hapiMemcpyAsync(stage, src, bytes, hapiMemcpyDeviceToDevice, stream));
     sep = CkDeviceChannelEndpoint(stage, bytes);
     sep.open();
-    // The new home is not known yet: a reader on another host needs the
-    // registration (on one host the reader maps the staging buffer).
-    if (CmiNumPhysicalNodes() > 1) sep.rdma_valid = sep.registration(&sep.rdma);
+    // The new home is not known yet: a reader in another process needs the
+    // registration if it cannot map the staging buffer, on another host or on
+    // this one when the IPC open fails (each process sees only its own device).
+    if (CkNumNodes() > 1) sep.rdma_valid = sep.registration(&sep.rdma);
   }
   // The application's source is free once the copy has read it.
   hapiAddCallback(stream, CkCallback(deviceChannelStagedCopiedFn, (void*)new DeviceChannelStagedCopied{src_done}));
