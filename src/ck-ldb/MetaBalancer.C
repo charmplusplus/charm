@@ -13,6 +13,7 @@
  */
 
 #include "MetaBalancer.h"
+#include "cksyncbarrier.h"
 #include "topology.h"
 
 #include "limits.h"
@@ -257,6 +258,7 @@ void MetaBalancer::init(void) {
   model_features_iter = -1;
   stats_without_step = -1;
   no_obj_trigger_held = false;
+  no_obj_triggered_iter = -1;
   if (_lb_args.metaLbOn()) {
     periodicCall((void *) this);
   }
@@ -425,7 +427,7 @@ void MetaBalancer::AdjustCountForDeadContributor(int it_n) {
 void MetaBalancer::NoteDeparture() {
 #if CMK_LBDB_ON
   if (gpuTriggerOn() && lbmanager->GetObjDataSz() <= 1)
-    thisProxy[0].RegisterNoObjCallback(CkMyPe());
+    thisProxy[0].RegisterNoObjCallback(CkMyPe(), -1);
 #endif
 }
 
@@ -885,7 +887,7 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
     if (adaptive_struct.in_progress) {
       no_obj_trigger_held = true;
     } else {
-      TriggerNoObjPes();
+      TriggerNoObjPes(iteration_n);
     }
   }
 
@@ -1257,13 +1259,14 @@ void MetaBalancer::LoadBalanceDecisionFinal(int req_no, int period) {
       // The statistics of the period reached PE 0 before this decision did.
       StartLBStep(period);
     } else if (no_obj_trigger_held) {
-      TriggerNoObjPes();
+      TriggerNoObjPes(stats_without_step);
     }
     no_obj_trigger_held = false;
   }
 }
 
-void MetaBalancer::TriggerNoObjPes() {
+void MetaBalancer::TriggerNoObjPes(int iter) {
+  no_obj_triggered_iter = iter;
   for (int i = 0; i < lbdb_no_obj_callback.size(); i++) {
     thisProxy[lbdb_no_obj_callback[i]].TriggerAdaptiveReduction();
   }
@@ -1275,6 +1278,7 @@ void MetaBalancer::TriggerNoObjPes() {
 // MetaLBCallLBOnChares, so no PE starts the step before all have switched.
 // Without model input for it_n (no load history yet) the strategy is kept.
 void MetaBalancer::StartLBStep(int it_n) {
+  no_obj_triggered_iter = -1;
   stats_without_step = -1;
   if (_lb_args.metaLbModelDir() != NULL && model_features_iter == it_n) {
     // The model's classes start at 1.
@@ -1283,11 +1287,14 @@ void MetaBalancer::StartLBStep(int it_n) {
     thisProxy.MetaLBSetLBOnChares(current_balancer, predicted_lb);
     current_balancer = predicted_lb;
   } else {
-    thisProxy.MetaLBCallLBOnChares();
+    thisProxy.MetaLBCallLBOnChares(lbmanager->resumeEpoch());
   }
 }
 
-void MetaBalancer::MetaLBCallLBOnChares() {
+// A PE without objects may have started this step from a barrier kick, or
+// finished it, before this arrives (resumed: steps PE 0 had resumed).
+void MetaBalancer::MetaLBCallLBOnChares(int resumed) {
+  if (lbmanager->resumeEpoch() > resumed || CkSyncBarrier::object()->stepInFlight()) return;
   lbmanager->MetaLBCallLBOnChares();
 }
 
@@ -1309,7 +1316,7 @@ void MetaBalancer::MetaLBSwitchDone() {
 void MetaBalancer::MetaLBNodeSwitchDone() {
   if (++node_switch_acks == CkNumNodes()) {
     node_switch_acks = 0;
-    thisProxy.MetaLBCallLBOnChares();
+    thisProxy.MetaLBCallLBOnChares(lbmanager->resumeEpoch());
   }
 }
 
@@ -1384,7 +1391,7 @@ void MetaBalancer::HandleAdaptiveNoObj() {
     // (GpuEmptyReport), starting with the one PE 0 is waiting on when this
     // registration reaches it. Reporting a count of its own instead would
     // follow nothing: the sample stream is keyed by index.
-    if (lbmanager->GetObjDataSz() == 0) thisProxy[0].RegisterNoObjCallback(CkMyPe());
+    if (lbmanager->GetObjDataSz() == 0) thisProxy[0].RegisterNoObjCallback(CkMyPe(), -1);
     return;
   }
   if (lbmanager->GetObjDataSz() == 0) {
@@ -1392,13 +1399,13 @@ void MetaBalancer::HandleAdaptiveNoObj() {
     adaptive_struct.lb_iteration_no++;
     DEBAD(("(%d) --HandleAdaptiveNoObj %d\n", CkMyPe(),
           adaptive_struct.finished_iteration_no));
-    thisProxy[0].RegisterNoObjCallback(CkMyPe());
     TriggerAdaptiveReduction();
+    thisProxy[0].RegisterNoObjCallback(CkMyPe(), adaptive_struct.finished_iteration_no);
   }
 #endif
 }
 
-void MetaBalancer::RegisterNoObjCallback(int index) {
+void MetaBalancer::RegisterNoObjCallback(int index, int iter) {
   // If the load balancing process (migration) is going on and in the meantime
   // one of the processor finishes everything and finds that there are no objs
   // in it, then it registers a callback. So clear the old data in case it
@@ -1411,10 +1418,10 @@ void MetaBalancer::RegisterNoObjCallback(int index) {
   // trigger, on each departure that empties it; PE 0 keeps one entry per PE,
   // so each gets one trigger per iteration. Under the GPU trigger a PE asked
   // twice for one index would also report ahead of the sample stream.
-  if (std::find(lbdb_no_obj_callback.begin(), lbdb_no_obj_callback.end(), index) ==
-      lbdb_no_obj_callback.end()) {
-    lbdb_no_obj_callback.push_back(index);
-  }
+  const bool added =
+      std::find(lbdb_no_obj_callback.begin(), lbdb_no_obj_callback.end(), index) ==
+      lbdb_no_obj_callback.end();
+  if (added) lbdb_no_obj_callback.push_back(index);
   DEBAD(("Registered %d to have no objs.\n", index));
   if (gpuTriggerOn()) {
     // The index this PE 0 is waiting on now, whatever the empty PE reported
@@ -1424,13 +1431,10 @@ void MetaBalancer::RegisterNoObjCallback(int index) {
     return;
   }
 
-  // If collection has already happened and this is second iteration, then
-  // trigger reduction.
-  if (adaptive_lbdb.lb_iter_no != -1) {
-    DEBAD(("Collection already started now %d so kick in\n",
-        adaptive_struct.finished_iteration_no));
-    //thisProxy[index].TriggerAdaptiveReduction();
-  }
+  // The statistics of iter, which this PE contributed, may already have
+  // triggered the others; then trigger it too.
+  if (added && iter == no_obj_triggered_iter)
+    thisProxy[index].TriggerAdaptiveReduction();
 }
 
 // On PE 0: ask every registered PE without objects for its sample of `index`.
