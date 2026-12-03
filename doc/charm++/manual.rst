@@ -3398,6 +3398,16 @@ option to specify the load balancing strategy to use. Metabalancer
 relies on the AtSync() calls specified in Section :numref:`lbarray`
 to collect load statistics.
 
+On a GPU build, *+MetaLBGpuTrigger* makes Metabalancer decide from the
+device loads instead: it balances when the most loaded device carries
+more than *+MetaLBGpuTolerance* ``<ratio>`` (default 1.1) times the mean
+device load. The loads are sampled through ``AtSyncSample()``, which an
+element calls every few iterations; every element calls
+``AtSyncStart()``/``AtSyncWait()`` every iteration, and once an
+imbalance is seen all elements join the step at the same iteration,
+agreed among the PEs before anyone joins. ``AtSyncStart()`` returns
+``Blocked`` while that agreement is in progress.
+
 *+MetaLBModelDir* ``<path-to-model>`` can be used to invoke the
 Metabalancer feature to automatically decide which load balancing
 strategy to invoke. A model trained on a generic representative load
@@ -3500,6 +3510,95 @@ The detailed APIs of these two methods are described as follows:
    restart on a different number of PEs gives every PE the mode PE 0
    had.
 
+   ``AtSync()`` is two calls made back to back, which an element can
+   also make itself, with work of its own in between:
+
+   -  ``AtSyncStart()`` joins the balancing step if one is due and
+      returns what it did: ``AtSyncStatus::Continue`` (no step at this
+      call), ``AtSyncStatus::Started`` (it joined the step) or
+      ``AtSyncStatus::Blocked`` (MetaBalancer has not yet decided when
+      to balance; the element is stopped, must not iterate, and is
+      resumed through ``ResumeFromSync()`` -- or joined to the step for
+      it -- once that is decided).
+
+   -  ``AtSyncWait()`` stops the element until the step it joined is
+      over and then calls ``ResumeFromSync()``; if it joined no step, or
+      the step is already over, it calls ``ResumeFromSync()`` at once.
+      Either way the element is resumed exactly once per step.
+
+   Every ``AtSyncStart()`` must be followed by an ``AtSyncWait()``
+   before the next one; calling ``AtSyncStart()`` while the element's
+   previous step is still in flight aborts. (``AtSync()`` keeps its old
+   meaning: an element that calls it again before the step's resume
+   joins the next step as well.) ``AtSyncStepInFlight()`` tells an
+   element whether it still owes ``AtSyncWait()`` to a step, including
+   one it was joined to after ``AtSyncStart()`` returned ``Blocked``,
+   and ``AtSyncPending()`` whether its next ``AtSyncStart()`` will join
+   a step -- or stop at one whose iteration MetaBalancer is still
+   agreeing, from which the element can be joined -- so that work needed
+   only before a migration (draining device streams, say) can be skipped
+   otherwise.
+
+   Without *+LBAsync* a joined element still waits for the step: the
+   step finishes only after every element has joined, as with
+   ``AtSync()``, and the work between the two calls runs before that.
+   With *+LBAsync* -- or ``CkLBSetAsync(true)``, called from a main
+   chare before the first step -- ``AtSyncStart()`` returns once the
+   element has joined, and the element keeps running while the strategy
+   decides and the migrations proceed: an element can be migrated at
+   any entry method boundary after it joins, so its pup routine must be
+   valid there, or it must narrow the window with
+   ``ReadyMigrate(false)`` (``AtSyncWait()`` opens it again).
+   ``AtSyncWait()`` then waits until every migration of the step, on
+   every PE, is over. Code written to the split calls is correct with
+   or without *+LBAsync*; the option decides only whether the work
+   between them overlaps the step. Under *+LBAsync* an element's load is
+   measured from the end of one step to its join of the next; the work
+   it does between its join and its resume is not billed to it, and the
+   load balancer scales its measured load to the time it was active.
+   A disk checkpoint keeps the mode: a restarted run balances
+   asynchronously if the checkpointed run did, whether it was set by
+   *+LBAsync* or by ``CkLBSetAsync``, and *+LBAsync* on the restart's
+   command line turns it on in any case.
+
+   A balancer whose step ends by quiescence detection, such as
+   DistributedLB, finishes its step under *+LBAsync* only once the
+   application has gone quiet, for example with its elements stopped in
+   ``AtSyncWait()``.
+
+   An element that joins with ``AtSync(0)`` or ``AtSyncStart(0)`` (an
+   AMPI rank migrating asynchronously, for one) is an asynchronous
+   arrival wherever the step moves it: the balancer does not hold its
+   destination's resume for it, and the element is resumed on arrival if
+   the destination has already resumed the step. TreeLB, the default
+   balancer, does not support such arrivals and stops with an error; use
+   a balancer derived from CentralLB, given with *+balancer*: MetisLB,
+   RecBipartLB or GreedyRefineCentralGPULB in the default build. The
+   names GreedyLB, GreedyRefineLB, RefineLB, RandCentLB, DummyLB and
+   RotateLB select strategies of TreeLB, not CentralLB balancers.
+
+   On a GPU build without *+LBSyncResume*, an element that joined with
+   ``waitForMigration`` and that the step orders to move stays stopped
+   while the move waits for the element's own device-channel work (a put
+   waiting for credit, for one): it is handed the step back where it
+   lands, not on the PE it leaves. So a receiver must not wait for a
+   message from such an element before calling ``release()`` on the
+   channel that element is putting into.
+
+   A disk checkpoint (``CkStartCheckpoint``) started while a load
+   balancing step is in flight on any PE -- possible under *+LBAsync*,
+   where elements keep running through a step -- waits until the step is
+   over everywhere, so an element that has not joined the step yet holds
+   the checkpoint until it does. Since the checkpoint is written after the
+   step ends, nothing the step needs may wait for the checkpoint: an
+   element that waits for the checkpoint's callback calls
+   ``AtSyncWait()`` first (or reopens its window with
+   ``ReadyMigrate(true)``, if it closed it), every element that the step
+   waits for joins it before waiting on the checkpoint, and in manual
+   mode ``CkStartLB()`` is called before. Otherwise the step and the
+   checkpoint wait for each other; after ten seconds the checkpoint says
+   that it is waiting for a step.
+
    .. note:: In AtSync mode, Applications that use dynamic insertion or
 	     deletion of array elements must not be doing so when any element
 	     calls ``AtSync()``. This is because AtSync mode requires an
@@ -3519,12 +3618,20 @@ The detailed APIs of these two methods are described as follows:
 	     and ``ResumeFromSync()``. PEs finish a step at different times, and
 	     an element that arrives on a PE still in a step is resumed with that
 	     PE's elements, so it receives a ``ResumeFromSync()`` it did not ask
-	     for. There is currently no notification that every PE has resumed,
+	     for, unless that step already resumed it on the PE it left. There is currently no notification that every PE has resumed,
 	     so a program that mixes ``migrateMe()`` with load balancing must
 	     keep the two apart by its own synchronization, for example a
 	     reduction after ``ResumeFromSync()`` before any element moves (see
 	     issue #4195). Outside a step, that is after such a reduction and
 	     before the next ``AtSync()``, ``migrateMe()`` is fully supported.
+
+	     Under *+LBAsync* elements keep running through a step, so one
+	     may be deleted during it. A balancer derived from CentralLB, and
+	     a DistBaseLB balancer under *+LBSyncResume* (which *+LBAsync*
+	     implies), then drop the move ordered for it, and its destination
+	     stops waiting for it; the other balancers stop with an error.
+	     Inserting elements during a step is still not supported, under
+	     *+LBAsync* or not.
 
 #. **Periodic load balancing mode**: This mode uses a timer to perform
    load balancing periodically at a user-specified interval. In order
@@ -3768,6 +3875,31 @@ Below are the descriptions about the compiler and runtime options:
         force a global barrier on all processors to make sure that
         processors can only resume computation after migrations are
         completed on all processors.
+
+   -  | *+LBAsync*
+      | ``AtSyncStart()`` returns once the element has joined the step,
+        and the element keeps running while the step proceeds;
+        ``AtSyncWait()`` waits for the step's migrations on every PE
+        (see Section :numref:`lbarray`). Implies *+LBSyncResume* and
+        *+LBPeerDecision* (unless ``CHARM_LB_ASYNC_NO_PEER_DECISION=1``
+        is set in the environment). Under +LBSyncResume a distributed
+        balancer's step ends once every migration it ordered has been
+        acknowledged by the element's registration at its destination;
+        a move still outstanding after two minutes (ten seconds with
+        *+LBDebug*) is reported by name.
+
+   -  | *+LBPeerDecision*
+      | A centralized balancer sends each PE only the moves it is the
+        source of, down a tree, instead of broadcasting the whole
+        decision. Spans of at most *+LBScatterThreshold* ``<n>`` PEs
+        (default 32) get it by broadcast anyway.
+
+   -  | ``CHARM_LB_HELPER=near|<cpulist>|1`` (environment, Linux)
+      | Runs the round's CUPTI load build and, for a balancer that allows
+        it (MetisLB), the centralized strategy on a helper thread per
+        process, pinned to the given cores, so the PE keeps scheduling
+        meanwhile. ``CHARM_LB_CUPTI_OFFTHREAD`` and
+        ``CHARM_LB_STRATEGY_THREAD`` turn on one job each.
 
    -  | *+LBOff*
       | This option turns off load balancing instrumentation of both CPU
@@ -10481,6 +10613,14 @@ allocated on each GPU (default is 64MB), and ``+gpuipceventpool`` determines the
 device IPC events per PE (default is 16). The size and pool options are
 parsed but ignored, with a note printed on PE 0, unless ``+gpushm`` is also
 given.
+
+At startup each process opens the IPC handles of the other processes on its
+host, if it sees their GPUs. Under per-task GPU binding (for example Slurm's
+``--gpus-per-task=1``) a process sees only its own GPU: device buffers sent to
+it from another process go by RDMA instead, and PE 0 prints how many pairs
+of processes on its host do so. The same applies when a process sees another's
+GPU but that process's handles fail to open in it: buffers from that process
+reach it by RDMA.
 
 ``+gpushm`` is opt-in and its absence is silent: without the flag,
 same-node transfers go through the network interface like any other, and

@@ -229,6 +229,7 @@ TCharm::TCharm(TCharmInitMsg *initMsg_)
   if (!tcharm_campi)
     CtvAccessOther(tid,_curTCharm)=this;
   asyncMigrate = false;
+  asyncStepResumes = 0;
   isStopped=true;
   exitWhenDone=initMsg->opts.exitWhenDone;
   isSelfDone = false;
@@ -253,6 +254,7 @@ TCharm::TCharm(CkMigrateMessage *msg)
   initMsg=NULL;
   tid=NULL;
   timeOffset=0.0;
+  asyncStepResumes=0;
   campiRank=nullptr;
   threadInfo.tProxy=CProxy_TCharm(thisArrayID);
 }
@@ -283,6 +285,7 @@ void TCharm::pupClock(PUP::er &p) {
 void TCharm::pup(PUP::er &p) {
   checkPupMismatch(p,5134,"before TCHARM");
   p(isStopped); p(exitWhenDone); p(isSelfDone); p(asyncMigrate);
+  p | asyncStepResumes;
   p(threadInfo.thisElement);
   p(threadInfo.numElements);
   p | resumeAfterMigrationCallback;
@@ -565,6 +568,8 @@ CMI_WARN_UNUSED_RESULT TCharm * TCharm::async_migrate() noexcept
   DBG("going to sync at async mode");
   ReadyMigrate(false);
   asyncMigrate = true;
+  // Before AtSync: without a balancer the step's resume runs inside it.
+  asyncStepResumes++;
   AtSync(0);
   return schedule();
 #else
@@ -594,6 +599,14 @@ CMI_WARN_UNUSED_RESULT TCharm * TCharm::allow_migrate()
 void TCharm::ResumeFromSync()
 {
   DBG("thread resuming from sync");
+
+  // The resume of a step async_migrate() joined: the thread did not stop for
+  // it. Steps resume in the order they were joined.
+  if (asyncStepResumes > 0)
+  {
+    asyncStepResumes--;
+    return;
+  }
 
   // Page protections are restored on arrival (ckJustMigrated, ckJustRestored),
   // which covers both the synchronous and asynchronous migration paths.
