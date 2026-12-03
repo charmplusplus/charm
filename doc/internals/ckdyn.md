@@ -1104,7 +1104,9 @@ process's registration table; the memory is registered (`CmiNcpyBuffer::init`,
 `CMK_BUFFER_REG`, `CMK_BUFFER_NODEREG`) the first time a transfer needs RDMA,
 and a PE of another process fetches that registration once
 (`device_endpoint_reg_req_handler`/`device_endpoint_reg_rep_handler`) and keeps
-it by id. The run token differs between a run and its restart, so an endpoint
+it by id. A channel reading a staged put by RDMA (`chanRead`) asks with the same
+pair of handlers and does not keep the registration, since a staging buffer is
+read once. The run token differs between a run and its restart, so an endpoint
 restored from a checkpoint does not name a buffer of the new run. `close()`
 deregisters and removes the entry. The pup carries the pointer, length, PE,
 process, host, the IPC handle and offset, and the id.

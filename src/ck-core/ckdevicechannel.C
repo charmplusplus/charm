@@ -336,18 +336,23 @@ static void chanIssueGet(CmiNcpyBuffer d, CmiNcpyBuffer s, const CkCallback& don
   d.rdmaGet(s, sizeof(CkCallback), (char*)&srcAck, (char*)&dstAck);
 }
 
+static void endpointAskRegistration(const CkDeviceChannelEndpoint& src, const CmiNcpyBuffer& d, size_t bytes,
+                                    const CkCallback& done, bool channel);
+
 // The receiver's read of an announced put into its buffer: a copy within the
-// process or through the IPC mapping, or an RDMA get of the registration the
-// source's process put in the announce. done runs on this PE once the bytes
-// are in place. Nothing blocks the PE.
+// process or through the IPC mapping, or an RDMA get. A pull-mode announce
+// carries the source's registration; a staged put's does not, and the reader
+// asks the source's process for it, so that a staged put read through IPC is
+// never registered. done runs on this PE once the bytes are in place. Nothing
+// blocks the PE.
 static void chanRead(const CkDeviceChannelEndpoint& dst, const CkDeviceChannelEndpoint& src, size_t bytes,
                      const CkCallback& done) {
   const int m = src.mode();
   if (m == 2) {
     chanCheckRdmaUsable();
-    if (!src.rdma_valid)
-      CkAbort("CkChannel: PE %d reads a put from PE %d with RDMA (another host, or an IPC handle that "
-              "did not open), and the source could not be registered with the network\n", CkMyPe(), src.pe);
+    if (src.id == 0)
+      CkAbort("CkChannel: PE %d reads a put from PE %d with RDMA, but the source buffer was not opened\n",
+              CkMyPe(), src.pe);
     CmiNcpyBuffer d;
     const char* why = "";
     CkDeviceChannelEndpoint dd = dst;
@@ -355,6 +360,10 @@ static void chanRead(const CkDeviceChannelEndpoint& dst, const CkDeviceChannelEn
     if (!dd.registration(&d, &why))
       CkAbort("CkChannel: the receive buffer on PE %d cannot be registered with the network: %s\n",
               CkMyPe(), why);
+    if (!src.rdma_valid) {
+      endpointAskRegistration(src, d, bytes, done, true);
+      return;
+    }
     CmiNcpyBuffer s = src.rdma;
     s.cnt = bytes;
     chanIssueGet(d, s, done);
@@ -374,7 +383,8 @@ static void chanRead(const CkDeviceChannelEndpoint& dst, const CkDeviceChannelEn
 // get; for a put, by the destination's PE, which then acknowledges, because an
 // RDMA put completes at its source before the data is visible at the
 // destination. The source's registration is asked of its process the first
-// time and kept by id. Before an RDMA transfer the local buffer's stream is
+// time and kept by id; a channel reading a staged put asks the same way and
+// does not keep it. Before an RDMA transfer the local buffer's stream is
 // synchronized.
 
 int device_endpoint_reg_req_handler;
@@ -417,7 +427,9 @@ static CmiNcpyBuffer endpointLocalNcpy(const CkDeviceChannelEndpoint& b, size_t 
   return n;
 }
 
-struct EndpointPending { CmiNcpyBuffer d; size_t bytes; int src_pe; CkCallback done; };
+// channel: a channel's read of an announced put, whose source is read once,
+// so its registration is not kept.
+struct EndpointPending { CmiNcpyBuffer d; size_t bytes; int src_pe; CkCallback done; bool channel; };
 struct EndpointRegReqMsg {
   char header[CmiMsgHeaderSizeBytes];
   int issuer;
@@ -455,10 +467,20 @@ static void endpointRdmaGet(const CkDeviceChannelEndpoint& dst, const CkDeviceCh
     chanIssueGet(d, s, done);
     return;
   }
+  endpointAskRegistration(src, d, bytes, done, false);
+}
+
+// Asks src's process for src's registration; the get into d is issued when it
+// replies.
+static void endpointAskRegistration(const CkDeviceChannelEndpoint& src, const CmiNcpyBuffer& d, size_t bytes,
+                                    const CkCallback& done, bool channel) {
+  if (channel && deviceChannelDebug())
+    CmiPrintf("[CHAN-REG-ASK %d] asks PE %d to register the source of a put (%zu bytes)\n", CkMyPe(), src.pe,
+              bytes);
   EndpointRegReqMsg* m = (EndpointRegReqMsg*)CmiAlloc(sizeof(EndpointRegReqMsg));
   m->issuer = CkMyPe();
   m->id = src.id;
-  m->pending = (uint64_t)(uintptr_t)new EndpointPending{ d, bytes, src.pe, done };
+  m->pending = (uint64_t)(uintptr_t)new EndpointPending{ d, bytes, src.pe, done, channel };
   CmiSetHandler(m, device_endpoint_reg_req_handler);
   QdCreate(1);
   CmiSyncSendAndFree(src.pe, sizeof(EndpointRegReqMsg), (char*)m);
@@ -493,23 +515,26 @@ extern "C" void* device_endpoint_reg_req_bridge(void* arg) {
   return NULL;
 }
 
-// On the issuing PE: keep the source's registration and issue the get.
+// On the issuing PE: keep the source's registration (CkDyn) and issue the get.
 extern "C" void* device_endpoint_reg_rep_bridge(void* arg) {
   EndpointRegRepMsg* r = (EndpointRegRepMsg*)arg;
   QdProcess(1);
   EndpointPending* p = (EndpointPending*)(uintptr_t)r->pending;
+  if (!r->ok && p->channel)
+    CkAbort("CkChannel: PE %d reads a put from PE %d with RDMA (another host, or an IPC handle that did not "
+            "open), and the source cannot be registered with the network: %s", CkMyPe(), p->src_pe, r->why);
   if (!r->ok)
     CkAbort("CkDyn: a transfer needs RDMA on PE %d's persistent device buffer of %zu bytes, but it cannot be "
             "registered with the network: %s", p->src_pe, r->cnt, r->why);
   CmiNcpyBuffer s = r->ncpy;
   s.deviceRdmaOpInfo = nullptr;
-  {
+  if (!p->channel) {
     std::lock_guard<std::mutex> g(chan_reg_lock);
     chan_remote[r->id] = s;
   }
   if (p->bytes > s.cnt)
-    CkAbort("CkDyn: a transfer of %zu bytes from PE %d's persistent device buffer exceeds the %zu bytes it "
-            "had at open()", p->bytes, p->src_pe, s.cnt);
+    CkAbort("%s: a transfer of %zu bytes from PE %d's device buffer exceeds the %zu bytes it had at open()",
+            p->channel ? "CkChannel" : "CkDyn", p->bytes, p->src_pe, s.cnt);
   s.cnt = p->bytes;
   chanIssueGet(p->d, s, p->done);
   delete p;
@@ -2633,7 +2658,7 @@ void CkChannel::issue(const void* src, size_t bytes, hapiStream_t stream,
   }
   if (pull_mode) {
     // The receiver reads: the source is opened once per buffer (registered
-    // for a reader on another host), the user's source-done waits for the
+    // for a reader that cannot map it), the user's source-done waits for the
     // receiver's DONE, and the announce goes when the producing stream is
     // complete. Several puts may be outstanding; the receiver queues them and
     // reads in order as its buffer frees.
@@ -2731,11 +2756,7 @@ void CkChannel::issueStaged(const void* src, size_t bytes, hapiStream_t stream,
   if (bytes > 0) {
     hapiCheck(hapiMemcpyAsync(stage, src, bytes, hapiMemcpyDeviceToDevice, stream));
     sep = CkDeviceChannelEndpoint(stage, bytes);
-    sep.open();
-    // The new home is not known yet: a reader in another process needs the
-    // registration if it cannot map the staging buffer, on another host or on
-    // this one when the IPC open fails (each process sees only its own device).
-    if (CkNumNodes() > 1) sep.rdma_valid = sep.registration(&sep.rdma);
+    sep.open();   // not registered: a reader that cannot map it asks for the registration (chanRead)
   }
   // The application's source is free once the copy has read it.
   hapiAddCallback(stream, CkCallback(deviceChannelStagedCopiedFn, (void*)new DeviceChannelStagedCopied{src_done}));
