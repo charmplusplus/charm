@@ -1,0 +1,450 @@
+// Load balancing steps through AtSync and through the split barrier
+// (AtSyncStart / AtSyncWait), with and without +LBAsync, over several steps.
+//
+//   ./async_arrival <steps> <split> <wait> [sample] [measure] [shuffle] [kill] [+LBAsync] [+balancer ...]
+//
+// sample = 1: AtSyncSample() before every AtSyncStart, MetaBalancer's sampling
+//            hook. With +MetaLB +MetaLBGpuTrigger and no GPU the trigger never
+//            fires, so this runs the GPU trigger's sample stream and its
+//            per-iteration count, and no step is ever joined.
+// sample = 2: as 1, but the first element of PE 1 skips its first two
+//            samples, so it joins its PE's stream after the others have
+//            contributed to the index it joins at.
+// measure = 1: the load is measured rather than set: each iteration an element
+//            spins for its load (1 ms hot, 10 us cold) before joining, so the
+//            database's own timing -- and under +LBAsync its scaling of a load
+//            to the span the element was active -- is what the balancer sees.
+//            Under +LBAsync a hot element checks at its join, inside the entry
+//            method that spun, that its load as the balancer will read it
+//            already holds the spin.
+// measure = 0: the load is set (UserSetLBLoad: 100 hot, 1 cold). Under
+//            +LBAsync an element checks at every join that its load as the
+//            balancer will read it is exactly the one it set.
+// shuffle = 1: elements move themselves (migrateMe) between samples: after
+//            step 5 every element that started on PE 1 moves to PE 0, and
+//            after step 10 two of them move back to the now empty PE 1. With
+//            sample = 1 and the GPU trigger that runs a PE's sample stream
+//            through arrivals onto an empty PE, past the 50-entry ring of
+//            sample slots (so at least 60 steps).
+// shuffle = 2: only the first move: PE 1 stays empty to the end, and PE 0's
+//            sample stream has to keep deciding indices without objects there.
+// Under the GPU trigger, with shuffle, PE 0 checks at the end that its sample
+// stream decided indices up to within a few of the last step.
+// shuffle = 3 (MetaBalancer's wall-time path, sample = 0): after every step
+//            that balanced, the first element of PE 1, if it is there, skips
+//            its first iteration's AtSync (it still finishes the iteration),
+//            so it has not sampled since the step's resume, and moves itself
+//            to PE 2 two milliseconds into its second iteration -- after the
+//            other elements of PE 1 have counted that iteration's sample
+//            (index 1; index 0 is never contributed), and before it has. PE 1
+//            must close index 1 without it. On PE 2 the migration constructor
+//            credits it with the index PE 2 is on, so it finishes that
+//            iteration without a sample (with one, it would block for the next
+//            step an iteration before its peers, which wait for it in this
+//            test's per-step reduction). At least one such move must have been
+//            made by the end.
+// kill = k (split = 1, wait = 1): from step k on, elements close their
+//            migration window (ReadyMigrate(false)) after joining. The first
+//            element on each PE that is then ordered to move destroys itself
+//            instead, with the move still to be made, and the others reopen
+//            the window so that their moves leave. The destination must stop
+//            waiting for the dropped arrival, and at least one element must
+//            have died this way by the end.
+// kill = -k: as k, but the element moves itself (migrateMe) to a PE that is
+//            neither its own nor the ordered destination, between the decision
+//            and the ordered move. The destination must stop waiting for the
+//            move that is not made, and the element must still be handed the
+//            step back where it lands.
+//
+// split = 0: each step is AtSync(wait).
+// split = 1: each step is AtSyncStart(wait); the element keeps receiving
+//            messages, polls AtSyncStepInFlight(), and calls AtSyncWait()
+//            once the step is over.
+// wait  = 0: the balancer does not hold its migration barrier for the arrival
+//            (an asynchronous arrival). CentralLB counts these arrivals
+//            separately and withholds the end of the step -- and so the next
+//            step -- until every one of them is in, so this needs at least two
+//            steps to fail.
+//
+// Every element must be resumed exactly once per step: the step can finish
+// inside the AtSyncStart call that completes a PE's barrier (with no balancer,
+// for one), and AtSyncWait must not resume the element a second time. Each
+// element counts the steps it entered and aborts on a second resume in one.
+//
+// The balancer has to move objects for the arrival paths to run, so half the
+// elements are hot and the hot half rotates by one element every step: the
+// previous mapping is never balanced for the new loads. With a balancer, the
+// run fails unless some element migrated.
+
+#include <cstdlib>
+
+#include "async_arrival.decl.h"
+#include "cklocrec.h"
+#include "LBManager.h"
+#include "MetaBalancer.h"
+#include "LBDatabase.h"
+
+/*readonly*/ CProxy_Main mainProxy;
+/*readonly*/ int num_elements;
+/*readonly*/ int shuffle;
+/*readonly*/ int killStep;
+
+// Under kill: whether an element on this PE has destroyed itself already.
+static thread_local bool killedHere = false;
+
+#define OBJS_PER_PE 4
+
+static void retryWait(void* arg, double)
+{
+  auto* cb = static_cast<CkCallback*>(arg);
+  cb->send();
+  delete cb;
+}
+
+class Main : public CBase_Main
+{
+  int step = 0, num_steps;
+  int deaths = 0;
+  int departures = 0;
+  CProxy_Blk blocks;
+
+  static void watchdog(void* arg, double)
+  {
+    Main* m = (Main*)arg;
+    CkAbort("async_arrival: hung in load balancing step %d of %d", m->step + 1,
+            m->num_steps);
+  }
+
+public:
+  Main(CkArgMsg* msg)
+  {
+    num_steps = (msg->argc > 1) ? atoi(msg->argv[1]) : 4;
+    const int split = (msg->argc > 2) ? atoi(msg->argv[2]) : 0;
+    const int wait = (msg->argc > 3) ? atoi(msg->argv[3]) : 0;
+    const int sample = (msg->argc > 4) ? atoi(msg->argv[4]) : 0;
+    const int measure = (msg->argc > 5) ? atoi(msg->argv[5]) : 0;
+    shuffle = (msg->argc > 6) ? atoi(msg->argv[6]) : 0;
+    killStep = (msg->argc > 7) ? atoi(msg->argv[7]) : 0;
+    delete msg;
+    if (shuffle && CkNumPes() < 2) CkAbort("async_arrival: shuffle needs at least 2 PEs");
+    if (shuffle == 3 && CkNumPes() < 3) CkAbort("async_arrival: shuffle = 3 needs at least 3 PEs");
+    if (killStep && (!split || !wait)) CkAbort("async_arrival: kill needs split = 1 and wait = 1");
+    if (killStep < 0 && CkNumPes() < 3) CkAbort("async_arrival: kill < 0 needs at least 3 PEs");
+
+    mainProxy = thisProxy;
+    num_elements = CkNumPes() * OBJS_PER_PE;
+    blocks = CProxy_Blk::ckNew(split, wait, sample, measure, num_elements);
+    CkPrintf("[TEST] %d elements, %d steps, split=%d wait=%d sample=%d measure=%d\n",
+             num_elements, num_steps, split, wait, sample, measure);
+    CcdCallFnAfter(watchdog, this, 60000);
+    blocks.run();
+  }
+
+  void died() { deaths++; }
+  void departed() { departures++; }
+
+  // Driven from a reduction, so that a step boundary means "every element has
+  // resumed", not "this one has".
+  void stepDone(int maxResumes, int negMinResumes, int maxMigrations)
+  {
+    step++;
+    if (maxResumes != step || -negMinResumes != step)
+      CkAbort("async_arrival: after step %d elements were resumed between %d and %d times",
+              step, -negMinResumes, maxResumes);
+    CkPrintf("[TEST] step %d of %d complete, most migrations of one element %d\n", step,
+             num_steps, maxMigrations);
+    if (step == num_steps)
+    {
+      // A balancer that never moved anything ran none of the arrival paths. The
+      // GPU trigger without a GPU never calls a step, so it is exempt.
+      const bool balancer = LBManager::Object()->getNLoadBalancers() > 0 &&
+                            !(_lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger());
+      if (balancer && maxMigrations == 0)
+        CkAbort("async_arrival: the balancer moved no element in %d steps", num_steps);
+      if (killStep)
+      {
+        CkPrintf("[TEST] %d elements %s with an ordered move still to be made\n", deaths,
+                 killStep > 0 ? "destroyed" : "moved elsewhere");
+        if (deaths == 0)
+          CkAbort("async_arrival: no element was ordered to move from step %d on",
+                  std::abs(killStep));
+      }
+      if (shuffle == 3)
+      {
+        CkPrintf("[TEST] %d moves out of PE 1 before the first sample after a step\n",
+                 departures);
+        if (departures == 0)
+          CkAbort("async_arrival: no step balanced, so no element left PE 1 after one");
+      }
+      if ((shuffle == 1 || shuffle == 2) && _lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger())
+      {
+        // Element samples start at index 1; the last steps' reports may still
+        // be on their way.
+        const int decided = ((MetaBalancer*)CkLocalBranch(_metalb))->gpuSamplesDecided();
+        CkPrintf("[TEST] sample stream decided up to index %d\n", decided);
+        if (decided < num_steps - 6)
+          CkAbort("async_arrival: the GPU trigger's sample stream stopped at index %d of %d",
+                  decided, num_steps - 1);
+      }
+      CkPrintf("[TEST] PASS\n");
+      CkExit();
+    }
+    else
+    {
+      blocks.run();
+    }
+  }
+};
+
+class Blk : public CBase_Blk
+{
+  int split, wait, sample, measure;
+  int stamp;  // must survive migration unchanged
+  int resumes;
+  int runs = 0;        // steps entered
+  int migrations = 0;  // arrivals on a new PE
+  bool selfMove = false;  // the move in progress is one this element asked for
+  bool joined = false;  // this step's AtSyncStart joined a step
+  int skipped = 0;      // samples skipped (sample = 2)
+  bool killWatch = false;  // window closed this step, watching for an ordered move
+  int departEpoch = 0;     // shuffle = 3: the last step this element left PE 1 after
+  bool skippedSample = false;  // shuffle = 3: skipped this interval's first AtSync
+  bool departing = false;  // shuffle = 3: moving, the iteration to finish on arrival
+
+  // Hot or cold this step. The hot half rotates by one element per step.
+  bool hot() const { return (thisIndex + resumes) % num_elements < num_elements / 2; }
+
+  // The element's measurement window, as the load database sees it: closed
+  // from its join until the step is handed back to it.
+  bool windowClosed()
+  {
+    CkLocRec* rec = getCkLocRec();
+    return rec->getLBMgr()->getLBDB()->LbObj(rec->getLdHandle())->hasJoinedStep();
+  }
+
+public:
+  Blk(int split_, int wait_, int sample_, int measure_)
+      : split(split_), wait(wait_), sample(sample_), measure(measure_),
+        stamp(thisIndex * 7 + 3), resumes(0)
+  {
+    usesAtSync = true;
+    usesAutoMeasure = (measure != 0);
+  }
+  Blk(CkMigrateMessage* m) : CBase_Blk(m) {}
+
+  void run()
+  {
+    runs++;
+    killWatch = false;
+    if (measure)
+    {
+      const double until = CkWallTimer() + (hot() ? 1e-3 : 1e-5);
+      while (CkWallTimer() < until) {}
+    }
+    if (shuffle == 3 && thisIndex == OBJS_PER_PE && CkMyPe() == 1)
+    {
+      const int epoch = getCkLocRec()->getLBMgr()->resumeEpoch();
+      if (epoch > departEpoch)
+      {
+        // The first iteration after a step: finished without a sample.
+        departEpoch = epoch;
+        skippedSample = true;
+        ResumeFromSync();
+        return;
+      }
+      if (skippedSample)
+      {
+        skippedSample = false;
+        departing = true;
+        CcdCallFnAfter(retryWait,
+                       new CkCallback(CkIndex_Blk::depart(), thisProxy[thisIndex]), 2);
+        return;
+      }
+    }
+    proceed();
+  }
+
+  // shuffle = 3: leave PE 1 with this iteration not yet counted there.
+  void depart()
+  {
+    selfMove = true;
+    mainProxy.departed();
+    migrateMe(2);
+  }
+
+  // shuffle = 3: the iteration in which this element moved, finished on arrival
+  // without a sample.
+  void finishUnsampled() { ResumeFromSync(); }
+
+  // The rest of an iteration, after the spin.
+  void proceed()
+  {
+    if (sample == 2 && thisIndex == OBJS_PER_PE && skipped < 2)
+      skipped++;
+    else if (sample)
+      AtSyncSample();
+    if (!split)
+    {
+      AtSync(wait);
+      return;
+    }
+    const AtSyncStatus s = AtSyncStart(wait);
+    if (s == AtSyncStatus::Blocked) return;
+    joined = (s == AtSyncStatus::Started);
+    if (joined && measure && _lb_args.lbAsync()) checkMeasuredLoad();
+    if (joined && !measure && _lb_args.lbAsync()) checkSetLoad();
+    if (joined && killStep && runs >= std::abs(killStep) && !killedHere)
+    {
+      ReadyMigrate(false);
+      killWatch = true;
+    }
+    thisProxy[thisIndex].waitForStep();
+  }
+
+  // Under +LBAsync the window closed at this element's join, inside the entry
+  // method that spun for its load: that spin is this round's load, and the
+  // balancer must see it.
+  void checkMeasuredLoad()
+  {
+    if (!hot()) return;
+    CkLocRec* rec = getCkLocRec();
+    LBObj* obj = rec->getLBMgr()->getLBDB()->LbObj(rec->getLdHandle());
+    LBRealType w, c;
+    obj->getTime(&w, &c);
+    const double seen = w * obj->sampleScale();  // as LBDatabase::GetObjData reports it
+    if (seen < 0.9e-3)
+      CkAbort("async_arrival: element %d spun 1 ms before joining step %d, but its load "
+              "reads %.3f ms",
+              thisIndex, runs, seen * 1e3);
+  }
+
+  // Under +LBAsync the window closed at this element's join, after
+  // UserSetLBLoad set its load: an element that does not measure itself has no
+  // entry timer, so nothing may be added to the load it set.
+  void checkSetLoad()
+  {
+    CkLocRec* rec = getCkLocRec();
+    LBObj* obj = rec->getLBMgr()->getLBDB()->LbObj(rec->getLdHandle());
+    LBRealType w, c;
+    obj->getTime(&w, &c);
+    const double seen = w * obj->sampleScale();  // as LBDatabase::GetObjData reports it
+    const double set = hot() ? 100.0 : 1.0;
+    if (seen != set)
+      CkAbort("async_arrival: element %d set its load to %g at its join in step %d, but it "
+              "reads %.9f",
+              thisIndex, set, runs, seen);
+  }
+
+  void waitForStep()
+  {
+    if (killWatch && getCkLocRec()->lbOrderedTo >= 0)
+    {
+      killWatch = false;
+      if (!killedHere)
+      {
+        killedHere = true;
+        mainProxy.died();
+        if (killStep > 0)
+        {
+          thisProxy[thisIndex].ckDestroy();
+          return;
+        }
+        // Elsewhere than ordered, with the window still closed: the ordered move
+        // stays buffered, and the element leaves when migrateMe's request runs.
+        // (Reopening the window first would release the ordered move as this
+        // entry returns, and the request would then move the element again.)
+        // The polling below follows the element.
+        const int ordered = getCkLocRec()->lbOrderedTo;
+        int to = 0;
+        while (to == CkMyPe() || to == ordered) to++;
+        selfMove = true;
+        migrateMe(to);
+        thisProxy[thisIndex].waitForStep();
+        return;
+      }
+      ReadyMigrate(true);  // the move leaves when this entry method returns
+    }
+    if (AtSyncStepInFlight())
+    {
+      // Through the proxy: the element may migrate before this fires.
+      CcdCallFnAfter(retryWait,
+                     new CkCallback(CkIndex_Blk::waitForStep(), thisProxy[thisIndex]), 1);
+      return;
+    }
+    // Under +LBAsync, the step is over but not yet handed back: the window stays
+    // closed until AtSyncWait. (Under the barrier it is never closed.)
+    if (joined && _lb_args.lbAsync() && !windowClosed())
+      CkAbort("async_arrival: a finished step reopened the measurement window before AtSyncWait");
+    AtSyncWait();
+  }
+
+  void ckJustMigrated() override
+  {
+    CBase_Blk::ckJustMigrated();
+    migrations++;
+    const bool balancerMove = !selfMove;
+    selfMove = false;
+    // Under +LBAsync the element joined (and closed its window) before the
+    // balancer moved it.
+    // The destination's database starts every element with its window open,
+    // so the closed state must have come across with it.
+    if (balancerMove && _lb_args.lbAsync() && !windowClosed())
+      CkAbort("async_arrival: migration reopened the measurement window");
+    if (departing)
+    {
+      departing = false;
+      thisProxy[thisIndex].finishUnsampled();
+    }
+  }
+
+  void UserSetLBLoad() override { setObjTime(hot() ? 100.0 : 1.0); }
+
+  void ResumeFromSync() override
+  {
+    if (stamp != thisIndex * 7 + 3)
+      CkAbort("async_arrival: element %d state corrupted across migration", thisIndex);
+    if (windowClosed())
+      CkAbort("async_arrival: the resume left the measurement window closed");
+    if (resumes >= runs)
+      CkAbort("async_arrival: element %d resumed twice in step %d", thisIndex, runs);
+    resumes++;
+    int r[3] = {resumes, -resumes, migrations};
+    contribute(3 * sizeof(int), r, CkReduction::max_int,
+               CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
+    if (shuffle == 1 || shuffle == 2)
+    {
+      const bool fromPe1 = thisIndex >= OBJS_PER_PE && thisIndex < 2 * OBJS_PER_PE;
+      int to = -1;
+      if (resumes == 5 && fromPe1) to = 0;
+      if (shuffle == 1 && resumes == 10 && (thisIndex == OBJS_PER_PE || thisIndex == OBJS_PER_PE + 1))
+        to = 1;
+      if (to >= 0 && to != CkMyPe())
+      {
+        selfMove = true;
+        migrateMe(to);
+      }
+    }
+  }
+
+  void pup(PUP::er& p) override
+  {
+    CBase_Blk::pup(p);
+    p | split;
+    p | wait;
+    p | sample;
+    p | measure;
+    p | stamp;
+    p | resumes;
+    p | runs;
+    p | migrations;
+    p | selfMove;
+    p | joined;
+    p | skipped;
+    p | killWatch;
+    p | departEpoch;
+    p | skippedSample;
+    p | departing;
+  }
+};
+
+#include "async_arrival.def.h"

@@ -150,6 +150,9 @@ public:
     checkBarrier();
   };
   void turnOff() { on = false; };
+  // The barrier fired on this PE and the step it started has not resumed its
+  // clients yet.
+  bool stepInFlight() const { return startedAtSync; }
 
   void resumeClients();
 
