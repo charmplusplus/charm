@@ -499,7 +499,13 @@ void TreeLB::recvLoadTokens(CkMessage* tokens)
 
 void TreeLB::objMovedIn(bool waitBarrier)
 {
-  if (!waitBarrier) CkAbort("TreeLB future migrates not supported\n");
+  if (!waitBarrier)
+    CkAbort("TreeLB does not support asynchronous arrivals (an element that joined "
+            "the step with AtSync(0) or AtSyncStart(0), such as an AMPI rank "
+            "migrating asynchronously); use a CentralLB balancer, given with "
+            "+balancer, such as MetisLB, RecBipartLB or GreedyRefineCentralGPULB. "
+            "GreedyLB, GreedyRefineLB, RefineLB, RandCentLB, DummyLB and RotateLB "
+            "are strategies of TreeLB\n");
 
   int level = 0;
   // Only arrivals this balancer ordered are reported here (CkLocMgr::emigrate marks
@@ -561,7 +567,9 @@ void TreeLB::lb_done()
   // that it's done. LBManager should take care of the rest.
   // not sure why this has to be called as entry method. but if not, it seems like
   // the last object to migrate in is not resumed
-  if (barrier_after_lb)
+  // syncResume read now, not at construction: CkLBSetAsync can turn it on
+  // (with +LBAsync) after the balancer exists.
+  if (barrier_after_lb || _lb_args.syncResume())
   {
     contribute(CkCallback(CkReductionTarget(TreeLB, resumeClients), thisProxy));
   }

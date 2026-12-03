@@ -20,7 +20,11 @@ class MetisLB : public CBase_MetisLB
 {
 public:
   MetisLB(const CkLBOptions&);
-  MetisLB(CkMigrateMessage* m) : CBase_MetisLB(m) { lbname = "MetisLB"; }
+  MetisLB(CkMigrateMessage* m) : CBase_MetisLB(m)
+  {
+    lbname = "MetisLB";
+    strategyOffThreadOk = true;  // as in the other constructor
+  }
 
 private:
   bool QueryBalanceNow(int step) override { return true; }

@@ -6,7 +6,8 @@
 /**
  * Two-level GPU-aware greedy-refine load balancer.
  *
- * Cross-group (per-GPU/per-process) balancing uses GPU load (gpuTime);
+ * Cross-group (per-GPU/per-process) balancing uses GPU load (gpuTime), or CPU
+ * load when no object has any GPU time in the step;
  * within-group (per-PE) balancing uses CPU load (wallTime).  See the header
  * for the full description.  Derived from GreedyRefineCentralLB
  * (jjgalvez@illinois.edu).
@@ -185,8 +186,8 @@ GreedyRefineCentralGPULB::GreedyRefineCentralGPULB(const CkLBOptions &opt): CBas
   // This balancer's cross-GPU stage balances on LDObjData::gpuTime, which is
   // filled in from CUPTI activity records -- a CUDA-only facility with no HIP
   // equivalent wired up yet. On HIP every object's gpuTime stays zero, so that
-  // stage sums zeros and only the within-group CPU pass does any work. Warn
-  // rather than balance silently on a dimension that is not being measured.
+  // stage balances CPU load as well. Warn rather than leave the GPU dimension
+  // unbalanced silently.
   // Printed even under quiet mode: it reports degraded behaviour, not a banner.
   if (CkMyPe() == 0)
     CkPrintf("CharmLB> Warning: GPU load measurement on HIP is not implemented "
@@ -289,6 +290,16 @@ double GreedyRefineCentralGPULB::fillData(LDStats *stats,
   double minSpeed  = DBL_MAX; double maxSpeed  = 0; double avgSpeed  = 0;
   double minOload  = DBL_MAX; double maxOload  = 0;
 
+#if CMK_CUDA
+  // The groups are balanced on GPU time. When no object has any this step
+  // (no kernels, or none measured), they are balanced on CPU time instead, as
+  // in a build without a GPU; otherwise every group's load would read zero and
+  // nothing would move between them.
+  bool gpuMeasured = false;
+  for (int i = 0; i < n_objs && !gpuMeasured; i++)
+    gpuMeasured = stats->objData[i].gpuTime > 0.0;
+#endif
+
   for (int pe=0; pe < n_pes; pe++) {
     GreedyRefineCentralGPULB::GProc &p = procs[pe];
     p.id = pe;
@@ -305,7 +316,8 @@ double GreedyRefineCentralGPULB::fillData(LDStats *stats,
         // bgload is the background GPU load (aggregated per group below).
         // cpuLoad is the background CPU/wall load, used for within-group
         // PE-level balancing; seed it with this PE's background walltime.
-        p.bgload = 0.0;
+        p.bgload = gpuMeasured ? 0.0 : stats->procs[pe].bg_walltime;
+        if (p.bgload > maxBGLoad) maxBGLoad = p.bgload;
         p.bg_walltime = stats->procs[pe].bg_walltime;
         p.cpuLoad = stats->procs[pe].bg_walltime;
       #endif
@@ -336,7 +348,7 @@ double GreedyRefineCentralGPULB::fillData(LDStats *stats,
 #if CMK_CUDA
       // GPU load is background for the PE's GPU group; CPU load is background
       // for the PE itself.
-      p.bgload  += oData.gpuTime;
+      p.bgload  += gpuMeasured ? oData.gpuTime : oData.wallTime;
       p.cpuLoad += oData.wallTime;
       if (p.bgload > maxBGLoad) maxBGLoad = p.bgload;
 #else
@@ -347,7 +359,7 @@ double GreedyRefineCentralGPULB::fillData(LDStats *stats,
     } else {
 #if CMK_CUDA
       // load -> GPU work (cross-group objective); cpuLoad -> CPU work (intra-group)
-      obj.load    = oData.gpuTime;
+      obj.load    = gpuMeasured ? oData.gpuTime : oData.wallTime * stats->procs[pe].pe_speed;
       obj.cpuLoad = oData.wallTime;
 #else
       obj.load    = oData.wallTime * stats->procs[pe].pe_speed;

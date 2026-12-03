@@ -95,11 +95,43 @@ public:
   void AsyncMigrate(bool use);
   bool isAsyncMigrate()   { return asyncMigrate; }
   bool isLBOrderedMigrate() { return lbOrderedMigrate; }
+  // A move recvMigrate posted to this PE's queue under +LBAsync, from the
+  // scheduler: taken now if the element may migrate, else left for its next
+  // safe point.
+  void takeDeferredMove(int toPe);
+  // Step of the balancer's move ledger this element's pending move is recorded
+  // in, or -1. Set in recvMigrate while a step is recording its moves; consumed
+  // by emigrate, which stamps the migration message so the destination knows
+  // whom to ack once the element registers there. Survives any deferral in
+  // between; never pupped (the message carries it instead).
+  int lbLedgerStep = -1;
+  // The destination of the move a balancer ordered for this element and the
+  // kind of arrival it counts it as (AtSync(0): one it does not hold its
+  // migration barrier for), from recvMigrate until emigrate takes the move.
+  // The kind is the one the element joined the ordering step with: by the time
+  // a buffered or posted move runs, the element may have joined a later step
+  // with a different waitForMigration. If the element is destroyed while the
+  // move is still to be made, the balancer is told (LBManager::OrderedMoveDropped)
+  // so that the destination stops waiting for it.
+  int lbOrderedTo = -1;
+  bool lbOrderedAsync = false;
+  int lbOrderedBy = -1;  // the ordering balancer's index in LBManager
+  // A move a balancer ordered, joined with waitForMigration, that is still
+  // waiting for this element's device-channel work (CkLocMgr::emigrate).
+  bool orderedMoveWaiting() const
+  {
+#if CMK_CUDA || CMK_HIP
+    return pendingMigrateTo != -1 && lbOrderedTo >= 0 && !lbOrderedAsync;
+#else
+    return false;
+#endif
+  }
   void ReadyMigrate(bool ready) { readyMigrate = ready; } ///called from user
   bool isReadyMigrate()	{ return readyMigrate; }
   bool checkBufferedMigration();	// check and execute pending migration
   int   MigrateToPe();
   inline void setMeasure(bool status) { enable_measure = status; }
+  inline bool isMeasured() const { return enable_measure; }
 #else
   void AsyncMigrate(bool use){};
 #endif

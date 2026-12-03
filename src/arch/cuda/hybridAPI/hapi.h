@@ -275,6 +275,21 @@ void hapiCuptiFinalize();
 uint64_t hapiCuptiPushObjCorrelation();
 void hapiCuptiPopObjCorrelation();
 
+struct LDObjHandle;  // lbdb.h
+// An object on this PE joined (or left) the current load balancing step. From
+// its join until its resume its kernels are left unattributed: under +LBAsync
+// it keeps running after it joins, and that work belongs to the next round,
+// not to the load being read (CkMigratable::lbSetMeasurementClosed). PE-local;
+// an arriving object states its own.
+void hapiCuptiObjectJoinedStep(const LDObjHandle& handle);
+void hapiCuptiObjectResumed(const LDObjHandle& handle);
+
+// Balancing steps overlap the application (+LBAsync): the round's records
+// are then flushed without CUPTI_ACTIVITY_FLAG_FLUSH_FORCED, which hands back
+// a buffer that still holds records CUPTI completes later -- from inside a
+// kernel launch on another PE, which is still running. Set by LBManager.
+void hapiCuptiSetAsyncLB(bool on);
+
 // Epoch a load balancer passes to hapiPrepareCuptiLoads: larger than any
 // epoch an application-level sampler will use, so an LB round always rebuilds
 // rather than reading a sampler's older loads.
@@ -288,6 +303,15 @@ void hapiPrepareCuptiLoads(uint64_t epoch = HAPI_CUPTI_EPOCH_LB_ROUND);
 void hapiProcessCuptiBuffers();
 void hapiNormalizeCuptiLoads();
 void hapiClearCuptiData();
+
+// A load balancing round is over on the calling PE: the next
+// hapiPrepareCuptiLoads, of the next round or of a sampler, builds again from
+// the records since this round's build. Called by every PE at the end of its
+// round, since without +LBSyncResume a PE can take its next sample before
+// another PE of its process ends the round; the first call resets the round's
+// build, and the others find it gone. The maps stay as built until the next
+// build, so a PE still reading them is not disturbed.
+void hapiCuptiRoundOver();
 
 // Arrival gate in front of hapiPrepareCuptiLoads for a load-balancing round.
 // Returns true to exactly one caller per epoch, once `expected` callers have

@@ -115,6 +115,14 @@ public:
   CkArrayIndex idx;    // Array index that is migrating
   CmiUInt8 id;         // ID of the elements with this index in this collection
   bool ignoreArrival;  // if to inform LB of arrival
+  // The balancer ordered this move but does not hold its migration barrier for
+  // the arrival (AtSync(0)); it counts such arrivals apart from the others.
+  bool asyncArrival = false;
+  // The source PE and balancer step of the move ledger this move is recorded
+  // in (LBManager::ledgerRecord), or -1: the destination acks the source once
+  // the element has registered.
+  int lbLedgerSrcPe = -1;
+  int lbLedgerStep = -1;
   int length;          // Size in bytes of the packed data
   int epoch;
   CmiUInt8 life;       // the element's life tag (CkLocEntry::life)
@@ -179,6 +187,9 @@ static inline CkGroupID CkCreatePropMap(void) { return CProxy_PropMap::ckNew(); 
 
 extern void _propMapInit(void);
 extern void _CkMigratable_initInfoInit(void);
+// Takes every balancer move posted to this PE's queue under +LBAsync and not
+// taken yet (CkLocRec::recvMigrate). LBManager::ResumeClients calls it.
+void CkTakePostedLBMoves();
 
 #include "cklocrec.h"
 
@@ -689,6 +700,9 @@ public:
   /// work that finds an element again after an asynchronous event (a device
   /// channel's completion, a migration deferred for it).
   CkLocRec* localRecord(CmiUInt8 id) const { return elementNrec(id); }
+  // Number of local elements in a load balancing step or stopped waiting for
+  // one (CkMigratable::lbStepHeld).
+  int lbStepHolds() const;
 
   // Interface used by external users:
   /// Home mapping. One home per element, computable from the index or from the id
