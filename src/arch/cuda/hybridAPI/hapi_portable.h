@@ -57,6 +57,8 @@ extern "C++" {
 #define hapiEventDisableTiming cudaEventDisableTiming
 
 #define hapiGetDeviceCount(devCount) cudaGetDeviceCount(devCount)
+#define hapiDeviceGetPCIBusId(busId, len, dev) cudaDeviceGetPCIBusId(busId, len, dev)
+#define hapiDeviceGetByPCIBusId(dev, busId) cudaDeviceGetByPCIBusId(dev, busId)
 
 #define hapiDeviceCanAccessPeer(canAccess, dev1, dev2) \
     cudaDeviceCanAccessPeer(canAccess, dev1, dev2)
@@ -208,6 +210,8 @@ static inline cudaError_t hapiFreeHost(void* ptr) {
 
 #define hapiSetDevice(dev) hipSetDevice(dev)
 #define hapiGetDeviceCount(devCount) hipGetDeviceCount(devCount)
+#define hapiDeviceGetPCIBusId(busId, len, dev) hipDeviceGetPCIBusId(busId, len, dev)
+#define hapiDeviceGetByPCIBusId(dev, busId) hipDeviceGetByPCIBusId(dev, busId)
 #define hapiDevAttrClockRate hipDeviceAttributeClockRate
 #define hapiDevAttrMultiProcessorCount hipDeviceAttributeMultiprocessorCount
 #define hapiDeviceGetAttribute(a,b,c) hipDeviceGetAttribute(a,b,c)

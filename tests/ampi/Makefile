@@ -13,6 +13,7 @@ DIRS = \
   collwake \
   collmatch \
   migrate_colls \
+  async_migrate \
   scan \
   waitall_ata \
   privatization \
@@ -89,6 +90,7 @@ RECONVERSE_NA += \
   waitall_ata \
   collmatch \
   migrate_colls \
+  async_migrate \
 
 endif
 endif

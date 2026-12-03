@@ -625,8 +625,9 @@ affected.
 A device send picks its transfer mode on the sender from the destination PE it
 believes in (`CkRdmaDeviceOnSender`, called from generated code with
 `lastKnown(index)`): same process means the receiver may read the sender's
-device pointer directly, same host means an IPC handle, anything else means the
-network. Today the receiver aborts when the process it runs in is not the one
+device pointer directly, same host means an IPC handle when the receiving
+process opened the sender's at startup (`+gpushm`, and the receiver sees the
+sender's GPU: `GPUManager::ipcPath`), anything else means the network. Today the receiver aborts when the process it runs in is not the one
 the sender assumed (`ckrdmadevice.C`, "Destination process does not match the
 one the sender determined. Please enable CMK_GLOBAL_LOCATION_UPDATE"), and the
 advice is stale: no arch header defines that flag. The reason the question is
