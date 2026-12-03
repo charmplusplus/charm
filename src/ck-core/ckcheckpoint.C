@@ -19,6 +19,7 @@ using std::ostringstream;
 #include "charm++.h"
 #include "ck.h"
 #include "ckcheckpoint.h"
+#include "cksyncbarrier.h"
 #include "memory-isomalloc.h"
 #include "CkCheckpoint.decl.h"
 
@@ -32,6 +33,16 @@ void noopit(const char*, ...)
 
 CkGroupID _sysChkptWriteMgr;
 CkGroupID _sysChkptMgr;
+
+// On this PE: migrateMe requests sent and handled, array elements sent and received.
+struct PeMigrations
+{
+  long long started = 0, finished = 0;
+};
+CkpvStaticDeclare(PeMigrations, peMigrations);
+void CkInitMigrationCounts() { CkpvInitialize(PeMigrations, peMigrations); }
+void CkMigrationStarted() { CkpvAccess(peMigrations).started++; }
+void CkMigrationFinished() { CkpvAccess(peMigrations).finished++; }
 
 struct GroupInfo
 {
@@ -227,9 +238,18 @@ private:
   int index = 0;
   bool inProgress = false;
 
-  const char* dirname;
+  std::string dirname;  // the message holding the parameter is freed after Checkpoint
   CkCallback cb;
   bool requestStatus;
+  long long lastFinished = -1;  // on node 0
+  double stepWaitSince = -1.0;  // on node 0: since when a balancing step holds the write
+  bool stepWaitReported = false;
+  double stepWaitDelayMs = 1.0;  // on node 0: until the next count while a step holds it
+
+  static void recount(void*, double)
+  {
+    CProxy_CkCheckpointMgr(_sysChkptMgr).CountMigrations();
+  }
 
 public:
   CkCheckpointWriteMgr() {}
@@ -246,13 +266,66 @@ public:
 
     if (writersPerNode > 0) numWriters = std::min(writersPerNode, nodeSize);
 
-    // Save params for future invocations and kick off the first numWriters PEs to start
-    // checkpointing
     this->dirname = dirname;
     this->cb = cb;
     this->requestStatus = requestStatus;
+    // The writes wait until no array element is inside a migration message or
+    // has a migrateMe request queued, since no PE would write it. This node's
+    // PEs count first once it has the request, so Write comes after it.
+    for (int pe = firstPE; pe < firstPE + nodeSize; pe++)
+      CProxy_CkCheckpointMgr(_sysChkptMgr)[pe].CountMigrations();
+  }
+
+  // On node 0: if all migrations started by this count had finished by the
+  // previous one, none was in progress between them (four-counter method).
+  // The write also waits while a load balancing step is in flight anywhere
+  // (counts[2], see CountMigrations), checking again after a delay that starts
+  // at a millisecond and doubles up to 100 ms: each check is a broadcast and a
+  // reduction over every PE, and traffic that never stops can keep quiescence
+  // detection -- which ends some balancers' steps (DistributedLB) -- from
+  // finding the quiet it needs.
+  void MigrationCounts(CkReductionMsg* m)
+  {
+    const long long* counts = (const long long*)m->getData();
+    const long long started = counts[0], finished = counts[1];
+    long long inStep = counts[2];
+    delete m;
+#if CMK_SHRINK_EXPAND
+    // The shrink/expand checkpoint is taken from inside a balancing step, by
+    // design: the step resumes from it after the restart.
+    if (pending_realloc_state == REALLOC_IN_PROGRESS) inStep = 0;
+#endif
+    if (inStep > 0)
+    {
+      lastFinished = -1;
+      const double now = CkWallTimer();
+      if (stepWaitSince < 0.0) stepWaitSince = now;
+      else if (!stepWaitReported && now - stepWaitSince > 10.0)
+      {
+        stepWaitReported = true;
+        CkPrintf("Checkpoint> waiting for a load balancing step in flight (%lld PEs "
+                 "and elements in it). A checkpoint started during a step is written "
+                 "after the step ends, so nothing the step needs may wait for the "
+                 "checkpoint: call AtSyncWait() (or ReadyMigrate(true), or CkStartLB) "
+                 "before waiting on it.\n", inStep);
+      }
+      CcdCallFnAfter(recount, nullptr, stepWaitDelayMs);
+      stepWaitDelayMs = std::min(2.0 * stepWaitDelayMs, 100.0);
+      return;
+    }
+    stepWaitSince = -1.0;
+    stepWaitDelayMs = 1.0;
+    stepWaitReported = false;
+    bool settled = started == lastFinished;
+    lastFinished = settled ? -1 : finished;
+    if (settled) thisProxy.Write();
+    else CProxy_CkCheckpointMgr(_sysChkptMgr).CountMigrations();
+  }
+
+  void Write()
+  {
     for (index = firstPE; index < firstPE + numWriters; index++)
-      CProxy_CkCheckpointMgr(_sysChkptMgr)[index].Checkpoint(dirname, cb, requestStatus);
+      CProxy_CkCheckpointMgr(_sysChkptMgr)[index].Checkpoint(dirname.c_str(), cb, requestStatus);
   }
 
   void FinishedCheckpoint()
@@ -262,7 +335,7 @@ public:
     // If there's another PE to kick off, do so
     if (index < firstPE + nodeSize)
     {
-      CProxy_CkCheckpointMgr(_sysChkptMgr)[index].Checkpoint(dirname, cb, requestStatus);
+      CProxy_CkCheckpointMgr(_sysChkptMgr)[index].Checkpoint(dirname.c_str(), cb, requestStatus);
       index++;
     }
     // If there isn't, then check if all the PEs are finished
@@ -287,8 +360,36 @@ public:
 	CkCheckpointMgr(CkMigrateMessage *m):CBase_CkCheckpointMgr(m) { }
 	void Checkpoint(const char *dirname, CkCallback cb, bool requestStatus = false);
 	void SendRestartCB(void);
+	void CountMigrations(void);
 	void pup(PUP::er& p){ p|restartCB; }
 };
+
+// Each PE counts in its own scheduler, after any entry method it is running,
+// so a migrateMe called after the contribute that led to the checkpoint is seen.
+//
+// It also counts its part in a load balancing step in flight: its AtSync
+// barrier fired and the step has not resumed its clients, or elements joined a
+// step or stopped waiting for one to be agreed. None of that is saved -- a
+// balancer's own step state would make it refuse every later step after a
+// restart, and an element stopped in AtSyncWait would never be resumed -- so
+// the write waits until no PE has any. Under +LBAsync an application can start
+// a checkpoint while its elements run through a step.
+void CkCheckpointMgr::CountMigrations(void)
+{
+  long long inStep = 0;
+#if CMK_LBDB_ON
+  CkSyncBarrier* barrier = CkSyncBarrier::object();
+  if (barrier && barrier->stepInFlight()) inStep++;
+  int i;
+  const int numGroups = CkpvAccess(_groupIDTable)->size();
+  CKLOCMGR_LOOP(inStep += mgr->lbStepHolds(););
+#endif
+  long long counts[3] = {CkpvAccess(peMigrations).started, CkpvAccess(peMigrations).finished,
+                         inStep};
+  contribute(sizeof(counts), counts, CkReduction::sum_long_long,
+             CkCallback(CkIndex_CkCheckpointWriteMgr::MigrationCounts(NULL),
+                        CProxy_CkCheckpointWriteMgr(_sysChkptWriteMgr)[0]));
+}
 
 // broadcast
 void CkCheckpointMgr::Checkpoint(const char *dirname, CkCallback cb, bool _requestStatus){

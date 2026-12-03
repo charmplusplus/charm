@@ -115,6 +115,14 @@ public:
   CkArrayIndex idx;    // Array index that is migrating
   CmiUInt8 id;         // ID of the elements with this index in this collection
   bool ignoreArrival;  // if to inform LB of arrival
+  // The balancer ordered this move but does not hold its migration barrier for
+  // the arrival (AtSync(0)); it counts such arrivals apart from the others.
+  bool asyncArrival = false;
+  // The source PE and balancer step of the move ledger this move is recorded
+  // in (LBManager::ledgerRecord), or -1: the destination acks the source once
+  // the element has registered.
+  int lbLedgerSrcPe = -1;
+  int lbLedgerStep = -1;
   int length;          // Size in bytes of the packed data
   int epoch;
   CmiUInt8 life;       // the element's life tag (CkLocEntry::life)
@@ -168,47 +176,6 @@ public:
   std::unordered_map<int, bool> dynamicIns;
 };
 
-#if CMK_CHARM4PY
-
-extern int (*ArrayMapProcNumExtCallback)(int, int, const int*);
-
-class ArrayMapExt : public CkArrayMap
-{
-public:
-  ArrayMapExt(void* impl_msg);
-
-  static void __ArrayMapExt(void* impl_msg, void* impl_obj_void)
-  {
-    new (impl_obj_void) ArrayMapExt(impl_msg);
-  }
-
-  static void __entryMethod(void* impl_msg, void* impl_obj_void)
-  {
-    // fprintf(stderr, "ArrayMapExt:: entry method invoked\n");
-    ArrayMapExt* obj = static_cast<ArrayMapExt*>(impl_obj_void);
-    CkMarshallMsg* impl_msg_typed = (CkMarshallMsg*)impl_msg;
-    char* impl_buf = impl_msg_typed->msgBuf;
-    PUP::fromMem implP(impl_buf);
-    int msgSize;
-    implP | msgSize;
-    int ep;
-    implP | ep;
-    int dcopy_start;
-    implP | dcopy_start;
-    GroupMsgRecvExtCallback(obj->thisgroup.idx, ep, msgSize, impl_buf + (3 * sizeof(int)),
-                            dcopy_start);
-  }
-
-  int procNum(int arrayHdl, const CkArrayIndex& element)
-  {
-    return ArrayMapProcNumExtCallback(thisgroup.idx, element.getDimension(),
-                                      element.data());
-    // fprintf(stderr, "[%d] ArrayMapExt - procNum is %d\n", CkMyPe(), pe);
-  }
-};
-
-#endif
-
 /*@}*/
 
 /**
@@ -220,6 +187,9 @@ static inline CkGroupID CkCreatePropMap(void) { return CProxy_PropMap::ckNew(); 
 
 extern void _propMapInit(void);
 extern void _CkMigratable_initInfoInit(void);
+// Takes every balancer move posted to this PE's queue under +LBAsync and not
+// taken yet (CkLocRec::recvMigrate). LBManager::ResumeClients calls it.
+void CkTakePostedLBMoves();
 
 #include "cklocrec.h"
 
@@ -721,8 +691,18 @@ public:
   /// The id of an element of this manager's primary array, from its payload (used
   /// for load balancer object ids; CkArray::makeID gives the per-array id).
   ck::ObjID makeID(CmiUInt8 eid) const { return ck::ObjID(collectionNumber, eid, wideCollection); }
+  /// The load balancer's id for an element (out of line: user code is compiled without CMK_GLOBAL_LOCATION_UPDATE).
+  CmiUInt8 lbObjID(CmiUInt8 eid) const;
 
   CkLocRec* registerNewElement(const CkArrayIndex& idx);
+
+  /// The record of local element id, or NULL if it is not on this PE: for runtime
+  /// work that finds an element again after an asynchronous event (a device
+  /// channel's completion, a migration deferred for it).
+  CkLocRec* localRecord(CmiUInt8 id) const { return elementNrec(id); }
+  // Number of local elements in a load balancing step or stopped waiting for
+  // one (CkMigratable::lbStepHeld).
+  int lbStepHolds() const;
 
   // Interface used by external users:
   /// Home mapping. One home per element, computable from the index or from the id
@@ -770,6 +750,17 @@ public:
     }
     const int pe = cache->getPe(id);
     if (ck::objid::_objidDiag && pe == -1) ck::objid::locTable().counters().missNoLocation++;
+    return pe;
+  }
+  /// whichPe(idx); on a miss for an index with an id, also ask the home (once per
+  /// process) so that a later lookup has the answer. A send to an element that lives
+  /// at its home is delivered there directly and never brings this PE its location.
+  /// An index without an id is asked for by the send itself (bufferForLocation).
+  int whichPeOrRequest(const CkArrayIndex& idx)
+  {
+    const int pe = whichPe(idx);
+    CmiUInt8 id;
+    if (pe == -1 && lookupID(idx, id)) return requestLocation(id);
     return pe;
   }
 

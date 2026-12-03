@@ -3398,6 +3398,16 @@ option to specify the load balancing strategy to use. Metabalancer
 relies on the AtSync() calls specified in Section :numref:`lbarray`
 to collect load statistics.
 
+On a GPU build, *+MetaLBGpuTrigger* makes Metabalancer decide from the
+device loads instead: it balances when the most loaded device carries
+more than *+MetaLBGpuTolerance* ``<ratio>`` (default 1.1) times the mean
+device load. The loads are sampled through ``AtSyncSample()``, which an
+element calls every few iterations; every element calls
+``AtSyncStart()``/``AtSyncWait()`` every iteration, and once an
+imbalance is seen all elements join the step at the same iteration,
+agreed among the PEs before anyone joins. ``AtSyncStart()`` returns
+``Blocked`` while that agreement is in progress.
+
 *+MetaLBModelDir* ``<path-to-model>`` can be used to invoke the
 Metabalancer feature to automatically decide which load balancing
 strategy to invoke. A model trained on a generic representative load
@@ -3478,6 +3488,117 @@ The detailed APIs of these two methods are described as follows:
    barrier at load balancing time (see example here
    :numref:`lbexample`).
 
+   A program can also decide when a step starts. ``TurnManualLBOn()``
+   puts the calling PE in manual mode and ``TurnManualLBOff()`` takes it
+   out; the mode is per PE, and called from an initproc, before the load
+   balancing manager exists, they set the mode the PEs start in. In
+   manual mode ``AtSync()`` does not start a step: the element waits
+   until the program calls ``CkStartLB()``, and the first such
+   ``AtSync()`` in a process prints a warning saying so. With TreeLB and the
+   centralized balancers one call on any PE starts a step on every PE;
+   a distributed balancer (DistBaseLB) acts on the calling PE only, so
+   every PE must call it. When the step ends, every element with
+   ``usesAtSync`` set is resumed, including one that has not called
+   ``AtSync()`` yet, whose later ``AtSync()`` then waits for the next
+   ``CkStartLB()``; call ``CkStartLB()`` only after every element has
+   reached ``AtSync()``, for example from a reduction. ``CkStartLB()``
+   aborts when no balancer is loaded or the loaded one does not support
+   it, and does nothing while the balancer's start is turned off. With
+   *+MetaLB*, ``AtSync()`` resumes the element directly while
+   MetaBalancer decides no step is due, whatever the mode. A disk
+   checkpoint records each PE's mode and a restart restores it; a
+   restart on a different number of PEs gives every PE the mode PE 0
+   had.
+
+   ``AtSync()`` is two calls made back to back, which an element can
+   also make itself, with work of its own in between:
+
+   -  ``AtSyncStart()`` joins the balancing step if one is due and
+      returns what it did: ``AtSyncStatus::Continue`` (no step at this
+      call), ``AtSyncStatus::Started`` (it joined the step) or
+      ``AtSyncStatus::Blocked`` (MetaBalancer has not yet decided when
+      to balance; the element is stopped, must not iterate, and is
+      resumed through ``ResumeFromSync()`` -- or joined to the step for
+      it -- once that is decided).
+
+   -  ``AtSyncWait()`` stops the element until the step it joined is
+      over and then calls ``ResumeFromSync()``; if it joined no step, or
+      the step is already over, it calls ``ResumeFromSync()`` at once.
+      Either way the element is resumed exactly once per step.
+
+   Every ``AtSyncStart()`` must be followed by an ``AtSyncWait()``
+   before the next one; calling ``AtSyncStart()`` while the element's
+   previous step is still in flight aborts. (``AtSync()`` keeps its old
+   meaning: an element that calls it again before the step's resume
+   joins the next step as well.) ``AtSyncStepInFlight()`` tells an
+   element whether it still owes ``AtSyncWait()`` to a step, including
+   one it was joined to after ``AtSyncStart()`` returned ``Blocked``,
+   and ``AtSyncPending()`` whether its next ``AtSyncStart()`` will join
+   a step -- or stop at one whose iteration MetaBalancer is still
+   agreeing, from which the element can be joined -- so that work needed
+   only before a migration (draining device streams, say) can be skipped
+   otherwise.
+
+   Without *+LBAsync* a joined element still waits for the step: the
+   step finishes only after every element has joined, as with
+   ``AtSync()``, and the work between the two calls runs before that.
+   With *+LBAsync* -- or ``CkLBSetAsync(true)``, called from a main
+   chare before the first step -- ``AtSyncStart()`` returns once the
+   element has joined, and the element keeps running while the strategy
+   decides and the migrations proceed: an element can be migrated at
+   any entry method boundary after it joins, so its pup routine must be
+   valid there, or it must narrow the window with
+   ``ReadyMigrate(false)`` (``AtSyncWait()`` opens it again).
+   ``AtSyncWait()`` then waits until every migration of the step, on
+   every PE, is over. Code written to the split calls is correct with
+   or without *+LBAsync*; the option decides only whether the work
+   between them overlaps the step. Under *+LBAsync* an element's load is
+   measured from the end of one step to its join of the next; the work
+   it does between its join and its resume is not billed to it, and the
+   load balancer scales its measured load to the time it was active.
+   A disk checkpoint keeps the mode: a restarted run balances
+   asynchronously if the checkpointed run did, whether it was set by
+   *+LBAsync* or by ``CkLBSetAsync``, and *+LBAsync* on the restart's
+   command line turns it on in any case.
+
+   A balancer whose step ends by quiescence detection, such as
+   DistributedLB, finishes its step under *+LBAsync* only once the
+   application has gone quiet, for example with its elements stopped in
+   ``AtSyncWait()``.
+
+   An element that joins with ``AtSync(0)`` or ``AtSyncStart(0)`` (an
+   AMPI rank migrating asynchronously, for one) is an asynchronous
+   arrival wherever the step moves it: the balancer does not hold its
+   destination's resume for it, and the element is resumed on arrival if
+   the destination has already resumed the step. TreeLB, the default
+   balancer, does not support such arrivals and stops with an error; use
+   a balancer derived from CentralLB, given with *+balancer*: MetisLB,
+   RecBipartLB or GreedyRefineCentralGPULB in the default build. The
+   names GreedyLB, GreedyRefineLB, RefineLB, RandCentLB, DummyLB and
+   RotateLB select strategies of TreeLB, not CentralLB balancers.
+
+   On a GPU build without *+LBSyncResume*, an element that joined with
+   ``waitForMigration`` and that the step orders to move stays stopped
+   while the move waits for the element's own device-channel work (a put
+   waiting for credit, for one): it is handed the step back where it
+   lands, not on the PE it leaves. So a receiver must not wait for a
+   message from such an element before calling ``release()`` on the
+   channel that element is putting into.
+
+   A disk checkpoint (``CkStartCheckpoint``) started while a load
+   balancing step is in flight on any PE -- possible under *+LBAsync*,
+   where elements keep running through a step -- waits until the step is
+   over everywhere, so an element that has not joined the step yet holds
+   the checkpoint until it does. Since the checkpoint is written after the
+   step ends, nothing the step needs may wait for the checkpoint: an
+   element that waits for the checkpoint's callback calls
+   ``AtSyncWait()`` first (or reopens its window with
+   ``ReadyMigrate(true)``, if it closed it), every element that the step
+   waits for joins it before waiting on the checkpoint, and in manual
+   mode ``CkStartLB()`` is called before. Otherwise the step and the
+   checkpoint wait for each other; after ten seconds the checkpoint says
+   that it is waiting for a step.
+
    .. note:: In AtSync mode, Applications that use dynamic insertion or
 	     deletion of array elements must not be doing so when any element
 	     calls ``AtSync()``. This is because AtSync mode requires an
@@ -3497,12 +3618,20 @@ The detailed APIs of these two methods are described as follows:
 	     and ``ResumeFromSync()``. PEs finish a step at different times, and
 	     an element that arrives on a PE still in a step is resumed with that
 	     PE's elements, so it receives a ``ResumeFromSync()`` it did not ask
-	     for. There is currently no notification that every PE has resumed,
+	     for, unless that step already resumed it on the PE it left. There is currently no notification that every PE has resumed,
 	     so a program that mixes ``migrateMe()`` with load balancing must
 	     keep the two apart by its own synchronization, for example a
 	     reduction after ``ResumeFromSync()`` before any element moves (see
 	     issue #4195). Outside a step, that is after such a reduction and
 	     before the next ``AtSync()``, ``migrateMe()`` is fully supported.
+
+	     Under *+LBAsync* elements keep running through a step, so one
+	     may be deleted during it. A balancer derived from CentralLB, and
+	     a DistBaseLB balancer under *+LBSyncResume* (which *+LBAsync*
+	     implies), then drop the move ordered for it, and its destination
+	     stops waiting for it; the other balancers stop with an error.
+	     Inserting elements during a step is still not supported, under
+	     *+LBAsync* or not.
 
 #. **Periodic load balancing mode**: This mode uses a timer to perform
    load balancing periodically at a user-specified interval. In order
@@ -3746,6 +3875,31 @@ Below are the descriptions about the compiler and runtime options:
         force a global barrier on all processors to make sure that
         processors can only resume computation after migrations are
         completed on all processors.
+
+   -  | *+LBAsync*
+      | ``AtSyncStart()`` returns once the element has joined the step,
+        and the element keeps running while the step proceeds;
+        ``AtSyncWait()`` waits for the step's migrations on every PE
+        (see Section :numref:`lbarray`). Implies *+LBSyncResume* and
+        *+LBPeerDecision* (unless ``CHARM_LB_ASYNC_NO_PEER_DECISION=1``
+        is set in the environment). Under +LBSyncResume a distributed
+        balancer's step ends once every migration it ordered has been
+        acknowledged by the element's registration at its destination;
+        a move still outstanding after two minutes (ten seconds with
+        *+LBDebug*) is reported by name.
+
+   -  | *+LBPeerDecision*
+      | A centralized balancer sends each PE only the moves it is the
+        source of, down a tree, instead of broadcasting the whole
+        decision. Spans of at most *+LBScatterThreshold* ``<n>`` PEs
+        (default 32) get it by broadcast anyway.
+
+   -  | ``CHARM_LB_HELPER=near|<cpulist>|1`` (environment, Linux)
+      | Runs the round's CUPTI load build and, for a balancer that allows
+        it (MetisLB), the centralized strategy on a helper thread per
+        process, pinned to the given cores, so the PE keeps scheduling
+        meanwhile. ``CHARM_LB_CUPTI_OFFTHREAD`` and
+        ``CHARM_LB_STRATEGY_THREAD`` turn on one job each.
 
    -  | *+LBOff*
       | This option turns off load balancing instrumentation of both CPU
@@ -4308,6 +4462,98 @@ Advanced Programming Techniques
 
 Optimizing Entry Method Invocation
 ----------------------------------
+
+.. _choosingcomm:
+
+Choosing How to Communicate
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Charm++ offers several ways to move data between objects. Which one is
+fastest depends on the size of the data, on whether the data must start or
+end in a buffer of your own, and on whether the same transfer repeats between
+the same partners. Start from the data and where it has to go.
+
+Many of the thresholds below are set by the *eager limit*. A message up to
+that size is sent in one step and lands in a receive buffer that the runtime
+system already holds. A larger message pays a rendezvous: a handshake between
+the two sides before the data moves. On reconverse builds with LCI, the eager
+limit is the LCI packet size less 76 bytes, which is 8116 bytes by default.
+
+The times quoted are one-way latencies between two nodes, one process on
+each, measured in November 2026 on two clusters with reconverse and LCI:
+Anvil (HDR100 InfiniBand) and Delta (HPE Slingshot-11). Other machines give
+other numbers. The choices below were the same on both clusters, except where
+a threshold is given for each.
+
+Data up to the eager limit, data sent once, or partners that change
+   Use **marshalled parameters**, that is, plain entry methods. An 8-byte
+   message takes 3.0 us on Anvil and 3.8 us on Delta, and 0.5 us between
+   PEs of one process, where a pointer is passed and nothing is copied.
+   Marshalled parameters also carry pointer-based and variable-length data,
+   through PUP (:numref:`sec:pup`). Above the eager limit a plain send pays
+   the rendezvous: a 16 KiB message takes 9.9 us on Anvil and 17.6 us on
+   Delta.
+
+Data you want to keep, modify or forward after it arrives
+   Use **a message** (a ``CMessage_`` class, :numref:`messages`). The
+   receiver owns a message: it can keep it, write into it, send it on, or
+   free it. Marshalled parameters belong to the runtime system (see the
+   rules below).
+
+A source buffer above the eager limit that you can leave untouched until the runtime system is done with it
+   Use the **Zero Copy Entry Method Send API**: a ``nocopy`` parameter,
+   passed as ``CkSendBuffer(ptr, callback)`` (:numref:`nocopyapi`). It
+   saves the sender's copy into a message, at the cost of a callback and a
+   round trip. Below the eager limit it is 3 to 4 times slower than a plain
+   send (8 B: 10.2 us on Anvil, 13.4 us on Delta).
+   Above it, it takes 0.84 to 0.96 times as long as a plain send on Delta
+   from 16 KiB to 1 MiB, where a rendezvous costs more, and 1.06 to 1.22
+   times as long on Anvil. Between PEs of one process it copies the data
+   once, where a plain send passes a pointer.
+
+The receiver can choose where the data goes only after seeing the message
+   Use the **Zero Copy Entry Method Post API**: a ``nocopypost``
+   parameter, with ``CkPostBuffer`` and ``CkMatchBuffer`` or a post entry
+   method (:numref:`nocopyapi`). The data lands in the receiver's buffer, at
+   the cost of a round trip for the metadata. It costs about what the Send
+   API costs.
+
+Data that must start and end in buffers of your own, sent repeatedly between the same partners
+   Use the **Zero Copy Direct API**: ``CkNcpyBuffer`` objects with ``get``
+   or ``put`` (:numref:`nocopyapi`), with the buffer handles exchanged once.
+   Against sending a message and copying the data out of it, a put is
+   faster from 16 KiB on Delta (1.45 times at 16 KiB, 2.31 times at 1 MiB,
+   3.46 times at 16 MiB) and from 64 KiB on Anvil (1.33 times at 64 KiB,
+   1.69 times at 1 MiB, 2.30 times at 16 MiB). At 4 KiB and below a message
+   is faster (8 B: a put takes 7.4 us against 3.8 us for a message on
+   Delta), because the receiver learns of a put only through an
+   acknowledgement that follows it. Get and put cost about the same.
+
+GPU buffers
+   For a single transfer, use a ``nocopydevice`` parameter with
+   ``CkDeviceBuffer`` (:numref:`sec-gpu`). It moves the data from device to
+   device without staging it through host memory where the hardware allows.
+   For transfers repeated between the same partners, use a
+   ``CkChannel`` (:numref:`gpuchannels`), which sets up the destination
+   once instead of for every transfer.
+
+The following rules apply whichever call you use.
+
+- **Do not modify or keep marshalled parameters.** Entry methods with
+  marshalled parameters are ``nokeep`` (:numref:`attributes`): the runtime
+  system owns the buffer, frees it when the method returns, and for a
+  broadcast hands the same buffer to every receiver in the process. Copy
+  what you need to keep, or use a message if you need to own the data.
+- **The kind of chare does not matter for speed.** Sends to chares, groups,
+  node groups and array elements differ by 3% or less. Choose the kind by
+  design.
+- **Between processes on one host, run with** ``+ipc`` (:numref:`shmem`).
+  Messages up to the IPC cutoff (32 KiB by default, set with
+  ``++ipccutoff``) are 3 to 9 times faster: 8 B goes from 3.08 to 1.00 us on
+  Anvil, and 16 KiB from 15.2 to 1.9 us on Delta. A larger message goes
+  through the network card (64 KiB takes 17.4 us on Delta). The zero copy
+  APIs gain less from ``+ipc``.
+
 
 .. _messages:
 
@@ -5928,7 +6174,10 @@ parameters present inside each array element of the ``CkNcpyBufferPost`` array. 
 registration mode is unassigned by the user, the default ``CK_BUFFER_REG`` regMode is used. Similarly, when
 the de-registration mode is unassigned by the user, the default ``CK_BUFFER_DEREG`` deregMode is used.
 It is important to ensure that the ``CkMatchBuffer`` call is made after setting the ``regMode`` and/or ``deregMode``
-parameters.
+parameters. A posted buffer is registered for each message it receives, in a handle that the runtime
+system keeps to itself, and the RTS releases that registration once the message has arrived, whatever the
+``deregMode``: no handle exists through which a registration kept with ``CK_BUFFER_NODEREG`` could
+be reused or released.
 
 For the entry method ``foo`` specified with a nocopypost specifier, the resulting post entry method defined
 in the .C file will be:
@@ -5941,10 +6190,13 @@ in the .C file will be:
 
      ncpyPost[0].deregMode = CK_BUFFER_DEREG; // specify the deregMode for the 0th pointer
 
-     CkMatchBuffer(ncpyPost, 0, 22);
+     myTag = CkNewPostTag(); // myTag is a member of the chare
+
+     CkMatchBuffer(ncpyPost, 0, myTag);
    }
 
-As seen in the above example, the ``CkMatchBuffer`` call associates the 0th source buffer with tag 22.
+As seen in the above example, the ``CkMatchBuffer`` call associates the 0th source buffer with the tag ``myTag``,
+which ``CkNewPostTag`` (described below) returned.
 It has the following signature:
 
 .. code-block:: c++
@@ -5958,18 +6210,18 @@ Post Entry Method. The second parameter is the index of the nocopypost buffer am
 in the entry method, starting with 0. For example, for 1 nocopypost buffer sent in the entry method, the index will
 always be 0. For 2 nocopypost buffers, the index will be 0 for the first buffer and 1 for the second buffer. For n
 buffers, it will be 0 for the first buffer, 1 for the second buffer, 2 for the third buffer up to (n-1) for the nth buffer.
-The third parameter is a user provided integer tag (22 in this case), used to associate the 0th source buffer of this
-entry method with tag 22.
+The third parameter is an integer tag (``myTag`` in this case), used to associate the 0th source buffer of this
+entry method with that tag.
 
-In order to post a buffer when ready, the user has to also call ``CkPostBuffer`` with the same tag (22) to associate
-the tag (22) with a receiver or destination buffer. As mentioned earlier, this function can be called at any time the user
+In order to post a buffer when ready, the user has to also call ``CkPostBuffer`` with the same tag (``myTag``) to associate
+the tag with a receiver or destination buffer. As mentioned earlier, this function can be called at any time the user
 is ready to post a buffer. The following code illustrates the usage of ``CkPostBuffer``, which is called in a function
 when the user is ready to supply a destination buffer.
 
 .. code-block:: c++
 
    void readyToPost() {
-     CkPostBuffer(myBuffer, mySize, 22);
+     CkPostBuffer(myBuffer, mySize, myTag);
    }
 
 As seen in the above example, the ``CkPostBuffer`` call has the following signature:
@@ -5984,12 +6236,27 @@ The first parameter is the destination buffer pointer where the user wants the s
 is the size of the destination buffer. This size must be smaller than or equal to the size of the source buffer; a larger posted
 size aborts the run. When it is smaller, only that many bytes are transferred, and the size argument of the regular entry method
 still carries the sender's size, so the receiver must use its own record of what it posted (see issue #3989).
-The third parameter is the same user provided integer tag (22 in this case) that was used in the corresponding ``CkMatchBuffer``
+The third parameter is the same integer tag (``myTag`` in this case) that was used in the corresponding ``CkMatchBuffer``
 call inside the Post Entry Method.
 
-It is important to associate a unique tag with the ``CkMatchBuffer`` and ``CkPostBuffer`` calls for a single buffer on that PE.
-Using the same tag on the PE when the RDMA transfer is in progress triggers an abort from the runtime system because
-the same tag cannot be used to denote two different buffers in the internal PE-level data structures.
+The runtime system keeps the tags in tables per PE that every chare and library on the PE shares, so a tag must be
+unique among all of them while its transfer is in progress. A second ``CkMatchBuffer``, or a second ``CkPostBuffer``,
+with a tag that is in use aborts the run. A ``CkMatchBuffer`` and a ``CkPostBuffer`` with the same tag are paired even
+when they come from different chares, and the data then lands in the other chare's buffer. A constant tag is therefore
+safe only while one chare on the PE uses it.
+
+``CkNewPostTag`` returns a tag that no earlier call on the PE has returned:
+
+.. code-block:: c++
+
+   int CkNewPostTag();
+
+It hands out the negative tags in turn, CkIO takes its tags from it too, and a tag comes back only after about two
+billion calls on the PE. The chare keeps the tag, as ``myTag`` above, until it has made both calls with it, and needs
+one tag for each buffer in transfer. When the buffer is posted before the data arrives, the chare takes the tag before
+``CkPostBuffer`` and passes the same tag to ``CkMatchBuffer`` in the Post Entry Method. A tag that the application
+picks itself must be 0 or more and unique on the PE, for example a separate offset for each collection plus the
+element's index.
 
 After the execution of the Post Entry Method with the ``CkMatchBuffer`` calls and corresponding ``CkPostBuffer`` calls,
 the regular entry method is executed to signal the completion of all zero copy transfers into the posted receiver buffers.
@@ -6020,21 +6287,23 @@ In the .C file, we define a post entry method and a regular entry method:
 
     ncpyPost[0].regMode = CK_BUFFER_UNREG;
     ncpyPost[0].deregMode = CK_BUFFER_DEREG;
-    CkMatchBuffer(ncpyPost, 0, 60);
+    myTag1 = CkNewPostTag();
+    CkMatchBuffer(ncpyPost, 0, myTag1);
 
     ncpyPost[1].regMode = CK_BUFFER_PREREG; // myBuffer2 is allocated using CkRdmaAlloc
     ncpyPost[1].deregMode = CK_BUFFER_NODEREG;
-    CkMatchBuffer(ncpyPost, 1, 61);
+    myTag2 = CkNewPostTag();
+    CkMatchBuffer(ncpyPost, 1, myTag2);
   }
 
   void otherFn1() {
     // somewhere else in the code
-    CkPostBuffer(myBuffer1, mySize1, 60);
+    CkPostBuffer(myBuffer1, mySize1, myTag1);
   }
 
   void otherFn2() {
     // somewhere else in the code
-    CkPostBuffer(myBuffer2, mySize2, 61);
+    CkPostBuffer(myBuffer2, mySize2, myTag2);
   }
 
   // regular entry method
@@ -6061,7 +6330,8 @@ Similar to the PE-level API, it is important to associate a unique tag with the
 ``CkMatchNodeBuffer`` and ``CkPostNodeBuffer`` calls for a single buffer on that node.
 Using the same tag on the node when the RDMA transfer is in progress triggers an abort
 from the runtime system because the same tag cannot be used to denote two different buffers
-in the internal node-level data structures.
+in the internal node-level data structures. ``CkNewPostTag`` keeps tags unique only on a PE,
+so it is not for the node-level calls.
 
 Similar to the Zero Copy Entry Method Send API, it should be noted that calls to
 entry methods with nocopypost specified parameters are currently supported for
@@ -7196,6 +7466,47 @@ be called multiple times with only the first having any effect until
 
 If you do not specify one, the system will choose a processor to create
 an array element on based on the current map object.
+
+``insert(...)`` is asynchronous: it sends a message to the processor that
+will hold the element, and the constructor runs when that message is
+delivered. ``doneInserting()`` does not wait for the constructors. What the
+array may be used for, and when, follows from three rules:
+
+- A message to a single element may be sent at any time. It is kept until
+  the element exists.
+- A broadcast to the array reaches an inserted element if it is sent after
+  the ``insert(...)`` call, by a chare that knows the call was made, even
+  when the constructor runs later: the runtime keeps the broadcast and
+  delivers it when the element is constructed. A broadcast that reached the
+  inserting processor before the ``insert(...)`` call does not reach the
+  element, and one sent before the call may or may not, since broadcasts can
+  arrive out of order. Therefore send the first broadcast only after every
+  ``insert(...)`` call has been made. The runtime keeps a broadcast for
+  elements not yet constructed for at least one minute after it was sent.
+- A reduction over the array does not start on a processor until
+  ``doneInserting()`` has arrived there, and it waits for every element
+  whose ``insert(...)`` call preceded it. Therefore call ``doneInserting()``
+  only after every ``insert(...)`` call has been made. Elements may then
+  contribute from their constructors.
+
+When one chare makes all the ``insert(...)`` calls, as in the code above,
+calling ``doneInserting()`` and broadcasting after the loop satisfies these
+rules. When chares on several processors insert, for example when each
+element of one array inserts an element of another, no single processor
+knows when the last ``insert(...)`` call has been made, and the program must
+arrange it. The usual way is for every inserting chare to contribute to a
+reduction after its ``insert(...)`` calls; the reduction's target calls
+``doneInserting()`` and starts the first broadcast. To wait until the
+elements have been constructed as well, set an initialization callback with
+``CkArrayOptions::setInitCallback``, or have the new elements contribute to
+a reduction from their constructors. Quiescence detection (see
+:numref:`sec:qd`) also works, at the cost of waiting for the whole program.
+
+A broadcast started from the constructor of one of the new elements, or from
+a callback that such a constructor passes to a library, breaks the rule for
+broadcasts: it follows only that element's own ``insert(...)`` call, and an
+element that another processor inserts after the broadcast arrives there
+never receives it.
 
 A demonstration of dynamic insertion is available:
 ``examples/charm++/hello/fancyarray``
@@ -8970,7 +9281,9 @@ The API to checkpoint the application is:
 The string ``dirname`` is the destination directory where the checkpoint
 files will be stored, and ``cb`` is the callback function which will be
 invoked after the checkpoint is done, as well as when the restart is
-complete. If ``CkStartCheckpoint`` is called again before ``cb`` has
+complete. The checkpoint is written once no array element is migrating,
+so an element that called ``migrateMe`` before ``CkStartCheckpoint`` is
+written on its new PE. If ``CkStartCheckpoint`` is called again before ``cb`` has
 been called, the new request may be silently dropped. When the
 optional parameter ``requestStatus`` is true, the callback ``cb`` is
 sent a message of type ``CkCheckpointStatusMsg`` which includes an
@@ -9992,6 +10305,68 @@ Examples using CUDA and HAPI can be found under
 ``examples/charm++/cuda``. Codes under ``#ifdef USE_WR`` use the
 ``hapiWorkRequest`` scheme, which is now deprecated.
 
+Completion order and detection
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A callback given to ``hapiAddCallback`` runs once all the work queued on its
+stream before the call has completed. Callbacks on one stream run in the
+order they were added. Callbacks on different streams run in the order their
+work completes, not in the order they were added: a callback does not wait
+for a long kernel on another stream. Earlier versions ran a PE's callbacks in
+the order they were added, across all its streams.
+
+The runtime detects a completion in one of two ways:
+
+- **an event query**: an event is recorded on the stream, and the scheduler
+  queries it in each pass, one driver call for each stream with work pending;
+- **a pinned flag**: the stream writes a sequence number into pinned host
+  memory, and the scheduler reads it with no driver call. The write adds 5-6
+  microseconds to the completion (NVIDIA A40).
+
+Event queries cost when the PE has other work while completions are pending,
+as in an over-decomposed application: each query in the scheduler's poll
+delays that work. A flag costs when the PE only waits for the completion,
+since its write is then on the critical path. On CUDA the runtime uses flags,
+for the over-decomposed case; on HIP it uses event queries. With
+``+gpuflagpolls N`` it chooses per completion, from how often the PE has been
+polling: a flag while it made fewer than ``N`` polls per completion over its
+last 64 completions (it had other work), an event query otherwise. These
+options change the detection:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Option
+     - Effect
+   * - ``+gpueventquery``
+     - An event query for every completion (the default on HIP).
+   * - ``+gpuflags``
+     - A pinned flag for every completion (the default on CUDA).
+   * - ``+gpuflagpolls N``
+     - Choose per completion: a pinned flag while the PE makes fewer than
+       ``N`` polls per completion, an event query otherwise.
+   * - ``+gpuflagmemset``
+     - Write the flag with a memset (the default on CUDA; on HIP, after an
+       event record).
+   * - ``+gpuflagkernel``
+     - Write the flag with a one-thread kernel that stores it after a
+       system-scope fence (the default on HIP).
+   * - ``+gpustreamwrite``
+     - Write the flag with the driver's stream memory operation. For
+       comparison only: it can deadlock when processes wait on each other's
+       IPC events.
+   * - ``+gpucompletionstats``
+     - Print, per PE at exit, how many completions were detected each way.
+
+When the callback runs, another process or the network may read what the
+stream's work wrote. With an event query the callback runs once CUDA reports
+the work complete. For a CUDA flag written by a memset, CUDA documents only
+stream order: that a reader in another process or on the network then finds
+the work's writes is observed, by Charm++'s device-channel tests, not
+documented. The flag kernel's fence is documented for its own thread's
+writes, and the stream orders the earlier work before the kernel.
+
 Streams: create your own, non-blocking
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -10239,6 +10614,12 @@ device IPC events per PE (default is 16). The size and pool options are
 parsed but ignored, with a note printed on PE 0, unless ``+gpushm`` is also
 given.
 
+At startup each process opens the IPC handles of the other processes on its
+host, if it sees their GPUs. Under per-task GPU binding (for example Slurm's
+``--gpus-per-task=1``) a process sees only its own GPU: device buffers sent to
+it from another process go by RDMA instead, and PE 0 prints how many pairs
+of processes on its host do so.
+
 ``+gpushm`` is opt-in and its absence is silent: without the flag,
 same-node transfers go through the network interface like any other, and
 nothing says so. It is also not uniformly faster. Measured against the
@@ -10254,122 +10635,194 @@ corrected (issue #3963) and should not be copied as a model for buffer reuse
 until they are. Follow the rule above instead: pass the callback, or
 double-buffer.
 
-Persistent GPU Communication
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. _gpuchannels:
 
-Persistent GPU communication is a feature designed to take advantage of the fact
-that the address and size of the source/destination buffers do not change in
-persistent communication. Such patterns are found in many applications, including
-iterative applications that exchange the same set of buffers between neighbors/peers
-at every iteration. This allows us to reduce the overheads involved with
-with direct GPU messaging, including the nature of the multi-hop mechanism and
-CUDA IPC setup, and directly issue ``cudaMemcpy`` calls at the message send sites
-(for a ``put`` type operation; a ``get`` type operation is also supported).
+GPU Channels
+~~~~~~~~~~~~
 
-Setup and communication routines are supported through ``CkDevicePersistent``:
+A channel is a fixed device buffer on a receiving chare (its owner) that one
+sending chare writes into repeatedly, with no per-message setup. It suits the
+exchanges of iterative applications, where the same buffers pass between the
+same partners every iteration: the receiver names its buffer once, and every
+later transfer costs one device copy (or one RDMA read) and one notification,
+without the per-message descriptor, lookup and acknowledgement of a
+``nocopydevice`` send.
 
 .. code-block:: c++
 
-   struct CkDevicePersistent {
-     // Constructors
-     CkDevicePersistent(const void* ptr, size_t size);
-     CkDevicePersistent(const void* ptr, size_t size, const CkCallback& cb);
-     CkDevicePersistent(const void* ptr, size_t size, cudaStream_t stream);
-     CkDevicePersistent(const void* ptr, size_t size, const CkCallback& cb, cudaStream_t stream);
+   class CkChannel {
+    public:
+     // Receiver side, in an entry method of the receiving chare
+     CkChannel(void* dst, size_t capacity, CkMem kind, int device,
+               const CkCallback& arrived);    // kind: CkMem::Device
+     void reopen(void* new_dst);   // in the receiver's pup, after it migrated
+     void destroy(const CkCallback& cb);      // cb: the buffer may be freed
+     const CkChannelEvent* event(CkDataMsg* m);   // in the arrived entry
+     void release();               // the buffer may be overwritten
 
-     void open(); // Takes the IPC handle and records the buffer for RDMA
-     void close(); // Releases what open() set up (see "Ownership" below)
-     void set_msg(void* msg); // Ties a Charm++ message to the stored callback
-     int mode(const CkDevicePersistent& other) const; // How get/put with other moves the bytes
-     void get(CkDevicePersistent& src); // Initiates transfer from the specified source buffer
-     void put(CkDevicePersistent& dst); // Initiates transfer to the specified destination buffer
+     // Sender side
+     void attach();                // optional: attach now, not at the first put
+
+     size_t unseenBytes() const;   // see "Migration" below
+     void pup(PUP::er& p);
    };
 
-``CkDevicePersistent`` objects should be created on both the sender and receiver chares,
-with the respective source and destination buffer addresses and sizes. The optional
-Charm++ callback object will be invoked once the communication using that persistent
-buffer is complete. For instance, if both sender and receiver ``CkDevicePersistent``
-objects have callbacks associated with them, the sender's callback will be invoked
-once the send operation is complete and when the user can reuse/free the associated buffer,
-and the receiver's callback will be invoked once the received data is available.
-Both callbacks are sent from the PE that called ``get`` or ``put``.
-The associated CUDA stream will be used in the ``cudaMemcpyAsync`` calls to asynchronously
-invoke the underlying data transfers, which are tracked to invoke the subsequent callbacks, if any.
+   CkDeviceStatus CkPut(CkChannel& ch, const void* src, size_t bytes,
+                        const CkPutOpts& opts = CkPutOpts());
+   // CkPutOpts().stream(s).done(cb).tag(n): the stream that produces src,
+   // the callback invoked when src may be reused, the tag of the event
 
-``open`` should be called after the creation of the ``CkDevicePersistent`` object, on
-the PE that created it, and before sending it to a communication peer. Once the
-objects are created and ``open`` ed, they should be exchanged between the
-communication peers. After this setup stage, the objects' ``get`` and ``put``
-methods can be invoked freely to perform the desired communication. A transfer
-moves ``cnt`` bytes of the source as the object holds it at the time of the call;
-``cnt`` may be lowered between transfers, but not raised above its value at
-``open`` (call ``open`` again for that).
+   struct CkChannelEvent {
+     uint64_t seq;     // the put's sequence number on this channel
+     size_t bytes;     // how many bytes it wrote
+     uint64_t tag;     // the sender's tag (all 64 bits); the message's reference number keeps its low 16
+     ...
+   };
 
-**Transfer modes.** ``get`` and ``put`` choose one of three modes for each pair of
-buffers; ``mode(other)`` returns it (0, 1 or 2), and with ``+gpupersistverbose``
-each process prints one line the first time it uses a mode:
+**Setup.** The receiver constructs a channel on its buffer inside one of its
+entry methods, naming the kind of memory (only ``CkMem::Device`` is
+implemented), the device the buffer is on, and the entry method that learns of
+each put; the constructor exports the buffer. It sends the channel to the
+sender as an entry method parameter. The sender keeps its copy (for example
+``peer = ch;``) and calls ``CkPut`` on it. The first put attaches the sender
+(it looks up the receiver's buffer and how to reach it); ``attach`` does that
+at once instead. A channel has one sender: a second array element that
+attaches while the first one's puts may still follow aborts, naming both
+elements. Give each sender its own channel:
 
-- 0, a device copy (``cudaMemcpyAsync``): both buffers belong to PEs of one process.
-  Neither buffer needs to be opened.
-- 1, CUDA/HIP IPC: the buffers belong to processes on one host, and the peer's IPC
-  handle (taken by ``open``) opens in this process. A process opens a peer
-  buffer's handle once; the mapping is shared by the copies of that buffer on
-  all PEs of the process and reference counted. A copy takes a reference the
-  first time it transfers through the mapping and keeps the mapped address, so
-  later transfers from that copy cost no lookup; ``close`` on the copy releases
-  the reference, and the mapping is closed with the last one. ``close`` on one
-  copy therefore never unmaps a buffer that a copy on another PE is using.
-  ``+gpushm`` is not needed; it concerns the shared communication buffer of
-  other device messages and does not select this mode. ``mode`` opens the
-  handle to answer, so it reports the mode that runs.
-- 2, RDMA on device memory: the buffers belong to different hosts, or the peer's
-  IPC handle does not open in this process (for example when each process sees
-  only its own GPU). **Both** buffers must have been opened, the source as well
-  as the destination. The memory is registered with the network the first time
-  a transfer needs it, and stays registered until the owner's ``close``. A ``put``
-  is carried out as a get issued by the destination's PE, so that the callbacks
-  mean the data has arrived; the first ``get`` from a source asks the source's
-  process for its registration, one round trip. RDMA mode aborts with a message
-  when the network layer moves RDMA data through host memory (the LCW backend,
-  or ``+nordma``), when a buffer is 2 GiB or larger, or when the network layer
-  cannot register the device memory.
+.. code-block:: c++
 
-**Ownership.** The object on which ``open`` was called owns the buffer's setup;
-``close`` on it, or its destructor, releases it, including the network
-registration. Copies never own: copy construction, copy assignment, and sending
-the object (as a marshalled parameter or through ``pup``) all make non-owning
-copies. Moving an object (assigning a temporary, as in
-``buf = CkDevicePersistent(...)``, or a ``std::vector`` reallocating) transfers
-ownership. Assigning over an owner, or calling ``open`` again, releases the old
-setup first. A copy cannot be used for an RDMA transfer once its owner has
-released it, so keep the owner alive (for example as a chare member) while peers
-use the buffer. ``close`` on a received copy of another process's buffer
-releases its reference on this process's IPC mapping of the buffer (the
-mapping is closed with the last reference, after synchronizing the device) and
-the registration it kept; call it when the peer's buffer will no longer be
-used, or before migration, and only once the callbacks of the transfers made
-through the copy have been invoked (the device synchronize when the mapping
-closes covers only the GPU of the PE that closes it). Assigning over a copy
-releases its reference the same way; a copy destroyed without ``close`` keeps
-its reference, so the mapping stays open for the rest of the run. Before the
-owner's program frees the device memory, close the copies of the buffer in
-the other processes on its host: CUDA documents freeing an allocation before
-the other processes close their IPC mappings of it as undefined behavior. An
-owner that is a static or global object is released at process exit without
-deregistering, since the network layer is gone by then; call ``close`` on it
-before ``CkExit`` to deregister. Persistent objects are not migrated and not
-restored from a checkpoint: after a chare migrates, or a run restarts, create,
-open and exchange them again. In RDMA mode an object from a previous run is
-refused, since its id carries a token of the run that opened it. The
-device-copy and IPC modes do not check the id, so they do not detect a stale
-object, whether it is from a previous run or a copy whose owner has released
-the buffer.
+   void Block::setup() {
+     int dev;
+     hapiCheck(hapiGetDevice(&dev));
+     recv_ch = CkChannel(d_recv, bytes, CkMem::Device, dev,
+                         CkCallback(CkIndex_Block::arrived(NULL), thisProxy[thisIndex]));
+     thisProxy[peer].takeChannel(recv_ch);
+   }
+   void Block::takeChannel(CkChannel ch) { send_ch = ch; }
+   // every iteration:
+   CkPut(send_ch, d_send, bytes, CkPutOpts().stream(stream).tag(iter));
 
-Examples using persistent GPU communication can be found in
-``examples/charm++/cuda/gpudirect/persistent``,
-``examples/charm++/cuda/gpudirect/jacobi3d`` (option ``-s``; it opens both its
-send and receive buffers, so it also runs between hosts) and
-``benchmarks/charm++/cuda/gpudirect/latency-persistent``.
+**A put.** ``CkPut`` writes ``bytes`` (at most the capacity) of ``src``, as
+the work queued on the stream given by ``CkPutOpts().stream(s)`` produces
+them, into the receiver's buffer, and never blocks the PE. The callback given
+by ``.done(cb)`` is invoked when ``src`` may be reused. The
+receiver's ``arrived`` entry method is invoked once the bytes are in its
+buffer, with a ``CkDataMsg``; it passes the message to ``event``, which returns
+the put's description, or ``NULL`` for an event the runtime system handled
+itself (the entry method then just deletes the message). The tag given by
+``.tag(n)`` is set as the message's reference number, so an SDAG ``when arrived[iter](CkDataMsg* m)``
+matches puts by iteration. The reference number is ``CMK_REFNUM_TYPE``, 16
+bits unless Charm++ was built with a wider ``REFNUM_TYPE``, and keeps the
+tag's low bits. SDAG cuts the ``when``'s expression to the same type, so a
+``when`` for iteration 65541 matches a put tagged 5: matching stays exact as
+long as the puts that can wait for one ``when`` at once are fewer than 65536
+iterations apart, which one put per channel at a time ensures.
+``event()->tag`` carries all 64 bits:
+
+.. code-block:: c++
+
+   void Block::arrived(CkDataMsg* m) {
+     const CkChannelEvent* e = recv_ch.event(m);
+     delete m;
+     if (e == NULL) return;
+     // ... launch the kernels that read the buffer ...
+   }
+
+**Release and flow control.** The receiver calls ``release`` when the buffer
+may be overwritten. A put issued before the receiver released the previous one
+is held by the runtime system, one deep, and issued when the release arrives; a second put issued
+while one is held aborts. Two puts in flight at once therefore need two
+channels on two buffers (for example one per iteration parity). Calling
+``release`` only after the kernels that read the buffer have *completed*, not
+merely been queued, is the receiver's responsibility: the next put's copy is
+not ordered behind the receiver's streams.
+
+**Transports.** ``CkPut`` chooses per pair of PEs: a device copy on ``stream``
+when both are in one process (the copies a PE issues on one stream within one
+entry method are batched into one copy operation); a device copy through a
+CUDA/HIP IPC mapping when they are in different processes on one host
+(credits and arrival notes then go through shared memory rather than
+messages); and otherwise, between hosts or where the IPC handle does not open,
+the sender announces the put and the receiver reads it with RDMA, which needs
+no credit. Device memory is registered with the network the first time a
+transfer needs it.
+
+**Migration.** Neither side has to exchange the channel again after a
+migration. A receiving element that is chosen to migrate does not move until
+its channels' senders have acknowledged that the channel is closing, which
+each does once none of its puts is in flight; a put made meanwhile is copied to
+a staging buffer and read by the receiver at its new home, in order. A sending
+element does not move while one of its puts is in flight. The receiver's
+``pup`` carries its channel and, on unpack, reopens it on the new buffer; the
+sender's next put finds the receiver again:
+
+.. code-block:: c++
+
+   void Block::pup(PUP::er& p) {
+     // ... pup the receive buffer's contents with the other device state ...
+     p | recv_ch;
+     p | send_ch;
+     if (p.isUnpacking()) recv_ch.reopen(d_recv);
+   }
+
+The receive buffer is application state: a put whose bytes arrived before the
+pack, and whose ``arrived`` event has not been taken yet, is in the buffer the
+element packs. ``unseenBytes()`` says how many bytes of it are such a put, so
+a ``pup`` can carry only what is needed; it is ``SIZE_MAX`` when that is not
+known and the whole buffer must go. Channels work in elements of chare arrays;
+a channel opened in a group or a singleton chare has no element to follow.
+
+RDMA reads abort with a message when the network layer moves RDMA data through
+host memory (the LCW backend, or ``+nordma``), when a buffer is 2 GiB or
+larger, or when the network layer cannot register the device memory.
+
+**Teardown.** The receive buffer may be freed only after the sender has
+stopped writing into it and no longer maps it. ``destroy(cb)`` returns at once
+and starts the teardown: the sender's puts into the buffer complete, the
+sender releases its mapping of the buffer (another process on the same host
+maps it through CUDA/HIP IPC) and tells the receiver, announced puts not yet
+read are dropped, and then the runtime system deregisters the buffer and
+invokes ``cb``. Free the buffer in ``cb``, not before: CUDA leaves freeing an
+allocation that another process still maps undefined. The receiving element
+does not migrate during the teardown. As with every put, the application
+decides when the last put has been made; a put, or an ``attach``, after the
+sender learned of the destroy aborts. Events that arrive after ``destroy``
+reach ``event`` as ``NULL``:
+
+.. code-block:: c++
+
+   void Block::finish() {   // after the last iteration's data was consumed
+     recv_ch.destroy(CkCallback(CkIndex_Block::channelDestroyed(), thisProxy[thisIndex]));
+   }
+   void Block::channelDestroyed() { hapiCheck(hapiFree(d_recv)); /* ... */ }
+
+**Ownership.** The receiver's channel object owns the receive buffer's export
+and registration. Copying a channel object (assignment or copy construction)
+moves the ownership, and the runtime system's bookkeeping, to the copy: the
+usual shape is ``ch = param;`` in an entry method, after which the parameter
+is destroyed. This holds for a sender's copy as it does for the owner: after
+``v.push_back(send_ch)``, put through ``v.back()``. A put, attach, event,
+release, reopen or destroy on the original aborts, saying that the copy holds
+the channel. An owner destroyed without ``destroy`` starts the same teardown,
+with no callback, so nothing says when the buffer may be freed: call
+``destroy``. A channel is not restored from a checkpoint: after a restart,
+construct and exchange it again.
+
+With ``CHARM_DEBUG_CHANNEL`` set, each protocol event prints one line. Without
+it, a PE that handles no channel event for 20 seconds while a channel waits on
+something prints what each waiting channel is waiting for. With
+``CHARM_CHANNEL_STATS`` set, each PE prints at exit how long receivers' moves
+were held for their senders' acknowledgements, how long attaches waited for
+their answers, and how long puts made during a move waited to be read.
+
+Examples using device channels can be found in
+``examples/charm++/cuda/gpudirect/chantest`` (with ``-l``, the elements swap PEs
+every few iterations without exchanging their channels again; every run ends
+with ``destroy``),
+``examples/charm++/cuda/gpudirect/jacobi3d`` (option ``-k``; one channel per
+neighbour and iteration parity) and ``benchmarks/charm++/cuda/gpudirect/channel``
+(latency and rate against ``nocopydevice`` sends).
 
 .. _sec:mpiinterop:
 
@@ -10387,6 +10840,40 @@ launcher's PMI service is left to MPI. Setting ``LCT_PMI_BACKEND``
 selects a different LCI bootstrap backend instead. An example program to demonstrate the interoperation is available in
 ``examples/charm++/mpi-coexist``. In the following text, we will refer to
 this example program for the ease of understanding.
+
+There are two modes:
+
+.. list-table::
+   :header-rows: 1
+
+   * -
+     - Library mode
+     - Main mode
+   * - Use
+     - An MPI program calls Charm++ libraries in phases
+     - A Charm++ program with a mainchare runs inside an MPI job and
+       calls MPI from its entry methods
+   * - Start
+     - ``main`` calls ``MPI_Init_thread``, then ``CharmLibInit``
+     - ``main`` is ``return CharmMpiMain(argc, argv);``, or is supplied
+       by ``charmc -mpi-main``; MPI is initialized there
+   * - ``CkExit``
+     - Returns to its caller; ends a phase (``mpi-interoperate.h``), or
+       ends Charm++ and gives ``CharmLibExit`` its code
+     - As in an ordinary run: does not return to its caller, and its
+       code is the exit status of every process
+   * - End
+     - ``CharmLibExit`` returns; the program calls ``MPI_Finalize``
+     - Charm++ calls ``MPI_Finalize`` on each process just before the
+       process exits
+
+The sections that follow describe library mode;
+:ref:`sec:mpiinterop_main` describes main mode. In both modes a
+``CkAbort`` ends the whole MPI job through ``MPI_Abort``, and both need
+MPI initialized with ``MPI_THREAD_SERIALIZED`` when a process has
+several PEs. :ref:`sec:mpiinterop_lcw` describes the alternative in which
+Charm++ messages travel through MPI itself; the requirements differ
+there.
 
 Control Flow and Memory Structure
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -10494,13 +10981,52 @@ interface functions. One may look at
 on the way interfaces are defined, a library can be invoked multiple
 times. In the end, one should call ``CharmLibExit`` to free resources
 reserved by Charm++. ``CharmLibExit`` returns; the program can continue to
-use MPI afterwards and must call ``MPI_Finalize`` itself.
+use MPI afterwards and must call ``MPI_Finalize`` itself. Call
+``CharmLibInit`` and ``CharmLibExit`` once per process: Charm++ cannot be
+started again after ``CharmLibExit``, and a second call to either one
+prints a message and aborts.
 
-Charm++ makes no progress while control is in MPI. Messages still queued
-when ``CkExit`` returns control to MPI stay queued and are delivered when
-Charm++ is next entered (``StartCharmScheduler`` in the next interface
-function call). For a clean boundary between phases, end a Charm++ phase
-with ``CkStartQD`` and call ``CkExit`` from the quiescence callback.
+A complete Charm++ program with a mainchare can also run under an MPI
+``main``: link its main module without ``-nomain-module`` and do not
+include ``mpi-interoperate.h`` in its Charm++ source files, so that
+``CkExit`` keeps its ordinary meaning. The program then runs inside
+``CharmLibInit`` from the mainchare's constructor until it calls
+``CkExit(code)``, which ends Charm++ for good; ``CkExit`` returns to its
+caller in this mode. ``CharmLibExit`` returns ``int``: the code given to
+``CkExit``, the same value on every process, or 0 if the program never
+called the ordinary ``CkExit``. After ``CkExit`` in this mode, entry
+methods are discarded, but Converse-level work that is already scheduled
+(a thread that yields, timer callbacks) can still run until
+``CharmLibExit`` returns. A thread suspended waiting for a message or a
+future is not resumed. ``main`` can return the code after
+``MPI_Finalize``:
+
+.. code-block:: c++
+
+   int main(int argc, char **argv) {
+     int provided;
+     MPI_Init_thread(&argc, &argv, MPI_THREAD_SERIALIZED, &provided);
+     CharmLibInit(MPI_COMM_WORLD, argc, argv); // runs until CkExit(code)
+     int code = CharmLibExit();
+     MPI_Finalize();
+     return code;
+   }
+
+``tests/charm++/mpi-interop/mpi_exitcode.cpp`` is a working example.
+
+The rule in library mode: end each Charm++ phase before calling MPI.
+Every message sent during a phase must have been received before the
+phase ends on its destination process. A quiescence callback
+(``CkStartQD``) that calls ``CkExit`` guarantees this. The target of a
+reduction guarantees it only if every message is one its receiver needs
+before contributing; a message sent after contributing, for example a
+boundary for the next phase, may still be on its way. Charm++ makes no
+progress while control is in MPI, so such a message is not delivered
+while its destination is in MPI, and with one PE per process its sender
+may wait for it before returning. Classic Charm++ on its MPI layer had
+the same requirement. A blocking MPI call made from an entry method
+during a Charm++ phase is subject to the rule of main mode
+(:ref:`sec:mpiinterop_main`).
 
 Compilation and Execution
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -10541,6 +11067,101 @@ On HPE Slingshot (the CXI libfabric provider), export
 ``FI_CXI_RX_MATCH_MODE=hybrid`` in the job script. Reconverse sets it
 before LCI starts, but in an MPI program ``MPI_Init`` has already
 initialized libfabric, so that setting may come too late.
+
+.. _sec:mpiinterop_main:
+
+Main Mode: an Ordinary Charm++ Run inside an MPI Job
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A Charm++ program with a mainchare that calls MPI from its entry methods
+(directly or through an MPI-based library) can run unchanged inside an
+MPI job. Its ``main`` is
+
+.. code-block:: c++
+
+   #include <mpi.h>
+   #include "mpi-interoperate.h"
+
+   int main(int argc, char **argv) { return CharmMpiMain(argc, argv); }
+
+or the program has no ``main`` at all and is linked with
+``charmc -ld++ mpicxx -mpi-main``, which compiles this ``main`` at link
+time with the MPI compiler given to ``charmc`` (the Charm++ build itself
+has no MPI). With a ``main`` of its own, link with ``-nomain``.
+
+**int CharmMpiMain(int argc, char \**argv)**
+
+``CharmMpiMain`` calls ``MPI_Init_thread`` requesting
+``MPI_THREAD_SERIALIZED`` (if MPI is already initialized it keeps that
+initialization), starts Charm++ on every rank of ``MPI_COMM_WORLD`` as
+``CharmLibInit`` does, with Charm++ process *i* on rank *i*, and then
+runs the program as an ordinary Charm++ run. It does not return.
+``CkExit(code)`` behaves as in any Charm++ program: it does not return to
+its caller, and every process exits with ``code`` after Charm++ has
+called ``MPI_Finalize`` on the thread that called ``CharmMpiMain``. The
+Charm++ source files need no change. The source files of chares must not
+include ``mpi-interoperate.h``: it redefines ``CkExit`` to the library
+mode function that returns to its caller. Only the file with ``main``
+includes it.
+
+If a process has several PEs and MPI provides a thread level below
+``MPI_THREAD_SERIALIZED``, the run aborts at startup. With
+``MPI_THREAD_SERIALIZED``, at most one PE of a process may be inside an
+MPI call at a time; this holds, for example, when the MPI calls are made
+from nodegroup entry methods that carry the ``[exclusive]`` attribute,
+or from the entry methods of a single chare per process.
+
+The rule in main mode: entry methods that call blocking MPI functions
+need, with LCI as the transport, at least two PEs per process, or else
+the LCW backend (:ref:`sec:mpiinterop_lcw`). A process whose only PE is
+blocked in an MPI call makes no LCI progress, so messages it has already
+posted, including its runtime's forwarding of a broadcast, may not leave
+it; an MPI collective then never completes if the broadcast that tells
+the other processes to enter it is among them. With two or more PEs per
+process another PE keeps polling LCI, provided ``+lci_ndevices`` is left
+at its default of 1 (with one device per PE, each PE polls only its own).
+
+``tests/charm++/mpi-interop`` has a working example (``exitcode.C`` with
+``mpi_main.cpp``, and the same program linked with ``-mpi-main``).
+
+.. _sec:mpiinterop_lcw:
+
+Charm++ Messages over MPI: the LCW Backend
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In both modes Charm++ can send its own messages through the program's
+MPI library instead of LCI. Build Charm++ with the LCW backend and an MPI
+compiler wrapper on the path
+(``./build charm++ <arch> --with-cmake-args="-DRECONVERSE_AUTOFETCH_LCW=ON"``)
+and run the program with ``+backend lcw`` among the arguments given to
+``CharmLibInit`` or ``CharmMpiMain``. Such a build links the MPI library
+into the runtime, so it cannot be used for AMPI programs. Then:
+
+-  The program and Charm++ must be built with the same MPI library.
+   ``+lcw_backend`` must be left at its default, ``mpi``.
+-  ``CharmLibInit`` and ``CharmMpiMain`` set up no TCP rendezvous and
+   ``LCT_PMI_BACKEND`` plays no part. Charm++ uses a duplicate of the
+   communicator, and Charm++ process *i* is rank *i* of it.
+-  The communicator given to ``CharmLibInit`` may be any
+   intracommunicator. Charm++ then runs on the ranks of that communicator
+   only, and all of them must call ``CharmLibInit``. The program may free
+   the communicator after ``CharmLibInit`` has returned. Several disjoint
+   communicators can each run their own Charm++ instance; a ``CkAbort``
+   in one ends the whole MPI job.
+-  Every PE calls MPI. With several PEs per process MPI must provide
+   ``MPI_THREAD_MULTIPLE``; with one PE per process any level will do,
+   plain ``MPI_Init`` included, if the thread that calls ``CharmLibInit``
+   initialized MPI, and ``MPI_THREAD_SERIALIZED`` is needed otherwise.
+   The run aborts at startup, naming both levels, if MPI provides less.
+   ``CharmMpiMain`` requests ``MPI_THREAD_MULTIPLE``. A program can ask
+   ``CmiInteropMpiTransport(argv)`` (nonzero for this transport) before
+   it calls ``MPI_Init_thread``.
+-  MPI and Charm++ share one progress engine, so the stall described
+   above does not occur: a Charm++ message that a process has sent is
+   delivered while that process is blocked in an MPI call.
+   ``mpi_barrier`` in ``tests/charm++/mpi-interop`` shows the case.
+-  Zero-copy sends, persistent channels and regions travel as ordinary
+   messages, since LCW has no one-sided transfers.
 
 User Driven Mode
 ~~~~~~~~~~~~~~~~
@@ -12070,6 +12691,8 @@ superclass to do the final delivery after you’ve sent your messages.
 
 Experimental Features
 =====================
+
+.. _shmem:
 
 SHMEM
 ---------

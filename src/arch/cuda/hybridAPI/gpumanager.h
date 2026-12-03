@@ -1,6 +1,7 @@
 #ifndef __GPUMANAGER_H_
 #define __GPUMANAGER_H_
 
+#include <algorithm>
 #include <vector>
 #include <string>
 #include <unordered_map>
@@ -59,6 +60,14 @@ struct hapi_ipc_event_shared {
   bool src_flag; // Unused for now
   bool dst_flag;
   pthread_mutex_t lock;
+};
+
+// The device behind one IPC chunk (the handles a process publishes for one of
+// its devices), by PCI bus id, stored at the end of the chunk. Another process
+// opens the chunk only if it sees that device.
+#define HAPI_IPC_BUS_ID_LEN 32
+struct hapi_ipc_chunk_device {
+  char pci_bus_id[HAPI_IPC_BUS_ID_LEN];
 };
 
 #if CMK_CUDA && CMK_LBDB_ON
@@ -188,6 +197,31 @@ struct GPUManager {
   // Vector size is equal to the number of devices on the physical node
   std::vector<hapi_ipc_device_info> hapi_ipc_device_infos;
 
+  // The processes on this host, by node number in ascending order; a
+  // process's index here is its rank on the host, which indexes its chunks.
+  std::vector<int> shm_host_nodes;
+  // Offset in the shared memory region of a table with one byte per ordered
+  // pair of processes on the host, [source rank * processes + destination
+  // rank]: 1 if the destination opened the source's IPC handles at startup.
+  size_t shm_ipc_open_offset;
+
+  int shmHostRank(int node) const {
+    auto it = std::lower_bound(shm_host_nodes.begin(), shm_host_nodes.end(), node);
+    return (it != shm_host_nodes.end() && *it == node) ? (int)(it - shm_host_nodes.begin()) : -1;
+  }
+
+  // Whether device buffers from process srcNode to process dstNode go through
+  // the IPC path: +gpushm, both on this host, and dstNode opened srcNode's
+  // handles. Otherwise they go by RDMA.
+  bool ipcPath(int srcNode, int dstNode) const {
+    if (!use_shm || shm_ptr == NULL) return false;
+    const int procs = (int)shm_host_nodes.size();
+    const int s = shmHostRank(srcNode);
+    const int d = shmHostRank(dstNode);
+    if (s < 0 || d < 0) return false;
+    return ((const char*)shm_ptr + shm_ipc_open_offset)[s * procs + d] != 0;
+  }
+
   //CUPTI load balancing
 #if CMK_CUDA && CMK_LBDB_ON
   // Runtime correlation ID -> process-local full-object token.
@@ -257,7 +291,7 @@ struct GPUManager {
   // can: a PE waiting here waits on a PE that is running, not on one that has
   // yet to arrive.
   std::mutex cupti_prepare_lock_;
-  // Set once this round's loads are built; cleared by hapiClearCuptiData.
+  // Set once this round's loads are built; cleared by hapiCuptiRoundOver.
   bool cupti_loads_ready_ = false;
   // Epoch the built loads correspond to, so a second caller in the same round
   // reads what the first built instead of rebuilding it.
@@ -310,6 +344,7 @@ struct GPUManager {
     shm_chunk_size = 0;
     shm_size = 0;
     shm_my_ptr = NULL;
+    shm_ipc_open_offset = 0;
 
     // Number of CUDA IPC events per PE
     hapi_ipc_event_pool_size_pe = -1;

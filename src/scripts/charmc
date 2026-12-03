@@ -137,6 +137,7 @@ PRINT_BUILDING_BLOCKS=""
 NOABORT=""
 
 MPI_INTEROPERATE=""
+MPI_MAIN=""
 NO_MAIN_MODULE=""
 NO_MAIN=""
 CUSTOM_PARTITION=""
@@ -173,7 +174,7 @@ printUsage() {
     echo "        -f90 <new f90> -f90-option <opt> -fmoddir <f90mod path>"
     echo "        -flibs -rpath <path> -custom-part -touch-on-failure"
     echo "        -mpi -openmp -no-trace-mpi -build-shared -charm-shared"
-    echo "        -no-charmrun -no-preprocess-ci -nomain-module -nomain"
+    echo "        -no-charmrun -no-preprocess-ci -nomain-module -nomain -mpi-main"
     echo "        -nof90main -f90main"
     echo
     echo "  Charmc compiles C, C++, f77, f90, AMPI, Converse, Converse++, Charm, "
@@ -202,6 +203,10 @@ End() {
 	if [[ -z "$SKIP_MODULEINIT" && -n "$modInitObj" ]]
 	then
 	    DoNoErrCheck $RM "$modInitSrc" "$modInitObj" > /dev/null 2>&1
+	fi
+	if [[ -n "$MPI_MAIN" && -n "$mpiMainObj" ]]
+	then
+	    DoNoErrCheck $RM "$mpiMainObj" > /dev/null 2>&1
 	fi
     fi
     exit $1
@@ -906,6 +911,10 @@ do
 		;;
 	-mpi)
 		MPI_INTEROPERATE="yes"
+		NO_MAIN="yes"
+		;;
+	-mpi-main)
+		MPI_MAIN="yes"
 		NO_MAIN="yes"
 		;;
 	-nomain-module)
@@ -1616,6 +1625,8 @@ esac
 modInitName="moduleinit$$"
 modInitSrc="$modInitName.C"
 modInitObj="$modInitName.o"
+# -mpi-main: main() is compiled at link time from include/mpi-main.C.
+mpiMainObj="mpimain$$.o"
 
 
 ##############################################################################
@@ -1690,21 +1701,16 @@ then
   LANG_LIBS+=("-L$CHARMRECONV")
 fi
 
-# libreconverse is a shared library linked by SONAME/install_name
-# (@rpath/libreconverse.<suf>), so -L above only satisfies the link step: at run
-# time the loader still has to be told where the library lives. Without this,
-# every charmc-built binary needs (DY)LD_LIBRARY_PATH set by hand before it will
-# start, while cmake-built ones (bin/ckhello) run bare because cmake stamps a
-# build RPATH of its own. Record the directory it was linked from as an RPATH
-# instead. That also covers libreconverse's own dependencies (liblci, liblct,
-# liblcw), which sit in the same directory and which the loader resolves against
-# the main executable's RPATHs.
-#
-# Classic builds have no libreconverse to find, so the readability test below
-# leaves their link line untouched.
+# libreconverse is always a shared library, linked by SONAME/install_name
+# (@rpath/libreconverse.<suf>). A default build puts it in lib/; a
+# --build-shared build puts it in lib_so/ and keeps the static Charm++
+# libraries in lib/. Search the directory that holds it, and record that
+# directory as an RPATH so the binary runs without (DY)LD_LIBRARY_PATH; the
+# RPATH also finds libreconverse's dependencies (liblci, liblct) beside it.
 for dir in "$CHARMLIBSO" "$CHARMLIB" "$CHARMRECONV"
 do
 	[[ -n "$dir" && -r "$dir/libreconverse.${CMK_SHARED_SUF:-so}" ]] || continue
+	[[ " ${LANG_LIBS[*]} " = *" -L$dir "* ]] || LANG_LIBS+=("-L$dir")
 	LANG_LIBS+=("-Wl,-rpath,$dir")
 done
 
@@ -1745,6 +1751,8 @@ if [[ "$BUILD_SHARE" != '1' && "$USER_INITIATED_SHARED" != '1' && -z "$SKIP_MODU
 then
   ALL_LIBS=("$modInitObj" "${ALL_LIBS[@]}")
 fi
+
+[[ -n "$MPI_MAIN" ]] && ALL_LIBS=("$mpiMainObj" "${ALL_LIBS[@]}")
 
 ALL_LIBS=("${OBJECTFILES[@]}" "${ALL_LIBS[@]}")
 
@@ -2279,6 +2287,14 @@ then
     runCmd $CHARM_CXX "${CHARM_CXX_FLAGS[@]}" -c "$modInitSrc" -o "$modInitObj"
 fi
 
+# The Charm++ build has no MPI, so main() for -mpi-main is compiled here, with
+# the link compiler, which must be the MPI C++ compiler (-ld++ mpicxx).
+if [[ -n "$MPI_MAIN" ]]
+then
+    DoNoErrCheck $CHARM_LDXX "${CHARM_CXX_FLAGS[@]}" -c "$CHARMINC/mpi-main.C" -o "$mpiMainObj" \
+        || Abort "-mpi-main: the link compiler ($CHARM_LDXX) could not compile $CHARMINC/mpi-main.C, which includes mpi.h. The link compiler must be an MPI C++ compiler wrapper: give one with -ld++, for example -ld++ mpicxx."
+fi
+
 ###############################################################################
 #
 #                               Finally, LINK
@@ -2333,5 +2349,6 @@ then
 fi
 
 [[ -z "$SKIP_MODULEINIT" && -z "$SAVE" ]] && DoNoErrCheck $RM "$modInitSrc" "$modInitObj" > /dev/null 2>&1
+[[ -n "$MPI_MAIN" && -z "$SAVE" ]] && DoNoErrCheck $RM "$mpiMainObj" > /dev/null 2>&1
 
 Copyobj

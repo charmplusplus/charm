@@ -32,6 +32,7 @@
 
 #include "LBManager.h"
 #include "RandomForestModel.h"
+#include <map>
 #include <vector>
 
 #include "MetaBalancer.decl.h"
@@ -82,7 +83,19 @@ enum metalb_stats_types{
   LOAD_SKEWNESS,
   LOAD_KURTOSIS,
   TOTAL_OVERLOADED_PES,
+  // Non-zero if any contributing PE had a load balancing step in flight while
+  // it took this sample. Such a sample straddles ClearLoads and a round of
+  // migrations, so its loads mean nothing; PE 0 skips the imbalance check for
+  // it. The sample is still contributed, because skipping one would desynchronize
+  // this PE's reduction sequence from everyone else's.
+  STEP_IN_FLIGHT,
 };
+
+// The fixed part of a MetaBalancer stats reduction. A contribution is
+//   [STATS_COUNT scalars][n_devices][{device id, gpu load} * n_devices]
+// where the device ids carry the bit pattern of a uint64 hapiMyDevice() rather
+// than its numeric value, so no identity is lost above 2^53.
+#define METALB_STATS_COUNT (STEP_IN_FLIGHT + 1)
 
 class MetaBalancer : public CBase_MetaBalancer {
 public:
@@ -117,16 +130,26 @@ public:
   void SetCharePupSize(size_t psize);
   void ReceiveMinStats(double *load, int n);
   void TriggerSoon(int iteration_no, double imbalance_ratio, double tolerate_imb);
+  void ReceiveGpuSample(int n, double* data);
+  void RequestLBStep(int seq, int period);
+  void GpuCollectIter(int seq, int tentative);
+  void GpuReportIter(int seq, int iter);
+  void GpuEmptyReport(int index);
   void LoadBalanceDecision(int, int);
   void LoadBalanceDecisionFinal(int, int);
+  void StartLBStep(int iteration);
   void MetaLBCallLBOnChares();
   void MetaLBSetLBOnChares(int switchFrom, int switchTo);
+  void MetaLBSwitchDone();
+  void MetaLBNodeSwitchDone();
   void ReceiveIterationNo(int); // Receives the current iter no
   static void periodicCall(void *ad);
   static void checkForNoObj(void *ad);
   void HandleAdaptiveNoObj();
+  void NoteDeparture();
   void RegisterNoObjCallback(int index);
   void TriggerAdaptiveReduction();
+  void TriggerNoObjPes();
   void PreviousAvgLoad(double avg);
 
   bool generatePlan(int& period, double& ratio_at_t);
@@ -175,6 +198,12 @@ private:
   double pe_ld_skewness;
   int total_ovld_pes;
   int current_balancer;
+  int switch_acks; // first PE of a process: its PEs that have switched for the coming step
+  int node_switch_acks; // PE 0: processes whose PEs have all switched
+  std::vector<double> model_features; // PE 0: model input from the statistics of model_features_iter
+  int model_features_iter; // PE 0: highest iteration whose statistics arrived with history, -1 if none
+  int stats_without_step; // PE 0: highest iteration whose statistics started no step, -1 if none
+  bool no_obj_trigger_held; // PE 0: a trigger for PEs with no objects waits for the final decision
   ForestModel* rFmodel;
 
   struct AdaptiveData {
@@ -234,9 +263,84 @@ private:
     AdaptiveLBInfo info_first_iter;
   } adaptive_struct;
 
+  // GPU-imbalance triggering (+MetaLBGpuTrigger). The sample stream runs free
+  // and is never reset, so these are the only pieces of per-step state.
+  //
+  // On every PE: a step was requested and has not resumed clients yet, so this
+  // PE's samples straddle ClearLoads and a round of migrations.
+  bool lb_step_in_flight_;
+  // On PE 0 only: sequence number of the last step requested. Chares compare it
+  // against the one they last joined, so it only has to increase.
+  int lb_step_seq_;
+  // On every PE: steps resumed here. Under the GPU trigger every step is one
+  // the trigger requested, in order, so the step with sequence number k is the
+  // k-th resumed: a request for a sequence number at or below this one is for
+  // a step this PE has already finished (a late RequestLBStep on a PE without
+  // elements, whose part in the step does not wait for it).
+  int gpu_steps_resumed_;
+
+  // Iteration agreement for the GPU trigger. The step is scheduled as a value
+  // of CkMigratable::lbIterNo rather than "join at your next AtSyncStart", so
+  // that every chare enters it at the same application iteration. One unit of
+  // that counter is a whole AtSyncStart cadence, which is what gives the final
+  // broadcast time to arrive before any chare can reach the agreed count.
+  //
+  // On every PE: the largest lbIterNo any local chare has reached.
+  // Largest object count seen while a sample index was open. The bound on
+  // contributions to an index is not the object count now, but the most this PE
+  // ever held while that index was accepting them: an object that contributes
+  // and then migrates away leaves its contribution counted while GetObjDataSz
+  // drops beneath it.
+  std::vector<int> max_objs_vec;
+
+  int gpu_start_no_;
+  // On PE 0 only: the vote in progress.
+  int gpu_vote_seq_;
+  int gpu_vote_count_;
+  int gpu_vote_max_;
+
+ public:
+  // Called from AtSyncStart. Cheap: a compare and a possible store.
+  void reportStartNo(int n) { if (n > gpu_start_no_) gpu_start_no_ = n; }
+
+ private:
+
+  // On PE 0 only: GPU samples arriving from each PE, keyed by sample index.
+  //
+  // These come as point-to-point messages rather than through the stats
+  // reduction, because the reduction matches contributions by arrival order,
+  // not by what they describe: it pairs each PE's Nth contribution with every
+  // other PE's Nth. The sample stream cannot honour that. A PE closes a sample
+  // only once every one of its objects has reported, so an object that stops
+  // sampling -- one parked in AtSyncWait, say -- stalls its PE while the others
+  // run ahead, and AdjustCountForDeadContributor can close a later index before
+  // an earlier one when an object leaves. Either way one PE's Nth contribution
+  // stops describing the same sample as another's, which the reduction can only
+  // report as intermingled iterations. Keyed accumulation here does not care.
+  struct GpuSampleAcc {
+    int pes_reported = 0;
+    bool step_in_flight = false;
+    std::map<CmiUInt8, double> device_load;
+  };
+  std::map<int, GpuSampleAcc> gpu_samples_;
+  // Highest sample index already evaluated; anything at or below it is stale.
+  int gpu_sample_evaluated_ = -1;
+
+  void EvaluateGpuSample(int sample_no, const GpuSampleAcc& acc);
+  // On PE 0: the PEs without objects that registered (RegisterNoObjCallback)
+  // report the sample index given here; see GpuEmptyReport.
+  void RequestEmptyReports(int index);
+  // A PE without objects reports a sample with nothing on it but its device.
+  void SendEmptySample(int index);
+
 public:
   bool lb_in_progress;
   bool ignore_periodic;
+
+  inline bool gpuTriggerOn() const { return _lb_args.metaLbGpuTrigger(); }
+  // On PE 0, under the GPU trigger: the highest sample index decided so far
+  // (evaluated, or given up), -1 before the first.
+  int gpuSamplesDecided() const { return gpu_sample_evaluated_; }
 };
 
 class MetaBalancerRedn : public CBase_MetaBalancerRedn {
