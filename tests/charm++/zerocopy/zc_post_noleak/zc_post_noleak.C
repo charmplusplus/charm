@@ -8,8 +8,7 @@
 // A phase ends when every message has run its regular entry method and every
 // sender has had its source callback: the runtime releases the posted buffers
 // before the former and the sent buffers before the latter, so the counts are
-// final then. Completion is counted rather than detected with CkStartQD, which
-// does not complete after a Post API broadcast on processes of several PEs.
+// final then.
 //
 // The count of registrations each process holds comes from reconverse's
 // CmiRegisteredBuffers (reconverse#332). It is declared weak, so the test also
