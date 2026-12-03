@@ -2226,6 +2226,21 @@ static void ipcHandleCreate() {
   my_device_info.buffer = device_ptr;
 }
 
+// Close what ipcHandleOpen opened of process i's handles, best effort
+static void ipcCloseProcess(int i) {
+  GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
+  for (int j = 0; j < csv_gpu_manager.device_count; j++) {
+    hapi_ipc_device_info& info =
+      csv_gpu_manager.hapi_ipc_device_infos[csv_gpu_manager.device_count * i + j];
+    if (info.buffer != nullptr) (void)hapiIpcCloseMemHandle(info.buffer);
+    info.buffer = nullptr;
+    for (hapiEvent_t e : info.src_event_pool) (void)hapiEventDestroy(e);
+    for (hapiEvent_t e : info.dst_event_pool) (void)hapiEventDestroy(e);
+    info.src_event_pool.clear();
+    info.dst_event_pool.clear();
+  }
+}
+
 // Open hapi IPC handles created by other processes
 // Invoked by PE rank 0 of each process
 static void ipcHandleOpen() {
@@ -2254,7 +2269,8 @@ static void ipcHandleOpen() {
     if (!visible) continue;
 
     // Loop through GPU devices per process
-    for (int j = 0; j < csv_gpu_manager.device_count; j++) {
+    bool ok = true;
+    for (int j = 0; j < csv_gpu_manager.device_count && ok; j++) {
       int device_index = csv_gpu_manager.device_count * i + j;
       hapi_ipc_device_info& cur_device_info = csv_gpu_manager.hapi_ipc_device_infos[device_index];
 
@@ -2262,8 +2278,12 @@ static void ipcHandleOpen() {
       hapiIpcMemHandle_t* shm_mem_handle =
         (hapiIpcMemHandle_t*)((char*)csv_gpu_manager.shm_ptr
             + csv_gpu_manager.shm_chunk_size * device_index);
-      hapiCheck(hapiIpcOpenMemHandle(&cur_device_info.buffer, *shm_mem_handle,
-            hapiIpcMemLazyEnablePeerAccess));
+      if (hapiIpcOpenMemHandle(&cur_device_info.buffer, *shm_mem_handle,
+            hapiIpcMemLazyEnablePeerAccess) != hapiSuccess) {
+        cur_device_info.buffer = nullptr;
+        ok = false;
+        break;
+      }
 
       // Open event handles
       hapi_ipc_event_shared* shm_event_shared =
@@ -2274,14 +2294,26 @@ static void ipcHandleOpen() {
 
       for (int k = 0; k < csv_gpu_manager.hapi_ipc_event_pool_size_total; k++) {
         hapi_ipc_event_shared* cur_shm_event_shared = shm_event_shared + k;
-
-        cur_device_info.src_event_pool.emplace_back();
-        cur_device_info.dst_event_pool.emplace_back();
-        hapiCheck(hapiIpcOpenEventHandle(&cur_device_info.src_event_pool[k],
-              cur_shm_event_shared->src_event_handle));
-        hapiCheck(hapiIpcOpenEventHandle(&cur_device_info.dst_event_pool[k],
-              cur_shm_event_shared->dst_event_handle));
+        hapiEvent_t e;
+        if (hapiIpcOpenEventHandle(&e, cur_shm_event_shared->src_event_handle) != hapiSuccess) {
+          ok = false;
+          break;
+        }
+        cur_device_info.src_event_pool.push_back(e);
+        if (hapiIpcOpenEventHandle(&e, cur_shm_event_shared->dst_event_handle) != hapiSuccess) {
+          ok = false;
+          break;
+        }
+        cur_device_info.dst_event_pool.push_back(e);
       }
+    }
+
+    // Process i's handles did not open here: its buffers come by RDMA, as
+    // when its GPU is not seen
+    if (!ok) {
+      ipcCloseProcess(i);
+      (void)hapiGetLastError();
+      continue;
     }
 
     if (i < host_procs && me < host_procs) opened[i * host_procs + me] = 1;
@@ -2304,8 +2336,9 @@ static void ipcReportUnopened() {
   }
   if (unopened > 0) {
     CmiPrintf("HAPI> +gpushm: in %d of %d ordered pair(s) of processes on host %d, the "
-        "destination does not see the source's GPU (per-task GPU binding?); device "
-        "buffers between them go by RDMA\n", unopened, host_procs * (host_procs - 1),
+        "destination does not see the source's GPU (per-task GPU binding?) or could "
+        "not open its IPC handles; device buffers between them go by RDMA\n",
+        unopened, host_procs * (host_procs - 1),
         CmiPhysicalNodeID(CmiMyPe()));
   }
 }
