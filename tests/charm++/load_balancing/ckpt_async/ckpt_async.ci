@@ -1,0 +1,19 @@
+mainmodule ckpt_async {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Elem elems;
+  readonly int variant;  // 0 = A (AtSyncWait right after contributing), 1 = B (AtSyncWait after the checkpoint)
+
+  mainchare [migratable] Main {
+    entry Main(CkArgMsg* m);
+    entry [reductiontarget] void startCkpt();
+    entry void ckptDone();
+    entry [reductiontarget] void finished(int allOk, int minIter, int negMaxIter, int negMaxMig);
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void iterate();
+    entry void afterCheckpoint();
+    entry void report();
+  };
+};
