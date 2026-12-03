@@ -10618,7 +10618,9 @@ At startup each process opens the IPC handles of the other processes on its
 host, if it sees their GPUs. Under per-task GPU binding (for example Slurm's
 ``--gpus-per-task=1``) a process sees only its own GPU: device buffers sent to
 it from another process go by RDMA instead, and PE 0 prints how many pairs
-of processes on its host do so.
+of processes on its host do so. The same applies when a process sees another's
+GPU but that process's handles fail to open in it: buffers from that process
+reach it by RDMA.
 
 ``+gpushm`` is opt-in and its absence is silent: without the flag,
 same-node transfers go through the network interface like any other, and
