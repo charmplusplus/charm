@@ -16,6 +16,7 @@ lines.
 | 3 | Checking site run | one cluster, x86_64 | out-of-bounds accesses, use after free and double frees |
 | 4 | Newest compilers | x86_64, cluster or container | what a new GCC or clang release changes |
 | 5 | Build from the release tarball | any machine | the archive a user downloads, without git |
+| 6 | GPU channel run | one node with at least two NVIDIA GPUs | device channels across processes, which no CI runner can run |
 
 ## 2. Production site run
 
@@ -64,3 +65,25 @@ crashes on them at `-O1`.
 
 Download the release asset, check its `sha256sum`, and build `LIBS` from it
 with `--with-production` in a directory that is not a git checkout.
+
+## 6. GPU channel run
+
+No CI runner has a GPU: the `reconverse-cuda` workflow only builds with
+`cuda`. Build `./build charm++ reconverse-linux-x86_64 cuda -j8
+--with-production`, then `make` in
+`examples/charm++/cuda/gpudirect/chantest` of the build directory, and run
+`chantest -a +pe 2` (array elements migrate while puts are in flight, so some
+puts go through a staging buffer) 25 times in each of three layouts, with
+`CHARM_CHANNEL_STATS=1`. With Slurm:
+
+| layout | launch | path the puts take |
+|---|---|---|
+| one process | `srun -n 1 --gpus-per-task=2` | a copy within the process |
+| two processes, each seeing both GPUs | `srun -n 2 --gres=gpu:2` | CUDA IPC |
+| two processes, each seeing only its own GPU | `srun -n 2 --gpus-per-task=1` | RDMA: every IPC open fails |
+
+Every run must print `[chantest] PASS`. Record how many runs read a staged
+put (the `staged put read` count of the `CHAN-STATS` lines); in the third
+layout the reads of staged puts are RDMA reads of a buffer registered on
+request. Multi-process launches need the site's PMI option (`--mpi=pmix` on
+Delta).

@@ -2239,6 +2239,7 @@ void updatePeerCounter(NcpyEmInfo *ncpyEmInfo) {
       QdCreate(1);
       enqueueNcpyMessage(peerAckInfo->peerParentPe, env);
     } else if(env->getMsgtype() == ForBocMsg) {
+      QdCreate(1); // Matching the process of the ALL_DONE message on peerParentPe
       CmiPushPE(CmiRankOf(peerAckInfo->peerParentPe), env);
     }
     freeNcpyEmInfo(ncpyEmInfo);
@@ -2561,6 +2562,7 @@ int CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
       (post.ncpyEmInfo->tagArray)[CmiMyRank()][post.opIndex] = post.tag;
 
       if(post.ncpyEmInfo->counter == numops) {
+        QdCreate(1); // Matching the second _processForBocMsg of the CmiHandleMessage below
         CmiHandleMessage(env);
         CmiFree(post.ncpyEmInfo);
       }
