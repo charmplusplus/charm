@@ -342,6 +342,7 @@ static void shmAbort();
 static void shmCleanup();
 static void ipcHandleCreate();
 static void ipcHandleOpen();
+static void ipcReportUnopened();
 
 #if CMK_CUDA && CMK_LBDB_ON
 
@@ -2007,6 +2008,12 @@ static void shmInit() {
   if (CmiMyRank() == 0) {
     if (!CmiInCommThread()) ipcHandleOpen(); // Open hapi IPC handles for accessing other processes' device memory
   }
+
+  // Ensure every process has recorded which handles it opened before any
+  // transfer reads the table (GPUManager::ipcPath)
+  CmiBarrier();
+
+  if (CmiMyPe() == 0 && !CmiInCommThread()) ipcReportUnopened();
 }
 
 static void shmSetup() {
@@ -2018,11 +2025,32 @@ static void shmSetup() {
   csv_gpu_manager.shm_name.append(std::to_string(host_id));
   const char* shm_name = csv_gpu_manager.shm_name.c_str();
 
-  // Calculate shared memory region size
+  // The processes on this host, in node order
+  csv_gpu_manager.shm_host_nodes.clear();
+  for (int n = 0; n < CmiNumNodes(); n++) {
+    if (CmiPhysicalNodeID(CmiNodeFirst(n)) == host_id) {
+      csv_gpu_manager.shm_host_nodes.push_back(n);
+    }
+  }
+  const size_t host_procs = csv_gpu_manager.shm_host_nodes.size();
+
+  // Calculate shared memory region size: a chunk per device of each process
+  // (memory handle, event handles, the device's bus id), then the table of
+  // the handles each process opened
   csv_gpu_manager.shm_chunk_size = sizeof(hapiIpcMemHandle_t) +
-      sizeof(hapi_ipc_event_shared) * csv_gpu_manager.hapi_ipc_event_pool_size_total;
-  csv_gpu_manager.shm_size = csv_gpu_manager.shm_chunk_size *
+      sizeof(hapi_ipc_event_shared) * csv_gpu_manager.hapi_ipc_event_pool_size_total +
+      sizeof(hapi_ipc_chunk_device);
+  csv_gpu_manager.shm_ipc_open_offset = csv_gpu_manager.shm_chunk_size *
     csv_gpu_manager.device_count * ((CmiNumNodes() / CmiNumPhysicalNodes()));
+  csv_gpu_manager.shm_size = csv_gpu_manager.shm_ipc_open_offset + host_procs * host_procs;
+}
+
+// The bus id record at the end of chunk (process rank on the host, device)
+static hapi_ipc_chunk_device* ipcChunkDevice(int proc, int device) {
+  GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
+  return (hapi_ipc_chunk_device*)((char*)csv_gpu_manager.shm_ptr +
+      csv_gpu_manager.shm_chunk_size * (csv_gpu_manager.device_count * proc + device + 1) -
+      sizeof(hapi_ipc_chunk_device));
 }
 
 // Create POSIX shared memory region accessible to all processes on the same host
@@ -2112,6 +2140,12 @@ static void shmMap() {
   for (int i = 0; i < csv_gpu_manager.device_count * ((CmiNumNodes() / CmiNumPhysicalNodes())); i++) {
     csv_gpu_manager.hapi_ipc_device_infos.emplace_back();
   }
+
+  // Name this process's devices for the processes that open its chunks
+  for (int j = 0; j < csv_gpu_manager.device_count; j++) {
+    hapiCheck(hapiDeviceGetPCIBusId(ipcChunkDevice(CmiMyNodeRankLocal(), j)->pci_bus_id,
+          HAPI_IPC_BUS_ID_LEN, csv_gpu_manager.device_managers[j].global_index));
+  }
 }
 
 static void shmAbort() {
@@ -2196,10 +2230,28 @@ static void ipcHandleCreate() {
 // Invoked by PE rank 0 of each process
 static void ipcHandleOpen() {
   GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
+  const int host_procs = (int)csv_gpu_manager.shm_host_nodes.size();
+  const int me = CmiMyNodeRankLocal();
+  char* opened = (char*)csv_gpu_manager.shm_ptr + csv_gpu_manager.shm_ipc_open_offset;
 
   // Loop through all processes on this host
   for (int i = 0; i < CmiNumNodes() / CmiNumPhysicalNodes(); i++) {
-    if (i == CmiMyNodeRankLocal()) continue;
+    if (i == me) continue;
+
+    // Open a process's handles only if this process sees each of its devices.
+    // Under per-task GPU binding (each process sees only its own GPU) it sees
+    // none of them, and the process's buffers come here by RDMA.
+    bool visible = true;
+    for (int j = 0; j < csv_gpu_manager.device_count && visible; j++) {
+      const hapi_ipc_chunk_device* chunk_device = ipcChunkDevice(i, j);
+      int device;
+      if (chunk_device->pci_bus_id[0] == '\0' ||
+          hapiDeviceGetByPCIBusId(&device, chunk_device->pci_bus_id) != hapiSuccess) {
+        (void)hapiGetLastError(); // Clear the lookup's error
+        visible = false;
+      }
+    }
+    if (!visible) continue;
 
     // Loop through GPU devices per process
     for (int j = 0; j < csv_gpu_manager.device_count; j++) {
@@ -2231,6 +2283,30 @@ static void ipcHandleOpen() {
               cur_shm_event_shared->dst_event_handle));
       }
     }
+
+    if (i < host_procs && me < host_procs) opened[i * host_procs + me] = 1;
+  }
+}
+
+// On PE 0: say how many pairs of processes on its host do not use the IPC
+// path because the destination could not open the source's handles
+static void ipcReportUnopened() {
+  GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
+  const int host_procs = (int)csv_gpu_manager.shm_host_nodes.size();
+  int unopened = 0;
+  for (int s = 0; s < host_procs; s++) {
+    for (int d = 0; d < host_procs; d++) {
+      if (s != d && !csv_gpu_manager.ipcPath(csv_gpu_manager.shm_host_nodes[s],
+                                             csv_gpu_manager.shm_host_nodes[d])) {
+        unopened++;
+      }
+    }
+  }
+  if (unopened > 0) {
+    CmiPrintf("HAPI> +gpushm: in %d of %d ordered pair(s) of processes on host %d, the "
+        "destination does not see the source's GPU (per-task GPU binding?); device "
+        "buffers between them go by RDMA\n", unopened, host_procs * (host_procs - 1),
+        CmiPhysicalNodeID(CmiMyPe()));
   }
 }
 

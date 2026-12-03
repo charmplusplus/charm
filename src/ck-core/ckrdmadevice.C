@@ -729,9 +729,11 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
         hapiAddCallback(postStructs[i].hapi_stream, CkCallback(deviceUnknownDestCopied, &save_op));
         continue;
       }
-    } else if (mode == CkNcpyModeDevice::IPC && csv_gpu_manager.use_shm) {
-      // Inter-process, same physical node: read out of the sender's device
-      // communication buffer through its IPC handle.
+    } else if (mode == CkNcpyModeDevice::IPC &&
+               csv_gpu_manager.ipcPath(CmiNodeOf(env->getSrcPe()), CmiMyNode())) {
+      // Inter-process, same physical node, and this process opened the
+      // sender's handles: read out of the sender's device communication
+      // buffer through its IPC handle.
       hapi_ipc_device_info& device_info =
         csv_gpu_manager.hapi_ipc_device_infos[source.device_idx];
 
@@ -870,9 +872,10 @@ void CkRdmaDeviceOnSender(int dest_pe, int numops, CkDeviceBuffer** buffers) {
   GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
   int cpv_my_device_id = CpvAccess(my_device_id);
 
-  if (!unknown_dest && transfer_mode == CkNcpyModeDevice::IPC && csv_gpu_manager.use_shm) {
+  if (!unknown_dest && transfer_mode == CkNcpyModeDevice::IPC &&
+      csv_gpu_manager.ipcPath(CmiMyNode(), CmiNodeOf(dest_pe))) {
     // Stage each buffer into this device's communication buffer, which the
-    // receiving process can reach through the IPC handle exchanged at startup.
+    // receiving process reaches through the IPC handle it opened at startup.
     DeviceManager* dm = csv_gpu_manager.device_map[CkMyPe()];
 
     for (int i = 0; i < numops; i++) {
