@@ -13,12 +13,15 @@
 //   - the source allocates a staging block of sigma on s, packs the object's
 //     device state into it and destroys the object, which frees that state;
 //     the transport frees the block once it has read it;
-//   - to another process on the same physical node under +gpushm, the payload
+//   - to another process on the same physical node under +gpushm, if that
+//     process opened the source process's IPC handles at startup
+//     (GPUManager::ipcPath, reported in ProcStats::gpu_ipc_dests), the payload
 //     is first copied into a block of the source process's communication
 //     buffer on s, which the destination reads through CUDA IPC, and the copy
 //     holds one of the source PE's IPC event slots until then. The buffer's
 //     buddy allocator serves the copy from the smallest power-of-two block
-//     that holds it (beta below);
+//     that holds it (beta below). A move to a process that did not open them
+//     goes by RDMA and takes neither;
 //   - the destination allocates a landing block of sigma on d, the object's
 //     unpack allocates its device state there and copies the payload in, and
 //     the landing block is freed.
@@ -36,8 +39,8 @@
 //               with C_b its free bytes when the statistics were taken:
 //               sum of beta over the payloads it copies for other
 //               processes                                         <=  (1-eps) C_b
-//             for each source PE p (+gpushm): its moves to other
-//               processes on its node                             <=  slots(p)
+//             for each source PE p (+gpushm): its moves through
+//               the buffer                                        <=  slots(p)
 //
 // sigma_max is the largest payload of a migratable object: room for one
 // landing above the final placement. A_g starts at (1-eps) T_g and each batch
@@ -111,6 +114,7 @@ public:
     peToDev_.assign(P, -1);
     peSlots_.assign(P, 0);
     peComm_.assign(P, -1);
+    peIpcDests_.assign(P, {});
     std::map<std::pair<int, int>, int> commOf;  // (process, device) -> buffer
     for (int pe = 0; pe < P; pe++) {
       const BaseLB::ProcStats& ps = stats->procs[pe];
@@ -129,6 +133,8 @@ public:
       devices_[d].pes.push_back(pe);
       peToDev_[pe] = d;
       peSlots_[pe] = ps.gpu_ipc_slots;
+      peIpcDests_[pe] = ps.gpu_ipc_dests;
+      std::sort(peIpcDests_[pe].begin(), peIpcDests_[pe].end());
       if (ps.gpu_ipc_slots > 0) {  // +gpushm
         auto key = std::make_pair(topo_->nodeOf(pe), d);
         auto c = commOf.find(key);
@@ -179,13 +185,16 @@ public:
     return (long long)((double)commFree_[c] * headroom);
   }
   // The buffer a move from fromPe to toPe copies its payload into, or -1: a
-  // move to another process on the same physical node, under +gpushm. Such a
+  // move, under +gpushm, to another process that opened fromPe's process's
+  // IPC handles (on the same physical node, ProcStats::gpu_ipc_dests). Such a
   // move also holds one of fromPe's IPC event slots.
   int commBufferOf(int obj, int fromPe, int toPe) const {
     if (stagedSize(obj) == 0 || fromPe < 0 || fromPe >= (int)peComm_.size()) return -1;
-    if (topo_->nodeOf(fromPe) == topo_->nodeOf(toPe) ||
-        !topo_->samePhysicalNode(fromPe, toPe))
+    const int toNode = topo_->nodeOf(toPe);
+    if (toNode == topo_->nodeOf(fromPe) || !topo_->samePhysicalNode(fromPe, toPe))
       return -1;
+    const std::vector<int>& dests = peIpcDests_[fromPe];
+    if (!std::binary_search(dests.begin(), dests.end(), toNode)) return -1;
     return peComm_[fromPe];
   }
   // The source PE's slot budget for one batch; 0 means unbounded.
@@ -229,6 +238,7 @@ private:
   std::vector<int> peToDev_;
   std::vector<int> peSlots_;
   std::vector<int> peComm_;
+  std::vector<std::vector<int>> peIpcDests_;  // sorted node numbers
   std::vector<size_t> commFree_;
   size_t sigmaMax_ = 0;
   BaseLB::LDStats* stats_ = nullptr;

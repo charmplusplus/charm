@@ -56,11 +56,14 @@ public:
 #if CMK_GPU
     // Device memory as the memory contract reads it (hapiLBDeviceMemory):
     // free device bytes; under +gpushm the free bytes of this process's
-    // communication buffer on the device, and the IPC event slots a batch may
-    // use from this PE (both 0 without +gpushm).
+    // communication buffer on the device, the IPC event slots a batch may
+    // use from this PE (both 0 without +gpushm), and the processes on this
+    // host whose moves from here go through that buffer (empty without
+    // +gpushm).
     size_t gpu_mem_remaining;
     size_t gpu_comm_free;
     int gpu_ipc_slots;
+    std::vector<int> gpu_ipc_dests;
 #endif
     /// GPU this PE is mapped to, as hapiMyDeviceKey() names it, so that the
     /// same device is one value across every process that shares it. -1 when this PE has no GPU, and on every PE of a build
@@ -105,7 +108,7 @@ public:
       p|gpu_total_sms;
       // Format 4 adds the device memory the contract reads.
       if (_lb_args.lbversion() > 3) {
-        p|gpu_mem_remaining; p|gpu_comm_free; p|gpu_ipc_slots;
+        p|gpu_mem_remaining; p|gpu_comm_free; p|gpu_ipc_slots; p|gpu_ipc_dests;
       }
 #endif
     }

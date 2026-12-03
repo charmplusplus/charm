@@ -18,6 +18,7 @@
 #include "buddy_allocator.h"
 #endif
 
+#include <algorithm>
 #include <climits>
 #include <cstdio>
 #include <map>
@@ -71,7 +72,9 @@ struct Scenario
   explicit Scenario(int npes) : stats(npes), pes(npes) {}
 
   // slots > 0 stands for +gpushm, with commFree free in the process's buffer:
-  // a power of two, as the runtime sizes the buffer (+gpucommbuffer).
+  // a power of two, as the runtime sizes the buffer (+gpucommbuffer). Every
+  // other process on the host opened this one's IPC handles, unless
+  // notOpened() says otherwise. Set the topology first.
   void pe(int p, uint64_t gpu, size_t devFree, size_t commFree = 0, int slots = 0)
   {
     BaseLB::ProcStats& ps = stats.procs[p];
@@ -81,7 +84,27 @@ struct Scenario
     ps.gpu_mem_remaining = devFree;
     ps.gpu_comm_free = commFree;
     ps.gpu_ipc_slots = slots;
+    ps.gpu_ipc_dests.clear();
+    if (slots > 0)
+    {
+      const int nodes = topo.nodeOf((int)pes.size() - 1) + 1;
+      for (int n = 0; n < nodes; n++)
+        if (n != topo.nodeOf(p) && n / topo.procsPerHost == topo.nodeOf(p) / topo.procsPerHost)
+          ps.gpu_ipc_dests.push_back(n);
+    }
     pes[p] = Pe{gpu, devFree, commFree, slots};
+  }
+
+  // Process toNode did not open process fromNode's IPC handles (per-task
+  // GPU binding): moves between them go by RDMA (GPUManager::ipcPath).
+  void notOpened(int fromNode, int toNode)
+  {
+    for (auto& ps : stats.procs)
+      if (topo.nodeOf(ps.pe) == fromNode)
+      {
+        auto& d = ps.gpu_ipc_dests;
+        d.erase(std::remove(d.begin(), d.end(), toNode), d.end());
+      }
   }
 
   int obj(int from, int to, size_t bytes, double load = 0.0, bool async = false)
@@ -151,6 +174,8 @@ void checkPlan(const char* test, Scenario& sc, const std::vector<int>& batchOf, 
     if (sc.pes[from].slots == 0) return -1;
     if (sc.topo.nodeOf(from) == sc.topo.nodeOf(to) || !sc.topo.samePhysicalNode(from, to))
       return -1;
+    const std::vector<int>& dests = st.procs[from].gpu_ipc_dests;
+    if (std::find(dests.begin(), dests.end(), sc.topo.nodeOf(to)) == dests.end()) return -1;
     for (int p = 0; p < P; p++)
       if (sc.topo.nodeOf(p) == sc.topo.nodeOf(from) && devOf[p] == devOf[from]) return p;
     return -1;
@@ -339,6 +364,19 @@ void testCommunicationBuffer()
   net.pe(1, 1, 1024 * MB);
   for (int i = 0; i < 4; i++) net.obj(0, 1, 10 * MB, 1.0);
   expect(planAndCheck(t, net) == 1, t, "expected 1 batch without +gpushm");
+
+  // Nor where the destination did not open the source's handles (per-task
+  // GPU binding): the 2 MB buffer's three 1 MB moves go by RDMA, in one
+  // batch, while the other direction still uses the buffer.
+  Scenario bound(2);
+  bound.topo.procsPerHost = 2;
+  bound.pe(0, 0, 1024 * MB, 2 * MB, 64);
+  bound.pe(1, 1, 1024 * MB, 2 * MB, 64);
+  bound.notOpened(0, 1);
+  for (int i = 0; i < 3; i++) bound.obj(0, 1, 1 * MB, 1.0);
+  expect(planAndCheck(t, bound) == 1, t, "expected 1 batch to a process without the handles");
+  for (int i = 0; i < 3; i++) bound.obj(1, 0, 1 * MB, 1.0);
+  expect(planAndCheck(t, bound) == 3, t, "expected 3 batches for the moves back through the buffer");
 }
 
 // The source PE's IPC slots bound its moves to other processes per batch.

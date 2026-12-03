@@ -335,13 +335,18 @@ bool hapiCuptiTracingActive();
 //               staging and landing blocks come from; shared by every process
 //               on the device
 //   commFree    under +gpushm, the free bytes of this process's communication
-//               buffer on the device, which a move to another process on the
-//               node is copied into, counting the blocks receivers have
-//               finished reading as free; 0 without +gpushm
+//               buffer on the device, which a move to a process in ipcDests
+//               is copied into, counting the blocks receivers have finished
+//               reading as free; 0 without +gpushm
 //   ipcSlots    under +gpushm, the CUDA IPC event slots this PE may spend on
 //               migrations in one batch: three quarters of its slice, since
 //               application sends draw on the same slots; 0 without +gpushm
-void hapiLBDeviceMemory(size_t* devFree, size_t* commFree, int* ipcSlots);
+//   ipcDests    under +gpushm, the other processes on this host (node numbers,
+//               ascending) that opened this process's IPC handles at startup,
+//               the ones it sends device buffers to through the communication
+//               buffer (GPUManager::ipcPath); empty without +gpushm
+void hapiLBDeviceMemory(size_t* devFree, size_t* commFree, int* ipcSlots,
+                        std::vector<int>* ipcDests);
 
 // Attribute one kernel launch to the running object. The runtime already
 // brackets every entry method this way (see CkCallstackPush/Pop), so an

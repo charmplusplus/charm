@@ -433,7 +433,7 @@ void CentralLB::BuildStatsMsg()
   // Device memory for the memory contract, combined per device by
   // LBMemoryModel: the device is shared by the processes on it.
   hapiLBDeviceMemory(&msg->gpu_mem_remaining, &msg->gpu_comm_free,
-                     &msg->gpu_ipc_slots);
+                     &msg->gpu_ipc_slots, &msg->gpu_ipc_dests);
 #endif
 
   DEBUGF(("Processor %d Total time (wall,cpu) = %f %f Idle = %f Bg = %f %f\n", CkMyPe(),msg->total_walltime,msg->total_cputime,msg->idletime,msg->bg_walltime,msg->bg_cputime));
@@ -584,6 +584,7 @@ void CentralLB::depositData(CLBStatsMsg *m)
   procStat.gpu_mem_remaining = m->gpu_mem_remaining;
   procStat.gpu_comm_free = m->gpu_comm_free;
   procStat.gpu_ipc_slots = m->gpu_ipc_slots;
+  procStat.gpu_ipc_dests = m->gpu_ipc_dests;
 #else
   procStat.gpu_device_id = testDeviceOf(pe);
 #endif
@@ -668,6 +669,7 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
       procStat.gpu_mem_remaining = m->gpu_mem_remaining;
       procStat.gpu_comm_free = m->gpu_comm_free;
       procStat.gpu_ipc_slots = m->gpu_ipc_slots;
+      procStat.gpu_ipc_dests = m->gpu_ipc_dests;
 #else
       procStat.gpu_device_id = testDeviceOf(pe);
 #endif
@@ -2126,6 +2128,7 @@ void CLBStatsMsg::pup(PUP::er &p) {
   p|gpu_mem_remaining;
   p|gpu_comm_free;
   p|gpu_ipc_slots;
+  p|gpu_ipc_dests;
 #endif
   p|total_walltime;
   p|idletime;

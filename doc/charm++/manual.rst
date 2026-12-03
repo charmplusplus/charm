@@ -3175,9 +3175,10 @@ infrastructure:
   CentralLB decision is held to the device memory its moves need: a move
   stages the object's device bytes on the source device and lands them on
   the destination device, where the object unpacks into memory of its own,
-  and between two processes on one node under ``+gpushm`` it also copies
-  them into the source process's communication buffer and holds one of the
-  source PE's IPC event slots. Moves that would overfill a device are
+  and between two processes on one node under ``+gpushm``, when the
+  destination process opened the source's IPC handles at startup, it also
+  copies them into the source process's communication buffer and holds one
+  of the source PE's IPC event slots. Moves that would overfill a device are
   refused, the rest run in batches that each fit, and an object that joined
   with ``AtSync(0)`` or ``AtSyncStart(0)`` moves in the last batch.
   ``+LBForceBatches <k>`` runs every decision in ``k`` batches, for tests:

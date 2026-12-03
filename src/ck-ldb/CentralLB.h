@@ -323,6 +323,7 @@ public:
   size_t gpu_mem_remaining;
   size_t gpu_comm_free;
   int gpu_ipc_slots;
+  std::vector<int> gpu_ipc_dests;
 #endif
   LBRealType total_walltime;
   LBRealType idletime;

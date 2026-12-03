@@ -3165,14 +3165,19 @@ void hapiReclaimCommBlocks(DeviceManager* dm, bool all_pes) {
   }
 }
 
-void hapiLBDeviceMemory(size_t* devFree, size_t* commFree, int* ipcSlots) {
+void hapiLBDeviceMemory(size_t* devFree, size_t* commFree, int* ipcSlots,
+                        std::vector<int>* ipcDests) {
   GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
   size_t freeMem = 0, totalMem = 0;
   hapiCheck(hapiMemGetInfo(&freeMem, &totalMem));
   *devFree = freeMem;
   *commFree = 0;
   *ipcSlots = 0;
+  ipcDests->clear();
   if (csv_gpu_manager.use_shm) {
+    for (int node : csv_gpu_manager.shm_host_nodes)
+      if (node != CmiMyNode() && csv_gpu_manager.ipcPath(CmiMyNode(), node))
+        ipcDests->push_back(node);
     auto it = csv_gpu_manager.device_map.find(CmiMyPe());
     if (it != csv_gpu_manager.device_map.end() && it->second != nullptr) {
       // The other PEs of the process allocate and free under the lock while
