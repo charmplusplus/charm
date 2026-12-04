@@ -16,7 +16,7 @@ lines.
 | 3 | Checking site run | one cluster, x86_64 | out-of-bounds accesses, use after free and double frees |
 | 4 | Newest compilers | x86_64, cluster or container | what a new GCC or clang release changes |
 | 5 | Build from the release tarball | any machine | the archive a user downloads, without git |
-| 6 | GPU channel run | one node with at least two NVIDIA GPUs | device channels across processes, which no CI runner can run |
+| 6 | GPU channel run | one node with at least two NVIDIA GPUs, and two nodes with one each | device channels across processes and hosts, which no CI runner can run |
 
 ## 2. Production site run
 
@@ -73,7 +73,7 @@ No CI runner has a GPU: the `reconverse-cuda` workflow only builds with
 --with-production`, then `make` in
 `examples/charm++/cuda/gpudirect/chantest` of the build directory, and run
 `chantest -a +pe 2` (array elements migrate while puts are in flight, so some
-puts go through a staging buffer) 25 times in each of three layouts, with
+puts go through a staging buffer) 25 times in each of four layouts, with
 `CHARM_CHANNEL_STATS=1`. With Slurm:
 
 | layout | launch | path the puts take |
@@ -81,9 +81,23 @@ puts go through a staging buffer) 25 times in each of three layouts, with
 | one process | `srun -n 1 --gpus-per-task=2` | a copy within the process |
 | two processes, each seeing both GPUs | `srun -n 2 --gres=gpu:2` | CUDA IPC |
 | two processes, each seeing only its own GPU | `srun -n 2 --gpus-per-task=1` | RDMA: every IPC open fails |
+| two nodes, one process each | `srun -N 2 -n 2 --ntasks-per-node=1 --gpus-per-task=1` | RDMA between hosts |
 
-Every run must print `[chantest] PASS`. Record how many runs read a staged
-put (the `staged put read` count of the `CHAN-STATS` lines); in the third
-layout the reads of staged puts are RDMA reads of a buffer registered on
-request. Multi-process launches need the site's PMI option (`--mpi=pmix` on
-Delta).
+Every run must print `[chantest] PASS`. Record how many runs read a staged put
+(the `staged put read` count of the `CHAN-STATS` lines); in the third layout
+the reads of staged puts are RDMA reads of a buffer registered on request. The
+fourth layout is the only one in which puts cross hosts: a put is announced and
+the receiver reads it with RDMA from the sender's source, which the sender
+registers at its first put from that buffer; a staged put is read the same way,
+after the receiver's PE has asked the sender's PE to register the staging
+buffer (`device_endpoint_reg_req_handler`; with `CHARM_DEBUG_CHANNEL` set, each
+request prints a `CHAN-REG-ASK` line). Multi-process launches need the site's
+PMI option (`--mpi=pmix` on Delta).
+
+On TACC Vista (GH200, LCI over ibverbs), registering some device buffers fails
+with EFAULT (errno 14), charm #4347. In the fourth layout a staged put would
+show that failure in `device_endpoint_reg_req_bridge`, where the sender's
+process registers the staging buffer for the reader (another put would show it
+in `CkChannel::issue`, where the sender registers its source): the run aborts
+inside LCI with `Failed to register memory.  Errno: 14 (Bad address)`. Record
+such a run on #4347.
