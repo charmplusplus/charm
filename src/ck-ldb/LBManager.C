@@ -351,6 +351,11 @@ void _loadbalancerInit()
   CmiGetArgIntDesc(argv, "+LBTestDevices", &_lb_args.testDevices(),
                    "Without GPUs, the central strategies see the PEs in this many "
                    "device groups (for tests)");
+#if CMK_CUDA
+  if (_lb_args.testDevices() > 0 && CkMyPe() == 0)
+    CmiPrintf("CharmLB> +LBTestDevices is for builds without GPUs; this build groups the "
+              "PEs by their GPUs and ignores it\n");
+#endif
   CmiGetArgIntDesc(argv, "+LBPercentMovesAllowed", &_lb_args.percentMovesAllowed(),
                    "For the greedy-refine balancers, the percentage of chares that can be moved");
   CmiGetArgDoubleDesc(argv, "+LBGreedyRefineTolerance", &_lb_args.greedyRefineTolerance(),

@@ -66,10 +66,12 @@ public:
     std::vector<int> gpu_ipc_dests;
 #endif
     /// GPU this PE is mapped to, as hapiMyDeviceKey() names it, so that the
-    /// same device is one value across every process that shares it. -1 when this PE has no GPU, and on every PE of a build
-    /// without one, so a strategy that groups PEs by device sees one group.
-    /// PEs with equal values form the GPU group a GPU-aware strategy balances
-    /// across.
+    /// same device is one value across every process that shares it. -1 when
+    /// this PE has no GPU, and on every PE of a build without one, so a
+    /// strategy that groups PEs by device sees one group; there, under
+    /// +LBTestDevices k, the PE's group of k (CentralLB), which a GPU build
+    /// ignores. PEs with equal values form the GPU group a GPU-aware strategy
+    /// balances across.
     uint64_t gpu_device_id;
     /// SM count of that GPU, 0 if it could not be queried.
     int gpu_total_sms;

@@ -39,8 +39,10 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # or (kill < 0) move them elsewhere first.
 # The +LBForceBatches runs make each decision in three batches, decided on PE 1
 # (+LBCentPE), which holds the batches: held arrivals spread over the batches,
-# and asynchronous ones made in the last; with wait = 2 one step has both. Each
-# fails unless +LBDebug 1 reports a batched step.
+# and asynchronous ones made in the last; with wait = 2 one step has both, and
+# those runs fail unless one step shows barrier arrivals in its first two
+# batches and asynchronous ones. Each fails unless +LBDebug 1 reports a
+# batched step.
 # The +MetaLB runs without the GPU trigger take MetaBalancer's wall-time path,
 # which predicts the balancing period from the measured loads; the shuffle = 3
 # run has an element leave its PE after a step, before its first sample there.
@@ -52,6 +54,16 @@ define batched
 	$(call run, $(1) +LBForceBatches 3 +LBDebug 1) > batched.out 2>&1 || { cat batched.out; exit 1; }
 	cat batched.out
 	grep -q "in 3 batches" batched.out
+	rm -f batched.out
+endef
+
+# The same for a run with both kinds of arrival (wait = 2): it fails unless one
+# step put barrier arrivals in its first two batches and made asynchronous
+# arrivals, which go only in the last.
+define batched_mixed
+	$(call run, $(1) +LBForceBatches 3 +LBDebug 1) > batched.out 2>&1 || { cat batched.out; exit 1; }
+	cat batched.out
+	grep -qE "in 3 batches \([1-9][0-9]*/[1-9][0-9]*/[0-9]+\), [1-9][0-9]* asynchronous" batched.out
 	rm -f batched.out
 endef
 
@@ -75,8 +87,8 @@ test: async_arrival
 	$(call batched, ./async_arrival 4 0 0 +p4 +LBAsync +LBCentPE 1 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call batched, ./async_arrival 4 0 1 +p4 +LBCentPE 1 +balancer MetisLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBTestDevices 2 +balancer MetisLB +randomized_msgq)
-	$(call batched, ./async_arrival 4 0 2 +p4 +LBCentPE 1 +balancer GreedyRefineCentralGPULB +randomized_msgq)
-	$(call batched, ./async_arrival 4 1 2 +p4 +LBAsync +LBCentPE 1 +balancer GreedyRefineCentralGPULB +randomized_msgq)
+	$(call batched_mixed, ./async_arrival 4 0 2 +p4 +LBCentPE 1 +balancer GreedyRefineCentralGPULB +randomized_msgq)
+	$(call batched_mixed, ./async_arrival 4 1 2 +p4 +LBAsync +LBCentPE 1 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +LBAsync +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 0 1 +p4 +balancer DistributedLB)

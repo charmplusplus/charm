@@ -924,12 +924,13 @@ LBMigrateMsg* CentralLB::batchDecision(LBMigrateMsg* migrateMsg)
     return migrateMsg;
   }
 
-  int nMoves = 0;
+  int nMoves = 0, nAsync = 0;
   std::vector<int> perBatch(nBatches, 0);
   for (int i = 0; i < n; i++)
     if (stats->to_proc[i] != stats->from_proc[i])
     {
       nMoves++;
+      if (stats->objData[i].asyncArrival) nAsync++;
       if (batchOf[i] >= 0 && batchOf[i] < nBatches) perBatch[batchOf[i]]++;
     }
   if (_lb_args.debug())
@@ -937,8 +938,9 @@ LBMigrateMsg* CentralLB::batchDecision(LBMigrateMsg* migrateMsg)
     std::string counts;
     for (int k = 0; k < nBatches; k++)
       counts += (k ? "/" : "") + std::to_string(perBatch[k]);
-    CkPrintf("CharmLB> %s: executing this step's %d migrations in %d batches (%s)\n",
-             lbname, nMoves, nBatches, counts.c_str());
+    CkPrintf("CharmLB> %s: executing this step's %d migrations in %d batches (%s), "
+             "%d asynchronous arrival(s) in the last\n",
+             lbname, nMoves, nBatches, counts.c_str(), nAsync);
   }
   std::vector<int> savedTo = stats->to_proc;
   lbBatchMsgs.clear();

@@ -3140,8 +3140,9 @@ infrastructure:
   communication cut across groups, in bytes, by more than the fraction
   ``f`` of the current cut; by default there is no such limit, since with
   one PE per device balancing objects that communicate nearly always raises
-  that cut. It has no effect without GPUs, where all PEs form one group,
-  nor while the current cut is zero. With one (``+LBCostConfig <file>``) the communication and the migrations
+  that cut. It has no effect while all PEs form one group, as on a build
+  without GPUs unless ``+LBTestDevices`` groups them, nor while the current
+  cut is zero. With one (``+LBCostConfig <file>``) the communication and the migrations
   are priced into the bound instead: each edge cut between two PEs is
   charged to both, at the tier the two PEs make (one process, two processes
   sharing a device, two devices on one host, or two hosts), and each
@@ -3947,7 +3948,8 @@ Below are the descriptions about the compiler and runtime options:
         the PEs in ``k`` groups of consecutive PEs, as if each group
         shared a device, so a strategy that balances across devices and
         then within them (MetisLB, GreedyRefineCentralGPULB) runs both
-        levels on host time.
+        levels on host time. A GPU build groups the PEs by their GPUs
+        and ignores the option, with a note on PE 0.
 
    -  | *+LBObjOnly*
       | This tells load balancer to ignore processor background load

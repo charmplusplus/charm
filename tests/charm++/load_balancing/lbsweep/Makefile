@@ -52,9 +52,10 @@ LBS += MetisLB:-expect,improve,-tol,1.5,-manual,1
 LBS += MetisLB:-expect,improve,-tol,1.02,-profile,uniform
 LBS += MetisLB:-expect,improve,-tol,1.05,-profile,ramp
 # MetisLB over two device groups on a build without GPUs (+LBTestDevices 2):
-# level one, the refinement across groups, level two and its refinement.
-LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.5
-LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.5,-profile,ramp
+# level one, the refinement across groups, level two and its refinement, at
+# the tolerances of the two lines above. The ramp line, under test below,
+# also fails unless the refinement across groups moved an object.
+LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.02,-profile,uniform
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
@@ -92,6 +93,10 @@ test: lbsweep
 	$(call batched, ./lbsweep +p4 -expect improve +LBCentPE 1 +balancer GreedyRefineCentralGPULB)
 	$(call batched, ./lbsweep +p4 -expect improve -tol 1.5 +LBCentPE 1 +LBAsync +balancer MetisLB)
 	$(call batched, ./lbsweep +p4 -expect improve +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralGPULB)
+	$(call run, ./lbsweep +p4 -expect improve -tol 1.05 -profile ramp +LBTestDevices 2 +balancer MetisLB +LBDebug 1) > groups.out 2>&1 || { cat groups.out; exit 1; }
+	cat groups.out
+	grep -q "moved between groups" groups.out
+	rm -f groups.out
 	$(call run, ./lbsweep +p4 -profile ramp -nonmig 0 -expect improve +balancer GreedyLB)
 	$(call run, ./lbsweep +p4 -profile uniform -nonmig 0 -expect improve -tol 1.5 +balancer RefineLB)
 	$(call run, ./lbsweep +p4 -n 3 -nonmig 0 -expect improve +balancer GreedyLB)
@@ -113,4 +118,4 @@ endif
 smptest: all
 
 clean:
-	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out
+	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out
