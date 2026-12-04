@@ -10773,20 +10773,27 @@ A ``pup`` that reopens the channel on unpack, as above, needs nothing more. A
 ``pup`` that cannot, because the new buffer exists only later (it is allocated
 after load balancing resumes the element, or asynchronously), calls
 ``arriving()`` on the channel on unpack, and ``reopen`` once the buffer exists.
+Calling ``arriving()`` before ``reopen`` in the same ``pup`` is harmless.
+
 ``arriving()`` makes the channel known to the runtime system on the new PE, so
 that the events senders address to the element are kept until ``reopen``: a
 sender's attach (its first put after the migration attaches too) is answered
 then, and a put staged during the migration is read into the new buffer then.
 Without ``arriving()``, the first such event to reach the element before
 ``reopen`` aborts the program with "a control event for channel ... reached PE
-..., where its element holds no channel of that id". The same holds for a
-channel the element destroyed before it migrated and still carries in its
-``pup``: ``reopen`` does nothing on a destroyed channel, so call ``arriving()``
-on it, and an attach that reaches the element late learns of the destroy
-instead of aborting. Calling ``arriving()`` before ``reopen`` in the same
-``pup`` is harmless. Call it only on the channels the element constructed,
-never on its copies of other elements' channels (``send_ch`` above) or on a
-channel received as an entry method parameter.
+..., where its element holds no channel of that id".
+
+The same holds for a channel the element destroyed before it migrated and
+still carries in its ``pup``: ``reopen`` does nothing on a destroyed channel,
+so call ``arriving()`` on it, and an attach that reaches the element late
+learns of the destroy instead of aborting. An element that may still migrate
+keeps its destroyed channel objects and carries them in its ``pup``: if it
+deletes one, or assigns another channel to it, and then migrates, an attach
+that reaches the element later aborts with the message above.
+
+Call ``arriving()`` only on the channels the element constructed, never on its
+copies of other elements' channels (``send_ch`` above) or on a channel received
+as an entry method parameter.
 
 The receive buffer is application state: a put whose bytes arrived before the
 pack, and whose ``arrived`` event has not been taken yet, is in the buffer the
