@@ -901,7 +901,10 @@ LBMigrateMsg* CentralLB::batchDecision(LBMigrateMsg* migrateMsg)
   std::vector<int> batchOf;
   int nBatches = 1, refused = 0;
 #if CMK_CUDA
-  nBatches = LBBatchPlanner::plan(stats, batchOf, &refused);
+  // Under +LBAsync the application's sends share the communication buffers
+  // during the step, so a batch is held to the margin there too.
+  nBatches = LBBatchPlanner::plan(stats, batchOf, &refused, 0.95, nullptr,
+                                  _lb_args.lbAsync() ? 0.95 : 1.0);
 #endif
   const int forced = _lb_args.forceBatches();
   if (forced > 1) {
@@ -1317,6 +1320,12 @@ void CentralLB::ProcessMigrationDecision() {
   lbCurBatch = m->lb_batch;
   lbCurNBatches = m->lb_nbatches;
   lbBatchPe = m->lb_batch_pe;
+#if CMK_CUDA
+  // Each batch starts with the whole communication buffer
+  // (LBMemoryContract.h): the previous batch's copies were all read before
+  // it landed, so their blocks go back before this PE's moves start.
+  if (m->lb_batch > 0) hapiReclaimCommBuffer();
+#endif
   const int myIdx = CkMyPe() - m->firstPeInSpan;
   migrates_expected = m->numMigratesPerPe[myIdx];
   future_migrates_expected = (m->lb_batch == 0 ? 0 : future_migrates_expected)
@@ -1363,6 +1372,12 @@ void CentralLB::ProcessReceiveMigration()
   lbCurBatch = m->lb_batch;
   lbCurNBatches = m->lb_nbatches;
   lbBatchPe = m->lb_batch_pe;
+#if CMK_CUDA
+  // Each batch starts with the whole communication buffer
+  // (LBMemoryContract.h): the previous batch's copies were all read before
+  // it landed, so their blocks go back before this PE's moves start.
+  if (m->lb_batch > 0) hapiReclaimCommBuffer();
+#endif
 
   if (_lb_args.debug() > 1) 
     if (CkMyPe()%1024==0) CmiPrintf("[%d] Starting ReceiveMigration step %d at %f\n",CkMyPe(),step(), CmiWallTimer());
@@ -1523,6 +1538,16 @@ void CentralLB::MigrationDoneImpl (int balancing)
   }
   lbCurBatch = 0;
   lbCurNBatches = 1;
+#if CMK_CUDA
+  if (_lb_args.debug() > 0 && CkMyRank() == 0)
+  {
+    const int fellBack = CkRdmaDeviceTakeCommFallbacks();
+    if (fellBack > 0)
+      CkPrintf("CharmLB> process %d: %d device send(s) went by RDMA since its last balancing "
+               "step, the communication buffer or the sender's IPC event slots being full\n",
+               CkMyNode(), fellBack);
+  }
+#endif
 
   migrates_completed = 0;
   migrates_expected = -1;

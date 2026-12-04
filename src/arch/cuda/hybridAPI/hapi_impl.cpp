@@ -3165,6 +3165,21 @@ void hapiReclaimCommBlocks(DeviceManager* dm, bool all_pes) {
   }
 }
 
+void hapiReclaimCommBuffer() {
+  GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
+  if (!csv_gpu_manager.use_shm) return;
+  auto it = csv_gpu_manager.device_map.find(CmiMyPe());
+  if (it == csv_gpu_manager.device_map.end() || it->second == nullptr) return;
+  DeviceManager* dm = it->second;
+#if CMK_SMP
+  CmiLock(dm->lock);
+#endif
+  hapiReclaimCommBlocks(dm, true);
+#if CMK_SMP
+  CmiUnlock(dm->lock);
+#endif
+}
+
 void hapiLBDeviceMemory(size_t* devFree, size_t* commFree, int* ipcSlots,
                         std::vector<int>* ipcDests) {
   GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);

@@ -348,6 +348,11 @@ bool hapiCuptiTracingActive();
 void hapiLBDeviceMemory(size_t* devFree, size_t* commFree, int* ipcSlots,
                         std::vector<int>* ipcDests);
 
+// Under +gpushm, returns to the communication buffer of this PE's device every
+// block whose receiver has finished reading it, for every PE of the process,
+// as hapiLBDeviceMemory counts them. Nothing without +gpushm.
+void hapiReclaimCommBuffer();
+
 // Attribute one kernel launch to the running object. The runtime already
 // brackets every entry method this way (see CkCallstackPush/Pop), so an
 // application needs this only for a launch it makes outside one.

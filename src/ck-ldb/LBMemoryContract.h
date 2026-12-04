@@ -21,7 +21,8 @@
 //     holds one of the source PE's IPC event slots until then. The buffer's
 //     buddy allocator serves the copy from the smallest power-of-two block
 //     that holds it (beta below). A move to a process that did not open them
-//     goes by RDMA and takes neither;
+//     goes by RDMA and takes neither, and so does a send that finds no block
+//     or no slot free (CkRdmaDeviceOnSender);
 //   - the destination allocates a landing block of sigma on d, the object's
 //     unpack allocates its device state there and copies the payload in, and
 //     the landing block is freed.
@@ -38,9 +39,14 @@
 //             for each process's communication buffer b on a device (+gpushm),
 //               with C_b its free bytes when the statistics were taken:
 //               sum of beta over the payloads it copies for other
-//               processes                                         <=  (1-eps) C_b
+//               processes                                         <=  R_b
 //             for each source PE p (+gpushm): its moves through
 //               the buffer                                        <=  slots(p)
+//
+// R_b is C_b in a step at the barrier and (1-eps) C_b under +LBAsync, where
+// the application's own sends use the buffer during the step. A payload
+// whose beta exceeds R_b is planned as a move by RDMA: no block, no slot.
+// The buffer bounds which moves share a batch, never whether a move is made.
 //
 // sigma_max is the largest payload of a migratable object: room for one
 // landing above the final placement. A_g starts at (1-eps) T_g and each batch
@@ -52,11 +58,11 @@
 // and freed (CentralLB::batchLanded), so the next batch starts from the
 // device memory the last one left. A staging block is freed only once its
 // destination has read the copy, so by then every block the batch took from
-// a communication buffer has been read too, and a send that finds the buffer
-// short returns every such block first (hapiReclaimCommBlocks): each batch has
-// the whole of C_b. The margin is there for the application's own sends,
-// which under +LBAsync use the buffer during the step; a send that still finds
-// it full goes by RDMA (CkRdmaDeviceOnSender).
+// a communication buffer has been read too, and every PE returns all such
+// blocks of its process before it starts the next batch's moves
+// (hapiReclaimCommBuffer, from CentralLB::ProcessReceiveMigration): each batch
+// starts with the whole of C_b. A send that still finds the buffer full, as
+// the application's sends under +LBAsync can leave it, goes by RDMA.
 //
 // ContractVerifier repairs any strategy's moves to I-final, and LBBatchPlanner
 // splits what is left into batches for I-batch. Header-only; device memory
@@ -180,7 +186,7 @@ public:
     while (b < stagedSize(i)) b <<= 1;
     return b;
   }
-  // What one batch may take from buffer c: (1-eps) C_b.
+  // What one batch may take from buffer c: R_b, headroom times C_b.
   long long commRoom(int c, double headroom) const {
     return (long long)((double)commFree_[c] * headroom);
   }
@@ -256,10 +262,10 @@ private:
 // is what the strategy moved the object for, so this keeps the most of the
 // plan the memory allows. Equal densities fall back to the larger footprint,
 // then the object index, so the outcome is deterministic. A move that no
-// batch could run even alone is refused first. A refused move keeps its chare
-// where it is, which is always feasible. Returns the number of refused moves;
-// refused entries have to_pe set back to from_pe. The batches are the
-// planner's.
+// batch could stage and land even alone is refused first. A refused move keeps
+// its chare where it is, which is always feasible. Returns the number of
+// refused moves; refused entries have to_pe set back to from_pe. The batches,
+// and the communication buffers, are the planner's.
 // ---------------------------------------------------------------------------
 class ContractVerifier {
 public:
@@ -300,12 +306,11 @@ public:
       const long long sig = (long long)model.stagedSize(m.obj);
       const long long phi = (long long)model.footprint(m.obj);
       if (sig == 0 && phi == 0) continue;
-      const int c = model.commBufferOf(m.obj, m.fromPe, *m.toPe);
       const bool fits =
           (s == d) ? 2 * sig + phi <= model.batchRoom(s, headroom)
                    : sig <= model.batchRoom(s, headroom) &&
                          sig + phi <= model.batchRoom(d, headroom);
-      if (!fits || (c >= 0 && (long long)model.commBlock(m.obj) > model.commRoom(c, headroom))) {
+      if (!fits) {
         refuse(m, "payload larger than one batch can stage and land");
         continue;
       }
@@ -368,6 +373,8 @@ public:
 // does not fit there: its move can wait for the step to resume, so no batch
 // boundary waits for one (CentralLB::batchDecision). Moves without device
 // bytes ride the first batch, or the last when they are such arrivals.
+// commHeadroom sets R_b: 1 at the barrier, headroom under +LBAsync. A move
+// whose buffer block exceeds R_b is planned by RDMA, with no block or slot.
 // Returns the number of batches and batchOf[i] for every object whose to !=
 // from; refused moves have to_proc reset to from_proc and are counted in
 // *refusedOut.
@@ -376,7 +383,7 @@ class LBBatchPlanner {
 public:
   static int plan(BaseLB::LDStats* stats, std::vector<int>& batchOf,
                   int* refusedOut = nullptr, double headroom = 0.95,
-                  const LBMemoryTopology* topo = nullptr) {
+                  const LBMemoryTopology* topo = nullptr, double commHeadroom = 1.0) {
     const int n = (int)stats->objData.size();
     batchOf.assign(n, 0);
     if (refusedOut) *refusedOut = 0;
@@ -402,8 +409,10 @@ public:
         continue;  // batch 0
       }
       (isAsync ? async : held).push_back((int)mv.size());
-      mv.push_back(Mv{i, from, s, d, model.commBufferOf(i, from, to), sig, phi,
-                      (long long)model.commBlock(i)});
+      const long long blk = (long long)model.commBlock(i);
+      int comm = model.commBufferOf(i, from, to);
+      if (comm >= 0 && blk > model.commRoom(comm, commHeadroom)) comm = -1;  // by RDMA
+      mv.push_back(Mv{i, from, s, d, comm, sig, phi, blk});
     }
     if (mv.empty()) return 1;
 
@@ -452,7 +461,7 @@ public:
         shed(onDev[g], [&]() { return u.dev[g] > room[g]; },
              [&](int a, int b) { return shareOn(mv[a], g) > shareOn(mv[b], g); });
       for (int c = 0; c < C; c++)
-        shed(onComm[c], [&]() { return u.comm[c] > model.commRoom(c, headroom); }, bySig);
+        shed(onComm[c], [&]() { return u.comm[c] > model.commRoom(c, commHeadroom); }, bySig);
       for (int p = 0; p < P; p++) {
         const int slots = model.slotsOf(p);
         if (slots > 0) shed(onPe[p], [&]() { return u.ipc[p] > slots; }, bySig);

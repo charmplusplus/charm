@@ -33,6 +33,9 @@ namespace
 
 const size_t MB = 1024 * 1024;
 const double kHeadroom = 0.95;
+// What a batch may take from a communication buffer: all of it at the
+// barrier, kHeadroom of it under +LBAsync (CentralLB::batchDecision).
+const double kCommBarrier = 1.0, kCommAsync = kHeadroom;
 
 void fail(const char* test, const std::string& detail)
 {
@@ -143,9 +146,12 @@ struct Scenario
 // The contract re-derived from the stats alone, independently of the header,
 // and every batch replayed in order against it. Each process's communication
 // buffer is a real buddy::allocator of its free bytes: a batch's copies are
-// allocated from it, and returned at the batch's end, as the boundary lets the
-// runtime return them (hapiReclaimCommBlocks).
-void checkPlan(const char* test, Scenario& sc, const std::vector<int>& batchOf, int nb)
+// allocated from it, and returned at the batch's end, as every PE returns
+// them before the next batch's moves (hapiReclaimCommBuffer). A copy whose
+// block is larger than commHeadroom of the buffer goes by RDMA and takes no
+// block.
+void checkPlan(const char* test, Scenario& sc, const std::vector<int>& batchOf, int nb,
+               double commHeadroom = kCommBarrier)
 {
   BaseLB::LDStats& st = sc.stats;
   const int P = (int)sc.pes.size();
@@ -169,9 +175,12 @@ void checkPlan(const char* test, Scenario& sc, const std::vector<int>& batchOf, 
   for (size_t i = 0; i < st.objData.size(); i++)
     sigmaMax = std::max(sigmaMax, st.objData[i].gpuPupSize);
 
-  // A process's buffer on a device, by its first PE.
-  auto bufferOf = [&](int from, int to) {
+  // A process's buffer on a device, by its first PE, or -1 by RDMA.
+  auto bufferOf = [&](int from, int to, size_t bytes) {
     if (sc.pes[from].slots == 0) return -1;
+    size_t block = 4;
+    while (block < bytes) block <<= 1;
+    if ((double)block > (double)sc.pes[from].commFree * commHeadroom) return -1;
     if (sc.topo.nodeOf(from) == sc.topo.nodeOf(to) || !sc.topo.samePhysicalNode(from, to))
       return -1;
     const std::vector<int>& dests = st.procs[from].gpu_ipc_dests;
@@ -205,7 +214,7 @@ void checkPlan(const char* test, Scenario& sc, const std::vector<int>& batchOf, 
       use[s] += sig;                  // the staging block
       use[d] += 2 * sig;              // the landing block and the unpacked state
       if (s != d) { change[s] -= sig; change[d] += sig; }
-      const int b = bufferOf(from, to);
+      const int b = bufferOf(from, to, (size_t)sig);
       if (b >= 0)
       {
         auto& a = buffers[b];
@@ -241,12 +250,14 @@ void checkPlan(const char* test, Scenario& sc, const std::vector<int>& batchOf, 
       fail(test, "the final placement overfills device " + std::to_string(d));
 }
 
-int planAndCheck(const char* test, Scenario& sc, int* refused = nullptr)
+int planAndCheck(const char* test, Scenario& sc, int* refused = nullptr,
+                 double commHeadroom = kCommBarrier)
 {
   std::vector<int> batchOf;
   int r = 0;
-  const int nb = LBBatchPlanner::plan(&sc.stats, batchOf, &r, kHeadroom, &sc.topo);
-  checkPlan(test, sc, batchOf, nb);
+  const int nb =
+      LBBatchPlanner::plan(&sc.stats, batchOf, &r, kHeadroom, &sc.topo, commHeadroom);
+  checkPlan(test, sc, batchOf, nb, commHeadroom);
   if (refused) *refused = r;
   return nb;
 }
@@ -329,7 +340,8 @@ void testSameDeviceStages()
 
 // Under +gpushm a move to another process on the node is copied into a block
 // of the source process's communication buffer, the smallest power of two that
-// holds it: a 10 MB payload takes 16 MB, so 3 fit 0.95 of 64 MB.
+// holds it: a 10 MB payload takes 16 MB, so 4 fit a 64 MB buffer at the
+// barrier, and 3 fit 0.95 of it under +LBAsync.
 void testCommunicationBuffer()
 {
   const char* t = "communication buffer";
@@ -339,11 +351,12 @@ void testCommunicationBuffer()
   sc.pe(1, 1, 1024 * MB, 64 * MB, 64);
   for (int i = 0; i < 4; i++) sc.obj(0, 1, 10 * MB, 1.0);
   expect(sc.verify() == 0, t, "a move was refused");
-  expect(planAndCheck(t, sc) == 2, t, "expected 2 batches");
+  expect(planAndCheck(t, sc) == 1, t, "expected 1 batch at the barrier");
+  expect(planAndCheck(t, sc, nullptr, kCommAsync) == 2, t, "expected 2 batches under +LBAsync");
 
   // The review's runs: a 2 MB buffer (+gpucommbuffer 2). Three 600 KB moves
-  // fit it in bytes but take a 1 MB block each, and one 1 MB block is all
-  // that fits 0.95 of it.
+  // fit it in bytes but take a 1 MB block each: two share a batch at the
+  // barrier, and one 1 MB block is all that fits 0.95 of it.
   for (size_t bytes : {(size_t)600 * 1024, (size_t)1 * MB})
   {
     Scenario two(2);
@@ -353,9 +366,37 @@ void testCommunicationBuffer()
     for (int i = 0; i < 3; i++) two.obj(0, 1, bytes, 1.0);
     expect(two.verify() == 0, t, "a move into a 2 MB buffer was refused");
     int refused = 0;
-    expect(planAndCheck(t, two, &refused) == 3 && refused == 0, t,
-           "expected 3 batches into a 2 MB buffer");
+    expect(planAndCheck(t, two, &refused) == 2 && refused == 0, t,
+           "expected 2 batches into a 2 MB buffer at the barrier");
+    expect(planAndCheck(t, two, &refused, kCommAsync) == 3 && refused == 0, t,
+           "expected 3 batches into a 2 MB buffer under +LBAsync");
   }
+
+  // A payload whose block the buffer cannot hold goes by RDMA, as the
+  // runtime sends it, and is neither refused nor split: 4 MB elements and a
+  // 2 MB buffer.
+  Scenario big(2);
+  big.topo.procsPerHost = 2;
+  big.pe(0, 0, 1024 * MB, 2 * MB, 64);
+  big.pe(1, 1, 1024 * MB, 2 * MB, 64);
+  for (int i = 0; i < 3; i++) big.obj(0, 1, 4 * MB, 1.0);
+  expect(big.verify() == 0, t, "a move larger than the buffer was refused");
+  int refusedBig = 0;
+  expect(planAndCheck(t, big, &refusedBig) == 1 && refusedBig == 0, t,
+         "expected moves larger than the buffer in 1 batch, by RDMA");
+
+  // A 40 MB payload takes a 64 MB block: it fits a 64 MB buffer at the
+  // barrier and goes by RDMA under +LBAsync, where 0.95 of it is 60.8 MB.
+  Scenario half(2);
+  half.topo.procsPerHost = 2;
+  half.pe(0, 0, 1024 * MB, 64 * MB, 64);
+  half.pe(1, 1, 1024 * MB, 64 * MB, 64);
+  half.obj(0, 1, 40 * MB, 1.0);
+  half.obj(0, 1, 40 * MB, 1.0);
+  expect(half.verify() == 0, t, "a 40 MB move was refused");
+  expect(planAndCheck(t, half) == 2, t, "expected two 64 MB blocks in 2 batches at the barrier");
+  expect(planAndCheck(t, half, nullptr, kCommAsync) == 1, t,
+         "expected 40 MB moves by RDMA in 1 batch under +LBAsync");
 
   // Without +gpushm the same moves go over the network: no buffer, no slots.
   Scenario net(2);
@@ -376,7 +417,7 @@ void testCommunicationBuffer()
   for (int i = 0; i < 3; i++) bound.obj(0, 1, 1 * MB, 1.0);
   expect(planAndCheck(t, bound) == 1, t, "expected 1 batch to a process without the handles");
   for (int i = 0; i < 3; i++) bound.obj(1, 0, 1 * MB, 1.0);
-  expect(planAndCheck(t, bound) == 3, t, "expected 3 batches for the moves back through the buffer");
+  expect(planAndCheck(t, bound) == 2, t, "expected 2 batches for the moves back through the buffer");
 }
 
 // The source PE's IPC slots bound its moves to other processes per batch.
@@ -405,7 +446,8 @@ void testAsyncArrivalsLast()
   expect(sc.verify() == 0, t, "a move was refused by the verifier");
   int refused = 0;
   std::vector<int> batchOf;
-  const int nb = LBBatchPlanner::plan(&sc.stats, batchOf, &refused, kHeadroom, &sc.topo);
+  const int nb =
+      LBBatchPlanner::plan(&sc.stats, batchOf, &refused, kHeadroom, &sc.topo, kCommBarrier);
   checkPlan(t, sc, batchOf, nb);
   expect(nb == 3, t, "expected 3 batches, got " + std::to_string(nb));
   expect(sc.moves(a) && batchOf[a] == nb - 1, t, "the arrival that fits is not in the last batch");

@@ -784,8 +784,12 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
   }
 }
 
-// Whether this process has printed that a send fell back to RDMA.
+// Whether this process has printed that a send fell back to RDMA, and how
+// many have since CkRdmaDeviceTakeCommFallbacks last asked.
 static std::atomic<bool> commBufferFallbackReported{false};
+static std::atomic<int> commBufferFallbacks{0};
+
+int CkRdmaDeviceTakeCommFallbacks() { return commBufferFallbacks.exchange(0); }
 
 // Hands out a free IPC event pair from this PE's slice of the pool, for the
 // block at comm_offset. Two events are used per message:
@@ -891,9 +895,11 @@ void CkRdmaDeviceOnSender(int dest_pe, int numops, CkDeviceBuffer** buffers) {
         // The communication buffer or this PE's event slots are full: this
         // buffer goes by RDMA, as to another host. The receiver reads a
         // buffer without an event slot that way.
+        commBufferFallbacks++;
         if (!commBufferFallbackReported.exchange(true))
           CkPrintf("HAPI> PE %d: device communication buffer or IPC event slots full; "
-                   "such sends go by RDMA (reported once)\n", CkMyPe());
+                   "such sends go by RDMA (reported once; +LBDebug counts them at each "
+                   "balancing step)\n", CkMyPe());
         buffers[i]->event_idx = -1;
         hapiCheck(hapiStreamSynchronize(buffers[i]->hapi_stream));
         deviceNcpyBufferInit(buffers[i]->lci_ncpy_buffer, buffers[i]->ptr, buffers[i]->cnt, nullptr);

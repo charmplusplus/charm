@@ -147,7 +147,12 @@ waits for one, and those arrivals are counted over the step as before. A PE
 contributes to the next batch's release once its barrier arrivals for the
 batch are in and, on a GPU build, every payload its process staged has been
 freed (`batchLanded`), since the next batch is planned on the memory this one
-leaves; `CheckMigrationComplete` is reached only after the last batch. Under
+leaves. Under `+gpushm` each PE then returns the communication-buffer blocks
+of its process that the batch's receivers have read (`hapiReclaimCommBuffer`,
+in `ProcessReceiveMigration` and `ProcessMigrationDecision`) before it makes
+the next batch's moves, so each batch starts with the whole buffer, as the
+planner counts it. `CheckMigrationComplete` is reached only after the last
+batch. Under
 `+LBAsync` the elements keep running through the batches, and the step
 resumes its clients once, after the last.
 

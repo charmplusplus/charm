@@ -3183,7 +3183,11 @@ infrastructure:
   copies them into the source process's communication buffer and holds one
   of the source PE's IPC event slots. Moves that would overfill a device are
   refused, the rest run in batches that each fit, and an object that joined
-  with ``AtSync(0)`` or ``AtSyncStart(0)`` moves in the last batch.
+  with ``AtSync(0)`` or ``AtSyncStart(0)`` moves in the last batch. The
+  communication buffer and the slots only decide which moves share a
+  batch: each batch may fill the whole buffer, or 95% of it under
+  ``+LBAsync``, where the application's own sends use it during the step,
+  and a move whose copy would not fit in that goes by RDMA instead.
   ``+LBForceBatches <k>`` runs every decision in ``k`` batches, for tests:
   the moves are dealt to the batches in turn, in place of the batches the
   device memory calls for, so on a GPU build forced batches are not held to
@@ -10698,7 +10702,8 @@ device IPC events per PE (default is 16). The size and pool options are
 parsed but ignored, with a note printed on PE 0, unless ``+gpushm`` is also
 given. A send that finds its process's communication buffer or its PE's
 IPC events all in use goes through the network interface instead, and the
-first such send in a process prints a note.
+first such send in a process prints a note; with ``+LBDebug``, each
+balancing step reports how many there were in each process.
 
 At startup each process opens the IPC handles of the other processes on its
 host, if it sees their GPUs. Under per-task GPU binding (for example Slurm's
