@@ -57,8 +57,11 @@ Owner calls and first uses act for "the running object". `currentObject` and
 `runningObject` return `CkActiveObj()`, except inside a `CkPersistentScope`:
 a per-PE pair (`scopeObj`, `scopeActive`) set by the location manager around
 its calls of an element's methods (`callMethod`: `ckJustMigrated`,
-`ckAboutToMigrate`; `resumeFromSync`; the element's pup at its arrival), made
-while one of the runtime's groups is the running object. Inside it, the
+`ckAboutToMigrate`, `recvLBPeriod`, `lbCheckWaitRelease`; `resumeFromSync`,
+which every call of `ResumeFromSync` in `cklocation.C` goes through: the
+barrier's resume, `AtSyncWait`, MetaBalancer's `recvLBPeriod`, the release on
+arrival and the resume after zero-copy gets; the element's pup at its
+arrival), made while one of the runtime's groups is the running object. Inside it, the
 element (`scopeObj`) is the running object as long as the active object is
 still the one the scope saw (`scopeActive`).
 
@@ -337,7 +340,13 @@ finds the record and is answered as if the object were alive.
 
 `CkPersistentBeforeMigrate` runs in `CkLocMgr::emigrate` before and after
 `ckAboutToMigrate`: it aborts if any record of the element has a live region
-or counter or holds an attachment (the migration abort). An origin with no
+or counter or holds an attachment (the migration abort). Every migration
+reaches `emigrate` through `CkLocRec::migrateMe`: one the application asks
+for, one a balancer orders (`recvMigrate`), one buffered in `nextPe` until the
+element is ready (`checkBufferedMigration`), and under `+LBAsync` a posted
+migration (`takeDeferredMove`, from `_lbDeferredMoveHandler` or
+`CkTakePostedLBMoves`); a migration deferred for device-channel work calls
+`emigrate` again. An origin with no
 attachment migrates, and `CkPersistentPupElement`, called by
 `pupElementsFor` before the element's own pup at a migration (when packing,
 only for an element with a record; the caller packs a 0 otherwise), carries its

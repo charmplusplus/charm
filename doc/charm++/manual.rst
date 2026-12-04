@@ -11115,8 +11115,9 @@ Migration, Load Balancing and Checkpoints
 
 In this version, migrating an array element that owns regions or counters not
 yet destroyed, or that has used a target whose region or counter is not yet
-destroyed, aborts (at ``AtSync``, under any load balancer, or through
-``migrateMe``). Destroy them, wait for the
+destroyed, aborts (in a load balancing step joined with ``AtSync`` or
+``AtSyncStart``, under any load balancer, with or without ``+LBAsync``, or
+through ``migrateMe``). Destroy them, wait for the
 destroy's callback, migrate, and set them up again, for example in
 ``ResumeFromSync`` or ``ckJustMigrated``. Making a region, counter or
 attachment in ``ckAboutToMigrate`` aborts the migration. An origin that has
