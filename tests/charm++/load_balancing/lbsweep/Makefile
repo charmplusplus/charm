@@ -56,6 +56,10 @@ LBS += MetisLB:-expect,improve,-tol,1.05,-profile,ramp
 # the tolerances of the two lines above. The ramp line, under test below,
 # also fails unless the refinement across groups moved an object.
 LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.02,-profile,uniform
+# MetisLB with PE 1 no longer available from step 1 on (-leave 1), on a
+# balanced uniform load: its elements leave it, spread over the other PEs,
+# and nothing else moves.
+LBS += MetisLB:-expect,improve,-tol,1.05,-maxmig,0.25,-profile,uniform,-nonmig,0,-leave,1
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))

@@ -6,6 +6,7 @@ mainmodule lbsweep {
   readonly int profile;
   readonly int nonmigEvery;
   readonly int manualLB;
+  readonly int leavePe;
 
   initproc void lbsweepInitProc(void);
 
@@ -23,6 +24,7 @@ mainmodule lbsweep {
     entry Elem();
     entry void recvGhost(int ref, int from, double v);
     entry void ResumeFromSync();
+    entry void proceed();
     entry void run() {
       for (step = 0; step < numSteps; step++) {
         for (iter = 0; iter < numIters; iter++) {
@@ -38,6 +40,9 @@ mainmodule lbsweep {
           if (manualLB) contribute(CkCallback(CkReductionTarget(Main, readyForLB), mainProxy));
         }
         when ResumeFromSync() serial { report(); }
+        if (leavePe >= 0 && step == 0) {
+          when proceed() { }
+        }
       }
     };
   };

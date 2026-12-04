@@ -32,9 +32,14 @@
 // does not start a step; after every element has called AtSync a reduction
 // reaches Main, which calls CkStartLB().
 //
+// With -leave p PE p is no longer available from step 1 on: after step 0 Main
+// clears it in the balancer's availability vector (set_avail_vector) and only
+// then lets the elements go on. The checks then count the other PEs, and fail
+// if a migratable element is left on p.
+//
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|ramp|uniform] [-nonmig 16] [-maxmig 0.5]
-//       [-localfreq 1] [-manual 0] +balancer GreedyLB
+//       [-localfreq 1] [-manual 0] [-leave p] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #include <cmath>
 #include <cstring>
@@ -48,6 +53,7 @@
 /* readonly */ int profile;
 /* readonly */ int nonmigEvery;
 /* readonly */ int manualLB;
+/* readonly */ int leavePe;
 
 // Runs on every PE before the main chare: manual mode has to be on everywhere
 // before the first AtSync, so the flag is read from argv here as well.
@@ -219,20 +225,27 @@ class Main : public CBase_Main
     failText += "\n  step " + std::to_string(stepsDone) + ": " + what;
   }
 
-  // Lower bound over the PEs [lo, hi): average, largest movable load,
-  // largest fixed load.
+  CProxy_Elem elems;
+
+  // PE p is out of the balancer's reach in this step (-leave).
+  bool gone(int p) const { return leavePe >= 0 && stepsDone >= 1 && p == leavePe; }
+
+  // Lower bound over the available PEs of [lo, hi): average, largest movable
+  // load, largest fixed load.
   double bound(const double* load, const double* fixed, int lo, int hi)
   {
     double total = 0, fixedMax = 0;
+    int n = 0;
     for (int p = lo; p < hi; p++)
     {
       total += load[p];
       fixedMax = std::max(fixedMax, fixed[p]);
+      if (!gone(p)) n++;
     }
     double migMax = 0;
     for (int i = 0; i < numElems; i++)
       if (!isNonmig(i)) migMax = std::max(migMax, loadOf(i, stepsDone));
-    return std::max(std::max(total / (hi - lo), migMax), fixedMax);
+    return std::max(std::max(total / std::max(n, 1), migMax), fixedMax);
   }
 
  public:
@@ -244,6 +257,7 @@ class Main : public CBase_Main
     profile = PROFILE_HEAVY;
     nonmigEvery = 16;
     manualLB = 0;
+    leavePe = -1;
     for (int a = 1; a < m->argc; a++)
     {
       const char* o = m->argv[a];
@@ -269,6 +283,7 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-tol")) tol = atof(val);
       else if (!strcmp(o, "-maxmig")) maxMigFrac = atof(val);
       else if (!strcmp(o, "-localfreq")) localFreq = atoi(val);
+      else if (!strcmp(o, "-leave")) leavePe = atoi(val);
       else if (!strcmp(o, "-profile"))
       {
         if (!strcmp(val, "heavy")) profile = PROFILE_HEAVY;
@@ -287,13 +302,15 @@ class Main : public CBase_Main
     }
     if (numElems < 1 || numSteps < 1 || numIters < 1 || localFreq < 1)
       CkAbort("lbsweep: bad -n/-steps/-iters/-localfreq\n");
+    if (leavePe == 0 || leavePe >= CkNumPes())
+      CkAbort("lbsweep: -leave takes a PE from 1 to %d\n", CkNumPes() - 1);
     CkPrintf("lbsweep: %d elements on %d PEs in %d processes, %d steps, expect %s, tol %.3f\n",
              numElems, CkNumPes(), CkNumNodes(), numSteps, expectList.c_str(), tol);
     delete m;
     mainProxy = thisProxy;
     CkArrayOptions opts(numElems);
     opts.setMap(CProxy_PackedMap::ckNew());
-    CProxy_Elem elems = CProxy_Elem::ckNew(opts);
+    elems = CProxy_Elem::ckNew(opts);
     elems.run();
   }
 
@@ -325,13 +342,21 @@ class Main : public CBase_Main
     if (lround(v[R_NONMIG_MOVED]) != 0) fail("a non-migratable element moved");
 
     double total = 0, maxB = 0, maxA = 0;
+    int avail = 0;
     for (int p = 0; p < P; p++)
     {
       total += after[p];
       maxB = std::max(maxB, before[p]);
       maxA = std::max(maxA, after[p]);
+      if (!gone(p)) avail++;
     }
-    const double avg = total / P;
+    const double avg = total / avail;
+    if (leavePe >= 0 && gone(leavePe) && after[leavePe] > fixed[leavePe] + 1e-9)
+    {
+      snprintf(msg, sizeof(msg), "migratable load %.1f left on PE %d, which is not available",
+               after[leavePe] - fixed[leavePe], leavePe);
+      fail(msg);
+    }
     const bool local = (stepsDone + 1) % localFreq != 0;
     double lb = bound(after, fixed, 0, P);
     if (local)
@@ -375,6 +400,16 @@ class Main : public CBase_Main
     else if (expect == "dummy")
     {
       if (moved != 0) fail("elements moved under a balancer that must not move any");
+    }
+
+    // -leave: PE leavePe is unavailable from step 1 on, set before any
+    // element goes on to that step.
+    if (leavePe >= 0 && stepsDone == 0 && numSteps > 1)
+    {
+      std::vector<char> availVector(P, 1);
+      availVector[leavePe] = 0;
+      set_avail_vector(availVector);
+      elems.proceed();
     }
 
     if (++stepsDone == numSteps)
