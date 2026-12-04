@@ -3126,10 +3126,12 @@ infrastructure:
   that, objects move from the busiest group to the least busy while that
   lowers the busier of the two and the receiving device has the memory for
   them. Then over the PEs of each group on host time, after which objects
-  move the same way between the PEs of a group. In both refinements, of the
-  moves that leave the two sides nearly as level, the one that cuts the
-  least communication is made. Non-migratable objects count as fixed load
-  on their PE.
+  move the same way between the PEs of a group; when the least busy
+  receiver has no memory for any of them, the next least busy one is
+  tried. In both refinements, of the moves that leave the two sides nearly
+  as level, the one that cuts the least communication is made, judged over
+  the 32 nearest level. Non-migratable objects count as fixed load on their
+  PE.
 
   A new mapping is applied only when it pays: the step's bound (the load of
   the busiest resource) must fall by at least ``+LBMetisMinGain`` (a
@@ -3152,7 +3154,8 @@ infrastructure:
   optionally ``placement_lifetime_intervals`` (default 4). With a table,
   METIS's own partition, before the refinements, is priced as well, and
   the one with the lower bound is judged. When objects have to leave PEs
-  that are no longer available, those moves are made, and the rest of the
+  that are no longer available, those moves are made, each to the least
+  busy PE of the group the new mapping chose for it, and the rest of the
   new mapping only if it saves the floor over them. With ``+LBDebug``
   MetisLB prints the bound, the cut and its verdict each step.
 

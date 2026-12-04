@@ -244,10 +244,14 @@ typedef std::vector<std::map<int, double>> LabelOverlap;
 
 // The greedy assignment both relabels share: overlap[part][label] is what
 // giving `part` the name `label` is worth -- how many of its vertices carry
-// that label now (relabelForOverlap), or how much traffic its vertices have
+// that label now (overlapWithCurrent), or how much traffic its vertices have
 // with the fixed objects under that label (the anchored partition in work()).
+// `then`, when given, is a second such weight for the parts and labels the
+// first leaves unassigned: a part with no traffic to a fixed object is
+// labelled by where its vertices are now.
 static std::vector<int> relabelByWeight(const LabelOverlap& overlap, int nparts,
-                                        const std::vector<std::vector<double>>& target)
+                                        const std::vector<std::vector<double>>& target,
+                                        const LabelOverlap* then = nullptr)
 {
   auto sameShare = [&](int a, int b) {
     for (size_t c = 0; c < target[a].size() && c < target[b].size(); c++)
@@ -260,24 +264,33 @@ static std::vector<int> relabelByWeight(const LabelOverlap& overlap, int nparts,
     return true;
   };
   struct Pair { double n; int part, label; };
-  std::vector<Pair> pairs;
-  for (int p = 0; p < nparts && p < (int)overlap.size(); p++)
-    for (const auto& lw : overlap[p])
-      if (lw.second > 0.0 && lw.first >= 0 && lw.first < nparts && sameShare(p, lw.first))
-        pairs.push_back(Pair{lw.second, p, lw.first});
-  std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) {
-    if (a.n != b.n) return a.n > b.n;
-    if (a.part != b.part) return a.part < b.part;
-    return a.label < b.label;
-  });
   std::vector<int> sigma(nparts, -1);
   std::vector<char> used(nparts, 0);
-  for (const Pair& pr : pairs)
-    if (sigma[pr.part] < 0 && !used[pr.label])
+  // Heaviest pair first, over the parts and labels still free.
+  auto assign = [&](const LabelOverlap& w) {
+    std::vector<Pair> pairs;
+    for (int p = 0; p < nparts && p < (int)w.size(); p++)
     {
-      sigma[pr.part] = pr.label;
-      used[pr.label] = 1;
+      if (sigma[p] >= 0) continue;
+      for (const auto& lw : w[p])
+        if (lw.second > 0.0 && lw.first >= 0 && lw.first < nparts && !used[lw.first] &&
+            sameShare(p, lw.first))
+          pairs.push_back(Pair{lw.second, p, lw.first});
     }
+    std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) {
+      if (a.n != b.n) return a.n > b.n;
+      if (a.part != b.part) return a.part < b.part;
+      return a.label < b.label;
+    });
+    for (const Pair& pr : pairs)
+      if (sigma[pr.part] < 0 && !used[pr.label])
+      {
+        sigma[pr.part] = pr.label;
+        used[pr.label] = 1;
+      }
+  };
+  assign(overlap);
+  if (then) assign(*then);
   // What is left keeps its own number where it can, else takes the free label
   // nearest its share, of equal share if one is near, else any; one always
   // exists, since parts and labels are one set.
@@ -318,14 +331,15 @@ static std::vector<int> relabelByWeight(const LabelOverlap& overlap, int nparts,
   return sigma;
 }
 
-static std::vector<int> relabelForOverlap(const std::vector<idx_t>& partOf, int nparts,
-                                          const std::vector<int>& current,
-                                          const std::vector<std::vector<double>>& target)
+// How many of each part's vertices carry each label now: current[k] is
+// vertex k's label, or -1 when it has none among these.
+static LabelOverlap overlapWithCurrent(const std::vector<idx_t>& partOf, int nparts,
+                                       const std::vector<int>& current)
 {
   LabelOverlap overlap(nparts);
   for (size_t k = 0; k < partOf.size(); k++)
     if (current[k] >= 0 && current[k] < nparts) overlap[partOf[k]][current[k]] += 1.0;
-  return relabelByWeight(overlap, nparts, target);
+  return overlap;
 }
 
 void MetisLB::work(LDStats* stats)
@@ -1090,8 +1104,9 @@ void MetisLB::work(LDStats* stats)
   // Level one's labels. With edges to fixed objects the part numbers are
   // relabelled to the groups whose fixed objects the parts talk to most:
   // that is what makes the anchors mean anything, so it is not optional.
-  // Otherwise scratch-remap: the group each part becomes is the group its
-  // objects mostly come from, where the shares allow.
+  // Scratch-remap, where it is on, labels the rest: the group each part
+  // becomes is the group its objects mostly come from, where the shares
+  // allow.
   std::vector<idx_t> groupLabel = groupOf;
   int relabelledGroups = 0, relabelledPes = 0;
   if (nGroups > 1 && !anchorsPinned && (metisRemapOn() || !fixedOverlap.empty()))
@@ -1106,9 +1121,11 @@ void MetisLB::work(LDStats* stats)
     for (idx_t g = 0; g < nGroups; g++)
       for (int c = 0; c < nConstraints; c++)
         shares[g].push_back(tpwgts[(size_t)g * nConstraints + c]);
+    const LabelOverlap byPlace = metisRemapOn() ? overlapWithCurrent(groupOf, (int)nGroups, cur)
+                                                : LabelOverlap();
     const std::vector<int> sigma =
-        fixedOverlap.empty() ? relabelForOverlap(groupOf, (int)nGroups, cur, shares)
-                             : relabelByWeight(fixedOverlap, (int)nGroups, shares);
+        fixedOverlap.empty() ? relabelByWeight(byPlace, (int)nGroups, shares)
+                             : relabelByWeight(fixedOverlap, (int)nGroups, shares, &byPlace);
     for (idx_t g = 0; g < nGroups; g++)
       if (sigma[g] != (int)g) relabelledGroups++;
     for (size_t k = 0; k < migVerts.size(); k++) groupLabel[k] = sigma[groupOf[k]];
@@ -1164,17 +1181,33 @@ void MetisLB::work(LDStats* stats)
   // side's level of it -- uniform loads tie every candidate -- the one that
   // cuts the least traffic: what it exchanges with the receiving side less
   // what it exchanges with its own. sideOf names the side a vertex is on.
+  // Scoring a candidate walks its edges, so only the kTiesScored tied
+  // candidates nearest level are scored (the first in the list among equals),
+  // and a move costs one pass over the candidates plus that many adjacency
+  // lists, whatever the number of ties.
+  static const size_t kTiesScored = 32;
+  std::vector<std::pair<int, double>> ties;
   auto pickMove = [&](const std::vector<int>& list, const std::vector<std::pair<int, double>>& cands,
                       const std::function<int(int)>& sideOf, int from, int to, double top,
                       DiffusionTier tier) -> int {
     double bestGap = std::numeric_limits<double>::max();
     for (const auto& c : cands) bestGap = std::min(bestGap, c.second);
     const double tieLimit = bestGap + 1e-3 * top;
+    ties.clear();
+    for (const auto& c : cands)
+      if (c.second <= tieLimit) ties.push_back(c);
+    if (ties.size() > kTiesScored)
+    {
+      std::nth_element(ties.begin(), ties.begin() + kTiesScored, ties.end(),
+                       [](const std::pair<int, double>& a, const std::pair<int, double>& b) {
+                         return a.second != b.second ? a.second < b.second : a.first < b.first;
+                       });
+      ties.resize(kTiesScored);
+    }
     int best = -1;
     double bestNet = 0.0, bestNearGap = 0.0;
-    for (const auto& c : cands)
+    for (const auto& c : ties)
     {
-      if (c.second > tieLimit) continue;
       double net = 0.0;
       for (const auto& nb : adj[list[c.first]])
       {
@@ -1202,7 +1235,8 @@ void MetisLB::work(LDStats* stats)
   // level is what each of its PEs would carry with the objects spread by
   // speed: its background as measured plus object time per unit of speed, as
   // the test below counts a PE. A move the receiving group's device memory
-  // cannot hold, as level one's memory constraint counts it, is not made.
+  // cannot hold, as level one's memory constraint counts it, is not made,
+  // and the next least busy group is tried instead.
   // With one PE per device every group is one PE, and this is the only
   // refinement there is.
   // With a cost table the refinements are not priced, so METIS's own answer
@@ -1251,30 +1285,50 @@ void MetisLB::work(LDStats* stats)
       return grpBg[g] / (double)grpPes[g].size() + l / grpSpeedOf[g];
     };
     std::vector<std::pair<int, double>> cands;
+    std::vector<idx_t> order;
     for (size_t iter = 0; iter < migVerts.size(); iter++)
     {
-      idx_t hi = -1, lo = -1;
+      idx_t hi = -1;
+      order.clear();
       for (idx_t g = 0; g < nGroups; g++)
       {
         if (grpPes[g].empty()) continue;
+        order.push_back(g);
         if (hi < 0 || at(g, grpLoad[g]) > at(hi, grpLoad[hi])) hi = g;
-        if (lo < 0 || at(g, grpLoad[g]) < at(lo, grpLoad[lo])) lo = g;
       }
-      if (hi < 0 || hi == lo) break;
+      if (hi < 0) break;
       const double top = at(hi, grpLoad[hi]);
-      cands.clear();
-      for (size_t k = 0; k < grpVerts[hi].size(); k++)
+      // The receiving group is the least busy one that can take a move from
+      // hi: one whose device memory has no room for any of hi's candidates
+      // passes the turn to the next.
+      std::sort(order.begin(), order.end(), [&](idx_t a, idx_t b) {
+        const double la = at(a, grpLoad[a]), lb = at(b, grpLoad[b]);
+        return la != lb ? la < lb : a < b;
+      });
+      idx_t lo = -1;
+      for (idx_t g : order)
       {
-        const int v = grpVerts[hi][k];
-        const double w = ogr->vertices[v].getCompLoad();
-        const double hiAfter = at(hi, grpLoad[hi] - w), loAfter = at(lo, grpLoad[lo] + w);
-        if (w <= 0.0 || std::max(hiAfter, loAfter) >= top * (1.0 - 1e-9)) continue;
+        if (g == hi) continue;
+        if (at(g, grpLoad[g]) >= top * (1.0 - 1e-9)) break;
+        cands.clear();
+        for (size_t k = 0; k < grpVerts[hi].size(); k++)
+        {
+          const int v = grpVerts[hi][k];
+          const double w = ogr->vertices[v].getCompLoad();
+          const double hiAfter = at(hi, grpLoad[hi] - w), loAfter = at(g, grpLoad[g] + w);
+          if (w <= 0.0 || std::max(hiAfter, loAfter) >= top * (1.0 - 1e-9)) continue;
 #if CMK_GPU
-        if (memAware && grpMem[lo] + (double)memWeight(v) > memCap[lo]) continue;
+          if (memAware && grpMem[g] + (double)memWeight(v) > memCap[g]) continue;
 #endif
-        cands.emplace_back((int)k, std::fabs(hiAfter - loAfter));
+          cands.emplace_back((int)k, std::fabs(hiAfter - loAfter));
+        }
+        if (!cands.empty())
+        {
+          lo = g;
+          break;
+        }
       }
-      if (cands.empty()) break;
+      if (lo < 0) break;
       const int best = pickMove(grpVerts[hi], cands, [&](int u) { return grpOfVertex[u]; },
                                 (int)hi, (int)lo, top, crossTier);
       const int v = grpVerts[hi][best];
@@ -1412,8 +1466,9 @@ void MetisLB::work(LDStats* stats)
                  CkMyPe(), (int)g, lastFixedEdges, anchorsPinned2 ? "pinned" : "NOT kept apart");
 
       // Level two's labels: to the PEs whose fixed objects the parts talk to
-      // most when there are such edges, else scratch-remap to the PE each
-      // part's objects mostly come from, where the shares allow.
+      // most when there are such edges, and, where scratch-remap is on, the
+      // rest to the PE each part's objects mostly come from, where the shares
+      // allow.
       std::vector<idx_t> peLabel = peOf;
       if (pes.size() > 1 && !anchorsPinned2 && (metisRemapOn() || !fixedOverlap2.empty()))
       {
@@ -1422,9 +1477,12 @@ void MetisLB::work(LDStats* stats)
           cur[k] = idxInGroup(ogr->vertices[gv[g][k]].getCurrentPe());
         std::vector<std::vector<double>> shares(pes.size());
         for (size_t j = 0; j < pes.size(); j++) shares[j].push_back(tpwgts2[j]);
+        const LabelOverlap byPlace =
+            metisRemapOn() ? overlapWithCurrent(peOf, (int)pes.size(), cur) : LabelOverlap();
         const std::vector<int> sigma =
-            fixedOverlap2.empty() ? relabelForOverlap(peOf, (int)pes.size(), cur, shares)
-                                  : relabelByWeight(fixedOverlap2, (int)pes.size(), shares);
+            fixedOverlap2.empty()
+                ? relabelByWeight(byPlace, (int)pes.size(), shares)
+                : relabelByWeight(fixedOverlap2, (int)pes.size(), shares, &byPlace);
         for (size_t j = 0; j < pes.size(); j++)
           if (sigma[j] != (int)j) relabelledPes++;
         for (size_t k = 0; k < gv[g].size(); k++) peLabel[k] = sigma[peOf[k]];
@@ -1552,13 +1610,13 @@ void MetisLB::work(LDStats* stats)
   // workload as of 12 Sep 2026: both measured applications sit at alpha ~ 0.2
   // on their slack dimension, where no group ever trips the check.
 #if CMK_GPU
-  {
+  auto repairSlack = [&](std::vector<int>& place, const char* which) {
     const bool devBinds = ogr->deviceDim;
     const int nPe = (int)parr->procs.size();
     auto hostOf = [&](int i) { return hostW[i]; };
     auto devOf = [&](int i) { return lbObjDeviceLoad(stats->objData[i]); };
     auto peOfObj = [&](int i) {
-      return newPe[i] >= 0 ? newPe[i] : ogr->vertices[i].getCurrentPe();
+      return place[i] >= 0 ? place[i] : ogr->vertices[i].getCurrentPe();
     };
 
     std::vector<double> grpDev(nGroups, 0.0), peHost(nPe, 0.0);
@@ -1684,19 +1742,23 @@ void MetisLB::work(LDStats* stats)
         grpDev[worst] -= devOf(obj);
         peHost[bestPe] += hostOf(obj) / peSpeed[bestPe];
         grpDev[bestG] += devOf(obj);
-        newPe[obj] = bestPe;
+        place[obj] = bestPe;
         repaired++;
       }
     }
     double slackAfter = 0.0;
     for (idx_t g = 0; g < nGroups; g++) slackAfter = std::max(slackAfter, slackTerm((int)g));
     if (_lb_args.debug() > 0 && CkMyPe() == cur_ld_balancer)
-      CkPrintf("[%d] MetisLB %s dimension partitioned to %.6f; %s dimension max %.6f -> %.6f "
+      CkPrintf("[%d] MetisLB%s %s dimension partitioned to %.6f; %s dimension max %.6f -> %.6f "
                "against limit %.6f; %d repair move(s)%s\n",
-               CkMyPe(), lbLoadDimName(devBinds), target, lbLoadDimName(!devBinds),
+               CkMyPe(), which, lbLoadDimName(devBinds), target, lbLoadDimName(!devBinds),
                slackBefore, slackAfter, limit, repaired,
                stuck ? " (stopped with a group still over the limit)" : "");
-  }
+  };
+  repairSlack(newPe, "");
+  // METIS's own answer is priced against the refined mapping below, so it is
+  // held to the same limits first.
+  if (!newPeMetis.empty()) repairSlack(newPeMetis, ", METIS's own answer:");
 #endif
 
   // ---- is the new mapping worth what it costs? ----------------------------
@@ -1719,8 +1781,9 @@ void MetisLB::work(LDStats* stats)
   // Before any of that, and with or without a table: the bound must fall by
   // at least metisMinGain() of itself, or the current mapping is kept. When
   // objects have to leave PEs that are no longer available, the reference is
-  // the mapping that makes only those moves, and it is applied instead of the
-  // current one.
+  // the mapping that makes only those moves, spread evenly over the PEs of
+  // the groups the new mapping chose for them, and it is applied instead of
+  // the current one.
   {
     const int nPe = (int)parr->procs.size();
     // Where object i is under mapping m (null: the current one).
@@ -1860,19 +1923,43 @@ void MetisLB::work(LDStats* stats)
     // An object on a PE that is no longer available has to move: the current
     // mapping is not one the step can keep, and its bound does not count the
     // load there. The reference is then the mapping that makes only those
-    // moves, to where the fresh one puts them, and the rest of the fresh
-    // mapping is applied only if it beats that as it would beat the current.
+    // moves, spread as evenly as they go: each object, the largest host time
+    // first, to the least busy PE of the group the fresh mapping puts it in,
+    // so that it lands on the device the fresh mapping chose. A PE counts as
+    // the bound counts it, its background plus its objects' host time per
+    // unit of its speed. The rest of the fresh mapping is applied only if it
+    // beats that reference as it would beat the current mapping.
     std::vector<int> evacOnly;
-    int evacuating = 0;
+    std::vector<int> evacuees;
     for (int i = 0; i < numVertices; i++)
     {
       const int cur = ogr->vertices[i].getCurrentPe();
       if ((*fresh)[i] >= 0 && (*fresh)[i] != cur &&
           (cur < 0 || cur >= nPe || groupOfPe[cur] < 0))
+        evacuees.push_back(i);
+    }
+    const int evacuating = (int)evacuees.size();
+    if (evacuating > 0)
+    {
+      evacOnly.assign(numVertices, -1);
+      std::vector<double> level(nPe, 0.0);
+      for (int pe = 0; pe < nPe; pe++)
+        if (groupOfPe[pe] >= 0) level[pe] = stats->procs[pe].bg_walltime;
+      for (int i = 0; i < numVertices; i++)
       {
-        if (evacOnly.empty()) evacOnly.assign(numVertices, -1);
-        evacOnly[i] = (*fresh)[i];
-        evacuating++;
+        const int pe = ogr->vertices[i].getCurrentPe();
+        if (pe >= 0 && pe < nPe && groupOfPe[pe] >= 0) level[pe] += hostW[i] / peSpeed[pe];
+      }
+      std::sort(evacuees.begin(), evacuees.end(), [&](int a, int b) {
+        return hostW[a] != hostW[b] ? hostW[a] > hostW[b] : a < b;
+      });
+      for (int i : evacuees)
+      {
+        int to = (*fresh)[i];
+        for (int pe : grpPes[groupOfPe[to]])
+          if (level[pe] < level[to]) to = pe;
+        evacOnly[i] = to;
+        level[to] += hostW[i] / peSpeed[to];
       }
     }
     const std::vector<int>* ref = evacuating > 0 ? &evacOnly : nullptr;
