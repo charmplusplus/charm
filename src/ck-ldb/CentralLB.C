@@ -1985,12 +1985,26 @@ void CentralLB::simulationRead() {
   CkExit();
 }
 
-// Whether this build's statistics carry the device fields (the dump's flag).
+// Which device fields this build's statistics carry, as a dump of format 4
+// records it: 0 none, a build without a GPU; 2 a GPU build's, the device
+// memory with ProcStats::gpu_ipc_dests. 1 was a GPU layout without
+// gpu_ipc_dests, which no build reads.
 #if CMK_GPU
-static const int kLBDumpGpuLayout = 1;
+static const int kLBDumpGpuLayout = 2;
 #else
 static const int kLBDumpGpuLayout = 0;
 #endif
+
+static const char* lbDumpLayoutName(int layout)
+{
+  switch (layout)
+  {
+    case 0: return "a build without a GPU";
+    case 1: return "a GPU build of an earlier layout, without gpu_ipc_dests";
+    case 2: return "a GPU build";
+    default: return "an unknown layout";
+  }
+}
 
 void CentralLB::readStatsMsgs(const char* filename) 
 {
@@ -2032,8 +2046,8 @@ void CentralLB::readStatsMsgs(const char* filename)
     int gpuLayout = 0;
     p|gpuLayout;
     if (gpuLayout != kLBDumpGpuLayout)
-      CkAbort("LB> %s was written by a build %s a GPU; this build is %s one\n", filename,
-              gpuLayout ? "with" : "without", kLBDumpGpuLayout ? "" : "not");
+      CkAbort("LB> %s was written by %s; this build is %s\n", filename,
+              lbDumpLayoutName(gpuLayout), lbDumpLayoutName(kLBDumpGpuLayout));
   }
   p|stats_msg_count;
 
