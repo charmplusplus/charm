@@ -1169,12 +1169,12 @@ void MetisLB::work(LDStats* stats)
                       DiffusionTier tier) -> int {
     double bestGap = std::numeric_limits<double>::max();
     for (const auto& c : cands) bestGap = std::min(bestGap, c.second);
-    const double near = bestGap + 1e-3 * top;
+    const double tieLimit = bestGap + 1e-3 * top;
     int best = -1;
     double bestNet = 0.0, bestNearGap = 0.0;
     for (const auto& c : cands)
     {
-      if (c.second > near) continue;
+      if (c.second > tieLimit) continue;
       double net = 0.0;
       for (const auto& nb : adj[list[c.first]])
       {
