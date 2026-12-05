@@ -35,6 +35,14 @@
 // behind a busy application. With -a it measures how long moves are held;
 // set CHARM_CHANNEL_STATS=1 for the per-PE wait times at exit.
 //
+// With -n (one process, +p2) element 1's channel goes to a nodegroup, which
+// puts through it from PE 0 and then from PE 1, as a nodegroup's entry methods
+// may run on any PE of the process: the second put must abort, since a
+// sender's copy is bound to the PE of its first put. With -o the nodegroup
+// puts from PE 0, and then PE 1 assigns over its copy (ch = CkChannel()),
+// which must abort too: the assignment would leave PE 0's table entry for the
+// copy in place.
+//
 // Run with 2 PEs: +p2 in one process (copies on the device), or two processes
 // on one host (copies through the IPC mapping), or two hosts (the receiver
 // reads with RDMA).
@@ -60,6 +68,10 @@
 /* readonly */ int fillers;
 /* readonly */ int fill_us;
 /* readonly */ CProxy_Filler filler_proxy;
+/* readonly */ bool ng_sender;
+/* readonly */ bool ng_assign;
+/* readonly */ CProxy_NgSender ng_proxy;
+/* readonly */ CProxy_Kick kick_proxy;
 
 // -d: the fillers of this process stop resending once told.
 static std::atomic<int> fill_stop{0};
@@ -141,8 +153,10 @@ public:
     copy_sender = false;
     fillers = 0;
     fill_us = 1000;
+    ng_sender = false;
+    ng_assign = false;
     int c;
-    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:")) != -1) {
+    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:no")) != -1) {
       switch (c) {
         case 's': block_size = atoi(optarg); break;
         case 'i': n_iters = atoi(optarg); break;
@@ -157,8 +171,10 @@ public:
         case 'c': copy_sender = true; break;
         case 'd': fillers = atoi(optarg); break;
         case 'u': fill_us = atoi(optarg); break;
+        case 'n': ng_sender = true; break;
+        case 'o': ng_sender = true; ng_assign = true; break;
         default: CkAbort("usage: chantest [-s block] [-i iters] [-l] [-p lb_period] [-a] [-q] [-w secs] [-x] [-r] [-e] [-c] "
-                         "[-d fillers] [-u us]");
+                         "[-d fillers] [-u us] [-n] [-o]");
       }
     }
     delete m;
@@ -167,6 +183,18 @@ public:
       CkAbort("chantest: -q, -w, -x and -c run without migration (no -l or -a)");
     if (copy_sender && put_after_destroy) CkAbort("chantest: -c and -e each end with their own abort");
     if (fillers > 0 && qd_steps) CkAbort("chantest: -q needs quiescence each iteration, which -d's fillers prevent");
+    if (ng_sender && (lb_test || qd_steps || hold_secs > 0 || two_senders || put_after_destroy || copy_sender || fillers > 0))
+      CkAbort("chantest: -n and -o run alone");
+    if (ng_sender && CkNumNodes() != 1) CkAbort("chantest: -n and -o need both PEs in one process (+p2)");
+    if (ng_sender) {
+      if (ng_assign)
+        CkPrintf("[chantest] -o: a nodegroup puts from PE 0, then PE 1 assigns over its copy; expect the abort "
+                 "naming the bound PE\n");
+      else
+        CkPrintf("[chantest] -n: a nodegroup puts from PE 0, then from PE 1; expect the abort naming the bound PE\n");
+      ng_proxy = CProxy_NgSender::ckNew();
+      kick_proxy = CProxy_Kick::ckNew();
+    }
     if (two_senders) CkPrintf("[chantest] -x: element 0 writes into its own channel too; expect the abort naming two senders\n");
     if (put_after_destroy) CkPrintf("[chantest] -e: element 0 puts after the destroy; expect the abort\n");
     if (copy_sender)
@@ -289,10 +317,12 @@ public:
   }
 
   void setup() {
+    if (ng_sender && thisIndex == 0) return;   // -n: element 1 receives, the nodegroup sends
     int dev = 0;
     hapiCheck(hapiGetDevice(&dev));
     my_ch = CkChannel(container.d_remote_data, sizeof(double) * block_size, CkMem::Device, dev,
                       CkCallback(CkIndex_Elem::arrived(NULL), thisProxy[thisIndex]));
+    if (ng_sender) { ng_proxy.take(my_ch); return; }
     thisProxy[peer].takeChannel(my_ch);
     if (two_senders && thisIndex == 0) thisProxy[thisIndex].takeOwnCopy(my_ch);
   }
@@ -383,6 +413,7 @@ public:
       CkAbort("[chantest] element %d on PE %d: iteration %d put %llu (%zu bytes) wrong at index %d: expected %.1f, got %.1f\n",
               thisIndex, CkMyPe(), iter, (unsigned long long)e->seq, e->bytes, bad, want, got);
     }
+    if (ng_sender) { my_ch.release(); return; }   // -n: the run ends in the second put's abort
     if (hold_secs > 0 && thisIndex == 0 && n_recv == 0 && !async_moves)
       CcdCallFnAfter(releaseLater, (void*)(intptr_t)thisIndex, 1000.0 * hold_secs);
     else
@@ -449,6 +480,55 @@ public:
     if (!fill_stop.load(std::memory_order_relaxed)) thisProxy[thisIndex].work();
   }
   void stop() { fill_stop.store(1, std::memory_order_relaxed); }
+};
+
+// -n, -o: holds the sender's copy of element 1's channel for the whole process.
+class NgSender : public CBase_NgSender {
+  CkChannel ch;
+  double* d_src = nullptr;
+  hapiStream_t stream = nullptr;
+
+public:
+  NgSender() {}
+  void take(CkChannel c) {
+    ch = c;
+    kick_proxy[0].put();
+  }
+  // Called on the PE that runs Kick::put. The source is made on the first
+  // caller's PE (PE 0); the put from PE 1 must abort before it touches it.
+  void putHere() {
+    if (d_src == nullptr) {
+      hapiCheck(hapiMalloc((void**)&d_src, sizeof(double) * block_size));
+      hapiCheck(hapiStreamCreate(&stream));
+      invokeFillKernel(d_src, block_size, Elem::valueOf(0, 0), stream);
+    }
+    CkPrintf("[chantest] %s: put from PE %d\n", ng_assign ? "-o" : "-n", CkMyPe());
+    CkPut(ch, d_src, sizeof(double) * block_size, CkPutOpts().stream(stream).tag(0));
+  }
+  // -o: on PE 1, after PE 0's put bound the copy; must abort.
+  void assignHere() {
+    CkPrintf("[chantest] -o: assignment over the copy on PE %d\n", CkMyPe());
+    ch = CkChannel();
+  }
+};
+
+// -n, -o: runs the nodegroup's put on PE 0, then its put (-n) or the
+// assignment over its copy (-o) on PE 1.
+class Kick : public CBase_Kick {
+public:
+  Kick() {}
+  void put() {
+    NgSender* ng = ng_proxy.ckLocalBranch();
+    if (CkMyPe() == 0) {
+      ng->putHere();
+      thisProxy[1].put();
+      return;
+    }
+    if (ng_assign) ng->assignHere();
+    else ng->putHere();
+    CkAbort("[chantest] FAIL: %s on a second PE through a nodegroup's channel did not abort\n",
+            ng_assign ? "an assignment over the copy" : "a put");
+  }
 };
 
 #include "chantest.def.h"
