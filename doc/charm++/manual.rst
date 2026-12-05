@@ -11034,7 +11034,12 @@ be read by the transfer.
   transfers in flight at once, use ``.local``.
 - ``CkPutOpts().local(&c)``, for many puts: ``c`` is a ``CkCounter`` of the
   calling object, lowered once per put when its source is free, so one action
-  covers them all.
+  covers them all. **Do not destroy** ``c`` **until every transfer that names
+  it has completed**: its action has run, or ``c.value()`` shows the
+  completions. That covers ``c.destroy()``, assigning another counter over
+  ``c``, and deleting the object that holds ``c``, since deleting an object
+  destroys its counters. A completion that arrives after the destroy writes
+  to freed memory.
 
 **The counter's action, and re-arming.** When the round's last transfer
 lands, the counter fires and its action runs on the owner's PE; an action for

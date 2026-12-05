@@ -199,7 +199,14 @@ Converse counts the target's transfers (it has a counter, or its owner is in
 another process), else 0.
 
 Source completion: `.local(&c)` passes the counter's `CmiCounter` as
-Converse's `local`; `.done(cb)` takes a counter of 1 from the PE's pool
+Converse's `local`. Such a use is not an origin record of the counter, so
+nothing holds the counter's destroy for it: `destroy`, a move assignment over
+the handle, and `~CkCounter` (also from the deletion of the object that holds
+it) reach `CmiCounterDestroy` at once, and a completion that comes later
+writes to the freed Converse counter. The header and the manual require
+that such a counter not be destroyed until every transfer naming it has
+completed (its action has run, or its value shows the completions).
+`.done(cb)` takes a counter of 1 from the PE's pool
 (`DoneSlot`, `CMI_COUNTER_AUTO_REARM`), whose action sends `cb` and returns
 the slot to the pool. Each `.done` transfer in flight holds one of the PE's
 Converse counters (at most 65,536, `+counter_table`), and the pool never
@@ -498,6 +505,11 @@ prints a warning: a put lands without a message and is not recorded.
   token. Once owners migrate, they must be sent to the owner object (an array
   message through the location manager, as the detach is), or the owner's
   migration must wait for them.
+- **Hold the destroy of a counter named in `.local`.** In milestone 1 the
+  header and the manual forbid destroying such a counter before its
+  transfers complete (see Targets on the origin's side). Milestone 2 holds
+  its Converse destroy until the transfers that name it have completed,
+  using the landed counts of reconverse#361.
 - Also: the `Staging` state and the `staged` counts (puts made while the
   owner migrates), `CkRegion::reopen`, entries attached at departure
   detached and packed, the migration hold, expedited messages kept

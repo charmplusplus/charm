@@ -146,7 +146,11 @@ public:
   // Within the target's piece; default 0.
   CkPutOpts& offset(size_t o) { offset_ = o; return *this; }
   // A CkCounter of the calling object, lowered by one once the source of a
-  // CkPut (the destination of a CkGet) may be used again.
+  // CkPut (the destination of a CkGet) may be used again. The counter must
+  // not be destroyed until every transfer that names it has completed (its
+  // action has run, or its value shows the completions): not by destroy(),
+  // not by assigning over it, and not by deleting the object that holds it,
+  // whose deletion destroys its counters.
   CkPutOpts& local(CkCounter* c) { local_ = c; return *this; }
   // The one-transfer form of local(): cb is invoked on this PE once the
   // source (destination) may be used again. Each holds one of the PE's
