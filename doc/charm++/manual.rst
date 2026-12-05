@@ -10658,6 +10658,7 @@ without the per-message descriptor, lookup and acknowledgement of a
      CkChannel(void* dst, size_t capacity, CkMem kind, int device,
                const CkCallback& arrived);    // kind: CkMem::Device
      void reopen(void* new_dst);   // in the receiver's pup, after it migrated
+     void arriving();              // in the receiver's pup, when reopen comes later
      void destroy(const CkCallback& cb);      // cb: the buffer may be freed
      const CkChannelEvent* event(CkDataMsg* m);   // in the arrived entry
      void release();               // the buffer may be overwritten
@@ -10771,6 +10772,32 @@ sender's next put finds the receiver again:
      if (p.isUnpacking()) recv_ch.reopen(d_recv);
    }
 
+A ``pup`` that reopens the channel on unpack, as above, needs nothing more. A
+``pup`` that cannot, because the new buffer exists only later (it is allocated
+after load balancing resumes the element, or asynchronously), calls
+``arriving()`` on the channel on unpack, and ``reopen`` once the buffer exists.
+Calling ``arriving()`` before ``reopen`` in the same ``pup`` is harmless.
+
+``arriving()`` makes the channel known to the runtime system on the new PE, so
+that the events senders address to the element are kept until ``reopen``: a
+sender's attach (its first put after the migration attaches too) is answered
+then, and a put staged during the migration is read into the new buffer then.
+Without ``arriving()``, the first such event to reach the element before
+``reopen`` aborts the program with "a control event for channel ... reached PE
+..., where its element holds no channel of that id".
+
+The same holds for a channel the element destroyed before it migrated and
+still carries in its ``pup``: ``reopen`` does nothing on a destroyed channel,
+so call ``arriving()`` on it, and an attach that reaches the element late
+learns of the destroy instead of aborting. An element that may still migrate
+keeps its destroyed channel objects and carries them in its ``pup``: if it
+deletes one, or assigns another channel to it, and then migrates, an attach
+that reaches the element later aborts with the message above.
+
+Call ``arriving()`` only on the channels the element constructed, never on its
+copies of other elements' channels (``send_ch`` above) or on a channel received
+as an entry method parameter.
+
 The receive buffer is application state: a put whose bytes arrived before the
 pack, and whose ``arrived`` event has not been taken yet, is in the buffer the
 element packs. ``unseenBytes()`` says how many bytes of it are such a put, so
@@ -10821,8 +10848,12 @@ is destroyed. This holds for a sender's copy as it does for the owner: after
 release, reopen or destroy on the original aborts, saying that the copy holds
 the channel. An owner destroyed without ``destroy`` starts the same teardown,
 with no callback, so nothing says when the buffer may be freed: call
-``destroy``. A channel is not restored from a checkpoint: after a restart,
-construct and exchange it again.
+``destroy``. Assigning another channel to an owner (``recv_ch = ...``) does
+not start that teardown: within a host the sender keeps writing into the old
+buffer, and across hosts its next announce aborts the run. Call
+``destroy(cb)`` first, and assign to the channel object only once ``cb`` has
+run. A channel is not restored from a checkpoint:
+after a restart, construct and exchange it again.
 
 With ``CHARM_DEBUG_CHANNEL`` set, each protocol event prints one line. Without
 it, a PE that handles no channel event for 20 seconds while a channel waits on
