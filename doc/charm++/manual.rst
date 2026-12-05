@@ -10835,8 +10835,12 @@ is destroyed. This holds for a sender's copy as it does for the owner: after
 release, reopen or destroy on the original aborts, saying that the copy holds
 the channel. An owner destroyed without ``destroy`` starts the same teardown,
 with no callback, so nothing says when the buffer may be freed: call
-``destroy``. A channel is not restored from a checkpoint: after a restart,
-construct and exchange it again.
+``destroy``. Assigning another channel to an owner (``recv_ch = ...``) does
+not start that teardown: within a host the sender keeps writing into the old
+buffer, and across hosts its next announce aborts the run. Call
+``destroy(cb)`` first, and assign to the channel object only once ``cb`` has
+run. A channel is not restored from a checkpoint:
+after a restart, construct and exchange it again.
 
 With ``CHARM_DEBUG_CHANNEL`` set, each protocol event prints one line. Without
 it, a PE that handles no channel event for 20 seconds while a channel waits on

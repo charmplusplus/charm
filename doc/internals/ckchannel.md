@@ -533,9 +533,14 @@ needs no synchronize.
   `arrived` that sends to an array element, so that `control` is the element's
   `ckDeviceChannelControl`. An owner opened in a group or a singleton chare
   has `control = arrived` and no migration hooks.
-- An owner must be destroyed before it is assigned over: assigning over a
-  live owner starts no teardown, and its sender keeps writing into the old
-  buffer (see Teardown).
+- An owner must be destroyed, and its `destroy` callback have run, before it
+  is assigned over: assigning over a live owner starts no teardown, and its
+  sender keeps writing into the old buffer. Assigning over an owner whose
+  teardown is in progress `retire()`s it too: the export closes while the
+  sender may still map the buffer, and the owner leaves the owners table, so
+  the teardown's messages find no owner and `cb` never runs. The destructor
+  handles both cases with a copy on the heap; `operator=` does not (see
+  Teardown). The manual says so under "GPU Channels".
 - RDMA: aborts under copy-based RDMA (LCW, `+nordma`), for a buffer of 2 GiB
   or more (the registration takes an int length), and when the network layer
   does not register the device memory.
