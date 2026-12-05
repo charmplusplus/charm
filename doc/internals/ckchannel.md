@@ -81,6 +81,11 @@ Channel ids and sender tokens come from one per-PE counter,
 
 Converse handlers find the object by these keys, never by pointer: a copy may
 have been assigned elsewhere since the message was sent.
+`chanSendControl` sends the protocol's control messages (the closing, its
+ack, the resolution, the credit and the DONE) with
+`CmiSyncSendAndFreeUrgent`, so the destination PE runs them ahead of its
+queued work; a send to the same PE would otherwise wait behind its whole
+scheduler queue. No step of the protocol relies on message order.
 
 ## The tier of a pair
 
@@ -526,9 +531,14 @@ needs no synchronize.
   a sender outside an array element is not checked. The owner closes only the
   current resolution, so a second copy held by the same element is not closed
   when another copy of that element resolves.
-- One put queued per copy. A copy is used on the PE where it got its token
-  (credits and closings go there); using it from another PE, for example from
-  a nodegroup on several PEs, is not checked.
+- One put queued per copy. A sender's copy is bound to the PE whose table
+  holds its token, the PE of its first put or attach (credits, closings and
+  DONEs are handled there, on counters that are not atomic).
+  `chanCheckSenderPe` aborts a put, an attach, a copy, or an assignment over or
+  destruction of the copy (`retire()`, skipped once `channel_exiting` is set)
+  on any other PE, for example from a nodegroup's entry method on another PE
+  of the process. Two first uses of a fresh copy on two PEs at the same time
+  are not detected: the token is not claimed atomically.
 - Migration needs an owner opened in an array element's entry method, with an
   `arrived` that sends to an array element, so that `control` is the element's
   `ckDeviceChannelControl`. An owner opened in a group or a singleton chare
@@ -577,9 +587,13 @@ receivers migrate from their arrival handler, so some puts are staged), `-q`
 notes and credits are counted), `-r` (attach before the first put), `-d N -u
 us` (filler elements keep each PE's scheduler queue deep), `-w S` (the first
 release is held for S seconds; with S of 35 or more, two quiet 10 s periods
-pass and the stall check probes the owner), and three
+pass and the stall check probes the owner), and five
 expected aborts: `-x` (a second sender), `-e` (a put after the destroy), `-c`
-(a put through the original of a copied channel). `jacobi3d -k` uses one
+(a put through the original of a copied channel), `-n` (a nodegroup puts from
+PE 0, then from PE 1) and `-o` (a nodegroup puts from PE 0, then PE 1 assigns
+over its copy); `-n` and `-o` need one process with `+p2`. `make test-abort`
+(part of `make test`) runs the five and checks each abort's message; under
+`TESTRUN_PROCS=2` it counts `-n` and `-o` as skipped. `jacobi3d -k` uses one
 channel per neighbour and iteration parity;
 `benchmarks/charm++/cuda/gpudirect/channel` measures latency and rate against
 `nocopydevice` sends.
@@ -611,7 +625,7 @@ read through the registration request), and two hosts with one process each
   (`ChanShmArea`, `chanShmMap`, `chanShmAllocCredit`, `chanShmReadCredit`,
   `deviceChannelShmNoteFn`, `deviceChannelShmPoll`); the stall check
   (`device_channel_probe_bridge`, `deviceChannelWatch`); `CkDeviceChannelInit`,
-  `deviceChannelLateInit`, `deviceChannelToken`; the Converse handlers
+  `deviceChannelLateInit`, `deviceChannelToken`, `chanCheckSenderPe`; the Converse handlers
   (`device_channel_credit_bridge`, `closing_bridge`, `closeack_bridge`,
   `done_bridge`, `resolved_bridge`); `deviceChannelRecordSend`,
   `deviceChannelSrcDoneFn`; the batch (`deviceChannelBatchDoneFn`,
