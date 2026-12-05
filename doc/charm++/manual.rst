@@ -3118,6 +3118,86 @@ infrastructure:
   Charm++, so there is no need to separately get this
   dependence. (``+balancer MetisLB``)
 
+  It partitions in two levels: first across GPU groups (the PEs that share
+  a device; on a build without GPUs every PE is in one group), on whichever
+  load dimension binds the step, host time or device time, with the
+  objects' device memory as a constraint; each group's share is one
+  device's worth of device time and its PEs' worth of host time. After
+  that, objects move from the busiest group to the least busy while that
+  lowers the busier of the two and the receiving device has the memory for
+  them; when the least busy group's device has no memory for any of them,
+  the next least busy group is tried. Then over the PEs of each group on
+  host time, after which objects move the same way between the PEs of a
+  group. In both refinements, of the moves that leave the two sides nearly
+  as level, the one that cuts the least communication is made, judged over
+  the 32 nearest level. Non-migratable objects count as fixed load on their
+  PE.
+
+  A new mapping is applied only when it pays: the step's bound (the load of
+  the busiest resource) must fall by at least ``+LBMetisMinGain`` (a
+  fraction of the bound, default 0.03). Without a transfer-cost table,
+  ``+LBMetisMaxCutRise f`` also keeps out a mapping that raises the
+  communication cut across groups, in bytes, by more than the fraction
+  ``f`` of the current cut; by default there is no such limit, since with
+  one PE per device balancing objects that communicate nearly always raises
+  that cut. It has no effect while all PEs form one group, as on a build
+  without GPUs unless ``+LBTestDevices`` groups them, nor while the current
+  cut is zero. With one (``+LBCostConfig <file>``) the communication and the migrations
+  are priced into the bound instead: each edge cut between two PEs is
+  charged to both, at the tier the two PEs make (one process, two processes
+  sharing a device, two devices on one host, or two hosts), and each
+  migration to the PE it leaves, divided by the intervals the placement is
+  expected to last. The file has one ``key = value`` per line:
+  ``<tier>_alpha`` (seconds per message) and ``<tier>_beta`` (seconds per
+  byte) for the tiers ``intra_process``, ``intra_process_peer`` (optional),
+  ``ipc_same_gpu``, ``ipc_cross_gpu`` and ``inter_node``;
+  ``migrate_alpha``, ``migrate_beta_host`` and ``migrate_beta_device``; and
+  optionally ``placement_lifetime_intervals`` (default 4). With a table,
+  METIS's own partition, before the refinements, is priced as well, and
+  the one with the lower bound is judged. When objects have to leave PEs
+  that are no longer available, those moves are made, each to the least
+  busy PE of the group the new mapping chose for it, and the rest of the
+  new mapping only if it saves the floor over them. With ``+LBDebug``
+  MetisLB prints the bound, the cut and its verdict each step.
+
+  The new parts are renamed to the PEs they overlap most, so a nearly
+  unchanged partition moves few objects (``+LBMetisNoRemap`` turns this
+  off). Host weights are message counts when some object carries device
+  load and host time otherwise (``+LBMetisHostByMsgs`` or
+  ``+LBMetisHostByTime`` forces either); on a GPU build, while both
+  dimensions count, ``+LBMetisHostTight`` holds the host dimension within
+  1.1 of an even spread. ``+LBDiffusionGpuDim`` or
+  ``+LBDiffusionHostDim`` forces the balanced dimension, and
+  ``+LBLoadVectorAbove`` (default 0.5) sets how little slack the other
+  dimension must have before both are balanced.
+
+  An object's device memory is what it declares with
+  ``setGPUPupSize(bytes)`` in each interval before it joins the step (the
+  declaration is cleared with the loads), or, under ``+MetaLB``, the bytes
+  its ``pup`` moves with ``PUP::PUPMode::DEVICE``, measured when it joins;
+  an object with neither counts as holding none. On a GPU build every
+  CentralLB decision is held to the device memory its moves need: a move
+  stages the object's device bytes on the source device and lands them on
+  the destination device, where the object unpacks into memory of its own,
+  and between two processes on one node under ``+gpushm``, when the
+  destination process opened the source's IPC handles at startup, it also
+  copies them into the source process's communication buffer and holds one
+  of the source PE's IPC event slots. Moves that would overfill a device are
+  refused, the rest run in batches that each fit, and an object that joined
+  with ``AtSync(0)`` or ``AtSyncStart(0)`` moves in the last batch. The
+  communication buffer and the slots only decide which moves share a
+  batch: each batch is planned to fill at most the whole buffer, or 95% of
+  it under ``+LBAsync``, where the application's own sends use it during
+  the step, and a move whose copy would not fit in that is planned as a
+  move by RDMA. The sender does not see the plan: it tries the buffer for
+  every copy and sends by RDMA whatever finds the buffer or its slots
+  full, so a copy can take another path than planned, but every move of a
+  batch is made.
+  ``+LBForceBatches <k>`` runs every decision in ``k`` batches, for tests:
+  the moves are dealt to the batches in turn, in place of the batches the
+  device memory calls for, so on a GPU build forced batches are not held to
+  device memory.
+
 - **ScotchLB**: Uses the `SCOTCH
   <http://www.labri.fr/perso/pelegrin/scotch/>`__ library for
   partitioning the object communication graph, while also taking
@@ -3401,7 +3481,13 @@ to collect load statistics.
 On a GPU build, *+MetaLBGpuTrigger* makes Metabalancer decide from the
 device loads instead: it balances when the most loaded device carries
 more than *+MetaLBGpuTolerance* ``<ratio>`` (default 1.1) times the mean
-device load. The loads are sampled through ``AtSyncSample()``, which an
+device load, while device time rather than host time is the dimension
+that binds the step, decided as MetisLB decides it (see above). While the
+host binds the step, evening out the devices cannot shorten it, so no step
+is asked for, whatever the strategy: GreedyRefineCentralGPULB, which
+balances device time whichever dimension binds, is not run for a
+host-bound imbalance either; the wall-time trigger (*+MetaLB* alone) or
+a fixed period serves such a run. The loads are sampled through ``AtSyncSample()``, which an
 element calls every few iterations; every element calls
 ``AtSyncStart()``/``AtSyncWait()`` every iteration, and once an
 imbalance is seen all elements join the step at the same iteration,
@@ -3860,6 +3946,14 @@ Below are the descriptions about the compiler and runtime options:
       | This option tells the load balancer to test the speed of all
         processors at runtime. The load balancer may use this
         measurement to perform speed-aware load balancing.
+
+   -  | *+LBTestDevices* ``<k>``
+      | For tests, on a build without GPUs: the central strategies see
+        the PEs in ``k`` groups of consecutive PEs, as if each group
+        shared a device, so a strategy that balances across devices and
+        then within them (MetisLB, GreedyRefineCentralGPULB) runs both
+        levels on host time. A GPU build groups the PEs by their GPUs
+        and ignores the option, with a note on PE 0.
 
    -  | *+LBObjOnly*
       | This tells load balancer to ignore processor background load
@@ -10612,7 +10706,10 @@ feature, ``+gpucommbuffer [size]`` specifies the size of the communication buffe
 allocated on each GPU (default is 64MB), and ``+gpuipceventpool`` determines the number of
 device IPC events per PE (default is 16). The size and pool options are
 parsed but ignored, with a note printed on PE 0, unless ``+gpushm`` is also
-given.
+given. A send that finds its process's communication buffer or its PE's
+IPC events all in use goes through the network interface instead, and the
+first such send in a process prints a note; with ``+LBDebug``, each
+balancing step reports how many there were in each process.
 
 At startup each process opens the IPC handles of the other processes on its
 host, if it sees their GPUs. Under per-task GPU binding (for example Slurm's

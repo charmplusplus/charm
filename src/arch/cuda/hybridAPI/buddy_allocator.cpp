@@ -192,7 +192,7 @@ namespace buddy {
     int original_bucket = bucket;
 
     // Find an empty bucket
-    while (buckets[bucket].empty() && bucket < bucket_count) {
+    while (bucket < bucket_count && buckets[bucket].empty()) {
       bucket++;
     }
 

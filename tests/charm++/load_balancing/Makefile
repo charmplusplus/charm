@@ -7,6 +7,7 @@ DIRS = \
   lbsweep \
   async_arrival \
   ckpt_async \
+  memcontract \
 
 TESTDIRS = $(DIRS)
 
