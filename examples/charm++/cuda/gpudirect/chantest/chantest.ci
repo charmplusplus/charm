@@ -15,6 +15,7 @@ mainmodule chantest {
   readonly int fill_us;
   readonly CProxy_Filler filler_proxy;
   readonly bool ng_sender;
+  readonly bool ng_assign;
   readonly CProxy_NgSender ng_proxy;
   readonly CProxy_Kick kick_proxy;
 

@@ -38,7 +38,10 @@
 // With -n (one process, +p2) element 1's channel goes to a nodegroup, which
 // puts through it from PE 0 and then from PE 1, as a nodegroup's entry methods
 // may run on any PE of the process: the second put must abort, since a
-// sender's copy is bound to the PE of its first put.
+// sender's copy is bound to the PE of its first put. With -o the nodegroup
+// puts from PE 0, and then PE 1 assigns over its copy (ch = CkChannel()),
+// which must abort too: the assignment would leave PE 0's table entry for the
+// copy in place.
 //
 // Run with 2 PEs: +p2 in one process (copies on the device), or two processes
 // on one host (copies through the IPC mapping), or two hosts (the receiver
@@ -66,6 +69,7 @@
 /* readonly */ int fill_us;
 /* readonly */ CProxy_Filler filler_proxy;
 /* readonly */ bool ng_sender;
+/* readonly */ bool ng_assign;
 /* readonly */ CProxy_NgSender ng_proxy;
 /* readonly */ CProxy_Kick kick_proxy;
 
@@ -150,8 +154,9 @@ public:
     fillers = 0;
     fill_us = 1000;
     ng_sender = false;
+    ng_assign = false;
     int c;
-    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:n")) != -1) {
+    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:no")) != -1) {
       switch (c) {
         case 's': block_size = atoi(optarg); break;
         case 'i': n_iters = atoi(optarg); break;
@@ -167,8 +172,9 @@ public:
         case 'd': fillers = atoi(optarg); break;
         case 'u': fill_us = atoi(optarg); break;
         case 'n': ng_sender = true; break;
+        case 'o': ng_sender = true; ng_assign = true; break;
         default: CkAbort("usage: chantest [-s block] [-i iters] [-l] [-p lb_period] [-a] [-q] [-w secs] [-x] [-r] [-e] [-c] "
-                         "[-d fillers] [-u us] [-n]");
+                         "[-d fillers] [-u us] [-n] [-o]");
       }
     }
     delete m;
@@ -178,10 +184,14 @@ public:
     if (copy_sender && put_after_destroy) CkAbort("chantest: -c and -e each end with their own abort");
     if (fillers > 0 && qd_steps) CkAbort("chantest: -q needs quiescence each iteration, which -d's fillers prevent");
     if (ng_sender && (lb_test || qd_steps || hold_secs > 0 || two_senders || put_after_destroy || copy_sender || fillers > 0))
-      CkAbort("chantest: -n runs alone");
-    if (ng_sender && CkNumNodes() != 1) CkAbort("chantest: -n needs both PEs in one process (+p2)");
+      CkAbort("chantest: -n and -o run alone");
+    if (ng_sender && CkNumNodes() != 1) CkAbort("chantest: -n and -o need both PEs in one process (+p2)");
     if (ng_sender) {
-      CkPrintf("[chantest] -n: a nodegroup puts from PE 0, then from PE 1; expect the abort naming the bound PE\n");
+      if (ng_assign)
+        CkPrintf("[chantest] -o: a nodegroup puts from PE 0, then PE 1 assigns over its copy; expect the abort "
+                 "naming the bound PE\n");
+      else
+        CkPrintf("[chantest] -n: a nodegroup puts from PE 0, then from PE 1; expect the abort naming the bound PE\n");
       ng_proxy = CProxy_NgSender::ckNew();
       kick_proxy = CProxy_Kick::ckNew();
     }
@@ -472,7 +482,7 @@ public:
   void stop() { fill_stop.store(1, std::memory_order_relaxed); }
 };
 
-// -n: holds the sender's copy of element 1's channel for the whole process.
+// -n, -o: holds the sender's copy of element 1's channel for the whole process.
 class NgSender : public CBase_NgSender {
   CkChannel ch;
   double* d_src = nullptr;
@@ -492,19 +502,32 @@ public:
       hapiCheck(hapiStreamCreate(&stream));
       invokeFillKernel(d_src, block_size, Elem::valueOf(0, 0), stream);
     }
-    CkPrintf("[chantest] -n: put from PE %d\n", CkMyPe());
+    CkPrintf("[chantest] %s: put from PE %d\n", ng_assign ? "-o" : "-n", CkMyPe());
     CkPut(ch, d_src, sizeof(double) * block_size, CkPutOpts().stream(stream).tag(0));
+  }
+  // -o: on PE 1, after PE 0's put bound the copy; must abort.
+  void assignHere() {
+    CkPrintf("[chantest] -o: assignment over the copy on PE %d\n", CkMyPe());
+    ch = CkChannel();
   }
 };
 
-// -n: runs the nodegroup's put on a chosen PE, PE 0 first.
+// -n, -o: runs the nodegroup's put on PE 0, then its put (-n) or the
+// assignment over its copy (-o) on PE 1.
 class Kick : public CBase_Kick {
 public:
   Kick() {}
   void put() {
-    ng_proxy.ckLocalBranch()->putHere();
-    if (CkMyPe() == 0) thisProxy[1].put();
-    else CkAbort("[chantest] FAIL: a put on a second PE through a nodegroup's channel did not abort\n");
+    NgSender* ng = ng_proxy.ckLocalBranch();
+    if (CkMyPe() == 0) {
+      ng->putHere();
+      thisProxy[1].put();
+      return;
+    }
+    if (ng_assign) ng->assignHere();
+    else ng->putHere();
+    CkAbort("[chantest] FAIL: %s on a second PE through a nodegroup's channel did not abort\n",
+            ng_assign ? "an assignment over the copy" : "a put");
   }
 };
 

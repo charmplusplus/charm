@@ -10782,8 +10782,11 @@ A sender's copy of a channel is bound to the PE of its first put or
 ``attach``, where the runtime system handles the credits and acknowledgements
 for it; a sending element that migrates binds its copy again at its new home.
 A nodegroup sender, whose entry methods run on any PE of its process, must
-therefore make every put on a channel from one PE: a put, ``attach`` or copy
-of the channel on another PE aborts.
+therefore make every put on a channel from one PE, and assign over or destroy
+its copy only there: once the copy is bound, a put, ``attach``, copy,
+assignment over, or destruction of the copy on another PE aborts. The check
+detects such a later use; two first uses of a fresh copy on two PEs at the
+same time are not detected.
 
 RDMA reads abort with a message when the network layer moves RDMA data through
 host memory (the LCW backend, or ``+nordma``), when a buffer is 2 GiB or

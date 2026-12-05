@@ -1148,13 +1148,16 @@ static uint64_t deviceChannelToken() {
 
 // A sender's copy is bound to the PE whose table holds its token (that of its
 // first put or attach): the credits, closings and DONEs for it are handled
-// there, on counters that are not atomic. Called where a copy is used.
+// there, on counters that are not atomic. Called by put, attach, a copy, and
+// an assignment over or destruction of the copy (retire): it detects a use on
+// another PE after the binding. Two first uses of a fresh copy on two PEs at
+// the same time are not detected; the token is not claimed atomically.
 static inline void chanCheckSenderPe(uint64_t token, uint64_t channel, const char* call) {
   const int bound = (int)(token >> 40);
   if (token != 0 && bound != CkMyPe())
     CkAbort("CkChannel::%s: channel %llx's sending copy is bound to PE %d, where its first put or attach ran, "
             "but is used on PE %d; a nodegroup's entry methods run on any PE of the process, so a nodegroup "
-            "sender must make every put on a channel from one PE\n",
+            "sender must make every put on a channel from one PE, and assign over or destroy its copy only there\n",
             call, (unsigned long long)channel, bound, CkMyPe());
 }
 
@@ -1584,6 +1587,9 @@ CkChannel::~CkChannel() {
 // What this object holds of the runtime: its table entries, the owner's
 // export and registration, its IPC views and registered sources.
 void CkChannel::retire() {
+  // On another PE the bound PE's table entry would stay, pointing here. Not
+  // checked once the exit sequence has begun.
+  if (!channel_exiting) chanCheckSenderPe(my_token, channel_id, "assignment or destruction");
   if (shm_waiting) { deviceChannelShmUnlist(this); shm_waiting = false; }
   if (is_owner) retireCreditSlot();
   if (my_token != 0) {
