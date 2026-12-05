@@ -68,7 +68,7 @@
 /*readonly*/ int lbCheck;
 
 // "all" runs the first NMODES; the migrate modes abort and are run alone.
-enum Mode { SIMPLE, HALO, PARITY, CREDIT, AUTO, GET, LOCAL, DONE, MANY, GROUP, SDAGM, CHARE, NMODES,
+enum Mode { SIMPLE, HALO, PARITY, CREDIT, AUTO, GET, LOCAL, DONE, MANY, GROUPM, SDAGM, CHARE, NMODES,
             MIGRATE_OWNER = NMODES, MIGRATE_ORIGIN, WRONG_ORIGIN, WRONG_GROUP, WRONG_CHARE, CHARE_CKNEW, NALL };
 static const char* modeNames[NALL] = {"simple", "halo", "parity", "credit", "auto", "get",
                                       "local", "done", "many", "group", "sdag", "chare", "migrate_owner",
@@ -168,7 +168,7 @@ public:
   // group mode: the main chare is an origin of every element
   void takeTarget(int elem, CkTarget t) {
     tgt.resize(nElems);
-    srcs.resize(nElems, std::vector<char>(pieceBytes(GROUP)));
+    srcs.resize(nElems, std::vector<char>(pieceBytes(GROUPM)));
     tgt[elem] = t;
     putTo(elem, 1);
   }
@@ -195,7 +195,7 @@ public:
   Feeder() {}
   void takeTarget(int elem, CkTarget t) {
     tgt.resize(nElems);
-    srcs.resize(nElems, std::vector<char>(pieceBytes(GROUP)));
+    srcs.resize(nElems, std::vector<char>(pieceBytes(GROUPM)));
     tgt[elem] = t;
     putTo(elem, 1);
   }
@@ -396,7 +396,7 @@ public:
         tgt.resize(nElems);
         targetsExpected = nElems;
         break;
-      case GROUP: {
+      case GROUPM: {
         // piece 0 from the group branch on PE i % PEs, piece 1 from the main chare
         const int g = i % CkNumPes();
         buf.assign(2 * B, 0);
@@ -570,7 +570,7 @@ public:
           ownerDone = originDone = true;
         }
         break;
-      case GROUP:
+      case GROUPM:
         r = roundOf(m, seq1, "group action");
         check(buf.data(), B, i, feederId(i % CkNumPes()), r, "group branch piece");
         check(buf.data() + B, B, i, mainId(), r, "main chare piece");
