@@ -1493,6 +1493,8 @@ bool CkArrayBroadcaster::bringUpToDate(ArrayElement* el)
   // Keep delivering broadcasts while we have the next one in sequence
   while (storedBcasts.hasBcast(elBcastNo))
   {
+    if (!deferredPostEpochs.empty() && isDeferredPost(elBcastNo))
+      break;  // a Post API broadcast not started yet on this PE
     CkArrayMessage* curBcast = storedBcasts.getBcast(elBcastNo);
     elBcastNo = ck::bcastEpoch::next(elBcastNo);
     const bool curDoFree =
@@ -1833,6 +1835,15 @@ void CkArray::recvBroadcast(CkMessage* m)
     // The store held this message through the transfer; the delivery freed it
     broadcaster->consumeBcast(epoch);
   }
+  else if (zc_msgtype == CMK_ZC_BCAST_RECV_MSG && len > 0 &&
+           (locMgr->numPostMoveHolds > 0 || !broadcaster->deferredPostEpochs.empty()))
+  {
+    // An element's move waits for its Post API transfers, and this transfer
+    // would count it again: start once the held moves are made
+    // (startDeferredPostBcasts).
+    broadcaster->holdBcast(epoch);
+    broadcaster->deferredPostEpochs.push_back(epoch);
+  }
   else if (zc_msgtype == CMK_ZC_BCAST_RECV_MSG && len > 0)
   {
     // Message is used by the receiver to post the receiver buffer
@@ -1896,6 +1907,35 @@ void CkArray::forwardZCMsgToOtherElems(envelope* env)
                          doFree);
   }
   broadcaster->releaseDelivered();
+}
+
+bool CkArray::hasDeferredPostBcasts() const
+{
+  return !broadcaster->deferredPostEpochs.empty();
+}
+
+void CkArray::startDeferredPostBcasts()
+{
+  std::vector<int> epochs;
+  epochs.swap(broadcaster->deferredPostEpochs);
+  for (const int epoch : epochs)
+  {
+    CkArrayMessage* msg = broadcaster->storedBcast(epoch);
+    if (localElemVec.empty())
+    {
+      // As for a Post API broadcast that reaches a PE with no element
+      broadcaster->unholdBcast(epoch);
+      continue;
+    }
+    broadcaster->attemptDelivery(msg, (ArrayElement*)localElemVec[0], false);
+  }
+  broadcaster->releaseDelivered();
+}
+
+void CkArray::notePostBcastStarted()
+{
+  for (CkMigratable* el : localElemVec)
+    el->ckLocRec()->notePostTransferStarted(nullptr);
 }
 
 void CkArray::forwardZCMsgToSpecificElem(envelope *env, CkMigratable *elem) {
@@ -2117,6 +2157,10 @@ void CkArray::deliverToElement(CkArrayMessage* msg, ArrayElement* elem)
   // If the message has multiple hops, trigger location updates to the message source.
   if (msg->array_hops() > 1)
     locMgr->multiHop(msg);
+
+  // The element's move is held for zerocopy Post API transfers
+  if (locMgr->numPostMoveHolds > 0 && locMgr->holdForPostMove(elem, msg, true))
+    return;
 
   // Invoke the entry method
   elem->ckInvokeEntry(msg->array_ep(), (void*)msg, true);

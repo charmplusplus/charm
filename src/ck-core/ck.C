@@ -1474,6 +1474,11 @@ static void _processArrayEltMsg(CkCoreState *ck,envelope *env) {
       return;
     }
 
+    // The element's move is held for zerocopy Post API transfers
+    if(localLocMgr->numPostMoveHolds > 0 &&
+       localLocMgr->holdForPostMove(iter->second, msg, false))
+      return;
+
     // First see if we already have a direct pointer to the object
     _SET_USED(env, 0);
     ck->process(); // ck->process() updates mProcessed count used in QD

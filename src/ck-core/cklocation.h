@@ -676,6 +676,23 @@ private:
 public:
   MsgBuffer bufferedActiveRgetMsgs;
 
+  // Zerocopy Post API moves held until the element's transfers finish
+  // (CkLocRec::postTransfers; doc/internals/zerocopy-post-migration.md).
+  // Records holding a move, and the messages kept for them.
+  int numPostMoveHolds = 0;
+  MsgBuffer postHeldMsgs;
+  // Keeps msg if its element's move is held and msg is not a regular entry
+  // method of one of the transfers. processed: the scheduler has already
+  // counted msg as processed for quiescence detection.
+  bool holdForPostMove(CkMigratable* elem, CkArrayMessage* msg, bool processed);
+  // The move of rec waits for its Post API transfers.
+  void holdPostMove(CkLocRec* rec, int toPe);
+  // A held move was made, given up, or its element destroyed: sends the
+  // element's kept messages on, through this PE's queue.
+  void finishPostMoveHold(CmiUInt8 id);
+  // Starts the Post API broadcasts the arrays deferred while moves were held.
+  void startDeferredPostBcasts();
+
   CkLocMgr(CkArrayOptions opts);
   CkLocMgr(CkMigrateMessage* m);
   ~CkLocMgr();

@@ -1990,6 +1990,8 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
       param->copyFromPostedPtrs(str, isSDAGGen);
       str << "      if(numPostAsync == 0) {\n";
       str << "        // Message that executes the Regular EM on secondary elements when all elements are posted inline\n";
+      if(getContainer()->isArray())
+        str << "        static_cast<CkMigratable *>(impl_obj)->ckPostTransferDone(env);\n";
       str << "      ";
       genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
       str << "        updatePeerCounter(ncpyEmInfo);\n";
@@ -1998,12 +2000,16 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
 
       str << "    } else { // Message that executes the Regular EM on secondary elements\n";
       param->extractPostedPtrs(str, isSDAGGen, false, false);
+      if(getContainer()->isArray())
+        str << "      static_cast<CkMigratable *>(impl_obj)->ckPostTransferDone(env);\n";
       str << "    ";
       genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
       str << "      updatePeerCounter(ncpyEmInfo);\n";
       str << "    }\n";
       str << "  } else {   // Final message that executes the Regular EM on primary element\n";
       param->extractPostedPtrs(str, isSDAGGen, true, false);
+      if(getContainer()->isArray())
+        str << "    static_cast<CkMigratable *>(impl_obj)->ckPostTransferDone(env);\n";
     } else if (param->hasDevice()) {
       str << "  if (CMI_IS_ZC_DEVICE(env)) {\n";
       genRegularCall(str, preCall, redn_wrapper, usesImplBuf, true);

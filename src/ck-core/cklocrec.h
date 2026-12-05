@@ -48,10 +48,26 @@ public:
   int pendingMigrateTo = -1;
   void noteChannelWorkPosted() { outstandingChannelWork++; }
   void noteChannelWorkDone();
+#endif
   // The deferred move, from the scheduler: taken now if the element may
   // migrate, else left for its next safe point, as recvMigrate does.
   void resumeDeferredMigration(int toPe);
-#endif
+
+  // Zerocopy Post API transfers into this element whose post entry method
+  // has run and whose regular entry method has not (ckrdma.C). A move decided
+  // while any is outstanding is held: postMoveTo is its destination, and
+  // CkLocMgr keeps the element's other messages until it is made, when the
+  // count reaches zero. See doc/internals/zerocopy-post-migration.md.
+  int postTransfers = 0;
+  int postMoveTo = -1;
+  bool postKickPosted = false;
+  // The point-to-point messages of those transfers: their regular entry
+  // methods are delivered while the move is held.
+  std::vector<void*> postP2PMsgs;
+  bool postMoveHeld() const { return postMoveTo != -1; }
+  bool isPostP2PMsg(void* env) const;
+  void notePostTransferStarted(void* p2pEnv);
+  void notePostTransferDone(void* env);
 
   /** Invoke the given entry method on this element.
    *   Returns false if the element died during the receive.
@@ -117,14 +133,16 @@ public:
   bool lbOrderedAsync = false;
   int lbOrderedBy = -1;  // the ordering balancer's index in LBManager
   // A move a balancer ordered, joined with waitForMigration, that is still
-  // waiting for this element's device-channel work (CkLocMgr::emigrate).
+  // waiting for this element's device-channel work or Post API transfers
+  // (CkLocMgr::emigrate).
   bool orderedMoveWaiting() const
   {
 #if CMK_CUDA || CMK_HIP
-    return pendingMigrateTo != -1 && lbOrderedTo >= 0 && !lbOrderedAsync;
+    const bool channelWait = pendingMigrateTo != -1;
 #else
-    return false;
+    const bool channelWait = false;
 #endif
+    return (channelWait || postMoveTo != -1) && lbOrderedTo >= 0 && !lbOrderedAsync;
   }
   void ReadyMigrate(bool ready) { readyMigrate = ready; } ///called from user
   bool isReadyMigrate()	{ return readyMigrate; }

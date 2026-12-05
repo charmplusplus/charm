@@ -2371,6 +2371,27 @@ void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post
   for(int i=0; i<numops; i++) {
     post[i].ncpyEmInfo = ncpyEmInfo;
   }
+
+  // The transfer starts now for the receiving array elements: none may move
+  // until its regular entry method has run (CkLocRec::postTransfers)
+  if(env->getMsgtype() == ForArrayEltMsg) {
+    CkGroupID aid = env->getArrayMgr();
+    CkArray *mgr = (CkArray *)_getCkLocalBranchFromGroupID(aid);
+    CkMigratable *elem = mgr ? mgr->getEltFromArrMgr(((CkArrayMessage *)EnvToUsr(env))->array_element_id()) : nullptr;
+    if(elem != nullptr)
+      elem->ckLocRec()->notePostTransferStarted(env);
+  } else if(env->getMsgtype() == ArrayBcastFwdMsg && emMode == ncpyEmApiMode::BCAST_RECV) {
+    getArrayMgrFromMsg(env)->notePostBcastStarted();
+  }
+}
+
+bool CkPostMatchesPending() {
+  if(!CkpvAccess(ncpyPostedReqMap).empty())
+    return true;
+  CmiLock(CksvAccess(_nodeZCPostReqLock));
+  const bool nodePending = !CksvAccess(ncpyPostedReqNodeMap).empty();
+  CmiUnlock(CksvAccess(_nodeZCPostReqLock));
+  return nodePending;
 }
 
 // Preprocess method executed for the secondary element

@@ -840,6 +840,12 @@ public:
   CkArrayBroadcaster* getBroadcaster() { return broadcaster; }
   void flushStates();
   void forwardZCMsgToOtherElems(envelope *env);
+  // Zerocopy Post API broadcasts this PE has not started because an element's
+  // move was held for its transfers (CkLocMgr::holdPostMove).
+  bool hasDeferredPostBcasts() const;
+  void startDeferredPostBcasts();
+  // Counts a Post API broadcast's transfer into every local element.
+  void notePostBcastStarted();
   void forwardZCMsgToSpecificElem(envelope *env, CkMigratable *elem);
 
   static bool isIrreducible() { return true; }
@@ -921,6 +927,17 @@ public:
   void holdBcast(const int epoch) { storedBcasts.hold(epoch); }
   // The stored original was handed to an element and freed on delivery
   void consumeBcast(const int epoch) { storedBcasts.consume(epoch); }
+  // Post API broadcasts deferred while a move is held (CkArray::recvBroadcast),
+  // in epoch order. No element takes a deferred epoch until it is started.
+  std::vector<int> deferredPostEpochs;
+  bool isDeferredPost(const int epoch) const
+  {
+    for (int e : deferredPostEpochs)
+      if (e == epoch) return true;
+    return false;
+  }
+  void unholdBcast(const int epoch) { storedBcasts.unhold(epoch); }
+  CkArrayMessage* storedBcast(const int epoch) const { return storedBcasts.getBcast(epoch); }
   // True if el expects this broadcast and every other local element has it,
   // so el may take the original
   bool isFinalRecipient(const std::vector<CkMigratable*>& elements, ArrayElement* el,
@@ -1052,6 +1069,13 @@ private:
     {
       CkAssert(hasBcast(epoch));
       slot(epoch).held = true;
+    }
+
+    // The zero-copy transfer that held the message did not start
+    void unhold(const int epoch)
+    {
+      CkAssert(hasBcast(epoch));
+      slot(epoch).held = false;
     }
 
     // An element took the original message and it was freed on delivery

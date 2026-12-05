@@ -2404,6 +2404,12 @@ CkLocRec::~CkLocRec()
 {
   if (deletedMarker != NULL)
     *deletedMarker = true;
+  // Destroyed while a move waited for its Post API transfers.
+  if (postMoveTo != -1)
+  {
+    postMoveTo = -1;
+    myLocMgr->finishPostMoveHold(id);
+  }
 #if CMK_LBDB_ON
   // A move recorded in a step's ledger that will now never be made: the
   // element is destroyed without having left (emigrate consumes the tag).
@@ -2469,6 +2475,7 @@ void CkLocRec::noteChannelWorkDone()
     CmiPushPE(CmiMyRank(), m);
   }
 }
+#endif
 
 void CkLocRec::resumeDeferredMigration(int toPe)
 {
@@ -2481,9 +2488,169 @@ void CkLocRec::resumeDeferredMigration(int toPe)
     return;
   }
 #endif
-  myLocMgr->emigrate(this, toPe);  // defers again if new channel work started meanwhile
+  myLocMgr->emigrate(this, toPe);  // defers again if new work started meanwhile
 }
-#endif
+
+/*----------------- Zerocopy Post API transfers and migration -----------------
+  doc/internals/zerocopy-post-migration.md */
+
+// A move held for Post API transfers, driven again once they are done, or the
+// start of broadcasts deferred while moves were held (id == 0).
+struct PostMoveKickMsg
+{
+  char header[CmiMsgHeaderSizeBytes];
+  CkGroupID mgrGid;
+  CmiUInt8 id;
+};
+int _postMoveKickHandlerIdx;
+
+static void postPostMoveKick(CkGroupID mgrGid, CmiUInt8 id)
+{
+  PostMoveKickMsg* m = (PostMoveKickMsg*)CmiAlloc(sizeof(PostMoveKickMsg));
+  m->mgrGid = mgrGid;
+  m->id = id;
+  CmiSetHandler(m, _postMoveKickHandlerIdx);
+  CmiPushPE(CmiMyRank(), m);
+}
+
+extern "C" void _postMoveKickHandler(void* arg)
+{
+  PostMoveKickMsg* m = (PostMoveKickMsg*)arg;
+  CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(m->mgrGid);
+  if (m->id == 0)
+  {
+    if (mgr != NULL) mgr->startDeferredPostBcasts();
+    QdProcess(1);
+  }
+  else if (mgr != NULL)
+  {
+    CkLocRec* rec = mgr->localRecord(m->id);
+    if (rec != NULL) rec->postKickPosted = false;
+    // A record that moved, died, or took its move since the kick was posted
+    // makes it moot; one with transfers again is kicked by their completion.
+    if (rec != NULL && rec->postMoveHeld())
+    {
+      if (rec->postTransfers == 0)
+      {
+        const int toPe = rec->postMoveTo;
+        const CmiUInt8 id = rec->getID();
+        rec->postMoveTo = -1;
+        rec->resumeDeferredMigration(toPe);  // rec may be gone after this
+        mgr->finishPostMoveHold(id);
+      }
+    }
+  }
+  CmiFree(m);
+}
+
+bool CkLocRec::isPostP2PMsg(void* env) const
+{
+  for (void* e : postP2PMsgs)
+    if (e == env) return true;
+  return false;
+}
+
+void CkLocRec::notePostTransferStarted(void* p2pEnv)
+{
+  postTransfers++;
+  if (p2pEnv != NULL) postP2PMsgs.push_back(p2pEnv);
+}
+
+void CkLocRec::notePostTransferDone(void* env)
+{
+  for (auto it = postP2PMsgs.begin(); it != postP2PMsgs.end(); ++it)
+    if (*it == env)
+    {
+      postP2PMsgs.erase(it);
+      break;
+    }
+  // An element that arrived during a broadcast's transfer was not counted
+  // for it, but runs its regular entry method.
+  if (postTransfers > 0) postTransfers--;
+  if (postTransfers == 0 && postMoveTo != -1 && !postKickPosted)
+  {
+    // Through the queue: this runs just before the regular entry method,
+    // which must still find the element here.
+    postKickPosted = true;
+    postPostMoveKick(myLocMgr->ckGetGroupID(), getID());
+  }
+}
+
+void CkLocMgr::holdPostMove(CkLocRec* rec, int toPe)
+{
+  // The latest decision wins, as it would have without the hold.
+  if (rec->postMoveTo == -1)
+  {
+    numPostMoveHolds++;
+    // The held move is work in progress for quiescence detection and for a
+    // disk checkpoint, until finishPostMoveHold.
+    CkMigrationStarted();
+    QdCreate(1);
+  }
+  rec->postMoveTo = toPe;
+  DEBM((AA "Move of %s to %d held for %d Post API transfers\n" AB,
+        idx2str(rec->getIndex()), toPe, rec->postTransfers));
+}
+
+bool CkLocMgr::holdForPostMove(CkMigratable* elem, CkArrayMessage* msg, bool processed)
+{
+  CkLocRec* rec = elem->ckLocRec();
+  if (!rec->postMoveHeld()) return false;
+  envelope* env = UsrToEnv(msg);
+  const int zcType = CMI_ZC_MSGTYPE(env);
+  // The regular entry method of a counted transfer: the move waits for it.
+  if (zcType == CMK_REG_NO_ZC_MSG && rec->isPostP2PMsg(env)) return false;
+  // While a matched request waits for its CkPostBuffer, any message may be
+  // the one that posts it, so only new Post API messages are kept.
+  if (zcType != CMK_ZC_P2P_RECV_MSG && zcType != CMK_ZC_BCAST_RECV_MSG &&
+      CkPostMatchesPending())
+    return false;
+  if (processed) QdCreate(1);  // it is processed again when released
+  postHeldMsgs[rec->getID()].push_back(msg);
+  return true;
+}
+
+void CkLocMgr::finishPostMoveHold(CmiUInt8 id)
+{
+  auto it = postHeldMsgs.find(id);
+  if (it != postHeldMsgs.end())
+  {
+    std::vector<CkArrayMessage*> msgs;
+    msgs.swap(it->second);
+    postHeldMsgs.erase(it);
+    // Through the queue, in order: delivered here if the element stayed,
+    // forwarded to its new PE if it left.
+    for (CkArrayMessage* msg : msgs)
+    {
+      if (duringDestruction)
+      {
+        QdProcess(1);
+        CkFreeMsg(msg);
+      }
+      else
+        CmiPushPE(CmiMyRank(), UsrToEnv(msg));
+    }
+  }
+  CkMigrationFinished();
+  QdProcess(1);
+  if (--numPostMoveHolds == 0 && !duringDestruction)
+  {
+    for (auto itr = managers.begin(); itr != managers.end(); ++itr)
+      if (itr->second->hasDeferredPostBcasts())
+      {
+        QdCreate(1);
+        postPostMoveKick(ckGetGroupID(), 0);
+        break;
+      }
+  }
+}
+
+void CkLocMgr::startDeferredPostBcasts()
+{
+  if (numPostMoveHolds > 0) return;  // the hold that ends last posts again
+  for (auto itr = managers.begin(); itr != managers.end(); ++itr)
+    itr->second->startDeferredPostBcasts();
+}
 
 #if CMK_LBDB_ON
 void CkLocRec::startTiming(int ignore_running)
@@ -4286,6 +4453,17 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   if (toPe == CkMyPe())
     return;  // You're already there!
 
+  // Zerocopy Post API transfers whose regular entry method has not run yet:
+  // the move waits for them (notePostTransferDone).
+  if (rec->postTransfers > 0)
+  {
+    holdPostMove(rec, toPe);
+    return;
+  }
+  // A move made while one was held: this one replaces it.
+  const bool endsPostHold = rec->postMoveHeld();
+  rec->postMoveTo = -1;
+
 #if CMK_CUDA || CMK_HIP
   // Device channels this element receives on: their senders are told the
   // channel is closing, and each awaited acknowledgement is channel work of
@@ -4297,6 +4475,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   if (rec->outstandingChannelWork > 0)
   {
     rec->pendingMigrateTo = toPe;
+    if (endsPostHold) finishPostMoveHold(rec->getID());
     return;
   }
 #endif
@@ -4467,6 +4646,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   moved.epoch = newEpoch;
   moved.life = life;
   informHome(idx, moved);
+  if (endsPostHold) finishPostMoveHold(id);
 
 #if CMK_GLOBAL_LOCATION_UPDATE
   // Other processes recorded this move before it was acted on (UpdateLocation, from

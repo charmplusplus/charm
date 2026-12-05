@@ -6337,8 +6337,20 @@ Similar to the Zero Copy Entry Method Send API, it should be noted that calls to
 entry methods with nocopypost specified parameters are currently supported for
 point to point operations and only collection-wide broadcast operations like broadcasts
 across an entire chare array or group or nodegroup. It is yet to be supported for
-section broadcasts. Additionally, there is also no support for migration of chares that have
-pending RDMA transfer requests.
+section broadcasts.
+
+An array element may be migrated (by ``migrateMe`` or by a load balancer) while
+Post API transfers into it are under way, that is, after its post entry method has
+run and before its regular entry method has. The migration then waits: the element
+stays on its PE until the regular entry methods of those transfers have run, each
+with the buffer the element posted, and moves after the last one. Messages that
+arrive for the element in the meantime, including new Post API messages, are kept
+and delivered on the PE where it lands. If the post entry method matched a buffer
+with ``CkMatchBuffer``, the element must still call ``CkPostBuffer`` for it, before
+or after the migration is requested; it can do so from a later entry method, which
+is delivered while the migration waits. A Post API broadcast to the array that
+arrives at a PE while an element there is waiting to move starts once that element
+has left.
 
 
 Using Zerocopy Post API in iterative applications

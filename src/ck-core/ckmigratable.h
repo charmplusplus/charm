@@ -76,6 +76,10 @@ public:
   virtual int ckGetChareType(void) const;// {return thisChareType;}
   const CkArrayIndex &ckGetArrayIndex(void) const {return myRec->getIndex();}
   CmiUInt8 ckGetID(void) const { return myRec->getID(); }
+  CkLocRec *ckLocRec(void) const { return myRec; }
+  // Called by generated code just before the regular entry method of a
+  // zerocopy Post API transfer into this element runs.
+  void ckPostTransferDone(void *env) { myRec->notePostTransferDone(env); }
 
 #if CMK_LBDB_ON  //For load balancing:
   inline LBManager *getLBMgr(void) const {return myRec->getLBMgr();}

@@ -576,6 +576,9 @@ void setPostStruct(CkNcpyBufferPost *ncpyPost, int index, CkNcpyBuffer &buffObj,
 void initPostStruct(CkNcpyBufferPost *ncpyPost, int index);
 
 void CkPostBufferInternal(void *destBuffer, size_t destSize, int tag);
+// A request matched by CkMatchBuffer or CkMatchNodeBuffer on this PE or node
+// still waits for its CkPostBuffer
+bool CkPostMatchesPending();
 void CkPostNodeBufferInternal(void *destBuffer, size_t destSize, int tag);
 
 namespace sizeofutils {

@@ -183,6 +183,8 @@ int   _qdCommHandlerIdx;
 int   _triggerHandlerIdx;
 extern int _lbDeferredMoveHandlerIdx;             // cklocation.C
 extern "C" void _lbDeferredMoveHandler(void *m);  // cklocation.C
+extern int _postMoveKickHandlerIdx;               // cklocation.C
+extern "C" void _postMoveKickHandler(void *m);    // cklocation.C
 
 bool  _mainDone = false;
 CksvDeclare(bool, _triggersSent);
@@ -1597,6 +1599,8 @@ void _initCharm(int unused_argc, char **argv)
 	CmiAssignOnce(&_triggerHandlerIdx, CkRegisterHandler(_triggerHandler));
 	// A balancer's move posted to the source PE's queue under +LBAsync.
 	CmiAssignOnce(&_lbDeferredMoveHandlerIdx, CmiRegisterHandler((CmiHandler)_lbDeferredMoveHandler));
+	// A move held for zerocopy Post API transfers, driven again once they are done.
+	CmiAssignOnce(&_postMoveKickHandlerIdx, CmiRegisterHandler((CmiHandler)_postMoveKickHandler));
 	_ckModuleInit();
 
 	CldRegisterEstimator((CldEstimator)_charmLoadEstimator);
