@@ -23,6 +23,10 @@
  *   wrong_object    element 1 calls addPiece on element 0's region (checked in
  *                   error-checking builds; elsewhere the mode says it skips,
  *                   with the expected message)
+ *   value_destroyed value() on a counter after its destroy
+ *   after_owner_array  the origin is O[0], of another array; after the owner's
+ *                   destroy completes, the owner's array is destroyed (the
+ *                   array manager), then the origin puts again
  *
  * A target used by another object than its origin, migrations with live
  * regions, chare and nodegroup origins: region_basic, region_teardown and
@@ -35,17 +39,21 @@
 
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int mode;
+/*readonly*/ CProxy_O oProxy;
 
 enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECTS, AFTER_DESTROY, REARM_EARLY,
             REARM_AUTO, DESTROYED_USE, DESTROY_TWICE, DEVICE, LOCAL_AND_DONE, NOT_SIMPLE, BAD_ACTION, WRONG_OBJECT,
-            NMODES };
+            VALUE_DESTROYED, AFTER_OWNER_ARRAY, NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
-                                        "local_and_done", "not_simple", "bad_action",    "wrong_object"};
+                                        "local_and_done", "not_simple", "bad_action",    "wrong_object",
+                                        "value_destroyed", "after_owner_array"};
 static const size_t B = 1000;
 
 class Main : public CBase_Main {
+  CProxy_E e;
+
 public:
   Main(CkArgMsg* m) {
     mode = -1;
@@ -54,13 +62,38 @@ public:
     if (mode < 0) CkAbort("region_errors: give a mode\n");
     delete m;
     mainProxy = thisProxy;
-    CProxy_E e = CProxy_E::ckNew();
+    oProxy = CProxy_O::ckNew();
+    oProxy[0].insert(0);
+    oProxy.doneInserting();
+    e = CProxy_E::ckNew();
     e[0].insert(0);
     e[1].insert(0);
     e.doneInserting();
     e[0].run();
   }
   void done() { CkAbort("region_errors: %s did not abort\n", modeNames[mode]); }
+  // after_owner_array: the owner's destroys are done
+  void ownerDone() {
+    CProxy_CkArray(e.ckGetArrayID()).ckDestroy();
+    CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+  }
+  void quiet() { oProxy[0].putAgain(); }
+};
+
+class O : public CBase_O {
+  std::vector<char> src;
+  CkTarget tgt;
+
+public:
+  O() : src(B, 1) {}
+  void takeTarget(CkTarget t) {
+    tgt = t;
+    CkPut(tgt, src.data(), src.size());
+  }
+  void putAgain() {
+    CkPut(tgt, src.data(), src.size());
+    mainProxy.done();
+  }
 };
 
 class E : public CBase_E {
@@ -116,6 +149,16 @@ public:
         CkCounter c(1, cbOf(CkIndex_E::marshalled(0)));
         break;
       }
+      case VALUE_DESTROYED: {
+        CkCounter c(1);
+        c.destroy();
+        c.value();
+        mainProxy.done();
+        break;
+      }
+      case AFTER_OWNER_ARRAY:
+        oProxy[0].takeTarget(reg.target(0, ctr, oProxy[0]));
+        break;
       default:
         thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
     }
@@ -161,13 +204,15 @@ public:
 
   void action(CkDataMsg* m) {
     delete m;
-    if (mode == AFTER_DESTROY) {
+    if (mode == AFTER_DESTROY || mode == AFTER_OWNER_ARRAY) {
       reg.destroy(cbOf(CkIndex_E::destroyed()));
       ctr.destroy(cbOf(CkIndex_E::destroyed()));
     }
   }
   void destroyed() {
-    if (mode == AFTER_DESTROY && ++destroys == 2) thisProxy[1].putAgain();
+    if (++destroys < 2) return;
+    if (mode == AFTER_DESTROY) thisProxy[1].putAgain();
+    if (mode == AFTER_OWNER_ARRAY) mainProxy.ownerDone();
   }
   void putAgain() {
     CkPut(tgt, src.data(), B);

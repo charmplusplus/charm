@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC = ../../../bin/charmc $(OPTS)
 
-PROGS = region_basic region_teardown region_sdag region_qd region_errors region_gone region_ckpt
+PROGS = region_basic region_teardown region_sdag region_qd region_errors region_gone region_ckpt region_bound
 
 all: $(PROGS)
 
@@ -69,6 +69,15 @@ region_ckpt.decl.h: region_ckpt.ci
 region_ckpt.o: region_ckpt.C region_ckpt.decl.h
 	$(CHARMC) -c region_ckpt.C
 
+region_bound: region_bound.o
+	$(CHARMC) -language charm++ -o $@ region_bound.o
+
+region_bound.decl.h: region_bound.ci
+	$(CHARMC) region_bound.ci
+
+region_bound.o: region_bound.C region_bound.decl.h
+	$(CHARMC) -c region_bound.C
+
 MIGRATE_MSG = regions migrate with milestone 2 of phase 4
 ORIGIN_MSG = a target can be used only by the origin object it was made for
 CHARE_MSG = name a chare origin by the chare's own thisProxy
@@ -122,6 +131,8 @@ test: all
 	$(call run, ./region_gone +p1 all )
 	$(call run, ./region_gone +p2 all )
 	$(call run, ./region_gone +p2 split_gone -regdelay 1500 +region_test_registration_delay 1500 )
+	$(call run, ./region_bound +p2 all )
+	$(call run, ./region_bound +p4 all )
 	$(call run, ./region_teardown +p4 gets +region_test_registration_delay 500 )
 	$(call expect_abort,region_basic,migrate_owner,$(MIGRATE_MSG))
 	$(call expect_abort,region_basic,migrate_origin,$(MIGRATE_MSG))
@@ -155,6 +166,8 @@ test: all
 	$(call expect_abort,region_errors,not_simple,only for a region made with a callback)
 	$(call expect_abort,region_errors,bad_action,must take no parameters)
 	$(call expect_abort,region_errors,wrong_object,called outside the owner object)
+	$(call expect_abort,region_errors,value_destroyed,CkCounter::value: the counter of)
+	$(call expect_abort,region_errors,after_owner_array,destroyed its region or counter)
 
 testp: all
 	$(call run, ./region_basic +p$(P) all )
@@ -162,6 +175,7 @@ testp: all
 	$(call run, ./region_sdag +p$(P) all )
 	$(call run, ./region_qd +p$(P) all )
 	$(call run, ./region_gone +p$(P) all )
+	$(call run, ./region_bound +p$(P) all )
 
 smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )

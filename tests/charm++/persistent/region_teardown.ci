@@ -24,6 +24,7 @@ mainmodule region_teardown {
     entry void go();
     entry void teardown();
     entry void doSync();
+    entry void destroyLater();
     entry void cycle();
     entry void wantTarget();
     entry void killOdd();

@@ -306,6 +306,9 @@ void CkPersistentInit(char** argv);
 void CkPersistentBeforeMigrate(CkLocRec* rec);
 // ~CkLocRec: the element's records lose their location record.
 void CkPersistentRecGone(CkLocRec* rec);
+// ~ArrayElement, after the element's own destructor (deleted, or migrated
+// away): its record leaves the location record, which bound elements keep.
+void CkPersistentElementDestroyed(CkMigratable* elt);
 // ArrayElement::ckDestroy, before the element is deleted (not at migration):
 // its attachments are detached and the owners of its targets told.
 void CkPersistentElementDeleted(CkMigratable* elt);
@@ -319,12 +322,13 @@ void CkPersistentControl(CkMigratable* elt, void* msg);
 // element with a record (CkLocRec::persistent); the caller packs 0 otherwise.
 void CkPersistentPupElement(PUP::er& p, CkMigratable* elt);
 // Around the runtime's calls of an element's methods (ckJustMigrated,
-// ckAboutToMigrate, ResumeFromSync, its pup at arrival, ...), made while one of
-// the runtime's groups is the running object: owner calls and first uses there
-// belong to the element. Load-balancer timing is not changed. It is a saved
-// pair, not a stack per thread: a [threaded] method that suspends inside one
-// may see another set and restored around the suspension, which is harmless
-// where the scope's element is the running object itself.
+// ckAboutToMigrate, ResumeFromSync, its pup at arrival, its ckDestroy when the
+// array is destroyed whole or from ckDestroyLater, ...), made while one of the
+// runtime's groups, or no object, is the running object: owner calls and first
+// uses there belong to the element. Load-balancer timing is not changed. It is
+// a saved pair, not a stack per thread: a [threaded] method that suspends
+// inside one may see another set and restored around the suspension, which is
+// harmless where the scope's element is the running object itself.
 struct CkPersistentScope {
   explicit CkPersistentScope(Chare* el);
   ~CkPersistentScope();

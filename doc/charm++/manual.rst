@@ -11096,7 +11096,8 @@ or after a reduction that decides to stop.
   that destroys a counter and then waits for quiescence must destroy the
   counter's regions too.
 - Deleting an owner object with live regions or counters starts their
-  teardown without a callback. If a region uses the owner's own memory, call
+  teardown without a callback; the destructor may call ``destroy(cb)`` itself
+  to learn when it ends. If a region uses the owner's own memory, call
   ``destroy`` and wait for ``cb`` before deleting the object (or use
   ``CkRegion::alloc``): a put still in flight could otherwise land in freed
   memory.
@@ -11194,8 +11195,9 @@ Examples are in ``tests/charm++/persistent``: ``region_basic`` (the readiness
 patterns, gets, source completion, group and chare origins), ``region_sdag``
 (SDAG actions, priorities, group, chare, nodegroup and main-chare owners),
 ``region_teardown`` (teardown cases, setting up again after a migration),
-``region_gone`` (origin elements deleted while they hold targets) and
-``region_qd`` (quiescence detection with transfers and destroys in flight).
+``region_gone`` (origin elements deleted while they hold targets),
+``region_bound`` (bound arrays) and ``region_qd`` (quiescence detection with
+transfers and destroys in flight).
 
 .. _sec:mpiinterop:
 

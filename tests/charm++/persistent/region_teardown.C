@@ -35,6 +35,15 @@
  *   resync     every element destroys its region after a round, calls AtSync,
  *              and sets up again in ResumeFromSync (with a balancer, called by
  *              the sync barrier after the migrations).
+ *   array_destroyed_live  each element owns a region and counter written by its
+ *              partner; after the round the array is destroyed whole with the
+ *              regions live. On the last PE each element's destructor takes
+ *              50 ms, so its detaches reach PEs where the array is gone.
+ *              Quiescence must follow (a 30 s timer aborts otherwise).
+ *   dtor_whole, dtor_later  as array_destroyed, but the owners' array goes:
+ *              destroyed whole, or each element with ckDestroyLater; each
+ *              element's destructor calls destroy(cb) on its region and
+ *              counter, with cb to the main chare.
  *
  *   reinsert   element 1 uses element 0's target and is deleted and inserted
  *              again at the same index, and the new element 1 gets a target
@@ -64,14 +73,26 @@
 /*readonly*/ int nElems;
 
 enum Mode { REUSE, UNCOUNTED, NOTUSED, DELETED_OWNER, DELETED_ORIGIN, ARRAY_DESTROYED, MIDROUND, GETS, SHARED,
-            JUSTMIGRATED, RESYNC, REINSERT, NEVER_USED, DISCARDED, THREADED_KEPT, SDAG_KEPT, NMODES,
+            JUSTMIGRATED, RESYNC, ARRAY_DESTROYED_LIVE, DTOR_WHOLE, DTOR_LATER, REINSERT, NEVER_USED, DISCARDED,
+            THREADED_KEPT, SDAG_KEPT, NMODES,
             MIGRATE_RESUMED = NMODES, ABOUT_MIGRATE, NALL, REINSERTED = NALL };
 static const char* modeNames[NALL] = {"reuse",          "uncounted",       "unused",       "deleted_owner",
                                       "deleted_origin", "array_destroyed", "midround",     "gets",
                                       "shared",         "justmigrated",    "resync",
+                                      "array_destroyed_live", "dtor_whole", "dtor_later",
                                       "reinsert",       "never_used",      "discarded",    "threaded_kept",
                                       "sdag_kept",      "migrate_resumed", "about_migrate"};
 static inline bool keptMode(int m) { return m >= NEVER_USED && m <= SDAG_KEPT; }
+static inline bool dtorMode(int m) { return m == DTOR_WHOLE || m == DTOR_LATER; }
+static inline bool originArrayMode(int m) { return m == ARRAY_DESTROYED || dtorMode(m); }
+
+// array_destroyed_live: a hang after the array's destroy becomes a failure
+static bool liveRunning = false;
+static void liveWatchdog(void*, double) {
+  if (liveRunning)
+    CkAbort("region_teardown: array_destroyed_live: no quiescence 30 s after the start (a detach to a destroyed "
+            "array?)\n");
+}
 
 static const size_t B = 3000;
 static const size_t BIG = 8 * 1024 * 1024;
@@ -96,7 +117,7 @@ class Main : public CBase_Main {
   std::vector<int> modes;
   size_t next = 0;
   int cur = -1, phase = 0, events = 0, expected = 0;
-  enum { NEXT, TEARDOWN, SYNC, KILL } onQuiet = NEXT;
+  enum { NEXT, TEARDOWN, SYNC, KILL, DTOR } onQuiet = NEXT;
   CProxy_Block blocks;
   CProxy_Origin origins;
 
@@ -143,7 +164,11 @@ public:
       default: expected = nElems;
     }
     origins = CProxy_Origin();
-    if (cur == ARRAY_DESTROYED) origins = CProxy_Origin::ckNew(nElems);
+    if (originArrayMode(cur)) origins = CProxy_Origin::ckNew(nElems);
+    if (cur == ARRAY_DESTROYED_LIVE) {
+      liveRunning = true;
+      CcdCallFnAfter(liveWatchdog, nullptr, 30000.0);
+    }
     if (cur == REINSERT) {
       // element 1 is deleted and inserted again
       blocks = CProxy_Block::ckNew();
@@ -169,6 +194,15 @@ public:
         case RESYNC:
           onQuiet = SYNC;  // nothing in flight: every element may migrate
           break;
+        case ARRAY_DESTROYED_LIVE:
+          // the array manager itself, with every region and counter live
+          CProxy_CkArray(blocks.ckGetArrayID()).ckDestroy();
+          onQuiet = NEXT;
+          break;
+        case DTOR_WHOLE:
+        case DTOR_LATER:
+          onQuiet = DTOR;
+          break;
         case NEVER_USED:
         case DISCARDED:
         case THREADED_KEPT:
@@ -193,7 +227,14 @@ public:
         onQuiet = TEARDOWN;
         CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
         break;
+      case DTOR:
+        // the destructors' destroys call event, two per element
+        expected = 2 * nElems;
+        if (cur == DTOR_WHOLE) CProxy_CkArray(blocks.ckGetArrayID()).ckDestroy();
+        else blocks.destroyLater();
+        break;
       case NEXT:
+        if (cur == ARRAY_DESTROYED_LIVE) liveRunning = false;
         CkPrintf("region_teardown: %s passed\n", modeNames[cur]);
         runNext();
         break;
@@ -294,6 +335,8 @@ public:
         }
         break;
       case ARRAY_DESTROYED:
+      case DTOR_WHOLE:
+      case DTOR_LATER:
         piecesRegion(1, B);
         ctr = CkCounter(1, cbOf(CkIndex_Block::action(NULL)));
         origins[i].takeTarget(i, reg.target(0, ctr, origins[i]));
@@ -326,6 +369,10 @@ public:
         break;
       case RESYNC:
         usesAtSync = true;
+        phase = 1;
+        setupForPartner();
+        break;
+      case ARRAY_DESTROYED_LIVE:
         phase = 1;
         setupForPartner();
         break;
@@ -365,6 +412,21 @@ public:
     }
   }
   Block(CkMigrateMessage*) {}
+  ~Block() {
+    if (mode == ARRAY_DESTROYED_LIVE && CkNumPes() > 1 && CkMyPe() == CkNumPes() - 1) {
+      // this PE's part of the array goes 50 ms per element after the others':
+      // its elements' detaches reach PEs where the array is gone
+      const double t0 = CkWallTimer();
+      while (CkWallTimer() - t0 < 0.05) {
+      }
+    }
+    if (!dtorMode(mode)) return;
+    // owner calls in the destructor, which the array's ckDestroy or
+    // ckDestroyLater's handler runs
+    CkCallback cb(CkIndex_Main::event(), mainProxy);
+    reg.destroy(cb);
+    ctr.destroy(cb);
+  }
 
   void pup(PUP::er& p) {
     p | mode;
@@ -398,6 +460,7 @@ public:
     else setupReuse();
   }
   void doSync() { AtSync(); }
+  void destroyLater() { ckDestroyLater(); }
   void cycle() {
     CProxy_Block p = thisProxy;
     CProxy_Origin o = origins;
@@ -431,6 +494,7 @@ public:
       case JUSTMIGRATED:
       case MIGRATE_RESUMED:
       case RESYNC:
+      case ARRAY_DESTROYED_LIVE:
       case REINSERT:
       case REINSERTED:
         // reuse, resync: the copy of the phase-1 target stays in tgt[1], Destroyed
@@ -513,6 +577,10 @@ public:
         check(buf.data(), B, i, partner(i), phase, modeNames[mode]);
         destroyAll();
         break;
+      case ARRAY_DESTROYED_LIVE:
+        check(buf.data(), B, i, partner(i), phase, modeNames[mode]);
+        mainProxy.event();
+        break;
       case MIGRATE_RESUMED:
         thisProxy[thisIndex].phase2();
         break;
@@ -528,7 +596,9 @@ public:
         mainProxy.event();
         break;
       case ARRAY_DESTROYED:
-        check(buf.data(), B, i, originArrayId(i), 1, "array destroyed");
+      case DTOR_WHOLE:
+      case DTOR_LATER:
+        check(buf.data(), B, i, originArrayId(i), 1, modeNames[mode]);
         mainProxy.event();
         break;
       case SHARED:

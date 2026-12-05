@@ -436,6 +436,7 @@ ArrayElement::~ArrayElement()
   // Erase from PE level hashtable for quick receives
   DEBC((AA "Removing %" PRIu64 " from PE level hashtable\n" AB, ckGetID().getID()));
   CkpvAccess(array_objs).erase(ckGetID().getID());
+  if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDestroyed(this);
   // To detect use-after-delete:
   thisArray = (CkArray*)(intptr_t)0xDEADa7a1;
 }
@@ -1105,6 +1106,16 @@ ArrayElement* CkArray::allocate(int elChareType, CkMessage* msg, bool fromMigrat
   // Build the element
   init.allocated = (ArrayElement *)CkAllocateChare(elChareType);
   return init.allocated;
+}
+
+// For ckpersistent.C: the array is destroyed on this PE (its group-table entry
+// was made ready and is empty again), or its ckDestroy is deleting the elements.
+bool CkArrayGoneHere(CkArrayID aid)
+{
+  TableEntry& t = CkpvAccess(_groupTable)->find((CkGroupID)aid);
+  CkArray* a = (CkArray*)t.getObj();
+  if (a == nullptr) return t.isReady();
+  return a->isDestroying;
 }
 
 // For ckpersistent.C: obj is an array element allocated and not yet
@@ -1949,7 +1960,9 @@ void CkArray::ckDestroy()
   // ckDestroy deletes the CkMigratable, which also removes it from this vector
   while (!localElemVec.empty())
   {
-    localElemVec.back()->ckDestroy();
+    CkMigratable* el = localElemVec.back();
+    CkPersistentScope scope(el);  // owner calls in its destructor are its own
+    el->ckDestroy();
   }
 
   locMgr->deleteManager(CkGroupID(thisProxy), this);

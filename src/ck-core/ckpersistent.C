@@ -304,7 +304,9 @@ CkTargetKey keyOf(const CkObjId& owner, uint32_t regionId, int32_t piece, uint32
 // - a release of a region or counter handle dropped on another PE, and a
 //   nodegroup's destroy called on another PE of its node, to the owner's PE.
 // A detach to an element deleted meanwhile stays buffered at the element's home
-// PE (the location manager's default), counted as processed for quiescence.
+// PE (the location manager's default), counted as processed for quiescence. No
+// detach goes to an element of an array destroyed, or being destroyed, on the
+// sending PE: the elements' deletion notices answer for them.
 enum CtlOp : int32_t { OpDetach = 1, OpDetachReply = 2, OpOriginGone = 3, OpRelease = 4, OpDestroy = 5 };
 
 struct CtlHdr {
@@ -329,9 +331,12 @@ void sendConverse(int destPe, const void* payload, size_t bytes) {
 void sendToObject(const CkObjId& dest, const void* payload, size_t bytes) {
   switch (dest.kind) {
     case CkObjId::ArrayElement: {
-      CkDataMsg* m = CkDataMsg::buildNew((int)bytes, payload);
       CkGroupID g;
       g.idx = dest.mgr;
+      // the array goes on every PE: on one where it is gone already, the
+      // detach would wait in the group table forever
+      if (CkArrayGoneHere(CkArrayID(g))) break;
+      CkDataMsg* m = CkDataMsg::buildNew((int)bytes, payload);
       CkSendMsgArray(CkIndex_ArrayElement::ckPersistentControl((CkMessage*)NULL), m, CkArrayID(g),
                      dest.idx.asChild(), CK_MSG_EXPEDITED);
       break;
@@ -633,6 +638,7 @@ It endEntry(CkPersistentObj* po, It it, std::vector<CmiAttachment>& handles, std
   out.push_back(CkTargetCount{e.key, e.issued, e.staged, e.issue, 0});
   e.issued = e.staged = 0;
   e.state = CkTargetCache::Destroyed;
+  e.ownerLocMgr = nullptr;  // may go with the owner's array
   if (e.refs == 0) return po->used.erase(it);
   return ++it;
 }
@@ -930,6 +936,12 @@ void prepare(CkTargetCache* e, const CkObjId& owner, const char* call) {
   }
 }
 
+// 1 when Converse counts the target's transfers: it has a counter, or its
+// owner is in another process.
+inline uint32_t countItOf(const CmiTarget& conv, uint32_t counterId) {
+  return (counterId != CkTarget::kNone || conv.ownerNode != CmiMyNode()) ? 1 : 0;
+}
+
 // The transfer's bytes on the origin's edge to an array owner, for the load
 // balancers' communication graph, keyed by the owner's location manager.
 inline void recordEdge(const CkTargetCache* e, CmiUInt8 ownerId, int ownerPe, size_t bytes) {
@@ -953,7 +965,7 @@ CkTargetCache* CkTargetRegister(const CkTarget& t, CkPersistentObj* po) {
   if (created) {
     e->conv = t.conv;
     e->epoch = t.epoch;
-    e->countIt = (t.counterId != CkTarget::kNone || t.conv.ownerNode != CmiMyNode()) ? 1 : 0;
+    e->countIt = countItOf(t.conv, t.counterId);
     if (t.owner.kind == CkObjId::ArrayElement) {
       CkGroupID g;
       g.idx = t.owner.mgr;
@@ -1048,8 +1060,8 @@ struct CkTargetPath {
     if (bytes > t.conv.pieceBytes || offset > t.conv.pieceBytes - bytes)
       CkAbort("%s: %zu bytes at offset %zu do not fit in the target's piece of %" PRIu64 " bytes, of %s\n",
               call, bytes, offset, (uint64_t)t.conv.pieceBytes, describe(t.owner, b, sizeof(b)));
-    recordEdge(e, t.owner.id, t.conv.ownerPe, bytes);
     if (e->state != CkTargetCache::Attached) prepare(e, t.owner, call);
+    recordEdge(e, t.owner.id, t.conv.ownerPe, bytes);
     return e;
   }
   static void put(const CkTarget& t, const void* src, size_t bytes, size_t offset, const CkPutOpts* opts) {
@@ -1088,8 +1100,8 @@ void CkSignal(const CkTarget& t) {
   char b[96];
   if (t.counterId == CkTarget::kNone)
     CkAbort("CkSignal: through a target of %s with no counter\n", describe(t.owner, b, sizeof(b)));
-  recordEdge(e, t.owner.id, t.conv.ownerPe, 0);
   if (e->state != CkTargetCache::Attached) prepare(e, t.owner, "CkSignal");
+  recordEdge(e, t.owner.id, t.conv.ownerPe, 0);
 #if CMK_TRACE_ENABLED
   traceUserEvent(pe().evSignal);
 #endif
@@ -1252,8 +1264,7 @@ void CkCounter::rearm(int n) {
 }
 
 int CkCounter::value() const {
-  if (impl == nullptr || impl->state == CkPersistentState::Destroyed)
-    CkAbort("CkCounter::value: the counter is empty or destroyed\n");
+  checkLiveCounter(impl, restored, "CkCounter::value");
   return CmiCounterValue(impl->conv);
 }
 
@@ -1547,6 +1558,24 @@ void CkPersistentBeforeMigrate(CkLocRec* rec) {
   }
 }
 
+// The record of an element whose destructor has run leaves its location record,
+// which bound elements keep, and is freed once nothing holds it.
+void CkPersistentElementDestroyed(CkMigratable* elt) {
+  CkLocRec* rec = elt->getCkLocRec();
+  if (rec == nullptr || g_exited.load(std::memory_order_relaxed)) return;
+  CkObjId me;
+  objIdOf(elt, me);
+  for (CkPersistentObj** p = &rec->persistent; *p != nullptr; p = &(*p)->next) {
+    CkPersistentObj* po = *p;
+    if (po->self.mgr != me.mgr) continue;
+    *p = po->next;
+    po->rec = nullptr;
+    po->next = nullptr;
+    maybeFree(po);
+    return;
+  }
+}
+
 void CkPersistentRecGone(CkLocRec* rec) {
   CkPersistentObj* po = rec->persistent;
   rec->persistent = nullptr;
@@ -1636,7 +1665,6 @@ void CkPersistentPupElement(PUP::er& p, CkMigratable* elt) {
     p((char*)&src->key, sizeof(src->key));
     p((char*)&src->conv, sizeof(src->conv));
     p | src->epoch;
-    p | src->countIt;
     p | src->issue;
     p | state;
     if (!p.isUnpacking()) continue;
@@ -1645,7 +1673,7 @@ void CkPersistentPupElement(PUP::er& p, CkMigratable* elt) {
     if (created) {
       e->conv = tmp.conv;
       e->epoch = tmp.epoch;
-      e->countIt = tmp.countIt;
+      e->countIt = countItOf(tmp.conv, tmp.key.counterId);  // from this node
       if (tmp.key.ownerKind == CkObjId::ArrayElement) {
         CkGroupID g;
         g.idx = tmp.key.ownerMgr;

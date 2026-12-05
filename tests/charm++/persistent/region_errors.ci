@@ -1,10 +1,19 @@
 mainmodule region_errors {
   readonly CProxy_Main mainProxy;
   readonly int mode;
+  readonly CProxy_O oProxy;
 
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void done();
+    entry void ownerDone();
+    entry void quiet();
+  };
+
+  array [1D] O {
+    entry O();
+    entry void takeTarget(CkTarget t);
+    entry void putAgain();
   };
 
   array [1D] E {

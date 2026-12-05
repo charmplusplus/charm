@@ -63,7 +63,10 @@ barrier's resume, `AtSyncWait`, MetaBalancer's `recvLBPeriod`, the release on
 arrival and the resume after zero-copy gets; the element's pup at its
 arrival), made while one of the runtime's groups is the running object. Inside it, the
 element (`scopeObj`) is the running object as long as the active object is
-still the one the scope saw (`scopeActive`).
+still the one the scope saw (`scopeActive`). `CkArray::ckDestroy` (an array
+destroyed whole) sets one around each element's `ckDestroy`, and
+`_ckDestroyLaterHandler` (`ck.C`, where no object is running) around the
+chare's, so that owner calls in a destructor are the element's.
 
 - `runningObject` aborts when the active object is a runtime group (location
   manager, array manager, `CkSyncBarrier`, `LBManager`, `BaseLB`) outside a
@@ -104,9 +107,14 @@ A record is freed by `maybeFree` once it holds nothing: no live region or
 counter (`live`), no Converse attachment (`handles`), no detach callback
 pending (`pendingDetaches`), no target copy referring to one of its entries
 (`copies`), no destroy waiting (`teardowns`); and, for a table record, no
-entry and no origin record. An array element's record also waits for its
-location record to go: `~CkLocRec` calls `CkPersistentRecGone`, which clears
-`rec`. While `rec` is set, the record lives as long as the element.
+entry and no origin record. An array element's record also waits for the
+element: `~ArrayElement`, after the element's own destructor, calls
+`CkPersistentElementDestroyed`, which takes the record off the location
+record's list and clears `rec` (at a deletion, and when the element migrates
+away). Bound elements keep the location record, so a deleted element's record
+does not stay on it: the partner's migration check does not see it, and an
+element re-inserted at the same index gets a new record. `~CkLocRec` calls
+`CkPersistentRecGone`, which clears `rec` of any record still on the list.
 
 ## Regions, counters and targets on the owner's side
 
@@ -169,11 +177,13 @@ sequence) releases touch nothing, since static objects may be destroyed after
 the runtime's state.
 
 The data path, `CkTargetPath::enter`, then reads only the entry: a check that
-the target has a region and that the transfer fits in the piece, the
-load-balancer edge, and, if the entry is not `Attached`, `prepare`, which
-attaches it (`CmiAttachTarget`) or aborts for a `Destroyed` entry. `put` and
-`get` call `CmiPut` or `CmiGet`; `CkSignal` checks for a counter and calls
-`CmiSignal`. After a put or signal, `issued` grows by `countIt`: 1 when
+the target has a region and that the transfer fits in the piece; if the entry
+is not `Attached`, `prepare`, which attaches it (`CmiAttachTarget`) or aborts
+for a `Destroyed` entry; then the load-balancer edge, which reads the owner
+array's location manager (`ownerLocMgr`). That manager goes with the owner's
+array, so the edge comes after the state check, and `endEntry` clears
+`ownerLocMgr`. `put` and `get` call `CmiPut` or `CmiGet`; `CkSignal` checks
+for a counter and calls `CmiSignal`. After a put or signal, `issued` grows by `countIt`: 1 when
 Converse counts the target's transfers (it has a counter, or its owner is in
 another process), else 0.
 
@@ -228,6 +238,17 @@ increments `armed` and calls `CmiCounterRearm`.
 | `OpOriginGone` | a deleted origin element's PE to each owner's PE | urgent Converse | `CtlHdr` (owner incarnation, origin id) and a `CkTargetCount` per target |
 | `OpRelease` | the PE where a `CkRegion` or `CkCounter` handle was destroyed, to the owner's PE | urgent Converse | the record's address |
 | `OpDestroy` | another PE of a nodegroup's node, to the owner's PE | urgent Converse | the record's address and the packed callback |
+
+`sendToObject` sends no detach to an element of an array that is destroyed
+on the sending PE, or being destroyed there (`CkArrayGoneHere`, `ckarray.C`:
+the group-table entry is ready and empty, or `CkArray::ckDestroy` is
+deleting the elements). Such an array is destroyed on every PE, and on a PE
+where it is already gone the message would wait in the group table for a
+branch that never comes, holding quiescence. The element's deletion notice
+answers the destroy instead (for a target it registered). This covers an
+array destroyed whole (`CProxy_CkArray(id).ckDestroy()`) while its elements
+own regions written by each other: each element's `~CkRegion` starts a
+destroy whose detaches go to elements of the same array.
 
 Converse messages carry one handler, `ctlHandler`, registered in
 `CkPersistentInit`. It handles replies, notices, releases and nodegroup
@@ -306,7 +327,9 @@ from a checkpoint is marked `restored`, which every owner call checks.
 **An owner.** Deleting an owner object destroys its `CkRegion` and
 `CkCounter` members, which start their teardowns with no callback (above).
 The owner's record outlives the object: `maybeFree` keeps it while a teardown
-waits, and for an array element `CkPersistentRecGone` only clears `rec`.
+waits; for an array element, `CkPersistentElementDestroyed` takes it off the
+location record once the destructor has run (so an owner call in the
+destructor still finds it), and it is freed when its last teardown ends.
 
 **An origin element.** `ArrayElement::ckDestroy` calls
 `CkPersistentElementDeleted` before the element is deleted (not at a
@@ -352,8 +375,9 @@ attachment migrates, and `CkPersistentPupElement`, called by
 only for an element with a record; the caller packs a 0 otherwise), carries its
 `Unattached` entries, so that its deletion at the new PE still notifies
 their owners, and its `Destroyed` entries that a copy refers to, so that
-a use of that copy still aborts. The copies in the element's state
-unpack in a scope and register against the carried entries.
+a use of that copy still aborts. `countIt` is not carried: the new PE
+computes it from its own node, as `CkTargetRegister` does. The copies in the
+element's state unpack in a scope and register against the carried entries.
 
 A target unpacked from a checkpoint gets `RestoredFromCheckpoint` and is not
 registered; `CkTargetFirstUse` aborts on it. A region or counter handle
@@ -449,11 +473,15 @@ prints a warning: a put lands without a message and is not recorded.
   in `emigrate`; `CkPersistentRecGone` in `~CkLocRec`.
 - `src/ck-core/ckarray.ci`, `ckarray.h`, `ckarray.C`:
   `ArrayElement::ckPersistentControl`, `CkArrayElementConstructing`,
-  `CkPersistentElementDeleted` in `ckDestroy`.
+  `CkArrayGoneHere`, `CkPersistentElementDeleted` in `ckDestroy`,
+  `CkPersistentElementDestroyed` in `~ArrayElement`, a `CkPersistentScope`
+  around each element's `ckDestroy` in `CkArray::ckDestroy`.
 - `src/ck-core/init.C`: `CkPersistentInit` at start-up, `CkPersistentExit`
-  in the exit sequence. `src/ck-core/ck.C`: `_ckRecordReplay`.
+  in the exit sequence. `src/ck-core/ck.C`: `_ckRecordReplay`, and a
+  `CkPersistentScope` in `_ckDestroyLaterHandler`.
 - `cmake/reconverse/CMakeLists.txt`: `RECONVERSE_ERROR_CHECKING` follows
   Charm++'s `CMK_ERROR_CHECKING`, so Converse's checks are on exactly in
   Charm++'s error-checking builds.
 - `tests/charm++/persistent`: `region_basic`, `region_teardown`,
-  `region_sdag`, `region_qd`, `region_errors`, `region_gone`, `region_ckpt`.
+  `region_sdag`, `region_qd`, `region_errors`, `region_gone`, `region_ckpt`,
+  `region_bound`.

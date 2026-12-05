@@ -78,6 +78,7 @@ void _ckDestroyLaterHandler(void *m) {
   Chare *obj = ((CkDestroyLaterMsg *)m)->obj;
   CmiFree(m);
   if (CkpvAccess(_ckDestroyLaterPending).erase(obj) == 0) return;
+  CkPersistentScope scope(obj);  // owner calls in its destructor are its own
   obj->ckDestroy();
 }
 void Chare::ckDestroy(void) { delete this; }
