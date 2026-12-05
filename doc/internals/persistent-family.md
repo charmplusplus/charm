@@ -82,6 +82,11 @@ chare's, so that owner calls in a destructor are the element's.
   where a thread listener restores it (array elements in builds with load
   balancing, and groups); the header and the manual tell users to make owner
   calls and first uses before such a method suspends.
+- TRAM's `ArrayMeshStreamer::localDeliver` calls a local element's method
+  directly while the streamer group is the active object (not one of the
+  runtime groups above): an owner call there belongs to the group's record.
+  The header and the manual say owner calls and first uses in a method TRAM
+  calls are not supported.
 
 ## Records
 
@@ -162,7 +167,13 @@ A copy's `cache` pointer is set in two ways:
   or `insert`; a group or chare under construction is skipped), and the
   copies in an element's own state at its arrival (the pup runs in a
   scope). A copy unpacked anywhere else stays unregistered. The comparison
-  is made once per unpacked copy.
+  is made once per unpacked copy. A copy that is never unpacked keeps the
+  sender's `cache` pointer and is not registered: one copied by bytes (a
+  message member, a `PUPbytes` struct, an array parameter such as
+  `CkTarget ts[n]`, which charmxi copies with `memcpy`), and one passed to an
+  `[inline]` entry method of an array element on the same PE, which the
+  generated proxy calls directly (`ckLocal()`, then a C++ call). The header
+  and the manual forbid both.
 - **First use.** `CkPut`, `CkGet` or `CkSignal` through a copy with no
   `cache` calls `CkTargetFirstUse`: it aborts for an invalid target, one
   restored from a checkpoint, no running object, or a running object other
@@ -190,7 +201,10 @@ another process), else 0.
 Source completion: `.local(&c)` passes the counter's `CmiCounter` as
 Converse's `local`; `.done(cb)` takes a counter of 1 from the PE's pool
 (`DoneSlot`, `CMI_COUNTER_AUTO_REARM`), whose action sends `cb` and returns
-the slot to the pool.
+the slot to the pool. Each `.done` transfer in flight holds one of the PE's
+Converse counters (at most 65,536, `+counter_table`), and the pool never
+frees its slots, so it keeps the peak; past the limit `CmiCounterCreate`
+aborts. The manual points to `.local` for many transfers.
 
 The load-balancer edge: for an array owner, `recordEdge` adds the transfer's
 bytes to the load-balancing database's communication graph as a message from
@@ -223,7 +237,18 @@ callback carries its own. Delivery, for an entry method that is not
 
 Otherwise, and always for a counter with a priority, `CkCallback::send`
 queues it. A nodegroup's action with a priority is queued for the node and
-may run on another PE of it, where `rearm` aborts.
+may run on another PE of it, where `rearm` aborts. A callback of an inline
+kind (`isendArray`, `isendGroup`, `isendNodeGroup`, `isendChare`: made with
+`forceInline`, or to an `[inline]` entry method) given a priority goes
+through `CkCallback::send`, which delivers it inline for an object on this
+PE, so the priority has no effect there.
+
+A queued action counts as started when it is queued: `round` is incremented
+before the message is sent, so `rearm`'s check (`round < armed`) and
+Converse's accept a re-arm from then on, and the state check at the top of
+`ckCounterFired` is the only place a destroy drops a round. A destroy that
+starts while the action's message is queued does not cancel it; the action
+can run after the destroy's callback.
 
 `rearm` aborts for an `AutoRearm` counter, and, for a counter with an action,
 when `round < armed` (the current round's action has not started); it then
@@ -279,7 +304,11 @@ check the owner call, and start the teardown:
    region (any target with its region id) or, for a counter, of its
    counter-only targets; targets that name a region and a counter are the
    region's. It sends one `OpDetach` per origin object with their keys, and
-   returns the objects, each with the largest issue number sent to it.
+   returns the objects, each with the largest issue number sent to it. It
+   scans every origin record of the owner, and the sends, like the replies
+   in step 5, are handled one after another on the owner's PE: a destroy
+   with K origin objects costs O(K) there, and an owner destroying R regions
+   scans its records R times.
 3. `startTeardown` stores a `Teardown` in the PE's `teardowns` map under the
    token (region or counter, owner record, and `waiting`: origin object to
    issue number) and the token in the owner record. With no origin it goes on
@@ -422,6 +451,16 @@ prints a warning: a put lands without a message and is not recorded.
   build.
 - `CkRegion::reopen` aborts.
 - Device memory aborts in `newRegion`.
+- A copy of a target that arrives after its entry was erased registers and
+  attaches again; Converse, not the Charm++ layer, catches its use. This
+  includes the first and only copy when the owner destroys soon after
+  sending it: the detach is expedited and the target's message is not, so the
+  origin can reply with zero counts before the target arrives. It also
+  includes a copy that reaches an element re-inserted at the same index after
+  the old element's notice erased the owner's record: the new element
+  registers it by index, and if it attaches, the owner's next destroy sends it
+  no detach, so Converse's destroy waits for that element's process until the
+  element is deleted.
 
 ## What milestone 2 must add
 

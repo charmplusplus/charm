@@ -31,27 +31,34 @@
  * each copy of a target checks this and attaches to the owner's memory; later
  * transfers check nothing. The check covers copies that arrive by message or
  * migration; a copy handed to another object by a C++ call (a [local] entry
- * method, a pointer) is not checked, and must not be used there. Readiness is
+ * method, an [inline] entry method of an array element on the same PE, a
+ * pointer) is not checked, and must not be used there. Readiness is
  * the program's: an origin puts into a piece only when the program's logic
  * says the owner no longer needs its previous contents. Misuse aborts.
  *
  * A target travels only as an entry method parameter or through PUP (a
  * member of a pupped object); it must not be copied by bytes (a member of a
- * message class, a PUPbytes struct, memcpy), since a copy refers to its
- * origin's record on its PE.
+ * message class, a PUPbytes struct, an array parameter such as CkTarget ts[n],
+ * which is copied with memcpy, or memcpy itself), since a copy refers to its
+ * origin's record on its PE; send several as a std::vector<CkTarget>. Such a
+ * copy, and one given to an [inline] entry method of an element on the same
+ * PE, is not registered in the element.
  *
  * The checks rely on the runtime's record of the running object, which a
  * [threaded] entry method that suspends and resumes keeps only where a thread
  * listener restores it (array elements in builds with load balancing, and
  * groups): make owner calls and first uses before a [threaded] method
- * suspends, or in other entry methods.
+ * suspends, or in other entry methods. TRAM (NDMeshStreamer) calls local
+ * elements without making them the running object: owner calls and first
+ * uses there are not supported.
  *
  * destroy(cb) ends a region or counter: the runtime asks each origin object of
  * its targets to detach, waits for every reply and for every transfer the
  * origins' processes report, and then runs cb, after which the memory of a
  * region may be freed. Call it once no origin will transfer through its
  * targets again; to keep the last round's action, after that action has
- * started. A counter's destroy completes after the regions it counts are
+ * started (a queued action counts as started when it is queued; see
+ * CkCounter). A counter's destroy completes after the regions it counts are
  * destroyed: destroy both, in either order, without waiting for one before
  * the other. Deleting an owner element starts the teardown of its live regions
  * and counters with no callback; if a region uses the element's own memory,
@@ -142,7 +149,8 @@ public:
   // CkPut (the destination of a CkGet) may be used again.
   CkPutOpts& local(CkCounter* c) { local_ = c; return *this; }
   // The one-transfer form of local(): cb is invoked on this PE once the
-  // source (destination) may be used again.
+  // source (destination) may be used again. Each holds one of the PE's
+  // Converse counters until cb runs; use local() for many at once.
   CkPutOpts& done(const CkCallback& cb) { done_ = cb; return *this; }
   // The stream that produces device data (CkChannel): a cudaStream_t or
   // hipStream_t (hapiStream_t), or void*.
@@ -175,7 +183,11 @@ public:
 // taking other parameters or messages is refused. By default an action that is
 // an entry method of an object on this PE runs ahead of every queued entry
 // method (inline, in the scheduler entry that handles the round); with opts it
-// is queued with their priority. Other callbacks are sent as they send.
+// is queued with their priority, except a callback delivered inline
+// (forceInline, or an [inline] entry method), which still runs at once on this
+// PE. Other callbacks are sent as they send. A queued action counts as started
+// when it is queued: round() counts it, rearm is accepted, and a later destroy
+// does not drop it.
 class CkCounter {
 public:
   enum : int { AutoRearm = 0x1, CheckRounds = 0x2 };
@@ -190,7 +202,7 @@ public:
 
   void rearm(int n);        // legal once the round's action has started
   int value() const;        // contributions still expected; 0 or less once complete
-  unsigned round() const;   // rounds whose action has started
+  unsigned round() const;   // rounds whose action has started (or was queued)
   CkTarget target(const CkOrigin& origin) const;  // this counter and no region (CkSignal)
   void destroy(const CkCallback& cb = CkCallback(CkCallback::ignore));
   bool valid() const { return impl != nullptr; }

@@ -10924,7 +10924,9 @@ The runtime system checks owner calls and the first use of a target against
 the running object. A ``[threaded]`` entry method that suspends and resumes
 keeps that record only for array elements (in builds with load balancing)
 and groups: make owner calls and first uses before a ``[threaded]`` method
-suspends, or in other entry methods.
+suspends, or in other entry methods. TRAM (``NDMeshStreamer``) delivers items
+to local array elements by a C++ call, without making them the running
+object: owner calls and first uses in a method TRAM calls are not supported.
 
 **Regions.**
 
@@ -10959,9 +10961,15 @@ suspends, or in other entry methods.
   PE (the owner itself, as a rule) runs ahead of every queued entry method,
   whatever its priority, in the scheduler entry that handles the round. Pass
   a ``CkEntryOptions*`` as the fourth argument to queue it with that priority
-  instead (one more scheduler entry). An action for an object on another PE,
-  an ``[immediate]`` entry method or a callback of another kind is sent as
-  the callback sends it.
+  instead (one more scheduler entry). A callback delivered inline (made with
+  ``forceInline``, or to an ``[inline]`` entry method) still runs at once for
+  an object on the owner's PE, and ignores the priority. An action for an
+  object on another PE, an ``[immediate]`` entry method or a callback of
+  another kind is sent as the callback sends it.
+- A queued action (with a priority, for an object on another PE, or a
+  callback that is not an entry method) counts as started when it is
+  queued: ``c.round()`` counts it, ``rearm`` is accepted from then on, and a
+  destroy called later does not drop it (see Teardown).
 - The action's entry method takes a ``CkDataMsg*`` (or a ``CkMessage*``),
   which holds the round number, or no parameters. An entry method with other
   parameters is refused. A ``CkCounter`` cannot be copied, only moved.
@@ -10985,12 +10993,19 @@ run on several PEs at once; it can own regions and counters.
   object are fine. The runtime system checks this once per copy, at its
   first use, or when it arrives in its origin object (as an entry method
   parameter, or with the object at a migration), never per transfer. A copy
-  handed to another object by a C++ call (a ``[local]`` entry method, a
-  pointer) is not checked: do not do that.
+  handed to another object by a C++ call (a ``[local]`` entry method, an
+  ``[inline]`` entry method of an array element on the same PE, a pointer)
+  is not checked: do not do that.
 - **A target travels only as an entry method parameter or through PUP**
   (as a member of a pupped object). It must not be copied by bytes: not as a
-  member of a message class, not in a ``PUPbytes`` structure, not with
-  ``memcpy``.
+  member of a message class, not in a ``PUPbytes`` structure, not as an array
+  parameter (``CkTarget ts[n]`` in the ``.ci`` file, which is copied with
+  ``memcpy``; use ``std::vector<CkTarget>``), not with ``memcpy``.
+- A target is registered in its origin only when it is unpacked there or
+  first used. A copy sent by bytes, or given to an ``[inline]`` entry method
+  of an element on the same PE, is not registered and still refers to the
+  sender's record: if the element never uses it and is deleted, the owner is
+  not told, and its destroy waits for that element forever.
 
 The first transfer through a target sets up its process's access to the
 owner's memory. It does not wait for the owner.
@@ -11013,7 +11028,10 @@ aborts.
 be read by the transfer.
 
 - ``CkPutOpts().done(cb)`` runs ``cb`` on the calling PE once ``src`` may be
-  overwritten.
+  overwritten. Each such transfer holds one of the PE's Converse counters
+  (at most 65,536, with ``+counter_table``) until ``cb`` runs, and the PE
+  keeps the counters it used for later ``.done`` transfers. For many
+  transfers in flight at once, use ``.local``.
 - ``CkPutOpts().local(&c)``, for many puts: ``c`` is a ``CkCounter`` of the
   calling object, lowered once per put when its source is free, so one action
   covers them all.
@@ -11086,7 +11104,10 @@ last iteration of a loop that every object runs for the same number of steps,
 or after a reduction that decides to stop.
 
 - If you need the last round's action, destroy after it has started: a destroy
-  drops a round that has fired but whose action has not started.
+  drops a round that has fired but whose action has not started. A queued
+  action (see Counters) counts as started when it is queued, so it is not
+  dropped: it may run after the destroy, even after ``cb``. If such an action
+  reads the region or re-arms, destroy only after it has run.
 - If one counter serves several regions, or counter-only targets too, destroy
   a region only after the action of the last round its puts counted toward has
   started (the shared-counter rule).
@@ -11145,7 +11166,10 @@ counter by its owner, and a second destroy; a transfer through a copy of a
 target that the destroy detached (a copy that arrives after the destroy is
 caught by the Converse layer instead, before the copy within the owner's
 process, and from another process where it lands, in most cases but not
-all); device memory; ``r.target(origin)`` on a region not made with a
+all; this includes the first and only copy when the owner destroys soon
+after sending it, since the destroy's message can overtake it, and a copy
+that reaches an element re-inserted at the same index, whose use can also
+make the owner's destroy wait until that element is deleted); device memory; ``r.target(origin)`` on a region not made with a
 callback; an action entry method with parameters; ``.local`` and ``.done``
 together, or ``.local`` naming another PE's counter; a default-constructed
 target; a target, region or counter restored from a checkpoint; a migration
@@ -11182,8 +11206,11 @@ wait for readiness, and on the round check of ``CkCounter::CheckRounds``.
    * - a round
      - one scheduler entry for the action (one more with a priority)
    * - a destroy
-     - per origin object, one message each way; per origin process with
-       attachments, the Converse layer's notice and its reply
+     - per origin object, one message each way, sent and handled one after
+       another on the owner's PE; per origin process with attachments, the
+       Converse layer's notice and its reply. Each destroy also scans all the
+       targets the owner object has made, so an object that destroys R
+       regions makes R scans
 
 In builds with tracing, Projections shows user events for each ``CkPut``,
 ``CkGet`` and ``CkSignal`` (on the origin's PE) and each counter round (on the
