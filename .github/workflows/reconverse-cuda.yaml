@@ -33,6 +33,8 @@ on:
       # conv-mach files set the link line those jobs are the only gate on.
       - 'src/arch/reconverse-linux-*/**'
       - 'src/ck-core/ckrdmadevice.*'
+      # ckdevicechannel.h includes ckpersistent.h, which declares CkMem and CkPutOpts.
+      - 'src/ck-core/ckpersistent*'
       - 'src/conv-core/conv-rdmadevice.*'
       # ckrdma.C routes device (D2D) completions, and xi-Parameter.C emits the
       # sender-side device call, so both can break the device path on their own.
@@ -80,6 +82,8 @@ on:
       # conv-mach files set the link line those jobs are the only gate on.
       - 'src/arch/reconverse-linux-*/**'
       - 'src/ck-core/ckrdmadevice.*'
+      # ckdevicechannel.h includes ckpersistent.h, which declares CkMem and CkPutOpts.
+      - 'src/ck-core/ckpersistent*'
       - 'src/conv-core/conv-rdmadevice.*'
       # ckrdma.C routes device (D2D) completions, and xi-Parameter.C emits the
       # sender-side device call, so both can break the device path on their own.

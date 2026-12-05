@@ -23,7 +23,7 @@ set(ck-cxx-sources
     ck.C ckarray.C ckarrayoptions.C ckcallback.C ckdevicechannel.C ckdyn.C
     ckcheckpoint.C ckfutures.C ckIgetControl.C
     cklocation.C cklocnode.C ckmemcheckpoint.C ckmulticast.C
-    ckrdma.C ckrdmadevice.C ckreduction.C cksyncbarrier.C debug-charm.C
+    ckpersistent.C ckrdma.C ckrdmadevice.C ckreduction.C cksyncbarrier.C debug-charm.C
     debug-message.C init.C mpi-interoperate.C msgalloc.C
     qd.C register.C sdag.C waitqd.C
 )
@@ -33,7 +33,7 @@ set(ck-h-sources XArraySectionReducer.h charm++.h charm++_type_traits.h
     ckarrayoptions.h ckcallback-ccs.h ckcallback.h ckcheckpoint.h ckdevicechannel.h ckdyn.h ckdyn-impl.h
     ckmarshall.h ckfutures.h cklocation.h cklocnode.h cklocrec.h
     ckmemcheckpoint.h ckmessage.h ckmigratable.h ckmulticast.h
-    ckobjQ.h ckrdma.h ckrdmadevice.h ckreduction.h cksection.h
+    ckobjQ.h ckpersistent.h ckpersistent-impl.h ckrdma.h ckrdmadevice.h ckreduction.h cksection.h
     ckstream.h cksyncbarrier.h debug-charm.h envelope-path.h envelope.h init.h
     middle-conv.h middle.h mpi-interoperate.h objid.h qd.h
     readonly.h register.h sdag.h ckcoro.h ckcoro_core.h stats.h waitqd.h ../ck-ldb/CentralLB.h

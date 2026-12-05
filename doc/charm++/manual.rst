@@ -4529,6 +4529,13 @@ Data that must start and end in buffers of your own, sent repeatedly between the
    Delta), because the receiver learns of a put only through an
    acknowledgement that follows it. Get and put cost about the same.
 
+Transfers repeated between the same partners, handled once per round of them
+   Use **regions and counters** (:numref:`regions`). The receiver registers
+   a buffer once and gives each sender a target. ``CkPut`` writes into the
+   buffer with no message, and a counter on the receiver runs one action when
+   a round's puts have all landed: one scheduler entry per round, not one per
+   transfer. Their latencies have not yet been measured on these clusters.
+
 GPU buffers
    For a single transfer, use a ``nocopydevice`` parameter with
    ``CkDeviceBuffer`` (:numref:`sec-gpu`). It moves the data from device to
@@ -10825,6 +10832,399 @@ with ``destroy``),
 ``examples/charm++/cuda/gpudirect/jacobi3d`` (option ``-k``; one channel per
 neighbour and iteration parity) and ``benchmarks/charm++/cuda/gpudirect/channel``
 (latency and rate against ``nocopydevice`` sends).
+
+.. _regions:
+
+Regions, Counters and Targets
+-----------------------------
+
+Regions and counters let an object receive the same kind of data many times
+into the same buffer, with no message and no scheduler entry per transfer.
+The sender copies its data directly into the receiver's memory, and a counter
+on the receiver runs one action when a round's data has all arrived: one
+scheduler entry per round, not one per transfer. The API is in
+``ckpersistent.h``, which ``charm++.h`` includes.
+
+- **Owner**: the object that receives. It creates the regions and counters.
+  An owner may be an array element, a group, a nodegroup or a chare (the
+  main chare included).
+- **Region** (``CkRegion``): a buffer the owner registers once. Host memory
+  only; for device memory, use ``CkChannel`` (Section :numref:`gpuchannels`)
+  until a later release.
+- **Piece**: a byte range of a region, usually one per sender.
+- **Counter** (``CkCounter``): counts the transfers of a round. When the count
+  reaches zero, the counter *fires*, and its action (a callback, usually an
+  entry method of the owner) runs.
+- **Round**: the N transfers that make the counter fire once. The owner
+  *re-arms* the counter for the next round.
+- **Origin**: an object that transfers through a target: ``CkPut`` writes into
+  the piece, ``CkGet`` reads from it, ``CkSignal`` counts toward the counter
+  with no data.
+- **Target** (``CkTarget``): a value of 272 bytes that names a piece, the
+  counter that counts transfers into it, and the one origin object that will
+  use it. The owner makes it and sends it to that object in an ordinary entry
+  method, once, at setup.
+
+**Example: a halo exchange.** Each block receives one face from each of its 6
+neighbors per iteration.
+
+.. code-block:: c++
+
+   // In the .ci file:
+   //   entry void takeTarget(int f, CkTarget t);
+   //   entry void halosDone(CkDataMsg* m);
+
+   // Block (the owner), once, in an entry method:
+   ghosts = CkRegion(buf, 6 * faceBytes);
+   for (int f = 0; f < 6; f++) ghosts.addPiece(f * faceBytes, faceBytes);
+   halos = CkCounter(6, CkCallback(CkIndex_Block::halosDone(NULL),
+                                   thisProxy[thisIndex]));
+   for (int f = 0; f < 6; f++) {
+     auto nb = thisProxy[neighbor(f)];
+     // piece f, counted by halos, for nb; nb sees this block across opposite(f)
+     nb.takeTarget(opposite(f), ghosts.target(f, halos, nb));
+   }
+
+   // Block (as an origin), on receiving a neighbor's target:
+   void Block::takeTarget(int f, CkTarget t) { out[f] = t; }
+
+   // Each iteration, once the neighbor is ready for new data (see Readiness):
+   CkPut(out[f], myFace(f), faceBytes);
+
+   // The owner's loop. The message carries the round number as its reference
+   // number; rounds start at 1.
+   for (step = 1; step <= nSteps; step++) {
+     when halosDone[step](CkDataMsg* m) serial {
+       delete m;
+       unpackFaces();       // read the six pieces
+       halos.rearm(6);      // only after reading them
+       contribute(...);     // a reduction: tells neighbors they may send again
+       compute();
+     }
+   }
+   // After the last step (the runtime system stops the neighbors' access first;
+   // buf may be freed once regionDone runs):
+   ghosts.destroy(regionDone);
+   halos.destroy();
+
+Setting Up
+~~~~~~~~~~
+
+The owner makes these calls in its own entry methods or constructor, on its
+own PE (an array element also in its ``ckJustMigrated`` and
+``ResumeFromSync``). A nodegroup's region or counter belongs to the PE that
+created it, and its owner calls must run on that PE; a ``destroy`` called on
+another PE of the node is carried out on the owner's PE. Its counter's action,
+if it is an entry method of the node's own branch and the counter has no
+priority, runs on the owner's PE, so it may re-arm there; with a priority it
+is queued for the node, may run on another PE, and must not re-arm there. An
+owner call on another PE aborts.
+
+The runtime system checks owner calls and the first use of a target against
+the running object. A ``[threaded]`` entry method that suspends and resumes
+keeps that record only for array elements (in builds with load balancing)
+and groups: make owner calls and first uses before a ``[threaded]`` method
+suspends, or in other entry methods. TRAM (``NDMeshStreamer``) delivers items
+to local array elements by a C++ call, without making them the running
+object: owner calls and first uses in a method TRAM calls are not supported.
+
+**Regions.**
+
+- ``CkRegion(buf, bytes)`` registers memory the owner allocated. The owner
+  frees it only after the region's destroy completes (see Teardown).
+- ``CkRegion::alloc(bytes)`` lets the runtime system allocate the memory;
+  ``data()`` returns it. It is freed when the destroy completes.
+- ``r.addPiece(offset, bytes)`` adds a piece and returns its number (0, 1,
+  ... in the order added).
+- **The simple form**, ``CkRegion(buf, bytes, cb)``, makes a region and its
+  own counter of 1, which re-arms itself and calls ``cb`` after each put;
+  ``r.target(origin)`` names the whole region and that counter.
+- A ``CkRegion`` cannot be copied, only moved. Keep it as a member of the
+  owner object.
+
+**Counters.**
+
+- ``CkCounter(n, cb)``: the first round expects ``n`` transfers; ``cb`` runs on
+  the owner's PE each time a round completes.
+- ``CkCounter(n, cb, CkCounter::AutoRearm)`` re-arms itself with the same
+  ``n`` when a round fires. Use it only if the action is the last use of the
+  round's data (see below).
+- ``CkCounter(n, cb, CkCounter::CheckRounds)``: in error-checking builds, an
+  origin's k-th transfer through one target aborts unless the owner has armed
+  at least k rounds, which catches an origin running a round ahead. Use it
+  only when each origin makes one transfer per round. Only origins in the
+  owner's process, or on its host with ``+ipc``, are checked. The flags
+  combine with ``|``.
+- ``CkCounter(n)`` has no action: the owner reads ``c.value()`` (transfers
+  still expected; 0 or less once complete).
+- By default an action that is an entry method of an object on the owner's
+  PE (the owner itself, as a rule) runs ahead of every queued entry method,
+  whatever its priority, in the scheduler entry that handles the round. Pass
+  a ``CkEntryOptions*`` as the fourth argument to queue it with that priority
+  instead (one more scheduler entry). A callback delivered inline (made with
+  ``forceInline``, or to an ``[inline]`` entry method) still runs at once for
+  an object on the owner's PE, and ignores the priority. An action for an
+  object on another PE, an ``[immediate]`` entry method or a callback of
+  another kind is sent as the callback sends it.
+- A queued action (with a priority, for an object on another PE, or a
+  callback that is not an entry method) counts as started when it is
+  queued: ``c.round()`` counts it, ``rearm`` is accepted from then on, and a
+  destroy called later does not drop it (see Teardown).
+- The action's entry method takes a ``CkDataMsg*`` (or a ``CkMessage*``),
+  which holds the round number, or no parameters. An entry method with other
+  parameters is refused. A ``CkCounter`` cannot be copied, only moved.
+
+**Targets.** The owner makes one target for each origin object and sends it
+to that object. ``origin`` is a proxy to one object: an array element
+(``thisProxy[i]``), a group branch (``proxy[pe]``) or a chare. Name a chare
+by its own ``thisProxy``, which the chare sends to the owner: the proxy
+``ckNew`` returns names a chare that is not created yet and is refused. A
+nodegroup cannot be an origin in this version, since its entry methods can
+run on several PEs at once; it can own regions and counters.
+
+- ``r.target(piece, c, origin)``: a piece whose transfers count toward ``c``.
+- ``r.target(c, origin)``: the whole region, counted by ``c``.
+- ``r.target(piece, origin)``: a piece whose puts are not counted. The owner
+  learns that they have landed only from quiescence detection
+  (Section :numref:`sec:qd`) or a destroy.
+- ``c.target(origin)``: a counter with no region, for ``CkSignal``.
+- A target's region and counter must belong to the same object.
+- **Only the origin object named in a target may use it.** Copies inside that
+  object are fine. The runtime system checks this once per copy, at its
+  first use, or when it arrives in its origin object (as an entry method
+  parameter, or with the object at a migration), never per transfer. A copy
+  handed to another object by a C++ call (a ``[local]`` entry method, an
+  ``[inline]`` entry method of an array element on the same PE, a pointer)
+  is not checked: do not do that.
+- **A target travels only as an entry method parameter or through PUP**
+  (as a member of a pupped object). It must not be copied by bytes: not as a
+  member of a message class, not in a ``PUPbytes`` structure, not as an array
+  parameter (``CkTarget ts[n]`` in the ``.ci`` file, which is copied with
+  ``memcpy``; use ``std::vector<CkTarget>``), not with ``memcpy``.
+- A target is registered in its origin only when it is unpacked there or
+  first used. A copy sent by bytes, or given to an ``[inline]`` entry method
+  of an element on the same PE, is not registered and still refers to the
+  sender's record: if the element never uses it and is deleted, the owner is
+  not told, and its destroy waits for that element forever.
+
+The first transfer through a target sets up its process's access to the
+owner's memory. It does not wait for the owner.
+
+Each Round
+~~~~~~~~~~
+
+**Putting data.** ``CkPut(t, src, bytes)`` copies ``bytes`` from ``src`` into
+the target's piece, at ``CkPutOpts().offset(o)`` when options are given
+(``CkPut(t, src, bytes, opts)``; the default offset is 0). It returns at once
+and sends no message to the owner object. A put past the end of the piece
+aborts.
+
+- Within the owner's process the data is in place when ``CkPut`` returns. To
+  another process it lands later, while the owner may be doing anything: a
+  put is not a message and does not wait for the owner to be ready.
+- If the target counts, each put lowers the counter by one where it lands.
+
+**When the source may be reused.** After ``CkPut`` returns, ``src`` may still
+be read by the transfer.
+
+- ``CkPutOpts().done(cb)`` runs ``cb`` on the calling PE once ``src`` may be
+  overwritten. Each such transfer holds one of the PE's Converse counters
+  (at most 65,536, with ``+counter_table``) until ``cb`` runs, and the PE
+  keeps the counters it used for later ``.done`` transfers. For many
+  transfers in flight at once, use ``.local``.
+- ``CkPutOpts().local(&c)``, for many puts: ``c`` is a ``CkCounter`` of the
+  calling object, lowered once per put when its source is free, so one action
+  covers them all.
+
+**The counter's action, and re-arming.** When the round's last transfer
+lands, the counter fires and its action runs on the owner's PE; an action for
+an array element on that PE runs directly, in the same scheduler entry. The
+action's message carries the round number (1, 2, ...) as its reference
+number (unless the callback carries a reference number of its own), so SDAG
+(Section :numref:`sec:sdag`) can match rounds:
+``when halosDone[step](CkDataMsg* m)``. For that, the action's entry method
+must take a ``CkDataMsg*`` (``entry void halosDone(CkDataMsg*);``), which also
+holds the round as a ``uint32_t``. An entry method with no parameters also
+runs, but SDAG cannot match it by reference number. The reference number
+holds the round's low bits (16 in a default build, the width of
+``CMK_REFNUM_TYPE``), so SDAG matches rounds up to 65536 apart.
+
+- **Re-arm** with ``c.rearm(n)`` after the owner's last read of the round's
+  data. Re-arming before the action has started aborts.
+- A transfer of the next round that lands before the re-arm is counted
+  correctly, but error-checking builds abort on it: it means the origin did
+  not wait (see Readiness).
+- ``AutoRearm`` re-arms when the counter fires, before the action runs. Use it
+  only when the action is the last use of the data, for example when the
+  action copies the data out, and no origin can put the next round before the
+  action has run. Re-arming an ``AutoRearm`` counter aborts.
+
+**Readiness.** The runtime system does not check readiness: an origin may
+write into a piece only when the program's logic guarantees the owner has
+finished with its previous contents. Three patterns give that guarantee:
+
+#. **A reduction every iteration.** No object starts iteration i+1 until the
+   reduction of iteration i completes, and each object contributes only after
+   its last read of iteration i's data. Re-arm where you contribute, before
+   ``contribute()``.
+#. **Two buffers by parity**, for codes with no reduction every iteration:
+   two regions (and two counters) per neighbor, iteration i in buffer i mod 2.
+   Send your next round only after your last read of the round before, and
+   re-arm that round's counter before you send. This needs the neighbor
+   relation to be symmetric: the objects you write to also write to you.
+#. **A release credit**, for a producer that may run ahead of its consumer.
+   The producer makes a counter of 1 and gives the consumer
+   ``c.target(consumer)``. When the consumer has finished with a round, it
+   re-arms its own counter and calls ``CkSignal`` on the producer's target.
+   The producer puts only after its credit counter fires.
+
+**Getting data, and signals.**
+
+- ``CkGet(dst, bytes, t)`` (or with options) reads the target's piece into
+  ``dst``. It does not touch the target's counter, so the owner must not
+  change the piece while a get reads it: origins tell the owner when their
+  gets are done, for example with a signal. ``done(cb)`` or ``local(&c)``
+  tells the origin when ``dst`` holds the data.
+- ``CkSignal(t)`` lowers the target's counter by one with no data. The target
+  must have a counter.
+
+Teardown
+~~~~~~~~
+
+``r.destroy(cb)`` ends a region. The runtime system tells every origin object
+named in the region's targets to stop using them, waits until every transfer
+they made has landed (puts, gets and signals, counted or not), and then runs
+``cb`` on the owner's PE. Memory from ``CkRegion::alloc`` is freed then;
+memory the owner registered may be freed from ``cb`` on. ``c.destroy(cb)``
+ends a counter the same way. The origins send nothing for it.
+
+**When to call destroy:** once no origin will transfer again through the
+region's targets. The program's logic must know this, for example after the
+last iteration of a loop that every object runs for the same number of steps,
+or after a reduction that decides to stop.
+
+- If you need the last round's action, destroy after it has started: a destroy
+  drops a round that has fired but whose action has not started. A queued
+  action (see Counters) counts as started when it is queued, so it is not
+  dropped: it may run after the destroy, even after ``cb``. If such an action
+  reads the region or re-arms, destroy only after it has run.
+- If one counter serves several regions, or counter-only targets too, destroy
+  a region only after the action of the last round its puts counted toward has
+  started (the shared-counter rule).
+- A counter's destroy completes after the regions it counts are destroyed:
+  destroy both, in either order, without waiting for one before the other.
+  Quiescence detection waits for a destroy until it completes, so a program
+  that destroys a counter and then waits for quiescence must destroy the
+  counter's regions too.
+- Deleting an owner object with live regions or counters starts their
+  teardown without a callback; the destructor may call ``destroy(cb)`` itself
+  to learn when it ends. If a region uses the owner's own memory, call
+  ``destroy`` and wait for ``cb`` before deleting the object (or use
+  ``CkRegion::alloc``): a put still in flight could otherwise land in freed
+  memory.
+- An origin array element that is deleted while it holds targets tells their
+  owners, whose destroys then do not wait for it. A target made for an element
+  but not delivered to it before the element is deleted (still on its way, or
+  never sent) is not covered: the owner's destroy waits for that element
+  forever. Error-checking builds print the origins a destroy still waits for
+  after 10 seconds.
+
+Migration, Load Balancing and Checkpoints
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. This paragraph describes milestone 1 of phase 4; milestone 2 replaces it
+   with the description of owners and origins that migrate at any time.
+
+In this version, migrating an array element that owns regions or counters not
+yet destroyed, or that has used a target whose region or counter is not yet
+destroyed, aborts (in a load balancing step joined with ``AtSync`` or
+``AtSyncStart``, under any load balancer, with or without ``+LBAsync``, or
+through ``migrateMe``). Destroy them, wait for the
+destroy's callback, migrate, and set them up again, for example in
+``ResumeFromSync`` or ``ckJustMigrated``. Making a region, counter or
+attachment in ``ckAboutToMigrate`` aborts the migration. An origin that has
+not used its targets may migrate; the targets it keeps in its pupped state stay
+valid. A later version lets owners and origins migrate at any time.
+
+**Disk checkpoints** (Section :numref:`sec:checkpoint`). A target, region or
+counter restored from a checkpoint aborts when used. Tear them down before
+checkpointing, and after a restart create them again and send new targets.
+
+**Record-replay.** Puts land without messages and are not recorded; under
+``+record`` or ``+replay`` each PE's first ``CkRegion`` prints a warning.
+
+Errors and Costs
+~~~~~~~~~~~~~~~~
+
+**Misuse aborts in every build**, naming the call and the owner object: a
+transfer past the end of its piece; a put or get through a counter-only target;
+a signal through a target with no counter; a target used by an object other
+than its origin; a target whose region and counter belong to two objects; an
+owner call on another PE than the owner's; re-arming before the action has
+started, or re-arming an ``AutoRearm`` counter; a use of a destroyed region or
+counter by its owner, and a second destroy; a transfer through a copy of a
+target that the destroy detached (a copy that arrives after the destroy is
+caught by the Converse layer instead, before the copy within the owner's
+process, and from another process where it lands, in most cases but not
+all; this includes the first and only copy when the owner destroys soon
+after sending it, since the destroy's message can overtake it, and a copy
+that reaches an element re-inserted at the same index, whose use can also
+make the owner's destroy wait until that element is deleted); device memory; ``r.target(origin)`` on a region not made with a
+callback; an action entry method with parameters; ``.local`` and ``.done``
+together, or ``.local`` naming another PE's counter; a default-constructed
+target; a target, region or counter restored from a checkpoint; a migration
+that would carry live regions, counters or attachments.
+
+**Error-checking builds** (``--enable-error-checking``, or a build without
+``--with-production``) also abort on an owner call made from another object
+than the owner, and, through the Converse layer's checks, on a transfer of the
+next round that lands before the re-arm, since it means the origin did not
+wait for readiness, and on the round check of ``CkCounter::CheckRounds``.
+
+**Costs.**
+
+.. list-table::
+   :header-rows: 1
+
+   * - when
+     - cost
+   * - setup
+     - sending the targets; at the first transfer, one one-way message per
+       origin process and region, which nothing waits for
+   * - a put within the owner's process
+     - a ``memcpy`` in ``CkPut``; no message
+   * - a put to another process
+     - one network write that also updates the counter. Where the network
+       has no write with notification (Slingshot, cxi), a put of at most
+       LCI's eager size goes, by default, as one message carrying the data
+       and the count (the default of ``+put_message_max_bytes`` on those
+       networks), and a larger one as the write and one small message. With
+       ``+ipc``, a process on the owner's host copies into a region from
+       ``CkRegion::alloc`` through shared memory, with no network
+       operation. With ``+nordma``, every put to another process is a
+       message
+   * - a round
+     - one scheduler entry for the action (one more with a priority)
+   * - a destroy
+     - per origin object, one message each way, sent and handled one after
+       another on the owner's PE; per origin process with attachments, the
+       Converse layer's notice and its reply. Each destroy also scans all the
+       targets the owner object has made, so an object that destroys R
+       regions makes R scans
+
+In builds with tracing, Projections shows user events for each ``CkPut``,
+``CkGet`` and ``CkSignal`` (on the origin's PE) and each counter round (on the
+owner's PE, before the action). A chare's or the main chare's action, run in
+the round's scheduler entry, is not recorded as an entry method execution;
+array, group and nodegroup actions are.
+
+Examples are in ``tests/charm++/persistent``: ``region_basic`` (the readiness
+patterns, gets, source completion, group and chare origins), ``region_sdag``
+(SDAG actions, priorities, group, chare, nodegroup and main-chare owners),
+``region_teardown`` (teardown cases, setting up again after a migration),
+``region_gone`` (origin elements deleted while they hold targets),
+``region_bound`` (bound arrays) and ``region_qd`` (quiescence detection with
+transfers and destroys in flight).
 
 .. _sec:mpiinterop:
 

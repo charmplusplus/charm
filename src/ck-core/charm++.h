@@ -188,6 +188,8 @@ public:
 
 #include "ckrdma.h"
 
+#include "ckpersistent.h"
+
 #include "ckrdmadevice.h"
 
 /********************* Superclass of all Chares ******************/
