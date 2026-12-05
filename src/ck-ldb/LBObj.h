@@ -180,19 +180,19 @@ public:
 
   inline void getGPUTime(LBRealType *w)
   {
-#if CMK_CUDA
+#if CMK_GPU
     *w = data.gpuTime;
 #else
-    CmiAbort("LBObj::getGPUTime called but CMK_CUDA is not set");
+    CmiAbort("LBObj::getGPUTime called but CMK_GPU is not set");
 #endif
   }
 
   inline void setGPUTiming(LBRealType gputime)
   {
-#if CMK_CUDA
+#if CMK_GPU
     data.gpuTime = gputime;
 #else
-    CmiAbort("LBObj::setGPUTiming called but CMK_CUDA is not set");
+    CmiAbort("LBObj::setGPUTiming called but CMK_GPU is not set");
 #endif
   }
 
@@ -203,10 +203,10 @@ public:
     data.pupSize = pup_encodeSize(obj_pup_size);
   }
   inline void setGPUPupSize(size_t obj_gpu_pup_size) {
-#if CMK_CUDA
+#if CMK_GPU
     data.gpuPupSize = obj_gpu_pup_size;
 #else
-    CmiAbort("LBObj::setGPUPupSize called but CMK_CUDA is not set");
+    CmiAbort("LBObj::setGPUPupSize called but CMK_GPU is not set");
 #endif
   }
   inline void UseAsyncMigrate(bool async) { data.asyncArrival = async; }

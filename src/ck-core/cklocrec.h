@@ -38,7 +38,7 @@ public:
   void destroy(void); //User called destructor
   ~CkLocRec();
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   // Device-channel work that keeps this element in place (ckdevicechannel.C):
   // its puts whose sources the runtime has not finished reading, reads into
   // its receive buffers, and closings of its channels that their senders have
@@ -120,7 +120,7 @@ public:
   // waiting for this element's device-channel work (CkLocMgr::emigrate).
   bool orderedMoveWaiting() const
   {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
     return pendingMigrateTo != -1 && lbOrderedTo >= 0 && !lbOrderedAsync;
 #else
     return false;

@@ -5,18 +5,20 @@
 #include "charm-config.h"
 
 
-/* CMK_CUDA / CMK_HIP gate the device RDMA declarations below. Under reconverse
- * the converse.h on the include path is reconverse's and does not pull in
+/* CMK_GPU gates the device RDMA declarations below. Under reconverse the
+ * converse.h on the include path is reconverse's and does not pull in
  * conv-mach-opt.h, and several translation units (e.g. ckrdma.C) include this
  * header before charm.h. Without this include those builds would silently
  * compile the non-GPU version of this header and then fail later in
- * conv-rdmadevice.h, where CMK_HIP is set. */
+ * conv-rdmadevice.h, where CMK_GPU is set. Reconverse's own copy of this
+ * header tests CMK_CUDA || CMK_HIP, which its converse_config.h defines; the
+ * two agree in every build. */
 #include "conv-mach-opt.h"
 #include "converse.h"
 #include <stdio.h>
 #include <stddef.h>
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 enum DeviceRecvType {
   DEVICE_RECV_TYPE_CHARM,
   DEVICE_RECV_TYPE_AMPI
@@ -45,7 +47,7 @@ typedef struct DeviceRdmaOpMsg_ {
   char header[CmiMsgHeaderSizeBytes];
   DeviceRdmaOp* op;
 } DeviceRdmaOpMsg;
-#endif // CMK_CUDA
+#endif // CMK_GPU
 
 #ifdef __cplusplus
 extern "C" {

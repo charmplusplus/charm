@@ -83,7 +83,7 @@
  *    progress, which need not be the destination PE. loopback_bridge bounces
  *    them to the right PE; see CkRdmaDeviceRecvHandler.
  * ========================================================================== */
-#if (CMK_CUDA || CMK_HIP)
+#if CMK_GPU
 
 #include "hapi.h"
 #include "gpumanager.h"
@@ -937,4 +937,4 @@ void CkRdmaDeviceOnSender(int dest_pe, int numops, CkDeviceBuffer** buffers) {
   }
 }
 
-#endif // (CMK_CUDA || CMK_HIP)
+#endif // CMK_GPU

@@ -11,7 +11,7 @@
 #include "TopoManager.h"
 #include "charm++.h"
 #include "ck.h"
-#if CMK_CUDA
+#if CMK_GPU
 // For the staged device migration payload: hapiMalloc/hapiFree hold it, and
 // CkDeviceBuffer hands it to the device zerocopy layer.
 #include "hapi.h"
@@ -1965,7 +1965,7 @@ void CkMigratable::recordLBSizes()
     this->virtual_pup(ps);
     if (_lb_psizer_on)
       setPupSize(ps.size());
-#if CMK_CUDA
+#if CMK_GPU
     // Device bytes are reported separately and exactly: a balancer weighing a
     // migration against free device memory needs the real figure, and pupSize
     // is an encoded approximation tuned for host state.
@@ -2348,7 +2348,7 @@ void CkMigratable::setPupSize(size_t obj_pup_size) { myRec->setPupSize(obj_pup_s
 
 void CkMigratable::setGPUPupSize(size_t obj_gpu_pup_size)
 {
-#if CMK_CUDA
+#if CMK_GPU
   myRec->setGPUPupSize(obj_gpu_pup_size);
 #endif
 }
@@ -2436,7 +2436,7 @@ void CkLocRec::migrateMe(int toPe)  // Leaving this processor
   myLocMgr->emigrate(this, toPe);
 }
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 // A move deferred because of device-channel work, driven again once the work
 // is done (CkLocRec::noteChannelWorkDone).
 struct ChannelMigrateKickMsg
@@ -2519,13 +2519,13 @@ double CkLocRec::getObjTime()
 }
 void CkLocRec::setObjGPUTime(double gputime)
 {
-#if CMK_CUDA
+#if CMK_GPU
   lbmgr->EstObjGPULoad(ldHandle, gputime);
 #endif
 }
 double CkLocRec::getObjGPUTime()
 {
-#if CMK_CUDA
+#if CMK_GPU
   LBRealType gputime;
   lbmgr->GetObjGPULoad(ldHandle, gputime);
   return gputime;
@@ -2735,7 +2735,7 @@ void CkLocRec::setPupSize(size_t obj_pup_size)
 
 void CkLocRec::setGPUPupSize(size_t obj_gpu_pup_size)
 {
-#if CMK_CUDA
+#if CMK_GPU
   lbmgr->setGPUPupSize(ldHandle, obj_gpu_pup_size);
 #endif
 }
@@ -4294,7 +4294,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   if (toPe == CkMyPe())
     return;  // You're already there!
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   // Device channels this element receives on: their senders are told the
   // channel is closing, and each awaited acknowledgement is channel work of
   // the element. While any is outstanding -- or a put of the element's, or a
@@ -4330,7 +4330,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   CkMemCheckPTNoteMigration();  // a rollback is refused after a migration
 #endif
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   // The channels' exports and registrations go with the buffers the pack is
   // about to free; the element reopens them on its new buffers in its pup.
   CkDeviceChannelsPack(rec);
@@ -4348,7 +4348,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     PUP::sizer p(PUP::er::IS_MIGRATION);
     pupElementsFor(p, rec, CkElementCreation_migrate);
     bufSize = p.size();
-#if CMK_CUDA
+#if CMK_GPU
     gpuBufSize = p.gpu_size();
 #endif
   }
@@ -4361,7 +4361,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 #endif
 
   void* gpuMsg = nullptr;
-#if CMK_CUDA
+#if CMK_GPU
   if (gpuBufSize > 0)
   {
     if (gpuBufSize > (size_t)std::numeric_limits<int>::max())
@@ -4432,7 +4432,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
           bufSize, p.size());
       CkAbort("Array element's pup routine has a direction mismatch.\n");
     }
-#if CMK_CUDA
+#if CMK_GPU
     if (p.gpu_size() != gpuBufSize)
     {
       CkError(
@@ -4450,7 +4450,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   CkMigrationStarted();
   thisProxy[toPe].immigrate(msg);
 
-#if CMK_CUDA
+#if CMK_GPU
   if (gpuBufSize > 0)
   {
     // Dispatch the device payload from a fresh entry method rather than
@@ -4519,7 +4519,7 @@ void CkLocMgr::immigrate(CkArrayElementMigrateMessage* msg)
     return;
   }
 
-#if CMK_CUDA
+#if CMK_GPU
   // The device payload is a separate send and may not be here yet. Hold the
   // host message until it lands; immigrateGPU resumes from the other side.
   if (msg->hasGPUMsg && receivedDeviceMsgs.find(msg->id) == receivedDeviceMsgs.end())
@@ -4594,7 +4594,7 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
                                                               msg->lbLedgerStep);
 #endif
 
-#if CMK_CUDA
+#if CMK_GPU
   if (msg->hasGPUMsg)
   {
     // The element's own device buffers now hold copies of everything in the
@@ -4616,7 +4616,7 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
   delete msg;
 }
 
-#if CMK_CUDA
+#if CMK_GPU
 /// Source callback for a migration payload: the transport has finished reading
 /// the staged copy, so it goes back to the device allocator.
 ///

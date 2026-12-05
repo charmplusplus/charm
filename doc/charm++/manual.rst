@@ -3212,7 +3212,7 @@ infrastructure:
   respectively. (``+balancer ScotchLB``)
 
 The following centralized balancer targets GPU applications, and is
-available on CUDA builds only:
+available on CUDA and HIP builds:
 
 - **GreedyRefineCentralGPULB**: Balances at two granularities at once.
   Objects are assigned across *GPU groups* — the sets of PEs that share a
@@ -3222,13 +3222,16 @@ available on CUDA builds only:
   its device work, and which PE drives it by its host work.
   (``+balancer GreedyRefineCentralGPULB``)
 
-  The GPU load it reads is measured by CUPTI, per object, and normalized
-  to seconds of whole-device occupancy, so it estimates what an object
-  would cost on a *different* device rather than only what it cost where
-  it ran. Measurement follows ``LBTurnInstrumentOn()`` /
+  On a CUDA build the GPU load it reads is measured by CUPTI, per object,
+  and normalized to seconds of whole-device occupancy, so it estimates
+  what an object would cost on a *different* device rather than only what
+  it cost where it ran. Measurement follows ``LBTurnInstrumentOn()`` /
   ``LBTurnInstrumentOff()``, so an application that instruments a window
   around its own ``AtSync`` pays the tracing cost only inside it. See
-  :numref:`lbFramework` for the instrumentation calls.
+  :numref:`lbFramework` for the instrumentation calls. A HIP build does
+  not measure GPU time: an object's GPU load is the one it declares with
+  ``setObjGPUTime``, or zero, and with no GPU load the groups are
+  balanced on host load.
 
   Like the other greedy-refine balancers it accepts a *tolerance*: how far
   above the maximum load plain greedy would produce it may go, in exchange
@@ -3487,7 +3490,9 @@ host binds the step, evening out the devices cannot shorten it, so no step
 is asked for, whatever the strategy: GreedyRefineCentralGPULB, which
 balances device time whichever dimension binds, is not run for a
 host-bound imbalance either; the wall-time trigger (*+MetaLB* alone) or
-a fixed period serves such a run. The loads are sampled through ``AtSyncSample()``, which an
+a fixed period serves such a run. A HIP build measures no device time, so
+there the device loads are only those the objects declare
+(``setObjGPUTime``), and without any the trigger never fires. The loads are sampled through ``AtSyncSample()``, which an
 element calls every few iterations; every element calls
 ``AtSyncStart()``/``AtSyncWait()`` every iteration, and once an
 imbalance is seen all elements join the step at the same iteration,
