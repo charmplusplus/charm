@@ -306,7 +306,9 @@ CkTargetKey keyOf(const CkObjId& owner, uint32_t regionId, int32_t piece, uint32
 // A detach to an element deleted meanwhile stays buffered at the element's home
 // PE (the location manager's default), counted as processed for quiescence. No
 // detach goes to an element of an array destroyed, or being destroyed, on the
-// sending PE: the elements' deletion notices answer for them.
+// sending PE, and one that reaches a PE where its array is destroyed is dropped
+// there (_processArrayEltMsg, ck.C): the elements' deletion notices answer for
+// them.
 enum CtlOp : int32_t { OpDetach = 1, OpDetachReply = 2, OpOriginGone = 3, OpRelease = 4, OpDestroy = 5 };
 
 struct CtlHdr {
@@ -333,8 +335,8 @@ void sendToObject(const CkObjId& dest, const void* payload, size_t bytes) {
     case CkObjId::ArrayElement: {
       CkGroupID g;
       g.idx = dest.mgr;
-      // the array goes on every PE: on one where it is gone already, the
-      // detach would wait in the group table forever
+      // the array goes on every PE; a detach that reaches a PE where it is
+      // gone already is dropped there (ck.C)
       if (CkArrayGoneHere(CkArrayID(g))) break;
       CkDataMsg* m = CkDataMsg::buildNew((int)bytes, payload);
       CkSendMsgArray(CkIndex_ArrayElement::ckPersistentControl((CkMessage*)NULL), m, CkArrayID(g),
