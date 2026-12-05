@@ -78,10 +78,13 @@ puts go through a staging buffer) 25 times in each of four layouts, with
 
 | layout | launch | path the puts take |
 |---|---|---|
-| one process | `srun -n 1 --gpus-per-task=2` | a copy within the process |
-| two processes, each seeing both GPUs | `srun -n 2 --gres=gpu:2` | CUDA IPC |
-| two processes, each seeing only its own GPU | `srun -n 2 --gpus-per-task=1` | RDMA: every IPC open fails |
+| one process | `srun -N 1 -n 1 --gpus-per-task=2` | a copy within the process |
+| two processes, each seeing both GPUs | `srun -N 1 -n 2 --gres=gpu:2` | CUDA IPC |
+| two processes, each seeing only its own GPU | `srun -N 1 -n 2 --gpus-per-task=1` | RDMA: every IPC open fails |
 | two nodes, one process each | `srun -N 2 -n 2 --ntasks-per-node=1 --gpus-per-task=1` | RDMA between hosts |
+
+The `-N 1` keeps the first three layouts on one node when all four run in one
+two-node allocation; without it, Slurm places the two tasks on different nodes.
 
 Every run must print `[chantest] PASS`. Record how many runs read a staged put
 (the `staged put read` count of the `CHAN-STATS` lines); in the third layout
