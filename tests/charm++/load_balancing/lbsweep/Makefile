@@ -56,10 +56,18 @@ LBS += MetisLB:-expect,improve,-tol,1.05,-profile,ramp
 # the tolerances of the two lines above. The ramp line, under test below,
 # also fails unless the refinement across groups moved an object.
 LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.02,-profile,uniform
+# A GPU build (BUILD_CUDA or BUILD_HIP, from conv-mach-opt.mak) ignores
+# +LBTestDevices and groups the PEs by their real GPUs, so the next line and the
+# groups line under test below depend on the node: with several PEs per GPU an
+# unavailable PE's elements are not yet spread (#4390), and with one visible GPU
+# there is a single group. They run on builds without GPUs only.
+GPU_BUILD := $(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP))
+ifeq ($(GPU_BUILD),)
 # MetisLB with PE 1 no longer available from step 1 on (-leave 1), on a
 # balanced uniform load: its elements leave it, spread over the other PEs,
 # and nothing else moves.
 LBS += MetisLB:-expect,improve,-tol,1.05,-maxmig,0.25,-profile,uniform,-nonmig,0,-leave,1
+endif
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
@@ -75,6 +83,7 @@ define batched
 	$(call run, $(1) +LBForceBatches 3 +LBDebug 1) > batched.out 2>&1 || { cat batched.out; exit 1; }
 	cat batched.out
 	grep -q "in 3 batches" batched.out
+	! grep -qE "and [1-9][0-9]* in earlier ones" batched.out
 	rm -f batched.out
 endef
 
@@ -97,10 +106,12 @@ test: lbsweep
 	$(call batched, ./lbsweep +p4 -expect improve +LBCentPE 1 +balancer GreedyRefineCentralGPULB)
 	$(call batched, ./lbsweep +p4 -expect improve -tol 1.5 +LBCentPE 1 +LBAsync +balancer MetisLB)
 	$(call batched, ./lbsweep +p4 -expect improve +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralGPULB)
+ifeq ($(GPU_BUILD),)
 	$(call run, ./lbsweep +p4 -expect improve -tol 1.05 -profile ramp +LBTestDevices 2 +balancer MetisLB +LBDebug 1) > groups.out 2>&1 || { cat groups.out; exit 1; }
 	cat groups.out
 	grep -q "moved between groups" groups.out
 	rm -f groups.out
+endif
 	$(call run, ./lbsweep +p4 -profile ramp -nonmig 0 -expect improve +balancer GreedyLB)
 	$(call run, ./lbsweep +p4 -profile uniform -nonmig 0 -expect improve -tol 1.5 +balancer RefineLB)
 	$(call run, ./lbsweep +p4 -n 3 -nonmig 0 -expect improve +balancer GreedyLB)

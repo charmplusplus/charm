@@ -3125,10 +3125,10 @@ infrastructure:
   device's worth of device time and its PEs' worth of host time. After
   that, objects move from the busiest group to the least busy while that
   lowers the busier of the two and the receiving device has the memory for
-  them. Then over the PEs of each group on host time, after which objects
-  move the same way between the PEs of a group; when the least busy
-  receiver has no memory for any of them, the next least busy one is
-  tried. In both refinements, of the moves that leave the two sides nearly
+  them; when the least busy group's device has no memory for any of them,
+  the next least busy group is tried. Then over the PEs of each group on
+  host time, after which objects move the same way between the PEs of a
+  group. In both refinements, of the moves that leave the two sides nearly
   as level, the one that cuts the least communication is made, judged over
   the 32 nearest level. Non-migratable objects count as fixed load on their
   PE.
@@ -3186,9 +3186,13 @@ infrastructure:
   refused, the rest run in batches that each fit, and an object that joined
   with ``AtSync(0)`` or ``AtSyncStart(0)`` moves in the last batch. The
   communication buffer and the slots only decide which moves share a
-  batch: each batch may fill the whole buffer, or 95% of it under
-  ``+LBAsync``, where the application's own sends use it during the step,
-  and a move whose copy would not fit in that goes by RDMA instead.
+  batch: each batch is planned to fill at most the whole buffer, or 95% of
+  it under ``+LBAsync``, where the application's own sends use it during
+  the step, and a move whose copy would not fit in that is planned as a
+  move by RDMA. The sender does not see the plan: it tries the buffer for
+  every copy and sends by RDMA whatever finds the buffer or its slots
+  full, so a copy can take another path than planned, but every move of a
+  batch is made.
   ``+LBForceBatches <k>`` runs every decision in ``k`` batches, for tests:
   the moves are dealt to the batches in turn, in place of the batches the
   device memory calls for, so on a GPU build forced batches are not held to

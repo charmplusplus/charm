@@ -54,6 +54,7 @@ define batched
 	$(call run, $(1) +LBForceBatches 3 +LBDebug 1) > batched.out 2>&1 || { cat batched.out; exit 1; }
 	cat batched.out
 	grep -q "in 3 batches" batched.out
+	! grep -qE "and [1-9][0-9]* in earlier ones" batched.out
 	rm -f batched.out
 endef
 
@@ -63,7 +64,8 @@ endef
 define batched_mixed
 	$(call run, $(1) +LBForceBatches 3 +LBDebug 1) > batched.out 2>&1 || { cat batched.out; exit 1; }
 	cat batched.out
-	grep -qE "in 3 batches \([1-9][0-9]*/[1-9][0-9]*/[0-9]+\), [1-9][0-9]* asynchronous" batched.out
+	grep -qE "in 3 batches \([1-9][0-9]*/[1-9][0-9]*/[0-9]+\), [1-9][0-9]* asynchronous arrival\(s\) in the last and 0 in earlier ones" batched.out
+	! grep -qE "and [1-9][0-9]* in earlier ones" batched.out
 	rm -f batched.out
 endef
 

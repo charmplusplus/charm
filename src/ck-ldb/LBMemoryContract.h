@@ -47,6 +47,11 @@
 // the application's own sends use the buffer during the step. A payload
 // whose beta exceeds R_b is planned as a move by RDMA: no block, no slot.
 // The buffer bounds which moves share a batch, never whether a move is made.
+// The plan does not reach the sender: CkRdmaDeviceOnSender tries the buffer
+// for every payload, so a payload planned as RDMA takes a block if one is
+// free when it is sent, and a later send that then finds the buffer full goes
+// by RDMA. The path of each copy can differ from the plan; what a batch
+// holds does not.
 //
 // sigma_max is the largest payload of a migratable object: room for one
 // landing above the final placement. A_g starts at (1-eps) T_g and each batch

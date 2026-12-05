@@ -924,13 +924,13 @@ LBMigrateMsg* CentralLB::batchDecision(LBMigrateMsg* migrateMsg)
     return migrateMsg;
   }
 
-  int nMoves = 0, nAsync = 0;
+  int nMoves = 0, nAsyncLast = 0, nAsyncEarlier = 0;
   std::vector<int> perBatch(nBatches, 0);
   for (int i = 0; i < n; i++)
     if (stats->to_proc[i] != stats->from_proc[i])
     {
       nMoves++;
-      if (stats->objData[i].asyncArrival) nAsync++;
+      if (stats->objData[i].asyncArrival) (batchOf[i] == nBatches - 1 ? nAsyncLast : nAsyncEarlier)++;
       if (batchOf[i] >= 0 && batchOf[i] < nBatches) perBatch[batchOf[i]]++;
     }
   if (_lb_args.debug())
@@ -939,8 +939,8 @@ LBMigrateMsg* CentralLB::batchDecision(LBMigrateMsg* migrateMsg)
     for (int k = 0; k < nBatches; k++)
       counts += (k ? "/" : "") + std::to_string(perBatch[k]);
     CkPrintf("CharmLB> %s: executing this step's %d migrations in %d batches (%s), "
-             "%d asynchronous arrival(s) in the last\n",
-             lbname, nMoves, nBatches, counts.c_str(), nAsync);
+             "%d asynchronous arrival(s) in the last and %d in earlier ones\n",
+             lbname, nMoves, nBatches, counts.c_str(), nAsyncLast, nAsyncEarlier);
   }
   std::vector<int> savedTo = stats->to_proc;
   lbBatchMsgs.clear();
@@ -1543,10 +1543,14 @@ void CentralLB::MigrationDoneImpl (int balancing)
 #if CMK_CUDA
   if (_lb_args.debug() > 0 && CkMyRank() == 0)
   {
+    // Taken when rank 0's moves are done, which can be before other PEs of
+    // this process have made the sends their emigrations queued: those count
+    // in the next report.
     const int fellBack = CkRdmaDeviceTakeCommFallbacks();
     if (fellBack > 0)
-      CkPrintf("CharmLB> process %d: %d device send(s) went by RDMA since its last balancing "
-               "step, the communication buffer or the sender's IPC event slots being full\n",
+      CkPrintf("CharmLB> process %d: %d device send(s) went by RDMA since this process's "
+               "previous report, the communication buffer or the sender's IPC event slots "
+               "being full\n",
                CkMyNode(), fellBack);
   }
 #endif

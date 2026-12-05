@@ -231,14 +231,15 @@ class Main : public CBase_Main
   bool gone(int p) const { return leavePe >= 0 && stepsDone >= 1 && p == leavePe; }
 
   // Lower bound over the available PEs of [lo, hi): average, largest movable
-  // load, largest fixed load.
+  // load, largest fixed load. An unavailable PE keeps its fixed load, so only
+  // its movable load counts toward the others' average.
   double bound(const double* load, const double* fixed, int lo, int hi)
   {
     double total = 0, fixedMax = 0;
     int n = 0;
     for (int p = lo; p < hi; p++)
     {
-      total += load[p];
+      total += gone(p) ? load[p] - fixed[p] : load[p];
       fixedMax = std::max(fixedMax, fixed[p]);
       if (!gone(p)) n++;
     }
@@ -345,10 +346,11 @@ class Main : public CBase_Main
     int avail = 0;
     for (int p = 0; p < P; p++)
     {
-      total += after[p];
       maxB = std::max(maxB, before[p]);
       maxA = std::max(maxA, after[p]);
-      if (!gone(p)) avail++;
+      if (gone(p)) continue;  // its fixed load stays on it, out of the average
+      total += after[p];
+      avail++;
     }
     const double avg = total / avail;
     if (leavePe >= 0 && gone(leavePe) && after[leavePe] > fixed[leavePe] + 1e-9)
