@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <math.h>
 #if CMK_GPU
+#include <set>
 #include <unordered_map>
 #endif
 
@@ -553,17 +554,28 @@ void GreedyRefineCentralGPULB::work(LDStats *stats)
     }
   }
 
+  // Below, the lightest group or PE is the first entry of a set of
+  // (load, index) pairs, so among equal loads the lowest index wins. A load is
+  // changed by extracting the pair with its current load and inserting it
+  // back with the new one; extract keeps the set's node, so nothing is
+  // allocated or freed per object.
+
   // --- Greedy preprocessing at GPU-group level to establish target M ---
   double M = 0;
   {
     std::vector<double> grpLoad(nGroups);
-    for (int gi = 0; gi < nGroups; gi++) grpLoad[gi] = gpuGroups[gi].load;
+    std::set<std::pair<double, int>> grpByLoad;
+    for (int gi = 0; gi < nGroups; gi++) {
+      grpLoad[gi] = gpuGroups[gi].load;
+      grpByLoad.emplace(grpLoad[gi], gi);
+    }
 
     for (int i = 0; i < (int)pobjs.size(); i++) {
-      int lightest = 0;
-      for (int gi = 1; gi < nGroups; gi++)
-        if (grpLoad[gi] < grpLoad[lightest]) lightest = gi;
+      auto node = grpByLoad.extract(grpByLoad.begin());
+      int lightest = node.value().second;
       grpLoad[lightest] += pobjs[i]->load;
+      node.value().first = grpLoad[lightest];
+      grpByLoad.insert(std::move(node));
       if (grpLoad[lightest] > M) M = grpLoad[lightest];
     }
     greedyMaxLoad = M;
@@ -582,16 +594,18 @@ void GreedyRefineCentralGPULB::work(LDStats *stats)
   double Mcpu = 0;
   {
     std::vector<double> peLoad(n_pes);
-    for (int pe = 0; pe < n_pes; pe++)
+    std::set<std::pair<double, int>> peByLoad;   // available PEs only
+    for (int pe = 0; pe < n_pes; pe++) {
       peLoad[pe] = procs[pe].available ? procs[pe].cpuLoad : 0.0;
+      if (procs[pe].available) peByLoad.emplace(peLoad[pe], pe);
+    }
     for (int i = 0; i < (int)pobjs.size(); i++) {
-      int lightest = -1;
-      for (int pe = 0; pe < n_pes; pe++) {
-        if (!procs[pe].available) continue;
-        if (lightest < 0 || peLoad[pe] < peLoad[lightest]) lightest = pe;
-      }
-      if (lightest < 0) break;   // no available PE: nothing to target
+      if (peByLoad.empty()) break;   // no available PE: nothing to target
+      auto node = peByLoad.extract(peByLoad.begin());
+      int lightest = node.value().second;
       peLoad[lightest] += pobjs[i]->cpuLoad / procs[lightest].speed;
+      node.value().first = peLoad[lightest];
+      peByLoad.insert(std::move(node));
       if (peLoad[lightest] > Mcpu) Mcpu = peLoad[lightest];
     }
     greedyMaxCpuLoad = Mcpu;
@@ -605,11 +619,29 @@ void GreedyRefineCentralGPULB::work(LDStats *stats)
       gpuGroups[gi].load += procs[pe].bgload;
   }
 
-  // Reverse map: PE index -> GPU group index
-  std::unordered_map<int, int> peToGrpIdx;
+  // Reverse maps: PE index -> GPU group index, -1 for a PE in no group (an
+  // unavailable one); and PE index -> position in its group's peIds.
+  std::vector<int> peToGrpIdx(n_pes, -1), peToGrpPos(n_pes, -1);
   for (int gi = 0; gi < nGroups; gi++)
-    for (int pe : gpuGroups[gi].peIds)
-      peToGrpIdx[pe] = gi;
+    for (int k = 0; k < (int)gpuGroups[gi].peIds.size(); k++) {
+      peToGrpIdx[gpuGroups[gi].peIds[k]] = gi;
+      peToGrpPos[gpuGroups[gi].peIds[k]] = k;
+    }
+  // GPU group of a PE, or -1 for a PE in no group or outside [0, n_pes).
+  auto grpOf = [&](int pe) {
+    return (pe >= 0 && pe < n_pes) ? peToGrpIdx[pe] : -1;
+  };
+
+  // The groups keyed by (load, group index), and the PEs of each group keyed
+  // by (cpuLoad, position in peIds).
+  std::set<std::pair<double, int>> grpByLoad;
+  std::vector<std::set<std::pair<double, int>>> grpPesByLoad(nGroups);
+  for (int gi = 0; gi < nGroups; gi++) {
+    grpByLoad.emplace(gpuGroups[gi].load, gi);
+    const std::vector<int> &ids = gpuGroups[gi].peIds;
+    for (int k = 0; k < (int)ids.size(); k++)
+      grpPesByLoad[gi].emplace(procs[ids[k]].cpuLoad, k);
+  }
 
   // Two dimensions are tracked separately. maxLoad follows the GPU-group
   // aggregate and keeps driving the refine target M below; maxCpuLoad follows
@@ -631,15 +663,12 @@ void GreedyRefineCentralGPULB::work(LDStats *stats)
     double obj_cpu = obj->cpuLoad;
 
     // ----- Outer: choose a GPU group by GPU load -----
-    int lightest_gi = 0;
-    for (int gi = 1; gi < nGroups; gi++)
-      if (gpuGroups[gi].load < gpuGroups[lightest_gi].load) lightest_gi = gi;
+    int lightest_gi = grpByLoad.begin()->second;
 
     int chosen_gi = lightest_gi;
     if (obj->oldPE >= 0) {
-      auto curIt = peToGrpIdx.find(obj->oldPE);
-      if (curIt != peToGrpIdx.end()) {
-        int cur_gi = curIt->second;
+      int cur_gi = grpOf(obj->oldPE);
+      if (cur_gi >= 0) {
         GPUGrp &curGrp = gpuGroups[cur_gi];
         // Keep on current GPU group if it is within B tolerance of the lightest
         // group and adding this object keeps it under the target M.
@@ -650,25 +679,31 @@ void GreedyRefineCentralGPULB::work(LDStats *stats)
     }
 
     GPUGrp &g = gpuGroups[chosen_gi];
+    std::set<std::pair<double, int>> &gPes = grpPesByLoad[chosen_gi];
 
     // ----- Inner: choose a PE within the group by CPU load -----
-    int bestPe = g.peIds[0];
-    for (int pe : g.peIds)
-      if (procs[pe].cpuLoad < procs[bestPe].cpuLoad) bestPe = pe;
+    int bestPe = g.peIds[gPes.begin()->second];
 
     // Keep the object on its old PE if that PE is in the chosen group and its
     // CPU load is within B tolerance of the lightest PE — reduces migrations.
-    if (obj->oldPE >= 0 && peToGrpIdx.count(obj->oldPE) &&
-        peToGrpIdx[obj->oldPE] == chosen_gi &&
+    if (obj->oldPE >= 0 && grpOf(obj->oldPE) == chosen_gi &&
         procs[obj->oldPE].cpuLoad <= (procs[bestPe].cpuLoad + 0.01) * B &&
         procs[obj->oldPE].cpuLoad + obj_cpu / procs[obj->oldPE].speed <= Mcpu)
       bestPe = obj->oldPE;
 
     GreedyRefineCentralGPULB::GProc *p = &procs[bestPe];
 
-    // Update GPU group aggregate (GPU load) and PE CPU load.
+    // Update GPU group aggregate (GPU load) and PE CPU load, and their keys.
+    // bestPe is in the chosen group whichever way it was picked.
+    auto grpNode = grpByLoad.extract(std::make_pair(g.load, chosen_gi));
+    auto peNode = gPes.extract(std::make_pair(p->cpuLoad, peToGrpPos[bestPe]));
+    CkEnforce(!grpNode.empty() && !peNode.empty());
     g.load += obj_gpu;
     p->cpuLoad += obj_cpu / p->speed;
+    grpNode.value().first = g.load;
+    peNode.value().first = p->cpuLoad;
+    grpByLoad.insert(std::move(grpNode));
+    gPes.insert(std::move(peNode));
 
     if (g.load > maxLoad) {
       maxLoad = g.load;
