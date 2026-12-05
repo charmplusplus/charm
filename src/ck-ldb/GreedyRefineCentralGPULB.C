@@ -183,18 +183,6 @@ GreedyRefineCentralGPULB::GreedyRefineCentralGPULB(const CkLBOptions &opt): CBas
   lbname = "GreedyRefineCentralGPULB";
   if ((CkMyPe() == 0) && !quietModeRequested)
     CkPrintf("CharmLB> GreedyRefineCentralGPULB created.\n");
-#if CMK_HIP
-  // This balancer's cross-GPU stage balances on LDObjData::gpuTime, which is
-  // filled in from CUPTI activity records -- a CUDA-only facility with no HIP
-  // equivalent wired up yet. On HIP every object's gpuTime stays zero, so that
-  // stage balances CPU load as well. Warn rather than leave the GPU dimension
-  // unbalanced silently.
-  // Printed even under quiet mode: it reports degraded behaviour, not a banner.
-  if (CkMyPe() == 0)
-    CkPrintf("CharmLB> Warning: GPU load measurement on HIP is not implemented "
-             "yet. GreedyRefineCentralGPULB will see zero GPU load for every "
-             "object and balance on CPU load alone.\n");
-#endif
   if (_lb_args.percentMovesAllowed() < 100) {
     migrationTolerance = float(_lb_args.percentMovesAllowed())/100.0;
   }
