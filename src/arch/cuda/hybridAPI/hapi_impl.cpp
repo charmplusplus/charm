@@ -3157,7 +3157,13 @@ void hapiReclaimCommBlocks(DeviceManager* dm, bool all_pes) {
     if (flag == 0) continue;
     // Only worth querying once the receiver says it has issued its copy
     if (!__atomic_load_n(&shared[i].dst_flag, __ATOMIC_ACQUIRE)) continue;
+#if CMK_HIP
+    // On HIP the receiver sets the flag only after its copy has finished,
+    // because an event recorded by another process reports complete too early.
+    if (true) {
+#else
     if (hapiEventQuery(info.dst_event_pool[i]) == hapiSuccess) {
+#endif
       dm->free_comm_buffer(info.event_pool_buff_offsets[i]);
       flag = 0;
       __atomic_store_n(&shared[i].dst_flag, 0, __ATOMIC_RELEASE);

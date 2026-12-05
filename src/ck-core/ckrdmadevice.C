@@ -741,6 +741,20 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
       hapi_ipc_device_info& device_info =
         csv_gpu_manager.hapi_ipc_device_infos[source.device_idx];
 
+#if CMK_HIP
+      // On HIP an event opened from another process does not order work: it
+      // reports complete before the work recorded ahead of it has finished,
+      // and a stream wait on it waits for nothing (ROCm 6.2.4 and 6.4.2 on
+      // MI250X, shown without Charm++ by a two-process program; 7.14.1 orders
+      // correctly, and the first fixed release is not known). So the sender has
+      // already finished its copy into the comm buffer before sending (see
+      // CkRdmaDeviceOnSender), and this side finishes its copy out before
+      // telling the sender the block is free.
+      hapiCheck(hapiMemcpyAsync((void*)dest.ptr,
+            (void*)((char*)device_info.buffer + source.comm_offset),
+            dest.cnt, hapiMemcpyDeviceToDevice, postStructs[i].hapi_stream));
+      hapiCheck(hapiStreamSynchronize(postStructs[i].hapi_stream));
+#else
       // 1. Make the user-provided stream wait on the sender's IPC event
       //    (source buffer -> device comm buffer, recorded on the sender)
       hapiCheck(hapiStreamWaitEvent(postStructs[i].hapi_stream,
@@ -755,9 +769,10 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
       //    its device comm buffer (and the event pair) can be released
       hapiCheck(hapiEventRecord(device_info.dst_event_pool[source.event_idx],
             postStructs[i].hapi_stream));
+#endif
 
       // 4. Tell the sender, through shared memory, that step 3 has been issued
-      //    and the event is now worth querying
+      //    and the event is now worth querying (on HIP: that the copy is done)
       hapi_ipc_event_shared* shm_event_shared =
         (hapi_ipc_event_shared*)((char*)csv_gpu_manager.shm_ptr
             + csv_gpu_manager.shm_chunk_size * source.device_idx
@@ -918,6 +933,12 @@ void CkRdmaDeviceOnSender(int dest_pe, int numops, CkDeviceBuffer** buffers) {
         csv_gpu_manager.hapi_ipc_device_infos[buffers[i]->device_idx];
       hapiCheck(hapiEventRecord(my_device_info.src_event_pool[buffers[i]->event_idx],
             buffers[i]->hapi_stream));
+#if CMK_HIP
+      // The receiver cannot wait on this event on HIP (see the IPC branch of
+      // CkRdmaDeviceIssueRgets), so the copy into the comm buffer is finished
+      // here, before the metadata message leaves.
+      hapiCheck(hapiStreamSynchronize(buffers[i]->hapi_stream));
+#endif
     }
   } else {
     // Inter-node: expose the source buffer for the receiver's RDMA get. The
