@@ -331,6 +331,7 @@ void LBDatabase::ClearLoads(void)
 #endif
 #if CMK_CUDA
       obj->data.gpuTime = 0.0;
+      obj->setGPUDeclared(false);
 #endif
     }
   }
@@ -450,6 +451,7 @@ void LBDatabase::EstObjGPULoad(const LDObjHandle &_h, double gputime)
     return;
   }
   obj->setGPUTiming(gputime);
+  obj->setGPUDeclared(true);
 #else
   CmiAbort("LBDatabase::EstObjGPULoad called but CMK_CUDA is not set");
 #endif

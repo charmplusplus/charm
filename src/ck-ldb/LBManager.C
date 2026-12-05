@@ -346,6 +346,16 @@ void _loadbalancerInit()
   CmiGetArgIntDesc(argv, "+LBVersion", &_lb_args.lbversion(),
                    "LB database file version number");
   CmiGetArgIntDesc(argv, "+LBCentPE", &_lb_args.central_pe(), "CentralLB processor");
+  CmiGetArgIntDesc(argv, "+LBForceBatches", &_lb_args.forceBatches(),
+                   "CentralLB runs every decision's moves in this many batches (for tests)");
+  CmiGetArgIntDesc(argv, "+LBTestDevices", &_lb_args.testDevices(),
+                   "Without GPUs, the central strategies see the PEs in this many "
+                   "device groups (for tests)");
+#if CMK_CUDA
+  if (_lb_args.testDevices() > 0 && CkMyPe() == 0)
+    CmiPrintf("CharmLB> +LBTestDevices is for builds without GPUs; this build groups the "
+              "PEs by their GPUs and ignores it\n");
+#endif
   CmiGetArgIntDesc(argv, "+LBPercentMovesAllowed", &_lb_args.percentMovesAllowed(),
                    "For the greedy-refine balancers, the percentage of chares that can be moved");
   CmiGetArgDoubleDesc(argv, "+LBGreedyRefineTolerance", &_lb_args.greedyRefineTolerance(),
@@ -475,6 +485,20 @@ void _loadbalancerInit()
   if(CkMyPe()==0 && lbcommOff)
     CmiPrintf("Warning: Ignoring the deprecated +LBCommOff option as communication is off by default.\n");
 
+  _lb_args.diffusionGpuDim() = CmiGetArgFlagDesc(
+      argv, "+LBDiffusionGpuDim",
+      "Balance device occupancy across nodes/GPU groups (default: whichever dimension binds)");
+  _lb_args.diffusionHostDim() = CmiGetArgFlagDesc(
+      argv, "+LBDiffusionHostDim",
+      "Balance host time across nodes/GPU groups (default: whichever dimension binds)");
+  CmiGetArgDoubleDesc(argv, "+LBLoadVectorAbove", &_lb_args.loadVectorAbove(),
+                      "Balance both load dimensions (host time and device occupancy) when neither "
+                      "has slack below this fraction of the binding one (default 0.5; >1 never)");
+  // Transfer-cost table for MetisLB's cross-group edges; without it, the
+  // built-in table.
+  CmiGetArgStringDesc(argv, "+LBCostConfig", (char**)&_lb_args.costConfig(),
+                      "Path to the transfer-cost table MetisLB prices cross-group edges with");
+
   // set alpha and beta
   _lb_args.alpha() = PER_MESSAGE_SEND_OVERHEAD_DEFAULT;
   _lb_args.beta() = PER_BYTE_SEND_OVERHEAD_DEFAULT;
@@ -540,6 +564,8 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBPredictorWindow");
   _registerCommandLineOpt("+LBVersion");
   _registerCommandLineOpt("+LBCentPE");
+  _registerCommandLineOpt("+LBForceBatches");
+  _registerCommandLineOpt("+LBTestDevices");
   _registerCommandLineOpt("+LBPercentMovesAllowed");
   _registerCommandLineOpt("+LBDump");
   _registerCommandLineOpt("+LBDumpSteps");
@@ -562,6 +588,10 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBOff");
   _registerCommandLineOpt("+LBCommOn");
   _registerCommandLineOpt("+LBCommOff");
+  _registerCommandLineOpt("+LBDiffusionGpuDim");
+  _registerCommandLineOpt("+LBDiffusionHostDim");
+  _registerCommandLineOpt("+LBLoadVectorAbove");
+  _registerCommandLineOpt("+LBCostConfig");
   _registerCommandLineOpt("+MetaLB");
   _registerCommandLineOpt("+MetaLBGpuTrigger");
   _registerCommandLineOpt("+MetaLBGpuTolerance");
@@ -603,7 +633,9 @@ void LBManager::setTimer()
 void LBManager::init(void)
 {
   mystep = 0;
-  new_ld_balancer = 0;
+  // The PE every centralized step decides on, carried by each decision as its
+  // next_lb (+LBCentPE; the first available PE once that one is not).
+  new_ld_balancer = _lb_args.central_pe();
   chare_count = 0;
   metabalancer = nullptr;
   lbdb_obj = new LBDatabase();

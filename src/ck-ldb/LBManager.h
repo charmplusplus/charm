@@ -17,7 +17,10 @@
 #include "json_fwd.hpp"
 using json = nlohmann::json;
 
-#define LB_FORMAT_VERSION 3
+// 4 adds, on a GPU build, the device memory and IPC slot budget the memory
+//   contract reads to ProcStats, and a flag after the version number that
+//   says whether the dump was written by a GPU build.
+#define LB_FORMAT_VERSION 4
 
 #define LB_MANAGER_VERSION 1
 
@@ -42,7 +45,20 @@ class CkLBArgs
   bool _lb_useCpuTime;      // use cpu instead of wallclock time
   bool _lb_statson;         // stats collection
   bool _lb_traceComm;       // stats collection for comm
+  // Path to a transfer-cost table (DiffusionCostConfig::loadDefault), which
+  // MetisLB prices its cross-group edges with. Empty: the built-in table.
+  const char* _lb_costConfig;
+  // Which load dimension the one-dimensional balancers (MetisLB's cross level,
+  // every ckgraph consumer) balance. Neither
+  // flag: the dimension that binds, measured per step (LBLoadDim.h).
+  bool _lb_diffgpudim;      // force device occupancy
+  bool _lb_diffhostdim;     // force host time
+  // The alpha (LBLoadDim.h) at or above which BOTH load dimensions count:
+  // MetisLB then carries the second dimension as a partition constraint. Above 1 never; 0 always.
+  double _lb_loadVectorAbove;
   int _lb_central_pe;      // processor number for centralized strategy
+  int _lb_forceBatches;    // CentralLB runs every decision in this many batches (tests)
+  int _lb_testDevices;     // a build without GPUs groups its PEs into this many devices (tests)
   int _lb_maxDistPhases;   // Specifies the max number of LB phases in DistributedLB
   double _lb_targetRatio;  // Specifies the target load ratio for LBs that aim for a
                            // particular load ratio
@@ -81,8 +97,14 @@ class CkLBArgs
     _lb_printsummary = _lb_migObjOnly = false;
     _lb_statson = true;
     _lb_traceComm = false;
+    _lb_costConfig = NULL;
+    _lb_diffgpudim = false;
+    _lb_diffhostdim = false;
+    _lb_loadVectorAbove = 0.5;
     _lb_loop = false;
     _lb_central_pe = 0;
+    _lb_forceBatches = 0;
+    _lb_testDevices = 0;
     _lb_maxDistPhases = 10;
     _lb_targetRatio = 1.05;
     _lb_async = false;
@@ -110,7 +132,13 @@ class CkLBArgs
   inline bool& useCpuTime() { return _lb_useCpuTime; }
   inline bool& statsOn() { return _lb_statson; }
   inline bool& traceComm() { return _lb_traceComm; }
+  inline const char*& costConfig() { return _lb_costConfig; }
+  inline bool& diffusionGpuDim() { return _lb_diffgpudim; }
+  inline bool& diffusionHostDim() { return _lb_diffhostdim; }
+  inline double& loadVectorAbove() { return _lb_loadVectorAbove; }
   inline int& central_pe() { return _lb_central_pe; }
+  inline int& forceBatches() { return _lb_forceBatches; }
+  inline int& testDevices() { return _lb_testDevices; }
   inline double& alpha() { return _lb_alpha; }
   inline double& beta() { return _lb_beta; }
   inline int& maxDistPhases() { return _lb_maxDistPhases; }
@@ -458,6 +486,7 @@ class LBManager : public CBase_LBManager
     lbdb_obj->GetObjGPULoad(h, gputime);
   };
   LBRealType GetTotalObjGPULoad(void) { return lbdb_obj->GetTotalObjGPULoad(); }
+  LBRealType GetMaxObjGPULoad(void) { return lbdb_obj->GetMaxObjGPULoad(); }
   // Copy a round's normalized per-object GPU loads (built by
   // hapiPrepareCuptiLoads) into this PE's LB objects, just before its stats
   // are sent.

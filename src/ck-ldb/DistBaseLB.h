@@ -20,6 +20,9 @@ public:
 
   void InvokeLB(void);
   void barrierDone(); // Everything is at the PE barrier
+  // Second half of barrierDone: runs once the process's per-object GPU loads
+  // for this round exist (immediately on a non-CUDA build).
+  void gpuLoadsReady();
   void LoadBalance();
   void ResumeClients();
   void ResumeClients(int balancing);

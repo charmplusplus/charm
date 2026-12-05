@@ -89,13 +89,17 @@ enum metalb_stats_types{
   // it. The sample is still contributed, because skipping one would desynchronize
   // this PE's reduction sequence from everyone else's.
   STEP_IN_FLIGHT,
+  // The largest object's device load: the GPU trigger decides which dimension
+  // binds the step as the strategies do (LBLoadDim.h), and one object can
+  // bound a device however the rest spread.
+  MAX_OBJ_GPU_LOAD,
 };
 
 // The fixed part of a MetaBalancer stats reduction. A contribution is
 //   [STATS_COUNT scalars][n_devices][{device id, gpu load} * n_devices]
-// where the device ids carry the bit pattern of a uint64 hapiMyDevice() rather
+// where the device ids carry the bit pattern of a uint64 hapiMyDeviceKey() rather
 // than its numeric value, so no identity is lost above 2^53.
-#define METALB_STATS_COUNT (STEP_IN_FLIGHT + 1)
+#define METALB_STATS_COUNT (MAX_OBJ_GPU_LOAD + 1)
 
 class MetaBalancer : public CBase_MetaBalancer {
 public:
@@ -321,6 +325,9 @@ private:
     int pes_reported = 0;
     bool step_in_flight = false;
     std::map<CmiUInt8, double> device_load;
+    // Host object load: the sum over PEs and the largest object; and the
+    // largest object's device load.
+    double host_sum = 0.0, host_obj_max = 0.0, dev_obj_max = 0.0;
   };
   std::map<int, GpuSampleAcc> gpu_samples_;
   // Highest sample index already evaluated; anything at or below it is stale.
