@@ -1010,7 +1010,11 @@ CkTargetCache* CkTargetFirstUse(const CkTarget& t, const char* call) {
 // An object not yet constructed is not touched: an array element (a target
 // passed to insert) is known from its location record, which exists already;
 // a group or chare is not registered (no deletion of theirs needs it).
+// A copy of a target restored from a checkpoint is never registered, so that
+// its use reaches CkTargetFirstUse, which aborts: its key and Converse slots
+// can match those of a target made in this run.
 void CkTargetUnpacked(const CkTarget& t) {
+  if (t.flags & CkTarget::RestoredFromCheckpoint) return;
   bool raw;
   Chare* obj = currentObject(raw);
   if (obj == nullptr) return;

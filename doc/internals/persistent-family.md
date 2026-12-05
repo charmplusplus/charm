@@ -162,10 +162,11 @@ A copy's `cache` pointer is set in two ways:
 - **Registration at unpacking.** `CkTarget::pup`, on unpacking (not from a
   checkpoint), calls `CkTargetUnpacked`. If the current object is the
   target's origin, `CkTargetRegister` creates or finds the entry and points
-  the copy at it. This covers a target that arrives as an entry method
-  parameter (for an array element also a constructor parameter, at creation
-  or `insert`; a group or chare under construction is skipped), and the
-  copies in an element's own state at its arrival (the pup runs in a
+  the copy at it. A copy flagged `RestoredFromCheckpoint` is not registered
+  (see Migration and checkpoints). This covers a target that arrives as an
+  entry method parameter (for an array element also a constructor parameter,
+  at creation or `insert`; a group or chare under construction is skipped),
+  and the copies in an element's own state at its arrival (the pup runs in a
   scope). A copy unpacked anywhere else stays unregistered. The comparison
   is made once per unpacked copy. A copy that is never unpacked keeps the
   sender's `cache` pointer and is not registered: one copied by bytes (a
@@ -426,8 +427,19 @@ computes it from its own node, as `CkTargetRegister` does. The copies in the
 element's state unpack in a scope and register against the carried entries.
 
 A target unpacked from a checkpoint gets `RestoredFromCheckpoint` and is not
-registered; `CkTargetFirstUse` aborts on it. A region or counter handle
-unpacked from a checkpoint is marked `restored`, and every call on it aborts.
+registered; `CkTargetFirstUse` aborts on it. The flag is packed with the
+target, so a copy sent after the restart as an entry method parameter, or
+carried in the element's state by a migration, still has it, and
+`CkTargetUnpacked` does not register a flagged copy: its use reaches
+`CkTargetFirstUse` and aborts. Registering it would be wrong, not only
+unchecked: incarnations (`nextInc`) and Converse's region and counter slots
+start again in the new run, so a region and counter made after the restart
+can take the key and the slot, generation included, that the old target
+names, and its put would pass both layers and write to the old run's
+address. The copy constructor and assignment copy `flags` and `cache`
+together from one source, and only a registered copy has a `cache`, so no
+path gives a flagged copy an entry. A region or counter handle unpacked
+from a checkpoint is marked `restored`, and every call on it aborts.
 
 ## Quiescence detection
 

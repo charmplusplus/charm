@@ -160,6 +160,9 @@ test: all
 	$(call expect_restart_abort,use_target)
 	$(call expect_restart_abort,use_region)
 	$(call expect_restart_abort,use_counter)
+	$(call expect_restart_abort,send_target)
+	$(call expect_restart_abort,send_target_new)
+	$(call expect_restart_abort,migrate_target)
 	-rm -rf region_ckpt.log
 	$(call expect_abort,region_errors,past_piece,do not fit in the target's piece)
 	$(call expect_abort,region_errors,past_offset,do not fit in the target's piece)

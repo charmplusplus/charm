@@ -11152,8 +11152,10 @@ not used its targets may migrate; the targets it keeps in its pupped state stay
 valid. A later version lets owners and origins migrate at any time.
 
 **Disk checkpoints** (Section :numref:`sec:checkpoint`). A target, region or
-counter restored from a checkpoint aborts when used. Tear them down before
-checkpointing, and after a restart create them again and send new targets.
+counter restored from a checkpoint aborts when used, and so does a copy of
+such a target, sent in a message or carried by a migration after the
+restart. Tear them down before checkpointing, and after a restart create
+them again and send new targets.
 
 **Record-replay.** Puts land without messages and are not recorded; under
 ``+record`` or ``+replay`` each PE's first ``CkRegion`` prints a warning.

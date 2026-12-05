@@ -13,5 +13,6 @@ mainmodule region_ckpt {
     entry void takeTarget(CkTarget t);
     entry void action(CkDataMsg *m);
     entry void use(int mode);
+    entry void putThrough(CkTarget t);
   };
 };
