@@ -8,7 +8,7 @@
 #include "ckcallback.h"
 #include "conv-rdmadevice.h"
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 #include "hapi_portable.h"
 
 #define CkNcpyModeDevice CmiNcpyModeDevice
@@ -134,6 +134,6 @@ void CkRdmaDeviceExit();
 
 #include "ckdevicechannel.h"
 
-#endif // CMK_CUDA
+#endif // CMK_GPU
 
 #endif

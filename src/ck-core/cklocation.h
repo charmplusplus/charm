@@ -207,7 +207,7 @@ CkpvExtern(int, CkSaveRestorePrefetch);
 
 #include "ckmigratable.h"
 
-#if CMK_CUDA
+#if CMK_GPU
 /// Device migration payloads this process has staged and the transport has
 /// not yet finished reading (CkLocMgr::emigrate, gpuMigrateStagedFree).
 int ckStagedDeviceBlocks();
@@ -548,7 +548,7 @@ private:
   // Immigration messages waiting for the managers of the arrays they name
   std::list<CkArrayElementMigrateMessage*> pendingImmigrate;
 
-#if CMK_CUDA
+#if CMK_GPU
   // A migration with device state travels as two independent sends: the host
   // message through immigrate(), and the device payload through immigrateGPU()
   // on the device-zerocopy path. Neither ordering is guaranteed, so whichever
@@ -935,7 +935,7 @@ public:
 
   // Communication:
   void immigrate(CkArrayElementMigrateMessage* msg);
-#if CMK_CUDA
+#if CMK_GPU
   // Send a staged device payload to its destination. Runs as its own entry
   // method rather than inline in emigrate so the send is attributed to the
   // runtime and not to whichever element last ran on this PE.

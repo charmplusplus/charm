@@ -12,7 +12,7 @@
 
 #define CMK_GPU_COMM 1
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 #include "hapi_portable.h"
 
 // Represents the mode of device-side zerocopy transfer
@@ -76,7 +76,12 @@ public:
     p|data_stored;
     if (data_stored) {
       if (p.isUnpacking()) {
-        hapiMallocHost(&data, cnt);
+        // Checked here rather than with hapiCheck, which this Converse-level
+        // header cannot reach (hapi.h).
+        const hapiError_t err = hapiMallocHost(&data, cnt);
+        if (err != hapiSuccess)
+          CmiAbort("CmiDeviceBuffer: pinned host allocation of %zu bytes failed: %s",
+                   cnt, hapiGetErrorString(err));
       }
       PUParray(p, (char*)data, cnt);
     }
@@ -90,7 +95,7 @@ public:
 
   ~CmiDeviceBuffer() {
 #if !CMK_GPU_COMM
-    if (data) hapiFreeHost(data);
+    if (data) (void)hapiFreeHost(data);  // a destructor has no one to report to
 #endif
   }
 };
@@ -105,6 +110,6 @@ void CmiRecvDevice(DeviceRdmaOp* op, DeviceRecvType type);
 void CmiRdmaDeviceRecvInit(RdmaAckCallerFn fn);
 void CmiInvokeRecvHandler(void* data);
 #endif // CMK_GPU_COMM
-#endif // CMK_CUDA
+#endif // CMK_GPU
 
 #endif

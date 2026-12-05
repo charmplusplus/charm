@@ -313,7 +313,7 @@ public:
 
   int from_pe;
   int pe_speed;
-#if CMK_CUDA
+#if CMK_GPU
   // GPU this PE is mapped to and that device's SM count; see
   // BaseLB::ProcStats, into which these are copied on arrival.
   uint64_t gpu_device_id;
@@ -341,7 +341,7 @@ public:
 public:
   CLBStatsMsg(int osz, int csz);
   CLBStatsMsg(): from_pe(0), pe_speed(0),
-#if CMK_CUDA
+#if CMK_GPU
 		 gpu_device_id((uint64_t)-1), gpu_total_sms(0),
 		 gpu_mem_remaining(0), gpu_comm_free(0), gpu_ipc_slots(0),
 #endif

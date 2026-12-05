@@ -572,6 +572,7 @@ void MetaBalancer::ContributeStats(int it_n) {
 
 #if CMK_GPU
   if (report_device) {
+#if CMK_CUDA
     // Built once per sample per process (the epoch), from the records since the
     // process's previous build -- its previous sample or LB round -- so what is
     // read here is this PE's share of its device's load over that window.
@@ -583,6 +584,9 @@ void MetaBalancer::ContributeStats(int it_n) {
       std::lock_guard<std::mutex> lk(gm.cupti_prepare_lock_);
       lbmanager->SetObjGPULoad(gm.cupti_obj_norm_load_);
     }
+#endif
+    // Without CUPTI (HIP) only declared GPU loads are nonzero; a sample whose
+    // device loads sum to zero does not trigger (EvaluateGpuSample).
     lb_data[METALB_DEV_BASE] = metalbDevIdToSlot(metalbMyDeviceId());
     lb_data[METALB_DEV_BASE + 1] = lbmanager->GetTotalObjGPULoad();
     lb_data[MAX_OBJ_GPU_LOAD] = lbmanager->GetMaxObjGPULoad();

@@ -210,7 +210,8 @@ With `+MetaLBGpuTrigger` (src/ck-ldb/MetaBalancer.{h,C}) each sample index
 closes per PE once all its elements have called `AtSyncSample()`
 (`sampleMetaLBLoad` -> `AddLoad` -> `ContributeStats`). The PE's contribution
 carries its device id and its share of that device's load
-(`hapiPrepareCuptiLoads(epoch)`, `GetTotalObjGPULoad`) and goes point to point
+(`hapiPrepareCuptiLoads(epoch)`, `GetTotalObjGPULoad`; a HIP build has no
+CUPTI, so only loads the application declared count) and goes point to point
 to PE 0 (`ReceiveGpuSample`), which accumulates by sample index rather than
 through a reduction: a free-running stream cannot keep every PE's Nth
 contribution describing the same sample. PE 0 evaluates a complete index

@@ -17,7 +17,7 @@ module CkLocation {
   group [migratable] CkLocMgr {
     entry CkLocMgr(CkArrayOptions opts);
     entry [expedited] void immigrate(CkArrayElementMigrateMessage *msg);
-#ifdef CMK_CUDA
+#ifdef CMK_GPU
     // The device half of a migration. nocopydevice lets the existing device
     // zerocopy layer pick the transport (same-process copy, CUDA IPC, or
     // device RDMA) rather than this path choosing one.

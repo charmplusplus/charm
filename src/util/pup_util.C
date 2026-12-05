@@ -24,8 +24,9 @@ virtual functions are defined here.
 #include "ckhashtable.h"
 
 #include "conv-rdma.h"
+#include "conv-mach-opt.h" /* CMK_GPU: reconverse's converse.h does not include it */
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 // HAPI's portable macro layer, NOT hapi.h, for the copies behind
 // PUPMode::DEVICE. pup_util.o is part of the Converse-level utility library
 // (LIBCONV_UTIL), which is linked into pure-Converse programs that have no
@@ -192,7 +193,7 @@ void PUP::fromMem::bytes(void *p,size_t n,size_t itemSize,dataType t)
  * matching the base er::bytes default. A chare with device state pupped this
  * way therefore migrates its device data but does not checkpoint it.
  */
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 static void pupDeviceCopy(void *dst, const void *src, size_t n)
 {
 	hapiError_t err = hapiMemcpy(dst, src, n, hapiMemcpyDeviceToDevice);
@@ -211,7 +212,7 @@ void PUP::toMem::bytes_device(void *p,size_t n,size_t itemSize,dataType t)
 {
 	if (gpuOrigBuf == nullptr) return;
 	n*=itemSize;
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 	gpuBuf = gpuOrigBuf + alignDeviceOffset((size_t)(gpuBuf - gpuOrigBuf));
 	pupDeviceCopy((void *)gpuBuf, p, n);
 	gpuBuf += n;
@@ -222,7 +223,7 @@ void PUP::fromMem::bytes_device(void *p,size_t n,size_t itemSize,dataType t)
 {
 	if (gpuOrigBuf == nullptr) return;
 	n*=itemSize;
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 	gpuBuf = gpuOrigBuf + alignDeviceOffset((size_t)(gpuBuf - gpuOrigBuf));
 	pupDeviceCopy(p, (const void *)gpuBuf, n);
 	gpuBuf += n;

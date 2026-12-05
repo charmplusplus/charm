@@ -104,9 +104,12 @@ foreach(in_f ${ci-files})
 
     # charmxi sees only the macros passed here. A .ci file guards its device
     # entries with CMK_GPU; the vendor macro is passed too for the few
-    # vendor-specific entries.
-    if(CUDA)
+    # vendor-specific entries. BUILD_CUDA, not CUDA: CMakeLists.txt sets CUDA
+    # only after this file is included.
+    if(BUILD_CUDA)
         set(CUDA_OPT -DCMK_CUDA=1 -DCMK_GPU=1)
+    elseif(BUILD_HIP)
+        set(CUDA_OPT -DCMK_HIP=1 -DCMK_GPU=1)
     endif()
 
     if(${ci-output} MATCHES "search.decl.h")

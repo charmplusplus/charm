@@ -295,7 +295,7 @@ void ArrayElement::ckJustRestored(void)
 
 void ArrayElement::ckDeviceChannelControl(CkMessage* m)
 {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   CkDeviceChannelControl((void*)m);
 #else
   CkFreeMsg(m);
