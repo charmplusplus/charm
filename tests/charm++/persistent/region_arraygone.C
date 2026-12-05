@@ -18,18 +18,21 @@
  *            owner's detaches reach PEs where A is gone, and the elements'
  *            deletion notices answer the destroy.
  *
- * Not in all (run alone, in one process):
  *   owner_gone  the owner is element 0 of an array O, on PE 0, with a region
  *            from CkRegion::alloc; the origin, element 0 of A on the last PE,
- *            puts once. The main chare destroys O whole; O's element spins
- *            0.4 s in its destructor before its region's teardown sends the
- *            detach. 0.1 s after the destroy the origin puts again (a misuse):
- *            O is gone on the origin's PE and the detach has not arrived. Run
- *            with +balancer and +LBCommOn, the put must not read O's freed
- *            location manager for the load balancer's edge. Quiescence starts
- *            after the put. In two processes the quiescence after O's
- *            deletion does not always come, with or without the late put
- *            (an open defect), so the Makefile runs this mode in one.
+ *            puts once. After quiescence the main chare destroys O whole; O's
+ *            element spins 0.4 s in its destructor before its region's
+ *            teardown sends the detach. 0.1 s after the destroy the origin
+ *            puts again (a misuse): O is gone on the origin's PE and the
+ *            detach has not arrived. Run with +balancer and +LBCommOn, the put
+ *            must not read O's freed location manager for the load balancer's
+ *            edge. Quiescence starts after the put.
+ *            The wait for quiescence before the destroy avoids a race in the
+ *            runtime: a message that reaches a PE after a group is destroyed
+ *            there stays in the group table and keeps its quiescence count,
+ *            and an array destroyed right after its creation can still have
+ *            such messages on their way (CkReductionMgr::AddToInactiveList,
+ *            CkArray::remoteDoneInserting).
  */
 #include "region_arraygone.decl.h"
 #include <cstring>
@@ -39,39 +42,41 @@
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int nOrigins;
 
-enum Mode { CONTROL, SPIN, NMODES, OWNER_GONE = NMODES, NALL };
-static const char* modeNames[NALL] = {"control", "spin", "owner_gone"};
+enum Mode { CONTROL, SPIN, OWNER_GONE, NMODES };
+static const char* modeNames[NMODES] = {"control", "spin", "owner_gone"};
 static const size_t B = 4096;
 static inline int originPe(int k) { return (k + 1) % CkNumPes(); }
 
-// The mode whose quiescence detection is pending (PE 0 only), or -1.
-static int qdPending = -1;
+// The quiescence detection pending (PE 0 only), or -1, and its mode.
+static int qdPending = -1, qdMode = -1;
 static void watchdog(void* arg, double) {
   if (qdPending == (int)(intptr_t)arg)
-    CkAbort("region_arraygone: %s: no quiescence 20 s after the destroy (a detach held in a group table?)\n",
-            modeNames[qdPending]);
+    CkAbort("region_arraygone: %s: no quiescence 20 s after it was started (a message held in a group table?)\n",
+            modeNames[qdMode]);
 }
 
 class Main : public CBase_Main {
   std::vector<int> modes;
   size_t next = 0;
-  int cur = -1, freed = 0;
+  int cur = -1, freed = 0, qdSeq = 0;
   CProxy_Own own;
   CProxy_A origins;
   CProxy_O owners;
 
-  void startQD() {
-    qdPending = cur;
-    CcdCallFnAfter(watchdog, (void*)(intptr_t)cur, 20000.0);
-    CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+  void startQD(const CkCallback& cb) {
+    qdPending = ++qdSeq;
+    qdMode = cur;
+    CcdCallFnAfter(watchdog, (void*)(intptr_t)qdPending, 20000.0);
+    CkStartQD(cb);
   }
+  void startQD() { startQD(CkCallback(CkIndex_Main::quiet(), thisProxy)); }
 
 public:
   Main(CkArgMsg* m) {
     nOrigins = CkNumPes() > 1 ? CkNumPes() - 1 : 1;
     std::string which = m->argc > 1 ? m->argv[1] : "all";
-    for (int k = 0; k < NALL; k++)
-      if ((which == "all" && k < NMODES) || which == modeNames[k]) modes.push_back(k);
+    for (int k = 0; k < NMODES; k++)
+      if (which == "all" || which == modeNames[k]) modes.push_back(k);
     if (modes.empty()) CkAbort("region_arraygone: unknown mode %s\n", which.c_str());
     delete m;
     mainProxy = thisProxy;
@@ -104,8 +109,7 @@ public:
   void sourceFree() {
     if (cur == OWNER_GONE) {
       if (++freed == 1) {
-        CProxy_CkArray(owners.ckGetArrayID()).ckDestroy();
-        origins[0].putLater();
+        startQD(CkCallback(CkIndex_Main::ownersSettled(), thisProxy));
       } else {
         startQD();  // the late put's source is free
       }
@@ -118,6 +122,12 @@ public:
     } else {
       own[0].destroyAfter(0.0);
     }
+  }
+  // owner_gone: O's creation has settled (see the header)
+  void ownersSettled() {
+    qdPending = -1;
+    CProxy_CkArray(owners.ckGetArrayID()).ckDestroy();
+    origins[0].putLater();
   }
   void destroyed() {
     if (cur == CONTROL) CProxy_CkArray(origins.ckGetArrayID()).ckDestroy();

@@ -144,9 +144,7 @@ test: all
 	$(call run, ./region_bound +p2 all )
 	$(call run, ./region_bound +p4 all )
 	$(call run, ./region_arraygone +p4 all )
-# owner_gone in one process: in two, quiescence after its owner array's
-# destroy does not always come (an open defect, independent of this test)
-	TESTRUN_PROCS=1 $(call run, ./region_arraygone +p2 owner_gone +balancer GreedyLB +LBCommOn )
+	$(call run, ./region_arraygone +p2 owner_gone +balancer GreedyLB +LBCommOn )
 	$(call run, ./region_teardown +p4 gets +region_test_registration_delay 500 )
 	$(call expect_abort,region_basic,migrate_owner,$(MIGRATE_MSG))
 	$(call expect_abort,region_basic,migrate_origin,$(MIGRATE_MSG))

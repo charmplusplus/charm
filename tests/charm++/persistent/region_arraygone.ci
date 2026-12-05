@@ -5,6 +5,7 @@ mainmodule region_arraygone {
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void sourceFree();
+    entry void ownersSettled();
     entry void destroyed();
     entry void quiet();
   };
