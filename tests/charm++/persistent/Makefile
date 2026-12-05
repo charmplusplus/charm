@@ -80,7 +80,7 @@ region_bound.o: region_bound.C region_bound.decl.h
 	$(CHARMC) -c region_bound.C
 
 region_arraygone: region_arraygone.o
-	$(CHARMC) -language charm++ -o $@ region_arraygone.o
+	$(CHARMC) -language charm++ -o $@ region_arraygone.o -module CommonLBs
 
 region_arraygone.decl.h: region_arraygone.ci
 	$(CHARMC) region_arraygone.ci
@@ -144,6 +144,9 @@ test: all
 	$(call run, ./region_bound +p2 all )
 	$(call run, ./region_bound +p4 all )
 	$(call run, ./region_arraygone +p4 all )
+# owner_gone in one process: in two, quiescence after its owner array's
+# destroy does not always come (an open defect, independent of this test)
+	TESTRUN_PROCS=1 $(call run, ./region_arraygone +p2 owner_gone +balancer GreedyLB +LBCommOn )
 	$(call run, ./region_teardown +p4 gets +region_test_registration_delay 500 )
 	$(call expect_abort,region_basic,migrate_owner,$(MIGRATE_MSG))
 	$(call expect_abort,region_basic,migrate_origin,$(MIGRATE_MSG))
@@ -182,6 +185,7 @@ test: all
 	$(call expect_abort,region_errors,wrong_object,called outside the owner object)
 	$(call expect_abort,region_errors,value_destroyed,CkCounter::value: the counter of)
 	$(call expect_abort,region_errors,after_owner_array,destroyed its region or counter)
+	$(call expect_abort,region_errors,helper_pe,run on the origin object's own PE thread)
 
 testp: all
 	$(call run, ./region_basic +p$(P) all )

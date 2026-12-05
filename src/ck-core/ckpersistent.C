@@ -160,6 +160,7 @@ CkPersistentObj* newRecord(const CkObjId& id) {
   if (pe().nextInc >= ((CmiUInt8)1 << 40))
     CkAbort("ckpersistent: PE %d made 2^40 records of objects with regions or targets\n", CkMyPe());
   auto* po = new CkPersistentObj();
+  po->pe = CkMyPe();
   po->self = id;
   po->self.inc = ((CmiUInt8)CkMyPe() << 40) | pe().nextInc++;
   pe().byInc[po->self.inc] = po;
@@ -640,7 +641,6 @@ It endEntry(CkPersistentObj* po, It it, std::vector<CmiAttachment>& handles, std
   out.push_back(CkTargetCount{e.key, e.issued, e.staged, e.issue, 0});
   e.issued = e.staged = 0;
   e.state = CkTargetCache::Destroyed;
-  e.ownerLocMgr = nullptr;  // may go with the owner's array
   if (e.refs == 0) return po->used.erase(it);
   return ++it;
 }
@@ -944,17 +944,46 @@ inline uint32_t countItOf(const CmiTarget& conv, uint32_t counterId) {
   return (counterId != CkTarget::kNone || conv.ownerNode != CmiMyNode()) ? 1 : 0;
 }
 
-// The transfer's bytes on the origin's edge to an array owner, for the load
-// balancers' communication graph, keyed by the owner's location manager.
-inline void recordEdge(const CkTargetCache* e, CmiUInt8 ownerId, int ownerPe, size_t bytes) {
 #if CMK_LBDB_ON
-  CkLocMgr* m = e->ownerLocMgr;
-  if (m != nullptr && m->getLBMgr()->CollectingCommStats())
-    m->getLBMgr()->Send(m->getOMHandle(), m->lbObjID(ownerId), (unsigned int)bytes, ownerPe, 1);
+// This PE's load-balancing manager for an entry whose owner is an array
+// element, else null.
+inline LBManager* lbmgrOf(int ownerKind) {
+  return ownerKind == CkObjId::ArrayElement ? LBManager::Object() : nullptr;
+}
+
+// recordEdge while the manager collects: the owner's array is looked up now,
+// since it may be destroyed on this PE before the detach arrives.
+void recordEdgeCollecting(const CkObjId& owner, int ownerPe, size_t bytes) {
+  CkGroupID g;
+  g.idx = owner.mgr;
+  CkArray* a = (CkArray*)CkLocalBranch(g);
+  if (a == nullptr || CkArrayGoneHere(CkArrayID(g))) return;
+  CkLocMgr* m = a->getLocMgr();
+  m->getLBMgr()->Send(m->getOMHandle(), m->lbObjID(owner.id), (unsigned int)bytes, ownerPe, 1);
+}
+#endif
+
+// The transfer's bytes on the origin's edge to an array owner, for the load
+// balancers' communication graph, when this PE's manager collects it.
+inline void recordEdge(const CkTargetCache* e, const CkObjId& owner, int ownerPe, size_t bytes) {
+#if CMK_LBDB_ON
+  if (e->lbmgr != nullptr && e->lbmgr->CollectingCommStats()) recordEdgeCollecting(owner, ownerPe, bytes);
 #else
-  (void)e; (void)ownerId; (void)ownerPe; (void)bytes;
+  (void)e; (void)owner; (void)ownerPe; (void)bytes;
 #endif
 }
+
+#if CMK_ERROR_CHECKING
+// A registered copy is used on the PE of its entry's record: origin calls run
+// on the origin object's own PE thread.
+void checkOriginPe(const CkTargetCache* e, const char* call) {
+  if (e->obj->pe == CkMyPe()) return;
+  char b[96];
+  CkAbort("%s: called on PE %d through a target of %s, an origin on PE %d; CkPut, CkGet, CkSignal and copies of "
+          "a target run on the origin object's own PE thread, never in a CkLoop or OpenMP helper\n",
+          call, CkMyPe(), describe(e->obj->self, b, sizeof(b)), e->obj->pe);
+}
+#endif
 
 }  // namespace
 
@@ -968,12 +997,9 @@ CkTargetCache* CkTargetRegister(const CkTarget& t, CkPersistentObj* po) {
     e->conv = t.conv;
     e->epoch = t.epoch;
     e->countIt = countItOf(t.conv, t.counterId);
-    if (t.owner.kind == CkObjId::ArrayElement) {
-      CkGroupID g;
-      g.idx = t.owner.mgr;
-      CkArray* a = (CkArray*)CkLocalBranch(g);
-      e->ownerLocMgr = a ? a->getLocMgr() : nullptr;
-    }
+#if CMK_LBDB_ON
+    e->lbmgr = lbmgrOf(t.owner.kind);
+#endif
   }
   e->issue = std::max(e->issue, t.issue);
   t.cache = e;
@@ -1059,6 +1085,9 @@ struct CkTargetPath {
   static CkTargetCache* enter(const CkTarget& t, size_t bytes, size_t offset, const char* call) {
     CkTargetCache* e = t.cache;
     if (e == nullptr) e = CkTargetFirstUse(t, call);
+#if CMK_ERROR_CHECKING
+    else checkOriginPe(e, call);
+#endif
     char b[96];
     if (t.regionId == CkTarget::kNone)
       CkAbort("%s: through a target of %s with no region (CkCounter::target)\n", call,
@@ -1067,7 +1096,7 @@ struct CkTargetPath {
       CkAbort("%s: %zu bytes at offset %zu do not fit in the target's piece of %" PRIu64 " bytes, of %s\n",
               call, bytes, offset, (uint64_t)t.conv.pieceBytes, describe(t.owner, b, sizeof(b)));
     if (e->state != CkTargetCache::Attached) prepare(e, t.owner, call);
-    recordEdge(e, t.owner.id, t.conv.ownerPe, bytes);
+    recordEdge(e, t.owner, t.conv.ownerPe, bytes);
     return e;
   }
   static void put(const CkTarget& t, const void* src, size_t bytes, size_t offset, const CkPutOpts* opts) {
@@ -1103,11 +1132,14 @@ void CkGet(void* dst, size_t bytes, const CkTarget& t, const CkPutOpts& opts) {
 void CkSignal(const CkTarget& t) {
   CkTargetCache* e = t.cache;
   if (e == nullptr) e = CkTargetFirstUse(t, "CkSignal");
+#if CMK_ERROR_CHECKING
+  else checkOriginPe(e, "CkSignal");
+#endif
   char b[96];
   if (t.counterId == CkTarget::kNone)
     CkAbort("CkSignal: through a target of %s with no counter\n", describe(t.owner, b, sizeof(b)));
   if (e->state != CkTargetCache::Attached) prepare(e, t.owner, "CkSignal");
-  recordEdge(e, t.owner.id, t.conv.ownerPe, 0);
+  recordEdge(e, t.owner, t.conv.ownerPe, 0);
 #if CMK_TRACE_ENABLED
   traceUserEvent(pe().evSignal);
 #endif
@@ -1680,12 +1712,9 @@ void CkPersistentPupElement(PUP::er& p, CkMigratable* elt) {
       e->conv = tmp.conv;
       e->epoch = tmp.epoch;
       e->countIt = countItOf(tmp.conv, tmp.key.counterId);  // from this node
-      if (tmp.key.ownerKind == CkObjId::ArrayElement) {
-        CkGroupID g;
-        g.idx = tmp.key.ownerMgr;
-        CkArray* a = (CkArray*)CkLocalBranch(g);
-        e->ownerLocMgr = a ? a->getLocMgr() : nullptr;
-      }
+#if CMK_LBDB_ON
+      e->lbmgr = lbmgrOf(tmp.key.ownerKind);
+#endif
     }
     e->issue = std::max(e->issue, tmp.issue);
     if (state == CkTargetCache::Destroyed) e->state = CkTargetCache::Destroyed;

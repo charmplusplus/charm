@@ -11,6 +11,7 @@
 #include <vector>
 
 struct CkPersistentObj;
+class LBManager;
 
 // An origin object's key for one target it uses: the owner (its incarnation,
 // unique in the job, so that an owner set up again after a destroy and a
@@ -60,7 +61,7 @@ struct CkTargetCache {
   CmiAttachment handle = nullptr;  // Attached: this object's Converse handle
   uint64_t issued = 0;           // direct transfers since the last reply
   uint64_t staged = 0;           // staged messages since the last reply (milestone 2)
-  CkLocMgr* ownerLocMgr = nullptr;  // an array owner's location manager (load-balancer edge)
+  LBManager* lbmgr = nullptr;    // an array owner's: this PE's load-balancing manager (recordEdge)
   CkPersistentObj* obj = nullptr;
   uint32_t refs = 0;             // copies of the target whose cache points here; a
                                  // Destroyed entry is erased when it reaches 0
@@ -136,6 +137,7 @@ struct CkOriginRecEq {
 // its incarnation in its PE's table, for the messages of deleted origins.
 struct CkPersistentObj {
   CkLocRec* rec = nullptr;       // null for other objects, and once the element is gone
+  int pe = -1;                   // the PE whose tables hold this record
   CkPersistentObj* next = nullptr;  // the next bound array's record on the same CkLocRec
   CkObjId self;                  // self.inc: unique in the job; with nextRegionId and
                                  // nextCounterId it must travel with a migration (milestone 2)

@@ -10996,6 +10996,13 @@ run on several PEs at once; it can own regions and counters.
   handed to another object by a C++ call (a ``[local]`` entry method, an
   ``[inline]`` entry method of an array element on the same PE, a pointer)
   is not checked: do not do that.
+- **Origin calls run on the origin object's own PE thread.** ``CkPut``,
+  ``CkGet`` and ``CkSignal``, and copying or destroying a ``CkTarget``, must
+  not run in a helper of the origin's entry method, such as a CkLoop chunk or
+  an OpenMP thread: the runtime system keeps the origin's records with no
+  locks. Error-checking builds abort when a copy registered in the origin
+  (one it received or has used) is used on another PE; production builds do
+  not check.
 - **A target travels only as an entry method parameter or through PUP**
   (as a member of a pupped object). It must not be copied by bytes: not as a
   member of a message class, not in a ``PUPbytes`` structure, not as an array
@@ -11184,7 +11191,9 @@ that would carry live regions, counters or attachments.
 
 **Error-checking builds** (``--enable-error-checking``, or a build without
 ``--with-production``) also abort on an owner call made from another object
-than the owner, and, through the Converse layer's checks, on a transfer of the
+than the owner, on a transfer through a target on another PE than its
+origin's (in a CkLoop or OpenMP helper), and, through the Converse layer's
+checks, on a transfer of the
 next round that lands before the re-arm, since it means the origin did not
 wait for readiness, and on the round check of ``CkCounter::CheckRounds``.
 

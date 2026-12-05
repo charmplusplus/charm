@@ -29,7 +29,10 @@
  * Origin
  * calls run in the origin object the target was made for: the first use of
  * each copy of a target checks this and attaches to the owner's memory; later
- * transfers check nothing. The check covers copies that arrive by message or
+ * transfers check nothing. Origin calls (CkPut, CkGet, CkSignal) and copies of
+ * a target run on the origin object's own PE thread, never in a CkLoop or
+ * OpenMP helper (error-checking builds abort on a registered copy used on
+ * another PE). The check covers copies that arrive by message or
  * migration; a copy handed to another object by a C++ call (a [local] entry
  * method, an [inline] entry method of an array element on the same PE, a
  * pointer) is not checked, and must not be used there. Readiness is
@@ -82,8 +85,10 @@
  * not yet destroyed, or holds an attachment made by a target's first use,
  * cannot migrate: the migration aborts. Destroy before migrating (wait for
  * destroy's callback), and set up again after it. An origin with no
- * attachment may migrate; a target of a destroyed region it used before is
- * then caught by Converse where the transfer lands, not always before it.
+ * attachment may migrate; the entries of the targets it registered travel
+ * with it, those of destroyed regions and counters included, so a copy in its
+ * state of a target whose region or counter was destroyed aborts when used,
+ * in this layer, as it would have before the migration.
  * Device memory and layouts are refused. */
 
 #include "conv-region.h"

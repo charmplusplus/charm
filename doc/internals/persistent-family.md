@@ -30,7 +30,12 @@ milestone 2 must add" lists what the migration of owners and origins needs.
 | the origin object | `CkPersistentObj`, origin side (`used`) | none |
 
 Every record is touched by one PE only, the PE of its object. The Converse
-objects are the only state that other threads or processes read. The data
+objects are the only state that other threads or processes read. Origin
+calls and copies of a target therefore run on the origin object's own PE
+thread, never in a CkLoop or OpenMP helper: a registered copy's transfer
+updates its entry (`attach`, `issued`) and its copies count references in
+the record, with no synchronization. Error-checking builds check this on
+the path of a registered copy (`checkOriginPe`, below). The data
 path never goes through the Charm++ layer on the owner's side: a put is a
 `CmiPut` through the origin's attachment, and Converse runs the counter's
 action function, `ckCounterFired`, on the owner's PE.
@@ -101,7 +106,8 @@ a target entry. It is found:
 - for every record, in `PersistentPe::byInc`, keyed by its incarnation, for
   the messages of deleted origins (below).
 
-The incarnation, `self.inc`, is `(PE << 40) | n` with n from the PE's counter
+A record keeps the PE whose tables hold it (`pe`, set in `newRecord`). The
+incarnation, `self.inc`, is `(PE << 40) | n` with n from the PE's counter
 `nextInc`, so it is unique in the job; `newRecord` aborts at 2^40 records on
 one PE. It is part of every target key, so that an owner that is set up again
 (re-created, or re-inserted at the same index) never matches the keys of its
@@ -152,10 +158,10 @@ An origin record keeps one entry per target key in `used`
 region, piece and counter. An entry holds the `CmiTarget`, its state
 (`Unattached`, `Attached`, `Destroyed`; `Staging` is for milestone 2), the
 `CmiAttachment` once attached, `countIt`, the counts of transfers since the
-last report (`issued`, and `staged` for milestone 2), the owner array's
-location manager (for the load-balancer edge), the largest issue number among
-the copies registered, and `refs`, the number of copies whose `cache` points
-to it.
+last report (`issued`, and `staged` for milestone 2), for an array owner
+this PE's load-balancing manager (`lbmgr`, for the load-balancer edge), the
+largest issue number among the copies registered, and `refs`, the number of
+copies whose `cache` points to it.
 
 A copy's `cache` pointer is set in two ways:
 
@@ -188,14 +194,16 @@ copy finds it and aborts. After `CkPersistentExit` (the end of the exit
 sequence) releases touch nothing, since static objects may be destroyed after
 the runtime's state.
 
-The data path, `CkTargetPath::enter`, then reads only the entry: a check that
-the target has a region and that the transfer fits in the piece; if the entry
-is not `Attached`, `prepare`, which attaches it (`CmiAttachTarget`) or aborts
-for a `Destroyed` entry; then the load-balancer edge, which reads the owner
-array's location manager (`ownerLocMgr`). That manager goes with the owner's
-array, so the edge comes after the state check, and `endEntry` clears
-`ownerLocMgr`. `put` and `get` call `CmiPut` or `CmiGet`; `CkSignal` checks
-for a counter and calls `CmiSignal`. After a put or signal, `issued` grows by `countIt`: 1 when
+The data path, `CkTargetPath::enter`, then reads only the entry. In
+error-checking builds a copy registered already is checked first
+(`checkOriginPe`): its entry's record must be this PE's (`pe`), or the call
+aborts, naming the rule that origin calls run on the origin object's own PE
+thread. Then a check that the target has a region and that the transfer
+fits in the piece; if the entry is not `Attached`, `prepare`, which attaches
+it (`CmiAttachTarget`) or aborts for a `Destroyed` entry; then the
+load-balancer edge (below). `put` and `get` call `CmiPut` or `CmiGet`;
+`CkSignal` makes the same PE check, checks for a counter and calls
+`CmiSignal`. After a put or signal, `issued` grows by `countIt`: 1 when
 Converse counts the target's transfers (it has a counter, or its owner is in
 another process), else 0.
 
@@ -217,7 +225,17 @@ aborts. The manual points to `.local` for many transfers.
 The load-balancer edge: for an array owner, `recordEdge` adds the transfer's
 bytes to the load-balancing database's communication graph as a message from
 the origin to the owner element (`LBManager::Send` with the owner's location
-manager and id), when the database is collecting communication.
+manager and id), when the database is collecting communication. The entry
+keeps this PE's `LBManager` (`lbmgr`, set when the entry is created: in
+`CkTargetRegister`, and in `CkPersistentPupElement` at an arrival), never
+the owner's location manager, which is freed with the owner's array, and
+the array can be destroyed on the origin's PE before the destroy's detach
+arrives. When not collecting, the edge costs a load and the
+`CollectingCommStats` test. When collecting, `recordEdgeCollecting` looks up
+the owner's array by its group id (the target's `owner.mgr`) with
+`CkLocalBranch`, skips the edge if the array is not there or is destroyed or
+being destroyed (`CkArrayGoneHere`), and takes the location manager from
+it.
 
 ## Rounds
 
@@ -478,6 +496,11 @@ prints a warning: a put lands without a message and is not recorded.
 - A destroy waiting more than 10 seconds is reported in error-checking builds
   (`teardownWatch`); Converse reports its own waits after 30 seconds in every
   build.
+- A registered copy of a target used on another PE than its origin's (in a
+  CkLoop or OpenMP helper) aborts in error-checking builds
+  (`checkOriginPe`). Production builds do not check; such a use can attach
+  twice, leaking a handle whose process notice never goes, so the owner's
+  destroy waits forever.
 - `CkRegion::reopen` aborts.
 - Device memory aborts in `newRegion`.
 - A copy of a target that arrives after its entry was erased registers and

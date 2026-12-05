@@ -27,6 +27,11 @@
  *   after_owner_array  the origin is O[0], of another array; after the owner's
  *                   destroy completes, the owner's array is destroyed (the
  *                   array manager), then the origin puts again
+ *   helper_pe       element 1 puts once through an uncounted target, then hands
+ *                   a pointer to it to a group branch on PE 1, standing in for a
+ *                   CkLoop or OpenMP helper, which puts through it (checked in
+ *                   error-checking builds; elsewhere the mode says it skips,
+ *                   with the expected message)
  *
  * A target used by another object than its origin, migrations with live
  * regions, chare and nodegroup origins: region_basic, region_teardown and
@@ -40,15 +45,16 @@
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int mode;
 /*readonly*/ CProxy_O oProxy;
+/*readonly*/ CProxy_Helper helperProxy;
 
 enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECTS, AFTER_DESTROY, REARM_EARLY,
             REARM_AUTO, DESTROYED_USE, DESTROY_TWICE, DEVICE, LOCAL_AND_DONE, NOT_SIMPLE, BAD_ACTION, WRONG_OBJECT,
-            VALUE_DESTROYED, AFTER_OWNER_ARRAY, NMODES };
+            VALUE_DESTROYED, AFTER_OWNER_ARRAY, HELPER_PE, NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
                                         "local_and_done", "not_simple", "bad_action",    "wrong_object",
-                                        "value_destroyed", "after_owner_array"};
+                                        "value_destroyed", "after_owner_array", "helper_pe"};
 static const size_t B = 1000;
 
 class Main : public CBase_Main {
@@ -62,6 +68,7 @@ public:
     if (mode < 0) CkAbort("region_errors: give a mode\n");
     delete m;
     mainProxy = thisProxy;
+    helperProxy = CProxy_Helper::ckNew();
     oProxy = CProxy_O::ckNew();
     oProxy[0].insert(0);
     oProxy.doneInserting();
@@ -92,6 +99,16 @@ public:
   }
   void putAgain() {
     CkPut(tgt, src.data(), src.size());
+    mainProxy.done();
+  }
+};
+
+// helper_pe: another PE's thread, using the origin's registered target
+class Helper : public CBase_Helper {
+public:
+  Helper() {}
+  void putThrough(CmiUInt8 target, CmiUInt8 src) {
+    CkPut(*(const CkTarget*)(uintptr_t)target, (const void*)(uintptr_t)src, B);
     mainProxy.done();
   }
 };
@@ -159,6 +176,9 @@ public:
       case AFTER_OWNER_ARRAY:
         oProxy[0].takeTarget(reg.target(0, ctr, oProxy[0]));
         break;
+      case HELPER_PE:
+        thisProxy[1].takeTarget(reg.target(0, thisProxy[1]));
+        break;
       default:
         thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
     }
@@ -197,6 +217,14 @@ public:
         zero->reg.addPiece(0, 1);
         break;
       }
+      case HELPER_PE:
+#if !CMK_ERROR_CHECKING
+        // the PE check is made in error-checking builds only
+        CkAbort("region_errors: helper_pe skipped (no error checking): run on the origin object's own PE thread\n");
+#endif
+        CkPut(tgt, src.data(), B);  // registers the copy
+        helperProxy[1].putThrough((CmiUInt8)(uintptr_t)&tgt, (CmiUInt8)(uintptr_t)src.data());
+        return;
       default: break;
     }
     if (mode != AFTER_DESTROY) mainProxy.done();
