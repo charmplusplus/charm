@@ -50,7 +50,9 @@ enters the buffer in its process's registration table `chan_reg`, under an id
 of node (20 bits) | run token (16 bits) | counter (28 bits). The memory is
 registered with the network (`chanRegisterLocked`: `CmiNcpyBuffer::init` with
 `CMK_BUFFER_REG`, `CMK_BUFFER_NODEREG`) the first time `registration()` is
-asked for it, so a run that never needs RDMA never registers device memory.
+asked for it, or when another process asks for it (the registration request,
+see Staged puts), so a run that never needs RDMA never registers device
+memory.
 `close()` deregisters and removes the entry. IPC mappings of other processes'
 allocations are shared by every holder in a process and reference counted
 (`chan_ipc`, keyed by the handle's bytes; `view()` takes a reference,
@@ -59,7 +61,8 @@ does not open is kept with a null base, so that the failure is printed once.
 
 A `CkChannel` object plays one role. The owner holds `dst` (its exported
 buffer), `arrived` (the application's entry) and `control` (where runtime
-events go: for an owner opened in an array element's entry method, that
+events go: for an owner opened in an array element's entry method with an
+`arrived` that sends to an array element (`CkCallback::sendArray`), that
 element's `ckDeviceChannelControl` entry; otherwise `arrived`). A copy holds
 the owner's endpoint as last resolved, its credit count, and its token.
 
@@ -153,23 +156,27 @@ the host owns a `ChanShmArea`:
   per-PE poll while a put of its waits (`pollShmCredit`). Shared-memory
   credits carry no sequence number: they come in put order.
 - A circular buffer of 8192 arrival notes (`ChanShmNote`: the event and the
-  owner's `arrived` callback). A writer takes a slot number from
-  `note_head`, fills the entry, and stores slot number + 1 in `ready`;
+  owner's `arrived` callback). A writer takes a ticket from `note_head`,
+  fills entry ticket % 8192, and stores ticket + 1 in its `ready`, which is
+  how the poll tells an entry of this lap from one of the previous lap;
   when 512 or fewer entries are free it sends the note as a message instead.
 - `credit_qd`, the credits granted to this PE's copies since its last poll.
 
-`deviceChannelShmPoll`, on `CcdSCHEDLOOP` of each PE of such a host, turns up
+`deviceChannelShmPoll`, on `CcdSCHEDLOOP` of each PE of such a host from its
+first channel use (`deviceChannelLateInit`), turns up
 to 64 ready notes into `CkDataMsg`s sent to their callbacks, then polls the
 copies listed in `device_channel_shm_waiters`.
 
 ## Pull mode: announces and reads
 
 In tier 2 a put needs no credit. `issue()` opens the source as an endpoint once
-per source buffer (`src_ep`, registered at once with
+per source buffer, and again for a larger put from the same buffer (`src_ep`,
+registered at once with
 `registration(&src_ep.rdma)`, since the reader is on another host or cannot map
 it), keeps the source-done callback in `done_cbs[seq]`, and builds an ANNOUNCE
 event: the event followed by the pupped source endpoint. The announce is sent
-to `control` (for an array element, an element message) from a
+to `control` (an element message when `control` is the element's
+`ckDeviceChannelControl`) from a
 `hapiAddCallback` on the producing stream, so it leaves once the source is
 complete. A source buffer replaced by another is closed once every put
 announced from it has been read (`retireSource`, `retired_srcs`, `onDone`).
@@ -215,13 +222,19 @@ closing ack). In `onResolved` the copy computes, with `acct_seq = taken_seq`:
 
 Afterwards, `onStagedDone` debits one credit for a staged put read after
 `acct_seq` (the read occupies the buffer as a direct put would, and its
-release will credit), and `creditedPut` pays the occupant first, then the
-oldest direct put.
+release will credit), and `creditedPut` decides which put a credit frees. A
+shared-memory credit carries no seq: it frees the occupant first, then the
+oldest direct put. A message credit carries its put's seq: at or before
+`acct_seq` it frees the occupant; otherwise the direct put with that seq, or
+none if the seq is older than every direct put left (a staged put's release).
 
-Every message names its resolution by an epoch (`DeviceChannelResolved`,
-`DeviceChannelCredit` and `DeviceChannelClosing` carry `epoch`; the owner
-increments `epoch` in each `replyResolve`). The copy drops a resolution whose
-closing it already acknowledged (`epoch_ <= closed_epoch`) or one not newer
+The messages of a resolution name it by an epoch: `DeviceChannelResolved`,
+`DeviceChannelCredit` and `DeviceChannelClosing` carry `epoch`, which the owner
+increments in each `replyResolve`. A DONE names its put by seq, and the owner
+matches a close ack to the closing it has out (`closing_sent`). The copy drops
+a resolution whose closing it has received (`epoch_ <= closed_epoch`;
+`onClosing` raises `closed_epoch` when the closing arrives, before the
+acknowledgement, which waits for the puts in flight) or one not newer
 than the one it holds; keeps a credit of a later epoch in
 `device_channel_early_credits` until that resolution arrives; and refuses a
 credit of an older one. No step relies on two messages between two PEs
@@ -231,8 +244,9 @@ arriving in order.
 
 A copy resolves before its first put: `attach()`, or `put()` on an unresolved
 copy, calls `requestResolve`, which registers the copy's token and sends a
-RESOLVE event to `control`. For an array element that is an element message,
-so the location manager delivers it wherever the owning element lives. The
+RESOLVE event to `control`. When `control` is the element's
+`ckDeviceChannelControl`, that is an element message, so the location manager
+delivers it wherever the owning element lives. The
 event names the sending element (location manager and id, recorded by
 `noteHolder` at the first put or attach) for the one-sender check.
 
@@ -269,8 +283,12 @@ put never races a read:
 3. An entry in `device_channel_staged` under (token, seq) keeps the buffer and
    the sending element; `staged_outstanding` counts it.
 4. The ANNOUNCE goes to `control` from a `hapiAddCallback` on the stream. As an
-   element message it is forwarded by the location manager, so it waits at
-   the new home; there `reopen` starts the reads in put order.
+   element message it follows the element. Once the element has been packed,
+   it waits at the new home, where `reopen` starts the reads in put order. If
+   it arrives while the element's move is still deferred (another put of its
+   own in flight, another channel's closing ack), the owner reads it there
+   like any announce (`onAnnounce`, `startPull`), and the move waits for that
+   read.
 5. `requestResolve` if no resolution is held or requested.
 
 The reader, in `chanRead`, finds no registration in a staged announce
@@ -288,9 +306,12 @@ The reader's DONE reaches `device_channel_done_bridge`, which finds the
 registered), frees the buffer with `CkDeviceFree`, lets the sending element
 migrate again (`noteChannelWorkDone` on its record, found by location manager
 and id, so this works even if the copy is gone), and calls `onStagedDone` on
-the copy if it is still here. With no device memory for a staging buffer, the
-put is queued in `pending` instead and issued directly once resolved and
-credited, behind the staged ones.
+the copy if it is still here. `issueStaged` has a branch for a staging buffer
+it cannot get (the put would wait in `pending` and be issued directly once
+resolved and credited, behind the staged ones), but `CkDeviceMalloc` never
+returns null: when no arena has room it makes a new one, and the buddy
+allocator aborts (`Failed to allocate GPU memory`) if `hapiMalloc` fails. So a
+staged put with no device memory left aborts the run.
 
 ## Migration
 
@@ -324,7 +345,10 @@ resolved while the closing was out (`resolved_during_closing`). Then
 `noteChannelWorkDone`; at zero, `CkLocRec::noteChannelWorkDone` posts a
 `ChannelMigrateKickMsg` to the PE's own queue (never inline: the completion may
 run inside the handler that has just queued the element's note), and
-`resumeDeferredMigration` calls `emigrate` again.
+`resumeDeferredMigration` calls `emigrate` again; if the application has
+turned migration off for the element (`readyMigrate` false), it keeps the
+destination for the element's next safe point instead, as for a move the
+load balancer orders.
 
 Past that point `emigrate` calls `CkDeviceChannelsPack(rec)`, and each owned
 channel's `packForMigration` frees its credit slot, closes its export
@@ -344,8 +368,12 @@ At the new home:
   before `reopen` then find it: a RESOLVE is queued in `waiting`, an ANNOUNCE in
   `pulls`. Without it, `CkDeviceChannelControl` finds no object and aborts,
   naming `arriving()`. A copy unpacked as an entry-method parameter must not
-  call it: the parameter is a temporary, and its table entry would point at
-  freed memory.
+  call it. `registerOwner` replaces whatever the table holds for the id, so on
+  the owner's PE the parameter would take the real owner's entry. When the
+  parameter is destroyed, `retire()` removes that entry, and the next event
+  aborts naming `arriving()`. After `peer = param;` the entry passes instead
+  to the sender's copy, whose `event()` queues every RESOLVE in `waiting`,
+  where nothing answers it.
 - `reopen(new_dst)` builds a new endpoint of the same capacity, increments
   `generation`, opens it, becomes the owner, registers, forgets the previous
   sender (`sender_known = false`; each sender re-resolves), answers `waiting`
@@ -371,7 +399,8 @@ credit poll, and a teardown in progress. The original is left holding
 nothing: `moved_from` is set to the channel id, and every call on it except
 the queries aborts (`checkLive`); its pup writes `moved_from` only. This is
 what makes `peer = param;` in an entry method work, after which the parameter
-is destroyed. Assignment first `retire()`s what the target held.
+is destroyed. Assignment first `retire()`s what the target held; for an owner
+that was not destroyed that is not a teardown (see Teardown).
 
 ## Teardown: `destroy(cb)`
 
@@ -392,9 +421,12 @@ true)`:
 
 The copy's `onClosing` with `CHAN_CLOSING_DESTROYED` sets `destroyed` (a put
 waiting in `pending` aborts), then acknowledges as for a migration, once its
-puts into the buffer have completed and its IPC view is released. With
-`CHAN_CLOSING_NOACK` (the answer to an attach after the destroy) it only
-becomes unresolved. A later `put` or `attach` on a destroyed copy aborts.
+puts into the buffer have completed and its IPC view is released. The answer
+to an attach after the destroy (`chanSendDestroyed`) carries
+`CHAN_CLOSING_NOACK` together with `CHAN_CLOSING_DESTROYED`: the copy becomes
+destroyed and unresolved and sends no acknowledgement, and a put it made while
+waiting for that answer (queued in `pending`) aborts. A later `put` or
+`attach` on a destroyed copy aborts.
 
 The destroyed owner stays in the owners table, so a late event still finds it:
 `event()` answers a RESOLVE with `sendDestroyed`, drops an ANNOUNCE with a
@@ -410,6 +442,14 @@ An owner deleted without `destroy` (the destructor finds `is_owner` set and
 that takes over the export and the table entries, runs the same teardown with
 no callback, and deletes itself in `destroyCheck`. An owner deleted during its
 teardown does the same, and the heap copy sends `destroy`'s callback.
+
+An owner assigned over without `destroy` gets no such teardown: `operator=`
+only `retire()`s it, which closes the export and leaves the owners table but
+sends the sender no closing. The resolved sender keeps its resolution and its
+view of the buffer. A push-mode put still copies into the old buffer, with
+its note sent as before. An announce finds no owner and aborts in
+`CkDeviceChannelControl`, naming `arriving()`; the id is not in
+`device_channel_destroyed`, since the channel was never destroyed.
 
 ## Quiescence
 
@@ -436,7 +476,8 @@ migrate either side at any time.
 CkDyn's persistent device buffers (`doc/internals/ckdyn.md`, "Persistent
 device buffers") are `CkDeviceChannelEndpoint`s with no channel around them.
 Shared: the endpoint (`open`, `close`, `mode`, `view`, `releaseView`,
-`takeView`, `registration`, `pup`), the per-process IPC table `chan_ipc` and
+`registration`, `pup`; `takeView` is used by channels only), the per-process
+IPC table `chan_ipc` and
 registration table `chan_reg`, `chanIssueGet`, and the registration request
 pair `device_endpoint_reg_req_handler`/`device_endpoint_reg_rep_handler`
 (`EndpointPending::channel` tells a channel's request, whose answer is not
@@ -466,9 +507,13 @@ needs no synchronize.
 - Each object keeps its last 24 protocol events (`Hist`, `note`), printed by
   `printHist` in every stall report.
 - `CHARM_CHANNEL_STATS`: at exit (`CkRdmaDeviceExit`) each PE prints how long
-  receiving elements' migrations were deferred for the closing ack, how long
-  attaches waited for their answer, and how long staged puts waited to be read
-  (`ChanWaitStat`).
+  closings waited for their acknowledgement, how long attaches waited for
+  their answer, and how long staged puts waited to be read (`ChanWaitStat`).
+  The first is printed as the time receiving elements' moves were held for
+  the closing ack, but `sendClosing` starts its timer for every closing, so it
+  also counts the closing a `destroy` sends (up to two per chantest run, from
+  its final destroys) and a migration's second closing after
+  `resolved_during_closing`.
 - A credit or resolution delivered to a PE other than its address prints
   `[CHAN-MISDELIVERED]`.
 
@@ -484,15 +529,20 @@ needs no synchronize.
 - One put queued per copy. A copy is used on the PE where it got its token
   (credits and closings go there); using it from another PE, for example from
   a nodegroup on several PEs, is not checked.
-- Migration needs an owner opened in an array element's entry method. An
-  owner opened in a group or a singleton chare has `control = arrived` and no
-  migration hooks.
+- Migration needs an owner opened in an array element's entry method, with an
+  `arrived` that sends to an array element, so that `control` is the element's
+  `ckDeviceChannelControl`. An owner opened in a group or a singleton chare
+  has `control = arrived` and no migration hooks.
+- An owner must be destroyed before it is assigned over: assigning over a
+  live owner starts no teardown, and its sender keeps writing into the old
+  buffer (see Teardown).
 - RDMA: aborts under copy-based RDMA (LCW, `+nordma`), for a buffer of 2 GiB
   or more (the registration takes an int length), and when the network layer
   does not register the device memory.
 - A channel is not restored from a checkpoint. The run token in an endpoint id
-  differs between a run and its restart, so an endpoint restored from a
-  checkpoint never names a buffer of the new run.
+  (16 bits, from the time and the process id) almost always differs between a
+  run and its restart, so an endpoint restored from a checkpoint is unlikely
+  to name a buffer of the new run.
 - `device_channel_destroyed` grows by one entry per owner (and per informed
   copy) deleted on the PE after a destroy, for the life of the run, and does
   not migrate with the element: a late attach that reaches an element whose
@@ -521,7 +571,8 @@ receivers migrate from their arrival handler, so some puts are staged), `-q`
 (each iteration ends by quiescence, which checks that the protocol messages,
 notes and credits are counted), `-r` (attach before the first put), `-d N -u
 us` (filler elements keep each PE's scheduler queue deep), `-w S` (the first
-release is held for S seconds, so the stall check probes the owner), and three
+release is held for S seconds; with S of 35 or more, two quiet 10 s periods
+pass and the stall check probes the owner), and three
 expected aborts: `-x` (a second sender), `-e` (a put after the destroy), `-c`
 (a put through the original of a copied channel). `jacobi3d -k` uses one
 channel per neighbour and iteration parity;
