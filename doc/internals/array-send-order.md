@@ -32,7 +32,8 @@ them; CkIO deletes its `BufferNodeMap` and `ReadAssembler` groups. A message tha
 `_lookupGroupAndBufferIfNotThere` frees it and counts it processed for
 quiescence. This needs every message passed to it to have been counted:
 Charm++ messages are counted when they are sent, and `_createGroup` and
-`_createNodeGroup` count the creating PE's own copy of a creation message. A
+`_createNodeGroup` count every copy of a creation message, the creating PE's
+own included. A
 creation message whose dependency was destroyed on the PE is freed the same
 way, which leaves that group missing on the PE (charm#4400, item 1).
 
@@ -68,11 +69,11 @@ A send counts toward quiescence (`CpvAccess(_qd)->create()`) in
 which is after the manager lookup; an insert is counted when `ckInsertIdx`
 sends its `insertElement` message. A held send or insert is therefore not
 counted yet.
-The manager's creation message is counted by `_createGroup`
-(`create(CkNumPes()-1)` for the broadcast copies, `create()` for the creating
-PE's own copy) and is unprocessed on this PE for as long as the send or insert
-is held; the flush runs inside the handler that processes that message, before
-control returns to the scheduler. So at every point where a
+The manager's creation message is counted by `_createGroup`, with one
+`create(CkNumPes())` for the broadcast copies and the creating PE's own copy,
+and is unprocessed on this PE for as long as the send or insert is held; the
+flush runs inside the handler that processes that message, before control
+returns to the scheduler. So at every point where a
 quiescence sample can be taken, either the creation message or the re-issued
 send or insert is counted as outstanding.
 

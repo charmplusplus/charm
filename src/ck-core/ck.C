@@ -1059,19 +1059,18 @@ void _createGroup(CkGroupID groupID, envelope *env)
   env->setGroupNum(groupID);
   env->setSrcPe(CkMyPe());
   env->setGroupEpoch(CkpvAccess(_charmEpoch));
+  // Every copy, the broadcast ones and this PE's own, is counted here and
+  // processed by _processBocInitMsg; the handler survives pack, broadcast and unpack.
+  CmiSetHandler(env, _bocHandlerIdx);
+  CpvAccess(_qd)->create(CkNumPes());
 
   if(CkNumPes()>1) {
     CkPackMessage(&env);
-    CmiSetHandler(env, _bocHandlerIdx);
     _numInitMsgs++;
     CmiSyncBroadcast(env->getTotalsize(), (char *)env);
-    CpvAccess(_qd)->create(CkNumPes()-1);
     CkUnpackMessage(&env);
   }
   _STATS_RECORD_CREATE_GROUP_1();
-  // The creating PE's copy is counted and then processed like the broadcast copies.
-  CmiSetHandler(env, _bocHandlerIdx);
-  CpvAccess(_qd)->create();
   _processBocInitMsg(CkpvAccess(_coreState), env);
 }
 
@@ -1082,18 +1081,16 @@ void _createNodeGroup(CkGroupID groupID, envelope *env)
   env->setGroupNum(groupID);
   env->setSrcPe(CkMyPe());
   env->setGroupEpoch(CkpvAccess(_charmEpoch));
+  CmiSetHandler(env, _bocHandlerIdx);  // as in _createGroup, one copy per node
+  CpvAccess(_qd)->create(CkNumNodes());
   if(CkNumNodes()>1) {
     CkPackMessage(&env);
-    CmiSetHandler(env, _bocHandlerIdx);
     _numInitMsgs++;
     if (CkpvAccess(_charmEpoch)==0) CksvAccess(_numInitNodeMsgs)++;
     CmiSyncNodeBroadcast(env->getTotalsize(), (char *)env);
-    CpvAccess(_qd)->create(CkNumNodes()-1);
     CkUnpackMessage(&env);
   }
   _STATS_RECORD_CREATE_NODE_GROUP_1();
-  CmiSetHandler(env, _bocHandlerIdx);  // as in _createGroup
-  CpvAccess(_qd)->create();
   _processNodeBocInitMsg(CkpvAccess(_coreState), env);
 }
 
