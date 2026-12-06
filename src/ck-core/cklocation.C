@@ -4607,6 +4607,10 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
           reported = true;
           rec->dropOrderedMove("no device memory for its staging copy");
           CkDeviceChannelsMigrationDropped(rec);  // its channels closed for this move
+          // A move that waited for channel work was skipped by this PE's
+          // resume (orderedMoveWaiting); if that resume has run, nothing else
+          // hands the step back to the element now that it stays.
+          callMethod(rec, &CkMigratable::lbCheckWaitRelease);
           return;
         }
       }
