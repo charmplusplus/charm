@@ -2272,7 +2272,7 @@ void CkChannel::attach() {
 }
 
 CkDeviceStatus CkPut(CkChannel& ch, const void* src, size_t bytes, const CkPutOpts& opts) {
-  return ch.put(src, bytes, opts.stream_, opts.done_, opts.tag_);
+  return ch.put(src, bytes, static_cast<hapiStream_t>(opts.stream_), opts.done_, opts.tag_);
 }
 
 void CkChannel::requestResolve() {
