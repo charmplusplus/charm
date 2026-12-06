@@ -4053,17 +4053,27 @@ size_t hapiDevPoolReachBytes(size_t largest) {
   const size_t poolFree = hapiDevPoolFreeBytesOn(dev);
   size_t freeMem = 0, totalMem = 0;
   hapiCheck(hapiMemGetInfo(&freeMem, &totalMem));
-  // What one growth for the largest block maps beyond the block: an arena
-  // (doubled while it holds less than twice the block), or a chunk; nothing
-  // for a block the vendor's allocator takes at its own size.
-  size_t granule = 0;
+  // Growth maps whole segments, and all of a new segment is pool memory. A
+  // growth for a block of the arrival is at least `unit` and at most
+  // `granule`, both powers of two: under buddy an arena of the configured size,
+  // doubled while it holds less than twice the block; under vmm one chunk. A
+  // block the vendor's allocator takes at its own size grows nothing.
+  size_t granule = 0, unit = 0;
   if (hapiDevPoolIsVmm()) {
-    if (largest <= hapiDevPoolChunkBytesConfigured()) granule = hapiDevPoolChunkBytesConfigured();
+    if (largest <= hapiDevPoolChunkBytesConfigured())
+      granule = unit = hapiDevPoolChunkBytesConfigured();
   } else if (largest <= kHapiArenaMax) {
-    granule = hapiDevPoolArenaBytes();
+    granule = unit = hapiDevPoolArenaBytes();
     while (granule < largest * 2 && granule < kHapiArenaMax) granule <<= 1;
   }
-  return poolFree + (freeMem > granule ? freeMem - granule : 0);
+  if (granule == 0) return poolFree + freeMem;
+  if (freeMem < granule) return poolFree;
+  // Growth stops once the pool covers the arrival, so the growths before the
+  // last one add less than its shortfall D (in whole units), and the last adds
+  // at most a granule: they map at most roundup(D, unit) - unit + granule. A
+  // shortfall up to rounddown(freeMem - granule, unit) + unit therefore fits
+  // in what the device has free.
+  return poolFree + (freeMem - granule) / unit * unit + unit;
 }
 
 // hapiMalloc / hapiFree (hapi_portable.h): the pool under +gpupool, the

@@ -327,9 +327,10 @@ int hapiDevPoolDevice();
 // arenas, or the vmm heap with its startup mapping) if it is not open yet.
 void hapiDevPoolEnsureArena();
 // What blocks of up to `largest` bytes could take on the calling thread's
-// device now: the bytes this process's pool has free there, plus the free
-// device memory the pool can grow into, less one growth granule for a block
-// of `largest` bytes (an arena, or a chunk), which a growth may leave unused.
+// device now: the bytes this process's pool has free there, plus what growing
+// into the free device memory surely adds. Growth maps whole segments (an
+// arena, or a chunk), so free device memory short of the largest segment a
+// block of `largest` bytes can grow is not counted.
 size_t hapiDevPoolReachBytes(size_t largest);
 
 /*** Migration arenas ***/
