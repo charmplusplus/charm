@@ -13668,6 +13668,12 @@ options bind PEs to cores:
    main thread before the runtime starts (an OpenMP runtime with
    ``OMP_PROC_BIND=true``, for example) leaves the mask at one core.
 
+   On a host with several hardware threads per core, a core counts once
+   however many of its hardware threads the mask holds. A process bound
+   to 8 cores of 2 hardware threads each thus takes up to 8 PEs, one per
+   core; with 16, they are placed as if the process were not bound. To
+   put one PE on each hardware thread, list them with ``+pemap``.
+
    A process that may use every core of its host spreads its PEs over
    them. When several such processes share a host with several sockets,
    the processes are assigned to sockets in turn, and each one's PEs are
@@ -13712,8 +13718,8 @@ options bind PEs to cores:
 Binding uses the Linux affinity interface. On macOS the options are
 accepted but do nothing, and the program says so at startup.
 
-An example run with two processes on a host of two 8-core sockets,
-binding each process's PEs to its socket:
+An example run with two processes on a host of two 8-core sockets, one
+hardware thread per core, binding each process's PEs to its socket:
 
 .. code-block:: bash
 
