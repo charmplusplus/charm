@@ -1348,19 +1348,11 @@ static inline void _processDeleteVidMsg(CkCoreState *ck,envelope *env)
  The message passed in must have its handlers correctly set so that it can be
  scheduled again.
 
- If the group was created and then destroyed on this PE, its entry is ready and
- its object is NULL. The groups deleted on a PE are a chare array's CkArray, its
- CkLocMgr when no other array is bound to it (and the CkLocCache, which
- ~CkLocMgr deletes), and its CkMulticastMgr, which every array has by default;
- also CkIO's BufferNodeMap and ReadAssembler. A message for a destroyed group
- is freed here, counted as processed, and NULL is returned. This includes a
- creation message whose dependency (isGroupDepUnsatisfied) was destroyed, which
- leaves that group missing on this PE (charm#4400, item 1).
-
- Every message passed in must have been counted with _qd->create(): Charm++
- messages when they are sent, and the creating PE's copy of a creation message
- in _createGroup and _createNodeGroup. A zero-copy receive message is counted
- but not freed, as in delivery.
+ If the group was destroyed on this PE (entry ready, object NULL), the message
+ is freed, counted as processed, and NULL is returned; this includes a creation
+ message whose dependency was destroyed. So every message passed in must have
+ been counted with _qd->create(). A zero-copy receive message is counted but
+ not freed, as in delivery. See doc/internals/array-send-order.md.
 */
 static inline IrrGroup *_lookupGroupAndBufferIfNotThere(CkCoreState *ck, envelope *env, const CkGroupID &groupID)
 {
