@@ -1052,13 +1052,10 @@ void CkCreateLocalNodeGroup(CkGroupID groupID, int epIdx, envelope *env)
   _STATS_RECORD_PROCESS_NODE_GROUP_1();
 }
 
-inline bool isGroupDepUnsatisfied(CkCoreState *ck, envelope *env);
-
 void _createGroup(CkGroupID groupID, envelope *env)
 {
   _CHECK_USED(env);
   _SET_USED(env, 1);
-  int epIdx = env->getEpIdx();
   env->setGroupNum(groupID);
   env->setSrcPe(CkMyPe());
   env->setGroupEpoch(CkpvAccess(_charmEpoch));
@@ -1072,24 +1069,16 @@ void _createGroup(CkGroupID groupID, envelope *env)
     CkUnpackMessage(&env);
   }
   _STATS_RECORD_CREATE_GROUP_1();
-  // The creating PE's branch waits for the groups this creation depends on, as the
-  // other PEs' branches do in _processBocInitMsg, which also processes the held
-  // copy later (and counts it for quiescence). The copy is counted before the
-  // check, which may buffer it or, if a group it depends on was destroyed here,
-  // free it (see _lookupGroupAndBufferIfNotThere).
+  // The creating PE's copy is counted and then processed like the broadcast copies.
   CmiSetHandler(env, _bocHandlerIdx);
   CpvAccess(_qd)->create();
-  if (isGroupDepUnsatisfied(CkpvAccess(_coreState), env))
-    return;
-  CpvAccess(_qd)->process();
-  CkCreateLocalGroup(groupID, epIdx, env);
+  _processBocInitMsg(CkpvAccess(_coreState), env);
 }
 
 void _createNodeGroup(CkGroupID groupID, envelope *env)
 {
   _CHECK_USED(env);
   _SET_USED(env, 1);
-  int epIdx = env->getEpIdx();
   env->setGroupNum(groupID);
   env->setSrcPe(CkMyPe());
   env->setGroupEpoch(CkpvAccess(_charmEpoch));
@@ -1105,10 +1094,7 @@ void _createNodeGroup(CkGroupID groupID, envelope *env)
   _STATS_RECORD_CREATE_NODE_GROUP_1();
   CmiSetHandler(env, _bocHandlerIdx);  // as in _createGroup
   CpvAccess(_qd)->create();
-  if (isGroupDepUnsatisfied(CkpvAccess(_coreState), env))
-    return;
-  CpvAccess(_qd)->process();
-  CkCreateLocalNodeGroup(groupID, epIdx, env);
+  _processNodeBocInitMsg(CkpvAccess(_coreState), env);
 }
 
 // new _groupCreate
