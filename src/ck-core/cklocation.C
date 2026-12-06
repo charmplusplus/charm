@@ -4606,6 +4606,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
                      hapiDevPoolReachBytes(hapiDevPoolBlockFor(gpuMsgEarlyBytes)));
           reported = true;
           rec->dropOrderedMove("no device memory for its staging copy");
+          CkDeviceChannelsMigrationDropped(rec);  // its channels closed for this move
           return;
         }
       }

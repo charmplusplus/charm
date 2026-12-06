@@ -242,6 +242,7 @@ public:
   }
   CmiUInt8 ownerElement() const { return owner_id; }
   void closingForMigration(CkLocRec* rec);
+  void migrationDropped();
   void packForMigration();
   // One line of state when something is stuck (the watchdog, CHARM_DEBUG_CHANNEL).
   void describeStall(const char* role) const;
@@ -436,6 +437,9 @@ void CkDeviceChannelControl(void* msg);
 // the channels' exports before the pack.
 void CkDeviceChannelsBeforeMigrate(CkLocRec* rec);
 void CkDeviceChannelsPack(CkLocRec* rec);
+// From CkLocMgr::emigrate when the move is dropped and the element stays: the
+// channels it owns are no longer closing for a migration.
+void CkDeviceChannelsMigrationDropped(CkLocRec* rec);
 // From CkCallstackPop: launch the entry method's batched puts while its object is still the running one.
 void CkDeviceChannelBatchFlush();
 
