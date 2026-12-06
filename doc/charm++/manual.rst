@@ -13662,11 +13662,13 @@ options bind PEs to cores:
 
    If those cores are fewer than the PEs to be placed on them, following
    the mask would put several PEs on one core. The PEs are then placed
-   as if the process were not bound, and a line at startup says so. Two
-   common launches lead here: Open MPI's ``mpirun`` binds each process
-   to one core when it starts two or fewer, and a library that binds the
-   main thread before the runtime starts (an OpenMP runtime with
-   ``OMP_PROC_BIND=true``, for example) leaves the mask at one core.
+   as if the process were not bound, and, when it is the first process,
+   a line at startup says so. Two common launches lead here: Open MPI's
+   ``mpirun`` binds each process to one core when it starts two or
+   fewer, and a library that binds the main thread before the runtime
+   starts (an OpenMP runtime with ``OMP_PROC_BIND=true``, for example)
+   leaves the mask at one core. Two runs on one host placed this way
+   choose the same cores; ``+pemap`` gives each run its own.
 
    On a host with several hardware threads per core, a core counts once
    however many of its hardware threads the mask holds. A process bound
