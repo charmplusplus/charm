@@ -147,7 +147,12 @@ waits for one, and those arrivals are counted over the step as before. A PE
 contributes to the next batch's release once its barrier arrivals for the
 batch are in and, on a GPU build, every payload its process staged has been
 freed (`batchLanded`), since the next batch is planned on the memory this one
-leaves. Under `+gpushm` each PE then returns the communication-buffer blocks
+leaves. Under `+gpupool` a payload is sent only once its destination's
+admission check has taken the blocks the arrival needs (`CkLocMgr::
+requestArrival`, `admitArrivals` in cklocation.C), so a batch also waits for
+its arrivals to be admitted; the plan counts the pool's free bytes with the
+device's, and the check holds an arrival only when the device is short of
+what the plan counted. Under `+gpushm` each PE then returns the communication-buffer blocks
 of its process that the batch's receivers have read (`hapiReclaimCommBuffer`,
 in `ProcessReceiveMigration` and `ProcessMigrationDecision`) before it makes
 the next batch's moves, so each batch starts with the whole buffer, as the
