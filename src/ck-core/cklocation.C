@@ -151,11 +151,12 @@ static bool ckArrivalAdmissible(size_t need, size_t largest, size_t* reachOut,
   return reach >= need + floor;
 }
 
-// Takes the receive arena and the element's blocks from the pool, growing it
-// if `grow`; on any miss, gives everything back and fails. Largest blocks
-// first, the order a buddy allocator fits best.
+// Takes the receive arena and the element's blocks from the pool: each from
+// the segments the pool has, else by growing it. On any miss, gives
+// everything back and fails. Largest blocks first, the order a buddy
+// allocator fits best.
 static bool ckTakeArrivalSet(int size, const std::vector<CmiUInt8>& blocks,
-                             char** arenaOut, std::multimap<size_t, void*>& set, bool grow)
+                             char** arenaOut, std::multimap<size_t, void*>& set)
 {
   std::vector<std::pair<size_t, int>> want;
   for (size_t k = 0; k + 1 < blocks.size(); k += 2)
@@ -164,14 +165,11 @@ static bool ckTakeArrivalSet(int size, const std::vector<CmiUInt8>& blocks,
             [](const std::pair<size_t, int>& a, const std::pair<size_t, int>& b) {
               return a.first > b.first;
             });
-  auto take = [grow](size_t bytes) {
-    return grow ? hapiDevPoolMalloc(bytes) : hapiDevPoolMallocNoGrow(bytes);
-  };
   hapiFootprintBegin(nullptr);   // nobody's until the unpack takes them
   bool ok = true;
   for (const auto& w : want) {
     for (int c = 0; ok && c < w.second; c++) {
-      void* p = take(w.first);
+      void* p = hapiDevPoolMalloc(w.first);
       if (p == nullptr) ok = false;
       else set.emplace(w.first, p);
     }
@@ -179,7 +177,7 @@ static bool ckTakeArrivalSet(int size, const std::vector<CmiUInt8>& blocks,
   }
   char* arena = nullptr;
   if (ok && size > 0) {
-    arena = (char*)take((size_t)size);
+    arena = (char*)hapiDevPoolMalloc((size_t)size);
     if (arena == nullptr) ok = false;
   }
   hapiFootprintEnd();
@@ -5253,15 +5251,13 @@ void CkLocMgr::admitArrivalsLoop()
       return;
     }
     // Admissible by bytes: now take the arena and the element's blocks for
-    // real, from what the pool has free first. By shape they may not fit
-    // there, which the byte check cannot see; the pool then grows into the
-    // device memory the check counted, and if even that fails (another
-    // process took it), this waits, like any other held arrival, for a free.
+    // real, each from what the pool has free first, else by growing into the
+    // device memory the check counted. By shape they may not fit, which the
+    // byte check cannot see, or another process may have taken that memory:
+    // this then waits, like any other held arrival, for a free.
     char* arena = nullptr;
     std::multimap<size_t, void*> set;
-    bool taken = expired || ckTakeArrivalSet(d.size, d.blocks, &arena, set, /*grow=*/false);
-    if (!taken && ckTakeArrivalSet(d.size, d.blocks, &arena, set, /*grow=*/true))
-      taken = true;
+    const bool taken = expired || ckTakeArrivalSet(d.size, d.blocks, &arena, set);
     if (!taken)
     {
       hold();

@@ -50,7 +50,7 @@ public:
   // of its range; the device pool never asks for one (it serves such a
   // request from the vendor's allocator). nullptr when nothing fits, or when
   // the request is larger than the whole reserve. Never grows: the pool
-  // decides whether growth is allowed (hapiDevPoolMallocNoGrow).
+  // grows it (hapiDevPoolTakeLocked).
   void* malloc(size_t size) {
     if (size > reserve_) return nullptr;   // also keeps roundUp from wrapping
     size = roundUp(size ? size : 1, align_);

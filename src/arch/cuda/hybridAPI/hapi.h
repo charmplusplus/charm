@@ -283,9 +283,6 @@ static inline hapiError_t hapiFreeHost_Pool(void* ptr, bool pool) {
 // CkDeviceMalloc/CkDeviceFree are these.
 // Returns nullptr when the device has no memory for the request.
 void* hapiDevPoolMalloc(size_t size);
-// The same, but nullptr instead of growing the pool when no segment has a
-// block that fits: what the migration admission check reserves with first.
-void* hapiDevPoolMallocNoGrow(size_t size);
 // Returns a block. If reads of it were noted (hapiDevPoolNoteRead), the block
 // is parked until they retire and handed out again only then. Aborts on a
 // pointer that is neither a block nor one of the pool's vendor allocations.

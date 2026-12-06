@@ -3786,10 +3786,10 @@ size_t hapiDevPoolLargestLocked(int dev) {
   return ar ? ((HapiVmmAlloc*)ar->alloc)->heap.chunkBytes() : hapiDevPoolChunkBytesConfigured();
 }
 
-// Under the pool lock: a block of `size` bytes on `dev`, growing the pool if
-// `grow`; its block size in *held. nullptr when nothing fits and the pool may
-// not, or cannot, grow.
-void* hapiDevPoolTakeLocked(size_t size, int dev, bool grow, size_t* held) {
+// Under the pool lock: a block of `size` bytes on `dev` from the segments it
+// has, else from a new one; its block size in *held. nullptr when the pool
+// cannot grow.
+void* hapiDevPoolTakeLocked(size_t size, int dev, size_t* held) {
   hapiDevPoolReapLocked();
   void* q = nullptr;
   *held = size;
@@ -3801,7 +3801,6 @@ void* hapiDevPoolTakeLocked(size_t size, int dev, bool grow, size_t* held) {
       return q;
     }
   }
-  if (!grow) return nullptr;
   const bool vmm = CsvAccess(gpu_manager).device_pool_backend == 1;
   if (hapiDevPoolVerbose_()) {
     // The free-byte sum and the largest free block differ, and the difference
@@ -3835,7 +3834,7 @@ void* hapiDevPoolTakeLocked(size_t size, int dev, bool grow, size_t* held) {
   return q;
 }
 
-void* hapiDevPoolMallocImpl(size_t size, bool grow) {
+void* hapiDevPoolMallocImpl(size_t size) {
   // An arrival set serves first: the smallest block in it that fits. The
   // block is charged now, to whoever is allocating, at its block size.
   if (hapi_prealloc_current != nullptr && !hapi_prealloc_current->empty()) {
@@ -3856,7 +3855,6 @@ void* hapiDevPoolMallocImpl(size_t size, bool grow) {
     if (size > hapiDevPoolLargestLocked(dev)) {
       // Larger than any segment may hold: the vendor's allocator, which takes
       // device memory just as growing would.
-      if (!grow) return nullptr;
       if (hapiMallocRaw(&q, size) != hapiSuccess) {
         (void)hapiGetLastError();   // reported as the return value, not left behind
         return nullptr;
@@ -3864,7 +3862,7 @@ void* hapiDevPoolMallocImpl(size_t size, bool grow) {
       hapi_devpool_oversize[q] = size;
       held = size;
     } else {
-      q = hapiDevPoolTakeLocked(size, dev, grow, &held);
+      q = hapiDevPoolTakeLocked(size, dev, &held);
     }
   }
   // Charged at the block's size, which is what the pool gave up for it.
@@ -3891,9 +3889,7 @@ int hapiDevPoolDevice() {
 
 bool hapiDevPoolVerbose() { return hapiDevPoolVerbose_(); }
 
-void* hapiDevPoolMalloc(size_t size) { return hapiDevPoolMallocImpl(size, /*grow=*/true); }
-
-void* hapiDevPoolMallocNoGrow(size_t size) { return hapiDevPoolMallocImpl(size, /*grow=*/false); }
+void* hapiDevPoolMalloc(size_t size) { return hapiDevPoolMallocImpl(size); }
 
 void hapiDevPoolFree(void* ptr) {
   if (ptr == NULL) return;
