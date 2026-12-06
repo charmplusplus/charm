@@ -5190,16 +5190,20 @@ void CkLocMgr::admitArrivalsLoop()
   // twice as long each time it is still held, up to 1 s. Frees, payload
   // completions and arrivals on this PE try it at once; the timer covers what
   // they do not see (a pack on another PE of the device, another process).
+  // The timer carries the group id, not this: the manager is deleted with its
+  // last array (deleteManager), and the timer cannot be cancelled.
   auto scheduleRetry = [this]() {
     if (arrivalRetryScheduled) return;
     arrivalRetryScheduled = true;
     CcdCallFnAfter(
-        [](void* mgr, double) {
-          CkLocMgr* m = (CkLocMgr*)mgr;
+        [](void* gid, double) {
+          CkLocMgr* m = (CkLocMgr*)CkLocalBranch(*(CkGroupID*)gid);
+          delete (CkGroupID*)gid;
+          if (m == nullptr) return;
           m->arrivalRetryScheduled = false;
           m->admitArrivals();
         },
-        this, arrivalRetryMs);  // milliseconds
+        new CkGroupID(ckGetGroupID()), arrivalRetryMs);  // milliseconds
     arrivalRetryMs = std::min(arrivalRetryMs * 2.0, 1000.0);
   };
   // Strictly in arrival order: a large arrival is not starved by smaller ones
