@@ -1362,15 +1362,19 @@ static inline void _processDeleteVidMsg(CkCoreState *ck,envelope *env)
  The message passed in must have its handlers correctly set so that it can be
  scheduled again.
 
- If the group was created and then destroyed on this PE (a chare array's
- ckDestroy deletes its CkArray, its CkLocMgr when no other array is bound to
- it, and its CkMulticastMgr), its entry is ready and its object is NULL. The
- message can never be delivered, so it is freed here and counted as processed,
- and NULL is returned. Every message passed in must therefore have been counted
- with _qd->create(): Charm++ messages are counted when they are sent,
- _createGroup and _createNodeGroup count the creating PE's copy before their
- dependency check, and ckInsertIdx counts its CkInsertIdxMsg. A zero-copy
- receive message is counted but not freed, as in delivery.
+ If the group was created and then destroyed on this PE, its entry is ready and
+ its object is NULL. The groups deleted on a PE are a chare array's CkArray, its
+ CkLocMgr when no other array is bound to it (and the CkLocCache, which
+ ~CkLocMgr deletes), and its CkMulticastMgr, which every array has by default;
+ also CkIO's BufferNodeMap and ReadAssembler. A message for a destroyed group
+ is freed here, counted as processed, and NULL is returned. This includes a
+ creation message whose dependency (isGroupDepUnsatisfied) was destroyed, which
+ leaves that group missing on this PE (charm#4400, item 1).
+
+ Every message passed in must have been counted with _qd->create(): Charm++
+ messages when they are sent, and the creating PE's copy of a creation message
+ in _createGroup and _createNodeGroup. A zero-copy receive message is counted
+ but not freed, as in delivery.
 */
 static inline IrrGroup *_lookupGroupAndBufferIfNotThere(CkCoreState *ck, envelope *env, const CkGroupID &groupID)
 {
@@ -1387,11 +1391,6 @@ static inline IrrGroup *_lookupGroupAndBufferIfNotThere(CkCoreState *ck, envelop
 			CmiFree(env);
 	}
 	return obj;
-}
-
-IrrGroup *lookupGroupAndBufferIfNotThere(CkCoreState *ck,envelope *env,const CkGroupID &groupID)
-{
-  return _lookupGroupAndBufferIfNotThere(ck, env, groupID);
 }
 
 static inline void _deliverForBocMsg(CkCoreState *ck,int epIdx,envelope *env,IrrGroup *obj)
