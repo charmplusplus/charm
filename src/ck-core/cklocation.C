@@ -59,16 +59,18 @@ CkpvExtern(int, currentChareIdx);
 // The admission check (+gpupool): a staged arrival is admitted at its
 // destination only if the device pool can take its receive arena and the
 // element's blocks while keeping free what the destination's process still
-// owes, on that device, for departures the balancer ordered -- the floor. The
-// pool counts what it has free and the free device memory it can grow into.
-// Packs are never held: an ordered move packs at once, or at its element's
-// next safe point (under +LBAsync, or for an element not ready to migrate). So
-// a held arrival waits on its process's own packs, a payload the transport has
-// finished reading, or a free -- and, for a move waiting on its safe point, on
-// the application reaching it. Should that safe point itself wait on an
-// arrival held on the same device, only the timeout in admitArrivalsLoop ends
-// the wait. A held arrival costs the destination nothing; its payload stays in
-// the sender's block.
+// owes, on that device, for departures the balancer ordered and that pack
+// without waiting on the application -- the floor. The pool counts what it has
+// free and the free device memory it can grow into. Packs are never held. A
+// move buffered for its element's next safe point is not in the floor, since
+// the safe point may itself wait on an arrival held here; at the safe point it
+// takes its staging block before anything else, or is dropped and the element
+// stays (CkLocRec::dropOrderedMove). So a held arrival waits on its process's
+// own packs, a payload the transport has finished reading, or a free. Moves in
+// both directions between two nearly full devices can still wait on each
+// other, each device's memory held by payloads staged for the other; only the
+// timeout in admitArrivalsLoop ends that. A held arrival costs the destination
+// nothing; its payload stays in the sender's block.
 //
 // The arrival's full cost is its payload block plus the element's blocks at
 // the source, sent as the blocks that make it up (GPUMigrateData::blocks). The
@@ -2565,22 +2567,33 @@ CkLocRec::~CkLocRec()
   ckClearPendingPack(this);
 #endif
 #if CMK_LBDB_ON
-  // A move recorded in a step's ledger that will now never be made: the
-  // element is destroyed without having left (emigrate consumes the tag).
-  // Retired here, or the step never resumes.
-  if (lbLedgerStep >= 0)
-    lbmgr->ledgerRetireLocal(myLocMgr->ckGetGroupID().idx, getID(), "element destroyed");
-  // A move a balancer ordered and nobody will make: its destination is told to
+  // A move a balancer ordered that will now never be made (emigrate consumes
+  // the order): retired in its step's ledger, or its destination is told to
   // stop waiting for it, as for an element that died before the decision
-  // reached it (LBDatabase::Migrate returning 0). The ledger has already
-  // retired a move it recorded.
-  else if (lbOrderedTo >= 0)
-    lbmgr->OrderedMoveDropped(lbOrderedTo, !lbOrderedAsync, lbOrderedBy);
+  // reached it (LBDatabase::Migrate returning 0). Else the step never resumes.
+  dropOrderedMove("element destroyed");
   stopTiming();
   DEBL((AA "Unregistering element %s from load balancer\n" AB, idx2str(idx)));
   lbmgr->UnregisterObj(ldHandle);
 #endif
 }
+#if CMK_LBDB_ON
+void CkLocRec::dropOrderedMove(const char* why)
+{
+#if CMK_CUDA
+  ckClearPendingPack(this);
+#endif
+  if (lbLedgerStep >= 0)
+    lbmgr->ledgerRetireLocal(myLocMgr->ckGetGroupID().idx, getID(), why);
+  else if (lbOrderedTo >= 0)
+    lbmgr->OrderedMoveDropped(lbOrderedTo, !lbOrderedAsync, lbOrderedBy);
+  lbLedgerStep = -1;
+  lbOrderedTo = -1;
+  // A later migrateMe of this element is not an arrival the balancer counts.
+  lbOrderedMigrate = false;
+}
+#endif
+
 void CkLocRec::migrateMe(int toPe)  // Leaving this processor
 {
   // This will pack us up, send us off, and delete us
@@ -2638,6 +2651,9 @@ void CkLocRec::resumeDeferredMigration(int toPe)
   if (!readyMigrate)
   {
     nextPe = toPe;
+#if CMK_CUDA
+    ckClearPendingPack(this);  // a safe-point move is not in the floor
+#endif
     return;
   }
 #endif
@@ -2803,8 +2819,9 @@ void CkLocRec::recvMigrate(int toPe)
   if (step >= 0) lbLedgerStep = step;
 #if CMK_CUDA
   // Its payload is owed from here until it is packed: the admission check
-  // keeps it free on this device.
-  ckNotePendingPack(this);
+  // keeps it free on this device. Not a move left for the element's next safe
+  // point, which the application decides (checkBufferedMigration).
+  if (readyMigrate) ckNotePendingPack(this);
 #endif
   // we are in the mode of delaying actual migration
   // till readyMigrate()
@@ -2843,6 +2860,9 @@ void CkLocRec::takeDeferredMove(int toPe)
   if (!readyMigrate)
   {
     nextPe = toPe;
+#if CMK_CUDA
+    ckClearPendingPack(this);  // a safe-point move is not in the floor
+#endif
     return;
   }
   migrateMe(toPe);
@@ -2862,6 +2882,9 @@ bool CkLocRec::checkBufferedMigration()
   {
     int toPe = nextPe;
     nextPe = -1;
+#if CMK_CUDA
+    lbMoveAtSafePoint = true;  // emigrate drops it if the device has no room
+#endif
     // don't migrate inside the object call
     migrateMe(toPe);
     // don't do anything
@@ -4551,6 +4574,45 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   }
 #endif
 
+#if CMK_CUDA && CMK_LBDB_ON
+  // A balancer's move made at its element's safe point is not in the floor,
+  // so arrivals may have taken the memory its staging copy needs: it takes
+  // the block now, before anything of the move is done, or is dropped.
+  void* gpuMsgEarly = nullptr;
+  size_t gpuMsgEarlyBytes = 0;
+  if (rec->lbMoveAtSafePoint)
+  {
+    rec->lbMoveAtSafePoint = false;
+    if (ckAdmissionOn() && rec->isLBOrderedMigrate() && rec->lbOrderedTo == toPe)
+    {
+      {
+        PUP::sizer p(PUP::er::IS_MIGRATION);
+        pupElementsFor(p, rec, CkElementCreation_migrate);
+        gpuMsgEarlyBytes = p.gpu_size();
+      }
+      if (gpuMsgEarlyBytes > 0)
+      {
+        hapiFootprintBegin(nullptr);
+        const hapiError_t err = hapiMalloc(&gpuMsgEarly, gpuMsgEarlyBytes);
+        hapiFootprintEnd();
+        if (err != hapiSuccess)
+        {
+          static thread_local bool reported = false;
+          if (!reported)
+            CkPrintf("[%d] memory contract: a balancer's move is dropped: at its "
+                     "element's safe point the device has no room for its %zu-byte "
+                     "staging copy (pool free and growable %zu); the element stays\n",
+                     CkMyPe(), gpuMsgEarlyBytes,
+                     hapiDevPoolReachBytes(hapiDevPoolBlockFor(gpuMsgEarlyBytes)));
+          reported = true;
+          rec->dropOrderedMove("no device memory for its staging copy");
+          return;
+        }
+      }
+    }
+  }
+#endif
+
   // Let all the elements know we're leaving
   callMethod(rec, &CkMigratable::ckAboutToMigrate);
 #if CMK_MEM_CHECKPOINT
@@ -4587,6 +4649,14 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     // Nothing to pack after all: nothing owed.
     ckClearPendingPack(rec);
   }
+#if CMK_LBDB_ON
+  // A payload that outgrew the block taken at the safe point, or has none.
+  if (gpuMsgEarly != nullptr && (gpuBufSize == 0 || gpuBufSize > gpuMsgEarlyBytes))
+  {
+    hapiCheck(hapiFree(gpuMsgEarly));
+    gpuMsgEarly = nullptr;
+  }
+#endif
 #endif
 #if CMK_ERROR_CHECKING
   if (bufSize > std::numeric_limits<int>::max())
@@ -4611,9 +4681,22 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     // keeping the element alive across the transfer. Under +gpupool hapiMalloc
     // is the device pool. The block is the runtime's, not the departing
     // element's.
-    hapiFootprintBegin(nullptr);
-    hapiCheck(hapiMalloc(&gpuMsg, gpuBufSize));
-    hapiFootprintEnd();
+#if CMK_LBDB_ON
+    std::swap(gpuMsg, gpuMsgEarly);  // the block taken at the safe point, if any
+#endif
+    if (gpuMsg == nullptr)
+    {
+      hapiFootprintBegin(nullptr);
+      const hapiError_t err = hapiMalloc(&gpuMsg, gpuBufSize);
+      hapiFootprintEnd();
+      if (err != hapiSuccess)
+        CkAbort("PE %d: no device memory for the %zu-byte staging copy of an element "
+                "moving to PE %d. A move copies the element's device state into a new "
+                "device block%s before sending it; leave more device memory free, or "
+                "move fewer elements at once.\n",
+                CkMyPe(), gpuBufSize, toPe,
+                hapiDevPoolOn() ? " from the pool (+gpupool)" : "");
+    }
     ckStagedDeviceBlocksHeld.fetch_add(1, std::memory_order_relaxed);
     // Packed: the floor no longer has to keep these bytes free.
     ckClearPendingPack(rec);
@@ -5180,8 +5263,15 @@ void CkLocMgr::admitArrivalsLoop()
       // Past the timeout: the arena the plain way, growing the pool if it
       // must; the element's unpack then allocates for itself.
       hapiFootprintBegin(nullptr);
-      hapiCheck(hapiMalloc((void**)&arena, (size_t)d.size));
+      const hapiError_t err = hapiMalloc((void**)&arena, (size_t)d.size);
       hapiFootprintEnd();
+      if (err != hapiSuccess)
+        CkAbort("PE %d: a migration arrival from PE %d waited %.0f s for device memory "
+                "and the device still has no room for its %d-byte receive buffer (pool "
+                "free and growable %zu). Moves in both directions between two nearly "
+                "full devices can wait on each other, each device's memory held by "
+                "payloads staged for the other; leave more device memory free.\n",
+                CkMyPe(), d.srcPe, waited, d.size, hapiDevPoolReachBytes(d.largest));
     }
     const CmiUInt8 id = d.id;
     const int size = d.size;

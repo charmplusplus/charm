@@ -10730,11 +10730,28 @@ destination has taken from the pool the receive buffer for the payload and
 the blocks the chare's unpack will allocate -- the blocks its ``hapiMalloc``
 calls held at its source -- while keeping free what that process still owes,
 on that device, for departures the balancer ordered and that have not been
-packed yet. The pool's free blocks are tried first, and the pool grows into
-free device memory when they do not fit. An arrival that does not fit waits,
-and after 120 seconds is admitted anyway with a warning. This check is what
-bounds the migrations of balancers that do not plan against device memory
-(the strategies of ``TreeLB`` and ``DistributedLB``) and of ``migrateMe``.
+packed yet, except those waiting for their chare's next safe point. The
+pool's free blocks are tried first, and the pool grows into free device
+memory when they do not fit. An arrival that does not fit waits, and after
+120 seconds is admitted anyway with a warning. This check is what bounds the
+migrations of balancers that do not plan against device memory (the
+strategies of ``TreeLB`` and ``DistributedLB``) and of ``migrateMe``.
+
+A move needs device memory beyond the chare's own state: at its source, a
+staging block the size of its device payload (rounded up to a power of two
+under ``buddy``), taken when it packs and held until the destination has read
+it; at its destination, a receive buffer of that size and the chare's blocks,
+held until the unpack. The moves a step orders off a device pack at once, so
+the device needs a staging block for each of them. A source with no room for
+one aborts with a message, except for a balancer's move left for its chare's
+next safe point (the chare was not ready to migrate when the move was
+ordered): that move takes its staging block at the safe point, and if the
+device has no room it is dropped and the chare stays where it is. Balancers
+built on ``CentralLB``, and ``DistributedLB``, carry on without the move; the
+others abort. Two nearly full devices that exchange chares can wait on each
+other, each one's memory held by payloads staged for the other: only the
+timeout ends that wait, and the run then aborts if the receive buffer still
+does not fit.
 
 A migrating chare carries its device buffers in its ``pup`` routine in one of
 two ways. ``p(ptr, n, PUP::PUPMode::DEVICE)`` copies into a buffer the chare

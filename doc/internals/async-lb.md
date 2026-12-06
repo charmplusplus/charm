@@ -123,7 +123,11 @@ and clears the record; a record destroyed with the move still to be made calls
 tells the destination to stop waiting (CentralLB: `MissMigrate`; the others
 abort). A move made somewhere else (a `migrateMe` between the decision and the
 move) is reported the same way and sent as an arrival the balancer does not
-count. The ledger retires a recorded move itself.
+count. The ledger retires a recorded move itself. Under `+gpupool` a move
+buffered for the element's safe point is not in the admission check's floor of
+owed packs; at the safe point `emigrate` sizes the element and takes its staging
+block before anything else, and if the pool has no room the move is dropped the
+same way (`CkLocRec::dropOrderedMove`) and the element stays.
 
 Arrival accounting: the migration message carries "ordered by the balancer"
 (`ignoreArrival` false) and "asynchronous" (`asyncArrival`, from
