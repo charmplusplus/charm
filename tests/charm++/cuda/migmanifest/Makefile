@@ -33,8 +33,12 @@ clean:
 # they are allocated and copied): RotateLB moves every element each step; -kb 0
 # moves elements whose device buffers are all empty; the central balancer goes
 # through the memory contract, with a pool small enough that the arrivals'
-# admission has to grow it. The injection runs, which pass by aborting with
-# the right message, are by hand; see migmanifest.C.
+# admission has to grow it. -migrateme 1 moves every element with migrateMe
+# and checks at quiescence that none is missing; with -leave the devices are
+# first filled until LEAVE_MB megabytes are free, so arrivals wait in the
+# admission check. The injection runs, which pass by aborting with the right
+# message, are by hand; see migmanifest.C.
+LEAVE_MB = 128
 test: all
 	./$(TARGET) +pe 2 -expectmoves 1 +balancer RotateLB
 	./$(TARGET) +pe 2 -expectmoves 1 +balancer RotateLB +gpupool
@@ -42,3 +46,5 @@ test: all
 	./$(TARGET) +pe 2 -kb 0 -expectmoves 1 +balancer RotateLB +gpupool
 	./$(TARGET) +pe 2 -n 16 -kb 8192 +balancer GreedyRefineCentralGPULB
 	./$(TARGET) +pe 2 -n 16 -kb 8192 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
+	./$(TARGET) +pe 2 -n 16 -kb 8192 -migrateme 1 +gpupool +gpupoolsize 16
+	./$(TARGET) +pe 2 -n 16 -kb 8192 -migrateme 1 -leave $(LEAVE_MB) +gpupool +gpupoolsize 16

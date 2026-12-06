@@ -11,11 +11,26 @@
 // and the step, and after the balancer has run it checks them where it
 // landed. With -kb 0 every buffer is empty, so a move carries no device
 // payload at all. -n sets the element count (default 8), -rounds the steps
-// (default 4), and -expectmoves 1 fails the run if nothing moved.
+// (default 4), and -expectmoves 1 fails the run if nothing moved. Each round
+// prints the wall time at which its last element reported.
 //
 // Run with a migrating balancer: RotateLB moves every element each step; the
 // central ones (GreedyRefineCentralGPULB, MetisLB) go through the memory
 // contract's verifier and batches.
+//
+// -migrateme 1 moves without a balancer: each round every element calls
+// migrateMe to the next PE. Main starts quiescence detection right after the
+// round's broadcast; at quiescence the Probe group counts the elements present
+// on each PE, and the run fails unless all of them are, since an element whose
+// arrival is held in the admission check (+gpupool) is on no PE and quiescence
+// must wait for it. Only then are the bytes checked. Needs 2 or more PEs.
+//
+// -leave MB fills each device, after the elements are built and before round
+// 0, with a raw allocation outside the device pool until only MB megabytes are
+// free, so that arrivals have to wait in the admission check for the memory
+// departures free. The PEs take it one after another, so a PE that shares a
+// device with an earlier one finds it filled and takes nothing. The ballast is
+// kept until exit.
 //
 // Injections, by hand; the run MUST abort with the message given:
 //   MIGTEST_INJECT_MISMATCH=1  -> the unpack asks for a wrong size on d_a:
@@ -30,32 +45,81 @@
 #include <vector>
 
 /*readonly*/ CProxy_Main mainProxy;
+/*readonly*/ CProxy_Elem elemsProxy;
 /*readonly*/ int nElems;
 /*readonly*/ int elemKB;
 /*readonly*/ int rounds;
+/*readonly*/ int useMigrateMe;
 
 class Main : public CBase_Main {
-  CProxy_Elem elems;
-  int doneCount = 0, round = 0, bad = 0, moves = 0, expectMoves = 0;
+  CProxy_Ballast ballast;
+  CProxy_Probe probe;
+  int doneCount = 0, round = 0, bad = 0, moves = 0, expectMoves = 0, leaveMB = 0;
+  double startTime = 0;
 
  public:
   Main(CkArgMsg* m) {
     nElems = 8;
     elemKB = 64;
     rounds = 4;
+    useMigrateMe = 0;
     for (int i = 1; i + 1 < m->argc; i += 2) {
       if (!strcmp(m->argv[i], "-n")) nElems = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-kb")) elemKB = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-rounds")) rounds = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-expectmoves")) expectMoves = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-leave")) leaveMB = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-migrateme")) useMigrateMe = atoi(m->argv[i + 1]);
     }
     delete m;
+    if (useMigrateMe && CkNumPes() < 2)
+      CkAbort("migmanifest: -migrateme needs 2 or more PEs; on 1 PE the next PE is the "
+              "element's own, so nothing would move");
+    startTime = CkWallTimer();
     CkPrintf("migmanifest: %d elements, %d KB + %d KB + 0 B of device state each, %d rounds, "
              "%d PEs, device pool %s\n",
              nElems, elemKB, elemKB / 2, rounds, CkNumPes(), hapiDevPoolOn() ? "on" : "off");
+    if (useMigrateMe)
+      CkPrintf("migmanifest: every element moves itself to the next PE each round; all must "
+               "be present at quiescence\n");
+    if (leaveMB > 0)
+      CkPrintf("migmanifest: ballast leaves %d MB free on each device before round 0\n",
+               leaveMB);
     mainProxy = thisProxy;
-    elems = CProxy_Elem::ckNew(nElems);
-    elems.iterate();
+    elemsProxy = CProxy_Elem::ckNew(nElems);
+    if (leaveMB > 0) ballast = CProxy_Ballast::ckNew();
+    if (useMigrateMe) probe = CProxy_Probe::ckNew();
+  }
+
+  // Every element is constructed, its device buffers allocated.
+  void built() {
+    if (leaveMB > 0)
+      ballast[0].fill(leaveMB);
+    else
+      startRound();
+  }
+
+  void ballastDone() { startRound(); }
+
+  void startRound() {
+    if (useMigrateMe) {
+      elemsProxy.hop();
+      CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+    } else {
+      elemsProxy.iterate();
+    }
+  }
+
+  void quiet() { probe.count(); }
+
+  // The number of elements on all PEs at quiescence.
+  void present(int n) {
+    if (n != nElems) {
+      CkPrintf("migmanifest: FAIL quiescence detected with %d of %d elements present\n", n,
+               nElems);
+      CkAbort("migmanifest: quiescence detected while an element was on no PE");
+    }
+    elemsProxy.verify();
   }
 
   void done(int ok, int moved) {
@@ -63,14 +127,18 @@ class Main : public CBase_Main {
     moves += moved;
     if (++doneCount < nElems) return;
     doneCount = 0;
+    CkPrintf("migmanifest: round %d done at %.3f s\n", round, CkWallTimer() - startTime);
     if (++round < rounds) {
-      elems.iterate();
+      startRound();
       return;
     }
     if (bad > 0)
       CkAbort("migmanifest: %d element-step(s) found wrong device bytes", bad);
     if (expectMoves && moves == 0)
       CkAbort("migmanifest: no element moved in %d rounds", rounds);
+    if (useMigrateMe && moves != nElems * rounds)
+      CkAbort("migmanifest: %d moves in %d rounds of -migrateme, expected %d", moves, rounds,
+              nElems * rounds);
     CkPrintf("TEST PASSED (%d rounds, %d moves, device bytes intact)\n", rounds, moves);
     CkExit();
   }
@@ -89,9 +157,9 @@ class Elem : public CBase_Elem {
   }
 
   void fill() {
-    if (na) hapiCheck(cudaMemset(d_a, pattern(0), na));
-    if (nb) hapiCheck(cudaMemset(d_b, pattern(1), nb));
-    hapiCheck(cudaDeviceSynchronize());
+    if (na) hapiCheck(hapiMemset(d_a, pattern(0), na));
+    if (nb) hapiCheck(hapiMemset(d_b, pattern(1), nb));
+    hapiCheck(hapiDeviceSynchronize());
   }
 
   bool check() const {
@@ -101,22 +169,37 @@ class Elem : public CBase_Elem {
     for (int w = 0; w < 2; w++) {
       if (sizes[w] == 0) continue;
       if (bufs[w] == nullptr) return false;
-      hapiCheck(cudaMemcpy(h.data(), bufs[w], sizes[w], cudaMemcpyDeviceToHost));
+      hapiCheck(hapiMemcpy(h.data(), bufs[w], sizes[w], hapiMemcpyDeviceToHost));
       for (size_t i = 0; i < sizes[w]; i++)
         if (h[i] != pattern(w)) return false;
     }
     return d_z == nullptr;
   }
 
+  // Checks the bytes where the element landed, then fills them for the next
+  // step.
+  void checkStep() {
+    const bool ok = check();
+    if (!ok)
+      CkPrintf("migmanifest: element %d on PE %d (from PE %d) has wrong device bytes at "
+               "step %d\n", thisIndex, CkMyPe(), lastPe, step);
+    const int moved = (CkMyPe() != lastPe);
+    lastPe = CkMyPe();
+    step++;
+    fill();
+    mainProxy.done(ok, moved);
+  }
+
  public:
   Elem() {
-    usesAtSync = true;
+    usesAtSync = !useMigrateMe;
     na = (size_t)elemKB * 1024;
     nb = na / 2;
     if (na) hapiCheck(hapiMalloc((void**)&d_a, na));
     if (nb) hapiCheck(hapiMalloc((void**)&d_b, nb));
     lastPe = CkMyPe();
     fill();
+    contribute(CkCallback(CkReductionTarget(Main, built), mainProxy));
   }
 
   Elem(CkMigrateMessage* m) : CBase_Elem(m) {}
@@ -158,16 +241,57 @@ class Elem : public CBase_Elem {
     AtSync();
   }
 
-  void ResumeFromSync() {
-    const bool ok = check();
-    if (!ok)
-      CkPrintf("migmanifest: element %d on PE %d (from PE %d) has wrong device bytes at "
-               "step %d\n", thisIndex, CkMyPe(), lastPe, step);
-    const int moved = (CkMyPe() != lastPe);
-    lastPe = CkMyPe();
-    step++;
-    fill();
-    mainProxy.done(ok, moved);
+  void ResumeFromSync() { checkStep(); }
+
+  // -migrateme: migrateMe sends this element the request to move; it leaves
+  // when that message runs.
+  void hop() { migrateMe((CkMyPe() + 1) % CkNumPes()); }
+
+  // -migrateme: after quiescence, with every element present.
+  void verify() { checkStep(); }
+};
+
+// -leave: one branch per PE, called in PE order from PE 0. The ballast is the
+// vendor's allocation (hapiMallocRaw), outside the device pool, never freed.
+class Ballast : public CBase_Ballast {
+  void* block = nullptr;
+
+ public:
+  Ballast() {}
+
+  void fill(int leaveMB) {
+    size_t freeBytes = 0, totalBytes = 0;
+    hapiCheck(hapiMemGetInfo(&freeBytes, &totalBytes));
+    const size_t leave = (size_t)leaveMB << 20;
+    size_t take = 0;
+    if (freeBytes > leave) {
+      take = freeBytes - leave;
+      const hapiError_t err = hapiMallocRaw(&block, take);
+      if (err != hapiSuccess)
+        CkAbort("migmanifest: PE %d could not allocate %zu MB of ballast (%zu MB free on its "
+                "device, -leave %d): %s",
+                CkMyPe(), take >> 20, freeBytes >> 20, leaveMB, hapiGetErrorString(err));
+      hapiCheck(hapiMemGetInfo(&freeBytes, &totalBytes));
+    }
+    CkPrintf("migmanifest: PE %d ballast %zu MB, %zu MB left free on its device\n", CkMyPe(),
+             take >> 20, freeBytes >> 20);
+    if (CkMyPe() + 1 < CkNumPes())
+      thisProxy[CkMyPe() + 1].fill(leaveMB);
+    else
+      mainProxy.ballastDone();
+  }
+};
+
+// -migrateme: counts this PE's elements at quiescence. An element whose
+// arrival is held is counted on no PE.
+class Probe : public CBase_Probe {
+ public:
+  Probe() {}
+
+  void count() {
+    int n = (int)elemsProxy.numLocalElements();
+    contribute(sizeof(int), &n, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, present), mainProxy));
   }
 };
 

@@ -1,16 +1,34 @@
 mainmodule migmanifest {
   readonly CProxy_Main mainProxy;
+  readonly CProxy_Elem elemsProxy;
   readonly int nElems;
   readonly int elemKB;
   readonly int rounds;
+  readonly int useMigrateMe;
 
   mainchare Main {
     entry Main(CkArgMsg*);
+    entry [reductiontarget] void built();
+    entry void ballastDone();
+    entry void quiet();
+    entry [reductiontarget] void present(int n);
     entry void done(int ok, int moved);
   };
 
   array [1D] Elem {
     entry Elem();
     entry void iterate();
+    entry void hop();
+    entry void verify();
+  };
+
+  group Ballast {
+    entry Ballast();
+    entry void fill(int leaveMB);
+  };
+
+  group Probe {
+    entry Probe();
+    entry void count();
   };
 };
