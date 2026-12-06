@@ -2241,8 +2241,10 @@ CkDeviceStatus CkChannel::put(const void* src, size_t bytes, hapiStream_t stream
 // From the owning element's pup on unpack: this channel arrived with it and is
 // reopened later (on the final buffer). In the table from now so that a
 // resolve or an announce reaching the element first is queued here, not
-// refused. A copy unpacked as an entry-method parameter must not call it (the
-// parameter is a temporary; a table entry for it would dangle).
+// refused. A copy unpacked as an entry-method parameter must not call it: its
+// registerOwner would replace the owner's own table entry, so events abort once
+// the parameter is destroyed, or, after `peer = param;`, wait unanswered in a
+// sender's copy.
 void CkChannel::arriving() {
   if (channel_id != 0 && !is_owner) registerOwner();
 }
