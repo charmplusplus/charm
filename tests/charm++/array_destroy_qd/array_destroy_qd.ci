@@ -6,7 +6,8 @@ mainmodule array_destroy_qd {
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void earlyIssued(int pe, bool absent);
-    entry void earlyCreated(int idx, int pe);
+    entry void earlyCreated(int idx, int pe, int from);
+    entry void earlyHello(int idx, int pe, int from);
     entry void earlyQuiet();
     entry void created();
     entry void quiet();
@@ -26,7 +27,8 @@ mainmodule array_destroy_qd {
     entry EarlyInserter();
   };
   array [1D] Early {
-    entry Early();
+    entry Early(int from);
+    entry void hello(int from);
   };
 
   group Inserter {

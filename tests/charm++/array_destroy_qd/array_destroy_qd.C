@@ -2,15 +2,26 @@
  *
  * The parts run in the order 0, 3, 1, 2.
  *
- * Part 0: an insert made on a PE before the array's branch exists there. Main
- * creates the group EarlyInserter and then the array earlyArr. At startup a PE
- * other than 0 runs the group constructors in creation order, so
+ * Part 0: inserts and sends made on a PE before the array's branch exists
+ * there. Main creates the group EarlyInserter and then the array earlyArr. At
+ * startup a PE other than 0 runs the group constructors in creation order, so
  * EarlyInserter's constructor runs before earlyArr's CkArray branch exists on
- * the PE; it inserts earlyArr[pe] there. ckInsertIdx holds the insert in
- * deferredArraySends, and CkCreateLocalGroup performs it when it creates the
- * branch (_ckArrayFlushDeferredSends). The test checks that the branch was
- * absent on every PE other than 0 (the held path was taken), that every
- * element was constructed on its PE, and that quiescence comes.
+ * the PE; it inserts earlyArr[pe] onto its own PE and earlyArr[pe+P] onto the
+ * next PE, both with its PE as the constructor argument, and then sends hello
+ * to each (Main makes PE 0's two inserts, without sends, after creating
+ * earlyArr). All four are held in deferredArraySends (inserts through
+ * ckInsertIdx, sends through CProxyElement_ArrayBase::ckSend), and
+ * CkCreateLocalGroup performs them in that order when it creates the branch
+ * (_ckArrayFlushDeferredSends). The first insert's element is constructed
+ * inside that flush (insertElement is [inline]), so inside
+ * _processBufferedBocInits, before startup has finished on the PE. The map
+ * (RRMap, idx % P) would put element pe+P on PE pe, so finding it on PE pe+1
+ * shows that the held insert kept its PE; the hello to it is re-issued on PE
+ * pe, its home, which holds it until the element's location arrives. The test
+ * checks that the branch was absent on every PE other than 0 (the held path
+ * was taken), that every element was constructed on the PE given to insert()
+ * with the argument given, that every held hello reached its element, and
+ * that quiescence comes.
  *
  * Part 3: an array with 2*P+1 elements (uneven per PE) is destroyed while PE 0
  * keeps its branch for 0.5 s (inside one entry method); PE 0 then pings every
@@ -58,7 +69,7 @@ class Main : public CBase_Main {
   int round = 0, rounds = 20;
   bool inserting = false;
   CProxy_E a;
-  int earlyIssuedCount = 0, earlyAbsent = 0, earlyCreatedCount = 0;
+  int earlyIssuedCount = 0, earlyAbsent = 0, earlyCreatedCount = 0, earlyHelloCount = 0;
   CProxy_L late;
   int nLate = 0, remoteDelivered = 0;
 
@@ -71,7 +82,8 @@ public:
     // runs here, before earlyArr is assigned, and does nothing.
     CProxy_EarlyInserter::ckNew();
     earlyArr = CProxy_Early::ckNew();
-    earlyArr[0].insert(0);
+    earlyArr[0].insert(0, 0);
+    earlyArr[CkNumPes()].insert(0, 1 % CkNumPes());
     inserters = CProxy_Inserter::ckNew();
     armWatchdog(EARLY_STEP);
     CkStartQD(CkCallback(CkIndex_Main::earlyQuiet(), thisProxy));
@@ -80,16 +92,32 @@ public:
     earlyIssuedCount++;
     if (absent) earlyAbsent++;
   }
-  void earlyCreated(int idx, int pe) {
-    if (idx != pe)
-      CkAbort("array_destroy_qd: early element %d was constructed on PE %d\n", idx, pe);
+  // Element idx < P was inserted by PE idx onto PE idx, element idx >= P by
+  // PE idx-P onto PE idx-P+1; from is the inserting PE.
+  void checkEarly(const char* what, int idx, int pe, int from) {
+    const int P = CkNumPes(), src = idx % P;
+    const int want = idx < P ? src : (src + 1) % P;
+    if (pe != want || from != src)
+      CkAbort("array_destroy_qd: part 0: early element %d: %s on PE %d with from=%d; expected PE %d "
+              "and from=%d (the held insert lost its PE or its constructor message)\n",
+              idx, what, pe, from, want, src);
+  }
+  void earlyCreated(int idx, int pe, int from) {
+    checkEarly("constructed", idx, pe, from);
     earlyCreatedCount++;
+  }
+  void earlyHello(int idx, int pe, int from) {
+    checkEarly("hello delivered", idx, pe, from);
+    earlyHelloCount++;
   }
   void earlyQuiet() {
     pendingStep = -1;
-    if (earlyCreatedCount != CkNumPes() || earlyIssuedCount != CkNumPes() - 1)
-      CkAbort("array_destroy_qd: part 0: %d of %d early elements constructed, %d of %d inserts issued\n",
-              earlyCreatedCount, CkNumPes(), earlyIssuedCount, CkNumPes() - 1);
+    if (earlyCreatedCount != 2 * CkNumPes() || earlyIssuedCount != CkNumPes() - 1 ||
+        earlyHelloCount != 2 * (CkNumPes() - 1))
+      CkAbort("array_destroy_qd: part 0: %d of %d early elements constructed, %d of %d inserting PEs "
+              "reported, %d of %d held hellos delivered\n",
+              earlyCreatedCount, 2 * CkNumPes(), earlyIssuedCount, CkNumPes() - 1, earlyHelloCount,
+              2 * (CkNumPes() - 1));
     if (earlyAbsent != CkNumPes() - 1)
       CkAbort("array_destroy_qd: part 0: the array's branch already existed on %d of %d PEs at the "
               "insert, so the buffered-insert path was not taken there\n",
@@ -157,16 +185,26 @@ class EarlyInserter : public CBase_EarlyInserter {
 public:
   EarlyInserter() {
     if (CkMyPe() == 0) return;
+    const int me = CkMyPe(), P = CkNumPes();
     const bool absent = earlyArr.ckLocalBranch() == nullptr;
-    earlyArr[CkMyPe()].insert(CkMyPe());
-    mainProxy.earlyIssued(CkMyPe(), absent);
+    // One element onto this PE (constructed inside the flush), one onto the
+    // next PE where the map would choose this one; this PE is the constructor
+    // argument. Then a send to each, held behind the inserts.
+    earlyArr[me].insert(me, me);
+    earlyArr[me + P].insert(me, (me + 1) % P);
+    earlyArr[me].hello(me);
+    earlyArr[me + P].hello(me);
+    mainProxy.earlyIssued(me, absent);
   }
 };
 
 class Early : public CBase_Early {
+  int from_;
+
 public:
-  Early() { mainProxy.earlyCreated(thisIndex, CkMyPe()); }
+  Early(int from) : from_(from) { mainProxy.earlyCreated(thisIndex, CkMyPe(), from); }
   Early(CkMigrateMessage*) {}
+  void hello(int from) { mainProxy.earlyHello(thisIndex, CkMyPe(), from == from_ ? from : -1); }
 };
 
 class Inserter : public CBase_Inserter {
