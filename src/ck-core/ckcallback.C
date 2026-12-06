@@ -536,6 +536,21 @@ CkDataMsg *CkDataMsg::buildNew(int length,const void *data)
 	return msg;
 }
 
+CkDataMsg *CkDataMsg::buildNew(int length,const void *data,const CkEntryOptions *opts)
+{
+	if (opts==NULL) return buildNew(length,data);
+	CkDataMsg *msg=new (&length,opts->getPriorityBits()) CkDataMsg;
+	msg->length=length;
+	memcpy(msg->data,data,length);
+	if (opts->getPriorityBits()>0 && opts->getPriorityPtr()!=NULL)
+		memcpy(CkPriorityPtr(msg),opts->getPriorityPtr(),UsrToEnv(msg)->getPrioBytes());
+	CkSetQueueing(msg,opts->getQueueing());
+#if CMK_ERROR_CHECKING
+	msg->checkTag=dataMsgTag;
+#endif
+	return msg;
+}
+
 void CkDataMsg::check(void)
 {
 #if CMK_ERROR_CHECKING

@@ -76,6 +76,7 @@ DIRS = \
   arraymap_insert_abort \
   proxy_delctor \
   bcast_priority \
+  persistent \
 
 FTDIRS = \
   jacobi3d \
