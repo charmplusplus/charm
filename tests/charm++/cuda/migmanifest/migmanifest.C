@@ -49,6 +49,14 @@
 // frees nothing a held arrival can use (an arrived element keeps its 16 MB
 // receive block), so without -release such a hold ends only in the timeout.
 //
+// -roundlimit S (with -migrateme 1) fails the run if a round has not finished
+// S seconds after it started, for example because an arrival the device has
+// room for waited for the admission check's 120 s timeout. With -n 2 -kb 8192
+// +gpupoolsize 16 -oneway 1 -leave 52, the arrival on PE 1's device needs 28 MB
+// (its 16 MB receive block and the element's 8 MB and 4 MB blocks) with 4 MB
+// free in the pool and 52 MB on the device: one 16 MB and one 32 MB arena serve
+// it, and it must be admitted at once.
+//
 // -dropmove 1 (with a CentralLB-based balancer; not with -migrateme): under
 // +gpupool a balancer's move buffered until the element's safe point is
 // dropped there if the device has no room for its staging copy. The elements
@@ -106,6 +114,7 @@ class Main : public CBase_Main {
   int doneCount = 0, round = 0, bad = 0, moves = 0, expectMoves = 0, leaveMB = 0;
   int oneway = 0;
   int releaseMs = 0;       // -release: free the ballast this long after round 0 starts
+  int roundLimit = 0;      // -roundlimit: seconds a -migrateme round may take
   int plannedMoves = 0;    // -migrateme, -dropmove: the moves the rounds started so far call for
   std::vector<int> elemPe; // each element's PE, as it last reported it
   std::vector<int> wantPe;  // -migrateme, -dropmove: where each element must be after this round
@@ -134,6 +143,7 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[i], "-oneway")) oneway = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-release")) releaseMs = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-dropmove")) dropMove = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-roundlimit")) roundLimit = atoi(m->argv[i + 1]);
     }
     delete m;
     if (useMigrateMe && CkNumPes() < 2)
@@ -163,6 +173,9 @@ class Main : public CBase_Main {
                 "and without it the failed allocation aborts the run");
       rounds = 2;
     }
+    if (roundLimit > 0 && !useMigrateMe)
+      CkAbort("migmanifest: -roundlimit needs -migrateme 1; it bounds the rounds of "
+              "-migrateme moves");
     if (releaseMs > 0 && (!useMigrateMe || leaveMB <= 0))
       CkAbort("migmanifest: -release needs -migrateme 1 and -leave; it frees the ballast "
               "-leave took, after round 0 of the -migrateme moves has started");
@@ -269,6 +282,18 @@ class Main : public CBase_Main {
       }
       elemsProxy.hop(onlyFrom);
       if (round == 0 && releaseMs > 0) ballast.release(releaseMs);
+      if (roundLimit > 0) {
+        struct Limit { Main* m; int round; };
+        CcdCallFnAfter(
+            [](void* arg, double) {
+              Limit* l = (Limit*)arg;
+              if (l->m->round == l->round)
+                CkAbort("migmanifest: round %d did not finish within -roundlimit %d s",
+                        l->round, l->m->roundLimit);
+              delete l;
+            },
+            new Limit{this, round}, 1000.0 * roundLimit);
+      }
       CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
     } else {
       elemsProxy.iterate();

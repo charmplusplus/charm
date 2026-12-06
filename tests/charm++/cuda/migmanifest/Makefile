@@ -40,6 +40,10 @@ clean:
 # destination sends nothing and the two devices cannot wait on each other;
 # -release 2000 frees the ballast 2 s into round 0, so the held arrivals are
 # then admitted (quiescence detected during the hold fails the run).
+# -leave 52 with -n 2 -oneway 1 leaves PE 1's device room for the arrival only
+# after one pool growth, and -roundlimit 60 fails the run if the admission
+# check holds it anyway until its 120 s timeout. That needs the two PEs on two
+# GPUs; on one GPU the line only checks that the round finishes in time.
 # -dropmove 1 starts every element on PE 0 and holds the balancer's moves
 # until the elements' safe point; -leave 4 fills the devices before that point,
 # so every move must be dropped and every element stay on PE 0 (the same
@@ -57,4 +61,5 @@ test: all
 	./$(TARGET) +pe 2 -n 16 -kb 8192 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
 	./$(TARGET) +pe 2 -n 16 -kb 8192 -migrateme 1 +gpupool +gpupoolsize 16
 	./$(TARGET) +pe 2 -n 16 -kb 8192 -migrateme 1 -oneway 1 -rounds 1 -leave $(LEAVE_MB) -release 2000 +gpupool +gpupoolsize 16
+	./$(TARGET) +pe 2 -n 2 -kb 8192 -migrateme 1 -oneway 1 -rounds 1 -leave 52 -roundlimit 60 +gpupool +gpupoolsize 16
 	./$(TARGET) +pe 2 -n 16 -kb 8192 -dropmove 1 -leave 4 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
