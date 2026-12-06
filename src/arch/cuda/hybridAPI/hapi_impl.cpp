@@ -3897,13 +3897,8 @@ void hapiDevPoolFree(void* ptr) {
   std::unique_lock<std::mutex> g(hapi_devpool_mutex);
   auto ov = hapi_devpool_oversize.find(ptr);
   if (ov != hapi_devpool_oversize.end()) {
-    // A vendor allocation: its free waits for the device, so the reads noted
-    // on it need no event.
-    const char* lo = (const char*)ptr;
-    const char* hi = lo + ov->second;
-    for (auto it = hapi_devpool_read_on.lower_bound(ptr);
-         it != hapi_devpool_read_on.end() && (const char*)it->first < hi;)
-      it = hapi_devpool_read_on.erase(it);
+    // A vendor allocation: its free waits for the device, and no read is noted
+    // on it (hapiDevPoolNoteRead notes blocks of the segments only).
     hapi_devpool_oversize.erase(ov);
     g.unlock();
     hapiCheck(hapiFreeRaw(ptr));

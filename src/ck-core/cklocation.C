@@ -2560,10 +2560,6 @@ CkLocRec::~CkLocRec()
 {
   if (deletedMarker != NULL)
     *deletedMarker = true;
-#if CMK_CUDA
-  // A move that will not pack now owes nothing.
-  ckClearPendingPack(this);
-#endif
 #if CMK_LBDB_ON
   // A move a balancer ordered that will now never be made (emigrate consumes
   // the order): retired in its step's ledger, or its destination is told to
@@ -5062,12 +5058,10 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
 /// CkCallback(CkCallbackFn, param) records the PE that built it and routes back
 /// there however far the buffer travelled, so this runs on the sending PE --
 /// the same context the old finishGPUSend entry method ran in. `param` names
-/// the staged block and the move, which is why nothing has to be looked up
-/// here but the location manager, to give the move's window place back.
+/// the staged block and the location manager, which is told the block is free.
 struct CkStagedPayload
 {
   CkGroupID mgr;
-  CmiUInt8 id;
   void* data;
 };
 static void gpuMigrateStagedFree(void* param, void* msg)
@@ -5076,13 +5070,12 @@ static void gpuMigrateStagedFree(void* param, void* msg)
   hapiCheck(hapiFree(s->data));
   ckStagedDeviceBlocksHeld.fetch_sub(1, std::memory_order_relaxed);
   CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(s->mgr);
-  if (mgr != nullptr) mgr->stagedPayloadSent(s->id);
+  if (mgr != nullptr) mgr->stagedPayloadSent();
   delete s;
 }
 
-void CkLocMgr::stagedPayloadSent(CmiUInt8 id)
+void CkLocMgr::stagedPayloadSent()
 {
-  (void)id;
   // The freed block may be what a held arrival on this PE waits for.
   if (!heldArrivals.empty()) admitArrivals();
 }
@@ -5123,7 +5116,7 @@ void CkLocMgr::dispatchGPUMsg(CmiUInt8 id)
   // entry alive and waiting for the destination to send an ack back. The
   // buffer names the stream the pack copied on, so the transport reads the
   // block only after those copies.
-  CkStagedPayload* staged = new CkStagedPayload{ckGetGroupID(), id, gpuData.data};
+  CkStagedPayload* staged = new CkStagedPayload{ckGetGroupID(), gpuData.data};
   thisProxy[gpuData.toPe].immigrateGPU(
       id, (int)gpuData.size,
       CkDeviceBuffer(gpuData.data, CkCallback(gpuMigrateStagedFree, staged),

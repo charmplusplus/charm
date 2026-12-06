@@ -1008,7 +1008,7 @@ public:
   void requestArrival(CmiUInt8 id, int size, int srcPe, int n, CmiUInt8* blocks);
   void arrivalGranted(CmiUInt8 id);
   // The source's staged payload has been read by the transport and freed.
-  void stagedPayloadSent(CmiUInt8 id);
+  void stagedPayloadSent();
 #endif
   /// Ask for the location of id (see CkLocCache::requestLocation); the PE if it is
   /// known now and the caller should send rather than buffer, else -1.
