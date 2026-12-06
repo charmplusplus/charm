@@ -1,0 +1,44 @@
+mainmodule array_destroy_qd {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Inserter inserters;
+  readonly CProxy_Early earlyArr;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void earlyIssued(int pe, bool absent);
+    entry void earlyCreated(int idx, int pe, int from);
+    entry void earlyHello(int idx, int pe, int from);
+    entry void earlyQuiet();
+    entry void created();
+    entry void quiet();
+    entry void quietAfterInserts();
+    entry [reductiontarget] void lateCreated();
+    entry void pinged(int idx, int pe);
+    entry void lateQuiet();
+  };
+
+  array [1D] E {
+    entry E();
+  };
+
+  // Part 0: inserted from a group constructor that runs before the array
+  // branch exists on the PE.
+  group EarlyInserter {
+    entry EarlyInserter();
+  };
+  array [1D] Early {
+    entry Early(int from);
+    entry void hello(int from);
+  };
+
+  group Inserter {
+    entry Inserter();
+    entry void insertIntoDestroyed(CProxy_E a);
+  };
+
+  // Part 3: messages that reach a PE after the array was destroyed there.
+  array [1D] L {
+    entry L();
+    entry void ping();
+  };
+};

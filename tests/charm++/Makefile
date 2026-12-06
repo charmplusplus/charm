@@ -18,6 +18,7 @@ DIRS = \
   method_templates \
   demand_creation \
   createhere_race \
+  array_destroy_qd \
   startupTest \
   topology \
   io \

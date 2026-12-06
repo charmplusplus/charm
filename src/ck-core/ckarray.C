@@ -213,24 +213,38 @@ public:
 
 CkpvStaticDeclare(ArrayElement_initInfo, initInfo);
 
-// Sends held until this PE creates the array's manager group, keyed by that
-// group's idx. Nothing is counted for quiescence here: the manager's creation
-// message, which is counted, is still unprocessed on this PE until the flush.
+// Sends and inserts held until this PE creates the array's manager group, keyed
+// by that group's idx. Nothing is counted for quiescence here: the manager's
+// creation message, which is counted, is still unprocessed on this PE until the
+// flush. An insert keeps the constructor's entry index in entryIndex, the
+// constructor message in msg and the proposed PE in onPe.
 struct DeferredArraySend
 {
   int entryIndex;
   void* msg;
   CkArrayIndex idx;
   int opts;
+  bool insert;
+  int onPe;
 };
 typedef std::unordered_map<int, std::vector<DeferredArraySend>> DeferredArraySends;
 CkpvStaticDeclare(DeferredArraySends, deferredArraySends);
 
+// Called when the array's manager has no branch on this PE.
 static void deferArraySend(int entryIndex, void* msg, CkArrayID aID,
-                           const CkArrayIndex& idx, int opts)
+                           const CkArrayIndex& idx, int opts, bool insert = false,
+                           int onPe = -1)
 {
+  // A ready entry with no branch means the array was destroyed on this PE. A send
+  // or insert to an array already destroyed on this PE is a program error; the
+  // message is freed.
+  if (CkpvAccess(_groupTable)->find(aID).isReady())
+  {
+    CkFreeMsg(msg);
+    return;
+  }
   CkpvAccess(deferredArraySends)[((CkGroupID)aID).idx].push_back(
-      DeferredArraySend{entryIndex, msg, idx, opts});
+      DeferredArraySend{entryIndex, msg, idx, opts, insert, onPe});
 }
 
 void ArrayElement::initBasics(void)
@@ -738,29 +752,6 @@ void CProxy_ArrayBase::ckCreateEmptyArrayAsync(CkCallback cb, CkArrayOptions opt
   CkSendAsyncCreateArray(0, cb, opts, (CkArrayMessage*)CkAllocSysMsg());
 }
 
-extern IrrGroup* lookupGroupAndBufferIfNotThere(CkCoreState* ck, envelope* env,
-                                                const CkGroupID& groupID);
-
-struct CkInsertIdxMsg
-{
-  char core[CmiReservedHeaderSize];
-  CkArrayIndex idx;
-  CkArrayMessage* m;
-  int ctor;
-  int onPe;
-  CkArrayID _aid;
-};
-
-static int ckinsertIdxHdl;
-
-void ckinsertIdxFunc(void* m)
-{
-  CkInsertIdxMsg* msg = (CkInsertIdxMsg*)m;
-  CProxy_ArrayBase ca(msg->_aid);
-  ca.ckInsertIdx(msg->m, msg->ctor, msg->onPe, msg->idx);
-  CmiFree(msg);
-}
-
 void CProxy_ArrayBase::ckInsertIdx(CkArrayMessage* m, int ctor, int proposedPe,
                                    const CkArrayIndex& idx)
 {
@@ -769,17 +760,8 @@ void CProxy_ArrayBase::ckInsertIdx(CkArrayMessage* m, int ctor, int proposedPe,
   m->array_ep() = ctor;
   CkArray* ca = ckLocalBranch();
   if (ca == NULL)
-  {
-    CkInsertIdxMsg* msg = (CkInsertIdxMsg*)CmiAlloc(sizeof(CkInsertIdxMsg));
-    msg->idx = idx;
-    msg->m = m;
-    msg->ctor = ctor;
-    msg->onPe = proposedPe;
-    msg->_aid = _aid;
-    CmiSetHandler(msg, ckinsertIdxHdl);
-    ca = (CkArray*)lookupGroupAndBufferIfNotThere(CkpvAccess(_coreState), (envelope*)msg,
-                                                  _aid);
-    CkAssert(ca == NULL);
+  {  // array manager not created on this PE yet: hold until it is
+    deferArraySend(ctor, m, _aid, idx, 0, true, proposedPe);
     return;
   }
 
@@ -906,7 +888,6 @@ void _ckArrayInit(void)
   // disable because broadcast listener may deliver broadcast message
   CkDisableTracing(CkIndex_CkLocMgr::immigrate(0));
   // by default anytime migration is allowed
-  CmiAssignOnce(&ckinsertIdxHdl, CkRegisterHandler(ckinsertIdxFunc));
   CmiAssignOnce(&ckArrayCreationHdl, CkRegisterHandler(CkCreateArrayAsync));
 }
 
@@ -1341,7 +1322,13 @@ void _ckArrayFlushDeferredSends(CkGroupID mgr)
   std::vector<DeferredArraySend> sends = std::move(it->second);
   table.erase(it);
   for (const DeferredArraySend& s : sends)
-    CkSendMsgArray(s.entryIndex, s.msg, CkArrayID(mgr), s.idx, s.opts);
+  {
+    if (s.insert)
+      CProxy_ArrayBase(CkArrayID(mgr))
+          .ckInsertIdx((CkArrayMessage*)s.msg, s.entryIndex, s.onPe, s.idx);
+    else
+      CkSendMsgArray(s.entryIndex, s.msg, CkArrayID(mgr), s.idx, s.opts);
+  }
 }
 
 void CkSendMsgArray(int entryIndex, void* msg, CkArrayID aID, const CkArrayIndex& idx,
