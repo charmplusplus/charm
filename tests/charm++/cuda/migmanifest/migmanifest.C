@@ -25,12 +25,42 @@
 // arrival is held in the admission check (+gpupool) is on no PE and quiescence
 // must wait for it. Only then are the bytes checked. Needs 2 or more PEs.
 //
+// -oneway 1 (only with -migrateme 1): in round r only the elements on PE
+// r % (number of PEs) move to the next PE; the others stay and check their
+// bytes where they are. With 2 PEs, round 0 moves PE 0's elements to PE 1 and
+// each later round moves all of them to the other PE. It exists for -leave: a
+// swap between two nearly full devices can wait on itself (each device's free
+// memory is held by payloads staged for the other), which the admission check
+// ends only by its timeout. With one-way moves the destination sends nothing,
+// so a held arrival waits only for frees on its own device. The elements
+// report their PE after construction and after every round, and the run fails
+// unless the moves equal the count those positions call for.
+//
 // -leave MB fills each device, after the elements are built and before round
-// 0, with a raw allocation outside the device pool until only MB megabytes are
-// free, so that arrivals have to wait in the admission check for the memory
-// departures free. The PEs take it one after another, so a PE that shares a
-// device with an earlier one finds it filled and takes nothing. The ballast is
-// kept until exit.
+// 0 (with -dropmove: after the step's moves are buffered), with a raw
+// allocation outside the device pool until only MB megabytes are free, so that
+// arrivals have to wait in the admission check for the memory departures free.
+// The PEs take it one after another, so a PE that shares a device with an
+// earlier one finds it filled and takes nothing. The ballast is kept until exit.
+//
+// -dropmove 1 (with a CentralLB-based balancer; not with -migrateme): under
+// +gpupool a balancer's move buffered until the element's safe point is
+// dropped there if the device has no room for its staging copy. The elements
+// start on PE 0 with equal loads (UserSetLBLoad), close their window with
+// ReadyMigrate(false) and join one step with AtSyncStart(0). The step's moves
+// are buffered in them, and since wait = 0 the step resumes without waiting
+// for those arrivals. Once AtSyncStepInFlight() is false each element reports
+// the PE its move was ordered to; the run fails if none was. With -leave MB
+// (MB > 0) the ballast then fills the devices and also takes blocks of one
+// payload's size (d_a + d_b) from the pool until hapiMalloc refuses one, so no
+// staging copy fits. Then every element calls ReadyMigrate(true) and its move
+// runs when that entry method returns. At quiescence every element must be
+// present with its bytes intact, and with -leave on PE 0: every move dropped
+// (the runtime prints "a balancer's move is dropped" once per PE). With -leave
+// 0 (the control) every ordered move must be made. One step; needs 2 or more
+// PEs and -kb > 0, and with -leave, +gpupool. The pair:
+//   ./migmanifest +pe 2 -n 16 -kb 8192 -dropmove 1 -leave 4 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
+//   ./migmanifest +pe 2 -n 16 -kb 8192 -dropmove 1 -leave 0 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
 //
 // Injections, by hand; the run MUST abort with the message given:
 //   MIGTEST_INJECT_MISMATCH=1  -> the unpack asks for a wrong size on d_a:
@@ -39,6 +69,7 @@
 //                                 mismatch ("...consumed only...")
 
 #include "migmanifest.decl.h"
+#include "cklocrec.h"
 #include "hapi.h"
 #include <cstdlib>
 #include <cstring>
@@ -50,11 +81,27 @@
 /*readonly*/ int elemKB;
 /*readonly*/ int rounds;
 /*readonly*/ int useMigrateMe;
+/*readonly*/ int dropMove;
+
+// Sends the callback a CcdCallFnAfter timer carries.
+static void sendLater(void* arg, double) {
+  CkCallback* cb = static_cast<CkCallback*>(arg);
+  cb->send();
+  delete cb;
+}
 
 class Main : public CBase_Main {
   CProxy_Ballast ballast;
   CProxy_Probe probe;
   int doneCount = 0, round = 0, bad = 0, moves = 0, expectMoves = 0, leaveMB = 0;
+  int oneway = 0;
+  int plannedMoves = 0;    // -migrateme, -dropmove: the moves the rounds started so far call for
+  std::vector<int> elemPe; // each element's PE, as it last reported it
+  std::vector<int> wantPe;  // -migrateme, -dropmove: where each element must be after this round
+  int misplaced = 0;
+  int decidedCount = 0;    // -dropmove: elements that reported after the step resumed
+  int ordered = 0;         // -dropmove: elements holding a buffered move then
+  std::vector<int> orderedTo; // -dropmove: each element's ordered destination, or -1
   double startTime = 0;
 
  public:
@@ -63,47 +110,145 @@ class Main : public CBase_Main {
     elemKB = 64;
     rounds = 4;
     useMigrateMe = 0;
+    dropMove = 0;
+    int roundsArg = -1;
     for (int i = 1; i + 1 < m->argc; i += 2) {
       if (!strcmp(m->argv[i], "-n")) nElems = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-kb")) elemKB = atoi(m->argv[i + 1]);
-      else if (!strcmp(m->argv[i], "-rounds")) rounds = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-rounds")) rounds = roundsArg = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-expectmoves")) expectMoves = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-leave")) leaveMB = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-migrateme")) useMigrateMe = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-oneway")) oneway = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-dropmove")) dropMove = atoi(m->argv[i + 1]);
     }
     delete m;
     if (useMigrateMe && CkNumPes() < 2)
       CkAbort("migmanifest: -migrateme needs 2 or more PEs; on 1 PE the next PE is the "
               "element's own, so nothing would move");
+    if (oneway && !useMigrateMe)
+      CkAbort("migmanifest: -oneway 1 needs -migrateme 1; it chooses which elements move "
+              "themselves with migrateMe, and without -migrateme the balancer moves them");
+    if (dropMove) {
+      if (useMigrateMe)
+        CkAbort("migmanifest: -dropmove 1 tests a move a balancer orders; -migrateme 1 moves "
+                "the elements without one, so give one or the other");
+      if (CkNumPes() < 2)
+        CkAbort("migmanifest: -dropmove needs 2 or more PEs; the elements start on PE 0 and "
+                "the balancer must order some of them to another PE");
+      if (elemKB <= 0)
+        CkAbort("migmanifest: -dropmove needs -kb > 0; a move with no device payload takes "
+                "no staging copy, so it is never dropped");
+      if (expectMoves)
+        CkAbort("migmanifest: -dropmove checks the moves itself (with -leave all dropped, "
+                "without all made); leave out -expectmoves");
+      if (roundsArg >= 0 && roundsArg != 1)
+        CkAbort("migmanifest: -dropmove runs one balancer step; leave out -rounds");
+      if (leaveMB > 0 && !hapiDevPoolOn())
+        CkAbort("migmanifest: -dropmove 1 with -leave needs +gpupool; only the device pool "
+                "drops a move whose staging copy does not fit at the element's safe point, "
+                "and without it the failed allocation aborts the run");
+      rounds = 1;
+    }
     startTime = CkWallTimer();
     CkPrintf("migmanifest: %d elements, %d KB + %d KB + 0 B of device state each, %d rounds, "
              "%d PEs, device pool %s\n",
              nElems, elemKB, elemKB / 2, rounds, CkNumPes(), hapiDevPoolOn() ? "on" : "off");
-    if (useMigrateMe)
+    if (useMigrateMe && !oneway)
       CkPrintf("migmanifest: every element moves itself to the next PE each round; all must "
                "be present at quiescence\n");
+    if (oneway)
+      CkPrintf("migmanifest: moves are one-way: in round r only the elements on PE r %% %d "
+               "move themselves to the next PE; all must be present at quiescence\n",
+               CkNumPes());
+    if (dropMove)
+      CkPrintf("migmanifest: -dropmove: the elements start on PE 0 and join one step with "
+               "their migration window closed; every ordered move must be %s\n",
+               leaveMB > 0 ? "dropped at its safe point" : "made at its safe point (control)");
     if (leaveMB > 0)
-      CkPrintf("migmanifest: ballast leaves %d MB free on each device before round 0\n",
-               leaveMB);
+      CkPrintf("migmanifest: ballast leaves %d MB free on each device %s\n", leaveMB,
+               dropMove ? "after the step's moves are buffered" : "before round 0");
     mainProxy = thisProxy;
-    elemsProxy = CProxy_Elem::ckNew(nElems);
+    if (dropMove) {
+      CkArrayOptions opts(nElems);
+      opts.setMap(CProxy_FirstPeMap::ckNew());
+      elemsProxy = CProxy_Elem::ckNew(opts);
+    } else {
+      elemsProxy = CProxy_Elem::ckNew(nElems);
+    }
     if (leaveMB > 0) ballast = CProxy_Ballast::ckNew();
-    if (useMigrateMe) probe = CProxy_Probe::ckNew();
+    if (useMigrateMe || dropMove) probe = CProxy_Probe::ckNew();
   }
 
-  // Every element is constructed, its device buffers allocated.
-  void built() {
+  // Every element is constructed, its device buffers allocated; pes[i] is
+  // element i's PE.
+  void built(int n, int* pes) {
+    if (n != nElems) CkAbort("migmanifest: built reported %d PEs for %d elements", n, nElems);
+    elemPe.assign(pes, pes + n);
+    if (dropMove) {
+      for (int i = 0; i < n; i++)
+        if (pes[i] != 0)
+          CkAbort("migmanifest: -dropmove: element %d was built on PE %d, not PE 0", i, pes[i]);
+      orderedTo.assign(n, -1);
+      elemsProxy.joinStep();
+      return;
+    }
     if (leaveMB > 0)
-      ballast[0].fill(leaveMB);
+      ballast[0].fill(leaveMB, 0);
     else
       startRound();
   }
 
-  void ballastDone() { startRound(); }
+  void ballastDone() {
+    if (dropMove)
+      openWindows();
+    else
+      startRound();
+  }
+
+  // -dropmove: element `index` reports after its PE resumed the step, which
+  // happens after the balancer's moves for that PE's elements were delivered.
+  // orderedTo is the destination of the move buffered in it, or -1.
+  void decided(int index, int pe, int to) {
+    if (pe != elemPe[index])
+      CkAbort("migmanifest: element %d moved from PE %d to PE %d with its migration window "
+              "closed", index, elemPe[index], pe);
+    orderedTo[index] = to;
+    ordered += (to >= 0);
+    if (++decidedCount < nElems) return;
+    CkPrintf("migmanifest: the step resumed with %d of %d elements holding a buffered move\n",
+             ordered, nElems);
+    if (ordered == 0)
+      CkAbort("migmanifest: -dropmove: the balancer ordered no move; it needs one that moves "
+              "elements off PE 0, e.g. +balancer GreedyRefineCentralGPULB");
+    const bool expectDrop = leaveMB > 0;
+    wantPe.resize(nElems);
+    for (int i = 0; i < nElems; i++)
+      wantPe[i] = (expectDrop || orderedTo[i] < 0) ? elemPe[i] : orderedTo[i];
+    plannedMoves = expectDrop ? 0 : ordered;
+    if (expectDrop)
+      ballast[0].fill(leaveMB, 1);
+    else
+      openWindows();
+  }
+
+  // -dropmove: each buffered move runs when the element's openWindow returns.
+  void openWindows() {
+    elemsProxy.openWindow();
+    CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+  }
 
   void startRound() {
     if (useMigrateMe) {
-      elemsProxy.hop();
+      // -oneway: only the elements on PE onlyFrom move; -1 moves all of them.
+      const int onlyFrom = oneway ? round % CkNumPes() : -1;
+      wantPe.resize(elemPe.size());
+      for (size_t i = 0; i < elemPe.size(); i++) {
+        const bool moves = onlyFrom < 0 || elemPe[i] == onlyFrom;
+        plannedMoves += moves;
+        wantPe[i] = moves ? (elemPe[i] + 1) % CkNumPes() : elemPe[i];
+      }
+      elemsProxy.hop(onlyFrom);
       CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
     } else {
       elemsProxy.iterate();
@@ -122,7 +267,13 @@ class Main : public CBase_Main {
     elemsProxy.verify();
   }
 
-  void done(int ok, int moved) {
+  void done(int index, int pe, int ok, int moved) {
+    if ((useMigrateMe || dropMove) && pe != wantPe[index]) {
+      CkPrintf("migmanifest: element %d is on PE %d after round %d, expected PE %d\n", index,
+               pe, round, wantPe[index]);
+      misplaced++;
+    }
+    elemPe[index] = pe;
     bad += !ok;
     moves += moved;
     if (++doneCount < nElems) return;
@@ -136,10 +287,19 @@ class Main : public CBase_Main {
       CkAbort("migmanifest: %d element-step(s) found wrong device bytes", bad);
     if (expectMoves && moves == 0)
       CkAbort("migmanifest: no element moved in %d rounds", rounds);
-    if (useMigrateMe && moves != nElems * rounds)
-      CkAbort("migmanifest: %d moves in %d rounds of -migrateme, expected %d", moves, rounds,
-              nElems * rounds);
-    CkPrintf("TEST PASSED (%d rounds, %d moves, device bytes intact)\n", rounds, moves);
+    if (misplaced)
+      CkAbort("migmanifest: %d element-step(s) ended on the wrong PE", misplaced);
+    if (useMigrateMe && moves != plannedMoves)
+      CkAbort("migmanifest: %d moves in %d rounds of -migrateme%s, expected %d", moves, rounds,
+              oneway ? " -oneway 1" : "", plannedMoves);
+    if (dropMove && moves != plannedMoves)
+      CkAbort("migmanifest: -dropmove: %d of the %d ordered moves were made, expected %d",
+              moves, ordered, plannedMoves);
+    if (dropMove)
+      CkPrintf("TEST PASSED (-dropmove: %d moves ordered, %d made, %d dropped; every element "
+               "present, device bytes intact)\n", ordered, moves, ordered - moves);
+    else
+      CkPrintf("TEST PASSED (%d rounds, %d moves, device bytes intact)\n", rounds, moves);
     CkExit();
   }
 };
@@ -187,19 +347,23 @@ class Elem : public CBase_Elem {
     lastPe = CkMyPe();
     step++;
     fill();
-    mainProxy.done(ok, moved);
+    mainProxy.done(thisIndex, CkMyPe(), ok, moved);
   }
 
  public:
   Elem() {
     usesAtSync = !useMigrateMe;
+    usesAutoMeasure = !dropMove;  // -dropmove: the loads come from UserSetLBLoad
     na = (size_t)elemKB * 1024;
     nb = na / 2;
     if (na) hapiCheck(hapiMalloc((void**)&d_a, na));
     if (nb) hapiCheck(hapiMalloc((void**)&d_b, nb));
     lastPe = CkMyPe();
     fill();
-    contribute(CkCallback(CkReductionTarget(Main, built), mainProxy));
+    // Main's map of where each element starts: entry i is element i's PE.
+    std::vector<int> pes(nElems, 0);
+    pes[thisIndex] = CkMyPe();
+    contribute(pes, CkReduction::sum_int, CkCallback(CkReductionTarget(Main, built), mainProxy));
   }
 
   Elem(CkMigrateMessage* m) : CBase_Elem(m) {}
@@ -244,22 +408,67 @@ class Elem : public CBase_Elem {
   void ResumeFromSync() { checkStep(); }
 
   // -migrateme: migrateMe sends this element the request to move; it leaves
-  // when that message runs.
-  void hop() { migrateMe((CkMyPe() + 1) % CkNumPes()); }
+  // when that message runs. onlyFrom >= 0 (-oneway) moves only the elements on
+  // that PE; the others stay.
+  void hop(int onlyFrom) {
+    if (onlyFrom < 0 || CkMyPe() == onlyFrom) migrateMe((CkMyPe() + 1) % CkNumPes());
+  }
 
-  // -migrateme: after quiescence, with every element present.
-  void verify() { checkStep(); }
+  // -dropmove: equal loads, in the CPU and the GPU term the GPU balancer reads,
+  // so that with every element on PE 0 a balancer moves about half of them.
+  void UserSetLBLoad() {
+    setObjTime(1.0);
+    setObjGPUTime(1.0);
+  }
+
+  // -dropmove: the window is closed before the join, so the move the step
+  // orders for this element is buffered (CkLocRec::recvMigrate), not made.
+  // With wait = 0 the destination does not hold the step for the arrival.
+  void joinStep() {
+    ReadyMigrate(false);
+    if (AtSyncStart(0) != AtSyncStatus::Started)
+      CkAbort("migmanifest: -dropmove: element %d's AtSyncStart(0) joined no step; it needs "
+              "a balancer (+balancer GreedyRefineCentralGPULB) and no +MetaLB", thisIndex);
+    awaitResume();
+  }
+
+  // -dropmove: polls until this PE has resumed the step, then reports the
+  // destination of the move buffered in this element, or -1.
+  void awaitResume() {
+    if (AtSyncStepInFlight()) {
+      CcdCallFnAfter(sendLater, new CkCallback(CkIndex_Elem::awaitResume(), thisProxy[thisIndex]),
+                     1);
+      return;
+    }
+    mainProxy.decided(thisIndex, CkMyPe(), getCkLocRec()->lbOrderedTo);
+  }
+
+  // -dropmove: the buffered move runs when this entry method returns
+  // (CkLocRec::checkBufferedMigration), and under +gpupool is dropped there if
+  // the device has no room for its staging copy.
+  void openWindow() { ReadyMigrate(true); }
+
+  // -migrateme, -dropmove: after quiescence, with every element present.
+  // AtSyncWait hands the finished step back, which calls ResumeFromSync.
+  void verify() {
+    if (dropMove)
+      AtSyncWait();
+    else
+      checkStep();
+  }
 };
 
 // -leave: one branch per PE, called in PE order from PE 0. The ballast is the
 // vendor's allocation (hapiMallocRaw), outside the device pool, never freed.
+// takePool (-dropmove) then also takes pool blocks, also never freed.
 class Ballast : public CBase_Ballast {
   void* block = nullptr;
+  std::vector<void*> poolBlocks;
 
  public:
   Ballast() {}
 
-  void fill(int leaveMB) {
+  void fill(int leaveMB, int takePool) {
     size_t freeBytes = 0, totalBytes = 0;
     hapiCheck(hapiMemGetInfo(&freeBytes, &totalBytes));
     const size_t leave = (size_t)leaveMB << 20;
@@ -275,15 +484,28 @@ class Ballast : public CBase_Ballast {
     }
     CkPrintf("migmanifest: PE %d ballast %zu MB, %zu MB left free on its device\n", CkMyPe(),
              take >> 20, freeBytes >> 20);
+    if (takePool) {
+      // The pool can still hold free blocks, or grow into what -leave left. A
+      // move's staging copy is at least one payload (d_a + d_b), so once
+      // hapiMalloc refuses a block of that size no staging copy fits.
+      const size_t na = (size_t)elemKB * 1024;
+      const size_t payload = na + na / 2;
+      void* p = nullptr;
+      while (hapiMalloc(&p, payload) == hapiSuccess) poolBlocks.push_back(p);
+      hapiCheck(hapiMemGetInfo(&freeBytes, &totalBytes));
+      CkPrintf("migmanifest: PE %d took %zu pool blocks for %zu-byte requests until hapiMalloc "
+               "refused one; %zu MB left free on its device\n", CkMyPe(), poolBlocks.size(),
+               payload, freeBytes >> 20);
+    }
     if (CkMyPe() + 1 < CkNumPes())
-      thisProxy[CkMyPe() + 1].fill(leaveMB);
+      thisProxy[CkMyPe() + 1].fill(leaveMB, takePool);
     else
       mainProxy.ballastDone();
   }
 };
 
-// -migrateme: counts this PE's elements at quiescence. An element whose
-// arrival is held is counted on no PE.
+// -migrateme, -dropmove: counts this PE's elements at quiescence. An element
+// whose arrival is held is counted on no PE.
 class Probe : public CBase_Probe {
  public:
   Probe() {}
@@ -293,6 +515,13 @@ class Probe : public CBase_Probe {
     contribute(sizeof(int), &n, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, present), mainProxy));
   }
+};
+
+// -dropmove: every element starts on PE 0.
+class FirstPeMap : public CBase_FirstPeMap {
+ public:
+  FirstPeMap() {}
+  int procNum(int, const CkArrayIndex&) override { return 0; }
 };
 
 #include "migmanifest.def.h"
