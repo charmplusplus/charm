@@ -5338,8 +5338,13 @@ void CkLocMgr::immigrateGPU(CmiUInt8& id, int& size, char*& data,
   if (recvBuf == nullptr)
   {
     hapiFootprintBegin(nullptr);
-    hapiCheck(hapiMalloc(&recvBuf, (size_t)size));
+    const hapiError_t err = hapiMalloc(&recvBuf, (size_t)size);
     hapiFootprintEnd();
+    if (err != hapiSuccess)
+      CkAbort("PE %d: no device memory for the %d-byte receive buffer of an arriving "
+              "element's device state%s; leave more device memory free, or move fewer "
+              "elements at once.\n",
+              CkMyPe(), size, hapiDevPoolOn() ? " (from the pool, +gpupool)" : "");
   }
   ckLandingDeviceBlocksHeld.fetch_add(1, std::memory_order_relaxed);
   if (ckMigrateArenaMode()) post[0].hapi_stream = ckArrivalStream();

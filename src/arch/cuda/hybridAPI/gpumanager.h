@@ -623,7 +623,10 @@ struct GPUManager {
 
       if (device_buffers_[index] == NULL) {
         // allocate device memory
-        hapiCheck(hapiMalloc((void **)&device_buffers_[index], size));
+        if (hapiMalloc((void **)&device_buffers_[index], size) != hapiSuccess)
+          CmiAbort("HAPI> PE %d: no device memory for a %zu-byte buffer of a work "
+                   "request (hapiEnqueue)%s\n", CmiMyPe(), size,
+                   hapiDevPoolOn() ? " from the pool (+gpupool)" : "");
 
 #ifdef HAPI_DEBUG
         CmiPrintf("[HAPI] allocated buffer %d at %p, time: %.2f, size: %zu\n",
