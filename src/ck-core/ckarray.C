@@ -756,6 +756,7 @@ static int ckinsertIdxHdl;
 void ckinsertIdxFunc(void* m)
 {
   CkInsertIdxMsg* msg = (CkInsertIdxMsg*)m;
+  QdProcess(1);  // matches the QdCreate in ckInsertIdx
   CProxy_ArrayBase ca(msg->_aid);
   ca.ckInsertIdx(msg->m, msg->ctor, msg->onPe, msg->idx);
   CmiFree(msg);
@@ -777,6 +778,10 @@ void CProxy_ArrayBase::ckInsertIdx(CkArrayMessage* m, int ctor, int proposedPe,
     msg->onPe = proposedPe;
     msg->_aid = _aid;
     CmiSetHandler(msg, ckinsertIdxHdl);
+    // Counted like a Charm++ message, so that quiescence waits for it while it is
+    // buffered, and so that lookupGroupAndBufferIfNotThere can count it processed
+    // if the array was destroyed on this PE.
+    QdCreate(1);
     ca = (CkArray*)lookupGroupAndBufferIfNotThere(CkpvAccess(_coreState), (envelope*)msg,
                                                   _aid);
     CkAssert(ca == NULL);

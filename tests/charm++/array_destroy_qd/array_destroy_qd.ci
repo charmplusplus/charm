@@ -1,0 +1,20 @@
+mainmodule array_destroy_qd {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Inserter inserters;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void created();
+    entry void quiet();
+    entry void quietAfterInserts();
+  };
+
+  array [1D] E {
+    entry E();
+  };
+
+  group Inserter {
+    entry Inserter();
+    entry void insertIntoDestroyed(CProxy_E a);
+  };
+};
