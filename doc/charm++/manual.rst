@@ -10709,7 +10709,10 @@ registered.
 that still reads it, and under ``+gpupool`` neither does ``hapiFree``, unlike
 ``cudaFree``: free such a block with ``hapiFreeAsync(ptr, stream)`` instead,
 which holds the block until the work queued on ``stream`` so far has
-completed.
+completed. ``hapiFreeAsync`` is not for a buffer a chare received through
+``pup_buffer_device`` (below): it aborts on a pointer inside the pool block
+the buffer arrived in, and on one at the start of that block it leaves the
+runtime system's record of the block behind.
 
 ``+gpupool`` makes the pool the runtime's own allocation policy as well:
 ``hapiMalloc`` and ``hapiFree`` take and return pool blocks (a pointer that
@@ -10764,7 +10767,10 @@ holding the data or, under ``+gpupool``, a pointer into the pool block the
 migration's device payload arrived in, which then belongs to the chare and is
 not copied again; an empty buffer (``n`` of 0) unpacks as ``nullptr``.
 Either way such a buffer is freed with ``hapiFreeMigratable(ptr)``, never
-``hapiFree``. Device state is not checkpointed: a chare restarted from a
+``hapiFree`` or ``hapiFreeAsync``. Under ``+gpupool``, ``hapiFreeMigratable``
+returns the memory to the pool at once, without waiting for device work that
+still reads the buffer, so the chare first waits for that work (for example
+with ``hapiStreamSynchronize(stream)``). Device state is not checkpointed: a chare restarted from a
 checkpoint finds its ``pup_buffer_device`` pointers set to ``nullptr`` and
 rebuilds that state. The device payload of a migration carries the size of
 every buffer packed, and an unpack that asks for a different buffer, or for
