@@ -5061,6 +5061,10 @@ void CkLocMgr::requestArrival(CmiUInt8 id, int size, int srcPe, int n, CmiUInt8*
     d.largest = std::max(d.largest, (size_t)blocks[k]);
   }
   d.since = CkWallTimer();
+  // Until its grant the element exists nowhere -- packed at the source, not
+  // yet created here -- and no message for it is in flight: counted for
+  // quiescence detection, which would otherwise see none.
+  QdCreate(1);
   heldArrivals.push_back(d);
   admitArrivals();
 }
@@ -5099,7 +5103,10 @@ void CkLocMgr::admitArrivals()
 
 void CkLocMgr::admitArrivalsLoop()
 {
-  // A held arrival is tried again after this long, from the scheduler.
+  // A held arrival is tried again from the scheduler, after 2 ms at first and
+  // twice as long each time it is still held, up to 1 s. Frees, payload
+  // completions and arrivals on this PE try it at once; the timer covers what
+  // they do not see (a pack on another PE of the device, another process).
   auto scheduleRetry = [this]() {
     if (arrivalRetryScheduled) return;
     arrivalRetryScheduled = true;
@@ -5109,7 +5116,8 @@ void CkLocMgr::admitArrivalsLoop()
           m->arrivalRetryScheduled = false;
           m->admitArrivals();
         },
-        this, 2.0);
+        this, arrivalRetryMs);  // milliseconds
+    arrivalRetryMs = std::min(arrivalRetryMs * 2.0, 1000.0);
   };
   // Strictly in arrival order: a large arrival is not starved by smaller ones
   // taking the bytes it waits for.
@@ -5123,15 +5131,14 @@ void CkLocMgr::admitArrivalsLoop()
     // succeeds or fails as it would with no admission check, rather than
     // hanging the job.
     static const double timeout = 120.0;
-    const bool expired = (CkWallTimer() - d.since) > timeout;
-    if (expired && !d.warned)
+    const double waited = CkWallTimer() - d.since;
+    const bool expired = waited > timeout;
+    if (expired)  // printed once: an expired arrival is admitted in this pass
       CkPrintf("[%d] WARNING: admitting a %d-byte migration arrival (+%zu bytes of "
                "element state) after %.0f s without the admission check's guarantee\n",
-               CkMyPe(), d.size, d.footprint, timeout);
-    const size_t need = hapiDevPoolBlockFor((size_t)d.size) + d.footprint;
-    if (!expired && !ckArrivalAdmissible(need, d.largest, &reach, &floor))
-    {
-      const double waited = CkWallTimer() - d.since;
+               CkMyPe(), d.size, d.footprint, waited);
+    // The arrival stays held: reported once per PE, warned once at 30 s.
+    auto hold = [&]() {
       if (!d.reported && arrivalHolds++ == 0)
         CkPrintf("[%d] memory contract: a migration arrival waits for device memory "
                  "(admission check)\n", CkMyPe());
@@ -5146,6 +5153,11 @@ void CkLocMgr::admitArrivalsLoop()
                  CkMyPe(), d.size, d.footprint, waited, reach, floor);
       }
       scheduleRetry();
+    };
+    const size_t need = hapiDevPoolBlockFor((size_t)d.size) + d.footprint;
+    if (!expired && !ckArrivalAdmissible(need, d.largest, &reach, &floor))
+    {
+      hold();
       return;
     }
     // Admissible by bytes: now take the arena and the element's blocks for
@@ -5160,11 +5172,7 @@ void CkLocMgr::admitArrivalsLoop()
       taken = true;
     if (!taken)
     {
-      if (!d.reported && arrivalHolds++ == 0)
-        CkPrintf("[%d] memory contract: a migration arrival waits for device memory "
-                 "(admission check)\n", CkMyPe());
-      d.reported = true;
-      scheduleRetry();
+      hold();
       return;
     }
     if (expired && d.size > 0)
@@ -5181,6 +5189,8 @@ void CkLocMgr::admitArrivalsLoop()
     grantedArrivals[id] = arena;
     if (!set.empty()) arrivalSets[id] = std::move(set);
     heldArrivals.pop_front();
+    QdProcess(1);  // the hold counted in requestArrival
+    arrivalRetryMs = 2.0;
     if (size == 0)
     {
       // Nothing to pull: this grant only reserves the arriving element's
@@ -5269,7 +5279,12 @@ void CkLocMgr::restore(const CkArrayIndex& idx, CmiUInt8 id, PUP::er& p)
   CkLocRec* rec = createLocal(idx, false, false, true);
 
   // Create the new elements as we unpack the message
-  pupElementsFor(p, rec, CkElementCreation_restore);
+  {
+#if CMK_CUDA
+    CkDeviceChargeScope charge(rec);  // device memory the element rebuilds is its own
+#endif
+    pupElementsFor(p, rec, CkElementCreation_restore);
+  }
 
   callMethod(rec, &CkMigratable::ckJustRestored);
 }
@@ -5284,7 +5299,12 @@ void CkLocMgr::resume(const CkArrayIndex& idx, CmiUInt8 id, PUP::er& p, bool not
                               epoch, life);
 
   // Create the new elements as we unpack the message
-  pupElementsFor(p, rec, CkElementCreation_resume, rebuild);
+  {
+#if CMK_CUDA
+    CkDeviceChargeScope charge(rec);  // device memory the element rebuilds is its own
+#endif
+    pupElementsFor(p, rec, CkElementCreation_resume, rebuild);
+  }
 
   callMethod(rec, &CkMigratable::ckJustMigrated);
 }

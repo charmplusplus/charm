@@ -332,7 +332,8 @@ class er {
     pup_buffer_device((void *&)a, nItems, sizeof(T));
   }
   virtual void pup_buffer_device(void *&p, size_t n, size_t itemSize) {
-    (void)p; (void)n; (void)itemSize;
+    (void)n; (void)itemSize;
+    if (isUnpacking()) p = nullptr;
   }
   /// Order this PUP::er's device copies behind the application's own device
   /// work on the buffers it is about to pup. A packing PUP::er records an
