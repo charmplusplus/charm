@@ -43,7 +43,9 @@ clean:
 # -dropmove 1 starts every element on PE 0 and holds the balancer's moves
 # until the elements' safe point; -leave 4 fills the devices before that point,
 # so every move must be dropped and every element stay on PE 0 (the same
-# command with -leave 0 makes the moves). The injection runs, which pass by
+# command with -leave 0 makes the moves); a second step with every window open
+# must then finish within 30 s, which it does not if a drop was not reported to
+# the balancer. The injection runs, which pass by
 # aborting with the right message, are by hand; see migmanifest.C.
 LEAVE_MB = 128
 test: all

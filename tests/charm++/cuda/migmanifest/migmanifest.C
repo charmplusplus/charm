@@ -44,7 +44,8 @@
 // earlier one finds it filled and takes nothing. The ballast is kept until exit,
 // unless -release MS (with -migrateme 1) frees it MS milliseconds after round 0
 // starts. Arrivals held in round 0 are then admitted, so the hold ends in a
-// grant, not in the admission check's timeout. With -oneway the destination
+// grant, not in the admission check's timeout. With -dropmove it is freed
+// after the first step. With -oneway the destination
 // frees nothing a held arrival can use (an arrived element keeps its 16 MB
 // receive block), so without -release such a hold ends only in the timeout.
 //
@@ -62,8 +63,12 @@
 // runs when that entry method returns. At quiescence every element must be
 // present with its bytes intact, and with -leave on PE 0: every move dropped
 // (the runtime prints "a balancer's move is dropped" once per PE). With -leave
-// 0 (the control) every ordered move must be made. One step; needs 2 or more
-// PEs and -kb > 0, and with -leave, +gpupool. The pair:
+// 0 (the control) every ordered move must be made. Then the ballast is freed
+// and every element joins a second step with AtSync(), which must finish within
+// 30 s: a dropped move the balancer was not told of (LBManager::
+// OrderedMoveDropped) leaves its destination waiting for the arrival, and the
+// next step never completes there. Two steps; needs 2 or more PEs and -kb > 0,
+// and with -leave, +gpupool. The pair:
 //   ./migmanifest +pe 2 -n 16 -kb 8192 -dropmove 1 -leave 4 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
 //   ./migmanifest +pe 2 -n 16 -kb 8192 -dropmove 1 -leave 0 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
 //
@@ -107,6 +112,7 @@ class Main : public CBase_Main {
   int misplaced = 0;
   int decidedCount = 0;    // -dropmove: elements that reported after the step resumed
   int ordered = 0;         // -dropmove: elements holding a buffered move then
+  int dropMade = 0;        // -dropmove: the moves the first step made
   std::vector<int> orderedTo; // -dropmove: each element's ordered destination, or -1
   double startTime = 0;
 
@@ -149,13 +155,13 @@ class Main : public CBase_Main {
       if (expectMoves)
         CkAbort("migmanifest: -dropmove checks the moves itself (with -leave all dropped, "
                 "without all made); leave out -expectmoves");
-      if (roundsArg >= 0 && roundsArg != 1)
-        CkAbort("migmanifest: -dropmove runs one balancer step; leave out -rounds");
+      if (roundsArg >= 0 && roundsArg != 2)
+        CkAbort("migmanifest: -dropmove runs two balancer steps; leave out -rounds");
       if (leaveMB > 0 && !hapiDevPoolOn())
         CkAbort("migmanifest: -dropmove 1 with -leave needs +gpupool; only the device pool "
                 "drops a move whose staging copy does not fit at the element's safe point, "
                 "and without it the failed allocation aborts the run");
-      rounds = 1;
+      rounds = 2;
     }
     if (releaseMs > 0 && (!useMigrateMe || leaveMB <= 0))
       CkAbort("migmanifest: -release needs -migrateme 1 and -leave; it frees the ballast "
@@ -216,6 +222,9 @@ class Main : public CBase_Main {
       startRound();
   }
 
+  // -dropmove: the ballast is freed; the second step starts.
+  void ballastReleased() { secondStep(); }
+
   // -dropmove: element `index` reports after its PE resumed the step, which
   // happens after the balancer's moves for that PE's elements were delivered.
   // orderedTo is the destination of the move buffered in it, or -1.
@@ -266,6 +275,22 @@ class Main : public CBase_Main {
     }
   }
 
+  // -dropmove: every element joins a plain AtSync() step after the drops. A
+  // drop the balancer was not told of leaves its destination waiting for the
+  // first step's arrival, and this step never completes there.
+  void secondStep() {
+    CcdCallFnAfter(
+        [](void* self, double) {
+          Main* m = (Main*)self;
+          if (m->round < 2)
+            CkAbort("migmanifest: -dropmove: the step after the drop did not finish in 30 s; "
+                    "a dropped move the balancer was not told of leaves its destination "
+                    "waiting for the arrival");
+        },
+        this, 30000);
+    elemsProxy.iterate();
+  }
+
   void quiet() { probe.count(); }
 
   // The number of elements on all PEs at quiescence.
@@ -279,7 +304,8 @@ class Main : public CBase_Main {
   }
 
   void done(int index, int pe, int ok, int moved) {
-    if ((useMigrateMe || dropMove) && pe != wantPe[index]) {
+    // -dropmove: the second step's moves are the balancer's to choose.
+    if ((useMigrateMe || (dropMove && round == 0)) && pe != wantPe[index]) {
       CkPrintf("migmanifest: element %d is on PE %d after round %d, expected PE %d\n", index,
                pe, round, wantPe[index]);
       misplaced++;
@@ -290,6 +316,24 @@ class Main : public CBase_Main {
     if (++doneCount < nElems) return;
     doneCount = 0;
     CkPrintf("migmanifest: round %d done at %.3f s\n", round, CkWallTimer() - startTime);
+    if (dropMove && round == 0) {
+      if (bad > 0)
+        CkAbort("migmanifest: %d element(s) found wrong device bytes after the drop step", bad);
+      if (misplaced)
+        CkAbort("migmanifest: %d element(s) ended the drop step on the wrong PE", misplaced);
+      if (moves != plannedMoves)
+        CkAbort("migmanifest: -dropmove: %d of the %d ordered moves were made, expected %d",
+                moves, ordered, plannedMoves);
+      dropMade = moves;
+      CkPrintf("migmanifest: -dropmove: %d moves ordered, %d made, %d dropped; next, a step "
+               "with every window open\n", ordered, moves, ordered - moves);
+      round++;
+      if (leaveMB > 0)
+        ballast.releaseAll();
+      else
+        secondStep();
+      return;
+    }
     if (++round < rounds) {
       startRound();
       return;
@@ -303,12 +347,10 @@ class Main : public CBase_Main {
     if (useMigrateMe && moves != plannedMoves)
       CkAbort("migmanifest: %d moves in %d rounds of -migrateme%s, expected %d", moves, rounds,
               oneway ? " -oneway 1" : "", plannedMoves);
-    if (dropMove && moves != plannedMoves)
-      CkAbort("migmanifest: -dropmove: %d of the %d ordered moves were made, expected %d",
-              moves, ordered, plannedMoves);
     if (dropMove)
       CkPrintf("TEST PASSED (-dropmove: %d moves ordered, %d made, %d dropped; every element "
-               "present, device bytes intact)\n", ordered, moves, ordered - moves);
+               "present, device bytes intact; the next step made %d moves)\n", ordered,
+               dropMade, ordered - dropMade, moves - dropMade);
     else
       CkPrintf("TEST PASSED (%d rounds, %d moves, device bytes intact)\n", rounds, moves);
     CkExit();
@@ -470,8 +512,9 @@ class Elem : public CBase_Elem {
 };
 
 // -leave: one branch per PE, called in PE order from PE 0. The ballast is the
-// vendor's allocation (hapiMallocRaw), outside the device pool, never freed.
-// takePool (-dropmove) then also takes pool blocks, also never freed.
+// vendor's allocation (hapiMallocRaw), outside the device pool. takePool
+// (-dropmove) then also takes pool blocks. Freed by release (-release) or
+// releaseAll (-dropmove, after the first step), else kept until exit.
 class Ballast : public CBase_Ballast {
   void* block = nullptr;
   std::vector<void*> poolBlocks;
@@ -525,6 +568,15 @@ class Ballast : public CBase_Ballast {
           CkPrintf("migmanifest: PE %d freed its ballast\n", CkMyPe());
         },
         this, ms);
+  }
+
+  // -dropmove: the raw ballast and the pool blocks go, on every PE.
+  void releaseAll() {
+    if (block != nullptr) hapiCheck(hapiFreeRaw(block));
+    block = nullptr;
+    for (void* p : poolBlocks) hapiCheck(hapiFree(p));
+    poolBlocks.clear();
+    contribute(CkCallback(CkReductionTarget(Main, ballastReleased), mainProxy));
   }
 };
 

@@ -11,6 +11,7 @@ mainmodule migmanifest {
     entry Main(CkArgMsg*);
     entry [reductiontarget] void built(int n, int pes[n]);
     entry void ballastDone();
+    entry [reductiontarget] void ballastReleased();
     entry void decided(int index, int pe, int orderedTo);
     entry void quiet();
     entry [reductiontarget] void present(int n);
@@ -31,6 +32,7 @@ mainmodule migmanifest {
     entry Ballast();
     entry void fill(int leaveMB, int takePool);
     entry void release(int ms);
+    entry void releaseAll();
   };
 
   group Probe {
