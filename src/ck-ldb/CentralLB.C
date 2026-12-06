@@ -5,12 +5,14 @@
 /*@{*/
 
 #include <algorithm>
+#include <string>
 #include <charm++.h>
 #include "ck.h"
 #include "envelope.h"
 #include "CentralLB.h"
 #include "LBSimulation.h"
 #include "LBOffThread.h"
+#include "LBMemoryContract.h"
 
 #if CMK_CUDA
 #include "hapi.h"
@@ -113,6 +115,16 @@ static inline int broadcastThreshold() { return _lb_args.scatterThreshold(); }
 
 static void getPredictedLoadWithMsg(BaseLB::LDStats* stats, int count, 
 		             LBMigrateMsg *, LBInfo &info, int considerComm);
+
+#if !CMK_CUDA
+// +LBTestDevices k on a build without GPUs: PE pe's device as the strategies
+// see it, k groups of consecutive PEs; no device (-1) without the option.
+static inline uint64_t testDeviceOf(int pe)
+{
+  const int k = _lb_args.testDevices();
+  return k > 0 ? (uint64_t)((long long)pe * k / CkNumPes()) : (uint64_t)-1;
+}
+#endif
 
 void CentralLB::initLB(const CkLBOptions &opt)
 {
@@ -416,8 +428,12 @@ void CentralLB::BuildStatsMsg()
   msg->pe_speed = myspeed;
 #endif
 #if CMK_CUDA
-  msg->gpu_device_id = hapiMyDevice();
+  msg->gpu_device_id = hapiMyDeviceKey();
   msg->gpu_total_sms = hapiMyDeviceTotalSMs();
+  // Device memory for the memory contract, combined per device by
+  // LBMemoryModel: the device is shared by the processes on it.
+  hapiLBDeviceMemory(&msg->gpu_mem_remaining, &msg->gpu_comm_free,
+                     &msg->gpu_ipc_slots, &msg->gpu_ipc_dests);
 #endif
 
   DEBUGF(("Processor %d Total time (wall,cpu) = %f %f Idle = %f Bg = %f %f\n", CkMyPe(),msg->total_walltime,msg->total_cputime,msg->idletime,msg->bg_walltime,msg->bg_cputime));
@@ -489,7 +505,11 @@ void CentralLB::Migrated(int waitBarrier)
   else {
     future_migrates_completed ++;
     DEBUGF(("[%d] An object migrated with no barrier! %d expected: %d\n",CkMyPe(),future_migrates_completed,future_migrates_expected));
-    if (future_migrates_completed == future_migrates_expected)  {
+    // Under batched execution such arrivals are made only in the last batch
+    // (batchDecision); one that lands before this PE has that batch's message
+    // is counted here and checked by ResumeClients.
+    if (lbCurBatch == lbCurNBatches - 1 &&
+        future_migrates_completed == future_migrates_expected)  {
 	CheckMigrationComplete();
     }
   }
@@ -561,6 +581,12 @@ void CentralLB::depositData(CLBStatsMsg *m)
 #if CMK_CUDA
   procStat.gpu_device_id = m->gpu_device_id;
   procStat.gpu_total_sms = m->gpu_total_sms;
+  procStat.gpu_mem_remaining = m->gpu_mem_remaining;
+  procStat.gpu_comm_free = m->gpu_comm_free;
+  procStat.gpu_ipc_slots = m->gpu_ipc_slots;
+  procStat.gpu_ipc_dests = m->gpu_ipc_dests;
+#else
+  procStat.gpu_device_id = testDeviceOf(pe);
 #endif
 
   //procStat.utilization = 1.0;
@@ -640,6 +666,12 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
 #if CMK_CUDA
       procStat.gpu_device_id = m->gpu_device_id;
       procStat.gpu_total_sms = m->gpu_total_sms;
+      procStat.gpu_mem_remaining = m->gpu_mem_remaining;
+      procStat.gpu_comm_free = m->gpu_comm_free;
+      procStat.gpu_ipc_slots = m->gpu_ipc_slots;
+      procStat.gpu_ipc_dests = m->gpu_ipc_dests;
+#else
+      procStat.gpu_device_id = testDeviceOf(pe);
 #endif
       //procStat.utilization = 1.0;
       procStat.available = true;
@@ -812,6 +844,8 @@ void CentralLB::ApplyDecision() {
   CpdHandleLBMessage(&migrateMsg);
 #endif
   
+  migrateMsg = batchDecision(migrateMsg);
+
   LBManagerObj()->get_avail_vector(migrateMsg->avail_vector);
   migrateMsg->next_lb = LBManagerObj()->new_lbbalancer();
 
@@ -821,24 +855,132 @@ void CentralLB::ApplyDecision() {
 //  calculate predicted load
 //  very time consuming though, so only happen when debugging is on
   if (_lb_args.printSummary()) {
+      // A batched step's message carries only batch 0's moves: the summary is
+      // of the whole decision, and every batch carries the expected loads, the
+      // last one included, which ends the step.
+      const bool batched = migrateMsg->lb_nbatches > 1;
+      LBMigrateMsg* whole = batched ? createMigrateMsg(statsData) : migrateMsg;
       LBInfo info(clients);
         // not take comm data
-      getPredictedLoadWithMsg(statsData, clients, migrateMsg, info, 0);
+      getPredictedLoadWithMsg(statsData, clients, whole, info, 0);
       LBRealType mLoad, mCpuLoad, totalLoad;
       info.getSummary(mLoad, mCpuLoad, totalLoad);
       int nmsgs, nbytes;
       statsData->computeNonlocalComm(nmsgs, nbytes);
       CkPrintf("[%d] Load Summary (after LB): max (with bg load): %f max (obj only): %f average: %f at step %d nonlocal: %d msgs %.2fKB useMem: %.2fKB.\n", CkMyPe(), mLoad, mCpuLoad, totalLoad/clients, step(), nmsgs, 1.0*nbytes/1024, (1.0*useMem())/1024);
-      for (int i=0; i<clients; i++)
-        migrateMsg->expectedLoad[i] = info.peLoads[i];
+      if (batched) delete whole;
+      for (LBMigrateMsg* m : batched ? lbBatchMsgs : std::vector<LBMigrateMsg*>{migrateMsg})
+        for (int i=0; i<clients; i++)
+          m->expectedLoad[i] = info.peLoads[i];
   }
 
   DEBUGF(("[%d]calling recv migration\n",CkMyPe()));
 
-  // +LBPeerDecision (forced on by +LBAsync) sends each PE only the moves it is
-  // the source of, plus its own arrival counts, down a tree, instead of
-  // broadcasting the whole decision to everyone. Up to broadcastThreshold() PEs
-  // InitiateScatter broadcasts anyway.
+  sendDecision(migrateMsg);
+  // Zero out data structures for next cycle
+  // CkPrintf("zeroing out data\n");
+  statsData->clear();
+  stats_msg_count=0;
+#endif
+}
+
+// Batched execution: the step's moves run in batches, one after another. The
+// memory contract splits a step whose moves the devices cannot stage at once
+// (LBBatchPlanner); +LBForceBatches k splits any step into k, for tests. An
+// arrival the barrier does not hold for (AtSync(0), AtSyncStart(0)) is made
+// only in the last batch: its move can wait for the step to resume -- a TCharm
+// thread departs only where it calls allow_migrate -- so no batch boundary
+// waits for one. One batch takes the message as it is; with more, this PE
+// keeps one message per batch, sends the first and releases each next one
+// from ReleaseNextBatch.
+LBMigrateMsg* CentralLB::batchDecision(LBMigrateMsg* migrateMsg)
+{
+#if CMK_LBDB_ON
+  LDStats* stats = statsData;
+  const int n = (int)stats->objData.size();
+  std::vector<int> batchOf;
+  int nBatches = 1, refused = 0;
+#if CMK_CUDA
+  // Under +LBAsync the application's sends share the communication buffers
+  // during the step, so a batch is held to the margin there too.
+  nBatches = LBBatchPlanner::plan(stats, batchOf, &refused, 0.95, nullptr,
+                                  _lb_args.lbAsync() ? 0.95 : 1.0);
+#endif
+  const int forced = _lb_args.forceBatches();
+  if (forced > 1) {
+    nBatches = forced;
+    batchOf.assign(n, 0);
+    int k = 0;
+    for (int i = 0; i < n; i++)
+      if (stats->to_proc[i] != stats->from_proc[i])
+        batchOf[i] = stats->objData[i].asyncArrival ? forced - 1 : (k++ % forced);
+  }
+  if (nBatches == 1) {
+    if (refused > 0) {
+      // The planner took moves back; the message must not carry them.
+      delete migrateMsg;
+      migrateMsg = createMigrateMsg(stats);
+    }
+    return migrateMsg;
+  }
+
+  int nMoves = 0, nAsyncLast = 0, nAsyncEarlier = 0;
+  std::vector<int> perBatch(nBatches, 0);
+  for (int i = 0; i < n; i++)
+    if (stats->to_proc[i] != stats->from_proc[i])
+    {
+      nMoves++;
+      if (stats->objData[i].asyncArrival) (batchOf[i] == nBatches - 1 ? nAsyncLast : nAsyncEarlier)++;
+      if (batchOf[i] >= 0 && batchOf[i] < nBatches) perBatch[batchOf[i]]++;
+    }
+  if (_lb_args.debug())
+  {
+    std::string counts;
+    for (int k = 0; k < nBatches; k++)
+      counts += (k ? "/" : "") + std::to_string(perBatch[k]);
+    CkPrintf("CharmLB> %s: executing this step's %d migrations in %d batches (%s), "
+             "%d asynchronous arrival(s) in the last and %d in earlier ones\n",
+             lbname, nMoves, nBatches, counts.c_str(), nAsyncLast, nAsyncEarlier);
+  }
+  std::vector<int> savedTo = stats->to_proc;
+  lbBatchMsgs.clear();
+  for (int k = 0; k < nBatches; k++) {
+    for (int i = 0; i < n; i++)
+      if (savedTo[i] != stats->from_proc[i] && batchOf[i] != k)
+        stats->to_proc[i] = stats->from_proc[i];
+      else
+        stats->to_proc[i] = savedTo[i];
+    LBMigrateMsg* bm = createMigrateMsg(stats);
+    bm->lb_batch = k;
+    bm->lb_nbatches = nBatches;
+    bm->lb_batch_pe = CkMyPe();
+    LBManagerObj()->get_avail_vector(bm->avail_vector);
+    bm->next_lb = LBManagerObj()->new_lbbalancer();
+    lbBatchMsgs.push_back(bm);
+  }
+  stats->to_proc = savedTo;
+  delete migrateMsg;
+  lbNextBatch = 1;
+  return lbBatchMsgs[0];
+#else
+  return migrateMsg;
+#endif
+}
+
+void CentralLB::t_LoadBalance()
+{
+    LoadBalance();
+}
+
+// Ship one decision message to every PE -- the send tail shared by the
+// normal path and batched release.
+//
+// +LBPeerDecision (forced on by +LBAsync) sends each PE only the moves it is
+// the source of, plus its own arrival counts, down a tree, instead of
+// broadcasting the whole decision to everyone. Up to broadcastThreshold() PEs
+// InitiateScatter broadcasts anyway.
+void CentralLB::sendDecision(LBMigrateMsg* migrateMsg)
+{
 #if CMK_SCATTER_LB_RESULTS
   const bool scatter = true;
 #else
@@ -848,16 +990,39 @@ void CentralLB::ApplyDecision() {
     InitiateScatter(migrateMsg);
   else
     thisProxy.ReceiveMigration(migrateMsg);
-  // Zero out data structures for next cycle
-  // CkPrintf("zeroing out data\n");
-  statsData->clear();
-  stats_msg_count=0;
-#endif
 }
 
-void CentralLB::t_LoadBalance()
+// A batch has landed on this PE once its arrivals are in (MigrationDoneImpl)
+// and, on a GPU build, the payloads this process staged have been read and
+// freed (ckStagedDeviceBlocks) and the landing blocks it posted have been
+// unpacked and freed (ckLandingDeviceBlocks): the next batch is planned on the
+// memory they hold. No arrival the barrier does not hold for is made before the last
+// batch (batchDecision). Then this PE's share goes to the PE that holds the
+// batches -- the one that decided, which need not be the next balancer PE.
+void CentralLB::batchLanded(void* lbp)
 {
-    LoadBalance();
+  CentralLB* lb = (CentralLB*)lbp;
+#if CMK_CUDA
+  if (ckStagedDeviceBlocks() > 0 || ckLandingDeviceBlocks() > 0) {
+    CcdCallOnCondition(CcdSCHEDLOOP, batchLanded, lbp);
+    return;
+  }
+#endif
+  lb->contribute(CkCallback(CkReductionTarget(CentralLB, ReleaseNextBatch),
+                            lb->thisProxy[lb->lbBatchPe]));
+}
+
+// Reduction target on the PE that holds the batches (lb_batch_pe): the
+// previous batch has completed on every PE, so release the next one. The final batch flows into the normal
+// MigrationDone path, which resumes clients.
+void CentralLB::ReleaseNextBatch()
+{
+#if CMK_LBDB_ON
+  if (lbNextBatch >= (int)lbBatchMsgs.size()) return;
+  LBMigrateMsg* m = lbBatchMsgs[lbNextBatch++];
+  if (lbNextBatch >= (int)lbBatchMsgs.size()) lbBatchMsgs.clear();
+  sendDecision(m);
+#endif
 }
 
 void CentralLB::InitiateScatter(LBMigrateMsg *msg) {
@@ -876,6 +1041,9 @@ void CentralLB::InitiateScatter(LBMigrateMsg *msg) {
   LBScatterMsg *rightMsg = new (CkNumPes() - middlePe, CkNumPes() - middlePe, msg->n_moves)
     LBScatterMsg(middlePe, CkNumPes() - 1);
   leftMsg->next_lb = rightMsg->next_lb = msg->next_lb;
+  leftMsg->lb_batch = rightMsg->lb_batch = msg->lb_batch;
+  leftMsg->lb_nbatches = rightMsg->lb_nbatches = msg->lb_nbatches;
+  leftMsg->lb_batch_pe = rightMsg->lb_batch_pe = msg->lb_batch_pe;
 
   int *migrateTally = new int[CkNumPes()];
   memset(migrateTally, 0, CkNumPes() * sizeof(int));
@@ -937,6 +1105,9 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
         // TODO: multicast without allocating new message each time
         LBScatterMsg *msgCopy = new (numPesInSpan, numPesInSpan, msg->numMigrates)
           LBScatterMsg(msg->firstPeInSpan, msg->lastPeInSpan);
+        msgCopy->lb_batch = msg->lb_batch;
+        msgCopy->lb_nbatches = msg->lb_nbatches;
+        msgCopy->lb_batch_pe = msg->lb_batch_pe;
         msgCopy->numMigrates = msg->numMigrates;
         msgCopy->next_lb = msg->next_lb;
         memcpy(msgCopy->numMigratesPerPe, msg->numMigratesPerPe,
@@ -961,6 +1132,9 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
         new (numPesInRightSpan, numPesInRightSpan, leftMsg->numMigrates)
         LBScatterMsg(middlePe, leftMsg->lastPeInSpan);
       rightMsg->next_lb = leftMsg->next_lb;
+      rightMsg->lb_batch = leftMsg->lb_batch;
+      rightMsg->lb_nbatches = leftMsg->lb_nbatches;
+      rightMsg->lb_batch_pe = leftMsg->lb_batch_pe;
       leftMsg->numMigrates = 0;
       leftMsg->lastPeInSpan = middlePe - 1;
       for (int i = 0; i < numMigrates; i++) {
@@ -1140,9 +1314,24 @@ void CentralLB::ProcessMigrationDecision() {
   // ProcessReceiveMigration ever derives from the full move list. Every
   // destination has them before any source moves anything: this runs from the
   // reduction in ReceiveMigration, which every PE reaches first.
+  //
+  // Under batched execution (the memory contract's I-batch) the arrivals the
+  // barrier does not hold for are all in the last batch (batchDecision), so
+  // no boundary waits for one; they are counted over the whole step, and the
+  // end of the step waits for the total (Migrated).
+  lbCurBatch = m->lb_batch;
+  lbCurNBatches = m->lb_nbatches;
+  lbBatchPe = m->lb_batch_pe;
+#if CMK_CUDA
+  // Each batch starts with the whole communication buffer
+  // (LBMemoryContract.h): the previous batch's copies were all read before
+  // it landed, so their blocks go back before this PE's moves start.
+  if (m->lb_batch > 0) hapiReclaimCommBuffer();
+#endif
   const int myIdx = CkMyPe() - m->firstPeInSpan;
   migrates_expected = m->numMigratesPerPe[myIdx];
-  future_migrates_expected = m->numFutureMigratesPerPe[myIdx];
+  future_migrates_expected = (m->lb_batch == 0 ? 0 : future_migrates_expected)
+                             + m->numFutureMigratesPerPe[myIdx];
   cur_ld_balancer = m->next_lb;
 
   for(int i = 0; i < m->numMigrates; i++) {
@@ -1182,13 +1371,24 @@ void CentralLB::ProcessReceiveMigration()
         LBMigrateMsg *m = storedMigrateMsg;
         CmiAssert(m!=NULL);
 
+  lbCurBatch = m->lb_batch;
+  lbCurNBatches = m->lb_nbatches;
+  lbBatchPe = m->lb_batch_pe;
+#if CMK_CUDA
+  // Each batch starts with the whole communication buffer
+  // (LBMemoryContract.h): the previous batch's copies were all read before
+  // it landed, so their blocks go back before this PE's moves start.
+  if (m->lb_batch > 0) hapiReclaimCommBuffer();
+#endif
+
   if (_lb_args.debug() > 1) 
     if (CkMyPe()%1024==0) CmiPrintf("[%d] Starting ReceiveMigration step %d at %f\n",CkMyPe(),step(), CmiWallTimer());
 
   for (i=0; i<CkNumPes(); i++) lbmgr->lastLBInfo.expectedLoad[i] = m->expectedLoad[i];
   CmiAssert(migrates_expected <= 0 || migrates_completed == migrates_expected);
   migrates_expected = 0;
-  future_migrates_expected = 0;
+  // Counted over all the batches of a step; see ProcessMigrationDecision.
+  if (m->lb_batch == 0) future_migrates_expected = 0;
   for(i=0; i < m->n_moves; i++) {
     MigrateInfo& move = m->moves[i];
     const int me = CkMyPe();
@@ -1326,6 +1526,35 @@ void CentralLB::MigrationDoneImpl (int balancing)
 {
 
 #if CMK_LBDB_ON
+  // Batch boundary, not the end of the step: reset the arrival accounting
+  // and, once the batch has landed here (batchLanded), tell the PE that holds
+  // the batches to release the next one. The clients are not resumed (under
+  // +LBAsync they keep running, as through the rest of the step); loads, step
+  // counters and callbacks are untouched until the final batch flows through
+  // below.
+  if (lbCurBatch < lbCurNBatches - 1) {
+    migrates_completed = 0;
+    migrates_expected = -1;
+    batchLanded(this);
+    return;
+  }
+  lbCurBatch = 0;
+  lbCurNBatches = 1;
+#if CMK_CUDA
+  if (_lb_args.debug() > 0 && CkMyRank() == 0)
+  {
+    // Taken when rank 0's moves are done, which can be before other PEs of
+    // this process have made the sends their emigrations queued: those count
+    // in the next report.
+    const int fellBack = CkRdmaDeviceTakeCommFallbacks();
+    if (fellBack > 0)
+      CkPrintf("CharmLB> process %d: %d device send(s) went by RDMA since this process's "
+               "previous report, the communication buffer or the sender's IPC event slots "
+               "being full\n",
+               CkMyNode(), fellBack);
+  }
+#endif
+
   migrates_completed = 0;
   migrates_expected = -1;
   // clear load stats
@@ -1512,6 +1741,26 @@ void CentralLB::strategyCompute(LDStats* stats)
 
   work(stats);
 
+#if CMK_CUDA
+  // Memory contract: every strategy's output passes through the verifier,
+  // memory-aware or not. Moves that would overfill a device are refused (the
+  // object stays where it is, which is always feasible). MetisLB plans with
+  // the same capacities as a constraint, so only what its tolerance leaves
+  // over is refused.
+  {
+    std::vector<ContractVerifier::Move> cvMoves;
+    for (int i = 0; i < (int)stats->objData.size(); i++) {
+      if (!stats->objData[i].migratable) continue;
+      if (stats->to_proc[i] == stats->from_proc[i]) continue;
+      ContractVerifier::Move m;
+      m.obj = i;
+      m.fromPe = stats->from_proc[i];
+      m.toPe = &stats->to_proc[i];
+      cvMoves.push_back(m);
+    }
+    ContractVerifier::verifyAndRepair(stats, cvMoves, 0.95, nullptr);
+  }
+#endif
 
   if ((_lb_args.debug()>2) && (CkMyPe() == cur_ld_balancer))  {
     CkPrintf("CharmLB> Obj Map:\n");
@@ -1740,6 +1989,27 @@ void CentralLB::simulationRead() {
   CkExit();
 }
 
+// Which device fields this build's statistics carry, as a dump of format 4
+// records it: 0 none, a build without a GPU; 2 a GPU build's, the device
+// memory with ProcStats::gpu_ipc_dests. 1 was a GPU layout without
+// gpu_ipc_dests, which no build reads.
+#if CMK_GPU
+static const int kLBDumpGpuLayout = 2;
+#else
+static const int kLBDumpGpuLayout = 0;
+#endif
+
+static const char* lbDumpLayoutName(int layout)
+{
+  switch (layout)
+  {
+    case 0: return "a build without a GPU";
+    case 1: return "a GPU build of an earlier layout, without gpu_ipc_dests";
+    case 2: return "a GPU build";
+    default: return "an unknown layout";
+  }
+}
+
 void CentralLB::readStatsMsgs(const char* filename) 
 {
 #if CMK_LBDB_ON
@@ -1774,6 +2044,15 @@ void CentralLB::readStatsMsgs(const char* filename)
       CkAbort("LB> %s is LB format %d; this build reads formats up to %d\n",
               filename, _lb_args.lbversion(), LB_FORMAT_VERSION);
   }
+  // A GPU build's statistics carry device fields a build without a GPU does
+  // not have; from format 4 on the dump says which kind wrote it.
+  if (_lb_args.lbversion() > 3) {
+    int gpuLayout = 0;
+    p|gpuLayout;
+    if (gpuLayout != kLBDumpGpuLayout)
+      CkAbort("LB> %s was written by %s; this build is %s\n", filename,
+              lbDumpLayoutName(gpuLayout), lbDumpLayoutName(kLBDumpGpuLayout));
+  }
   p|stats_msg_count;
 
   CmiPrintf("readStatsMsgs for %d pes starts ... \n", stats_msg_count);
@@ -1804,6 +2083,10 @@ void CentralLB::writeStatsMsgs(const char* filename)
   p((char *)&machInfo, sizeof(machInfo));	// machine info
 
   p|_lb_args.lbversion();		// write version number
+  if (_lb_args.lbversion() > 3) {
+    int gpuLayout = kLBDumpGpuLayout;
+    p|gpuLayout;
+  }
   p|stats_msg_count;
   statsData->pup(p);
 
@@ -1887,6 +2170,10 @@ void CLBStatsMsg::pup(PUP::er &p) {
 #if CMK_CUDA
   p|gpu_device_id;
   p|gpu_total_sms;
+  p|gpu_mem_remaining;
+  p|gpu_comm_free;
+  p|gpu_ipc_slots;
+  p|gpu_ipc_dests;
 #endif
   p|total_walltime;
   p|idletime;

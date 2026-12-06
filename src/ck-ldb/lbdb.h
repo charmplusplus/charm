@@ -6,6 +6,9 @@
 #ifndef LBDBH_H
 #define LBDBH_H
 
+/* First: reconverse's converse.h does not pull in conv-mach-opt.h, and the
+   CMK_GPU / CMK_CUDA tests below must see the build options. */
+#include "conv-mach-opt.h"
 #include "converse.h"
 #include "charm.h"
 #include "middle.h"
@@ -237,7 +240,7 @@ struct LBKernelRecord {
 struct LDObjData {
   LDObjHandle handle;
   LBRealType wallTime;
-#if CMK_CUDA
+#if CMK_GPU
   // SM-utilization-normalized GPU load, in seconds of whole-device occupancy.
   // Computed in-process by hapiNormalizeCuptiLoads before the stats are sent.
   LBRealType gpuTime;
@@ -256,7 +259,7 @@ struct LDObjData {
   // An encoded approximation of the amount of data the object would pack;
   // call pup_decodeSize(pupSize) to get the actual approximate value
   CmiUInt2 pupSize;
-#if CMK_CUDA
+#if CMK_GPU
   // Device bytes the object would pack, exactly rather than encoded: a device
   // buffer is sized in megabytes where pupSize's approximation is tuned for
   // host state, and a balancer weighing a migration against free device memory
@@ -428,7 +431,7 @@ inline void LBObjUserData::pup(PUP::er &p) {
 inline void LDObjData::pup(PUP::er &p) {
   p|handle;
   p|wallTime;
-#if CMK_CUDA
+#if CMK_GPU
   p|gpuTime;
 #endif
 #if CMK_LB_CPUTIMER
@@ -446,7 +449,7 @@ inline void LDObjData::pup(PUP::er &p) {
   }
 #endif
   p|pupSize;
-#if CMK_CUDA
+#if CMK_GPU
   p|gpuPupSize;
 #endif
 }

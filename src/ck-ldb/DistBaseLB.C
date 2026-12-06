@@ -7,6 +7,12 @@
 #include "DistBaseLB.h"
 #include "DistBaseLB.def.h"
 
+#if CMK_CUDA
+#include "hapi.h"
+#include "gpumanager.h"
+CsvExtern(GPUManager, gpu_manager);
+#endif
+
 #define  DEBUGF(x)      // CmiPrintf x;
 
 void DistBaseLB::barrierDone() {
@@ -43,6 +49,36 @@ void DistBaseLB::barrierDone() {
     }
   }
 
+#if CMK_CUDA
+  // Turn the CUPTI kernel timeline into a per-object GPU load before
+  // AssembleStats copies object data out of the LB database, as
+  // CentralLB::InvokeLB does; without it LDObjData::gpuTime is zero for every
+  // distributed strategy, and a device-bound application's load is invisible
+  // because the host only enqueues kernels.
+  //
+  // Built by the LAST PE of the process to get here, not the first: this
+  // barrier fires when this PE's own objects are at AtSync, but the records
+  // are shared by the whole process, and a drain by the first arrival drops
+  // every kernel the other PEs' objects were still finishing. The earlier
+  // arrivals continue from gpuLoadsReady.
+  if (!hapiCuptiArrive((uint64_t)step(), CkNodeSize(CkMyNode()))) return;
+  hapiPrepareCuptiLoads();
+  const int first = CkNodeFirst(CkMyNode());
+  for (int r = 0; r < CkNodeSize(CkMyNode()); r++)
+    thisProxy[first + r].gpuLoadsReady();
+#else
+  gpuLoadsReady();
+#endif
+#endif
+}
+
+// The round's GPU loads exist (or there are none to build): copy this PE's
+// share out, assemble its stats and start the strategy.
+void DistBaseLB::gpuLoadsReady() {
+#if CMK_LBDB_ON
+#if CMK_CUDA
+  lbmgr->SetObjGPULoad(CsvAccess(gpu_manager).cupti_obj_norm_load_);
+#endif
   AssembleStats();
   thisProxy[CkMyPe()].LoadBalance();
 #endif
@@ -228,6 +264,11 @@ void DistBaseLB::MigrationDone(int balancing) {
   // Increment to next step
   lbmgr->incStep();
   lbmgr->ClearLoads();
+#if CMK_CUDA
+  // Every PE of the process read this round's GPU loads before its strategy
+  // started (gpuLoadsReady), so the next round can build its own.
+  if (CkMyRank() == 0) hapiCuptiRoundOver();
+#endif
 
   // if sync resume invoke a barrier
   if (balancing && _lb_args.syncResume()) {

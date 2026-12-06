@@ -41,6 +41,13 @@ void hapiRefreshTopologyCache();
 
 inline int CmiMyNodeRankLocal() { return CpvAccess(my_node_rank_local); }
 
+// Under +gpushm: returns to dm's communication buffer every block a receiver
+// has finished reading, and frees its IPC event slot. Covers the calling PE's
+// slots, or with all_pes those of every PE of this process on dm's device: a
+// block goes back only when a PE looks, and the PE that sent it may not send
+// again soon. The caller holds dm->lock in an SMP build.
+void hapiReclaimCommBlocks(DeviceManager* dm, bool all_pes);
+
 // Initial size of the user-addressed portion of host/device buffer arrays;
 // the system-addressed portion of host/device buffer arrays (used when there
 // is no need to share buffers between work requests) will be equivalant in size.

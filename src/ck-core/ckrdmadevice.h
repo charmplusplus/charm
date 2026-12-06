@@ -104,6 +104,10 @@ void CkRdmaDeviceRecvHandler(void* data);
 void CkRdmaDeviceRecvHandler(void* data, void* msg);
 void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrSizes, CkDeviceBufferPost *postStructs);
 void CkRdmaDeviceOnSender(int dest_pe, int numops, CkDeviceBuffer** buffers);
+// How many device sends of this process went by RDMA because the
+// communication buffer or the sending PE's IPC event slots were full
+// (+gpushm), since the last call.
+int CkRdmaDeviceTakeCommFallbacks();
 
 extern "C" {
   /* implementations arrive with stage 9.2 (reconverse D2D in ckrdmadevice.C);

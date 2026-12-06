@@ -36,6 +36,12 @@ on:
       # ckdevicechannel.h includes ckpersistent.h, which declares CkMem and CkPutOpts.
       - 'src/ck-core/ckpersistent*'
       - 'src/conv-core/conv-rdmadevice.*'
+      # The load balancers' device paths (the memory contract, batched moves,
+      # the device loads) and the migration of device state are compiled only
+      # here.
+      - 'src/ck-ldb/**'
+      - 'src/ck-core/cklocation.*'
+      - 'tests/charm*/load_balancing/**'
       # ckrdma.C routes device (D2D) completions, and xi-Parameter.C emits the
       # sender-side device call, so both can break the device path on their own.
       - 'src/ck-core/ckrdma.*'
@@ -85,6 +91,12 @@ on:
       # ckdevicechannel.h includes ckpersistent.h, which declares CkMem and CkPutOpts.
       - 'src/ck-core/ckpersistent*'
       - 'src/conv-core/conv-rdmadevice.*'
+      # The load balancers' device paths (the memory contract, batched moves,
+      # the device loads) and the migration of device state are compiled only
+      # here.
+      - 'src/ck-ldb/**'
+      - 'src/ck-core/cklocation.*'
+      - 'tests/charm*/load_balancing/**'
       # ckrdma.C routes device (D2D) completions, and xi-Parameter.C emits the
       # sender-side device call, so both can break the device path on their own.
       - 'src/ck-core/ckrdma.*'
@@ -292,6 +304,12 @@ jobs:
         # payload travels on.
         run: |
           make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/gpumigrate \
+            OPTS="-g"
+      - name: memcontract compiles
+        # The memory contract's verifier and batch planner, which only a GPU
+        # build compiles; running it needs a device.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/load_balancing/memcontract \
             OPTS="-g"
       - name: charm4py libcharm.so link line
         # charmc links libcharm.so under -whole-archive, so a static CUDA
