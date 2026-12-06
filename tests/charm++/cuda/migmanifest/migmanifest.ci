@@ -30,6 +30,7 @@ mainmodule migmanifest {
   group Ballast {
     entry Ballast();
     entry void fill(int leaveMB, int takePool);
+    entry void release(int ms);
   };
 
   group Probe {

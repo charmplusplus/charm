@@ -37,7 +37,9 @@ clean:
 # and checks at quiescence that none is missing; with -leave the devices are
 # first filled until LEAVE_MB megabytes are free, so arrivals wait in the
 # admission check, and -oneway 1 moves only one PE's elements per round, so the
-# destination sends nothing and the two devices cannot wait on each other.
+# destination sends nothing and the two devices cannot wait on each other;
+# -release 2000 frees the ballast 2 s into round 0, so the held arrivals are
+# then admitted (quiescence detected during the hold fails the run).
 # -dropmove 1 starts every element on PE 0 and holds the balancer's moves
 # until the elements' safe point; -leave 4 fills the devices before that point,
 # so every move must be dropped and every element stay on PE 0 (the same
@@ -52,5 +54,5 @@ test: all
 	./$(TARGET) +pe 2 -n 16 -kb 8192 +balancer GreedyRefineCentralGPULB
 	./$(TARGET) +pe 2 -n 16 -kb 8192 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
 	./$(TARGET) +pe 2 -n 16 -kb 8192 -migrateme 1 +gpupool +gpupoolsize 16
-	./$(TARGET) +pe 2 -n 16 -kb 8192 -migrateme 1 -oneway 1 -leave $(LEAVE_MB) +gpupool +gpupoolsize 16
+	./$(TARGET) +pe 2 -n 16 -kb 8192 -migrateme 1 -oneway 1 -rounds 1 -leave $(LEAVE_MB) -release 2000 +gpupool +gpupoolsize 16
 	./$(TARGET) +pe 2 -n 16 -kb 8192 -dropmove 1 -leave 4 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16

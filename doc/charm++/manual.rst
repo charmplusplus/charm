@@ -10741,7 +10741,9 @@ A move needs device memory beyond the chare's own state: at its source, a
 staging block the size of its device payload (rounded up to a power of two
 under ``buddy``), taken when it packs and held until the destination has read
 it; at its destination, a receive buffer of that size and the chare's blocks,
-held until the unpack. The moves a step orders off a device pack at once, so
+held until the unpack. A chare that takes a buffer with ``pup_buffer_device``
+keeps the whole receive buffer as its storage, including the bytes of the
+buffers it copied out. The moves a step orders off a device pack at once, so
 the device needs a staging block for each of them. A source with no room for
 one aborts with a message, except for a balancer's move left for its chare's
 next safe point (the chare was not ready to migrate when the move was

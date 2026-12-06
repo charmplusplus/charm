@@ -41,7 +41,12 @@
 // allocation outside the device pool until only MB megabytes are free, so that
 // arrivals have to wait in the admission check for the memory departures free.
 // The PEs take it one after another, so a PE that shares a device with an
-// earlier one finds it filled and takes nothing. The ballast is kept until exit.
+// earlier one finds it filled and takes nothing. The ballast is kept until exit,
+// unless -release MS (with -migrateme 1) frees it MS milliseconds after round 0
+// starts. Arrivals held in round 0 are then admitted, so the hold ends in a
+// grant, not in the admission check's timeout. With -oneway the destination
+// frees nothing a held arrival can use (an arrived element keeps its 16 MB
+// receive block), so without -release such a hold ends only in the timeout.
 //
 // -dropmove 1 (with a CentralLB-based balancer; not with -migrateme): under
 // +gpupool a balancer's move buffered until the element's safe point is
@@ -95,6 +100,7 @@ class Main : public CBase_Main {
   CProxy_Probe probe;
   int doneCount = 0, round = 0, bad = 0, moves = 0, expectMoves = 0, leaveMB = 0;
   int oneway = 0;
+  int releaseMs = 0;       // -release: free the ballast this long after round 0 starts
   int plannedMoves = 0;    // -migrateme, -dropmove: the moves the rounds started so far call for
   std::vector<int> elemPe; // each element's PE, as it last reported it
   std::vector<int> wantPe;  // -migrateme, -dropmove: where each element must be after this round
@@ -120,6 +126,7 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[i], "-leave")) leaveMB = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-migrateme")) useMigrateMe = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-oneway")) oneway = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-release")) releaseMs = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-dropmove")) dropMove = atoi(m->argv[i + 1]);
     }
     delete m;
@@ -150,6 +157,9 @@ class Main : public CBase_Main {
                 "and without it the failed allocation aborts the run");
       rounds = 1;
     }
+    if (releaseMs > 0 && (!useMigrateMe || leaveMB <= 0))
+      CkAbort("migmanifest: -release needs -migrateme 1 and -leave; it frees the ballast "
+              "-leave took, after round 0 of the -migrateme moves has started");
     startTime = CkWallTimer();
     CkPrintf("migmanifest: %d elements, %d KB + %d KB + 0 B of device state each, %d rounds, "
              "%d PEs, device pool %s\n",
@@ -249,6 +259,7 @@ class Main : public CBase_Main {
         wantPe[i] = moves ? (elemPe[i] + 1) % CkNumPes() : elemPe[i];
       }
       elemsProxy.hop(onlyFrom);
+      if (round == 0 && releaseMs > 0) ballast.release(releaseMs);
       CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
     } else {
       elemsProxy.iterate();
@@ -501,6 +512,19 @@ class Ballast : public CBase_Ballast {
       thisProxy[CkMyPe() + 1].fill(leaveMB, takePool);
     else
       mainProxy.ballastDone();
+  }
+
+  // -release: the raw ballast block is freed ms milliseconds from now.
+  void release(int ms) {
+    CcdCallFnAfter(
+        [](void* self, double) {
+          Ballast* b = (Ballast*)self;
+          if (b->block == nullptr) return;
+          hapiCheck(hapiFreeRaw(b->block));
+          b->block = nullptr;
+          CkPrintf("migmanifest: PE %d freed its ballast\n", CkMyPe());
+        },
+        this, ms);
   }
 };
 
