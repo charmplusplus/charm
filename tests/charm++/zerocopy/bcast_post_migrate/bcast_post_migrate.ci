@@ -1,0 +1,22 @@
+mainmodule bcast_post_migrate {
+
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Elem elems;
+  readonly int scenario;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry [reductiontarget] void ready();
+    entry [reductiontarget] void done();
+    entry [reductiontarget] void cleaned();
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void hold(int toPe);
+    entry void pause();
+    entry void delayedPost();
+    entry void recv(nocopypost int data[n], int n);
+    entry void ping();
+  };
+};
