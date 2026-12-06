@@ -28,14 +28,20 @@ no object: the object is set before the constructor runs, the entry is marked
 ready after it, and `~IrrGroup` clears the object. `CkArray::ckDestroy`
 deletes the array's `CkArray` and its `CkMulticastMgr` (every array has one by
 default), and its `CkLocMgr` and `CkLocCache` when no other array is bound to
-them; CkIO deletes its `BufferNodeMap` and `ReadAssembler` groups. A message that reaches such a group can never be delivered, so
+them; CkIO deletes its `BufferNodeMap` and `ReadAssembler` groups. A message
+that reaches such a group can never be delivered, so
 `_lookupGroupAndBufferIfNotThere` frees it and counts it processed for
 quiescence. This needs every message passed to it to have been counted:
 Charm++ messages are counted when they are sent, and `_createGroup` and
 `_createNodeGroup` count every copy of a creation message, the creating PE's
-own included. A
-creation message whose dependency was destroyed on the PE is freed the same
-way, which leaves that group missing on the PE (charm#4400, item 1).
+own included.
+
+The dependency check (`isGroupDepUnsatisfied`) uses the same lookup, so any
+message with a group dependency whose dependency was destroyed on the PE is
+freed the same way: a creation message, or an entry-method call made with
+`CkEntryOptions::setGroupDepID` or CkDyn's `group_dep`. The entry method does
+not run. For a creation message this leaves that group missing on the PE
+(charm#4400, item 1).
 
 ## Sending from a PE that has no manager yet
 
@@ -43,7 +49,9 @@ way, which leaves that group missing on the PE (charm#4400, item 1).
 (the path of a generated proxy call such as `a[i].foo()`) hold the send when
 the sending PE has no local branch of the manager, and
 `CProxy_ArrayBase::ckInsertIdx` (the path of `a[i].insert()`) holds the
-insert. The send (entry index, message, element index, options) or the insert
+insert. A generated call to an `[inline]` entry method is not held: it calls
+`ckLocal()` before `ckSend`, and `ckLocal()` needs the branch.
+The send (entry index, message, element index, options) or the insert
 (constructor entry index, constructor message, element index, proposed PE)
 goes into a per-PE table keyed by the manager's group id
 (`deferredArraySends`, ckarray.C). `CkCreateLocalGroup` calls
@@ -53,6 +61,27 @@ send or insert for that group id is re-issued, through `CkSendMsgArray` or
 (`CkSendMsgArrayInline`, or `ckSend` with `CK_MSG_INLINE`) is re-issued as a
 queued send, since there was no manager to deliver inline to when it was
 called.
+
+A held insert is therefore performed inside the handler that creates the
+array's branch. When the element is placed on this PE (the PE given to
+`insert()`, else `CkArray::findInitialHostPe`'s choice), its constructor runs
+there too, because `insertElement` is `[inline]`. At startup on a PE other
+than 0 that handler is `_processBufferedBocInits` (src/ck-core/init.C), which
+creates the groups the main chare created, in creation order, before startup
+has finished on the PE. Such an element constructor has the limits of a group
+constructor or a `ckNew(n)` initial element's constructor there:
+
+- A group created after the array has no branch on the PE yet:
+  `ckLocalBranch()` returns NULL.
+- It should not create a group or an array (an array creates groups).
+  `_charmEpoch` is still 0 (it becomes 1 after `_processBufferedBocInits`
+  returns), so the creation message carries epoch 0. A PE of another process
+  that has not finished startup takes an epoch-0 creation in `_initHandler`
+  for one of the main chare's groups: it counts it toward the startup
+  messages it waits for and stores it in `_bocInitVec` at the group's index,
+  which is negative for a group created on a PE other than 0. Within the
+  creating process this cannot happen, since every PE there has passed the
+  node barriers in `_initDone`.
 
 If the array was already destroyed on the sending PE (its group-table entry
 is ready, as above), `deferArraySend` frees the message instead of holding
@@ -90,8 +119,10 @@ counted, quiescence still completes.
   `CProxyElement_ArrayBase::ckSend`, `CProxy_ArrayBase::ckInsertIdx`,
   `CkArray::sendMsg`.
 - src/ck-core/ck.C: `CkCreateLocalGroup` (calls the flush after
-  `CkReadyEntry`), `_lookupGroupAndBufferIfNotThere`, `_processArrayEltMsg`,
-  `_prepareOutgoingArrayMsg` (quiescence count), `_createGroup`,
-  `_createNodeGroup`.
+  `CkReadyEntry`), `_lookupGroupAndBufferIfNotThere`, `isGroupDepUnsatisfied`,
+  `_processArrayEltMsg`, `_prepareOutgoingArrayMsg` (quiescence count),
+  `_createGroup`, `_createNodeGroup`.
+- src/ck-core/init.C: `_processBufferedBocInits`, `_initHandler`, `_initDone`
+  (startup on a PE other than 0).
 - contrib/reconverse/README.md, "Messages to one destination can be
   reordered", for the delivery-order property this design allows for.

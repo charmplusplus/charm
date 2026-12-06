@@ -1341,13 +1341,14 @@ static inline void _processDeleteVidMsg(CkCoreState *ck,envelope *env)
  The message "env" passed in has some known dependency on this groupID
  (either it is to be delivered to this BOC, or it depends on this BOC being there).
  Therefore, if the return value is NULL, this function buffers the message so that
- it will be re-sent (by CkCreateLocalBranch) when this groupID is eventually constructed.
+ it will be re-enqueued (by CkReadyEntry, from CkCreateLocalGroup) when this groupID
+ is eventually constructed.
  The message passed in must have its handlers correctly set so that it can be
  scheduled again.
 
  If the group was destroyed on this PE (entry ready, object NULL), the message
- is freed, counted as processed, and NULL is returned; this includes a creation
- message whose dependency was destroyed. So every message passed in must have
+ is freed, counted as processed, and NULL is returned; this includes any message
+ whose group dependency was destroyed. So every message passed in must have
  been counted with _qd->create(). A zero-copy receive message is counted but
  not freed, as in delivery. See doc/internals/array-send-order.md.
 */
