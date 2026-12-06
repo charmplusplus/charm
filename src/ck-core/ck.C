@@ -78,6 +78,7 @@ void _ckDestroyLaterHandler(void *m) {
   Chare *obj = ((CkDestroyLaterMsg *)m)->obj;
   CmiFree(m);
   if (CkpvAccess(_ckDestroyLaterPending).erase(obj) == 0) return;
+  CkPersistentScope scope(obj);  // owner calls in its destructor are its own
   obj->ckDestroy();
 }
 void Chare::ckDestroy(void) { delete this; }
@@ -1486,6 +1487,15 @@ static void _processArrayEltMsg(CkCoreState *ck,envelope *env) {
       doFree = false;
     iter->second->ckInvokeEntry(env->getEpIdx(), msg, doFree);
   } else {
+    // A persistent-family detach (ckpersistent.C) for an array already
+    // destroyed on this PE would wait in the group table forever, holding
+    // quiescence: it is dropped, counted processed as a delivery is.
+    if (env->getEpIdx() == CkIndex_ArrayElement::idx_ckPersistentControl_CkMessage() &&
+        ck->localBranch(env->getArrayMgr()) == NULL && CkArrayGoneHere(env->getArrayMgr())) {
+      ck->process();
+      CkFreeMsg(EnvToUsr(env));
+      return;
+    }
     // Otherwise fallback to delivery through the array manager
     CkArray *mgr=(CkArray *)_lookupGroupAndBufferIfNotThere(ck,env,env->getArrayMgr());
     if (mgr) {
@@ -2529,6 +2539,7 @@ void CkDeleteChares() {
 #include "crc32.h"
 
 CkpvDeclare(int, envelopeEventID);
+int _ckRecordReplay = 0;  // +record or +replay (ckpersistent.C warns: regions are not recorded)
 int _recplay_crc = 0;
 int _recplay_checksum = 0;
 int _recplay_logsize = 1024*1024;
@@ -3010,6 +3021,7 @@ void CkMessageWatcherInit(char **argv,CkCoreState *ck) {
     }
     if (CmiGetArgFlagDesc(argv,"+record","Record message processing order")) {
 #if CMK_REPLAYSYSTEM
+      _ckRecordReplay = 1;
       if (CkMyPe() == 0) {
         CmiPrintf("Charm++> record mode.\n");
         if (!CmiMemoryIs(CMI_MEMORY_IS_CHARMDEBUG)) {
@@ -3045,6 +3057,7 @@ void CkMessageWatcherInit(char **argv,CkCoreState *ck) {
 	}
 	if (CmiGetArgFlagDesc(argv,"+replay","Replay recorded message stream") || forceReplay) {
 #if CMK_REPLAYSYSTEM
+	  _ckRecordReplay = 1;
 	  if (CkMyPe() == 0)  {
 	    CmiPrintf("Charm++> replay mode.\n");
 	    if (!CmiMemoryIs(CMI_MEMORY_IS_CHARMDEBUG)) {

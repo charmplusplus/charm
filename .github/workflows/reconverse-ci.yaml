@@ -81,6 +81,8 @@ env:
   # zc_post_noleak: Post API messages leave no memory registration for the
   # posted buffers in any reg/dereg mode; the count is checked once
   # contrib/reconverse has CmiRegisteredBuffers (reconverse#332).
+  # persistent: regions, counters and targets (ckpersistent.h); owners and
+  # origins on one PE, several PEs and, in the 2-process step, two processes.
   # array_destroy_qd: quiescence after a whole-array destroy (#4399): messages
   # for the destroyed groups are dropped, and an insert made before the array's
   # branch exists on a PE is performed when the branch is created.
@@ -144,6 +146,7 @@ env:
     tests/charm++/bcast_zcpup
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority
+    tests/charm++/persistent
     tests/charm++/array_destroy_qd
     examples/charm++/user-driven-interop
     examples/charm++/hello/local

@@ -20,6 +20,7 @@
 
 // Flag that tells the system if we are replaying using Record/Replay
 extern int _replaySystem;
+extern int _ckRecordReplay;
 
 void _noCldNodeEnqueue(int node, envelope *env);
 
