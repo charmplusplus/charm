@@ -1340,6 +1340,87 @@ static void hapiMapping(char** argv) {
     }
   }
 
+  // The device pool (hapiDevPool*, hapi.h). Parsed on every PE, since parsing
+  // removes the flags from argv, and before the return for +gpumap none;
+  // written by rank 0 and read after a node barrier (below, or hapiInit's).
+  {
+    const bool want_pool = CmiGetArgFlagDesc(argv, "+gpupool",
+        "device pool as the runtime's allocation policy: hapiMalloc, migration "
+        "payloads and receive arenas come from it, and staged migrations are "
+        "admitted against it");
+    const bool pool_verbose = CmiGetArgFlagDesc(argv, "+gpupoolverbose",
+        "print a line for every device pool segment opened, grown or registered");
+    int pool_mb = 0;
+    const bool have_size = CmiGetArgIntDesc(argv, "+gpupoolsize", &pool_mb,
+        "size of each device pool arena in MB, rounded up to a power of two, at "
+        "most 1024 (default 256, or CK_GPU_ARENA_MB); under vmm, the startup "
+        "mapping unit");
+    int pool_arenas = 0;
+    const bool have_arenas = CmiGetArgIntDesc(argv, "+gpupoolarenas", &pool_arenas,
+        "device pool arenas opened per device at startup under +gpupool (default 1): "
+        "the load balancer plans within the memory the pool has");
+    char* pool_alloc = nullptr;
+    const bool have_alloc = CmiGetArgStringDesc(argv, "+gpupoolalloc", &pool_alloc,
+        "device pool backend: 'buddy' (default: power-of-two blocks in arenas of "
+        "+gpupoolsize) or 'vmm' (one reserved address range per device, backed in "
+        "place by chunks of +gpupoolchunk MB, 256-byte blocks)");
+    int pool_chunk_mb = 0;
+    const bool have_chunk = CmiGetArgIntDesc(argv, "+gpupoolchunk", &pool_chunk_mb,
+        "vmm backend: chunk size in MB (default 256), below 2048: one network "
+        "registration per chunk, and no pool block spans two");
+    int pool_reserve_mb = 0;
+    const bool have_reserve = CmiGetArgIntDesc(argv, "+gpupoolreserve", &pool_reserve_mb,
+        "vmm backend: address range reserved per device in MB (default: twice the "
+        "device's memory)");
+    // The pool opens its startup arenas on each PE's device at the end of the
+    // mapping; under +gpumap none the devices are chosen after startup.
+    if (want_pool && map_type == Mapping::None)
+      CmiAbort("+gpupool needs a PE-to-device mapping (+gpumap block or roundrobin, the "
+               "default): the pool opens its startup arenas on each PE's device during "
+               "startup, and under +gpumap none the devices are chosen after it");
+    if (have_alloc && pool_alloc != nullptr && strcmp(pool_alloc, "vmm") != 0 &&
+        strcmp(pool_alloc, "buddy") != 0)
+      CmiAbort("+gpupoolalloc: expected 'buddy' or 'vmm', got '%s'", pool_alloc);
+    const bool want_vmm = have_alloc && pool_alloc != nullptr && strcmp(pool_alloc, "vmm") == 0;
+    // The network registers a pool segment whole, and its registration length
+    // is an int (CmiSetRdmaBufferInfo): no segment may reach 2048 MB.
+    if (!want_vmm && have_size && pool_mb > 1024)
+      CmiAbort("+gpupoolsize %d: a buddy arena is at most 1024 MB, since the network "
+               "registers it whole with an int length; open more arenas with "
+               "+gpupoolarenas instead", pool_mb);
+    if (want_vmm && have_chunk && pool_chunk_mb >= 2048)
+      CmiAbort("+gpupoolchunk %d: a vmm chunk must stay below 2048 MB, since the "
+               "network registers it whole with an int length", pool_chunk_mb);
+    // A vmm block belongs to no CUDA context, and the network layer (LCI) finds
+    // the device of a buffer it sends through that context, so a transfer of a
+    // pool block between processes fails (cuCtxPushCurrent).
+    if (want_vmm && CmiNumNodes() > 1)
+      CmiAbort("+gpupoolalloc vmm runs in one process only: this job has %d. The "
+               "network layer finds a device buffer's device through its CUDA context, "
+               "which memory mapped with cuMemCreate/cuMemMap does not have, so the "
+               "first transfer of a pool block between processes fails. Use the buddy "
+               "backend (the default).", CmiNumNodes());
+    if (CmiMyRank() == 0) {
+      csv_gpu_manager.device_pool_on = want_pool;
+      csv_gpu_manager.device_pool_verbose = pool_verbose;
+      if (have_size && pool_mb > 0)
+        csv_gpu_manager.device_pool_arena_bytes = (size_t)pool_mb << 20;
+      if (have_arenas && pool_arenas > 0)
+        csv_gpu_manager.device_pool_arenas = pool_arenas;
+      if (have_alloc && pool_alloc != nullptr)
+        csv_gpu_manager.device_pool_backend = (strcmp(pool_alloc, "vmm") == 0) ? 1 : 0;
+      if (have_chunk && pool_chunk_mb > 0)
+        csv_gpu_manager.device_pool_chunk_bytes = (size_t)pool_chunk_mb << 20;
+      if (have_reserve && pool_reserve_mb > 0)
+        csv_gpu_manager.device_pool_reserve_bytes = (size_t)pool_reserve_mb << 20;
+    }
+    if (CmiMyPe() == 0 && want_pool)
+      CmiPrintf("HAPI> Device pool on (+gpupool), %s backend: hapiMalloc, migration "
+                "payloads and receive arenas from the pool\n",
+                (have_alloc && pool_alloc != nullptr && strcmp(pool_alloc, "vmm") == 0)
+                    ? "vmm" : "buddy");
+  }
+
   // No mapping specified, user assumes responsibility
   if (map_type == Mapping::None) {
     if (CmiMyPe() == 0) {
@@ -1449,81 +1530,6 @@ static void hapiMapping(char** argv) {
 
   // Comm. thread will set its device to the same one as worker thread 0
   if (CmiMyRank() == 0) csv_gpu_manager.comm_thread_device = cpv_my_device;
-
-  // The device pool (hapiDevPool*, hapi.h). Parsed on every PE, since parsing
-  // removes the flags from argv; written by rank 0 and read after the node
-  // barrier below.
-  {
-    const bool want_pool = CmiGetArgFlagDesc(argv, "+gpupool",
-        "device pool as the runtime's allocation policy: hapiMalloc, migration "
-        "payloads and receive arenas come from it, and staged migrations are "
-        "admitted against it");
-    const bool pool_verbose = CmiGetArgFlagDesc(argv, "+gpupoolverbose",
-        "print a line for every device pool segment opened, grown or registered");
-    int pool_mb = 0;
-    const bool have_size = CmiGetArgIntDesc(argv, "+gpupoolsize", &pool_mb,
-        "size of each device pool arena in MB, rounded up to a power of two, at "
-        "most 1024 (default 256, or CK_GPU_ARENA_MB); under vmm, the startup "
-        "mapping unit");
-    int pool_arenas = 0;
-    const bool have_arenas = CmiGetArgIntDesc(argv, "+gpupoolarenas", &pool_arenas,
-        "device pool arenas opened per device at startup under +gpupool (default 1): "
-        "the load balancer plans within the memory the pool has");
-    char* pool_alloc = nullptr;
-    const bool have_alloc = CmiGetArgStringDesc(argv, "+gpupoolalloc", &pool_alloc,
-        "device pool backend: 'buddy' (default: power-of-two blocks in arenas of "
-        "+gpupoolsize) or 'vmm' (one reserved address range per device, backed in "
-        "place by chunks of +gpupoolchunk MB, 256-byte blocks)");
-    int pool_chunk_mb = 0;
-    const bool have_chunk = CmiGetArgIntDesc(argv, "+gpupoolchunk", &pool_chunk_mb,
-        "vmm backend: chunk size in MB (default 256), below 2048: one network "
-        "registration per chunk, and no pool block spans two");
-    int pool_reserve_mb = 0;
-    const bool have_reserve = CmiGetArgIntDesc(argv, "+gpupoolreserve", &pool_reserve_mb,
-        "vmm backend: address range reserved per device in MB (default: twice the "
-        "device's memory)");
-    if (have_alloc && pool_alloc != nullptr && strcmp(pool_alloc, "vmm") != 0 &&
-        strcmp(pool_alloc, "buddy") != 0)
-      CmiAbort("+gpupoolalloc: expected 'buddy' or 'vmm', got '%s'", pool_alloc);
-    const bool want_vmm = have_alloc && pool_alloc != nullptr && strcmp(pool_alloc, "vmm") == 0;
-    // The network registers a pool segment whole, and its registration length
-    // is an int (CmiSetRdmaBufferInfo): no segment may reach 2048 MB.
-    if (!want_vmm && have_size && pool_mb > 1024)
-      CmiAbort("+gpupoolsize %d: a buddy arena is at most 1024 MB, since the network "
-               "registers it whole with an int length; open more arenas with "
-               "+gpupoolarenas instead", pool_mb);
-    if (want_vmm && have_chunk && pool_chunk_mb >= 2048)
-      CmiAbort("+gpupoolchunk %d: a vmm chunk must stay below 2048 MB, since the "
-               "network registers it whole with an int length", pool_chunk_mb);
-    // A vmm block belongs to no CUDA context, and the network layer (LCI) finds
-    // the device of a buffer it sends through that context, so a transfer of a
-    // pool block between processes fails (cuCtxPushCurrent).
-    if (want_vmm && CmiNumNodes() > 1)
-      CmiAbort("+gpupoolalloc vmm runs in one process only: this job has %d. The "
-               "network layer finds a device buffer's device through its CUDA context, "
-               "which memory mapped with cuMemCreate/cuMemMap does not have, so the "
-               "first transfer of a pool block between processes fails. Use the buddy "
-               "backend (the default).", CmiNumNodes());
-    if (CmiMyRank() == 0) {
-      csv_gpu_manager.device_pool_on = want_pool;
-      csv_gpu_manager.device_pool_verbose = pool_verbose;
-      if (have_size && pool_mb > 0)
-        csv_gpu_manager.device_pool_arena_bytes = (size_t)pool_mb << 20;
-      if (have_arenas && pool_arenas > 0)
-        csv_gpu_manager.device_pool_arenas = pool_arenas;
-      if (have_alloc && pool_alloc != nullptr)
-        csv_gpu_manager.device_pool_backend = (strcmp(pool_alloc, "vmm") == 0) ? 1 : 0;
-      if (have_chunk && pool_chunk_mb > 0)
-        csv_gpu_manager.device_pool_chunk_bytes = (size_t)pool_chunk_mb << 20;
-      if (have_reserve && pool_reserve_mb > 0)
-        csv_gpu_manager.device_pool_reserve_bytes = (size_t)pool_reserve_mb << 20;
-    }
-    if (CmiMyPe() == 0 && want_pool)
-      CmiPrintf("HAPI> Device pool on (+gpupool), %s backend: hapiMalloc, migration "
-                "payloads and receive arenas from the pool\n",
-                (have_alloc && pool_alloc != nullptr && strcmp(pool_alloc, "vmm") == 0)
-                    ? "vmm" : "buddy");
-  }
 
   // Check if user opted in to POSIX shared memory optimizations for
   // inter-process GPU messaging

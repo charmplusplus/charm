@@ -10729,7 +10729,9 @@ from the pool. A thread that is not a PE -- an OpenMP worker, a
 ``std::thread`` -- allocates with the vendor's allocator. The arenas named by
 ``+gpupoolarenas <n>`` (default 1; under ``vmm``, that many arena sizes
 mapped) are opened at startup on every PE's device, so that an application's
-first allocations do not each grow the pool. The load balancer's memory
+first allocations do not each grow the pool; since that needs each PE's
+device at startup, ``+gpupool`` with ``+gpumap none`` (the application
+chooses the devices later) aborts. The load balancer's memory
 contract counts the bytes the pool has free on a device together with the
 device's free memory, which the pool grows into.
 
