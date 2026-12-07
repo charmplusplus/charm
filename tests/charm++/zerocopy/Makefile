@@ -11,6 +11,7 @@ DIRS = \
   zc_send_noleak \
   zc_post_noleak \
   bcast_post_migrate \
+  bcast_post_many \
 #  large_p2p \ # not running as a part of make test since test requires over 4 GB of memory which causes failures during CI
 
 NONSCALEDIRS = \

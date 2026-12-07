@@ -43,8 +43,9 @@ struct NcpyBcastRecvPeerAckInfo{
   envelope *msg;
   int peerParentPe;
   // Array broadcast: the copy with the data the first PE made, one reference
-  // per peer PE (CkRdmaBcastCopyWithData)
+  // per peer PE (CkRdmaBcastCopyWithData), and the sizes the first element posted
   envelope *dataCopy = nullptr;
+  std::vector<size_t> postedSizes;
 
 #if CMK_SMP
   std::atomic<int> numPeers;
@@ -564,8 +565,9 @@ void CkMatchNodeBuffer(CkNcpyBufferPost *post, int index, int tag);
 
 void updatePeerCounter(NcpyEmInfo *ncpyEmInfo);
 
-envelope *updateTagArray(envelope *env, int localElems, int numElems);
-void releaseBcastPeer(envelope *env);
+void updateTagArray(envelope *env, int localElems, int numElems);
+void decBcastCount(envelope *env);
+envelope *bcastDataCopy(envelope *env);
 envelope *CkRdmaBcastCopyWithData(envelope *env);
 
 void setPosted(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops, int opIndex);

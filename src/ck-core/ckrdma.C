@@ -979,6 +979,10 @@ void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, int arrayInd
       sendBackToSourceForDereg = true;
 #endif
 
+    if(emMode == ncpyEmApiMode::BCAST_RECV && ncpyEmInfo->peerAckInfo &&
+       i < (int)ncpyEmInfo->peerAckInfo->postedSizes.size())
+      ncpyEmInfo->peerAckInfo->postedSizes[i] = arrSizes[i];
+
     // destination buffer
     CkNcpyBuffer dest((const void *)arrPtrs[i], arrSizes[i], postStructs[i].regMode, postStructs[i].deregMode);
 
@@ -1684,25 +1688,13 @@ void handleArrayMsgOnChildPostCompletionForRecvBcast(envelope *env, NcpyEmInfo *
 
   CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_DONE_MSG;
   CkArray *mgr = getArrayMgrFromMsg(env);
-  // Counted once the elements that arrived during the transfer have the data
-  const int numElems = mgr->zcTransferDone(env);
-  getBcastEmInfo(env)->peerAckInfo->setNumElems(numElems);
-  mgr->forwardZCMsgToOtherElems(env);
+  mgr->zcTransferDone(env);
 
 #if CMK_SMP
-  if(CmiMyNodeSize() > 1) {
+  if(CmiMyNodeSize() > 1)
     sendRecvDoneMsgToPeers(env, mgr);
-  } else
 #endif
-  {
-    if(numElems == 0) { // this is the only element
-      CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_ALL_DONE_MSG;
-      QdCreate(1);
-      CmiHandleMessage(env);
-      freeNcpyEmInfo(ncpyEmInfo);
-    }
-  }
-  //TODO: Equeue the basic message if there are no elements
+  mgr->zcReleased(env);
 }
 
 void handleGroupMsgOnChildPostCompletionForRecvBcast(envelope *env, NcpyEmInfo *ncpyEmInfo) {
@@ -2227,43 +2219,52 @@ void setPostStruct(CkNcpyBufferPost *ncpyPost, int index, CkNcpyBuffer &buffObj,
   ncpyPostElem.arrayIndex = elemIndex;
 }
 
-// localElems sizes the tag array; numElems elements take the message. The PE
-// holds the count open until releaseBcastPeer. Returns this PE's reference to
-// the copy with the data, if one was made.
-envelope *updateTagArray(envelope *env, int localElems, int numElems) {
-  int numops = 0;
-  int rootNode;
-  envelope *dataCopy = nullptr;
+// localElems sizes the tag array; numElems elements take the message. The
+// count holds one unit per PE until the PE calls decBcastCount.
+void updateTagArray(envelope *env, int localElems, int numElems) {
+  NcpyEmInfo *ncpyEmInfo = getBcastEmInfo(env);
+  int numops, rootNode;
   PUP::fromMem up((void *)((CkMarshallMsg *)EnvToUsr(env))->msgBuf);
   up|numops;
   up|rootNode;
-  for(int i=0; i<numops; i++){
-    CkNcpyBuffer w;
-    up|w;
-    w.ncpyEmInfo->tagArray[CmiMyRank()].resize(static_cast<size_t>(localElems) * numops);
-    std::fill(w.ncpyEmInfo->tagArray[CmiMyRank()].begin(), w.ncpyEmInfo->tagArray[CmiMyRank()].end(), -1);
-    dataCopy = w.ncpyEmInfo->peerAckInfo->dataCopy;
-    w.ncpyEmInfo->peerAckInfo->incNumElems(numElems + 1);
-    w.ncpyEmInfo->peerAckInfo->decNumPeers();
-    break;
-  }
-  return dataCopy;
+  std::vector<int> &tags = ncpyEmInfo->tagArray[CmiMyRank()];
+  if(tags.size() < static_cast<size_t>(localElems) * numops)
+    tags.resize(static_cast<size_t>(localElems) * numops, -1);
+  ncpyEmInfo->peerAckInfo->incNumElems(numElems);
 }
 
-void releaseBcastPeer(envelope *env) {
+void decBcastCount(envelope *env) {
   updatePeerCounter(getBcastEmInfo(env));
+}
+
+envelope *bcastDataCopy(envelope *env) {
+  return getBcastEmInfo(env)->peerAckInfo->dataCopy;
 }
 
 // A packed send-done copy of a zero-copy broadcast that carries the data its
 // buffers point to, so it can be delivered after the transfer. The peer PEs
 // get one reference each through the broadcast's peer ack info.
 envelope *CkRdmaBcastCopyWithData(envelope *env) {
-  int numops, bufsize, rootNode;
-  getRdmaNumopsAndBufsize(env, numops, bufsize, rootNode);
+  int numops, rootNode;
+  size_t bufsize = 0;
+  {
+    PUP::fromMem up((void *)((CkMarshallMsg *)EnvToUsr(env))->msgBuf);
+    up|numops;
+    up|rootNode;
+    for(int i=0; i<numops; i++){
+      CkNcpyBuffer w;
+      up|w;
+      bufsize += CK_ALIGN(w.cnt, 16);
+    }
+  }
   NcpyBcastRecvPeerAckInfo *peerAckInfo = getBcastEmInfo(env)->peerAckInfo;
   CkPackMessage(&env);
   const int msgsize = env->getTotalsize();
-  const int totalMsgSize = CK_ALIGN(msgsize, 16) + bufsize;
+  if(bufsize > (size_t)INT_MAX - CK_ALIGN(msgsize, 16))
+    CkAbort("Zero-copy broadcast to an array: the %zu bytes of data do not fit in the "
+            "message kept for elements that arrive later (at most %d bytes)\n",
+            bufsize, INT_MAX);
+  const int totalMsgSize = CK_ALIGN(msgsize, 16) + (int)bufsize;
   envelope *copyenv = (envelope *)CmiAlloc(totalMsgSize);
   memcpy(copyenv, env, msgsize);
   copyenv->setTotalsize(totalMsgSize);
@@ -2282,7 +2283,10 @@ envelope *CkRdmaBcastCopyWithData(envelope *env) {
   for(int i=0; i<numops; i++){
     CkNcpyBuffer w;
     up|w;
-    memcpy(buf, w.ptr, w.cnt);
+    // The first element's buffer holds what it posted, which may be less
+    const size_t n = std::min(w.cnt, peerAckInfo->postedSizes[i]);
+    memcpy(buf, w.ptr, n);
+    memset(buf + n, 0, w.cnt - n);
     CkNcpyBuffer dest((const void *)buf, w.cnt, CK_BUFFER_UNREG);
     w.ptr = buf;
     w.isRegistered = dest.isRegistered;
@@ -2415,8 +2419,10 @@ void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post
       tagArray[CmiMyRank()].resize(static_cast<size_t>(numElems) * numops);
       std::fill(tagArray[CmiMyRank()].begin(), tagArray[CmiMyRank()].end(), -1);
 
+      // One unit per PE of the process (updateTagArray)
       peerAckInfo = new NcpyBcastRecvPeerAckInfo();
-      peerAckInfo->init(numElems - 1, CmiMyNodeSize() - 1, env, CmiMyPe());
+      peerAckInfo->init(CmiMyNodeSize(), 0, env, CmiMyPe());
+      peerAckInfo->postedSizes.resize(numops, SIZE_MAX);
     }
 #if CMK_SMP
     else if(env->getMsgtype() == ForBocMsg) {
@@ -2509,6 +2515,10 @@ int CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
         if(!sendBackToSourceForDereg && ncpyMode == CkNcpyMode::CMA && source.refAckInfo != NULL)
           sendBackToSourceForDereg = true;
 #endif
+
+        if(emMode == ncpyEmApiMode::BCAST_RECV && ncpyEmInfo->peerAckInfo &&
+           i < (int)ncpyEmInfo->peerAckInfo->postedSizes.size())
+          ncpyEmInfo->peerAckInfo->postedSizes[i] = destSize;
 
         // destination buffer
         CkNcpyBuffer dest((const void *)destBuffer, destSize, post.regMode, post.deregMode);

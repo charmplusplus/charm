@@ -9,13 +9,14 @@
 //      and waits until it has left, so the mover's arrival on PE 0 is queued
 //      ahead of the ALL_DONE message that the last post queues.
 //   b (+p2): as a, but element 0, which starts the transfer, posts late: the
-//      mover arrives on PE 0 while the transfer has not read the data yet.
+//      mover arrives on PE 0 while the transfer has not read the data yet, so
+//      it is counted and runs its post entry method.
 //   c (+p3): elements 0, 1 on PE 0, 2 on PE 1, the mover 3 and 4 on PE 2.
 //      Element 2 spins in pause() until PE 0 has started the transfer, so PE 1
 //      is a peer of PE 0; the mover goes to PE 1 once PE 1 has taken its part.
 //
-// The mover receives the regular entry method with the data, without its post
-// entry method; every element receives the broadcast once. Plain broadcasts
+// In a and c the mover receives the regular entry method with the data, without
+// its post entry method; every element receives the broadcast once. Plain broadcasts
 // follow so that, with +bcastEpochBits 8, each PE's store frees what it keeps
 // of the zero-copy broadcast.
 //
@@ -39,6 +40,10 @@ static std::atomic<bool> pausing{false};
 static std::atomic<bool> started{false};
 
 static int srcValue(int i) { return 7 * i + 3; }
+static void watchdog(void *, double)
+{
+  CkAbort("bcast_post_migrate %c: not finished in 60 s\n", scenario);
+}
 static int numElems() { return scenario == 'c' ? 5 : 4; }
 static int mover() { return scenario == 'c' ? 3 : 2; }
 static int moverDest() { return scenario == 'c' ? 1 : 0; }
@@ -78,6 +83,7 @@ public:
       elems[2].pause();
       while (!pausing.load()) std::this_thread::yield();
     }
+    CcdCallFnAfter(watchdog, nullptr, 60000);
     elems.recv(CkSendBuffer(src), N);
   }
 
@@ -162,9 +168,9 @@ public:
     if (received) CkAbort("element %d received the broadcast twice\n", thisIndex);
     received = true;
     if (scenario == 'c' && thisIndex == 2) go.store(true);
-    // The mover must have missed the post entry, or the test did not set up
-    // the arrival it is about
-    if (posted == (thisIndex == mover()))
+    // In a and c the mover must have missed the post entry, or the test did
+    // not set up the arrival it is about
+    if (posted == (thisIndex == mover() && scenario != 'b'))
       CkAbort("element %d on PE %d: post entry %s\n", thisIndex, CkMyPe(),
               posted ? "ran" : "did not run");
     if (n != N) CkAbort("element %d received n %d, expected %d\n", thisIndex, n, N);
