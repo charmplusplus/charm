@@ -1,0 +1,75 @@
+mainmodule region_sdag {
+  readonly CProxy_Main mainProxy;
+  readonly int nElems;
+  readonly int nRounds;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void event();
+    entry void quiet();
+    entry void act(CkDataMsg *m);
+    entry void destroyed();
+    entry void pfiller();
+    entry void pactDefault(CkDataMsg *m);
+    entry void pactLow(CkDataMsg *m);
+    entry void pdestroyed();
+  };
+
+  group PG {
+    entry PG();
+    entry void filler();
+    entry void actDefault(CkDataMsg *m);
+    entry void actLow(CkDataMsg *m);
+    entry void teardown();
+    entry void destroyed();
+  };
+
+  chare PC {
+    entry PC();
+    entry void filler();
+    entry void actDefault(CkDataMsg *m);
+    entry void actLow(CkDataMsg *m);
+    entry void teardown();
+    entry void destroyed();
+  };
+
+  array [1D] Blk {
+    entry Blk(int mode);
+    entry void takeTarget(int slot, int owner, CkTarget t);
+    entry void start();
+    entry void fired(int round);
+    entry void next(int round);
+    entry void act(CkDataMsg *m);
+    entry void consume() {
+      for (k = 1; k <= nRounds; k++) {
+        when act[k](CkDataMsg *m) serial { consumeRound(m); }
+      }
+      serial { mainProxy.event(); }
+    };
+    entry [threaded] void tact(CkDataMsg *m);
+    entry void ack(int round);
+    entry void ownerAck(int slot, int round);
+    entry void filler();
+    entry void actDefault(CkDataMsg *m);
+    entry void actLow(CkDataMsg *m);
+    entry void actHigh();
+    entry void teardown();
+    entry void destroyed();
+  };
+
+  group G {
+    entry G(CProxy_Blk blocks);
+    entry void act(CkDataMsg *m);
+    entry void teardown();
+    entry void destroyed();
+  };
+
+  nodegroup NG {
+    entry NG(int mode, CProxy_Blk blocks);
+    entry void act(CkDataMsg *m);
+    entry void teardown();
+    entry void destroyed();
+    entry void wrongPe();
+  };
+
+};

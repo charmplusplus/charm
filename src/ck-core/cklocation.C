@@ -193,9 +193,12 @@ static bool ckTakeArrivalSet(int size, const std::vector<CmiUInt8>& blocks,
 }
 #endif
 
-// The runtime's call of an element's ResumeFromSync.
+// The runtime's call of an element's ResumeFromSync, which the sync barrier may
+// call while the element is the running object: regions set up there belong to
+// the element, and device memory allocated there is charged to it.
 static inline void ckResumeFromSync(CkMigratable* el)
 {
+  CkPersistentScope scope(el);
 #if CMK_CUDA
   CkDeviceChargeScope charge(el->getCkLocRec());
 #endif
@@ -2570,6 +2573,7 @@ CkLocRec::~CkLocRec()
 {
   if (deletedMarker != NULL)
     *deletedMarker = true;
+  if (persistent != nullptr) CkPersistentRecGone(this);
 #if CMK_LBDB_ON
   // A move a balancer ordered that will now never be made (emigrate consumes
   // the order): retired in its step's ledger, or its destination is told to
@@ -4402,6 +4406,16 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
     CkMigratable* elt = m.second->getEltFromArrMgr(rec->getID());
     if (elt != NULL)
     {
+      CkPersistentScope scope(elt);  // targets unpacked here are the element's
+      if (p.isMigration()) {
+        // the element's target entries (ckpersistent.C): an int 0 when it has none
+        if (p.isUnpacking() || rec->persistent != nullptr) {
+          CkPersistentPupElement(p, elt);
+        } else {
+          int none = 0;
+          p | none;
+        }
+      }
       elt->virtual_pup(p);
 #if CMK_ERROR_CHECKING
       if (p.isUnpacking())
@@ -4443,7 +4457,10 @@ void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_t fn)
   {
     CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
     if (el)
+    {
+      CkPersistentScope scope(el);  // regions made here belong to el
       (el->*fn)();
+    }
   }
 }
 
@@ -4457,7 +4474,10 @@ void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_arg_t fn, void* dat
   {
     CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
     if (el)
+    {
+      CkPersistentScope scope(el);
       (el->*fn)(data);
+    }
   }
 }
 
@@ -4536,6 +4556,8 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   CK_MAGICNUMBER_CHECK
   if (toPe == CkMyPe())
     return;  // You're already there!
+
+  if (rec->persistent != nullptr) CkPersistentBeforeMigrate(rec);
 
 #if CMK_CUDA || CMK_HIP
   // Device channels this element receives on: their senders are told the
@@ -4630,6 +4652,8 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 
   // Let all the elements know we're leaving
   callMethod(rec, &CkMigratable::ckAboutToMigrate);
+  // a region, counter or attachment made in ckAboutToMigrate cannot go along
+  if (rec->persistent != nullptr) CkPersistentBeforeMigrate(rec);
 #if CMK_MEM_CHECKPOINT
   CkMemCheckPTNoteMigration();  // a rollback is refused after a migration
 #endif

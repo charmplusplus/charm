@@ -81,6 +81,8 @@ env:
   # zc_post_noleak: Post API messages leave no memory registration for the
   # posted buffers in any reg/dereg mode; the count is checked once
   # contrib/reconverse has CmiRegisteredBuffers (reconverse#332).
+  # persistent: regions, counters and targets (ckpersistent.h); owners and
+  # origins on one PE, several PEs and, in the 2-process step, two processes.
   TEST_DIRS: >-
     tests/charm++/megatest
     tests/charm++/simplearrayhello
@@ -142,6 +144,7 @@ env:
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority
     tests/util/rangeheap
+    tests/charm++/persistent
     examples/charm++/user-driven-interop
     examples/charm++/hello/local
 

@@ -7,6 +7,8 @@
 #include <map>
 #include <vector>
 
+#include "ckpersistent.h"
+
 class CkDataMsg;
 class CkLocRec;
 
@@ -99,22 +101,8 @@ struct CkChannelEvent {
   uint64_t sender_elem;    // RESOLVE: the sending element's id
 };
 
-// The kind of memory a channel's buffer is. Only device memory is implemented.
-enum class CkMem : int { Host = 0, Device = 1 };
-
-// What CkPut takes beyond the channel, the source and the size: the stream that
-// produces the source (device data), the callback invoked when the source may
-// be reused, and the tag the receiver's event carries.
-class CkPutOpts {
-public:
-  CkPutOpts() : stream_(0), done_(CkCallback::ignore), tag_(0) {}
-  CkPutOpts& stream(hapiStream_t s) { stream_ = s; return *this; }
-  CkPutOpts& done(const CkCallback& cb) { done_ = cb; return *this; }
-  CkPutOpts& tag(uint64_t t) { tag_ = t; return *this; }
-  hapiStream_t stream_;
-  CkCallback done_;
-  uint64_t tag_;
-};
+// CkMem (a channel's buffer is device memory) and CkPutOpts (the stream, done
+// and tag of a put) are in ckpersistent.h.
 
 // A channel: one fixed destination buffer on the receiver (its owner),
 // exported once by the constructor. The receiver keeps its object; copies
