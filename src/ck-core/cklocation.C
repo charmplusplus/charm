@@ -2415,9 +2415,11 @@ void CkMigratable::lbCheckWaitRelease()
 
   lbStepPending = false;
   lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
-  // MetaBalancer's state needs no reset here, unlike ResumeFromSyncHelper's:
-  // the migration constructor (commonInit) placed the element in this PE's
-  // sample stream, at the index this PE is on now.
+  // MetaBalancer's state needs no reset here: an element that arrived was
+  // placed in this PE's sample stream by its migration constructor
+  // (commonInit), at the index this PE is on now, and one whose move was
+  // dropped or put back was reset by the resume that skipped it
+  // (ResumeFromSyncHelper).
   if (!waitParked) return;  // AtSyncWait() will find the step over
   waitParked = false;
   DEBL((AA "Element %s released after migrating into a resumed PE\n" AB,
@@ -2437,22 +2439,21 @@ void CkMigratable::ResumeFromSyncHelper()
   // (by a move the application made, or one an earlier step ordered that ran
   // late). It keeps waiting for the resume of the step it joined.
   if (lbStepPending && lbWaitEpoch >= myRec->getLBMgr()->resumeEpoch()) return;
+  // The element's MetaBalancer state is reset with its PE's, also for the two
+  // returns below: one skipped for its waiting move is not reset by the
+  // hand-back if the move is dropped or put back (lbCheckWaitRelease), and one
+  // that arrived after resuming elsewhere holds the sample index this PE was
+  // on before this resume (commonInit). A move made later starts anew at its
+  // destination (commonInit; neither field is pupped), and the source's
+  // destructor finds no stale iteration to retire (AdjustCountForDeadContributor).
+  if (_lb_args.metaLbOn()) clearMetaLBData();
   // A move this step ordered is still waiting for the element's device-channel
   // work. Handed back here, the element would run on, and could join the next
   // step, before a move made for a stopped element left. It stays joined and is
   // handed back where it lands: by that PE's resume, or on arrival if that PE
   // has resumed (lbCheckWaitRelease). An AtSync(0) move is the element's own
-  // to make after the resume, and is not held. Its MetaBalancer state is reset
-  // with its PE's all the same: if the move is dropped and the element stays,
-  // the hand-back (lbCheckWaitRelease) does not reset it, and if the move is
-  // made, the destination's commonInit sets atsync_iteration and local_state
-  // anew (neither is pupped) and the source's destructor finds no stale
-  // iteration to retire (AdjustCountForDeadContributor).
-  if (lbStepPending && myRec->orderedMoveWaiting())
-  {
-    if (_lb_args.metaLbOn()) clearMetaLBData();
-    return;
-  }
+  // to make after the resume, and is not held.
+  if (lbStepPending && myRec->orderedMoveWaiting()) return;
   // This step was handed back to this element already, on the PE it then left
   // (a TCharm thread's own move at allow_migrate, or one the application
   // made): it arrived here while this PE was still in the same step.
@@ -2460,11 +2461,6 @@ void CkMigratable::ResumeFromSyncHelper()
       lbResumedEpoch >= myRec->getLBMgr()->resumeEpoch())
     return;
   lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
-
-  if (_lb_args.metaLbOn())
-  {
-    clearMetaLBData();
-  }
 
   // The step this element joined is over, in either mode -- AtSyncStart()
   // refuses to begin another while this is set.
