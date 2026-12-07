@@ -40,17 +40,21 @@ clean:
 # destination sends nothing and the two devices cannot wait on each other;
 # -release 2000 frees the ballast 2 s into round 0, so the held arrivals are
 # then admitted (quiescence detected during the hold fails the run).
-# -leave 52 with -n 2 -oneway 1 leaves PE 1's device room for the arrival only
-# after one pool growth, and -roundlimit 60 fails the run if the admission
-# check holds it anyway until its 120 s timeout. That needs the two PEs on two
-# GPUs; on one GPU the line only checks that the round finishes in time.
+# -kb 65536 -leave 290 with -n 2 -oneway 1 and the default 256 MB arena leaves
+# PE 1's device room for the arrival (a 128 MB receive block and the element's
+# 64 MB and 32 MB blocks, 160 MB free in the pool) only after one pool growth,
+# and -roundlimit 60 fails the run if the admission check holds it anyway until
+# its 120 s timeout: it is admitted from about 256 MB free and was held below
+# 320 MB before 5b1b85947c, so 290 is 30 MB from either edge. That needs the
+# two PEs on two GPUs; on one GPU the line only checks that the round finishes
+# in time.
 # -dropmove 1 starts every element on PE 0 and holds the balancer's moves
 # until the elements' safe point; -leave 4 fills the devices before that point,
 # so every move must be dropped and every element stay on PE 0 (the same
 # command with -leave 0 makes the moves); a second step with every window open
 # must then finish within 30 s, which it does not if a drop was not reported to
-# the balancer. The injection runs, which pass by
-# aborting with the right message, are by hand; see migmanifest.C.
+# the balancer, and that step must move elements. The injection runs, which
+# pass by aborting with the right message, are by hand; see migmanifest.C.
 LEAVE_MB = 128
 test: all
 	./$(TARGET) +pe 2 -expectmoves 1 +balancer RotateLB
@@ -61,5 +65,5 @@ test: all
 	./$(TARGET) +pe 2 -n 16 -kb 8192 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
 	./$(TARGET) +pe 2 -n 16 -kb 8192 -migrateme 1 +gpupool +gpupoolsize 16
 	./$(TARGET) +pe 2 -n 16 -kb 8192 -migrateme 1 -oneway 1 -rounds 1 -leave $(LEAVE_MB) -release 2000 +gpupool +gpupoolsize 16
-	./$(TARGET) +pe 2 -n 2 -kb 8192 -migrateme 1 -oneway 1 -rounds 1 -leave 52 -roundlimit 60 +gpupool +gpupoolsize 16
+	./$(TARGET) +pe 2 -n 2 -kb 65536 -migrateme 1 -oneway 1 -rounds 1 -leave 290 -roundlimit 60 +gpupool
 	./$(TARGET) +pe 2 -n 16 -kb 8192 -dropmove 1 -leave 4 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16

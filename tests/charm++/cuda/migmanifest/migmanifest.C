@@ -51,11 +51,12 @@
 //
 // -roundlimit S (with -migrateme 1) fails the run if a round has not finished
 // S seconds after it started, for example because an arrival the device has
-// room for waited for the admission check's 120 s timeout. With -n 2 -kb 8192
-// +gpupoolsize 16 -oneway 1 -leave 52, the arrival on PE 1's device needs 28 MB
-// (its 16 MB receive block and the element's 8 MB and 4 MB blocks) with 4 MB
-// free in the pool and 52 MB on the device: one 16 MB and one 32 MB arena serve
-// it, and it must be admitted at once.
+// room for waited for the admission check's 120 s timeout. With -n 2 -kb 65536
+// -oneway 1 -leave 290 and the default 256 MB arena, the arrival on PE 1's
+// device needs 224 MB (its 128 MB receive block and the element's 64 MB and
+// 32 MB blocks) with 160 MB free in the pool and about 290 MB on the device:
+// the pool serves the element's blocks and one 256 MB arena the receive block,
+// and it must be admitted at once.
 //
 // -dropmove 1 (with a CentralLB-based balancer; not with -migrateme): under
 // +gpupool a balancer's move buffered until the element's safe point is
@@ -75,8 +76,9 @@
 // and every element joins a second step with AtSync(), which must finish within
 // 30 s: a dropped move the balancer was not told of (LBManager::
 // OrderedMoveDropped) leaves its destination waiting for the arrival, and the
-// next step never completes there. Two steps; needs 2 or more PEs and -kb > 0,
-// and with -leave, +gpupool. The pair:
+// next step never completes there. After drops (-leave) that step must also
+// move some elements, since they all stayed on PE 0. Two steps; needs 2 or
+// more PEs and -kb > 0, and with -leave, +gpupool. The pair:
 //   ./migmanifest +pe 2 -n 16 -kb 8192 -dropmove 1 -leave 4 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
 //   ./migmanifest +pe 2 -n 16 -kb 8192 -dropmove 1 -leave 0 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
 //
@@ -372,6 +374,10 @@ class Main : public CBase_Main {
     if (useMigrateMe && moves != plannedMoves)
       CkAbort("migmanifest: %d moves in %d rounds of -migrateme%s, expected %d", moves, rounds,
               oneway ? " -oneway 1" : "", plannedMoves);
+    // After drops every element is on PE 0 with equal loads, so the second
+    // step's balancer has moves to make; none means it did not run one.
+    if (dropMove && leaveMB > 0 && moves == dropMade)
+      CkAbort("migmanifest: -dropmove: the step after the drops moved no element off PE 0");
     if (dropMove)
       CkPrintf("TEST PASSED (-dropmove: %d moves ordered, %d made, %d dropped; every element "
                "present, device bytes intact; the next step made %d moves)\n", ordered,
