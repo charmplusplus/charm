@@ -10722,6 +10722,13 @@ given. A send that finds its process's communication buffer or its PE's
 IPC events all in use goes through the network interface instead, and the
 first such send in a process prints a note; with ``+LBDebug``, each
 balancing step reports how many there were in each process.
+On HIP builds each IPC send and receive completes its device copy on the
+host before continuing: the sender waits for its copy into the communication
+buffer before the message leaves, and the receiver waits for its copy out
+before releasing the block, because on ROCm 6.x an event opened from another
+process does not order work. A change that lets the receiver continue without
+waiting is planned (`charmplusplus/charm#4412
+<https://github.com/charmplusplus/charm/issues/4412>`__).
 
 At startup each process opens the IPC handles of the other processes on its
 host, if it sees their GPUs. Under per-task GPU binding (for example Slurm's

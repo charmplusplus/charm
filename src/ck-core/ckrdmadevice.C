@@ -806,13 +806,17 @@ static std::atomic<int> commBufferFallbacks{0};
 
 int CkRdmaDeviceTakeCommFallbacks() { return commBufferFallbacks.exchange(0); }
 
-// Hands out a free IPC event pair from this PE's slice of the pool, for the
-// block at comm_offset. Two events are used per message:
+// Hands out a free IPC event slot from this PE's slice of the pool, for the
+// block at comm_offset. On CUDA two events are used per message:
 //   1) recorded by the sender after 'source buffer -> device comm buffer'.
-//      The receiver waits on it before starting its own copy.
+//      The receiver's stream waits on it before its own copy.
 //   2) recorded by the receiver after 'device comm buffer -> dest buffer'.
-//      The sender polls it (hapiReclaimCommBlocks) to know when the
+//      The sender queries it (hapiReclaimCommBlocks) to know when the
 //      comm-buffer block is reusable.
+// On HIP neither event orders anything: the sender finishes its copy on the
+// host before the message leaves, the receiver finishes its copy before it
+// sets the slot's shared-memory flag, and the sender frees the block on that
+// flag alone.
 // Returns -1 when the slice is exhausted.
 static int findFreeIpcEvent(DeviceManager* dm, const size_t comm_offset, int cpv_my_device_id) {
   GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
