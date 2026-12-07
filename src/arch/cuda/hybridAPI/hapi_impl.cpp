@@ -3850,7 +3850,9 @@ void* hapiDevPoolTakeLocked(size_t size, int dev, size_t* held) {
   return q;
 }
 
-void* hapiDevPoolMallocImpl(size_t size) {
+}  // namespace
+
+void* hapiDevPoolMalloc(size_t size) {
   // An arrival set serves first: the smallest block in it that fits. The
   // block is charged now, to whoever is allocating, at its block size.
   if (hapi_prealloc_current != nullptr && !hapi_prealloc_current->empty()) {
@@ -3886,8 +3888,6 @@ void* hapiDevPoolMallocImpl(size_t size) {
   return q;
 }
 
-}  // namespace
-
 static size_t hapiDevPoolFreeBytesOn(int device) {
   std::lock_guard<std::mutex> g(hapi_devpool_mutex);
   hapiDevPoolReapLocked();   // parked blocks whose reads retired are free again
@@ -3904,8 +3904,6 @@ int hapiDevPoolDevice() {
 }
 
 bool hapiDevPoolVerbose() { return hapiDevPoolVerbose_(); }
-
-void* hapiDevPoolMalloc(size_t size) { return hapiDevPoolMallocImpl(size); }
 
 void hapiDevPoolFree(void* ptr) {
   if (ptr == NULL) return;
@@ -4058,29 +4056,24 @@ void hapiDevPoolEnsureArena() {
 size_t hapiDevPoolReachBytes(size_t largest) {
   const int dev = hapiDevPoolDevice();
   const size_t poolFree = hapiDevPoolFreeBytesOn(dev);
+  // Each growth for a block of the arrival maps at least `unit` and at most
+  // `granule` (hapiDevPoolGrowthBytesLocked), all of it pool memory; 1 and 1
+  // when the vendor's allocator takes the largest block at its own size.
+  size_t unit = 1, granule = 1;
+  {
+    std::lock_guard<std::mutex> g(hapi_devpool_mutex);
+    if (largest <= hapiDevPoolLargestLocked(dev)) {
+      unit = hapiDevPoolGrowthBytesLocked(1, dev);
+      granule = hapiDevPoolGrowthBytesLocked(largest, dev);
+    }
+  }
   size_t freeMem = 0, totalMem = 0;
   hapiCheck(hapiMemGetInfo(&freeMem, &totalMem));
-  // Growth maps whole segments, and all of a new segment is pool memory. A
-  // growth for a block of the arrival is at least `unit` and at most
-  // `granule`, both powers of two: under buddy an arena of the configured size,
-  // doubled while it holds less than twice the block; under vmm one chunk. A
-  // block the vendor's allocator takes at its own size grows nothing.
-  size_t granule = 0, unit = 0;
-  if (hapiDevPoolIsVmm()) {
-    if (largest <= hapiDevPoolChunkBytesConfigured())
-      granule = unit = hapiDevPoolChunkBytesConfigured();
-  } else if (largest <= kHapiArenaMax) {
-    granule = unit = hapiDevPoolArenaBytes();
-    while (granule < largest * 2 && granule < kHapiArenaMax) granule <<= 1;
-  }
-  if (granule == 0) return poolFree + freeMem;
-  if (freeMem < granule) return poolFree;
-  // Growth stops once the pool covers the arrival, so the growths before the
-  // last one add less than its shortfall D (in whole units), and the last adds
-  // at most a granule: they map at most roundup(D, unit) - unit + granule. A
-  // shortfall up to rounddown(freeMem - granule, unit) + unit therefore fits
-  // in what the device has free.
-  return poolFree + (freeMem - granule) / unit * unit + unit;
+  // Growth stops once the pool covers the arrival, so for a shortfall D the
+  // growths map at most roundup(D, unit) - unit + granule: a shortfall up to
+  // rounddown(freeMem, unit) - (granule - unit) fits in the device's free memory.
+  const size_t whole = freeMem / unit * unit, over = granule - unit;
+  return poolFree + (whole > over ? whole - over : 0);
 }
 
 size_t hapiDevPoolReserveBytes(size_t size) {

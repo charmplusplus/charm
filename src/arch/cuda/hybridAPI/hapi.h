@@ -327,8 +327,8 @@ void hapiDevPoolEnsureArena();
 // What blocks of up to `largest` bytes could take on the calling thread's
 // device now: the bytes this process's pool has free there, plus what growing
 // into the free device memory surely adds. Growth maps whole segments (an
-// arena, or a chunk), so free device memory short of the largest segment a
-// block of `largest` bytes can grow is not counted.
+// arena, or a chunk), and the growth for the largest block can be larger than
+// the others (an arena doubled for it), so that much less is counted.
 size_t hapiDevPoolReachBytes(size_t largest);
 // What a block of `size` bytes can need from the calling thread's device when
 // no free block of the pool fits it: its block size when that is under half of

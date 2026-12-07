@@ -5335,9 +5335,10 @@ void CkLocMgr::immigrateGPU(CmiUInt8& id, int& size, char*& data,
                             CkDeviceBufferPost* post)
 {
   // Under +gpupool hapiMalloc is the device pool, and the receive buffer is
-  // the arena the arriving element's buffers are rebound into: taken when the
-  // admission check granted the arrival, or here. Charged to nobody here; the
-  // unpack charges it to the element it becomes storage for.
+  // the arena the arriving element's buffers are rebound into, taken when the
+  // admission check granted the arrival (every payload asks first). Without
+  // the pool it is allocated here. Charged to nobody here; the unpack charges
+  // it to the element it becomes storage for.
   void* recvBuf = nullptr;
   auto granted = grantedArrivals.find(id);
   if (granted != grantedArrivals.end())
@@ -5352,9 +5353,9 @@ void CkLocMgr::immigrateGPU(CmiUInt8& id, int& size, char*& data,
     hapiFootprintEnd();
     if (err != hapiSuccess)
       CkAbort("PE %d: no device memory for the %d-byte receive buffer of an arriving "
-              "element's device state%s; leave more device memory free, or move fewer "
+              "element's device state; leave more device memory free, or move fewer "
               "elements at once.\n",
-              CkMyPe(), size, hapiDevPoolOn() ? " (from the pool, +gpupool)" : "");
+              CkMyPe(), size);
   }
   ckLandingDeviceBlocksHeld.fetch_add(1, std::memory_order_relaxed);
   if (ckMigrateArenaMode()) post[0].hapi_stream = ckArrivalStream();
