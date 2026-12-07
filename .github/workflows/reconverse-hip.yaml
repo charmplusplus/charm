@@ -21,12 +21,13 @@ on:
       - 'src/conv-core/conv-rdmadevice.*'
       - 'src/util/cmirdmautils.h'
       - 'src/util/pup_util.C'
-      # xi-Parameter.C emits the sender-side device call.
-      - 'src/xlat-i/xi-Parameter.C'
+      # charmxi emits the device entry calls (xi-Parameter.C the sender-side one).
+      - 'src/xlat-i/**'
       - 'src/libs/ck-libs/ampi/**'
       # Not 'tests/charm++/...': '+' is a quantifier in filter patterns (see
       # reconverse-cuda.yaml). charm++ is the only tests/charm* directory.
       - 'tests/charm*/cuda/**'
+      - 'examples/charm*/cuda/**'
       - 'tests/charm*/load_balancing/**'
       - 'tests/ampi/gpu_invoke_wr/**'
       - 'cmake/**'
@@ -48,12 +49,13 @@ on:
       - 'src/conv-core/conv-rdmadevice.*'
       - 'src/util/cmirdmautils.h'
       - 'src/util/pup_util.C'
-      # xi-Parameter.C emits the sender-side device call.
-      - 'src/xlat-i/xi-Parameter.C'
+      # charmxi emits the device entry calls (xi-Parameter.C the sender-side one).
+      - 'src/xlat-i/**'
       - 'src/libs/ck-libs/ampi/**'
       # Not 'tests/charm++/...': '+' is a quantifier in filter patterns (see
       # reconverse-cuda.yaml). charm++ is the only tests/charm* directory.
       - 'tests/charm*/cuda/**'
+      - 'examples/charm*/cuda/**'
       - 'tests/charm*/load_balancing/**'
       - 'tests/ampi/gpu_invoke_wr/**'
       - 'cmake/**'
@@ -215,6 +217,12 @@ jobs:
         # way user code sees it; hapitest.cu through hipcc for the MI250X.
         run: |
           make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/hapitest \
+            GPU=hip HIP_ARCH=gfx90a OPTS="-g"
+      - name: d2dtest compiles
+        # The device-to-device send path (CkDeviceBuffer); d2dtest.cu through
+        # hipcc for the MI250X.
+        run: |
+          make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/d2dtest \
             GPU=hip HIP_ARCH=gfx90a OPTS="-g"
       - name: gpumigrate compiles
         # PUPMode::DEVICE plus the nocopydevice entry method the migration
