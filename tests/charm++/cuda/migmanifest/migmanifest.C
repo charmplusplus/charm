@@ -112,6 +112,25 @@
 // Then the windows open, each move is made at that safe point, and every
 // element must end on the PE its move was ordered to.
 //
+// -rebuild 1 (+gpupool, two processes with one PE and one GPU each, -leave MB
+// with MB < 64): elements whose pup carries no device bytes, so each move only
+// reserves at the destination the 64 MB block the element held at its source,
+// which its ckJustMigrated allocates again. Elements 0-3 stay on PE 0 and
+// fill its 256 MB startup arena with one 64 MB block each; elements 4 and 5
+// start on PE 1. The ballast leaves PE 0's device too little memory for a new
+// arena or a 64 MB block from the vendor's allocator, so an arrival there can
+// take only a block a staying element frees. Element 4 calls migrateMe(0), and
+// once PE 0 holds its request (CkLocMgr::numHeldArrivals) element 5 does; once
+// both are held, element 3 frees its block. Element 4 is admitted with it; its
+// ckJustMigrated must get it, with element 5 still held, and the bytes written
+// there must read back. Then element 2 frees its block, and element 5 must be
+// admitted with that one and pass the same checks. The arrival set must last
+// through ckJustMigrated: given back after the unpack, its block goes to
+// element 5 and element 4's allocation fails. In one process the movers' frees
+// at their source would land in the pool their destination takes from, so
+// this is run by hand, as two processes, e.g. under Slurm:
+//   srun -n 2 --gpus-per-task=1 ./migmanifest +pe 2 -rebuild 1 -leave 32 +gpupool
+//
 // Injections, by hand; the run MUST abort with the message given:
 //   MIGTEST_INJECT_MISMATCH=1  -> the unpack asks for a wrong size on d_a:
 //                                 "Device pup direction mismatch"
@@ -135,7 +154,17 @@
 /*readonly*/ int dropMove;
 /*readonly*/ int useChan;
 /*readonly*/ int putBack;
+/*readonly*/ int rebuild;
 /*readonly*/ CProxy_ChanSender chanSenderProxy;
+/*readonly*/ CProxy_RebuildCtl rebuildProxy;
+
+// -rebuild: each element's block, the elements that stay on PE 0 (0..3), and
+// the two that move there from PE 1 (4, then 5).
+static const size_t kRebuildBytes = (size_t)64 << 20;
+static const int kRebuildStay = 4;
+static unsigned char rebuildByte(int index, int where) {
+  return (unsigned char)(0x90 + 16 * where + index);
+}
 
 // -chan: the channel buffer of each element, and the byte every put of round r
 // writes into it.
@@ -185,6 +214,7 @@ class Main : public CBase_Main {
     dropMove = 0;
     useChan = 0;
     putBack = 0;
+    rebuild = 0;
     int roundsArg = -1;
     for (int i = 1; i + 1 < m->argc; i += 2) {
       if (!strcmp(m->argv[i], "-n")) nElems = atoi(m->argv[i + 1]);
@@ -199,8 +229,27 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[i], "-roundlimit")) roundLimit = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-chan")) useChan = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-putback")) putBack = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-rebuild")) rebuild = atoi(m->argv[i + 1]);
     }
     delete m;
+    if (rebuild) {
+      if (useMigrateMe || dropMove || useChan || oneway || releaseMs > 0 || roundLimit > 0 ||
+          expectMoves)
+        CkAbort("migmanifest: -rebuild 1 makes its own moves; give it only with -leave");
+      if (!hapiDevPoolOn())
+        CkAbort("migmanifest: -rebuild needs +gpupool; only the device pool's admission check "
+                "reserves an arrival's blocks");
+      if (CkNumPes() != 2 || CkNodeOf(0) == CkNodeOf(1))
+        CkAbort("migmanifest: -rebuild needs two processes with one PE and one GPU each; in "
+                "one process the movers' frees at PE 1 land in the pool PE 0 takes from");
+      if (leaveMB <= 0 || ((size_t)leaveMB << 20) >= kRebuildBytes)
+        CkAbort("migmanifest: -rebuild needs -leave MB with 0 < MB < %zu: PE 0's device must "
+                "have room neither for a new arena nor for a block from the vendor's allocator",
+                kRebuildBytes >> 20);
+      nElems = kRebuildStay + 2;
+      elemKB = 0;
+      rounds = 0;
+    }
     if (useMigrateMe && CkNumPes() < 2)
       CkAbort("migmanifest: -migrateme needs 2 or more PEs; on 1 PE the next PE is the "
               "element's own, so nothing would move");
@@ -262,6 +311,10 @@ class Main : public CBase_Main {
     if (putBack)
       CkPrintf("migmanifest: -putback: each ordered move is put back for the next safe point "
                "while its channel's closing ack is held, then made there\n");
+    if (rebuild)
+      CkPrintf("migmanifest: -rebuild: elements 0-%d stay on PE 0, %d and %d move there from "
+               "PE 1 and allocate their %zu MB again in ckJustMigrated\n", kRebuildStay - 1,
+               kRebuildStay, kRebuildStay + 1, kRebuildBytes >> 20);
     if (leaveMB > 0)
       CkPrintf("migmanifest: ballast leaves %d MB free on each device %s\n", leaveMB,
                dropMove ? "after the step's moves are buffered" : "before round 0");
@@ -269,9 +322,14 @@ class Main : public CBase_Main {
     // Before the array: elements placed on this PE are constructed inside
     // ckNew, and each Elem constructor sends its channel through chanSenderProxy.
     if (useChan) chanSenderProxy = CProxy_ChanSender::ckNew();
+    if (rebuild) rebuildProxy = CProxy_RebuildCtl::ckNew();
     if (dropMove) {
       CkArrayOptions opts(nElems);
       opts.setMap(CProxy_FirstPeMap::ckNew());
+      elemsProxy = CProxy_Elem::ckNew(opts);
+    } else if (rebuild) {
+      CkArrayOptions opts(nElems);
+      opts.setMap(CProxy_RebuildMap::ckNew());
       elemsProxy = CProxy_Elem::ckNew(opts);
     } else {
       elemsProxy = CProxy_Elem::ckNew(nElems);
@@ -305,6 +363,10 @@ class Main : public CBase_Main {
         elemsProxy.joinStep();
       return;
     }
+    if (rebuild)
+      for (int i = 0; i < n; i++)
+        if (pes[i] != (i < kRebuildStay ? 0 : 1))
+          CkAbort("migmanifest: -rebuild: element %d was built on PE %d", i, pes[i]);
     if (leaveMB > 0)
       ballast[0].fill(leaveMB, 0);
     else
@@ -312,7 +374,9 @@ class Main : public CBase_Main {
   }
 
   void ballastDone() {
-    if (dropMove)
+    if (rebuild)
+      rebuildProxy[0].begin();
+    else if (dropMove)
       openWindows();
     else
       startRound();
@@ -481,6 +545,15 @@ class Main : public CBase_Main {
 
   void quiet() { probe.count(); }
 
+  // -rebuild: both movers rebuilt their blocks in ckJustMigrated, in order.
+  void rebuildDone() {
+    CkPrintf("TEST PASSED (-rebuild: elements %d and %d each allocated their %zu MB again in "
+             "ckJustMigrated from the block reserved for them; element %d was held until a "
+             "staying element freed a block)\n", kRebuildStay, kRebuildStay + 1,
+             kRebuildBytes >> 20, kRebuildStay + 1);
+    CkExit();
+  }
+
   // The number of elements on all PEs at quiescence.
   void present(int n) {
     if (n != nElems) {
@@ -550,11 +623,115 @@ class Main : public CBase_Main {
   }
 };
 
+// -rebuild: drives the moves from PE 0. Each step waits for what PE 0's
+// location manager shows (an arrival held) or what an arrived element reports,
+// so the order is the same in every run; the watchdog only names a phase that
+// hung.
+class RebuildCtl : public CBase_RebuildCtl {
+  int phase = 0;
+  int arrivals = 0;
+
+  static const char* phaseName(int p) {
+    switch (p) {
+      case 1: return "element 4's request is not held on PE 0";
+      case 2: return "element 5's request is not held on PE 0 behind element 4's";
+      case 3: return "element 4 has not arrived since element 3 freed its block";
+      case 4: return "element 5 has not arrived since element 2 freed its block";
+      default: return "none";
+    }
+  }
+
+  size_t held() const { return elemsProxy.ckLocMgr()->numHeldArrivals(); }
+
+  void pollLater() {
+    CcdCallFnAfter(sendLater, new CkCallback(CkIndex_RebuildCtl::poll(), thisProxy[CkMyPe()]),
+                   1);
+  }
+
+ public:
+  int freesDone = 0;   // staying elements that freed their block, counted as they free it
+
+  RebuildCtl() {}
+
+  // PE 0, with the staying elements built and the ballast in place: no arrival
+  // can get 64 MB here but from a block a staying element frees.
+  void begin() {
+    size_t freeBytes = 0, totalBytes = 0;
+    hapiCheck(hapiMemGetInfo(&freeBytes, &totalBytes));
+    const size_t reach = hapiDevPoolReachBytes(kRebuildBytes);
+    CkPrintf("migmanifest: -rebuild: PE 0 has %zu MB free on its device; its pool can give %zu "
+             "MB to a %zu MB block\n", freeBytes >> 20, reach >> 20, kRebuildBytes >> 20);
+    if (freeBytes >= kRebuildBytes || reach >= kRebuildBytes)
+      CkAbort("migmanifest: -rebuild: PE 0 can still take a %zu MB block (%zu MB free on the "
+              "device, %zu MB within the pool's reach); the four staying elements must fill "
+              "its one 256 MB startup arena (no +gpupoolsize or +gpupoolarenas)",
+              kRebuildBytes >> 20, freeBytes >> 20, reach >> 20);
+    if (held() != 0) CkAbort("migmanifest: -rebuild: PE 0 holds an arrival before any move");
+    // A watchdog: it only names the phase that hung.
+    CcdCallFnAfter(
+        [](void* self, double) {
+          RebuildCtl* c = (RebuildCtl*)self;
+          if (c->phase < 5)
+            CkAbort("migmanifest: -rebuild: phase %d did not finish in 60 s: %s (%zu "
+                    "arrival(s) held on PE 0, %d block(s) freed)", c->phase,
+                    phaseName(c->phase), c->held(), c->freesDone);
+        },
+        this, 60000);
+    phase = 1;
+    elemsProxy[kRebuildStay].rebuildLeave();
+    pollLater();
+  }
+
+  // Element 5 leaves only once element 4's request is held, and element 3
+  // frees its block only once both are.
+  void poll() {
+    if (phase == 1 && held() == 1) {
+      phase = 2;
+      elemsProxy[kRebuildStay + 1].rebuildLeave();
+    } else if (phase == 2 && held() == 2) {
+      phase = 3;
+      CkPrintf("migmanifest: -rebuild: both arrivals held on PE 0; element %d frees its block\n",
+               kRebuildStay - 1);
+      elemsProxy[kRebuildStay - 1].rebuildFree();
+      return;
+    }
+    pollLater();
+  }
+
+  // An element ran ckJustMigrated on PE pe; held and frees were sampled there.
+  void arrived(int index, int pe, int heldThen, int freesThen) {
+    arrivals++;
+    CkPrintf("migmanifest: -rebuild: element %d rebuilt its %zu MB in ckJustMigrated on PE %d "
+             "(%d arrival(s) held then, %d block(s) freed)\n", index, kRebuildBytes >> 20, pe,
+             heldThen, freesThen);
+    const int want = kRebuildStay + arrivals - 1;
+    if (pe != 0 || index != want)
+      CkAbort("migmanifest: -rebuild: element %d arrived on PE %d as arrival %d; expected "
+              "element %d on PE 0 (requests are admitted in the order they came)", index, pe,
+              arrivals, want);
+    if (arrivals == 1) {
+      if (heldThen != 1 || freesThen != 1)
+        CkAbort("migmanifest: -rebuild: in element %d's ckJustMigrated %d arrival(s) were held "
+                "and %d block(s) freed, expected 1 and 1: element %d was admitted with the "
+                "block reserved for element %d", index, heldThen, freesThen, index + 1, index);
+      phase = 4;
+      elemsProxy[kRebuildStay - 2].rebuildFree();
+      return;
+    }
+    if (heldThen != 0 || freesThen != 2)
+      CkAbort("migmanifest: -rebuild: in element %d's ckJustMigrated %d arrival(s) were held "
+              "and %d block(s) freed, expected 0 and 2", index, heldThen, freesThen);
+    phase = 5;
+    mainProxy.rebuildDone();
+  }
+};
+
 class Elem : public CBase_Elem {
   unsigned char* d_a = nullptr;
   unsigned char* d_b = nullptr;
   unsigned char* d_z = nullptr;
   unsigned char* d_c = nullptr;   // -chan: written only by the channel's puts
+  unsigned char* d_r = nullptr;   // -rebuild: not pupped; allocated again in ckJustMigrated
   size_t na = 0, nb = 0, nc = 0;
   CkChannel my_ch;                // -chan
   int step = 0;
@@ -600,12 +777,16 @@ class Elem : public CBase_Elem {
 
  public:
   Elem() {
-    usesAtSync = !useMigrateMe;
+    usesAtSync = !useMigrateMe && !rebuild;
     usesAutoMeasure = !dropMove;  // -dropmove: the loads come from UserSetLBLoad
     na = (size_t)elemKB * 1024;
     nb = na / 2;
     if (na) hapiCheck(hapiMalloc((void**)&d_a, na));
     if (nb) hapiCheck(hapiMalloc((void**)&d_b, nb));
+    if (rebuild) {
+      hapiCheck(hapiMalloc((void**)&d_r, kRebuildBytes));
+      hapiCheck(hapiMemset(d_r, rebuildByte(thisIndex, 0), kRebuildBytes));
+    }
     if (useChan) {
       nc = kChanBytes;
       hapiCheck(hapiMalloc((void**)&d_c, nc));
@@ -633,6 +814,50 @@ class Elem : public CBase_Elem {
     hapiFreeMigratable(d_z);
     if (d_b) hapiCheck(hapiFree(d_b));
     if (d_c) hapiCheck(hapiFree(d_c));
+    if (d_r) hapiCheck(hapiFree(d_r));
+  }
+
+  // -rebuild: the arrival's 64 MB again, which must come from the block its
+  // arrival reserved, and its bytes must read back. held is sampled first: with
+  // the reservation intact the other mover is still held, for the first one.
+  void ckJustMigrated() override {
+    CBase_Elem::ckJustMigrated();
+    if (!rebuild) return;
+    const int held = (int)thisProxy.ckLocMgr()->numHeldArrivals();
+    const hapiError_t err = hapiMalloc((void**)&d_r, kRebuildBytes);
+    if (err != hapiSuccess)
+      CkAbort("migmanifest: -rebuild: element %d's %zu MB hapiMalloc in ckJustMigrated on PE "
+              "%d failed (%s), %d arrival(s) held there: the block reserved for it was given "
+              "to another arrival before ckJustMigrated", thisIndex, kRebuildBytes >> 20,
+              CkMyPe(), hapiGetErrorString(err), held);
+    const unsigned char b = rebuildByte(thisIndex, 1);
+    hapiCheck(hapiMemset(d_r, b, kRebuildBytes));
+    hapiCheck(hapiDeviceSynchronize());
+    std::vector<unsigned char> h(kRebuildBytes);
+    hapiCheck(hapiMemcpy(h.data(), d_r, kRebuildBytes, hapiMemcpyDeviceToHost));
+    size_t wrong = 0;
+    for (size_t i = 0; i < kRebuildBytes; i++) wrong += (h[i] != b);
+    if (wrong)
+      CkAbort("migmanifest: -rebuild: element %d read back %zu wrong bytes of the %zu MB it "
+              "wrote in ckJustMigrated on PE %d", thisIndex, wrong, kRebuildBytes >> 20, CkMyPe());
+    RebuildCtl* ctl = rebuildProxy.ckLocalBranch();
+    rebuildProxy[CkMyPe()].arrived(thisIndex, CkMyPe(), held, ctl->freesDone);
+  }
+
+  // -rebuild: a mover leaves PE 1 for PE 0.
+  void rebuildLeave() {
+    if (CkMyPe() != 1)
+      CkAbort("migmanifest: -rebuild: element %d is to leave PE 1 but is on PE %d", thisIndex,
+              CkMyPe());
+    migrateMe(0);
+  }
+
+  // -rebuild: a staying element frees its block, so an arrival held on PE 0 can
+  // take it. Counted at once, before any arrival can be admitted with it.
+  void rebuildFree() {
+    hapiCheck(hapiFree(d_r));
+    d_r = nullptr;
+    rebuildProxy.ckLocalBranch()->freesDone++;
   }
 
   void pup(PUP::er& p) {
@@ -964,6 +1189,15 @@ class Probe : public CBase_Probe {
     int n = (int)elemsProxy.numLocalElements();
     contribute(sizeof(int), &n, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, present), mainProxy));
+  }
+};
+
+// -rebuild: elements 0..kRebuildStay-1 start on PE 0, the others on PE 1.
+class RebuildMap : public CBase_RebuildMap {
+ public:
+  RebuildMap() {}
+  int procNum(int, const CkArrayIndex& idx) override {
+    return idx.data()[0] < kRebuildStay ? 0 : 1;
   }
 };
 

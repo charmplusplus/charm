@@ -1015,6 +1015,9 @@ public:
   void arrivalGranted(CmiUInt8 id);
   // The source's staged payload has been read by the transport and freed.
   void stagedPayloadSent();
+  // The arrivals the admission check holds on this PE now. For tests, which
+  // have no other way to see that a request has reached its destination.
+  size_t numHeldArrivals() const { return heldArrivals.size(); }
 #endif
   /// Ask for the location of id (see CkLocCache::requestLocation); the PE if it is
   /// known now and the caller should send rather than buffer, else -1.

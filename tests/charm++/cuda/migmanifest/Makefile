@@ -60,8 +60,8 @@ clean:
 # again, so each ordered move is put back for the next safe point; four rounds
 # of puts with every window closed must then find one closed put per ordered
 # move, and the moves are made when the windows open. The injection runs,
-# which pass by aborting with the right message, are by hand; see
-# migmanifest.C.
+# which pass by aborting with the right message, and the -rebuild run, which
+# needs two processes with one GPU each, are by hand; see migmanifest.C.
 LEAVE_MB = 128
 test: all
 	./$(TARGET) +pe 2 -expectmoves 1 +balancer RotateLB

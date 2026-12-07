@@ -8,7 +8,9 @@ mainmodule migmanifest {
   readonly int dropMove;
   readonly int useChan;
   readonly int putBack;
+  readonly int rebuild;
   readonly CProxy_ChanSender chanSenderProxy;
+  readonly CProxy_RebuildCtl rebuildProxy;
 
   mainchare Main {
     entry Main(CkArgMsg*);
@@ -22,6 +24,7 @@ mainmodule migmanifest {
     entry void putBackDone(int index, int pe);
     entry void decided(int index, int pe, int orderedTo);
     entry void quiet();
+    entry void rebuildDone();
     entry [reductiontarget] void present(int n);
     entry void done(int index, int pe, int ok, int moved);
   };
@@ -38,6 +41,8 @@ mainmodule migmanifest {
     entry void awaitPutBack();
     entry void verify();
     entry void arrived(CkDataMsg* m);
+    entry void rebuildLeave();
+    entry void rebuildFree();
   };
 
   group Ballast {
@@ -58,6 +63,13 @@ mainmodule migmanifest {
     entry void got(int index, int round);
   };
 
+  group RebuildCtl {
+    entry RebuildCtl();
+    entry void begin();
+    entry void poll();
+    entry void arrived(int index, int pe, int heldThen, int freesThen);
+  };
+
   group Probe {
     entry Probe();
     entry void count();
@@ -65,5 +77,9 @@ mainmodule migmanifest {
 
   group FirstPeMap : CkArrayMap {
     entry FirstPeMap();
+  };
+
+  group RebuildMap : CkArrayMap {
+    entry RebuildMap();
   };
 };
