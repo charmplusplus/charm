@@ -3475,8 +3475,9 @@ std::mutex hapi_devpool_mutex;
 // decremented: while it is 0 no pointer can be the pool's, and hapiFree skips
 // the lock (every run that does not use the pool).
 std::atomic<size_t> hapi_devpool_ever{0};
-// Requests larger than the largest block one segment may hold, served by the
-// vendor's allocator: pointer -> size.
+// Requests served by the vendor's allocator: larger than the largest block one
+// segment may hold, or with no segment of the pool able to grow for them:
+// pointer -> size.
 std::unordered_map<void*, size_t> hapi_devpool_oversize;
 // Blocks asynchronous copies are reading: ptr -> the stream those reads are
 // on. An ordered map, because what is noted and what comes back to be freed
@@ -3882,9 +3883,19 @@ void* hapiDevPoolMalloc(size_t size) {
   size_t held = 0;
   {
     std::lock_guard<std::mutex> g(hapi_devpool_mutex);
-    if (size > hapiDevPoolLargestLocked(dev)) {
-      // Larger than any segment may hold: the vendor's allocator, which takes
-      // device memory just as growing would.
+    // Larger than any segment may hold, or no block free and no segment able
+    // to grow for it (a whole arena or chunk is more than the device has
+    // free): the vendor's allocator, at the request's own size.
+    if (size <= hapiDevPoolLargestLocked(dev)) {
+      q = hapiDevPoolTakeLocked(size, dev, &held);
+      if (q == nullptr) {
+        (void)hapiGetLastError();   // the failed growth's, not left behind
+        if (hapiDevPoolVerbose_())
+          CmiPrintf("HAPI> [%d] device pool: no growth fits a %zu-byte request on device "
+                    "%d; the vendor's allocator serves it\n", CmiMyPe(), size, dev);
+      }
+    }
+    if (q == nullptr) {
       if (hapiMallocRaw(&q, size) != hapiSuccess) {
         (void)hapiGetLastError();   // reported as the return value, not left behind
         return nullptr;
@@ -3892,8 +3903,6 @@ void* hapiDevPoolMalloc(size_t size) {
       hapi_devpool_oversize[q] = size;
       hapi_devpool_ever.fetch_add(1, std::memory_order_release);
       held = size;
-    } else {
-      q = hapiDevPoolTakeLocked(size, dev, &held);
     }
   }
   // Charged at the block's size, which is what the pool gave up for it.
@@ -4088,7 +4097,10 @@ size_t hapiDevPoolReachBytes(size_t largest) {
   // shortfall up to rounddown(freeMem, unit) - (granule - unit) fits in the
   // device's free memory. Under vmm a block never crosses a chunk, so each
   // block above half a chunk can need a chunk of its own, more than that
-  // bound, and the take can then fail after the arrival was admitted.
+  // bound, and the take can then fail after the arrival was admitted. A block
+  // no growth fits is taken by the vendor's allocator (hapiDevPoolMalloc),
+  // which this does not count: the check may hold an arrival that only the
+  // vendor's allocator could take, but never admits one on its account.
   const size_t whole = freeMem / unit * unit, over = granule - unit;
   return poolFree + (whole > over ? whole - over : 0);
 }

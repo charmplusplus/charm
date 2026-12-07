@@ -10684,14 +10684,20 @@ Device buffers can also be taken from a pool the runtime registers for you:
 
 The pool hands out buffers from segments it maps once and never gives back,
 with one of two backends chosen by ``+gpupoolalloc``. The default,
-``buddy``, uses arenas, large device allocations grown on demand whose blocks
-are powers of two (``+gpupoolsize <MB>``, or ``CK_GPU_ARENA_MB`` in the
-environment, sets the arena size, default 256, rounded up to a power of two,
-at most 1024). ``vmm`` reserves one virtual address range per device and
-backs it in place with physical chunks of ``+gpupoolchunk <MB>`` (default
-256, below 2048), so blocks are rounded only to 256 bytes, never cross a
-chunk, and the pool grows by mapping just what a request is short of;
+``buddy``, uses arenas, large device allocations whose blocks are powers of
+two (``+gpupoolsize <MB>``, or ``CK_GPU_ARENA_MB`` in the environment, sets
+the arena size, default 256, rounded up to a power of two, at most 1024); a
+request no free block fits opens a new arena, of the configured size doubled
+until it holds twice the request (at most 1024 MB). ``vmm`` reserves one
+virtual address range per device and backs it in place with physical chunks
+of ``+gpupoolchunk <MB>`` (default 256, below 2048), so blocks are rounded
+only to 256 bytes and never cross a chunk; a request no free range fits maps
+what it is short of at the end of the range, rounded up to whole chunks.
 ``+gpupoolreserve <MB>`` sizes the range (default twice the device's memory).
+Either way the pool grows by a whole arena or chunk: when the device has less
+free memory than that, the request is served by the vendor's allocator
+(``cudaMalloc``, ``hipMalloc``) at its own size, and fails only when that
+does.
 ``vmm`` runs in one process only: the network layer finds the device of a
 buffer it sends through the buffer's CUDA context, which memory mapped this
 way does not have, so a job of more than one process refuses it at startup.
@@ -10701,8 +10707,10 @@ received into, whole, and stays registered; segments whose buffers never
 cross the network are never registered. The network takes a registration's
 length as an ``int``, which is why no segment reaches 2048 MB; a request
 larger than a segment can hold (a 1024 MB arena, or one chunk) is served by
-the vendor's allocator and registered per message like any buffer outside
-the pool. The pool is per device: a request is served from the segments of
+the vendor's allocator. A buffer the vendor's allocator served, for either
+reason, is registered per message like any buffer outside the pool, and so
+pays a registration on every transfer that crosses the network (on
+InfiniBand, see charmplusplus/reconverse#362). The pool is per device: a request is served from the segments of
 the calling PE's current device, so a process that drives several GPUs gets
 one segment set per device. Buffers from the pool need no release per
 message, and a process sending from many such buffers holds one registration
@@ -10723,8 +10731,8 @@ runtime system's record of the block behind.
 ``+gpupool`` makes the pool the runtime's own allocation policy as well:
 ``hapiMalloc`` and ``hapiFree`` take and return pool blocks (a pointer that
 did not come from the pool is still freed with the vendor's free),
-``hapiMalloc`` returns ``cudaErrorMemoryAllocation`` when the device has no
-memory left for the request, and migration payloads and receive buffers come
+``hapiMalloc`` returns ``cudaErrorMemoryAllocation`` when neither the pool
+nor the vendor's allocator has memory for the request, and migration payloads and receive buffers come
 from the pool. A thread that is not a PE -- an OpenMP worker, a
 ``std::thread`` -- allocates with the vendor's allocator. The arenas named by
 ``+gpupoolarenas <n>`` (default 1; under ``vmm``, that many arena sizes

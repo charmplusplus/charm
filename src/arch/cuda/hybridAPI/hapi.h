@@ -280,9 +280,12 @@ static inline hapiError_t hapiFreeHost_Pool(void* ptr, bool pool) {
 // network whole, and the network's registration length is an int, so no
 // segment reaches 2^31 bytes: a request larger than the largest segment the
 // pool may map (a 1024 MB arena; one vmm chunk) is served by the vendor's
-// allocator instead, and hapiDevPoolFree hands it back there.
+// allocator instead, and so is one that no free block fits when the pool
+// cannot grow (the device has less free memory than the segment a growth
+// maps); hapiDevPoolFree hands such a buffer back there.
 // CkDeviceMalloc/CkDeviceFree are these.
-// Returns nullptr when the device has no memory for the request.
+// Returns nullptr when the vendor's allocator, too, has no memory for the
+// request.
 void* hapiDevPoolMalloc(size_t size);
 // Returns a block. If reads of it were noted (hapiDevPoolNoteRead), the block
 // is parked until they retire and handed out again only then. Aborts on a
