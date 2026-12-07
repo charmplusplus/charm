@@ -209,6 +209,7 @@ public:
   CkArrayIndex numInitial;
   int listenerData[CK_ARRAYLISTENER_MAXLEN];
   bool fromMigration;
+  ArrayElement* allocated;  // allocated, its constructor not yet entered (CkArrayElementConstructing)
 };
 
 CkpvStaticDeclare(ArrayElement_initInfo, initInfo);
@@ -250,6 +251,7 @@ void ArrayElement::initBasics(void)
   grid_queue_threshold = CmiGridQueueGetThreshold();
 #endif
   ArrayElement_initInfo& info = CkpvAccess(initInfo);
+  info.allocated = nullptr;
   thisArray = info.thisArray;
   thisArrayID = info.thisArrayID;
   numInitialElements = info.numInitial.getCombinedCount();
@@ -292,6 +294,8 @@ void ArrayElement::ckJustRestored(void)
   CkMigratable::ckJustRestored();
   // empty for out-of-core emulation
 }
+
+void ArrayElement::ckPersistentControl(CkMessage* m) { CkPersistentControl(this, m); }
 
 void ArrayElement::ckDeviceChannelControl(CkMessage* m)
 {
@@ -418,6 +422,7 @@ int ArrayElement::getRedNo(void) const
 void ArrayElement::ckDestroy(void)
 {
   CK_ARRAYLISTENER_LOOP(thisArray->listeners, l->ckElementDied(this));
+  if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDeleted(this);
   thisArray->deleteElt(CkMigratable::ckGetID());
 }
 
@@ -431,6 +436,7 @@ ArrayElement::~ArrayElement()
   // Erase from PE level hashtable for quick receives
   DEBC((AA "Removing %" PRIu64 " from PE level hashtable\n" AB, ckGetID().getID()));
   CkpvAccess(array_objs).erase(ckGetID().getID());
+  if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDestroyed(this);
   // To detect use-after-delete:
   thisArray = (CkArray*)(intptr_t)0xDEADa7a1;
 }
@@ -895,6 +901,7 @@ static void CkCreateArrayAsync(void* vmsg)
 void _ckArrayInit(void)
 {
   CkpvInitialize(ArrayElement_initInfo, initInfo);
+  CkpvAccess(initInfo).allocated = nullptr;
   CkpvInitialize(DeferredArraySends, deferredArraySends);
   CkDisableTracing(CkIndex_CkArray::insertElement(0, CkArrayIndex(), 0));
   CkDisableTracing(CkIndex_CkArray::recvBroadcast(0));
@@ -1097,7 +1104,30 @@ ArrayElement* CkArray::allocate(int elChareType, CkMessage* msg, bool fromMigrat
   init.fromMigration = fromMigration;
 
   // Build the element
-  return (ArrayElement *)CkAllocateChare(elChareType);
+  init.allocated = (ArrayElement *)CkAllocateChare(elChareType);
+  return init.allocated;
+}
+
+// For ckpersistent.C: the array is destroyed on this PE (its group-table entry
+// was made ready and is empty again), or its ckDestroy is deleting the elements.
+bool CkArrayGoneHere(CkArrayID aid)
+{
+  TableEntry& t = CkpvAccess(_groupTable)->find((CkGroupID)aid);
+  CkArray* a = (CkArray*)t.getObj();
+  if (a == nullptr) return t.isReady();
+  return a->isDestroying;
+}
+
+// For ckpersistent.C: obj is an array element allocated and not yet
+// constructed (its constructor's parameters are being unpacked), whose
+// location record and array these are.
+bool CkArrayElementConstructing(Chare* obj, CkLocRec*& rec, CkArrayID& aid)
+{
+  ArrayElement_initInfo& info = CkpvAccess(initInfo);
+  if (info.allocated == nullptr || (Chare*)info.allocated != obj) return false;
+  rec = CkpvAccess(mig_initInfo).locRec;
+  aid = info.thisArrayID;
+  return rec != nullptr;
 }
 
 void CkArray::insertElement(CkMarshalledMessage&& m, const CkArrayIndex& idx,
@@ -1930,7 +1960,9 @@ void CkArray::ckDestroy()
   // ckDestroy deletes the CkMigratable, which also removes it from this vector
   while (!localElemVec.empty())
   {
-    localElemVec.back()->ckDestroy();
+    CkMigratable* el = localElemVec.back();
+    CkPersistentScope scope(el);  // owner calls in its destructor are its own
+    el->ckDestroy();
   }
 
   locMgr->deleteManager(CkGroupID(thisProxy), this);
