@@ -226,6 +226,9 @@ class Main : public CBase_Main {
       CkPrintf("migmanifest: ballast leaves %d MB free on each device %s\n", leaveMB,
                dropMove ? "after the step's moves are buffered" : "before round 0");
     mainProxy = thisProxy;
+    // Before the array: elements placed on this PE are constructed inside
+    // ckNew, and each Elem constructor sends its channel through chanSenderProxy.
+    if (useChan) chanSenderProxy = CProxy_ChanSender::ckNew();
     if (dropMove) {
       CkArrayOptions opts(nElems);
       opts.setMap(CProxy_FirstPeMap::ckNew());
@@ -234,7 +237,6 @@ class Main : public CBase_Main {
       elemsProxy = CProxy_Elem::ckNew(nElems);
     }
     if (leaveMB > 0) ballast = CProxy_Ballast::ckNew();
-    if (useChan) chanSenderProxy = CProxy_ChanSender::ckNew();
     if (useMigrateMe || dropMove) probe = CProxy_Probe::ckNew();
   }
 
