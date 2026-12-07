@@ -88,12 +88,13 @@
 // once before the step, so each sender holds a resolution and each ordered
 // move first waits for its closing ack, and after the first step (and the
 // ballast's release) four more rounds, each after the previous one has
-// arrived everywhere and 50 ms more. A put made while the sender's copy is not
-// attached (CkChannel::isAttached) goes staged because the receiver closed
-// it. Each ordered move closes its channel once, so exactly one such put per
-// ordered move is expected: the first after the step. More means the closing
-// outlived the step -- a dropped move that left its channels marked as
-// closing for it, so that every later resolve was closed again at once.
+// arrived everywhere and after quiescence, so every resolve and closing the
+// previous puts caused has been answered. A put made while the sender's copy
+// is not attached (CkChannel::isAttached) goes staged because the receiver
+// closed it. Each ordered move closes its channel once, so exactly one such
+// put per ordered move is expected: the first after the step. More means the
+// closing outlived the step -- a dropped move that left its channels marked
+// as closing for it, so that every later resolve was closed again at once.
 //
 // Injections, by hand; the run MUST abort with the message given:
 //   MIGTEST_INJECT_MISMATCH=1  -> the unpack asks for a wrong size on d_a:
@@ -714,8 +715,8 @@ class Ballast : public CBase_Ballast {
 // -chan: the sending side of every element's channel, on PE 1. Round 0 is
 // one put into each channel before the step; rounds 1..kChanRounds follow the
 // first step, each once the previous one has arrived everywhere and its
-// sources are done, and 50 ms later, so that any resolve or closing the
-// previous puts caused has been delivered.
+// sources are done, and after quiescence, so every resolve and closing the
+// previous puts caused has been answered.
 class ChanSender : public CBase_ChanSender {
   std::vector<CkChannel> chans;   // sized once: a copy registers its own address
   unsigned char* src = nullptr;
@@ -746,7 +747,7 @@ class ChanSender : public CBase_ChanSender {
       return;
     }
     round++;
-    CcdCallFnAfter([](void* self, double) { ((ChanSender*)self)->putRound(); }, this, 50);
+    CkStartQD(CkCallback(CkIndex_ChanSender::nextRound(), thisProxy[CkMyPe()]));
   }
 
  public:
@@ -772,6 +773,8 @@ class ChanSender : public CBase_ChanSender {
     round = 1;
     putRound();
   }
+
+  void nextRound() { putRound(); }
 
   void putDone() {
     dones++;

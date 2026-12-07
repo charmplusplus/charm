@@ -45,6 +45,7 @@ mainmodule migmanifest {
     entry void take(int index, CkChannel ch);
     entry void start();
     entry void afterDrop();
+    entry void nextRound();
     entry void putDone();
     entry void got(int index, int round);
   };
