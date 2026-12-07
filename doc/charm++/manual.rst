@@ -10736,8 +10736,8 @@ device's free memory, which the pool grows into.
 Under ``+gpupool`` the device memory a migration needs is also checked
 while it runs. A migration's device payload is sent only once its
 destination has taken from the pool the receive buffer for the payload and
-the blocks the chare's unpack will allocate -- the blocks its ``hapiMalloc``
-calls held at its source -- while keeping free what that process still owes,
+the blocks the chare's unpack and its ``ckJustMigrated`` will allocate -- the
+blocks its ``hapiMalloc`` calls held at its source -- while keeping free what that process still owes,
 on that device, for departures the balancer ordered and that have not been
 packed yet, except those waiting for their chare's next safe point. A
 departure counts there only with the device size its chare declared with
@@ -10763,7 +10763,7 @@ A move needs device memory beyond the chare's own state: at its source, a
 staging block the size of its device payload (rounded up to a power of two
 under ``buddy``), taken when it packs and held until the destination has read
 it; at its destination, a receive buffer of that size and the chare's blocks,
-held until the unpack. A chare that takes a buffer with ``pup_buffer_device``
+held until its ``ckJustMigrated`` has run. A chare that takes a buffer with ``pup_buffer_device``
 keeps the whole receive buffer as its storage, including the bytes of the
 buffers it copied out. The moves a step orders off a device pack at once, so
 the device needs a staging block for each of them. A source with no room for

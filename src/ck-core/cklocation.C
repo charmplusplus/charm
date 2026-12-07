@@ -78,9 +78,10 @@ CkpvExtern(int, currentChareIdx);
 // those blocks from the pool, or holds the arrival. Byte sums are not enough
 // under a buddy allocator -- 8 MB receive arenas can split the 16 MB blocks an
 // arrival's state needs. The blocks taken are the arrival set, which the
-// element's unpack is served from (hapiPreallocBegin), so it allocates nothing
-// new; what it leaves -- everything, for an element that rebinds its buffers
-// into the arena -- is freed after the unpack.
+// element's unpack and its ckJustMigrated are served from (hapiPreallocBegin),
+// so they allocate nothing new; what they leave -- everything, for an element
+// that rebinds its buffers into the arena -- is freed after ckJustMigrated
+// (after the unpack, for an element that waits for zerocopy gets).
 //
 // Payloads, receive arenas and chare state are all blocks of one pool per
 // device. Without the floor an arrival could take the bytes a departure from
@@ -5030,11 +5031,15 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
   hapiFootprintEnd();
   // A grant without a payload is retired here, once the element it was
   // reserved for has unpacked (a payload's is retired by immigrateGPU taking
-  // its arena); then what the unpack did not take goes back.
+  // its arena).
   if (msg->needsReservation) grantedArrivals.erase(msg->id);
-  releaseArrivalSet(msg->id);
 #endif
   bool zcRgetsActive = !CpvAccess(newZCPupGets).empty();
+#if CMK_CUDA
+  // What the unpack did not take goes back: here if the element waits for
+  // zerocopy gets, else once ckJustMigrated has run (below).
+  if (zcRgetsActive) releaseArrivalSet(msg->id);
+#endif
   if (zcRgetsActive)
   {
     // newZCPupGets is not empty, rgets need to be launched
@@ -5112,9 +5117,23 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
   if (!zcRgetsActive)
   {
     CkMigrationFinished();
+#if CMK_CUDA
+    // The element's blocks were reserved with what it allocates in
+    // ckJustMigrated (charged to it at its source), so the set serves these
+    // calls too and goes back only after them: given back earlier, it could
+    // be granted to a held arrival first.
+    {
+      auto ls = arrivalSets.find(msg->id);
+      hapiPreallocBegin(ls != arrivalSets.end() ? &ls->second : nullptr);
+    }
+#endif
     // Let all the elements know we've arrived
     callMethod(rec, &CkMigratable::ckJustMigrated);
     callMethod(rec, &CkMigratable::lbCheckWaitRelease);
+#if CMK_CUDA
+    hapiPreallocEnd();
+    releaseArrivalSet(msg->id);
+#endif
   }
 
   delete msg;
@@ -5217,9 +5236,10 @@ void CkLocMgr::requestArrival(CmiUInt8 id, int size, int srcPe, int n, CmiUInt8*
   admitArrivals();
 }
 
-// The admitted element has unpacked, served from its arrival set. Whatever it
-// did not take -- everything, for an element that rebound its buffers into
-// the arena -- goes back to the pool, where a held arrival may fit now.
+// The admitted element has unpacked and run ckJustMigrated, served from its
+// arrival set. Whatever it did not take -- everything, for an element that
+// rebound its buffers into the arena -- goes back to the pool, where a held
+// arrival may fit now.
 void CkLocMgr::releaseArrivalSet(CmiUInt8 id)
 {
   auto it = arrivalSets.find(id);

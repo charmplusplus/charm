@@ -623,8 +623,8 @@ private:
   // re-entrant: a nested call only asks the running one for another round.
   void admitArrivals();
   void admitArrivalsLoop();
-  // What the arrived element's unpack did not take from its arrival set goes
-  // back to the pool.
+  // What the arrived element's unpack and ckJustMigrated did not take from its
+  // arrival set goes back to the pool.
   void releaseArrivalSet(CmiUInt8 id);
   // Sends a staged payload once its arrival has been granted (or at once
   // without the admission check).
