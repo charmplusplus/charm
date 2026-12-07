@@ -353,9 +353,9 @@ int LBDatabase::Migrate(LDObjHandle h, int dest)
   if (!obj || obj->GetLDObjHandle().id != h.id) {
     // The object died between the statistics the strategy planned from and
     // this decision, and its slot is empty or now holds another object. That
-    // is legal for a CentralLB balancer, which tells the destination to stop
-    // expecting it (CentralLB::MissMigrate), and for a DistBaseLB one under
-    // +LBSyncResume, whose move ledger never records the move; the other
+    // is legal for a CentralLB or DistBaseLB balancer, which tells the
+    // destination to stop expecting it (MissMigrate; a DistBaseLB one under
+    // +LBSyncResume instead never records the move in its ledger); the other
     // balancers stop with an error. See the manual's note on deleting elements
     // during a load balancing step.
     return 0;

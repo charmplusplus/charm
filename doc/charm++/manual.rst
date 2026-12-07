@@ -3712,9 +3712,8 @@ The detailed APIs of these two methods are described as follows:
 	     before the next ``AtSync()``, ``migrateMe()`` is fully supported.
 
 	     Under *+LBAsync* elements keep running through a step, so one
-	     may be deleted during it. A balancer derived from CentralLB, and
-	     a DistBaseLB balancer under *+LBSyncResume* (which *+LBAsync*
-	     implies), then drop the move ordered for it, and its destination
+	     may be deleted during it. A balancer derived from CentralLB or
+	     DistBaseLB then drops the move ordered for it, and its destination
 	     stops waiting for it; the other balancers stop with an error.
 	     Inserting elements during a step is still not supported, under
 	     *+LBAsync* or not.
@@ -10772,8 +10771,8 @@ one aborts with a message, except for a balancer's move left for its chare's
 next safe point (the chare was not ready to migrate when the move was
 ordered): that move takes its staging block at the safe point, and if the
 device has no room it is dropped and the chare stays where it is. Balancers
-built on ``CentralLB``, and ``DistributedLB``, carry on without the move; the
-others abort. Two nearly full devices that exchange chares can wait on each
+built on ``CentralLB`` or ``DistBaseLB`` (``DistributedLB``), with or without
+*+LBSyncResume*, carry on without the move; the others abort. Two nearly full devices that exchange chares can wait on each
 other, each one's memory held by payloads staged for the other: only the
 timeout ends that wait, and the run then aborts if the receive buffer still
 does not fit.

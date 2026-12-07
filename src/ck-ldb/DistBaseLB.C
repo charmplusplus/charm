@@ -193,6 +193,19 @@ void DistBaseLB::Migrated(int waitBarrier) {
   }
 }
 
+// A move this balancer ordered that will not be made: the element was destroyed
+// first, moved elsewhere with migrateMe, or (under +gpupool) dropped at its
+// safe point. Counted at the destination as arrived, as CentralLB does. Under
+// the ledger such a move is retired in the ledger instead and never reaches
+// here (CkLocRec::dropOrderedMove).
+void DistBaseLB::MoveDropped(int toPe, int waitBarrier) {
+  thisProxy[toPe].MissMigrate(waitBarrier);
+}
+
+void DistBaseLB::MissMigrate(int waitBarrier) {
+  Migrated(waitBarrier);
+}
+
 /*
 * Migrates the objs from my PE according to the new mapping specified in the
 * migrateMsg
@@ -216,11 +229,11 @@ void DistBaseLB::ProcessMigrationDecision(LBMigrateMsg *migrateMsg) {
         CkAbort("[%i] Error, attempting to migrate object myself to myself\n",
             CkMyPe());
       }
-      // Under the ledger a move that cannot be made is simply never recorded;
-      // under arrival counts its destination would wait for it forever.
+      // An object that died since the statistics: under the ledger its move is
+      // simply never recorded; under arrival counts its destination is told to
+      // stop waiting for it.
       if (lbmgr->Migrate(move.obj,move.to_pe) == 0 && !ledger)
-        CkAbort("[%d] %s: object to move to PE %d is no longer registered\n", me,
-                lbName(), move.to_pe);
+        thisProxy[move.to_pe].MissMigrate(1);
     } else if (move.from_pe != me) {
       CkPrintf("[%d] Error, strategy wants to move from %d to  %d\n",
           me,move.from_pe,move.to_pe);

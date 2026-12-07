@@ -120,8 +120,9 @@ balancer counts it as (`lbOrderedTo`, `lbOrderedAsync`, from the element's
 `emigrate` stamps the message with that kind, not the element's current one,
 and clears the record; a record destroyed with the move still to be made calls
 `LBManager::OrderedMoveDropped`, and the ordering balancer's `MoveDropped`
-tells the destination to stop waiting (CentralLB: `MissMigrate`; the others
-abort). A move made somewhere else (a `migrateMe` between the decision and the
+tells the destination to stop waiting (CentralLB and DistBaseLB:
+`MissMigrate`, which the destination counts as an arrival; HybridBaseLB and
+TreeLB abort). A move made somewhere else (a `migrateMe` between the decision and the
 move) is reported the same way and sent as an arrival the balancer does not
 count. The ledger retires a recorded move itself. Under `+gpupool` a move
 buffered for the element's safe point is not in the admission check's floor of
@@ -181,8 +182,8 @@ resumes its clients once, after the last.
 An element destroyed during a step: `LBDatabase::Migrate` checks a move's slot
 and object id, so a dead object, or another one in its slot, is not moved and
 the caller is told (CentralLB sends `MissMigrate`, on both the broadcast and the
-scatter path; DistBaseLB under the ledger records nothing; DistBaseLB counting
-arrivals, HybridBaseLB and TreeLB abort). A move delivered but not yet made is
+scatter path; DistBaseLB under the ledger records nothing, and counting
+arrivals sends `MissMigrate`; HybridBaseLB and TreeLB abort). A move delivered but not yet made is
 covered by `OrderedMoveDropped` above.
 
 ## The move ledger
@@ -209,7 +210,8 @@ key is (location manager group, element id) because element ids are unique
 only within one location manager. A source's MigrationDone no longer waits for
 its own arrivals; the global resume waits for every source's ledger, which
 covers every arrival. Without `+LBSyncResume`, DistBaseLB counts its own
-arrivals as before. CentralLB never opens a ledger.
+arrivals as before, a dropped move's `MissMigrate` among them; a dropped move
+under the ledger is retired there and never reaches `MoveDropped`. CentralLB never opens a ledger.
 
 ## Peer decision
 
