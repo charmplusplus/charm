@@ -1673,6 +1673,8 @@ void handleArrayMsgOnChildPostCompletionForRecvBcast(envelope *env, NcpyEmInfo *
 
   CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_DONE_MSG;
   CkArray *mgr = getArrayMgrFromMsg(env);
+  // The secondary elements, as counted in CkRdmaAsyncPostPreprocess
+  const bool noSecondary = mgr->numAwaitingBcast(env->getGroupEpoch()) == 0;
   mgr->forwardZCMsgToOtherElems(env);
 
 #if CMK_SMP
@@ -1681,7 +1683,7 @@ void handleArrayMsgOnChildPostCompletionForRecvBcast(envelope *env, NcpyEmInfo *
   } else
 #endif
   {
-    if(mgr->getNumLocalElems() == 1) { // this is the only element
+    if(noSecondary) { // no other element takes this broadcast here
       CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_ALL_DONE_MSG;
       QdCreate(1);
       CmiHandleMessage(env);
@@ -2091,8 +2093,9 @@ void CkPostBufferInternal(void *destBuffer, size_t destSize, int tag) {
     // buffer pointer from this entry (extractStoredBuffer)
     if(CMI_ZC_MSGTYPE((envelope *)post.ncpyEmInfo->msg) == CMK_ZC_BCAST_RECV_DONE_MSG)
       iter->second.srcBuffer = destBuffer;
+    // By tag: CkPerformRget can run other post entry methods, which add entries
     if(CkPerformRget(post, destBuffer, destSize))  {
-      CkpvAccess(ncpyPostedReqMap).erase(iter);
+      CkpvAccess(ncpyPostedReqMap).erase(tag);
     }
 
   }
@@ -2130,7 +2133,7 @@ void CkPostNodeBufferInternal(void *destBuffer, size_t destSize, int tag) {
 
     if(CkPerformRget(post, destBuffer, destSize)) {
       CmiLock(CksvAccess(_nodeZCPostReqLock));
-      CksvAccess(ncpyPostedReqNodeMap).erase(iter);
+      CksvAccess(ncpyPostedReqNodeMap).erase(tag);
       CmiUnlock(CksvAccess(_nodeZCPostReqLock));
     }
   }
@@ -2161,7 +2164,7 @@ void CkMatchBuffer(CkNcpyBufferPost *post, int index, int tag) {
     post[index].tag = tag;
 
     if(CkPerformRget((post[index]), buff->buffer, buff->bufferSize)) {
-      CkpvAccess(ncpyPostedBufferMap).erase(iter);
+      CkpvAccess(ncpyPostedBufferMap).erase(tag);
     }
   }
 }
@@ -2194,7 +2197,7 @@ void CkMatchNodeBuffer(CkNcpyBufferPost *post, int index, int tag) {
 
     if(CkPerformRget((post[index]), buff->buffer, buff->bufferSize)) {
       CmiLock(CksvAccess(_nodeZCBufferReqLock));
-      CksvAccess(ncpyPostedBufferNodeMap).erase(iter);
+      CksvAccess(ncpyPostedBufferNodeMap).erase(tag);
       CmiUnlock(CksvAccess(_nodeZCBufferReqLock));
     }
   }
@@ -2217,7 +2220,7 @@ void setPostStruct(CkNcpyBufferPost *ncpyPost, int index, CkNcpyBuffer &buffObj,
   ncpyPostElem.arrayIndex = elemIndex;
 }
 
-void updateTagArray(envelope *env, int localElems) {
+void updateTagArray(envelope *env, int localElems, int recvElems) {
   int numops = 0;
   int rootNode;
   PUP::fromMem up((void *)((CkMarshallMsg *)EnvToUsr(env))->msgBuf);
@@ -2228,7 +2231,7 @@ void updateTagArray(envelope *env, int localElems) {
     up|w;
     w.ncpyEmInfo->tagArray[CmiMyRank()].resize(static_cast<size_t>(localElems) * numops);
     std::fill(w.ncpyEmInfo->tagArray[CmiMyRank()].begin(), w.ncpyEmInfo->tagArray[CmiMyRank()].end(), -1);
-    w.ncpyEmInfo->peerAckInfo->incNumElems(localElems);
+    w.ncpyEmInfo->peerAckInfo->incNumElems(recvElems);
     w.ncpyEmInfo->peerAckInfo->decNumPeers();
     break;
   }
@@ -2343,14 +2346,16 @@ void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post
   if(emMode == ncpyEmApiMode::BCAST_RECV) {
     if(env->getMsgtype() == ArrayBcastFwdMsg) {
       CkArray *mgr = getArrayMgrFromMsg(env);
-      int numElems = mgr->getNumLocalElems();
 
+      // Indexed by an element's place among the PE's elements
       tagArray = new std::vector<int>[CmiMyNodeSize()];
-      tagArray[CmiMyRank()].resize(static_cast<size_t>(numElems) * numops);
+      tagArray[CmiMyRank()].resize(static_cast<size_t>(mgr->getNumLocalElems()) * numops);
       std::fill(tagArray[CmiMyRank()].begin(), tagArray[CmiMyRank()].end(), -1);
 
+      // The secondary elements: those that take this broadcast from
+      // forwardZCMsgToOtherElems (the primary has already taken the epoch)
       peerAckInfo = new NcpyBcastRecvPeerAckInfo();
-      peerAckInfo->init(numElems - 1, CmiMyNodeSize() - 1, env, CmiMyPe());
+      peerAckInfo->init(mgr->numAwaitingBcast(env->getGroupEpoch()), CmiMyNodeSize() - 1, env, CmiMyPe());
     }
 #if CMK_SMP
     else if(env->getMsgtype() == ForBocMsg) {
@@ -2374,18 +2379,6 @@ void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post
 
   for(int i=0; i<numops; i++) {
     post[i].ncpyEmInfo = ncpyEmInfo;
-  }
-
-  // The transfer starts now for the receiving array elements: none may move
-  // until its regular entry method has run (CkLocRec::postTransfers)
-  if(env->getMsgtype() == ForArrayEltMsg) {
-    CkGroupID aid = env->getArrayMgr();
-    CkArray *mgr = (CkArray *)_getCkLocalBranchFromGroupID(aid);
-    CkMigratable *elem = mgr ? mgr->getEltFromArrMgr(((CkArrayMessage *)EnvToUsr(env))->array_element_id()) : nullptr;
-    if(elem != nullptr)
-      elem->ckLocRec()->notePostTransferStarted(env);
-  } else if(env->getMsgtype() == ArrayBcastFwdMsg && emMode == ncpyEmApiMode::BCAST_RECV) {
-    getArrayMgrFromMsg(env)->notePostBcastStarted();
   }
 }
 

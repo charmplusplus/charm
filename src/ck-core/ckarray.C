@@ -1493,8 +1493,6 @@ bool CkArrayBroadcaster::bringUpToDate(ArrayElement* el)
   // Keep delivering broadcasts while we have the next one in sequence
   while (storedBcasts.hasBcast(elBcastNo))
   {
-    if (!deferredPostEpochs.empty() && isDeferredPost(elBcastNo))
-      break;  // a Post API broadcast not started yet on this PE
     CkArrayMessage* curBcast = storedBcasts.getBcast(elBcastNo);
     elBcastNo = ck::bcastEpoch::next(elBcastNo);
     const bool curDoFree =
@@ -1835,15 +1833,6 @@ void CkArray::recvBroadcast(CkMessage* m)
     // The store held this message through the transfer; the delivery freed it
     broadcaster->consumeBcast(epoch);
   }
-  else if (zc_msgtype == CMK_ZC_BCAST_RECV_MSG && len > 0 &&
-           (locMgr->numPostMoveHolds > 0 || !broadcaster->deferredPostEpochs.empty()))
-  {
-    // An element's move waits for its Post API transfers, and this transfer
-    // would count it again: start once the held moves are made
-    // (startDeferredPostBcasts).
-    broadcaster->holdBcast(epoch);
-    broadcaster->deferredPostEpochs.push_back(epoch);
-  }
   else if (zc_msgtype == CMK_ZC_BCAST_RECV_MSG && len > 0)
   {
     // Message is used by the receiver to post the receiver buffer
@@ -1867,13 +1856,22 @@ void CkArray::recvBroadcast(CkMessage* m)
     // Do not free if CMK_ZC_BCAST_RECV_DONE_MSG, since it'll be freed by the
     // first element during CMK_ZC_BCAST_ALL_DONE_MSG
     if (zc_msgtype == CMK_ZC_BCAST_RECV_DONE_MSG) {
-      updateTagArray(env, localElemVec.size());
+      // A peer PE of the one that made the transfer: the elements that take
+      // this broadcast are counted before any of their post entry methods runs
+      updateTagArray(env, localElemVec.size(), notePostBcastStarted(epoch, nullptr));
     }
     // Deliver in reverse order in case the target method destroys and removes
     // the element from localElemVec
     for (int i = len - 1; i >= 0; --i)
     {
       bool doFree = false;
+      // The last counted element's regular entry method turns the message
+      // into CMK_ZC_BCAST_RECV_ALL_DONE_MSG, which attemptDelivery hands to
+      // any element: the elements past this epoch must not get it here
+      if (zc_msgtype == CMK_ZC_BCAST_RECV_DONE_MSG &&
+          (i >= (int)localElemVec.size() ||
+           !broadcaster->expects((ArrayElement*)localElemVec[i], epoch)))
+        continue;
       // On a stable-locations array the store would free the message right
       // after this delivery, so the last element to receive it takes the
       // original instead of a copy. A CMK_ZC_BCAST_RECV_DONE_MSG is freed by
@@ -1899,43 +1897,45 @@ void CkArray::forwardZCMsgToOtherElems(envelope* env)
   CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_DONE_MSG;
 
   int len = localElemVec.size();
+  const int epoch = env->getGroupEpoch();
 
-  for (unsigned int i = 1; i < len; ++i)
-  {  // Send to all elements except the first element
+  // To all elements except the first, in reverse order as in recvBroadcast:
+  // an element that leaves in its entry method moves only an element already
+  // visited into its place
+  for (int i = len - 1; i >= 1; --i)
+  {
     bool doFree = false;
+    // Not to an element past this epoch, whatever the message's type has
+    // become
+    if (i >= (int)localElemVec.size() ||
+        !broadcaster->expects((ArrayElement*)localElemVec[i], epoch))
+      continue;
     broadcaster->attemptDelivery((CkArrayMessage*)EnvToUsr(env), (ArrayElement*)localElemVec[i],
                          doFree);
   }
   broadcaster->releaseDelivered();
 }
 
-bool CkArray::hasDeferredPostBcasts() const
+int CkArray::numAwaitingBcast(const int epoch) const
 {
-  return !broadcaster->deferredPostEpochs.empty();
-}
-
-void CkArray::startDeferredPostBcasts()
-{
-  std::vector<int> epochs;
-  epochs.swap(broadcaster->deferredPostEpochs);
-  for (const int epoch : epochs)
-  {
-    CkArrayMessage* msg = broadcaster->storedBcast(epoch);
-    if (localElemVec.empty())
-    {
-      // As for a Post API broadcast that reaches a PE with no element
-      broadcaster->unholdBcast(epoch);
-      continue;
-    }
-    broadcaster->attemptDelivery(msg, (ArrayElement*)localElemVec[0], false);
-  }
-  broadcaster->releaseDelivered();
-}
-
-void CkArray::notePostBcastStarted()
-{
+  int n = 0;
   for (CkMigratable* el : localElemVec)
-    el->ckLocRec()->notePostTransferStarted(nullptr);
+    if (broadcaster->awaits((ArrayElement*)el, epoch)) n++;
+  return n;
+}
+
+int CkArray::notePostBcastStarted(const int epoch, CkMigratable* primary)
+{
+  const int arrayGroup = thisgroup.idx;
+  if (primary != nullptr) primary->ckLocRec()->notePostBcastStarted(arrayGroup, epoch);
+  int n = 0;
+  for (CkMigratable* el : localElemVec)
+    if (broadcaster->awaits((ArrayElement*)el, epoch))
+    {
+      el->ckLocRec()->notePostBcastStarted(arrayGroup, epoch);
+      n++;
+    }
+  return n;
 }
 
 void CkArray::forwardZCMsgToSpecificElem(envelope *env, CkMigratable *elem) {

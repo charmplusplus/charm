@@ -22,16 +22,20 @@
 //     E must still move, within a bound, and every regular entry method must
 //     get E's buffer.
 //  E. (argument "lb", run with +balancer RotateLB) The post entry method
-//     matches the buffer and joins a load balancing step (AtSync); the main
-//     chare has the buffer posted half a second later, by which time the
-//     balancer has ordered E's move. The ordered move must wait for the
-//     regular entry method, the step must complete, and E must be resumed
-//     once, on the PE it moved to.
+//     matches the buffer and joins a load balancing step (AtSync). E posts
+//     the buffer once the balancer's ordered move is being held: until then
+//     it sends itself the posting message again. The ordered move must wait
+//     for the regular entry method, the step must complete, and E must be
+//     resumed once, on the PE it moved to.
 //
 // E posts round r into slot r % burst of its buffers, so the transfers in
 // flight at one time land in different slots. Every regular entry method
 // checks the address it received against that slot and then the bytes.
+//
+// A phase that does not finish within watchdogSeconds aborts the run.
+// Broadcasts and several elements per PE are in ../zc_post_migrate_bcast.
 #include "zc_post_migrate.decl.h"
+#include <cstdint>
 #include <cstring>
 #include <map>
 #include <set>
@@ -47,7 +51,7 @@ static const int bufSize = 4 * 1024;
 static const int padStep = 64, padSteps = 8;
 static const int burst = 16;
 static const int maxStream = 20000;     // Post API messages sent while E is held
-static const double maxMoveSeconds = 30.0;
+static const double watchdogSeconds = 120.0;  // a phase that takes longer aborts
 
 enum Kind { kSelfMove, kPost, kAsync, kLB };
 enum { PH_A, PH_B, PH_C, PH_D, PH_E };
@@ -63,9 +67,18 @@ class Main : public CBase_Main {
   int dest = -1;          // where this phase moves E
   bool arrivedThisPhase = false;
   int round = 0, sent = 0, received = 0, streamed = 0;
-  double moveSent = 0;
   std::map<int, std::vector<char>> sources;
   std::set<int> done;     // rounds of this phase whose regular entry method ran
+  int phaseSerial = 0;    // counts phases started: the watchdog's mark
+  static Main *self;
+
+  static void watchdog(void *arg, double) {
+    if (self->phaseSerial != (int)(intptr_t)arg) return;
+    CkAbort("zc_post_migrate: iteration %d phase %c made no progress for %g s: %d of %d "
+            "regular entry methods ran, E %s\n", self->iter, 'A' + self->phase,
+            watchdogSeconds, self->received, self->sent,
+            self->arrivedThisPhase ? "arrived" : "has not arrived");
+  }
 
   void sendPost(Kind kind) {
     std::vector<char> &src = sources[round];
@@ -79,9 +92,9 @@ class Main : public CBase_Main {
   void startPhase() {
     dest = 1 - elemPe;
     arrivedThisPhase = false;
+    CcdCallFnAfter(watchdog, (void *)(intptr_t)++phaseSerial, watchdogSeconds * 1000);
     sent = received = streamed = resumed = 0;
     done.clear();
-    moveSent = CkWallTimer();
     switch (phase) {
       case PH_A: sendPost(kSelfMove); return;
       case PH_B: sendPost(kPost); break;
@@ -103,6 +116,7 @@ class Main : public CBase_Main {
     if (++phase == numPhases) {
       phase = 0;
       if (++iter == iters) {
+        phaseSerial++;
         CkPrintf("zc_post_migrate: PASS (%d iterations)\n", iters);
         CkExit();
         return;
@@ -122,6 +136,7 @@ public:
       return;
     }
     mainProxy = thisProxy;
+    self = this;
     elems = CProxy_Elem::ckNew();
     elems[0].insert(1);
     elems.doneInserting();
@@ -147,11 +162,6 @@ public:
     maybeEndPhase();
   }
 
-  // Phase E: E has joined the step; post its buffer once the balancer has
-  // ordered the move.
-  void joined() { CcdCallFnAfter(postLater, NULL, 500); }
-  static void postLater(void *, double) { elems[0].postNow(); }
-
   void resumedOn(int pe) {
     if (phase != PH_E || pe != dest || ++resumed > 1)
       CkAbort("zc_post_migrate: E resumed from the load balancing step on PE %d "
@@ -168,13 +178,12 @@ public:
     }
     if (pe != dest)
       CkAbort("zc_post_migrate: phase %c: E arrived on PE %d, expected %d\n", 'A' + phase, pe, dest);
-    const double took = CkWallTimer() - moveSent;
-    if (took > maxMoveSeconds)
-      CkAbort("zc_post_migrate: phase %c: E took %.1f s to move\n", 'A' + phase, took);
     arrivedThisPhase = true;
     maybeEndPhase();
   }
 };
+
+Main *Main::self = NULL;
 
 class Elem : public CBase_Elem {
   std::vector<char> bufs;  // burst slots of bufSize, after a pad
@@ -219,11 +228,17 @@ public:
       thisProxy[thisIndex].postNow();
     } else {
       AtSync();
-      mainProxy.joined();
+      thisProxy[thisIndex].postWhenHeld();
     }
   }
 
   void postNow() { CkPostBuffer(slot(asyncRound), (size_t)bufSize, tag); }
+
+  // Phase E: posts once the balancer's move order has arrived and is held.
+  void postWhenHeld() {
+    if (ckLocRec()->postMoveHeld()) postNow();
+    else thisProxy[thisIndex].postWhenHeld();
+  }
 
   // Regular entry method
   void recv(char *data, int n, int round, int kind, int dest) {

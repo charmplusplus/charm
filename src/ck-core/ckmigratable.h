@@ -77,9 +77,12 @@ public:
   const CkArrayIndex &ckGetArrayIndex(void) const {return myRec->getIndex();}
   CmiUInt8 ckGetID(void) const { return myRec->getID(); }
   CkLocRec *ckLocRec(void) const { return myRec; }
-  // Called by generated code just before the regular entry method of a
-  // zerocopy Post API transfer into this element runs.
-  void ckPostTransferDone(void *env) { myRec->notePostTransferDone(env); }
+  // Called by generated code for a zerocopy Post API transfer into this
+  // element (doc/internals/zerocopy-post-migration.md): Started just before
+  // the post entry method of a point-to-point message or of a broadcast's
+  // first element on this PE, Done just before the regular entry method.
+  void ckPostTransferStarted(void *env);
+  void ckPostTransferDone(void *env);
 
 #if CMK_LBDB_ON  //For load balancing:
   inline LBManager *getLBMgr(void) const {return myRec->getLBMgr();}

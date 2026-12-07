@@ -4,6 +4,7 @@
 class CkArray;//Array manager
 class CkLocMgr;//Location manager
 class CkMigratable;//Migratable object
+class envelope;
 
 /**
  * A CkLocRec is our local representation of an array element.
@@ -53,21 +54,22 @@ public:
   // migrate, else left for its next safe point, as recvMigrate does.
   void resumeDeferredMigration(int toPe);
 
-  // Zerocopy Post API transfers into this element whose post entry method
-  // has run and whose regular entry method has not (ckrdma.C). A move decided
-  // while any is outstanding is held: postMoveTo is its destination, and
-  // CkLocMgr keeps the element's other messages until it is made, when the
-  // count reaches zero. See doc/internals/zerocopy-post-migration.md.
+  // Zerocopy Post API transfers into this record's elements that have started
+  // and whose regular entry method has not run. A move decided while any is
+  // outstanding is held: postMoveTo is its destination, and it is made when
+  // the count reaches zero. See doc/internals/zerocopy-post-migration.md.
   int postTransfers = 0;
   int postMoveTo = -1;
   bool postKickPosted = false;
-  // The point-to-point messages of those transfers: their regular entry
-  // methods are delivered while the move is held.
-  std::vector<void*> postP2PMsgs;
+  // The broadcasts among them, as (array group index, broadcast epoch). A
+  // point-to-point transfer is marked on its message (envelope::isPostCounted).
+  std::vector<std::pair<int, int>> postBcasts;
   bool postMoveHeld() const { return postMoveTo != -1; }
-  bool isPostP2PMsg(void* env) const;
-  void notePostTransferStarted(void* p2pEnv);
-  void notePostTransferDone(void* env);
+  void notePostP2PStarted(envelope* env);
+  // Counts the broadcast once per record, however often it is called.
+  void notePostBcastStarted(int arrayGroup, int epoch);
+  // The regular entry method of the transfer that delivered env is about to run.
+  void notePostTransferDone(envelope* env);
 
   /** Invoke the given entry method on this element.
    *   Returns false if the element died during the receive.

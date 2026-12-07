@@ -1,0 +1,28 @@
+mainmodule zc_post_migrate_bcast {
+
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Elem elems;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void created(int idx, int pe);
+    entry void matched(int idx, int round);
+    entry void moveAsked(int idx);
+    entry void got(int idx, int round, int pe, int postPe, int result);
+    entry void arrived(int idx, int pe);
+    entry void kind(int idx, int round, int pe, int k);
+    entry void pinged(int idx, int pe, bool afterRegular);
+    entry void quiet();
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void bpost(nocopypost char data[n], int n, int round, int mode, int mover, int moverDest);
+    entry void ppost(nocopypost char data[n], int n, int round, int mode, int toPe);
+    entry void ping(CkDataMsg *m);
+    entry void relay(int round, std::vector<int> targets);
+    entry void insertPeer(int idx);
+    entry void postNow(int round);
+    entry void moveTo(int pe, bool now);
+  };
+};

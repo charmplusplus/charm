@@ -1953,6 +1953,8 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
       else
         str << "impl_num_rdma_fields, ";
       str << "ncpyPost);\n";
+      if(getContainer()->isArray())
+        str << "    static_cast<CkMigratable *>(impl_obj)->ckPostTransferStarted(env);\n";
       str << "  ";
       genRegularCall(str, preCall, redn_wrapper, usesImplBuf, true);
       for (int index = 0; index < numRdmaRecvParams; index++)

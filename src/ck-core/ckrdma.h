@@ -561,7 +561,9 @@ void CkMatchNodeBuffer(CkNcpyBufferPost *post, int index, int tag);
 
 void updatePeerCounter(NcpyEmInfo *ncpyEmInfo);
 
-void updateTagArray(envelope *env, int localElems);
+// A peer PE's part of a Post API broadcast: localElems elements on the PE,
+// recvElems of them take the broadcast
+void updateTagArray(envelope *env, int localElems, int recvElems);
 
 void setPosted(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops, int opIndex);
 

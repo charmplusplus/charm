@@ -6343,14 +6343,29 @@ An array element may be migrated (by ``migrateMe`` or by a load balancer) while
 Post API transfers into it are under way, that is, after its post entry method has
 run and before its regular entry method has. The migration then waits: the element
 stays on its PE until the regular entry methods of those transfers have run, each
-with the buffer the element posted, and moves after the last one. Messages that
-arrive for the element in the meantime, including new Post API messages, are kept
-and delivered on the PE where it lands. If the post entry method matched a buffer
-with ``CkMatchBuffer``, the element must still call ``CkPostBuffer`` for it, before
-or after the migration is requested; it can do so from a later entry method, which
-is delivered while the migration waits. A Post API broadcast to the array that
-arrives at a PE while an element there is waiting to move starts once that element
-has left.
+with the buffer the element posted, and moves after the last one. This applies to
+point-to-point messages and to broadcasts. While the migration waits:
+
+- A new point-to-point Post API message for the element is kept and delivered on
+  the PE where the element lands.
+- A Post API broadcast to the array is delivered to the element as usual, and the
+  migration also waits for that broadcast's regular entry method. On the element
+  that the runtime system delivers a broadcast to first, the regular entry method
+  runs only after every element of the array in that process has posted its buffer.
+- Other messages are delivered to the element as usual while a buffer matched with
+  ``CkMatchBuffer`` on that PE has not been posted, or a Post API broadcast to the
+  element is under way; otherwise they are kept and delivered where the element
+  lands.
+
+If the post entry method matched a buffer with ``CkMatchBuffer``, the element must
+still call ``CkPostBuffer`` for it, before or after the migration is requested; it
+can do so from a later entry method, which is delivered while the migration waits.
+The call must not depend on something that happens only after the migration: if
+the only ``CkPostBuffer`` call for a matched buffer is in the post entry method of a
+later point-to-point Post API message to the same element, or in
+``ResumeFromSync`` after a load balancing step that moves the element, the buffer
+is never posted and the element never moves. The same holds when the matched
+buffer belongs to a broadcast.
 
 
 Using Zerocopy Post API in iterative applications
