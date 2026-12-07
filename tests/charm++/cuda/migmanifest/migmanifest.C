@@ -82,6 +82,19 @@
 //   ./migmanifest +pe 2 -n 16 -kb 8192 -dropmove 1 -leave 4 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
 //   ./migmanifest +pe 2 -n 16 -kb 8192 -dropmove 1 -leave 0 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
 //
+// -chan 1 (with -dropmove): every element also receives on a device channel
+// (CkChannel) into a 1 MB buffer d_c of its own (PUPMode::DEVICE, reopened on
+// unpack), and the ChanSender group's branch on PE 1 puts into all of them:
+// once before the step, so each sender holds a resolution and each ordered
+// move first waits for its closing ack, and after the first step (and the
+// ballast's release) four more rounds, each after the previous one has
+// arrived everywhere and 50 ms more. A put made while the sender's copy is not
+// attached (CkChannel::isAttached) goes staged because the receiver closed
+// it. Each ordered move closes its channel once, so exactly one such put per
+// ordered move is expected: the first after the step. More means the closing
+// outlived the step -- a dropped move that left its channels marked as
+// closing for it, so that every later resolve was closed again at once.
+//
 // Injections, by hand; the run MUST abort with the message given:
 //   MIGTEST_INJECT_MISMATCH=1  -> the unpack asks for a wrong size on d_a:
 //                                 "Device pup direction mismatch"
@@ -102,6 +115,14 @@
 /*readonly*/ int rounds;
 /*readonly*/ int useMigrateMe;
 /*readonly*/ int dropMove;
+/*readonly*/ int useChan;
+/*readonly*/ CProxy_ChanSender chanSenderProxy;
+
+// -chan: the channel buffer of each element, and the byte every put of round r
+// writes into it.
+static const size_t kChanBytes = (size_t)1 << 20;
+static unsigned char chanByte(int r) { return (unsigned char)(0x41 + r); }
+static const int kChanRounds = 4;   // puts per channel after the first step
 
 // Sends the callback a CcdCallFnAfter timer carries.
 static void sendLater(void* arg, double) {
@@ -134,6 +155,7 @@ class Main : public CBase_Main {
     rounds = 4;
     useMigrateMe = 0;
     dropMove = 0;
+    useChan = 0;
     int roundsArg = -1;
     for (int i = 1; i + 1 < m->argc; i += 2) {
       if (!strcmp(m->argv[i], "-n")) nElems = atoi(m->argv[i + 1]);
@@ -146,6 +168,7 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[i], "-release")) releaseMs = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-dropmove")) dropMove = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-roundlimit")) roundLimit = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-chan")) useChan = atoi(m->argv[i + 1]);
     }
     delete m;
     if (useMigrateMe && CkNumPes() < 2)
@@ -175,6 +198,9 @@ class Main : public CBase_Main {
                 "and without it the failed allocation aborts the run");
       rounds = 2;
     }
+    if (useChan && !dropMove)
+      CkAbort("migmanifest: -chan 1 needs -dropmove 1; it checks the channels of moves the "
+              "balancer orders and the elements' safe points then drop or make");
     if (roundLimit > 0 && !useMigrateMe)
       CkAbort("migmanifest: -roundlimit needs -migrateme 1; it bounds the rounds of "
               "-migrateme moves");
@@ -208,6 +234,7 @@ class Main : public CBase_Main {
       elemsProxy = CProxy_Elem::ckNew(nElems);
     }
     if (leaveMB > 0) ballast = CProxy_Ballast::ckNew();
+    if (useChan) chanSenderProxy = CProxy_ChanSender::ckNew();
     if (useMigrateMe || dropMove) probe = CProxy_Probe::ckNew();
   }
 
@@ -221,7 +248,10 @@ class Main : public CBase_Main {
         if (pes[i] != 0)
           CkAbort("migmanifest: -dropmove: element %d was built on PE %d, not PE 0", i, pes[i]);
       orderedTo.assign(n, -1);
-      elemsProxy.joinStep();
+      if (useChan)
+        chanSenderProxy[1].start();   // chanReady joins the step
+      else
+        elemsProxy.joinStep();
       return;
     }
     if (leaveMB > 0)
@@ -238,7 +268,35 @@ class Main : public CBase_Main {
   }
 
   // -dropmove: the ballast is freed; the second step starts.
-  void ballastReleased() { secondStep(); }
+  void ballastReleased() { afterDropStep(); }
+
+  // -chan: every channel took the put made before the step.
+  void chanReady() {
+    CkPrintf("migmanifest: -chan: %d channels, each written once before the step\n", nElems);
+    elemsProxy.joinStep();
+  }
+
+  // -dropmove: after the first step (and the ballast's release), the channel
+  // rounds if -chan, then the second step.
+  void afterDropStep() {
+    if (useChan)
+      chanSenderProxy[1].afterDrop();
+    else
+      secondStep();
+  }
+
+  // -chan: closedPuts puts after the first step were made while the sender's
+  // copy was closed by its receiver; one per ordered move is expected.
+  void chanDone(int closedPuts) {
+    CkPrintf("migmanifest: -chan: %d rounds of puts after the step; %d were made while the "
+             "receiver had closed the channel (%d ordered moves)\n", kChanRounds, closedPuts,
+             ordered);
+    if (closedPuts != ordered)
+      CkAbort("migmanifest: -chan: %d puts after the step found their channel closed, expected "
+              "%d (one per ordered move); a channel stayed closing after its move was %s",
+              closedPuts, ordered, leaveMB > 0 ? "dropped" : "made");
+    secondStep();
+  }
 
   // -dropmove: element `index` reports after its PE resumed the step, which
   // happens after the balancer's moves for that PE's elements were delivered.
@@ -358,7 +416,7 @@ class Main : public CBase_Main {
       if (leaveMB > 0)
         ballast.releaseAll();
       else
-        secondStep();
+        afterDropStep();
       return;
     }
     if (++round < rounds) {
@@ -392,7 +450,9 @@ class Elem : public CBase_Elem {
   unsigned char* d_a = nullptr;
   unsigned char* d_b = nullptr;
   unsigned char* d_z = nullptr;
-  size_t na = 0, nb = 0;
+  unsigned char* d_c = nullptr;   // -chan: written only by the channel's puts
+  size_t na = 0, nb = 0, nc = 0;
+  CkChannel my_ch;                // -chan
   int step = 0;
   int lastPe = -1;
 
@@ -442,6 +502,16 @@ class Elem : public CBase_Elem {
     nb = na / 2;
     if (na) hapiCheck(hapiMalloc((void**)&d_a, na));
     if (nb) hapiCheck(hapiMalloc((void**)&d_b, nb));
+    if (useChan) {
+      nc = kChanBytes;
+      hapiCheck(hapiMalloc((void**)&d_c, nc));
+      hapiCheck(hapiMemset(d_c, 0, nc));
+      int dev = 0;
+      hapiCheck(hapiGetDevice(&dev));
+      my_ch = CkChannel(d_c, nc, CkMem::Device, dev,
+                        CkCallback(CkIndex_Elem::arrived(NULL), thisProxy[thisIndex]));
+      chanSenderProxy[1].take(thisIndex, my_ch);
+    }
     lastPe = CkMyPe();
     fill();
     // Main's map of where each element starts: entry i is element i's PE.
@@ -458,6 +528,7 @@ class Elem : public CBase_Elem {
     hapiFreeMigratable(d_a);
     hapiFreeMigratable(d_z);
     if (d_b) hapiCheck(hapiFree(d_b));
+    if (d_c) hapiCheck(hapiFree(d_c));
   }
 
   void pup(PUP::er& p) {
@@ -475,6 +546,14 @@ class Elem : public CBase_Elem {
       p.pup_buffer_device(d_a, na);
     if (p.isUnpacking() && nb) hapiCheck(hapiMalloc((void**)&d_b, nb));
     p(d_b, nb, PUP::PUPMode::DEVICE);
+    if (useChan) {
+      p | nc;
+      if (p.isUnpacking()) hapiCheck(hapiMalloc((void**)&d_c, nc));
+      p(d_c, nc, PUP::PUPMode::DEVICE);
+      p | my_ch;
+      // The receiver's channel lives on at the new home, on the new buffer.
+      if (p.isUnpacking()) my_ch.reopen(d_c);
+    }
     if (!(p.isUnpacking() && injectMissing)) p.pup_buffer_device(d_z, (size_t)0);
     if (p.isUnpacking() && d_z != nullptr)
       CkAbort("migmanifest: element %d's empty buffer unpacked as %p, not nullptr",
@@ -532,6 +611,24 @@ class Elem : public CBase_Elem {
   // the device has no room for its staging copy.
   void openWindow() { ReadyMigrate(true); }
 
+  // -chan: a put of ChanSender's arrived; its tag is the round, and every byte
+  // must be that round's.
+  void arrived(CkDataMsg* m) {
+    const CkChannelEvent* e = my_ch.event(m);
+    delete m;
+    if (e == NULL) return;   // an attach or an announce, handled by the runtime
+    const int r = (int)e->tag;
+    std::vector<unsigned char> h(nc);
+    hapiCheck(hapiMemcpy(h.data(), d_c, nc, hapiMemcpyDeviceToHost));
+    int ok = (e->bytes == nc);
+    for (size_t i = 0; ok && i < nc; i++) ok = (h[i] == chanByte(r));
+    if (!ok)
+      CkAbort("migmanifest: element %d on PE %d: channel put of round %d has wrong bytes",
+              thisIndex, CkMyPe(), r);
+    my_ch.release();
+    chanSenderProxy[1].got(thisIndex, r);
+  }
+
   // -migrateme, -dropmove: after quiescence, with every element present.
   // AtSyncWait hands the finished step back, which calls ResumeFromSync.
   void verify() {
@@ -571,10 +668,11 @@ class Ballast : public CBase_Ballast {
              take >> 20, freeBytes >> 20);
     if (takePool) {
       // The pool can still hold free blocks, or grow into what -leave left. A
-      // move's staging copy is at least one payload (d_a + d_b), so once
-      // hapiMalloc refuses a block of that size no staging copy fits.
+      // move's staging copy is at least one payload (d_a + d_b, and d_c with
+      // -chan), so once hapiMalloc refuses a block of that size no staging copy
+      // fits.
       const size_t na = (size_t)elemKB * 1024;
-      const size_t payload = na + na / 2;
+      const size_t payload = na + na / 2 + (useChan ? kChanBytes : 0);
       void* p = nullptr;
       while (hapiMalloc(&p, payload) == hapiSuccess) poolBlocks.push_back(p);
       hapiCheck(hapiMemGetInfo(&freeBytes, &totalBytes));
@@ -608,6 +706,81 @@ class Ballast : public CBase_Ballast {
     for (void* p : poolBlocks) hapiCheck(hapiFree(p));
     poolBlocks.clear();
     contribute(CkCallback(CkReductionTarget(Main, ballastReleased), mainProxy));
+  }
+};
+
+// -chan: the sending side of every element's channel, on PE 1. Round 0 is
+// one put into each channel before the step; rounds 1..kChanRounds follow the
+// first step, each once the previous one has arrived everywhere and its
+// sources are done, and 50 ms later, so that any resolve or closing the
+// previous puts caused has been delivered.
+class ChanSender : public CBase_ChanSender {
+  std::vector<CkChannel> chans;   // sized once: a copy registers its own address
+  unsigned char* src = nullptr;
+  hapiStream_t stream = nullptr;
+  int takes = 0, round = 0, arrivals = 0, dones = 0, closedPuts = 0;
+  bool startRequested = false;
+
+  void putRound() {
+    hapiCheck(hapiMemset(src, chanByte(round), kChanBytes));
+    hapiCheck(hapiDeviceSynchronize());
+    arrivals = dones = 0;
+    for (int i = 0; i < nElems; i++) {
+      if (round > 0 && !chans[i].isAttached()) closedPuts++;
+      CkPut(chans[i], src, kChanBytes,
+            CkPutOpts().stream(stream).tag(round)
+                .done(CkCallback(CkIndex_ChanSender::putDone(), thisProxy[CkMyPe()])));
+    }
+  }
+
+  void checkRound() {
+    if (arrivals < nElems || dones < nElems) return;
+    if (round == 0) {
+      mainProxy.chanReady();
+      return;
+    }
+    if (round == kChanRounds) {
+      mainProxy.chanDone(closedPuts);
+      return;
+    }
+    round++;
+    CcdCallFnAfter([](void* self, double) { ((ChanSender*)self)->putRound(); }, this, 50);
+  }
+
+ public:
+  ChanSender() {
+    if (CkMyPe() != 1) return;
+    chans.resize(nElems);
+    hapiCheck(hapiMalloc((void**)&src, kChanBytes));
+    hapiCheck(hapiStreamCreate(&stream));
+  }
+
+  void take(int index, CkChannel ch) {
+    chans[index] = ch;
+    if (++takes == nElems && startRequested) putRound();
+  }
+
+  // Round 0, once every channel has come.
+  void start() {
+    startRequested = true;
+    if (takes == nElems) putRound();
+  }
+
+  void afterDrop() {
+    round = 1;
+    putRound();
+  }
+
+  void putDone() {
+    dones++;
+    checkRound();
+  }
+
+  void got(int index, int r) {
+    if (r != round)
+      CkAbort("migmanifest: -chan: element %d reported round %d during round %d", index, r, round);
+    arrivals++;
+    checkRound();
   }
 };
 
