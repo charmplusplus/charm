@@ -3678,6 +3678,12 @@ CkLocMgr::CkLocMgr(CkMigrateMessage* m)
 
 CkLocMgr::~CkLocMgr()
 {
+#if CMK_CUDA
+  // Each held arrival was counted for quiescence detection (requestArrival),
+  // and only its grant would have processed the count. The entry holds no
+  // memory: its blocks are taken only when it is granted.
+  if (!heldArrivals.empty()) QdProcess((int)heldArrivals.size());
+#endif
 #if CMK_LBDB_ON
   syncBarrier->removeBeginReceiver(lbBarrierBeginReceiver);
   syncBarrier->removeEndReceiver(lbBarrierEndReceiver);
