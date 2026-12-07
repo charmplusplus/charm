@@ -251,6 +251,15 @@ class Main : public CBase_Main {
         if (pes[i] != 0)
           CkAbort("migmanifest: -dropmove: element %d was built on PE %d, not PE 0", i, pes[i]);
       orderedTo.assign(n, -1);
+      // A watchdog: it only names the phase that hung.
+      CcdCallFnAfter(
+          [](void* self, double) {
+            Main* m = (Main*)self;
+            if (m->decidedCount < nElems)
+              CkAbort("migmanifest: -dropmove: %d of %d elements decided 30 s after they were "
+                      "built; the first step did not resume", m->decidedCount, nElems);
+          },
+          this, 30000);
       if (useChan)
         chanSenderProxy[1].start();   // chanReady joins the step
       else
@@ -722,9 +731,27 @@ class ChanSender : public CBase_ChanSender {
   unsigned char* src = nullptr;
   hapiStream_t stream = nullptr;
   int takes = 0, round = 0, arrivals = 0, dones = 0, closedPuts = 0;
+  int roundsOver = 0;   // rounds that have finished; the watchdogs' sequence number
   bool startRequested = false;
 
+  // A watchdog: aborts, naming the round, unless that round finishes within
+  // 20 s; one armed for a round that has finished does nothing.
+  void armWatchdog() {
+    struct Watch { ChanSender* s; int seq; };
+    CcdCallFnAfter(
+        [](void* arg, double) {
+          Watch* w = (Watch*)arg;
+          const ChanSender* s = w->s;
+          if (s->roundsOver == w->seq)
+            CkAbort("migmanifest: -chan round %d did not finish in 20 s: %d/%d takes, %d "
+                    "arrivals, %d dones", s->round, s->takes, nElems, s->arrivals, s->dones);
+          delete w;
+        },
+        new Watch{this, roundsOver}, 20000);
+  }
+
   void putRound() {
+    if (round > 0) armWatchdog();   // round 0's is armed by start(), before the takes
     hapiCheck(hapiMemset(src, chanByte(round), kChanBytes));
     hapiCheck(hapiDeviceSynchronize());
     arrivals = dones = 0;
@@ -738,6 +765,7 @@ class ChanSender : public CBase_ChanSender {
 
   void checkRound() {
     if (arrivals < nElems || dones < nElems) return;
+    roundsOver++;
     if (round == 0) {
       mainProxy.chanReady();
       return;
@@ -765,6 +793,7 @@ class ChanSender : public CBase_ChanSender {
 
   // Round 0, once every channel has come.
   void start() {
+    armWatchdog();
     startRequested = true;
     if (takes == nElems) putRound();
   }
