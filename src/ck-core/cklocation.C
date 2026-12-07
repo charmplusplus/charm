@@ -2439,8 +2439,17 @@ void CkMigratable::ResumeFromSyncHelper()
   // step, before a move made for a stopped element left. It stays joined and is
   // handed back where it lands: by that PE's resume, or on arrival if that PE
   // has resumed (lbCheckWaitRelease). An AtSync(0) move is the element's own
-  // to make after the resume, and is not held.
-  if (lbStepPending && myRec->orderedMoveWaiting()) return;
+  // to make after the resume, and is not held. Its MetaBalancer state is reset
+  // with its PE's all the same: if the move is dropped and the element stays,
+  // the hand-back (lbCheckWaitRelease) does not reset it, and if the move is
+  // made, the destination's commonInit sets atsync_iteration and local_state
+  // anew (neither is pupped) and the source's destructor finds no stale
+  // iteration to retire (AdjustCountForDeadContributor).
+  if (lbStepPending && myRec->orderedMoveWaiting())
+  {
+    if (_lb_args.metaLbOn()) clearMetaLBData();
+    return;
+  }
   // This step was handed back to this element already, on the PE it then left
   // (a TCharm thread's own move at allow_migrate, or one the application
   // made): it arrived here while this PE was still in the same step.
