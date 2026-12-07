@@ -10779,8 +10779,13 @@ not copied again; an empty buffer (``n`` of 0) unpacks as ``nullptr``.
 Either way such a buffer is freed with ``hapiFreeMigratable(ptr)``, never
 ``hapiFree`` or ``hapiFreeAsync``. Under ``+gpupool``, ``hapiFreeMigratable``
 returns the memory to the pool at once, without waiting for device work that
-still reads the buffer, so the chare first waits for that work (for example
-with ``hapiStreamSynchronize(stream)``). Device state is not checkpointed: a chare restarted from a
+still reads the buffer, so the free must come after that work. Without
+blocking the PE: ``hapiAddCallback(stream, CkCallback(fn, ptr))``, where
+``fn(void* ptr, void* msg)`` calls ``hapiFreeMigratable(ptr)``, frees it once
+the work queued on ``stream`` so far has completed (a function callback runs
+on the PE that made it). The simple form, which blocks the PE until the
+stream is idle, is ``hapiStreamSynchronize(stream)`` followed by
+``hapiFreeMigratable(ptr)``. Device state is not checkpointed: a chare restarted from a
 checkpoint finds its ``pup_buffer_device`` pointers set to ``nullptr`` and
 rebuilds that state. The device payload of a migration carries the size of
 every buffer packed, and an unpack that asks for a different buffer, or for

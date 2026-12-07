@@ -465,7 +465,8 @@ static inline hapiDrvResult hapiDrvMemGetAllocationGranularity(size_t* g, const 
  * the vendor's malloc and free. A pointer that is not the pool's is always
  * freed with the vendor's free. A vendor free waits for the device and a pool
  * free does not: hapiFreeAsync(ptr, stream) orders the free of a pool block
- * behind the work queued on `stream`. Implemented in hapi_impl.cpp, which
+ * behind the work queued on `stream` (not for a pup_buffer_device buffer,
+ * which hapiFreeMigratable frees). Implemented in hapi_impl.cpp, which
  * also charges each allocation made inside an entry method to the running
  * chare (the LB memory contract's footprint). The C spelling is the vendor's
  * allocator, uncharged. */

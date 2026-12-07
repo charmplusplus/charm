@@ -322,7 +322,9 @@ class er {
   /// migration runtime received the payload into an arena (under +gpupool) the
   /// pointer is rebound into that arena, which then belongs to the element;
   /// otherwise a buffer is allocated and filled. Either way free it with
-  /// hapiFreeMigratable, never hapiFree. An empty buffer (nItems 0) unpacks
+  /// hapiFreeMigratable, never hapiFree or hapiFreeAsync, and only once device
+  /// work reading it has completed: under +gpupool the free returns the memory
+  /// at once (hapiAddCallback can run it then). An empty buffer (nItems 0) unpacks
   /// as nullptr. Device state is not checkpointed: an unpacking PUP::er
   /// without a device region (a restart from a checkpoint) sets the pointer
   /// to nullptr, and the element rebuilds its device state; other PUP::ers

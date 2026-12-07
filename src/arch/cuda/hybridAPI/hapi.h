@@ -274,7 +274,8 @@ static inline hapiError_t hapiFreeHost_Pool(void* ptr, bool pool) {
 // (hapi_range_heap.h), 256-byte blocks, growth by mapping what a request is
 // short of. Malloc and free are host-side bookkeeping, so neither synchronizes
 // the device: a block must not be freed while device work still uses it,
-// unless through hapiFreeAsync. Every call serves the device current on the
+// unless through hapiFreeAsync (not for a pup_buffer_device buffer: see
+// hapiFreeMigratable). Every call serves the device current on the
 // calling thread (hapiDevPoolDevice). A segment is registered with the
 // network whole, and the network's registration length is an int, so no
 // segment reaches 2^31 bytes: a request larger than the largest segment the
@@ -346,7 +347,10 @@ size_t hapiDevPoolReserveBytes(size_t size);
 void hapiArenaRegister(void* base, size_t extent, size_t liveBuffers);
 // Frees a device buffer that may be arena-interior or an ordinary allocation;
 // an application that pups with pup_buffer_device frees every such buffer
-// through this instead of hapiFree.
+// through this instead of hapiFree or hapiFreeAsync. Under +gpupool it returns
+// the memory at once, without waiting for device work, so call it only once
+// work reading the buffer has completed (from hapiAddCallback on its stream,
+// or after hapiStreamSynchronize).
 void hapiFreeMigratable(void* ptr);
 
 /*** Per-element device blocks ***/

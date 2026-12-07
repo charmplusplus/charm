@@ -125,7 +125,9 @@ extern "C" {
 // released on completion; holding registrations across messages is the
 // network layer's registration cache to do. Allocation and free are host-side
 // bookkeeping; a free does not wait for device work on the block, so a block
-// still being read must not be freed (or must go through hapiFreeAsync).
+// still being read must not be freed (or must go through hapiFreeAsync; a
+// pup_buffer_device buffer goes through hapiFreeMigratable once that work is
+// done).
 // Aborts when the device has no memory for the request (hapiMalloc under
 // +gpupool returns the error instead).
 void* CkDeviceMalloc(size_t size);
