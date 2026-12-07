@@ -1,0 +1,48 @@
+mainmodule region_bound {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Spin spins;
+
+  group Spin {
+    entry Spin();
+    entry void spin(double s);
+  };
+
+  array [1D] Org {
+    entry Org();
+    entry void takeTarget(CkTarget t);
+  };
+
+  array [1D] Part {
+    entry Part();
+    entry void takeTarget(CkTarget t, int keep);
+    entry void put();
+    entry void move(int pe);
+    entry void kill();
+  };
+
+  array [1D] Own {
+    entry Own();
+    entry void setup(CProxy_Org org);
+    entry void action(CkDataMsg *m);
+    entry void kill();
+    entry void takeTarget(CkTarget t, int keep);
+    entry void put();
+  };
+
+  group GO {
+    entry GO();
+    entry void setup(CProxy_Own own, CProxy_Part part, int keep);
+    entry void action(CkDataMsg *m);
+    entry void teardown();
+    entry void destroyed();
+  };
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void roundDone();
+    entry void allDestroyed();
+    entry void got();
+    entry void arrived(int pe);
+    entry void quiet();
+  };
+};
