@@ -10733,8 +10733,16 @@ destination has taken from the pool the receive buffer for the payload and
 the blocks the chare's unpack will allocate -- the blocks its ``hapiMalloc``
 calls held at its source -- while keeping free what that process still owes,
 on that device, for departures the balancer ordered and that have not been
-packed yet, except those waiting for their chare's next safe point. The
-pool's free blocks are tried first, and the pool grows into free device
+packed yet, except those waiting for their chare's next safe point. A
+departure counts there only with the device size its chare declared with
+``setGPUPupSize`` (or that ``+MetaLB`` measured); a chare that declares
+nothing counts as zero. Under ``+LBAsync`` a departure is packed some time
+after the balancer orders it, so on a device with little free memory an
+arrival can take the memory its staging block needs (see below), and the
+move then aborts; under ``+gpupool +LBAsync`` a chare that keeps device
+state should call ``setGPUPupSize`` in each interval before it joins the
+step.
+The pool's free blocks are tried first, and the pool grows into free device
 memory when they do not fit. An arrival that does not fit waits, and after
 120 seconds is admitted anyway with a warning. This check is what bounds the
 migrations of balancers that do not plan against device memory (the
