@@ -96,6 +96,22 @@
 // closing outlived the step -- a dropped move that left its channels marked
 // as closing for it, so that every later resolve was closed again at once.
 //
+// -putback 1 (with -dropmove 1 -chan 1, without -leave): each ordered move is
+// put back for the element's next safe point (CkLocRec::resumeDeferredMigration
+// with the window closed), and made there. Once the step has resumed,
+// ChanSender's branch on PE 1 handles nothing until PE 0 tells it to go on,
+// through process memory (so PE 0 and PE 1 must share a process). Only then
+// is each element's window opened: its move starts and waits for its
+// channel's closing ack, which PE 1 holds, and the element closes its window
+// again (ReadyMigrate(false)). Every ordered move must still be waiting then.
+// Released, PE 1 acks, and each move's kick finds the window closed and puts
+// the move back, which clears the channel's closing mark. The four rounds of
+// puts then run with every window closed and every element on PE 0, and must
+// find exactly one closed put per ordered move: the first after the ack. A
+// put-back that left the mark closes every later resolve again, 4 per move.
+// Then the windows open, each move is made at that safe point, and every
+// element must end on the PE its move was ordered to.
+//
 // Injections, by hand; the run MUST abort with the message given:
 //   MIGTEST_INJECT_MISMATCH=1  -> the unpack asks for a wrong size on d_a:
 //                                 "Device pup direction mismatch"
@@ -105,6 +121,7 @@
 #include "migmanifest.decl.h"
 #include "cklocrec.h"
 #include "hapi.h"
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -117,6 +134,7 @@
 /*readonly*/ int useMigrateMe;
 /*readonly*/ int dropMove;
 /*readonly*/ int useChan;
+/*readonly*/ int putBack;
 /*readonly*/ CProxy_ChanSender chanSenderProxy;
 
 // -chan: the channel buffer of each element, and the byte every put of round r
@@ -124,6 +142,12 @@
 static const size_t kChanBytes = (size_t)1 << 20;
 static unsigned char chanByte(int r) { return (unsigned char)(0x41 + r); }
 static const int kChanRounds = 4;   // puts per channel after the first step
+
+// -putback: PE 1 holds the closings' acks until Main sets putBackGo, once every
+// element has closed its window again; putBackClosed counts those so far, for
+// PE 1's watchdog.
+static std::atomic<int> putBackGo{0};
+static std::atomic<int> putBackClosed{0};
 
 // Sends the callback a CcdCallFnAfter timer carries.
 static void sendLater(void* arg, double) {
@@ -147,6 +171,9 @@ class Main : public CBase_Main {
   int ordered = 0;         // -dropmove: elements holding a buffered move then
   int dropMade = 0;        // -dropmove: the moves the first step made
   std::vector<int> orderedTo; // -dropmove: each element's ordered destination, or -1
+  int closedCount = 0;     // -putback: elements that closed their window again
+  int stillWaiting = 0;    // -putback: of those, the ones whose move waited for its ack then
+  int putBackCount = 0;    // -putback: elements whose move no longer waits for channel work
   double startTime = 0;
 
  public:
@@ -157,6 +184,7 @@ class Main : public CBase_Main {
     useMigrateMe = 0;
     dropMove = 0;
     useChan = 0;
+    putBack = 0;
     int roundsArg = -1;
     for (int i = 1; i + 1 < m->argc; i += 2) {
       if (!strcmp(m->argv[i], "-n")) nElems = atoi(m->argv[i + 1]);
@@ -170,6 +198,7 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[i], "-dropmove")) dropMove = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-roundlimit")) roundLimit = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-chan")) useChan = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-putback")) putBack = atoi(m->argv[i + 1]);
     }
     delete m;
     if (useMigrateMe && CkNumPes() < 2)
@@ -202,6 +231,13 @@ class Main : public CBase_Main {
     if (useChan && !dropMove)
       CkAbort("migmanifest: -chan 1 needs -dropmove 1; it checks the channels of moves the "
               "balancer orders and the elements' safe points then drop or make");
+    if (putBack && (!useChan || leaveMB > 0))
+      CkAbort("migmanifest: -putback 1 needs -dropmove 1 -chan 1 and no -leave; it holds the "
+              "closing acks of the channels of the moves the balancer ordered, puts the moves "
+              "back, and then makes them");
+    if (putBack && CkNodeOf(0) != CkNodeOf(1))
+      CkAbort("migmanifest: -putback needs PE 0 and PE 1 in one process; PE 1 waits for "
+              "PE 0's signal in process memory");
     if (roundLimit > 0 && !useMigrateMe)
       CkAbort("migmanifest: -roundlimit needs -migrateme 1; it bounds the rounds of "
               "-migrateme moves");
@@ -223,6 +259,9 @@ class Main : public CBase_Main {
       CkPrintf("migmanifest: -dropmove: the elements start on PE 0 and join one step with "
                "their migration window closed; every ordered move must be %s\n",
                leaveMB > 0 ? "dropped at its safe point" : "made at its safe point (control)");
+    if (putBack)
+      CkPrintf("migmanifest: -putback: each ordered move is put back for the next safe point "
+               "while its channel's closing ack is held, then made there\n");
     if (leaveMB > 0)
       CkPrintf("migmanifest: ballast leaves %d MB free on each device %s\n", leaveMB,
                dropMove ? "after the step's moves are buffered" : "before round 0");
@@ -289,9 +328,10 @@ class Main : public CBase_Main {
   }
 
   // -dropmove: after the first step (and the ballast's release), the channel
-  // rounds if -chan, then the second step.
+  // rounds if -chan (with -putback they ran before the moves were made), then
+  // the second step.
   void afterDropStep() {
-    if (useChan)
+    if (useChan && !putBack)
       chanSenderProxy[1].afterDrop();
     else
       secondStep();
@@ -306,8 +346,57 @@ class Main : public CBase_Main {
     if (closedPuts != ordered)
       CkAbort("migmanifest: -chan: %d puts after the step found their channel closed, expected "
               "%d (one per ordered move); a channel stayed closing after its move was %s",
-              closedPuts, ordered, leaveMB > 0 ? "dropped" : "made");
+              closedPuts, ordered, putBack ? "put back" : leaveMB > 0 ? "dropped" : "made");
+    if (putBack) {
+      // The moves put back are made at this safe point; done() checks that
+      // every element reaches the PE its move was ordered to.
+      openWindows();
+      return;
+    }
     secondStep();
+  }
+
+  // -putback: PE 1 handles nothing now, so the closings the moves send wait
+  // there unacknowledged. Each element opens its window, so its buffered move
+  // starts and waits for its closing's ack, and closes it again.
+  void holding() {
+    for (int i = 0; i < nElems; i++) elemsProxy[i].openThenClose();
+  }
+
+  // -putback: an element closed its window again; waiting says whether its
+  // move was then still waiting for its channel's closing ack. Every ordered
+  // move must be, or its kick would find the window open and make it.
+  void closed(int waiting) {
+    stillWaiting += waiting;
+    putBackClosed.store(++closedCount, std::memory_order_relaxed);
+    if (closedCount < nElems) return;
+    if (stillWaiting != ordered)
+      CkAbort("migmanifest: -putback: %d of the %d ordered moves were waiting for their "
+              "channel's closing ack when the element closed its window again, so the run "
+              "does not reach the put-back", stillWaiting, ordered);
+    // A watchdog: it only names the phase that hung.
+    CcdCallFnAfter(
+        [](void* self, double) {
+          Main* m = (Main*)self;
+          if (m->putBackCount < nElems)
+            CkAbort("migmanifest: -putback: %d of %d elements found their move no longer "
+                    "waiting 20 s after PE 1 was released to ack the closings",
+                    m->putBackCount, nElems);
+        },
+        this, 20000);
+    putBackGo.store(1, std::memory_order_release);
+  }
+
+  // -putback: element `index`'s move waits for no channel work any more: the
+  // ack came, and its kick found the window closed and put the move back.
+  void putBackDone(int index, int pe) {
+    if (pe != 0)
+      CkAbort("migmanifest: -putback: element %d is on PE %d after its closing ack; with its "
+              "window closed the move must have been put back on PE 0", index, pe);
+    if (++putBackCount < nElems) return;
+    CkPrintf("migmanifest: -putback: %d ordered moves put back for the next safe point; %d "
+             "rounds of puts with every window closed\n", ordered, kChanRounds);
+    chanSenderProxy[1].afterDrop();
   }
 
   // -dropmove: element `index` reports after its PE resumed the step, which
@@ -332,6 +421,8 @@ class Main : public CBase_Main {
     plannedMoves = expectDrop ? 0 : ordered;
     if (expectDrop)
       ballast[0].fill(leaveMB, 1);
+    else if (putBack)
+      chanSenderProxy[1].hold();   // its holding() opens the windows
     else
       openWindows();
   }
@@ -449,9 +540,10 @@ class Main : public CBase_Main {
     if (dropMove && leaveMB > 0 && moves == dropMade)
       CkAbort("migmanifest: -dropmove: the step after the drops moved no element off PE 0");
     if (dropMove)
-      CkPrintf("TEST PASSED (-dropmove: %d moves ordered, %d made, %d dropped; every element "
+      CkPrintf("TEST PASSED (-dropmove: %d moves ordered, %d made%s, %d dropped; every element "
                "present, device bytes intact; the next step made %d moves)\n", ordered,
-               dropMade, ordered - dropMade, moves - dropMade);
+               dropMade, putBack ? " after a put-back" : "", ordered - dropMade,
+               moves - dropMade);
     else
       CkPrintf("TEST PASSED (%d rounds, %d moves, device bytes intact)\n", rounds, moves);
     CkExit();
@@ -623,6 +715,33 @@ class Elem : public CBase_Elem {
   // the device has no room for its staging copy.
   void openWindow() { ReadyMigrate(true); }
 
+  // -putback: the buffered move runs when this returns and, its channel's
+  // sender resolved, waits for the closing's ack, which PE 1 holds; closeAgain
+  // then closes the window before the ack can come.
+  void openThenClose() {
+    ReadyMigrate(true);
+    thisProxy[thisIndex].closeAgain();
+  }
+
+  // -putback: reports whether the move still waits for its closing's ack.
+  void closeAgain() {
+    ReadyMigrate(false);
+    mainProxy.closed(getCkLocRec()->pendingMigrateTo != -1);
+    awaitPutBack();
+  }
+
+  // -putback: polls until the move waits for no channel work, then reports:
+  // the ack has come, and its kick found the window closed.
+  void awaitPutBack() {
+    const CkLocRec* rec = getCkLocRec();
+    if (rec->pendingMigrateTo != -1 || rec->outstandingChannelWork > 0) {
+      CcdCallFnAfter(sendLater,
+                     new CkCallback(CkIndex_Elem::awaitPutBack(), thisProxy[thisIndex]), 1);
+      return;
+    }
+    mainProxy.putBackDone(thisIndex, CkMyPe());
+  }
+
   // -chan: a put of ChanSender's arrived; its tag is the round, and every byte
   // must be that round's.
   void arrived(CkDataMsg* m) {
@@ -630,6 +749,9 @@ class Elem : public CBase_Elem {
     delete m;
     if (e == NULL) return;   // an attach or an announce, handled by the runtime
     const int r = (int)e->tag;
+    if (putBack && CkMyPe() != 0)
+      CkAbort("migmanifest: -putback: element %d took round %d's put on PE %d; with its window "
+              "closed, its move must wait on PE 0", thisIndex, r, CkMyPe());
     std::vector<unsigned char> h(nc);
     hapiCheck(hapiMemcpy(h.data(), d_c, nc, hapiMemcpyDeviceToHost));
     int ok = (e->bytes == nc);
@@ -804,6 +926,20 @@ class ChanSender : public CBase_ChanSender {
   }
 
   void nextRound() { putRound(); }
+
+  // -putback: handles nothing, so acknowledges no closing, until Main has seen
+  // every element close its window again. holding() goes out first, so every
+  // closing the opened windows send arrives behind this entry method.
+  void hold() {
+    mainProxy.holding();
+    const double until = CkWallTimer() + 20.0;
+    while (!putBackGo.load(std::memory_order_acquire))
+      if (CkWallTimer() > until)
+        CkAbort("migmanifest: -putback: PE 1 held the closing acks for 20 s while %d of %d "
+                "elements closed their window again (an element whose move did not wait for "
+                "its ack left PE 0, and its closeAgain waits on PE 1)",
+                putBackClosed.load(std::memory_order_relaxed), nElems);
+  }
 
   void putDone() {
     dones++;

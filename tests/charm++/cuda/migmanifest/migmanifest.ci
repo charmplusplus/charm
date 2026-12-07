@@ -7,6 +7,7 @@ mainmodule migmanifest {
   readonly int useMigrateMe;
   readonly int dropMove;
   readonly int useChan;
+  readonly int putBack;
   readonly CProxy_ChanSender chanSenderProxy;
 
   mainchare Main {
@@ -16,6 +17,9 @@ mainmodule migmanifest {
     entry [reductiontarget] void ballastReleased();
     entry void chanReady();
     entry void chanDone(int closedPuts);
+    entry void holding();
+    entry void closed(int waiting);
+    entry void putBackDone(int index, int pe);
     entry void decided(int index, int pe, int orderedTo);
     entry void quiet();
     entry [reductiontarget] void present(int n);
@@ -29,6 +33,9 @@ mainmodule migmanifest {
     entry void joinStep();
     entry void awaitResume();
     entry void openWindow();
+    entry void openThenClose();
+    entry void closeAgain();
+    entry void awaitPutBack();
     entry void verify();
     entry void arrived(CkDataMsg* m);
   };
@@ -46,6 +53,7 @@ mainmodule migmanifest {
     entry void start();
     entry void afterDrop();
     entry void nextRound();
+    entry void hold();
     entry void putDone();
     entry void got(int index, int round);
   };

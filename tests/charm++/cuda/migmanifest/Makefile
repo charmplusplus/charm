@@ -55,8 +55,13 @@ clean:
 # must then finish within 30 s, which it does not if a drop was not reported to
 # the balancer, and that step must move elements. -chan 1 adds a device channel
 # to every element and checks that each ordered move closes its channel for one
-# put only, dropped or made. The injection runs, which pass by aborting with the
-# right message, are by hand; see migmanifest.C.
+# put only, dropped or made. -putback 1 (with -chan 1, without -leave) holds
+# the channels' closing acks on PE 1 while every element closes its window
+# again, so each ordered move is put back for the next safe point; four rounds
+# of puts with every window closed must then find one closed put per ordered
+# move, and the moves are made when the windows open. The injection runs,
+# which pass by aborting with the right message, are by hand; see
+# migmanifest.C.
 LEAVE_MB = 128
 test: all
 	./$(TARGET) +pe 2 -expectmoves 1 +balancer RotateLB
@@ -70,3 +75,4 @@ test: all
 	./$(TARGET) +pe 2 -n 2 -kb 65536 -migrateme 1 -oneway 1 -rounds 1 -leave 290 -roundlimit 60 +gpupool
 	./$(TARGET) +pe 2 -n 16 -kb 8192 -dropmove 1 -leave 4 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
 	./$(TARGET) +pe 2 -n 16 -kb 8192 -dropmove 1 -chan 1 -leave 4 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
+	./$(TARGET) +pe 2 -n 16 -kb 8192 -dropmove 1 -chan 1 -putback 1 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
