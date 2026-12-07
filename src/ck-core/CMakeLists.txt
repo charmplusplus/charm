@@ -4,6 +4,7 @@ set(ck-cxx-sources
     ../ck-ldb/BaseLB.C ../ck-ldb/CentralLB.C
     ../ck-ldb/CentralPredictor.C ../ck-ldb/ckgraph.C
     ../ck-ldb/ckheap.C ../ck-ldb/ckset.C
+    ../ck-ldb/DiffusionCostModel.C
     ../ck-ldb/DistBaseLB.C ../ck-ldb/forestTest.C
     ../ck-ldb/HybridBaseLB.C
     ../ck-ldb/LBComm.C ../ck-ldb/LBDatabase.C
@@ -23,7 +24,7 @@ set(ck-cxx-sources
     ck.C ckarray.C ckarrayoptions.C ckcallback.C ckdevicechannel.C ckdyn.C
     ckcheckpoint.C ckfutures.C ckIgetControl.C
     cklocation.C cklocnode.C ckmemcheckpoint.C ckmulticast.C
-    ckrdma.C ckrdmadevice.C ckreduction.C cksyncbarrier.C debug-charm.C
+    ckpersistent.C ckrdma.C ckrdmadevice.C ckreduction.C cksyncbarrier.C debug-charm.C
     debug-message.C init.C mpi-interoperate.C msgalloc.C
     qd.C register.C sdag.C waitqd.C
 )
@@ -33,7 +34,7 @@ set(ck-h-sources XArraySectionReducer.h charm++.h charm++_type_traits.h
     ckarrayoptions.h ckcallback-ccs.h ckcallback.h ckcheckpoint.h ckdevicechannel.h ckdyn.h ckdyn-impl.h
     ckmarshall.h ckfutures.h cklocation.h cklocnode.h cklocrec.h
     ckmemcheckpoint.h ckmessage.h ckmigratable.h ckmulticast.h
-    ckobjQ.h ckrdma.h ckrdmadevice.h ckreduction.h cksection.h
+    ckobjQ.h ckpersistent.h ckpersistent-impl.h ckrdma.h ckrdmadevice.h ckreduction.h cksection.h
     ckstream.h cksyncbarrier.h debug-charm.h envelope-path.h envelope.h init.h
     middle-conv.h middle.h mpi-interoperate.h objid.h qd.h
     readonly.h register.h sdag.h ckcoro.h ckcoro_core.h stats.h waitqd.h ../ck-ldb/CentralLB.h
@@ -55,11 +56,13 @@ set(ldb-cxx-sources
 
 
 set(ldb-h-sources ../ck-ldb/BaseLB.h ../ck-ldb/CentralLBMsg.h
+    ../ck-ldb/DiffusionCostModel.h
     ../ck-ldb/DistBaseLB.h ../ck-ldb/DistributedLB.h
     ../ck-ldb/HybridBaseLB.h ../ck-ldb/HybridLBMsg.h
     ../ck-ldb/GreedyRefineCentralGPULB.h
     ../ck-ldb/LBComm.h
-    ../ck-ldb/LBDatabase.h ../ck-ldb/LBManager.h ../ck-ldb/LBMachineUtil.h ../ck-ldb/LBOM.h
+    ../ck-ldb/LBDatabase.h ../ck-ldb/LBLoadDim.h ../ck-ldb/LBManager.h ../ck-ldb/LBMachineUtil.h
+    ../ck-ldb/LBMemoryContract.h ../ck-ldb/LBOM.h
     ../ck-ldb/LBObj.h ../ck-ldb/LBSimulation.h
     ../ck-ldb/MetaBalancer.h ../ck-ldb/MetisLB.h
     ../ck-ldb/RandomForestModel.h

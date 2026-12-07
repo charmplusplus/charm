@@ -8,13 +8,16 @@
 // What it covers, and why each piece is worth a check:
 //
 //   1. All three transfer modes, and that the ones the topology makes
-//      reachable were actually taken. findTransferModeDevice() picks MEMCPY
+//      reachable were counted. findTransferModeDevice() picks MEMCPY
 //      (same process), IPC (same physical node, different process) or RDMA
 //      (different physical nodes); each of those is a completely separate code
 //      path in CkRdmaDeviceIssueRgets/CkRdmaDeviceOnSender. Senders tally the
-//      mode they used and Main asserts the tally against CmiNumNodes() and
-//      CmiNumPhysicalNodes() -- so a run that quietly degraded to a single
-//      path (the classic way this breaks) fails instead of passing.
+//      mode the layout gives each send (not a measured one, see Ring::send)
+//      and Main asserts the tally against CmiNumNodes() and
+//      CmiNumPhysicalNodes() -- so a run whose layout quietly maps every send
+//      to a single path (the classic way this breaks) fails instead of
+//      passing. A send that takes a different path from the one its layout
+//      gives is not caught by the tally.
 //
 //   2. Payload correctness against the *sender's* pattern. Every buffer is
 //      filled with a value derived from the sender's index, the iteration and
@@ -192,18 +195,22 @@ public:
   void send(int iter) {
     ep->fill(thisIndex, iter, 2);
     const int dst = (thisIndex + 1) % nElems;
-    // Ask the location manager where the neighbour actually is, rather than
-    // assuming the default mapping; the mode tally has to describe the path
-    // the message really takes. Nothing here migrates, so the cached location
-    // and the home PE agree; fall back to the home PE before the cache is
-    // populated.
+    // Ask the location manager where the neighbour is, rather than assuming
+    // the default mapping. In the static ring nothing migrates, so the cached
+    // location and the home PE agree; fall back to the home PE before the
+    // cache is populated.
     //
     // A send to a neighbour this PE has no location for (the first one, in
     // either ring, when the neighbour is in another process) registers the
     // buffers for a receiver in any process (CK_DEVICE_DEST_UNKNOWN) and asks
     // the home, so later sends know the PE. In the inserted ring the home PE
-    // of an element is a hash of its index, not where it lives; the tally
-    // counts the path the layout implies for the PE it was inserted on.
+    // of an element is a hash of its index, not where it lives.
+    //
+    // The mode tally is worked out from the layout (findTransferModeDevice
+    // for the PE pair; in the inserted ring, the PE the neighbour was inserted
+    // on), not measured. A send without a location is counted that way too,
+    // although it registers its buffers for the network path: to a receiver
+    // on the same physical node it is counted as IPC.
     CkLocMgr* locMgr = thisProxy.ckLocMgr();
     const CkArrayIndex1D dstIdx(dst);
     int dstPe = locMgr->whichPe(dstIdx);
@@ -420,7 +427,8 @@ public:
     // Only a sender's first message can lack the destination's location.
     CkEnforce(total[T_UNKNOWN] <= nsenders);
 
-    // The modes actually taken have to match what the job layout allows.
+    // The tallied modes (counted by layout, see Ring::send) have to match
+    // what the job layout allows.
     if (CkNumNodes() == 1) {
       CkEnforce(total[T_IPC] == 0);
       CkEnforce(total[T_RDMA] == 0);

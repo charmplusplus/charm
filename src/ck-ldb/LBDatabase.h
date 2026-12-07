@@ -83,11 +83,15 @@ public:
   // Copy the per-object normalized GPU loads computed by
   // hapiNormalizeCuptiLoads into this PE's LB objects. The map is shared
   // per-process and every PE reads it concurrently, so this must not mutate it.
+  // An object whose application declared its load this interval keeps the
+  // declaration (LBObj::gpuDeclared).
   inline void SetObjGPULoad(
       const std::unordered_map<LDObjKey, double, LDObjKeyHash> &id_loadMap)
   {
     for (size_t i = 0; i < objs.size(); i++) {
       if (objs[i].obj == nullptr)
+        continue;
+      if (objs[i].obj->hasGPUDeclared())
         continue;
       const LDObjHandle &handle = objs[i].obj->GetLDObjHandle();
       LDObjKey key;
@@ -189,6 +193,15 @@ public:
       if (e.obj != nullptr) total += e.obj->data.gpuTime;
 #endif
     return total;
+  }
+  // The largest of them.
+  inline LBRealType GetMaxObjGPULoad(void) const {
+    LBRealType largest = 0.0;
+#if CMK_CUDA
+    for (const LBObjEntry &e : objs)
+      if (e.obj != nullptr && e.obj->data.gpuTime > largest) largest = e.obj->data.gpuTime;
+#endif
+    return largest;
   }
 
   inline void ObjectStart(const LDObjHandle &h) {

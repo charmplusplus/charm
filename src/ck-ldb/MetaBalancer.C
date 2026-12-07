@@ -13,6 +13,7 @@
  */
 
 #include "MetaBalancer.h"
+#include "LBLoadDim.h"
 #include "topology.h"
 
 #include "limits.h"
@@ -50,10 +51,10 @@ static inline int metalbDeviceCount(int n_doubles) {
   return (n_doubles <= METALB_DEV_BASE) ? 0 : (n_doubles - METALB_DEV_BASE) / 2;
 }
 
-// Device ids are uint64 (hapiMyDevice() packs a physical node number and a
-// device number) and travel in double slots. Move the bit pattern rather than
-// the value: the numeric conversion is lossy above 2^53 and two devices that
-// round to the same double would merge into one.
+// Device ids are uint64 (hapiMyDeviceKey() packs a physical node number and a
+// hash of the device's UUID) and travel in double slots. Move the bit pattern
+// rather than the value: the numeric conversion is lossy above 2^53 and two
+// devices that round to the same double would merge into one.
 static inline double metalbDevIdToSlot(CmiUInt8 id) {
   double d;
   memcpy(&d, &id, sizeof(d));
@@ -68,7 +69,7 @@ static inline CmiUInt8 metalbSlotToDevId(double d) {
 #if CMK_GPU
 // The device this PE's work runs on.
 static CmiUInt8 metalbMyDeviceId() {
-  return (CmiUInt8)hapiMyDevice();
+  return (CmiUInt8)hapiMyDeviceKey();
 }
 #endif
 
@@ -135,6 +136,7 @@ CkReductionMsg* lbDataCollection(int nMsg, CkReductionMsg** msgs) {
     lb_data[LOAD_KURTOSIS] += m[LOAD_KURTOSIS];
     lb_data[TOTAL_OVERLOADED_PES] += m[TOTAL_OVERLOADED_PES];
     lb_data[STEP_IN_FLIGHT] += m[STEP_IN_FLIGHT];
+    lb_data[MAX_OBJ_GPU_LOAD] = max(m[MAX_OBJ_GPU_LOAD], lb_data[MAX_OBJ_GPU_LOAD]);
 
     if (m[ITER_NO] != lb_data[ITER_NO]) {
       CkPrintf("Error!!! Reduction is intermingled between iteration %lf \
@@ -583,6 +585,7 @@ void MetaBalancer::ContributeStats(int it_n) {
     }
     lb_data[METALB_DEV_BASE] = metalbDevIdToSlot(metalbMyDeviceId());
     lb_data[METALB_DEV_BASE + 1] = lbmanager->GetTotalObjGPULoad();
+    lb_data[MAX_OBJ_GPU_LOAD] = lbmanager->GetMaxObjGPULoad();
   }
 #endif
 
@@ -620,6 +623,9 @@ void MetaBalancer::ReceiveGpuSample(int n, double* data) {
   GpuSampleAcc& acc = gpu_samples_[sample_no];
   acc.pes_reported += (int)data[NUM_PROCS];
   if (data[STEP_IN_FLIGHT] > 0.0) acc.step_in_flight = true;
+  acc.host_sum += data[TOTAL_LOAD];
+  acc.host_obj_max = std::max(acc.host_obj_max, data[MAX_OBJ_LOAD]);
+  acc.dev_obj_max = std::max(acc.dev_obj_max, data[MAX_OBJ_GPU_LOAD]);
   const int n_dev = metalbDeviceCount(n);
   for (int d = 0; d < n_dev; d++) {
     const double* pair = data + METALB_DEV_BASE + 2 * d;
@@ -649,9 +655,16 @@ void MetaBalancer::ReceiveGpuSample(int n, double* data) {
 }
 
 // PE 0: decide from the merged per-device GPU loads whether to ask everyone to
-// balance. Unlike the wall-time path below, this predicts no period. The step is
-// requested now and every chare joins it at its next AtSyncStart, one
-// application iteration later, however many iterations apart the samples are.
+// balance. Only while the device dimension binds, decided by the arithmetic
+// the strategies use (LBLoadDim.h): when the host binds the step, evening out
+// the devices does not shorten it, so a step would pay for its migrations and
+// gain nothing, and the devices' imbalance would ask for one at every sample.
+// That holds whatever the strategy balances: MetisLB balances host time then,
+// and GreedyRefineCentralGPULB, which balances device time whichever binds,
+// is not asked for a step. Unlike the wall-time path below, this predicts no
+// period. The step is requested now and every chare joins it at its next
+// AtSyncStart, one application iteration later, however many iterations apart
+// the samples are.
 void MetaBalancer::EvaluateGpuSample(int sample_no, const GpuSampleAcc& acc) {
   // Keep PEs that hold no objects reporting, or their samples never arrive and
   // no index ever completes.
@@ -663,23 +676,30 @@ void MetaBalancer::EvaluateGpuSample(int sample_no, const GpuSampleAcc& acc) {
   if (acc.step_in_flight || lb_step_in_flight_) return;
 
   const int n_dev = (int)acc.device_load.size();
-  if (n_dev < 2) return;  // one device: nothing to be imbalanced against
-
   double max_dev = 0.0, sum_dev = 0.0;
   for (const auto& kv : acc.device_load) {
     sum_dev += kv.second;
     if (kv.second > max_dev) max_dev = kv.second;
   }
-  if (sum_dev <= 0.0) return;
+  if (n_dev < 2 || sum_dev <= 0.0) return;  // nothing to be imbalanced against
+
+  LBCriticality c;
+  c.pes = CkNumPes();
+  c.gpus = n_dev;
+  c.sumHost = acc.host_sum;
+  c.maxHost = acc.host_obj_max;
+  c.sumDev = sum_dev;
+  c.maxDev = acc.dev_obj_max;
+  const bool deviceBinds = lbResolveDeviceDim(c);
 
   const double avg_dev = sum_dev / n_dev;
   const double ratio = max_dev / avg_dev;
   const double tolerance = _lb_args.metaLbGpuTolerance();
-  const bool trigger = (ratio > tolerance);
+  const bool trigger = deviceBinds && (ratio > tolerance);
   if (_lb_args.debug()) {
     CkPrintf("[MetaLB] sample=%d gpu-dev n=%d max=%g avg=%g ratio=%g tol=%g%s\n",
              sample_no, n_dev, max_dev, avg_dev, ratio, tolerance,
-             trigger ? " -> LB" : "");
+             trigger ? " -> LB" : deviceBinds ? "" : " (host binds)");
   }
   if (!trigger) return;
 

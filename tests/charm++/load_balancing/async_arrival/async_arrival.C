@@ -60,6 +60,9 @@
 // split = 1: each step is AtSyncStart(wait); the element keeps receiving
 //            messages, polls AtSyncStepInFlight(), and calls AtSyncWait()
 //            once the step is over.
+// wait  = 2: odd elements join with wait = 0 and even ones with wait = 1, so
+//            one step has arrivals of both kinds (with +LBForceBatches, barrier
+//            arrivals in every batch and asynchronous ones in the last).
 // wait  = 0: the balancer does not hold its migration barrier for the arrival
 //            (an asynchronous arrival). CentralLB counts these arrivals
 //            separately and withholds the end of the step -- and so the next
@@ -128,7 +131,7 @@ public:
     delete msg;
     if (shuffle && CkNumPes() < 2) CkAbort("async_arrival: shuffle needs at least 2 PEs");
     if (shuffle == 3 && CkNumPes() < 3) CkAbort("async_arrival: shuffle = 3 needs at least 3 PEs");
-    if (killStep && (!split || !wait)) CkAbort("async_arrival: kill needs split = 1 and wait = 1");
+    if (killStep && (!split || wait != 1)) CkAbort("async_arrival: kill needs split = 1 and wait = 1");
     if (killStep < 0 && CkNumPes() < 3) CkAbort("async_arrival: kill < 0 needs at least 3 PEs");
 
     mainProxy = thisProxy;
@@ -283,12 +286,13 @@ public:
       skipped++;
     else if (sample)
       AtSyncSample();
+    const int w = (wait == 2) ? (thisIndex % 2 == 0) : wait;
     if (!split)
     {
-      AtSync(wait);
+      AtSync(w);
       return;
     }
-    const AtSyncStatus s = AtSyncStart(wait);
+    const AtSyncStatus s = AtSyncStart(w);
     if (s == AtSyncStatus::Blocked) return;
     joined = (s == AtSyncStatus::Started);
     if (joined && measure && _lb_args.lbAsync()) checkMeasuredLoad();

@@ -14,6 +14,10 @@ mainmodule chantest {
   readonly int fillers;
   readonly int fill_us;
   readonly CProxy_Filler filler_proxy;
+  readonly bool ng_sender;
+  readonly bool ng_assign;
+  readonly CProxy_NgSender ng_proxy;
+  readonly CProxy_Kick kick_proxy;
 
   mainchare Main {
     entry Main(CkArgMsg* m);
@@ -50,5 +54,15 @@ mainmodule chantest {
     entry Filler();
     entry void work();
     entry void stop();
+  };
+
+  nodegroup NgSender {
+    entry NgSender();
+    entry void take(CkChannel ch);
+  };
+
+  group Kick {
+    entry Kick();
+    entry void put();
   };
 };

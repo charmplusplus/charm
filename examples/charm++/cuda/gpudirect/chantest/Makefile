@@ -63,12 +63,42 @@ $(TARGET).o: $(TARGET).C $(TARGET).decl.h $(TARGET).def.h
 $(TARGET)CUDA.o: $(TARGET).cu
 	$(HAPICC) $(GPU_FLAGS) -o $@ $(HAPI_FLAGS) $(HAPI_ARCH_FLAGS) $(HAPICC_INC) $(CHARM_INC) $<
 
-test: all
+test: all test-abort
 	$(call run, ./$(TARGET) +p2)
 	$(call run, ./$(TARGET) +p2 -l)
 	$(call run, ./$(TARGET) +p2 -q)
 	$(call run, ./$(TARGET) +p2 -r)
 	$(call run, ./$(TARGET) +p2 -a -i 30 -d 8 -u 200)
 
+# The modes that must abort, each with its message (grep -E).
+ABORT_n = CkChannel::put \(CkPut\): channel [0-9a-f]+'s sending copy is bound to PE 0, where its first put or attach ran, but is used on PE 1
+ABORT_o = CkChannel::assignment or destruction: channel [0-9a-f]+'s sending copy is bound to PE 0, where its first put or attach ran, but is used on PE 1
+ABORT_x = CkChannel: channel [0-9a-f]+ has a second sender
+ABORT_e = CkPut: channel [0-9a-f]+ was destroyed by its owner; no put may follow the destroy
+ABORT_c = CkChannel::put \(CkPut\): this object was copied, and the copy holds channel
+
+# Each run must exit nonzero and print ABORT_$(1). -n and -o need one process:
+# with TESTRUN_PROCS=2 they stop at chantest's own check, counted as skipped.
+# $(1): the mode letter
+define expect_abort
+	@$(call run, ./$(TARGET) +p2 -$(1) ) > abort-$(1).out 2>&1; rc=$$?; \
+	if grep -q "need both PEs in one process" abort-$(1).out; then \
+	  echo "chantest -$(1) skipped (needs one process)"; \
+	elif [ $$rc -eq 0 ]; then \
+	  cat abort-$(1).out; echo "chantest -$(1): expected a nonzero exit"; exit 1; \
+	elif ! grep -qE "$(ABORT_$(1))" abort-$(1).out; then \
+	  cat abort-$(1).out; echo "chantest -$(1): abort message missing"; exit 1; \
+	else \
+	  echo "chantest -$(1) passed (exit $$rc)"; \
+	fi
+endef
+
+test-abort: all
+	$(call expect_abort,n)
+	$(call expect_abort,o)
+	$(call expect_abort,x)
+	$(call expect_abort,e)
+	$(call expect_abort,c)
+
 clean:
-	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun
+	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-*.out

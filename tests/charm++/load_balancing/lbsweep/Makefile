@@ -47,12 +47,44 @@ LBS += RotateLB,+balancer,DummyLB,+LBLoop:-expect,rotate/dummy/rotate
 # every element has called AtSync.
 LBS += GreedyLB:-expect,improve,-manual,1
 LBS += MetisLB:-expect,improve,-tol,1.5,-manual,1
+# MetisLB with every 16th element fixed, at a tolerance that sees one element
+# over on a PE: METIS's partition alone is within its own tolerance there.
+LBS += MetisLB:-expect,improve,-tol,1.02,-profile,uniform
+LBS += MetisLB:-expect,improve,-tol,1.05,-profile,ramp
+# MetisLB over two device groups on a build without GPUs (+LBTestDevices 2):
+# level one, the refinement across groups, level two and its refinement, at
+# the tolerances of the two lines above. The ramp line, under test below,
+# also fails unless the refinement across groups moved an object.
+LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.02,-profile,uniform
+# A GPU build (BUILD_CUDA or BUILD_HIP, from conv-mach-opt.mak) ignores
+# +LBTestDevices and groups the PEs by their real GPUs, so the next line and the
+# groups line under test below depend on the node: with several PEs per GPU an
+# unavailable PE's elements are not yet spread (#4390), and with one visible GPU
+# there is a single group. They run on builds without GPUs only.
+GPU_BUILD := $(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP))
+ifeq ($(GPU_BUILD),)
+# MetisLB with PE 1 no longer available from step 1 on (-leave 1), on a
+# balanced uniform load: its elements leave it, spread over the other PEs,
+# and nothing else moves.
+LBS += MetisLB:-expect,improve,-tol,1.05,-maxmig,0.25,-profile,uniform,-nonmig,0,-leave,1
+endif
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
 define lbline
 	$(call run, ./lbsweep +p4 $(call lbargs,2,$(1)) $(EXTRA) +balancer $(call lbargs,1,$(1)))
 
+endef
+
+# A run whose decisions are executed in 3 batches (+LBForceBatches 3): with
+# +LBDebug 1 CentralLB prints each batched step, and the run fails unless one
+# was.
+define batched
+	$(call run, $(1) +LBForceBatches 3 +LBDebug 1) > batched.out 2>&1 || { cat batched.out; exit 1; }
+	cat batched.out
+	grep -q "in 3 batches" batched.out
+	! grep -qE "and [1-9][0-9]* in earlier ones" batched.out
+	rm -f batched.out
 endef
 
 # The LBDump run stops the program (CkExit) right after writing the step 1
@@ -68,6 +100,18 @@ endif
 
 test: lbsweep
 	$(foreach e,$(LBS),$(call lbline,$(e)))
+	# Batches decided off PE 0: on PE 1 (+LBCentPE 1), with and without
+	# +LBAsync, and by the concurrent search of the GPU greedy-refine
+	# balancer, where the PE with the best solution decides.
+	$(call batched, ./lbsweep +p4 -expect improve +LBCentPE 1 +balancer GreedyRefineCentralGPULB)
+	$(call batched, ./lbsweep +p4 -expect improve -tol 1.5 +LBCentPE 1 +LBAsync +balancer MetisLB)
+	$(call batched, ./lbsweep +p4 -expect improve +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralGPULB)
+ifeq ($(GPU_BUILD),)
+	$(call run, ./lbsweep +p4 -expect improve -tol 1.05 -profile ramp +LBTestDevices 2 +balancer MetisLB +LBDebug 1) > groups.out 2>&1 || { cat groups.out; exit 1; }
+	cat groups.out
+	grep -q "moved between groups" groups.out
+	rm -f groups.out
+endif
 	$(call run, ./lbsweep +p4 -profile ramp -nonmig 0 -expect improve +balancer GreedyLB)
 	$(call run, ./lbsweep +p4 -profile uniform -nonmig 0 -expect improve -tol 1.5 +balancer RefineLB)
 	$(call run, ./lbsweep +p4 -n 3 -nonmig 0 -expect improve +balancer GreedyLB)
@@ -89,4 +133,4 @@ endif
 smptest: all
 
 clean:
-	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out
+	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out

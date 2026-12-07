@@ -698,6 +698,7 @@ void _resume_charm_message()
 // The end of the exit sequence on this PE.
 static void _converseExit()
 {
+  CkPersistentExit();
 #if (CMK_CUDA || CMK_HIP) && CMK_GPU_COMM
   CkRdmaDeviceExit();
 #endif
@@ -1651,6 +1652,9 @@ void _initCharm(int unused_argc, char **argv)
   _channelMigrateKickHandlerIdx = CmiRegisterHandler((CmiHandler) _channelMigrateKickHandler);
   CkDeviceChannelInit(argv);
 #endif
+  // Regions, counters and targets: handlers, and the quiescence hook before
+  // any contribution.
+  CkPersistentInit(argv);
 
 #if CMK_USE_SHMEM
   CmiIpcInit(argv);
