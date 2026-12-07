@@ -613,7 +613,7 @@ private:
   bool admittingArrivals = false;
   bool admitArrivalsAgain = false;
   bool arrivalRetryScheduled = false;
-  double arrivalRetryMs = 2.0;  // doubles while the head stays held, up to 1 s
+  double arrivalRetryMs = 2.0;  // doubles while the head stays held, up to 100 ms
   int arrivalHolds = 0;
   // Admits held arrivals in order while the pool can take them. Not
   // re-entrant: a nested call only asks the running one for another round.

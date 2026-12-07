@@ -5234,7 +5234,7 @@ void CkLocMgr::admitArrivals()
 void CkLocMgr::admitArrivalsLoop()
 {
   // A held arrival is tried again from the scheduler, after 2 ms at first and
-  // twice as long each time it is still held, up to 1 s. Frees, payload
+  // twice as long each time it is still held, up to 100 ms. Frees, payload
   // completions and arrivals on this PE try it at once; the timer covers what
   // they do not see (a pack on another PE of the device, another process).
   // The timer carries the group id, not this: the manager is deleted with its
@@ -5251,7 +5251,7 @@ void CkLocMgr::admitArrivalsLoop()
           m->admitArrivals();
         },
         new CkGroupID(ckGetGroupID()), arrivalRetryMs);  // milliseconds
-    arrivalRetryMs = std::min(arrivalRetryMs * 2.0, 1000.0);
+    arrivalRetryMs = std::min(arrivalRetryMs * 2.0, 100.0);
   };
   // Strictly in arrival order: a large arrival is not starved by smaller ones
   // taking the bytes it waits for.
