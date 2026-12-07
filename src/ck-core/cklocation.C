@@ -114,7 +114,8 @@ static int ckPoolDevice()
 
 // What the staging copy of a move of rec can need from the device: for the
 // device size it declared or was sized at, its pool block, or the pool growth
-// that block needs when no free block fits it (hapiDevPoolReserveBytes).
+// that block needs when no free block fits it, or, for a block the vendor's
+// allocator takes, the whole growth units it spans (hapiDevPoolReserveBytes).
 static size_t ckStagedBytes(CkLocRec* rec) { return hapiDevPoolReserveBytes(rec->lbGpuPupSize); }
 
 static void ckClearPendingPack(CkLocRec* rec)

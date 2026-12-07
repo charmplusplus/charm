@@ -10745,7 +10745,10 @@ departure counts there only with the device size its chare declared with
 ``setGPUPupSize`` (or that ``+MetaLB`` measured), as what its staging block
 can need from the device: the block, or, for a block of at least half an
 arena (a chunk under ``vmm``), the pool growth it needs when no free block
-fits; a chare that declares nothing counts as zero. Under ``+LBAsync`` a departure is packed some time
+fits, or, for a block larger than the pool serves, which the vendor's
+allocator takes, its size rounded up to whole arenas of the ``+gpupoolsize``
+size (whole chunks under ``vmm``); a chare that declares nothing counts as
+zero. Under ``+LBAsync`` a departure is packed some time
 after the balancer orders it, so on a device with little free memory an
 arrival can take the memory its staging block needs (see below), and the
 move then aborts; under ``+gpupool +LBAsync`` a chare that keeps device

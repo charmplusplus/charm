@@ -4081,10 +4081,12 @@ size_t hapiDevPoolReserveBytes(size_t size) {
   const size_t block = hapiDevPoolBlockFor(size);
   const int dev = hapiDevPoolDevice();
   std::lock_guard<std::mutex> g(hapi_devpool_mutex);
-  if (size > hapiDevPoolLargestLocked(dev)) return block;   // the vendor's, at its own size
+  const size_t unit = hapiDevPoolGrowthBytesLocked(1, dev);
+  // A block the vendor's allocator takes, at its own size, from free device
+  // memory, which the reach counts in whole units: the units it spans.
+  if (size > hapiDevPoolLargestLocked(dev)) return (block + unit - 1) / unit * unit;
   // A block under half a growth fits in one with room to spare; a larger one
   // can need a growth twice its size (hapiDevPoolArenaFor), or a whole chunk.
-  const size_t unit = hapiDevPoolGrowthBytesLocked(1, dev);
   return block * 2 < unit ? block : hapiDevPoolGrowthBytesLocked(size, dev);
 }
 
