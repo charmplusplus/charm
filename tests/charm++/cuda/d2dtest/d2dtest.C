@@ -8,14 +8,16 @@
 // What it covers, and why each piece is worth a check:
 //
 //   1. All three transfer modes, and that the ones the topology makes
-//      reachable were actually taken. findTransferModeDevice() picks MEMCPY
+//      reachable were counted. findTransferModeDevice() picks MEMCPY
 //      (same process), IPC (same physical node, different process) or RDMA
 //      (different physical nodes); each of those is a completely separate code
 //      path in CkRdmaDeviceIssueRgets/CkRdmaDeviceOnSender. Senders tally the
 //      mode the layout gives each send (not a measured one, see Ring::send)
 //      and Main asserts the tally against CmiNumNodes() and
-//      CmiNumPhysicalNodes() -- so a run that quietly degraded to a single
-//      path (the classic way this breaks) fails instead of passing.
+//      CmiNumPhysicalNodes() -- so a run whose layout quietly maps every send
+//      to a single path (the classic way this breaks) fails instead of
+//      passing. A send that takes a different path from the one its layout
+//      gives is not caught by the tally.
 //
 //   2. Payload correctness against the *sender's* pattern. Every buffer is
 //      filled with a value derived from the sender's index, the iteration and
@@ -208,7 +210,7 @@ public:
     // for the PE pair; in the inserted ring, the PE the neighbour was inserted
     // on), not measured. A send without a location is counted that way too,
     // although it registers its buffers for the network path: to a receiver
-    // on the same node it is counted as IPC.
+    // on the same physical node it is counted as IPC.
     CkLocMgr* locMgr = thisProxy.ckLocMgr();
     const CkArrayIndex1D dstIdx(dst);
     int dstPe = locMgr->whichPe(dstIdx);
