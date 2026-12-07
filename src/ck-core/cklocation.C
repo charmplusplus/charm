@@ -2658,6 +2658,15 @@ void CkLocRec::resumeDeferredMigration(int toPe)
   // waits for its next safe point, as one ordered by the load balancer does.
   if (!readyMigrate)
   {
+    // Channel work posted since the kick (a sender that resolved meanwhile was
+    // closed again from CkChannel::event) is waited for first, as emigrate
+    // waits, so no closing is out when the mark goes below; the last
+    // completion kicks again and the window is checked again.
+    if (outstandingChannelWork > 0)
+    {
+      pendingMigrateTo = toPe;
+      return;
+    }
     nextPe = toPe;
 #if CMK_CUDA
     ckClearPendingPack(this);  // a safe-point move is not in the floor
