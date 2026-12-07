@@ -4069,9 +4069,12 @@ size_t hapiDevPoolReachBytes(size_t largest) {
   }
   size_t freeMem = 0, totalMem = 0;
   hapiCheck(hapiMemGetInfo(&freeMem, &totalMem));
-  // Growth stops once the pool covers the arrival, so for a shortfall D the
-  // growths map at most roundup(D, unit) - unit + granule: a shortfall up to
-  // rounddown(freeMem, unit) - (granule - unit) fits in the device's free memory.
+  // Under buddy, growth stops once the pool covers the arrival, so for a
+  // shortfall D the growths map at most roundup(D, unit) - unit + granule: a
+  // shortfall up to rounddown(freeMem, unit) - (granule - unit) fits in the
+  // device's free memory. Under vmm a block never crosses a chunk, so each
+  // block above half a chunk can need a chunk of its own, more than that
+  // bound, and the take can then fail after the arrival was admitted.
   const size_t whole = freeMem / unit * unit, over = granule - unit;
   return poolFree + (whole > over ? whole - over : 0);
 }
