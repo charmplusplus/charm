@@ -437,8 +437,10 @@ void CkDeviceChannelControl(void* msg);
 // the channels' exports before the pack.
 void CkDeviceChannelsBeforeMigrate(CkLocRec* rec);
 void CkDeviceChannelsPack(CkLocRec* rec);
-// From CkLocMgr::emigrate when the move is dropped and the element stays: the
-// channels it owns are no longer closing for a migration.
+// When a move the channels were closing for is not made now and the element
+// stays (dropped at the safe point by CkLocMgr::emigrate, or put back to wait
+// for the next one by CkLocRec::resumeDeferredMigration): the channels it owns
+// are no longer closing for a migration.
 void CkDeviceChannelsMigrationDropped(CkLocRec* rec);
 // From CkCallstackPop: launch the entry method's batched puts while its object is still the running one.
 void CkDeviceChannelBatchFlush();

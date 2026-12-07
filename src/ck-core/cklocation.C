@@ -2658,6 +2658,12 @@ void CkLocRec::resumeDeferredMigration(int toPe)
 #if CMK_CUDA
     ckClearPendingPack(this);  // a safe-point move is not in the floor
 #endif
+    // Not made now, as for a drop at the safe point: the element's channels
+    // are no longer closing for it (the next emigrate marks them again), and
+    // the element, which its PE's resume skipped while the move waited
+    // (orderedMoveWaiting), gets the step back if that resume has run.
+    CkDeviceChannelsMigrationDropped(this);
+    myLocMgr->lbCheckWaitRelease(this);
     return;
   }
 #endif
@@ -4878,6 +4884,11 @@ void CkLocMgr::informLBPeriod(CkLocRec* rec, int lb_ideal_period)
 void CkLocMgr::metaLBCallLB(CkLocRec* rec)
 {
   callMethod(rec, &CkMigratable::metaLBCallLB);
+}
+
+void CkLocMgr::lbCheckWaitRelease(CkLocRec* rec)
+{
+  callMethod(rec, &CkMigratable::lbCheckWaitRelease);
 }
 #endif
 

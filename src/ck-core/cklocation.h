@@ -980,6 +980,8 @@ public:
   void emigrate(CkLocRec* rec, int toPe);
   void informLBPeriod(CkLocRec* rec, int lb_ideal_period);
   void metaLBCallLB(CkLocRec* rec);
+  // The element's step back, if its PE has resumed it (CkMigratable::lbCheckWaitRelease).
+  void lbCheckWaitRelease(CkLocRec* rec);
 
 #if CMK_LBDB_ON
   LBManager* getLBMgr(void) const { return lbmgr; }

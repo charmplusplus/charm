@@ -2039,10 +2039,14 @@ void CkChannel::closingForMigration(CkLocRec* rec) {
               (unsigned long long)sender_token, (unsigned long long)rec->getID(), rec->outstandingChannelWork);
 }
 
-// The move closingForMigration was for is dropped and the element stays. The
-// move waited for every closing's ack, so none is out; only the mark goes, or
-// each later resolve would be closed at once from event() and every put after
-// it would go staged.
+// The move closingForMigration was for is not made now -- dropped at the safe
+// point, or put back to wait for the next one -- and the element stays. Only
+// the mark goes, or each later resolve would be closed at once from event()
+// and every put after it would go staged. At a drop no closing is out (the
+// move waited for every ack). At a put-back one can be, for a sender that
+// resolved between the last ack and the kick: it completes as usual, and its
+// ack closes that sender, or leaves a resolution made meanwhile standing
+// (onCloseAck).
 void CkChannel::migrationDropped() {
   if (!is_owner) return;
   closing_gen = 0;
@@ -2075,9 +2079,11 @@ void CkChannel::onCloseAck(int pe, uint64_t token, uint64_t last_seq, uint64_t l
   // The sender resolved again while that closing was out (its request crossed
   // the ack): that resolution is closed too, posted before this ack's count-down
   // so the element's count never touches zero in between.
+  // Not while the move is off (migrationDropped cleared the mark): that
+  // resolution then stands.
   if (reclose && destroying) sendClosing(NULL);
-  else if (reclose && rec) closingForMigration(rec);
-  else sender_closed = true;
+  else if (reclose && rec && closing_rec != NULL) closingForMigration(rec);
+  else if (!(reclose && rec)) sender_closed = true;
   if (held && rec) rec->noteChannelWorkDone();
   else if (held && deviceChannelDebug())
     CmiPrintf("[CHAN-CLOSE %d] channel %llx: ack but element %llu not found here\n", CkMyPe(),

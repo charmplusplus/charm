@@ -132,7 +132,12 @@ clears the closing mark `CkDeviceChannelsBeforeMigrate` set on the element's
 channels (`CkDeviceChannelsMigrationDropped`), so later puts go direct again,
 and calls the element's `lbCheckWaitRelease`: a move that waited for channel
 work was skipped by the PE's resume (`orderedMoveWaiting`), and if that resume
-has already run, this call hands the step back to the element.
+has already run, this call hands the step back to the element. A move whose
+channel work completed after the element closed its window again
+(`ReadyMigrate(false)`) is put back to wait for the next safe point
+(`CkLocRec::resumeDeferredMigration`); that does the same two things. The
+skip at the resume also resets the element's MetaBalancer state, which the
+hand-back does not.
 
 Arrival accounting: the migration message carries "ordered by the balancer"
 (`ignoreArrival` false) and "asynchronous" (`asyncArrival`, from
