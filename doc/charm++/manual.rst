@@ -10735,8 +10735,10 @@ calls held at its source -- while keeping free what that process still owes,
 on that device, for departures the balancer ordered and that have not been
 packed yet, except those waiting for their chare's next safe point. A
 departure counts there only with the device size its chare declared with
-``setGPUPupSize`` (or that ``+MetaLB`` measured); a chare that declares
-nothing counts as zero. Under ``+LBAsync`` a departure is packed some time
+``setGPUPupSize`` (or that ``+MetaLB`` measured), as what its staging block
+can need from the device: the block, or, for a block of at least half an
+arena (a chunk under ``vmm``), the pool growth it needs when no free block
+fits; a chare that declares nothing counts as zero. Under ``+LBAsync`` a departure is packed some time
 after the balancer orders it, so on a device with little free memory an
 arrival can take the memory its staging block needs (see below), and the
 move then aborts; under ``+gpupool +LBAsync`` a chare that keeps device

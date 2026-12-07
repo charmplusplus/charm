@@ -3562,13 +3562,19 @@ void hapiDevPoolReapLocked() {
   }
 }
 
-// A new buddy arena on `dev` for a request of `need` bytes (at most
-// kHapiArenaMax): the configured size, doubled while it holds less than twice
-// the request and stays within kHapiArenaMax. nullptr when the device has no
-// memory for it.
-HapiDevPoolArena* hapiDevPoolNewArenaLocked(size_t need, int dev) {
+// The buddy arena a growth for a request of `need` bytes (at most
+// kHapiArenaMax) opens: the configured size, doubled while it holds less than
+// twice the request and stays within kHapiArenaMax.
+size_t hapiDevPoolArenaFor(size_t need) {
   size_t bytes = hapiDevPoolArenaBytes();
   while (bytes < need * 2 && bytes < kHapiArenaMax) bytes <<= 1;
+  return bytes;
+}
+
+// A new buddy arena on `dev` for a request of `need` bytes, of
+// hapiDevPoolArenaFor(need) bytes. nullptr when the device has no memory for it.
+HapiDevPoolArena* hapiDevPoolNewArenaLocked(size_t need, int dev) {
+  const size_t bytes = hapiDevPoolArenaFor(need);
   bool ok = true;
   buddy::allocator* a = new buddy::allocator(bytes, bytes, &ok);   // the one real cudaMalloc
   if (!ok) {
@@ -3784,6 +3790,16 @@ size_t hapiDevPoolLargestLocked(int dev) {
   if (CsvAccess(gpu_manager).device_pool_backend != 1) return kHapiArenaMax;
   HapiDevPoolArena* ar = hapiDevPoolVmmArenaLocked(dev);
   return ar ? ((HapiVmmAlloc*)ar->alloc)->heap.chunkBytes() : hapiDevPoolChunkBytesConfigured();
+}
+
+// What a growth of the pool on `dev` for a request of `size` bytes maps from
+// the device: the arena hapiDevPoolArenaFor opens under buddy, at most one
+// chunk under vmm, and the request's own size for one the vendor's allocator
+// takes (above hapiDevPoolLargestLocked).
+size_t hapiDevPoolGrowthBytesLocked(size_t size, int dev) {
+  if (size > hapiDevPoolLargestLocked(dev)) return size;
+  if (CsvAccess(gpu_manager).device_pool_backend == 1) return hapiDevPoolLargestLocked(dev);
+  return hapiDevPoolArenaFor(size);
 }
 
 // Under the pool lock: a block of `size` bytes on `dev` from the segments it
@@ -4065,6 +4081,18 @@ size_t hapiDevPoolReachBytes(size_t largest) {
   // shortfall up to rounddown(freeMem - granule, unit) + unit therefore fits
   // in what the device has free.
   return poolFree + (freeMem - granule) / unit * unit + unit;
+}
+
+size_t hapiDevPoolReserveBytes(size_t size) {
+  if (size == 0) return 0;
+  const size_t block = hapiDevPoolBlockFor(size);
+  const int dev = hapiDevPoolDevice();
+  std::lock_guard<std::mutex> g(hapi_devpool_mutex);
+  if (size > hapiDevPoolLargestLocked(dev)) return block;   // the vendor's, at its own size
+  // A block under half a growth fits in one with room to spare; a larger one
+  // can need a growth twice its size (hapiDevPoolArenaFor), or a whole chunk.
+  const size_t unit = hapiDevPoolGrowthBytesLocked(1, dev);
+  return block * 2 < unit ? block : hapiDevPoolGrowthBytesLocked(size, dev);
 }
 
 // hapiMalloc / hapiFree (hapi_portable.h): the pool under +gpupool, the

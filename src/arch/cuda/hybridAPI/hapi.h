@@ -329,6 +329,12 @@ void hapiDevPoolEnsureArena();
 // arena, or a chunk), so free device memory short of the largest segment a
 // block of `largest` bytes can grow is not counted.
 size_t hapiDevPoolReachBytes(size_t largest);
+// What a block of `size` bytes can need from the calling thread's device when
+// no free block of the pool fits it: its block size when that is under half of
+// what one growth maps, else what a growth for it maps (an arena twice its
+// size under buddy, a chunk under vmm). The migration admission check's floor
+// holds this for each departure it owes, in the units its reach counts.
+size_t hapiDevPoolReserveBytes(size_t size);
 
 /*** Migration arenas ***/
 // An arena is the one device allocation a staged migration's payload arrived
