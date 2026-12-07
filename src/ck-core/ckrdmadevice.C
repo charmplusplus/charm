@@ -172,7 +172,9 @@ extern "C" {
  * get completes (fix (a) above): that is the only behaviour the runtime
  * offers, and holding a registration across messages for a buffer whose
  * lifetime the runtime does not own is the network layer's job -- LCI's
- * registration cache -- not this file's.
+ * registration cache -- not this file's. That cache does not see cudaFree,
+ * so it can keep a registration for freed device memory
+ * (uiuc-hpc/lci#238, charmplusplus/reconverse#362).
  *
  * The one exception is memory the runtime does own: the device pool
  * (hapiDevPool* in hapi_impl.cpp), which CkDeviceMalloc(size) /
