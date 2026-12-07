@@ -323,6 +323,12 @@ public:
 
 // Simple C-like API:
 void CkSetMsgArrayIfNotThere(void* msg, CkArray_IfNotThere policy = CkArray_IfNotThere_buffer);
+// ckpersistent.C: whether obj is an array element allocated and not yet
+// constructed, and its location record and array.
+bool CkArrayElementConstructing(Chare* obj, CkLocRec*& rec, CkArrayID& aid);
+// ckpersistent.C: whether the array is destroyed on this PE, or being destroyed.
+bool CkArrayGoneHere(CkArrayID aid);
+
 void CkSendMsgArray(int entryIndex, void* msg, CkArrayID aID, const CkArrayIndex& idx,
                     int opts = 0);
 void CkSendMsgArrayInline(int entryIndex, void* msg, CkArrayID aID,
@@ -393,6 +399,8 @@ public:
   // A device channel's control event (ckdevicechannel.C), addressed to this
   // element so it follows it through migration.
   void ckDeviceChannelControl(CkMessage* m);
+  // A control message for this element's regions, counters and targets (ckpersistent.C).
+  void ckPersistentControl(CkMessage* m);
 
 #ifdef _PIPELINED_ALLREDUCE_
   void contribute2(CkArrayIndex myIndex, int dataSize, const void* data,
@@ -557,6 +565,7 @@ class CkArray : public CkReductionMgr
   friend class CProxy_ArrayBase;
   friend class CProxyElement_ArrayBase;
   friend class CkLocMgr;
+  friend bool CkArrayGoneHere(CkArrayID aid);
 
   using IDMsgBuffer = std::unordered_map<CmiUInt8, std::vector<CkArrayMessage*> >;
   using IndexMsgBuffer

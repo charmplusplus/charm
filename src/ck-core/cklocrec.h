@@ -4,6 +4,7 @@
 class CkArray;//Array manager
 class CkLocMgr;//Location manager
 class CkMigratable;//Migratable object
+struct CkPersistentObj;//ckpersistent-impl.h
 
 /**
  * A CkLocRec is our local representation of an array element.
@@ -37,6 +38,9 @@ public:
   void migrateMe(int toPe); //Leave this processor
   void destroy(void); //User called destructor
   ~CkLocRec();
+
+  // The element's regions, counters and targets (ckpersistent.C), or null.
+  CkPersistentObj *persistent = nullptr;
 
 #if CMK_CUDA || CMK_HIP
   // Device-channel work that keeps this element in place (ckdevicechannel.C):
