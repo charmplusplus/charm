@@ -2957,6 +2957,23 @@ static void lbTakePostedMove(const LBPostedMove& mv)
 
 // Every move posted on this PE and not taken yet, taken now, in the order they
 // were posted. Called by LBManager::ResumeClients before it hands the step back.
+#if CMK_CUDA && CMK_LBDB_ON
+// Balancer moves dropped at their element's safe point on this PE since its
+// previous resume (CkLocMgr::emigrate), for +LBDebug.
+static thread_local int ckSafePointDrops = 0;
+#endif
+
+void CkReportDroppedLBMoves(int step)
+{
+#if CMK_CUDA && CMK_LBDB_ON
+  if (ckSafePointDrops > 0 && _lb_args.debug())
+    CkPrintf("[%d] memory contract: %d balancer move(s) dropped at their element's "
+             "safe point on this PE since its previous resume (resuming step %d)\n",
+             CkMyPe(), ckSafePointDrops, step);
+  ckSafePointDrops = 0;
+#endif
+}
+
 void CkTakePostedLBMoves()
 {
 #if CMK_LBDB_ON
@@ -4643,6 +4660,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
                      CkMyPe(), gpuMsgEarlyBytes,
                      hapiDevPoolReachBytes(hapiDevPoolBlockFor(gpuMsgEarlyBytes)));
           reported = true;
+          ckSafePointDrops++;
           rec->dropOrderedMove("no device memory for its staging copy");
           CkDeviceChannelsMigrationDropped(rec);  // its channels closed for this move
           // A move that waited for channel work was skipped by this PE's

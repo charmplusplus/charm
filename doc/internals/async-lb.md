@@ -128,7 +128,9 @@ count. The ledger retires a recorded move itself. Under `+gpupool` a move
 buffered for the element's safe point is not in the admission check's floor of
 owed packs; at the safe point `emigrate` sizes the element and takes its staging
 block before anything else, and if the pool has no room the move is dropped the
-same way (`CkLocRec::dropOrderedMove`) and the element stays. The drop also
+same way (`CkLocRec::dropOrderedMove`) and the element stays; under `+LBDebug`
+`LBManager::ResumeClients` prints the PE's count of such drops since its
+previous resume (`CkReportDroppedLBMoves`). The drop also
 clears the closing mark `CkDeviceChannelsBeforeMigrate` set on the element's
 channels (`CkDeviceChannelsMigrationDropped`), so later puts go direct again,
 and calls the element's `lbCheckWaitRelease`: a move that waited for channel

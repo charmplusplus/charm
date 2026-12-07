@@ -10770,7 +10770,9 @@ the device needs a staging block for each of them. A source with no room for
 one aborts with a message, except for a balancer's move left for its chare's
 next safe point (the chare was not ready to migrate when the move was
 ordered): that move takes its staging block at the safe point, and if the
-device has no room it is dropped and the chare stays where it is. Balancers
+device has no room it is dropped and the chare stays where it is. The first
+drop on a PE prints a message; with *+LBDebug* each PE also prints, as it
+resumes a step, how many moves it dropped since its previous resume. Balancers
 built on ``CentralLB`` or ``DistBaseLB`` (``DistributedLB``), with or without
 *+LBSyncResume*, carry on without the move; the others abort. Two nearly full devices that exchange chares can wait on each
 other, each one's memory held by payloads staged for the other: only the

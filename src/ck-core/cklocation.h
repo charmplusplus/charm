@@ -204,6 +204,10 @@ extern void _CkMigratable_initInfoInit(void);
 // Takes every balancer move posted to this PE's queue under +LBAsync and not
 // taken yet (CkLocRec::recvMigrate). LBManager::ResumeClients calls it.
 void CkTakePostedLBMoves();
+// Under +LBDebug, prints how many balancer moves were dropped at their element's
+// safe point on this PE since its previous resume, and resets the count.
+// LBManager::ResumeClients calls it with the step it resumes.
+void CkReportDroppedLBMoves(int step);
 
 #include "cklocrec.h"
 
