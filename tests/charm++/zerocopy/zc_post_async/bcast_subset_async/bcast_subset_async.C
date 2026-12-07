@@ -120,6 +120,8 @@ class arr : public CBase_arr {
 
     void recv_zerocopy(int *buffer, size_t size) {
       CkAssert(size == SIZE);
+      if(buffer != destBuffer)
+        CkAbort("bcast_subset_async: array element %d on PE %d received an address other than its posted buffer\n", thisIndex, CkMyPe());
       verifyValuesWithConstant(buffer, SIZE, CONSTANT);
 
       CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), chareProxy);
@@ -173,6 +175,8 @@ class grp : public CBase_grp {
 
     void recv_zerocopy(int *buffer1, size_t size1, int *buffer2, size_t size2) {
       CkAssert(size1 == SIZE);
+      if(buffer1 != destBuffer1 || buffer2 != destBuffer2)
+        CkAbort("bcast_subset_async: group member on PE %d received an address other than its posted buffer\n", CkMyPe());
       verifyValuesWithConstant(buffer1, SIZE, CONSTANT);
       CkAssert(size2 == SIZE);
       verifyValuesWithConstant(buffer2, SIZE, CONSTANT);

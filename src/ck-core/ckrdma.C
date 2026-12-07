@@ -2087,6 +2087,10 @@ void CkPostBufferInternal(void *destBuffer, size_t destSize, int tag) {
   } else { // found, perform rget
 
     CkNcpyBufferPost post = iter->second;
+    // A secondary element of a broadcast: its regular entry method takes the
+    // buffer pointer from this entry (extractStoredBuffer)
+    if(CMI_ZC_MSGTYPE((envelope *)post.ncpyEmInfo->msg) == CMK_ZC_BCAST_RECV_DONE_MSG)
+      iter->second.srcBuffer = destBuffer;
     if(CkPerformRget(post, destBuffer, destSize))  {
       CkpvAccess(ncpyPostedReqMap).erase(iter);
     }
