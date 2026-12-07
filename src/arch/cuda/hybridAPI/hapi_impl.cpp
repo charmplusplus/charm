@@ -3471,6 +3471,10 @@ struct HapiBuddyAlloc : HapiRangeAlloc {
 struct HapiDevPoolArena { HapiRangeAlloc* alloc; uintptr_t start, end; int device; };
 std::vector<HapiDevPoolArena> hapi_devpool_arenas;
 std::mutex hapi_devpool_mutex;
+// Segments opened and vendor allocations taken by the pool so far, never
+// decremented: while it is 0 no pointer can be the pool's, and hapiFree skips
+// the lock (every run that does not use the pool).
+std::atomic<size_t> hapi_devpool_ever{0};
 // Requests larger than the largest block one segment may hold, served by the
 // vendor's allocator: pointer -> size.
 std::unordered_map<void*, size_t> hapi_devpool_oversize;
@@ -3593,6 +3597,7 @@ HapiDevPoolArena* hapiDevPoolNewArenaLocked(size_t need, int dev) {
   ar.end = ar.start + bytes;
   ar.device = dev;
   hapi_devpool_arenas.push_back(ar);
+  hapi_devpool_ever.fetch_add(1, std::memory_order_release);
   if (hapiDevPoolVerbose_())
     CmiPrintf("HAPI> [%d] device pool: arena %zu of %zu MB at %p on device %d\n", CmiMyPe(),
               hapi_devpool_arenas.size(), bytes >> 20, (void*)ar.start, dev);
@@ -3775,6 +3780,7 @@ HapiDevPoolArena& hapiDevPoolNewVmmHeapLocked(int dev) {
   ar.end = ar.start;   // nothing mapped yet
   ar.device = dev;
   hapi_devpool_arenas.push_back(ar);
+  hapi_devpool_ever.fetch_add(1, std::memory_order_release);
   HapiDevPoolArena& ref = hapi_devpool_arenas.back();
   const size_t initial = hapiDevPoolArenaBytes() * (size_t)std::max(1, gm.device_pool_arenas);
   if (!v->grow(initial))
@@ -3884,6 +3890,7 @@ void* hapiDevPoolMalloc(size_t size) {
         return nullptr;
       }
       hapi_devpool_oversize[q] = size;
+      hapi_devpool_ever.fetch_add(1, std::memory_order_release);
       held = size;
     } else {
       q = hapiDevPoolTakeLocked(size, dev, &held);
@@ -3984,6 +3991,7 @@ void hapiPreallocBegin(std::multimap<size_t, void*>* set) { hapi_prealloc_curren
 void hapiPreallocEnd() { hapi_prealloc_current = nullptr; }
 
 bool hapiDevPoolContains(const void* ptr) {
+  if (hapi_devpool_ever.load(std::memory_order_acquire) == 0) return false;
   std::lock_guard<std::mutex> g(hapi_devpool_mutex);
   return hapiDevPoolArenaOfLocked(ptr) != nullptr ||
          hapi_devpool_oversize.count(const_cast<void*>(ptr)) != 0;
