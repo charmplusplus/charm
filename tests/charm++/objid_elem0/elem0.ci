@@ -1,0 +1,21 @@
+mainmodule elem0 {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Elem arrProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry void held();
+    entry void lost();
+    entry void delivered(int pe);
+  };
+
+  group Sender {
+    entry Sender();
+    entry void send();
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void hello();
+  };
+};

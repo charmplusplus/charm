@@ -2297,7 +2297,7 @@ void CkArray::bufferForLocation(CkArrayMessage* msg, const CkArrayIndex& idx)
   // under the index's current id.
   CmiUInt8 current;
   const bool hasId = locMgr->lookupID(idx, current);
-  if (hasId && current != id)
+  if (hasId && (current != id || UsrToEnv(msg)->getRecipientID() == 0))
   {
     UsrToEnv(msg)->setRecipientID(makeID(current));
     id = current;

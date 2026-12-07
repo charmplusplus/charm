@@ -100,6 +100,7 @@ env:
     tests/charm++/objid_detour
     tests/charm++/objid_bindasync
     tests/charm++/objid_boundmany
+    tests/charm++/objid_elem0
     tests/charm++/io_sessions
     tests/charm++/io_post_tag
     tests/charm++/groupdep_creator
