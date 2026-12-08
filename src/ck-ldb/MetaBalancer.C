@@ -429,14 +429,29 @@ void MetaBalancer::AdjustCountForDeadContributor(int it_n) {
 
 // An element is leaving this PE (migrateMe, a step's move, deletion), whether
 // or not it ever joined the sample stream; it is still counted here. If it was
-// the last one, under the GPU trigger the PE reports as an empty PE from now
-// on, or PE 0 waits for its samples until an object arrives. Registering also
+// the last one, the PE reports as an empty PE from now on, or PE 0 waits for
+// its samples until an object arrives. Under the GPU trigger registering also
 // asks it for the index PE 0 is waiting on now, which covers a report dropped
-// earlier while an element that never sampled was here (GpuEmptyReport).
+// earlier while an element that never sampled was here (GpuEmptyReport). On
+// the wall-time path it registers with the last index it contributed, as
+// ReportNoObj does, contributing index 1 first if it has none in this epoch;
+// during a step it reports at its resume instead (ResumeClients).
 void MetaBalancer::NoteDeparture() {
 #if CMK_LBDB_ON
-  if (gpuTriggerOn() && lbmanager->GetObjDataSz() <= 1)
+  if (lbmanager->GetObjDataSz() > 1) return;
+  if (gpuTriggerOn()) {
     thisProxy[0].RegisterNoObjCallback(CkMyPe(), -1);
+    return;
+  }
+  if (CkSyncBarrier::object()->stepInFlight()) return;
+  if (adaptive_struct.finished_iteration_no < 1) {
+    // Before the first step PE 0's request reaches it (ReportNoObj).
+    if (lbmanager->resumeEpoch() == 0 && !no_obj_requested_) return;
+    adaptive_struct.finished_iteration_no = 1;
+    adaptive_struct.lb_iteration_no = 1;
+    SendEmptySample(1);
+  }
+  thisProxy[0].RegisterNoObjCallback(CkMyPe(), adaptive_struct.finished_iteration_no);
 #endif
 }
 
@@ -1456,10 +1471,10 @@ void MetaBalancer::RegisterNoObjCallback(int index, int iter) {
     lb_in_progress = false;
   }
   // A PE registers at PE 0's startup request and after every step
-  // (ReportNoObj) and, under the GPU trigger, on each departure that empties
-  // it; PE 0 keeps one entry per PE,
-  // so each gets one trigger per iteration. Under the GPU trigger a PE asked
-  // twice for one index would also report ahead of the sample stream.
+  // (ReportNoObj) and on each departure that empties it (NoteDeparture); PE 0
+  // keeps one entry per PE, so TriggerNoObjPes sends each one trigger per
+  // iteration. Under the GPU trigger a PE asked twice for one index would also
+  // report ahead of the sample stream.
   const bool added =
       std::find(lbdb_no_obj_callback.begin(), lbdb_no_obj_callback.end(), index) ==
       lbdb_no_obj_callback.end();
@@ -1474,8 +1489,10 @@ void MetaBalancer::RegisterNoObjCallback(int index, int iter) {
   }
 
   // The statistics of iter, which this PE contributed, may already have
-  // triggered the others; then trigger it too.
-  if (added && iter == no_obj_triggered_iter)
+  // triggered the others; then trigger it too, also when it is listed: it may
+  // have had an object when that trigger reached it. A PE accepts one trigger
+  // per index (TriggerAdaptiveReduction).
+  if (iter == no_obj_triggered_iter)
     thisProxy[index].TriggerAdaptiveReduction(lbmanager->resumeEpoch(), iter + 1);
 }
 

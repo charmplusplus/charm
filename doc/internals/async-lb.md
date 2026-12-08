@@ -322,6 +322,14 @@ the iteration just triggered is triggered on arrival. A PE ignores a trigger
 whose epoch is not its own or whose index is not the one after its last
 contribution.
 
+On the wall-time path a PE whose last object leaves in mid-epoch
+(`NoteDeparture`, from `~CkMigratable`) registers with the last index it
+contributed, after contributing index 1 empty if it has none in this epoch
+(before the first step, only once PE 0's request has reached it; during a step
+it reports at its resume instead). PE 0 triggers a registration that carries
+the iteration just triggered also when the PE is listed already: it may have
+had an object when the trigger reached it.
+
 ## MetaBalancer: where an element starts
 
 An element's sample count (`atsync_iteration`) is the number of its `AtSync`
