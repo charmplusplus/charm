@@ -66,10 +66,15 @@
 // a balance of device time that leaves one PE's host time setting the step
 // fails.
 //
+// -evacuate only (with -leave p, for +LBEvacuateOnly) also fails a step from
+// step 1 on that moved a migratable element off another PE. -evacuate refused
+// (a non-migratable element on p) instead expects no element to move from
+// step 1 on, and allows migratable elements to stay on p.
+//
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|distinct|ramp|uniform|zero] [-nonmig 16] [-maxmig 0.5]
-//       [-localfreq 1] [-manual 0] [-leave p] [-scale 0] [-spin 0]
-//       [-device 1] [-hostshare 0.0625] +balancer GreedyLB
+//       [-localfreq 1] [-manual 0] [-leave p] [-evacuate only|refused]
+//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #if CMK_GPU
 #include "hapi.h"
@@ -145,7 +150,7 @@ static double payloadValue(int i, int k) { return i * 1000.0 + k + 0.5; }
 static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
 
 // Reduction layout: fixed slots, then three blocks of CkNumPes() doubles.
-enum { R_COUNT, R_INDEXSUM, R_BAD, R_MOVED, R_NONMIG_MOVED, R_ROTATE_BAD, R_FIXED };
+enum { R_COUNT, R_INDEXSUM, R_BAD, R_MOVED, R_NONMIG_MOVED, R_ROTATE_BAD, R_STAYER_MOVED, R_FIXED };
 static int rBefore() { return R_FIXED; }
 static int rAfter() { return R_FIXED + CkNumPes(); }
 static int rNonmig() { return R_FIXED + 2 * CkNumPes(); }
@@ -265,7 +270,11 @@ class Elem : public CBase_Elem
                  thisIndex, prevPE, pe);
     }
     else
+    {
       v[R_ROTATE_BAD] = pe != (prevPE + 1) % P;
+      // Moved off a PE that was available in this step (-leave).
+      v[R_STAYER_MOVED] = moved && leavePe >= 0 && step >= 1 && prevPE != leavePe;
+    }
     v[rBefore() + prevPE] += load;
     v[rAfter() + pe] += load;
     contribute(v, CkReduction::sum_double, CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
@@ -293,6 +302,7 @@ class Main : public CBase_Main
   double tol = 4.0 / 3.0;
   double maxMigFrac = 1.0;
   int localFreq = 1;
+  std::string evacuate;  // -evacuate: "", "only" or "refused"
   int stepsDone = 0;
   int failures = 0;
   // The step summaries and failures again, for the abort message: the abort
@@ -377,6 +387,12 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-spin")) spinSec = atof(val);
       else if (!strcmp(o, "-device")) deviceMode = atoi(val);
       else if (!strcmp(o, "-hostshare")) hostShare = atof(val);
+      else if (!strcmp(o, "-evacuate"))
+      {
+        evacuate = val;
+        if (evacuate != "only" && evacuate != "refused")
+          CkAbort("lbsweep: -evacuate takes only or refused\n");
+      }
       else if (!strcmp(o, "-profile"))
       {
         if (!strcmp(val, "heavy")) profile = PROFILE_HEAVY;
@@ -405,6 +421,7 @@ class Main : public CBase_Main
         if (c != "improve") CkAbort("lbsweep: -device checks only -expect improve\n");
     if (leavePe == 0 || leavePe >= CkNumPes())
       CkAbort("lbsweep: -leave takes a PE from 1 to %d\n", CkNumPes() - 1);
+    if (!evacuate.empty() && leavePe < 0) CkAbort("lbsweep: -evacuate needs -leave\n");
     CkPrintf("lbsweep: %d elements on %d PEs in %d processes, %d steps, expect %s, tol %.3f\n",
              numElems, CkNumPes(), CkNumNodes(), numSteps, expectList.c_str(), tol);
     delete m;
@@ -480,10 +497,22 @@ class Main : public CBase_Main
       avail++;
     }
     const double avg = total / avail;
-    if (leavePe >= 0 && gone(leavePe) && after[leavePe] > fixed[leavePe] + 1e-9)
+    if (leavePe >= 0 && gone(leavePe) && evacuate != "refused" &&
+        after[leavePe] > fixed[leavePe] + 1e-9)
     {
       snprintf(msg, sizeof(msg), "migratable load %.1f left on PE %d, which is not available",
                after[leavePe] - fixed[leavePe], leavePe);
+      fail(msg);
+    }
+    if (evacuate == "only" && gone(leavePe) && lround(v[R_STAYER_MOVED]) != 0)
+    {
+      snprintf(msg, sizeof(msg), "%ld element(s) moved off available PEs",
+               lround(v[R_STAYER_MOVED]));
+      fail(msg);
+    }
+    if (evacuate == "refused" && gone(leavePe) && moved != 0)
+    {
+      snprintf(msg, sizeof(msg), "%ld element(s) moved, expected none", moved);
       fail(msg);
     }
     if (deviceMode)

@@ -92,6 +92,11 @@ endif
 # element on that PE would abort them, hence -nonmig 0.
 LBS += GreedyCentralLB:-expect,improve,-nonmig,0,-leave,1
 LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-nonmig,0,-leave,1
+# +LBEvacuateOnly: from step 1 on only PE 1's elements move, and PE 1 ends
+# empty, both with one candidate and in the search. On the ramp profile the
+# same runs without +LBEvacuateOnly move other elements too.
+LBS += GreedyRefineCentralLB,+LBEvacuateOnly:-expect,improve/random,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
+LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,0:-expect,improve/random,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
 # Every object load 0 (-profile zero): the greedy CentralLB balancers count
 # each object as 1, and each non-migratable one as 1 of its PE's background,
 # and spread the elements by count. PE 0 starts with 3 non-migratable elements
@@ -178,6 +183,12 @@ endif
 	$(call run, ./lbsweep +p1 -expect dummy +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB)
 	$(call run, ./lbsweep +p4 -n 3 -expect improve +balancer GreedyCentralLB)
 	$(call run, ./lbsweep +p4 -n 3 -nonmig 0 -expect improve +balancer GreedyRefineCentralLB)
+	# +LBEvacuateOnly with a non-migratable element on PE 1 (element 48):
+	# nothing moves from step 1 on, and the balancer says why.
+	$(call run, ./lbsweep +p4 -expect improve/random -leave 1 -evacuate refused +LBEvacuateOnly +balancer GreedyRefineCentralLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
+	cat evacuate.out
+	grep -q "no object moves this step" evacuate.out
+	rm -f evacuate.out
 	rm -f lbdump.* lbsim.out
 	$(call run, ./lbsweep +p4 -expect improve -tol 1.5 +balancer MetisLB +LBDump 1 +LBDumpSteps 1 +LBDumpFile lbdump)
 	test -s lbdump.1
@@ -192,4 +203,5 @@ endif
 smptest: all
 
 clean:
-	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out scale0.* scale20.*
+	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out \
+	  evacuate.out scale0.* scale20.*
