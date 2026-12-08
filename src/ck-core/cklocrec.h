@@ -133,7 +133,7 @@ public:
   // The ordered move will not be made and the element stays here: the balancer
   // is told as for an element destroyed first.
   void dropOrderedMove(const char* why);
-#if CMK_CUDA
+#if CMK_GPU
   // Set by checkBufferedMigration: the move emigrate is making is a balancer's
   // move buffered until the element's safe point, which it drops if the device
   // has no room for its staging copy.

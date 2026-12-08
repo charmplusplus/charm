@@ -230,6 +230,12 @@ jobs:
         run: |
           make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/gpumigrate \
             OPTS="-g"
+      - name: migmanifest compiles
+        # The device manifest, the device pool's arena receive and the
+        # migration admission check, which test CMK_GPU.
+        run: |
+          make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/migmanifest \
+            OPTS="-g"
       - name: AMPI gpu_invoke_wr compiles
         # AMPI_GPU_Iinvoke_wr and AMPI_GPU_Invoke_wr through mpi.h and hapi.h,
         # compiled and linked with ampicxx.

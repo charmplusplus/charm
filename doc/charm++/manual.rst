@@ -10736,7 +10736,7 @@ runtime system's record of the block behind.
 ``+gpupool`` makes the pool the runtime's own allocation policy as well:
 ``hapiMalloc`` and ``hapiFree`` take and return pool blocks (a pointer that
 did not come from the pool is still freed with the vendor's free),
-``hapiMalloc`` returns ``cudaErrorMemoryAllocation`` when neither the pool
+``hapiMalloc`` returns ``hapiErrorMemoryAllocation`` when neither the pool
 nor the vendor's allocator has memory for the request, and migration payloads and receive buffers come
 from the pool. A thread that is not a PE -- an OpenMP worker, a
 ``std::thread`` -- allocates with the vendor's allocator. The arenas named by

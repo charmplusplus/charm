@@ -53,7 +53,7 @@ CpvExtern(std::vector<NcpyOperationInfo*>, newZCPupGets);  // used for ZC Pup
 CkpvExtern(int, currentChareIdx);
 #endif
 
-#if CMK_CUDA
+#if CMK_GPU
 #include <deque>
 
 // The admission check (+gpupool): a staged arrival is admitted at its
@@ -201,7 +201,7 @@ static bool ckTakeArrivalSet(int size, const std::vector<CmiUInt8>& blocks,
 static inline void ckResumeFromSync(CkMigratable* el)
 {
   CkPersistentScope scope(el);
-#if CMK_CUDA
+#if CMK_GPU
   CkDeviceChargeScope charge(el->getCkLocRec());
 #endif
   el->ResumeFromSync();
@@ -2586,7 +2586,7 @@ CkLocRec::~CkLocRec()
 #if CMK_LBDB_ON
 void CkLocRec::dropOrderedMove(const char* why)
 {
-#if CMK_CUDA
+#if CMK_GPU
   ckClearPendingPack(this);
 #endif
   if (lbLedgerStep >= 0)
@@ -2666,7 +2666,7 @@ void CkLocRec::resumeDeferredMigration(int toPe)
       return;
     }
     nextPe = toPe;
-#if CMK_CUDA
+#if CMK_GPU
     ckClearPendingPack(this);  // a safe-point move is not in the floor
 #endif
     // Not made now, as for a drop at the safe point: the element's channels
@@ -2838,7 +2838,7 @@ void CkLocRec::recvMigrate(int toPe)
   // tag the record so emigrate can tell the destination whom to ack.
   const int step = lbmgr->ledgerRecord(myLocMgr->ckGetGroupID().idx, getID(), toPe);
   if (step >= 0) lbLedgerStep = step;
-#if CMK_CUDA
+#if CMK_GPU
   // Its payload is owed from here until it is packed: the admission check
   // keeps it free on this device. Not a move left for the element's next safe
   // point, which the application decides (checkBufferedMigration).
@@ -2881,7 +2881,7 @@ void CkLocRec::takeDeferredMove(int toPe)
   if (!readyMigrate)
   {
     nextPe = toPe;
-#if CMK_CUDA
+#if CMK_GPU
     ckClearPendingPack(this);  // a safe-point move is not in the floor
 #endif
     return;
@@ -2903,7 +2903,7 @@ bool CkLocRec::checkBufferedMigration()
   {
     int toPe = nextPe;
     nextPe = -1;
-#if CMK_CUDA
+#if CMK_GPU
     lbMoveAtSafePoint = true;  // emigrate drops it if the device has no room
 #endif
     // don't migrate inside the object call
@@ -2956,7 +2956,7 @@ static void lbTakePostedMove(const LBPostedMove& mv)
 }
 #endif
 
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
 // Balancer moves dropped at their element's safe point on this PE since its
 // previous resume (CkLocMgr::emigrate), for +LBDebug.
 static thread_local int ckSafePointDrops = 0;
@@ -2964,7 +2964,7 @@ static thread_local int ckSafePointDrops = 0;
 
 void CkReportDroppedLBMoves(int step)
 {
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
   if (ckSafePointDrops > 0 && _lb_args.debug())
     CkPrintf("[%d] memory contract: %d balancer move(s) dropped at their element's "
              "safe point on this PE since its previous resume (resuming step %d)\n",
@@ -3678,7 +3678,7 @@ CkLocMgr::CkLocMgr(CkMigrateMessage* m)
 
 CkLocMgr::~CkLocMgr()
 {
-#if CMK_CUDA
+#if CMK_GPU
   // Each held arrival was counted for quiescence detection (requestArrival),
   // and only its grant would have processed the count. The entry holds no
   // memory: its blocks are taken only when it is granted.
@@ -4480,7 +4480,7 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
 /// Call this member function on each element of this location:
 void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_t fn)
 {
-#if CMK_CUDA
+#if CMK_GPU
   CkDeviceChargeScope charge(rec);
 #endif
   for (auto itr = managers.begin(); itr != managers.end(); ++itr)
@@ -4497,7 +4497,7 @@ void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_t fn)
 /// Call this member function on each element of this location:
 void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_arg_t fn, void* data)
 {
-#if CMK_CUDA
+#if CMK_GPU
   CkDeviceChargeScope charge(rec);
 #endif
   for (auto itr = managers.begin(); itr != managers.end(); ++itr)
@@ -4534,7 +4534,7 @@ void CkLocMgr::migratableList(CkLocRec* rec, std::vector<CkMigratable*>& list)
   }
 }
 
-#if CMK_CUDA
+#if CMK_GPU
 // The streams of a staged device migration, one of each per PE, created on
 // first use. The pack copies go on the migration stream and the payload send
 // is ordered behind it; the unpack's copies go on the unpack stream. Both are
@@ -4608,7 +4608,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   CmiUInt8 id = rec->getID();
   const CmiUInt8 life = rec->getLife();  // rec is gone by the time the home is told
 
-#if CMK_CUDA
+#if CMK_GPU
   // What the element holds on the device now, before the pack frees it, as
   // blocks: the destination's admission check takes exactly these on top of
   // the receive arena, since the unpack allocates them again there.
@@ -4636,7 +4636,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   }
 #endif
 
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
   // A balancer's move made at its element's safe point is not in the floor,
   // so arrivals may have taken the memory its staging copy needs: it takes
   // the block now, before anything of the move is done, or is dropped.
@@ -4713,7 +4713,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     nGpuBufs = p.gpu_buf_count();
 #endif
   }
-#if CMK_CUDA
+#if CMK_GPU
   if (gpuBufSize == 0)
   {
     // Nothing to pack after all: nothing owed.
@@ -4826,7 +4826,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   msg->lbLedgerStep = rec->lbLedgerStep;
   rec->lbLedgerStep = -1;
 #endif
-#if CMK_CUDA
+#if CMK_GPU
   // An element with device state but nothing to copy out still allocates its
   // blocks again at the destination, so it asks to be admitted like a payload
   // does, without one.
@@ -4836,7 +4836,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 
   {
     PUP::toMem p(msg->packData, gpuMsg, PUP::er::IS_MIGRATION);
-#if CMK_CUDA
+#if CMK_GPU
     p.gpuStream = (void*)migStream;
     p.deviceManifestOut = msg->gpuManifest;
     p.deviceManifestCap = nGpuBufs;
@@ -4866,7 +4866,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 #endif
   }
 
-#if CMK_CUDA
+#if CMK_GPU
   // The element is destroyed below, and its destructor frees the buffers the
   // pack copies may still be reading. A device pool source was noted as read
   // on the migration stream, so its free waits for the copy on the device; a
@@ -5021,7 +5021,7 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
 
   CmiAssert(CpvAccess(newZCPupGets).empty());  // Ensure that vector is empty
   // Create the new elements as we unpack the message
-#if CMK_CUDA
+#if CMK_GPU
   // What the unpack allocates is the arriving element's, though its entry
   // method is not what is running, and it is served from the arrival set the
   // admission check took for it, if any.
@@ -5032,7 +5032,7 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
   }
 #endif
   pupElementsFor(p, rec, CkElementCreation_migrate);
-#if CMK_CUDA
+#if CMK_GPU
   hapiPreallocEnd();
   hapiFootprintEnd();
   // A grant without a payload is retired here, once the element it was
@@ -5041,7 +5041,7 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
   if (msg->needsReservation) grantedArrivals.erase(msg->id);
 #endif
   bool zcRgetsActive = !CpvAccess(newZCPupGets).empty();
-#if CMK_CUDA
+#if CMK_GPU
   // What the unpack did not take goes back: here if the element waits for
   // zerocopy gets, else once ckJustMigrated has run (below).
   if (zcRgetsActive) releaseArrivalSet(msg->id);
@@ -5123,7 +5123,7 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
   if (!zcRgetsActive)
   {
     CkMigrationFinished();
-#if CMK_CUDA
+#if CMK_GPU
     // The element's blocks were reserved with what it allocates in
     // ckJustMigrated (charged to it at its source), so the set serves these
     // calls too and goes back only after them: given back earlier, it could
@@ -5136,7 +5136,7 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
     // Let all the elements know we've arrived
     callMethod(rec, &CkMigratable::ckJustMigrated);
     callMethod(rec, &CkMigratable::lbCheckWaitRelease);
-#if CMK_CUDA
+#if CMK_GPU
     hapiPreallocEnd();
     releaseArrivalSet(msg->id);
 #endif
@@ -5469,7 +5469,7 @@ void CkLocMgr::restore(const CkArrayIndex& idx, CmiUInt8 id, PUP::er& p)
 
   // Create the new elements as we unpack the message
   {
-#if CMK_CUDA
+#if CMK_GPU
     CkDeviceChargeScope charge(rec);  // device memory the element rebuilds is its own
 #endif
     pupElementsFor(p, rec, CkElementCreation_restore);
@@ -5489,7 +5489,7 @@ void CkLocMgr::resume(const CkArrayIndex& idx, CmiUInt8 id, PUP::er& p, bool not
 
   // Create the new elements as we unpack the message
   {
-#if CMK_CUDA
+#if CMK_GPU
     CkDeviceChargeScope charge(rec);  // device memory the element rebuilds is its own
 #endif
     pupElementsFor(p, rec, CkElementCreation_resume, rebuild);

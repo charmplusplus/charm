@@ -46,7 +46,7 @@
 #include "hapi_nvtx.h"
 #endif
 
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
 // lbdb.h, not LBManager.h: this file needs the LB *types* (LDObjKey,
 // GpuObjectTokenTable, LBKernelRecord), which are header-only, and must not
 // acquire a link dependency on ck-ldb globals such as _lb_args. See the note on
@@ -58,9 +58,11 @@
 
 // Defined in ck.C. Forward-declared rather than reached through ck.h, which
 // this file does not otherwise need. Gives the entry-method correlation hook
-// the running element's full LB identity.
+// and the device footprint ledger the running element's full LB identity.
 CkLocRec* CkActiveLocRec(void);
+#endif
 
+#if CMK_CUDA && CMK_LBDB_ON
 // Verbosity for the CUPTI accounting below, from the environment rather than
 // from _lb_args.debug().
 //
@@ -3319,7 +3321,7 @@ void hapiLBDeviceMemory(size_t* devFree, size_t* commFree, int* ipcSlots,
 // kernel attribution -- the active location record -- and survives migration
 // within a process. Allocations outside entry methods (startup, comm buffers,
 // pool segments), and on threads that are not PEs, are unattributed.
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
 #include <mutex>
 #include <map>
 namespace {
@@ -3431,7 +3433,7 @@ void hapiObjectBlocks(CkLocRec* rec, std::vector<std::pair<size_t, int>>& out) {
   (void)rec;
   out.clear();
 }
-#endif  // CMK_CUDA && CMK_LBDB_ON
+#endif  // CMK_GPU && CMK_LBDB_ON
 
 /*** Device pool (see hapi.h) ***/
 #include <mutex>
