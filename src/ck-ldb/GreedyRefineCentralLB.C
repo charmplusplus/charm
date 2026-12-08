@@ -300,6 +300,17 @@ double GreedyRefineCentralLB::fillData(LDStats *stats,
              "using unit weights so objects balance by count\n", CkMyPe());
   }
 
+  // On the device path, host time picks the PE inside a GPU group. Each
+  // object counts 1 there too when no migratable object has any wall time.
+  bool hostUnitWeights = false;
+  if (deviceDim) {
+    double hostSum = 0.0;
+    for (int i = 0; i < n_objs; i++)
+      if (stats->objData[i].migratable) hostSum += stats->objData[i].wallTime;
+    hostUnitWeights = (migratableCount > 0 && hostSum < 1e-9);
+  }
+  auto hostObjLoad = [&](const LDObjData &o) { return hostUnitWeights ? 1.0 : o.wallTime; };
+
   for (int pe=0; pe < n_pes; pe++) {
     GreedyRefineCentralLB::GProc &p = procs[pe];
     p.id = pe;
@@ -308,6 +319,7 @@ double GreedyRefineCentralLB::fillData(LDStats *stats,
     if (p.available) {
       availablePes++;
       p.bgload = (deviceDim || useUnitWeights) ? 0.0 : stats->procs[pe].bg_walltime;
+      p.hostLoad = hostUnitWeights ? 0.0 : stats->procs[pe].bg_walltime;
       if (p.bgload > maxBGLoad) maxBGLoad = p.bgload;
       if (_lb_args.debug() > 1) {
         double &speed = stats->procs[pe].pe_speed;
@@ -335,10 +347,12 @@ double GreedyRefineCentralLB::fillData(LDStats *stats,
         CkAbort("GreedyRefineCentralLB: nonmigratable object on unavailable processor\n");
       // take non-migratable object load as background load
       p.bgload += useUnitWeights ? 1.0 : objLoad(oData);
+      p.hostLoad += hostObjLoad(oData);
       if (p.bgload > maxBGLoad) maxBGLoad = p.bgload;
     } else {
       const double speed = (pe < n_pes) ? stats->procs[pe].pe_speed : 1.0;
       obj.load = (useUnitWeights ? 1.0 : objLoad(oData)) * speed;
+      obj.hostLoad = hostObjLoad(oData) * speed;
       pobjs.push_back(&obj);
       totalObjLoad += obj.load;
       if (_lb_args.debug() > 1) {
@@ -489,9 +503,10 @@ void GreedyRefineCentralLB::work(LDStats *stats)
     // A GPU group is the available PEs that share a gpu_device_id. M tracks the
     // max group load: greedy over the groups sets it, then each object goes to
     // the lightest group unless its own group is within the target, and to the
-    // least loaded PE of the group (its own PE if the group is its own). Device
-    // memory is not checked here: on a GPU build CentralLB refuses moves that
-    // would overfill a device (LBMemoryContract.h).
+    // group's PE with the least host time, as the PEs of a group share the
+    // device (its own PE if the group is its own). Device memory is not
+    // checked here: on a GPU build CentralLB refuses moves that would overfill
+    // a device (LBMemoryContract.h).
 
     struct GPUGrp {
       uint64_t gpu_id;
@@ -546,9 +561,6 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       for (int pe : gpuGroups[gi].peIds)
         gpuGroups[gi].load += procs[pe].bgload;
     }
-    // Also reset per-PE loads in procHeap to bgload
-    procHeap.addProcessors(procs, false);
-
     // The objective is the largest group load, including a group that
     // receives no object: start from the largest group background.
     maxLoad = 0;
@@ -589,10 +601,9 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       GPUGrp &g = gpuGroups[chosen_gi];
 
       int bestPe = g.peIds[0];
-      for(int pe : g.peIds) {
-        if(procs[pe].load < procs[bestPe].load) {
+      for (int pe : g.peIds) {
+        if (procs[pe].hostLoad < procs[bestPe].hostLoad)
           bestPe = pe;
-        }
       }
 
       if (src_gi >= 0 && src_gi == chosen_gi)
@@ -600,13 +611,7 @@ void GreedyRefineCentralLB::work(LDStats *stats)
 
       GreedyRefineCentralLB::GProc *p = &procs[bestPe];
       double scaled = obj->load / p->speed;
-
-      // Update PE load
-      procHeap.remove(p);
-      p->load += scaled;
-      procHeap.push(p);
-
-      // Update GPU group aggregate
+      p->hostLoad += obj->hostLoad / p->speed;
       g.load += scaled;
 
       // Track max GPU-group load; expand M if exceeded

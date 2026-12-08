@@ -98,13 +98,28 @@ void GreedyCentralLB::work(LDStats* stats)
     CkPrintf("[%d] GreedyCentralLB: object loads are all 0; "
              "using unit weights so objects balance by count\n", CkMyPe());
 
+  // On the device path, the host time of each PE in procs, which picks the PE
+  // inside a GPU group: background wall time plus its objects' wall time, or
+  // a count of its objects when no migratable object has any wall time.
+  bool hostUnitWeights = false;
+  if (deviceDim) {
+    double hostSum = 0.0;
+    for (obj = 0; obj < stats->objData.size(); obj++)
+      if (stats->objData[obj].migratable) hostSum += stats->objData[obj].wallTime;
+    hostUnitWeights = (migratableCount > 0 && hostSum < 1e-9);
+  }
+  auto hostObjLoad = [&](const LDObjData &o) { return hostUnitWeights ? 1.0 : o.wallTime; };
+  std::vector<double> hostLoad;
+
   std::vector<ProcInfo>  procs;
   for(pe = 0; pe < n_pes; pe++) {
     map[pe] = -1;
     if (stats->procs[pe].available) {
       map[pe] = procs.size();
-      procs.push_back(ProcInfo(pe, (deviceDim || useUnitWeights) ? 0.0 : stats->procs[pe].bg_walltime,
+      const double bg = stats->procs[pe].bg_walltime;
+      procs.push_back(ProcInfo(pe, (deviceDim || useUnitWeights) ? 0.0 : bg,
                                0.0, stats->procs[pe].pe_speed, true));
+      hostLoad.push_back(hostUnitWeights ? 0.0 : bg);
     }
   }
   if (procs.empty()) CmiAbort("GreedyCentralLB: no available processors\n");
@@ -120,6 +135,7 @@ void GreedyCentralLB::work(LDStats* stats)
           CmiAbort("GreedyCentralLB: nonmigratable object on an unavail processor!\n");
         procs[pe].setOverhead(procs[pe].getOverhead() +
                               (useUnitWeights ? 1.0 : objLoad(oData)));
+        hostLoad[pe] += hostObjLoad(oData);
       }
   }
   delete [] map;
@@ -182,7 +198,8 @@ void GreedyCentralLB::work(LDStats* stats)
     }
 
     // Each object (heaviest first) goes to the lightest GPU group, and within
-    // it to the least loaded PE, wherever the object is now.
+    // it to the PE with the least host time (its PEs share the device),
+    // wherever the object is now.
     for (obj = 0; obj < (int)objs.size(); obj++) {
       const int from_pe = objs[obj].getCurrentPe();
       const int id = objs[obj].getVertexId();
@@ -197,19 +214,17 @@ void GreedyCentralLB::work(LDStats* stats)
       GPUGroup &g = gpuGroups[lightest_gi];
 
       int best_idx = g.pe_indices[0];
-      double best_load = procs[best_idx].getTotalLoad();
       for (int k = 1; k < (int)g.pe_indices.size(); k++) {
-        double pl = procs[g.pe_indices[k]].getTotalLoad();
-        if (pl < best_load) {
-          best_load = pl;
+        if (hostLoad[g.pe_indices[k]] < hostLoad[best_idx])
           best_idx = g.pe_indices[k];
-        }
       }
 
       ProcInfo &p = procs[best_idx];
       double scaled_load = obj_load / p.getPeSpeed();
       p.setTotalLoad(p.getTotalLoad() + scaled_load);
       g.totalLoad += scaled_load;
+      hostLoad[best_idx] += hostObjLoad(stats->objData[id]) *
+                            stats->procs[from_pe].pe_speed / p.getPeSpeed();
 
       // Record migration only if PE actually changed
       const int dest = p.getProcId();

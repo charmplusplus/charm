@@ -46,12 +46,13 @@ private:
 
   class GProc {
   public:
-    GProc() : available(true), load(0), bgload(0) {}
+    GProc() : available(true), load(0), bgload(0), hostLoad(0) {}
     int id;
     bool available;
     int pos;    // position in min heap
     double load;
     double bgload; // background load, in the balanced dimension
+    double hostLoad; // host time, which picks the PE inside a GPU group
     float speed;
   };
 
@@ -59,6 +60,7 @@ private:
   public:
     int id;
     double load;
+    double hostLoad; // host time, scaled by the speed of its PE as load is
     int oldPE;
   };
 
