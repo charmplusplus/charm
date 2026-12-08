@@ -378,7 +378,9 @@ count.
 A new element starts at its PE's index (below), and records the PE's resume
 epoch in `lbResumedEpoch`: its count belongs to that epoch, and a resume the
 PE is running when the element is created (one made inside another element's
-`ResumeFromSync`) does not resume it. Without MetaBalancer such an element is
+`ResumeFromSync`) neither resumes it nor resets its count: in
+`ResumeFromSyncHelper` the return for a step handed back already comes before
+the reset. Without MetaBalancer such an element is
 handed that resume's `ResumeFromSync` once, before its first `AtSync`.
 
 An element that migrates carries its count (`CkMigratable::pup`), and its

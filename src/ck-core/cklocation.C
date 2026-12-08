@@ -2532,8 +2532,17 @@ void CkMigratable::ResumeFromSyncHelper()
   // (by a move the application made, or one an earlier step ordered that ran
   // late). It keeps waiting for the resume of the step it joined.
   if (lbStepPending && lbWaitEpoch >= myRec->getLBMgr()->resumeEpoch()) return;
-  // The element's MetaBalancer state is reset with its PE's, also for the two
-  // returns below: one skipped for its waiting move is not reset by the
+  // This step was handed back to this element already, on the PE it then left
+  // (a TCharm thread's own move at allow_migrate, or one the application
+  // made): it arrived here while this PE was still in the same step. Under
+  // wall-time MetaLB such an arrival is ahead (above), so this is also an
+  // element created during this resume (an insertion from another element's
+  // ResumeFromSync), whose count is already of this epoch and is kept.
+  if (!lbStepPending && !waitParked &&
+      lbResumedEpoch >= myRec->getLBMgr()->resumeEpoch())
+    return;
+  // The element's MetaBalancer state is reset with its PE's, also for the
+  // return below: one skipped for its waiting move is not reset by the
   // hand-back if the move is dropped or put back (lbCheckWaitRelease), and a
   // move made later carries the reset count (metaLBJoinOnUnpack); the source's
   // destructor then finds no stale index to retire
@@ -2546,12 +2555,6 @@ void CkMigratable::ResumeFromSyncHelper()
   // has resumed (lbCheckWaitRelease). An AtSync(0) move is the element's own
   // to make after the resume, and is not held.
   if (lbStepPending && myRec->orderedMoveWaiting()) return;
-  // This step was handed back to this element already, on the PE it then left
-  // (a TCharm thread's own move at allow_migrate, or one the application
-  // made): it arrived here while this PE was still in the same step.
-  if (!lbStepPending && !waitParked &&
-      lbResumedEpoch >= myRec->getLBMgr()->resumeEpoch())
-    return;
   lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
 
   // The step this element joined is over, in either mode -- AtSyncStart()
