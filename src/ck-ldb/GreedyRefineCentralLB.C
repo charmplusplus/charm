@@ -7,13 +7,13 @@
  * Author: jjgalvez@illinois.edu (Juan Galvez)
  * Greedy algorithm to minimize cpu max_load and object migrations.
  * Can find solution equal or close to regular Greedy with less (sometimes much less) migrations.
- * The amount of migrations that the user can tolerate is passed via the command-line
- * option +LBPercentMovesAllowed (as percentage of chares that can be moved).
- *
- * If LBPercentMovesAllowed is not passed, strategy assumes it can move all objects.
- * In this case, the algorithm will give preference to minimizing cpu max_load.
- * It will still move less than greedy, but the amount of migrations
- * will depend very much on the particular case (object load distribution and processor background loads),
+ * +LBGreedyRefineTolerance (default 1.1) sets the target, a factor over
+ * greedy's max load, for the one candidate computed. With 0 or less every PE
+ * computes a candidate for its own parameters, and +LBPercentMovesAllowed
+ * (a percentage of the migratable objects) selects among them: of those that
+ * move at most that many, the one with fewest moves within LOAD_MIG_BAL of
+ * their lowest max load, or, if none does, the one that moves fewest.
+ * Outside the search +LBPercentMovesAllowed has no effect.
  *
  * supports processor avail bitvector
  * supports nonmigratable attrib
