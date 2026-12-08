@@ -67,9 +67,13 @@
 // fails.
 //
 // -evacuate only (with -leave p, for +LBEvacuateOnly) also fails a step from
-// step 1 on that moved a migratable element off another PE. -evacuate refused
-// (a non-migratable element on p) instead expects no element to move from
-// step 1 on, and allows migratable elements to stay on p.
+// step 1 on that moved a migratable element off another PE, or that left a PE
+// which received elements more than one element load (plus slack for the
+// background time the balancer adds) above the least loaded available PE:
+// the elements that stay count before the movers are placed, each on the
+// least loaded PE. -evacuate refused (a non-migratable element on p) instead
+// expects no element to move from step 1 on, and allows migratable elements
+// to stay on p. Both fail unless p held migratable load before step 1.
 //
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|distinct|ramp|uniform|zero] [-nonmig 16] [-maxmig 0.5]
@@ -509,6 +513,23 @@ class Main : public CBase_Main
       snprintf(msg, sizeof(msg), "%ld element(s) moved off available PEs",
                lround(v[R_STAYER_MOVED]));
       fail(msg);
+    }
+    if (!evacuate.empty() && stepsDone == 1 && before[leavePe] <= fixed[leavePe] + 1e-9)
+      fail("no migratable load on the leaving PE before step 1, nothing to evacuate");
+    if (evacuate == "only" && gone(leavePe))
+    {
+      double minAfter = 1e300, migMax = 0;
+      for (int p = 0; p < P; p++)
+        if (!gone(p)) minAfter = std::min(minAfter, after[p]);
+      for (int i = 0; i < numElems; i++)
+        if (!isNonmig(i)) migMax = std::max(migMax, loadOf(i, stepsDone));
+      for (int p = 0; p < P; p++)
+        if (!gone(p) && after[p] > before[p] + 1e-9 && after[p] > minAfter + migMax + 1.0)
+        {
+          snprintf(msg, sizeof(msg), "PE %d received elements up to load %.1f, least loaded PE %.1f",
+                   p, after[p], minAfter);
+          fail(msg);
+        }
     }
     if (evacuate == "refused" && gone(leavePe) && moved != 0)
     {

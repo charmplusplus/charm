@@ -93,10 +93,18 @@ endif
 LBS += GreedyCentralLB:-expect,improve,-nonmig,0,-leave,1
 LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-nonmig,0,-leave,1
 # +LBEvacuateOnly: from step 1 on only PE 1's elements move, and PE 1 ends
-# empty, both with one candidate and in the search. On the ramp profile the
-# same runs without +LBEvacuateOnly move other elements too.
+# empty, both with one candidate and in the search, the search also with the
+# decision on PE 1, the PE that leaves (PE 1 is in process 0 at 2x2 too, where
+# Main sets the availability vector). On the ramp profile the same runs
+# without +LBEvacuateOnly move other elements too.
 LBS += GreedyRefineCentralLB,+LBEvacuateOnly:-expect,improve/random,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
 LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,0:-expect,improve/random,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
+LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,0,+LBCentPE,1:-expect,improve/random,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
+# Placement of the evacuees: at step 0 the tolerance 4 keeps the packed layout
+# (48 elements on PE 0, 16 on PE 1); at step 1 PE 1's 16 must go 8 each to PEs
+# 2 and 3, which needs both the unit weights of all-zero loads and PE 0's
+# elements counted before any mover is placed.
+LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,4:-expect,random,-nonmig,0,-leave,1,-evacuate,only,-profile,zero
 # Every object load 0 (-profile zero): the greedy CentralLB balancers count
 # each object as 1, and each non-migratable one as 1 of its PE's background,
 # and spread the elements by count. PE 0 starts with 3 non-migratable elements
@@ -184,8 +192,12 @@ endif
 	$(call run, ./lbsweep +p4 -n 3 -expect improve +balancer GreedyCentralLB)
 	$(call run, ./lbsweep +p4 -n 3 -nonmig 0 -expect improve +balancer GreedyRefineCentralLB)
 	# +LBEvacuateOnly with a non-migratable element on PE 1 (element 48):
-	# nothing moves from step 1 on, and the balancer says why.
+	# nothing moves from step 1 on, and the balancer says why, with one
+	# candidate and in the search.
 	$(call run, ./lbsweep +p4 -expect improve/random -leave 1 -evacuate refused +LBEvacuateOnly +balancer GreedyRefineCentralLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
+	cat evacuate.out
+	grep -q "no object moves this step" evacuate.out
+	$(call run, ./lbsweep +p4 -expect improve/random -leave 1 -evacuate refused +LBEvacuateOnly +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
 	cat evacuate.out
 	grep -q "no object moves this step" evacuate.out
 	rm -f evacuate.out
