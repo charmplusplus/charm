@@ -32,6 +32,10 @@
 // the checks count each element as one unit: the balancer has to spread the
 // elements by count.
 //
+// -profile distinct is the heavy profile plus i/16 for element i, so that no
+// two elements have the same load: a balancer that sorts by load then sees the
+// same order whatever order the statistics arrived in.
+//
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
 // reaches Main, which calls CkStartLB().
@@ -51,7 +55,7 @@
 // that the background reached s.
 //
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
-//       [-profile heavy|ramp|uniform|zero] [-nonmig 16] [-maxmig 0.5]
+//       [-profile heavy|distinct|ramp|uniform|zero] [-nonmig 16] [-maxmig 0.5]
 //       [-localfreq 1] [-manual 0] [-leave p] [-scale 0] [-spin 0]
 //       +balancer GreedyLB
 #include "lbsweep.decl.h"
@@ -85,7 +89,7 @@ static bool knownClass(const std::string& c)
   return c == "improve" || c == "rotate" || c == "dummy" || c == "random";
 }
 
-enum { PROFILE_HEAVY, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO };
+enum { PROFILE_HEAVY, PROFILE_DISTINCT, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO };
 
 // Large compared with the real busy time per step, which the balancers add
 // as background load.
@@ -98,6 +102,8 @@ static double loadOf(int i, int step)
   {
     case PROFILE_HEAVY:
       return UNIT * (((i + 3 * step) % 8 == 0) ? 6.0 : 1.0);
+    case PROFILE_DISTINCT:
+      return UNIT * (((i + 3 * step) % 8 == 0) ? 6.0 : 1.0) + i / 16.0;
     case PROFILE_RAMP:
       return UNIT * (1 + (i + 5 * step) % 8);
     default:
@@ -326,6 +332,7 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-profile"))
       {
         if (!strcmp(val, "heavy")) profile = PROFILE_HEAVY;
+        else if (!strcmp(val, "distinct")) profile = PROFILE_DISTINCT;
         else if (!strcmp(val, "ramp")) profile = PROFILE_RAMP;
         else if (!strcmp(val, "uniform")) profile = PROFILE_UNIFORM;
         else if (!strcmp(val, "zero")) profile = PROFILE_ZERO;

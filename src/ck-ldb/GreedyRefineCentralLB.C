@@ -764,6 +764,21 @@ void GreedyRefineCentralLB::receiveSolutions(CkReductionMsg *msg)
   results.resize(numSolutions); // for cases where CkNumPes() < NUM_SOLUTIONS
   CkAssert(numSolutions > 0);
 
+  if (_lb_args.debug() > 1) {
+    // Every candidate, ordered by PE: the set reduction delivers them in any
+    // order.
+    std::vector<GreedyRefineCentralLB::Solution> byPe(results);
+    std::sort(byPe.begin(), byPe.end(),
+              [](const GreedyRefineCentralLB::Solution &a,
+                 const GreedyRefineCentralLB::Solution &b) { return a.pe < b.pe; });
+    for (const GreedyRefineCentralLB::Solution &r : byPe) {
+      float A, B;
+      getGreedyRefineParams(r.pe, A, B);
+      CkPrintf("GreedyRefineCentralLB: candidate of PE %d (A=%g B=%g): %d migrations, max_load %f\n",
+               r.pe, A, B, r.migrations, r.max_load);
+    }
+  }
+
   if (feasibleSolutions) {
     // second pass, get solution with low max load and migrations from feasible set
     int bestMigrations = INT_MAX;  // num migrations of best solution

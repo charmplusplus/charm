@@ -133,12 +133,17 @@ test: lbsweep
 	$(call batched, ./lbsweep +p4 -expect improve +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralGPULB)
 	$(call batched, ./lbsweep +p4 -expect improve +LBGreedyRefineTolerance 0 +LBCentPE 1 +balancer GreedyRefineCentralLB)
 	# The stay band of greedy refinement's parameter search scales with the
-	# loads: every load x 2^-20 must give the same decisions in step 0.
-	$(call run, ./lbsweep +p4 -steps 1 -expect improve +LBNoBackground +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB) > scale0.out 2>&1 || { cat scale0.out; exit 1; }
-	$(call run, ./lbsweep +p4 -steps 1 -scale 20 -expect improve +LBNoBackground +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB) > scale20.out 2>&1 || { cat scale20.out; exit 1; }
-	grep '^lbsweep: step' scale0.out > scale0.steps
-	grep '^lbsweep: step' scale20.out > scale20.steps
+	# loads: every load x 2^-20 must give the same migrations in every
+	# candidate of the search (+LBDebug 2 prints them, max_load cut off) and
+	# the same step 0. The loads are distinct (-profile distinct): with equal
+	# loads the sorted objects keep the order the statistics arrived in, which
+	# changes from run to run and changes the candidates.
+	$(call run, ./lbsweep +p4 -steps 1 -profile distinct -expect improve +LBNoBackground +LBGreedyRefineTolerance 0 +LBDebug 2 +balancer GreedyRefineCentralLB) > scale0.out 2>&1 || { cat scale0.out; exit 1; }
+	$(call run, ./lbsweep +p4 -steps 1 -profile distinct -scale 20 -expect improve +LBNoBackground +LBGreedyRefineTolerance 0 +LBDebug 2 +balancer GreedyRefineCentralLB) > scale20.out 2>&1 || { cat scale20.out; exit 1; }
+	grep -E '^(GreedyRefineCentralLB: candidate|lbsweep: step)' scale0.out | sed 's/, max_load .*//' > scale0.steps
+	grep -E '^(GreedyRefineCentralLB: candidate|lbsweep: step)' scale20.out | sed 's/, max_load .*//' > scale20.steps
 	cat scale0.steps scale20.steps
+	grep -q '^GreedyRefineCentralLB: candidate' scale0.steps
 	cmp scale0.steps scale20.steps
 	rm -f scale0.out scale20.out scale0.steps scale20.steps
 ifeq ($(GPU_BUILD),)
