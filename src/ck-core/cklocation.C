@@ -2545,12 +2545,7 @@ void CkMigratable::ResumeFromSyncHelper()
   // handed back where it lands: by that PE's resume, or on arrival if that PE
   // has resumed (lbCheckWaitRelease). An AtSync(0) move is the element's own
   // to make after the resume, and is not held.
-  // Its wall-time count is from the step this PE has just reset (ResumeClients).
-  if (lbStepPending && myRec->orderedMoveWaiting())
-  {
-    if (_lb_args.metaLbOn() && !_lb_args.metaLbGpuTrigger()) atsync_iteration = -1;
-    return;
-  }
+  if (lbStepPending && myRec->orderedMoveWaiting()) return;
   // This step was handed back to this element already, on the PE it then left
   // (a TCharm thread's own move at allow_migrate, or one the application
   // made): it arrived here while this PE was still in the same step.

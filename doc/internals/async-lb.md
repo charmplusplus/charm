@@ -71,9 +71,9 @@ also leaves joined an element whose move this step ordered, with
 for the kick their completion posted (`CkLocRec::orderedMoveWaiting`,
 `pendingMigrateTo`, `resumePosted`): handed back on the
 source, the element would run on before a move made for a stopped element left.
-It is handed back where it lands; on MetaBalancer's wall-time path its count
-is set to -1 there, since the PE's resume has reset the indices it counted.
-Holding the PE's resume instead could stop
+It is handed back where it lands; its MetaBalancer state is reset with its
+PE's before this return, since the PE's resume has reset the indices it
+counted. Holding the PE's resume instead could stop
 two PEs for good: a put waiting for credit holds its sender until the receiving
 application frees its buffer.
 
@@ -89,9 +89,9 @@ when its own share of the step is done. So `resume_epoch` counts the same steps
 on every PE. An element moved by the step it joined carries
 `lbStepPending`/`waitParked`/`lbWaitEpoch`; on arrival (`immigrateWithDevice`,
 `processAfterActiveRgetsCompleted`) `lbCheckWaitRelease` hands it back if its
-new PE's epoch is already past `lbWaitEpoch`, and on MetaBalancer's wall-time
-path clears its state there (its count starts this PE's epoch; see
-"MetaBalancer: where an element starts"). Nothing holds a destination's resume
+new PE's epoch is already past `lbWaitEpoch`. Its MetaBalancer state needs no
+reset there: such an arrival starts this PE's epoch at -1 (see "MetaBalancer:
+where an element starts"). Nothing holds a destination's resume
 for an asynchronous arrival (`AtSync(0)`), with or without `+LBAsync`, so this is the
 usual path for one. In-memory checkpoint recovery flushes every group, and
 `LBManager::flushStates` sets `resume_epoch` back to 0 on every PE, where a
