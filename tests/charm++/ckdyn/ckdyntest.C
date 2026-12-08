@@ -483,12 +483,14 @@ static int64_t pingDRecv(Obj *o, const CkDynMsgView *v) {
   return 0;
 }
 
-/* dCheck(ptr, replyTo): the delivery's pool block was freed when its message was */
+/* dCheck(ptr, replyTo): the delivery's pool block was freed when its message
+   was: the pool no longer counts it as handed out. Not by allocating it again:
+   under +gpupool the sender's buffer is a pool block of the same size too, and
+   the pool may hand that one out first once the sender frees it. */
 static int64_t pingDCheck(Obj *, const CkDynMsgView *v) {
   void *was = (void *)(uintptr_t)cbI64(v, 0);
-  void *again = CkDeviceMalloc(ZN * sizeof(double));
-  CHECK(again == was, "device: the received buffer's pool block %p was not free again after the delivery (got %p)", was, again);
-  CkDeviceFree(again);
+  size_t held = 0;
+  CHECK(!hapiDevPoolBlockSize(was, &held), "device: the received buffer's pool block %p (%zu bytes) is still allocated after the delivery", was, held);
   sendPing((int)cbI64(v, 1), P_ZACK, MsgB().i64(0).finish(0));
   return 0;
 }
