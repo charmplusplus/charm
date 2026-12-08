@@ -45,13 +45,13 @@ examples/charm++/osu_bw/osu_bw.ci	23	with-feature	lands with the series that exe
 examples/charm++/osu_latency/Makefile	21	with-feature	lands with the series that exercises it
 examples/charm++/osu_latency/osu_latency.C	164	with-feature	lands with the series that exercises it
 examples/charm++/osu_latency/osu_latency.ci	26	with-feature	lands with the series that exercises it
-examples/charm++/shrink_expand/README	25	with-feature	lands with the series that exercises it
-examples/charm++/shrink_expand/client.C	77	with-feature	lands with the series that exercises it
-examples/charm++/shrink_expand/jacobi2d-iter/jacobi2d.C	61	with-feature	lands with the series that exercises it
-examples/charm++/shrink_expand/jacobi2d-iter/jacobi2d.ci	2	with-feature	lands with the series that exercises it
-examples/charm++/shrink_expand/startup/Makefile	21	with-feature	lands with the series that exercises it
-examples/charm++/shrink_expand/startup/startup.C	12	with-feature	lands with the series that exercises it
-examples/charm++/shrink_expand/startup/startup.ci	7	with-feature	lands with the series that exercises it
+examples/charm++/shrink_expand/README	25	tombstone	deleted on recharm with the restart-based shrink/expand (#4419); the no-restart port is new code
+examples/charm++/shrink_expand/client.C	77	tombstone	deleted on recharm with the restart-based shrink/expand (#4419); the no-restart port is new code
+examples/charm++/shrink_expand/jacobi2d-iter/jacobi2d.C	61	tombstone	deleted on recharm with the restart-based shrink/expand (#4419); the no-restart port is new code
+examples/charm++/shrink_expand/jacobi2d-iter/jacobi2d.ci	2	tombstone	deleted on recharm with the restart-based shrink/expand (#4419); the no-restart port is new code
+examples/charm++/shrink_expand/startup/Makefile	21	tombstone	deleted on recharm with the restart-based shrink/expand (#4419); the no-restart port is new code
+examples/charm++/shrink_expand/startup/startup.C	12	tombstone	deleted on recharm with the restart-based shrink/expand (#4419); the no-restart port is new code
+examples/charm++/shrink_expand/startup/startup.ci	7	tombstone	deleted on recharm with the restart-based shrink/expand (#4419); the no-restart port is new code
 src/QuickThreads/md/setjmp64_.c	6	needs-judgment	
 src/arch/common/cc-gcc.sh	4	tombstone	branch dropped -lckqt (superseded by conv-mach-opt.sh strip) and added -std=gnu++17 to CMK_CXX_FLAGS; the latter deliberately NOT migrated (gcc>=11 defaults to gnu++17, cmake pins the standard); revisit only if charmc-built user code on older gcc breaks
 src/arch/common/cc-mpiopts.sh	2	tombstone-candidate	classic machine layer; frozen line
@@ -159,8 +159,8 @@ src/ck-ldb/ckgraph.C	17	item-11
 src/ck-ldb/ckgraph.h	8	item-11	
 src/ck-ldb/greedy.h	2	item-11	
 src/ck-ldb/lbdb.h	12	item-11	
-src/ck-ldb/manager.C	134	item-11	
-src/ck-ldb/manager.h	2	item-11	
+src/ck-ldb/manager.C	134	tombstone	deleted on recharm with the restart-based shrink/expand (#4419); the no-restart port is new code
+src/ck-ldb/manager.h	2	tombstone	deleted on recharm with the restart-based shrink/expand (#4419); the no-restart port is new code
 src/ck-ldb/refine.h	9	item-11	
 src/ck-perf/trace-common.C	2	pr-3943	
 src/ck-perf/trace-projections.C	3	pr-3943	
