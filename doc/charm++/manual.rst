@@ -14360,10 +14360,42 @@ threads among cores, which can cost performance, so the following
 options bind PEs to cores:
 
 ``+setcpuaffinity``
-   Bind each PE to a core chosen by the runtime: the PEs of a process
-   are spread over the cores of the host, and when several processes
-   share a host with several sockets, the processes are assigned to
-   sockets in turn and each one's PEs are spread over its socket.
+   Bind each PE to a core chosen by the runtime.
+
+   A process started on some of its host's cores places its PEs within
+   them. Those cores are the CPU mask the process starts with, as
+   ``srun --cpu-bind``, ``taskset``, ``numactl`` or ``mpirun``'s binding
+   set it. Processes on one host started on the same CPUs (the same
+   set) divide them, as with ``srun --cpu-bind=sockets`` or Open MPI's
+   socket binding of more than two processes. Processes started on
+   different hardware threads of the same cores are placed separately,
+   and their PEs share those cores, as the launcher asked. So are
+   processes whose sets overlap without being equal, and their PEs can
+   share cores too.
+
+   If those cores are fewer than the PEs to be placed on them, following
+   the mask would put several PEs on one core. The PEs are then placed
+   as if the process were not bound. Two common launches lead here:
+   Open MPI's ``mpirun`` binds each process to one core when it starts
+   two or fewer, and a library that binds the main thread before the
+   runtime starts (an OpenMP runtime with ``OMP_PROC_BIND=true``, for
+   example) leaves the mask at one core. Two runs on one host placed
+   this way choose the same cores; ``+pemap`` gives each run its own.
+
+   When the first process was started on some of its host's CPUs, a
+   line at startup says whether its PEs were placed within its mask or
+   as if it were not bound.
+
+   On a host with several hardware threads per core, a core counts once
+   however many of its hardware threads the mask holds. A process bound
+   to 8 cores of 2 hardware threads each thus takes up to 8 PEs, one per
+   core; with 16, they are placed as if the process were not bound. To
+   put one PE on each hardware thread, list them with ``+pemap``.
+
+   A process that may use every core of its host spreads its PEs over
+   them. When several such processes share a host with several sockets,
+   the processes are assigned to sockets in turn, and each one's PEs are
+   spread over its socket.
 
 ``+pemap L[-U[:S[.R]+O]][,...]``
    Bind the PEs to the sequence of cores described by the argument,
@@ -14404,15 +14436,23 @@ options bind PEs to cores:
 Binding uses the Linux affinity interface. On macOS the options are
 accepted but do nothing, and the program says so at startup.
 
-An example run with two processes on a host of two 8-core sockets,
-binding each process's PEs to its socket:
+An example run with two processes on a host of two 8-core sockets, one
+hardware thread per core, binding each process's PEs to its socket:
 
 .. code-block:: bash
 
    $ srun -N 1 -n 2 -c 8 ./app +pe 16 +pemap 0-15
 
 PEs 0-7 (the first process) are bound to cores 0-7 and PEs 8-15 (the
-second) to cores 8-15.
+second) to cores 8-15. Letting ``srun`` bind the processes gives each
+process's PEs the cores ``srun`` chose for it:
+
+.. code-block:: bash
+
+   $ srun -N 1 -n 2 -c 8 --cpu-bind=cores ./app +pe 16 +setcpuaffinity
+
+On a host with two hardware threads per core, ``-c 8`` gives each
+process 4 cores, too few for its 8 PEs; use ``-c 16`` there.
 
 Memory placement on NUMA hosts can be requested with ``+maffinity``,
 ``+mempol {bind,preferred,interleave}`` and ``+memnodemap <list>``,
@@ -14421,7 +14461,10 @@ which use the Linux memory policy interface.
 CPU topology information (which cores share a socket, and so on) is
 gathered at startup for the load balancers and the binding options.
 ``+show_cpu_topology`` prints it; ``+skip_cpu_topology`` disables the
-gathering, which helps on systems where it hangs.
+gathering, which helps on systems where it hangs. Without the gathering,
+each process places its PEs under ``+setcpuaffinity`` on its own:
+processes started on the same CPUs do not divide them, but each places
+its PEs over all of them, so their PEs share cores.
 
 Communication Options
 ^^^^^^^^^^^^^^^^^^^^^
