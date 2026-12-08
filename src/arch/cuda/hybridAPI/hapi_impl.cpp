@@ -1340,6 +1340,87 @@ static void hapiMapping(char** argv) {
     }
   }
 
+  // The device pool (hapiDevPool*, hapi.h). Parsed on every PE, since parsing
+  // removes the flags from argv, and before the return for +gpumap none;
+  // written by rank 0 and read after a node barrier (below, or hapiInit's).
+  {
+    const bool want_pool = CmiGetArgFlagDesc(argv, "+gpupool",
+        "device pool as the runtime's allocation policy: hapiMalloc, migration "
+        "payloads and receive arenas come from it, and staged migrations are "
+        "admitted against it");
+    const bool pool_verbose = CmiGetArgFlagDesc(argv, "+gpupoolverbose",
+        "print a line for every device pool segment opened, grown or registered");
+    int pool_mb = 0;
+    const bool have_size = CmiGetArgIntDesc(argv, "+gpupoolsize", &pool_mb,
+        "size of each device pool arena in MB, rounded up to a power of two, at "
+        "most 1024 (default 256, or CK_GPU_ARENA_MB); under vmm, the startup "
+        "mapping unit");
+    int pool_arenas = 0;
+    const bool have_arenas = CmiGetArgIntDesc(argv, "+gpupoolarenas", &pool_arenas,
+        "device pool arenas opened per device at startup under +gpupool (default 1): "
+        "the load balancer plans within the memory the pool has");
+    char* pool_alloc = nullptr;
+    const bool have_alloc = CmiGetArgStringDesc(argv, "+gpupoolalloc", &pool_alloc,
+        "device pool backend: 'buddy' (default: power-of-two blocks in arenas of "
+        "+gpupoolsize) or 'vmm' (one reserved address range per device, backed in "
+        "place by chunks of +gpupoolchunk MB, 256-byte blocks)");
+    int pool_chunk_mb = 0;
+    const bool have_chunk = CmiGetArgIntDesc(argv, "+gpupoolchunk", &pool_chunk_mb,
+        "vmm backend: chunk size in MB (default 256), below 2048: one network "
+        "registration per chunk, and no pool block spans two");
+    int pool_reserve_mb = 0;
+    const bool have_reserve = CmiGetArgIntDesc(argv, "+gpupoolreserve", &pool_reserve_mb,
+        "vmm backend: address range reserved per device in MB (default: twice the "
+        "device's memory)");
+    // The pool opens its startup arenas on each PE's device at the end of the
+    // mapping; under +gpumap none the devices are chosen after startup.
+    if (want_pool && map_type == Mapping::None)
+      CmiAbort("+gpupool needs a PE-to-device mapping (+gpumap block or roundrobin, the "
+               "default): the pool opens its startup arenas on each PE's device during "
+               "startup, and under +gpumap none the devices are chosen after it");
+    if (have_alloc && pool_alloc != nullptr && strcmp(pool_alloc, "vmm") != 0 &&
+        strcmp(pool_alloc, "buddy") != 0)
+      CmiAbort("+gpupoolalloc: expected 'buddy' or 'vmm', got '%s'", pool_alloc);
+    const bool want_vmm = have_alloc && pool_alloc != nullptr && strcmp(pool_alloc, "vmm") == 0;
+    // The network registers a pool segment whole, and its registration length
+    // is an int (CmiSetRdmaBufferInfo): no segment may reach 2048 MB.
+    if (!want_vmm && have_size && pool_mb > 1024)
+      CmiAbort("+gpupoolsize %d: a buddy arena is at most 1024 MB, since the network "
+               "registers it whole with an int length; open more arenas with "
+               "+gpupoolarenas instead", pool_mb);
+    if (want_vmm && have_chunk && pool_chunk_mb >= 2048)
+      CmiAbort("+gpupoolchunk %d: a vmm chunk must stay below 2048 MB, since the "
+               "network registers it whole with an int length", pool_chunk_mb);
+    // A vmm block belongs to no CUDA context, and the network layer (LCI) finds
+    // the device of a buffer it sends through that context, so a transfer of a
+    // pool block between processes fails (cuCtxPushCurrent).
+    if (want_vmm && CmiNumNodes() > 1)
+      CmiAbort("+gpupoolalloc vmm runs in one process only: this job has %d. The "
+               "network layer finds a device buffer's device through its CUDA context, "
+               "which memory mapped with cuMemCreate/cuMemMap does not have, so the "
+               "first transfer of a pool block between processes fails. Use the buddy "
+               "backend (the default).", CmiNumNodes());
+    if (CmiMyRank() == 0) {
+      csv_gpu_manager.device_pool_on = want_pool;
+      csv_gpu_manager.device_pool_verbose = pool_verbose;
+      if (have_size && pool_mb > 0)
+        csv_gpu_manager.device_pool_arena_bytes = (size_t)pool_mb << 20;
+      if (have_arenas && pool_arenas > 0)
+        csv_gpu_manager.device_pool_arenas = pool_arenas;
+      if (have_alloc && pool_alloc != nullptr)
+        csv_gpu_manager.device_pool_backend = (strcmp(pool_alloc, "vmm") == 0) ? 1 : 0;
+      if (have_chunk && pool_chunk_mb > 0)
+        csv_gpu_manager.device_pool_chunk_bytes = (size_t)pool_chunk_mb << 20;
+      if (have_reserve && pool_reserve_mb > 0)
+        csv_gpu_manager.device_pool_reserve_bytes = (size_t)pool_reserve_mb << 20;
+    }
+    if (CmiMyPe() == 0 && want_pool)
+      CmiPrintf("HAPI> Device pool on (+gpupool), %s backend: hapiMalloc, migration "
+                "payloads and receive arenas from the pool\n",
+                (have_alloc && pool_alloc != nullptr && strcmp(pool_alloc, "vmm") == 0)
+                    ? "vmm" : "buddy");
+  }
+
   // No mapping specified, user assumes responsibility
   if (map_type == Mapping::None) {
     if (CmiMyPe() == 0) {
@@ -1579,6 +1660,14 @@ static void hapiMapping(char** argv) {
     if (CmiMyPe() == 0) {
       CmiPrintf("HAPI> P2P access between devices not enabled\n");
     }
+  }
+
+  // Under +gpupool the startup budget is opened now, on every PE's device (a
+  // device already opened by another PE is left as it is), so that the
+  // application's first allocations do not each grow the pool. Without
+  // +gpupool the pool opens on first use.
+  if (csv_gpu_manager.device_pool_on) {
+    hapiDevPoolEnsureArena();
   }
 }
 
@@ -3187,12 +3276,17 @@ void hapiReclaimCommBuffer() {
 #endif
 }
 
+static size_t hapiDevPoolFreeBytesOn(int device);   // the device pool, below
+
 void hapiLBDeviceMemory(size_t* devFree, size_t* commFree, int* ipcSlots,
                         std::vector<int>* ipcDests) {
   GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
   size_t freeMem = 0, totalMem = 0;
   hapiCheck(hapiMemGetInfo(&freeMem, &totalMem));
   *devFree = freeMem;
+  // Under +gpupool a migration's blocks come from the pool first, and the
+  // pool grows into the device's free memory.
+  if (csv_gpu_manager.device_pool_on) *devFree += hapiDevPoolFreeBytesOn(hapiDevPoolDevice());
   *commFree = 0;
   *ipcSlots = 0;
   ipcDests->clear();
@@ -3217,5 +3311,893 @@ void hapiLBDeviceMemory(size_t* devFree, size_t* commFree, int* ipcSlots,
     const int slice = csv_gpu_manager.hapi_ipc_event_pool_size_pe;
     *ipcSlots = slice >= 4 ? slice * 3 / 4 : (slice > 0 ? 1 : 0);
   }
+}
+
+/*** Per-element device blocks (see hapi.h) ***/
+// What the migration admission check reserves for an arriving element, and so
+// kept only under +gpupool. Identity comes from the same source as CUPTI
+// kernel attribution -- the active location record -- and survives migration
+// within a process. Allocations outside entry methods (startup, comm buffers,
+// pool segments), and on threads that are not PEs, are unattributed.
+#if CMK_CUDA && CMK_LBDB_ON
+#include <mutex>
+#include <map>
+namespace {
+// Per element: block size -> count. An element that holds nothing has no entry.
+std::unordered_map<LDObjKey, std::map<size_t, int>, LDObjKeyHash> gpu_obj_blocks;
+std::unordered_map<void*, std::pair<LDObjKey, size_t>> gpu_ptr_owner;
+std::mutex gpu_footprint_lock;
+
+bool hapiLedgerOn() { return CsvAccess(gpu_manager).device_pool_on; }
+
+void hapiDropBlockLocked(const LDObjKey& key, size_t size) {
+  auto ob = gpu_obj_blocks.find(key);
+  if (ob == gpu_obj_blocks.end()) return;
+  auto b = ob->second.find(size);
+  if (b == ob->second.end()) return;
+  if (--b->second <= 0) ob->second.erase(b);
+  if (ob->second.empty()) gpu_obj_blocks.erase(ob);
+}
+
+// Attribution set by the runtime: charge a given element, or nobody.
+struct HapiFootprintScope { bool nobody; LDObjKey key; };
+thread_local std::vector<HapiFootprintScope> hapi_footprint_scopes;
+
+bool hapiKeyOf(CkLocRec* rec, LDObjKey& key) {
+  if (rec == NULL) return false;
+  const LDObjHandle& handle = rec->getLdHandle();
+  key.omID() = handle.omID();
+  key.objID() = handle.objID();
+  return true;
+}
+
+bool hapiActiveObjKey(LDObjKey& key) {
+  if (!hapi_footprint_scopes.empty()) {
+    if (hapi_footprint_scopes.back().nobody) return false;
+    key = hapi_footprint_scopes.back().key;
+    return true;
+  }
+  // Only a PE thread runs elements; any other thread (an OpenMP worker, a
+  // std::thread) has no PE state to ask.
+  if (!CpvInitialized(my_device_id)) return false;
+  return hapiKeyOf(CkActiveLocRec(), key);
+}
+
+void hapiChargeLocked(const LDObjKey& key, void* ptr, size_t size) {
+  auto prev = gpu_ptr_owner.find(ptr);
+  if (prev != gpu_ptr_owner.end())   // charged again: move it, do not double it
+    hapiDropBlockLocked(prev->second.first, prev->second.second);
+  gpu_obj_blocks[key][size]++;
+  gpu_ptr_owner[ptr] = std::make_pair(key, size);
+}
+
+// Charges an allocation to the running element (or the runtime's scope).
+void hapiRecordAlloc(void* ptr, size_t size) {
+  if (ptr == NULL || !hapiLedgerOn()) return;
+  LDObjKey key{};
+  if (!hapiActiveObjKey(key)) return;   // a runtime allocation: unattributed
+  std::lock_guard<std::mutex> g(gpu_footprint_lock);
+  hapiChargeLocked(key, ptr, size);
+}
+
+// Takes a freed allocation's charge back from whoever holds it.
+void hapiRecordFree(void* ptr) {
+  if (ptr == NULL || !hapiLedgerOn()) return;
+  std::lock_guard<std::mutex> g(gpu_footprint_lock);
+  auto it = gpu_ptr_owner.find(ptr);
+  if (it == gpu_ptr_owner.end()) return;   // not attributed at allocation
+  hapiDropBlockLocked(it->second.first, it->second.second);
+  gpu_ptr_owner.erase(it);
+}
+}  // namespace
+
+void hapiFootprintBegin(CkLocRec* rec) {
+  HapiFootprintScope s;
+  s.nobody = !hapiKeyOf(rec, s.key);
+  hapi_footprint_scopes.push_back(s);
+}
+
+void hapiFootprintEnd() {
+  if (!hapi_footprint_scopes.empty()) hapi_footprint_scopes.pop_back();
+}
+
+void hapiFootprintCharge(void* ptr, size_t size, CkLocRec* rec) {
+  LDObjKey key{};
+  if (ptr == NULL || !hapiLedgerOn() || !hapiKeyOf(rec, key)) return;
+  size_t blk = 0;
+  if (hapiDevPoolBlockSize(ptr, &blk)) size = blk;
+  std::lock_guard<std::mutex> g(gpu_footprint_lock);
+  hapiChargeLocked(key, ptr, size);
+}
+
+void hapiObjectBlocks(CkLocRec* rec, std::vector<std::pair<size_t, int>>& out) {
+  out.clear();
+  LDObjKey key{};
+  if (!hapiLedgerOn() || !hapiKeyOf(rec, key)) return;
+  std::lock_guard<std::mutex> g(gpu_footprint_lock);
+  auto it = gpu_obj_blocks.find(key);
+  if (it == gpu_obj_blocks.end()) return;
+  for (const auto& b : it->second) out.emplace_back(b.first, b.second);
+}
+#else
+static void hapiRecordAlloc(void* ptr, size_t size) { (void)ptr; (void)size; }
+static void hapiRecordFree(void* ptr) { (void)ptr; }
+void hapiFootprintBegin(CkLocRec* rec) { (void)rec; }
+void hapiFootprintEnd() {}
+void hapiFootprintCharge(void* ptr, size_t size, CkLocRec* rec) {
+  (void)ptr; (void)size; (void)rec;
+}
+void hapiObjectBlocks(CkLocRec* rec, std::vector<std::pair<size_t, int>>& out) {
+  (void)rec;
+  out.clear();
+}
+#endif  // CMK_CUDA && CMK_LBDB_ON
+
+/*** Device pool (see hapi.h) ***/
+#include <mutex>
+#include <map>
+#include "hapi_range_heap.h"
+
+namespace {
+// The allocator behind one pool segment. Two backends (+gpupoolalloc): the
+// buddy allocator over one cudaMalloc arena -- the default, power-of-two
+// blocks, a new arena when none fits -- and the range heap over a virtual
+// range reserved once per device and backed in place by physical chunks
+// (hapi_range_heap.h), which grows by mapping only what a request is short of
+// and rounds sizes to 256 bytes. A segment's [start, end) is what is usable
+// now; under vmm `end` moves as chunks are mapped.
+struct HapiRangeAlloc {
+  virtual ~HapiRangeAlloc() {}
+  virtual void* malloc(size_t size) = 0;
+  virtual void free(void* p) = 0;   // p is a block this allocator handed out
+  virtual bool blockSize(const void* p, size_t* size) const = 0;
+  virtual size_t freeBytes() const = 0;
+  virtual size_t largestFree() const = 0;
+  virtual size_t extent() const = 0;                            // usable bytes now
+  virtual bool grow(size_t need) { (void)need; return false; }  // in place; vmm only
+  virtual bool vmm() const { return false; }
+};
+struct HapiBuddyAlloc : HapiRangeAlloc {
+  buddy::allocator* a;
+  size_t bytes;
+  HapiBuddyAlloc(buddy::allocator* a_, size_t b) : a(a_), bytes(b) {}
+  void* malloc(size_t size) override { return a->malloc(size, true); }
+  void free(void* p) override { a->free(p); }
+  bool blockSize(const void* p, size_t* size) const override {
+    const auto blk = a->alloc_map.find((uint8_t*)p);
+    if (blk == a->alloc_map.end()) return false;
+    *size = blk->second.size;
+    return true;
+  }
+  size_t freeBytes() const override { return a->get_free_size(); }
+  size_t largestFree() const override { return a->largest_free_block(); }
+  size_t extent() const override { return bytes; }
+};
+// `device` is the device ordinal the segment lives on: the device that was
+// current when it was opened, as for any cudaMalloc.
+struct HapiDevPoolArena { HapiRangeAlloc* alloc; uintptr_t start, end; int device; };
+std::vector<HapiDevPoolArena> hapi_devpool_arenas;
+std::mutex hapi_devpool_mutex;
+// Segments opened and vendor allocations taken by the pool so far, never
+// decremented: while it is 0 no pointer can be the pool's, and hapiFree skips
+// the lock (every run that does not use the pool).
+std::atomic<size_t> hapi_devpool_ever{0};
+// Requests served by the vendor's allocator: larger than the largest block one
+// segment may hold, or with no segment of the pool able to grow for them:
+// pointer -> size.
+std::unordered_map<void*, size_t> hapi_devpool_oversize;
+// Blocks asynchronous copies are reading: ptr -> the stream those reads are
+// on. An ordered map, because what is noted and what comes back to be freed
+// are not always the same pointer: a migration arena carved from the pool
+// holds several sub-buffers, each noted on its own address, and its release is
+// one free of the arena base. The free finds every note inside the block it
+// frees with lower_bound over the block's range.
+std::multimap<const void*, hapiStream_t> hapi_devpool_read_on;
+// Freed blocks whose noted reads may still be running: reusable once every
+// event has completed (one per stream the reads were on).
+struct HapiDevPoolPending {
+  void* ptr;
+  int device;
+  std::vector<hapiEvent_t> evs;
+};
+std::vector<HapiDevPoolPending> hapi_devpool_pending;
+// Spare events to record with, per device: an event belongs to the device that
+// was current when it was created, and recording it on another device's
+// stream fails. PEs of one process on different devices share this pool.
+std::map<int, std::vector<hapiEvent_t>> hapi_devpool_spare_events;
+// The arrival set current on this thread (hapiPreallocBegin), if any.
+thread_local std::multimap<size_t, void*>* hapi_prealloc_current = nullptr;
+
+// The network registers a segment whole, the first time a buffer in it is
+// sent or received (ckrdmadevice.C), and the length it takes is an int
+// (CmiSetRdmaBufferInfo): 2048 MB registers as negative and 4096 MB as 0. So
+// no segment reaches 2^31 bytes. A buddy arena, a power of two, is at most
+// 1024 MB; a vmm chunk is below 2048 MB (both checked at startup).
+const size_t kHapiArenaMax = (size_t)1 << 30;
+
+bool hapiDevPoolVerbose_() { return CsvAccess(gpu_manager).device_pool_verbose; }
+
+// +gpupoolsize, else CK_GPU_ARENA_MB, else 256 MB, rounded up to a power of
+// two (a buddy arena has to be one); under buddy at most kHapiArenaMax. Under
+// vmm it is the unit of the startup mapping, which is mapped in chunks.
+size_t hapiDevPoolArenaBytes() {
+  static const size_t bytes = []() {
+    size_t b = CsvAccess(gpu_manager).device_pool_arena_bytes;
+    if (b == 0) {
+      const char* e = getenv("CK_GPU_ARENA_MB");
+      b = (size_t)(e ? atol(e) : 256) << 20;
+    }
+    size_t p = 1;
+    while (p < b) p <<= 1;
+    if (CsvAccess(gpu_manager).device_pool_backend != 1 && p > kHapiArenaMax)
+      CmiAbort("HAPI> device pool: an arena of %zu MB (+gpupoolsize or CK_GPU_ARENA_MB, "
+               "rounded up to a power of two) is more than 1024 MB, which the network "
+               "cannot register whole; open more arenas with +gpupoolarenas instead",
+               p >> 20);
+    return p;
+  }();
+  return bytes;
+}
+
+size_t hapiDevPoolChunkBytesConfigured() {
+  const size_t c = CsvAccess(gpu_manager).device_pool_chunk_bytes;
+  return c ? c : ((size_t)256 << 20);
+}
+
+HapiDevPoolArena* hapiDevPoolArenaOfLocked(const void* p) {
+  const uintptr_t q = (uintptr_t)p;
+  for (auto& ar : hapi_devpool_arenas)
+    if (q >= ar.start && q < ar.end) return &ar;
+  return nullptr;
+}
+
+// Return every parked block whose reads have retired. Called with the lock
+// held before a malloc searches, so a block is never handed out while a copy
+// noted against it is still reading.
+void hapiDevPoolReapLocked() {
+  for (size_t i = 0; i < hapi_devpool_pending.size();) {
+    HapiDevPoolPending& pd = hapi_devpool_pending[i];
+    bool done = true;
+    for (size_t k = 0; done && k < pd.evs.size(); k++) {
+      const hapiError_t ev_state = hapiEventQuery(pd.evs[k]);
+      // A query leaves its verdict as this thread's last error, and the
+      // application's next cudaPeekAtLastError would report this "not ready"
+      // as its own. Clear that one code only: a real fault is sticky and comes
+      // back from the query itself.
+      if (ev_state == hapiErrorNotReady) (void)hapiGetLastError();
+      if (ev_state != hapiSuccess) done = false;
+    }
+    if (done) {
+      HapiDevPoolArena* ar = hapiDevPoolArenaOfLocked(pd.ptr);
+      if (ar) ar->alloc->free(pd.ptr);
+      auto& spares = hapi_devpool_spare_events[pd.device];
+      for (hapiEvent_t ev : pd.evs) spares.push_back(ev);
+      pd = std::move(hapi_devpool_pending.back());
+      hapi_devpool_pending.pop_back();
+    } else {
+      ++i;
+    }
+  }
+}
+
+// The buddy arena a growth for a request of `need` bytes (at most
+// kHapiArenaMax) opens: the configured size, doubled while it holds less than
+// twice the request and stays within kHapiArenaMax.
+size_t hapiDevPoolArenaFor(size_t need) {
+  size_t bytes = hapiDevPoolArenaBytes();
+  while (bytes < need * 2 && bytes < kHapiArenaMax) bytes <<= 1;
+  return bytes;
+}
+
+// A new buddy arena on `dev` for a request of `need` bytes, of
+// hapiDevPoolArenaFor(need) bytes. nullptr when the device has no memory for it.
+HapiDevPoolArena* hapiDevPoolNewArenaLocked(size_t need, int dev) {
+  const size_t bytes = hapiDevPoolArenaFor(need);
+  bool ok = true;
+  buddy::allocator* a = new buddy::allocator(bytes, bytes, &ok);   // the one real cudaMalloc
+  if (!ok) {
+    delete a;
+    return nullptr;
+  }
+  HapiDevPoolArena ar;
+  ar.alloc = new HapiBuddyAlloc(a, bytes);
+  ar.start = (uintptr_t)a->base_ptr;
+  ar.end = ar.start + bytes;
+  ar.device = dev;
+  hapi_devpool_arenas.push_back(ar);
+  hapi_devpool_ever.fetch_add(1, std::memory_order_release);
+  if (hapiDevPoolVerbose_())
+    CmiPrintf("HAPI> [%d] device pool: arena %zu of %zu MB at %p on device %d\n", CmiMyPe(),
+              hapi_devpool_arenas.size(), bytes >> 20, (void*)ar.start, dev);
+  return &hapi_devpool_arenas.back();
+}
+
+const char* hapiCuErrName(hapiDrvResult r) {
+  const char* s = nullptr;
+  hapiDrvGetErrorName(r, &s);
+  return s ? s : "unknown driver error";
+}
+
+// Read-write access to [at, at+bytes) for every device this process drives,
+// the owner first: a same-process transfer between two of the process's GPUs
+// reads the source from the destination's device, and peer access does not
+// cover virtual-memory mappings. Where the whole set is refused (a pair
+// without P2P) the owner alone is granted, so a one-device process behaves the
+// same either way.
+hapiDrvResult hapiVmmSetAccessAllLocal(uintptr_t at, size_t bytes, int owner_dev) {
+  const std::vector<DeviceManager>& dms = CsvAccess(gpu_manager).device_managers;
+  std::vector<hapiMemAccessDesc> acc;
+  auto add = [&](int dev) {
+    for (const hapiMemAccessDesc& a : acc) if (a.location.id == dev) return;
+    hapiMemAccessDesc d;
+    memset(&d, 0, sizeof(d));
+    d.location.type = hapiMemLocationTypeDevice;
+    d.location.id = dev;
+    d.flags = hapiMemAccessFlagsProtReadWrite;
+    acc.push_back(d);
+  };
+  add(owner_dev);
+  for (const DeviceManager& dm : dms) add(dm.global_index);
+  hapiDrvResult r = hapiDrvMemSetAccess(at, bytes, acc.data(), acc.size());
+  if (r != hapiDrvSuccess && acc.size() > 1) {
+    static bool said = false;
+    if (!said) {
+      said = true;
+      CmiPrintf("HAPI> [%d] device pool (vmm): access for %zu devices refused (%s); granting "
+                "the owner (device %d) only -- same-process cross-device reads of the pool "
+                "will fault\n", CmiMyPe(), acc.size(), hapiCuErrName(r), owner_dev);
+    }
+    r = hapiDrvMemSetAccess(at, bytes, acc.data(), 1);
+  }
+  return r;
+}
+
+// The vmm backend's segment: one per device. The heap does the bookkeeping
+// (hapi_range_heap.h); this maps chunks when it asks.
+struct HapiVmmAlloc : HapiRangeAlloc {
+  hapi_pool::RangeHeap heap;
+  int dev;   // the device ordinal the chunks live on
+  hapiMemAllocationProp prop;
+  std::vector<hapiMemGenericAllocationHandle> handles;
+
+  HapiVmmAlloc(uintptr_t base, size_t reserve, size_t chunk, int dev_)
+      : heap(base, reserve, chunk), dev(dev_) {
+    memset(&prop, 0, sizeof(prop));
+    heap.mapper = [this](uintptr_t addr, size_t bytes) { return mapChunks(addr, bytes); };
+  }
+  void* malloc(size_t size) override { return heap.malloc(size); }
+  void free(void* p) override { heap.free(p); }
+  bool blockSize(const void* p, size_t* size) const override { return heap.blockSize(p, size); }
+  size_t freeBytes() const override { return heap.freeBytes(); }
+  size_t largestFree() const override { return heap.largestFree(); }
+  size_t extent() const override { return heap.mappedBytes(); }
+  bool grow(size_t need) override { return heap.grow(need); }
+  bool vmm() const override { return true; }
+
+  // Called by the heap with addr == its mapped end and bytes a multiple of the
+  // chunk: each chunk is created, mapped and made accessible. A chunk that
+  // cannot be created (the device is full) refuses the growth.
+  bool mapChunks(uintptr_t addr, size_t bytes) {
+    const size_t chunk = heap.chunkBytes();
+    const size_t n = bytes / chunk;
+    for (size_t i = 0; i < n; i++) {
+      const uintptr_t at = (uintptr_t)(addr + i * chunk);
+      hapiMemGenericAllocationHandle h;
+      hapiDrvResult r = hapiDrvMemCreate(&h, chunk, &prop, 0);
+      if (r != hapiDrvSuccess && handles.empty() && prop.allocFlags.gpuDirectRDMACapable) {
+        // The very first chunk: the failure is about the allocation
+        // properties, not memory. Drop the optional RDMA capability and keep
+        // it dropped if the driver accepts that, saying so.
+        hapiMemAllocationProp p2 = prop;
+        p2.allocFlags.gpuDirectRDMACapable = 0;
+        const hapiDrvResult first = r;
+        r = hapiDrvMemCreate(&h, chunk, &p2, 0);
+        if (r == hapiDrvSuccess) {
+          prop = p2;
+          CmiPrintf("HAPI> [%d] device pool (vmm): chunks are NOT GPUDirect-RDMA capable "
+                    "(creating one with the flag: %s); inter-node sends from the pool will "
+                    "not register\n", CmiMyPe(), hapiCuErrName(first));
+        }
+      }
+      if (r != hapiDrvSuccess) {
+        if (hapiDevPoolVerbose_()) {
+          size_t freeMem = 0, totalMem = 0;
+          hapiMemGetInfo(&freeMem, &totalMem);
+          CmiPrintf("HAPI> [%d] device pool (vmm): creating a %zu MB chunk failed: %s "
+                    "(device %d, %zu MB mapped, %zu of %zu MB free on the device)\n", CmiMyPe(),
+                    chunk >> 20, hapiCuErrName(r), dev, extent() >> 20, freeMem >> 20,
+                    totalMem >> 20);
+        }
+        // Chunks mapped earlier in this call stay mapped and unused by the
+        // heap; the heap stays as it was, and the caller sees no growth.
+        return false;
+      }
+      r = hapiDrvMemMap(at, chunk, 0, h, 0);
+      if (r != hapiDrvSuccess)
+        CmiAbort("HAPI> [%d] device pool (vmm): mapping a chunk failed: %s", CmiMyPe(),
+                 hapiCuErrName(r));
+      r = hapiVmmSetAccessAllLocal(at, chunk, dev);
+      if (r != hapiDrvSuccess)
+        CmiAbort("HAPI> [%d] device pool (vmm): setting access to a chunk failed: %s",
+                 CmiMyPe(), hapiCuErrName(r));
+      handles.push_back(h);
+    }
+    return true;
+  }
+};
+
+HapiDevPoolArena* hapiDevPoolVmmArenaLocked(int dev) {
+  for (auto& ar : hapi_devpool_arenas)
+    if (ar.device == dev && ar.alloc->vmm()) return &ar;
+  return nullptr;
+}
+
+// Open the device's vmm heap: reserve the range, and map the startup budget
+// (+gpupoolsize x +gpupoolarenas).
+HapiDevPoolArena& hapiDevPoolNewVmmHeapLocked(int dev) {
+  GPUManager& gm = CsvAccess(gpu_manager);
+  hapiDrvDevice cudev;
+  hapiDrvResult r = hapiDrvDeviceGet(&cudev, dev);
+  if (r != hapiDrvSuccess)
+    CmiAbort("HAPI> [%d] device pool (vmm): no driver handle for device %d: %s", CmiMyPe(),
+             dev, hapiCuErrName(r));
+  int vmmOk = 0, rdmaOk = 0;
+  hapiDrvDeviceVmmSupport(cudev, &vmmOk, &rdmaOk);
+  if (!vmmOk)
+    CmiAbort("HAPI> [%d] device %d does not support virtual memory management; use "
+             "+gpupoolalloc buddy", CmiMyPe(), dev);
+  hapiMemAllocationProp prop;
+  memset(&prop, 0, sizeof(prop));   // no shareable handle type
+  prop.type = hapiMemAllocationTypePinned;
+  prop.location.type = hapiMemLocationTypeDevice;
+  prop.location.id = dev;
+  if (rdmaOk) prop.allocFlags.gpuDirectRDMACapable = 1;   // registrable by the NIC
+  size_t gran = 0;
+  r = hapiDrvMemGetAllocationGranularity(&gran, &prop, hapiMemAllocGranularityRecommended);
+  if (r != hapiDrvSuccess || gran == 0) gran = (size_t)2 << 20;
+  const size_t chunk = hapi_pool::RangeHeap::roundUp(hapiDevPoolChunkBytesConfigured(), gran);
+  if (chunk >= ((size_t)1 << 31))
+    CmiAbort("HAPI> [%d] device pool (vmm): a chunk of %zu MB (+gpupoolchunk rounded up to "
+             "the device's granularity) reaches 2048 MB, which the network cannot register "
+             "whole", CmiMyPe(), chunk >> 20);
+  size_t reserve = gm.device_pool_reserve_bytes;
+  if (reserve == 0) {
+    size_t total = 0;
+    hapiDrvDeviceTotalMem(&total, cudev);
+    reserve = total * 2;
+  }
+  reserve = hapi_pool::RangeHeap::roundUp(reserve, chunk);
+  // A distinct address range per device, so that a device pointer from
+  // another device's heap never equals one of this heap's blocks: 1 TiB +
+  // device x reserve. The driver may place the range elsewhere, and then this
+  // says so.
+  const uintptr_t hint = (uintptr_t)(((uintptr_t)1 << 40) + (uintptr_t)dev * (uintptr_t)reserve);
+  uintptr_t base = 0;
+  r = hapiDrvMemAddressReserve(&base, reserve, 0, hint, 0);
+  if (r != hapiDrvSuccess)
+    CmiAbort("HAPI> [%d] device pool (vmm): reserving %zu MB of address range failed: %s",
+             CmiMyPe(), reserve >> 20, hapiCuErrName(r));
+  if (base != hint && hapiDevPoolVerbose_())
+    CmiPrintf("HAPI> [%d] device pool (vmm): the driver placed the heap at %p, not at %p\n",
+              CmiMyPe(), (void*)base, (void*)hint);
+  HapiVmmAlloc* v = new HapiVmmAlloc(base, reserve, chunk, dev);
+  v->prop = prop;
+  HapiDevPoolArena ar;
+  ar.alloc = v;
+  ar.start = base;
+  ar.end = ar.start;   // nothing mapped yet
+  ar.device = dev;
+  hapi_devpool_arenas.push_back(ar);
+  hapi_devpool_ever.fetch_add(1, std::memory_order_release);
+  HapiDevPoolArena& ref = hapi_devpool_arenas.back();
+  const size_t initial = hapiDevPoolArenaBytes() * (size_t)std::max(1, gm.device_pool_arenas);
+  if (!v->grow(initial))
+    CmiAbort("HAPI> [%d] device pool (vmm): could not map the startup budget of %zu MB on "
+             "device %d (+gpupoolsize x +gpupoolarenas)", CmiMyPe(), initial >> 20, dev);
+  ref.end = ref.start + v->extent();
+  if (hapiDevPoolVerbose_())
+    CmiPrintf("HAPI> [%d] device pool (vmm): heap at %p on device %d, %zu MB reserved, %zu MB "
+              "mapped in %zu chunks of %zu MB (RDMA-capable: %s)\n", CmiMyPe(), (void*)base,
+              dev, reserve >> 20, v->extent() >> 20, v->heap.nChunks(), chunk >> 20,
+              prop.allocFlags.gpuDirectRDMACapable ? "yes" : "no");
+  return ref;
+}
+
+// The largest request a segment on `dev` serves: a whole arena of
+// kHapiArenaMax under buddy, one chunk under vmm. A larger one goes to the
+// vendor's allocator.
+size_t hapiDevPoolLargestLocked(int dev) {
+  if (CsvAccess(gpu_manager).device_pool_backend != 1) return kHapiArenaMax;
+  HapiDevPoolArena* ar = hapiDevPoolVmmArenaLocked(dev);
+  return ar ? ((HapiVmmAlloc*)ar->alloc)->heap.chunkBytes() : hapiDevPoolChunkBytesConfigured();
+}
+
+// What a growth of the pool on `dev` for a request of `size` bytes maps from
+// the device: the arena hapiDevPoolArenaFor opens under buddy, at most one
+// chunk under vmm, and the request's own size for one the vendor's allocator
+// takes (above hapiDevPoolLargestLocked).
+size_t hapiDevPoolGrowthBytesLocked(size_t size, int dev) {
+  if (size > hapiDevPoolLargestLocked(dev)) return size;
+  if (CsvAccess(gpu_manager).device_pool_backend == 1) return hapiDevPoolLargestLocked(dev);
+  return hapiDevPoolArenaFor(size);
+}
+
+// Under the pool lock: a block of `size` bytes on `dev` from the segments it
+// has, else from a new one; its block size in *held. nullptr when the pool
+// cannot grow.
+void* hapiDevPoolTakeLocked(size_t size, int dev, size_t* held) {
+  hapiDevPoolReapLocked();
+  void* q = nullptr;
+  *held = size;
+  for (auto& ar : hapi_devpool_arenas) {
+    if (ar.device != dev) continue;
+    q = ar.alloc->malloc(size);
+    if (q) {
+      ar.alloc->blockSize(q, held);
+      return q;
+    }
+  }
+  const bool vmm = CsvAccess(gpu_manager).device_pool_backend == 1;
+  if (hapiDevPoolVerbose_()) {
+    // The free-byte sum and the largest free block differ, and the difference
+    // is the usual reason a request that "fits" by bytes grows the pool.
+    size_t freeSum = 0, largest = 0;
+    int mine = 0;
+    for (auto& ar : hapi_devpool_arenas) {
+      if (ar.device != dev) continue;
+      mine++;
+      freeSum += ar.alloc->freeBytes();
+      largest = std::max(largest, ar.alloc->largestFree());
+    }
+    CmiPrintf("HAPI> [%d] device pool%s: growing for a %zu-byte request; the %d %s on device "
+              "%d had %zu MB free, largest free block %zu KB\n", CmiMyPe(), vmm ? " (vmm)" : "",
+              size, mine, vmm ? "heap(s)" : "arena(s)", dev, freeSum >> 20, largest >> 10);
+  }
+  if (vmm) {
+    // In place: map only what the request is short of, at the heap's end.
+    HapiDevPoolArena* ar = hapiDevPoolVmmArenaLocked(dev);
+    if (ar == nullptr) ar = &hapiDevPoolNewVmmHeapLocked(dev);
+    if (!ar->alloc->grow(size)) return nullptr;
+    ar->end = ar->start + ar->alloc->extent();
+    q = ar->alloc->malloc(size);
+    if (q) ar->alloc->blockSize(q, held);
+    return q;
+  }
+  HapiDevPoolArena* ar = hapiDevPoolNewArenaLocked(size, dev);
+  if (ar == nullptr) return nullptr;
+  q = ar->alloc->malloc(size);
+  if (q) ar->alloc->blockSize(q, held);
+  return q;
+}
+
+}  // namespace
+
+void* hapiDevPoolMalloc(size_t size) {
+  // An arrival set serves first: the smallest block in it that fits. The
+  // block is charged now, to whoever is allocating, at its block size.
+  if (hapi_prealloc_current != nullptr && !hapi_prealloc_current->empty()) {
+    auto it = hapi_prealloc_current->lower_bound(size);
+    if (it != hapi_prealloc_current->end()) {
+      void* p = it->second;
+      const size_t held = it->first;
+      hapi_prealloc_current->erase(it);
+      hapiRecordAlloc(p, held);
+      return p;
+    }
+  }
+  const int dev = hapiDevPoolDevice();
+  void* q = nullptr;
+  size_t held = 0;
+  {
+    std::lock_guard<std::mutex> g(hapi_devpool_mutex);
+    // Larger than any segment may hold, or no block free and no segment able
+    // to grow for it (a whole arena or chunk is more than the device has
+    // free): the vendor's allocator, at the request's own size.
+    if (size <= hapiDevPoolLargestLocked(dev)) {
+      q = hapiDevPoolTakeLocked(size, dev, &held);
+      if (q == nullptr) {
+        (void)hapiGetLastError();   // the failed growth's, not left behind
+        if (hapiDevPoolVerbose_())
+          CmiPrintf("HAPI> [%d] device pool: no growth fits a %zu-byte request on device "
+                    "%d; the vendor's allocator serves it\n", CmiMyPe(), size, dev);
+      }
+    }
+    if (q == nullptr) {
+      if (hapiMallocRaw(&q, size) != hapiSuccess) {
+        (void)hapiGetLastError();   // reported as the return value, not left behind
+        return nullptr;
+      }
+      hapi_devpool_oversize[q] = size;
+      hapi_devpool_ever.fetch_add(1, std::memory_order_release);
+      held = size;
+    }
+  }
+  // Charged at the block's size, which is what the pool gave up for it.
+  if (q != nullptr) hapiRecordAlloc(q, held);
+  return q;
+}
+
+static size_t hapiDevPoolFreeBytesOn(int device) {
+  std::lock_guard<std::mutex> g(hapi_devpool_mutex);
+  hapiDevPoolReapLocked();   // parked blocks whose reads retired are free again
+  size_t free = 0;
+  for (auto& ar : hapi_devpool_arenas)
+    if (ar.device == device) free += ar.alloc->freeBytes();
+  return free;
+}
+
+int hapiDevPoolDevice() {
+  int d = 0;
+  hapiCheck(hapiGetDevice(&d));
+  return d;
+}
+
+bool hapiDevPoolVerbose() { return hapiDevPoolVerbose_(); }
+
+void hapiDevPoolFree(void* ptr) {
+  if (ptr == NULL) return;
+  hapiRecordFree(ptr);   // the ledger's lock is never held together with the pool's
+  std::unique_lock<std::mutex> g(hapi_devpool_mutex);
+  auto ov = hapi_devpool_oversize.find(ptr);
+  if (ov != hapi_devpool_oversize.end()) {
+    // A vendor allocation: its free waits for the device, and no read is noted
+    // on it (hapiDevPoolNoteRead notes blocks of the segments only).
+    hapi_devpool_oversize.erase(ov);
+    g.unlock();
+    hapiCheck(hapiFreeRaw(ptr));
+    return;
+  }
+  HapiDevPoolArena* ar = hapiDevPoolArenaOfLocked(ptr);
+  if (!ar) CmiAbort("hapiDevPoolFree: %p is not from the device pool", ptr);
+  // The block's full extent, from the allocator's own record of it: every
+  // read noted anywhere inside it -- the block itself, or a sub-buffer of an
+  // arena carved from it -- has to retire before the block goes back.
+  size_t blkSize = 0;
+  if (!ar->alloc->blockSize(ptr, &blkSize))
+    CmiAbort("hapiDevPoolFree: %p is inside the device pool but is not a block it handed "
+             "out (an interior pointer, or a block freed twice)", ptr);
+  const char* lo = (const char*)ptr;
+  const char* hi = lo + blkSize;
+  std::vector<hapiStream_t> streams;
+  for (auto it = hapi_devpool_read_on.lower_bound(ptr);
+       it != hapi_devpool_read_on.end() && (const char*)it->first < hi;) {
+    if (std::find(streams.begin(), streams.end(), it->second) == streams.end())
+      streams.push_back(it->second);
+    it = hapi_devpool_read_on.erase(it);
+  }
+  if (streams.empty()) {
+    ar->alloc->free(ptr);       // nothing reading it: reusable at once
+    return;
+  }
+  // Record behind the reads and park; reaped once every event has completed.
+  // Keyed by the device this thread has current, which is the device the
+  // noted streams belong to -- not necessarily the device of the block's
+  // segment.
+  const int cur_dev = hapiDevPoolDevice();
+  HapiDevPoolPending pd;
+  pd.ptr = ptr;
+  pd.device = cur_dev;
+  auto& spares = hapi_devpool_spare_events[cur_dev];
+  for (hapiStream_t st : streams) {
+    hapiEvent_t ev;
+    if (!spares.empty()) {
+      ev = spares.back();
+      spares.pop_back();
+    } else {
+      hapiCheck(hapiEventCreateWithFlags(&ev, hapiEventDisableTiming));
+    }
+    hapiCheck(hapiEventRecord(ev, st));
+    pd.evs.push_back(ev);
+  }
+  hapi_devpool_pending.push_back(std::move(pd));
+}
+
+void hapiDevPoolNoteRead(const void* ptr, hapiStream_t stream) {
+  std::lock_guard<std::mutex> g(hapi_devpool_mutex);
+  if (hapiDevPoolArenaOfLocked(ptr) == nullptr) return;   // not a segment's; nothing to order
+  // More than one stream can be reading a block when it is freed. Keep every
+  // distinct (block, stream) pair; the free parks on all of them.
+  auto range = hapi_devpool_read_on.equal_range(ptr);
+  for (auto it = range.first; it != range.second; ++it)
+    if (it->second == stream) return;
+  hapi_devpool_read_on.emplace(ptr, stream);
+}
+
+void hapiPreallocBegin(std::multimap<size_t, void*>* set) { hapi_prealloc_current = set; }
+void hapiPreallocEnd() { hapi_prealloc_current = nullptr; }
+
+bool hapiDevPoolContains(const void* ptr) {
+  if (hapi_devpool_ever.load(std::memory_order_acquire) == 0) return false;
+  std::lock_guard<std::mutex> g(hapi_devpool_mutex);
+  return hapiDevPoolArenaOfLocked(ptr) != nullptr ||
+         hapi_devpool_oversize.count(const_cast<void*>(ptr)) != 0;
+}
+
+bool hapiDevPoolBlockSize(const void* ptr, size_t* size) {
+  std::lock_guard<std::mutex> g(hapi_devpool_mutex);
+  auto ov = hapi_devpool_oversize.find(const_cast<void*>(ptr));
+  if (ov != hapi_devpool_oversize.end()) {
+    *size = ov->second;
+    return true;
+  }
+  HapiDevPoolArena* ar = hapiDevPoolArenaOfLocked(ptr);
+  if (ar == nullptr) return false;
+  return ar->alloc->blockSize(ptr, size);
+}
+
+size_t hapiDevPoolBlockFor(size_t size) {
+  if (size == 0) return 0;
+  if (CsvAccess(gpu_manager).device_pool_backend == 1) {
+    if (size > hapiDevPoolChunkBytesConfigured()) return size;   // the vendor's
+    return hapi_pool::RangeHeap::roundUp(size, 256);
+  }
+  if (size > kHapiArenaMax) return size;   // the vendor's
+  size_t b = 4;   // buddy::allocator's smallest block
+  while (b < size) b <<= 1;
+  return b;
+}
+
+bool hapiDevPoolSegmentOf(const void* ptr, size_t cnt, void** base, size_t* extent) {
+  std::lock_guard<std::mutex> g(hapi_devpool_mutex);
+  HapiDevPoolArena* ar = hapiDevPoolArenaOfLocked(ptr);
+  if (ar == nullptr) return false;
+  if (!ar->alloc->vmm()) {
+    *base = (void*)ar->start;
+    *extent = (size_t)(ar->end - ar->start);
+    return true;
+  }
+  // The chunk holding [ptr, ptr+cnt): what the fabric registers, one unit
+  // each. Every chunk is its own physical allocation, and the provider accepts
+  // a registration spanning two but fails the first transfer on it, so the
+  // heap never places a block across a boundary (RangeHeap::malloc), and the
+  // pool sends a request larger than a chunk to the vendor's allocator. A
+  // range that still crosses one (a sub-buffer read past its block) is not
+  // the segment's: it is registered per message.
+  const size_t chunk = ((HapiVmmAlloc*)ar->alloc)->heap.chunkBytes();
+  const uintptr_t p = (uintptr_t)ptr;
+  const uintptr_t lo = ar->start + (p - ar->start) / chunk * chunk;
+  const uintptr_t hi = std::min((uintptr_t)(lo + chunk), ar->end);
+  if (p + (cnt ? cnt : 1) > hi) return false;
+  *base = (void*)lo;
+  *extent = (size_t)(hi - lo);
+  return true;
+}
+
+bool hapiDevPoolOn() { return CsvAccess(gpu_manager).device_pool_on; }
+
+bool hapiDevPoolIsVmm() { return CsvAccess(gpu_manager).device_pool_backend == 1; }
+
+void hapiDevPoolEnsureArena() {
+  const int dev = hapiDevPoolDevice();
+  std::lock_guard<std::mutex> g(hapi_devpool_mutex);
+  if (hapiDevPoolIsVmm()) {
+    if (hapiDevPoolVmmArenaLocked(dev) == nullptr) hapiDevPoolNewVmmHeapLocked(dev);
+    return;
+  }
+  int have = 0;
+  for (auto& ar : hapi_devpool_arenas) if (ar.device == dev) have++;
+  const int want = std::max(1, CsvAccess(gpu_manager).device_pool_arenas);
+  for (; have < want; have++)
+    if (hapiDevPoolNewArenaLocked(0, dev) == nullptr)
+      CmiAbort("HAPI> [%d] device pool: no device memory for startup arena %d of %d on "
+               "device %d (+gpupoolsize x +gpupoolarenas)", CmiMyPe(), have + 1, want, dev);
+}
+
+size_t hapiDevPoolReachBytes(size_t largest) {
+  const int dev = hapiDevPoolDevice();
+  const size_t poolFree = hapiDevPoolFreeBytesOn(dev);
+  // Each growth for a block of the arrival maps at least `unit` and at most
+  // `granule` (hapiDevPoolGrowthBytesLocked), all of it pool memory; 1 and 1
+  // when the vendor's allocator takes the largest block at its own size.
+  size_t unit = 1, granule = 1;
+  {
+    std::lock_guard<std::mutex> g(hapi_devpool_mutex);
+    if (largest <= hapiDevPoolLargestLocked(dev)) {
+      unit = hapiDevPoolGrowthBytesLocked(1, dev);
+      granule = hapiDevPoolGrowthBytesLocked(largest, dev);
+    }
+  }
+  size_t freeMem = 0, totalMem = 0;
+  hapiCheck(hapiMemGetInfo(&freeMem, &totalMem));
+  // Under buddy, growth stops once the pool covers the arrival, so for a
+  // shortfall D the growths map at most roundup(D, unit) - unit + granule: a
+  // shortfall up to rounddown(freeMem, unit) - (granule - unit) fits in the
+  // device's free memory. Under vmm a block never crosses a chunk, so each
+  // block above half a chunk can need a chunk of its own, more than that
+  // bound, and the take can then fail after the arrival was admitted. A block
+  // no growth fits is taken by the vendor's allocator (hapiDevPoolMalloc),
+  // which this does not count: the check may hold an arrival that only the
+  // vendor's allocator could take, but never admits one on its account.
+  const size_t whole = freeMem / unit * unit, over = granule - unit;
+  return poolFree + (whole > over ? whole - over : 0);
+}
+
+size_t hapiDevPoolReserveBytes(size_t size) {
+  if (size == 0) return 0;
+  const size_t block = hapiDevPoolBlockFor(size);
+  const int dev = hapiDevPoolDevice();
+  std::lock_guard<std::mutex> g(hapi_devpool_mutex);
+  const size_t unit = hapiDevPoolGrowthBytesLocked(1, dev);
+  // A block the vendor's allocator takes, at its own size, from free device
+  // memory, which the reach counts in whole units: the units it spans.
+  if (size > hapiDevPoolLargestLocked(dev)) return (block + unit - 1) / unit * unit;
+  // A block under half a growth fits in one with room to spare; a larger one
+  // can need a growth twice its size (hapiDevPoolArenaFor), or a whole chunk.
+  return block * 2 < unit ? block : hapiDevPoolGrowthBytesLocked(size, dev);
+}
+
+// hapiMalloc / hapiFree (hapi_portable.h): the pool under +gpupool, the
+// vendor's allocator otherwise. A thread that is not a PE (an OpenMP worker,
+// a std::thread) takes the vendor's allocator under +gpupool too; hapiFree
+// tells the two apart by the pointer.
+hapiError_t hapiMallocImpl(void** ptr, size_t size) {
+  if (hapiDevPoolOn() && CpvInitialized(my_device_id)) {
+    *ptr = hapiDevPoolMalloc(size);
+    return (*ptr != nullptr) ? hapiSuccess : hapiErrorMemoryAllocation;
+  }
+  const hapiError_t err = hapiMallocRaw(ptr, size);
+  if (err == hapiSuccess) hapiRecordAlloc(*ptr, size);
+  return err;
+}
+
+hapiError_t hapiFreeImpl(void* ptr) {
+  if (ptr == nullptr) return hapiSuccess;
+  // A pool block goes back to the pool; anything else -- including an
+  // allocation made before a block of the pool existed -- is a vendor free.
+  if (hapiDevPoolContains(ptr)) {
+    hapiDevPoolFree(ptr);
+    return hapiSuccess;
+  }
+  hapiRecordFree(ptr);
+  return hapiFreeRaw(ptr);
+}
+
+// A pool block is parked until the work queued on `stream` so far has retired;
+// anything else is a vendor free, which waits for the device.
+hapiError_t hapiFreeAsync(void* ptr, hapiStream_t stream) {
+  if (ptr == nullptr) return hapiSuccess;
+  if (hapiDevPoolContains(ptr)) {
+    hapiDevPoolNoteRead(ptr, stream);
+    hapiDevPoolFree(ptr);
+    return hapiSuccess;
+  }
+  hapiRecordFree(ptr);
+  return hapiFreeRaw(ptr);
+}
+
+/*** Migration arena registry (see hapi.h) ***/
+namespace {
+struct HapiArenaRec {
+  size_t extent;
+  size_t live;
+};
+// Ordered by base so an interior pointer resolves with upper_bound. Shared by
+// every PE of the process, hence the mutex.
+std::map<char*, HapiArenaRec> hapi_arena_registry;
+std::mutex hapi_arena_registry_lock;
+}  // namespace
+
+void hapiArenaRegister(void* base, size_t extent, size_t liveBuffers) {
+  std::lock_guard<std::mutex> g(hapi_arena_registry_lock);
+  hapi_arena_registry[(char*)base] = HapiArenaRec{extent, liveBuffers};
+}
+
+void hapiFreeMigratable(void* ptr) {
+  if (ptr == NULL) return;
+  void* arena_to_free = NULL;
+  {
+    std::lock_guard<std::mutex> g(hapi_arena_registry_lock);
+    auto it = hapi_arena_registry.upper_bound((char*)ptr);
+    if (it != hapi_arena_registry.begin()) {
+      --it;
+      if ((char*)ptr >= it->first && (char*)ptr < it->first + it->second.extent) {
+        // Arena-interior: free the arena with its last rebound buffer.
+        if (--it->second.live > 0) return;
+        arena_to_free = it->first;
+        hapi_arena_registry.erase(it);
+      }
+    }
+  }
+  hapiCheck(hapiFree(arena_to_free != NULL ? arena_to_free : ptr));
 }
 

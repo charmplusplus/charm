@@ -55,6 +55,18 @@
 //            and the ordered move. The destination must stop waiting for the
 //            move that is not made, and the element must still be handed the
 //            step back where it lands.
+// kill with split = 0 (wait = 1): for a balancer whose PEs resume each on
+//            their own (DistributedLB without +LBSyncResume), where a source
+//            hands the step back once its moves are issued, before they are
+//            made. The window is closed right after AtSync (which opens it at
+//            the join), so an ordered move stays buffered through the source's
+//            resume. In ResumeFromSync the first element on each PE with such
+//            a move destroys itself (kill > 0) without contributing to the
+//            step; the others reopen the window in the next entry method
+//            (reopen), where under kill < 0 the first one moves itself
+//            elsewhere instead, after being handed the step back on its
+//            source. Under a balancer that resumes only after every arrival
+//            (CentralLB, +LBSyncResume) this hangs.
 //
 // split = 0: each step is AtSync(wait).
 // split = 1: each step is AtSyncStart(wait); the element keeps receiving
@@ -131,7 +143,10 @@ public:
     delete msg;
     if (shuffle && CkNumPes() < 2) CkAbort("async_arrival: shuffle needs at least 2 PEs");
     if (shuffle == 3 && CkNumPes() < 3) CkAbort("async_arrival: shuffle = 3 needs at least 3 PEs");
-    if (killStep && (!split || wait != 1)) CkAbort("async_arrival: kill needs split = 1 and wait = 1");
+    if (killStep && wait != 1) CkAbort("async_arrival: kill needs wait = 1");
+    if (killStep && !split && _lb_args.syncResume())
+      CkAbort("async_arrival: kill with split = 0 needs PEs that resume each on their own "
+              "(no +LBSyncResume or +LBAsync)");
     if (killStep < 0 && CkNumPes() < 3) CkAbort("async_arrival: kill < 0 needs at least 3 PEs");
 
     mainProxy = thisProxy;
@@ -279,6 +294,25 @@ public:
   // without a sample.
   void finishUnsampled() { ResumeFromSync(); }
 
+  // kill with split = 0: after the source's resume. A move still buffered
+  // leaves when this entry method returns, unless (kill < 0) this is the
+  // first element on its PE with one: it moves elsewhere instead.
+  void reopen()
+  {
+    const int ordered = getCkLocRec()->lbOrderedTo;
+    if (killStep < 0 && !killedHere && ordered >= 0)
+    {
+      killedHere = true;
+      mainProxy.died();
+      int to = 0;
+      while (to == CkMyPe() || to == ordered) to++;
+      selfMove = true;
+      migrateMe(to);
+      return;
+    }
+    ReadyMigrate(true);
+  }
+
   // The rest of an iteration, after the spin.
   void proceed()
   {
@@ -290,6 +324,13 @@ public:
     if (!split)
     {
       AtSync(w);
+      // AtSync(1) opened the window at the join; under kill a move ordered
+      // from here on stays buffered until reopen.
+      if (killStep && runs >= std::abs(killStep) && !killedHere)
+      {
+        ReadyMigrate(false);
+        killWatch = true;
+      }
       return;
     }
     const AtSyncStatus s = AtSyncStart(w);
@@ -411,6 +452,19 @@ public:
       CkAbort("async_arrival: the resume left the measurement window closed");
     if (resumes >= runs)
       CkAbort("async_arrival: element %d resumed twice in step %d", thisIndex, runs);
+    if (killWatch && !split)
+    {
+      killWatch = false;
+      if (killStep > 0 && !killedHere && getCkLocRec()->lbOrderedTo >= 0)
+      {
+        // Resumed on its source with the ordered move still buffered.
+        killedHere = true;
+        mainProxy.died();
+        thisProxy[thisIndex].ckDestroy();
+        return;
+      }
+      thisProxy[thisIndex].reopen();
+    }
     resumes++;
     int r[3] = {resumes, -resumes, migrations};
     contribute(3 * sizeof(int), r, CkReduction::max_int,

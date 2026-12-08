@@ -267,6 +267,123 @@ static inline hapiError_t hapiFreeHost_Pool(void* ptr, bool pool) {
   return hapiFreeHost(ptr, pool);
 }
 
+/*** Device pool ***/
+// Device buffers from segments the pool maps once and never gives back, one
+// segment set per device. Two backends (+gpupoolalloc): 'buddy', the default,
+// power-of-two blocks in cudaMalloc arenas of +gpupoolsize (CK_GPU_ARENA_MB,
+// default 256 MB), a new arena when none fits; and 'vmm', one virtual range
+// reserved per device and backed in place by chunks of +gpupoolchunk MB
+// (hapi_range_heap.h), 256-byte blocks, growth by mapping what a request is
+// short of. Malloc and free are host-side bookkeeping, so neither synchronizes
+// the device: a block must not be freed while device work still uses it,
+// unless through hapiFreeAsync (not for a pup_buffer_device buffer: see
+// hapiFreeMigratable). Every call serves the device current on the
+// calling thread (hapiDevPoolDevice). A segment is registered with the
+// network whole, and the network's registration length is an int, so no
+// segment reaches 2^31 bytes: a request larger than the largest segment the
+// pool may map (a 1024 MB arena; one vmm chunk) is served by the vendor's
+// allocator instead, and so is one that no free block fits when the pool
+// cannot grow (the device has less free memory than the segment a growth
+// maps); hapiDevPoolFree hands such a buffer back there.
+// CkDeviceMalloc/CkDeviceFree are these.
+// Returns nullptr when the vendor's allocator, too, has no memory for the
+// request.
+void* hapiDevPoolMalloc(size_t size);
+// Returns a block. If reads of it were noted (hapiDevPoolNoteRead), the block
+// is parked until they retire and handed out again only then. Aborts on a
+// pointer that is neither a block nor one of the pool's vendor allocations.
+void hapiDevPoolFree(void* ptr);
+// A block an asynchronous copy reads on `stream`: a later hapiDevPoolFree of
+// it (or of a block containing it) records an event on that stream and parks
+// the block until the event completes. The stream-ordered free -- what
+// cudaFreeAsync does -- which lets a migration pack go without a host wait.
+void hapiDevPoolNoteRead(const void* ptr, hapiStream_t stream);
+// Blocks set aside for an element about to unpack: while a set is current on
+// this thread, hapiDevPoolMalloc serves a request from the smallest block in
+// it that fits before touching the segments. The migration runtime takes the
+// set when it admits the arrival, so the unpack allocates nothing new.
+// Leftovers are the caller's to free.
+#include <map>
+void hapiPreallocBegin(std::multimap<size_t, void*>* set);
+void hapiPreallocEnd();
+bool hapiDevPoolContains(const void* ptr);
+// The block `ptr` heads, if it is one of the pool's: what an allocation of any
+// size actually holds (the next power of two under buddy, 256-byte multiples
+// under vmm).
+bool hapiDevPoolBlockSize(const void* ptr, size_t* size);
+// What the pool would hold for a request of `size` bytes: hapiDevPoolBlockSize
+// of the block it would hand out. 0 for 0.
+size_t hapiDevPoolBlockFor(size_t size);
+// The unit the transport registers for [ptr, ptr+cnt): the arena under buddy,
+// the chunk holding the range under vmm (a block never crosses a chunk). A
+// segment is never unmapped, so its registration stays valid for the run.
+// False if ptr is not in one of the pool's segments.
+bool hapiDevPoolSegmentOf(const void* ptr, size_t cnt, void** base, size_t* extent);
+// +gpupool: the pool is the runtime's allocation policy (see gpumanager.h).
+bool hapiDevPoolOn();
+bool hapiDevPoolIsVmm();
+// +gpupoolverbose: a line for every segment opened, grown or registered.
+bool hapiDevPoolVerbose();
+// The device the calling thread's pool calls serve: its current device.
+int hapiDevPoolDevice();
+// Opens the startup budget on the calling thread's device (+gpupoolarenas
+// arenas, or the vmm heap with its startup mapping) if it is not open yet.
+void hapiDevPoolEnsureArena();
+// What blocks of up to `largest` bytes could take on the calling thread's
+// device now: the bytes this process's pool has free there, plus what growing
+// into the free device memory surely adds. Growth maps whole segments (an
+// arena, or a chunk), and the growth for the largest block can be larger than
+// the others (an arena doubled for it), so that much less is counted.
+size_t hapiDevPoolReachBytes(size_t largest);
+// What a block of `size` bytes can need from the calling thread's device when
+// no free block of the pool fits it: its block size when that is under half of
+// what one growth maps, else what a growth for it maps (an arena twice its
+// size under buddy, a chunk under vmm); for a block the vendor's allocator
+// takes, its size rounded up to whole units of the smallest growth. The
+// migration admission check's floor holds this for each departure it owes, in
+// the units its reach counts.
+size_t hapiDevPoolReserveBytes(size_t size);
+
+/*** Migration arenas ***/
+// An arena is the one device allocation a staged migration's payload arrived
+// in, kept as the arriving element's storage because its pup_buffer_device
+// pointers were rebound into it (see PUP::er::pup_buffer_device). The
+// migration runtime registers it with the number of rebound buffers; each
+// hapiFreeMigratable of a pointer inside it counts one down, and the arena is
+// freed with hapiFree (back to the pool, for a pool block) when none is left.
+void hapiArenaRegister(void* base, size_t extent, size_t liveBuffers);
+// Frees a device buffer that may be arena-interior or an ordinary allocation;
+// an application that pups with pup_buffer_device frees every such buffer
+// through this instead of hapiFree or hapiFreeAsync. Under +gpupool it returns
+// the memory at once, without waiting for device work, so call it only once
+// work reading the buffer has completed (from hapiAddCallback on its stream,
+// or after hapiStreamSynchronize).
+void hapiFreeMigratable(void* ptr);
+
+/*** Per-element device blocks ***/
+// What the migration admission check reserves for an arriving element (+gpupool).
+// Every pool block allocated while an element's entry method runs is charged
+// to that element's LB identity at its block size, and its free takes it back;
+// allocations outside entry methods are unattributed. Kept only under
+// +gpupool, on PE threads; without the load balancer, or on HIP, these do
+// nothing and report nothing.
+class CkLocRec;
+// The blocks charged to `rec`, as (block size, count) pairs: what the
+// migration admission check at the destination reserves for its unpack.
+#include <vector>
+#include <utility>
+void hapiObjectBlocks(CkLocRec* rec, std::vector<std::pair<size_t, int>>& out);
+// Attribution for allocations the runtime makes on an element's behalf,
+// outside its entry methods: between hapiFootprintBegin(rec) and
+// hapiFootprintEnd() every allocation on this thread is charged to rec, or to
+// nobody when rec is null (a migration payload). Scopes nest.
+// hapiFootprintCharge charges an existing allocation to rec -- a receive
+// arena, allocated before the element it becomes storage for existed; a pool
+// block is charged at its block size whatever `size` says.
+void hapiFootprintBegin(CkLocRec* rec);
+void hapiFootprintEnd();
+void hapiFootprintCharge(void* ptr, size_t size, CkLocRec* rec);
+
 #if CMK_CUDA && CMK_LBDB_ON
 void hapiCuptiInit();
 void hapiCuptiFinalize();
@@ -335,7 +452,9 @@ bool hapiCuptiTracingActive();
 // (LBMemoryContract.h), for the calling PE's device:
 //   devFree     free device bytes (cudaMemGetInfo), which a migration's
 //               staging and landing blocks come from; shared by every process
-//               on the device
+//               on the device. Under +gpupool those blocks come from the
+//               device pool, which grows into that memory, so the bytes the
+//               pool of this process has free on the device are added
 //   commFree    under +gpushm, the free bytes of this process's communication
 //               buffer on the device, which a move to a process in ipcDests
 //               is copied into, counting the blocks receivers have finished

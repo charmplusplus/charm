@@ -3717,9 +3717,8 @@ The detailed APIs of these two methods are described as follows:
 	     before the next ``AtSync()``, ``migrateMe()`` is fully supported.
 
 	     Under *+LBAsync* elements keep running through a step, so one
-	     may be deleted during it. A balancer derived from CentralLB, and
-	     a DistBaseLB balancer under *+LBSyncResume* (which *+LBAsync*
-	     implies), then drop the move ordered for it, and its destination
+	     may be deleted during it. A balancer derived from CentralLB or
+	     DistBaseLB then drops the move ordered for it, and its destination
 	     stops waiting for it; the other balancers stop with an error.
 	     Inserting elements during a step is still not supported, under
 	     *+LBAsync* or not.
@@ -10688,23 +10687,144 @@ Device buffers can also be taken from a pool the runtime registers for you:
    ...
    CkDeviceFree(buf);
 
-The pool hands out buffers from arenas, large device allocations grown on
-demand (``CK_GPU_ARENA_MB`` in the environment sets the arena size, default
-256). An arena is registered with the network the first time a buffer in it
-is sent or received into, whole, and stays registered; arenas whose buffers
-never cross the network are never registered. Arenas are per device: a
-request is served from arenas on the calling PE's current device, so a
-process that drives several GPUs gets one arena set per device. Buffers from
-the pool need no release per message, and a process sending from many such
-buffers holds one registration per arena rather than one per buffer. The
-pool owns the arena, so freeing and reallocating pool buffers is safe with
-respect to registration.
+The pool hands out buffers from segments it maps once and never gives back,
+with one of two backends chosen by ``+gpupoolalloc``. The default,
+``buddy``, uses arenas, large device allocations whose blocks are powers of
+two (``+gpupoolsize <MB>``, or ``CK_GPU_ARENA_MB`` in the environment, sets
+the arena size, default 256, rounded up to a power of two, at most 1024); a
+request no free block fits opens a new arena, of the configured size doubled
+until it holds twice the request (at most 1024 MB). ``vmm`` reserves one
+virtual address range per device and backs it in place with physical chunks
+of ``+gpupoolchunk <MB>`` (default 256, below 2048), so blocks are rounded
+only to 256 bytes and never cross a chunk; a request no free range fits maps
+what it is short of at the end of the range, rounded up to whole chunks.
+``+gpupoolreserve <MB>`` sizes the range (default twice the device's memory).
+Either way the pool grows by a whole arena or chunk: when the device has less
+free memory than that, the request is served by the vendor's allocator
+(``cudaMalloc``, ``hipMalloc``) at its own size, and fails only when that
+does.
+``vmm`` runs in one process only: the network layer finds the device of a
+buffer it sends through the buffer's CUDA context, which memory mapped this
+way does not have, so a job of more than one process refuses it at startup.
+A segment -- an arena, or under ``vmm`` the chunk holding the buffer -- is
+registered with the network the first time a buffer in it is sent or
+received into, whole, and stays registered; segments whose buffers never
+cross the network are never registered. The network takes a registration's
+length as an ``int``, which is why no segment reaches 2048 MB; a request
+larger than a segment can hold (a 1024 MB arena, or one chunk) is served by
+the vendor's allocator. A buffer the vendor's allocator served, for either
+reason, is registered per message like any buffer outside the pool, and so
+pays a registration on every transfer that crosses the network (on
+InfiniBand, see charmplusplus/reconverse#362). The pool is per device: a request is served from the segments of
+the calling PE's current device, so a process that drives several GPUs gets
+one segment set per device. Buffers from the pool need no release per
+message, and a process sending from many such buffers holds one registration
+per segment rather than one per buffer. The pool owns its segments, so
+freeing and reallocating pool buffers is safe with respect to registration.
+``+gpupoolverbose`` prints a line for every segment opened, grown or
+registered.
+
+``CkDeviceFree`` returns a block at once and does not wait for device work
+that still reads it, and under ``+gpupool`` neither does ``hapiFree``, unlike
+``cudaFree``: free such a block with ``hapiFreeAsync(ptr, stream)`` instead,
+which holds the block until the work queued on ``stream`` so far has
+completed. ``hapiFreeAsync`` is not for a buffer a chare received through
+``pup_buffer_device`` (below): it aborts on a pointer inside the pool block
+the buffer arrived in, and on one at the start of that block it leaves the
+runtime system's record of the block behind.
+
+``+gpupool`` makes the pool the runtime's own allocation policy as well:
+``hapiMalloc`` and ``hapiFree`` take and return pool blocks (a pointer that
+did not come from the pool is still freed with the vendor's free),
+``hapiMalloc`` returns ``cudaErrorMemoryAllocation`` when neither the pool
+nor the vendor's allocator has memory for the request, and migration payloads and receive buffers come
+from the pool. A thread that is not a PE -- an OpenMP worker, a
+``std::thread`` -- allocates with the vendor's allocator. The arenas named by
+``+gpupoolarenas <n>`` (default 1; under ``vmm``, that many arena sizes
+mapped) are opened at startup on every PE's device, so that an application's
+first allocations do not each grow the pool; since that needs each PE's
+device at startup, ``+gpupool`` with ``+gpumap none`` (the application
+chooses the devices later) aborts. The load balancer's memory
+contract counts the bytes the pool has free on a device together with the
+device's free memory, which the pool grows into.
+
+Under ``+gpupool`` the device memory a migration needs is also checked
+while it runs. A migration's device payload is sent only once its
+destination has taken from the pool the receive buffer for the payload and
+the blocks the chare's unpack and its ``ckJustMigrated`` will allocate -- the
+blocks its ``hapiMalloc`` calls held at its source -- while keeping free what that process still owes,
+on that device, for departures the balancer ordered and that have not been
+packed yet, except those waiting for their chare's next safe point. A
+departure counts there only with the device size its chare declared with
+``setGPUPupSize`` (or that ``+MetaLB`` measured), as what its staging block
+can need from the device: the block, or, for a block of at least half an
+arena (a chunk under ``vmm``), the pool growth it needs when no free block
+fits, or, for a block larger than the pool serves, which the vendor's
+allocator takes, its size rounded up to whole arenas of the ``+gpupoolsize``
+size (whole chunks under ``vmm``); a chare that declares nothing counts as
+zero. Under ``+LBAsync`` a departure is packed some time
+after the balancer orders it, so on a device with little free memory an
+arrival can take the memory its staging block needs (see below), and the
+move then aborts; under ``+gpupool +LBAsync`` a chare that keeps device
+state should call ``setGPUPupSize`` in each interval before it joins the
+step.
+The pool's free blocks are tried first, and the pool grows into free device
+memory when they do not fit. An arrival that does not fit waits, and after
+120 seconds is admitted anyway with a warning. This check is what bounds the
+migrations of balancers that do not plan against device memory (the
+strategies of ``TreeLB`` and ``DistributedLB``) and of ``migrateMe``.
+
+A move needs device memory beyond the chare's own state: at its source, a
+staging block the size of its device payload (rounded up to a power of two
+under ``buddy``), taken when it packs and held until the destination has read
+it; at its destination, a receive buffer of that size and the chare's blocks,
+held until its ``ckJustMigrated`` has run. A chare that takes a buffer with ``pup_buffer_device``
+keeps the whole receive buffer as its storage, including the bytes of the
+buffers it copied out. The moves a step orders off a device pack at once, so
+the device needs a staging block for each of them. A source with no room for
+one aborts with a message, except for a balancer's move left for its chare's
+next safe point (the chare was not ready to migrate when the move was
+ordered): that move takes its staging block at the safe point, and if the
+device has no room it is dropped and the chare stays where it is. The first
+drop on a PE prints a message; with *+LBDebug* each PE also prints, as it
+resumes a step, how many moves it dropped since its previous resume. Balancers
+built on ``CentralLB`` or ``DistBaseLB`` (``DistributedLB``), with or without
+*+LBSyncResume*, carry on without the move; the others abort. Two nearly full devices that exchange chares can wait on each
+other, each one's memory held by payloads staged for the other: only the
+timeout ends that wait, and the run then aborts if the receive buffer still
+does not fit.
+
+A migrating chare carries its device buffers in its ``pup`` routine in one of
+two ways. ``p(ptr, n, PUP::PUPMode::DEVICE)`` copies into a buffer the chare
+owns, so the unpacking chare allocates ``ptr`` before the call.
+``p.pup_buffer_device(ptr, n)`` leaves the buffer to the runtime system: the
+unpacking chare must not allocate ``ptr``, and receives either a fresh buffer
+holding the data or, under ``+gpupool``, a pointer into the pool block the
+migration's device payload arrived in, which then belongs to the chare and is
+not copied again; an empty buffer (``n`` of 0) unpacks as ``nullptr``.
+Either way such a buffer is freed with ``hapiFreeMigratable(ptr)``, never
+``hapiFree`` or ``hapiFreeAsync``. Under ``+gpupool``, ``hapiFreeMigratable``
+returns the memory to the pool at once, without waiting for device work that
+still reads the buffer, so the free must come after that work. Without
+blocking the PE: ``hapiAddCallback(stream, CkCallback(fn, ptr))``, where
+``fn(void* ptr, void* msg)`` calls ``hapiFreeMigratable(ptr)``, frees it once
+the work queued on ``stream`` so far has completed (a function callback runs
+on the PE that made it). The simple form, which blocks the PE until the
+stream is idle, is ``hapiStreamSynchronize(stream)`` followed by
+``hapiFreeMigratable(ptr)``. Device state is not checkpointed: a chare restarted from a
+checkpoint finds its ``pup_buffer_device`` pointers set to ``nullptr`` and
+rebuilds that state. The device payload of a migration carries the size of
+every buffer packed, and an unpack that asks for a different buffer, or for
+fewer buffers, aborts. The pack copies are ordered behind work queued on the
+legacy default stream; a chare whose device state is written on its own
+non-blocking stream calls ``p.pup_device_order(stream)`` (or
+``p.pup_device_order_event(event)``) before pupping those buffers.
 
 ``CkDeviceMalloc`` is for buffers that are going to be sent or received
-into, not a general device allocator. Registration is per arena and covers
-the whole arena, so anything else allocated from the pool -- scratch space,
+into, not a general device allocator. Registration is per segment and covers
+the whole segment, so anything else allocated from the pool -- scratch space,
 temporaries -- is pinned along with the communication buffers that share
-its arena. Allocate scratch with ``cudaMalloc``/``hipMalloc`` as usual.
+its segment. Allocate scratch with ``cudaMalloc``/``hipMalloc`` as usual.
 
 The pool answers the registration question only. When a send buffer may be
 overwritten is still decided by the callback on ``CkDeviceBuffer`` or by

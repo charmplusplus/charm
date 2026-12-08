@@ -1,0 +1,85 @@
+mainmodule migmanifest {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Elem elemsProxy;
+  readonly int nElems;
+  readonly int elemKB;
+  readonly int rounds;
+  readonly int useMigrateMe;
+  readonly int dropMove;
+  readonly int useChan;
+  readonly int putBack;
+  readonly int rebuild;
+  readonly CProxy_ChanSender chanSenderProxy;
+  readonly CProxy_RebuildCtl rebuildProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry [reductiontarget] void built(int n, int pes[n]);
+    entry void ballastDone();
+    entry [reductiontarget] void ballastReleased();
+    entry void chanReady();
+    entry void chanDone(int closedPuts);
+    entry void holding();
+    entry void closed(int waiting);
+    entry void putBackDone(int index, int pe);
+    entry void decided(int index, int pe, int orderedTo);
+    entry void quiet();
+    entry void rebuildDone();
+    entry [reductiontarget] void present(int n);
+    entry void done(int index, int pe, int ok, int moved);
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void iterate();
+    entry void hop(int onlyFrom);
+    entry void joinStep();
+    entry void awaitResume();
+    entry void openWindow();
+    entry void openThenClose();
+    entry void closeAgain();
+    entry void awaitPutBack();
+    entry void verify();
+    entry void arrived(CkDataMsg* m);
+    entry void rebuildLeave();
+    entry void rebuildFree();
+  };
+
+  group Ballast {
+    entry Ballast();
+    entry void fill(int leaveMB, int takePool);
+    entry void release(int ms);
+    entry void releaseAll();
+  };
+
+  group ChanSender {
+    entry ChanSender();
+    entry void take(int index, CkChannel ch);
+    entry void start();
+    entry void afterDrop();
+    entry void nextRound();
+    entry void hold();
+    entry void putDone();
+    entry void got(int index, int round);
+  };
+
+  group RebuildCtl {
+    entry RebuildCtl();
+    entry void begin();
+    entry void poll();
+    entry void arrived(int index, int pe, int heldThen, int freesThen);
+  };
+
+  group Probe {
+    entry Probe();
+    entry void count();
+  };
+
+  group FirstPeMap : CkArrayMap {
+    entry FirstPeMap();
+  };
+
+  group RebuildMap : CkArrayMap {
+    entry RebuildMap();
+  };
+};

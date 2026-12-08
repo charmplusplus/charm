@@ -162,8 +162,10 @@ public:
     p(d_buf, BUF_LEN, PUP::PUPMode::DEVICE);
     p(d_second, SECOND_LEN, PUP::PUPMode::DEVICE);
 
-    // The packing walker for a migration is deleting, and the copies it just
-    // made are synchronous, so the source's buffers are finished with here.
+    // The packing walker for a migration is deleting. Its copies are
+    // asynchronous, on the migration stream, but hapiFree waits for them:
+    // cudaFree synchronizes the device, and under +gpupool the runtime has
+    // noted the read, so the pool parks the block until the copy is done.
     if (p.isDeleting())
     {
       hapiCheck(hapiFree(d_buf));

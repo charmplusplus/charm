@@ -120,10 +120,30 @@ balancer counts it as (`lbOrderedTo`, `lbOrderedAsync`, from the element's
 `emigrate` stamps the message with that kind, not the element's current one,
 and clears the record; a record destroyed with the move still to be made calls
 `LBManager::OrderedMoveDropped`, and the ordering balancer's `MoveDropped`
-tells the destination to stop waiting (CentralLB: `MissMigrate`; the others
-abort). A move made somewhere else (a `migrateMe` between the decision and the
+tells the destination to stop waiting (CentralLB and DistBaseLB:
+`MissMigrate`, which the destination counts as an arrival; HybridBaseLB and
+TreeLB abort). A move made somewhere else (a `migrateMe` between the decision and the
 move) is reported the same way and sent as an arrival the balancer does not
-count. The ledger retires a recorded move itself.
+count. The ledger retires a recorded move itself. Under `+gpupool` a move
+buffered for the element's safe point is not in the admission check's floor of
+owed packs; at the safe point `emigrate` sizes the element and takes its staging
+block before anything else, and if the pool has no room the move is dropped the
+same way (`CkLocRec::dropOrderedMove`) and the element stays; under `+LBDebug`
+`LBManager::ResumeClients` prints the PE's count of such drops since its
+previous resume (`CkReportDroppedLBMoves`). The drop also
+clears the closing mark `CkDeviceChannelsBeforeMigrate` set on the element's
+channels (`CkDeviceChannelsMigrationDropped`), so later puts go direct again,
+and calls the element's `lbCheckWaitRelease`: a move that waited for channel
+work was skipped by the PE's resume (`orderedMoveWaiting`), and if that resume
+has already run, this call hands the step back to the element. A move whose
+channel work completed after the element closed its window again
+(`ReadyMigrate(false)`) is put back to wait for the next safe point
+(`CkLocRec::resumeDeferredMigration`); that does the same two things. As at
+the drop, no closing is out then: channel work posted after the kick (a sender
+that resolved meanwhile is closed again from `CkChannel::event`) sets
+`pendingMigrateTo` again, as `emigrate` does, and the last completion kicks
+the move again and its window is checked again. The skip at the resume also
+resets the element's MetaBalancer state, which the hand-back does not.
 
 Arrival accounting: the migration message carries "ordered by the balancer"
 (`ignoreArrival` false) and "asynchronous" (`asyncArrival`, from
@@ -147,7 +167,12 @@ waits for one, and those arrivals are counted over the step as before. A PE
 contributes to the next batch's release once its barrier arrivals for the
 batch are in and, on a GPU build, every payload its process staged has been
 freed (`batchLanded`), since the next batch is planned on the memory this one
-leaves. Under `+gpushm` each PE then returns the communication-buffer blocks
+leaves. Under `+gpupool` a payload is sent only once its destination's
+admission check has taken the blocks the arrival needs (`CkLocMgr::
+requestArrival`, `admitArrivals` in cklocation.C), so a batch also waits for
+its arrivals to be admitted; the plan counts the pool's free bytes with the
+device's, and the check holds an arrival only when the device is short of
+what the plan counted. Under `+gpushm` each PE then returns the communication-buffer blocks
 of its process that the batch's receivers have read (`hapiReclaimCommBuffer`,
 in `ProcessReceiveMigration` and `ProcessMigrationDecision`) before it makes
 the next batch's moves, so each batch starts with the whole buffer, as the
@@ -159,8 +184,8 @@ resumes its clients once, after the last.
 An element destroyed during a step: `LBDatabase::Migrate` checks a move's slot
 and object id, so a dead object, or another one in its slot, is not moved and
 the caller is told (CentralLB sends `MissMigrate`, on both the broadcast and the
-scatter path; DistBaseLB under the ledger records nothing; DistBaseLB counting
-arrivals, HybridBaseLB and TreeLB abort). A move delivered but not yet made is
+scatter path; DistBaseLB under the ledger records nothing, and counting
+arrivals sends `MissMigrate`; HybridBaseLB and TreeLB abort). A move delivered but not yet made is
 covered by `OrderedMoveDropped` above.
 
 ## The move ledger
@@ -187,7 +212,8 @@ key is (location manager group, element id) because element ids are unique
 only within one location manager. A source's MigrationDone no longer waits for
 its own arrivals; the global resume waits for every source's ledger, which
 covers every arrival. Without `+LBSyncResume`, DistBaseLB counts its own
-arrivals as before. CentralLB never opens a ledger.
+arrivals as before, a dropped move's `MissMigrate` among them; a dropped move
+under the ledger is retired there and never reaches `MoveDropped`. CentralLB never opens a ledger.
 
 ## Peer decision
 
