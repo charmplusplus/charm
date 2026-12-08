@@ -611,7 +611,11 @@ receivers migrate from their arrival handler, so some puts are staged), `-q`
 notes and credits are counted), `-r` (attach before the first put), `-d N -u
 us` (filler elements keep each PE's scheduler queue deep), `-w S` (the first
 release is held for S seconds; with S of 35 or more, two quiet 10 s periods
-pass and the stall check probes the owner), and five
+pass and the stall check probes the owner), `-b K` (K puts per step with no
+stream, from a source a 10 ms kernel on another stream writes, so every copy
+must wait for that kernel; `make test-batch`, part of `make test`, also
+requires batched copies in every PE's `CHAN-STATS` line when the program was
+built with CUDA 12.8 or later; one host only), and five
 expected aborts: `-x` (a second sender), `-e` (a put after the destroy), `-c`
 (a put through the original of a copied channel), `-n` (a nodegroup puts from
 PE 0, then from PE 1) and `-o` (a nodegroup puts from PE 0, then PE 1 assigns

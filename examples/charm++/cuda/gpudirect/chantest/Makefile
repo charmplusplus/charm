@@ -66,7 +66,7 @@ $(TARGET).o: $(TARGET).C $(TARGET).decl.h $(TARGET).def.h
 $(TARGET)CUDA.o: $(TARGET).cu
 	$(HAPICC) $(GPU_FLAGS) -o $@ $(HAPI_FLAGS) $(HAPI_ARCH_FLAGS) $(HAPICC_INC) $(CHARM_INC) $<
 
-test: all test-abort
+test: all test-abort test-batch
 	$(call run, ./$(TARGET) +p2)
 	$(call run, ./$(TARGET) +p2 -l)
 	$(call run, ./$(TARGET) +p2 -q)
@@ -103,5 +103,20 @@ test-abort: all
 	$(call expect_abort,e)
 	$(call expect_abort,c)
 
+# -b 4: four puts per step with no stream, from a source that a 10 ms kernel on
+# another stream writes; each copy must wait for the kernel. Built with CUDA
+# 12.8 or later (the run says so), every PE must report batched copies in its
+# CHAN-STATS lines: a refused batch falls back to one copy per put silently.
+test-batch: all
+	@CHARM_CHANNEL_STATS=1 $(call run, ./$(TARGET) +p2 -b 4 ) > batch.out 2>&1; rc=$$?; cat batch.out; \
+	lines=$$(grep -c 'batched copies:' batch.out); made=$$(grep -c 'batched copies: [1-9]' batch.out); \
+	if [ $$rc -ne 0 ]; then \
+	  echo "chantest -b: failed (exit $$rc)"; exit 1; \
+	elif grep -q 'batched copies expected' batch.out && { [ $$lines -eq 0 ] || [ $$made -ne $$lines ]; }; then \
+	  echo "chantest -b: built with CUDA 12.8 or later, but $$made of $$lines PEs made batched copies"; exit 1; \
+	else \
+	  echo "chantest -b passed ($$made of $$lines PEs made batched copies)"; \
+	fi
+
 clean:
-	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-*.out
+	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-*.out batch.out
