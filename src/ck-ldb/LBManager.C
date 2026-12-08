@@ -364,6 +364,10 @@ void _loadbalancerInit()
   CmiGetArgDoubleDesc(argv, "+LBGreedyRefineTolerance", &_lb_args.greedyRefineTolerance(),
                       "For the greedy-refine balancers, how far above plain greedy's max load to "
                       "allow in exchange for fewer migrations (1.1 = 10% higher, the default). 0 or below runs the parameter search instead");
+  _lb_args.evacuateOnly() =
+      CmiGetArgFlagDesc(argv, "+LBEvacuateOnly",
+                        "For GreedyRefineCentralLB, while some PE is unavailable, move only the "
+                        "objects on unavailable PEs");
   bool _lb_dump_activated = false;
   if (CmiGetArgIntDesc(argv, "+LBDump", &LBSimulation::dumpStep,
                        "Dump the LB state from this step"))

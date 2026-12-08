@@ -3244,6 +3244,12 @@ objects, so the objects are spread by count.
   every PE, so it suits runs of up to a few hundred PEs.
   (``+balancer GreedyRefineCentralLB``)
 
+  With ``+LBEvacuateOnly``, a step in which some PE is unavailable moves
+  only the objects on the unavailable PEs: heaviest first, each to the
+  least loaded available PE. Every other object stays where it is, and the
+  search, if requested, does not run in that step. If a non-migratable
+  object is on an unavailable PE, the step moves nothing and says so.
+
 The following centralized balancer targets GPU applications, and is
 available on CUDA and HIP builds:
 

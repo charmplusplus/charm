@@ -87,6 +87,9 @@ class CkLBArgs
   // balancing step and is bounded by the PE count, which is why it is no longer
   // the default -- but it stays reachable with +LBGreedyRefineTolerance 0.
   double _lb_greedyRefineTolerance;
+  // GreedyRefineCentralLB: while some PE is unavailable, only move the objects
+  // off the unavailable PEs (+LBEvacuateOnly).
+  bool _lb_evacuateOnly;
 
  public:
   CkLBArgs()
@@ -117,6 +120,7 @@ class CkLBArgs
     _lb_metaLbModelDir = nullptr;
     _lb_percentMovesAllowed = 100;
     _lb_greedyRefineTolerance = 1.1;  // 10% over greedy; <=0 searches instead
+    _lb_evacuateOnly = false;
   }
   inline char*& treeLBFile() { return _lb_treeLBFile; }
   inline double& lbperiod() { return _autoLbPeriod; }
@@ -153,6 +157,7 @@ class CkLBArgs
   inline char*& metaLbModelDir() { return _lb_metaLbModelDir; }
   inline int& percentMovesAllowed() { return _lb_percentMovesAllowed; }
   inline double& greedyRefineTolerance() { return _lb_greedyRefineTolerance; }
+  inline bool& evacuateOnly() { return _lb_evacuateOnly; }
 };
 
 extern CkLBArgs _lb_args;
