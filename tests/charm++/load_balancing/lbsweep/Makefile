@@ -78,9 +78,12 @@ endif
 LBS += GreedyCentralLB:-expect,improve,-nonmig,0,-leave,1
 LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-nonmig,0,-leave,1
 # Every object load 0 (-profile zero): the greedy CentralLB balancers count
-# each object as 1 and spread the elements by count.
-LBS += GreedyCentralLB:-expect,improve,-profile,zero
-LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-profile,zero
+# each object as 1, and each non-migratable one as 1 of its PE's background,
+# and spread the elements by count. PE 0 starts with 3 non-migratable elements
+# and PE 1 with 1 (-nonmig 16): greedy reaches 16 elements on every PE, and
+# greedy refinement 17 on PE 0 (its target is 1.1 x 16).
+LBS += GreedyCentralLB:-expect,improve,-profile,zero,-tol,1.01
+LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-profile,zero,-tol,1.07
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
