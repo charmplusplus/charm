@@ -14365,19 +14365,26 @@ options bind PEs to cores:
    A process started on some of its host's cores places its PEs within
    them. Those cores are the CPU mask the process starts with, as
    ``srun --cpu-bind``, ``taskset``, ``numactl`` or ``mpirun``'s binding
-   set it. Processes on one host started on the same cores divide them,
-   as with ``srun --cpu-bind=sockets`` or Open MPI's socket binding of
-   more than two processes.
+   set it. Processes on one host started on the same CPUs (the same
+   set) divide them, as with ``srun --cpu-bind=sockets`` or Open MPI's
+   socket binding of more than two processes. Processes started on
+   different hardware threads of the same cores are placed separately,
+   and their PEs share those cores, as the launcher asked. So are
+   processes whose sets overlap without being equal, and their PEs can
+   share cores too.
 
    If those cores are fewer than the PEs to be placed on them, following
    the mask would put several PEs on one core. The PEs are then placed
-   as if the process were not bound, and, when it is the first process,
-   a line at startup says so. Two common launches lead here: Open MPI's
-   ``mpirun`` binds each process to one core when it starts two or
-   fewer, and a library that binds the main thread before the runtime
-   starts (an OpenMP runtime with ``OMP_PROC_BIND=true``, for example)
-   leaves the mask at one core. Two runs on one host placed this way
-   choose the same cores; ``+pemap`` gives each run its own.
+   as if the process were not bound. Two common launches lead here:
+   Open MPI's ``mpirun`` binds each process to one core when it starts
+   two or fewer, and a library that binds the main thread before the
+   runtime starts (an OpenMP runtime with ``OMP_PROC_BIND=true``, for
+   example) leaves the mask at one core. Two runs on one host placed
+   this way choose the same cores; ``+pemap`` gives each run its own.
+
+   When the first process was started on some of its host's CPUs, a
+   line at startup says whether its PEs were placed within its mask or
+   as if it were not bound.
 
    On a host with several hardware threads per core, a core counts once
    however many of its hardware threads the mask holds. A process bound
@@ -14444,6 +14451,9 @@ process's PEs the cores ``srun`` chose for it:
 
    $ srun -N 1 -n 2 -c 8 --cpu-bind=cores ./app +pe 16 +setcpuaffinity
 
+On a host with two hardware threads per core, ``-c 8`` gives each
+process 4 cores, too few for its 8 PEs; use ``-c 16`` there.
+
 Memory placement on NUMA hosts can be requested with ``+maffinity``,
 ``+mempol {bind,preferred,interleave}`` and ``+memnodemap <list>``,
 which use the Linux memory policy interface.
@@ -14451,7 +14461,10 @@ which use the Linux memory policy interface.
 CPU topology information (which cores share a socket, and so on) is
 gathered at startup for the load balancers and the binding options.
 ``+show_cpu_topology`` prints it; ``+skip_cpu_topology`` disables the
-gathering, which helps on systems where it hangs.
+gathering, which helps on systems where it hangs. Without the gathering,
+each process places its PEs under ``+setcpuaffinity`` on its own:
+processes started on the same CPUs do not divide them, but each places
+its PEs over all of them, so their PEs share cores.
 
 Communication Options
 ^^^^^^^^^^^^^^^^^^^^^
