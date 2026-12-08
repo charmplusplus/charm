@@ -3230,6 +3230,11 @@ objects, so the objects are spread by count.
   is while its PE (or group) stays under a target, plain greedy's maximum
   load times a tolerance, and otherwise goes to the least loaded one, so
   it reaches a maximum load close to greedy's with fewer migrations.
+  Where device time binds, an object kept in its group stays on its PE
+  only while that PE's host time stays under a host target in the same
+  terms, plain greedy's maximum host time over the PEs times the
+  tolerance, and otherwise goes to the group's PE with the least host
+  time, as GreedyRefineCentralGPULB does.
   ``+LBGreedyRefineTolerance`` works as it does for
   GreedyRefineCentralGPULB below: it defaults to ``1.1``, and ``0`` asks
   for the search over parameter pairs, one per PE. In the search,

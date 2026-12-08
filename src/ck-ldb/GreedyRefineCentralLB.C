@@ -28,7 +28,9 @@
 #include <float.h>
 #include <limits.h>
 #include <algorithm>
+#include <functional>
 #include <math.h>
+#include <queue>
 #include <unordered_map>
 
 extern int quietModeRequested;
@@ -505,7 +507,9 @@ void GreedyRefineCentralLB::work(LDStats *stats)
     // max group load: greedy over the groups sets it, then each object goes to
     // the lightest group unless its own group is within the target, and to the
     // group's PE with the least host time, as the PEs of a group share the
-    // device (its own PE if the group is its own). Device memory is not
+    // device. An object kept in its group stays on its own PE while that PE's
+    // host time, with the object, is under Mcpu and within B of the group's
+    // lightest PE, as in GreedyRefineCentralGPULB. Device memory is not
     // checked here: on a GPU build CentralLB refuses moves that would overfill
     // a device (LBMemoryContract.h).
 
@@ -581,6 +585,32 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       for (int pe : gpuGroups[gi].peIds)
         peToGrpIdx[pe] = gi;
 
+    // The host target Mcpu: greedy's maximum host time over the available PEs,
+    // times A, raised to the busiest PE's host time as it grows. meanHost
+    // scales the band of B, as meanLoad does for the groups.
+    double Mcpu = 0, meanHost = 0, maxHostLoad = 0;
+    {
+      std::priority_queue<std::pair<double, int>, std::vector<std::pair<double, int>>,
+                          std::greater<std::pair<double, int>>> peByHost;
+      for (int pe = 0; pe < n_pes; pe++) {
+        if (!procs[pe].available) continue;
+        peByHost.emplace(procs[pe].hostLoad, pe);
+        meanHost += procs[pe].hostLoad;
+        if (procs[pe].hostLoad > maxHostLoad) maxHostLoad = procs[pe].hostLoad;
+      }
+      Mcpu = maxHostLoad;
+      for (const GreedyRefineCentralLB::GObj *obj : pobjs) {
+        std::pair<double, int> top = peByHost.top();
+        peByHost.pop();
+        top.first += obj->hostLoad / procs[top.second].speed;
+        if (top.first > Mcpu) Mcpu = top.first;
+        peByHost.push(top);
+        meanHost += obj->hostLoad;
+      }
+      meanHost /= availablePes;
+    }
+    Mcpu *= A;
+
     for (int i = 0; i < (int)pobjs.size(); i++) {
       const GreedyRefineCentralLB::GObj *obj = pobjs[i];
       double obj_load = obj->load;
@@ -615,13 +645,21 @@ void GreedyRefineCentralLB::work(LDStats *stats)
           bestPe = pe;
       }
 
-      if (src_gi >= 0 && src_gi == chosen_gi)
-        bestPe = obj->oldPE;
+      if (src_gi >= 0 && src_gi == chosen_gi) {
+        const GreedyRefineCentralLB::GProc &old = procs[obj->oldPE];
+        if ((old.hostLoad <= (procs[bestPe].hostLoad + 0.01 * meanHost) * B) &&
+            (old.hostLoad + obj->hostLoad / old.speed <= Mcpu))
+          bestPe = obj->oldPE;
+      }
 
       GreedyRefineCentralLB::GProc *p = &procs[bestPe];
       double scaled = obj->load / p->speed;
       p->hostLoad += obj->hostLoad / p->speed;
       g.load += scaled;
+      if (p->hostLoad > maxHostLoad) {
+        maxHostLoad = p->hostLoad;
+        if (maxHostLoad > Mcpu) Mcpu = maxHostLoad;
+      }
 
       // Track max GPU-group load; expand M if exceeded
       if (g.load > maxLoad) {
