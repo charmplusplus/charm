@@ -183,6 +183,8 @@ GreedyRefineCentralGPULB::GreedyRefineCentralGPULB(const CkLBOptions &opt): CBas
   lbname = "GreedyRefineCentralGPULB";
   if ((CkMyPe() == 0) && !quietModeRequested)
     CkPrintf("CharmLB> GreedyRefineCentralGPULB created.\n");
+  if (CkMyPe() == 0 && _lb_args.evacuateOnly())
+    CkPrintf("CharmLB> Warning: +LBEvacuateOnly has no effect on GreedyRefineCentralGPULB.\n");
   if (_lb_args.percentMovesAllowed() < 100) {
     migrationTolerance = float(_lb_args.percentMovesAllowed())/100.0;
   }
