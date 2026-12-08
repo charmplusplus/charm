@@ -169,8 +169,6 @@ CkGroupID _metalbred;
 
 CkpvDeclare(int, metalbInited);  /**< true if metabalancer is inited */
 
-double _nobj_timer = 10.0;
-
 // mainchare
 MetaLBInit::MetaLBInit(CkArgMsg *m) {
 #if CMK_LBDB_ON
@@ -188,8 +186,12 @@ void _metabalancerInit() {
   CkpvInitialize(int, metalbInited);
   CkpvAccess(metalbInited) = 0;
   char **argv = CkGetArgv();
-	CmiGetArgDoubleDesc(argv, "+MetaLBNoObjTimer", &_nobj_timer,
-			"Time in milliseconds before triggering reduction for no objs");
+  double ignored;
+  if (CmiGetArgDoubleDesc(argv, "+MetaLBNoObjTimer", &ignored,
+        "Accepted and ignored: PE 0 asks the PEs without objects to report") &&
+      CkMyPe() == 0) {
+    CkPrintf("Warning: +MetaLBNoObjTimer has no effect and can be removed.\n");
+  }
 }
 
 void MetaBalancer::initnodeFn() {
@@ -248,12 +250,6 @@ void MetaBalancer::init(void) {
   // to false so that it doesn't clear the handles.
   lb_in_progress = false;
 
-  // After the first reduction completes, we have a way to manually check for
-  // PEs without any objects. This flag is set to true if load is ever added
-  // so that the periodic call can be ignored if it comes late. Otherwise, it
-  // may come at a weird time and trigger an incorrect contribution.
-  ignore_periodic = false;
-
   is_prev_lb_refine = -1;
   switch_acks = 0;
   node_switch_acks = 0;
@@ -261,9 +257,8 @@ void MetaBalancer::init(void) {
   stats_without_step = -1;
   no_obj_trigger_held = false;
   no_obj_triggered_iter = -1;
-  if (_lb_args.metaLbOn()) {
-    periodicCall((void *) this);
-  }
+  stream_open_noted_ = false;
+  no_obj_requested_ = false;
   if (_lb_args.metaLbModelDir() != NULL) {
     current_balancer = -1;
     if (CkMyPe() == 0) {
@@ -312,7 +307,7 @@ void MetaBalancer::ResumeClients() {
       lbdb_no_obj_callback.clear();
       lb_in_progress = false;
     }
-    HandleAdaptiveNoObj();
+    ReportNoObj();
     return;
   }
 
@@ -346,7 +341,15 @@ void MetaBalancer::ResumeClients() {
     lbdb_no_obj_callback.clear();
     lb_in_progress = false;
   }
-  HandleAdaptiveNoObj();
+  ReportNoObj();
+}
+
+// In-memory restart sets LBManager's resume epoch back to 0 on every PE, so
+// the startup request runs again.
+void MetaBalancer::flushStates() {
+  CBase_MetaBalancer::flushStates();
+  stream_open_noted_ = false;
+  no_obj_requested_ = false;
 }
 
 int MetaBalancer::get_iteration() {
@@ -441,11 +444,6 @@ void MetaBalancer::SetCharePupSize(size_t psize) {
 
 bool MetaBalancer::AddLoad(int it_n, double load) {
 #if CMK_LBDB_ON
-  // From here on out we can ignore the periodic call to check for NoObj PEs
-  // since our PE has objects. The subsequent checks for NoObj PEs are
-  // triggered by the regular control flow.
-  ignore_periodic = true;
-
   int index = it_n % VEC_SIZE;
   total_count_vec[index]++;
   {
@@ -602,6 +600,7 @@ void MetaBalancer::ContributeStats(int it_n) {
   min_load_vec[index] = MAXDOUBLE;
 
   adaptive_struct.finished_iteration_no = it_n;
+  if (lbmanager->resumeEpoch() == 0) SampleStreamOpen();
 
   DEBADDETAIL(("[%d] sends total load %lf idle time %lf utilization %lf at iter %d\n",
         CkMyPe(), total_load_vec[index], idle_time,
@@ -1292,7 +1291,7 @@ void MetaBalancer::LoadBalanceDecisionFinal(int req_no, int period) {
 void MetaBalancer::TriggerNoObjPes(int iter) {
   no_obj_triggered_iter = iter;
   for (int i = 0; i < lbdb_no_obj_callback.size(); i++) {
-    thisProxy[lbdb_no_obj_callback[i]].TriggerAdaptiveReduction();
+    thisProxy[lbdb_no_obj_callback[i]].TriggerAdaptiveReduction(lbmanager->resumeEpoch(), iter + 1);
   }
 }
 
@@ -1394,38 +1393,50 @@ void MetaBalancer::ResetAdaptive() {
   lb_in_progress = true;
 }
 
-// This is required for PEs with no objs
-void MetaBalancer::periodicCall(void *ad) {
-  MetaBalancer *s = (MetaBalancer *)ad;
-  CcdCallFnAfterOnPE((CcdVoidFn)checkForNoObj, (void *)s, _nobj_timer, CkMyPe());
-}
-
-void MetaBalancer::checkForNoObj(void *ad) {
-  MetaBalancer *s = (MetaBalancer *) ad;
-  if (!s->ignore_periodic) {
-    s->HandleAdaptiveNoObj();
+// Before the first balancing step: a PE has contributed its first sample.
+// The notice goes up the PE tree, at most once from each PE and not from a PE
+// the request has reached; PE 0 then asks every PE for its report if it has
+// no objects.
+void MetaBalancer::SampleStreamOpen() {
+  if (lbmanager->resumeEpoch() != 0 || stream_open_noted_) return;
+  stream_open_noted_ = true;
+  if (no_obj_requested_) return;
+  if (CkMyPe() == 0) {
+    thisProxy.RequestNoObjReport();
+  } else {
+    thisProxy[CmiSpanTreeParent(CkMyPe())].SampleStreamOpen();
   }
 }
 
-// Called by LBManager to indicate that no objs are there in this processor
-void MetaBalancer::HandleAdaptiveNoObj() {
+// From PE 0: some PE has contributed a sample. A PE that has resumed a step
+// reported at its resume.
+void MetaBalancer::RequestNoObjReport() {
+  no_obj_requested_ = true;
+  if (lbmanager->resumeEpoch() == 0) ReportNoObj();
+}
+
+// On a PE without objects: register with PE 0 and, on the wall-time path,
+// contribute sample 1. Called when a step is resumed, and before the first
+// step when PE 0's request arrives: until then no PE without objects moves
+// its sample index, so the elements of the first iteration all start at -1.
+void MetaBalancer::ReportNoObj() {
 #if CMK_LBDB_ON
+  if (lbmanager->GetObjDataSz() != 0) return;
   if (gpuTriggerOn()) {
     // A PE without objects reports the samples PE 0 asks it for, by index
     // (GpuEmptyReport), starting with the one PE 0 is waiting on when this
     // registration reaches it. Reporting a count of its own instead would
     // follow nothing: the sample stream is keyed by index.
-    if (lbmanager->GetObjDataSz() == 0) thisProxy[0].RegisterNoObjCallback(CkMyPe(), -1);
+    thisProxy[0].RegisterNoObjCallback(CkMyPe(), -1);
     return;
   }
-  if (lbmanager->GetObjDataSz() == 0) {
-    adaptive_struct.finished_iteration_no++;
-    adaptive_struct.lb_iteration_no++;
-    DEBAD(("(%d) --HandleAdaptiveNoObj %d\n", CkMyPe(),
-          adaptive_struct.finished_iteration_no));
-    TriggerAdaptiveReduction();
-    thisProxy[0].RegisterNoObjCallback(CkMyPe(), adaptive_struct.finished_iteration_no);
-  }
+  if (lbmanager->resumeEpoch() == 0 && !no_obj_requested_) return;
+  // Has contributed since the resume, with elements that have left.
+  if (adaptive_struct.finished_iteration_no >= 1) return;
+  adaptive_struct.finished_iteration_no = 1;
+  adaptive_struct.lb_iteration_no = 1;
+  SendEmptySample(1);
+  thisProxy[0].RegisterNoObjCallback(CkMyPe(), 1);
 #endif
 }
 
@@ -1438,8 +1449,9 @@ void MetaBalancer::RegisterNoObjCallback(int index, int iter) {
     lbdb_no_obj_callback.clear();
     lb_in_progress = false;
   }
-  // A PE registers again after every step (ResumeClients) and, under the GPU
-  // trigger, on each departure that empties it; PE 0 keeps one entry per PE,
+  // A PE registers at PE 0's startup request and after every step
+  // (ReportNoObj) and, under the GPU trigger, on each departure that empties
+  // it; PE 0 keeps one entry per PE,
   // so each gets one trigger per iteration. Under the GPU trigger a PE asked
   // twice for one index would also report ahead of the sample stream.
   const bool added =
@@ -1458,7 +1470,7 @@ void MetaBalancer::RegisterNoObjCallback(int index, int iter) {
   // The statistics of iter, which this PE contributed, may already have
   // triggered the others; then trigger it too.
   if (added && iter == no_obj_triggered_iter)
-    thisProxy[index].TriggerAdaptiveReduction();
+    thisProxy[index].TriggerAdaptiveReduction(lbmanager->resumeEpoch(), iter + 1);
 }
 
 // On PE 0: ask every registered PE without objects for its sample of `index`.
@@ -1480,8 +1492,13 @@ void MetaBalancer::GpuEmptyReport(int index) {
 #endif
 }
 
-void MetaBalancer::TriggerAdaptiveReduction() {
+// From PE 0, which has the statistics of index - 1 for resume epoch `epoch`:
+// contribute `index` if this PE has no objects. A trigger for another epoch,
+// or for an index other than this PE's next, is out of date.
+void MetaBalancer::TriggerAdaptiveReduction(int epoch, int index) {
 #if CMK_LBDB_ON
+  if (epoch != lbmanager->resumeEpoch() || index != adaptive_struct.finished_iteration_no + 1)
+    return;
   if (lbmanager->GetObjDataSz() == 0) {
     adaptive_struct.finished_iteration_no++;
     adaptive_struct.lb_iteration_no++;

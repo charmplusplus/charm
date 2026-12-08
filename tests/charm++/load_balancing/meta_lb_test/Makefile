@@ -16,7 +16,8 @@ period_selection.decl.h: period_selection.ci
 	$(CHARMC) period_selection.ci
 
 # The -emptype lines leave one PE without objects, which MetaBalancer handles
-# separately. The model lines have MetaBalancer pick the strategy with its
+# separately; -arrive moves an element onto the PE a step left without objects.
+# The model lines have MetaBalancer pick the strategy with its
 # random forest model (src/ck-ldb/rf_model).
 test: period_selection
 	$(call run, +p1 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly)
@@ -24,6 +25,7 @@ test: period_selection
 	$(call run, +p4 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -steps 3 +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -steps 3 +balancer RotateLB +MetaLB +LBObjOnly +randomized_msgq)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -arrive +balancer RotateLB +MetaLB +LBObjOnly)
 ifeq ($(HAVE_ZLIB),1)
 	$(call run, +p4 ./period_selection -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly)
