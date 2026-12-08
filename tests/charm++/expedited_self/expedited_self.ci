@@ -1,12 +1,10 @@
 mainmodule expedited_self {
-  readonly CProxy_Main mainProxy;
   readonly CProxy_G gProxy;
   readonly CProxy_A aProxy;
 
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void startPhase();
-    entry void report(int kind, int pe, int fastAt, bool inOrder, bool strict);
   };
   chare C {
     entry C();
@@ -21,6 +19,10 @@ mainmodule expedited_self {
     entry [expedited] void fast();
     entry void hold(int sender);
     entry void burst(int target);
+    entry void pollStart(int pe);
+    entry [expedited] void spin();
+    entry [expedited] void stop();
+    entry void sendStop();
   };
   array [1D] A {
     entry A();

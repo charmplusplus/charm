@@ -6,40 +6,60 @@
 // itself and then one [expedited] entry method to itself. The expedited one
 // must run before any of the K, which must run in the order sent.
 //
-// Peer phase: group branch q holds its PE while branch p sends it K ordinary
-// entry methods and then one [expedited] one; all are queued on q when hold
-// returns, and the expedited one must run first. The order is checked only
-// when p and q share a process (q waits until p has sent all of them);
-// messages from another process can reach q's queues one at a time, so there
-// the test only checks that every message arrives.
+// Peer phase (PE 0 and PE 1 in one process): branch 1 holds its PE until
+// branch 0 has sent it K ordinary entry methods and then one [expedited] one,
+// so all are queued on PE 1 when hold returns; the expedited one must run
+// first.
+//
+// Poll phases: branch 0 runs an [expedited] entry method that re-sends itself
+// to PE 0 until a flag is set. Once the loop runs, another PE sends PE 0 an
+// [expedited] message that sets the flag: PE 1 in the same process, then a PE
+// in another process. The loop's self-sends must not keep that message from
+// running.
+//
+// Each object aborts as soon as it sees the wrong order. Phases are separated
+// by quiescence, and a phase that has not ended after WATCHDOG_S seconds
+// aborts, naming the phase.
 //
 // Not meaningful with +randomized_msgq, which ignores [expedited].
 
 #include <atomic>
+#include <cstdint>
 #include <vector>
 #include "expedited_self.decl.h"
 
-CProxy_Main mainProxy;
 CProxy_G gProxy;
 CProxy_A aProxy;
 
 static const int K = 8;  // ordinary messages queued ahead of the expedited one
-enum Kind { KIND_CHARE, KIND_GROUP, KIND_ARRAY, KIND_PEER, NKINDS };
-static const char *kindName[NKINDS] = {"chare", "group", "array", "group from another PE"};
+static const int WATCHDOG_S = 10;
+enum Phase { CHARE, GROUP, ARRAY, PEER, POLL_SAME, POLL_OTHER, NPHASES };
+static const char *phaseName[NPHASES] = {
+    "chare", "group", "array", "group from another PE",
+    "poll stopped from the same process", "poll stopped from another process"};
 
 // Set by the sending branch after its burst, for a target in its process.
 static std::atomic<int> burstSent{0};
 
-// Ordering state of one object; reports to Main once fast and all K ran.
+// The running phase, on PE 0 (Main and the watchdog).
+static int currentPhase = -1;
+// Self-sends of the last poll phase's loop, on PE 0.
+static long spins = 0;
+
+static void watchdog(void *arg, double) {
+  const int p = (int)(intptr_t)arg;
+  if (p == currentPhase)
+    CkAbort("expedited_self: FAIL the %s phase did not end within %d s", phaseName[p], WATCHDOG_S);
+}
+
+// Ordering state of one object.
 struct Tracker {
-  int ran = 0, fastAt = -1;
-  bool inOrder = true, strict = true;
-  int kind = 0;
-  void reset(int k, bool s) {
+  int ran = 0, fastAt = -1, kind = 0;
+  bool inOrder = true;
+  void reset(int k) {
     ran = 0;
     fastAt = -1;
     inOrder = true;
-    strict = s;
     kind = k;
   }
   void plain(int i) {
@@ -48,24 +68,40 @@ struct Tracker {
     check();
   }
   void fast() {
-    if (fastAt >= 0) CkAbort("expedited_self: %s fast() ran twice on PE %d", kindName[kind], CkMyPe());
+    if (fastAt >= 0) CkAbort("expedited_self: %s fast() ran twice on PE %d", phaseName[kind], CkMyPe());
     fastAt = ran;
     check();
   }
   void check() {
-    if (ran == K && fastAt >= 0) mainProxy.report(kind, CkMyPe(), fastAt, inOrder, strict);
+    if (!inOrder)
+      CkAbort("expedited_self: FAIL %s on PE %d: the %d ordinary messages ran out of order",
+              phaseName[kind], CkMyPe(), K);
+    if (fastAt > 0)
+      CkAbort("expedited_self: FAIL %s on PE %d: the expedited message ran after %d of the %d "
+              "ordinary messages queued before it",
+              phaseName[kind], CkMyPe(), fastAt, K);
   }
 };
 
 class Main : public CBase_Main {
-  int phase = 0, replies = 0, expected = 0, failures = 0;
+  int phase = 0;
   std::vector<CProxy_C> chares;
-  std::vector<int> peerTargets;
+
+  static bool applies(int p) {
+    switch (p) {
+      case PEER:
+      case POLL_SAME:
+        return CkNodeSize(0) > 1;
+      case POLL_OTHER:
+        return CkNumNodes() > 1;
+      default:
+        return true;
+    }
+  }
 
  public:
   Main(CkArgMsg *m) {
     delete m;
-    mainProxy = thisProxy;
     for (int pe = 0; pe < CkNumPes(); pe++) {
       CkChareID cid;
       CProxy_C::ckNew(&cid, pe);
@@ -73,75 +109,45 @@ class Main : public CBase_Main {
     }
     gProxy = CProxy_G::ckNew();
     aProxy = CProxy_A::ckNew(2 * CkNumPes());
-    // peers of PE 0: one in its process (order checked), one in another
-    // process (arrival checked)
-    if (CkNodeSize(0) > 1) peerTargets.push_back(1);
-    if (CkNumNodes() > 1) peerTargets.push_back(CkNumPes() - 1);
     CkPrintf("expedited_self: %d PEs in %d processes, K=%d\n", CkNumPes(), CkNumNodes(), K);
     CkStartQD(CkCallback(CkIndex_Main::startPhase(), thisProxy));
   }
 
+  // Runs at quiescence: the previous phase, if any, has ended.
   void startPhase() {
-    replies = 0;
+    if (currentPhase == POLL_SAME || currentPhase == POLL_OTHER)
+      CkPrintf("expedited_self: %s: passed after %ld self-sends\n", phaseName[currentPhase], spins);
+    else if (currentPhase >= 0)
+      CkPrintf("expedited_self: %s: passed\n", phaseName[currentPhase]);
+    while (phase < NPHASES && !applies(phase)) phase++;
+    if (phase == NPHASES) {
+      CkPrintf("expedited_self: PASS\n");
+      CkExit();
+      return;
+    }
+    currentPhase = phase;
+    CcdCallFnAfter(watchdog, (void *)(intptr_t)phase, WATCHDOG_S * 1000.0);
     switch (phase) {
-      case KIND_CHARE:
-        expected = CkNumPes();
+      case CHARE:
         for (auto &c : chares) c.start();
         break;
-      case KIND_GROUP:
-        expected = CkNumPes();
+      case GROUP:
         gProxy.start();
         break;
-      case KIND_ARRAY:
-        expected = 2 * CkNumPes();
+      case ARRAY:
         aProxy.start();
         break;
-      case KIND_PEER:
-        if (!peerTargets.empty()) {
-          expected = 1;
-          gProxy[peerTargets[0]].hold(0);
-          break;
-        }
-        [[fallthrough]];  // one PE: no peer to test
-      default:
-        if (failures) CkAbort("expedited_self: %d failures", failures);
-        CkPrintf("expedited_self: PASS\n");
-        CkExit();
-    }
-  }
-
-  void report(int kind, int pe, int fastAt, bool inOrder, bool strict) {
-    if (!inOrder) {
-      CkPrintf("expedited_self: FAIL %s on PE %d: the %d ordinary messages ran out of order\n",
-               kindName[kind], pe, K);
-      failures++;
-    }
-    if (fastAt != 0) {
-      if (strict) {
-        CkPrintf("expedited_self: FAIL %s on PE %d: the expedited message ran after %d of the %d "
-                 "ordinary messages queued before it\n",
-                 kindName[kind], pe, fastAt, K);
-        failures++;
-      } else {
-        CkPrintf("expedited_self: note: %s on PE %d (another process): expedited ran after %d of %d\n",
-                 kindName[kind], pe, fastAt, K);
-      }
-    }
-    if (++replies < expected) return;
-    if (kind == KIND_PEER)
-      CkPrintf("expedited_self: %s: PE 0 to PE %d checked\n", kindName[kind], pe);
-    else
-      CkPrintf("expedited_self: %s: %d objects checked\n", kindName[kind], expected);
-    if (kind == KIND_PEER) {
-      peerTargets.erase(peerTargets.begin());
-      if (!peerTargets.empty()) {
-        replies = 0;
-        gProxy[peerTargets[0]].hold(0);
-        return;
-      }
+      case PEER:
+        gProxy[1].hold(0);
+        break;
+      case POLL_SAME:
+        gProxy[0].pollStart(1);
+        break;
+      case POLL_OTHER:
+        gProxy[0].pollStart(CkNumPes() - 1);
+        break;
     }
     phase++;
-    // the next phase starts once this one's messages are all gone
     CkStartQD(CkCallback(CkIndex_Main::startPhase(), thisProxy));
   }
 };
@@ -152,7 +158,7 @@ class C : public CBase_C {
  public:
   C() {}
   void start() {
-    t.reset(KIND_CHARE, true);
+    t.reset(CHARE);
     for (int i = 0; i < K; i++) thisProxy.plain(i);
     thisProxy.fast();
   }
@@ -162,11 +168,13 @@ class C : public CBase_C {
 
 class G : public CBase_G {
   Tracker t;
+  bool stopped = false;
+  int stopper = -1;
 
  public:
   G() {}
   void start() {
-    t.reset(KIND_GROUP, true);
+    t.reset(GROUP);
     for (int i = 0; i < K; i++) thisProxy[CkMyPe()].plain(i);
     thisProxy[CkMyPe()].fast();
   }
@@ -175,18 +183,10 @@ class G : public CBase_G {
 
   // peer phase, on the target q
   void hold(int sender) {
-    const bool sameProcess = CkNodeOf(sender) == CkMyNode();
-    t.reset(KIND_PEER, sameProcess);
+    t.reset(PEER);
     burstSent.store(0);
     thisProxy[sender].burst(CkMyPe());
-    double start = CkWallTimer();
-    if (sameProcess) {
-      while (burstSent.load(std::memory_order_acquire) == 0) {
-        if (CkWallTimer() - start > 30.0) CkAbort("expedited_self: PE %d never sent its burst", sender);
-      }
-    } else {
-      while (CkWallTimer() - start < 0.05) {
-      }
+    while (burstSent.load(std::memory_order_acquire) == 0) {
     }
   }
   // peer phase, on the sender p
@@ -195,6 +195,22 @@ class G : public CBase_G {
     thisProxy[target].fast();
     burstSent.store(1, std::memory_order_release);
   }
+
+  // poll phases, on PE 0
+  void pollStart(int pe) {
+    stopped = false;
+    spins = 0;
+    stopper = pe;
+    thisProxy[CkMyPe()].spin();
+  }
+  void spin() {
+    if (stopped) return;
+    if (spins++ == 0) thisProxy[stopper].sendStop();  // the loop is running
+    thisProxy[CkMyPe()].spin();
+  }
+  void stop() { stopped = true; }
+  // poll phases, on the stopper
+  void sendStop() { thisProxy[0].stop(); }
 };
 
 class A : public CBase_A {
@@ -204,7 +220,7 @@ class A : public CBase_A {
   A() {}
   A(CkMigrateMessage *m) : CBase_A(m) {}
   void start() {
-    t.reset(KIND_ARRAY, true);
+    t.reset(ARRAY);
     for (int i = 0; i < K; i++) thisProxy[thisIndex].plain(i);
     thisProxy[thisIndex].fast();
   }
