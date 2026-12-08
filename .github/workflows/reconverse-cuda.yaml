@@ -326,6 +326,11 @@ jobs:
         run: |
           make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/d2dtest \
             GPU=cuda CUDATOOLKIT_HOME=${{ matrix.cuda_home }} OPTS="-g"
+      - name: gpuload compiles
+        # The per-object device-time test (#4431).
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/gpuload \
+            GPU=cuda CUDATOOLKIT_HOME=${{ matrix.cuda_home }} OPTS="-g"
       - name: gpumigrate compiles
         # PUPMode::DEVICE plus the nocopydevice entry method the migration
         # payload travels on.

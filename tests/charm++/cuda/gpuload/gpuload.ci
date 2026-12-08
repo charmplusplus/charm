@@ -1,0 +1,29 @@
+mainmodule gpuload {
+  extern module GpuLoadLB;
+
+  readonly CProxy_Main mainProxy;
+  readonly int numElements;
+  readonly int numSteps;
+  readonly int numRounds;
+  readonly double unitMs;
+  readonly int declareIndex;
+  readonly double tolerance;
+  readonly int expectUnmeasured;
+  readonly int rateIters;
+  readonly int rateKernel;
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry [reductiontarget] void ready();
+    entry void report(int round, int index, CmiUInt8 objId, double deviceSeconds, int pe,
+                      int process, int host, int n, char busId[n]);
+    entry [reductiontarget] void rateDone();
+  };
+
+  array [1D] Worker {
+    entry Worker();
+    entry void run();
+    entry void rateBegin();
+    entry void tick();
+  };
+};

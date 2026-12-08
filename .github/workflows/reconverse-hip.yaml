@@ -236,6 +236,12 @@ jobs:
         run: |
           make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/gpumigrate \
             OPTS="-g"
+      - name: gpuload compiles
+        # The per-object device-time test (#4431); gpuload.cu through hipcc
+        # for the MI250X.
+        run: |
+          make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/gpuload \
+            GPU=hip HIP_ARCH=gfx90a OPTS="-g"
       - name: migmanifest compiles
         # The device manifest, the device pool's arena receive and the
         # migration admission check, which test CMK_GPU.

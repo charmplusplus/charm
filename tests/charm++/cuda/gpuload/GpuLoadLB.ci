@@ -1,0 +1,10 @@
+module GpuLoadLB {
+
+extern module CentralLB;
+initnode void lbinit(void);
+
+group [migratable] GpuLoadLB : CentralLB {
+  entry void GpuLoadLB(const CkLBOptions &);
+};
+
+};
