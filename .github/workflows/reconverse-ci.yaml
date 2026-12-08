@@ -85,7 +85,8 @@ env:
   # origins on one PE, several PEs and, in the 2-process step, two processes.
   # array_destroy_qd: quiescence after a whole-array destroy (#4399): messages
   # for the destroyed groups are dropped, and an insert made before the array's
-  # branch exists on a PE is performed when the branch is created.
+  # branch exists on a PE runs after the branch is created, once startup has
+  # finished on the PE.
   TEST_DIRS: >-
     tests/charm++/megatest
     tests/charm++/simplearrayhello

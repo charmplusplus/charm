@@ -6,7 +6,7 @@ mainmodule array_destroy_qd {
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void earlyIssued(int pe, bool absent);
-    entry void earlyCreated(int idx, int pe, int from);
+    entry void earlyCreated(int idx, int pe, int from, bool laterGroupAbsent);
     entry void earlyHello(int idx, int pe, int from);
     entry void earlyQuiet();
     entry void created();
@@ -22,7 +22,7 @@ mainmodule array_destroy_qd {
   };
 
   // Part 0: inserted from a group constructor that runs before the array
-  // branch exists on the PE.
+  // branch exists on the PE; Inserter is created after the array.
   group EarlyInserter {
     entry EarlyInserter();
   };

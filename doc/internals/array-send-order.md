@@ -55,38 +55,37 @@ The send (entry index, message, element index, options) or the insert
 (constructor entry index, constructor message, element index, proposed PE)
 goes into a per-PE table keyed by the manager's group id
 (`deferredArraySends`, ckarray.C). `CkCreateLocalGroup` calls
-`_ckArrayFlushDeferredSends` after the new group is ready, and every held
-send or insert for that group id is re-issued, through `CkSendMsgArray` or
-`ckInsertIdx`, in the order it was held. A held inline send
-(`CkSendMsgArrayInline`, or `ckSend` with `CK_MSG_INLINE`) is re-issued as a
-queued send, since there was no manager to deliver inline to when it was
-called.
+`_ckArrayFlushDeferredSends` after the new group is ready. The flush
+re-issues every held send for that group id through `CkSendMsgArray`, in the
+order it was held. A held inline send (`CkSendMsgArrayInline`, or `ckSend`
+with `CK_MSG_INLINE`) is re-issued as a queued send, since there was no
+manager to deliver inline to when it was called.
 
-A held insert is therefore performed inside the handler that creates the
-array's branch. When the element is placed on this PE (the PE given to
-`insert()`, else `CkArray::findInitialHostPe`'s choice), its constructor runs
-there too, because `insertElement` is `[inline]`. At startup on a PE other
-than 0 that handler is `_processBufferedBocInits` (src/ck-core/init.C), which
-creates the groups the main chare created, in creation order, before startup
-has finished on the PE. Such an element constructor has the limits of a group
-constructor or a `ckNew(n)` initial element's constructor there:
+The flush does not perform a held insert. It queues it on this PE as a
+Converse message (`CkInsertIdxMsg`, at the back of the scheduler queue), and
+the message's handler, `ckInsertIdxHandler`, calls `ckInsertIdx` on a later
+scheduler turn. So a held send is issued before the inserts held with it; a
+send to an element whose insert has not run yet waits until the element's
+location is known, as any send to an element not inserted yet does.
 
-- A group created after the array has no branch on the PE yet:
-  `ckLocalBranch()` returns NULL.
-- It should not create a group or an array (an array creates groups).
-  `_charmEpoch` is still 0 (it becomes 1 after `_processBufferedBocInits`
-  returns), so the creation message carries epoch 0. A PE of another process
-  that has not finished startup takes an epoch-0 creation in `_initHandler`
-  for one of the main chare's groups: it counts it toward the startup
-  messages it waits for and stores it in `_bocInitVec` at the group's index,
-  which is negative for a group created on a PE other than 0. Within the
-  creating process this cannot happen, since every PE there has passed the
-  node barriers in `_initDone`.
+Queuing the insert makes its element's constructor run after the handler
+that created the branch has returned. When the element is placed on this PE
+(the PE given to `insert()`, else `CkArray::findInitialHostPe`'s choice), the
+constructor would otherwise run inside that handler, because
+`insertElement` is `[inline]`. At startup on a PE other than 0 that handler
+is `_processBufferedBocInits` (src/ck-core/init.C), which creates the groups
+the main chare created, in creation order. The queued insert runs after
+`_initDone` has set `_charmEpoch` to 1, so every group the main chare created
+has a branch on the PE and the constructor runs as any entry method does
+after startup.
 
 If the array was already destroyed on the sending PE (its group-table entry
 is ready, as above), `deferArraySend` frees the message instead of holding
 it: a send or insert to an array already destroyed on this PE is a program
-error, and no flush would ever come for it.
+error, and no flush would ever come for it. A queued insert whose array is
+destroyed on the PE before its handler runs takes the same path:
+`ckInsertIdx` finds no branch, and `deferArraySend` frees the constructor
+message.
 
 The table is per PE and keyed by group id. A group creation costs one hash
 lookup in it, and nothing else.
@@ -102,9 +101,12 @@ The manager's creation message is counted by `_createGroup`, with one
 `create(CkNumPes())` for the broadcast copies and the creating PE's own copy,
 and is unprocessed on this PE for as long as the send or insert is held; the
 flush runs inside the handler that processes that message, before control
-returns to the scheduler. So at every point where a
-quiescence sample can be taken, either the creation message or the re-issued
-send or insert is counted as outstanding.
+returns to the scheduler. The flush counts each insert it queues
+(`QdCreate(1)`), and `ckInsertIdxHandler` counts it processed (`QdProcess(1)`)
+in the same handler call in which `ckInsertIdx` counts the `insertElement`
+message. So at every point where a quiescence sample can be taken, the
+creation message, the re-issued send, the queued insert or its
+`insertElement` message is counted as outstanding.
 
 A held send or insert waits only until the creation broadcast is processed on
 its PE, and the flush is unconditional then. The exception is an array whose
@@ -115,14 +117,15 @@ counted, quiescence still completes.
 ## Where in the source
 
 - src/ck-core/ckarray.C: `DeferredArraySend`, `deferArraySend`,
-  `_ckArrayFlushDeferredSends`, `CkSendMsgArray`, `CkSendMsgArrayInline`,
+  `_ckArrayFlushDeferredSends`, `CkInsertIdxMsg`, `queueHeldInsert`,
+  `ckInsertIdxHandler`, `CkSendMsgArray`, `CkSendMsgArrayInline`,
   `CProxyElement_ArrayBase::ckSend`, `CProxy_ArrayBase::ckInsertIdx`,
   `CkArray::sendMsg`.
 - src/ck-core/ck.C: `CkCreateLocalGroup` (calls the flush after
   `CkReadyEntry`), `_lookupGroupAndBufferIfNotThere`, `isGroupDepUnsatisfied`,
   `_processArrayEltMsg`, `_prepareOutgoingArrayMsg` (quiescence count),
   `_createGroup`, `_createNodeGroup`.
-- src/ck-core/init.C: `_processBufferedBocInits`, `_initHandler`, `_initDone`
-  (startup on a PE other than 0).
+- src/ck-core/init.C: `_processBufferedBocInits`, `_initDone` (startup on a
+  PE other than 0).
 - contrib/reconverse/README.md, "Messages to one destination can be
   reordered", for the delivery-order property this design allows for.

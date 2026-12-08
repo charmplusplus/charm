@@ -248,6 +248,43 @@ static void deferArraySend(int entryIndex, void* msg, CkArrayID aID,
       DeferredArraySend{entryIndex, msg, idx, opts, insert, onPe});
 }
 
+// A held insert, queued on this PE by the flush and performed by
+// ckInsertIdxHandler on a later scheduler turn, so that its element's constructor
+// runs after the handler that created the branch. Counted for quiescence from the
+// flush to the handler.
+struct CkInsertIdxMsg
+{
+  char core[CmiReservedHeaderSize];
+  CkArrayIndex idx;
+  CkArrayMessage* m;
+  int ctor;
+  int onPe;
+  CkArrayID aid;
+};
+static int ckInsertIdxHdl;
+
+static void ckInsertIdxHandler(void* m)
+{
+  CkInsertIdxMsg* msg = (CkInsertIdxMsg*)m;
+  QdProcess(1);
+  // If the array was destroyed on this PE since the flush, deferArraySend frees msg->m.
+  CProxy_ArrayBase(msg->aid).ckInsertIdx(msg->m, msg->ctor, msg->onPe, msg->idx);
+  CmiFree(msg);
+}
+
+static void queueHeldInsert(const DeferredArraySend& s, CkArrayID aid)
+{
+  CkInsertIdxMsg* msg = (CkInsertIdxMsg*)CmiAlloc(sizeof(CkInsertIdxMsg));
+  msg->idx = s.idx;
+  msg->m = (CkArrayMessage*)s.msg;
+  msg->ctor = s.entryIndex;
+  msg->onPe = s.onPe;
+  msg->aid = aid;
+  CmiSetHandler(msg, ckInsertIdxHdl);
+  QdCreate(1);
+  CsdEnqueueGeneral(msg, CQS_QUEUEING_FIFO, 0, 0);
+}
+
 void ArrayElement::initBasics(void)
 {
 #if CMK_OUT_OF_CORE
@@ -896,6 +933,7 @@ void _ckArrayInit(void)
   CkDisableTracing(CkIndex_CkLocMgr::immigrate(0));
   // by default anytime migration is allowed
   CmiAssignOnce(&ckArrayCreationHdl, CkRegisterHandler(CkCreateArrayAsync));
+  CmiAssignOnce(&ckInsertIdxHdl, CkRegisterHandler(ckInsertIdxHandler));
 }
 
 CkArray::CkArray(CkArrayOptions&& opts, CkMarshalledMessage&& initMsg)
@@ -1354,8 +1392,7 @@ void _ckArrayFlushDeferredSends(CkGroupID mgr)
   for (const DeferredArraySend& s : sends)
   {
     if (s.insert)
-      CProxy_ArrayBase(CkArrayID(mgr))
-          .ckInsertIdx((CkArrayMessage*)s.msg, s.entryIndex, s.onPe, s.idx);
+      queueHeldInsert(s, CkArrayID(mgr));
     else
       CkSendMsgArray(s.entryIndex, s.msg, CkArrayID(mgr), s.idx, s.opts);
   }
