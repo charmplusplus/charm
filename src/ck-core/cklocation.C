@@ -1777,7 +1777,6 @@ void CkMigratable::commonInit(void)
   lbIterNo = 0;
   lbStepBlocked = false;
   lbStepBlockedWait = 1;
-  metaLBStreamJoinedPe = -1;
   atsync_iteration = -1;
   metaLBArrivalEpoch = -1;
   metaLBAhead = false;
@@ -2206,20 +2205,7 @@ void CkMigratable::sampleMetaLBLoad()
       // is about to open is the first it owes.
       atsync_iteration = myRec->getMetaBalancer()->get_iteration();
       myRec->getMetaBalancer()->AdjustCountForNewContributor(atsync_iteration);
-      metaLBStreamJoinedPe = CkMyPe();
     }
-  }
-  else if (_lb_args.metaLbGpuTrigger() && metaLBStreamJoinedPe != CkMyPe())
-  {
-    // Arrived from another PE, carrying that PE's sample index. Streams
-    // advance per PE, so the index can already be behind this one; join where
-    // this PE is, and credit its open samples for a contributor they were not
-    // counting, exactly as for a new element. The source's stream let go of
-    // the element when it was destroyed there (~CkMigratable).
-    const int here = myRec->getMetaBalancer()->get_iteration();
-    if (atsync_iteration < here) atsync_iteration = here;
-    myRec->getMetaBalancer()->AdjustCountForNewContributor(atsync_iteration);
-    metaLBStreamJoinedPe = CkMyPe();
   }
 
   atsync_iteration++;

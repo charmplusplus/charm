@@ -21,12 +21,12 @@ Balancing Chare Arrays".
 | `lbWaitEpoch` | `LBManager::resumeEpoch()` when it joined |
 | `lbResumedEpoch` | `resumeEpoch()` when its last step ended here, or -1 |
 | `lbMeasurementClosed` | its measurement window is closed (below) |
-| `lbStepSeen`, `lbIterNo`, `lbStepBlocked`, `lbStepBlockedWait`, `metaLBStreamJoinedPe` | GPU trigger state (below) |
+| `lbStepSeen`, `lbIterNo`, `lbStepBlocked`, `lbStepBlockedWait` | GPU trigger state (below) |
 | `atsync_iteration` | MetaBalancer's sample count (below) |
 | `metaLBArrivalEpoch`, `metaLBAhead` | wall-time MetaBalancer state of an arrival (below) |
 
-All but `metaLBStreamJoinedPe`, `metaLBArrivalEpoch` and `metaLBAhead` are
-pupped on migration (not on checkpoint, like the barrier epoch).
+All but `metaLBArrivalEpoch` and `metaLBAhead` are pupped on migration (not on
+checkpoint, like the barrier epoch).
 
 `AtSyncStart()` (`lbStart(wait, split=true)`) returns `Continue` when no
 balancer is listening or no step is due, `Blocked` when MetaBalancer stops the
@@ -290,9 +290,9 @@ object count, as `AdjustCountForDeadContributor` does for a departure. No
 element contributes index 0, so both start at 1 (`firstOpenIndex`) even while
 nothing has finished.
 
-An element joins its PE's sample stream at its first sample, and at its first
-sample after arriving on another PE (`metaLBStreamJoinedPe`); the source's
-stream lets it go in `~CkMigratable`. The stream is not reset at a step's
+An element joins its PE's sample stream at its first sample, also after
+arriving from another PE (its count is -1 on arrival); the source's stream
+lets it go in `~CkMigratable`. The stream is not reset at a step's
 resume. The wall-time path keeps its reduction (`lbDataCollection`, with a
 device tail in the payload) and its old stream handling.
 

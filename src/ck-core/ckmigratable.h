@@ -56,14 +56,11 @@ private:
   // counter. lbStepBlocked: AtSyncStart stopped the element at the tentative
   // floor while the count was being agreed; released by recvLBPeriod, which
   // joins it with lbStepBlockedWait, the waitForMigration of that AtSyncStart.
-  // metaLBStreamJoinedPe: the PE whose sample stream this element has joined,
-  // or -1; an element that arrives on another PE joins that PE's stream at
-  // its next sample. All but the last are pupped.
+  // All are pupped.
   int lbStepSeen;
   int lbIterNo;
   bool lbStepBlocked;
   int lbStepBlockedWait;
-  int metaLBStreamJoinedPe;
 protected:
   bool usesAtSync;//You must set this in the constructor to use AtSync().
   bool usesAutoMeasure; //You must set this to use auto lb instrumentation.
