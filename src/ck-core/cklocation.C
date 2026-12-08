@@ -5242,7 +5242,8 @@ void CkLocMgr::requestArrival(CmiUInt8 id, int size, int srcPe, int n, CmiUInt8*
   admitArrivals();
 }
 
-// The admitted element has unpacked and run ckJustMigrated, served from its
+// The admitted element has unpacked and, unless it waits for zerocopy gets
+// (then this runs right after the unpack), run ckJustMigrated, served from its
 // arrival set. Whatever it did not take -- everything, for an element that
 // rebound its buffers into the arena -- goes back to the pool, where a held
 // arrival may fit now.
