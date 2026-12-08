@@ -15,10 +15,12 @@
  * their lowest max load, or, if none does, the one that moves fewest.
  * Outside the search +LBPercentMovesAllowed has no effect.
  *
- * With +LBEvacuateOnly (or setEvacuateOnly), a step in which some PE is
- * unavailable only moves the objects off the unavailable PEs, heaviest first,
- * each to the least loaded available PE (where device time binds, the least
- * loaded PE of the lightest GPU group); the other objects stay.
+ * With +LBEvacuateOnly, a step in which some PE is unavailable only moves the
+ * objects off the unavailable PEs, heaviest first, each to the least loaded
+ * available PE (where device time binds, the least loaded PE of the lightest
+ * GPU group); the other objects stay. The flag is per process
+ * (_lb_args.evacuateOnly()) and must be set in every process. An availability
+ * vector written during a step takes effect at the next step.
  *
  * The load balanced is the dimension that binds the step (LBLoadDim.h): host
  * time per PE, or, on a GPU build where device time binds, device time per
@@ -45,7 +47,6 @@ public:
   void receiveSolutions(CkReductionMsg *msg);
   void receiveTotalTime(double time);
   void setMigrationTolerance(float tol) { migrationTolerance = tol; }
-  void setEvacuateOnly(bool on) { evacuateOnly = on; }
 
 private:
   bool QueryBalanceNow(int step) { return true; }
@@ -97,9 +98,6 @@ private:
   // This step balances device time across GPU groups rather than host time
   // across PEs (LBLoadDim.h; never on a build without a GPU).
   bool deviceDim;
-  bool evacuateOnly;
-  // This PE computed this step's evacuation; receiveSolutions applies it.
-  bool evacuated;
 
 #if __DEBUG_GREEDY_REFINE_
   void dumpObjLoads(std::vector<GObj> &objs);

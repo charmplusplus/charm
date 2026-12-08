@@ -189,8 +189,7 @@ static void lbinit()
 }
 
 GreedyRefineCentralLB::GreedyRefineCentralLB(const CkLBOptions &opt)
-    : CBase_GreedyRefineCentralLB(opt), migrationTolerance(1.0),
-      evacuateOnly(_lb_args.evacuateOnly()), evacuated(false)
+    : CBase_GreedyRefineCentralLB(opt), migrationTolerance(1.0)
 {
   lbname = "GreedyRefineCentralLB";
   if ((CkMyPe() == 0) && !quietModeRequested)
@@ -205,8 +204,7 @@ GreedyRefineCentralLB::GreedyRefineCentralLB(const CkLBOptions &opt)
 }
 
 GreedyRefineCentralLB::GreedyRefineCentralLB(CkMigrateMessage *m)
-    : CBase_GreedyRefineCentralLB(m), migrationTolerance(1.0),
-      evacuateOnly(_lb_args.evacuateOnly()), evacuated(false) {
+    : CBase_GreedyRefineCentralLB(m), migrationTolerance(1.0) {
   lbname = "GreedyRefineCentralLB";
   if (_lb_args.percentMovesAllowed() < 100)
     migrationTolerance = float(_lb_args.percentMovesAllowed())/100.0;
@@ -480,8 +478,7 @@ void GreedyRefineCentralLB::work(LDStats *stats)
   // the normal path. Only the decision PE computes it; in the search the
   // others send no candidate.
   bool stayAll = false;
-  evacuated = false;
-  if (evacuateOnly)
+  if (_lb_args.evacuateOnly())
     for (int pe = 0; pe < n_pes; pe++)
       if (!stats->procs[pe].available) stayAll = true;
   if (stayAll) {
@@ -489,7 +486,6 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       sendSolution(-1, -1);
       return;
     }
-    evacuated = true;
     // A non-migratable object on an unavailable PE (fillData would abort):
     // nothing moves this step.
     for (int i = 0; i < (int)stats->objData.size(); i++) {
@@ -819,14 +815,6 @@ void GreedyRefineCentralLB::receiveSolutions(CkReductionMsg *msg)
   float highest_max_load = 0;         // highest max load of all solutions
   int lowestMigrations = INT_MAX;     // lowest num migrations of all solutions
   const GreedyRefineCentralLB::Solution *bestSol = NULL; // best solution
-
-  // This PE evacuated: its solution is applied whatever the others sent (a PE
-  // that did not see evacuate-only set ran the search).
-  if (evacuated) {
-    delete msg;
-    thisProxy[CkMyPe()].ApplyDecision();
-    return;
-  }
 
   // first pass. Will record solution with lowest migrations as the best, in case
   // there is no feasible solution
