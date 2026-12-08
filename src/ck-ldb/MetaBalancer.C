@@ -429,29 +429,17 @@ void MetaBalancer::AdjustCountForDeadContributor(int it_n) {
 
 // An element is leaving this PE (migrateMe, a step's move, deletion), whether
 // or not it ever joined the sample stream; it is still counted here. If it was
-// the last one, the PE reports as an empty PE from now on, or PE 0 waits for
-// its samples until an object arrives. Under the GPU trigger registering also
-// asks it for the index PE 0 is waiting on now, which covers a report dropped
-// earlier while an element that never sampled was here (GpuEmptyReport). On
-// the wall-time path it registers with the last index it contributed, as
-// ReportNoObj does, contributing index 1 first if it has none in this epoch;
-// during a step it reports at its resume instead (ResumeClients).
+// the last one, the PE reports as an empty PE from now on (ReportEmpty), or PE
+// 0 waits for its samples until an object arrives. Under the GPU trigger this
+// also asks it for the index PE 0 is waiting on now, which covers a report
+// dropped earlier while an element that never sampled was here
+// (GpuEmptyReport). On the wall-time path a PE emptied during a step reports at
+// its resume instead (ResumeClients).
 void MetaBalancer::NoteDeparture() {
 #if CMK_LBDB_ON
+  if (!gpuTriggerOn() && CkSyncBarrier::object()->stepInFlight()) return;
   if (lbmanager->GetObjDataSz() > 1) return;
-  if (gpuTriggerOn()) {
-    thisProxy[0].RegisterNoObjCallback(CkMyPe(), -1);
-    return;
-  }
-  if (CkSyncBarrier::object()->stepInFlight()) return;
-  if (adaptive_struct.finished_iteration_no < 1) {
-    // Before the first step PE 0's request reaches it (ReportNoObj).
-    if (lbmanager->resumeEpoch() == 0 && !no_obj_requested_) return;
-    adaptive_struct.finished_iteration_no = 1;
-    adaptive_struct.lb_iteration_no = 1;
-    SendEmptySample(1);
-  }
-  thisProxy[0].RegisterNoObjCallback(CkMyPe(), adaptive_struct.finished_iteration_no);
+  ReportEmpty();
 #endif
 }
 
@@ -926,8 +914,9 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
       adaptive_struct.final_lb_period == iteration_n && !adaptive_struct.in_progress;
 
   // PEs with no objects contribute to the next iteration's reduction, unless
-  // this iteration balances.
-  if (!step_now) {
+  // this iteration balances or no PE had an object (the elements are gone:
+  // empty samples would only feed each other).
+  if (!step_now && total_objs > 0) {
     if (adaptive_struct.in_progress) {
       no_obj_trigger_held = true;
     } else {
@@ -1443,21 +1432,32 @@ void MetaBalancer::RequestNoObjReport() {
 void MetaBalancer::ReportNoObj() {
 #if CMK_LBDB_ON
   if (lbmanager->GetObjDataSz() != 0) return;
+  ReportEmpty();
+#endif
+}
+
+// This PE has, or is about to have, no objects. Under the GPU trigger it
+// reports the samples PE 0 asks it for, by index (GpuEmptyReport), starting
+// with the one PE 0 is waiting on when this registration reaches it; a count
+// of its own would follow nothing, since the sample stream is keyed by index.
+// On the wall-time path it registers with the last index it contributed,
+// after contributing index 1 empty if it has none in this epoch (before the
+// first step, only once PE 0's request has reached it). A PE that registers
+// again (its elements came and left) is triggered again at most for an index
+// it has passed, which TriggerAdaptiveReduction ignores.
+void MetaBalancer::ReportEmpty() {
+#if CMK_LBDB_ON
   if (gpuTriggerOn()) {
-    // A PE without objects reports the samples PE 0 asks it for, by index
-    // (GpuEmptyReport), starting with the one PE 0 is waiting on when this
-    // registration reaches it. Reporting a count of its own instead would
-    // follow nothing: the sample stream is keyed by index.
     thisProxy[0].RegisterNoObjCallback(CkMyPe(), -1);
     return;
   }
-  if (lbmanager->resumeEpoch() == 0 && !no_obj_requested_) return;
-  // Has contributed since the resume, with elements that have left.
-  if (adaptive_struct.finished_iteration_no >= 1) return;
-  adaptive_struct.finished_iteration_no = 1;
-  adaptive_struct.lb_iteration_no = 1;
-  SendEmptySample(1);
-  thisProxy[0].RegisterNoObjCallback(CkMyPe(), 1);
+  if (adaptive_struct.finished_iteration_no < 1) {
+    if (lbmanager->resumeEpoch() == 0 && !no_obj_requested_) return;
+    adaptive_struct.finished_iteration_no = 1;
+    adaptive_struct.lb_iteration_no = 1;
+    SendEmptySample(1);
+  }
+  thisProxy[0].RegisterNoObjCallback(CkMyPe(), adaptive_struct.finished_iteration_no);
 #endif
 }
 

@@ -71,7 +71,9 @@ also leaves joined an element whose move this step ordered, with
 for the kick their completion posted (`CkLocRec::orderedMoveWaiting`,
 `pendingMigrateTo`, `resumePosted`): handed back on the
 source, the element would run on before a move made for a stopped element left.
-It is handed back where it lands. Holding the PE's resume instead could stop
+It is handed back where it lands; on MetaBalancer's wall-time path its count
+is set to -1 there, since the PE's resume has reset the indices it counted.
+Holding the PE's resume instead could stop
 two PEs for good: a put waiting for credit holds its sender until the receiving
 application frees its buffer.
 
@@ -317,18 +319,25 @@ index 1 empty and registers with PE 0 (`ReportNoObj` ->
 
 After `ReceiveMinStats(i)` that starts no step, PE 0 triggers the registered
 PEs (`TriggerNoObjPes(i)` -> `TriggerAdaptiveReduction(epoch, i + 1)`); one
-that still has no objects contributes index i + 1. A registration that carries
+that still has no objects contributes index i + 1. PE 0 sends no trigger after
+an index that no PE contributed with objects (`SUM_OBJ_COUNT` is 0): once every
+element is gone (an array destroyed, an in-memory rollback) the empty
+contributions would otherwise keep each other going. The stream then stops
+there; an element that later samples on its own after such an index, with no
+other element left, is not followed by the PEs without objects. A registration that carries
 the iteration just triggered is triggered on arrival. A PE ignores a trigger
 whose epoch is not its own or whose index is not the one after its last
 contribution.
 
 On the wall-time path a PE whose last object leaves in mid-epoch
-(`NoteDeparture`, from `~CkMigratable`) registers with the last index it
-contributed, after contributing index 1 empty if it has none in this epoch
-(before the first step, only once PE 0's request has reached it; during a step
-it reports at its resume instead). PE 0 triggers a registration that carries
-the iteration just triggered also when the PE is listed already: it may have
-had an object when the trigger reached it.
+(`NoteDeparture`, from `~CkMigratable`) reports as `ReportNoObj` does
+(`ReportEmpty`): it registers with the last index it contributed, after
+contributing index 1 empty if it has none in this epoch (before the first
+step, only once PE 0's request has reached it). During a step it reports at
+its resume instead. PE 0 triggers a registration that carries the iteration
+just triggered also when the PE is listed already: it may have had an object
+when the trigger reached it. A PE that registers twice for one index is
+triggered at most once more for it, and ignores that trigger.
 
 ## MetaBalancer: where an element starts
 
@@ -342,6 +351,11 @@ for the indices up to its count that are still open there, so they can close
 without it, and the PE's highest index (`get_iteration()`) becomes at least its
 count.
 
+A new element starts at its PE's index (below), and records the PE's resume
+epoch in `lbResumedEpoch`: its count belongs to that epoch, and a resume the
+PE is running when the element is created (one made inside another element's
+`ResumeFromSync`) does not resume it.
+
 An element that migrates carries its count (`CkMigratable::pup`), and its
 destination places it when the unpack is done (`metaLBJoinOnUnpack`), by the
 epoch the element last resumed (`lbResumedEpoch`, -1 read as 0) against the
@@ -351,7 +365,7 @@ destination's `resumeEpoch()`:
 |---|---|---|
 | same | carried | at once |
 | element's is older (moved by a step, or across one) | -1; `lbResumedEpoch` becomes the destination's | none |
-| element's is newer (the destination has not resumed that step) | carried (`metaLBAhead`) | at the destination's resume of that step, which does not resume the element again (`ResumeFromSyncHelper`); until then its samples are not added |
+| element's is newer (the destination has not resumed that step) | carried (`metaLBAhead`) | at the destination's resume of that step, which does not resume the element again (`ResumeFromSyncHelper`); until then its samples are not added and its `AtSync` does not stop it, since the destination's period is the finished step's |
 
 The destination may have closed indices the element has not sampled (a PE
 without objects contributes them empty; a PE with objects closes an index the

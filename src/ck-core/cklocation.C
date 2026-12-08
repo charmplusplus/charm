@@ -1795,14 +1795,17 @@ CkMigratable::CkMigratable(void)
   DEBC((AA "In CkMigratable constructor\n" AB));
   commonInit();
 #if CMK_LBDB_ON
-  // A new element starts at its PE's sample index on the wall-time path. Under
-  // the GPU trigger it joins its PE's sample stream at its first sample
+  // A new element starts at its PE's sample index on the wall-time path, a
+  // count of this resume epoch, which a move carries (metaLBJoinOnUnpack). A
+  // step this PE is resuming now does not resume it (ResumeFromSyncHelper).
+  // Under the GPU trigger it joins its PE's sample stream at its first sample
   // (sampleMetaLBLoad): joining records the index it will first contribute
   // to, which is true only of the instant it is done.
   if (_lb_args.metaLbOn() && !_lb_args.metaLbGpuTrigger())
   {
     atsync_iteration = myRec->getMetaBalancer()->get_iteration();
     myRec->getMetaBalancer()->AdjustCountForNewContributor(atsync_iteration);
+    lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
   }
 #endif
 }
@@ -2367,6 +2370,9 @@ CkMigratable::AtSyncStatus CkMigratable::lbStart(int waitForMigration, bool spli
     ckFinishConstruction();
     recordLBSizes();
     sampleMetaLBLoad();
+    // This PE has not resumed the step the element has: its period is the
+    // finished step's.
+    if (metaLBAhead) return AtSyncStatus::Continue;
 
     bool is_tentative;
     if (atsync_iteration <
@@ -2522,7 +2528,12 @@ void CkMigratable::ResumeFromSyncHelper()
   // handed back where it lands: by that PE's resume, or on arrival if that PE
   // has resumed (lbCheckWaitRelease). An AtSync(0) move is the element's own
   // to make after the resume, and is not held.
-  if (lbStepPending && myRec->orderedMoveWaiting()) return;
+  // Its wall-time count is from the step this PE has just reset (ResumeClients).
+  if (lbStepPending && myRec->orderedMoveWaiting())
+  {
+    if (_lb_args.metaLbOn() && !_lb_args.metaLbGpuTrigger()) atsync_iteration = -1;
+    return;
+  }
   // This step was handed back to this element already, on the PE it then left
   // (a TCharm thread's own move at allow_migrate, or one the application
   // made): it arrived here while this PE was still in the same step.

@@ -150,6 +150,7 @@ public:
   void SampleStreamOpen();
   void RequestNoObjReport();
   void ReportNoObj();
+  void ReportEmpty();
   void flushStates();
   void NoteDeparture();
   void RegisterNoObjCallback(int index, int iter);
