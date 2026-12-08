@@ -3246,9 +3246,13 @@ objects, so the objects are spread by count.
 
   With ``+LBEvacuateOnly``, a step in which some PE is unavailable moves
   only the objects on the unavailable PEs: heaviest first, each to the
-  least loaded available PE. Every other object stays where it is, and the
-  search, if requested, does not run in that step. If a non-migratable
-  object is on an unavailable PE, the step moves nothing and says so.
+  least loaded available PE (or, where device time binds, to the least
+  loaded PE of the lightest GPU group), after the objects that stay have
+  been counted. Every other object stays where it is, and the search, if
+  requested, does not run in that step. If a non-migratable object is on
+  an unavailable PE, the step moves nothing and says so. A change to the
+  availability vector made during a step takes effect at the next step.
+  GreedyRefineCentralGPULB ignores the flag and says so at startup.
 
 The following centralized balancer targets GPU applications, and is
 available on CUDA and HIP builds:
