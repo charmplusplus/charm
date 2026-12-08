@@ -121,9 +121,10 @@ entry method that opened it returns (`CkCallstackPop` calls
 element's entry method, so the copies are launched while that element is the
 running object), and at every scheduler iteration and idle callback
 (`deviceChannelBatchPoll` on `CcdSCHEDLOOP`, `CcdPROCESSOR_BEGIN_IDLE`,
-`CcdPROCESSOR_STILL_IDLE`). A flush is one `cudaMemcpyBatchAsync` (CUDA 12.8
-and later, more than one entry), or else one `hapiMemcpyAsync` per entry with
-`hapiMemcpyDefault`, then one `hapiAddCallback` on the stream. Its completion,
+`CcdPROCESSOR_STILL_IDLE`). A flush is one `hapiMemcpyBatchAsync`
+(`cudaMemcpyBatchAsync`, CUDA 12.8 and later, more than one entry), or else
+one `hapiMemcpyAsync` per entry with `hapiMemcpyDefault`, then one
+`hapiAddCallback` on the stream. Its completion,
 `deviceChannelBatchDoneFn`, calls `onSrcDone` on each copy still in the
 senders table, sends each source-done callback, and sends each note.
 
@@ -543,7 +544,7 @@ needs no synchronize.
 ## Limits
 
 - Device memory only: `CkMem::Host` aborts, and a buffer that
-  `chanPointerDevice` does not report as device or managed memory on the named
+  `hapiPointerDevice` does not report as device or managed memory on the named
   device aborts.
 - One sender per channel, checked at resolution between array elements only;
   a sender outside an array element is not checked. The owner closes only the
@@ -631,11 +632,13 @@ read through the registration request), and two hosts with one process each
   `CkDeviceChannelInit`, `CkDeviceChannelControl`,
   `CkDeviceChannelsBeforeMigrate`, `CkDeviceChannelsPack`,
   `CkDeviceChannelsMigrationDropped`, `CkDeviceChannelBatchFlush`.
+- `src/arch/cuda/hybridAPI/hapi_impl.cpp`: the vendor calls the channel makes
+  through hapi (`hapiAllocationBase`, `hapiPointerDevice`,
+  `hapiMemcpyBatchAsync`).
 - `src/ck-core/ckdevicechannel.C`, in file order: the endpoint transport
-  (`chanAllocBase`, `chanPointerDevice`, `chan_ipc`, `view`, `releaseView`,
-  `mode`, `chan_reg`, `chanRegisterLocked`, `open`, `close`, `registration`,
-  `chanIssueGet`, `chanRead`); the CkDyn endpoint transfers
-  (`endpointAskRegistration`, `device_endpoint_reg_req_bridge`,
+  (`chan_ipc`, `view`, `releaseView`, `mode`, `chan_reg`, `chanRegisterLocked`,
+  `open`, `close`, `registration`, `chanIssueGet`, `chanRead`); the CkDyn
+  endpoint transfers (`endpointAskRegistration`, `device_endpoint_reg_req_bridge`,
   `device_endpoint_reg_rep_bridge`, `device_endpoint_put_bridge`,
   `device_endpoint_ack_bridge`, `CkDeviceEndpointGet/Put/Forget`); the
   protocol messages (`DeviceChannelCredit`, `Probe`, `Closing`, `CloseAck`,

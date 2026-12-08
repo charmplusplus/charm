@@ -344,6 +344,20 @@ size_t hapiDevPoolReachBytes(size_t largest);
 // the units its reach counts.
 size_t hapiDevPoolReserveBytes(size_t size);
 
+/*** Pointer queries and batched copies ***/
+// The base of the allocation holding ptr: what an IPC handle maps in the other
+// process (pool allocators, cupy and torch hand out pieces of allocations).
+// False when the runtime cannot say.
+bool hapiAllocationBase(const void* ptr, uintptr_t* base);
+// The device a buffer lives on, as this process numbers its devices, or -1
+// when it is not device memory.
+int hapiPointerDevice(const void* ptr);
+// The n copies srcs[i] -> dsts[i] as one batched copy on stream, in stream
+// order. hapiErrorNotSupported where the runtime has none (HIP, CUDA before
+// 12.8); the caller then issues the copies one by one.
+hapiError_t hapiMemcpyBatchAsync(void** dsts, const void** srcs, size_t* sizes, size_t n,
+                                 hapiStream_t stream);
+
 /*** Migration arenas ***/
 // An arena is the one device allocation a staged migration's payload arrived
 // in, kept as the arriving element's storage because its pup_buffer_device
