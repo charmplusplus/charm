@@ -9,10 +9,20 @@ mainmodule period_selection {
     entry void next();
     entry [reductiontarget] void resume();
     entry [reductiontarget] void migrated();
+    entry [reductiontarget] void emptyPeIs(int pe);
+    entry void arrived(int index, int pe);
+    entry [reductiontarget] void steps(int n, int counts[n]);
+  };
+
+  group StepCount {
+    entry StepCount();
+    entry void report();
+    entry void findEmptyPe();
   };
 
   array [1D] TestArray {
     entry TestArray();
     entry void balance(int iteration);
+    entry void moveTo(int pe);
   };
 };

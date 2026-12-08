@@ -3212,7 +3212,7 @@ infrastructure:
   respectively. (``+balancer ScotchLB``)
 
 The following centralized balancer targets GPU applications, and is
-available on CUDA builds only:
+available on CUDA and HIP builds:
 
 - **GreedyRefineCentralGPULB**: Balances at two granularities at once.
   Objects are assigned across *GPU groups* — the sets of PEs that share a
@@ -3222,13 +3222,16 @@ available on CUDA builds only:
   its device work, and which PE drives it by its host work.
   (``+balancer GreedyRefineCentralGPULB``)
 
-  The GPU load it reads is measured by CUPTI, per object, and normalized
-  to seconds of whole-device occupancy, so it estimates what an object
-  would cost on a *different* device rather than only what it cost where
-  it ran. Measurement follows ``LBTurnInstrumentOn()`` /
+  On a CUDA build the GPU load it reads is measured by CUPTI, per object,
+  and normalized to seconds of whole-device occupancy, so it estimates
+  what an object would cost on a *different* device rather than only what
+  it cost where it ran. Measurement follows ``LBTurnInstrumentOn()`` /
   ``LBTurnInstrumentOff()``, so an application that instruments a window
   around its own ``AtSync`` pays the tracing cost only inside it. See
-  :numref:`lbFramework` for the instrumentation calls.
+  :numref:`lbFramework` for the instrumentation calls. A HIP build does
+  not measure GPU time: an object's GPU load is the one it declares with
+  ``setObjGPUTime``, or zero, and with no GPU load the groups are
+  balanced on host load.
 
   Like the other greedy-refine balancers it accepts a *tolerance*: how far
   above the maximum load plain greedy would produce it may go, in exchange
@@ -3487,7 +3490,9 @@ host binds the step, evening out the devices cannot shorten it, so no step
 is asked for, whatever the strategy: GreedyRefineCentralGPULB, which
 balances device time whichever dimension binds, is not run for a
 host-bound imbalance either; the wall-time trigger (*+MetaLB* alone) or
-a fixed period serves such a run. The loads are sampled through ``AtSyncSample()``, which an
+a fixed period serves such a run. A HIP build measures no device time, so
+there the device loads are only those the objects declare
+(``setObjGPUTime``), and without any the trigger never fires. The loads are sampled through ``AtSyncSample()``, which an
 element calls every few iterations; every element calls
 ``AtSyncStart()``/``AtSyncWait()`` every iteration, and once an
 imbalance is seen all elements join the step at the same iteration,
@@ -5258,8 +5263,14 @@ expedited
    expedited entry methods will still be scheduled in the lower-level
    Converse message queue, and be processed in the order of message
    arrival. Therefore, they may still suffer from delays caused by long
-   running entry methods. An example can be found in
-   ``examples/charm++/satisfiability``.
+   running entry methods. An expedited message sent to the sender's own
+   PE runs ahead of the ordinary messages queued on that PE. An expedited
+   entry method that keeps re-sending itself to its own PE therefore
+   keeps that PE's ordinary messages from running, and its suspended
+   threads (``[threaded]`` and ``[sync]`` entry methods, AMPI ranks) from
+   resuming, as a steady stream of expedited messages from other PEs
+   already does. An example can be
+   found in ``examples/charm++/satisfiability``.
 
 inline
    entry methods will be called as a normal C++ member function if the
@@ -10708,10 +10719,15 @@ cross the network are never registered. The network takes a registration's
 length as an ``int``, which is why no segment reaches 2048 MB; a request
 larger than a segment can hold (a 1024 MB arena, or one chunk) is served by
 the vendor's allocator. A buffer the vendor's allocator served, for either
-reason, is registered per message like any buffer outside the pool, and so
-pays a registration on every transfer that crosses the network (on
-InfiniBand, see charmplusplus/reconverse#362). The pool is per device: a request is served from the segments of
-the calling PE's current device, so a process that drives several GPUs gets
+reason, is registered per message like any buffer outside the pool: with the
+network's registration cache off, every transfer that crosses the network
+pays a registration, and with it on (on InfiniBand), such a buffer, once
+freed and reallocated at the same address, can be sent through a stale
+registration and arrive wrong (charmplusplus/reconverse#362). ``+gpupool``
+therefore avoids charmplusplus/reconverse#362 only while the pool can grow
+for a request: not on a nearly full device, and not for a request larger
+than a segment holds. The pool is per device: a request is served from the
+segments of the calling PE's current device, so a process that drives several GPUs gets
 one segment set per device. Buffers from the pool need no release per
 message, and a process sending from many such buffers holds one registration
 per segment rather than one per buffer. The pool owns its segments, so
@@ -10731,7 +10747,7 @@ runtime system's record of the block behind.
 ``+gpupool`` makes the pool the runtime's own allocation policy as well:
 ``hapiMalloc`` and ``hapiFree`` take and return pool blocks (a pointer that
 did not come from the pool is still freed with the vendor's free),
-``hapiMalloc`` returns ``cudaErrorMemoryAllocation`` when neither the pool
+``hapiMalloc`` returns ``hapiErrorMemoryAllocation`` when neither the pool
 nor the vendor's allocator has memory for the request, and migration payloads and receive buffers come
 from the pool. A thread that is not a PE -- an OpenMP worker, a
 ``std::thread`` -- allocates with the vendor's allocator. The arenas named by
@@ -10749,8 +10765,12 @@ destination has taken from the pool the receive buffer for the payload and
 the blocks the chare's unpack and its ``ckJustMigrated`` will allocate -- the
 blocks its ``hapiMalloc`` calls held at its source -- while keeping free what that process still owes,
 on that device, for departures the balancer ordered and that have not been
-packed yet, except those waiting for their chare's next safe point. A
-departure counts there only with the device size its chare declared with
+packed yet, except those waiting for their chare's next safe point. The
+blocks so taken last through the chare's ``ckJustMigrated`` only when it
+waits for no zerocopy gets: a chare whose ``pup`` sends host buffers with
+``pup_buffer`` from another process gets back what its unpack did not take
+after the unpack, so what its ``ckJustMigrated`` allocates is not reserved. A
+departure counts in what a process owes only with the device size its chare declared with
 ``setGPUPupSize`` (or that ``+MetaLB`` measured), as what its staging block
 can need from the device: the block, or, for a block of at least half an
 arena (a chunk under ``vmm``), the pool growth it needs when no free block
@@ -10773,8 +10793,9 @@ A move needs device memory beyond the chare's own state: at its source, a
 staging block the size of its device payload (rounded up to a power of two
 under ``buddy``), taken when it packs and held until the destination has read
 it; at its destination, a receive buffer of that size and the chare's blocks,
-held until its ``ckJustMigrated`` has run. A chare that takes a buffer with ``pup_buffer_device``
-keeps the whole receive buffer as its storage, including the bytes of the
+held until its ``ckJustMigrated`` has run, or, for a chare whose ``pup``
+sends host buffers with ``pup_buffer`` from another process, until its
+unpack. A chare that takes a buffer with ``pup_buffer_device`` keeps the whole receive buffer as its storage, including the bytes of the
 buffers it copied out. The moves a step orders off a device pack at once, so
 the device needs a staging block for each of them. A source with no room for
 one aborts with a message, except for a balancer's move left for its chare's
@@ -10837,6 +10858,13 @@ given. A send that finds its process's communication buffer or its PE's
 IPC events all in use goes through the network interface instead, and the
 first such send in a process prints a note; with ``+LBDebug``, each
 balancing step reports how many there were in each process.
+On HIP builds each IPC send and receive completes its device copy on the
+host before continuing: the sender waits for its copy into the communication
+buffer before the message leaves, and the receiver waits for its copy out
+before releasing the block, because on ROCm 6.x an event opened from another
+process does not order work. A change that lets the receiver continue without
+waiting is planned (`charmplusplus/charm#4412
+<https://github.com/charmplusplus/charm/issues/4412>`__).
 
 At startup each process opens the IPC handles of the other processes on its
 host, if it sees their GPUs. Under per-task GPU binding (for example Slurm's
@@ -13591,9 +13619,14 @@ subsequent production runs.
 Malleability: Shrink/Expand Number of Processors
 ------------------------------------------------
 
-Shrink/expand is available on the classic branch only (Charm++ 8.1): it
-uses ``charmrun`` to start the processes of the new configuration, and
-reconverse builds do not support ``--enable-shrinkexpand``.
+This branch does not have shrink/expand yet. The version described in
+this section checkpoints the job, exits and restarts it at the new
+size through ``charmrun``; it is on the classic branch only (Charm++
+8.1), and it was removed from this branch with the classic machine
+layers. Configuring this branch with ``--enable-shrinkexpand`` (or
+``-DSHRINKEXPAND=ON``) stops with an error. A version that shrinks and
+expands a running job without a restart is being ported to reconverse,
+and this section will describe it when it lands.
 
 This feature enables a Charm++ application to dynamically shrink and
 expand the number of processors that it is running on during the
@@ -13615,8 +13648,7 @@ restart.
    residual processes behind.
 
 An example program with a CCS client to send shrink/expand commands can
-be found in ``examples/charm++/shrink_expand`` in the charm
-distribution.
+be found in ``examples/charm++/shrink_expand`` on the classic branch.
 
 To enable shrink expand, Charm++ needs to be built with the
 ``--enable-shrinkexpand`` option:

@@ -57,18 +57,9 @@ void CkRemoveArrayElements();
 void CkStartCheckpoint(const char* dirname, const CkCallback& cb,
                        bool requestStatus = false, int writersPerNode = 0);
 void CkRestartMain(const char* dirname, CkArgMsg* args);
-#if CMK_SHRINK_EXPAND
-void CkResumeRestartMain(char *msg);
-#endif
 // also used by the in-memory checkpoint, which does not need __FAULT__
 #if __FAULT__ || CMK_MEM_CHECKPOINT
 int  CkCountArrayElements();
-#endif
-
-#if CMK_SHRINK_EXPAND
-enum realloc_state : uint8_t { NO_REALLOC=0, REALLOC_MSG_RECEIVED=1, REALLOC_IN_PROGRESS=2 };
-extern realloc_state pending_realloc_state;
-extern CkGroupID _lbmgr;
 #endif
 
 // some useful flags (for disk checkpointing)

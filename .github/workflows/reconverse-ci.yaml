@@ -104,6 +104,7 @@ env:
     tests/charm++/objid_detour
     tests/charm++/objid_bindasync
     tests/charm++/objid_boundmany
+    tests/charm++/objid_homebuffer
     tests/charm++/io_sessions
     tests/charm++/io_post_tag
     tests/charm++/groupdep_creator
@@ -150,6 +151,7 @@ env:
     tests/util/rangeheap
     tests/charm++/persistent
     tests/charm++/array_destroy_qd
+    tests/charm++/expedited_self
     examples/charm++/user-driven-interop
     examples/charm++/hello/local
 

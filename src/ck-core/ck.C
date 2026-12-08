@@ -17,6 +17,7 @@ clients, including the rest of Charm++, are actually C++.
 
 #include <unordered_set>
 #include <atomic>
+#include <climits>
 
 #ifndef CMK_CHARE_USE_PTR
 #include <map>
@@ -542,7 +543,7 @@ void CkSectionID::pup(PUP::er &p) {
 
 /**** Tiny random API routines */
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 void CUDACallbackManager(void *fn, void *msg) {
   if (fn) {
     ((CkCallback*)fn)->send(msg);
@@ -765,7 +766,7 @@ void CkCallstackUnwind(Chare *obj) {
 
 // pops ( obj ) from the stack (and manages timing)
 void CkCallstackPop(Chare *obj) {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   // The device channels' puts this entry method batched go out while it is
   // still the running object (ckdevicechannel.C).
   CkDeviceChannelBatchFlush();
@@ -1872,11 +1873,6 @@ static void _noCldEnqueueMulti(int npes, const int *pes, envelope *env)
 
 static void _noCldEnqueue(int pe, envelope *env)
 {
-/*
-  if (pe == CkMyPe()) {
-    CmiHandleMessage(env);
-  } else
-*/
 #if CMK_CHARMDEBUG
   if (!ConverseDeliver(pe)) {
     CmiFree(env);
@@ -1892,7 +1888,17 @@ static void _noCldEnqueue(int pe, envelope *env)
   int len=env->getTotalsize();
   if (pe==CLD_BROADCAST) { _nodeBroadcastAndFree(len, env, false); }
   else if (pe==CLD_BROADCAST_ALL) { _nodeBroadcastAndFree(len, env, true); }
-  else 
+  else if (pe == CkMyPe()) {
+    // This PE's CsdSchedQueue at the most urgent integer priority, FIFO among
+    // equals: ahead of the PE's ordinary messages. Not the thread queue, which
+    // the scheduler takes before all else, so a loop of expedited self-sends
+    // would starve the PE (why reconverse #267 queues self-sends here).
+    CmiPersistentOneSend();  // a CmiUsePersistentHandle array counts every send
+    unsigned int prio = (unsigned int)INT_MIN;
+    CqsEnqueueGeneral((Queue)CpvAccess(CsdSchedQueue), env, CQS_QUEUEING_IFIFO,
+                      8 * sizeof(int), &prio);
+  }
+  else
 #if CMK_USE_SHMEM
     if (!_tryIpcSend<false, false>(pe, env, 0x0))
 #endif

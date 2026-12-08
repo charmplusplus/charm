@@ -14,6 +14,11 @@
 #include "charm++.h"
 #include "memcontract.decl.h"
 #include "LBMemoryContract.h"
+// A CUDA or HIP build without CMK_GPU compiles the vendor-neutral GPU paths
+// out, and this test would then only skip (#4389).
+#if (CMK_CUDA || CMK_HIP) && !CMK_GPU
+#error "a CUDA or HIP build must define CMK_GPU (conv-mach-cuda.h, conv-mach-hip.h)"
+#endif
 #if CMK_GPU
 #include "buddy_allocator.h"
 #endif

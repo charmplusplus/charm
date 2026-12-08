@@ -9,12 +9,22 @@
 
 #if CMK_LBDB_ON
 
+extern int quietModeRequested;
+
 void BaseLB::initLB(const CkLBOptions &opt) {
   seqno = opt.getSeqNo();
   lbmgr = CProxy_LBManager(_lbmgr).ckLocalBranch();
   lbname = "Unknown";
   // register this load balancer to LBManager at the sequence number
   lbmgr->addLoadbalancer(this, seqno);
+#if CMK_HIP
+  // Per-object GPU time comes from CUPTI, which HIP does not have.
+  static bool noted = false;
+  if (CkMyPe() == 0 && !noted && !quietModeRequested) {
+    noted = true;
+    CkPrintf("CharmLB> HIP build: GPU time is not measured; balancers use host time and declared GPU loads.\n");
+  }
+#endif
 }
 
 void BaseLB::pup(PUP::er &p) { 

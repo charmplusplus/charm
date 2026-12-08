@@ -13,7 +13,7 @@
 #include "envelope.h"
 #include "ckrdmadevice.h"
 
-#if (CMK_CUDA || CMK_HIP)
+#if CMK_GPU
 
 #include <algorithm>
 #include <atomic>
@@ -3064,4 +3064,4 @@ void CkDeviceChannelsPack(CkLocRec* rec) {
   for (CkChannel* c : owned) c->packForMigration();
 }
 
-#endif // (CMK_CUDA || CMK_HIP)
+#endif // CMK_GPU

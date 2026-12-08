@@ -26,9 +26,9 @@ thread. *Owner* is the receiver's `CkChannel` object; a *copy* is a sender's.
 - `src/ck-core/ckdevicechannel.h`: `CkDeviceChannelEndpoint`, `CkChannelEvent`,
   `CkMem`, `CkPutOpts`, `CkChannel`, `CkPut`, the CkDyn endpoint transfers and
   the hooks called from the core. Included by `ckrdmadevice.h` inside its
-  `CMK_CUDA || CMK_HIP` block.
+  `CMK_GPU` block.
 - `src/ck-core/ckdevicechannel.C`: everything else. The whole file is under
-  `#if (CMK_CUDA || CMK_HIP)`; other builds compile it to nothing.
+  `#if CMK_GPU`; other builds compile it to nothing.
 - Hooks elsewhere: `init.C` registers the ten Converse handlers and calls
   `CkDeviceChannelInit` per PE and `CkRdmaDeviceExit` at exit; `ckarray.ci`,
   `ckarray.C` define the entry `ArrayElement::ckDeviceChannelControl`;

@@ -31,14 +31,15 @@
 // Under the GPU trigger, with shuffle, PE 0 checks at the end that its sample
 // stream decided indices up to within a few of the last step.
 // shuffle = 3 (MetaBalancer's wall-time path, sample = 0): after every step
-//            that balanced, the first element of PE 1, if it is there, skips
-//            its first iteration's AtSync (it still finishes the iteration),
-//            so it has not sampled since the step's resume, and moves itself
-//            to PE 2 two milliseconds into its second iteration -- after the
-//            other elements of PE 1 have counted that iteration's sample
-//            (index 1; index 0 is never contributed), and before it has. PE 1
-//            must close index 1 without it. On PE 2 the migration constructor
-//            credits it with the index PE 2 is on, so it finishes that
+//            that balanced, Main picks an element that is not alone on its PE
+//            and whose next PE has elements (from the step's reduction). It skips its first iteration's
+//            AtSync (it still finishes the iteration), so it has not sampled
+//            since the step's resume, and moves itself to the next PE in its
+//            second iteration -- when every other element has told Main that
+//            it is taking that iteration's sample (index 1; index 0 is never
+//            contributed), and before it has. Its PE, which must still have
+//            index 1 open then, closes it without it. The new PE must credit
+//            it with index 1, so it finishes that
 //            iteration without a sample (with one, it would block for the next
 //            step an iteration before its peers, which wait for it in this
 //            test's per-step reduction). At least one such move must have been
@@ -92,6 +93,7 @@
 // run fails unless some element migrated.
 
 #include <cstdlib>
+#include <vector>
 
 #include "async_arrival.decl.h"
 #include "cklocrec.h"
@@ -121,6 +123,10 @@ class Main : public CBase_Main
   int step = 0, num_steps;
   int deaths = 0;
   int departures = 0;
+  int sampled = 0;  // shuffle = 3: elements that have reported the sample asked for
+  int stepEpoch = 0;  // shuffle = 3: balancing steps seen in the step reduction
+  int mover = -1;     // shuffle = 3: the element that moves after the last step
+  int moverStage = 0; // shuffle = 3: 1 the mover skips its sample next, 2 it departs next
   CProxy_Blk blocks;
 
   static void watchdog(void* arg, double)
@@ -155,16 +161,33 @@ public:
     CkPrintf("[TEST] %d elements, %d steps, split=%d wait=%d sample=%d measure=%d\n",
              num_elements, num_steps, split, wait, sample, measure);
     CcdCallFnAfter(watchdog, this, 60000);
-    blocks.run();
+    blocks.run(-1, -1);
   }
 
   void died() { deaths++; }
   void departed() { departures++; }
 
+  // shuffle = 3: the mover leaves once every other element has sampled in
+  // iteration `run`.
+  void departWhenSampled(int run)
+  {
+    sampled = 0;
+    blocks.reportSample(run);
+  }
+  void sampledRun()
+  {
+    if (++sampled == num_elements - 1) blocks[mover].depart();
+  }
+
   // Driven from a reduction, so that a step boundary means "every element has
   // resumed", not "this one has".
-  void stepDone(int maxResumes, int negMinResumes, int maxMigrations)
+  // r: the three counts, the most balancing steps an element's PE has
+  // resumed, and for each PE the highest index of an element there that is
+  // not alone (0 if the PE has only one element, -1 if it has none).
+  void stepDone(int n, int r[])
   {
+    const int maxResumes = r[0], negMinResumes = r[1], maxMigrations = r[2], epoch = r[3];
+    const int* onPe = r + 4;
     step++;
     if (maxResumes != step || -negMinResumes != step)
       CkAbort("async_arrival: after step %d elements were resumed between %d and %d times",
@@ -189,10 +212,10 @@ public:
       }
       if (shuffle == 3)
       {
-        CkPrintf("[TEST] %d moves out of PE 1 before the first sample after a step\n",
+        CkPrintf("[TEST] %d moves to the next PE before the first sample after a step\n",
                  departures);
         if (departures == 0)
-          CkAbort("async_arrival: no step balanced, so no element left PE 1 after one");
+          CkAbort("async_arrival: no element left its PE after a balancing step");
       }
       if ((shuffle == 1 || shuffle == 2) && _lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger())
       {
@@ -207,9 +230,23 @@ public:
       CkPrintf("[TEST] PASS\n");
       CkExit();
     }
+    else if (shuffle == 3)
+    {
+      if (epoch > stepEpoch)
+      {
+        stepEpoch = epoch;
+        mover = -1;
+        for (int pe = 0; pe < CkNumPes(); pe++)
+          if (onPe[pe] > 0 && onPe[(pe + 1) % CkNumPes()] >= 0) mover = onPe[pe];
+        moverStage = mover >= 0 ? 1 : 0;
+      }
+      const int stage = moverStage;
+      if (moverStage) moverStage = (moverStage + 1) % 3;
+      blocks.run(stage == 1 ? mover : -1, stage == 2 ? mover : -1);
+    }
     else
     {
-      blocks.run();
+      blocks.run(-1, -1);
     }
   }
 };
@@ -225,9 +262,9 @@ class Blk : public CBase_Blk
   bool joined = false;  // this step's AtSyncStart joined a step
   int skipped = 0;      // samples skipped (sample = 2)
   bool killWatch = false;  // window closed this step, watching for an ordered move
-  int departEpoch = 0;     // shuffle = 3: the last step this element left PE 1 after
-  bool skippedSample = false;  // shuffle = 3: skipped this interval's first AtSync
   bool departing = false;  // shuffle = 3: moving, the iteration to finish on arrival
+  int reportRun = 0;       // shuffle = 3: iteration whose sample Main asked to hear of
+  bool sampledThisRun = false;  // proceed() has run in this iteration
 
   // Hot or cold this step. The hot half rotates by one element per step.
   bool hot() const { return (thisIndex + resumes) % num_elements < num_elements / 2; }
@@ -250,44 +287,54 @@ public:
   }
   Blk(CkMigrateMessage* m) : CBase_Blk(m) {}
 
-  void run()
+  // skip: the element that finishes this iteration without a sample; mover:
+  // the element that moves to the next PE in it (shuffle = 3).
+  void run(int skip, int mover)
   {
     runs++;
+    sampledThisRun = false;
     killWatch = false;
     if (measure)
     {
       const double until = CkWallTimer() + (hot() ? 1e-3 : 1e-5);
       while (CkWallTimer() < until) {}
     }
-    if (shuffle == 3 && thisIndex == OBJS_PER_PE && CkMyPe() == 1)
+    if (thisIndex == skip)
     {
-      const int epoch = getCkLocRec()->getLBMgr()->resumeEpoch();
-      if (epoch > departEpoch)
-      {
-        // The first iteration after a step: finished without a sample.
-        departEpoch = epoch;
-        skippedSample = true;
-        ResumeFromSync();
-        return;
-      }
-      if (skippedSample)
-      {
-        skippedSample = false;
-        departing = true;
-        CcdCallFnAfter(retryWait,
-                       new CkCallback(CkIndex_Blk::depart(), thisProxy[thisIndex]), 2);
-        return;
-      }
+      ResumeFromSync();
+      return;
+    }
+    if (thisIndex == mover)
+    {
+      departing = true;
+      mainProxy.departWhenSampled(runs);
+      return;
     }
     proceed();
   }
 
-  // shuffle = 3: leave PE 1 with this iteration not yet counted there.
+  // shuffle = 3: tell Main when this element samples in iteration `run`. The
+  // mover does not sample in it.
+  void reportSample(int run)
+  {
+    if (departing) return;
+    if (runs > run || (runs == run && sampledThisRun))
+      mainProxy.sampledRun();
+    else
+      reportRun = run;
+  }
+
+  // shuffle = 3: leave this PE with this iteration not yet counted here.
   void depart()
   {
+    const int finished = MetaBalancer::Object()->get_finished_iteration();
+    if (finished != -1)
+      CkAbort("async_arrival: PE %d has closed sample index %d before element %d, which "
+              "has not sampled since the step, left it",
+              CkMyPe(), finished, thisIndex);
     selfMove = true;
     mainProxy.departed();
-    migrateMe(2);
+    migrateMe((CkMyPe() + 1) % CkNumPes());
   }
 
   // shuffle = 3: the iteration in which this element moved, finished on arrival
@@ -316,6 +363,14 @@ public:
   // The rest of an iteration, after the spin.
   void proceed()
   {
+    // The AtSync below takes the sample in this same entry method, so the
+    // report cannot be acted on before it.
+    sampledThisRun = true;
+    if (reportRun == runs)
+    {
+      reportRun = 0;
+      mainProxy.sampledRun();
+    }
     if (sample == 2 && thisIndex == OBJS_PER_PE && skipped < 2)
       skipped++;
     else if (sample)
@@ -438,6 +493,10 @@ public:
     if (departing)
     {
       departing = false;
+      const int index = MetaBalancer::Object()->get_iteration();
+      if (index != 1)
+        CkAbort("async_arrival: element %d was credited sample index %d on PE %d, expected 1",
+                thisIndex, index, CkMyPe());
       thisProxy[thisIndex].finishUnsampled();
     }
   }
@@ -466,8 +525,14 @@ public:
       thisProxy[thisIndex].reopen();
     }
     resumes++;
-    int r[3] = {resumes, -resumes, migrations};
-    contribute(3 * sizeof(int), r, CkReduction::max_int,
+    LBManager* lbm = getCkLocRec()->getLBMgr();
+    std::vector<int> r(4 + CkNumPes(), -1);
+    r[0] = resumes;
+    r[1] = -resumes;
+    r[2] = migrations;
+    r[3] = lbm->resumeEpoch();
+    r[4 + CkMyPe()] = lbm->GetObjDataSz() >= 2 ? thisIndex : 0;
+    contribute(r.size() * sizeof(int), r.data(), CkReduction::max_int,
                CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
     if (shuffle == 1 || shuffle == 2)
     {
@@ -499,9 +564,9 @@ public:
     p | joined;
     p | skipped;
     p | killWatch;
-    p | departEpoch;
-    p | skippedSample;
     p | departing;
+    p | reportRun;
+    p | sampledThisRun;
   }
 };
 

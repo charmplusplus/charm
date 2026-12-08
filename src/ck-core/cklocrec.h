@@ -42,7 +42,7 @@ public:
   // The element's regions, counters and targets (ckpersistent.C), or null.
   CkPersistentObj *persistent = nullptr;
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   // Device-channel work that keeps this element in place (ckdevicechannel.C):
   // its puts whose sources the runtime has not finished reading, reads into
   // its receive buffers, and closings of its channels that their senders have
@@ -133,7 +133,7 @@ public:
   // The ordered move will not be made and the element stays here: the balancer
   // is told as for an element destroyed first.
   void dropOrderedMove(const char* why);
-#if CMK_CUDA
+#if CMK_GPU
   // Set by checkBufferedMigration: the move emigrate is making is a balancer's
   // move buffered until the element's safe point, which it drops if the device
   // has no room for its staging copy.
@@ -143,7 +143,7 @@ public:
   // waiting for this element's device-channel work (CkLocMgr::emigrate).
   bool orderedMoveWaiting() const
   {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
     return pendingMigrateTo != -1 && lbOrderedTo >= 0 && !lbOrderedAsync;
 #else
     return false;

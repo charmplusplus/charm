@@ -236,7 +236,8 @@ With `+MetaLBGpuTrigger` (src/ck-ldb/MetaBalancer.{h,C}) each sample index
 closes per PE once all its elements have called `AtSyncSample()`
 (`sampleMetaLBLoad` -> `AddLoad` -> `ContributeStats`). The PE's contribution
 carries its device id and its share of that device's load
-(`hapiPrepareCuptiLoads(epoch)`, `GetTotalObjGPULoad`) and goes point to point
+(`hapiPrepareCuptiLoads(epoch)`, `GetTotalObjGPULoad`; a HIP build has no
+CUPTI, so only loads the application declared count) and goes point to point
 to PE 0 (`ReceiveGpuSample`), which accumulates by sample index rather than
 through a reduction: a free-running stream cannot keep every PE's Nth
 contribution describing the same sample. PE 0 evaluates a complete index
@@ -266,10 +267,12 @@ resumed yet: under the trigger the k-th step is the one with sequence number
 k, and `gpu_steps_resumed_` counts them. A PE without elements does not wait
 for `RequestLBStep`, which can therefore reach it after its resume.
 
-A PE without objects registers with PE 0 (`HandleAdaptiveNoObj` ->
-`RegisterNoObjCallback`, once per PE; also `MetaBalancer::NoteDeparture`, from
+A PE without objects registers with PE 0 (`ReportNoObj` ->
+`RegisterNoObjCallback`, once per PE) when PE 0 asks (`RequestNoObjReport`,
+see "PEs without objects" below) and when it resumes a step; also from
+`MetaBalancer::NoteDeparture`, from
 `~CkMigratable`, when the last element leaves, whether or not it ever
-sampled), which asks it for the sample index it is
+sampled. PE 0 asks it for the sample index it is
 waiting on, and after each evaluation (or each index it gives up when more
 than 64 are open) for the next one (`GpuEmptyReport`). The empty PE reports
 that index with zero load on its device and moves its own counters there, so
@@ -286,6 +289,57 @@ sample after arriving on another PE (`metaLBStreamJoinedPe`); the source's
 stream lets it go in `~CkMigratable`. The stream is not reset at a step's
 resume. The wall-time path keeps its reduction (`lbDataCollection`, with a
 device tail in the payload) and its old stream handling.
+
+## MetaBalancer: PEs without objects
+
+On the wall-time path every PE contributes each sample index once to one
+reduction (`lbDataCollection`), in order, starting at 1 after each resume; PE
+0 handles the result in `ReceiveMinStats`. A PE with objects contributes an
+index when all its elements have sampled it. A PE without objects contributes
+index 1 empty and registers with PE 0 (`ReportNoObj` ->
+`RegisterNoObjCallback(pe, 1)`; under the GPU trigger it only registers):
+
+- after a balancing step, when it resumes the step (`ResumeClients`);
+- before the first step (`LBManager::resumeEpoch() == 0`), when PE 0 asks. The
+  first contribution a PE makes sends `SampleStreamOpen` up the PE spanning
+  tree (a PE forwards the first notice it sees, unless the request has
+  already reached it), and PE 0 broadcasts `RequestNoObjReport`. No timer is
+  involved: until the request, every PE's index is -1. The request follows a
+  contribution of index 1, which an element makes at its second `AtSync`. So
+  in an application that starts an iteration only when every element has
+  finished the previous one, every element of the first iteration exists
+  before any PE reports empty, and starts at -1. `+MetaLBNoObjTimer` is
+  accepted and ignored.
+
+After `ReceiveMinStats(i)` that starts no step, PE 0 triggers the registered
+PEs (`TriggerNoObjPes(i)` -> `TriggerAdaptiveReduction(epoch, i + 1)`); one
+that still has no objects contributes index i + 1. A registration that carries
+the iteration just triggered is triggered on arrival. A PE ignores a trigger
+whose epoch is not its own or whose index is not the one after its last
+contribution.
+
+An element created on a PE, or arriving there, starts from that PE's index
+(`get_iteration()` in `CkMigratable::commonInit`), and its next `AtSync` takes
+the index after it. On a PE with objects that is the highest index sampled
+there. On a PE without objects it is the last index contributed empty, which
+is not exact for every order. With c the iteration (counted from 0 at the
+start or at the last resume) in which the PE handles the creation or arrival,
+and m the iteration of the element's first `AtSync`, in an application that
+waits for all elements between iterations:
+
+| c | m | index needed | before the first step | after a step |
+|---|---|---|---|---|
+| 0 | 0 | -1 | -1, right | 1, two ahead |
+| 0 or 1 | 1 | 0 | -1, one behind | 1, one ahead |
+| 1 | 2 | 1 | -1, two behind | 1, right |
+| k >= 2 | k | k-1 | k, one ahead | k, one ahead |
+| k >= 2 | k+1 | k | k, right | k, right |
+
+(Rows k >= 2 assume the PE has handled the trigger for index k.) An element
+that starts ahead stops alone at the balancing period, and one that starts
+behind runs on when the others stop; either way a synchronized application
+stops. Exact starting indices need the element's count to travel with the
+insertion or the migration.
 
 ## Measuring while elements run
 
@@ -335,8 +389,7 @@ doubles from 1 ms to 100 ms (each check is a broadcast and a reduction, and
 traffic that never stops can keep quiescence detection from ending a
 DistributedLB step), and after ten seconds says so and states the rule: nothing
 the step needs may wait for the checkpoint. An element that never joins holds
-the checkpoint with the step. The shrink/expand checkpoint, taken from inside a step, does not
-wait. The mode `CkLBSetAsync` chose is pupped with `LBManager`.
+the checkpoint with the step. The mode `CkLBSetAsync` chose is pupped with `LBManager`.
 
 ## Helper thread
 

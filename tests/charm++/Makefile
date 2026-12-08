@@ -64,6 +64,7 @@ DIRS = \
   objid_detour \
   objid_bindasync \
   objid_boundmany \
+  objid_homebuffer \
   collide \
   objloads \
   qd \
@@ -78,6 +79,7 @@ DIRS = \
   proxy_delctor \
   bcast_priority \
   persistent \
+  expedited_self \
 
 FTDIRS = \
   jacobi3d \

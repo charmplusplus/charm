@@ -329,7 +329,7 @@ void LBDatabase::ClearLoads(void)
 #if CMK_LB_CPUTIMER
       obj->data.cpuTime = 0.0;
 #endif
-#if CMK_CUDA
+#if CMK_GPU
       obj->data.gpuTime = 0.0;
       obj->setGPUDeclared(false);
 #endif
@@ -438,7 +438,7 @@ void LBDatabase::SetObjJoinedStep(const LDObjHandle &_h, bool joined)
 
 void LBDatabase::EstObjGPULoad(const LDObjHandle &_h, double gputime)
 {
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
   LBObj *const obj = LbObj(_h);
 
   CmiAssert(obj != NULL);
@@ -453,6 +453,6 @@ void LBDatabase::EstObjGPULoad(const LDObjHandle &_h, double gputime)
   obj->setGPUTiming(gputime);
   obj->setGPUDeclared(true);
 #else
-  CmiAbort("LBDatabase::EstObjGPULoad called but CMK_CUDA is not set");
+  CmiAbort("LBDatabase::EstObjGPULoad called but CMK_GPU is not set");
 #endif
 }

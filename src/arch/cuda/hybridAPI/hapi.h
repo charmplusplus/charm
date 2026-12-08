@@ -7,8 +7,10 @@
  * was found; without it the entry points below are no-ops and every object
  * reads zero GPU load, so a GPU-aware balancer falls back to the host
  * dimension. The data structures the attribution produces are declared under
- * CMK_CUDA rather than under this macro, so that LDObjData has one layout
- * across every translation unit either way. */
+ * CMK_CUDA, and the load it fills in (LDObjData::gpuTime) under CMK_GPU,
+ * rather than under this macro, so that LDObjData has one layout across every
+ * translation unit either way. A HIP build has no CUPTI: its objects read zero
+ * GPU load unless the application declares one. */
 
 /* See hapi_functions.h for the majority of function declarations provided
  * by the Hybrid API. */
