@@ -50,6 +50,7 @@ public:
   // (pendingMigrateTo) and the move is driven again when it returns to zero.
   int outstandingChannelWork = 0;
   int pendingMigrateTo = -1;
+  bool resumePosted = false;  // the kick that drives the migration is queued (noteChannelWorkDone)
   void noteChannelWorkPosted() { outstandingChannelWork++; }
   void noteChannelWorkDone();
   // The deferred move, from the scheduler: taken now if the element may
@@ -140,11 +141,12 @@ public:
   bool lbMoveAtSafePoint = false;
 #endif
   // A move a balancer ordered, joined with waitForMigration, that is still
-  // waiting for this element's device-channel work (CkLocMgr::emigrate).
+  // waiting for this element's device-channel work (CkLocMgr::emigrate), or
+  // for the kick their completion posted.
   bool orderedMoveWaiting() const
   {
 #if CMK_GPU
-    return pendingMigrateTo != -1 && lbOrderedTo >= 0 && !lbOrderedAsync;
+    return (pendingMigrateTo != -1 || resumePosted) && lbOrderedTo >= 0 && !lbOrderedAsync;
 #else
     return false;
 #endif

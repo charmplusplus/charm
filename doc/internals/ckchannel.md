@@ -33,8 +33,9 @@ thread. *Owner* is the receiver's `CkChannel` object; a *copy* is a sender's.
   `CkDeviceChannelInit` per PE and `CkRdmaDeviceExit` at exit; `ckarray.ci`,
   `ckarray.C` define the entry `ArrayElement::ckDeviceChannelControl`;
   `cklocrec.h` and `cklocation.C` hold `outstandingChannelWork`,
-  `pendingMigrateTo`, `noteChannelWorkPosted/Done`, `resumeDeferredMigration`,
-  `_channelMigrateKickHandler` and the two calls in `CkLocMgr::emigrate`;
+  `pendingMigrateTo`, `resumePosted`, `noteChannelWorkPosted/Done`,
+  `resumeDeferredMigration`, `_channelMigrateKickHandler` and the two calls
+  in `CkLocMgr::emigrate`;
   `ck.C`'s `CkCallstackPop` calls `CkDeviceChannelBatchFlush`.
 
 ## Objects, ids and per-PE tables
@@ -354,7 +355,15 @@ reaches zero in between. Then `noteChannelWorkDone`; at zero,
 `CkLocRec::noteChannelWorkDone` posts a `ChannelMigrateKickMsg` to the PE's
 own queue (never inline: the completion may run inside the handler that has
 just queued the element's note), and `resumeDeferredMigration` calls
-`emigrate` again.
+`emigrate` again. The kick is counted for quiescence detection from the post
+to its handler (`_channelMigrateKickHandler`, also when the element is gone),
+so quiescence is not detected between the completion and the migration it
+drives. Until the handler runs, `resumePosted` keeps a migration a balancer
+ordered counted as waiting (`orderedMoveWaiting`), so the PE's resume does not
+hand the step back to the element on the PE it is leaving. The handler clears
+it before calling `resumeDeferredMigration`, which deletes the record if the
+element migrates and sets `pendingMigrateTo` again if the migration waits
+again.
 
 If the application has turned migration off for the element meanwhile
 (`readyMigrate` false), `resumeDeferredMigration` puts the move back for the
@@ -483,7 +492,9 @@ Every protocol message is counted created when allocated
 counted by its writer and processed by the poll that takes it. A
 shared-memory credit is counted by the owner that grants it and processed at
 the next poll of the sender's PE (`credit_qd`), whether or not a put waits for
-it, since a credit that no put waits for is not work.
+it, since a credit that no put waits for is not work. The kick that drives a
+deferred migration is counted when `noteChannelWorkDone` posts it and
+processed in its handler.
 
 ## Load balancing
 

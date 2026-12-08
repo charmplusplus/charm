@@ -62,12 +62,16 @@ clean:
 # move, and the moves are made when the windows open. The injection runs,
 # which pass by aborting with the right message, and the -rebuild run, which
 # needs two processes with one GPU each, are by hand; see migmanifest.C.
+# -chan 1 with RotateLB and no -dropmove puts into every element's channel
+# before each step, so every move the balancer orders waits for its channel's
+# closing ack; no element may get the step back on the PE it is leaving.
 LEAVE_MB = 128
 test: all
 	./$(TARGET) +pe 2 -expectmoves 1 +balancer RotateLB
 	./$(TARGET) +pe 2 -expectmoves 1 +balancer RotateLB +gpupool
 	./$(TARGET) +pe 2 -kb 0 -expectmoves 1 +balancer RotateLB
 	./$(TARGET) +pe 2 -kb 0 -expectmoves 1 +balancer RotateLB +gpupool
+	./$(TARGET) +pe 2 -n 16 -chan 1 -expectmoves 1 +balancer RotateLB
 	./$(TARGET) +pe 2 -n 16 -kb 8192 +balancer GreedyRefineCentralGPULB
 	./$(TARGET) +pe 2 -n 16 -kb 8192 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
 	./$(TARGET) +pe 2 -n 16 -kb 8192 -migrateme 1 +gpupool +gpupoolsize 16

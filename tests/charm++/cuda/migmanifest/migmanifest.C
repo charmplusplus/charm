@@ -96,6 +96,13 @@
 // closing outlived the step -- a dropped move that left its channels marked
 // as closing for it, so that every later resolve was closed again at once.
 //
+// -chan 1 without -dropmove (with a balancer, not with -migrateme, -rebuild or
+// -leave): ChanSender's branch on PE 1 puts into every channel before each
+// step, so each move the balancer orders (RotateLB: every element, every step)
+// first waits for its channel's closing ack, and the element's PE can resume
+// the step while it waits. Such an element must get the step back where it
+// lands, never on the PE it is leaving; the check below catches the latter.
+//
 // -putback 1 (with -dropmove 1 -chan 1, without -leave): each ordered move is
 // put back for the element's next safe point (CkLocRec::resumeDeferredMigration
 // with the window closed), and made there. Once the step has resumed,
@@ -110,7 +117,15 @@
 // find exactly one closed put per ordered move: the first after the ack. A
 // put-back that left the mark closes every later resolve again, 4 per move.
 // Then the windows open, each move is made at that safe point, and every
-// element must end on the PE its move was ordered to.
+// element must end on the PE its move was ordered to. Main also starts
+// quiescence detection when PE 1 is released: the acks and the kicks they
+// post (CkLocRec::noteChannelWorkDone) are counted, so at quiescence no
+// element may still have a migration waiting for channel work or its kick
+// queued (CkLocRec::pendingMigrateTo, resumePosted).
+//
+// In every mode an element that migrates after its ResumeFromSync ran on the
+// PE it is leaving, before it joined another step, fails the run
+// (ckAboutToMigrate): a balancer's step is handed back where the element lands.
 //
 // -rebuild 1 (+gpupool, two processes with one PE and one GPU each, -leave MB
 // with MB < 64): elements whose pup carries no device bytes, so each move only
@@ -184,6 +199,8 @@ static void sendLater(void* arg, double) {
   cb->send();
   delete cb;
 }
+
+static int deferredHere();   // -putback: defined after Elem
 
 class Main : public CBase_Main {
   CProxy_Ballast ballast;
@@ -277,10 +294,12 @@ class Main : public CBase_Main {
                 "and without it the failed allocation aborts the run");
       rounds = 2;
     }
-    if (useChan && !dropMove)
-      CkAbort("migmanifest: -chan 1 needs -dropmove 1; it checks the channels of moves the "
-              "balancer orders and the elements' safe points then drop or make");
-    if (putBack && (!useChan || leaveMB > 0))
+    if (useChan && (useMigrateMe || (!dropMove && leaveMB > 0)))
+      CkAbort("migmanifest: -chan 1 goes with -dropmove 1, or with a balancer's steps and "
+              "no -migrateme or -leave; it checks the channels of moves a balancer orders");
+    if (useChan && CkNumPes() < 2)
+      CkAbort("migmanifest: -chan needs 2 or more PEs; ChanSender puts from PE 1");
+    if (putBack && (!dropMove || !useChan || leaveMB > 0))
       CkAbort("migmanifest: -putback 1 needs -dropmove 1 -chan 1 and no -leave; it holds the "
               "closing acks of the channels of the moves the balancer ordered, puts the moves "
               "back, and then makes them");
@@ -387,6 +406,10 @@ class Main : public CBase_Main {
 
   // -chan: every channel took the put made before the step.
   void chanReady() {
+    if (!dropMove) {   // a balancer's steps: this round's puts have arrived
+      elemsProxy.iterate();
+      return;
+    }
     CkPrintf("migmanifest: -chan: %d channels, each written once before the step\n", nElems);
     elemsProxy.joinStep();
   }
@@ -448,7 +471,19 @@ class Main : public CBase_Main {
                     m->putBackCount, nElems);
         },
         this, 20000);
+    CkStartQD(CkCallback(CkIndex_Main::putBackQuiet(), thisProxy));
     putBackGo.store(1, std::memory_order_release);
+  }
+
+  // -putback: quiescence after PE 1 was released to ack the closings. The acks
+  // and the kicks they post are counted, so no element may still have a
+  // migration waiting for channel work or its kick queued.
+  void putBackQuiet() {
+    const int n = deferredHere();
+    if (n > 0)
+      CkAbort("migmanifest: -putback: quiescence detected while %d element(s) on PE 0 still "
+              "had a migration waiting for channel work or for its queued kick", n);
+    CkPrintf("migmanifest: -putback: at quiescence after the acks no migration was waiting\n");
   }
 
   // -putback: element `index`'s move waits for no channel work any more: the
@@ -522,6 +557,8 @@ class Main : public CBase_Main {
             new Limit{this, round}, 1000.0 * roundLimit);
       }
       CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+    } else if (useChan) {
+      chanSenderProxy[1].beforeStep(round);   // chanReady starts the step
     } else {
       elemsProxy.iterate();
     }
@@ -736,6 +773,7 @@ class Elem : public CBase_Elem {
   CkChannel my_ch;                // -chan
   int step = 0;
   int lastPe = -1;
+  int resumedOn = -1;   // PE of the last ResumeFromSync, until the next join; not pupped
 
   unsigned char pattern(int which) const {
     return (unsigned char)(thisIndex * 31 + step * 7 + which * 3 + 1);
@@ -817,6 +855,16 @@ class Elem : public CBase_Elem {
     if (d_r) hapiCheck(hapiFree(d_r));
   }
 
+  // A balancer's step is handed back where the element lands, so no element
+  // leaves the PE its ResumeFromSync ran on before it joins another step.
+  void ckAboutToMigrate() override {
+    CBase_Elem::ckAboutToMigrate();
+    if (resumedOn == CkMyPe())
+      CkAbort("migmanifest: element %d is migrating from PE %d, where its ResumeFromSync "
+              "ran, before joining another step: the step was handed back on the PE it "
+              "was leaving", thisIndex, CkMyPe());
+  }
+
   // -rebuild: the arrival's 64 MB again, which must come from the block its
   // arrival reserved, and its bytes must read back. held is sampled first: with
   // the reservation intact the other mover is still held, for the first one.
@@ -894,10 +942,14 @@ class Elem : public CBase_Elem {
     // so the central balancers produce real cross-PE migrations.
     const double until = CkWallTimer() + 0.0005 * (thisIndex + 1);
     while (CkWallTimer() < until) { }
+    resumedOn = -1;
     AtSync();
   }
 
-  void ResumeFromSync() { checkStep(); }
+  void ResumeFromSync() {
+    resumedOn = CkMyPe();
+    checkStep();
+  }
 
   // -migrateme: migrateMe sends this element the request to move; it leaves
   // when that message runs. onlyFrom >= 0 (-oneway) moves only the elements on
@@ -917,6 +969,7 @@ class Elem : public CBase_Elem {
   // orders for this element is buffered (CkLocRec::recvMigrate), not made.
   // With wait = 0 the destination does not hold the step for the arrival.
   void joinStep() {
+    resumedOn = -1;
     ReadyMigrate(false);
     if (AtSyncStart(0) != AtSyncStatus::Started)
       CkAbort("migmanifest: -dropmove: element %d's AtSyncStart(0) joined no step; it needs "
@@ -955,11 +1008,11 @@ class Elem : public CBase_Elem {
     awaitPutBack();
   }
 
-  // -putback: polls until the move waits for no channel work, then reports:
-  // the ack has come, and its kick found the window closed.
+  // -putback: polls until the move waits for no channel work and its kick has
+  // run, then reports: the ack has come, and the kick found the window closed.
   void awaitPutBack() {
     const CkLocRec* rec = getCkLocRec();
-    if (rec->pendingMigrateTo != -1 || rec->outstandingChannelWork > 0) {
+    if (rec->pendingMigrateTo != -1 || rec->outstandingChannelWork > 0 || rec->resumePosted) {
       CcdCallFnAfter(sendLater,
                      new CkCallback(CkIndex_Elem::awaitPutBack(), thisProxy[thisIndex]), 1);
       return;
@@ -997,6 +1050,19 @@ class Elem : public CBase_Elem {
       checkStep();
   }
 };
+
+// -putback: elements on this PE whose migration still waits for channel work
+// or for the kick that drives it.
+static int deferredHere() {
+  int n = 0;
+  for (int i = 0; i < nElems; i++) {
+    Elem* e = elemsProxy[i].ckLocal();
+    if (e == nullptr) continue;
+    const CkLocRec* rec = e->getCkLocRec();
+    if (rec->pendingMigrateTo != -1 || rec->resumePosted) n++;
+  }
+  return n;
+}
 
 // -leave: one branch per PE, called in PE order from PE 0. The ballast is the
 // vendor's allocation (hapiMallocRaw), outside the device pool. takePool
@@ -1072,7 +1138,8 @@ class Ballast : public CBase_Ballast {
 // one put into each channel before the step; rounds 1..kChanRounds follow the
 // first step, each once the previous one has arrived everywhere and its
 // sources are done, and after quiescence, so every resolve and closing the
-// previous puts caused has been answered.
+// previous puts caused has been answered. Without -dropmove, round r is one
+// put into each channel before step r (beforeStep).
 class ChanSender : public CBase_ChanSender {
   std::vector<CkChannel> chans;   // sized once: a copy registers its own address
   unsigned char* src = nullptr;
@@ -1113,7 +1180,7 @@ class ChanSender : public CBase_ChanSender {
   void checkRound() {
     if (arrivals < nElems || dones < nElems) return;
     roundsOver++;
-    if (round == 0) {
+    if (round == 0 || !dropMove) {
       mainProxy.chanReady();
       return;
     }
@@ -1148,6 +1215,15 @@ class ChanSender : public CBase_ChanSender {
   void afterDrop() {
     round = 1;
     putRound();
+  }
+
+  // -chan without -dropmove: round r's put into every channel, before step r.
+  void beforeStep(int r) {
+    round = r;
+    if (r == 0)
+      start();
+    else
+      putRound();
   }
 
   void nextRound() { putRound(); }

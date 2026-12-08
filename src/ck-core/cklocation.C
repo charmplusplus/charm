@@ -2624,9 +2624,16 @@ extern "C" void _channelMigrateKickHandler(void* arg)
   ChannelMigrateKickMsg* m = (ChannelMigrateKickMsg*)arg;
   CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(m->mgrGid);
   CkLocRec* rec = mgr ? mgr->localRecord(m->id) : NULL;
-  // An element that moved or died since the kick was posted makes it moot.
-  if (rec != NULL) rec->resumeDeferredMigration(m->toPe);
+  // An element that migrated or died since the kick was posted makes it moot.
+  if (rec != NULL)
+  {
+    // Cleared first: the call deletes the record if the element migrates, and
+    // sets pendingMigrateTo again if the migration waits again.
+    rec->resumePosted = false;
+    rec->resumeDeferredMigration(m->toPe);
+  }
   CmiFree(m);
+  QdProcess(1);  // counted when posted
 }
 
 void CkLocRec::noteChannelWorkDone()
@@ -2639,12 +2646,16 @@ void CkLocRec::noteChannelWorkDone()
     // Posted to this PE's queue, never taken inline: the completion that
     // brought the count to zero can run inside the handler that has just
     // queued this element's notification, and migrating here would pack the
-    // element before that message is delivered.
+    // element before that message is delivered. Counted for quiescence
+    // detection, so that quiescence is not detected between the completion
+    // and the migration it drives.
     ChannelMigrateKickMsg* m = (ChannelMigrateKickMsg*)CmiAlloc(sizeof(ChannelMigrateKickMsg));
     m->mgrGid = myLocMgr->ckGetGroupID();
     m->id = getID();
     m->toPe = toPe;
     CmiSetHandler(m, _channelMigrateKickHandlerIdx);
+    QdCreate(1);
+    resumePosted = true;  // an ordered migration still waits (orderedMoveWaiting)
     CmiPushPE(CmiMyRank(), m);
   }
 }

@@ -22,6 +22,7 @@ mainmodule migmanifest {
     entry void holding();
     entry void closed(int waiting);
     entry void putBackDone(int index, int pe);
+    entry void putBackQuiet();
     entry void decided(int index, int pe, int orderedTo);
     entry void quiet();
     entry void rebuildDone();
@@ -57,6 +58,7 @@ mainmodule migmanifest {
     entry void take(int index, CkChannel ch);
     entry void start();
     entry void afterDrop();
+    entry void beforeStep(int r);
     entry void nextRound();
     entry void hold();
     entry void putDone();

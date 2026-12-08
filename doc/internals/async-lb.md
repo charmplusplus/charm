@@ -65,8 +65,9 @@ resume. Nor does it resume an element with neither flag set whose
 already, on the PE it left (a TCharm thread's own move at `allow_migrate`,
 say), and it arrived while this PE was still in the step. On a GPU build it
 also leaves joined an element whose move this step ordered, with
-`waitForMigration`, is still waiting for the element's device-channel work
-(`CkLocRec::orderedMoveWaiting`, `pendingMigrateTo`): handed back on the
+`waitForMigration`, is still waiting for the element's device-channel work, or
+for the kick their completion posted (`CkLocRec::orderedMoveWaiting`,
+`pendingMigrateTo`, `resumePosted`): handed back on the
 source, the element would run on before a move made for a stopped element left.
 It is handed back where it lands. Holding the PE's resume instead could stop
 two PEs for good: a put waiting for credit holds its sender until the receiving
