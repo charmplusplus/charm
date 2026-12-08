@@ -17,7 +17,7 @@
 #include <mutex>
 #include <atomic>
 
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
 #include "lbdb.h"  // for LBKernelRecord, LDObjKey and GpuObjectTokenTable
 #endif
 
@@ -77,7 +77,9 @@ struct hapi_ipc_chunk_device {
   char pci_bus_id[HAPI_IPC_BUS_ID_LEN];
 };
 
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
+// A buffer of device-tracing records waiting to be parsed: CUPTI activity
+// records on CUDA, copied kernel-dispatch records on HIP. Freed with free().
 struct CuptiBufferItem {
   uint8_t* buffer;
   size_t validSize;
@@ -251,9 +253,11 @@ struct GPUManager {
     return ((const char*)shm_ptr + shm_ipc_open_offset)[s * procs + d] != 0;
   }
 
-  //CUPTI load balancing
-#if CMK_CUDA && CMK_LBDB_ON
-  // Runtime correlation ID -> process-local full-object token.
+  // Per-object device time for load balancing (CUPTI on CUDA, rocprofiler-sdk
+  // on HIP; the cupti_ names cover both).
+#if CMK_GPU && CMK_LBDB_ON
+  // Runtime correlation ID -> process-local full-object token (CUDA only: a
+  // rocprofiler-sdk kernel record carries the token itself).
   std::unordered_map<uint32_t, uint64_t> cupti_object_correlation_db_;
 
   GpuObjectTokenTable cupti_object_tokens_;
@@ -277,10 +281,10 @@ struct GPUManager {
   // yet, used to size the parked vector.
   uint32_t cupti_pending_hint_ = 0;
 
-  // Written by CUPTI's buffer-completed callback, which may run on a
-  // CUPTI-owned thread. That thread exists in non-SMP builds too, where the
-  // Converse locks compile out, so this needs a real mutex rather than a
-  // CmiNodeLock.
+  // Written by CUPTI's buffer-completed callback, or rocprofiler-sdk's buffer
+  // callback on HIP, which may run on a thread the library owns. That thread
+  // exists in non-SMP builds too, where the Converse locks compile out, so this
+  // needs a real mutex rather than a CmiNodeLock.
   std::queue<CuptiBufferItem> cupti_buffer_queue_;
   std::mutex cupti_queue_lock_;
 
@@ -388,7 +392,7 @@ struct GPUManager {
     device_pool_chunk_bytes = 0;
     device_pool_reserve_bytes = 0;
 
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
     // CUPTI load balancing
     cupti_initialized_ = false;
     cupti_tracing_active_.store(false, std::memory_order_relaxed);

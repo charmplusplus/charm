@@ -10,6 +10,9 @@
 #if CMK_LBDB_ON
 
 extern int quietModeRequested;
+#if CMK_GPU
+bool hapiCuptiAvailable(const char** reason);  // hapi.h
+#endif
 
 void BaseLB::initLB(const CkLBOptions &opt) {
   seqno = opt.getSeqNo();
@@ -17,12 +20,14 @@ void BaseLB::initLB(const CkLBOptions &opt) {
   lbname = "Unknown";
   // register this load balancer to LBManager at the sequence number
   lbmgr->addLoadbalancer(this, seqno);
-#if CMK_HIP
-  // Per-object GPU time comes from CUPTI, which HIP does not have.
+#if CMK_GPU
+  // Per-object GPU time comes from device tracing (CUPTI, rocprofiler-sdk).
   static bool noted = false;
-  if (CkMyPe() == 0 && !noted && !quietModeRequested) {
+  const char* why = nullptr;
+  if (CkMyPe() == 0 && !noted && !quietModeRequested && !hapiCuptiAvailable(&why)) {
     noted = true;
-    CkPrintf("CharmLB> HIP build: GPU time is not measured; balancers use host time and declared GPU loads.\n");
+    CkPrintf("CharmLB> GPU time is not measured (%s); balancers use host time and declared GPU loads.\n",
+             why);
   }
 #endif
 }

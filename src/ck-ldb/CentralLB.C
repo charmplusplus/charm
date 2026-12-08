@@ -46,7 +46,7 @@ void strategyPoll(void* arg) {
   lb->strategyFinishOffThread(stats);
 }
 
-#if CMK_CUDA
+#if CMK_GPU
 // The round's CUPTI load build, then the fan-out to the process's PEs.
 struct CuptiBuildJob {
   CkGroupID gid;
@@ -201,7 +201,7 @@ void CentralLB::InvokeLB()
     return;
   }
 
-#if CMK_CUDA
+#if CMK_GPU
   // Reduce the kernel timeline to one scalar load per object, while the records
   // are still local -- only those scalars are sent to the central LB.
   //
@@ -245,7 +245,7 @@ void CentralLB::InvokeLB()
 void CentralLB::gpuLoadsReady()
 {
 #if CMK_LBDB_ON
-#if CMK_CUDA
+#if CMK_GPU
   {
     // Under the lock the build holds, as every reader of the map does
     // (MetaBalancer::ContributeStats).
@@ -1483,7 +1483,7 @@ void CentralLB::MigrationDoneImpl (int balancing)
   migrates_expected = -1;
   // clear load stats
   if (balancing) lbmgr->ClearLoads();
-#if CMK_CUDA
+#if CMK_GPU
   // Every PE of the process read this round's GPU loads before its stats left
   // (gpuLoadsReady), so the next round can build its own. From every PE: each
   // can take its next sample as soon as its own round is over.

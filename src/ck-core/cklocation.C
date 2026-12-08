@@ -1867,7 +1867,7 @@ void CkMigratable::lbSetMeasurementClosed(bool closed)
   lbMeasurementClosed = closed;
 #if CMK_LBDB_ON
   myRec->getLBMgr()->SetObjJoinedStep(myRec->getLdHandle(), closed);
-#if CMK_CUDA
+#if CMK_GPU
   // PE-local: an arrival must overwrite both a missing exclusion on its new PE
   // and a stale one on a PE it is returning to.
   if (closed)

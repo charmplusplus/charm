@@ -707,9 +707,9 @@ inline Chare *_popObj(void) {
   }
 }
 
-#if CMK_LBDB_ON && CMK_CUDA
+#if CMK_LBDB_ON && CMK_GPU
 // Declared in hapi.h; forward-declared here to avoid pulling the full HAPI
-// header into ck.C. These bracket the entry-method body so that CUPTI kernel
+// header into ck.C. These bracket the entry-method body so that kernel
 // records can be correlated back to the active migratable object, however the
 // application happens to launch its kernels.
 extern uint64_t hapiCuptiPushObjCorrelation();
@@ -735,8 +735,8 @@ void CkCallstackPush(Chare *obj) {
   _ckStopTiming();    // suspend timing of the previous obj
   _pushObj(obj);      // push the current object onto the stack
   _ckStartTiming();   // start timing the current obj
-#if CMK_LBDB_ON && CMK_CUDA
-  // After _pushObj, `obj` is the active chare. Push a CUPTI external
+#if CMK_LBDB_ON && CMK_GPU
+  // After _pushObj, `obj` is the active chare. Push an external
   // correlation ID -- a token for its full LB key, or a sentinel when there is
   // no migratable owner -- so every kernel launched until the matching pop is
   // attributed to this chare. Structurally paired 1:1 with CkCallstackPop.
@@ -771,7 +771,7 @@ void CkCallstackPop(Chare *obj) {
   // still the running object (ckdevicechannel.C).
   CkDeviceChannelBatchFlush();
 #endif
-#if CMK_LBDB_ON && CMK_CUDA
+#if CMK_LBDB_ON && CMK_GPU
   // Paired 1:1 with the push in CkCallstackPush.
   hapiCuptiPopObjCorrelation();
 #endif

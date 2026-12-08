@@ -7,7 +7,7 @@
 #define LBDBH_H
 
 /* First: reconverse's converse.h does not pull in conv-mach-opt.h, and the
-   CMK_GPU / CMK_CUDA tests below must see the build options. */
+   CMK_GPU tests below must see the build options. */
 #include "conv-mach-opt.h"
 #include "converse.h"
 #include "charm.h"
@@ -112,9 +112,10 @@ struct LDObjKeyHash {
   }
 };
 
-#if CMK_CUDA
-// CUPTI external-correlation IDs carry only 64 bits, while a Charm++ load-
-// balancing identity contains both an object-manager ID and an element ID.
+#if CMK_GPU
+// External-correlation IDs (CUPTI's and rocprofiler-sdk's) carry only 64 bits,
+// while a Charm++ load-balancing identity contains both an object-manager ID
+// and an element ID.
 // This table assigns process-local tokens without discarding either part of
 // that identity.
 //
@@ -220,9 +221,9 @@ public:
   void *getData(int idx) { return data.data()+idx; }
 };
 
-#if CMK_CUDA
-// Per-kernel record captured via CUPTI, used for SM-utilization-normalized
-// GPU load attribution.
+#if CMK_GPU
+// Per-kernel record captured via CUPTI (CUDA) or rocprofiler-sdk (HIP), used
+// for SM-utilization-normalized GPU load attribution.
 //
 // These are consumed entirely within the process that produced them (see
 // hapiNormalizeCuptiLoads) and are never shipped to the central LB: every PE
@@ -230,9 +231,9 @@ public:
 // device is already local. Only the resulting scalar load per object crosses
 // the wire, in LDObjData::gpuTime.
 struct LBKernelRecord {
-  uint64_t start_ns;   // CUPTI device-clock timestamp (ns)
-  uint64_t end_ns;     // CUPTI device-clock timestamp (ns)
-  uint32_t device_id;  // CUPTI device id this kernel ran on
+  uint64_t start_ns;   // device-clock timestamp (ns)
+  uint64_t end_ns;     // device-clock timestamp (ns)
+  uint32_t device_id;  // runtime device ordinal this kernel ran on (DeviceManager::global_index)
   int      sms_used;   // Number of SMs occupied while this kernel was running
 };
 #endif

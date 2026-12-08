@@ -1962,6 +1962,10 @@ void _initCharm(int unused_argc, char **argv)
 #endif
 }
 
+#if CMK_GPU && CMK_LBDB_ON
+void hapiCuptiRegister();  // hapi.h
+#endif
+
 /* Hand converse the per-PE init hooks that reconverse's ConverseInit invokes
  * and classic convcore calls through its own path (ConverseCommonInit).
  * Every Charm++ entry into ConverseInit calls this -- charm_main, and the
@@ -1971,9 +1975,15 @@ void _initCharm(int unused_argc, char **argv)
  *    dereferences a null CkpvAccess(_traces).
  *  - CmiIsomallocInit (via isomalloc-reconverse.C): has to run before
  *    CthInit, which is the first thing that could ask for a migratable
- *    thread stack. */
+ *    thread stack.
+ *  - hapiCuptiRegister (GPU builds): see below. */
 void _registerConverseInitHooks()
 {
+#if CMK_GPU && CMK_LBDB_ON
+  // Device tracing for per-object GPU time: rocprofiler-sdk has to be
+  // registered before the first HIP or HSA call, which ConverseInit can make.
+  hapiCuptiRegister();
+#endif
 #if CMK_TRACE_ENABLED
   registerTraceInit(traceInit);
 #endif

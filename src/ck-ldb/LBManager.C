@@ -20,7 +20,7 @@ void LBObjLoadsCcsHandler(char* msg);
 #include "json.hpp"
 #include <atomic>
 
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
 #include "hapi.h"
 #endif
 
@@ -652,7 +652,7 @@ void LBManager::init(void)
   if (manualOn) TurnManualLBOn();
   // Move-ledger stall report; costs two loads per second while no step drains.
   CcdCallOnConditionKeep(CcdPERIODIC_1second, (CcdCondFn)ledgerWatch, this);
-#if CMK_CUDA
+#if CMK_GPU
   hapiCuptiSetAsyncLB(_lb_args.lbAsync());
 #endif
 #endif
@@ -1050,7 +1050,7 @@ static void lbApplyAsync(bool on)
     _lb_args.syncResume() = true;
     if (getenv("CHARM_LB_ASYNC_NO_PEER_DECISION") == NULL) _lb_args.lbPeerDecision() = true;
   }
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
   hapiCuptiSetAsyncLB(on);
 #endif
 }

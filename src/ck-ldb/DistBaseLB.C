@@ -7,7 +7,7 @@
 #include "DistBaseLB.h"
 #include "DistBaseLB.def.h"
 
-#if CMK_CUDA
+#if CMK_GPU
 #include "hapi.h"
 #include "gpumanager.h"
 CsvExtern(GPUManager, gpu_manager);
@@ -49,7 +49,7 @@ void DistBaseLB::barrierDone() {
     }
   }
 
-#if CMK_CUDA
+#if CMK_GPU
   // Turn the CUPTI kernel timeline into a per-object GPU load before
   // AssembleStats copies object data out of the LB database, as
   // CentralLB::InvokeLB does; without it LDObjData::gpuTime is zero for every
@@ -76,7 +76,7 @@ void DistBaseLB::barrierDone() {
 // share out, assemble its stats and start the strategy.
 void DistBaseLB::gpuLoadsReady() {
 #if CMK_LBDB_ON
-#if CMK_CUDA
+#if CMK_GPU
   lbmgr->SetObjGPULoad(CsvAccess(gpu_manager).cupti_obj_norm_load_);
 #endif
   AssembleStats();
@@ -277,7 +277,7 @@ void DistBaseLB::MigrationDone(int balancing) {
   // Increment to next step
   lbmgr->incStep();
   lbmgr->ClearLoads();
-#if CMK_CUDA
+#if CMK_GPU
   // Every PE of the process read this round's GPU loads before its strategy
   // started (gpuLoadsReady), so the next round can build its own.
   if (CkMyRank() == 0) hapiCuptiRoundOver();

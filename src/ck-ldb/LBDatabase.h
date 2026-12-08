@@ -8,7 +8,7 @@
 #include "LBComm.h"
 #include "LBMachineUtil.h"
 
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
 // For hapiCuptiStartTracing/hapiCuptiStopTracing, called from TurnStatsOn/Off.
 // Declared here rather than by including hapi.h, which drags the CUDA runtime
 // headers into every consumer of LBDatabase.h.
@@ -114,13 +114,13 @@ public:
   // is what makes instrumented runs affordable.
   inline void TurnStatsOn(void)
        {statsAreOn = true; machineUtil.StatsOn();
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
         hapiCuptiStartTracing();
 #endif
        }
   inline void TurnStatsOff(void)
        {statsAreOn = false; machineUtil.StatsOff();
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
         hapiCuptiStopTracing();
 #endif
        }

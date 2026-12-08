@@ -2,15 +2,16 @@
 #define __HAPI_H_
 #include "hapi_portable.h"
 
-/* HAPI_CUPTI_LB: per-object GPU time attribution via CUPTI activity tracing,
- * feeding GPU-aware load balancing. Defined for a CUDA build in which CUPTI
- * was found; without it the entry points below are no-ops and every object
- * reads zero GPU load, so a GPU-aware balancer falls back to the host
- * dimension. The data structures the attribution produces are declared under
- * CMK_CUDA, and the load it fills in (LDObjData::gpuTime) under CMK_GPU,
- * rather than under this macro, so that LDObjData has one layout across every
- * translation unit either way. A HIP build has no CUPTI: its objects read zero
- * GPU load unless the application declares one. */
+/* Per-object GPU time attribution, feeding GPU-aware load balancing, comes
+ * from device tracing: CUPTI activity tracing on CUDA (HAPI_CUPTI_LB, defined
+ * when CUPTI was found) and rocprofiler-sdk kernel-dispatch tracing on HIP
+ * (HAPI_ROCPROF_LB, defined when rocprofiler-sdk was found). The hapiCupti*
+ * names below cover both. Without either macro the entry points are no-ops
+ * and every object reads zero GPU load unless the application declares one,
+ * so a GPU-aware balancer falls back to the host dimension. The data
+ * structures the attribution produces, and the load it fills in
+ * (LDObjData::gpuTime), are declared under CMK_GPU rather than under these
+ * macros, so that LDObjData has one layout across every translation unit. */
 
 /* See hapi_functions.h for the majority of function declarations provided
  * by the Hybrid API. */
@@ -400,9 +401,20 @@ void hapiFootprintBegin(CkLocRec* rec);
 void hapiFootprintEnd();
 void hapiFootprintCharge(void* ptr, size_t size, CkLocRec* rec);
 
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
 void hapiCuptiInit();
 void hapiCuptiFinalize();
+
+// Registers with the device tracing library where that has to happen before
+// the first GPU runtime call: rocprofiler-sdk on HIP. Called once per process
+// before ConverseInit (_registerConverseInitHooks). Nothing on CUDA, where
+// CUPTI attaches when tracing starts.
+void hapiCuptiRegister();
+// Whether this process measures per-object device time. When it does not,
+// *reason (if given) says why: no tracing library in the build, measurement
+// switched off with CHARM_LB_GPU_MEASURE=0, or rocprofiler-sdk registration
+// refused.
+bool hapiCuptiAvailable(const char** reason = nullptr);
 
 // Stamp/unstamp the running migratable object onto every kernel launched
 // inside the scope. Called around every entry method, so both are no-ops
@@ -454,7 +466,7 @@ void hapiCuptiRoundOver();
 // PE of the process rather than run on the first.
 bool hapiCuptiArrive(uint64_t epoch, int expected);
 
-// Start/stop CUPTI activity tracing. Tracing is the dominant cost of GPU load
+// Start/stop device activity tracing. Tracing is the dominant cost of GPU load
 // measurement, so an application that instruments a window rather than the
 // whole run pays for it only inside that window. Reached per-PE through
 // LBDatabase::TurnStatsOn/Off; the process traces while any of its PEs wants
@@ -493,7 +505,7 @@ void hapiReclaimCommBuffer();
 // Attribute one kernel launch to the running object. The runtime already
 // brackets every entry method this way (see CkCallstackPush/Pop), so an
 // application needs this only for a launch it makes outside one.
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
 #define CUPTI_LAUNCH_WRAPPER(call)\
   hapiCuptiPushObjCorrelation();\
   call;\
