@@ -335,8 +335,7 @@ doubles from 1 ms to 100 ms (each check is a broadcast and a reduction, and
 traffic that never stops can keep quiescence detection from ending a
 DistributedLB step), and after ten seconds says so and states the rule: nothing
 the step needs may wait for the checkpoint. An element that never joins holds
-the checkpoint with the step. The shrink/expand checkpoint, taken from inside a step, does not
-wait. The mode `CkLBSetAsync` chose is pupped with `LBManager`.
+the checkpoint with the step. The mode `CkLBSetAsync` chose is pupped with `LBManager`.
 
 ## Helper thread
 

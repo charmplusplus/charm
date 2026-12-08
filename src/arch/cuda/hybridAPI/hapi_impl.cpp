@@ -101,8 +101,6 @@ static int cuptiDebugLevel()
 // extern "C" double CmiWallTimer();
 #endif
 
-extern int Cmi_isOldProcess;
-
 extern int CmiSetCPUAffinityLogical(int core);
 
 static void createPool(int *nbuffers, int n_slots, std::vector<BufferPool> &pools);

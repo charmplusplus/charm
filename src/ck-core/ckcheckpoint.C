@@ -64,13 +64,6 @@ bool _inrestart = false;
 bool _restarted = false;
 int _oldNumPes = 0;
 bool _chareRestored = false;
-double chkptStartTimer = 0;
-#if CMK_SHRINK_EXPAND
-int originalnumGroups = -1;
-extern int Cmi_isOldProcess;
-extern int Cmi_myoldpe;
-extern char *_shrinkexpand_basedir;
-#endif
 
 // Required for broadcasting RO Data after recovering from failure
 #if CMK_SMP
@@ -147,37 +140,6 @@ static void bdcastRO(void){
 	CmiSetHandler(env, _roRestartHandlerIdx);
 	CmiSyncBroadcastAndFree(env->getTotalsize(), (char *)env);
 }
-
-#if CMK_SHRINK_EXPAND
-static void bdcastROGroupData(void){
-	int i;
-	//Determine the size of the RODataMessage
-	PUP::sizer ps(PUP::er::IS_CHECKPOINT), ps1(PUP::er::IS_CHECKPOINT);
-	CkPupROData(ps);
-	int ROSize = ps.size();
-
-	CkPupGroupData(ps1);
-	int GroupSize = ps1.size();
-
-	char *msg = (char *)CmiAlloc(CmiMsgHeaderSizeBytes + 2*sizeof(int) + ps.size() + ps1.size());
-	char *payloadOffset = msg + CmiMsgHeaderSizeBytes;
-
-	// how much data to send
-	*(int*)payloadOffset = ps.size();
-	payloadOffset += sizeof(int);
-	*(int*)payloadOffset = ps1.size();
-	payloadOffset += sizeof(int);
-
-	//Allocate and fill out the RODataMessage
-	PUP::toMem pp((char *)payloadOffset, PUP::er::IS_CHECKPOINT);
-	CkPupROData(pp);
-
-	CkPupGroupData(pp);
-
-	CmiSetHandler(msg, _ROGroupRestartHandlerIdx);
-	CmiSyncBroadcastAllAndFree(CmiMsgHeaderSizeBytes + 2*sizeof(int) + pp.size(), msg);
-}
-#endif
 
 // Print out an array index to this string as decimal fields
 // separated by underscores.
@@ -290,11 +252,6 @@ public:
     const long long started = counts[0], finished = counts[1];
     long long inStep = counts[2];
     delete m;
-#if CMK_SHRINK_EXPAND
-    // The shrink/expand checkpoint is taken from inside a balancing step, by
-    // design: the step resumes from it after the restart.
-    if (pending_realloc_state == REALLOC_IN_PROGRESS) inStep = 0;
-#endif
     if (inStep > 0)
     {
       lastFinished = -1;
@@ -431,17 +388,7 @@ void CkCheckpointMgr::Checkpoint(const char *dirname, CkCallback cb, bool _reque
 
 	bool success = true;
 	if (CkMyPe() == 0) {
-#if CMK_SHRINK_EXPAND
-    if (pending_realloc_state == REALLOC_IN_PROGRESS) {
-      // After restarting from this AtSync checkpoint, resume execution along the
-      // normal path (i.e. whatever the user defined as ResumeFromSync.)
-      CkCallback resumeFromSyncCB(CkIndex_LBManager::ResumeClients(), _lbmgr);
-      success &= checkpointOne(dirname, resumeFromSyncCB, requestStatus);
-    } else
-#endif
-    {
-      success &= checkpointOne(dirname, cb, requestStatus);
-    }
+    success &= checkpointOne(dirname, cb, requestStatus);
   }
 
 #ifndef CMK_CHARE_USE_PTR
@@ -568,10 +515,8 @@ void CkPupMainChareData(PUP::er &p, CkArgMsg *args)
 	// in general, if chare proxy is contained in some data structure,
 	// such as CkCallback, it is user's responsibility to
 	// update them after restarting
-#if !CMK_SHRINK_EXPAND
 	if (p.isUnpacking() && CkMyPe()==0)
 		bdcastRO();
-#endif
 
 }
 
@@ -1032,9 +977,9 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
 	CmiNodeBarrier();
 	if (CmiMyRank() == 0) _inrestart = false;
 
-	// Every PE finishes its own initialization here, as the shrink/expand restart
-	// path already does. The other ranks of a process used to rely on the readonly
-	// broadcast from PE 0 (bdcastRO -> _roRestartHandler) to reach _initDone. On
+	// Every PE finishes its own initialization here. The other ranks of a
+	// process used to rely on the readonly broadcast from PE 0
+	// (bdcastRO -> _roRestartHandler) to reach _initDone. On
 	// reconverse that broadcast is relayed to the ranks of a remote process by the
 	// process's rank 0, inside a handler, and rank 0 was already blocked in the first
 	// node barrier of its own _initDone waiting for those very ranks: a deadlock
@@ -1054,50 +999,6 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
 		}
 	}
 }
-
-#if CMK_SHRINK_EXPAND
-// after resume and getting message
-void CkResumeRestartMain(char * msg) {
-  int i;
-  char filename[1024];
-  const char * dirname = "";
-  _inrestart = true;
-  _restarted = true;
-  CkMemCheckPT::inRestarting = true;
-  CmiPrintf("[%d]CkResumeRestartMain: Inside Resume Restart\n",CkMyPe());
-  CmiPrintf("[%d]CkResumeRestartMain: Group restored %d\n",CkMyPe(), CkpvAccess(_numGroups)-1);
-
-  int _numPes = -1;
-  if(CkMyPe()!=0) {
-    PUP::fromMem pRO((char *)(msg+CmiMsgHeaderSizeBytes+2*sizeof(int)), PUP::er::IS_CHECKPOINT);
-
-    CkPupROData(pRO);
-    CmiPrintf("[%d]CkRestartMain: readonlys restored\n",CkMyPe());
-
-    CkPupGroupData(pRO);
-    CmiPrintf("[%d]CkResumeRestartMain: Group restored %d\n",CkMyPe(), CkpvAccess(_numGroups)-1);
-  }
-
-  CmiFree(msg);
-  CmiNodeBarrier();
-  if(Cmi_isOldProcess) {
-    /* CmiPrintf("[%d] For shrinkexpand newpe=%d, oldpe=%d \n",Cmi_myoldpe, CkMyPe(), Cmi_myoldpe); */
-    // non-shrink files would be empty since LB would take care
-    FILE *datFile = openCheckpointFile(dirname, "arr", "rb", Cmi_myoldpe);
-    PUP::fromDisk  p(datFile, PUP::er::IS_CHECKPOINT);
-    CkPupArrayElementsData(p);
-    CmiFclose(datFile);
-  }
-  _initDone();
-  _inrestart = false;
-  CkMemCheckPT::inRestarting = false;
-  if(CkMyPe()==0) {
-    CmiPrintf("[%d]CkResumeRestartMain done. sending out callback.\n",CkMyPe());
-    CkPrintf("Restart from shared memory  finished in %fs, sending out the cb...\n", CmiWallTimer() - chkptStartTimer);
-    globalCb.send();
-  }
-}
-#endif
 
 // Main chare: initialize system checkpoint manager
 class CkCheckpointInit : public Chare {
