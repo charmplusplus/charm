@@ -4,16 +4,14 @@ COMMON_LDBS=\
    DistributedLB \
    MetisLB \
    RecBipartLB \
-   GreedyRefineCentralGPULB \
-   manager.o
+   GreedyRefineCentralGPULB
 
 ALL_LDBS=\
    TreeLB \
    DistributedLB \
    MetisLB \
    RecBipartLB \
-   GreedyRefineCentralGPULB \
-   manager.o
+   GreedyRefineCentralGPULB
 
 $(L)/libmoduleTreeLB.a:
 LBHEADERS += TreeLB.h TreeLB.decl.h
@@ -60,7 +58,6 @@ COMMONLBS_DEPS=CommonLBs.o \
     MetisLB.o \
     RecBipartLB.o \
     GreedyRefineCentralGPULB.o \
-    manager.o \
 
 $(L)/libmoduleEveryLB.a: $(EVERYLB_DEPS)
 $(L)/libmoduleCommonLBs.a: $(COMMONLBS_DEPS)

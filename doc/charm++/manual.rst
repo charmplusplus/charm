@@ -3212,7 +3212,7 @@ infrastructure:
   respectively. (``+balancer ScotchLB``)
 
 The following centralized balancer targets GPU applications, and is
-available on CUDA builds only:
+available on CUDA and HIP builds:
 
 - **GreedyRefineCentralGPULB**: Balances at two granularities at once.
   Objects are assigned across *GPU groups* — the sets of PEs that share a
@@ -3222,13 +3222,16 @@ available on CUDA builds only:
   its device work, and which PE drives it by its host work.
   (``+balancer GreedyRefineCentralGPULB``)
 
-  The GPU load it reads is measured by CUPTI, per object, and normalized
-  to seconds of whole-device occupancy, so it estimates what an object
-  would cost on a *different* device rather than only what it cost where
-  it ran. Measurement follows ``LBTurnInstrumentOn()`` /
+  On a CUDA build the GPU load it reads is measured by CUPTI, per object,
+  and normalized to seconds of whole-device occupancy, so it estimates
+  what an object would cost on a *different* device rather than only what
+  it cost where it ran. Measurement follows ``LBTurnInstrumentOn()`` /
   ``LBTurnInstrumentOff()``, so an application that instruments a window
   around its own ``AtSync`` pays the tracing cost only inside it. See
-  :numref:`lbFramework` for the instrumentation calls.
+  :numref:`lbFramework` for the instrumentation calls. A HIP build does
+  not measure GPU time: an object's GPU load is the one it declares with
+  ``setObjGPUTime``, or zero, and with no GPU load the groups are
+  balanced on host load.
 
   Like the other greedy-refine balancers it accepts a *tolerance*: how far
   above the maximum load plain greedy would produce it may go, in exchange
@@ -3487,7 +3490,9 @@ host binds the step, evening out the devices cannot shorten it, so no step
 is asked for, whatever the strategy: GreedyRefineCentralGPULB, which
 balances device time whichever dimension binds, is not run for a
 host-bound imbalance either; the wall-time trigger (*+MetaLB* alone) or
-a fixed period serves such a run. The loads are sampled through ``AtSyncSample()``, which an
+a fixed period serves such a run. A HIP build measures no device time, so
+there the device loads are only those the objects declare
+(``setObjGPUTime``), and without any the trigger never fires. The loads are sampled through ``AtSyncSample()``, which an
 element calls every few iterations; every element calls
 ``AtSyncStart()``/``AtSyncWait()`` every iteration, and once an
 imbalance is seen all elements join the step at the same iteration,
@@ -3712,9 +3717,8 @@ The detailed APIs of these two methods are described as follows:
 	     before the next ``AtSync()``, ``migrateMe()`` is fully supported.
 
 	     Under *+LBAsync* elements keep running through a step, so one
-	     may be deleted during it. A balancer derived from CentralLB, and
-	     a DistBaseLB balancer under *+LBSyncResume* (which *+LBAsync*
-	     implies), then drop the move ordered for it, and its destination
+	     may be deleted during it. A balancer derived from CentralLB or
+	     DistBaseLB then drops the move ordered for it, and its destination
 	     stops waiting for it; the other balancers stop with an error.
 	     Inserting elements during a step is still not supported, under
 	     *+LBAsync* or not.
@@ -5259,8 +5263,14 @@ expedited
    expedited entry methods will still be scheduled in the lower-level
    Converse message queue, and be processed in the order of message
    arrival. Therefore, they may still suffer from delays caused by long
-   running entry methods. An example can be found in
-   ``examples/charm++/satisfiability``.
+   running entry methods. An expedited message sent to the sender's own
+   PE runs ahead of the ordinary messages queued on that PE. An expedited
+   entry method that keeps re-sending itself to its own PE therefore
+   keeps that PE's ordinary messages from running, and its suspended
+   threads (``[threaded]`` and ``[sync]`` entry methods, AMPI ranks) from
+   resuming, as a steady stream of expedited messages from other PEs
+   already does. An example can be
+   found in ``examples/charm++/satisfiability``.
 
 inline
    entry methods will be called as a normal C++ member function if the
@@ -10683,23 +10693,154 @@ Device buffers can also be taken from a pool the runtime registers for you:
    ...
    CkDeviceFree(buf);
 
-The pool hands out buffers from arenas, large device allocations grown on
-demand (``CK_GPU_ARENA_MB`` in the environment sets the arena size, default
-256). An arena is registered with the network the first time a buffer in it
-is sent or received into, whole, and stays registered; arenas whose buffers
-never cross the network are never registered. Arenas are per device: a
-request is served from arenas on the calling PE's current device, so a
-process that drives several GPUs gets one arena set per device. Buffers from
-the pool need no release per message, and a process sending from many such
-buffers holds one registration per arena rather than one per buffer. The
-pool owns the arena, so freeing and reallocating pool buffers is safe with
-respect to registration.
+The pool hands out buffers from segments it maps once and never gives back,
+with one of two backends chosen by ``+gpupoolalloc``. The default,
+``buddy``, uses arenas, large device allocations whose blocks are powers of
+two (``+gpupoolsize <MB>``, or ``CK_GPU_ARENA_MB`` in the environment, sets
+the arena size, default 256, rounded up to a power of two, at most 1024); a
+request no free block fits opens a new arena, of the configured size doubled
+until it holds twice the request (at most 1024 MB). ``vmm`` reserves one
+virtual address range per device and backs it in place with physical chunks
+of ``+gpupoolchunk <MB>`` (default 256, below 2048), so blocks are rounded
+only to 256 bytes and never cross a chunk; a request no free range fits maps
+what it is short of at the end of the range, rounded up to whole chunks.
+``+gpupoolreserve <MB>`` sizes the range (default twice the device's memory).
+Either way the pool grows by a whole arena or chunk: when the device has less
+free memory than that, the request is served by the vendor's allocator
+(``cudaMalloc``, ``hipMalloc``) at its own size, and fails only when that
+does.
+``vmm`` runs in one process only: the network layer finds the device of a
+buffer it sends through the buffer's CUDA context, which memory mapped this
+way does not have, so a job of more than one process refuses it at startup.
+A segment -- an arena, or under ``vmm`` the chunk holding the buffer -- is
+registered with the network the first time a buffer in it is sent or
+received into, whole, and stays registered; segments whose buffers never
+cross the network are never registered. The network takes a registration's
+length as an ``int``, which is why no segment reaches 2048 MB; a request
+larger than a segment can hold (a 1024 MB arena, or one chunk) is served by
+the vendor's allocator. A buffer the vendor's allocator served, for either
+reason, is registered per message like any buffer outside the pool: with the
+network's registration cache off, every transfer that crosses the network
+pays a registration, and with it on (on InfiniBand), such a buffer, once
+freed and reallocated at the same address, can be sent through a stale
+registration and arrive wrong (charmplusplus/reconverse#362). ``+gpupool``
+therefore avoids charmplusplus/reconverse#362 only while the pool can grow
+for a request: not on a nearly full device, and not for a request larger
+than a segment holds. The pool is per device: a request is served from the
+segments of the calling PE's current device, so a process that drives several GPUs gets
+one segment set per device. Buffers from the pool need no release per
+message, and a process sending from many such buffers holds one registration
+per segment rather than one per buffer. The pool owns its segments, so
+freeing and reallocating pool buffers is safe with respect to registration.
+``+gpupoolverbose`` prints a line for every segment opened, grown or
+registered.
+
+``CkDeviceFree`` returns a block at once and does not wait for device work
+that still reads it, and under ``+gpupool`` neither does ``hapiFree``, unlike
+``cudaFree``: free such a block with ``hapiFreeAsync(ptr, stream)`` instead,
+which holds the block until the work queued on ``stream`` so far has
+completed. ``hapiFreeAsync`` is not for a buffer a chare received through
+``pup_buffer_device`` (below): it aborts on a pointer inside the pool block
+the buffer arrived in, and on one at the start of that block it leaves the
+runtime system's record of the block behind.
+
+``+gpupool`` makes the pool the runtime's own allocation policy as well:
+``hapiMalloc`` and ``hapiFree`` take and return pool blocks (a pointer that
+did not come from the pool is still freed with the vendor's free),
+``hapiMalloc`` returns ``hapiErrorMemoryAllocation`` when neither the pool
+nor the vendor's allocator has memory for the request, and migration payloads and receive buffers come
+from the pool. A thread that is not a PE -- an OpenMP worker, a
+``std::thread`` -- allocates with the vendor's allocator. The arenas named by
+``+gpupoolarenas <n>`` (default 1; under ``vmm``, that many arena sizes
+mapped) are opened at startup on every PE's device, so that an application's
+first allocations do not each grow the pool; since that needs each PE's
+device at startup, ``+gpupool`` with ``+gpumap none`` (the application
+chooses the devices later) aborts. The load balancer's memory
+contract counts the bytes the pool has free on a device together with the
+device's free memory, which the pool grows into.
+
+Under ``+gpupool`` the device memory a migration needs is also checked
+while it runs. A migration's device payload is sent only once its
+destination has taken from the pool the receive buffer for the payload and
+the blocks the chare's unpack and its ``ckJustMigrated`` will allocate -- the
+blocks its ``hapiMalloc`` calls held at its source -- while keeping free what that process still owes,
+on that device, for departures the balancer ordered and that have not been
+packed yet, except those waiting for their chare's next safe point. The
+blocks so taken last through the chare's ``ckJustMigrated`` only when it
+waits for no zerocopy gets: a chare whose ``pup`` sends host buffers with
+``pup_buffer`` from another process gets back what its unpack did not take
+after the unpack, so what its ``ckJustMigrated`` allocates is not reserved. A
+departure counts in what a process owes only with the device size its chare declared with
+``setGPUPupSize`` (or that ``+MetaLB`` measured), as what its staging block
+can need from the device: the block, or, for a block of at least half an
+arena (a chunk under ``vmm``), the pool growth it needs when no free block
+fits, or, for a block larger than the pool serves, which the vendor's
+allocator takes, its size rounded up to whole arenas of the ``+gpupoolsize``
+size (whole chunks under ``vmm``); a chare that declares nothing counts as
+zero. Under ``+LBAsync`` a departure is packed some time
+after the balancer orders it, so on a device with little free memory an
+arrival can take the memory its staging block needs (see below), and the
+move then aborts; under ``+gpupool +LBAsync`` a chare that keeps device
+state should call ``setGPUPupSize`` in each interval before it joins the
+step.
+The pool's free blocks are tried first, and the pool grows into free device
+memory when they do not fit. An arrival that does not fit waits, and after
+120 seconds is admitted anyway with a warning. This check is what bounds the
+migrations of balancers that do not plan against device memory (the
+strategies of ``TreeLB`` and ``DistributedLB``) and of ``migrateMe``.
+
+A move needs device memory beyond the chare's own state: at its source, a
+staging block the size of its device payload (rounded up to a power of two
+under ``buddy``), taken when it packs and held until the destination has read
+it; at its destination, a receive buffer of that size and the chare's blocks,
+held until its ``ckJustMigrated`` has run, or, for a chare whose ``pup``
+sends host buffers with ``pup_buffer`` from another process, until its
+unpack. A chare that takes a buffer with ``pup_buffer_device`` keeps the whole receive buffer as its storage, including the bytes of the
+buffers it copied out. The moves a step orders off a device pack at once, so
+the device needs a staging block for each of them. A source with no room for
+one aborts with a message, except for a balancer's move left for its chare's
+next safe point (the chare was not ready to migrate when the move was
+ordered): that move takes its staging block at the safe point, and if the
+device has no room it is dropped and the chare stays where it is. The first
+drop on a PE prints a message; with *+LBDebug* each PE also prints, as it
+resumes a step, how many moves it dropped since its previous resume. Balancers
+built on ``CentralLB`` or ``DistBaseLB`` (``DistributedLB``), with or without
+*+LBSyncResume*, carry on without the move; the others abort. Two nearly full devices that exchange chares can wait on each
+other, each one's memory held by payloads staged for the other: only the
+timeout ends that wait, and the run then aborts if the receive buffer still
+does not fit.
+
+A migrating chare carries its device buffers in its ``pup`` routine in one of
+two ways. ``p(ptr, n, PUP::PUPMode::DEVICE)`` copies into a buffer the chare
+owns, so the unpacking chare allocates ``ptr`` before the call.
+``p.pup_buffer_device(ptr, n)`` leaves the buffer to the runtime system: the
+unpacking chare must not allocate ``ptr``, and receives either a fresh buffer
+holding the data or, under ``+gpupool``, a pointer into the pool block the
+migration's device payload arrived in, which then belongs to the chare and is
+not copied again; an empty buffer (``n`` of 0) unpacks as ``nullptr``.
+Either way such a buffer is freed with ``hapiFreeMigratable(ptr)``, never
+``hapiFree`` or ``hapiFreeAsync``. Under ``+gpupool``, ``hapiFreeMigratable``
+returns the memory to the pool at once, without waiting for device work that
+still reads the buffer, so the free must come after that work. Without
+blocking the PE: ``hapiAddCallback(stream, CkCallback(fn, ptr))``, where
+``fn(void* ptr, void* msg)`` calls ``hapiFreeMigratable(ptr)``, frees it once
+the work queued on ``stream`` so far has completed (a function callback runs
+on the PE that made it). The simple form, which blocks the PE until the
+stream is idle, is ``hapiStreamSynchronize(stream)`` followed by
+``hapiFreeMigratable(ptr)``. Device state is not checkpointed: a chare restarted from a
+checkpoint finds its ``pup_buffer_device`` pointers set to ``nullptr`` and
+rebuilds that state. The device payload of a migration carries the size of
+every buffer packed, and an unpack that asks for a different buffer, or for
+fewer buffers, aborts. The pack copies are ordered behind work queued on the
+legacy default stream; a chare whose device state is written on its own
+non-blocking stream calls ``p.pup_device_order(stream)`` (or
+``p.pup_device_order_event(event)``) before pupping those buffers.
 
 ``CkDeviceMalloc`` is for buffers that are going to be sent or received
-into, not a general device allocator. Registration is per arena and covers
-the whole arena, so anything else allocated from the pool -- scratch space,
+into, not a general device allocator. Registration is per segment and covers
+the whole segment, so anything else allocated from the pool -- scratch space,
 temporaries -- is pinned along with the communication buffers that share
-its arena. Allocate scratch with ``cudaMalloc``/``hipMalloc`` as usual.
+its segment. Allocate scratch with ``cudaMalloc``/``hipMalloc`` as usual.
 
 The pool answers the registration question only. When a send buffer may be
 overwritten is still decided by the callback on ``CkDeviceBuffer`` or by
@@ -10717,6 +10858,13 @@ given. A send that finds its process's communication buffer or its PE's
 IPC events all in use goes through the network interface instead, and the
 first such send in a process prints a note; with ``+LBDebug``, each
 balancing step reports how many there were in each process.
+On HIP builds each IPC send and receive completes its device copy on the
+host before continuing: the sender waits for its copy into the communication
+buffer before the message leaves, and the receiver waits for its copy out
+before releasing the block, because on ROCm 6.x an event opened from another
+process does not order work. A change that lets the receiver continue without
+waiting is planned (`charmplusplus/charm#4412
+<https://github.com/charmplusplus/charm/issues/4412>`__).
 
 At startup each process opens the IPC handles of the other processes on its
 host, if it sees their GPUs. Under per-task GPU binding (for example Slurm's
@@ -13471,9 +13619,14 @@ subsequent production runs.
 Malleability: Shrink/Expand Number of Processors
 ------------------------------------------------
 
-Shrink/expand is available on the classic branch only (Charm++ 8.1): it
-uses ``charmrun`` to start the processes of the new configuration, and
-reconverse builds do not support ``--enable-shrinkexpand``.
+This branch does not have shrink/expand yet. The version described in
+this section checkpoints the job, exits and restarts it at the new
+size through ``charmrun``; it is on the classic branch only (Charm++
+8.1), and it was removed from this branch with the classic machine
+layers. Configuring this branch with ``--enable-shrinkexpand`` (or
+``-DSHRINKEXPAND=ON``) stops with an error. A version that shrinks and
+expands a running job without a restart is being ported to reconverse,
+and this section will describe it when it lands.
 
 This feature enables a Charm++ application to dynamically shrink and
 expand the number of processors that it is running on during the
@@ -13495,8 +13648,7 @@ restart.
    residual processes behind.
 
 An example program with a CCS client to send shrink/expand commands can
-be found in ``examples/charm++/shrink_expand`` in the charm
-distribution.
+be found in ``examples/charm++/shrink_expand`` on the classic branch.
 
 To enable shrink expand, Charm++ needs to be built with the
 ``--enable-shrinkexpand`` option:
@@ -14208,10 +14360,42 @@ threads among cores, which can cost performance, so the following
 options bind PEs to cores:
 
 ``+setcpuaffinity``
-   Bind each PE to a core chosen by the runtime: the PEs of a process
-   are spread over the cores of the host, and when several processes
-   share a host with several sockets, the processes are assigned to
-   sockets in turn and each one's PEs are spread over its socket.
+   Bind each PE to a core chosen by the runtime.
+
+   A process started on some of its host's cores places its PEs within
+   them. Those cores are the CPU mask the process starts with, as
+   ``srun --cpu-bind``, ``taskset``, ``numactl`` or ``mpirun``'s binding
+   set it. Processes on one host started on the same CPUs (the same
+   set) divide them, as with ``srun --cpu-bind=sockets`` or Open MPI's
+   socket binding of more than two processes. Processes started on
+   different hardware threads of the same cores are placed separately,
+   and their PEs share those cores, as the launcher asked. So are
+   processes whose sets overlap without being equal, and their PEs can
+   share cores too.
+
+   If those cores are fewer than the PEs to be placed on them, following
+   the mask would put several PEs on one core. The PEs are then placed
+   as if the process were not bound. Two common launches lead here:
+   Open MPI's ``mpirun`` binds each process to one core when it starts
+   two or fewer, and a library that binds the main thread before the
+   runtime starts (an OpenMP runtime with ``OMP_PROC_BIND=true``, for
+   example) leaves the mask at one core. Two runs on one host placed
+   this way choose the same cores; ``+pemap`` gives each run its own.
+
+   When the first process was started on some of its host's CPUs, a
+   line at startup says whether its PEs were placed within its mask or
+   as if it were not bound.
+
+   On a host with several hardware threads per core, a core counts once
+   however many of its hardware threads the mask holds. A process bound
+   to 8 cores of 2 hardware threads each thus takes up to 8 PEs, one per
+   core; with 16, they are placed as if the process were not bound. To
+   put one PE on each hardware thread, list them with ``+pemap``.
+
+   A process that may use every core of its host spreads its PEs over
+   them. When several such processes share a host with several sockets,
+   the processes are assigned to sockets in turn, and each one's PEs are
+   spread over its socket.
 
 ``+pemap L[-U[:S[.R]+O]][,...]``
    Bind the PEs to the sequence of cores described by the argument,
@@ -14252,15 +14436,23 @@ options bind PEs to cores:
 Binding uses the Linux affinity interface. On macOS the options are
 accepted but do nothing, and the program says so at startup.
 
-An example run with two processes on a host of two 8-core sockets,
-binding each process's PEs to its socket:
+An example run with two processes on a host of two 8-core sockets, one
+hardware thread per core, binding each process's PEs to its socket:
 
 .. code-block:: bash
 
    $ srun -N 1 -n 2 -c 8 ./app +pe 16 +pemap 0-15
 
 PEs 0-7 (the first process) are bound to cores 0-7 and PEs 8-15 (the
-second) to cores 8-15.
+second) to cores 8-15. Letting ``srun`` bind the processes gives each
+process's PEs the cores ``srun`` chose for it:
+
+.. code-block:: bash
+
+   $ srun -N 1 -n 2 -c 8 --cpu-bind=cores ./app +pe 16 +setcpuaffinity
+
+On a host with two hardware threads per core, ``-c 8`` gives each
+process 4 cores, too few for its 8 PEs; use ``-c 16`` there.
 
 Memory placement on NUMA hosts can be requested with ``+maffinity``,
 ``+mempol {bind,preferred,interleave}`` and ``+memnodemap <list>``,
@@ -14269,7 +14461,10 @@ which use the Linux memory policy interface.
 CPU topology information (which cores share a socket, and so on) is
 gathered at startup for the load balancers and the binding options.
 ``+show_cpu_topology`` prints it; ``+skip_cpu_topology`` disables the
-gathering, which helps on systems where it hangs.
+gathering, which helps on systems where it hangs. Without the gathering,
+each process places its PEs under ``+setcpuaffinity`` on its own:
+processes started on the same CPUs do not divide them, but each places
+its PEs over all of them, so their PEs share cores.
 
 Communication Options
 ^^^^^^^^^^^^^^^^^^^^^

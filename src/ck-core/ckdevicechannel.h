@@ -2,7 +2,7 @@
 #define _CKDEVICECHANNEL_H_
 
 /* Device channels (manual: "GPU Channels"). Included by ckrdmadevice.h inside
- * its (CMK_CUDA || CMK_HIP) block. */
+ * its CMK_GPU block. */
 
 #include <map>
 #include <vector>
@@ -230,6 +230,7 @@ public:
   }
   CmiUInt8 ownerElement() const { return owner_id; }
   void closingForMigration(CkLocRec* rec);
+  void migrationDropped();
   void packForMigration();
   // One line of state when something is stuck (the watchdog, CHARM_DEBUG_CHANNEL).
   void describeStall(const char* role) const;
@@ -424,6 +425,12 @@ void CkDeviceChannelControl(void* msg);
 // the channels' exports before the pack.
 void CkDeviceChannelsBeforeMigrate(CkLocRec* rec);
 void CkDeviceChannelsPack(CkLocRec* rec);
+// When a move the channels were closing for is not made now and the element
+// stays (dropped at the safe point by CkLocMgr::emigrate, or put back to wait
+// for the next one by CkLocRec::resumeDeferredMigration). The move waited for
+// every closing's ack, so none is out; only the mark goes: the channels it
+// owns are no longer closing for a migration.
+void CkDeviceChannelsMigrationDropped(CkLocRec* rec);
 // From CkCallstackPop: launch the entry method's batched puts while its object is still the running one.
 void CkDeviceChannelBatchFlush();
 

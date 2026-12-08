@@ -26,9 +26,9 @@ thread. *Owner* is the receiver's `CkChannel` object; a *copy* is a sender's.
 - `src/ck-core/ckdevicechannel.h`: `CkDeviceChannelEndpoint`, `CkChannelEvent`,
   `CkMem`, `CkPutOpts`, `CkChannel`, `CkPut`, the CkDyn endpoint transfers and
   the hooks called from the core. Included by `ckrdmadevice.h` inside its
-  `CMK_CUDA || CMK_HIP` block.
+  `CMK_GPU` block.
 - `src/ck-core/ckdevicechannel.C`: everything else. The whole file is under
-  `#if (CMK_CUDA || CMK_HIP)`; other builds compile it to nothing.
+  `#if CMK_GPU`; other builds compile it to nothing.
 - Hooks elsewhere: `init.C` registers the ten Converse handlers and calls
   `CkDeviceChannelInit` per PE and `CkRdmaDeviceExit` at exit; `ckarray.ci`,
   `ckarray.C` define the entry `ArrayElement::ckDeviceChannelControl`;
@@ -345,26 +345,44 @@ the handler itself with `last_seq = UINT64_MAX`.
 `onCloseAck` sets `landed_unseen`/`landed_seq` when the acknowledged put is
 later than `taken_seq` (its note is still queued; `unseenBytes()` tells the
 application's pup to carry those bytes; `SIZE_MAX` when unknown), frees the
-credit slot, and marks the sender closed, or closes again if the sender
-resolved while the closing was out (`resolved_during_closing`). Then
-`noteChannelWorkDone`; at zero, `CkLocRec::noteChannelWorkDone` posts a
-`ChannelMigrateKickMsg` to the PE's own queue (never inline: the completion may
-run inside the handler that has just queued the element's note), and
-`resumeDeferredMigration` calls `emigrate` again; if the application has
-turned migration off for the element (`readyMigrate` false), it keeps the
-destination for the element's next safe point instead, as for a move the
-load balancer orders.
+credit slot, and marks the sender closed, unless the sender resolved again
+while the closing was out (`resolved_during_closing`: its request crossed the
+ack): the slot it frees is then that new resolution's, and that resolution is
+closed too (`closingForMigration`, or `sendClosing(NULL)` while the channel
+is being destroyed), before the ack's count-down so the element's count never
+reaches zero in between. Then `noteChannelWorkDone`; at zero,
+`CkLocRec::noteChannelWorkDone` posts a `ChannelMigrateKickMsg` to the PE's
+own queue (never inline: the completion may run inside the handler that has
+just queued the element's note), and `resumeDeferredMigration` calls
+`emigrate` again.
 
-Past that point `emigrate` calls `CkDeviceChannelsPack(rec)`, and each owned
-channel's `packForMigration` frees its credit slot, closes its export
-(`dst.close()`), leaves the owners table and stops being the owner. The
-application's pup then carries the object. `CkChannel::pup` carries the
-endpoint, callbacks, id, generation, epoch, the current sender's identity,
-`destroyed`, the taken event (`last`, `have_last`, so a release after the
-migration finds it), the sequence numbers, `landed_unseen`, the announces not
-yet read (`pulls`) and the resolves not yet answered (`waiting`). On unpack
-the object is neither owner nor resolved and holds no token, slot, view or
-staged put.
+If the application has turned migration off for the element meanwhile
+(`readyMigrate` false), `resumeDeferredMigration` puts the move back for the
+element's next safe point instead (`nextPe`), as for a move the load balancer
+orders. Channel work posted after the kick (a sender that resolved meanwhile
+was closed again from `event`) is waited for first, as `emigrate` waits:
+`pendingMigrateTo` is set again, and the last completion kicks again. A move
+can also be dropped at the element's safe point: under `+gpupool`, `emigrate`
+drops a balancer's move whose staging copy the device has no room for
+(`doc/internals/async-lb.md`), after the closings' acks. Either way the element
+stays, and `CkDeviceChannelsMigrationDropped(rec)` calls `migrationDropped` on
+each channel it owns, which clears the closing mark (`closing_gen`,
+`closing_rec`); kept, it would close every later resolve at once from `event`,
+and every put after it would go staged. The move waited for every closing's
+ack, so none is out then (`migrationDropped` asserts `!closing_held`). A sender
+closed for the move resolves again at its next put, which goes staged, and that
+resolution stands; the next `emigrate` marks the channels again.
+
+For a move that is made, `emigrate`, past the wait, calls
+`CkDeviceChannelsPack(rec)`, and each owned channel's `packForMigration` frees
+its credit slot, closes its export (`dst.close()`), leaves the owners table and
+stops being the owner. The application's pup then carries the object.
+`CkChannel::pup` carries the endpoint, callbacks, id, generation, epoch, the
+current sender's identity, `destroyed`, the taken event (`last`, `have_last`,
+so a release after the migration finds it), the sequence numbers,
+`landed_unseen`, the announces not yet read (`pulls`) and the resolves not yet
+answered (`waiting`). On unpack the object is neither owner nor resolved and
+holds no token, slot, view or staged put.
 
 At the new home:
 
@@ -612,7 +630,7 @@ read through the registration request), and two hosts with one process each
   `CkDeviceEndpointGet/Put/Forget`, the handler declarations,
   `CkDeviceChannelInit`, `CkDeviceChannelControl`,
   `CkDeviceChannelsBeforeMigrate`, `CkDeviceChannelsPack`,
-  `CkDeviceChannelBatchFlush`.
+  `CkDeviceChannelsMigrationDropped`, `CkDeviceChannelBatchFlush`.
 - `src/ck-core/ckdevicechannel.C`, in file order: the endpoint transport
   (`chanAllocBase`, `chanPointerDevice`, `chan_ipc`, `view`, `releaseView`,
   `mode`, `chan_reg`, `chanRegisterLocked`, `open`, `close`, `registration`,
@@ -634,14 +652,18 @@ read through the registration request), and two hosts with one process each
   `checkLive`, destructor, `retire`, `open`, `reopen`, `destroy`,
   `startDestroy`, `destroyCheck`, `sendClosing`, `event`, `checkOneSender`,
   `replyResolve`, `retireCreditSlot`, `pollShmCredit`, `release`,
-  `closingForMigration`, `onCloseAck`, `describeStall`, `packForMigration`,
+  `closingForMigration`, `migrationDropped`, `onCloseAck`, `describeStall`,
+  `packForMigration`,
   `put`, `arriving`, `noteHolder`, `attach`, `requestResolve`, `onResolved`,
   `onClosing`, `sendCloseAck`, `onSrcDone`, `onDone`, `onAnnounce`,
   `startPull`, `onPulled`, `issue`, `issueStaged`, `onStagedDone`,
   `creditedPut`, `onCredit`, `pup`); `CkDeviceChannelControl`,
-  `CkDeviceChannelsBeforeMigrate`, `CkDeviceChannelsPack`.
-- `src/ck-core/cklocation.C`, `cklocrec.h`: the channel work count and the
-  deferred migration in `CkLocMgr::emigrate`.
+  `CkDeviceChannelsBeforeMigrate`, `CkDeviceChannelsMigrationDropped`,
+  `CkDeviceChannelsPack`.
+- `src/ck-core/cklocation.C`, `cklocrec.h`: the channel work count, the
+  deferred migration in `CkLocMgr::emigrate` and its drop there, and the
+  kick and put-back in `CkLocRec::noteChannelWorkDone` and
+  `resumeDeferredMigration`.
 - `src/ck-core/ckarray.ci`, `ckarray.C`: `ArrayElement::ckDeviceChannelControl`.
 - `src/ck-core/init.C`: handler registration, `CkDeviceChannelInit`,
   `CkRdmaDeviceExit`.

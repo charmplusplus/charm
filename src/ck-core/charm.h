@@ -6,7 +6,7 @@
 #define CHARM_H
 
 #include "charm-config.h"
-#include "conv-mach-opt.h" /* defines CMK_OPTIMIZE (and CMK_CUDA) before converse.h */
+#include "conv-mach-opt.h" /* defines CMK_OPTIMIZE (and CMK_GPU, CMK_CUDA, CMK_HIP) before converse.h */
 #include "converse.h"
 #include "conv-autoconfig.h" /* guarded; safe to include early on both runtimes */
 #include <sys/types.h> /* for size_t */
@@ -76,9 +76,6 @@ https://stackoverflow.com/a/28074198/1250282 */
 #define CkExit(...) CKEXIT_MACRO_CHOOSER(__VA_ARGS__)(__VA_ARGS__)
 
 
-#if CMK_SHRINK_EXPAND
-extern void  CkCleanup(void);
-#endif
 extern char **CkGetArgv(void);
 extern int  CkGetArgc(void);
 

@@ -442,7 +442,9 @@ other or could drop it, and each is written to keep the rule:
   process learned the id join the id's queue when the next send finds the id.
   Only an index with no id in the process is held by index, and that send asks
   the home (`CkLocMgr::requestLocation(idx)`), whose reply by index releases
-  it. The reply releases what is held under the id too.
+  it. The reply releases what is held under the id too. The choice depends
+  only on whether the process has an id for the index, never on the id the
+  message carries.
 - A retired id (section 2.2) never gets a location, so the PE that rebinds an
   index also takes the waiter bits of the old id's slot and wakes those ranks.
   The woken PE recovers the index, looks up the current id and re-addresses

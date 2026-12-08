@@ -17,6 +17,7 @@ clients, including the rest of Charm++, are actually C++.
 
 #include <unordered_set>
 #include <atomic>
+#include <climits>
 
 #ifndef CMK_CHARE_USE_PTR
 #include <map>
@@ -542,7 +543,7 @@ void CkSectionID::pup(PUP::er &p) {
 
 /**** Tiny random API routines */
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 void CUDACallbackManager(void *fn, void *msg) {
   if (fn) {
     ((CkCallback*)fn)->send(msg);
@@ -765,7 +766,7 @@ void CkCallstackUnwind(Chare *obj) {
 
 // pops ( obj ) from the stack (and manages timing)
 void CkCallstackPop(Chare *obj) {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   // The device channels' puts this entry method batched go out while it is
   // still the running object (ckdevicechannel.C).
   CkDeviceChannelBatchFlush();
@@ -876,14 +877,20 @@ void CkDeliverMessageReadonly(int epIdx,const void *msg,void *obj)
 #endif
 }
 
+// A zero-copy receive message (P2P_RECV, BCAST_RECV or BCAST_RECV_DONE) is freed
+// by the zero-copy code, never by its delivery.
+static inline bool _isZcRecvMsg(const envelope *env)
+{
+  const int t = CMI_ZC_MSGTYPE(env);
+  return t == CMK_ZC_P2P_RECV_MSG || t == CMK_ZC_BCAST_RECV_MSG || t == CMK_ZC_BCAST_RECV_DONE_MSG;
+}
+
 static inline void _invokeEntryNoTrace(int epIdx,envelope *env,void *obj)
 {
   void *msg = EnvToUsr(env);
   _SET_USED(env, 0);
-  if(CMI_ZC_MSGTYPE(UsrToEnv(msg)) == CMK_ZC_P2P_RECV_MSG ||
-     CMI_ZC_MSGTYPE(UsrToEnv(msg)) == CMK_ZC_BCAST_RECV_MSG ||
-     CMI_ZC_MSGTYPE(UsrToEnv(msg)) == CMK_ZC_BCAST_RECV_DONE_MSG)
-    CkDeliverMessageReadonly(epIdx,msg,obj); // Do not free a P2P_RECV_MSG or BCAST_RECV_MSG or a BCAST_RECV_DONE_MSG
+  if(_isZcRecvMsg(env))
+    CkDeliverMessageReadonly(epIdx,msg,obj);
   else
     CkDeliverMessageFree(epIdx,msg,obj);
 }
@@ -1047,61 +1054,46 @@ void CkCreateLocalNodeGroup(CkGroupID groupID, int epIdx, envelope *env)
   _STATS_RECORD_PROCESS_NODE_GROUP_1();
 }
 
-inline bool isGroupDepUnsatisfied(const CkCoreState *ck, const envelope *env);
-
 void _createGroup(CkGroupID groupID, envelope *env)
 {
   _CHECK_USED(env);
   _SET_USED(env, 1);
-  int epIdx = env->getEpIdx();
   env->setGroupNum(groupID);
   env->setSrcPe(CkMyPe());
   env->setGroupEpoch(CkpvAccess(_charmEpoch));
+  // Every copy, the broadcast ones and this PE's own, is counted here and
+  // processed by _processBocInitMsg; the handler survives pack, broadcast and unpack.
+  CmiSetHandler(env, _bocHandlerIdx);
+  CpvAccess(_qd)->create(CkNumPes());
 
   if(CkNumPes()>1) {
     CkPackMessage(&env);
-    CmiSetHandler(env, _bocHandlerIdx);
     _numInitMsgs++;
     CmiSyncBroadcast(env->getTotalsize(), (char *)env);
-    CpvAccess(_qd)->create(CkNumPes()-1);
     CkUnpackMessage(&env);
   }
   _STATS_RECORD_CREATE_GROUP_1();
-  // The creating PE's branch waits for the groups this creation depends on, as the
-  // other PEs' branches do in _processBocInitMsg, which also processes the held
-  // copy later (and counts it for quiescence).
-  if (isGroupDepUnsatisfied(CkpvAccess(_coreState), env)) {
-    CmiSetHandler(env, _bocHandlerIdx);
-    CpvAccess(_qd)->create();
-    return;
-  }
-  CkCreateLocalGroup(groupID, epIdx, env);
+  _processBocInitMsg(CkpvAccess(_coreState), env);
 }
 
 void _createNodeGroup(CkGroupID groupID, envelope *env)
 {
   _CHECK_USED(env);
   _SET_USED(env, 1);
-  int epIdx = env->getEpIdx();
   env->setGroupNum(groupID);
   env->setSrcPe(CkMyPe());
   env->setGroupEpoch(CkpvAccess(_charmEpoch));
+  CmiSetHandler(env, _bocHandlerIdx);  // as in _createGroup, one copy per node
+  CpvAccess(_qd)->create(CkNumNodes());
   if(CkNumNodes()>1) {
     CkPackMessage(&env);
-    CmiSetHandler(env, _bocHandlerIdx);
     _numInitMsgs++;
     if (CkpvAccess(_charmEpoch)==0) CksvAccess(_numInitNodeMsgs)++;
     CmiSyncNodeBroadcast(env->getTotalsize(), (char *)env);
-    CpvAccess(_qd)->create(CkNumNodes()-1);
     CkUnpackMessage(&env);
   }
   _STATS_RECORD_CREATE_NODE_GROUP_1();
-  if (isGroupDepUnsatisfied(CkpvAccess(_coreState), env)) {  // as in _createGroup
-    CmiSetHandler(env, _bocHandlerIdx);
-    CpvAccess(_qd)->create();
-    return;
-  }
-  CkCreateLocalNodeGroup(groupID, epIdx, env);
+  _processNodeBocInitMsg(CkpvAccess(_coreState), env);
 }
 
 // new _groupCreate
@@ -1201,7 +1193,7 @@ static inline void *_allocNewChare(envelope *env, int &idx)
 }
 
 // Method returns true if one or more group dependencies are unsatisfied
-inline bool isGroupDepUnsatisfied(const CkCoreState *ck, const envelope *env) {
+inline bool isGroupDepUnsatisfied(CkCoreState *ck, envelope *env) {
   int groupDepNum = env->getGroupDepNum();
   if(groupDepNum != 0) {
     CkGroupID *groupDepPtr = (CkGroupID *)(env->getGroupDepPtr());
@@ -1351,25 +1343,32 @@ static inline void _processDeleteVidMsg(CkCoreState *ck,envelope *env)
  The message "env" passed in has some known dependency on this groupID
  (either it is to be delivered to this BOC, or it depends on this BOC being there).
  Therefore, if the return value is NULL, this function buffers the message so that
- it will be re-sent (by CkCreateLocalBranch) when this groupID is eventually constructed.
+ it will be re-enqueued (by CkReadyEntry, from CkCreateLocalGroup) when this groupID
+ is eventually constructed.
  The message passed in must have its handlers correctly set so that it can be
  scheduled again.
+
+ If the group was destroyed on this PE (entry ready, object NULL), the message
+ is freed, counted as processed, and NULL is returned; this includes any message
+ whose group dependency was destroyed. So every message passed in must have
+ been counted with _qd->create(). A zero-copy receive message is counted but
+ not freed, as in delivery. See doc/internals/array-send-order.md.
 */
-static inline IrrGroup *_lookupGroupAndBufferIfNotThere(const CkCoreState *ck, const envelope *env, const CkGroupID &groupID)
+static inline IrrGroup *_lookupGroupAndBufferIfNotThere(CkCoreState *ck, envelope *env, const CkGroupID &groupID)
 {
-
 	CmiImmediateLock(CkpvAccess(_groupTableImmLock));
-	IrrGroup *obj = ck->localBranch(groupID);
-	if (obj==NULL) { /* groupmember not yet created: stash message */
-		ck->getGroupTable()->find(groupID).enqMsg((envelope *)env);
-	}
+	TableEntry &entry = ck->getGroupTable()->find(groupID);
+	IrrGroup *obj = entry.getObj();
+	const bool destroyed = (obj == NULL && entry.isReady());
+	if (obj == NULL && !destroyed) /* groupmember not yet created: stash message */
+		entry.enqMsg(env);
 	CmiImmediateUnlock(CkpvAccess(_groupTableImmLock));
+	if (destroyed) {
+		ck->process(); // matches the count made when the message was sent
+		if (!_isZcRecvMsg(env))
+			CmiFree(env);
+	}
 	return obj;
-}
-
-IrrGroup *lookupGroupAndBufferIfNotThere(CkCoreState *ck,envelope *env,const CkGroupID &groupID)
-{
-  return _lookupGroupAndBufferIfNotThere(ck, env, groupID);
 }
 
 static inline void _deliverForBocMsg(CkCoreState *ck,int epIdx,envelope *env,IrrGroup *obj)
@@ -1489,15 +1488,6 @@ static void _processArrayEltMsg(CkCoreState *ck,envelope *env) {
       doFree = false;
     iter->second->ckInvokeEntry(env->getEpIdx(), msg, doFree);
   } else {
-    // A persistent-family detach (ckpersistent.C) for an array already
-    // destroyed on this PE would wait in the group table forever, holding
-    // quiescence: it is dropped, counted processed as a delivery is.
-    if (env->getEpIdx() == CkIndex_ArrayElement::idx_ckPersistentControl_CkMessage() &&
-        ck->localBranch(env->getArrayMgr()) == NULL && CkArrayGoneHere(env->getArrayMgr())) {
-      ck->process();
-      CkFreeMsg(EnvToUsr(env));
-      return;
-    }
     // Otherwise fallback to delivery through the array manager
     CkArray *mgr=(CkArray *)_lookupGroupAndBufferIfNotThere(ck,env,env->getArrayMgr());
     if (mgr) {
@@ -1883,11 +1873,6 @@ static void _noCldEnqueueMulti(int npes, const int *pes, envelope *env)
 
 static void _noCldEnqueue(int pe, envelope *env)
 {
-/*
-  if (pe == CkMyPe()) {
-    CmiHandleMessage(env);
-  } else
-*/
 #if CMK_CHARMDEBUG
   if (!ConverseDeliver(pe)) {
     CmiFree(env);
@@ -1903,7 +1888,17 @@ static void _noCldEnqueue(int pe, envelope *env)
   int len=env->getTotalsize();
   if (pe==CLD_BROADCAST) { _nodeBroadcastAndFree(len, env, false); }
   else if (pe==CLD_BROADCAST_ALL) { _nodeBroadcastAndFree(len, env, true); }
-  else 
+  else if (pe == CkMyPe()) {
+    // This PE's CsdSchedQueue at the most urgent integer priority, FIFO among
+    // equals: ahead of the PE's ordinary messages. Not the thread queue, which
+    // the scheduler takes before all else, so a loop of expedited self-sends
+    // would starve the PE (why reconverse #267 queues self-sends here).
+    CmiPersistentOneSend();  // a CmiUsePersistentHandle array counts every send
+    unsigned int prio = (unsigned int)INT_MIN;
+    CqsEnqueueGeneral((Queue)CpvAccess(CsdSchedQueue), env, CQS_QUEUEING_IFIFO,
+                      8 * sizeof(int), &prio);
+  }
+  else
 #if CMK_USE_SHMEM
     if (!_tryIpcSend<false, false>(pe, env, 0x0))
 #endif

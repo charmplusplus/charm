@@ -83,7 +83,7 @@
  *    progress, which need not be the destination PE. loopback_bridge bounces
  *    them to the right PE; see CkRdmaDeviceRecvHandler.
  * ========================================================================== */
-#if (CMK_CUDA || CMK_HIP)
+#if CMK_GPU
 
 #include "hapi.h"
 #include "gpumanager.h"
@@ -172,102 +172,64 @@ extern "C" {
  * get completes (fix (a) above): that is the only behaviour the runtime
  * offers, and holding a registration across messages for a buffer whose
  * lifetime the runtime does not own is the network layer's job -- LCI's
- * registration cache -- not this file's.
+ * registration cache -- not this file's. That cache does not see cudaFree,
+ * so it can keep a registration for freed device memory
+ * (uiuc-hpc/lci#238, charmplusplus/reconverse#362).
  *
- * The one exception is memory the runtime does own.  CkDeviceMalloc(size) /
- * CkDeviceFree(ptr) hand out device buffers from arenas (buddy allocator
- * over one large device allocation each, grown on demand).  An arena is
- * registered LAZILY, whole, on the first send or receive post that lands in
- * it, so arenas that never cross the network are never pinned; the pool owns
- * the arena's lifetime, which is what makes that registration safe without
- * allocator hooks.  Registered arenas live in one interval map per process:
- * [start, end) with the layer's memory-region handle.
+ * The one exception is memory the runtime does own: the device pool
+ * (hapiDevPool* in hapi_impl.cpp), which CkDeviceMalloc(size) /
+ * CkDeviceFree(ptr) hand out and, under +gpupool, hapiMalloc and the
+ * migration runtime too.  The pool maps segments -- buddy arenas, or runs of
+ * vmm chunks -- that it never unmaps.  A segment is registered LAZILY, whole,
+ * on the first send or receive post that falls in it, so segments that never
+ * cross the network are never pinned; the pool owns the segment's lifetime,
+ * which is what makes that registration safe without allocator hooks.
+ * Registered segments live in one map per process, keyed by (base, extent)
+ * as hapiDevPoolSegmentOf names them, with the layer's memory-region handle.
  *
  * The send path (CkRdmaDeviceOnSender) and the receive path
- * (CkRdmaDeviceIssueRgets) look a buffer up by range containment; a hit
- * reuses the arena's handle and marks the buffer NODEREG so the
- * completion-time release above leaves it alone; a miss -- any buffer not
- * from the pool -- takes the per-message registration that fix (a)
- * releases.  Sweeping idle arenas is deliberately not done here (idle-time /
- * load-balancing-time work, later). */
+ * (CkRdmaDeviceIssueRgets) look a buffer up by its segment; a hit reuses the
+ * segment's handle and marks the buffer NODEREG so the completion-time
+ * release above leaves it alone; a miss -- any buffer not from the pool --
+ * takes the per-message registration that fix (a) releases. */
 #include <mutex>
 #include <map>
-#include <vector>
-#include "buddy_allocator.h"
+#include <utility>
 
-struct DeviceRegion { uintptr_t end; char layerInfo[CMK_NOCOPY_DIRECT_BYTES]; };
-struct DeviceArena { buddy::allocator* alloc; uintptr_t start, end; bool registered; int device; };
-static std::map<uintptr_t, DeviceRegion> device_regions;   // start -> registered arena
-static std::vector<DeviceArena> device_arenas;
+struct DeviceRegion { char layerInfo[CMK_NOCOPY_DIRECT_BYTES]; };
+static std::map<std::pair<uintptr_t, size_t>, DeviceRegion> device_regions;   // (base, extent) -> registered segment
 static std::mutex device_reg_mutex;
 
-// Under device_reg_mutex.  Registers the arena on first use.
-static const DeviceRegion* deviceRegionFind(uintptr_t p, size_t cnt) {
-  auto it = device_regions.upper_bound(p);
-  if (it != device_regions.begin()) {
-    --it;
-    if (p >= it->first && p + cnt <= it->second.end) return &it->second;
-  }
-  for (auto& ar : device_arenas) {
-    if (p >= ar.start && p + cnt <= ar.end) {
-      if (!ar.registered) {
-        DeviceRegion r; r.end = ar.end;
-        CmiSetRdmaBufferInfo(r.layerInfo, (const void*)ar.start, ar.end - ar.start, CMK_BUFFER_REG);
-        ar.registered = true;
-        if (CkMyPe() == 0)
-          CmiPrintf("CkRdmaDevice> device pool arena at %p (%zu MB) registered on first use\n",
-                    (void*)ar.start, (size_t)((ar.end - ar.start) >> 20));
-        return &device_regions.emplace(ar.start, r).first->second;
-      }
-      return nullptr;  // registered arena is in the map; containment failed, so the range straddles
-    }
-  }
-  return nullptr;
-}
-
-static size_t deviceArenaBytes() {
-  static size_t bytes = 0;
-  if (!bytes) {
-    const char* e = getenv("CK_GPU_ARENA_MB");
-    bytes = (size_t)(e ? atol(e) : 256) << 20;
-  }
-  return bytes;
+// Under device_reg_mutex.  The registered segment [ptr, ptr+cnt) lies in,
+// registered on first use; null for a buffer that is not the pool's.
+static const DeviceRegion* deviceRegionFind(const void* ptr, size_t cnt) {
+  void* base = nullptr;
+  size_t extent = 0;
+  if (!hapiDevPoolSegmentOf(ptr, cnt, &base, &extent)) return nullptr;
+  if ((uintptr_t)ptr + cnt > (uintptr_t)base + extent) return nullptr;  // past what is mapped
+  const auto key = std::make_pair((uintptr_t)base, extent);
+  auto it = device_regions.find(key);
+  if (it != device_regions.end()) return &it->second;
+  DeviceRegion r;
+  // The length is an int; the pool keeps every segment below 2^31 bytes.
+  CmiSetRdmaBufferInfo(r.layerInfo, base, extent, CMK_BUFFER_REG);
+  if (hapiDevPoolVerbose())
+    CmiPrintf("CkRdmaDevice> [%d] device pool %s at %p (%zu MB) registered on first use\n",
+              CkMyPe(), hapiDevPoolIsVmm() ? "chunk" : "arena", base, extent >> 20);
+  return &device_regions.emplace(key, r).first->second;
 }
 
 void* CkDeviceMalloc(size_t size) {
-  // Arenas are per device: a process driving several GPUs gets one arena
-  // set per device, and a request is served only from arenas on the
-  // calling PE's current device (the device hapiMalloc would allocate on).
-  int dev = 0;
-  hapiCheck(hapiGetDevice(&dev));
-  std::lock_guard<std::mutex> g(device_reg_mutex);
-  for (auto& ar : device_arenas) {
-    if (ar.device != dev) continue;
-    void* q = ar.alloc->malloc(size, true);
-    if (q) return q;
-  }
-  size_t bytes = deviceArenaBytes();
-  while (bytes < size * 2) bytes <<= 1;
-  DeviceArena ar;
-  ar.alloc = new buddy::allocator(bytes, bytes);
-  ar.start = (uintptr_t)ar.alloc->base_ptr; ar.end = ar.start + bytes; ar.registered = false;
-  ar.device = dev;
-  device_arenas.push_back(ar);
-  if (CkMyPe() == 0)
-    CmiPrintf("CkRdmaDevice> device pool: arena %zu of %zu MB at %p on device %d (CK_GPU_ARENA_MB)\n",
-              device_arenas.size(), bytes >> 20, (void*)ar.start, dev);
-  void* q = ar.alloc->malloc(size, true);
-  if (!q) CkAbort("CkDeviceMalloc: request larger than a fresh arena");
-  return q;
+  void* p = hapiDevPoolMalloc(size);
+  if (p == nullptr && size > 0)
+    CkAbort("CkDeviceMalloc: no device memory for %zu bytes on device %d", size,
+            hapiDevPoolDevice());
+  return p;
 }
 
-void CkDeviceFree(void* ptr) {
-  uintptr_t p = (uintptr_t)ptr;
-  std::lock_guard<std::mutex> g(device_reg_mutex);
-  for (auto& ar : device_arenas)
-    if (p >= ar.start && p < ar.end) { ar.alloc->free(ptr); return; }
-  CkAbort("CkDeviceFree: pointer is not from the device pool");
-}
+void CkDeviceFree(void* ptr) { hapiDevPoolFree(ptr); }
+
+bool CkDevicePoolOn() { return hapiDevPoolOn(); }
 
 // Initialise 'b' for ptr/cnt: from the pool arena that covers it, if any
 // (kept handle, never released per message), else registered per message
@@ -276,7 +238,7 @@ static void deviceNcpyBufferInit(CmiNcpyBuffer& b, const void* ptr, size_t cnt, 
   b.deviceRdmaOpInfo = opinfo;
   {
     std::lock_guard<std::mutex> g(device_reg_mutex);
-    const DeviceRegion* r = deviceRegionFind((uintptr_t)ptr, cnt);
+    const DeviceRegion* r = deviceRegionFind(ptr, cnt);
     if (r) {
       b.init(ptr, cnt, CMK_BUFFER_UNREG, CMK_BUFFER_NODEREG);  // common info only, no registration
       memcpy(b.layerInfo + CmiGetRdmaCommonInfoSize(), r->layerInfo, CMK_NOCOPY_DIRECT_BYTES);
@@ -741,6 +703,20 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
       hapi_ipc_device_info& device_info =
         csv_gpu_manager.hapi_ipc_device_infos[source.device_idx];
 
+#if CMK_HIP
+      // On HIP an event opened from another process does not order work: it
+      // reports complete before the work recorded ahead of it has finished,
+      // and a stream wait on it waits for nothing (ROCm 6.2.4 and 6.4.2 on
+      // MI250X, shown without Charm++ by a two-process program; 7.14.1 orders
+      // correctly, and the first fixed release is not known). So the sender has
+      // already finished its copy into the comm buffer before sending (see
+      // CkRdmaDeviceOnSender), and this side finishes its copy out before
+      // telling the sender the block is free.
+      hapiCheck(hapiMemcpyAsync((void*)dest.ptr,
+            (void*)((char*)device_info.buffer + source.comm_offset),
+            dest.cnt, hapiMemcpyDeviceToDevice, postStructs[i].hapi_stream));
+      hapiCheck(hapiStreamSynchronize(postStructs[i].hapi_stream));
+#else
       // 1. Make the user-provided stream wait on the sender's IPC event
       //    (source buffer -> device comm buffer, recorded on the sender)
       hapiCheck(hapiStreamWaitEvent(postStructs[i].hapi_stream,
@@ -755,9 +731,10 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
       //    its device comm buffer (and the event pair) can be released
       hapiCheck(hapiEventRecord(device_info.dst_event_pool[source.event_idx],
             postStructs[i].hapi_stream));
+#endif
 
       // 4. Tell the sender, through shared memory, that step 3 has been issued
-      //    and the event is now worth querying
+      //    and the event is now worth querying (on HIP: that the copy is done)
       hapi_ipc_event_shared* shm_event_shared =
         (hapi_ipc_event_shared*)((char*)csv_gpu_manager.shm_ptr
             + csv_gpu_manager.shm_chunk_size * source.device_idx
@@ -791,13 +768,17 @@ static std::atomic<int> commBufferFallbacks{0};
 
 int CkRdmaDeviceTakeCommFallbacks() { return commBufferFallbacks.exchange(0); }
 
-// Hands out a free IPC event pair from this PE's slice of the pool, for the
-// block at comm_offset. Two events are used per message:
+// Hands out a free IPC event slot from this PE's slice of the pool, for the
+// block at comm_offset. On CUDA two events are used per message:
 //   1) recorded by the sender after 'source buffer -> device comm buffer'.
-//      The receiver waits on it before starting its own copy.
+//      The receiver's stream waits on it before its own copy.
 //   2) recorded by the receiver after 'device comm buffer -> dest buffer'.
-//      The sender polls it (hapiReclaimCommBlocks) to know when the
+//      The sender queries it (hapiReclaimCommBlocks) to know when the
 //      comm-buffer block is reusable.
+// On HIP neither event orders anything: the sender finishes its copy on the
+// host before the message leaves, the receiver finishes its copy before it
+// sets the slot's shared-memory flag, and the sender frees the block on that
+// flag alone.
 // Returns -1 when the slice is exhausted.
 static int findFreeIpcEvent(DeviceManager* dm, const size_t comm_offset, int cpv_my_device_id) {
   GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
@@ -918,6 +899,12 @@ void CkRdmaDeviceOnSender(int dest_pe, int numops, CkDeviceBuffer** buffers) {
         csv_gpu_manager.hapi_ipc_device_infos[buffers[i]->device_idx];
       hapiCheck(hapiEventRecord(my_device_info.src_event_pool[buffers[i]->event_idx],
             buffers[i]->hapi_stream));
+#if CMK_HIP
+      // The receiver cannot wait on this event on HIP (see the IPC branch of
+      // CkRdmaDeviceIssueRgets), so the copy into the comm buffer is finished
+      // here, before the metadata message leaves.
+      hapiCheck(hapiStreamSynchronize(buffers[i]->hapi_stream));
+#endif
     }
   } else {
     // Inter-node: expose the source buffer for the receiver's RDMA get. The
@@ -937,4 +924,4 @@ void CkRdmaDeviceOnSender(int dest_pe, int numops, CkDeviceBuffer** buffers) {
   }
 }
 
-#endif // (CMK_CUDA || CMK_HIP)
+#endif // CMK_GPU

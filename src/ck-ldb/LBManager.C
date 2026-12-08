@@ -351,7 +351,7 @@ void _loadbalancerInit()
   CmiGetArgIntDesc(argv, "+LBTestDevices", &_lb_args.testDevices(),
                    "Without GPUs, the central strategies see the PEs in this many "
                    "device groups (for tests)");
-#if CMK_CUDA
+#if CMK_GPU
   if (_lb_args.testDevices() > 0 && CkMyPe() == 0)
     CmiPrintf("CharmLB> +LBTestDevices is for builds without GPUs; this build groups the "
               "PEs by their GPUs and ignores it\n");
@@ -1240,6 +1240,8 @@ void LBManager::ResumeClients()
   // next step, and only then move. A move taken here reaches a destination
   // that may have resumed already; lbCheckWaitRelease hands it back there.
   CkTakePostedLBMoves();
+  // Every balancer increments the step before it resumes its clients.
+  CkReportDroppedLBMoves(step() - 1);
   resume_epoch++;
   if (_lb_args.metaLbOn())
   {

@@ -188,7 +188,7 @@ public:
   // it as this PE's share of its device's load between balancing steps.
   inline LBRealType GetTotalObjGPULoad(void) const {
     LBRealType total = 0.0;
-#if CMK_CUDA
+#if CMK_GPU
     for (const LBObjEntry &e : objs)
       if (e.obj != nullptr) total += e.obj->data.gpuTime;
 #endif
@@ -197,7 +197,7 @@ public:
   // The largest of them.
   inline LBRealType GetMaxObjGPULoad(void) const {
     LBRealType largest = 0.0;
-#if CMK_CUDA
+#if CMK_GPU
     for (const LBObjEntry &e : objs)
       if (e.obj != nullptr && e.obj->data.gpuTime > largest) largest = e.obj->data.gpuTime;
 #endif

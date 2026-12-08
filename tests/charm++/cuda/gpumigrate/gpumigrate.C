@@ -131,13 +131,13 @@ public:
   {
     std::vector<double> h(BUF_LEN);
     for (int i = 0; i < BUF_LEN; i++) h[i] = expectedD(i);
-    hapiCheck(cudaMemcpy(d_buf, h.data(), BUF_LEN * sizeof(double),
-                         cudaMemcpyHostToDevice));
+    hapiCheck(hapiMemcpy(d_buf, h.data(), BUF_LEN * sizeof(double),
+                         hapiMemcpyHostToDevice));
 
     std::vector<int> h2(SECOND_LEN);
     for (int i = 0; i < SECOND_LEN; i++) h2[i] = expectedI(i);
-    hapiCheck(cudaMemcpy(d_second, h2.data(), SECOND_LEN * sizeof(int),
-                         cudaMemcpyHostToDevice));
+    hapiCheck(hapiMemcpy(d_second, h2.data(), SECOND_LEN * sizeof(int),
+                         hapiMemcpyHostToDevice));
   }
 
   void pup(PUP::er& p)
@@ -153,17 +153,19 @@ public:
       allocate();
       // Poison them first, or the test can pass without the device pup doing
       // anything: on the same-process path the source has just freed buffers
-      // of exactly this size, and cudaMalloc is free to hand the very same
+      // of exactly this size, and the allocator is free to hand the very same
       // device memory back with the old contents still in it.
-      hapiCheck(cudaMemset(d_buf, 0xA5, BUF_LEN * sizeof(double)));
-      hapiCheck(cudaMemset(d_second, 0xA5, SECOND_LEN * sizeof(int)));
+      hapiCheck(hapiMemset(d_buf, 0xA5, BUF_LEN * sizeof(double)));
+      hapiCheck(hapiMemset(d_second, 0xA5, SECOND_LEN * sizeof(int)));
     }
 
     p(d_buf, BUF_LEN, PUP::PUPMode::DEVICE);
     p(d_second, SECOND_LEN, PUP::PUPMode::DEVICE);
 
-    // The packing walker for a migration is deleting, and the copies it just
-    // made are synchronous, so the source's buffers are finished with here.
+    // The packing walker for a migration is deleting. Its copies are
+    // asynchronous, on the migration stream, but hapiFree waits for them:
+    // cudaFree synchronizes the device, and under +gpupool the runtime has
+    // noted the read, so the pool parks the block until the copy is done.
     if (p.isDeleting())
     {
       hapiCheck(hapiFree(d_buf));
@@ -176,8 +178,8 @@ public:
   void verify()
   {
     std::vector<double> h(BUF_LEN);
-    hapiCheck(cudaMemcpy(h.data(), d_buf, BUF_LEN * sizeof(double),
-                         cudaMemcpyDeviceToHost));
+    hapiCheck(hapiMemcpy(h.data(), d_buf, BUF_LEN * sizeof(double),
+                         hapiMemcpyDeviceToHost));
     for (int i = 0; i < BUF_LEN; i++)
     {
       if (h[i] != expectedD(i))
@@ -187,8 +189,8 @@ public:
     }
 
     std::vector<int> h2(SECOND_LEN);
-    hapiCheck(cudaMemcpy(h2.data(), d_second, SECOND_LEN * sizeof(int),
-                         cudaMemcpyDeviceToHost));
+    hapiCheck(hapiMemcpy(h2.data(), d_second, SECOND_LEN * sizeof(int),
+                         hapiMemcpyDeviceToHost));
     for (int i = 0; i < SECOND_LEN; i++)
     {
       if (h2[i] != expectedI(i))

@@ -30,6 +30,7 @@
  * ng_origin, a target made for a nodegroup.
  */
 #include "region_sdag.decl.h"
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -354,7 +355,10 @@ class NG : public CBase_NG {
   std::vector<char> buf;
   CkRegion reg;
   CkCounter ctr;
-  int round = 0, destroys = 0;
+  int round = 0;
+  // The region's and the counter's destroy callbacks are nodegroup entry
+  // methods, which two PEs of the node may run at the same time.
+  std::atomic<int> destroys{0};
 
 public:
   NG(int mode_, CProxy_Blk b) : mode(mode_), ownerPe(CkMyPe()), blocks(b), buf(B, 0) {
@@ -391,7 +395,7 @@ public:
     ctr.destroy(cb);
   }
   void destroyed() {
-    if (++destroys == 2) mainProxy.event();
+    if (destroys.fetch_add(1) + 1 == 2) mainProxy.event();
   }
   // ng_wrong_pe: an owner call on another PE of the node aborts
   void wrongPe() {

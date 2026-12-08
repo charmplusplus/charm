@@ -7,16 +7,20 @@ mainmodule async_arrival {
 
   mainchare Main {
     entry Main(CkArgMsg* msg);
-    entry [reductiontarget] void stepDone(int maxResumes, int negMinResumes, int maxMigrations);
+    entry [reductiontarget] void stepDone(int n, int r[n]);
     entry void died();
     entry void departed();
+    entry void departWhenSampled(int run);
+    entry void sampledRun();
   };
 
   array [1D] Blk {
     entry Blk(int split, int wait, int sample, int measure);
-    entry void run();
+    entry void run(int skip, int mover);
     entry void waitForStep();
+    entry void reportSample(int run);
     entry void depart();
     entry void finishUnsampled();
+    entry void reopen();
   };
 };

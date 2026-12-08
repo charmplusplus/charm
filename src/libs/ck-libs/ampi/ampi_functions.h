@@ -23,7 +23,9 @@
 # error You must define AMPI_CUSTOM_FUNC before including this file!
 #endif
 
-#if CMK_CUDA
+/* Either vendor: hapi_functions.h reaches the vendor's types through
+   hapi_portable.h. */
+#if CMK_GPU
 #include "hapi_functions.h"
 #endif
 
@@ -612,11 +614,15 @@ AMPI_CUSTOM_FUNC(int, AMPI_Alltoall_long, void *sendbuf, int sendcount, MPI_Data
 
 
 #ifdef __cplusplus
-#if CMK_CUDA
+#if CMK_GPU
 AMPI_CUSTOM_FUNC(int, AMPI_GPU_Iinvoke_wr, hapiWorkRequest *to_call, MPI_Request *request)
+#if CMK_CUDA
 AMPI_CUSTOM_FUNC(int, AMPI_GPU_Iinvoke, cudaStream_t stream, MPI_Request *request)
+#endif
 AMPI_CUSTOM_FUNC(int, AMPI_GPU_Invoke_wr, hapiWorkRequest *to_call)
+#if CMK_CUDA
 AMPI_CUSTOM_FUNC(int, AMPI_GPU_Invoke, cudaStream_t stream)
+#endif
 #endif
 #endif
 

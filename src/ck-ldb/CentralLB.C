@@ -14,7 +14,7 @@
 #include "LBOffThread.h"
 #include "LBMemoryContract.h"
 
-#if CMK_CUDA
+#if CMK_GPU
 #include "hapi.h"
 #include "gpumanager.h"
 CsvExtern(GPUManager, gpu_manager);
@@ -90,19 +90,8 @@ CpvExtern(void *, CkGridObject);
 extern void UpdateLocation(MigrateInfo& migData); 
 #endif
 
-#if CMK_SHRINK_EXPAND
-extern "C" void charmrun_realloc(char *s);
-extern char willContinue;
-extern realloc_state pending_realloc_state;
-extern char * se_avail_vector;
-extern "C" int mynewpe;
-extern char *_shrinkexpand_basedir;
-int numProcessAfterRestart;
-int mynewpe=0;
-#endif
 CkGroupID loadbalancer;
 int * lb_ptr;
-bool load_balancer_created;
 
 static void lbinit()
 {
@@ -116,7 +105,7 @@ static inline int broadcastThreshold() { return _lb_args.scatterThreshold(); }
 static void getPredictedLoadWithMsg(BaseLB::LDStats* stats, int count, 
 		             LBMigrateMsg *, LBInfo &info, int considerComm);
 
-#if !CMK_CUDA
+#if !CMK_GPU
 // +LBTestDevices k on a build without GPUs: PE pe's device as the strategies
 // see it, k groups of consecutive PEs; no device (-1) without the option.
 static inline uint64_t testDeviceOf(int pe)
@@ -167,8 +156,6 @@ void CentralLB::initLB(const CkLBOptions &opt)
   use_thread = false;
 
   if (_lb_args.statsOn()) lbmgr->CollectStatsOn();
-
-  load_balancer_created = true;
 #endif
 #ifdef TEMP_LDB
 	logicalCoresPerNode=physicalCoresPerNode=4;
@@ -427,7 +414,7 @@ void CentralLB::BuildStatsMsg()
 #else
   msg->pe_speed = myspeed;
 #endif
-#if CMK_CUDA
+#if CMK_GPU
   msg->gpu_device_id = hapiMyDeviceKey();
   msg->gpu_total_sms = hapiMyDeviceTotalSMs();
   // Device memory for the memory contract, combined per device by
@@ -578,7 +565,7 @@ void CentralLB::depositData(CLBStatsMsg *m)
   procStat.bg_cputime = m->bg_cputime;
 #endif
   procStat.pe_speed = m->pe_speed;
-#if CMK_CUDA
+#if CMK_GPU
   procStat.gpu_device_id = m->gpu_device_id;
   procStat.gpu_total_sms = m->gpu_total_sms;
   procStat.gpu_mem_remaining = m->gpu_mem_remaining;
@@ -663,7 +650,7 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
       procStat.bg_cputime = m->bg_cputime;
 #endif
       procStat.pe_speed = m->pe_speed;
-#if CMK_CUDA
+#if CMK_GPU
       procStat.gpu_device_id = m->gpu_device_id;
       procStat.gpu_total_sms = m->gpu_total_sms;
       procStat.gpu_mem_remaining = m->gpu_mem_remaining;
@@ -900,7 +887,7 @@ LBMigrateMsg* CentralLB::batchDecision(LBMigrateMsg* migrateMsg)
   const int n = (int)stats->objData.size();
   std::vector<int> batchOf;
   int nBatches = 1, refused = 0;
-#if CMK_CUDA
+#if CMK_GPU
   // Under +LBAsync the application's sends share the communication buffers
   // during the step, so a batch is held to the margin there too.
   nBatches = LBBatchPlanner::plan(stats, batchOf, &refused, 0.95, nullptr,
@@ -1002,7 +989,7 @@ void CentralLB::sendDecision(LBMigrateMsg* migrateMsg)
 void CentralLB::batchLanded(void* lbp)
 {
   CentralLB* lb = (CentralLB*)lbp;
-#if CMK_CUDA
+#if CMK_GPU
   if (ckStagedDeviceBlocks() > 0 || ckLandingDeviceBlocks() > 0) {
     CcdCallOnCondition(CcdSCHEDLOOP, batchLanded, lbp);
     return;
@@ -1322,7 +1309,7 @@ void CentralLB::ProcessMigrationDecision() {
   lbCurBatch = m->lb_batch;
   lbCurNBatches = m->lb_nbatches;
   lbBatchPe = m->lb_batch_pe;
-#if CMK_CUDA
+#if CMK_GPU
   // Each batch starts with the whole communication buffer
   // (LBMemoryContract.h): the previous batch's copies were all read before
   // it landed, so their blocks go back before this PE's moves start.
@@ -1374,7 +1361,7 @@ void CentralLB::ProcessReceiveMigration()
   lbCurBatch = m->lb_batch;
   lbCurNBatches = m->lb_nbatches;
   lbBatchPe = m->lb_batch_pe;
-#if CMK_CUDA
+#if CMK_GPU
   // Each batch starts with the whole communication buffer
   // (LBMemoryContract.h): the previous batch's copies were all read before
   // it landed, so their blocks go back before this PE's moves start.
@@ -1455,72 +1442,9 @@ void CentralLB::ProcessReceiveMigration()
 #endif
 }
 
-// We assume that bit vector would have been aptly set async by either scheduler or charmrun.
-void CentralLB::CheckForRealloc(){
-#if CMK_SHRINK_EXPAND
-   if(pending_realloc_state == REALLOC_MSG_RECEIVED) {
-        pending_realloc_state = REALLOC_IN_PROGRESS; //in progress
-        CkPrintf("Load balancer invoking charmrun to handle reallocation on pe %d\n", CkMyPe());
-        double end_lb_time = CkWallTimer();
-        CkPrintf("CharmLB> %s: PE [%d] step %d finished at %f duration %f s\n\n",
-            lbname, cur_ld_balancer, step()-1, end_lb_time,	end_lb_time-start_lb_time);
-        // do checkpoint
-        CkCallback cb(CkIndex_CentralLB::ResumeFromReallocCheckpoint(), thisProxy[0]);
-        CkStartCheckpoint(_shrinkexpand_basedir, cb);
-    }
-    else{
-        thisProxy.MigrationDoneImpl(1);
-    }
-#endif
-}
-
-void CentralLB::ResumeFromReallocCheckpoint(){
-#if CMK_SHRINK_EXPAND
-    const int count = CkNumPes();
-    std::vector<char> avail(se_avail_vector, se_avail_vector + count);
-    memset(se_avail_vector, 0, sizeof(char) * count);
-    thisProxy.WillIbekilled(avail, numProcessAfterRestart);
-#endif
-}
-
-
-
-#if CMK_SHRINK_EXPAND
-int GetNewPeNumber(std::vector<char> avail){
-  int mype = CkMyPe();
-  int count =0;
-  for (int i =0; i <mype; i++){
-    if(avail[i] ==0) count++;
-  }
-  return (mype - count);
-}
-#endif
-
-void CentralLB::WillIbekilled(std::vector<char> avail, int newnumProcessAfterRestart){
-#if CMK_SHRINK_EXPAND
- numProcessAfterRestart = newnumProcessAfterRestart;
- mynewpe =  GetNewPeNumber(avail);
- willContinue = avail[CkMyPe()];
- CkCallback cb(CkIndex_CentralLB::StartCleanup(), thisProxy[0]);
- contribute(cb);
-#endif
-}
-
-void CentralLB::StartCleanup(){
-#if CMK_SHRINK_EXPAND
-		CkCleanup();
-#endif
-}
 void CentralLB::MigrationDone(int balancing)
 {
-#if CMK_SHRINK_EXPAND
-   // barrier to check for reallocation
-    CkCallback cb(CkIndex_CentralLB::CheckForRealloc(), thisProxy[0]);
-    contribute(cb);
-	return;
-#else
     MigrationDoneImpl(balancing);
-#endif
 }
 void CentralLB::MigrationDoneImpl (int balancing)
 {
@@ -1540,7 +1464,7 @@ void CentralLB::MigrationDoneImpl (int balancing)
   }
   lbCurBatch = 0;
   lbCurNBatches = 1;
-#if CMK_CUDA
+#if CMK_GPU
   if (_lb_args.debug() > 0 && CkMyRank() == 0)
   {
     // Taken when rank 0's moves are done, which can be before other PEs of
@@ -1741,7 +1665,7 @@ void CentralLB::strategyCompute(LDStats* stats)
 
   work(stats);
 
-#if CMK_CUDA
+#if CMK_GPU
   // Memory contract: every strategy's output passes through the verifier,
   // memory-aware or not. Moves that would overfill a device are refused (the
   // object stays where it is, which is always feasible). MetisLB plans with
@@ -2167,7 +2091,7 @@ CLBStatsMsg::~CLBStatsMsg() {
 void CLBStatsMsg::pup(PUP::er &p) {
   p|from_pe;
   p|pe_speed;
-#if CMK_CUDA
+#if CMK_GPU
   p|gpu_device_id;
   p|gpu_total_sms;
   p|gpu_mem_remaining;

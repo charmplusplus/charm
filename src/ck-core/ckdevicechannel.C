@@ -13,7 +13,7 @@
 #include "envelope.h"
 #include "ckrdmadevice.h"
 
-#if (CMK_CUDA || CMK_HIP)
+#if CMK_GPU
 
 #include <algorithm>
 #include <atomic>
@@ -2039,6 +2039,18 @@ void CkChannel::closingForMigration(CkLocRec* rec) {
               (unsigned long long)sender_token, (unsigned long long)rec->getID(), rec->outstandingChannelWork);
 }
 
+// The move closingForMigration was for is not made now -- dropped at the safe
+// point, or put back to wait for the next one -- and the element stays. The
+// move waited for every closing's ack, so none is out; only the mark goes, or
+// each later resolve would be closed at once from event() and every put after
+// it would go staged.
+void CkChannel::migrationDropped() {
+  if (!is_owner) return;
+  CkAssert(!closing_held);
+  closing_gen = 0;
+  closing_rec = NULL;
+}
+
 void CkChannel::onCloseAck(int pe, uint64_t token, uint64_t last_seq, uint64_t last_bytes) {
   deviceChannelProgress();
   note(14, last_seq, epoch, pe, -1, (int)last_bytes);
@@ -3030,6 +3042,16 @@ void CkDeviceChannelsBeforeMigrate(CkLocRec* rec) {
   for (CkChannel* c : owned) c->closingForMigration(rec);
 }
 
+void CkDeviceChannelsMigrationDropped(CkLocRec* rec) {
+  if (!device_channel_batch_ready) return;
+  DeviceChannelTable& tab = *CkpvAccess(device_channel_owners);
+  if (tab.empty()) return;
+  const CmiUInt8 id = rec->getID();
+  const int mgr = rec->getLocMgr()->ckGetGroupID().idx;
+  for (auto& kv : tab)
+    if (kv.second->ownedBy(mgr, id)) kv.second->migrationDropped();
+}
+
 void CkDeviceChannelsPack(CkLocRec* rec) {
   if (!device_channel_batch_ready) return;
   DeviceChannelTable& tab = *CkpvAccess(device_channel_owners);
@@ -3042,4 +3064,4 @@ void CkDeviceChannelsPack(CkLocRec* rec) {
   for (CkChannel* c : owned) c->packForMigration();
 }
 
-#endif // (CMK_CUDA || CMK_HIP)
+#endif // CMK_GPU
