@@ -98,19 +98,10 @@ struct hapi_ipc_device_info {
 
 #ifdef HAPI_TRACE
 extern "C" int traceRegisterUserEvent(const char* x, int e);
-extern "C" void traceUserBracketEvent(int e, double beginT, double endT);
 #endif
 
 // Members of GPUManager and hapiWorkRequest are declared whatever the HAPI_*
 // macros say, so that every includer sees one layout; the macros gate code only.
-#define QUEUE_SIZE_INIT 128
-typedef struct gpuEventTimer {
-  int stage;
-  double cmi_start_time;
-  double cmi_end_time;
-  int event_type;
-  const char* trace_name;
-} gpuEventTimer;
 
 // Event stages used for profiling.
 enum WorkRequestStage{
@@ -153,9 +144,6 @@ struct GPUManager {
   int running_kernel_idx_;
   int data_setup_idx_;
   int data_cleanup_idx_;
-
-  gpuEventTimer gpu_events_[QUEUE_SIZE_INIT * 3];
-  std::atomic<int> time_idx_;
 
   std::vector<std::vector<std::vector<hapiRequestTimeInfo>>> avg_times_;
   bool init_instr_;
@@ -352,8 +340,6 @@ struct GPUManager {
     device_mapping_lock = CmiCreateLock();
 #endif
 
-    time_idx_ = 0;
-
     // Number of PEs mapped to each device
     pes_per_device = -1;
 
@@ -445,28 +431,6 @@ struct GPUManager {
         hapiCheck(hapiStreamDestroy(streams_[i]));
       }
     }
-
-#ifdef HAPI_TRACE
-    // Print traced GPU events
-    for (int i = 0; i < time_idx_; i++) {
-      switch (gpu_events_[i].event_type) {
-        case DataSetup:
-          CmiPrintf("[HAPI] kernel %s data setup\n", gpu_events_[i].trace_name);
-          break;
-        case DataCleanup:
-          CmiPrintf("[HAPI] kernel %s data cleanup\n", gpu_events_[i].trace_name);
-          break;
-        case KernelExecution:
-          CmiPrintf("[HAPI] kernel %s execution\n", gpu_events_[i].trace_name);
-          break;
-        default:
-          CmiPrintf("[HAPI] invalid timer identifier\n");
-      }
-      CmiPrintf("[HAPI] %.2f:%.2f\n",
-          gpu_events_[i].cmi_start_time - gpu_events_[0].cmi_start_time,
-          gpu_events_[i].cmi_end_time - gpu_events_[0].cmi_start_time);
-    }
-#endif
   }
 
   // Creates streams equal to the maximum number of concurrent kernels,

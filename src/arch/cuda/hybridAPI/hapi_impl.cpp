@@ -2428,44 +2428,6 @@ static void ipcReportUnopened() {
   }
 }
 
-/******************** DEPRECATED ********************/
-// Need to be updated with the Tracing API.
-static inline void gpuEventStart(hapiWorkRequest* wr, int* index,
-                                 WorkRequestStage event, ProfilingStage stage) {
-#ifdef HAPI_TRACE
-  GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
-  gpuEventTimer* shared_gpu_events_ = csv_gpu_manager.gpu_events_;
-  int shared_time_idx_ = csv_gpu_manager.time_idx_++;
-  // shared_gpu_events_[shared_time_idx_].cmi_start_time = CmiWallTimer();
-  shared_gpu_events_[shared_time_idx_].event_type = event;
-  shared_gpu_events_[shared_time_idx_].trace_name = wr->trace_name;
-  *index = shared_time_idx_;
-  shared_gpu_events_[shared_time_idx_].stage = stage;
-#ifdef HAPI_DEBUG
-  CmiPrintf("[HAPI] start event %d of WR %s, profiling stage %d\n",
-         event, wr->trace_name, stage);
-#endif
-#endif // HAPI_TRACE
-}
-
-/******************** DEPRECATED ********************/
-// Need to be updated with the Tracing API.
-static inline void gpuEventEnd(int index) {
-#ifdef HAPI_TRACE
-  GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
-  // csv_gpu_manager.gpu_events_[index].cmi_end_time = CmiWallTimer();
-  traceUserBracketEvent(csv_gpu_manager.gpu_events_[index].stage,
-                        csv_gpu_manager.gpu_events_[index].cmi_start_time,
-                        csv_gpu_manager.gpu_events_[index].cmi_end_time);
-#ifdef HAPI_DEBUG
-  Cmiprintf("[HAPI] end event %d of WR %s, profiling stage %d\n",
-          csv_gpu_manager.gpu_events_[index].event_type,
-          csv_gpu_manager.gpu_events_[index].trace_name,
-          csv_gpu_manager.gpu_events_[index].stage);
-#endif
-#endif // HAPI_TRACE
-}
-
 static inline void hapiWorkRequestStartTime(hapiWorkRequest* wr) {
 #ifdef HAPI_INSTRUMENT_WRS
   // wr->phase_start_time = CmiWallTimer();
