@@ -179,7 +179,6 @@ option(CONTROLPOINT        "Enable control point" OFF)
 option(PERSISTENT          "Enable Persistent Communication API" OFF)
 option(LBUSERDATA          "Enable LB user data" OFF)
 option(LOCKLESS_QUEUE      "Enable lockless queue for PE local and node queue" OFF)
-option(SHRINKEXPAND        "Enable malleable jobs / shrink expand" OFF)
 option(NUMA                "Support memory affinity with NUMA" OFF)
 set(LBTIME_TYPE "double" CACHE STRING "Load balancing timer type")
 option(QLOGIC              "QLogic based Infiniband" OFF)
@@ -290,6 +289,10 @@ if(RANDOMIZED_MSGQ)
   message(FATAL_ERROR "--enable-randomized-msgq is a classic Converse build option and does nothing on reconverse. Reconverse randomizes at run time instead: run the program with +randomized_msgq (and +randomized_seed <N> to repeat the draws).")
 endif()
 
+if(SHRINKEXPAND)
+  message(FATAL_ERROR "--enable-shrinkexpand (SHRINKEXPAND) was removed: shrink/expand by checkpoint and restart needed charmrun and the classic machine layers, and went with them. A shrink/expand that rescales a running job without a restart is being ported to reconverse; see the manual, section \"Malleability: Shrink/Expand Number of Processors\". The classic branch (Charm++ 8.1) keeps the restart-based version.")
+endif()
+
 if(${AMPI_MPICH_TESTS})
   add_definitions(-DAMPI_ERRHANDLER_RETURN=1)
   set(BUILD_MPICH_TESTS true)
@@ -373,7 +376,6 @@ set(CMK_LBTIME_TYPE ${LBTIME_TYPE})
 set(CMK_LB_USER_DATA ${LBUSERDATA})
 
 set(CMK_RANDOMIZED_MSGQ ${RANDOMIZED_MSGQ})
-set(CMK_SHRINK_EXPAND ${SHRINKEXPAND})
 set(CMK_SMP_TRACE_COMMTHREAD ${TRACING_COMMTHREAD})
 
 set(CMK_TRACE_ENABLED ${TRACING})
@@ -1169,8 +1171,7 @@ endif()
 # Options that need no .h/.sh additions
 foreach(opt TRACING TRACING_COMMTHREAD ERROR_CHECKING LBUSERDATA QLOGIC
   BUILD_SHARED TASK_QUEUE DRONE_MODE LOCKLESS_QUEUE CHARMDEBUG CCS CONTROLPOINT
-  AMPI_ERROR_CHECKING AMPI_MPICH_TESTS NUMA RANDOMIZED_MSGQ REPLAY SHRINKEXPAND
-  STATS ZLIB)
+  AMPI_ERROR_CHECKING AMPI_MPICH_TESTS NUMA RANDOMIZED_MSGQ REPLAY STATS ZLIB)
     if(${opt})
         set(opts_enabled "${opts_enabled}${opt} ")
     endif()

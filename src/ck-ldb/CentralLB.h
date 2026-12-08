@@ -11,7 +11,6 @@
 
 #include <vector>
 #include "pup_stl.h"
-#include "manager.h"
 extern CkGroupID loadbalancer;
 
 void CreateCentralLB();
@@ -70,16 +69,8 @@ private:
 public:
   CkMarshalledCLBStatsMessage bufMsg;
   SpanningTree st;
-  CentralLB(const CkLBOptions & opt) : CBase_CentralLB(opt), concurrent(false) { initLB(opt);
-#if CMK_SHRINK_EXPAND
-		manager_init();
-#endif
-  }
-  CentralLB(CkMigrateMessage *m) : CBase_CentralLB(m), concurrent(false) {
-#if CMK_SHRINK_EXPAND
-		manager_init();
-#endif
-  }
+  CentralLB(const CkLBOptions & opt) : CBase_CentralLB(opt), concurrent(false) { initLB(opt); }
+  CentralLB(CkMigrateMessage *m) : CBase_CentralLB(m), concurrent(false) {}
 #if defined(TEMP_LDB) 
 	float getTemp(int);
 	  FILE* logFD;
@@ -125,12 +116,7 @@ public:
   void MissMigrate(int waitForBarrier);
   void MoveDropped(int toPe, int waitBarrier);
 
-  //Shrink-Expand related functions
-  void CheckForRealloc ();
-  void ResumeFromReallocCheckpoint();
   void MigrationDoneImpl (int );
-  void WillIbekilled(std::vector<char> avail, int);
-  void StartCleanup();
 
   // manual start load balancing
   inline void StartLB() { thisProxy.ProcessAtSync(); }

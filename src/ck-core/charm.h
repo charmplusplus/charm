@@ -76,9 +76,6 @@ https://stackoverflow.com/a/28074198/1250282 */
 #define CkExit(...) CKEXIT_MACRO_CHOOSER(__VA_ARGS__)(__VA_ARGS__)
 
 
-#if CMK_SHRINK_EXPAND
-extern void  CkCleanup(void);
-#endif
 extern char **CkGetArgv(void);
 extern int  CkGetArgc(void);
 

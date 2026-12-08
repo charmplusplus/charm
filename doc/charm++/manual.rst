@@ -13607,9 +13607,14 @@ subsequent production runs.
 Malleability: Shrink/Expand Number of Processors
 ------------------------------------------------
 
-Shrink/expand is available on the classic branch only (Charm++ 8.1): it
-uses ``charmrun`` to start the processes of the new configuration, and
-reconverse builds do not support ``--enable-shrinkexpand``.
+This branch does not have shrink/expand yet. The version described in
+this section checkpoints the job, exits and restarts it at the new
+size through ``charmrun``; it is on the classic branch only (Charm++
+8.1), and it was removed from this branch with the classic machine
+layers. Configuring this branch with ``--enable-shrinkexpand`` (or
+``-DSHRINKEXPAND=ON``) stops with an error. A version that shrinks and
+expands a running job without a restart is being ported to reconverse,
+and this section will describe it when it lands.
 
 This feature enables a Charm++ application to dynamically shrink and
 expand the number of processors that it is running on during the
@@ -13631,8 +13636,7 @@ restart.
    residual processes behind.
 
 An example program with a CCS client to send shrink/expand commands can
-be found in ``examples/charm++/shrink_expand`` in the charm
-distribution.
+be found in ``examples/charm++/shrink_expand`` on the classic branch.
 
 To enable shrink expand, Charm++ needs to be built with the
 ``--enable-shrinkexpand`` option:

@@ -13,7 +13,7 @@ set(ck-cxx-sources
     ../ck-ldb/LBMachineUtil.C
     ../ck-ldb/LBObj.C
     ../ck-ldb/LBSimulation.C ../ck-ldb/LButil.C
-    ../ck-ldb/manager.C ../ck-ldb/MetaBalancer.C
+    ../ck-ldb/MetaBalancer.C
     ../ck-ldb/readmodel.C
     ../ck-ldb/Refiner.C ../ck-ldb/RefinerTemp.C
     ../ck-ldb/TreeLB.C
@@ -52,7 +52,7 @@ set(ldb-cxx-sources
     ../ck-ldb/Refiner.C ../ck-ldb/RefinerTemp.C
     ../ck-ldb/TempAwareRefineLB.C
     ../ck-ldb/ckgraph.C ../ck-ldb/ckheap.C
-    ../ck-ldb/ckset.C  ../ck-ldb/manager.C)
+    ../ck-ldb/ckset.C)
 
 
 set(ldb-h-sources ../ck-ldb/BaseLB.h ../ck-ldb/CentralLBMsg.h
@@ -75,7 +75,7 @@ set(ldb-h-sources ../ck-ldb/BaseLB.h ../ck-ldb/CentralLBMsg.h
     ../ck-ldb/ZoltanLB.h ../ck-ldb/ckgraph.h
     ../ck-ldb/ckheap.h ../ck-ldb/ckset.h
     ../ck-ldb/elements.h
-    ../ck-ldb/lbdb.h ../ck-ldb/manager.h
+    ../ck-ldb/lbdb.h
     ../ck-ldb/idm.h ../util/json.hpp ../util/json_fwd.hpp)
 
 include(${CMAKE_SOURCE_DIR}/cmake/ci-files.cmake)
