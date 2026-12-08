@@ -10708,10 +10708,15 @@ cross the network are never registered. The network takes a registration's
 length as an ``int``, which is why no segment reaches 2048 MB; a request
 larger than a segment can hold (a 1024 MB arena, or one chunk) is served by
 the vendor's allocator. A buffer the vendor's allocator served, for either
-reason, is registered per message like any buffer outside the pool, and so
-pays a registration on every transfer that crosses the network (on
-InfiniBand, see charmplusplus/reconverse#362). The pool is per device: a request is served from the segments of
-the calling PE's current device, so a process that drives several GPUs gets
+reason, is registered per message like any buffer outside the pool: with the
+network's registration cache off, every transfer that crosses the network
+pays a registration, and with it on (on InfiniBand), such a buffer, once
+freed and reallocated at the same address, can be sent through a stale
+registration and arrive wrong (charmplusplus/reconverse#362). ``+gpupool``
+therefore avoids charmplusplus/reconverse#362 only while the pool can grow
+for a request: not on a nearly full device, and not for a request larger
+than a segment holds. The pool is per device: a request is served from the
+segments of the calling PE's current device, so a process that drives several GPUs gets
 one segment set per device. Buffers from the pool need no release per
 message, and a process sending from many such buffers holds one registration
 per segment rather than one per buffer. The pool owns its segments, so
@@ -10749,8 +10754,12 @@ destination has taken from the pool the receive buffer for the payload and
 the blocks the chare's unpack and its ``ckJustMigrated`` will allocate -- the
 blocks its ``hapiMalloc`` calls held at its source -- while keeping free what that process still owes,
 on that device, for departures the balancer ordered and that have not been
-packed yet, except those waiting for their chare's next safe point. A
-departure counts there only with the device size its chare declared with
+packed yet, except those waiting for their chare's next safe point. The
+blocks so taken last through the chare's ``ckJustMigrated`` only when it
+waits for no zerocopy gets: a chare whose ``pup`` sends host buffers with
+``pup_buffer`` from another process gets back what its unpack did not take
+after the unpack, so what its ``ckJustMigrated`` allocates is not reserved. A
+departure counts in what a process owes only with the device size its chare declared with
 ``setGPUPupSize`` (or that ``+MetaLB`` measured), as what its staging block
 can need from the device: the block, or, for a block of at least half an
 arena (a chunk under ``vmm``), the pool growth it needs when no free block
@@ -10773,8 +10782,9 @@ A move needs device memory beyond the chare's own state: at its source, a
 staging block the size of its device payload (rounded up to a power of two
 under ``buddy``), taken when it packs and held until the destination has read
 it; at its destination, a receive buffer of that size and the chare's blocks,
-held until its ``ckJustMigrated`` has run. A chare that takes a buffer with ``pup_buffer_device``
-keeps the whole receive buffer as its storage, including the bytes of the
+held until its ``ckJustMigrated`` has run, or, for a chare whose ``pup``
+sends host buffers with ``pup_buffer`` from another process, until its
+unpack. A chare that takes a buffer with ``pup_buffer_device`` keeps the whole receive buffer as its storage, including the bytes of the
 buffers it copied out. The moves a step orders off a device pack at once, so
 the device needs a staging block for each of them. A source with no room for
 one aborts with a message, except for a balancer's move left for its chare's
