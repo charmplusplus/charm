@@ -33,7 +33,10 @@
 // it), the rollback empties every PE and restores the elements, and from step
 // 10 the loads differ by PE. By step 20 every PE must have resumed the same
 // number of balancing steps, at least one. A run that stops making steps
-// aborts after 60 s and names the step.
+// aborts after 60 s and names the step. With -emptype as well, the last PE
+// holds no element until a step: at the rollback it has contributed (empty)
+// one index more than the others, and after it every PE must start the sample
+// stream again at the same index.
 //
 // With -insert (-delete) Main inserts (deletes) one element after step 6 and
 // rolls back at once; the runtime refuses the rollback with a "rollback
@@ -60,6 +63,7 @@ int numElements;
 int lbMode;      // 0: no load balancing; 1: -lb; 2: -lbfirst; 3: -meta
 int changeMode;  // 0: none; 1: -insert; 2: -delete; 3: -bind
 int numRollbacks;  // -rollbacks N: roll back to the same checkpoint N times (default 1)
+bool emptyLast;    // -emptype: no element on the last PE
 
 static const int kCheckpointStep = 5;
 static const int kRollbackStep = 8;
@@ -97,10 +101,12 @@ class Main : public CBase_Main {
     lbMode = 0;
     changeMode = 0;
     numRollbacks = 1;
+    emptyLast = false;
     for (int i = 1; i < m->argc; i++) {
       if (std::string(m->argv[i]) == "-lb") lbMode = 1;
       if (std::string(m->argv[i]) == "-lbfirst") lbMode = 2;
       if (std::string(m->argv[i]) == "-meta") lbMode = 3;
+      if (std::string(m->argv[i]) == "-emptype") emptyLast = true;
       if (std::string(m->argv[i]) == "-insert") changeMode = 1;
       if (std::string(m->argv[i]) == "-delete") changeMode = 2;
       if (std::string(m->argv[i]) == "-bind") changeMode = 3;
@@ -111,7 +117,13 @@ class Main : public CBase_Main {
     tallyProxy = CProxy_Tally::ckNew();
     CkArrayOptions opts(numElements);
     if (changeMode == 1) opts.setBounds(numElements + 1);  // room for the inserted element
-    workers = CProxy_Worker::ckNew(opts);
+    if (emptyLast && CkNumPes() > 1 && changeMode == 0) {
+      workers = CProxy_Worker::ckNew();
+      for (int i = 0; i < numElements; i++) workers[i].insert(i % (CkNumPes() - 1));
+      workers.doneInserting();
+    } else {
+      workers = CProxy_Worker::ckNew(opts);
+    }
     workerProxy = workers;
     if (lbMode == 3) CcdCallFnAfter(watchdog, this, 60000);
     workers.doStep(1);

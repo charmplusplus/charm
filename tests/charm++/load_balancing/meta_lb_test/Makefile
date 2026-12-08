@@ -28,10 +28,12 @@ period_selection.decl.h: period_selection.ci
 # inserted after a step, which must keep the count it started with. The -ahead
 # line moves an element onto a PE that has not resumed the step it has; with
 # far it runs there past that PE's old period, with ring until it stops at the
-# end of the PE's sample ring. The -destroy lines destroy the array, at the end
+# end of the PE's sample ring, with ringmove it then moves to a PE that has
+# resumed and must be handed back there. The -destroy lines destroy the array, at the end
 # and right after a resume: no more than one empty sample may follow. The
 # -single lines have one element, which moves onto a PE that has contributed
-# the next index empty, or is destroyed and replaced on its PE: the other PEs
+# the next index empty (in epoch 0, and after a step before its PE has
+# contributed index 1), or is destroyed and replaced on its PE: the other PEs
 # must be asked for the indices after it. The -insert resume lines insert an
 # element during a resume, with and without MetaBalancer.
 # The model lines have MetaBalancer pick the strategy with its
@@ -59,7 +61,9 @@ test: period_selection
 	$(call run, +p4 ./period_selection -destroy resume +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead far +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead ring +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead ringmove +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -single -anylb -steps 1 -move 0 2 after empty +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -single -anylb -steps 2 -move 1 0 after empty +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -single -anylb -steps 2 -insert 1 2 -replace +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -anylb -steps 3 -insert resume +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -anylb -steps 3 -insert resume +balancer RotateLB +LBObjOnly)

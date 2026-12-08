@@ -69,7 +69,7 @@
 // (its PE's last element leaving reports it empty), and no more: with no
 // element left, the PEs' empty samples must not keep each other going.
 //
-// With -ahead [far|ring] (with -anylb, no -emptype, 4 PEs), the first balancing step's
+// With -ahead [far|ring|ringmove] (with -anylb, no -emptype, 4 PEs), the first balancing step's
 // move of element 0 (h) from PE 0 to PE 1 is held (ReadyMigrate(false) at its
 // stop), so PE 1 cannot resume that step. Another element (x), resumed on
 // another PE, runs the next iteration alone, moves itself to PE 1, runs the
@@ -80,7 +80,8 @@
 // period PE 1 still holds (from the step it has not resumed), which must not
 // stop it. With -ahead ring, x runs on PE 1 until it stops, which it must do
 // at the last index of MetaBalancer's ring of sample slots; PE 1's resume then
-// hands it back.
+// hands it back. With -ahead ringmove, x, stopped there, moves on to PE 2 (which
+// has resumed), and must be handed back on arrival.
 //
 // On every migration an element checks that its PE's highest sample index is
 // at least its count: an arrival is credited for the indices it has passed.
@@ -103,7 +104,7 @@
 /*readonly*/ bool countMigrations;
 /*readonly*/ int moverIndex;
 /*readonly*/ int initialElements;
-/*readonly*/ int aheadMode;  // -ahead: 0 off, 1 near, 2 far, 3 ring
+/*readonly*/ int aheadMode;  // -ahead: 0 off, 1 near, 2 far, 3 ring, 4 ringmove
 /*readonly*/ int insertMode; // -insert: 0 off, 1 by Main, 2 from a ResumeFromSync
 /*readonly*/ bool singleMode;
 
@@ -141,6 +142,7 @@ private:
   int finishedAtDestroy;
   int aheadX;             // -ahead: x, or -1
   bool aheadDone;         // -ahead: h released after x's arrival
+  bool handedBack;        // -ahead ring: x handed back after its stop
   int aheadLeft;          // -ahead: iterations x still runs on PE 1
   int aheadIter;          // -ahead: the next one
   bool replace;           // -replace
@@ -151,7 +153,7 @@ public:
   Main(CkArgMsg* msg) : iteration(0), migrations(0), emptyPe(false), minSteps(0), watchedIteration(-1),
                         moved(0), lastAlone(false), epochSeen(0), epochStart(0), insertEpoch(-1),
                         insertK(-1), inserted(false), destroyMode(0), destroying(false),
-                        finishedAtDestroy(-1), aheadX(-1), aheadDone(false), aheadLeft(0),
+                        finishedAtDestroy(-1), aheadX(-1), aheadDone(false), handedBack(false), aheadLeft(0),
                         aheadIter(0), replace(false), insertPe(1), childReported(false) {
     countMigrations = true;
     aheadMode = 0;
@@ -162,6 +164,7 @@ public:
         aheadMode = 1;
         if (a + 1 < msg->argc && !strcmp(msg->argv[a + 1], "far")) aheadMode = 2, a++;
         else if (a + 1 < msg->argc && !strcmp(msg->argv[a + 1], "ring")) aheadMode = 3, a++;
+        else if (a + 1 < msg->argc && !strcmp(msg->argv[a + 1], "ringmove")) aheadMode = 4, a++;
       }
       if (!strcmp(msg->argv[a], "-single")) singleMode = true;
       if (!strcmp(msg->argv[a], "-replace")) replace = true;
@@ -400,19 +403,42 @@ public:
   // stopped there; release h once it is done.
   void aheadRan(int count, bool stopped) {
     if (stopped) {
-      if (aheadMode != 3)
+      if (aheadMode < 3)
         CkAbort("period_selection: -ahead: x stopped on PE 1 at count %d\n", count);
       if (count != MetaBalancer::SampleRingSize() - 1)
         CkAbort("period_selection: -ahead ring: x stopped at count %d, expected %d\n", count,
                 MetaBalancer::SampleRingSize() - 1);
       CkPrintf("period_selection: -ahead ring: x stopped at count %d\n", count);
+      if (aheadMode == 4) {
+        arrayProxy[aheadX].moveStopped(2);
+        return;
+      }
     } else if (--aheadLeft > 0) {
       arrayProxy[aheadX].runAhead(++aheadIter);
       return;
-    } else if (aheadMode == 3) {
+    } else if (aheadMode >= 3) {
       CkAbort("period_selection: -ahead ring: x ran to count %d on PE 1 without stopping\n",
               count);
     }
+    aheadDone = true;
+    arrayProxy[0].release();
+  }
+
+  // -ahead ring: x was handed back after its stop.
+  void aheadHandedBack(int pe) {
+    CkPrintf("period_selection: -ahead ring: x handed back on PE %d\n", pe);
+    handedBack = true;
+  }
+
+  // -ahead ringmove: x, stopped, is on PE pe; its hand-back must follow.
+  void stoppedMoved(int pe) {
+    CkStartQD(CkCallback(CkIndex_Main::checkStoppedHandBack(), mainProxy));
+  }
+
+  void checkStoppedHandBack() {
+    if (!handedBack)
+      CkAbort("period_selection: -ahead ringmove: x, stopped at the end of the sample ring "
+              "and moved to PE 2, was not handed back\n");
     aheadDone = true;
     arrayProxy[0].release();
   }
@@ -438,6 +464,8 @@ public:
   void finish() {
     if (aheadMode && !aheadDone)
       CkAbort("period_selection: -ahead: no balancing step held an arrival\n");
+    if (aheadMode >= 3 && !handedBack)
+      CkAbort("period_selection: -ahead ring: x was not handed back after its stop\n");
     if (insertMode == 2 && !childReported)
       CkAbort("period_selection: -insert resume: no element was inserted\n");
     if (insertMode == 1 && !inserted)
@@ -501,10 +529,11 @@ private:
   int earlyResumes;  // -insert resume: ResumeFromSync calls before the first AtSync
   bool synced;       // has called AtSync
   bool inserter;     // -insert resume: this element has inserted
+  bool movingStopped;  // -ahead ringmove: x on its way to PE 2
 public:
   TestArray() : load(DEFAULT_LOAD), done(-1), countBefore(-1), moving(false), resumed(false),
                 inBalance(false), ahead(0), held(false), earlyResumes(0), synced(false),
-                inserter(false) {
+                inserter(false), movingStopped(false) {
     usesAtSync = true;
     usesAutoMeasure = false;
     const int index = _lb_args.metaLbOn() ? MetaBalancer::Object()->get_iteration() : -1;
@@ -563,6 +592,12 @@ public:
     mainProxy.aheadRan(metaLBSampleCount(), false);
   }
 
+  // -ahead ringmove: x, stopped on PE 1, moves on.
+  void moveStopped(int pe) {
+    movingStopped = true;
+    migrateMe(pe);
+  }
+
   // -ahead: h's held move leaves when this entry method returns.
   void release() {
     held = false;
@@ -595,8 +630,10 @@ public:
 
   void ckJustMigrated() override {
     CBase_TestArray::ckJustMigrated();
+    // (x in -ahead ringmove can land on a PE that has not resumed its step:
+    // credited at that resume.)
     const int index = _lb_args.metaLbOn() ? MetaBalancer::Object()->get_iteration() : -1;
-    if (_lb_args.metaLbOn() && index < metaLBSampleCount())
+    if (_lb_args.metaLbOn() && !movingStopped && index < metaLBSampleCount())
       CkAbort("period_selection: element %d arrived on PE %d with sample count %d, but the "
               "PE's highest index is %d: not credited\n", thisIndex, CkMyPe(),
               metaLBSampleCount(), index);
@@ -612,6 +649,10 @@ public:
       moving = false;
       mainProxy.arrived(countBefore, metaLBSampleCount(), CkMyPe());
     }
+    if (movingStopped) {
+      movingStopped = false;
+      mainProxy.stoppedMoved(CkMyPe());
+    }
   }
 
   void ResumeFromSync() {
@@ -620,7 +661,8 @@ public:
       return;
     }
     if (ahead == 3 && !inBalance) {
-      ahead = 2;  // -ahead ring: the hand-back of the stop on PE 1
+      ahead = 2;  // -ahead ring: the hand-back of the stop
+      mainProxy.aheadHandedBack(CkMyPe());
     } else if (ahead == 2 && !inBalance) {
       CkAbort("period_selection: -ahead: element %d resumed again on PE %d for the step it "
               "had resumed\n", thisIndex, CkMyPe());
@@ -663,6 +705,7 @@ public:
     p | earlyResumes;
     p | synced;
     p | inserter;
+    p | movingStopped;
 
     if (p.isUnpacking()) {
       // When migration occurs, set all loads to balanced to make it appear

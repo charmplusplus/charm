@@ -6,6 +6,7 @@ mainmodule memckpt_rollback {
   readonly int lbMode;
   readonly int changeMode;
   readonly int numRollbacks;
+  readonly bool emptyLast;
 
   mainchare Main {
     entry Main(CkArgMsg *m);

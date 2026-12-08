@@ -25,6 +25,9 @@ mainmodule period_selection {
     entry void insertOne();
     entry void replacing(int pe);
     entry void childReport(int resumes);
+    entry void aheadHandedBack(int pe);
+    entry void stoppedMoved(int pe);
+    entry void checkStoppedHandBack();
     entry [reductiontarget] void steps(int n, int counts[n]);
   };
 
@@ -44,5 +47,6 @@ mainmodule period_selection {
     entry void goAhead(int iteration, int pe);
     entry void runAhead(int iteration);
     entry void release();
+    entry void moveStopped(int pe);
   };
 };
