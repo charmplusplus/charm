@@ -1,0 +1,31 @@
+mainmodule expedited_self {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_G gProxy;
+  readonly CProxy_A aProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void startPhase();
+    entry void report(int kind, int pe, int fastAt, bool inOrder, bool strict);
+  };
+  chare C {
+    entry C();
+    entry void start();
+    entry void plain(int i);
+    entry [expedited] void fast();
+  };
+  group G {
+    entry G();
+    entry void start();
+    entry void plain(int i);
+    entry [expedited] void fast();
+    entry void hold(int sender);
+    entry void burst(int target);
+  };
+  array [1D] A {
+    entry A();
+    entry void start();
+    entry void plain(int i);
+    entry [expedited] void fast();
+  };
+};

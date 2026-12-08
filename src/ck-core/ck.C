@@ -1883,11 +1883,6 @@ static void _noCldEnqueueMulti(int npes, const int *pes, envelope *env)
 
 static void _noCldEnqueue(int pe, envelope *env)
 {
-/*
-  if (pe == CkMyPe()) {
-    CmiHandleMessage(env);
-  } else
-*/
 #if CMK_CHARMDEBUG
   if (!ConverseDeliver(pe)) {
     CmiFree(env);
@@ -1903,7 +1898,16 @@ static void _noCldEnqueue(int pe, envelope *env)
   int len=env->getTotalsize();
   if (pe==CLD_BROADCAST) { _nodeBroadcastAndFree(len, env, false); }
   else if (pe==CLD_BROADCAST_ALL) { _nodeBroadcastAndFree(len, env, true); }
-  else 
+  else if (pe == CkMyPe() && !CmiIsImmediate(env)) {
+    // This PE's thread queue, which the scheduler drains before CsdSchedQueue.
+    // Converse queues a CmiSyncSendAndFree to this PE in CsdSchedQueue, behind
+    // the PE's other local messages.
+#if CMK_PERSISTENT_COMM
+    CmiPersistentOneSend();  // a CmiUsePersistentHandle array counts every send
+#endif
+    CmiPushPE(CmiMyRank(), env);
+  }
+  else
 #if CMK_USE_SHMEM
     if (!_tryIpcSend<false, false>(pe, env, 0x0))
 #endif
