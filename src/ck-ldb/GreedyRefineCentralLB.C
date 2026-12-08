@@ -722,6 +722,7 @@ void GreedyRefineCentralLB::receiveSolutions(CkReductionMsg *msg)
       if (r.max_load > highest_max_load) highest_max_load = r.max_load;
     }
   }
+  delete msg;  // the solutions are copied into results
   results.resize(numSolutions); // for cases where CkNumPes() < NUM_SOLUTIONS
   CkAssert(numSolutions > 0);
 
