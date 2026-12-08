@@ -2157,7 +2157,7 @@ void CkArray::deliverToElement(CkArrayMessage* msg, ArrayElement* elem)
 // Handle a message for an element whose index this PE cannot name (recvMsg): the
 // same choices as handleUnknown below, sourced entirely from the id. An id-addressed
 // message buffers against bufferedIDMsgs anyway; bufferForLocation only needs the
-// index for messages that carry no id.
+// index for an index with no id in this process.
 void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t type,
                                 int opts)
 {
@@ -2188,7 +2188,6 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
       }
       if (CkMyPe() == home && ifNotThere == CkArray_IfNotThere_buffer)
       {
-        env->setRecipientID(0);
         bufferForLocation(msg, idx);
         return;
       }
@@ -2250,7 +2249,6 @@ void CkArray::handleUnknown(CkArrayMessage* msg, const CkArrayIndex& idx,
                             CkDeliver_t type, int opts)
 {
   envelope* env = UsrToEnv(msg);
-  // TODO: Make sure this is actually a sentinel ID
   bool hasID = env->getRecipientID() != 0;
   bool isSmall = env->getTotalsize() < _messageBufferingThreshold;
   int home = locMgr->homePe(idx);
@@ -2291,23 +2289,16 @@ void CkArray::handleUnknown(CkArrayMessage* msg, const CkArrayIndex& idx,
 // an id is held by index, released by the home's reply by index.
 void CkArray::bufferForLocation(CkArrayMessage* msg, const CkArrayIndex& idx)
 {
-  CmiUInt8 id = msg->array_element_id();
-  // An id another process addressed may be one this process has rebound since
-  // (hashed kind), and an index without an id may have one here: hold the message
-  // under the index's current id.
-  CmiUInt8 current;
-  const bool hasId = locMgr->lookupID(idx, current);
-  if (hasId && current != id)
-  {
-    UsrToEnv(msg)->setRecipientID(makeID(current));
-    id = current;
-  }
-  if (!hasId && UsrToEnv(msg)->getRecipientID() == 0)
+  // The index's id here may differ from the one the sender used (hashed kind,
+  // rebound); the message's own id is not consulted.
+  CmiUInt8 id;
+  if (!locMgr->lookupID(idx, id))
   {
     bufferedIndexMsgs[idx].push_back(msg);
     if (bufferedIndexMsgs[idx].size() == 1) locMgr->requestLocation(idx);
     return;
   }
+  UsrToEnv(msg)->setRecipientID(makeID(id));
 
   // Messages held by index before this process learned its id join the id's queue.
   const bool fresh = bufferedIDMsgs.find(id) == bufferedIDMsgs.end();
