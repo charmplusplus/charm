@@ -546,6 +546,12 @@ void GreedyRefineCentralLB::work(LDStats *stats)
     // Also reset per-PE loads in procHeap to bgload
     procHeap.addProcessors(procs, (maxLoad <= 0.001), false);
 
+    // The objective is the largest group load, including a group that
+    // receives no object: start from the largest group background.
+    maxLoad = 0;
+    for (int gi = 0; gi < nGroups; gi++)
+      if (gpuGroups[gi].load > maxLoad) maxLoad = gpuGroups[gi].load;
+
     // PE -> group index, for available PEs only.
     std::unordered_map<int, int> peToGrpIdx;
     for (int gi = 0; gi < nGroups; gi++)
