@@ -361,7 +361,7 @@ extern void CkCreateLocalNodeGroup(CkGroupID groupID, int eIdx, envelope *env);
 extern void _createGroup(CkGroupID groupID, envelope *env);
 extern void _createNodeGroup(CkGroupID groupID, envelope *env);
 extern int _getGroupIdx(int,int,int);
-static inline IrrGroup *_lookupGroupAndBufferIfNotThere(const CkCoreState *ck, const envelope *env,const CkGroupID &groupID);
+static inline IrrGroup *_lookupGroupAndBufferIfNotThere(CkCoreState *ck, envelope *env,const CkGroupID &groupID);
 extern IrrGroup* _getCkLocalBranchFromGroupID(CkGroupID &gID);
 
 void QdCreate(int n);

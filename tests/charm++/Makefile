@@ -18,6 +18,7 @@ DIRS = \
   method_templates \
   demand_creation \
   createhere_race \
+  array_destroy_qd \
   startupTest \
   topology \
   io \
@@ -63,6 +64,7 @@ DIRS = \
   objid_detour \
   objid_bindasync \
   objid_boundmany \
+  objid_homebuffer \
   collide \
   objloads \
   qd \

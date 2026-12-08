@@ -1,0 +1,24 @@
+mainmodule homebuffer {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Elem arrProxy;
+  readonly CProxy_Sender senderProxy;
+  readonly int N;
+
+  message Token;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void got(int index, int ok);
+    entry void quiet();
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void take(Token *m);
+  };
+
+  group Sender {
+    entry Sender();
+    entry void send();
+  };
+};

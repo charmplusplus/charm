@@ -147,12 +147,13 @@ public:
   void MetaLBSwitchDone();
   void MetaLBNodeSwitchDone();
   void ReceiveIterationNo(int); // Receives the current iter no
-  static void periodicCall(void *ad);
-  static void checkForNoObj(void *ad);
-  void HandleAdaptiveNoObj();
+  void SampleStreamOpen();
+  void RequestNoObjReport();
+  void ReportNoObj();
+  void flushStates();
   void NoteDeparture();
   void RegisterNoObjCallback(int index, int iter);
-  void TriggerAdaptiveReduction();
+  void TriggerAdaptiveReduction(int epoch, int index);
   void TriggerNoObjPes(int iter);
   void PreviousAvgLoad(double avg);
 
@@ -209,6 +210,8 @@ private:
   int stats_without_step; // PE 0: highest iteration whose statistics started no step, -1 if none
   bool no_obj_trigger_held; // PE 0: a trigger for PEs with no objects waits for the final decision
   int no_obj_triggered_iter; // PE 0: iteration whose statistics last triggered them, -1 after a step
+  bool stream_open_noted_; // the startup first-sample notice has passed here
+  bool no_obj_requested_; // PE 0's startup request for no-object reports has arrived
   ForestModel* rFmodel;
 
   struct AdaptiveData {
@@ -343,7 +346,6 @@ private:
 
 public:
   bool lb_in_progress;
-  bool ignore_periodic;
 
   inline bool gpuTriggerOn() const { return _lb_args.metaLbGpuTrigger(); }
   // On PE 0, under the GPU trigger: the highest sample index decided so far

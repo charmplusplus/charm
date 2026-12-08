@@ -16,7 +16,9 @@ module MetaBalancer {
     entry [expedited] void LoadBalanceDecisionFinal(int req_no, int period);
     entry [expedited] void ReceiveIterationNo(int);
     entry [expedited] void RegisterNoObjCallback(int index, int iter);
-    entry [expedited] void TriggerAdaptiveReduction();
+    entry [expedited] void TriggerAdaptiveReduction(int epoch, int index);
+    entry [expedited] void SampleStreamOpen();
+    entry [expedited] void RequestNoObjReport();
     entry [expedited] void ReceiveGpuSample(int n, double data[n]);
     entry [expedited] void RequestLBStep(int seq, int period);
     entry [expedited] void GpuCollectIter(int seq, int tentative);

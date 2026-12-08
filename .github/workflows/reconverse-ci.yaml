@@ -83,6 +83,10 @@ env:
   # contrib/reconverse has CmiRegisteredBuffers (reconverse#332).
   # persistent: regions, counters and targets (ckpersistent.h); owners and
   # origins on one PE, several PEs and, in the 2-process step, two processes.
+  # array_destroy_qd: quiescence after a whole-array destroy (#4399): messages
+  # for the destroyed groups are dropped, and an insert made before the array's
+  # branch exists on a PE runs after the branch is created, once startup has
+  # finished on the PE.
   TEST_DIRS: >-
     tests/charm++/megatest
     tests/charm++/simplearrayhello
@@ -100,6 +104,7 @@ env:
     tests/charm++/objid_detour
     tests/charm++/objid_bindasync
     tests/charm++/objid_boundmany
+    tests/charm++/objid_homebuffer
     tests/charm++/io_sessions
     tests/charm++/io_post_tag
     tests/charm++/groupdep_creator
@@ -145,6 +150,7 @@ env:
     tests/charm++/bcast_priority
     tests/util/rangeheap
     tests/charm++/persistent
+    tests/charm++/array_destroy_qd
     tests/charm++/expedited_self
     examples/charm++/user-driven-interop
     examples/charm++/hello/local
