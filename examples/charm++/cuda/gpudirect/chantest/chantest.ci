@@ -19,6 +19,7 @@ mainmodule chantest {
   readonly CProxy_NgSender ng_proxy;
   readonly CProxy_Kick kick_proxy;
   readonly int batch_puts;
+  readonly bool batch_on_stream;
 
   mainchare Main {
     entry Main(CkArgMsg* m);

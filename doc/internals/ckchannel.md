@@ -123,10 +123,11 @@ running object), and at every scheduler iteration and idle callback
 `CcdPROCESSOR_STILL_IDLE`). A flush is one `hapiMemcpyBatchAsync`
 (`cudaMemcpyBatchAsync`, CUDA 12.8 and later, more than one entry), or else
 one `hapiMemcpyAsync` per entry with `hapiMemcpyDefault`, then one
-`hapiAddCallback` on the stream. For a put with no stream (stream 0) both
-paths copy on the legacy default stream, which waits for earlier work on every
-blocking stream: hapi_impl.cpp makes its own stream 0 per-thread, so
-`hapiMemcpyBatchAsync` passes `cudaStreamLegacy` for it. Its completion,
+`hapiAddCallback` on the stream. A batch of puts with no stream (stream 0) is
+always copied one by one, on the legacy default stream, which waits for earlier
+work on every blocking stream: `cudaMemcpyBatchAsync` refuses the legacy
+stream, and hapi_impl.cpp makes its own stream 0 per-thread, which would not
+wait, so `hapiMemcpyBatchAsync` returns `hapiErrorNotSupported` for it. Its completion,
 `deviceChannelBatchDoneFn`, calls `onSrcDone` on each copy still in the
 senders table, sends each source-done callback, and sends each note.
 
@@ -537,7 +538,7 @@ needs no synchronize.
   their answer, and how long staged puts waited to be read (`ChanWaitStat`);
   then how many copies went out in a batched copy and how many batches
   `hapiMemcpyBatchAsync` refused, whose copies went one by one (every batch
-  of two or more on HIP and before CUDA 12.8).
+  of two or more on HIP, before CUDA 12.8, and on stream 0).
   The first is printed as the time receiving elements' moves were held for
   the closing ack, but `sendClosing` starts its timer for every closing, so it
   also counts the closing a `destroy` sends (up to two per chantest run, from
@@ -613,9 +614,10 @@ us` (filler elements keep each PE's scheduler queue deep), `-w S` (the first
 release is held for S seconds; with S of 35 or more, two quiet 10 s periods
 pass and the stall check probes the owner), `-b K` (K puts per step with no
 stream, from a source a 10 ms kernel on another stream writes, so every copy
-must wait for that kernel; `make test-batch`, part of `make test`, also
-requires batched copies in every PE's `CHAN-STATS` line when the program was
-built with CUDA 12.8 or later; one host only), and five
+must wait for that kernel; with `-S` the puts name that stream instead; `make
+test-batch`, part of `make test`, runs both and checks every PE's `CHAN-STATS`
+line: no batched copy without a stream, and, built with CUDA 12.8 or later,
+batched copies with `-S`; one host only), and five
 expected aborts: `-x` (a second sender), `-e` (a put after the destroy), `-c`
 (a put through the original of a copied channel), `-n` (a nodegroup puts from
 PE 0, then from PE 1) and `-o` (a nodegroup puts from PE 0, then PE 1 assigns

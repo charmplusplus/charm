@@ -47,11 +47,13 @@
 // its source with a kernel that spins about 10 ms on the element's stream and
 // then puts it into all K channels with no stream (the default stream): each
 // copy must wait for that kernel, or the receiver finds the previous step's
-// contents. The K puts of one entry method go out as one batch; the program
-// says whether it was built with CUDA 12.8 or later, where the batch is one
-// batched copy, and the Makefile then checks the CHAN-STATS lines for it. The
-// steps are separated by quiescence, so every credit has arrived and every put
-// goes into its step's batch. -b runs alone, on one host.
+// contents. The K puts of one entry method are one batch, which with no
+// stream is always copied one by one on the legacy stream (the runtime's
+// batched copy refuses it). With -S the puts name the element's stream, and
+// built with CUDA 12.8 or later (the program says so) the batch is one batched
+// copy; the Makefile checks the CHAN-STATS lines for both. The steps are
+// separated by quiescence, so every credit has arrived and every put goes into
+// its step's batch. -b runs alone, on one host.
 //
 // Run with 2 PEs: +p2 in one process (copies on the device), or two processes
 // on one host (copies through the IPC mapping), or two hosts (the receiver
@@ -84,6 +86,7 @@
 /* readonly */ CProxy_NgSender ng_proxy;
 /* readonly */ CProxy_Kick kick_proxy;
 /* readonly */ int batch_puts;
+/* readonly */ bool batch_on_stream;
 
 // -d: the fillers of this process stop resending once told.
 static std::atomic<int> fill_stop{0};
@@ -169,8 +172,9 @@ public:
     ng_sender = false;
     ng_assign = false;
     batch_puts = 0;
+    batch_on_stream = false;
     int c;
-    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:nob:")) != -1) {
+    while ((c = getopt(m->argc, m->argv, "s:i:lp:aqw:xrecd:u:nob:S")) != -1) {
       switch (c) {
         case 's': block_size = atoi(optarg); break;
         case 'i': n_iters = atoi(optarg); break;
@@ -188,8 +192,9 @@ public:
         case 'n': ng_sender = true; break;
         case 'o': ng_sender = true; ng_assign = true; break;
         case 'b': batch_puts = atoi(optarg); break;
+        case 'S': batch_on_stream = true; break;
         default: CkAbort("usage: chantest [-s block] [-i iters] [-l] [-p lb_period] [-a] [-q] [-w secs] [-x] [-r] [-e] [-c] "
-                         "[-d fillers] [-u us] [-n] [-o] [-b puts]");
+                         "[-d fillers] [-u us] [-n] [-o] [-b puts [-S]]");
       }
     }
     delete m;
@@ -201,6 +206,7 @@ public:
     if (ng_sender && (lb_test || qd_steps || hold_secs > 0 || two_senders || put_after_destroy || copy_sender || fillers > 0))
       CkAbort("chantest: -n and -o run alone");
     if (ng_sender && CkNumNodes() != 1) CkAbort("chantest: -n and -o need both PEs in one process (+p2)");
+    if (batch_on_stream && batch_puts == 0) CkAbort("chantest: -S goes with -b");
     if (batch_puts != 0) {
       if (batch_puts < 2) CkAbort("chantest: -b takes 2 or more puts per step");
       if (lb_test || qd_steps || hold_secs > 0 || two_senders || put_after_destroy || copy_sender || fillers > 0 ||
@@ -208,11 +214,12 @@ public:
         CkAbort("chantest: -b runs alone (with -s and -i)");
       if (CmiNumPhysicalNodes() != 1) CkAbort("chantest: -b needs one host (between hosts the receiver reads)");
 #if defined(CUDART_VERSION) && CUDART_VERSION >= 12080
-      CkPrintf("[chantest] -b: %d puts per step with no stream; CUDA runtime %d: batched copies expected\n",
-               batch_puts, (int)CUDART_VERSION);
+      const bool expect = batch_on_stream;
 #else
-      CkPrintf("[chantest] -b: %d puts per step with no stream; batched copies not expected\n", batch_puts);
+      const bool expect = false;
 #endif
+      CkPrintf("[chantest] -b: %d puts per step %s; batched copies %s\n", batch_puts,
+               batch_on_stream ? "on the producing stream" : "with no stream", expect ? "expected" : "not expected");
     }
     if (ng_sender) {
       if (ng_assign)
@@ -300,7 +307,10 @@ public:
     if (iter >= n_iters) {
       if (lb_test && migrations == 0) CkAbort("[chantest] FAIL: -l given, but no element migrated");
       snprintf(pass_line, sizeof(pass_line), "[chantest] PASS: %d iterations verified%s, %d element migrations, %.3f s",
-               n_iters, qd_steps ? " (each ended by quiescence)" : batch_puts ? " (-b: puts with no stream)" : "",
+               n_iters,
+               qd_steps ? " (each ended by quiescence)"
+               : batch_puts ? (batch_on_stream ? " (-b -S: puts on the producing stream)" : " (-b: puts with no stream)")
+               : "",
                migrations, CkWallTimer() - start_time);
       finish();
       return;
@@ -408,11 +418,13 @@ public:
 
   void step(int iter) {
     if (batch_puts) {
-      // -b: no .stream, so each copy goes on the default stream, which must
-      // wait for the kernel on container.stream.
+      // -b: without -S no .stream, so each copy goes on the default stream,
+      // which must wait for the kernel on container.stream.
       invokeDelayFillKernel(container.d_local_data, block_size, valueOf(iter, thisIndex), container.stream);
+      CkPutOpts opts = CkPutOpts().tag(iter);
+      if (batch_on_stream) opts.stream(container.stream);
       for (int j = 0; j < batch_puts; j++)
-        CkPut(b_peer[j], container.d_local_data, sizeof(double) * block_size, CkPutOpts().tag(iter));
+        CkPut(b_peer[j], container.d_local_data, sizeof(double) * block_size, opts);
       return;
     }
     container.fill(valueOf(iter, thisIndex));

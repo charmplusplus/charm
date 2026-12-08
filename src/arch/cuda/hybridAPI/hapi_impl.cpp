@@ -3230,10 +3230,10 @@ int hapiPointerDevice(const void* ptr) {
 hapiError_t hapiMemcpyBatchAsync(void** dsts, const void** srcs, size_t* sizes, size_t n,
                                  hapiStream_t stream) {
 #if CMK_CUDA && defined(CUDART_VERSION) && CUDART_VERSION >= 12080
-  // Stream 0 is per-thread in this file (top of file); a caller's 0 means the
-  // legacy stream, as for a copy issued outside hapi: it waits for earlier
-  // work on every blocking stream.
-  if (stream == 0) stream = cudaStreamLegacy;
+  // The batch call refuses the legacy stream, and stream 0 is per-thread in
+  // this file (top of file), which does not wait for the caller's other
+  // streams: the caller copies a stream-0 batch one by one, on the legacy stream.
+  if (stream == 0) return hapiErrorNotSupported;
   cudaMemcpyAttributes attr{};
   attr.srcAccessOrder = cudaMemcpySrcAccessOrderStream;
   size_t attr_idx = 0;

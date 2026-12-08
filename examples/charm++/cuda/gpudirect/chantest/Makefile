@@ -103,20 +103,30 @@ test-abort: all
 	$(call expect_abort,e)
 	$(call expect_abort,c)
 
-# -b 4: four puts per step with no stream, from a source that a 10 ms kernel on
-# another stream writes; each copy must wait for the kernel. Built with CUDA
-# 12.8 or later (the run says so), every PE must report batched copies in its
-# CHAN-STATS lines: a refused batch falls back to one copy per put silently.
-test-batch: all
-	@CHARM_CHANNEL_STATS=1 $(call run, ./$(TARGET) +p2 -b 4 ) > batch.out 2>&1; rc=$$?; cat batch.out; \
-	lines=$$(grep -c 'batched copies:' batch.out); made=$$(grep -c 'batched copies: [1-9]' batch.out); \
+# -b 4: four puts per step from a source that a 10 ms kernel on the element's
+# stream writes. Without a stream each copy must wait for the kernel, and every
+# PE's CHAN-STATS line must report no batched copy (a stream-0 batch is copied
+# one by one). With -S the puts name that stream; built with CUDA 12.8 or later
+# (the run says "batched copies expected"), every PE must then report batched
+# copies, since a refused batch falls back to one copy per put silently.
+# $(1): extra flags, $(2): output file
+define expect_batch
+	@CHARM_CHANNEL_STATS=1 $(call run, ./$(TARGET) +p2 -b 4 $(1) ) > $(2) 2>&1; rc=$$?; cat $(2); \
+	lines=$$(grep -c 'batched copies:' $(2)); made=$$(grep -c 'batched copies: [1-9]' $(2)); \
 	if [ $$rc -ne 0 ]; then \
-	  echo "chantest -b: failed (exit $$rc)"; exit 1; \
-	elif grep -q 'batched copies expected' batch.out && { [ $$lines -eq 0 ] || [ $$made -ne $$lines ]; }; then \
-	  echo "chantest -b: built with CUDA 12.8 or later, but $$made of $$lines PEs made batched copies"; exit 1; \
-	else \
-	  echo "chantest -b passed ($$made of $$lines PEs made batched copies)"; \
-	fi
+	  echo "chantest -b $(1): failed (exit $$rc)"; exit 1; \
+	elif grep -q 'batched copies expected' $(2); then \
+	  if [ $$lines -eq 0 ] || [ $$made -ne $$lines ]; then \
+	    echo "chantest -b $(1): $$made of $$lines PEs made batched copies, all expected"; exit 1; fi; \
+	elif [ $$made -ne 0 ]; then \
+	  echo "chantest -b $(1): $$made of $$lines PEs made batched copies, none expected"; exit 1; \
+	fi; \
+	echo "chantest -b $(1) passed ($$made of $$lines PEs made batched copies)"
+endef
+
+test-batch: all
+	$(call expect_batch,,batch.out)
+	$(call expect_batch,-S,batch-S.out)
 
 clean:
-	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-*.out batch.out
+	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-*.out batch.out batch-S.out
