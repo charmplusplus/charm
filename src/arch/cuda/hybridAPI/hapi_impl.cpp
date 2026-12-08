@@ -312,6 +312,7 @@ void (*hapiQdProcess)(int) = NULL;
 
 // Declare GPU Manager as a process-shared object.
 CsvDeclare(GPUManager, gpu_manager);
+extern const size_t hapiGPUManagerSize = sizeof(GPUManager);
 
 CpvDeclare(int, my_device); // GPU device that this thread is mapped to
 CpvDeclare(int, my_device_id); // index to the deviceManager that stores info about the device

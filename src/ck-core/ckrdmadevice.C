@@ -365,6 +365,9 @@ static void deviceFlushAllAcks(void*) {
 }
 
 void CkRdmaDeviceInit(char** argv) {
+  if (sizeof(GPUManager) != hapiGPUManagerSize)
+    CkAbort("GPUManager is %zu bytes in ck-core but %zu in HAPI: the two were "
+            "built with different options", sizeof(GPUManager), hapiGPUManagerSize);
   CcdCallOnConditionKeep(CcdPROCESSOR_STILL_IDLE, (CcdCondFn)deviceFlushAllAcks, NULL);
 }
 
