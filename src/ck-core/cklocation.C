@@ -2615,6 +2615,7 @@ struct ChannelMigrateKickMsg
   char header[CmiMsgHeaderSizeBytes];
   CkGroupID mgrGid;
   CmiUInt8 id;
+  CmiUInt8 life;  // the record's life at the post: a record of another life is not its
   int toPe;
 };
 int _channelMigrateKickHandlerIdx;
@@ -2624,8 +2625,10 @@ extern "C" void _channelMigrateKickHandler(void* arg)
   ChannelMigrateKickMsg* m = (ChannelMigrateKickMsg*)arg;
   CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(m->mgrGid);
   CkLocRec* rec = mgr ? mgr->localRecord(m->id) : NULL;
-  // An element that migrated or died since the kick was posted makes it moot.
-  if (rec != NULL)
+  // An element that migrated or died since the kick was posted makes it moot,
+  // as does a record of a later life with the same id (a destroy and
+  // re-insertion while the kick was queued).
+  if (rec != NULL && rec->getLife() == m->life)
   {
     // Cleared first: the call deletes the record if the element migrates, and
     // sets pendingMigrateTo again if the migration waits again.
@@ -2652,6 +2655,7 @@ void CkLocRec::noteChannelWorkDone()
     ChannelMigrateKickMsg* m = (ChannelMigrateKickMsg*)CmiAlloc(sizeof(ChannelMigrateKickMsg));
     m->mgrGid = myLocMgr->ckGetGroupID();
     m->id = getID();
+    m->life = getLife();
     m->toPe = toPe;
     CmiSetHandler(m, _channelMigrateKickHandlerIdx);
     QdCreate(1);
