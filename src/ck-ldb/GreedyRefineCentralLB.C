@@ -461,7 +461,8 @@ void GreedyRefineCentralLB::work(LDStats *stats)
   strategyStartTime = CkWallTimer();
   // A is the tolerance: the refine target is plain greedy's max load times A,
   // and an object stays where it is while its PE is under that. B is the
-  // stay-put band against the lightest PE.
+  // stay-put band against the lightest PE: an object also needs its PE within
+  // B x (lightest load + 1% of the mean load).
   float A = 1.001, B = FLT_MAX; // Use A=0, B=-1 to imitate regular Greedy (ignore migrations)
   if (_lb_args.greedyRefineTolerance() > 0.0)
     A = (float)_lb_args.greedyRefineTolerance();
@@ -561,6 +562,13 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       for (int pe : gpuGroups[gi].peIds)
         gpuGroups[gi].load += procs[pe].bgload;
     }
+    // The band of B is relative to the mean group load, background included,
+    // so that it scales with the loads and is not empty when the lightest
+    // group has load 0.
+    double meanLoad = totalObjLoad;
+    for (int gi = 0; gi < nGroups; gi++) meanLoad += gpuGroups[gi].load;
+    meanLoad /= nGroups;
+
     // The objective is the largest group load, including a group that
     // receives no object: start from the largest group background.
     maxLoad = 0;
@@ -594,8 +602,9 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       int chosen_gi = lightest_gi;
       if (src_gi >= 0) {
         GPUGrp &curGrp = gpuGroups[src_gi];
-        if ((curGrp.load <= (gpuGroups[lightest_gi].load + 0.01) * B) && (curGrp.load + obj_load <= M))
-              chosen_gi = src_gi;
+        if ((curGrp.load <= (gpuGroups[lightest_gi].load + 0.01 * meanLoad) * B) &&
+            (curGrp.load + obj_load <= M))
+          chosen_gi = src_gi;
       }
 
       GPUGrp &g = gpuGroups[chosen_gi];
@@ -648,6 +657,13 @@ void GreedyRefineCentralLB::work(LDStats *stats)
     }
 
     M *= A;
+    // The band of B is relative to the mean PE load, background included, so
+    // that it scales with the loads and is not empty when the lightest PE has
+    // load 0.
+    double meanLoad = totalObjLoad;
+    for (const GreedyRefineCentralLB::GProc &q : procs)
+      if (q.available) meanLoad += q.bgload;
+    meanLoad /= availablePes;
     for (int i=0; i < pobjs.size(); i++) {
       const GreedyRefineCentralLB::GObj *obj = pobjs[i];
       GreedyRefineCentralLB::GProc *llp = procHeap.top();
@@ -655,7 +671,8 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       if (obj->oldPE >= 0) prevPe = &(procs[obj->oldPE]);
 
       GreedyRefineCentralLB::GProc *p = llp;
-      if (prevPe && (prevPe->load <= (llp->load+0.01)*B) && (prevPe->load + obj->load <= M) && (prevPe->available))
+      if (prevPe && (prevPe->load <= (llp->load + 0.01 * meanLoad) * B) &&
+          (prevPe->load + obj->load <= M) && (prevPe->available))
         p = prevPe;
 
       procHeap.remove(p);

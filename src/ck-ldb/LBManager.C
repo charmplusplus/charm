@@ -243,6 +243,7 @@ void _loadbalancerInit()
       lbNames.push_back("RefineA");
       lbNames.push_back("Hybrid");
       lbNames.push_back("MetisLB");
+      // As for MetisLB, switchLoadbalancer does nothing for these two.
       lbNames.push_back("GreedyCentralLB");
       lbNames.push_back("GreedyRefineCentralLB");
       if (CkMyPe() == 0)
