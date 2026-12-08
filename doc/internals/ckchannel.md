@@ -360,7 +360,9 @@ to its handler (`_channelMigrateKickHandler`, also when the element is gone),
 so quiescence is not detected between the completion and the migration it
 drives. The kick names the element by id and life; the handler treats a
 record of another life (the element was destroyed and re-inserted meanwhile)
-as gone. Until the handler runs, `resumePosted` keeps a migration a balancer
+as gone. The life travels with a migrating element, so a kick left from
+before the element migrated away and back is not told apart; that needs a
+queue that reorders the kick past two migrations. Until the handler runs, `resumePosted` keeps a migration a balancer
 ordered counted as waiting (`orderedMoveWaiting`), so the PE's resume does not
 hand the step back to the element on the PE it is leaving. The handler clears
 it before calling `resumeDeferredMigration`, which deletes the record if the
