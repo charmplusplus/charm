@@ -281,28 +281,11 @@ double GreedyRefineCentralLB::fillData(LDStats *stats,
     return deviceDim ? lbObjDeviceLoad(o) : o.wallTime;
   };
 
-  for (int pe=0; pe < n_pes; pe++) {
-    GreedyRefineCentralLB::GProc &p = procs[pe];
-    p.id = pe;
-    p.available = stats->procs[pe].available;
-    p.speed = stats->procs[pe].pe_speed;
-    if (p.available) {
-      availablePes++;
-      p.bgload = deviceDim ? 0.0 : stats->procs[pe].bg_walltime;
-      if (p.bgload > maxBGLoad) maxBGLoad = p.bgload;
-      if (_lb_args.debug() > 1) {
-        double &speed = stats->procs[pe].pe_speed;
-        if (speed < minSpeed) minSpeed = speed;
-        if (speed > maxSpeed) maxSpeed = speed;
-        avgSpeed += speed;
-      }
-    }
-  }
-  if (!availablePes) CkAbort("GreedyRefineCentralLB: No available processors\n");
-
   // When no migratable object has any measured load (before the first
   // measured interval), every object counts as 1, so that the objects are
-  // spread by count instead of all landing on the least loaded PE.
+  // spread by count instead of all landing on the least loaded PE. The
+  // background is then counted in the same unit: 1 for each non-migratable
+  // object, and none for the PE itself.
   double migratableLoadSum = 0.0;
   int    migratableCount   = 0;
   for (int i = 0; i < n_objs; i++) {
@@ -316,6 +299,25 @@ double GreedyRefineCentralLB::fillData(LDStats *stats,
     CkPrintf("[%d] GreedyRefineCentralLB: object loads are all 0; "
              "using unit weights so objects balance by count\n", CkMyPe());
   }
+
+  for (int pe=0; pe < n_pes; pe++) {
+    GreedyRefineCentralLB::GProc &p = procs[pe];
+    p.id = pe;
+    p.available = stats->procs[pe].available;
+    p.speed = stats->procs[pe].pe_speed;
+    if (p.available) {
+      availablePes++;
+      p.bgload = (deviceDim || useUnitWeights) ? 0.0 : stats->procs[pe].bg_walltime;
+      if (p.bgload > maxBGLoad) maxBGLoad = p.bgload;
+      if (_lb_args.debug() > 1) {
+        double &speed = stats->procs[pe].pe_speed;
+        if (speed < minSpeed) minSpeed = speed;
+        if (speed > maxSpeed) maxSpeed = speed;
+        avgSpeed += speed;
+      }
+    }
+  }
+  if (!availablePes) CkAbort("GreedyRefineCentralLB: No available processors\n");
 
   for (int i=0; i < n_objs; i++) {
     LDObjData &oData = stats->objData[i];
@@ -331,7 +333,8 @@ double GreedyRefineCentralLB::fillData(LDStats *stats,
       GreedyRefineCentralLB::GProc &p = procs[pe];
       if (!p.available)
         CkAbort("GreedyRefineCentralLB: nonmigratable object on unavailable processor\n");
-      p.bgload += objLoad(oData); // take non-migratable object load as background load
+      // take non-migratable object load as background load
+      p.bgload += useUnitWeights ? 1.0 : objLoad(oData);
       if (p.bgload > maxBGLoad) maxBGLoad = p.bgload;
     } else {
       const double speed = (pe < n_pes) ? stats->procs[pe].pe_speed : 1.0;

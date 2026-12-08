@@ -80,13 +80,31 @@ void GreedyCentralLB::work(LDStats* stats)
     return deviceDim ? lbObjDeviceLoad(o) : o.wallTime;
   };
 
+  // When no migratable object has any measured load (before the first
+  // measured interval), every object counts as 1, so that the objects are
+  // spread by count instead of all landing on the least loaded PE. The
+  // background is then counted in the same unit: 1 for each non-migratable
+  // object, and none for the PE itself.
+  double migratableLoadSum = 0.0;
+  int migratableCount = 0;
+  for (obj = 0; obj < stats->objData.size(); obj++) {
+    if (stats->objData[obj].migratable) {
+      migratableLoadSum += objLoad(stats->objData[obj]);
+      migratableCount++;
+    }
+  }
+  const bool useUnitWeights = (migratableCount > 0 && migratableLoadSum < 1e-9);
+  if (useUnitWeights && _lb_args.debug() > 0)
+    CkPrintf("[%d] GreedyCentralLB: object loads are all 0; "
+             "using unit weights so objects balance by count\n", CkMyPe());
+
   std::vector<ProcInfo>  procs;
   for(pe = 0; pe < n_pes; pe++) {
     map[pe] = -1;
     if (stats->procs[pe].available) {
       map[pe] = procs.size();
-      procs.push_back(ProcInfo(pe, deviceDim ? 0.0 : stats->procs[pe].bg_walltime, 0.0,
-                               stats->procs[pe].pe_speed, true));
+      procs.push_back(ProcInfo(pe, (deviceDim || useUnitWeights) ? 0.0 : stats->procs[pe].bg_walltime,
+                               0.0, stats->procs[pe].pe_speed, true));
     }
   }
   if (procs.empty()) CmiAbort("GreedyCentralLB: no available processors\n");
@@ -100,7 +118,8 @@ void GreedyCentralLB::work(LDStats* stats)
         pe = map[pe];
         if (pe==-1)
           CmiAbort("GreedyCentralLB: nonmigratable object on an unavail processor!\n");
-        procs[pe].setOverhead(procs[pe].getOverhead() + objLoad(oData));
+        procs[pe].setOverhead(procs[pe].getOverhead() +
+                              (useUnitWeights ? 1.0 : objLoad(oData)));
       }
   }
   delete [] map;
@@ -109,22 +128,6 @@ void GreedyCentralLB::work(LDStats* stats)
   for (pe = 0; pe<procs.size(); pe++) {
     procs[pe].setTotalLoad(procs[pe].getTotalLoad() + procs[pe].getOverhead());
   }
-
-  // When no migratable object has any measured load (before the first
-  // measured interval), every object counts as 1, so that the objects are
-  // spread by count instead of all landing on the least loaded PE.
-  double migratableLoadSum = 0.0;
-  int migratableCount = 0;
-  for (obj = 0; obj < stats->objData.size(); obj++) {
-    if (stats->objData[obj].migratable) {
-      migratableLoadSum += objLoad(stats->objData[obj]);
-      migratableCount++;
-    }
-  }
-  const bool useUnitWeights = (migratableCount > 0 && migratableLoadSum < 1e-9);
-  if (useUnitWeights && _lb_args.debug() > 0)
-    CkPrintf("[%d] GreedyCentralLB: object loads are all 0; "
-             "using unit weights so objects balance by count\n", CkMyPe());
 
   // build object array
   std::vector<CkVertex> objs;
