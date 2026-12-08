@@ -54,11 +54,27 @@
 // background load of its PE in the balancer's statistics; the element checks
 // that the background reached s.
 //
+// With -device 1 (GPU builds only) every element reports its load as device
+// time (setObjGPUTime) and a share of it as host time (setObjTime): a sixteenth,
+// or s times with -hostshare s. The PEs that drive the same GPU
+// (hapiMyDeviceKey) form a group, as CentralLB groups them, and only -expect
+// improve is checked. The step is taken as LBLoadDim.h models it: the largest
+// group's device time or the busiest PE's host time, whichever is larger. It
+// must stay within the tolerance of its lower bound, the larger of the device
+// bound -- max(total/groups, largest migratable load, largest non-migratable
+// load of a group) -- and the host bound, the PE bound above times the share. So
+// a balance of device time that leaves one PE's host time setting the step
+// fails.
+//
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|distinct|ramp|uniform|zero] [-nonmig 16] [-maxmig 0.5]
 //       [-localfreq 1] [-manual 0] [-leave p] [-scale 0] [-spin 0]
-//       +balancer GreedyLB
+//       [-device 1] [-hostshare 0.0625] +balancer GreedyLB
 #include "lbsweep.decl.h"
+#if CMK_GPU
+#include "hapi.h"
+#endif
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -74,6 +90,8 @@
 /* readonly */ int leavePe;
 /* readonly */ int loadScaleExp;
 /* readonly */ double spinSec;
+/* readonly */ int deviceMode;
+/* readonly */ double hostShare;
 
 // Runs on every PE before the main chare: manual mode has to be on everywhere
 // before the first AtSync, so the flag is read from argv here as well.
@@ -172,10 +190,18 @@ class Elem : public CBase_Elem
     p | payload;
   }
 
+  // With -device 1 the load is device time, and hostShare of it host time.
   void UserSetLBLoad()
   {
-    setObjTime(profile == PROFILE_ZERO ? 0.0
-                                       : std::ldexp(loadOf(thisIndex, step), -loadScaleExp));
+    const double l =
+        profile == PROFILE_ZERO ? 0.0 : std::ldexp(loadOf(thisIndex, step), -loadScaleExp);
+    if (deviceMode)
+    {
+      setObjGPUTime(l);
+      setObjTime(l * hostShare);
+    }
+    else
+      setObjTime(l);
   }
 
   // -spin: wall time of this element is its PE's background (usesAutoMeasure
@@ -246,6 +272,21 @@ class Elem : public CBase_Elem
   }
 };
 
+// -device: each PE reports the GPU it drives, in its own slot.
+class DeviceKey : public CBase_DeviceKey
+{
+ public:
+  DeviceKey()
+  {
+    std::vector<unsigned long long> k(CkNumPes(), 0);
+#if CMK_GPU
+    k[CkMyPe()] = hapiMyDeviceKey();
+#endif
+    contribute(k, CkReduction::sum_ulong_long,
+               CkCallback(CkReductionTarget(Main, deviceKeys), mainProxy));
+  }
+};
+
 class Main : public CBase_Main
 {
   std::vector<std::string> expects{"improve"};
@@ -257,6 +298,9 @@ class Main : public CBase_Main
   // The step summaries and failures again, for the abort message: the abort
   // can end the process before its earlier output is flushed.
   std::string stepText, failText;
+  CProxy_PackedMap map;
+  std::vector<int> groupOf;  // -device: GPU group of each PE
+  int numGroups = 0;
 
   void fail(const char* what)
   {
@@ -301,6 +345,8 @@ class Main : public CBase_Main
     leavePe = -1;
     loadScaleExp = 0;
     spinSec = 0;
+    deviceMode = 0;
+    hostShare = 1.0 / 16;
     for (int a = 1; a < m->argc; a++)
     {
       const char* o = m->argv[a];
@@ -329,6 +375,8 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-leave")) leavePe = atoi(val);
       else if (!strcmp(o, "-scale")) loadScaleExp = atoi(val);
       else if (!strcmp(o, "-spin")) spinSec = atof(val);
+      else if (!strcmp(o, "-device")) deviceMode = atoi(val);
+      else if (!strcmp(o, "-hostshare")) hostShare = atof(val);
       else if (!strcmp(o, "-profile"))
       {
         if (!strcmp(val, "heavy")) profile = PROFILE_HEAVY;
@@ -349,16 +397,49 @@ class Main : public CBase_Main
     }
     if (numElems < 1 || numSteps < 1 || numIters < 1 || localFreq < 1)
       CkAbort("lbsweep: bad -n/-steps/-iters/-localfreq\n");
+#if !CMK_GPU
+    if (deviceMode) CkAbort("lbsweep: -device needs a GPU build\n");
+#endif
+    if (deviceMode)
+      for (const std::string& c : expects)
+        if (c != "improve") CkAbort("lbsweep: -device checks only -expect improve\n");
     if (leavePe == 0 || leavePe >= CkNumPes())
       CkAbort("lbsweep: -leave takes a PE from 1 to %d\n", CkNumPes() - 1);
     CkPrintf("lbsweep: %d elements on %d PEs in %d processes, %d steps, expect %s, tol %.3f\n",
              numElems, CkNumPes(), CkNumNodes(), numSteps, expectList.c_str(), tol);
     delete m;
     mainProxy = thisProxy;
+    map = CProxy_PackedMap::ckNew();
+    if (deviceMode)
+      CProxy_DeviceKey::ckNew();  // deviceKeys() creates the elements
+    else
+      start();
+  }
+
+  void start()
+  {
     CkArrayOptions opts(numElems);
-    opts.setMap(CProxy_PackedMap::ckNew());
+    opts.setMap(map);
     elems = CProxy_Elem::ckNew(opts);
     elems.run();
+  }
+
+  // -device: the GPU of each PE, in PE order; PEs with the same key form a group.
+  void deviceKeys(int n, unsigned long long* k)
+  {
+    std::vector<unsigned long long> keys;
+    groupOf.assign(n, -1);
+    for (int p = 0; p < n; p++)
+    {
+      const size_t g = std::find(keys.begin(), keys.end(), k[p]) - keys.begin();
+      if (g == keys.size()) keys.push_back(k[p]);
+      groupOf[p] = (int)g;
+    }
+    std::string groups;
+    for (int p = 0; p < n; p++) groups += (p ? " " : "") + std::to_string(groupOf[p]);
+    CkPrintf("lbsweep: %zu GPU group(s); group of each PE: %s\n", keys.size(), groups.c_str());
+    numGroups = (int)keys.size();
+    start();
   }
 
   // Every element has called AtSync (manual mode only).
@@ -405,30 +486,50 @@ class Main : public CBase_Main
                after[leavePe] - fixed[leavePe], leavePe);
       fail(msg);
     }
-    const bool local = (stepsDone + 1) % localFreq != 0;
-    double lb = bound(after, fixed, 0, P);
-    if (local)
-      for (int node = 0; node < CkNumNodes(); node++)
-        lb = std::max(lb, bound(before, fixed, CkNodeFirst(node),
-                                CkNodeFirst(node) + CkNodeSize(node)));
-    char line[256];
-    snprintf(line, sizeof(line),
-             "step %d (%s): max/avg %.3f -> %.3f, %s bound %.3f, migrations %ld of %ld",
-             stepsDone, expect.c_str(), maxB / avg, maxA / avg, local ? "process" : "global",
-             lb / avg, moved, migratable);
-    CkPrintf("lbsweep: %s\n", line);
-    stepText += std::string("\n  ") + line;
-
-    if (expect == "improve")
+    if (deviceMode)
     {
-      if (maxA > tol * lb * (1 + 1e-6))
+      // The step as LBLoadDim.h models it: the largest group's device time or
+      // the busiest available PE's host time.
+      const int G = numGroups;
+      std::vector<double> gB(G, 0.0), gA(G, 0.0), gF(G, 0.0);
+      double peMaxB = 0, peMaxA = 0;
+      for (int p = 0; p < P; p++)
       {
-        snprintf(msg, sizeof(msg), "max/avg %.3f above %.3f x bound %.3f", maxA / avg, tol,
-                 lb / avg);
+        gB[groupOf[p]] += before[p];
+        gA[groupOf[p]] += after[p];
+        gF[groupOf[p]] += fixed[p];
+        peMaxB = std::max(peMaxB, before[p]);
+        if (!gone(p)) peMaxA = std::max(peMaxA, after[p]);
+      }
+      double gTotal = 0, gMaxB = 0, gMaxA = 0, gFixedMax = 0, migMax = 0;
+      for (int g = 0; g < G; g++)
+      {
+        gTotal += gA[g];
+        gMaxB = std::max(gMaxB, gB[g]);
+        gMaxA = std::max(gMaxA, gA[g]);
+        gFixedMax = std::max(gFixedMax, gF[g]);
+      }
+      for (int i = 0; i < numElems; i++)
+        if (!isNonmig(i)) migMax = std::max(migMax, loadOf(i, stepsDone));
+      const double devBound = std::max(std::max(gTotal / G, migMax), gFixedMax);
+      const double stepBound = std::max(devBound, hostShare * bound(after, fixed, 0, P));
+      const double stepB = std::max(gMaxB, hostShare * peMaxB);
+      const double stepA = std::max(gMaxA, hostShare * peMaxA);
+      char line[256];
+      snprintf(line, sizeof(line),
+               "step %d (%s): %d GPU group(s), step/bound %.3f -> %.3f (largest group device "
+               "%.3f, busiest PE host %.3f), migrations %ld of %ld",
+               stepsDone, expect.c_str(), G, stepB / stepBound, stepA / stepBound,
+               gMaxA / stepBound, hostShare * peMaxA / stepBound, moved, migratable);
+      CkPrintf("lbsweep: %s\n", line);
+      stepText += std::string("\n  ") + line;
+      if (stepA > tol * stepBound * (1 + 1e-6))
+      {
+        snprintf(msg, sizeof(msg), "step/bound %.3f above %.3f", stepA / stepBound, tol);
         fail(msg);
       }
-      if (stepsDone == 0 && P > 1 && maxB > lb * (1 + 1e-6) && maxA >= maxB * (1 - 1e-6))
-        fail("first step did not reduce the max load");
+      if (stepsDone == 0 && P > 1 && stepB > stepBound * (1 + 1e-6) && stepA >= stepB * (1 - 1e-6))
+        fail("first step did not shorten the step");
       if (stepsDone > 0 && moved > maxMigFrac * migratable)
       {
         snprintf(msg, sizeof(msg), "%ld migrations, more than %.2f of %ld", moved, maxMigFrac,
@@ -436,18 +537,53 @@ class Main : public CBase_Main
         fail(msg);
       }
     }
-    else if (expect == "rotate")
+    else
     {
-      if (P > 1 && lround(v[R_ROTATE_BAD]) != 0)
+      const bool local = (stepsDone + 1) % localFreq != 0;
+      double lb = bound(after, fixed, 0, P);
+      if (local)
+        for (int node = 0; node < CkNumNodes(); node++)
+          lb = std::max(lb, bound(before, fixed, CkNodeFirst(node),
+                                  CkNodeFirst(node) + CkNodeSize(node)));
+      char line[256];
+      snprintf(line, sizeof(line),
+               "step %d (%s): max/avg %.3f -> %.3f, %s bound %.3f, migrations %ld of %ld",
+               stepsDone, expect.c_str(), maxB / avg, maxA / avg, local ? "process" : "global",
+               lb / avg, moved, migratable);
+      CkPrintf("lbsweep: %s\n", line);
+      stepText += std::string("\n  ") + line;
+
+      if (expect == "improve")
       {
-        snprintf(msg, sizeof(msg), "%ld migratable elements not moved to the next PE",
-                 lround(v[R_ROTATE_BAD]));
-        fail(msg);
+        if (maxA > tol * lb * (1 + 1e-6))
+        {
+          snprintf(msg, sizeof(msg), "max/avg %.3f above %.3f x bound %.3f", maxA / avg, tol,
+                   lb / avg);
+          fail(msg);
+        }
+        if (stepsDone == 0 && P > 1 && maxB > lb * (1 + 1e-6) && maxA >= maxB * (1 - 1e-6))
+          fail("first step did not reduce the max load");
+        if (stepsDone > 0 && moved > maxMigFrac * migratable)
+        {
+          snprintf(msg, sizeof(msg), "%ld migrations, more than %.2f of %ld", moved, maxMigFrac,
+                   migratable);
+          fail(msg);
+        }
       }
-    }
-    else if (expect == "dummy")
-    {
-      if (moved != 0) fail("elements moved under a balancer that must not move any");
+      else if (expect == "rotate")
+      {
+        if (P > 1 && lround(v[R_ROTATE_BAD]) != 0)
+        {
+          snprintf(msg, sizeof(msg), "%ld migratable elements not moved to the next PE",
+                   lround(v[R_ROTATE_BAD]));
+          fail(msg);
+        }
+      }
+      else if (expect == "dummy")
+      {
+        if (moved != 0) fail("elements moved under a balancer that must not move any");
+      }
+
     }
 
     // -leave: PE leavePe is unavailable from step 1 on, set before any

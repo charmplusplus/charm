@@ -72,6 +72,21 @@ ifeq ($(GPU_BUILD),)
 # and nothing else moves.
 LBS += MetisLB:-expect,improve,-tol,1.05,-maxmig,0.25,-profile,uniform,-nonmig,0,-leave,1
 endif
+# GPU builds only: -device 1 makes the loads device time (lbsweep.C), and the
+# PEs that share a GPU form a group, so with one visible GPU there is one. The
+# check holds the step, the largest group's device time or the busiest PE's
+# host time, to the tolerance over its lower bound.
+ifneq ($(GPU_BUILD),)
+LBS += GreedyCentralLB:-expect,improve,-device,1
+LBS += GreedyCentralLB:-expect,improve,-device,1,-hostshare,2
+LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-device,1
+LBS += GreedyRefineCentralLB,+LBGreedyRefineTolerance,0:-expect,improve,-device,1
+# Host time twice device time: device time still binds, but a refinement that
+# kept each object on its PE would leave PE 0's host time setting the step.
+LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-device,1,-hostshare,2
+LBS += GreedyRefineCentralLB,+LBGreedyRefineTolerance,0:-expect,improve,-device,1,-hostshare,2
+LBS += GreedyRefineCentralGPULB:-expect,improve,-device,1
+endif
 # The greedy CentralLB balancers balance host time here on every build, so
 # their lines with a PE that leaves run on GPU builds too. A non-migratable
 # element on that PE would abort them, hence -nonmig 0.
