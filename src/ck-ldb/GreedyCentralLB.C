@@ -299,9 +299,6 @@ void GreedyCentralLB::work(LDStats* stats)
       avg_load += procs[pe].getTotalLoad();
     }
 
-    stats->after_lb_max = max_load;
-    stats->after_lb_avg = avg_load/procs.size();
-    stats->is_prev_lb_refine = 0;
     if (_lb_args.debug() > 0)
       CkPrintf("GreedyCentralLB> After lb max load: %lf avg load: %lf\n", max_load, avg_load/procs.size());
   }

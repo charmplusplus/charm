@@ -227,7 +227,7 @@ double GreedyRefineCentralLB::greedyLB(const std::vector<GreedyRefineCentralLB::
     if (p->load > max_load) max_load = p->load;
   }
 
-  if ((CkMyPe() == cur_ld_balancer+1) && (_lb_args.debug() > 1)) {
+  if ((_lb_args.debug() > 1) && (!concurrent || (CkMyPe() == cur_ld_balancer))) {
     CkPrintf("[%d] %f : Greedy strategy nmoves=%d, max_load=%f\n", CkMyPe(),
              CkWallTimer() - strategyStartTime, nmoves, max_load);
   }
