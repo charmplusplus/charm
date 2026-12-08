@@ -17,6 +17,7 @@ clients, including the rest of Charm++, are actually C++.
 
 #include <unordered_set>
 #include <atomic>
+#include <climits>
 
 #ifndef CMK_CHARE_USE_PTR
 #include <map>
@@ -1898,14 +1899,15 @@ static void _noCldEnqueue(int pe, envelope *env)
   int len=env->getTotalsize();
   if (pe==CLD_BROADCAST) { _nodeBroadcastAndFree(len, env, false); }
   else if (pe==CLD_BROADCAST_ALL) { _nodeBroadcastAndFree(len, env, true); }
-  else if (pe == CkMyPe() && !CmiIsImmediate(env)) {
-    // This PE's thread queue, which the scheduler drains before CsdSchedQueue.
-    // Converse queues a CmiSyncSendAndFree to this PE in CsdSchedQueue, behind
-    // the PE's other local messages.
-#if CMK_PERSISTENT_COMM
+  else if (pe == CkMyPe()) {
+    // This PE's CsdSchedQueue at the most urgent integer priority, FIFO among
+    // equals: ahead of the PE's ordinary messages. Not the thread queue, which
+    // the scheduler takes before all else, so a loop of expedited self-sends
+    // would starve the PE (why reconverse #267 queues self-sends here).
     CmiPersistentOneSend();  // a CmiUsePersistentHandle array counts every send
-#endif
-    CmiPushPE(CmiMyRank(), env);
+    unsigned int prio = (unsigned int)INT_MIN;
+    CqsEnqueueGeneral((Queue)CpvAccess(CsdSchedQueue), env, CQS_QUEUEING_IFIFO,
+                      8 * sizeof(int), &prio);
   }
   else
 #if CMK_USE_SHMEM

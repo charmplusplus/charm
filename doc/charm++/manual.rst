@@ -5258,8 +5258,12 @@ expedited
    expedited entry methods will still be scheduled in the lower-level
    Converse message queue, and be processed in the order of message
    arrival. Therefore, they may still suffer from delays caused by long
-   running entry methods. An example can be found in
-   ``examples/charm++/satisfiability``.
+   running entry methods. An expedited message sent to the sender's own
+   PE runs ahead of the ordinary messages queued on that PE. An expedited
+   entry method that keeps re-sending itself to its own PE therefore
+   keeps that PE's ordinary messages from running, as a steady stream of
+   expedited messages from other PEs already does. An example can be
+   found in ``examples/charm++/satisfiability``.
 
 inline
    entry methods will be called as a normal C++ member function if the
