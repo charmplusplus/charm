@@ -55,6 +55,16 @@ public:
   // The deferred move, from the scheduler: taken now if the element may
   // migrate, else left for its next safe point, as recvMigrate does.
   void resumeDeferredMigration(int toPe);
+
+  // The serialized device size the load balancer last recorded for this
+  // element (setGPUPupSize): what a move of it will stage.
+  size_t lbGpuPupSize = 0;
+  // Under +gpupool, the payload block a move the balancer ordered owes the
+  // device pool until emigrate packs it: counted in the floor of owed packs
+  // of its device (pendingPackDevice), which the migration admission check
+  // keeps free.
+  size_t pendingPackBytes = 0;
+  int pendingPackDevice = 0;
 #endif
 
   /** Invoke the given entry method on this element.
@@ -120,6 +130,15 @@ public:
   int lbOrderedTo = -1;
   bool lbOrderedAsync = false;
   int lbOrderedBy = -1;  // the ordering balancer's index in LBManager
+  // The ordered move will not be made and the element stays here: the balancer
+  // is told as for an element destroyed first.
+  void dropOrderedMove(const char* why);
+#if CMK_CUDA
+  // Set by checkBufferedMigration: the move emigrate is making is a balancer's
+  // move buffered until the element's safe point, which it drops if the device
+  // has no room for its staging copy.
+  bool lbMoveAtSafePoint = false;
+#endif
   // A move a balancer ordered, joined with waitForMigration, that is still
   // waiting for this element's device-channel work (CkLocMgr::emigrate).
   bool orderedMoveWaiting() const

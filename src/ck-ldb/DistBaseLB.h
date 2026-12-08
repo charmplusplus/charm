@@ -28,6 +28,10 @@ public:
   void ResumeClients(int balancing);
   // Migrated-element callback
   void Migrated(int waitBarrier);
+  // A move this balancer ordered will not be made: its destination counts it
+  // as arrived (MissMigrate), so the step ends without it.
+  void MoveDropped(int toPe, int waitBarrier);
+  void MissMigrate(int waitBarrier);
 
   struct LDStats {  // Passed to Strategy
     int from_pe;

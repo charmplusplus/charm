@@ -77,6 +77,7 @@ DIRS = \
   proxy_delctor \
   bcast_priority \
   persistent \
+  expedited_self \
 
 FTDIRS = \
   jacobi3d \

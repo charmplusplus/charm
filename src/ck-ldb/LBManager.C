@@ -1240,6 +1240,8 @@ void LBManager::ResumeClients()
   // next step, and only then move. A move taken here reaches a destination
   // that may have resumed already; lbCheckWaitRelease hands it back there.
   CkTakePostedLBMoves();
+  // Every balancer increments the step before it resumes its clients.
+  CkReportDroppedLBMoves(step() - 1);
   resume_epoch++;
   if (_lb_args.metaLbOn())
   {

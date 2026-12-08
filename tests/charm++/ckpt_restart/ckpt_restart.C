@@ -38,6 +38,9 @@
 //   (FastArrayMap and HilbertArrayMap), get a message from PE 0 at every
 //   element after the checkpoint and after the restart, and each element's
 //   homePe must name an existing PE.
+// - New: device state is not checkpointed. Every ring element pups an empty
+//   pup_buffer_device buffer that its migration constructor points at a host
+//   byte; every unpack, the restart's included, must leave it nullptr.
 //
 // Options: -steps N (default 16); -ckpt-at K: checkpoint to log/ after step K
 // (without it the 16 insertions of step K happen after step 6); -c;
@@ -73,6 +76,10 @@ static const int chareValue = 7;
 static const int mapX = 5, mapY = 7;  // extents of both MapElem arrays
 
 void unbufferStdout(void) { setvbuf(stdout, NULL, _IONBF, 0); }
+
+// Where a migrated or restarted ring element's empty device buffer points
+// before its unpack; never read.
+static char unpackedDeviceSentinel;
 
 // PE 0, which hosts the mainchare and the plain chare, gets elements too (charm #4218).
 static int insertPe(int i) { return i % CkNumPes(); }
@@ -538,6 +545,7 @@ class Ring : public CBase_Ring
   int got = 0;      // neighbour values received for step cur + (started ? 0 : 1)
   bool started = false;
   double left = 0, right = 0;
+  char* dz = nullptr;  // an empty pup_buffer_device buffer
 
   // This element's value at its index, then the step, 1 (a count of elements)
   // and 1 if the element is away from its home PE.
@@ -569,10 +577,14 @@ class Ring : public CBase_Ring
 
 public:
   Ring() : v(1.0 + 0.01 * thisIndex) { usesAtSync = true; }
-  Ring(CkMigrateMessage* m) : CBase_Ring(m) {}
+  Ring(CkMigrateMessage* m) : CBase_Ring(m) { dz = &unpackedDeviceSentinel; }
   void pup(PUP::er& p)
   {
     p | v; p | cur; p | got; p | started; p | left; p | right;
+    p.pup_buffer_device(dz, (size_t)0);
+    if (p.isUnpacking() && dz != nullptr)
+      CkAbort("ckpt_restart: ring element %d's empty pup_buffer_device buffer unpacked as "
+              "%p, not nullptr (a restart from disk must clear it)", thisIndex, (void*)dz);
   }
   void step(int s)
   {

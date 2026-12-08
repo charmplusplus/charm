@@ -13,6 +13,7 @@ group [migratable] DistBaseLB: BaseLB {
   entry [expedited] void gpuLoadsReady();
   entry [reductiontarget] void ResumeClients();
   entry void ResumeClients(int balancing);
+  entry void MissMigrate(int waitBarrier);
 };
 
 };

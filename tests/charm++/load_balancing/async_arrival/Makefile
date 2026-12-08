@@ -36,7 +36,9 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # posted move racing the source's) use +randomized_msgq. The sample = 2 run has
 # an element join its PE's sample stream late, and runs past the 50-slot ring;
 # the kill runs destroy elements with a move ordered for them still to be made,
-# or (kill < 0) move them elsewhere first.
+# or (kill < 0) move them elsewhere first; the DistributedLB kill runs do so
+# after the source PE has resumed, so the destination stops waiting only
+# through DistBaseLB::MoveDropped.
 # The +LBForceBatches runs make each decision in three batches, decided on PE 1
 # (+LBCentPE), which holds the batches: held arrivals spread over the batches,
 # and asynchronous ones made in the last; with wait = 2 one step has both, and
@@ -96,6 +98,8 @@ test: async_arrival
 	$(call run, ./async_arrival 4 0 1 +p4 +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBSyncResume +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBAsync +balancer DistributedLB)
+	$(call run, ./async_arrival 4 0 1 0 0 0 1 +p4 +balancer DistributedLB)
+	$(call run, ./async_arrival 4 0 1 0 0 0 -1 +p4 +balancer DistributedLB)
 	$(call run, ./async_arrival 4 1 1 1 +p4 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 70 1 1 1 0 1 +p2 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 40 1 1 1 0 2 +p2 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)

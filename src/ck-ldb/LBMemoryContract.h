@@ -29,6 +29,15 @@
 // Every move stages this way, within one process and onto the same device
 // too. An object's device state (phi below) is counted as its payload.
 //
+// Under +gpupool the staging and landing blocks and the objects' device state
+// are blocks of the device pool, which grows into free device memory a
+// segment at a time (hapi.h), and T_g also counts the bytes the pool of the
+// reporting process has free on the device (hapiLBDeviceMemory). This header
+// is the plan only. The destination's admission check (cklocation.C) holds an
+// arrival until the pool can take its blocks -- which bytes alone cannot
+// promise, since blocks have shapes -- and it is the only bound on moves no
+// central strategy planned: TreeLB and DistributedLB steps, and migrateMe.
+//
 // For every device g, with T_g its free bytes when the statistics were taken
 // and eps the margin (headroom = 1 - eps, 0.95 by default):
 //
