@@ -33,8 +33,8 @@ CProxy_A aProxy;
 
 static const int K = 8;  // ordinary messages queued ahead of the expedited one
 static const int WATCHDOG_S = 10;
-enum Phase { CHARE, GROUP, ARRAY, PEER, POLL_SAME, POLL_OTHER, NPHASES };
-static const char *phaseName[NPHASES] = {
+enum Phase { PH_CHARE, PH_GROUP, PH_ARRAY, PH_PEER, PH_POLL_SAME, PH_POLL_OTHER, PH_COUNT };
+static const char *phaseName[PH_COUNT] = {
     "chare", "group", "array", "group from another PE",
     "poll stopped from the same process", "poll stopped from another process"};
 
@@ -89,10 +89,10 @@ class Main : public CBase_Main {
 
   static bool applies(int p) {
     switch (p) {
-      case PEER:
-      case POLL_SAME:
+      case PH_PEER:
+      case PH_POLL_SAME:
         return CkNodeSize(0) > 1;
-      case POLL_OTHER:
+      case PH_POLL_OTHER:
         return CkNumNodes() > 1;
       default:
         return true;
@@ -115,12 +115,12 @@ class Main : public CBase_Main {
 
   // Runs at quiescence: the previous phase, if any, has ended.
   void startPhase() {
-    if (currentPhase == POLL_SAME || currentPhase == POLL_OTHER)
+    if (currentPhase == PH_POLL_SAME || currentPhase == PH_POLL_OTHER)
       CkPrintf("expedited_self: %s: passed after %ld self-sends\n", phaseName[currentPhase], spins);
     else if (currentPhase >= 0)
       CkPrintf("expedited_self: %s: passed\n", phaseName[currentPhase]);
-    while (phase < NPHASES && !applies(phase)) phase++;
-    if (phase == NPHASES) {
+    while (phase < PH_COUNT && !applies(phase)) phase++;
+    if (phase == PH_COUNT) {
       CkPrintf("expedited_self: PASS\n");
       CkExit();
       return;
@@ -128,22 +128,22 @@ class Main : public CBase_Main {
     currentPhase = phase;
     CcdCallFnAfter(watchdog, (void *)(intptr_t)phase, WATCHDOG_S * 1000.0);
     switch (phase) {
-      case CHARE:
+      case PH_CHARE:
         for (auto &c : chares) c.start();
         break;
-      case GROUP:
+      case PH_GROUP:
         gProxy.start();
         break;
-      case ARRAY:
+      case PH_ARRAY:
         aProxy.start();
         break;
-      case PEER:
+      case PH_PEER:
         gProxy[1].hold(0);
         break;
-      case POLL_SAME:
+      case PH_POLL_SAME:
         gProxy[0].pollStart(1);
         break;
-      case POLL_OTHER:
+      case PH_POLL_OTHER:
         gProxy[0].pollStart(CkNumPes() - 1);
         break;
     }
@@ -158,7 +158,7 @@ class C : public CBase_C {
  public:
   C() {}
   void start() {
-    t.reset(CHARE);
+    t.reset(PH_CHARE);
     for (int i = 0; i < K; i++) thisProxy.plain(i);
     thisProxy.fast();
   }
@@ -174,7 +174,7 @@ class G : public CBase_G {
  public:
   G() {}
   void start() {
-    t.reset(GROUP);
+    t.reset(PH_GROUP);
     for (int i = 0; i < K; i++) thisProxy[CkMyPe()].plain(i);
     thisProxy[CkMyPe()].fast();
   }
@@ -185,7 +185,7 @@ class G : public CBase_G {
   // 9 messages plus other thread-queue arrivals stay within +thread_queue_max
   // (default 16): past that it gives CsdSchedQueue a turn.
   void hold(int sender) {
-    t.reset(PEER);
+    t.reset(PH_PEER);
     burstSent.store(0);
     thisProxy[sender].burst(CkMyPe());
     while (burstSent.load(std::memory_order_acquire) == 0) {
@@ -222,7 +222,7 @@ class A : public CBase_A {
   A() {}
   A(CkMigrateMessage *m) : CBase_A(m) {}
   void start() {
-    t.reset(ARRAY);
+    t.reset(PH_ARRAY);
     for (int i = 0; i < K; i++) thisProxy[thisIndex].plain(i);
     thisProxy[thisIndex].fast();
   }
