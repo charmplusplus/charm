@@ -41,9 +41,19 @@
 // then lets the elements go on. The checks then count the other PEs, and fail
 // if a migratable element is left on p.
 //
+// With -scale k every element reports its load times 2^-k; the checks keep the
+// unscaled loads. A power of two scales every sum and comparison exactly, so a
+// balancer whose decisions depend only on load ratios decides the same.
+//
+// With -spin s element 3n/4 (on PE 1 when P >= 4) busy-waits s seconds of
+// wall time in step 0. Elements do not measure their own time, so this is
+// background load of its PE in the balancer's statistics; the element checks
+// that the background reached s.
+//
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|ramp|uniform|zero] [-nonmig 16] [-maxmig 0.5]
-//       [-localfreq 1] [-manual 0] [-leave p] +balancer GreedyLB
+//       [-localfreq 1] [-manual 0] [-leave p] [-scale 0] [-spin 0]
+//       +balancer GreedyLB
 #include "lbsweep.decl.h"
 #include <cmath>
 #include <cstring>
@@ -58,6 +68,8 @@
 /* readonly */ int nonmigEvery;
 /* readonly */ int manualLB;
 /* readonly */ int leavePe;
+/* readonly */ int loadScaleExp;
+/* readonly */ double spinSec;
 
 // Runs on every PE before the main chare: manual mode has to be on everywhere
 // before the first AtSync, so the flag is read from argv here as well.
@@ -156,7 +168,21 @@ class Elem : public CBase_Elem
 
   void UserSetLBLoad()
   {
-    setObjTime(profile == PROFILE_ZERO ? 0.0 : loadOf(thisIndex, step));
+    setObjTime(profile == PROFILE_ZERO ? 0.0
+                                       : std::ldexp(loadOf(thisIndex, step), -loadScaleExp));
+  }
+
+  // -spin: wall time of this element is its PE's background (usesAutoMeasure
+  // is false), which the balancer sees at the next AtSync.
+  void spin()
+  {
+    const double t0 = CkWallTimer();
+    while (CkWallTimer() - t0 < spinSec) {}
+    LBRealType total, cpu, idle, bg, bgcpu;
+    LBManager::Object()->GetTime(&total, &cpu, &idle, &bg, &bgcpu);
+    if (bg < spinSec)
+      CkAbort("lbsweep: PE %d background %.3f s after a %.3f s spin\n", CkMyPe(), (double)bg,
+              spinSec);
   }
 
   void sendGhosts()
@@ -267,6 +293,8 @@ class Main : public CBase_Main
     nonmigEvery = 16;
     manualLB = 0;
     leavePe = -1;
+    loadScaleExp = 0;
+    spinSec = 0;
     for (int a = 1; a < m->argc; a++)
     {
       const char* o = m->argv[a];
@@ -293,6 +321,8 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-maxmig")) maxMigFrac = atof(val);
       else if (!strcmp(o, "-localfreq")) localFreq = atoi(val);
       else if (!strcmp(o, "-leave")) leavePe = atoi(val);
+      else if (!strcmp(o, "-scale")) loadScaleExp = atoi(val);
+      else if (!strcmp(o, "-spin")) spinSec = atof(val);
       else if (!strcmp(o, "-profile"))
       {
         if (!strcmp(val, "heavy")) profile = PROFILE_HEAVY;

@@ -7,6 +7,8 @@ mainmodule lbsweep {
   readonly int nonmigEvery;
   readonly int manualLB;
   readonly int leavePe;
+  readonly int loadScaleExp;
+  readonly double spinSec;
 
   initproc void lbsweepInitProc(void);
 
@@ -35,6 +37,7 @@ mainmodule lbsweep {
           }
         }
         serial {
+          if (step == 0 && spinSec > 0 && thisIndex == (3 * numElems) / 4) spin();
           prevPE = CkMyPe();
           AtSync();
           if (manualLB) contribute(CkCallback(CkReductionTarget(Main, readyForLB), mainProxy));

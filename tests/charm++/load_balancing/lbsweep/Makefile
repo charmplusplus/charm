@@ -84,6 +84,15 @@ LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-nonmig,0,-leave,1
 # greedy refinement 17 on PE 0 (its target is 1.1 x 16).
 LBS += GreedyCentralLB:-expect,improve,-profile,zero,-tol,1.01
 LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-profile,zero,-tol,1.07
+# In unit-weight mode a PE's own busy time counts 0: element 6 spins 1.2 s on
+# PE 1 in step 0 (-spin checks that it reached PE 1's background); counted, it
+# would leave PE 1 one element and PE 0 three, instead of 2 on every PE.
+LBS += GreedyCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps,1,-spin,1.2,-tol,1.01
+LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps,1,-spin,1.2,-tol,1.01
+# PE backgrounds under 1 ms that differ: PE 0's non-migratable element reports
+# 10 x 2^-16 s and +LBNoBackground drops the measured part. The PE heap of
+# greedy refinement must still be ordered, or 2 elements stay on PE 0.
+LBS += GreedyRefineCentralLB,+LBNoBackground:-expect,improve,-n,4,-nonmig,4,-profile,uniform,-scale,16,-tol,1.01
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
@@ -123,6 +132,15 @@ test: lbsweep
 	$(call batched, ./lbsweep +p4 -expect improve -tol 1.5 +LBCentPE 1 +LBAsync +balancer MetisLB)
 	$(call batched, ./lbsweep +p4 -expect improve +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralGPULB)
 	$(call batched, ./lbsweep +p4 -expect improve +LBGreedyRefineTolerance 0 +LBCentPE 1 +balancer GreedyRefineCentralLB)
+	# The stay band of greedy refinement's parameter search scales with the
+	# loads: every load x 2^-20 must give the same decisions in step 0.
+	$(call run, ./lbsweep +p4 -steps 1 -expect improve +LBNoBackground +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB) > scale0.out 2>&1 || { cat scale0.out; exit 1; }
+	$(call run, ./lbsweep +p4 -steps 1 -scale 20 -expect improve +LBNoBackground +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB) > scale20.out 2>&1 || { cat scale20.out; exit 1; }
+	grep '^lbsweep: step' scale0.out > scale0.steps
+	grep '^lbsweep: step' scale20.out > scale20.steps
+	cat scale0.steps scale20.steps
+	cmp scale0.steps scale20.steps
+	rm -f scale0.out scale20.out scale0.steps scale20.steps
 ifeq ($(GPU_BUILD),)
 	$(call run, ./lbsweep +p4 -expect improve -tol 1.05 -profile ramp +LBTestDevices 2 +balancer MetisLB +LBDebug 1) > groups.out 2>&1 || { cat groups.out; exit 1; }
 	cat groups.out
@@ -154,4 +172,4 @@ endif
 smptest: all
 
 clean:
-	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out
+	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out scale0.* scale20.*
