@@ -534,7 +534,10 @@ needs no synchronize.
   `printHist` in every stall report.
 - `CHARM_CHANNEL_STATS`: at exit (`CkRdmaDeviceExit`) each PE prints how long
   closings waited for their acknowledgement, how long attaches waited for
-  their answer, and how long staged puts waited to be read (`ChanWaitStat`).
+  their answer, and how long staged puts waited to be read (`ChanWaitStat`);
+  then how many copies went out in a batched copy and how many batches
+  `hapiMemcpyBatchAsync` refused, whose copies went one by one (every batch
+  of two or more on HIP and before CUDA 12.8).
   The first is printed as the time receiving elements' moves were held for
   the closing ack, but `sendClosing` starts its timer for every closing, so it
   also counts the closing a `destroy` sends (up to two per chantest run, from

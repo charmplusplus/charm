@@ -58,7 +58,9 @@ static std::atomic<bool> channel_exiting{false};   // set once a PE's exit seque
 // CHARM_CHANNEL_STATS: per PE, printed at exit, how long the protocol's waits
 // lasted: a receiving element's move held for its sender's closing ack, a
 // sender's attach waiting for its answer, and a staged put waiting until the
-// receiver read it at its new home. Collected always; printed on request.
+// receiver read it at its new home. Also how many copies went out in a batched
+// copy, and how many batches the runtime refused, whose copies then went one by
+// one. Collected always; printed on request.
 static bool deviceChannelStats() {
   static const bool on = (getenv("CHARM_CHANNEL_STATS") != NULL);
   return on;
@@ -69,6 +71,7 @@ struct ChanWaitStat {
   void add(double s) { n++; sum += s; if (s > max) max = s; }
 };
 static thread_local ChanWaitStat chan_stat_close, chan_stat_attach, chan_stat_staged;
+static thread_local long chan_stat_batched_copies = 0, chan_stat_refused_batches = 0;
 
 void CkRdmaDeviceExit() {
   channel_exiting = true;
@@ -80,6 +83,8 @@ void CkRdmaDeviceExit() {
             "attach answered: %ld, mean %.2f ms, max %.2f ms; staged put read: %ld, mean %.2f ms, max %.2f ms\n",
             CkMyPe(), s[0]->n, mean[0], 1e3 * s[0]->max, s[1]->n, mean[1], 1e3 * s[1]->max, s[2]->n, mean[2],
             1e3 * s[2]->max);
+  CmiPrintf("[CHAN-STATS %d] batched copies: %ld; batches refused and copied one by one: %ld\n", CkMyPe(),
+            chan_stat_batched_copies, chan_stat_refused_batches);
 }
 
 // IPC mappings of other processes' allocations, one per process, shared by
@@ -1323,10 +1328,13 @@ static void deviceChannelBatchFlush() {
   const size_t n = b->entries.size();
   hapiStream_t st = b->stream;
   if (n < 2 || hapiMemcpyBatchAsync(b->dsts.data(), b->srcs.data(), b->sizes.data(), n, st) != hapiSuccess) {
+    if (n >= 2) chan_stat_refused_batches++;
     // hapiMemcpyDefault: a destination may sit on another device (a peer's
     // buffer through its IPC mapping, or a receiver on another GPU).
     for (size_t i = 0; i < n; i++)
       hapiCheck(hapiMemcpyAsync(b->dsts[i], b->srcs[i], b->sizes[i], hapiMemcpyDefault, st));
+  } else {
+    chan_stat_batched_copies += (long)n;
   }
   hapiAddCallback(st, CkCallback(deviceChannelBatchDoneFn, (void*)b));
 }
