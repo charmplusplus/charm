@@ -25,18 +25,22 @@ LBS += DistributedLB:-expect,improve,-tol,2.0
 LBS += MetisLB:-expect,improve,-tol,1.5
 LBS += RecBipartLB:-expect,improve,-tol,1.5
 LBS += GreedyRefineCentralGPULB:-expect,improve
+LBS += GreedyCentralLB:-expect,improve
+LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5
 LBS += TreeLB,+TreeLBFile,refineb.json:-expect,improve,-tol,1.5,-maxmig,0.5
 LBS += TreeLB,+TreeLBFile,2level.json:-expect,improve,-tol,1.5
 LBS += TreeLB,+TreeLBFile,3level.json:-expect,improve,-localfreq,2
 LBS += TreeLB,+TreeLBFile,4level.json:-expect,improve
 # The parameter search of the GPU greedy-refine balancer (concurrent mode).
 LBS += GreedyRefineCentralGPULB,+LBGreedyRefineTolerance,0:-expect,improve
+LBS += GreedyRefineCentralLB,+LBGreedyRefineTolerance,0:-expect,improve
 # Load predictor of CentralLB: stores 2 steps, builds the model, then updates
 # it. The strategy balances the predicted loads of the next step, so the load
 # is uniform, where those equal the loads the check uses.
 LBS += MetisLB,+LBPredictor,+LBPredictorDelay,2,+LBPredictorWindow,2:-expect,improve,-tol,1.5,-steps,5,-n,16,-nonmig,0,-profile,uniform
 # Summary and debug printing of CentralLB and TreeLB.
 LBS += GreedyRefineCentralGPULB,+LBPrintSummary,+LBDebug,2:-expect,improve
+LBS += GreedyRefineCentralLB,+LBPrintSummary,+LBDebug,2:-expect,improve
 LBS += GreedyLB,+LBPrintSummary,+LBDebug,2:-expect,improve
 # Several +balancer options: one balancer per step, the last one kept, or in
 # turn with +LBLoop.
@@ -68,6 +72,11 @@ ifeq ($(GPU_BUILD),)
 # and nothing else moves.
 LBS += MetisLB:-expect,improve,-tol,1.05,-maxmig,0.25,-profile,uniform,-nonmig,0,-leave,1
 endif
+# The greedy CentralLB balancers balance host time here on every build, so
+# their lines with a PE that leaves run on GPU builds too. A non-migratable
+# element on that PE would abort them, hence -nonmig 0.
+LBS += GreedyCentralLB:-expect,improve,-nonmig,0,-leave,1
+LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-nonmig,0,-leave,1
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
@@ -106,6 +115,7 @@ test: lbsweep
 	$(call batched, ./lbsweep +p4 -expect improve +LBCentPE 1 +balancer GreedyRefineCentralGPULB)
 	$(call batched, ./lbsweep +p4 -expect improve -tol 1.5 +LBCentPE 1 +LBAsync +balancer MetisLB)
 	$(call batched, ./lbsweep +p4 -expect improve +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralGPULB)
+	$(call batched, ./lbsweep +p4 -expect improve +LBGreedyRefineTolerance 0 +LBCentPE 1 +balancer GreedyRefineCentralLB)
 ifeq ($(GPU_BUILD),)
 	$(call run, ./lbsweep +p4 -expect improve -tol 1.05 -profile ramp +LBTestDevices 2 +balancer MetisLB +LBDebug 1) > groups.out 2>&1 || { cat groups.out; exit 1; }
 	cat groups.out
@@ -119,6 +129,10 @@ endif
 	$(call run, ./lbsweep +p1 -expect dummy +balancer GreedyLB)
 	$(call run, ./lbsweep +p1 -expect dummy +balancer MetisLB)
 	$(call run, ./lbsweep +p1 -expect dummy +balancer DistributedLB)
+	$(call run, ./lbsweep +p1 -expect dummy +balancer GreedyCentralLB)
+	$(call run, ./lbsweep +p1 -expect dummy +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB)
+	$(call run, ./lbsweep +p4 -n 3 -expect improve +balancer GreedyCentralLB)
+	$(call run, ./lbsweep +p4 -n 3 -nonmig 0 -expect improve +balancer GreedyRefineCentralLB)
 	rm -f lbdump.* lbsim.out
 	$(call run, ./lbsweep +p4 -expect improve -tol 1.5 +balancer MetisLB +LBDump 1 +LBDumpSteps 1 +LBDumpFile lbdump)
 	test -s lbdump.1
