@@ -145,6 +145,7 @@ env:
     tests/charm++/bcast_priority
     tests/util/rangeheap
     tests/charm++/persistent
+    tests/charm++/expedited_self
     examples/charm++/user-driven-interop
     examples/charm++/hello/local
 
