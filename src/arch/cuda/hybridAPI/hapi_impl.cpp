@@ -2046,9 +2046,7 @@ hapiWorkRequest::hapiWorkRequest() :
     user_data(NULL), free_user_data(false)
 {
   trace_name = "";
-#ifdef HAPI_INSTRUMENT_WRS
   chare_index = -1;
-#endif
 
   // Use hapi per-thread default stream
   stream = hapiStreamPerThread;
