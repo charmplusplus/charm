@@ -22,9 +22,11 @@ Balancing Chare Arrays".
 | `lbResumedEpoch` | `resumeEpoch()` when its last step ended here, or -1 |
 | `lbMeasurementClosed` | its measurement window is closed (below) |
 | `lbStepSeen`, `lbIterNo`, `lbStepBlocked`, `lbStepBlockedWait`, `metaLBStreamJoinedPe` | GPU trigger state (below) |
+| `atsync_iteration` | MetaBalancer's sample count (below) |
+| `metaLBArrivalEpoch`, `metaLBAhead` | wall-time MetaBalancer state of an arrival (below) |
 
-All but `metaLBStreamJoinedPe` are pupped on migration (not on checkpoint, like
-the barrier epoch).
+All but `metaLBStreamJoinedPe`, `metaLBArrivalEpoch` and `metaLBAhead` are
+pupped on migration (not on checkpoint, like the barrier epoch).
 
 `AtSyncStart()` (`lbStart(wait, split=true)`) returns `Continue` when no
 balancer is listening or no step is due, `Blocked` when MetaBalancer stops the
@@ -85,9 +87,10 @@ when its own share of the step is done. So `resume_epoch` counts the same steps
 on every PE. An element moved by the step it joined carries
 `lbStepPending`/`waitParked`/`lbWaitEpoch`; on arrival (`immigrateWithDevice`,
 `processAfterActiveRgetsCompleted`) `lbCheckWaitRelease` hands it back if its
-new PE's epoch is already past `lbWaitEpoch`. Its MetaBalancer state is left
-as the migration constructor set it, at this PE's current sample index. Nothing holds a destination's resume for an
-asynchronous arrival (`AtSync(0)`), with or without `+LBAsync`, so this is the
+new PE's epoch is already past `lbWaitEpoch`, and on MetaBalancer's wall-time
+path clears its state there (its count starts this PE's epoch; see
+"MetaBalancer: where an element starts"). Nothing holds a destination's resume
+for an asynchronous arrival (`AtSync(0)`), with or without `+LBAsync`, so this is the
 usual path for one. In-memory checkpoint recovery flushes every group, and
 `LBManager::flushStates` sets `resume_epoch` back to 0 on every PE, where a
 restarted PE starts.
@@ -319,14 +322,47 @@ the iteration just triggered is triggered on arrival. A PE ignores a trigger
 whose epoch is not its own or whose index is not the one after its last
 contribution.
 
-An element created on a PE, or arriving there, starts from that PE's index
-(`get_iteration()` in `CkMigratable::commonInit`), and its next `AtSync` takes
-the index after it. On a PE with objects that is the highest index sampled
-there. On a PE without objects it is the last index contributed empty, which
-is not exact for every order. With c the iteration (counted from 0 at the
-start or at the last resume) in which the PE handles the creation or arrival,
-and m the iteration of the element's first `AtSync`, in an application that
-waits for all elements between iterations:
+## MetaBalancer: where an element starts
+
+An element's sample count (`atsync_iteration`) is the number of its `AtSync`
+calls since its last step, minus one; `sampleMetaLBLoad` increments it and
+contributes it as the sample index (index 0 is not contributed), and the
+step's resume sets it back to -1 (`clearMetaLBData`). A PE contributes an
+index once its count of that index (`total_count_vec`) reaches its object
+count. An element that joins a PE is credited (`AdjustCountForNewContributor`)
+for the indices up to its count that are still open there, so they can close
+without it, and the PE's highest index (`get_iteration()`) becomes at least its
+count.
+
+An element that migrates carries its count (`CkMigratable::pup`), and its
+destination places it when the unpack is done (`metaLBJoinOnUnpack`), by the
+epoch the element last resumed (`lbResumedEpoch`, -1 read as 0) against the
+destination's `resumeEpoch()`:
+
+| epochs | count on arrival | credit |
+|---|---|---|
+| same | carried | at once |
+| element's is older (moved by a step, or across one) | -1; `lbResumedEpoch` becomes the destination's | none |
+| element's is newer (the destination has not resumed that step) | carried (`metaLBAhead`) | at the destination's resume of that step, which does not resume the element again (`ResumeFromSyncHelper`); until then its samples are not added |
+
+The destination may have closed indices the element has not sampled (a PE
+without objects contributes them empty; a PE with objects closes an index the
+source had not). In the epoch of its arrival (`metaLBArrivalEpoch`) the
+element's samples of indices the PE has finished are dropped; for every other
+element such a sample aborts, as a second contribution. Its source let it go
+in `~CkMigratable` (`AdjustCountForDeadContributor`), which closes the indices
+the others had finished.
+
+Under the GPU trigger an arrival joins its new PE's stream at its first
+sample, as a new element does. A new element, a restored one (disk or
+in-memory restart) and an arrival that does not use `AtSync` start from the
+PE's index (`get_iteration()`), and the next `AtSync` takes the index after
+it. On a PE with objects that is the highest index sampled or credited there;
+on a PE without objects it is the last index contributed empty, which is not
+exact for every order. With c the iteration (counted from 0 at the start or at
+the last resume) in which a PE without objects handles the creation, and m the
+iteration of the element's first `AtSync`, in an application that waits for
+all elements between iterations:
 
 | c | m | index needed | before the first step | after a step |
 |---|---|---|---|---|
@@ -339,8 +375,8 @@ waits for all elements between iterations:
 (Rows k >= 2 assume the PE has handled the trigger for index k.) An element
 that starts ahead stops alone at the balancing period, and one that starts
 behind runs on when the others stop; either way a synchronized application
-stops. Exact starting indices need the element's count to travel with the
-insertion or the migration.
+stops. Exact starting indices for a new element need the creator's count to
+travel with the insertion.
 
 ## Measuring while elements run
 

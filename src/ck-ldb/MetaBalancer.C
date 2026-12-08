@@ -379,6 +379,10 @@ void MetaBalancer::AdjustCountForNewContributor(int it_n) {
     index = i % VEC_SIZE;
     total_count_vec[index]++;
   }
+  // A migrant can carry a count past every sample taken here; the indices it
+  // is credited for are then this PE's highest (AdjustCountForDeadContributor
+  // closes up to it).
+  if (it_n > adaptive_struct.lb_iteration_no) adaptive_struct.lb_iteration_no = it_n;
 
   // The credit can be the last contribution an index was waiting for: under
   // the GPU trigger an element joins a stream at its first sample there, after
@@ -455,6 +459,8 @@ bool MetaBalancer::AddLoad(int it_n, double load) {
       total objs %d\n", CkMyPe(), it_n, total_count_vec[index],
       lbmanager->GetObjDataSz()));
 
+  // sampleMetaLBLoad drops the samples of a migrant for indices this PE closed
+  // without it, so this is a second contribution.
   if (it_n <= adaptive_struct.finished_iteration_no) {
     CkAbort("Error!! Received load for iteration that has contributed\n");
   }

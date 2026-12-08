@@ -5,7 +5,18 @@ class CkMigratable : public Chare {
 protected:
 private:
   int thisChareType;//My chare type
+  // MetaBalancer's sample count. On the wall-time path: this element's AtSync
+  // calls since its last step, minus one (-1 before the first); pupped on
+  // migration, so an element keeps its count on its new PE
+  // (doc/internals/async-lb.md, "MetaBalancer: where an element starts").
   int atsync_iteration;
+  // Wall-time MetaBalancer, set on a migration arrival: metaLBArrivalEpoch is
+  // the resume epoch it arrived in (its samples of indices the PE closed
+  // without it are dropped in that epoch); metaLBAhead, that it arrived from a
+  // PE that had resumed a step this PE has not, so it is credited here at
+  // this PE's resume of that step. Neither is pupped.
+  int metaLBArrivalEpoch;
+  bool metaLBAhead;
   double prev_load;
   enum state : uint8_t {
     OFF,
@@ -92,6 +103,11 @@ public:
   void recvLBPeriod(void *data);
   void metaLBCallLB();
   void clearMetaLBData(void);
+#if CMK_LBDB_ON
+private:
+  void metaLBJoinOnUnpack(bool migrated);
+public:
+#endif
 
   //used for out-of-core emulation
   virtual void ckJustRestored(void); /*default is empty*/
@@ -106,6 +122,9 @@ public:
 	  {return myRec->invokeEntry(this,msg,epIdx,doFree);}
 
 protected:
+  /// MetaBalancer's sample count of this element (see atsync_iteration).
+  int metaLBSampleCount() const { return atsync_iteration; }
+
   /// A more verbose form of abort
   CMK_NORETURN
 #if defined __GNUC__ || defined __clang__
