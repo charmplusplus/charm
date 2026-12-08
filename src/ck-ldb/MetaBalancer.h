@@ -89,13 +89,17 @@ enum metalb_stats_types{
   // it. The sample is still contributed, because skipping one would desynchronize
   // this PE's reduction sequence from everyone else's.
   STEP_IN_FLIGHT,
+  // The largest object's device load: the GPU trigger decides which dimension
+  // binds the step as the strategies do (LBLoadDim.h), and one object can
+  // bound a device however the rest spread.
+  MAX_OBJ_GPU_LOAD,
 };
 
 // The fixed part of a MetaBalancer stats reduction. A contribution is
 //   [STATS_COUNT scalars][n_devices][{device id, gpu load} * n_devices]
-// where the device ids carry the bit pattern of a uint64 hapiMyDevice() rather
+// where the device ids carry the bit pattern of a uint64 hapiMyDeviceKey() rather
 // than its numeric value, so no identity is lost above 2^53.
-#define METALB_STATS_COUNT (STEP_IN_FLIGHT + 1)
+#define METALB_STATS_COUNT (MAX_OBJ_GPU_LOAD + 1)
 
 class MetaBalancer : public CBase_MetaBalancer {
 public:
@@ -138,18 +142,19 @@ public:
   void LoadBalanceDecision(int, int);
   void LoadBalanceDecisionFinal(int, int);
   void StartLBStep(int iteration);
-  void MetaLBCallLBOnChares();
+  void MetaLBCallLBOnChares(int resumed);
   void MetaLBSetLBOnChares(int switchFrom, int switchTo);
   void MetaLBSwitchDone();
   void MetaLBNodeSwitchDone();
   void ReceiveIterationNo(int); // Receives the current iter no
-  static void periodicCall(void *ad);
-  static void checkForNoObj(void *ad);
-  void HandleAdaptiveNoObj();
+  void SampleStreamOpen();
+  void RequestNoObjReport();
+  void ReportNoObj();
+  void flushStates();
   void NoteDeparture();
-  void RegisterNoObjCallback(int index);
-  void TriggerAdaptiveReduction();
-  void TriggerNoObjPes();
+  void RegisterNoObjCallback(int index, int iter);
+  void TriggerAdaptiveReduction(int epoch, int index);
+  void TriggerNoObjPes(int iter);
   void PreviousAvgLoad(double avg);
 
   bool generatePlan(int& period, double& ratio_at_t);
@@ -204,6 +209,9 @@ private:
   int model_features_iter; // PE 0: highest iteration whose statistics arrived with history, -1 if none
   int stats_without_step; // PE 0: highest iteration whose statistics started no step, -1 if none
   bool no_obj_trigger_held; // PE 0: a trigger for PEs with no objects waits for the final decision
+  int no_obj_triggered_iter; // PE 0: iteration whose statistics last triggered them, -1 after a step
+  bool stream_open_noted_; // the startup first-sample notice has passed here
+  bool no_obj_requested_; // PE 0's startup request for no-object reports has arrived
   ForestModel* rFmodel;
 
   struct AdaptiveData {
@@ -321,6 +329,9 @@ private:
     int pes_reported = 0;
     bool step_in_flight = false;
     std::map<CmiUInt8, double> device_load;
+    // Host object load: the sum over PEs and the largest object; and the
+    // largest object's device load.
+    double host_sum = 0.0, host_obj_max = 0.0, dev_obj_max = 0.0;
   };
   std::map<int, GpuSampleAcc> gpu_samples_;
   // Highest sample index already evaluated; anything at or below it is stale.
@@ -335,7 +346,6 @@ private:
 
 public:
   bool lb_in_progress;
-  bool ignore_periodic;
 
   inline bool gpuTriggerOn() const { return _lb_args.metaLbGpuTrigger(); }
   // On PE 0, under the GPU trigger: the highest sample index decided so far

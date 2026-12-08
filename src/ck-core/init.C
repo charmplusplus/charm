@@ -81,7 +81,7 @@ never be excluded...
 #include "TreeLB.h"
 #endif
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 #include "hapi_impl.h"
 #include "ckrdmadevice.h"
 
@@ -173,7 +173,6 @@ int   _infoIdx;
 int   _charmHandlerIdx;
 int   _initHandlerIdx;
 int   _roRestartHandlerIdx;
-int   _shrinkExpandRestartHandlerIdx;
 int   _bocHandlerIdx;
 int   _qdHandlerIdx;
 extern int _ckDestroyLaterHandlerIdx;          // ck.C
@@ -248,12 +247,6 @@ extern void _interopCheckStart();
 extern int _libStopSchedulerHandlerIdx;
 CpvCExtern(int,interopExitFlag);
 void StopInteropScheduler();
-
-#if CMK_SHRINK_EXPAND
-//for shrink expand cleanup
-int _ROGroupRestartHandlerIdx;
-const char* _shrinkexpand_basedir;
-#endif
 
 int    _exitHandlerIdx;
 
@@ -383,16 +376,6 @@ static inline void _parseCommandLineOpts(char **argv)
       CmiAbort("Charm++> Object queue not enabled, recompile Charm++ with CMK_OBJECT_QUEUE_AVAILABLE defined to 1.");
 #endif
   }
-
-#if CMK_SHRINK_EXPAND
-  if (!CmiGetArgStringDesc(argv, "+shrinkexpand_basedir", (char **)&_shrinkexpand_basedir,
-                           "Checkpoint directory used for shrink-expand (defaults to /dev/shm)"))
-# if defined __APPLE__
-      _shrinkexpand_basedir = "/tmp";
-# else
-      _shrinkexpand_basedir = "/dev/shm";
-# endif
-#endif
 
   if (!CmiGetArgIntDesc(argv, "+objid_expand", &_objidExpandFactor,
                         "Expansion headroom assumed when sizing element id home keys"
@@ -698,7 +681,8 @@ void _resume_charm_message()
 // The end of the exit sequence on this PE.
 static void _converseExit()
 {
-#if (CMK_CUDA || CMK_HIP) && CMK_GPU_COMM
+  CkPersistentExit();
+#if CMK_GPU && CMK_GPU_COMM
   CkRdmaDeviceExit();
 #endif
   ConverseExit(_exitcode.load());
@@ -791,13 +775,9 @@ static void _exitHandler(envelope *env)
       else
         CmiFree(env);
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
       // Clean up HAPI
       hapiExit();
-#endif
-
-#if CMK_SHRINK_EXPAND
-      ConverseCleanup();
 #endif
 
       //everyone exits here - there may be issues with leftover messages in the queue
@@ -860,12 +840,6 @@ static void _exitHandler(envelope *env)
   }
 }
 
-#if CMK_SHRINK_EXPAND
-void _ROGroupRestartHandler(void * msg){
-  CkResumeRestartMain((char *)msg);
-}
-#endif
-
 /**
  * Create all groups in this processor (not called on processor zero).
  * Notice that only groups created in mainchares are processed here;
@@ -879,18 +853,8 @@ static inline void _processBufferedBocInits(void)
   int len = inits.size();
   for(int i=1; i<len; i++) {
     envelope *env = inits[i];
-    if(env==0) {
-#if CMK_SHRINK_EXPAND
-      if(get_in_restart()){
-        CkPrintf("_processBufferedBocInits: empty message in restart, ignoring\n");
-        break;
-      }
-      else
-        CkAbort("_processBufferedBocInits: empty message");
-#else
+    if(env==0)
       CkAbort("_processBufferedBocInits: empty message");
-#endif
-    }
     if(env->isPacked())
       CkUnpackMessage(&env);
     _processBocInitMsg(ck,env);
@@ -1218,13 +1182,6 @@ static void _initHandler(void *msg, CkCoreState *ck)
 #endif
    checkForInitDone(false); // RO ZCPY Bcast operation could still be incomplete
 }
-
-#if CMK_SHRINK_EXPAND
-void CkCleanup()
-{
-	_sendStartExit(0);
-}
-#endif
 
 CkQ<CkExitFn> _CkExitFnVec;
 
@@ -1586,11 +1543,6 @@ void _initCharm(int unused_argc, char **argv)
 	CmiAssignOnce(&_libExitHandlerIdx, CkRegisterHandler(_libExitHandler));
 	CmiAssignOnce(&_libStopSchedulerHandlerIdx, CkRegisterHandler(_libStopSchedulerHandler));
 	CmiAssignOnce(&_bocHandlerIdx, CkRegisterHandlerEx(_initHandler, CkpvAccess(_coreState)));
-#if CMK_SHRINK_EXPAND
-	// for shrink expand cleanup
-	CmiAssignOnce(&_ROGroupRestartHandlerIdx, CkRegisterHandler(_ROGroupRestartHandler));
-	CmiAssignOnce(&_shrinkExpandRestartHandlerIdx, CkRegisterHandler(CkRecvGroupROData));
-#endif
 
 	_infoIdx = CldRegisterInfoFn((CldInfoFn)_infoFn);
 
@@ -1633,7 +1585,7 @@ void _initCharm(int unused_argc, char **argv)
  * the destination PE, so the handler exists to bounce it to the right one.
  * Reconverse-only -- classic ucx also sets CMK_GPU_COMM (see
  * arch/ucx/conv-common.h) but declares no loopback bridge. */
-#if (CMK_CUDA || CMK_HIP) && CMK_GPU_COMM
+#if CMK_GPU && CMK_GPU_COMM
   loopback_handler = CmiRegisterHandler((CmiHandler) loopback_bridge);
   device_dereg_handler = CmiRegisterHandler((CmiHandler) device_dereg_bridge);
   device_ack_handler = CmiRegisterHandler((CmiHandler) device_ack_bridge);
@@ -1651,6 +1603,9 @@ void _initCharm(int unused_argc, char **argv)
   _channelMigrateKickHandlerIdx = CmiRegisterHandler((CmiHandler) _channelMigrateKickHandler);
   CkDeviceChannelInit(argv);
 #endif
+  // Regions, counters and targets: handlers, and the quiescence hook before
+  // any contribution.
+  CkPersistentInit(argv);
 
 #if CMK_USE_SHMEM
   CmiIpcInit(argv);
@@ -1865,7 +1820,7 @@ void _initCharm(int unused_argc, char **argv)
         }
     }
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   // Perform HAPI initialization for GPU support
   hapiInit(argv);
   //hapiStartMemoryDaemon();
@@ -2049,11 +2004,7 @@ void FTN_NAME(CHARM_MAIN_FORTRAN_WRAPPER, charm_main_fortran_wrapper)(int *argc,
 // see trace-summary for an example.
 void registerExitFn(CkExitFn fn)
 {
-#if CMK_SHRINK_EXPAND
-  CkAbort("registerExitFn is called when shrink-expand is enabled!");
-#else
   _CkExitFnVec.enq(fn);
-#endif
 }
 
 /*@}*/

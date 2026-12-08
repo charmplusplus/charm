@@ -336,7 +336,7 @@
 #define ampi_command_argument_count FTN_NAME( AMPI_COMMAND_ARGUMENT_COUNT , ampi_command_argument_count )
 #define ampi_get_command_argument FTN_NAME( AMPI_GET_COMMAND_ARGUMENT , ampi_get_command_argument )
 
-#if CMK_CUDA
+#if CMK_GPU
 #define ampi_gpu_invoke_wr FTN_NAME ( AMPI_GPU_INVOKE_WR  , ampi_gpu_invoke_wr )
 #define ampi_gpu_iinvoke_wr FTN_NAME ( AMPI_GPU_IINVOKE_WR  , ampi_gpu_iinvoke_wr )
 #endif
@@ -2348,7 +2348,7 @@ void ampi_trace_end(int *ierr) noexcept
 }
 
 
-#if CMK_CUDA
+#if CMK_GPU
 void ampi_gpu_iinvoke_wr(int *to_call, int *request, int *ierr) noexcept {
   *ierr = AMPI_GPU_Iinvoke_wr((hapiWorkRequest *)to_call, request);
 }

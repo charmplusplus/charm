@@ -20,11 +20,18 @@ public:
 
   void InvokeLB(void);
   void barrierDone(); // Everything is at the PE barrier
+  // Second half of barrierDone: runs once the process's per-object GPU loads
+  // for this round exist (immediately on a non-CUDA build).
+  void gpuLoadsReady();
   void LoadBalance();
   void ResumeClients();
   void ResumeClients(int balancing);
   // Migrated-element callback
   void Migrated(int waitBarrier);
+  // A move this balancer ordered will not be made: its destination counts it
+  // as arrived (MissMigrate), so the step ends without it.
+  void MoveDropped(int toPe, int waitBarrier);
+  void MissMigrate(int waitBarrier);
 
   struct LDStats {  // Passed to Strategy
     int from_pe;

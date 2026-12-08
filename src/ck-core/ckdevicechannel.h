@@ -2,10 +2,12 @@
 #define _CKDEVICECHANNEL_H_
 
 /* Device channels (manual: "GPU Channels"). Included by ckrdmadevice.h inside
- * its (CMK_CUDA || CMK_HIP) block. */
+ * its CMK_GPU block. */
 
 #include <map>
 #include <vector>
+
+#include "ckpersistent.h"
 
 class CkDataMsg;
 class CkLocRec;
@@ -99,22 +101,8 @@ struct CkChannelEvent {
   uint64_t sender_elem;    // RESOLVE: the sending element's id
 };
 
-// The kind of memory a channel's buffer is. Only device memory is implemented.
-enum class CkMem : int { Host = 0, Device = 1 };
-
-// What CkPut takes beyond the channel, the source and the size: the stream that
-// produces the source (device data), the callback invoked when the source may
-// be reused, and the tag the receiver's event carries.
-class CkPutOpts {
-public:
-  CkPutOpts() : stream_(0), done_(CkCallback::ignore), tag_(0) {}
-  CkPutOpts& stream(hapiStream_t s) { stream_ = s; return *this; }
-  CkPutOpts& done(const CkCallback& cb) { done_ = cb; return *this; }
-  CkPutOpts& tag(uint64_t t) { tag_ = t; return *this; }
-  hapiStream_t stream_;
-  CkCallback done_;
-  uint64_t tag_;
-};
+// CkMem (a channel's buffer is device memory) and CkPutOpts (the stream, done
+// and tag of a put) are in ckpersistent.h.
 
 // A channel: one fixed destination buffer on the receiver (its owner),
 // exported once by the constructor. The receiver keeps its object; copies
@@ -242,6 +230,7 @@ public:
   }
   CmiUInt8 ownerElement() const { return owner_id; }
   void closingForMigration(CkLocRec* rec);
+  void migrationDropped();
   void packForMigration();
   // One line of state when something is stuck (the watchdog, CHARM_DEBUG_CHANNEL).
   void describeStall(const char* role) const;
@@ -436,6 +425,12 @@ void CkDeviceChannelControl(void* msg);
 // the channels' exports before the pack.
 void CkDeviceChannelsBeforeMigrate(CkLocRec* rec);
 void CkDeviceChannelsPack(CkLocRec* rec);
+// When a move the channels were closing for is not made now and the element
+// stays (dropped at the safe point by CkLocMgr::emigrate, or put back to wait
+// for the next one by CkLocRec::resumeDeferredMigration). The move waited for
+// every closing's ack, so none is out; only the mark goes: the channels it
+// owns are no longer closing for a migration.
+void CkDeviceChannelsMigrationDropped(CkLocRec* rec);
 // From CkCallstackPop: launch the entry method's batched puts while its object is still the running one.
 void CkDeviceChannelBatchFlush();
 

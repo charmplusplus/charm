@@ -53,22 +53,36 @@ public:
     // double utilization;
     int pe;			// processor id
     bool available;
-#if CMK_CUDA
-    /// GPU this PE is mapped to, as (physical node id << 32 | device index),
-    /// so that the same physical device is one value across every process that
-    /// shares it. -1 when this PE has no GPU. PEs with equal values form the
-    /// GPU group a GPU-aware strategy balances across.
+#if CMK_GPU
+    // Device memory as the memory contract reads it (hapiLBDeviceMemory):
+    // free device bytes; under +gpushm the free bytes of this process's
+    // communication buffer on the device, the IPC event slots a batch may
+    // use from this PE (both 0 without +gpushm), and the processes on this
+    // host whose moves from here go through that buffer (empty without
+    // +gpushm).
+    size_t gpu_mem_remaining;
+    size_t gpu_comm_free;
+    int gpu_ipc_slots;
+    std::vector<int> gpu_ipc_dests;
+#endif
+    /// GPU this PE is mapped to, as hapiMyDeviceKey() names it, so that the
+    /// same device is one value across every process that shares it. -1 when
+    /// this PE has no GPU, and on every PE of a build without one, so a
+    /// strategy that groups PEs by device sees one group; there, under
+    /// +LBTestDevices k, the PE's group of k (CentralLB), which a GPU build
+    /// ignores. PEs with equal values form the GPU group a GPU-aware strategy
+    /// balances across.
     uint64_t gpu_device_id;
     /// SM count of that GPU, 0 if it could not be queried.
     int gpu_total_sms;
-#endif
     ProcStats(): n_objs(0), pe_speed(1), total_walltime(0.0), idletime(0.0),
 #if CMK_LB_CPUTIMER
 		 total_cputime(0.0), bg_cputime(0.0),
 #endif
-#if CMK_CUDA
-		 gpu_device_id((uint64_t)-1), gpu_total_sms(0),
+#if CMK_GPU
+		 gpu_mem_remaining(0), gpu_comm_free(0), gpu_ipc_slots(0),
 #endif
+		 gpu_device_id((uint64_t)-1), gpu_total_sms(0),
 	   	 bg_walltime(0.0), pe(-1), available(true) {}
     inline void clearBgLoad() {
       idletime = bg_walltime = 
@@ -91,9 +105,13 @@ public:
       }
       p|available; p|n_objs;
       if (_lb_args.lbversion()>=2) p|pe;
-#if CMK_CUDA
+#if CMK_GPU
       p|gpu_device_id;
       p|gpu_total_sms;
+      // Format 4 adds the device memory the contract reads.
+      if (_lb_args.lbversion() > 3) {
+        p|gpu_mem_remaining; p|gpu_comm_free; p|gpu_ipc_slots; p|gpu_ipc_dests;
+      }
 #endif
     }
   };
@@ -174,15 +192,16 @@ public:
   virtual void InvokeLB(void) { CmiAbort("InvokeLB not implemented"); }
   virtual void Migrated(int waitBarrier=1) { CmiAbort("Migrated not implemented"); }
   // A move this balancer ordered will not be made: the element was destroyed
-  // first, or moved elsewhere (migrateMe) before it. A balancer that tolerates
-  // that (CentralLB) tells the destination; the others stop here rather than
-  // leave the destination waiting forever.
+  // first, moved elsewhere (migrateMe) before it, or, under +gpupool, found no
+  // device memory for its staging copy at its safe point. A balancer that
+  // tolerates that (CentralLB, DistBaseLB) tells the destination; the others
+  // stop here rather than leave the destination waiting forever.
   virtual void MoveDropped(int toPe, int waitBarrier)
   {
     CkAbort("[%d] %s: a move this balancer ordered (to PE %d) will not be made: "
-            "the element was destroyed, or moved elsewhere with migrateMe, before "
-            "it. This balancer does not support either during a load balancing "
-            "step\n",
+            "the element was destroyed, moved elsewhere with migrateMe, or (under "
+            "+gpupool) had no device memory to move, before it. This balancer does "
+            "not support that during a load balancing step\n",
             CkMyPe(), lbname, toPe);
   }
 
@@ -242,6 +261,12 @@ public:
   // The PE that runs the next centralized step, carried so the scatter needs
   // nothing from the broadcast it replaces.
   int next_lb;
+  // Batched migration execution (the memory contract's I-batch): which batch
+  // of the step's decision this message carries, out of how many, and the PE
+  // that holds the batches still to run.
+  int lb_batch;
+  int lb_nbatches;
+  int lb_batch_pe;
   // Arrivals the balancer holds its barrier for, and arrivals it does not,
   // per PE in the span.
   int *numMigratesPerPe;
@@ -253,6 +278,9 @@ public:
     firstPeInSpan = firstPe;
     lastPeInSpan = lastPe;
     next_lb = 0;
+    lb_batch = 0;
+    lb_nbatches = 1;
+    lb_batch_pe = 0;
   }
 };
 
@@ -273,12 +301,23 @@ public:
 
   double * expectedLoad;	// expected load for future
 
+  // Batched migration execution (the memory contract's I-batch): which batch
+  // of the step's decision this message carries, out of how many, and the PE
+  // that holds the batches still to run.
+  int lb_batch;
+  int lb_nbatches;
+  int lb_batch_pe;
+
 public:
-  LBMigrateMsg(): level(0), n_moves(0), next_lb(0) {}
+  LBMigrateMsg(): level(0), n_moves(0), next_lb(0), lb_batch(0), lb_nbatches(1),
+                  lb_batch_pe(0) {}
   void pup(PUP::er &p) {
     int i;
     p | level;
     p | n_moves;
+    p | lb_batch;
+    p | lb_nbatches;
+    p | lb_batch_pe;
     // Warning: it relies on the fact that the message has been allocated already
     // with the correct number of moves!
     p | next_lb;

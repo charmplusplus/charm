@@ -1,0 +1,244 @@
+name: reconverse-hip
+
+# Build-only HIP gate, the AMD counterpart of reconverse-cuda.yaml: compiling
+# and linking HIP needs ROCm, not a GPU. It covers the code that only a HIP
+# build compiles: the HIP half of hapi_portable.h and the hybridAPI, and every
+# CMK_GPU block (device migration, the load balancers' device paths, AMPI's
+# GPU requests) as a HIP build sees it (#4389). Path-filtered and advisory,
+# NOT a required status check, for the same reasons as the CUDA job. Running
+# on AMD GPUs stays with the PR template's HPC-site field (Frontier).
+
+on:
+  push:
+    branches: [reviewed-with-reconverse, recharm, objid-redesign]
+    paths:
+      - 'src/arch/common/conv-mach-hip.*'
+      - 'src/arch/cuda/**'
+      # The reconverse machine layer the job builds with `amd`.
+      - 'src/arch/reconverse-linux-*/**'
+      - 'src/ck-core/**'
+      - 'src/ck-ldb/**'
+      - 'src/conv-core/conv-rdmadevice.*'
+      - 'src/util/cmirdmautils.h'
+      - 'src/util/pup_util.C'
+      # charmxi emits the device entry calls (xi-Parameter.C the sender-side one).
+      - 'src/xlat-i/**'
+      - 'src/libs/ck-libs/ampi/**'
+      # Not 'tests/charm++/...': '+' is a quantifier in filter patterns (see
+      # reconverse-cuda.yaml). charm++ is the only tests/charm* directory.
+      - 'tests/charm*/cuda/**'
+      - 'examples/charm*/cuda/**'
+      - 'tests/charm*/load_balancing/**'
+      - 'tests/ampi/gpu_invoke_wr/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      # The reconverse submodule gitlink.
+      - 'contrib/reconverse'
+      - '.gitmodules'
+      - '.github/workflows/reconverse-hip.yaml'
+  pull_request:
+    # objid-pr*: the PRs stacked on objid-redesign (their base is the previous PR's branch)
+    branches: [reviewed-with-reconverse, recharm, objid-redesign, 'objid-pr*']
+    paths:
+      - 'src/arch/common/conv-mach-hip.*'
+      - 'src/arch/cuda/**'
+      # The reconverse machine layer the job builds with `amd`.
+      - 'src/arch/reconverse-linux-*/**'
+      - 'src/ck-core/**'
+      - 'src/ck-ldb/**'
+      - 'src/conv-core/conv-rdmadevice.*'
+      - 'src/util/cmirdmautils.h'
+      - 'src/util/pup_util.C'
+      # charmxi emits the device entry calls (xi-Parameter.C the sender-side one).
+      - 'src/xlat-i/**'
+      - 'src/libs/ck-libs/ampi/**'
+      # Not 'tests/charm++/...': '+' is a quantifier in filter patterns (see
+      # reconverse-cuda.yaml). charm++ is the only tests/charm* directory.
+      - 'tests/charm*/cuda/**'
+      - 'examples/charm*/cuda/**'
+      - 'tests/charm*/load_balancing/**'
+      - 'tests/ampi/gpu_invoke_wr/**'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      # The reconverse submodule gitlink.
+      - 'contrib/reconverse'
+      - '.gitmodules'
+      - '.github/workflows/reconverse-hip.yaml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Build only. The job installs the cached .debs as root, so this token must not
+# be able to write (see reconverse-cuda.yaml).
+permissions:
+  contents: read
+
+jobs:
+  # One leg: x86_64, ROCm from AMD's apt repository for one pinned release.
+  # The job builds AMPI, which builds Charm++ and TCharm too, then compiles,
+  # without running, the GPU tests a HIP build can compile.
+  #
+  # Packages, not the rocm/dev-ubuntu-24.04 image: the image installs all of
+  # rocm-dev (1.05 GB compressed for 6.4.4), while the packages below are about
+  # 0.45 GB to download and 1.8 GB installed (rocm-llvm 1.1 GB), and their .debs
+  # can be cached the way the CUDA job caches its toolkit.
+  reconverse-hip-buildonly:
+    name: reconverse-hip-buildonly (${{ matrix.target }}, ROCm ${{ matrix.rocm }})
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - target: reconverse-linux-x86_64
+            # Not ubuntu-latest: the ROCm repository is per distribution
+            # release, and the install step names noble's.
+            runner: ubuntu-24.04
+            # The last 6.x release. The repository for one release holds only
+            # that release's packages, which is the version pin.
+            rocm: '6.4.4'
+            # What a HIP compile and link needs: the ROCm clang (rocm-llvm),
+            # hipcc, HIP's headers and CMake packages (hip-dev, which CMake's
+            # HIP language and reconverse's find_package(hip) read),
+            # libamdhip64 (hip-runtime-amd, linked by conv-mach-hip.sh), the
+            # device bitcode libraries the kernels compile against, and the
+            # hsa-runtime64 and amd_comgr CMake packages LCI and hip-config
+            # look for. rocm-cmake for ROCm's own CMake modules.
+            rocm_pkgs: 'hipcc hip-dev hip-runtime-amd rocm-llvm rocm-device-libs hsa-rocr-dev comgr rocm-cmake'
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        # Explicit bash: bash -eo pipefail, so `./build ... | tee` fails when
+        # the build does.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # reconverse is the contrib/reconverse submodule.
+          submodules: true
+      - name: cache key inputs
+        id: keyinfo
+        run: |
+          echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+          # The release and the package list are part of the key, so editing
+          # either invalidates the cache (see reconverse-cuda.yaml).
+          echo "pkgs=$(printf '%s %s' '${{ matrix.rocm }}' '${{ matrix.rocm_pkgs }}' | sha1sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - name: cache rocm packages
+        uses: actions/cache@v5
+        with:
+          path: ~/rocm-debs
+          # Exact key only, no restore-keys (see reconverse-cuda.yaml).
+          key: rocm-debs-${{ matrix.target }}-${{ steps.keyinfo.outputs.image }}-${{ steps.keyinfo.outputs.pkgs }}
+      - name: install dependencies
+        run: |
+          df -h / | tail -1
+          # libfabric is reconverse's transport; cmake is its only build path.
+          sudo apt-get update
+          sudo apt-get install -y cmake libfabric-dev
+          sudo mkdir -p /etc/apt/keyrings
+          curl -fsSL https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/rocm.gpg > /dev/null
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/${{ matrix.rocm }} noble main" |
+            sudo tee /etc/apt/sources.list.d/rocm.list
+          # Ubuntu's universe has its own hipcc and rocminfo (5.7.1), whose
+          # version strings sort above ROCm's (1.1.1.60404, 1.0.0.60404). AMD's
+          # images pin the same way so that apt takes ROCm's.
+          printf 'Package: *\nPin: release o=repo.radeon.com\nPin-Priority: 600\n' |
+            sudo tee /etc/apt/preferences.d/rocm-pin-600
+          sudo apt-get update
+          mkdir -p ~/rocm-debs/partial
+          if ! ls ~/rocm-debs/*.deb >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends -d \
+              -o Dir::Cache::archives="$HOME/rocm-debs" ${{ matrix.rocm_pkgs }}
+            sudo chown -R "$(id -u):$(id -g)" ~/rocm-debs
+          fi
+          sudo apt-get install -y --no-install-recommends ~/rocm-debs/*.deb
+          df -h / | tail -1
+      # What loading a ROCm module does on a site, plus HIPCXX: CMake's HIP
+      # language, which LCI enables before CMakeLists.txt looks for the
+      # compiler, would otherwise find ROCm's clang++ through hipconfig.
+      - name: put rocm on PATH
+        run: |
+          r=/opt/rocm-${{ matrix.rocm }}
+          v=$(cat "$r/.info/version")
+          case "$v" in
+            "${{ matrix.rocm }}"|"${{ matrix.rocm }}"-*) ;;
+            *) echo "::error::$r/.info/version reads '$v', not ${{ matrix.rocm }}"; exit 1 ;;
+          esac
+          {
+            echo "ROCM_PATH=$r"
+            echo "CMAKE_PREFIX_PATH=$r"
+            echo "HIPCXX=$r/llvm/bin/clang++"
+          } >> "$GITHUB_ENV"
+          echo "$r/bin" >> "$GITHUB_PATH"
+      # Informational, never fails the job.
+      - name: report rocm layout
+        run: |
+          echo "--- versions ---"
+          dpkg-query -W ${{ matrix.rocm_pkgs }} rocminfo || true
+          hipcc --version || true
+          "$HIPCXX" --version || true
+          echo "--- CMake packages ---"
+          ls -d "$ROCM_PATH"/lib/cmake/{hip,hip-lang,hsa-runtime64,amd_comgr} 2>/dev/null || true
+          echo "--- device libraries ---"
+          find "$ROCM_PATH" -name 'ocml.bc' 2>/dev/null | head -3 || true
+      - name: cmake build
+        run: |
+          d=${{ matrix.target }}-amd
+          ./build AMPI ${{ matrix.target }} amd -j4 -g 2>&1 | tee build.log
+          test -f $d/lib/libhybridapi.a ||
+            { echo "::error::$d/lib/libhybridapi.a is missing"; exit 1; }
+          # charmxi must see CMK_GPU on a HIP build (cmake/ci-files.cmake), or
+          # device migration compiles out.
+          grep -q immigrateGPU $d/include/CkLocation.decl.h ||
+            { echo "::error::CkLocation.decl.h has no immigrateGPU: charmxi did not see CMK_GPU"; exit 1; }
+          # ROCm marks hipError_t [[nodiscard]]; an unchecked call in this
+          # header warns once in every file that includes it.
+          if grep -E 'conv-rdmadevice\.h:[0-9]+:[0-9]+: warning: .*\[-Wunused-result\]' build.log; then
+            echo "::error::conv-rdmadevice.h ignores a hipError_t result"
+            exit 1
+          fi
+          # AMPI's vendor-neutral GPU requests are built, the cudaStream_t
+          # forms are not. nm writes to a file: under pipefail, grep -q closing
+          # the pipe early would fail the step.
+          nm $d/lib/libmoduleampi.a > ampi-symbols.txt
+          grep -q ' T AMPI_GPU_Iinvoke_wr$' ampi-symbols.txt ||
+            { echo "::error::libmoduleampi.a does not define AMPI_GPU_Iinvoke_wr"; exit 1; }
+          if grep -E ' T AMPI_GPU_(Iinvoke|Invoke)$' ampi-symbols.txt; then
+            echo "::error::libmoduleampi.a defines a cudaStream_t function on a HIP build"
+            exit 1
+          fi
+      - name: memcontract compiles
+        # The memory contract's verifier and batch planner, which only a GPU
+        # build compiles; running it needs a device.
+        run: |
+          make -j4 -C ${{ matrix.target }}-amd/tests/charm++/load_balancing/memcontract \
+            OPTS="-g"
+      - name: hapitest compiles
+        # hapitest.C goes through charmc, so hapi_portable.h is compiled the
+        # way user code sees it; hapitest.cu through hipcc for the MI250X.
+        run: |
+          make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/hapitest \
+            GPU=hip HIP_ARCH=gfx90a OPTS="-g"
+      - name: d2dtest compiles
+        # The device-to-device send path (CkDeviceBuffer); d2dtest.cu through
+        # hipcc for the MI250X.
+        run: |
+          make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/d2dtest \
+            GPU=hip HIP_ARCH=gfx90a OPTS="-g"
+      - name: gpumigrate compiles
+        # PUPMode::DEVICE plus the nocopydevice entry method the migration
+        # payload travels on.
+        run: |
+          make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/gpumigrate \
+            OPTS="-g"
+      - name: migmanifest compiles
+        # The device manifest, the device pool's arena receive and the
+        # migration admission check, which test CMK_GPU.
+        run: |
+          make -j4 -C ${{ matrix.target }}-amd/tests/charm++/cuda/migmanifest \
+            OPTS="-g"
+      - name: AMPI gpu_invoke_wr compiles
+        # AMPI_GPU_Iinvoke_wr and AMPI_GPU_Invoke_wr through mpi.h and hapi.h,
+        # compiled and linked with ampicxx.
+        run: |
+          make -j4 -C ${{ matrix.target }}-amd/tests/ampi/gpu_invoke_wr \
+            OPTS="-g"

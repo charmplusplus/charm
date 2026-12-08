@@ -12,11 +12,13 @@
 /*@{*/
 
 #include "ckgraph.h"
+#include "LBLoadDim.h"
 
 ProcArray::ProcArray(BaseLB::LDStats *stats) {
   const int numPes = stats->procs.size();
   // fill the processor array
   procs.resize(numPes);
+  availProcSize = 0;
 
   // Loop through the LDStats structure, copying data into this array and calculating
   //   the average 'totalLoad' of all the PEs
@@ -27,6 +29,7 @@ ProcArray::ProcArray(BaseLB::LDStats *stats) {
     procs[pe].setTotalLoad(stats->procs[pe].total_walltime - stats->procs[pe].idletime);
     procs[pe].available = stats->procs[pe].available;
     avgLoad += procs[pe].getTotalLoad();
+    if (procs[pe].available) availProcSize++;
 //		CkPrintf("PE%d overhead:%f totalLoad:%f \n",pe,procs[pe].overhead(),procs[pe].totalLoad());
   }
   avgLoad /= numPes;
@@ -41,9 +44,30 @@ ObjGraph::ObjGraph(BaseLB::LDStats *stats) {
   // fill the vertex list
   vertices.resize(stats->objData.size());
 
+  // Which resource the graph strategies balance: the dimension that binds the
+  // step, measured from these stats (LBLoadDim.h), unless +LBDiffusionGpuDim
+  // or +LBDiffusionHostDim says otherwise. On a GPU-resident application the
+  // host side only enqueues kernels and returns, so wallTime is launch
+  // overhead and partitioning on it balances nothing real; on a host-bound one
+  // the reverse holds, and partitioning on device occupancy spends every move
+  // on the resource nobody waits for. Set here rather than in each strategy so
+  // every ckgraph consumer (MetisLB, Scotch*, RecBipartLB, ZoltanLB) agrees on
+  // what a vertex weight means.
+  //
+  // gpuTime is only populated for strategies whose base class collects the
+  // CUPTI loads (CentralLB::CallLB, DistBaseLB::barrierDone); a strategy that
+  // does neither sees zeros here, the host binds, and nothing changes.
+  deviceDim = lbResolveDeviceDim(lbCriticalityOf(stats));
+  const bool useGpuDim = deviceDim;
+
   for(int vert = 0; vert < stats->objData.size(); vert++) {
     vertices[vert].id         = vert;
+#if CMK_GPU
+    vertices[vert].compLoad   = useGpuDim ? lbObjDeviceLoad(stats->objData[vert])
+                                          : stats->objData[vert].wallTime;
+#else
     vertices[vert].compLoad   = stats->objData[vert].wallTime;
+#endif
     vertices[vert].migratable = stats->objData[vert].migratable;
     vertices[vert].currPe     = stats->from_proc[vert];
     vertices[vert].newPe      = -1;

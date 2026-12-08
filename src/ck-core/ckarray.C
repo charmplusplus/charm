@@ -209,28 +209,80 @@ public:
   CkArrayIndex numInitial;
   int listenerData[CK_ARRAYLISTENER_MAXLEN];
   bool fromMigration;
+  ArrayElement* allocated;  // allocated, its constructor not yet entered (CkArrayElementConstructing)
 };
 
 CkpvStaticDeclare(ArrayElement_initInfo, initInfo);
 
-// Sends held until this PE creates the array's manager group, keyed by that
-// group's idx. Nothing is counted for quiescence here: the manager's creation
-// message, which is counted, is still unprocessed on this PE until the flush.
+// Sends and inserts held until this PE creates the array's manager group, keyed
+// by that group's idx. Nothing is counted for quiescence here: the manager's
+// creation message, which is counted, is still unprocessed on this PE until the
+// flush. An insert keeps the constructor's entry index in entryIndex, the
+// constructor message in msg and the proposed PE in onPe.
 struct DeferredArraySend
 {
   int entryIndex;
   void* msg;
   CkArrayIndex idx;
   int opts;
+  bool insert;
+  int onPe;
 };
 typedef std::unordered_map<int, std::vector<DeferredArraySend>> DeferredArraySends;
 CkpvStaticDeclare(DeferredArraySends, deferredArraySends);
 
+// Called when the array's manager has no branch on this PE.
 static void deferArraySend(int entryIndex, void* msg, CkArrayID aID,
-                           const CkArrayIndex& idx, int opts)
+                           const CkArrayIndex& idx, int opts, bool insert = false,
+                           int onPe = -1)
 {
+  // A ready entry with no branch means the array was destroyed on this PE. A send
+  // or insert to an array already destroyed on this PE is a program error; the
+  // message is freed.
+  if (CkpvAccess(_groupTable)->find(aID).isReady())
+  {
+    CkFreeMsg(msg);
+    return;
+  }
   CkpvAccess(deferredArraySends)[((CkGroupID)aID).idx].push_back(
-      DeferredArraySend{entryIndex, msg, idx, opts});
+      DeferredArraySend{entryIndex, msg, idx, opts, insert, onPe});
+}
+
+// A held insert, queued on this PE by the flush and performed by
+// ckInsertIdxHandler on a later scheduler turn, so that its element's constructor
+// runs after the handler that created the branch. Counted for quiescence from the
+// flush to the handler.
+struct CkInsertIdxMsg
+{
+  char core[CmiReservedHeaderSize];
+  CkArrayIndex idx;
+  CkArrayMessage* m;
+  int ctor;
+  int onPe;
+  CkArrayID aid;
+};
+static int ckInsertIdxHdl;
+
+static void ckInsertIdxHandler(void* m)
+{
+  CkInsertIdxMsg* msg = (CkInsertIdxMsg*)m;
+  QdProcess(1);
+  // If the array was destroyed on this PE since the flush, deferArraySend frees msg->m.
+  CProxy_ArrayBase(msg->aid).ckInsertIdx(msg->m, msg->ctor, msg->onPe, msg->idx);
+  CmiFree(msg);
+}
+
+static void queueHeldInsert(const DeferredArraySend& s, CkArrayID aid)
+{
+  CkInsertIdxMsg* msg = (CkInsertIdxMsg*)CmiAlloc(sizeof(CkInsertIdxMsg));
+  msg->idx = s.idx;
+  msg->m = (CkArrayMessage*)s.msg;
+  msg->ctor = s.entryIndex;
+  msg->onPe = s.onPe;
+  msg->aid = aid;
+  CmiSetHandler(msg, ckInsertIdxHdl);
+  QdCreate(1);
+  CsdEnqueueGeneral(msg, CQS_QUEUEING_FIFO, 0, 0);
 }
 
 void ArrayElement::initBasics(void)
@@ -250,6 +302,7 @@ void ArrayElement::initBasics(void)
   grid_queue_threshold = CmiGridQueueGetThreshold();
 #endif
   ArrayElement_initInfo& info = CkpvAccess(initInfo);
+  info.allocated = nullptr;
   thisArray = info.thisArray;
   thisArrayID = info.thisArrayID;
   numInitialElements = info.numInitial.getCombinedCount();
@@ -293,9 +346,11 @@ void ArrayElement::ckJustRestored(void)
   // empty for out-of-core emulation
 }
 
+void ArrayElement::ckPersistentControl(CkMessage* m) { CkPersistentControl(this, m); }
+
 void ArrayElement::ckDeviceChannelControl(CkMessage* m)
 {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   CkDeviceChannelControl((void*)m);
 #else
   CkFreeMsg(m);
@@ -418,6 +473,7 @@ int ArrayElement::getRedNo(void) const
 void ArrayElement::ckDestroy(void)
 {
   CK_ARRAYLISTENER_LOOP(thisArray->listeners, l->ckElementDied(this));
+  if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDeleted(this);
   thisArray->deleteElt(CkMigratable::ckGetID());
 }
 
@@ -431,6 +487,7 @@ ArrayElement::~ArrayElement()
   // Erase from PE level hashtable for quick receives
   DEBC((AA "Removing %" PRIu64 " from PE level hashtable\n" AB, ckGetID().getID()));
   CkpvAccess(array_objs).erase(ckGetID().getID());
+  if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDestroyed(this);
   // To detect use-after-delete:
   thisArray = (CkArray*)(intptr_t)0xDEADa7a1;
 }
@@ -738,29 +795,6 @@ void CProxy_ArrayBase::ckCreateEmptyArrayAsync(CkCallback cb, CkArrayOptions opt
   CkSendAsyncCreateArray(0, cb, opts, (CkArrayMessage*)CkAllocSysMsg());
 }
 
-extern IrrGroup* lookupGroupAndBufferIfNotThere(CkCoreState* ck, envelope* env,
-                                                const CkGroupID& groupID);
-
-struct CkInsertIdxMsg
-{
-  char core[CmiReservedHeaderSize];
-  CkArrayIndex idx;
-  CkArrayMessage* m;
-  int ctor;
-  int onPe;
-  CkArrayID _aid;
-};
-
-static int ckinsertIdxHdl;
-
-void ckinsertIdxFunc(void* m)
-{
-  CkInsertIdxMsg* msg = (CkInsertIdxMsg*)m;
-  CProxy_ArrayBase ca(msg->_aid);
-  ca.ckInsertIdx(msg->m, msg->ctor, msg->onPe, msg->idx);
-  CmiFree(msg);
-}
-
 void CProxy_ArrayBase::ckInsertIdx(CkArrayMessage* m, int ctor, int proposedPe,
                                    const CkArrayIndex& idx)
 {
@@ -769,17 +803,8 @@ void CProxy_ArrayBase::ckInsertIdx(CkArrayMessage* m, int ctor, int proposedPe,
   m->array_ep() = ctor;
   CkArray* ca = ckLocalBranch();
   if (ca == NULL)
-  {
-    CkInsertIdxMsg* msg = (CkInsertIdxMsg*)CmiAlloc(sizeof(CkInsertIdxMsg));
-    msg->idx = idx;
-    msg->m = m;
-    msg->ctor = ctor;
-    msg->onPe = proposedPe;
-    msg->_aid = _aid;
-    CmiSetHandler(msg, ckinsertIdxHdl);
-    ca = (CkArray*)lookupGroupAndBufferIfNotThere(CkpvAccess(_coreState), (envelope*)msg,
-                                                  _aid);
-    CkAssert(ca == NULL);
+  {  // array manager not created on this PE yet: hold until it is
+    deferArraySend(ctor, m, _aid, idx, 0, true, proposedPe);
     return;
   }
 
@@ -895,6 +920,7 @@ static void CkCreateArrayAsync(void* vmsg)
 void _ckArrayInit(void)
 {
   CkpvInitialize(ArrayElement_initInfo, initInfo);
+  CkpvAccess(initInfo).allocated = nullptr;
   CkpvInitialize(DeferredArraySends, deferredArraySends);
   CkDisableTracing(CkIndex_CkArray::insertElement(0, CkArrayIndex(), 0));
   CkDisableTracing(CkIndex_CkArray::recvBroadcast(0));
@@ -906,8 +932,8 @@ void _ckArrayInit(void)
   // disable because broadcast listener may deliver broadcast message
   CkDisableTracing(CkIndex_CkLocMgr::immigrate(0));
   // by default anytime migration is allowed
-  CmiAssignOnce(&ckinsertIdxHdl, CkRegisterHandler(ckinsertIdxFunc));
   CmiAssignOnce(&ckArrayCreationHdl, CkRegisterHandler(CkCreateArrayAsync));
+  CmiAssignOnce(&ckInsertIdxHdl, CkRegisterHandler(ckInsertIdxHandler));
 }
 
 CkArray::CkArray(CkArrayOptions&& opts, CkMarshalledMessage&& initMsg)
@@ -1097,7 +1123,30 @@ ArrayElement* CkArray::allocate(int elChareType, CkMessage* msg, bool fromMigrat
   init.fromMigration = fromMigration;
 
   // Build the element
-  return (ArrayElement *)CkAllocateChare(elChareType);
+  init.allocated = (ArrayElement *)CkAllocateChare(elChareType);
+  return init.allocated;
+}
+
+// For ckpersistent.C: the array is destroyed on this PE (its group-table entry
+// was made ready and is empty again), or its ckDestroy is deleting the elements.
+bool CkArrayGoneHere(CkArrayID aid)
+{
+  TableEntry& t = CkpvAccess(_groupTable)->find((CkGroupID)aid);
+  CkArray* a = (CkArray*)t.getObj();
+  if (a == nullptr) return t.isReady();
+  return a->isDestroying;
+}
+
+// For ckpersistent.C: obj is an array element allocated and not yet
+// constructed (its constructor's parameters are being unpacked), whose
+// location record and array these are.
+bool CkArrayElementConstructing(Chare* obj, CkLocRec*& rec, CkArrayID& aid)
+{
+  ArrayElement_initInfo& info = CkpvAccess(initInfo);
+  if (info.allocated == nullptr || (Chare*)info.allocated != obj) return false;
+  rec = CkpvAccess(mig_initInfo).locRec;
+  aid = info.thisArrayID;
+  return rec != nullptr;
 }
 
 void CkArray::insertElement(CkMarshalledMessage&& m, const CkArrayIndex& idx,
@@ -1341,7 +1390,12 @@ void _ckArrayFlushDeferredSends(CkGroupID mgr)
   std::vector<DeferredArraySend> sends = std::move(it->second);
   table.erase(it);
   for (const DeferredArraySend& s : sends)
-    CkSendMsgArray(s.entryIndex, s.msg, CkArrayID(mgr), s.idx, s.opts);
+  {
+    if (s.insert)
+      queueHeldInsert(s, CkArrayID(mgr));
+    else
+      CkSendMsgArray(s.entryIndex, s.msg, CkArrayID(mgr), s.idx, s.opts);
+  }
 }
 
 void CkSendMsgArray(int entryIndex, void* msg, CkArrayID aID, const CkArrayIndex& idx,
@@ -1930,7 +1984,9 @@ void CkArray::ckDestroy()
   // ckDestroy deletes the CkMigratable, which also removes it from this vector
   while (!localElemVec.empty())
   {
-    localElemVec.back()->ckDestroy();
+    CkMigratable* el = localElemVec.back();
+    CkPersistentScope scope(el);  // owner calls in its destructor are its own
+    el->ckDestroy();
   }
 
   locMgr->deleteManager(CkGroupID(thisProxy), this);
@@ -2125,7 +2181,7 @@ void CkArray::deliverToElement(CkArrayMessage* msg, ArrayElement* elem)
 // Handle a message for an element whose index this PE cannot name (recvMsg): the
 // same choices as handleUnknown below, sourced entirely from the id. An id-addressed
 // message buffers against bufferedIDMsgs anyway; bufferForLocation only needs the
-// index for messages that carry no id.
+// index for an index with no id in this process.
 void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t type,
                                 int opts)
 {
@@ -2156,7 +2212,6 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
       }
       if (CkMyPe() == home && ifNotThere == CkArray_IfNotThere_buffer)
       {
-        env->setRecipientID(0);
         bufferForLocation(msg, idx);
         return;
       }
@@ -2218,7 +2273,6 @@ void CkArray::handleUnknown(CkArrayMessage* msg, const CkArrayIndex& idx,
                             CkDeliver_t type, int opts)
 {
   envelope* env = UsrToEnv(msg);
-  // TODO: Make sure this is actually a sentinel ID
   bool hasID = env->getRecipientID() != 0;
   bool isSmall = env->getTotalsize() < _messageBufferingThreshold;
   int home = locMgr->homePe(idx);
@@ -2259,23 +2313,16 @@ void CkArray::handleUnknown(CkArrayMessage* msg, const CkArrayIndex& idx,
 // an id is held by index, released by the home's reply by index.
 void CkArray::bufferForLocation(CkArrayMessage* msg, const CkArrayIndex& idx)
 {
-  CmiUInt8 id = msg->array_element_id();
-  // An id another process addressed may be one this process has rebound since
-  // (hashed kind), and an index without an id may have one here: hold the message
-  // under the index's current id.
-  CmiUInt8 current;
-  const bool hasId = locMgr->lookupID(idx, current);
-  if (hasId && current != id)
-  {
-    UsrToEnv(msg)->setRecipientID(makeID(current));
-    id = current;
-  }
-  if (!hasId && UsrToEnv(msg)->getRecipientID() == 0)
+  // The index's id here may differ from the one the sender used (hashed kind,
+  // rebound); the message's own id is not consulted.
+  CmiUInt8 id;
+  if (!locMgr->lookupID(idx, id))
   {
     bufferedIndexMsgs[idx].push_back(msg);
     if (bufferedIndexMsgs[idx].size() == 1) locMgr->requestLocation(idx);
     return;
   }
+  UsrToEnv(msg)->setRecipientID(makeID(id));
 
   // Messages held by index before this process learned its id join the id's queue.
   const bool fresh = bufferedIDMsgs.find(id) == bufferedIDMsgs.end();

@@ -18,6 +18,7 @@ DIRS = \
   method_templates \
   demand_creation \
   createhere_race \
+  array_destroy_qd \
   startupTest \
   topology \
   io \
@@ -63,6 +64,7 @@ DIRS = \
   objid_detour \
   objid_bindasync \
   objid_boundmany \
+  objid_homebuffer \
   collide \
   objloads \
   qd \
@@ -76,6 +78,8 @@ DIRS = \
   arraymap_insert_abort \
   proxy_delctor \
   bcast_priority \
+  persistent \
+  expedited_self \
 
 FTDIRS = \
   jacobi3d \

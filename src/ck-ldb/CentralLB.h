@@ -11,7 +11,6 @@
 
 #include <vector>
 #include "pup_stl.h"
-#include "manager.h"
 extern CkGroupID loadbalancer;
 
 void CreateCentralLB();
@@ -70,16 +69,8 @@ private:
 public:
   CkMarshalledCLBStatsMessage bufMsg;
   SpanningTree st;
-  CentralLB(const CkLBOptions & opt) : CBase_CentralLB(opt), concurrent(false) { initLB(opt);
-#if CMK_SHRINK_EXPAND
-		manager_init();
-#endif
-  }
-  CentralLB(CkMigrateMessage *m) : CBase_CentralLB(m), concurrent(false) {
-#if CMK_SHRINK_EXPAND
-		manager_init();
-#endif
-  }
+  CentralLB(const CkLBOptions & opt) : CBase_CentralLB(opt), concurrent(false) { initLB(opt); }
+  CentralLB(CkMigrateMessage *m) : CBase_CentralLB(m), concurrent(false) {}
 #if defined(TEMP_LDB) 
 	float getTemp(int);
 	  FILE* logFD;
@@ -121,15 +112,11 @@ public:
   void ReceiveMigration(LBMigrateMsg *); 	// Receive migration data
   void ProcessMigrationDecision();
   void ProcessReceiveMigration();
+  void ReleaseNextBatch();
   void MissMigrate(int waitForBarrier);
   void MoveDropped(int toPe, int waitBarrier);
 
-  //Shrink-Expand related functions
-  void CheckForRealloc ();
-  void ResumeFromReallocCheckpoint();
   void MigrationDoneImpl (int );
-  void WillIbekilled(std::vector<char> avail, int);
-  void StartCleanup();
 
   // manual start load balancing
   inline void StartLB() { thisProxy.ProcessAtSync(); }
@@ -276,6 +263,20 @@ private:
   bool  reduction_started;
   bool  use_thread;
 
+  // Batched migration execution (batchDecision). The decision PE stashes one
+  // message per batch and releases them sequentially; every PE tracks which
+  // batch it is executing, and which PE holds the rest, so MigrationDone can
+  // tell a batch boundary (reset counters, contribute to ReleaseNextBatch on
+  // lbBatchPe) from the end of the step (resume clients).
+  std::vector<LBMigrateMsg*> lbBatchMsgs;
+  int lbNextBatch = 0;
+  int lbCurBatch = 0;
+  int lbCurNBatches = 1;
+  int lbBatchPe = 0;
+  void sendDecision(LBMigrateMsg* msg);
+  LBMigrateMsg* batchDecision(LBMigrateMsg* migrateMsg);
+  static void batchLanded(void* lb);
+
   FutureModel *predicted_model;
 
   void BuildStatsMsg();
@@ -298,11 +299,17 @@ public:
 
   int from_pe;
   int pe_speed;
-#if CMK_CUDA
+#if CMK_GPU
   // GPU this PE is mapped to and that device's SM count; see
   // BaseLB::ProcStats, into which these are copied on arrival.
   uint64_t gpu_device_id;
   int gpu_total_sms;
+  // Device memory for the memory contract (hapiLBDeviceMemory); see
+  // BaseLB::ProcStats.
+  size_t gpu_mem_remaining;
+  size_t gpu_comm_free;
+  int gpu_ipc_slots;
+  std::vector<int> gpu_ipc_dests;
 #endif
   LBRealType total_walltime;
   LBRealType idletime;
@@ -320,8 +327,9 @@ public:
 public:
   CLBStatsMsg(int osz, int csz);
   CLBStatsMsg(): from_pe(0), pe_speed(0),
-#if CMK_CUDA
+#if CMK_GPU
 		 gpu_device_id((uint64_t)-1), gpu_total_sms(0),
+		 gpu_mem_remaining(0), gpu_comm_free(0), gpu_ipc_slots(0),
 #endif
 		 total_walltime(0.0), idletime(0.0),
 		 bg_walltime(0.0),

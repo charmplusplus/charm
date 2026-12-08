@@ -33,7 +33,15 @@ on:
       # conv-mach files set the link line those jobs are the only gate on.
       - 'src/arch/reconverse-linux-*/**'
       - 'src/ck-core/ckrdmadevice.*'
+      # ckdevicechannel.h includes ckpersistent.h, which declares CkMem and CkPutOpts.
+      - 'src/ck-core/ckpersistent*'
       - 'src/conv-core/conv-rdmadevice.*'
+      # The load balancers' device paths (the memory contract, batched moves,
+      # the device loads) and the migration of device state are compiled only
+      # here.
+      - 'src/ck-ldb/**'
+      - 'src/ck-core/cklocation.*'
+      - 'tests/charm*/load_balancing/**'
       # ckrdma.C routes device (D2D) completions, and xi-Parameter.C emits the
       # sender-side device call, so both can break the device path on their own.
       - 'src/ck-core/ckrdma.*'
@@ -51,6 +59,10 @@ on:
       - 'src/ck-core/init.C'
       - 'src/ck-core/ck.C'
       - 'src/ck-core/ckdyn.*'
+      # The device half of PUP (bytes_device, pup_buffer_device and the device
+      # manifest) compiles only in a CUDA or HIP build.
+      - 'src/util/pup.h'
+      - 'src/util/pup_util.C'
       - 'CMakeLists.txt'
       - 'cmake/**'
       # The reconverse submodule gitlink. Moving the reconverse pin used to
@@ -80,7 +92,15 @@ on:
       # conv-mach files set the link line those jobs are the only gate on.
       - 'src/arch/reconverse-linux-*/**'
       - 'src/ck-core/ckrdmadevice.*'
+      # ckdevicechannel.h includes ckpersistent.h, which declares CkMem and CkPutOpts.
+      - 'src/ck-core/ckpersistent*'
       - 'src/conv-core/conv-rdmadevice.*'
+      # The load balancers' device paths (the memory contract, batched moves,
+      # the device loads) and the migration of device state are compiled only
+      # here.
+      - 'src/ck-ldb/**'
+      - 'src/ck-core/cklocation.*'
+      - 'tests/charm*/load_balancing/**'
       # ckrdma.C routes device (D2D) completions, and xi-Parameter.C emits the
       # sender-side device call, so both can break the device path on their own.
       - 'src/ck-core/ckrdma.*'
@@ -98,6 +118,10 @@ on:
       - 'src/ck-core/init.C'
       - 'src/ck-core/ck.C'
       - 'src/ck-core/ckdyn.*'
+      # The device half of PUP (bytes_device, pup_buffer_device and the device
+      # manifest) compiles only in a CUDA or HIP build.
+      - 'src/util/pup.h'
+      - 'src/util/pup_util.C'
       - 'CMakeLists.txt'
       - 'cmake/**'
       # The reconverse submodule gitlink. Moving the reconverse pin used to
@@ -183,38 +207,25 @@ jobs:
           submodules: true
       # The toolkit download, not the build, is what makes this job's wall
       # time swing (measured 2.1 / 15.2 / 51.0 minutes across three runs of
-      # the same unchanged step). Two fixes: --no-install-recommends skips the
-      # interactive profilers (nsight-compute, nsight-systems,
-      # nvidia-visual-profiler) a build-only job never runs, roughly halving
-      # the download; and caching the .debs takes what remains off the
-      # Actions cache instead of an apt mirror. matrix.target is in the key
-      # on top of the image version because the two legs install different
-      # package sets from different repos, and the arm and x86_64 images can
-      # report the same ImageVersion.
-      - name: cache key inputs
+      # the same unchanged step, and a 60-minute timeout in run 48095130392,
+      # where an AWS-hosted runner's Ubuntu mirror served about 100 KB/s).
+      # Two fixes: --no-install-recommends skips the interactive profilers
+      # (nsight-compute, nsight-systems, nvidia-visual-profiler) a build-only
+      # job never runs, roughly halving the download; and caching the .debs
+      # takes what remains off the Actions cache instead of an apt mirror.
+      #
+      # The key is the list of package versions apt resolves after the
+      # update, so the cache is refreshed exactly when a package it holds
+      # gets a new version (an -updates upload, a new NVIDIA repo release, a
+      # new runner image, or an edit to cuda_pkgs) and not otherwise.
+      # matrix.target is in the key because the two legs install different
+      # package sets from different repos. apt-get update and the NVIDIA
+      # repo setup therefore run here, before the cache is restored.
+      - name: apt sources and cache key
         id: keyinfo
         run: |
-          echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
-          # The package list is part of the key, so editing cuda_pkgs
-          # invalidates the cache by itself. Without this, adding a package
-          # would restore the previous deb set, and the "already downloaded?"
-          # guard in the install step would then skip fetching the new one --
-          # a stale cache that fails at compile time, not at install time.
-          echo "pkgs=$(printf '%s' '${{ matrix.cuda_pkgs }}' | sha1sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
-      - name: cache cuda toolkit packages
-        uses: actions/cache@v5
-        with:
-          path: ~/cuda-debs
-          # Exact key only, no restore-keys: a partial match would restore a
-          # deb set built for a different image or package list, and the
-          # install would fail or silently under-install.
-          key: cuda-debs-${{ matrix.target }}-${{ steps.keyinfo.outputs.image }}-${{ steps.keyinfo.outputs.pkgs }}
-      - name: install dependencies
-        run: |
           set -e
-          # libfabric is reconverse's transport; cmake is its only build path.
           sudo apt-get update
-          sudo apt-get install -y cmake libfabric-dev
           if [ -n "${{ matrix.nvidia_repo }}" ]; then
             # Only reached on the leg whose distro nvcc cannot build at all
             # (see the job comment). The keyring package is what makes the
@@ -224,13 +235,45 @@ jobs:
             sudo dpkg -i /tmp/cuda-keyring.deb
             sudo apt-get update
           fi
+          # A simulated install: one "Inst <pkg> (<version> <release> [<arch>])"
+          # line per package the real install below will fetch.
+          apt-get install -s --no-install-recommends ${{ matrix.cuda_pkgs }} > /tmp/cuda-sim.txt
+          grep '^Inst ' /tmp/cuda-sim.txt > /tmp/cuda-resolved.txt || true
+          cat /tmp/cuda-resolved.txt
+          echo "pkgs=$(sha1sum < /tmp/cuda-resolved.txt | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - name: cache cuda toolkit packages
+        uses: actions/cache@v5
+        with:
+          path: ~/cuda-debs
+          # Exact key only, no restore-keys: a partial match would restore a
+          # deb set for other versions, which apt would ignore and download
+          # again anyway.
+          key: cuda-debs-${{ matrix.target }}-${{ steps.keyinfo.outputs.pkgs }}
+      - name: install dependencies
+        run: |
+          set -e
+          # libfabric is reconverse's transport; cmake is its only build path.
+          sudo apt-get install -y cmake libfabric-dev
+          # ~/cuda-debs is apt's archive directory for this install, so apt
+          # uses every .deb already there whose name, size and hash match the
+          # resolved version and downloads only what is missing. On a cache
+          # hit apt reports "Need to get 0 B/<total> of archives". On a miss
+          # the downloads land in ~/cuda-debs and actions/cache saves them at
+          # the end of the job.
+          #
+          # Do NOT pass the cached files as `apt-get install ~/cuda-debs/*.deb`:
+          # every cache hit before this change still downloaded the full set
+          # (x86_64 "Need to get 2047 MB", arm8 "Need to get 591 MB", e.g. run
+          # 48091775693), because apt fetches an identical version from the
+          # signed repository rather than install the unsigned local file.
           mkdir -p ~/cuda-debs/partial
-          if ! ls ~/cuda-debs/*.deb >/dev/null 2>&1; then
-            sudo apt-get install -y --no-install-recommends -d \
-              -o Dir::Cache::archives="$HOME/cuda-debs" ${{ matrix.cuda_pkgs }}
-            sudo chown -R "$(id -u):$(id -g)" ~/cuda-debs
-          fi
-          sudo apt-get install -y --no-install-recommends ~/cuda-debs/*.deb
+          sudo apt-get install -y --no-install-recommends \
+            -o Dir::Cache::archives="$HOME/cuda-debs" \
+            -o APT::Keep-Downloaded-Packages=true \
+            ${{ matrix.cuda_pkgs }}
+          # apt leaves root-owned files (its lock, partial/) that the
+          # cache-save step, which runs as the runner user, cannot read.
+          sudo chown -R "$(id -u):$(id -g)" ~/cuda-debs
       # find_package(CUDAToolkit) locates nvcc on PATH. /usr/bin is already
       # there, so this is a no-op on x86_64 and the whole point on arm8.
       - name: put the cuda toolkit on PATH
@@ -289,6 +332,12 @@ jobs:
         run: |
           make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/gpumigrate \
             OPTS="-g"
+      - name: memcontract compiles
+        # The memory contract's verifier and batch planner, which only a GPU
+        # build compiles; running it needs a device.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/load_balancing/memcontract \
+            OPTS="-g"
       - name: charm4py libcharm.so link line
         # charmc links libcharm.so under -whole-archive, so a static CUDA
         # runtime on its link line leaves the library unloadable.
@@ -305,3 +354,9 @@ jobs:
             echo "::error::libcharm.so has an undefined CUDA device-runtime symbol and cannot be loaded"
             exit 1
           fi
+      - name: migmanifest compiles
+        # pup_buffer_device, the device manifest and hapiFreeMigratable: the
+        # staged migration's arena receive.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/migmanifest \
+            OPTS="-g"

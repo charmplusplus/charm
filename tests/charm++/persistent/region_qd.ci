@@ -1,0 +1,22 @@
+mainmodule region_qd {
+  readonly CProxy_Main mainProxy;
+  readonly int nElems;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void event();
+    entry void quiet();
+  };
+
+  array [1D] Q {
+    entry Q(int mode);
+    entry void takeTarget(int slot, int owner, CkTarget t);
+    entry void go();
+    entry void putLate();
+    entry void action(CkDataMsg *m);
+    entry void busy();
+    entry void destroyNow();
+    entry void check();
+    entry void destroyed();
+  };
+};

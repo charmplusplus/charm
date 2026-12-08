@@ -4,6 +4,7 @@
 class CkArray;//Array manager
 class CkLocMgr;//Location manager
 class CkMigratable;//Migratable object
+struct CkPersistentObj;//ckpersistent-impl.h
 
 /**
  * A CkLocRec is our local representation of an array element.
@@ -38,7 +39,10 @@ public:
   void destroy(void); //User called destructor
   ~CkLocRec();
 
-#if CMK_CUDA || CMK_HIP
+  // The element's regions, counters and targets (ckpersistent.C), or null.
+  CkPersistentObj *persistent = nullptr;
+
+#if CMK_GPU
   // Device-channel work that keeps this element in place (ckdevicechannel.C):
   // its puts whose sources the runtime has not finished reading, reads into
   // its receive buffers, and closings of its channels that their senders have
@@ -51,6 +55,16 @@ public:
   // The deferred move, from the scheduler: taken now if the element may
   // migrate, else left for its next safe point, as recvMigrate does.
   void resumeDeferredMigration(int toPe);
+
+  // The serialized device size the load balancer last recorded for this
+  // element (setGPUPupSize): what a move of it will stage.
+  size_t lbGpuPupSize = 0;
+  // Under +gpupool, the payload block a move the balancer ordered owes the
+  // device pool until emigrate packs it: counted in the floor of owed packs
+  // of its device (pendingPackDevice), which the migration admission check
+  // keeps free.
+  size_t pendingPackBytes = 0;
+  int pendingPackDevice = 0;
 #endif
 
   /** Invoke the given entry method on this element.
@@ -116,11 +130,20 @@ public:
   int lbOrderedTo = -1;
   bool lbOrderedAsync = false;
   int lbOrderedBy = -1;  // the ordering balancer's index in LBManager
+  // The ordered move will not be made and the element stays here: the balancer
+  // is told as for an element destroyed first.
+  void dropOrderedMove(const char* why);
+#if CMK_GPU
+  // Set by checkBufferedMigration: the move emigrate is making is a balancer's
+  // move buffered until the element's safe point, which it drops if the device
+  // has no room for its staging copy.
+  bool lbMoveAtSafePoint = false;
+#endif
   // A move a balancer ordered, joined with waitForMigration, that is still
   // waiting for this element's device-channel work (CkLocMgr::emigrate).
   bool orderedMoveWaiting() const
   {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
     return pendingMigrateTo != -1 && lbOrderedTo >= 0 && !lbOrderedAsync;
 #else
     return false;
