@@ -17,8 +17,8 @@
  *
  * With +LBEvacuateOnly, a step in which some PE is unavailable only moves the
  * objects off the unavailable PEs, heaviest first, each to the least loaded
- * available PE (where device time binds, the least loaded PE of the lightest
- * GPU group); the other objects stay. The flag is per process
+ * available PE (where device time binds, the lightest GPU group's PE with the
+ * least host time); the other objects stay. The flag is per process
  * (_lb_args.evacuateOnly()) and must be set in every process. An availability
  * vector written during a step takes effect at the next step.
  *
