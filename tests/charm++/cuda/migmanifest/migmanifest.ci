@@ -11,6 +11,8 @@ mainmodule migmanifest {
   readonly int rebuild;
   readonly CProxy_ChanSender chanSenderProxy;
   readonly CProxy_RebuildCtl rebuildProxy;
+  readonly int useWindow;
+  readonly CProxy_WinRecv winRecvProxy;
 
   mainchare Main {
     entry Main(CkArgMsg*);
@@ -25,6 +27,8 @@ mainmodule migmanifest {
     entry void putBackQuiet();
     entry void decided(int index, int pe, int orderedTo);
     entry void quiet();
+    entry [reductiontarget] void winDeferred();
+    entry [reductiontarget] void winCounted(int n);
     entry void rebuildDone();
     entry [reductiontarget] void present(int n);
     entry void done(int index, int pe, int ok, int moved);
@@ -40,6 +44,8 @@ mainmodule migmanifest {
     entry void openThenClose();
     entry void closeAgain();
     entry void awaitPutBack();
+    entry void winTake(CkChannel ch);
+    entry void winSecond();
     entry void verify();
     entry void arrived(CkDataMsg* m);
     entry void rebuildLeave();
@@ -72,9 +78,17 @@ mainmodule migmanifest {
     entry void arrived(int index, int pe, int heldThen, int freesThen);
   };
 
+  group WinRecv {
+    entry WinRecv();
+    entry void arrived(CkDataMsg* m);
+    entry void releaseAll();
+  };
+
   group Probe {
     entry Probe();
     entry void count();
+    entry void winPoll();
+    entry void winCount();
   };
 
   group FirstPeMap : CkArrayMap {

@@ -118,14 +118,32 @@
 // put-back that left the mark closes every later resolve again, 4 per move.
 // Then the windows open, each move is made at that safe point, and every
 // element must end on the PE its move was ordered to. Main also starts
-// quiescence detection when PE 1 is released: the acks and the kicks they
-// post (CkLocRec::noteChannelWorkDone) are counted, so at quiescence no
-// element may still have a migration waiting for channel work or its kick
-// queued (CkLocRec::pendingMigrateTo, resumePosted).
+// quiescence detection when PE 1 is released: at quiescence no element may
+// still have a migration deferred for channel work (pendingMigrateTo), which
+// channel work that quiescence detection does not count would leave set. The
+// same check reads resumePosted (the kick queued), which in the default
+// order never shows there: the kick runs before quiescence can be detected.
 //
-// In every mode an element that migrates after its ResumeFromSync ran on the
-// PE it is leaving, before it joined another step, fails the run
-// (ckAboutToMigrate): a balancer's step is handed back where the element lands.
+// An element that migrates from the PE its ResumeFromSync ran on, before it
+// joins another step, fails the run (ckAboutToMigrate): a balancer's step is
+// handed back where the element lands. Only an element that joined with a
+// blocking AtSync() can meet this (the balancer modes, -dropmove's second
+// step); -dropmove's first step joins with AtSyncStart(0).
+//
+// -window 1 (with a balancer, alone): a check inside the window between the
+// post of the kick that drives a deferred migration and the kick itself.
+// WinRecv's branch on PE 1 owns one channel per element. Each element puts
+// once into its channel, which WinRecv keeps unreleased, and from that put's
+// source-done puts again: the second put waits for the credit, and holds the
+// element in place. The element joins the step with AtSync(), and RotateLB's
+// move of it is deferred (CkLocRec::pendingMigrateTo). Once every element's
+// move is, WinRecv releases the first puts; each second put is issued, and its
+// source-done runs CkLocRec::noteChannelWorkDone, which posts the kick, and
+// then the put's done callback, a C function called inline on the same PE
+// (winCheckFn). There the element's ordered migration must still count as
+// waiting (CkLocRec::orderedMoveWaiting), or the PE's resume could hand the
+// step back to the element on the PE it is leaving. Every element must reach
+// the check, and the run then ends as the balancer modes do. One step.
 //
 // -rebuild 1 (+gpupool, two processes with one PE and one GPU each, -leave MB
 // with MB < 64): elements whose pup carries no device bytes, so each move only
@@ -156,6 +174,7 @@
 #include "cklocrec.h"
 #include "hapi.h"
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -172,6 +191,8 @@
 /*readonly*/ int rebuild;
 /*readonly*/ CProxy_ChanSender chanSenderProxy;
 /*readonly*/ CProxy_RebuildCtl rebuildProxy;
+/*readonly*/ int useWindow;
+/*readonly*/ CProxy_WinRecv winRecvProxy;
 
 // -rebuild: each element's block, the elements that stay on PE 0 (0..3), and
 // the two that move there from PE 1 (4, then 5).
@@ -201,6 +222,22 @@ static void sendLater(void* arg, double) {
 }
 
 static int deferredHere();   // -putback: defined after Elem
+static void winCheckFn(void* param, void* msg);   // -window: defined after Elem
+
+// -window: the size of each element's channel and puts, and, per PE (PEs are
+// threads), the source buffer and stream every element there puts from and
+// the second puts whose source-done ran the check.
+static const size_t kWinBytes = (size_t)64 << 10;
+static thread_local unsigned char* winSrc = nullptr;
+static thread_local hapiStream_t winStream = nullptr;
+static thread_local int winSeen = 0;
+static void winSource() {
+  if (winSrc != nullptr) return;
+  hapiCheck(hapiMalloc((void**)&winSrc, kWinBytes));
+  hapiCheck(hapiMemset(winSrc, 0x5a, kWinBytes));
+  hapiCheck(hapiStreamCreate(&winStream));
+  hapiCheck(hapiDeviceSynchronize());
+}
 
 class Main : public CBase_Main {
   CProxy_Ballast ballast;
@@ -232,6 +269,7 @@ class Main : public CBase_Main {
     useChan = 0;
     putBack = 0;
     rebuild = 0;
+    useWindow = 0;
     int roundsArg = -1;
     for (int i = 1; i + 1 < m->argc; i += 2) {
       if (!strcmp(m->argv[i], "-n")) nElems = atoi(m->argv[i + 1]);
@@ -247,6 +285,7 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[i], "-chan")) useChan = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-putback")) putBack = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-rebuild")) rebuild = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-window")) useWindow = atoi(m->argv[i + 1]);
     }
     delete m;
     if (rebuild) {
@@ -306,6 +345,13 @@ class Main : public CBase_Main {
     if (putBack && CkNodeOf(0) != CkNodeOf(1))
       CkAbort("migmanifest: -putback needs PE 0 and PE 1 in one process; PE 1 waits for "
               "PE 0's signal in process memory");
+    if (useWindow) {
+      if (useMigrateMe || dropMove || useChan || rebuild || leaveMB > 0 || roundsArg >= 0)
+        CkAbort("migmanifest: -window 1 runs alone, with a balancer, for one step");
+      if (CkNumPes() < 2)
+        CkAbort("migmanifest: -window needs 2 or more PEs; WinRecv owns the channels on PE 1");
+      rounds = 1;
+    }
     if (roundLimit > 0 && !useMigrateMe)
       CkAbort("migmanifest: -roundlimit needs -migrateme 1; it bounds the rounds of "
               "-migrateme moves");
@@ -354,7 +400,8 @@ class Main : public CBase_Main {
       elemsProxy = CProxy_Elem::ckNew(nElems);
     }
     if (leaveMB > 0) ballast = CProxy_Ballast::ckNew();
-    if (useMigrateMe || dropMove) probe = CProxy_Probe::ckNew();
+    if (useMigrateMe || dropMove || useWindow) probe = CProxy_Probe::ckNew();
+    if (useWindow) winRecvProxy = CProxy_WinRecv::ckNew();   // sends each element its channel
   }
 
   // Every element is constructed, its device buffers allocated; pes[i] is
@@ -362,6 +409,10 @@ class Main : public CBase_Main {
   void built(int n, int* pes) {
     if (n != nElems) CkAbort("migmanifest: built reported %d PEs for %d elements", n, nElems);
     elemPe.assign(pes, pes + n);
+    if (useWindow) {   // each element starts when its channel comes (Elem::winTake)
+      probe.winPoll();
+      return;
+    }
     if (dropMove) {
       for (int i = 0; i < n; i++)
         if (pes[i] != 0)
@@ -475,9 +526,10 @@ class Main : public CBase_Main {
     putBackGo.store(1, std::memory_order_release);
   }
 
-  // -putback: quiescence after PE 1 was released to ack the closings. The acks
-  // and the kicks they post are counted, so no element may still have a
-  // migration waiting for channel work or its kick queued.
+  // -putback: quiescence after PE 1 was released to ack the closings. No
+  // element may still have a migration deferred for channel work, as channel
+  // work that quiescence detection does not count would leave it; the kick
+  // (resumePosted) runs before quiescence in the default order.
   void putBackQuiet() {
     const int n = deferredHere();
     if (n > 0)
@@ -582,6 +634,19 @@ class Main : public CBase_Main {
 
   void quiet() { probe.count(); }
 
+  // -window: every element's move is deferred for its queued second put.
+  void winDeferred() { winRecvProxy[1].releaseAll(); }
+
+  // -window: the second puts whose source-done ran the check, on all PEs.
+  void winCounted(int n) {
+    if (n != nElems)
+      CkAbort("migmanifest: -window: %d of %d elements reached the check inside the window", n,
+              nElems);
+    CkPrintf("TEST PASSED (-window: %d moves; in each element's window between the kick's post "
+             "and the kick, its ordered migration counted as waiting)\n", moves);
+    CkExit();
+  }
+
   // -rebuild: both movers rebuilt their blocks in ckJustMigrated, in order.
   void rebuildDone() {
     CkPrintf("TEST PASSED (-rebuild: elements %d and %d each allocated their %zu MB again in "
@@ -649,6 +714,10 @@ class Main : public CBase_Main {
     // step's balancer has moves to make; none means it did not run one.
     if (dropMove && leaveMB > 0 && moves == dropMade)
       CkAbort("migmanifest: -dropmove: the step after the drops moved no element off PE 0");
+    if (useWindow) {
+      probe.winCount();   // winCounted prints the result
+      return;
+    }
     if (dropMove)
       CkPrintf("TEST PASSED (-dropmove: %d moves ordered, %d made%s, %d dropped; every element "
                "present, device bytes intact; the next step made %d moves)\n", ordered,
@@ -771,6 +840,7 @@ class Elem : public CBase_Elem {
   unsigned char* d_r = nullptr;   // -rebuild: not pupped; allocated again in ckJustMigrated
   size_t na = 0, nb = 0, nc = 0;
   CkChannel my_ch;                // -chan
+  CkChannel win_ch;               // -window: the sending copy; not pupped
   int step = 0;
   int lastPe = -1;
   int resumedOn = -1;   // PE of the last ResumeFromSync, until the next join; not pupped
@@ -1008,6 +1078,26 @@ class Elem : public CBase_Elem {
     awaitPutBack();
   }
 
+  // -window: the first put, which WinRecv keeps unreleased; its source-done
+  // makes the second.
+  void winTake(CkChannel ch) {
+    win_ch = ch;
+    winSource();
+    CkPut(win_ch, winSrc, kWinBytes,
+          CkPutOpts().stream(winStream).tag(1)
+              .done(CkCallback(CkIndex_Elem::winSecond(), thisProxy[thisIndex])));
+  }
+
+  // -window: the second put waits for the first one's credit, so the move the
+  // step orders is deferred; its done callback runs the check (winCheckFn).
+  void winSecond() {
+    CkPut(win_ch, winSrc, kWinBytes,
+          CkPutOpts().stream(winStream).tag(2)
+              .done(CkCallback(winCheckFn, (void*)(intptr_t)thisIndex)));
+    resumedOn = -1;
+    AtSync();
+  }
+
   // -putback: polls until the move waits for no channel work and its kick has
   // run, then reports: the ack has come, and the kick found the window closed.
   void awaitPutBack() {
@@ -1063,6 +1153,74 @@ static int deferredHere() {
   }
   return n;
 }
+
+// -window: the second put's source-done, called inline on the element's PE
+// right after CkChannel::onSrcDone, whose CkLocRec::noteChannelWorkDone has
+// just posted the kick that drives the element's deferred migration.
+static void winCheckFn(void* param, void*) {
+  const int i = (int)(intptr_t)param;
+  Elem* e = elemsProxy[i].ckLocal();
+  if (e == nullptr)
+    CkAbort("migmanifest: -window: element %d is not on PE %d at its second put's source-done; "
+            "its migration must wait for that put", i, CkMyPe());
+  const CkLocRec* rec = e->getCkLocRec();
+  if (rec->lbOrderedTo < 0 || rec->lbOrderedAsync || rec->outstandingChannelWork != 0)
+    CkAbort("migmanifest: -window: element %d is not in the window at its second put's "
+            "source-done (ordered to PE %d, async %d, channel work %d)", i, rec->lbOrderedTo,
+            (int)rec->lbOrderedAsync, rec->outstandingChannelWork);
+  if (!rec->orderedMoveWaiting())
+    CkAbort("migmanifest: -window: element %d's ordered migration, deferred for its channel "
+            "work, does not count as waiting once the kick that drives it is posted: the "
+            "resume of PE %d could hand the step back to it there", i, CkMyPe());
+  winSeen++;
+}
+
+// -window: the receiving side, on PE 1: one channel per element. Each first
+// put is kept unreleased until releaseAll, so the second put waits for its
+// credit; every later put is released at once. The channel's index is the
+// callback's reference number.
+class WinRecv : public CBase_WinRecv {
+  std::vector<CkChannel> chans;   // sized once: an owner registers its own address
+  std::vector<int> held;
+  unsigned char* buf = nullptr;
+  bool releasing = false;
+
+ public:
+  WinRecv() {
+    if (CkMyPe() != 1) return;
+    chans.resize(nElems);
+    held.assign(nElems, 0);
+    hapiCheck(hapiMalloc((void**)&buf, kWinBytes * nElems));
+    int dev = 0;
+    hapiCheck(hapiGetDevice(&dev));
+    for (int i = 0; i < nElems; i++) {
+      CkCallback cb(CkIndex_WinRecv::arrived(NULL), thisProxy[1]);
+      cb.setRefnum(i);
+      chans[i] = CkChannel(buf + i * kWinBytes, kWinBytes, CkMem::Device, dev, cb);
+      elemsProxy[i].winTake(chans[i]);
+    }
+  }
+
+  void arrived(CkDataMsg* m) {
+    const int i = (int)CkGetRefNum(m);
+    const CkChannelEvent* e = chans[i].event(m);
+    delete m;
+    if (e == NULL) return;   // an attach or an announce, handled by the runtime
+    if (releasing)
+      chans[i].release();
+    else
+      held[i] = 1;
+  }
+
+  void releaseAll() {
+    releasing = true;
+    for (int i = 0; i < nElems; i++)
+      if (held[i]) {
+        held[i] = 0;
+        chans[i].release();
+      }
+  }
+};
 
 // -leave: one branch per PE, called in PE order from PE 0. The ballast is the
 // vendor's allocation (hapiMallocRaw), outside the device pool. takePool
@@ -1265,6 +1423,29 @@ class Probe : public CBase_Probe {
     int n = (int)elemsProxy.numLocalElements();
     contribute(sizeof(int), &n, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, present), mainProxy));
+  }
+
+  // -window: polls until the move of every element on this PE is deferred.
+  void winPoll() {
+    int local = 0, deferred = 0;
+    for (int i = 0; i < nElems; i++) {
+      Elem* e = elemsProxy[i].ckLocal();
+      if (e == nullptr) continue;
+      local++;
+      deferred += (e->getCkLocRec()->pendingMigrateTo != -1);
+    }
+    if (deferred < local) {
+      CcdCallFnAfter(sendLater, new CkCallback(CkIndex_Probe::winPoll(), thisProxy[CkMyPe()]),
+                     1);
+      return;
+    }
+    contribute(CkCallback(CkReductionTarget(Main, winDeferred), mainProxy));
+  }
+
+  void winCount() {
+    int n = winSeen;
+    contribute(sizeof(int), &n, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, winCounted), mainProxy));
   }
 };
 
