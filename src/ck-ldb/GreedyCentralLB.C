@@ -154,14 +154,6 @@ void GreedyCentralLB::work(LDStats* stats)
       }
     }
 
-    // Reverse map: real PE -> index in gpuGroups
-    std::unordered_map<int, int> peToGroupIdx;
-    for (int gi = 0; gi < (int)gpuGroups.size(); gi++) {
-      for (int pidx : gpuGroups[gi].pe_indices) {
-        peToGroupIdx[procs[pidx].getProcId()] = gi;
-      }
-    }
-
     if (_lb_args.debug() > 1) {
       CkPrintf("[%d] GreedyCentralLB: %d GPU group(s), %d available PEs, %d migratable objs\n",
                CkMyPe(), (int)gpuGroups.size(), (int)procs.size(), (int)objs.size());
@@ -170,11 +162,8 @@ void GreedyCentralLB::work(LDStats* stats)
                  (unsigned long long)g.gpu_id, (int)g.pe_indices.size(), g.totalLoad);
     }
 
-    // Greedy with locality preference:
-    // For each object (heaviest first), find the lightest GPU group.
-    // If the object's current GPU group has comparable load, keep it there.
-    // Within the chosen group, prefer the object's current PE if it belongs
-    // to that group; otherwise pick the lightest PE.
+    // Each object (heaviest first) goes to the lightest GPU group, and within
+    // it to the least loaded PE, wherever the object is now.
     for (obj = 0; obj < (int)objs.size(); obj++) {
       const int from_pe = objs[obj].getCurrentPe();
       const int id = objs[obj].getVertexId();
@@ -187,38 +176,15 @@ void GreedyCentralLB::work(LDStats* stats)
         if (gpuGroups[gi].totalLoad < gpuGroups[lightest_gi].totalLoad)
           lightest_gi = gi;
       }
+      GPUGroup &g = gpuGroups[lightest_gi];
 
-      // Check if object's current group is close enough to the lightest
-      int chosen_gi = lightest_gi;
-      auto curIt = peToGroupIdx.find(from_pe);
-      if (curIt != peToGroupIdx.end()) {
-        int cur_gi = curIt->second;
-        if (gpuGroups[cur_gi].totalLoad <= gpuGroups[lightest_gi].totalLoad + 0.01) {
-          chosen_gi = cur_gi;  // stay on current GPU
-        }
-      }
-      GPUGroup &g = gpuGroups[chosen_gi];
-
-      // Within the chosen group, prefer the current PE if it belongs here
-      int best_idx = -1;
-      if (chosen_gi == (curIt != peToGroupIdx.end() ? curIt->second : -1)) {
-        for (int k = 0; k < (int)g.pe_indices.size(); k++) {
-          if (procs[g.pe_indices[k]].getProcId() == from_pe) {
-            best_idx = g.pe_indices[k];
-            break;
-          }
-        }
-      }
-      if (best_idx < 0) {
-        // Pick the lightest PE in the group
-        best_idx = g.pe_indices[0];
-        double best_load = procs[best_idx].getTotalLoad();
-        for (int k = 1; k < (int)g.pe_indices.size(); k++) {
-          double pl = procs[g.pe_indices[k]].getTotalLoad();
-          if (pl < best_load) {
-            best_load = pl;
-            best_idx = g.pe_indices[k];
-          }
+      int best_idx = g.pe_indices[0];
+      double best_load = procs[best_idx].getTotalLoad();
+      for (int k = 1; k < (int)g.pe_indices.size(); k++) {
+        double pl = procs[g.pe_indices[k]].getTotalLoad();
+        if (pl < best_load) {
+          best_load = pl;
+          best_idx = g.pe_indices[k];
         }
       }
 
