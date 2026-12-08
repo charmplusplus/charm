@@ -3232,7 +3232,9 @@ moved off them (a non-migratable object on such a PE is an error).
   for the search over parameter pairs, one per PE. In the search,
   ``+LBPercentMovesAllowed p`` prefers the candidates that move at most
   ``p`` percent of the migratable objects, and takes the one that moves
-  fewest when none does. (``+balancer GreedyRefineCentralLB``)
+  fewest when none does. The search replicates the load statistics on
+  every PE, so it suits runs of up to a few hundred PEs.
+  (``+balancer GreedyRefineCentralLB``)
 
 The following centralized balancer targets GPU applications, and is
 available on CUDA builds only:
@@ -3682,7 +3684,8 @@ The detailed APIs of these two methods are described as follows:
    the destination has already resumed the step. TreeLB, the default
    balancer, does not support such arrivals and stops with an error; use
    a balancer derived from CentralLB, given with *+balancer*: MetisLB,
-   RecBipartLB or GreedyRefineCentralGPULB in the default build. The
+   RecBipartLB, GreedyCentralLB, GreedyRefineCentralLB or
+   GreedyRefineCentralGPULB in the default build. The
    names GreedyLB, GreedyRefineLB, RefineLB, RandCentLB, DummyLB and
    RotateLB select strategies of TreeLB, not CentralLB balancers.
 
