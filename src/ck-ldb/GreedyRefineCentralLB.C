@@ -397,18 +397,25 @@ static void getGreedyRefineParams(int rank, float &A, float &B) {
     return;
   }
   rank--;
-  // With fewer PEs than (A,B) pairs, stride over the grid so that the PEs
-  // there are cover all of it rather than its first pairs.
-  const int totalCombos = Avals_len * Bvals_len;
-  const int sweepPEs    = std::max(1, CkNumPes() - 1);
-  const int stride      = (sweepPEs >= totalCombos) ? 1 : std::max(1, totalCombos / sweepPEs);
-  const int idx = rank * stride;
-  if (idx >= totalCombos) {
+  // The other PEs take distinct (A,B) pairs of an nA x nB subgrid, spaced
+  // evenly in each dimension, with nA = min(Avals_len, PEs) and nB =
+  // min(Bvals_len, PEs). Candidate k takes A column k % nA and B row
+  // (k + k / lcm(nA,nB)) % nB, so that the first max(nA,nB) candidates
+  // already cover every chosen A and every chosen B. A runs from the loosest
+  // down, so that up to 15 PEs no candidate repeats PE 0's pair.
+  const int sweepPEs = std::max(1, CkNumPes() - 1);
+  const int nA = std::min(Avals_len, sweepPEs);
+  const int nB = std::min(Bvals_len, sweepPEs);
+  if (rank >= nA * nB) {
     A = B = -1;
-  } else {
-    A = Avals[idx / Bvals_len];
-    B = Bvals[idx % Bvals_len];
+    return;
   }
+  int g = nA, h = nB;  // g = gcd(nA, nB)
+  while (h) { const int t = g % h; g = h; h = t; }
+  const int a = rank % nA;
+  const int b = (rank + rank / (nA / g * nB)) % nB;
+  A = Avals[(nA == 1) ? 0 : (Avals_len - 1) - a * (Avals_len - 1) / (nA - 1)];
+  B = Bvals[(nB == 1) ? 0 : b * (Bvals_len - 1) / (nB - 1)];
 }
 
 void GreedyRefineCentralLB::sendSolution(double maxLoad, int migrations)
