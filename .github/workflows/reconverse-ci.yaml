@@ -143,6 +143,7 @@ env:
     tests/charm++/bcast_zcpup
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority
+    tests/util/rangeheap
     tests/charm++/persistent
     examples/charm++/user-driven-interop
     examples/charm++/hello/local
