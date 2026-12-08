@@ -63,7 +63,7 @@ public:
     Q.push_back(NULL);  // first element of the array is NULL
   }
 
-  void addProcessors(std::vector<GreedyRefineCentralLB::GProc> &procs, bool bgLoadZero, bool insert=true) {
+  void addProcessors(std::vector<GreedyRefineCentralLB::GProc> &procs, bool insert=true) {
     for (int i=0; i < procs.size(); i++) {
       GreedyRefineCentralLB::GProc &p = procs[i];
       if (p.available) {
@@ -74,7 +74,7 @@ public:
         }
       }
     }
-    if (!bgLoadZero) buildMinHeap();
+    buildMinHeap();
   }
 
   inline GreedyRefineCentralLB::GProc *top() const {
@@ -348,7 +348,7 @@ double GreedyRefineCentralLB::fillData(LDStats *stats,
     }
   }
 
-  procHeap.addProcessors(procs, (maxBGLoad <= 0.001), true);
+  procHeap.addProcessors(procs, true);
 
   // ---- print some stats ----
   if ((_lb_args.debug() > 1) && (!concurrent || (CkMyPe() == cur_ld_balancer))) {
@@ -547,7 +547,7 @@ void GreedyRefineCentralLB::work(LDStats *stats)
         gpuGroups[gi].load += procs[pe].bgload;
     }
     // Also reset per-PE loads in procHeap to bgload
-    procHeap.addProcessors(procs, (maxLoad <= 0.001), false);
+    procHeap.addProcessors(procs, false);
 
     // The objective is the largest group load, including a group that
     // receives no object: start from the largest group background.
@@ -639,7 +639,7 @@ void GreedyRefineCentralLB::work(LDStats *stats)
     if (B > 0) {
       M = greedyLB(pobjs, procHeap, stats);
       greedyMaxLoad = M;
-      procHeap.addProcessors(procs, (maxLoad <= 0.001), false);
+      procHeap.addProcessors(procs, false);
     }
 
     M *= A;
