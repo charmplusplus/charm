@@ -616,7 +616,7 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       if (bestPe != obj->oldPE) {
         nmoves++;
         stats->to_proc[obj->id] = bestPe;
-        if (_lb_args.debug() > 2)
+        if ((_lb_args.debug() > 2) && (!concurrent || (CkMyPe() == cur_ld_balancer)))
           CkPrintf("[%d] Migrating obj %d: PE %d -> PE %d (group %d, objLoad=%.6f, groupLoad=%.6f)\n",
                    CkMyPe(), obj->id, obj->oldPE, bestPe, chosen_gi, obj_load, g.load);
       }
@@ -657,7 +657,7 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       if (p->id != obj->oldPE) {
         nmoves++;
         stats->to_proc[obj->id] = p->id;
-        if (_lb_args.debug() > 2) {
+        if ((_lb_args.debug() > 2) && (!concurrent || (CkMyPe() == cur_ld_balancer))) {
           CkPrintf("[%d] Migrating obj %d: PE %d -> PE %d (objLoad=%.6f, destPELoad=%.6f)\n",
                    CkMyPe(), obj->id, obj->oldPE, p->id, obj->load, p->load);
         }
