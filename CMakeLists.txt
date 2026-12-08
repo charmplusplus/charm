@@ -825,6 +825,59 @@ if(BUILD_CUDA OR BUILD_HIP)
     add_dependencies(hybridapi ci-generated)
     target_include_directories(hybridapi PRIVATE "${ROCM_PATH}/include")
 
+    # Per-object device time for the load balancers comes from rocprofiler-sdk
+    # kernel-dispatch tracing (hapi_impl.cpp, HAPI_ROCPROF_LB). The check
+    # compiles the calls hapi makes, so a ROCm without them (before 6.2) or
+    # without the hsakmt headers rocprofiler-sdk includes builds without it.
+    find_path(ROCPROFILER_SDK_INCLUDE_DIR rocprofiler-sdk/rocprofiler.h
+      HINTS "${ROCM_PATH}/include" NO_DEFAULT_PATH)
+    find_library(ROCPROFILER_SDK_LIBRARY rocprofiler-sdk
+      HINTS "${ROCM_PATH}/lib" "${ROCM_PATH}/lib64" NO_DEFAULT_PATH)
+    set(HAPI_ROCPROF_LB OFF)
+    if(ROCPROFILER_SDK_INCLUDE_DIR AND ROCPROFILER_SDK_LIBRARY)
+      include(CheckCXXSourceCompiles)
+      set(CMAKE_REQUIRED_INCLUDES "${ROCPROFILER_SDK_INCLUDE_DIR}")
+      set(CMAKE_REQUIRED_DEFINITIONS -D__HIP_PLATFORM_AMD__)
+      set(CMAKE_REQUIRED_LIBRARIES "${ROCPROFILER_SDK_LIBRARY}")
+      check_cxx_source_compiles("
+        #include <rocprofiler-sdk/registration.h>
+        #include <rocprofiler-sdk/rocprofiler.h>
+        static rocprofiler_tool_configure_result_t* cfg(uint32_t, const char*, uint32_t,
+                                                        rocprofiler_client_id_t*) { return 0; }
+        int main() {
+          rocprofiler_buffer_tracing_kernel_dispatch_record_t r{};
+          rocprofiler_callback_tracing_code_object_kernel_symbol_register_data_t k{};
+          rocprofiler_agent_v0_t a{};
+          rocprofiler_user_data_t v{};
+          rocprofiler_thread_id_t t = 0;
+          (void)(r.correlation_id.external.value + r.dispatch_info.grid_size.x +
+                 r.dispatch_info.group_segment_size + k.arch_vgpr_count + a.location_id + a.domain);
+          (void)rocprofiler_get_thread_id(&t);
+          (void)rocprofiler_push_external_correlation_id(ROCPROFILER_CONTEXT_NONE, t, v);
+          (void)rocprofiler_pop_external_correlation_id(ROCPROFILER_CONTEXT_NONE, t, &v);
+          rocprofiler_buffer_id_t b{};
+          (void)rocprofiler_flush_buffer(b);
+          return rocprofiler_force_configure(&cfg);
+        }" HAPI_ROCPROF_API_OK)
+      unset(CMAKE_REQUIRED_INCLUDES)
+      unset(CMAKE_REQUIRED_DEFINITIONS)
+      unset(CMAKE_REQUIRED_LIBRARIES)
+      if(HAPI_ROCPROF_API_OK)
+        set(HAPI_ROCPROF_LB ON)
+      endif()
+    endif()
+    if(HAPI_ROCPROF_LB)
+      message(STATUS "Found rocprofiler-sdk: ${ROCPROFILER_SDK_LIBRARY}")
+      # Only hybridapi's code depends on it; applications link the library
+      # (conv-mach-opt.sh, below).
+      target_compile_definitions(hybridapi PRIVATE HAPI_ROCPROF_LB)
+      target_include_directories(hybridapi PRIVATE "${ROCPROFILER_SDK_INCLUDE_DIR}")
+      target_link_libraries(hybridapi ${ROCPROFILER_SDK_LIBRARY})
+    else()
+      message(WARNING "rocprofiler-sdk (ROCm 6.2 or later) not found in ${ROCM_PATH}: "
+                      "GPU load balancing will not measure per-object device time.")
+    endif()
+
     if(TRACING)
       target_compile_definitions(hybridapi PRIVATE HAPI_TRACE)
     endif()
@@ -1167,6 +1220,12 @@ endforeach()
 if(CRAYPE)   # conv-mach-craype has only a .sh file
     file(APPEND ${optfile_sh} ". ${CMAKE_BINARY_DIR}/include/conv-mach-craype.sh\n")
     set(opts_enabled "${opts_enabled}CRAYPE ")
+endif()
+if(BUILD_HIP AND HAPI_ROCPROF_LB)
+    # libhybridapi calls rocprofiler-sdk (per-object device time), so every
+    # application links it; after conv-mach-hip.sh's -lhybridapi.
+    get_filename_component(rocprof_libdir "${ROCPROFILER_SDK_LIBRARY}" DIRECTORY)
+    file(APPEND ${optfile_sh} "CMK_LIBS=\"$CMK_LIBS -L${rocprof_libdir} -lrocprofiler-sdk\"\n")
 endif()
 # Options that need no .h/.sh additions
 foreach(opt TRACING TRACING_COMMTHREAD ERROR_CHECKING LBUSERDATA QLOGIC

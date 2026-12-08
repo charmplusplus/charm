@@ -19,3 +19,5 @@ fi
 CMK_INCDIR="-I$CMK_ROCM_PATH/include $CMK_INCDIR "
 CMK_LIBDIR="-L$CMK_ROCM_LIBDIR $CMK_LIBDIR "
 CMK_LIBS="-lhybridapi -lamdhip64 $CMK_LIBS "
+# When the build found rocprofiler-sdk (per-object GPU time for load
+# balancing), conv-mach-opt.sh adds -lrocprofiler-sdk after this file.

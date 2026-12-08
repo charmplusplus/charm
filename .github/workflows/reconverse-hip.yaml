@@ -103,7 +103,9 @@ jobs:
             # device bitcode libraries the kernels compile against, and the
             # hsa-runtime64 and amd_comgr CMake packages LCI and hip-config
             # look for. rocm-cmake for ROCm's own CMake modules.
-            rocm_pkgs: 'hipcc hip-dev hip-runtime-amd rocm-llvm rocm-device-libs hsa-rocr-dev comgr rocm-cmake'
+            # rocprofiler-sdk for the per-object device time the GPU-aware
+            # load balancers read (hapi, HAPI_ROCPROF_LB).
+            rocm_pkgs: 'hipcc hip-dev hip-runtime-amd rocm-llvm rocm-device-libs hsa-rocr-dev comgr rocm-cmake rocprofiler-sdk'
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -186,6 +188,10 @@ jobs:
           ./build AMPI ${{ matrix.target }} amd -j4 -g 2>&1 | tee build.log
           test -f $d/lib/libhybridapi.a ||
             { echo "::error::$d/lib/libhybridapi.a is missing"; exit 1; }
+          # The build found rocprofiler-sdk: without it per-object device time
+          # compiles out and every object's GPU load reads 0.
+          grep -q -- '-lrocprofiler-sdk' $d/include/conv-mach-opt.sh ||
+            { echo "::error::the build did not find rocprofiler-sdk (no -lrocprofiler-sdk in conv-mach-opt.sh)"; grep -n -i rocprofiler build.log || true; exit 1; }
           # charmxi must see CMK_GPU on a HIP build (cmake/ci-files.cmake), or
           # device migration compiles out.
           grep -q immigrateGPU $d/include/CkLocation.decl.h ||
