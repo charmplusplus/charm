@@ -3211,6 +3211,29 @@ infrastructure:
   options to point to the include and library directories used,
   respectively. (``+balancer ScotchLB``)
 
+The following centralized greedy balancers use the CentralLB
+infrastructure as well. Each balances the load dimension that binds the
+step, as MetisLB does: host time across PEs, or, on a GPU build where
+device time binds, device time across GPU groups, an object going to the
+least loaded PE of its group. Non-migratable objects count as background
+load on their PE, and objects on PEs that are no longer available are
+moved off them (a non-migratable object on such a PE is an error).
+
+- **GreedyCentralLB**: Assigns the heaviest remaining object to the
+  least loaded PE (or GPU group), as **Greedy** does, ignoring where it
+  is now. (``+balancer GreedyCentralLB``)
+
+- **GreedyRefineCentralLB**: Greedy refinement: an object stays where it
+  is while its PE (or group) stays under a target, plain greedy's maximum
+  load times a tolerance, and otherwise goes to the least loaded one, so
+  it reaches a maximum load close to greedy's with fewer migrations.
+  ``+LBGreedyRefineTolerance`` works as it does for
+  GreedyRefineCentralGPULB below: it defaults to ``1.1``, and ``0`` asks
+  for the search over parameter pairs, one per PE. In the search,
+  ``+LBPercentMovesAllowed p`` prefers the candidates that move at most
+  ``p`` percent of the migratable objects, and takes the one that moves
+  fewest when none does. (``+balancer GreedyRefineCentralLB``)
+
 The following centralized balancer targets GPU applications, and is
 available on CUDA builds only:
 
