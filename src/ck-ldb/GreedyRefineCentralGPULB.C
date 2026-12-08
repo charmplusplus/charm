@@ -436,6 +436,9 @@ void GreedyRefineCentralGPULB::work(LDStats *stats)
   float A = 1.001, B = FLT_MAX; // Use A=0, B=-1 to imitate regular Greedy (ignore migrations)
   if (_lb_args.greedyRefineTolerance() > 0.0)
     A = (float)_lb_args.greedyRefineTolerance();
+  // receiveSolutions reads totalObjs on the deciding PE, which may be one
+  // that returns early below, so it is set first.
+  totalObjs = stats->n_migrateobjs;
   if (concurrent) {
     getGreedyRefineParams(CkMyPe(), A, B);
     if (A < 0) {
@@ -445,7 +448,6 @@ void GreedyRefineCentralGPULB::work(LDStats *stats)
   }
 
   const int n_pes = stats->nprocs();
-  totalObjs = stats->n_migrateobjs;
 
   // Sized to every object, because fillData indexes this by LDStats object index.
   // totalObjs stays the migratable count -- it bounds how many objects may move
@@ -827,6 +829,7 @@ void GreedyRefineCentralGPULB::receiveSolutions(CkReductionMsg *msg)
     }
   }
   results.resize(numSolutions); // for cases where CkNumPes() < NUM_SOLUTIONS
+  delete msg;  // the results are copied out; bestSol points into results
   CkAssert(numSolutions > 0);
 
   if (feasibleSolutions) {
