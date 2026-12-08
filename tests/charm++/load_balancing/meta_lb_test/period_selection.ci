@@ -5,7 +5,9 @@ mainmodule period_selection {
   readonly bool countMigrations;
   readonly int moverIndex;
   readonly int initialElements;
-  readonly bool aheadMode;
+  readonly int aheadMode;
+  readonly int insertMode;
+  readonly bool singleMode;
 
   mainchare Main {
     entry Main(CkArgMsg* msg);
@@ -18,8 +20,11 @@ mainmodule period_selection {
     entry void born();
     entry void destroyed();
     entry void resumedEarly(int idx, int pe);
-    entry void aheadArrived(int before, int after);
-    entry void aheadRan();
+    entry void aheadArrived(int before, int after, int period);
+    entry void aheadRan(int count, bool stopped);
+    entry void insertOne();
+    entry void replacing(int pe);
+    entry void childReport(int resumes);
     entry [reductiontarget] void steps(int n, int counts[n]);
   };
 
@@ -33,6 +38,7 @@ mainmodule period_selection {
     entry TestArray();
     entry void balance(int iteration);
     entry void whereAreYou();
+    entry void replaceMe();
     entry void moveTo(int pe);
     entry void balanceAndMove(int iteration, int pe);
     entry void goAhead(int iteration, int pe);

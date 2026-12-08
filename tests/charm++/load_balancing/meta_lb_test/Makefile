@@ -26,9 +26,14 @@ period_selection.decl.h: period_selection.ci
 # epoch (it contributes index 1 empty), and one whose registration reaches PE 0
 # before the statistics of its index. The -insert line moves an element
 # inserted after a step, which must keep the count it started with. The -ahead
-# line moves an element onto a PE that has not resumed the step it has. The
-# -destroy lines destroy the array, at the end and right after a resume: no
-# more than one empty sample may follow.
+# line moves an element onto a PE that has not resumed the step it has; with
+# far it runs there past that PE's old period, with ring until it stops at the
+# end of the PE's sample ring. The -destroy lines destroy the array, at the end
+# and right after a resume: no more than one empty sample may follow. The
+# -single lines have one element, which moves onto a PE that has contributed
+# the next index empty, or is destroyed and replaced on its PE: the other PEs
+# must be asked for the indices after it. The -insert resume lines insert an
+# element during a resume, with and without MetaBalancer.
 # The model lines have MetaBalancer pick the strategy with its
 # random forest model (src/ck-ldb/rf_model).
 test: period_selection
@@ -52,6 +57,12 @@ test: period_selection
 	$(call run, +p4 ./period_selection -destroy end +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -destroy end +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -destroy resume +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead far +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead ring +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -single -anylb -steps 1 -move 0 2 after empty +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -single -anylb -steps 2 -insert 1 2 -replace +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -insert resume +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -insert resume +balancer RotateLB +LBObjOnly)
 ifeq ($(HAVE_ZLIB),1)
 	$(call run, +p4 ./period_selection -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly)
