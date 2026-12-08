@@ -259,6 +259,9 @@ void MetaBalancer::init(void) {
   no_obj_triggered_iter = -1;
   stream_open_noted_ = false;
   no_obj_requested_ = false;
+  withheld_iter_ = withheld_epoch_ = -1;
+  noticed_iter_ = noticed_epoch_ = -1;
+  reported_empty_ = false;
   if (_lb_args.metaLbModelDir() != NULL) {
     current_balancer = -1;
     if (CkMyPe() == 0) {
@@ -332,6 +335,7 @@ void MetaBalancer::ResumeClients() {
   model_features_iter = -1;
   stats_without_step = -1;
   no_obj_trigger_held = false;
+  reported_empty_ = false;
 
   prev_idle = 0.0;
   prev_bytes = prev_msgs = 0;
@@ -434,10 +438,13 @@ void MetaBalancer::AdjustCountForDeadContributor(int it_n) {
 // also asks it for the index PE 0 is waiting on now, which covers a report
 // dropped earlier while an element that never sampled was here
 // (GpuEmptyReport). On the wall-time path a PE emptied during a step reports at
-// its resume instead (ResumeClients).
+// its resume instead (ResumeClients), and one emptied by an in-memory rollback
+// does not report: its elements are restored with the PE's index, which a
+// trigger accepted on some PEs before the restore and not on others would
+// make differ between PEs.
 void MetaBalancer::NoteDeparture() {
 #if CMK_LBDB_ON
-  if (!gpuTriggerOn() && CkSyncBarrier::object()->stepInFlight()) return;
+  if (!gpuTriggerOn() && (CkSyncBarrier::object()->stepInFlight() || CkInRestarting())) return;
   if (lbmanager->GetObjDataSz() > 1) return;
   ReportEmpty();
 #endif
@@ -914,14 +921,21 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
       adaptive_struct.final_lb_period == iteration_n && !adaptive_struct.in_progress;
 
   // PEs with no objects contribute to the next iteration's reduction, unless
-  // this iteration balances or no PE had an object (the elements are gone:
-  // empty samples would only feed each other).
-  if (!step_now && total_objs > 0) {
+  // this iteration balances or no PE had an object: empty samples would then
+  // only feed each other. Such an index is withheld until a PE that reported
+  // empty gains an object (ObjectNotice), which may have come first.
+  const int epoch_now = lbmanager->resumeEpoch();
+  const bool objects = total_objs > 0 ||
+      (noticed_epoch_ == epoch_now && noticed_iter_ >= iteration_n);
+  if (!step_now && objects) {
     if (adaptive_struct.in_progress) {
       no_obj_trigger_held = true;
     } else {
       TriggerNoObjPes(iteration_n);
     }
+  } else if (!step_now) {
+    withheld_iter_ = iteration_n;
+    withheld_epoch_ = epoch_now;
   }
 
   // Store the data for this iteration
@@ -1312,6 +1326,7 @@ void MetaBalancer::TriggerNoObjPes(int iter) {
 // Without model input for it_n (no load history yet) the strategy is kept.
 void MetaBalancer::StartLBStep(int it_n) {
   no_obj_triggered_iter = -1;
+  withheld_iter_ = -1;
   stats_without_step = -1;
   if (_lb_args.metaLbModelDir() != NULL && model_features_iter == it_n) {
     // The model's classes start at 1.
@@ -1457,9 +1472,47 @@ void MetaBalancer::ReportEmpty() {
     adaptive_struct.lb_iteration_no = 1;
     SendEmptySample(1);
   }
+  reported_empty_ = true;
   thisProxy[0].RegisterNoObjCallback(CkMyPe(), adaptive_struct.finished_iteration_no);
 #endif
 }
+
+// An element was placed on this PE (a new element, an arrival, a restored
+// element). If this PE has reported empty in this epoch, PE 0 may have
+// stopped triggering the PEs without objects after an index nobody
+// contributed with an object; tell it, once, so that the stream goes on.
+void MetaBalancer::NoteObjectArrived() {
+#if CMK_LBDB_ON
+  if (!reported_empty_ || gpuTriggerOn()) return;
+  reported_empty_ = false;
+  thisProxy[0].ObjectNotice(lbmanager->resumeEpoch(), adaptive_struct.finished_iteration_no);
+#endif
+}
+
+// On PE 0: a PE that reported empty in resume epoch `epoch` has an object
+// again, after contributing up to `index`. Triggers the index withheld in that
+// epoch, or lets the statistics of an index up to `index` trigger when they
+// arrive. A step resets the withheld index (StartLBStep), so this cannot
+// trigger inside one; a repeated trigger is ignored (TriggerAdaptiveReduction).
+void MetaBalancer::ObjectNotice(int epoch, int index) {
+  if (epoch > noticed_epoch_) {
+    noticed_epoch_ = epoch;
+    noticed_iter_ = index;
+  } else if (epoch == noticed_epoch_ && index > noticed_iter_) {
+    noticed_iter_ = index;
+  }
+  if (withheld_iter_ < 0 || withheld_epoch_ != epoch || epoch != lbmanager->resumeEpoch())
+    return;
+  const int withheld = withheld_iter_;
+  withheld_iter_ = -1;
+  if (adaptive_struct.in_progress) {
+    no_obj_trigger_held = true;
+  } else {
+    TriggerNoObjPes(withheld);
+  }
+}
+
+int MetaBalancer::SampleRingSize() { return VEC_SIZE; }
 
 void MetaBalancer::RegisterNoObjCallback(int index, int iter) {
   // If the load balancing process (migration) is going on and in the meantime
@@ -1525,6 +1578,7 @@ void MetaBalancer::TriggerAdaptiveReduction(int epoch, int index) {
   if (lbmanager->GetObjDataSz() == 0) {
     adaptive_struct.finished_iteration_no++;
     adaptive_struct.lb_iteration_no++;
+    reported_empty_ = true;
     SendEmptySample(adaptive_struct.finished_iteration_no);
   }
 #endif

@@ -153,6 +153,9 @@ public:
   void ReportEmpty();
   void flushStates();
   void NoteDeparture();
+  void NoteObjectArrived();
+  void ObjectNotice(int epoch, int index);
+  static int SampleRingSize();
   void RegisterNoObjCallback(int index, int iter);
   void TriggerAdaptiveReduction(int epoch, int index);
   void TriggerNoObjPes(int iter);
@@ -213,6 +216,13 @@ private:
   int no_obj_triggered_iter; // PE 0: iteration whose statistics last triggered them, -1 after a step
   bool stream_open_noted_; // the startup first-sample notice has passed here
   bool no_obj_requested_; // PE 0's startup request for no-object reports has arrived
+  // PE 0: an index no PE contributed with an object, after which no PE was
+  // triggered (withheld_iter_, in resume epoch withheld_epoch_, or -1); and
+  // the highest index after which a PE that had reported empty gained an
+  // object (noticed_iter_, in noticed_epoch_). See ObjectNotice.
+  int withheld_iter_, withheld_epoch_;
+  int noticed_iter_, noticed_epoch_;
+  bool reported_empty_; // this PE has reported as a PE without objects in this epoch
   ForestModel* rFmodel;
 
   struct AdaptiveData {

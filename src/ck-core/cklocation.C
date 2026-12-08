@@ -1780,6 +1780,7 @@ void CkMigratable::commonInit(void)
   atsync_iteration = -1;
   metaLBArrivalEpoch = -1;
   metaLBAhead = false;
+  metaLBAheadStopped = false;
 
 #if CMK_LBDB_ON
   // Join whatever step this PE has already been asked for rather than trying
@@ -1805,6 +1806,7 @@ CkMigratable::CkMigratable(void)
     atsync_iteration = myRec->getMetaBalancer()->get_iteration();
     myRec->getMetaBalancer()->AdjustCountForNewContributor(atsync_iteration);
     lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
+    myRec->getMetaBalancer()->NoteObjectArrived();
   }
 #endif
 }
@@ -1891,6 +1893,7 @@ void CkMigratable::metaLBJoinOnUnpack(bool migrated)
   {
     atsync_iteration = mlb->get_iteration();
     mlb->AdjustCountForNewContributor(atsync_iteration);
+    mlb->NoteObjectArrived();
     return;
   }
   const int carried = std::max(lbResumedEpoch, 0);
@@ -1913,6 +1916,7 @@ void CkMigratable::metaLBJoinOnUnpack(bool migrated)
     // resume (ResumeFromSyncHelper).
     metaLBAhead = true;
   }
+  mlb->NoteObjectArrived();
 }
 #endif
 
@@ -2029,6 +2033,7 @@ void CkMigratable::clearMetaLBData()
   // make this element contribute again to indices its PE has already closed.
   if (!_lb_args.metaLbGpuTrigger()) atsync_iteration = -1;
   metaLBAhead = false;
+  metaLBAheadStopped = false;
   prev_load = 0.0;
   can_reset = false;
   //  }
@@ -2357,8 +2362,16 @@ CkMigratable::AtSyncStatus CkMigratable::lbStart(int waitForMigration, bool spli
     recordLBSizes();
     sampleMetaLBLoad();
     // This PE has not resumed the step the element has: its period is the
-    // finished step's.
-    if (metaLBAhead) return AtSyncStatus::Continue;
+    // finished step's. The count is credited at that resume over the PE's
+    // ring of sample slots, so the element stops at the ring's last index and
+    // that resume hands it back (ResumeFromSyncHelper).
+    if (metaLBAhead)
+    {
+      if (atsync_iteration < MetaBalancer::SampleRingSize() - 1) return AtSyncStatus::Continue;
+      local_state = OFF;
+      metaLBAheadStopped = true;
+      return AtSyncStatus::Blocked;
+    }
 
     bool is_tentative;
     if (atsync_iteration <
@@ -2494,6 +2507,11 @@ void CkMigratable::ResumeFromSyncHelper()
   {
     metaLBAhead = false;
     myRec->getMetaBalancer()->AdjustCountForNewContributor(atsync_iteration);
+    if (metaLBAheadStopped)
+    {
+      metaLBAheadStopped = false;
+      ckResumeFromSync(this);
+    }
     return;
   }
   // This resume is for a step this element has not joined: it joined a later
