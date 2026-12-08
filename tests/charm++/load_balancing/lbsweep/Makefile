@@ -77,6 +77,10 @@ endif
 # element on that PE would abort them, hence -nonmig 0.
 LBS += GreedyCentralLB:-expect,improve,-nonmig,0,-leave,1
 LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-nonmig,0,-leave,1
+# Every object load 0 (-profile zero): the greedy CentralLB balancers count
+# each object as 1 and spread the elements by count.
+LBS += GreedyCentralLB:-expect,improve,-profile,zero
+LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-profile,zero
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))

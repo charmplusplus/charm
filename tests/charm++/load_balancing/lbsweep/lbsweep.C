@@ -28,6 +28,10 @@
 // TreeLB process level with a root step_freq of F); on those other steps the
 // bound is computed per process.
 //
+// With -profile zero every element reports a load of 0 to the balancer, and
+// the checks count each element as one unit: the balancer has to spread the
+// elements by count.
+//
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
 // reaches Main, which calls CkStartLB().
@@ -38,7 +42,7 @@
 // if a migratable element is left on p.
 //
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
-//       [-profile heavy|ramp|uniform] [-nonmig 16] [-maxmig 0.5]
+//       [-profile heavy|ramp|uniform|zero] [-nonmig 16] [-maxmig 0.5]
 //       [-localfreq 1] [-manual 0] [-leave p] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #include <cmath>
@@ -69,12 +73,13 @@ static bool knownClass(const std::string& c)
   return c == "improve" || c == "rotate" || c == "dummy" || c == "random";
 }
 
-enum { PROFILE_HEAVY, PROFILE_RAMP, PROFILE_UNIFORM };
+enum { PROFILE_HEAVY, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO };
 
 // Large compared with the real busy time per step, which the balancers add
 // as background load.
 static const double UNIT = 10.0;
 
+// The load the checks use; PROFILE_ZERO counts elements.
 static double loadOf(int i, int step)
 {
   switch (profile)
@@ -149,7 +154,10 @@ class Elem : public CBase_Elem
     p | payload;
   }
 
-  void UserSetLBLoad() { setObjTime(loadOf(thisIndex, step)); }
+  void UserSetLBLoad()
+  {
+    setObjTime(profile == PROFILE_ZERO ? 0.0 : loadOf(thisIndex, step));
+  }
 
   void sendGhosts()
   {
@@ -290,6 +298,7 @@ class Main : public CBase_Main
         if (!strcmp(val, "heavy")) profile = PROFILE_HEAVY;
         else if (!strcmp(val, "ramp")) profile = PROFILE_RAMP;
         else if (!strcmp(val, "uniform")) profile = PROFILE_UNIFORM;
+        else if (!strcmp(val, "zero")) profile = PROFILE_ZERO;
         else CkAbort("lbsweep: unknown profile %s\n", val);
       }
       else CkAbort("lbsweep: unknown option %s\n", o);

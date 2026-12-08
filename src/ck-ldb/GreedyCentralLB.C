@@ -110,6 +110,22 @@ void GreedyCentralLB::work(LDStats* stats)
     procs[pe].setTotalLoad(procs[pe].getTotalLoad() + procs[pe].getOverhead());
   }
 
+  // When no migratable object has any measured load (before the first
+  // measured interval), every object counts as 1, so that the objects are
+  // spread by count instead of all landing on the least loaded PE.
+  double migratableLoadSum = 0.0;
+  int migratableCount = 0;
+  for (obj = 0; obj < stats->objData.size(); obj++) {
+    if (stats->objData[obj].migratable) {
+      migratableLoadSum += objLoad(stats->objData[obj]);
+      migratableCount++;
+    }
+  }
+  const bool useUnitWeights = (migratableCount > 0 && migratableLoadSum < 1e-9);
+  if (useUnitWeights && _lb_args.debug() > 0)
+    CkPrintf("[%d] GreedyCentralLB: object loads are all 0; "
+             "using unit weights so objects balance by count\n", CkMyPe());
+
   // build object array
   std::vector<CkVertex> objs;
 
@@ -117,7 +133,7 @@ void GreedyCentralLB::work(LDStats* stats)
     LDObjData &oData = stats->objData[obj];
     int pe = stats->from_proc[obj];
     if (!oData.migratable) continue;
-    double load = objLoad(oData) * stats->procs[pe].pe_speed;
+    double load = (useUnitWeights ? 1.0 : objLoad(oData)) * stats->procs[pe].pe_speed;
     objs.push_back(CkVertex(obj, load, stats->objData[obj].migratable, stats->from_proc[obj]));
   }
 
@@ -168,7 +184,6 @@ void GreedyCentralLB::work(LDStats* stats)
       const int from_pe = objs[obj].getCurrentPe();
       const int id = objs[obj].getVertexId();
       double obj_load = objs[obj].getCompLoad();
-      if (obj_load <= 0.0) obj_load = 1e-6;
 
       // Find lightest GPU group (linear scan — few groups)
       int lightest_gi = 0;
@@ -222,7 +237,6 @@ void GreedyCentralLB::work(LDStats* stats)
       procs.pop_back();
 
       double obj_load = objs[obj].getCompLoad();
-      if (obj_load <= 0.0) obj_load = 1e-6;
       p.setTotalLoad(p.getTotalLoad() + obj_load / p.getPeSpeed());
 
       //Insert object into migration queue if necessary
