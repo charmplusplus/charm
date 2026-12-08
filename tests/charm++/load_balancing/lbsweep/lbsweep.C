@@ -36,6 +36,10 @@
 // two elements have the same load: a balancer that sorts by load then sees the
 // same order whatever order the statistics arrived in.
 //
+// With -profile tail the last quarter of the elements (with 4 or more PEs, the
+// ones the initial placement keeps off PE 0) weigh 6 units each and the others
+// 1, on every step.
+//
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
 // reaches Main, which calls CkStartLB().
@@ -76,7 +80,7 @@
 // to stay on p. Both fail unless p held migratable load before step 1.
 //
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
-//       [-profile heavy|distinct|ramp|uniform|zero] [-nonmig 16] [-maxmig 0.5]
+//       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
 //       [-localfreq 1] [-manual 0] [-leave p] [-evacuate only|refused]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] +balancer GreedyLB
 #include "lbsweep.decl.h"
@@ -116,7 +120,7 @@ static bool knownClass(const std::string& c)
   return c == "improve" || c == "rotate" || c == "dummy" || c == "random";
 }
 
-enum { PROFILE_HEAVY, PROFILE_DISTINCT, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO };
+enum { PROFILE_HEAVY, PROFILE_DISTINCT, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO, PROFILE_TAIL };
 
 // Large compared with the real busy time per step, which the balancers add
 // as background load.
@@ -133,6 +137,8 @@ static double loadOf(int i, int step)
       return UNIT * (((i + 3 * step) % 8 == 0) ? 6.0 : 1.0) + i / 16.0;
     case PROFILE_RAMP:
       return UNIT * (1 + (i + 5 * step) % 8);
+    case PROFILE_TAIL:
+      return UNIT * (i >= 3 * numElems / 4 ? 6.0 : 1.0);
     default:
       return UNIT;
   }
@@ -404,6 +410,7 @@ class Main : public CBase_Main
         else if (!strcmp(val, "ramp")) profile = PROFILE_RAMP;
         else if (!strcmp(val, "uniform")) profile = PROFILE_UNIFORM;
         else if (!strcmp(val, "zero")) profile = PROFILE_ZERO;
+        else if (!strcmp(val, "tail")) profile = PROFILE_TAIL;
         else CkAbort("lbsweep: unknown profile %s\n", val);
       }
       else CkAbort("lbsweep: unknown option %s\n", o);

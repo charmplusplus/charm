@@ -884,9 +884,12 @@ void GreedyRefineCentralLB::receiveSolutions(CkReductionMsg *msg)
 
     CkPrintf("GreedyRefineCentralLB: Got %d solutions at %f\nBest one is from PE %d with max_load=%f, migrations=%d\n",
              numSolutions, CkWallTimer(), bestSol->pe, bestSol->max_load, bestSol->migrations);
-    float A, B;
-    getGreedyRefineParams(bestSol->pe, A, B);
-    CkPrintf("Best PE used params A=%f B=%f\n", A, B);
+    // One candidate on several PEs: an evacuate-only step, which used no (A,B).
+    if (numSolutions > 1 || CkNumPes() == 1) {
+      float A, B;
+      getGreedyRefineParams(bestSol->pe, A, B);
+      CkPrintf("Best PE used params A=%f B=%f\n", A, B);
+    }
   }
 
   // notify PE that produced the best solution

@@ -102,9 +102,13 @@ LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,0:-expect,
 LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,0,+LBCentPE,1:-expect,improve/random,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
 # Placement of the evacuees: at step 0 the tolerance 4 keeps the packed layout
 # (48 elements on PE 0, 16 on PE 1); at step 1 PE 1's 16 must go 8 each to PEs
-# 2 and 3, which needs both the unit weights of all-zero loads and PE 0's
-# elements counted before any mover is placed.
+# 2 and 3. This pins the unit weights of all-zero loads only: equal weights
+# leave the objects in PE order, PE 0's first, so it does not test that the
+# stayers are placed before the movers (the tail line below does).
 LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,4:-expect,random,-nonmig,0,-leave,1,-evacuate,only,-profile,zero
+# The movers are heavier than the stayers (-profile tail), so this fails unless
+# the staying objects are placed before the movers.
+LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,4:-expect,random,-nonmig,0,-leave,1,-evacuate,only,-profile,tail
 # Every object load 0 (-profile zero): the greedy CentralLB balancers count
 # each object as 1, and each non-migratable one as 1 of its PE's background,
 # and spread the elements by count. PE 0 starts with 3 non-migratable elements
