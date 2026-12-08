@@ -44,6 +44,11 @@
 //            for a step in a different iteration from its peers, which wait
 //            for it in this test's per-step reduction. At least one such move
 //            must have been made by the end.
+// Under MetaBalancer's wall-time path, an element that arrives on a PE which
+// has resumed a step since the element was last resumed must start that
+// PE's epoch with sample count -1. With a balancer and wait != 1 (asynchronous
+// arrivals, which nothing holds for the destination's resume) at least one
+// such arrival must have happened by the end.
 // kill = k (split = 1, wait = 1): from step k on, elements close their
 //            migration window (ReadyMigrate(false)) after joining. The first
 //            element on each PE that is then ordered to move destroys itself
@@ -121,6 +126,7 @@ static void retryWait(void* arg, double)
 class Main : public CBase_Main
 {
   int step = 0, num_steps;
+  int wait;
   int deaths = 0;
   int departures = 0;
   int sampled = 0;  // shuffle = 3: elements that have reported the sample asked for
@@ -141,7 +147,7 @@ public:
   {
     num_steps = (msg->argc > 1) ? atoi(msg->argv[1]) : 4;
     const int split = (msg->argc > 2) ? atoi(msg->argv[2]) : 0;
-    const int wait = (msg->argc > 3) ? atoi(msg->argv[3]) : 0;
+    wait = (msg->argc > 3) ? atoi(msg->argv[3]) : 0;
     const int sample = (msg->argc > 4) ? atoi(msg->argv[4]) : 0;
     const int measure = (msg->argc > 5) ? atoi(msg->argv[5]) : 0;
     shuffle = (msg->argc > 6) ? atoi(msg->argv[6]) : 0;
@@ -187,7 +193,8 @@ public:
   void stepDone(int n, int r[])
   {
     const int maxResumes = r[0], negMinResumes = r[1], maxMigrations = r[2], epoch = r[3];
-    const int* onPe = r + 4;
+    const int olderArrivals = r[4];
+    const int* onPe = r + 5;
     step++;
     if (maxResumes != step || -negMinResumes != step)
       CkAbort("async_arrival: after step %d elements were resumed between %d and %d times",
@@ -202,6 +209,13 @@ public:
                             !(_lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger());
       if (balancer && maxMigrations == 0)
         CkAbort("async_arrival: the balancer moved no element in %d steps", num_steps);
+      if (balancer && _lb_args.metaLbOn() && wait != 1)
+      {
+        CkPrintf("[TEST] most arrivals of one element on a PE past its last resume: %d\n",
+                 olderArrivals);
+        if (olderArrivals == 0)
+          CkAbort("async_arrival: no element arrived on a PE that had resumed a later step");
+      }
       if (killStep)
       {
         CkPrintf("[TEST] %d elements %s with an ordered move still to be made\n", deaths,
@@ -266,6 +280,8 @@ class Blk : public CBase_Blk
   int reportRun = 0;       // shuffle = 3: iteration whose sample Main asked to hear of
   bool sampledThisRun = false;  // proceed() has run in this iteration
   int countBefore = -1;    // shuffle = 3: MetaBalancer's sample count when it left
+  int epochSeen = 0;       // the PE's resume epoch at this element's last resume
+  int olderArrivals = 0;   // arrivals on a PE that had resumed a later step
 
   // Hot or cold this step. The hot half rotates by one element per step.
   bool hot() const { return (thisIndex + resumes) % num_elements < num_elements / 2; }
@@ -479,6 +495,16 @@ public:
     migrations++;
     const bool balancerMove = !selfMove;
     selfMove = false;
+    if (_lb_args.metaLbOn() && !_lb_args.metaLbGpuTrigger() &&
+        LBManager::Object()->resumeEpoch() > epochSeen)
+    {
+      if (metaLBSampleCount() != -1)
+        CkAbort("async_arrival: element %d arrived on PE %d, which has resumed step %d, after "
+                "its resume in step %d, with sample count %d",
+                thisIndex, CkMyPe(), LBManager::Object()->resumeEpoch(), epochSeen,
+                metaLBSampleCount());
+      olderArrivals++;
+    }
     // Under +LBAsync the element joined (and closed its window) before the
     // balancer moved it.
     // The destination's database starts every element with its window open,
@@ -521,12 +547,14 @@ public:
     }
     resumes++;
     LBManager* lbm = getCkLocRec()->getLBMgr();
-    std::vector<int> r(4 + CkNumPes(), -1);
+    epochSeen = lbm->resumeEpoch();
+    std::vector<int> r(5 + CkNumPes(), -1);
     r[0] = resumes;
     r[1] = -resumes;
     r[2] = migrations;
     r[3] = lbm->resumeEpoch();
-    r[4 + CkMyPe()] = lbm->GetObjDataSz() >= 2 ? thisIndex : 0;
+    r[4] = olderArrivals;
+    r[5 + CkMyPe()] = lbm->GetObjDataSz() >= 2 ? thisIndex : 0;
     contribute(r.size() * sizeof(int), r.data(), CkReduction::max_int,
                CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
     if (shuffle == 1 || shuffle == 2)
@@ -563,6 +591,8 @@ public:
     p | reportRun;
     p | sampledThisRun;
     p | countBefore;
+    p | epochSeen;
+    p | olderArrivals;
   }
 };
 

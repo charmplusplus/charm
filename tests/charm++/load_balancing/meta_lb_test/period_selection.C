@@ -47,6 +47,29 @@
 // element on its PE when it makes its last move, which leaves that PE without
 // elements in mid-epoch.
 //
+// With -insert E K (with -anylb, no -emptype), Main inserts one more element
+// on PE 1 after iteration K of epoch E (K >= 1, so that PE's index is the
+// count of its elements), and -move then moves that element instead of
+// element 0.
+//
+// With -destroy end, Main destroys the array once the run is over, and with
+// -destroy resume right after the first balancing step's resume; it then waits
+// for quiescence. PE 0 may contribute one more sample index after the destroy
+// (its PE's last element leaving reports it empty), and no more: with no
+// element left, the PEs' empty samples must not keep each other going.
+//
+// With -ahead (with -anylb, no -emptype, 4 PEs), the first balancing step's
+// move of element 0 (h) from PE 0 to PE 1 is held (ReadyMigrate(false) at its
+// stop), so PE 1 cannot resume that step. Another element (x), resumed on
+// another PE, runs the next iteration alone, moves itself to PE 1, runs the
+// iteration after it there, and only then is h released. x must arrive while
+// PE 1 has not resumed (an arrival ahead of its PE), keep its sample count,
+// and not be resumed again by PE 1's resume, which credits its count there;
+// the run must go on balancing.
+//
+// On every migration an element checks that its PE's highest sample index is
+// at least its count: an arrival is credited for the indices it has passed.
+//
 // Every run checks MetaBalancer's sample index: an element is constructed on a
 // PE whose index is still -1 (no PE reports itself empty before the elements
 // exist), and until the first balancing step PE 0 has contributed exactly the
@@ -55,6 +78,7 @@
 // for 60 s aborts and names the iteration.
 
 #include <string.h>
+#include <algorithm>
 #include <vector>
 #include "period_selection.decl.h"
 #include "MetaBalancer.h"
@@ -62,6 +86,9 @@
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ CProxy_TestArray arrayProxy;
 /*readonly*/ bool countMigrations;
+/*readonly*/ int moverIndex;
+/*readonly*/ int initialElements;
+/*readonly*/ bool aheadMode;
 
 #define MAX_ITER 100
 #define ITER_MOD 10
@@ -89,12 +116,30 @@ private:
   int epochSeen;          // resume epoch of the last iteration started
   int epochStart;         // the iteration that started it
   std::vector<int> objs;  // -move: elements per PE
+  int insertEpoch, insertK;  // -insert, or -1
+  bool inserted;
+  int destroyMode;        // -destroy: 0 off, 1 end, 2 resume
+  bool destroying;
+  int finishedAtDestroy;
+  int aheadX;             // -ahead: x, or -1
+  bool aheadDone;         // -ahead: h released after x's arrival
   CProxy_StepCount stepCount;
 public:
   Main(CkArgMsg* msg) : iteration(0), migrations(0), emptyPe(false), minSteps(0), watchedIteration(-1),
-                        moved(0), lastAlone(false), epochSeen(0), epochStart(0) {
+                        moved(0), lastAlone(false), epochSeen(0), epochStart(0), insertEpoch(-1),
+                        insertK(-1), inserted(false), destroyMode(0), destroying(false),
+                        finishedAtDestroy(-1), aheadX(-1), aheadDone(false) {
     countMigrations = true;
+    aheadMode = false;
     for (int a = 1; a < msg->argc; a++) {
+      if (!strcmp(msg->argv[a], "-ahead")) aheadMode = true;
+      if (!strcmp(msg->argv[a], "-insert") && a + 2 < msg->argc) {
+        insertEpoch = atoi(msg->argv[a + 1]);
+        insertK = atoi(msg->argv[a + 2]);
+        a += 2;
+      }
+      if (!strcmp(msg->argv[a], "-destroy") && a + 1 < msg->argc)
+        destroyMode = !strcmp(msg->argv[++a], "resume") ? 2 : 1;
       if (!strcmp(msg->argv[a], "-anylb")) countMigrations = false;
       if (!strcmp(msg->argv[a], "-emptype")) emptyPe = true;
       if (!strcmp(msg->argv[a], "-alone")) lastAlone = true;
@@ -115,7 +160,12 @@ public:
       CkAbort("period_selection: -move needs -anylb and 3 or more PEs\n");
     for (const Move& m : moves)
       if (m.empty && !emptyPe) CkAbort("period_selection: -move ... empty needs -emptype\n");
+    if ((insertEpoch >= 0 || aheadMode) && (emptyPe || countMigrations || CkNumPes() < 3))
+      CkAbort("period_selection: -insert and -ahead need -anylb, 3 or more PEs, no -emptype\n");
+    if (insertEpoch >= 0 && insertK < 1) CkAbort("period_selection: -insert needs K >= 1\n");
     if (minSteps > 0 || !moves.empty()) stepCount = CProxy_StepCount::ckNew();
+    initialElements = (emptyPe ? CkNumPes() - 1 : CkNumPes()) * OBJS_PER_PE;
+    moverIndex = insertEpoch >= 0 ? initialElements : 0;
     if (emptyPe) {
       // OBJS_PER_PE elements on every PE except PE 0
       arrayProxy = CProxy_TestArray::ckNew();
@@ -132,6 +182,9 @@ public:
   // Aborts unless an iteration completed since the last check.
   static void watchdog(void* arg, double t) {
     Main* m = (Main*)arg;
+    if (m->destroying)
+      CkAbort("period_selection: -destroy: no quiescence in %d s after the destroy\n",
+              WATCHDOG_MS / 1000);
     if (m->iteration == m->watchedIteration)
       CkAbort("period_selection: no progress in %d s, in iteration %d of %d\n",
               WATCHDOG_MS / 1000, m->iteration, MAX_ITER);
@@ -162,6 +215,18 @@ public:
     if (epoch != epochSeen) {
       epochSeen = epoch;
       epochStart = iteration;
+      if (destroyMode == 2) {
+        destroyArray();
+        return;
+      }
+    }
+    if (insertEpoch >= 0 && !inserted && epoch == insertEpoch &&
+        iteration == epochStart + insertK + 1) {
+      inserted = true;
+      CkPrintf("period_selection: iteration %d (%d of epoch %d): element %d inserted on PE 1\n",
+               iteration, iteration - epochStart, epoch, moverIndex);
+      arrayProxy[moverIndex].insert(1);
+      return;  // born() starts the iteration
     }
     if (moved < (int)moves.size() && iteration < MAX_ITER) {
       const Move& m = moves[moved];
@@ -183,10 +248,13 @@ public:
     }
   }
 
+  // -insert: the element exists.
+  void born() { arrayProxy.balance(iteration); }
+
   // -move: the elements on each PE.
   void objCounts(int n, int counts[]) {
     objs.assign(counts, counts + n);
-    arrayProxy[0].whereAreYou();
+    arrayProxy[moverIndex].whereAreYou();
   }
 
   // -move: element 0 is on PE `from`.
@@ -202,23 +270,23 @@ public:
       CkAbort("period_selection: -move %d %d found no PE %s elements\n", m.epoch, m.k,
               m.empty ? "without" : "with");
     if (lastAlone && moved + 1 == (int)moves.size() && objs[from] != 1)
-      CkAbort("period_selection: -alone: element 0 leaves PE %d, which has %d elements\n",
-              from, objs[from]);
-    CkPrintf("period_selection: iteration %d (%d of epoch %d): element 0 moves from PE %d "
+      CkAbort("period_selection: -alone: element %d leaves PE %d, which has %d elements\n",
+              moverIndex, from, objs[from]);
+    CkPrintf("period_selection: iteration %d (%d of epoch %d): element %d moves from PE %d "
              "(%d elements) to PE %d (%d), %s\n", iteration, iteration - epochStart, epochSeen,
-             from, objs[from], to, objs[to], m.first ? "first" : "after");
+             moverIndex, from, objs[from], to, objs[to], m.first ? "first" : "after");
     if (m.first)
-      arrayProxy[0].balanceAndMove(iteration, to);
+      arrayProxy[moverIndex].balanceAndMove(iteration, to);
     else
-      arrayProxy[0].moveTo(to);
+      arrayProxy[moverIndex].moveTo(to);
   }
 
-  // -move: element 0 is on PE pe with sample count `after`; it left with
+  // -move: the mover is on PE pe with sample count `after`; it left with
   // `before`.
   void arrived(int before, int after, int pe) {
     if (after != before)
-      CkAbort("period_selection: element 0 left with sample count %d and arrived on PE %d "
-              "with %d\n", before, pe, after);
+      CkAbort("period_selection: element %d left with sample count %d and arrived on PE %d "
+              "with %d\n", moverIndex, before, pe, after);
     moved++;
     arrayProxy.balance(iteration);
   }
@@ -231,7 +299,53 @@ public:
     finish();
   }
 
+  // -ahead: element idx was resumed after the first step, on PE pe (not PE 1,
+  // which waits for h). The first such element is x.
+  void resumedEarly(int idx, int pe) {
+    if (aheadX >= 0) return;
+    aheadX = idx;
+    CkPrintf("period_selection: -ahead: element %d, resumed on PE %d, runs iteration %d alone "
+             "and moves to PE 1\n", idx, pe, iteration + 1);
+    arrayProxy[idx].goAhead(iteration + 1, 1);
+  }
+
+  // -ahead: x is on PE 1, which has not resumed the step x has.
+  void aheadArrived(int before, int after) {
+    if (after != before)
+      CkAbort("period_selection: -ahead: element %d left with sample count %d and arrived "
+              "with %d\n", aheadX, before, after);
+    arrayProxy[aheadX].runAhead(iteration + 2);
+  }
+
+  // -ahead: x has run an iteration on PE 1 before PE 1's resume; release h.
+  void aheadRan() {
+    aheadDone = true;
+    arrayProxy[0].release();
+  }
+
+  void destroyArray() {
+    destroying = true;
+    finishedAtDestroy = MetaBalancer::Object()->get_finished_iteration();
+    arrayProxy.ckDestroy();
+    CkStartQD(CkCallback(CkIndex_Main::destroyed(), mainProxy));
+  }
+
+  // -destroy: quiescence after the destroy.
+  void destroyed() {
+    const int now = MetaBalancer::Object()->get_finished_iteration();
+    CkPrintf("period_selection: -destroy: PE 0 had contributed sample index %d at the destroy, "
+             "%d at quiescence\n", finishedAtDestroy, now);
+    if (now > std::max(finishedAtDestroy, 0) + 1)
+      CkAbort("period_selection: -destroy: PE 0 contributed up to sample index %d after the "
+              "array was destroyed at %d\n", now, finishedAtDestroy);
+    CkExit();
+  }
+
   void finish() {
+    if (aheadMode && !aheadDone)
+      CkAbort("period_selection: -ahead: no balancing step held an arrival\n");
+    if (insertEpoch >= 0 && !inserted)
+      CkAbort("period_selection: -insert made no insertion\n");
     if (moved != (int)moves.size())
       CkAbort("period_selection: %d of %d -move moves made: too few balancing steps\n", moved,
               (int)moves.size());
@@ -248,7 +362,10 @@ public:
                        : migrations != expected_migrations) {
       CkAbort("Did not do expected number of migrations!\n");
     }
-    CkExit();
+    if (destroyMode == 1)
+      destroyArray();
+    else
+      CkExit();
   }
 
   void migrated() {
@@ -281,26 +398,66 @@ private:
   int countBefore;   // -move: its sample count when it left
   bool moving;       // -move: on its way, reports its arrival
   bool resumed;      // ResumeFromSync ran since the last AtSync
+  bool inBalance;    // in its own AtSync
+  int ahead;         // -ahead: 1 x moving to PE 1, 2 x waiting for PE 1's resume
+  bool held;         // -ahead: h, its move held
 public:
-  TestArray() : load(DEFAULT_LOAD), done(-1), countBefore(-1), moving(false), resumed(false) {
+  TestArray() : load(DEFAULT_LOAD), done(-1), countBefore(-1), moving(false), resumed(false),
+                inBalance(false), ahead(0), held(false) {
     usesAtSync = true;
     usesAutoMeasure = false;
     const int index = MetaBalancer::Object()->get_iteration();
-    if (index != -1)
+    if (thisIndex < initialElements && index != -1)
       CkAbort("period_selection: element %d created on PE %d, whose sample index is "
               "already %d\n", thisIndex, CkMyPe(), index);
+    if (thisIndex >= initialElements) mainProxy.born();
   }
   TestArray(CkMigrateMessage* msg) { delete msg; }
 
   void balance(int iteration) {
-    if (iteration <= done) return;  // ran it before the others (-move ... first)
+    if (iteration <= done) return;  // ran it before the others (-move ... first, -ahead)
+    ahead = 0;
     // Cause artificial imbalance every ITER_MOD iterations
     // This should trigger MetaBalancer to run the balancer
     if (iteration && iteration % ITER_MOD == 0) {
       load = CkMyPe();
     }
     resumed = false;
+    inBalance = true;
     AtSync();
+    inBalance = false;
+    // -ahead: h stops for the first step, and holds the move it will be given.
+    if (aheadMode && thisIndex == 0 && !resumed && LBManager::Object()->resumeEpoch() == 0) {
+      held = true;
+      ReadyMigrate(false);
+    }
+  }
+
+  // -ahead: x runs iteration `iteration` alone, then moves to PE pe.
+  void goAhead(int iteration, int pe) {
+    balance(iteration);
+    if (!resumed) CkAbort("period_selection: -ahead: x stopped in iteration %d\n", iteration);
+    done = iteration;
+    ahead = 1;
+    countBefore = metaLBSampleCount();
+    migrateMe(pe);
+  }
+
+  // -ahead: x runs iteration `iteration` on PE 1, before PE 1's resume.
+  void runAhead(int iteration) {
+    if (LBManager::Object()->resumeEpoch() != 0)
+      CkAbort("period_selection: -ahead: PE %d resumed before x ran there\n", CkMyPe());
+    balance(iteration);
+    if (!resumed) CkAbort("period_selection: -ahead: x stopped in iteration %d\n", iteration);
+    done = iteration;
+    ahead = 2;
+    mainProxy.aheadRan();
+  }
+
+  // -ahead: h's held move leaves when this entry method returns.
+  void release() {
+    held = false;
+    ReadyMigrate(true);
   }
 
   void whereAreYou() { mainProxy.moverAt(CkMyPe()); }
@@ -323,6 +480,17 @@ public:
 
   void ckJustMigrated() override {
     CBase_TestArray::ckJustMigrated();
+    const int index = MetaBalancer::Object()->get_iteration();
+    if (index < metaLBSampleCount())
+      CkAbort("period_selection: element %d arrived on PE %d with sample count %d, but the "
+              "PE's highest index is %d: not credited\n", thisIndex, CkMyPe(),
+              metaLBSampleCount(), index);
+    if (ahead == 1) {
+      if (LBManager::Object()->resumeEpoch() != 0)
+        CkAbort("period_selection: -ahead: PE %d resumed the step before x arrived\n",
+                CkMyPe());
+      mainProxy.aheadArrived(countBefore, metaLBSampleCount());
+    }
     if (moving) {
       moving = false;
       mainProxy.arrived(countBefore, metaLBSampleCount(), CkMyPe());
@@ -330,6 +498,13 @@ public:
   }
 
   void ResumeFromSync() {
+    if (ahead == 2 && !inBalance)
+      CkAbort("period_selection: -ahead: element %d resumed again on PE %d for the step it "
+              "had resumed\n", thisIndex, CkMyPe());
+    // -ahead: the first resumes after the first step, while PE 1 waits for h.
+    if (aheadMode && thisIndex != 0 && !inBalance && LBManager::Object()->resumeEpoch() == 1 &&
+        CkMyPe() != 1)
+      mainProxy.resumedEarly(thisIndex, CkMyPe());
     resumed = true;
     contribute(CkCallback(CkReductionTarget(Main, resume), mainProxy));
   }
@@ -349,6 +524,9 @@ public:
     p | countBefore;
     p | moving;
     p | resumed;
+    p | inBalance;
+    p | ahead;
+    p | held;
 
     if (p.isUnpacking()) {
       // When migration occurs, set all loads to balanced to make it appear

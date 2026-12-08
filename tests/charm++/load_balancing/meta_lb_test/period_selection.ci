@@ -3,6 +3,9 @@ mainmodule period_selection {
   readonly CProxy_Main mainProxy;
   readonly CProxy_TestArray arrayProxy;
   readonly bool countMigrations;
+  readonly int moverIndex;
+  readonly int initialElements;
+  readonly bool aheadMode;
 
   mainchare Main {
     entry Main(CkArgMsg* msg);
@@ -12,6 +15,11 @@ mainmodule period_selection {
     entry [reductiontarget] void objCounts(int n, int counts[n]);
     entry void moverAt(int pe);
     entry void arrived(int before, int after, int pe);
+    entry void born();
+    entry void destroyed();
+    entry void resumedEarly(int idx, int pe);
+    entry void aheadArrived(int before, int after);
+    entry void aheadRan();
     entry [reductiontarget] void steps(int n, int counts[n]);
   };
 
@@ -27,5 +35,8 @@ mainmodule period_selection {
     entry void whereAreYou();
     entry void moveTo(int pe);
     entry void balanceAndMove(int iteration, int pe);
+    entry void goAhead(int iteration, int pe);
+    entry void runAhead(int iteration);
+    entry void release();
   };
 };
