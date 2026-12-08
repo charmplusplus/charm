@@ -47,7 +47,8 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # batched step.
 # The +MetaLB runs without the GPU trigger take MetaBalancer's wall-time path,
 # which predicts the balancing period from the measured loads; the shuffle = 3
-# run has an element leave its PE after a step, before its first sample there.
+# run has an element leave its PE after a step, before its second sample
+# there, and keep its sample count on its new PE.
 # The measure = 0 runs under +LBAsync check the set loads exactly at each join.
 # A run whose decisions are executed in 3 batches (+LBForceBatches 3): with
 # +LBDebug 1 CentralLB prints each batched step, and the run fails unless one

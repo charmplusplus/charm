@@ -16,7 +16,13 @@ period_selection.decl.h: period_selection.ci
 	$(CHARMC) period_selection.ci
 
 # The -emptype lines leave one PE without objects, which MetaBalancer handles
-# separately; -arrive moves an element onto the PE a step left without objects.
+# separately. The -move lines move an element in mid-epoch, which must keep its
+# sample count: before its destination has sampled the index the element just
+# sampled (first), at startup and after a step, onto a PE with elements and onto
+# one without; after the iteration (after) onto a PE without elements, which
+# has then contributed the next index empty. The -alone lines then move it off
+# a PE it is alone on, which must go on contributing: one listed with PE 0 as
+# empty earlier in the epoch, one not.
 # The model lines have MetaBalancer pick the strategy with its
 # random forest model (src/ck-ldb/rf_model).
 test: period_selection
@@ -25,7 +31,14 @@ test: period_selection
 	$(call run, +p4 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -steps 3 +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -steps 3 +balancer RotateLB +MetaLB +LBObjOnly +randomized_msgq)
-	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -arrive +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -move 0 1 first full +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -move 1 1 first full +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 0 1 first empty +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 0 1 after empty +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 1 0 after empty +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 1 1 after empty +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 1 0 after empty -move 1 2 after full -alone +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 1 0 after empty -move 2 1 after full -alone +balancer RotateLB +MetaLB +LBObjOnly)
 ifeq ($(HAVE_ZLIB),1)
 	$(call run, +p4 ./period_selection -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly)
