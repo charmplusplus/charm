@@ -351,7 +351,7 @@ void _loadbalancerInit()
   CmiGetArgIntDesc(argv, "+LBTestDevices", &_lb_args.testDevices(),
                    "Without GPUs, the central strategies see the PEs in this many "
                    "device groups (for tests)");
-#if CMK_CUDA
+#if CMK_GPU
   if (_lb_args.testDevices() > 0 && CkMyPe() == 0)
     CmiPrintf("CharmLB> +LBTestDevices is for builds without GPUs; this build groups the "
               "PEs by their GPUs and ignores it\n");

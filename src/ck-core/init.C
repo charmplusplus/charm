@@ -81,7 +81,7 @@ never be excluded...
 #include "TreeLB.h"
 #endif
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 #include "hapi_impl.h"
 #include "ckrdmadevice.h"
 
@@ -682,7 +682,7 @@ void _resume_charm_message()
 static void _converseExit()
 {
   CkPersistentExit();
-#if (CMK_CUDA || CMK_HIP) && CMK_GPU_COMM
+#if CMK_GPU && CMK_GPU_COMM
   CkRdmaDeviceExit();
 #endif
   ConverseExit(_exitcode.load());
@@ -775,7 +775,7 @@ static void _exitHandler(envelope *env)
       else
         CmiFree(env);
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
       // Clean up HAPI
       hapiExit();
 #endif
@@ -1585,7 +1585,7 @@ void _initCharm(int unused_argc, char **argv)
  * the destination PE, so the handler exists to bounce it to the right one.
  * Reconverse-only -- classic ucx also sets CMK_GPU_COMM (see
  * arch/ucx/conv-common.h) but declares no loopback bridge. */
-#if (CMK_CUDA || CMK_HIP) && CMK_GPU_COMM
+#if CMK_GPU && CMK_GPU_COMM
   loopback_handler = CmiRegisterHandler((CmiHandler) loopback_bridge);
   device_dereg_handler = CmiRegisterHandler((CmiHandler) device_dereg_bridge);
   device_ack_handler = CmiRegisterHandler((CmiHandler) device_ack_bridge);
@@ -1820,7 +1820,7 @@ void _initCharm(int unused_argc, char **argv)
         }
     }
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   // Perform HAPI initialization for GPU support
   hapiInit(argv);
   //hapiStartMemoryDaemon();

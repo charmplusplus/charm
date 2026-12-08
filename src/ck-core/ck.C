@@ -543,7 +543,7 @@ void CkSectionID::pup(PUP::er &p) {
 
 /**** Tiny random API routines */
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 void CUDACallbackManager(void *fn, void *msg) {
   if (fn) {
     ((CkCallback*)fn)->send(msg);
@@ -766,7 +766,7 @@ void CkCallstackUnwind(Chare *obj) {
 
 // pops ( obj ) from the stack (and manages timing)
 void CkCallstackPop(Chare *obj) {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   // The device channels' puts this entry method batched go out while it is
   // still the running object (ckdevicechannel.C).
   CkDeviceChannelBatchFlush();

@@ -459,7 +459,7 @@ static inline hapiDrvResult hapiDrvMemGetAllocationGranularity(size_t* g, const 
 
 #endif // CMK_HIP
 
-#if defined(CMK_CUDA) || defined(CMK_HIP)
+#if CMK_GPU
 /* hapiMalloc / hapiFree. Under +gpupool hapiMalloc hands out a block of the
  * device pool (no driver call) and hapiFree returns one; otherwise they are
  * the vendor's malloc and free. A pointer that is not the pool's is always

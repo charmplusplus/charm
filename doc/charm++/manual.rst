@@ -3212,7 +3212,7 @@ infrastructure:
   respectively. (``+balancer ScotchLB``)
 
 The following centralized balancer targets GPU applications, and is
-available on CUDA builds only:
+available on CUDA and HIP builds:
 
 - **GreedyRefineCentralGPULB**: Balances at two granularities at once.
   Objects are assigned across *GPU groups* — the sets of PEs that share a
@@ -3222,13 +3222,16 @@ available on CUDA builds only:
   its device work, and which PE drives it by its host work.
   (``+balancer GreedyRefineCentralGPULB``)
 
-  The GPU load it reads is measured by CUPTI, per object, and normalized
-  to seconds of whole-device occupancy, so it estimates what an object
-  would cost on a *different* device rather than only what it cost where
-  it ran. Measurement follows ``LBTurnInstrumentOn()`` /
+  On a CUDA build the GPU load it reads is measured by CUPTI, per object,
+  and normalized to seconds of whole-device occupancy, so it estimates
+  what an object would cost on a *different* device rather than only what
+  it cost where it ran. Measurement follows ``LBTurnInstrumentOn()`` /
   ``LBTurnInstrumentOff()``, so an application that instruments a window
   around its own ``AtSync`` pays the tracing cost only inside it. See
-  :numref:`lbFramework` for the instrumentation calls.
+  :numref:`lbFramework` for the instrumentation calls. A HIP build does
+  not measure GPU time: an object's GPU load is the one it declares with
+  ``setObjGPUTime``, or zero, and with no GPU load the groups are
+  balanced on host load.
 
   Like the other greedy-refine balancers it accepts a *tolerance*: how far
   above the maximum load plain greedy would produce it may go, in exchange
@@ -3487,7 +3490,9 @@ host binds the step, evening out the devices cannot shorten it, so no step
 is asked for, whatever the strategy: GreedyRefineCentralGPULB, which
 balances device time whichever dimension binds, is not run for a
 host-bound imbalance either; the wall-time trigger (*+MetaLB* alone) or
-a fixed period serves such a run. The loads are sampled through ``AtSyncSample()``, which an
+a fixed period serves such a run. A HIP build measures no device time, so
+there the device loads are only those the objects declare
+(``setObjGPUTime``), and without any the trigger never fires. The loads are sampled through ``AtSyncSample()``, which an
 element calls every few iterations; every element calls
 ``AtSyncStart()``/``AtSyncWait()`` every iteration, and once an
 imbalance is seen all elements join the step at the same iteration,
@@ -10742,7 +10747,7 @@ runtime system's record of the block behind.
 ``+gpupool`` makes the pool the runtime's own allocation policy as well:
 ``hapiMalloc`` and ``hapiFree`` take and return pool blocks (a pointer that
 did not come from the pool is still freed with the vendor's free),
-``hapiMalloc`` returns ``cudaErrorMemoryAllocation`` when neither the pool
+``hapiMalloc`` returns ``hapiErrorMemoryAllocation`` when neither the pool
 nor the vendor's allocator has memory for the request, and migration payloads and receive buffers come
 from the pool. A thread that is not a PE -- an OpenMP worker, a
 ``std::thread`` -- allocates with the vendor's allocator. The arenas named by
@@ -10853,6 +10858,13 @@ given. A send that finds its process's communication buffer or its PE's
 IPC events all in use goes through the network interface instead, and the
 first such send in a process prints a note; with ``+LBDebug``, each
 balancing step reports how many there were in each process.
+On HIP builds each IPC send and receive completes its device copy on the
+host before continuing: the sender waits for its copy into the communication
+buffer before the message leaves, and the receiver waits for its copy out
+before releasing the block, because on ROCm 6.x an event opened from another
+process does not order work. A change that lets the receiver continue without
+waiting is planned (`charmplusplus/charm#4412
+<https://github.com/charmplusplus/charm/issues/4412>`__).
 
 At startup each process opens the IPC handles of the other processes on its
 host, if it sees their GPUs. Under per-task GPU binding (for example Slurm's
