@@ -46,7 +46,7 @@
 #include "hapi_nvtx.h"
 #endif
 
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
 // lbdb.h, not LBManager.h: this file needs the LB *types* (LDObjKey,
 // GpuObjectTokenTable, LBKernelRecord), which are header-only, and must not
 // acquire a link dependency on ck-ldb globals such as _lb_args. See the note on
@@ -58,9 +58,11 @@
 
 // Defined in ck.C. Forward-declared rather than reached through ck.h, which
 // this file does not otherwise need. Gives the entry-method correlation hook
-// the running element's full LB identity.
+// and the device footprint ledger the running element's full LB identity.
 CkLocRec* CkActiveLocRec(void);
+#endif
 
+#if CMK_CUDA && CMK_LBDB_ON
 // Verbosity for the CUPTI accounting below, from the environment rather than
 // from _lb_args.debug().
 //
@@ -100,8 +102,6 @@ static int cuptiDebugLevel()
 #if defined HAPI_TRACE || defined HAPI_INSTRUMENT_WRS
 // extern "C" double CmiWallTimer();
 #endif
-
-extern int Cmi_isOldProcess;
 
 extern int CmiSetCPUAffinityLogical(int core);
 
@@ -3244,9 +3244,16 @@ void hapiReclaimCommBlocks(DeviceManager* dm, bool all_pes) {
   for (int i = begin; i < end; i++) {
     int& flag = info.event_pool_flags[i];
     if (flag == 0) continue;
-    // Only worth querying once the receiver says it has issued its copy
+    // The receiver sets dst_flag once its copy out of the block is issued, and
+    // the query of its event then says whether the copy is done; on HIP it sets
+    // the flag only after the copy has finished, because an event recorded by
+    // another process reports complete too early there.
     if (!__atomic_load_n(&shared[i].dst_flag, __ATOMIC_ACQUIRE)) continue;
+#if CMK_HIP
+    if (true) {
+#else
     if (hapiEventQuery(info.dst_event_pool[i]) == hapiSuccess) {
+#endif
       dm->free_comm_buffer(info.event_pool_buff_offsets[i]);
       flag = 0;
       __atomic_store_n(&shared[i].dst_flag, 0, __ATOMIC_RELEASE);
@@ -3312,7 +3319,7 @@ void hapiLBDeviceMemory(size_t* devFree, size_t* commFree, int* ipcSlots,
 // kernel attribution -- the active location record -- and survives migration
 // within a process. Allocations outside entry methods (startup, comm buffers,
 // pool segments), and on threads that are not PEs, are unattributed.
-#if CMK_CUDA && CMK_LBDB_ON
+#if CMK_GPU && CMK_LBDB_ON
 #include <mutex>
 #include <map>
 namespace {
@@ -3424,7 +3431,7 @@ void hapiObjectBlocks(CkLocRec* rec, std::vector<std::pair<size_t, int>>& out) {
   (void)rec;
   out.clear();
 }
-#endif  // CMK_CUDA && CMK_LBDB_ON
+#endif  // CMK_GPU && CMK_LBDB_ON
 
 /*** Device pool (see hapi.h) ***/
 #include <mutex>

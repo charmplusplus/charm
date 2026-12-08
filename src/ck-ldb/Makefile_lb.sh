@@ -17,7 +17,6 @@ for bal in $COMMON_LDBS
 do 
 	echo "   $bal \\" >> $out 
 done
-echo "   manager.o" >> $out
 echo >> $out
 
 echo "ALL_LDBS=\\" >> $out
@@ -25,7 +24,6 @@ for bal in $ALL_LDBS
 do 
 	echo "   $bal \\" >> $out 
 done
-echo "   manager.o" >> $out
 echo >> $out
 
 for bal in $ALL_LDBS $UNCOMMON_LDBS
@@ -83,7 +81,6 @@ for bal in $COMMON_LDBS
 do
 	echo "    $bal.o \\" >> $out
 done
-echo "    manager.o" \\>> $out
 
 # The badly formed implicit make rules for EveryLB and CommonLB are
 # explicitly redefined so that they do right thing (make a proper

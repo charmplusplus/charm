@@ -6,8 +6,7 @@ COMMON_LDBS=\
    RecBipartLB \
    GreedyCentralLB \
    GreedyRefineCentralLB \
-   GreedyRefineCentralGPULB \
-   manager.o
+   GreedyRefineCentralGPULB
 
 ALL_LDBS=\
    TreeLB \
@@ -16,8 +15,7 @@ ALL_LDBS=\
    RecBipartLB \
    GreedyCentralLB \
    GreedyRefineCentralLB \
-   GreedyRefineCentralGPULB \
-   manager.o
+   GreedyRefineCentralGPULB
 
 $(L)/libmoduleTreeLB.a:
 LBHEADERS += TreeLB.h TreeLB.decl.h
@@ -76,7 +74,6 @@ COMMONLBS_DEPS=CommonLBs.o \
     GreedyCentralLB.o \
     GreedyRefineCentralLB.o \
     GreedyRefineCentralGPULB.o \
-    manager.o \
 
 $(L)/libmoduleEveryLB.a: $(EVERYLB_DEPS)
 $(L)/libmoduleCommonLBs.a: $(COMMONLBS_DEPS)

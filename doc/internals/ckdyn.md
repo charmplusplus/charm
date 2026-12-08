@@ -1164,8 +1164,8 @@ holding `cb` and calls `hapiAddCallback(stream, CkCallback(CkDynMgr::hapiDone,
 CkMyPe()), msg)`. When the stream reaches that point HAPI sends the message
 to `CkDynMgr::hapiDone` on the calling PE, which sends an empty `CkDynMsg` to
 `cb` with `CkDynCallbackSend`. `hapiAddCallback` keeps quiescence from being
-detected until then. Every CUDA- or HIP-dependent line is under
-`CMK_CUDA || CMK_HIP`; other builds abort with a message.
+detected until then. Every CUDA- or HIP-dependent line is under `CMK_GPU`;
+other builds abort with a message.
 
 ### Tests
 

@@ -11,7 +11,6 @@
 
 #include <vector>
 #include "pup_stl.h"
-#include "manager.h"
 extern CkGroupID loadbalancer;
 
 void CreateCentralLB();
@@ -70,16 +69,8 @@ private:
 public:
   CkMarshalledCLBStatsMessage bufMsg;
   SpanningTree st;
-  CentralLB(const CkLBOptions & opt) : CBase_CentralLB(opt), concurrent(false) { initLB(opt);
-#if CMK_SHRINK_EXPAND
-		manager_init();
-#endif
-  }
-  CentralLB(CkMigrateMessage *m) : CBase_CentralLB(m), concurrent(false) {
-#if CMK_SHRINK_EXPAND
-		manager_init();
-#endif
-  }
+  CentralLB(const CkLBOptions & opt) : CBase_CentralLB(opt), concurrent(false) { initLB(opt); }
+  CentralLB(CkMigrateMessage *m) : CBase_CentralLB(m), concurrent(false) {}
 #if defined(TEMP_LDB) 
 	float getTemp(int);
 	  FILE* logFD;
@@ -125,12 +116,7 @@ public:
   void MissMigrate(int waitForBarrier);
   void MoveDropped(int toPe, int waitBarrier);
 
-  //Shrink-Expand related functions
-  void CheckForRealloc ();
-  void ResumeFromReallocCheckpoint();
   void MigrationDoneImpl (int );
-  void WillIbekilled(std::vector<char> avail, int);
-  void StartCleanup();
 
   // manual start load balancing
   inline void StartLB() { thisProxy.ProcessAtSync(); }
@@ -313,7 +299,7 @@ public:
 
   int from_pe;
   int pe_speed;
-#if CMK_CUDA
+#if CMK_GPU
   // GPU this PE is mapped to and that device's SM count; see
   // BaseLB::ProcStats, into which these are copied on arrival.
   uint64_t gpu_device_id;
@@ -341,7 +327,7 @@ public:
 public:
   CLBStatsMsg(int osz, int csz);
   CLBStatsMsg(): from_pe(0), pe_speed(0),
-#if CMK_CUDA
+#if CMK_GPU
 		 gpu_device_id((uint64_t)-1), gpu_total_sms(0),
 		 gpu_mem_remaining(0), gpu_comm_free(0), gpu_ipc_slots(0),
 #endif

@@ -28,7 +28,7 @@ void LBObj::Clear(void)
   data.minWall = 1e6;
   data.maxWall = 0.;
 #endif
-#if CMK_CUDA
+#if CMK_GPU
   data.gpuTime = 0.;
   data.gpuPupSize = 0;
 #endif
@@ -56,10 +56,10 @@ void LBObj::IncrementTime(LBRealType walltime, LBRealType cputime)
 void LBObj::IncrementGPUTime(LBRealType gputime)
 {
   if (joinedStep) return;
-#if CMK_CUDA
+#if CMK_GPU
   data.gpuTime += gputime;
 #else
-  CmiAbort("LBObj::IncrementGPUTime called but CMK_CUDA is not set");
+  CmiAbort("LBObj::IncrementGPUTime called but CMK_GPU is not set");
 #endif
 }
 

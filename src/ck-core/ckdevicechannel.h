@@ -2,7 +2,7 @@
 #define _CKDEVICECHANNEL_H_
 
 /* Device channels (manual: "GPU Channels"). Included by ckrdmadevice.h inside
- * its (CMK_CUDA || CMK_HIP) block. */
+ * its CMK_GPU block. */
 
 #include <map>
 #include <vector>

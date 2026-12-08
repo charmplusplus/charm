@@ -24,8 +24,9 @@ virtual functions are defined here.
 #include "ckhashtable.h"
 
 #include "conv-rdma.h"
+#include "conv-mach-opt.h" /* CMK_GPU: reconverse's converse.h does not include it */
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 // HAPI's portable macro layer, NOT hapi.h, for the copies behind
 // PUPMode::DEVICE. pup_util.o is part of the Converse-level utility library
 // (LIBCONV_UTIL), which is linked into pure-Converse programs that have no
@@ -192,7 +193,7 @@ void PUP::fromMem::bytes(void *p,size_t n,size_t itemSize,dataType t)
  * matching the base er::bytes default. A chare with device state pupped this
  * way therefore migrates its device data but does not checkpoint it.
  */
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 // A device-to-device copy, asynchronous on `stream` when one is given.
 static void pupDeviceCopy(void *dst, const void *src, size_t n, void *stream)
 {
@@ -219,7 +220,7 @@ void PUP::sizer::pup_buffer_device(void *&p, size_t n, size_t itemSize)
 void PUP::toMem::bytes_device(void *p,size_t n,size_t itemSize,dataType t)
 {
 	n*=itemSize;
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 	// Every device buffer the sizing walk counted has an entry, an empty one
 	// too -- also when every buffer is empty and there is no payload to copy
 	// into -- so the two walks' counts agree.
@@ -246,7 +247,7 @@ void PUP::toMem::pup_buffer_device(void *&p, size_t n, size_t itemSize)
 
 void PUP::toMem::pup_device_order(void* producerStream)
 {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 	if (producerStream == nullptr || gpuOrigBuf == nullptr) return;
 	// One event per thread is enough: the record and the wait are issued back
 	// to back, and the wait captures the event's state at the time of the
@@ -266,7 +267,7 @@ void PUP::toMem::pup_device_order(void* producerStream)
 
 void PUP::toMem::pup_device_order_event(void* producerEvent)
 {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 	if (producerEvent == nullptr || gpuOrigBuf == nullptr) return;
 	const hapiError_t err =
 	    hapiStreamWaitEvent((hapiStream_t)gpuStream, (hapiEvent_t)producerEvent, 0);
@@ -300,7 +301,7 @@ void PUP::fromMem::bytes_device(void *p,size_t n,size_t itemSize,dataType t)
 {
 	if (gpuOrigBuf == nullptr) return;
 	n*=itemSize;
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 	deviceManifestCheck(n);
 	gpuBuf = gpuOrigBuf + alignDeviceOffset((size_t)(gpuBuf - gpuOrigBuf));
 	pupDeviceCopy(p, (const void *)gpuBuf, n, gpuStream);
@@ -318,7 +319,7 @@ void PUP::fromMem::pup_buffer_device(void *&p, size_t n, size_t itemSize)
 		p = nullptr;
 		return;
 	}
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 	deviceManifestCheck(n);
 	gpuBuf = gpuOrigBuf + alignDeviceOffset((size_t)(gpuBuf - gpuOrigBuf));
 	if (n == 0) {

@@ -142,7 +142,7 @@ public:
   void LoadBalanceDecision(int, int);
   void LoadBalanceDecisionFinal(int, int);
   void StartLBStep(int iteration);
-  void MetaLBCallLBOnChares();
+  void MetaLBCallLBOnChares(int resumed);
   void MetaLBSetLBOnChares(int switchFrom, int switchTo);
   void MetaLBSwitchDone();
   void MetaLBNodeSwitchDone();
@@ -151,9 +151,9 @@ public:
   static void checkForNoObj(void *ad);
   void HandleAdaptiveNoObj();
   void NoteDeparture();
-  void RegisterNoObjCallback(int index);
+  void RegisterNoObjCallback(int index, int iter);
   void TriggerAdaptiveReduction();
-  void TriggerNoObjPes();
+  void TriggerNoObjPes(int iter);
   void PreviousAvgLoad(double avg);
 
   bool generatePlan(int& period, double& ratio_at_t);
@@ -208,6 +208,7 @@ private:
   int model_features_iter; // PE 0: highest iteration whose statistics arrived with history, -1 if none
   int stats_without_step; // PE 0: highest iteration whose statistics started no step, -1 if none
   bool no_obj_trigger_held; // PE 0: a trigger for PEs with no objects waits for the final decision
+  int no_obj_triggered_iter; // PE 0: iteration whose statistics last triggered them, -1 after a step
   ForestModel* rFmodel;
 
   struct AdaptiveData {

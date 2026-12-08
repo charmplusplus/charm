@@ -236,7 +236,8 @@ With `+MetaLBGpuTrigger` (src/ck-ldb/MetaBalancer.{h,C}) each sample index
 closes per PE once all its elements have called `AtSyncSample()`
 (`sampleMetaLBLoad` -> `AddLoad` -> `ContributeStats`). The PE's contribution
 carries its device id and its share of that device's load
-(`hapiPrepareCuptiLoads(epoch)`, `GetTotalObjGPULoad`) and goes point to point
+(`hapiPrepareCuptiLoads(epoch)`, `GetTotalObjGPULoad`; a HIP build has no
+CUPTI, so only loads the application declared count) and goes point to point
 to PE 0 (`ReceiveGpuSample`), which accumulates by sample index rather than
 through a reduction: a free-running stream cannot keep every PE's Nth
 contribution describing the same sample. PE 0 evaluates a complete index
@@ -335,8 +336,7 @@ doubles from 1 ms to 100 ms (each check is a broadcast and a reduction, and
 traffic that never stops can keep quiescence detection from ending a
 DistributedLB step), and after ten seconds says so and states the rule: nothing
 the step needs may wait for the checkpoint. An element that never joins holds
-the checkpoint with the step. The shrink/expand checkpoint, taken from inside a step, does not
-wait. The mode `CkLBSetAsync` chose is pupped with `LBManager`.
+the checkpoint with the step. The mode `CkLBSetAsync` chose is pupped with `LBManager`.
 
 ## Helper thread
 

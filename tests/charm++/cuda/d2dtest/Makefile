@@ -27,7 +27,10 @@ ifeq ($(GPU),hip)
   # -ffp-contract=off: the payload check in d2dtest.C is an exact double
   # comparison, so the kernel must not contract arithmetic into an FMA that
   # rounds differently from the host expression.
-  HAPI_ARCH_FLAGS = --offload-arch=$(HIP_ARCH) -ffp-contract=off
+  # -fPIC: charmc links with the system g++, which on Ubuntu and other
+  # distributions builds position-independent executables by default; hipcc's
+  # clang does not emit position-independent code unless asked.
+  HAPI_ARCH_FLAGS = --offload-arch=$(HIP_ARCH) -ffp-contract=off -fPIC
   LD_LIBS =
 else ifeq ($(GPU),cuda)
   GPU_FLAGS =

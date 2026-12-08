@@ -349,7 +349,8 @@ P3 move the compressor budget to the full 40-bit key; id independent of home. Fi
 
 ## 6. Questions for Aditya
 
-Q1 Shrink/expand path in use: the ckcheckpoint.C CkResumeRestartMain route (+shrinkexpand,
+Q1 [The CkResumeRestartMain route was removed from recharm in #4419.]
+   Shrink/expand path in use: the ckcheckpoint.C CkResumeRestartMain route (+shrinkexpand,
    Cmi_myoldpe) or something newer on rate-aware-gpu-lb? Does it restart the LB database
    (ids held across the restart)?
 Q2 AMR index: custom CkArrayIndexT with how many ints (CK_ARRAYINDEX_MAXLEN)? Elements
