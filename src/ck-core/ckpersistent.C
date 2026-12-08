@@ -308,8 +308,9 @@ CkTargetKey keyOf(const CkObjId& owner, uint32_t regionId, int32_t piece, uint32
 // PE (the location manager's default), counted as processed for quiescence. No
 // detach goes to an element of an array destroyed, or being destroyed, on the
 // sending PE, and one that reaches a PE where its array is destroyed is dropped
-// there (_processArrayEltMsg, ck.C): the elements' deletion notices answer for
-// them.
+// there, as is any message for a group destroyed on its PE
+// (_lookupGroupAndBufferIfNotThere, ck.C): the elements' deletion notices answer
+// for them.
 enum CtlOp : int32_t { OpDetach = 1, OpDetachReply = 2, OpOriginGone = 3, OpRelease = 4, OpDestroy = 5 };
 
 struct CtlHdr {

@@ -1487,15 +1487,6 @@ static void _processArrayEltMsg(CkCoreState *ck,envelope *env) {
       doFree = false;
     iter->second->ckInvokeEntry(env->getEpIdx(), msg, doFree);
   } else {
-    // A persistent-family detach (ckpersistent.C) for an array already
-    // destroyed on this PE would wait in the group table forever, holding
-    // quiescence: it is dropped, counted processed as a delivery is.
-    if (env->getEpIdx() == CkIndex_ArrayElement::idx_ckPersistentControl_CkMessage() &&
-        ck->localBranch(env->getArrayMgr()) == NULL && CkArrayGoneHere(env->getArrayMgr())) {
-      ck->process();
-      CkFreeMsg(EnvToUsr(env));
-      return;
-    }
     // Otherwise fallback to delivery through the array manager
     CkArray *mgr=(CkArray *)_lookupGroupAndBufferIfNotThere(ck,env,env->getArrayMgr());
     if (mgr) {
