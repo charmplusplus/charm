@@ -6451,6 +6451,10 @@ across an entire chare array or group or nodegroup. It is yet to be supported fo
 section broadcasts. Additionally, there is also no support for migration of chares that have
 pending RDMA transfer requests.
 
+The post entry methods of successive broadcasts run in the same order on every element. A
+regular entry method runs when the transfers have completed, so the regular entry methods of
+two Post broadcasts may run in either order.
+
 For a broadcast to a chare array whose elements may migrate, each process keeps a copy of the
 broadcast's data until the runtime system frees old broadcasts, so that an element that arrives
 after the transfer receives the regular entry method with the data, without its post entry

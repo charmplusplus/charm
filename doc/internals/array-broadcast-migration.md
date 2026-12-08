@@ -118,12 +118,17 @@ unpacks its own copy of the stored one, so the PEs share it read-only. The
 copy, one payload per process, is kept until cleaning, as an ordinary
 broadcast is; making it costs an allocation and a copy of the data on the
 first PE per broadcast, which an array with stable locations avoids. A counted element
-that leaves or is destroyed comes off the count, and one that leaves gets the
-copy where it arrives. A primary that leaves before its regular entry method
-aborts the run; one that is destroyed is skipped. (Reconverse completes a
-broadcast of the zero-copy send API on the sending side and forwards the
-payload inline as `CMK_ZC_SEND_DONE_MSG`, so that broadcast does not take the
-receive path.)
+that leaves or is destroyed before it takes the message comes off the count,
+and one that leaves gets the copy where it arrives. One whose entry method
+destroys or moves it has taken the message, so the slot is checked after that
+delivery too. One that has taken the message but has not yet posted its
+buffers with `CkPostBuffer` keeps its unit, so leaving or being destroyed
+before it posts leaves the count waiting (the manual does not support
+migrating a chare with pending transfers). A primary that leaves before its
+regular entry method aborts the run; one that is destroyed is skipped.
+(Reconverse completes a broadcast of the zero-copy send API on the sending
+side and forwards the payload inline as `CMK_ZC_SEND_DONE_MSG`, so that
+broadcast does not take the receive path.)
 
 ## Order
 
@@ -219,7 +224,9 @@ migration, at the memory cost of broadcasts kept until spring cleaning.
   back, so elements are behind when the next one is counted, on a default
   array with an element moving each round and on a stable-locations array; a
   process whose other PEs have no element; a posted buffer smaller than the
-  source.
+  source; a primary that posts A after B, so every other element catches up
+  to B through the held slot, where one of them destroys or moves itself. Every
+  line checks the order of the post entry methods.
 - tests/charm++/atsync_reduction: reductions in flight across an AtSync
   balancing step; with `-s -d`, an array with stable locations keeping the
   promise; `-o` checks the delivery order; `-z` starts each step with a

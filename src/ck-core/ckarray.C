@@ -1536,9 +1536,12 @@ bool CkArrayBroadcaster::bringUpToDate(ArrayElement* el)
                 "does not allow it.\n",
                 idx2str(el), CkMyPe(), epoch);
       elBcastNo = ck::bcastEpoch::next(elBcastNo);
-      if (!performDelivery(counted ? t.transfer : t.copy, el, false))
-        return false;
+      // Even when an entry method destroyed or moved el: el is already off
+      // t.counted, so this may be the last chance to release the slot
+      const bool stays = performDelivery(counted ? t.transfer : t.copy, el, false);
       zcMaybeRelease(epoch);
+      if (!stays)
+        return false;
       continue;
     }
     CkArrayMessage* curBcast = storedBcasts.getBcast(elBcastNo);

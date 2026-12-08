@@ -23,7 +23,16 @@ test: all
 	$(call run, +p2 ./bcast_post_many s 50)
 	$(call run, +p4 ./bcast_post_many s 50)
 	$(call run, +p2 ./bcast_post_many e 20)
+	$(call run, +p4 ./bcast_post_many e 20)
 	$(call run, +p1 ./bcast_post_many h 20)
+	$(call run, +p6 ./bcast_post_many d 50)
+	$(call run, +p1 ./bcast_post_many l 20)
+	$(call run, +p4 ./bcast_post_many l 20)
+	$(call run, +p1 ./bcast_post_many l 20 x)
+	$(call run, +p4 ./bcast_post_many l 20 x)
+	$(call run, +p2 ./bcast_post_many l 20 g)
+	$(call run, +p4 ./bcast_post_many l 20 g)
+	$(call run, +p2 ./bcast_post_many l 20 m)
 
 testp: all
 

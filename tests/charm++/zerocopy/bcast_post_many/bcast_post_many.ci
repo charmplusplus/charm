@@ -3,23 +3,29 @@ mainmodule bcast_post_many {
   readonly CProxy_Main mainProxy;
   readonly CProxy_Elem elems;
   readonly int mode;
+  readonly int action;
   readonly int rounds;
+  readonly int firstNew;
 
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void spinning();
+    entry void left(int pe);
+    entry void settled();
     entry [reductiontarget] void done();
   };
 
   group Spinner {
     entry Spinner();
-    entry void spin();
+    entry void spin(int r);
     entry void dump(int r);
   };
 
   array [1D] Elem {
     entry Elem();
     entry void leave(int r);
+    entry void afterB(int r);
+    entry void postLate(int r);
     entry void recvA(nocopypost int data[n], int n, int r);
     entry void recvB(nocopypost int data[n], int n, int r);
   };
