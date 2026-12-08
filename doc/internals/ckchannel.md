@@ -44,9 +44,8 @@ thread. *Owner* is the receiver's `CkChannel` object; a *copy* is a sender's.
 it with the buffer's offset in that allocation (`ipc_offset`; pool allocators
 hand out pieces of allocations, and an IPC handle maps the whole allocation),
 an `id`, and optionally its network registration (`rdma`, `rdma_valid`).
-`open()` takes the IPC handle (the allocation base from
-`cuMemGetAddressRange_v2` through `dlsym`, or `hipMemGetAddressRange`) and
-enters the buffer in its process's registration table `chan_reg`, under an id
+`open()` takes the IPC handle (the allocation base from `hapiAllocationBase`)
+and enters the buffer in its process's registration table `chan_reg`, under an id
 of node (20 bits) | run token (16 bits) | counter (28 bits). The memory is
 registered with the network (`chanRegisterLocked`: `CmiNcpyBuffer::init` with
 `CMK_BUFFER_REG`, `CMK_BUFFER_NODEREG`) the first time `registration()` is
@@ -124,7 +123,10 @@ running object), and at every scheduler iteration and idle callback
 `CcdPROCESSOR_STILL_IDLE`). A flush is one `hapiMemcpyBatchAsync`
 (`cudaMemcpyBatchAsync`, CUDA 12.8 and later, more than one entry), or else
 one `hapiMemcpyAsync` per entry with `hapiMemcpyDefault`, then one
-`hapiAddCallback` on the stream. Its completion,
+`hapiAddCallback` on the stream. For a put with no stream (stream 0) both
+paths copy on the legacy default stream, which waits for earlier work on every
+blocking stream: hapi_impl.cpp makes its own stream 0 per-thread, so
+`hapiMemcpyBatchAsync` passes `cudaStreamLegacy` for it. Its completion,
 `deviceChannelBatchDoneFn`, calls `onSrcDone` on each copy still in the
 senders table, sends each source-done callback, and sends each note.
 

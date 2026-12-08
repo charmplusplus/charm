@@ -3196,19 +3196,17 @@ bool hapiAllocationBase(const void* ptr, uintptr_t* base) {
   return true;
 #else
   // The driver call, looked up so that libcuda need not be on the link line.
+  // A local static: PEs of a process may open their first endpoints at once.
   typedef int (*RangeFn)(unsigned long long*, size_t*, unsigned long long);
-  static RangeFn fn = nullptr;
-  static bool looked = false;
-  if (!looked) {
+  static const RangeFn fn = []() {
     void* s = dlsym(RTLD_DEFAULT, "cuMemGetAddressRange_v2");
     if (!s) {
       void* lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_NOLOAD);
       if (!lib) lib = dlopen("libcuda.so.1", RTLD_NOW);
       if (lib) s = dlsym(lib, "cuMemGetAddressRange_v2");
     }
-    fn = (RangeFn)s;
-    looked = true;
-  }
+    return (RangeFn)s;
+  }();
   if (!fn) return false;
   unsigned long long b = 0; size_t sz = 0;
   if (fn(&b, &sz, (unsigned long long)(uintptr_t)ptr) != 0) return false;
@@ -3232,15 +3230,21 @@ int hapiPointerDevice(const void* ptr) {
 hapiError_t hapiMemcpyBatchAsync(void** dsts, const void** srcs, size_t* sizes, size_t n,
                                  hapiStream_t stream) {
 #if CMK_CUDA && defined(CUDART_VERSION) && CUDART_VERSION >= 12080
+  // Stream 0 is per-thread in this file (top of file); a caller's 0 means the
+  // legacy stream, as for a copy issued outside hapi: it waits for earlier
+  // work on every blocking stream.
+  if (stream == 0) stream = cudaStreamLegacy;
   cudaMemcpyAttributes attr{};
   attr.srcAccessOrder = cudaMemcpySrcAccessOrderStream;
   size_t attr_idx = 0;
 #if CUDART_VERSION >= 13000
-  return cudaMemcpyBatchAsync(dsts, srcs, sizes, n, &attr, &attr_idx, 1, stream);
+  hapiError_t e = cudaMemcpyBatchAsync(dsts, srcs, sizes, n, &attr, &attr_idx, 1, stream);
 #else
   size_t fail_idx = 0;
-  return cudaMemcpyBatchAsync(dsts, srcs, sizes, n, &attr, &attr_idx, 1, &fail_idx, stream);
+  hapiError_t e = cudaMemcpyBatchAsync(dsts, srcs, sizes, n, &attr, &attr_idx, 1, &fail_idx, stream);
 #endif
+  if (e != hapiSuccess) (void)hapiGetLastError();
+  return e;
 #else
   (void)dsts; (void)srcs; (void)sizes; (void)n; (void)stream;
   return hapiErrorNotSupported;

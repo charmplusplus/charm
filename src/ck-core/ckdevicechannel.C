@@ -1322,10 +1322,7 @@ static void deviceChannelBatchFlush() {
   cur = nullptr;
   const size_t n = b->entries.size();
   hapiStream_t st = b->stream;
-  hapiError_t err = hapiErrorNotSupported;
-  if (n > 1) err = hapiMemcpyBatchAsync(b->dsts.data(), b->srcs.data(), b->sizes.data(), n, st);
-  if (err != hapiSuccess) {
-    if (n > 1) (void)hapiGetLastError();
+  if (n < 2 || hapiMemcpyBatchAsync(b->dsts.data(), b->srcs.data(), b->sizes.data(), n, st) != hapiSuccess) {
     // hapiMemcpyDefault: a destination may sit on another device (a peer's
     // buffer through its IPC mapping, or a receiver on another GPU).
     for (size_t i = 0; i < n; i++)
