@@ -5261,8 +5261,10 @@ expedited
    running entry methods. An expedited message sent to the sender's own
    PE runs ahead of the ordinary messages queued on that PE. An expedited
    entry method that keeps re-sending itself to its own PE therefore
-   keeps that PE's ordinary messages from running, as a steady stream of
-   expedited messages from other PEs already does. An example can be
+   keeps that PE's ordinary messages from running, and its suspended
+   threads (``[threaded]`` and ``[sync]`` entry methods, AMPI ranks) from
+   resuming, as a steady stream of expedited messages from other PEs
+   already does. An example can be
    found in ``examples/charm++/satisfiability``.
 
 inline

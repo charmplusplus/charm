@@ -181,7 +181,9 @@ class G : public CBase_G {
   void plain(int i) { t.plain(i); }
   void fast() { t.fast(); }
 
-  // peer phase, on the target q
+  // peer phase, on the target q. Under +old-scheduler this passes only while the
+  // 9 messages plus other thread-queue arrivals stay within +thread_queue_max
+  // (default 16): past that it gives CsdSchedQueue a turn.
   void hold(int sender) {
     t.reset(PEER);
     burstSent.store(0);
