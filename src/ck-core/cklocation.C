@@ -1966,9 +1966,13 @@ CkMigratable::~CkMigratable()
 
   // Under the GPU trigger atsync_iteration == -1 means this element never
   // joined its PE's sample stream, so no sample is waiting on it. An element
-  // still ahead of this PE was never credited here.
+  // still ahead of this PE was never credited here. An in-memory rollback
+  // removes every element and then restarts the wall-time stream
+  // (MetaBalancer::flushStates): closing indices here would contribute across
+  // that flush.
   if (_lb_args.metaLbOn() && !metaLBAhead &&
-      (!_lb_args.metaLbGpuTrigger() || atsync_iteration != -1))
+      (!_lb_args.metaLbGpuTrigger() || atsync_iteration != -1) &&
+      (_lb_args.metaLbGpuTrigger() || !CkInRestarting()))
   {
     myRec->getMetaBalancer()->AdjustCountForDeadContributor(atsync_iteration);
   }

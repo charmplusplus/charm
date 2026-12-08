@@ -80,8 +80,9 @@
 // period PE 1 still holds (from the step it has not resumed), which must not
 // stop it. With -ahead ring, x runs on PE 1 until it stops, which it must do
 // at the last index of MetaBalancer's ring of sample slots; PE 1's resume then
-// hands it back. With -ahead ringmove, x, stopped there, moves on to PE 2 (which
-// has resumed), and must be handed back on arrival.
+// hands it back. With -ahead ringmove, x, stopped there, moves on to PE 2, and
+// must be handed back there: on arrival if PE 2 has resumed the step (it
+// normally has), else at PE 2's resume.
 //
 // On every migration an element checks that its PE's highest sample index is
 // at least its count: an arrival is credited for the indices it has passed.

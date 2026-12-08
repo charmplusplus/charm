@@ -358,8 +358,10 @@ void MetaBalancer::ResetSampleStream() {
 // after the PEs' elements are removed and before they are restored: on the
 // wall-time path every PE starts the sample stream again, which the restored
 // elements join at index -1 (metaLBJoinOnUnpack), whatever index each PE had
-// reached or contributed empty before the flush. While the rollback runs no PE
-// contributes (NoteDeparture, TriggerAdaptiveReduction).
+// reached or contributed empty before the flush. While the rollback runs, the
+// removal neither closes indices (~CkMigratable) nor reports a PE empty
+// (NoteDeparture), and triggers are ignored (TriggerAdaptiveReduction); the
+// restored elements do not sample before the rollback is over.
 void MetaBalancer::flushStates() {
   CBase_MetaBalancer::flushStates();
   stream_open_noted_ = false;

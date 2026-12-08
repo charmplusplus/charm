@@ -102,10 +102,12 @@ the per-index counts and clears the PE 0 state of the notice protocol (below):
 the group's reductions start again at their first, so every PE's next
 contribution must carry the same index, whatever each had reached or
 contributed empty before the flush. While the rollback runs
-(`CkInRestarting`) no PE contributes: an emptied PE does not report
-(`NoteDeparture`) and a trigger is ignored (`TriggerAdaptiveReduction`), since a
-contribution sent before one PE's flush could reach another PE after its own
-("Recv'd late remote contribution").
+(`CkInRestarting`), the removal of an element does not close indices
+(`AdjustCountForDeadContributor` is skipped in `~CkMigratable`), an emptied PE
+does not report (`NoteDeparture`), and a trigger is ignored
+(`TriggerAdaptiveReduction`); the restored elements do not sample before the
+rollback is over. A contribution sent before one PE's flush could reach
+another PE after its own ("Recv'd late remote contribution").
 
 TCharm's `async_migrate()` joins with `AtSync(0)` and lets its thread keep
 running; `TCharm::ResumeFromSync` consumes that step's resume
@@ -391,15 +393,17 @@ destination's `resumeEpoch()`:
 | element's is newer (the destination has not resumed that step) | carried (`metaLBAhead`) | at the destination's resume of that step, which does not resume the element again (`ResumeFromSyncHelper`); until then its samples are not added and its `AtSync` does not stop it, since the destination's period is the finished step's, except at the last index of the PE's ring of sample slots (`SampleRingSize() - 1`), where it stops (`metaLBAheadStopped`, pupped) so that the credit does not wrap the ring; that resume then hands it back, or, if it moves while stopped to a PE it is not ahead of, its arrival does (`lbCheckWaitRelease`) |
 
 The ring of 50 sample slots (`VEC_SIZE`, slot = index % 50) holds the open
-indices of one PE. An element more than 49 indices past its PE's finished
-index makes two open indices share a slot, and a later contribution or
-`AddLoad`'s check then aborts. A synchronized application cannot get there;
-an element that iterates on its own can, and the stop above covers only its
-growth while it waits on a PE that has not resumed. Not covered: an element
-that arrives ahead with a count of 49 or more already (its first sample there
-stops it at 50 or more, and the resume's credit of 1..count shares a slot),
-and the second sample after the hand-back (index 51, slot 1), if a resident of
-that PE has not yet sampled index 1 by then.
+indices of one PE. An element more than 50 indices past its PE's finished
+index F makes two open indices share a slot (index F + 51 uses the slot of
+F + 1), and a later contribution or `AddLoad`'s check then aborts. A
+synchronized application cannot get there; an element that iterates on its
+own can, and the stop above covers only its growth while it waits on a PE that
+has not resumed. Not covered: an element that arrives ahead with a count of 50
+or more already (its first sample there stops it at 51 or more, and the
+resume's credit of 1..count shares a slot); and the samples after the
+hand-back that reach index 51 (slot 1) while a resident of that PE has not yet
+sampled index 1: the second one after a stop at 49, or the first one after an
+arrival with a count of exactly 49, which stops at 50.
 
 The destination may have closed indices the element has not sampled (a PE
 without objects contributes them empty; a PE with objects closes an index the
