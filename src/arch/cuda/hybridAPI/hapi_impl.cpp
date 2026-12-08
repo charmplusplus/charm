@@ -97,15 +97,20 @@ static int cuptiDebugLevel()
   } while (0)
 #endif
 
+#ifdef HAPI_ROCPROF_LB
+#include "hapi_rocprof.h"
+#endif
+
 // Per-object device time is measured: a tracing library is in the build.
-#if defined(HAPI_CUPTI_LB)
+#if defined(HAPI_CUPTI_LB) || defined(HAPI_ROCPROF_LB)
 #define HAPI_DEVICE_TRACING 1
 #else
 #define HAPI_DEVICE_TRACING 0
 #endif
 
-// CHARM_LB_GPU_MEASURE=0 switches the measurement off: tracing never starts.
-// Every object then reads zero GPU load unless the application declares one.
+// CHARM_LB_GPU_MEASURE=0 switches the measurement off: tracing never starts,
+// and on HIP rocprofiler-sdk is not registered. Every object then reads zero
+// GPU load unless the application declares one.
 static bool hapiMeasureSwitchedOff()
 {
   static const bool off = []() {
@@ -492,6 +497,67 @@ void hapiCuptiFinalize() {
   CUPTI_SAFE_CALL(cuptiFinalize());
 }
 
+#elif defined(HAPI_ROCPROF_LB)
+
+// rocprofiler-sdk backend: the library calls are in hapi_rocprof.cpp; the
+// mechanism is described in doc/internals/gpu-device-time.md.
+
+// Called by rocprofiler-sdk's buffer callback (hapi_rocprof.cpp), on its
+// thread or on the thread that flushes: queues the copied records where
+// CUPTI's buffers go.
+void hapiRocprofDeliver(HapiDispatchRecord* records, size_t n) {
+  GPUManager& gm = CsvAccess(gpu_manager);
+  std::lock_guard<std::mutex> lk(gm.cupti_queue_lock_);
+  gm.cupti_buffer_queue_.push({(uint8_t*)records, n * sizeof(HapiDispatchRecord)});
+}
+
+void hapiCuptiRegister() {
+  if (hapiMeasureSwitchedOff()) return;
+  // Runs before ConverseInit, so nothing is printed here; hapiInitCsv reports a
+  // refusal (hapiRocprofReport).
+  hapiRocprofRegister();
+}
+
+// Once per process, from hapiInitCsv: why this process measures nothing, if it
+// does not.
+static void hapiRocprofReport() {
+  if (hapiMeasureSwitchedOff()) return;
+  const char* failure = hapiRocprofFailure();
+  if (failure != nullptr)
+    CmiPrintf("HAPI> Warning: process %d: %s; per-object GPU time is not measured in "
+              "this process.\n", CmiMyNode(), failure);
+}
+
+// Tracing cannot be detached, unlike CUPTI's; this exists for the CUDA API.
+void hapiCuptiInit() { hapiCuptiStartTracing(); }
+void hapiCuptiFinalize() {}
+
+// The +LBAsync flush hazard is CUPTI's own (hapiCuptiFlushFlag): records are
+// copied out of rocprofiler-sdk's buffer, which hapi never frees.
+void hapiCuptiSetAsyncLB(bool) {}
+
+static bool hapiTraceOn(GPUManager& gm) {
+  if (!hapiRocprofReady()) return false;
+  gm.cupti_initialized_ = true;
+  hapiRocprofStart();
+  return true;
+}
+
+static void hapiTraceOff(GPUManager&) { hapiRocprofStop(); }
+
+// Delivers what the buffer holds to hapiRocprofDeliver. A kernel still running
+// has no record yet; it arrives with a later flush.
+static void hapiTraceFlush() { hapiRocprofFlush(); }
+
+// The pushed value is the token plus one, so that 0 -- what a kernel launched
+// with nothing pushed carries -- reads as no object; the no-object sentinel
+// (UINT64_MAX) wraps to 0 as well.
+static inline void hapiTracePushExternal(uint64_t object_token) {
+  hapiRocprofPush(object_token + 1);
+}
+
+static inline void hapiTracePopExternal() { hapiRocprofPop(); }
+
 #else /* no device tracing in this build */
 
 void hapiCuptiInit() {}
@@ -509,7 +575,14 @@ bool hapiCuptiAvailable(const char** reason) {
   if (hapiMeasureSwitchedOff()) {
     why = "CHARM_LB_GPU_MEASURE=0";
   } else {
-#if !defined(HAPI_CUPTI_LB)
+#if defined(HAPI_ROCPROF_LB)
+    if (!hapiRocprofTried())
+      why = "rocprofiler-sdk not registered";
+    else if (!hapiRocprofRegistered())
+      why = "rocprofiler-sdk registration refused";
+    else if (!hapiRocprofReady())
+      why = "rocprofiler-sdk tool initialization failed";
+#elif !defined(HAPI_CUPTI_LB)
 #if CMK_HIP
     why = "HIP build without rocprofiler-sdk";
 #else
@@ -836,6 +909,9 @@ static void hapiInitCsv(char** argv) {
   // reaches through LBDatabase::TurnStatsOn. Attaching here instead would pay
   // the attach cost for the whole run even when the application only wants
   // instrumentation around its load-balancing steps.
+#if CMK_LBDB_ON && defined(HAPI_ROCPROF_LB)
+  hapiRocprofReport();
+#endif
 }
 
 
@@ -1079,7 +1155,108 @@ void hapiProcessCuptiBuffers() {
   }
 }
 
-#endif /* HAPI_CUPTI_LB */
+#else /* HAPI_ROCPROF_LB */
+
+// rocprofiler-sdk agent handle -> HIP device ordinal (DeviceManager::global_index),
+// matched by PCI address; built by the first hapiProcessCuptiBuffers, which
+// runs under cupti_prepare_lock_.
+static std::unordered_map<uint64_t, uint32_t> rocprof_agent_device;
+static bool rocprof_agents_mapped = false;
+
+static void hapiRocprofMapAgents(GPUManager& gm) {
+  if (rocprof_agents_mapped) return;
+  rocprof_agents_mapped = true;
+  for (DeviceManager& dm : gm.device_managers) {
+    hapiDeviceProp props;
+    hapiCheck(hapiGetDeviceProperties(&props, dm.global_index));
+    for (const HapiRocprofAgent& a : hapiRocprofAgents()) {
+      if (a.domain == (uint32_t)props.pciDomainID && a.bus == (uint32_t)props.pciBusID &&
+          a.device == (uint32_t)props.pciDeviceID)
+        rocprof_agent_device[a.handle] = (uint32_t)dm.global_index;
+    }
+    if (cuptiDebugLevel() > 0 &&
+        std::none_of(rocprof_agent_device.begin(), rocprof_agent_device.end(),
+                     [&](const std::pair<const uint64_t, uint32_t>& e) {
+                       return e.second == (uint32_t)dm.global_index;
+                     }))
+      CmiPrintf("HAPI[pe=%d]: no rocprofiler-sdk agent at PCI %04x:%02x:%02x for device %d; "
+                "its kernels earn no load\n",
+                CmiMyPe(), props.pciDomainID, props.pciBusID, props.pciDeviceID,
+                dm.global_index);
+  }
+}
+
+void hapiProcessCuptiBuffers() {
+  GPUManager& gm = CsvAccess(gpu_manager);
+  hapiPopulateDeviceProps(gm);  // lazy: device_managers is ready by now
+  hapiRocprofMapAgents(gm);
+
+  uint32_t kernel_count = 0;
+  uint32_t invalid_duration_count = 0;
+  uint32_t unknown_agent = 0;
+  HapiKernelFiler filer(gm);
+  // Register counts by kernel id, so the symbol lock is taken once per kernel
+  // rather than once per record.
+  std::unordered_map<uint64_t, uint32_t> vgprs;
+
+  while (true) {
+    CuptiBufferItem item;
+    {
+      std::lock_guard<std::mutex> lk(gm.cupti_queue_lock_);
+      if (gm.cupti_buffer_queue_.empty()) break;
+      item = gm.cupti_buffer_queue_.front();
+      gm.cupti_buffer_queue_.pop();
+    }
+
+    const HapiDispatchRecord* records = (const HapiDispatchRecord*)item.buffer;
+    const size_t n = item.validSize / sizeof(HapiDispatchRecord);
+    for (size_t i = 0; i < n; i++) {
+      const HapiDispatchRecord& d = records[i];
+      kernel_count++;
+
+      LBKernelRecord rec{};
+      rec.start_ns = d.start_ns;
+      rec.end_ns = d.end_ns;
+      auto dev = rocprof_agent_device.find(d.agent);
+      if (dev != rocprof_agent_device.end()) {
+        rec.device_id = dev->second;
+      } else {
+        rec.device_id = UINT32_MAX;  // no DeviceManager: not normalized
+        unknown_agent++;
+      }
+      DeviceManager* dm = findDeviceManager(gm, rec.device_id);
+      rec.sms_used = 1;
+      if (dm != nullptr) {
+        uint64_t threads_per_block = 1, blocks = 1;
+        for (int k = 0; k < 3; k++) {
+          const uint64_t wg = d.workgroup[k] > 0 ? d.workgroup[k] : 1;
+          threads_per_block *= wg;
+          blocks *= ((uint64_t)d.grid[k] + wg - 1) / wg;  // grid is in work-items
+        }
+        auto v = vgprs.find(d.kernel_id);
+        if (v == vgprs.end())
+          v = vgprs.emplace(d.kernel_id, hapiRocprofKernelVgprs(d.kernel_id)).first;
+        rec.sms_used = computeKernelSMs(*dm, threads_per_block, blocks, v->second, d.lds_bytes);
+      }
+      if (rec.end_ns <= rec.start_ns) invalid_duration_count++;
+
+      filer.file(rec, d.external == 0 ? HAPI_CUPTI_NO_OBJECT : d.external - 1);
+    }
+
+    free(item.buffer);
+  }
+
+  if (cuptiDebugLevel() > 1) {
+    CmiPrintf("HAPI[pe=%d]: hapiProcessCuptiBuffers kernels=%u attributed=%u "
+              "unattributed=%u invalid_durations=%u unresolved_tokens=%u "
+              "unknown_agents=%u dropped=%llu objects=%zu\n",
+              CmiMyPe(), kernel_count, filer.attributed, filer.unattributed,
+              invalid_duration_count, filer.unresolved_token, unknown_agent,
+              (unsigned long long)hapiRocprofDropped(),
+              gm.cupti_obj_kernel_records_.size());
+  }
+}
+#endif /* HAPI_CUPTI_LB / HAPI_ROCPROF_LB */
 
 // Convert this process's raw kernel timeline into one SM-utilization-
 // normalized load per object, in seconds of whole-device occupancy.
