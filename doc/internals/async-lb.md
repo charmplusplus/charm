@@ -95,7 +95,17 @@ path clears its state there (its count starts this PE's epoch; see
 for an asynchronous arrival (`AtSync(0)`), with or without `+LBAsync`, so this is the
 usual path for one. In-memory checkpoint recovery flushes every group, and
 `LBManager::flushStates` sets `resume_epoch` back to 0 on every PE, where a
-restarted PE starts.
+restarted PE starts. `MetaBalancer::flushStates`, which runs after the
+elements are removed and before they are restored, starts MetaBalancer's
+wall-time sample stream again on every PE as a resume does, and also zeroes
+the per-index counts and clears the PE 0 state of the notice protocol (below):
+the group's reductions start again at their first, so every PE's next
+contribution must carry the same index, whatever each had reached or
+contributed empty before the flush. While the rollback runs
+(`CkInRestarting`) no PE contributes: an emptied PE does not report
+(`NoteDeparture`) and a trigger is ignored (`TriggerAdaptiveReduction`), since a
+contribution sent before one PE's flush could reach another PE after its own
+("Recv'd late remote contribution").
 
 TCharm's `async_migrate()` joins with `AtSync(0)` and lets its thread keep
 running; `TCharm::ResumeFromSync` consumes that step's resume
@@ -337,17 +347,16 @@ triggers the withheld index, or, if the notice comes first, triggers the
 statistics of any index up to the noticed one when they arrive
 (`noticed_iter_`). A step clears the withheld index (`StartLBStep`), so a
 notice never triggers inside one; a PE accepts one trigger per index, so a
-notice that races the ordinary trigger adds no contribution.
+notice that races the ordinary trigger adds no contribution. A trigger of the
+withheld index or a later one clears it (`TriggerNoObjPes`), so a late notice
+does not trigger it again.
 
 On the wall-time path a PE whose last object leaves in mid-epoch
 (`NoteDeparture`, from `~CkMigratable`) reports as `ReportNoObj` does
 (`ReportEmpty`): it registers with the last index it contributed, after
 contributing index 1 empty if it has none in this epoch (before the first
 step, only once PE 0's request has reached it). During a step it reports at
-its resume instead. During an in-memory rollback (`CkInRestarting`) it does not
-report: the restored elements start at their PE's index, and a trigger taken
-on some PEs before the restore and not on others would leave the PEs' indices
-different. PE 0 triggers a registration that carries the iteration
+its resume instead. PE 0 triggers a registration that carries the iteration
 just triggered also when the PE is listed already: it may have had an object
 when the trigger reached it. A PE that registers twice for one index is
 triggered at most once more for it, and ignores that trigger.
@@ -379,7 +388,18 @@ destination's `resumeEpoch()`:
 |---|---|---|
 | same | carried | at once |
 | element's is older (moved by a step, or across one) | -1; `lbResumedEpoch` becomes the destination's | none |
-| element's is newer (the destination has not resumed that step) | carried (`metaLBAhead`) | at the destination's resume of that step, which does not resume the element again (`ResumeFromSyncHelper`); until then its samples are not added and its `AtSync` does not stop it, since the destination's period is the finished step's, except at the last index of the PE's ring of sample slots (`SampleRingSize() - 1`), where it stops (`metaLBAheadStopped`) so that the credit does not wrap the ring; that resume then hands it back |
+| element's is newer (the destination has not resumed that step) | carried (`metaLBAhead`) | at the destination's resume of that step, which does not resume the element again (`ResumeFromSyncHelper`); until then its samples are not added and its `AtSync` does not stop it, since the destination's period is the finished step's, except at the last index of the PE's ring of sample slots (`SampleRingSize() - 1`), where it stops (`metaLBAheadStopped`, pupped) so that the credit does not wrap the ring; that resume then hands it back, or, if it moves while stopped to a PE it is not ahead of, its arrival does (`lbCheckWaitRelease`) |
+
+The ring of 50 sample slots (`VEC_SIZE`, slot = index % 50) holds the open
+indices of one PE. An element more than 49 indices past its PE's finished
+index makes two open indices share a slot, and a later contribution or
+`AddLoad`'s check then aborts. A synchronized application cannot get there;
+an element that iterates on its own can, and the stop above covers only its
+growth while it waits on a PE that has not resumed. Not covered: an element
+that arrives ahead with a count of 49 or more already (its first sample there
+stops it at 50 or more, and the resume's credit of 1..count shares a slot),
+and the second sample after the hand-back (index 51, slot 1), if a resident of
+that PE has not yet sampled index 1 by then.
 
 The destination may have closed indices the element has not sampled (a PE
 without objects contributes them empty; a PE with objects closes an index the

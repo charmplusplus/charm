@@ -314,7 +314,17 @@ void MetaBalancer::ResumeClients() {
     return;
   }
 
-  // If metabalancer enabled, initialize the variables
+  ResetSampleStream();
+  if (lb_in_progress) {
+    lbdb_no_obj_callback.clear();
+    lb_in_progress = false;
+  }
+  ReportNoObj();
+}
+
+// The wall-time sample stream starts again: index 1 is the next one every PE
+// contributes.
+void MetaBalancer::ResetSampleStream() {
   adaptive_lbdb.history_data.clear();
 
   adaptive_struct.tentative_period =  INT_MAX;
@@ -341,19 +351,29 @@ void MetaBalancer::ResumeClients() {
   prev_bytes = prev_msgs = 0;
   prev_outsidepemsgs = prev_outsidepebytes = 0;
   prev_hops = prev_hopbytes = 0;
-  if (lb_in_progress) {
-    lbdb_no_obj_callback.clear();
-    lb_in_progress = false;
-  }
-  ReportNoObj();
 }
 
 // In-memory restart sets LBManager's resume epoch back to 0 on every PE, so
-// the startup request runs again.
+// the startup request runs again, and flushes this group's reductions. It runs
+// after the PEs' elements are removed and before they are restored: on the
+// wall-time path every PE starts the sample stream again, which the restored
+// elements join at index -1 (metaLBJoinOnUnpack), whatever index each PE had
+// reached or contributed empty before the flush. While the rollback runs no PE
+// contributes (NoteDeparture, TriggerAdaptiveReduction).
 void MetaBalancer::flushStates() {
   CBase_MetaBalancer::flushStates();
   stream_open_noted_ = false;
   no_obj_requested_ = false;
+  if (gpuTriggerOn()) return;
+  ResetSampleStream();
+  std::fill(total_load_vec.begin(), total_load_vec.end(), 0.0);
+  std::fill(total_count_vec.begin(), total_count_vec.end(), 0);
+  std::fill(max_objs_vec.begin(), max_objs_vec.end(), 0);
+  std::fill(max_load_vec.begin(), max_load_vec.end(), 0.0);
+  std::fill(min_load_vec.begin(), min_load_vec.end(), MAXDOUBLE);
+  no_obj_triggered_iter = -1;
+  withheld_iter_ = withheld_epoch_ = -1;
+  noticed_iter_ = noticed_epoch_ = -1;
 }
 
 int MetaBalancer::get_iteration() {
@@ -439,9 +459,7 @@ void MetaBalancer::AdjustCountForDeadContributor(int it_n) {
 // dropped earlier while an element that never sampled was here
 // (GpuEmptyReport). On the wall-time path a PE emptied during a step reports at
 // its resume instead (ResumeClients), and one emptied by an in-memory rollback
-// does not report: its elements are restored with the PE's index, which a
-// trigger accepted on some PEs before the restore and not on others would
-// make differ between PEs.
+// does not report (no contribution may cross the flush; see flushStates).
 void MetaBalancer::NoteDeparture() {
 #if CMK_LBDB_ON
   if (!gpuTriggerOn() && (CkSyncBarrier::object()->stepInFlight() || CkInRestarting())) return;
@@ -1314,6 +1332,9 @@ void MetaBalancer::LoadBalanceDecisionFinal(int req_no, int period) {
 
 void MetaBalancer::TriggerNoObjPes(int iter) {
   no_obj_triggered_iter = iter;
+  // An index at or after the withheld one is triggered: a late notice must not
+  // trigger the withheld one and set no_obj_triggered_iter back.
+  if (withheld_iter_ <= iter) withheld_iter_ = -1;
   for (int i = 0; i < lbdb_no_obj_callback.size(); i++) {
     thisProxy[lbdb_no_obj_callback[i]].TriggerAdaptiveReduction(lbmanager->resumeEpoch(), iter + 1);
   }
@@ -1575,6 +1596,9 @@ void MetaBalancer::TriggerAdaptiveReduction(int epoch, int index) {
 #if CMK_LBDB_ON
   if (epoch != lbmanager->resumeEpoch() || index != adaptive_struct.finished_iteration_no + 1)
     return;
+  // An in-memory rollback flushes this group's reductions: a contribution made
+  // while its elements are removed could reach a PE after that PE's flush.
+  if (CkInRestarting()) return;
   if (lbmanager->GetObjDataSz() == 0) {
     adaptive_struct.finished_iteration_no++;
     adaptive_struct.lb_iteration_no++;

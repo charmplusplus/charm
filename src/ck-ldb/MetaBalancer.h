@@ -151,6 +151,7 @@ public:
   void RequestNoObjReport();
   void ReportNoObj();
   void ReportEmpty();
+  void ResetSampleStream();
   void flushStates();
   void NoteDeparture();
   void NoteObjectArrived();

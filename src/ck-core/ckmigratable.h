@@ -17,7 +17,7 @@ private:
   // this PE's resume of that step. Neither is pupped.
   int metaLBArrivalEpoch;
   bool metaLBAhead;
-  bool metaLBAheadStopped;  // stopped while ahead, at the credit's limit
+  bool metaLBAheadStopped;  // stopped while ahead, at the credit's limit; pupped
   double prev_load;
   enum state : uint8_t {
     OFF,

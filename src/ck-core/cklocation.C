@@ -1854,6 +1854,7 @@ void CkMigratable::pup(PUP::er& p)
     p | lbWaitEpoch;
     p | lbResumedEpoch;
     p | atsync_iteration;
+    p | metaLBAheadStopped;
     p | lbMeasurementClosed;
     p | lbStepSeen;
     p | lbIterNo;
@@ -2478,6 +2479,14 @@ void CkMigratable::AtSyncWait()
 // element joined at settles it.
 void CkMigratable::lbCheckWaitRelease()
 {
+  // Stopped at the ring limit while ahead of its PE (lbStart), then moved to a
+  // PE it is not ahead of: handed back here, as that PE's resume would have.
+  if (metaLBAheadStopped && !metaLBAhead)
+  {
+    metaLBAheadStopped = false;
+    ckResumeFromSync(this);
+    return;
+  }
   if (!lbStepPending) return;
   if (myRec->getLBMgr()->resumeEpoch() <= lbWaitEpoch) return;
 
