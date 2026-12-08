@@ -17,7 +17,8 @@
  *
  * With +LBEvacuateOnly (or setEvacuateOnly), a step in which some PE is
  * unavailable only moves the objects off the unavailable PEs, heaviest first,
- * each to the least loaded available PE; the other objects stay.
+ * each to the least loaded available PE (where device time binds, the least
+ * loaded PE of the lightest GPU group); the other objects stay.
  *
  * The load balanced is the dimension that binds the step (LBLoadDim.h): host
  * time per PE, or, on a GPU build where device time binds, device time per
@@ -87,7 +88,6 @@ private:
 
   double greedyLB(const std::vector<GObj*> &pobjs, PHeap &procHeap, const BaseLB::LDStats *stats) const;
   void sendSolution(double maxLoad, int migrations);
-  void evacuate(LDStats *stats);
 
   double strategyStartTime;
   double totalObjLoad;
