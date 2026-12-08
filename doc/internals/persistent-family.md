@@ -303,13 +303,11 @@ destroy whose detaches go to elements of the same array.
 
 The array can also be destroyed on the receiving PE after the sending PE's
 check: an owner outside the array destroys while the array is being
-destroyed whole, before its own PE has destroyed the array. So
-`_processArrayEltMsg` (`ck.C`), where a message for an element not on the PE
-falls back to the array manager, drops a message whose entry is
-`ArrayElement::ckPersistentControl` when the PE has no manager for the array
-and `CkArrayGoneHere` holds, and counts it processed, as a delivery is
-counted. Other messages to a destroyed array are buffered in the group table
-as before.
+destroyed whole, before its own PE has destroyed the array. Such a detach
+finds no element in `_processArrayEltMsg` (`ck.C`) and falls back to the
+array manager, and `_lookupGroupAndBufferIfNotThere` drops it and counts it
+processed, as it does any message for a group destroyed on its PE
+(`array-send-order.md`, "Receiving for a group that does not exist yet").
 
 Converse messages carry one handler, `ctlHandler`, registered in
 `CkPersistentInit`. It handles replies, notices, releases and nodegroup
@@ -464,7 +462,7 @@ from a checkpoint is marked `restored`, and every call on it aborts.
 | event | created | processed |
 |---|---|---|
 | a Converse control message (`sendConverse`) | 1 at the send | 1 in `ctlHandler` |
-| a detach to an array element | Charm++'s own count of the array message | the same; a message buffered for a deleted element, or dropped on a PE where its array is destroyed (`_processArrayEltMsg`), counts as processed |
+| a detach to an array element | Charm++'s own count of the array message | the same; a message buffered for a deleted element, or dropped on a PE where its array is destroyed (`_lookupGroupAndBufferIfNotThere`), counts as processed |
 | a destroy | 1 in `regionStartDestroy` or `counterStartDestroy` | 1 in its Converse done callback (for a region with its own counter, after both) |
 | an origin's detach callback pending (`handleDetach` with attachments) | 1 | 1 in `detachDone` |
 | a deleted origin's notice pending (`goneDone`) | not counted: a destroy waiting for it holds its own count | |
@@ -573,9 +571,8 @@ prints a warning: a put lands without a message and is not recorded.
   `CkPersistentElementDestroyed` in `~ArrayElement`, a `CkPersistentScope`
   around each element's `ckDestroy` in `CkArray::ckDestroy`.
 - `src/ck-core/init.C`: `CkPersistentInit` at start-up, `CkPersistentExit`
-  in the exit sequence. `src/ck-core/ck.C`: `_ckRecordReplay`, a
-  `CkPersistentScope` in `_ckDestroyLaterHandler`, and the drop of a detach
-  for an array destroyed on the receiving PE in `_processArrayEltMsg`.
+  in the exit sequence. `src/ck-core/ck.C`: `_ckRecordReplay` and a
+  `CkPersistentScope` in `_ckDestroyLaterHandler`.
 - `cmake/reconverse/CMakeLists.txt`: `RECONVERSE_ERROR_CHECKING` follows
   Charm++'s `CMK_ERROR_CHECKING`, so Converse's checks are on exactly in
   Charm++'s error-checking builds.

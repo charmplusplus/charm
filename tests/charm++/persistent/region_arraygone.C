@@ -27,12 +27,6 @@
  *            detach has not arrived. Run with +balancer and +LBCommOn, the put
  *            must not read O's freed location manager for the load balancer's
  *            edge. Quiescence starts after the put.
- *            The wait for quiescence before the destroy avoids a race in the
- *            runtime: a message that reaches a PE after a group is destroyed
- *            there stays in the group table and keeps its quiescence count,
- *            and an array destroyed right after its creation can still have
- *            such messages on their way (CkReductionMgr::AddToInactiveList,
- *            CkArray::remoteDoneInserting).
  */
 #include "region_arraygone.decl.h"
 #include <cstring>
