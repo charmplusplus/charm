@@ -188,6 +188,23 @@ LBMgrInit::LBMgrInit(CkArgMsg* m)
     }
   }
 
+  // +LBEvacuateOnly: only GreedyRefineCentralLB reads it.
+  if (_lb_args.evacuateOnly())
+  {
+    const std::vector<const char*>& lbs =
+        lbRegistry.runtime_lbs.empty() ? lbRegistry.compile_lbs : lbRegistry.runtime_lbs;
+    for (int i = 0; i < (int)lbs.size(); i++)
+      if (strcmp(lbs[i], "GreedyRefineCentralLB") != 0)
+      {
+        const bool legacy = !lbRegistry.runtime_lbs.empty() &&
+                            lbRegistry.legacy_runtime_treelbs.count(i) > 0;
+        CkPrintf("CharmLB> Warning: +LBEvacuateOnly has no effect on %s%s%s%s; only "
+                 "GreedyRefineCentralLB uses it.\n",
+                 lbs[i], legacy ? " (" : "",
+                 legacy ? lbRegistry.legacy_runtime_treelbs[i] : "", legacy ? ")" : "");
+      }
+  }
+
   // simulation mode
   if (LBSimulation::doSimulation)
   {
@@ -366,8 +383,8 @@ void _loadbalancerInit()
                       "allow in exchange for fewer migrations (1.1 = 10% higher, the default). 0 or below runs the parameter search instead");
   _lb_args.evacuateOnly() =
       CmiGetArgFlagDesc(argv, "+LBEvacuateOnly",
-                        "For GreedyRefineCentralLB, while some PE is unavailable, move only the "
-                        "objects on unavailable PEs");
+                        "For GreedyRefineCentralLB, while a migratable object is on an "
+                        "unavailable PE, move only the objects on unavailable PEs");
   bool _lb_dump_activated = false;
   if (CmiGetArgIntDesc(argv, "+LBDump", &LBSimulation::dumpStep,
                        "Dump the LB state from this step"))
