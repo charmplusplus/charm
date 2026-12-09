@@ -631,6 +631,7 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
 	
     if (!m->avail_vector.empty()) {
       LBManagerObj()->set_avail_vector(m->avail_vector, m->next_lb);
+      statsAvailVector = m->avail_vector;
     }
 
     if (statsMsgsList[pe] != 0) {
@@ -752,9 +753,14 @@ void CentralLB::LoadBalance()
   // if we are in simulation mode read data
   if (LBSimulation::doSimulation) simulationRead();
 
-  const char *availVector = lbmgr->availVector();
+  // The vector the decision PE sent with its statistics, not this process's
+  // copy, which a set_avail_vector call may have changed since: the PEs of the
+  // parameter search all plan with the same one.
+  const char *availVector = (int)statsAvailVector.size() >= clients
+                                ? statsAvailVector.data() : lbmgr->availVector();
   for(proc = 0; proc < clients; proc++)
       statsData->procs[proc].available = (bool)availVector[proc];
+  statsAvailVector.clear();
 
 
   removeCommDataOfDeletedObjs(statsData);
