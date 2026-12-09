@@ -163,7 +163,7 @@ test: all
 	$(call run, ./region_teardown +p4 uncounted +region_test_completion_delay 20000 )
 	$(call run, ./region_teardown +p4 gets +region_test_completion_delay 20000 )
 	$(call run, ./region_teardown +p4 resync +balancer RotateLB )
-	$(call run, ./region_teardown +p4 -require_held local )
+	$(call run, ./region_teardown +p4 local )
 	$(call run, ./region_sdag +p1 all )
 	$(call run, ./region_sdag +p4 all )
 	$(call run, ./region_qd +p1 all )
