@@ -19,11 +19,12 @@ Balancing Chare Arrays".
 | `lbStepPending` | the element has joined a step that has not been handed back |
 | `waitParked` | the element is stopped in `AtSyncWait()` |
 | `lbWaitEpoch` | `LBManager::resumeEpoch()` when it joined |
-| `lbResumedEpoch` | `resumeEpoch()` when its last step ended here, or -1 |
+| `lbResumedEpoch` | `resumeEpoch()` when its last step ended here (`ResumeFromSyncHelper`, or on arrival in `lbCheckWaitRelease`), or -1; on MetaBalancer's wall-time path also when the element is created, and when it arrives from an epoch its new PE has finished (`metaLBJoinOnUnpack`) |
 | `lbMeasurementClosed` | its measurement window is closed (below) |
 | `lbStepSeen`, `lbIterNo`, `lbStepBlocked`, `lbStepBlockedWait` | GPU trigger state (below) |
 | `atsync_iteration` | MetaBalancer's sample count (below) |
 | `metaLBArrivalEpoch`, `metaLBAhead` | wall-time MetaBalancer state of an arrival (below) |
+| `metaLBAheadStopped` | stopped by `AtSync` at the last index of the ring of sample slots while ahead of its PE (below) |
 
 All but `metaLBArrivalEpoch` and `metaLBAhead` are pupped on migration (not on
 checkpoint, like the barrier epoch).
