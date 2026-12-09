@@ -753,9 +753,7 @@ void CentralLB::LoadBalance()
   // if we are in simulation mode read data
   if (LBSimulation::doSimulation) simulationRead();
 
-  // The vector the decision PE sent with its statistics, not this process's
-  // copy, which a set_avail_vector call may have changed since: the PEs of the
-  // parameter search all plan with the same one.
+  // The availability vector from the decision PE's statistics of this step.
   const char *availVector = (int)statsAvailVector.size() >= clients
                                 ? statsAvailVector.data() : lbmgr->availVector();
   for(proc = 0; proc < clients; proc++)
