@@ -15,12 +15,16 @@
  * their lowest max load, or, if none does, the one that moves fewest.
  * Outside the search +LBPercentMovesAllowed has no effect.
  *
- * With +LBEvacuateOnly, a step in which some PE is unavailable only moves the
- * objects off the unavailable PEs, heaviest first, each to the least loaded
- * available PE (where device time binds, the lightest GPU group's PE with the
- * least host time); the other objects stay. The flag is per process
- * (_lb_args.evacuateOnly()) and must be set in every process. An availability
- * vector written during a step takes effect at the next step.
+ * With +LBEvacuateOnly, a step in which a migratable object is on an
+ * unavailable PE only moves the migratable objects off the unavailable PEs,
+ * heaviest first, each to the least loaded available PE (where device time
+ * binds, the lightest GPU group's PE with the least host time); the other
+ * objects stay. A non-migratable object on an unavailable PE stays there, with
+ * a warning, instead of aborting the run. Other steps balance the available
+ * PEs. The flag is per process (_lb_args.evacuateOnly()) and must be set in
+ * every process. Availability is the vector in the decision PE's statistics
+ * (CentralLB::LoadBalance): set it between steps, before AtSync; a change made
+ * during a step can be lost or count only from the next step.
  *
  * The load balanced is the dimension that binds the step (LBLoadDim.h): host
  * time per PE, or, on a GPU build where device time binds, device time per
