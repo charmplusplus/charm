@@ -44,10 +44,10 @@
 // does not start a step; after every element has called AtSync a reduction
 // reaches Main, which calls CkStartLB().
 //
-// With -leave p PE p is no longer available from step 1 on: after step 0 Main
-// clears it in the balancer's availability vector (set_avail_vector) and only
-// then lets the elements go on. The checks then count the other PEs, and fail
-// if a migratable element is left on p.
+// With -leave p PE p is no longer available from step 1 on: after step 0 one
+// PE of every process clears it in its process's availability vector
+// (set_avail_vector), and only then do the elements go on. The checks then
+// count the other PEs, and fail if a migratable element is left on p.
 //
 // With -scale k every element reports its load times 2^-k; the checks keep the
 // unscaled loads. A power of two scales every sum and comparison exactly, so a
@@ -70,18 +70,19 @@
 // a balance of device time that leaves one PE's host time setting the step
 // fails.
 //
-// -evacuate only (with -leave p, for +LBEvacuateOnly) also fails a step from
-// step 1 on that moved a migratable element off another PE, or that left a PE
-// which received elements more than one element load (plus slack for the
-// background time the balancer adds) above the least loaded available PE:
-// the elements that stay count before the movers are placed, each on the
-// least loaded PE. -evacuate refused (a non-migratable element on p) instead
-// expects no element to move from step 1 on, and allows migratable elements
-// to stay on p. Both fail unless p held migratable load before step 1.
+// -evacuate only (with -leave p, for +LBEvacuateOnly) also fails a step that
+// started with a migratable element on p (an evacuation step) and moved a
+// migratable element off another PE, or left a PE which received elements more
+// than one element load (plus slack for the background time the balancer adds)
+// above the least loaded available PE: the elements that stay count before the
+// movers are placed, each on the least loaded PE. With -device 1 the same holds
+// for the GPU groups, and for the PEs within a group. It also fails unless p
+// held migratable load before step 1. The later steps are checked as -expect
+// says, as steps that balance the available PEs.
 //
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
-//       [-localfreq 1] [-manual 0] [-leave p] [-evacuate only|refused]
+//       [-localfreq 1] [-manual 0] [-leave p] [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #if CMK_GPU
@@ -291,6 +292,24 @@ class Elem : public CBase_Elem
   }
 };
 
+// -leave: one PE per process marks PE pe unavailable in its process's vector,
+// then every PE reports to Main.
+class Avail : public CBase_Avail
+{
+ public:
+  Avail() {}
+  void leave(int pe)
+  {
+    if (CkMyRank() == 0)
+    {
+      std::vector<char> v(CkNumPes(), 1);
+      v[pe] = 0;
+      set_avail_vector(v);
+    }
+    contribute(CkCallback(CkReductionTarget(Main, availSet), mainProxy));
+  }
+};
+
 // -device: each PE reports the GPU it drives, in its own slot.
 class DeviceKey : public CBase_DeviceKey
 {
@@ -312,13 +331,14 @@ class Main : public CBase_Main
   double tol = 4.0 / 3.0;
   double maxMigFrac = 1.0;
   int localFreq = 1;
-  std::string evacuate;  // -evacuate: "", "only" or "refused"
+  std::string evacuate;  // -evacuate: "" or "only"
   int stepsDone = 0;
   int failures = 0;
   // The step summaries and failures again, for the abort message: the abort
   // can end the process before its earlier output is flushed.
   std::string stepText, failText;
   CProxy_PackedMap map;
+  CProxy_Avail availGroup;
   std::vector<int> groupOf;  // -device: GPU group of each PE
   int numGroups = 0;
 
@@ -400,8 +420,7 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-evacuate"))
       {
         evacuate = val;
-        if (evacuate != "only" && evacuate != "refused")
-          CkAbort("lbsweep: -evacuate takes only or refused\n");
+        if (evacuate != "only") CkAbort("lbsweep: -evacuate takes only\n");
       }
       else if (!strcmp(o, "-profile"))
       {
@@ -438,6 +457,7 @@ class Main : public CBase_Main
     delete m;
     mainProxy = thisProxy;
     map = CProxy_PackedMap::ckNew();
+    if (leavePe >= 0) availGroup = CProxy_Avail::ckNew();
     if (deviceMode)
       CProxy_DeviceKey::ckNew();  // deviceKeys() creates the elements
     else
@@ -469,6 +489,9 @@ class Main : public CBase_Main
     numGroups = (int)keys.size();
     start();
   }
+
+  // -leave: every process has the new availability vector.
+  void availSet() { elems.proceed(); }
 
   // Every element has called AtSync (manual mode only).
   void readyForLB() { CkStartLB(); }
@@ -508,40 +531,61 @@ class Main : public CBase_Main
       avail++;
     }
     const double avg = total / avail;
-    if (leavePe >= 0 && gone(leavePe) && evacuate != "refused" &&
-        after[leavePe] > fixed[leavePe] + 1e-9)
+    if (leavePe >= 0 && gone(leavePe) && after[leavePe] > fixed[leavePe] + 1e-9)
     {
       snprintf(msg, sizeof(msg), "migratable load %.1f left on PE %d, which is not available",
                after[leavePe] - fixed[leavePe], leavePe);
       fail(msg);
     }
-    if (evacuate == "only" && gone(leavePe) && lround(v[R_STAYER_MOVED]) != 0)
+    if (!evacuate.empty() && stepsDone == 1 && before[leavePe] <= fixed[leavePe] + 1e-9)
+      fail("no migratable load on the leaving PE before step 1, nothing to evacuate");
+    // -evacuate only: a step that starts with migratable load on the leaving PE.
+    const bool evacStep =
+        evacuate == "only" && gone(leavePe) && before[leavePe] > fixed[leavePe] + 1e-9;
+    if (evacStep && lround(v[R_STAYER_MOVED]) != 0)
     {
       snprintf(msg, sizeof(msg), "%ld element(s) moved off available PEs",
                lround(v[R_STAYER_MOVED]));
       fail(msg);
     }
-    if (!evacuate.empty() && stepsDone == 1 && before[leavePe] <= fixed[leavePe] + 1e-9)
-      fail("no migratable load on the leaving PE before step 1, nothing to evacuate");
-    if (evacuate == "only" && gone(leavePe))
+    if (evacStep)
     {
-      double minAfter = 1e300, migMax = 0;
-      for (int p = 0; p < P; p++)
-        if (!gone(p)) minAfter = std::min(minAfter, after[p]);
+      double migMax = 0;
       for (int i = 0; i < numElems; i++)
         if (!isNonmig(i)) migMax = std::max(migMax, loadOf(i, stepsDone));
+      // Each mover went to the least loaded group (with -device 1, the PEs
+      // sharing a GPU; otherwise each PE alone), and to its least loaded PE.
+      const int G = deviceMode ? numGroups : P;
+      auto grp = [&](int p) { return deviceMode ? groupOf[p] : p; };
+      std::vector<double> gB(G, 0.0), gA(G, 0.0), peMin(G, 1e300);
+      std::vector<bool> used(G, false);
       for (int p = 0; p < P; p++)
-        if (!gone(p) && after[p] > before[p] + 1e-9 && after[p] > minAfter + migMax + 1.0)
+        if (!gone(p))
         {
-          snprintf(msg, sizeof(msg), "PE %d received elements up to load %.1f, least loaded PE %.1f",
-                   p, after[p], minAfter);
+          gB[grp(p)] += before[p];
+          gA[grp(p)] += after[p];
+          peMin[grp(p)] = std::min(peMin[grp(p)], after[p]);
+          used[grp(p)] = true;
+        }
+      double gMin = 1e300;
+      for (int g = 0; g < G; g++)
+        if (used[g]) gMin = std::min(gMin, gA[g]);
+      for (int g = 0; g < G; g++)
+        if (used[g] && gA[g] > gB[g] + 1e-9 && gA[g] > gMin + migMax + 1.0)
+        {
+          snprintf(msg, sizeof(msg), "%s %d received elements up to load %.1f, least loaded %.1f",
+                   deviceMode ? "group" : "PE", g, gA[g], gMin);
           fail(msg);
         }
-    }
-    if (evacuate == "refused" && gone(leavePe) && moved != 0)
-    {
-      snprintf(msg, sizeof(msg), "%ld element(s) moved, expected none", moved);
-      fail(msg);
+      if (deviceMode)
+        for (int p = 0; p < P; p++)
+          if (!gone(p) && after[p] > before[p] + 1e-9 && after[p] > peMin[grp(p)] + migMax + 1.0)
+          {
+            snprintf(msg, sizeof(msg),
+                     "PE %d received elements up to load %.1f, least loaded PE of its group %.1f",
+                     p, after[p], peMin[grp(p)]);
+            fail(msg);
+          }
     }
     if (deviceMode)
     {
@@ -645,13 +689,7 @@ class Main : public CBase_Main
 
     // -leave: PE leavePe is unavailable from step 1 on, set before any
     // element goes on to that step.
-    if (leavePe >= 0 && stepsDone == 0 && numSteps > 1)
-    {
-      std::vector<char> availVector(P, 1);
-      availVector[leavePe] = 0;
-      set_avail_vector(availVector);
-      elems.proceed();
-    }
+    if (leavePe >= 0 && stepsDone == 0 && numSteps > 1) availGroup.leave(leavePe);
 
     if (++stepsDone == numSteps)
     {

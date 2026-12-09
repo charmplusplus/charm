@@ -85,6 +85,9 @@ LBS += GreedyRefineCentralLB,+LBGreedyRefineTolerance,0:-expect,improve,-device,
 # kept each object on its PE would leave PE 0's host time setting the step.
 LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-device,1,-hostshare,2
 LBS += GreedyRefineCentralLB,+LBGreedyRefineTolerance,0:-expect,improve,-device,1,-hostshare,2
+# +LBEvacuateOnly where device time binds: at step 1 PE 1's elements go to the
+# lightest group, each on its PE with the least host time, and the others stay.
+LBS += GreedyRefineCentralLB,+LBEvacuateOnly:-expect,improve,-device,1,-leave,1,-nonmig,0,-evacuate,only,-profile,uniform
 LBS += GreedyRefineCentralGPULB:-expect,improve,-device,1
 endif
 # The greedy CentralLB balancers balance host time here on every build, so
@@ -92,14 +95,16 @@ endif
 # element on that PE would abort them, hence -nonmig 0.
 LBS += GreedyCentralLB:-expect,improve,-nonmig,0,-leave,1
 LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-nonmig,0,-leave,1
-# +LBEvacuateOnly: from step 1 on only PE 1's elements move, and PE 1 ends
-# empty, both with one candidate and in the search, the search also with the
-# decision on PE 1, the PE that leaves (PE 1 is in process 0 at 2x2 too, where
-# Main sets the availability vector). On the ramp profile the same runs
-# without +LBEvacuateOnly move other elements too.
-LBS += GreedyRefineCentralLB,+LBEvacuateOnly:-expect,improve/random,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
-LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,0:-expect,improve/random,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
-LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,0,+LBCentPE,1:-expect,improve/random,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
+# +LBEvacuateOnly: at step 1 only PE 1's elements move, and PE 1 ends empty,
+# both with one candidate and in the search, the search also with the decision
+# on PE 1, the PE that leaves. On the ramp profile the same runs without
+# +LBEvacuateOnly move other elements too. Step 2 starts with PE 1 empty and
+# balances the other PEs again (-tol 1.15). With one candidate, the placement
+# after step 1 puts step 2's loads at 1.20 to 1.23 x average, so the first
+# line fails unless step 2 moves elements; in the search it is near 1.01.
+LBS += GreedyRefineCentralLB,+LBEvacuateOnly:-expect,improve/random/improve,-tol,1.15,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
+LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,0:-expect,improve/random/improve,-tol,1.15,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
+LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,0,+LBCentPE,1:-expect,improve/random/improve,-tol,1.15,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
 # Placement of the evacuees: at step 0 the tolerance 4 keeps the packed layout
 # (48 elements on PE 0, 16 on PE 1); at step 1 PE 1's 16 must go 8 each to PEs
 # 2 and 3. This pins the unit weights of all-zero loads only: equal weights
@@ -195,15 +200,19 @@ endif
 	$(call run, ./lbsweep +p1 -expect dummy +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB)
 	$(call run, ./lbsweep +p4 -n 3 -expect improve +balancer GreedyCentralLB)
 	$(call run, ./lbsweep +p4 -n 3 -nonmig 0 -expect improve +balancer GreedyRefineCentralLB)
-	# +LBEvacuateOnly with a non-migratable element on PE 1 (element 48):
-	# nothing moves from step 1 on, and the balancer says why, with one
-	# candidate and in the search.
-	$(call run, ./lbsweep +p4 -expect improve/random -leave 1 -evacuate refused +LBEvacuateOnly +balancer GreedyRefineCentralLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
+	# +LBEvacuateOnly with a non-migratable element on PE 1 (element 48): the
+	# migratable elements still leave PE 1, element 48 stays, and the balancer
+	# warns, with one candidate and in the search.
+	$(call run, ./lbsweep +p4 -expect improve/random -leave 1 -evacuate only +LBEvacuateOnly +balancer GreedyRefineCentralLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
 	cat evacuate.out
-	grep -q "no object moves this step" evacuate.out
-	$(call run, ./lbsweep +p4 -expect improve/random -leave 1 -evacuate refused +LBEvacuateOnly +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
+	grep -q "1 non-migratable object(s) stay on unavailable PE(s) 1$$" evacuate.out
+	$(call run, ./lbsweep +p4 -expect improve/random -leave 1 -evacuate only +LBEvacuateOnly +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
 	cat evacuate.out
-	grep -q "no object moves this step" evacuate.out
+	grep -q "1 non-migratable object(s) stay on unavailable PE(s) 1$$" evacuate.out
+	# Another balancer ignores +LBEvacuateOnly and says so.
+	$(call run, ./lbsweep +p4 -steps 1 -expect improve +LBEvacuateOnly +balancer GreedyRefineLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
+	cat evacuate.out
+	grep -q "+LBEvacuateOnly has no effect on TreeLB (GreedyRefine)" evacuate.out
 	rm -f evacuate.out
 	rm -f lbdump.* lbsim.out
 	$(call run, ./lbsweep +p4 -expect improve -tol 1.5 +balancer MetisLB +LBDump 1 +LBDumpSteps 1 +LBDumpFile lbdump)
@@ -214,6 +223,8 @@ endif
 	rm -f lbdump.* lbsim.out
 ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -localfreq 2 +balancer TreeLB +TreeLBFile 2groups.json +LBDebug 1)
+	# The decision on PE 2, in the other process than PE 1, which leaves.
+	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve/random/improve -tol 1.15 -nonmig 0 -leave 1 -evacuate only -profile ramp +LBCentPE 2 +LBEvacuateOnly +balancer GreedyRefineCentralLB)
 endif
 
 smptest: all
