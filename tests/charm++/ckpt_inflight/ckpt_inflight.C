@@ -5,6 +5,13 @@
 // With -direct, every element first moves once by sending itself ckEmigrate,
 // as a program may, and the checkpoint starts after quiescence. Such a move
 // counts no start, so it must not leave the checkpoint waiting forever.
+// With -hold, element 0 raises a migration hold on its location record and
+// calls migrateMe, which emigrate defers (#4432: the deferral counts as a
+// migration in progress); the checkpoint starts while it waits, and the hold
+// is released after 0.5 s. The checkpoint must be written after the element's
+// ckJustMigrated, and a restart must find every element once. -hold_delete
+// deletes element 0 while its migration is deferred instead: the checkpoint
+// must still be written.
 #include "ckpt_inflight.decl.h"
 
 /* readonly */ CProxy_Main mainProxy;
@@ -13,14 +20,21 @@ static const int numElements = 64, dataSize = 1024;
 class Main : public CBase_Main {
   CProxy_E arr;
   bool restarted = false;
+  int hold = 0;  // 1: -hold, 2: -hold_delete
+  bool migrated = false;
 
 public:
   Main(CkArgMsg* m) {
     const bool direct = CmiGetArgFlag(m->argv, "-direct");
+    if (CmiGetArgFlag(m->argv, "-hold")) hold = 1;
+    if (CmiGetArgFlag(m->argv, "-hold_delete")) hold = 2;
     delete m;
     mainProxy = thisProxy;
     arr = CProxy_E::ckNew(numElements);
-    if (direct) {
+    if (hold) {
+      if (CkNumPes() < 2) CkAbort("ckpt_inflight: -hold needs 2 PEs\n");
+      arr[0].holdAndMigrate(hold == 1);
+    } else if (direct) {
       arr.leap();
       CkStartQD(CkCallback(CkIndex_Main::settled(), thisProxy));
     } else {
@@ -28,6 +42,17 @@ public:
     }
   }
   void settled() { arr.hop(); }
+  // -hold, -hold_delete: element 0's migration waits on its hold
+  void deferred() {
+    CcdCallFnAfter([](void*, double) { CkAbort("ckpt_inflight: the checkpoint was not written within 60 s"); },
+                   nullptr, 60000);
+    if (hold == 2) arr[0].ckDestroy();
+    CkStartCheckpoint("log", CkCallback(CkIndex_Main::written(), thisProxy));
+  }
+  void justMigrated(int pe) {
+    CkPrintf("ckpt_inflight: element 0 arrived on PE %d after its hold\n", pe);
+    migrated = true;
+  }
   Main(CkMigrateMessage* m) : CBase_Main(m), restarted(true) {}
   void pup(PUP::er& p) { p | arr; }
 
@@ -47,8 +72,14 @@ public:
 
   // Called when the checkpoint is written, and after a restart.
   void written() {
-    if (restarted) arr.hop();
-    else CkExit();
+    if (restarted) {
+      arr.hop();
+      return;
+    }
+    if (hold == 1 && !migrated)
+      CkAbort("ckpt_inflight: -hold: the checkpoint was written before the deferred migration of element 0\n");
+    if (hold) CkPrintf("ckpt_inflight PASS: %s\n", hold == 1 ? "-hold" : "-hold_delete");
+    CkExit();
   }
 };
 
@@ -70,6 +101,19 @@ public:
     migrateMe((CkMyPe() + 1) % CkNumPes());
   }
   void leap() { thisProxy[thisIndex].ckEmigrate((CkMyPe() + 1) % CkNumPes()); }
+  // -hold: a migration hold, as CkChannel raises one, released after 0.5 s
+  // (or never, for -hold_delete: the element is deleted while it waits)
+  void holdAndMigrate(int release) {
+    getCkLocRec()->noteMigrationHold();
+    migrateMe((CkMyPe() + 1) % CkNumPes());  // deferred
+    if (release) CcdCallFnAfter(releaseHold, this, 500);
+    mainProxy.deferred();
+  }
+  static void releaseHold(void* self, double) { static_cast<E*>(self)->getCkLocRec()->noteMigrationRelease(); }
+  void ckJustMigrated() {
+    CBase_E::ckJustMigrated();
+    if (thisIndex == 0 && CkMyPe() == 1) mainProxy.justMigrated(CkMyPe());
+  }
 };
 
 #include "ckpt_inflight.def.h"

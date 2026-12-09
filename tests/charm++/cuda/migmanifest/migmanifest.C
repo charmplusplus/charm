@@ -138,7 +138,7 @@
 // element in place. The element joins the step with AtSync(), and RotateLB's
 // move of it is deferred (CkLocRec::pendingMigrateTo). Once every element's
 // move is, WinRecv releases the first puts; each second put is issued, and its
-// source-done runs CkLocRec::noteChannelWorkDone, which posts the kick, and
+// source-done runs CkLocRec::noteMigrationRelease, which posts the kick, and
 // then the put's done callback, a C function called inline on the same PE
 // (winCheckFn). There the element's ordered migration must still count as
 // waiting (CkLocRec::orderedMoveWaiting), or the PE's resume could hand the
@@ -1098,11 +1098,12 @@ class Elem : public CBase_Elem {
     AtSync();
   }
 
-  // -putback: polls until the move waits for no channel work and its kick has
-  // run, then reports: the ack has come, and the kick found the window closed.
+  // -putback: polls until the move waits for no migration hold and its resume
+  // message has run, then reports: the ack has come, and the resume message
+  // found the window closed.
   void awaitPutBack() {
     const CkLocRec* rec = getCkLocRec();
-    if (rec->pendingMigrateTo != -1 || rec->outstandingChannelWork > 0 || rec->resumePosted) {
+    if (rec->pendingMigrateTo != -1 || rec->resumePosted || rec->migrationHolds > 0) {
       CcdCallFnAfter(sendLater,
                      new CkCallback(CkIndex_Elem::awaitPutBack(), thisProxy[thisIndex]), 1);
       return;
@@ -1155,7 +1156,7 @@ static int deferredHere() {
 }
 
 // -window: the second put's source-done, called inline on the element's PE
-// right after CkChannel::onSrcDone, whose CkLocRec::noteChannelWorkDone has
+// right after CkChannel::onSrcDone, whose CkLocRec::noteMigrationRelease has
 // just posted the kick that drives the element's deferred migration.
 static void winCheckFn(void* param, void*) {
   const int i = (int)(intptr_t)param;
@@ -1164,10 +1165,10 @@ static void winCheckFn(void* param, void*) {
     CkAbort("migmanifest: -window: element %d is not on PE %d at its second put's source-done; "
             "its migration must wait for that put", i, CkMyPe());
   const CkLocRec* rec = e->getCkLocRec();
-  if (rec->lbOrderedTo < 0 || rec->lbOrderedAsync || rec->outstandingChannelWork != 0)
+  if (rec->lbOrderedTo < 0 || rec->lbOrderedAsync || rec->migrationHolds != 0)
     CkAbort("migmanifest: -window: element %d is not in the window at its second put's "
             "source-done (ordered to PE %d, async %d, channel work %d)", i, rec->lbOrderedTo,
-            (int)rec->lbOrderedAsync, rec->outstandingChannelWork);
+            (int)rec->lbOrderedAsync, rec->migrationHolds);
   if (!rec->orderedMoveWaiting())
     CkAbort("migmanifest: -window: element %d's ordered migration, deferred for its channel "
             "work, does not count as waiting once the kick that drives it is posted: the "

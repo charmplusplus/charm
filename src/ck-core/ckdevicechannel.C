@@ -1253,7 +1253,7 @@ extern "C" void* device_channel_done_bridge(void* arg) {
     if (d.holder_known) {
       CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(d.holder_mgr);
       CkLocRec* rec = mgr ? mgr->localRecord(d.holder_elem) : NULL;
-      if (rec) rec->noteChannelWorkDone();
+      if (rec) rec->noteMigrationRelease();
     }
     CkChannel* c = deviceChannelSender(m->token);
     if (c) c->onStagedDone(m->seq);
@@ -1265,11 +1265,21 @@ extern "C" void* device_channel_done_bridge(void* arg) {
   return NULL;
 }
 
+// The options of a control event (a resolve, an announce): expedited to the
+// element's ckDeviceChannelControl ([expedited]; forwards keep it), none when
+// `control` is the application's `arrived`.
+static int chanControlOpts(const CkCallback& control) {
+  return (control.type == CkCallback::sendArray &&
+          control.d.array.ep == CkIndex_ArrayElement::idx_ckDeviceChannelControl_CkMessage())
+             ? CK_MSG_EXPEDITED
+             : 0;
+}
+
 // The announce of a put, sent once the source is complete on the sender's stream.
 struct DeviceChannelAnnounce { CkCallback to; CkDataMsg* msg; };
 static void deviceChannelAnnounceReadyFn(void* param, void*) {
   auto* a = (DeviceChannelAnnounce*)param;
-  a->to.send(a->msg);
+  a->to.send(a->msg, chanControlOpts(a->to));
   delete a;
 }
 // The receiver's read of an announced put completed (runs on the receiver PE).
@@ -1727,7 +1737,7 @@ void CkChannel::startDestroy(const CkCallback& cb, bool hold) {
   if (hold && owner_known) {
     CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(owner_mgr);
     CkLocRec* rec = mgr ? mgr->localRecord(owner_id) : NULL;
-    if (rec) { rec->noteChannelWorkPosted(); destroy_hold = true; }
+    if (rec) { rec->noteMigrationHold(); destroy_hold = true; }
   }
   for (const Queued& q : pulls) dropAnnounce(q.ev);
   pulls.clear();
@@ -1758,7 +1768,7 @@ void CkChannel::destroyCheck() {
     destroy_hold = false;
     CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(owner_mgr);
     CkLocRec* rec = mgr ? mgr->localRecord(owner_id) : NULL;
-    if (rec) rec->noteChannelWorkDone();
+    if (rec) rec->noteMigrationRelease();
   }
   CkCallback cb = destroy_cb;
   destroy_cb = CkCallback(CkCallback::ignore);
@@ -1797,7 +1807,7 @@ void CkChannel::sendClosing(CkLocRec* hold_rec) {
   closing_sent = true;
   resolved_during_closing = false;
   closing_held = (hold_rec != NULL);
-  if (hold_rec) hold_rec->noteChannelWorkPosted();
+  if (hold_rec) hold_rec->noteMigrationHold();
   closing_t0 = CkWallTimer();
   auto* m = deviceChannelMsg<DeviceChannelClosing>(device_channel_closing_handler);
   m->token = sender_token;
@@ -2020,8 +2030,8 @@ void CkChannel::release() {
 }
 
 // Migration of the receiving element (from CkLocMgr::emigrate): the resolved
-// sender is told the channel is closing and the element is held by one unit
-// of channel work until the ack. Once per generation.
+// sender is told the channel is closing and the element is held by one
+// migration hold until the ack. Once per generation.
 void CkChannel::closingForMigration(CkLocRec* rec) {
   if (!is_owner || destroying) return;   // a teardown holds the element until it completes
   note(13, taken_seq, epoch, sender_pe, -1, (int)sender_known);
@@ -2034,9 +2044,9 @@ void CkChannel::closingForMigration(CkLocRec* rec) {
   if (!sender_known || sender_closed || closing_sent) return;
   sendClosing(rec);
   if (deviceChannelDebug())
-    CmiPrintf("[CHAN-CLOSE %d] channel %llx gen %llu: closing resolution %llu sent to pe %d token %llx; element %llu work now %d\n",
+    CmiPrintf("[CHAN-CLOSE %d] channel %llx gen %llu: closing resolution %llu sent to pe %d token %llx; element %llu holds now %d\n",
               CkMyPe(), (unsigned long long)channel_id, (unsigned long long)generation, (unsigned long long)epoch, sender_pe,
-              (unsigned long long)sender_token, (unsigned long long)rec->getID(), rec->outstandingChannelWork);
+              (unsigned long long)sender_token, (unsigned long long)rec->getID(), rec->migrationHolds);
 }
 
 // The move closingForMigration was for is not made now -- dropped at the safe
@@ -2080,7 +2090,7 @@ void CkChannel::onCloseAck(int pe, uint64_t token, uint64_t last_seq, uint64_t l
   if (reclose && destroying) sendClosing(NULL);
   else if (reclose && rec) closingForMigration(rec);
   else sender_closed = true;
-  if (held && rec) rec->noteChannelWorkDone();
+  if (held && rec) rec->noteMigrationRelease();
   else if (held && deviceChannelDebug())
     CmiPrintf("[CHAN-CLOSE %d] channel %llx: ack but element %llu not found here\n", CkMyPe(),
               (unsigned long long)channel_id, (unsigned long long)owner_id);
@@ -2210,7 +2220,7 @@ CkDeviceStatus CkChannel::put(const void* src, size_t bytes, hapiStream_t stream
   // The put holds the sending element in place from now until its source is
   // done, queued or not: the element does not migrate with a put of its
   // buffers in flight or waiting.
-  if (sender_rec) sender_rec->noteChannelWorkPosted();
+  if (sender_rec) sender_rec->noteMigrationHold();
   // The balancers' communication edge, recorded here while the sending element
   // is the running object: a put issued later from a credit or resolve handler
   // would be charged to whatever object runs then.
@@ -2314,7 +2324,7 @@ void CkChannel::requestResolve() {
     ev.sender_mgr = holder_mgr.idx;
     ev.sender_elem = holder_elem;
   }
-  control.send(CkDataMsg::buildNew((int)sizeof(ev), &ev));
+  control.send(CkDataMsg::buildNew((int)sizeof(ev), &ev), chanControlOpts(control));
 }
 
 // The view of an endpoint this copy no longer uses: released now if nothing of
@@ -2520,7 +2530,7 @@ void CkChannel::onSrcDone(uint64_t seq) {
   deviceChannelProgress();
   if (in_flight > 0) in_flight--;
   note(9, seq, epoch, -1, -1, in_flight);
-  if (sender_rec) sender_rec->noteChannelWorkDone();
+  if (sender_rec) sender_rec->noteMigrationRelease();
   if (in_flight == 0 && !stale_views.empty()) {
     for (const CkDeviceChannelEndpoint& v : stale_views) v.releaseView();
     stale_views.clear();
@@ -2606,7 +2616,7 @@ void CkChannel::startPull() {
   if (owner_known) {
     CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(owner_mgr);
     CkLocRec* rec = mgr ? mgr->localRecord(owner_id) : NULL;
-    if (rec) rec->noteChannelWorkPosted();
+    if (rec) rec->noteMigrationHold();
   }
   if (deviceChannelDebug())
     CmiPrintf("[CHAN-READ %d] channel %llx: put %llu (%zu bytes) from pe %d, %s\n", CkMyPe(),
@@ -2634,7 +2644,7 @@ void CkChannel::onPulled() {
   if (owner_known) {
     CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(owner_mgr);
     CkLocRec* rec = mgr ? mgr->localRecord(owner_id) : NULL;
-    if (rec) rec->noteChannelWorkDone();
+    if (rec) rec->noteMigrationRelease();
   }
   auto* d = deviceChannelMsg<DeviceChannelDone>(device_channel_done_handler);
   d->token = pull_ev.sender_token;
@@ -2750,7 +2760,7 @@ void CkChannel::issue(const void* src, size_t bytes, hapiStream_t stream,
 // the receiving element -- an element message, which the location manager
 // forwards, so it is waiting at the new home when the element reopens and
 // reads it in put order (startPull). Nothing holds the sender; the sending
-// element is held by one unit of channel work until the receiver's DONE frees
+// element is held by one migration hold until the receiver's DONE frees
 // the staging buffer (device_channel_done_bridge), so it does not move with
 // one unread. Balance: the receiver's read takes the buffer as a direct put
 // would and its release credits, so this side debits one credit at the DONE
