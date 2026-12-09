@@ -27,6 +27,17 @@
 // PE the element is on (in all modes): a move dropped by the home as stale
 // leaves the home naming the element's previous PE.
 //
+// With -meta (run with +MetaLB +balancer RotateLB) the elements call AtSync at
+// every step from step 4 with set loads, so MetaBalancer samples: indices 1-4
+// are contributed before the rollback (equal loads, so nothing migrates before
+// it), the rollback empties every PE and restores the elements, and from step
+// 10 the loads differ by PE. By step 20 every PE must have resumed the same
+// number of balancing steps, at least one. A run that stops making steps
+// aborts after 60 s and names the step. With -emptype as well, the last PE
+// holds no element until a step: at the rollback it has contributed (empty)
+// one index more than the others, and after it every PE must start the sample
+// stream again at the same index.
+//
 // With -insert (-delete) Main inserts (deletes) one element after step 6 and
 // rolls back at once; the runtime refuses the rollback with a "rollback
 // refused" abort naming the insertion (deletion) (testrestriction target).
@@ -39,6 +50,7 @@
 // taken without the bound array would abort in addElementToRec.
 
 #include "memckpt_rollback.decl.h"
+#include "LBManager.h"
 #include <cstdlib>
 #include <map>
 #include <string>
@@ -48,13 +60,15 @@ CProxy_Main mainProxy;
 CProxy_Tally tallyProxy;
 CProxy_Worker workerProxy;
 int numElements;
-int lbMode;      // 0: no load balancing; 1: -lb; 2: -lbfirst
+int lbMode;      // 0: no load balancing; 1: -lb; 2: -lbfirst; 3: -meta
 int changeMode;  // 0: none; 1: -insert; 2: -delete; 3: -bind
 int numRollbacks;  // -rollbacks N: roll back to the same checkpoint N times (default 1)
+bool emptyLast;    // -emptype: no element on the last PE
 
 static const int kCheckpointStep = 5;
 static const int kRollbackStep = 8;
-static const int kLastStep = 10;
+static const int kMaxStep = 20;
+static int lastStep() { return lbMode == 3 ? kMaxStep : 10; }
 static const long kMod = 1000000007L;
 
 static const int kBufLen = 16;
@@ -69,12 +83,14 @@ static bool atSyncStep(int step)
 {
   if (lbMode == 1) return step == kCheckpointStep + 1;
   if (lbMode == 2) return step == kFirstLbStep || step == kLastLbStep;
+  if (lbMode == 3) return step >= 4;
   return false;
 }
 
 class Main : public CBase_Main {
   CProxy_Worker workers;
-  int stepRuns[kLastStep + 1] = {0};
+  int stepRuns[kMaxStep + 1] = {0};
+  int lastStepDone = 0;
   int callbacks = 0;
   bool checkpointed = false;
   int rollbacks = 0;
@@ -85,9 +101,12 @@ class Main : public CBase_Main {
     lbMode = 0;
     changeMode = 0;
     numRollbacks = 1;
+    emptyLast = false;
     for (int i = 1; i < m->argc; i++) {
       if (std::string(m->argv[i]) == "-lb") lbMode = 1;
       if (std::string(m->argv[i]) == "-lbfirst") lbMode = 2;
+      if (std::string(m->argv[i]) == "-meta") lbMode = 3;
+      if (std::string(m->argv[i]) == "-emptype") emptyLast = true;
       if (std::string(m->argv[i]) == "-insert") changeMode = 1;
       if (std::string(m->argv[i]) == "-delete") changeMode = 2;
       if (std::string(m->argv[i]) == "-bind") changeMode = 3;
@@ -98,9 +117,27 @@ class Main : public CBase_Main {
     tallyProxy = CProxy_Tally::ckNew();
     CkArrayOptions opts(numElements);
     if (changeMode == 1) opts.setBounds(numElements + 1);  // room for the inserted element
-    workers = CProxy_Worker::ckNew(opts);
+    if (emptyLast && CkNumPes() > 1 && changeMode == 0) {
+      workers = CProxy_Worker::ckNew();
+      for (int i = 0; i < numElements; i++) workers[i].insert(i % (CkNumPes() - 1));
+      workers.doneInserting();
+    } else {
+      workers = CProxy_Worker::ckNew(opts);
+    }
     workerProxy = workers;
+    if (lbMode == 3) CcdCallFnAfter(watchdog, this, 60000);
     workers.doStep(1);
+  }
+
+  // -meta: aborts unless a step completed since the last check.
+  static void watchdog(void *arg, double) {
+    Main *m = (Main *)arg;
+    static int seen = -1;
+    if (m->lastStepDone == seen)
+      CkAbort("memckpt_rollback: -meta: no progress in 60 s, at step %d (%d rollbacks done)",
+              m->lastStepDone, m->rollbacks);
+    seen = m->lastStepDone;
+    CcdCallFnAfter(watchdog, m, 60000);
   }
 
   // data[0] is the sum of the elements' step numbers, data[1] of their accumulators
@@ -108,6 +145,7 @@ class Main : public CBase_Main {
     int step = (int)(data[0] / numElements);
     long sum = data[1];
     stepRuns[step]++;
+    lastStepDone = step;
     if (step == kCheckpointStep && !checkpointed) {
       checkpointed = true;
       CkCallback cb(CkIndex_Main::afterCheckpoint(), thisProxy);
@@ -137,18 +175,18 @@ class Main : public CBase_Main {
       CkRollbackMemCheckpoint();
       return;
     }
-    if (step < kLastStep) {
+    if (step < lastStep()) {
       workers.doStep(step + 1);
       return;
     }
     long expect = 0;
     for (int i = 0; i < numElements; i++) {
       long acc = 0;
-      for (int s = 1; s <= kLastStep; s++) acc = nextAcc(acc, i, s);
+      for (int s = 1; s <= lastStep(); s++) acc = nextAcc(acc, i, s);
       expect += acc;
     }
     if (sum != expect) CkAbort("memckpt_rollback: final sum %ld, expected %ld", sum, expect);
-    for (int s = 1; s <= kLastStep; s++) {
+    for (int s = 1; s <= lastStep(); s++) {
       int want = (s > kCheckpointStep && s <= kRollbackStep) ? numRollbacks + 1 : 1;
       if (stepRuns[s] != want)
         CkAbort("memckpt_rollback: step %d completed %d times, expected %d", s, stepRuns[s], want);
@@ -184,6 +222,19 @@ class Main : public CBase_Main {
     if (good != numElements || bad != 0)
       CkAbort("memckpt_rollback: %d elements ran step 6 %d times, %d did not", good,
               numRollbacks + 1, bad);
+    if (lbMode == 3) {
+      tallyProxy.reportSteps();
+      return;
+    }
+    CkPrintf("memckpt_rollback passed\n");
+    CkExit();
+  }
+
+  // -meta: the most balancing steps a PE resumed, and minus the fewest.
+  void stepsDone(int most, int negFewest) {
+    CkPrintf("memckpt_rollback: -meta: PEs resumed %d to %d balancing steps\n", -negFewest, most);
+    if (most != -negFewest) CkAbort("memckpt_rollback: -meta: PEs resumed different numbers of steps");
+    if (most < 1) CkAbort("memckpt_rollback: -meta: no balancing step after the rollback");
     CkPrintf("memckpt_rollback passed\n");
     CkExit();
   }
@@ -226,6 +277,11 @@ class Tally : public CBase_Tally {
     reported++;
     if (homesStarted && reported == countHomed()) contributeHomes();
   }
+  void reportSteps() {
+    int r[2] = {LBManager::Object()->resumeEpoch(), -LBManager::Object()->resumeEpoch()};
+    contribute(2 * sizeof(int), r, CkReduction::max_int,
+               CkCallback(CkReductionTarget(Main, stepsDone), mainProxy));
+  }
   void check() {
     int res[2] = {0, 0};
     for (auto &e : ranStep6) res[e.second == numRollbacks + 1 ? 0 : 1]++;
@@ -258,6 +314,7 @@ class Worker : public CBase_Worker {
  public:
   Worker() : history(new std::vector<long>) {
     usesAtSync = (lbMode != 0);
+    usesAutoMeasure = (lbMode != 3);
     buf = (long *)malloc(kBufLen * sizeof(long));
     fillBuf(0);
   }
@@ -314,6 +371,11 @@ class Worker : public CBase_Worker {
   }
 
   void ResumeFromSync() { finishStep(); }
+
+  // -meta: set loads, equal until step 10 and then the PE's number, which
+  // MetaBalancer sees as an imbalance that calls for a step (as in
+  // tests/charm++/load_balancing/meta_lb_test).
+  void UserSetLBLoad() override { setObjTime(step < 10 ? 32 : CkMyPe()); }
 
   void reportPe() {
     tallyProxy[workerProxy.ckLocMgr()->homePe(CkArrayIndex1D(thisIndex))].notePe(thisIndex,

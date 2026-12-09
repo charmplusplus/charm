@@ -703,7 +703,7 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
       hapi_ipc_device_info& device_info =
         csv_gpu_manager.hapi_ipc_device_infos[source.device_idx];
 
-#if CMK_HIP
+#if !HAPI_HAS_IPC_EVENT_ORDERING
       // On HIP an event opened from another process does not order work: it
       // reports complete before the work recorded ahead of it has finished,
       // and a stream wait on it waits for nothing (ROCm 6.2.4 and 6.4.2 on
@@ -899,7 +899,7 @@ void CkRdmaDeviceOnSender(int dest_pe, int numops, CkDeviceBuffer** buffers) {
         csv_gpu_manager.hapi_ipc_device_infos[buffers[i]->device_idx];
       hapiCheck(hapiEventRecord(my_device_info.src_event_pool[buffers[i]->event_idx],
             buffers[i]->hapi_stream));
-#if CMK_HIP
+#if !HAPI_HAS_IPC_EVENT_ORDERING
       // The receiver cannot wait on this event on HIP (see the IPC branch of
       // CkRdmaDeviceIssueRgets), so the copy into the comm buffer is finished
       // here, before the metadata message leaves.

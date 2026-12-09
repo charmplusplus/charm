@@ -11175,7 +11175,8 @@ it, a PE that handles no channel event for 20 seconds while a channel waits on
 something prints what each waiting channel is waiting for. With
 ``CHARM_CHANNEL_STATS`` set, each PE prints at exit how long receivers' moves
 were held for their senders' acknowledgements, how long attaches waited for
-their answers, and how long puts made during a move waited to be read.
+their answers, how long puts made during a move waited to be read, and how
+many copies went out as one batched device copy.
 
 Examples using device channels can be found in
 ``examples/charm++/cuda/gpudirect/chantest`` (with ``-l``, the elements swap PEs
