@@ -47,9 +47,8 @@ thread. *Owner* is the receiver's `CkChannel` object; a *copy* is a sender's.
 it with the buffer's offset in that allocation (`ipc_offset`; pool allocators
 hand out pieces of allocations, and an IPC handle maps the whole allocation),
 an `id`, and optionally its network registration (`rdma`, `rdma_valid`).
-`open()` takes the IPC handle (the allocation base from
-`cuMemGetAddressRange_v2` through `dlsym`, or `hipMemGetAddressRange`) and
-enters the buffer in its process's registration table `chan_reg`, under an id
+`open()` takes the IPC handle (the allocation base from `hapiAllocationBase`)
+and enters the buffer in its process's registration table `chan_reg`, under an id
 of node (20 bits) | run token (16 bits) | counter (28 bits). The memory is
 registered with the network (`chanRegisterLocked`: `CmiNcpyBuffer::init` with
 `CMK_BUFFER_REG`, `CMK_BUFFER_NODEREG`) the first time `registration()` is
@@ -124,9 +123,14 @@ entry method that opened it returns (`CkCallstackPop` calls
 element's entry method, so the copies are launched while that element is the
 running object), and at every scheduler iteration and idle callback
 (`deviceChannelBatchPoll` on `CcdSCHEDLOOP`, `CcdPROCESSOR_BEGIN_IDLE`,
-`CcdPROCESSOR_STILL_IDLE`). A flush is one `cudaMemcpyBatchAsync` (CUDA 12.8
-and later, more than one entry), or else one `hapiMemcpyAsync` per entry with
-`hapiMemcpyDefault`, then one `hapiAddCallback` on the stream. Its completion,
+`CcdPROCESSOR_STILL_IDLE`). A flush is one `hapiMemcpyBatchAsync`
+(`cudaMemcpyBatchAsync`, CUDA 12.8 and later, more than one entry), or else
+one `hapiMemcpyAsync` per entry with `hapiMemcpyDefault`, then one
+`hapiAddCallback` on the stream. A batch of puts with no stream (stream 0) is
+always copied one by one, on the legacy default stream, which waits for earlier
+work on every blocking stream: `cudaMemcpyBatchAsync` refuses the legacy
+stream, and hapi_impl.cpp makes its own stream 0 per-thread, which would not
+wait, so `hapiMemcpyBatchAsync` returns `hapiErrorNotSupported` for it. Its completion,
 `deviceChannelBatchDoneFn`, calls `onSrcDone` on each copy still in the
 senders table, sends each source-done callback, and sends each note.
 
@@ -565,7 +569,10 @@ needs no synchronize.
   `printHist` in every stall report.
 - `CHARM_CHANNEL_STATS`: at exit (`CkRdmaDeviceExit`) each PE prints how long
   closings waited for their acknowledgement, how long attaches waited for
-  their answer, and how long staged puts waited to be read (`ChanWaitStat`).
+  their answer, and how long staged puts waited to be read (`ChanWaitStat`);
+  then how many copies went out in a batched copy and how many batches
+  `hapiMemcpyBatchAsync` refused, whose copies went one by one (every batch
+  of two or more on HIP, before CUDA 12.8, and on stream 0).
   The first is printed as the time receiving elements' moves were held for
   the closing ack, but `sendClosing` starts its timer for every closing, so it
   also counts the closing a `destroy` sends (up to two per chantest run, from
@@ -577,7 +584,7 @@ needs no synchronize.
 ## Limits
 
 - Device memory only: `CkMem::Host` aborts, and a buffer that
-  `chanPointerDevice` does not report as device or managed memory on the named
+  `hapiPointerDevice` does not report as device or managed memory on the named
   device aborts.
 - One sender per channel, checked at resolution between array elements only;
   a sender outside an array element is not checked. The owner closes only the
@@ -639,7 +646,12 @@ receivers migrate from their arrival handler, so some puts are staged), `-q`
 notes and credits are counted), `-r` (attach before the first put), `-d N -u
 us` (filler elements keep each PE's scheduler queue deep), `-w S` (the first
 release is held for S seconds; with S of 35 or more, two quiet 10 s periods
-pass and the stall check probes the owner), and five
+pass and the stall check probes the owner), `-b K` (K puts per step with no
+stream, from a source a 10 ms kernel on another stream writes, so every copy
+must wait for that kernel; with `-S` the puts name that stream instead; `make
+test-batch`, part of `make test`, runs both and checks every PE's `CHAN-STATS`
+line: no batched copy without a stream, and, built with CUDA 12.8 or later,
+batched copies with `-S`; one host only), and five
 expected aborts: `-x` (a second sender), `-e` (a put after the destroy), `-c`
 (a put through the original of a copied channel), `-n` (a nodegroup puts from
 PE 0, then from PE 1) and `-o` (a nodegroup puts from PE 0, then PE 1 assigns
@@ -665,11 +677,13 @@ read through the registration request), and two hosts with one process each
   `CkDeviceChannelInit`, `CkDeviceChannelControl`,
   `CkDeviceChannelsBeforeMigrate`, `CkDeviceChannelsPack`,
   `CkDeviceChannelsMigrationDropped`, `CkDeviceChannelBatchFlush`.
+- `src/arch/cuda/hybridAPI/hapi_impl.cpp`: the vendor calls the channel makes
+  through hapi (`hapiAllocationBase`, `hapiPointerDevice`,
+  `hapiMemcpyBatchAsync`).
 - `src/ck-core/ckdevicechannel.C`, in file order: the endpoint transport
-  (`chanAllocBase`, `chanPointerDevice`, `chan_ipc`, `view`, `releaseView`,
-  `mode`, `chan_reg`, `chanRegisterLocked`, `open`, `close`, `registration`,
-  `chanIssueGet`, `chanRead`); the CkDyn endpoint transfers
-  (`endpointAskRegistration`, `device_endpoint_reg_req_bridge`,
+  (`chan_ipc`, `view`, `releaseView`, `mode`, `chan_reg`, `chanRegisterLocked`,
+  `open`, `close`, `registration`, `chanIssueGet`, `chanRead`); the CkDyn
+  endpoint transfers (`endpointAskRegistration`, `device_endpoint_reg_req_bridge`,
   `device_endpoint_reg_rep_bridge`, `device_endpoint_put_bridge`,
   `device_endpoint_ack_bridge`, `CkDeviceEndpointGet/Put/Forget`); the
   protocol messages (`DeviceChannelCredit`, `Probe`, `Closing`, `CloseAck`,

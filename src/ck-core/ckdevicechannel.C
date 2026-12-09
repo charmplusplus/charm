@@ -20,7 +20,6 @@
 #include <climits>
 #include <cstring>
 #include <ctime>
-#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <map>
@@ -59,7 +58,9 @@ static std::atomic<bool> channel_exiting{false};   // set once a PE's exit seque
 // CHARM_CHANNEL_STATS: per PE, printed at exit, how long the protocol's waits
 // lasted: a receiving element's move held for its sender's closing ack, a
 // sender's attach waiting for its answer, and a staged put waiting until the
-// receiver read it at its new home. Collected always; printed on request.
+// receiver read it at its new home. Also how many copies went out in a batched
+// copy, and how many batches the runtime refused, whose copies then went one by
+// one. Collected always; printed on request.
 static bool deviceChannelStats() {
   static const bool on = (getenv("CHARM_CHANNEL_STATS") != NULL);
   return on;
@@ -70,6 +71,7 @@ struct ChanWaitStat {
   void add(double s) { n++; sum += s; if (s > max) max = s; }
 };
 static thread_local ChanWaitStat chan_stat_close, chan_stat_attach, chan_stat_staged;
+static thread_local long chan_stat_batched_copies = 0, chan_stat_refused_batches = 0;
 
 void CkRdmaDeviceExit() {
   channel_exiting = true;
@@ -81,50 +83,8 @@ void CkRdmaDeviceExit() {
             "attach answered: %ld, mean %.2f ms, max %.2f ms; staged put read: %ld, mean %.2f ms, max %.2f ms\n",
             CkMyPe(), s[0]->n, mean[0], 1e3 * s[0]->max, s[1]->n, mean[1], 1e3 * s[1]->max, s[2]->n, mean[2],
             1e3 * s[2]->max);
-}
-
-// The base of the allocation holding ptr: what an IPC handle maps in the other
-// process (pool allocators, cupy and torch hand out pieces of allocations).
-static bool chanAllocBase(const void* ptr, uintptr_t* base) {
-#if CMK_HIP
-  void* b = nullptr; size_t sz = 0;
-  if (hipMemGetAddressRange(&b, &sz, (void*)ptr) != hipSuccess) { (void)hipGetLastError(); return false; }
-  *base = (uintptr_t)b;
-  return true;
-#else
-  typedef int (*RangeFn)(unsigned long long*, size_t*, unsigned long long);
-  static RangeFn fn = nullptr;
-  static bool looked = false;
-  if (!looked) {
-    void* s = dlsym(RTLD_DEFAULT, "cuMemGetAddressRange_v2");
-    if (!s) {
-      void* lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_NOLOAD);
-      if (!lib) lib = dlopen("libcuda.so.1", RTLD_NOW);
-      if (lib) s = dlsym(lib, "cuMemGetAddressRange_v2");
-    }
-    fn = (RangeFn)s;
-    looked = true;
-  }
-  if (!fn) return false;
-  unsigned long long b = 0; size_t sz = 0;
-  if (fn(&b, &sz, (unsigned long long)(uintptr_t)ptr) != 0) return false;
-  *base = (uintptr_t)b;
-  return true;
-#endif
-}
-
-// The device a buffer lives on, as this process numbers its devices, or -1
-// when it is not device memory.
-static int chanPointerDevice(const void* ptr) {
-#if CMK_HIP
-  hipPointerAttribute_t a;
-  if (hipPointerGetAttributes(&a, ptr) != hipSuccess) { (void)hipGetLastError(); return -1; }
-  return (a.type == hipMemoryTypeDevice || a.type == hipMemoryTypeManaged || a.isManaged) ? a.device : -1;
-#else
-  cudaPointerAttributes a;
-  if (cudaPointerGetAttributes(&a, ptr) != cudaSuccess) { (void)cudaGetLastError(); return -1; }
-  return (a.type == cudaMemoryTypeDevice || a.type == cudaMemoryTypeManaged) ? a.device : -1;
-#endif
+  CmiPrintf("[CHAN-STATS %d] batched copies: %ld; batches refused and copied one by one: %ld\n", CkMyPe(),
+            chan_stat_batched_copies, chan_stat_refused_batches);
 }
 
 // IPC mappings of other processes' allocations, one per process, shared by
@@ -248,7 +208,7 @@ void CkDeviceChannelEndpoint::open() {
   if (pe != CkMyPe()) CkAbort("CkChannel: a buffer of PE %d opened on PE %d", pe, CkMyPe());
   if (id != 0) close();
   uintptr_t base = 0;
-  if (chanAllocBase(ptr, &base) && hapiIpcGetMemHandle(&ipc_handle, (void*)ptr) == hapiSuccess) {
+  if (hapiAllocationBase(ptr, &base) && hapiIpcGetMemHandle(&ipc_handle, (void*)ptr) == hapiSuccess) {
     ipc_offset = (size_t)((uintptr_t)ptr - base);
     ipc_valid = true;
   } else {
@@ -1377,26 +1337,14 @@ static void deviceChannelBatchFlush() {
   cur = nullptr;
   const size_t n = b->entries.size();
   hapiStream_t st = b->stream;
-  hapiError_t err = hapiErrorNotSupported;
-#if CMK_CUDA && defined(CUDART_VERSION) && CUDART_VERSION >= 12080
-  if (n > 1) {
-    cudaMemcpyAttributes attr{};
-    attr.srcAccessOrder = cudaMemcpySrcAccessOrderStream;
-    size_t attr_idx = 0;
-#if CUDART_VERSION >= 13000
-    err = cudaMemcpyBatchAsync(b->dsts.data(), b->srcs.data(), b->sizes.data(), n, &attr, &attr_idx, 1, st);
-#else
-    size_t fail_idx = 0;
-    err = cudaMemcpyBatchAsync(b->dsts.data(), b->srcs.data(), b->sizes.data(), n, &attr, &attr_idx, 1, &fail_idx, st);
-#endif
-  }
-#endif
-  if (err != hapiSuccess) {
-    if (n > 1) (void)hapiGetLastError();
+  if (n < 2 || hapiMemcpyBatchAsync(b->dsts.data(), b->srcs.data(), b->sizes.data(), n, st) != hapiSuccess) {
+    if (n >= 2) chan_stat_refused_batches++;
     // hapiMemcpyDefault: a destination may sit on another device (a peer's
     // buffer through its IPC mapping, or a receiver on another GPU).
     for (size_t i = 0; i < n; i++)
       hapiCheck(hapiMemcpyAsync(b->dsts[i], b->srcs[i], b->sizes[i], hapiMemcpyDefault, st));
+  } else {
+    chan_stat_batched_copies += (long)n;
   }
   hapiAddCallback(st, CkCallback(deviceChannelBatchDoneFn, (void*)b));
 }
@@ -1454,7 +1402,7 @@ CkChannel::CkChannel(void* dst_, size_t capacity, CkMem kind, int device, const 
   if (kind != CkMem::Device) {
     CkAbort("CkChannel: only device memory (CkMem::Device) is implemented\n");
   }
-  const int on = chanPointerDevice(dst_);
+  const int on = hapiPointerDevice(dst_);
   if (on < 0) CkAbort("CkChannel: the buffer %p is not device memory\n", dst_);
   if (on != device) CkAbort("CkChannel: the buffer %p is on device %d, not on device %d\n", dst_, on, device);
   dst = CkDeviceChannelEndpoint(dst_, capacity);
