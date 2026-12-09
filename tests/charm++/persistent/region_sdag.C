@@ -20,6 +20,14 @@
  *              PE) and the main chare do the same with two pieces: the
  *              action without a priority before the fillers, the one at
  *              priority 100 after them.
+ *   dropped    each element puts into its own region, whose counter of 1 has
+ *              an action at priority 100, and sends itself an entry method at
+ *              priority 0: the round fires before it and the action is queued
+ *              on the element's PE; the entry method destroys the region and
+ *              the counter.
+ *              The queued action must not run (it is dropped at delivery, as
+ *              its counter was destroyed); the destroys' callbacks come, and
+ *              quiescence follows.
  *   owners     each group branch, each nodegroup branch (on the PE that runs
  *              its constructor, whose action runs there and re-arms, and whose
  *              destroy runs on any PE of the node) and the main chare own a
@@ -39,8 +47,8 @@
 /*readonly*/ int nElems;
 /*readonly*/ int nRounds;
 
-enum Mode { EARLY, THREADED, PRIORITY, OWNERS, NMODES, NG_WRONG_PE = NMODES, NG_ORIGIN, NALL };
-static const char* modeNames[NALL] = {"early", "threaded", "priority", "owners", "ng_wrong_pe", "ng_origin"};
+enum Mode { EARLY, THREADED, PRIORITY, OWNERS, DROPPED, NMODES, NG_WRONG_PE = NMODES, NG_ORIGIN, NALL };
+static const char* modeNames[NALL] = {"early", "threaded", "priority", "owners", "dropped", "ng_wrong_pe", "ng_origin"};
 
 static const size_t B = 2000;
 static const int nFillers = 8;
@@ -198,6 +206,8 @@ public:
       opts.setPriority(-100);
       for (int f = 0; f < nFillers; f++) thisProxy.pfiller(&opts);
       prio.puts();
+    } else if (cur == DROPPED) {
+      blocks.start();
     }
   }
   void pfiller() { prio.fillers++; }
@@ -472,6 +482,17 @@ public:
         owners[0] = owners[1] = owners[2] = i;
         break;
       }
+      case DROPPED: {
+        buf.assign(B, 0);
+        reg = CkRegion(buf.data(), B);
+        reg.addPiece(0, B);
+        CkEntryOptions low;
+        low.setPriority(100);
+        cLow = CkCounter(1, cbOf(CkIndex_Blk::actDropped(NULL)), 0, &low);
+        tgt[0] = reg.target(0, cLow, thisProxy[i]);
+        owners[0] = i;
+        break;
+      }
       case NG_ORIGIN:
         if (i == 0) {
           buf.assign(B, 0);
@@ -543,6 +564,14 @@ public:
 
   // priority
   void start() {
+    if (mode == DROPPED) {
+      put(0, 1);
+      // after the round fires (before entry methods at priority -100, as in
+      // priority) and before its action at priority 100
+      CkEntryOptions mid;
+      mid.setPriority(0);
+      thisProxy[me].destroyQueued(&mid);
+    }
     if (mode != PRIORITY) return;
     CkEntryOptions opts;
     opts.setPriority(-100);
@@ -550,6 +579,16 @@ public:
     put(0, 1);
     put(1, 1, 0);
     put(2, 1, 0);
+  }
+  // dropped: the round has fired and its action is queued
+  void destroyQueued() {
+    if (cLow.round() != 1)
+      CkAbort("region_sdag: dropped: element %d: the round has not fired (round %u)\n", me, cLow.round());
+    CkCallback cb = cbOf(CkIndex_Blk::destroyed());
+    destroys = 0;
+    destroysExpected = 2;
+    reg.destroy(cb);
+    cLow.destroy(cb);
   }
   void filler() { fillers++; }
   void actDefault(CkDataMsg* m) {
@@ -572,7 +611,16 @@ public:
     priorityDone();
   }
 
+  void actDropped(CkDataMsg* m) {
+    CkAbort("region_sdag: dropped: element %d: the action of round %d ran after its counter's destroy\n", me,
+            roundOf(m, "dropped action"));
+  }
+
   void teardown() {
+    if (mode == DROPPED) {  // destroyed in start
+      mainProxy.event();
+      return;
+    }
     CkCallback cb = cbOf(CkIndex_Blk::destroyed());
     destroys = destroysExpected = 0;
     if (reg.valid()) reg.destroy(cb), destroysExpected++;

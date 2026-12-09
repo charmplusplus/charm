@@ -3211,6 +3211,39 @@ infrastructure:
   options to point to the include and library directories used,
   respectively. (``+balancer ScotchLB``)
 
+The following centralized greedy balancers use the CentralLB
+infrastructure as well. Each balances the load dimension that binds the
+step, as MetisLB does: host time across PEs, or, on a GPU build where
+device time binds, device time across GPU groups, an object going to the
+PE of its group with the least host time. Non-migratable objects count as
+background load on their PE, and objects on PEs that are no longer
+available are moved off them (a non-migratable object on such a PE is an
+error). When no migratable object has any measured load, every object
+counts as 1, and a PE's background as its number of non-migratable
+objects, so the objects are spread by count.
+
+- **GreedyCentralLB**: Assigns the heaviest remaining object to the
+  least loaded PE (or GPU group), as **Greedy** does, ignoring where it
+  is now. (``+balancer GreedyCentralLB``)
+
+- **GreedyRefineCentralLB**: Greedy refinement: an object stays where it
+  is while its PE (or group) stays under a target, plain greedy's maximum
+  load times a tolerance, and otherwise goes to the least loaded one, so
+  it reaches a maximum load close to greedy's with fewer migrations.
+  Where device time binds, an object kept in its group stays on its PE
+  only while that PE's host time stays under a host target in the same
+  terms, plain greedy's maximum host time over the PEs times the
+  tolerance, and otherwise goes to the group's PE with the least host
+  time, as GreedyRefineCentralGPULB does.
+  ``+LBGreedyRefineTolerance`` works as it does for
+  GreedyRefineCentralGPULB below: it defaults to ``1.1``, and ``0`` asks
+  for the search over parameter pairs, one per PE. In the search,
+  ``+LBPercentMovesAllowed p`` prefers the candidates that move at most
+  ``p`` percent of the migratable objects, and takes the one that moves
+  fewest when none does. The search replicates the load statistics on
+  every PE, so it suits runs of up to a few hundred PEs.
+  (``+balancer GreedyRefineCentralLB``)
+
 The following centralized balancer targets GPU applications, and is
 available on CUDA and HIP builds:
 
@@ -3664,7 +3697,8 @@ The detailed APIs of these two methods are described as follows:
    the destination has already resumed the step. TreeLB, the default
    balancer, does not support such arrivals and stops with an error; use
    a balancer derived from CentralLB, given with *+balancer*: MetisLB,
-   RecBipartLB or GreedyRefineCentralGPULB in the default build. The
+   RecBipartLB, GreedyCentralLB, GreedyRefineCentralLB or
+   GreedyRefineCentralGPULB in the default build. The
    names GreedyLB, GreedyRefineLB, RefineLB, RandCentLB, DummyLB and
    RotateLB select strategies of TreeLB, not CentralLB balancers.
 
@@ -3972,7 +4006,10 @@ Below are the descriptions about the compiler and runtime options:
         still busy migrating objects, then this option can be used to
         force a global barrier on all processors to make sure that
         processors can only resume computation after migrations are
-        completed on all processors.
+        completed on all processors. A step at which an owner of
+        regions or counters whose targets other objects hold may
+        migrate is resumed this way without the option (see "Regions,
+        Counters and Targets").
 
    -  | *+LBAsync*
       | ``AtSyncStart()`` returns once the element has joined the step,
@@ -11150,7 +11187,7 @@ scheduler entry per round, not one per transfer. The API is in
 - **Origin**: an object that transfers through a target: ``CkPut`` writes into
   the piece, ``CkGet`` reads from it, ``CkSignal`` counts toward the counter
   with no data.
-- **Target** (``CkTarget``): a value of 272 bytes that names a piece, the
+- **Target** (``CkTarget``): a value of 368 bytes that names a piece, the
   counter that counts transfers into it, and the one origin object that will
   use it. The owner makes it and sends it to that object in an ordinary entry
   method, once, at setup.
@@ -11258,8 +11295,11 @@ object: owner calls and first uses in a method TRAM calls are not supported.
   another kind is sent as the callback sends it.
 - A queued action (with a priority, for an object on another PE, or a
   callback that is not an entry method) counts as started when it is
-  queued: ``c.round()`` counts it, ``rearm`` is accepted from then on, and a
-  destroy called later does not drop it (see Teardown).
+  queued: ``c.round()`` counts it, and ``rearm`` is accepted from then on. An
+  action queued with a priority for an array element, group branch or chare
+  on the owner's PE is dropped, not delivered, if the counter is destroyed
+  before it runs. Any other queued action is delivered even after a destroy
+  (see Teardown).
 - The action's entry method takes a ``CkDataMsg*`` (or a ``CkMessage*``),
   which holds the round number, or no parameters. An entry method with other
   parameters is refused. A ``CkCounter`` cannot be copied, only moved.
@@ -11301,8 +11341,7 @@ run on several PEs at once; it can own regions and counters.
 - A target is registered in its origin only when it is unpacked there or
   first used. A copy sent by bytes, or given to an ``[inline]`` entry method
   of an element on the same PE, is not registered and still refers to the
-  sender's record: if the element never uses it and is deleted, the owner is
-  not told, and its destroy waits for that element forever.
+  sender's record.
 
 The first transfer through a target sets up its process's access to the
 owner's memory. It does not wait for the owner.
@@ -11331,12 +11370,15 @@ be read by the transfer.
   transfers in flight at once, use ``.local``.
 - ``CkPutOpts().local(&c)``, for many puts: ``c`` is a ``CkCounter`` of the
   calling object, lowered once per put when its source is free, so one action
-  covers them all. **Do not destroy** ``c`` **until every transfer that names
-  it has completed**: its action has run, or ``c.value()`` shows the
-  completions. That covers ``c.destroy()``, assigning another counter over
-  ``c``, and deleting the object that holds ``c``, since deleting an object
-  destroys its counters. A completion that arrives after the destroy writes
-  to freed memory.
+  covers them all. A destroy of ``c`` (``c.destroy(cb)``, assigning another
+  counter over ``c``, or deleting the object that holds ``c``) waits until
+  every transfer that names it has completed, so ``cb`` also says that their
+  sources are free; a migration of the object that owns ``c`` while one has
+  not completed aborts. That check can miss such a transfer when ``c`` also
+  receives contributions through targets (see Migration, Load Balancing and
+  Checkpoints below), and a missed transfer completes into freed memory, so
+  the program must keep the rule: no transfer that names ``c`` in
+  ``.local`` is in flight when its owner migrates.
 
 **The counter's action, and re-arming.** When the round's last transfer
 lands, the counter fires and its action runs on the owner's PE; an action for
@@ -11406,10 +11448,13 @@ last iteration of a loop that every object runs for the same number of steps,
 or after a reduction that decides to stop.
 
 - If you need the last round's action, destroy after it has started: a destroy
-  drops a round that has fired but whose action has not started. A queued
-  action (see Counters) counts as started when it is queued, so it is not
-  dropped: it may run after the destroy, even after ``cb``. If such an action
-  reads the region or re-arms, destroy only after it has run.
+  drops a round that has fired but whose action has not started. An action
+  queued with a priority for an object on the owner's PE is dropped too if it
+  has not run when ``destroy`` is called. Another queued action (see Counters:
+  for an object on another PE, a nodegroup's, or a callback that is not an
+  entry method) counts as started when it is queued, so it is not dropped: it
+  may run after the destroy, even after ``cb``. If such an action reads the
+  region or re-arms, destroy only after it has run.
 - If one counter serves several regions, or counter-only targets too, destroy
   a region only after the action of the last round its puts counted toward has
   started (the shared-counter rule).
@@ -11424,29 +11469,198 @@ or after a reduction that decides to stop.
   ``destroy`` and wait for ``cb`` before deleting the object (or use
   ``CkRegion::alloc``): a put still in flight could otherwise land in freed
   memory.
-- An origin array element that is deleted while it holds targets tells their
-  owners, whose destroys then do not wait for it. A target made for an element
-  but not delivered to it before the element is deleted (still on its way, or
-  never sent) is not covered: the owner's destroy waits for that element
-  forever. Error-checking builds print the origins a destroy still waits for
-  after 10 seconds.
+- **Before deleting an array element** (``ckDestroy`` or ``ckDestroyLater``,
+  also through a broadcast to the array's elements), destroy every region and
+  counter whose targets went to it, and wait for their destroy callbacks: the
+  callback comes after the element has handled the region's detach. Calling
+  ``destroy`` is not enough when the element can be deleted before the
+  detach reaches it. An element's destructor may destroy its own regions and
+  counters, including those whose targets it holds itself. Deleting an
+  element that holds a target of a live region or counter of another object
+  is an error and aborts, naming the element and the owners: at the deletion
+  for a target the element received or used, and, for one it never received
+  (still on its way, or never sent), when the owner's destroy, or its
+  access update after a migration, finds the element deleted at the element's home PE; an element
+  inserted again at that index on another PE is taken for the deleted one
+  until its location reaches the home. Where the home cannot know of the
+  deletion (an element of bound arrays whose partner
+  lives on, or an array without bounds whose element the owner's process
+  never heard of), the owner's destroy waits for that element instead;
+  error-checking builds print the origins a destroy still waits for after 10
+  seconds.
+- **Destroying a whole array** (``CProxy_CkArray(a.ckGetArrayID()).ckDestroy()``)
+  is always allowed, whatever regions and counters its elements own or hold
+  targets of: each element's targets are detached as the destruction reaches
+  its PE, the owners' destroys and arrivals stop waiting for the array's
+  elements once the destruction reaches the owner's PE, and the elements that
+  own regions and counters destroy them in their destructors as any deleted
+  owner does.
 
 Migration, Load Balancing and Checkpoints
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-.. This paragraph describes milestone 1 of phase 4; milestone 2 replaces it
-   with the description of owners and origins that migrate at any time.
+**Migration happens at load-balancing steps.** An array element that owns
+regions or counters not yet destroyed, or that has used a target (and so holds
+access to an owner's memory), migrates only in a load-balancing step that it
+joined with a blocking ``AtSync()`` (``AtSyncStart(1)`` followed by
+``AtSyncWait()`` counts too), without ``+LBAsync``. For bound arrays every
+element bound to it joins the step with a blocking ``AtSync()`` too; if one
+does not (it does not call ``AtSync``, or calls ``AtSync(0)``), the migration
+aborts naming that element. Any other migration of such
+an element aborts, naming it: ``migrateMe``, ``ckMigrate``, a step joined with
+``AtSync(0)`` or ``AtSyncStart(0)``, and any step under ``+LBAsync``. To migrate
+it there, destroy its regions and counters first (and have the owners of the
+targets it used destroy theirs), wait for the destroy callbacks, and set up
+again after the migration. An element with none of these migrates as any
+other, and an element that holds targets it has never used may migrate at any
+time.
 
-In this version, migrating an array element that owns regions or counters not
-yet destroyed, or that has used a target whose region or counter is not yet
-destroyed, aborts (in a load balancing step joined with ``AtSync`` or
-``AtSyncStart``, under any load balancer, with or without ``+LBAsync``, or
-through ``migrateMe``). Destroy them, wait for the
-destroy's callback, migrate, and set them up again, for example in
-``ResumeFromSync`` or ``ckJustMigrated``. Making a region, counter or
-attachment in ``ckAboutToMigrate`` aborts the migration. An origin that has
-not used its targets may migrate; the targets it keeps in its pupped state stay
-valid. A later version lets owners and origins migrate at any time.
+At its ``AtSync`` the element must be *quiet* for the family, and the program
+promises one more thing:
+
+- no ``CkPut``, ``CkGet`` or ``CkSignal`` of its own is in flight (``.local``
+  or ``.done`` say when a transfer's source or destination is free);
+- every round of each of its counters is complete and its action has run: the
+  counter is re-armed with nothing received since, or its round has fired and
+  is left un-armed, as the program chose; no ``destroy`` is in progress;
+- no object uses targets of the element's regions or counters, and the
+  element uses none of its own targets, until the step's ``ResumeFromSync``.
+
+The runtime system checks what it can see when it packs the element, and
+aborts with a message naming the element and what is wrong: a transfer of its
+own in flight, a destroy in progress, a round that has fired and whose action
+has not started (or is queued at the counter's priority and has not run), a
+round partly filled (some contributions received since the re-arm), and a
+transfer that named one of its counters in ``.local`` and has not completed
+(this last check can miss a transfer when another contribution to the counter
+has landed: keep the rule). Transfers into its regions still in flight when
+none of their round has landed cannot be seen, counted or not (a put without
+a counter, or the first contributions of a round), nor can an action queued
+for an object on another PE: the program's rounds must cover them.
+
+**An owner whose targets other objects hold.** Its regions and counters
+migrate with it; at the new PE the runtime system sends each origin object the
+new access (one message), and the load balancer counts the owner's arrival only
+once every origin object has acknowledged it (one message back). A step at
+which such an owner exists on any PE is resumed on every PE together, from one
+global reduction after every arrival has been counted, as ``+LBSyncResume``
+does for every step: every origin has the new access before any
+``ResumeFromSync``. The balancer learns this from the statistics it gathers
+(one bit per PE), with no flag; other steps resume as they otherwise would.
+Two kinds of step do not gather the bit, and there such an owner still needs
+``+LBSyncResume``; without it its migration aborts, saying to add the flag: a
+TreeLB step that balances only within subtrees (a tree level with
+``step_freq`` in ``+TreeLBFile``), and a balancer derived from HybridBaseLB. A group
+or chare origin is not stopped by ``AtSync``: it must not use the targets of
+an element in a step until the program tells it the step is over (for example
+from the owner's ``ResumeFromSync``).
+
+The balancer reads each PE's bit when it gathers that PE's statistics, after
+every element of the PE has called ``AtSync``. An owner therefore makes no new
+target for another object between its ``AtSync`` and its migration, neither in
+an entry method it runs meanwhile nor in ``ckAboutToMigrate``: at a step that
+is not resumed together its migration aborts, saying so. Make such a target
+before ``AtSync``, in ``ckJustMigrated`` or later, or run with
+``+LBSyncResume``. The owner's arrival waits for every origin
+object's acknowledgement: a target made for an array element that is never
+inserted is never acknowledged, so the step never ends; the runtime system
+then prints a warning on the owner's new PE after 5 seconds, and every 10
+seconds after that, naming the owner and the element it waits for. If the
+owner's array is destroyed meanwhile, its regions' and counters' destroys wait
+for those acknowledgements too, and the warning names them.
+
+**Origins** need do nothing: their targets travel in their pupped state, and
+at the new PE the first transfer through each target sets up access again. The
+owners' destroys wait for the transfers an origin made before it left, wherever
+it is when they ask.
+
+**Owners**: the owner's ``pup`` must carry its regions and counters:
+
+.. code-block:: c++
+
+   void Block::pup(PUP::er& p) {
+     p | buf;           // the region's memory (a std::vector<char>)
+     p | ghosts;        // the CkRegion
+     p | halos;         // the CkCounter
+     if (p.isUnpacking()) ghosts.reopen(buf.data());   // user memory only
+   }
+
+- Pup every ``CkRegion`` and ``CkCounter`` of the element (``p | r``). A
+  region or counter that does not arrive aborts the migration.
+- A region of the element's own memory needs ``r.reopen(buf)`` in ``pup``,
+  after the buffer has been unpacked, once: it registers the region again at
+  the buffer's new address. Not reopening it aborts the migration.
+  ``reopen`` on an empty handle (a region destroyed before the migration or
+  the checkpoint, or restored from a checkpoint) does nothing, so ``pup``
+  may call it on every unpack, as in the examples. A region
+  from ``CkRegion::alloc`` needs nothing: its contents travel (below), and
+  ``data()`` returns its new address.
+- A counter travels with its round number, its armed count and its state; a
+  round left fired and un-armed is re-armed at the new PE as before.
+- **Dead contents can be left out.** By default a ``CkRegion::alloc``
+  region's contents travel at every migration. Make it with
+  ``CkRegion::alloc(bytes, CkRegion::SkipDeadContents)`` to tell the runtime
+  system that the region only receives transfers, whose data the round's
+  action uses before the counter is re-armed; a migration then leaves its
+  contents out while they are dead. A region's contents are *dead* when every
+  target made for the region names a counter, and each of those counters has
+  been re-armed (by ``rearm``, or by ``AutoRearm`` when a round fires) and has
+  received nothing since: the last round's data has been used and the next
+  round's has not started to arrive. A migration does not carry the contents
+  of a dead ``CkRegion::alloc`` region; at the new PE the region has its size
+  and unspecified contents until the next round's transfers land. The
+  contents are live, and travel, when a round has fired and its counter has
+  not been re-armed (the action, or code after it, may still read them); when
+  the region has a target without a counter, or no target; and when a counter
+  has never been re-armed (the region holds what was there first). The rule
+  takes the transfers into the region as its only contents and the action
+  (before its re-arm) as their last reader. Do not give the flag to a region
+  the program reads after the action, or writes into itself (for example data
+  that origins read with ``CkGet``): its contents would be lost at a migration,
+  with no error.
+- For a region of the element's own memory, ``r.contentsLive()`` in ``pup``
+  says whether its contents must travel by the same rule, with no flag, so
+  that ``pup`` can leave out a dead buffer; the same caution applies, and the
+  choice is the program's (it returns true outside a migration's ``pup``, and
+  for an alloc region made without ``SkipDeadContents``):
+
+  .. code-block:: c++
+
+     void Block::pup(PUP::er& p) {
+       p | ghosts;
+       p | halos;
+       int live = p.isUnpacking() ? 1 : ghosts.contentsLive();
+       p | live;
+       size_t n = buf.size();
+       p | n;
+       if (p.isUnpacking()) buf.resize(n);
+       if (live) PUParray(p, buf.data(), n);
+       if (p.isUnpacking()) ghosts.reopen(buf.data());
+     }
+- Owner calls may continue in ``ckJustMigrated`` and ``ResumeFromSync``,
+  except ``destroy``: an owner that migrated at the step destroys no region or
+  counter (by ``destroy``, by assigning over the handle, or by its handle's
+  destructor) between its arrival and its ``ResumeFromSync``,
+  ``ckJustMigrated`` included, since an origin may not have the new access
+  yet; that aborts, naming the owner and the call. Destroy before ``AtSync``,
+  or from ``ResumeFromSync`` on. Deleting the element there (``ckDestroy``)
+  aborts too, naming it. Destroying its whole array there is allowed: the
+  destroys its elements' destructors start wait until every origin in another
+  array has the new access, and so does the end of the step.
+  A destroy or deletion that another object asks for (by a message to the
+  owner) while the owner is between its arrival and its ``ResumeFromSync``
+  must be deferred by the owner: for example, set a flag in the entry method
+  and call ``destroy`` or ``ckDestroy`` in ``ResumeFromSync``.
+  In ``ckAboutToMigrate`` a ``destroy``, or a transfer that completes a round
+  or leaves one partly filled, aborts the migration (the element is no longer
+  quiet).
+- The element's destructor also runs for the copy a migration leaves behind;
+  ``destroy`` called there does nothing for a region or counter that left
+  with the element, and other owner calls on it abort.
+- A migration costs, per origin object, two messages (the new access and its
+  acknowledgement), which the step's resume waits for. When partners change,
+  as after mesh refinement, destroy the old regions and send new targets
+  instead.
 
 **Disk checkpoints** (Section :numref:`sec:checkpoint`). A target, region or
 counter restored from a checkpoint aborts when used, and so does a copy of
@@ -11471,13 +11685,24 @@ target that the destroy detached (a copy that arrives after the destroy is
 caught by the Converse layer instead, before the copy within the owner's
 process, and from another process where it lands, in most cases but not
 all; this includes the first and only copy when the owner destroys soon
-after sending it, since the destroy's message can overtake it, and a copy
-that reaches an element re-inserted at the same index, whose use can also
-make the owner's destroy wait until that element is deleted); device memory; ``r.target(origin)`` on a region not made with a
+after sending it, since the destroy's message can overtake it); deleting an
+array element that holds a target of a live region or counter (see When to
+call destroy); device memory; ``r.target(origin)`` on a region not made with a
 callback; an action entry method with parameters; ``.local`` and ``.done``
 together, or ``.local`` naming another PE's counter; a default-constructed
-target; a target, region or counter restored from a checkpoint; a migration
-that would carry live regions, counters or attachments.
+target; a target, region or counter restored from a checkpoint; a migration of an
+element with live regions or counters, or with access through a target,
+outside a load-balancing step joined with a blocking ``AtSync`` (see
+Migration), or at such a step while it is not quiet for the family, or, for an
+owner whose targets other objects hold, at a TreeLB step that balances only
+within subtrees or a HybridBaseLB step without ``+LBSyncResume``, or after it
+made a target for another object between its ``AtSync`` and the migration
+(also in ``ckAboutToMigrate``) at a step not resumed together, or with an
+element bound to it that did not join the step with a blocking ``AtSync()``; a
+destroy by an owner, or the deletion of the owner element alone, between its
+arrival at a step and its ``ResumeFromSync``; an owner's
+migration whose regions or counters are not all pupped, or whose regions of
+user memory are not reopened in ``pup`` (or reopened twice).
 
 **Error-checking builds** (``--enable-error-checking``, or a build without
 ``--with-production``) also abort on an owner call made from another object
@@ -11511,12 +11736,41 @@ wait for readiness, and on the round check of ``CkCounter::CheckRounds``.
        message
    * - a round
      - one scheduler entry for the action (one more with a priority)
+   * - an origin's migration
+     - nothing at the step. At the new PE the first transfer through each
+       target sets up access again, as at setup
+   * - an owner's migration
+     - per origin object, an access update and its acknowledgement, which the
+       step's resume waits for; at the origin, the Converse layer's detach of
+       the old access; for a ``CkRegion::alloc`` region, one more copy of its
+       contents, unless they are dead
    * - a destroy
      - per origin object, one message each way, sent and handled one after
        another on the owner's PE; per origin process with attachments, the
        Converse layer's notice and its reply. Each destroy also scans all the
        targets the owner object has made, so an object that destroys R
        regions makes R scans
+
+**Statistics.** With ``CHARM_PERSISTENT_STATS`` set in the environment of
+every process, each PE that recorded something prints one line at exit,
+``[PERSISTENT-STATS <pe>]``, giving the count, minimum, mean and maximum of:
+
+- per owner migration that arrived on that PE: the number of origin objects
+  sent the new access, and the wait from the arrival to the last
+  acknowledgement (the time the step's resume waits for the owner);
+- per origin target whose access update was followed by a transfer: the time
+  from the owner's arrival at its new PE to the first transfer, and
+  from the update's arrival at the origin to it (the first compares the two
+  processes' clocks, which start together at start-up, within a few
+  microseconds);
+
+and the counts of ``CkRegion::alloc`` regions whose contents did not travel
+and of counter destroys that waited for ``.local`` transfers. Without the
+variable nothing is recorded; the put path makes no check.
+``region_migrate -measure`` (``tests/charm++/persistent``) measures a
+migration's cost with these statistics, and ``putcost``
+(``benchmarks/charm++/persistent``) compares ``CkPut`` with ``CmiPut`` per
+put.
 
 In builds with tracing, Projections shows user events for each ``CkPut``,
 ``CkGet`` and ``CkSignal`` (on the origin's PE) and each counter round (on the
@@ -11528,9 +11782,12 @@ Examples are in ``tests/charm++/persistent``: ``region_basic`` (the readiness
 patterns, gets, source completion, group and chare origins), ``region_sdag``
 (SDAG actions, priorities, group, chare, nodegroup and main-chare owners),
 ``region_teardown`` (teardown cases, setting up again after a migration),
-``region_gone`` (origin elements deleted while they hold targets),
-``region_bound`` (bound arrays) and ``region_qd`` (quiescence detection with
-transfers and destroys in flight).
+``region_migrate`` (origins, and owners that are origins of each other, that
+migrate at every load-balancing step), ``region_contents`` (the dead-contents
+rule), ``region_arraygone`` (arrays destroyed whole, with destroys under way),
+``region_bound`` (bound arrays), ``region_qd`` (quiescence detection with
+transfers and destroys in flight) and ``region_errors`` (misuse that aborts,
+migrations included).
 
 .. _sec:mpiinterop:
 

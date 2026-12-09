@@ -31,6 +31,15 @@ struct CkTargetKey {
   }
 };
 
+// Object ids as hash keys: array elements by index (an origin's id carries no
+// element id or incarnation), other objects by id.
+struct CkObjIdHash {
+  size_t operator()(const CkObjId& o) const;
+};
+struct CkObjIdEq {
+  bool operator()(const CkObjId& a, const CkObjId& b) const;
+};
+
 struct CkTargetKeyHash {
   size_t operator()(const CkTargetKey& k) const {
     uint64_t h = (k.ownerInc ^ k.ownerId) * 0x9e3779b97f4a7c15ull;
@@ -41,35 +50,41 @@ struct CkTargetKeyHash {
   }
 };
 
-// What an origin object reports for one target in a detach reply or when it
-// is deleted: its transfers since its last report.
+// What an origin object reports for one target in a detach reply: its
+// transfers since its last report.
 struct CkTargetCount {
   CkTargetKey key;
-  uint64_t issued, staged;
-  uint32_t issue;  // the largest issue number among the copies this object registered
-  uint32_t pad;
+  uint64_t issued;
 };
 
 // An origin object's entry for one target; the put path reads only this.
 struct CkTargetCache {
-  enum State : uint8_t { Unattached, Attached, Staging, Destroyed };
+  enum State : uint8_t { Unattached, Attached, Destroyed };
   State state = Unattached;
   uint32_t countIt = 0;          // 1 when Converse counts this target's transfers: a
                                  // counter, or an owner in another process
-  uint32_t epoch = 0;            // the owner's epoch of conv
+  uint32_t epoch = 0;            // the owner's epoch of conv (its migrations so far)
+  int ownerPe = -1;              // the owner's PE, conv's
   CmiTarget conv;                // the current access
-  CmiAttachment handle = nullptr;  // Attached: this object's Converse handle
-  uint64_t issued = 0;           // direct transfers since the last reply
-  uint64_t staged = 0;           // staged messages since the last reply (milestone 2)
+  CmiAttachment handle = nullptr;  // Attached: this object's Converse handle; detached
+                                   // when the object migrates
+  uint64_t issued = 0;           // direct transfers since the last report; they travel
+                                 // with the object
   LBManager* lbmgr = nullptr;    // an array owner's: this PE's load-balancing manager (recordEdge)
   CkPersistentObj* obj = nullptr;
   uint32_t refs = 0;             // copies of the target whose cache points here; a
                                  // Destroyed entry is erased when it reaches 0
-  uint32_t issue = 0;            // the largest issue number among those copies
   CkTargetKey key;
+  CkObjId owner;                 // with an array owner's index, for messages to it and
+                                 // the abort at the origin's deletion
+  // CHARM_PERSISTENT_STATS: set when an access update gives a new access,
+  // cleared by the first attach after it: the owner's arrival (its
+  // CkWallTimer) and the update's arrival here
+  double statArrived = 0, statUpdated = 0;
 };
 
-enum class CkPersistentState : uint8_t { Live, Destroying, Destroyed };
+// Moved: packed by its owner's migration; the handle left on the old PE frees it.
+enum class CkPersistentState : uint8_t { Live, Destroying, Destroyed, Moved };
 
 struct CkCounterImpl {
   CmiCounter conv = nullptr;
@@ -79,18 +94,26 @@ struct CkCounterImpl {
   uint32_t id = 0;
   uint32_t round = 0;            // rounds whose action has started
   uint32_t armed = 1;            // rounds armed (counters without AutoRearm)
+  int32_t armedN = 0;            // the armed round's N: while CmiCounterValue equals it, nothing
+                                 // has landed since the last re-arm
+  uint32_t rearms = 0;           // rearm calls, and an AutoRearm counter's rounds
   CkObjId owner;                 // for messages
   int ownerPe = -1;
   CkPersistentState state = CkPersistentState::Live;
   bool handleGone = false;       // the CkCounter was destroyed: free this once Destroyed
   bool destroySent = false;      // a nodegroup's destroy, sent to the owner's PE
   bool ownedByRegion = false;    // the simple form's counter
+  bool convDestroying = false;   // CmiCounterDestroy called: conv may be freed any time
   int repliesPending = 0;        // detach replies the destroy waits for
   uint64_t token = 0;            // the destroy's entry in the PE's teardown table
-  uint64_t expected = 0;         // transfers the detach replies reported
-  uint64_t stagedExpected = 0;
+  uint64_t expected = 0;         // transfers the origins reported in detach replies
+  uint64_t localIssued = 0;      // transfers that named it in .local; CmiCounterLanded counts
+                                 // their completions, and its destroy and migration wait for them
+  uint32_t queued = 0;           // QueuedActions of its rounds not yet handled; its owner's
+                                 // migration aborts while one is
   CkCallback destroyCb;
   CkPersistentObj* obj = nullptr;
+  CmiCounterState migrated;      // written by CmiCounterMove at the pack
 };
 
 struct CkRegionImpl {
@@ -109,10 +132,16 @@ struct CkRegionImpl {
   int repliesPending = 0;
   int convPending = 0;           // Converse destroys (the region, its own counter) not yet done
   uint64_t token = 0;
-  uint64_t expectedUncounted = 0;
-  uint64_t stagedExpected = 0;
+  uint64_t expectedUncounted = 0;  // puts without a counter the origins reported
+  std::vector<uint32_t> counterIds;  // the counters its targets name, for the destroy's wait
   CkCallback destroyCb;
   CkPersistentObj* obj = nullptr;
+  char* packed = nullptr;        // Moved, CkRegion::alloc: the contents, copied at the pack
+  bool awaitingReopen = false;   // unpacked by a migration, user memory: reopen() not yet called
+  bool skipDeadContents = false; // CkRegion::SkipDeadContents: an alloc region's dead contents
+                                 // do not travel (without it they always do)
+  bool uncountedTargets = false; // a target without a counter was made for it
+  bool contentsLive = true;      // Moved: the pack found its contents live (contentsLive())
 };
 
 // The owner's record of a target it made.
@@ -121,7 +150,6 @@ struct CkOriginRec {
   uint32_t regionId;
   int32_t piece;
   uint32_t counterId;
-  mutable uint32_t issue;  // the latest target made for it (not part of the key)
 };
 
 struct CkOriginRecHash {
@@ -134,21 +162,40 @@ struct CkOriginRecEq {
 // One per object that owns a region or counter, or has used a target. An
 // array element's records hang from its CkLocRec (one per bound array); other
 // objects' are found by id in their PE's table. Every record is also found by
-// its incarnation in its PE's table, for the messages of deleted origins.
+// its incarnation in its PE's table, for the acknowledgements of an owner's
+// access updates.
 struct CkPersistentObj {
   CkLocRec* rec = nullptr;       // null for other objects, and once the element is gone
   int pe = -1;                   // the PE whose tables hold this record
   CkPersistentObj* next = nullptr;  // the next bound array's record on the same CkLocRec
   CkObjId self;                  // self.inc: unique in the job; with nextRegionId and
-                                 // nextCounterId it must travel with a migration (milestone 2)
+                                 // nextCounterId it must travel with an owner's migration
   uint32_t epoch = 0;            // migrations so far, as an owner
   uint32_t nextRegionId = 0, nextCounterId = 0;
-  uint32_t nextIssue = 0;        // targets made, as an owner
   int live = 0;                  // regions and counters not yet destroyed
   int handles = 0;               // entries holding a Converse attachment
   int pendingDetaches = 0;       // detach callbacks not yet run
+  int detachInFlight = 0;        // transfers in flight on handles those detaches took
   uint64_t copies = 0;           // references of target copies to entries (CkTargetCache::refs)
   bool inTable = false;          // in the PE's table (not an array element)
+  // an owner's migration (doc/internals/persistent-family.md, Owner migration)
+  bool moved = false;            // packed: its regions and counters left with the element
+  bool arrived = false;          // unpacked; CkPersistentArrived has not run yet
+  std::vector<uint32_t> arrivingRegions, arrivingCounters;  // ids the element's pup must bring
+  std::unordered_set<CkObjId, CkObjIdHash, CkObjIdEq> acksWaiting;  // origin objects whose
+                                 // acknowledgement of the access update has not come; the
+                                 // arrival is reported to the balancer once it is empty
+  CkHeldArrival* held = nullptr;  // the arrival acksWaiting holds, shared with the other
+                                 // records of the location record that wait (CkPersistentArrived)
+  // destroys started while acksWaiting is not empty (by the destruction of the
+  // element's whole array): their detaches go once it is, after every origin
+  // has the new access
+  std::vector<std::pair<CkRegionImpl*, CkCounterImpl*>> deferredDestroys;
+  bool stepArrived = false;      // migrated at a step, ResumeFromSync not reached: owner
+                                 // destroys and the element's deletion abort (Kale's
+                                 // decisions Q36, Q41)
+  double arrivedAt = 0;          // CHARM_PERSISTENT_STATS: CkPersistentArrived's CkWallTimer
+  double heldSince = 0, heldWarned = 0;  // a held arrival's wait for acksWaiting (heldWatch)
   // owner side
   std::unordered_set<CkOriginRec, CkOriginRecHash, CkOriginRecEq> origins;
   std::unordered_map<uint32_t, CkRegionImpl*> regions;    // not yet destroyed, by id
@@ -157,5 +204,67 @@ struct CkPersistentObj {
   // origin side
   std::unordered_map<CkTargetKey, CkTargetCache, CkTargetKeyHash> used;
 };
+
+// For tests (tests/charm++/persistent), which check that the case under test
+// happened: per-PE counts of the owner migration's events, and the state of
+// the running object's entry for a target (a CkTargetCache::State, or -1 when
+// it has none) and its epoch.
+struct CkPersistentMigrationCounts {
+  uint64_t moved;          // owner: records packed by a migration
+  uint64_t updates;        // origin: access updates handled
+  uint64_t acked;          // owner: access updates acknowledged
+  uint64_t heldArrivals;   // owner: arrivals reported to the balancer only after the acknowledgements
+  uint64_t localHeld;      // owner: counter destroys that waited for .local completions
+  uint64_t contentsSkipped;  // owner: CkRegion::alloc regions whose contents a migration did not carry
+  uint64_t deferredDestroys;  // owner: destroys whose detaches waited for the access updates' acknowledgements
+  uint64_t heldAfterDelete;   // owner: held arrivals reported after the element's deletion, at the last
+                              // acknowledgement
+};
+CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
+int CkTargetStateForTest(const CkTarget& t, uint32_t* epoch = nullptr);
+
+// CHARM_PERSISTENT_STATS (doc/internals/persistent-family.md, Statistics):
+// one quantity's samples on one PE.
+struct CkPersistentStat {
+  uint64_t n = 0;
+  double sum = 0, min = 0, max = 0;
+  void add(double v) {
+    if (n == 0 || v < min) min = v;
+    if (n == 0 || v > max) max = v;
+    n++;
+    sum += v;
+  }
+  void merge(const CkPersistentStat& o) {
+    if (o.n == 0) return;
+    if (n == 0 || o.min < min) min = o.min;
+    if (n == 0 || o.max > max) max = o.max;
+    n += o.n;
+    sum += o.sum;
+  }
+  double mean() const { return n ? sum / n : 0.0; }
+};
+
+// What CHARM_PERSISTENT_STATS records on a PE; times in seconds. Per owner
+// migration, on its new PE: the wait for its origins' acknowledgements of the
+// access update, and the origin objects updated. Per access update that gave
+// an origin entry a new access: the re-attach, on the origin's PE, at its
+// first transfer.
+struct CkPersistentStats {
+  CkPersistentStat ackWait;        // CkPersistentArrived to the last acknowledgement
+  CkPersistentStat origins;        // origin objects the access updates went to
+  CkPersistentStat reattach;       // the owner's arrival (CkPersistentArrived) to the
+                                   // attach of the first transfer, as the two
+                                   // processes' CkWallTimer read them
+  CkPersistentStat reattachLocal;  // the access update's arrival here to that attach
+  void merge(const CkPersistentStats& o) {
+    ackWait.merge(o.ackWait);
+    origins.merge(o.origins);
+    reattach.merge(o.reattach);
+    reattachLocal.merge(o.reattachLocal);
+  }
+};
+// For tests and benchmarks: this PE's statistics. Empty when
+// CHARM_PERSISTENT_STATS is unset.
+CkPersistentStats& CkPersistentStatsHere();
 
 #endif

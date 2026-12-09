@@ -3,7 +3,7 @@
  * or more (it skips otherwise). Each mode ends with quiescence; a timer aborts
  * a mode not finished after 30 s.
  *
- * Usage: region_bound [mode|all]
+ * Usage: region_bound [mode|all] (all: the modes without a step)
  *
  *   bound_kill        Own[0] owns a region and counter written by Org[0]. The
  *                     last PE is kept busy for 1 s, so the detach that Own[0]'s
@@ -12,12 +12,48 @@
  *                     nothing, migrates to the last PE and must arrive.
  *   bound_carry       a group branch on PE 0 makes a target for Own[0] and one
  *                     for Part[0]; both drop it (registered when it arrived);
- *                     the pair migrates, both are deleted, quiescence, then the
- *                     group destroys: it must not wait for them.
+ *                     the pair migrates, the group destroys (its detaches find
+ *                     the entries that travelled with each), and once its
+ *                     callbacks have come both are deleted.
  *   bound_carry_used  the same, but both keep the target and put once after
- *                     the migration (the group's counter of 2 fires).
+ *                     the migration (the group's counter of 2 fires), and the
+ *                     group destroys after the round.
+ *
+ * At a load-balancing step (run with +balancer RotateLB, which moves the pair
+ * from PE 0 to PE 1; Org[0] is not migratable): Own[0] owns a region of its
+ * own memory and a counter of 1 written by Org[0], whose round has run.
+ *   bound_step        Own[0] and Part[0] both call AtSync; the pair migrates
+ *                     at the step, Own[0]'s arrival is held for Org[0]'s
+ *                     acknowledgement (heldArrivals summed over PEs is 1). At
+ *                     the resume Own[0] checks its region's bytes, Org[0]'s
+ *                     entry has the owner's epoch 1, and a second round from
+ *                     Org[0] lands at the new PE; Own[0] then destroys.
+ *   bound_absent      only Own[0] calls AtSync; Part[0] does not join the
+ *                     step: the migration aborts naming Part[0] (Kale's
+ *                     decision Q38)
+ *   bound_async       Part[0] joins with AtSync(0), then Own[0] with AtSync():
+ *                     the migration aborts naming Part[0], which keeps running
+ *   bound_async_rev   Own[0] joins with AtSync(), then (told by Main once it
+ *                     has) Part[0] with AtSync(0), which sets the location
+ *                     record's async flag last: the migration aborts naming
+ *                     Part[0] too
+ *   bound_owner_absent  only Part[0] calls AtSync; Own[0] does not join the
+ *                     step: the migration aborts with the message for an
+ *                     owner migrating outside a step it joined (not naming
+ *                     Own[0] as its own absent partner)
+ *   bound_array_gone  (3 PEs or more) as bound_step; in ckAboutToMigrate
+ *                     Own[0] keeps the last PE busy for 1 s, so Org[0]'s
+ *                     acknowledgement waits; in ckJustMigrated it destroys
+ *                     Own's array, with its region and counter live. The two
+ *                     destroys its destructor starts wait for the
+ *                     acknowledgement; the arrival, held in the location
+ *                     record that Part[0] keeps, is reported then and the
+ *                     step resumes Part[0]. Checked over PEs: 1 held arrival,
+ *                     2 deferred destroys, 1 arrival reported after the
+ *                     deletion
  */
 #include "region_bound.decl.h"
+#include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere, CkTargetStateForTest
 #include <cstring>
 #include <string>
 #include <vector>
@@ -25,8 +61,18 @@
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ CProxy_Spin spins;
 
-enum Mode { BOUND_KILL, BOUND_CARRY, BOUND_CARRY_USED, NMODES };
-static const char* modeNames[NMODES] = {"bound_kill", "bound_carry", "bound_carry_used"};
+enum Mode { BOUND_KILL, BOUND_CARRY, BOUND_CARRY_USED, BOUND_STEP, BOUND_ABSENT, BOUND_ASYNC, BOUND_OWNER_ABSENT,
+            BOUND_ARRAY_GONE, BOUND_ASYNC_REV, NMODES };
+static const char* modeNames[NMODES] = {"bound_kill", "bound_carry", "bound_carry_used", "bound_step",
+                                        "bound_absent", "bound_async", "bound_owner_absent", "bound_array_gone",
+                                        "bound_async_rev"};
+static bool stepMode(int m) { return m >= BOUND_STEP; }
+// the modes that must abort at the migration
+static bool abortMode(int m) {
+  return m == BOUND_ABSENT || m == BOUND_ASYNC || m == BOUND_OWNER_ABSENT || m == BOUND_ASYNC_REV;
+}
+// Own's constructor argument: joins the step; destroys its array at its arrival
+enum { JOINS = 1, GONE = 2 };
 static const size_t B = 4096;
 
 static void busy(double s) {
@@ -56,6 +102,16 @@ class Spin : public CBase_Spin {
 public:
   Spin() {}
   void spin(double s) { busy(s); }
+  void held() {
+    int n = (int)CkPersistentMigrationCountsHere().heldArrivals;
+    contribute(sizeof(int), &n, CkReduction::sum_int, CkCallback(CkReductionTarget(Main, heldCount), mainProxy));
+  }
+  // bound_array_gone
+  void counts() {
+    const CkPersistentMigrationCounts& c = CkPersistentMigrationCountsHere();
+    int n[3] = {(int)c.heldArrivals, (int)c.deferredDestroys, (int)c.heldAfterDelete};
+    contribute(sizeof(n), n, CkReduction::sum_int, CkCallback(CkReductionTarget(Main, goneCounts), mainProxy));
+  }
 };
 
 class Org : public CBase_Org {
@@ -63,12 +119,20 @@ class Org : public CBase_Org {
   std::vector<char> src;
 
 public:
-  Org() {}
+  Org() { setMigratable(false); }  // a balancer leaves it where it is
   Org(CkMigrateMessage*) {}
   void takeTarget(CkTarget t) {
     tgt = t;
     fill(src, 3);
     CkPut(tgt, src.data(), B);
+  }
+  // bound_step: after the resume
+  void report() {
+    uint32_t epoch = 0;
+    const int state = CkTargetStateForTest(tgt, &epoch);
+    if (epoch != 1) CkAbort("region_bound: Org[0]'s entry has epoch %u (state %d), expected 1\n", epoch, state);
+    fill(src, 4);
+    CkPut(tgt, src.data(), B);  // the second round, to the owner's new PE
   }
 };
 
@@ -77,7 +141,7 @@ class Part : public CBase_Part {
   std::vector<char> src;
 
 public:
-  Part() {}
+  explicit Part(int joins) { usesAtSync = joins != 0; }
   Part(CkMigrateMessage*) {}
   void pup(PUP::er& p) {
     p | tgt;
@@ -97,6 +161,14 @@ public:
     mainProxy.arrived(CkMyPe());
   }
   void kill() { ckDestroy(); }
+  void doSync() { AtSync(); }
+  // bound_async: joins without waiting, before Own[0] joins with AtSync()
+  void doSyncAsync(CProxy_Own own) {
+    AtSync(0);
+    own[0].doSync();
+  }
+  void doSync0() { AtSync(0); }  // bound_async_rev
+  void ResumeFromSync() { mainProxy.resumed(CkMyPe()); }
 };
 
 class Own : public CBase_Own {
@@ -105,15 +177,48 @@ class Own : public CBase_Own {
   CkCounter ctr;
   CkTarget tgt;
 
+  int how = 0;  // JOINS, GONE
+
 public:
-  Own() {}
+  explicit Own(int joins) : how(joins) { usesAtSync = (joins & JOINS) != 0; }
   Own(CkMigrateMessage*) {}
   void pup(PUP::er& p) {
+    p | how;
     p | buf;
     p | src;
     p | reg;
     p | ctr;
     p | tgt;
+    p | rounds;
+    if (p.isUnpacking() && reg.valid()) reg.reopen(buf.data());
+  }
+  int rounds = 0;
+  void doSync() { AtSync(); }
+  // bound_async_rev: Part[0] joins after this
+  void doSyncTell() {
+    AtSync();
+    mainProxy.ownJoined();
+  }
+  void ckAboutToMigrate() {
+    ArrayElement::ckAboutToMigrate();
+    if (how & GONE) spins[lastPe()].spin(1.0);  // Org[0]'s acknowledgement waits
+  }
+  void ckJustMigrated() {
+    ArrayElement::ckJustMigrated();
+    if (how & GONE) CProxy_CkArray(thisProxy.ckGetArrayID()).ckDestroy();  // region and counter live
+  }
+  void ResumeFromSync() {
+    check(buf.data(), 3, "Own[0]'s region after the migration");
+    mainProxy.resumed(CkMyPe());
+  }
+  void teardown() {
+    CkCallback cb(CkIndex_Own::destroyed(), thisProxy[thisIndex]);
+    reg.destroy(cb);
+    ctr.destroy(cb);
+  }
+  int destroys = 0;
+  void destroyed() {
+    if (++destroys == 2) mainProxy.allDestroyed();
   }
   // owner (bound_kill)
   void setup(CProxy_Org org) {
@@ -125,7 +230,8 @@ public:
   }
   void action(CkDataMsg* m) {
     delete m;
-    check(buf.data(), 3, "Own[0]'s region");
+    check(buf.data(), ++rounds == 1 ? 3 : 4, "Own[0]'s region");
+    ctr.rearm(1);  // bound_step: a second round
     mainProxy.roundDone();
   }
   void kill() { ckDestroy(); }
@@ -191,8 +297,13 @@ public:
   Main(CkArgMsg* m) {
     std::string which = m->argc > 1 ? m->argv[1] : "all";
     for (int k = 0; k < NMODES; k++)
-      if (which == "all" || which == modeNames[k]) modes.push_back(k);
+      if ((which == "all" && !stepMode(k)) || which == modeNames[k]) modes.push_back(k);
     if (modes.empty()) CkAbort("region_bound: unknown mode %s\n", which.c_str());
+    if (which == "bound_array_gone" && CkNumPes() < 3) {
+      CkPrintf("region_bound: bound_array_gone needs 3 PEs; skipping\n");
+      CkExit();
+      return;
+    }
     delete m;
     mainProxy = thisProxy;
     if (CkNumPes() < 2) {
@@ -221,11 +332,12 @@ public:
     bo.setBounds(1);
     bo.bindTo(own);
     part = CProxy_Part::ckNew(bo);
-    own[0].insert(0);
-    part[0].insert(0);
+    const int ownHow = cur == BOUND_ARRAY_GONE ? JOINS | GONE : stepMode(cur) && cur != BOUND_OWNER_ABSENT ? JOINS : 0;
+    own[0].insert(ownHow, 0);
+    part[0].insert((int)(cur != BOUND_ABSENT && stepMode(cur)), 0);
     own.doneInserting();
     part.doneInserting();
-    if (cur == BOUND_KILL) {
+    if (cur == BOUND_KILL || stepMode(cur)) {
       org = CProxy_Org::ckNew();
       org[0].insert(lastPe());
       org.doneInserting();
@@ -243,9 +355,26 @@ public:
         part[0].move(lastPe());  // owns nothing
         break;
       case BOUND_CARRY_USED:
-        own[0].kill();
-        part[0].kill();
-        qd(1);
+        go[0].teardown();
+        break;
+      case BOUND_STEP:
+      case BOUND_ABSENT:
+      case BOUND_ASYNC:
+      case BOUND_OWNER_ABSENT:
+      case BOUND_ARRAY_GONE:
+      case BOUND_ASYNC_REV:
+        if (stage++ == 0) {
+          if (cur == BOUND_ASYNC) {
+            part[0].doSyncAsync(own);
+          } else if (cur == BOUND_ASYNC_REV) {
+            own[0].doSyncTell();
+          } else {
+            if (cur != BOUND_OWNER_ABSENT) own[0].doSync();
+            if (cur != BOUND_ABSENT) part[0].doSync();
+          }
+        } else {
+          own[0].teardown();  // after its ResumeFromSync
+        }
         break;
       default:
         CkAbort("region_bound: roundDone in %s\n", modeNames[cur]);
@@ -255,15 +384,14 @@ public:
     if (++events == 2) part[0].move(lastPe());  // the bound pair migrates
   }
   void arrived(int pe) {
+    if (stepMode(cur)) return;
     if (pe != lastPe()) CkAbort("region_bound: Part[0] on PE %d, expected %d\n", pe, lastPe());
     switch (cur) {
       case BOUND_KILL:
         qd(2);
         break;
       case BOUND_CARRY:
-        own[0].kill();
-        part[0].kill();
-        qd(1);
+        go[0].teardown();
         break;
       case BOUND_CARRY_USED:
         own[0].put();
@@ -271,10 +399,38 @@ public:
         break;
     }
   }
-  void allDestroyed() { qd(2); }
+  // bound_step: Own[0] and Part[0] resumed on PE 1
+  void resumed(int pe) {
+    if (abortMode(cur)) CkAbort("region_bound: %s: the step resumed\n", modeNames[cur]);
+    if (pe != 1 % CkNumPes()) CkAbort("region_bound: %s: resumed on PE %d, expected 1\n", modeNames[cur], pe);
+    if (cur == BOUND_ARRAY_GONE) {  // Part[0] alone
+      qd(3);
+      return;
+    }
+    if (++events == 2) spins.held();
+  }
+  void goneCounts(int n, int* c) {
+    if (c[0] != 1 || c[1] != 2 || c[2] != 1)
+      CkAbort("region_bound: bound_array_gone: %d held arrivals (expected 1), %d deferred destroys (expected 2), "
+              "%d arrivals reported after the deletion (expected 1)\n",
+              c[0], c[1], c[2]);
+    part[0].kill();
+    qd(4);
+  }
+  void ownJoined() { part[0].doSync0(); }  // bound_async_rev
+  void heldCount(int n) {
+    if (n != 1) CkAbort("region_bound: bound_step: %d held arrivals, expected 1\n", n);
+    org[0].report();  // checks its epoch, then the second round
+  }
+  // the group's region and counter are destroyed: the pair holds no live target
+  void allDestroyed() {
+    own[0].kill();
+    part[0].kill();
+    qd(2);
+  }
   void quiet() {
-    if (stage == 1) {
-      go[0].teardown();
+    if (stage == 3) {  // bound_array_gone: the deferred destroys are done
+      spins.counts();
       return;
     }
     CkPrintf("region_bound: %s passed\n", modeNames[cur]);
