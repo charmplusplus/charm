@@ -610,9 +610,10 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       meanHost /= availablePes;
     }
     Mcpu *= A;
-    // A PE whose host time stays under the groups' device target cannot set
-    // the step, so the host target is never below it.
-    if (Mcpu < M) Mcpu = M;
+    // A PE whose host time stays under greedy's device maximum cannot set
+    // the step, so the host target is never below it. (Not M, which
+    // includes A: host time between the two does set the step.)
+    if (Mcpu < greedyMaxLoad) Mcpu = greedyMaxLoad;
 
     for (int i = 0; i < (int)pobjs.size(); i++) {
       const GreedyRefineCentralLB::GObj *obj = pobjs[i];
