@@ -4,7 +4,7 @@ CHARMC = $(CHARMDIR)/bin/charmc $(OPTS)
 # The build directory: the tree's bin is a link into it.
 BUILDDIR = $(realpath $(CHARMDIR)/bin/..)
 
-OBJS = driver.o side.o converse_cases.o plain.o zerocopy.o direct.o
+OBJS = driver.o side.o converse_cases.o plain.o zerocopy.o direct.o patterns.o
 
 all: commbench
 
@@ -33,7 +33,7 @@ FORCE:
 
 HEADERS = commbench.h commbench.decl.h
 
-driver.o: driver.C endpoints.h build_info.h commbench.def.h $(HEADERS)
+driver.o: driver.C endpoints.h patterns.h build_info.h commbench.def.h $(HEADERS)
 	$(CHARMC) -c driver.C
 
 side.o: side.C build_info.h $(HEADERS)
@@ -50,6 +50,9 @@ zerocopy.o: cases/zerocopy.C $(HEADERS)
 
 direct.o: cases/direct.C $(HEADERS)
 	$(CHARMC) -I. -c cases/direct.C -o direct.o
+
+patterns.o: patterns.C $(HEADERS)
+	$(CHARMC) -c patterns.C
 
 # A short smoke run: every case, two sizes, one repeat. (No commas inside
 # $(call run, ...): make would split the argument there.)

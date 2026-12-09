@@ -98,4 +98,17 @@ mainmodule commbench {
     entry void notifyHandle(CmiInt8 seq, CmiInt8 n, CkNcpyBuffer h);
     entry void destDone(CkDataMsg *m);
   };
+  // The collective patterns (patterns.C): one element per PE (PeMap).
+  array [1D] PatBlock {
+    entry PatBlock();
+    entry void setup(int pattern, int method, int size, int gx, int gy, int gz, CkFuture f);
+    entry void exchange(CkFuture f);
+    entry void takeTarget(int parity, int slot, CkTarget t);
+    entry void run(int rounds, bool validate, CkFuture f);
+    entry void recv(int round, int piece, int n, char d[n]);
+    entry void action0(CkDataMsg *m);
+    entry void action1(CkDataMsg *m);
+    entry void teardown(CkFuture f);
+    entry void destroyed();
+  };
 };

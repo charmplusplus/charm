@@ -3,7 +3,9 @@
 Point-to-point latency of every Charm++ entity and send method, plus the
 Converse-level sends, in one program with one argument set and one output
 format (JSON lines). This is milestone M1: host memory, pattern `lat`
-(ping-pong, one-way = round trip / 2).
+(ping-pong, one-way = round trip / 2). The collective patterns `halo3d` and
+`transpose` compare marshalled messages with the persistent family's regions
+(see "Collective patterns").
 
 ## Build and run
 
@@ -177,6 +179,58 @@ settings in `flags` (`ipc`, `ipcmode`, `ipccutoff`, `ipcpoolsize`,
 `value` (`lat_oneway_us`), `aux.lat_roundtrip_us`, the copy counts
 `aux.copies_sender`, `aux.copies_receiver`, `aux.copies_runtime_est` and
 `aux.copies_runtime_path`, `iters`, `warmup`, `protocol` and `validated`.
+
+## Collective patterns: halo3d and transpose
+
+`--pattern halo3d` and `--pattern transpose` run a collective exchange instead
+of the ping-pong cases. One `PatBlock` array element runs on each PE. Each
+round, every element sends one piece of `size` bytes to each of its K
+partners and waits for the K pieces addressed to it; `--sizes` are bytes per
+piece.
+
+- `halo3d`: the elements form a periodic 3D grid, px >= py >= pz with the
+  smallest surface (`haloGrid`), and each element sends its 6 faces
+  (+x, -x, +y, -y, +z, -z) to its 6 neighbors, K = 6. The faces are
+  contiguous (strided faces need the strided layouts of the persistent
+  family's phase 5). A grid dimension of 1 or 2 makes some neighbors the
+  element itself or the same element twice; each face still has its own
+  piece.
+- `transpose`: every element sends a piece to every element, itself
+  included, K = number of PEs (an FFT transpose with one pencil per PE).
+
+Methods (`--methods marshal,region`, default both):
+
+| method | one piece | the round ends when |
+|---|---|---|
+| `marshal` | `entry recv(int round, int piece, int n, char d[n])`; the receiver copies `d` into its ghost buffer | the element has counted K arrivals of the round |
+| `region` | `CkPut` through a `CkTarget` of the owner's piece; the ghost buffer is a `CkRegion` with one piece per partner | the owner's `CkCounter` of K runs its action (an entry method, inline) |
+
+Both methods keep two ghost buffers, two source buffers and (for `region`)
+two regions and two counters, chosen by round parity: an element sends round
+r+1 only after it has every piece of round r, so each partner has already
+finished round r-1 and re-armed that parity's counter (pattern 2 of the
+persistent-family design, 4.9). No message tells an origin that a buffer is
+free. Pieces of round r+1 that arrive before round r has ended on an element
+are kept until it has.
+
+Measurement: for each (method, size), a validation of 3 rounds in which every
+byte of every piece carries a pattern of (owner, piece, round) and is checked
+when the round ends; calibration with 10 rounds; then `--reps` shuffled
+repeats. Every sample, validation and calibration included, sets up the
+buffers, regions, counters and targets, runs max(2, iters/10) untimed rounds,
+then `iters` timed rounds, and tears everything down (`destroy`). The metric
+is `round_us`: the largest over elements of the time from the element's start
+of the timed rounds to the end of its last round, divided by `iters`.
+`aux` records the elements, partners, grid, `bytes_per_element_round`
+(K x size), the partner pairs by locality class, and the program's copies
+per piece (`marshal`: receiver 1, and the runtime's pack at the send;
+`region`: none). `locality` is the widest class among the partner pairs.
+`--entities`, `--pairs`, `--deliver` and `--source` do not apply.
+
+```
+./commbench +pe 4 --pattern halo3d --sizes 1k,16k,256k --out halo.jsonl
+./commbench +pe 4 --pattern transpose --methods region --sizes 1k --list
+```
 
 ## Placements and commbench-run.sh
 

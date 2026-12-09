@@ -209,4 +209,34 @@ void converseInitProc();
 void converseInitNode();
 void registerHandlerSide(Side *s);
 
+// Collective patterns (--pattern halo3d|transpose, patterns.C): one PatBlock
+// array element per PE, each exchanging one piece of `size` bytes with each
+// of its K partners per round. halo3d: a periodic 3D grid of the elements,
+// 6 contiguous faces; transpose: every element sends a piece to every
+// element, itself included.
+enum Pattern { P_LAT, P_HALO3D, P_TRANSPOSE };
+// Pattern methods: marshal (an entry method per piece, counted by hand,
+// copied into the ghost buffer) and region (CkPut into the owner's CkRegion,
+// a CkCounter per round).
+enum PatMethod { PM_MARSHAL, PM_REGION, PM_COUNT };
+extern const char *const kPatternName[3];
+extern const char *const kPatMethodName[PM_COUNT];
+
+// The process grid of halo3d: px >= py >= pz, px*py*pz = n, the most cubic.
+void haloGrid(int n, int g[3]);
+// The partners of element i, in slot order: halo3d +x,-x,+y,-y,+z,-z; transpose 0..n-1.
+// Slot s of element i sends to dest[s]; the piece it fills there is pieceAt(s).
+std::vector<int> patPartners(int pattern, int i, int n, const int g[3]);
+inline int patPieceAt(int pattern, int i, int slot) { return pattern == P_HALO3D ? (slot ^ 1) : i; }
+// Validation pattern of the piece `piece` of owner `owner` in
+// round `round` (owner and piece name the origin).
+inline unsigned char patByte(int owner, int piece, int round, size_t k) {
+  CmiUInt4 h = (CmiUInt4)(k + 1) * 0x9E3779B1u ^ (CmiUInt4)(owner + 1) * 0x85EBCA77u ^
+               (CmiUInt4)(piece + 1) * 0xC2B2AE3Du ^ (CmiUInt4)(round + 1) * 0x27D4EB2Fu;
+  h ^= h >> 15;
+  h *= 0x2C1B3C6Du;
+  h ^= h >> 12;
+  return (unsigned char)h;
+}
+
 #endif
