@@ -39,8 +39,9 @@ const char *const kUsage =
     "  entities: handler chare group nodegroup array (or all)\n"
     "  methods:  marshal msg nocopy.{reg,unreg,prereg} post.{reg,unreg,prereg}\n"
     "            get.{reg,unreg,prereg}.{nodereg,dereg} put.{reg,unreg,prereg}.{nodereg,dereg}\n"
+    "            region region.alloc (chare, group, array)\n"
     "            sync node rget rput persistent.{send,recv} (or all); a prefix\n"
-    "            selects every method below it, e.g. nocopy, get, get.reg\n"
+    "            selects every method below it, e.g. nocopy, get, get.reg, region\n"
     "  sizes accept k and m suffixes (powers of 1024).\n"
     "  --deliver user: received data must end in the receiver's own buffer;\n"
     "  --source user: sent data starts in the sender's own buffer.\n"
@@ -558,6 +559,7 @@ class Driver : public CBase_Driver {
           CaseSpec c{e, m, p, ""};
           if (sameNode && e == E_NODEGROUP) c.skip = "same_process: self-send";
           if (sameNode && familyOf(m) == F_NODE) c.skip = "same_process: node send to its own node";
+          if (e == E_NODEGROUP && familyOf(m) == F_REGION) c.skip = "a nodegroup cannot be a region origin";
           cases.push_back(c);
         }
       }

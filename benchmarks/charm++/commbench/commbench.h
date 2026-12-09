@@ -25,6 +25,7 @@ enum Family {
   F_POST,
   F_GET,
   F_PUT,
+  F_REGION,  // CkPut through a CkTarget into the peer's CkRegion, a CkCounter of 1
   F_SYNC,  // the Converse families start here
   F_NODE,
   F_RGET,
@@ -38,6 +39,7 @@ struct MethodInfo {
   int family;
   unsigned short regMode;    // CK_BUFFER_REG / UNREG / PREREG (zerocopy families)
   unsigned short deregMode;  // CK_BUFFER_DEREG / NODEREG (get, put)
+  bool regionAlloc;          // region.alloc: the region's memory from CkRegion::alloc
 };
 
 extern const char *const kEntityName[E_COUNT];
@@ -118,6 +120,13 @@ struct Link {
   // To this endpoint, for a receive handle: the runtime runs it when a get or
   // put into the handle's buffer has completed.
   virtual CkCallback destDoneCallback() = 0;
+  // region: a target of the whole region r, counted by c, for the peer as origin.
+  virtual CkTarget peerTarget(const CkRegion &r, const CkCounter &c) = 0;
+  virtual void sendTarget(const CkTarget &t) = 0;
+  // To this endpoint: the counter's action (an entry method, run inline on
+  // this PE when a round completes) and the destroy callback.
+  virtual CkCallback regionActionCallback() = 0;
+  virtual CkCallback destroyedCallback() = 0;
 };
 
 // One end of the running case. An endpoint takes part in one case at a time.
@@ -129,6 +138,7 @@ struct Side {
   char *sendBuf = nullptr, *recvBuf = nullptr;
 
   CkNcpyBuffer peerSend, peerRecv;  // the peer's handles (get, put, rget, rput)
+  CkTarget peerTarget;              // region: the target of the peer's region
   bool haveHandles = false, setupDone = false, readySent = false;
   CkFuture ready;
 
@@ -143,6 +153,7 @@ struct Side {
   // estimate; -1 when the payload does not travel in a message.
   CmiInt8 msgBytes = -1;
   const char *persistentPath = nullptr;  // persistent.*: local_forward, rma_put, inline_message
+  const char *regionPath = nullptr;      // region.*: memcpy, ipc_arena, xpmem, put_signal, message
 
   CmiInt8 checked = 0, mismatches = 0, firstBad = -1;
   int badExpected = 0, badGot = 0;
@@ -152,6 +163,7 @@ struct Side {
   void begin(int method, int size, int role, int myPe, int peerPe, bool validate,
              Link *link, CkFuture ready);
   void gotHandles(const CkNcpyBuffer &s, const CkNcpyBuffer &r);
+  void gotTarget(const CkTarget &t);
   // The peer's setup data has arrived by another route (persistent.recv).
   void peerReady();
   // Extra fields for the sample's aux object, e.g. "\"persistent_path\":\"rma_put\"".
@@ -165,8 +177,11 @@ struct Side {
   // check and the reply come after the copy.
   void halfArrived(const char *d, CmiInt8 n);
   void end(CkFuture f);
+  // The case's asynchronous teardown has completed (Case::teardownPending).
+  void finishEnd();
 
  private:
+  CkFuture endF;
   void maybeReady();
   void ping();
   void check(const char *d, CmiInt8 n);
@@ -184,6 +199,9 @@ class Case {
   // Send one half round trip from this side.
   virtual void ping() = 0;
   virtual void teardown() {}
+  // true: teardown started work that completes later; the case then calls
+  // s.finishEnd() (region: the destroys of the region and the counter).
+  virtual bool teardownPending() const { return false; }
 
   virtual void onMarshal(int, char *) { unexpected("marshal"); }
   virtual void onMsg(CommMsg *) { unexpected("msg"); }
@@ -193,6 +211,8 @@ class Case {
   virtual void onNotify(CmiInt8, CmiInt8) { unexpected("notify"); }
   virtual void onNotifyHandle(CmiInt8, CmiInt8, CkNcpyBuffer &) { unexpected("notifyHandle"); }
   virtual void onDestDone() { unexpected("destDone"); }
+  virtual void onRegionAction() { unexpected("regionAction"); }
+  virtual void onDestroyed() { unexpected("regionDestroyed"); }
 
  protected:
   Side &s;
@@ -202,6 +222,7 @@ class Case {
 Case *makePlainCase(Side &s);     // cases/plain.C: marshal, msg
 Case *makeZerocopyCase(Side &s);  // cases/zerocopy.C: nocopy.*, post.*
 Case *makeDirectCase(Side &s);    // cases/direct.C: get, put
+Case *makeRegionCase(Side &s);    // cases/region.C: region, region.alloc
 Case *makeConverseCase(Side &s);  // converse_cases.C: sync, node, rget, rput, persistent.*
 
 // Converse handler indices and the HandlerEP sides, per PE (converse_cases.C).

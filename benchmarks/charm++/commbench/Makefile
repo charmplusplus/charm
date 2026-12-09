@@ -4,7 +4,7 @@ CHARMC = $(CHARMDIR)/bin/charmc $(OPTS)
 # The build directory: the tree's bin is a link into it.
 BUILDDIR = $(realpath $(CHARMDIR)/bin/..)
 
-OBJS = driver.o side.o converse_cases.o plain.o zerocopy.o direct.o patterns.o
+OBJS = driver.o side.o converse_cases.o plain.o zerocopy.o direct.o region.o patterns.o
 
 all: commbench
 
@@ -50,6 +50,9 @@ zerocopy.o: cases/zerocopy.C $(HEADERS)
 
 direct.o: cases/direct.C $(HEADERS)
 	$(CHARMC) -I. -c cases/direct.C -o direct.o
+
+region.o: cases/region.C $(HEADERS)
+	$(CHARMC) -I. -c cases/region.C -o region.o
 
 patterns.o: patterns.C $(HEADERS)
 	$(CHARMC) -c patterns.C

@@ -51,6 +51,8 @@ Charm++ entities (`chare`, `group`, `nodegroup`, `array`) run these methods:
 | `post.{reg,unreg,prereg}` | `nocopypost`; the post entry sets `regMode`, calls `CkMatchBuffer` and `CkPostBuffer` |
 | `get.{reg,unreg,prereg}.{nodereg,dereg}` | a 16 B notify, then the receiver's `CkNcpyBuffer::get`; ends when the get completes (`notify+get`) |
 | `put.{reg,unreg,prereg}.{nodereg,dereg}` | `CkNcpyBuffer::put`; the half ends when the runtime's destination acknowledgement runs the receiver's handle callback (`put+destcb`) |
+| `region` | `CkPut` through a `CkTarget` of the receiver's `CkRegion`, which lies over the receiver's receive buffer; the receiver's `CkCounter` of 1 (`AutoRearm`) runs its action, an entry method run inline, which puts back (`put+counter`) |
+| `region.alloc` | as `region`, with the region's memory from `CkRegion::alloc`; under `--deliver user` the receiver copies the payload out of it |
 
 For `get` and `put`, `nodereg` handles are created and exchanged once at
 setup. A `dereg` handle is good for one transfer (the runtime deregisters it
@@ -60,6 +62,19 @@ handle in a separate message once the data has landed, and the half ends when
 both the data and the peer's handle are in (`put+destcb+handle`); the put's
 data path cannot carry the handle. `prereg` buffers come
 from `CkRdmaAlloc` on both sides.
+
+For `region` and `region.alloc` each side makes its region and counter at
+setup and sends the peer one target of the whole region. A side puts the
+next round only after the peer's reply to the previous one has landed, and
+the peer replies from its action after reading the data, so one buffer per
+side and a counter that re-arms itself (`CkCounter::AutoRearm`) need no
+message beyond the puts. Teardown destroys the region and the counter and
+waits for both callbacks. The `region` prefix selects both methods. A
+nodegroup cannot be a region origin, so nodegroup cases are skip records.
+`aux.region_path` names how a put reaches the peer: `memcpy` (same process),
+`ipc_arena` (`region.alloc` to a peer reached by `+ipc`), `xpmem` (`region`
+to such a peer under `+ipcmode xpmem`), `put_signal` (a network put that also
+updates the counter), or `message` (copy-based RDMA).
 
 The `handler` entity runs Converse-level methods; setup arrives through a
 group, the timed traffic uses Converse handlers only:
@@ -121,6 +136,8 @@ run; a mismatch fails validation):
 | `nocopy.*` | 0 | 1 | a fresh message (`ckrdma.C:823`) |
 | `post.*` | 0 | 0 | the posted receive buffer |
 | `get.*`, `put.*` (`nodereg` and `dereg`) | 0 | 0 | the receive buffer; a `dereg` handle is re-created on the same buffer |
+| `region` | 0 | 0 | the receive buffer |
+| `region.alloc` | 0 | 1 | the region's memory |
 | `rget`, `rput` | 0 | 0 | the receive buffer |
 
 With `message` for either flag the corresponding column is 0. `flags.deliver`
@@ -144,8 +161,9 @@ tcp on a Mac, the NIC's inline send of very small messages) are not counted.
 | `lci_eager` | 1 | message of at most packet size - 76 bytes (8116 B for the default 8192 B packet, `CMakeCache` `LCI_PACKET_SIZE_DEFAULT`, env `LCI_ATTR_PACKET_SIZE`; `lci-src/src/core/communicate.cpp:841`, `packet_pool/packet_pool.hpp:36`). The receiver copies the packet into a `CmiAlloc` buffer (`lci-src/src/core/progress.cpp:50-52`; 0 with `LCI_ATTR_ZERO_COPY_AM`). The sender makes no copy: a `CmiAlloc` message carries its pool block's registration (`comm_backend_lci.cpp:154`), so LCI sends it `eager_zcopy` (`communicate.cpp:219`); `eager_bcopy`, the copy into a packet (`communicate.cpp:303`), is taken only for an unregistered buffer (`communicate.cpp:211-214`). The memcpy at `rendezvous.hpp:33` belongs to LCI's matched send/receive, which reconverse does not use (it sends active messages) |
 | `lci_rendezvous` | 0 | larger messages: the receiver allocates through reconverse's allocator (`rendezvous.hpp:108`, `comm_backend_lci.h:16`), the data lands there by RDMA, and `CommRemoteHandler` hands that buffer to the scheduler (`convcore.cpp:224-231`) |
 | `pack+...` | 1 + the message path | marshal: the generated sender copies the array into the message (`commbench.def.h`, `memcpy(impl_buf+impl_off_d,d,impl_cnt_d)`); the receiver gets a pointer into the message |
-| `memcpy` | 1 | zerocopy methods within one process: `CkNcpyBuffer::get`/`put` memcpy (`ckrdma.C:53-54`, `133`), the nocopy and post receive (`ckrdma.C:511`, `633`), and Converse `rdmaGet`/`rdmaPut` (`conv-rdma.cpp:631`, `659`) |
-| `rdma` | 0 | zerocopy methods between processes (`ckrdma.C:639`, `conv-rdma.cpp:637-643`). CMA is not used on reconverse: `useCMAForZC` is never set (`conv-rdma.cpp:21`) |
+| `memcpy` | 1 | zerocopy and region methods within one process: `CkNcpyBuffer::get`/`put` memcpy (`ckrdma.C:53-54`, `133`), the nocopy and post receive (`ckrdma.C:511`, `633`), and Converse `rdmaGet`/`rdmaPut` (`conv-rdma.cpp:631`, `659`) |
+| `ipc_arena`, `xpmem` | 1 | region puts to a process on the host reached by `+ipc`: the origin copies into the shared region arena, or into the owner's memory through an xpmem attachment |
+| `rdma` | 0 | zerocopy methods between processes, and region puts with signal (`region_path` `put_signal`) (`ckrdma.C:639`, `conv-rdma.cpp:637-643`). CMA is not used on reconverse: `useCMAForZC` is never set (`conv-rdma.cpp:21`) |
 | `rma_put` | 0 | persistent: a put into the receiver's registered buffer (`persist-comm.cpp:362`), which the receiver hands over as the message (`persist-comm.cpp:462`) |
 | `inline_message+...` | 2 + the notification's path | persistent to a peer reached by `+ipc` or without RMA: the payload is copied into the notification (`persist-comm.cpp:327`) and out of it into the receive buffer (`persist-comm.cpp:451`) |
 | `copy_based_rdma`, `lci_shm`, `unknown_backend` | null | not estimated: `CmiUseCopyBasedRDMA`, a build with `LCI_WITH_SHM=ON` between processes on one host, a build without an LCI packet size |

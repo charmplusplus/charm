@@ -11540,8 +11540,13 @@ wait for readiness, and on the round check of ``CkCounter::CheckRounds``.
        networks), and a larger one as the write and one small message. With
        ``+ipc``, a process on the owner's host copies into a region from
        ``CkRegion::alloc`` through shared memory, with no network
-       operation. With ``+nordma``, every put to another process is a
-       message
+       operation. A region over the owner's own memory is reached that way
+       only with ``+ipcmode xpmem`` (a build with ``--enable-xpmem``); with
+       ``+ipc`` in POSIX shared memory mode (the default of ``auto``), or
+       without ``+ipc``, a put into it from another process on the same host
+       goes through the network, and for small pieces it is then slower
+       than a message, which ``+ipc`` carries through shared memory. With
+       ``+nordma``, every put to another process is a message
    * - a round
      - one scheduler entry for the action (one more with a priority)
    * - a destroy
