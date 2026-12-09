@@ -9,7 +9,11 @@
  *
  *   reuse      element 0 destroys its region and counter, migrates, and sets
  *              up again for the same origin, which keeps its copy of the old
- *              target; the origin's first use of the new target.
+ *              target; the origin's first use of the new target. The
+ *              element's pup calls reg.reopen(buf) on every unpack, as the
+ *              manual's example does: on the destroyed (empty) region it
+ *              must do nothing (justmigrated and resync migrate with an
+ *              empty region too).
  *   uncounted  each origin puts into its partner's region without a counter,
  *              four puts of 2 MB, and sends an ordinary "issued" message;
  *              the owner destroys at once, and its callback finds every byte.
@@ -480,6 +484,7 @@ public:
     p | localDone;
     p | tgt;
     p | owners;
+    if (p.isUnpacking()) reg.reopen(buf.data());  // unconditionally: a no-op on an empty region
   }
 
   void ckAboutToMigrate() {

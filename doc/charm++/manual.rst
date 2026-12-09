@@ -11373,7 +11373,11 @@ be read by the transfer.
   counter over ``c``, or deleting the object that holds ``c``) waits until
   every transfer that names it has completed, so ``cb`` also says that their
   sources are free; a migration of the object that owns ``c`` while one has
-  not completed aborts.
+  not completed aborts. That check can miss such a transfer when ``c`` also
+  receives contributions through targets (see Migration, Load Balancing and
+  Checkpoints below), and a missed transfer completes into freed memory, so
+  the program must keep the rule: no transfer that names ``c`` in
+  ``.local`` is in flight when its owner migrates.
 
 **The counter's action, and re-arming.** When the round's last transfer
 lands, the counter fires and its action runs on the owner's PE; an action for
@@ -11584,7 +11588,10 @@ it is when they ask.
   region or counter that does not arrive aborts the migration.
 - A region of the element's own memory needs ``r.reopen(buf)`` in ``pup``,
   after the buffer has been unpacked, once: it registers the region again at
-  the buffer's new address. Not reopening it aborts the migration. A region
+  the buffer's new address. Not reopening it aborts the migration.
+  ``reopen`` on an empty handle (a region destroyed before the migration or
+  the checkpoint, or restored from a checkpoint) does nothing, so ``pup``
+  may call it on every unpack, as in the examples. A region
   from ``CkRegion::alloc`` needs nothing: its contents travel (below), and
   ``data()`` returns its new address.
 - A counter travels with its round number, its armed count and its state; a

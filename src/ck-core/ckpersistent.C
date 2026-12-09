@@ -1921,11 +1921,13 @@ CkTarget CkRegion::target(const CkOrigin& origin) const {
 
 // In the owner's pup, after a migration has unpacked a region of user memory
 // and the program has unpacked its buffer: the region is registered again
-// there, with its pieces.
+// there, with its pieces. On an empty handle (a region destroyed before the
+// migration or the checkpoint, never created, or restored from a checkpoint)
+// it does nothing, as CkChannel::reopen on a destroyed channel, so that pup
+// can call it on every unpack.
 void CkRegion::reopen(void* buf) {
   char b[96];
-  if (impl == nullptr)
-    CkAbort("CkRegion::reopen: an empty region; pup the CkRegion (p | r) before reopening it\n");
+  if (impl == nullptr) return;
   checkOwnerCall(impl->obj, impl->ownerPe, "CkRegion::reopen");
   if (!impl->awaitingReopen)
     CkAbort("CkRegion::reopen: the region of %s is not waiting for a buffer: call reopen once, in pup, when a "

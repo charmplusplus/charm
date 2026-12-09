@@ -182,7 +182,10 @@ public:
   // destroy (by destroy(), by assigning over it, or by deleting the object
   // that holds it) waits until every transfer that names it has completed;
   // destroy's callback runs after that. Its owner's migration aborts while one
-  // has not.
+  // has not; that check can miss a transfer when the counter also receives
+  // contributions through targets (the manual's "Migration, Load Balancing
+  // and Checkpoints"), so the program must keep the rule: no such transfer
+  // in flight when the owner migrates.
   CkPutOpts& local(CkCounter* c) { local_ = c; return *this; }
   // The one-transfer form of local(): cb is invoked on this PE once the
   // source (destination) may be used again. Each holds one of the PE's
@@ -286,6 +289,8 @@ public:
   CkTarget target(const CkOrigin& origin) const;  // the simple form: the whole region and its own counter
   // In the owner's pup, after a migration has unpacked the region and the
   // program its buffer (a region of user memory; one from alloc needs none).
+  // Does nothing on an empty handle (destroyed before the migration or the
+  // checkpoint, or restored from a checkpoint).
   void reopen(void* buf);
   // In the owner's pup at a migration, when packing or sizing: false when the
   // contents are dead, so the buffer need not travel (the new PE's contents

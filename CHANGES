@@ -172,7 +172,8 @@ Programming model and language bindings:
   a missing element, CkArray_IfNotThere_abortdeleted: the message aborts
   if the element's home knows the element was deleted, and waits
   otherwise (CkRegisterIfDeleted gives an entry method its own
-  message). An array element that owns live regions or counters, or
+  message). Both are internal to the runtime system (only the
+  persistent family uses them), not API for programs. An array element that owns live regions or counters, or
   has used a target, migrates only at a load-balancing step it joined
   with a blocking AtSync(), without +LBAsync; other migrations of it
   (migrateMe, ckMigrate, AtSync(0), AtSyncStart(0)) abort. At its

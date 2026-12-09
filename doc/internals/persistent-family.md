@@ -840,7 +840,10 @@ details 5.1). The steps:
    `CmiRegionAlloc`, its pieces and its contents if they travelled, a region of
    user memory with no Converse region until `reopen(buf)`, which the owner's
    pup calls after unpacking the buffer (`CmiRegionCreate` and
-   `CmiRegionAddPiece` per piece; checked: once, by the owner).
+   `CmiRegionAddPiece` per piece; checked: once, by the owner). On an empty
+   handle (a region destroyed before the migration or a checkpoint, or
+   restored from one) `reopen` does nothing, as `CkChannel::reopen` on a
+   destroyed channel, so a pup may call it on every unpack.
 4. **The access update** (`CkPersistentArrived`). Every region and counter
    whose id travelled must have arrived, and every region of user memory must
    have been reopened, or the migration aborts. Then each origin object in the
@@ -1085,8 +1088,10 @@ prints a warning: a put lands without a message and is not recorded.
   entries keep the old access (`Attached` to the old region, or
   `Unattached`), never `Destroyed`; the old Converse region's destroy, started by the pack,
   waits for their notices; their records are never freed; a transfer through
-  such an entry lands in the old region, whose memory stays, and nothing
-  reports it; and a later deletion of such an origin element (other than by
+  such an entry lands in the old region and nothing reports it: for a
+  `CkRegion::alloc` region the memory stays, but for a region of the
+  element's own memory the old copy of the element frees the buffer (its
+  destructor runs after the pack), so the put writes freed memory; and a later deletion of such an origin element (other than by
   its own array's destruction) aborts as holding a target of a live region.
   A program that destroys an owner array uses its targets no more, and
   destroys or keeps the origins' arrays whole.
@@ -1106,8 +1111,10 @@ prints a warning: a put lands without a message and is not recorded.
   program aborted later (both tests end with an abort from their watchdog,
   which also flushes stdout first).
 - A put without a counter in flight to an owner from another process when the
-  owner is packed is not seen: it lands in the old region (whose memory stays
-  until the origins' access updates detach them) and is lost. The program's
+  owner is packed is not seen: it lands in the old region and is lost. For a
+  `CkRegion::alloc` region the memory stays until the origins' access updates
+  detach them; for a region of the element's own memory the old copy of the
+  element frees the buffer, so such a put writes freed memory. The program's
   rounds must cover such puts.
 - An access update dropped because its origin's array was destroyed on the
   receiving PE after the owner's PE sent it gets no acknowledgement, and the

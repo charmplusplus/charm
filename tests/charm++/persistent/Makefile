@@ -213,7 +213,10 @@ test: all
 	$(call expect_restart_abort,send_target)
 	$(call expect_restart_abort,send_target_new)
 	$(call expect_restart_abort,migrate_target)
-	-rm -rf region_ckpt.log
+	-rm -rf region_ckpt.log region_ckpt_teardown.log
+	TESTRUN_PROCS=1 $(call run, ./region_ckpt +p2 write teardown )
+	TESTRUN_PROCS=1 $(call run, ./region_ckpt +p2 +restart region_ckpt_teardown.log setup_again )
+	-rm -rf region_ckpt_teardown.log
 	$(call expect_abort,region_errors,past_piece,do not fit in the target's piece)
 	$(call expect_abort,region_errors,past_offset,do not fit in the target's piece)
 	$(call expect_abort,region_errors,get_past,do not fit in the target's piece)
@@ -286,4 +289,4 @@ smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )
 
 clean:
-	rm -rf *.decl.h *.def.h *.o $(PROGS) charmrun abort-*.out region_ckpt.log
+	rm -rf *.decl.h *.def.h *.o $(PROGS) charmrun abort-*.out region_ckpt.log region_ckpt_teardown.log
