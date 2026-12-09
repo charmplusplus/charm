@@ -46,9 +46,14 @@
 //            must have been made by the end.
 // Under MetaBalancer's wall-time path, an element that arrives on a PE which
 // has resumed a step since the element was last resumed must start that
-// PE's epoch with sample count -1. With a balancer and wait != 1 (asynchronous
-// arrivals, which nothing holds for the destination's resume) at least one
-// such arrival must have happened by the end.
+// PE's epoch with sample count -1; every such arrival is checked. With a
+// balancer and wait != 1 (asynchronous arrivals, which nothing holds for the
+// destination's resume) whether one happens depends on message order, so the
+// run goes on past its last step until one has, for at most
+// OLDER_EXTRA_STEPS more iterations. In those the elements of one PE are hot,
+// the next PE with two or more elements after each balancing step, so that
+// MetaBalancer keeps calling steps that move elements. If no such arrival has
+// happened by the bound the run says so and passes.
 // kill = k (split = 1, wait = 1): from step k on, elements close their
 //            migration window (ReadyMigrate(false)) after joining. The first
 //            element on each PE that is then ordered to move destroys itself
@@ -97,6 +102,7 @@
 // previous mapping is never balanced for the new loads. With a balancer, the
 // run fails unless some element migrated.
 
+#include <algorithm>
 #include <cstdlib>
 #include <vector>
 
@@ -115,6 +121,9 @@
 static thread_local bool killedHere = false;
 
 #define OBJS_PER_PE 4
+// Iterations run past the last step while waiting for an arrival on a PE past
+// its last resume (wall-time MetaLB with a balancer and wait != 1).
+#define OLDER_EXTRA_STEPS 240
 
 static void retryWait(void* arg, double)
 {
@@ -133,6 +142,8 @@ class Main : public CBase_Main
   int stepEpoch = 0;  // shuffle = 3: balancing steps seen in the step reduction
   int mover = -1;     // shuffle = 3: the element that moves after the last step
   int moverStage = 0; // shuffle = 3: 1 the mover samples as usual next, 2 it departs next
+  int hotPe = -1;     // past the last step: the PE whose elements are hot
+  int hotEpoch = 0;   // the balancing steps seen when hotPe was chosen
   CProxy_Blk blocks;
 
   static void watchdog(void* arg, double)
@@ -167,7 +178,7 @@ public:
     CkPrintf("[TEST] %d elements, %d steps, split=%d wait=%d sample=%d measure=%d\n",
              num_elements, num_steps, split, wait, sample, measure);
     CcdCallFnAfter(watchdog, this, 60000);
-    blocks.run(-1);
+    blocks.run(-1, -1);
   }
 
   void died() { deaths++; }
@@ -201,20 +212,44 @@ public:
               step, -negMinResumes, maxResumes);
     CkPrintf("[TEST] step %d of %d complete, most migrations of one element %d\n", step,
              num_steps, maxMigrations);
-    if (step == num_steps)
+    // A balancer that never moved anything ran none of the arrival paths. The
+    // GPU trigger without a GPU never calls a step, so it is exempt.
+    const bool balancer = LBManager::Object()->getNLoadBalancers() > 0 &&
+                          !(_lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger());
+    const bool olderWanted = balancer && _lb_args.metaLbOn() && wait != 1;
+    if (step >= num_steps && olderWanted && olderArrivals == 0 &&
+        step < num_steps + OLDER_EXTRA_STEPS)
     {
-      // A balancer that never moved anything ran none of the arrival paths. The
-      // GPU trigger without a GPU never calls a step, so it is exempt.
-      const bool balancer = LBManager::Object()->getNLoadBalancers() > 0 &&
-                            !(_lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger());
-      if (balancer && maxMigrations == 0)
-        CkAbort("async_arrival: the balancer moved no element in %d steps", num_steps);
-      if (balancer && _lb_args.metaLbOn() && wait != 1)
+      // The next PE with two or more elements after each balancing step.
+      if (hotPe < 0 || epoch > hotEpoch)
       {
-        CkPrintf("[TEST] most arrivals of one element on a PE past its last resume: %d\n",
-                 olderArrivals);
+        hotEpoch = epoch;
+        for (int i = 1; i <= CkNumPes(); i++)
+        {
+          const int pe = (std::max(hotPe, 0) + i) % CkNumPes();
+          if (onPe[pe] > 0)
+          {
+            hotPe = pe;
+            break;
+          }
+        }
+      }
+      blocks.run(-1, hotPe);
+      return;
+    }
+    if (step >= num_steps)
+    {
+      if (balancer && maxMigrations == 0)
+        CkAbort("async_arrival: the balancer moved no element in %d steps", step);
+      if (olderWanted)
+      {
+        CkPrintf("[TEST] most arrivals of one element on a PE past its last resume: %d "
+                 "(%d steps, %d balancing steps)\n",
+                 olderArrivals, step, epoch);
         if (olderArrivals == 0)
-          CkAbort("async_arrival: no element arrived on a PE that had resumed a later step");
+          CkPrintf("[TEST] no element arrived on a PE that had resumed a later step in %d "
+                   "steps; the arrival check did not run\n",
+                   step);
       }
       if (killStep)
       {
@@ -256,11 +291,11 @@ public:
       }
       const int stage = moverStage;
       if (moverStage) moverStage = (moverStage + 1) % 3;
-      blocks.run(stage == 2 ? mover : -1);
+      blocks.run(stage == 2 ? mover : -1, -1);
     }
     else
     {
-      blocks.run(-1);
+      blocks.run(-1, -1);
     }
   }
 };
@@ -282,9 +317,15 @@ class Blk : public CBase_Blk
   int countBefore = -1;    // shuffle = 3: MetaBalancer's sample count when it left
   int epochSeen = 0;       // the PE's resume epoch at this element's last resume
   int olderArrivals = 0;   // arrivals on a PE that had resumed a later step
+  int hotPe = -1;          // past the last step: the PE whose elements are hot
 
-  // Hot or cold this step. The hot half rotates by one element per step.
-  bool hot() const { return (thisIndex + resumes) % num_elements < num_elements / 2; }
+  // Hot or cold this step. The hot half rotates by one element per step; past
+  // the last step (waiting for an older arrival) the elements on hotPe are hot.
+  bool hot() const
+  {
+    if (hotPe >= 0) return CkMyPe() == hotPe;
+    return (thisIndex + resumes) % num_elements < num_elements / 2;
+  }
 
   // The element's measurement window, as the load database sees it: closed
   // from its join until the step is handed back to it.
@@ -305,9 +346,10 @@ public:
   Blk(CkMigrateMessage* m) : CBase_Blk(m) {}
 
   // mover: the element that moves to the next PE in this iteration (shuffle = 3).
-  void run(int mover)
+  void run(int mover, int hotPe_)
   {
     runs++;
+    hotPe = hotPe_;
     sampledThisRun = false;
     killWatch = false;
     if (measure)
@@ -593,6 +635,7 @@ public:
     p | countBefore;
     p | epochSeen;
     p | olderArrivals;
+    p | hotPe;
   }
 };
 

@@ -50,7 +50,8 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # run has an element leave its PE after a step, before its second sample
 # there, and keep its sample count on its new PE. The +MetaLB run with a
 # balancer and wait = 0 has elements arrive on PEs that have resumed the step
-# that moved them, where they must start the new epoch's count.
+# that moved them, where they must start the new epoch's count; it runs past
+# its 60 steps until one such arrival has happened.
 # The measure = 0 runs under +LBAsync check the set loads exactly at each join.
 # A run whose decisions are executed in 3 batches (+LBForceBatches 3): with
 # +LBDebug 1 CentralLB prints each batched step, and the run fails unless one
