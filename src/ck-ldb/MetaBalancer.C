@@ -19,6 +19,7 @@
 
 #include "limits.h"
 #include <limits>
+#include <cmath>
 #include <algorithm>
 #include <map>
 #include <vector>
@@ -958,7 +959,9 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
     withheld_epoch_ = epoch_now;
   }
 
-  // Store the data for this iteration
+  // Store the data for this iteration. An index no PE contributed with an
+  // object carries no load (max = avg = 0): it neither enters the history the
+  // period is fitted to nor decides anything.
   adaptive_lbdb.lb_iter_no = iteration_n;
   AdaptiveData data;
   data.iteration = adaptive_lbdb.lb_iter_no;
@@ -966,10 +969,11 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
   data.avg_load = avg;
   data.min_utilization = min_utilization;
   data.avg_utilization = avg_utilization;
-  adaptive_lbdb.history_data.push_back(data);
-
-  if (iteration_n == 1) {
-    adaptive_struct.info_first_iter.max_avg_ratio = max/avg;
+  if (total_objs > 0) {
+    adaptive_lbdb.history_data.push_back(data);
+    if (iteration_n == 1 && avg > 0.0) {
+      adaptive_struct.info_first_iter.max_avg_ratio = max/avg;
+    }
   }
 
 
@@ -978,6 +982,7 @@ void MetaBalancer::ReceiveMinStats(double *load, int n) {
   } else {
     stats_without_step = std::max(stats_without_step, iteration_n);
   }
+  if (total_objs == 0) return;
 
   // If lb period inform is in progress, dont inform again.
   // If this is the lb data corresponding to the final lb period informed, then
@@ -1103,6 +1108,17 @@ void MetaBalancer::TriggerSoon(int iteration_n, double imbalance_ratio,
   }
 }
 
+// A period computed in floating point, as an int truncated toward zero: false
+// unless that int is in [0, INT_MAX], that is for a NaN, an infinity, a value
+// of -1 or less, or one past INT_MAX. Converting a NaN, an infinity or a value
+// out of int's range is undefined, and differs between platforms (x86-64 gives
+// INT_MIN, arm64 0 for a NaN and a saturated value otherwise).
+static bool periodFromDouble(double t, int& period) {
+  if (!std::isfinite(t) || t <= -1.0 || t >= 2147483648.0) return false;
+  period = (int)t;
+  return true;
+}
+
 bool MetaBalancer::generatePlan(int& period, double& ratio_at_t) {
   if (adaptive_lbdb.history_data.size() <= 4) {
     return false;
@@ -1171,13 +1187,20 @@ bool MetaBalancer::generatePlan(int& period, double& ratio_at_t) {
   max /= adaptive_lbdb.history_data.size();
   avg /= adaptive_lbdb.history_data.size();
   double cost = adaptive_struct.lb_strategy_cost + adaptive_struct.lb_migration_cost;
-  period = (int) (cost/(max - avg));
+  // Balancing pays after cost / (max - avg) iterations. Without a cost (a
+  // balancer that reports none, such as TreeLB) that is 0 for any gain, and so
+  // also at an exact tie, where the quotient would be 0 / 0 (one element on its
+  // PE, or PEs without elements under a constant load). With a cost and no
+  // gain it never pays: keep the previous period.
+  const double gain = max - avg;
+  if (cost <= 0.0) {
+    period = 0;
+  } else if (!(gain > 0.0) || !periodFromDouble(cost / gain, period)) {
+    period = adaptive_struct.final_lb_period;
+    DEBAD(("No period from constant prediction so keeping the previous %d\n", period));
+  }
   DEBAD(("Obtained period %d from constant prediction tolerated \
 			imbalance(%f)\n", period, tolerate_imb));
-  if (period < 0) { 
-    period = adaptive_struct.final_lb_period;
-    DEBAD(("Obtained -ve period from constant prediction so changing to prev %d\n", period));
-  } 
   ratio_at_t = max / avg;
   return true;
 }
@@ -1213,7 +1236,10 @@ bool MetaBalancer::getPeriodForStrategy(double new_load_percent,
     }
   }
 
-  int intersection_t = (int) ((mc-ac) / (aslope - mslope));
+  // Where the max and avg lines meet (none if they are parallel).
+  int intersection_t = -1;
+  if (aslope != mslope && !periodFromDouble((mc - ac) / (aslope - mslope), intersection_t))
+    intersection_t = -1;
   if (intersection_t > 0 && period > intersection_t) {
     DEBAD(("Avg | Max Period set when curves intersect\n"));
     return false;
@@ -1226,9 +1252,8 @@ bool MetaBalancer::getPeriodForStrategy(double new_load_percent,
 bool MetaBalancer::getPeriodForLinear(double a, double b, double c, int& period) {
   DEBAD(("Quadratic Equation %lf X^2 + %lf X + %lf\n", a, b, c));
   if (a == 0.0) {
-    period = (int) (-c / b);
-    if (period < 0) {
-      DEBAD(("-ve period for -c/b (%d)\n", period));
+    if (b == 0.0 || !periodFromDouble(-c / b, period)) {
+      DEBAD(("no period for -c/b\n"));
       return false;
     }
     DEBAD(("Ideal period for linear load %d\n", period));
@@ -1241,10 +1266,8 @@ bool MetaBalancer::getPeriodForLinear(double a, double b, double c, int& period)
     return false;
   }
   t = (-b + sqrt(t)) / (2*a);
-  x = (int) t;
-  if (x < 0) {
-    DEBAD(("Oops!!! x (%d) < 0\n", x));
-    x = 0;
+  if (!periodFromDouble(t, x)) {
+    DEBAD(("Oops!!! no period from x = %lf\n", t));
     return false;
   }
   period = x;
