@@ -82,7 +82,9 @@
 // at the last index of MetaBalancer's ring of sample slots; PE 1's resume then
 // hands it back. With -ahead ringmove, x, stopped there, moves on to PE 2, and
 // must be handed back there: on arrival if PE 2 has resumed the step (it
-// normally has), else at PE 2's resume.
+// normally has), else at PE 2's resume. In every -ahead mode, x's
+// AtSyncPending() before each iteration on PE 1 must say whether that
+// iteration's AtSync stops it.
 //
 // On every migration an element checks that its PE's highest sample index is
 // at least its count: an arrival is credited for the indices it has passed.
@@ -587,8 +589,13 @@ public:
   void runAhead(int iteration) {
     if (LBManager::Object()->resumeEpoch() != 0)
       CkAbort("period_selection: -ahead: PE %d resumed before x ran there\n", CkMyPe());
+    const bool pending = AtSyncPending();
     balance(iteration);
     done = iteration;
+    if (pending == resumed)
+      CkAbort("period_selection: -ahead: x's AtSyncPending() said %d before iteration %d "
+              "(count %d), whose AtSync %s it\n",
+              pending, iteration, metaLBSampleCount(), resumed ? "did not stop" : "stopped");
     if (!resumed) {
       ahead = 3;  // PE 1's resume hands it back
       mainProxy.aheadRan(metaLBSampleCount(), true);

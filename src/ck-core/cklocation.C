@@ -2292,6 +2292,8 @@ bool CkMigratable::AtSyncPending() const
     if (agreed == 0) return lbIterNo + 1 >= CkpvAccess(_lbStepTentative);
     return lbIterNo + 1 >= agreed;
   }
+  // Ahead of this PE, an element stops only at the ring's last index (lbStart).
+  if (metaLBAhead) return atsync_iteration + 1 >= MetaBalancer::SampleRingSize() - 1;
   bool is_tentative;
   return atsync_iteration + 1 >=
          myRec->getMetaBalancer()->getPredictedLBPeriod(is_tentative);

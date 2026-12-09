@@ -394,6 +394,10 @@ destination's `resumeEpoch()`:
 | element's is older (moved by a step, or across one) | -1; `lbResumedEpoch` becomes the destination's | none |
 | element's is newer (the destination has not resumed that step) | carried (`metaLBAhead`) | at the destination's resume of that step, which does not resume the element again (`ResumeFromSyncHelper`); until then its samples are not added and its `AtSync` does not stop it, since the destination's period is the finished step's, except at the last index of the PE's ring of sample slots (`SampleRingSize() - 1`), where it stops (`metaLBAheadStopped`, pupped) so that the credit does not wrap the ring; that resume then hands it back, or, if it moves while stopped to a PE it is not ahead of, its arrival does (`lbCheckWaitRelease`) |
 
+For an element ahead of its PE, `AtSyncPending()` is true only when its next
+sample reaches the ring's last index, where `AtSync` stops it, not when it
+reaches the PE's period.
+
 The ring of 50 sample slots (`VEC_SIZE`, slot = index % 50) holds the open
 indices of one PE. An element more than 50 indices past its PE's finished
 index F makes two open indices share a slot (index F + 51 uses the slot of
