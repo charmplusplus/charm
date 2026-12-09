@@ -1100,7 +1100,11 @@ prints a warning: a put lands without a message and is not recorded.
   and `held` set or `deferredDestroys` not empty, whether or not the element
   still exists), prints a warning after 5 s and every 10 s after that,
   naming the owner, the number of origins not yet answered and one of them
-  (`region_errors never_inserted`, `deferred_never_acked`).
+  (`region_errors never_inserted`, `deferred_never_acked`). It flushes
+  stdout after printing: glibc's `abort()`, unlike macOS's, does not, and
+  `CmiAbort` ends with it, so a warning still in the buffer was lost when the
+  program aborted later (both tests end with an abort from their watchdog,
+  which also flushes stdout first).
 - A put without a counter in flight to an owner from another process when the
   owner is packed is not seen: it lands in the old region (whose memory stays
   until the origins' access updates detach them) and is lost. The program's

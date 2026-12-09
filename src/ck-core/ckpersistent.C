@@ -2681,13 +2681,14 @@ const double kHeldFirst = 5.0, kHeldEvery = 10.0;
 void heldWatch(void*, double) {
   PersistentPe& p = pe();
   const double now = CkWallTimer();
-  bool waiting = false;
+  bool waiting = false, printed = false;
   for (const auto& kv : p.byInc) {
     CkPersistentObj* po = kv.second;
     if (po->acksWaiting.empty() || (po->held == nullptr && po->deferredDestroys.empty())) continue;
     waiting = true;
     if (now - po->heldSince < kHeldFirst || (po->heldWarned > 0 && now - po->heldWarned < kHeldEvery)) continue;
     po->heldWarned = now;
+    printed = true;
     char b1[96], b2[96];
     if (!po->deferredDestroys.empty()) {
       CkPrintf("[%d] Warning: %zu destroy(s) of regions or counters of %s, whose array was destroyed after its "
@@ -2705,6 +2706,7 @@ void heldWatch(void*, double) {
              CkMyPe(), describe(po->self, b1, sizeof(b1)), now - po->heldSince, po->acksWaiting.size(),
              describe(*po->acksWaiting.begin(), b2, sizeof(b2)));
   }
+  if (printed) fflush(stdout);  // the warnings outlast an abort that may follow (glibc's abort does not flush)
   p.heldWatchOn = waiting;
   if (waiting) CcdCallFnAfter(heldWatch, nullptr, 1000.0);
 }

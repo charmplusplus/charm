@@ -201,7 +201,12 @@ static CProxy_E lateProxy;
 static void sendLateTarget(void*, double) { lateProxy[0].lateTarget(); }
 
 // A mode that neither aborts nor finishes.
-static void watchdog(void*, double) { CkAbort("region_errors: %s neither aborted nor finished\n", modeNames[mode]); }
+// stdout first: glibc's abort() does not flush it, and the warnings the
+// never_inserted and deferred_never_acked modes check are there.
+static void watchdog(void*, double) {
+  fflush(stdout);
+  CkAbort("region_errors: %s neither aborted nor finished\n", modeNames[mode]);
+}
 
 class Main : public CBase_Main {
   CProxy_E e;
