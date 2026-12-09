@@ -222,7 +222,12 @@ public:
         arrayProxy[i].insert(1 + i % (CkNumPes() - 1));
       arrayProxy.doneInserting();
     } else {
-      arrayProxy = CProxy_TestArray::ckNew(CkNumPes() * OBJS_PER_PE);
+      // Bounds one past the initial elements: -insert adds element
+      // initialElements (the array's id scheme requires inserted indices
+      // within the declared bounds).
+      CkArrayOptions opts(CkNumPes() * OBJS_PER_PE);
+      opts.setBounds(CkNumPes() * OBJS_PER_PE + 1);
+      arrayProxy = CProxy_TestArray::ckNew(opts);
     }
     CcdCallFnAfter(watchdog, this, WATCHDOG_MS);
     arrayProxy.balance(iteration);
