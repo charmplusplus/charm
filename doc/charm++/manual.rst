@@ -3211,6 +3211,39 @@ infrastructure:
   options to point to the include and library directories used,
   respectively. (``+balancer ScotchLB``)
 
+The following centralized greedy balancers use the CentralLB
+infrastructure as well. Each balances the load dimension that binds the
+step, as MetisLB does: host time across PEs, or, on a GPU build where
+device time binds, device time across GPU groups, an object going to the
+PE of its group with the least host time. Non-migratable objects count as
+background load on their PE, and objects on PEs that are no longer
+available are moved off them (a non-migratable object on such a PE is an
+error). When no migratable object has any measured load, every object
+counts as 1, and a PE's background as its number of non-migratable
+objects, so the objects are spread by count.
+
+- **GreedyCentralLB**: Assigns the heaviest remaining object to the
+  least loaded PE (or GPU group), as **Greedy** does, ignoring where it
+  is now. (``+balancer GreedyCentralLB``)
+
+- **GreedyRefineCentralLB**: Greedy refinement: an object stays where it
+  is while its PE (or group) stays under a target, plain greedy's maximum
+  load times a tolerance, and otherwise goes to the least loaded one, so
+  it reaches a maximum load close to greedy's with fewer migrations.
+  Where device time binds, an object kept in its group stays on its PE
+  only while that PE's host time stays under a host target in the same
+  terms, plain greedy's maximum host time over the PEs times the
+  tolerance, and otherwise goes to the group's PE with the least host
+  time, as GreedyRefineCentralGPULB does.
+  ``+LBGreedyRefineTolerance`` works as it does for
+  GreedyRefineCentralGPULB below: it defaults to ``1.1``, and ``0`` asks
+  for the search over parameter pairs, one per PE. In the search,
+  ``+LBPercentMovesAllowed p`` prefers the candidates that move at most
+  ``p`` percent of the migratable objects, and takes the one that moves
+  fewest when none does. The search replicates the load statistics on
+  every PE, so it suits runs of up to a few hundred PEs.
+  (``+balancer GreedyRefineCentralLB``)
+
 The following centralized balancer targets GPU applications, and is
 available on CUDA and HIP builds:
 
@@ -3664,7 +3697,8 @@ The detailed APIs of these two methods are described as follows:
    the destination has already resumed the step. TreeLB, the default
    balancer, does not support such arrivals and stops with an error; use
    a balancer derived from CentralLB, given with *+balancer*: MetisLB,
-   RecBipartLB or GreedyRefineCentralGPULB in the default build. The
+   RecBipartLB, GreedyCentralLB, GreedyRefineCentralLB or
+   GreedyRefineCentralGPULB in the default build. The
    names GreedyLB, GreedyRefineLB, RefineLB, RandCentLB, DummyLB and
    RotateLB select strategies of TreeLB, not CentralLB balancers.
 

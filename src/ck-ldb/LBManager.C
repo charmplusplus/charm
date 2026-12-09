@@ -243,6 +243,9 @@ void _loadbalancerInit()
       lbNames.push_back("RefineA");
       lbNames.push_back("Hybrid");
       lbNames.push_back("MetisLB");
+      // As for MetisLB, switchLoadbalancer does nothing for these two.
+      lbNames.push_back("GreedyCentralLB");
+      lbNames.push_back("GreedyRefineCentralLB");
       if (CkMyPe() == 0)
       {
         if (CmiGetArgStringDesc(argv, "+balancer", &balancer, "Use this load balancer"))
@@ -1097,7 +1100,9 @@ void LBManager::nextLoadbalancer(int seq)
 // switch strategy
 void LBManager::switchLoadbalancer(int switchFrom, int switchTo)
 {
-  if (lbNames[switchTo] != "DistributedLB" && lbNames[switchTo] != "MetisLB")
+  // The CentralLB strategies are not TreeLB strategies.
+  if (lbNames[switchTo] != "DistributedLB" && lbNames[switchTo] != "MetisLB" &&
+      lbNames[switchTo] != "GreedyCentralLB" && lbNames[switchTo] != "GreedyRefineCentralLB")
   {
     json config;
     if (lbNames[switchTo] == "Hybrid")
