@@ -22,8 +22,9 @@
  * Owner calls (the constructors, addPiece, target, rearm, destroy) run in the
  * owner object, on its PE: in an entry method or constructor, or for an array
  * element in its ckJustMigrated or ResumeFromSync (in ckAboutToMigrate a
- * region, counter or attachment made there, or a destroy not yet complete,
- * aborts the migration until milestone 2 of phase 4). A nodegroup's region or
+ * destroy not yet complete, a round left partly filled, or a CkPut or CkGet
+ * made there that is still in flight when the element is packed, aborts the
+ * migration). A nodegroup's region or
  * counter belongs to the PE that created it, and its owner calls must run on
  * that PE (an entry method of a nodegroup may run on any PE of its node).
  * Origin
@@ -56,9 +57,10 @@
  * uses there are not supported.
  *
  * destroy(cb) ends a region or counter: the runtime asks each origin object of
- * its targets to detach, waits for every reply and for every transfer the
- * origins' processes report, and then runs cb, after which the memory of a
- * region may be freed. Call it once no origin will transfer through its
+ * its targets to detach, waits for every reply and until every transfer the
+ * replies report has landed (for a counter, also every transfer that named it
+ * in CkPutOpts::local has completed), and then runs cb, after which the memory
+ * of a region may be freed. Call it once no origin will transfer through its
  * targets again; to keep the last round's action, after that action has
  * started (a queued action counts as started when it is queued; see
  * CkCounter). A counter's destroy completes after the regions it counts are
@@ -70,25 +72,50 @@
  *
  * A target delivered to its origin object (as an entry method parameter,
  * including a constructor's, or with the object at a migration) is registered
- * there; an origin array element that is deleted detaches what it attached
- * and tells each owner of a registered target, whose destroys then do not wait
- * for it. A target made for an element and not delivered to it before the
- * element is deleted (still on its way, or never sent) is not covered: its
- * owner's destroy waits for that element's reply forever (error-checking
- * builds say so after 10 s).
+ * there. Deleting an array element that holds targets of live regions or
+ * counters is an error, and aborts: at the deletion for a target registered
+ * there, or when the owner's destroy reaches the element's home for one never
+ * delivered to it. Before deleting an element, wait for the destroy callback
+ * of every region and counter whose targets went to it (an owner's destructor
+ * may destroy its own). Destroying the whole array (CProxy_CkArray(id).
+ * ckDestroy()) is always allowed: its elements' targets are detached, and the
+ * owners' destroys stop waiting for them.
  *
  * A region, counter or target restored from a disk checkpoint aborts when
  * used: tear down before checkpointing, and set up again after a restart.
  * Regions and counters are outside record-replay (+record warns).
  *
- * Until milestone 2 of phase 4, an array element that owns a region or counter
- * not yet destroyed, or holds an attachment made by a target's first use,
- * cannot migrate: the migration aborts. Destroy before migrating (wait for
- * destroy's callback), and set up again after it. An origin with no
- * attachment may migrate; the entries of the targets it registered travel
- * with it, those of destroyed regions and counters included, so a copy in its
- * state of a target whose region or counter was destroyed aborts when used,
- * in this layer, as it would have before the migration.
+ * An array element that owns regions or counters not yet destroyed, or holds
+ * attachments made by its targets' first uses, migrates only at a
+ * load-balancing step it joined with a blocking AtSync() (not AtSync(0),
+ * AtSyncStart(0) or +LBAsync); any other migration of it (migrateMe,
+ * ckMigrate) aborts: destroy first, and set up again after the migration. At
+ * its AtSync it must be quiet for the family: no transfer of its own in
+ * flight, every round of its counters complete and its action run (re-armed
+ * or not), no destroy in progress; and no object uses its targets or regions
+ * until the step's ResumeFromSync. The pack aborts for what the runtime can
+ * see (a transfer in flight, a fired round's action not started, a round
+ * partly filled). A step at which an owner whose targets other objects hold
+ * may migrate is resumed on every PE together, as under +LBSyncResume: the
+ * balancer learns it from the statistics it gathers. The owner's arrival is
+ * counted once every origin object has the new access, so the step resumes no
+ * object before that. Every element bound to it joins the step too, with a
+ * blocking AtSync(). Until its ResumeFromSync an owner that migrated destroys
+ * nothing and is not deleted alone (both abort); the destruction of its whole
+ * array there is allowed, and its destroys wait for every origin in another
+ * array to have the new access.
+ * An origin's targets travel with it and attach again at their first use; the
+ * counts of its transfers travel too, so the owners' destroys wait for the
+ * transfers it made before it left. A copy in its state of a target whose
+ * region or counter was destroyed aborts when used, as it would have before
+ * the migration. An owner's regions and counters travel with it (pup each
+ * CkRegion and CkCounter member). A region of user memory is
+ * registered again by r.reopen(buf) in the owner's pup, after the buffer is
+ * unpacked; a region from CkRegion::alloc carries its contents unless they
+ * are dead and it was made with CkRegion::SkipDeadContents (see
+ * CkRegion::contentsLive), which pup can ask of a region of user
+ * memory too. In the destructor of the copy a migration leaves behind,
+ * destroy() does nothing.
  * Device memory and layouts are refused. */
 
 #include "conv-region.h"
@@ -151,11 +178,11 @@ public:
   // Within the target's piece; default 0.
   CkPutOpts& offset(size_t o) { offset_ = o; return *this; }
   // A CkCounter of the calling object, lowered by one once the source of a
-  // CkPut (the destination of a CkGet) may be used again. The counter must
-  // not be destroyed until every transfer that names it has completed (its
-  // action has run, or its value shows the completions): not by destroy(),
-  // not by assigning over it, and not by deleting the object that holds it,
-  // whose deletion destroys its counters.
+  // CkPut (the destination of a CkGet) may be used again. The counter's
+  // destroy (by destroy(), by assigning over it, or by deleting the object
+  // that holds it) waits until every transfer that names it has completed;
+  // destroy's callback runs after that. Its owner's migration aborts while one
+  // has not.
   CkPutOpts& local(CkCounter* c) { local_ = c; return *this; }
   // The one-transfer form of local(): cb is invoked on this PE once the
   // source (destination) may be used again. Each holds one of the PE's
@@ -230,6 +257,11 @@ void CkTargetRelease(CkTargetCache* e);
 // Memory of the owner that origins write into (and read from) directly.
 class CkRegion {
 public:
+  // SkipDeadContents (alloc): the region only receives transfers, and its
+  // contents are dead once a round has fired and its counters have been
+  // re-armed with nothing landed since; a migration then leaves them out
+  // (contentsLive()). Without it an alloc region's contents always travel.
+  enum : int { SkipDeadContents = 0x1 };
   CkRegion() : impl(nullptr), restored(false) {}
   CkRegion(void* buf, size_t bytes, CkMem kind = CkMem::Host, int device = 0);
   // The simple form: the region and a counter of 1 that re-arms itself and
@@ -237,7 +269,8 @@ public:
   CkRegion(void* buf, size_t bytes, const CkCallback& cb);
   CkRegion(void* buf, size_t bytes, CkMem kind, int device, const CkCallback& cb);
   // The runtime allocates the memory (data() returns it); destroy frees it.
-  static CkRegion alloc(size_t bytes, CkMem kind = CkMem::Host, int device = 0);
+  static CkRegion alloc(size_t bytes, CkMem kind = CkMem::Host, int device = 0, int flags = 0);
+  static CkRegion alloc(size_t bytes, int flags) { return alloc(bytes, CkMem::Host, 0, flags); }
   CkRegion(CkRegion&& o) noexcept : impl(o.impl), restored(o.restored) { o.impl = nullptr; o.restored = false; }
   CkRegion& operator=(CkRegion&& o) noexcept;
   CkRegion(const CkRegion&) = delete;
@@ -251,7 +284,17 @@ public:
   CkTarget target(const CkCounter& c, const CkOrigin& origin) const;  // the whole region, counted by c
   CkTarget target(int piece, const CkOrigin& origin) const;  // a piece whose puts are not counted
   CkTarget target(const CkOrigin& origin) const;  // the simple form: the whole region and its own counter
-  void reopen(void* buf);  // after a migration (milestone 2 of phase 4)
+  // In the owner's pup, after a migration has unpacked the region and the
+  // program its buffer (a region of user memory; one from alloc needs none).
+  void reopen(void* buf);
+  // In the owner's pup at a migration, when packing or sizing: false when the
+  // contents are dead, so the buffer need not travel (the new PE's contents
+  // are then unspecified): every target of the region names a counter, and
+  // each such counter has been re-armed (by rearm, or for AutoRearm by a
+  // round) with no contribution since. For a region of user memory the rule applies as is
+  // and the pup decides; a region from alloc is dead, and not carried, only
+  // if made with SkipDeadContents. True at any other time.
+  bool contentsLive() const;
   void destroy(const CkCallback& cb = CkCallback(CkCallback::ignore));
   bool valid() const { return impl != nullptr; }
   void pup(PUP::er& p);
@@ -296,7 +339,6 @@ private:
   uint32_t counterId; // kNone for a target without a counter
   uint32_t epoch;     // the owner's migrations when conv was made
   uint32_t flags;
-  uint32_t issue;     // the owner's number for this target, increasing (origin records)
   mutable CkTargetCache* cache;  // not packed: this object's entry for the target
 
   friend class CkRegion;
@@ -308,6 +350,7 @@ private:
   friend void CkSignal(const CkTarget&);
   friend CkTargetCache* CkTargetFirstUse(const CkTarget&, const char*);
   friend struct CkTargetPath;
+  friend int CkTargetStateForTest(const CkTarget& t, uint32_t* epoch);
 };
 
 // Origin calls, in the origin object the target was made for. They return
@@ -322,17 +365,49 @@ void CkSignal(const CkTarget& t);
 class CkLocRec;
 class CkMigratable;
 void CkPersistentInit(char** argv);
-// CkLocMgr::emigrate: aborts for an element that owns live regions or
-// counters or holds an attachment (milestone 1).
-void CkPersistentBeforeMigrate(CkLocRec* rec);
+// CkLocMgr::emigrate, first: aborts unless an element that owns live regions
+// or counters, or holds attachments, is migrating at a load-balancing step it
+// joined with a blocking AtSync (atSync, CkLocMgr::migratesAtSyncStep) and,
+// for an owner whose targets other objects hold, at a step resumed on every
+// PE together (LBManager::syncResumeStep). absent: the arrays whose element
+// of rec did not join the step with a blocking AtSync, when that is why
+// atSync is false.
+void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent = nullptr, int nAbsent = 0);
+// Whether this PE has an owner whose targets other objects hold: its balancer
+// then resumes the step on every PE together (LBManager::stepSyncBit).
+bool CkPersistentStepNeedsSync();
+// CkLocMgr::emigrate, after ckAboutToMigrate, before the pack: an owner's
+// Converse regions and counters end (CmiCounterMove keeps the counters'
+// state for the pack), the element's attachments are detached; aborts for an
+// owner not quiet for the family (a destroy in progress, a round fired and its
+// action not started, a round partly filled, a .local transfer not complete)
+// and for an origin with a transfer in flight. True when the arrival is to be
+// reported to the balancer only once the owner's origins have acknowledged
+// their access updates (CkLocRec::arrivalReportHeld).
+bool CkPersistentPack(CkLocRec* rec, bool atSync);
+// CkLocMgr::immigrate, after the element's pup, before ckJustMigrated: an
+// owner's regions and counters are all here (and regions of user memory
+// reopened), or it aborts; its origin objects get their access updates, and
+// a held arrival is reported once they have all acknowledged.
+void CkPersistentArrived(CkLocRec* rec);
+// Before the runtime calls an element's ResumeFromSync: an owner that migrated
+// at the step may destroy regions and counters again (Kale's decision Q36).
+void CkPersistentResumeFromSync(CkMigratable* elt);
 // ~CkLocRec: the element's records lose their location record.
 void CkPersistentRecGone(CkLocRec* rec);
 // ~ArrayElement, after the element's own destructor (deleted, or migrated
 // away): its record leaves the location record, which bound elements keep.
 void CkPersistentElementDestroyed(CkMigratable* elt);
 // ArrayElement::ckDestroy, before the element is deleted (not at migration):
-// its attachments are detached and the owners of its targets told.
+// aborts if it holds targets of live regions or counters of other objects;
+// when its array is destroyed whole, its attachments are detached instead.
 void CkPersistentElementDeleted(CkMigratable* elt);
+// CkArray::ckDestroy, on each PE, after the PE's elements are deleted: destroys
+// and arrivals of owners here stop waiting for origins of that array.
+void CkPersistentArrayGone(CkArrayID aid);
+// Startup, rank 0, after the built-in modules are registered: the message
+// CkArray_IfNotThere_abortdeleted prints for a control message.
+void CkPersistentRegister();
 // The end of the exit sequence on this PE: handles released later (static
 // objects) touch nothing.
 void CkPersistentExit();

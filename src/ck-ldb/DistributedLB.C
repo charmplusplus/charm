@@ -86,12 +86,15 @@ void DistributedLB::Strategy(const DistBaseLB::LDStats* const stats) {
 
   srand((unsigned)(CmiWallTimer()*1.0e06) + CkMyPe());
 
-  // Do a reduction to obtain load information for the system
+  // Do a reduction to obtain load information for the system, and whether
+  // to resume the step on every PE together (LBManager::stepSyncBit)
+  int sync_bit = LBManager::stepSyncBit() ? 1 : 0;
   CkReduction::tupleElement tupleRedn[] = {
     CkReduction::tupleElement(sizeof(double), &my_load, CkReduction::sum_double),
-    CkReduction::tupleElement(sizeof(double), &my_load, CkReduction::max_double)
+    CkReduction::tupleElement(sizeof(double), &my_load, CkReduction::max_double),
+    CkReduction::tupleElement(sizeof(int), &sync_bit, CkReduction::max_int)
   };
-  CkReductionMsg* msg = CkReductionMsg::buildFromTuple(tupleRedn, 2);
+  CkReductionMsg* msg = CkReductionMsg::buildFromTuple(tupleRedn, 3);
   CkCallback cb(CkIndex_DistributedLB::LoadReduction(NULL), thisProxy);
   msg->setCallback(cb);
   contribute(msg);
@@ -112,6 +115,7 @@ void DistributedLB::LoadReduction(CkReductionMsg* redn_msg) {
   avg_load = *(double*)results[0].data / CkNumPes();
   max_load = *(double*)results[1].data;
   load_ratio = max_load / avg_load;
+  if (*(int*)results[2].data) lbmgr->setStepSyncResume();
 
   if (CkMyPe() == 0 && _lb_args.debug() >= 1) {
     CkPrintf("DistributedLB>>>Before LB: max = %lf, avg = %lf, ratio = %lf\n",

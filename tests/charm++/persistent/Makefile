@@ -1,8 +1,8 @@
 -include ../../common.mk
 CHARMC = ../../../bin/charmc $(OPTS)
 
-PROGS = region_basic region_teardown region_sdag region_qd region_errors region_gone region_ckpt region_bound \
-	region_arraygone
+PROGS = region_basic region_teardown region_sdag region_qd region_errors region_ckpt region_bound \
+	region_arraygone region_migrate region_contents
 
 all: $(PROGS)
 
@@ -44,22 +44,13 @@ region_qd.o: region_qd.C region_qd.decl.h
 	$(CHARMC) -c region_qd.C
 
 region_errors: region_errors.o
-	$(CHARMC) -language charm++ -o $@ region_errors.o
+	$(CHARMC) -language charm++ -o $@ region_errors.o -module CommonLBs
 
 region_errors.decl.h: region_errors.ci
 	$(CHARMC) region_errors.ci
 
 region_errors.o: region_errors.C region_errors.decl.h
 	$(CHARMC) -c region_errors.C
-
-region_gone: region_gone.o
-	$(CHARMC) -language charm++ -o $@ region_gone.o
-
-region_gone.decl.h: region_gone.ci
-	$(CHARMC) region_gone.ci
-
-region_gone.o: region_gone.C region_gone.decl.h
-	$(CHARMC) -c region_gone.C
 
 region_ckpt: region_ckpt.o
 	$(CHARMC) -language charm++ -o $@ region_ckpt.o
@@ -71,7 +62,7 @@ region_ckpt.o: region_ckpt.C region_ckpt.decl.h
 	$(CHARMC) -c region_ckpt.C
 
 region_bound: region_bound.o
-	$(CHARMC) -language charm++ -o $@ region_bound.o
+	$(CHARMC) -language charm++ -o $@ region_bound.o -module CommonLBs
 
 region_bound.decl.h: region_bound.ci
 	$(CHARMC) region_bound.ci
@@ -88,16 +79,54 @@ region_arraygone.decl.h: region_arraygone.ci
 region_arraygone.o: region_arraygone.C region_arraygone.decl.h
 	$(CHARMC) -c region_arraygone.C
 
-MIGRATE_MSG = regions migrate with milestone 2 of phase 4
+region_migrate: region_migrate.o
+	$(CHARMC) -language charm++ -o $@ region_migrate.o -module CommonLBs
+
+region_migrate.decl.h: region_migrate.ci
+	$(CHARMC) region_migrate.ci
+
+region_migrate.o: region_migrate.C region_migrate.decl.h
+	$(CHARMC) -c region_migrate.C
+
+region_contents: region_contents.o
+	$(CHARMC) -language charm++ -o $@ region_contents.o -module CommonLBs
+
+region_contents.decl.h: region_contents.ci
+	$(CHARMC) region_contents.ci
+
+region_contents.o: region_contents.C region_contents.decl.h
+	$(CHARMC) -c region_contents.C
+
+REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
+ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
+MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
+# a load-balancing step that moves every element (TreeLB's RotateLB); a step
+# that can migrate an owner whose targets other objects hold is resumed on
+# every PE together without +LBSyncResume, so no object uses the owner's
+# targets before its origins have the new access
+STEP = +balancer RotateLB
+# tree3-cutoff.json balances within each process at every other step
+SUBTREE_MSG = at a load-balancing step that resumes each PE on its own
+ABOUT_TARGET_MSG = it made a target for another object in ckAboutToMigrate
+LATE_TARGET_MSG = the element made a target for another object after its AtSync
+NEVER_INSERTED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 ORIGIN_MSG = a target can be used only by the origin object it was made for
 CHARE_MSG = name a chare origin by the chare's own thisProxy
 NG_PE_MSG = the owner, nodegroup
 NG_ORIGIN_MSG = a nodegroup cannot be a target's origin
+DELETED_MSG = which holds targets of live regions or counters of
+DELETED_HOME_MSG = was deleted while it held a target of a live region or counter
+ARRIVING_MSG = has not reached its ResumeFromSync. An owner destroys no region or counter
+QUEUED_MSG = is queued (at its priority) and has not run
+BOUND_ABSENT_MSG = bound to it, did not join the step with a blocking AtSync
+DELETE_ARRIVING_MSG = an owner is not deleted between its arrival at the step and its ResumeFromSync
+DEFERRED_NEVER_MSG = destroy(s) of regions or counters of array [0-9]* element (0), whose array was destroyed after its migration, have waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 
-# $(1) $(2): a program and a mode that must exit nonzero and print $(3). One
-# process: an abort in one process of an lcrun job may leave the other running.
+# $(1) $(2): a program and a mode that must exit nonzero and print $(3); $(4):
+# more arguments. One process: an abort in one process of an lcrun job may
+# leave the other running.
 define expect_abort
-	@TESTRUN_PROCS=1 $(call run, ./$(1) +p2 $(2) ) > abort-$(2).out 2>&1; rc=$$?; \
+	@TESTRUN_PROCS=1 $(call run, ./$(1) +p2 $(2) $(4) ) > abort-$(2).out 2>&1; rc=$$?; \
 	if [ $$rc -eq 0 ]; then \
 	  cat abort-$(2).out; echo "$(1) $(2): expected a nonzero exit"; exit 1; \
 	elif ! grep "$(3)" abort-$(2).out > /dev/null; then \
@@ -134,26 +163,46 @@ test: all
 	$(call run, ./region_teardown +p4 uncounted +region_test_completion_delay 20000 )
 	$(call run, ./region_teardown +p4 gets +region_test_completion_delay 20000 )
 	$(call run, ./region_teardown +p4 resync +balancer RotateLB )
+	$(call run, ./region_teardown +p4 -require_held local )
 	$(call run, ./region_sdag +p1 all )
 	$(call run, ./region_sdag +p4 all )
 	$(call run, ./region_qd +p1 all )
 	$(call run, ./region_qd +p4 all )
-	$(call run, ./region_gone +p1 all )
-	$(call run, ./region_gone +p2 all )
-	$(call run, ./region_gone +p2 split_gone -regdelay 1500 +region_test_registration_delay 1500 )
 	$(call run, ./region_bound +p2 all )
 	$(call run, ./region_bound +p4 all )
+	$(call run, ./region_bound +p2 bound_step $(STEP) )
+	$(call run, ./region_bound +p4 bound_step $(STEP) )
+	$(call run, ./region_bound +p4 bound_array_gone $(STEP) )
 	$(call run, ./region_arraygone +p4 all )
 	$(call run, ./region_arraygone +p2 owner_gone +balancer GreedyLB +LBCommOn )
 	$(call run, ./region_teardown +p4 gets +region_test_registration_delay 500 )
-	$(call expect_abort,region_basic,migrate_owner,$(MIGRATE_MSG))
-	$(call expect_abort,region_basic,migrate_origin,$(MIGRATE_MSG))
+	$(call run, ./region_migrate +p4 -d 400 )
+	$(call run, ./region_migrate +p4 -d 400 -unordered +randomized_msgq )
+	$(call run, ./region_migrate +p1 origin_sync owner_sync $(STEP) )
+	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) )
+	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) +randomized_msgq )
+	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) +LBSyncResume )
+	$(call run, ./region_migrate +p6 origin_sync owner_sync $(STEP) )
+	$(call run, ./region_migrate +p4 -flip 2 $(STEP) )
+	$(call run, ./region_migrate +p4 -flip 2 +balancer GreedyRefineCentralLB )
+	$(call run, ./region_migrate +p4 -flip 2 +balancer DistributedLB )
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB )
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB +randomized_msgq )
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DistributedLB )
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 -r 40 $(STEP) +MetaLB )
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer TreeLB +TreeLBFile tree3.json )
+	$(call expect_abort,region_migrate,owner_sync,$(SUBTREE_MSG),-anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json)
+	CHARM_PERSISTENT_STATS=1 $(call run, ./region_migrate +p4 -measure -migs 6 -every 3 $(STEP) )
+	$(call run, ./region_contents +p1 all $(STEP) )
+	$(call run, ./region_contents +p4 all $(STEP) )
+	$(call run, ./region_contents +p4 all $(STEP) +randomized_msgq )
+	$(call run, ./region_contents +p6 all $(STEP) )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_group,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_chare,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
 	$(call expect_abort,region_teardown,migrate_resumed,$(MIGRATE_MSG))
-	$(call expect_abort,region_teardown,about_migrate,$(MIGRATE_MSG))
+	$(call expect_abort,region_teardown,about_migrate,$(ABOUT_MSG))
 	$(call expect_abort,region_sdag,ng_wrong_pe,$(NG_PE_MSG))
 	$(call expect_abort,region_sdag,ng_origin,$(NG_ORIGIN_MSG))
 	-rm -rf region_ckpt.log
@@ -184,15 +233,54 @@ test: all
 	$(call expect_abort,region_errors,value_destroyed,CkCounter::value: the counter of)
 	$(call expect_abort,region_errors,after_owner_array,destroyed its region or counter)
 	$(call expect_abort,region_errors,helper_pe,run on the origin object's own PE thread)
+	$(call expect_abort,region_errors,not_pupped,did not arrive; pup every CkRegion,$(STEP))
+	$(call expect_abort,region_errors,not_reopened,$(REOPEN_MSG),$(STEP))
+	$(call expect_abort,region_errors,reopen_twice,is not waiting for a buffer,$(STEP))
+	$(call expect_abort,region_errors,destroy_about,a destroy is in progress,$(STEP))
+	$(call expect_abort,region_errors,partly_filled,is partly filled,$(STEP))
+	$(call expect_abort,region_errors,action_pending,has fired and its action has not started,$(STEP))
+	$(call expect_abort,region_errors,action_queued,$(QUEUED_MSG),$(STEP))
+	$(call expect_abort,region_errors,destroy_justmigrated,$(ARRIVING_MSG),$(STEP))
+	$(call expect_abort,region_errors,release_justmigrated,$(ARRIVING_MSG),$(STEP))
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 destroy_resumed $(STEP) )
+	$(call expect_abort,region_errors,delete_justmigrated,$(DELETE_ARRIVING_MSG),$(STEP))
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p3 delete_array_justmigrated $(STEP) )
+	$(call expect_abort,region_errors,deferred_never_acked,$(DEFERRED_NEVER_MSG),$(STEP))
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_origin_gone $(STEP) )
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_owner_gone $(STEP) )
+	$(call expect_abort,region_bound,bound_absent,$(BOUND_ABSENT_MSG),$(STEP))
+	$(call expect_abort,region_bound,bound_async,$(BOUND_ABSENT_MSG),$(STEP))
+	$(call expect_abort,region_bound,bound_async_rev,$(BOUND_ABSENT_MSG),$(STEP))
+	$(call expect_abort,region_bound,bound_owner_absent,$(MIGRATE_MSG),$(STEP))
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 no_sync_resume +balancer RotateLB )
+	$(call expect_abort,region_errors,about_target,$(ABOUT_TARGET_MSG),$(STEP))
+	$(call expect_abort,region_errors,late_target,$(LATE_TARGET_MSG),$(STEP))
+	$(call expect_abort,region_errors,never_inserted,$(NEVER_INSERTED_MSG),$(STEP))
+	$(call expect_abort,region_errors,migrate_owner,$(MIGRATE_MSG))
+	$(call expect_abort,region_errors,migrate_origin,$(MIGRATE_MSG))
+	$(call expect_abort,region_errors,atsync_async,$(MIGRATE_MSG),$(STEP))
+	$(call expect_abort,region_errors,deleted_used,$(DELETED_MSG))
+	$(call expect_abort,region_errors,deleted_kept,$(DELETED_MSG))
+	$(call expect_abort,region_errors,deleted_unused,$(DELETED_HOME_MSG))
+	$(call expect_abort,region_errors,deleted_unused_hashed,$(DELETED_HOME_MSG))
+	@if [ "$(TESTRUN_PROCS)" = "2" ]; then $(MAKE) test-inflight; fi
 
 testp: all
 	$(call run, ./region_basic +p$(P) all )
 	$(call run, ./region_teardown +p$(P) all )
 	$(call run, ./region_sdag +p$(P) all )
 	$(call run, ./region_qd +p$(P) all )
-	$(call run, ./region_gone +p$(P) all )
 	$(call run, ./region_bound +p$(P) all )
 	$(call run, ./region_arraygone +p$(P) all )
+	$(call run, ./region_migrate +p$(P) -d 400 origin_sync owner_sync $(STEP) )
+	$(call run, ./region_contents +p$(P) all $(STEP) )
+
+# An origin's transfer in flight when the step packs it: two processes; part
+# of test when TESTRUN_PROCS=2.
+test-inflight: region_errors
+	@TESTRUN_PROCS=2 $(call run, ./region_errors +p2 inflight $(STEP) ) > abort-inflight.out 2>&1; rc=$$?; \
+	if [ $$rc -ne 0 ] && grep "transfers are in flight" abort-inflight.out > /dev/null; then \
+	  echo "region_errors inflight passed (exit $$rc)"; else cat abort-inflight.out; echo "region_errors inflight: no abort"; exit 1; fi
 
 smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )

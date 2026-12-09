@@ -1234,6 +1234,8 @@ void LBManager::ResetAdaptive()
 #endif
 }
 
+bool LBManager::stepSyncBit() { return CkPersistentStepNeedsSync(); }
+
 void LBManager::ResumeClients()
 {
 #if CMK_LBDB_ON
@@ -1248,6 +1250,9 @@ void LBManager::ResumeClients()
   // Every balancer increments the step before it resumes its clients.
   CkReportDroppedLBMoves(step() - 1);
   resume_epoch++;
+  // The step's bit (setStepSyncResume). In a step resumed together no move of
+  // the step is outstanding here: the global resume waits for every arrival.
+  step_sync_resume = false;
   if (_lb_args.metaLbOn())
   {
     if (metabalancer == NULL)

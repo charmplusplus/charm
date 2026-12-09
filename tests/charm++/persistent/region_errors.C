@@ -33,11 +33,128 @@
  *                   error-checking builds; elsewhere the mode says it skips,
  *                   with the expected message)
  *
- * A target used by another object than its origin, migrations with live
- * regions, chare and nodegroup origins: region_basic, region_teardown and
- * region_sdag.
+ * The owner's migration at a load-balancing step (run with +balancer RotateLB
+ * +LBSyncResume, which moves both elements to PE 1): element 0 calls AtSync
+ * with its region (of its own memory) and counter live, element 1 holding a
+ * target, which it never uses, and calling AtSync too:
+ *   not_pupped      its pup leaves the CkRegion out: aborts at the new PE
+ *   not_reopened    its pup does not call reopen: aborts at the new PE
+ *   reopen_twice    its pup calls reopen twice
+ *   destroy_about   it destroys the region in ckAboutToMigrate, which cannot
+ *                   complete before the pack (element 1 must reply)
+ *   partly_filled   a second counter, of 2 without an action, gets one put
+ *                   (element 0 through a target made for itself) before AtSync
+ *   action_pending  in ckAboutToMigrate element 0 puts through a target of its
+ *                   own counter, made for itself: the round fires (in the
+ *                   process, at once) and its action has not started at the
+ *                   pack (without the check, CmiCounterMove aborts instead)
+ *   no_sync_resume  as not_reopened, with its pup correct, run without
+ *                   +LBSyncResume: element 1 holds a target. Does not abort:
+ *                   the step is resumed on every PE together (checked on
+ *                   PE 0), and the run exits normally. After the step PE 0
+ *                   checks that the step's bit was cleared by the resume and
+ *                   that takeSyncResume only reads it (a migration deferred
+ *                   by device-channel migration holds reads it later)
+ * An owner that migrated at a step destroys nothing before its ResumeFromSync
+ * (Kale's decision Q36); the same setup, run with +balancer RotateLB:
+ *   destroy_justmigrated  element 0 calls reg.destroy() in ckJustMigrated:
+ *                   aborts
+ *   release_justmigrated  element 0 assigns an empty CkCounter over its
+ *                   counter in ckJustMigrated (a destroy by release): aborts
+ *   destroy_resumed element 0 destroys both in ResumeFromSync: the destroys
+ *                   complete and the run exits normally
+ *   delete_justmigrated  element 1 is not migratable (it stays on PE 0). In
+ *                   ckAboutToMigrate element 0 asks Main to keep PE 0 busy
+ *                   for 1 s, so element 1's acknowledgement of the access
+ *                   update waits; element 0 deletes itself (a message to
+ *                   its ckDestroy sent from ckJustMigrated) with its region
+ *                   and counter live: aborts, naming element 0 (Kale's
+ *                   decision Q41)
+ *   delete_array_justmigrated  (3 PEs) as delete_justmigrated, with O[0]
+ *                   (not migratable, on PE 2) as the origin instead of
+ *                   element 1, which holds an empty target. In
+ *                   ckAboutToMigrate element 0 keeps PE 2 busy for 1 s, so
+ *                   O[0]'s acknowledgement waits; once element 0 has
+ *                   arrived Main destroys E's whole array: allowed. The two
+ *                   destroys element 0's destructor starts send their
+ *                   detaches only once O[0] has acknowledged, and the
+ *                   arrival is reported then, not at the deletion (both
+ *                   counted on PE 1, checked). Exits normally after
+ *                   quiescence
+ *   deferred_never_acked  as held_owner_gone, with the target made for O[5],
+ *                   never inserted: once element 0 has arrived Main destroys
+ *                   E's array; the destroys element 0's destructor starts
+ *                   wait for O[5], and PE 1 warns after 5 s naming element 0
+ *                   and O[5]; a 20 s watchdog then aborts
+ *   action_queued   element 0's counter has a priority of 1000 (lower than
+ *                   every message of the step); before AtSync it puts through
+ *                   a target of that counter made for itself, so the round's
+ *                   action is queued (QueuedAction) behind the step, which
+ *                   Main keeps busy with messages at the default priority
+ *                   for 5 s: aborts at the pack, naming the queued action
+ * Migrations outside such a step (with RotateLB +LBSyncResume where a step
+ * is taken):
+ *   migrate_owner   element 0, with its region live, calls migrateMe(1)
+ *   migrate_origin  element 1 puts through element 0's target, then calls
+ *                   migrateMe(1)
+ *   atsync_async    element 0, with its region live, joins with
+ *                   AtSyncStart(0) and AtSyncWait(), element 1 with AtSync()
+ * A target made for another object after the balancer read the PE's request
+ * to resume the step together (run with +balancer RotateLB, without
+ * +LBSyncResume): element 0 owns a region with a target only for itself (so
+ * its PE asks for no such resume), element 1 holds an empty target, both call
+ * AtSync:
+ *   about_target    element 0 makes a target for element 1 in ckAboutToMigrate:
+ *                   aborts in CkPersistentPack
+ *   late_target     half a second after its AtSync, element 1 asks element 0
+ *                   (after its AtSync too, so PE 0 has built its statistics)
+ *                   to make a target for element 1; element 0 then tells
+ *                   element 2, on PE 1, to call AtSync, and the decision
+ *                   follows: aborts at the migration (CkPersistentBeforeMigrate)
+ * A held arrival that never ends (run with +balancer RotateLB):
+ *   never_inserted  element 0 makes a target for element 5, never inserted,
+ *                   and AtSync: its update waits at element 5's home, the
+ *                   step never ends, and PE 1 warns after 5 s naming the
+ *                   owner and element 5; a 20 s watchdog then aborts
+ * A held arrival ended by an array's destruction (run with +balancer RotateLB):
+ *   held_origin_gone  as never_inserted, with the target made for O[5], never
+ *                   inserted; once element 0 has arrived (its ckJustMigrated
+ *                   tells Main) Main destroys O's array: the arrival is
+ *                   reported, the step ends, and the run reaches quiescence
+ *                   and exits normally
+ *   held_owner_gone as never_inserted; once element 0 has arrived Main
+ *                   destroys E's array (the owner's and the origin's): the
+ *                   run reaches quiescence and exits normally
+ * An origin's transfer in flight at its pack (two processes; make
+ * test-inflight, not in make test):
+ *   inflight        element 1, on the last PE, holds an uncounted target of
+ *                   element 0's region and calls AtSync; in ckAboutToMigrate
+ *                   it puts 1 MB through it, to the other process, which is
+ *                   still in flight when the pack follows. (In one process a
+ *                   put completes in CkPut, and the completion-delay knob of
+ *                   error-checking builds spins in the PE's own progress, so
+ *                   neither reaches the pack with a transfer in flight.)
+ *
+ * Deleting an origin element that holds a target of a live region or counter
+ * (element 1 on the last PE, in the other process when there are two):
+ *   deleted_used    element 1 puts once; after the round element 0 deletes it:
+ *                   aborts at the deletion
+ *   deleted_kept    element 0 inserts element 1 with a target as its
+ *                   constructor parameter (registered there), which it never
+ *                   uses; it deletes itself: aborts at the deletion
+ *   deleted_unused  element 0 makes a target for element 1 and never sends it;
+ *                   element 1 is deleted, then (after quiescence) element 0
+ *                   destroys: the detach aborts at element 1's home, which
+ *                   knows it was deleted; E has bounds (packed ids)
+ *   deleted_unused_hashed  the same with E unbounded (hashed ids, a retired id
+ *                   at the home)
+ *
+ * A target used by another object than its origin, chare and nodegroup
+ * origins, a region made in ckAboutToMigrate: region_basic, region_teardown
+ * and region_sdag.
  */
 #include "region_errors.decl.h"
+#include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere
 #include <cstring>
 #include <string>
 #include <vector>
@@ -49,13 +166,42 @@
 
 enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECTS, AFTER_DESTROY, REARM_EARLY,
             REARM_AUTO, DESTROYED_USE, DESTROY_TWICE, DEVICE, LOCAL_AND_DONE, NOT_SIMPLE, BAD_ACTION, WRONG_OBJECT,
-            VALUE_DESTROYED, AFTER_OWNER_ARRAY, HELPER_PE, NMODES };
+            VALUE_DESTROYED, AFTER_OWNER_ARRAY, HELPER_PE, NOT_PUPPED, NOT_REOPENED, REOPEN_TWICE, DESTROY_ABOUT,
+            PARTLY_FILLED, ACTION_PENDING, NO_SYNC_RESUME, MIGRATE_OWNER, MIGRATE_ORIGIN, ATSYNC_ASYNC, INFLIGHT,
+            ABOUT_TARGET, LATE_TARGET, NEVER_INSERTED, DELETED_USED, DELETED_KEPT, DELETED_UNUSED, DELETED_UNUSED_HASHED,
+            DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED, ACTION_QUEUED,
+            HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
                                         "local_and_done", "not_simple", "bad_action",    "wrong_object",
-                                        "value_destroyed", "after_owner_array", "helper_pe"};
+                                        "value_destroyed", "after_owner_array", "helper_pe", "not_pupped",
+                                        "not_reopened", "reopen_twice", "destroy_about", "partly_filled",
+                                        "action_pending", "no_sync_resume", "migrate_owner", "migrate_origin",
+                                        "atsync_async", "inflight", "about_target", "late_target",
+                                        "never_inserted", "deleted_used",
+                                        "deleted_kept", "deleted_unused", "deleted_unused_hashed",
+                                        "destroy_justmigrated", "release_justmigrated", "destroy_resumed",
+                                        "delete_justmigrated", "action_queued", "held_origin_gone",
+                                        "held_owner_gone", "delete_array_justmigrated", "deferred_never_acked"};
+// the modes in which both elements call AtSync
+static bool migrationMode(int m) {
+  return (m >= NOT_PUPPED && m <= NO_SYNC_RESUME) || m == ATSYNC_ASYNC || (m >= INFLIGHT && m <= NEVER_INSERTED) ||
+         m >= DESTROY_JUSTMIGRATED;
+}
+static bool deletionMode(int m) { return m >= DELETED_USED && m <= DELETED_UNUSED_HASHED; }
+// element 0 arrives with its arrival held, and Main or element 0 destroys an array
+static bool goneMode(int m) { return m >= HELD_ORIGIN_GONE && m <= DEFERRED_NEVER_ACKED; }
+static inline int lastPe() { return CkNumPes() - 1; }
 static const size_t B = 1000;
+static const size_t BIG = 1u << 20;
+
+// late_target: element 0 is asked to make a target after its PE's statistics
+static CProxy_E lateProxy;
+static void sendLateTarget(void*, double) { lateProxy[0].lateTarget(); }
+
+// A mode that neither aborts nor finishes.
+static void watchdog(void*, double) { CkAbort("region_errors: %s neither aborted nor finished\n", modeNames[mode]); }
 
 class Main : public CBase_Main {
   CProxy_E e;
@@ -66,19 +212,88 @@ public:
     for (int k = 0; k < NMODES; k++)
       if (m->argc > 1 && !strcmp(m->argv[1], modeNames[k])) mode = k;
     if (mode < 0) CkAbort("region_errors: give a mode\n");
+    if (mode == DELETE_ARRAY_JUSTMIGRATED && CkNumPes() < 3) CkAbort("region_errors: %s needs 3 PEs\n", m->argv[1]);
     delete m;
     mainProxy = thisProxy;
     helperProxy = CProxy_Helper::ckNew();
     oProxy = CProxy_O::ckNew();
-    oProxy[0].insert(0);
+    oProxy[0].insert(mode == DELETE_ARRAY_JUSTMIGRATED ? lastPe() : 0);
     oProxy.doneInserting();
-    e = CProxy_E::ckNew();
+    if (deletionMode(mode) && mode != DELETED_UNUSED_HASHED) {
+      CkArrayOptions ao;
+      ao.setBounds(2);
+      e = CProxy_E::ckNew(ao);
+    } else {
+      e = CProxy_E::ckNew();
+    }
     e[0].insert(0);
-    e[1].insert(0);
+    if (mode != DELETED_KEPT)
+      e[1].insert(deletionMode(mode) || mode == INFLIGHT ? lastPe() : 0);
+    if (mode == LATE_TARGET) e[2].insert(1);
     e.doneInserting();
+    lateProxy = e;  // on PE 0, where element 1 uses it
     e[0].run();
+    // never_inserted: the step never ends; the warning comes after 5 s
+    CcdCallFnAfter(watchdog, nullptr, mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED ? 20000.0 : 60000.0);
   }
-  void done() { CkAbort("region_errors: %s did not abort\n", modeNames[mode]); }
+  void done() {
+    // passed() ends it, or the abort
+    if (mode == DESTROY_RESUMED || mode == DELETE_JUSTMIGRATED || goneMode(mode)) return;
+    // no_sync_resume: no abort; checked once the step is over
+    if (mode == NO_SYNC_RESUME) {
+      if (!checking) CkStartQD(CkCallback(CkIndex_Main::stepOver(), thisProxy));
+      checking = true;
+      return;
+    }
+    if (mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED) return;  // the step never ends
+    CkAbort("region_errors: %s did not abort\n", modeNames[mode]);
+  }
+  bool checking = false;
+  // held_origin_gone, held_owner_gone: element 0 has arrived, its arrival held
+  void ownerArrived() {
+    if (mode == HELD_ORIGIN_GONE) CProxy_CkArray(oProxy.ckGetArrayID()).ckDestroy();
+    else CProxy_CkArray(e.ckGetArrayID()).ckDestroy();
+    // deferred_never_acked: no quiescence, the destroys wait
+    if (mode != DEFERRED_NEVER_ACKED) CkStartQD(CkCallback(CkIndex_Main::passed(), thisProxy));
+  }
+  // destroy_resumed, delete_array_justmigrated, held_*
+  void passed() {
+    if (mode == DELETE_ARRAY_JUSTMIGRATED) {
+      helperProxy[1].reportExit();
+      return;
+    }
+    CkPrintf("region_errors: %s passed\n", modeNames[mode]);
+    CkExit();
+  }
+  // delete_justmigrated: element 1's acknowledgement waits
+  void busy() {
+    const double t0 = CkWallTimer();
+    while (CkWallTimer() - t0 < 1.0) {
+    }
+  }
+  // action_queued: messages at the default priority, ahead of the queued action
+  double spinStart = 0;
+  void spin() {
+    if (spinStart == 0) spinStart = CkWallTimer();
+    if (CkWallTimer() - spinStart < 5.0) thisProxy.spin();
+  }
+  // no_sync_resume: the step was resumed on every PE together
+  void stepOver() {
+    LBManager* lbm = LBManager::Object();
+    if (lbm->syncResumeSteps() != 1)
+      CkAbort("region_errors: no_sync_resume: PE 0 resumed %d steps together, expected 1\n", lbm->syncResumeSteps());
+    // The step's bit is cleared by the resume (LBManager::ResumeClients), not
+    // where the balancer chooses the resume (takeSyncResume): a migration of
+    // the step deferred by migration holds (device channels) is made after
+    // that choice and reads the bit (CkPersistentBeforeMigrate).
+    if (lbm->syncResumeStep())
+      CkAbort("region_errors: no_sync_resume: the step's bit is still set after the step resumed\n");
+    lbm->setStepSyncResume();
+    if (!lbm->takeSyncResume() || !lbm->syncResumeStep())
+      CkAbort("region_errors: no_sync_resume: takeSyncResume cleared the step's bit\n");
+    CkPrintf("region_errors: no_sync_resume passed: the step was resumed on every PE together\n");
+    CkExit();
+  }
   // after_owner_array: the owner's destroys are done
   void ownerDone() {
     CProxy_CkArray(e.ckGetArrayID()).ckDestroy();
@@ -92,11 +307,12 @@ class O : public CBase_O {
   CkTarget tgt;
 
 public:
-  O() : src(B, 1) {}
+  O() : src(B, 1) { setMigratable(false); }  // a balancer leaves it on PE 0
   void takeTarget(CkTarget t) {
     tgt = t;
     CkPut(tgt, src.data(), src.size());
   }
+  void keepTarget(CkTarget t) { tgt = t; }  // never used
   void putAgain() {
     CkPut(tgt, src.data(), src.size());
     mainProxy.done();
@@ -107,6 +323,25 @@ public:
 class Helper : public CBase_Helper {
 public:
   Helper() {}
+  // delete_array_justmigrated, on the owner's new PE
+  void reportExit() {
+    const int n = (int)CkPersistentMigrationCountsHere().deferredDestroys;
+    const int late = (int)CkPersistentMigrationCountsHere().heldAfterDelete;
+    if (n != 2 || late != 1)
+      CkAbort("region_errors: delete_array_justmigrated: on PE %d %d destroys waited for the acknowledgement "
+              "(expected 2), %d arrivals were reported at it after the deletion (expected 1)\n",
+              CkMyPe(), n, late);
+    CkPrintf("region_errors: delete_array_justmigrated passed; 2 destroys and the arrival waited for the "
+             "acknowledgement on PE %d\n",
+             CkMyPe());
+    CkExit();
+  }
+  // delete_array_justmigrated: O[0]'s acknowledgement waits
+  void spin() {
+    const double t0 = CkWallTimer();
+    while (CkWallTimer() - t0 < 1.0) {
+    }
+  }
   void putThrough(CmiUInt8 target, CmiUInt8 src) {
     CkPut(*(const CkTarget*)(uintptr_t)target, (const void*)(uintptr_t)src, B);
     mainProxy.done();
@@ -116,18 +351,78 @@ public:
 class E : public CBase_E {
   std::vector<char> buf, src, dst;
   CkRegion reg;
-  CkCounter ctr, local;
-  CkTarget tgt;
+  CkCounter ctr, local, ctr2, ctrQ;
+  CkTarget tgt, self;
   int destroys = 0;
 
   CkCallback cbOf(int ep) const { return CkCallback(ep, thisProxy[thisIndex]); }
 
 public:
-  E() : buf(2 * B, 0), src(2 * B, 1), dst(2 * B, 0) {}
+  E() : buf(2 * B, 0), src(2 * B, 1), dst(2 * B, 0) { usesAtSync = true; }
+  // deleted_kept: element 1, with a target it never uses
+  E(CkTarget t) : buf(2 * B, 0), src(2 * B, 1), dst(2 * B, 0) {
+    tgt = t;
+    thisProxy[thisIndex].ckDestroy();
+    CkStartQD(CkCallback(CkIndex_Main::done(), mainProxy));
+  }
+  E(CkMigrateMessage* m) : CBase_E(m) {}
+  void pup(PUP::er& p) {
+    p | buf;
+    p | src;
+    p | dst;
+    if (mode != NOT_PUPPED) p | reg;
+    p | ctr;
+    p | local;
+    p | ctr2;
+    p | ctrQ;
+    p | tgt;
+    p | self;
+    p | destroys;
+    if (p.isUnpacking() && reg.valid() && mode != NOT_REOPENED) {
+      reg.reopen(buf.data());
+      if (mode == REOPEN_TWICE) reg.reopen(buf.data());
+    }
+  }
+  void ckAboutToMigrate() {
+    ArrayElement::ckAboutToMigrate();
+    if (mode == DESTROY_ABOUT) reg.destroy();  // element 1's reply cannot come before the pack
+    if (mode == DELETE_JUSTMIGRATED && thisIndex == 0) mainProxy.busy();  // runs on PE 0 after the pack
+    // O[0]'s PE is busy before the access update can reach it
+    if (mode == DELETE_ARRAY_JUSTMIGRATED && thisIndex == 0) helperProxy[lastPe()].spin();
+    if (mode == ACTION_PENDING && thisIndex == 0) CkPut(self, src.data(), B);  // the round fires
+    // about_target: a target for element 1, after CkPersistentBeforeMigrate
+    if (mode == ABOUT_TARGET && thisIndex == 0) tgt = reg.target(1, thisProxy[1]);
+    if (mode == INFLIGHT && thisIndex == 1) {
+      src.assign(BIG, 2);
+      CkPut(tgt, src.data(), BIG);  // to the other process: in flight at the pack
+    }
+  }
+  void ckJustMigrated() {
+    ArrayElement::ckJustMigrated();
+    if (thisIndex == 0 && mode == DESTROY_JUSTMIGRATED) reg.destroy();  // aborts (Q36)
+    if (thisIndex == 0 && goneMode(mode)) {
+      if (CkPersistentMigrationCountsHere().heldArrivals != 1)
+        CkAbort("region_errors: %s: the arrival is not held\n", modeNames[mode]);
+      mainProxy.ownerArrived();
+    }
+    if (thisIndex == 0 && mode == RELEASE_JUSTMIGRATED) ctr = CkCounter();  // aborts (Q36)
+    if (thisIndex == 0 && mode == DELETE_JUSTMIGRATED) {
+      thisProxy[0].ckDestroy();
+      CkStartQD(CkCallback(CkIndex_Main::passed(), mainProxy));
+    }
+    if (migrationMode(mode) && thisIndex < 2) mainProxy.done();
+  }
+  void ResumeFromSync() {
+    if (thisIndex == 0 && mode == DESTROY_RESUMED) {
+      reg.destroy(cbOf(CkIndex_E::destroyed()));
+      ctr.destroy(cbOf(CkIndex_E::destroyed()));
+    }
+  }
 
   // element 0
   void run() {
-    reg = CkRegion(buf.data(), 2 * B);
+    if (mode == INFLIGHT) buf.assign(BIG, 0);
+    reg = CkRegion(buf.data(), mode == INFLIGHT ? BIG : 2 * B);
     reg.addPiece(0, B);
     reg.addPiece(B, B);
     ctr = CkCounter(1, cbOf(CkIndex_E::action(NULL)), mode == REARM_AUTO ? CkCounter::AutoRearm : 0);
@@ -179,6 +474,84 @@ public:
       case HELPER_PE:
         thisProxy[1].takeTarget(reg.target(0, thisProxy[1]));
         break;
+      case NOT_PUPPED:
+      case NOT_REOPENED:
+      case REOPEN_TWICE:
+      case DESTROY_ABOUT:
+      case NO_SYNC_RESUME:
+      case DESTROY_JUSTMIGRATED:
+      case RELEASE_JUSTMIGRATED:
+      case DESTROY_RESUMED:
+      case DELETE_JUSTMIGRATED:
+        thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
+        AtSync();
+        break;
+      case PARTLY_FILLED:
+        thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
+        ctr2 = CkCounter(2);
+        self = reg.target(1, ctr2, thisProxy[0]);
+        CkPut(self, src.data(), B);  // lands at once: one of the round's 2
+        AtSync();
+        break;
+      case ACTION_PENDING:
+        thisProxy[1].takeTarget(reg.target(0, ctr2 = CkCounter(2), thisProxy[1]));
+        self = reg.target(1, ctr, thisProxy[0]);  // used in ckAboutToMigrate
+        AtSync();
+        break;
+      case ACTION_QUEUED: {
+        thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
+        CkEntryOptions low;
+        low.setPriority(1000);  // after every message of the step
+        ctrQ = CkCounter(1, cbOf(CkIndex_E::action(NULL)), 0, &low);
+        self = reg.target(1, ctrQ, thisProxy[0]);
+        CkPut(self, src.data(), B);  // the round fires; its action is queued behind the step
+        mainProxy.spin();
+        AtSync();
+        break;
+      }
+      case MIGRATE_OWNER:
+        migrateMe(1);
+        break;
+      case ATSYNC_ASYNC:
+        thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
+        AtSyncStart(0);
+        AtSyncWait();
+        break;
+      case INFLIGHT:
+        thisProxy[1].takeTarget(reg.target(reg.addPiece(0, BIG), thisProxy[1]));  // no counter
+        AtSync();
+        break;
+      case ABOUT_TARGET:
+      case LATE_TARGET:
+        // only a target for itself: this PE does not ask for a resume together
+        self = reg.target(0, ctr, thisProxy[0]);
+        thisProxy[1].takeTarget(CkTarget());
+        AtSync();
+        break;
+      case DELETE_ARRAY_JUSTMIGRATED:
+        oProxy[0].keepTarget(reg.target(0, ctr, oProxy[0]));
+        thisProxy[1].takeTarget(CkTarget());
+        AtSync();
+        break;
+      case NEVER_INSERTED:
+      case HELD_ORIGIN_GONE:
+      case HELD_OWNER_GONE:
+      case DEFERRED_NEVER_ACKED:
+        // never sent; element 5 is never inserted
+        if (mode == HELD_ORIGIN_GONE || mode == DEFERRED_NEVER_ACKED) tgt = reg.target(0, ctr, oProxy[5]);
+        else tgt = reg.target(0, ctr, thisProxy[5]);
+        thisProxy[1].takeTarget(CkTarget());
+        AtSync();
+        break;
+      case DELETED_KEPT:
+        thisProxy[1].insert(reg.target(0, ctr, thisProxy[1]), lastPe());
+        break;
+      case DELETED_UNUSED:
+      case DELETED_UNUSED_HASHED:
+        tgt = reg.target(0, ctr, thisProxy[1]);  // never sent
+        thisProxy[1].ckDestroy();
+        CkStartQD(CkCallback(CkIndex_E::destroyAfter(), thisProxy[0]));
+        break;
       default:
         thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
     }
@@ -187,6 +560,7 @@ public:
   // element 1
   void takeTarget(CkTarget t) {
     tgt = t;
+    if (mode == DELETE_JUSTMIGRATED || mode == DELETE_ARRAY_JUSTMIGRATED) setMigratable(false);  // stays on PE 0
     switch (mode) {
       case PAST_PIECE: CkPut(tgt, src.data(), B + 1); break;
       case PAST_OFFSET: CkPut(tgt, src.data(), B, CkPutOpts().offset(1)); break;
@@ -202,8 +576,13 @@ public:
         break;
       }
       case AFTER_DESTROY:
-        CkPut(tgt, src.data(), B);  // the owner destroys after this round's action
+      case DELETED_USED:
+        CkPut(tgt, src.data(), B);  // the owner acts after this round's action
         break;
+      case MIGRATE_ORIGIN:
+        CkPut(tgt, src.data(), B);  // an attachment
+        migrateMe(1);
+        return;
       case LOCAL_AND_DONE:
         local = CkCounter(1);
         CkPut(tgt, src.data(), B, CkPutOpts().local(&local).done(cbOf(CkIndex_E::destroyed())));
@@ -227,7 +606,11 @@ public:
         return;
       default: break;
     }
-    if (mode != AFTER_DESTROY) mainProxy.done();
+    if (migrationMode(mode)) AtSync();  // holds the target, unused
+    else if (mode != AFTER_DESTROY && mode != DELETED_USED) mainProxy.done();
+    // late_target: half a second after both AtSyncs, when PE 0 has built its
+    // statistics (the decision waits for element 2 on PE 1)
+    if (mode == LATE_TARGET) CcdCallFnAfter(sendLateTarget, nullptr, 500.0);
   }
 
   void action(CkDataMsg* m) {
@@ -236,16 +619,34 @@ public:
       reg.destroy(cbOf(CkIndex_E::destroyed()));
       ctr.destroy(cbOf(CkIndex_E::destroyed()));
     }
+    if (mode == DELETED_USED) {
+      thisProxy[1].ckDestroy();  // its target's region and counter are live
+      CkStartQD(CkCallback(CkIndex_Main::done(), mainProxy));
+    }
+  }
+  // deleted_unused: element 1 is gone
+  void destroyAfter() {
+    reg.destroy(cbOf(CkIndex_E::destroyed()));
+    ctr.destroy(cbOf(CkIndex_E::destroyed()));
   }
   void destroyed() {
     if (++destroys < 2) return;
+    if (mode == DESTROY_RESUMED) mainProxy.passed();
     if (mode == AFTER_DESTROY) thisProxy[1].putAgain();
     if (mode == AFTER_OWNER_ARRAY) mainProxy.ownerDone();
+    if (mode == DELETED_UNUSED || mode == DELETED_UNUSED_HASHED) mainProxy.done();
   }
   void putAgain() {
     CkPut(tgt, src.data(), B);
     mainProxy.done();
   }
+  // late_target: element 0, after its AtSync
+  void lateTarget() {
+    tgt = reg.target(1, thisProxy[1]);
+    thisProxy[2].lateAtSync();  // PE 1's statistics, and so the decision, wait for this
+  }
+  // late_target: element 2, on PE 1
+  void lateAtSync() { AtSync(); }
   void marshalled(int) {}
 };
 

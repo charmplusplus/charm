@@ -65,8 +65,8 @@ resume. Nor does it resume an element with neither flag set whose
 already, on the PE it left (a TCharm thread's own move at `allow_migrate`,
 say), and it arrived while this PE was still in the step. On a GPU build it
 also leaves joined an element whose move this step ordered, with
-`waitForMigration`, is still waiting for the element's device-channel work, or
-for the kick their completion posted (`CkLocRec::orderedMoveWaiting`,
+`waitForMigration`, is still waiting for the element's migration holds, or
+for the message their release posted (`CkLocRec::orderedMoveWaiting`,
 `pendingMigrateTo`, `resumePosted`): handed back on the
 source, the element would run on before a move made for a stopped element left.
 It is handed back where it lands. Holding the PE's resume instead could stop
@@ -79,9 +79,11 @@ its window departs when its entry method returns (`checkBufferedMigration`). A
 step joined with `AtSyncStart(0)` leaves readiness to the application (TCharm
 moves its thread only at `allow_migrate`).
 
-Every PE runs `LBManager::ResumeClients` once per step, in every mode: under
-`+LBSyncResume` (which `+LBAsync` forces) from a global reduction, otherwise
-when its own share of the step is done. So `resume_epoch` counts the same steps
+Every PE runs `LBManager::ResumeClients` once per step, in every mode: at a
+step resumed together (`LBManager::takeSyncResume`: `+LBSyncResume`, which
+`+LBAsync` forces, or a step whose gathered bit asks for it, for owners of the
+persistent family; see persistent-family.md, "Synchronized resume") from a
+global reduction, otherwise when its own share of the step is done. So `resume_epoch` counts the same steps
 on every PE. An element moved by the step it joined carries
 `lbStepPending`/`waitParked`/`lbWaitEpoch`; on arrival (`immigrateWithDevice`,
 `processAfterActiveRgetsCompleted`) `lbCheckWaitRelease` hands it back if its
@@ -191,7 +193,8 @@ covered by `OrderedMoveDropped` above.
 
 ## The move ledger
 
-Under `+LBSyncResume` a DistBaseLB step ends on the ledger in `LBManager`
+At a step resumed together (`LBManager::syncResumeStep`) a DistBaseLB step
+ends on the ledger in `LBManager`
 (src/ck-ldb/LBManager.{h,C}) instead of arrival counts:
 
 1. `DistBaseLB::ProcessMigrationDecision` calls `ledgerOpen(step)` before its
@@ -212,7 +215,7 @@ every minute after (ten seconds with `+LBDebug`; never with `++quiet`). The
 key is (location manager group, element id) because element ids are unique
 only within one location manager. A source's MigrationDone no longer waits for
 its own arrivals; the global resume waits for every source's ledger, which
-covers every arrival. Without `+LBSyncResume`, DistBaseLB counts its own
+covers every arrival. At other steps, DistBaseLB counts its own
 arrivals as before, a dropped move's `MissMigrate` among them; a dropped move
 under the ledger is retired there and never reaches `MoveDropped`. CentralLB never opens a ledger.
 
@@ -408,9 +411,9 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
   finishes under `+LBAsync` only once the application is quiet, such as with
   its elements stopped in `AtSyncWait()`.
 - Device transport: an element with device zerocopy sends or receives in
-  flight is not held back from a deferred move here; the runtime's existing
-  device-channel deferral (`outstandingChannelWork`) still applies, and the
-  element is handed back where it lands (above).
+  flight is not held back from a deferred move here; the migration holds
+  that device channels raise (`CkLocRec::migrationHolds`) still apply, and
+  the element is handed back where it lands (above).
 - The GPU trigger needs a GPU build; without one it never fires.
 
 ## Where in the source

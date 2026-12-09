@@ -1,0 +1,5 @@
+{
+  "tree": "PE_Process_Root",
+  "root": { "pe": 0, "strategies": ["GreedyRefine"] },
+  "process": { "strategies": ["Greedy"] }
+}

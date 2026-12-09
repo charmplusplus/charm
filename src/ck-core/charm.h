@@ -166,7 +166,8 @@ typedef enum{
 typedef enum{
 	CkArray_IfNotThere_buffer = 0,     // Wait for it to be created
 	CkArray_IfNotThere_createhere = 1, // Make it on sending Pe
-	CkArray_IfNotThere_createhome = 2  // Make it on (a) home Pe
+	CkArray_IfNotThere_createhome = 2, // Make it on (a) home Pe
+	CkArray_IfNotThere_abortdeleted = 3 // Abort if its home knows it was deleted, else wait
 } CkArray_IfNotThere;
 
 /** A "call function" to invoke a method on an object. See EntryInfo */
@@ -197,6 +198,10 @@ extern void CkRegisterGroupIrr(int chareIndex,int isIrr);
 extern void CkRegisterBase(int derivedIdx, int baseIdx);
 /** Sets the ifNotThere policy of an EP **/
 extern void CkRegisterIfNotThere(int epIdx, CkArray_IfNotThere policy);
+/** Called with the message before CkArray_IfNotThere_abortdeleted aborts for an
+    element its home knows was deleted; it may abort with its own message. **/
+typedef void (*CkIfDeletedFn)(void *msg);
+extern void CkRegisterIfDeleted(int epIdx, CkIfDeletedFn fn);
 
 /** This function pup's a global variable.*/
 typedef void (*CkPupReadonlyFnPtr)(void *pup_er);

@@ -22,6 +22,9 @@ private:
   // element migrated by the very step it waits on notice, on arrival, that its
   // destination has already resumed. All three are pupped across migration.
   bool lbStepPending;
+  // The step was joined with a blocking AtSync (waitForMigration): read by
+  // CkLocMgr::migratesAtSyncStep, before the step migrates the element.
+  bool lbJoinWaited;
   bool waitParked;
   int lbWaitEpoch;
   // The resume epoch at which this element's last step ended (it was handed
@@ -172,6 +175,8 @@ public:
   // including a step it was joined into by the runtime after AtSyncStart
   // returned Blocked: the application cannot see that join itself.
   bool AtSyncStepInFlight() const { return lbStepPending; }
+  // That step was joined with a blocking AtSync (CkLocMgr::migratesAtSyncStep).
+  bool AtSyncStepJoinWaited() const { return lbJoinWaited; }
 
   // This element is in a load balancing step, or stopped waiting for one to
   // be agreed: state a disk checkpoint does not save, so one waits until no
