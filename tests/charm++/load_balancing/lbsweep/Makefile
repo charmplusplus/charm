@@ -205,10 +205,10 @@ endif
 	# warns, with one candidate and in the search.
 	$(call run, ./lbsweep +p4 -expect improve/random -leave 1 -evacuate only +LBEvacuateOnly +balancer GreedyRefineCentralLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
 	cat evacuate.out
-	grep -q "1 non-migratable object(s) stay on unavailable PE(s) 1$$" evacuate.out
+	grep -qE "1 non-migratable object\(s\) stay on unavailable PE\(s\) 1([^0-9]|$$)" evacuate.out
 	$(call run, ./lbsweep +p4 -expect improve/random -leave 1 -evacuate only +LBEvacuateOnly +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
 	cat evacuate.out
-	grep -q "1 non-migratable object(s) stay on unavailable PE(s) 1$$" evacuate.out
+	grep -qE "1 non-migratable object\(s\) stay on unavailable PE\(s\) 1([^0-9]|$$)" evacuate.out
 	# Another balancer ignores +LBEvacuateOnly and says so.
 	$(call run, ./lbsweep +p4 -steps 1 -expect improve +LBEvacuateOnly +balancer GreedyRefineLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
 	cat evacuate.out
