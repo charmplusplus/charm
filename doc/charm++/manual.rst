@@ -3248,8 +3248,8 @@ objects, so the objects are spread by count.
   only the objects on the unavailable PEs: heaviest first, each to the
   least loaded available PE (or, where device time binds, to the lightest
   GPU group, on its PE with the least host time), after the objects that
-  stay have been counted. Every other object stays where it is, and the search, if
-  requested, does not run in that step. If a non-migratable object is on
+  stay have been counted. Every other object stays on its PE, and the
+  search, if requested, does not run in that step. If a non-migratable object is on
   an unavailable PE, the step moves nothing and says so. A change to the
   availability vector made during a step takes effect at the next step.
   GreedyRefineCentralGPULB ignores the flag and says so at startup.
