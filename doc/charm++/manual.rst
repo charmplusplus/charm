@@ -3222,16 +3222,30 @@ available on CUDA and HIP builds:
   its device work, and which PE drives it by its host work.
   (``+balancer GreedyRefineCentralGPULB``)
 
-  On a CUDA build the GPU load it reads is measured by CUPTI, per object,
-  and normalized to seconds of whole-device occupancy, so it estimates
-  what an object would cost on a *different* device rather than only what
-  it cost where it ran. Measurement follows ``LBTurnInstrumentOn()`` /
+  The GPU load it reads is measured per object, by tracing every kernel
+  an object's entry methods launch: with CUPTI on a CUDA build, and with
+  rocprofiler-sdk on a HIP build. It is normalized to seconds of
+  whole-device occupancy, so it estimates what an object would cost on a
+  *different* device rather than only what it cost where it ran.
+  Measurement follows ``LBTurnInstrumentOn()`` /
   ``LBTurnInstrumentOff()``, so an application that instruments a window
   around its own ``AtSync`` pays the tracing cost only inside it. See
-  :numref:`lbFramework` for the instrumentation calls. A HIP build does
-  not measure GPU time: an object's GPU load is the one it declares with
-  ``setObjGPUTime``, or zero, and with no GPU load the groups are
-  balanced on host load.
+  :numref:`lbFramework` for the instrumentation calls. An object whose
+  application declares its GPU load with ``setObjGPUTime`` keeps the
+  declared value for that interval.
+
+  A HIP build measures GPU time when ROCm provides rocprofiler-sdk
+  (ROCm 6.2 or later; the build looks in ``ROCM_PATH`` and warns when it
+  is missing). On a HIP build a kernel the HIP runtime launches for the
+  object, such as the one behind ``hipMemsetAsync``, counts too. Charm++
+  registers with rocprofiler-sdk before its first GPU call; if anything
+  in the process makes a HIP or HSA call earlier (a library constructor)
+  or another profiling tool registered first, registration is refused,
+  the process prints a warning, and its objects read zero. Setting
+  ``CHARM_LB_GPU_MEASURE=0`` in the environment turns the measurement off
+  on either vendor. Without measurement an object's GPU load is the one it
+  declares, or zero, and with no GPU load the groups are balanced on host
+  load; the balancer then prints why GPU time is not measured.
 
   Like the other greedy-refine balancers it accepts a *tolerance*: how far
   above the maximum load plain greedy would produce it may go, in exchange
@@ -3490,9 +3504,10 @@ host binds the step, evening out the devices cannot shorten it, so no step
 is asked for, whatever the strategy: GreedyRefineCentralGPULB, which
 balances device time whichever dimension binds, is not run for a
 host-bound imbalance either; the wall-time trigger (*+MetaLB* alone) or
-a fixed period serves such a run. A HIP build measures no device time, so
-there the device loads are only those the objects declare
-(``setObjGPUTime``), and without any the trigger never fires. The loads are sampled through ``AtSyncSample()``, which an
+a fixed period serves such a run. Where device time is not measured (a
+HIP build without rocprofiler-sdk, or ``CHARM_LB_GPU_MEASURE=0``), the
+device loads are only those the objects declare (``setObjGPUTime``), and
+without any the trigger never fires. The loads are sampled through ``AtSyncSample()``, which an
 element calls every few iterations; every element calls
 ``AtSyncStart()``/``AtSyncWait()`` every iteration, and once an
 imbalance is seen all elements join the step at the same iteration,

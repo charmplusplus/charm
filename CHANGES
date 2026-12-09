@@ -134,6 +134,15 @@ Runtime (reconverse):
   CkDyn's persistent device buffers run on the channels' transport.
   Manual: "GPU Channels".
 
+- Per-object GPU time on HIP builds (#4431): the GPU-aware balancers
+  (GreedyRefineCentralGPULB, the device dimension of MetisLB and the
+  greedy balancers, MetaBalancer's GPU trigger) now see measured
+  device loads on AMD GPUs, from rocprofiler-sdk kernel-dispatch
+  tracing (ROCm 6.2 or later; the build finds it in ROCM_PATH and
+  links it into applications). CUDA keeps CUPTI. CHARM_LB_GPU_MEASURE=0
+  turns the measurement off on either vendor; loads declared with
+  setObjGPUTime still win. Test: tests/charm++/cuda/gpuload.
+
 - HAPI reports completions per stream: a callback given to
   hapiAddCallback runs once its own stream's work completes, no
   longer after every callback added before it on any stream, so
