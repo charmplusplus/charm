@@ -204,6 +204,7 @@ static inline void ckResumeFromSync(CkMigratable* el)
 #if CMK_GPU
   CkDeviceChargeScope charge(el->getCkLocRec());
 #endif
+  if (el->getCkLocRec() != nullptr && el->getCkLocRec()->persistent != nullptr) CkPersistentResumeFromSync(el);
   el->ResumeFromSync();
 }
 
@@ -1769,6 +1770,7 @@ void CkMigratable::commonInit(void)
   prev_load = 0.0;
   can_reset = false;
   lbStepPending = false;
+  lbJoinWaited = false;
   waitParked = false;
   lbWaitEpoch = 0;
   lbResumedEpoch = -1;
@@ -1850,6 +1852,7 @@ void CkMigratable::pup(PUP::er& p)
     // able to finish that wait -- see lbCheckWaitRelease. Not checkpointed, for
     // the same reason the barrier epoch is not: it describes a step in flight.
     p | lbStepPending;
+    p | lbJoinWaited;
     p | waitParked;
     p | lbWaitEpoch;
     p | lbResumedEpoch;
@@ -2364,6 +2367,7 @@ CkMigratable::AtSyncStatus CkMigratable::lbStart(int waitForMigration, bool spli
     // reaches it. So this half only records where the element is, never joins,
     // and the element is stopped until that decision arrives.
     myRec->AsyncMigrate(!waitForMigration);
+    lbJoinWaited = waitForMigration != 0;  // for the join in metaLBCallLB
     if (waitForMigration) ReadyMigrate(true);
     ckFinishConstruction();
     recordLBSizes();
@@ -2412,6 +2416,7 @@ void CkMigratable::lbJoinStep(int waitForMigration)
 {
   if (_lb_args.metaLbOn()) lbStepSeen = CkpvAccess(_lbStepRequested);
   myRec->AsyncMigrate(!waitForMigration);
+  lbJoinWaited = waitForMigration != 0;
   // Migratable straight away, in both modes. An element that keeps running
   // under +LBAsync can still be moved at any entry-method boundary, because
   // making its own state safe to pack is its pup's job: only the application
@@ -2478,8 +2483,9 @@ void CkMigratable::AtSyncWait()
 // call it back. Nothing holds a destination's resume for an asynchronous
 // arrival (AtSync(0), AtSyncStart(0)), with or without +LBAsync, and under
 // +LBAsync nothing holds it for any arrival on a PE whose own share of the step
-// is done. Every PE resumes each step once, in every mode -- under
-// +LBSyncResume (which +LBAsync forces) from one global reduction, otherwise
+// is done. Every PE resumes each step once, in every mode -- at a step resumed
+// together (+LBSyncResume, which +LBAsync forces, or a step that may migrate an
+// owner whose targets other objects hold) from one global reduction, otherwise
 // each PE when its share is done -- so LBManager::resumeEpoch() counts the same
 // steps on every PE, and comparing the destination's against the one the
 // element joined at settles it.
@@ -2550,8 +2556,8 @@ void CkMigratable::ResumeFromSyncHelper()
   // destructor then finds no stale index to retire
   // (AdjustCountForDeadContributor).
   if (_lb_args.metaLbOn()) clearMetaLBData();
-  // A move this step ordered is still waiting for the element's device-channel
-  // work. Handed back here, the element would run on, and could join the next
+  // A move this step ordered is still waiting for the element's migration
+  // holds. Handed back here, the element would run on, and could join the next
   // step, before a move made for a stopped element left. It stays joined and is
   // handed back where it lands: by that PE's resume, or on arrival if that PE
   // has resumed (lbCheckWaitRelease). An AtSync(0) move is the element's own
@@ -2667,7 +2673,12 @@ CkLocRec::~CkLocRec()
   if (deletedMarker != NULL)
     *deletedMarker = true;
   if (persistent != nullptr) CkPersistentRecGone(this);
+  // a deferred migration that will now never be made (no resume message was
+  // posted for it) is no longer in progress for a disk checkpoint
+  if (pendingMigrateTo != -1) CkMigrationFinished();
 #if CMK_LBDB_ON
+  // an arrival still held for acknowledgements: the balancer counts it
+  if (arrivalReportHeld) reportHeldArrival();
   // A move a balancer ordered that will now never be made (emigrate consumes
   // the order): retired in its step's ledger, or its destination is told to
   // stop waiting for it, as for an element that died before the decision
@@ -2678,6 +2689,41 @@ CkLocRec::~CkLocRec()
   lbmgr->UnregisterObj(ldHandle);
 #endif
 }
+// An arrival held for the persistent family (CkArrayElementMigrateMessage::
+// persistentArrival) goes to the balancer, and its move ledger's ack to the
+// source, as immigrate does for any other.
+void CkLocRec::reportHeldArrival()
+{
+  if (CkHeldArrival* h = takeHeldArrival())
+  {
+    h->report();
+    delete h;
+  }
+}
+CkHeldArrival* CkLocRec::takeHeldArrival()
+{
+  if (!arrivalReportHeld) return nullptr;
+  arrivalReportHeld = false;
+  auto* h = new CkHeldArrival;
+#if CMK_LBDB_ON
+  h->lbmgr = lbmgr;
+#endif
+  h->locMgr = myLocMgr->ckGetGroupID().idx;
+  h->id = id;
+  h->ledgerSrcPe = heldLedgerSrcPe;
+  h->ledgerStep = heldLedgerStep;
+  heldLedgerSrcPe = -1;
+  return h;
+}
+// LBManager::Migrated does not read the object's handle, which may be gone.
+void CkHeldArrival::report()
+{
+#if CMK_LBDB_ON
+  lbmgr->Migrated(LDObjHandle(), true);
+  if (ledgerSrcPe >= 0) CProxy_LBManager(_lbmgr)[ledgerSrcPe].ledgerRetire(locMgr, id, ledgerStep);
+#endif
+}
+
 #if CMK_LBDB_ON
 void CkLocRec::dropOrderedMove(const char* why)
 {
@@ -2702,10 +2748,9 @@ void CkLocRec::migrateMe(int toPe)  // Leaving this processor
   myLocMgr->emigrate(this, toPe);
 }
 
-#if CMK_GPU
-// A move deferred because of device-channel work, driven again once the work
-// is done (CkLocRec::noteChannelWorkDone).
-struct ChannelMigrateKickMsg
+// A migration deferred by migration holds, driven again once the last hold is
+// released (CkLocRec::noteMigrationRelease).
+struct MigrateResumeMsg
 {
   char header[CmiMsgHeaderSizeBytes];
   CkGroupID mgrGid;
@@ -2713,16 +2758,18 @@ struct ChannelMigrateKickMsg
   CmiUInt8 life;  // the record's life at the post: a record of another life is not its
   int toPe;
 };
-int _channelMigrateKickHandlerIdx;
+int _migrateResumeHandlerIdx;
 
-extern "C" void _channelMigrateKickHandler(void* arg)
+extern "C" void _migrateResumeHandler(void* arg)
 {
-  ChannelMigrateKickMsg* m = (ChannelMigrateKickMsg*)arg;
+  MigrateResumeMsg* m = (MigrateResumeMsg*)arg;
   CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(m->mgrGid);
   CkLocRec* rec = mgr ? mgr->localRecord(m->id) : NULL;
-  // An element that migrated or died since the kick was posted makes it moot,
-  // as does a record of a later life with the same id (a destroy and
-  // re-insertion while the kick was queued).
+  // the deferral is over (deferMigration counted it), whatever comes of it
+  CkMigrationFinished();
+  // An element that migrated or died since the message was posted makes it
+  // moot, as does a record of a later life with the same id (a destroy and
+  // re-insertion while the message was queued).
   if (rec != NULL && rec->getLife() == m->life)
   {
     // Cleared first: the call deletes the record if the element migrates, and
@@ -2734,10 +2781,20 @@ extern "C" void _channelMigrateKickHandler(void* arg)
   QdProcess(1);  // counted when posted
 }
 
-void CkLocRec::noteChannelWorkDone()
+// A migration deferred by migration holds is counted as a migration in progress
+// for a disk checkpoint (CkStartCheckpoint waits until none is), from its first
+// deferral until the resume message runs (_migrateResumeHandler) or the record
+// dies; migrateMe's own count has finished by then (ckEmigrateCounted).
+void CkLocRec::deferMigration(int toPe)
 {
-  if (outstandingChannelWork > 0) outstandingChannelWork--;
-  if (outstandingChannelWork == 0 && pendingMigrateTo != -1)
+  if (pendingMigrateTo == -1) CkMigrationStarted();
+  pendingMigrateTo = toPe;
+}
+
+void CkLocRec::noteMigrationRelease()
+{
+  if (migrationHolds > 0) migrationHolds--;
+  if (migrationHolds == 0 && pendingMigrateTo != -1)
   {
     const int toPe = pendingMigrateTo;
     pendingMigrateTo = -1;
@@ -2745,16 +2802,16 @@ void CkLocRec::noteChannelWorkDone()
     // brought the count to zero can run inside the handler that has just
     // queued this element's notification, and migrating here would pack the
     // element before that message is delivered. Counted for quiescence
-    // detection, so that quiescence is not detected between the completion
-    // and the migration it drives.
-    ChannelMigrateKickMsg* m = (ChannelMigrateKickMsg*)CmiAlloc(sizeof(ChannelMigrateKickMsg));
+    // detection, so that quiescence is not detected between the release and
+    // the migration it resumes.
+    MigrateResumeMsg* m = (MigrateResumeMsg*)CmiAlloc(sizeof(MigrateResumeMsg));
     m->mgrGid = myLocMgr->ckGetGroupID();
     m->id = getID();
     m->life = getLife();
     m->toPe = toPe;
-    CmiSetHandler(m, _channelMigrateKickHandlerIdx);
+    CmiSetHandler(m, _migrateResumeHandlerIdx);
     QdCreate(1);
-    resumePosted = true;  // an ordered migration still waits (orderedMoveWaiting)
+    resumePosted = true;  // the ordered move still waits (orderedMoveWaiting)
     CmiPushPE(CmiMyRank(), m);
   }
 }
@@ -2766,13 +2823,14 @@ void CkLocRec::resumeDeferredMigration(int toPe)
   // waits for its next safe point, as one ordered by the load balancer does.
   if (!readyMigrate)
   {
-    // Channel work posted since the kick (a sender that resolved meanwhile was
-    // closed again from CkChannel::event) is waited for first, as emigrate
-    // waits, so no closing is out when the mark goes below; the last
-    // completion kicks again and the window is checked again.
-    if (outstandingChannelWork > 0)
+    // A hold raised since the resume message was posted (a sender that
+    // resolved meanwhile was closed again from CkChannel::event) is waited for
+    // first, as emigrate waits, so no closing is out when the mark goes below;
+    // the last release posts the resume message again and the window is
+    // checked again.
+    if (migrationHolds > 0)
     {
-      pendingMigrateTo = toPe;
+      deferMigration(toPe);
       return;
     }
     nextPe = toPe;
@@ -2783,14 +2841,15 @@ void CkLocRec::resumeDeferredMigration(int toPe)
     // are no longer closing for it (the next emigrate marks them again), and
     // the element, which its PE's resume skipped while the move waited
     // (orderedMoveWaiting), gets the step back if that resume has run.
+#if CMK_GPU
     CkDeviceChannelsMigrationDropped(this);
+#endif
     myLocMgr->lbCheckWaitRelease(this);
     return;
   }
 #endif
-  myLocMgr->emigrate(this, toPe);  // defers again if new channel work started meanwhile
+  myLocMgr->emigrate(this, toPe);  // defers again if a new hold was raised meanwhile
 }
-#endif
 
 #if CMK_LBDB_ON
 void CkLocRec::startTiming(int ignore_running)
@@ -2943,8 +3002,8 @@ void CkLocRec::recvMigrate(int toPe)
   lbOrderedAsync = asyncMigrate;
   lbOrderedBy = lbmgr->currentLB();
   // The one point every move a balancer orders passes through, before any
-  // deferral (the readyMigrate buffer, the +LBAsync post, device-channel
-  // work). If a step is recording its moves, enter this one in its ledger and
+  // deferral (the readyMigrate buffer, the +LBAsync post, migration
+  // holds). If a step is recording its moves, enter this one in its ledger and
   // tag the record so emigrate can tell the destination whom to ack.
   const int step = lbmgr->ledgerRecord(myLocMgr->ckGetGroupID().idx, getID(), toPe);
   if (step >= 0) lbLedgerStep = step;
@@ -3965,13 +4024,24 @@ CkLocRec* CkLocMgr::createLocal(const CkArrayIndex& idx, bool forMigration,
   return rec;
 }
 
+// An arrival's persistent-family records (CkPersistentArrived), which report a
+// held arrival once acknowledged.
+static void persistentArrived(CkLocRec* rec)
+{
+  // a held arrival (CkPersistentPack's answer) always brings an owner's record
+  CkAssert(rec->persistent != nullptr || !rec->arrivalReportHeld);
+  if (rec->persistent != nullptr) CkPersistentArrived(rec);
+}
+
 // Used to handle messages that were buffered because of active rgets in progress
 void CkLocMgr::processAfterActiveRgetsCompleted(CmiUInt8 id)
 {
   // The migration finishes now that the element's zero-copy buffers are filled
   CkMigrationFinished();
-  // Call ckJustMigrated
   CkLocRec* myLocRec = elementNrec(id);
+  // an owner's regions are complete: its origins get their access updates
+  persistentArrived(myLocRec);
+  // Call ckJustMigrated
   callMethod(myLocRec, &CkMigratable::ckJustMigrated);
   callMethod(myLocRec, &CkMigratable::lbCheckWaitRelease);
 
@@ -4141,6 +4211,19 @@ bool CkLocMgr::recoverIndex(CmiUInt8 id, CkArrayIndex& idx) const
   return ck::objid::retiredIds().find(makeID(id).getID(), idx);
 }
 
+bool CkLocMgr::homeKnowsDeleted(CmiUInt8 id) const
+{
+  // An element that lives, or migrates, has a location the home knows; one
+  // inserted elsewhere whose location has not reached the home is not known
+  // dead unless an earlier element of the index died.
+  if (elementNrec(id) != nullptr || cache->getPe(id) != -1) return false;
+  if (homeDeadIds.count(id) != 0) return true;
+  // Hashed kind: an id rebound to a newer element of its index, whose old
+  // element's death notice has not arrived yet (retireId).
+  CkArrayIndex idx;
+  return !compressor && ck::objid::retiredIds().find(makeID(id).getID(), idx);
+}
+
 #if CMK_LBDB_ON && CMK_GLOBAL_LOCATION_UPDATE
 void CkLocMgr::updateLocationFromLB(CmiUInt8 id, int pe)
 {
@@ -4269,6 +4352,7 @@ bool CkLocMgr::homeNoteLocation(const CkArrayIndex& idx, const CkLocEntry& e)
   bool stale = deadLives.count(e.life) != 0;
   if (!stale)
   {
+    homeDeadIds.erase(e.id);
     std::vector<CkLocEntry>& lives = homeLives[e.id];
     size_t i = 0;
     for (; i < lives.size() && lives[i].life != e.life; ++i) {}
@@ -4304,6 +4388,13 @@ void CkLocMgr::homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died)
         break;
       }
     if (lives.empty()) homeLives.erase(it);
+  }
+  if (homeLives.count(died.id) == 0 && homeDeadIds.insert(died.id).second &&  // no other life known
+      homeKnowsDeleted(died.id))
+  {
+    // a message held here for the id before the death was known aborts now,
+    // as one arriving after it does (handleUnknownByID)
+    for (auto& m : managers) m.second->abortDeletedHeld(died.id, idx);
   }
   homeReinstall(idx, died.id);
 }
@@ -4690,6 +4781,33 @@ static void ckNotePackSource(void* ctx, const void* src, size_t bytes, void* str
 }
 #endif
 
+// The migration to toPe is the one a load-balancing step ordered for an
+// element whose every bound element joined that step with a blocking AtSync
+// (waitForMigration), outside +LBAsync: the only migration of an element with
+// regions, counters or attachments of the persistent family. absent: the
+// arrays whose element of rec did not join the step with a blocking AtSync,
+// when that is why the migration is refused.
+bool CkLocMgr::migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& absent)
+{
+#if CMK_LBDB_ON
+  if (_lb_args.lbAsync() || !rec->isLBOrderedMigrate() || rec->lbOrderedTo != toPe) return false;
+  for (auto itr = managers.begin(); itr != managers.end(); ++itr)
+  {
+    CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
+    // AtSync(0) joins the step too, and the element keeps running
+    if (el != nullptr && (!el->AtSyncStepInFlight() || !el->AtSyncStepJoinWaited()))
+      absent.push_back(((CkGroupID)itr->first).idx);
+  }
+  // lbOrderedAsync: the record's flag, from the element that joined last
+  return absent.empty() && !rec->lbOrderedAsync;
+#else
+  (void)rec;
+  (void)toPe;
+  (void)absent;
+  return false;
+#endif
+}
+
 /// Migrate this local element away to another processor.
 void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 {
@@ -4697,22 +4815,26 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   if (toPe == CkMyPe())
     return;  // You're already there!
 
-  if (rec->persistent != nullptr) CkPersistentBeforeMigrate(rec);
+  // regions, counters and attachments migrate only at a blocking AtSync step
+  std::vector<int> absent;
+  const bool atSyncStep = rec->persistent != nullptr && migratesAtSyncStep(rec, toPe, absent);
+  if (rec->persistent != nullptr) CkPersistentBeforeMigrate(rec, atSyncStep, absent.data(), (int)absent.size());
 
 #if CMK_GPU
   // Device channels this element receives on: their senders are told the
-  // channel is closing, and each awaited acknowledgement is channel work of
-  // the element. While any is outstanding -- or a put of the element's, or a
-  // read into its buffers, is in flight -- the move waits, so nothing lands in
-  // or reads from a buffer the pack is about to free; the last completion
-  // drives it again (CkLocRec::noteChannelWorkDone).
+  // channel is closing, and each awaited acknowledgement is a migration hold
+  // of the element, as are a put of the element's and a read into its
+  // buffers in flight, so nothing lands in or reads from a buffer the pack
+  // is about to free.
   CkDeviceChannelsBeforeMigrate(rec);
-  if (rec->outstandingChannelWork > 0)
+#endif
+  // While the element has migration holds the migration waits; the last
+  // release drives it again (CkLocRec::noteMigrationRelease).
+  if (rec->migrationHolds > 0)
   {
-    rec->pendingMigrateTo = toPe;
+    rec->deferMigration(toPe);
     return;
   }
-#endif
 
   CkArrayIndex idx = rec->getIndex();
   CmiUInt8 id = rec->getID();
@@ -4793,8 +4915,9 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 
   // Let all the elements know we're leaving
   callMethod(rec, &CkMigratable::ckAboutToMigrate);
-  // a region, counter or attachment made in ckAboutToMigrate cannot go along
-  if (rec->persistent != nullptr) CkPersistentBeforeMigrate(rec);
+  // an owner's regions and counters leave their Converse objects, the
+  // element's attachments are detached; the records go in the pack
+  const bool persistentArrival = rec->persistent != nullptr && CkPersistentPack(rec, atSyncStep);
 #if CMK_MEM_CHECKPOINT
   CkMemCheckPTNoteMigration();  // a rollback is refused after a migration
 #endif
@@ -4934,6 +5057,10 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   // destructor, which runs below, does not retire the move a second time.
   msg->lbLedgerSrcPe = (rec->lbLedgerStep >= 0) ? CkMyPe() : -1;
   msg->lbLedgerStep = rec->lbLedgerStep;
+  // an owner whose origins must have its new access before the step resumes
+  // (CkPersistentPack holds it only at a blocking step the balancer ordered)
+  CkAssert(!persistentArrival || (countedArrival && !msg->asyncArrival));
+  msg->persistentArrival = persistentArrival;
   rec->lbLedgerStep = -1;
 #endif
 #if CMK_GPU
@@ -5126,8 +5253,18 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
   // Create a record for this element. The record tells the balancer of an
   // arrival it holds its barrier for; an asynchronous one is reported below,
   // once the element has registered.
-  CkLocRec* rec = createLocal(idx, true, msg->ignoreArrival || msg->asyncArrival,
+  CkLocRec* rec = createLocal(idx, true, msg->ignoreArrival || msg->asyncArrival || msg->persistentArrival,
                               false /* home told on departure */, msg->epoch, msg->life);
+#if CMK_LBDB_ON
+  // Reported once the owner's origins have acknowledged their access updates
+  // (CkPersistentArrived), with the move ledger's ack below.
+  if (msg->persistentArrival)
+  {
+    rec->arrivalReportHeld = true;
+    rec->heldLedgerSrcPe = msg->lbLedgerSrcPe;
+    rec->heldLedgerStep = msg->lbLedgerStep;
+  }
+#endif
 
   CmiAssert(CpvAccess(newZCPupGets).empty());  // Ensure that vector is empty
   // Create the new elements as we unpack the message
@@ -5185,7 +5322,7 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
     getLBMgr()->Migrated(rec->getLdHandle(), false);
   // The element is registered here: retire its entry in the source's move
   // ledger. This ack is what releases the source's share of the step's resume.
-  if (msg->lbLedgerSrcPe >= 0)
+  if (msg->lbLedgerSrcPe >= 0 && !msg->persistentArrival)
     CProxy_LBManager(_lbmgr)[msg->lbLedgerSrcPe].ledgerRetire(thisgroup.idx, msg->id,
                                                               msg->lbLedgerStep);
 #endif
@@ -5233,6 +5370,8 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
   if (!zcRgetsActive)
   {
     CkMigrationFinished();
+    // an owner's regions are complete: its origins get their access updates
+    persistentArrived(rec);
 #if CMK_GPU
     // The element's blocks were reserved with what it allocates in
     // ckJustMigrated (charged to it at its source), so the set serves these

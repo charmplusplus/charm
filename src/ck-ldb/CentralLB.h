@@ -249,6 +249,7 @@ protected:
 private:  
   int myspeed;
   int stats_msg_count;
+  bool statsSyncResume = false;  // the OR of this step's CLBStatsMsg::sync_resume
   CLBStatsMsg **statsMsgsList;
   LDStats *statsData;
   int migrates_completed;
@@ -323,6 +324,7 @@ public:
 
   std::vector<char> avail_vector;
   int next_lb;
+  bool sync_resume = false;  // LBManager::stepSyncBit
 
 public:
   CLBStatsMsg(int osz, int csz);

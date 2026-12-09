@@ -25,18 +25,22 @@ LBS += DistributedLB:-expect,improve,-tol,2.0
 LBS += MetisLB:-expect,improve,-tol,1.5
 LBS += RecBipartLB:-expect,improve,-tol,1.5
 LBS += GreedyRefineCentralGPULB:-expect,improve
+LBS += GreedyCentralLB:-expect,improve
+LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5
 LBS += TreeLB,+TreeLBFile,refineb.json:-expect,improve,-tol,1.5,-maxmig,0.5
 LBS += TreeLB,+TreeLBFile,2level.json:-expect,improve,-tol,1.5
 LBS += TreeLB,+TreeLBFile,3level.json:-expect,improve,-localfreq,2
 LBS += TreeLB,+TreeLBFile,4level.json:-expect,improve
 # The parameter search of the GPU greedy-refine balancer (concurrent mode).
 LBS += GreedyRefineCentralGPULB,+LBGreedyRefineTolerance,0:-expect,improve
+LBS += GreedyRefineCentralLB,+LBGreedyRefineTolerance,0:-expect,improve
 # Load predictor of CentralLB: stores 2 steps, builds the model, then updates
 # it. The strategy balances the predicted loads of the next step, so the load
 # is uniform, where those equal the loads the check uses.
 LBS += MetisLB,+LBPredictor,+LBPredictorDelay,2,+LBPredictorWindow,2:-expect,improve,-tol,1.5,-steps,5,-n,16,-nonmig,0,-profile,uniform
 # Summary and debug printing of CentralLB and TreeLB.
 LBS += GreedyRefineCentralGPULB,+LBPrintSummary,+LBDebug,2:-expect,improve
+LBS += GreedyRefineCentralLB,+LBPrintSummary,+LBDebug,2:-expect,improve
 LBS += GreedyLB,+LBPrintSummary,+LBDebug,2:-expect,improve
 # Several +balancer options: one balancer per step, the last one kept, or in
 # turn with +LBLoop.
@@ -68,6 +72,42 @@ ifeq ($(GPU_BUILD),)
 # and nothing else moves.
 LBS += MetisLB:-expect,improve,-tol,1.05,-maxmig,0.25,-profile,uniform,-nonmig,0,-leave,1
 endif
+# GPU builds only: -device 1 makes the loads device time (lbsweep.C), and the
+# PEs that share a GPU form a group, so with one visible GPU there is one. The
+# check holds the step, the largest group's device time or the busiest PE's
+# host time, to the tolerance over its lower bound.
+ifneq ($(GPU_BUILD),)
+LBS += GreedyCentralLB:-expect,improve,-device,1
+LBS += GreedyCentralLB:-expect,improve,-device,1,-hostshare,2
+LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-device,1
+LBS += GreedyRefineCentralLB,+LBGreedyRefineTolerance,0:-expect,improve,-device,1
+# Host time twice device time: device time still binds, but a refinement that
+# kept each object on its PE would leave PE 0's host time setting the step.
+LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-device,1,-hostshare,2
+LBS += GreedyRefineCentralLB,+LBGreedyRefineTolerance,0:-expect,improve,-device,1,-hostshare,2
+LBS += GreedyRefineCentralGPULB:-expect,improve,-device,1
+endif
+# The greedy CentralLB balancers balance host time here on every build, so
+# their lines with a PE that leaves run on GPU builds too. A non-migratable
+# element on that PE would abort them, hence -nonmig 0.
+LBS += GreedyCentralLB:-expect,improve,-nonmig,0,-leave,1
+LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-nonmig,0,-leave,1
+# Every object load 0 (-profile zero): the greedy CentralLB balancers count
+# each object as 1, and each non-migratable one as 1 of its PE's background,
+# and spread the elements by count. PE 0 starts with 3 non-migratable elements
+# and PE 1 with 1 (-nonmig 16): greedy reaches 16 elements on every PE, and
+# greedy refinement 17 on PE 0 (its target is 1.1 x 16).
+LBS += GreedyCentralLB:-expect,improve,-profile,zero,-tol,1.01
+LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-profile,zero,-tol,1.07
+# In unit-weight mode a PE's own busy time counts 0: element 6 spins 1.2 s on
+# PE 1 in step 0 (-spin checks that it reached PE 1's background); counted, it
+# would leave PE 1 one element and PE 0 three, instead of 2 on every PE.
+LBS += GreedyCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps,1,-spin,1.2,-tol,1.01
+LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps,1,-spin,1.2,-tol,1.01
+# PE backgrounds under 1 ms that differ: PE 0's non-migratable element reports
+# 10 x 2^-16 s and +LBNoBackground drops the measured part. The PE heap of
+# greedy refinement must still be ordered, or 2 elements stay on PE 0.
+LBS += GreedyRefineCentralLB,+LBNoBackground:-expect,improve,-n,4,-nonmig,4,-profile,uniform,-scale,16,-tol,1.01
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
@@ -106,6 +146,21 @@ test: lbsweep
 	$(call batched, ./lbsweep +p4 -expect improve +LBCentPE 1 +balancer GreedyRefineCentralGPULB)
 	$(call batched, ./lbsweep +p4 -expect improve -tol 1.5 +LBCentPE 1 +LBAsync +balancer MetisLB)
 	$(call batched, ./lbsweep +p4 -expect improve +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralGPULB)
+	$(call batched, ./lbsweep +p4 -expect improve +LBGreedyRefineTolerance 0 +LBCentPE 1 +balancer GreedyRefineCentralLB)
+	# The stay band of greedy refinement's parameter search scales with the
+	# loads: every load x 2^-20 must give the same migrations in every
+	# candidate of the search (+LBDebug 2 prints them, max_load cut off) and
+	# the same step 0. The loads are distinct (-profile distinct): with equal
+	# loads the sorted objects keep the order the statistics arrived in, which
+	# changes from run to run and changes the candidates.
+	$(call run, ./lbsweep +p4 -steps 1 -profile distinct -expect improve +LBNoBackground +LBGreedyRefineTolerance 0 +LBDebug 2 +balancer GreedyRefineCentralLB) > scale0.out 2>&1 || { cat scale0.out; exit 1; }
+	$(call run, ./lbsweep +p4 -steps 1 -profile distinct -scale 20 -expect improve +LBNoBackground +LBGreedyRefineTolerance 0 +LBDebug 2 +balancer GreedyRefineCentralLB) > scale20.out 2>&1 || { cat scale20.out; exit 1; }
+	grep -E '^(GreedyRefineCentralLB: candidate|lbsweep: step)' scale0.out | sed 's/, max_load .*//' > scale0.steps
+	grep -E '^(GreedyRefineCentralLB: candidate|lbsweep: step)' scale20.out | sed 's/, max_load .*//' > scale20.steps
+	cat scale0.steps scale20.steps
+	grep -q '^GreedyRefineCentralLB: candidate' scale0.steps
+	cmp scale0.steps scale20.steps
+	rm -f scale0.out scale20.out scale0.steps scale20.steps
 ifeq ($(GPU_BUILD),)
 	$(call run, ./lbsweep +p4 -expect improve -tol 1.05 -profile ramp +LBTestDevices 2 +balancer MetisLB +LBDebug 1) > groups.out 2>&1 || { cat groups.out; exit 1; }
 	cat groups.out
@@ -119,6 +174,10 @@ endif
 	$(call run, ./lbsweep +p1 -expect dummy +balancer GreedyLB)
 	$(call run, ./lbsweep +p1 -expect dummy +balancer MetisLB)
 	$(call run, ./lbsweep +p1 -expect dummy +balancer DistributedLB)
+	$(call run, ./lbsweep +p1 -expect dummy +balancer GreedyCentralLB)
+	$(call run, ./lbsweep +p1 -expect dummy +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB)
+	$(call run, ./lbsweep +p4 -n 3 -expect improve +balancer GreedyCentralLB)
+	$(call run, ./lbsweep +p4 -n 3 -nonmig 0 -expect improve +balancer GreedyRefineCentralLB)
 	rm -f lbdump.* lbsim.out
 	$(call run, ./lbsweep +p4 -expect improve -tol 1.5 +balancer MetisLB +LBDump 1 +LBDumpSteps 1 +LBDumpFile lbdump)
 	test -s lbdump.1
@@ -133,4 +192,4 @@ endif
 smptest: all
 
 clean:
-	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out
+	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out scale0.* scale20.*

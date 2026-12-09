@@ -127,6 +127,10 @@ public:
   // the element has registered.
   int lbLedgerSrcPe = -1;
   int lbLedgerStep = -1;
+  // An owner of regions and counters whose origins get access updates at its
+  // arrival: the destination reports the arrival to the balancer (and acks the
+  // ledger) only once they have acknowledged them (CkLocRec::reportHeldArrival).
+  bool persistentArrival = false;
   int length;          // Size in bytes of the packed data
   int epoch;
   CmiUInt8 life;       // the element's life tag (CkLocEntry::life)
@@ -562,6 +566,9 @@ private:
   // the life tags whose death the home has processed.
   std::unordered_map<CmiUInt8, std::vector<CkLocEntry>> homeLives;
   std::unordered_set<CmiUInt8> deadLives;
+  // The ids of elements homed here whose death the home has processed and of
+  // which it has recorded no life since (homeKnowsDeleted); never pruned.
+  std::unordered_set<CmiUInt8> homeDeadIds;
   // Record e at the home. False if the update is stale (its life is known dead, or
   // the home has seen a later location of that life): then an entry it wrote
   // earlier is cleared and it is not applied.
@@ -892,6 +899,16 @@ public:
   /// record, or an id that died or was rebound here (retiredIds; at the home that
   /// covers every element of its that ever died). Returns false when none applies.
   bool recoverIndex(CmiUInt8 id, CkArrayIndex& idx) const;
+
+  /// At the element's home: id names an element that was deleted, and the home
+  /// knows of no later element of its index, here or anywhere
+  /// (CkArray_IfNotThere_abortdeleted).
+  bool homeKnowsDeleted(CmiUInt8 id) const;
+
+  /// The migration of rec to toPe is ordered by a load-balancing step that
+  /// every element of rec joined with a blocking AtSync (ckpersistent.C);
+  /// absent gets the arrays whose element did not.
+  bool migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& absent);
 
   /// Ask the home of idx for its location by index, whether or not this PE already
   /// holds an id for it. The home buffers the request until the element exists, so

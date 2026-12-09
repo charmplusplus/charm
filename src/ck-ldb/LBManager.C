@@ -243,6 +243,9 @@ void _loadbalancerInit()
       lbNames.push_back("RefineA");
       lbNames.push_back("Hybrid");
       lbNames.push_back("MetisLB");
+      // As for MetisLB, switchLoadbalancer does nothing for these two.
+      lbNames.push_back("GreedyCentralLB");
+      lbNames.push_back("GreedyRefineCentralLB");
       if (CkMyPe() == 0)
       {
         if (CmiGetArgStringDesc(argv, "+balancer", &balancer, "Use this load balancer"))
@@ -1097,7 +1100,9 @@ void LBManager::nextLoadbalancer(int seq)
 // switch strategy
 void LBManager::switchLoadbalancer(int switchFrom, int switchTo)
 {
-  if (lbNames[switchTo] != "DistributedLB" && lbNames[switchTo] != "MetisLB")
+  // The CentralLB strategies are not TreeLB strategies.
+  if (lbNames[switchTo] != "DistributedLB" && lbNames[switchTo] != "MetisLB" &&
+      lbNames[switchTo] != "GreedyCentralLB" && lbNames[switchTo] != "GreedyRefineCentralLB")
   {
     json config;
     if (lbNames[switchTo] == "Hybrid")
@@ -1229,6 +1234,8 @@ void LBManager::ResetAdaptive()
 #endif
 }
 
+bool LBManager::stepSyncBit() { return CkPersistentStepNeedsSync(); }
+
 void LBManager::ResumeClients()
 {
 #if CMK_LBDB_ON
@@ -1243,6 +1250,9 @@ void LBManager::ResumeClients()
   // Every balancer increments the step before it resumes its clients.
   CkReportDroppedLBMoves(step() - 1);
   resume_epoch++;
+  // The step's bit (setStepSyncResume). In a step resumed together no move of
+  // the step is outstanding here: the global resume waits for every arrival.
+  step_sync_resume = false;
   if (_lb_args.metaLbOn())
   {
     if (metabalancer == NULL)

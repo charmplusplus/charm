@@ -23,7 +23,7 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # more samples than its ring has slots, and empty a PE for good, which PE 0's
 # stream must carry on without. GreedyRefineCentralGPULB is a
 # CentralLB, which counts asynchronous arrivals (TreeLB refuses them), and moves
-# objects without a GPU. +LBScatterThreshold 1 makes +LBPeerDecision (which
+# objects without a GPU; so are GreedyCentralLB and GreedyRefineCentralLB. +LBScatterThreshold 1 makes +LBPeerDecision (which
 # +LBAsync forces) scatter the decision down a tree even at 4 PEs, instead of
 # broadcasting it. DistributedLB ends its steps on the move ledger under
 # +LBSyncResume (which +LBAsync forces) and on arrival counts without it; its
@@ -97,6 +97,12 @@ test: async_arrival
 	$(call run, ./async_arrival 4 0 1 +p4 +LBTestDevices 2 +balancer MetisLB +randomized_msgq)
 	$(call batched_mixed, ./async_arrival 4 0 2 +p4 +LBCentPE 1 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call batched_mixed, ./async_arrival 4 1 2 +p4 +LBAsync +LBCentPE 1 +balancer GreedyRefineCentralGPULB +randomized_msgq)
+	$(call run, ./async_arrival 4 0 0 +p4 +balancer GreedyCentralLB +randomized_msgq)
+	$(call run, ./async_arrival 4 1 1 +p4 +LBAsync +balancer GreedyCentralLB)
+	$(call run, ./async_arrival 4 0 0 +p4 +balancer GreedyRefineCentralLB +randomized_msgq)
+	$(call run, ./async_arrival 4 1 1 +p4 +LBAsync +balancer GreedyRefineCentralLB)
+	$(call run, ./async_arrival 4 1 1 +p4 +LBAsync +LBScatterThreshold 1 +LBCentPE 1 +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB)
+	$(call batched_mixed, ./async_arrival 4 1 2 +p4 +LBAsync +LBCentPE 1 +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB +randomized_msgq)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +LBAsync +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 0 1 +p4 +balancer DistributedLB)
