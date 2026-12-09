@@ -37,7 +37,8 @@ class PatBlock : public CBase_PatBlock {
   size_t B = 0;
   std::vector<int> dest;    // slot s sends to dest[s]
   std::vector<int> source;  // piece p is filled by source[p]
-  std::vector<char> ghost[2], src[2];
+  std::vector<char> ghostBuf[2], src[2];
+  char *ghost[2] = {nullptr, nullptr};  // ghostBuf, or the region's memory (region.alloc)
   CkRegion reg[2];
   CkCounter ctr[2];
   std::vector<CkTarget> tgt[2];  // [parity][slot]
@@ -59,7 +60,7 @@ class PatBlock : public CBase_PatBlock {
   CkFuture teardownF;
 
   void check(int round) {
-    const char *g = ghost[round % 2].data();
+    const char *g = ghost[round % 2];
     for (int p = 0; p < K; p++)
       for (size_t k = 0; k < B; k++) {
         if ((unsigned char)g[p * B + k] != patByte(me, p, round, k)) mismatches++;
@@ -75,7 +76,7 @@ class PatBlock : public CBase_PatBlock {
       int to = dest[slot], at = patPieceAt(pattern, me, slot);
       if (validating)
         for (size_t k = 0; k < B; k++) piece[k] = (char)patByte(to, at, r, k);
-      if (method == PM_REGION)
+      if (isRegionMethod(method))
         CkPut(tgt[r % 2][slot], piece, B);
       else
         thisProxy[to].recv(r, at, (int)B, piece);
@@ -84,7 +85,7 @@ class PatBlock : public CBase_PatBlock {
 
   bool roundComplete(int r) {
     int p = r % 2;
-    return method == PM_REGION ? fired[p] : arrived[p] == K;
+    return isRegionMethod(method) ? fired[p] : arrived[p] == K;
   }
 
   // Ends every round that is complete and already sent from here.
@@ -92,7 +93,7 @@ class PatBlock : public CBase_PatBlock {
     while (ended < sent && roundComplete(ended + 1)) {
       int r = ++ended, p = r % 2;
       if (validating) check(r);
-      if (method == PM_REGION) {
+      if (isRegionMethod(method)) {
         fired[p] = false;
         ctr[p].rearm(K);
       } else {
@@ -138,20 +139,27 @@ class PatBlock : public CBase_PatBlock {
     int n = CkNumPes();
     dest = patPartners(pattern, me, n, g);
     K = (int)dest.size();
-    source.assign(K, -1);
-    // Piece p of this element is filled by the partner whose slot names it.
-    for (int slot = 0; slot < K; slot++) {
-      if (pattern == P_HALO3D) source[slot ^ 1] = dest[slot];  // the -x neighbor fills piece -x
-      else source[slot] = slot;
-    }
+    // Piece p is filled by dest[p]: halo3d's -x neighbor fills piece -x with
+    // its +x face; transpose's element p fills piece p.
+    source = dest;
     for (int p = 0; p < 2; p++) {
-      ghost[p].assign(K * B, 0);
+      ghostBuf[p].clear();
+      if (method != PM_REGION_ALLOC) {
+        ghostBuf[p].assign(K * B, 0);
+        ghost[p] = ghostBuf[p].data();
+      }
       src[p].assign(K * B, 0);
       tgt[p].assign(K, CkTarget());
       arrived[p] = 0;
       fired[p] = false;
-      if (method == PM_REGION) {
-        reg[p] = CkRegion(ghost[p].data(), K * B);
+      if (isRegionMethod(method)) {
+        if (method == PM_REGION_ALLOC) {
+          reg[p] = CkRegion::alloc(K * B);
+          ghost[p] = (char *)reg[p].data();
+          memset(ghost[p], 0, K * B);
+        } else {
+          reg[p] = CkRegion(ghost[p], K * B);
+        }
         for (int q = 0; q < K; q++) reg[p].addPiece(q * B, B);
         int ep = p == 0 ? CkIndex_PatBlock::action0(NULL) : CkIndex_PatBlock::action1(NULL);
         ctr[p] = CkCounter(K, CkCallback(ep, thisProxy[thisIndex]));
@@ -164,7 +172,7 @@ class PatBlock : public CBase_PatBlock {
 
   // Each piece's target to the partner that fills it (region); a barrier otherwise.
   void exchange(CkFuture f) {
-    if (method != PM_REGION) {
+    if (!isRegionMethod(method)) {
       contribute(CkCallback(f));
       return;
     }
@@ -206,7 +214,7 @@ class PatBlock : public CBase_PatBlock {
     if (n != (int)B || piece < 0 || piece >= K || round < ended + 1 || round > ended + 2)
       CkAbort("commbench %s marshal: element %d: piece %d of round %d, %d bytes (ended %d)\n",
               kPatternName[pattern], me, piece, round, n, ended);
-    memcpy(ghost[round % 2].data() + piece * B, d, B);
+    memcpy(ghost[round % 2] + piece * B, d, B);
     arrived[round % 2]++;
     progress();
   }
@@ -216,7 +224,7 @@ class PatBlock : public CBase_PatBlock {
 
   void teardown(CkFuture f) {
     teardownF = f;
-    if (method != PM_REGION) {
+    if (!isRegionMethod(method)) {
       contribute(CkCallback(teardownF));
       return;
     }

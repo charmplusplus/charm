@@ -44,7 +44,8 @@ const char *const kUsage =
     "  sizes accept k and m suffixes (powers of 1024).\n"
     "  --deliver user: received data must end in the receiver's own buffer;\n"
     "  --source user: sent data starts in the sender's own buffer.\n"
-    "  --pattern halo3d|transpose: one array element per PE; methods marshal region;\n"
+    "  --pattern halo3d|transpose: one array element per PE; methods marshal region\n"
+    "            region.alloc;\n"
     "            sizes are bytes per piece (per face, per pair); --entities, --pairs,\n"
     "            --deliver and --source do not apply.\n";
 
@@ -354,7 +355,7 @@ class Driver : public CBase_Driver {
       bool hit = false;
       for (int m = 0; m < PM_COUNT; m++)
         if (t == "all" || t == kPatMethodName[m]) on[m] = hit = true;
-      if (!hit) usageError("unknown pattern method '%s' (marshal, region)", t.c_str());
+      if (!hit) usageError("unknown pattern method '%s' (marshal, region, region.alloc)", t.c_str());
     }
     return on;
   }

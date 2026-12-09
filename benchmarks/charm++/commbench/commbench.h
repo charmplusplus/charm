@@ -216,9 +216,12 @@ void registerHandlerSide(Side *s);
 // element, itself included.
 enum Pattern { P_LAT, P_HALO3D, P_TRANSPOSE };
 // Pattern methods: marshal (an entry method per piece, counted by hand,
-// copied into the ghost buffer) and region (CkPut into the owner's CkRegion,
-// a CkCounter per round).
-enum PatMethod { PM_MARSHAL, PM_REGION, PM_COUNT };
+// copied into the ghost buffer), region (CkPut into the owner's CkRegion over
+// the element's own buffer, a CkCounter per round) and region.alloc (the same
+// with the region's memory from CkRegion::alloc, which host peers reach
+// through the shared region arena under +ipc).
+enum PatMethod { PM_MARSHAL, PM_REGION, PM_REGION_ALLOC, PM_COUNT };
+inline bool isRegionMethod(int m) { return m == PM_REGION || m == PM_REGION_ALLOC; }
 extern const char *const kPatternName[3];
 extern const char *const kPatMethodName[PM_COUNT];
 

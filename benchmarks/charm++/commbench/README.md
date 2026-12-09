@@ -198,12 +198,20 @@ piece.
 - `transpose`: every element sends a piece to every element, itself
   included, K = number of PEs (an FFT transpose with one pencil per PE).
 
-Methods (`--methods marshal,region`, default both):
+Methods (`--methods marshal,region,region.alloc`, default all three):
 
 | method | one piece | the round ends when |
 |---|---|---|
 | `marshal` | `entry recv(int round, int piece, int n, char d[n])`; the receiver copies `d` into its ghost buffer | the element has counted K arrivals of the round |
-| `region` | `CkPut` through a `CkTarget` of the owner's piece; the ghost buffer is a `CkRegion` with one piece per partner | the owner's `CkCounter` of K runs its action (an entry method, inline) |
+| `region` | `CkPut` through a `CkTarget` of the owner's piece; the ghost buffer is a `CkRegion` over the element's own memory, with one piece per partner | the owner's `CkCounter` of K runs its action (an entry method, inline) |
+| `region.alloc` | as `region`, with the region's memory from `CkRegion::alloc` | as `region` |
+
+Which path a put takes to a process on the same host depends on the memory
+and the launch: with `+ipc`, a put into `CkRegion::alloc` memory is a copy
+into the shared region arena, and a put into the element's own memory is a
+copy through an xpmem attachment where the IPC pool uses xpmem; otherwise it
+goes through the network (put with signal). `+region_verbose` prints the
+path of each kind once.
 
 Both methods keep two ghost buffers, two source buffers and (for `region`)
 two regions and two counters, chosen by round parity: an element sends round

@@ -5,7 +5,7 @@
 #include "commbench.h"
 
 const char *const kPatternName[3] = {"lat", "halo3d", "transpose"};
-const char *const kPatMethodName[PM_COUNT] = {"marshal", "region"};
+const char *const kPatMethodName[PM_COUNT] = {"marshal", "region", "region.alloc"};
 
 void haloGrid(int n, int g[3]) {
   int best = -1;
