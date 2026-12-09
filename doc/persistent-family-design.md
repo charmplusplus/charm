@@ -1,9 +1,10 @@
 # The persistent family: regions, counters and put (design, 2026-11-16)
 
 Status: a design for discussion. Implemented: the Converse regions and counters of phases 1-3
-(reconverse#342, #343 and #351; section 15), and `CkChannel` for device memory (#4312), which carries
-the migration protocol that 10.3 adapts. Phase 4, the Charm++ API, is planned (15). The rest would
-follow the later phases of section 15.
+(reconverse#342, #343 and #351; section 15), `CkChannel` for device memory (#4312), whose migration
+protocol 10.3.1 adapts, and, of phase 4, the Charm++ API for owners that do not migrate (milestone M1,
+charm#4391) and migration at load-balancing steps (milestone M2a, implemented, PR pending; 10.3). The
+rest would follow the later phases of section 15.
 
 Revised 2026-11-18, after a first read: an origin now holds one target (a piece and a counter,
 3.1) instead of three handles; the counter is a 32-bit word (5.1); 12.1 separates `nocopy` (the
@@ -97,6 +98,20 @@ regions or counters aborts, destroying a whole array detaches its elements' targ
 their owners, and the origin's final reply at its deletion is removed (3.3, 10.1, 10.2, 10.5, 11; open
 question 13 answered).
 
+Revised 2026-12-08 (second), to match milestone M2a and the decisions since: in phase 4 an element that
+owns regions or counters, or holds targets, migrates only at a load-balancing step joined with a
+blocking `AtSync`, quiet there, which the runtime checks; any other migration requires a teardown
+first; origins get the owner's access update before the step's `ResumeFromSync`, which is synchronized
+automatically for a step that involves such an owner (Q34). Migration at any time, the close, staging
+and wait protocol, is kept as a later option, milestone M2b (W4, 10.3, new 10.3.1; open question 5
+answered). After a rescale every target is stale: the first deliverable requires a teardown, and later
+the access-update machinery rewrites the origins' access (10.3; open question 6 answered, Q35). Also: a
+queued action on the owner's PE is dropped if its counter was destroyed (4.2, Q25); the opt-in
+dead-contents rule, `CkRegion::SkipDeadContents` (10.3, Q27); a `.local` counter's destroy waits for its
+transfers (10.2); the deletion rule's limits and group and chare origins (10.2); the `CkTarget` size
+(3.2, C.7.1, C.11); measured migration and *put* costs (10.3); and the status of phases, milestones and
+open question 14 (3.2, 3.3, 10.2, 11, 14, 15, 16, Appendices C and D).
+
 ## In brief: the calls added, kept and removed
 
 The receiver, called the **owner**, registers a buffer once (a **region**) and an atomic count with an
@@ -105,8 +120,9 @@ its data goes to, and the counter its data counts toward. An origin's *put* land
 with no copy, no handshake and no message, and *decrements* the counter; when the count reaches zero, the
 owner's callback runs, once. The code is the same whether origin and owner share a PE, a process, a host,
 or nothing. The Converse calls below are implemented for contiguous host memory, except variable-size
-pieces (phases 1-3, section 15). Of the Charm++ calls, only `CkChannel` (device memory), `CkPut`
-through a channel, `CkPutOpts` and `CkMem` are implemented (#4312); the rest comes with phase 4.
+pieces (phases 1-3, section 15). The Charm++ calls are implemented for host memory by phase 4's
+milestone M1 (charm#4391), with migration at load-balancing steps in milestone M2a (PR pending; 10.3),
+and `CkChannel` for device memory by #4312; device regions come with phase 6.
 
 **Added, Charm++** (sections 3.3, 4 and 7):
 
@@ -222,12 +238,14 @@ collective operations; fault tolerance; pointer-based data (it stays with messag
   may cost round trips; a round may not.
 - **W3 targets travel in ordinary messages.** A target is a small value that can be PUP'd into any entry
   method. Setup needs no special protocol beyond that.
-- **W4 the runtime holds *puts* to an owner that migrates.** Before an owner migrates, each of its origin
-  objects replies to a close, and a *put* made during the migration is staged, its source released at
-  once: for host memory it travels to the owner as a message carrying the data, for device memory the
-  owner reads it from a staging buffer where its announcement finds the owner (10.3). This holds at load
-  balancing and at any other time, and the application exchanges nothing again. Restart after a disk
-  checkpoint, and a change of partners, remain the application's to handle (10.3).
+- **W4 regions, counters and targets migrate at load-balancing steps.** An owner or origin element
+  migrates with them at a load-balancing step joined with a blocking `AtSync`, where it is quiet (no
+  transfer in flight, every *fired* round's action run, no use of its targets until `ResumeFromSync`);
+  the runtime checks this, sends each origin the owner's new access, and the application exchanges
+  nothing again (10.3). Any other migration requires the application to tear down first. Holding
+  *puts* to an owner that migrates at any time, by closing and staging, is a later option (milestone
+  M2b, 10.3.1). Restart after a disk checkpoint, a rescale, and a change of partners remain the
+  application's to handle (10.3).
 - **W5 strided arrays use layout descriptors; PUP-style packing is for pointer-based data**.
   Variable-size contributions are a special case to support (section 4.6).
 - **W6 the counter of G2 is one atomic 32-bit word** that origins in every locality update (section
@@ -416,13 +434,15 @@ A target is a fixed-size POD: the region's identity, owner and remote keys, the 
 its layout, and the counter's owner and table index. It carries only its own piece, so a region may
 have any number of pieces, and an origin never receives the descriptions of other origins'
 pieces. Phase 3's `CmiTarget` was 160 bytes, and phase 3 took its last spare word (`reserved0`, now
-`ownerPid`). Reconverse#361 (R, 15) grew it to 256 bytes (charm's reconverse pin still has 160 until
-its next bump): a 64-byte field for the device
+`ownerPid`). Reconverse#361 (R, 15) grew it to 256 bytes (in charm's reconverse pin since #4406): a
+64-byte field for the device
 handle that phase 6 needs (a CUDA or HIP IPC handle is 64 bytes), an 8-byte offset of the region within
 the allocation that handle maps, and 24 reserved bytes. A target travels once per origin at setup and
-once per migration of its owner, so the size costs nothing per *put*. In Charm++, `CkTarget` will also
-name its owner object and its origin object, and hold a pointer to the origin object's record of the
-target, which holds its Converse attachment (3.3); PUP will not pack the pointer.
+once per migration of its owner, so the size costs nothing per *put*. In Charm++, `CkTarget` also
+names its owner object and its origin object (40 bytes each), the region, piece and counter ids, the
+owner's epoch and flags, and holds a pointer to the origin object's record of the target, which holds
+its Converse attachment (3.3); PUP does not pack the pointer. It is 368 bytes in memory and packs to
+356 on a 64-bit build.
 
 ### 3.3 Charm++ API (C++)
 
@@ -482,13 +502,13 @@ CkPut(t, src, bytes, CkPutOpts().local(&localCounter).stream(stream));
 `.srcLayout(l)` for a strided source (7.1), `.local(&c)` for source completion (4.5) and `.stream(s)` for
 device data. `CkChannel` (#4312) has `.stream(s)` and two of its own: `.done(cb)`, a callback when the
 source may be reused (the one-*put* form of `.local(&c)`), and `.tag(n)`, a value its event carries;
-phase 4 will accept `.done(cb)` for targets too. It is a chain of setters rather than designated
+milestone M1 accepts `.done(cb)` for targets too. It is a chain of setters rather than designated
 initializers, which need C++20 (user code is compiled as C++17 since #4306). `CkGet` takes the same
-options. Today `CkMem` and `CkPutOpts` are declared in `ckdevicechannel.h`, which only CUDA and HIP
-builds include (through `ckrdmadevice.h`); phase 4 will move them to a header that every build
-includes. `CkPut`, `CkGet` and `CkSignal` will return nothing and abort on misuse (11).
+options. `CkMem` and `CkPutOpts` are declared in `ckpersistent.h`, which every build includes and
+`ckdevicechannel.h` includes (M1). `CkPut`, `CkGet` and `CkSignal` return nothing and abort on misuse
+(11).
 
-**Origins.** Phase 4 will make each target for one origin object. The owner names it when it makes the
+**Origins.** Phase 4 makes each target for one origin object (M1). The owner names it when it makes the
 target, and only that object may use the target; copies of it inside that object are fine:
 - `r.target(piece, c, origin)`: a piece, counted by `c`;
 - `r.target(c, origin)`: the whole region, counted by `c`;
@@ -497,28 +517,28 @@ target, and only that object may use the target; copies of it inside that object
 - `r.target(origin)`: the simple form's whole region and its own counter.
 
 `origin` is a `CkOrigin`, made from a proxy that names one object: an array element proxy, a group
-element proxy (`proxy[pe]`, one branch), or a singleton chare's proxy. Phase 4 will have no nodegroup
-origins, and `target()` will abort for one: a nodegroup branch's entry methods can run on several PEs
-at once, so its close or detach (10.2, 10.3) could run while a *put* into the region runs on another PE.
+element proxy (`proxy[pe]`, one branch), or a singleton chare's proxy. Phase 4 has no nodegroup
+origins, and `target()` aborts for one: a nodegroup branch's entry methods can run on several PEs
+at once, so its detach or access update (10.2, 10.3) could run while a *put* into the region runs on another PE.
 A nodegroup may still own regions and counters. Using a target from another object is a program error,
 checked once per copy of the target, at its first use, in every build; later transfers compare nothing.
-Because a target cannot be handed on, the owner will know its origin objects without any message. It
-will keep a list of them (object ids, not processes) and reach each through the location manager,
+Because a target cannot be handed on, the owner knows its origin objects without any message. It
+keeps a list of them (object ids, not processes) and reaches each through the location manager,
 wherever the object is, as `CkChannel` reaches its sender.
 
-**Attaching.** The first *put*, *get* or *signal* through a copy of a target will check the origin, then
-find the origin object's record of that target, which the object's copies of it share. If the object
-holds no attachment for it yet, it will *attach* with Converse's `CmiAttachTarget` (10.1), which today
+**Attaching.** The first *put*, *get* or *signal* through a copy of a target checks the origin, then
+finds the origin object's record of that target, which the object's copies of it share. If the object
+holds no attachment for it yet, it *attaches* with Converse's `CmiAttachTarget` (10.1), which today
 records the remote keys, maps the owner's memory when the owner is on the same host, and sends the
 process's one-way registration to the owner when the process has none for that region or counter. The
-*put* will be issued at once; nothing waits for the owner, and setup costs no message beyond that
-registration. PUP will not pack the pointer to the record, so a copy unpacked from a message or after a
+*put* is issued at once; nothing waits for the owner, and setup costs no message beyond that
+registration. PUP does not pack the pointer to the record, so a copy unpacked from a message or after a
 migration runs the first use again and finds the record.
 
 There is no detach call in Charm++. When the owner destroys the region with `r.destroy(cb)`, the runtime
-will send each of its origin objects a detach, and each will detach its attachments (10.2). The process's
+sends each of its origin objects a detach, and each detaches its attachments (10.2). The process's
 registration and mapping are shared by its objects that use the region, and Converse ends them when the
-process's last attachment to it goes. So a process will stay attached while one of its objects holds an
+process's last attachment to it goes. So a process stays attached while one of its objects holds an
 attachment: until the owner destroys the region, or those objects migrate away or their array is
 destroyed whole. Deleting a single element that holds targets of live regions or counters aborts
 (10.2; open question 13).
@@ -566,7 +586,12 @@ has a weight k: 1 for a *put*, k for a batch of k same-host device *puts* (8.2).
   for the last round's action to have started, not only for its *firing*. In Charm++ the action is the
   callback's entry method, and for the application it has started when that entry method has begun.
   The counter's handler queues the action's message for a counter with a priority, or for an object on
-  another PE, and a destroy called while that message is queued does not cancel it (milestone M1).
+  another PE. A destroy called while that message is queued does not cancel it in milestone M1, so the
+  action can run after the destroy's callback. Decided (Kale, 2026-12-08, Q25; not built yet): a queued
+  action for an object on the owner's PE is dropped at its delivery if its counter has been destroyed,
+  by one local check of the counter id and round that the message carries. An action queued for an
+  object on another PE keeps the rule above: it can run after the destroy's callback, and for the
+  application it has started when its entry method has begun.
 - **Automatic re-arm** is opt-in for each counter: the flag `CMI_COUNTER_AUTO_REARM` in
   `CmiCounterCreate` (C++ `CkCounter::AutoRearm`). It is not a build option; counters with and without
   it coexist. The runtime *re-arms* the counter just before running its action. It is safe only when both hold:
@@ -656,9 +681,11 @@ what the Post API's delayed post does for messages (13).
   QD could finish in between, before an action that may start new work. A local counter without an
   action adds nothing.
 - **Gets.** A *get* is created at issue and processed at its completion, both on the reader.
-- **Charm++'s own messages** (phase 4). The detaches, closes, replies, access updates and staged
-  transfers of 10.2-10.3 will be counted as any message. A detach callback pending at an origin will be
-  counted from the detach call until it has sent its reply, since Converse does not count it.
+- **Charm++'s own messages** (phase 4). The detaches, replies, access updates and acknowledgements of
+  10.2-10.3 (and M2b's closes and staged transfers, 10.3.1) are counted as any message. A detach
+  callback pending at an origin is counted from the detach call until it has sent its reply, since
+  Converse does not count it. A counter's migration at a step carries no contribution (10.3), so it
+  adds nothing.
 
 SpECTRE, Enzo-E and ChaNGa start phases with `CkStartQD` or `CkWaitQD` (section 17), so this is required
 before any of them adopts *puts*.
@@ -697,7 +724,8 @@ message: it lands when it arrives, whatever the owner is executing.
    - The producer issues its next *put* only after its credit counter *fires*. Until then it keeps the data
      itself. `CkChannel` (section 13) does this queuing for the application.
    - While the consumer migrates, the producer does not wait for the credit: a *put* through a target
-     whose owner is migrating is staged without a credit (10.3, step 4). Applying it at the owner (for
+     whose owner is migrating is staged without a credit (`CkChannel`, and for regions the later option
+     of 10.3.1, step 4; at an M2a step no *put* is made while the consumer migrates, 10.3). Applying it at the owner (for
      device memory, the owner's read of it) takes the buffer as a direct *put* would, and the credit is
      debited when that completes, so the two pair off. `CkChannel` does this (`onStagedDone`), and it
      keeps the credit and the migration off the producer's critical path.
@@ -1059,7 +1087,7 @@ across hosts, only when an application needs them.
   stream within one entry method batched into one copy operation. Same host: a copy through a CUDA/HIP
   IPC mapping opened once per process, with credits and arrival notes in shared memory. Other hosts, or
   where the IPC handle does not open: the sender announces the *put* and the receiver reads it with RDMA.
-  Migration of either side needs no new exchange (10.3). The *put* waits for the producing stream without
+  Migration of either side needs no new exchange (10.3.1). The *put* waits for the producing stream without
   blocking the PE.
 - HAPI reports completions per stream (#4315): a callback runs once its own stream's work completes, and
   a completion is detected by a pinned flag (the default on CUDA) or an event query (the default on
@@ -1213,9 +1241,9 @@ the same id-block code would serve them.
   In Converse the origin calls `CmiAttachTarget`. The registration is one-way: the origin may *put* at
   once, before the owner has received it. So the owner's process does not always know every process
   that can *put* into its region, since a registration can still be on its way (the last bullet below).
-  In Charm++ the origin object's first `CkPut`, `CkGet` or `CkSignal` through a target will do it (3.3).
+  In Charm++ the origin object's first `CkPut`, `CkGet` or `CkSignal` through a target does it (3.3).
   There the owner object knows its origin objects, because it made each target for one of them, and
-  teardown and migration will address those objects, not processes (10.2, 10.3). That is one
+  teardown and migration address those objects, not processes (10.2, 10.3). That is one
   registration per attached process per region at setup, which W2 allows.
 - **No reliance on message order** (Appendix A.4.4). Registration and detach notice are separate messages
   and may arrive in either order. The owner keeps, per region and per attached process, a balance:
@@ -1235,15 +1263,15 @@ the same id-block code would serve them.
     *fired*. There a registration can still be on its way when the destroy completes, since no message
     order is guaranteed, and a *put* can land after the memory is freed (review of reconverse#343),
     unless the origins tell the owner they are done from the detach's completion callback (10.2). In
-    Charm++ the runtime will do that for every origin object (10.2), so the gap does not arise there.
+    Charm++ the runtime does that for every origin object (10.2), so the gap does not arise there.
 - **Sharing.** Attachments are kept per process, keyed by (owner process, region id, generation), so the
   targets of one region used in one process share one registration and one mapping. In Converse each
   `CmiAttachTarget` returns a counted reference, and the last `CmiDetachTarget` in the process *detaches*
-  it. In Charm++ each origin object will hold its own reference per target, shared by its copies of the
+  it. In Charm++ each origin object holds its own reference per target, shared by its copies of the
   target, until the owner destroys the region or the object migrates away or its array is destroyed
   whole (10.2).
 - **Batch forms.** `CmiAttachTargets` and `CmiDetachTargets` take a whole neighbor set and send one
-  message per owner process. A rebuild after AMR touches every neighbor at once. Charm++ will need no
+  message per owner process. A rebuild after AMR touches every neighbor at once. Charm++ needs no
   batch form: an origin object *attaches* at its first use, and Converse sends one registration per
   process and region.
 
@@ -1262,7 +1290,7 @@ the same id-block code would serve them.
    destroys once it has every origin's message. The same holds for a counter destroyed before its last
    round *fired*. The callback costs one reply message per origin process at teardown, and nothing when
    it is not used; no *put* pays for it.
-   In Charm++ the runtime will make that round trip itself, for every origin object (step 2), so the
+   In Charm++ the runtime makes that round trip itself, for every origin object (step 2), so the
    program sends no message for it. The application calls destroy once no origin will transfer again
    through the region's targets, which its logic knows, with or without a counter; *gets* in flight are
    covered. Waiting for the last round's action then serves only the action: call destroy after it has
@@ -1274,35 +1302,51 @@ the same id-block code would serve them.
    possible.
    - In Converse each origin calls `CmiDetachTarget` (or the batch form) for each of its references; the
      last one in the process *detaches* it.
-   - In Charm++ the owner calls `r.destroy(cb)`, and `c.destroy(cb)` for a counter. The runtime will send
+   - In Charm++ the owner calls `r.destroy(cb)`, and `c.destroy(cb)` for a counter. The runtime sends
      a detach to each origin object of the region's targets (for a counter, of its counter-only
      targets), through the location manager wherever the object is. The object stops using those
      targets, detaches its attachments with `CmiDetachTargets(a, n, done, arg)`, and from `done` (which
      runs once the owner has applied its process's detach notice) replies to the owner with the number
-     of transfers it has issued through each target and the staged transfers it sent (10.3, step 4).
+     of transfers it has issued through each target (and, under M2b, the staged transfers it sent,
+     10.3.1, step 4).
      The object counts its transfers itself, with one non-atomic increment per transfer in its record of
      the target. The count migrates with the object, so it covers transfers made from a process the
      object has since left, whose registration may still be on its way to the owner. Once every reply
      has arrived, the owner waits until what they report has landed (step 3) and calls
      `CmiRegionDestroy`. That is one detach and one reply per origin object, plus Converse's notice per
-     process; teardown is rare (W2).
+     process; teardown is rare (W2). The reply is an urgent Converse message to the owner's PE named in
+     the detach; the owner does not migrate while a destroy waits for replies (10.3).
    - **Deleting an owner** is legal. Its destructor destroys its regions and counters, which starts the
-     same teardown, with no callback. A message for a deleted owner, such as a staged transfer (10.3,
-     step 4), does not abort.
+     same teardown, with no callback. A message for a deleted owner, such as an acknowledgement of an
+     access update (10.3, step 4) or, under M2b, a staged transfer (10.3.1, step 4), does not abort.
    - **Deleting an origin element** (Kale, 2026-12-08). Deleting a single array element that holds
      targets of live regions or counters is a program error, and aborts with a message naming the
      element and the owner. For a target the element has used, it aborts at the deletion. The owner
      records a target when it makes it, but the origin learns of it only at its first use, so for a
-     target the element never used it aborts when the owner's detach or close finds the element
-     deleted at its home. An element in migration, or just inserted on another PE, is never aborted
-     on: its messages are held or forwarded as usual. The origin sends its owners no message at its
-     deletion. Rule for applications: before deleting an element, destroy every region or counter
+     target the element never used it aborts when the owner's detach or access update finds the
+     element deleted at its home. An element in migration, or just inserted on another PE, is never
+     aborted on: its messages are held or forwarded as usual. The origin sends its owners no message at
+     its deletion. Rule for applications: before deleting an element, destroy every region or counter
      whose targets went to it, or wait for their destroy callbacks.
+     - The abort happens only where the deletion can be seen. The home cannot know of the deletion of
+       an element of bound arrays whose partner lives on (the location record stays, and no death
+       reaches the home), and an owner whose process has no id for an element of an array without
+       bounds holds its message while the home holds the request for the location. In both cases
+       nothing aborts, and the owner's destroy, or its arrival at a step, waits for that element
+       forever (error-checking builds report a destroy that waits more than 10 seconds).
+     - The home cannot tell a deleted element from one inserted again at its index on another PE
+       whose location has not reached the home yet: a detach or access update that reaches the home in
+       that window aborts as for the deleted element, even for a target made for the new one.
+   - **A group branch or chare origin** sends nothing at its deletion either, and does not abort: the
+     runtime keeps its record of its targets in the PE's table after the object is deleted, as long as
+     the record holds targets, and a detach for it finds the record by the object's id and is answered
+     as if the object were alive, with its counts.
    - **Destroying a whole array** detaches all of its elements' targets. On each PE, as the array's
      destruction reaches it, the runtime detaches the Converse handles of the array's elements there,
      which waits for their transfers in flight and sends Converse's detach notices as any detach does,
-     and sends the owners no reply. An owner anywhere whose destroy or migration waits for replies from
-     origins in that array stops waiting for them once the array is gone on the owner's PE. Converse's
+     and sends the owners no reply. An owner anywhere whose destroy waits for replies from origins in
+     that array, or whose arrival at a step waits for their acknowledgements of its access update,
+     stops waiting for them once the array is gone on the owner's PE. Converse's
      own destroy still waits for every attached process it knows of to detach (10.1), so no transfer
      from such a process lands in freed memory. The exception is a process that an element left before
      its registration reached the owner: no reply counts its transfers any more, so the owner can know
@@ -1319,14 +1363,21 @@ the same id-block code would serve them.
      through targets of the region, and the owner waits until that many have reached the counter.
      The owner derives the landed count from the counter itself: the sum of N over the rounds armed,
      minus the word. No contribution pays for it. *Puts* without a counter are counted per region
-     through their QD-kind signal (5.5). This is the accounting of the migration protocol (10.3, steps
-     2-3).
-   - In Charm++ the owner will also wait until the landed counts reach what its origin objects' replies
-     report (step 2), per counter in contributions and per region in *puts* without a counter, and until
-     the staged transfers they report have been applied. Converse keeps both landed counts, and
-     reconverse#361 (R) added `CmiCounterLanded` and `CmiRegionLandedUncounted` to read them. The owner's waits then do not depend on process notices,
-     and a process's registration serves only for access: the network key and the shared-memory
-     mapping.
+     through their QD-kind signal (5.5). This is also the accounting of M2b's migration protocol (10.3.1,
+     steps 2-3).
+   - In Charm++ the owner also waits until the landed counts reach what its origin objects' replies
+     report (step 2), per counter in contributions and per region in *puts* without a counter (under
+     M2b also until the staged transfers they report have been applied). Converse keeps both landed
+     counts, and reconverse#361 (R) added `CmiCounterLanded` and `CmiRegionLandedUncounted` to read
+     them. The owner's waits then do not depend on process notices, and a process's registration serves
+     only for access: the network key and the shared-memory mapping.
+   - **Transfers that named the counter in `.local`** (source completion, 4.5) are counted in the
+     counter's landed count as contributions are, but no notice or reply reports them. So the destroy
+     of a counter named in `.local` also waits until those transfers have completed: the counter's owner,
+     the object that issues them, counts the transfers that name the counter in `.local`, and the wait compares the landed count with
+     the replies' sum plus that number. Without it the Converse destroy would run at once, and a
+     completion after it would write to the freed counter (milestone M2a; plan item (c), from Ritvik's
+     review of #4391; M1's rule that the application waits for them is removed).
    - A counter used only in targets of regions has no attachments of its own, so its destroy
      completes after the destroys of the regions it was paired with.
    - **A counter shared with another region.** The landed count is exact when the counter is paired
@@ -1372,23 +1423,209 @@ Two rules from Aditya's channels (Appendix A.4.4, A.4.8):
   waits only for the entry method that is running. On recharm this holds only for the first hop: a message
   the location manager forwards or re-sends goes without the option (open question 14). The location
   manager's own messages (`requestLocation`, `updateLocation`, `immigrate`) are expedited for this reason.
-  Phase 4 will send the messages of 10.2 and 10.3 to an array element's `[expedited]` control entry
-  method, and make an expedited message stay expedited when forwarded (open question 14); to other
-  objects they will be urgent Converse messages.
+  Phase 4 sends the detaches and access updates of 10.2 and 10.3 to an array element's `[expedited]`
+  control entry method, and an expedited message stays expedited when forwarded (M2a; open question
+  14); to other objects they are urgent Converse messages, and so are the replies and acknowledgements,
+  to the owner's PE. `CkChannel`'s control messages are urgent since #4393.
 
 ### 10.3 Migration and other events that invalidate targets
 
+Phase 4 migrates an owner with its regions and counters, and an origin with its targets, at one kind
+of point only: a load-balancing step that the element joined with a blocking `AtSync` (milestone M2a;
+Kale, 2026-12-08). At such a step the element is stopped, and the program promises that it is quiet:
+nothing of it is in flight, so the runtime does not hold *puts* to it, and the runtime checks what it
+can see. Any other migration of an element that owns live regions or counters, or holds attachments,
+requires the application to tear them down first (10.2). Migration at any time, with the protocol
+adapted from `CkChannel`'s (#4312; Appendix A.4.9) that closes the origins' direct access and stages
+their transfers, was built in milestone M2 and is kept as a possible later step, milestone M2b
+(10.3.1), not part of phase 4. Kale (2026-12-08): M2b would add little, since a migration that the
+system starts can ask the element to tear down and migrate it after its callback.
+
+Status: M2a is implemented (branch `persistent-m2a`, PR pending); the automatic synchronized resume
+of step 5 (Q34) is being added to it. The anytime protocol is on branch `persistent-m2b`.
+
+**The rule.** An array element that owns regions or counters not yet destroyed, or holds attachments
+(targets it has used since its last migration), migrates only at a load-balancing step that it joined
+with a blocking `AtSync()` (not `AtSync(0)` or `AtSyncStart(0)`, and with `+LBAsync` off), and only
+by the migration the balancer ordered for that step. Every element of its location record (bound
+arrays) must be in the step. At the step the element must be quiet:
+- no transfer of its own in flight: every *put*, *get* and *signal* it issued has completed locally,
+  and every detach callback of a target it held has run;
+- every round of its counters that has *fired* has had its action run, and no round is partly filled:
+  each counter is either *re-armed* with nothing received since, or at 0 with its round complete;
+- no destroy of its regions or counters in progress, and every transfer that named one of its counters
+  in `.local` complete;
+- no object uses its targets, or targets of its regions, from the step until the step's
+  `ResumeFromSync`.
+
+The runtime checks, when it packs the element, what it can see, and each failure aborts naming the
+element: a migration outside such a step; transfers in flight through the element's attachments
+(`CmiAttachmentInFlight`, reconverse#361) and detach callbacks pending; a destroy in progress; a round
+that has *fired* and whose action has not started (`CmiCounterActionPending`); a partly filled round;
+a `.local` transfer not complete. It cannot see an action queued for an object on another PE or with a
+priority (5.3), or a *put* without a counter still in flight from another process to the owner: those
+are the program's promise. A *put* without a counter that lands after the pack lands in the old region,
+whose memory stays until the origins' access updates detach them, and is lost; the program's rounds
+must cover such *puts*.
+
+**The protocol at a step.**
+
+1. **The check** (above), at the old PE, before the element is packed.
+2. **The owner's pack.** Each region's contents are found live or dead (Dead contents, below). The live
+   contents of a `CkRegion::alloc` region are copied for the pack. The old Converse region is
+   destroyed (`CmiRegionDestroy`; it completes once the origins' access updates have detached them,
+   step 4), and each counter's state is written and the counter ended (`CmiCounterMove`,
+   reconverse#361): its count, its N and its round number. `CmiCounterCreate` cannot express a round
+   in progress (it needs n >= 1 and starts the round at n), hence the separate calls. By the check, no
+   contribution is pending, so no landed count travels. The owner's epoch, the count of its migrations,
+   is incremented. Its records travel with it: its incarnation, its origin objects, and its region and
+   counter ids. A target's region and counter belong to one owner object, and `target()` aborts
+   otherwise, since a counter shared with another object's region would not migrate with it.
+3. **At the new home.** Each counter is made in its state (`CmiCounterCreateFrom`); a `CkRegion::alloc`
+   region is allocated again, with its contents if they travelled. For a region of user memory the
+   application calls `r.reopen(buf)` in the owner's PUP routine, after unpacking the buffer: one call
+   per region, named after `CkChannel`'s `reopen(new_dst)`, which its users call in their `pup`. A region
+   not reopened, or a region or counter whose handle was not PUP'd, aborts.
+4. **The access update.** The owner sends each of its origin objects an access update with the new
+   epoch and, per target, a new `CmiTarget` made from the new region and counter. To an array element it
+   is an `[expedited]` array message, which the location manager delivers wherever the element is and
+   which stays expedited when forwarded (open question 14); to a group branch or a chare, an urgent
+   Converse message to its PE. The origin object takes the new access when the update's epoch is newer
+   than its record's: an attached record detaches its old handle (which lets the old region's destroy
+   complete), its count of transfers restarts at 0, and it *attaches* again at its next use. It then
+   answers with an acknowledgement, an urgent Converse message to the owner's PE. A target the owner
+   makes after its migration carries the new epoch, so a copy that reaches its origin before the update
+   gives the record the new access, as the update would, and the update then finds it current.
+5. **The step's resume.** The owner's arrival is reported to the load balancer only once every origin
+   object has acknowledged its update. With a resume that waits for every PE's arrivals, no object's
+   `ResumeFromSync` runs before every origin holds the new access. That synchronized resume is turned on
+   automatically for a step that involves such an owner (Kale, 2026-12-08, Q34): each PE sets one bit
+   when it has an element that owns live regions or counters whose targets other objects hold; the bit
+   travels on the balancer's existing gathered data (CentralLB's statistics message, the reductions of
+   TreeLB and the distributed balancers), is ORed at the central or root PE and returned with the
+   decisions, and a step with the bit set resumes every PE together; other steps are unchanged. Without
+   it each PE resumes when its own share of the step is done, which an origin's PE can reach before the
+   owner's update. As built so far, a balancer that does not gather the bit (a TreeLB step that balances
+   only within subtrees, HybridBaseLB) aborts such an owner's migration unless `+LBSyncResume` is given.
+   A group branch or chare origin is not stopped by the step; the program keeps it from using the
+   targets until the step is over.
+
+No step depends on the order in which two messages arrive (Appendix A.4.4): a target copy and an access
+update carry epochs; the next migration's update follows the step's resume, which follows every
+acknowledgement of this one; and a destroy's detach, sent after the resume, finds the record with the
+new access.
+
+**Dead contents** (Kale, 2026-12-04; opt-in, Q27). By default a `CkRegion::alloc` region's contents
+travel at every owner migration. With `CkRegion::SkipDeadContents`, given at the region's creation (the
+name is open), the program declares that the region only receives transfers whose data the round's
+action uses before the counter is *re-armed*. The migration then leaves the contents out while they are
+dead, that is when all of these hold:
+- every target made for the region names a counter, and at least one target was made;
+- each of those counters has been *re-armed* at least once (an `AutoRearm` counter at each round), and
+  nothing has landed since its last *re-arm* (no *put*, *signal* or `.local` completion): its value
+  is still the N it was armed with. A round that *fired* and was not *re-armed* keeps the contents.
+
+The new PE's memory is then unspecified (error-checking builds fill it with 0xdb, so that a program that
+reads it shows). The runtime never carries a region of user memory; the owner's PUP routine asks
+`r.contentsLive()`, which applies the same rule, and leaves the buffer out when it returns false. The
+flag is opt-in because a region that the owner writes itself, for origins to read with `CkGet` through a
+counted target, breaks the rule's assumption that the origins' transfers are the region's contents.
+`CkChannel::unseenBytes()` does the same job for a channel's one buffer.
+
+**An origin that migrates** does so at a step with none of its transfers in flight, since the pack frees
+its sources and destinations; the check aborts otherwise (`CkChannel`, which allows migration at any
+time, instead holds the sending element's migration while a *put* is in flight, 10.3.1). Before the
+object leaves, its attachments in the old process are detached without a callback; Converse sends the
+process's notice when its last attachment to that region or counter goes. The object's records of its
+targets (state, `CmiTarget`, epoch, transfer counts) travel with it, and it *attaches* again at its first
+use in the new process. A detach on its way follows the object through the location manager, and the
+reply covers the transfers it made from the process it left (10.2, step 2). A local counter migrates
+with the object: its value and action are PUP'd, and since no transfer is in flight, none of its
+contributions is pending.
+
+**Every other migration.** `migrateMe`, `ckMigrate` and an asynchronous step (`+LBAsync`, `AtSync(0)`,
+`AtSyncStart(0)`) of an element that owns live regions or counters or holds attachments abort, saying to
+tear down first: destroy its regions and counters, wait for the destroy callbacks of those whose targets
+it holds (their owners' destroys end its attachments, 10.2), migrate, and set up again. An element whose
+records hold no attachment (targets never used, or not used since the migration that detached them)
+migrates as before. A migration that the system starts outside a blocking step, such as evacuation or an
+asynchronous balancer, can ask the element to tear down and migrate it after its callback (not built).
+
+**Cost.**
+- *With nothing migrating.* `CkPut` adds to `CmiPut` a few loads, a test and an add, with no message, no
+  scheduler entry and no comparison of the running object, plus Converse's two atomic operations for a
+  transfer that completes after the call (`CmiAttachmentInFlight`). Measured with `putcost` in M2, whose
+  data path M2a keeps: `CkPut` minus `CmiPut` was about 2 ns per *put* within a process and under 13 ns
+  between processes on Anvil. For comparison, `CkChannel`'s *put* tests the channel's state twice, raises
+  and lowers the sending object's migration hold and records a sequence number: tens of nanoseconds
+  against a *put* of 1-3 us (leanmd 16x8x8 without load balancing ran 2571.6 ms per step with channels
+  against 2587.5 with zero copy, one pair of runs, 2026-10-20).
+- *Per migration.* Two messages per origin object, the access update and its acknowledgement, which the
+  step's resume waits for; per origin process, Converse's detach notice for the old region and a
+  one-way registration at the next use; for a `CkRegion::alloc` region whose contents are live, a copy of
+  them at the old PE besides the pack's. A teardown and setup by hand cost about the same. Measured in
+  M2a on a laptop (one process, 4 PEs, three origin objects, `region_migrate -measure`): the wait for
+  acknowledgements was 8-23 us (mean 12) and the re-attach 14-63 us from the owner's arrival; a round
+  with a step took about 70 us against 5 us without. M2a has not yet been measured on clusters. M2's
+  anytime protocol (10.3.1), on two CPU nodes (production build, 2026-12-07), measured the owner's wait
+  for its origins' replies at 20-109 us on Anvil and 28-148 us on Delta for 1 to 16 origin processes,
+  and the re-attach after the access update at 17-60 us on Anvil and 20-80 us on Delta.
+- *Break-even.* If a round saves s per contribution and a migration costs S, the persistent family pays
+  when objects stay in place for more than S/s rounds. For s, Aditya measured 3-10 us for device *puts*
+  against `nocopydevice`; with S in the tens of microseconds measured above, S/s is a few rounds to a
+  few tens, against load-balancing periods that are usually longer.
+
+**The cases.**
+
+1. **Migration at a collective point** (`AtSync` with a blocking resume): the protocol above.
+2. **Migration at any time** (`migrateMe`, which Enzo-E uses; balancers without a blocking `AtSync`,
+   such as Aditya's `+LBAsync`; Quinoa's non-blocking load-balancing mode; evacuation): the application
+   tears down first, or, later, M2b (10.3.1).
+   - **A change of partners is not a migration.** At AMR (Enzo-E at every adapt phase, SpECTRE, Quinoa's
+     `resizePostAMR`) and at ChaNGa's domain decomposition, the application destroys the regions and
+     counters it no longer needs (10.2), creates new ones and sends new targets. Each new origin object
+     *attaches* at its first use, and Converse sends one registration per process and region.
+3. **Events that invalidate every target**, i.e. disk checkpoint followed by restart.
+   - The protocol cannot run after a restart.
+   - The user tears down before checkpointing. Whether a restart on the same number of nodes could
+     keep targets is deferred.
+   - Phase 4 writes regions, counters and targets into a disk checkpoint as torn down (M1). A program
+     that continues after the checkpoint keeps its regions; in a restarted one, a target, region or
+     counter restored from the checkpoint aborts when used, and the program must run setup again.
+
+Two further items:
+- **Shrink and expand (rescale).** A new implementation (Aditya's) readjusts runtime structures in
+  memory without checkpoint and restart. After a shrink or an expand, PE and process numbers change, and
+  targets and attachments name the owner's process and PE, so every target is stale (Kale, 2026-12-08,
+  Q35; open question 6).
+  - In the first deliverable, a rescale requires all regions, counters and targets torn down, and the
+    rescale refuses to start otherwise.
+  - Later, once M2a is in, a rescale rewrites every origin's access with M2a's access-update machinery
+    (step 4): each owner, after the rescale, sends each of its origin objects new `CmiTarget`s under a
+    new epoch, and each origin *attaches* again at its next use, as after an owner's migration.
+  - On expand, new processes and their host peers must map each other's IPC segments before same-host
+    *puts* work.
+- **One hook for the remaining cases** (proposed). Each object has a generation number that increases
+  whenever its targets become invalid. The runtime tells the application which objects are affected:
+  all of them after a restart. The application then re-runs setup for those objects.
+
+#### 10.3.1 Later option (milestone M2b): migration at any time
+
+Not part of phase 4. This protocol was implemented in milestone M2 (2026-12-07) and measured (10.3,
+Cost), and is kept on branch `persistent-m2b` as a possible later step; phase 4 ships M2a (10.3). It
+lets an owner or an origin migrate at any time while its regions, counters and targets are live, so the
+application never tears down for a migration.
+
 The runtime holds the *puts* to an owner that migrates, with the protocol of the device channels
-(`CkChannel`, #4312; Appendix A.4.9), adapted, so a migration needs no teardown or setup by the
-application (W4). The protocol was built for one origin per channel with a release credit. A region has
-no credit (W1) and a counter may have many origins, so parts of it change for the family: who is closed
-(step 1), what the reply carries and what the owner counts (steps 2 and 3), how a staged *put* travels
-and what happens to *gets* and signals during a migration (step 4), and how messages reach the owner
-and its origins (step 5). Phase 4 will build it in Charm++ for host memory.
+(`CkChannel`, #4312; Appendix A.4.9), adapted. The protocol was built for one origin per channel with
+a release credit. A region has no credit (W1) and a counter may have many origins, so parts of it change
+for the family: who is closed (step 1), what the reply carries and what the owner counts (steps 2 and
+3), how a staged *put* travels and what happens to *gets* and signals during a migration (step 4), and
+how messages reach the owner and its origins (step 5). M2 built it in Charm++ for host memory.
 
 **The protocol.**
 
-1. **Close.** Before an owner object leaves, the runtime will send a close to each of its origin
+1. **Close.** Before an owner object leaves, the runtime sends a close to each of its origin
    objects: those of the targets of each region the object owns, and of its counters' counter-only
    targets (a `CkSignal` in flight would otherwise *decrement* the old process's slot after the counter
    left). The owner knows them from its list of origin objects (3.3), and each close reaches its object
@@ -1397,41 +1634,42 @@ and its origins (step 5). Phase 4 will build it in Charm++ for host memory.
    migration could free a buffer that a *put* from such a process then lands in.
    - Origins in the owner's own process are closed too. Converse counts no in-process transfer in
      flight: it checks the region before it copies, so a destroy that completes during the copy is not
-     caught (reconverse include/conv-region.h:30-32). The close will run as an entry method on the
+     caught (reconverse include/conv-region.h:30-32). The close runs as an entry method on the
      origin's PE, so once it has run, no copy into the region is running there. Origins in other
      processes of the host are counted in flight since phase 3, as network origins are. Device *puts*
      land on a stream and can be in flight from any origin (phase 6).
-2. **Reply.** Each origin object will stage its later transfers to this owner (step 4), detach its
-   attachments with `CmiDetachTargets(a, n, done, arg)`, and reply from `done` with what a detach reply
+2. **Reply.** Each origin object stages its later transfers to this owner (step 4), detaches its
+   attachments with `CmiDetachTargets(a, n, done, arg)`, and replies from `done` with what a detach reply
    carries (10.2, step 2): per target, the transfers it has issued through it (a batch of k same-host
    device *puts* has weight k), and the staged transfers it sent. `CkChannel`'s acknowledgement names
    the sender's last *put* by its sequence number instead, which works only because the credit allows
    one *put* in flight per channel. Converse's existing detach does what a separate close call would
    do, so Converse needs none.
-3. **The migration.** The owner will wait for every reply, then until the landed counts reach the sums
+3. **The migration.** The owner waits for every reply, then until the landed counts reach the sums
    the replies report, as a destroy does (10.2, step 3): per counter in contributions (the sum of N over
-   the rounds armed, minus the counter's value), and per region in *puts* without a counter; and until
-   the staged transfers they report have been applied. A *put* with signal names only its counter
+   the rounds armed, minus the counter's value), and per region in *puts* without a counter; until
+   the staged transfers they report have been applied; and until every transfer that named one of its
+   counters in `.local` has completed (10.2, step 3). It also waits for a destroy of one of its regions
+   or counters that is in progress to complete. A *put* with signal names only its counter
    (5.5), so a count of *puts* per region is not available. For those sums to be complete, a target's
-   region and counter must have the same owner **object**, and `target()` will abort otherwise; 3.2's
-   "same owner PE" is not enough, since a counter shared with another object's region would not migrate
-   with it. The shared-counter rule of 10.2 cannot help here: the application chooses when to destroy,
-   but a migration can come at any time. Then the object is packed, and the old Converse region and
-   counter are destroyed.
+   region and counter must have the same owner **object**, and `target()` aborts otherwise (in every
+   milestone); 3.2's "same owner PE" is not enough, since a counter shared with another object's region
+   would not migrate with it. The shared-counter rule of 10.2 cannot help here: the application chooses
+   when to destroy, but a migration can come at any time. Then the object is packed, and the old
+   Converse region and counter are destroyed.
    - The owner also does not migrate while a round has *fired* and its counter's message has not been
      handled. That message waits in the old PE's queue, for example behind the entry method that packs
      the object, and its handler calls the owner's entry method directly (5.3). The migration waits for
      that handler, as `CkChannel` holds a migration for a read in flight.
    - Data that landed in a round that has not *fired* yet is in the region's memory, and the counter's
-     state travels with the object's PUP: its count, its N and its round number.
-     `CmiCounterCreate` cannot express a round in progress (it needs n >= 1 and starts the round at n),
-     so reconverse#361 (R) added `CmiCounterMove`, which writes the state at the pack
-     and ends the counter, and `CmiCounterCreateFrom`, which makes a counter in that state on the new
-     PE. `CkChannel::unseenBytes()` tells the owner's PUP how much of the buffer such data occupies, so
-     the PUP can carry only that.
+     state travels with the object's PUP: its count, its N and its round number (`CmiCounterMove`,
+     `CmiCounterCreateFrom`, as in 10.3, steps 2-3). The dead-contents rule of 10.3 decides whether a
+     region's contents travel, with two more conditions while origins stage: no staged contribution has
+     been applied since the last *re-arm*, and for an `AutoRearm` counter the last action ran in the
+     round's own scheduler entry (its message not queued).
 4. **Transfers during the migration.** A transfer through a target whose origin object has replied
    does not go to the owner's memory directly.
-   - **Host memory (phase 4).** A *put* will travel as a message that carries the data, to the owner
+   - **Host memory.** A *put* travels as a message that carries the data, to the owner
      object through the location manager, wherever it finds the owner: at its old home before the pack,
      or at its new home. The owner copies the data into the region and counts it with
      `CmiCounterContribute`, a contribution made on the owner PE without a transfer, which
@@ -1439,17 +1677,16 @@ and its origins (step 5). Phase 4 will build it in Charm++ for host memory.
      `CkPut` returns, so a staged *put* never delays the origin's migration, and two objects that *put*
      to each other and migrate together do not wait for each other. The owner is not held for a read.
      Announce-then-read (`CkChannel`'s protocol, 8.2) would be a later optimization for host memory, to
-     be adopted only if measurement shows that staged *puts* matter. In milestone M2's runs on two CPU
-     nodes (production build, 2026-12-07), an owner's migration waited 20-109 us on Anvil and 28-148 us
-     on Delta for 1 to 16 origin processes, and each origin staged about 1 to 2 *puts* per migration.
-   - No order will be kept between staged *puts* and later direct ones. By W1 an origin *puts* into a
+     be adopted only if measurement shows that staged *puts* matter. In M2's runs (10.3, Cost) each
+     origin staged about 1 to 2 *puts* per migration.
+   - No order is kept between staged *puts* and later direct ones. By W1 an origin *puts* into a
      piece again only after the program's logic says the owner is done with it. For a counted *put*,
      that logic follows the round's action, which runs only after the staged *put* has been applied.
      For a *put* without a counter, the owner learns that it landed only from quiescence detection or
      from the destroy, and both count a staged *put* until it is applied. (`CkChannel` needs the order
      because it tells a sender that attaches again whether the buffer is free, and that reply can
      overtake an older staged *put*.)
-   - **Device memory (phase 6).** A message would need a device-to-host copy, so the staged *put* will
+   - **Device memory (phase 6).** A message would need a device-to-host copy, so the staged *put* would
      keep `CkChannel`'s staging buffer, announcement and read. The origin's process copies the source
      into a staging buffer on the producing stream, releases the source once that copy has read it, and
      announces the staged *put* to the owner object at once, with no release credit (4.9, pattern 3).
@@ -1457,9 +1694,9 @@ and its origins (step 5). Phase 4 will build it in Charm++ for host memory.
      holds the owner in place until it completes, as `CkChannel`'s does (`onAnnounce` starts the read
      without checking for a closing). Staged *puts* are read in order (announce-then-read, 8.2). A *put*
      is held at its origin, with its source in use, only when staging cannot allocate.
-   - A `CkSignal` made while staging is a contribution with no data: it will travel as a staged message
+   - A `CkSignal` made while staging is a contribution with no data: it travels as a staged message
      with no data, which the owner applies as a contribution.
-   - A `CkGet` made while staging will travel as a request to the owner object, through the location
+   - A `CkGet` made while staging travels as a request to the owner object, through the location
      manager, and the owner answers with the piece's bytes wherever the request finds it: at its old
      home before the pack, or at its new home after its arrival. A `.local` counter or `.done` callback
      completes when the answer has been copied into the destination. Until then the *get* holds the
@@ -1469,106 +1706,59 @@ and its origins (step 5). Phase 4 will build it in Charm++ for host memory.
      elements that read each other's regions and migrated together deadlocked that way, in 2 of 10 runs
      under `+randomized_msgq` in M2's tests. `CkChannel` has no *get*, so its protocol had no rule for
      this.
+   - **Targets made while the owner closes** (in an action that the wait lets run, or in
+     `ckAboutToMigrate`) are flagged, so that an origin that has no record of the target yet stages
+     too; the owner records them as any other, so the access update reaches them. A target copy made
+     after the migration carries the newer epoch and acts as the access update would (10.3, step 4).
+   - **A migration that ends without its pack.** A migration dropped after its closes (a balancer's
+     migration that cannot be admitted) or deferred to the element's next safe point leaves its origins
+     staging until the element migrates: their *puts* and signals travel as messages and their *gets*
+     as requests, which the owner answers with the data.
 5. **Reaching the objects.** A target names its owner by process rank and counter index, which a
-   migration makes stale. So a `CkTarget` will also name the owner object and the origin object (3.2),
-   and every message of the protocol (close, reply, staged transfer, a *get*'s answer, access update,
-   detach) will be sent to its object through the location manager: for an array element, to an
+   migration makes stale. So a `CkTarget` also names the owner object and the origin object (3.2), and
+   the messages that must find an object that may migrate (close, staged transfer, a *get*'s request,
+   access update, detach) are sent to it through the location manager: for an array element, to an
    `[expedited]` control entry method; for another object, as an urgent Converse message to its PE
-   (10.2). In `CkChannel` the resolve and the staged announcements go to the element's entry method
-   `ckDeviceChannelControl`; the closing, its acknowledgement, the resolution, the credit and the read's
-   completion are Converse messages to a known PE.
-6. **At the new home.** In the owner's PUP routine, after unpacking a buffer that a region names, the
-   application will call `r.reopen(buf)`, one call per region (named after `CkChannel`'s
-   `reopen(new_dst)`, which its users call in their `pup`); a region the runtime allocated needs
-   nothing. The owner will then send each origin object an access update with the new `CmiTarget`.
-   Each origin object stages until the update arrives, then *attaches* again at its next use and *puts*
-   directly.
+   (10.2). The answers (an origin's reply to a close or a detach, the acknowledgement of an access
+   update) are urgent Converse messages to the owner's PE named in the message they answer: the owner
+   does not migrate while it waits for them. In `CkChannel` the resolve and the staged announcements go
+   to the element's entry method `ckDeviceChannelControl`; the closing, its acknowledgement, the
+   resolution, the credit and the read's completion are Converse messages to a known PE.
+6. **At the new home.** As in M2a (10.3, steps 3-4): the owner's PUP routine calls `r.reopen(buf)`, and
+   the owner sends each origin object an access update with the new `CmiTarget`. Each origin object
+   stages until the update arrives, then *attaches* again at its next use and *puts* directly.
 
 No step may depend on the order in which two messages arrive (Appendix A.4.4). `CkChannel` numbers its
-closings and resolutions with epochs and generations for this. Phase 4 will number an owner's
-migrations with an epoch: a close for the next migration, or a detach, can overtake an access update,
-and the origin then ignores the update. A detach and a close of one target are each answered, and the
-counts restart at each reply, so no transfer is counted twice. The control messages must not wait
-behind queued entry methods (10.2, Appendix A.4.8). Charm's reconverse pin includes the urgent queue
-(reconverse#339), and a small pull request before phase 4 will send `CkChannel`'s control messages with
-`CmiSyncSendAndFreeUrgent`; in #4312 they are still ordinary sends. Its resolve and staged
-announcements go to `ckDeviceChannelControl`, which is not `[expedited]` (ckarray.ci), through a
-callback with no options, so they wait behind the queued entry methods. Declaring that entry method
-`[expedited]` and sending with `CK_MSG_EXPEDITED` removes the wait on the first hop only; a staged
-transfer is sent while the owner migrates, so its forwarded hop must keep the option too (open question
-14).
+closings and resolutions with epochs and generations for this. M2b numbers an owner's migrations with
+an epoch: a close for the next migration, or a detach, can overtake an access update, and the origin
+then ignores the update. A detach and a close of one target are each answered, and the counts restart
+at each reply, so no transfer is counted twice. The control messages must not wait behind queued entry
+methods (10.2, Appendix A.4.8): the closes and updates go to the `[expedited]` control entry method, the
+envelope keeps the option on forwarded hops (open question 14), and `CkChannel`'s control messages are
+urgent since #4393.
 
-**An origin that migrates** does not migrate while one of its own transfers is in flight, since the
-pack frees its source. `CkChannel` raises the sending element's migration hold on every *put* and
-restarts the deferred migration with a message when the hold returns to zero. Converse lowers its
-counts in its own completion code, which has no record of the Charm++ object, so phase 4 will instead
-have Converse count the transfers in flight per attachment (`CmiAttachmentInFlight`, added in
-reconverse#361; two atomic operations per transfer that completes after the call returns),
-and the origin's migration will check the count and look again every 50 us until it is zero. Before
-the object leaves, its attachments in the old process will be detached without a callback; Converse
-sends the process's notice when its last attachment to that region or counter goes. The object's
-records of its targets (state, `CmiTarget`, counts) travel with it, and it *attaches* again at its
-first use in the new process. A close or detach on its way follows the object through the location
-manager, and the reply covers the transfers it made from the process it left (10.2, step 2). A local
-counter migrates with the object: its value and action are PUP'd, and since no *put* is in flight, none
-of its contributions is pending.
+**An origin that migrates at any time** does not migrate while one of its own transfers is in flight,
+since the pack frees its source. `CkChannel` raises the sending element's migration hold on every *put*
+and restarts the deferred migration with a message when the hold returns to zero. Converse lowers its
+counts in its own completion code, which has no record of the Charm++ object, so M2b instead has
+Converse count the transfers in flight per attachment (`CmiAttachmentInFlight`, added in
+reconverse#361; two atomic operations per transfer that completes after the call returns), and the
+origin's migration checks that count, the *gets* still waiting for their answers and the detach and
+close callbacks pending, and looks again every 50 us until all are zero. The rest is as at a step
+(10.3, "An origin that migrates").
 
-**Cost.**
-- *With nothing migrating.* `CkChannel`'s *put* tests the channel's state twice, raises and lowers the
-  sending object's hold count, and records a sequence number: tens of nanoseconds against a *put* of
-  1-3 us. leanmd 16x8x8 without load balancing ran 2571.6 ms per step with channels against 2587.5 with
-  zero copy (one pair of runs, 2026-10-20; to be repeated, section 14). Phase 4's `CkPut` will add to
-  `CmiPut` a few loads, a test and an add, with no message, no scheduler entry and no comparison of the
-  running object, plus Converse's two atomic operations for a transfer that completes after the call.
-- *Per migration.* Three messages per origin object: a close, a reply and an access update; the
-  *attach* at the origin's next use is Converse's one-way registration, one per process. `CkChannel`
-  sends four per channel: closing, ack, resolve, resolution. They run in parallel across neighbors,
-  plus one message for each host *put* or signal staged during the migration (for a device *put*, a
-  copy and a read), and a request and an answer for each *get* made during it. A teardown and setup by
-  hand cost about the same.
-- *Break-even.* If a round saves s per contribution and a migration costs S per origin object, the
-  persistent family pays when objects stay in place for more than S/s rounds. For s, Aditya measured
-  3-10 us for device *puts* against `nocopydevice`. S is measured in phase 4; `CkChannel` with
-  `CHARM_CHANNEL_STATS` already reports how long migrations were held.
-
-**The cases.**
-
-1. **Migration at a collective point** (AtSync) and 2. **migration at any time** (`migrateMe`, which
-   Enzo-E uses; balancers without AtSync, such as Aditya's `+LBAsync`; Quinoa's non-blocking
-   load-balancing mode; evacuation) both use the protocol above. There is no guard: an object may migrate
-   while it owns live regions and counters. (Phase 4 comes in milestones, 15; until milestone M2,
-   such a migration will abort. Both milestones ship in the same release, so no release has the abort.)
-   - **A change of partners is not a migration.** At AMR (Enzo-E at every adapt phase, SpECTRE, Quinoa's
-     `resizePostAMR`) and at ChaNGa's domain decomposition, the application destroys the regions and
-     counters it no longer needs (10.2), creates new ones and sends new targets. Each new origin object
-     *attaches* at its first use, and Converse sends one registration per process and region.
-3. **Events that invalidate every target**, i.e. disk checkpoint followed by restart.
-   - The protocol cannot run after a restart.
-   - The user tears down before checkpointing. Whether a restart on the same number of nodes could
-     keep targets is deferred.
-   - Phase 4 will write regions, counters and targets into a disk checkpoint as torn down. A program
-     that continues after the checkpoint keeps its regions; in a restarted one, a target, region or
-     counter restored from the checkpoint aborts when used, and the program must run setup again.
-
-Two further items:
-- **Shrink and expand.** A new implementation (Aditya's) readjusts runtime structures in memory without
-  checkpoint and restart. What regions need depends on whether process ranks are renumbered (open
-  question 6):
-  - targets and attachments name the owner's process by rank;
-  - if surviving processes keep their ranks, the objects that leave a process are migrations, which the
-    protocol covers. An origin object that leaves a process at a shrink detaches its attachments there,
-    as at any origin migration, so later destroys and closes do not wait for a process that is gone.
-    Otherwise every target must be made again;
-  - on expand, new processes and their host peers must map each other's IPC segments before same-host
-    *puts* work.
-- **One hook for the remaining cases** (proposed). Each object has a generation number that increases
-  whenever its targets become invalid. The runtime tells the application which objects are affected:
-  all of them after a restart, or after a shrink or expand that renumbers processes. The application then
-  re-runs setup for those objects.
+**Cost of M2b per migration.** Three messages per origin object: a close, a reply and an access update;
+the *attach* at the origin's next use is Converse's one-way registration, one per process. `CkChannel`
+sends four per channel: closing, ack, resolve, resolution. They run in parallel across neighbors, plus
+one message for each host *put* or signal staged during the migration (for a device *put*, a copy and a
+read), and a request and an answer for each *get* made during it. The measured waits are in 10.3, Cost.
 
 ### 10.4 Automation, later
 
-The runtime handles migration (10.3). What is left to the application:
+The runtime handles migration at load-balancing steps (10.3). What is left to the application:
+- any other migration: tear down first (10.3, "Every other migration"), unless M2b is built later
+  (10.3.1);
+- a rescale, in the first deliverable: tear down first (10.3, "Shrink and expand");
 - a change of partners: destroy, create and send new targets. A helper comes after one or two
   applications have done it by hand;
 - restart (10.3, case 3). Re-creating regions and counters through PUP of `CkRegion` and `CkCounter` is
@@ -1579,9 +1769,14 @@ The runtime handles migration (10.3). What is left to the application:
 "Use the persistent family when an object exchanges data with the same partners for many rounds. Make each
 target for the object that will use it; only that object may use it. Migration needs one call from you: in
 your PUP routine, after unpacking a buffer that a region names, call `r.reopen(buf)`; regions the runtime
-allocated need nothing. The runtime holds *puts* to an object while it migrates, at load balancing or at
-any other time. A migration costs three messages per origin object, so objects that migrate at nearly every
-step gain less. When partners change, as after mesh refinement, destroy the old regions and send new
+allocated need nothing. An object that owns regions or counters, or has used targets, migrates only at a
+load-balancing step that it joins with a blocking `AtSync()`: there, have no transfer of your own in
+flight, let every round that has completed run its action, and do not use targets until
+`ResumeFromSync`; the runtime checks this and aborts otherwise. For `migrateMe`, `ckMigrate` or
+asynchronous load balancing, destroy them first and set them up again after the migration. A migration
+costs two messages per origin object, so objects that migrate at nearly every step gain less. Give
+`CkRegion::SkipDeadContents` to a runtime-allocated region that only receives transfers, so that its
+contents do not travel between rounds. When partners change, as after mesh refinement, destroy the old regions and send new
 targets. Before deleting an array element, destroy every region and counter whose targets you gave it,
 or wait for their destroy callbacks; deleting it earlier aborts. Destroying a whole array needs none of
 this. Readiness is your responsibility: follow one of the patterns in 4.9."
@@ -1593,14 +1788,19 @@ in checking builds and print an error that tells the user to use a message send 
 
 Production builds check only what is free:
 - a *put* beyond a piece's capacity is refused at the origin, which knows the capacity from the target:
-  `CmiPut` returns an error and does nothing. In Charm++, `CkPut`, `CkGet` and `CkSignal` will return
+  `CmiPut` returns an error and does nothing. In Charm++, `CkPut`, `CkGet` and `CkSignal` return
   nothing and abort on such misuse;
-- in Charm++, a target used by an object other than its origin will abort, checked once per copy of the
-  target, at its first use (3.3); so will a target whose region and counter belong to different objects
-  (10.3, step 3);
+- in Charm++, a target used by an object other than its origin aborts, checked once per copy of the
+  target, at its first use (3.3); so does a target whose region and counter belong to different objects
+  (10.3, step 2);
+- in Charm++, a migration of an element that owns live regions or counters, or holds attachments,
+  aborts outside a load-balancing step joined with a blocking `AtSync`, and at such a step when the
+  element is not quiet: a transfer of its own in flight, a destroy in progress, a *fired* round whose
+  action has not started, a round partly filled, a `.local` transfer not complete; also a region of user
+  memory not reopened in the owner's PUP routine (10.3);
 - in Charm++, deleting a single array element that holds targets of live regions or counters aborts,
   naming the element and the owner: at the deletion for a target it has used, and at its home, when
-  the owner's detach or close finds it deleted, for one it never used (10.2, step 2);
+  the owner's detach or access update finds it deleted, for one it never used (10.2, step 2);
 - a *put* through a target restored from a disk checkpoint (10.3, case 3) aborts;
 - **re-arm legality**: *re-arm* before the round's action has started aborts (4.2). It compares two
   integers that only the owner touches, and a premature *re-arm* would push the counter's one message
@@ -1635,8 +1835,9 @@ Every abort names the counter, the owner PE and the round. The message reads: "i
 logic cannot guarantee this transfer's readiness, use a message send here".
 
 Reconverse does not see Charm++'s `CMK_ERROR_CHECKING`. Its checks are compiled when `CMI_REGION_CHECKS`
-is set, from a reconverse build option that is on by default when `CMK_OPTIMIZE` is 0. Phase 4 will set
-the option from Charm++'s own error-checking flag, so a build `--with-production --enable-error-checking`
+is set, from a reconverse build option that is on by default when `CMK_OPTIMIZE` is 0. Since M1, Charm++'s
+build sets the option from its own error-checking flag (`RECONVERSE_ERROR_CHECKING` follows
+`CMK_ERROR_CHECKING`), so a build `--with-production --enable-error-checking`
 gets the checks.
 
 ## 12. Messages: runtime-owned destination
@@ -1916,7 +2117,8 @@ What carries over to the family:
 - **The class itself**, as the convenience form of readiness pattern 3 (4.9). The examples (chantest,
   jacobi3d `-k`, the channel benchmark) keep working.
 - **The release credit**, as readiness pattern 3 (4.9).
-- **The migration protocol**, which becomes the family's, adapted, for every owner that migrates (10.3).
+- **The migration protocol**, adapted for regions as the later option M2b (10.3.1); phase 4 migrates
+  regions only at load-balancing steps, with an access update and no close (10.3).
 - **Its mechanisms**, already part of this design:
   - the cross-host verb chosen per machine (8.2);
   - same-host device *puts* batched with one completion flag (8.2);
@@ -1945,14 +2147,19 @@ Reconverse tests (CTest, 1 and 2 processes, `+ipc` on and off):
 - `region_strided`: the three face kinds of 7.1 in every locality.
 - device variants of the first two on Delta.
 
-Migration (10.3), in Charm++: host-memory test programs, the counterparts of chantest's `-l` and `-a`
-modes, since chantest needs CUDA and no CI job runs CUDA programs:
-- several origins in several processes *putting* to one owner while it migrates, with staged *puts*,
-  and every byte checked;
-- an owner that migrates while a round is partly filled, so that the counter's state travels with it;
-- the cost with nothing migrating: `CkPut` against `CmiPut` on the same path, interleaved; and leanmd
-  16x8x8 without load balancing, channels against zero copy, repeated in several interleaved pairs (one
-  pair so far, 10.3).
+Migration (10.3), in Charm++: host-memory test programs in `tests/charm++/persistent`, since chantest
+needs CUDA and no CI job runs CUDA programs (M2a):
+- `region_migrate`: owners and origins in several processes migrating at load-balancing steps
+  (`AtSync`, `RotateLB`), every byte checked after each step, the aborts of a migration outside a step;
+  `-measure` gives the owner's acknowledgement wait and the origins' re-attach (10.3, Cost);
+- `region_contents`: each condition of the dead-contents rule with `CkRegion::SkipDeadContents`, and,
+  without it, contents that travel;
+- `region_errors`: an origin with a transfer in flight at its step aborts;
+- the cost with nothing migrating: `putcost` (`benchmarks/charm++/persistent`), `CkPut` against `CmiPut`
+  on the same path, interleaved (10.3, Cost); and leanmd 16x8x8 without load balancing, channels against
+  zero copy, repeated in several interleaved pairs (one pair so far, 10.3).
+- For M2b (10.3.1), on its branch: several origins *putting* to one owner while it migrates at any time,
+  with staged *puts*, and an owner that migrates while a round is partly filled.
 
 commbench additions (patterns, with JSON output as today):
 
@@ -1995,7 +2202,7 @@ Each phase is a PR with tests; measurements gate the next phase.
    region arena of its own (3.2), a fired list per owner PE for *firing* from host peers (5.3), xpmem
    *attach* of user regions; xpmem confirmed on Anvil, Delta and Frontier. The mixed-locality test.
 
-   Status: merged 2026-12-01 as reconverse#351 (41e5962); it reaches charm with the next pin bump. On
+   Status: merged 2026-12-01 as reconverse#351 (41e5962); in charm's reconverse pin since #4367. On
    2026-11-26 every test passed on Anvil (155 runs, xpmem included) and Delta (133; its compute nodes have
    no xpmem), with each PE bound to its own core. In the four-process runs one counter takes contributions
    from its own PE, another PE of its process, the other process on its node and the other node in the
@@ -2004,24 +2211,31 @@ Each phase is a PR with tests; measurements gate the next phase.
    `destroy`** (3.3, 10.2), PUP of handles, SDAG use, QD (4.8), LB records (4.10), tests in TEST_DIRS;
    commbench `halo3d` (contiguous faces) and `transpose`; the migration protocol of 10.3 for regions and
    counters, and the cost S of a migration; `CkChannel` moved onto the code it shares with regions (13).
-   Planned in this order (decided 2026-11-30 and 2026-12-01):
+   Planned in this order (decided 2026-11-30 and 2026-12-01; M2 split into M2a and M2b 2026-12-08).
+   Status (2026-12-08): the step before phase 4, M1 and R are merged and in charm's pin; M2a is
+   implemented, PR pending; M3 and M4 are not started.
    - **Before phase 4:** `CkChannel`'s control messages sent as urgent messages
      (`CmiSyncSendAndFreeUrgent`; charm's reconverse pin includes reconverse#339), in a small PR
-     (#4393, open).
-   - **Milestone M1 (charm#4391, open):** the whole API for owners that do not migrate, within and across
+     (#4393, merged).
+   - **Milestone M1 (charm#4391, merged 2026-12-06):** the whole API for owners that do not migrate, within and across
      processes; SDAG, groups and nodegroups; `destroy(cb)`; quiescence detection; error checks;
      Projections events; checkpoint handling (10.3, case 3); the manual. It needs no reconverse change.
-     Until milestone M2, migrating an element that owns live regions or counters, or holds an
-     attachment, will abort.
-   - **R (reconverse#361, merged 2026-12-04; not yet in charm's reconverse pin),** written on top of phase 3: moving a
+     In M1, migrating an element that owns live regions or counters, or holds an attachment, aborts.
+   - **R (reconverse#361, merged 2026-12-04; in charm's reconverse pin since #4406),** written on top of phase 3: moving a
      counter's state (`CmiCounterMove`, `CmiCounterCreateFrom`), `CmiCounterContribute`, the count of
      transfers in flight per attachment (`CmiAttachmentInFlight`), the landed counts
      (`CmiCounterLanded`, `CmiRegionLandedUncounted`), `CmiTarget` at 256 bytes (3.2), and a check that
      a registration or detach notice reaching an owner after its region or counter was destroyed or
      ended by a migration is dropped (10.1).
-   - **Milestone M2 (charm):** migration of owners and origins (10.3); the abort of milestone M1
-     removed. M1 and M2 ship in the same release. The cost of a migration will be measured on Anvil and
-     Delta.
+   - **Milestone M2a (charm; implemented on branch `persistent-m2a`, PR pending):** migration of owners
+     and origins at load-balancing steps joined with a blocking `AtSync`, quiet there and checked (10.3);
+     M1's abort is kept for every other migration. The synchronized resume of a step that involves such
+     an owner is automatic (Q34), the Q25 drop of a queued action (4.2) is still to be built, and no PR
+     is opened until shrink and expand are done. M1 and M2a ship in the same release. Measured so far: a
+     laptop; Anvil and Delta measured M2 (10.3, Cost).
+   - **Milestone M2b (later option, not in phase 4; branch `persistent-m2b`):** migration at any time
+     (10.3.1). Implemented as milestone M2 and measured on Anvil and Delta (2026-12-07), then split off,
+     since a migration the system starts can ask the element to tear down first.
    - **Milestone M3 (commbench):** the regions version of `halo3d` and `transpose`, measured on Anvil
      and Delta.
    - **Milestone M4 (charm):** `CkChannel` on the shared code (13).
@@ -2050,9 +2264,18 @@ Each phase is a PR with tests; measurements gate the next phase.
    (`CkRegion`, `CkCounter`, `CkTarget`); `r.reopen(buf)` after a migration, as `CkChannel` names it;
    `c.target(origin)` for a counter-only target and `r.target(piece, origin)` for a piece whose *puts*
    are not counted (3.3).
-5. Migration at any time (10.3, case 2). Settled: the runtime holds *puts* to an owner that migrates, at
-   any time, with the protocol of 10.3, and there is no guard.
+5. Migration at any time (10.3, case 2). Settled 2026-11-25: the runtime holds *puts* to an owner that
+   migrates, at any time, with the protocol now in 10.3.1, and there is no guard.
+   - Answered again (Kale, 2026-12-08): phase 4 migrates an element with live regions, counters or
+     attachments only at a load-balancing step joined with a blocking `AtSync`, quiet there and checked
+     (milestone M2a, 10.3); any other migration requires a teardown first. The anytime protocol, built
+     as M2 and measured, is kept as a later option (milestone M2b, 10.3.1), since a migration that the
+     system starts can ask the element to tear down and migrate it after its callback.
 6. Shrink and expand (10.3): are process ranks renumbered?
+   - Answered (Kale, 2026-12-08, Q35): PE and process numbers change at a rescale, so every target is
+     stale. In the first deliverable a rescale requires all regions, counters and targets torn down;
+     later, once M2a is in, a rescale rewrites every origin's access with M2a's access-update machinery
+     (10.3, "Shrink and expand").
 7. Defer the per-pair ring (12.2) until the eager-limit change has been measured, and build strided
    cross-host *puts* only if commbench `halo3d` shows a gain over messages (7.3)?
 8. Receiving in place for `nokeep` entries (12.2): worth the bookkeeping? Measure the copy saved against
@@ -2077,7 +2300,7 @@ Each phase is a PR with tests; measurements gate the next phase.
       before deleting the block, and those destroys detach the block's attachments. An origin object
       that lives on and stops using a target keeps its attachment until the owner destroys the region,
       or the object migrates.
-14. Messages that must find an object that migrates (10.3, step 5): the staged transfers go to the owner,
+14. Messages that must find an object that migrates (10.3, step 4; 10.3.1, step 5): the staged transfers go to the owner,
     and the closes, detaches and access updates to origin objects, through an entry method of the object
     so that the location manager can forward them. Proposed: make that entry method `[expedited]` and
     send with `CK_MSG_EXPEDITED` (10.2).
@@ -2093,6 +2316,10 @@ Each phase is a PR with tests; measurements gate the next phase.
       `ckDeviceChannelControl`, and, for `CkChannel`, `CK_MSG_EXPEDITED` on the resolve and the
       announcements only when control goes to that entry method, not when it falls back to the
       application's `arrived` callback. Phase 4 plans this for its milestone M2 (15).
+    - Implemented in milestone M2a: `msg_prepareSend` records `CK_MSG_EXPEDITED` in the envelope's
+      attribute bit `isExpedited`, and `CkArray::sendToPe`, through which every forward and re-send of an
+      element message leaves, puts the option back; the persistent family's control entry method
+      (`ckPersistentControl`) and `ckDeviceChannelControl` are `[expedited]`.
     - Measure with the deep-queue test (chantest `-d 100` and `-d 400`, `CHARM_CHANNEL_STATS`): how long
       resolves and staged *puts* wait, before and after.
 15. *Puts* without a counter at teardown in Charm++ (10.2, step 1). In Converse each origin detaches with
@@ -2284,7 +2511,8 @@ Three observations:
 - **Partner sets change at AMR and domain decomposition,** not only at load balancing, so rebuilds must be
   cheap (section 10).
 - **Migration decides adoption, not just static patterns**. Enzo-E uses `migrateMe`, and SpECTRE,
-  Enzo-E and Quinoa change partners at AMR. The protocol of 10.3 lets their objects migrate at any time;
+  Enzo-E and Quinoa change partners at AMR. In phase 4 their objects migrate with live regions only at
+  load-balancing steps, and `migrateMe` requires a teardown first (10.3; M2b, 10.3.1, would lift that);
   the measured cost S of a migration, and the cost of a change of partners, decide whether these codes
   gain from the persistent family. A pattern like NAMD's, with fixed partners, does not test this.
 
@@ -2544,7 +2772,8 @@ first W4 (tear down and rebuild at AtSync) avoided that protocol. However, the G
 same branch (`+LBAsync`) migrates elements while their neighbors keep stepping, with no AtSync, and regions owned by
 those elements need a hold on *puts* that the application cannot provide without runtime help.
 
-The family now adopts his protocol, with the changes 10.3 lists, for every migration (W4). In a program with nothing
+The family adapted his protocol, with the changes 10.3.1 lists, for migration at any time; phase 4 keeps that as a later
+option (M2b) and migrates regions only at load-balancing steps (10.3, W4). In a program with nothing
 migrating it costs tens of nanoseconds per *put*. With *puts* batched (A.4.6), leanmd 16x8x8 without load balancing ran
 2571.6 ms per step with channels against 2587.5 with zero copy (one pair of runs); the earlier gap there came from the
 unbatched copies, not from the protocol. Its ordering holes are fixed in the merged `CkChannel` (#4312).
@@ -3855,7 +4084,7 @@ sequenceDiagram
   RW->>RW: the owner records the origin object, for teardown and migration
   W->>RW: neighbor.takeTarget(t)
   RW->>N: an ordinary entry method message that carries the target
-  Note over RW,N: CkTarget 368 B: a 256 B CmiTarget, the owner's and<br/>the origin's ids, and the region, piece and counter ids
+  Note over RW,N: CkTarget 368 B in memory, 356 B packed: a 256 B CmiTarget,<br/>the owner's and the origin's ids, and the region, piece and counter ids
   N->>RO: delivered as in C.1
   RO->>O: takeTarget(t): unpacking registers the copy with the origin object
   O->>RO: the first CkPut(myTarget, faceBuf, faceBytes)
@@ -3876,9 +4105,9 @@ sequenceDiagram
 
 Implemented: target making, unpacking and first use in M1 (charm#4391: ckpersistent.C
 `CkRegion::makeTarget`, `CkTargetUnpacked`, `CkTargetFirstUse`); `CmiAttachTarget` and the
-registration in phases 2 and 3 (reconverse#343, #351). Proposed: none. The `CkTarget` of M1 is 272
-bytes, since its reconverse pin has the 160-byte `CmiTarget`; reconverse main has 256 bytes
-(reconverse#361).
+registration in phases 2 and 3 (reconverse#343, #351). Proposed: none. `CkTarget` is 368 bytes in
+memory and packs to 356, with the 256-byte `CmiTarget` of reconverse#361 (in charm's pin since #4406);
+with the earlier 160-byte `CmiTarget` it was 272.
 
 #### C.7.2 Teardown: `destroy(cb)`
 
@@ -3936,9 +4165,10 @@ sequenceDiagram
 Implemented: milestone M1 (charm#4391: ckpersistent.C `regionStartDestroy`, `sendDetaches`,
 `handleDetach`, `detachDone`, `handleReply`), on the Converse destroy of phases 2-3
 (conv-region-attach.cpp `CmiDetachTargets`; conv-region.cpp `applyAttach`, `tryCompleteRegion`).
-Proposed (milestone M2): the owner also waits until the counts in the origin objects' replies have
-landed (`CmiCounterLanded`, `CmiRegionLandedUncounted`, merged in reconverse#361). M1 adds the
-counts up but does not wait on them.
+Implemented in milestone M2a: the owner also waits until the counts in the origin objects' replies
+have landed, and a counter's destroy until the transfers that named it in `.local` have completed
+(`CmiCounterLanded`, `CmiRegionLandedUncounted`, from reconverse#361; ckpersistent.C `regionDetached`,
+`counterDetached`, `landWaitPoll`). M1 adds the counts up but does not wait on them.
 
 ### C.8 `CkChannel` and its modes
 
@@ -4143,7 +4373,7 @@ sequenceDiagram
 
 Implemented: #4312 (ckdevicechannel.C `issueStaged`, `device_channel_done_bridge`, `onStagedDone`)
 and #4373 (a staged put is registered only when its reader needs RDMA). Proposed: the family's
-staged device *puts* keep this mechanism (10.3, step 4).
+staged device *puts* would keep this mechanism (10.3.1, step 4; phase 6).
 
 ### C.9 Migration
 
@@ -4197,7 +4427,7 @@ sequenceDiagram
 ```
 
 - The protocol's messages per channel are the closing, its acknowledgement, the resolve and the
-  resolution (10.3, Cost).
+  resolution (10.3.1, "Cost of M2b").
 - Each names an epoch or a sequence number, so no step depends on the order in which two messages
   arrive (A.4.4).
 - In #4312 the closing, the acknowledgement, the resolution, the credit and the DONE are ordinary
@@ -4206,12 +4436,14 @@ sequenceDiagram
 
 Implemented: #4312 (ckdevicechannel.C `closingForMigration`, `onClosing`, `sendCloseAck`,
 `onCloseAck`, `packForMigration`, `reopen`, `requestResolve`, `replyResolve`, `onResolved`).
-Proposed: the resolve and the staged announces through an `[expedited]` control entry method that
-stays expedited when forwarded (open question 14).
+Implemented in milestone M2a (PR pending): `ckDeviceChannelControl` is `[expedited]`, `CkChannel`
+sends the resolve and the staged announces to it with `CK_MSG_EXPEDITED`, and the envelope keeps the
+option when the location manager forwards them (open question 14).
 
-#### C.9.2 Regions: the owner migrates (proposed)
+#### C.9.2 Regions: the owner migrates at a load-balancing step
 
-The application code, one call per region (10.5):
+The application code, one call per region (10.3, step 3), and the step joined with a blocking
+`AtSync`:
 
 ```c++
 void Block::pup(PUP::er& p) {
@@ -4220,6 +4452,8 @@ void Block::pup(PUP::er& p) {
   p | halos;
   if (p.isUnpacking()) ghosts.reopen(ghostBuf);
 }
+// Each iteration that balances: after the round's action has run and with no put of its own
+// in flight, AtSync(); the next puts go out in ResumeFromSync().
 ```
 
 ```mermaid
@@ -4240,44 +4474,40 @@ sequenceDiagram
   box rgba(52,120,246,0.15) Application
     participant W as Owner object
   end
-  RA->>RA: the owner is chosen to migrate, at load balancing or at any other time
-  RA->>N: close, to each origin object of the owner's targets
-  N->>RO: the origin object stages its later transfers to this owner
-  RO->>N: Converse detach notice for its process, as in C.7.2
-  RO->>N: reply from the done callback: transfers issued and staged, per target
-  N->>RA: every reply has arrived
-  RA->>RA: wait until CmiCounterLanded reaches the sums, and no fired round waits
+  O->>RO: AtSync(): no put in flight, no target use until ResumeFromSync
+  W->>RA: AtSync(): every fired round's action has run
+  RA->>RA: the balancer orders the owner's migration for this step
+  RA->>RA: the check: no destroy, no fired round waiting, no partial round, no .local pending
   RA->>RA: CmiRegionDestroy of the old region, then CmiCounterMove writes the counter's state
-  O->>RO: CkPut during the migration
-  RO->>N: staged: a message that carries the data, to the owner object
-  RO-->>O: returns, faceBuf may be reused at once
-  RA->>RB: the element, its ghost data and the counter's state
+  RA->>RB: the element, its ghost data (unless dead and skipped) and the counter's state
   RB->>W: the element's pup, unpacking
   W->>RB: p | halos: the runtime makes the counter with CmiCounterCreateFrom
   W->>RB: ghosts.reopen(ghostBuf): a new Converse region on the buffer
-  N->>RB: the staged put, forwarded by the location manager
-  RB->>RB: memcpy into the region, CmiCounterContribute(c, 1)
   RB->>N: access update with the new CmiTarget, to each origin object
-  N->>RO: the origin object attaches again at its next use, and puts directly
+  N->>RO: the origin detaches its old handle and takes the new access
+  RO->>N: Converse detach notice for the old region, once its process's last handle goes
+  RO->>N: acknowledgement (urgent, to the owner's new PE)
+  N->>RB: every origin has acknowledged: the arrival is reported to the balancer
+  RB->>RB: the step resumes on every PE together (Q34)
+  RB->>W: ResumeFromSync()
+  RO->>O: ResumeFromSync(): the next CkPut attaches again and puts directly
 ```
 
-- The origin objects reply with counts, so the owner can tell when every transfer they made has
-  landed, whatever the order of the messages (10.3, steps 2-3).
-- A host *put* made during the migration travels as a message that carries the data. The owner
-  copies it into the region and counts it with `CmiCounterContribute` (10.3, step 4).
-- A `CkGet` made during the migration travels as a request to the owner object, which answers with
-  the piece's bytes from its old PE before the pack, or from its new PE after its arrival (10.3, step
-  4). The *get* does not wait for the access update.
-- A migration costs three messages per origin object: the close, the reply and the access update
-  (10.3, Cost).
+- Nothing is in flight at the step, by the rule, which the runtime checks where it can (10.3), so no
+  transfer is staged and the owner waits for no count of transfers.
+- The step's resume waits for every origin's acknowledgement, so no origin uses its target before it
+  has the new access (10.3, step 5).
+- A migration costs two messages per origin object: the access update and its acknowledgement (10.3,
+  Cost). Under the later option M2b, an owner migrating at any time closes its origins first, which
+  stage their transfers (10.3.1).
 
-Implemented: the Converse calls this protocol uses (`CmiCounterMove`, `CmiCounterCreateFrom`,
-`CmiCounterContribute`, `CmiCounterLanded`, `CmiCounterActionPending`; reconverse#361, merged
-2026-12-04, not yet in charm's reconverse pin). Proposed: every Charm++ step (milestone M2, 10.3).
-Until M2, `CkPersistentBeforeMigrate` aborts the migration of an element that owns a live region or
-counter (M1).
+Implemented: milestone M2a (branch `persistent-m2a`, PR pending: ckpersistent.C
+`CkPersistentBeforeMigrate`, `CkPersistentPack`, `packOwner`, `sendUpdates`, `handleUpdate`,
+`CkPersistentArrived`; cklocation.C `CkLocMgr::migratesAtSyncStep`, `CkLocRec::reportHeldArrival`), on
+the Converse calls of reconverse#361 (`CmiCounterMove`, `CmiCounterCreateFrom`,
+`CmiCounterActionPending`). The automatic synchronized resume (Q34) is being added.
 
-#### C.9.3 Regions: an origin migrates (proposed)
+#### C.9.3 Regions: an origin migrates at a load-balancing step
 
 The origin's application does nothing for its targets: they travel in its `pup`, like any member.
 
@@ -4303,27 +4533,28 @@ sequenceDiagram
   box rgba(128,128,128,0.15) Runtime
     participant RW as Owner PE
   end
-  RA->>RA: the origin object is chosen to migrate
-  RA->>RA: CmiAttachmentInFlight over its attachments is not 0: look again in 50 us
-  N-->>RA: the local completions of its puts
-  RA->>RA: the count is 0: detach its attachments, with no callback
+  O->>RA: AtSync(), with every put complete locally (.local or .done told it)
+  RA->>RA: the balancer orders the origin's migration for this step
+  RA->>RA: CmiAttachmentInFlight over its attachments, and detach callbacks pending: 0, or abort
+  RA->>RA: detach its attachments, with no callback
   RA->>N: Converse detach notice, once its process's last attachment to the region goes
   RA->>RB: the object, with its records of its targets (state, counts)
+  RB->>O: ResumeFromSync()
   O->>RB: the first CkPut on the new PE attaches again
   RB->>N: a registration from the new process, and the put
   N->>RW: the notice and the registration, in either order
 ```
 
-- An origin does not migrate while one of its transfers is in flight, since the pack frees its
-  source (10.3, "An origin that migrates").
+- An origin with a transfer in flight at its step aborts, since the pack frees its source (10.3, "An
+  origin that migrates").
 - The counts it reports in a later reply cover the transfers it made from the process it left (10.2,
   step 2).
-- `CkChannel` does the same with a hold on the sending element, which every *put* raises and its
-  source completion lowers.
+- `CkChannel`, which allows migration at any time, instead holds the sending element's migration
+  while a *put* is in flight; M2b does the same for regions (10.3.1).
 
-Implemented: `CmiAttachmentInFlight` (reconverse#361); `CkChannel`'s hold (#4312). Proposed: the
-Charm++ steps (milestone M2). In M1 an origin that holds an attachment aborts its migration, and one
-that holds none migrates.
+Implemented: milestone M2a (ckpersistent.C `CkPersistentPack`, `heldBy`, `CkPersistentPupElement`),
+on `CmiAttachmentInFlight` (reconverse#361). In M1 an origin that holds an attachment aborts its
+migration, and one that holds none migrates; in M2a the same holds for a migration outside a step.
 
 ### C.10 Collective patterns
 
@@ -4448,14 +4679,15 @@ receiving or owner PE.
 | `CkPut`, across hosts, put with signal (C.5) | none | 1 (2 on cxi without native `fi_writedata`) | 16-bit signal and 15-bit rcomp, in the immediate data | 0 (1 up to LCI's buffer-copy size) | 1 per round | none |
 | `CkPut`, across hosts, as a message (at most `+put_message_max_bytes`) | none | 1 active message | 72 B (c) | 3 | 1 per contribution, 1 per round | none |
 | `CkSignal`, across hosts | none | 1 active message, no data | 36 B (c) | none | 1 per round | none |
-| setup, per origin object (C.7.1) | the target's message; a registration per origin process and region | none | `CkTarget` 368 B (272 B in M1); registration 72 B (c) | none | 2 for the target's message at the origin, 1 for the registration at the owner | none |
+| setup, per origin object (C.7.1) | the target's message; a registration per origin process and region | none | `CkTarget` 368 B in memory, 356 B packed; registration 72 B (c) | none | 2 for the target's message at the origin, 1 for the registration at the owner | none |
 | `destroy(cb)`, per origin object (C.7.2) | detach, reply; per origin process a Converse notice and reply | none | detach 72 B and 40 B per target; reply 72 B and 64 B per target; notice 88 B (c); Converse reply 32 B (c) | none | 1 for each message | the replies |
 | `CkChannel`, within a process (C.8.1) | DATA note, credit | 1 batched device copy | 160 B, 64 B (c) | 1 | 2 (1 on the same PE) | the credit |
 | `CkChannel`, same host (C.8.2) | none: the note and the credit are shared-memory words | 1 copy through the IPC mapping | a ring slot: the 72 B event and the 64 B callback (c) | 1 | 1 | the credit word |
 | `CkChannel`, across hosts (C.8.3) | ANNOUNCE, DONE, credit (dropped) | 1 RDMA get | about 350 B, 48 B, 64 B (c) | 0 | 3 | DONE, credit |
 | `CkChannel`, staged put (C.8.4) | ANNOUNCE, DONE; a registration request and reply when read with RDMA | 1 RDMA get or copy | about 270 B, 48 B (c) | 1 (into the staging buffer) | 3 | DONE |
 | `CkChannel`, owner migration, per channel (C.9.1) | closing, close ack, resolve, resolution | none | 64 B, 64 B, 160 B, about 210 B (c) | none | 1 to 2 each | the close ack |
-| regions, owner migration, per origin object (C.9.2, proposed) | close, reply, access update; per origin process a notice and a new registration; per `CkGet` made during the migration, a request and an answer that carries the data | none | not built | 3 per staged host *put* (as a message) | 1 to 2 each | the reply |
+| regions, owner migration at a step, per origin object (C.9.2, M2a) | access update, acknowledgement; per origin process a notice and a new registration | none | not measured | none (an alloc region's live contents: 1 at the old PE besides the pack) | 1 each | the acknowledgement |
+| regions, owner migration at any time, per origin object (10.3.1, M2b, later option) | close, reply, access update; per origin process a notice and a new registration; per `CkGet` made during the migration, a request and an answer that carries the data | none | not measured | 3 per staged host *put* (as a message) | 1 to 2 each | the reply |
 
 **No negative acknowledgement.** Eric's review names a "nak". None of these protocols has one: no
 message tells an origin that a transfer was refused and must be sent again. A transfer is never
@@ -4468,8 +4700,9 @@ refused and retried. What happens instead:
   "Checks"; `CmiCounterMove`).
 - In M1, a `CkPut` through a target whose owner has destroyed the region aborts at the origin, from
   the origin object's record of the target.
-- A *put* through a target whose owner is migrating is staged, not refused (10.3, step 4; C.8.4,
-  C.9.2).
+- An origin makes no *put* through a target whose owner migrates at a step, by the step's rule (10.3).
+  Under the later option M2b, and in `CkChannel`, such a *put* is staged, not refused (10.3.1, step 4;
+  C.8.4).
 - A registration that reaches an owner after the region's destroy is answered with a detach
   request, which ends that process's attachment. A detach notice for a destroyed object is dropped,
   and answered with a detach reply if a callback waits for it (10.1).
@@ -4488,9 +4721,13 @@ The terms this document uses in a special sense, with the section that defines e
 in italics, as in the text. Where the code and the text differ, the entry follows the code and says
 so.
 
-- **access update**: the message the owner will send each origin object after a migration, with
-  the new `CmiTarget`. Until it arrives the origin object stages its transfers; then it *attaches*
-  again at its next use (10.3, step 6). Proposed, for milestone M2.
+- **access update**: the message the owner sends each origin object after its migration, with the
+  new epoch and `CmiTarget`s. The origin detaches its old handle, *attaches* again at its next use, and
+  acknowledges; the step's resume waits for every acknowledgement (10.3, steps 4-5). Implemented in
+  milestone M2a. Under M2b the origin stages its transfers until it arrives (10.3.1, step 6).
+- **AtSync step**: a load-balancing step that an element joins with a blocking `AtSync()`. In phase 4
+  it is the only point where an element that owns live regions or counters, or holds attachments,
+  migrates; it must be quiet there (10.3).
 - **action**: what a counter runs on the owner PE when a round *fires*: a Converse handler, a C
   function, or none. In Charm++ it is a `CkCallback`. An entry method of an object on the owner's
   PE runs within the counter's scheduler entry, unless the counter has a priority (3.2, 3.3, 5.3).
@@ -4513,11 +4750,15 @@ so.
 - **boomerang array**: the `Boomarray` class, which lends an array to an entry method that may change
   it and passes it back. It no longer compiles; 12.4 proposes rebuilding the idea from `nocopy` and
   *put* (12.4, open question 10).
-- **close**: the message the runtime will send each origin object before an owner migrates. The
-  origin object stages its later transfers, *detaches* and replies with its counts (10.3, step 1).
+- **close**: under the later option M2b, the message the runtime sends each origin object before an
+  owner migrates at any time. The origin object stages its later transfers, *detaches* and replies with
+  its counts (10.3.1, step 1). Phase 4 (M2a) has no close.
   `CkChannel`'s message for the same purpose is the closing.
 - **closing**: `CkChannel`'s message from the owner to its origin before the owner migrates or is
   destroyed. The origin acknowledges it once none of its *puts* is in flight (10.3, A.1).
+- **dead contents**: a region's contents that no later reader needs: every target of the region names
+  a counter, and each counter has been *re-armed* with nothing landed since. With
+  `CkRegion::SkipDeadContents` an owner's migration leaves them out (10.3, "Dead contents").
 - **contribution**: one *put* or *signal* counted toward a counter. Its weight is 1; a batch of k
   same-host device *puts* has weight k (4.2).
 - **counter**: an atomic count of the contributions still expected in a round, with an action and a
@@ -4548,7 +4789,8 @@ so.
   size less its header, about 8 KiB today (12.2).
 - **epoch**: a number that orders the messages of a protocol, so that no step depends on the order
   in which messages arrive. `CkChannel` numbers each resolution, and its credits and closings carry
-  that number; phase 4 will number an owner's migrations (10.3).
+  that number; phase 4 numbers an owner's migrations, and targets and access updates carry the
+  owner's epoch (10.3, step 4).
 - ***fire***: the contribution that takes the counter word to 0 *fires* the round: it queues the
   counter's message on the owner PE. A round *fires* exactly once (4.2, 5.3).
 - **fired list**: a lock-free stack per owner PE in the counter area. A host peer that *fires* a
@@ -4561,7 +4803,7 @@ so.
   target's counter is not touched (4.7).
 - **host peer**: a process on the same host as the owner. With `+ipc` it copies and *decrements*
   through shared memory (3.2, 5.2 case b, 6).
-- **incarnation**: in the code of milestone M1, an owner record's number, unique in the job, carried
+- **incarnation**: in the code of milestones M1 and M2a, an owner record's number, unique in the job, carried
   in every target key so that an owner set up again never matches the targets of an earlier one
   (ckpersistent.h `CkObjId::inc`). The design text does not use the word.
 - **landed**: a contribution has landed when its data are in the owner's memory and it has reached
@@ -4574,7 +4816,9 @@ so.
 - **message family**: today's entry-method invocation: marshalled parameters, messages, and the
   zero-copy entry-method APIs (3, 12).
 - **migration hold**: `CkChannel`'s count of work in flight on an element; while it is above 0 the
-  element does not migrate, and the deferred migration starts when it returns to 0 (10.3, 13).
+  element does not migrate, and the deferred migration starts when it returns to 0 (10.3.1, 13).
+  Regions use none in M2a: an element is quiet at its step (10.3); M2b holds origins and owners with
+  it (10.3.1).
 - **nocopy**: an entry-method parameter attribute about the sender's buffer. The runtime reads the
   array in place and runs the sender's callback when the buffer may be modified again: the Zero
   Copy Entry Method Send API (12.1).
@@ -4596,6 +4840,10 @@ so.
   *decrements* the target's counter, if it has one (3.1, 3.3).
 - **put with signal**: a network write whose arrival runs a handler at the target with a 16-bit
   value: an RDMA write with immediate data, or LCI's emulation of one (W8, 5.4).
+- **quiet**: the state an element must be in at the load-balancing step where it migrates with live
+  regions, counters or attachments: no transfer of its own in flight, every *fired* round's action run,
+  no round partly filled, no destroy in progress, no `.local` transfer pending, and no use of its targets
+  until `ResumeFromSync` (10.3).
 - **rcomp**: LCI's remote-completion id, 15 bits of the immediate data. With the 16-bit signal it
   names one counter of one PE (5.5).
 - **readiness**: the guarantee that the owner no longer needs a piece's previous contents when a
@@ -4612,13 +4860,13 @@ so.
 - **release credit**: readiness pattern 3. The owner *signals* the origin when it has finished with a
   round's data, and the origin *puts* again only after that. `CkChannel` builds it in (4.9).
 - **reopen**: `r.reopen(buf)` or `CkChannel::reopen(buf)`, called in the owner's `pup` after a
-  migration, to name the buffer at its new address (10.3, step 6).
+  migration, to name the buffer at its new address (10.3, step 3).
 - **reply**: an origin object's answer to a detach or a close, with the transfers it issued and
   staged through each target. It is sent once the owner has applied its process's detach notice
-  (10.2, step 2; 10.3, step 2).
+  (10.2, step 2; 10.3.1, step 2).
 - **resolve, resolution**: `CkChannel`'s pair of messages by which an origin learns where the
   owner's buffer is. The origin's resolve goes to the owner's element, which answers with a
-  resolution carrying the buffer's endpoint, an epoch, and whether the buffer is free (10.3, step 5;
+  resolution carrying the buffer's endpoint, an epoch, and whether the buffer is free (10.3.1, step 5;
   A.1).
 - **round**: the contributions counted between one *re-arm* and the *firing* they complete. N is
   the number expected (4.2).
@@ -4632,9 +4880,10 @@ so.
   (5.5).
 - **source**: the buffer that data are read from: the origin's buffer for a *put*, the owner's piece
   for a *get* (3.1).
-- **staged put**: a *put* made while its owner migrates. For host memory it travels as a message
-  that carries the data, which the owner copies in; for device memory the owner reads it from a
-  staging buffer at its new home (10.3, step 4).
+- **staged put**: a *put* made while its owner migrates, in `CkChannel` and under the later option
+  M2b. For host memory it travels as a message that carries the data, which the owner copies in; for
+  device memory the owner reads it from a staging buffer at its new home (10.3.1, step 4). Phase 4
+  (M2a) stages nothing: no *put* is made during a step (10.3).
 - **target**: a value that the owner makes for one origin object: one piece of a region and one
   counter, either of which may be absent (3.1, 3.3).
 - **token**: a code term, in three places; the design text does not use it in this sense. A
