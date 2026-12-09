@@ -6,7 +6,8 @@
 // (i+1) * -unit milliseconds on its own stream, and waits for each one. Each
 // launch and wait holds a process-wide lock, so the kernels of one process
 // never overlap on a GPU, and each kernel is timed with events around it. Run
-// with +balancer GpuLoadLB: at each load-balancing step that balancer copies
+// with +balancer GpuLoadLB and at least two PEs (CentralLB skips the step on
+// one): at each load-balancing step that balancer copies
 // every object's gpuTime out of the LB statistics; after the step every
 // element reports its event time to the main chare, which checks, per round:
 //   - every measured gpuTime is > 0 and gpuTime increases with the index;
@@ -101,6 +102,8 @@ public:
     if (numElements < 2 || numSteps < 1 || numRounds < 1 || unitMs <= 0.0)
       CkAbort("gpuload: needs -n >= 2, -steps >= 1, -rounds >= 1, -unit > 0");
     if (declareIndex >= numElements) declareIndex = -1;
+    if (rateIters == 0 && CkNumPes() < 2)
+      CkAbort("gpuload: run with +pe 2 or more: a central balancer skips its step on one PE");
 
     const char* why = nullptr;
     const bool measured = hapiCuptiAvailable(&why);

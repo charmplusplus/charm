@@ -66,13 +66,12 @@ $(TARGET)CUDA.o: $(TARGET).cu
 clean:
 	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun
 
-# One PE, then two PEs (their kernels are serialized by the test, so two PEs
-# may share a GPU), then with the measurement switched off, where every
-# measured element must read 0.
+# Two PEs (the central balancer skips its step on one; the test serializes the
+# kernels of a process, so the two PEs may share a GPU), then with the
+# measurement switched off, where every measured element must read 0.
 test: all
-	./$(TARGET) +pe 1 +balancer GpuLoadLB
 	./$(TARGET) +pe 2 +balancer GpuLoadLB
-	CHARM_LB_GPU_MEASURE=0 ./$(TARGET) +pe 1 +balancer GpuLoadLB -unmeasured
+	CHARM_LB_GPU_MEASURE=0 ./$(TARGET) +pe 2 +balancer GpuLoadLB -unmeasured
 
 # Entry-method rate with device-time tracing on and off, without and with a
 # kernel launch in each entry method.
