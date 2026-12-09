@@ -346,6 +346,8 @@ class LBManager : public CBase_LBManager
   int startLBFn_count;
 
   int resume_epoch = 0;
+  bool step_sync_resume = false;
+  int sync_resume_steps = 0;
 
  public:
   int chare_count;
@@ -357,6 +359,28 @@ class LBManager : public CBase_LBManager
   // it is waiting past, which is how one that gets migrated by the very step it
   // is waiting on can tell, on arrival, that its destination already resumed.
   int resumeEpoch() const { return resume_epoch; }
+
+  // A step is resumed on every PE together (the balancer's synchronized
+  // resume) under +LBSyncResume, or when some PE asked for it in the data the
+  // balancer gathers (stepSyncBit): an owner of persistent-family regions or
+  // counters with origins on other objects migrates only at such a step
+  // (doc/internals/persistent-family.md).
+  // This PE's bit, read where the balancer builds this PE's statistics.
+  static bool stepSyncBit();
+  // The gathered bit, from the balancer's decision.
+  void setStepSyncResume() { step_sync_resume = true; }
+  bool syncResumeStep() const { return _lb_args.syncResume() || step_sync_resume; }
+  // Where the balancer resumes the step: whether to resume it together.
+  // Counts the steps resumed together. The bit stays set until this PE's
+  // ResumeClients: a migration of the step deferred by migration holds is
+  // made after this call and reads it (CkPersistentBeforeMigrate).
+  bool takeSyncResume(bool balancing = true)
+  {
+    const bool sync = balancing && syncResumeStep();
+    if (sync) sync_resume_steps++;
+    return sync;
+  }
+  int syncResumeSteps() const { return sync_resume_steps; }
 
   // In-memory checkpoint recovery flushes every group on every PE, and a
   // restarted PE's LBManager starts at epoch 0. The survivors start there too:

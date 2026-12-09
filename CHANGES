@@ -162,12 +162,50 @@ Programming model and language bindings:
   message, CkGet reads from it, and CkSignal counts without data.
   Only the origin named in a target may use it; the check runs once
   per copy, not per transfer. destroy(cb) detaches every origin before
-  the memory may be freed, and deleting an owner or an origin element
-  tears down what it held. In this version an array element aborts
-  when it migrates if it owns regions or counters not yet destroyed,
-  or holds an attachment: has used a target whose region or counter
-  is not yet destroyed. A later version lets owners and origins
-  migrate. Manual: "Regions, Counters and Targets"; internals
+  the memory may be freed, and deleting an owner tears down what it
+  held. Deleting an array element that holds targets of live regions
+  or counters aborts (at the deletion, or when the owner's destroy
+  finds it deleted at its home, for a target it never received);
+  destroying the whole array (CProxy_CkArray(id).ckDestroy()) detaches
+  its elements' targets, and the owners' destroys stop waiting for
+  them. That check uses a new array policy for a message to
+  a missing element, CkArray_IfNotThere_abortdeleted: the message aborts
+  if the element's home knows the element was deleted, and waits
+  otherwise (CkRegisterIfDeleted gives an entry method its own
+  message). Both are internal to the runtime system (only the
+  persistent family uses them), not API for programs. An array element that owns live regions or counters, or
+  has used a target, migrates only at a load-balancing step it joined
+  with a blocking AtSync(), without +LBAsync; other migrations of it
+  (migrateMe, ckMigrate, AtSync(0), AtSyncStart(0)) abort. At its
+  AtSync it must be quiet for them: no transfer of its own in flight,
+  every round of its counters complete and its action run, no destroy
+  in progress; the pack aborts for what it can see. Its targets travel
+  with it and attach again at their first use; an owner's regions and
+  counters travel with it (pup them; a region of the element's own
+  memory is reopened with r.reopen(buf) in pup), and its origins get
+  the new access at its arrival, which the balancer counts only once
+  they have acknowledged it. A step at which an owner whose targets
+  other objects hold may migrate is resumed on every PE together, as
+  +LBSyncResume does, so that no object resumes before its origins have
+  the new access: each PE sends one bit with the statistics the
+  balancer gathers (CentralLB, TreeLB, DistributedLB), and other steps
+  resume as before. A TreeLB step that balances only within subtrees
+  and HybridBaseLB do not gather the bit; there such an owner still
+  needs +LBSyncResume, and its migration aborts without it. An action
+  queued with a priority for an object on the owner's PE is dropped if
+  its counter is destroyed before it runs. The destroy of a counter named in
+  CkPutOpts::local waits until the transfers that name it have
+  completed. A migrating owner leaves out the contents of a
+  CkRegion::alloc region made with CkRegion::SkipDeadContents when they
+  are dead (every target counted, each counter re-armed with nothing
+  landed since); without the flag they always travel.
+  CkRegion::contentsLive() lets an owner's pup leave out a region of its
+  own memory by the same rule. With CHARM_PERSISTENT_STATS set, each PE
+  prints at exit the wait for the acknowledgements and the re-attach of
+  owners' migrations (minimum, mean, maximum, count); region_migrate
+  -measure reports them, and
+  benchmarks/charm++/persistent (putcost) compares CkPut with CmiPut per
+  put. Manual: "Regions, Counters and Targets"; internals
   in doc/internals/persistent-family.md; tests/charm++/persistent.
   CkMem and CkPutOpts moved from ckdevicechannel.h to ckpersistent.h,
   which ckdevicechannel.h includes, so CkChannel code is unchanged,
