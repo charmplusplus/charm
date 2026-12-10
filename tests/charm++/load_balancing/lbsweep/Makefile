@@ -99,9 +99,8 @@ LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-nonmig,0,-leave,1
 # both with one candidate and in the search, the search also with the decision
 # on PE 1, the PE that leaves. On the ramp profile the same runs without
 # +LBEvacuateOnly move other elements too. Step 2 starts with PE 1 empty and
-# balances the other PEs again (-tol 1.15). With one candidate, the placement
-# after step 1 puts step 2's loads at 1.20 to 1.23 x average, so the first
-# line fails unless step 2 moves elements; in the search it is near 1.01.
+# balances the other PEs again (-tol 1.15); the first line fails unless
+# step 2 moves elements.
 LBS += GreedyRefineCentralLB,+LBEvacuateOnly:-expect,improve/random/improve,-tol,1.15,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
 LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,0:-expect,improve/random/improve,-tol,1.15,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
 LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,0,+LBCentPE,1:-expect,improve/random/improve,-tol,1.15,-nonmig,0,-leave,1,-evacuate,only,-profile,ramp
