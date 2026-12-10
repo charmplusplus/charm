@@ -7,6 +7,7 @@ mainmodule memckpt_rollback {
   readonly int changeMode;
   readonly int numRollbacks;
   readonly bool emptyLast;
+  readonly std::vector<int> roBig;
 
   mainchare Main {
     entry Main(CkArgMsg *m);

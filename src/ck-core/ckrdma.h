@@ -9,6 +9,7 @@
 #include "ckcallback.h"
 #include "conv-rdma.h"
 #include <atomic>
+#include <type_traits>
 #include <vector>
 
 /*********************************** Zerocopy Direct API
@@ -447,7 +448,73 @@ struct NcpyROBcastAckInfo {
 #define CMK_ONESIDED_RO_THRESHOLD 1048576
 #endif
 
-void readonlySendToChildNodes(envelope *env);
+void readonlySendToChildNodes(char *msg, int size);
+void readonlyForwardHeaderToPeers(envelope *env);
+void readonlyZcResetNotes();
+void readonlyZcSendSizes();
+void readonlyZcNote(size_t bytes);
+bool readonlyZcPreparing();
+size_t readonlyZcPrepareNext();
+void readonlyZcPrepareDest(void *ptr, size_t bytes);
+void readonlyZcPupBuffer(PUP::er &p, void *ptr, size_t bytes, void *vec,
+                         void *(*resize)(void *vec, size_t bytes));
+
+// Called by charmxi's pup routine for a readonly array of n elements: returns
+// true when the array travels as a zerocopy descriptor (or, in the prepare pass
+// run on the sizes message, when its destination has been prepared). Only
+// trivially copyable elements are sent as raw bytes.
+template <class T>
+bool readonlyZcPupArray(PUP::er &p, T *ptr, size_t n) {
+  if constexpr (!std::is_trivially_copyable<T>::value) {
+    return false;
+  } else {
+    size_t bytes = n * sizeof(T);
+    if (bytes < CMK_ONESIDED_RO_THRESHOLD) return false;
+    if (readonlyZcPreparing()) {
+      if (readonlyZcPrepareNext()) readonlyZcPrepareDest(ptr, bytes);
+      return true;
+    }
+    if (p.isCheckpoint()) return false;
+    if (p.isSizing()) readonlyZcNote(bytes);
+    readonlyZcPupBuffer(p, ptr, bytes, nullptr, nullptr);
+    return true;
+  }
+}
+
+// The same for a readonly std::vector, whose length is decided on PE 0: a flag
+// in the message says whether it was sent as a descriptor. Never for
+// std::vector<bool>, which has no contiguous storage.
+template <class V>
+bool readonlyZcPupVector(PUP::er &p, V &vec) {
+  using T = typename V::value_type;
+  if constexpr (!std::is_trivially_copyable<T>::value ||
+                std::is_same<V, std::vector<bool>>::value) {
+    return false;
+  } else {
+    if (readonlyZcPreparing()) {
+      if (size_t bytes = readonlyZcPrepareNext()) {
+        vec.resize(bytes / sizeof(T));
+        vec.shrink_to_fit();
+        readonlyZcPrepareDest(vec.data(), bytes);
+      }
+      return true;
+    }
+    bool zc = false;
+    if (!p.isUnpacking())
+      zc = !p.isCheckpoint() && vec.size() * sizeof(T) >= CMK_ONESIDED_RO_THRESHOLD;
+    p | zc;
+    if (p.isSizing() && !p.isCheckpoint()) readonlyZcNote(zc ? vec.size() * sizeof(T) : 0);
+    if (!zc) return false;
+    auto resize = [](void *v, size_t bytes) -> void * {
+      V &w = *(V *)v;
+      w.resize(bytes / sizeof(T));
+      w.shrink_to_fit();
+      return w.data();
+    };
+    readonlyZcPupBuffer(p, vec.data(), vec.size() * sizeof(T), &vec, resize);
+    return true;
+  }
+}
 
 void readonlyUpdateNumops();
 
@@ -475,9 +542,6 @@ void sendRecvDoneMsgToPeers(envelope *env, CkArray *mgr);
 void initEMNcpyAckHandler(void);
 
 // Broadcast API support
-void CmiForwardProcBcastMsg(int size, char *msg); // for forwarding proc messages to my child nodes
-void CmiForwardNodeBcastMsg(int size, char *msg); // for forwarding node queue messages to my child nodes
-
 void CmiForwardMsgToPeers(int size, char *msg); // for forwarding messages to my peer PEs
 
 #if CMK_REG_REQUIRED

@@ -1,20 +1,29 @@
-// Readonly variables of at least CMK_ONESIDED_RO_THRESHOLD bytes are broadcast
-// at startup by gets down the node spanning tree; smaller ones travel in the
-// readonly data message. Main fills three large and two small readonlies with
-// position-dependent values, and a group created in Main's constructor checks
-// every byte of each on every PE. On every PE but 0 the group constructor
-// runs only after startup has finished, so this also checks that startup
-// waits for the gets. Every PE also checks that its process saw exactly three readonlies
-// sent as zerocopy descriptors (the two small ones must not be).
+// Readonly variables of at least CMK_ONESIDED_RO_THRESHOLD bytes, with
+// trivially copyable elements, are broadcast at startup by gets down the node
+// spanning tree; the others travel in the readonly data message. Main fills
+// both kinds with position-dependent values, and a group created in Main's
+// constructor checks every value on every PE. On every PE but 0 the group
+// constructor runs only after startup has finished, so this also checks that
+// startup waits for the gets. Every PE also checks how many readonlies its
+// process received as zerocopy descriptors.
+//
+// The nodegroup's constructor argument is several MB, so its creation message
+// (an init message every PE counts) tends to arrive after the gets are done
+// and may be taken by any PE of the node: startup must still finish then.
 #include "readonly_zc.decl.h"
 #include <atomic>
 #include <cstdint>
+#include <string>
 
 int bigInts[300000];
 unsigned char bigBytes[2097165];
 std::vector<double> bigVec;
+unsigned char atThreshold[1048576];
+unsigned char belowThreshold[1048575];
 int smallInts[1000];
 std::vector<int> smallVec;
+std::vector<std::string> strVec;
+std::vector<bool> boolVec;
 int answer;
 CProxy_Main mainProxy;
 
@@ -28,11 +37,22 @@ extern UInt numZerocopyROops;
 
 static const size_t kBigVecLen = 200000;   // 1.6 MB of doubles
 static const size_t kSmallVecLen = 500;
-static const unsigned kExpectedZcOps = 3;
+static const size_t kStrVecLen = 60000;    // 60000 strings of 40 characters
+static const size_t kBoolVecLen = 3001;
+static const size_t kBlobLen = 6u << 20;   // the nodegroup's argument
+// bigInts, bigBytes, bigVec, atThreshold
+static const unsigned kExpectedZcOps = 4;
 
 static int intValue(size_t i) { return (int)(i * 2654435761u) ^ 0x5a5a5a5a; }
 static unsigned char byteValue(size_t i) { return (unsigned char)((i * 131 + 7) ^ (i >> 8)); }
 static double vecValue(size_t i) { return 0.5 * (double)i + 1.0 / (double)(i + 3); }
+static std::string strValue(size_t i) {
+  std::string s(40, 'a');
+  for (size_t k = 0; k < 40; k++) s[k] = (char)('a' + (i * 7 + k * 13) % 26);
+  return s;
+}
+static bool boolValue(size_t i) { return (i * 5 + 1) % 3 == 0; }
+static char blobValue(size_t i) { return (char)(i * 17 + 3); }
 
 class Main : public CBase_Main {
  public:
@@ -42,13 +62,22 @@ class Main : public CBase_Main {
     for (size_t i = 0; i < sizeof(bigBytes); i++) bigBytes[i] = byteValue(i);
     bigVec.resize(kBigVecLen);
     for (size_t i = 0; i < kBigVecLen; i++) bigVec[i] = vecValue(i);
+    for (size_t i = 0; i < sizeof(atThreshold); i++) atThreshold[i] = byteValue(i + 1);
+    for (size_t i = 0; i < sizeof(belowThreshold); i++) belowThreshold[i] = byteValue(i + 2);
     for (size_t i = 0; i < sizeof(smallInts) / sizeof(smallInts[0]); i++) smallInts[i] = ~(int)i;
     smallVec.resize(kSmallVecLen);
     for (size_t i = 0; i < kSmallVecLen; i++) smallVec[i] = 3 * (int)i + 1;
+    strVec.resize(kStrVecLen);
+    for (size_t i = 0; i < kStrVecLen; i++) strVec[i] = strValue(i);
+    boolVec.resize(kBoolVecLen);
+    for (size_t i = 0; i < kBoolVecLen; i++) boolVec[i] = boolValue(i);
     answer = 42;
     mainProxy = thisProxy;
     CkPrintf("readonly_zc: %d PEs, %d processes, threshold %d bytes\n",
              CkNumPes(), CkNumNodes(), (int)CMK_ONESIDED_RO_THRESHOLD);
+    std::vector<char> blob(kBlobLen);
+    for (size_t i = 0; i < kBlobLen; i++) blob[i] = blobValue(i);
+    CProxy_Holder::ckNew(blob);
     CProxy_Checker::ckNew();
   }
 
@@ -60,9 +89,18 @@ class Main : public CBase_Main {
       CkAbort("readonly_zc: PE 0 packed %u readonlies as zerocopy descriptors, expected %u",
               (unsigned)numZerocopyROops, kExpectedZcOps);
 #endif
-    CkPrintf("readonly_zc: all %d PEs verified every byte of 3 large and 2 small readonlies\n",
-             CkNumPes());
+    CkPrintf("readonly_zc: all %d PEs verified every value of %u large and 6 other readonlies\n",
+             CkNumPes(), kExpectedZcOps);
     CkExit();
+  }
+};
+
+class Holder : public CBase_Holder {
+ public:
+  Holder(std::vector<char> blob) {
+    if (blob.size() != kBlobLen) CkAbort("readonly_zc: nodegroup argument has %zu bytes", blob.size());
+    for (size_t i = 0; i < kBlobLen; i++)
+      if (blob[i] != blobValue(i)) CkAbort("readonly_zc: nodegroup argument wrong at %zu", i);
   }
 };
 
@@ -78,12 +116,24 @@ class Checker : public CBase_Checker {
     else
       for (size_t i = 0; i < kBigVecLen; i++)
         if (bigVec[i] != vecValue(i)) { bad++; report("bigVec", i); break; }
+    for (size_t i = 0; i < sizeof(atThreshold); i++)
+      if (atThreshold[i] != byteValue(i + 1)) { bad++; report("atThreshold", i); break; }
+    for (size_t i = 0; i < sizeof(belowThreshold); i++)
+      if (belowThreshold[i] != byteValue(i + 2)) { bad++; report("belowThreshold", i); break; }
     for (size_t i = 0; i < sizeof(smallInts) / sizeof(smallInts[0]); i++)
       if (smallInts[i] != ~(int)i) { bad++; report("smallInts", i); break; }
     if (smallVec.size() != kSmallVecLen) { bad++; report("smallVec size", smallVec.size()); }
     else
       for (size_t i = 0; i < kSmallVecLen; i++)
         if (smallVec[i] != 3 * (int)i + 1) { bad++; report("smallVec", i); break; }
+    if (strVec.size() != kStrVecLen) { bad++; report("strVec size", strVec.size()); }
+    else
+      for (size_t i = 0; i < kStrVecLen; i++)
+        if (strVec[i] != strValue(i)) { bad++; report("strVec", i); break; }
+    if (boolVec.size() != kBoolVecLen) { bad++; report("boolVec size", boolVec.size()); }
+    else
+      for (size_t i = 0; i < kBoolVecLen; i++)
+        if (boolVec[i] != boolValue(i)) { bad++; report("boolVec", i); break; }
     if (answer != 42) { bad++; report("answer", answer); }
 
     // PE 0 constructs its branch inside Main's constructor, before the readonly

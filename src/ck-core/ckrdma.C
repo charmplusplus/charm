@@ -1749,16 +1749,137 @@ extern std::atomic<UInt> numZerocopyROops;
 extern UInt  numZerocopyROops;
 #endif
 extern UInt curROIndex;
-extern bool usedCMAForROBcastTransfer;
 extern NcpyROBcastAckInfo *roBcastAckInfo;
 
-// Sends the readonly data message to the rank 0 PE of each child node of this
-// node in _topoTree, the tree whose parents serve the gets and count the
-// completions (_roRdmaDoneHandler).
-void readonlySendToChildNodes(envelope *env) {
+// Sends a startup message to the rank 0 PE of each child node of this node in
+// _topoTree, the tree whose parents serve the gets and count the completions
+// (_roRdmaDoneHandler).
+void readonlySendToChildNodes(char *msg, int size) {
   CmiSpanningTreeInfo &t = *_topoTree;
   for (int i = 0; i < t.child_count; i++)
-    CmiSyncSend(CmiNodeFirst(t.children[i]), env->getTotalsize(), (char *)env);
+    CmiSyncSend(CmiNodeFirst(t.children[i]), size, msg);
+}
+
+// Peer PEs only count the readonly data message and free it, so they share
+// one header-only copy by reference.
+void readonlyForwardHeaderToPeers(envelope *env) {
+#if CMK_SMP
+  envelope *hdr = _allocEnv(RODataMsg, 0);
+  hdr->setCount(env->getCount());
+  hdr->setSrcPe(env->getSrcPe());
+  CmiSetHandler(hdr, CmiGetHandler(env));
+  CMI_ZC_MSGTYPE(hdr) = CMI_ZC_MSGTYPE(env);
+  CmiSetMsgNokeep(hdr, 1);
+  CmiForwardMsgToPeers(hdr->getTotalsize(), (char *)hdr);
+  CmiFree(hdr);
+#endif
+}
+
+// Startup state of the readonly zerocopy broadcast, used by the rank 0 PE of
+// each node. roZcSizes holds one entry per readonly that can travel as a
+// descriptor, in pup order: its size in bytes, or 0 when it is packed. PE 0
+// fills it while sizing the readonly data message and sends it ahead down the
+// tree (readonlyZcSendSizes); every other node prepares its destinations from
+// it (readonlyZcSizesHandler) while its ancestors are still getting.
+static std::vector<size_t> roZcSizes;
+static size_t roZcSizeCursor = 0;
+static bool roZcInPreparePass = false;
+static bool roZcPrepared = false;
+static bool roZcGetStarted = false;
+static std::vector<CkNcpyBuffer> roZcDest;
+static size_t roZcDestCursor = 0;
+static int roZcSizesHandlerIdx;
+
+void readonlyZcResetNotes() { roZcSizes.clear(); }
+
+void readonlyZcNote(size_t bytes) { roZcSizes.push_back(bytes); }
+
+bool readonlyZcPreparing() { return roZcInPreparePass; }
+
+size_t readonlyZcPrepareNext() {
+  CkAssert(roZcSizeCursor < roZcSizes.size());
+  return roZcSizes[roZcSizeCursor++];
+}
+
+// Touches every page of a destination and registers it.
+void readonlyZcPrepareDest(void *ptr, size_t bytes) {
+  volatile char *c = (volatile char *)ptr;
+  for (size_t i = 0; i < bytes; i += 4096) c[i] = 0;
+  roZcDest.emplace_back(ptr, bytes, CK_BUFFER_REG);
+}
+
+void readonlyZcSendSizes() {
+  int n = roZcSizes.size();
+  int size = CmiMsgHeaderSizeBytes + sizeof(int) + n * sizeof(CmiUInt8);
+  char *msg = (char *)CmiAlloc(size);
+  *(int *)(msg + CmiMsgHeaderSizeBytes) = n;
+  CmiUInt8 *v = (CmiUInt8 *)(msg + CmiMsgHeaderSizeBytes + sizeof(int));
+  for (int i = 0; i < n; i++) v[i] = roZcSizes[i];
+  CmiSetHandler(msg, roZcSizesHandlerIdx);
+  readonlySendToChildNodes(msg, size);
+  CmiFree(msg);
+}
+
+// On the rank 0 PE of a node other than PE 0's: forward the sizes, then run
+// every readonly's pup routine in the prepare pass (a sizer, which leaves the
+// variables alone) so that each one that will be got resizes, touches and
+// registers its destination. Skipped if the descriptors came first.
+static void readonlyZcSizesHandler(char *msg) {
+  int n = *(int *)(msg + CmiMsgHeaderSizeBytes);
+  readonlySendToChildNodes(msg, CmiMsgHeaderSizeBytes + sizeof(int) + n * sizeof(CmiUInt8));
+  if (!roZcGetStarted) {
+    CmiUInt8 *v = (CmiUInt8 *)(msg + CmiMsgHeaderSizeBytes + sizeof(int));
+    roZcSizes.assign(v, v + n);
+    roZcSizeCursor = 0;
+    roZcInPreparePass = true;
+    PUP::sizer ps;
+    for (size_t i = 0; i < _readonlyTable.size(); i++) _readonlyTable[i]->pupData(ps);
+    roZcInPreparePass = false;
+    roZcPrepared = true;
+  }
+  CmiFree(msg);
+}
+
+void readonlyZcInitHandlers() {
+  roZcSizesHandlerIdx = CmiRegisterHandler((CmiHandler)readonlyZcSizesHandler);
+}
+
+// Packs or unpacks one readonly sent as a descriptor. On PE 0 the message
+// carries a CkNcpyBuffer for the variable; on every other node rank 0 replaces
+// it in place with one for its own copy, which its children get from, and
+// starts the get from its parent.
+void readonlyZcPupBuffer(PUP::er &p, void *ptr, size_t bytes, void *vec,
+                         void *(*resize)(void *vec, size_t bytes)) {
+  if (p.isSizing()) {
+    CkNcpyBuffer b;
+    p | b;
+    readonlyUpdateNumops();
+  } else if (p.isPacking()) {
+    CkNcpyBuffer myBuffer(ptr, bytes, CkNumNodes() > 1 ? CK_BUFFER_REG : CK_BUFFER_UNREG);
+    p | myBuffer;
+    if (CkNumNodes() > 1) readonlyCreateOnSource(myBuffer);
+    envelope *env = UsrToEnv(((PUP::toMem &)p).get_orig_pointer());
+    CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_SEND_MSG;
+  } else {
+    PUP::fromMem &in = (PUP::fromMem &)p;
+    envelope *env = UsrToEnv(in.get_orig_pointer());
+    char *slot = in.get_current_pointer();
+    CkNcpyBuffer srcBuffer;
+    p | srcBuffer;
+    roZcGetStarted = true;
+    CkNcpyBuffer myBuffer;
+    if (roZcPrepared) {
+      CkAssert(roZcDestCursor < roZcDest.size());
+      myBuffer = roZcDest[roZcDestCursor++];
+      CkAssert(myBuffer.cnt == srcBuffer.cnt);
+    } else {
+      if (resize) ptr = resize(vec, srcBuffer.cnt);
+      myBuffer = CkNcpyBuffer(ptr, srcBuffer.cnt, CK_BUFFER_REG);
+    }
+    PUP::toMem out(slot);
+    out | myBuffer;
+    readonlyGet(srcBuffer, myBuffer, (void *)env);
+  }
 }
 
 void readonlyUpdateNumops() {
@@ -1797,74 +1918,29 @@ void readonlyCreateOnSource(CkNcpyBuffer &src) {
   curROIndex++;
 }
 
-// Method to perform an get for Readonly transfer
-// In the case of SMP mode, readonlyGet is invoked on the worker thread (CmiMyRank == 0)
-// In the case of Non-SMP mode, readonlyGet is invoked on the same process which receives RODataMsg
+// Starts the get of one readonly from this node's parent; called on rank 0.
 void readonlyGet(CkNcpyBuffer &src, CkNcpyBuffer &dest, void *refPtr) {
 
   CkAssert(CkMyRank() == 0);
 
   CmiSpanningTreeInfo &t = *_topoTree;
 
-  CkNcpyMode transferMode = findTransferMode(src.pe, dest.pe);
-  if(transferMode == CkNcpyMode::MEMCPY) {
-    CmiAbort("memcpy: should not happen\n");
-  }
-#if CMK_USE_CMA
-  else if(transferMode == CkNcpyMode::CMA) {
-    dest.cmaGet(src);
+  // Initialize previously allocated structure for ack tracking on intermediate nodes
+  if(t.child_count != 0)
+    readonlyCreateOnSource(dest);
 
-    // Decrement _numPendingRORdmaTransfers after completion of an Get operation
-    CksvAccess(_numPendingRORdmaTransfers)--;
+  int ackSize = 0;
+  int rootNode = 0;// Root Node is always 0 for Readonly bcast (the spanning tree is rooted at Node 0)
 
-    // Initialize previously allocated structure for ack tracking on intermediate nodes
-    if(t.child_count != 0)  // Intermediate Node
-      readonlyCreateOnSource(dest);
-    else // Child Node - deregister dest buffer
-      deregisterBuffer(dest);
+  NcpyOperationInfo *ncpyOpInfo = dest.createNcpyOpInfo(src, dest, ackSize, NULL, NULL, rootNode, CMK_READONLY_BCAST, refPtr);
 
-    // When all pending RO Rdma transfers are complete
-    if(CksvAccess(_numPendingRORdmaTransfers) == 0) {
+  zcQdIncrement();
 
-      if(t.child_count != 0) {  // Intermediate Node
-
-        // Send a message to my child nodes
-        readonlySendToChildNodes((envelope *)refPtr);
-
-      } else { // Child Node
-
-        // Send a message to the parent to signal completion in order to deregister
-        QdCreate(1);
-        envelope *compEnv = _allocEnv(ROChildCompletionMsg);
-        compEnv->setSrcPe(CkMyPe());
-        CmiSetHandler(compEnv, _roRdmaDoneHandlerIdx);
-        CmiSyncSendAndFree(src.pe, compEnv->getTotalsize(), (char *)compEnv);
-      }
-
-      // mark this variable as true in order to invoke checkForInitDone later
-      usedCMAForROBcastTransfer = true;
-    }
-  }
-#endif
-  else {
-    // Initialize previously allocated structure for ack tracking on intermediate nodes
-    if(t.child_count != 0)
-      readonlyCreateOnSource(dest);
-
-    int ackSize = 0;
-    int rootNode = 0;// Root Node is always 0 for Readonly bcast (the spanning tree is rooted at Node 0)
-
-    NcpyOperationInfo *ncpyOpInfo = dest.createNcpyOpInfo(src, dest, ackSize, NULL, NULL, rootNode, CMK_READONLY_BCAST, refPtr);
-
-    zcQdIncrement();
-
-    CmiIssueRget(ncpyOpInfo);
-  }
+  CmiIssueRget(ncpyOpInfo);
 }
 
-// Method invoked when an RO RDMA operation is complete
-// In the case of SMP mode, readonlyGetCompleted is invoked on the comm. thread
-// In the case of Non-SMP mode, readonlyGet is invoked on the same process which receives the RODataMsg
+// Method invoked when an RO RDMA operation is complete. On reconverse it runs
+// on whichever PE of the node polls the device.
 void readonlyGetCompleted(NcpyOperationInfo *ncpyOpInfo) {
 
   if(_topoTree == NULL) CkAbort("CkRdmaIssueRgets:: topo tree has not been calculated \n");
@@ -1873,13 +1949,14 @@ void readonlyGetCompleted(NcpyOperationInfo *ncpyOpInfo) {
   if(t.child_count == 0) // deregister dest buffer on the child node
     deregisterDestBuffer(ncpyOpInfo);
 
-  // Atomic: on reconverse a get completes on whichever PE of the node polls
-  // the network, so two completions can run at once.
+  // Atomic, as a completion runs on whichever PE polls the device; the release
+  // pairs with the acquire load in checkForInitDone.
   if(__atomic_sub_fetch(&CksvAccess(_numPendingRORdmaTransfers), 1, __ATOMIC_ACQ_REL) == 0) {
 
     if(t.child_count != 0) {  // Intermediate Node
       // Send a message to my child nodes
-      readonlySendToChildNodes((envelope *)(ncpyOpInfo->refPtr));
+      envelope *env = (envelope *)(ncpyOpInfo->refPtr);
+      readonlySendToChildNodes((char *)env, env->getTotalsize());
 
     } else {
 
@@ -1892,15 +1969,14 @@ void readonlyGetCompleted(NcpyOperationInfo *ncpyOpInfo) {
     }
 
 #if CMK_SMP
-    // Send a message to my first node to signal completion
+    // Wake rank 0, which may have every init message already
     QdCreate(1);
     envelope *sigEnv = _allocEnv(ROPeerCompletionMsg);
     sigEnv->setSrcPe(CkMyPe());
     CmiSetHandler(sigEnv, _roRdmaDoneHandlerIdx);
     CmiSyncSendAndFree(CmiNodeFirst(CmiMyNode()), sigEnv->getTotalsize(), (char *)sigEnv);
 #else
-    // Directly call checkInitDone to notify RO Rdma completion
-    checkForInitDone(true);
+    checkForInitDone();
 #endif
 
   }
@@ -1930,6 +2006,7 @@ inline void invokeCmaDirectRemoteDeregAckHandler(CkNcpyBuffer &buffInfo, ncpyHan
 // Register converse handler for invoking ncpy ack
 void initEMNcpyAckHandler(void) {
   ncpy_handler_idx = CmiRegisterHandler((CmiHandler)_ncpyAckHandler);
+  readonlyZcInitHandlers();
 #if CMK_SMP
   zcpy_pup_complete_handler_idx = CmiRegisterHandler((CmiHandler)_zcpyPupCompleteHandler);
 #endif

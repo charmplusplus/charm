@@ -15,7 +15,8 @@ readonly_zc.o: readonly_zc.C cifiles
 	$(CHARMC) -c readonly_zc.C
 
 # With six processes the node spanning tree has an intermediate node, which
-# gets the readonlies from node 0 and serves its own children. Not run where
+# gets the readonlies from node 0 and serves its own children; +p12 puts two
+# PEs in each process, +nordma uses the copy-based transfers. Not run where
 # RUN_PROCS is empty (the Windows job sets RUN_PROCS=).
 ifeq ($(CMK_GDIR),reconverse)
 RUN_PROCS = TESTRUN_PROCS=6
@@ -27,6 +28,8 @@ test: all
 	$(call run, ./readonly_zc +p4)
 ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./readonly_zc +p6)
+	$(RUN_PROCS) $(call run, ./readonly_zc +p12)
+	$(RUN_PROCS) $(call run, ./readonly_zc +p6 +nordma)
 endif
 
 testp: all

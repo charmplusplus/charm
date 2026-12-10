@@ -3,9 +3,14 @@ mainmodule readonly_zc {
   readonly int bigInts[300000];
   readonly unsigned char bigBytes[2097165];
   readonly std::vector<double> bigVec;
-  // Below the threshold: packed into the readonly data message.
+  readonly unsigned char atThreshold[1048576];
+  // Packed into the readonly data message: below the threshold, or elements
+  // that are not trivially copyable.
+  readonly unsigned char belowThreshold[1048575];
   readonly int smallInts[1000];
   readonly std::vector<int> smallVec;
+  readonly std::vector<std::string> strVec;
+  readonly std::vector<bool> boolVec;
   readonly int answer;
   readonly CProxy_Main mainProxy;
 
@@ -16,5 +21,9 @@ mainmodule readonly_zc {
 
   group Checker {
     entry Checker();
+  };
+
+  nodegroup Holder {
+    entry Holder(std::vector<char> blob);
   };
 };

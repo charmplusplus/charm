@@ -161,7 +161,6 @@ std::atomic<UInt> numZerocopyROops = {0};
 UInt  numZerocopyROops = 0;
 #endif
 UInt  curROIndex = 0;
-bool usedCMAForROBcastTransfer = false;
 NcpyROBcastAckInfo *roBcastAckInfo;
 int   _roRdmaDoneHandlerIdx;
 CksvDeclare(int,  _numPendingRORdmaTransfers);
@@ -234,9 +233,6 @@ CkpvDeclare(_CkOutStream*, _ckout);
 CkpvDeclare(_CkErrStream*, _ckerr);
 
 CkpvStaticDeclare(int,  _numInitsRecd);
-// Set once this PE has heard that its node's readonly gets are complete
-// (checkForInitDone): that news can come before the last init message.
-CkpvStaticDeclare(bool, _roZcBcastDone);
 CkpvStaticDeclare(bool,  _initdone);
 CkpvStaticDeclare(PtrQ*, _buffQ);
 CkpvStaticDeclare(PtrVec*, _bocInitVec);
@@ -984,7 +980,7 @@ void _initDone(void)
 static void _triggerHandler(envelope *env)
 {
   DEBUGF(("Calling Init Done from _triggerHandler\n"));
-  checkForInitDone(true); // RO ZCPY Bcast operation is already complete
+  checkForInitDone();
   if (env!=NULL) CmiFree(env);
 }
 
@@ -1016,7 +1012,7 @@ static inline void _processRODataMsg(envelope *env, unsigned int pupFlags)
     pu|numZerocopyROops;
 #endif
     // Set _numPendingRORdmaTransfers to numZerocopyROops
-    CksvAccess(_numPendingRORdmaTransfers) = numZerocopyROops;
+    __atomic_store_n(&CksvAccess(_numPendingRORdmaTransfers), (int)numZerocopyROops, __ATOMIC_RELEASE);
 
     // Allocate structure for ack tracking on intermediate nodes
     if(numZerocopyROops > 0 && t.child_count != 0) {
@@ -1028,12 +1024,8 @@ static inline void _processRODataMsg(envelope *env, unsigned int pupFlags)
     }
 
     // Forward message to peers after numZerocopyROops has been initialized
-#if CMK_SMP
-    if(CMI_IS_ZC_BCAST(env)) {
-      // Send message to peers
-      CmiForwardMsgToPeers(env->getTotalsize(), (char *)env);
-    }
-#endif
+    if(CMI_IS_ZC_BCAST(env))
+      readonlyForwardHeaderToPeers(env);
   } else {
     CmiFree(env);
   }
@@ -1066,8 +1058,7 @@ static void _roRdmaDoneHandler(envelope *env) {
   switch(env->getMsgtype()) {
     case ROPeerCompletionMsg:
       CpvAccess(_qd)->process();
-      checkForInitDone(true); // Receiving a ROPeerCompletionMsg indicates that RO ZCPY Bcast
-                              // operation is complete on the comm. thread
+      checkForInitDone(); // this node's readonly gets are complete
       if (env!=NULL) CmiFree(env);
       break;
     case ROChildCompletionMsg:
@@ -1105,18 +1096,13 @@ static void _roRdmaDoneHandler(envelope *env) {
   }
 }
 
-void checkForInitDone(bool rdmaROCompleted) {
-
-  if (rdmaROCompleted) CkpvAccess(_roZcBcastDone) = true;
-  bool noPendingRORdmaTransfers = true;
-  // Ensure that there are no pending RO Rdma transfers on Rank 0 when numZerocopyROops > 0
-#if CMK_SMP
-  if(numZerocopyROops.load(std::memory_order_relaxed) > 0)
-#else
-  if(numZerocopyROops > 0)
-#endif
-    noPendingRORdmaTransfers = CkpvAccess(_roZcBcastDone);
-  if (_numExpectInitMsgs && CkpvAccess(_numInitsRecd) + CksvAccess(_numInitNodeMsgs) == _numExpectInitMsgs && noPendingRORdmaTransfers)
+// Startup is done on this PE once it has every init message and its node has
+// no readonly get outstanding. The second is a fact about the node, so a PE
+// that takes the last node message after another PE saw the gets complete
+// still finishes.
+void checkForInitDone(void) {
+  if (_numExpectInitMsgs && CkpvAccess(_numInitsRecd) + CksvAccess(_numInitNodeMsgs) == _numExpectInitMsgs
+      && __atomic_load_n(&CksvAccess(_numPendingRORdmaTransfers), __ATOMIC_ACQUIRE) == 0)
     _initDone();
 }
 
@@ -1179,12 +1165,7 @@ static void _initHandler(void *msg, CkCoreState *ck)
       CmiAbort("Internal Error: Unknown-msg-type. Contact Developers.\n");
   }
   DEBUGF(("[%d,%.6lf] _numExpectInitMsgs %d CkpvAccess(_numInitsRecd)+CksvAccess(_numInitNodeMsgs) %d+%d\n",CmiMyPe(),CmiWallTimer(),_numExpectInitMsgs,CkpvAccess(_numInitsRecd),CksvAccess(_numInitNodeMsgs)));
-#if CMK_USE_CMA
-  if(usedCMAForROBcastTransfer) {
-    checkForInitDone(true); // RO ZCPY Bcast operation was completed inline (using CMA)
-  } else
-#endif
-   checkForInitDone(false); // RO ZCPY Bcast operation could still be incomplete
+  checkForInitDone();
 }
 
 CkQ<CkExitFn> _CkExitFnVec;
@@ -1339,9 +1320,12 @@ void _sendReadonlies() {
   ps|numZerocopyROops;
 #endif
 
+  readonlyZcResetNotes();
   for(int i=0;i<_readonlyTable.size();i++) _readonlyTable[i]->pupData(ps);
 
   if(CkNumNodes() > 1 && numZerocopyROops > 0) { // No ZC ops are performed when CkNumNodes <= 1
+    // The sizes go ahead, so every node prepares its destinations at once.
+    readonlyZcSendSizes();
     readonlyAllocateOnSource();
   }
 
@@ -1363,10 +1347,8 @@ void _sendReadonlies() {
   if(numZerocopyROops > 0) {
     // Each child node gets the large readonlies from this node, then forwards
     // the message to its own children (readonlyGetCompleted).
-    readonlySendToChildNodes(env);
-#if CMK_SMP
-    CmiForwardMsgToPeers(env->getTotalsize(), (char *)env);
-#endif
+    readonlySendToChildNodes((char *)env, env->getTotalsize());
+    readonlyForwardHeaderToPeers(env);
   } else {
     CmiSyncBroadcast(env->getTotalsize(), (char *)env);
   }
@@ -1459,7 +1441,6 @@ void _initCharm(int unused_argc, char **argv)
         CkpvAccess(_destroyingNodeGroup) = false;
 	CkpvInitialize(UInt, _numGroups);
 	CkpvInitialize(int, _numInitsRecd);
-	CkpvInitialize(bool, _roZcBcastDone);
 	CkpvInitialize(bool, _initdone);
 	CkpvInitialize(char**, Ck_argv); CkpvAccess(Ck_argv)=argv;
 	CkpvInitialize(MsgPool*, _msgPool);
@@ -1535,7 +1516,6 @@ void _initCharm(int unused_argc, char **argv)
 	CkpvAccess(_coreState)=new CkCoreState();
 
 	CkpvAccess(_numInitsRecd) = 0;
-	CkpvAccess(_roZcBcastDone) = false;
 	CkpvAccess(_initdone) = false;
 
 	CkpvAccess(_ckout) = new _CkOutStream();
