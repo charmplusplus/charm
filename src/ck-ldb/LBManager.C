@@ -591,6 +591,7 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBForceBatches");
   _registerCommandLineOpt("+LBTestDevices");
   _registerCommandLineOpt("+LBPercentMovesAllowed");
+  _registerCommandLineOpt("+LBEvacuateOnly");
   _registerCommandLineOpt("+LBDump");
   _registerCommandLineOpt("+LBDumpSteps");
   _registerCommandLineOpt("+LBDumpFile");
