@@ -58,13 +58,14 @@ patterns.o: patterns.C $(HEADERS)
 	$(CHARMC) -c patterns.C
 
 # A short smoke run: every case, two sizes, one repeat; then both patterns on
-# 3 PEs (a 3-wide grid, where a piece sent to the wrong neighbor shows), every
+# 6 PEs (a 3x2x1 grid: 3 wide, where a piece sent to the wrong neighbor shows;
+# 6 also divides into 2 processes, so both CI tiers run them), every
 # method, one size. A pattern run exits 1 if validation fails. (No commas inside
 # $(call run, ...): make would split the argument there.)
 test: all
 	$(call run, ./commbench +p2 --sizes 8 --extra-sizes 8097 --reps 1 --sample-time 0.001 --out test-run.jsonl)
-	$(call run, ./commbench +p3 --pattern halo3d --sizes 8 --reps 1 --sample-time 0.001 --out test-halo3d.jsonl)
-	$(call run, ./commbench +p3 --pattern transpose --sizes 8 --reps 1 --sample-time 0.001 --out test-transpose.jsonl)
+	$(call run, ./commbench +p6 --pattern halo3d --sizes 8 --reps 1 --sample-time 0.001 --out test-halo3d.jsonl)
+	$(call run, ./commbench +p6 --pattern transpose --sizes 8 --reps 1 --sample-time 0.001 --out test-transpose.jsonl)
 
 clean:
 	rm -f *.decl.h *.def.h *.o commbench charmrun build_info.h build_info.h.tmp test-run.jsonl test-halo3d.jsonl test-transpose.jsonl
