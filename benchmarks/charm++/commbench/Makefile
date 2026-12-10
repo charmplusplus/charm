@@ -57,12 +57,16 @@ region.o: cases/region.C $(HEADERS)
 patterns.o: patterns.C $(HEADERS)
 	$(CHARMC) -c patterns.C
 
-# A short smoke run: every case, two sizes, one repeat. (No commas inside
+# A short smoke run: every case, two sizes, one repeat; then both patterns on
+# 3 PEs (a 3-wide grid, where a piece sent to the wrong neighbor shows), every
+# method, one size. A pattern run exits 1 if validation fails. (No commas inside
 # $(call run, ...): make would split the argument there.)
 test: all
 	$(call run, ./commbench +p2 --sizes 8 --extra-sizes 8097 --reps 1 --sample-time 0.001 --out test-run.jsonl)
+	$(call run, ./commbench +p3 --pattern halo3d --sizes 8 --reps 1 --sample-time 0.001 --out test-halo3d.jsonl)
+	$(call run, ./commbench +p3 --pattern transpose --sizes 8 --reps 1 --sample-time 0.001 --out test-transpose.jsonl)
 
 clean:
-	rm -f *.decl.h *.def.h *.o commbench charmrun build_info.h build_info.h.tmp test-run.jsonl
+	rm -f *.decl.h *.def.h *.o commbench charmrun build_info.h build_info.h.tmp test-run.jsonl test-halo3d.jsonl test-transpose.jsonl
 
 .PHONY: all test clean FORCE

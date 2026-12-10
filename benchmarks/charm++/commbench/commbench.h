@@ -230,6 +230,15 @@ void converseInitProc();
 void converseInitNode();
 void registerHandlerSide(Side *s);
 
+// How a put from this PE reaches a region on peerPe (cases/region.C):
+// memcpy (same process), ipc_arena (CkRegion::alloc memory, +ipc),
+// xpmem (the owner's memory, +ipcmode xpmem), put_signal (the network),
+// message (+nordma).
+enum RegionPath { RP_MEMCPY, RP_IPC_ARENA, RP_XPMEM, RP_PUT_SIGNAL, RP_MESSAGE, RP_COUNT };
+extern const char *const kRegionPathName[RP_COUNT];
+int regionPathIndex(int peerPe, bool alloc);
+const char *regionPathTo(int peerPe, bool alloc);
+
 // Collective patterns (--pattern halo3d|transpose, patterns.C): one PatBlock
 // array element per PE, each exchanging one piece of `size` bytes with each
 // of its K partners per round. halo3d: a periodic 3D grid of the elements,
@@ -252,11 +261,16 @@ void haloGrid(int n, int g[3]);
 // Slot s of element i sends to dest[s]; the piece it fills there is pieceAt(s).
 std::vector<int> patPartners(int pattern, int i, int n, const int g[3]);
 inline int patPieceAt(int pattern, int i, int slot) { return pattern == P_HALO3D ? (slot ^ 1) : i; }
-// Validation pattern of the piece `piece` of owner `owner` in
-// round `round` (owner and piece name the origin).
-inline unsigned char patByte(int owner, int piece, int round, size_t k) {
-  CmiUInt4 h = (CmiUInt4)(k + 1) * 0x9E3779B1u ^ (CmiUInt4)(owner + 1) * 0x85EBCA77u ^
-               (CmiUInt4)(piece + 1) * 0xC2B2AE3Du ^ (CmiUInt4)(round + 1) * 0x27D4EB2Fu;
+// The origin's slot that fills piece `piece` of element i: halo3d's slot
+// s fills the neighbor's piece s^1 (and the reverse), transpose's origin j
+// fills piece j of every element through its slot i.
+inline int patOriginSlot(int pattern, int i, int piece) { return pattern == P_HALO3D ? (piece ^ 1) : i; }
+// Validation byte k of what element `origin` sends from its slot `slot` in
+// round `round`. The sender and its slot, not the receiver, name the bytes,
+// so a piece that reaches the wrong element or the wrong piece fails.
+inline unsigned char patByte(int origin, int slot, int round, size_t k) {
+  CmiUInt4 h = (CmiUInt4)(k + 1) * 0x9E3779B1u ^ (CmiUInt4)(origin + 1) * 0x85EBCA77u ^
+               (CmiUInt4)(slot + 1) * 0xC2B2AE3Du ^ (CmiUInt4)(round + 1) * 0x27D4EB2Fu;
   h ^= h >> 15;
   h *= 0x2C1B3C6Du;
   h ^= h >> 12;

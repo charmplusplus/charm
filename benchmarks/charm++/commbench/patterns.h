@@ -61,11 +61,13 @@ class PatBlock : public CBase_PatBlock {
 
   void check(int round) {
     const char *g = ghost[round % 2];
-    for (int p = 0; p < K; p++)
+    for (int p = 0; p < K; p++) {
+      int origin = source[p], slot = patOriginSlot(pattern, me, p);
       for (size_t k = 0; k < B; k++) {
-        if ((unsigned char)g[p * B + k] != patByte(me, p, round, k)) mismatches++;
+        if ((unsigned char)g[p * B + k] != patByte(origin, slot, round, k)) mismatches++;
         checked++;
       }
+    }
   }
 
   void sendRound(int r) {
@@ -75,7 +77,7 @@ class PatBlock : public CBase_PatBlock {
       char *piece = s + slot * B;
       int to = dest[slot], at = patPieceAt(pattern, me, slot);
       if (validating)
-        for (size_t k = 0; k < B; k++) piece[k] = (char)patByte(to, at, r, k);
+        for (size_t k = 0; k < B; k++) piece[k] = (char)patByte(me, slot, r, k);
       if (isRegionMethod(method))
         CkPut(tgt[r % 2][slot], piece, B);
       else
@@ -167,7 +169,11 @@ class PatBlock : public CBase_PatBlock {
     }
     targetsGot = 0;
     sent = ended = goal = 0;
-    contribute(CkCallback(f));
+    // The path of each of this element's puts (its slots), summed over elements.
+    int paths[RP_COUNT] = {0};
+    if (isRegionMethod(method))
+      for (int slot = 0; slot < K; slot++) paths[regionPathIndex(dest[slot], method == PM_REGION_ALLOC)]++;
+    contribute(sizeof(paths), paths, CkReduction::sum_int, CkCallback(f));
   }
 
   // Each piece's target to the partner that fills it (region); a barrier otherwise.
@@ -181,7 +187,7 @@ class PatBlock : public CBase_PatBlock {
     for (int p = 0; p < 2; p++)
       for (int q = 0; q < K; q++) {
         int origin = source[q];
-        int slot = pattern == P_HALO3D ? (q ^ 1) : me;  // the origin's slot for this piece
+        int slot = patOriginSlot(pattern, me, q);
         thisProxy[origin].takeTarget(p, slot, reg[p].target(q, ctr[p], thisProxy[origin]));
       }
     if (targetsGot == 2 * K) {

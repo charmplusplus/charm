@@ -21,6 +21,23 @@
 
 #include "../commbench.h"
 
+const char *const kRegionPathName[RP_COUNT] = {"memcpy", "ipc_arena", "xpmem", "put_signal", "message"};
+
+// How a put from this PE reaches a region on peerPe; see
+// contrib/reconverse/src/conv-region-shm.cpp (attachSameHost) and
+// +region_verbose.
+int regionPathIndex(int peerPe, bool alloc) {
+  int node = CmiNodeOf(peerPe);
+  if (node == CmiMyNode()) return RP_MEMCPY;
+  if (CmiIpcReaches(node)) {
+    if (alloc) return RP_IPC_ARENA;
+    if (!strcmp(CmiIpcImplName(), "xpmem")) return RP_XPMEM;
+  }
+  return CmiUseCopyBasedRDMA ? RP_MESSAGE : RP_PUT_SIGNAL;
+}
+
+const char *regionPathTo(int peerPe, bool alloc) { return kRegionPathName[regionPathIndex(peerPe, alloc)]; }
+
 namespace {
 
 class RegionCase : public Case {
@@ -31,18 +48,6 @@ class RegionCase : public Case {
 
   bool alloc() const { return kMethods[s.method].regionAlloc; }
 
-  // How a put from this side reaches the peer's region; see
-  // contrib/reconverse/src/conv-region-shm.cpp (attachSameHost) and
-  // +region_verbose.
-  const char *pathTo(int peerPe) const {
-    int node = CmiNodeOf(peerPe);
-    if (node == CmiMyNode()) return "memcpy";
-    if (CmiIpcReaches(node)) {
-      if (alloc()) return "ipc_arena";
-      if (!strcmp(CmiIpcImplName(), "xpmem")) return "xpmem";
-    }
-    return CmiUseCopyBasedRDMA ? "message" : "put_signal";
-  }
 
  public:
   using Case::Case;
@@ -62,7 +67,7 @@ class RegionCase : public Case {
     }
     ctr = CkCounter(1, s.link->regionActionCallback(), CkCounter::AutoRearm);
     s.link->sendTarget(s.link->peerTarget(reg, ctr));
-    s.regionPath = pathTo(s.peerPe);
+    s.regionPath = regionPathTo(s.peerPe, alloc());
     s.auxNote = std::string("\"region_path\":\"") + s.regionPath + '"';
   }
 

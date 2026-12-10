@@ -206,6 +206,22 @@ round, every element sends one piece of `size` bytes to each of its K
 partners and waits for the K pieces addressed to it; `--sizes` are bytes per
 piece.
 
+Sizes and memory. The patterns have their own default sizes: 8 B to 1 MiB by
+powers of 2 (the `lat` defaults, 8 B to 16 MiB, do not apply). Each element
+holds two ghost buffers and two source buffers of K x size bytes, so it needs
+
+    memory per element = 4 x K x size
+    memory per process = 4 x K x size x (PEs per process)
+
+plus, for `marshal`, up to 2 x K x size per element in messages in flight
+(two rounds). For `transpose` K is the number of PEs: on 120 PEs per node and
+a 1 MiB piece that is 4 x 120 x 1 MiB = 480 MiB per element, 56 GiB per node.
+`--pattern-max-bytes` (default 16m) limits K x size: a default size over the
+limit is left out (the run prints which), and a `--sizes` or `--extra-sizes`
+entry over it stops the run with a message that names the pattern, K, the
+size and the memory it would need. With the default limit an element holds
+at most 64 MiB of buffers; `transpose` on 1024 PEs runs sizes up to 16 KiB.
+
 - `halo3d`: the elements form a periodic 3D grid, px >= py >= pz with the
   smallest surface (`haloGrid`), and each element sends its 6 faces
   (+x, -x, +y, -y, +z, -z) to its 6 neighbors, K = 6. The faces are
@@ -216,7 +232,9 @@ piece.
 - `transpose`: every element sends a piece to every element, itself
   included, K = number of PEs (an FFT transpose with one pencil per PE).
 
-Methods (`--methods marshal,region,region.alloc`, default all three):
+Methods (`--methods marshal,region,region.alloc`, default all three; as for
+`lat`, a prefix ending at a dot selects every method below it, so `region`
+selects `region` and `region.alloc`):
 
 | method | one piece | the round ends when |
 |---|---|---|
@@ -240,22 +258,29 @@ free. Pieces of round r+1 that arrive before round r has ended on an element
 are kept until it has.
 
 Measurement: for each (method, size), a validation of 3 rounds in which every
-byte of every piece carries a pattern of (owner, piece, round) and is checked
-when the round ends; calibration with 10 rounds; then `--reps` shuffled
+byte of every piece carries a pattern of (origin, the origin's slot, round)
+and is checked when the round ends, so a piece that reaches the wrong element
+or the wrong piece fails; calibration with 10 rounds; then `--reps` shuffled
 repeats. Every sample, validation and calibration included, sets up the
-buffers, regions, counters and targets, runs max(2, iters/10) untimed rounds,
-then `iters` timed rounds, and tears everything down (`destroy`). The metric
+buffers, regions, counters and targets, runs its untimed rounds (none for the
+validation, 2 for the calibration, max(2, iters/10) for a repeat), then its
+timed rounds (3, 10 or `iters`), and tears everything down (`destroy`). A run
+in which any item fails validation writes a skip record for it and exits
+with status 1. The metric
 is `round_us`: the largest over elements of the time from the element's start
 of the timed rounds to the end of its last round, divided by `iters`.
 `aux` records the elements, partners, grid, `bytes_per_element_round`
-(K x size), the partner pairs by locality class, and the program's copies
+(K x size), the partner pairs by locality class, for `region` and
+`region.alloc` the partner pairs by the path their puts take (`region_path`,
+an object of counts: `memcpy`, `ipc_arena`, `xpmem`, `put_signal`, `message`,
+the names `+region_verbose` and the `lat` samples use), and the program's copies
 per piece (`marshal`: receiver 1, and the runtime's pack at the send;
 `region`: none). `locality` is the widest class among the partner pairs.
 `--entities`, `--pairs`, `--deliver` and `--source` do not apply.
 
 ```
 ./commbench +pe 4 --pattern halo3d --sizes 1k,16k,256k --out halo.jsonl
-./commbench +pe 4 --pattern transpose --methods region --sizes 1k --list
+./commbench +pe 4 --pattern transpose --methods region --sizes 1k --list   # region and region.alloc
 ```
 
 ## Placements and commbench-run.sh
