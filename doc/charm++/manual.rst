@@ -11489,18 +11489,18 @@ or after a reduction that decides to stop.
   error-checking builds print the origins a destroy still waits for after 10
   seconds.
 - **Destroying a whole array** (``CProxy_CkArray(a.ckGetArrayID()).ckDestroy()``)
-  whose elements hold targets of other objects' regions or counters: do it
-  only when none of its elements will use them again and their transfers
-  through them have completed, normally at the end of a phase, after the
-  reduction that ends it; otherwise destroy those regions and counters
-  first. Then each element's targets are detached as the destruction
+  whose elements hold targets of other objects' regions or counters: do not
+  destroy it while a load-balancing step of their owners can be in progress,
+  or before their last transfers have completed; normally destroy it at the
+  end of a phase, after the reduction that ends it, or destroy those regions
+  and counters first. Then each element's targets are detached as the destruction
   reaches its PE, the owners' destroys and arrivals stop waiting for the
   array's elements once the destruction reaches the owner's PE, and the
   elements that own regions and counters destroy them in their destructors
-  as any deleted owner does. Destroying it while an owner migrating at a
+  as any deleted owner does. The runtime system aborts where it can see a
+  breach of this rule, not always: for example, when an owner migrating at a
   load-balancing step waits for an element's count (between the owners'
-  ``AtSync`` and ``ResumeFromSync``) aborts, naming the element and the
-  owner.
+  ``AtSync`` and ``ResumeFromSync``), naming the element and the owner.
 
 Migration, Load Balancing and Checkpoints
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -11533,9 +11533,8 @@ counters' actions, or for a round to complete. At the step these delay its migra
   landed yet (an element that puts its halo into a neighbour and calls
   ``AtSync`` at once): the runtime system asks each object that holds the
   owner's targets how many it has issued through them (one message each
-  way; in a job of one process only group and chare origins, since there
-  every put has landed when ``CkPut`` returns), and the owner migrates once
-  as many have landed;
+  way, also in a job of one process, where every put has landed when
+  ``CkPut`` returns), and the owner migrates once as many have landed;
 - gets that other objects issued from its regions before their ``AtSync``:
   an object answers the owner's question only once its transfers through
   the owner's targets have completed, so the owner is not migrated while a

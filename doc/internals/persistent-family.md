@@ -791,10 +791,9 @@ exactly under `+nordma` with `-deferred`).
 The notice covers the whole process: Converse sends one per region (or
 counter) once the process's last attachment to it is detached, so the
 callback waits for every attachment of the process to that region. The
-wait therefore relies on every origin being asked in a job of several
-processes, as `requestCounts` does: an origin in the same process that was
-not asked would keep its attachment and the reply would wait for its next
-detach. This rules out skipping same-process array element origins (the
+wait therefore relies on every origin being asked, as `requestCounts` does
+in every job: an origin in the same process that was not asked would keep
+its attachment and the reply would wait for its next detach. This rules out skipping same-process array element origins (the
 owner cannot tell where an element is anyway, Cost below).
 
 `handleCountReply` adds the counts per counter, or per region for puts
@@ -825,11 +824,12 @@ after the detach would make, in a group or chare origin, an entry that no
 update ever makes ready. `heldWatch` reports such a wait as it does one for
 acknowledgements (`deferDestroy` starts its clock).
 
-**Array destruction (Kale's decision Q67, 2026-12-10).** An array whose
-elements hold targets is destroyed only when none of its elements will use
-them again and their transfers through them have completed (the manual's
-rule; normally at the end of a phase, after the reduction that ends it).
-Where the runtime system can see a breach it aborts: `CkPersistentArrayGone`
+**Array destruction (Kale's decision Q67, 2026-12-10).** The manual's rule:
+do not destroy an array whose elements hold targets while a load-balancing
+step of their owners can be in progress, or before their last transfers have
+completed (normally destroy it at the end of a phase, after the reduction
+that ends it). Where the runtime system can see a breach it aborts; it does
+not see every one: `CkPersistentArrayGone`
 finds an element of the array in an owner's `countsWaiting` (a count
 request outstanding, between the owners' `AtSync` and `ResumeFromSync`),
 and names the element, the owner and the rule. Outside a step, the
@@ -849,7 +849,9 @@ so the counts already applied stay valid, and the next step asks again. The
 epoch does not change without a pack, so each request has its own number
 (`countsReq`, from the PE's `nextToken`, sent in the header's `token`, kept
 in the entry's `waitReq`): a cancel that arrives after the next request at
-the same epoch does not clear that request's mark.
+the same epoch does not clear that request's mark. A cancel and its own
+request, or a cancel and the origin's resume, are not ordered with each
+other; the request number covers the late-cancel case only.
 
 The two sides count the same thing: `CmiCounterLanded` and
 `CmiRegionLandedUncounted` count from the Converse object's creation, at the
@@ -874,12 +876,16 @@ rule (Migration, item 4; the manual) keeps it from using the targets until the s
 is over. A request to an origin element in transit follows it as an access
 update does, and is answered by its record at its new PE.
 
-Cost: nothing at a step that migrates no owner with other origins; in a job
-of one process, where every transfer has landed when its
-call returns (`CmiPut` and `CmiSignal` within a process, and through shared
-memory to a host peer, decrement the counter before returning), only group
-branch and chare origins are asked (Ready targets, below). Otherwise one request and one reply per
-origin object of each migrated owner. Origins on the owner's host are asked
+Cost: nothing at a step that migrates no owner with other origins.
+Otherwise one request and one reply per origin object of each migrated
+owner, in a job of one process too, where they are local messages and no
+reply waits (every transfer has landed when its call returns: `CmiPut` and
+`CmiSignal` within a process, and through shared memory to a host peer,
+decrement the counter before returning). There the request is what makes
+an origin's targets not ready until the access update (Ready targets,
+below): an array element origin whose array does not join the step, not
+asked, would put into the owner's old buffer while the owner is packed and
+in transit. Origins on the owner's host are asked
 too: the owner cannot tell where an array element origin is, and the
 location cache, which can name an element that has just arrived in the
 owner's process, cannot tell from which process its transfers were issued.
@@ -887,8 +893,8 @@ owner's process, cannot tell from which process its transfers were issued.
 shows the case is reached (`region_holds halo`).
 
 **Ready targets (Kale's decision Q60).** A group branch or chare origin is
-asked at every owner migration that has it as an origin, also in a job of one
-process (`requestCounts` skips only array element origins there). Its answer
+asked at every owner migration that has it as an origin, as every origin is,
+also in a job of one process. Its answer
 marks each entry it reports not ready (`CkTargetCache::awaitUpdate`, with
 `waitEpoch`, the owner's epoch sent in the request's `aux`); for such an
 origin `handleCountRequest` creates the entry of a target not used yet, so
@@ -921,8 +927,8 @@ with its round partly filled, and `-late` makes the origin's entry at the
 request. A callback that finds its target not ready again calls `whenReady`
 again; the test counts these and allows them only with `-split`, at most
 one per migration. `-element` makes the origin an element of an array that
-does not join the steps (in one process it is not asked, and nothing
-waits). In builds with error checking a transfer through an entry with
+does not join the steps (asked in one process too: every put of a step
+round waits, as many waits as migrations). In builds with error checking a transfer through an entry with
 `awaitUpdate` aborts in `prepare` (the count request took its handle, so the
 transfer reaches it), naming the origin and the owner
 (`region_errors not_ready_put`). Such a transfer is not counted in any
@@ -1402,6 +1408,11 @@ prints a warning: a put lands without a message and is not recorded.
   A program that destroys an owner array uses its targets no more, and
   destroys or keeps the origins' arrays whole.
 - A target made for an array element that is never inserted: the owner's
+  count request at its step waits at the element's home, the migration is
+  held on `Counts`, and the step-hold warning names the owner and that
+  element (`region_errors never_inserted`). Under
+  `+persistent_test_no_count_hold` (the tests that need the arrival) the
+  owner migrates, and its
   access update waits at the element's home (`CkArray_IfNotThere_abortdeleted`
   waits for an element the home does not know, since it may still be
   inserted, and the home cannot tell an element never inserted from one not

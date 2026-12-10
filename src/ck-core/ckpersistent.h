@@ -78,8 +78,10 @@
  * delivered to it. Before deleting an element, wait for the destroy callback
  * of every region and counter whose targets went to it (an owner's destructor
  * may destroy its own). Destroying the whole array (CProxy_CkArray(id).
- * ckDestroy()) is always allowed: its elements' targets are detached, and the
- * owners' destroys stop waiting for them.
+ * ckDestroy()) detaches its elements' targets, and the owners' destroys stop
+ * waiting for them; do not destroy an array whose elements hold targets while
+ * a load-balancing step of their owners can be in progress, or before their
+ * last transfers have completed (it aborts where the runtime can see it).
  *
  * A region, counter or target restored from a disk checkpoint aborts when
  * used: tear down before checkpointing, and set up again after a restart.

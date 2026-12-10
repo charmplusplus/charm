@@ -11,10 +11,10 @@
  * (i + P / 2) % P (in the other process with two processes): the branch of
  * G there, or with -chare the chare of C there. Each owner's action checks
  * the bytes and re-arms. With -element the origin is element p of an array
- * R, on PE p, which does not join the steps and is not migratable; in one
- * process the owner does not ask an array element origin for counts, so its
- * targets stay ready and the step rounds put every piece at once (checked:
- * no count reply, no wait). Run with +balancer RotateLB on 2 PEs or more, which
+ * R, on PE p, which does not join the steps and is not migratable; the owner
+ * asks it for counts in one process too, so its targets are not ready while
+ * the owner is in transit, and every put of a step round waits as for a group
+ * origin (checked: as many waits as migrations). Run with +balancer RotateLB on 2 PEs or more, which
  * migrates every owner at every step (checked).
  *
  * Default: one piece of B bytes (default 1 MB), a counter of 1. After every
@@ -62,8 +62,6 @@ static inline unsigned char pat(int i, int r, size_t k) { return (unsigned char)
 static inline int branchOf(int i) { return (i + CkNumPes() / 2) % CkNumPes(); }
 static inline bool stepAfter(int r) { return r % stepEvery == 0 && r > 0 && r < rounds; }
 static inline int pieces() { return split ? 2 : 1; }
-// the owners ask the origins for counts (not array elements in one process)
-static inline bool asked() { return !elements || CkNumNodes() > 1; }
 static inline int ownersOf(int pe) {
   int n = 0;
   for (int i = 0; i < nElts; i++) n += branchOf(i) == pe;
@@ -102,7 +100,7 @@ public:
   // (replied), and the owners call AtSync once every origin has started it.
   void go(int r) {
     round = r;
-    const bool step = stepAfter(r - 1) && asked();
+    const bool step = stepAfter(r - 1);
     for (int p = 0; p < pieces(); p++)  // every target came before the first round
       if ((int)t[p].size() != ownersOf(CkMyPe()))
         CkAbort("region_ready: round %d began on PE %d with %zu targets of piece %d, expected %d\n", r, CkMyPe(),
@@ -284,7 +282,7 @@ public:
              moves, c[0], c[1], c[2], c[3], c[4], c[5], c[6]);
     const int steps = (rounds - 1) / stepEvery + late;
     if (moves != steps * nElts) CkAbort("region_ready: %d migrations, expected %d\n", moves, steps * nElts);
-    const unsigned long long askedN = asked() ? moves : 0;  // count replies, packs exact
+    const unsigned long long askedN = moves;  // count replies, packs exact
     if (c[0] != askedN) CkAbort("region_ready: %llu count replies for %d owner migrations\n", c[0], moves);
     const unsigned long long made = late ? nElts : 0;
     if (c[2] != made || c[1] + c[2] != c[0])

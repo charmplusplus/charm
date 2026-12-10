@@ -85,9 +85,9 @@
  *                   decision Q41)
  *   delete_array_justmigrated  (3 PEs) as delete_justmigrated, with O[0]
  *                   (not migratable, on PE 2) as the origin instead of
- *                   element 1, which holds an empty target. In
- *                   ckAboutToMigrate element 0 keeps PE 2 busy for 1 s, so
- *                   O[0]'s acknowledgement waits; once element 0 has
+ *                   element 1, which holds an empty target. Once O[0] has
+ *                   answered element 0's count request, a test hook keeps
+ *                   PE 2 busy for 1 s, so O[0]'s acknowledgement waits; once element 0 has
  *                   arrived Main destroys E's whole array: allowed. The two
  *                   destroys element 0's destructor starts send their
  *                   detaches only once O[0] has acknowledged, and the
@@ -120,9 +120,15 @@
  *                   follows: aborts at the migration (CkPersistentBeforeMigrate)
  * A held arrival that never ends (run with +balancer RotateLB):
  *   never_inserted  element 0 makes a target for element 5, never inserted,
- *                   and AtSync: its update waits at element 5's home, the
- *                   step never ends, and PE 1 warns after 5 s naming the
- *                   owner and element 5; a 20 s watchdog then aborts
+ *                   and AtSync: its count request waits at element 5's
+ *                   home, the step never ends, and PE 0 warns after 5 s
+ *                   naming the owner and element 5; a 20 s watchdog then
+ *                   aborts. Run again with +persistent_test_no_count_hold
+ *                   (no count request), the owner migrates and its access
+ *                   update waits there instead: PE 1 warns, naming both
+ * held_origin_gone, held_owner_gone and deferred_never_acked run with
+ * +persistent_test_no_count_hold, so that the owner migrates although the
+ * origin never answers a count request.
  * A held arrival ended by an array's destruction (run with +balancer RotateLB):
  *   held_origin_gone  as never_inserted, with the target made for O[5], never
  *                   inserted; once element 0 has arrived (its ckJustMigrated
@@ -265,9 +271,13 @@ public:
       return;
     }
     if (mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED) return;  // the step never ends
+    // elements 0 and 1 both migrate: element 1 can arrive first, since element
+    // 0's migration waits for its count reply
+    if (migrationMode(mode) && ++arrivals < 2) return;
     CkAbort("region_errors: %s did not abort\n", modeNames[mode]);
   }
   bool checking = false;
+  int arrivals = 0;
   // held_origin_gone, held_owner_gone: element 0 has arrived, its arrival held
   void ownerArrived() {
     if (mode == HELD_ORIGIN_GONE) CProxy_CkArray(oProxy.ckGetArrayID()).ckDestroy();
@@ -335,6 +345,16 @@ public:
 // not_ready_put: Helper's branch on PE 0 answers element 0's count request
 static void notReadyHook(const CkObjId& origin, const CkObjId&);
 
+// delete_array_justmigrated: O[0], on the last PE, has answered element 0's
+// count request; its PE is kept busy for 1 s, so the access update, which
+// comes after the pack, waits behind it
+static void busyHook(const CkObjId& origin, const CkObjId&) {
+  if (origin.kind != CkObjId::ArrayElement || CkMyPe() != lastPe()) return;
+  const double t0 = CkWallTimer();
+  while (CkWallTimer() - t0 < 1.0) {
+  }
+}
+
 // helper_pe: another PE's thread, using the origin's registered target;
 // not_ready_put: the origin
 class Helper : public CBase_Helper {
@@ -345,6 +365,7 @@ class Helper : public CBase_Helper {
 public:
   Helper() : src(B, 1) {
     if (mode == NOT_READY_PUT) CkPersistentCountReplyHookForTest = notReadyHook;
+    if (mode == DELETE_ARRAY_JUSTMIGRATED && CkMyPe() == lastPe()) CkPersistentCountReplyHookForTest = busyHook;
   }
   void keepTarget(CkTarget t) {
     tgt = t;
@@ -370,12 +391,6 @@ public:
              "acknowledgement on PE %d\n",
              CkMyPe());
     CkExit();
-  }
-  // delete_array_justmigrated: O[0]'s acknowledgement waits
-  void spin() {
-    const double t0 = CkWallTimer();
-    while (CkWallTimer() - t0 < 1.0) {
-    }
   }
   void putThrough(CmiUInt8 target, CmiUInt8 src) {
     CkPut(*(const CkTarget*)(uintptr_t)target, (const void*)(uintptr_t)src, B);
@@ -423,10 +438,8 @@ public:
   }
   void ckAboutToMigrate() {
     ArrayElement::ckAboutToMigrate();
-    if (mode == DESTROY_ABOUT) reg.destroy();  // element 1's reply cannot come before the pack
+    if (mode == DESTROY_ABOUT && thisIndex == 0) reg.destroy();  // element 1's reply cannot come before the pack
     if (mode == DELETE_JUSTMIGRATED && thisIndex == 0) mainProxy.busy();  // runs on PE 0 after the pack
-    // O[0]'s PE is busy before the access update can reach it
-    if (mode == DELETE_ARRAY_JUSTMIGRATED && thisIndex == 0) helperProxy[lastPe()].spin();
     if (mode == ACTION_PENDING && thisIndex == 0) CkPut(self, src.data(), B);  // the round fires
     // about_target: a target for element 1, after CkPersistentBeforeMigrate
     if (mode == ABOUT_TARGET && thisIndex == 0) tgt = reg.target(1, thisProxy[1]);

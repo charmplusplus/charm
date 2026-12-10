@@ -166,11 +166,13 @@ Programming model and language bindings:
   held. Deleting an array element that holds targets of live regions
   or counters aborts (at the deletion, or when the owner's destroy
   finds it deleted at its home, for a target it never received);
-  destroying the whole array (CProxy_CkArray(id).ckDestroy()), once its
-  elements will not use their targets again and their transfers have
-  completed, detaches its elements' targets, and the owners' destroys
-  stop waiting for them; destroying it while a migrating owner waits
-  for an element's count at a load-balancing step aborts. That check uses a new array policy for a message to
+  destroying the whole array (CProxy_CkArray(id).ckDestroy()) detaches
+  its elements' targets, and the owners' destroys stop waiting for
+  them; do not destroy an array whose elements hold targets while a
+  load-balancing step of their owners can be in progress, or before
+  their last transfers have completed (the runtime aborts where it can
+  see a breach, such as a migrating owner waiting for an element's
+  count at the step). That check uses a new array policy for a message to
   a missing element, CkArray_IfNotThere_abortdeleted: the message aborts
   if the element's home knows the element was deleted, and waits
   otherwise (CkRegisterIfDeleted gives an entry method its own

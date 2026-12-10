@@ -2379,8 +2379,10 @@ enum class StepHold { None, Transfers, Queued, Pending, Counts, Contributions };
 StepHold countsCause(const CkPersistentObj* po, char* buf, size_t n) {
   if (!po->countsAsked) return StepHold::None;
   if (!po->countsWaiting.empty()) {
-    snprintf(buf, n, "the counts of contributions issued by %zu of its origin objects have not come",
-             po->countsWaiting.size());
+    char b[96];
+    snprintf(buf, n, "the counts of contributions issued by %zu of its origin objects have not come, among them %s "
+             "(an array element never inserted never answers)",
+             po->countsWaiting.size(), describe(*po->countsWaiting.begin(), b, sizeof(b)));
     return StepHold::Counts;
   }
   for (const auto& kv : po->regions) {
@@ -2444,10 +2446,8 @@ const char* ownerNotQuiet(const CkPersistentObj* po, char* buf, size_t n) {
 // Contents of CkRegion::alloc regions are copied first, unless dead (only with
 // SkipDeadContents), since CmiRegionDestroy may free the memory at once, and it
 // must come before CmiCounterMove, which refuses a counter paired with a live
-// region. In a job of one process, origins not asked (array elements) still
-// attached to a region keep its Converse destroy open until their access
-// updates detach them; none uses it meanwhile (the step's rule). In a job of
-// several processes every origin detached at the count request.
+// region. Every origin detached at the count request (requestCounts), unless
+// +persistent_test_no_count_hold turned the request off.
 void packOwner(CkPersistentObj* po) {
   char b[96], why[160];
   if (const char* w = ownerNotQuiet(po, why, sizeof(why)))
@@ -2579,13 +2579,12 @@ void handleUpdateAck(const CtlHdr* h) {
   acksDone(po);
 }
 
-// The origins an owner asks for counts, and their targets' keys: in a job of
-// one process only group branches and chares (requestCounts).
+// The origins an owner asks for counts, and their targets' keys: every origin
+// whose array is not gone (requestCounts).
 std::unordered_map<CkObjId, std::vector<CkTargetKey>, ObjHash, ObjEq> askedOrigins(const CkPersistentObj* po) {
-  const bool elements = CkNumNodes() > 1;
   std::unordered_map<CkObjId, std::vector<CkTargetKey>, ObjHash, ObjEq> byObj;
   for (const CkOriginRec& o : po->origins)
-    if (!arrayGoneHere(o.origin) && (elements || o.origin.kind != CkObjId::ArrayElement))
+    if (!arrayGoneHere(o.origin))
       byObj[o.origin].push_back(keyOf(po->self, o.regionId, o.piece, o.counterId));
   return byObj;
 }
@@ -2626,14 +2625,14 @@ void sendToAsked(CkPersistentObj* po, int32_t op,
 // asks each of them for its transfers through those targets since its last
 // report, which add to those of earlier destroys (applyCounts), and its
 // migration is held until as many have landed (counterLanded, countsCause).
-// Every transfer within one process has landed when its call returns, so a
-// job of one process asks only the origins that the step does not stop, whose
-// answer also makes their targets not ready until the access update
-// (CkTarget::ready). In a job of several processes every origin is asked: a
-// reply that waits for a transfer in flight waits for this process's detach
-// notice (CmiDetachTargets), which goes once every attachment of the process
-// to the region or counter is detached, so an origin not asked would keep it
-// from coming.
+// Every origin is asked, whatever the number of processes. Its answer makes
+// its targets not ready until the access update (CkTarget::ready), also for
+// an array element whose array does not join the step, which would otherwise
+// put into the old buffer while the owner is in transit. A reply that waits
+// for a transfer in flight waits for this process's detach notice
+// (CmiDetachTargets), which goes once every attachment of the process to the
+// region or counter is detached, so an origin not asked would keep it from
+// coming.
 void requestCounts(CkPersistentObj* po) {
   if (po->countsAsked || po->live == 0 || g_noCountHold || !hasOtherOrigins(po)) return;
   const auto byObj = askedOrigins(po);

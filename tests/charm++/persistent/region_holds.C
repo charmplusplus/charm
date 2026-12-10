@@ -52,8 +52,8 @@
  *            counts of contributions and is held until they have landed
  *            (contributions in flight). Checked: every owner migration asked,
  *            and at its pack what landed equals what its origins reported
- *            (with two processes or more; none in one process: there every
- *            contribution has landed when CkPut returns). With +nordma the
+ *            (also in one process, where every contribution has landed when
+ *            CkPut returns, so no hold is raised). With +nordma the
  *            put travels as one B-byte message, which the decision overtakes;
  *            under +persistent_test_no_count_hold the owner is then packed
  *            before its round's action ran, and ckAboutToMigrate aborts
@@ -73,7 +73,8 @@
  *                        after the get's data is in place, so the owner is
  *                        not packed under it (checked with two processes
  *                        and +nordma, -deferred: one such reply per owner
- *                        migration; none in one process). The element checks
+ *                        migration; none in one process, where the get has
+ *                        completed when CkGet returns). The element checks
  *                        the bytes in ResumeFromSync; the owner writes the
  *                        next round's bytes there
  *            -origins K  K pieces (1 or 2), the j-th filled by the element
@@ -258,9 +259,10 @@ public:
              modeNames[mode], moves, c[0], c[1], c[2], c[4], c[3], c[5], c[6], c[7], c[8], c[9]);
     if (c[3] != raised) CkAbort("region_holds: %llu holds raised, %llu released\n", raised, c[3]);
     if (mode == HALO) {
-      // every element owns a region fed by other elements; in one process
-      // every contribution has landed when CkPut returns, and nothing is asked
-      const unsigned long long want = CkNumNodes() > 1 ? (unsigned long long)moves : 0;
+      // every element owns a region fed by other elements, whose origins are
+      // asked also in one process (there every contribution has landed when
+      // CkPut returns, so no reply waits)
+      const unsigned long long want = (unsigned long long)moves;
       if (c[5] != want)
         CkAbort("region_holds: halo: %llu owner migrations asked for counts, expected %llu\n", c[5], want);
       if (c[6] != want * nOrigins)
@@ -268,8 +270,10 @@ public:
       if (c[8] != want || c[9] != 0)
         CkAbort("region_holds: halo: %llu of %llu packs found what landed equal to what was reported, %llu more\n",
                 c[8], want, c[9]);
-      if (getMode && (deferred || want == 0) && c[7] != want)
-        CkAbort("region_holds: halo -get: %llu count replies waited for the get, expected %llu\n", c[7], want);
+      const unsigned long long wantDeferred = CkNumNodes() > 1 ? want : 0;
+      if (getMode && (deferred || CkNumNodes() == 1) && c[7] != wantDeferred)
+        CkAbort("region_holds: halo -get: %llu count replies waited for the get, expected %llu\n", c[7],
+                wantDeferred);
     }
     if (CkNumPes() > 1) {
       if (moves == 0) CkAbort("region_holds: %s: no element migrated\n", modeNames[mode]);

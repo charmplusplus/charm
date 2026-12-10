@@ -127,7 +127,8 @@ STEP = +balancer RotateLB
 SUBTREE_MSG = at a load-balancing step that resumes each PE on its own
 ABOUT_TARGET_MSG = it made a target for another object in ckAboutToMigrate
 LATE_TARGET_MSG = the element made a target for another object after its AtSync
-NEVER_INSERTED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
+NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
+NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 ORIGIN_MSG = a target can be used only by the origin object it was made for
 CHARE_MSG = name a chare origin by the chare's own thisProxy
 NG_PE_MSG = the owner, nodegroup
@@ -297,9 +298,9 @@ test: all
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 destroy_resumed $(STEP) )
 	$(call expect_abort,region_errors,delete_justmigrated,$(DELETE_ARRIVING_MSG),$(STEP))
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p3 delete_array_justmigrated $(STEP) )
-	$(call expect_abort,region_errors,deferred_never_acked,$(DEFERRED_NEVER_MSG),$(STEP))
-	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_origin_gone $(STEP) )
-	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_owner_gone $(STEP) )
+	$(call expect_abort,region_errors,deferred_never_acked,$(DEFERRED_NEVER_MSG),$(STEP) +persistent_test_no_count_hold)
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_origin_gone $(STEP) +persistent_test_no_count_hold )
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_owner_gone $(STEP) +persistent_test_no_count_hold )
 	$(call expect_abort,region_bound,bound_absent,$(BOUND_ABSENT_MSG),$(STEP))
 	$(call expect_abort,region_bound,bound_async,$(BOUND_ABSENT_MSG),$(STEP))
 	$(call expect_abort,region_bound,bound_async_rev,$(BOUND_ABSENT_MSG),$(STEP))
@@ -308,6 +309,7 @@ test: all
 	$(call expect_abort,region_errors,about_target,$(ABOUT_TARGET_MSG),$(STEP))
 	$(call expect_abort,region_errors,late_target,$(LATE_TARGET_MSG),$(STEP))
 	$(call expect_abort,region_errors,never_inserted,$(NEVER_INSERTED_MSG),$(STEP))
+	$(call expect_abort,region_errors,never_inserted,$(NEVER_ACKED_MSG),$(STEP) +persistent_test_no_count_hold)
 	$(call expect_abort,region_errors,migrate_owner,$(MIGRATE_MSG))
 	$(call expect_abort,region_errors,migrate_origin,$(MIGRATE_MSG))
 	$(call expect_abort,region_errors,atsync_async,$(MIGRATE_MSG),$(STEP))
