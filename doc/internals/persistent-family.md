@@ -822,24 +822,34 @@ while access updates are unacknowledged does (`detachesWait`,
 `deferredDestroys`), and sends them from `countsIn`: a detach and a request
 from one owner can reach an origin in either order, and a request handled
 after the detach would make, in a group or chare origin, an entry that no
-update ever makes ready. An array destroyed whole while an owner waits for
-its elements' replies: `CkPersistentArrayGone` takes them out of
-`countsWaiting` and calls `countsIn` when it empties. Its elements' counts
-not yet reported (`CkPersistentElementDeleted`, entries of other owners
-with `issued` above 0) go to each owner as a count reply that answers no
-request, applied while the owner's epoch is the entries': a later step or
-destroy of that owner then waits for them. The owner's `CkPersistentArrayGone`
-and that message are not ordered, so a held migration may be released
-before they arrive; they are not waited for.
+update ever makes ready. `heldWatch` reports such a wait as it does one for
+acknowledgements (`deferDestroy` starts its clock).
+
+**Array destruction (Kale's decision Q67, 2026-12-10).** An array whose
+elements hold targets is destroyed only when none of its elements will use
+them again and their transfers through them have completed (the manual's
+rule; normally at the end of a phase, after the reduction that ends it).
+Where the runtime system can see a breach it aborts: `CkPersistentArrayGone`
+finds an element of the array in an owner's `countsWaiting` (a count
+request outstanding, between the owners' `AtSync` and `ResumeFromSync`),
+and names the element, the owner and the rule. Outside a step, the
+elements' counts not yet reported (`CkPersistentElementDeleted`, entries of
+other owners with `issued` above 0) go to each owner as a count reply that
+answers no request, applied while the owner's epoch is the entries': the
+owner's next step then waits for those transfers to land.
 
 A step migration dropped without a pack after the request (under CMK_GPU,
 no device memory for the staging copy, `emigrate` calling
 `CkPersistentMigrationDropped`) clears `countsAsked` and sends each asked
-origin an `OpCountCancel` with the same keys and epoch; `handleCountCancel`
-clears `awaitUpdate` on the entries the request marked and sends their
-`whenReady` callbacks. Every reply had come (the migration had no hold), so
-no request is still on its way. The Converse objects stay, so the counts
-already applied stay valid, and the next step asks again.
+origin an `OpCountCancel` with the same keys, epoch and request number;
+`handleCountCancel` clears `awaitUpdate` on the entries that request marked
+and sends their `whenReady` callbacks. Every reply had come (the migration
+had no hold), so no request is still on its way. The Converse objects stay,
+so the counts already applied stay valid, and the next step asks again. The
+epoch does not change without a pack, so each request has its own number
+(`countsReq`, from the PE's `nextToken`, sent in the header's `token`, kept
+in the entry's `waitReq`): a cancel that arrives after the next request at
+the same epoch does not clear that request's mark.
 
 The two sides count the same thing: `CmiCounterLanded` and
 `CmiRegionLandedUncounted` count from the Converse object's creation, at the
@@ -895,9 +905,11 @@ callbacks are sent at the two transitions that make an entry ready: in
 the entries), and in `CkTargetRegister` after the copy's `cache` is set and
 counted (an inline callback may put through the same copy); and in
 `endEntry`, after the entry is erased, when a detach destroys it. An array
-element's deletion drops its callbacks (`CkPersistentElementDeleted`). The
-callbacks are not carried by a migration of an array element origin
-(`CkPersistentPupElement`), which needs none: the step stops it. The callback
+element's deletion drops its callbacks (`CkPersistentElementDeleted`).
+`ready()` and `whenReady` work for every origin kind (Kale's decision Q68):
+an array element origin carries `awaitUpdate`, `waitEpoch`, `waitReq` and
+its callbacks in its migration (`CkPersistentPupElement`), and the access
+update follows it to its new PE. The callback
 is a message, so a count request can arrive between its send and its
 delivery; the manual tells the program to check `ready()` where it runs.
 `region_ready` checks, from a hook called after the answer
@@ -908,9 +920,15 @@ waits for `whenReady` (counted exactly), `-split` makes the owner migrate
 with its round partly filled, and `-late` makes the origin's entry at the
 request. A callback that finds its target not ready again calls `whenReady`
 again; the test counts these and allows them only with `-split`, at most
-one per migration. In builds with error checking, `whenReady` aborts for a
-target whose origin is an array element, which the step stops (the manual
-says it needs none; `region_errors when_ready_element`).
+one per migration. `-element` makes the origin an element of an array that
+does not join the steps (in one process it is not asked, and nothing
+waits). In builds with error checking a transfer through an entry with
+`awaitUpdate` aborts in `prepare` (the count request took its handle, so the
+transfer reaches it), naming the origin and the owner
+(`region_errors not_ready_put`). Such a transfer is not counted in any
+reply, and with two origins of the owner in one process it can also keep
+the owner's step from ending: the process's detach notice, which the other
+origin's reply waits for, does not come while the new attachment lasts.
 
 **ReadyMigrate (Kale's decision Q63, 2026-12-10).** An element of a location
 record that owns live regions or counters with other origins does not call
@@ -1401,10 +1419,11 @@ prints a warning: a put lands without a message and is not recorded.
 - A step hold whose cause never clears (a round whose missing contribution
   was never issued, or issued after the sender's `AtSync`) holds the step
   forever; `stepHoldPoll` warns (Step holds).
-- A transfer into an owner that a group branch or chare origin issues after
-  answering the owner's count request at a step is not waited for (Step
-  holds, contributions in flight): it lands in the old region or counter and
-  is lost, or aborts there. The program's rule excludes it.
+- A transfer into an owner that an origin issues after answering the owner's
+  count request at a step is not waited for (Step holds, contributions in
+  flight): it lands in the old region or counter and is lost, or aborts
+  there. The program's rule excludes it, and builds with error checking abort
+  at the transfer (`prepare`).
 - An access update dropped because its origin's array was destroyed on the
   receiving PE after the owner's PE sent it gets no acknowledgement, and the
   owner's arrival, never reported, holds the step; the owner's PE stops waiting

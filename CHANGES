@@ -166,9 +166,11 @@ Programming model and language bindings:
   held. Deleting an array element that holds targets of live regions
   or counters aborts (at the deletion, or when the owner's destroy
   finds it deleted at its home, for a target it never received);
-  destroying the whole array (CProxy_CkArray(id).ckDestroy()) detaches
-  its elements' targets, and the owners' destroys stop waiting for
-  them. That check uses a new array policy for a message to
+  destroying the whole array (CProxy_CkArray(id).ckDestroy()), once its
+  elements will not use their targets again and their transfers have
+  completed, detaches its elements' targets, and the owners' destroys
+  stop waiting for them; destroying it while a migrating owner waits
+  for an element's count at a load-balancing step aborts. That check uses a new array policy for a message to
   a missing element, CkArray_IfNotThere_abortdeleted: the message aborts
   if the element's home knows the element was deleted, and waits
   otherwise (CkRegisterIfDeleted gives an entry method its own
@@ -186,11 +188,13 @@ Programming model and language bindings:
   filled round travels with the owner and completes at the new PE. A
   destroy in progress at the step aborts the migration, and so does
   ReadyMigrate(false) between the AtSync and the ResumeFromSync of an
-  owner whose targets other objects hold. A group or chare origin, which
-  the step does not stop, checks CkTarget::ready() or waits with
-  CkTarget::whenReady(cb) before using a target during a step that may
-  migrate its owner; a transfer issued without the check can use memory
-  the owner has freed, or be lost. Its targets travel with it and attach
+  owner whose targets other objects hold. An origin the step does not
+  stop (a group or chare, or an element of an array that does not join
+  it) checks CkTarget::ready() or waits with CkTarget::whenReady(cb)
+  before using a target during a step that may migrate its owner; a
+  transfer issued without the check can use memory the owner has freed,
+  be lost, or keep the step from completing, and aborts in builds with
+  error checking. Its targets travel with it and attach
   again at their first use; an owner's regions and counters travel with
   it (pup them; a region of the element's own memory is reopened with
   r.reopen(buf) in pup), and its origins get the new access at its
