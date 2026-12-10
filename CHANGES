@@ -470,6 +470,14 @@ Arrays, reductions, multicast and load balancing:
   +LBDump/+LBSim, meta_lb_test runs the model in CI, and megatest has
   a nodegroup reduction test with early contributions (#4257).
 
+- Availability vector: set_avail_vector is called on PE 0, and the
+  load balancing decisions take the vector to every process; a call
+  on any other PE now aborts (classic Charm++ allowed any PE) (#4449).
+  With +LBEvacuateOnly, GreedyRefineCentralLB moves only the objects
+  on unavailable PEs (#4422). A checkpoint written before #4449
+  cannot be restarted after it, and a +record log (ckreplay_*.lb)
+  written before it cannot be replayed.
+
 - CkIO: session arrays use the wide-collection layout, so a program
   may run more than 4,095 read and write sessions (#4149, #4152);
   read sessions on different files can be in progress at the same
