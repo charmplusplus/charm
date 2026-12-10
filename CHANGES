@@ -181,7 +181,8 @@ Programming model and language bindings:
   while an action of its counters is queued or about to run, and, for
   an owner, until the puts and signals its origins report having issued
   into it (counted or not; the owner asks each origin object, one
-  message each way) have landed; a partly filled round travels with the
+  message each way, and an object answers once its gets from the owner
+  have completed) have landed; a partly filled round travels with the
   owner and completes at the new PE. A destroy in progress at the step
   aborts the migration, and so does ReadyMigrate(false) between the
   AtSync and the ResumeFromSync of an owner whose targets other objects

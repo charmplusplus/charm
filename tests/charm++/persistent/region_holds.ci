@@ -13,6 +13,7 @@ mainmodule region_holds {
   readonly int noCounter;
   readonly int nOrigins;
   readonly int prior;
+  readonly int getMode;
 
   mainchare Main {
     entry Main(CkArgMsg *m);

@@ -11516,8 +11516,8 @@ other, and an element that holds targets it has never used may migrate at any
 time.
 
 **At the step, work in progress delays the element's migration.** The element
-need not wait, before calling ``AtSync``, for its own transfers (but see
-``CkGet`` below), for its counters' actions, or for a round to complete. At the step these delay its migration until they complete:
+need not wait, before calling ``AtSync``, for its own transfers, for its
+counters' actions, or for a round to complete. At the step these delay its migration until they complete:
 
 - transfers of its own in flight (its sources stay valid until then);
 - an action of one of its counters that is queued (at the counter's
@@ -11530,6 +11530,10 @@ need not wait, before calling ``AtSync``, for its own transfers (but see
   way; in a job of one process only group and chare origins, since there
   every put has landed when ``CkPut`` returns), and the owner migrates once
   as many have landed;
+- gets that other objects issued from its regions before their ``AtSync``:
+  an object answers the owner's question only once its transfers through
+  the owner's targets have completed, so the owner is not migrated while a
+  get still reads its memory;
 - a transfer that named one of its counters in ``.local`` and has not
   completed (this check can miss such a transfer when another contribution
   to the counter has landed).
@@ -11544,11 +11548,26 @@ decides only once quiescence is detected, work in progress keeps the step
 from beginning instead (a partly filled round keeps quiescence from being
 detected), so no migration is delayed and no warning is printed.
 
-Two transfers are not waited for. A ``CkGet`` reads the owner's memory with
-nothing counted at the owner: an origin waits for its gets (with ``.local``
-or ``.done``) before ``AtSync`` when the owner may migrate at the same step;
-otherwise the read can see freed memory once the owner's old copy is gone.
-And an action queued for an object on another PE is not seen.
+An action queued for an object on another PE is not seen.
+
+**Where to issue the next iteration's puts.** The recommended place is after
+``ResumeFromSync``, not before ``AtSync``. At a step that migrates the
+owner, a put issued before ``AtSync`` makes the owner's migration wait for
+it (the count check above), and its data is then packed and copied with the
+owner; a put issued after ``ResumeFromSync`` goes directly to the owner's new
+location. Issuing the puts before ``AtSync`` is still correct and supported,
+since the runtime system waits as needed: use it when overlapping the halo
+exchange with the step matters. Overlap pays when most steps migrate few
+owners: under MetaLB, which decides at each ``AtSync`` whether to balance,
+most ``AtSync`` calls migrate nothing, so the overlap costs nothing there;
+with a balancer called every N iterations, a refinement strategy still
+migrates only a few elements per step, and the cost falls only on the owners
+that migrate.
+
+.. code-block:: c++
+
+   void ResumeFromSync() { CkPut(halo, src, n); }  // recommended: data goes to the owner's new PE
+   void endIteration() { CkPut(halo, src, n); AtSync(); }  // overlap: supported, the owner's migration waits
 
 At its ``AtSync`` the program promises:
 
@@ -11585,7 +11604,8 @@ during a step that may migrate the owner:
 
 - ``t.ready()`` is false from the moment the origin has answered the count
   request of the owner, which the balancer is migrating, until the owner's new
-  access reaches the origin; a transfer through ``t`` meanwhile would be lost.
+  access reaches the origin; a transfer through ``t`` meanwhile (a put, a
+  get or a signal) would be lost or read memory the owner has left.
   It is true at any other time.
 - ``t.whenReady(cb)`` sends ``cb`` once ``t.ready()`` is true, at once if it
   is, so the origin need not poll. A callback waiting for a target whose

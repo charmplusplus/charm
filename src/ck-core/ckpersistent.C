@@ -101,6 +101,7 @@ struct PersistentPe {
   bool stepPollOn = false;               // stepHoldPoll is scheduled
   double stepPollMs = 0;                 // its next interval
   double stepWarned = -1e9;              // its last warning (none yet: the first comes kStepHoldFirst after the hold)
+  std::vector<CkPersistentObj*> countReplyWait;  // records with countReplies, checked by stepHoldPoll
 };
 
 CkpvStaticDeclare(PersistentPe*, persistentPe);
@@ -275,7 +276,7 @@ void releaseHeld(CkPersistentObj* po);
 // location record is gone, another object's once it is empty.
 void maybeFree(CkPersistentObj* po) {
   if (po->live != 0 || po->handles != 0 || po->pendingDetaches != 0 || po->copies != 0 ||
-      !po->teardowns.empty())
+      !po->teardowns.empty() || !po->countReplies.empty())
     return;
   if (po->inTable) {
     if (!po->used.empty() || !po->origins.empty()) return;
@@ -870,9 +871,25 @@ void initEntry(CkTargetCache* e, const CkObjId& owner);
 // restarts, as at a detach. Each entry is then not ready (CkTarget::ready)
 // until the access update; an object the step does not stop gets an entry
 // for a target it has not used yet.
+// The transfers in flight through the asked entries' attachments.
+int askedInFlight(const CkPersistentObj* po, const CtlHdr* h, const CkTargetKey* keys) {
+  int n = 0;
+  for (int i = 0; i < h->n; i++) {
+    auto it = po->used.find(keys[i]);
+    if (it != po->used.end() && it->second.state == CkTargetCache::Attached)
+      n += CmiAttachmentInFlight(it->second.handle);
+  }
+  return n;
+}
+
+void armCountReplyPoll(CkPersistentObj* po);
+void replyCounts(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey* keys);
+
+// The reply waits while a transfer through an asked entry is in flight (a
+// get reads the owner's memory until its data is here), so that the owner,
+// held until every reply comes, is not packed under it; the request is kept
+// in the record (countReplies) and answered by flushCountReplies.
 void handleCountRequest(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey* keys) {
-  std::vector<CkTargetCount> counts;
-  counts.reserve(h->n);
   for (int i = 0; i < h->n; i++) {
     auto it = po->used.find(keys[i]);
     CkTargetCache* e = it != po->used.end() ? &it->second : nullptr;
@@ -881,13 +898,52 @@ void handleCountRequest(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey*
       e = newEntry(po, keys[i], created);
       initEntry(e, h->owner);
     }
-    const bool live = e != nullptr && e->state != CkTargetCache::Destroyed;
-    counts.push_back(CkTargetCount{keys[i], live ? e->issued : 0});
-    if (live) {
-      e->issued = 0;
+    if (e != nullptr && e->state != CkTargetCache::Destroyed) {
       e->awaitUpdate = true;
       e->waitEpoch = (uint32_t)h->aux;
     }
+  }
+  if (askedInFlight(po, h, keys) == 0) {
+    replyCounts(po, h, keys);
+    return;
+  }
+  const char* m = reinterpret_cast<const char*>(h);
+  po->countReplies.emplace_back(m, m + sizeof(CtlHdr) + h->n * sizeof(CkTargetKey));
+  pe().counts.repliesDeferred++;
+  armCountReplyPoll(po);
+}
+
+// The kept requests whose transfers have completed are answered.
+void flushCountReplies(CkPersistentObj* po) {
+  auto& v = po->countReplies;
+  for (size_t k = 0; k < v.size();) {
+    const CtlHdr* h = reinterpret_cast<const CtlHdr*>(v[k].data());
+    const CkTargetKey* keys = reinterpret_cast<const CkTargetKey*>(v[k].data() + sizeof(CtlHdr));
+    if (askedInFlight(po, h, keys) > 0) {
+      k++;
+      continue;
+    }
+    std::vector<char> m = std::move(v[k]);
+    v.erase(v.begin() + k);
+    replyCounts(po, reinterpret_cast<const CtlHdr*>(m.data()),
+                reinterpret_cast<const CkTargetKey*>(m.data() + sizeof(CtlHdr)));
+  }
+  if (v.empty()) {  // off the poll's list, which must not outlive the record
+    auto& w = pe().countReplyWait;
+    w.erase(std::remove(w.begin(), w.end(), po), w.end());
+  }
+}
+
+// The asked entries' counts since their last report, which restart.
+void replyCounts(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey* keys) {
+  std::vector<CkTargetCount> counts;
+  counts.reserve(h->n);
+  for (int i = 0; i < h->n; i++) {
+    auto it = po->used.find(keys[i]);
+    CkTargetCache* e = it != po->used.end() ? &it->second : nullptr;
+    const bool live = e != nullptr && e->state != CkTargetCache::Destroyed;
+    counts.push_back(CkTargetCount{keys[i], live ? e->issued : 0});
+    if (live) e->issued = 0;
   }
   if (toSelf(po, h->owner)) {
     applyCounts(po, counts.data(), (int)counts.size());
@@ -2618,6 +2674,19 @@ void stepHoldRecheck(CmiUInt8 inc) {
   if (it != pe().byInc.end() && it->second->stepHeld) recheckStepHold(it->second);
 }
 
+// A count reply kept for transfers in flight: the poll answers it once they
+// complete.
+void armCountReplyPoll(CkPersistentObj* po) {
+  PersistentPe& p = pe();
+  if (std::find(p.countReplyWait.begin(), p.countReplyWait.end(), po) == p.countReplyWait.end())
+    p.countReplyWait.push_back(po);
+  if (!p.stepPollOn) {
+    p.stepPollOn = true;
+    p.stepPollMs = kStepPollFirstMs;
+    CcdCallFnAfter(stepHoldPoll, nullptr, p.stepPollMs);
+  }
+}
+
 // The last count reply left a hold for contributions: one recheck at the
 // first poll interval, and the poll's back-off starts again.
 void stepHoldSoon(CkPersistentObj* po) {
@@ -2628,6 +2697,14 @@ void stepHoldSoon(CkPersistentObj* po) {
 
 void stepHoldPoll(void*, double) {
   PersistentPe& p = pe();
+  // count replies kept for transfers in flight (handleCountRequest)
+  std::vector<CkPersistentObj*> waiting;
+  waiting.swap(p.countReplyWait);
+  for (CkPersistentObj* po : waiting) {
+    p.countReplyWait.push_back(po);
+    flushCountReplies(po);  // takes it off the list once answered
+    if (po->countReplies.empty()) maybeFree(po);
+  }
   p.stepScratch.assign(p.stepHeld.begin(), p.stepHeld.end());  // recheck changes stepHeld
   for (CkPersistentObj* po : p.stepScratch) recheckStepHold(po);
   const double now = CkWallTimer();
@@ -2649,7 +2726,7 @@ void stepHoldPoll(void*, double) {
              CkMyPe(), p.stepHeld.size(), list.c_str());
     fflush(stdout);  // the warning outlasts an abort that may follow
   }
-  p.stepPollOn = !p.stepHeld.empty();
+  p.stepPollOn = !p.stepHeld.empty() || !p.countReplyWait.empty();
   if (!p.stepPollOn) return;
   CcdCallFnAfter(stepHoldPoll, nullptr, p.stepPollMs);
   p.stepPollMs = std::min(2 * p.stepPollMs, kStepPollMaxMs);
@@ -2773,6 +2850,7 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync) {
               "transfers through targets whose owner is destroying them, counted when the destroy reached this "
               "element and not yet confirmed done\n",
               describe(po->self, b, sizeof(b)), n);
+    flushCountReplies(po);  // nothing is in flight: every kept reply goes
     for (auto& kv : po->used) {
       CkTargetCache& e = kv.second;
       if (e.state != CkTargetCache::Attached) continue;
@@ -2852,6 +2930,12 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
   CkPersistentObj* po = recordOfArray(rec, me, false);
   if (po == nullptr) return;
   for (auto& kv : po->used) kv.second.readyCbs.reset();  // whenReady callbacks to the deleted element are dropped
+  // kept count replies go now, before the entries end
+  std::vector<std::vector<char>> kept;
+  kept.swap(po->countReplies);
+  flushCountReplies(po);  // off the poll's list
+  for (auto& m : kept)
+    replyCounts(po, reinterpret_cast<const CtlHdr*>(m.data()), reinterpret_cast<const CkTargetKey*>(m.data() + sizeof(CtlHdr)));
   if (!arrayGoneHere(me)) {  // not CkArray::ckDestroy
     char b[96];
     // Kale's decision Q41

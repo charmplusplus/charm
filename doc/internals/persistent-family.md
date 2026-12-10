@@ -767,7 +767,19 @@ answers (`handleCountRequest`) with each entry's `issued`, the count `CkPut`
 and `CkSignal` keep of transfers Converse counts (`countIt`), and resets it to
 0, as a destroy's detach does (`endEntry`); the reply is sent as a detach
 reply is (`sendCounts`), with the owner's epoch in `token`.
-`handleCountReply` adds the counts per counter, or per region for puts
+The reply waits while a transfer through an asked entry's attachment is in
+flight (`CmiAttachmentInFlight`; a get from another process counts until its
+data is in place): `handleCountRequest` marks the entries not ready at once,
+keeps the request in the record (`countReplies`, raw header and keys; the
+record is not freed meanwhile) and puts the record on the PE's
+`countReplyWait` list; `stepHoldPoll` (which then runs while that list is not
+empty) answers it once the count is 0 (`flushCountReplies`, counted in
+`repliesDeferred`), and so do the origin's pack (`CkPersistentPack`, where
+nothing is in flight) and its deletion. The counts are read at the reply
+(`replyCounts`). The owner, held on `Counts` until every reply comes, is
+therefore not packed while a get reads its memory, which no count at the
+owner shows (`region_holds halo -nocounter -get`: 2 processes, `+nordma`
+keeps gets in flight at the request). `handleCountReply` adds the counts per counter, or per region for puts
 without a counter (`applyCounts`, to `expected` and `expectedUncounted`, as
 for a destroy), counts `countsReported`, and rechecks the hold. Since the
 origin's count restarted, a reply is never dropped while its owner is

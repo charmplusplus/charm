@@ -213,6 +213,10 @@ struct CkPersistentObj {
   bool countsAsked = false;
   std::unordered_set<CkObjId, CkObjIdHash, CkObjIdEq> countsWaiting;
   bool contributionsWaited = false;  // a hold found contributions not yet landed (for tests)
+  // origin side: count requests whose reply waits for transfers in flight
+  // through the asked entries (a get still reading the owner's memory), as
+  // received (header and keys)
+  std::vector<std::vector<char>> countReplies;
   // owner side
   std::unordered_set<CkOriginRec, CkOriginRecHash, CkOriginRecEq> origins;
   std::unordered_map<uint32_t, CkRegionImpl*> regions;    // not yet destroyed, by id
@@ -244,6 +248,7 @@ struct CkPersistentMigrationCounts {
                               // not yet in
   uint64_t countRequests;     // owner: step migrations that asked their origins for their counts
   uint64_t countsReported;    // owner: origin objects' replies to those requests applied
+  uint64_t repliesDeferred;   // origin: count replies that waited for its transfers in flight
   uint64_t contributionWaits; // owner: of those requests, the ones that found a contribution not yet landed
   uint64_t holdsReleased;     // step holds released (the element then migrated or stays for its own reasons)
 };

@@ -236,6 +236,8 @@ test: all
 	$(call run, ./region_holds +p4 halo -anylb -mayhold -delay 500 +nordma +balancer GreedyRefineCentralLB )
 	$(call run, ./region_holds +p4 halo -nocounter -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -delay 0 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -get -delay 0 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -get -delay 0 $(STEP) )
 	$(call run, ./region_holds +p4 halo -origins 2 -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -prior -delay 500 +nordma $(STEP) )
 	$(call run, ./region_ready +p4 $(STEP) )

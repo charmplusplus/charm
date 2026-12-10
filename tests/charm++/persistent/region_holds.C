@@ -76,6 +76,14 @@
  *                        checks its piece in ResumeFromSync (RotateLB only,
  *                        which migrates every owner, whose migration then
  *                        waits for the puts its origins reported)
+ *            -get        with -nocounter: the element gets the owner's piece
+ *                        (B bytes, CkGet without a counter) instead of
+ *                        putting, and calls AtSync at once; the owner's
+ *                        count request waits for the get (its reply is kept
+ *                        until the get's data is in place), so the owner is
+ *                        not packed under it. The element checks the bytes
+ *                        in ResumeFromSync; the owner writes the next
+ *                        round's bytes there
  *            -origins K  K pieces (1 or 2), the j-th filled by the element
  *                        P / 2 + j indices further on, and a counter of K:
  *                        each owner has K origins (checked: K count replies
@@ -123,6 +131,7 @@
 /*readonly*/ int noCounter;  // halo -nocounter
 /*readonly*/ int nOrigins;   // halo -origins K
 /*readonly*/ int prior;      // halo -prior
+/*readonly*/ int getMode;    // halo -nocounter -get
 
 enum Mode { QUEUED, PARTIAL, INFLIGHT, HALO, NMODES };
 static const char* modeNames[NMODES] = {"queued", "partial", "inflight", "halo"};
@@ -166,7 +175,7 @@ public:
     spinMs = 0;
     bigBytes = 16 << 20;
     rounds = 4;
-    noCounter = prior = 0;
+    noCounter = prior = getMode = 0;
     nOrigins = 1;
     for (int a = 1; a < m->argc; a++) {
       const char* s = m->argv[a];
@@ -177,6 +186,7 @@ public:
       else if (!strcmp(s, "-nocounter")) noCounter = 1;
       else if (!strcmp(s, "-origins") && a + 1 < m->argc) nOrigins = atoi(m->argv[++a]);
       else if (!strcmp(s, "-prior")) prior = 1;
+      else if (!strcmp(s, "-get")) getMode = 1;
       else if (!strcmp(s, "-spinms") && a + 1 < m->argc) spinMs = atof(m->argv[++a]);
       else if (!strcmp(s, "-r") && a + 1 < m->argc) rounds = atoi(m->argv[++a]);
       else if (!strcmp(s, "-n") && a + 1 < m->argc) nElts = atoi(m->argv[++a]);
@@ -189,6 +199,7 @@ public:
     if (mode < 0) CkAbort("region_holds: give a mode\n");
     if (nOrigins < 1 || nOrigins > 2) CkAbort("region_holds: -origins is 1 or 2\n");
     if (noCounter && (anyLb || prior)) CkAbort("region_holds: -nocounter goes with RotateLB and without -prior\n");
+    if (getMode && (!noCounter || nOrigins != 1)) CkAbort("region_holds: -get goes with -nocounter and one origin\n");
     delete m;
     const int P = CkNumPes();
     if (nElts <= 0) nElts = 2 * P < 4 ? 4 : 2 * P;
@@ -247,8 +258,8 @@ public:
     CkPrintf("region_holds: %s: %d migrations; step holds raised: %llu for transfers in flight, %llu for queued "
              "actions, %llu for pending actions, %llu for contributions in flight; %llu released; %llu owner "
              "migrations asked their origins for counts, %llu replies applied, %llu found a contribution not yet "
-             "landed\n",
-             modeNames[mode], moves, c[0], c[1], c[2], c[4], c[3], c[5], c[6], c[7]);
+             "landed, %llu replies waited for the origin's transfers\n",
+             modeNames[mode], moves, c[0], c[1], c[2], c[4], c[3], c[5], c[6], c[7], c[8]);
     if (c[3] != raised) CkAbort("region_holds: %llu holds raised, %llu released\n", raised, c[3]);
     if (mode == HALO) {
       // every element owns a region fed by other elements; in one process
@@ -263,7 +274,8 @@ public:
       if (moves == 0) CkAbort("region_holds: %s: no element migrated\n", modeNames[mode]);
       if (!anyLb && moves != nElts * (rounds - 1))
         CkAbort("region_holds: %s: %d migrations, expected %d\n", modeNames[mode], moves, nElts * (rounds - 1));
-      const unsigned long long mine = mode == INFLIGHT ? c[0] : mode == PARTIAL || mode == HALO ? c[4] : c[1];
+      const unsigned long long mine = mode == INFLIGHT ? c[0] : mode == PARTIAL ? c[4]
+                                      : mode == HALO ? c[4] + (getMode ? c[0] : 0) : c[1];
       if (mine == 0 && !mayHold && (mode == QUEUED || CkNumNodes() > 1))
         CkAbort("region_holds: %s: no hold of the mode's cause was raised\n", modeNames[mode]);
       if (exact && mine != (unsigned long long)moves)
@@ -313,8 +325,9 @@ public:
   }
   void count() {
     const CkPersistentMigrationCounts& k = CkPersistentMigrationCountsHere();
-    unsigned long long v[8] = {k.holdTransfers, k.holdQueued,    k.holdPending,    k.holdsReleased,
-                               k.holdCounts,    k.countRequests, k.countsReported, k.contributionWaits};
+    unsigned long long v[9] = {k.holdTransfers, k.holdQueued,    k.holdPending,    k.holdsReleased,
+                               k.holdCounts,    k.countRequests, k.countsReported, k.contributionWaits,
+                               k.repliesDeferred};
     contribute(sizeof(v), v, CkReduction::sum_ulong_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
 };
@@ -345,7 +358,7 @@ public:
 };
 
 class H : public CBase_H {
-  std::vector<char> buf, src, src2, priorBuf;
+  std::vector<char> buf, src, src2, priorBuf, gbuf;  // gbuf: -get, the get's destination
   CkRegion reg, priorReg;
   CkCounter Q, C;
   CkTarget tQ, tSelf, t;  // t: inflight, the owner's piece; partial, the second piece of fills(); halo: piece 0
@@ -394,6 +407,7 @@ public:
       reg = CkRegion(buf.data(), buf.size());
       for (int j = 0; j < nOrigins; j++) reg.addPiece((size_t)j * bigBytes, bigBytes);
       if (!noCounter) C = CkCounter(nOrigins, cbOf(CkIndex_H::cAction(NULL)));
+      if (getMode) fill(buf.data(), bigBytes, haloPat(thisIndex, 0), 1);  // what round 1's get reads
       for (int j = 0; j < nOrigins; j++) {
         const int o = (thisIndex + half() + j) % nElts;
         thisProxy[o].takeHalo(j, noCounter ? reg.target(j, thisProxy[o]) : reg.target(j, C, thisProxy[o]));
@@ -435,6 +449,7 @@ public:
     p | t;
     p | t2;
     p | readyParts;
+    p | gbuf;
     p | round;
     p | fromPe;
     p | resumed;
@@ -520,6 +535,11 @@ public:
     for (int j = 0; j < nOrigins; j++) {
       std::vector<char>& s = j == 0 ? src : src2;
       s.assign(bigBytes, 0);
+      if (getMode) {  // reads the owner's piece, which the owner's migration then waits for
+        gbuf.assign(bigBytes, 0);
+        CkGet(gbuf.data(), bigBytes, t);
+        continue;
+      }
       fill(s.data(), bigBytes, haloPat(haloOwner(j), j), r);
       CkPut(j == 0 ? t : t2, s.data(), bigBytes);
     }
@@ -535,7 +555,12 @@ public:
   void ResumeFromSync() override {
     resumed = round;
     if (mode == HALO && noCounter) {  // every reported put has landed before the migration
-      checkHalo(round);
+      if (getMode) {
+        check(gbuf.data(), bigBytes, haloPat(haloOwner(0), 0), round, "the get");
+        fill(buf.data(), bigBytes, haloPat(thisIndex, 0), round + 1);  // read in the next round
+      } else {
+        checkHalo(round);
+      }
       cRound = round;
     }
     if (mode == QUEUED) helpers.ckLocalBranch()->resumedRound = round;
