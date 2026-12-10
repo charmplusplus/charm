@@ -221,6 +221,10 @@ test: all
 	$(call run, ./region_holds +p4 partial -anylb -mayhold -r 40 -bytes 1048576 +nordma $(STEP) +MetaLB )
 	$(call run, ./region_holds +p4 queued -anylb -mayhold -spinms 200 -n 12 +balancer DistributedLB )
 	$(call run, ./region_holds +p4 partial -anylb -mayhold -n 12 +nordma +balancer DistributedLB )
+	$(call run, ./region_holds +p4 halo -mayhold -delay 500 $(STEP) )
+	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) +randomized_msgq )
+	$(call run, ./region_holds +p4 halo -anylb -mayhold -delay 500 +nordma +balancer GreedyRefineCentralLB )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_group,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_chare,$(ORIGIN_MSG))
@@ -308,12 +312,22 @@ test-inflight: region_errors
 	if [ $$rc -ne 0 ] && grep "transfers are in flight" abort-inflight.out > /dev/null; then \
 	  echo "region_errors inflight passed (exit $$rc)"; else cat abort-inflight.out; echo "region_errors inflight: no abort"; exit 1; fi
 
+HALO_MSG = is packed in round [0-9]* before its action ran
+
 # Holds that depend on timing, in two processes: a put still in flight at the
-# step (inflight) and a put's message overtaken by the step's (partial). Not
-# part of test: whether a hold is raised depends on the transport's speed.
+# step (inflight), a put's message overtaken by the step's (partial), and an
+# owner's contribution in flight with nothing of its round landed (halo; with
+# the wait for it turned off, the owner is packed before its round completes).
+# Not part of test: whether a hold is raised depends on the transport's speed.
 test-holds-timing: region_holds
 	TESTRUN_PROCS=2 $(call run, ./region_holds +p4 partial +nordma $(STEP) )
 	TESTRUN_PROCS=2 $(call run, ./region_holds +p4 inflight -delay 500 $(STEP) )
+	TESTRUN_PROCS=2 $(call run, ./region_holds +p4 halo -delay 500 +nordma $(STEP) )
+	@TESTRUN_PROCS=2 $(call run, ./region_holds +p4 halo -delay 500 -watchdog 30 +nordma $(STEP) \
+	  +persistent_test_no_count_hold ) > abort-halo.out 2>&1; rc=$$?; \
+	if [ $$rc -ne 0 ] && grep "$(HALO_MSG)" abort-halo.out > /dev/null; then \
+	  echo "region_holds halo without the wait passed (exit $$rc)"; else cat abort-halo.out; \
+	  echo "region_holds halo without the wait: no abort"; exit 1; fi
 
 smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )

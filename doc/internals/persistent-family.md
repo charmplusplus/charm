@@ -324,6 +324,8 @@ increments `armed` and calls `CmiCounterRearm`.
 | `OpDetachReply` | origin object's PE to the owner's PE | urgent Converse | `CtlHdr` (token, origin id) and a `CkTargetCount` per key |
 | `OpUpdate` | owner element's new PE to each origin object in its records, after its arrival | as `OpDetach` | `CtlHdr` (new epoch, owner PE, incarnation and id) and an `AccessItem` (key and new `CmiTarget`) per target |
 | `OpUpdateAck` | origin object's PE to the owner's PE | urgent Converse | `CtlHdr` (owner incarnation, origin id) |
+| `OpCountRequest` | owner element's PE, when the balancer migrates it at a step, to each origin object in its records but itself (Step holds, contributions in flight) | as `OpDetach`; the owner's own entries are read at once | `CtlHdr` (request token, owner PE, incarnation and id) and the `CkTargetKey`s of the targets made for that object |
+| `OpCountReply` | origin object's PE to the owner's PE | urgent Converse | `CtlHdr` (request token, owner incarnation, origin id) and a `CkTargetCount` per key |
 | `OpRelease` | the PE where a `CkRegion` or `CkCounter` handle was destroyed, to the owner's PE | urgent Converse | the record's address |
 | `OpDestroy` | another PE of a nodegroup's node, to the owner's PE | urgent Converse | the record's address and the packed callback |
 
@@ -736,6 +738,62 @@ in progress still aborts, in `packOwner`), in this order:
    - `Partial`: a round partly filled (the value neither `armedN` nor 0);
    - `Transfers`: a transfer that named the counter in `.local` and has not
      completed (`counterLanded`, inexact: Limits).
+3. Then contributions in flight to an owner (`countsCause`), once it has
+   asked its origins for their counts (`requestCounts`, below):
+   - `Counts`: a reply to the request has not come (`countsWaiting`);
+   - `Contributions`: a counter with fewer landed (`CmiCounterLanded`) than
+     its origins reported plus its `.local` transfers (`stepIssued +
+     localIssued`), or a region with fewer puts without a counter landed
+     (`CmiRegionLandedUncounted`) than reported (`stepIssuedUncounted`).
+
+**Contributions in flight (Kale's decision Q54, option 5).** Origins may call
+`AtSync` with transfers into an owner still in flight, also when none of a
+round has landed (the halo shape: a neighbour puts, then both call `AtSync`),
+which leaves the counter's value at `armedN`, as if the round had not begun,
+so the causes above do not see it. When the balancer migrates an owner
+that has live regions or counters and an origin other than itself
+(`hasOtherOrigins`), `requestCounts`, called from the second pass of
+`CkPersistentBeforeMigrate` before the causes are evaluated, sends each origin
+object one `OpCountRequest` with the keys of the targets made for it, and
+reads the owner's own entries at once. The origin answers
+(`handleCountRequest`) with each entry's `issued`, the count `CkPut` and
+`CkSignal` keep of transfers Converse counts (`countIt`), unchanged; it is the
+count a destroy's detach reply sends (`sendCounts`). `handleCountReply`
+(matched by incarnation and token, so a reply for an owner already packed is
+dropped) adds them per counter, or per region for puts without a counter,
+as `applyCounts` does for a destroy, and rechecks the hold; the poll covers
+the landing of what is reported, which calls nothing here.
+
+The two sides count the same thing: `CmiCounterLanded` and
+`CmiRegionLandedUncounted` count from the Converse object's creation, at the
+owner's last migration (`CmiCounterCreateFrom` starts at 0), and each entry's
+`issued` restarts at 0 when it takes the access of that migration
+(`takeAccess`), travels with an origin's migration and is reset otherwise only
+by a destroy's detach, which a step migration does not meet (a destroy in
+progress aborts it). The counts are final when the request reaches the origin
+for an array element origin that joined the step: the balancer decides after
+every element's `AtSync`, the element uses no target until its
+`ResumeFromSync` (the program's rule), and that comes after the owner's
+migration, since the held migration is a late arrival that a step resumed
+together waits for, and the owner's arrival is reported only after every
+origin's acknowledgement of the access update. A group branch or chare
+origin is not stopped by the step: a transfer it issues after answering is
+not waited for, so the hold never waits on a count that grows; the program's
+rule (Migration, item 4; the manual) keeps it from using the targets until the step
+is over. A request to an origin element in transit follows it as an access
+update does, and is answered by its record at its new PE.
+
+Cost: nothing at a step that migrates no owner with other origins, and
+nothing in a job of one process, where every transfer has landed when its
+call returns (`CmiPut` and `CmiSignal` within a process, and through shared
+memory to a host peer, decrement the counter before returning), so
+`requestCounts` returns at once. Otherwise one request and one reply per
+origin object of each migrated owner. Origins on the owner's host are asked
+too: the owner cannot tell where an array element origin is, and the
+location cache, which can name an element that has just arrived in the
+owner's process, cannot tell from which process its transfers were issued.
+`+persistent_test_no_count_hold` turns the request off, for the test that
+shows the case is reached (`region_holds halo`).
 
 Where each is raised and released:
 
@@ -745,7 +803,7 @@ Where each is raised and released:
   `stepHeld` list (`stepHeldIdx`, for removal in O(1)), counts the hold as
   created for quiescence detection, counts the cause
   (`CkPersistentMigrationCounts::holdTransfers`, `holdQueued`,
-  `holdPending`, `holdPartial`) and calls `CkLocRec::noteMigrationHold`. `emigrate` then finds `migrationHolds`
+  `holdPending`, `holdPartial`, `holdCounts`) and calls `CkLocRec::noteMigrationHold`. `emigrate` then finds `migrationHolds`
   above 0 and defers the migration (`deferMigration`, which counts it as a
   migration in progress for a disk checkpoint, `CkMigrationStarted`) before
   `ckAboutToMigrate` runs. A record already held raises nothing more.
@@ -900,29 +958,13 @@ details 5.1). The steps:
    `queuedActionHandler` whatever the counter's state (without the check
    `packOwner` would move the counter, and the handler, no longer finding the
    record in `byInc`, would drop the round's action; at a step it is a hold,
-   `region_holds queued`). Not seen: a transfer into the owner still in flight when
-   none of its round has landed (a counted round with no contribution yet
-   leaves the counter's value at `armedN`, as if the round had not begun; a
-   put without a counter is never counted), and an action queued by
-   `CkCallback::send` for an object on another PE; both are the program's
+   `region_holds queued`); and contributions in flight from its origins
+   (`countsCause`, Step holds, contributions in flight), a hold at a step
+   once the owner has asked for its origins' counts. Not seen: an action
+   queued by `CkCallback::send` for an object on another PE, the program's
    promise. A partly filled round would travel (`CmiCounterMove`
    carries it) but would mean an origin's transfer in flight to the old
-   region, which no one waits for.
-
-   **Limit O5.** Origins may call `AtSync` with their transfers in flight
-   (Q53), so the manual states the owner's side: at its `AtSync` each round
-   its counters receive from other objects is complete, or has at least one
-   contribution landed (one the owner made itself before `AtSync` will do).
-   A round with nothing landed and a transfer in flight leaves the value at
-   `armedN`; no hold is raised, the owner migrates, and the transfer reaches
-   the old PE after the pack. Three outcomes follow, none reported as such:
-   for a region of the element's own memory, the old copy's destructor has
-   freed the buffer and the put writes freed heap memory; a contribution
-   that finds the counter ended aborts, as one to a destroyed counter does
-   (a put with signal from another process instead decrements whatever
-   counter has that index on the old PE then); and the round at the new PE,
-   which never receives the contribution, never completes, so the program
-   waits silently.
+   region, which the step's hold waits for.
 2. **The pack.** Each region's contents are found live or dead (Dead contents,
    below). The live contents of each `CkRegion::alloc` region are copied to
    `packed`, and `base` points there: `CmiRegionDestroy` may free the memory
@@ -1132,6 +1174,7 @@ from a checkpoint is marked `restored`, and every call on it aborts.
 | an owner's arrival held for acknowledgements | nothing: each access update and acknowledgement is a message, counted as any, and the arrival is reported in the handler of the last one | |
 | an origin's access update detaching its old handle (`takeAccess`) | nothing: `CmiDetachTarget` with no callback; Converse counts its notice | |
 | a step hold (`raiseStepHold`) | 1 | 1 in `dropStepHold`, at its release or where the element goes |
+| a count request and its reply (`requestCounts`) | as a detach and its reply: an array message, or a Converse control message | the same |
 | the resume message of a deferred migration (`MigrateResumeMsg`, after the last migration hold, `CkChannel`'s or a step hold, is released) | 1 when `noteMigrationRelease` posts it | 1 in `_migrateResumeHandler`, also when the element is gone |
 | a destroy waiting for reported transfers to land (`landWaitPoll`) | counted by the destroy's own 1 | |
 | transfers and rounds | by Converse through `CmiRegionSetQdHook(qdHook)`, installed in `CkPersistentInit` before any contribution | the same |
@@ -1232,12 +1275,10 @@ prints a warning: a put lands without a message and is not recorded.
 - A step hold whose cause never clears (a round whose missing contribution
   was never issued, or issued after the sender's `AtSync`) holds the step
   forever; `stepHoldPoll` warns (Step holds).
-- A put without a counter in flight to an owner from another process when the
-  owner is packed is not seen: it lands in the old region and is lost. For a
-  `CkRegion::alloc` region the memory stays until the origins' access updates
-  detach them; for a region of the element's own memory the old copy of the
-  element frees the buffer, so such a put writes freed memory. The program's
-  rounds must cover such puts.
+- A transfer into an owner that a group branch or chare origin issues after
+  answering the owner's count request at a step is not waited for (Step
+  holds, contributions in flight): it lands in the old region or counter and
+  is lost, or aborts there. The program's rule excludes it.
 - An access update dropped because its origin's array was destroyed on the
   receiving PE after the owner's PE sent it gets no acknowledgement, and the
   owner's arrival, never reported, holds the step; the owner's PE stops waiting

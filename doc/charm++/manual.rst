@@ -11540,13 +11540,16 @@ At its ``AtSync`` the program promises:
   (transfers issued before the ``AtSync`` may still be in flight, as above).
 
 A destroy in progress aborts the migration, with a message naming the
-element. At an owner's ``AtSync``, each round its counters receive from other
-objects must be complete, or have at least one contribution landed (for
-example one the owner made itself before ``AtSync``). A round with none
-landed and a transfer into it in flight is not seen, nor is a put without a
-counter or an action queued for an object on another PE: the owner then
-migrates, and the transfer aborts on the old PE or its contribution is lost
-(the round at the new PE never completes).
+element. Transfers that other objects issued into an owner's regions before
+their ``AtSync`` may still be in flight when the balancer migrates the owner,
+also when none of a round has landed yet (an element that puts its halo into
+a neighbour and calls ``AtSync`` at once): when the job has more than one
+process, the runtime system asks each object that holds the owner's targets
+how many transfers it has issued through them (one message each way), and
+the owner's migration is delayed until as many have landed. A group or chare
+that holds the owner's targets is asked too; a transfer it issues after
+answering is not waited for, which the rule below excludes. An action queued
+for an object on another PE is not seen.
 
 **An owner whose targets other objects hold.** Its regions and counters
 migrate with it; at the new PE the runtime system sends each origin object the

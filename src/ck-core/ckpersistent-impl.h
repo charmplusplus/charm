@@ -111,6 +111,8 @@ struct CkCounterImpl {
                                  // their completions, and its destroy and migration wait for them
   uint32_t queued = 0;           // QueuedActions of its rounds not yet handled; its owner's
                                  // migration aborts while one is
+  uint64_t stepIssued = 0;       // contributions its origins reported at the owner's step
+                                 // migration (Step holds, contributions in flight)
   CkCallback destroyCb;
   CkPersistentObj* obj = nullptr;
   CmiCounterState migrated;      // written by CmiCounterMove at the pack
@@ -133,6 +135,7 @@ struct CkRegionImpl {
   int convPending = 0;           // Converse destroys (the region, its own counter) not yet done
   uint64_t token = 0;
   uint64_t expectedUncounted = 0;  // puts without a counter the origins reported
+  uint64_t stepIssuedUncounted = 0;  // the same, reported at the owner's step migration
   std::vector<uint32_t> counterIds;  // the counters its targets name, for the destroy's wait
   CkCallback destroyCb;
   CkPersistentObj* obj = nullptr;
@@ -201,6 +204,12 @@ struct CkPersistentObj {
   bool stepHeld = false;
   int stepHeldIdx = -1;          // its index in the PE's list of held records
   double stepHeldSince = 0;
+  // the owner's request for its origins' counts at a step migration (Step
+  // holds, contributions in flight): its token (0: none) and the origin
+  // objects that have not replied
+  uint64_t countToken = 0;
+  std::unordered_set<CkObjId, CkObjIdHash, CkObjIdEq> countsWaiting;
+  bool contributionsWaited = false;  // a hold found contributions not yet landed (for tests)
   // owner side
   std::unordered_set<CkOriginRec, CkOriginRecHash, CkOriginRecEq> origins;
   std::unordered_map<uint32_t, CkRegionImpl*> regions;    // not yet destroyed, by id
@@ -229,6 +238,10 @@ struct CkPersistentMigrationCounts {
   uint64_t holdQueued;        // owner: an action queued at its counter's priority
   uint64_t holdPending;       // owner: a round fired whose action has not started
   uint64_t holdPartial;       // owner: a round partly filled
+  uint64_t holdCounts;        // owner: its origins' counts of contributions, or those contributions,
+                              // not yet in
+  uint64_t countRequests;     // owner: step migrations that asked their origins for their counts
+  uint64_t contributionWaits; // owner: of those, the ones that found a contribution not yet landed
   uint64_t holdsReleased;     // step holds released (the element then migrated or stays for its own reasons)
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();

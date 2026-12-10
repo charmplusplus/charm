@@ -37,6 +37,7 @@ mainmodule region_holds {
     entry H();
     entry void take(CkTarget t);
     entry void go(int r);
+    entry void haloPut(int r);
     entry void qAction(CkDataMsg *m);
     entry void cAction(CkDataMsg *m);
   };
