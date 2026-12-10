@@ -14627,6 +14627,13 @@ Other general options:
    Use the original scheduler loop instead of the default one. Meant for
    comparison, not for production runs.
 
+``+thread_queue_per_producer``
+   Give each PE's message queues one sub-queue per sending thread, as
+   before reconverse #340, instead of one FIFO that all senders share.
+   Taking a message then costs time proportional to the number of
+   threads that have sent to the PE. Meant for comparison, not for
+   production runs.
+
 ``++server``, ``++server-port P``, ``++server-auth F``
    Start a Converse Client-Server (CCS) server on the program, optionally
    on a given TCP port and with the given authentication file. See
