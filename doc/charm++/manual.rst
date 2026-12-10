@@ -3266,10 +3266,10 @@ are spread by count.
   ``LBManager.h``) on PE 0, where ``v`` is a ``std::vector<char>`` with
   one entry per PE: 1 if the PE is available, 0 if not. A call on another
   PE aborts the run, and so does a vector with fewer entries than PEs or
-  with no available PE. A call made before PE 0's objects call ``AtSync``
-  takes effect from the next step, in every process; a call made while a
-  step is being balanced takes effect from the step after it. A later call
-  replaces the vector of an earlier one. ``get_avail_vector(v)`` reads the
+  with no available PE. A call made before a step starts takes effect
+  from that step, in every process; a call made while a step is being
+  balanced takes effect from the step after it. A later call replaces the
+  vector of an earlier one. ``get_avail_vector(v)`` reads the
   vector back: in PE 0's process the vector of the latest call, in the
   other processes the vector of the latest step.
 

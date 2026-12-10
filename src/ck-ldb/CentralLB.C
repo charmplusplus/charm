@@ -1289,6 +1289,7 @@ void CentralLB::ReceiveMigration(LBScatterMsg *m) {
     if (CkMyPe() == 0) lbmgr->SetStrategyCost(CkWallTimer() - strat_start_time);
     // Zero out data structures for next cycle
     statsData->clear();
+    statsAvailVector.clear();
     stats_msg_count=0;
   }
   storedMigrateMsg = NULL;
@@ -1308,6 +1309,7 @@ void CentralLB::ReceiveMigration(LBMigrateMsg *m)
     if (CkMyPe() == 0) lbmgr->SetStrategyCost(CkWallTimer() - strat_start_time);
     // Zero out data structures for next cycle
     statsData->clear();
+    statsAvailVector.clear();
     stats_msg_count=0;
   }
   storedMigrateMsg = m;

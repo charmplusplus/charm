@@ -1160,10 +1160,11 @@ const char* LBManager::loadbalancer(int seq)
 void LBManager::pup(PUP::er& p)
 {
   IrrGroup::pup(p);
-  // PE 0's vector is restored in PE 0's process; the other processes take the
-  // last decision's. A restart on more PEs makes the new ones available.
+  // PE 0's vector is packed on PE 0 only and restored in PE 0's process; the
+  // other processes take the last decision's. A restart on more PEs makes the
+  // new ones available.
   std::vector<char> avail;
-  if (!p.isUnpacking()) get_avail_vector(avail);
+  if (!p.isUnpacking() && CkMyPe() == 0) get_avail_vector(avail);
   p | avail;
   p | decided_avail;
   if (p.isUnpacking())
