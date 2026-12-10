@@ -148,6 +148,18 @@ define batched
 	rm -f batched.out
 endef
 
+# A PE that leaves after step 0 (-leave), with the vector set in every process
+# or on one PE only (-availpe): every step keeps the migratable load off the
+# leaving PE, and +LBDebug 1 prints the deciding PE of each step, which must be
+# $(2): +LBCentPE while it is available, else the lowest available PE. $(3)
+# sets the process count.
+define decider
+	$(3) $(call run, ./lbsweep +p4 -steps 5 -expect improve/random/improve -tol 1.15 -nonmig 0 -evacuate only -profile ramp +LBEvacuateOnly +LBDebug 1 +balancer GreedyRefineCentralLB $(1)) > decider.out 2>&1 || { cat decider.out; exit 1; }
+	cat decider.out
+	test "$$(sed -n 's/.*PE \[\([0-9]*\)\] step [0-9]* starting.*/\1/p' decider.out | tr '\n' ' ')" = "$(2) "
+	rm -f decider.out
+endef
+
 # The LBDump run stops the program (CkExit) right after writing the step 1
 # data, and the LBSim run stops after simulating that step, so those two runs
 # check that the file was written and read rather than the placement.
@@ -227,6 +239,11 @@ endif
 	  echo "lbsweep -availlen 3 passed (exit $$rc)"; \
 	fi
 	rm -f evacuate.out
+	# The vector set on PE 2 or PE 1 only, broadcast and scattered decisions.
+	$(call decider,-leave 3 -availpe 2 +LBCentPE 2,2 2 2 2 2)
+	$(call decider,-leave 1 -availpe 1 +LBCentPE 1,1 1 0 0 0)
+	$(call decider,-leave 1 -availpe 1 +LBCentPE 1 +LBPeerDecision +LBScatterThreshold 1,1 1 0 0 0)
+	$(call decider,-leave 3 -availpe 2 +LBCentPE 2 +LBGreedyRefineTolerance 0,2 2 2 2 2)
 	rm -f lbdump.* lbsim.out
 	$(call run, ./lbsweep +p4 -expect improve -tol 1.5 +balancer MetisLB +LBDump 1 +LBDumpSteps 1 +LBDumpFile lbdump)
 	test -s lbdump.1
@@ -236,20 +253,21 @@ endif
 	rm -f lbdump.* lbsim.out
 ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -localfreq 2 +balancer TreeLB +TreeLBFile 2groups.json +LBDebug 1)
-	# The decision on PE 2, in the other process than PE 1, which leaves. The
-	# vector is set in both processes, so set_avail_vector on PE 2 hands the
-	# decisions to PE 0 after step 1: PE 2 decides steps 0 and 1 (the
-	# evacuation) and PE 0 steps 2 to 4, from its own process's copy, and
-	# none of them puts load back on PE 1. +LBDebug 1 prints the deciding PE.
-	$(RUN_PROCS) $(call run, ./lbsweep +p4 -steps 5 -expect improve/random/improve -tol 1.15 -nonmig 0 -leave 1 -evacuate only -profile ramp +LBCentPE 2 +LBEvacuateOnly +LBDebug 1 +balancer GreedyRefineCentralLB) > handover.out 2>&1 || { cat handover.out; exit 1; }
-	cat handover.out
-	grep -q "PE \[2\] step 1 starting" handover.out
-	grep -q "PE \[0\] step 4 starting" handover.out
-	rm -f handover.out
+	# The decision on PE 2, in the other process than PE 1, which leaves, with
+	# the vector set in both processes (rank 0 of each), and set on PE 2 only:
+	# PE 2 decides every step.
+	$(call decider,-leave 1 +LBCentPE 2,2 2 2 2 2,$(RUN_PROCS))
+	$(call decider,-leave 1 -availpe 2 +LBCentPE 2,2 2 2 2 2,$(RUN_PROCS))
+	# The vector set only in process 1, on PE 3, which leaves; PE 1 in process
+	# 0 decides every step.
+	$(call decider,-leave 3 -availpe 3 +LBCentPE 1,1 1 1 1 1,$(RUN_PROCS))
+	# The same two with the decision scattered down a tree of PEs.
+	$(call decider,-leave 1 -availpe 2 +LBCentPE 2 +LBPeerDecision +LBScatterThreshold 1,2 2 2 2 2,$(RUN_PROCS))
+	$(call decider,-leave 3 -availpe 3 +LBCentPE 1 +LBPeerDecision +LBScatterThreshold 1,1 1 1 1 1,$(RUN_PROCS))
 endif
 
 smptest: all
 
 clean:
 	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out \
-	  evacuate.out handover.out scale0.* scale20.*
+	  evacuate.out decider.out scale0.* scale20.*

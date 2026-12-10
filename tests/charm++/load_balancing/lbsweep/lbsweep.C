@@ -45,11 +45,11 @@
 // reaches Main, which calls CkStartLB().
 //
 // With -leave p PE p is no longer available from step 1 on: after step 0 one
-// PE of every process clears it in its process's availability vector
-// (set_avail_vector), and only then do the elements go on. The checks then
-// count the other PEs, and fail if a migratable element is left on p. With
-// -availlen k the vector has k entries instead of one per PE, for a test that
-// a short vector aborts.
+// PE of every process clears it in the availability vector
+// (set_avail_vector), and only then do the elements go on; with -availpe q
+// only PE q makes that call. The checks then count the other PEs, and fail if
+// a migratable element is left on p. With -availlen k the vector has k entries
+// instead of one per PE, for a test that a short vector aborts.
 //
 // With -scale k every element reports its load times 2^-k; the checks keep the
 // unscaled loads. A power of two scales every sum and comparison exactly, so a
@@ -85,7 +85,7 @@
 //
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
-//       [-localfreq 1] [-manual 0] [-leave p] [-availlen P] [-evacuate only]
+//       [-localfreq 1] [-manual 0] [-leave p] [-availpe q] [-availlen P] [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #if CMK_GPU
@@ -106,6 +106,7 @@
 /* readonly */ int manualLB;
 /* readonly */ int leavePe;
 /* readonly */ int availLen;
+/* readonly */ int availPe;
 /* readonly */ int loadScaleExp;
 /* readonly */ double spinSec;
 /* readonly */ int deviceMode;
@@ -296,15 +297,15 @@ class Elem : public CBase_Elem
   }
 };
 
-// -leave: one PE per process marks PE pe unavailable in its process's vector,
-// then every PE reports to Main.
+// -leave: rank 0 of every process, or PE availPe only, marks PE pe
+// unavailable, then every PE reports to Main.
 class Avail : public CBase_Avail
 {
  public:
   Avail() {}
   void leave(int pe)
   {
-    if (CkMyRank() == 0)
+    if (availPe >= 0 ? CkMyPe() == availPe : CkMyRank() == 0)
     {
       std::vector<char> v(availLen > 0 ? availLen : CkNumPes(), 1);
       if (pe < (int)v.size()) v[pe] = 0;
@@ -388,6 +389,7 @@ class Main : public CBase_Main
     manualLB = 0;
     leavePe = -1;
     availLen = 0;
+    availPe = -1;
     loadScaleExp = 0;
     spinSec = 0;
     deviceMode = 0;
@@ -419,6 +421,7 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-localfreq")) localFreq = atoi(val);
       else if (!strcmp(o, "-leave")) leavePe = atoi(val);
       else if (!strcmp(o, "-availlen")) availLen = atoi(val);
+      else if (!strcmp(o, "-availpe")) availPe = atoi(val);
       else if (!strcmp(o, "-scale")) loadScaleExp = atoi(val);
       else if (!strcmp(o, "-spin")) spinSec = atof(val);
       else if (!strcmp(o, "-device")) deviceMode = atoi(val);
@@ -458,6 +461,8 @@ class Main : public CBase_Main
     if (leavePe == 0 || leavePe >= CkNumPes())
       CkAbort("lbsweep: -leave takes a PE from 1 to %d\n", CkNumPes() - 1);
     if (!evacuate.empty() && leavePe < 0) CkAbort("lbsweep: -evacuate needs -leave\n");
+    if (availPe >= CkNumPes() || (availPe >= 0 && leavePe < 0))
+      CkAbort("lbsweep: -availpe takes a PE below %d, with -leave\n", CkNumPes());
     CkPrintf("lbsweep: %d elements on %d PEs in %d processes, %d steps, expect %s, tol %.3f\n",
              numElems, CkNumPes(), CkNumNodes(), numSteps, expectList.c_str(), tol);
     delete m;
