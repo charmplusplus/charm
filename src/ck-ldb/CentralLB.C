@@ -102,6 +102,18 @@ static void lbinit()
 // scatter (+LBScatterThreshold, default 32).
 static inline int broadcastThreshold() { return _lb_args.scatterThreshold(); }
 
+// The PE that decides the step after one with this vector: +LBCentPE while it
+// is available, else the lowest available PE.
+static int nextDecidingPe(const std::vector<char>& avail)
+{
+  const int central = _lb_args.central_pe();
+  if (avail[central]) return central;
+  for (int pe = 0; pe < CkNumPes(); pe++)
+    if (avail[pe]) return pe;
+  return central;
+}
+
+
 static void getPredictedLoadWithMsg(BaseLB::LDStats* stats, int count, 
 		             LBMigrateMsg *, LBInfo &info, int considerComm);
 
@@ -133,6 +145,8 @@ void CentralLB::initLB(const CkLBOptions &opt)
   stats_msg_count = 0;
   statsMsgsList = NULL;
   statsData = NULL;
+  decidedAvail = LBAvailVector();
+  decidedAvail.v.assign(CkNumPes(), 1);
 
   storedMigrateMsg = NULL;
   reduction_started = false;
@@ -759,22 +773,16 @@ void CentralLB::LoadBalance()
   // if we are in simulation mode read data
   if (LBSimulation::doSimulation) simulationRead();
 
-  // The step decides from the newest of this process's vector and those in
-  // the statistics, and this process takes it (doc/internals/async-lb.md).
-  lbmgr->getAvail(stepAvail);
-  if (!statsAvail.v.empty() && statsAvail.newerThan(stepAvail.seq, stepAvail.setter)) {
-    lbmgr->applyAvail(statsAvail.v.data(), statsAvail.seq, statsAvail.setter);
+  // The step decides from the newer of the last decision's vector and the
+  // newest in this step's statistics (doc/internals/async-lb.md).
+  if (!statsAvail.v.empty() && statsAvail.newerThan(decidedAvail.seq, decidedAvail.setter))
     stepAvail = std::move(statsAvail);
-  }
+  else
+    stepAvail = decidedAvail;
   statsAvail = LBAvailVector();
   for(proc = 0; proc < clients; proc++)
       statsData->procs[proc].available = (bool)stepAvail.v[proc];
-  // The next step is decided on +LBCentPE while it is available, else on the
-  // lowest available PE.
-  stepNextLb = _lb_args.central_pe();
-  if (!stepAvail.v[stepNextLb])
-    for (proc = 0; proc < clients; proc++)
-      if (stepAvail.v[proc]) { stepNextLb = proc; break; }
+  stepNextLb = nextDecidingPe(stepAvail.v);
 
 
   removeCommDataOfDeletedObjs(statsData);
@@ -1052,8 +1060,8 @@ void CentralLB::InitiateScatter(LBMigrateMsg *msg) {
 
   int middlePe = CkNumPes() / 2;
   // Every PE took the previous decision's vector, so an unchanged one stays out.
-  const int availLen = (msg->avail_seq != decidedAvailSeq ||
-                        msg->avail_setter != decidedAvailSetter) ? CkNumPes() : 0;
+  const int availLen = (msg->avail_seq != decidedAvail.seq ||
+                        msg->avail_setter != decidedAvail.setter) ? CkNumPes() : 0;
 
   // allocate maximum possible size to avoid later copies
   // the messages will be resized before sending
@@ -1372,9 +1380,12 @@ void CentralLB::ProcessMigrationDecision() {
   future_migrates_expected = (m->lb_batch == 0 ? 0 : future_migrates_expected)
                              + m->numFutureMigratesPerPe[myIdx];
   cur_ld_balancer = m->next_lb;
-  if (m->avail_len > 0) lbmgr->applyAvail(m->avail_vector, m->avail_seq, m->avail_setter);
-  decidedAvailSeq = m->avail_seq;
-  decidedAvailSetter = m->avail_setter;
+  if (m->avail_len > 0) {
+    lbmgr->applyAvail(m->avail_vector, m->avail_seq, m->avail_setter);
+    decidedAvail.v.assign(m->avail_vector, m->avail_vector + m->avail_len);
+    decidedAvail.seq = m->avail_seq;
+    decidedAvail.setter = m->avail_setter;
+  }
 
   for(int i = 0; i < m->numMigrates; i++) {
     MigrateDecision& move = m->moves[i];
@@ -1489,8 +1500,9 @@ void CentralLB::ProcessReceiveMigration()
   cur_ld_balancer = m->next_lb;
   // Every process takes the decision's vector unless it holds a newer one.
   lbmgr->applyAvail(m->avail_vector, m->avail_seq, m->avail_setter);
-  decidedAvailSeq = m->avail_seq;
-  decidedAvailSetter = m->avail_setter;
+  decidedAvail.v.assign(m->avail_vector, m->avail_vector + CkNumPes());
+  decidedAvail.seq = m->avail_seq;
+  decidedAvail.setter = m->avail_setter;
 
   if (migrates_expected == 0 || migrates_completed == migrates_expected)
     MigrationDone(1);
@@ -2125,6 +2137,14 @@ void CentralLB::pup(PUP::er &p) {
     statsMsg->pup(p);
   }
   p | use_thread;
+  p | decidedAvail.v;
+  p | decidedAvail.seq;
+  p | decidedAvail.setter;
+  if (p.isUnpacking()) {
+    // A restart on more PEs makes the new ones available, as LBManager::pup.
+    if ((int)decidedAvail.v.size() < CkNumPes()) decidedAvail.v.resize(CkNumPes(), 1);
+    cur_ld_balancer = nextDecidingPe(decidedAvail.v);
+  }
 }
 
 int CentralLB::useMem() { 

@@ -269,19 +269,22 @@ effect for the whole job from the next step.
   statistics of a marked PE, and clears the mark. The PE builds its
   statistics after the call, so the vector of a call made before `AtSync`
   reaches the deciding PE in the same step, in a message it waits for.
-- `ReceiveStats` keeps the newest attached vector. `LoadBalance` takes the
-  newer of it and the deciding PE's process vector, stores it in that
-  process, and decides from it. The next deciding PE (`next_lb`) is
-  `+LBCentPE` while that PE is available, else the lowest available PE, a
-  function of the vector alone.
+- `ReceiveStats` keeps the newest attached vector. `LoadBalance` decides from
+  the newer of it and the vector of the previous decision (`decidedAvail`, all
+  available before the first), never from its process's copy: every PE that
+  plans the step, the deciding PE or, in greedy refinement's parameter search
+  (`+LBGreedyRefineTolerance 0`), every PE, then plans from the same vector,
+  because all of them received the same decisions and the same statistics. A
+  call made after its PE built its statistics changes its process's copy
+  only; its PE, still marked, sends it with the next statistics. The next
+  deciding PE (`next_lb`) is `+LBCentPE` while that PE is available, else the
+  lowest available PE, a function of the vector alone.
 - The decision carries the vector, its version and `next_lb` to every PE: the
   broadcast `LBMigrateMsg` always, an `LBScatterMsg` only when the version
-  differs from the previous decision's (`decidedAvailSeq/Setter`, the same on
-  every PE), since every process has taken that one already. Each process
-  replaces its vector with the decision's only if the decision's version is
-  newer. A call made in a process after its PEs sent their statistics is
-  therefore not reverted by the decision of that step, and its PE, still
-  marked, sends it with the next statistics.
+  differs from the previous decision's, since every PE holds that one already.
+  Every PE keeps it as `decidedAvail` (checkpointed with `CentralLB`), and each
+  process replaces its copy with it only if the decision's version is newer,
+  so a call made during the step is not reverted.
 
 Of two calls with the same number, made in different processes before either
 saw the other's vector, the one from the higher PE wins. A version is newer by

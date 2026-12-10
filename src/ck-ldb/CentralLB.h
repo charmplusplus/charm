@@ -252,13 +252,15 @@ private:
   bool statsSyncResume = false;  // the OR of this step's CLBStatsMsg::sync_resume
   // The newest availability vector in this step's statistics (ReceiveStats).
   LBAvailVector statsAvail;
-  // The vector this step decides from (LoadBalance), which its decision
-  // carries, and the PE that decides the next step.
+  // The vector of the last decision, the same on every PE (all available
+  // before the first).
+  LBAvailVector decidedAvail;
+  // The vector this step decides from (LoadBalance): the newer of decidedAvail
+  // and statsAvail, never this process's copy, so every PE that plans the step
+  // plans from the same vector. Its decision carries it with the PE that
+  // decides the next step.
   LBAvailVector stepAvail;
   int stepNextLb = 0;
-  // The version of the vector the last decision carried, the same on every PE.
-  int decidedAvailSeq = 0;
-  int decidedAvailSetter = -1;
   void stampDecision(LBMigrateMsg* m);
   CLBStatsMsg **statsMsgsList;
   LDStats *statsData;
