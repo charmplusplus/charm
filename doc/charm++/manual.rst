@@ -3218,9 +3218,11 @@ device time binds, device time across GPU groups, an object going to the
 PE of its group with the least host time. Non-migratable objects count as
 background load on their PE, and objects on PEs that are no longer
 available are moved off them (a non-migratable object on such a PE is an
-error). When no migratable object has any measured load, every object
-counts as 1, and a PE's background as its number of non-migratable
-objects, so the objects are spread by count.
+error, except for GreedyRefineCentralLB under ``+LBEvacuateOnly`` below;
+GreedyCentralLB aborts on it with or without the flag). When no
+migratable object has any measured load, every object counts as 1, and a
+PE's background as its number of non-migratable objects, so the objects
+are spread by count.
 
 - **GreedyCentralLB**: Assigns the heaviest remaining object to the
   least loaded PE (or GPU group), as **Greedy** does, ignoring where it
@@ -3243,6 +3245,33 @@ objects, so the objects are spread by count.
   fewest when none does. The search replicates the load statistics on
   every PE, so it suits runs of up to a few hundred PEs.
   (``+balancer GreedyRefineCentralLB``)
+
+  With ``+LBEvacuateOnly``, a step in which a migratable object is on an
+  unavailable PE moves only the objects on the unavailable PEs: heaviest
+  first, each to the least loaded available PE (or, where device time
+  binds, to the lightest GPU group, on its PE with the least host time),
+  after the objects that stay have been counted. Every other object stays
+  on its PE, and the search, if requested, does not run in that step. A
+  non-migratable object on an unavailable PE stays there: the migratable
+  objects still leave, and in each step that moves them the balancer
+  prints a warning naming those PEs and the number of objects that cannot
+  leave. Once no migratable object is left on an unavailable PE, the steps
+  balance the available PEs as usual, and the unavailable PEs receive no
+  object. The other balancers ignore the flag and say so at startup. On a
+  GPU build, the moves off an unavailable PE are not held to device
+  memory: the device memory check above covers only available PEs, so an
+  evacuation can overfill its destination GPU.
+
+  To mark PEs unavailable, call ``set_avail_vector(v)`` (declared in
+  ``LBManager.h``) with the same ``v`` in every process, where ``v`` is a
+  ``std::vector<char>`` with one entry per PE: 1 if the PE is available,
+  0 if not. A vector with fewer entries than PEs aborts the run.
+  ``get_avail_vector(v)`` reads the vector back. Each process keeps its
+  own copy of the vector, and a step uses the copy in the process of the
+  PE that decides it, as it is when that PE starts the step; the deciding
+  PE can change from one step to the next. Call ``set_avail_vector``
+  between steps, before the objects call ``AtSync``; a change made while
+  a step runs can be lost, or count only from the next step.
 
 The following centralized balancer targets GPU applications, and is
 available on CUDA and HIP builds:

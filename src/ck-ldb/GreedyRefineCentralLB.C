@@ -31,6 +31,7 @@
 #include <functional>
 #include <math.h>
 #include <queue>
+#include <string>
 #include <unordered_map>
 
 extern int quietModeRequested;
@@ -188,7 +189,8 @@ static void lbinit()
   LBRegisterBalancer<GreedyRefineCentralLB>("GreedyRefineCentralLB", "Greedy refinement-based algorithm");
 }
 
-GreedyRefineCentralLB::GreedyRefineCentralLB(const CkLBOptions &opt): CBase_GreedyRefineCentralLB(opt), migrationTolerance(1.0)
+GreedyRefineCentralLB::GreedyRefineCentralLB(const CkLBOptions &opt)
+    : CBase_GreedyRefineCentralLB(opt), migrationTolerance(1.0)
 {
   lbname = "GreedyRefineCentralLB";
   if ((CkMyPe() == 0) && !quietModeRequested)
@@ -202,7 +204,8 @@ GreedyRefineCentralLB::GreedyRefineCentralLB(const CkLBOptions &opt): CBase_Gree
   concurrent = (_lb_args.greedyRefineTolerance() <= 0.0);
 }
 
-GreedyRefineCentralLB::GreedyRefineCentralLB(CkMigrateMessage *m): CBase_GreedyRefineCentralLB(m), migrationTolerance(1.0) {
+GreedyRefineCentralLB::GreedyRefineCentralLB(CkMigrateMessage *m)
+    : CBase_GreedyRefineCentralLB(m), migrationTolerance(1.0) {
   lbname = "GreedyRefineCentralLB";
   if (_lb_args.percentMovesAllowed() < 100)
     migrationTolerance = float(_lb_args.percentMovesAllowed())/100.0;
@@ -345,8 +348,11 @@ double GreedyRefineCentralLB::fillData(LDStats *stats,
       CkAssert(pe < n_pes);
       unmigratableObjs++;
       GreedyRefineCentralLB::GProc &p = procs[pe];
-      if (!p.available)
+      if (!p.available) {
+        // +LBEvacuateOnly: it stays there (work() warns), out of every load.
+        if (_lb_args.evacuateOnly()) continue;
         CkAbort("GreedyRefineCentralLB: nonmigratable object on unavailable processor\n");
+      }
       // take non-migratable object load as background load
       p.bgload += useUnitWeights ? 1.0 : objLoad(oData);
       p.hostLoad += hostObjLoad(oData);
@@ -469,7 +475,38 @@ void GreedyRefineCentralLB::work(LDStats *stats)
   if (_lb_args.greedyRefineTolerance() > 0.0)
     A = (float)_lb_args.greedyRefineTolerance();
   totalObjs = stats->n_migrateobjs;  // receiveSolutions reads it on this PE
-  if (concurrent) {
+  const int n_pes = stats->nprocs();
+
+  // +LBEvacuateOnly in a step in which a migratable object is on an
+  // unavailable PE: every object on an available PE stays, and the objects on
+  // unavailable PEs are placed as in the normal path. Only the decision PE
+  // computes it; in the search the others send no candidate. The statistics,
+  // availability included, are the same on every PE, so all PEs agree.
+  bool stayAll = false;
+  if (_lb_args.evacuateOnly()) {
+    std::vector<int> stuck(n_pes, 0);  // non-migratable objects per unavailable PE
+    int nStuck = 0;
+    for (int i = 0; i < (int)stats->objData.size(); i++) {
+      const int pe = stats->from_proc[i];
+      if (pe >= n_pes || stats->procs[pe].available) continue;
+      if (stats->objData[i].migratable) stayAll = true;
+      else { stuck[pe]++; nStuck++; }
+    }
+    if (stayAll && nStuck > 0 && CkMyPe() == cur_ld_balancer) {
+      std::string pes;
+      for (int pe = 0; pe < n_pes; pe++)
+        if (stuck[pe]) pes += " " + std::to_string(pe);
+      CkPrintf("CharmLB> %s: +LBEvacuateOnly: %d non-migratable object(s) stay on unavailable "
+               "PE(s)%s\n", lbname, nStuck, pes.c_str());
+    }
+  }
+  evacuateStep = stayAll;
+  if (stayAll) {
+    if (concurrent && CkMyPe() != cur_ld_balancer) {
+      sendSolution(-1, -1);
+      return;
+    }
+  } else if (concurrent) {
     getGreedyRefineParams(CkMyPe(), A, B);
     if (A < 0) {
       sendSolution(-1,-1);  // send empty response to PE0
@@ -477,7 +514,6 @@ void GreedyRefineCentralLB::work(LDStats *stats)
     }
   }
 
-  const int n_pes = stats->nprocs();
   deviceDim = lbResolveDeviceDim(lbCriticalityOf(stats));
 
   // Indexed by objData index (fillData); pobjs holds the migratable ones.
@@ -496,6 +532,11 @@ void GreedyRefineCentralLB::work(LDStats *stats)
   // ------------ apply greedy refine algorithm --------------
 
   std::sort(pobjs.begin(), pobjs.end(), GreedyRefineCentralLB::ObjLoadGreater());
+  // The objects that stay are placed first, so that each mover sees their load.
+  if (stayAll)
+    std::stable_partition(pobjs.begin(), pobjs.end(), [&](const GreedyRefineCentralLB::GObj *o) {
+      return o->oldPE >= 0 && procs[o->oldPE].available;
+    });
 
   int nmoves = 0;
   double greedyMaxLoad = 0;
@@ -544,7 +585,7 @@ void GreedyRefineCentralLB::work(LDStats *stats)
 
     // --- Greedy over the groups, to set the target M ---
     double M = 0;
-    {
+    if (!stayAll) {
       std::vector<double> grpLoad(nGroups);
       for (int gi = 0; gi < nGroups; gi++) grpLoad[gi] = gpuGroups[gi].load;
 
@@ -636,8 +677,8 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       int chosen_gi = lightest_gi;
       if (src_gi >= 0) {
         GPUGrp &curGrp = gpuGroups[src_gi];
-        if ((curGrp.load <= (gpuGroups[lightest_gi].load + 0.01 * meanLoad) * B) &&
-            (curGrp.load + obj_load <= M))
+        if (stayAll || ((curGrp.load <= (gpuGroups[lightest_gi].load + 0.01 * meanLoad) * B) &&
+                        (curGrp.load + obj_load <= M)))
           chosen_gi = src_gi;
       }
 
@@ -651,8 +692,9 @@ void GreedyRefineCentralLB::work(LDStats *stats)
 
       if (src_gi >= 0 && src_gi == chosen_gi) {
         const GreedyRefineCentralLB::GProc &old = procs[obj->oldPE];
-        if ((old.hostLoad <= (procs[bestPe].hostLoad + 0.01 * meanHost) * B) &&
-            (old.hostLoad + obj->hostLoad / old.speed <= Mcpu))
+        // +LBEvacuateOnly: an object on an available PE stays on that PE.
+        if (stayAll || ((old.hostLoad <= (procs[bestPe].hostLoad + 0.01 * meanHost) * B) &&
+                        (old.hostLoad + obj->hostLoad / old.speed <= Mcpu)))
           bestPe = obj->oldPE;
       }
 
@@ -692,7 +734,7 @@ void GreedyRefineCentralLB::work(LDStats *stats)
     // ---- Host time binds: PE-level greedy refine ----
 
     double M = 0;
-    if (B > 0) {
+    if (B > 0 && !stayAll) {
       M = greedyLB(pobjs, procHeap, stats);
       greedyMaxLoad = M;
       procHeap.addProcessors(procs, false);
@@ -713,8 +755,9 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       if (obj->oldPE >= 0) prevPe = &(procs[obj->oldPE]);
 
       GreedyRefineCentralLB::GProc *p = llp;
-      if (prevPe && (prevPe->load <= (llp->load + 0.01 * meanLoad) * B) &&
-          (prevPe->load + obj->load <= M) && (prevPe->available))
+      if (prevPe && prevPe->available &&
+          (stayAll || ((prevPe->load <= (llp->load + 0.01 * meanLoad) * B) &&
+                       (prevPe->load + obj->load <= M))))
         p = prevPe;
 
       procHeap.remove(p);
@@ -737,6 +780,11 @@ void GreedyRefineCentralLB::work(LDStats *stats)
   }
   // ----------------------------------------------
 
+  if (stayAll && _lb_args.debug() > 0)
+    CkPrintf("CharmLB> %s: evacuate only (%s time): moved %d object(s) off %d unavailable "
+             "PE(s), max load=%.4f\n", lbname, lbLoadDimName(deviceDim), nmoves,
+             n_pes - availablePes, maxLoad);
+
   if (concurrent) {
 
     sendSolution(maxLoad, nmoves);
@@ -745,7 +793,7 @@ void GreedyRefineCentralLB::work(LDStats *stats)
     CkCallback cb(CkReductionTarget(GreedyRefineCentralLB, receiveTotalTime), thisProxy[cur_ld_balancer]);
     contribute(sizeof(double), &strategyStartTime, CkReduction::sum_double, cb);
 #endif
-  } else if (_lb_args.debug() > 0) {
+  } else if (!stayAll && _lb_args.debug() > 0) {
     double greedyRatio = 1.0;
     if (greedyMaxLoad > 0) greedyRatio = maxLoad / greedyMaxLoad;
     CkPrintf("CharmLB> %s: after lb (%s time), migrations=%d(%.2f%%), tolerance=%.3f, "
@@ -806,6 +854,8 @@ void GreedyRefineCentralLB::receiveSolutions(CkReductionMsg *msg)
   results.resize(numSolutions); // for cases where CkNumPes() < NUM_SOLUTIONS
   CkAssert(numSolutions > 0);
 
+  // An evacuate-only step used no (A,B).
+  const bool usedParams = !evacuateStep;
   if (_lb_args.debug() > 1) {
     // Every candidate, ordered by PE: the set reduction delivers them in any
     // order.
@@ -814,10 +864,15 @@ void GreedyRefineCentralLB::receiveSolutions(CkReductionMsg *msg)
               [](const GreedyRefineCentralLB::Solution &a,
                  const GreedyRefineCentralLB::Solution &b) { return a.pe < b.pe; });
     for (const GreedyRefineCentralLB::Solution &r : byPe) {
-      float A, B;
-      getGreedyRefineParams(r.pe, A, B);
-      CkPrintf("GreedyRefineCentralLB: candidate of PE %d (A=%g B=%g): %d migrations, max_load %f\n",
-               r.pe, A, B, r.migrations, r.max_load);
+      if (usedParams) {
+        float A, B;
+        getGreedyRefineParams(r.pe, A, B);
+        CkPrintf("GreedyRefineCentralLB: candidate of PE %d (A=%g B=%g): %d migrations, max_load %f\n",
+                 r.pe, A, B, r.migrations, r.max_load);
+      } else {
+        CkPrintf("GreedyRefineCentralLB: candidate of PE %d (evacuate only): %d migrations, "
+                 "max_load %f\n", r.pe, r.migrations, r.max_load);
+      }
     }
   }
 
@@ -846,9 +901,11 @@ void GreedyRefineCentralLB::receiveSolutions(CkReductionMsg *msg)
 
     CkPrintf("GreedyRefineCentralLB: Got %d solutions at %f\nBest one is from PE %d with max_load=%f, migrations=%d\n",
              numSolutions, CkWallTimer(), bestSol->pe, bestSol->max_load, bestSol->migrations);
-    float A, B;
-    getGreedyRefineParams(bestSol->pe, A, B);
-    CkPrintf("Best PE used params A=%f B=%f\n", A, B);
+    if (usedParams) {
+      float A, B;
+      getGreedyRefineParams(bestSol->pe, A, B);
+      CkPrintf("Best PE used params A=%f B=%f\n", A, B);
+    }
   }
 
   // notify PE that produced the best solution
