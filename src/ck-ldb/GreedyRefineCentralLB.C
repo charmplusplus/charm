@@ -492,7 +492,7 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       if (stats->objData[i].migratable) stayAll = true;
       else { stuck[pe]++; nStuck++; }
     }
-    if (nStuck > 0 && CkMyPe() == cur_ld_balancer) {
+    if (stayAll && nStuck > 0 && CkMyPe() == cur_ld_balancer) {
       std::string pes;
       for (int pe = 0; pe < n_pes; pe++)
         if (stuck[pe]) pes += " " + std::to_string(pe);

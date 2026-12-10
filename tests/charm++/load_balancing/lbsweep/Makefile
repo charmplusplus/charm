@@ -202,13 +202,16 @@ endif
 	$(call run, ./lbsweep +p4 -n 3 -nonmig 0 -expect improve +balancer GreedyRefineCentralLB)
 	# +LBEvacuateOnly with a non-migratable element on PE 1 (element 48): the
 	# migratable elements still leave PE 1, element 48 stays, and the balancer
-	# warns, with one candidate and in the search.
+	# warns in step 1, the step that evacuates, and not in step 2, with one
+	# candidate and in the search.
 	$(call run, ./lbsweep +p4 -expect improve/random -leave 1 -evacuate only +LBEvacuateOnly +balancer GreedyRefineCentralLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
 	cat evacuate.out
 	grep -qE "1 non-migratable object\(s\) stay on unavailable PE\(s\) 1([^0-9]|$$)" evacuate.out
+	test "$$(grep -c 'stay on unavailable PE' evacuate.out)" -eq 1
 	$(call run, ./lbsweep +p4 -expect improve/random -leave 1 -evacuate only +LBEvacuateOnly +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
 	cat evacuate.out
 	grep -qE "1 non-migratable object\(s\) stay on unavailable PE\(s\) 1([^0-9]|$$)" evacuate.out
+	test "$$(grep -c 'stay on unavailable PE' evacuate.out)" -eq 1
 	# Another balancer ignores +LBEvacuateOnly and says so.
 	$(call run, ./lbsweep +p4 -steps 1 -expect improve +LBEvacuateOnly +balancer GreedyRefineLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
 	cat evacuate.out
