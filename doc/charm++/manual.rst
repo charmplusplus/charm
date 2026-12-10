@@ -1026,8 +1026,9 @@ in the program outside of the mainchare constructor.
 
 **Large read-only arrays and vectors.** At startup, a read-only array or
 ``std::vector`` of at least ``CMK_ONESIDED_RO_THRESHOLD`` bytes (1 MiB)
-whose element type is trivially copyable (``std::is_trivially_copyable``;
-never ``std::vector<bool>``) is not copied into the message that carries the
+whose elements PUP packs as raw bytes (``PUP::as_bytes<T>``, true for the
+built-in types and for types declared with ``PUPbytes``; never
+``std::vector<bool>``) is not copied into the message that carries the
 read-only variables. That message carries a description of the variable's
 memory instead (a ``CkNcpyBuffer``, see :numref:`zerocopy api`), and travels
 down the node spanning tree rooted at node 0: the first PE of each node gets
@@ -1043,7 +1044,10 @@ constructed, only after its node's gets have completed, so read-only
 variables can be used in those constructors as usual. Smaller read-only
 variables, arrays and vectors of other element types (``std::string``, for
 example), read-only messages and other types are packed into the message as
-before. The feature is compiled in wherever the network layer supports
+before. On nodes other than node 0, each read-only variable's pup routine
+is called once more, with a sizer, before its value arrives, so a pup
+routine used by a read-only variable must tolerate the variable's
+default-initialized state. The feature is compiled in wherever the network layer supports
 one-sided communication; compiling a module with
 ``-DCK_READONLY_ZC_BCAST=0`` packs all of its read-only variables into the
 message. Checkpoints store the values themselves.

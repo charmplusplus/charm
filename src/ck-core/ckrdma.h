@@ -462,10 +462,10 @@ void readonlyZcPupBuffer(PUP::er &p, void *ptr, size_t bytes, void *vec,
 // Called by charmxi's pup routine for a readonly array of n elements: returns
 // true when the array travels as a zerocopy descriptor (or, in the prepare pass
 // run on the sizes message, when its destination has been prepared). Only
-// trivially copyable elements are sent as raw bytes.
+// elements that PUP packs as raw bytes (PUP::as_bytes) are sent this way.
 template <class T>
 bool readonlyZcPupArray(PUP::er &p, T *ptr, size_t n) {
-  if constexpr (!std::is_trivially_copyable<T>::value) {
+  if constexpr (!PUP::as_bytes<T>::value) {
     return false;
   } else {
     size_t bytes = n * sizeof(T);
@@ -487,7 +487,7 @@ bool readonlyZcPupArray(PUP::er &p, T *ptr, size_t n) {
 template <class V>
 bool readonlyZcPupVector(PUP::er &p, V &vec) {
   using T = typename V::value_type;
-  if constexpr (!std::is_trivially_copyable<T>::value ||
+  if constexpr (!PUP::as_bytes<T>::value ||
                 std::is_same<V, std::vector<bool>>::value) {
     return false;
   } else {

@@ -1,5 +1,5 @@
 // Readonly variables of at least CMK_ONESIDED_RO_THRESHOLD bytes, with
-// trivially copyable elements, are broadcast at startup by gets down the node
+// elements PUP packs as raw bytes (PUP::as_bytes), are broadcast at startup by gets down the node
 // spanning tree; the others travel in the readonly data message. Main fills
 // both kinds with position-dependent values, and a group created in Main's
 // constructor checks every value on every PE. On every PE but 0 the group
@@ -10,6 +10,20 @@
 // The nodegroup's constructor argument is several MB, so its creation message
 // (an init message every PE counts) tends to arrive after the gets are done
 // and may be taken by any PE of the node: startup must still finish then.
+#include "pup.h"
+
+// Trivially copyable (a raw pointer, no copy constructor), but its pup copies
+// what the pointer points to, so it must not travel as raw bytes.
+struct DeepBuf {
+  int n = 0;
+  int *vals = nullptr;
+  void pup(PUP::er &p) {
+    p | n;
+    if (p.isUnpacking()) vals = n ? new int[n] : nullptr;
+    PUParray(p, vals, n);
+  }
+};
+
 #include "readonly_zc.decl.h"
 #include <atomic>
 #include <cstdint>
@@ -24,6 +38,7 @@ int smallInts[1000];
 std::vector<int> smallVec;
 std::vector<std::string> strVec;
 std::vector<bool> boolVec;
+std::vector<DeepBuf> deepVec;
 int answer;
 CProxy_Main mainProxy;
 
@@ -39,6 +54,7 @@ static const size_t kBigVecLen = 200000;   // 1.6 MB of doubles
 static const size_t kSmallVecLen = 500;
 static const size_t kStrVecLen = 60000;    // 60000 strings of 40 characters
 static const size_t kBoolVecLen = 3001;
+static const size_t kDeepVecLen = 80000;  // 1.28 MB of DeepBuf
 static const size_t kBlobLen = 6u << 20;   // the nodegroup's argument
 // bigInts, bigBytes, bigVec, atThreshold
 static const unsigned kExpectedZcOps = 4;
@@ -53,6 +69,8 @@ static std::string strValue(size_t i) {
 }
 static bool boolValue(size_t i) { return (i * 5 + 1) % 3 == 0; }
 static char blobValue(size_t i) { return (char)(i * 17 + 3); }
+static int deepLen(size_t i) { return 1 + (int)(i % 3); }
+static int deepValue(size_t i, int k) { return (int)(i * 11) + k; }
 
 class Main : public CBase_Main {
  public:
@@ -71,6 +89,12 @@ class Main : public CBase_Main {
     for (size_t i = 0; i < kStrVecLen; i++) strVec[i] = strValue(i);
     boolVec.resize(kBoolVecLen);
     for (size_t i = 0; i < kBoolVecLen; i++) boolVec[i] = boolValue(i);
+    deepVec.resize(kDeepVecLen);
+    for (size_t i = 0; i < kDeepVecLen; i++) {
+      deepVec[i].n = deepLen(i);
+      deepVec[i].vals = new int[deepVec[i].n];
+      for (int k = 0; k < deepVec[i].n; k++) deepVec[i].vals[k] = deepValue(i, k);
+    }
     answer = 42;
     mainProxy = thisProxy;
     CkPrintf("readonly_zc: %d PEs, %d processes, threshold %d bytes\n",
@@ -89,7 +113,7 @@ class Main : public CBase_Main {
       CkAbort("readonly_zc: PE 0 packed %u readonlies as zerocopy descriptors, expected %u",
               (unsigned)numZerocopyROops, kExpectedZcOps);
 #endif
-    CkPrintf("readonly_zc: all %d PEs verified every value of %u large and 6 other readonlies\n",
+    CkPrintf("readonly_zc: all %d PEs verified every value of %u large and 7 other readonlies\n",
              CkNumPes(), kExpectedZcOps);
     CkExit();
   }
@@ -134,6 +158,13 @@ class Checker : public CBase_Checker {
     else
       for (size_t i = 0; i < kBoolVecLen; i++)
         if (boolVec[i] != boolValue(i)) { bad++; report("boolVec", i); break; }
+    if (deepVec.size() != kDeepVecLen) { bad++; report("deepVec size", deepVec.size()); }
+    else
+      for (size_t i = 0; i < kDeepVecLen && !bad; i++) {
+        if (deepVec[i].n != deepLen(i)) { bad++; report("deepVec length", i); break; }
+        for (int k = 0; k < deepVec[i].n; k++)
+          if (deepVec[i].vals[k] != deepValue(i, k)) { bad++; report("deepVec", i); break; }
+      }
     if (answer != 42) { bad++; report("answer", answer); }
 
     // PE 0 constructs its branch inside Main's constructor, before the readonly

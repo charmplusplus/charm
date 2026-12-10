@@ -343,6 +343,8 @@ void _registerCommandLineOpt(const char* opt) {
   }
 }
 
+extern bool _roZcSizesLast;  // ckrdma.C
+
 // +objid_expand, parsed by rank 0 and read by every PE after the node barrier
 static int _objidExpandFactor = 8;
 static int _objidTrancheLog2Cap = 0;
@@ -395,6 +397,8 @@ static inline void _parseCommandLineOpts(char **argv)
       CmiAbort("+bcastEpochBits must be between 8 and 32");
     _ckBcastEpochSpareBits = 32 - epochBits;
   }
+  _roZcSizesLast = CmiGetArgFlagDesc(argv, "+roZcSizesLast",
+                        "Handle the readonly sizes message after the descriptors (for testing)");
   ck::objid::_objidDiag = CmiGetArgFlagDesc(argv, "+objid_diag",
                         "Count location-table events and print them per process at exit");
   _ckCoroFakeMigratePup = CmiGetArgFlagDesc(argv, "+ck_fakemigrate_pup",

@@ -1789,6 +1789,7 @@ static bool roZcGetStarted = false;
 static std::vector<CkNcpyBuffer> roZcDest;
 static size_t roZcDestCursor = 0;
 static int roZcSizesHandlerIdx;
+bool _roZcSizesLast = false;  // +roZcSizesLast (init.C): test the other order
 
 void readonlyZcResetNotes() { roZcSizes.clear(); }
 
@@ -1808,13 +1809,17 @@ void readonlyZcPrepareDest(void *ptr, size_t bytes) {
   roZcDest.emplace_back(ptr, bytes, CK_BUFFER_REG);
 }
 
+// The sizes message: the header, then a count and the sizes, each a CmiUInt8,
+// copied with memcpy as the header size need not be a multiple of 8.
 void readonlyZcSendSizes() {
-  int n = roZcSizes.size();
-  int size = CmiMsgHeaderSizeBytes + sizeof(int) + n * sizeof(CmiUInt8);
+  CmiUInt8 n = roZcSizes.size();
+  int size = CmiMsgHeaderSizeBytes + (n + 1) * sizeof(CmiUInt8);
   char *msg = (char *)CmiAlloc(size);
-  *(int *)(msg + CmiMsgHeaderSizeBytes) = n;
-  CmiUInt8 *v = (CmiUInt8 *)(msg + CmiMsgHeaderSizeBytes + sizeof(int));
-  for (int i = 0; i < n; i++) v[i] = roZcSizes[i];
+  memcpy(msg + CmiMsgHeaderSizeBytes, &n, sizeof(n));
+  for (CmiUInt8 i = 0; i < n; i++) {
+    CmiUInt8 v = roZcSizes[i];
+    memcpy(msg + CmiMsgHeaderSizeBytes + (i + 1) * sizeof(CmiUInt8), &v, sizeof(v));
+  }
   CmiSetHandler(msg, roZcSizesHandlerIdx);
   readonlySendToChildNodes(msg, size);
   CmiFree(msg);
@@ -1825,11 +1830,20 @@ void readonlyZcSendSizes() {
 // variables alone) so that each one that will be got resizes, touches and
 // registers its destination. Skipped if the descriptors came first.
 static void readonlyZcSizesHandler(char *msg) {
-  int n = *(int *)(msg + CmiMsgHeaderSizeBytes);
-  readonlySendToChildNodes(msg, CmiMsgHeaderSizeBytes + sizeof(int) + n * sizeof(CmiUInt8));
+  CmiUInt8 n;
+  memcpy(&n, msg + CmiMsgHeaderSizeBytes, sizeof(n));
+  if (_roZcSizesLast && !roZcGetStarted) {  // test only: wait for the descriptors
+    CmiSyncSendAndFree(CmiMyPe(), CmiMsgHeaderSizeBytes + (n + 1) * sizeof(CmiUInt8), msg);
+    return;
+  }
+  readonlySendToChildNodes(msg, CmiMsgHeaderSizeBytes + (n + 1) * sizeof(CmiUInt8));
   if (!roZcGetStarted) {
-    CmiUInt8 *v = (CmiUInt8 *)(msg + CmiMsgHeaderSizeBytes + sizeof(int));
-    roZcSizes.assign(v, v + n);
+    roZcSizes.resize(n);
+    for (CmiUInt8 i = 0; i < n; i++) {
+      CmiUInt8 v;
+      memcpy(&v, msg + CmiMsgHeaderSizeBytes + (i + 1) * sizeof(CmiUInt8), sizeof(v));
+      roZcSizes[i] = v;
+    }
     roZcSizeCursor = 0;
     roZcInPreparePass = true;
     PUP::sizer ps;

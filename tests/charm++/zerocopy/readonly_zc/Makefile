@@ -16,7 +16,8 @@ readonly_zc.o: readonly_zc.C cifiles
 
 # With six processes the node spanning tree has an intermediate node, which
 # gets the readonlies from node 0 and serves its own children; +p12 puts two
-# PEs in each process, +nordma uses the copy-based transfers. Not run where
+# PEs in each process, +nordma uses the copy-based transfers, and
+# +roZcSizesLast makes every node handle the sizes after the descriptors. Not run where
 # RUN_PROCS is empty (the Windows job sets RUN_PROCS=).
 ifeq ($(CMK_GDIR),reconverse)
 RUN_PROCS = TESTRUN_PROCS=6
@@ -30,6 +31,7 @@ ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./readonly_zc +p6)
 	$(RUN_PROCS) $(call run, ./readonly_zc +p12)
 	$(RUN_PROCS) $(call run, ./readonly_zc +p6 +nordma)
+	$(RUN_PROCS) $(call run, ./readonly_zc +p6 +roZcSizesLast)
 endif
 
 testp: all

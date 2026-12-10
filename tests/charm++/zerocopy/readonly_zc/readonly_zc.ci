@@ -5,12 +5,13 @@ mainmodule readonly_zc {
   readonly std::vector<double> bigVec;
   readonly unsigned char atThreshold[1048576];
   // Packed into the readonly data message: below the threshold, or elements
-  // that are not trivially copyable.
+  // that PUP does not pack as raw bytes.
   readonly unsigned char belowThreshold[1048575];
   readonly int smallInts[1000];
   readonly std::vector<int> smallVec;
   readonly std::vector<std::string> strVec;
   readonly std::vector<bool> boolVec;
+  readonly std::vector<DeepBuf> deepVec;
   readonly int answer;
   readonly CProxy_Main mainProxy;
 
