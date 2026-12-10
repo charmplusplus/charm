@@ -1026,6 +1026,7 @@ static inline void _processRODataMsg(envelope *env, unsigned int pupFlags)
     for(size_t i=0;i<_readonlyTable.size();i++) {
       _readonlyTable[i]->pupData(pu);
     }
+    readonlyZcReleaseHeldSizes();
 
     // Forward message to peers after numZerocopyROops has been initialized
     if(CMI_IS_ZC_BCAST(env))

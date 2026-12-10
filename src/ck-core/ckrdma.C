@@ -1790,6 +1790,7 @@ static std::vector<CkNcpyBuffer> roZcDest;
 static size_t roZcDestCursor = 0;
 static int roZcSizesHandlerIdx;
 bool _roZcSizesLast = false;  // +roZcSizesLast (init.C): test the other order
+static char *roZcHeldSizes = nullptr;  // sizes message kept under +roZcSizesLast
 
 void readonlyZcResetNotes() { roZcSizes.clear(); }
 
@@ -1832,8 +1833,9 @@ void readonlyZcSendSizes() {
 static void readonlyZcSizesHandler(char *msg) {
   CmiUInt8 n;
   memcpy(&n, msg + CmiMsgHeaderSizeBytes, sizeof(n));
-  if (_roZcSizesLast && !roZcGetStarted) {  // test only: wait for the descriptors
-    CmiSyncSendAndFree(CmiMyPe(), CmiMsgHeaderSizeBytes + (n + 1) * sizeof(CmiUInt8), msg);
+  if (_roZcSizesLast && !roZcGetStarted) {  // test only: keep it until the descriptors
+    CkAssert(roZcHeldSizes == nullptr);
+    roZcHeldSizes = msg;
     return;
   }
   readonlySendToChildNodes(msg, CmiMsgHeaderSizeBytes + (n + 1) * sizeof(CmiUInt8));
@@ -1852,6 +1854,15 @@ static void readonlyZcSizesHandler(char *msg) {
     roZcPrepared = true;
   }
   CmiFree(msg);
+}
+
+// Under +roZcSizesLast: handles the sizes message kept by
+// readonlyZcSizesHandler, once the descriptors have been unpacked.
+void readonlyZcReleaseHeldSizes() {
+  if (roZcHeldSizes == nullptr) return;
+  char *msg = roZcHeldSizes;
+  roZcHeldSizes = nullptr;
+  readonlyZcSizesHandler(msg);
 }
 
 void readonlyZcInitHandlers() {

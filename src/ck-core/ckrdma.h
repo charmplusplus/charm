@@ -452,6 +452,7 @@ void readonlySendToChildNodes(char *msg, int size);
 void readonlyForwardHeaderToPeers(envelope *env);
 void readonlyZcResetNotes();
 void readonlyZcSendSizes();
+void readonlyZcReleaseHeldSizes();
 void readonlyZcNote(size_t bytes);
 bool readonlyZcPreparing();
 size_t readonlyZcPrepareNext();
