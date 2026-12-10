@@ -22,8 +22,8 @@
  * objects stay. A non-migratable object on an unavailable PE stays there, with
  * a warning, instead of aborting the run. Other steps balance the available
  * PEs. The flag is per process (_lb_args.evacuateOnly()) and must be set in
- * every process. Availability is the vector set with set_avail_vector, on any
- * PE, before AtSync; it takes effect in every process from the next step
+ * every process. Availability is the vector set with set_avail_vector on PE 0;
+ * it takes effect in every process from the next step
  * (doc/internals/async-lb.md).
  *
  * The load balanced is the dimension that binds the step (LBLoadDim.h): host

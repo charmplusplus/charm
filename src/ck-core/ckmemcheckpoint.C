@@ -917,7 +917,7 @@ void CkMemCheckPT::resetLB(int diepe)
   bitmap[diepe] = 0;
 
 #if CK_NO_PROC_POOL
-  set_avail_vector(bitmap);
+  if (CkMyPe() == 0) set_avail_vector(bitmap);
 #endif
 
   // if I am the crashed pe, rebuild my failedPEs array

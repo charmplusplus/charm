@@ -222,7 +222,6 @@ public:
   void strategyFinishOffThread(LDStats* stats);
 	virtual void changeFreq(int n);
   virtual LBMigrateMsg * createMigrateMsg(LDStats* stats);
-  virtual LBMigrateMsg * extractMigrateMsg(LBMigrateMsg *m, int p);
 
   // Not to be used -- maintained for legacy applications
   virtual LBMigrateMsg* Strategy(LDStats* stats, int nprocs) {
@@ -250,18 +249,9 @@ private:
   int myspeed;
   int stats_msg_count;
   bool statsSyncResume = false;  // the OR of this step's CLBStatsMsg::sync_resume
-  // The newest availability vector in this step's statistics (ReceiveStats).
-  LBAvailVector statsAvail;
-  // The vector of the last decision, the same on every PE (all available
-  // before the first).
-  LBAvailVector decidedAvail;
-  // The vector this step decides from (LoadBalance): the newer of decidedAvail
-  // and statsAvail, never this process's copy, so every PE that plans the step
-  // plans from the same vector. Its decision carries it with the PE that
-  // decides the next step.
-  LBAvailVector stepAvail;
-  int stepNextLb = 0;
-  void stampDecision(LBMigrateMsg* m);
+  // The availability vector in PE 0's statistics of this step, which the step
+  // plans from and its decision carries.
+  std::vector<char> statsAvailVector;
   CLBStatsMsg **statsMsgsList;
   LDStats *statsData;
   int migrates_completed;
@@ -334,11 +324,7 @@ public:
   std::vector<LDObjData> objData;
   std::vector<LDCommData> commData;
 
-  // This PE's process's availability vector and its version, sent when
-  // set_avail_vector changed it on this PE since its last statistics.
-  std::vector<char> avail_vector;
-  int avail_seq;
-  int avail_setter;
+  std::vector<char> avail_vector;  // PE 0's set_avail_vector vector, from PE 0 only
   bool sync_resume = false;  // LBManager::stepSyncBit
 
 public:
@@ -357,7 +343,7 @@ public:
 #if CMK_LB_CPUTIMER
 		 total_cputime(0.0), bg_cputime(0.0),
 #endif
-		 avail_seq(0), avail_setter(-1) {}
+		 sync_resume(false) {}
   ~CLBStatsMsg();
   void pup(PUP::er &p);
 }; 

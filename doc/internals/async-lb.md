@@ -244,8 +244,7 @@ With `+LBPeerDecision` (forced by `+LBAsync`) `CentralLB::ApplyDecision` calls
 down a binary tree of `LBScatterMsg`s (`ScatterMigrationResults`); each
 carries, per PE of its span, the arrivals the balancer waits for
 (`numMigratesPerPe`) and those it does not (`numFutureMigratesPerPe`), and the
-next step's decision PE (`next_lb`) and the availability vector when it
-changed (next section). Spans of at most `+LBScatterThreshold`
+availability vector when it changed (next section). Spans of at most `+LBScatterThreshold`
 PEs (32) are broadcast. `ProcessMigrationDecision` sets the two expected
 counts and issues its own moves; a move whose object died since the
 statistics sends `MissMigrate` (`LBDatabase::Migrate` returns 0 for an
@@ -255,41 +254,32 @@ the decision (`+LBCentPE`).
 
 ## The availability vector
 
-`set_avail_vector` (src/ck-ldb/LBManager.C) may be called on any PE, and the
-vector reaches every process through the centralized steps, so a call takes
-effect for the whole job from the next step.
+`set_avail_vector` (src/ck-ldb/LBManager.C) is called on PE 0, and the vector
+reaches the other processes with the decisions.
 
-- Each process holds one vector (`LBManager::avail`, an `LBAvailVector`) with
-  a version: the sequence number of the call that wrote it and the PE that
-  made the call. A call with a vector different from its process's raises the
-  number by one, records its PE and marks its PE (`avail_pending`); a call
-  with the same vector does nothing, so a call made on every PE with the same
-  vector costs one copy per process.
-- `CentralLB::BuildStatsMsg` attaches the process's vector and version to the
-  statistics of a marked PE, and clears the mark. The PE builds its
-  statistics after the call, so the vector of a call made before `AtSync`
-  reaches the deciding PE in the same step, in a message it waits for.
-- `ReceiveStats` keeps the newest attached vector. `LoadBalance` decides from
-  the newer of it and the vector of the previous decision (`decidedAvail`, all
-  available before the first), never from its process's copy: every PE that
-  plans the step, the deciding PE or, in greedy refinement's parameter search
-  (`+LBGreedyRefineTolerance 0`), every PE, then plans from the same vector,
-  because all of them received the same decisions and the same statistics. A
-  call made after its PE built its statistics changes its process's copy
-  only; its PE, still marked, sends it with the next statistics. The next
-  deciding PE (`next_lb`) is `+LBCentPE` while that PE is available, else the
-  lowest available PE, a function of the vector alone.
-- The decision carries the vector, its version and `next_lb` to every PE: the
-  broadcast `LBMigrateMsg` always, an `LBScatterMsg` only when the version
-  differs from the previous decision's, since every PE holds that one already.
-  Every PE keeps it as `decidedAvail` (checkpointed with `CentralLB`), and each
-  process replaces its copy with it only if the decision's version is newer,
-  so a call made during the step is not reverted.
-
-Of two calls with the same number, made in different processes before either
-saw the other's vector, the one from the higher PE wins. A version is newer by
-the number first, so a call always wins over every vector its process held
-when it was made.
+- The vector is `LBManager::avail_vector`, one per process under
+  `avail_vector_lock`. In PE 0's process it is the vector `set_avail_vector`
+  writes; a call on any other PE aborts. In the other processes it is the
+  vector of the last decision.
+- PE 0's `CentralLB::BuildStatsMsg` attaches PE 0's vector to its statistics
+  at every step, and `LoadBalance` plans from the vector in PE 0's statistics
+  only. Every PE that plans the step, the deciding PE or, in greedy
+  refinement's parameter search (`+LBGreedyRefineTolerance 0`), every PE,
+  receives the same statistics and so plans from the same vector, whichever
+  balancer instance runs the step. A call made after PE 0 built its
+  statistics counts from the next step.
+- The decision carries the vector to every PE: the broadcast `LBMigrateMsg`
+  always, an `LBScatterMsg` only when it differs from the previous
+  decision's, since every PE holds that one already. `LBManager::setDecidedAvail`
+  keeps it once per PE (`decided_avail`, shared by every balancer instance)
+  and, outside PE 0's process, writes it to the process's vector. A decision
+  never writes PE 0's process's vector.
+- The deciding PE is derived at the start of each step
+  (`CentralLB::ProcessAtSync`) from `decided_avail`: `+LBCentPE` while it is
+  available, else the lowest available PE. No message carries it.
+- `LBManager::pup`: PE 0's unpack restores PE 0's process's vector; every PE
+  restores `decided_avail`, and outside PE 0's process the process's vector
+  from it.
 
 ## MetaBalancer's GPU trigger
 
@@ -570,7 +560,7 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
 - src/ck-core/cklocation.h, cklocrec.h: migration message fields, `lbLedgerStep`.
 - src/ck-ldb/LBManager.{h,C,ci}: `+LBAsync`, `CkLBSetAsync`, `resume_epoch`,
   the ledger, `+LBPeerDecision`, `+LBScatterThreshold`, `+MetaLBGpuTrigger`,
-  `set_avail_vector`, `LBAvailVector`.
+  `set_avail_vector`, `setDecidedAvail`.
 - src/ck-ldb/DistBaseLB.C: barrier hold, ledger use.
 - src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread, the
   availability vector's hand-off.
@@ -579,5 +569,5 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
   scaling.
 - src/arch/cuda/hybridAPI/hapi.h, hapi_impl.cpp: joined-object exclusion,
   flush flag.
-- tests/charm++/load_balancing/async_arrival; lbsweep (`-availpe`, the
-  `decider` lines).
+- tests/charm++/load_balancing/async_arrival; lbsweep (`-leave`, `-return`,
+  `-availpe`, the `decider` lines).

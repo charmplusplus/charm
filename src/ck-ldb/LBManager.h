@@ -310,18 +310,6 @@ class DefaultFunction : public LBPredictorFunction
   }
 };
 
-// An availability vector (1: the PE is available) and its version: the number
-// of the set_avail_vector call that wrote it and the PE that made that call.
-// A higher number is newer, and of two equal numbers the higher PE's.
-struct LBAvailVector
-{
-  std::vector<char> v;
-  int seq = 0;
-  int setter = -1;
-  static bool newer(int s1, int p1, int s2, int p2) { return s1 > s2 || (s1 == s2 && p1 > p2); }
-  bool newerThan(int s, int p) const { return newer(seq, setter, s, p); }
-};
-
 class LBManager : public CBase_LBManager
 {
  private:
@@ -734,9 +722,10 @@ class LBManager : public CBase_LBManager
 
  private:
   int mystep;
-  static LBAvailVector avail;  // this process's availability vector
-  static bool avail_vector_set;
-  bool avail_pending = false;  // set_avail_vector changed it on this PE since takeAvailPending
+  // The availability vector (1: the PE is available) of this process: in PE
+  // 0's process the one set_avail_vector writes, elsewhere the last decision's.
+  static std::vector<char> avail_vector;
+  std::vector<char> decided_avail;  // the last decision's vector, on this PE
   MetaBalancer* metabalancer;
   int currentLBIndex;
   bool isPeriodicQueued = false;
@@ -757,15 +746,13 @@ class LBManager : public CBase_LBManager
  public:
   void get_avail_vector(char * bitmap) const;
   void get_avail_vector(std::vector<char> & bitmap) const;
-  // Takes effect in every process from the next step (doc/internals/async-lb.md).
+  // On PE 0 only; the steps that start after the call plan from the vector
+  // (doc/internals/async-lb.md).
   void set_avail_vector(const char * bitmap);
   void set_avail_vector(const std::vector<char> & bitmap);
-  // This process's vector with its version, and its replacement by a newer one
-  // (CentralLB).
-  void getAvail(LBAvailVector & a) const;
-  void applyAvail(const char * bitmap, int seq, int setter);
-  // Whether set_avail_vector changed the vector on this PE since the last call.
-  bool takeAvailPending() { const bool p = avail_pending; avail_pending = false; return p; }
+  // The last decision's vector, and its replacement by a decision's (CentralLB).
+  const std::vector<char>& decidedAvail() const { return decided_avail; }
+  void setDecidedAvail(const char * bitmap);
 
   struct LastLBInfo
   {

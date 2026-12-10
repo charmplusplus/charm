@@ -3263,24 +3263,19 @@ are spread by count.
   evacuation can overfill its destination GPU.
 
   To mark PEs unavailable, call ``set_avail_vector(v)`` (declared in
-  ``LBManager.h``) on any one PE, where ``v`` is a ``std::vector<char>``
-  with one entry per PE: 1 if the PE is available, 0 if not. A vector
-  with fewer entries than PEs aborts the run. A call made on a PE before
-  that PE's objects call ``AtSync`` takes effect from the next step, in every
-  process; a call made while a step is being balanced takes effect in
-  that step or the next one. ``get_avail_vector(v)`` reads back the
-  calling process's vector: that of the latest step, or of a later call
-  made in that process. Calling
-  ``set_avail_vector`` with the same vector on several PEs, or in every
-  process, is allowed and costs one copy per process. Calls made before
-  the same step should pass the same vector. If they do not, every
-  process ends with the one the step used: within a process the last
-  call, and across processes the vector of the process that changed its
-  vector most often since the previous step, then of the higher-numbered
-  calling PE.
+  ``LBManager.h``) on PE 0, where ``v`` is a ``std::vector<char>`` with
+  one entry per PE: 1 if the PE is available, 0 if not. A call on another
+  PE aborts the run, and so does a vector with fewer entries than PEs or
+  with no available PE. A call made before PE 0's objects call ``AtSync``
+  takes effect from the next step, in every process; a call made while a
+  step is being balanced takes effect from the step after it. A later call
+  replaces the vector of an earlier one. ``get_avail_vector(v)`` reads the
+  vector back: in PE 0's process the vector of the latest call, in the
+  other processes the vector of the latest step.
 
-  The step is decided on the ``+LBCentPE`` PE (0 by default) while that
-  PE is available, and otherwise on the lowest-numbered available PE.
+  A step is decided on the ``+LBCentPE`` PE (0 by default) while that PE
+  was available in the previous step, and otherwise on the
+  lowest-numbered PE that was available in it.
 
 The following centralized balancer targets GPU applications, and is
 available on CUDA and HIP builds:
