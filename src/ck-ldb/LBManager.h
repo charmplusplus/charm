@@ -310,6 +310,18 @@ class DefaultFunction : public LBPredictorFunction
   }
 };
 
+// An availability vector (1: the PE is available) and its version: the number
+// of the set_avail_vector call that wrote it and the PE that made that call.
+// A higher number is newer, and of two equal numbers the higher PE's.
+struct LBAvailVector
+{
+  std::vector<char> v;
+  int seq = 0;
+  int setter = -1;
+  static bool newer(int s1, int p1, int s2, int p2) { return s1 > s2 || (s1 == s2 && p1 > p2); }
+  bool newerThan(int s, int p) const { return newer(seq, setter, s, p); }
+};
+
 class LBManager : public CBase_LBManager
 {
  private:
@@ -722,9 +734,9 @@ class LBManager : public CBase_LBManager
 
  private:
   int mystep;
-  static std::vector<char> avail_vector; // processor bit vector
+  static LBAvailVector avail;  // this process's availability vector
   static bool avail_vector_set;
-  int new_ld_balancer;  // for Node 0
+  bool avail_pending = false;  // set_avail_vector changed it on this PE since takeAvailPending
   MetaBalancer* metabalancer;
   int currentLBIndex;
   bool isPeriodicQueued = false;
@@ -743,12 +755,17 @@ class LBManager : public CBase_LBManager
   static bool manualOn;
 
  public:
-  const char *availVector() const { return avail_vector.data(); }
   void get_avail_vector(char * bitmap) const;
-  void get_avail_vector(std::vector<char> & bitmap) const { bitmap = avail_vector; }
-  void set_avail_vector(const char * bitmap, int new_ld = -1);
-  void set_avail_vector(const std::vector<char> & bitmap, int new_ld = -1);
-  int& new_lbbalancer() { return new_ld_balancer; }
+  void get_avail_vector(std::vector<char> & bitmap) const;
+  // Takes effect in every process from the next step (doc/internals/async-lb.md).
+  void set_avail_vector(const char * bitmap);
+  void set_avail_vector(const std::vector<char> & bitmap);
+  // This process's vector with its version, and its replacement by a newer one
+  // (CentralLB).
+  void getAvail(LBAvailVector & a) const;
+  void applyAvail(const char * bitmap, int seq, int setter);
+  // Whether set_avail_vector changed the vector on this PE since the last call.
+  bool takeAvailPending() { const bool p = avail_pending; avail_pending = false; return p; }
 
   struct LastLBInfo
   {

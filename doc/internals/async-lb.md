@@ -244,13 +244,49 @@ With `+LBPeerDecision` (forced by `+LBAsync`) `CentralLB::ApplyDecision` calls
 down a binary tree of `LBScatterMsg`s (`ScatterMigrationResults`); each
 carries, per PE of its span, the arrivals the balancer waits for
 (`numMigratesPerPe`) and those it does not (`numFutureMigratesPerPe`), and the
-next step's decision PE (`next_lb`). Spans of at most `+LBScatterThreshold`
+next step's decision PE (`next_lb`) and the availability vector when it
+changed (next section). Spans of at most `+LBScatterThreshold`
 PEs (32) are broadcast. `ProcessMigrationDecision` sets the two expected
 counts and issues its own moves; a move whose object died since the
 statistics sends `MissMigrate` (`LBDatabase::Migrate` returns 0 for an
 unregistered slot or a different object id, which `MigrateDecision` carries).
 The left half of the tree starts at PE 0, which need not be the PE that made
 the decision (`+LBCentPE`).
+
+## The availability vector
+
+`set_avail_vector` (src/ck-ldb/LBManager.C) may be called on any PE, and the
+vector reaches every process through the centralized steps, so a call takes
+effect for the whole job from the next step.
+
+- Each process holds one vector (`LBManager::avail`, an `LBAvailVector`) with
+  a version: the sequence number of the call that wrote it and the PE that
+  made the call. A call with a vector different from its process's raises the
+  number by one, records its PE and marks its PE (`avail_pending`); a call
+  with the same vector does nothing, so a call made on every PE with the same
+  vector costs one copy per process.
+- `CentralLB::BuildStatsMsg` attaches the process's vector and version to the
+  statistics of a marked PE, and clears the mark. The PE builds its
+  statistics after the call, so the vector of a call made before `AtSync`
+  reaches the deciding PE in the same step, in a message it waits for.
+- `ReceiveStats` keeps the newest attached vector. `LoadBalance` takes the
+  newer of it and the deciding PE's process vector, stores it in that
+  process, and decides from it. The next deciding PE (`next_lb`) is
+  `+LBCentPE` while that PE is available, else the lowest available PE, a
+  function of the vector alone.
+- The decision carries the vector, its version and `next_lb` to every PE: the
+  broadcast `LBMigrateMsg` always, an `LBScatterMsg` only when the version
+  differs from the previous decision's (`decidedAvailSeq/Setter`, the same on
+  every PE), since every process has taken that one already. Each process
+  replaces its vector with the decision's only if the decision's version is
+  newer. A call made in a process after its PEs sent their statistics is
+  therefore not reverted by the decision of that step, and its PE, still
+  marked, sends it with the next statistics.
+
+Of two calls with the same number, made in different processes before either
+saw the other's vector, the one from the higher PE wins. A version is newer by
+the number first, so a call always wins over every vector its process held
+when it was made.
 
 ## MetaBalancer's GPU trigger
 
@@ -530,12 +566,15 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
   asynchronous arrivals).
 - src/ck-core/cklocation.h, cklocrec.h: migration message fields, `lbLedgerStep`.
 - src/ck-ldb/LBManager.{h,C,ci}: `+LBAsync`, `CkLBSetAsync`, `resume_epoch`,
-  the ledger, `+LBPeerDecision`, `+LBScatterThreshold`, `+MetaLBGpuTrigger`.
+  the ledger, `+LBPeerDecision`, `+LBScatterThreshold`, `+MetaLBGpuTrigger`,
+  `set_avail_vector`, `LBAvailVector`.
 - src/ck-ldb/DistBaseLB.C: barrier hold, ledger use.
-- src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread.
+- src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread, the
+  availability vector's hand-off.
 - src/ck-ldb/MetaBalancer.{h,C,ci}: GPU sample stream and vote.
 - src/ck-ldb/LBObj.{h,C}, LBDatabase.{h,C}, LBComm.{h,C}, lbdb.h: window,
   scaling.
 - src/arch/cuda/hybridAPI/hapi.h, hapi_impl.cpp: joined-object exclusion,
   flush flag.
-- tests/charm++/load_balancing/async_arrival.
+- tests/charm++/load_balancing/async_arrival; lbsweep (`-availpe`, the
+  `decider` lines).

@@ -3263,15 +3263,24 @@ are spread by count.
   evacuation can overfill its destination GPU.
 
   To mark PEs unavailable, call ``set_avail_vector(v)`` (declared in
-  ``LBManager.h``) with the same ``v`` in every process, where ``v`` is a
-  ``std::vector<char>`` with one entry per PE: 1 if the PE is available,
-  0 if not. A vector with fewer entries than PEs aborts the run.
-  ``get_avail_vector(v)`` reads the vector back. Each process keeps its
-  own copy of the vector, and a step uses the copy in the process of the
-  PE that decides it, as it is when that PE starts the step; the deciding
-  PE can change from one step to the next. Call ``set_avail_vector``
-  between steps, before the objects call ``AtSync``; a change made while
-  a step runs can be lost, or count only from the next step.
+  ``LBManager.h``) on any one PE, where ``v`` is a ``std::vector<char>``
+  with one entry per PE: 1 if the PE is available, 0 if not. A vector
+  with fewer entries than PEs aborts the run. A call made on a PE before
+  that PE's objects call ``AtSync`` takes effect from the next step, in every
+  process; a call made while a step is being balanced takes effect in
+  that step or the next one. ``get_avail_vector(v)`` reads back the
+  calling process's vector: that of the latest step, or of a later call
+  made in that process. Calling
+  ``set_avail_vector`` with the same vector on several PEs, or in every
+  process, is allowed and costs one copy per process. Calls made before
+  the same step should pass the same vector. If they do not, every
+  process ends with the one the step used: within a process the last
+  call, and across processes the vector of the process that changed its
+  vector most often since the previous step, then of the higher-numbered
+  calling PE.
+
+  The step is decided on the ``+LBCentPE`` PE (0 by default) while that
+  PE is available, and otherwise on the lowest-numbered available PE.
 
 The following centralized balancer targets GPU applications, and is
 available on CUDA and HIP builds:

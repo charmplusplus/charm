@@ -561,7 +561,7 @@ void _loadbalancerInit()
 }
 
 bool LBManager::manualOn = false;
-std::vector<char> LBManager::avail_vector;
+LBAvailVector LBManager::avail;
 bool LBManager::avail_vector_set = false;
 CmiNodeLock avail_vector_lock;
 
@@ -571,8 +571,7 @@ void LBManager::initnodeFn()
 {
   int proc;
   int num_proc = CkNumPes();
-  avail_vector.clear();
-  avail_vector.resize(num_proc, 1);
+  avail.v.assign(num_proc, 1);
   avail_vector_lock = CmiCreateLock();
 
   _expectedLoad = new LBRealType[num_proc];
@@ -658,9 +657,6 @@ void LBManager::setTimer()
 void LBManager::init(void)
 {
   mystep = 0;
-  // The PE every centralized step decides on, carried by each decision as its
-  // next_lb (+LBCentPE; the first available PE once that one is not).
-  new_ld_balancer = _lb_args.central_pe();
   chare_count = 0;
   metabalancer = nullptr;
   lbdb_obj = new LBDatabase();
@@ -981,61 +977,64 @@ void LBManager::get_avail_vector(char* bitmap) const
 {
   CmiAssert(bitmap);
   const int num_proc = CkNumPes();
-  CmiAssert(num_proc <= avail_vector.size());
-  std::copy(avail_vector.begin(), avail_vector.begin() + num_proc, bitmap);
+  CmiLock(avail_vector_lock);
+  CmiAssert(num_proc <= avail.v.size());
+  std::copy(avail.v.begin(), avail.v.begin() + num_proc, bitmap);
+  CmiUnlock(avail_vector_lock);
 }
 
-// new_ld == -1(default) : calcualte a new ld
-//           -2 : ignore new ld
-//           >=0: given a new ld
-void LBManager::set_avail_vector(const char* bitmap, int new_ld)
+void LBManager::get_avail_vector(std::vector<char>& bitmap) const
 {
-  int assigned = 0;
-  const int num_proc = CkNumPes();
-  if (new_ld == -2)
-    assigned = 1;
-  else if (new_ld >= 0)
-  {
-    CmiAssert(new_ld < num_proc);
-    new_ld_balancer = new_ld;
-    assigned = 1;
-  }
-  CmiAssert(bitmap);
-  CmiAssert(num_proc <= avail_vector.size());
-  for (int count = 0; count < num_proc; count++)
-  {
-    avail_vector[count] = bitmap[count];
-    if ((bitmap[count] == 1) && !assigned)
-    {
-      new_ld_balancer = count;
-      assigned = 1;
-    }
-  }
+  CmiLock(avail_vector_lock);
+  bitmap = avail.v;
+  CmiUnlock(avail_vector_lock);
 }
-void LBManager::set_avail_vector(const std::vector<char> & bitmap, int new_ld)
+
+void LBManager::getAvail(LBAvailVector& a) const
 {
-  int assigned = 0;
+  CmiLock(avail_vector_lock);
+  a = avail;
+  CmiUnlock(avail_vector_lock);
+}
+
+// A vector equal to this process's changes nothing, so a call made with the
+// same vector on every PE sends one copy per process to the deciding PE.
+void LBManager::set_avail_vector(const char* bitmap)
+{
+  CmiAssert(bitmap);
+  const int num_proc = CkNumPes();
+  CmiLock(avail_vector_lock);
+  CmiAssert(num_proc <= avail.v.size());
+  if (!std::equal(bitmap, bitmap + num_proc, avail.v.begin()))
+  {
+    std::copy(bitmap, bitmap + num_proc, avail.v.begin());
+    avail.seq++;
+    avail.setter = CkMyPe();
+    avail_pending = true;
+  }
+  CmiUnlock(avail_vector_lock);
+}
+
+void LBManager::set_avail_vector(const std::vector<char>& bitmap)
+{
   const int num_proc = CkNumPes();
   if ((int)bitmap.size() < num_proc)
     CkAbort("set_avail_vector: the vector has %d entries, fewer than the %d PEs\n",
             (int)bitmap.size(), num_proc);
-  if (new_ld == -2)
-    assigned = 1;
-  else if (new_ld >= 0)
+  set_avail_vector(bitmap.data());
+}
+
+void LBManager::applyAvail(const char* bitmap, int seq, int setter)
+{
+  const int num_proc = CkNumPes();
+  CmiLock(avail_vector_lock);
+  if (LBAvailVector::newer(seq, setter, avail.seq, avail.setter))
   {
-    CmiAssert(new_ld < num_proc);
-    new_ld_balancer = new_ld;
-    assigned = 1;
+    std::copy(bitmap, bitmap + num_proc, avail.v.begin());
+    avail.seq = seq;
+    avail.setter = setter;
   }
-  avail_vector = bitmap;
-  for (int count = 0; count < num_proc; count++)
-  {
-    if (bitmap[count] == 1 && !assigned)
-    {
-      new_ld_balancer = count;
-      assigned = 1;
-    }
-  }
+  CmiUnlock(avail_vector_lock);
 }
 
 // called in CreateFooLB() when multiple load balancers are created
@@ -1174,28 +1173,35 @@ void LBManager::pup(PUP::er& p)
   IrrGroup::pup(p);
   if (p.isUnpacking())
   {
-    // Since avail_vector is static, only unpack one of them for real in SMP mode, the
+    // Since avail is static, only unpack one of them for real in SMP mode, the
     // rest to some tmp variable
     CmiLock(avail_vector_lock);
     if (!avail_vector_set)
     {
       avail_vector_set = true;
-      p | avail_vector;
+      p | avail.v;
+      p | avail.seq;
+      p | avail.setter;
       // If we're restarting with more PEs, make the new ones available
-      if (avail_vector.size() < CkNumPes())
-        avail_vector.resize(CkNumPes(), 1);
+      if (avail.v.size() < CkNumPes())
+        avail.v.resize(CkNumPes(), 1);
     }
     else
     {
-      decltype(avail_vector) tmp;
-      p | tmp;
+      LBAvailVector tmp;
+      p | tmp.v;
+      p | tmp.seq;
+      p | tmp.setter;
     }
     CmiUnlock(avail_vector_lock);
   }
   else
   {
-    p | avail_vector;
+    p | avail.v;
+    p | avail.seq;
+    p | avail.setter;
   }
+  p | avail_pending;
   p | mystep;
   p | useBarrier;  // init() sets it from the initproc-time manualOn; restore the run's value
   // Asynchronous balancing as the run had it, whether from +LBAsync or from

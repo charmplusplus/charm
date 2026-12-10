@@ -250,9 +250,16 @@ private:
   int myspeed;
   int stats_msg_count;
   bool statsSyncResume = false;  // the OR of this step's CLBStatsMsg::sync_resume
-  // The availability vector in the decision PE's statistics of this step;
-  // LoadBalance marks the PEs available from it, on every PE.
-  std::vector<char> statsAvailVector;
+  // The newest availability vector in this step's statistics (ReceiveStats).
+  LBAvailVector statsAvail;
+  // The vector this step decides from (LoadBalance), which its decision
+  // carries, and the PE that decides the next step.
+  LBAvailVector stepAvail;
+  int stepNextLb = 0;
+  // The version of the vector the last decision carried, the same on every PE.
+  int decidedAvailSeq = 0;
+  int decidedAvailSetter = -1;
+  void stampDecision(LBMigrateMsg* m);
   CLBStatsMsg **statsMsgsList;
   LDStats *statsData;
   int migrates_completed;
@@ -325,8 +332,11 @@ public:
   std::vector<LDObjData> objData;
   std::vector<LDCommData> commData;
 
+  // This PE's process's availability vector and its version, sent when
+  // set_avail_vector changed it on this PE since its last statistics.
   std::vector<char> avail_vector;
-  int next_lb;
+  int avail_seq;
+  int avail_setter;
   bool sync_resume = false;  // LBManager::stepSyncBit
 
 public:
@@ -345,7 +355,7 @@ public:
 #if CMK_LB_CPUTIMER
 		 total_cputime(0.0), bg_cputime(0.0),
 #endif
-		 next_lb(0) {}
+		 avail_seq(0), avail_setter(-1) {}
   ~CLBStatsMsg();
   void pup(PUP::er &p);
 }; 

@@ -268,11 +268,18 @@ public:
   int lb_nbatches;
   int lb_batch_pe;
   bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
+  // The decision's availability vector and its version (LBAvailVector); the
+  // vector has CkNumPes() entries, or none when the version is the one the
+  // previous decision carried.
+  int avail_seq;
+  int avail_setter;
+  int avail_len;
   // Arrivals the balancer holds its barrier for, and arrivals it does not,
   // per PE in the span.
   int *numMigratesPerPe;
   int *numFutureMigratesPerPe;
-  MigrateDecision *moves;
+  char *avail_vector;
+  MigrateDecision *moves;  // last: shrinkUsersize trims it
 
   LBScatterMsg(int firstPe, int lastPe) {
     numMigrates = 0;
@@ -283,6 +290,9 @@ public:
     lb_nbatches = 1;
     lb_batch_pe = 0;
     sync_resume = false;
+    avail_seq = 0;
+    avail_setter = -1;
+    avail_len = 0;
   }
 };
 
@@ -299,6 +309,8 @@ public:
   MigrateInfo* moves;
 
   char * avail_vector;		// processor bit vector
+  int avail_seq;		// its version (LBAvailVector)
+  int avail_setter;
   int next_lb;			// next load balancer
 
   double * expectedLoad;	// expected load for future
@@ -312,7 +324,8 @@ public:
   bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
 
 public:
-  LBMigrateMsg(): level(0), n_moves(0), next_lb(0), lb_batch(0), lb_nbatches(1),
+  LBMigrateMsg(): level(0), n_moves(0), avail_seq(0), avail_setter(-1), next_lb(0),
+                  lb_batch(0), lb_nbatches(1),
                   lb_batch_pe(0), sync_resume(false) {}
   void pup(PUP::er &p) {
     int i;
@@ -324,6 +337,8 @@ public:
     // Warning: it relies on the fact that the message has been allocated already
     // with the correct number of moves!
     p | next_lb;
+    p | avail_seq;
+    p | avail_setter;
     int numPes = CkNumPes();
     p | numPes;
     CkAssert(numPes == CkNumPes());
