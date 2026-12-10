@@ -29,6 +29,8 @@ Substantially rewritten by Evan Ramos in 2019.
 #include "pup.h"
 #include "pup_stl.h"
 
+#include <cstring> /* strcmp, for CmiIsomallocProbeEarly */
+
 #define ISOMALLOC_DEBUG 0
 #if ISOMALLOC_DEBUG
 #define DEBUG_PRINT(...) CmiPrintf(__VA_ARGS__)
@@ -808,6 +810,62 @@ static bool skipSyncForRescale()
 static bool skipSyncForRescale() { return false; }
 #endif
 
+/* The free region a joining process found before it started its accelerator;
+   see CmiIsomallocProbeEarly. Empty unless that ran. */
+static memRegion_t earlyFreeRegion{};
+
+/* Which probe CmiIsomallocInit will choose, worked out without consuming the
+   flags: they are still in argv for CmiIsomallocInit to parse and remove. */
+static int earlyProbeMethod(char ** argv)
+{
+#if CMK_MMAP_PROBE
+  int probe = 1;
+#else
+  int probe = _mmap_probe;
+#endif
+  int sawProbe = 0, sawTest = 0;
+  for (int i = 0; argv != nullptr && argv[i] != nullptr; ++i)
+  {
+    if (strcmp(argv[i], "+isomalloc_probe") == 0) sawProbe = 1;
+    if (strcmp(argv[i], "+isomalloc_test") == 0) sawTest = 1;
+  }
+  if (sawProbe) probe = 1;
+  if (sawTest) probe = 0; /* CmiIsomallocInit checks this one second */
+  return probe;
+}
+
+/* Probe for the free region now, and have CmiIsomallocInitExtent use this
+   result in place of probing later.
+
+   A process that joins a running job adopts the job's global range, and has
+   to be able to host all of it (CmiIsomallocAdoptRegion). The processes that
+   agreed the range probed before they started CUDA. A GPU newcomer starts
+   CUDA while it waits to be admitted, well before it reaches Isomalloc
+   initialization, and the driver and CUPTI map enough below the shared
+   libraries to lower the top of the region it would find: by 768 MB on a T4,
+   which put the job's range out of its reach and refused the join. Called
+   first thing in that warmup, the probe sees the address space in the state
+   the original processes saw.
+
+   Process-wide, like the region itself, and a no-op once a region exists. */
+void CmiIsomallocProbeEarly(char ** argv)
+{
+#if CMK_HAS_MMAP && CMK_HAS_MMAP_ANON && !CMK_NO_ISO_MALLOC && !defined(CMK_MMAP_START_ADDRESS)
+  if (isomallocStart != nullptr || earlyFreeRegion.len != 0u) return;
+  for (int i = 0; argv != nullptr && argv[i] != nullptr; ++i)
+    if (strcmp(argv[i], "+noisomalloc") == 0) return;
+
+  memRegion_t region{};
+  if (earlyProbeMethod(argv) == 1)
+    try_largest_mmap_region(&region);
+  else
+    find_largest_free_region(&region);
+  earlyFreeRegion = region;
+#else
+  (void)argv; /* the late probe is used, or there is nothing to probe */
+#endif
+}
+
 static void CmiIsomallocInitExtent(char ** argv)
 {
 #if 0
@@ -834,6 +892,11 @@ static void CmiIsomallocInitExtent(char ** argv)
     freeRegion.start = CMK_MMAP_START_ADDRESS;
     freeRegion.len = CMK_MMAP_LENGTH_MEGS * meg;
 #endif
+
+    if (freeRegion.len == 0u && earlyFreeRegion.len != 0u)
+    {
+      freeRegion = earlyFreeRegion; /* probed before this process started CUDA */
+    }
 
     if (freeRegion.len == 0u)
     {

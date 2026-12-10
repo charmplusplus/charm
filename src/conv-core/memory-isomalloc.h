@@ -69,6 +69,9 @@ void CmiIsomallocContextEnableRecording(CmiIsomallocContext ctx, int enable); /*
    CmiIsomallocAdoptRegion in isomalloc.C. */
 void CmiIsomallocGetRegion(CmiUInt8 * start, CmiUInt8 * end);
 void CmiIsomallocAdoptRegion(CmiUInt8 start, CmiUInt8 end);
+/* Probe for the free region before something else maps memory, for a joining
+   process that is about to start an accelerator; see isomalloc.C. */
+void CmiIsomallocProbeEarly(char ** argv);
 #ifdef __cplusplus
 void CmiIsomallocGetRecordedHeap(CmiIsomallocContext ctx,
   std::vector<std::tuple<uintptr_t, size_t, size_t>> & heap_vector);

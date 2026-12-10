@@ -655,6 +655,24 @@ LB at 8, then two rebalance swaps (4 out/4 in, 2 out/2 in) with no fault.
 `globalSpeeds` (cklocation.C, proportional map only) has the same shape and is
 not fixed.
 
+### R20. A GPU newcomer probed for Isomalloc space after starting CUDA (FIXED 2026-12-09)
+
+A joining process adopts the job's Isomalloc range and refuses to join if it
+cannot host all of it (`CmiIsomallocAdoptRegion`). The original processes
+probe for that range in `converseRunPe`, before `hapiInit`. A GPU newcomer
+runs `hapiNewcomerWarmup` (CUDA context, CUPTI) while it waits to be
+admitted, which is earlier than its own Isomalloc initialization, so its probe
+ran after the driver had mapped memory below the shared libraries. On a T4
+that lowered the top of the region it found by 768 MB, and the first GPU
+expand over LCI on AWS (g4dn.xlarge, stencil2d, 4-3-4) aborted the newcomer:
+"the job uses 10000000 - 7fffe0000000, and only 10000000 - 7fffb0000000 is
+free here". `CmiIsomallocProbeEarly` now runs first thing in the warmup,
+records the region, and `CmiIsomallocInitExtent` uses it instead of probing
+again. CPU newcomers have no warmup and are unaffected. Verified on AWS
+(ami-05b9d674f8e367d4e, LCI over tcp): three 4-3-4 trials, then a live
+capacity-rebalance run that grew 2-3-4 and swapped 2 and then 1 spot nodes;
+every newcomer joined.
+
 ## Residual failures on long chains (2026-08-25, OPEN)
 
 With R2b, R6b, R7, R8, R10 and the R9 requirement understood, campaigns pass

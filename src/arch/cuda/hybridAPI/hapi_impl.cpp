@@ -27,6 +27,7 @@
 #include "converse.h"
 #include "conv-mach-opt.h" /* for CMK_hapi */
 #include "ckrescale.h"
+#include "memory-isomalloc.h" /* CmiIsomallocProbeEarly */
 #include "charm++.h"
 
 #include "hapi.h"
@@ -266,6 +267,12 @@ char** hapiNewcomerWarmupArgv = nullptr;
 static bool hapi_newcomer_preinit_done = false;
 
 void hapiNewcomerWarmup(void) {
+  // Before CUDA maps anything: this process has to adopt the job's Isomalloc
+  // range once it is admitted, and the processes that agreed that range
+  // probed for it before starting CUDA. Probing after would find less room
+  // and refuse the join.
+  if (!CmiInCommThread()) CmiIsomallocProbeEarly(hapiNewcomerWarmupArgv);
+
   // Force the device context. Usually already created by this point, since
   // anything that touches CUDA earlier in startup creates it, in which case
   // this costs microseconds and the real work below is what matters.
