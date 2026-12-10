@@ -236,12 +236,20 @@ endif
 	rm -f lbdump.* lbsim.out
 ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -localfreq 2 +balancer TreeLB +TreeLBFile 2groups.json +LBDebug 1)
-	# The decision on PE 2, in the other process than PE 1, which leaves.
-	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve/random/improve -tol 1.15 -nonmig 0 -leave 1 -evacuate only -profile ramp +LBCentPE 2 +LBEvacuateOnly +balancer GreedyRefineCentralLB)
+	# The decision on PE 2, in the other process than PE 1, which leaves. The
+	# vector is set in both processes, so set_avail_vector on PE 2 hands the
+	# decisions to PE 0 after step 1: PE 2 decides steps 0 and 1 (the
+	# evacuation) and PE 0 steps 2 to 4, from its own process's copy, and
+	# none of them puts load back on PE 1. +LBDebug 1 prints the deciding PE.
+	$(RUN_PROCS) $(call run, ./lbsweep +p4 -steps 5 -expect improve/random/improve -tol 1.15 -nonmig 0 -leave 1 -evacuate only -profile ramp +LBCentPE 2 +LBEvacuateOnly +LBDebug 1 +balancer GreedyRefineCentralLB) > handover.out 2>&1 || { cat handover.out; exit 1; }
+	cat handover.out
+	grep -q "PE \[2\] step 1 starting" handover.out
+	grep -q "PE \[0\] step 4 starting" handover.out
+	rm -f handover.out
 endif
 
 smptest: all
 
 clean:
 	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out \
-	  evacuate.out scale0.* scale20.*
+	  evacuate.out handover.out scale0.* scale20.*
