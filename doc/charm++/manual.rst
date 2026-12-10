@@ -3266,16 +3266,20 @@ are spread by count.
   ``LBManager.h``) on PE 0, where ``v`` is a ``std::vector<char>`` with
   one entry per PE: 1 if the PE is available, 0 if not. A call on another
   PE aborts the run, and so does a vector with fewer entries than PEs or
-  with no available PE. A call made before a step starts takes effect
-  from that step, in every process; a call made while a step is being
-  balanced takes effect from the step after it. A later call replaces the
-  vector of an earlier one. ``get_avail_vector(v)`` reads the
-  vector back: in PE 0's process the vector of the latest call, in the
-  other processes the vector of the latest step.
+  with no available PE. A step uses the vector that PE 0 holds when its
+  last object calls AtSync for that step; a later call counts from the
+  next step. The step's decision takes the vector to every process. A
+  later call replaces the vector of an earlier one.
+  ``get_avail_vector(v)`` reads the vector back: in PE 0's process the
+  vector of the latest call, in the other processes the vector of the
+  latest decision.
 
   A step is decided on the ``+LBCentPE`` PE (0 by default) while that PE
-  was available in the previous step, and otherwise on the
-  lowest-numbered PE that was available in it.
+  was available in the previous decision, and otherwise on the
+  lowest-numbered PE that was available in it. Only the decision of a
+  centralized (CentralLB) step carries the vector, so a TreeLB or
+  DistributedLB step in between (``+LBLoop``) changes neither the
+  deciding PE nor ``get_avail_vector`` in the other processes.
 
 The following centralized balancer targets GPU applications, and is
 available on CUDA and HIP builds:
