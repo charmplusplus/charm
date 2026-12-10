@@ -96,6 +96,8 @@ struct PersistentPe {
   CkPersistentMigrationCounts counts{};  // for tests
   CkPersistentStats stats;               // CHARM_PERSISTENT_STATS
   bool heldWatchOn = false;              // heldWatch is scheduled
+  std::vector<CmiUInt8> stepHeld;        // incarnations of the records with stepHeld set
+  bool stepPollOn = false;               // stepHoldPoll is scheduled
 };
 
 CkpvStaticDeclare(PersistentPe*, persistentPe);
@@ -110,6 +112,11 @@ inline PersistentPe& pe() { return *CkpvAccess(persistentPe); }
 
 inline void qdCreate(int n) { CpvAccess(_qd)->create(n); }
 inline void qdProcess(int n) { CpvAccess(_qd)->process(n); }
+
+// A step hold of the record with this incarnation is released if its cause
+// has cleared (Step holds, below).
+void stepHoldRecheck(CmiUInt8 inc);
+void dropStepHold(CkPersistentObj* po);
 
 // Converse's quiescence counts (conv-region.h), on the PE thread where they happen.
 void qdHook(int created, int processed) {
@@ -272,6 +279,7 @@ void maybeFree(CkPersistentObj* po) {
   auto it = pe().byInc.find(po->self.inc);
   if (it != pe().byInc.end() && it->second == po) pe().byInc.erase(it);
   releaseHeld(po);
+  if (po->stepHeld) dropStepHold(po);  // the element is gone; ~CkLocRec ended its deferral
   delete po;
 }
 
@@ -1041,6 +1049,7 @@ void queuedActionHandler(void* arg) {
   } else if (!sendActionInline(c->action, c->action.epIndex(), q->msg)) {
     c->action.send(q->msg);
   }
+  if (!pe().stepHeld.empty()) stepHoldRecheck(q->ownerInc);  // the action has run
   CmiFree(q);
 }
 
@@ -1052,6 +1061,7 @@ void queuedActionHandler(void* arg) {
 void ckCounterFired(void* arg, CmiCounter) {
   auto* c = static_cast<CkCounterImpl*>(arg);
   if (c->state != CkPersistentState::Live) return;  // a destroy drops the round
+  const CmiUInt8 inc = c->obj->self.inc;  // the inline action may free c
   const uint32_t round = ++c->round;
   const bool autoRearm = (c->flags & CkCounter::AutoRearm) != 0;
   if (autoRearm) c->rearms++;  // Converse re-armed it before this call
@@ -1082,6 +1092,7 @@ void ckCounterFired(void* arg, CmiCounter) {
   } else {
     cb.send(msg);
   }
+  if (!pe().stepHeld.empty()) stepHoldRecheck(inc);  // the round has fired and its action started
 }
 
 CkEntryOptions* copyOptions(const CkEntryOptions* o) {
@@ -2144,40 +2155,68 @@ bool regionContentsLive(const CkPersistentObj* po, const CkRegionImpl* r) {
   return false;
 }
 
-// What makes an owner not quiet for the persistent family when it is packed at
-// its load-balancing step, or null: a destroy in progress, a round that has
-// fired and whose action has not started or is queued, a round partly filled (the
-// counter's value neither the N it was armed with nor 0, which a complete round
-// not re-armed leaves), and a transfer that named one of its counters in .local
-// and has not completed. Transfers without a counter are not seen.
-const char* ownerNotQuiet(const CkPersistentObj* po, char* buf, size_t n) {
-  if (!po->teardowns.empty()) return "a destroy is in progress";
+// A destroy of the owner's is in progress: its migration aborts (packOwner).
+bool destroyInProgress(const CkPersistentObj* po) {
+  if (!po->teardowns.empty()) return true;
   for (const auto& kv : po->regions)
-    if (kv.second->state != CkPersistentState::Live) return "a destroy is in progress";
+    if (kv.second->state != CkPersistentState::Live) return true;
+  for (const auto& kv : po->counters)
+    if (kv.second->state != CkPersistentState::Live) return true;
+  return false;
+}
+
+// What delays an element's migration at its load-balancing step until it
+// clears (doc/internals/persistent-family.md, Step holds), described in buf.
+enum class StepHold { None, Transfers, Queued, Pending, Partial };
+
+// The owner's part, for a record with no destroy in progress: a round that
+// has fired and whose action has not started or is queued, a round partly
+// filled (the counter's value neither the N it was armed with nor 0, which a
+// complete round not re-armed leaves), and a transfer that named one of its
+// counters in .local and has not completed. Transfers without a counter, and
+// a round none of whose contributions has landed, are not seen.
+StepHold ownerHoldCause(const CkPersistentObj* po, char* buf, size_t n) {
   for (const auto& kv : po->counters) {
     const CkCounterImpl* c = kv.second;
-    if (c->state != CkPersistentState::Live) return "a destroy is in progress";
     if (hasAction(c->action) && CmiCounterActionPending(c->conv)) {
       snprintf(buf, n, "round %u of counter %u has fired and its action has not started", c->round + 1, c->id);
-      return buf;
+      return StepHold::Pending;
     }
     if (c->queued > 0) {
       snprintf(buf, n, "the action of round %u of counter %u is queued (at its priority) and has not run", c->round,
                c->id);
-      return buf;
+      return StepHold::Queued;
     }
     const int32_t v = CmiCounterValue(c->conv);
     if (v != c->armedN && v != 0) {
-      snprintf(buf, n, "round %u of counter %u is partly filled (%d of its %d contributions still expected)",
-               c->round + 1, c->id, (int)v, (int)c->armedN);
-      return buf;
+      snprintf(buf, n, "round %u of counter %u is partly filled (%d of its %d contributions have landed)",
+               c->round + 1, c->id, (int)(c->armedN - v), (int)c->armedN);
+      return StepHold::Partial;
     }
     if (!counterLanded(c)) {
       snprintf(buf, n, "a transfer that named counter %u in .local has not completed", c->id);
-      return buf;
+      return StepHold::Transfers;
     }
   }
-  return nullptr;
+  return StepHold::None;
+}
+
+// The element's transfers in flight (heldBy), then the owner's part.
+StepHold stepHoldCause(const CkPersistentObj* po, char* buf, size_t n) {
+  if (const int k = heldBy(po)) {
+    snprintf(buf, n, "%d of its transfers are in flight (counting those through targets whose owner is destroying "
+             "them, until the destroy is confirmed done)", k);
+    return StepHold::Transfers;
+  }
+  return ownerHoldCause(po, buf, n);
+}
+
+// What makes an owner not quiet when it is packed at its load-balancing step,
+// or null: a destroy in progress, or a cause of a step hold that arose after
+// the hold was checked (in ckAboutToMigrate).
+const char* ownerNotQuiet(const CkPersistentObj* po, char* buf, size_t n) {
+  if (destroyInProgress(po)) return "a destroy is in progress";
+  return ownerHoldCause(po, buf, n) != StepHold::None ? buf : nullptr;
 }
 
 // At the pack: the owner's regions and counters leave their Converse objects.
@@ -2190,10 +2229,9 @@ const char* ownerNotQuiet(const CkPersistentObj* po, char* buf, size_t n) {
 void packOwner(CkPersistentObj* po) {
   char b[96], why[160];
   if (const char* w = ownerNotQuiet(po, why, sizeof(why)))
-    CkAbort("Migration of %s at a load-balancing step: %s. An element that owns regions or counters must be quiet "
-            "for them at its AtSync: no destroy in progress, every round of its counters complete (or none begun "
-            "since the last re-arm) and its action run, and every transfer that named its counters in .local "
-            "complete\n",
+    CkAbort("Migration of %s at a load-balancing step: %s. A destroy in progress at the step aborts the migration "
+            "of an element that owns regions or counters; a round, an action or a transfer in progress delays it "
+            "until complete, but one begun in ckAboutToMigrate, after that check, aborts it\n",
             describe(po->self, b, sizeof(b)), w);
   for (auto& kv : po->regions) {
     CkRegionImpl* r = kv.second;
@@ -2302,6 +2340,89 @@ void handleUpdateAck(const CtlHdr* h) {
   acksDone(po);
 }
 
+// Step holds (doc/internals/persistent-family.md, Step holds). A held
+// element's causes are checked again as actions run (ckCounterFired,
+// queuedActionHandler) and by stepHoldPoll, every kStepPollMs while a hold
+// waits on this PE: a transfer's completion and a round of a counter without
+// an action call nothing here. A hold that persists is reported first after
+// kStepHoldFirst seconds, then every kStepHoldEvery.
+const double kStepPollMs = 1.0, kStepHoldFirst = 5.0, kStepHoldEvery = 10.0;
+
+void stepHoldPoll(void*, double);
+
+void dropStepHold(CkPersistentObj* po) {
+  po->stepHeld = false;
+  std::vector<CmiUInt8>& v = pe().stepHeld;
+  for (size_t k = 0; k < v.size(); k++)
+    if (v[k] == po->self.inc) {
+      v[k] = v.back();
+      v.pop_back();
+      break;
+    }
+}
+
+void raiseStepHold(CkLocRec* rec, CkPersistentObj* po, StepHold k) {
+  po->stepHeld = true;
+  po->stepHeldSince = CkWallTimer();
+  po->stepHeldWarned = 0;
+  PersistentPe& p = pe();
+  p.stepHeld.push_back(po->self.inc);
+  switch (k) {
+    case StepHold::Transfers: p.counts.holdTransfers++; break;
+    case StepHold::Queued: p.counts.holdQueued++; break;
+    case StepHold::Pending: p.counts.holdPending++; break;
+    default: p.counts.holdPartial++; break;
+  }
+  rec->noteMigrationHold();
+  if (!p.stepPollOn) {
+    p.stepPollOn = true;
+    CcdCallFnAfter(stepHoldPoll, nullptr, kStepPollMs);
+  }
+}
+
+void stepHoldRecheck(CmiUInt8 inc) {
+  auto it = pe().byInc.find(inc);
+  if (it == pe().byInc.end() || !it->second->stepHeld) return;
+  CkPersistentObj* po = it->second;
+  char why[200];
+  // a destroy begun meanwhile aborts the migration at its pack
+  if (po->rec != nullptr && !destroyInProgress(po) && stepHoldCause(po, why, sizeof(why)) != StepHold::None) return;
+  dropStepHold(po);
+  pe().counts.holdsReleased++;
+  // posts the migration's resume, once no other hold remains; never inline
+  if (po->rec != nullptr) po->rec->noteMigrationRelease();
+}
+
+void stepHoldPoll(void*, double) {
+  PersistentPe& p = pe();
+  const std::vector<CmiUInt8> held = p.stepHeld;
+  for (CmiUInt8 inc : held) stepHoldRecheck(inc);
+  const double now = CkWallTimer();
+  bool printed = false;
+  for (CmiUInt8 inc : p.stepHeld) {
+    auto it = p.byInc.find(inc);
+    if (it == p.byInc.end()) continue;
+    CkPersistentObj* po = it->second;
+    if (now - po->stepHeldSince < kStepHoldFirst ||
+        (po->stepHeldWarned > 0 && now - po->stepHeldWarned < kStepHoldEvery))
+      continue;
+    po->stepHeldWarned = now;
+    printed = true;
+    char b[96], why[200];
+    const StepHold k = stepHoldCause(po, why, sizeof(why));
+    CkPrintf("[%d] Warning: the migration of %s at a load-balancing step has waited %.0f s: %s. Its step does not "
+             "end until that completes.%s\n",
+             CkMyPe(), describe(po->self, b, sizeof(b)), now - po->stepHeldSince, why,
+             k == StepHold::Partial ? " A contribution not issued before the AtSync of the element that sends it "
+                                      "(for example one sent from its ResumeFromSync) can never arrive while the "
+                                      "step waits, and the round then never completes"
+                                    : "");
+  }
+  if (printed) fflush(stdout);  // the warnings outlast an abort that may follow
+  p.stepPollOn = !p.stepHeld.empty();
+  if (p.stepPollOn) CcdCallFnAfter(stepHoldPoll, nullptr, kStepPollMs);
+}
+
 }  // namespace
 
 // Whether this PE has an array element that owns live regions or counters with
@@ -2321,7 +2442,10 @@ bool CkPersistentStepNeedsSync() {
 // only at a load-balancing step it joined with a blocking AtSync; an owner
 // with origins other than itself, only at a step that resumes every PE
 // together (LBManager::syncResumeStep), whose resume waits for the access
-// updates on every PE.
+// updates on every PE. At the step, a migration hold of the element waits
+// for its transfers, actions and rounds in progress (Step holds); emigrate
+// defers the migration while the element has holds and calls this again
+// when the last is released.
 void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, int nAbsent) {
   for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next) {
     if (po->live == 0 && po->handles == 0) continue;
@@ -2365,6 +2489,16 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, in
               describe(po->self, b, sizeof(b)));
 #endif
   }
+  if (!atSync) return;
+  // At the step, transfers, actions and rounds in progress delay the
+  // migration until they complete (Step holds); a destroy in progress aborts
+  // it at the pack.
+  for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next) {
+    if (po->stepHeld || destroyInProgress(po)) continue;
+    char why[200];
+    const StepHold k = stepHoldCause(po, why, sizeof(why));
+    if (k != StepHold::None) raiseStepHold(rec, po, k);
+  }
 }
 
 // After ckAboutToMigrate, before the pack: an owner's regions and counters
@@ -2398,11 +2532,13 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync) {
       hold = hold || others;
       packOwner(po);
     }
+    // the step's hold waited for the transfers in flight at the step
     if (const int n = heldBy(po))
       CkAbort("Migration of %s at a load-balancing step: %d of its transfers are in flight when it is packed, "
-              "which frees their sources and destinations. An origin must have no transfer in flight at its AtSync (.local or .done tell when a transfer's source or "
-              "destination is free). The count may include transfers through targets whose owner is destroying "
-              "them, counted when the destroy reached this element and not yet confirmed done\n",
+              "which frees their sources and destinations. Transfers in flight at the step delay the migration "
+              "until they complete; these were issued in ckAboutToMigrate, after that check. The count may include "
+              "transfers through targets whose owner is destroying them, counted when the destroy reached this "
+              "element and not yet confirmed done\n",
               describe(po->self, b, sizeof(b)), n);
     for (auto& kv : po->used) {
       CkTargetCache& e = kv.second;

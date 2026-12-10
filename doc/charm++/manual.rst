@@ -11515,28 +11515,34 @@ again after the migration. An element with none of these migrates as any
 other, and an element that holds targets it has never used may migrate at any
 time.
 
-At its ``AtSync`` the element must be *quiet* for the family, and the program
-promises one more thing:
-
-- no ``CkPut``, ``CkGet`` or ``CkSignal`` of its own is in flight (``.local``
-  or ``.done`` say when a transfer's source or destination is free);
-- every round of each of its counters is complete and its action has run: the
-  counter is re-armed with nothing received since, or its round has fired and
-  is left un-armed, as the program chose; no ``destroy`` is in progress;
-- no object uses targets of the element's regions or counters, and the
-  element uses none of its own targets, until the step's ``ResumeFromSync``.
-
-The runtime system checks what it can see when it packs the element, and
-aborts with a message naming the element and what is wrong: a transfer of its
-own in flight, a destroy in progress, a round that has fired and whose action
-has not started (or is queued at the counter's priority and has not run), a
-round partly filled (some contributions received since the re-arm), and a
+**At the step, work in progress delays the element's migration.** The element
+need not wait for its transfers and rounds before calling ``AtSync``: at the
+step, transfers of its own in flight, an action of one of its counters that
+is queued (at the counter's priority) or about to run, and a round partly
+filled (some contributions received since the re-arm) delay its migration
+until they complete; the element migrates once its actions have run. A
 transfer that named one of its counters in ``.local`` and has not completed
-(this last check can miss a transfer when another contribution to the counter
-has landed: keep the rule). Transfers into its regions still in flight when
-none of their round has landed cannot be seen, counted or not (a put without
-a counter, or the first contributions of a round), nor can an action queued
-for an object on another PE: the program's rounds must cover them.
+delays it too (this check can miss such a transfer when another contribution
+to the counter has landed). The step does not end until the delayed
+migrations are made, and the runtime system prints a warning after 5 seconds,
+and every 10 seconds after that, naming the element and what it waits for.
+A partly filled round completes only with contributions issued before the
+step: one that an element sends after its own ``AtSync`` (for example from
+its ``ResumeFromSync``) can never arrive, and the step then waits forever,
+with that warning.
+
+At its ``AtSync`` the program promises:
+
+- no ``destroy`` of the element's regions or counters is in progress;
+- no object uses targets of the element's regions or counters, and the
+  element uses none of its own targets, until the step's ``ResumeFromSync``
+  (transfers issued before the ``AtSync`` may still be in flight, as above).
+
+A destroy in progress aborts the migration, with a message naming the
+element. Transfers into its regions still in flight when none of their round
+has landed cannot be seen, counted or not (a put without a counter, or the
+first contributions of a round), nor can an action queued for an object on
+another PE: the program's rounds must cover them.
 
 **An owner whose targets other objects hold.** Its regions and counters
 migrate with it; at the new PE the runtime system sends each origin object the
@@ -11651,9 +11657,10 @@ it is when they ask.
   owner) while the owner is between its arrival and its ``ResumeFromSync``
   must be deferred by the owner: for example, set a flag in the entry method
   and call ``destroy`` or ``ckDestroy`` in ``ResumeFromSync``.
-  In ``ckAboutToMigrate`` a ``destroy``, or a transfer that completes a round
-  or leaves one partly filled, aborts the migration (the element is no longer
-  quiet).
+  In ``ckAboutToMigrate`` a ``destroy``, a transfer still in flight when the
+  element is packed, or a transfer that completes a round or leaves one
+  partly filled, aborts the migration: the step has checked for work in
+  progress before ``ckAboutToMigrate`` runs.
 - The element's destructor also runs for the copy a migration leaves behind;
   ``destroy`` called there does nothing for a region or counter that left
   with the element, and other owner calls on it abort.
@@ -11693,7 +11700,8 @@ together, or ``.local`` naming another PE's counter; a default-constructed
 target; a target, region or counter restored from a checkpoint; a migration of an
 element with live regions or counters, or with access through a target,
 outside a load-balancing step joined with a blocking ``AtSync`` (see
-Migration), or at such a step while it is not quiet for the family, or, for an
+Migration), or at such a step with a destroy in progress, or with a transfer
+or round begun in ``ckAboutToMigrate``, or, for an
 owner whose targets other objects hold, at a TreeLB step that balances only
 within subtrees or a HybridBaseLB step without ``+LBSyncResume``, or after it
 made a target for another object between its ``AtSync`` and the migration

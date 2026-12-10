@@ -43,11 +43,17 @@
  *   destroy_about   it destroys the region in ckAboutToMigrate, which cannot
  *                   complete before the pack (element 1 must reply)
  *   partly_filled   a second counter, of 2 without an action, gets one put
- *                   (element 0 through a target made for itself) before AtSync
+ *                   (element 0 through a target made for itself) before AtSync,
+ *                   and never the second: the step holds the migration until
+ *                   the round completes, which it never does; PE 0 warns after
+ *                   5 s naming element 0 and the round, and a 20 s watchdog
+ *                   then aborts (a held migration that completes:
+ *                   region_holds)
  *   action_pending  in ckAboutToMigrate element 0 puts through a target of its
  *                   own counter, made for itself: the round fires (in the
- *                   process, at once) and its action has not started at the
- *                   pack (without the check, CmiCounterMove aborts instead)
+ *                   process, at once) after the step's hold was checked, and
+ *                   its action has not started at the pack (without the
+ *                   check, CmiCounterMove aborts instead)
  *   no_sync_resume  as not_reopened, with its pup correct, run without
  *                   +LBSyncResume: element 1 holds a target. Does not abort:
  *                   the step is resumed on every PE together (checked on
@@ -86,12 +92,6 @@
  *                   E's array; the destroys element 0's destructor starts
  *                   wait for O[5], and PE 1 warns after 5 s naming element 0
  *                   and O[5]; a 20 s watchdog then aborts
- *   action_queued   element 0's counter has a priority of 1000 (lower than
- *                   every message of the step); before AtSync it puts through
- *                   a target of that counter made for itself, so the round's
- *                   action is queued (QueuedAction) behind the step, which
- *                   Main keeps busy with messages at the default priority
- *                   for 5 s: aborts at the pack, naming the queued action
  * Migrations outside such a step (with RotateLB +LBSyncResume where a step
  * is taken):
  *   migrate_owner   element 0, with its region live, calls migrateMe(1)
@@ -128,9 +128,11 @@
  * An origin's transfer in flight at its pack (two processes; make
  * test-inflight, not in make test):
  *   inflight        element 1, on the last PE, holds an uncounted target of
- *                   element 0's region and calls AtSync; in ckAboutToMigrate
- *                   it puts 1 MB through it, to the other process, which is
- *                   still in flight when the pack follows. (In one process a
+ *                   element 0's region and calls AtSync; in ckAboutToMigrate,
+ *                   after the step's hold was checked, it puts 1 MB through
+ *                   it, to the other process, which is still in flight when
+ *                   the pack follows (one in flight at the step holds the
+ *                   migration instead: region_holds inflight). (In one process a
  *                   put completes in CkPut, and the completion-delay knob of
  *                   error-checking builds spins in the PE's own progress, so
  *                   neither reaches the pack with a transfer in flight.)
@@ -169,7 +171,7 @@ enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECT
             VALUE_DESTROYED, AFTER_OWNER_ARRAY, HELPER_PE, NOT_PUPPED, NOT_REOPENED, REOPEN_TWICE, DESTROY_ABOUT,
             PARTLY_FILLED, ACTION_PENDING, NO_SYNC_RESUME, MIGRATE_OWNER, MIGRATE_ORIGIN, ATSYNC_ASYNC, INFLIGHT,
             ABOUT_TARGET, LATE_TARGET, NEVER_INSERTED, DELETED_USED, DELETED_KEPT, DELETED_UNUSED, DELETED_UNUSED_HASHED,
-            DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED, ACTION_QUEUED,
+            DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED,
             HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
@@ -182,7 +184,7 @@ static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_pas
                                         "never_inserted", "deleted_used",
                                         "deleted_kept", "deleted_unused", "deleted_unused_hashed",
                                         "destroy_justmigrated", "release_justmigrated", "destroy_resumed",
-                                        "delete_justmigrated", "action_queued", "held_origin_gone",
+                                        "delete_justmigrated", "held_origin_gone",
                                         "held_owner_gone", "delete_array_justmigrated", "deferred_never_acked"};
 // the modes in which both elements call AtSync
 static bool migrationMode(int m) {
@@ -238,8 +240,9 @@ public:
     e.doneInserting();
     lateProxy = e;  // on PE 0, where element 1 uses it
     e[0].run();
-    // never_inserted: the step never ends; the warning comes after 5 s
-    CcdCallFnAfter(watchdog, nullptr, mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED ? 20000.0 : 60000.0);
+    // never_inserted, partly_filled: the step never ends; the warning comes after 5 s
+    CcdCallFnAfter(watchdog, nullptr,
+                   mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED || mode == PARTLY_FILLED ? 20000.0 : 60000.0);
   }
   void done() {
     // passed() ends it, or the abort
@@ -250,7 +253,7 @@ public:
       checking = true;
       return;
     }
-    if (mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED) return;  // the step never ends
+    if (mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED || mode == PARTLY_FILLED) return;  // the step never ends
     CkAbort("region_errors: %s did not abort\n", modeNames[mode]);
   }
   bool checking = false;
@@ -275,12 +278,6 @@ public:
     const double t0 = CkWallTimer();
     while (CkWallTimer() - t0 < 1.0) {
     }
-  }
-  // action_queued: messages at the default priority, ahead of the queued action
-  double spinStart = 0;
-  void spin() {
-    if (spinStart == 0) spinStart = CkWallTimer();
-    if (CkWallTimer() - spinStart < 5.0) thisProxy.spin();
   }
   // no_sync_resume: the step was resumed on every PE together
   void stepOver() {
@@ -356,7 +353,7 @@ public:
 class E : public CBase_E {
   std::vector<char> buf, src, dst;
   CkRegion reg;
-  CkCounter ctr, local, ctr2, ctrQ;
+  CkCounter ctr, local, ctr2;
   CkTarget tgt, self;
   int destroys = 0;
 
@@ -379,7 +376,6 @@ public:
     p | ctr;
     p | local;
     p | ctr2;
-    p | ctrQ;
     p | tgt;
     p | self;
     p | destroys;
@@ -503,17 +499,6 @@ public:
         self = reg.target(1, ctr, thisProxy[0]);  // used in ckAboutToMigrate
         AtSync();
         break;
-      case ACTION_QUEUED: {
-        thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
-        CkEntryOptions low;
-        low.setPriority(1000);  // after every message of the step
-        ctrQ = CkCounter(1, cbOf(CkIndex_E::action(NULL)), 0, &low);
-        self = reg.target(1, ctrQ, thisProxy[0]);
-        CkPut(self, src.data(), B);  // the round fires; its action is queued behind the step
-        mainProxy.spin();
-        AtSync();
-        break;
-      }
       case MIGRATE_OWNER:
         migrateMe(1);
         break;

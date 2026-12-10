@@ -2,7 +2,7 @@
 CHARMC = ../../../bin/charmc $(OPTS)
 
 PROGS = region_basic region_teardown region_sdag region_qd region_errors region_ckpt region_bound \
-	region_arraygone region_migrate region_contents
+	region_arraygone region_migrate region_contents region_holds
 
 all: $(PROGS)
 
@@ -97,6 +97,15 @@ region_contents.decl.h: region_contents.ci
 region_contents.o: region_contents.C region_contents.decl.h
 	$(CHARMC) -c region_contents.C
 
+region_holds: region_holds.o
+	$(CHARMC) -language charm++ -o $@ region_holds.o -module CommonLBs
+
+region_holds.decl.h: region_holds.ci
+	$(CHARMC) region_holds.ci
+
+region_holds.o: region_holds.C region_holds.decl.h
+	$(CHARMC) -c region_holds.C
+
 REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
 ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
 MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
@@ -117,7 +126,7 @@ NG_ORIGIN_MSG = a nodegroup cannot be a target's origin
 DELETED_MSG = which holds targets of live regions or counters of
 DELETED_HOME_MSG = was deleted while it held a target of a live region or counter
 ARRIVING_MSG = has not reached its ResumeFromSync. An owner destroys no region or counter
-QUEUED_MSG = is queued (at its priority) and has not run
+PARTLY_MSG = migration of array [0-9]* element (0) at a load-balancing step has waited [0-9]* s: round 1 of counter 1 is partly filled (1 of its 2 contributions have landed)
 BOUND_ABSENT_MSG = bound to it, did not join the step with a blocking AtSync
 DELETE_ARRIVING_MSG = an owner is not deleted between its arrival at the step and its ResumeFromSync
 DEFERRED_NEVER_MSG = destroy(s) of regions or counters of array [0-9]* element (0), whose array was destroyed after its migration, have waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
@@ -197,6 +206,21 @@ test: all
 	$(call run, ./region_contents +p4 all $(STEP) )
 	$(call run, ./region_contents +p4 all $(STEP) +randomized_msgq )
 	$(call run, ./region_contents +p6 all $(STEP) )
+	$(call run, ./region_holds +p4 queued $(STEP) )
+	$(call run, ./region_holds +p4 partial $(STEP) )
+	$(call run, ./region_holds +p4 inflight -delay 500 $(STEP) )
+	$(call run, ./region_holds +p4 queued -mayhold $(STEP) +randomized_msgq )
+	$(call run, ./region_holds +p4 partial $(STEP) +randomized_msgq )
+	$(call run, ./region_holds +p4 queued -anylb +balancer GreedyRefineCentralLB )
+	$(call run, ./region_holds +p4 partial -anylb +balancer GreedyRefineCentralLB )
+	$(call run, ./region_holds +p4 inflight -anylb -mayhold -delay 500 +balancer GreedyRefineCentralLB )
+	$(call run, ./region_holds +p4 inflight -anylb -mayhold -delay 500 +balancer TreeLB +TreeLBFile tree3.json )
+	$(call run, ./region_holds +p4 queued -anylb +balancer TreeLB +TreeLBFile tree3.json )
+	$(call run, ./region_holds +p4 partial -anylb +balancer TreeLB +TreeLBFile tree3.json )
+	$(call run, ./region_holds +p4 queued -anylb -r 40 $(STEP) +MetaLB )
+	$(call run, ./region_holds +p4 partial -anylb -r 40 $(STEP) +MetaLB )
+	$(call run, ./region_holds +p4 queued -anylb -mayhold -n 12 +balancer DistributedLB )
+	$(call run, ./region_holds +p4 partial -anylb -mayhold -n 12 +balancer DistributedLB )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_group,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_chare,$(ORIGIN_MSG))
@@ -240,9 +264,8 @@ test: all
 	$(call expect_abort,region_errors,not_reopened,$(REOPEN_MSG),$(STEP))
 	$(call expect_abort,region_errors,reopen_twice,is not waiting for a buffer,$(STEP))
 	$(call expect_abort,region_errors,destroy_about,a destroy is in progress,$(STEP))
-	$(call expect_abort,region_errors,partly_filled,is partly filled,$(STEP))
+	$(call expect_abort,region_errors,partly_filled,$(PARTLY_MSG),$(STEP))
 	$(call expect_abort,region_errors,action_pending,has fired and its action has not started,$(STEP))
-	$(call expect_abort,region_errors,action_queued,$(QUEUED_MSG),$(STEP))
 	$(call expect_abort,region_errors,destroy_justmigrated,$(ARRIVING_MSG),$(STEP))
 	$(call expect_abort,region_errors,release_justmigrated,$(ARRIVING_MSG),$(STEP))
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 destroy_resumed $(STEP) )

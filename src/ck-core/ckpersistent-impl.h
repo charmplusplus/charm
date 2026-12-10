@@ -196,6 +196,10 @@ struct CkPersistentObj {
                                  // decisions Q36, Q41)
   double arrivedAt = 0;          // CHARM_PERSISTENT_STATS: CkPersistentArrived's CkWallTimer
   double heldSince = 0, heldWarned = 0;  // a held arrival's wait for acksWaiting (heldWatch)
+  // a migration hold of the element at its load-balancing step (Step holds):
+  // a transfer in flight, a queued or pending action, a partly filled round
+  bool stepHeld = false;
+  double stepHeldSince = 0, stepHeldWarned = 0;
   // owner side
   std::unordered_set<CkOriginRec, CkOriginRecHash, CkOriginRecEq> origins;
   std::unordered_map<uint32_t, CkRegionImpl*> regions;    // not yet destroyed, by id
@@ -219,6 +223,12 @@ struct CkPersistentMigrationCounts {
   uint64_t deferredDestroys;  // owner: destroys whose detaches waited for the access updates' acknowledgements
   uint64_t heldAfterDelete;   // owner: held arrivals reported after the element's deletion, at the last
                               // acknowledgement
+  // step holds raised (Step holds), by the cause found when each was raised
+  uint64_t holdTransfers;     // origin or owner: transfers in flight
+  uint64_t holdQueued;        // owner: an action queued at its counter's priority
+  uint64_t holdPending;       // owner: a round fired whose action has not started
+  uint64_t holdPartial;       // owner: a round partly filled
+  uint64_t holdsReleased;     // step holds released (the element then migrated or stays for its own reasons)
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
 int CkTargetStateForTest(const CkTarget& t, uint32_t* epoch = nullptr);

@@ -591,11 +591,12 @@ one other than the record's own element; `region_bound bound_absent`). When
 the record's own element is among them, the abort is the one for a migration
 outside such a step, not one naming the element as its own partner
 (`region_bound bound_owner_absent`). At the step the
-element is stopped, and the program promises that it is quiet for the family:
-no transfer of its own in flight, every round of its counters complete and its
-action run, no destroy in progress, and no object using its targets or regions
-until the step's `ResumeFromSync`. The runtime checks what it can see when it
-packs the element. Every other migration of such an element (`migrateMe`,
+element is stopped, and the program promises no destroy in progress and no
+object using its targets or regions until the step's `ResumeFromSync`. What
+the element still has in progress at the step -- transfers of its own in
+flight, an action queued or pending, a round partly filled -- delays its
+migration until it completes (Kale's decision Q53; Step holds, below). Every
+other migration of such an element (`migrateMe`,
 `ckMigrate`, an asynchronous step) aborts; an element with none migrates as
 before, and so does one whose entries hold no attachment (targets it has never
 used, or used before the migration that detached them).
@@ -611,17 +612,20 @@ fourth at the new PE.
    Synchronized resume, below). The text of that abort names both causes: a
    target made for another object after the element's `AtSync` and before
    its migration, which the PE's bit, read when the statistics were built,
-   does not include, and a step whose balancer gathers no bit. It raises no migration hold: the
-   migration holds of `CkLocRec` (`migrationHolds`, `MigrateResumeMsg`) are
-   `CkChannel`'s alone in this milestone.
+   does not include, and a step whose balancer gathers no bit. Then, at the
+   step, each record with a cause of a step hold and no destroy in progress
+   raises a migration hold of the location record (Step holds), and
+   `emigrate` defers the migration.
 2. **`CkPersistentPack`**, after `ckAboutToMigrate`, before the pack. A record
    that became live in `ckAboutToMigrate` of a migration outside a step aborts
    (made there, or a target first used there). For an owner, `packOwner`
    (Owner migration, below). Then the origin's check: `heldBy` sums the
    transfers in flight through each `Attached` entry's handle
    (`CmiAttachmentInFlight`), and `detachInFlight`; if not 0 it aborts,
-   naming the element: the pack frees the sources and destinations, and an
-   origin must have none in flight at its `AtSync`. `detachInFlight` covers
+   naming the element: the pack frees the sources and destinations. The step
+   hold waited for the transfers in flight at the step, so these were issued
+   in `ckAboutToMigrate`, after step 1 (`region_errors inflight`, `make
+   test-inflight`). `detachInFlight` covers
    an owner's detach handled before the pack (an owner outside the step
    destroyed while the origin waited in it): `handleDetach` sums
    `CmiAttachmentInFlight` over the handles it takes before
@@ -715,6 +719,87 @@ fourth at the new PE.
    step; the manual tells the program to keep it from using the targets until
    the step is over.
 
+**Step holds (Kale's decision Q53, 2026-12-09).** At a step, an element that
+is not quiet has its migration held instead of aborted. `stepHoldCause` names
+the cause, in this order, for a record with no destroy in progress (a destroy
+in progress still aborts, in `packOwner`):
+
+- `Transfers`: transfers of the element in flight (`heldBy`, including
+  `detachInFlight`), or a transfer that named one of its counters in `.local`
+  and has not completed (`counterLanded`, inexact: Limits);
+- `Pending`: a round that has fired and whose action has not started
+  (`CmiCounterActionPending`; the counter's message is queued);
+- `Queued`: an action `ckCounterFired` queued at the counter's priority
+  (`queued` above 0);
+- `Partial`: a round partly filled (the counter's value neither `armedN` nor
+  0).
+
+Where each is raised and released:
+
+- **Raised** in `CkPersistentBeforeMigrate`, in a second pass over the
+  records once every abort check has passed and only when `atSync`:
+  `raiseStepHold` sets the record's `stepHeld`, adds its incarnation to the
+  PE's `stepHeld` list, counts the cause (`CkPersistentMigrationCounts::
+  holdTransfers`, `holdQueued`, `holdPending`, `holdPartial`) and calls
+  `CkLocRec::noteMigrationHold`. `emigrate` then finds `migrationHolds`
+  above 0 and defers the migration (`deferMigration`, which counts it as a
+  migration in progress for a disk checkpoint, `CkMigrationStarted`) before
+  `ckAboutToMigrate` runs. A record already held raises nothing more.
+- **Released** by `stepHoldRecheck`, which recomputes the cause and, when it
+  is gone (or a destroy has begun, which then aborts at the pack), clears
+  `stepHeld`, counts `holdsReleased` and calls
+  `CkLocRec::noteMigrationRelease`. That posts `MigrateResumeMsg` once the
+  location record has no other hold (a device channel's, under CMK_GPU), and
+  `_migrateResumeHandler` calls `resumeDeferredMigration`, which calls
+  `emigrate` again: step 1 runs again, finds the record quiet, and the
+  migration proceeds. The recheck runs at the end of `queuedActionHandler`
+  (the queued action has run), at the end of `ckCounterFired` (the round's
+  action has started; its inline action may have completed another round),
+  and from `stepHoldPoll`, scheduled every 1 ms while the PE's list is not
+  empty: a transfer's completion and the round of a counter without an
+  action call nothing in this layer. The poll walks only the held records.
+
+The hold is raised at the step, not at each transfer's issue: holding at
+issue would put a hold and a release on every put's path, while the cause
+matters only at a step's migration, and a transfer's completion has no
+callback here to release it from. A migration hold raised in step 1, before
+`ckAboutToMigrate`, leaves the element whole: no Converse object has ended
+and no handle has been detached. A cause that arises in `ckAboutToMigrate`
+(a transfer issued or a round fired there) is after the check and still
+aborts at the pack (`region_errors action_pending`, `inflight`).
+
+The deferred migration goes through the same path as a device channel's: the
+ordered move stays recorded (`isLBOrderedMigrate`, `lbOrderedTo`), so step
+1's `migratesAtSyncStep` holds again at the resume; the element, still
+joined, is skipped by its PE's resume while the move waits
+(`orderedMoveWaiting`, `pendingMigrateTo` or `resumePosted`) and handed back
+where it lands (`lbCheckWaitRelease`); the destination's arrival report,
+`TreeLB`'s level counts, `CentralLB`'s count of migrations and `DistBaseLB`'s
+move ledger see a later arrival, and a step resumed together waits for it
+before any `ResumeFromSync`; MetaLB's resume epochs (`lbWaitEpoch`) keep the
+element joined to its step. No balancer code changed. `DistributedLB` ends
+its gossip at quiescence, which a queued action, a partly filled round
+(Converse counts its contributions as created until the round fires) and a
+transfer in flight all keep from being detected, so its decision comes after
+the cause has cleared and it raises no hold in practice (`region_holds
+-mayhold`). Nothing in the hold reads the destination PE: `pendingMigrateTo`
+keeps it for the resume message. A rescale (lb-strats' shrink and expand)
+that empties a PE must wait for the held migrations off that PE, as the
+step's own resume does; a destination that a rescale removes while a
+migration to it is held is the rescale's to redirect.
+
+A hold that persists is reported by `stepHoldPoll` after 5 s and every 10 s
+after that, flushed, naming the element and the cause (the transfers in
+flight; the queued action's round and counter; the fired round; the partly
+filled round with its counter and k of N contributions landed). For a partly
+filled round the warning adds that a contribution not issued before the
+`AtSync` of the element that sends it can never arrive while the step waits:
+the step then waits forever, and the warning is the diagnostic
+(`region_errors partly_filled`). A group or chare origin is not stopped by
+the step; its contribution to a round that has begun lands before the pack,
+since the hold waits for it (`region_holds partial` uses one to stand in for
+a contribution in flight from another process).
+
 **Synchronized resume (Kale's decision Q34).** A step is resumed on every PE
 together under `+LBSyncResume`, and also, without the flag, whenever some PE
 asks for it: each PE computes one bit per step, `CkPersistentStepNeedsSync`
@@ -783,7 +868,9 @@ An owner element's regions and counters migrate with it (design 10.3, plan
 details 5.1). The steps:
 
 1. **The check** (`packOwner`, from `CkPersistentPack`). `ownerNotQuiet` names
-   what makes the owner not quiet, and `packOwner` aborts with it: a destroy in
+   what makes the owner not quiet, and `packOwner` aborts with it. At a step
+   all but the first were step holds (Migration, Step holds), so they reach
+   here only when they arose in `ckAboutToMigrate`: a destroy in
    progress (a teardown, or a region or counter not `Live`); a round that has
    fired and whose action has not started (`CmiCounterActionPending`; the
    round's counter message is queued, and `CmiCounterMove` would refuse it); a
@@ -796,8 +883,8 @@ details 5.1). The steps:
    `queued`, incremented as `ckCounterFired` enqueues it and decremented by
    `queuedActionHandler` whatever the counter's state (without the check
    `packOwner` would move the counter, and the handler, no longer finding the
-   record in `byInc`, would drop the round's action; `region_errors
-   action_queued`). Not seen: a transfer into the owner still in flight when
+   record in `byInc`, would drop the round's action; at a step it is a hold,
+   `region_holds queued`). Not seen: a transfer into the owner still in flight when
    none of its round has landed (a counted round with no contribution yet
    leaves the counter's value at `armedN`, as if the round had not begun; a
    put without a counter is never counted), and an action queued by
@@ -1052,9 +1139,9 @@ prints a warning: a put lands without a message and is not recorded.
 - Device memory aborts in `newRegion`.
 - A migration's misuse aborts: a migration of an element with live regions,
   counters or attachments outside a step joined with a blocking `AtSync`; at
-  such a step an element not quiet (a transfer of its own in flight, a destroy
-  in progress, a fired round's action not started, a round partly filled, a
-  `.local` transfer not complete), and an owner whose targets other objects
+  such a step a destroy in progress, or a transfer, fired round, queued action
+  or partly filled round that arose in `ckAboutToMigrate` (those present at
+  the step are held: Step holds), and an owner whose targets other objects
   hold at a step not resumed on every PE together (a `TreeLB` step balanced
   within subtrees, `HybridBaseLB`, without `+LBSyncResume`); a region or counter of the element that does
   not arrive (its handle not pupped), a region of user memory not reopened in
@@ -1110,6 +1197,9 @@ prints a warning: a put lands without a message and is not recorded.
   `CmiAbort` ends with it, so a warning still in the buffer was lost when the
   program aborted later (both tests end with an abort from their watchdog,
   which also flushes stdout first).
+- A step hold whose cause never clears (a round whose missing contribution
+  was never issued, or issued after the sender's `AtSync`) holds the step
+  forever; `stepHoldPoll` warns (Step holds).
 - A put without a counter in flight to an owner from another process when the
   owner is packed is not seen: it lands in the old region and is lost. For a
   `CkRegion::alloc` region the memory stays until the origins' access updates
@@ -1231,8 +1321,9 @@ and under 13 ns between processes on Anvil.
   per-PE state, records, control messages, owner teardown, origin detach and
   access update, counters, checks, origin first use, origin calls, the
   handles (with their pup at a migration and `reopen`), runtime hooks (the
-  step check, `ownerNotQuiet`, `packOwner`, `sendUpdates`, the
-  acknowledgements, `pupOwnerSection`, `CkPersistentArrived`), and
+  step check, `ownerNotQuiet`, `stepHoldCause`, `packOwner`, `sendUpdates`,
+  the acknowledgements, the step holds (`raiseStepHold`, `stepHoldRecheck`,
+  `stepHoldPoll`), `pupOwnerSection`, `CkPersistentArrived`), and
   the statistics' output (`CkPersistentExit`).
 - `src/ck-core/cklocrec.h`: `CkLocRec::persistent`; the held arrival
   (`arrivalReportHeld`, `heldLedgerSrcPe`, `heldLedgerStep`,
@@ -1249,8 +1340,8 @@ and under 13 ns between processes on Anvil.
   `~CkLocRec`); the blocking join (`CkMigratable::lbJoinWaited`,
   `ckmigratable.h`);
   `CkPersistentRecGone` in `~CkLocRec`; the migration hold that `CkChannel`
-  uses (`noteMigrationHold`, `noteMigrationRelease`, `MigrateResumeMsg`,
-  counted for quiescence detection); `CkLocMgr::homeNoteDeath`, which calls
+  and the step holds use (`noteMigrationHold`, `noteMigrationRelease`,
+  `MigrateResumeMsg`, counted for quiescence detection); `CkLocMgr::homeNoteDeath`, which calls
   `CkArray::abortDeletedHeld` (`ckarray.C`) for the messages held for an id
   the home now knows dead.
 - `src/ck-ldb`: the synchronized resume's bit (`LBManager.h`: `stepSyncBit`,
@@ -1279,4 +1370,5 @@ and under 13 ns between processes on Anvil.
 - `tests/charm++/persistent`: `region_basic`, `region_teardown`,
   `region_sdag`, `region_qd`, `region_errors` (with the deletion aborts),
   `region_ckpt`, `region_bound`, `region_arraygone` (arrays destroyed whole),
-  `region_migrate` (migrations at steps, with `-measure`), `region_contents`. `benchmarks/charm++/persistent`: `putcost`.
+  `region_migrate` (migrations at steps, with `-measure`), `region_contents`,
+  `region_holds` (step holds). `benchmarks/charm++/persistent`: `putcost`.
