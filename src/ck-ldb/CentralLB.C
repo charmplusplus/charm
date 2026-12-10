@@ -102,6 +102,18 @@ static void lbinit()
 // scatter (+LBScatterThreshold, default 32).
 static inline int broadcastThreshold() { return _lb_args.scatterThreshold(); }
 
+// The PE that decides a step, from the previous decision's vector: +LBCentPE
+// while it is available, else the lowest available PE.
+static int nextDecidingPe(const std::vector<char>& avail)
+{
+  const int central = _lb_args.central_pe();
+  if (avail[central]) return central;
+  for (int pe = 0; pe < CkNumPes(); pe++)
+    if (avail[pe]) return pe;
+  return central;
+}
+
+
 static void getPredictedLoadWithMsg(BaseLB::LDStats* stats, int count, 
 		             LBMigrateMsg *, LBInfo &info, int considerComm);
 
@@ -258,9 +270,18 @@ void CentralLB::gpuLoadsReady()
 #endif
 }
 
+// Sets cur_ld_balancer from the last decision's vector. Called wherever a
+// step's statistics are handled: another PE's can arrive before this PE's
+// ProcessAtSync of the step (doc/internals/async-lb.md).
+void CentralLB::setDecidingPe()
+{
+  cur_ld_balancer = nextDecidingPe(lbmgr->decidedAvail());
+}
+
 void CentralLB::ProcessAtSync()
 {
 #if CMK_LBDB_ON
+  setDecidingPe();
   if (reduction_started) return;              // reducton in progress
 
   if (CkMyPe() == cur_ld_balancer) {
@@ -432,10 +453,7 @@ void CentralLB::BuildStatsMsg()
 //  lbmgr->ClearLoads();
   DEBUGF(("PE %d BuildStatsMsg %d objs, %d comm\n",CkMyPe(),msg->n_objs,msg->n_comm));
 
-  if(CkMyPe() == cur_ld_balancer) {
-    lbmgr->get_avail_vector(msg->avail_vector);
-    msg->next_lb = LBManagerObj()->new_lbbalancer();
-  }
+  if (CkMyPe() == 0) lbmgr->get_avail_vector(msg->avail_vector);
 
   msg->sync_resume = LBManager::stepSyncBit();
 
@@ -598,6 +616,7 @@ void CentralLB::depositData(CLBStatsMsg *m)
 
 void CentralLB::ReceiveStatsFromRoot(CkMarshalledCLBStatsMessage &&msg) {
 #if CMK_LBDB_ON
+  setDecidingPe();
   if (CkMyPe() == cur_ld_balancer) return;
   else ReceiveStats(std::move(msg));
 #endif
@@ -606,6 +625,7 @@ void CentralLB::ReceiveStatsFromRoot(CkMarshalledCLBStatsMessage &&msg) {
 void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
 {
 #if CMK_LBDB_ON
+  setDecidingPe();
   if (concurrent && (CkMyPe() == cur_ld_balancer)) {
     thisProxy.ReceiveStatsFromRoot(msg);  // broadcast stats to all other PEs
   }
@@ -629,10 +649,7 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
     const int msg_n_objs = m->objData.size();
     DEBUGF(("Stats msg received, %d %d %d %p step %d\n", pe,stats_msg_count,msg_n_objs,m,step()));
 	
-    if (!m->avail_vector.empty()) {
-      LBManagerObj()->set_avail_vector(m->avail_vector, m->next_lb);
-      statsAvailVector = m->avail_vector;
-    }
+    if (pe == 0) statsAvailVector = m->avail_vector;
 
     if (statsMsgsList[pe] != 0) {
       CkPrintf("*** Unexpected CLBStatsMsg in ReceiveStats from PE %d ***\n",
@@ -753,13 +770,11 @@ void CentralLB::LoadBalance()
   // if we are in simulation mode read data
   if (LBSimulation::doSimulation) simulationRead();
 
-  // The availability vector from the decision PE's statistics of this step
-  // (set_avail_vector keeps every copy at least CkNumPes() long).
-  const char *availVector =
-      statsAvailVector.empty() ? lbmgr->availVector() : statsAvailVector.data();
+  // The step plans from the vector in PE 0's statistics (doc/internals/async-lb.md).
+  if ((int)statsAvailVector.size() < clients)
+    CkAbort("CentralLB: no availability vector in PE 0's statistics of step %d\n", step());
   for(proc = 0; proc < clients; proc++)
-      statsData->procs[proc].available = (bool)availVector[proc];
-  statsAvailVector.clear();
+      statsData->procs[proc].available = (bool)statsAvailVector[proc];
 
 
   removeCommDataOfDeletedObjs(statsData);
@@ -841,9 +856,8 @@ void CentralLB::ApplyDecision() {
 #endif
   
   migrateMsg = batchDecision(migrateMsg);
-
-  LBManagerObj()->get_avail_vector(migrateMsg->avail_vector);
-  migrateMsg->next_lb = LBManagerObj()->new_lbbalancer();
+  std::copy(statsAvailVector.begin(), statsAvailVector.begin() + clients,
+            migrateMsg->avail_vector);
 
   // if this is the step at which we need to dump the database
   simulationWrite();
@@ -876,6 +890,7 @@ void CentralLB::ApplyDecision() {
   // Zero out data structures for next cycle
   // CkPrintf("zeroing out data\n");
   statsData->clear();
+  statsAvailVector.clear();
   stats_msg_count=0;
 #endif
 }
@@ -950,8 +965,8 @@ LBMigrateMsg* CentralLB::batchDecision(LBMigrateMsg* migrateMsg)
     bm->lb_batch = k;
     bm->lb_nbatches = nBatches;
     bm->lb_batch_pe = CkMyPe();
-    LBManagerObj()->get_avail_vector(bm->avail_vector);
-    bm->next_lb = LBManagerObj()->new_lbbalancer();
+    std::copy(statsAvailVector.begin(), statsAvailVector.begin() + CkNumPes(),
+              bm->avail_vector);
     lbBatchMsgs.push_back(bm);
   }
   stats->to_proc = savedTo;
@@ -1030,14 +1045,19 @@ void CentralLB::InitiateScatter(LBMigrateMsg *msg) {
   }
 
   int middlePe = CkNumPes() / 2;
+  // Every PE took the previous decision's vector, so an unchanged one stays out.
+  const int availLen =
+      memcmp(msg->avail_vector, lbmgr->decidedAvail().data(), CkNumPes()) ? CkNumPes() : 0;
 
   // allocate maximum possible size to avoid later copies
   // the messages will be resized before sending
-  LBScatterMsg *leftMsg = new (middlePe, middlePe, msg->n_moves)
+  LBScatterMsg *leftMsg = new (middlePe, middlePe, availLen, msg->n_moves)
     LBScatterMsg(0, middlePe - 1);
-  LBScatterMsg *rightMsg = new (CkNumPes() - middlePe, CkNumPes() - middlePe, msg->n_moves)
+  LBScatterMsg *rightMsg = new (CkNumPes() - middlePe, CkNumPes() - middlePe, availLen, msg->n_moves)
     LBScatterMsg(middlePe, CkNumPes() - 1);
-  leftMsg->next_lb = rightMsg->next_lb = msg->next_lb;
+  leftMsg->avail_len = rightMsg->avail_len = availLen;
+  memcpy(leftMsg->avail_vector, msg->avail_vector, availLen);
+  memcpy(rightMsg->avail_vector, msg->avail_vector, availLen);
   leftMsg->lb_batch = rightMsg->lb_batch = msg->lb_batch;
   leftMsg->lb_nbatches = rightMsg->lb_nbatches = msg->lb_nbatches;
   leftMsg->lb_batch_pe = rightMsg->lb_batch_pe = msg->lb_batch_pe;
@@ -1101,14 +1121,15 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
     if (numPesInSpan <= broadcastThreshold()) {
       for (int i = msg->firstPeInSpan; i < msg->lastPeInSpan; i++) {
         // TODO: multicast without allocating new message each time
-        LBScatterMsg *msgCopy = new (numPesInSpan, numPesInSpan, msg->numMigrates)
+        LBScatterMsg *msgCopy = new (numPesInSpan, numPesInSpan, msg->avail_len, msg->numMigrates)
           LBScatterMsg(msg->firstPeInSpan, msg->lastPeInSpan);
         msgCopy->lb_batch = msg->lb_batch;
         msgCopy->lb_nbatches = msg->lb_nbatches;
         msgCopy->lb_batch_pe = msg->lb_batch_pe;
         msgCopy->sync_resume = msg->sync_resume;
         msgCopy->numMigrates = msg->numMigrates;
-        msgCopy->next_lb = msg->next_lb;
+        msgCopy->avail_len = msg->avail_len;
+        memcpy(msgCopy->avail_vector, msg->avail_vector, msg->avail_len);
         memcpy(msgCopy->numMigratesPerPe, msg->numMigratesPerPe,
                numPesInSpan * sizeof(int));
         memcpy(msgCopy->numFutureMigratesPerPe, msg->numFutureMigratesPerPe,
@@ -1128,9 +1149,10 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
       int numMigrates = leftMsg->numMigrates;
       int numPesInRightSpan = leftMsg->lastPeInSpan - middlePe + 1;
       LBScatterMsg *rightMsg =
-        new (numPesInRightSpan, numPesInRightSpan, leftMsg->numMigrates)
+        new (numPesInRightSpan, numPesInRightSpan, leftMsg->avail_len, leftMsg->numMigrates)
         LBScatterMsg(middlePe, leftMsg->lastPeInSpan);
-      rightMsg->next_lb = leftMsg->next_lb;
+      rightMsg->avail_len = leftMsg->avail_len;
+      memcpy(rightMsg->avail_vector, leftMsg->avail_vector, leftMsg->avail_len);
       rightMsg->lb_batch = leftMsg->lb_batch;
       rightMsg->lb_nbatches = leftMsg->lb_nbatches;
       rightMsg->lb_batch_pe = leftMsg->lb_batch_pe;
@@ -1277,10 +1299,12 @@ void CentralLB::ReceiveMigration(LBScatterMsg *m) {
     if (CkMyPe() == 0) lbmgr->SetStrategyCost(CkWallTimer() - strat_start_time);
     // Zero out data structures for next cycle
     statsData->clear();
+    statsAvailVector.clear();
     stats_msg_count=0;
   }
   storedMigrateMsg = NULL;
   storedScatterMsg = m;
+  if (m->avail_len > 0) lbmgr->setDecidedAvail(m->avail_vector);
   if (m->sync_resume) lbmgr->setStepSyncResume();
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
@@ -1296,9 +1320,11 @@ void CentralLB::ReceiveMigration(LBMigrateMsg *m)
     if (CkMyPe() == 0) lbmgr->SetStrategyCost(CkWallTimer() - strat_start_time);
     // Zero out data structures for next cycle
     statsData->clear();
+    statsAvailVector.clear();
     stats_msg_count=0;
   }
   storedMigrateMsg = m;
+  lbmgr->setDecidedAvail(m->avail_vector);
   if (m->sync_resume) lbmgr->setStepSyncResume();
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
@@ -1334,7 +1360,6 @@ void CentralLB::ProcessMigrationDecision() {
   migrates_expected = m->numMigratesPerPe[myIdx];
   future_migrates_expected = (m->lb_batch == 0 ? 0 : future_migrates_expected)
                              + m->numFutureMigratesPerPe[myIdx];
-  cur_ld_balancer = m->next_lb;
 
   for(int i = 0; i < m->numMigrates; i++) {
     MigrateDecision& move = m->moves[i];
@@ -1446,10 +1471,6 @@ void CentralLB::ProcessReceiveMigration()
     lbmgr->SetLBPeriod(lbmgr->GetLBPeriod()*2);
   }
 #endif
-  cur_ld_balancer = m->next_lb;
-  if((CkMyPe() == cur_ld_balancer) && (cur_ld_balancer != 0)){
-      LBManagerObj()->set_avail_vector(m->avail_vector, -2);
-  }
 
   if (migrates_expected == 0 || migrates_completed == migrates_expected)
     MigrationDone(1);
@@ -1803,41 +1824,6 @@ LBMigrateMsg * CentralLB::createMigrateMsg(LDStats* stats)
   return msg;
 }
 
-LBMigrateMsg * CentralLB::extractMigrateMsg(LBMigrateMsg *m, int p)
-{
-  int nmoves = 0;
-  int nunavail = 0;
-  int i;
-  for (i=0; i<m->n_moves; i++) {
-    MigrateInfo* item = (MigrateInfo*) &m->moves[i];
-    if (item->from_pe == p || item->to_pe == p) nmoves++;
-  }
-  for (i=0; i<CkNumPes();i++) {
-    if (!m->avail_vector[i]) nunavail++;
-  }
-  LBMigrateMsg* msg;
-  if (nunavail) msg = new(nmoves,CkNumPes(),CkNumPes(),0) LBMigrateMsg;
-  else msg = new(nmoves,0,0,0) LBMigrateMsg;
-  msg->n_moves = nmoves;
-  msg->level = m->level;
-  msg->next_lb = m->next_lb;
-  msg->sync_resume = m->sync_resume;
-  for (i=0,nmoves=0; i<m->n_moves; i++) {
-    MigrateInfo* item = (MigrateInfo*) &m->moves[i];
-    if (item->from_pe == p || item->to_pe == p) {
-      msg->moves[nmoves] = *item;
-      nmoves++;
-    }
-  }
-  // copy processor data
-  if (nunavail)
-  for (i=0; i<CkNumPes();i++) {
-    msg->avail_vector[i] = m->avail_vector[i];
-    msg->expectedLoad[i] = m->expectedLoad[i];
-  }
-  return msg;
-}
-
 void CentralLB::simulationWrite() {
   if(step() == LBSimulation::dumpStep)
   {
@@ -2130,8 +2116,6 @@ void CLBStatsMsg::pup(PUP::er &p) {
   p|commData;
 
   p|avail_vector;
-
-  p(next_lb);
   p|sync_resume;
 }
 

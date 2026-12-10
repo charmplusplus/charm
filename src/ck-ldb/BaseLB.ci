@@ -11,6 +11,7 @@ message LBMigrateMsg {
 message LBScatterMsg {
   int numMigratesPerPe[];
   int numFutureMigratesPerPe[];
+  char avail_vector[];
   MigrateDecision moves[];
 };
 

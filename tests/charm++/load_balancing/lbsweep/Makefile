@@ -95,6 +95,9 @@ endif
 # element on that PE would abort them, hence -nonmig 0.
 LBS += GreedyCentralLB:-expect,improve,-nonmig,0,-leave,1
 LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-nonmig,0,-leave,1
+# Two CentralLB balancers in turn (+LBLoop): the one that runs step 2 did not
+# make the decision that evacuated PE 1 and must still keep its load off PE 1.
+LBS += GreedyCentralLB,+balancer,GreedyRefineCentralLB,+LBLoop:-expect,improve,-steps,4,-nonmig,0,-leave,1
 # +LBEvacuateOnly: at step 1 only PE 1's elements move, and PE 1 ends empty,
 # both with one candidate and in the search, the search also with the decision
 # on PE 1, the PE that leaves. On the ramp profile the same runs without
@@ -146,6 +149,37 @@ define batched
 	grep -q "in 3 batches" batched.out
 	! grep -qE "and [1-9][0-9]* in earlier ones" batched.out
 	rm -f batched.out
+endef
+
+# lbsweep $(1) with +LBDebug 1, which prints the deciding PE of each step (in
+# process order, so sorted by step); they must be $(2): +LBCentPE while it is available in the previous step's
+# decision, else the lowest available PE. $(3) sets the process count.
+define deciders
+	$(3) $(call run, ./lbsweep +p4 +LBDebug 1 $(1)) > decider.out 2>&1 || { cat decider.out; exit 1; }
+	cat decider.out
+	test "$$(sed -n 's/.*PE \[\([0-9]*\)\] step \([0-9]*\) starting.*/\2 \1/p' decider.out | sort -n | cut -d' ' -f2 | tr '\n' ' ')" = "$(2) "
+	rm -f decider.out
+endef
+
+# A PE that leaves after step 0 (-leave), evacuated by +LBEvacuateOnly: every
+# step keeps the migratable load off it while it is unavailable.
+EVAC = -steps 5 -expect improve/random/improve -tol 1.15 -nonmig 0 -evacuate only -profile ramp +LBEvacuateOnly +balancer GreedyRefineCentralLB
+define decider
+	$(call deciders,$(EVAC) $(1),$(2),$(3))
+endef
+
+# lbsweep $(1) in one process must abort with the message $(2). One process:
+# an abort in one process of a multi-process job may leave the other running.
+define aborts
+	@TESTRUN_PROCS=1 $(call run, ./lbsweep +p4 $(1)) > evacuate.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat evacuate.out; echo "lbsweep $(1): expected a nonzero exit"; exit 1; \
+	elif ! grep -q "$(2)" evacuate.out; then \
+	  cat evacuate.out; echo "lbsweep $(1): abort message missing"; exit 1; \
+	else \
+	  echo "lbsweep $(1) aborted as expected (exit $$rc)"; \
+	fi
+	rm -f evacuate.out
 endef
 
 # The LBDump run stops the program (CkExit) right after writing the step 1
@@ -215,18 +249,26 @@ endif
 	$(call run, ./lbsweep +p4 -steps 1 -expect improve +LBEvacuateOnly +balancer GreedyRefineLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
 	cat evacuate.out
 	grep -q "+LBEvacuateOnly has no effect on TreeLB (GreedyRefine)" evacuate.out
-	# A vector shorter than the PE count (-availlen 3 on 4 PEs) aborts in
-	# set_avail_vector. One process: an abort in one process of a
-	# multi-process job may leave the other running.
-	@TESTRUN_PROCS=1 $(call run, ./lbsweep +p4 -expect improve/random -nonmig 0 -leave 1 -availlen 3 +balancer GreedyRefineCentralLB) > evacuate.out 2>&1; rc=$$?; \
-	if [ $$rc -eq 0 ]; then \
-	  cat evacuate.out; echo "lbsweep -availlen 3: expected a nonzero exit"; exit 1; \
-	elif ! grep -q "set_avail_vector: the vector has 3 entries, fewer than the 4 PEs" evacuate.out; then \
-	  cat evacuate.out; echo "lbsweep -availlen 3: abort message missing"; exit 1; \
-	else \
-	  echo "lbsweep -availlen 3 passed (exit $$rc)"; \
-	fi
-	rm -f evacuate.out
+	# set_avail_vector aborts for a vector shorter than the PE count (-availlen
+	# 3 on 4 PEs), for a vector with no available PE and for a call on a PE
+	# other than 0.
+	$(call aborts,-expect improve -nonmig 0 -leave 1 -availlen 3 +balancer GreedyRefineCentralLB,set_avail_vector: the vector has 3 entries$(comma) fewer than the 4 PEs)
+	$(call aborts,-expect improve -nonmig 0 -leave 1 -availnone 1 +balancer GreedyRefineCentralLB,set_avail_vector: at least one PE must be available)
+	$(call aborts,-expect improve -nonmig 0 -leave 1 -availpe 1 +balancer GreedyRefineCentralLB,set_avail_vector must be called on PE 0)
+	# The decision on a PE that leaves or stays; broadcast, scattered (threshold
+	# 2 reaches the copy loop of ScatterMigrationResults), in the search; and
+	# the vector changed twice (-return 3).
+	$(call decider,-leave 3 +LBCentPE 2,2 2 2 2 2)
+	$(call decider,-leave 1 +LBCentPE 1,1 1 0 0 0)
+	$(call decider,-leave 1 +LBCentPE 1 +LBPeerDecision +LBScatterThreshold 1,1 1 0 0 0)
+	$(call decider,-leave 1 +LBCentPE 1 +LBPeerDecision +LBScatterThreshold 2,1 1 0 0 0)
+	$(call decider,-leave 1 +LBCentPE 1 +LBForceBatches 3 +LBPeerDecision +LBScatterThreshold 1,1 1 0 0 0)
+	$(call decider,-leave 3 +LBCentPE 2 +LBGreedyRefineTolerance 0,2 2 2 2 2)
+	$(call decider,-leave 1 +LBCentPE 1 +LBGreedyRefineTolerance 0,1 1 0 0 0)
+	$(call decider,-leave 1 -return 3 +LBCentPE 1,1 1 0 0 1)
+	$(call decider,-leave 1 -return 3 +LBCentPE 1 +LBPeerDecision +LBScatterThreshold 2,1 1 0 0 1)
+	# Two balancers in turn: the deciding PE follows the vector across them.
+	$(call deciders,-expect improve -steps 4 -nonmig 0 -leave 1 +LBCentPE 1 +balancer GreedyCentralLB +balancer GreedyRefineCentralLB +LBLoop,1 1 0 0)
 	rm -f lbdump.* lbsim.out
 	$(call run, ./lbsweep +p4 -expect improve -tol 1.5 +balancer MetisLB +LBDump 1 +LBDumpSteps 1 +LBDumpFile lbdump)
 	test -s lbdump.1
@@ -236,20 +278,23 @@ endif
 	rm -f lbdump.* lbsim.out
 ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -localfreq 2 +balancer TreeLB +TreeLBFile 2groups.json +LBDebug 1)
-	# The decision on PE 2, in the other process than PE 1, which leaves. The
-	# vector is set in both processes, so set_avail_vector on PE 2 hands the
-	# decisions to PE 0 after step 1: PE 2 decides steps 0 and 1 (the
-	# evacuation) and PE 0 steps 2 to 4, from its own process's copy, and
-	# none of them puts load back on PE 1. +LBDebug 1 prints the deciding PE.
-	$(RUN_PROCS) $(call run, ./lbsweep +p4 -steps 5 -expect improve/random/improve -tol 1.15 -nonmig 0 -leave 1 -evacuate only -profile ramp +LBCentPE 2 +LBEvacuateOnly +LBDebug 1 +balancer GreedyRefineCentralLB) > handover.out 2>&1 || { cat handover.out; exit 1; }
-	cat handover.out
-	grep -q "PE \[2\] step 1 starting" handover.out
-	grep -q "PE \[0\] step 4 starting" handover.out
-	rm -f handover.out
+	# The vector set on PE 0, in the other process than the deciding PE 2 or 3;
+	# PE 3 leaves and returns; broadcast and scattered; in the search, with the
+	# deciding PE moving within a process and across processes; two balancers
+	# in turn.
+	$(call decider,-leave 1 +LBCentPE 2,2 2 2 2 2,$(RUN_PROCS))
+	$(call decider,-leave 3 +LBCentPE 3,3 3 0 0 0,$(RUN_PROCS))
+	$(call decider,-leave 3 -return 3 +LBCentPE 3,3 3 0 0 3,$(RUN_PROCS))
+	$(call decider,-leave 1 +LBCentPE 2 +LBPeerDecision +LBScatterThreshold 1,2 2 2 2 2,$(RUN_PROCS))
+	$(call decider,-leave 3 +LBCentPE 3 +LBForceBatches 3 +LBPeerDecision +LBScatterThreshold 1,3 3 0 0 0,$(RUN_PROCS))
+	$(call decider,-leave 3 -return 3 +LBCentPE 3 +LBPeerDecision +LBScatterThreshold 2,3 3 0 0 3,$(RUN_PROCS))
+	$(call decider,-leave 1 +LBCentPE 1 +LBGreedyRefineTolerance 0,1 1 0 0 0,$(RUN_PROCS))
+	$(call decider,-leave 3 +LBCentPE 3 +LBGreedyRefineTolerance 0,3 3 0 0 0,$(RUN_PROCS))
+	$(call deciders,-expect improve -steps 4 -nonmig 0 -leave 3 +LBCentPE 3 +balancer GreedyCentralLB +balancer GreedyRefineCentralLB +LBLoop,3 3 0 0,$(RUN_PROCS))
 endif
 
 smptest: all
 
 clean:
 	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out \
-	  evacuate.out handover.out scale0.* scale20.*
+	  evacuate.out decider.out scale0.* scale20.*

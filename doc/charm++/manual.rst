@@ -3263,15 +3263,23 @@ are spread by count.
   evacuation can overfill its destination GPU.
 
   To mark PEs unavailable, call ``set_avail_vector(v)`` (declared in
-  ``LBManager.h``) with the same ``v`` in every process, where ``v`` is a
-  ``std::vector<char>`` with one entry per PE: 1 if the PE is available,
-  0 if not. A vector with fewer entries than PEs aborts the run.
-  ``get_avail_vector(v)`` reads the vector back. Each process keeps its
-  own copy of the vector, and a step uses the copy in the process of the
-  PE that decides it, as it is when that PE starts the step; the deciding
-  PE can change from one step to the next. Call ``set_avail_vector``
-  between steps, before the objects call ``AtSync``; a change made while
-  a step runs can be lost, or count only from the next step.
+  ``LBManager.h``) on PE 0, where ``v`` is a ``std::vector<char>`` with
+  one entry per PE: 1 if the PE is available, 0 if not. A call on another
+  PE aborts the run, and so does a vector with fewer entries than PEs or
+  with no available PE. A step uses the vector that PE 0 holds when its
+  last object calls AtSync for that step; a later call counts from the
+  next step. The step's decision takes the vector to every process. A
+  later call replaces the vector of an earlier one.
+  ``get_avail_vector(v)`` reads the vector back: in PE 0's process the
+  vector of the latest call, in the other processes the vector of the
+  latest decision.
+
+  A step is decided on the ``+LBCentPE`` PE (0 by default) while that PE
+  was available in the previous decision, and otherwise on the
+  lowest-numbered PE that was available in it. Only the decision of a
+  centralized (CentralLB) step carries the vector, so a TreeLB or
+  DistributedLB step in between (``+LBLoop``) changes neither the
+  deciding PE nor ``get_avail_vector`` in the other processes.
 
 The following centralized balancer targets GPU applications, and is
 available on CUDA and HIP builds:
