@@ -1,5 +1,6 @@
 mainmodule region_ckpt {
   readonly CProxy_Main mainProxy;
+  readonly bool teardownFirst;
 
   mainchare [migratable] Main {
     entry Main(CkArgMsg *m);
@@ -14,5 +15,6 @@ mainmodule region_ckpt {
     entry void action(CkDataMsg *m);
     entry void use(int mode);
     entry void putThrough(CkTarget t);
+    entry void destroyed();
   };
 };

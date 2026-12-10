@@ -188,6 +188,23 @@ LBMgrInit::LBMgrInit(CkArgMsg* m)
     }
   }
 
+  // +LBEvacuateOnly: only GreedyRefineCentralLB reads it.
+  if (_lb_args.evacuateOnly())
+  {
+    const std::vector<const char*>& lbs =
+        lbRegistry.runtime_lbs.empty() ? lbRegistry.compile_lbs : lbRegistry.runtime_lbs;
+    for (int i = 0; i < (int)lbs.size(); i++)
+      if (strcmp(lbs[i], "GreedyRefineCentralLB") != 0)
+      {
+        const bool legacy = !lbRegistry.runtime_lbs.empty() &&
+                            lbRegistry.legacy_runtime_treelbs.count(i) > 0;
+        CkPrintf("CharmLB> Warning: +LBEvacuateOnly has no effect on %s%s%s%s; only "
+                 "GreedyRefineCentralLB uses it.\n",
+                 lbs[i], legacy ? " (" : "",
+                 legacy ? lbRegistry.legacy_runtime_treelbs[i] : "", legacy ? ")" : "");
+      }
+  }
+
   // simulation mode
   if (LBSimulation::doSimulation)
   {
@@ -364,6 +381,10 @@ void _loadbalancerInit()
   CmiGetArgDoubleDesc(argv, "+LBGreedyRefineTolerance", &_lb_args.greedyRefineTolerance(),
                       "For the greedy-refine balancers, how far above plain greedy's max load to "
                       "allow in exchange for fewer migrations (1.1 = 10% higher, the default). 0 or below runs the parameter search instead");
+  _lb_args.evacuateOnly() =
+      CmiGetArgFlagDesc(argv, "+LBEvacuateOnly",
+                        "For GreedyRefineCentralLB, while a migratable object is on an "
+                        "unavailable PE, move only the objects on unavailable PEs");
   bool _lb_dump_activated = false;
   if (CmiGetArgIntDesc(argv, "+LBDump", &LBSimulation::dumpStep,
                        "Dump the LB state from this step"))
@@ -570,6 +591,7 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBForceBatches");
   _registerCommandLineOpt("+LBTestDevices");
   _registerCommandLineOpt("+LBPercentMovesAllowed");
+  _registerCommandLineOpt("+LBEvacuateOnly");
   _registerCommandLineOpt("+LBDump");
   _registerCommandLineOpt("+LBDumpSteps");
   _registerCommandLineOpt("+LBDumpFile");
@@ -994,6 +1016,9 @@ void LBManager::set_avail_vector(const std::vector<char> & bitmap, int new_ld)
 {
   int assigned = 0;
   const int num_proc = CkNumPes();
+  if ((int)bitmap.size() < num_proc)
+    CkAbort("set_avail_vector: the vector has %d entries, fewer than the %d PEs\n",
+            (int)bitmap.size(), num_proc);
   if (new_ld == -2)
     assigned = 1;
   else if (new_ld >= 0)
@@ -1234,6 +1259,8 @@ void LBManager::ResetAdaptive()
 #endif
 }
 
+bool LBManager::stepSyncBit() { return CkPersistentStepNeedsSync(); }
+
 void LBManager::ResumeClients()
 {
 #if CMK_LBDB_ON
@@ -1248,6 +1275,9 @@ void LBManager::ResumeClients()
   // Every balancer increments the step before it resumes its clients.
   CkReportDroppedLBMoves(step() - 1);
   resume_epoch++;
+  // The step's bit (setStepSyncResume). In a step resumed together no move of
+  // the step is outstanding here: the global resume waits for every arrival.
+  step_sync_resume = false;
   if (_lb_args.metaLbOn())
   {
     if (metabalancer == NULL)

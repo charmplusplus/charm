@@ -9,26 +9,38 @@ mainmodule region_errors {
     entry void done();
     entry void ownerDone();
     entry void quiet();
+    entry void stepOver();
+    entry void passed();
+    entry void ownerArrived();
+    entry void spin();
+    entry void busy();
   };
 
   group Helper {
     entry Helper();
     entry void putThrough(CmiUInt8 target, CmiUInt8 src);
+    entry void reportExit();
+    entry void spin();
   };
 
   array [1D] O {
     entry O();
     entry void takeTarget(CkTarget t);
+    entry void keepTarget(CkTarget t);
     entry void putAgain();
   };
 
   array [1D] E {
     entry E();
+    entry E(CkTarget t);
     entry void takeTarget(CkTarget t);
     entry void run();
     entry void action(CkDataMsg *m);
     entry void marshalled(int x);
     entry void destroyed();
+    entry void destroyAfter();
     entry void putAgain();
+    entry void lateTarget();
+    entry void lateAtSync();
   };
 };

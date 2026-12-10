@@ -32,10 +32,12 @@ thread. *Owner* is the receiver's `CkChannel` object; a *copy* is a sender's.
 - Hooks elsewhere: `init.C` registers the ten Converse handlers and calls
   `CkDeviceChannelInit` per PE and `CkRdmaDeviceExit` at exit; `ckarray.ci`,
   `ckarray.C` define the entry `ArrayElement::ckDeviceChannelControl`;
-  `cklocrec.h` and `cklocation.C` hold `outstandingChannelWork`,
-  `pendingMigrateTo`, `resumePosted`, `noteChannelWorkPosted/Done`,
-  `resumeDeferredMigration`, `_channelMigrateKickHandler` and the two calls
-  in `CkLocMgr::emigrate`;
+  `cklocrec.h` and `cklocation.C` hold the two calls in `CkLocMgr::emigrate`
+  and the migration hold the channel raises and lowers: `migrationHolds`,
+  `pendingMigrateTo`, `noteMigrationHold/Release`, `resumeDeferredMigration`
+  and `_migrateResumeHandler`, built and registered in every build (the
+  migration at any time of region and counter owners, milestone 2b of the
+  persistent family, uses the same hold);
   `ck.C`'s `CkCallstackPop` calls `CkDeviceChannelBatchFlush`.
 
 ## Objects, ids and per-PE tables
@@ -45,9 +47,8 @@ thread. *Owner* is the receiver's `CkChannel` object; a *copy* is a sender's.
 it with the buffer's offset in that allocation (`ipc_offset`; pool allocators
 hand out pieces of allocations, and an IPC handle maps the whole allocation),
 an `id`, and optionally its network registration (`rdma`, `rdma_valid`).
-`open()` takes the IPC handle (the allocation base from
-`cuMemGetAddressRange_v2` through `dlsym`, or `hipMemGetAddressRange`) and
-enters the buffer in its process's registration table `chan_reg`, under an id
+`open()` takes the IPC handle (the allocation base from `hapiAllocationBase`)
+and enters the buffer in its process's registration table `chan_reg`, under an id
 of node (20 bits) | run token (16 bits) | counter (28 bits). The memory is
 registered with the network (`chanRegisterLocked`: `CmiNcpyBuffer::init` with
 `CMK_BUFFER_REG`, `CMK_BUFFER_NODEREG`) the first time `registration()` is
@@ -122,9 +123,14 @@ entry method that opened it returns (`CkCallstackPop` calls
 element's entry method, so the copies are launched while that element is the
 running object), and at every scheduler iteration and idle callback
 (`deviceChannelBatchPoll` on `CcdSCHEDLOOP`, `CcdPROCESSOR_BEGIN_IDLE`,
-`CcdPROCESSOR_STILL_IDLE`). A flush is one `cudaMemcpyBatchAsync` (CUDA 12.8
-and later, more than one entry), or else one `hapiMemcpyAsync` per entry with
-`hapiMemcpyDefault`, then one `hapiAddCallback` on the stream. Its completion,
+`CcdPROCESSOR_STILL_IDLE`). A flush is one `hapiMemcpyBatchAsync`
+(`cudaMemcpyBatchAsync`, CUDA 12.8 and later, more than one entry), or else
+one `hapiMemcpyAsync` per entry with `hapiMemcpyDefault`, then one
+`hapiAddCallback` on the stream. A batch of puts with no stream (stream 0) is
+always copied one by one, on the legacy default stream, which waits for earlier
+work on every blocking stream: `cudaMemcpyBatchAsync` refuses the legacy
+stream, and hapi_impl.cpp makes its own stream 0 per-thread, which would not
+wait, so `hapiMemcpyBatchAsync` returns `hapiErrorNotSupported` for it. Its completion,
 `deviceChannelBatchDoneFn`, calls `onSrcDone` on each copy still in the
 senders table, sends each source-done callback, and sends each note.
 
@@ -197,7 +203,7 @@ its way is taken and released first). The read, `chanRead`, is an RDMA get
 acknowledgement) into the receive buffer, registered on first use; a source in
 this process or mappable through IPC is copied instead (`hapiMemcpyAsync` on
 `hapiStreamPerThread`). While a read is in progress the owning element does not
-migrate (`noteChannelWorkPosted`). At completion (`deviceChannelPulledFn`,
+migrate (`noteMigrationHold`). At completion (`deviceChannelPulledFn`,
 `onPulled`) the buffer is busy, a `DeviceChannelDone` goes to the sender, and
 the DATA event goes to `arrived`. The copy's `onDone` sends the source-done
 callback.
@@ -256,6 +262,18 @@ delivers it wherever the owning element lives. The
 event names the sending element (location manager and id, recorded by
 `noteHolder` at the first put or attach) for the one-sender check.
 
+`ckDeviceChannelControl` is `[expedited]`, and the resolve and the announce
+(`requestResolve`, `deviceChannelAnnounceReadyFn`) are sent with
+`CK_MSG_EXPEDITED` when `control` is that entry (`chanControlOpts`: a
+`sendArray` callback to its entry index), so on reconverse they wait only for
+the entry method running on the owner's PE, not behind the queued ones. The
+array manager records the option in the envelope and keeps it on every hop it
+forwards or re-sends, so a staged announce that reaches the PE an owner has
+left stays expedited (`doc/internals/persistent-family.md`, Control messages).
+When `control` is `arrived` (an owner that is not an array element, or one
+opened outside an element's entry method), they go without options, as
+ordinary messages to the application's entry.
+
 The owner's `event()` answers a RESOLVE:
 
 - after `destroy`: `sendDestroyed`, a closing marked
@@ -310,7 +328,7 @@ or within a process is never registered.
 The reader's DONE reaches `device_channel_done_bridge`, which finds the
 (token, seq) entry, closes the staging endpoint (deregistering it if it was
 registered), frees the buffer with `CkDeviceFree`, lets the sending element
-migrate again (`noteChannelWorkDone` on its record, found by location manager
+migrate again (`noteMigrationRelease` on its record, found by location manager
 and id, so this works even if the copy is gone), and calls `onStagedDone` on
 the copy if it is still here. `issueStaged` has a branch for a staging buffer
 it cannot get (the put would wait in `pending` and be issued directly once
@@ -327,10 +345,10 @@ staged put with no device memory left aborts the run.
 `closingForMigration(rec)` on every owner in the table owned by that element
 (`ownedBy(mgr, id)`). Each notes the pending migration (`closing_gen`,
 `closing_rec`) and, if a sender is resolved and not yet closed, sends it a
-`DeviceChannelClosing` of its epoch (`sendClosing`) and counts one unit of
-channel work on the element (`noteChannelWorkPosted`, `closing_held`). While
-`outstandingChannelWork` is nonzero, `emigrate` records `pendingMigrateTo`
-and returns; the element keeps running.
+`DeviceChannelClosing` of its epoch (`sendClosing`) and raises one migration
+hold on the element (`noteMigrationHold`, `closing_held`). While
+`migrationHolds` is nonzero, `emigrate` records `pendingMigrateTo` and
+returns; the element keeps running.
 
 The copy's `onClosing` records `closed_epoch`. A closing of an epoch older than
 the copy's current resolution is acknowledged at once. Otherwise the copy
@@ -351,30 +369,35 @@ while the closing was out (`resolved_during_closing`: its request crossed the
 ack): the slot it frees is then that new resolution's, and that resolution is
 closed too (`closingForMigration`, or `sendClosing(NULL)` while the channel
 is being destroyed), before the ack's count-down so the element's count never
-reaches zero in between. Then `noteChannelWorkDone`; at zero,
-`CkLocRec::noteChannelWorkDone` posts a `ChannelMigrateKickMsg` to the PE's
-own queue (never inline: the completion may run inside the handler that has
-just queued the element's note), and `resumeDeferredMigration` calls
-`emigrate` again. The kick is counted for quiescence detection from the post
-to its handler (`_channelMigrateKickHandler`, also when the element is gone),
-so quiescence is not detected between the completion and the migration it
-drives. The kick names the element by id and life; the handler treats a
-record of another life (the element was destroyed and re-inserted meanwhile)
-as gone. The life travels with a migrating element, so a kick left from
-before the element migrated away and back is not told apart; that needs a
-queue that reorders the kick past two migrations. Until the handler runs, `resumePosted` keeps a migration a balancer
-ordered counted as waiting (`orderedMoveWaiting`), so the PE's resume does not
-hand the step back to the element on the PE it is leaving. The handler clears
-it before calling `resumeDeferredMigration`, which deletes the record if the
-element migrates and sets `pendingMigrateTo` again if the migration waits
-again.
+reaches zero in between. Then `noteMigrationRelease`; at zero,
+`CkLocRec::noteMigrationRelease` posts a `MigrateResumeMsg` to the PE's own
+queue (never inline: the completion may run inside the handler that has just
+queued the element's note), and `resumeDeferredMigration` calls `emigrate`
+again. The message is counted for quiescence detection from the post to its
+handler (`_migrateResumeHandler`, also when the element is gone), so
+quiescence is not detected between the release and the migration it resumes.
+The message names the element by id and life; the handler treats a record of
+another life (the element was destroyed and re-inserted meanwhile) as gone.
+The life travels with a migrating element, so a message left from before the
+element migrated away and back is not told apart; that needs a queue that
+reorders the message past two migrations. Until the handler runs,
+`resumePosted` keeps a migration a balancer ordered counted as waiting
+(`orderedMoveWaiting`), so the PE's resume does not hand the step back to the
+element on the PE it is leaving. The handler clears it before calling
+`resumeDeferredMigration`, which deletes the record if the element migrates
+and sets `pendingMigrateTo` again if the migration waits again.
 
 If the application has turned migration off for the element meanwhile
 (`readyMigrate` false), `resumeDeferredMigration` puts the move back for the
 element's next safe point instead (`nextPe`), as for a move the load balancer
-orders. Channel work posted after the kick (a sender that resolved meanwhile
-was closed again from `event`) is waited for first, as `emigrate` waits:
-`pendingMigrateTo` is set again, and the last completion kicks again. A move
+orders. A migration hold raised after the resume message was posted (a sender
+that resolved meanwhile was closed again from `event`) is waited for first, as `emigrate` waits:
+`pendingMigrateTo` is set again, and the last release posts the resume message
+again. A deferred migration counts as a migration in progress for a disk
+checkpoint (`CkMigrationStarted` in `CkLocRec::deferMigration` when
+`pendingMigrateTo` is first set, `CkMigrationFinished` in
+`_migrateResumeHandler`, or in `~CkLocRec` for a record that dies with it set),
+so `CkStartCheckpoint` does not write while it waits (charm#4432). A move
 can also be dropped at the element's safe point: under `+gpupool`, `emigrate`
 drops a balancer's move whose staging copy the device has no room for
 (`doc/internals/async-lb.md`), after the closings' acks. Either way the element
@@ -417,8 +440,8 @@ At the new home:
 
 ### The sending element
 
-`put()` counts one unit of channel work on the sending element
-(`noteChannelWorkPosted` on `sender_rec`) for every put, released when the
+`put()` raises one migration hold on the sending element
+(`noteMigrationHold` on `sender_rec`) for every put, released when the
 put's source is done: `onSrcDone` for a direct or pulled put, the DONE of a
 staged put. So a sending element does not migrate with a put in flight or
 unread. Its copy travels by pup and arrives unresolved with no token; the next
@@ -496,8 +519,8 @@ Every protocol message is counted created when allocated
 counted by its writer and processed by the poll that takes it. A
 shared-memory credit is counted by the owner that grants it and processed at
 the next poll of the sender's PE (`credit_qd`), whether or not a put waits for
-it, since a credit that no put waits for is not work. The kick that drives a
-deferred migration is counted when `noteChannelWorkDone` posts it and
+it, since a credit that no put waits for is not work. The message that resumes a
+deferred migration is counted when `noteMigrationRelease` posts it and
 processed in its handler.
 
 ## Load balancing
@@ -546,7 +569,10 @@ needs no synchronize.
   `printHist` in every stall report.
 - `CHARM_CHANNEL_STATS`: at exit (`CkRdmaDeviceExit`) each PE prints how long
   closings waited for their acknowledgement, how long attaches waited for
-  their answer, and how long staged puts waited to be read (`ChanWaitStat`).
+  their answer, and how long staged puts waited to be read (`ChanWaitStat`);
+  then how many copies went out in a batched copy and how many batches
+  `hapiMemcpyBatchAsync` refused, whose copies went one by one (every batch
+  of two or more on HIP, before CUDA 12.8, and on stream 0).
   The first is printed as the time receiving elements' moves were held for
   the closing ack, but `sendClosing` starts its timer for every closing, so it
   also counts the closing a `destroy` sends (up to two per chantest run, from
@@ -558,7 +584,7 @@ needs no synchronize.
 ## Limits
 
 - Device memory only: `CkMem::Host` aborts, and a buffer that
-  `chanPointerDevice` does not report as device or managed memory on the named
+  `hapiPointerDevice` does not report as device or managed memory on the named
   device aborts.
 - One sender per channel, checked at resolution between array elements only;
   a sender outside an array element is not checked. The owner closes only the
@@ -620,7 +646,12 @@ receivers migrate from their arrival handler, so some puts are staged), `-q`
 notes and credits are counted), `-r` (attach before the first put), `-d N -u
 us` (filler elements keep each PE's scheduler queue deep), `-w S` (the first
 release is held for S seconds; with S of 35 or more, two quiet 10 s periods
-pass and the stall check probes the owner), and five
+pass and the stall check probes the owner), `-b K` (K puts per step with no
+stream, from a source a 10 ms kernel on another stream writes, so every copy
+must wait for that kernel; with `-S` the puts name that stream instead; `make
+test-batch`, part of `make test`, runs both and checks every PE's `CHAN-STATS`
+line: no batched copy without a stream, and, built with CUDA 12.8 or later,
+batched copies with `-S`; one host only), and five
 expected aborts: `-x` (a second sender), `-e` (a put after the destroy), `-c`
 (a put through the original of a copied channel), `-n` (a nodegroup puts from
 PE 0, then from PE 1) and `-o` (a nodegroup puts from PE 0, then PE 1 assigns
@@ -646,11 +677,13 @@ read through the registration request), and two hosts with one process each
   `CkDeviceChannelInit`, `CkDeviceChannelControl`,
   `CkDeviceChannelsBeforeMigrate`, `CkDeviceChannelsPack`,
   `CkDeviceChannelsMigrationDropped`, `CkDeviceChannelBatchFlush`.
+- `src/arch/cuda/hybridAPI/hapi_impl.cpp`: the vendor calls the channel makes
+  through hapi (`hapiAllocationBase`, `hapiPointerDevice`,
+  `hapiMemcpyBatchAsync`).
 - `src/ck-core/ckdevicechannel.C`, in file order: the endpoint transport
-  (`chanAllocBase`, `chanPointerDevice`, `chan_ipc`, `view`, `releaseView`,
-  `mode`, `chan_reg`, `chanRegisterLocked`, `open`, `close`, `registration`,
-  `chanIssueGet`, `chanRead`); the CkDyn endpoint transfers
-  (`endpointAskRegistration`, `device_endpoint_reg_req_bridge`,
+  (`chan_ipc`, `view`, `releaseView`, `mode`, `chan_reg`, `chanRegisterLocked`,
+  `open`, `close`, `registration`, `chanIssueGet`, `chanRead`); the CkDyn
+  endpoint transfers (`endpointAskRegistration`, `device_endpoint_reg_req_bridge`,
   `device_endpoint_reg_rep_bridge`, `device_endpoint_put_bridge`,
   `device_endpoint_ack_bridge`, `CkDeviceEndpointGet/Put/Forget`); the
   protocol messages (`DeviceChannelCredit`, `Probe`, `Closing`, `CloseAck`,
@@ -675,11 +708,12 @@ read through the registration request), and two hosts with one process each
   `creditedPut`, `onCredit`, `pup`); `CkDeviceChannelControl`,
   `CkDeviceChannelsBeforeMigrate`, `CkDeviceChannelsMigrationDropped`,
   `CkDeviceChannelsPack`.
-- `src/ck-core/cklocation.C`, `cklocrec.h`: the channel work count, the
-  deferred migration in `CkLocMgr::emigrate` and its drop there, and the
-  kick and put-back in `CkLocRec::noteChannelWorkDone` and
-  `resumeDeferredMigration`.
-- `src/ck-core/ckarray.ci`, `ckarray.C`: `ArrayElement::ckDeviceChannelControl`.
+- `src/ck-core/cklocation.C`, `cklocrec.h`: the migration holds
+  (`migrationHolds`), the deferred migration in `CkLocMgr::emigrate` and its
+  drop there, and the resume message and put-back in
+  `CkLocRec::noteMigrationRelease` and `resumeDeferredMigration`.
+- `src/ck-core/ckarray.ci`, `ckarray.C`: `ArrayElement::ckDeviceChannelControl`,
+  `[expedited]`.
 - `src/ck-core/init.C`: handler registration, `CkDeviceChannelInit`,
   `CkRdmaDeviceExit`.
 - `src/ck-core/ck.C`: `CkCallstackPop` flushes the batch.

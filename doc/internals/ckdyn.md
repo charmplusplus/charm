@@ -1096,7 +1096,7 @@ The transport is the endpoint of Charm++'s device channels,
 `CkDeviceEndpointGet`, `CkDeviceEndpointPut` and `CkDeviceEndpointForget`
 written for CkDyn. `open()` takes a CUDA/HIP IPC handle of the allocation
 holding the buffer and the buffer's offset in it (the base from
-`cuMemGetAddressRange` through `dlsym`, or `hipMemGetAddressRange`): cupy,
+`hapiAllocationBase`): cupy,
 torch and pool allocators hand out pieces of larger allocations, and an IPC
 handle maps the whole allocation. `open()` also gives the buffer an `id`,
 node (20 bits) | run token (16 bits) | counter (28 bits), and enters it in its

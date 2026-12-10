@@ -87,6 +87,9 @@ class CkLBArgs
   // balancing step and is bounded by the PE count, which is why it is no longer
   // the default -- but it stays reachable with +LBGreedyRefineTolerance 0.
   double _lb_greedyRefineTolerance;
+  // GreedyRefineCentralLB: while a migratable object is on an unavailable PE,
+  // only move the objects off the unavailable PEs (+LBEvacuateOnly).
+  bool _lb_evacuateOnly;
 
  public:
   CkLBArgs()
@@ -117,6 +120,7 @@ class CkLBArgs
     _lb_metaLbModelDir = nullptr;
     _lb_percentMovesAllowed = 100;
     _lb_greedyRefineTolerance = 1.1;  // 10% over greedy; <=0 searches instead
+    _lb_evacuateOnly = false;
   }
   inline char*& treeLBFile() { return _lb_treeLBFile; }
   inline double& lbperiod() { return _autoLbPeriod; }
@@ -153,6 +157,7 @@ class CkLBArgs
   inline char*& metaLbModelDir() { return _lb_metaLbModelDir; }
   inline int& percentMovesAllowed() { return _lb_percentMovesAllowed; }
   inline double& greedyRefineTolerance() { return _lb_greedyRefineTolerance; }
+  inline bool& evacuateOnly() { return _lb_evacuateOnly; }
 };
 
 extern CkLBArgs _lb_args;
@@ -341,6 +346,8 @@ class LBManager : public CBase_LBManager
   int startLBFn_count;
 
   int resume_epoch = 0;
+  bool step_sync_resume = false;
+  int sync_resume_steps = 0;
 
  public:
   int chare_count;
@@ -352,6 +359,28 @@ class LBManager : public CBase_LBManager
   // it is waiting past, which is how one that gets migrated by the very step it
   // is waiting on can tell, on arrival, that its destination already resumed.
   int resumeEpoch() const { return resume_epoch; }
+
+  // A step is resumed on every PE together (the balancer's synchronized
+  // resume) under +LBSyncResume, or when some PE asked for it in the data the
+  // balancer gathers (stepSyncBit): an owner of persistent-family regions or
+  // counters with origins on other objects migrates only at such a step
+  // (doc/internals/persistent-family.md).
+  // This PE's bit, read where the balancer builds this PE's statistics.
+  static bool stepSyncBit();
+  // The gathered bit, from the balancer's decision.
+  void setStepSyncResume() { step_sync_resume = true; }
+  bool syncResumeStep() const { return _lb_args.syncResume() || step_sync_resume; }
+  // Where the balancer resumes the step: whether to resume it together.
+  // Counts the steps resumed together. The bit stays set until this PE's
+  // ResumeClients: a migration of the step deferred by migration holds is
+  // made after this call and reads it (CkPersistentBeforeMigrate).
+  bool takeSyncResume(bool balancing = true)
+  {
+    const bool sync = balancing && syncResumeStep();
+    if (sync) sync_resume_steps++;
+    return sync;
+  }
+  int syncResumeSteps() const { return sync_resume_steps; }
 
   // In-memory checkpoint recovery flushes every group on every PE, and a
   // restarted PE's LBManager starts at epoch 0. The survivors start there too:

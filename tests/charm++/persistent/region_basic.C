@@ -38,12 +38,8 @@
  *   chare   a singleton chare, named by its own thisProxy, is the origin of
  *           every element's region.
  *
- * Modes that must abort, run alone with at least 2 PEs. Until milestone 2 of
- * phase 4 a migration aborts for an element that owns a live region or holds
- * an attachment:
- *   migrate_owner   element 0, owning a live region, calls migrateMe.
- *   migrate_origin  element 1 puts through element 0's target, then calls
- *                   migrateMe.
+ * Modes that must abort, run alone with at least 2 PEs (the migration of
+ * origins and owners: region_migrate; its misuse: region_errors):
  *   wrong_origin    element 0 makes a target for element 1 and sends it to
  *                   element 2, which puts through it.
  *   wrong_group     the same with a target made for the group branch on PE 0,
@@ -67,13 +63,12 @@
 /*readonly*/ CProxy_Feeder feeders;
 /*readonly*/ int lbCheck;
 
-// "all" runs the first NMODES; the migrate modes abort and are run alone.
+// "all" runs the first NMODES; the modes after them abort and are run alone.
 enum Mode { SIMPLE, HALO, PARITY, CREDIT, AUTO, GET, LOCAL, DONE, MANY, GROUPM, SDAGM, CHARE, NMODES,
-            MIGRATE_OWNER = NMODES, MIGRATE_ORIGIN, WRONG_ORIGIN, WRONG_GROUP, WRONG_CHARE, CHARE_CKNEW, NALL };
+            WRONG_ORIGIN = NMODES, WRONG_GROUP, WRONG_CHARE, CHARE_CKNEW, NALL };
 static const char* modeNames[NALL] = {"simple", "halo", "parity", "credit", "auto", "get",
-                                      "local", "done", "many", "group", "sdag", "chare", "migrate_owner",
-                                      "migrate_origin", "wrong_origin", "wrong_group", "wrong_chare",
-                                      "chare_cknew"};
+                                      "local", "done", "many", "group", "sdag", "chare",
+                                      "wrong_origin", "wrong_group", "wrong_chare", "chare_cknew"};
 
 // Bytes per piece.
 static size_t pieceBytes(int mode) {
@@ -408,18 +403,16 @@ public:
         mainProxy.takeTarget(i, reg.target(1, ctr, mainProxy));
         break;
       }
-      case MIGRATE_OWNER:
-      case MIGRATE_ORIGIN:
       case WRONG_ORIGIN:
         // only element 0 owns a region; element 1 is its origin
         if (i == 0) {
           buf.assign(B, 0);
           reg = CkRegion(buf.data(), B);
           reg.addPiece(0, B);
-          sendTarget(mode == WRONG_ORIGIN ? 2 : 1, 0, reg.target(0, thisProxy[1]));
+          sendTarget(2, 0, reg.target(0, thisProxy[1]));
         }
         tgt.resize(1);
-        targetsExpected = i == (mode == WRONG_ORIGIN ? 2 : 1) ? 1 : 0;
+        targetsExpected = i == 2 ? 1 : 0;
         if (targetsExpected == 0) contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
         break;
     }
@@ -481,15 +474,6 @@ public:
         for (int f = 0; f < 4; f++) putTo(2 * f + 1, wrap(me - parityOffsets[f]), 1);
         break;
       case CREDIT: putTo(0, wrap(me + 1), 1); break;
-      case MIGRATE_OWNER:
-        if (me == 0) migrateMe((CkMyPe() + 1) % CkNumPes());
-        break;
-      case MIGRATE_ORIGIN:
-        if (me == 1) {
-          putTo(0, 0, 1);
-          migrateMe((CkMyPe() + 1) % CkNumPes());
-        }
-        break;
       case WRONG_ORIGIN:
         if (me == 2) putTo(0, 0, 1);
         break;

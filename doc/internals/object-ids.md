@@ -157,7 +157,27 @@ the element died on the home and from `reclaimRemote` otherwise); a message that
 still reaches a PE by id for a deleted element is handed to the home, which
 recovers the index from that table, in constant time, and holds the message by
 index until an element of that index exists again (or creates one, if the message
-asks for demand creation). The other processes keep the dead element's location,
+asks for demand creation).
+
+A message whose policy for a missing element (`CkArray_IfNotThere`, in the
+envelope) is `CkArray_IfNotThere_abortdeleted` aborts instead at the home, when
+the home knows the element it names was deleted and knows of no later element of
+its index (`CkLocMgr::homeKnowsDeleted`): no location for the id here or in the
+process's table, and the id either in `homeDeadIds` (the ids whose death notice
+the home has processed and of which it has recorded no life since; never pruned)
+or, for the hashed kind, retired. Any other PE forwards such a message to the
+home, without re-addressing it to a newer id of the index (`CkArray::
+handleUnknownByID`, `handleUnknown`), and a PE where the element is in transit or
+bound to a live sibling holds it as `buffer` does; so does a sender that has no id
+for the index (hashed kind). Before aborting, `CkArray::abortDeleted` calls the
+entry method's `CkRegisterIfDeleted` function, which may abort with its own
+message. The home cannot tell a deleted element from one being inserted
+elsewhere, whose location has not reached it yet, after an earlier element of
+the index died: such a message aborts too. Deaths during the destruction of the
+whole array are not reported to the homes (`duringDestruction`), and messages to
+the destroyed array are dropped where it is gone. The persistent family sends its
+detaches and access updates to origin elements with this policy
+(persistent-family.md, Deletion). The other processes keep the dead element's location,
 and one of them may be told to create it again. A demand creation the home
 approved (`CkArray::demandCreateElement`) is created on the requesting PE without
 looking at that entry: the home grants it only when its table has no location

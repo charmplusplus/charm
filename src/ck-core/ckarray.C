@@ -93,6 +93,14 @@ bool _isNotifyChildInRed;
 
 extern int _messageBufferingThreshold;
 
+// A policy that holds a message for a missing element rather than create one:
+// buffer, and abortdeleted, which also holds it unless the element's home
+// knows the element was deleted (CkArray::abortDeleted).
+static inline bool holdsIfNotThere(int policy)
+{
+  return policy == CkArray_IfNotThere_buffer || policy == CkArray_IfNotThere_abortdeleted;
+}
+
 /// This arrayListener is in charge of performing reductions on the array.
 class CkArrayReducer : public CkArrayListener
 {
@@ -1277,11 +1285,14 @@ void CkArray::insertInitial(const CkArrayIndex& idx, void* ctorMsg)
 }
 
 /********************* CkArray Messaging ******************/
-/// Fill out a message's array fields before sending it
-inline void msg_prepareSend(CkArrayMessage* msg, int ep, CkArrayID aid)
+/// Fill out a message's array fields before sending it. CK_MSG_EXPEDITED is
+/// recorded in the envelope, for the array manager's forwards and re-sends
+/// (CkArray::sendToPe).
+inline void msg_prepareSend(CkArrayMessage* msg, int ep, CkArrayID aid, int opts)
 {
   envelope* env = UsrToEnv((void*)msg);
   env->setMsgtype(ForArrayEltMsg);
+  env->setExpedited((opts & CK_MSG_EXPEDITED) != 0);
   env->setArrayMgr(aid);
   env->getsetArraySrcPe() = CkMyPe();
   env->setRecipientID(ck::ObjID(0));
@@ -1307,7 +1318,7 @@ void CProxyElement_ArrayBase::ckSend(CkArrayMessage* msg, int ep, int opts) cons
         "Array index length (nInts) is too long-- did you "
         "use bytes instead of integers?\n");
 #endif
-  msg_prepareSend(msg, ep, ckGetArrayID());
+  msg_prepareSend(msg, ep, ckGetArrayID(), opts);
   if (ckIsDelegated())  // Just call our delegateMgr
     ckDelegatedTo()->ArraySend(ckDelegatedPtr(), ep, msg, _idx, ckGetArrayID());
   else
@@ -1402,7 +1413,7 @@ void CkSendMsgArray(int entryIndex, void* msg, CkArrayID aID, const CkArrayIndex
                     int opts)
 {
   CkArrayMessage* m = (CkArrayMessage*)msg;
-  msg_prepareSend(m, entryIndex, aID);
+  msg_prepareSend(m, entryIndex, aID, opts);
   CkArray* a = (CkArray*)_localBranch(aID);
   if (a == NULL)
     deferArraySend(entryIndex, msg, aID, idx, opts);
@@ -1414,7 +1425,7 @@ void CkSendMsgArrayInline(int entryIndex, void* msg, CkArrayID aID,
                           const CkArrayIndex& idx, int opts)
 {
   CkArrayMessage* m = (CkArrayMessage*)msg;
-  msg_prepareSend(m, entryIndex, aID);
+  msg_prepareSend(m, entryIndex, aID, opts);
   CkArray* a = (CkArray*)_localBranch(aID);
   if (a == NULL)
   {
@@ -1988,6 +1999,8 @@ void CkArray::ckDestroy()
     CkPersistentScope scope(el);  // owner calls in its destructor are its own
     el->ckDestroy();
   }
+  // owners on this PE stop waiting for replies from this array's elements
+  CkPersistentArrayGone(thisgroup);
 
   locMgr->deleteManager(CkGroupID(thisProxy), this);
   if (!mCastMgrID.isZero())
@@ -2102,6 +2115,11 @@ void CkArray::sendToPe(CkArrayMessage* msg, int pe, CkDeliver_t type, int opts)
   CkAssert(thisgroup == UsrToEnv(msg)->getArrayMgr());
   CkAssert(UsrToEnv(msg)->getRecipientID() != 0);
 
+  // Every forward and re-send of an element message leaves through here, most with
+  // no options (recvMsg from deliver, the home forwards, the buffered messages):
+  // an expedited message stays expedited.
+  if (UsrToEnv(msg)->isExpedited()) opts |= CK_MSG_EXPEDITED;
+
   // If the message is not for me, or is supposed to be queued, send it via the normal
   // queuing infrastructure
   if (pe != CkMyPe() || type == CkDeliver_queue)
@@ -2128,10 +2146,11 @@ void CkArray::sendToPe(CkArrayMessage* msg, int pe, CkDeliver_t type, int opts)
     {
       // The element has not yet been created but the location is known. This means the
       // element is bound to a sibling that has already been created here.
-      if (msg->array_ifNotThere() == CkArray_IfNotThere_buffer)
+      if (holdsIfNotThere(msg->array_ifNotThere()))
       {
         // Directly buffer. Since we are the location of a sibling, we don't need to make
-        // a location request.
+        // a location request. (abortdeleted too: an element in transit to this PE, or a
+        // bound element, whose deletion no home records.)
         bufferedIDMsgs[id].push_back(msg);
         return;
       }
@@ -2192,6 +2211,19 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
   const int home = locMgr->homePe(id);
   const int ifNotThere = msg->array_ifNotThere();
 
+  // abortdeleted: only the home decides, before any re-addressing below would
+  // hand the message to a newer element of the index; other PEs forward it there.
+  if (ifNotThere == CkArray_IfNotThere_abortdeleted)
+  {
+    if (CkMyPe() != home)
+    {
+      sendToPe(msg, home, type, opts);
+      return;
+    }
+    CkArrayIndex idx;
+    if (locMgr->homeKnowsDeleted(id) && locMgr->recoverIndex(id, idx)) abortDeleted(msg, idx);
+  }
+
   // Hashed kind, an id this PE knows as dead or rebound (retiredIds): re-address to
   // the index's current id if there is a newer one; at the home, teach the sender by
   // index, and hold a message for an index without an element until one registers.
@@ -2210,7 +2242,7 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
         recvMsg(msg, current, type, opts);
         return;
       }
-      if (CkMyPe() == home && ifNotThere == CkArray_IfNotThere_buffer)
+      if (CkMyPe() == home && holdsIfNotThere(ifNotThere))
       {
         bufferForLocation(msg, idx);
         return;
@@ -2218,7 +2250,7 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
     }
   }
 
-  if (ifNotThere != CkArray_IfNotThere_buffer)
+  if (!holdsIfNotThere(ifNotThere))
   {
     // Demand creation. The index-keyed path knows how to get the element created
     // (at the home for createhome, at the original sender for createhere), and it
@@ -2266,6 +2298,29 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
   bufferedIDMsgs[id].push_back(msg);
 }
 
+// The element's home has processed its death and knows of no later element of
+// its index: the entry method's own message (CkRegisterIfDeleted), else this one.
+void CkArray::abortDeleted(CkArrayMessage* msg, const CkArrayIndex& idx)
+{
+  const int ep = msg->array_ep();
+  if (CkIfDeletedFn fn = _entryTable[ep]->ifDeleted) fn(msg);
+  CkAbort("A message for element %s of chare array %d (entry method %s) reached the element's home, PE %d, "
+          "which knows the element was deleted; the message was sent with CkArray_IfNotThere_abortdeleted\n",
+          idx2str(idx), ((CkGroupID)thisgroup).idx, _entryTable[ep]->name, CkMyPe());
+}
+
+void CkArray::abortDeletedHeld(CmiUInt8 id, const CkArrayIndex& idx)
+{
+  auto byId = bufferedIDMsgs.find(id);
+  if (byId != bufferedIDMsgs.end())
+    for (CkArrayMessage* msg : byId->second)
+      if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted) abortDeleted(msg, idx);
+  auto byIdx = bufferedIndexMsgs.find(idx);
+  if (byIdx != bufferedIndexMsgs.end())
+    for (CkArrayMessage* msg : byIdx->second)
+      if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted) abortDeleted(msg, idx);
+}
+
 // Handle a message to an unknown destination. If we at least know the ID, we have the
 // option to send the message to the elements home. If we don't know that, the message
 // must be buffered or trigger demand creation.
@@ -2276,7 +2331,24 @@ void CkArray::handleUnknown(CkArrayMessage* msg, const CkArrayIndex& idx,
   bool hasID = env->getRecipientID() != 0;
   bool isSmall = env->getTotalsize() < _messageBufferingThreshold;
   int home = locMgr->homePe(idx);
-  if (msg->array_ifNotThere() == CkArray_IfNotThere_buffer)
+  if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted)
+  {
+    // As handleUnknownByID: the home decides; a sender without the id (hashed
+    // kind, an index its process never heard of) holds it, as buffer does.
+    if (hasID && CkMyPe() != home)
+    {
+      sendToPe(msg, home, type, opts);
+      return;
+    }
+    CmiUInt8 id = 0;
+    if (CkMyPe() == home && (hasID || locMgr->lookupID(idx, id)))
+    {
+      if (hasID) id = msg->array_element_id();
+      if (locMgr->homeKnowsDeleted(id)) abortDeleted(msg, idx);
+    }
+    bufferForLocation(msg, idx);
+  }
+  else if (msg->array_ifNotThere() == CkArray_IfNotThere_buffer)
   {
     if (isSmall && hasID && CkMyPe() != home)
     {
