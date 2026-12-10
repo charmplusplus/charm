@@ -136,9 +136,10 @@ DELETED_MSG = which holds targets of live regions or counters of
 DELETED_HOME_MSG = was deleted while it held a target of a live region or counter
 ARRIVING_MSG = has not reached its ResumeFromSync. An owner destroys no region or counter
 READY_OFF_MSG = ReadyMigrate(false) called by an element of array [0-9]* element (0) between its AtSync and its ResumeFromSync
+NOT_READY_MSG = after answering its count request at a load-balancing step, before its new access came
 BOUND_ABSENT_MSG = bound to it, did not join the step with a blocking AtSync
 DELETE_ARRIVING_MSG = an owner is not deleted between its arrival at the step and its ResumeFromSync
-DEFERRED_NEVER_MSG = destroy(s) of regions or counters of array [0-9]* element (0), whose array was destroyed after its migration, have waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
+DEFERRED_NEVER_MSG = destroy(s) of regions or counters of array [0-9]* element (0), whose array was destroyed, have waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 
 # $(1) $(2): a program and a mode that must exit nonzero and print $(3); $(4):
 # more arguments. One process: an abort in one process of an lcrun job may
@@ -242,6 +243,8 @@ test: all
 	$(call run, ./region_ready +p4 -late $(STEP) )
 	$(call run, ./region_ready +p4 -chare $(STEP) )
 	$(call run, ./region_ready +p4 -split -chare $(STEP) )
+	$(call run, ./region_ready +p4 -element $(STEP) )
+	$(call run, ./region_ready +p4 -split -element $(STEP) +randomized_msgq )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_group,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_chare,$(ORIGIN_MSG))
@@ -281,13 +284,13 @@ test: all
 	$(call expect_abort,region_errors,value_destroyed,CkCounter::value: the counter of)
 	$(call expect_abort,region_errors,after_owner_array,destroyed its region or counter)
 	$(call expect_abort,region_errors,helper_pe,run on the origin object's own PE thread)
-	$(call expect_abort,region_errors,when_ready_element,it is for group and chare origins)
 	$(call expect_abort,region_errors,not_pupped,did not arrive; pup every CkRegion,$(STEP))
 	$(call expect_abort,region_errors,not_reopened,$(REOPEN_MSG),$(STEP))
 	$(call expect_abort,region_errors,reopen_twice,is not waiting for a buffer,$(STEP))
 	$(call expect_abort,region_errors,destroy_about,a destroy is in progress,$(STEP))
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 partly_filled $(STEP) )
 	$(call expect_abort,region_errors,ready_migrate_off,$(READY_OFF_MSG),$(STEP))
+	$(call expect_abort,region_errors,not_ready_put,$(NOT_READY_MSG),$(STEP))
 	$(call expect_abort,region_errors,action_pending,has fired and its action has not started,$(STEP))
 	$(call expect_abort,region_errors,destroy_justmigrated,$(ARRIVING_MSG),$(STEP))
 	$(call expect_abort,region_errors,release_justmigrated,$(ARRIVING_MSG),$(STEP))

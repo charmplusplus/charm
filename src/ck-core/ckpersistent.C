@@ -351,7 +351,8 @@ struct CtlHdr {
   int32_t op;
   int32_t ownerPe;    // detach, update, count request: where the reply or acknowledgement goes
   uint64_t token;     // detach and reply: the owner's destroy; update: the owner's new
-                      // epoch; release: the record; count request and reply: the request
+                      // epoch; release: the record; count request and cancel: the
+                      // request's number; count reply: the owner's epoch
   CmiUInt8 ownerInc;  // update, acknowledgement, count request and reply: the owner record
   CkObjId dest;       // detach, update, count request: the receiving object; replies,
                       // acknowledgement: the sender
@@ -710,6 +711,17 @@ inline bool detachesWait(const CkPersistentObj* po) {
   return !po->acksWaiting.empty() || !po->countsWaiting.empty();
 }
 
+// The destroy waits (detachesWait); heldWatch reports the wait.
+void deferDestroy(CkPersistentObj* po, CkRegionImpl* r, CkCounterImpl* c) {
+  if (po->deferredDestroys.empty() && po->acksWaiting.empty()) {  // count replies: the wait starts now
+    po->heldSince = CkWallTimer();
+    po->heldWarned = 0;
+  }
+  po->deferredDestroys.emplace_back(r, c);
+  pe().counts.deferredDestroys++;
+  armHeldWatch();
+}
+
 void regionStartDestroy(CkRegionImpl* r, const CkCallback& cb) {
   r->state = CkPersistentState::Destroying;
   if (r->own) r->own->state = CkPersistentState::Destroying;
@@ -717,9 +729,7 @@ void regionStartDestroy(CkRegionImpl* r, const CkCallback& cb) {
   qdCreate(1);
   r->token = pe().nextToken++;
   if (detachesWait(r->obj)) {
-    r->obj->deferredDestroys.emplace_back(r, nullptr);
-    pe().counts.deferredDestroys++;
-    armHeldWatch();
+    deferDestroy(r->obj, r, nullptr);
     return;
   }
   regionSendDetaches(r);
@@ -731,9 +741,7 @@ void counterStartDestroy(CkCounterImpl* c, const CkCallback& cb) {
   qdCreate(1);
   c->token = pe().nextToken++;
   if (detachesWait(c->obj)) {
-    c->obj->deferredDestroys.emplace_back(nullptr, c);
-    pe().counts.deferredDestroys++;
-    armHeldWatch();
+    deferDestroy(c->obj, nullptr, c);
     return;
   }
   counterSendDetaches(c);
@@ -927,6 +935,7 @@ void handleCountRequest(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey*
     if (e != nullptr && e->state != CkTargetCache::Destroyed) {
       e->awaitUpdate = true;
       e->waitEpoch = (uint32_t)h->aux;
+      e->waitReq = (uint32_t)h->token;
       takeHandle(po, *e, handles);
       issued = e->issued;
       e->issued = 0;
@@ -945,12 +954,15 @@ void handleCountRequest(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey*
 void sendReady(CkTargetCache* e);
 
 // The owner's migration was dropped after its count request
-// (CkPersistentMigrationDropped): the entries the request marked are ready.
+// (CkPersistentMigrationDropped): the entries that request marked are ready.
+// A later request at the same epoch has another number.
 void handleCountCancel(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey* keys) {
   std::vector<CkTargetKey> readied;
   for (int i = 0; i < h->n; i++) {
     auto it = po->used.find(keys[i]);
-    if (it == po->used.end() || !it->second.awaitUpdate || it->second.waitEpoch != (uint32_t)h->aux) continue;
+    if (it == po->used.end() || !it->second.awaitUpdate || it->second.waitEpoch != (uint32_t)h->aux ||
+        it->second.waitReq != (uint32_t)h->token)
+      continue;
     it->second.awaitUpdate = false;
     if (it->second.readyCbs) readied.push_back(keys[i]);
   }
@@ -1382,9 +1394,18 @@ void attach(CkTargetCache* e) {
 }
 
 // A transfer through an entry that is not attached: Unattached attaches,
-// Destroyed aborts.
+// Destroyed aborts; so does one not ready, in builds with error checking.
 void prepare(CkTargetCache* e, const CkObjId& owner, const char* call) {
   char b[96];
+#if CMK_ERROR_CHECKING
+  if (e->awaitUpdate && e->state != CkTargetCache::Destroyed) {
+    char o[96];
+    CkAbort("%s: %s used a target of %s after answering its count request at a load-balancing step, before its "
+            "new access came (the target is not ready); check t.ready() before the transfer, or use "
+            "t.whenReady(cb)\n",
+            call, describe(e->obj->self, o, sizeof(o)), describe(owner, b, sizeof(b)));
+  }
+#endif
   switch (e->state) {
     case CkTargetCache::Unattached:
       attach(e);
@@ -2250,15 +2271,6 @@ bool CkTarget::ready() const {
 }
 
 void CkTarget::whenReady(const CkCallback& cb) const {
-#if CMK_ERROR_CHECKING
-  if (origin.kind == CkObjId::ArrayElement) {
-    char b[96];
-    CkAbort("CkTarget::whenReady: called for a target whose origin is %s, an array element: a load-balancing step "
-            "stops an array element until its ResumeFromSync, after the owner's new access has reached it, so it "
-            "needs no whenReady; it is for group and chare origins\n",
-            describe(origin, b, sizeof(b)));
-  }
-#endif
   if (ready()) {
     cb.send();
     return;
@@ -2432,9 +2444,10 @@ const char* ownerNotQuiet(const CkPersistentObj* po, char* buf, size_t n) {
 // Contents of CkRegion::alloc regions are copied first, unless dead (only with
 // SkipDeadContents), since CmiRegionDestroy may free the memory at once, and it
 // must come before CmiCounterMove, which refuses a counter paired with a live
-// region. Origins still attached to a region keep its Converse destroy open
-// until their access updates detach them; none uses it meanwhile (the step's
-// rule).
+// region. In a job of one process, origins not asked (array elements) still
+// attached to a region keep its Converse destroy open until their access
+// updates detach them; none uses it meanwhile (the step's rule). In a job of
+// several processes every origin detached at the count request.
 void packOwner(CkPersistentObj* po) {
   char b[96], why[160];
   if (const char* w = ownerNotQuiet(po, why, sizeof(why)))
@@ -2577,8 +2590,8 @@ std::unordered_map<CkObjId, std::vector<CkTargetKey>, ObjHash, ObjEq> askedOrigi
   return byObj;
 }
 
-// A count request or its cancel to each asked origin, with the owner's epoch;
-// the owner's own is handled at once.
+// A count request or its cancel to each asked origin, with the owner's epoch
+// and the request's number; the owner's own is handled at once.
 void sendToAsked(CkPersistentObj* po, int32_t op,
                  const std::unordered_map<CkObjId, std::vector<CkTargetKey>, ObjHash, ObjEq>& byObj) {
   std::vector<char> buf;
@@ -2587,6 +2600,7 @@ void sendToAsked(CkPersistentObj* po, int32_t op,
     memset(&h, 0, sizeof(h));
     h.op = op;
     h.ownerPe = CkMyPe();
+    h.token = po->countsReq;
     h.aux = (int32_t)po->epoch;
     h.ownerInc = po->self.inc;
     h.owner = po->self;
@@ -2625,6 +2639,7 @@ void requestCounts(CkPersistentObj* po) {
   const auto byObj = askedOrigins(po);
   if (byObj.empty()) return;
   po->countsAsked = true;
+  po->countsReq = (uint32_t)pe().nextToken++;
   pe().counts.countRequests++;
   sendToAsked(po, OpCountRequest, byObj);
 }
@@ -3037,7 +3052,8 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
 // The array's destruction has reached this PE: no reply or acknowledgement
 // comes from its elements (CkPersistentElementDeleted detached their handles),
 // so destroys and arrivals of owners here stop waiting for them, and owners
-// forget the targets they made for them.
+// forget the targets they made for them. An owner waiting for an element's
+// count reply aborts.
 void CkPersistentArrayGone(CkArrayID aid) {
   if (g_exited.load(std::memory_order_relaxed)) return;
   const int mgr = ((CkGroupID)aid).idx;
@@ -3054,19 +3070,17 @@ void CkPersistentArrayGone(CkArrayID aid) {
       if (inArray(it->origin)) it = po->origins.erase(it);
       else ++it;
     }
-    if (!po->countsWaiting.empty()) {  // no reply comes from them
-      auto& w = po->countsWaiting;
-      for (auto it = w.begin(); it != w.end();) {
-        if (inArray(*it)) it = w.erase(it);
-        else ++it;
+    // Kale's decision Q67
+    for (const CkObjId& w : po->countsWaiting)
+      if (inArray(w)) {
+        char b1[96], b2[96];
+        CkAbort("Destroying the array of %s while %s, migrating at a load-balancing step, waits for its count "
+                "reply: an array whose elements hold targets of other objects is destroyed only when none of its "
+                "elements will use them again and their transfers through them have completed (normally at the "
+                "end of a phase, after the reduction that ends it); otherwise destroy those regions and counters "
+                "first\n",
+                describe(w, b1, sizeof(b1)), describe(po->self, b2, sizeof(b2)));
       }
-      if (w.empty()) {
-        countsIn(po);  // may free the record
-        found = pe().byInc.find(inc);
-        if (found == pe().byInc.end()) continue;
-        po = found->second;
-      }
-    }
     if (!po->acksWaiting.empty()) {
       auto& w = po->acksWaiting;
       for (auto it = w.begin(); it != w.end();) {
@@ -3155,7 +3169,8 @@ void pupOwnerSection(PUP::er& p, CkPersistentObj* po) {
 // At a migration, with the element's own data (before it): the entries of
 // targets registered here, which do not travel otherwise when the element
 // keeps no copy, so that its deletion at the new home still finds them, and
-// with their counts, which a later report covers; Destroyed ones a
+// with their counts, which a later report covers, and their readiness and
+// whenReady callbacks; Destroyed ones a
 // copy refers to, so that its use still aborts; and, for an owner, its part of
 // the record (pupOwnerSection). An entry travels without its handle
 // (CkPersistentPack detached it) and attaches again at its first use there.
@@ -3191,6 +3206,14 @@ void CkPersistentPupElement(PUP::er& p, CkMigratable* elt) {
     p | src->ownerPe;
     p | src->issued;
     p | state;
+    // not ready, with its whenReady callbacks
+    p | src->awaitUpdate;
+    p | src->waitEpoch;
+    p | src->waitReq;
+    uint32_t ncb = src->readyCbs ? (uint32_t)src->readyCbs->size() : 0;
+    p | ncb;
+    if (ncb > 0 && p.isUnpacking()) src->readyCbs.reset(new std::vector<CkCallback>(ncb));
+    for (uint32_t k = 0; k < ncb; k++) p | (*src->readyCbs)[k];
     if (!p.isUnpacking()) continue;
     bool created;
     CkTargetCache* e = newEntry(po, tmp.key, created);
@@ -3203,6 +3226,16 @@ void CkPersistentPupElement(PUP::er& p, CkMigratable* elt) {
     }
     e->issued += tmp.issued;
     if (state != CkTargetCache::Unattached) e->state = (CkTargetCache::State)state;
+    if (tmp.awaitUpdate && e->epoch <= tmp.waitEpoch) {
+      e->awaitUpdate = true;
+      e->waitEpoch = tmp.waitEpoch;
+      e->waitReq = tmp.waitReq;
+    }
+    if (tmp.readyCbs) {
+      if (!e->readyCbs) e->readyCbs.reset(new std::vector<CkCallback>());
+      for (CkCallback& cb : *tmp.readyCbs) e->readyCbs->push_back(cb);
+      sendReady(e);
+    }
   }
   if (head & 1) pupOwnerSection(p, po);
 }
@@ -3224,19 +3257,22 @@ void heldWatch(void*, double) {
   bool waiting = false, printed = false;
   for (const auto& kv : p.byInc) {
     CkPersistentObj* po = kv.second;
-    if (po->acksWaiting.empty() || (po->held == nullptr && po->deferredDestroys.empty())) continue;
+    if (po->deferredDestroys.empty() && (po->acksWaiting.empty() || po->held == nullptr)) continue;
     waiting = true;
     if (now - po->heldSince < kHeldFirst || (po->heldWarned > 0 && now - po->heldWarned < kHeldEvery)) continue;
     po->heldWarned = now;
     printed = true;
     char b1[96], b2[96];
     if (!po->deferredDestroys.empty()) {
-      CkPrintf("[%d] Warning: %zu destroy(s) of regions or counters of %s, whose array was destroyed after its "
-               "migration, have waited %.0f s for %zu origin object(s) to acknowledge its new access, among them "
-               "%s; the destroys do not complete until they do. An array element that was never inserted never "
-               "answers (a target made for an index that does not exist)\n",
+      const bool acks = !po->acksWaiting.empty();
+      const auto& w = acks ? po->acksWaiting : po->countsWaiting;
+      CkPrintf("[%d] Warning: %zu destroy(s) of regions or counters of %s, whose array was destroyed, have "
+               "waited %.0f s for %zu origin object(s) to %s, among them %s; the destroys do not "
+               "complete until they do. An array element that was never inserted never answers (a target made "
+               "for an index that does not exist)\n",
                CkMyPe(), po->deferredDestroys.size(), describe(po->self, b1, sizeof(b1)), now - po->heldSince,
-               po->acksWaiting.size(), describe(*po->acksWaiting.begin(), b2, sizeof(b2)));
+               w.size(), acks ? "acknowledge its new access" : "send their count replies",
+               w.empty() ? "none" : describe(*w.begin(), b2, sizeof(b2)));
       continue;
     }
     CkPrintf("[%d] Warning: the migration of %s, which owns regions or counters, has waited %.0f s for %zu "

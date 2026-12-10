@@ -20,6 +20,7 @@ mainmodule region_errors {
     entry void putThrough(CmiUInt8 target, CmiUInt8 src);
     entry void reportExit();
     entry void spin();
+    entry void keepTarget(CkTarget t);
   };
 
   array [1D] O {

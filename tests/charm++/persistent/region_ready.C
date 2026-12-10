@@ -4,13 +4,17 @@
  * (doc/internals/persistent-family.md, Step holds, contributions in flight;
  * Kale's decisions Q60, Q62).
  *
- * Usage: region_ready [-r R] [-step K] [-bytes B] [-split | -late] [-chare]
+ * Usage: region_ready [-r R] [-step K] [-bytes B] [-split | -late] [-chare | -element]
  *
  * 2 x P owners (at least 4), element i on PE i % P, each with a region of
  * its own memory and a counter, whose targets are held by the origin on PE
  * (i + P / 2) % P (in the other process with two processes): the branch of
  * G there, or with -chare the chare of C there. Each owner's action checks
- * the bytes and re-arms. Run with +balancer RotateLB on 2 PEs or more, which
+ * the bytes and re-arms. With -element the origin is element p of an array
+ * R, on PE p, which does not join the steps and is not migratable; in one
+ * process the owner does not ask an array element origin for counts, so its
+ * targets stay ready and the step rounds put every piece at once (checked:
+ * no count reply, no wait). Run with +balancer RotateLB on 2 PEs or more, which
  * migrates every owner at every step (checked).
  *
  * Default: one piece of B bytes (default 1 MB), a counter of 1. After every
@@ -51,11 +55,15 @@
 /*readonly*/ int split;
 /*readonly*/ int late;
 /*readonly*/ int chares;
+/*readonly*/ int elements;
+/*readonly*/ CProxy_R rProxy;
 
 static inline unsigned char pat(int i, int r, size_t k) { return (unsigned char)(i * 37 + r * 11 + k * 7 + 1); }
 static inline int branchOf(int i) { return (i + CkNumPes() / 2) % CkNumPes(); }
 static inline bool stepAfter(int r) { return r % stepEvery == 0 && r > 0 && r < rounds; }
 static inline int pieces() { return split ? 2 : 1; }
+// the owners ask the origins for counts (not array elements in one process)
+static inline bool asked() { return !elements || CkNumNodes() > 1; }
 static inline int ownersOf(int pe) {
   int n = 0;
   for (int i = 0; i < nElts; i++) n += branchOf(i) == pe;
@@ -94,14 +102,14 @@ public:
   // (replied), and the owners call AtSync once every origin has started it.
   void go(int r) {
     round = r;
-    const bool step = stepAfter(r - 1);
+    const bool step = stepAfter(r - 1) && asked();
     for (int p = 0; p < pieces(); p++)  // every target came before the first round
       if ((int)t[p].size() != ownersOf(CkMyPe()))
         CkAbort("region_ready: round %d began on PE %d with %zu targets of piece %d, expected %d\n", r, CkMyPe(),
                 t[p].size(), p, ownersOf(CkMyPe()));
     for (int p = 0; p < pieces() - (step ? 1 : 0); p++)
       for (auto& kv : t[p]) put(kv.first, p);
-    if (step) mainProxy.pieceOne();
+    if (stepAfter(r - 1)) mainProxy.pieceOne();
   }
   void doPut(int key) {
     const int i = key / 2, piece = key % 2;
@@ -139,7 +147,8 @@ public:
 static Puts* localPuts[1024];  // this PE's origin, for the hook
 
 static void hook(const CkObjId& origin, const CkObjId& owner) {
-  if (origin.kind != (chares ? CkObjId::Chare : CkObjId::GroupBranch)) return;
+  if (origin.kind != (chares ? CkObjId::Chare : elements ? CkObjId::ArrayElement : CkObjId::GroupBranch)) return;
+  if (elements && origin.mgr != ((CkGroupID)rProxy.ckGetArrayID()).idx) return;
   localPuts[CkMyPe()]->replied(((const CkArrayIndex&)owner.idx).data()[0]);
 }
 
@@ -155,7 +164,7 @@ public:
     rounds = 10;
     stepEvery = 3;
     bytes = 1 << 20;
-    split = late = chares = 0;
+    split = late = chares = elements = 0;
     for (int a = 1; a < m->argc; a++) {
       if (!strcmp(m->argv[a], "-r") && a + 1 < m->argc) rounds = atoi(m->argv[++a]);
       else if (!strcmp(m->argv[a], "-step") && a + 1 < m->argc) stepEvery = atoi(m->argv[++a]);
@@ -163,16 +172,22 @@ public:
       else if (!strcmp(m->argv[a], "-split")) split = 1;
       else if (!strcmp(m->argv[a], "-late")) late = 1;
       else if (!strcmp(m->argv[a], "-chare")) chares = 1;
+      else if (!strcmp(m->argv[a], "-element")) elements = 1;
     }
+    if (elements && (late || chares)) CkAbort("region_ready: -element goes without -late and -chare\n");
     delete m;
     const int P = CkNumPes();
     if (P < 2 || P > 1024) CkAbort("region_ready: run it on 2 to 1024 PEs\n");
     nElts = 2 * P < 4 ? 4 : 2 * P;
     CkPrintf("region_ready: %d owners, %d rounds, a step after every %d%s%s, %s origins, %d PEs, %d processes\n",
              nElts, rounds, stepEvery, split ? ", split rounds" : "", late ? ", a step before the first round" : "",
-             chares ? "chare" : "group", P, CkNumNodes());
+             chares ? "chare" : elements ? "array element" : "group", P, CkNumNodes());
     mainProxy = thisProxy;
     gProxy = CProxy_G::ckNew();
+    rProxy = CProxy_R::ckNew();
+    if (elements)
+      for (int p = 0; p < P; p++) rProxy[p].insert(p);
+    rProxy.doneInserting();
     if (late) pending = nElts;  // the step before round 1
     CcdCallFnAfter(watchdog, nullptr, 60000.0);
     if (!chares) {
@@ -206,6 +221,8 @@ public:
     acted = 0;
     if (chares)
       for (auto& c : cs) c.go(r);
+    else if (elements)
+      rProxy.go(r);
     else
       gProxy.go(r);
   }
@@ -224,6 +241,8 @@ public:
         finished = true;
         if (chares)
           for (auto& c : cs) c.count();
+        else if (elements)
+          rProxy.count();
         else
           gProxy.count();
       }
@@ -265,18 +284,18 @@ public:
              moves, c[0], c[1], c[2], c[3], c[4], c[5], c[6]);
     const int steps = (rounds - 1) / stepEvery + late;
     if (moves != steps * nElts) CkAbort("region_ready: %d migrations, expected %d\n", moves, steps * nElts);
-    if (c[0] != (unsigned long long)moves)
-      CkAbort("region_ready: %llu count replies for %d owner migrations\n", c[0], moves);
+    const unsigned long long askedN = asked() ? moves : 0;  // count replies, packs exact
+    if (c[0] != askedN) CkAbort("region_ready: %llu count replies for %d owner migrations\n", c[0], moves);
     const unsigned long long made = late ? nElts : 0;
     if (c[2] != made || c[1] + c[2] != c[0])
       CkAbort("region_ready: of %llu count replies %llu found the targets not ready and %llu made the entry "
               "(expected %llu)\n", c[0], c[1], c[2], made);
     // the last piece of every step round waited: one per owner migration after the first round
-    if (c[3] != (unsigned long long)(moves - made))
-      CkAbort("region_ready: %llu puts waited for whenReady, expected %llu\n", c[3], moves - made);
+    if (c[3] != askedN - made)
+      CkAbort("region_ready: %llu puts waited for whenReady, expected %llu\n", c[3], askedN - made);
     if (c[4] > (split ? (unsigned long long)moves : 0))
       CkAbort("region_ready: %llu whenReady callbacks found their target not ready (%d migrations)\n", c[4], moves);
-    if (c[5] != (unsigned long long)moves || c[6] != 0)
+    if (c[5] != askedN || c[6] != 0)
       CkAbort("region_ready: %llu of %d packs found what landed equal to what was reported, %llu more\n", c[5],
               moves, c[6]);
     CkPrintf("region_ready passed\n");
@@ -289,7 +308,7 @@ class G : public CBase_G {
 
 public:
   G() : o(CkCallback(CkIndex_G::doPut(NULL), thisProxy[CkMyPe()])) {
-    if (!chares) {
+    if (!chares && !elements) {
       localPuts[CkMyPe()] = &o;
       CkPersistentCountReplyHookForTest = hook;
     }
@@ -327,6 +346,31 @@ public:
   void count() { mainProxy.chareCounts(o.values()); }
 };
 
+// -element: the origin, element p on PE p, not migratable
+class R : public CBase_R {
+  Puts o;
+
+public:
+  R() : o(CkCallback(CkIndex_R::doPut(NULL), thisProxy[thisIndex])) {
+    setMigratable(false);
+    localPuts[CkMyPe()] = &o;
+    CkPersistentCountReplyHookForTest = hook;
+  }
+  R(CkMigrateMessage* m) : CBase_R(m), o(CkCallback()) {}
+  void take(int i, int piece, CkTarget tg) { o.take(i, piece, tg); }
+  void go(int r) { o.go(r); }
+  void doPut(CkDataMsg* m) {
+    const int key = (int)CkGetRefNum(m);
+    delete m;
+    o.doPut(key);
+  }
+  void count() {
+    const std::vector<unsigned long long> v = o.values();
+    contribute(v.size() * sizeof(v[0]), v.data(), CkReduction::sum_ulong_long,
+               CkCallback(CkIndex_Main::counted(NULL), mainProxy));
+  }
+};
+
 class A : public CBase_A {
   std::vector<char> buf;
   CkRegion reg;
@@ -337,6 +381,7 @@ class A : public CBase_A {
 
   void send(int b, int piece, const CkTarget& t) {
     if (chares) cs[b].take(thisIndex, piece, t);
+    else if (elements) rProxy[b].take(thisIndex, piece, t);
     else gProxy[b].take(thisIndex, piece, t);
   }
 
@@ -349,7 +394,9 @@ public:
     c = CkCounter(pieces(), CkCallback(CkIndex_A::act(NULL), thisProxy[thisIndex]));
     const int b = branchOf(thisIndex);
     for (int p = 0; p < pieces(); p++) {
-      CkTarget t = chares ? reg.target(p, c, CkOrigin(cs[b])) : reg.target(p, c, CkOrigin(gProxy[b]));
+      CkTarget t = chares     ? reg.target(p, c, CkOrigin(cs[b]))
+                   : elements ? reg.target(p, c, CkOrigin(rProxy[b]))
+                              : reg.target(p, c, CkOrigin(gProxy[b]));
       if (late) kept[p] = t;
       else send(b, p, t);
     }

@@ -8,6 +8,8 @@ mainmodule region_ready {
   readonly int split;
   readonly int late;
   readonly int chares;
+  readonly int elements;
+  readonly CProxy_R rProxy;
 
   group G {
     entry G();
@@ -19,6 +21,14 @@ mainmodule region_ready {
 
   chare C {
     entry C();
+    entry void take(int i, int piece, CkTarget t);
+    entry void go(int r);
+    entry void doPut(CkDataMsg *m);
+    entry void count();
+  };
+
+  array [1D] R {
+    entry R();
     entry void take(int i, int piece, CkTarget t);
     entry void go(int r);
     entry void doPut(CkDataMsg *m);

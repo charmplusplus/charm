@@ -75,6 +75,7 @@ struct CkTargetCache {
                                  // migration: not ready (CkTarget::ready) until the
                                  // access of an epoch above waitEpoch arrives
   uint32_t waitEpoch = 0;
+  uint32_t waitReq = 0;          // the request's number, which its cancel names
   std::unique_ptr<std::vector<CkCallback>> readyCbs;  // CkTarget::whenReady, while awaitUpdate
   LBManager* lbmgr = nullptr;    // an array owner's: this PE's load-balancing manager (recordEdge)
   CkPersistentObj* obj = nullptr;
@@ -193,15 +194,15 @@ struct CkPersistentObj {
                                  // arrival is reported to the balancer once it is empty
   CkHeldArrival* held = nullptr;  // the arrival acksWaiting holds, shared with the other
                                  // records of the location record that wait (CkPersistentArrived)
-  // destroys started while acksWaiting is not empty (by the destruction of the
-  // element's whole array): their detaches go once it is, after every origin
-  // has the new access
+  // destroys started while acksWaiting or countsWaiting is not empty (by the
+  // destruction of the element's whole array): their detaches go once both
+  // are, after every origin has the new access or has replied
   std::vector<std::pair<CkRegionImpl*, CkCounterImpl*>> deferredDestroys;
   bool stepArrived = false;      // migrated at a step, ResumeFromSync not reached: owner
                                  // destroys and the element's deletion abort (Kale's
                                  // decisions Q36, Q41)
   double arrivedAt = 0;          // CHARM_PERSISTENT_STATS: CkPersistentArrived's CkWallTimer
-  double heldSince = 0, heldWarned = 0;  // a held arrival's wait for acksWaiting (heldWatch)
+  double heldSince = 0, heldWarned = 0;  // a held arrival's or deferred destroy's wait (heldWatch)
   // a migration hold of the element at its load-balancing step (Step holds):
   // a transfer in flight, a queued or pending action, contributions in flight
   bool stepHeld = false;
@@ -211,6 +212,7 @@ struct CkPersistentObj {
   // holds, contributions in flight): made (until the pack), and the origin
   // objects that have not replied
   bool countsAsked = false;
+  uint32_t countsReq = 0;        // the request's number, from the PE's nextToken
   std::unordered_set<CkObjId, CkObjIdHash, CkObjIdEq> countsWaiting;
   // owner side
   std::unordered_set<CkOriginRec, CkOriginRecHash, CkOriginRecEq> origins;

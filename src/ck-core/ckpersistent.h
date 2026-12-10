@@ -328,14 +328,14 @@ public:
   size_t capacity() const;  // the piece's bytes; 0 for a counter-only target
   bool hasRegion() const;
   bool hasCounter() const;
-  // In the origin object, for one that a load-balancing step does not stop
-  // (a group branch or a chare): false from its answer to the count request
-  // of the target's owner, migrating at a step, until the owner's new access
-  // reaches it; a transfer meanwhile would be lost. True otherwise (an array
-  // element origin is stopped by the step and need not check).
+  // In the origin object: false from its answer to the count request of the
+  // target's owner, migrating at a step, until the owner's new access reaches
+  // it; a transfer meanwhile would be lost (it aborts in builds with error
+  // checking). True otherwise. An origin the step stops (an array element
+  // that joined it) need not check.
   bool ready() const;
   // Sends cb once ready() is true: at once if it is; when the target's region
-  // or counter is destroyed, then.
+  // or counter is destroyed, then. The callback travels with a migrating origin.
   void whenReady(const CkCallback& cb) const;
   void pup(PUP::er& p);
 
