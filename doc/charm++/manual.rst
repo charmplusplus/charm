@@ -11516,9 +11516,8 @@ other, and an element that holds targets it has never used may migrate at any
 time.
 
 **At the step, work in progress delays the element's migration.** The element
-need not wait, before calling ``AtSync``, for its own ``CkPut`` and
-``CkSignal`` transfers, for its counters' actions, or for a round to
-complete. At the step these delay its migration until they complete:
+need not wait, before calling ``AtSync``, for its own transfers (but see
+``CkGet`` below), for its counters' actions, or for a round to complete. At the step these delay its migration until they complete:
 
 - transfers of its own in flight (its sources stay valid until then);
 - an action of one of its counters that is queued (at the counter's
