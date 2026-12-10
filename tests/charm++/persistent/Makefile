@@ -126,7 +126,7 @@ NG_ORIGIN_MSG = a nodegroup cannot be a target's origin
 DELETED_MSG = which holds targets of live regions or counters of
 DELETED_HOME_MSG = was deleted while it held a target of a live region or counter
 ARRIVING_MSG = has not reached its ResumeFromSync. An owner destroys no region or counter
-PARTLY_MSG = migration of array [0-9]* element (0) at a load-balancing step has waited [0-9]* s: round 1 of counter 1 is partly filled (1 of its 2 contributions have landed)
+PARTLY_MSG = migration(s) at a load-balancing step are held, among them array [0-9]* element (0), for [0-9]* s: round 1 of counter 1 is partly filled (1 of its 2 contributions have landed)
 BOUND_ABSENT_MSG = bound to it, did not join the step with a blocking AtSync
 DELETE_ARRIVING_MSG = an owner is not deleted between its arrival at the step and its ResumeFromSync
 DEFERRED_NEVER_MSG = destroy(s) of regions or counters of array [0-9]* element (0), whose array was destroyed after its migration, have waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
@@ -206,9 +206,9 @@ test: all
 	$(call run, ./region_contents +p4 all $(STEP) )
 	$(call run, ./region_contents +p4 all $(STEP) +randomized_msgq )
 	$(call run, ./region_contents +p6 all $(STEP) )
-	$(call run, ./region_holds +p4 queued $(STEP) )
-	$(call run, ./region_holds +p4 partial +nordma $(STEP) )
-	$(call run, ./region_holds +p4 inflight -delay 500 $(STEP) )
+	$(call run, ./region_holds +p4 queued -exact $(STEP) )
+	$(call run, ./region_holds +p4 partial -mayhold +nordma $(STEP) )
+	$(call run, ./region_holds +p4 inflight -mayhold -delay 500 $(STEP) )
 	$(call run, ./region_holds +p4 queued -mayhold $(STEP) +randomized_msgq )
 	$(call run, ./region_holds +p4 partial -mayhold +nordma $(STEP) +randomized_msgq )
 	$(call run, ./region_holds +p4 queued -anylb +balancer GreedyRefineCentralLB )
@@ -219,7 +219,7 @@ test: all
 	$(call run, ./region_holds +p4 partial -anylb -mayhold +nordma +balancer TreeLB +TreeLBFile tree3.json )
 	$(call run, ./region_holds +p4 queued -anylb -r 40 $(STEP) +MetaLB )
 	$(call run, ./region_holds +p4 partial -anylb -mayhold -r 40 -bytes 1048576 +nordma $(STEP) +MetaLB )
-	$(call run, ./region_holds +p4 queued -anylb -mayhold -n 12 +balancer DistributedLB )
+	$(call run, ./region_holds +p4 queued -anylb -mayhold -spinms 200 -n 12 +balancer DistributedLB )
 	$(call run, ./region_holds +p4 partial -anylb -mayhold -n 12 +nordma +balancer DistributedLB )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_group,$(ORIGIN_MSG))
@@ -307,6 +307,13 @@ test-inflight: region_errors
 	@TESTRUN_PROCS=2 $(call run, ./region_errors +p2 inflight $(STEP) ) > abort-inflight.out 2>&1; rc=$$?; \
 	if [ $$rc -ne 0 ] && grep "transfers are in flight" abort-inflight.out > /dev/null; then \
 	  echo "region_errors inflight passed (exit $$rc)"; else cat abort-inflight.out; echo "region_errors inflight: no abort"; exit 1; fi
+
+# Holds that depend on timing, in two processes: a put still in flight at the
+# step (inflight) and a put's message overtaken by the step's (partial). Not
+# part of test: whether a hold is raised depends on the transport's speed.
+test-holds-timing: region_holds
+	TESTRUN_PROCS=2 $(call run, ./region_holds +p4 partial +nordma $(STEP) )
+	TESTRUN_PROCS=2 $(call run, ./region_holds +p4 inflight -delay 500 $(STEP) )
 
 smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )

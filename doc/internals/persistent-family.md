@@ -721,43 +721,58 @@ fourth at the new PE.
 
 **Step holds (Kale's decision Q53, 2026-12-09).** At a step, an element that
 is not quiet has its migration held instead of aborted. `stepHoldCause` names
-the cause, in this order, for a record with no destroy in progress (a destroy
-in progress still aborts, in `packOwner`):
+the first cause it finds, for a record with no destroy in progress (a destroy
+in progress still aborts, in `packOwner`), in this order:
 
-- `Transfers`: transfers of the element in flight (`heldBy`, including
-  `detachInFlight`), or a transfer that named one of its counters in `.local`
-  and has not completed (`counterLanded`, inexact: Limits);
-- `Pending`: a round that has fired and whose action has not started
-  (`CmiCounterActionPending`; the counter's message is queued);
-- `Queued`: an action `ckCounterFired` queued at the counter's priority
-  (`queued` above 0);
-- `Partial`: a round partly filled (the counter's value neither `armedN` nor
-  0).
+1. `Transfers`: transfers of the element in flight (`heldBy`, including
+   `detachInFlight`).
+2. Then for each counter (`ownerHoldCause`), after reading its value once
+   (`CmiCounterValue`, before the pending test, so that a round completing
+   between the two reads is seen as pending):
+   - `Pending`: a round that has fired and whose action has not started
+     (`CmiCounterActionPending`; the counter's message is queued);
+   - `Queued`: an action `ckCounterFired` queued at the counter's priority
+     (`queued` above 0);
+   - `Partial`: a round partly filled (the value neither `armedN` nor 0);
+   - `Transfers`: a transfer that named the counter in `.local` and has not
+     completed (`counterLanded`, inexact: Limits).
 
 Where each is raised and released:
 
 - **Raised** in `CkPersistentBeforeMigrate`, in a second pass over the
   records once every abort check has passed and only when `atSync`:
-  `raiseStepHold` sets the record's `stepHeld`, adds its incarnation to the
-  PE's `stepHeld` list, counts the cause (`CkPersistentMigrationCounts::
-  holdTransfers`, `holdQueued`, `holdPending`, `holdPartial`) and calls
-  `CkLocRec::noteMigrationHold`. `emigrate` then finds `migrationHolds`
+  `raiseStepHold` sets the record's `stepHeld`, adds the record to the PE's
+  `stepHeld` list (`stepHeldIdx`, for removal in O(1)), counts the hold as
+  created for quiescence detection, counts the cause
+  (`CkPersistentMigrationCounts::holdTransfers`, `holdQueued`,
+  `holdPending`, `holdPartial`) and calls `CkLocRec::noteMigrationHold`. `emigrate` then finds `migrationHolds`
   above 0 and defers the migration (`deferMigration`, which counts it as a
   migration in progress for a disk checkpoint, `CkMigrationStarted`) before
   `ckAboutToMigrate` runs. A record already held raises nothing more.
-- **Released** by `stepHoldRecheck`, which recomputes the cause and, when it
-  is gone (or a destroy has begun, which then aborts at the pack), clears
-  `stepHeld`, counts `holdsReleased` and calls
-  `CkLocRec::noteMigrationRelease`. That posts `MigrateResumeMsg` once the
+- **Released** by `recheckStepHold`, which recomputes the cause and, when it
+  is gone (or a destroy has begun, which then aborts at the pack), drops the
+  hold (`dropStepHold`: off the list, processed for quiescence detection),
+  counts `holdsReleased` and calls `CkLocRec::noteMigrationRelease`. That posts `MigrateResumeMsg` once the
   location record has no other hold (a device channel's, under CMK_GPU), and
   `_migrateResumeHandler` calls `resumeDeferredMigration`, which calls
   `emigrate` again: step 1 runs again, finds the record quiet, and the
   migration proceeds. The recheck runs at the end of `queuedActionHandler`
   (the queued action has run), at the end of `ckCounterFired` (the round's
   action has started; its inline action may have completed another round),
-  and from `stepHoldPoll`, scheduled every 1 ms while the PE's list is not
-  empty: a transfer's completion and the round of a counter without an
-  action call nothing in this layer. The poll walks only the held records.
+  and from `stepHoldPoll`, which runs while the PE's list is not empty, first
+  0.05 ms after a hold is raised and then at intervals that double up to
+  1 ms: a transfer's completion and the round of a counter without an action
+  call nothing in this layer. The poll walks only the held records, through
+  a scratch copy of the list.
+- **Dropped without a release** where the record's element goes: in
+  `CkPersistentElementDestroyed`, before it clears `rec`, the hold is dropped
+  and `noteMigrationRelease` called, since the location record stays for the
+  bound elements, whose migration it then resumes; in `CkPersistentRecGone`
+  it is only dropped (`~CkLocRec` ends the deferral). So `rec` is set while a
+  record is held. A hold is counted for quiescence detection from its raise
+  to its drop: between a transfer's completion, which Converse counts as
+  processed, and the poll that releases the hold, quiescence would otherwise
+  be detected in the middle of the step.
 
 The hold is raised at the step, not at each transfer's issue: holding at
 issue would put a hold and a release on every put's path, while the cause
@@ -788,11 +803,12 @@ that empties a PE must wait for the held migrations off that PE, as the
 step's own resume does; a destination that a rescale removes while a
 migration to it is held is the rescale's to redirect.
 
-A hold that persists is reported by `stepHoldPoll` after 5 s and every 10 s
-after that, flushed, naming the element and the cause (the transfers in
-flight; the queued action's round and counter; the fired round; the partly
-filled round with its counter and k of N contributions landed). For a partly
-filled round the warning adds that a contribution not issued before the
+Holds that persist are reported by `stepHoldPoll`, one line per PE once its
+oldest hold is 5 s old and every 10 s after that, flushed: the number of held
+migrations and the first three elements, each with its wait and its cause
+(the transfers in flight; the queued action's round and counter; the fired
+round; the partly filled round with its counter and k of N contributions
+landed). When one of them is a partly filled round the warning adds that a contribution not issued before the
 `AtSync` of the element that sends it can never arrive while the step waits:
 the step then waits forever, and the warning is the diagnostic
 (`region_errors partly_filled`). `region_holds partial` makes the partly
@@ -892,6 +908,21 @@ details 5.1). The steps:
    promise. A partly filled round would travel (`CmiCounterMove`
    carries it) but would mean an origin's transfer in flight to the old
    region, which no one waits for.
+
+   **Limit O5.** Origins may call `AtSync` with their transfers in flight
+   (Q53), so the manual states the owner's side: at its `AtSync` each round
+   its counters receive from other objects is complete, or has at least one
+   contribution landed (one the owner made itself before `AtSync` will do).
+   A round with nothing landed and a transfer in flight leaves the value at
+   `armedN`; no hold is raised, the owner migrates, and the transfer reaches
+   the old PE after the pack. Three outcomes follow, none reported as such:
+   for a region of the element's own memory, the old copy's destructor has
+   freed the buffer and the put writes freed heap memory; a contribution
+   that finds the counter ended aborts, as one to a destroyed counter does
+   (a put with signal from another process instead decrements whatever
+   counter has that index on the old PE then); and the round at the new PE,
+   which never receives the contribution, never completes, so the program
+   waits silently.
 2. **The pack.** Each region's contents are found live or dead (Dead contents,
    below). The live contents of each `CkRegion::alloc` region are copied to
    `packed`, and `base` points there: `CmiRegionDestroy` may free the memory
@@ -1097,10 +1128,11 @@ from a checkpoint is marked `restored`, and every call on it aborts.
 | a destroy | 1 in `regionStartDestroy` or `counterStartDestroy` | 1 in its Converse done callback (for a region with its own counter, after both) |
 | an origin's detach callback pending (`handleDetach` with attachments) | 1 | 1 in `detachDone` |
 | an element's handles detached at its deletion, alone or with its array (`detachLocally`) | 1 | 1 in `localDetachDone` |
-| a counter's migration | nothing: at a step a counter is re-armed with nothing received or its round complete, so it carries no contribution (`CmiCounterMove`) | |
+| a counter's migration | nothing: at a step the hold waits until a counter is re-armed with nothing received or its round is complete, so it carries no contribution (`CmiCounterMove`) | |
 | an owner's arrival held for acknowledgements | nothing: each access update and acknowledgement is a message, counted as any, and the arrival is reported in the handler of the last one | |
 | an origin's access update detaching its old handle (`takeAccess`) | nothing: `CmiDetachTarget` with no callback; Converse counts its notice | |
-| the resume message of a deferred migration (`MigrateResumeMsg`, after the last of `CkChannel`'s holds is released) | 1 when `noteMigrationRelease` posts it | 1 in `_migrateResumeHandler`, also when the element is gone |
+| a step hold (`raiseStepHold`) | 1 | 1 in `dropStepHold`, at its release or where the element goes |
+| the resume message of a deferred migration (`MigrateResumeMsg`, after the last migration hold, `CkChannel`'s or a step hold, is released) | 1 when `noteMigrationRelease` posts it | 1 in `_migrateResumeHandler`, also when the element is gone |
 | a destroy waiting for reported transfers to land (`landWaitPoll`) | counted by the destroy's own 1 | |
 | transfers and rounds | by Converse through `CmiRegionSetQdHook(qdHook)`, installed in `CkPersistentInit` before any contribution | the same |
 | a round's action message | Charm++'s own accounting of the send, inline or queued | the same |

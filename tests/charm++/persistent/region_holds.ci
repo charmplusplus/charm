@@ -7,6 +7,7 @@ mainmodule region_holds {
   readonly int anyLb;
   readonly int nElts;
   readonly double delayMs;
+  readonly double spinMs;
   readonly int bigBytes;
   readonly int rounds;
 
@@ -21,7 +22,7 @@ mainmodule region_holds {
 
   group Helper {
     entry Helper();
-    entry void spin(double ms);
+    entry void spin(int r);
     entry void block(int r, double ms);
     entry void count();
   };

@@ -90,12 +90,11 @@
  * load-balancing step it joined with a blocking AtSync() (not AtSync(0),
  * AtSyncStart(0) or +LBAsync); any other migration of it (migrateMe,
  * ckMigrate) aborts: destroy first, and set up again after the migration. At
- * its AtSync it must be quiet for the family: no transfer of its own in
- * flight, every round of its counters complete and its action run (re-armed
- * or not), no destroy in progress; and no object uses its targets or regions
- * until the step's ResumeFromSync. The pack aborts for what the runtime can
- * see (a transfer in flight, a fired round's action not started, a round
- * partly filled). A step at which an owner whose targets other objects hold
+ * the step, its transfers in flight, an action of its counters queued or not
+ * started and a round partly filled delay its migration until they complete
+ * (a warning names a delay that persists); a destroy in progress aborts it,
+ * and no object uses its targets or regions until the step's
+ * ResumeFromSync. A step at which an owner whose targets other objects hold
  * may migrate is resumed on every PE together, as under +LBSyncResume: the
  * balancer learns it from the statistics it gathers. The owner's arrival is
  * counted once every origin object has the new access, so the step resumes no
@@ -181,11 +180,11 @@ public:
   // CkPut (the destination of a CkGet) may be used again. The counter's
   // destroy (by destroy(), by assigning over it, or by deleting the object
   // that holds it) waits until every transfer that names it has completed;
-  // destroy's callback runs after that. Its owner's migration aborts while one
-  // has not; that check can miss a transfer when the counter also receives
-  // contributions through targets (the manual's "Migration, Load Balancing
-  // and Checkpoints"), so the program must keep the rule: no such transfer
-  // in flight when the owner migrates.
+  // destroy's callback runs after that. At a load-balancing step its owner's
+  // migration waits while one has not; that check can miss a transfer when
+  // the counter also receives contributions through targets (the manual's
+  // "Migration, Load Balancing and Checkpoints"), so the program must keep
+  // the rule: no such transfer in flight when the owner migrates.
   CkPutOpts& local(CkCounter* c) { local_ = c; return *this; }
   // The one-transfer form of local(): cb is invoked on this PE once the
   // source (destination) may be used again. Each holds one of the PE's
@@ -374,9 +373,11 @@ void CkPersistentInit(char** argv);
 // or counters, or holds attachments, is migrating at a load-balancing step it
 // joined with a blocking AtSync (atSync, CkLocMgr::migratesAtSyncStep) and,
 // for an owner whose targets other objects hold, at a step resumed on every
-// PE together (LBManager::syncResumeStep). absent: the arrays whose element
-// of rec did not join the step with a blocking AtSync, when that is why
-// atSync is false.
+// PE together (LBManager::syncResumeStep). At such a step, raises a
+// migration hold of rec while the element has transfers, actions or rounds
+// in progress (emigrate then defers the migration). absent: the arrays whose
+// element of rec did not join the step with a blocking AtSync, when that is
+// why atSync is false.
 void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent = nullptr, int nAbsent = 0);
 // Whether this PE has an owner whose targets other objects hold: its balancer
 // then resumes the step on every PE together (LBManager::stepSyncBit).
@@ -384,9 +385,8 @@ bool CkPersistentStepNeedsSync();
 // CkLocMgr::emigrate, after ckAboutToMigrate, before the pack: an owner's
 // Converse regions and counters end (CmiCounterMove keeps the counters'
 // state for the pack), the element's attachments are detached; aborts for an
-// owner not quiet for the family (a destroy in progress, a round fired and its
-// action not started, a round partly filled, a .local transfer not complete)
-// and for an origin with a transfer in flight. True when the arrival is to be
+// owner with a destroy in progress, and for a transfer, round or action that
+// began in ckAboutToMigrate, after CkPersistentBeforeMigrate's hold. True when the arrival is to be
 // reported to the balancer only once the owner's origins have acknowledged
 // their access updates (CkLocRec::arrivalReportHeld).
 bool CkPersistentPack(CkLocRec* rec, bool atSync);

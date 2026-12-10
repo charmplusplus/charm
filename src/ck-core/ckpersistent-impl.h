@@ -199,7 +199,8 @@ struct CkPersistentObj {
   // a migration hold of the element at its load-balancing step (Step holds):
   // a transfer in flight, a queued or pending action, a partly filled round
   bool stepHeld = false;
-  double stepHeldSince = 0, stepHeldWarned = 0;
+  int stepHeldIdx = -1;          // its index in the PE's list of held records
+  double stepHeldSince = 0;
   // owner side
   std::unordered_set<CkOriginRec, CkOriginRecHash, CkOriginRecEq> origins;
   std::unordered_map<uint32_t, CkRegionImpl*> regions;    // not yet destroyed, by id

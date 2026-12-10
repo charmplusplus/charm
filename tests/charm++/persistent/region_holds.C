@@ -19,9 +19,13 @@
  *            step. It puts into the region through a target of Q made for
  *            itself: the round fires at once and its action is queued
  *            (QueuedAction). The branch of Helper on its PE keeps the PE busy
- *            with messages at the default priority for -delay MS (default
- *            200), so the step's decision comes first: the migration is held
- *            until the queued action has run.
+ *            with messages at the default priority until the PE has raised a
+ *            hold for each of its elements, or one of them has resumed (a
+ *            balancer other than RotateLB may migrate none of them), so the
+ *            step's decision comes first: the migration is held until the
+ *            queued action has run. -exact checks that every migration was
+ *            held (RotateLB). -spinms MS spins for MS instead (DistributedLB,
+ *            whose decision waits for quiescence).
  *   partial  Each element owns a region of its own memory with a piece of 4
  *            KB and a piece of -bytes B, and a counter C of 2. It puts into
  *            the first piece through a target of C made for itself, and the
@@ -55,13 +59,11 @@
  * is given:
  * DistributedLB ends its gossip at quiescence, which waits for the queued
  * action, the partly filled round and the put in flight (each is counted for
- * quiescence detection), so its decision comes after the cause cleared; and
+ * quiescence detection), so its decision comes after the cause cleared;
  * +randomized_msgq does not respect priorities, so a queued action may run
- * before the step's decision; in inflight a central balancer's decision
- * (GreedyRefineCentralLB, often TreeLB's) reaches the PEs only after the
- * last process stops spinning, by when the puts have completed; and in
- * partial whether a put's message is overtaken depends on the balancer's
- * message pattern (RotateLB's is checked).
+ * before the step's decision; and in partial and inflight whether a hold is
+ * raised depends on timing (the make test lines give -mayhold; make
+ * test-holds-timing runs them with RotateLB without it).
  * A 60 s watchdog aborts.
  */
 #include "region_holds.decl.h"
@@ -77,12 +79,14 @@
 /*readonly*/ int anyLb;
 /*readonly*/ int nElts;
 /*readonly*/ double delayMs;
+/*readonly*/ double spinMs;
 /*readonly*/ int bigBytes;
 /*readonly*/ int rounds;
 
 enum Mode { QUEUED, PARTIAL, INFLIGHT, NMODES };
 static const char* modeNames[NMODES] = {"queued", "partial", "inflight"};
 static bool mayHold = false;  // -mayhold: no hold need be raised
+static bool exact = false;    // -exact: every migration was held
 static inline int ownerPe() { return CkNumPes() - 1; }  // inflight
 // inflight: the PEs of the last process spin once their statistics have gone
 static inline bool blocksHere() { return mode == INFLIGHT && CkNumNodes() > 1 && CkMyNode() == CkNumNodes() - 1; }
@@ -114,12 +118,15 @@ public:
     anyLb = 0;
     nElts = 0;
     delayMs = 200;
+    spinMs = 0;
     bigBytes = 16 << 20;
     rounds = 4;
     for (int a = 1; a < m->argc; a++) {
       const char* s = m->argv[a];
       if (!strcmp(s, "-anylb")) anyLb = 1;
       else if (!strcmp(s, "-mayhold")) mayHold = true;
+      else if (!strcmp(s, "-exact")) exact = true;
+      else if (!strcmp(s, "-spinms") && a + 1 < m->argc) spinMs = atof(m->argv[++a]);
       else if (!strcmp(s, "-r") && a + 1 < m->argc) rounds = atoi(m->argv[++a]);
       else if (!strcmp(s, "-n") && a + 1 < m->argc) nElts = atoi(m->argv[++a]);
       else if (!strcmp(s, "-delay") && a + 1 < m->argc) delayMs = atof(m->argv[++a]);
@@ -156,7 +163,6 @@ public:
     round = r;
     doneN = 0;
     ownerRan = false;
-    if (mode == QUEUED) helpers.spin(delayMs);
     hProxy.go(r);
   }
   void ownerDone(int r) {
@@ -195,6 +201,8 @@ public:
       const unsigned long long mine = mode == INFLIGHT ? c[0] : mode == PARTIAL ? c[3] : c[1];
       if (mine == 0 && !mayHold && (mode == QUEUED || CkNumNodes() > 1))
         CkAbort("region_holds: %s: no hold of the mode's cause was raised\n", modeNames[mode]);
+      if (exact && mine != (unsigned long long)moves)
+        CkAbort("region_holds: %s: %llu holds of the mode's cause for %d migrations\n", modeNames[mode], mine, moves);
     }
     delete m;
     CkPrintf("region_holds: %s passed\n", modeNames[mode]);
@@ -205,13 +213,30 @@ public:
 class Helper : public CBase_Helper {
   double spinEnd = 0;
   int blocked = 0;
+  int goRound = 0, localGo = 0;
+  uint64_t base = 0;
 
 public:
+  int resumedRound = 0;  // queued: an element of this PE resumed in this round
   Helper() {}
-  // messages at the default priority, ahead of a queued action (priority 1000)
-  void spin(double ms) {
-    if (ms > 0) spinEnd = CkWallTimer() + ms / 1000.0;
-    if (CkWallTimer() < spinEnd) thisProxy[CkMyPe()].spin(0);
+  // queued: an element of this PE starts round r; the first starts the spin
+  void noteGo(int r) {
+    if (goRound != r) {
+      goRound = r;
+      localGo = 0;
+      base = CkPersistentMigrationCountsHere().holdQueued;
+      spinEnd = CkWallTimer() + spinMs / 1000.0;
+      thisProxy[CkMyPe()].spin(r);
+    }
+    localGo++;
+  }
+  // messages at the default priority, ahead of a queued action (priority
+  // 1000), until this PE has held each of its elements or one has resumed
+  void spin(int r) {
+    const bool done = spinMs > 0 ? CkWallTimer() >= spinEnd
+                                 : CkPersistentMigrationCountsHere().holdQueued - base >= (uint64_t)localGo ||
+                                       resumedRound == r;
+    if (!done) thisProxy[CkMyPe()].spin(r);
   }
   // inflight: this process makes no progress for ms, once per round
   void block(int r, double ms) {
@@ -346,6 +371,7 @@ public:
     if (mode == QUEUED) {
       fill(src.data(), B, thisIndex, r);
       CkPut(tQ, src.data(), B);  // the round fires; its action is queued behind the step
+      if (r < rounds) helpers.ckLocalBranch()->noteGo(r);
     } else if (mode == PARTIAL) {
       src.assign(B, 0);
       fill(src.data(), B, thisIndex, r);
@@ -368,6 +394,7 @@ public:
   }
   void ResumeFromSync() override {
     resumed = round;
+    if (mode == QUEUED) helpers.ckLocalBranch()->resumedRound = round;
     maybeDone();
   }
   void qAction(CkDataMsg* m) {

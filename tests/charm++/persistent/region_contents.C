@@ -14,11 +14,11 @@
  * not carried but should have been fails there or at the resume's check. In
  * one PE nothing migrates and only the data are checked.
  *
- * At its AtSync the owner is quiet for the family (no round partly filled, no
- * action pending), so a counter's value is either the N it was re-armed with
- * or 0 (a complete round not re-armed): of the rule's conditions on the value,
- * only the fired round can be seen at a step (a partly filled round aborts,
- * region_errors).
+ * At the pack the owner has no round partly filled and no action pending
+ * (the step holds its migration until then, region_holds), so a counter's
+ * value is either the N it was re-armed with or 0 (a complete round not
+ * re-armed): of the rule's conditions on the value, only the fired round can
+ * be seen at a step.
  *
  * Usage: region_contents [case ...|all] [-data_only]
  *

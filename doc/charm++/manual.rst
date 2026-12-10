@@ -11516,11 +11516,12 @@ other, and an element that holds targets it has never used may migrate at any
 time.
 
 **At the step, work in progress delays the element's migration.** The element
-need not wait for its transfers and rounds before calling ``AtSync``: at the
-step, transfers of its own in flight, an action of one of its counters that
-is queued (at the counter's priority) or about to run, and a round partly
-filled (some contributions received since the re-arm) delay its migration
-until they complete; the element migrates once its actions have run. A
+need not wait for its own transfers, for its counters' actions, or for a round
+that has begun, before calling ``AtSync``: at the step, transfers of its own
+in flight, an action of one of its counters that is queued (at the counter's
+priority) or about to run, and a round partly filled (some contributions
+received since the re-arm) delay its migration until they complete; the
+element migrates once its actions have run. A
 transfer that named one of its counters in ``.local`` and has not completed
 delays it too (this check can miss such a transfer when another contribution
 to the counter has landed). The step does not end until the delayed
@@ -11539,10 +11540,13 @@ At its ``AtSync`` the program promises:
   (transfers issued before the ``AtSync`` may still be in flight, as above).
 
 A destroy in progress aborts the migration, with a message naming the
-element. Transfers into its regions still in flight when none of their round
-has landed cannot be seen, counted or not (a put without a counter, or the
-first contributions of a round), nor can an action queued for an object on
-another PE: the program's rounds must cover them.
+element. At an owner's ``AtSync``, each round its counters receive from other
+objects must be complete, or have at least one contribution landed (for
+example one the owner made itself before ``AtSync``). A round with none
+landed and a transfer into it in flight is not seen, nor is a put without a
+counter or an action queued for an object on another PE: the owner then
+migrates, and the transfer aborts on the old PE or its contribution is lost
+(the round at the new PE never completes).
 
 **An owner whose targets other objects hold.** Its regions and counters
 migrate with it; at the new PE the runtime system sends each origin object the
