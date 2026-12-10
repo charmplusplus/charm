@@ -68,7 +68,8 @@
 // group's device time or the busiest PE's host time, whichever is larger. It
 // must stay within the tolerance of its lower bound, the larger of the device
 // bound -- max(total/groups, largest migratable load, largest non-migratable
-// load of a group) -- and the host bound, the PE bound above times the share. So
+// load of a group), over the groups with an available PE -- and the host
+// bound, the PE bound above times the share. So
 // a balance of device time that leaves one PE's host time setting the step
 // fails.
 //
@@ -595,23 +596,29 @@ class Main : public CBase_Main
     if (deviceMode)
     {
       // The step as LBLoadDim.h models it: the largest group's device time or
-      // the busiest available PE's host time.
-      const int G = numGroups;
-      std::vector<double> gB(G, 0.0), gA(G, 0.0), gF(G, 0.0);
+      // the busiest available PE's host time. A group all of whose PEs are
+      // gone receives nothing, so the bound and the step after it count only
+      // the groups with an available PE.
+      std::vector<double> gB(numGroups, 0.0), gA(numGroups, 0.0), gF(numGroups, 0.0);
+      std::vector<bool> live(numGroups, false);
       double peMaxB = 0, peMaxA = 0;
       for (int p = 0; p < P; p++)
       {
         gB[groupOf[p]] += before[p];
         gA[groupOf[p]] += after[p];
         gF[groupOf[p]] += fixed[p];
+        if (!gone(p)) live[groupOf[p]] = true;
         peMaxB = std::max(peMaxB, before[p]);
         if (!gone(p)) peMaxA = std::max(peMaxA, after[p]);
       }
+      int G = 0;
       double gTotal = 0, gMaxB = 0, gMaxA = 0, gFixedMax = 0, migMax = 0;
-      for (int g = 0; g < G; g++)
+      for (int g = 0; g < numGroups; g++)
       {
-        gTotal += gA[g];
         gMaxB = std::max(gMaxB, gB[g]);
+        if (!live[g]) continue;
+        G++;
+        gTotal += gA[g];
         gMaxA = std::max(gMaxA, gA[g]);
         gFixedMax = std::max(gFixedMax, gF[g]);
       }
