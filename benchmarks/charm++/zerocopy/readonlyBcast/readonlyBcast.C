@@ -50,7 +50,7 @@ class Main : public CBase_Main {
     end_time = CkWallTimer();
 
     bcast_time = end_time - start_time;
-    unsigned expected = isZcpy ? 1 : 0;
+    unsigned expected = (isZcpy && vec_size > 0) ? 1 : 0;  // an empty vector is packed
     if ((unsigned)numZerocopyROops != expected)
       CkAbort("readonlyBcast: %u readonlies sent as zerocopy descriptors, expected %u",
               (unsigned)numZerocopyROops, expected);

@@ -502,7 +502,7 @@ bool readonlyZcPupVector(PUP::er &p, V &vec) {
     // Checkpoints pack by value and carry no flag, keeping RO.dat's layout.
     if (p.isCheckpoint()) return false;
     bool zc = false;
-    if (!p.isUnpacking()) zc = vec.size() * sizeof(T) >= CMK_ONESIDED_RO_THRESHOLD;
+    if (!p.isUnpacking()) zc = vec.size() != 0 && vec.size() * sizeof(T) >= CMK_ONESIDED_RO_THRESHOLD;
     p | zc;
     if (p.isSizing()) readonlyZcNote(zc ? vec.size() * sizeof(T) : 0);
     if (!zc) return false;
