@@ -87,8 +87,8 @@ class CkLBArgs
   // balancing step and is bounded by the PE count, which is why it is no longer
   // the default -- but it stays reachable with +LBGreedyRefineTolerance 0.
   double _lb_greedyRefineTolerance;
-  // GreedyRefineCentralLB: while some PE is unavailable, only move the objects
-  // off the unavailable PEs (+LBEvacuateOnly).
+  // GreedyRefineCentralLB: while a migratable object is on an unavailable PE,
+  // only move the objects off the unavailable PEs (+LBEvacuateOnly).
   bool _lb_evacuateOnly;
 
  public:
