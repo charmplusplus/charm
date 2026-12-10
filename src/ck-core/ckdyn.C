@@ -3533,6 +3533,7 @@ extern "C" int CkDynRefnumBytes(void) { return (int)sizeof(CMK_REFNUM_TYPE); }
 static size_t s_roSizedLen = 0;   /* pack_readonly_size of the last sizing pass, checked as pupObj does */
 
 static void ckdynRoPup(void *pup_er) {
+  if (readonlyZcPreparing()) return;  // the readonly zerocopy prepare pass: no data here yet
   PUP::er &p = *(PUP::er *)pup_er;
   PUP::mem *mem = dynamic_cast<PUP::mem *>(&p);
   if (!p.isUnpacking()) {
