@@ -99,10 +99,11 @@ void Readonly::genDefs(XStr& str) {
     str << "(void *_impl_pup_er) {\n";
     str << "  PUP::er &_impl_p=*(PUP::er *)_impl_pup_er;\n";
     if (dims) {
-      // Setting CMK_ONESIDED_RO_DISABLE provides a compile time switch to turn off RO ZC Bcast
-      str <<"#if !CMK_ONESIDED_RO_DISABLE && CMK_ONESIDED_IMPL\n";
+      // CK_READONLY_ZC_BCAST (ckrdma.h) switches the zerocopy broadcast at compile
+      // time. A checkpoint packs the values, as it has no broadcast to serve.
+      str <<"#if CK_READONLY_ZC_BCAST\n";
       // Conditional to selectively pup ncpy buffers
-      str <<"  if(";
+      str <<"  if(!_impl_p.isCheckpoint() && ";
       dims->printValueProduct(str);
       str <<" * sizeof(";
       type->print(str);
@@ -144,15 +145,16 @@ void Readonly::genDefs(XStr& str) {
       str << "  }\n";
     } else {
       if(strcmp("vector",type->getBaseName()) == 0) {
-        // Setting CMK_ONESIDED_RO_DISABLE provides a compile time switch to turn off RO ZC Bcast
-        str <<"#if !CMK_ONESIDED_RO_DISABLE && CMK_ONESIDED_IMPL\n";
+        // CK_READONLY_ZC_BCAST (ckrdma.h) switches the zerocopy broadcast at compile
+        // time. A checkpoint packs the values, as it has no broadcast to serve.
+        str <<"#if CK_READONLY_ZC_BCAST\n";
         NamedType *nType = (NamedType *)type;
 
         // Determine if the vector is going to be using ZC bcast
         str <<"  bool vecUsesZC = false;\n";
         str <<"  if(_impl_p.isPacking() || _impl_p.isSizing()) {\n";
         // Add conditional to selectively pup ncpy buffers
-        str <<"    vecUsesZC = (" << qName() <<".size()";
+        str <<"    vecUsesZC = !_impl_p.isCheckpoint() && (" << qName() <<".size()";
         str <<" * sizeof(" << nType->getTparams() <<")";
         str <<" >= CMK_ONESIDED_RO_THRESHOLD);\n";
         str <<"  }\n";

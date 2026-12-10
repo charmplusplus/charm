@@ -1752,6 +1752,15 @@ extern UInt curROIndex;
 extern bool usedCMAForROBcastTransfer;
 extern NcpyROBcastAckInfo *roBcastAckInfo;
 
+// Sends the readonly data message to the rank 0 PE of each child node of this
+// node in _topoTree, the tree whose parents serve the gets and count the
+// completions (_roRdmaDoneHandler).
+void readonlySendToChildNodes(envelope *env) {
+  CmiSpanningTreeInfo &t = *_topoTree;
+  for (int i = 0; i < t.child_count; i++)
+    CmiSyncSend(CmiNodeFirst(t.children[i]), env->getTotalsize(), (char *)env);
+}
+
 void readonlyUpdateNumops() {
   //update numZerocopyROops
   numZerocopyROops++;
@@ -1820,8 +1829,7 @@ void readonlyGet(CkNcpyBuffer &src, CkNcpyBuffer &dest, void *refPtr) {
       if(t.child_count != 0) {  // Intermediate Node
 
         // Send a message to my child nodes
-        envelope *env = (envelope *)(refPtr);
-        CmiForwardProcBcastMsg(env->getTotalsize(), (char *)env);
+        readonlySendToChildNodes((envelope *)refPtr);
 
       } else { // Child Node
 
@@ -1862,21 +1870,16 @@ void readonlyGetCompleted(NcpyOperationInfo *ncpyOpInfo) {
   if(_topoTree == NULL) CkAbort("CkRdmaIssueRgets:: topo tree has not been calculated \n");
   CmiSpanningTreeInfo &t = *_topoTree;
 
-  // Lock not needed for SMP mode as no other thread decrements _numPendingRORdmaTransfers
-  CksvAccess(_numPendingRORdmaTransfers)--;
-
   if(t.child_count == 0) // deregister dest buffer on the child node
     deregisterDestBuffer(ncpyOpInfo);
 
-  // When all pending RO Rdma transfers are complete
-  if(CksvAccess(_numPendingRORdmaTransfers) == 0) {
+  // Atomic: on reconverse a get completes on whichever PE of the node polls
+  // the network, so two completions can run at once.
+  if(__atomic_sub_fetch(&CksvAccess(_numPendingRORdmaTransfers), 1, __ATOMIC_ACQ_REL) == 0) {
 
     if(t.child_count != 0) {  // Intermediate Node
-
-      envelope *env = (envelope *)(ncpyOpInfo->refPtr);
-
       // Send a message to my child nodes
-      CmiForwardProcBcastMsg(env->getTotalsize(), (char *)env);
+      readonlySendToChildNodes((envelope *)(ncpyOpInfo->refPtr));
 
     } else {
 

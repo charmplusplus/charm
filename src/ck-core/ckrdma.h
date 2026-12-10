@@ -436,6 +436,19 @@ struct NcpyROBcastAckInfo {
   #endif
 };
 
+// Readonly arrays and std::vectors of at least CMK_ONESIDED_RO_THRESHOLD bytes
+// are broadcast at startup by gets down _topoTree (manual: "Read-only Data").
+// On wherever the layer is one-sided; -DCK_READONLY_ZC_BCAST=0 turns it off.
+// Reconverse's CMK_ONESIDED_RO_DISABLE is not consulted.
+#ifndef CK_READONLY_ZC_BCAST
+#define CK_READONLY_ZC_BCAST CMK_ONESIDED_IMPL
+#endif
+#ifndef CMK_ONESIDED_RO_THRESHOLD
+#define CMK_ONESIDED_RO_THRESHOLD 1048576
+#endif
+
+void readonlySendToChildNodes(envelope *env);
+
 void readonlyUpdateNumops();
 
 void readonlyAllocateOnSource();

@@ -87,6 +87,9 @@ env:
   # for the destroyed groups are dropped, and an insert made before the array's
   # branch exists on a PE runs after the branch is created, once startup has
   # finished on the PE.
+  # readonly_zc: readonlies of at least 1 MiB are broadcast at startup by gets
+  # down the node spanning tree; every byte checked on every PE, small ones
+  # still in the message; 2 and 6 processes cross the network.
   TEST_DIRS: >-
     tests/charm++/megatest
     tests/charm++/simplearrayhello
@@ -145,6 +148,7 @@ env:
     tests/charm++/zerocopy/chare_post
     tests/charm++/zerocopy/zc_send_noleak
     tests/charm++/zerocopy/zc_post_noleak
+    tests/charm++/zerocopy/readonly_zc
     tests/charm++/bcast_zcpup
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority

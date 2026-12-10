@@ -721,8 +721,10 @@ void CkMemCheckPT::sendProcData()
 {
   // find out size of buffer
   size_t size;
+  // IS_CHECKPOINT, as recoverProcDataHandler unpacks with it: readonlies are
+  // then packed by value, not as zerocopy broadcast descriptors.
   {
-    PUP::sizer p;
+    PUP::sizer p(PUP::er::IS_CHECKPOINT);
     _handleProcData(p);
     size = p.size();
   }
@@ -730,7 +732,7 @@ void CkMemCheckPT::sendProcData()
   CkProcCheckPTMessage *msg = new (packSize, 0) CkProcCheckPTMessage;
   DEBUGF("[%d] CkMemCheckPT::sendProcData - size: %ld to %d\n", CkMyPe(), (CmiUInt8)size, ChkptOnPe(CkMyPe()));
   {
-    PUP::toMem p(msg->packData);
+    PUP::toMem p(msg->packData, PUP::er::IS_CHECKPOINT);
     _handleProcData(p);
   }
   msg->pe = CkMyPe();

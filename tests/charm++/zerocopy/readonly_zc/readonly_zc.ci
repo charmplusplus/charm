@@ -1,0 +1,20 @@
+mainmodule readonly_zc {
+  // At least CMK_ONESIDED_RO_THRESHOLD (1 MiB) bytes each: zerocopy broadcast.
+  readonly int bigInts[300000];
+  readonly unsigned char bigBytes[2097165];
+  readonly std::vector<double> bigVec;
+  // Below the threshold: packed into the readonly data message.
+  readonly int smallInts[1000];
+  readonly std::vector<int> smallVec;
+  readonly int answer;
+  readonly CProxy_Main mainProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry [reductiontarget] void done(int nGood);
+  };
+
+  group Checker {
+    entry Checker();
+  };
+};

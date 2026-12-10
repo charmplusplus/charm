@@ -234,6 +234,9 @@ CkpvDeclare(_CkOutStream*, _ckout);
 CkpvDeclare(_CkErrStream*, _ckerr);
 
 CkpvStaticDeclare(int,  _numInitsRecd);
+// Set once this PE has heard that its node's readonly gets are complete
+// (checkForInitDone): that news can come before the last init message.
+CkpvStaticDeclare(bool, _roZcBcastDone);
 CkpvStaticDeclare(bool,  _initdone);
 CkpvStaticDeclare(PtrQ*, _buffQ);
 CkpvStaticDeclare(PtrVec*, _bocInitVec);
@@ -1104,6 +1107,7 @@ static void _roRdmaDoneHandler(envelope *env) {
 
 void checkForInitDone(bool rdmaROCompleted) {
 
+  if (rdmaROCompleted) CkpvAccess(_roZcBcastDone) = true;
   bool noPendingRORdmaTransfers = true;
   // Ensure that there are no pending RO Rdma transfers on Rank 0 when numZerocopyROops > 0
 #if CMK_SMP
@@ -1111,7 +1115,7 @@ void checkForInitDone(bool rdmaROCompleted) {
 #else
   if(numZerocopyROops > 0)
 #endif
-    noPendingRORdmaTransfers = rdmaROCompleted;
+    noPendingRORdmaTransfers = CkpvAccess(_roZcBcastDone);
   if (_numExpectInitMsgs && CkpvAccess(_numInitsRecd) + CksvAccess(_numInitNodeMsgs) == _numExpectInitMsgs && noPendingRORdmaTransfers)
     _initDone();
 }
@@ -1356,13 +1360,16 @@ void _sendReadonlies() {
   env->setSrcPe(CkMyPe());
   CmiSetHandler(env, _initHandlerIdx);
   DEBUGF(("[%d,%.6lf] RODataMsg being sent of size %d \n",CmiMyPe(),CmiWallTimer(),env->getTotalsize()));
-  CmiSyncBroadcast(env->getTotalsize(), (char *)env);
-#if CMK_SMP
   if(numZerocopyROops > 0) {
-    // Send message to peers
+    // Each child node gets the large readonlies from this node, then forwards
+    // the message to its own children (readonlyGetCompleted).
+    readonlySendToChildNodes(env);
+#if CMK_SMP
     CmiForwardMsgToPeers(env->getTotalsize(), (char *)env);
-  }
 #endif
+  } else {
+    CmiSyncBroadcast(env->getTotalsize(), (char *)env);
+  }
   CmiFree(env);
   CpvAccess(_qd)->create(CkNumPes()-1);
   _initDone();
@@ -1452,6 +1459,7 @@ void _initCharm(int unused_argc, char **argv)
         CkpvAccess(_destroyingNodeGroup) = false;
 	CkpvInitialize(UInt, _numGroups);
 	CkpvInitialize(int, _numInitsRecd);
+	CkpvInitialize(bool, _roZcBcastDone);
 	CkpvInitialize(bool, _initdone);
 	CkpvInitialize(char**, Ck_argv); CkpvAccess(Ck_argv)=argv;
 	CkpvInitialize(MsgPool*, _msgPool);
@@ -1527,6 +1535,7 @@ void _initCharm(int unused_argc, char **argv)
 	CkpvAccess(_coreState)=new CkCoreState();
 
 	CkpvAccess(_numInitsRecd) = 0;
+	CkpvAccess(_roZcBcastDone) = false;
 	CkpvAccess(_initdone) = false;
 
 	CkpvAccess(_ckout) = new _CkOutStream();

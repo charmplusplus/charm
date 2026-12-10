@@ -23,7 +23,7 @@ class Main : public CBase_Main {
     vec_size = atoi(msg->argv[1]);
     isZcpy = false;
 
-#if !CMK_ONESIDED_RO_DISABLE && CMK_ONESIDED_IMPL
+#if CK_READONLY_ZC_BCAST
     if(vec_size >= CMK_ONESIDED_RO_THRESHOLD) {
       isZcpy = true;
       CkPrintf("[%d][%d][%d] Bcasting using Zerocopy Bcast for size:%d and threshold:%d\n", CmiMyPe(), CmiMyNode(), CmiMyRank(), vec_size, CMK_ONESIDED_RO_THRESHOLD);
