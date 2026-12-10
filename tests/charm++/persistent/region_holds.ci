@@ -13,7 +13,6 @@ mainmodule region_holds {
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void ready();
-    entry void atSync(int i, int r);
     entry void roundDone(int i, int r, int fromPe, int pe);
     entry void ownerDone(int r);
     entry void nextRound();
@@ -22,11 +21,8 @@ mainmodule region_holds {
 
   group Helper {
     entry Helper();
-    entry void take(int i, CkTarget t);
     entry void spin(double ms);
     entry void block(int r, double ms);
-    entry void putLater(int r);
-    entry void putNow(int r);
     entry void count();
   };
 

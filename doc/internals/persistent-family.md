@@ -795,10 +795,10 @@ filled round with its counter and k of N contributions landed). For a partly
 filled round the warning adds that a contribution not issued before the
 `AtSync` of the element that sends it can never arrive while the step waits:
 the step then waits forever, and the warning is the diagnostic
-(`region_errors partly_filled`). A group or chare origin is not stopped by
-the step; its contribution to a round that has begun lands before the pack,
-since the hold waits for it (`region_holds partial` uses one to stand in for
-a contribution in flight from another process).
+(`region_errors partly_filled`). `region_holds partial` makes the partly
+filled round with a put from another process issued before its sender's
+`AtSync`; under `+nordma` the put travels as one large message, which the
+step's small messages overtake.
 
 **Synchronized resume (Kale's decision Q34).** A step is resumed on every PE
 together under `+LBSyncResume`, and also, without the flag, whenever some PE

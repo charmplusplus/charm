@@ -22,19 +22,19 @@
  *            with messages at the default priority for -delay MS (default
  *            200), so the step's decision comes first: the migration is held
  *            until the queued action has run.
- *   partial  Each element owns a region of its own memory with two pieces of
- *            4 KB and a counter C of 2. It puts into piece 0 through a target
- *            of C made for itself (one contribution, at once), then calls
- *            AtSync: the round is partly filled. Once every element has
- *            called AtSync, the main chare tells the branches of Helper to
- *            put into piece 1 after -delay MS, each through the target
- *            element i made for the branch on PE (i + 1) % P. The helper's
- *            put stands in for a contribution issued before the step and
- *            still in flight from another process, which this machine's
- *            transport completes before a step's decision arrives; it lands
- *            before the owner's pack because the owner's round has begun
- *            and the hold waits for it. The migration is held until the
- *            round fires and its action has run.
+ *   partial  Each element owns a region of its own memory with a piece of 4
+ *            KB and a piece of -bytes B, and a counter C of 2. It puts into
+ *            the first piece through a target of C made for itself, and the
+ *            element P / 2 indices further on (P / 2 PEs away, in the other
+ *            process with two processes; RotateLB keeps the distance) puts B
+ *            bytes into the second, before both call AtSync: every
+ *            contribution is issued before its sender's AtSync. With two
+ *            processes, run it with +nordma: each such put then travels as
+ *            one B-byte message, which the step's small messages overtake,
+ *            so some owners' rounds are still partly filled when the
+ *            decision reaches their PEs, and their migration is held until
+ *            the put's message lands and the round's action has run. In one
+ *            process the puts complete in CkPut and nothing is held.
  *   inflight The owner is the branch of group Own on the last PE (it never
  *            migrates), with a region of N pieces of -bytes B and a counter
  *            of N. Each element puts B bytes into its piece and calls AtSync
@@ -51,20 +51,22 @@
  * action checks its pieces' bytes; in inflight the owner checks every piece.
  * At the end the PEs' step-hold counts are summed: every hold raised was
  * released, and, with an element migrated, a hold of the mode's cause was
- * raised (inflight: with two processes or more), unless -mayhold is given:
+ * raised (partial and inflight: with two processes or more), unless -mayhold
+ * is given:
  * DistributedLB ends its gossip at quiescence, which waits for the queued
  * action, the partly filled round and the put in flight (each is counted for
  * quiescence detection), so its decision comes after the cause cleared; and
  * +randomized_msgq does not respect priorities, so a queued action may run
- * before the step's decision; and in inflight a central balancer's decision
+ * before the step's decision; in inflight a central balancer's decision
  * (GreedyRefineCentralLB, often TreeLB's) reaches the PEs only after the
- * last process stops spinning, by when the puts have completed.
+ * last process stops spinning, by when the puts have completed; and in
+ * partial whether a put's message is overtaken depends on the balancer's
+ * message pattern (RotateLB's is checked).
  * A 60 s watchdog aborts.
  */
 #include "region_holds.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere
 #include <cstring>
-#include <map>
 #include <vector>
 
 /*readonly*/ CProxy_Main mainProxy;
@@ -103,7 +105,7 @@ static void watchdog(void*, double) {
 }
 
 class Main : public CBase_Main {
-  int round = 0, readyN = 0, atSyncN = 0, doneN = 0, moves = 0;
+  int round = 0, readyN = 0, doneN = 0, moves = 0;
   bool ownerRan = false;
 
 public:
@@ -152,15 +154,10 @@ public:
   }
   void startRound(int r) {
     round = r;
-    atSyncN = doneN = 0;
+    doneN = 0;
     ownerRan = false;
     if (mode == QUEUED) helpers.spin(delayMs);
     hProxy.go(r);
-  }
-  // partial: the second contribution of each round, after every AtSync
-  void atSync(int i, int r) {
-    if (r != round) CkAbort("region_holds: element %d at round %d during round %d\n", i, r, round);
-    if (++atSyncN == nElts) helpers.putLater(r);
   }
   void ownerDone(int r) {
     if (r != round || ownerRan) CkAbort("region_holds: the owner's action of round %d during round %d\n", r, round);
@@ -196,7 +193,7 @@ public:
       if (!anyLb && moves != nElts * (rounds - 1))
         CkAbort("region_holds: %s: %d migrations, expected %d\n", modeNames[mode], moves, nElts * (rounds - 1));
       const unsigned long long mine = mode == INFLIGHT ? c[0] : mode == PARTIAL ? c[3] : c[1];
-      if (mine == 0 && !mayHold && (mode != INFLIGHT || CkNumNodes() > 1))
+      if (mine == 0 && !mayHold && (mode == QUEUED || CkNumNodes() > 1))
         CkAbort("region_holds: %s: no hold of the mode's cause was raised\n", modeNames[mode]);
     }
     delete m;
@@ -205,47 +202,23 @@ public:
   }
 };
 
-struct PutLater {
-  int pe, r;
-};
-static void putLaterFn(void* arg, double) {
-  PutLater* p = (PutLater*)arg;
-  helpers[p->pe].putNow(p->r);
-  delete p;
-}
-
 class Helper : public CBase_Helper {
-  std::map<int, CkTarget> tgts;  // partial: element index -> target of its piece 1
-  std::map<int, std::vector<char>> srcs;
   double spinEnd = 0;
   int blocked = 0;
 
 public:
   Helper() {}
-  void take(int i, CkTarget t) {
-    tgts[i] = t;
-    srcs[i].assign(B, 0);
-    mainProxy.ready();
-  }
   // messages at the default priority, ahead of a queued action (priority 1000)
   void spin(double ms) {
     if (ms > 0) spinEnd = CkWallTimer() + ms / 1000.0;
     if (CkWallTimer() < spinEnd) thisProxy[CkMyPe()].spin(0);
   }
-  // partial, inflight: this process makes no progress for ms, once per round
+  // inflight: this process makes no progress for ms, once per round
   void block(int r, double ms) {
     if (r == blocked) return;
     blocked = r;
     const double end = CkWallTimer() + ms / 1000.0;
     while (CkWallTimer() < end) {
-    }
-  }
-  void putLater(int r) { CcdCallFnAfter(putLaterFn, new PutLater{CkMyPe(), r}, delayMs); }
-  void putNow(int r) {
-    for (auto& kv : tgts) {
-      std::vector<char>& s = srcs[kv.first];
-      fill(s.data(), B, 1000 + kv.first, r);
-      CkPut(kv.second, s.data(), B);
     }
   }
   void count() {
@@ -284,10 +257,13 @@ class H : public CBase_H {
   std::vector<char> buf, src;
   CkRegion reg;
   CkCounter Q, C;
-  CkTarget tQ, tSelf, t;  // t: inflight, the owner's piece
+  CkTarget tQ, tSelf, t;  // t: inflight, the owner's piece; partial, the second piece of fills()
   int round = 0, fromPe = -1, resumed = 0, qRound = 0, cRound = 0, reported = 0;
 
   CkCallback cbOf(int ep) const { return CkCallback(ep, thisProxy[thisIndex]); }
+  // partial: P / 2 PEs away; the element whose second piece this one fills
+  static int half() { return CkNumPes() / 2 > 0 ? CkNumPes() / 2 : 1; }
+  int fills() const { return (thisIndex + nElts - half()) % nElts; }
   bool actionsRan() const {
     if (mode == QUEUED) return qRound == round;
     if (mode == PARTIAL) return cRound == round;
@@ -304,16 +280,17 @@ public:
     usesAtSync = true;
     if (anyLb) usesAutoMeasure = false;  // the load is UserSetLBLoad's
     if (mode == INFLIGHT) return;        // the owner sends the target (take)
-    buf.assign(2 * B, 0);
+    const size_t second = mode == PARTIAL ? (size_t)bigBytes : B;
+    buf.assign(B + second, 0);
     src.assign(B, 0);
-    reg = CkRegion(buf.data(), 2 * B);
+    reg = CkRegion(buf.data(), buf.size());
     reg.addPiece(0, B);
-    reg.addPiece(B, B);
+    reg.addPiece(B, second);
     if (mode == PARTIAL) {
       C = CkCounter(2, cbOf(CkIndex_H::cAction(NULL)));
       tSelf = reg.target(0, C, thisProxy[thisIndex]);
-      const int pe = (thisIndex + 1) % CkNumPes();
-      helpers[pe].take(thisIndex, reg.target(1, C, helpers[pe]));  // the helper reports ready
+      const int o = (thisIndex + half()) % nElts;  // the element that fills the second piece
+      thisProxy[o].take(reg.target(1, C, thisProxy[o]));  // it reports ready
       return;
     }
     CkEntryOptions low;
@@ -342,7 +319,7 @@ public:
     // src is scratch: the source of a put that may be in flight at the step,
     // which the step's hold keeps until the put completes
     if (p.isUnpacking()) {
-      src.assign(mode == INFLIGHT ? 0 : B, 0);
+      src.assign(mode == QUEUED ? B : 0, 0);
       reg.reopen(buf.data());
     }
   }
@@ -370,9 +347,12 @@ public:
       fill(src.data(), B, thisIndex, r);
       CkPut(tQ, src.data(), B);  // the round fires; its action is queued behind the step
     } else if (mode == PARTIAL) {
+      src.assign(B, 0);
       fill(src.data(), B, thisIndex, r);
       CkPut(tSelf, src.data(), B);  // one of the round's two contributions, at once
-      mainProxy.atSync(thisIndex, r);
+      src.assign(bigBytes, 0);
+      fill(src.data(), bigBytes, 1000 + fills(), r);
+      CkPut(t, src.data(), bigBytes);  // the other's second contribution, from another process
     } else {
       src.assign(bigBytes, 0);
       fill(src.data(), bigBytes, thisIndex, r);
@@ -404,7 +384,7 @@ public:
     delete m;
     if (r != round) CkAbort("region_holds: element %d: C's round %d in round %d\n", thisIndex, r, round);
     check(buf.data(), B, thisIndex, r, "the first piece");
-    check(buf.data() + B, B, 1000 + thisIndex, r, "the second piece");
+    check(buf.data() + B, bigBytes, 1000 + thisIndex, r, "the second piece");
     cRound = r;
     C.rearm(2);
     maybeDone();
