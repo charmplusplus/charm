@@ -267,6 +267,7 @@ public:
   int lb_batch;
   int lb_nbatches;
   int lb_batch_pe;
+  bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
   // Arrivals the balancer holds its barrier for, and arrivals it does not,
   // per PE in the span.
   int *numMigratesPerPe;
@@ -281,6 +282,7 @@ public:
     lb_batch = 0;
     lb_nbatches = 1;
     lb_batch_pe = 0;
+    sync_resume = false;
   }
 };
 
@@ -307,10 +309,11 @@ public:
   int lb_batch;
   int lb_nbatches;
   int lb_batch_pe;
+  bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
 
 public:
   LBMigrateMsg(): level(0), n_moves(0), next_lb(0), lb_batch(0), lb_nbatches(1),
-                  lb_batch_pe(0) {}
+                  lb_batch_pe(0), sync_resume(false) {}
   void pup(PUP::er &p) {
     int i;
     p | level;

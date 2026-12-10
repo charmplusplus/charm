@@ -437,6 +437,8 @@ void CentralLB::BuildStatsMsg()
     msg->next_lb = LBManagerObj()->new_lbbalancer();
   }
 
+  msg->sync_resume = LBManager::stepSyncBit();
+
   CmiAssert(statsMsg == NULL);
   statsMsg = msg;
 #endif
@@ -629,6 +631,7 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
 	
     if (!m->avail_vector.empty()) {
       LBManagerObj()->set_avail_vector(m->avail_vector, m->next_lb);
+      statsAvailVector = m->avail_vector;
     }
 
     if (statsMsgsList[pe] != 0) {
@@ -636,6 +639,8 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
 	     pe);
     } else {
       statsMsgsList[pe] = m;
+      if (stats_msg_count == 0) statsSyncResume = false;
+      statsSyncResume |= m->sync_resume;
 #if USE_REDUCTION
       depositData(m);
 #else
@@ -748,9 +753,13 @@ void CentralLB::LoadBalance()
   // if we are in simulation mode read data
   if (LBSimulation::doSimulation) simulationRead();
 
-  const char *availVector = lbmgr->availVector();
+  // The availability vector from the decision PE's statistics of this step
+  // (set_avail_vector keeps every copy at least CkNumPes() long).
+  const char *availVector =
+      statsAvailVector.empty() ? lbmgr->availVector() : statsAvailVector.data();
   for(proc = 0; proc < clients; proc++)
       statsData->procs[proc].available = (bool)availVector[proc];
+  statsAvailVector.clear();
 
 
   removeCommDataOfDeletedObjs(statsData);
@@ -973,6 +982,7 @@ void CentralLB::sendDecision(LBMigrateMsg* migrateMsg)
 #else
   const bool scatter = _lb_args.lbPeerDecision();
 #endif
+  migrateMsg->sync_resume = statsSyncResume;
   if (scatter)
     InitiateScatter(migrateMsg);
   else
@@ -1031,6 +1041,7 @@ void CentralLB::InitiateScatter(LBMigrateMsg *msg) {
   leftMsg->lb_batch = rightMsg->lb_batch = msg->lb_batch;
   leftMsg->lb_nbatches = rightMsg->lb_nbatches = msg->lb_nbatches;
   leftMsg->lb_batch_pe = rightMsg->lb_batch_pe = msg->lb_batch_pe;
+  leftMsg->sync_resume = rightMsg->sync_resume = msg->sync_resume;
 
   int *migrateTally = new int[CkNumPes()];
   memset(migrateTally, 0, CkNumPes() * sizeof(int));
@@ -1095,6 +1106,7 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
         msgCopy->lb_batch = msg->lb_batch;
         msgCopy->lb_nbatches = msg->lb_nbatches;
         msgCopy->lb_batch_pe = msg->lb_batch_pe;
+        msgCopy->sync_resume = msg->sync_resume;
         msgCopy->numMigrates = msg->numMigrates;
         msgCopy->next_lb = msg->next_lb;
         memcpy(msgCopy->numMigratesPerPe, msg->numMigratesPerPe,
@@ -1122,6 +1134,7 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
       rightMsg->lb_batch = leftMsg->lb_batch;
       rightMsg->lb_nbatches = leftMsg->lb_nbatches;
       rightMsg->lb_batch_pe = leftMsg->lb_batch_pe;
+      rightMsg->sync_resume = leftMsg->sync_resume;
       leftMsg->numMigrates = 0;
       leftMsg->lastPeInSpan = middlePe - 1;
       for (int i = 0; i < numMigrates; i++) {
@@ -1268,6 +1281,7 @@ void CentralLB::ReceiveMigration(LBScatterMsg *m) {
   }
   storedMigrateMsg = NULL;
   storedScatterMsg = m;
+  if (m->sync_resume) lbmgr->setStepSyncResume();
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
 #endif
@@ -1285,6 +1299,7 @@ void CentralLB::ReceiveMigration(LBMigrateMsg *m)
     stats_msg_count=0;
   }
   storedMigrateMsg = m;
+  if (m->sync_resume) lbmgr->setStepSyncResume();
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
 #endif
@@ -1499,7 +1514,7 @@ void CentralLB::MigrationDoneImpl (int balancing)
 
   LoadbalanceDone(balancing);        // callback
   // if sync resume invoke a barrier
-  if (balancing && _lb_args.syncResume()) {
+  if (lbmgr->takeSyncResume(balancing)) {
     contribute(CkCallback(CkReductionTarget(CentralLB, ResumeClients),
                 thisProxy));
   }
@@ -1806,6 +1821,7 @@ LBMigrateMsg * CentralLB::extractMigrateMsg(LBMigrateMsg *m, int p)
   msg->n_moves = nmoves;
   msg->level = m->level;
   msg->next_lb = m->next_lb;
+  msg->sync_resume = m->sync_resume;
   for (i=0,nmoves=0; i<m->n_moves; i++) {
     MigrateInfo* item = (MigrateInfo*) &m->moves[i];
     if (item->from_pe == p || item->to_pe == p) {
@@ -2116,6 +2132,7 @@ void CLBStatsMsg::pup(PUP::er &p) {
   p|avail_vector;
 
   p(next_lb);
+  p|sync_resume;
 }
 
 // CkMarshalledCLBStatsMessage is used in the marshalled parameter in

@@ -12,7 +12,7 @@
  */
 #include "ckdyntest.decl.h"
 #include "cbinding.h"
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 #include "hapi.h"
 #endif
 #include <atomic>
@@ -427,7 +427,7 @@ static int64_t pingZAck(Obj *o, const CkDynMsgView *) { o->s.counter++; zMaybeRe
  * dCheck(ptr, len), which runs after the delivery's memory was released and
  * checks that the pool hands out the same block again. Element 0 reports
  * after its done function, the data check and the pool check (zAck). */
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 static const int DSLOT = 1;
 
 static void dDoneFn(void *arg) {
@@ -1729,7 +1729,7 @@ public:
      last element (another PE when there is more than one) and to element 1
      (element 0's PE). See dStart. */
   void runDevice(const std::string &s) {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
     uint32_t f = cbNewFuture([this, s](const CkDynMsgView *v) {
       CkPrintf("  %s: 16 MB device to device, checked on the host, pool block freed (%.3f ms)\n", s.c_str(), cbF64(v, 1) * 1e3);
       pass(s);
@@ -1746,7 +1746,7 @@ public:
      element (another PE when there is more than one) and element 1 (element
      0's PE). See pStart. */
   void runDevPersist(const std::string &s) {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
     uint32_t f = cbNewFuture([this, s](const CkDynMsgView *v) {
       static const char *modes[3] = { "copy in one process", "IPC", "RDMA" };
       int64_t mode = cbI64(v, 0);
@@ -1766,7 +1766,7 @@ public:
   /* hapi: a host-device-host copy on a stream; CkDynHapiAddCallback sends to
      a future when the stream reaches the call, and the copy must be complete. */
   void runHapi() {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
     const size_t n = 1 << 20;
     double *h = new double[n], *back = new double[n];
     for (size_t i = 0; i < n; i++) { h[i] = 0.5 * (double)i; back[i] = -1; }

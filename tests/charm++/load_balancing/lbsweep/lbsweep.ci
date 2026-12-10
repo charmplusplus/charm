@@ -7,6 +7,7 @@ mainmodule lbsweep {
   readonly int nonmigEvery;
   readonly int manualLB;
   readonly int leavePe;
+  readonly int availLen;
   readonly int loadScaleExp;
   readonly double spinSec;
   readonly int deviceMode;
@@ -19,6 +20,12 @@ mainmodule lbsweep {
     entry [reductiontarget] void stepDone(int n, double v[n]);
     entry [reductiontarget] void readyForLB();
     entry [reductiontarget] void deviceKeys(int n, unsigned long long k[n]);
+    entry [reductiontarget] void availSet();
+  };
+
+  group Avail {
+    entry Avail();
+    entry void leave(int pe);
   };
 
   group DeviceKey {

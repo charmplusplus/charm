@@ -5,7 +5,19 @@ class CkMigratable : public Chare {
 protected:
 private:
   int thisChareType;//My chare type
+  // MetaBalancer's sample count. On the wall-time path: this element's AtSync
+  // calls since its last step, minus one (-1 before the first); pupped on
+  // migration, so an element keeps its count on its new PE
+  // (doc/internals/async-lb.md, "MetaBalancer: where an element starts").
   int atsync_iteration;
+  // Wall-time MetaBalancer, set on a migration arrival: metaLBArrivalEpoch is
+  // the resume epoch it arrived in (its samples of indices the PE closed
+  // without it are dropped in that epoch); metaLBAhead, that it arrived from a
+  // PE that had resumed a step this PE has not, so it is credited here at
+  // this PE's resume of that step. Neither is pupped.
+  int metaLBArrivalEpoch;
+  bool metaLBAhead;
+  bool metaLBAheadStopped;  // stopped while ahead, at the credit's limit; pupped
   double prev_load;
   enum state : uint8_t {
     OFF,
@@ -22,6 +34,9 @@ private:
   // element migrated by the very step it waits on notice, on arrival, that its
   // destination has already resumed. All three are pupped across migration.
   bool lbStepPending;
+  // The step was joined with a blocking AtSync (waitForMigration): read by
+  // CkLocMgr::migratesAtSyncStep, before the step migrates the element.
+  bool lbJoinWaited;
   bool waitParked;
   int lbWaitEpoch;
   // The resume epoch at which this element's last step ended (it was handed
@@ -45,14 +60,11 @@ private:
   // counter. lbStepBlocked: AtSyncStart stopped the element at the tentative
   // floor while the count was being agreed; released by recvLBPeriod, which
   // joins it with lbStepBlockedWait, the waitForMigration of that AtSyncStart.
-  // metaLBStreamJoinedPe: the PE whose sample stream this element has joined,
-  // or -1; an element that arrives on another PE joins that PE's stream at
-  // its next sample. All but the last are pupped.
+  // All are pupped.
   int lbStepSeen;
   int lbIterNo;
   bool lbStepBlocked;
   int lbStepBlockedWait;
-  int metaLBStreamJoinedPe;
 protected:
   bool usesAtSync;//You must set this in the constructor to use AtSync().
   bool usesAutoMeasure; //You must set this to use auto lb instrumentation.
@@ -92,6 +104,11 @@ public:
   void recvLBPeriod(void *data);
   void metaLBCallLB();
   void clearMetaLBData(void);
+#if CMK_LBDB_ON
+private:
+  void metaLBJoinOnUnpack(bool migrated);
+public:
+#endif
 
   //used for out-of-core emulation
   virtual void ckJustRestored(void); /*default is empty*/
@@ -106,6 +123,9 @@ public:
 	  {return myRec->invokeEntry(this,msg,epIdx,doFree);}
 
 protected:
+  /// MetaBalancer's sample count of this element (see atsync_iteration).
+  int metaLBSampleCount() const { return atsync_iteration; }
+
   /// A more verbose form of abort
   CMK_NORETURN
 #if defined __GNUC__ || defined __clang__
@@ -172,6 +192,8 @@ public:
   // including a step it was joined into by the runtime after AtSyncStart
   // returned Blocked: the application cannot see that join itself.
   bool AtSyncStepInFlight() const { return lbStepPending; }
+  // That step was joined with a blocking AtSync (CkLocMgr::migratesAtSyncStep).
+  bool AtSyncStepJoinWaited() const { return lbJoinWaited; }
 
   // This element is in a load balancing step, or stopped waiting for one to
   // be agreed: state a disk checkpoint does not save, so one waits until no

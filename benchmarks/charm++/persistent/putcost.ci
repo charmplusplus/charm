@@ -1,0 +1,18 @@
+mainmodule putcost {
+  readonly CProxy_Main mainProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void done();
+  };
+
+  group Bench {
+    entry Bench(int n, int reps, int bytes, int originPe);
+    entry void setup();
+    entry void take(CkTarget t, int n, char ct[n]);
+    entry void ckFired(CkDataMsg *m);
+    entry void blockDone(int kind);
+    entry void finish();
+    entry void destroyed();
+  };
+};

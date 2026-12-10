@@ -6,6 +6,7 @@ mainmodule region_teardown {
     entry Main(CkArgMsg *m);
     entry void event();
     entry void quiet();
+    entry void heldReport(int held);
   };
 
   array [1D] Origin {
@@ -19,6 +20,7 @@ mainmodule region_teardown {
     entry void issued();
     entry void action(CkDataMsg *m);
     entry void destroyed();
+    entry void localDestroyed();
     entry void getDone();
     entry void phase2();
     entry void go();
@@ -27,12 +29,5 @@ mainmodule region_teardown {
     entry void destroyLater();
     entry void cycle();
     entry void wantTarget();
-    entry void killOdd();
-    entry void takeDiscard(int owner, CkTarget t);
-    entry [threaded] void takeThreaded(int owner, CkTarget t);
-    entry void takeSdag(int owner, CkTarget t);
-    entry void waitSdag() {
-      when takeSdag(int owner, CkTarget t) serial { }
-    };
   };
 };

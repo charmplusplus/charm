@@ -10,6 +10,7 @@
 #include <atomic>
 #include <vector>
 #include <cstring>
+#include <dlfcn.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -3187,6 +3188,69 @@ uint64_t hapiMyDevice() {
   return (static_cast<uint64_t>(physical_node_id) << 32) | my_device;
 }
 
+bool hapiAllocationBase(const void* ptr, uintptr_t* base) {
+#if CMK_HIP
+  void* b = nullptr; size_t sz = 0;
+  if (hipMemGetAddressRange(&b, &sz, (void*)ptr) != hipSuccess) { (void)hipGetLastError(); return false; }
+  *base = (uintptr_t)b;
+  return true;
+#else
+  // The driver call, looked up so that libcuda need not be on the link line.
+  // A local static: PEs of a process may open their first endpoints at once.
+  typedef int (*RangeFn)(unsigned long long*, size_t*, unsigned long long);
+  static const RangeFn fn = []() {
+    void* s = dlsym(RTLD_DEFAULT, "cuMemGetAddressRange_v2");
+    if (!s) {
+      void* lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_NOLOAD);
+      if (!lib) lib = dlopen("libcuda.so.1", RTLD_NOW);
+      if (lib) s = dlsym(lib, "cuMemGetAddressRange_v2");
+    }
+    return (RangeFn)s;
+  }();
+  if (!fn) return false;
+  unsigned long long b = 0; size_t sz = 0;
+  if (fn(&b, &sz, (unsigned long long)(uintptr_t)ptr) != 0) return false;
+  *base = (uintptr_t)b;
+  return true;
+#endif
+}
+
+int hapiPointerDevice(const void* ptr) {
+#if CMK_HIP
+  hipPointerAttribute_t a;
+  if (hipPointerGetAttributes(&a, ptr) != hipSuccess) { (void)hipGetLastError(); return -1; }
+  return (a.type == hipMemoryTypeDevice || a.type == hipMemoryTypeManaged || a.isManaged) ? a.device : -1;
+#else
+  cudaPointerAttributes a;
+  if (cudaPointerGetAttributes(&a, ptr) != cudaSuccess) { (void)cudaGetLastError(); return -1; }
+  return (a.type == cudaMemoryTypeDevice || a.type == cudaMemoryTypeManaged) ? a.device : -1;
+#endif
+}
+
+hapiError_t hapiMemcpyBatchAsync(void** dsts, const void** srcs, size_t* sizes, size_t n,
+                                 hapiStream_t stream) {
+#if CMK_CUDA && defined(CUDART_VERSION) && CUDART_VERSION >= 12080
+  // The batch call refuses the legacy stream, and stream 0 is per-thread in
+  // this file (top of file), which does not wait for the caller's other
+  // streams: the caller copies a stream-0 batch one by one, on the legacy stream.
+  if (stream == 0) return hapiErrorNotSupported;
+  cudaMemcpyAttributes attr{};
+  attr.srcAccessOrder = cudaMemcpySrcAccessOrderStream;
+  size_t attr_idx = 0;
+#if CUDART_VERSION >= 13000
+  hapiError_t e = cudaMemcpyBatchAsync(dsts, srcs, sizes, n, &attr, &attr_idx, 1, stream);
+#else
+  size_t fail_idx = 0;
+  hapiError_t e = cudaMemcpyBatchAsync(dsts, srcs, sizes, n, &attr, &attr_idx, 1, &fail_idx, stream);
+#endif
+  if (e != hapiSuccess) (void)hapiGetLastError();
+  return e;
+#else
+  (void)dsts; (void)srcs; (void)sizes; (void)n; (void)stream;
+  return hapiErrorNotSupported;
+#endif
+}
+
 uint64_t hapiMyDeviceKey() {
   // By UUID, not by index: under a per-process binding (CUDA_VISIBLE_DEVICES,
   // or Slurm's --gpus-per-task) every process sees its own device as device 0.
@@ -3249,7 +3313,7 @@ void hapiReclaimCommBlocks(DeviceManager* dm, bool all_pes) {
     // the flag only after the copy has finished, because an event recorded by
     // another process reports complete too early there.
     if (!__atomic_load_n(&shared[i].dst_flag, __ATOMIC_ACQUIRE)) continue;
-#if CMK_HIP
+#if !HAPI_HAS_IPC_EVENT_ORDERING
     if (true) {
 #else
     if (hapiEventQuery(info.dst_event_pool[i]) == hapiSuccess) {
