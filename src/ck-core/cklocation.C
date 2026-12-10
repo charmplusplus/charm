@@ -4906,6 +4906,7 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
           reported = true;
           ckSafePointDrops++;
           rec->dropOrderedMove("no device memory for its staging copy");
+          if (rec->persistent != nullptr) CkPersistentMigrationDropped(rec);
           CkDeviceChannelsMigrationDropped(rec);  // its channels closed for this move
           // A move that waited for channel work was skipped by this PE's
           // resume (orderedMoveWaiting); if that resume has run, nothing else

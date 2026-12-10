@@ -735,11 +735,12 @@ in progress still aborts, in `packOwner`), in this order:
      (`CmiCounterActionPending`; the counter's message is queued);
    - `Queued`: an action `ckCounterFired` queued at the counter's priority
      (`queued` above 0);
-   - `Contributions`, or `Transfers` when no origin has reported any
-     (`expected` 0): fewer contributions landed (`CmiCounterLanded`) than
-     the origins reported, in count replies and in earlier destroys' detach
-     replies, plus its `.local` transfers (`counterLanded`: `expected +
-     localIssued`; the `.local` part is inexact, Limits).
+   - `Contributions`: fewer contributions landed (`CmiCounterLanded`) than
+     are owed (`counterLanded`: `expected`, what the origins reported in
+     count replies and in earlier destroys' detach replies, plus
+     `localIssued`, the `.local` completions; the `.local` part is inexact,
+     Limits). One cause and one warning, with the landed and owed counts and
+     the two parts.
 3. Then, once the owner has asked its origins for their counts
    (`countsCause`; `requestCounts`, below):
    - `Counts`: a reply to the request has not come (`countsWaiting`);
@@ -767,27 +768,78 @@ answers (`handleCountRequest`) with each entry's `issued`, the count `CkPut`
 and `CkSignal` keep of transfers Converse counts (`countIt`), and resets it to
 0, as a destroy's detach does (`endEntry`); the reply is sent as a detach
 reply is (`sendCounts`), with the owner's epoch in `token`.
-The reply waits while a transfer through an asked entry's attachment is in
-flight (`CmiAttachmentInFlight`; a get from another process counts until its
-data is in place): `handleCountRequest` marks the entries not ready at once,
-keeps the request in the record (`countReplies`, raw header and keys; the
-record is not freed meanwhile) and puts the record on the PE's
-`countReplyWait` list; `stepHoldPoll` (which then runs while that list is not
-empty) answers it once the count is 0 (`flushCountReplies`, counted in
-`repliesDeferred`), and so do the origin's pack (`CkPersistentPack`, where
-nothing is in flight) and its deletion. The counts are read at the reply
-(`replyCounts`). The owner, held on `Counts` until every reply comes, is
-therefore not packed while a get reads its memory, which no count at the
-owner shows (`region_holds halo -nocounter -get`: 2 processes, `+nordma`
-keeps gets in flight at the request). `handleCountReply` adds the counts per counter, or per region for puts
+`handleCountRequest` also detaches the handle of every asked entry that is
+attached (`takeHandle`; the entry attaches again at its next use, with the
+access it has then), and replies as `handleDetach` does (`detachAndReply`,
+shared by the two): when no transfer through those handles is in flight
+(`CmiAttachmentInFlight`, read before the detach) it detaches them with no
+callback and replies at once; otherwise it adds the count to
+`detachInFlight` (which `heldBy` reads, so the origin is not packed under
+it), counts a pending callback for quiescence detection, and detaches them
+with `CmiDetachTargets` and a callback, `detachDone`, which sends the reply
+(`DetachCtx`: the op, the owner's PE, record and epoch, the counts) once
+the owner's PE has applied this process's detach notice, and counts
+`repliesDeferred`. Converse sends that notice only after the transfers in
+flight through the detached attachments have completed locally (a get from
+another process counts until its data is in place), so the owner, held on
+`Counts` until every reply comes, is not packed while a get reads its
+memory, which no count at the owner shows (`region_holds halo -nocounter
+-get`: 2 processes; a test hook, `CkPersistentCountRequestHookForTest`,
+issues a get as the request arrives, so every reply waits, counted
+exactly under `+nordma` with `-deferred`).
+
+The notice covers the whole process: Converse sends one per region (or
+counter) once the process's last attachment to it is detached, so the
+callback waits for every attachment of the process to that region. The
+wait therefore relies on every origin being asked in a job of several
+processes, as `requestCounts` does: an origin in the same process that was
+not asked would keep its attachment and the reply would wait for its next
+detach. This rules out skipping same-process array element origins (the
+owner cannot tell where an element is anyway, Cost below).
+
+`handleCountReply` adds the counts per counter, or per region for puts
 without a counter (`applyCounts`, to `expected` and `expectedUncounted`, as
-for a destroy), counts `countsReported`, and rechecks the hold. Since the
-origin's count restarted, a reply is never dropped while its owner is
-unpacked: it is matched by incarnation and epoch (a record found by
-incarnation with another epoch has migrated since, and its counters start
-again). When the last reply leaves a `Contributions` hold, `stepHoldSoon`
-schedules one recheck at the first poll interval and restarts the poll's
-back-off: the landing of what is reported calls nothing here.
+for a destroy), and, for a reply that answers a request (`countsWaiting`),
+counts `countsReported`; the last one calls `countsIn`, which rechecks the
+hold and starts the destroys that waited (below). Since the origin's count
+restarted, a reply is never dropped while its owner is unpacked: it is
+matched by incarnation and epoch (a record found by incarnation with another
+epoch has migrated since, and its counters start again). When the last
+reply leaves a `Contributions` hold, `stepHoldSoon` schedules one recheck at
+the first poll interval and restarts the poll's back-off: the landing of
+what is reported calls nothing here.
+
+At the pack, `packOwner` counts, for an owner that asked, whether every
+counter's landed count equals `expected + localIssued` and every region's
+`CmiRegionLandedUncounted` equals `expectedUncounted` (`packsExact`), and
+whether any is above (`packsOver`): `region_ready` (every tier) and
+`region_holds halo` (two processes) check that every pack is exact.
+
+**Ordering around the request.** A destroy started while a count request is
+unanswered (`countsWaiting` not empty; the owner was deleted while its
+migration was held, with its array) keeps its detaches, as one started
+while access updates are unacknowledged does (`detachesWait`,
+`deferredDestroys`), and sends them from `countsIn`: a detach and a request
+from one owner can reach an origin in either order, and a request handled
+after the detach would make, in a group or chare origin, an entry that no
+update ever makes ready. An array destroyed whole while an owner waits for
+its elements' replies: `CkPersistentArrayGone` takes them out of
+`countsWaiting` and calls `countsIn` when it empties. Its elements' counts
+not yet reported (`CkPersistentElementDeleted`, entries of other owners
+with `issued` above 0) go to each owner as a count reply that answers no
+request, applied while the owner's epoch is the entries': a later step or
+destroy of that owner then waits for them. The owner's `CkPersistentArrayGone`
+and that message are not ordered, so a held migration may be released
+before they arrive; they are not waited for.
+
+A step migration dropped without a pack after the request (under CMK_GPU,
+no device memory for the staging copy, `emigrate` calling
+`CkPersistentMigrationDropped`) clears `countsAsked` and sends each asked
+origin an `OpCountCancel` with the same keys and epoch; `handleCountCancel`
+clears `awaitUpdate` on the entries the request marked and sends their
+`whenReady` callbacks. Every reply had come (the migration had no hold), so
+no request is still on its way. The Converse objects stay, so the counts
+already applied stay valid, and the next step asks again.
 
 The two sides count the same thing: `CmiCounterLanded` and
 `CmiRegionLandedUncounted` count from the Converse object's creation, at the
@@ -854,16 +906,23 @@ the owner's targets are then not ready, and puts from a group branch or a
 chare (`-chare`) in every round across steps; in each step round every put
 waits for `whenReady` (counted exactly), `-split` makes the owner migrate
 with its round partly filled, and `-late` makes the origin's entry at the
-request.
+request. A callback that finds its target not ready again calls `whenReady`
+again; the test counts these and allows them only with `-split`, at most
+one per migration. In builds with error checking, `whenReady` aborts for a
+target whose origin is an array element, which the step stops (the manual
+says it needs none; `region_errors when_ready_element`).
 
 **ReadyMigrate (Kale's decision Q63, 2026-12-10).** An element of a location
 record that owns live regions or counters with other origins does not call
 `ReadyMigrate(false)` between a blocking `AtSync` and its `ResumeFromSync`:
 `CkMigratable::ReadyMigrate` calls `CkPersistentReadyMigrateOff`, which
 aborts naming the owner (`region_errors ready_migrate_off`). A migration
-left at the element's next safe point would leave the owner's request asked
-(`countsAsked`) and its group and chare origins' targets not ready until a
-later update.
+left at the element's next safe point would be made outside the step, which
+aborts, and would leave the owner's request asked (`countsAsked`) and its
+group and chare origins' targets not ready until a later update. The abort
+says to keep the window open from `AtSync` until `ResumeFromSync`, and to
+use `setMigratable(false)`, or destroy the regions and counters before
+`AtSync`, to keep the element on its PE.
 
 Where each is raised and released:
 
@@ -938,13 +997,9 @@ Holds that persist are reported by `stepHoldPoll`, one line per PE once its
 oldest hold is 5 s old and every 10 s after that, flushed: the number of held
 migrations and the first three elements, each with its wait and its cause
 (the transfers in flight; the queued action's round and counter; the fired
-round; the counts not yet come; the reported contributions landed so far).
+round; the counts not yet come; a counter's landed and owed counts).
 `stepWarned` starts far in the past, so the first warning comes 5 s after the
-hold, not 10 s after start-up. `region_holds partial` makes a partly filled
-round with a put from another process issued before its sender's `AtSync`;
-under `+nordma` the put travels as one large message, which the step's small
-messages overtake, and the owner's migration waits for it (a contributions
-hold).
+hold, not 10 s after start-up.
 
 **Synchronized resume (Kale's decision Q34).** A step is resumed on every PE
 together under `+LBSyncResume`, and also, without the flag, whenever some PE
@@ -1466,8 +1521,10 @@ and under 13 ns between processes on Anvil.
   access update, counters, checks, origin first use, origin calls, the
   handles (with their pup at a migration and `reopen`), runtime hooks (the
   step check, `ownerNotQuiet`, `stepHoldCause`, `packOwner`, `sendUpdates`,
-  the acknowledgements, the step holds (`raiseStepHold`, `stepHoldRecheck`,
-  `stepHoldPoll`), `pupOwnerSection`, `CkPersistentArrived`), and
+  the acknowledgements, the count requests (`requestCounts`, `sendToAsked`,
+  `handleCountReply`, `countsIn`, `CkPersistentMigrationDropped`), the step
+  holds (`raiseStepHold`, `stepHoldRecheck`, `stepHoldPoll`),
+  `pupOwnerSection`, `CkPersistentArrived`), and
   the statistics' output (`CkPersistentExit`).
 - `src/ck-core/cklocrec.h`: `CkLocRec::persistent`; the held arrival
   (`arrivalReportHeld`, `heldLedgerSrcPe`, `heldLedgerStep`,
@@ -1476,7 +1533,8 @@ and under 13 ns between processes on Anvil.
   `resumeFromSync` and the element's pup at arrival;
   `CkPersistentResumeFromSync` in `ckResumeFromSync` (Q36);
   `CkPersistentPupElement` in `pupElementsFor`; `CkLocMgr::migratesAtSyncStep`,
-  `CkPersistentBeforeMigrate` and `CkPersistentPack` in `emigrate`, which sets
+  `CkPersistentBeforeMigrate` and `CkPersistentPack` in `emigrate` (and
+  `CkPersistentMigrationDropped` where CMK_GPU drops the move), which sets
   the migration message's `persistentArrival` (`cklocation.h`);
   `CkPersistentArrived` in `immigrate` and `processAfterActiveRgetsCompleted`,
   before `ckJustMigrated` (`persistentArrived`), and the held arrival's

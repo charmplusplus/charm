@@ -212,11 +212,6 @@ struct CkPersistentObj {
   // objects that have not replied
   bool countsAsked = false;
   std::unordered_set<CkObjId, CkObjIdHash, CkObjIdEq> countsWaiting;
-  bool contributionsWaited = false;  // a hold found contributions not yet landed (for tests)
-  // origin side: count requests whose reply waits for transfers in flight
-  // through the asked entries (a get still reading the owner's memory), as
-  // received (header and keys)
-  std::vector<std::vector<char>> countReplies;
   // owner side
   std::unordered_set<CkOriginRec, CkOriginRecHash, CkOriginRecEq> origins;
   std::unordered_map<uint32_t, CkRegionImpl*> regions;    // not yet destroyed, by id
@@ -248,15 +243,21 @@ struct CkPersistentMigrationCounts {
                               // not yet in
   uint64_t countRequests;     // owner: step migrations that asked their origins for their counts
   uint64_t countsReported;    // owner: origin objects' replies to those requests applied
-  uint64_t repliesDeferred;   // origin: count replies that waited for its transfers in flight
-  uint64_t contributionWaits; // owner: of those requests, the ones that found a contribution not yet landed
+  uint64_t repliesDeferred;   // origin: count replies sent once the owner applied its detach (a transfer
+                              // through the asked entries was in flight)
   uint64_t holdsReleased;     // step holds released (the element then migrated or stays for its own reasons)
+  uint64_t packsExact;        // owner: packs after a count request at which every reported transfer had
+                              // landed and no other
+  uint64_t packsOver;         // owner: such packs with more landed than reported
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
 // For tests: called on the origin's PE once an origin object has answered an
 // owner's count request, with the object and the owner (CkTarget::ready is
 // then false for the owner's targets).
 extern void (*CkPersistentCountReplyHookForTest)(const CkObjId& origin, const CkObjId& owner);
+// For tests: called on the origin's PE as an owner's count request reaches the
+// origin object, before it is answered.
+extern void (*CkPersistentCountRequestHookForTest)(const CkObjId& origin, const CkObjId& owner);
 int CkTargetStateForTest(const CkTarget& t, uint32_t* epoch = nullptr);
 
 // CHARM_PERSISTENT_STATS (doc/internals/persistent-family.md, Statistics):
