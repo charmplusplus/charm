@@ -151,13 +151,13 @@ define batched
 	rm -f batched.out
 endef
 
-# lbsweep $(1) with +LBDebug 1, which prints the deciding PE of each step; they
-# must be $(2): +LBCentPE while it is available in the previous step's
+# lbsweep $(1) with +LBDebug 1, which prints the deciding PE of each step (in
+# process order, so sorted by step); they must be $(2): +LBCentPE while it is available in the previous step's
 # decision, else the lowest available PE. $(3) sets the process count.
 define deciders
 	$(3) $(call run, ./lbsweep +p4 +LBDebug 1 $(1)) > decider.out 2>&1 || { cat decider.out; exit 1; }
 	cat decider.out
-	test "$$(sed -n 's/.*PE \[\([0-9]*\)\] step [0-9]* starting.*/\1/p' decider.out | tr '\n' ' ')" = "$(2) "
+	test "$$(sed -n 's/.*PE \[\([0-9]*\)\] step \([0-9]*\) starting.*/\2 \1/p' decider.out | sort -n | cut -d' ' -f2 | tr '\n' ' ')" = "$(2) "
 	rm -f decider.out
 endef
 
