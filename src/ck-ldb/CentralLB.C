@@ -270,10 +270,18 @@ void CentralLB::gpuLoadsReady()
 #endif
 }
 
+// Sets cur_ld_balancer from the last decision's vector. Called wherever a
+// step's statistics are handled: another PE's can arrive before this PE's
+// ProcessAtSync of the step (doc/internals/async-lb.md).
+void CentralLB::setDecidingPe()
+{
+  cur_ld_balancer = nextDecidingPe(lbmgr->decidedAvail());
+}
+
 void CentralLB::ProcessAtSync()
 {
 #if CMK_LBDB_ON
-  cur_ld_balancer = nextDecidingPe(lbmgr->decidedAvail());
+  setDecidingPe();
   if (reduction_started) return;              // reducton in progress
 
   if (CkMyPe() == cur_ld_balancer) {
@@ -608,6 +616,7 @@ void CentralLB::depositData(CLBStatsMsg *m)
 
 void CentralLB::ReceiveStatsFromRoot(CkMarshalledCLBStatsMessage &&msg) {
 #if CMK_LBDB_ON
+  setDecidingPe();
   if (CkMyPe() == cur_ld_balancer) return;
   else ReceiveStats(std::move(msg));
 #endif
@@ -616,6 +625,7 @@ void CentralLB::ReceiveStatsFromRoot(CkMarshalledCLBStatsMessage &&msg) {
 void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
 {
 #if CMK_LBDB_ON
+  setDecidingPe();
   if (concurrent && (CkMyPe() == cur_ld_balancer)) {
     thisProxy.ReceiveStatsFromRoot(msg);  // broadcast stats to all other PEs
   }

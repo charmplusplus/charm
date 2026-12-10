@@ -205,6 +205,7 @@ public:
   };
 
   int cur_ld_balancer;
+  void setDecidingPe();
 
   void readStatsMsgs(const char* filename);
   void writeStatsMsgs(const char* filename);
