@@ -264,6 +264,7 @@ endif
 	$(call decider,-leave 1 +LBCentPE 1 +LBPeerDecision +LBScatterThreshold 2,1 1 0 0 0)
 	$(call decider,-leave 1 +LBCentPE 1 +LBForceBatches 3 +LBPeerDecision +LBScatterThreshold 1,1 1 0 0 0)
 	$(call decider,-leave 3 +LBCentPE 2 +LBGreedyRefineTolerance 0,2 2 2 2 2)
+	$(call decider,-leave 1 +LBCentPE 1 +LBGreedyRefineTolerance 0,1 1 0 0 0)
 	$(call decider,-leave 1 -return 3 +LBCentPE 1,1 1 0 0 1)
 	$(call decider,-leave 1 -return 3 +LBCentPE 1 +LBPeerDecision +LBScatterThreshold 2,1 1 0 0 1)
 	# Two balancers in turn: the deciding PE follows the vector across them.
@@ -278,13 +279,17 @@ endif
 ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -localfreq 2 +balancer TreeLB +TreeLBFile 2groups.json +LBDebug 1)
 	# The vector set on PE 0, in the other process than the deciding PE 2 or 3;
-	# PE 3 leaves and returns; broadcast and scattered; two balancers in turn.
+	# PE 3 leaves and returns; broadcast and scattered; in the search, with the
+	# deciding PE moving within a process and across processes; two balancers
+	# in turn.
 	$(call decider,-leave 1 +LBCentPE 2,2 2 2 2 2,$(RUN_PROCS))
 	$(call decider,-leave 3 +LBCentPE 3,3 3 0 0 0,$(RUN_PROCS))
 	$(call decider,-leave 3 -return 3 +LBCentPE 3,3 3 0 0 3,$(RUN_PROCS))
 	$(call decider,-leave 1 +LBCentPE 2 +LBPeerDecision +LBScatterThreshold 1,2 2 2 2 2,$(RUN_PROCS))
 	$(call decider,-leave 3 +LBCentPE 3 +LBForceBatches 3 +LBPeerDecision +LBScatterThreshold 1,3 3 0 0 0,$(RUN_PROCS))
 	$(call decider,-leave 3 -return 3 +LBCentPE 3 +LBPeerDecision +LBScatterThreshold 2,3 3 0 0 3,$(RUN_PROCS))
+	$(call decider,-leave 1 +LBCentPE 1 +LBGreedyRefineTolerance 0,1 1 0 0 0,$(RUN_PROCS))
+	$(call decider,-leave 3 +LBCentPE 3 +LBGreedyRefineTolerance 0,3 3 0 0 0,$(RUN_PROCS))
 	$(call deciders,-expect improve -steps 4 -nonmig 0 -leave 3 +LBCentPE 3 +balancer GreedyCentralLB +balancer GreedyRefineCentralLB +LBLoop,3 3 0 0,$(RUN_PROCS))
 endif
 
