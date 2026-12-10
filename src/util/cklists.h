@@ -506,8 +506,9 @@ class CkPupAblePtrVec : public CkVec< CkZeroPtr<T, CkPupAblePtr<T> > > {
 		return *this;
 	}
 	void copy_from(const this_type &t) {
+		// an entry may be null (CkArrayOptions::getListener takes its listener)
 		for (size_t i=0;i<t.length();i++)
-			this->push_back((T *)t[i]->clone());
+			this->push_back(t[i] ? (T *)t[i]->clone() : nullptr);
 	}
 	void destroy(void) {
 		for (size_t i=0;i<this->length();i++)
