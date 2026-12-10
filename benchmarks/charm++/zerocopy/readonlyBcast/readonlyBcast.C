@@ -3,8 +3,14 @@
 std::vector<char> num_vec1;
 CProxy_Main mProxy;
 
-#undef CMK_ONESIDED_RO_THRESHOLD
-#define CMK_ONESIDED_RO_THRESHOLD 0
+// Set on PE 0 when the readonly data message is sized. The Makefile builds
+// readonlyZCBcast with -DCMK_ONESIDED_RO_THRESHOLD=0, so num_vec1 is sent as
+// a zerocopy descriptor at every size.
+#if CMK_SMP
+extern std::atomic<UInt> numZerocopyROops;
+#else
+extern UInt numZerocopyROops;
+#endif
 
 class Main : public CBase_Main {
 
@@ -44,6 +50,10 @@ class Main : public CBase_Main {
     end_time = CkWallTimer();
 
     bcast_time = end_time - start_time;
+    unsigned expected = isZcpy ? 1 : 0;
+    if ((unsigned)numZerocopyROops != expected)
+      CkAbort("readonlyBcast: %u readonlies sent as zerocopy descriptors, expected %u",
+              (unsigned)numZerocopyROops, expected);
     if(isZcpy)
       CkPrintf("[%d][%d][%d] ZC, Result: Size:%d bytes, Time taken:%lf us\n", CmiMyPe(), CmiMyNode(), CmiMyRank(), vec_size, bcast_time*1.0e6);
     else
