@@ -373,8 +373,8 @@ public:
   }
   void putNow() {
 #if !CMK_ERROR_CHECKING
-    CkAbort("region_errors: not_ready_put skipped (no error checking): after answering its count request at a "
-            "load-balancing step, before its new access came\n");
+    CkAbort("region_errors: not_ready_put skipped (no error checking): after answering its count request (the owner "
+            "migrates between its AtSync and ResumeFromSync) and before its new access came\n");
 #endif
     asked = true;
     if (tgt.valid()) CkPut(tgt, src.data(), B);  // aborts

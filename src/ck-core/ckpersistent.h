@@ -80,7 +80,7 @@
  * may destroy its own). Destroying the whole array (CProxy_CkArray(id).
  * ckDestroy()) detaches its elements' targets, and the owners' destroys stop
  * waiting for them; do not destroy an array whose elements hold targets while
- * a load-balancing step of their owners can be in progress, or before their
+ * any owner can be between its AtSync() and ResumeFromSync(), or before their
  * last transfers have completed (it aborts where the runtime can see it).
  *
  * A region, counter or target restored from a disk checkpoint aborts when
@@ -97,7 +97,7 @@
  * delay its migration until they complete (a warning names a delay that
  * persists); a partly filled round travels with it; a destroy in progress
  * aborts it, and so does, for an owner whose targets other objects hold,
- * ReadyMigrate(false) before the step's ResumeFromSync;
+ * ReadyMigrate(false) between its AtSync() and ResumeFromSync();
  * and no object uses its targets or regions until the step's
  * ResumeFromSync. A step at which an owner whose targets other objects hold
  * may migrate is resumed on every PE together, as under +LBSyncResume: the
@@ -331,10 +331,11 @@ public:
   bool hasRegion() const;
   bool hasCounter() const;
   // In the origin object: false from its answer to the count request of the
-  // target's owner, migrating at a step, until the owner's new access reaches
-  // it; a transfer meanwhile would be lost (it aborts in builds with error
-  // checking). True otherwise. An origin the step stops (an array element
-  // that joined it) need not check.
+  // target's owner, migrating between its AtSync() and ResumeFromSync(), until
+  // the owner's new access reaches it; a transfer meanwhile would be lost (it
+  // aborts in builds with error checking). True otherwise. An array element
+  // origin that calls AtSync() uses no target until its ResumeFromSync() and
+  // need not check.
   bool ready() const;
   // Sends cb once ready() is true: at once if it is; when the target's region
   // or counter is destroyed, then. The callback travels with a migrating origin.
@@ -425,7 +426,7 @@ void CkPersistentElementDeleted(CkMigratable* elt);
 // ResumeFromSync: aborts if an element of its location record owns live
 // regions or counters with origins other than itself (Kale's decision Q63).
 void CkPersistentReadyMigrateOff(CkMigratable* elt);
-// A step migration that CkPersistentBeforeMigrate let through is dropped
+// A load-balancing migration that CkPersistentBeforeMigrate let through is dropped
 // without a pack: the counts its owners asked for are let go.
 void CkPersistentMigrationDropped(CkLocRec* rec);
 // CkArray::ckDestroy, on each PE, after the PE's elements are deleted: destroys

@@ -19,7 +19,10 @@ and by the destruction of an origin's whole array (deleting a single origin
 element that holds targets of live regions or counters aborts). An origin
 element, and an owner element with its regions and counters, migrate at a
 load-balancing step joined with a blocking `AtSync`, and nowhere else (see
-Migration and checkpoints, and Owner migration). The section "What remains"
+Migration and checkpoints, and Owner migration). An element's load-balancing
+step is the interval from its `AtSync()` call to the `ResumeFromSync()` the
+runtime system calls on it; the balancer migrates elements only in this
+interval. This chapter calls it the step. The section "What remains"
 lists what is not built yet; migration at any time is kept for milestone 2b,
 on the branch `persistent-m2b`.
 
@@ -825,8 +828,8 @@ update ever makes ready. `heldWatch` reports such a wait as it does one for
 acknowledgements (`deferDestroy` starts its clock).
 
 **Array destruction (Kale's decision Q67, 2026-12-10).** The manual's rule:
-do not destroy an array whose elements hold targets while a load-balancing
-step of their owners can be in progress, or before their last transfers have
+do not destroy an array whose elements hold targets while any owner can be
+between its `AtSync` and `ResumeFromSync`, or before their last transfers have
 completed (normally destroy it at the end of a phase, after the reduction
 that ends it). Where the runtime system can see a breach it aborts; it does
 not see every one: `CkPersistentArrayGone`
@@ -838,7 +841,7 @@ other owners with `issued` above 0) go to each owner as a count reply that
 answers no request, applied while the owner's epoch is the entries': the
 owner's next step then waits for those transfers to land.
 
-A step migration dropped without a pack after the request (under CMK_GPU,
+A load-balancing migration dropped without a pack after the request (under CMK_GPU,
 no device memory for the staging copy, `emigrate` calling
 `CkPersistentMigrationDropped`) clears `countsAsked` and sends each asked
 origin an `OpCountCancel` with the same keys, epoch and request number;
@@ -864,26 +867,27 @@ whose counts the owner adds. So `expected` holds every transfer reported
 since the owner's last migration, and the comparison holds also for a
 counter that targets of several regions name, one of them destroyed earlier
 (its origins' counts came in its detach replies). The counts are final when the request reaches the origin
-for an array element origin that joined the step: the balancer decides after
+for an array element origin that calls `AtSync`: the balancer decides after
 every element's `AtSync`, the element uses no target until its
 `ResumeFromSync` (the program's rule), and that comes after the owner's
 migration, since the held migration is a late arrival that a step resumed
 together waits for, and the owner's arrival is reported only after every
 origin's acknowledgement of the access update. A group branch or chare
-origin is not stopped by the step: a transfer it issues after answering is
+origin does not call `AtSync` and keeps running between the owner's `AtSync`
+and `ResumeFromSync`: a transfer it issues after answering is
 not waited for, so the hold never waits on a count that grows; the program's
 rule (Migration, item 4; the manual) keeps it from using the targets until the step
 is over. A request to an origin element in transit follows it as an access
 update does, and is answered by its record at its new PE.
 
-Cost: nothing at a step that migrates no owner with other origins.
+Cost: nothing when the balancer migrates no owner with other origins.
 Otherwise one request and one reply per origin object of each migrated
 owner, in a job of one process too, where they are local messages and no
 reply waits (every transfer has landed when its call returns: `CmiPut` and
 `CmiSignal` within a process, and through shared memory to a host peer,
 decrement the counter before returning). There the request is what makes
 an origin's targets not ready until the access update (Ready targets,
-below): an array element origin whose array does not join the step, not
+below): an array element origin whose elements do not call `AtSync`, not
 asked, would put into the owner's old buffer while the owner is packed and
 in transit. Origins on the owner's host are asked
 too: the owner cannot tell where an array element origin is, and the
@@ -898,7 +902,7 @@ also in a job of one process. Its answer
 marks each entry it reports not ready (`CkTargetCache::awaitUpdate`, with
 `waitEpoch`, the owner's epoch sent in the request's `aux`); for such an
 origin `handleCountRequest` creates the entry of a target not used yet, so
-that a first use during the step finds it marked. `takeAccess` clears the
+that a first use before the access update finds it marked. `takeAccess` clears the
 mark when it takes an access of a later epoch, from the access update or a
 target copy made since the migration; a detach that destroys the entry
 clears it too. `CkTarget::ready` reads the mark (through the copy's `cache`,
@@ -921,14 +925,15 @@ delivery; the manual tells the program to check `ready()` where it runs.
 `region_ready` checks, from a hook called after the answer
 (`CkPersistentCountReplyHookForTest`, with the origin and the owner), that
 the owner's targets are then not ready, and puts from a group branch or a
-chare (`-chare`) in every round across steps; in each step round every put
+chare (`-chare`) in every round across steps; in each round in which the
+owner migrates every put
 waits for `whenReady` (counted exactly), `-split` makes the owner migrate
 with its round partly filled, and `-late` makes the origin's entry at the
 request. A callback that finds its target not ready again calls `whenReady`
 again; the test counts these and allows them only with `-split`, at most
-one per migration. `-element` makes the origin an element of an array that
-does not join the steps (asked in one process too: every put of a step
-round waits, as many waits as migrations). In builds with error checking a transfer through an entry with
+one per migration. `-element` makes the origin an element of an array whose
+elements do not call `AtSync` (asked in one process too: every put of a round
+in which the owner migrates waits, as many waits as migrations). In builds with error checking a transfer through an entry with
 `awaitUpdate` aborts in `prepare` (the count request took its handle, so the
 transfer reaches it), naming the origin and the owner
 (`region_errors not_ready_put`). Such a transfer is not counted in any
@@ -941,8 +946,8 @@ record that owns live regions or counters with other origins does not call
 `ReadyMigrate(false)` between a blocking `AtSync` and its `ResumeFromSync`:
 `CkMigratable::ReadyMigrate` calls `CkPersistentReadyMigrateOff`, which
 aborts naming the owner (`region_errors ready_migrate_off`). A migration
-left at the element's next safe point would be made outside the step, which
-aborts, and would leave the owner's request asked (`countsAsked`) and its
+left at the element's next safe point would be made after `ResumeFromSync`,
+which aborts, and would leave the owner's request asked (`countsAsked`) and its
 group and chare origins' targets not ready until a later update. The abort
 says to keep the window open from `AtSync` until `ResumeFromSync`, and to
 use `setMigratable(false)`, or destroy the regions and counters before
@@ -1010,7 +1015,8 @@ from being detected, so its decision comes after the cause has cleared and it
 raises no hold in practice (`region_holds -mayhold`). A partly filled round
 also keeps quiescence from being detected (Converse counts its contributions
 as created until the round fires), so under `DistributedLB` a round that only
-a contribution sent after the step completes never lets the step begin; no
+a contribution sent after `ResumeFromSync` would complete keeps the balancer
+from ever deciding; no
 hold is raised, and no warning is printed. Nothing in the hold reads the destination PE: `pendingMigrateTo`
 keeps it for the resume message. A rescale (lb-strats' shrink and expand)
 that empties a PE must wait for the held migrations off that PE, as the

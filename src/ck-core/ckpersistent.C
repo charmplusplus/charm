@@ -1400,9 +1400,9 @@ void prepare(CkTargetCache* e, const CkObjId& owner, const char* call) {
 #if CMK_ERROR_CHECKING
   if (e->awaitUpdate && e->state != CkTargetCache::Destroyed) {
     char o[96];
-    CkAbort("%s: %s used a target of %s after answering its count request at a load-balancing step, before its "
-            "new access came (the target is not ready); check t.ready() before the transfer, or use "
-            "t.whenReady(cb)\n",
+    CkAbort("%s: %s used a target of %s after answering its count request (the owner migrates between its AtSync "
+            "and ResumeFromSync) and before its new access came (the target is not ready); check t.ready() "
+            "before the transfer, or use t.whenReady(cb)\n",
             call, describe(e->obj->self, o, sizeof(o)), describe(owner, b, sizeof(b)));
   }
 #endif
@@ -2301,7 +2301,7 @@ void CkTarget::pup(PUP::er& p) {
 
 void CkPersistentInit(char** argv) {
   if (CmiGetArgFlagDesc(argv, "+persistent_test_no_count_hold",
-                        "test only: a step migration of an owner does not wait for contributions in flight"))
+                        "test only: an owner's migration between AtSync and ResumeFromSync does not wait for contributions in flight"))
     g_noCountHold = true;
   CkpvInitialize(PersistentPe*, persistentPe);
   CkpvAccess(persistentPe) = new PersistentPe();
@@ -2907,7 +2907,7 @@ void CkPersistentReadyMigrateOff(CkMigratable* elt) {
     char b[96];
     CkAbort("ReadyMigrate(false) called by an element of %s between its AtSync and its ResumeFromSync: an array "
             "element that owns regions or counters whose targets other objects hold keeps its migration window "
-            "open from its blocking AtSync until its ResumeFromSync (a migration deferred past the step aborts). "
+            "open from its blocking AtSync until its ResumeFromSync (a migration deferred past ResumeFromSync aborts). "
             "Close the window only from ResumeFromSync on, and open it again before the next AtSync. To keep the "
             "element on its PE, call setMigratable(false), which the balancer respects, or destroy its regions "
             "and counters before AtSync\n",
@@ -3073,7 +3073,7 @@ void CkPersistentArrayGone(CkArrayID aid) {
     for (const CkObjId& w : po->countsWaiting)
       if (inArray(w)) {
         char b1[96], b2[96];
-        CkAbort("Destroying the array of %s while %s, migrating at a load-balancing step, waits for its count "
+        CkAbort("Destroying the array of %s while %s, migrating between its AtSync and ResumeFromSync, waits for its count "
                 "reply: an array whose elements hold targets of other objects is destroyed only when none of its "
                 "elements will use them again and their transfers through them have completed (normally at the "
                 "end of a phase, after the reduction that ends it); otherwise destroy those regions and counters "

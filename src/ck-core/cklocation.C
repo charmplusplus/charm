@@ -2518,7 +2518,7 @@ void CkMigratable::lbCheckWaitRelease()
 
 void CkMigratable::ReadyMigrate(bool ready)
 {
-  // an owner's migration window stays open during its step (Kale's decision Q63)
+  // an owner's migration window stays open from AtSync to ResumeFromSync (Kale's decision Q63)
   if (!ready && lbStepPending && lbJoinWaited && myRec->persistent != nullptr) CkPersistentReadyMigrateOff(this);
   myRec->ReadyMigrate(ready);
 }
