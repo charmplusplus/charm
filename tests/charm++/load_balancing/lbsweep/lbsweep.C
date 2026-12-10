@@ -44,12 +44,15 @@
 // does not start a step; after every element has called AtSync a reduction
 // reaches Main, which calls CkStartLB().
 //
-// With -leave p PE p is no longer available from step 1 on: after step 0 one
-// PE of every process clears it in the availability vector
-// (set_avail_vector), and only then do the elements go on; with -availpe q
-// only PE q makes that call. The checks then count the other PEs, and fail if
-// a migratable element is left on p. With -availlen k the vector has k entries
-// instead of one per PE, for a test that a short vector aborts.
+// With -leave p PE p is no longer available from step 1 on: after step 0 PE 0
+// clears it in the availability vector (set_avail_vector), and only then do
+// the elements go on. With -return k PE 0 makes p available again after step
+// k-1 in the same way. The checks then count the other PEs, fail if a
+// migratable element is left on p, and fail if any process's vector
+// (get_avail_vector) differs from the one of the step that just ended. With
+// -availpe q PE q makes the call instead, which aborts unless q is 0. With
+// -availlen k the vector has k entries instead of one per PE, for a test that
+// a short vector aborts.
 //
 // With -scale k every element reports its load times 2^-k; the checks keep the
 // unscaled loads. A power of two scales every sum and comparison exactly, so a
@@ -85,7 +88,8 @@
 //
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
-//       [-localfreq 1] [-manual 0] [-leave p] [-availpe q] [-availlen P] [-evacuate only]
+//       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
+//       [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #if CMK_GPU
@@ -107,6 +111,7 @@
 /* readonly */ int leavePe;
 /* readonly */ int availLen;
 /* readonly */ int availPe;
+/* readonly */ int returnStep;
 /* readonly */ int loadScaleExp;
 /* readonly */ double spinSec;
 /* readonly */ int deviceMode;
@@ -166,11 +171,18 @@ static double payloadValue(int i, int k) { return i * 1000.0 + k + 0.5; }
 static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
 
 // Reduction layout: fixed slots, then three blocks of CkNumPes() doubles.
-enum { R_COUNT, R_INDEXSUM, R_BAD, R_MOVED, R_NONMIG_MOVED, R_ROTATE_BAD, R_STAYER_MOVED, R_FIXED };
+enum { R_COUNT, R_INDEXSUM, R_BAD, R_MOVED, R_NONMIG_MOVED, R_ROTATE_BAD, R_STAYER_MOVED,
+       R_AVAIL_BAD, R_FIXED };
 static int rBefore() { return R_FIXED; }
 static int rAfter() { return R_FIXED + CkNumPes(); }
 static int rNonmig() { return R_FIXED + 2 * CkNumPes(); }
 static int rSize() { return R_FIXED + 3 * CkNumPes(); }
+
+// -leave: PE leavePe is unavailable in step s.
+static bool leftAt(int s)
+{
+  return leavePe >= 0 && s >= 1 && (returnStep <= 0 || s < returnStep);
+}
 
 class PackedMap : public CBase_PackedMap
 {
@@ -289,7 +301,15 @@ class Elem : public CBase_Elem
     {
       v[R_ROTATE_BAD] = pe != (prevPE + 1) % P;
       // Moved off a PE that was available in this step (-leave).
-      v[R_STAYER_MOVED] = moved && leavePe >= 0 && step >= 1 && prevPE != leavePe;
+      v[R_STAYER_MOVED] = moved && leftAt(step) && prevPE != leavePe;
+    }
+    if (leavePe >= 0)
+    {
+      // This process's vector is the one this step was decided with.
+      std::vector<char> av;
+      get_avail_vector(av);
+      for (int p = 0; p < P; p++)
+        if (av[p] != (p == leavePe && leftAt(step) ? 0 : 1)) v[R_AVAIL_BAD] = 1;
     }
     v[rBefore() + prevPE] += load;
     v[rAfter() + pe] += load;
@@ -297,21 +317,18 @@ class Elem : public CBase_Elem
   }
 };
 
-// -leave: rank 0 of every process, or PE availPe only, marks PE pe
-// unavailable, then every PE reports to Main.
+// -leave: on PE availPe (0 unless -availpe), marks PE pe unavailable, or every
+// PE available when pe is -1, then reports to Main.
 class Avail : public CBase_Avail
 {
  public:
   Avail() {}
-  void leave(int pe)
+  void setAvail(int pe)
   {
-    if (availPe >= 0 ? CkMyPe() == availPe : CkMyRank() == 0)
-    {
-      std::vector<char> v(availLen > 0 ? availLen : CkNumPes(), 1);
-      if (pe < (int)v.size()) v[pe] = 0;
-      set_avail_vector(v);
-    }
-    contribute(CkCallback(CkReductionTarget(Main, availSet), mainProxy));
+    std::vector<char> v(availLen > 0 ? availLen : CkNumPes(), 1);
+    if (pe >= 0 && pe < (int)v.size()) v[pe] = 0;
+    set_avail_vector(v);
+    mainProxy.availSet();
   }
 };
 
@@ -357,7 +374,7 @@ class Main : public CBase_Main
   CProxy_Elem elems;
 
   // PE p is out of the balancer's reach in this step (-leave).
-  bool gone(int p) const { return leavePe >= 0 && stepsDone >= 1 && p == leavePe; }
+  bool gone(int p) const { return p == leavePe && leftAt(stepsDone); }
 
   // Lower bound over the available PEs of [lo, hi): average, largest movable
   // load, largest fixed load. An unavailable PE keeps its fixed load, so only
@@ -389,7 +406,8 @@ class Main : public CBase_Main
     manualLB = 0;
     leavePe = -1;
     availLen = 0;
-    availPe = -1;
+    availPe = 0;
+    returnStep = 0;
     loadScaleExp = 0;
     spinSec = 0;
     deviceMode = 0;
@@ -422,6 +440,7 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-leave")) leavePe = atoi(val);
       else if (!strcmp(o, "-availlen")) availLen = atoi(val);
       else if (!strcmp(o, "-availpe")) availPe = atoi(val);
+      else if (!strcmp(o, "-return")) returnStep = atoi(val);
       else if (!strcmp(o, "-scale")) loadScaleExp = atoi(val);
       else if (!strcmp(o, "-spin")) spinSec = atof(val);
       else if (!strcmp(o, "-device")) deviceMode = atoi(val);
@@ -461,8 +480,10 @@ class Main : public CBase_Main
     if (leavePe == 0 || leavePe >= CkNumPes())
       CkAbort("lbsweep: -leave takes a PE from 1 to %d\n", CkNumPes() - 1);
     if (!evacuate.empty() && leavePe < 0) CkAbort("lbsweep: -evacuate needs -leave\n");
-    if (availPe >= CkNumPes() || (availPe >= 0 && leavePe < 0))
-      CkAbort("lbsweep: -availpe takes a PE below %d, with -leave\n", CkNumPes());
+    if (availPe < 0 || availPe >= CkNumPes())
+      CkAbort("lbsweep: -availpe takes a PE below %d\n", CkNumPes());
+    if (returnStep != 0 && (leavePe < 0 || returnStep < 2 || returnStep >= numSteps))
+      CkAbort("lbsweep: -return takes a step from 2 to %d, with -leave\n", numSteps - 1);
     CkPrintf("lbsweep: %d elements on %d PEs in %d processes, %d steps, expect %s, tol %.3f\n",
              numElems, CkNumPes(), CkNumNodes(), numSteps, expectList.c_str(), tol);
     delete m;
@@ -501,7 +522,7 @@ class Main : public CBase_Main
     start();
   }
 
-  // -leave: every process has the new availability vector.
+  // -leave: PE availPe has set the availability vector.
   void availSet() { elems.proceed(); }
 
   // Every element has called AtSync (manual mode only).
@@ -530,6 +551,7 @@ class Main : public CBase_Main
     if (lround(v[R_INDEXSUM]) != (long)numElems * (numElems - 1) / 2) fail("index sum wrong");
     if (lround(v[R_BAD]) != 0) fail("ghost or payload check failed");
     if (lround(v[R_NONMIG_MOVED]) != 0) fail("a non-migratable element moved");
+    if (lround(v[R_AVAIL_BAD]) != 0) fail("a process's availability vector is not the step's");
 
     double total = 0, maxB = 0, maxA = 0;
     int avail = 0;
@@ -704,9 +726,11 @@ class Main : public CBase_Main
 
     }
 
-    // -leave: PE leavePe is unavailable from step 1 on, set before any
-    // element goes on to that step.
-    if (leavePe >= 0 && stepsDone == 0 && numSteps > 1) availGroup.leave(leavePe);
+    // -leave, -return: the vector of the next step, set before any element
+    // goes on to it.
+    if (leavePe >= 0 && stepsDone == 0 && numSteps > 1) availGroup[availPe].setAvail(leavePe);
+    if (leavePe >= 0 && returnStep > 0 && stepsDone == returnStep - 1)
+      availGroup[availPe].setAvail(-1);
 
     if (++stepsDone == numSteps)
     {
