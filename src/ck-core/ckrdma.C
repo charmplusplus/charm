@@ -1827,9 +1827,10 @@ void readonlyZcSendSizes() {
 }
 
 // On the rank 0 PE of a node other than PE 0's: forward the sizes, then run
-// every readonly's pup routine in the prepare pass (a sizer, which leaves the
-// variables alone) so that each one that will be got resizes, touches and
-// registers its destination. Skipped if the descriptors came first.
+// the readonly pup routines in the prepare pass (a sizer) so that each one
+// that will be got resizes, touches and registers its destination. Every
+// other readonly's routine returns before its pup (charmxi emits the check).
+// Skipped if the descriptors came first.
 static void readonlyZcSizesHandler(char *msg) {
   CmiUInt8 n;
   memcpy(&n, msg + CmiMsgHeaderSizeBytes, sizeof(n));

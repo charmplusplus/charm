@@ -82,19 +82,23 @@ void Readonly::genDefs(XStr& str) {
       dims->printValueProduct(str);
       str << "))) return;\n";
       str << "#endif\n";
-      str << "  _impl_p(&" << qName();
+      str << "  if (readonlyZcPreparing()) return;\n";
+      // PUParray also covers element types declared with PUPbytes.
+      str << "  PUParray(_impl_p, &" << qName();
       dims->printZeros(str);
-      str << ", (";
+      str << ", (size_t)(";
       dims->printValueProduct(str);
-      str << ") );\n";
+      str << "));\n";
     } else {
       if(strcmp("vector",type->getBaseName()) == 0) {
         // The same for a std::vector (readonlyZcPupVector, ckrdma.h).
         str << "#if CK_READONLY_ZC_BCAST\n";
         str << "  if (readonlyZcPupVector(_impl_p, " << qName() << ")) return;\n";
         str << "#endif\n";
+        str << "  if (readonlyZcPreparing()) return;\n";
         str << "  _impl_p|" << qName() << ";\n";
       } else {
+        str << "  if (readonlyZcPreparing()) return;\n";
         str <<"  _impl_p|" << qName() << ";\n";
       }
     }

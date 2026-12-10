@@ -1044,10 +1044,7 @@ constructed, only after its node's gets have completed, so read-only
 variables can be used in those constructors as usual. Smaller read-only
 variables, arrays and vectors of other element types (``std::string``, for
 example), read-only messages and other types are packed into the message as
-before. On nodes other than node 0, each read-only variable's pup routine
-is called once more, with a sizer, before its value arrives, so a pup
-routine used by a read-only variable must tolerate the variable's
-default-initialized state. The feature is compiled in wherever the network layer supports
+before. The feature is compiled in wherever the network layer supports
 one-sided communication; compiling a module with
 ``-DCK_READONLY_ZC_BCAST=0`` packs all of its read-only variables into the
 message. Checkpoints store the values themselves.
