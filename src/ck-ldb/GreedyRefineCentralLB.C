@@ -500,6 +500,7 @@ void GreedyRefineCentralLB::work(LDStats *stats)
                "PE(s)%s\n", lbname, nStuck, pes.c_str());
     }
   }
+  evacuateStep = stayAll;
   if (stayAll) {
     if (concurrent && CkMyPe() != cur_ld_balancer) {
       sendSolution(-1, -1);
@@ -853,8 +854,8 @@ void GreedyRefineCentralLB::receiveSolutions(CkReductionMsg *msg)
   results.resize(numSolutions); // for cases where CkNumPes() < NUM_SOLUTIONS
   CkAssert(numSolutions > 0);
 
-  // One candidate with several PEs is an evacuate-only step, which used no (A,B).
-  const bool usedParams = numSolutions > 1 || CkNumPes() == 1;
+  // An evacuate-only step used no (A,B).
+  const bool usedParams = !evacuateStep;
   if (_lb_args.debug() > 1) {
     // Every candidate, ordered by PE: the set reduction delivers them in any
     // order.

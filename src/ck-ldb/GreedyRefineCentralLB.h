@@ -100,6 +100,9 @@ private:
   int availablePes;
   float migrationTolerance;
   int totalObjs;
+  // This step is evacuate-only (+LBEvacuateOnly); work() sets it, and
+  // receiveSolutions reads it on the same PE.
+  bool evacuateStep = false;
   // This step balances device time across GPU groups rather than host time
   // across PEs (LBLoadDim.h; never on a build without a GPU).
   bool deviceDim;
