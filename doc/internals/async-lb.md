@@ -273,10 +273,23 @@ reaches the other processes with the decisions.
   decision's, since every PE holds that one already. `LBManager::setDecidedAvail`
   keeps it once per PE (`decided_avail`, shared by every balancer instance)
   and, outside PE 0's process, writes it to the process's vector. A decision
-  never writes PE 0's process's vector.
-- The deciding PE is derived at the start of each step
-  (`CentralLB::ProcessAtSync`) from `decided_avail`: `+LBCentPE` while it is
-  available, else the lowest available PE. No message carries it.
+  never writes PE 0's process's vector. Each PE calls it in `ReceiveMigration`,
+  before it contributes to the reduction that starts the moves, so every PE
+  holds the new vector before any PE resumes and sends the next step's
+  statistics. Only a CentralLB decision carries the vector: a TreeLB or
+  DistributedLB step under `+LBLoop` leaves `decided_avail` as it was.
+- The deciding PE (`cur_ld_balancer`) is derived from `decided_avail`:
+  `+LBCentPE` while it is available, else the lowest available PE. No message
+  carries it. `CentralLB::setDecidingPe` derives it in `ProcessAtSync` and
+  again in `ReceiveStats` and `ReceiveStatsFromRoot`, because another PE's
+  statistics can reach a PE before that PE's own `ProcessAtSync` of the step.
+  With the counts reduction (`USE_REDUCTION`) no PE sends its statistics
+  before every PE has run `ProcessAtSync`; under syncft (`CMK_MEM_CHECKPOINT`)
+  there is no counts reduction. In greedy refinement's parameter search the
+  deciding PE forwards every statistics message it receives to the other
+  PEs (`ReceiveStats`) and drops the forwarded copies sent back to it
+  (`ReceiveStatsFromRoot`); with the previous step's deciding PE in either
+  check, some PE never receives every PE's statistics.
 - `LBManager::pup`: PE 0's unpack restores PE 0's process's vector; every PE
   restores `decided_avail`, and outside PE 0's process the process's vector
   from it.

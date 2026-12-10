@@ -1304,6 +1304,7 @@ void CentralLB::ReceiveMigration(LBScatterMsg *m) {
   }
   storedMigrateMsg = NULL;
   storedScatterMsg = m;
+  if (m->avail_len > 0) lbmgr->setDecidedAvail(m->avail_vector);
   if (m->sync_resume) lbmgr->setStepSyncResume();
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
@@ -1323,6 +1324,7 @@ void CentralLB::ReceiveMigration(LBMigrateMsg *m)
     stats_msg_count=0;
   }
   storedMigrateMsg = m;
+  lbmgr->setDecidedAvail(m->avail_vector);
   if (m->sync_resume) lbmgr->setStepSyncResume();
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
@@ -1358,7 +1360,6 @@ void CentralLB::ProcessMigrationDecision() {
   migrates_expected = m->numMigratesPerPe[myIdx];
   future_migrates_expected = (m->lb_batch == 0 ? 0 : future_migrates_expected)
                              + m->numFutureMigratesPerPe[myIdx];
-  if (m->avail_len > 0) lbmgr->setDecidedAvail(m->avail_vector);
 
   for(int i = 0; i < m->numMigrates; i++) {
     MigrateDecision& move = m->moves[i];
@@ -1470,7 +1471,6 @@ void CentralLB::ProcessReceiveMigration()
     lbmgr->SetLBPeriod(lbmgr->GetLBPeriod()*2);
   }
 #endif
-  lbmgr->setDecidedAvail(m->avail_vector);
 
   if (migrates_expected == 0 || migrates_completed == migrates_expected)
     MigrationDone(1);
