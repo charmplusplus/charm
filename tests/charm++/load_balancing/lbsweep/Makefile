@@ -216,6 +216,17 @@ endif
 	$(call run, ./lbsweep +p4 -steps 1 -expect improve +LBEvacuateOnly +balancer GreedyRefineLB) > evacuate.out 2>&1 || { cat evacuate.out; exit 1; }
 	cat evacuate.out
 	grep -q "+LBEvacuateOnly has no effect on TreeLB (GreedyRefine)" evacuate.out
+	# A vector shorter than the PE count (-availlen 3 on 4 PEs) aborts in
+	# set_avail_vector. One process: an abort in one process of a
+	# multi-process job may leave the other running.
+	@TESTRUN_PROCS=1 $(call run, ./lbsweep +p4 -expect improve/random -nonmig 0 -leave 1 -availlen 3 +balancer GreedyRefineCentralLB) > evacuate.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat evacuate.out; echo "lbsweep -availlen 3: expected a nonzero exit"; exit 1; \
+	elif ! grep -q "set_avail_vector: the vector has 3 entries, fewer than the 4 PEs" evacuate.out; then \
+	  cat evacuate.out; echo "lbsweep -availlen 3: abort message missing"; exit 1; \
+	else \
+	  echo "lbsweep -availlen 3 passed (exit $$rc)"; \
+	fi
 	rm -f evacuate.out
 	rm -f lbdump.* lbsim.out
 	$(call run, ./lbsweep +p4 -expect improve -tol 1.5 +balancer MetisLB +LBDump 1 +LBDumpSteps 1 +LBDumpFile lbdump)

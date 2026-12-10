@@ -1016,6 +1016,9 @@ void LBManager::set_avail_vector(const std::vector<char> & bitmap, int new_ld)
 {
   int assigned = 0;
   const int num_proc = CkNumPes();
+  if ((int)bitmap.size() < num_proc)
+    CkAbort("set_avail_vector: the vector has %d entries, fewer than the %d PEs\n",
+            (int)bitmap.size(), num_proc);
   if (new_ld == -2)
     assigned = 1;
   else if (new_ld >= 0)

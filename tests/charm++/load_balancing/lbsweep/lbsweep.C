@@ -47,7 +47,9 @@
 // With -leave p PE p is no longer available from step 1 on: after step 0 one
 // PE of every process clears it in its process's availability vector
 // (set_avail_vector), and only then do the elements go on. The checks then
-// count the other PEs, and fail if a migratable element is left on p.
+// count the other PEs, and fail if a migratable element is left on p. With
+// -availlen k the vector has k entries instead of one per PE, for a test that
+// a short vector aborts.
 //
 // With -scale k every element reports its load times 2^-k; the checks keep the
 // unscaled loads. A power of two scales every sum and comparison exactly, so a
@@ -82,7 +84,7 @@
 //
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
-//       [-localfreq 1] [-manual 0] [-leave p] [-evacuate only]
+//       [-localfreq 1] [-manual 0] [-leave p] [-availlen P] [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #if CMK_GPU
@@ -102,6 +104,7 @@
 /* readonly */ int nonmigEvery;
 /* readonly */ int manualLB;
 /* readonly */ int leavePe;
+/* readonly */ int availLen;
 /* readonly */ int loadScaleExp;
 /* readonly */ double spinSec;
 /* readonly */ int deviceMode;
@@ -302,8 +305,8 @@ class Avail : public CBase_Avail
   {
     if (CkMyRank() == 0)
     {
-      std::vector<char> v(CkNumPes(), 1);
-      v[pe] = 0;
+      std::vector<char> v(availLen > 0 ? availLen : CkNumPes(), 1);
+      if (pe < (int)v.size()) v[pe] = 0;
       set_avail_vector(v);
     }
     contribute(CkCallback(CkReductionTarget(Main, availSet), mainProxy));
@@ -383,6 +386,7 @@ class Main : public CBase_Main
     nonmigEvery = 16;
     manualLB = 0;
     leavePe = -1;
+    availLen = 0;
     loadScaleExp = 0;
     spinSec = 0;
     deviceMode = 0;
@@ -413,6 +417,7 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-maxmig")) maxMigFrac = atof(val);
       else if (!strcmp(o, "-localfreq")) localFreq = atoi(val);
       else if (!strcmp(o, "-leave")) leavePe = atoi(val);
+      else if (!strcmp(o, "-availlen")) availLen = atoi(val);
       else if (!strcmp(o, "-scale")) loadScaleExp = atoi(val);
       else if (!strcmp(o, "-spin")) spinSec = atof(val);
       else if (!strcmp(o, "-device")) deviceMode = atoi(val);

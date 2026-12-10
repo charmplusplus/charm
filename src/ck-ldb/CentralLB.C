@@ -753,9 +753,10 @@ void CentralLB::LoadBalance()
   // if we are in simulation mode read data
   if (LBSimulation::doSimulation) simulationRead();
 
-  // The availability vector from the decision PE's statistics of this step.
-  const char *availVector = (int)statsAvailVector.size() >= clients
-                                ? statsAvailVector.data() : lbmgr->availVector();
+  // The availability vector from the decision PE's statistics of this step
+  // (set_avail_vector keeps every copy at least CkNumPes() long).
+  const char *availVector =
+      statsAvailVector.empty() ? lbmgr->availVector() : statsAvailVector.data();
   for(proc = 0; proc < clients; proc++)
       statsData->procs[proc].available = (bool)availVector[proc];
   statsAvailVector.clear();
