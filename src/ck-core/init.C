@@ -163,7 +163,7 @@ UInt  numZerocopyROops = 0;
 UInt  curROIndex = 0;
 NcpyROBcastAckInfo *roBcastAckInfo;
 int   _roRdmaDoneHandlerIdx;
-CksvDeclare(int,  _numPendingRORdmaTransfers);
+CksvDeclare(std::atomic<int>, _numPendingRORdmaTransfers);
 
 int   _infoIdx;
 int   _charmHandlerIdx;
@@ -1016,7 +1016,7 @@ static inline void _processRODataMsg(envelope *env, unsigned int pupFlags)
     pu|numZerocopyROops;
 #endif
     // Set _numPendingRORdmaTransfers to numZerocopyROops
-    __atomic_store_n(&CksvAccess(_numPendingRORdmaTransfers), (int)numZerocopyROops, __ATOMIC_RELEASE);
+    CksvAccess(_numPendingRORdmaTransfers).store((int)numZerocopyROops, std::memory_order_release);
 
     // Allocate structure for ack tracking on intermediate nodes
     if(numZerocopyROops > 0 && t.child_count != 0) {
@@ -1107,7 +1107,7 @@ static void _roRdmaDoneHandler(envelope *env) {
 // still finishes.
 void checkForInitDone(void) {
   if (_numExpectInitMsgs && CkpvAccess(_numInitsRecd) + CksvAccess(_numInitNodeMsgs) == _numExpectInitMsgs
-      && __atomic_load_n(&CksvAccess(_numPendingRORdmaTransfers), __ATOMIC_ACQUIRE) == 0)
+      && CksvAccess(_numPendingRORdmaTransfers).load(std::memory_order_acquire) == 0)
     _initDone();
 }
 
@@ -1476,7 +1476,7 @@ void _initCharm(int unused_argc, char **argv)
 
 	CksvInitialize(objNumRdmaOpsMap, pendingZCOps);
 
-	CksvInitialize(int, _numPendingRORdmaTransfers);
+	CksvInitialize(std::atomic<int>, _numPendingRORdmaTransfers);
 
 	CkpvInitialize(_CkOutStream*, _ckout);
 	CkpvInitialize(_CkErrStream*, _ckerr);

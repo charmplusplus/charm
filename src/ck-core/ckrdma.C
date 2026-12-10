@@ -1742,7 +1742,7 @@ void handleMsgOnInterimPostCompletionForRecvBcast(envelope *env, NcpyBcastInteri
 /***************************** Zerocopy Readonly Bcast Support ****************************/
 
 extern int _roRdmaDoneHandlerIdx,_initHandlerIdx;
-CksvExtern(int, _numPendingRORdmaTransfers);
+CksvExtern(std::atomic<int>, _numPendingRORdmaTransfers);
 #if CMK_SMP
 extern std::atomic<UInt> numZerocopyROops;
 #else
@@ -1976,7 +1976,7 @@ void readonlyGetCompleted(NcpyOperationInfo *ncpyOpInfo) {
 
   // Atomic, as a completion runs on whichever PE polls the device; the release
   // pairs with the acquire load in checkForInitDone.
-  if(__atomic_sub_fetch(&CksvAccess(_numPendingRORdmaTransfers), 1, __ATOMIC_ACQ_REL) == 0) {
+  if(CksvAccess(_numPendingRORdmaTransfers).fetch_sub(1, std::memory_order_acq_rel) == 1) {
 
     if(t.child_count != 0) {  // Intermediate Node
       // Send a message to my child nodes

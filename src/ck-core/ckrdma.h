@@ -402,7 +402,6 @@ void handleMsgOnInterimPostCompletionForRecvBcast(envelope *env, NcpyBcastInteri
 /***************************** Zerocopy Readonly Bcast Support ****************************/
 
 /* Support for Zerocopy Broadcast of large readonly variables */
-CkpvExtern(int, _numPendingRORdmaTransfers);
 
 struct NcpyROBcastBuffAckInfo {
   const void *ptr;
