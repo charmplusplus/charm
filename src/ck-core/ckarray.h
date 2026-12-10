@@ -858,6 +858,10 @@ public:
   void flushStates();
   void forwardZCMsgToOtherElems(envelope *env);
   void forwardZCMsgToSpecificElem(envelope *env, CkMigratable *elem);
+  // Zero-copy broadcast: the first local element's transfer is done
+  void zcTransferDone(envelope* env);
+  // Zero-copy broadcast: this PE takes its unit off the count
+  void zcReleased(envelope* env);
 
   static bool isIrreducible() { return true; }
 };
@@ -933,9 +937,6 @@ public:
   // received. Does nothing for an array whose elements may move at any time.
   void releaseDelivered();
 
-  // The message of this epoch is in use by a zero-copy transfer until the
-  // ALL_DONE delivery, which frees it
-  void holdBcast(const int epoch) { storedBcasts.hold(epoch); }
   // The stored original was handed to an element and freed on delivery
   void consumeBcast(const int epoch) { storedBcasts.consume(epoch); }
   // True if el expects this broadcast and every other local element has it,
@@ -947,6 +948,15 @@ public:
 
   bool attemptDelivery(CkArrayMessage* bcast, ArrayElement* el, bool doFree);
   bool performDelivery(CkArrayMessage* bcast, ArrayElement* el, bool doFree);
+  // Zero-copy broadcast: records the local elements that take the transfer's
+  // message and the copy with the data for the others; returns their number
+  int zcCount(CkArrayMessage* msg, const std::vector<CkMigratable*>& elements,
+              CkArrayMessage* copy);
+  void zcReleased(const int epoch);
+  // Zero-copy broadcast: the ALL_DONE delivery, which frees msg
+  void zcAllDone(CkArrayMessage* msg);
+  virtual void ckElementLeaving(ArrayElement* elt) { zcElementGone(elt, true); }
+  virtual void ckElementDied(ArrayElement* elt) { zcElementGone(elt, false); }
   // Dynamic (CkDyn) elements: one delivery call per PE for all local elements
   // whose broadcast epoch matches, then the stored broadcasts that follow.
   void deliverAndUpdateDyn(CkArrayMessage* bcast, std::vector<CkMigratable*>& elements);
@@ -1064,6 +1074,19 @@ private:
     }
     int getHeadEpoch() const { return headEpoch; }
 
+    bool isHeld(const int epoch) const { return inRange(epoch) && slot(epoch).held; }
+
+    // The transfer of a held broadcast no longer needs the store: keep msg
+    // instead, freeing the stored message unless it is the transfer's
+    void release(const int epoch, CkArrayMessage* const transfer, CkArrayMessage* const msg)
+    {
+      Slot& s = slot(epoch);
+      CkAssert(s.held);
+      if (s.msg != transfer) delete s.msg;
+      s.msg = msg;
+      s.held = false;
+    }
+
     // The message is in use by a zero-copy transfer: keep it until consumed
     void hold(const int epoch)
     {
@@ -1141,6 +1164,23 @@ private:
   // This queue stores old broadcasts (in case a migrant arrives
   // and needs to be brought up to date)
   BcastQueue storedBcasts;
+
+  // Zero-copy broadcasts whose message this PE still holds, by epoch
+  struct ZcTransfer
+  {
+    CkArrayMessage* transfer = nullptr;
+    CkArrayMessage* copy = nullptr;  // none on a stable-locations array
+    bool first = false;  // this PE started the transfer
+    CmiUInt8 primary = 0;  // the element that started it, if first
+    bool primaryDestroyed = false;
+    bool counting = false;  // the count is taken
+    bool released = false;  // this PE's unit is off the count
+    std::vector<CmiUInt8> counted;  // counted, not yet given the message
+  };
+  std::map<int, ZcTransfer> zcTransfers;
+  void zcTaken(const int epoch, ArrayElement* el);
+  void zcMaybeRelease(const int epoch);
+  void zcElementGone(ArrayElement* el, bool leaving);
 
   bool bringUpToDate(ArrayElement* el);
 

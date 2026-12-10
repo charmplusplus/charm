@@ -1491,13 +1491,9 @@ void CkArrayBroadcaster::ingestIncoming(CkArrayMessage* msg)
 
   CmiMemoryMarkBlock(((char*)UsrToEnv(msg)) - sizeof(CmiChunkHeader));
 
-  // If this is a ZC all done msg, then the message should already be in storedMsgs, so
-  // check and return
+  // The ALL_DONE message is the transfer's, stored when it first arrived
   if (CMI_ZC_MSGTYPE(UsrToEnv(msg)) == CMK_ZC_BCAST_RECV_ALL_DONE_MSG)
-  {
-    CkAssert(storedBcasts.hasBcast(bcastEpoch));
     return;
-  }
 
   storedBcasts.insert(msg, bcastEpoch);
 }
@@ -1520,9 +1516,9 @@ bool CkArrayBroadcaster::attemptDelivery(CkArrayMessage* bcast, ArrayElement* el
   if (owner->getLocMgr()->bufferedActiveRgetMsgs.count(el->CkMigratable::ckGetID()) != 0)
     return false;
 
-  // If this is a ZC all done msg, then we should already have seen this epoch since we're
-  // now at the last part of the ZC delivery, so don't increment the elBcastNo
-  if (CMI_ZC_MSGTYPE(UsrToEnv(bcast)) == CMK_ZC_BCAST_RECV_ALL_DONE_MSG)
+  // The freeing ALL_DONE delivery goes to the element that started the
+  // transfer, which has had this epoch, so don't increment the elBcastNo
+  if (CMI_ZC_MSGTYPE(UsrToEnv(bcast)) == CMK_ZC_BCAST_RECV_ALL_DONE_MSG && doFree)
   {
     CkAssert(ck::bcastEpoch::diff(elBcastNo, bcastEpoch) > 0);
   }
@@ -1558,11 +1554,34 @@ bool CkArrayBroadcaster::bringUpToDate(ArrayElement* el)
   // Keep delivering broadcasts while we have the next one in sequence
   while (storedBcasts.hasBcast(elBcastNo))
   {
+    // A zero-copy transfer's message: before the count, the delivery after
+    // the transfer reaches el; after it, a counted element takes the message
+    // and any other the copy with the data
+    if (storedBcasts.isHeld(elBcastNo))
+    {
+      const int epoch = elBcastNo;
+      ZcTransfer& t = zcTransfers.at(epoch);
+      if (!t.counting)
+        break;
+      const CmiUInt8 id = el->CkMigratable::ckGetID();
+      const bool counted = std::find(t.counted.begin(), t.counted.end(), id) != t.counted.end();
+      if (!counted && t.copy == nullptr)
+        CkAbort("Array element %s arrived on PE %d during zero-copy broadcast %d to an "
+                "array with static insertion and setAnytimeMigration(false), which "
+                "does not allow it.\n",
+                idx2str(el), CkMyPe(), epoch);
+      elBcastNo = ck::bcastEpoch::next(elBcastNo);
+      // Even when an entry method destroyed or moved el: el is already off
+      // t.counted, so this may be the last chance to release the slot
+      const bool stays = performDelivery(counted ? t.transfer : t.copy, el, false);
+      zcMaybeRelease(epoch);
+      if (!stays)
+        return false;
+      continue;
+    }
     CkArrayMessage* curBcast = storedBcasts.getBcast(elBcastNo);
     elBcastNo = ck::bcastEpoch::next(elBcastNo);
-    const bool curDoFree =
-        CMI_ZC_MSGTYPE(UsrToEnv(curBcast)) == CMK_ZC_BCAST_RECV_ALL_DONE_MSG;
-    const bool curStatus = performDelivery(curBcast, el, curDoFree);
+    const bool curStatus = performDelivery(curBcast, el, false);
     if (!curStatus)
       return false;
   }
@@ -1577,6 +1596,26 @@ bool CkArrayBroadcaster::performDelivery(CkArrayMessage* bcast, ArrayElement* el
   DEBB((AA "Delivering broadcast %d to element %s\n" AB, elBcastNo, idx2str(el)));
 
   CkAssert(UsrToEnv(bcast)->getMsgtype() == ArrayBcastFwdMsg);
+
+  // The transfer this delivery starts uses the stored message
+  if (CMI_ZC_MSGTYPE(UsrToEnv(bcast)) == CMK_ZC_BCAST_RECV_MSG)
+  {
+    const int epoch = UsrToEnv(bcast)->getGroupEpoch();
+    storedBcasts.hold(epoch);
+    ZcTransfer& t = zcTransfers[epoch];
+    t.transfer = bcast;
+    t.first = true;
+    t.primary = el->CkMigratable::ckGetID();
+  }
+  else if (CMI_ZC_MSGTYPE(UsrToEnv(bcast)) == CMK_ZC_BCAST_RECV_DONE_MSG)
+    zcTaken(UsrToEnv(bcast)->getGroupEpoch(), el);
+  // A stored copy that carries a zero-copy broadcast's data is kept packed
+  // and shared; the element gets its own copy
+  if (!doFree && UsrToEnv(bcast)->isPacked() && _entryTable[bcast->array_ep_bcast()]->noKeep)
+  {
+    bcast = (CkArrayMessage*)CkCopyPackedMsg(bcast);
+    doFree = true;
+  }
 
   if (!broadcastViaScheduler)
     return el->ckInvokeEntry(bcast->array_ep_bcast(), bcast, doFree);
@@ -1600,6 +1639,102 @@ bool CkArrayBroadcaster::performDelivery(CkArrayMessage* bcast, ArrayElement* el
     CkArrayManagerDeliver(CkMyPe(), bcast, 0);
     return true;
   }
+}
+
+// Every local element at or behind the epoch is counted, except one still
+// reading its pup buffers, which catches up later like an arrival
+int CkArrayBroadcaster::zcCount(CkArrayMessage* msg, const std::vector<CkMigratable*>& elements,
+                                CkArrayMessage* copy)
+{
+  const int epoch = UsrToEnv(msg)->getGroupEpoch();
+  if (!storedBcasts.isHeld(epoch))
+    storedBcasts.hold(epoch);
+  ZcTransfer& t = zcTransfers[epoch];
+  t.transfer = msg;
+  t.copy = copy;
+  t.counting = true;
+  for (CkMigratable* m : elements)
+    if (ck::bcastEpoch::diff(getData((ArrayElement*)m), epoch) <= 0 &&
+        owner->getLocMgr()->bufferedActiveRgetMsgs.count(m->ckGetID()) == 0)
+      t.counted.push_back(m->ckGetID());
+  return t.counted.size();
+}
+
+void CkArrayBroadcaster::zcTaken(const int epoch, ArrayElement* el)
+{
+  auto it = zcTransfers.find(epoch);
+  if (it == zcTransfers.end())
+    return;
+  std::vector<CmiUInt8>& c = it->second.counted;
+  c.erase(std::remove(c.begin(), c.end(), el->CkMigratable::ckGetID()), c.end());
+}
+
+void CkArrayBroadcaster::zcReleased(const int epoch)
+{
+  zcTransfers.at(epoch).released = true;
+  zcMaybeRelease(epoch);
+}
+
+// Once every counted element has the message and this PE's unit is off the
+// count, the slot keeps the copy; a peer PE also drops its reference
+void CkArrayBroadcaster::zcMaybeRelease(const int epoch)
+{
+  auto it = zcTransfers.find(epoch);
+  if (it == zcTransfers.end())
+    return;
+  ZcTransfer& t = it->second;
+  if (!t.counting || !t.released || !t.counted.empty() || !storedBcasts.isHeld(epoch))
+    return;
+  storedBcasts.release(epoch, t.transfer, t.copy);
+  if (!t.first)
+  {
+    delete t.transfer;
+    zcTransfers.erase(it);
+  }
+}
+
+// A counted element that leaves or is destroyed comes off the count; one that
+// leaves takes the copy where it arrives
+void CkArrayBroadcaster::zcElementGone(ArrayElement* el, bool leaving)
+{
+  const CmiUInt8 id = el->CkMigratable::ckGetID();
+  for (auto it = zcTransfers.begin(); it != zcTransfers.end();)
+  {
+    const int epoch = it->first;
+    ZcTransfer& t = (it++)->second;
+    if (t.first && t.primary == id && !t.primaryDestroyed)
+    {
+      if (leaving)
+        CkAbort("Array element %s left PE %d before the regular entry method of the "
+                "zero-copy broadcast %d whose buffers it posted ran.\n",
+                idx2str(el), CkMyPe(), epoch);
+      t.primaryDestroyed = true;
+    }
+    auto c = std::find(t.counted.begin(), t.counted.end(), id);
+    if (t.counting && c != t.counted.end())
+    {
+      t.counted.erase(c);
+      decBcastCount(UsrToEnv(t.transfer));
+      zcMaybeRelease(epoch);
+    }
+  }
+}
+
+void CkArrayBroadcaster::zcAllDone(CkArrayMessage* msg)
+{
+  const int epoch = UsrToEnv(msg)->getGroupEpoch();
+  auto it = zcTransfers.find(epoch);
+  CkAssert(it != zcTransfers.end() && it->second.first);
+  // Every counted element took the message before the count reached zero
+  CkAssert(!storedBcasts.isHeld(epoch));
+  ArrayElement* el = it->second.primaryDestroyed
+                         ? nullptr
+                         : (ArrayElement*)owner->getEltFromArrMgr(it->second.primary);
+  zcTransfers.erase(it);
+  if (el != nullptr)
+    attemptDelivery(msg, el, true);
+  else
+    delete msg;
 }
 
 // CkDyn elements (ckdyn-impl.h): the same epoch bookkeeping as attemptDelivery
@@ -1703,7 +1838,7 @@ bool CkArrayBroadcaster::isFinalRecipient(const std::vector<CkMigratable*>& elem
 
 // In-memory rollback, after quiescence: every local element has had every
 // stored broadcast, and restored elements are restamped (restampBroadcast)
-void CkArrayBroadcaster::flushState() { storedBcasts.clear(); }
+void CkArrayBroadcaster::flushState() { storedBcasts.clear(); zcTransfers.clear(); }
 
 void CkBroadcastMsgArray(int entryIndex, void* msg, CkArrayID aID, int opts)
 {
@@ -1877,26 +2012,33 @@ void CkArray::recvBroadcast(CkMessage* m)
     msg = (CkArrayMessage*)EnvToUsr(env);
   }
 
-  // Process the incoming message, buffers if necessary
-  broadcaster->ingestIncoming(msg);
-
-  int len = localElemVec.size();
-  // extract these fields here so we can still use them even if msg is freed
+  // extract these fields here so we can still use them even if msg is freed;
+  // a zero-copy message's type is read first, as other PEs share it
   const auto zc_msgtype = CMI_ZC_MSGTYPE(env);
   const int epoch = env->getGroupEpoch();
 
+  // Process the incoming message, buffers if necessary
+  broadcaster->ingestIncoming(msg);
+
+  // A zero-copy broadcast on a peer PE of the first receiving PE
+  if (zc_msgtype == CMK_ZC_BCAST_RECV_DONE_MSG)
+  {
+    envelope* copy = bcastDataCopy(env);
+    updateTagArray(env, localElemVec.size(),
+                   broadcaster->zcCount(msg, localElemVec,
+                                        copy ? (CkArrayMessage*)EnvToUsr(copy) : nullptr));
+  }
+
+  int len = localElemVec.size();
+
   // Attempt to actually deliver the broadcast
-  if (zc_msgtype == CMK_ZC_BCAST_RECV_ALL_DONE_MSG && len > 0)
+  if (zc_msgtype == CMK_ZC_BCAST_RECV_ALL_DONE_MSG)
   {
     // Message contains pointers to the posted buffer, which contains the data
     // received
     // All operations done, already consumed by other array elements, now
     // deliver to the first element
-
-    bool doFree = true;  // free it since all ops are done
-    broadcaster->attemptDelivery(msg, (ArrayElement*)localElemVec[0], doFree);
-    // The store held this message through the transfer; the delivery freed it
-    broadcaster->consumeBcast(epoch);
+    broadcaster->zcAllDone(msg);
   }
   else if (zc_msgtype == CMK_ZC_BCAST_RECV_MSG && len > 0)
   {
@@ -1908,8 +2050,6 @@ void CkArray::recvBroadcast(CkMessage* m)
     // be finally freed by the first element in the
     // CMK_ZC_BCAST_RECV_ALL_DONE_MSG branch
     bool doFree = false;
-    // The transfer keeps using this message until its ALL_DONE delivery
-    broadcaster->holdBcast(epoch);
     broadcaster->attemptDelivery(msg, (ArrayElement*)localElemVec[0], doFree);
   }
   else if (len > 0 && CkDynIsDynamicChare(localElemVec[0]->ckGetChareType()))
@@ -1920,9 +2060,6 @@ void CkArray::recvBroadcast(CkMessage* m)
   {
     // Do not free if CMK_ZC_BCAST_RECV_DONE_MSG, since it'll be freed by the
     // first element during CMK_ZC_BCAST_ALL_DONE_MSG
-    if (zc_msgtype == CMK_ZC_BCAST_RECV_DONE_MSG) {
-      updateTagArray(env, localElemVec.size());
-    }
     // Deliver in reverse order in case the target method destroys and removes
     // the element from localElemVec
     for (int i = len - 1; i >= 0; --i)
@@ -1942,8 +2079,10 @@ void CkArray::recvBroadcast(CkMessage* m)
       if (doFree)
         broadcaster->consumeBcast(epoch);
     }
-
   }
+
+  if (zc_msgtype == CMK_ZC_BCAST_RECV_DONE_MSG)
+    zcReleased(env);
 
   broadcaster->releaseDelivered();
 }
@@ -1952,15 +2091,34 @@ void CkArray::forwardZCMsgToOtherElems(envelope* env)
 {
   CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_DONE_MSG;
 
-  int len = localElemVec.size();
-
-  for (unsigned int i = 1; i < len; ++i)
-  {  // Send to all elements except the first element
+  // The epoch check skips the first element and the elements behind, which
+  // take the message when they catch up
+  for (int i = (int)localElemVec.size() - 1; i >= 0; --i)
+  {
+    if ((size_t)i >= localElemVec.size()) continue;
     bool doFree = false;
     broadcaster->attemptDelivery((CkArrayMessage*)EnvToUsr(env), (ArrayElement*)localElemVec[i],
                          doFree);
   }
   broadcaster->releaseDelivered();
+}
+
+// The first PE registers as a peer: it counts its elements and makes the copy
+// with the data for elements that arrive later and for the peer PEs
+void CkArray::zcTransferDone(envelope* env)
+{
+  envelope* copy = stableLocations ? nullptr : CkRdmaBcastCopyWithData(env);
+  updateTagArray(env, localElemVec.size(),
+                 broadcaster->zcCount((CkArrayMessage*)EnvToUsr(env), localElemVec,
+                                      copy ? (CkArrayMessage*)EnvToUsr(copy) : nullptr));
+  forwardZCMsgToOtherElems(env);
+}
+
+void CkArray::zcReleased(envelope* env)
+{
+  const int epoch = env->getGroupEpoch();
+  decBcastCount(env);
+  broadcaster->zcReleased(epoch);
 }
 
 void CkArray::forwardZCMsgToSpecificElem(envelope *env, CkMigratable *elem) {

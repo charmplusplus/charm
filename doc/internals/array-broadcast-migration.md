@@ -84,17 +84,51 @@ restored element is restamped to expect the next one
 broadcasts it would ask for were delivered before the rollback and are not
 sent again.
 
-A zero-copy broadcast (`CMK_ZC_BCAST_RECV_MSG`) is delivered first to one
-local element, which posts its buffers; the transfer then runs on the same
-message, the other local elements receive it as `CMK_ZC_BCAST_RECV_DONE_MSG`
-(`CkArray::forwardZCMsgToOtherElems`), and the first element receives it once
-more as `CMK_ZC_BCAST_RECV_ALL_DONE_MSG`, which frees it. The store holds the
-slot from the first delivery (`holdBcast`) and marks it consumed at the last
-(`consumeBcast`): the message is gone, but the epoch counts as seen, so the
-head can move past it. (Reconverse completes a zero-copy broadcast's transfer
-on the sending side and forwards the payload inline as
-`CMK_ZC_SEND_DONE_MSG`, so the receive path above is not taken on it; the
-rule is kept for layers that forward the broadcast down a spanning tree.)
+A zero-copy broadcast (`CMK_ZC_BCAST_RECV_MSG`) reaches one PE of each
+process, where it is delivered first to one local element, the primary, which
+posts its buffers; the transfer then runs on the same message. When it has
+read the data, the other local elements receive the message as
+`CMK_ZC_BCAST_RECV_DONE_MSG` (`CkArray::forwardZCMsgToOtherElems`), each with
+its post entry method, then the other PEs of the process
+(`sendRecvDoneMsgToPeers`). When all have posted, the primary receives the
+message once more as `CMK_ZC_BCAST_RECV_ALL_DONE_MSG`, which frees it
+(`CkArrayBroadcaster::zcAllDone`, which finds the primary by its id).
+
+One count per process decides when that happens. It starts with one unit per
+PE of the process. Each PE, the first one when the data has been read
+(`CkArray::zcTransferDone`) and every other one when the message reaches it,
+adds the local elements at or behind the broadcast's epoch (`zcCount`), hands
+the message to those at the epoch, and then takes its own unit off
+(`decBcastCount`), so a PE with no element never leaves the count waiting. A
+counted element takes one off after its regular entry method. An element
+behind the epoch is counted and gets the message, with its post entry method,
+when it catches up. One still reading its pup buffers is not counted.
+
+The store holds the slot from the first delivery (`performDelivery`) until
+every counted local element has the message and the PE's unit is off the
+count (`zcMaybeRelease`). Before the PE counts, the catch-up
+(`bringUpToDate`) stops at the held slot and the element waits at that epoch;
+the delivery after the count reaches it. After the count, an element that was
+not counted, one that arrived since or was reading its pup buffers, gets the
+regular entry method from a packed `CMK_ZC_SEND_DONE_MSG` copy that carries
+the data (`CkRdmaBcastCopyWithData`), made by the first PE when the data has
+been read and shared by the other PEs, one reference each. Once the slot is
+released it keeps the copy, for elements that arrive later; each delivery
+unpacks its own copy of the stored one, so the PEs share it read-only. The
+copy, one payload per process, is kept until cleaning, as an ordinary
+broadcast is; making it costs an allocation and a copy of the data on the
+first PE per broadcast, which an array with stable locations avoids. A counted element
+that leaves or is destroyed before it takes the message comes off the count,
+and one that leaves gets the copy where it arrives. One whose entry method
+destroys or moves it has taken the message, so the slot is checked after that
+delivery too. One that has taken the message but has not yet posted its
+buffers with `CkPostBuffer` keeps its unit, so leaving or being destroyed
+before it posts leaves the count waiting (the manual does not support
+migrating a chare with pending transfers). A primary that leaves before its
+regular entry method aborts the run; one that is destroyed is skipped.
+(Reconverse completes a broadcast of the zero-copy send API on the sending
+side and forwards the payload inline as `CMK_ZC_SEND_DONE_MSG`, so that
+broadcast does not take the receive path.)
 
 ## Order
 
@@ -171,7 +205,8 @@ migration, at the memory cost of broadcasts kept until spring cleaning.
   `CkArray::sendBroadcast`, `CkArray::recvBroadcast`,
   `CkArrayBroadcaster::ingestIncoming`, `attemptDelivery`,
   `bringUpToDate`, `releaseDelivered`, `springCleaning`.
-- src/ck-core/ckarray.h: `BcastQueue` (`releaseBelow`, `hold`, `consume`, `pup`, `clear`).
+- src/ck-core/ckarray.h: `BcastQueue` (`releaseBelow`, `hold`, `release`, `consume`, `pup`, `clear`).
+- src/ck-core/ckrdma.C: `CkRdmaBcastCopyWithData`, `updateTagArray`, `decBcastCount`.
 - src/ck-core/ckarray.C: `CkArrayBroadcaster::flushState`, `CkArray::restampBroadcast`
   (in-memory rollback).
 - src/ck-core/ckarray.h: `CkArrayBroadcaster` (`ckElementStamp`,
@@ -182,6 +217,16 @@ migration, at the memory cost of broadcasts kept until spring cleaning.
 - tests/charm++/bcast_zcpup: broadcasts while elements with `pup_buffer`
   data migrate to another process; the handler checks that `ckJustMigrated`
   ran first.
+- tests/charm++/zerocopy/bcast_post_migrate: an element arrives during a
+  Post API broadcast: on the first receiving PE before the data is read and
+  before the ALL_DONE delivery, and on another PE of the process.
+- tests/charm++/zerocopy/bcast_post_many: Post API broadcasts sent back to
+  back, so elements are behind when the next one is counted, on a default
+  array with an element moving each round and on a stable-locations array; a
+  process whose other PEs have no element; a posted buffer smaller than the
+  source; a primary that posts A after B, so every other element catches up
+  to B through the held slot, where one of them destroys or moves itself. Every
+  line checks the order of the post entry methods.
 - tests/charm++/atsync_reduction: reductions in flight across an AtSync
   balancing step; with `-s -d`, an array with stable locations keeping the
   promise; `-o` checks the delivery order; `-z` starts each step with a
