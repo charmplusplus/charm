@@ -926,7 +926,7 @@ void handleCountRequest(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey*
   for (int i = 0; i < h->n; i++) {
     auto it = po->used.find(keys[i]);
     CkTargetCache* e = it != po->used.end() ? &it->second : nullptr;
-    if (e == nullptr && po->self.kind != CkObjId::ArrayElement) {
+    if (e == nullptr) {  // an origin that has not used the target yet is not ready either
       bool created;
       e = newEntry(po, keys[i], created);
       initEntry(e, h->owner);
