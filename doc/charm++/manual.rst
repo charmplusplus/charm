@@ -11516,40 +11516,55 @@ other, and an element that holds targets it has never used may migrate at any
 time.
 
 **At the step, work in progress delays the element's migration.** The element
-need not wait for its own transfers, for its counters' actions, or for a round
-that has begun, before calling ``AtSync``: at the step, transfers of its own
-in flight, an action of one of its counters that is queued (at the counter's
-priority) or about to run, and a round partly filled (some contributions
-received since the re-arm) delay its migration until they complete; the
-element migrates once its actions have run. A
-transfer that named one of its counters in ``.local`` and has not completed
-delays it too (this check can miss such a transfer when another contribution
-to the counter has landed). The step does not end until the delayed
-migrations are made, and the runtime system prints a warning after 5 seconds,
-and every 10 seconds after that, naming the element and what it waits for.
-A partly filled round completes only with contributions issued before the
-step: one that an element sends after its own ``AtSync`` (for example from
-its ``ResumeFromSync``) can never arrive, and the step then waits forever,
-with that warning.
+need not wait, before calling ``AtSync``, for its own ``CkPut`` and
+``CkSignal`` transfers, for its counters' actions, or for a round to
+complete. At the step these delay its migration until they complete:
+
+- transfers of its own in flight (its sources stay valid until then);
+- an action of one of its counters that is queued (at the counter's
+  priority) or about to run: the element migrates once its actions have run;
+- puts and signals that other objects issued into its regions and counters
+  before their ``AtSync``, counted or not, also when none of a round has
+  landed yet (an element that puts its halo into a neighbour and calls
+  ``AtSync`` at once): the runtime system asks each object that holds the
+  owner's targets how many it has issued through them (one message each
+  way; in a job of one process only group and chare origins, since there
+  every put has landed when ``CkPut`` returns), and the owner migrates once
+  as many have landed;
+- a transfer that named one of its counters in ``.local`` and has not
+  completed (this check can miss such a transfer when another contribution
+  to the counter has landed).
+
+A round partly filled travels with the owner: its remaining count goes to
+the new PE, and contributions made there (after the step, for example from
+an origin's ``ResumeFromSync``) complete it. The step does not end until the
+delayed migrations are made, and the runtime system prints a warning 5
+seconds after a migration is delayed, and every 10 seconds after that,
+naming the element and what it waits for. Under ``DistributedLB``, which
+decides only once quiescence is detected, work in progress keeps the step
+from beginning instead (a partly filled round keeps quiescence from being
+detected), so no migration is delayed and no warning is printed.
+
+Two transfers are not waited for. A ``CkGet`` reads the owner's memory with
+nothing counted at the owner: an origin waits for its gets (with ``.local``
+or ``.done``) before ``AtSync`` when the owner may migrate at the same step;
+otherwise the read can see freed memory once the owner's old copy is gone.
+And an action queued for an object on another PE is not seen.
 
 At its ``AtSync`` the program promises:
 
 - no ``destroy`` of the element's regions or counters is in progress;
 - no object uses targets of the element's regions or counters, and the
   element uses none of its own targets, until the step's ``ResumeFromSync``
-  (transfers issued before the ``AtSync`` may still be in flight, as above).
+  (transfers issued before the ``AtSync`` may still be in flight, as above);
+- an element that owns regions or counters whose targets other objects hold
+  does not call ``ReadyMigrate(false)`` between its ``AtSync`` and its
+  ``ResumeFromSync``: that aborts, naming the element.
 
 A destroy in progress aborts the migration, with a message naming the
-element. Transfers that other objects issued into an owner's regions before
-their ``AtSync`` may still be in flight when the balancer migrates the owner,
-also when none of a round has landed yet (an element that puts its halo into
-a neighbour and calls ``AtSync`` at once): when the job has more than one
-process, the runtime system asks each object that holds the owner's targets
-how many transfers it has issued through them (one message each way), and
-the owner's migration is delayed until as many have landed. A group or chare
-that holds the owner's targets is asked in a job of any size; a transfer it
-issues after answering is not waited for, which the rule below excludes. An action queued
-for an object on another PE is not seen.
+element. A group or chare that holds the owner's targets is not stopped by
+the step: a transfer it issues after answering the owner's count request is
+not waited for, which the rule below excludes.
 
 **An owner whose targets other objects hold.** Its regions and counters
 migrate with it; at the new PE the runtime system sends each origin object the
@@ -11572,7 +11587,7 @@ during a step that may migrate the owner:
 - ``t.ready()`` is false from the moment the origin has answered the count
   request of the owner, which the balancer is migrating, until the owner's new
   access reaches the origin; a transfer through ``t`` meanwhile would be lost.
-  It is true at any other time, and for a target the origin has not used.
+  It is true at any other time.
 - ``t.whenReady(cb)`` sends ``cb`` once ``t.ready()`` is true, at once if it
   is, so the origin need not poll. A callback waiting for a target whose
   region or counter is destroyed is sent then (the transfer would abort). The
@@ -11580,7 +11595,9 @@ during a step that may migrate the owner:
   ``t.ready()`` again where it runs, and call ``whenReady`` again if false.
 
 Both are called in the origin object. Transfers issued before the answer are
-counted in it, and the owner's migration waits for them to land.
+counted in it, and the owner's migration waits for them to land. They are
+for group and chare origins: an array element origin is stopped by the step
+and need not check.
 
 The balancer reads each PE's bit when it gathers that PE's statistics, after
 every element of the PE has called ``AtSync``. An owner therefore makes no new
@@ -11679,9 +11696,9 @@ it is when they ask.
   must be deferred by the owner: for example, set a flag in the entry method
   and call ``destroy`` or ``ckDestroy`` in ``ResumeFromSync``.
   In ``ckAboutToMigrate`` a ``destroy``, a transfer still in flight when the
-  element is packed, or a transfer that completes a round or leaves one
-  partly filled, aborts the migration: the step has checked for work in
-  progress before ``ckAboutToMigrate`` runs.
+  element is packed, or a transfer that completes a round, aborts the
+  migration: the step has checked for work in progress before
+  ``ckAboutToMigrate`` runs.
 - The element's destructor also runs for the copy a migration leaves behind;
   ``destroy`` called there does nothing for a region or counter that left
   with the element, and other owner calls on it abort.

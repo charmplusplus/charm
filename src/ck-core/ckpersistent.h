@@ -22,7 +22,7 @@
  * Owner calls (the constructors, addPiece, target, rearm, destroy) run in the
  * owner object, on its PE: in an entry method or constructor, or for an array
  * element in its ckJustMigrated or ResumeFromSync (in ckAboutToMigrate a
- * destroy not yet complete, a round left partly filled, or a CkPut or CkGet
+ * destroy not yet complete, a round completed there, or a CkPut or CkGet
  * made there that is still in flight when the element is packed, aborts the
  * migration). A nodegroup's region or
  * counter belongs to the PE that created it, and its owner calls must run on
@@ -91,8 +91,11 @@
  * AtSyncStart(0) or +LBAsync); any other migration of it (migrateMe,
  * ckMigrate) aborts: destroy first, and set up again after the migration. At
  * the step, its transfers in flight, an action of its counters queued or not
- * started and a round partly filled delay its migration until they complete
- * (a warning names a delay that persists); a destroy in progress aborts it,
+ * started, and the contributions its origins report having issued into it
+ * delay its migration until they complete (a warning names a delay that
+ * persists); a partly filled round travels with it; a destroy in progress
+ * aborts it, and so does, for an owner whose targets other objects hold,
+ * ReadyMigrate(false) before the step's ResumeFromSync;
  * and no object uses its targets or regions until the step's
  * ResumeFromSync. A step at which an owner whose targets other objects hold
  * may migrate is resumed on every PE together, as under +LBSyncResume: the
@@ -328,10 +331,11 @@ public:
   // In the origin object, for one that a load-balancing step does not stop
   // (a group branch or a chare): false from its answer to the count request
   // of the target's owner, migrating at a step, until the owner's new access
-  // reaches it; a transfer meanwhile would be lost. True otherwise, and for a
-  // target the object has not used.
+  // reaches it; a transfer meanwhile would be lost. True otherwise (an array
+  // element origin is stopped by the step and need not check).
   bool ready() const;
-  // Sends cb once ready() is true: at once if it is.
+  // Sends cb once ready() is true: at once if it is; when the target's region
+  // or counter is destroyed, then.
   void whenReady(const CkCallback& cb) const;
   void pup(PUP::er& p);
 
@@ -415,6 +419,10 @@ void CkPersistentElementDestroyed(CkMigratable* elt);
 // aborts if it holds targets of live regions or counters of other objects;
 // when its array is destroyed whole, its attachments are detached instead.
 void CkPersistentElementDeleted(CkMigratable* elt);
+// CkMigratable::ReadyMigrate(false) between a blocking AtSync and its
+// ResumeFromSync: aborts if an element of its location record owns live
+// regions or counters with origins other than itself (Kale's decision Q63).
+void CkPersistentReadyMigrateOff(CkMigratable* elt);
 // CkArray::ckDestroy, on each PE, after the PE's elements are deleted: destroys
 // and arrivals of owners here stop waiting for origins of that array.
 void CkPersistentArrayGone(CkArrayID aid);

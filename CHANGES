@@ -176,10 +176,18 @@ Programming model and language bindings:
   persistent family uses them), not API for programs. An array element that owns live regions or counters, or
   has used a target, migrates only at a load-balancing step it joined
   with a blocking AtSync(), without +LBAsync; other migrations of it
-  (migrateMe, ckMigrate, AtSync(0), AtSyncStart(0)) abort. At its
-  AtSync it must be quiet for them: no transfer of its own in flight,
-  every round of its counters complete and its action run, no destroy
-  in progress; the pack aborts for what it can see. Its targets travel
+  (migrateMe, ckMigrate, AtSync(0), AtSyncStart(0)) abort. At the
+  step its migration is delayed while its own transfers are in flight,
+  while an action of its counters is queued or about to run, and, for
+  an owner, until the puts and signals its origins report having issued
+  into it (counted or not; the owner asks each origin object, one
+  message each way) have landed; a partly filled round travels with the
+  owner and completes at the new PE. A destroy in progress at the step
+  aborts the migration, and so does ReadyMigrate(false) between the
+  AtSync and the ResumeFromSync of an owner whose targets other objects
+  hold. A group or chare origin, which the step does not stop, checks
+  CkTarget::ready() or waits with CkTarget::whenReady(cb) before using
+  a target during a step that may migrate its owner. Its targets travel
   with it and attach again at their first use; an owner's regions and
   counters travel with it (pup them; a region of the element's own
   memory is reopened with r.reopen(buf) in pup), and its origins get
