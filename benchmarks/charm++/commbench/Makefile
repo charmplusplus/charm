@@ -4,7 +4,7 @@ CHARMC = $(CHARMDIR)/bin/charmc $(OPTS)
 # The build directory: the tree's bin is a link into it.
 BUILDDIR = $(realpath $(CHARMDIR)/bin/..)
 
-OBJS = driver.o side.o converse_cases.o plain.o zerocopy.o direct.o
+OBJS = driver.o side.o converse_cases.o plain.o zerocopy.o direct.o region.o patterns.o
 
 all: commbench
 
@@ -33,7 +33,7 @@ FORCE:
 
 HEADERS = commbench.h commbench.decl.h
 
-driver.o: driver.C endpoints.h build_info.h commbench.def.h $(HEADERS)
+driver.o: driver.C endpoints.h patterns.h build_info.h commbench.def.h $(HEADERS)
 	$(CHARMC) -c driver.C
 
 side.o: side.C build_info.h $(HEADERS)
@@ -51,12 +51,23 @@ zerocopy.o: cases/zerocopy.C $(HEADERS)
 direct.o: cases/direct.C $(HEADERS)
 	$(CHARMC) -I. -c cases/direct.C -o direct.o
 
-# A short smoke run: every case, two sizes, one repeat. (No commas inside
+region.o: cases/region.C $(HEADERS)
+	$(CHARMC) -I. -c cases/region.C -o region.o
+
+patterns.o: patterns.C $(HEADERS)
+	$(CHARMC) -c patterns.C
+
+# A short smoke run: every case, two sizes, one repeat; then both patterns on
+# 6 PEs (a 3x2x1 grid: 3 wide, where a piece sent to the wrong neighbor shows;
+# 6 also divides into 2 processes, so both CI tiers run them), every
+# method, one size. A pattern run exits 1 if validation fails. (No commas inside
 # $(call run, ...): make would split the argument there.)
 test: all
 	$(call run, ./commbench +p2 --sizes 8 --extra-sizes 8097 --reps 1 --sample-time 0.001 --out test-run.jsonl)
+	$(call run, ./commbench +p6 --pattern halo3d --sizes 8 --reps 1 --sample-time 0.001 --out test-halo3d.jsonl)
+	$(call run, ./commbench +p6 --pattern transpose --sizes 8 --reps 1 --sample-time 0.001 --out test-transpose.jsonl)
 
 clean:
-	rm -f *.decl.h *.def.h *.o commbench charmrun build_info.h build_info.h.tmp test-run.jsonl
+	rm -f *.decl.h *.def.h *.o commbench charmrun build_info.h build_info.h.tmp test-run.jsonl test-halo3d.jsonl test-transpose.jsonl
 
 .PHONY: all test clean FORCE

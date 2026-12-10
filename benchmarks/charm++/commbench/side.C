@@ -36,6 +36,8 @@ const MethodInfo kMethods[] = {
     DIRECT(F_PUT, "put.unreg.dereg", CK_BUFFER_UNREG, CK_BUFFER_DEREG),
     DIRECT(F_PUT, "put.prereg.nodereg", CK_BUFFER_PREREG, CK_BUFFER_NODEREG),
     DIRECT(F_PUT, "put.prereg.dereg", CK_BUFFER_PREREG, CK_BUFFER_DEREG),
+    {"region", F_REGION, CK_BUFFER_REG, CK_BUFFER_DEREG, false},
+    {"region.alloc", F_REGION, CK_BUFFER_REG, CK_BUFFER_DEREG, true},
     {"sync", F_SYNC, CK_BUFFER_REG, CK_BUFFER_DEREG},
     {"node", F_NODE, CK_BUFFER_REG, CK_BUFFER_DEREG},
     {"rget", F_RGET, CK_BUFFER_REG, CK_BUFFER_NODEREG},
@@ -56,6 +58,7 @@ const char *protocolOf(int m, bool sameNode) {
     case F_POST: return "rendezvous-post-match";
     case F_GET: return dereg ? "notify(handle)+get" : "notify+get";
     case F_PUT: return dereg ? "put+destcb+handle" : "put+destcb";
+    case F_REGION: return "put+counter";
     case F_SYNC: return "sync-send-reuse";
     case F_NODE: return "node-send-reuse";
     case F_RGET: return "notify+rget";
@@ -75,6 +78,9 @@ void programCopies(int m, int *sender, int *receiver) {
   bool landsInMsg = inMsg || f == F_MARSHAL || f == F_NOCOPY;
   *sender = g_sourceUser && inMsg ? 1 : 0;
   *receiver = g_deliverUser && landsInMsg ? 1 : 0;
+  // region puts from sendBuf; region lands in recvBuf, region.alloc in the
+  // region's own memory.
+  if (f == F_REGION) *receiver = g_deliverUser && kMethods[m].regionAlloc ? 1 : 0;
 }
 
 void fillPattern(char *buf, size_t n, int role, size_t size) {
@@ -156,6 +162,7 @@ static Case *makeCase(Side &s) {
     case F_POST: return makeZerocopyCase(s);
     case F_GET:
     case F_PUT: return makeDirectCase(s);
+    case F_REGION: return makeRegionCase(s);
     default: return makeConverseCase(s);
   }
 }
@@ -179,6 +186,7 @@ void Side::begin(int method_, int size_, int role_, int myPe_, int peerPe_, bool
   pings = arrivals = sendCopies = recvCopies = 0;
   msgBytes = -1;
   persistentPath = nullptr;
+  regionPath = nullptr;
   peBuffers(myPe, isPreregMethod(method), &sendBuf, &recvBuf);
   if (validate) {
     fillPattern(sendBuf, size, role, size);
@@ -200,6 +208,12 @@ void Side::begin(int method_, int size_, int role_, int myPe_, int peerPe_, bool
 void Side::gotHandles(const CkNcpyBuffer &s, const CkNcpyBuffer &r) {
   peerSend = s;
   peerRecv = r;
+  haveHandles = true;
+  maybeReady();
+}
+
+void Side::gotTarget(const CkTarget &t) {
+  peerTarget = t;
   haveHandles = true;
   maybeReady();
 }
@@ -285,11 +299,18 @@ void Side::check(const char *d, CmiInt8 n) {
 }
 
 void Side::end(CkFuture f) {
+  endF = f;
   c->teardown();
+  if (!c->teardownPending()) finishEnd();
+}
+
+void Side::finishEnd() {
+  CkFuture f = endF;
   delete c;
   c = nullptr;
   setupDone = false;
   haveHandles = false;
+  peerTarget = CkTarget();
   int wantSend, wantRecv;
   programCopies(method, &wantSend, &wantRecv);
   if (sendCopies != wantSend * pings || recvCopies != wantRecv * arrivals) {
@@ -351,6 +372,14 @@ RtCopies messageCopies(int peerPe, CmiInt8 bytes) {
   return {0, "lci_rendezvous"};
 }
 
+// A region put to peerPe; `path` is the one RegionCase recorded.
+RtCopies regionCopies(const char *path) {
+  if (!path) return {-1, "?"};
+  if (!strcmp(path, "put_signal")) return {0, "rdma"};
+  if (!strcmp(path, "message")) return {-1, "copy_based_rdma"};
+  return {1, path};  // memcpy, ipc_arena, xpmem: one copy by the origin
+}
+
 // A zerocopy transfer (nocopy, post, get, put, rget, rput) to or from peerPe.
 RtCopies zerocopyCopies(int peerPe) {
   if (CmiNodeOf(peerPe) == CmiMyNode()) return {1, "memcpy"};
@@ -384,6 +413,7 @@ std::string Side::copiesNote() const {
         rt = messageCopies(peerPe, msgBytes);
       }
       break;
+    case F_REGION: rt = regionCopies(regionPath); break;
     default: rt = zerocopyCopies(peerPe); break;
   }
   std::ostringstream o;

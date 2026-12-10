@@ -37,6 +37,12 @@ class EP : public CBase, public Link {
     delete m;
     side.c->onDestDone();
   }
+  void recvTarget(CkTarget t) { side.gotTarget(t); }
+  void regionAction(CkDataMsg *m) {
+    delete m;
+    side.c->onRegionAction();
+  }
+  void regionDestroyed() { side.c->onDestroyed(); }
 
   void sendMarshal(int n, const char *d) override { peer.recvMarshal(n, d); }
   void sendMsg(CommMsg *m) override { peer.recvMsg(m); }
@@ -52,6 +58,14 @@ class EP : public CBase, public Link {
   CkCallback destDoneCallback() override {
     return CkCallback(this, Index::destDone((CkDataMsg *)nullptr));
   }
+  CkTarget peerTarget(const CkRegion &r, const CkCounter &c) override {
+    return r.target(c, CkOrigin(peer));
+  }
+  void sendTarget(const CkTarget &t) override { peer.recvTarget(t); }
+  CkCallback regionActionCallback() override {
+    return CkCallback(this, Index::regionAction((CkDataMsg *)nullptr));
+  }
+  CkCallback destroyedCallback() override { return CkCallback(this, Index::regionDestroyed()); }
 };
 
 class ChareEP : public EP<CBase_ChareEP, CProxy_ChareEP, CkIndex_ChareEP, false> {
