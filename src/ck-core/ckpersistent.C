@@ -108,6 +108,9 @@ std::atomic<bool> g_exited{false};  // CkPersistentExit
 // CHARM_PERSISTENT_STATS, read once at start-up; every statistic is recorded
 // behind this flag (doc/internals/persistent-family.md, Statistics)
 const bool g_stats = getenv("CHARM_PERSISTENT_STATS") != nullptr;
+}  // namespace
+void (*CkPersistentCountReplyHookForTest)(const CkObjId& origin) = nullptr;
+namespace {
 // +persistent_test_no_count_hold: an owner's step migration does not wait for
 // contributions in flight (tests show that they reach the case)
 bool g_noCountHold = false;
@@ -272,7 +275,7 @@ void releaseHeld(CkPersistentObj* po);
 // location record is gone, another object's once it is empty.
 void maybeFree(CkPersistentObj* po) {
   if (po->live != 0 || po->handles != 0 || po->pendingDetaches != 0 || po->copies != 0 ||
-      !po->teardowns.empty())
+      !po->teardowns.empty() || !po->readyWaiters.empty())
     return;
   if (po->inTable) {
     if (!po->used.empty() || !po->origins.empty()) return;
@@ -354,7 +357,7 @@ struct CtlHdr {
   CkObjId owner;      // detach, update, count request: the owner, with an element's index
   int32_t n;          // detach, count request: CkTargetKeys that follow; replies:
                       // CkTargetCounts; update: AccessItems
-  int32_t aux;        // release: 1 for a region, 2 for a counter
+  int32_t aux;        // release: 1 for a region, 2 for a counter; count request: the owner's epoch
   double t;           // update: the owner's CkWallTimer at its arrival (CHARM_PERSISTENT_STATS), else 0
 };
 
@@ -857,21 +860,54 @@ void handleDetach(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey* keys)
 }
 
 void applyStepCounts(CkPersistentObj* owner, const CkTargetCount* c, int n);
+void initEntry(CkTargetCache* e, const CkObjId& owner);
 
 // The owner migrates at its step and asks for this object's transfers
 // through its targets: each entry's count since the owner's last migration,
-// which the entry keeps (it restarts at the access update). The entries
-// stay as they are.
+// which the entry keeps (it restarts at the access update). Each entry is
+// then not ready (CkTarget::ready) until that update; an object the step
+// does not stop gets an entry for a target it has not used yet.
 void handleCountRequest(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey* keys) {
   std::vector<CkTargetCount> counts;
   counts.reserve(h->n);
   for (int i = 0; i < h->n; i++) {
     auto it = po->used.find(keys[i]);
-    const bool live = it != po->used.end() && it->second.state != CkTargetCache::Destroyed;
-    counts.push_back(CkTargetCount{keys[i], live ? it->second.issued : 0});
+    CkTargetCache* e = it != po->used.end() ? &it->second : nullptr;
+    if (e == nullptr && po->self.kind != CkObjId::ArrayElement) {
+      bool created;
+      e = newEntry(po, keys[i], created);
+      initEntry(e, h->owner);
+    }
+    const bool live = e != nullptr && e->state != CkTargetCache::Destroyed;
+    counts.push_back(CkTargetCount{keys[i], live ? e->issued : 0});
+    if (live) {
+      e->awaitUpdate = true;
+      e->waitEpoch = (uint32_t)h->aux;
+    }
   }
   if (toSelf(po, h->owner)) applyStepCounts(po, counts.data(), (int)counts.size());
   else sendCounts(OpCountReply, h->ownerPe, h->token, h->ownerInc, po->self, counts);
+  if (CkPersistentCountReplyHookForTest) CkPersistentCountReplyHookForTest(po->self);
+}
+
+inline bool entryReady(const CkTargetCache* e) {
+  return e->state == CkTargetCache::Destroyed || !e->awaitUpdate;
+}
+
+// The callbacks of CkTarget::whenReady whose entry is ready, or gone.
+void fireReady(CkPersistentObj* po) {
+  auto& w = po->readyWaiters;
+  for (size_t k = 0; k < w.size();) {
+    auto it = po->used.find(w[k].first);
+    if (it != po->used.end() && !entryReady(&it->second)) {
+      k++;
+      continue;
+    }
+    CkCallback cb = w[k].second;
+    w[k] = w.back();
+    w.pop_back();
+    cb.send();
+  }
 }
 
 #if CMK_LBDB_ON
@@ -909,6 +945,7 @@ bool takeAccess(CkTargetCache* e, const CmiTarget& conv, uint32_t epoch) {
   e->issued = 0;
   e->conv = conv;
   e->epoch = epoch;
+  if (e->awaitUpdate && epoch > e->waitEpoch) e->awaitUpdate = false;
   e->ownerPe = conv.ownerPe;
   e->countIt = countItOf(conv, e->key.counterId);
   e->state = CkTargetCache::Unattached;
@@ -954,6 +991,7 @@ void dispatch(CkPersistentObj* po, const CtlHdr* h) {
     default:
       CkAbort("ckpersistent: unknown control message %d for an object\n", h->op);
   }
+  if (!po->readyWaiters.empty()) fireReady(po);
   maybeFree(po);
 }
 
@@ -1358,7 +1396,7 @@ CkTargetCache* CkTargetRegister(const CkTarget& t, CkPersistentObj* po) {
   } else {
     // a copy of a target made after a migration of its owner that the entry
     // has not heard of gives the access, as the update will
-    takeAccess(e, t.conv, t.epoch);
+    if (takeAccess(e, t.conv, t.epoch) && !po->readyWaiters.empty()) fireReady(po);
   }
   t.cache = e;
   CkTargetAddRef(e);
@@ -2113,6 +2151,38 @@ size_t CkTarget::capacity() const { return regionId == kNone ? 0 : (size_t)conv.
 bool CkTarget::hasRegion() const { return valid() && regionId != kNone; }
 bool CkTarget::hasCounter() const { return valid() && counterId != kNone; }
 
+namespace {
+// The running object's entry for t, or null: none yet, or not its origin.
+CkTargetCache* readyEntry(const CkObjId& origin, CkTargetCache* cache, const CkTargetKey& key) {
+  if (cache != nullptr) return cache;
+  bool raw;
+  Chare* obj = currentObject(raw);
+  if (obj == nullptr || raw) return nullptr;
+  CkObjId me;
+  objIdOf(obj, me);
+  if (!sameObj(me, origin)) return nullptr;
+  CkPersistentObj* po = recordOf(obj, me, false);
+  if (po == nullptr) return nullptr;
+  auto it = po->used.find(key);
+  return it == po->used.end() ? nullptr : &it->second;
+}
+}  // namespace
+
+bool CkTarget::ready() const {
+  if (!valid()) return true;
+  const CkTargetCache* e = readyEntry(origin, cache, keyOf(owner, regionId, piece, counterId));
+  return e == nullptr || entryReady(e);
+}
+
+void CkTarget::whenReady(const CkCallback& cb) const {
+  CkTargetCache* e = valid() ? readyEntry(origin, cache, keyOf(owner, regionId, piece, counterId)) : nullptr;
+  if (e == nullptr || entryReady(e)) {
+    cb.send();
+    return;
+  }
+  e->obj->readyWaiters.emplace_back(e->key, cb);
+}
+
 void CkTarget::pup(PUP::er& p) {
   p((char*)&conv, sizeof(conv));
   p((char*)&owner, sizeof(owner));
@@ -2369,6 +2439,7 @@ void sendUpdates(CkPersistentObj* po, double arrived) {
     if (toSelf(po, h.dest)) {
       handleUpdate(po, reinterpret_cast<const CtlHdr*>(buf.data()),
                    reinterpret_cast<const AccessItem*>(buf.data() + sizeof(h)));
+      if (!po->readyWaiters.empty()) fireReady(po);
     } else if (!arrayGoneHere(h.dest)) {
       po->acksWaiting.insert(h.dest);
       sendToObject(h.dest, buf.data(), buf.size());
@@ -2417,15 +2488,22 @@ void handleUpdateAck(const CtlHdr* h) {
 // asks each of them for its transfers through those targets since the
 // owner's last migration, and its migration is held until as many have
 // landed (countsCause). Every transfer within one process has landed when
-// its call returns, so a job of one process asks nothing.
+// its call returns, so a job of one process asks only the origins that the
+// step does not stop, whose answer also makes their targets not ready until
+// the access update (CkTarget::ready).
 void requestCounts(CkPersistentObj* po) {
-  if (po->countToken != 0 || po->live == 0 || g_noCountHold || CkNumNodes() == 1 || !hasOtherOrigins(po)) return;
+  if (po->countToken != 0 || po->live == 0 || g_noCountHold || !hasOtherOrigins(po)) return;
+  const bool elements = CkNumNodes() > 1;
+  bool any = false;
+  for (const CkOriginRec& o : po->origins) any = any || elements || o.origin.kind != CkObjId::ArrayElement;
+  if (!any) return;
   po->countToken = pe().nextToken++;
   po->contributionsWaited = false;
   pe().counts.countRequests++;
   std::unordered_map<CkObjId, std::vector<CkTargetKey>, ObjHash, ObjEq> byObj;
   for (const CkOriginRec& o : po->origins)
-    if (!arrayGoneHere(o.origin)) byObj[o.origin].push_back(keyOf(po->self, o.regionId, o.piece, o.counterId));
+    if (!arrayGoneHere(o.origin) && (elements || o.origin.kind != CkObjId::ArrayElement))
+      byObj[o.origin].push_back(keyOf(po->self, o.regionId, o.piece, o.counterId));
   for (auto& kv : po->counters) kv.second->stepIssued = 0;
   for (auto& kv : po->regions) kv.second->stepIssuedUncounted = 0;
   std::vector<char> buf;
@@ -2434,6 +2512,7 @@ void requestCounts(CkPersistentObj* po) {
     memset(&h, 0, sizeof(h));
     h.op = OpCountRequest;
     h.ownerPe = CkMyPe();
+    h.aux = (int32_t)po->epoch;
     h.token = po->countToken;
     h.ownerInc = po->self.inc;
     h.owner = po->self;
@@ -2765,6 +2844,7 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
   objIdOf(elt, me);
   CkPersistentObj* po = recordOfArray(rec, me, false);
   if (po == nullptr) return;
+  po->readyWaiters.clear();  // whenReady callbacks to the deleted element are dropped
   if (!arrayGoneHere(me)) {  // not CkArray::ckDestroy
     char b[96];
     // Kale's decision Q41

@@ -1,0 +1,30 @@
+mainmodule region_ready {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_G gProxy;
+  readonly CProxy_A aProxy;
+  readonly int nElts;
+  readonly int rounds;
+  readonly int stepEvery;
+  readonly int bytes;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void ready();
+    entry void actionDone(int i, int r);
+    entry void resumed(int i, int r, int fromPe, int pe);
+    entry void counted(CkReductionMsg *m);
+  };
+
+  group G {
+    entry G();
+    entry void take(int i, CkTarget t);
+    entry void go(int r);
+    entry void doPut(CkDataMsg *m);
+    entry void count();
+  };
+
+  array [1D] A {
+    entry A();
+    entry void act(CkDataMsg *m);
+  };
+};

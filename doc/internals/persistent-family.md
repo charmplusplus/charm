@@ -783,17 +783,37 @@ rule (Migration, item 4; the manual) keeps it from using the targets until the s
 is over. A request to an origin element in transit follows it as an access
 update does, and is answered by its record at its new PE.
 
-Cost: nothing at a step that migrates no owner with other origins, and
-nothing in a job of one process, where every transfer has landed when its
+Cost: nothing at a step that migrates no owner with other origins; in a job
+of one process, where every transfer has landed when its
 call returns (`CmiPut` and `CmiSignal` within a process, and through shared
-memory to a host peer, decrement the counter before returning), so
-`requestCounts` returns at once. Otherwise one request and one reply per
+memory to a host peer, decrement the counter before returning), only group
+branch and chare origins are asked (Ready targets, below). Otherwise one request and one reply per
 origin object of each migrated owner. Origins on the owner's host are asked
 too: the owner cannot tell where an array element origin is, and the
 location cache, which can name an element that has just arrived in the
 owner's process, cannot tell from which process its transfers were issued.
 `+persistent_test_no_count_hold` turns the request off, for the test that
 shows the case is reached (`region_holds halo`).
+
+**Ready targets (Kale's decision Q60).** A group branch or chare origin is
+asked at every owner migration that has it as an origin, also in a job of one
+process (`requestCounts` skips only array element origins there). Its answer
+marks each entry it reports not ready (`CkTargetCache::awaitUpdate`, with
+`waitEpoch`, the owner's epoch sent in the request's `aux`); for such an
+origin `handleCountRequest` creates the entry of a target not used yet, so
+that a first use during the step finds it marked. `takeAccess` clears the
+mark when it takes an access of a later epoch, from the access update or a
+target copy made since the migration; a detach that destroys the entry
+clears it too. `CkTarget::ready` reads the mark (through the copy's `cache`,
+or the running object's record by key). `CkTarget::whenReady` keeps the
+callback in the record (`readyWaiters`, which keeps the record from being
+freed); `fireReady`, after each control message the record handles and after
+a target copy gives a newer access, sends those whose entry is ready or gone.
+An array element's deletion drops its callbacks. The callback is a message,
+so a count request can arrive between its send and its delivery; the manual
+tells the program to check `ready()` where it runs. `region_ready` checks, from
+a hook called after the answer (`CkPersistentCountReplyHookForTest`), that a
+target is then not ready, and puts from a group in every round across steps.
 
 Where each is raised and released:
 

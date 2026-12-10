@@ -70,6 +70,10 @@ struct CkTargetCache {
                                    // when the object migrates
   uint64_t issued = 0;           // direct transfers since the last report; they travel
                                  // with the object
+  bool awaitUpdate = false;      // answered the owner's count request at its step
+                                 // migration: not ready (CkTarget::ready) until the
+                                 // access of an epoch above waitEpoch arrives
+  uint32_t waitEpoch = 0;
   LBManager* lbmgr = nullptr;    // an array owner's: this PE's load-balancing manager (recordEdge)
   CkPersistentObj* obj = nullptr;
   uint32_t refs = 0;             // copies of the target whose cache points here; a
@@ -217,6 +221,7 @@ struct CkPersistentObj {
   std::vector<uint64_t> teardowns;  // this owner's destroys waiting for replies
   // origin side
   std::unordered_map<CkTargetKey, CkTargetCache, CkTargetKeyHash> used;
+  std::vector<std::pair<CkTargetKey, CkCallback>> readyWaiters;  // CkTarget::whenReady
 };
 
 // For tests (tests/charm++/persistent), which check that the case under test
@@ -245,6 +250,9 @@ struct CkPersistentMigrationCounts {
   uint64_t holdsReleased;     // step holds released (the element then migrated or stays for its own reasons)
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
+// For tests: called on the origin's PE once an origin object has answered an
+// owner's count request, with the object (CkTarget::ready is then false).
+extern void (*CkPersistentCountReplyHookForTest)(const CkObjId& origin);
 int CkTargetStateForTest(const CkTarget& t, uint32_t* epoch = nullptr);
 
 // CHARM_PERSISTENT_STATS (doc/internals/persistent-family.md, Statistics):

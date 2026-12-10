@@ -2,7 +2,7 @@
 CHARMC = ../../../bin/charmc $(OPTS)
 
 PROGS = region_basic region_teardown region_sdag region_qd region_errors region_ckpt region_bound \
-	region_arraygone region_migrate region_contents region_holds
+	region_arraygone region_migrate region_contents region_holds region_ready
 
 all: $(PROGS)
 
@@ -105,6 +105,15 @@ region_holds.decl.h: region_holds.ci
 
 region_holds.o: region_holds.C region_holds.decl.h
 	$(CHARMC) -c region_holds.C
+
+region_ready: region_ready.o
+	$(CHARMC) -language charm++ -o $@ region_ready.o -module CommonLBs
+
+region_ready.decl.h: region_ready.ci
+	$(CHARMC) region_ready.ci
+
+region_ready.o: region_ready.C region_ready.decl.h
+	$(CHARMC) -c region_ready.C
 
 REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
 ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
@@ -225,6 +234,9 @@ test: all
 	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) +randomized_msgq )
 	$(call run, ./region_holds +p4 halo -anylb -mayhold -delay 500 +nordma +balancer GreedyRefineCentralLB )
+	$(call run, ./region_ready +p4 $(STEP) )
+	$(call run, ./region_ready +p4 $(STEP) +randomized_msgq )
+	$(call run, ./region_ready +p1 $(STEP) )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_group,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_chare,$(ORIGIN_MSG))

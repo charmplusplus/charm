@@ -11547,8 +11547,8 @@ a neighbour and calls ``AtSync`` at once): when the job has more than one
 process, the runtime system asks each object that holds the owner's targets
 how many transfers it has issued through them (one message each way), and
 the owner's migration is delayed until as many have landed. A group or chare
-that holds the owner's targets is asked too; a transfer it issues after
-answering is not waited for, which the rule below excludes. An action queued
+that holds the owner's targets is asked in a job of any size; a transfer it
+issues after answering is not waited for, which the rule below excludes. An action queued
 for an object on another PE is not seen.
 
 **An owner whose targets other objects hold.** Its regions and counters
@@ -11566,7 +11566,21 @@ TreeLB step that balances only within subtrees (a tree level with
 ``step_freq`` in ``+TreeLBFile``), and a balancer derived from HybridBaseLB. A group
 or chare origin is not stopped by ``AtSync``: it must not use the targets of
 an element in a step until the program tells it the step is over (for example
-from the owner's ``ResumeFromSync``).
+from the owner's ``ResumeFromSync``), or it checks the target before each use
+during a step that may migrate the owner:
+
+- ``t.ready()`` is false from the moment the origin has answered the count
+  request of the owner, which the balancer is migrating, until the owner's new
+  access reaches the origin; a transfer through ``t`` meanwhile would be lost.
+  It is true at any other time, and for a target the origin has not used.
+- ``t.whenReady(cb)`` sends ``cb`` once ``t.ready()`` is true, at once if it
+  is, so the origin need not poll. A callback waiting for a target whose
+  region or counter is destroyed is sent then (the transfer would abort). The
+  callback arrives as a message, and a step may begin meanwhile: check
+  ``t.ready()`` again where it runs, and call ``whenReady`` again if false.
+
+Both are called in the origin object. Transfers issued before the answer are
+counted in it, and the owner's migration waits for them to land.
 
 The balancer reads each PE's bit when it gathers that PE's statistics, after
 every element of the PE has called ``AtSync``. An owner therefore makes no new

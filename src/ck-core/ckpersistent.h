@@ -325,6 +325,14 @@ public:
   size_t capacity() const;  // the piece's bytes; 0 for a counter-only target
   bool hasRegion() const;
   bool hasCounter() const;
+  // In the origin object, for one that a load-balancing step does not stop
+  // (a group branch or a chare): false from its answer to the count request
+  // of the target's owner, migrating at a step, until the owner's new access
+  // reaches it; a transfer meanwhile would be lost. True otherwise, and for a
+  // target the object has not used.
+  bool ready() const;
+  // Sends cb once ready() is true: at once if it is.
+  void whenReady(const CkCallback& cb) const;
   void pup(PUP::er& p);
 
   enum : uint32_t { kNone = 0xffffffffu };
