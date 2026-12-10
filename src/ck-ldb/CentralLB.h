@@ -250,6 +250,9 @@ private:
   int myspeed;
   int stats_msg_count;
   bool statsSyncResume = false;  // the OR of this step's CLBStatsMsg::sync_resume
+  // The availability vector in the decision PE's statistics of this step;
+  // LoadBalance marks the PEs available from it, on every PE.
+  std::vector<char> statsAvailVector;
   CLBStatsMsg **statsMsgsList;
   LDStats *statsData;
   int migrates_completed;
