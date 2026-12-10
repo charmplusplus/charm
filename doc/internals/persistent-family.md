@@ -902,7 +902,12 @@ also in a job of one process. Its answer
 marks each entry it reports not ready (`CkTargetCache::awaitUpdate`, with
 `waitEpoch`, the owner's epoch sent in the request's `aux`); for such an
 origin `handleCountRequest` creates the entry of a target not used yet, so
-that a first use before the access update finds it marked. `takeAccess` clears the
+that a first use before the access update finds it marked. The owner's own
+entries, which its request reads at once (`toSelf`), are neither marked nor
+created: its own pack, unpack and the self path of `sendUpdates` give them
+its new access, so a transfer through them before the pack (a promise the
+manual asks the program not to break; `region_errors action_pending` breaks
+it on purpose) is not refused as not ready. `takeAccess` clears the
 mark when it takes an access of a later epoch, from the access update or a
 target copy made since the migration; a detach that destroys the entry
 clears it too. `CkTarget::ready` reads the mark (through the copy's `cache`,

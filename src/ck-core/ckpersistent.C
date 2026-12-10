@@ -914,11 +914,15 @@ void initEntry(CkTargetCache* e, const CkObjId& owner);
 // through its targets since its last report: each entry's count, which
 // restarts, as at a detach. Each entry is then not ready (CkTarget::ready)
 // until the access update; an object the step does not stop gets an entry
-// for a target it has not used yet. Every asked entry's handle is detached
-// (it attaches again at its next use, with the access it has then), and the
-// reply goes as a detach's does.
+// for a target it has not used yet. The owner's own entries (the owner asks
+// itself, handled at once) stay ready: its own pack and unpack, and the self
+// path of sendUpdates, give them its new access, and it may transfer through
+// them until it is packed (in ckAboutToMigrate too). Every asked entry's
+// handle is detached (it attaches again at its next use, with the access it
+// has then), and the reply goes as a detach's does.
 void handleCountRequest(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey* keys) {
   if (CkPersistentCountRequestHookForTest) CkPersistentCountRequestHookForTest(po->self, h->owner);
+  const bool self = toSelf(po, h->owner);
   std::vector<CmiAttachment> handles;
   // the owner's epoch, by which the owner accepts the reply
   DetachCtx c{po, OpCountReply, h->ownerPe, (uint64_t)(uint32_t)h->aux, h->ownerInc, h->owner, {}, 0};
@@ -926,23 +930,25 @@ void handleCountRequest(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey*
   for (int i = 0; i < h->n; i++) {
     auto it = po->used.find(keys[i]);
     CkTargetCache* e = it != po->used.end() ? &it->second : nullptr;
-    if (e == nullptr) {  // an origin that has not used the target yet is not ready either
+    if (e == nullptr && !self) {  // an origin that has not used the target yet is not ready either
       bool created;
       e = newEntry(po, keys[i], created);
       initEntry(e, h->owner);
     }
     uint64_t issued = 0;
     if (e != nullptr && e->state != CkTargetCache::Destroyed) {
-      e->awaitUpdate = true;
-      e->waitEpoch = (uint32_t)h->aux;
-      e->waitReq = (uint32_t)h->token;
+      if (!self) {
+        e->awaitUpdate = true;
+        e->waitEpoch = (uint32_t)h->aux;
+        e->waitReq = (uint32_t)h->token;
+      }
       takeHandle(po, *e, handles);
       issued = e->issued;
       e->issued = 0;
     }
     c.counts.push_back(CkTargetCount{keys[i], issued});
   }
-  if (toSelf(po, h->owner)) {  // the owner's own transfers have landed (one process)
+  if (self) {  // the owner's own transfers have landed (one process)
     if (!handles.empty()) CmiDetachTargets(handles.data(), (int)handles.size(), nullptr, nullptr);
     applyCounts(po, c.counts.data(), (int)c.counts.size());
     pe().counts.countsReported++;
