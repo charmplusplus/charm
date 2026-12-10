@@ -11577,12 +11577,19 @@ At its ``AtSync`` the program promises:
   (transfers issued before the ``AtSync`` may still be in flight, as above);
 - an element that owns regions or counters whose targets other objects hold
   does not call ``ReadyMigrate(false)`` between its ``AtSync`` and its
-  ``ResumeFromSync``: that aborts, naming the element.
+  ``ResumeFromSync``: that aborts, naming the element. Its migration window
+  stays open from ``AtSync`` until ``ResumeFromSync`` (a migration deferred
+  past the step would abort too); close it only from ``ResumeFromSync`` on,
+  and open it again before the next ``AtSync``. To keep such an element on
+  its PE, call ``setMigratable(false)``, which the balancer respects, or
+  destroy its regions and counters before ``AtSync``.
 
 A destroy in progress aborts the migration, with a message naming the
 element. A group or chare that holds the owner's targets is not stopped by
 the step: a transfer it issues after answering the owner's count request is
-not waited for, which the rule below excludes.
+not waited for, which the rule below excludes. Such a transfer, issued
+without checking ``ready()``, can write or read memory the owner has freed
+by migrating (its old buffer), or be lost, with no error reported.
 
 **An owner whose targets other objects hold.** Its regions and counters
 migrate with it; at the new PE the runtime system sends each origin object the
@@ -11616,7 +11623,8 @@ during a step that may migrate the owner:
 Both are called in the origin object. Transfers issued before the answer are
 counted in it, and the owner's migration waits for them to land. They are
 for group and chare origins: an array element origin is stopped by the step
-and need not check.
+and need not check (``whenReady`` called for an array element origin aborts
+in builds with error checking).
 
 The balancer reads each PE's bit when it gathers that PE's statistics, after
 every element of the PE has called ``AtSync``. An owner therefore makes no new
