@@ -31,6 +31,8 @@
 #if CMK_CUDA || CMK_HIP
 CkpvExtern(int, _lb_obj_index);
 #include <unordered_map>
+#include "gpumanager.h"
+CsvExtern(GPUManager, gpu_manager);
 #endif
 
 extern int quietModeRequested;
@@ -706,6 +708,10 @@ void GreedyRefineCentralLB::work(LDStats *stats)
     for (int pe : gpuGroups[gi].peIds)
       peToGrpIdx[pe] = gi;
 
+  // +gpushm is a job-wide flag, so this PE's view is every PE's.
+  const bool usePoolBuffer = CsvAccess(gpu_manager).use_shm;
+  int vetoedByPool = 0, vetoedByDeviceMem = 0;
+
   for (int i = 0; i < (int)pobjs.size(); i++) {
     const GreedyRefineCentralLB::GObj *obj = pobjs[i];
     double obj_load = obj->load;
@@ -730,13 +736,22 @@ void GreedyRefineCentralLB::work(LDStats *stats)
             chosen_gi = src_gi;
     }
 
-    // Pool buffer constraint
+    // Pool buffer constraint. The pool is the +gpushm shared-memory staging
+    // buffer, and only exists with that flag; without it every PE reports 0
+    // bytes of pool, and checking anyway vetoed every move of an object with
+    // device data between live PEs. The balancer then moved GPU objects only
+    // off PEs that were leaving, and a PE added by an expand never got any.
     if (chosen_gi != src_gi && src_gi >= 0 && obj->gpuPupSize > 0) {
-      if (gpuGroups[src_gi].pool_buff_mem_remaining < obj->gpuPupSize || gpuGroups[chosen_gi].pool_buff_mem_remaining < obj->gpuPupSize)
+      if (usePoolBuffer &&
+          (gpuGroups[src_gi].pool_buff_mem_remaining < obj->gpuPupSize || gpuGroups[chosen_gi].pool_buff_mem_remaining < obj->gpuPupSize)) {
         chosen_gi = src_gi;
+        vetoedByPool++;
+      }
 
-      if((size_t)(0.95 * gpuGroups[chosen_gi].gpu_mem_remaining) <  obj->gpuAllocSize )//95% of the rest of the memory can be filled
+      if((size_t)(0.95 * gpuGroups[chosen_gi].gpu_mem_remaining) <  obj->gpuAllocSize ) {//95% of the rest of the memory can be filled
         chosen_gi = src_gi;
+        vetoedByDeviceMem++;
+      }
     }
 
     GPUGrp &g = gpuGroups[chosen_gi];
@@ -775,8 +790,10 @@ void GreedyRefineCentralLB::work(LDStats *stats)
 
     if (chosen_gi != src_gi && src_gi >= 0 && obj->gpuPupSize > 0)
     {
-      gpuGroups[src_gi].pool_buff_mem_remaining -= obj->gpuPupSize;
-      gpuGroups[chosen_gi].pool_buff_mem_remaining -= obj->gpuPupSize;
+      if (usePoolBuffer) {
+        gpuGroups[src_gi].pool_buff_mem_remaining -= obj->gpuPupSize;
+        gpuGroups[chosen_gi].pool_buff_mem_remaining -= obj->gpuPupSize;
+      }
       gpuGroups[chosen_gi].gpu_mem_remaining-= obj->gpuAllocSize;
     }
 
@@ -801,6 +818,9 @@ void GreedyRefineCentralLB::work(LDStats *stats)
   for (int gi = 0; gi < nGroups; gi++)
     CkPrintf("[%d]   GPU %llu: aggregate load=%.6f\n",
              CkMyPe(), gpuGroups[gi].gpu_id, gpuGroups[gi].load);
+  if (vetoedByPool + vetoedByDeviceMem > 0)
+    CkPrintf("[%d]   moves kept in place: %d for pool buffer space, %d for "
+             "device memory\n", CkMyPe(), vetoedByPool, vetoedByDeviceMem);
 
 #else
   // ---- Original PE-level greedy refine (non-GPU path) ----

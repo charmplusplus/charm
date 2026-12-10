@@ -673,6 +673,24 @@ again. CPU newcomers have no warmup and are unaffected. Verified on AWS
 capacity-rebalance run that grew 2-3-4 and swapped 2 and then 1 spot nodes;
 every newcomer joined.
 
+### R21. GPU objects were never moved to a newcomer (FIXED 2026-12-09)
+
+`GreedyRefineCentralLB`'s GPU-group path refused to move an object with device
+data unless both GPU groups had room for it in the pool buffer. That buffer is
+the `+gpushm` shared-memory staging area, and without the flag every PE
+reports 0 bytes of it, so every such move between live PEs was vetoed. Only
+objects leaving a departing PE moved (their source group is not looked up, so
+the check is skipped). After a GPU expand the newcomer stayed empty: on AWS,
+4-3-4 left the objects at 22/21/21/0 through every later LB step, while the
+balancer printed `max_load=22, migrations=0` from all four of its solutions.
+The pool check now applies only under `+gpushm`; the device-memory check still
+applies. Not specific to rescaling: without `+gpushm` this balancer never
+moved a GPU object between live PEs. The UCX GPU runs from 2026-08-14 predate
+this code path, which is why they balanced. Verified on AWS
+(ami-05b9d674f8e367d4e): after each expand and each swap the newcomers took
+their share (16 objects per GPU at 4 GPUs), and a 4-GPU job ran at 3.2-3.3 s
+per 1000 iterations against 4.4 s with the newcomer left empty.
+
 ## Residual failures on long chains (2026-08-25, OPEN)
 
 With R2b, R6b, R7, R8, R10 and the R9 requirement understood, campaigns pass
