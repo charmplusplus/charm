@@ -51,8 +51,8 @@
 // migratable element is left on p, and fail if any process's vector
 // (get_avail_vector) differs from the one of the step that just ended. With
 // -availpe q PE q makes the call instead, which aborts unless q is 0. With
-// -availlen k the vector has k entries instead of one per PE, for a test that
-// a short vector aborts.
+// -availlen k the vector has k entries instead of one per PE, and with
+// -availnone 1 no PE is available in it, for tests that such vectors abort.
 //
 // With -scale k every element reports its load times 2^-k; the checks keep the
 // unscaled loads. A power of two scales every sum and comparison exactly, so a
@@ -89,7 +89,7 @@
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
 //       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
-//       [-evacuate only]
+//       [-availnone 0] [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #if CMK_GPU
@@ -112,6 +112,7 @@
 /* readonly */ int availLen;
 /* readonly */ int availPe;
 /* readonly */ int returnStep;
+/* readonly */ int availNone;
 /* readonly */ int loadScaleExp;
 /* readonly */ double spinSec;
 /* readonly */ int deviceMode;
@@ -325,7 +326,7 @@ class Avail : public CBase_Avail
   Avail() {}
   void setAvail(int pe)
   {
-    std::vector<char> v(availLen > 0 ? availLen : CkNumPes(), 1);
+    std::vector<char> v(availLen > 0 ? availLen : CkNumPes(), availNone ? 0 : 1);
     if (pe >= 0 && pe < (int)v.size()) v[pe] = 0;
     set_avail_vector(v);
     mainProxy.availSet();
@@ -408,6 +409,7 @@ class Main : public CBase_Main
     availLen = 0;
     availPe = 0;
     returnStep = 0;
+    availNone = 0;
     loadScaleExp = 0;
     spinSec = 0;
     deviceMode = 0;
@@ -441,6 +443,7 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-availlen")) availLen = atoi(val);
       else if (!strcmp(o, "-availpe")) availPe = atoi(val);
       else if (!strcmp(o, "-return")) returnStep = atoi(val);
+      else if (!strcmp(o, "-availnone")) availNone = atoi(val);
       else if (!strcmp(o, "-scale")) loadScaleExp = atoi(val);
       else if (!strcmp(o, "-spin")) spinSec = atof(val);
       else if (!strcmp(o, "-device")) deviceMode = atoi(val);

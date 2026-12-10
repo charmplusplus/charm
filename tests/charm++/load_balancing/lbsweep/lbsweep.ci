@@ -10,6 +10,7 @@ mainmodule lbsweep {
   readonly int availLen;
   readonly int availPe;
   readonly int returnStep;
+  readonly int availNone;
   readonly int loadScaleExp;
   readonly double spinSec;
   readonly int deviceMode;
