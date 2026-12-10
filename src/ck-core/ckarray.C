@@ -336,16 +336,23 @@ ArrayElement::ArrayElement(void)
 
 ArrayElement::ArrayElement(CkMigrateMessage* m) : CkMigratable(m) { initBasics(); }
 
-// Called by the system just before and after migration to another processor:
-void ArrayElement::ckAboutToMigrate(void)
+// The location manager calls these, outside ckAboutToMigrate and ckJustMigrated,
+// so a user override that skips the base class still leaves the counts right.
+void ArrayElement::ckListenersLeaving(void)
 {
   CK_ARRAYLISTENER_LOOP(thisArray->listeners, l->ckElementLeaving(this));
-  CkMigratable::ckAboutToMigrate();
 }
-void ArrayElement::ckJustMigrated(void)
+// The broadcaster's catch-up waits for ckMissedBroadcasts, after ckJustMigrated
+void ArrayElement::ckListenersArrived(void)
 {
-  CkMigratable::ckJustMigrated();
-  CK_ARRAYLISTENER_LOOP(thisArray->listeners, if (!l->ckElementArriving(this)) return;);
+  // A listener returns false if the element migrated away or deleted itself
+  CkArrayListener* b = thisArray->getBroadcaster();
+  CK_ARRAYLISTENER_LOOP(thisArray->listeners,
+                        if (l != b && !l->ckElementArriving(this)) return;);
+}
+void ArrayElement::ckMissedBroadcasts(void)
+{
+  thisArray->getBroadcaster()->ckElementArriving(this);
 }
 
 void ArrayElement::ckJustRestored(void)

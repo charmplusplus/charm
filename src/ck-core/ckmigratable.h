@@ -101,6 +101,15 @@ public:
   virtual void ckAboutToMigrate(void); /*default is empty*/
   virtual void ckJustMigrated(void); /*default is empty*/
 
+  /// Not hooks: the location manager calls the first two just before
+  /// ckAboutToMigrate and ckJustMigrated, and ckMissedBroadcasts just after
+  /// ckJustMigrated, so overrides of the hooks need not call the base class.
+  /// ArrayElement tells the array's listeners; the broadcaster's delivery of
+  /// the broadcasts the element missed is the last.
+  virtual void ckListenersLeaving(void) {}
+  virtual void ckListenersArrived(void) {}
+  virtual void ckMissedBroadcasts(void) {}
+
   void recvLBPeriod(void *data);
   void metaLBCallLB();
   void clearMetaLBData(void);

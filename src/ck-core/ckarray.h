@@ -368,9 +368,10 @@ public:
   void pup(PUP::er& p);
 
   // Overridden functions:
-  /// Called by the system just before and after migration to another processor:
-  virtual void ckAboutToMigrate(void);
-  virtual void ckJustMigrated(void);
+  // Tell the array's listeners (reductions, broadcasts); not user hooks
+  void ckListenersLeaving(void) final;
+  void ckListenersArrived(void) final;
+  void ckMissedBroadcasts(void) final;
 
   virtual void ckJustRestored(void);
 

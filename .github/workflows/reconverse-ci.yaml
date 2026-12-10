@@ -113,6 +113,7 @@ env:
     tests/charm++/objloads
     tests/charm++/delegation/multicast
     tests/charm++/atsync_reduction
+    tests/charm++/migrate_hooks
     tests/charm++/threaded_redn
     tests/charm++/reduction_migrate_ahead
     tests/charm++/reduction_empty_kid

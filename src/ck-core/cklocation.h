@@ -729,6 +729,10 @@ private:
   typedef void (CkMigratable::*CkMigratable_voidfn_arg_t)(void*);
   void callMethod(CkLocRec* rec, CkMigratable_voidfn_arg_t fn, void*);
   void callMethod(CkLocRec* rec, CkMigratable_voidfn_t fn);
+  bool callMethodWhileHere(CkLocRec* rec, CkMigratable_voidfn_t fn);
+  // An arrival: the array's listeners, ckJustMigrated, the missed broadcasts.
+  // False if the element migrated away or was deleted meanwhile (rec is freed).
+  bool callArrived(CkLocRec* rec);
 
 #if CMK_LBDB_ON
   CkGroupID lbmgrID;
