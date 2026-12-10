@@ -1172,7 +1172,10 @@ void CentralLB::ProcessReceiveMigration()
   if (_lb_args.debug() > 1) 
     if (CkMyPe()%1024==0) CmiPrintf("[%d] Starting ReceiveMigration step %d at %f\n",CkMyPe(),step(), CmiWallTimer());
 
-  for (i=0; i<CkNumPes(); i++) lbmgr->lastLBInfo.expectedLoad[i] = m->expectedLoad[i];
+  // assign() sizes to the current PE count; a rescale survivor's LBManager
+  // predates the rescale (see LBManager::LastLBInfo).
+  lbmgr->lastLBInfo.expectedLoad.assign(m->expectedLoad,
+                                        m->expectedLoad + CkNumPes());
   CmiAssert(migrates_expected <= 0 || migrates_completed == migrates_expected);
   migrates_expected = 0;
   future_migrates_expected = 0;

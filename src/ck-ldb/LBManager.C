@@ -627,18 +627,12 @@ std::vector<char> LBManager::avail_vector;
 bool LBManager::avail_vector_set = false;
 CmiNodeLock avail_vector_lock;
 
-static LBRealType* _expectedLoad = NULL;
-
 void LBManager::initnodeFn()
 {
-  int proc;
   int num_proc = CkNumPes();
   avail_vector.clear();
   avail_vector.resize(num_proc, 1);
   avail_vector_lock = CmiCreateLock();
-
-  _expectedLoad = new LBRealType[num_proc];
-  for (proc = 0; proc < num_proc; proc++) _expectedLoad[proc] = 0.0;
 
   _registerCommandLineOpt("+balancer");
   _registerCommandLineOpt("+LBPeriod");
@@ -1043,7 +1037,7 @@ void LBManager::Migrated(LDObjHandle h, int waitBarrier)
   if (loadbalancers.size() > 0) loadbalancers[currentLBIndex]->Migrated(waitBarrier);
 }
 
-LBManager::LastLBInfo::LastLBInfo() { expectedLoad = _expectedLoad; }
+LBManager::LastLBInfo::LastLBInfo() : expectedLoad(CkNumPes(), 0.0) {}
 
 void LBManager::get_avail_vector(char* bitmap) const
 {

@@ -635,6 +635,26 @@ number — "Destnode 3 out of range 3" on a 4→3 (remove PE 2) → 2 chain.
 Tail-only chains never renumber anyone, which is why earlier campaigns never
 hit it. The node range is now refreshed on every request.
 
+### R19. A survivor's expected-load array kept its startup size (FIXED 2026-12-09)
+
+`LBManager::lastLBInfo.expectedLoad` pointed at a node-static array that
+`initnodeFn` sized to `CkNumPes()` once. A survivor keeps its `LBManager`
+across the longjmp, so after an expand the pointer still named the startup
+array (the re-run `initnodeFn` allocated a correctly sized one and leaked it),
+and `CentralLB::ProcessReceiveMigration` wrote the new `CkNumPes()` doubles
+into it at every LB step. On a job started at 4 PEs and grown to 8 that is 32
+bytes past a 32-byte allocation, into whatever follows it on PE 0's heap; with
+the usual layout that is an `_optSet` node, so the next rescale's re-init died
+in `_registerCommandLineOpt` (`std::_Rb_tree_decrement`, SIGSEGV). Seen live
+on AWS (4-2-6-8, then a swap of PEs 2-5 for four replacements) and reproduced
+locally every time; at 6 PEs the overrun only reaches the next chunk's malloc
+header, which is why the run survived until the job reached 8. The array is
+now a vector owned by `LastLBInfo` and resized whenever it is written.
+Verified live on AWS (ami-0162bb4ccfec2df56): started at 4 PEs, grew to 8, ran
+LB at 8, then two rebalance swaps (4 out/4 in, 2 out/2 in) with no fault.
+`globalSpeeds` (cklocation.C, proportional map only) has the same shape and is
+not fixed.
+
 ## Residual failures on long chains (2026-08-25, OPEN)
 
 With R2b, R6b, R7, R8, R10 and the R9 requirement understood, campaigns pass

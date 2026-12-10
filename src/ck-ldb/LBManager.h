@@ -658,12 +658,20 @@ class LBManager : public CBase_LBManager
 
   struct LastLBInfo
   {
-    LBRealType* expectedLoad;
+    // One entry per PE, owned here and resized whenever it is written
+    // (CentralLB::ProcessReceiveMigration). It used to alias a node-static
+    // array sized once in initnodeFn: a rescale survivor keeps this LBManager
+    // across the longjmp, so after an expand every LB step wrote the new
+    // CkNumPes() entries into the startup-sized array and overran the heap.
+    std::vector<LBRealType> expectedLoad;
     LastLBInfo();
   };
   LastLBInfo lastLBInfo;
-  inline LBRealType myExpectedLoad() { return lastLBInfo.expectedLoad[CkMyPe()]; }
-  inline LBRealType* expectedLoad() { return lastLBInfo.expectedLoad; }
+  inline LBRealType myExpectedLoad() {
+    return CkMyPe() < (int)lastLBInfo.expectedLoad.size()
+               ? lastLBInfo.expectedLoad[CkMyPe()] : 0.0;
+  }
+  inline LBRealType* expectedLoad() { return lastLBInfo.expectedLoad.data(); }
 
   int getLoadbalancerTicket();
   void addLoadbalancer(BaseLB* lb, int seq);
