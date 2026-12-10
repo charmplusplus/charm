@@ -9,6 +9,7 @@ mainmodule ckpt_restart {
   readonly CProxy_NodeData nodeGroupProxy;
   readonly int roSteps;
   readonly int roRingSize;
+  readonly std::vector<int> roBig;
 
   initnode void unbufferStdout(void);
 

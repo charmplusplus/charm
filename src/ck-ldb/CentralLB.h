@@ -205,6 +205,7 @@ public:
   };
 
   int cur_ld_balancer;
+  void setDecidingPe();
 
   void readStatsMsgs(const char* filename);
   void writeStatsMsgs(const char* filename);
@@ -222,7 +223,6 @@ public:
   void strategyFinishOffThread(LDStats* stats);
 	virtual void changeFreq(int n);
   virtual LBMigrateMsg * createMigrateMsg(LDStats* stats);
-  virtual LBMigrateMsg * extractMigrateMsg(LBMigrateMsg *m, int p);
 
   // Not to be used -- maintained for legacy applications
   virtual LBMigrateMsg* Strategy(LDStats* stats, int nprocs) {
@@ -250,8 +250,8 @@ private:
   int myspeed;
   int stats_msg_count;
   bool statsSyncResume = false;  // the OR of this step's CLBStatsMsg::sync_resume
-  // The availability vector in the decision PE's statistics of this step;
-  // LoadBalance marks the PEs available from it, on every PE.
+  // The availability vector in PE 0's statistics of this step, which the step
+  // plans from and its decision carries.
   std::vector<char> statsAvailVector;
   CLBStatsMsg **statsMsgsList;
   LDStats *statsData;
@@ -325,8 +325,7 @@ public:
   std::vector<LDObjData> objData;
   std::vector<LDCommData> commData;
 
-  std::vector<char> avail_vector;
-  int next_lb;
+  std::vector<char> avail_vector;  // PE 0's set_avail_vector vector, from PE 0 only
   bool sync_resume = false;  // LBManager::stepSyncBit
 
 public:
@@ -345,7 +344,7 @@ public:
 #if CMK_LB_CPUTIMER
 		 total_cputime(0.0), bg_cputime(0.0),
 #endif
-		 next_lb(0) {}
+		 sync_resume(false) {}
   ~CLBStatsMsg();
   void pup(PUP::er &p);
 }; 

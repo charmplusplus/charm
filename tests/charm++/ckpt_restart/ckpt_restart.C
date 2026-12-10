@@ -22,7 +22,9 @@
 // - chkpt: group and nodegroup data are restored per PE / per node when the PE /
 //   node count is the same; otherwise every PE / node gets PE 0's / node 0's copy.
 //   New: a tag set on every branch before the checkpoint must be on every branch.
-// - New: readonlies are restored (roSteps, roRingSize, checked on every PE).
+// - New: readonlies are restored (roSteps, roRingSize, checked on every PE), and
+//   so is roBig, which at startup is above the zerocopy broadcast threshold (a
+//   checkpoint stores its values, every one checked on every PE).
 // - unbounded_restart: the ids of an unbounded, dynamically inserted array survive
 //   the restart; every element is reachable by index afterwards and replies with
 //   its recorded id.
@@ -66,6 +68,9 @@
 /*readonly*/ CProxy_NodeData nodeGroupProxy;
 /*readonly*/ int roSteps;
 /*readonly*/ int roRingSize;
+/*readonly*/ std::vector<int> roBig;
+static const size_t roBigLen = 300000;  // 1.2 MB
+static int roBigValue(size_t i, int steps) { return (int)(i * 7) + steps; }
 
 static const int ringSize = 48;
 static const int lbPeriod = 4;      // AtSync at every step that is a multiple of this
@@ -142,6 +147,8 @@ public:
     a = 123; b[0] = 456; b[1] = 789;
     roSteps = nSteps;
     roRingSize = ringSize;
+    roBig.resize(roBigLen);
+    for (size_t i = 0; i < roBigLen; i++) roBig[i] = roBigValue(i, nSteps);
     mainProxy = thisProxy;
     vals.assign(ringSize, 0.0);
     ringProxy = CProxy_Ring::ckNew(ringSize);
@@ -683,6 +690,9 @@ public:
     if (roSteps != steps || roRingSize != ringSize)
       CkAbort("PE %d: readonlies roSteps=%d roRingSize=%d, expected %d and %d\n", CkMyPe(),
               roSteps, roRingSize, steps, ringSize);
+    if (roBig.size() != roBigLen) CkAbort("PE %d: readonly roBig has %zu elements\n", CkMyPe(), roBig.size());
+    for (size_t i = 0; i < roBigLen; i++)
+      if (roBig[i] != roBigValue(i, steps)) CkAbort("PE %d: readonly roBig wrong at %zu\n", CkMyPe(), i);
     const int expectPe = fromPe0 ? 0 : CkMyPe();
     if (pe != expectPe || tag != expectTag)
       CkAbort("PE %d: group data pe=%d tag=%d, expected pe=%d tag=%d\n", CkMyPe(), pe, tag,
