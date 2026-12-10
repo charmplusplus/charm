@@ -10,6 +10,9 @@ mainmodule region_holds {
   readonly double spinMs;
   readonly int bigBytes;
   readonly int rounds;
+  readonly int noCounter;
+  readonly int nOrigins;
+  readonly int prior;
 
   mainchare Main {
     entry Main(CkArgMsg *m);
@@ -36,6 +39,8 @@ mainmodule region_holds {
   array [1D] H {
     entry H();
     entry void take(CkTarget t);
+    entry void takeHalo(int j, CkTarget t);
+    entry void priorGone();
     entry void go(int r);
     entry void haloPut(int r);
     entry void qAction(CkDataMsg *m);

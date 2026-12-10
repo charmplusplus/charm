@@ -43,12 +43,13 @@
  *   destroy_about   it destroys the region in ckAboutToMigrate, which cannot
  *                   complete before the pack (element 1 must reply)
  *   partly_filled   a second counter, of 2 without an action, gets one put
- *                   (element 0 through a target made for itself) before AtSync,
- *                   and never the second: the step holds the migration until
- *                   the round completes, which it never does; PE 0 warns after
- *                   5 s naming element 0 and the round, and a 20 s watchdog
- *                   then aborts (a held migration that completes:
- *                   region_holds)
+ *                   (element 0 through a target made for itself) before AtSync:
+ *                   the round travels with element 0 (Kale's decision Q62;
+ *                   checked in ckJustMigrated: 1 contribution still expected),
+ *                   and the second put, from ResumeFromSync, completes it at
+ *                   the new PE. Does not abort
+ *   ready_migrate_off  element 0 calls ReadyMigrate(false) right after its
+ *                   AtSync: aborts, naming element 0 (Kale's decision Q63)
  *   action_pending  in ckAboutToMigrate element 0 puts through a target of its
  *                   own counter, made for itself: the round fires (in the
  *                   process, at once) after the step's hold was checked, and
@@ -172,7 +173,8 @@ enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECT
             PARTLY_FILLED, ACTION_PENDING, NO_SYNC_RESUME, MIGRATE_OWNER, MIGRATE_ORIGIN, ATSYNC_ASYNC, INFLIGHT,
             ABOUT_TARGET, LATE_TARGET, NEVER_INSERTED, DELETED_USED, DELETED_KEPT, DELETED_UNUSED, DELETED_UNUSED_HASHED,
             DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED,
-            HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, NMODES };
+            HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, READY_MIGRATE_OFF,
+            NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
@@ -185,7 +187,8 @@ static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_pas
                                         "deleted_kept", "deleted_unused", "deleted_unused_hashed",
                                         "destroy_justmigrated", "release_justmigrated", "destroy_resumed",
                                         "delete_justmigrated", "held_origin_gone",
-                                        "held_owner_gone", "delete_array_justmigrated", "deferred_never_acked"};
+                                        "held_owner_gone", "delete_array_justmigrated", "deferred_never_acked",
+                                        "ready_migrate_off"};
 // the modes in which both elements call AtSync
 static bool migrationMode(int m) {
   return (m >= NOT_PUPPED && m <= NO_SYNC_RESUME) || m == ATSYNC_ASYNC || (m >= INFLIGHT && m <= NEVER_INSERTED) ||
@@ -194,6 +197,8 @@ static bool migrationMode(int m) {
 static bool deletionMode(int m) { return m >= DELETED_USED && m <= DELETED_UNUSED_HASHED; }
 // element 0 arrives with its arrival held, and Main or element 0 destroys an array
 static bool goneMode(int m) { return m >= HELD_ORIGIN_GONE && m <= DEFERRED_NEVER_ACKED; }
+// the run exits normally once element 0 says so (passed)
+static bool passMode(int m) { return m == DESTROY_RESUMED || m == DELETE_JUSTMIGRATED || m == PARTLY_FILLED; }
 static inline int lastPe() { return CkNumPes() - 1; }
 static const size_t B = 1000;
 static const size_t BIG = 1u << 20;
@@ -240,20 +245,19 @@ public:
     e.doneInserting();
     lateProxy = e;  // on PE 0, where element 1 uses it
     e[0].run();
-    // never_inserted, partly_filled: the step never ends; the warning comes after 5 s
-    CcdCallFnAfter(watchdog, nullptr,
-                   mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED || mode == PARTLY_FILLED ? 20000.0 : 60000.0);
+    // never_inserted: the step never ends; the warning comes after 5 s
+    CcdCallFnAfter(watchdog, nullptr, mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED ? 20000.0 : 60000.0);
   }
   void done() {
     // passed() ends it, or the abort
-    if (mode == DESTROY_RESUMED || mode == DELETE_JUSTMIGRATED || goneMode(mode)) return;
+    if (passMode(mode) || goneMode(mode)) return;
     // no_sync_resume: no abort; checked once the step is over
     if (mode == NO_SYNC_RESUME) {
       if (!checking) CkStartQD(CkCallback(CkIndex_Main::stepOver(), thisProxy));
       checking = true;
       return;
     }
-    if (mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED || mode == PARTLY_FILLED) return;  // the step never ends
+    if (mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED) return;  // the step never ends
     CkAbort("region_errors: %s did not abort\n", modeNames[mode]);
   }
   bool checking = false;
@@ -407,6 +411,9 @@ public:
       mainProxy.ownerArrived();
     }
     if (thisIndex == 0 && mode == RELEASE_JUSTMIGRATED) ctr = CkCounter();  // aborts (Q36)
+    if (thisIndex == 0 && mode == PARTLY_FILLED && ctr2.value() != 1)
+      CkAbort("region_errors: partly_filled: the round arrived with %d contributions expected, not 1\n",
+              (int)ctr2.value());
     if (thisIndex == 0 && mode == DELETE_JUSTMIGRATED) {
       thisProxy[0].ckDestroy();
       CkStartQD(CkCallback(CkIndex_Main::passed(), mainProxy));
@@ -414,6 +421,12 @@ public:
     if (migrationMode(mode) && thisIndex < 2) mainProxy.done();
   }
   void ResumeFromSync() {
+    if (thisIndex == 0 && mode == PARTLY_FILLED) {
+      CkPut(self, src.data(), B);  // the round's second contribution, at the new PE
+      if (ctr2.value() != 0)
+        CkAbort("region_errors: partly_filled: the round did not complete (%d expected)\n", (int)ctr2.value());
+      mainProxy.passed();
+    }
     if (thisIndex == 0 && mode == DESTROY_RESUMED) {
       reg.destroy(cbOf(CkIndex_E::destroyed()));
       ctr.destroy(cbOf(CkIndex_E::destroyed()));
@@ -493,6 +506,11 @@ public:
         self = reg.target(1, ctr2, thisProxy[0]);
         CkPut(self, src.data(), B);  // lands at once: one of the round's 2
         AtSync();
+        break;
+      case READY_MIGRATE_OFF:
+        thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
+        AtSync();
+        ReadyMigrate(false);  // aborts (Q63)
         break;
       case ACTION_PENDING:
         thisProxy[1].takeTarget(reg.target(0, ctr2 = CkCounter(2), thisProxy[1]));

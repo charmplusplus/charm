@@ -135,7 +135,7 @@ NG_ORIGIN_MSG = a nodegroup cannot be a target's origin
 DELETED_MSG = which holds targets of live regions or counters of
 DELETED_HOME_MSG = was deleted while it held a target of a live region or counter
 ARRIVING_MSG = has not reached its ResumeFromSync. An owner destroys no region or counter
-PARTLY_MSG = migration(s) at a load-balancing step are held, among them array [0-9]* element (0), for [0-9]* s: round 1 of counter 1 is partly filled (1 of its 2 contributions have landed)
+READY_OFF_MSG = ReadyMigrate(false) called by an element of array [0-9]* element (0) between its AtSync and its ResumeFromSync
 BOUND_ABSENT_MSG = bound to it, did not join the step with a blocking AtSync
 DELETE_ARRIVING_MSG = an owner is not deleted between its arrival at the step and its ResumeFromSync
 DEFERRED_NEVER_MSG = destroy(s) of regions or counters of array [0-9]* element (0), whose array was destroyed after its migration, have waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
@@ -234,9 +234,17 @@ test: all
 	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) +randomized_msgq )
 	$(call run, ./region_holds +p4 halo -anylb -mayhold -delay 500 +nordma +balancer GreedyRefineCentralLB )
+	$(call run, ./region_holds +p4 halo -nocounter -delay 500 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -delay 0 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -origins 2 -delay 500 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -prior -delay 500 +nordma $(STEP) )
 	$(call run, ./region_ready +p4 $(STEP) )
 	$(call run, ./region_ready +p4 $(STEP) +randomized_msgq )
-	$(call run, ./region_ready +p1 $(STEP) )
+	$(call run, ./region_ready +p4 -split $(STEP) )
+	$(call run, ./region_ready +p4 -split $(STEP) +randomized_msgq )
+	$(call run, ./region_ready +p4 -late $(STEP) )
+	$(call run, ./region_ready +p4 -chare $(STEP) )
+	$(call run, ./region_ready +p4 -split -chare $(STEP) )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_group,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_chare,$(ORIGIN_MSG))
@@ -280,7 +288,8 @@ test: all
 	$(call expect_abort,region_errors,not_reopened,$(REOPEN_MSG),$(STEP))
 	$(call expect_abort,region_errors,reopen_twice,is not waiting for a buffer,$(STEP))
 	$(call expect_abort,region_errors,destroy_about,a destroy is in progress,$(STEP))
-	$(call expect_abort,region_errors,partly_filled,$(PARTLY_MSG),$(STEP))
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 partly_filled $(STEP) )
+	$(call expect_abort,region_errors,ready_migrate_off,$(READY_OFF_MSG),$(STEP))
 	$(call expect_abort,region_errors,action_pending,has fired and its action has not started,$(STEP))
 	$(call expect_abort,region_errors,destroy_justmigrated,$(ARRIVING_MSG),$(STEP))
 	$(call expect_abort,region_errors,release_justmigrated,$(ARRIVING_MSG),$(STEP))
