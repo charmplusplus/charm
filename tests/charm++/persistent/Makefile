@@ -216,29 +216,24 @@ test: all
 	$(call run, ./region_contents +p4 all $(STEP) +randomized_msgq )
 	$(call run, ./region_contents +p6 all $(STEP) )
 	$(call run, ./region_holds +p4 queued -exact $(STEP) )
-	$(call run, ./region_holds +p4 partial -mayhold +nordma $(STEP) )
 	$(call run, ./region_holds +p4 inflight -mayhold -delay 500 $(STEP) )
 	$(call run, ./region_holds +p4 queued -mayhold $(STEP) +randomized_msgq )
-	$(call run, ./region_holds +p4 partial -mayhold +nordma $(STEP) +randomized_msgq )
 	$(call run, ./region_holds +p4 queued -anylb +balancer GreedyRefineCentralLB )
-	$(call run, ./region_holds +p4 partial -anylb -mayhold +nordma +balancer GreedyRefineCentralLB )
 	$(call run, ./region_holds +p4 inflight -anylb -mayhold -delay 500 +balancer GreedyRefineCentralLB )
 	$(call run, ./region_holds +p4 inflight -anylb -mayhold -delay 500 +balancer TreeLB +TreeLBFile tree3.json )
 	$(call run, ./region_holds +p4 queued -anylb +balancer TreeLB +TreeLBFile tree3.json )
-	$(call run, ./region_holds +p4 partial -anylb -mayhold +nordma +balancer TreeLB +TreeLBFile tree3.json )
 	$(call run, ./region_holds +p4 queued -anylb -r 40 $(STEP) +MetaLB )
-	$(call run, ./region_holds +p4 partial -anylb -mayhold -r 40 -bytes 1048576 +nordma $(STEP) +MetaLB )
 	$(call run, ./region_holds +p4 queued -anylb -mayhold -spinms 200 -n 12 +balancer DistributedLB )
-	$(call run, ./region_holds +p4 partial -anylb -mayhold -n 12 +nordma +balancer DistributedLB )
 	$(call run, ./region_holds +p4 halo -mayhold -delay 500 $(STEP) )
 	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) +randomized_msgq )
 	$(call run, ./region_holds +p4 halo -anylb -mayhold -delay 500 +nordma +balancer GreedyRefineCentralLB )
 	$(call run, ./region_holds +p4 halo -nocounter -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -delay 0 +nordma $(STEP) )
-	$(call run, ./region_holds +p4 halo -nocounter -get -delay 0 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -get -deferred -delay 0 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -get -delay 0 $(STEP) )
 	$(call run, ./region_holds +p4 halo -origins 2 -delay 500 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -origins 2 -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -prior -delay 500 +nordma $(STEP) )
 	$(call run, ./region_ready +p4 $(STEP) )
 	$(call run, ./region_ready +p4 $(STEP) +randomized_msgq )
@@ -286,6 +281,7 @@ test: all
 	$(call expect_abort,region_errors,value_destroyed,CkCounter::value: the counter of)
 	$(call expect_abort,region_errors,after_owner_array,destroyed its region or counter)
 	$(call expect_abort,region_errors,helper_pe,run on the origin object's own PE thread)
+	$(call expect_abort,region_errors,when_ready_element,it is for group and chare origins)
 	$(call expect_abort,region_errors,not_pupped,did not arrive; pup every CkRegion,$(STEP))
 	$(call expect_abort,region_errors,not_reopened,$(REOPEN_MSG),$(STEP))
 	$(call expect_abort,region_errors,reopen_twice,is not waiting for a buffer,$(STEP))
@@ -338,12 +334,11 @@ test-inflight: region_errors
 HALO_MSG = is packed in round [0-9]* before its action ran
 
 # Holds that depend on timing, in two processes: a put still in flight at the
-# step (inflight), a put's message overtaken by the step's (partial), and an
-# owner's contribution in flight with nothing of its round landed (halo; with
-# the wait for it turned off, the owner is packed before its round completes).
+# step (inflight), and an owner's contribution in flight with nothing of its
+# round landed (halo; with the wait for it turned off, the owner is packed
+# before its round completes).
 # Not part of test: whether a hold is raised depends on the transport's speed.
 test-holds-timing: region_holds
-	TESTRUN_PROCS=2 $(call run, ./region_holds +p4 partial +nordma $(STEP) )
 	TESTRUN_PROCS=2 $(call run, ./region_holds +p4 inflight -delay 500 $(STEP) )
 	TESTRUN_PROCS=2 $(call run, ./region_holds +p4 halo -delay 500 +nordma $(STEP) )
 	@TESTRUN_PROCS=2 $(call run, ./region_holds +p4 halo -delay 500 -watchdog 30 +nordma $(STEP) \

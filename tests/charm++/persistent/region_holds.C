@@ -3,7 +3,7 @@
  * (doc/internals/persistent-family.md, Step holds; Kale's decision Q53).
  *
  * Usage: region_holds mode [-anylb] [-mayhold] [-exact] [-r R] [-n N] [-delay MS] [-bytes B]
- *                     [-watchdog S] [-nocounter] [-origins K] [-prior]
+ *                     [-watchdog S] [-nocounter] [-get] [-origins K] [-prior]
  *
  * N elements of array H (default 2 x PEs, at least 4), element i on PE i % P.
  * R rounds (default 4); in each round but the last every element creates the
@@ -27,20 +27,6 @@
  *            queued action has run. -exact checks that every migration was
  *            held (RotateLB). -spinms MS spins for MS instead (DistributedLB,
  *            whose decision waits for quiescence).
- *   partial  Each element owns a region of its own memory with a piece of 4
- *            KB and a piece of -bytes B, and a counter C of 2. It puts into
- *            the first piece through a target of C made for itself, and the
- *            element P / 2 indices further on (P / 2 PEs away, in the other
- *            process with two processes; RotateLB keeps the distance) puts B
- *            bytes into the second, before both call AtSync: every
- *            contribution is issued before its sender's AtSync. With two
- *            processes, run it with +nordma: each such put then travels as
- *            one B-byte message, which the step's small messages overtake,
- *            so some owners' rounds are still partly filled when the
- *            decision reaches their PEs; the owner's migration asks its
- *            origins for their counts and is held until the put's message
- *            lands and the round's action has run. In one process the puts
- *            complete in CkPut and nothing is held.
  *   inflight The owner is the branch of group Own on the last PE (it never
  *            migrates), with a region of N pieces of -bytes B and a counter
  *            of N. Each element puts B bytes into its piece and calls AtSync
@@ -64,7 +50,8 @@
  *            their owners in the last process. The
  *            balancer's migration of an owner asks its origins for their
  *            counts of contributions and is held until they have landed
- *            (contributions in flight). Checked: every owner migration asked
+ *            (contributions in flight). Checked: every owner migration asked,
+ *            and at its pack what landed equals what its origins reported
  *            (with two processes or more; none in one process: there every
  *            contribution has landed when CkPut returns). With +nordma the
  *            put travels as one B-byte message, which the decision overtakes;
@@ -78,12 +65,17 @@
  *                        waits for the puts its origins reported)
  *            -get        with -nocounter: the element gets the owner's piece
  *                        (B bytes, CkGet without a counter) instead of
- *                        putting, and calls AtSync at once; the owner's
- *                        count request waits for the get (its reply is kept
- *                        until the get's data is in place), so the owner is
- *                        not packed under it. The element checks the bytes
- *                        in ResumeFromSync; the owner writes the next
- *                        round's bytes there
+ *                        putting, and calls AtSync at once; as the owner's
+ *                        count request reaches it, it gets the piece again
+ *                        (a hook, CkPersistentCountRequestHookForTest), so a
+ *                        get is in flight at the request every time: the
+ *                        reply goes once the owner has applied the detach,
+ *                        after the get's data is in place, so the owner is
+ *                        not packed under it (checked with two processes
+ *                        and +nordma, -deferred: one such reply per owner
+ *                        migration; none in one process). The element checks
+ *                        the bytes in ResumeFromSync; the owner writes the
+ *                        next round's bytes there
  *            -origins K  K pieces (1 or 2), the j-th filled by the element
  *                        P / 2 + j indices further on, and a counter of K:
  *                        each owner has K origins (checked: K count replies
@@ -97,19 +89,19 @@
  *                        single reported put otherwise)
  *
  * Each element checks in ckAboutToMigrate that the actions of the round have
- * run (queued, partial): the migration came after the cause cleared. Each
+ * run (queued, halo): the migration came after the cause cleared. Each
  * action checks its pieces' bytes; in inflight the owner checks every piece.
  * At the end the PEs' step-hold counts are summed: every hold raised was
  * released, and, with an element migrated, a hold of the mode's cause was
- * raised (partial and inflight: with two processes or more), unless -mayhold
+ * raised (inflight and halo: with two processes or more), unless -mayhold
  * is given:
  * DistributedLB ends its gossip at quiescence, which waits for the queued
- * action, the partly filled round and the put in flight (each is counted for
- * quiescence detection), so its decision comes after the cause cleared;
- * +randomized_msgq does not respect priorities, so a queued action may run
- * before the step's decision; and in partial and inflight whether a hold is
- * raised depends on timing (the make test lines give -mayhold; make
- * test-holds-timing runs them with RotateLB without it).
+ * action and the put in flight (each is counted for quiescence detection), so
+ * its decision comes after the cause cleared; +randomized_msgq does not
+ * respect priorities, so a queued action may run before the step's decision;
+ * and in inflight and halo whether a hold is raised depends on timing (the
+ * make test lines give -mayhold; make test-holds-timing runs them with
+ * RotateLB without it).
  * A watchdog aborts after -watchdog S seconds (60).
  */
 #include "region_holds.decl.h"
@@ -133,9 +125,10 @@
 /*readonly*/ int prior;      // halo -prior
 /*readonly*/ int getMode;    // halo -nocounter -get
 
-enum Mode { QUEUED, PARTIAL, INFLIGHT, HALO, NMODES };
-static const char* modeNames[NMODES] = {"queued", "partial", "inflight", "halo"};
+enum Mode { QUEUED, INFLIGHT, HALO, NMODES };
+static const char* modeNames[NMODES] = {"queued", "inflight", "halo"};
 static bool mayHold = false;  // -mayhold: no hold need be raised
+static bool deferred = false; // -deferred: every count reply waited for a get (halo -get)
 static bool exact = false;    // -exact: every migration was held
 static double watchdogS = 60; // -watchdog S
 
@@ -156,6 +149,8 @@ static void check(const char* b, size_t n, int p, int r, const char* what) {
       CkAbort("region_holds: %s: %s, round %d: byte %zu of %zu is %d, expected %d\n", modeNames[mode], what, r, k, n,
               (unsigned char)b[k], pat(p, r, k));
 }
+
+static void requestHook(const CkObjId& origin, const CkObjId& owner);
 
 static void watchdog(void*, double) {
   fflush(stdout);
@@ -182,6 +177,7 @@ public:
       if (!strcmp(s, "-anylb")) anyLb = 1;
       else if (!strcmp(s, "-mayhold")) mayHold = true;
       else if (!strcmp(s, "-exact")) exact = true;
+      else if (!strcmp(s, "-deferred")) deferred = true;
       else if (!strcmp(s, "-watchdog") && a + 1 < m->argc) watchdogS = atof(m->argv[++a]);
       else if (!strcmp(s, "-nocounter")) noCounter = 1;
       else if (!strcmp(s, "-origins") && a + 1 < m->argc) nOrigins = atoi(m->argv[++a]);
@@ -257,9 +253,9 @@ public:
     const unsigned long long raised = c[0] + c[1] + c[2] + c[4];
     CkPrintf("region_holds: %s: %d migrations; step holds raised: %llu for transfers in flight, %llu for queued "
              "actions, %llu for pending actions, %llu for contributions in flight; %llu released; %llu owner "
-             "migrations asked their origins for counts, %llu replies applied, %llu found a contribution not yet "
-             "landed, %llu replies waited for the origin's transfers\n",
-             modeNames[mode], moves, c[0], c[1], c[2], c[4], c[3], c[5], c[6], c[7], c[8]);
+             "migrations asked their origins for counts, %llu replies applied, %llu replies waited for the "
+             "origin's transfers; %llu packs exact, %llu over\n",
+             modeNames[mode], moves, c[0], c[1], c[2], c[4], c[3], c[5], c[6], c[7], c[8], c[9]);
     if (c[3] != raised) CkAbort("region_holds: %llu holds raised, %llu released\n", raised, c[3]);
     if (mode == HALO) {
       // every element owns a region fed by other elements; in one process
@@ -269,13 +265,17 @@ public:
         CkAbort("region_holds: halo: %llu owner migrations asked for counts, expected %llu\n", c[5], want);
       if (c[6] != want * nOrigins)
         CkAbort("region_holds: halo: %llu count replies applied, expected %llu\n", c[6], want * nOrigins);
+      if (c[8] != want || c[9] != 0)
+        CkAbort("region_holds: halo: %llu of %llu packs found what landed equal to what was reported, %llu more\n",
+                c[8], want, c[9]);
+      if (getMode && (deferred || want == 0) && c[7] != want)
+        CkAbort("region_holds: halo -get: %llu count replies waited for the get, expected %llu\n", c[7], want);
     }
     if (CkNumPes() > 1) {
       if (moves == 0) CkAbort("region_holds: %s: no element migrated\n", modeNames[mode]);
       if (!anyLb && moves != nElts * (rounds - 1))
         CkAbort("region_holds: %s: %d migrations, expected %d\n", modeNames[mode], moves, nElts * (rounds - 1));
-      const unsigned long long mine = mode == INFLIGHT ? c[0] : mode == PARTIAL ? c[4]
-                                      : mode == HALO ? c[4] + (getMode ? c[0] : 0) : c[1];
+      const unsigned long long mine = mode == INFLIGHT ? c[0] : mode == HALO ? c[4] + (getMode ? c[0] : 0) : c[1];
       if (mine == 0 && !mayHold && (mode == QUEUED || CkNumNodes() > 1))
         CkAbort("region_holds: %s: no hold of the mode's cause was raised\n", modeNames[mode]);
       if (exact && mine != (unsigned long long)moves)
@@ -295,7 +295,9 @@ class Helper : public CBase_Helper {
 
 public:
   int resumedRound = 0;  // queued: an element of this PE resumed in this round
-  Helper() {}
+  Helper() {
+    if (getMode) CkPersistentCountRequestHookForTest = requestHook;
+  }
   // queued: an element of this PE starts round r; the first starts the spin
   void noteGo(int r) {
     if (goRound != r) {
@@ -325,9 +327,9 @@ public:
   }
   void count() {
     const CkPersistentMigrationCounts& k = CkPersistentMigrationCountsHere();
-    unsigned long long v[9] = {k.holdTransfers, k.holdQueued,    k.holdPending,    k.holdsReleased,
-                               k.holdCounts,    k.countRequests, k.countsReported, k.contributionWaits,
-                               k.repliesDeferred};
+    unsigned long long v[10] = {k.holdTransfers, k.holdQueued,    k.holdPending,     k.holdsReleased,
+                                k.holdCounts,    k.countRequests, k.countsReported,  k.repliesDeferred,
+                                k.packsExact,    k.packsOver};
     contribute(sizeof(v), v, CkReduction::sum_ulong_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
 };
@@ -361,14 +363,13 @@ class H : public CBase_H {
   std::vector<char> buf, src, src2, priorBuf, gbuf;  // gbuf: -get, the get's destination
   CkRegion reg, priorReg;
   CkCounter Q, C;
-  CkTarget tQ, tSelf, t;  // t: inflight, the owner's piece; partial, the second piece of fills(); halo: piece 0
+  CkTarget tQ, tSelf, t;  // t: inflight, the owner's piece; halo: piece 0
   CkTarget t2;            // halo -origins 2: piece 1 of the element P / 2 + 1 indices back
   int round = 0, fromPe = -1, resumed = 0, qRound = 0, cRound = 0, reported = 0, readyParts = 0;
 
   CkCallback cbOf(int ep) const { return CkCallback(ep, thisProxy[thisIndex]); }
-  // partial: P / 2 PEs away; the element whose second piece this one fills
+  // halo: P / 2 PEs away
   static int half() { return CkNumPes() / 2 > 0 ? CkNumPes() / 2 : 1; }
-  int fills() const { return (thisIndex + nElts - half()) % nElts; }
   // halo: the owner whose piece j this element fills, and the piece's bytes
   int haloOwner(int j) const { return (thisIndex + 2 * nElts - half() - j) % nElts; }
   static int haloPat(int owner, int j) { return 1000 + 2 * owner + j; }
@@ -381,7 +382,7 @@ class H : public CBase_H {
   }
   bool actionsRan() const {
     if (mode == QUEUED) return qRound == round;
-    if (mode == PARTIAL || mode == HALO) return cRound == round;
+    if (mode == HALO) return cRound == round;
     return true;
   }
   void maybeDone() {
@@ -395,12 +396,6 @@ public:
     usesAtSync = true;
     if (anyLb) usesAutoMeasure = false;  // the load is UserSetLBLoad's
     if (mode == INFLIGHT) return;        // the owner sends the target (take)
-    const size_t second = mode == PARTIAL ? (size_t)bigBytes : B;
-    buf.assign(B + second, 0);
-    src.assign(B, 0);
-    reg = CkRegion(buf.data(), buf.size());
-    reg.addPiece(0, B);
-    reg.addPiece(B, second);
     if (mode == HALO) {
       // K pieces of B bytes, the j-th filled by the element P / 2 + j indices further on
       buf.assign((size_t)nOrigins * bigBytes, 0);
@@ -423,13 +418,10 @@ public:
       }
       return;
     }
-    if (mode == PARTIAL) {
-      C = CkCounter(2, cbOf(CkIndex_H::cAction(NULL)));
-      tSelf = reg.target(0, C, thisProxy[thisIndex]);
-      const int o = (thisIndex + half()) % nElts;  // the element that fills the second piece
-      thisProxy[o].take(reg.target(1, C, thisProxy[o]));  // it reports ready
-      return;
-    }
+    buf.assign(B, 0);  // queued
+    src.assign(B, 0);
+    reg = CkRegion(buf.data(), buf.size());
+    reg.addPiece(0, B);
     CkEntryOptions low;
     low.setPriority(1000);  // after every message of the step
     Q = CkCounter(1, cbOf(CkIndex_H::qAction(NULL)), 0, &low);
@@ -493,13 +485,6 @@ public:
       fill(src.data(), B, thisIndex, r);
       CkPut(tQ, src.data(), B);  // the round fires; its action is queued behind the step
       if (r < rounds) helpers.ckLocalBranch()->noteGo(r);
-    } else if (mode == PARTIAL) {
-      src.assign(B, 0);
-      fill(src.data(), B, thisIndex, r);
-      CkPut(tSelf, src.data(), B);  // one of the round's two contributions, at once
-      src.assign(bigBytes, 0);
-      fill(src.data(), bigBytes, 1000 + fills(), r);
-      CkPut(t, src.data(), bigBytes);  // the other's second contribution, from another process
     } else if (mode == HALO) {
       if (CkNumNodes() > 1 && CkMyNode() != CkNumNodes() - 1 && r < rounds) {
         // into the last process once it spins (blocksHere)
@@ -552,6 +537,10 @@ public:
       helpers[CkMyPe()].block(r, delayMs, &low);
     }
   }
+  // -get: a get in flight as the owner's count request reaches this element
+  void getAgain() {
+    if (round < rounds) CkGet(gbuf.data(), bigBytes, t);
+  }
   void ResumeFromSync() override {
     resumed = round;
     if (mode == HALO && noCounter) {  // every reported put has landed before the migration
@@ -590,19 +579,18 @@ public:
       return;
     }
     if (r != round) CkAbort("region_holds: element %d: C's round %d in round %d\n", thisIndex, r, round);
-    if (mode == HALO) {
-      checkHalo(r);
-      cRound = r;
-      C.rearm(nOrigins);
-      maybeDone();
-      return;
-    }
-    check(buf.data(), B, thisIndex, r, "the first piece");
-    check(buf.data() + B, bigBytes, 1000 + thisIndex, r, "the second piece");
+    checkHalo(r);
     cRound = r;
-    C.rearm(2);
+    C.rearm(nOrigins);
     maybeDone();
   }
 };
+
+static void requestHook(const CkObjId& origin, const CkObjId& owner) {
+  if (origin.kind != CkObjId::ArrayElement || origin.mgr != ((CkGroupID)hProxy.ckGetArrayID()).idx) return;
+  const int i = ((const CkArrayIndex&)origin.idx).data()[0];
+  if (i == ((const CkArrayIndex&)owner.idx).data()[0]) return;  // the owner's own request
+  if (H* h = hProxy[i].ckLocal()) h->getAgain();
+}
 
 #include "region_holds.def.h"

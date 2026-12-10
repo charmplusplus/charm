@@ -29,11 +29,15 @@
  *   the origin first hears of the target in the owner's count request, which
  *   makes its entry, and gets the target from the owner's ResumeFromSync, an
  *   access older than the update the entry has.
- * Every count reply comes once per owner migration (checked). A 60 s watchdog
- * aborts.
+ * Every count reply comes once per owner migration, and at every owner's
+ * pack what landed matches what its origins reported
+ * (CkPersistentMigrationCounts::packsExact; checked). A whenReady callback
+ * that finds its target not ready asks again (a retry): never without -split,
+ * where every put of a step round waits for the count reply; with -split at
+ * most once per migration (checked). A 60 s watchdog aborts.
  */
 #include "region_ready.decl.h"
-#include "ckpersistent-impl.h"  // CkPersistentCountReplyHookForTest
+#include "ckpersistent-impl.h"  // CkPersistentCountReplyHookForTest, CkPersistentMigrationCountsHere
 #include <cstring>
 #include <map>
 #include <vector>
@@ -72,7 +76,7 @@ class Puts {
   CkCallback doPutCb;
 
 public:
-  unsigned long long replies = 0, notReady = 0, lateReplies = 0, waited = 0;
+  unsigned long long replies = 0, notReady = 0, lateReplies = 0, waited = 0, retries = 0;
   explicit Puts(const CkCallback& cb) : doPutCb(cb) {}
 
   void take(int i, int piece, const CkTarget& tg) {
@@ -99,12 +103,18 @@ public:
     const int i = key / 2, piece = key % 2;
     CkTarget& tg = t[piece].at(i);
     if (!tg.ready()) {  // a count request came after whenReady sent the callback (+randomized_msgq)
+      retries++;
       put(i, piece);
       return;
     }
     std::vector<char>& s = src[piece][i];
     for (size_t k = 0; k < s.size(); k++) s[k] = (char)pat(i, round, k + piece * bytes);
     CkPut(tg, s.data(), s.size());
+  }
+  // the values summed at the end (Main::check), with this PE's pack counts
+  std::vector<unsigned long long> values() const {
+    const CkPersistentMigrationCounts& k = CkPersistentMigrationCountsHere();
+    return {replies, notReady, lateReplies, waited, retries, k.packsExact, k.packsOver};
   }
   // The origin has answered the count request of owner i: its targets are
   // not ready until the owner's access update.
@@ -132,7 +142,7 @@ static void hook(const CkObjId& origin, const CkObjId& owner) {
 class Main : public CBase_Main {
   int readyN = 0, round = 0, acted = 0, pending = 0, stepRound = 0, moves = 0, pieceOnes = 0, charesIn = 0;
   bool finished = false;
-  unsigned long long sums[4] = {0, 0, 0, 0};
+  std::vector<unsigned long long> sums;
   std::vector<CProxy_C> cs;
   CProxy_A aProxy;
 
@@ -236,13 +246,10 @@ public:
     maybeStart();
     maybeNext();
   }
-  void chareCounts(unsigned long long replies, unsigned long long notReady, unsigned long long lateReplies,
-                   unsigned long long waited) {
-    sums[0] += replies;
-    sums[1] += notReady;
-    sums[2] += lateReplies;
-    sums[3] += waited;
-    if (++charesIn == CkNumPes()) check(sums);
+  void chareCounts(const std::vector<unsigned long long>& v) {
+    sums.resize(v.size(), 0);
+    for (size_t k = 0; k < v.size(); k++) sums[k] += v[k];
+    if (++charesIn == CkNumPes()) check(sums.data());
   }
   void counted(CkReductionMsg* m) {
     check((const unsigned long long*)m->getData());
@@ -250,8 +257,8 @@ public:
   }
   void check(const unsigned long long* c) {
     CkPrintf("region_ready: %d migrations; %llu count replies, %llu found the owner's targets not ready, %llu "
-             "made the entry; %llu puts waited for whenReady\n",
-             moves, c[0], c[1], c[2], c[3]);
+             "made the entry; %llu puts waited for whenReady, %llu retried; %llu packs exact, %llu over\n",
+             moves, c[0], c[1], c[2], c[3], c[4], c[5], c[6]);
     const int steps = (rounds - 1) / stepEvery + late;
     if (moves != steps * nElts) CkAbort("region_ready: %d migrations, expected %d\n", moves, steps * nElts);
     if (c[0] != (unsigned long long)moves)
@@ -263,6 +270,11 @@ public:
     // the last piece of every step round waited: one per owner migration after the first round
     if (c[3] != (unsigned long long)(moves - made))
       CkAbort("region_ready: %llu puts waited for whenReady, expected %llu\n", c[3], moves - made);
+    if (c[4] > (split ? (unsigned long long)moves : 0))
+      CkAbort("region_ready: %llu whenReady callbacks found their target not ready (%d migrations)\n", c[4], moves);
+    if (c[5] != (unsigned long long)moves || c[6] != 0)
+      CkAbort("region_ready: %llu of %d packs found what landed equal to what was reported, %llu more\n", c[5],
+              moves, c[6]);
     CkPrintf("region_ready passed\n");
     CkExit();
   }
@@ -286,8 +298,9 @@ public:
     o.doPut(key);
   }
   void count() {
-    unsigned long long v[4] = {o.replies, o.notReady, o.lateReplies, o.waited};
-    contribute(sizeof(v), v, CkReduction::sum_ulong_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
+    const std::vector<unsigned long long> v = o.values();
+    contribute(v.size() * sizeof(v[0]), v.data(), CkReduction::sum_ulong_long,
+               CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
 };
 
@@ -307,7 +320,7 @@ public:
     delete m;
     o.doPut(key);
   }
-  void count() { mainProxy.chareCounts(o.replies, o.notReady, o.lateReplies, o.waited); }
+  void count() { mainProxy.chareCounts(o.values()); }
 };
 
 class A : public CBase_A {

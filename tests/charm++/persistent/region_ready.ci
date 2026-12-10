@@ -33,8 +33,7 @@ mainmodule region_ready {
     entry void actionDone(int i, int r);
     entry void resumed(int i, int r, int fromPe, int pe);
     entry void counted(CkReductionMsg *m);
-    entry void chareCounts(unsigned long long replies, unsigned long long notReady, unsigned long long lateReplies,
-                           unsigned long long waited);
+    entry void chareCounts(std::vector<unsigned long long> v);
   };
 
   array [1D] A {

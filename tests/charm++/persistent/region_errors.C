@@ -32,6 +32,9 @@
  *                   CkLoop or OpenMP helper, which puts through it (checked in
  *                   error-checking builds; elsewhere the mode says it skips,
  *                   with the expected message)
+ *   when_ready_element  element 1, an array element, calls whenReady on its
+ *                   target (checked in error-checking builds; elsewhere the
+ *                   mode says it skips, with the expected message)
  *
  * The owner's migration at a load-balancing step (run with +balancer RotateLB
  * +LBSyncResume, which moves both elements to PE 1): element 0 calls AtSync
@@ -169,7 +172,7 @@
 
 enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECTS, AFTER_DESTROY, REARM_EARLY,
             REARM_AUTO, DESTROYED_USE, DESTROY_TWICE, DEVICE, LOCAL_AND_DONE, NOT_SIMPLE, BAD_ACTION, WRONG_OBJECT,
-            VALUE_DESTROYED, AFTER_OWNER_ARRAY, HELPER_PE, NOT_PUPPED, NOT_REOPENED, REOPEN_TWICE, DESTROY_ABOUT,
+            VALUE_DESTROYED, AFTER_OWNER_ARRAY, HELPER_PE, WHEN_READY_ELEMENT, NOT_PUPPED, NOT_REOPENED, REOPEN_TWICE, DESTROY_ABOUT,
             PARTLY_FILLED, ACTION_PENDING, NO_SYNC_RESUME, MIGRATE_OWNER, MIGRATE_ORIGIN, ATSYNC_ASYNC, INFLIGHT,
             ABOUT_TARGET, LATE_TARGET, NEVER_INSERTED, DELETED_USED, DELETED_KEPT, DELETED_UNUSED, DELETED_UNUSED_HASHED,
             DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED,
@@ -179,7 +182,8 @@ static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_pas
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
                                         "local_and_done", "not_simple", "bad_action",    "wrong_object",
-                                        "value_destroyed", "after_owner_array", "helper_pe", "not_pupped",
+                                        "value_destroyed", "after_owner_array", "helper_pe", "when_ready_element",
+                                        "not_pupped",
                                         "not_reopened", "reopen_twice", "destroy_about", "partly_filled",
                                         "action_pending", "no_sync_resume", "migrate_owner", "migrate_origin",
                                         "atsync_async", "inflight", "about_target", "late_target",
@@ -612,6 +616,12 @@ public:
         CkPut(tgt, src.data(), B);  // registers the copy
         helperProxy[1].putThrough((CmiUInt8)(uintptr_t)&tgt, (CmiUInt8)(uintptr_t)src.data());
         return;
+      case WHEN_READY_ELEMENT:
+#if !CMK_ERROR_CHECKING
+        CkAbort("region_errors: when_ready_element skipped (no error checking): it is for group and chare origins\n");
+#endif
+        tgt.whenReady(CkCallback(CkCallback::ignore));
+        break;
       default: break;
     }
     if (migrationMode(mode)) AtSync();  // holds the target, unused
