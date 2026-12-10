@@ -82,7 +82,7 @@ public:
   void take(int i, int piece, const CkTarget& tg) {
     t[piece][i] = tg;
     src[piece][i].assign(bytes, 0);
-    if (piece == pieces() - 1) mainProxy.ready();
+    mainProxy.ready();  // per piece: the pieces' take messages arrive in any order
   }
   // whenReady, then the put
   void put(int i, int piece) {
@@ -95,6 +95,10 @@ public:
   void go(int r) {
     round = r;
     const bool step = stepAfter(r - 1);
+    for (int p = 0; p < pieces(); p++)  // every target came before the first round
+      if ((int)t[p].size() != ownersOf(CkMyPe()))
+        CkAbort("region_ready: round %d began on PE %d with %zu targets of piece %d, expected %d\n", r, CkMyPe(),
+                t[p].size(), p, ownersOf(CkMyPe()));
     for (int p = 0; p < pieces() - (step ? 1 : 0); p++)
       for (auto& kv : t[p]) put(kv.first, p);
     if (step) mainProxy.pieceOne();
@@ -195,7 +199,7 @@ public:
     maybeStart();
   }
   void maybeStart() {
-    if (round == 0 && readyN == nElts && pending == 0) start(1);
+    if (round == 0 && readyN == nElts * pieces() && pending == 0) start(1);
   }
   void start(int r) {
     round = r;
