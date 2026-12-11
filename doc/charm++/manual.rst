@@ -14164,7 +14164,7 @@ Combinations with other features, in this version:
   (LCW, with more than one process); reconverse stops the run at startup
   with a message that names the option. ``+rescalable`` in a build
   without ``--enable-shrinkexpand`` stops the run at startup.
-- Not yet considered, and treated as refused: the meta-balancer
+- Not yet considered, and not supported: the meta-balancer
   (``+MetaLB``), asynchronous load balancing (``+LBAsync``), regions,
   counters and targets, ``CkChannel``, the zero-copy post API, the
   in-memory checkpoint, and every other feature. A rescale point ordered
