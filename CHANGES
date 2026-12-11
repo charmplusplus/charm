@@ -542,10 +542,13 @@ Checkpoint and fault tolerance:
   with CkRescaleOrderPoint; every process then runs its
   initialization again and keeps all Charm++ state. Only the no-op
   rescale, in which every process stays, and no check of Charm++'s
-  own state yet: the program orders it at quiescence. An exit
-  requested meanwhile waits for the rescale point. New test rescale,
-  run by a shrinkexpand CI job that also runs the whole tier with the
-  option; doc/internals/rescale.md.
+  own state yet: the program orders it at quiescence. Ordering it
+  before startup has finished, or reaching it in a scheduler nested
+  inside an entry method, aborts. An exit requested meanwhile waits
+  for the rescale point. New test rescale (also postponement, a disk
+  checkpoint and restart after a rescale, and the refusals), run by a
+  shrinkexpand CI job that also runs the whole tier with the option;
+  doc/internals/rescale.md.
 
 AMPI (Adaptive MPI):
 
