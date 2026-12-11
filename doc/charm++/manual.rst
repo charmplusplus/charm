@@ -1022,6 +1022,33 @@ Similar declarations preceded by extern would appear in the ``.h`` file.
 read-only variables. The user must make sure that no assignments occur
 in the program outside of the mainchare constructor.
 
+.. _readonly zerocopy:
+
+**Large read-only arrays and vectors.** At startup, a read-only array or
+``std::vector`` of at least ``CMK_ONESIDED_RO_THRESHOLD`` bytes (1 MiB)
+whose elements PUP packs as raw bytes (``PUP::as_bytes<T>``, true for the
+built-in types and for types declared with ``PUPbytes``; never
+``std::vector<bool>``) is not copied into the message that carries the
+read-only variables. That message carries a description of the variable's
+memory instead (a ``CkNcpyBuffer``, see :numref:`zerocopy api`), and travels
+down the node spanning tree rooted at node 0: the first PE of each node gets
+the data from its parent node with a zero copy get, directly into the
+variable, and then forwards the message to its own children, whose gets read
+from this node's copy. A short message with the sizes goes down the same
+tree first, so every node allocates, resizes and registers its destinations
+while its ancestors are still receiving. Each node therefore receives the
+data once, without a message buffer holding a second copy, and no node
+serves more than its children in the tree. Startup on a PE finishes, and its
+groups, node groups and chare arrays created in the mainchare are
+constructed, only after its node's gets have completed, so read-only
+variables can be used in those constructors as usual. Smaller read-only
+variables, arrays and vectors of other element types (``std::string``, for
+example), read-only messages and other types are packed into the message as
+before. The feature is compiled in wherever the network layer supports
+one-sided communication; compiling a module with
+``-DCK_READONLY_ZC_BCAST=0`` packs all of its read-only variables into the
+message. Checkpoints store the values themselves.
+
 For concrete examples for using read-only variables, please refer to
 examples such as ``examples/charm++/array`` and
 ``examples/charm++/gaussSeidel3D``.
@@ -3263,15 +3290,23 @@ are spread by count.
   evacuation can overfill its destination GPU.
 
   To mark PEs unavailable, call ``set_avail_vector(v)`` (declared in
-  ``LBManager.h``) with the same ``v`` in every process, where ``v`` is a
-  ``std::vector<char>`` with one entry per PE: 1 if the PE is available,
-  0 if not. A vector with fewer entries than PEs aborts the run.
-  ``get_avail_vector(v)`` reads the vector back. Each process keeps its
-  own copy of the vector, and a step uses the copy in the process of the
-  PE that decides it, as it is when that PE starts the step; the deciding
-  PE can change from one step to the next. Call ``set_avail_vector``
-  between steps, before the objects call ``AtSync``; a change made while
-  a step runs can be lost, or count only from the next step.
+  ``LBManager.h``) on PE 0, where ``v`` is a ``std::vector<char>`` with
+  one entry per PE: 1 if the PE is available, 0 if not. A call on another
+  PE aborts the run, and so does a vector with fewer entries than PEs or
+  with no available PE. A step uses the vector that PE 0 holds when its
+  last object calls AtSync for that step; a later call counts from the
+  next step. The step's decision takes the vector to every process. A
+  later call replaces the vector of an earlier one.
+  ``get_avail_vector(v)`` reads the vector back: in PE 0's process the
+  vector of the latest call, in the other processes the vector of the
+  latest decision.
+
+  A step is decided on the ``+LBCentPE`` PE (0 by default) while that PE
+  was available in the previous decision, and otherwise on the
+  lowest-numbered PE that was available in it. Only the decision of a
+  centralized (CentralLB) step carries the vector, so a TreeLB or
+  DistributedLB step in between (``+LBLoop``) changes neither the
+  deciding PE nor ``get_avail_vector`` in the other processes.
 
 The following centralized balancer targets GPU applications, and is
 available on CUDA and HIP builds:
@@ -5640,6 +5675,8 @@ these attributes, see Section :numref:`attributes` and the example in
 
 .. _nocopyapi:
 
+.. _zerocopy api:
+
 Zero Copy Messaging API
 ~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -5665,6 +5702,9 @@ cases, this API takes advantage of CMA to perform inter-process
 intra-physical host data transfers. This API is also functional on
 non-RDMA enabled networks like regular ethernet, except that it does not
 avoid copies and behaves like a regular Charm++ entry method invocation.
+
+The runtime also uses zero copy gets itself to broadcast large read-only
+variables at startup (see :ref:`large read-only arrays and vectors <readonly zerocopy>`).
 
 There are three APIs that provide zero copy semantics in Charm++:
 
@@ -11777,8 +11817,15 @@ wait for readiness, and on the round check of ``CkCounter::CheckRounds``.
        networks), and a larger one as the write and one small message. With
        ``+ipc``, a process on the owner's host copies into a region from
        ``CkRegion::alloc`` through shared memory, with no network
-       operation. With ``+nordma``, every put to another process is a
-       message
+       operation. A region over the owner's own memory is reached that way
+       only with ``+ipcmode xpmem`` (a build with ``--enable-xpmem``); with
+       ``+ipc`` in POSIX shared memory mode (what ``auto``, the default,
+       selects), or without ``+ipc``, a put into it from another process on
+       the same host goes through the network, and for small pieces it is
+       then slower than a message, which ``+ipc`` carries through shared
+       memory. With
+       ``+nordma``, every put to another process that does not go through
+       shared memory is a message
    * - a round
      - one scheduler entry for the action (one more with a priority)
    * - an origin's migration

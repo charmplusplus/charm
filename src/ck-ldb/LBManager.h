@@ -722,9 +722,10 @@ class LBManager : public CBase_LBManager
 
  private:
   int mystep;
-  static std::vector<char> avail_vector; // processor bit vector
-  static bool avail_vector_set;
-  int new_ld_balancer;  // for Node 0
+  // The availability vector (1: the PE is available) of this process: in PE
+  // 0's process the one set_avail_vector writes, elsewhere the last decision's.
+  static std::vector<char> avail_vector;
+  std::vector<char> decided_avail;  // the last decision's vector, on this PE
   MetaBalancer* metabalancer;
   int currentLBIndex;
   bool isPeriodicQueued = false;
@@ -743,12 +744,15 @@ class LBManager : public CBase_LBManager
   static bool manualOn;
 
  public:
-  const char *availVector() const { return avail_vector.data(); }
   void get_avail_vector(char * bitmap) const;
-  void get_avail_vector(std::vector<char> & bitmap) const { bitmap = avail_vector; }
-  void set_avail_vector(const char * bitmap, int new_ld = -1);
-  void set_avail_vector(const std::vector<char> & bitmap, int new_ld = -1);
-  int& new_lbbalancer() { return new_ld_balancer; }
+  void get_avail_vector(std::vector<char> & bitmap) const;
+  // On PE 0 only; the steps that start after the call plan from the vector
+  // (doc/internals/async-lb.md).
+  void set_avail_vector(const char * bitmap);
+  void set_avail_vector(const std::vector<char> & bitmap);
+  // The last decision's vector, and its replacement by a decision's (CentralLB).
+  const std::vector<char>& decidedAvail() const { return decided_avail; }
+  void setDecidedAvail(const char * bitmap);
 
   struct LastLBInfo
   {

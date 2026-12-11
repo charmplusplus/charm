@@ -65,13 +65,6 @@ bool _restarted = false;
 int _oldNumPes = 0;
 bool _chareRestored = false;
 
-// Required for broadcasting RO Data after recovering from failure
-#if CMK_SMP
-extern std::atomic<UInt> numZerocopyROops;
-#else
-extern UInt  numZerocopyROops; 
-#endif
-
 #ifndef CMK_CHARE_USE_PTR
 
 CkpvExtern(std::vector<void *>, chare_objs);
@@ -125,14 +118,10 @@ static void bdcastRO(void){
 	// Allocate and fill out the RODataMessage
 	envelope *env = _allocEnv(RODataMsg, ps.size());
 	PUP::toMem pp((char *)EnvToUsr(env), PUP::er::IS_CHECKPOINT);
-	// Messages of type 'RODataMsg' need to have numZerocopyROops pupped in order
-	// to be processed inside _processRODataMsg
-#if CMK_SMP
-	UInt numZerocopyROopsTemp = numZerocopyROops.load(std::memory_order_relaxed);
-	pp|numZerocopyROopsTemp;
-#else
-	pp|numZerocopyROops;
-#endif
+	// _processRODataMsg reads a zerocopy count first; a checkpoint packs every
+	// readonly by value, so it is 0.
+	UInt numZerocopyROopsNone = 0;
+	pp|numZerocopyROopsNone;
 	for(i=0;i<_readonlyTable.size();i++) _readonlyTable[i]->pupData(pp);
 	
 	env->setCount(++_numInitMsgs);
