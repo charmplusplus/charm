@@ -9,6 +9,7 @@
 // init.C
 extern bool _ckRescalable;
 bool _ckExitStarted();
+void _ckReleaseHeldExit();
 void _ckHoldCharmMessages();
 void _ckReleaseCharmMessages();
 
@@ -40,6 +41,7 @@ const char *refusal() {
 // PE 0: the rescale point was carried out or postponed.
 void finishOrder(int outcome) {
   g_ordered = false;
+  _ckReleaseHeldExit();
   CkCallback done = g_done;
   g_done = CkCallback(CkCallback::ignore);
   done.send(CkDataMsg::buildNew(sizeof(int), &outcome));

@@ -182,6 +182,7 @@ extern "C" void _lbDeferredMoveHandler(void *m);  // cklocation.C
 // cklocation.C: a migration deferred by migration holds, driven again
 extern int _migrateResumeHandlerIdx;
 extern "C" void _migrateResumeHandler(void* arg);
+int CthIsMainThread(CthThread t);  // reconverse threads.cpp
 
 bool  _mainDone = false;
 CksvDeclare(bool, _triggersSent);
@@ -270,6 +271,8 @@ bool _ckExitStarted() { return _exitStarted; }
 // +rescalable was given: charm_main starts the run with
 // ConverseInitRescalable. See doc/internals/rescale.md.
 bool _ckRescalable = false;
+// PE 0: exit requests held while a rescale point is ordered.
+static std::vector<envelope *> _heldExitMsgs;
 
 // Asks PE 0 to start the exit sequence with the given exit code.
 static void _sendStartExit(int exitcode)
@@ -699,9 +702,23 @@ static void _converseExit()
   _exitSequenceDone.store(true);
 }
 
+// PE 0: sends itself the exit requests held while a rescale point was
+// ordered.
+void _ckReleaseHeldExit()
+{
+  for (envelope *env : _heldExitMsgs)
+    CmiSyncSendAndFree(CkMyPe(), env->getTotalsize(), (char *)env);
+  _heldExitMsgs.clear();
+}
+
 static void _exitHandler(envelope *env)
 {
   DEBUGF(("exitHandler called on %d msgtype: %d\n", CkMyPe(), env->getMsgtype()));
+  if ((env->getMsgtype() == StartExitMsg || env->getMsgtype() == ExitMsg) &&
+      _ckRescalePointOrdered()) {
+    _heldExitMsgs.push_back(env);
+    return;
+  }
   switch(env->getMsgtype()) {
     case StartExitMsg: // Exit sequence trigger message
       CkAssert(CkMyPe()==0);
@@ -1207,8 +1224,12 @@ void CkExit(int exitcode)
   _sendStartExit(exitcode);
 
   _TRACE_END_EXECUTE();
+  if (CharmLibInterOperate) return;
+  // In a rescalable run a user-level thread waits suspended, so that the
+  // rescale point, if one is ordered, runs on the PE's main thread.
+  if (_ckRescalable && !CthIsMainThread(CthSelf()))
+    for (;;) CthSuspend();
   //Wait for stats, which will call ConverseExit when finished:
-	if(!CharmLibInterOperate)
   CsdScheduler(-1);
 }
 
