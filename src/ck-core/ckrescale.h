@@ -16,8 +16,9 @@
 #define CK_RESCALE_POSTPONED 0
 #define CK_RESCALE_CARRIED_OUT 1
 
-// True when this run can rescale: the build has --enable-shrinkexpand and
-// the run was started with +rescalable.
+// True when this run can rescale (reconverse's CmiRescaleRefusal() is NULL):
+// the build has --enable-shrinkexpand, the run was started with +rescalable,
+// and reconverse has refused none of its options at startup.
 bool CkRescalable();
 
 // On PE 0: orders a rescale point. Every PE leaves its scheduler at the

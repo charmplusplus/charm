@@ -99,11 +99,12 @@ ifneq ($(RUN_PROCS),)
 	@rm -rf rescale.ckpt
 endif
 	$(call refused,2,+rescalable -raw,needs one PE per process)
-	$(call refused,1,-raw,CkRescaleOrderPoint: +rescalable was not given: start the program with +rescalable)
+	$(call refused,1,+rescalable +randomized_msgq -raw,cannot be combined with +randomized_msgq: drop one of the two options)
+	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: this run was not started with ConverseInitRescalable (Charm++: +rescalable))
 else
 test: rescale
 	$(call refused,1,+rescalable -raw,+rescalable: this Charm++ was built without --enable-shrinkexpand: build it with --enable-shrinkexpand)
-	$(call refused,1,-raw,CkRescaleOrderPoint: this Charm++ was built without --enable-shrinkexpand: build it with --enable-shrinkexpand)
+	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)
 endif
 
 # A rescalable run has one PE per process; test checks the refusal of two.

@@ -7,7 +7,6 @@
 #include "ckcallback-ccs.h"
 
 // init.C
-extern bool _ckRescalable;
 bool _ckExitStarted();
 bool _ckInitDone();
 bool _ckInCkExit();
@@ -27,18 +26,6 @@ struct RescalePointMsg {
 bool g_ordered = false;
 CkCallback g_done;
 
-// Why this run cannot rescale, with the remedy, or nullptr.
-const char *refusal() {
-  if (!CMK_SHRINK_EXPAND)
-    return "this Charm++ was built without --enable-shrinkexpand: build it "
-           "with --enable-shrinkexpand and start the program with +rescalable "
-           "to order a rescale point";
-  if (!_ckRescalable)
-    return "+rescalable was not given: start the program with +rescalable to "
-           "order a rescale point";
-  return nullptr;
-}
-
 // PE 0: the rescale point was carried out or postponed.
 void finishOrder(int outcome) {
   g_ordered = false;
@@ -50,13 +37,17 @@ void finishOrder(int outcome) {
 
 } // namespace
 
-bool CkRescalable() { return refusal() == nullptr; }
+bool CkRescalable() { return CmiRescaleRefusal() == nullptr; }
 
 bool _ckRescalePointOrdered() { return g_ordered; }
 
 void CkRescaleOrderPoint(const CkCallback &done) {
-  const char *why = refusal();
-  if (why != nullptr) CkAbort("CkRescaleOrderPoint: %s\n", why);
+  const char *why = CmiRescaleRefusal();
+  if (why != nullptr)
+    CkAbort("CkRescaleOrderPoint: this run cannot rescale: %s%s\n", why,
+            CMK_SHRINK_EXPAND ? ""
+                              : " (Charm++: build it with --enable-shrinkexpand "
+                                "and start the program with +rescalable)");
   if (CkMyPe() != 0)
     CkAbort("CkRescaleOrderPoint: called on PE %d: a rescale point is ordered "
             "on PE 0 only; call it from an entry method that runs on PE 0\n",
