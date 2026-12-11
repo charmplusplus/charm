@@ -11619,7 +11619,8 @@ Two kinds of step do not gather the bit, and there such an owner still needs
 TreeLB step that balances only within subtrees (a tree level with
 ``step_freq`` in ``+TreeLBFile``), and a balancer derived from HybridBaseLB. An
 origin that does not call ``AtSync`` (a group branch, a chare, or an element of
-an array whose elements do not call it) keeps running between the owner's
+an array whose elements do not call it), and an element between its
+``AtSyncStart(1)`` and ``AtSyncWait()``, keeps running between the owner's
 ``AtSync`` and ``ResumeFromSync``. It must not use the owner's targets until the
 program tells it the interval is over (for example from the
 owner's ``ResumeFromSync``), or it checks the target before each use during a
@@ -11628,7 +11629,8 @@ load-balancing step that may migrate the owner:
 - ``t.ready()`` is false from the moment the origin has answered the count
   request of the owner, which the balancer is migrating, until the owner's new
   access reaches the origin; a transfer through ``t`` meanwhile (a put, a
-  get or a signal) would be lost or read memory the owner has left.
+  get or a signal) can write or read memory the owner has freed by migrating
+  (its old buffer), or be lost.
   It is true at any other time.
 - ``t.whenReady(cb)`` sends ``cb`` once ``t.ready()`` is true, at once if it
   is, so the origin need not poll. A callback waiting for a target whose

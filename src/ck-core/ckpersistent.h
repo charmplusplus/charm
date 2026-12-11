@@ -332,10 +332,11 @@ public:
   bool hasCounter() const;
   // In the origin object: false from its answer to the count request of the
   // target's owner, migrating between its AtSync() and ResumeFromSync(), until
-  // the owner's new access reaches it; a transfer meanwhile would be lost (it
-  // aborts in builds with error checking). True otherwise. An array element
-  // origin that calls AtSync() uses no target until its ResumeFromSync() and
-  // need not check.
+  // the owner's new access reaches it; a transfer meanwhile can write or read
+  // the owner's freed old buffer, or be lost (it aborts in builds with error
+  // checking). True otherwise. An array element origin that calls AtSync()
+  // uses no target until its ResumeFromSync() and need not check; one between
+  // AtSyncStart(1) and AtSyncWait() keeps running and must check.
   bool ready() const;
   // Sends cb once ready() is true: at once if it is; when the target's region
   // or counter is destroyed, then. The callback travels with a migrating origin.
