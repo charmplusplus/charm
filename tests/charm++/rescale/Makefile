@@ -5,7 +5,7 @@ CHARMC = ../../../bin/charmc $(OPTS)
 all: rescale
 
 rescale: rescale.o
-	$(CHARMC) -language charm++ -o $@ $<
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs
 
 rescale.decl.h rescale.def.h: rescale.ci
 	$(CHARMC) $<
@@ -24,6 +24,24 @@ define passes
 	  echo "rescale $(2) in $(1) processes: '$(3)' missing"; exit 1; \
 	elif [ -n "$(4)" ] && ! grep -q "$(4)" rescale.out; then \
 	  echo "rescale $(2) in $(1) processes: '$(4)' missing"; exit 1; \
+	fi
+	rm -f rescale.out
+endef
+
+# As passes, and $(4) must come before $(3) in the output.
+define passes_after
+	@TESTRUN_PROCS=$(1) $(call run, ./rescale +p$(1) +rescalable $(2)) > rescale.out 2>&1; rc=$$?; \
+	cat rescale.out; \
+	first=$$(grep -n "$(4)" rescale.out | head -1 | cut -d: -f1); \
+	last=$$(grep -n "$(3)" rescale.out | head -1 | cut -d: -f1); \
+	if [ $$rc -ne 0 ]; then \
+	  echo "rescale $(2) in $(1) processes: exit $$rc"; exit 1; \
+	elif [ -z "$$last" ]; then \
+	  echo "rescale $(2) in $(1) processes: '$(3)' missing"; exit 1; \
+	elif [ -z "$$first" ]; then \
+	  echo "rescale $(2) in $(1) processes: '$(4)' missing"; exit 1; \
+	elif [ $$first -ge $$last ]; then \
+	  echo "rescale $(2) in $(1) processes: '$(4)' after '$(3)'"; exit 1; \
 	fi
 	rm -f rescale.out
 endef
@@ -70,6 +88,8 @@ CKPT_WRITTEN = rescale: checkpoint written after rescale 1
 RESTARTED = rescale: restarted after rescale 1
 NOT_STARTUP = CkRescaleOrderPoint: called before Charm++ startup finished
 NESTED = it was reached in a scheduler run inside an entry method
+LB_OPTS = -lb +balancer GreedyRefineCentralLB
+LB_DONE = rescale: 3 load balancing steps
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
 test: rescale
@@ -77,6 +97,8 @@ test: rescale
 	$(call passes,1,-exit,Reconverse> Rescale 1: continuing)
 	$(call passes,1,-exitthreaded,Reconverse> Rescale 1: continuing)
 	$(call passes,1,-exitheld,$(HELD))
+	$(call passes,1,$(LB_OPTS),rescale: 3 rescales carried out,$(LB_DONE))
+	$(call aborts,1,-orderinmain,$(NOT_STARTUP))
 	$(call aborts,1,-pollnested,$(NESTED))
 	@rm -rf rescale.ckpt
 	$(call passes,1,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
@@ -88,10 +110,11 @@ ifneq ($(RUN_PROCS),)
 	$(call passes,2,-exit,Reconverse> Rescale 1: continuing)
 	$(call passes,2,-exitthreaded,Reconverse> Rescale 1: continuing)
 	$(call passes,2,-exitheld,$(HELD))
+	$(call passes,2,$(LB_OPTS),rescale: 3 rescales carried out,$(LB_DONE))
 	$(call passes,2,-postpone,$(POSTPONED),$(POSTPONE_WARNING))
 	$(call passes,3,-postpone,$(POSTPONED),$(POSTPONE_WARNING))
-	$(call passes,2,-postponeexit,$(POSTPONED_EXIT),$(POSTPONE_WARNING))
-	$(call passes,3,-postponeexit,$(POSTPONED_EXIT),$(POSTPONE_WARNING))
+	$(call passes_after,2,-postponeexit,$(POSTPONED_EXIT),$(POSTPONE_WARNING))
+	$(call passes_after,3,-postponeexit,$(POSTPONED_EXIT),$(POSTPONE_WARNING))
 	$(call aborts,2,-orderinmain,$(NOT_STARTUP))
 	$(call aborts,2,-pollnested,$(NESTED))
 	$(call passes,2,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
