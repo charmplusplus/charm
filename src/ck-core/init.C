@@ -236,6 +236,7 @@ CkpvDeclare(_CkErrStream*, _ckerr);
 
 CkpvStaticDeclare(int,  _numInitsRecd);
 CkpvStaticDeclare(bool,  _initdone);
+bool _ckInitDone() { return CkpvAccess(_initdone); }
 CkpvStaticDeclare(PtrQ*, _buffQ);
 CkpvStaticDeclare(PtrVec*, _bocInitVec);
 
@@ -266,13 +267,20 @@ static std::atomic<bool> _exitSequenceDone{false};
 
 int _ckExitCode() { return _exitcode.load(); }
 bool _ckExitSequenceDone() { return _exitSequenceDone.load(); }
-bool _ckExitStarted() { return _exitStarted; }
+// PE 0: the exit has started, or an exit request was held while a rescale
+// point was ordered. CkRescaleOrderPoint orders nothing from then on.
+static bool _exitRequestHeld = false;
+bool _ckExitStarted() { return _exitStarted || _exitRequestHeld; }
 
 // +rescalable was given: charm_main starts the run with
 // ConverseInitRescalable. See doc/internals/rescale.md.
 bool _ckRescalable = false;
 // PE 0: exit requests held while a rescale point is ordered.
 static std::vector<envelope *> _heldExitMsgs;
+// This PE runs CkExit's scheduler: a rescale point handled in it abandons the
+// entry method that called CkExit, which is allowed.
+CkpvStaticDeclare(bool, _inCkExit);
+bool _ckInCkExit() { return CkpvAccess(_inCkExit); }
 
 // Asks PE 0 to start the exit sequence with the given exit code.
 static void _sendStartExit(int exitcode)
@@ -716,6 +724,7 @@ static void _exitHandler(envelope *env)
   DEBUGF(("exitHandler called on %d msgtype: %d\n", CkMyPe(), env->getMsgtype()));
   if (env->getMsgtype() == StartExitMsg && _ckRescalePointOrdered()) {
     _heldExitMsgs.push_back(env);
+    _exitRequestHeld = true;
     return;
   }
   switch(env->getMsgtype()) {
@@ -1215,6 +1224,7 @@ void CkExit(int exitcode)
   if (_ckRescalable && !CthIsMainThread(CthSelf()))
     for (;;) CthSuspend();
   //Wait for stats, which will call ConverseExit when finished:
+  CkpvAccess(_inCkExit) = true;
   CsdScheduler(-1);
 }
 
@@ -1426,8 +1436,9 @@ void _initCharm(int unused_argc, char **argv)
     return;
   }
   if (_ckRescalable && !CMK_SHRINK_EXPAND)
-    CmiAbort("+rescalable: this Charm++ was built without --enable-shrinkexpand, "
-             "so the run cannot rescale\n");
+    CmiAbort("+rescalable: this Charm++ was built without --enable-shrinkexpand: "
+             "build it with --enable-shrinkexpand to run with +rescalable, or "
+             "start the program without +rescalable\n");
   // Reconverse frees this pass's argv at the first survivor pass; Ck_argv and
   // the mainchares' CkArgMsg point into a copy that the run keeps.
   if (_ckRescalable) argv = CmiCopyArgs(argv);
@@ -1491,6 +1502,8 @@ void _initCharm(int unused_argc, char **argv)
 	CkpvInitialize(UInt, _numGroups);
 	CkpvInitialize(int, _numInitsRecd);
 	CkpvInitialize(bool, _initdone);
+	CkpvInitialize(bool, _inCkExit);
+	CkpvAccess(_inCkExit) = false;
 	CkpvInitialize(char**, Ck_argv); CkpvAccess(Ck_argv)=argv;
 	CkpvInitialize(MsgPool*, _msgPool);
 	CkpvInitialize(CkCoreState *, _coreState);

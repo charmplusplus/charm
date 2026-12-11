@@ -58,11 +58,11 @@ ifneq ($(RUN_PROCS),)
 	$(call passes,2,-exitthreaded,Reconverse> Rescale 1: continuing)
 endif
 	$(call refused,2,+rescalable -raw,needs one PE per process)
-	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: the run was not started with +rescalable)
+	$(call refused,1,-raw,CkRescaleOrderPoint: +rescalable was not given: start the program with +rescalable)
 else
 test: rescale
-	$(call refused,1,+rescalable -raw,+rescalable: this Charm++ was built without --enable-shrinkexpand)
-	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: this Charm++ was built without --enable-shrinkexpand)
+	$(call refused,1,+rescalable -raw,+rescalable: this Charm++ was built without --enable-shrinkexpand: build it with --enable-shrinkexpand)
+	$(call refused,1,-raw,CkRescaleOrderPoint: this Charm++ was built without --enable-shrinkexpand: build it with --enable-shrinkexpand)
 endif
 
 # A rescalable run has one PE per process; test checks the refusal of two.

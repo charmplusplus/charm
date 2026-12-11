@@ -9,6 +9,8 @@
 // init.C
 extern bool _ckRescalable;
 bool _ckExitStarted();
+bool _ckInitDone();
+bool _ckInCkExit();
 void _ckReleaseHeldExit();
 
 int _ckRescalePointHandlerIdx;
@@ -25,12 +27,15 @@ struct RescalePointMsg {
 bool g_ordered = false;
 CkCallback g_done;
 
-// Why this run cannot rescale, or nullptr.
+// Why this run cannot rescale, with the remedy, or nullptr.
 const char *refusal() {
   if (!CMK_SHRINK_EXPAND)
-    return "this Charm++ was built without --enable-shrinkexpand";
+    return "this Charm++ was built without --enable-shrinkexpand: build it "
+           "with --enable-shrinkexpand and start the program with +rescalable "
+           "to order a rescale point";
   if (!_ckRescalable)
-    return "the run was not started with +rescalable";
+    return "+rescalable was not given: start the program with +rescalable to "
+           "order a rescale point";
   return nullptr;
 }
 
@@ -50,14 +55,20 @@ bool CkRescalable() { return refusal() == nullptr; }
 bool _ckRescalePointOrdered() { return g_ordered; }
 
 void CkRescaleOrderPoint(const CkCallback &done) {
-  if (CkMyPe() != 0)
-    CkAbort("CkRescaleOrderPoint: called on PE %d; it must be called on PE 0\n",
-            CkMyPe());
   const char *why = refusal();
-  if (why != nullptr)
-    CkAbort("CkRescaleOrderPoint: this run cannot rescale: %s\n", why);
+  if (why != nullptr) CkAbort("CkRescaleOrderPoint: %s\n", why);
+  if (CkMyPe() != 0)
+    CkAbort("CkRescaleOrderPoint: called on PE %d: a rescale point is ordered "
+            "on PE 0 only; call it from an entry method that runs on PE 0\n",
+            CkMyPe());
+  if (!_ckInitDone())
+    CkAbort("CkRescaleOrderPoint: called before Charm++ startup finished "
+            "(for example in a mainchare constructor): order the rescale "
+            "point from an entry method after startup, for example a "
+            "quiescence detection callback (CkStartQD)\n");
   if (g_ordered)
-    CkAbort("CkRescaleOrderPoint: a rescale point is already ordered\n");
+    CkAbort("CkRescaleOrderPoint: a rescale point is already ordered: order "
+            "the next one after the done callback of this one has run\n");
   if (_ckExitStarted()) return;
   g_ordered = true;
   g_done = done;
@@ -70,6 +81,20 @@ void CkRescaleOrderPoint(const CkCallback &done) {
 // return when the rescale is carried out.
 void _ckRescalePointHandler(void *msg) {
   CmiFree(msg);
+  if (!_ckInitDone())
+    CkAbort("Rescale point: PE %d has not finished Charm++ startup: order the "
+            "rescale point after startup, for example from a quiescence "
+            "detection callback (CkStartQD)\n",
+            CkMyPe());
+  // The jump out of ConverseCleanup would abandon the entry method that runs
+  // this scheduler; CkExit's scheduler never returns to it in any case.
+  if (CkActiveObj() != nullptr && !_ckInCkExit())
+    CkAbort("Rescale point: on PE %d it was reached in a scheduler run inside "
+            "an entry method (CsdSchedulePoll or CsdScheduler), which the "
+            "rescale would abandon: do not run the scheduler from an entry "
+            "method while a rescale point is ordered; wait in a [threaded] "
+            "entry method or with a callback instead\n",
+            CkMyPe());
   CmiRescaleRequest(nullptr, CmiNumNodes(), CmiNumNodes());
   CmiSetRescalePending(1);
   if (ConverseCleanup() == CMI_RESCALE_POSTPONED) {
