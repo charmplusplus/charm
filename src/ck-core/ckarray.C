@@ -352,7 +352,9 @@ void ArrayElement::ckListenersArrived(void)
 }
 void ArrayElement::ckMissedBroadcasts(void)
 {
-  thisArray->getBroadcaster()->ckElementArriving(this);
+  // An element migrated here before this PE created the array is replayed
+  // from the CkArray constructor (addManager), before the listeners exist.
+  if (CkArrayBroadcaster* b = thisArray->getBroadcaster()) b->ckElementArriving(this);
 }
 
 void ArrayElement::ckJustRestored(void)

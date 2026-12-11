@@ -853,7 +853,7 @@ public:
 
 private:
   CkArrayReducer* reducer;          // Read-only copy of default reducer
-  CkArrayBroadcaster* broadcaster;  // Read-only copy of default broadcaster
+  CkArrayBroadcaster* broadcaster = nullptr;  // Read-only copy of default broadcaster
 public:
   CkArrayBroadcaster* getBroadcaster() { return broadcaster; }
   void flushStates();
