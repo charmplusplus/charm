@@ -1,0 +1,34 @@
+mainmodule readonly_zc {
+  // At least CMK_ONESIDED_RO_THRESHOLD (1 MiB) bytes each: zerocopy broadcast.
+  readonly int bigInts[300000];
+  readonly unsigned char bigBytes[2097165];
+  readonly std::vector<double> bigVec;
+  readonly unsigned char atThreshold[1048576];
+  readonly Pt bigPts[100000];
+  // Packed into the readonly data message: below the threshold, or elements
+  // that PUP does not pack as raw bytes.
+  readonly unsigned char belowThreshold[1048575];
+  readonly int smallInts[1000];
+  readonly std::vector<int> smallVec;
+  readonly std::vector<std::string> strVec;
+  readonly std::vector<bool> boolVec;
+  readonly std::vector<DeepBuf> deepVec;
+  readonly Pt smallPts[1000];
+  readonly int grid[30][40];
+  readonly Box box;
+  readonly int answer;
+  readonly CProxy_Main mainProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry [reductiontarget] void done(int nGood);
+  };
+
+  group Checker {
+    entry Checker();
+  };
+
+  nodegroup Holder {
+    entry Holder(std::vector<char> blob);
+  };
+};

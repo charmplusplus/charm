@@ -8,6 +8,9 @@ mainmodule lbsweep {
   readonly int manualLB;
   readonly int leavePe;
   readonly int availLen;
+  readonly int availPe;
+  readonly int returnStep;
+  readonly int availNone;
   readonly int loadScaleExp;
   readonly double spinSec;
   readonly int deviceMode;
@@ -25,7 +28,7 @@ mainmodule lbsweep {
 
   group Avail {
     entry Avail();
-    entry void leave(int pe);
+    entry void setAvail(int pe);
   };
 
   group DeviceKey {
@@ -57,7 +60,7 @@ mainmodule lbsweep {
           if (manualLB) contribute(CkCallback(CkReductionTarget(Main, readyForLB), mainProxy));
         }
         when ResumeFromSync() serial { report(); }
-        if (leavePe >= 0 && step == 0) {
+        if (leavePe >= 0 && (step == 0 || step == returnStep - 1)) {
           when proceed() { }
         }
       }
