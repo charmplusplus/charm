@@ -11,6 +11,7 @@ bool _ckExitStarted();
 bool _ckInitDone();
 bool _ckInCkExit();
 void _ckReleaseHeldExit();
+extern bool _ckRescalable;
 
 int _ckRescalePointHandlerIdx;
 
@@ -45,9 +46,10 @@ void CkRescaleOrderPoint(const CkCallback &done) {
   const char *why = CmiRescaleRefusal();
   if (why != nullptr)
     CkAbort("CkRescaleOrderPoint: this run cannot rescale: %s%s\n", why,
-            CMK_SHRINK_EXPAND ? ""
-                              : " (Charm++: build it with --enable-shrinkexpand "
-                                "and start the program with +rescalable)");
+            !CMK_SHRINK_EXPAND ? " (Charm++: build it with --enable-shrinkexpand "
+                                 "and start the program with +rescalable)"
+            : !_ckRescalable   ? ": start the program with +rescalable"
+                               : "");
   if (CkMyPe() != 0)
     CkAbort("CkRescaleOrderPoint: called on PE %d: a rescale point is ordered "
             "on PE 0 only; call it from an entry method that runs on PE 0\n",
