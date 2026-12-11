@@ -1411,7 +1411,8 @@ void CentralLB::ProcessReceiveMigration()
   if (_lb_args.debug() > 1) 
     if (CkMyPe()%1024==0) CmiPrintf("[%d] Starting ReceiveMigration step %d at %f\n",CkMyPe(),step(), CmiWallTimer());
 
-  for (i=0; i<CkNumPes(); i++) lbmgr->lastLBInfo.expectedLoad[i] = m->expectedLoad[i];
+  lbmgr->lastLBInfo.expectedLoad.assign(m->expectedLoad,
+                                        m->expectedLoad + CkNumPes());
   CmiAssert(migrates_expected <= 0 || migrates_completed == migrates_expected);
   migrates_expected = 0;
   // Counted over all the batches of a step; see ProcessMigrationDecision.

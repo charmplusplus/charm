@@ -1651,9 +1651,6 @@ void ampiParent::setUserJustMigratedFn(MPI_MigrateFn f) noexcept {
 }
 
 void ampiParent::ckAboutToMigrate() noexcept {
-  /* Tells the array's listeners the element is leaving; without it the
-     reduction manager on this PE keeps counting the element and a later
-     reduction over the ampiParent array (a checkpoint) never completes. */
   ArrayElement1D::ckAboutToMigrate();
   if (userAboutToMigrateFn) {
     const auto oldTCharm = CtvAccess(_curTCharm);

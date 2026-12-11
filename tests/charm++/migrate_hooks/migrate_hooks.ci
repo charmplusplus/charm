@@ -1,0 +1,29 @@
+mainmodule migrate_hooks {
+  readonly CProxy_Main mainProxy;
+  readonly int nElems;
+
+  PUPable HookCounter;
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry [reductiontarget] void phaseDone(CkReductionMsg* m);
+    entry [reductiontarget] void partnerDone(CkReductionMsg* m);
+  };
+
+  // Even elements override ckAboutToMigrate and ckJustMigrated without
+  // calling the base class; odd elements call it first
+  array [1D] Elem {
+    entry Elem();
+    entry void migrateOut();
+    entry void migrateHome();
+    entry void afterMigrate();
+    entry void startSync();
+    entry void ping();
+  };
+
+  // Bound to Elem
+  array [1D] Partner {
+    entry Partner();
+    entry void report();
+  };
+}
