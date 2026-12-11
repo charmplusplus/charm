@@ -6,6 +6,7 @@ mainmodule rescale {
   readonly CProxy_Keeper keeperProxy;
   readonly int numCells;
   readonly int stamp;
+  readonly int balanceCells;
 
   initproc void registerReduceHandler();
 
@@ -20,6 +21,7 @@ mainmodule rescale {
     entry void checkpointed();
     entry void rescaled(CkDataMsg *m);
     entry void qdAfter();
+    entry [reductiontarget] void balanced(int moved);
     entry [reductiontarget] void verified(int n);
   };
 
@@ -28,6 +30,7 @@ mainmodule rescale {
     entry void step(int it);
     entry void neighbor(int it, long v);
     entry void verify(int pass, int it);
+    entry void balance();
   };
 
   group [migratable] Tally {

@@ -47,6 +47,16 @@
  * postponement releases it, and an exit function checks that the exit ran on
  * pass 0.
  *
+ * -lb: as -raw, with a load balancing step before every rescale: Main
+ * broadcasts balance() to the Cells, which call AtSync (the array uses
+ * AtSync), and orders the rescale point at quiescence after ResumeFromSync.
+ * Run with a central balancer, for example +balancer GreedyRefineCentralLB.
+ * The Cells of the lower half of the index range spin for 2 ms in each step,
+ * so the balancer has load to move; with more than one PE, Main checks at the
+ * end that some Cell migrated. The checks after each rescale see the Cells on
+ * the PEs the balancer chose, and the balancing steps after the first
+ * rescale run on a survivor pass.
+ *
  * -ckpt DIR (with -raw or -postpone): after rescale 1 has been checked, Main
  * writes a disk checkpoint to DIR and goes on. A run restarted from it with
  * +restart DIR +rescalable carries out the remaining rescales, with
@@ -55,7 +65,9 @@
  * Expected aborts: -orderinmain orders the rescale point in Main's
  * constructor, before startup has finished; -pollnested orders it and then
  * runs CsdSchedulePoll inside the same entry method, so PE 0 handles the
- * rescale point in a nested scheduler.
+ * rescale point in a nested scheduler. If the rescale point were carried out
+ * there instead, the jump would abandon the polling loop; Main's done callback
+ * then aborts with a FAIL text, so the run does not wait forever.
  */
 #include "rescale.decl.h"
 
@@ -71,6 +83,7 @@
 /* readonly */ CProxy_Keeper keeperProxy;
 /* readonly */ int numCells;
 /* readonly */ int stamp;
+/* readonly */ int balanceCells;  // -lb: the Cells use AtSync
 
 namespace {
 
@@ -82,7 +95,8 @@ enum Mode {
   POSTPONE,
   POSTPONE_EXIT,
   ORDER_IN_MAIN,
-  POLL_NESTED
+  POLL_NESTED,
+  LB
 };
 
 long nextValue(long v, int it, int index) {
@@ -182,6 +196,7 @@ class Main : public CBase_Main {
   bool restarted = false;
   int passOffset = 0;  // rescales carried out before a restart
   int verifyArrivals = 0, verifyCount = 0;
+  int lbSteps = 0, cellMigrations = 0;  // -lb
 
 public:
   Main(CkArgMsg *m) {
@@ -194,6 +209,7 @@ public:
       else if (!strcmp(m->argv[i], "-postponeexit")) mode = POSTPONE_EXIT;
       else if (!strcmp(m->argv[i], "-orderinmain")) mode = ORDER_IN_MAIN;
       else if (!strcmp(m->argv[i], "-pollnested")) mode = POLL_NESTED;
+      else if (!strcmp(m->argv[i], "-lb")) mode = LB;
       else if (!strcmp(m->argv[i], "-ckpt") && i + 1 < m->argc)
         ckptDir = m->argv[++i];
       else if (!strcmp(m->argv[i], "-iters") && i + 1 < m->argc)
@@ -207,6 +223,7 @@ public:
     numPesAtStart = CkNumPes();
     numCells = 4 * CkNumPes() + 3;
     stamp = 7919 * numCells;
+    balanceCells = mode == LB;
     mainProxy = thisProxy;
     cellProxy = CProxy_Cell::ckNew(numCells);
     tallyProxy = CProxy_Tally::ckNew();
@@ -261,6 +278,16 @@ public:
       if (rescales != iters / every)
         CkAbort("rescale: %d rescales carried out, expected %d\n", rescales,
                 iters / every);
+      if (mode == LB) {
+        if (lbSteps != rescales)
+          CkAbort("rescale: %d load balancing steps, %d rescales\n", lbSteps,
+                  rescales);
+        if (CkNumPes() > 1 && cellMigrations == 0)
+          CkAbort("rescale: %d load balancing steps on %d PEs moved no Cell\n",
+                  lbSteps, CkNumPes());
+        CkPrintf("rescale: %d load balancing steps, %d Cell migrations\n",
+                 lbSteps, cellMigrations);
+      }
       CkPrintf("rescale: %d rescales carried out, all checks passed\n",
                rescales);
       CkExit(0);
@@ -279,7 +306,9 @@ public:
       CkAbort("rescale: iteration %d sum %ld, expected %ld\n", it, sum,
               expected);
     it++;
-    if (it % every == 0)
+    if (it % every == 0 && mode == LB)
+      cellProxy.balance();
+    else if (it % every == 0)
       CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
     else
       startStep();
@@ -359,7 +388,11 @@ public:
       contributeConverse();  // closes the reduction: reduced() follows
       return;
     }
-    if (mode != RAW && mode != POSTPONE) return;
+    if (mode == POLL_NESTED)
+      CkAbort("rescale -pollnested: FAIL: the rescale point in a nested "
+              "scheduler was carried out or postponed (outcome %d)\n",
+              outcome);
+    if (mode != RAW && mode != POSTPONE && mode != LB) return;
     if (outcome != CK_RESCALE_CARRIED_OUT)
       CkAbort("rescale: rescale %d was postponed\n", rescales + 1);
     rescales++;
@@ -377,6 +410,14 @@ public:
       CkPrintf("rescale: rescale 1 postponed once, then carried out\n");
     waitingRescaled = false;
     maybeVerify();
+  }
+
+  // -lb: every Cell has resumed from the load balancing step; moved is the
+  // number of migrations of all Cells so far.
+  void balanced(int moved) {
+    lbSteps++;
+    cellMigrations = moved;
+    CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
   }
 
   void qdAfter() {
@@ -423,6 +464,7 @@ class Cell : public CBase_Cell {
   int stepFor = -1;  // the iteration whose step ran and whose sum is not sent
   int nbrFor = -1;   // the iteration of the last value from the previous Cell
   long nbrVal = 0;
+  int migrations = 0;  // times this Cell was unpacked
 
   void tryContribute() {
     if (stepFor < 0 || nbrFor != stepFor) return;
@@ -433,7 +475,9 @@ class Cell : public CBase_Cell {
   }
 
 public:
-  Cell() : value(thisIndex + 1), bornPass(CmiRescalePass()) {}
+  Cell() : value(thisIndex + 1), bornPass(CmiRescalePass()) {
+    usesAtSync = balanceCells != 0;
+  }
   Cell(CkMigrateMessage *m) : CBase_Cell(m) {}
 
   void pup(PUP::er &p) {
@@ -445,6 +489,8 @@ public:
     p | stepFor;
     p | nbrFor;
     p | nbrVal;
+    p | migrations;
+    if (p.isUnpacking()) migrations++;
   }
 
   void step(int it) {
@@ -454,6 +500,10 @@ public:
     history.push_back(value);
     stepsDone++;
     stepFor = it;
+    if (balanceCells && thisIndex < numCells / 2) {
+      const double start = CkWallTimer();
+      while (CkWallTimer() - start < 0.002) {}
+    }
     thisProxy[(thisIndex + 1) % numCells].neighbor(it, value);
     tryContribute();
   }
@@ -462,6 +512,13 @@ public:
     nbrFor = it;
     nbrVal = v;
     tryContribute();
+  }
+
+  void balance() { AtSync(); }
+
+  void ResumeFromSync() {
+    contribute(sizeof(int), &migrations, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, balanced), mainProxy));
   }
 
   void verify(int pass, int it) {
