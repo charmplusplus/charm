@@ -90,6 +90,9 @@ env:
   # readonly_zc: readonlies of at least 1 MiB are broadcast at startup by gets
   # down the node spanning tree; every byte checked on every PE, small ones
   # still in the message; 2 and 6 processes cross the network.
+  # rescale: no-op rescales (doc/internals/rescale.md) in the build with
+  # --enable-shrinkexpand, which reconverse-linux-x86_64-shrinkexpand makes;
+  # in every other build, the refusals of a build without the option.
   TEST_DIRS: >-
     tests/charm++/megatest
     tests/charm++/simplearrayhello
@@ -157,6 +160,7 @@ env:
     tests/charm++/persistent
     tests/charm++/array_destroy_qd
     tests/charm++/expedited_self
+    tests/charm++/rescale
     examples/charm++/user-driven-interop
     examples/charm++/hello/local
 
@@ -247,6 +251,38 @@ jobs:
         run: timeout 900 make -C tests/charm++/load_balancing/lbsweep test
       - name: lbsweep (2 processes, lcrun)
         run: TESTRUN_PROCS=2 timeout 900 make -C tests/charm++/load_balancing/lbsweep test
+
+  # The shrinkexpand build option (no-restart rescale, reconverse's
+  # RECONVERSE_SHRINK_EXPAND): the whole tier in both steps, because the
+  # option adds handler-registration bookkeeping to the first pass of every
+  # program, and tests/charm++/rescale, which in this build carries out
+  # no-op rescales in 1, 2 and 3 processes (see doc/internals/rescale.md).
+  reconverse-linux-x86_64-shrinkexpand:
+    timeout-minutes: 90
+    # ubuntu-24.04 for the reason given at reconverse-linux-x86_64 (ckcoro
+    # under GCC 15).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - name: install dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+      - name: build
+        run: ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand -j4 -g
+      - name: build tests
+        run: |
+          set -e
+          B=$PWD/reconverse-linux-x86_64
+          for d in $TEST_DIRS; do make -C $d CHARMC=$B/bin/charmc; done
+      - name: test (single process)
+        run: |
+          set -e
+          for d in $TEST_DIRS; do timeout 900 make -C $d test; done
+      - name: test (2 processes, lcrun)
+        run: |
+          set -e
+          for d in $TEST_DIRS; do TESTRUN_PROCS=2 timeout 900 make -C $d test; done
 
   # MPI interop (CharmLibInit/CharmLibExit) in an Open MPI program. A job of
   # its own so that the MPI packages stay out of the other builds.
