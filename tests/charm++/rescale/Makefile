@@ -14,7 +14,7 @@ rescale.o: rescale.C rescale.decl.h
 	$(CHARMC) -c $<
 
 # rescale in $(1) processes, one PE each, with options $(2): exits with
-# status 0 and prints $(3).
+# status 0 and prints $(3), and $(4) if given.
 define passes
 	@TESTRUN_PROCS=$(1) $(call run, ./rescale +p$(1) +rescalable $(2)) > rescale.out 2>&1; rc=$$?; \
 	cat rescale.out; \
@@ -22,6 +22,8 @@ define passes
 	  echo "rescale $(2) in $(1) processes: exit $$rc"; exit 1; \
 	elif ! grep -q "$(3)" rescale.out; then \
 	  echo "rescale $(2) in $(1) processes: '$(3)' missing"; exit 1; \
+	elif [ -n "$(4)" ] && ! grep -q "$(4)" rescale.out; then \
+	  echo "rescale $(2) in $(1) processes: '$(4)' missing"; exit 1; \
 	fi
 	rm -f rescale.out
 endef
@@ -40,22 +42,61 @@ define refused
 	rm -f rescale.out
 endef
 
+# rescale in $(1) processes, one PE each, with +rescalable and options $(2):
+# exits with a nonzero status and prints $(3).
+define aborts
+	@TESTRUN_PROCS=$(1) $(call run, ./rescale +p$(1) +rescalable $(2)) > rescale.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat rescale.out; echo "rescale $(2) in $(1) processes: expected a nonzero exit"; exit 1; \
+	elif ! grep -q "$(3)" rescale.out; then \
+	  cat rescale.out; echo "rescale $(2) in $(1) processes: abort message missing"; exit 1; \
+	else \
+	  echo "rescale $(2) in $(1) processes aborted as expected (exit $$rc)"; \
+	fi
+	rm -f rescale.out
+endef
+
 # The lines of more than one process are left out where RUN_PROCS is empty
 # (the Windows job sets RUN_PROCS=).
 ifeq ($(CMK_GDIR),reconverse)
 RUN_PROCS = TESTRUN_PROCS=2
 endif
 
+HELD = rescale: held exit ran after rescale 1
+POSTPONED = rescale: rescale 1 postponed once, then carried out
+POSTPONED_EXIT = rescale: held exit ran after rescale 1 was postponed
+POSTPONE_WARNING = Reconverse> Warning: rescale 1 postponed
+CKPT_WRITTEN = rescale: checkpoint written after rescale 1
+RESTARTED = rescale: restarted after rescale 1
+NOT_STARTUP = CkRescaleOrderPoint: called before Charm++ startup finished
+NESTED = it was reached in a scheduler run inside an entry method
+
 ifeq ($(CMK_SHRINK_EXPAND),1)
 test: rescale
 	$(call passes,1,-raw,rescale: 3 rescales carried out)
 	$(call passes,1,-exit,Reconverse> Rescale 1: continuing)
 	$(call passes,1,-exitthreaded,Reconverse> Rescale 1: continuing)
+	$(call passes,1,-exitheld,$(HELD))
+	$(call aborts,1,-pollnested,$(NESTED))
+	@rm -rf rescale.ckpt
+	$(call passes,1,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
+	$(call passes,1,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
+	@rm -rf rescale.ckpt
 ifneq ($(RUN_PROCS),)
 	$(call passes,2,-raw,rescale: 3 rescales carried out)
 	$(call passes,3,-raw -iters 4 -every 1,rescale: 4 rescales carried out)
 	$(call passes,2,-exit,Reconverse> Rescale 1: continuing)
 	$(call passes,2,-exitthreaded,Reconverse> Rescale 1: continuing)
+	$(call passes,2,-exitheld,$(HELD))
+	$(call passes,2,-postpone,$(POSTPONED),$(POSTPONE_WARNING))
+	$(call passes,3,-postpone,$(POSTPONED),$(POSTPONE_WARNING))
+	$(call passes,2,-postponeexit,$(POSTPONED_EXIT),$(POSTPONE_WARNING))
+	$(call passes,3,-postponeexit,$(POSTPONED_EXIT),$(POSTPONE_WARNING))
+	$(call aborts,2,-orderinmain,$(NOT_STARTUP))
+	$(call aborts,2,-pollnested,$(NESTED))
+	$(call passes,2,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
+	$(call passes,2,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
+	@rm -rf rescale.ckpt
 endif
 	$(call refused,2,+rescalable -raw,needs one PE per process)
 	$(call refused,1,-raw,CkRescaleOrderPoint: +rescalable was not given: start the program with +rescalable)
@@ -69,4 +110,4 @@ endif
 smptest: all
 
 clean:
-	rm -f rescale rescale.o rescale.decl.h rescale.def.h rescale.out charmrun
+	rm -rf rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun

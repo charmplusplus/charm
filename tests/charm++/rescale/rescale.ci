@@ -7,11 +7,17 @@ mainmodule rescale {
   readonly int numCells;
   readonly int stamp;
 
-  mainchare Main {
+  initproc void registerReduceHandler();
+
+  mainchare [migratable] Main {
     entry Main(CkArgMsg *m);
     entry [reductiontarget] void stepDone(long sum);
     entry void quiet();
     entry [threaded] void orderAndExitThreaded();
+    entry void orderNow();
+    entry [reductiontarget] void opened();
+    entry void reduced();
+    entry void checkpointed();
     entry void rescaled(CkDataMsg *m);
     entry void qdAfter();
     entry [reductiontarget] void verified(int n);
@@ -24,19 +30,20 @@ mainmodule rescale {
     entry void verify(int pass, int it);
   };
 
-  group Tally {
+  group [migratable] Tally {
     entry Tally();
     entry void note(int it);
+    entry void openReduce();
     entry void verify(int pass, int it);
   };
 
-  nodegroup NodeTally {
+  nodegroup [migratable] NodeTally {
     entry NodeTally();
     entry [exclusive] void note(int it);
     entry [exclusive] void verify(int pass, int it);
   };
 
-  chare Keeper {
+  chare [migratable] Keeper {
     entry Keeper();
     entry void note(int it);
     entry void verify(int pass, int it);
