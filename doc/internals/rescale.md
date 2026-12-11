@@ -66,11 +66,14 @@ Which message PE 0 handles first decides whether the hold is used. `CkRescaleOrd
 `tests/charm++/rescale` (`rescale.C` describes each mode). With the option:
 
 - `-raw`: three or four rescales at quiescence in 1, 2 and 3 processes, checking on every PE the pass number and the state of array elements, a group, a nodegroup, a plain chare and the readonlies, and that a quiescence detection requested before the rescale point fires;
+- `-lb` (1 and 2 processes, `+balancer GreedyRefineCentralLB`): a blocking `AtSync` step of the array before each of the three rescales, so that two of the steps run after a rescale and each rescale's checks see the Cells where the balancer put them; with 2 processes the test requires that some Cell migrated;
 - `-exit` and `-exitthreaded`: exit requested in the entry method that ordered the rescale point (no hold);
 - `-exitheld` (1 and 2 processes): the exit request is held; an exit function checks it runs on pass 1;
-- `-postpone` and `-postponeexit` (2 and 3 processes): a Converse reduction open at the rescale point postpones it on pass 0; then carried out, or the held exit released and run on pass 0;
+- `-postpone` and `-postponeexit` (2 and 3 processes): a Converse reduction open at the rescale point postpones it on pass 0; then carried out, or the held exit released and run on pass 0. `-postponeexit` requires reconverse's postponement warning before the exit function's line, which fails if PE 0 does not hold the exit request;
 - `-raw -ckpt DIR` then `+restart DIR` (1 and 2 processes): a disk checkpoint after rescale 1, and a restart with `+rescalable` that carries out the remaining rescales;
-- expected aborts, message checked: `-orderinmain` (2 processes), `-pollnested` (1 and 2 processes), more than one PE per process, ordering without `+rescalable`, and the startup refusal of `+randomized_msgq`.
+- expected aborts, message checked: `-orderinmain` (1 and 2 processes), `-pollnested` (1 and 2 processes; if the rescale point were carried out in the nested scheduler, `done` aborts with a FAIL text instead of the run waiting forever), more than one PE per process, ordering without `+rescalable`, and the startup refusal of `+randomized_msgq`.
+
+Not tested: the handler's `_initdone` abort on a PE other than 0 (the order must overtake the readonly message between two processes, which no test arranges deterministically), and `CkRescaleOrderPoint`'s silent return after PE 0 has held an exit request (it needs a `done` that runs inline and orders again).
 
 Without the option the test checks the two refusals of such a build. The `reconverse-linux-x86_64-shrinkexpand` CI job builds with the option and runs the whole `TEST_DIRS` list, this test included.
 
