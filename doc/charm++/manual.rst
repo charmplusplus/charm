@@ -1541,6 +1541,13 @@ by using the ``CkReduction::setElement->next()`` iterator.
      }
    }
 
+If the target method is declared ``[reductiontarget]`` and the callback
+is made with ``CkReductionTarget``, the generated wrapper deletes the
+``CkReductionMsg`` after the method returns, so the method must not
+delete it; a plain entry method taking a ``CkReductionMsg*`` (callback
+made with ``CkIndex_SomeClass::reductionTargetMethod(NULL)``) owns its
+message and is responsible for deleting it.
+
 The reduction set order is undefined. You should add a source field to
 the contributed elements if you need to know which array element gave a
 particular contribution. Additionally, if the contributed elements are
