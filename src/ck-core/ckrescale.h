@@ -35,10 +35,6 @@ extern int _ckRescalePointHandlerIdx;
 void _ckRescalePointHandler(void *msg);
 // PE 0: a rescale point is ordered and has not been carried out or postponed.
 bool _ckRescalePointOrdered();
-#if CMK_SHRINK_EXPAND
-// Reconverse's resume hook (CmiSetRescaleResumeHook).
-void _ckRescaleResumeHook(int pass);
-#endif
 // The end of the survivor pass of _initCharm, on every PE.
 void CkRescaleResume();
 

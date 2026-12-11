@@ -10,8 +10,6 @@
 extern bool _ckRescalable;
 bool _ckExitStarted();
 void _ckReleaseHeldExit();
-void _ckHoldCharmMessages();
-void _ckReleaseCharmMessages();
 
 int _ckRescalePointHandlerIdx;
 
@@ -29,13 +27,11 @@ CkCallback g_done;
 
 // Why this run cannot rescale, or nullptr.
 const char *refusal() {
-#if CMK_SHRINK_EXPAND
+  if (!CMK_SHRINK_EXPAND)
+    return "this Charm++ was built without --enable-shrinkexpand";
   if (!_ckRescalable)
     return "the run was not started with +rescalable";
   return nullptr;
-#else
-  return "this Charm++ was built without --enable-shrinkexpand";
-#endif
 }
 
 // PE 0: the rescale point was carried out or postponed.
@@ -74,27 +70,14 @@ void CkRescaleOrderPoint(const CkCallback &done) {
 // return when the rescale is carried out.
 void _ckRescalePointHandler(void *msg) {
   CmiFree(msg);
-#if CMK_SHRINK_EXPAND
   CmiRescaleRequest(nullptr, CmiNumNodes(), CmiNumNodes());
   CmiSetRescalePending(1);
   if (ConverseCleanup() == CMI_RESCALE_POSTPONED) {
     CmiSetRescalePending(0);
     if (CkMyPe() == 0) finishOrder(CK_RESCALE_POSTPONED);
   }
-#else
-  CkAbort("_ckRescalePointHandler: this Charm++ was built without "
-          "--enable-shrinkexpand\n");
-#endif
 }
-
-#if CMK_SHRINK_EXPAND
-void _ckRescaleResumeHook(int pass) {
-  (void)pass;
-  _ckHoldCharmMessages();
-}
-#endif
 
 void CkRescaleResume() {
-  _ckReleaseCharmMessages();
   if (CkMyPe() == 0 && g_ordered) finishOrder(CK_RESCALE_CARRIED_OUT);
 }
