@@ -1,0 +1,44 @@
+mainmodule rescale {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Cell cellProxy;
+  readonly CProxy_Tally tallyProxy;
+  readonly CProxy_NodeTally nodeTallyProxy;
+  readonly CProxy_Keeper keeperProxy;
+  readonly int numCells;
+  readonly int stamp;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry [reductiontarget] void stepDone(long sum);
+    entry void quiet();
+    entry [threaded] void orderAndExitThreaded();
+    entry void rescaled(CkDataMsg *m);
+    entry void qdAfter();
+    entry [reductiontarget] void verified(int n);
+  };
+
+  array [1D] Cell {
+    entry Cell();
+    entry void step(int it);
+    entry void neighbor(int it, long v);
+    entry void verify(int pass, int it);
+  };
+
+  group Tally {
+    entry Tally();
+    entry void note(int it);
+    entry void verify(int pass, int it);
+  };
+
+  nodegroup NodeTally {
+    entry NodeTally();
+    entry [exclusive] void note(int it);
+    entry [exclusive] void verify(int pass, int it);
+  };
+
+  chare Keeper {
+    entry Keeper();
+    entry void note(int it);
+    entry void verify(int pass, int it);
+  };
+};
