@@ -6,6 +6,7 @@
  * threads or processes read. */
 
 #include "charm++.h"
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -70,6 +71,12 @@ struct CkTargetCache {
                                    // when the object migrates
   uint64_t issued = 0;           // direct transfers since the last report; they travel
                                  // with the object
+  bool awaitUpdate = false;      // answered the owner's count request at its step
+                                 // migration: not ready (CkTarget::ready) until the
+                                 // access of an epoch above waitEpoch arrives
+  uint32_t waitEpoch = 0;
+  uint32_t waitReq = 0;          // the request's number, which its cancel names
+  std::unique_ptr<std::vector<CkCallback>> readyCbs;  // CkTarget::whenReady, while awaitUpdate
   LBManager* lbmgr = nullptr;    // an array owner's: this PE's load-balancing manager (recordEdge)
   CkPersistentObj* obj = nullptr;
   uint32_t refs = 0;             // copies of the target whose cache points here; a
@@ -106,7 +113,7 @@ struct CkCounterImpl {
   bool convDestroying = false;   // CmiCounterDestroy called: conv may be freed any time
   int repliesPending = 0;        // detach replies the destroy waits for
   uint64_t token = 0;            // the destroy's entry in the PE's teardown table
-  uint64_t expected = 0;         // transfers the origins reported in detach replies
+  uint64_t expected = 0;         // transfers the origins reported (detach and count replies)
   uint64_t localIssued = 0;      // transfers that named it in .local; CmiCounterLanded counts
                                  // their completions, and its destroy and migration wait for them
   uint32_t queued = 0;           // QueuedActions of its rounds not yet handled; its owner's
@@ -187,15 +194,26 @@ struct CkPersistentObj {
                                  // arrival is reported to the balancer once it is empty
   CkHeldArrival* held = nullptr;  // the arrival acksWaiting holds, shared with the other
                                  // records of the location record that wait (CkPersistentArrived)
-  // destroys started while acksWaiting is not empty (by the destruction of the
-  // element's whole array): their detaches go once it is, after every origin
-  // has the new access
+  // destroys started while acksWaiting or countsWaiting is not empty (by the
+  // destruction of the element's whole array): their detaches go once both
+  // are, after every origin has the new access or has replied
   std::vector<std::pair<CkRegionImpl*, CkCounterImpl*>> deferredDestroys;
   bool stepArrived = false;      // migrated at a step, ResumeFromSync not reached: owner
                                  // destroys and the element's deletion abort (Kale's
                                  // decisions Q36, Q41)
   double arrivedAt = 0;          // CHARM_PERSISTENT_STATS: CkPersistentArrived's CkWallTimer
-  double heldSince = 0, heldWarned = 0;  // a held arrival's wait for acksWaiting (heldWatch)
+  double heldSince = 0, heldWarned = 0;  // a held arrival's or deferred destroy's wait (heldWatch)
+  // a migration hold of the element at its load-balancing step (Step holds):
+  // a transfer in flight, a queued or pending action, contributions in flight
+  bool stepHeld = false;
+  int stepHeldIdx = -1;          // its index in the PE's list of held records
+  double stepHeldSince = 0;
+  // the owner's request for its origins' counts at a step migration (Step
+  // holds, contributions in flight): made (until the pack), and the origin
+  // objects that have not replied
+  bool countsAsked = false;
+  uint32_t countsReq = 0;        // the request's number, from the PE's nextToken
+  std::unordered_set<CkObjId, CkObjIdHash, CkObjIdEq> countsWaiting;
   // owner side
   std::unordered_set<CkOriginRec, CkOriginRecHash, CkOriginRecEq> origins;
   std::unordered_map<uint32_t, CkRegionImpl*> regions;    // not yet destroyed, by id
@@ -219,8 +237,29 @@ struct CkPersistentMigrationCounts {
   uint64_t deferredDestroys;  // owner: destroys whose detaches waited for the access updates' acknowledgements
   uint64_t heldAfterDelete;   // owner: held arrivals reported after the element's deletion, at the last
                               // acknowledgement
+  // step holds raised (Step holds), by the cause found when each was raised
+  uint64_t holdTransfers;     // origin or owner: transfers in flight
+  uint64_t holdQueued;        // owner: an action queued at its counter's priority
+  uint64_t holdPending;       // owner: a round fired whose action has not started
+  uint64_t holdCounts;        // owner: its origins' counts of contributions, or those contributions,
+                              // not yet in
+  uint64_t countRequests;     // owner: step migrations that asked their origins for their counts
+  uint64_t countsReported;    // owner: origin objects' replies to those requests applied
+  uint64_t repliesDeferred;   // origin: count replies sent once the owner applied its detach (a transfer
+                              // through the asked entries was in flight)
+  uint64_t holdsReleased;     // step holds released (the element then migrated or stays for its own reasons)
+  uint64_t packsExact;        // owner: packs after a count request at which every reported transfer had
+                              // landed and no other
+  uint64_t packsOver;         // owner: such packs with more landed than reported
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
+// For tests: called on the origin's PE once an origin object has answered an
+// owner's count request, with the object and the owner (CkTarget::ready is
+// then false for the owner's targets).
+extern void (*CkPersistentCountReplyHookForTest)(const CkObjId& origin, const CkObjId& owner);
+// For tests: called on the origin's PE as an owner's count request reaches the
+// origin object, before it is answered.
+extern void (*CkPersistentCountRequestHookForTest)(const CkObjId& origin, const CkObjId& owner);
 int CkTargetStateForTest(const CkTarget& t, uint32_t* epoch = nullptr);
 
 // CHARM_PERSISTENT_STATS (doc/internals/persistent-family.md, Statistics):

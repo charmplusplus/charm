@@ -2,7 +2,7 @@
 CHARMC = ../../../bin/charmc $(OPTS)
 
 PROGS = region_basic region_teardown region_sdag region_qd region_errors region_ckpt region_bound \
-	region_arraygone region_migrate region_contents
+	region_arraygone region_migrate region_contents region_holds region_ready
 
 all: $(PROGS)
 
@@ -97,6 +97,24 @@ region_contents.decl.h: region_contents.ci
 region_contents.o: region_contents.C region_contents.decl.h
 	$(CHARMC) -c region_contents.C
 
+region_holds: region_holds.o
+	$(CHARMC) -language charm++ -o $@ region_holds.o -module CommonLBs
+
+region_holds.decl.h: region_holds.ci
+	$(CHARMC) region_holds.ci
+
+region_holds.o: region_holds.C region_holds.decl.h
+	$(CHARMC) -c region_holds.C
+
+region_ready: region_ready.o
+	$(CHARMC) -language charm++ -o $@ region_ready.o -module CommonLBs
+
+region_ready.decl.h: region_ready.ci
+	$(CHARMC) region_ready.ci
+
+region_ready.o: region_ready.C region_ready.decl.h
+	$(CHARMC) -c region_ready.C
+
 REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
 ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
 MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
@@ -109,7 +127,8 @@ STEP = +balancer RotateLB
 SUBTREE_MSG = at a load-balancing step that resumes each PE on its own
 ABOUT_TARGET_MSG = it made a target for another object in ckAboutToMigrate
 LATE_TARGET_MSG = the element made a target for another object after its AtSync
-NEVER_INSERTED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
+NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
+NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 ORIGIN_MSG = a target can be used only by the origin object it was made for
 CHARE_MSG = name a chare origin by the chare's own thisProxy
 NG_PE_MSG = the owner, nodegroup
@@ -117,10 +136,11 @@ NG_ORIGIN_MSG = a nodegroup cannot be a target's origin
 DELETED_MSG = which holds targets of live regions or counters of
 DELETED_HOME_MSG = was deleted while it held a target of a live region or counter
 ARRIVING_MSG = has not reached its ResumeFromSync. An owner destroys no region or counter
-QUEUED_MSG = is queued (at its priority) and has not run
+READY_OFF_MSG = ReadyMigrate(false) called by an element of array [0-9]* element (0) between its AtSync and its ResumeFromSync
+NOT_READY_MSG = and ResumeFromSync) and before its new access came
 BOUND_ABSENT_MSG = bound to it, did not join the step with a blocking AtSync
 DELETE_ARRIVING_MSG = an owner is not deleted between its arrival at the step and its ResumeFromSync
-DEFERRED_NEVER_MSG = destroy(s) of regions or counters of array [0-9]* element (0), whose array was destroyed after its migration, have waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
+DEFERRED_NEVER_MSG = destroy(s) of regions or counters of array [0-9]* element (0), whose array was destroyed, have waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 
 # $(1) $(2): a program and a mode that must exit nonzero and print $(3); $(4):
 # more arguments. One process: an abort in one process of an lcrun job may
@@ -197,6 +217,35 @@ test: all
 	$(call run, ./region_contents +p4 all $(STEP) )
 	$(call run, ./region_contents +p4 all $(STEP) +randomized_msgq )
 	$(call run, ./region_contents +p6 all $(STEP) )
+	$(call run, ./region_holds +p4 queued -exact $(STEP) )
+	$(call run, ./region_holds +p4 inflight -mayhold -delay 500 $(STEP) )
+	$(call run, ./region_holds +p4 queued -mayhold $(STEP) +randomized_msgq )
+	$(call run, ./region_holds +p4 queued -anylb +balancer GreedyRefineCentralLB )
+	$(call run, ./region_holds +p4 inflight -anylb -mayhold -delay 500 +balancer GreedyRefineCentralLB )
+	$(call run, ./region_holds +p4 inflight -anylb -mayhold -delay 500 +balancer TreeLB +TreeLBFile tree3.json )
+	$(call run, ./region_holds +p4 queued -anylb +balancer TreeLB +TreeLBFile tree3.json )
+	$(call run, ./region_holds +p4 queued -anylb -r 40 $(STEP) +MetaLB )
+	$(call run, ./region_holds +p4 queued -anylb -mayhold -spinms 200 -n 12 +balancer DistributedLB )
+	$(call run, ./region_holds +p4 halo -mayhold -delay 500 $(STEP) )
+	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) +randomized_msgq )
+	$(call run, ./region_holds +p4 halo -anylb -mayhold -delay 500 +nordma +balancer GreedyRefineCentralLB )
+	$(call run, ./region_holds +p4 halo -nocounter -delay 500 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -delay 0 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -get -deferred -delay 0 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -get -delay 0 $(STEP) )
+	$(call run, ./region_holds +p4 halo -origins 2 -delay 500 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -origins 2 -delay 500 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -prior -delay 500 +nordma $(STEP) )
+	$(call run, ./region_ready +p4 $(STEP) )
+	$(call run, ./region_ready +p4 $(STEP) +randomized_msgq )
+	$(call run, ./region_ready +p4 -split $(STEP) )
+	$(call run, ./region_ready +p4 -split $(STEP) +randomized_msgq )
+	$(call run, ./region_ready +p4 -late $(STEP) )
+	$(call run, ./region_ready +p4 -chare $(STEP) )
+	$(call run, ./region_ready +p4 -split -chare $(STEP) )
+	$(call run, ./region_ready +p4 -element $(STEP) )
+	$(call run, ./region_ready +p4 -split -element $(STEP) +randomized_msgq )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_group,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_chare,$(ORIGIN_MSG))
@@ -240,17 +289,18 @@ test: all
 	$(call expect_abort,region_errors,not_reopened,$(REOPEN_MSG),$(STEP))
 	$(call expect_abort,region_errors,reopen_twice,is not waiting for a buffer,$(STEP))
 	$(call expect_abort,region_errors,destroy_about,a destroy is in progress,$(STEP))
-	$(call expect_abort,region_errors,partly_filled,is partly filled,$(STEP))
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 partly_filled $(STEP) )
+	$(call expect_abort,region_errors,ready_migrate_off,$(READY_OFF_MSG),$(STEP))
+	$(call expect_abort,region_errors,not_ready_put,$(NOT_READY_MSG),$(STEP))
 	$(call expect_abort,region_errors,action_pending,has fired and its action has not started,$(STEP))
-	$(call expect_abort,region_errors,action_queued,$(QUEUED_MSG),$(STEP))
 	$(call expect_abort,region_errors,destroy_justmigrated,$(ARRIVING_MSG),$(STEP))
 	$(call expect_abort,region_errors,release_justmigrated,$(ARRIVING_MSG),$(STEP))
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 destroy_resumed $(STEP) )
 	$(call expect_abort,region_errors,delete_justmigrated,$(DELETE_ARRIVING_MSG),$(STEP))
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p3 delete_array_justmigrated $(STEP) )
-	$(call expect_abort,region_errors,deferred_never_acked,$(DEFERRED_NEVER_MSG),$(STEP))
-	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_origin_gone $(STEP) )
-	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_owner_gone $(STEP) )
+	$(call expect_abort,region_errors,deferred_never_acked,$(DEFERRED_NEVER_MSG),$(STEP) +persistent_test_no_count_hold)
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_origin_gone $(STEP) +persistent_test_no_count_hold )
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_owner_gone $(STEP) +persistent_test_no_count_hold )
 	$(call expect_abort,region_bound,bound_absent,$(BOUND_ABSENT_MSG),$(STEP))
 	$(call expect_abort,region_bound,bound_async,$(BOUND_ABSENT_MSG),$(STEP))
 	$(call expect_abort,region_bound,bound_async_rev,$(BOUND_ABSENT_MSG),$(STEP))
@@ -259,6 +309,7 @@ test: all
 	$(call expect_abort,region_errors,about_target,$(ABOUT_TARGET_MSG),$(STEP))
 	$(call expect_abort,region_errors,late_target,$(LATE_TARGET_MSG),$(STEP))
 	$(call expect_abort,region_errors,never_inserted,$(NEVER_INSERTED_MSG),$(STEP))
+	$(call expect_abort,region_errors,never_inserted,$(NEVER_ACKED_MSG),$(STEP) +persistent_test_no_count_hold)
 	$(call expect_abort,region_errors,migrate_owner,$(MIGRATE_MSG))
 	$(call expect_abort,region_errors,migrate_origin,$(MIGRATE_MSG))
 	$(call expect_abort,region_errors,atsync_async,$(MIGRATE_MSG),$(STEP))
@@ -284,6 +335,22 @@ test-inflight: region_errors
 	@TESTRUN_PROCS=2 $(call run, ./region_errors +p2 inflight $(STEP) ) > abort-inflight.out 2>&1; rc=$$?; \
 	if [ $$rc -ne 0 ] && grep "transfers are in flight" abort-inflight.out > /dev/null; then \
 	  echo "region_errors inflight passed (exit $$rc)"; else cat abort-inflight.out; echo "region_errors inflight: no abort"; exit 1; fi
+
+HALO_MSG = is packed in round [0-9]* before its action ran
+
+# Holds that depend on timing, in two processes: a put still in flight at the
+# step (inflight), and an owner's contribution in flight with nothing of its
+# round landed (halo; with the wait for it turned off, the owner is packed
+# before its round completes).
+# Not part of test: whether a hold is raised depends on the transport's speed.
+test-holds-timing: region_holds
+	TESTRUN_PROCS=2 $(call run, ./region_holds +p4 inflight -delay 500 $(STEP) )
+	TESTRUN_PROCS=2 $(call run, ./region_holds +p4 halo -delay 500 +nordma $(STEP) )
+	@TESTRUN_PROCS=2 $(call run, ./region_holds +p4 halo -delay 500 -watchdog 30 +nordma $(STEP) \
+	  +persistent_test_no_count_hold ) > abort-halo.out 2>&1; rc=$$?; \
+	if [ $$rc -ne 0 ] && grep "$(HALO_MSG)" abort-halo.out > /dev/null; then \
+	  echo "region_holds halo without the wait passed (exit $$rc)"; else cat abort-halo.out; \
+	  echo "region_holds halo without the wait: no abort"; exit 1; fi
 
 smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )

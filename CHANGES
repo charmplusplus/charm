@@ -168,7 +168,11 @@ Programming model and language bindings:
   finds it deleted at its home, for a target it never received);
   destroying the whole array (CProxy_CkArray(id).ckDestroy()) detaches
   its elements' targets, and the owners' destroys stop waiting for
-  them. That check uses a new array policy for a message to
+  them; do not destroy an array whose elements hold targets while any
+  owner can be between its AtSync() and ResumeFromSync(), or before
+  their last transfers have completed (the runtime aborts where it can
+  see a breach, such as a migrating owner waiting for an element's
+  count between its AtSync() and ResumeFromSync()). That check uses a new array policy for a message to
   a missing element, CkArray_IfNotThere_abortdeleted: the message aborts
   if the element's home knows the element was deleted, and waits
   otherwise (CkRegisterIfDeleted gives an entry method its own
@@ -176,14 +180,29 @@ Programming model and language bindings:
   persistent family uses them), not API for programs. An array element that owns live regions or counters, or
   has used a target, migrates only at a load-balancing step it joined
   with a blocking AtSync(), without +LBAsync; other migrations of it
-  (migrateMe, ckMigrate, AtSync(0), AtSyncStart(0)) abort. At its
-  AtSync it must be quiet for them: no transfer of its own in flight,
-  every round of its counters complete and its action run, no destroy
-  in progress; the pack aborts for what it can see. Its targets travel
-  with it and attach again at their first use; an owner's regions and
-  counters travel with it (pup them; a region of the element's own
-  memory is reopened with r.reopen(buf) in pup), and its origins get
-  the new access at its arrival, which the balancer counts only once
+  (migrateMe, ckMigrate, AtSync(0), AtSyncStart(0)) abort. Between
+  its AtSync() and ResumeFromSync() its migration is delayed while its own transfers are in flight,
+  while an action of its counters is queued or about to run, and, for
+  an owner, until the puts and signals its origins report having issued
+  into it (counted or not; the owner asks each origin object, one
+  message each way, and an object answers once its transfers through
+  the owner's targets have completed locally) have landed; a partly
+  filled round travels with the owner and completes at the new PE. A
+  destroy in progress at its AtSync() aborts the migration, and so does
+  ReadyMigrate(false) between the AtSync and the ResumeFromSync of an
+  owner whose targets other objects hold. An origin that does not call
+  AtSync() (a group or chare, or an element of an array whose elements
+  do not call it) keeps running between the owner's AtSync() and
+  ResumeFromSync(); there it checks CkTarget::ready() or waits with
+  CkTarget::whenReady(cb) before using a target of an owner that may
+  migrate; a
+  transfer issued without the check can use memory the owner has freed,
+  be lost, or keep the load-balancing step from completing, and aborts in builds with
+  error checking. Its targets travel with it and attach
+  again at their first use; an owner's regions and counters travel with
+  it (pup them; a region of the element's own memory is reopened with
+  r.reopen(buf) in pup), and its origins get the new access at its
+  arrival, which the balancer counts only once
   they have acknowledged it. A step at which an owner whose targets
   other objects hold may migrate is resumed on every PE together, as
   +LBSyncResume does, so that no object resumes before its origins have

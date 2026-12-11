@@ -1,0 +1,54 @@
+mainmodule region_ready {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_G gProxy;
+  readonly int nElts;
+  readonly int rounds;
+  readonly int stepEvery;
+  readonly int bytes;
+  readonly int split;
+  readonly int late;
+  readonly int chares;
+  readonly int elements;
+  readonly CProxy_R rProxy;
+
+  group G {
+    entry G();
+    entry void take(int i, int piece, CkTarget t);
+    entry void go(int r);
+    entry void doPut(CkDataMsg *m);
+    entry void count();
+  };
+
+  chare C {
+    entry C();
+    entry void take(int i, int piece, CkTarget t);
+    entry void go(int r);
+    entry void doPut(CkDataMsg *m);
+    entry void count();
+  };
+
+  array [1D] R {
+    entry R();
+    entry void take(int i, int piece, CkTarget t);
+    entry void go(int r);
+    entry void doPut(CkDataMsg *m);
+    entry void count();
+  };
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void ready();
+    entry void chareUp(int pe, CProxy_C c);
+    entry void pieceOne();
+    entry void actionDone(int i, int r);
+    entry void resumed(int i, int r, int fromPe, int pe);
+    entry void counted(CkReductionMsg *m);
+    entry void chareCounts(std::vector<unsigned long long> v);
+  };
+
+  array [1D] A {
+    entry A(std::vector<CProxy_C> cs);
+    entry void act(CkDataMsg *m);
+    entry void stepSync(int r);
+  };
+};

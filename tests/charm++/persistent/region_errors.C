@@ -43,11 +43,24 @@
  *   destroy_about   it destroys the region in ckAboutToMigrate, which cannot
  *                   complete before the pack (element 1 must reply)
  *   partly_filled   a second counter, of 2 without an action, gets one put
- *                   (element 0 through a target made for itself) before AtSync
+ *                   (element 0 through a target made for itself) before AtSync:
+ *                   the round travels with element 0 (Kale's decision Q62;
+ *                   checked in ckJustMigrated: 1 contribution still expected),
+ *                   and the second put, from ResumeFromSync, completes it at
+ *                   the new PE. Does not abort
+ *   ready_migrate_off  element 0 calls ReadyMigrate(false) right after its
+ *                   AtSync: aborts, naming element 0 (Kale's decision Q63)
+ *   not_ready_put   the origin is Helper's branch on PE 0 (element 1 holds an
+ *                   empty target); it puts as it answers element 0's count
+ *                   request (CkPersistentCountReplyHookForTest), before the
+ *                   access update: aborts (checked in error-checking builds;
+ *                   elsewhere the mode says it skips, with the expected
+ *                   message)
  *   action_pending  in ckAboutToMigrate element 0 puts through a target of its
  *                   own counter, made for itself: the round fires (in the
- *                   process, at once) and its action has not started at the
- *                   pack (without the check, CmiCounterMove aborts instead)
+ *                   process, at once) after the step's hold was checked, and
+ *                   its action has not started at the pack (without the
+ *                   check, CmiCounterMove aborts instead)
  *   no_sync_resume  as not_reopened, with its pup correct, run without
  *                   +LBSyncResume: element 1 holds a target. Does not abort:
  *                   the step is resumed on every PE together (checked on
@@ -72,9 +85,9 @@
  *                   decision Q41)
  *   delete_array_justmigrated  (3 PEs) as delete_justmigrated, with O[0]
  *                   (not migratable, on PE 2) as the origin instead of
- *                   element 1, which holds an empty target. In
- *                   ckAboutToMigrate element 0 keeps PE 2 busy for 1 s, so
- *                   O[0]'s acknowledgement waits; once element 0 has
+ *                   element 1, which holds an empty target. Once O[0] has
+ *                   answered element 0's count request, a test hook keeps
+ *                   PE 2 busy for 1 s, so O[0]'s acknowledgement waits; once element 0 has
  *                   arrived Main destroys E's whole array: allowed. The two
  *                   destroys element 0's destructor starts send their
  *                   detaches only once O[0] has acknowledged, and the
@@ -86,12 +99,6 @@
  *                   E's array; the destroys element 0's destructor starts
  *                   wait for O[5], and PE 1 warns after 5 s naming element 0
  *                   and O[5]; a 20 s watchdog then aborts
- *   action_queued   element 0's counter has a priority of 1000 (lower than
- *                   every message of the step); before AtSync it puts through
- *                   a target of that counter made for itself, so the round's
- *                   action is queued (QueuedAction) behind the step, which
- *                   Main keeps busy with messages at the default priority
- *                   for 5 s: aborts at the pack, naming the queued action
  * Migrations outside such a step (with RotateLB +LBSyncResume where a step
  * is taken):
  *   migrate_owner   element 0, with its region live, calls migrateMe(1)
@@ -113,9 +120,15 @@
  *                   follows: aborts at the migration (CkPersistentBeforeMigrate)
  * A held arrival that never ends (run with +balancer RotateLB):
  *   never_inserted  element 0 makes a target for element 5, never inserted,
- *                   and AtSync: its update waits at element 5's home, the
- *                   step never ends, and PE 1 warns after 5 s naming the
- *                   owner and element 5; a 20 s watchdog then aborts
+ *                   and AtSync: its count request waits at element 5's
+ *                   home, the step never ends, and PE 0 warns after 5 s
+ *                   naming the owner and element 5; a 20 s watchdog then
+ *                   aborts. Run again with +persistent_test_no_count_hold
+ *                   (no count request), the owner migrates and its access
+ *                   update waits there instead: PE 1 warns, naming both
+ * held_origin_gone, held_owner_gone and deferred_never_acked run with
+ * +persistent_test_no_count_hold, so that the owner migrates although the
+ * origin never answers a count request.
  * A held arrival ended by an array's destruction (run with +balancer RotateLB):
  *   held_origin_gone  as never_inserted, with the target made for O[5], never
  *                   inserted; once element 0 has arrived (its ckJustMigrated
@@ -128,9 +141,11 @@
  * An origin's transfer in flight at its pack (two processes; make
  * test-inflight, not in make test):
  *   inflight        element 1, on the last PE, holds an uncounted target of
- *                   element 0's region and calls AtSync; in ckAboutToMigrate
- *                   it puts 1 MB through it, to the other process, which is
- *                   still in flight when the pack follows. (In one process a
+ *                   element 0's region and calls AtSync; in ckAboutToMigrate,
+ *                   after the step's hold was checked, it puts 1 MB through
+ *                   it, to the other process, which is still in flight when
+ *                   the pack follows (one in flight at the step holds the
+ *                   migration instead: region_holds inflight). (In one process a
  *                   put completes in CkPut, and the completion-delay knob of
  *                   error-checking builds spins in the PE's own progress, so
  *                   neither reaches the pack with a transfer in flight.)
@@ -169,21 +184,24 @@ enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECT
             VALUE_DESTROYED, AFTER_OWNER_ARRAY, HELPER_PE, NOT_PUPPED, NOT_REOPENED, REOPEN_TWICE, DESTROY_ABOUT,
             PARTLY_FILLED, ACTION_PENDING, NO_SYNC_RESUME, MIGRATE_OWNER, MIGRATE_ORIGIN, ATSYNC_ASYNC, INFLIGHT,
             ABOUT_TARGET, LATE_TARGET, NEVER_INSERTED, DELETED_USED, DELETED_KEPT, DELETED_UNUSED, DELETED_UNUSED_HASHED,
-            DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED, ACTION_QUEUED,
-            HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, NMODES };
+            DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED,
+            HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, READY_MIGRATE_OFF,
+            NOT_READY_PUT, NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
                                         "local_and_done", "not_simple", "bad_action",    "wrong_object",
-                                        "value_destroyed", "after_owner_array", "helper_pe", "not_pupped",
+                                        "value_destroyed", "after_owner_array", "helper_pe",
+                                        "not_pupped",
                                         "not_reopened", "reopen_twice", "destroy_about", "partly_filled",
                                         "action_pending", "no_sync_resume", "migrate_owner", "migrate_origin",
                                         "atsync_async", "inflight", "about_target", "late_target",
                                         "never_inserted", "deleted_used",
                                         "deleted_kept", "deleted_unused", "deleted_unused_hashed",
                                         "destroy_justmigrated", "release_justmigrated", "destroy_resumed",
-                                        "delete_justmigrated", "action_queued", "held_origin_gone",
-                                        "held_owner_gone", "delete_array_justmigrated", "deferred_never_acked"};
+                                        "delete_justmigrated", "held_origin_gone",
+                                        "held_owner_gone", "delete_array_justmigrated", "deferred_never_acked",
+                                        "ready_migrate_off", "not_ready_put"};
 // the modes in which both elements call AtSync
 static bool migrationMode(int m) {
   return (m >= NOT_PUPPED && m <= NO_SYNC_RESUME) || m == ATSYNC_ASYNC || (m >= INFLIGHT && m <= NEVER_INSERTED) ||
@@ -192,6 +210,8 @@ static bool migrationMode(int m) {
 static bool deletionMode(int m) { return m >= DELETED_USED && m <= DELETED_UNUSED_HASHED; }
 // element 0 arrives with its arrival held, and Main or element 0 destroys an array
 static bool goneMode(int m) { return m >= HELD_ORIGIN_GONE && m <= DEFERRED_NEVER_ACKED; }
+// the run exits normally once element 0 says so (passed)
+static bool passMode(int m) { return m == DESTROY_RESUMED || m == DELETE_JUSTMIGRATED || m == PARTLY_FILLED; }
 static inline int lastPe() { return CkNumPes() - 1; }
 static const size_t B = 1000;
 static const size_t BIG = 1u << 20;
@@ -243,7 +263,7 @@ public:
   }
   void done() {
     // passed() ends it, or the abort
-    if (mode == DESTROY_RESUMED || mode == DELETE_JUSTMIGRATED || goneMode(mode)) return;
+    if (passMode(mode) || goneMode(mode)) return;
     // no_sync_resume: no abort; checked once the step is over
     if (mode == NO_SYNC_RESUME) {
       if (!checking) CkStartQD(CkCallback(CkIndex_Main::stepOver(), thisProxy));
@@ -251,9 +271,13 @@ public:
       return;
     }
     if (mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED) return;  // the step never ends
+    // elements 0 and 1 both migrate: element 1 can arrive first, since element
+    // 0's migration waits for its count reply
+    if (migrationMode(mode) && ++arrivals < 2) return;
     CkAbort("region_errors: %s did not abort\n", modeNames[mode]);
   }
   bool checking = false;
+  int arrivals = 0;
   // held_origin_gone, held_owner_gone: element 0 has arrived, its arrival held
   void ownerArrived() {
     if (mode == HELD_ORIGIN_GONE) CProxy_CkArray(oProxy.ckGetArrayID()).ckDestroy();
@@ -275,12 +299,6 @@ public:
     const double t0 = CkWallTimer();
     while (CkWallTimer() - t0 < 1.0) {
     }
-  }
-  // action_queued: messages at the default priority, ahead of the queued action
-  double spinStart = 0;
-  void spin() {
-    if (spinStart == 0) spinStart = CkWallTimer();
-    if (CkWallTimer() - spinStart < 5.0) thisProxy.spin();
   }
   // no_sync_resume: the step was resumed on every PE together
   void stepOver() {
@@ -324,10 +342,43 @@ public:
   }
 };
 
-// helper_pe: another PE's thread, using the origin's registered target
+// not_ready_put: Helper's branch on PE 0 answers element 0's count request
+static void notReadyHook(const CkObjId& origin, const CkObjId&);
+
+// delete_array_justmigrated: O[0], on the last PE, has answered element 0's
+// count request; its PE is kept busy for 1 s, so the access update, which
+// comes after the pack, waits behind it
+static void busyHook(const CkObjId& origin, const CkObjId&) {
+  if (origin.kind != CkObjId::ArrayElement || CkMyPe() != lastPe()) return;
+  const double t0 = CkWallTimer();
+  while (CkWallTimer() - t0 < 1.0) {
+  }
+}
+
+// helper_pe: another PE's thread, using the origin's registered target;
+// not_ready_put: the origin
 class Helper : public CBase_Helper {
+  CkTarget tgt;
+  std::vector<char> src;
+  bool asked = false;
+
 public:
-  Helper() {}
+  Helper() : src(B, 1) {
+    if (mode == NOT_READY_PUT) CkPersistentCountReplyHookForTest = notReadyHook;
+    if (mode == DELETE_ARRAY_JUSTMIGRATED && CkMyPe() == lastPe()) CkPersistentCountReplyHookForTest = busyHook;
+  }
+  void keepTarget(CkTarget t) {
+    tgt = t;
+    if (asked) putNow();
+  }
+  void putNow() {
+#if !CMK_ERROR_CHECKING
+    CkAbort("region_errors: not_ready_put skipped (no error checking): after answering its count request (the owner "
+            "migrates between its AtSync and ResumeFromSync) and before its new access came\n");
+#endif
+    asked = true;
+    if (tgt.valid()) CkPut(tgt, src.data(), B);  // aborts
+  }
   // delete_array_justmigrated, on the owner's new PE
   void reportExit() {
     const int n = (int)CkPersistentMigrationCountsHere().deferredDestroys;
@@ -341,22 +392,20 @@ public:
              CkMyPe());
     CkExit();
   }
-  // delete_array_justmigrated: O[0]'s acknowledgement waits
-  void spin() {
-    const double t0 = CkWallTimer();
-    while (CkWallTimer() - t0 < 1.0) {
-    }
-  }
   void putThrough(CmiUInt8 target, CmiUInt8 src) {
     CkPut(*(const CkTarget*)(uintptr_t)target, (const void*)(uintptr_t)src, B);
     mainProxy.done();
   }
 };
 
+static void notReadyHook(const CkObjId& origin, const CkObjId&) {
+  if (origin.kind == CkObjId::GroupBranch) helperProxy.ckLocalBranch()->putNow();
+}
+
 class E : public CBase_E {
   std::vector<char> buf, src, dst;
   CkRegion reg;
-  CkCounter ctr, local, ctr2, ctrQ;
+  CkCounter ctr, local, ctr2;
   CkTarget tgt, self;
   int destroys = 0;
 
@@ -379,7 +428,6 @@ public:
     p | ctr;
     p | local;
     p | ctr2;
-    p | ctrQ;
     p | tgt;
     p | self;
     p | destroys;
@@ -390,10 +438,8 @@ public:
   }
   void ckAboutToMigrate() {
     ArrayElement::ckAboutToMigrate();
-    if (mode == DESTROY_ABOUT) reg.destroy();  // element 1's reply cannot come before the pack
+    if (mode == DESTROY_ABOUT && thisIndex == 0) reg.destroy();  // element 1's reply cannot come before the pack
     if (mode == DELETE_JUSTMIGRATED && thisIndex == 0) mainProxy.busy();  // runs on PE 0 after the pack
-    // O[0]'s PE is busy before the access update can reach it
-    if (mode == DELETE_ARRAY_JUSTMIGRATED && thisIndex == 0) helperProxy[lastPe()].spin();
     if (mode == ACTION_PENDING && thisIndex == 0) CkPut(self, src.data(), B);  // the round fires
     // about_target: a target for element 1, after CkPersistentBeforeMigrate
     if (mode == ABOUT_TARGET && thisIndex == 0) tgt = reg.target(1, thisProxy[1]);
@@ -411,6 +457,9 @@ public:
       mainProxy.ownerArrived();
     }
     if (thisIndex == 0 && mode == RELEASE_JUSTMIGRATED) ctr = CkCounter();  // aborts (Q36)
+    if (thisIndex == 0 && mode == PARTLY_FILLED && ctr2.value() != 1)
+      CkAbort("region_errors: partly_filled: the round arrived with %d contributions expected, not 1\n",
+              (int)ctr2.value());
     if (thisIndex == 0 && mode == DELETE_JUSTMIGRATED) {
       thisProxy[0].ckDestroy();
       CkStartQD(CkCallback(CkIndex_Main::passed(), mainProxy));
@@ -418,6 +467,12 @@ public:
     if (migrationMode(mode) && thisIndex < 2) mainProxy.done();
   }
   void ResumeFromSync() {
+    if (thisIndex == 0 && mode == PARTLY_FILLED) {
+      CkPut(self, src.data(), B);  // the round's second contribution, at the new PE
+      if (ctr2.value() != 0)
+        CkAbort("region_errors: partly_filled: the round did not complete (%d expected)\n", (int)ctr2.value());
+      mainProxy.passed();
+    }
     if (thisIndex == 0 && mode == DESTROY_RESUMED) {
       reg.destroy(cbOf(CkIndex_E::destroyed()));
       ctr.destroy(cbOf(CkIndex_E::destroyed()));
@@ -498,22 +553,21 @@ public:
         CkPut(self, src.data(), B);  // lands at once: one of the round's 2
         AtSync();
         break;
+      case NOT_READY_PUT:
+        helperProxy[0].keepTarget(reg.target(0, ctr, CkOrigin(helperProxy[0])));
+        thisProxy[1].takeTarget(CkTarget());
+        AtSync();
+        break;
+      case READY_MIGRATE_OFF:
+        thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
+        AtSync();
+        ReadyMigrate(false);  // aborts (Q63)
+        break;
       case ACTION_PENDING:
         thisProxy[1].takeTarget(reg.target(0, ctr2 = CkCounter(2), thisProxy[1]));
         self = reg.target(1, ctr, thisProxy[0]);  // used in ckAboutToMigrate
         AtSync();
         break;
-      case ACTION_QUEUED: {
-        thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
-        CkEntryOptions low;
-        low.setPriority(1000);  // after every message of the step
-        ctrQ = CkCounter(1, cbOf(CkIndex_E::action(NULL)), 0, &low);
-        self = reg.target(1, ctrQ, thisProxy[0]);
-        CkPut(self, src.data(), B);  // the round fires; its action is queued behind the step
-        mainProxy.spin();
-        AtSync();
-        break;
-      }
       case MIGRATE_OWNER:
         migrateMe(1);
         break;

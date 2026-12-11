@@ -12,7 +12,6 @@ mainmodule region_errors {
     entry void stepOver();
     entry void passed();
     entry void ownerArrived();
-    entry void spin();
     entry void busy();
   };
 
@@ -20,7 +19,7 @@ mainmodule region_errors {
     entry Helper();
     entry void putThrough(CmiUInt8 target, CmiUInt8 src);
     entry void reportExit();
-    entry void spin();
+    entry void keepTarget(CkTarget t);
   };
 
   array [1D] O {

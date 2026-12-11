@@ -11581,17 +11581,26 @@ or after a reduction that decides to stop.
   error-checking builds print the origins a destroy still waits for after 10
   seconds.
 - **Destroying a whole array** (``CProxy_CkArray(a.ckGetArrayID()).ckDestroy()``)
-  is always allowed, whatever regions and counters its elements own or hold
-  targets of: each element's targets are detached as the destruction reaches
-  its PE, the owners' destroys and arrivals stop waiting for the array's
-  elements once the destruction reaches the owner's PE, and the elements that
-  own regions and counters destroy them in their destructors as any deleted
-  owner does.
+  whose elements hold targets of other objects' regions or counters: do not
+  destroy it while any of their owners can be between its ``AtSync`` and
+  ``ResumeFromSync``, or before their last transfers have completed; normally destroy it at the
+  end of a phase, after the reduction that ends it, or destroy those regions
+  and counters first. Then each element's targets are detached as the destruction
+  reaches its PE, the owners' destroys and arrivals stop waiting for the
+  array's elements once the destruction reaches the owner's PE, and the
+  elements that own regions and counters destroy them in their destructors
+  as any deleted owner does. The runtime system aborts where it can see a
+  breach of this rule, not always: for example, when an owner migrating
+  between its ``AtSync`` and ``ResumeFromSync`` waits for an element's count,
+  naming the element and the owner.
 
 Migration, Load Balancing and Checkpoints
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-**Migration happens at load-balancing steps.** An array element that owns
+**Migration happens at load-balancing steps.** An element's load-balancing
+step is the interval from its ``AtSync()`` call to the ``ResumeFromSync()``
+the runtime system calls on it; the balancer migrates elements only in this
+interval. An array element that owns
 regions or counters not yet destroyed, or that has used a target (and so holds
 access to an owner's memory), migrates only in a load-balancing step that it
 joined with a blocking ``AtSync()`` (``AtSyncStart(1)`` followed by
@@ -11607,28 +11616,86 @@ again after the migration. An element with none of these migrates as any
 other, and an element that holds targets it has never used may migrate at any
 time.
 
-At its ``AtSync`` the element must be *quiet* for the family, and the program
-promises one more thing:
+**At the step, work in progress delays the element's migration.** The element
+need not wait, before calling ``AtSync``, for its own transfers, for its
+counters' actions, or for a round to complete. In the load-balancing step these
+delay its migration until they complete:
 
-- no ``CkPut``, ``CkGet`` or ``CkSignal`` of its own is in flight (``.local``
-  or ``.done`` say when a transfer's source or destination is free);
-- every round of each of its counters is complete and its action has run: the
-  counter is re-armed with nothing received since, or its round has fired and
-  is left un-armed, as the program chose; no ``destroy`` is in progress;
+- transfers of its own in flight (its sources stay valid until then);
+- an action of one of its counters that is queued (at the counter's
+  priority) or about to run: the element migrates once its actions have run;
+- puts and signals that other objects issued into its regions and counters
+  before their ``AtSync``, counted or not, also when none of a round has
+  landed yet (an element that puts its halo into a neighbour and calls
+  ``AtSync`` at once): the runtime system asks each object that holds the
+  owner's targets how many it has issued through them (one message each
+  way, also in a job of one process, where every put has landed when
+  ``CkPut`` returns), and the owner migrates once as many have landed;
+- gets that other objects issued from its regions before their ``AtSync``:
+  an object answers the owner's question only once its transfers through
+  the owner's targets have completed, so the owner is not migrated while a
+  get still reads its memory;
+- a transfer that named one of its counters in ``.local`` and has not
+  completed (this check can miss such a transfer when another contribution
+  to the counter has landed).
+
+A round partly filled travels with the owner: its remaining count goes to
+the new PE, and contributions made there (for example from an origin's
+``ResumeFromSync``) complete it. The load-balancing step does not end until the
+delayed migrations are made, and the runtime system prints a warning 5
+seconds after a migration is delayed, and every 10 seconds after that,
+naming the element and what it waits for. Under ``DistributedLB``, which
+decides only once quiescence is detected, work in progress delays that
+decision instead (a partly filled round keeps quiescence from being
+detected), so no migration is delayed and no warning is printed.
+
+An action queued for an object on another PE is not seen.
+
+**Where to issue the next iteration's puts.** The recommended place is after
+``ResumeFromSync``, not before ``AtSync``. At a load-balancing step that migrates the
+owner, a put issued before ``AtSync`` makes the owner's migration wait for
+it (the count check above), and its data is then packed and copied with the
+owner; a put issued after ``ResumeFromSync`` goes directly to the owner's new
+location. Issuing the puts before ``AtSync`` is still correct and supported,
+since the runtime system waits as needed: use it when overlapping the halo
+exchange with the load-balancing step matters. Overlap pays when most
+load-balancing steps migrate few
+owners: under MetaLB, which decides at each ``AtSync`` whether to balance,
+most ``AtSync`` calls migrate nothing, so the overlap costs nothing there;
+with a balancer called every N iterations, a refinement strategy still
+migrates only a few elements per load-balancing step, and the cost falls only on the owners
+that migrate.
+
+.. code-block:: c++
+
+   void ResumeFromSync() { CkPut(halo, src, n); }  // recommended: data goes to the owner's new PE
+   void endIteration() { CkPut(halo, src, n); AtSync(); }  // overlap: supported, the owner's migration waits
+
+At its ``AtSync`` the program promises:
+
+- no ``destroy`` of the element's regions or counters is in progress;
 - no object uses targets of the element's regions or counters, and the
-  element uses none of its own targets, until the step's ``ResumeFromSync``.
+  element uses none of its own targets, until the step's ``ResumeFromSync``
+  (transfers issued before the ``AtSync`` may still be in flight, as above);
+- an element that owns regions or counters whose targets other objects hold
+  does not call ``ReadyMigrate(false)`` between its ``AtSync`` and its
+  ``ResumeFromSync``: that aborts, naming the element. Its migration window
+  stays open from ``AtSync`` until ``ResumeFromSync`` (a migration deferred
+  past ``ResumeFromSync`` would abort too); close it only from ``ResumeFromSync`` on,
+  and open it again before the next ``AtSync``. To keep such an element on
+  its PE, call ``setMigratable(false)``, which the balancer respects, or
+  destroy its regions and counters before ``AtSync``.
 
-The runtime system checks what it can see when it packs the element, and
-aborts with a message naming the element and what is wrong: a transfer of its
-own in flight, a destroy in progress, a round that has fired and whose action
-has not started (or is queued at the counter's priority and has not run), a
-round partly filled (some contributions received since the re-arm), and a
-transfer that named one of its counters in ``.local`` and has not completed
-(this last check can miss a transfer when another contribution to the counter
-has landed: keep the rule). Transfers into its regions still in flight when
-none of their round has landed cannot be seen, counted or not (a put without
-a counter, or the first contributions of a round), nor can an action queued
-for an object on another PE: the program's rounds must cover them.
+A destroy in progress aborts the migration, with a message naming the
+element. A group or chare that holds the owner's targets does not call
+``AtSync`` and keeps running between the owner's ``AtSync`` and
+``ResumeFromSync``: a transfer it issues after answering the owner's count request is
+not waited for, which the rule below excludes. Such a transfer, issued
+without checking ``ready()``, can write or read memory the owner has freed
+by migrating (its old buffer), or be lost; when another origin of the same
+owner is in the same process, it can also keep the owner's migration, and so
+the load-balancing step, from completing. Builds with error checking abort at such a
+transfer, naming the origin and the owner.
 
 **An owner whose targets other objects hold.** Its regions and counters
 migrate with it; at the new PE the runtime system sends each origin object the
@@ -11642,10 +11709,32 @@ does for every step: every origin has the new access before any
 Two kinds of step do not gather the bit, and there such an owner still needs
 ``+LBSyncResume``; without it its migration aborts, saying to add the flag: a
 TreeLB step that balances only within subtrees (a tree level with
-``step_freq`` in ``+TreeLBFile``), and a balancer derived from HybridBaseLB. A group
-or chare origin is not stopped by ``AtSync``: it must not use the targets of
-an element in a step until the program tells it the step is over (for example
-from the owner's ``ResumeFromSync``).
+``step_freq`` in ``+TreeLBFile``), and a balancer derived from HybridBaseLB. An
+origin that does not call ``AtSync`` (a group branch, a chare, or an element of
+an array whose elements do not call it), and an element between its
+``AtSyncStart(1)`` and ``AtSyncWait()``, keeps running between the owner's
+``AtSync`` and ``ResumeFromSync``. It must not use the owner's targets until the
+program tells it the interval is over (for example from the
+owner's ``ResumeFromSync``), or it checks the target before each use during a
+load-balancing step that may migrate the owner:
+
+- ``t.ready()`` is false from the moment the origin has answered the count
+  request of the owner, which the balancer is migrating, until the owner's new
+  access reaches the origin; a transfer through ``t`` meanwhile (a put, a
+  get or a signal) can write or read memory the owner has freed by migrating
+  (its old buffer), or be lost.
+  It is true at any other time.
+- ``t.whenReady(cb)`` sends ``cb`` once ``t.ready()`` is true, at once if it
+  is, so the origin need not poll. A callback waiting for a target whose
+  region or counter is destroyed is sent then (the transfer would abort). The
+  callback arrives as a message, and the owner may call ``AtSync`` meanwhile: check
+  ``t.ready()`` again where it runs, and call ``whenReady`` again if false. A
+  callback waiting in an array element origin travels with its migration.
+
+Both are called in the origin object, of any kind. Transfers issued before
+the answer are counted in it, and the owner's migration waits for them to
+land. An array element origin that calls ``AtSync`` uses no target until its
+``ResumeFromSync`` and need not check.
 
 The balancer reads each PE's bit when it gathers that PE's statistics, after
 every element of the PE has called ``AtSync``. An owner therefore makes no new
@@ -11743,9 +11832,10 @@ it is when they ask.
   owner) while the owner is between its arrival and its ``ResumeFromSync``
   must be deferred by the owner: for example, set a flag in the entry method
   and call ``destroy`` or ``ckDestroy`` in ``ResumeFromSync``.
-  In ``ckAboutToMigrate`` a ``destroy``, or a transfer that completes a round
-  or leaves one partly filled, aborts the migration (the element is no longer
-  quiet).
+  In ``ckAboutToMigrate`` a ``destroy``, a transfer still in flight when the
+  element is packed, or a transfer that completes a round, aborts the
+  migration: the load-balancing step has checked for work in progress before
+  ``ckAboutToMigrate`` runs.
 - The element's destructor also runs for the copy a migration leaves behind;
   ``destroy`` called there does nothing for a region or counter that left
   with the element, and other owner calls on it abort.
@@ -11785,7 +11875,8 @@ together, or ``.local`` naming another PE's counter; a default-constructed
 target; a target, region or counter restored from a checkpoint; a migration of an
 element with live regions or counters, or with access through a target,
 outside a load-balancing step joined with a blocking ``AtSync`` (see
-Migration), or at such a step while it is not quiet for the family, or, for an
+Migration), or at such a step with a destroy in progress, or with a transfer
+or round begun in ``ckAboutToMigrate``, or, for an
 owner whose targets other objects hold, at a TreeLB step that balances only
 within subtrees or a HybridBaseLB step without ``+LBSyncResume``, or after it
 made a target for another object between its ``AtSync`` and the migration

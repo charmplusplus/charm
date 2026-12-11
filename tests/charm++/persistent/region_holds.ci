@@ -1,0 +1,50 @@
+mainmodule region_holds {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Helper helpers;
+  readonly CProxy_Own own;
+  readonly CProxy_H hProxy;
+  readonly int mode;
+  readonly int anyLb;
+  readonly int nElts;
+  readonly double delayMs;
+  readonly double spinMs;
+  readonly int bigBytes;
+  readonly int rounds;
+  readonly int noCounter;
+  readonly int nOrigins;
+  readonly int prior;
+  readonly int getMode;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void ready();
+    entry void roundDone(int i, int r, int fromPe, int pe);
+    entry void ownerDone(int r);
+    entry void nextRound();
+    entry void counted(CkReductionMsg *m);
+  };
+
+  group Helper {
+    entry Helper();
+    entry void spin(int r);
+    entry void block(int r, double ms);
+    entry void count();
+  };
+
+  group Own {
+    entry Own();
+    entry void setup();
+    entry void action(CkDataMsg *m);
+  };
+
+  array [1D] H {
+    entry H();
+    entry void take(CkTarget t);
+    entry void takeHalo(int j, CkTarget t);
+    entry void priorGone();
+    entry void go(int r);
+    entry void haloPut(int r);
+    entry void qAction(CkDataMsg *m);
+    entry void cAction(CkDataMsg *m);
+  };
+};
