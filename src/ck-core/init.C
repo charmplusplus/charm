@@ -278,7 +278,8 @@ bool _ckRescalable = false;
 // PE 0: exit requests held while a rescale point is ordered.
 static std::vector<envelope *> _heldExitMsgs;
 // This PE runs CkExit's scheduler: a rescale point handled in it abandons the
-// entry method that called CkExit, which is allowed.
+// entry method that called CkExit, which is allowed. Set once by CkExit and
+// never cleared, also not on a survivor pass; see doc/internals/rescale.md.
 CkpvStaticDeclare(bool, _inCkExit);
 bool _ckInCkExit() { return CkpvAccess(_inCkExit); }
 
@@ -1502,6 +1503,7 @@ void _initCharm(int unused_argc, char **argv)
 	CkpvInitialize(UInt, _numGroups);
 	CkpvInitialize(int, _numInitsRecd);
 	CkpvInitialize(bool, _initdone);
+	// First pass only: a survivor pass does not reset _inCkExit.
 	CkpvInitialize(bool, _inCkExit);
 	CkpvAccess(_inCkExit) = false;
 	CkpvInitialize(char**, Ck_argv); CkpvAccess(Ck_argv)=argv;
