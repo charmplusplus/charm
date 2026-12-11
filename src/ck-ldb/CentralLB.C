@@ -1601,14 +1601,16 @@ void CentralLB::CheckMigrationComplete()
 
 
     DEBUGF(("[%d] Migration Complete\n", CkMyPe()));
-    // release local barrier  so that the next load balancer can go
-    LDOMHandle h;
-    h.id.id.idx = 0;
-    lbmgr->DoneRegisteringObjects(h);
     // switch to the next load balancer in the list
     // subtle: called from Migrated() may result in Migrated() called in next LB
     if (!(_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr))
       lbmgr->nextLoadbalancer(seqno);
+    // Release the local barrier after the switch: the barrier can fire inside
+    // this call (on a PE without elements that a kick has reached), and its
+    // InvokeLB goes to the balancer that is current then.
+    LDOMHandle h;
+    h.id.id.idx = 0;
+    lbmgr->DoneRegisteringObjects(h);
   }
 #endif
 }

@@ -175,6 +175,14 @@ the end of the step (`CheckMigrationComplete`) until all are in, and the last
 one can turn the AtSync barrier on inside the call. TreeLB refuses
 asynchronous arrivals.
 
+`CheckMigrationComplete` switches to the next balancer under `+LBLoop`
+(`nextLoadbalancer`) before it releases the barrier hold that `SendStats` took.
+The release can fire the barrier inside the call: on a PE whose elements have
+all called `AtSync` again, or on a PE without elements that the next step's
+kick reached while its own step was still in flight (`CkSyncBarrier::kick`
+records the epoch, and `turnOn` checks it). The barrier calls `InvokeLB` of the
+balancer that is current at that moment.
+
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the
 memory contract cannot stage all its moves at once (`LBBatchPlanner`), and
