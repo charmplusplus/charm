@@ -14067,14 +14067,67 @@ subsequent production runs.
 Malleability: Shrink/Expand Number of Processors
 ------------------------------------------------
 
-This branch does not have shrink/expand yet. The version described in
-this section checkpoints the job, exits and restarts it at the new
-size through ``charmrun``; it is on the classic branch only (Charm++
-8.1), and it was removed from this branch with the classic machine
-layers. Configuring this branch with ``--enable-shrinkexpand`` (or
-``-DSHRINKEXPAND=ON``) stops with an error. A version that shrinks and
-expands a running job without a restart is being ported to reconverse,
-and this section will describe it when it lands.
+This branch is gaining a shrink/expand that rescales a running job
+without restarting its processes. This version carries out only the
+no-op rescale, in which every process and PE stays: every PE leaves its
+scheduler at a moment called the rescale point, and every process then
+runs Charm++'s initialization a second time, keeping all of its state
+(chares, array elements, groups, nodegroups, readonlies, messages in its
+queues). The version described in the second part of this section,
+which checkpoints the job, exits and restarts it at the new size
+through ``charmrun``, is on the classic branch only (Charm++ 8.1).
+
+No-restart rescale
+~~~~~~~~~~~~~~~~~~
+
+Build Charm++ with ``--enable-shrinkexpand`` and start the program with
+``+rescalable``, one PE per process:
+
+.. code-block:: bash
+
+   $ ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand
+   $ srun -n 4 ./app +pe 4 +rescalable
+
+A run with more than one PE per process and ``+rescalable`` stops at
+startup with exit status 1. Without ``+rescalable``, a program built
+this way runs as before, with several PEs per process if it asks for
+them. A build without the option stops at startup when given
+``+rescalable``. A run cannot rescale with ``+ipc``,
+``+randomized_msgq`` or ``+partitions``; reconverse prints a warning at
+startup, and the first rescale point aborts.
+
+On PE 0, a program orders a rescale point with
+
+.. code-block:: c++
+
+   void CkRescaleOrderPoint(const CkCallback &done);
+
+``done`` receives a ``CkDataMsg`` holding an ``int``:
+``CK_RESCALE_CARRIED_OUT`` after every process has run its second
+initialization, or ``CK_RESCALE_POSTPONED`` if the rescale point was
+postponed (a Converse reduction, ``CmiReduce``, was in progress), in
+which case every PE has gone back to its scheduler and nothing changed.
+``CmiRescalePass()`` returns the number of rescales carried out so far.
+``CkRescalable()`` tells whether the run can rescale.
+
+This version does not check Charm++'s own state at the rescale point.
+Order it when no message is in flight between chares, no reduction is in
+progress and no element is migrating, for example from a quiescence
+detection callback (``CkStartQD``), and not from the mainchare's
+constructor. ``CkRescaleOrderPoint`` aborts off PE 0, in a run that
+cannot rescale, and while another rescale point is ordered; once the
+exit has started it does nothing.
+
+A ``CkExit`` called while a rescale point is ordered takes effect after
+the rescale point: PE 0 holds the exit until then. In a run with
+``+rescalable``, ``CkExit`` called from a threaded entry method suspends
+the thread until the exit ends the run.
+
+``tests/charm++/rescale`` is an example. How the rescale works inside is
+described in ``doc/internals/rescale.md``.
+
+Shrink/expand on the classic branch
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 This feature enables a Charm++ application to dynamically shrink and
 expand the number of processors that it is running on during the
