@@ -50,6 +50,7 @@ DIRS = \
   unbounded_migration \
   anytime_bcastred \
   atsync_reduction \
+  migrate_hooks \
   threaded_redn \
   objid_home \
   objid_insert \

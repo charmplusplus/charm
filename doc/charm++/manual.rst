@@ -3886,6 +3886,22 @@ will:
 
 -  Call your ckJustMigrated method
 
+``ckAboutToMigrate`` and ``ckJustMigrated`` are hooks for the element's own
+needs; the default versions do nothing. ``ckAboutToMigrate`` runs on the old
+processor before the first pup call: use it to release what cannot migrate
+with the element, such as handles to processor-local resources, or to stop
+work the element started. ``ckJustMigrated`` runs on the new processor after
+the unpack: use it to rebuild what the pup left out, such as pointers to
+local groups or caches. An override need not call the base class version.
+The runtime does its own bookkeeping for the migration outside these hooks:
+on leaving, it tells the array's listeners (the reduction manager and any
+added with ``CkArrayOptions::addListener``) that the element leaves, then
+calls ``ckAboutToMigrate``; on arriving, it tells the listeners that the
+element arrived, then calls ``ckJustMigrated``, and then delivers the
+broadcasts the element missed while migrating. ``ckJustMigrated`` may
+contribute to a reduction or migrate the element again, and the
+broadcasts the element missed find it set up.
+
 Migration constructors, then, are normally empty- all the unpacking and
 allocation of the data items is done in the element’s pup routine.
 Deallocation is done in the element destructor as usual.

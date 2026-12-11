@@ -1,4 +1,6 @@
 module arraymaps {
+  PUPable arraymaps_listener;
+
   // Steps through the cases in arraymaps.C one at a time (lives on PE 0).
   chare arraymaps_driver {
     entry arraymaps_driver(void);
