@@ -115,8 +115,8 @@ public:
     if (p.isPacking()) buf = nullptr;
   }
 
-  // The base ckJustMigrated delivers the broadcasts that arrived while the
-  // element was away, so restored is set first.
+  // The broadcasts that arrived while the element was away are delivered
+  // after ckJustMigrated returns.
   void ckJustMigrated() {
     restored = 1;
     CBase_Elem::ckJustMigrated();

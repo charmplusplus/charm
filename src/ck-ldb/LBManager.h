@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <utility>
+#include <vector>
 
 #include "LBDatabase.h"
 #include "conv-ccs.h"   // CcsDelayedReply
@@ -756,12 +757,17 @@ class LBManager : public CBase_LBManager
 
   struct LastLBInfo
   {
-    LBRealType* expectedLoad;
-    LastLBInfo();
+    // Empty until a centralized decision writes it; then one entry per PE,
+    // at the current CkNumPes() (CentralLB::ProcessReceiveMigration).
+    std::vector<LBRealType> expectedLoad;
   };
   LastLBInfo lastLBInfo;
-  inline LBRealType myExpectedLoad() { return lastLBInfo.expectedLoad[CkMyPe()]; }
-  inline LBRealType* expectedLoad() { return lastLBInfo.expectedLoad; }
+  // 0 for a PE the last decision did not cover.
+  inline LBRealType myExpectedLoad() const {
+    return CkMyPe() < (int)lastLBInfo.expectedLoad.size()
+               ? lastLBInfo.expectedLoad[CkMyPe()] : 0.0;
+  }
+  inline const std::vector<LBRealType>& expectedLoad() const { return lastLBInfo.expectedLoad; }
 
   int getLoadbalancerTicket();
   void addLoadbalancer(BaseLB* lb, int seq);

@@ -484,6 +484,7 @@ void arraymaps_driver::afterCreate(void)
     phase = SHARECHECK;
     CkArrayOptions opts(4, 4);
     opts.setMap(mapId);
+    opts.addListener(new arraymaps_listener());  // a user listener must not fault creation
     decoy = CProxy_arraymaps_decoy::ckNew(opts);
     CkStartQD(CkCallback(CkIndex_arraymaps_driver::decoyReady(), thisProxy));
   }

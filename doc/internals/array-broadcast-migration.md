@@ -27,7 +27,21 @@ that takes the broadcast then also takes every stored broadcast that follows
 in sequence (`bringUpToDate`).
 
 When an element arrives on a PE, after its pup, the broadcaster runs the same
-catch-up (`ckElementArriving`). This covers both orders in which a broadcast
+catch-up (`ckElementArriving`). The location manager calls the array's
+listeners itself, outside the element's overridable hooks, through `final`
+methods of `ArrayElement`, so an override of a hook that does not call the
+base class still leaves the reduction manager's contributor counts and the
+broadcast epochs right. Leaving: `ckListenersLeaving` (every listener), then
+`ckAboutToMigrate`. Arriving (`CkLocMgr::callArrived`), for every element
+bound to the location in turn at each step: `ckListenersArrived` (every
+listener but the broadcaster: the reduction manager's count, user
+listeners), then `ckJustMigrated`, then `ckMissedBroadcasts` (the
+broadcaster's catch-up). The hook can thus contribute or migrate the element
+with the count already right, and a missed broadcast finds the element set
+up by its hook. The location manager stops after any step that removed the
+location's record: the element migrated away, or deleted itself with no bound
+element left. A bound element that deleted itself is skipped by the later
+steps. This covers both orders in which a broadcast
 and a migration can meet: a broadcast that reached the destination PE before
 the element is in the store and is delivered on arrival; one that reached the
 source PE before the element left was delivered there, and its epoch tells
@@ -39,8 +53,8 @@ in the local element table before its zero-copy reads complete, and its
 `processAfterActiveRgetsCompleted`). While the reads are pending the element
 is listed in the location manager's `bufferedActiveRgetMsgs`, where ordinary
 messages to it wait. `attemptDelivery` skips such an element without
-advancing its epoch, so the broadcast stays in the store and the catch-up on
-`ckJustMigrated` delivers it.
+advancing its epoch, so the broadcast stays in the store and the catch-up
+after `ckJustMigrated` delivers it.
 
 The store (`BcastQueue`, ckarray.h) keeps one slot per epoch from its head
 upward. A slot records whether its broadcast has arrived (seen), the message
@@ -176,6 +190,13 @@ migration, at the memory cost of broadcasts kept until spring cleaning.
   (in-memory rollback).
 - src/ck-core/ckarray.h: `CkArrayBroadcaster` (`ckElementStamp`,
   `ckElementArriving`), `CkArray::stableLocations`.
+- src/ck-core/ckarray.C: `ArrayElement::ckListenersLeaving`,
+  `ckListenersArrived`, `ckMissedBroadcasts`; src/ck-core/cklocation.C:
+  `CkLocMgr::callArrived` and the calls in `emigrate`, `immigrateWithDevice`,
+  `processAfterActiveRgetsCompleted`, `resume`.
+- tests/charm++/migrate_hooks: elements whose hook overrides skip, or call,
+  the base class migrate, with a broadcast in flight; a user listener checks
+  it runs once per migration, before the hooks.
 - src/ck-core/init.C: `+noAnytimeMigration`.
 - src/libs/ck-libs/ampi/ampi.C: `isMigrateWithCollsEnabled`,
   `checkNoCollectiveOutstanding`, the `setAnytimeMigration` calls.

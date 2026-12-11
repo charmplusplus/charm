@@ -368,9 +368,10 @@ public:
   void pup(PUP::er& p);
 
   // Overridden functions:
-  /// Called by the system just before and after migration to another processor:
-  virtual void ckAboutToMigrate(void);
-  virtual void ckJustMigrated(void);
+  // Tell the array's listeners (reductions, broadcasts); not user hooks
+  void ckListenersLeaving(void) final;
+  void ckListenersArrived(void) final;
+  void ckMissedBroadcasts(void) final;
 
   virtual void ckJustRestored(void);
 
@@ -852,7 +853,7 @@ public:
 
 private:
   CkArrayReducer* reducer;          // Read-only copy of default reducer
-  CkArrayBroadcaster* broadcaster;  // Read-only copy of default broadcaster
+  CkArrayBroadcaster* broadcaster = nullptr;  // Read-only copy of default broadcaster
 public:
   CkArrayBroadcaster* getBroadcaster() { return broadcaster; }
   void flushStates();
