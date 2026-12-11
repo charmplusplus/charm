@@ -576,11 +576,14 @@ public:
 		CcdCallOnConditionKeep(CcdPROCESSOR_BEGIN_IDLE,perfmanager_stats_idle,0);
 		CcdCallOnConditionKeep(CcdPROCESSOR_END_IDLE,perfmanager_stats_idle,0);
 		
-		/* Don't let the load balancer move stuff onto node 0: */
-		std::vector<char> bitmap(CkNumPes());
-		for (int i=0;i<CkNumPes();i++)
-			bitmap[i]=(i!=masterProcessor);
-		set_avail_vector(bitmap);
+		/* Don't let the load balancer move stuff onto node 0
+		   (set on PE 0; with one PE there is nowhere else): */
+		if (CkMyPe() == 0 && CkNumPes() > 1) {
+			std::vector<char> bitmap(CkNumPes());
+			for (int i=0;i<CkNumPes();i++)
+				bitmap[i]=(i!=masterProcessor);
+			set_avail_vector(bitmap);
+		}
 	}
 	/** Zero out collected statistics.  This is broadcast before each run. 
 	*/

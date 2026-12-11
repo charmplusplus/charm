@@ -14,6 +14,9 @@
 // often step 6 ran. The final accumulator sum must equal a run with no
 // rollback.
 //
+// roBig is a readonly above the zerocopy broadcast threshold; every element
+// checks every value of it at step 6, which runs again after each rollback.
+//
 // With -lb the elements call AtSync at step 6 (run with +balancer RotateLB):
 // elements migrate between the checkpoint and the rollback, which the
 // runtime refuses with a "rollback refused" abort (testrestriction target).
@@ -64,6 +67,9 @@ int lbMode;      // 0: no load balancing; 1: -lb; 2: -lbfirst; 3: -meta
 int changeMode;  // 0: none; 1: -insert; 2: -delete; 3: -bind
 int numRollbacks;  // -rollbacks N: roll back to the same checkpoint N times (default 1)
 bool emptyLast;    // -emptype: no element on the last PE
+std::vector<int> roBig;
+static const size_t kRoBigLen = 300000;  // 1.2 MB
+static int roBigValue(size_t i) { return (int)(i * 13) - 5; }
 
 static const int kCheckpointStep = 5;
 static const int kRollbackStep = 8;
@@ -102,6 +108,8 @@ class Main : public CBase_Main {
     changeMode = 0;
     numRollbacks = 1;
     emptyLast = false;
+    roBig.resize(kRoBigLen);
+    for (size_t i = 0; i < kRoBigLen; i++) roBig[i] = roBigValue(i);
     for (int i = 1; i < m->argc; i++) {
       if (std::string(m->argv[i]) == "-lb") lbMode = 1;
       if (std::string(m->argv[i]) == "-lbfirst") lbMode = 2;
@@ -348,7 +356,14 @@ class Worker : public CBase_Worker {
     fillBuf(s);
     acc = nextAcc(acc, thisIndex, s);
     history->push_back(acc);
-    if (s == kCheckpointStep + 1) tallyProxy.ckLocalBranch()->ranStep6[thisIndex]++;
+    if (s == kCheckpointStep + 1) {
+      tallyProxy.ckLocalBranch()->ranStep6[thisIndex]++;
+      if (roBig.size() != kRoBigLen)
+        CkAbort("memckpt_rollback: readonly roBig has %zu elements on PE %d", roBig.size(), CkMyPe());
+      for (size_t i = 0; i < kRoBigLen; i++)
+        if (roBig[i] != roBigValue(i))
+          CkAbort("memckpt_rollback: readonly roBig wrong at %zu on PE %d", i, CkMyPe());
+    }
     thisProxy[(thisIndex + 1) % numElements].token(s);
     tryFinish();
   }

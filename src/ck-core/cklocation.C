@@ -4046,16 +4046,21 @@ void CkLocMgr::processAfterActiveRgetsCompleted(CmiUInt8 id)
   CkLocRec* myLocRec = elementNrec(id);
   // an owner's regions are complete: its origins get their access updates
   persistentArrived(myLocRec);
-  // Call ckJustMigrated
-  callMethod(myLocRec, &CkMigratable::ckJustMigrated);
-  callMethod(myLocRec, &CkMigratable::lbCheckWaitRelease);
+  // The listeners, ckJustMigrated, the missed broadcasts (callArrived)
+  const bool here = callArrived(myLocRec);
+  if (here) callMethod(myLocRec, &CkMigratable::lbCheckWaitRelease);
 
   // Call ResumeFromSync on elements that were waiting for rgets
+  // (not if the element deleted itself, its record kept by a bound element)
   auto iter2 = toBeResumeFromSynced.find(id);
   if (iter2 != toBeResumeFromSynced.end())
   {
-    ckResumeFromSync(iter2->second);
+    CkMigratable* el = iter2->second;
     toBeResumeFromSynced.erase(iter2);
+    bool alive = false;
+    if (here)
+      for (const auto& m : managers) alive = alive || m.second->getEltFromArrMgr(id) == el;
+    if (alive) ckResumeFromSync(el);
   }
 
   // Deliver buffered messages to the elements that were waiting on rgets
@@ -4700,6 +4705,37 @@ void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_t fn)
   }
 }
 
+// callMethod that stops once an element migrated away or deleted itself
+// (rec is then freed): an arriving element can do either from a broadcast it
+// missed, delivered by its listeners, or from ckJustMigrated.
+bool CkLocMgr::callMethodWhileHere(CkLocRec* rec, CkMigratable_voidfn_t fn)
+{
+  const CmiUInt8 id = rec->getID();
+  for (auto itr = managers.begin(); itr != managers.end(); ++itr)
+  {
+    CkMigratable* el = itr->second->getEltFromArrMgr(id);
+    if (el)
+    {
+#if CMK_GPU
+      CkDeviceChargeScope charge(rec);
+#endif
+      CkPersistentScope scope(el);
+      (el->*fn)();
+    }
+    if (elementNrec(id) != rec) return false;
+  }
+  return true;
+}
+
+// An arrival: the array's listeners of every bound element, then the hooks,
+// then the broadcasts the elements missed, so a hook's setup comes first
+bool CkLocMgr::callArrived(CkLocRec* rec)
+{
+  return callMethodWhileHere(rec, &CkMigratable::ckListenersArrived) &&
+         callMethodWhileHere(rec, &CkMigratable::ckJustMigrated) &&
+         callMethodWhileHere(rec, &CkMigratable::ckMissedBroadcasts);
+}
+
 /// Call this member function on each element of this location:
 void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_arg_t fn, void* data)
 {
@@ -4919,7 +4955,8 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   }
 #endif
 
-  // Let all the elements know we're leaving
+  // Tell the array's listeners, then let all the elements know we're leaving
+  callMethod(rec, &CkMigratable::ckListenersLeaving);
   callMethod(rec, &CkMigratable::ckAboutToMigrate);
   // an owner's regions and counters leave their Converse objects, the
   // element's attachments are detached; the records go in the pack
@@ -5388,9 +5425,8 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
       hapiPreallocBegin(ls != arrivalSets.end() ? &ls->second : nullptr);
     }
 #endif
-    // Let all the elements know we've arrived
-    callMethod(rec, &CkMigratable::ckJustMigrated);
-    callMethod(rec, &CkMigratable::lbCheckWaitRelease);
+    // The listeners, ckJustMigrated, the missed broadcasts (callArrived)
+    if (callArrived(rec)) callMethod(rec, &CkMigratable::lbCheckWaitRelease);
 #if CMK_GPU
     hapiPreallocEnd();
     releaseArrivalSet(msg->id);
@@ -5751,7 +5787,7 @@ void CkLocMgr::resume(const CkArrayIndex& idx, CmiUInt8 id, PUP::er& p, bool not
     pupElementsFor(p, rec, CkElementCreation_resume, rebuild);
   }
 
-  callMethod(rec, &CkMigratable::ckJustMigrated);
+  callArrived(rec);
 }
 
 /********************* LocMgr: UTILITY ****************/

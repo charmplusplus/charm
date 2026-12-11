@@ -188,6 +188,23 @@ LBMgrInit::LBMgrInit(CkArgMsg* m)
     }
   }
 
+  // +LBEvacuateOnly: only GreedyRefineCentralLB reads it.
+  if (_lb_args.evacuateOnly())
+  {
+    const std::vector<const char*>& lbs =
+        lbRegistry.runtime_lbs.empty() ? lbRegistry.compile_lbs : lbRegistry.runtime_lbs;
+    for (int i = 0; i < (int)lbs.size(); i++)
+      if (strcmp(lbs[i], "GreedyRefineCentralLB") != 0)
+      {
+        const bool legacy = !lbRegistry.runtime_lbs.empty() &&
+                            lbRegistry.legacy_runtime_treelbs.count(i) > 0;
+        CkPrintf("CharmLB> Warning: +LBEvacuateOnly has no effect on %s%s%s%s; only "
+                 "GreedyRefineCentralLB uses it.\n",
+                 lbs[i], legacy ? " (" : "",
+                 legacy ? lbRegistry.legacy_runtime_treelbs[i] : "", legacy ? ")" : "");
+      }
+  }
+
   // simulation mode
   if (LBSimulation::doSimulation)
   {
@@ -349,6 +366,9 @@ void _loadbalancerInit()
   CmiGetArgIntDesc(argv, "+LBVersion", &_lb_args.lbversion(),
                    "LB database file version number");
   CmiGetArgIntDesc(argv, "+LBCentPE", &_lb_args.central_pe(), "CentralLB processor");
+  if (_lb_args.central_pe() < 0 || _lb_args.central_pe() >= CkNumPes())
+    CmiAbort("+LBCentPE %d is not a PE of this run (0 to %d)\n", _lb_args.central_pe(),
+             CkNumPes() - 1);
   CmiGetArgIntDesc(argv, "+LBForceBatches", &_lb_args.forceBatches(),
                    "CentralLB runs every decision's moves in this many batches (for tests)");
   CmiGetArgIntDesc(argv, "+LBTestDevices", &_lb_args.testDevices(),
@@ -364,6 +384,10 @@ void _loadbalancerInit()
   CmiGetArgDoubleDesc(argv, "+LBGreedyRefineTolerance", &_lb_args.greedyRefineTolerance(),
                       "For the greedy-refine balancers, how far above plain greedy's max load to "
                       "allow in exchange for fewer migrations (1.1 = 10% higher, the default). 0 or below runs the parameter search instead");
+  _lb_args.evacuateOnly() =
+      CmiGetArgFlagDesc(argv, "+LBEvacuateOnly",
+                        "For GreedyRefineCentralLB, while a migratable object is on an "
+                        "unavailable PE, move only the objects on unavailable PEs");
   bool _lb_dump_activated = false;
   if (CmiGetArgIntDesc(argv, "+LBDump", &LBSimulation::dumpStep,
                        "Dump the LB state from this step"))
@@ -541,21 +565,13 @@ void _loadbalancerInit()
 
 bool LBManager::manualOn = false;
 std::vector<char> LBManager::avail_vector;
-bool LBManager::avail_vector_set = false;
 CmiNodeLock avail_vector_lock;
-
-static LBRealType* _expectedLoad = NULL;
 
 void LBManager::initnodeFn()
 {
-  int proc;
   int num_proc = CkNumPes();
-  avail_vector.clear();
-  avail_vector.resize(num_proc, 1);
+  avail_vector.assign(num_proc, 1);
   avail_vector_lock = CmiCreateLock();
-
-  _expectedLoad = new LBRealType[num_proc];
-  for (proc = 0; proc < num_proc; proc++) _expectedLoad[proc] = 0.0;
 
   _registerCommandLineOpt("+balancer");
   _registerCommandLineOpt("+LBPeriod");
@@ -570,6 +586,7 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBForceBatches");
   _registerCommandLineOpt("+LBTestDevices");
   _registerCommandLineOpt("+LBPercentMovesAllowed");
+  _registerCommandLineOpt("+LBEvacuateOnly");
   _registerCommandLineOpt("+LBDump");
   _registerCommandLineOpt("+LBDumpSteps");
   _registerCommandLineOpt("+LBDumpFile");
@@ -636,9 +653,7 @@ void LBManager::setTimer()
 void LBManager::init(void)
 {
   mystep = 0;
-  // The PE every centralized step decides on, carried by each decision as its
-  // next_lb (+LBCentPE; the first available PE once that one is not).
-  new_ld_balancer = _lb_args.central_pe();
+  decided_avail.assign(CkNumPes(), 1);
   chare_count = 0;
   metabalancer = nullptr;
   lbdb_obj = new LBDatabase();
@@ -953,63 +968,54 @@ void LBManager::ledgerWatch(void* arg)
   fflush(stdout);
 }
 
-LBManager::LastLBInfo::LastLBInfo() { expectedLoad = _expectedLoad; }
 
 void LBManager::get_avail_vector(char* bitmap) const
 {
   CmiAssert(bitmap);
-  const int num_proc = CkNumPes();
-  CmiAssert(num_proc <= avail_vector.size());
-  std::copy(avail_vector.begin(), avail_vector.begin() + num_proc, bitmap);
+  CmiLock(avail_vector_lock);
+  std::copy(avail_vector.begin(), avail_vector.begin() + CkNumPes(), bitmap);
+  CmiUnlock(avail_vector_lock);
 }
 
-// new_ld == -1(default) : calcualte a new ld
-//           -2 : ignore new ld
-//           >=0: given a new ld
-void LBManager::set_avail_vector(const char* bitmap, int new_ld)
+void LBManager::get_avail_vector(std::vector<char>& bitmap) const
 {
-  int assigned = 0;
-  const int num_proc = CkNumPes();
-  if (new_ld == -2)
-    assigned = 1;
-  else if (new_ld >= 0)
-  {
-    CmiAssert(new_ld < num_proc);
-    new_ld_balancer = new_ld;
-    assigned = 1;
-  }
-  CmiAssert(bitmap);
-  CmiAssert(num_proc <= avail_vector.size());
-  for (int count = 0; count < num_proc; count++)
-  {
-    avail_vector[count] = bitmap[count];
-    if ((bitmap[count] == 1) && !assigned)
-    {
-      new_ld_balancer = count;
-      assigned = 1;
-    }
-  }
+  CmiLock(avail_vector_lock);
+  bitmap = avail_vector;
+  CmiUnlock(avail_vector_lock);
 }
-void LBManager::set_avail_vector(const std::vector<char> & bitmap, int new_ld)
+
+void LBManager::set_avail_vector(const char* bitmap)
 {
-  int assigned = 0;
+  CmiAssert(bitmap);
   const int num_proc = CkNumPes();
-  if (new_ld == -2)
-    assigned = 1;
-  else if (new_ld >= 0)
+  if (CkMyPe() != 0) CkAbort("set_avail_vector must be called on PE 0, not on PE %d\n", CkMyPe());
+  if (std::count(bitmap, bitmap + num_proc, 0) == num_proc)
+    CkAbort("set_avail_vector: at least one PE must be available\n");
+  CmiLock(avail_vector_lock);
+  std::copy(bitmap, bitmap + num_proc, avail_vector.begin());
+  CmiUnlock(avail_vector_lock);
+}
+
+void LBManager::set_avail_vector(const std::vector<char>& bitmap)
+{
+  const int num_proc = CkNumPes();
+  if ((int)bitmap.size() < num_proc)
+    CkAbort("set_avail_vector: the vector has %d entries, fewer than the %d PEs\n",
+            (int)bitmap.size(), num_proc);
+  set_avail_vector(bitmap.data());
+}
+
+// Outside PE 0's process the process's vector follows the decisions.
+void LBManager::setDecidedAvail(const char* bitmap)
+{
+  const int num_proc = CkNumPes();
+  if (std::equal(bitmap, bitmap + num_proc, decided_avail.begin())) return;
+  std::copy(bitmap, bitmap + num_proc, decided_avail.begin());
+  if (CkMyNode() != CkNodeOf(0))
   {
-    CmiAssert(new_ld < num_proc);
-    new_ld_balancer = new_ld;
-    assigned = 1;
-  }
-  avail_vector = bitmap;
-  for (int count = 0; count < num_proc; count++)
-  {
-    if (bitmap[count] == 1 && !assigned)
-    {
-      new_ld_balancer = count;
-      assigned = 1;
-    }
+    CmiLock(avail_vector_lock);
+    std::copy(bitmap, bitmap + num_proc, avail_vector.begin());
+    CmiUnlock(avail_vector_lock);
   }
 }
 
@@ -1147,29 +1153,23 @@ const char* LBManager::loadbalancer(int seq)
 void LBManager::pup(PUP::er& p)
 {
   IrrGroup::pup(p);
+  // PE 0's vector is packed on PE 0 only and restored in PE 0's process; the
+  // other processes take the last decision's. A restart on more PEs makes the
+  // new ones available.
+  std::vector<char> avail;
+  if (!p.isUnpacking() && CkMyPe() == 0) get_avail_vector(avail);
+  p | avail;
+  p | decided_avail;
   if (p.isUnpacking())
   {
-    // Since avail_vector is static, only unpack one of them for real in SMP mode, the
-    // rest to some tmp variable
-    CmiLock(avail_vector_lock);
-    if (!avail_vector_set)
+    avail.resize(std::max<size_t>(avail.size(), CkNumPes()), 1);
+    decided_avail.resize(std::max<size_t>(decided_avail.size(), CkNumPes()), 1);
+    if (CkMyPe() == 0 || CkMyNode() != CkNodeOf(0))
     {
-      avail_vector_set = true;
-      p | avail_vector;
-      // If we're restarting with more PEs, make the new ones available
-      if (avail_vector.size() < CkNumPes())
-        avail_vector.resize(CkNumPes(), 1);
+      CmiLock(avail_vector_lock);
+      avail_vector = CkMyPe() == 0 ? avail : decided_avail;
+      CmiUnlock(avail_vector_lock);
     }
-    else
-    {
-      decltype(avail_vector) tmp;
-      p | tmp;
-    }
-    CmiUnlock(avail_vector_lock);
-  }
-  else
-  {
-    p | avail_vector;
   }
   p | mystep;
   p | useBarrier;  // init() sets it from the initproc-time manualOn; restore the run's value

@@ -175,6 +175,14 @@ the end of the step (`CheckMigrationComplete`) until all are in, and the last
 one can turn the AtSync barrier on inside the call. TreeLB refuses
 asynchronous arrivals.
 
+`CheckMigrationComplete` switches to the next balancer under `+LBLoop`
+(`nextLoadbalancer`) before it releases the barrier hold that `SendStats` took.
+The release can fire the barrier inside the call: on a PE whose elements have
+all called `AtSync` again, or on a PE without elements that the next step's
+kick reached while its own step was still in flight (`CkSyncBarrier::kick`
+records the epoch, and `turnOn` checks it). The barrier calls `InvokeLB` of the
+balancer that is current at that moment.
+
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the
 memory contract cannot stage all its moves at once (`LBBatchPlanner`), and
@@ -244,13 +252,55 @@ With `+LBPeerDecision` (forced by `+LBAsync`) `CentralLB::ApplyDecision` calls
 down a binary tree of `LBScatterMsg`s (`ScatterMigrationResults`); each
 carries, per PE of its span, the arrivals the balancer waits for
 (`numMigratesPerPe`) and those it does not (`numFutureMigratesPerPe`), and the
-next step's decision PE (`next_lb`). Spans of at most `+LBScatterThreshold`
+availability vector when it changed (next section). Spans of at most `+LBScatterThreshold`
 PEs (32) are broadcast. `ProcessMigrationDecision` sets the two expected
 counts and issues its own moves; a move whose object died since the
 statistics sends `MissMigrate` (`LBDatabase::Migrate` returns 0 for an
 unregistered slot or a different object id, which `MigrateDecision` carries).
 The left half of the tree starts at PE 0, which need not be the PE that made
 the decision (`+LBCentPE`).
+
+## The availability vector
+
+`set_avail_vector` (src/ck-ldb/LBManager.C) is called on PE 0, and the vector
+reaches the other processes with the decisions.
+
+- The vector is `LBManager::avail_vector`, one per process under
+  `avail_vector_lock`. In PE 0's process it is the vector `set_avail_vector`
+  writes; a call on any other PE aborts. In the other processes it is the
+  vector of the last decision.
+- PE 0's `CentralLB::BuildStatsMsg` attaches PE 0's vector to its statistics
+  at every step, and `LoadBalance` plans from the vector in PE 0's statistics
+  only. Every PE that plans the step, the deciding PE or, in greedy
+  refinement's parameter search (`+LBGreedyRefineTolerance 0`), every PE,
+  receives the same statistics and so plans from the same vector, whichever
+  balancer instance runs the step. A call made after PE 0 built its
+  statistics counts from the next step.
+- The decision carries the vector to every PE: the broadcast `LBMigrateMsg`
+  always, an `LBScatterMsg` only when it differs from the previous
+  decision's, since every PE holds that one already. `LBManager::setDecidedAvail`
+  keeps it once per PE (`decided_avail`, shared by every balancer instance)
+  and, outside PE 0's process, writes it to the process's vector. A decision
+  never writes PE 0's process's vector. Each PE calls it in `ReceiveMigration`,
+  before it contributes to the reduction that starts the moves, so every PE
+  holds the new vector before any PE resumes and sends the next step's
+  statistics. Only a CentralLB decision carries the vector: a TreeLB or
+  DistributedLB step under `+LBLoop` leaves `decided_avail` as it was.
+- The deciding PE (`cur_ld_balancer`) is derived from `decided_avail`:
+  `+LBCentPE` while it is available, else the lowest available PE. No message
+  carries it. `CentralLB::setDecidingPe` derives it in `ProcessAtSync` and
+  again in `ReceiveStats` and `ReceiveStatsFromRoot`, because another PE's
+  statistics can reach a PE before that PE's own `ProcessAtSync` of the step.
+  With the counts reduction (`USE_REDUCTION`) no PE sends its statistics
+  before every PE has run `ProcessAtSync`; under syncft (`CMK_MEM_CHECKPOINT`)
+  there is no counts reduction. In greedy refinement's parameter search the
+  deciding PE forwards every statistics message it receives to the other
+  PEs (`ReceiveStats`) and drops the forwarded copies sent back to it
+  (`ReceiveStatsFromRoot`); with the previous step's deciding PE in either
+  check, some PE never receives every PE's statistics.
+- `LBManager::pup`: PE 0's unpack restores PE 0's process's vector; every PE
+  restores `decided_avail`, and outside PE 0's process the process's vector
+  from it.
 
 ## MetaBalancer's GPU trigger
 
@@ -530,12 +580,15 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
   asynchronous arrivals).
 - src/ck-core/cklocation.h, cklocrec.h: migration message fields, `lbLedgerStep`.
 - src/ck-ldb/LBManager.{h,C,ci}: `+LBAsync`, `CkLBSetAsync`, `resume_epoch`,
-  the ledger, `+LBPeerDecision`, `+LBScatterThreshold`, `+MetaLBGpuTrigger`.
+  the ledger, `+LBPeerDecision`, `+LBScatterThreshold`, `+MetaLBGpuTrigger`,
+  `set_avail_vector`, `setDecidedAvail`.
 - src/ck-ldb/DistBaseLB.C: barrier hold, ledger use.
-- src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread.
+- src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread, the
+  availability vector's hand-off.
 - src/ck-ldb/MetaBalancer.{h,C,ci}: GPU sample stream and vote.
 - src/ck-ldb/LBObj.{h,C}, LBDatabase.{h,C}, LBComm.{h,C}, lbdb.h: window,
   scaling.
 - src/arch/cuda/hybridAPI/hapi.h, hapi_impl.cpp: joined-object exclusion,
   flush flag.
-- tests/charm++/load_balancing/async_arrival.
+- tests/charm++/load_balancing/async_arrival; lbsweep (`-leave`, `-return`,
+  `-availpe`, the `decider` lines).

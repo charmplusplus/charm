@@ -292,6 +292,17 @@ Programming model and language bindings:
   through a reduction, and the shaped reducer combines the
   contributions in place (#4249).
 
+- Large read-only variables use zerocopy gets at startup again, as on
+  classic: a read-only array or std::vector of at least 1 MiB whose
+  elements PUP packs as raw bytes goes down the node spanning tree by
+  gets instead of inside the read-only data message, and startup on
+  each PE waits until its node's gets are done (#4446). Compiling a
+  module with -DCK_READONLY_ZC_BCAST=0 packs its read-only variables
+  into the message instead. -DCMK_ONESIDED_RO_DISABLE=1 no longer
+  turns the feature off: reconverse's conv-rdma.h always defines that
+  macro as 1, so it cannot serve as the switch. Read-only arrays of a
+  type declared with PUPbytes now compile (charmxi emits PUParray).
+
 Object ids and element location:
 
 - 64-bit object ids (#3994; #4015, #4016, #4017, #4028, #4021, #4039,
@@ -477,6 +488,14 @@ Arrays, reductions, multicast and load balancing:
   on builds with error checking (#4258). lbsweep covers manual LB and
   +LBDump/+LBSim, meta_lb_test runs the model in CI, and megatest has
   a nodegroup reduction test with early contributions (#4257).
+
+- Availability vector: set_avail_vector is called on PE 0, and the
+  load balancing decisions take the vector to every process; a call
+  on any other PE now aborts (classic Charm++ allowed any PE) (#4449).
+  With +LBEvacuateOnly, GreedyRefineCentralLB moves only the objects
+  on unavailable PEs (#4422). A checkpoint written before #4449
+  cannot be restarted after it, and a +record log (ckreplay_*.lb)
+  written before it cannot be replayed.
 
 - CkIO: session arrays use the wide-collection layout, so a program
   may run more than 4,095 read and write sessions (#4149, #4152);

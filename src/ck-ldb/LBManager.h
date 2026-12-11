@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <utility>
+#include <vector>
 
 #include "LBDatabase.h"
 #include "conv-ccs.h"   // CcsDelayedReply
@@ -87,6 +88,9 @@ class CkLBArgs
   // balancing step and is bounded by the PE count, which is why it is no longer
   // the default -- but it stays reachable with +LBGreedyRefineTolerance 0.
   double _lb_greedyRefineTolerance;
+  // GreedyRefineCentralLB: while a migratable object is on an unavailable PE,
+  // only move the objects off the unavailable PEs (+LBEvacuateOnly).
+  bool _lb_evacuateOnly;
 
  public:
   CkLBArgs()
@@ -117,6 +121,7 @@ class CkLBArgs
     _lb_metaLbModelDir = nullptr;
     _lb_percentMovesAllowed = 100;
     _lb_greedyRefineTolerance = 1.1;  // 10% over greedy; <=0 searches instead
+    _lb_evacuateOnly = false;
   }
   inline char*& treeLBFile() { return _lb_treeLBFile; }
   inline double& lbperiod() { return _autoLbPeriod; }
@@ -153,6 +158,7 @@ class CkLBArgs
   inline char*& metaLbModelDir() { return _lb_metaLbModelDir; }
   inline int& percentMovesAllowed() { return _lb_percentMovesAllowed; }
   inline double& greedyRefineTolerance() { return _lb_greedyRefineTolerance; }
+  inline bool& evacuateOnly() { return _lb_evacuateOnly; }
 };
 
 extern CkLBArgs _lb_args;
@@ -717,9 +723,10 @@ class LBManager : public CBase_LBManager
 
  private:
   int mystep;
-  static std::vector<char> avail_vector; // processor bit vector
-  static bool avail_vector_set;
-  int new_ld_balancer;  // for Node 0
+  // The availability vector (1: the PE is available) of this process: in PE
+  // 0's process the one set_avail_vector writes, elsewhere the last decision's.
+  static std::vector<char> avail_vector;
+  std::vector<char> decided_avail;  // the last decision's vector, on this PE
   MetaBalancer* metabalancer;
   int currentLBIndex;
   bool isPeriodicQueued = false;
@@ -738,21 +745,29 @@ class LBManager : public CBase_LBManager
   static bool manualOn;
 
  public:
-  const char *availVector() const { return avail_vector.data(); }
   void get_avail_vector(char * bitmap) const;
-  void get_avail_vector(std::vector<char> & bitmap) const { bitmap = avail_vector; }
-  void set_avail_vector(const char * bitmap, int new_ld = -1);
-  void set_avail_vector(const std::vector<char> & bitmap, int new_ld = -1);
-  int& new_lbbalancer() { return new_ld_balancer; }
+  void get_avail_vector(std::vector<char> & bitmap) const;
+  // On PE 0 only; the steps that start after the call plan from the vector
+  // (doc/internals/async-lb.md).
+  void set_avail_vector(const char * bitmap);
+  void set_avail_vector(const std::vector<char> & bitmap);
+  // The last decision's vector, and its replacement by a decision's (CentralLB).
+  const std::vector<char>& decidedAvail() const { return decided_avail; }
+  void setDecidedAvail(const char * bitmap);
 
   struct LastLBInfo
   {
-    LBRealType* expectedLoad;
-    LastLBInfo();
+    // Empty until a centralized decision writes it; then one entry per PE,
+    // at the current CkNumPes() (CentralLB::ProcessReceiveMigration).
+    std::vector<LBRealType> expectedLoad;
   };
   LastLBInfo lastLBInfo;
-  inline LBRealType myExpectedLoad() { return lastLBInfo.expectedLoad[CkMyPe()]; }
-  inline LBRealType* expectedLoad() { return lastLBInfo.expectedLoad; }
+  // 0 for a PE the last decision did not cover.
+  inline LBRealType myExpectedLoad() const {
+    return CkMyPe() < (int)lastLBInfo.expectedLoad.size()
+               ? lastLBInfo.expectedLoad[CkMyPe()] : 0.0;
+  }
+  inline const std::vector<LBRealType>& expectedLoad() const { return lastLBInfo.expectedLoad; }
 
   int getLoadbalancerTicket();
   void addLoadbalancer(BaseLB* lb, int seq);
