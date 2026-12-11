@@ -757,10 +757,9 @@ class LBManager : public CBase_LBManager
 
   struct LastLBInfo
   {
-    // One entry per PE, resized to the current CkNumPes() whenever it is
-    // written (CentralLB::ProcessReceiveMigration).
+    // Empty until a centralized decision writes it; then one entry per PE,
+    // at the current CkNumPes() (CentralLB::ProcessReceiveMigration).
     std::vector<LBRealType> expectedLoad;
-    LastLBInfo();
   };
   LastLBInfo lastLBInfo;
   // 0 for a PE the last decision did not cover.

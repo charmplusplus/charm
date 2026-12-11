@@ -968,7 +968,6 @@ void LBManager::ledgerWatch(void* arg)
   fflush(stdout);
 }
 
-LBManager::LastLBInfo::LastLBInfo() : expectedLoad(CkNumPes(), 0.0) {}
 
 void LBManager::get_avail_vector(char* bitmap) const
 {
