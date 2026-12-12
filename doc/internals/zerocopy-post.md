@@ -7,8 +7,8 @@ and the section "Zerocopy Post API: rules" at its end), `src/ck-core/init.h`
 (the tables), `src/xlat-i/xi-Entry.C` (the calls the generated post entry code
 makes), the hooks in `cklocation.C` (`emigrate`, `pupElementsFor`,
 `_migrateResumeHandler`, `flushLocalRecs`, `~CkLocRec`), `ckarray.C`
-(`ArrayElement::ckDestroy`, `~ArrayElement`) and `ck.C` (`~Chare`,
-`CkDeleteChares`), and the disk checkpoint's wait in `ckcheckpoint.C`. The
+(`ArrayElement::ckDestroy`, `~ArrayElement`) and `ck.C` (`~Chare`), and the
+disk checkpoint's wait in `ckcheckpoint.C`. The
 broadcast forms and the node-level calls (`CkMatchNodeBuffer`,
 `CkPostNodeBuffer`) are not covered here, except where a migration meets a
 broadcast match.
@@ -118,8 +118,10 @@ or `ckMigrate` (Q57).
 
 **A message with several buffers (Q74).** An element does not call AtSync() or
 migrateMe() while a message with several nocopypost buffers has some of its
-buffers posted and others not. Between AtSync() and ResumeFromSync(), post
-either all of such a message's buffers or none. A message whose first transfer
+buffers posted and others not. Between AtSync() and ResumeFromSync(), the
+buffers of one multi-buffer message are all posted or none, whether or not the
+message has arrived: a buffer posted before the message arrives starts its
+transfer when the message comes. A message whose first transfer
 has started holds the element's migration until all its buffers are filled, so
 a buffer held back until after the migration (ckJustMigrated or
 ResumeFromSync) is never posted. `postPoll` reports such a message with its own
@@ -128,32 +130,33 @@ warning (below).
 ## Destruction
 
 - `ArrayElement::ckDestroy` calls `CkPostElementDestroyed`: a started message
-  to the element aborts unless the whole array is being destroyed or the
-  runtime deletes the element (`CkPostQuietScope`, below).
+  to the element aborts, with its own message when the whole array is being
+  destroyed (a network get can still write into the deleted element). Waiting
+  and unstarted posts and matches are dropped quietly (below).
 - `~ArrayElement`, while the element's record is still linked, calls
-  `CkPostElementGone`: the element's started transfers end there and release
-  their holds, since the record stays for bound elements (as
-  `CkPersistentElementDestroyed` does for step holds); the transfers complete
-  into memory the element no longer uses. Messages kept for it are freed.
+  `CkPostElementGone`: any started transfer of the element would end there and
+  release its hold, since the record stays for bound elements (as
+  `CkPersistentElementDestroyed` does for step holds); every deletion with a
+  transfer in flight aborts first, so none is expected. Messages kept for it
+  are freed.
 - `~CkLocRec` calls `CkPostRecGone`, which in builds with error checking
   aborts if a `PostMsg` still names the record or messages are still kept for
   it: a record dies after its last element's `~ArrayElement`.
-- `~Chare` calls `CkPostObjectGone`. An array element's started transfers
-  ended in `~ArrayElement`, so a started one here belongs to a plain chare or a
-  group branch deleted with a transfer in flight, by `ckDestroy` or by `delete
+- `~Chare` calls `CkPostObjectGone`. A started transfer here belongs to a
+  plain chare deleted with a transfer in flight, by `ckDestroy` or by `delete
   this` (both allowed by the manual), and aborts (Q58); a plain chare's type
   is read from the message's entry method, since `ckGetChareType` has none.
-  Then the object's posted buffers and waiting operations are dropped and its
-  waiting messages freed.
+  Groups and nodegroups live until exit (`IrrGroup::ckDestroy` aborts). Then
+  the object's posted buffers and waiting operations are dropped, its waiting
+  messages freed and its `PostPe::objs` entry erased.
 - `CkLocMgr::flushLocalRecs`, which an in-memory checkpoint rollback uses to
   remove every array element (`CkMemCheckPT::removeArrayElements`; also
   `CkRemoveArrayElements`), runs under `CkPostRemovalScope`: a transfer in
-  flight then aborts with a message that names the in-memory checkpoint and the
-  post API, a combination that is not supported (feature-combination guideline
-  G2: refused with one check and one message, since a quiet removal would leave
-  a get writing into a freed element).
-- `CkPostQuietScope` marks `CkDeleteChares`, the runtime's deletion of every
-  object, which does not abort. The program's exit drops nothing explicitly.
+  flight then aborts with a message that names the removal of array elements
+  (in-memory checkpoint rollback) and the post API, a combination that is not
+  supported (feature-combination guideline G2: refused with one check and one
+  message, since a quiet removal would leave a get writing into a freed
+  element). The program's exit drops nothing explicitly.
 
 ## Quiescence
 
@@ -221,15 +224,16 @@ Supported:
 - `+LBAsync`: the same hold (`hold_lb +LBAsync`).
 - MetaLB: the same hold at the steps it balances (`hold_lb +MetaLB`).
 - disk checkpoint: written after waiting and in-flight messages complete (`ckpt`, `ckpt_qd`).
-- whole-array destruction: the elements' holds are released (`whole_array`).
-- bound arrays: holds are on the shared record (`whole_array`); a migration of the surviving array after the other is destroyed crashes, charm#4460, outside the post API.
+- whole-array destruction with waiting or unstarted posts and matches: dropped quietly (`whole_array`).
+- bound arrays: a hold is on the shared record; destroying one bound array leaves none there (`whole_array`); a migration of the surviving array afterwards crashes, charm#4460, outside the post API.
 
 Supported with a rule:
 - messages with several buffers around AtSync: post all or none (Q74); warned, not checked (`partial`, `two_ops`).
 - rescale (shrink/expand): by mechanism, once rescale waits for migration holds (lb-strats C2a-2); no test yet.
 
 Refused (abort with a message):
-- in-memory checkpoint rollback with a transfer in flight (`rollback_remove`).
+- in-memory checkpoint rollback (removal of array elements) with a transfer in flight (`rollback_remove`).
+- whole-array destruction with a transfer in flight (`whole_array_started`).
 - a transfer started in `ckAboutToMigrate` (Q72; `about_to_migrate`).
 - `ckDestroy` of an element, or `ckDestroy`/`delete` of a chare, with a transfer in flight (`destroy`, `chare_destroy`, `chare_delete_this`).
 - broadcast forms at a migration: a waiting broadcast match aborts (`bcast_carry`); otherwise unchanged.
@@ -240,11 +244,6 @@ Not yet considered:
 
 ## Known limits
 
-- A nodegroup's PE-level posts are dropped only on the PE that runs its
-  destructor; entries made on the other PEs of the node stay. A waiting match
-  records at the match whether its object is a nodegroup branch
-  (`CkPostWaiting::nodeGroup`), and `postPoll` then names it from the message's
-  entry method instead of reading the object.
 - Device post transfers (`CkRdmaDeviceIssueRgets`) take no migration hold
   (charm#4459).
 - `CkPostTestParkCompletions` acts on the PE that handles the completion; with

@@ -33,7 +33,8 @@ endef
 WAIT_MSG = has waited [0-9]* s for its buffer: tag 9 has no CkPostBuffer from that object. A migration drops
 PARTIAL_MSG = (entry method recv2) has waited [0-9]* s for the buffer of tag 8 while its other buffers are being filled
 HOLD_MSG = Warning: the migration of array [0-9]* element (.*) (Recv) has waited [0-9]* s for the transfer of a zero-copy post message (entry method recv)
-ROLLBACK_MSG = In-memory checkpoint rollback with a zero-copy post transfer to array [0-9]* element (.*) (Recv) in flight is not supported
+WHOLE_STARTED_MSG = Destruction of the whole array of array [0-9]* element (.*) (Recv) while the transfer of a zero-copy post message to that element is in flight
+ROLLBACK_MSG = Removal of array elements (in-memory checkpoint rollback) with a zero-copy post transfer to array [0-9]* element (.*) (Recv) in flight is not supported
 DESTROY_MSG = ckDestroy of array [0-9]* element (0) .* while the transfer of a zero-copy post message
 CHARE_DESTROY_MSG = Deletion of chare .*(Victim) (ckDestroy or delete) while the transfer of a zero-copy post message
 ABOUT_MSG = started in ckAboutToMigrate, after the migration's wait for transfers in flight. Post buffers in ckJustMigrated
@@ -88,6 +89,7 @@ endif
 	$(call expect_abort,about_to_migrate,$(ABOUT_MSG),+p2)
 	$(call expect_abort,bcast_carry,$(BCAST_MSG),+p2)
 	$(call expect_abort,rollback_remove,$(ROLLBACK_MSG),+p2)
+	$(call expect_abort,whole_array_started,$(WHOLE_STARTED_MSG),+p2)
 	$(call expect_abort,noobj,$(NOOBJ_MSG),+p1)
 
 testp: all

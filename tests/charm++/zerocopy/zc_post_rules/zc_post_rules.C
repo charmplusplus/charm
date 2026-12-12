@@ -39,12 +39,13 @@
 // carry:        each element's match waits for its buffer, then it migrates. The
 //               match goes with it, the post entry method runs exactly once, and
 //               the re-post in ckJustMigrated matches it.
-// whole_array:  Recv is bound to Partner; with every Recv transfer in flight
-//               Recv is destroyed whole. The holds are released and no hold is
-//               left on the records the Partner elements keep. The test reads
-//               the Partner records' hold count instead of migrating Partner
-//               elements: such a migration after the destruction of the bound
-//               array crashes in CkLocCache::insert (charm#4460).
+// whole_array:  Recv is bound to Partner; with every Recv element's match
+//               waiting for its buffer, Recv is destroyed whole: the matches are
+//               dropped quietly and no hold is left on the records the Partner
+//               elements keep. The test reads the Partner records' hold count
+//               instead of migrating Partner elements: such a migration after
+//               the destruction of the bound array crashes in CkLocCache::insert
+//               (charm#4460).
 // scoped:       elements 0 and 1 on PE 0 both use tag 7 (#4304): element 0
 //               posts first, element 1's message must wait for element 1's post.
 // scoped_group: the same with a group branch on PE 0 as the first object.
@@ -65,6 +66,7 @@
 // chare_delete_this (a plain chare's ckDestroy or delete this, Q58), each with a
 // transfer in flight; about_to_migrate (a post in ckAboutToMigrate that meets a
 // waiting match, Q72); bcast_carry (a waiting broadcast match at a migration);
+// whole_array_started (a whole-array destruction with a transfer in flight);
 // rollback_remove (the runtime's removal of the array elements, as an in-memory
 // checkpoint rollback does, with a transfer in flight: a refused combination);
 // noobj (CkPostBuffer with no current object).
@@ -87,11 +89,11 @@ int bytes;
 
 enum Mode { HOLD_ME, HOLD_LB, HELD_BACK, STAY, TWO_OPS, PAIR_PENDING, CARRY, WHOLE_ARRAY, SCOPED, SCOPED_GROUP,
             WAIT_WARN, PARTIAL, HOLD_WARN, CKPT, CKPT_QD, DESTROY, CHARE_DESTROY, CHARE_DELETE_THIS, ABOUT_TO_MIGRATE, BCAST_CARRY,
-            ROLLBACK_REMOVE, NOOBJ };
+            ROLLBACK_REMOVE, WHOLE_ARRAY_STARTED, NOOBJ };
 static const char* modeNames[] = {"hold_me",      "hold_lb",     "held_back",    "stay",      "two_ops",
                                   "pair_pending", "carry",       "whole_array",  "scoped",    "scoped_group",
                                   "wait_warn",    "partial",     "hold_warn",    "ckpt",        "ckpt_qd",      "destroy",   "chare_destroy",
-                                  "chare_delete_this", "about_to_migrate", "bcast_carry", "rollback_remove", "noobj"};
+                                  "chare_delete_this", "about_to_migrate", "bcast_carry", "rollback_remove", "whole_array_started", "noobj"};
 static const int nModes = sizeof(modeNames) / sizeof(modeNames[0]);
 enum Start { PRE, POST, OBJ };
 static const char* startNames[] = {"pre", "post", "obj"};
@@ -114,7 +116,7 @@ static int targetPe(int pe) { return (pe + (nearSender ? CkNumPes() / 2 : 1)) % 
 static bool parks()
 {
   switch (mode) {
-    case HOLD_ME: case HOLD_LB: case HOLD_WARN: case HELD_BACK: case STAY: case PAIR_PENDING: case WHOLE_ARRAY:
+    case HOLD_ME: case HOLD_LB: case HOLD_WARN: case HELD_BACK: case STAY: case PAIR_PENDING: case WHOLE_ARRAY_STARTED:
     case CKPT: case ROLLBACK_REMOVE:
     case DESTROY: case CHARE_DESTROY: case CHARE_DELETE_THIS:
       return true;
@@ -247,7 +249,7 @@ public:
 class Recv : public CBase_Recv
 {
   std::map<int, std::vector<char>> bufs;  // by tag
-  char* leaked = nullptr;  // whole_array: never freed, since its get may land after the array is gone
+  char* leaked = nullptr;  // whole_array_started: never freed, as a get may land after the abort begins
   int gotPe = -1, startPe = -1, postRuns = 0, received = 0;
   int round = 0;             // hold_lb: the round of AtSync steps, and its tag
   bool resumedHere = false;  // hold_lb: this round's step resumed without migrating it
@@ -255,7 +257,7 @@ class Recv : public CBase_Recv
 
   char* buffer(int tag)
   {
-    if (mode == WHOLE_ARRAY) {
+    if (mode == WHOLE_ARRAY_STARTED) {
       if (leaked == nullptr) leaked = new char[bytes];
       return leaked;
     }
@@ -355,8 +357,11 @@ public:
       case ABOUT_TO_MIGRATE:
         thisProxy[thisIndex].go();  // migrates with its match waiting
         break;
+      case WHOLE_ARRAY:  // the match waits; the array is destroyed with it
+        contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
+        break;
       case DESTROY:
-      case WHOLE_ARRAY:
+      case WHOLE_ARRAY_STARTED:
       case CKPT:
       case ROLLBACK_REMOVE:
         post(tag, false);
@@ -608,8 +613,10 @@ class Main : public CBase_Main
       case CARRY:
         e[HOLDS] = e[RELEASES] = e[CARRIED_OUT] = e[CARRIED_IN] = N;
         break;
-      case WHOLE_ARRAY: case CKPT: case CKPT_QD:
+      case CKPT: case CKPT_QD:
         e[HOLDS] = e[RELEASES] = N;
+        break;
+      case WHOLE_ARRAY:  // nothing started
         break;
       case SCOPED:
         e[HOLDS] = e[RELEASES] = 2;
@@ -750,20 +757,9 @@ public:
           if (c[HOLD_WARNINGS] < N) recount();
           else probeProxy.park(false);
           return;
-        case WHOLE_ARRAY:
-          if (stage == 0) {  // until every element's transfer holds its record
-            if (c[HOLDS] < N) {
-              recount();
-              return;
-            }
-            stage = 1;
-            CProxy_CkArray(recvProxy.ckGetArrayID()).ckDestroy();
-            recount();
-          } else if (c[RELEASES] < N) {  // until the destroyed elements released their holds
-            recount();
-          } else {
-            partnerProxy.holds();  // no hold is left on the records the Partner elements keep
-          }
+        case WHOLE_ARRAY_STARTED:  // until every element's transfer is in flight; the destruction aborts
+          if (c[HOLDS] < N) recount();
+          else CProxy_CkArray(recvProxy.ckGetArrayID()).ckDestroy();
           return;
         default:
           CkAbort("zc_post_rules %s: unexpected counts\n", modeNames[mode]);
@@ -783,7 +779,11 @@ public:
   void ready()
   {
     switch (mode) {
-      case WHOLE_ARRAY:  // every element posted: its transfer is in flight
+      case WHOLE_ARRAY:  // every element's match waits: destroy the array, then read the partners' records
+        CProxy_CkArray(recvProxy.ckGetArrayID()).ckDestroy();
+        CkStartQD(CkCallback(CkIndex_Main::destroyed(), thisProxy));
+        break;
+      case WHOLE_ARRAY_STARTED:  // every element posted: its transfer is in flight
         recount();
         break;
       case ROLLBACK_REMOVE:  // every transfer is in flight: the removal aborts
@@ -828,6 +828,8 @@ public:
     rounds++;
     probeProxy.park(true);
   }
+
+  void destroyed() { partnerProxy.holds(); }
 
   void partnerHolds(int n)
   {

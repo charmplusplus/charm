@@ -18,23 +18,22 @@ typedef std::unordered_map<CmiUInt4, CkNcpyBufferPost> ReqTagPostMap;
 typedef std::unordered_map<CmiUInt4, CkPostedBuffer> ReqTagBufferMap;
 
 // A message's operation waiting for its buffer, since CkWallTimer() at the match.
-// nodeGroup: the object is a nodegroup branch, which can be destroyed on
-// another PE of the node, so a warning does not read the object.
 struct CkPostWaiting {
   CkNcpyBufferPost post;
   double since, warned;
-  bool nodeGroup;
 };
 
 // A PE-level post API table, keyed by the receiving object and then the tag, so
-// that an object's entries are found without a scan of the PE's (an object
-// with no entries has no inner map).
+// that an object's entries are found without a scan of the PE's. An object's
+// inner map stays when it empties, until eraseObj (at its pack or deletion);
+// n counts the entries.
 template <typename V>
 struct CkPostTable {
   typedef std::unordered_map<int, V> Tags;
   std::unordered_map<const void *, Tags> byObj;
+  size_t n = 0;
 
-  bool empty() const { return byObj.empty(); }
+  bool empty() const { return n == 0; }
   V *find(const void *obj, int tag) {
     auto o = byObj.find(obj);
     if (o == byObj.end()) return nullptr;
@@ -44,19 +43,24 @@ struct CkPostTable {
   // The entry inserted, or null if obj already has one for tag.
   V *insert(const void *obj, int tag, const V &v) {
     auto r = byObj[obj].try_emplace(tag, v);
-    return r.second ? &r.first->second : nullptr;
+    if (!r.second) return nullptr;
+    n++;
+    return &r.first->second;
   }
   void erase(const void *obj, int tag) {
     auto o = byObj.find(obj);
-    if (o == byObj.end()) return;
-    o->second.erase(tag);
-    if (o->second.empty()) byObj.erase(o);
+    if (o != byObj.end()) n -= o->second.erase(tag);
   }
   Tags *of(const void *obj) {
     auto o = byObj.find(obj);
     return o == byObj.end() ? nullptr : &o->second;
   }
-  void eraseObj(const void *obj) { byObj.erase(obj); }
+  void eraseObj(const void *obj) {
+    auto o = byObj.find(obj);
+    if (o == byObj.end()) return;
+    n -= o->second.size();
+    byObj.erase(o);
+  }
 };
 typedef CkPostTable<CkPostWaiting> ObjTagPostMap;
 typedef CkPostTable<CkPostedBuffer> ObjTagBufferMap;
