@@ -6578,6 +6578,26 @@ It is important to note that the ``CkNcpyBufferPost`` array has as many elements
 number of ``nocopypost`` parameters in the entry method declaration in the .ci file. For
 n nocopypost parameters, the ``CkNcpyBufferPost`` array is indexed by 0 to n-1.
 
+An entry method with ``nocopypost`` parameters can be ``[threaded]``. Only its
+regular entry method runs in a thread of its own, and it may suspend there, for
+example in a ``[sync]`` call or a wait on a future. The post entry method runs
+without a thread, in the context that delivers the message, and must not
+suspend: a ``CthSuspend``, a ``[sync]`` call or a wait in it aborts the run in
+a build with error checking, with a message that names the entry method. The
+check covers the scheduler's thread and the threads of the entry methods of
+chares, groups, nodegroups and chare arrays; a thread created outside
+Charm++, such as a user-level thread, is not checked. As the post entry method
+only supplies the receiver's buffers, it has no reason to wait.
+
+A ``[threaded]`` entry method with ``nocopypost`` parameters takes point to
+point messages only. A broadcast to it, to a group, a nodegroup or a chare
+array, including sections, aborts the run at the sender's broadcast call, with
+a message that names the entry method, in every build. To broadcast
+such data to code that needs a thread, broadcast to a ``nocopypost`` entry
+method that is not ``[threaded]``, whose regular entry method calls a
+``[threaded]`` entry method, or broadcast the data as plain marshalled
+parameters.
+
 This API for point to point communication and broadcast is demonstrated in
 ``tests/charm++/zerocopy/zc_post_async``.
 
