@@ -2,7 +2,7 @@
 
 A build with `--enable-shrinkexpand` can take a running job through reconverse's rescale point and survivor pass (reconverse's chapter: `contrib/reconverse/doc/internals/rescale.md`; its README, section "No-restart rescale", has the Converse API). This version carries out only the no-op rescale, in which every process and every PE stays. PE 0 orders a rescale point with `CkRescaleOrderPoint`; every PE runs reconverse's rescale point from a Converse handler; every process then runs `_initCharm` a second time, which keeps all Charm++ state and returns. How a program uses it is in the manual, section "Malleability: Shrink/Expand Number of Processors".
 
-This version runs no check of Charm++'s own state at the rescale point: the caller must order it when no Charm++ message, reduction round or migration is in progress, for example at quiescence (`tests/charm++/rescale -raw`). Reconverse's own checks (messages between processes in flight, Converse reductions open) still apply.
+At the rescale point Charm++ adds five entries to reconverse's vote (section "Charm++'s check at the rescale point"): a reduction round, a reduction manager's message, a section reduction, a migration hold or a migration in progress postpones the rescale point on every PE. Reconverse's own checks (messages between processes in flight, Converse reductions open) apply as well. A program still orders the rescale point itself, for example at quiescence (`tests/charm++/rescale -raw`).
 
 ## Build and start
 
@@ -23,7 +23,35 @@ On the first pass of a rescalable run, `_initCharm` replaces its `argv` with a c
 
 It then calls `CmiRescaleRequest(NULL, n, n)` (the no-op), `CmiSetRescalePending(1)` and `ConverseCleanup()`. The handler is registered in every run, rescalable or not, so that handler indices do not depend on the option or the flag.
 
-If `ConverseCleanup` returns `CMI_RESCALE_POSTPONED` (a Converse reduction was open), every PE withdraws the request with `CmiSetRescalePending(0)`, so that a later exit does not meet a pending rescale, and PE 0 clears its mark, releases a held exit request (below) and sends `done` with `CK_RESCALE_POSTPONED`.
+If `ConverseCleanup` returns `CMI_RESCALE_POSTPONED` (a Converse reduction was open, or an entry of Charm++'s check failed), every PE withdraws the request with `CmiSetRescalePending(0)`, so that a later exit does not meet a pending rescale, and PE 0 clears its mark, releases a held exit request (below) and sends `done` with `CK_RESCALE_POSTPONED`.
+
+## Charm++'s check at the rescale point
+
+`_ckRescaleInit` (`ckrescale.C`), called on the first pass of `_initCharm` in a run started with `+rescalable`, registers `pointCheck` with `CmiRescaleSetPointCheck`. Reconverse calls it in every flush round, on every process, after the job's messages between processes have been flushed; it only reads counters. When the counts are quiet, an OPEN entry whose job-wide sum is not zero, or a PAIR whose two sums differ, postpones the rescale point, and PE 0 prints reconverse's warning with the first failing entry's name: `Reconverse> Warning: rescale N postponed: <name>: ...`. A rescalable run has one PE per process, so each value is the PE's.
+
+| # | Kind | Name | Value | Where it is counted |
+|---|---|---|---|---|
+| 0 | OPEN | `reduction rounds` | reduction managers (groups and arrays: `CkReductionMgr`; nodegroups: `CkNodeReductionMgr`) with a round started and not finished, or contributions queued (`msgs`, `futureMsgs`, `futureRemoteMsgs`, and a nodegroup's `futureLateMigrantMsgs`) | `CkReductionOpenRounds` and `roundOpen`, `ckreduction.C` |
+| 1 | PAIR | `reduction messages` | messages one reduction manager sent to another (`RecvMsg`, `ReductionStarting`, `AddToInactiveList`, `LateMigrantMsg`, `MigrantDied`, `Barrier_RecvMsg`, a nodegroup's `RecvMsg`), and those handled | `CkReductionCounts::sent` at each send, `handled` at the start of each entry method; the internal re-delivery of a future message goes through `recvRemote`, not the entry method |
+| 2 | OPEN | `section contributions` | `CkMulticastMgr` section reduction fragments contributed on this PE, less the contributions completed at their section's root on this PE | `sectionContributed` in `CkMulticastMgr::contribute`, `sectionReduced` (the fragment's `gcount`) in `reduceFragment` at the root, `ckmulticast.C` |
+| 3 | OPEN | `migration holds` | location records with `migrationHolds > 0` | `CkLocRec::noteMigrationHold` (0 to 1), `noteMigrationRelease` (1 to 0) and `~CkLocRec`, `cklocation.C` |
+| 4 | PAIR | `migrations and post messages` | `peMigrations.started` and `finished` (`ckcheckpoint.C`), the counts a disk checkpoint waits on | `CkMigrationCounts` |
+
+Seven of reconverse's eight longs are used.
+
+- Entry 0 counts rounds open now. A round that waits for a contribution that a program makes later (an element that contributes only after the rescale point's callback, `-withhold`) postpones every rescale point until it is made.
+- Entry 1 covers a round that is closed on the sender and not yet started on the receiver: a partial result queued at its parent, whose own manager shows nothing open yet. A counting site that is missed makes the two sums differ for ever; the failure is a rescale point that is always postponed, with the entry named in the warning. A message to a group branch that is destroyed before it is delivered is never counted as handled, with the same effect.
+- Entry 2 is nonzero exactly while some section reduction has a contribution that has not reached a completed round at its root. A section's reductions are not seen by entry 0, because `CkMulticastMgr` is not a `CkReductionMgr`: their state is in each section's `mCastEntry`, which the manager does not list. Contributions that reach the root through an old tree after a rebuild are counted at the root when their fragment completes, as the others are.
+- Entry 3 counts holds of every user, whether or not a migration waits for them: device channel operations, region and counter work at a step, and zero-copy post transfers (`CkMigrationHoldKind`). It is voted before entry 4 so that the warning for a post transfer in flight, which entry 4 also counts, names the hold.
+- Entry 4 counts a `migrateMe` request from the call until its message runs, an element from its pack until its install, a migration deferred by holds from the deferral until its resume message runs, a balancer's posted move, and (zero-copy post API) a post message from its first wait for a buffer or its transfer until its regular entry method runs.
+
+The entries do not decide what happens to a message or an element: in a no-op rescale a message queued at the rescale point is delivered on the survivor pass, and an element in flight lands there. They exist for the rescales that change the membership, where the reduction trees are rebuilt and leaving PEs must be empty, and a postponement costs one rescale point.
+
+### Warning: a migration that waits for its holds
+
+`CkLocRec::deferMigration` records the time a record's migration starts to wait for its holds, in a per-PE table (`MigrationHoldPe::waiting`, `cklocation.C`); `noteMigrationRelease`, when it posts the resume message, and `~CkLocRec` remove the record. While the table has a record that has not been reported, a Ccd timer (every half of the warning's time, at most every second) prints one line for each record that has waited `+migration_hold_warn_seconds` (default 5): the element (`Cell(3)`, from its first element's type and its index), the destination, the number of holds and their kinds, which `noteMigrationHold` keeps as bits (`holdKinds`) from the moment the count leaves 0. Each wait is reported once. The timer only prints. `CkMigrationHoldWarnings()` returns the PE's count of these lines, for tests.
+
+The zero-copy post API's own line (`postPoll`, `ckrdma.C`, after `+zc_post_warn_seconds`, default 10, repeated every 60 s) stays: it names the entry method whose transfer is in flight and what the program should change.
 
 ## The survivor pass of `_initCharm`
 
@@ -57,7 +85,7 @@ Which message PE 0 handles first decides whether the hold is used. `CkRescaleOrd
 
 ## What this version does not do
 
-- No check of Charm++'s state at the rescale point (open reduction rounds, reduction messages in flight, element migrations, migration holds). A rescale point ordered while one of these is in progress is carried out anyway.
+- No check of user-level threads waiting, Ccd timers, quiescence detection in progress, or messages in a PE's own queues that are not reduction messages: in a no-op rescale they all survive unchanged.
 - No request API, no CCS, and no link to load balancing: a program orders the rescale point itself.
 - No membership change: nothing is renumbered, and nothing in Charm++ is rebuilt.
 
@@ -69,16 +97,19 @@ Which message PE 0 handles first decides whether the hold is used. `CkRescaleOrd
 - `-lb` (1 and 2 processes, `+balancer GreedyRefineCentralLB`): a blocking `AtSync` step of the array before each of the three rescales, so that two of the steps run after a rescale and each rescale's checks see the Cells where the balancer put them; with 2 processes the test requires that some Cell migrated;
 - `-exit` and `-exitthreaded`: exit requested in the entry method that ordered the rescale point (no hold);
 - `-exitheld` (1 and 2 processes): the exit request is held; an exit function checks it runs on pass 1;
+- `-withhold`, `-section`, `-migratemeearly` and `-hold` (1, 2 and 3 processes): entries 0, 2, 4 and 3 of Charm++'s check, each postponing rescale 1 on pass 0 (the test requires reconverse's warning naming the entry) and then carried out; `-migratemeearly` also checks that the Cell reached the PE its `migrateMe` asked for;
+- `-holdwarn` (2 processes, `+migration_hold_warn_seconds 1`): exactly one warning line about the Holder's held migration, ordered by the PEs' warning counts, not by a delay;
 - `-postpone` and `-postponeexit` (2 and 3 processes): a Converse reduction open at the rescale point postpones it on pass 0; then carried out, or the held exit released and run on pass 0. `-postponeexit` requires reconverse's postponement warning before the exit function's line, which fails if PE 0 does not hold the exit request;
 - `-raw -ckpt DIR` then `+restart DIR` (1 and 2 processes): a disk checkpoint after rescale 1, and a restart with `+rescalable` that carries out the remaining rescales;
 - expected aborts, message checked: `-orderinmain` (1 and 2 processes), `-pollnested` (1 and 2 processes; if the rescale point were carried out in the nested scheduler, `done` aborts with a FAIL text instead of the run waiting forever), more than one PE per process, ordering without `+rescalable`, and the startup refusal of `+randomized_msgq`.
 
-Not tested: the handler's `_initdone` abort on a PE other than 0 (the order must overtake the readonly message between two processes, which no test arranges deterministically), and `CkRescaleOrderPoint`'s silent return after PE 0 has held an exit request (it needs a `done` that runs inline and orders again).
+Not tested: entry 1 (`reduction messages`) alone. Its state is a manager message queued at a receiver whose own manager has not started the round, and the receiver handles nothing between the order and the vote; no message handshake keeps such a message queued until the vote, so a test of it would depend on timing. Also not tested: the handler's `_initdone` abort on a PE other than 0 (the order must overtake the readonly message between two processes, which no test arranges deterministically), and `CkRescaleOrderPoint`'s silent return after PE 0 has held an exit request (it needs a `done` that runs inline and orders again).
 
 Without the option the test checks the two refusals of such a build. The `reconverse-linux-x86_64-shrinkexpand` CI job builds with the option and runs the whole `TEST_DIRS` list, this test included.
 
 ## Where in the source
 
-- `src/ck-core/ckrescale.h`, `ckrescale.C`: `CkRescaleOrderPoint`, `_ckRescalePointHandler` and its two checks, `CkRescaleResume`.
+- `src/ck-core/ckrescale.h`, `ckrescale.C`: `CkRescaleOrderPoint`, `_ckRescalePointHandler` and its two checks, `CkRescaleResume`, the vote entries and `pointCheck`.
+- `src/ck-core/ckreduction.C`, `.h`: `CkReductionCounts`, `CkReductionOpenRounds`, `roundOpen`; `ckmulticast.C`: the section counts; `ckcheckpoint.C`: `CkMigrationCounts`; `cklocation.C`, `cklocrec.h`: the held-record count, `CkMigrationHoldKind` and the warning.
 - `src/ck-core/init.C`: `charm_main` (`+rescalable`), `_initCharm` and `_initCharmSurvivor`, the exit hold in `_exitHandler` and `_ckReleaseHeldExit`, `CkExit` (`_inCkExit`, the suspended thread).
 - `CMakeLists.txt`, `buildcmake`: the build option.

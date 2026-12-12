@@ -14184,21 +14184,51 @@ On PE 0, a program orders a rescale point with
 ``CK_RESCALE_CARRIED_OUT``, sent on PE 0 once PE 0 has run its second
 initialization (other processes may still be running theirs; messages to
 them wait in their queues), or ``CK_RESCALE_POSTPONED`` if the rescale
-point was postponed (a Converse reduction, ``CmiReduce``, was in
-progress), in which case every PE has gone back to its scheduler and
-nothing changed. When an exit follows the rescale point, ``done`` may
+point was postponed by one of the checks below, in which case every PE
+has gone back to its scheduler and nothing changed. PE 0 then prints
+``Reconverse> Warning: rescale N postponed: <check>: ...``, naming the
+first check that failed. A postponed rescale point is not retried by
+itself: the program orders it again when the condition is over. When an exit follows the rescale point, ``done`` may
 not be delivered: the exit discards Charm++ messages that have not run.
 ``CmiRescalePass()`` returns the number of rescales carried out so far
 in this run (it starts from 0 again in a run restarted from a disk
 checkpoint). ``CkRescalable()`` tells whether the run can rescale.
 
-Rules. This version does not check Charm++'s own state at the rescale
-point:
+Checks. The rescale point is postponed on every PE while any of these is
+in progress anywhere in the job (the name in the warning is in
+parentheses):
 
-- Order the rescale point when no message is in flight between chares,
-  no reduction is in progress and no element is migrating, for example
-  from a quiescence detection callback (``CkStartQD``). Not checked: a
-  rescale point ordered otherwise is carried out anyway.
+- a Converse reduction (``CmiReduce``, ``CmiNodeReduce``; reconverse's
+  own check);
+- a reduction round of a chare array, group or nodegroup that has
+  started and not finished, for example one that waits for an element's
+  contribution (``reduction rounds``);
+- a message between the runtime's reduction managers that has not been
+  handled, such as a partial result on its way up the reduction tree
+  (``reduction messages``);
+- a section reduction (``CkMulticastMgr``) with a contribution that has
+  not reached a completed round (``section contributions``);
+- a migration hold of an array element: a zero-copy post transfer to it,
+  a device channel operation, or region and counter work at a load
+  balancing step (``migration holds``);
+- a migration: a ``migrateMe`` request, an element on its way to its new
+  PE, a migration that waits for holds, or a zero-copy post message
+  waiting for its buffer (``migrations and post messages``).
+
+A program that keeps one of these open, for example a reduction round
+that needs a contribution an element makes only after the rescale, has
+every rescale point postponed until it ends. An array element whose
+migration has waited for its migration holds longer than
+``+migration_hold_warn_seconds`` (default 5) is reported once, with its
+index and the kinds of hold.
+
+Rules:
+
+- Order the rescale point when the program's phases allow it, for
+  example from a quiescence detection callback (``CkStartQD``).
+  Checked as above; a message between chares that is not one of the
+  runtime's reduction messages is not checked, and in this version it is
+  delivered after the rescale.
 - Order it after Charm++ startup has finished, not from a mainchare
   constructor. Checked: ``CkRescaleOrderPoint`` aborts while PE 0's
   startup is not finished, and the rescale point aborts on any PE whose
@@ -14232,13 +14262,16 @@ Combinations with other features, in this version:
   ordering the rescale point at quiescence; chare arrays, groups,
   nodegroups, plain chares and readonlies keep their state; a quiescence
   detection requested before the rescale point still fires; a Converse
-  reduction in progress postpones the rescale point; a disk checkpoint
+  reduction, an array reduction round, a section reduction, a
+  ``migrateMe`` request and a zero-copy post transfer in progress each
+  postpone the rescale point; a disk checkpoint
   written after a rescale, restarted with ``+rescalable`` on the same
   number of processes, which can then rescale again.
 - Supported with a rule: no order during startup and no rescale point
   inside a scheduler nested in an entry method (both checked, above);
-  order at quiescence, and no ``CkExit`` in a Ccd callback while a
-  rescale point is ordered (unchecked, above).
+  reductions, migrations and migration holds complete before the rescale
+  point (checked: postponed, above); no ``CkExit`` in a Ccd callback
+  while a rescale point is ordered (unchecked, above).
 - Refused: ``+rescalable`` with more than one PE per process, ``+ipc``,
   ``+randomized_msgq``, ``+partitions``, a shared-memory pool (a build
   with ``--enable-shmem``) or a communication backend without allreduce
@@ -14247,8 +14280,9 @@ Combinations with other features, in this version:
   without ``--enable-shrinkexpand`` stops the run at startup.
 - Not yet considered, and not supported: the meta-balancer
   (``+MetaLB``), asynchronous load balancing (``+LBAsync``), regions,
-  counters and targets, ``CkChannel``, the zero-copy post API, the
-  in-memory checkpoint, and every other feature. A rescale point ordered
+  counters and targets, ``CkChannel``, the in-memory checkpoint, and
+  every other feature (the zero-copy post API and section reductions only
+  as far as the checks above go). A rescale point ordered
   while one of these is in use is not refused, and its outcome is not
   defined. Later versions add the checks and the request API.
 
