@@ -27,9 +27,8 @@
 //   - a round to the when grows kLeakBytes or more per delivery beyond the
 //     same round to the twin, in either mode;
 //   - in a run with one process, a round of any phase grows kRoundLeakBytes or
-//     more. A leaked broadcast message (one per round) or closure (one per
-//     delivery) is over 250 bytes; measured growth is below 60 bytes a round
-//     up to 4 PEs.
+//     more in every cleaning period of the phase. A leaked broadcast message
+//     (one per round) or closure (one per delivery) is over 250 bytes.
 // Each delivery to the when makes a closure holding a reference to the
 // message, and must release it (charm#4462); the twin makes none.
 //
@@ -37,19 +36,31 @@
 // minute, in storage that doubles as it fills, so usage jumps unevenly from
 // round to round. The checks are made only under +bcastEpochBits (the Makefile
 // passes 8), which runs the pass every 32 broadcasts, and each measured window
-// is a whole number of those periods. The bound on a phase's own growth is
+// is a whole number of those periods. Usage is recorded at the end of each
+// period, and the bound on a phase's own growth applies to the period of the
+// phase that grew least. A leak grows every period by about the same amount;
+// the process's own structures grow in steps that land in one period or a
+// few. For example, the zero-priority level of each PE's scheduler queue is a
+// std::deque, which takes a second 4096-byte block once that PE has queued
+// about 512 messages, in whichever phase that happens: 8 PEs gain 28 KB in
+// the when LATE phase, 149 bytes a round averaged over the phase. On the
+// macOS CI runner, steps of unknown origin added 16 KB to a twin INLINE phase
+// and 27 KB (144 bytes a round) to a twin LATE phase at 4 PEs. Elements never
+// leave the SDAG loop in run(), whose end would free their SDAG state within a
+// measured period and offset a leak. The bound on a phase's own growth is
 // checked only with one process: with several, messages come from the comm
 // backend's memory pool (LCI), whose blocks the malloc-level probe does not
 // see, so a leaked message would not show there.
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 #include "bcast_sdag_post.decl.h"
 
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int numRounds;
-/*readonly*/ int numSdagRounds;
 /*readonly*/ int leakRounds;
 
 static const int kElemsPerPe = 4;
@@ -78,7 +89,9 @@ class Main : public CBase_Main {
   CProxy_Elem elems;
   std::vector<int> src;
   int round = 0;
-  CmiUInt8 mark[4][2];  // usage after the warm rounds and at the end of each leak phase
+  // usage after the warm rounds of each leak phase and at the end of each of
+  // its cleaning periods
+  std::vector<CmiUInt8> mark[4];
 
 public:
   Main(CkArgMsg *m) {
@@ -89,9 +102,9 @@ public:
       int periods = (leakRounds - kWarmRounds + kCleaningPeriod - 1) / kCleaningPeriod;
       leakRounds = kWarmRounds + (periods < 1 ? 1 : periods) * kCleaningPeriod;
     }
+    // reserved here so that recording a mark does not allocate
+    for (int p = 0; p < 4; p++) mark[p].reserve((leakRounds - kWarmRounds) / kCleaningPeriod + 1);
     numRounds = kCheckRounds + 4 * leakRounds;
-    numSdagRounds = 0;
-    for (int r = 0; r < numRounds; r++) numSdagRounds += toWhen(r);
     delete m;
     mainProxy = thisProxy;
     src.resize(kSize);
@@ -114,8 +127,8 @@ public:
     ++round;
     if (leakRounds > 0 && round > kCheckRounds) {
       const int phase = phaseOf(round - 1), inPhase = round - kCheckRounds - phase * leakRounds;
-      if (inPhase == kWarmRounds) mark[phase][0] = CmiMemoryUsage();
-      if (inPhase == leakRounds) mark[phase][1] = CmiMemoryUsage();
+      if (inPhase >= kWarmRounds && (inPhase - kWarmRounds) % kCleaningPeriod == 0)
+        mark[phase].push_back(CmiMemoryUsage());
     }
     if (round < numRounds) {
       elems.prepare(round);
@@ -132,9 +145,17 @@ public:
     bool precise = !strcmp(probe, "mallinfo2") || !strcmp(probe, "malloc_zone_statistics");
     // _ckBcastEpochSpareBits is nonzero under +bcastEpochBits.
     bool check = precise && _ckBcastEpochSpareBits != 0;
-    double perRound[4];
-    for (int p = 0; p < 4; p++)
-      perRound[p] = ((double)mark[p][1] - (double)mark[p][0]) / (leakRounds - kWarmRounds);
+    static const char *phaseName[4] = {"when INLINE", "when LATE", "twin INLINE", "twin LATE"};
+    // perRound: the phase's mean growth per round; minRound: that of its
+    // cleaning period that grew least
+    double perRound[4], minRound[4];
+    for (int p = 0; p < 4; p++) {
+      perRound[p] = ((double)mark[p].back() - (double)mark[p].front()) / (leakRounds - kWarmRounds);
+      minRound[p] = perRound[p];
+      for (size_t k = 1; k < mark[p].size(); k++)
+        minRound[p] = std::min(
+            minRound[p], ((double)mark[p][k] - (double)mark[p][k - 1]) / kCleaningPeriod);
+    }
     // Deliveries in this process per round, and those to secondary elements.
     const int deliveries = kElemsPerPe * CkMyNodeSize();
     const int secondaries = (kElemsPerPe - 1) * CkMyNodeSize();
@@ -145,6 +166,16 @@ public:
              "%.1f, twin LATE %.1f (%s%s)\n",
              perRound[0], perRound[1], perRound[2], perRound[3], probe,
              _ckBcastEpochSpareBits != 0 ? "" : "; not checked without +bcastEpochBits");
+    for (int p = 0; p < 4; p++) {
+      std::string growth;
+      for (size_t k = 1; k < mark[p].size(); k++)
+        growth += " " + std::to_string((long long)mark[p][k] - (long long)mark[p][k - 1]);
+      CkPrintf("bcast_sdag_post: %s: bytes grown in each cleaning period:%s\n", phaseName[p],
+               growth.c_str());
+    }
+    CkPrintf("bcast_sdag_post: least bytes per round in a cleaning period: when INLINE %.1f, when "
+             "LATE %.1f, twin INLINE %.1f, twin LATE %.1f\n",
+             minRound[0], minRound[1], minRound[2], minRound[3]);
     CkPrintf("bcast_sdag_post: when LATE - INLINE: %.1f bytes per secondary delivery; when - "
              "twin: %.1f (INLINE), %.1f (LATE) bytes per delivery\n",
              lateVsInline, whenVsTwin[0], whenVsTwin[1]);
@@ -155,12 +186,11 @@ public:
     // One process only: see the comment at the top.
     const bool checkAbsolute = check && CkNumNodes() == 1 &&
                                (1 << (29 - _ckBcastEpochSpareBits)) == kCleaningPeriod;
-    static const char *phaseName[4] = {"when INLINE", "when LATE", "twin INLINE", "twin LATE"};
     for (int p = 0; p < 4; p++)
-      if (checkAbsolute && perRound[p] >= kRoundLeakBytes)
-        CkAbort("bcast_sdag_post: a %s round grew memory %.1f bytes; a message or a closure "
-                "leaks",
-                phaseName[p], perRound[p]);
+      if (checkAbsolute && minRound[p] >= kRoundLeakBytes)
+        CkAbort("bcast_sdag_post: a %s round grew memory at least %.1f bytes in every cleaning "
+                "period; a message or a closure leaks",
+                phaseName[p], minRound[p]);
     for (int m = 0; m < 2; m++)
       if (check && whenVsTwin[m] >= kLeakBytes)
         CkAbort("bcast_sdag_post: a %s round to the when grew memory %.1f bytes per delivery "
@@ -171,7 +201,7 @@ public:
 
 class Elem : public CBase_Elem {
   Elem_SDAG_CODE
-  int r, lateRound = -1, expected = -1;
+  int lateRound = -1, expected = -1;
   bool inWhen = false;  // set by the when body around its call to received
   std::vector<int> buf;
 
