@@ -13,9 +13,8 @@
 //   - in a process with one PE, a broadcast to the group or the nodegroup grows
 //     kLeakBytes or more;
 //   - a broadcast to the one-per-PE array grows kLeakBytes or more beyond one to
-//     the two-per-PE array. A zero-copy array broadcast grows memory by about
-//     its message's size whatever the number of elements; with two elements the
-//     second one frees the bookkeeping, so the difference is the leak.
+//     the two-per-PE array. With two elements the second one frees the
+//     bookkeeping, so growth common to both arrays cancels.
 // The array keeps each broadcast until a cleaning pass, normally once a minute,
 // so the check is made only under +bcastEpochBits (the Makefile passes 8),
 // which runs the pass every 32 broadcasts. Only a malloc-level probe
