@@ -210,6 +210,34 @@ It flushes stdout after printing.
 Tests: `tests/charm++/zerocopy/zc_post_rules`, one mode per rule; each mode
 that passes checks every count rather than timing.
 
+## Combination with other features
+
+For the point-to-point post API, as merged; the tests are modes of
+`tests/charm++/zerocopy/zc_post_rules`.
+
+Supported:
+- blocking AtSync with a balancer: transfers hold the migration (`hold_lb`).
+- `migrateMe`: waits for transfers in flight (`hold_me`, `held_back`, `stay`, `carry`, `pair_pending`).
+- `+LBAsync`: the same hold (`hold_lb +LBAsync`).
+- MetaLB: the same hold at the steps it balances (`hold_lb +MetaLB`).
+- disk checkpoint: written after waiting and in-flight messages complete (`ckpt`, `ckpt_qd`).
+- whole-array destruction: the elements' holds are released (`whole_array`).
+- bound arrays: holds are on the shared record (`whole_array`); a migration of the surviving array after the other is destroyed crashes, charm#4460, outside the post API.
+
+Supported with a rule:
+- messages with several buffers around AtSync: post all or none (Q74); warned, not checked (`partial`, `two_ops`).
+- rescale (shrink/expand): by mechanism, once rescale waits for migration holds (lb-strats C2a-2); no test yet.
+
+Refused (abort with a message):
+- in-memory checkpoint rollback with a transfer in flight (`rollback_remove`).
+- a transfer started in `ckAboutToMigrate` (Q72; `about_to_migrate`).
+- `ckDestroy` of an element, or `ckDestroy`/`delete` of a chare, with a transfer in flight (`destroy`, `chare_destroy`, `chare_delete_this`).
+- broadcast forms at a migration: a waiting broadcast match aborts (`bcast_carry`); otherwise unchanged.
+
+Not yet considered:
+- the node-level calls (`CkMatchNodeBuffer`, `CkPostNodeBuffer`): no test.
+- device post transfers: take no hold, charm#4459; no test.
+
 ## Known limits
 
 - A nodegroup's PE-level posts are dropped only on the PE that runs its
