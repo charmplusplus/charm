@@ -2653,7 +2653,9 @@ int CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
       CkAbort("CkPostBuffer: posted buffer of %zu bytes is larger than the %zu-byte source (tag %zu); the posted size must be <= the source size",
               (size_t)destSize, post.srcSize, post.tag);
 
-    memcpy(destBuffer, post.srcBuffer, post.srcSize);
+    // Only the posted size is copied (destSize <= srcSize, checked above), as
+    // the first element's transfer does.
+    memcpy(destBuffer, post.srcBuffer, destSize);
 
     post.ncpyEmInfo->counter++;
 

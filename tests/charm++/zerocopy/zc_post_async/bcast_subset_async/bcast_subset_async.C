@@ -6,7 +6,11 @@
 //                 CkMatchBuffer, even elements post later from a separate
 //                 entry method;
 //   LATE_POST     every element calls CkMatchBuffer in the post entry method
-//                 and posts later from a separate entry method.
+//                 and posts later from a separate entry method;
+//   SMALL_POST    (with LATE_POST) odd array elements, all secondaries, post
+//                 only the first SIZE/2 elements of their buffer. The rest of
+//                 the buffer, and a guard region after it, must keep their
+//                 initial values: only the posted size is transferred.
 // In each mode the regular entry method checks that it is handed the
 // element's own posted buffer, checks the values, and then writes its own
 // marker into the buffer. Once every element is done, each element checks that
@@ -16,6 +20,7 @@
 // pointer (charm#4461) fails the pointer check.
 #include "bcast_subset_async.decl.h"
 #define SIZE 2000
+#define GUARD 64 // array elements allocated beyond SIZE, never posted
 #define NUM_ELEMENTS_PER_PE 10
 #define CONSTANT 188
 #define NUM_ARR_ELEMENTS (CkNumPes() * NUM_ELEMENTS_PER_PE)
@@ -114,13 +119,19 @@ class tester : public CBase_tester {
 class arr : public CBase_arr {
   int *destBuffer;
   int tag;
+  int posted; // elements of destBuffer that are posted
   bool evenElement;
   public:
     arr() {
-      destBuffer = new int[SIZE];
-      assignValuesToIndex(destBuffer, SIZE); // Initial values
+      destBuffer = new int[SIZE + GUARD];
+      assignValuesToIndex(destBuffer, SIZE + GUARD); // Initial values
       tag = 1 * NUM_ARR_ELEMENTS + thisIndex;
       evenElement = (thisIndex % 2 == 0);
+#if SMALL_POST
+      posted = evenElement ? SIZE : SIZE / 2;
+#else
+      posted = SIZE;
+#endif
     }
 
     void recv_zerocopy(int *buffer, size_t size, CkNcpyBufferPost *ncpyPost) {
@@ -152,23 +163,28 @@ class arr : public CBase_arr {
     }
 
     void readyToPost() {
-      CkPostBuffer(destBuffer, (size_t) SIZE, tag);
+      CkPostBuffer(destBuffer, (size_t) posted, tag);
     }
 
     void recv_zerocopy(int *buffer, size_t size) {
-      CkAssert(size == SIZE);
+      CkAssert(size == SIZE); // the sender's size, whatever was posted
       if(buffer != destBuffer)
         CkAbort("arr %d: regular entry method got buffer %p, not its posted buffer %p\n",
                 (int)thisIndex, (void *)buffer, (void *)destBuffer);
-      verifyValuesWithConstant(buffer, SIZE, CONSTANT);
-      assignValuesToConstant(buffer, SIZE, marker(thisIndex, 0)); // modify in place
+      verifyValuesWithConstant(buffer, posted, CONSTANT);
+      for(int i = posted; i < SIZE + GUARD; i++)
+        if(buffer[i] != i)
+          CkAbort("arr %d: element %d, beyond the %d posted, was written (%d)\n",
+                  (int)thisIndex, i, posted, buffer[i]);
+      assignValuesToConstant(buffer, posted, marker(thisIndex, 0)); // modify in place
 
       CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), chareProxy);
       contribute(doneCb);
     }
 
     void verifyOwnBuffers() {
-      verifyValuesWithConstant(destBuffer, SIZE, marker(thisIndex, 0));
+      verifyValuesWithConstant(destBuffer, posted, marker(thisIndex, 0));
+      verifyValuesWithIndex(destBuffer, SIZE + GUARD, posted);
       delete [] destBuffer;
       CkCallback doneCb = CkCallback(CkReductionTarget(tester, verifyDone), chareProxy);
       contribute(doneCb);
