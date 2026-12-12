@@ -1514,6 +1514,7 @@ void _initCharm(int unused_argc, char **argv)
 	CkpvInitialize(int, ncpyPostNextTag);
 	CkpvAccess(ncpyPostNextTag) = INT_MIN;
 	CkRdmaPostInit(argv);
+	CkpvInitialize(CkReductionCounts, _ckReductionCounts);
 
 	_initChareTables();            // for checkpointable plain chares
 
