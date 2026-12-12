@@ -2847,7 +2847,7 @@ static Chare *postCallerObject(const char *call, int tag) {
   if (obj == nullptr)
     CkAbort("%s: called with no current object (tag %d). Tags belong to the object that receives the message: "
             "call it from an entry method or constructor of that object, or from an array element's "
-            "ckJustMigrated; a library posting for its own object passes it: CkPostBuffer(buffer, size, tag, obj)\n",
+            "ckJustMigrated or ResumeFromSync; a library posting for its own object passes it: CkPostBuffer(buffer, size, tag, obj)\n",
             call, tag);
   return obj;
 }

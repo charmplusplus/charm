@@ -6485,7 +6485,8 @@ makes the call: from one of its entry methods (a ``[threaded]`` entry method als
 constructor, or a method the runtime calls on an array element, such as ``ckJustMigrated`` or
 ``ResumeFromSync``. A ``CkMatchBuffer`` and a ``CkPostBuffer`` pair only when both have the same object and the
 same tag. Two objects on a PE can use the same tag at the same time. A ``CkPostBuffer`` with no current object,
-for example from a timer callback, aborts the run. A library that posts for its own object from a call another
+for example from a timer callback, or from a thread the program created itself (``CthCreate``, an AMPI
+rank's thread) after it suspends, aborts the run. A library that posts for its own object from a call another
 object makes passes the object as a fourth argument:
 
 .. code-block:: c++
