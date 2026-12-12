@@ -86,12 +86,21 @@
  * Main releases the completions, and the Holder's regular entry method tells
  * Main to order again.
  *
+ * -delaymsg ("reduction messages"; 2 or more processes, with the test hook
+ * +ckreduction_test_delay_one): the Holder, alone on the last PE, arms the
+ * hook and contributes to its array's reduction; its PE completes its part
+ * and keeps the partial result back from its parent after counting it as
+ * sent. No round is open on any PE, and one manager message is not handled.
+ * After the postponement the Probe on the last PE releases it, and Main
+ * orders again at quiescence after the reduction's result.
+ *
  * -holdwarn (2 or more processes, with a short +migration_hold_warn_seconds):
  * as -hold, but the Holder calls migrateMe after posting, which waits for the
  * hold, and Main orders nothing. Main asks every PE for its count of warnings
- * about migrations held too long until one has been printed, then releases
- * the completions; the Holder migrates and the run goes on as -raw. The
- * Makefile checks that exactly one warning line was printed.
+ * about migrations held too long until two have been printed (the first, and
+ * its repetition 10 s later), then releases the completions; the Holder
+ * migrates and the run goes on as -raw. The Makefile checks that exactly two
+ * warning lines were printed.
  *
  * -ckpt DIR (with -raw or -postpone): after rescale 1 has been checked, Main
  * writes a disk checkpoint to DIR and goes on. A run restarted from it with
@@ -143,14 +152,15 @@ enum Mode {
   SECTION,
   MIGRATEME_EARLY,
   HOLD,
-  HOLD_WARN
+  HOLD_WARN,
+  DELAY_MSG
 };
 
 // The modes whose first rescale point must be postponed by Charm++'s check
 // or by an open Converse reduction.
 bool postponesFirst(Mode m) {
   return m == POSTPONE || m == WITHHOLD || m == SECTION ||
-         m == MIGRATEME_EARLY || m == HOLD;
+         m == MIGRATEME_EARLY || m == HOLD || m == DELAY_MSG;
 }
 
 // The modes that check the state after every rescale, as -raw does.
@@ -281,6 +291,7 @@ public:
       else if (!strcmp(m->argv[i], "-migratemeearly")) mode = MIGRATEME_EARLY;
       else if (!strcmp(m->argv[i], "-hold")) mode = HOLD;
       else if (!strcmp(m->argv[i], "-holdwarn")) mode = HOLD_WARN;
+      else if (!strcmp(m->argv[i], "-delaymsg")) mode = DELAY_MSG;
       else if (!strcmp(m->argv[i], "-ckpt") && i + 1 < m->argc)
         ckptDir = m->argv[++i];
       else if (!strcmp(m->argv[i], "-iters") && i + 1 < m->argc)
@@ -300,9 +311,9 @@ public:
     tallyProxy = CProxy_Tally::ckNew();
     nodeTallyProxy = CProxy_NodeTally::ckNew();
     keeperProxy = CProxy_Keeper::ckNew(CkNumPes() - 1);
-    if (mode == HOLD || mode == HOLD_WARN) {
-      if (mode == HOLD_WARN && CkNumPes() < 2)
-        CkAbort("rescale -holdwarn: needs 2 or more PEs\n");
+    if (mode == HOLD || mode == HOLD_WARN || mode == DELAY_MSG) {
+      if (mode != HOLD && CkNumPes() < 2)
+        CkAbort("rescale -holdwarn, -delaymsg: need 2 or more PEs\n");
       senderProxy = CProxy_Sender::ckNew();
       probeProxy = CProxy_Probe::ckNew();
       holderProxy = CProxy_Holder::ckNew();
@@ -440,6 +451,11 @@ public:
       probeProxy.park(true);
       return;
     }
+    if (mode == DELAY_MSG && !postponedSeen) {
+      holderProxy[0].delayedContribute();
+      CkStartQD(CkCallback(CkIndex_Main::withheldQuiet(), thisProxy));
+      return;
+    }
     if (mode == POLL_NESTED) {
       CkRescaleOrderPoint(done);
       const double start = CkWallTimer();
@@ -499,8 +515,11 @@ public:
 
   static void pollAgain(void *, double) { mainProxy.pollWarnings(); }
 
+  // -delaymsg: the Holder's reduction, after the kept message was released.
+  void holderReduced() { CkStartQD(CkCallback(CkIndex_Main::reduced(), thisProxy)); }
+
   void warningsCounted(long n) {
-    if (n == 0) {
+    if (n < 2) {
       // a watchdog: the warning is due after +migration_hold_warn_seconds
       if (++warningPolls > 600)
         CkAbort("rescale -holdwarn: no warning about the held migration after "
@@ -508,9 +527,9 @@ public:
       CcdCallFnAfter(pollAgain, nullptr, 100);
       return;
     }
-    if (n != 1)
-      CkAbort("rescale -holdwarn: %ld warnings about a held migration, expected 1\n", n);
-    CkPrintf("rescale: the held migration was reported\n");
+    if (n != 2)
+      CkAbort("rescale -holdwarn: %ld warnings about a held migration, expected 2\n", n);
+    CkPrintf("rescale: the held migration was reported twice\n");
     postponedSeen = true;  // the condition is over once the hold is released
     probeProxy.park(false);
   }
@@ -557,6 +576,8 @@ public:
         CkStartQD(CkCallback(CkIndex_Main::reduced(), thisProxy));
       else if (mode == HOLD)
         probeProxy.park(false);  // holdReleased() follows
+      else if (mode == DELAY_MSG)
+        probeProxy[CkNumPes() - 1].releaseDelayed();  // holderReduced() follows
       return;
     }
     if (mode == POLL_NESTED)
@@ -869,6 +890,12 @@ public:
     p | moveAway;
   }
 
+  // -delaymsg
+  void delayedContribute() {
+    CkReductionTestDelayNextUp();
+    contribute(CkCallback(CkReductionTarget(Main, holderReduced), mainProxy));
+  }
+
   void start(bool away) {
     moveAway = away;
     senderProxy[0].send(kHoldBytes);
@@ -911,6 +938,7 @@ public:
     CkPostTestParkCompletions(on);
     if (on) contribute(CkCallback(CkReductionTarget(Main, parked), mainProxy));
   }
+  void releaseDelayed() { CkReductionTestReleaseDelayed(); }
   void countWarnings() {
     long n = CkMigrationHoldWarnings();
     contribute(sizeof(long), &n, CkReduction::sum_long,

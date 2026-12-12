@@ -36,6 +36,7 @@ mainmodule rescale {
     entry void holdReleased();
     entry void pollWarnings();
     entry [reductiontarget] void warningsCounted(long n);
+    entry [reductiontarget] void holderReduced();
   };
 
   array [1D] Cell {
@@ -54,6 +55,7 @@ mainmodule rescale {
   array [1D] Holder {
     entry Holder();
     entry void start(bool moveAway);
+    entry void delayedContribute();
     entry void recv(int n, nocopypost char data[n]);
   };
 
@@ -66,6 +68,7 @@ mainmodule rescale {
     entry Probe();
     entry void park(bool on);
     entry void countWarnings();
+    entry void releaseDelayed();
   };
 
   group [migratable] Tally {

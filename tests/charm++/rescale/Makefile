@@ -46,8 +46,8 @@ define passes_after
 	rm -f rescale.out
 endef
 
-# As passes, and $(4) appears exactly once in the output.
-define passes_once
+# As passes, and $(4) appears exactly $(5) times in the output.
+define passes_count
 	@TESTRUN_PROCS=$(1) $(call run, ./rescale +p$(1) +rescalable $(2)) > rescale.out 2>&1; rc=$$?; \
 	cat rescale.out; \
 	n=$$(grep -c "$(4)" rescale.out); \
@@ -55,8 +55,8 @@ define passes_once
 	  echo "rescale $(2) in $(1) processes: exit $$rc"; exit 1; \
 	elif ! grep -q "$(3)" rescale.out; then \
 	  echo "rescale $(2) in $(1) processes: '$(3)' missing"; exit 1; \
-	elif [ "$$n" -ne 1 ]; then \
-	  echo "rescale $(2) in $(1) processes: '$(4)' printed $$n times, expected once"; exit 1; \
+	elif [ "$$n" -ne $(5) ]; then \
+	  echo "rescale $(2) in $(1) processes: '$(4)' printed $$n times, expected $(5)"; exit 1; \
 	fi
 	rm -f rescale.out
 endef
@@ -109,6 +109,8 @@ WARN_ROUNDS = $(POSTPONE_WARNING): reduction rounds: 1 open
 WARN_SECTION = $(POSTPONE_WARNING): section contributions:
 WARN_MIGRATION = $(POSTPONE_WARNING): migrations and post messages:
 WARN_HOLD = $(POSTPONE_WARNING): migration holds: 1 open
+WARN_MESSAGES = $(POSTPONE_WARNING): reduction messages:
+DELAY_OPTS = -delaymsg +ckreduction_test_delay_one
 HOLD_WARNING = Warning: the migration of Holder(0) to PE 0 has waited [0-9]* s for 1 migration hold (zero-copy post transfers)
 ALL_DONE = rescale: 3 rescales carried out
 
@@ -150,7 +152,9 @@ ifneq ($(RUN_PROCS),)
 	$(call passes,3,-migratemeearly,$(POSTPONED),$(WARN_MIGRATION))
 	$(call passes,2,-hold,$(POSTPONED),$(WARN_HOLD))
 	$(call passes,3,-hold,$(POSTPONED),$(WARN_HOLD))
-	$(call passes_once,2,-holdwarn +migration_hold_warn_seconds 1,$(ALL_DONE),$(HOLD_WARNING))
+	$(call passes,2,$(DELAY_OPTS),$(POSTPONED),$(WARN_MESSAGES))
+	$(call passes,3,$(DELAY_OPTS),$(POSTPONED),$(WARN_MESSAGES))
+	$(call passes_count,2,-holdwarn +migration_hold_warn_seconds 1,$(ALL_DONE),$(HOLD_WARNING),2)
 	$(call passes,2,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
 	$(call passes,2,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
 	@rm -rf rescale.ckpt
