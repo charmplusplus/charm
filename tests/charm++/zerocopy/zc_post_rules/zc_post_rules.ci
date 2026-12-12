@@ -11,7 +11,8 @@ mainmodule zc_post_rules
   readonly bool nearSender;
   readonly int bytes;
 
-  mainchare Main
+  // migratable: Main is restored at a restart, which delivers chkptDone to it
+  mainchare [migratable] Main
   {
     entry Main(CkArgMsg* m);
     entry [reductiontarget] void parked();
