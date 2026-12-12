@@ -578,6 +578,14 @@ Checkpoint and fault tolerance:
   shrinkexpand CI job that also runs the whole tier with the option;
   doc/internals/rescale.md.
 
+- Since 9.0.0-beta1: the rescale point is postponed while Charm++ has
+  a reduction round open, a reduction manager's message unhandled, a
+  section reduction open, a migration hold, or a migration in progress
+  (migrateMe requests and zero-copy post messages included); PE 0's
+  warning names the check. An array element whose migration waits for
+  its migration holds longer than +migration_hold_warn_seconds
+  (default 5) is reported once, with the kinds of hold.
+
 AMPI (Adaptive MPI):
 
 - AMPI and TCharm run on reconverse (#4051, #4064; reconverse #298):
