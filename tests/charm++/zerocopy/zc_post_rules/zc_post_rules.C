@@ -46,6 +46,10 @@
 //               instead of migrating Partner elements: such a migration after
 //               the destruction of the bound array crashes in CkLocCache::insert
 //               (charm#4460).
+// order:        each element has three messages tracked at once, their
+//               transfers started; the completions are released oldest first,
+//               then (three more) newest first, so the runtime removes a
+//               message from the middle of its object's list and from its end.
 // scoped:       elements 0 and 1 on PE 0 both use tag 7 (#4304): element 0
 //               posts first, element 1's message must wait for element 1's post.
 // scoped_group: the same with a group branch on PE 0 as the first object.
@@ -89,11 +93,11 @@ int bytes;
 
 enum Mode { HOLD_ME, HOLD_LB, HELD_BACK, STAY, TWO_OPS, PAIR_PENDING, CARRY, WHOLE_ARRAY, SCOPED, SCOPED_GROUP,
             WAIT_WARN, PARTIAL, HOLD_WARN, CKPT, CKPT_QD, DESTROY, CHARE_DESTROY, CHARE_DELETE_THIS, ABOUT_TO_MIGRATE, BCAST_CARRY,
-            ROLLBACK_REMOVE, WHOLE_ARRAY_STARTED, NOOBJ };
+            ROLLBACK_REMOVE, WHOLE_ARRAY_STARTED, ORDER, NOOBJ };
 static const char* modeNames[] = {"hold_me",      "hold_lb",     "held_back",    "stay",      "two_ops",
                                   "pair_pending", "carry",       "whole_array",  "scoped",    "scoped_group",
                                   "wait_warn",    "partial",     "hold_warn",    "ckpt",        "ckpt_qd",      "destroy",   "chare_destroy",
-                                  "chare_delete_this", "about_to_migrate", "bcast_carry", "rollback_remove", "whole_array_started", "noobj"};
+                                  "chare_delete_this", "about_to_migrate", "bcast_carry", "rollback_remove", "whole_array_started", "order", "noobj"};
 static const int nModes = sizeof(modeNames) / sizeof(modeNames[0]);
 enum Start { PRE, POST, OBJ };
 static const char* startNames[] = {"pre", "post", "obj"};
@@ -117,6 +121,7 @@ static bool parks()
 {
   switch (mode) {
     case HOLD_ME: case HOLD_LB: case HOLD_WARN: case HELD_BACK: case STAY: case PAIR_PENDING: case WHOLE_ARRAY_STARTED:
+    case ORDER:
     case CKPT: case ROLLBACK_REMOVE:
     case DESTROY: case CHARE_DESTROY: case CHARE_DELETE_THIS:
       return true;
@@ -320,6 +325,9 @@ public:
       case BCAST_CARRY:
         if (thisIndex == 0) senderProxy[senderPe(CkMyPe())].sendBcast(5);
         break;
+      case ORDER:
+        orderRound(0);
+        break;
       default:  // the element asks for its message
         if (startKind == PRE && (mode == HOLD_ME || mode == HOLD_LB || mode == HOLD_WARN)) post(7, false);
         senderProxy[senderPe(CkMyPe())].send(thisIndex, 7, fill(7));
@@ -357,6 +365,9 @@ public:
       case ABOUT_TO_MIGRATE:
         thisProxy[thisIndex].go();  // migrates with its match waiting
         break;
+      case ORDER:  // the transfer starts; its completion is kept
+        post(tag, false);
+        break;
       case WHOLE_ARRAY:  // the match waits; the array is destroyed with it
         contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
         break;
@@ -389,6 +400,9 @@ public:
     received++;
     gotPe = CkMyPe();
     switch (mode) {
+      case ORDER:
+        if (received % 3 == 0) mainProxy.orderDone();
+        break;
       case HOLD_LB:
         if (resumedHere) {  // a round without a migration has its data
           resumedHere = false;
@@ -458,6 +472,13 @@ public:
     }
     migrateMe(targetPe(CkMyPe()));
     if (mode == STAY) ReadyMigrate(false);  // the resumed migration leaves it here
+  }
+
+  // order: three messages, tags 11-13 (phase 0) or 21-23 (phase 1)
+  void orderRound(int phase)
+  {
+    for (int k = 1; k <= 3; k++)
+      senderProxy[senderPe(CkMyPe())].send(thisIndex, 10 * (phase + 1) + k, fill(10 * (phase + 1) + k));
   }
 
   // hold_lb under MetaLB: the step resumed without a migration; another round
@@ -545,6 +566,7 @@ public:
     CkPostTestParkCompletions(on);
     if (on) contribute(CkCallback(CkReductionTarget(Main, parked), mainProxy));
   }
+  void release(bool newestFirst) { CkPostTestParkCompletions(false, newestFirst); }
   void count()
   {
     CkPostCounts c = CkPostCountsForTest();
@@ -618,6 +640,9 @@ class Main : public CBase_Main
         break;
       case WHOLE_ARRAY:  // nothing started
         break;
+      case ORDER:  // three transfers per element in each of two phases
+        e[HOLDS] = e[RELEASES] = 6 * N;
+        break;
       case SCOPED:
         e[HOLDS] = e[RELEASES] = 2;
         break;
@@ -690,6 +715,12 @@ public:
       if (!pollOut) poll();
       return;
     }
+    if (mode == ORDER) {  // the first phase, or (kept again) the second
+      if (stage == 0) recvProxy.start();
+      else recvProxy.orderRound(1);
+      recount();
+      return;
+    }
     if (mode == NOOBJ) CcdCallFnAfter(noObjPost, nullptr, 10);
     else if (mode == CHARE_DESTROY || mode == CHARE_DELETE_THIS) CProxy_Victim::ckNew(0);
     else recvProxy.start();
@@ -756,6 +787,10 @@ public:
         case HOLD_WARN:  // until each element's waiting migration is reported, then release
           if (c[HOLD_WARNINGS] < N) recount();
           else probeProxy.park(false);
+          return;
+        case ORDER:  // until every element's three transfers of this phase started, then release
+          if (c[HOLDS] < 3 * N * (stage + 1)) recount();
+          else probeProxy.release(stage == 1);  // oldest first, then newest first
           return;
         case WHOLE_ARRAY_STARTED:  // until every element's transfer is in flight; the destruction aborts
           if (c[HOLDS] < N) recount();
@@ -830,6 +865,19 @@ public:
   }
 
   void destroyed() { partnerProxy.holds(); }
+
+  // order: every element has its phase's three messages
+  void orderDone()
+  {
+    if (++nDone < nElems) return;
+    nDone = 0;
+    if (stage == 0) {
+      stage = 1;
+      probeProxy.park(true);
+    } else {
+      finish();
+    }
+  }
 
   void partnerHolds(int n)
   {

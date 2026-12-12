@@ -19,8 +19,9 @@ A point-to-point post message runs its post entry method first, which calls
 `CkMatchBuffer` for an operation, and the receiver calls `CkPostBuffer` with
 the same tag before or after. The two per-PE tables are `CkPostTable`s
 (`init.h`): a map from the receiving object to a map from the tag to the entry,
-so an object's entries are found without a scan of the PE's, and an object with
-none has no inner map:
+so an object's entries are found without a scan of the PE's. An object's inner
+map stays when it empties, until `eraseObj` at the object's pack or deletion,
+and the count `n` of entries keeps `empty()` exact in constant time:
 
 - `ncpyPostedReqMap` (`ObjTagPostMap`): operations of delivered messages that
   wait for a buffer, with the time of the match (`CkPostWaiting`);
@@ -45,7 +46,10 @@ by another object.
 ## Tracking a message: `PostMsg`
 
 Per PE, `PostPe::msgs` maps a point-to-point message's envelope to a
-`PostMsg {obj, info, started, rec}` from its first wait in `ncpyPostedReqMap`
+`PostMsg {obj, info, started, rec, po, slot}` (`po`: the object's `PostPe::objs`
+entry; `slot`: the message's index in that entry's list, so `messageEnds`
+removes it by swapping with the last one and updating that one's slot) from its
+first wait in `ncpyPostedReqMap`
 (`postMessageWaits`) or the start of its transfer (`postTransferStarts`, called
 before `CkPerformRget` and in `CkRdmaIssueRgets`) until the generated code
 delivers its regular entry method and calls `CkRdmaPostDelivered`.
@@ -146,7 +150,8 @@ warning (below).
   plain chare deleted with a transfer in flight, by `ckDestroy` or by `delete
   this` (both allowed by the manual), and aborts (Q58); a plain chare's type
   is read from the message's entry method, since `ckGetChareType` has none.
-  Groups and nodegroups live until exit (`IrrGroup::ckDestroy` aborts). Then
+  User group and nodegroup branches are not destroyed (`IrrGroup::ckDestroy`
+  aborts). Then
   the object's posted buffers and waiting operations are dropped, its waiting
   messages freed and its `PostPe::objs` entry erased.
 - `CkLocMgr::flushLocalRecs`, which an in-memory checkpoint rollback uses to

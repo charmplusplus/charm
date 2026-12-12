@@ -6493,7 +6493,8 @@ that posts for its own object from a call another object makes passes the object
 
 Within one object a tag must be unique while its transfer is in progress: a second ``CkMatchBuffer``, or a second
 ``CkPostBuffer``, with a tag that the object has in use aborts the run. A nodegroup branch makes both calls on the
-same PE, since the tables are kept per PE.
+same PE, since the tables are kept per PE. A group or nodegroup branch that has used the post API must not be
+deleted (no ``delete this``): waiting matches on other PEs of the node still name it.
 
 ``CkNewPostTag`` returns a tag that no earlier call on the PE has returned:
 

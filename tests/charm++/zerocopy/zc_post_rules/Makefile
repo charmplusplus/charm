@@ -55,6 +55,7 @@ test: all
 	$(call run, ./zc_post_rules +p4 pair_pending )
 	$(call run, ./zc_post_rules +p4 carry )
 	$(call run, ./zc_post_rules +p2 whole_array )
+	$(call run, ./zc_post_rules +p2 order )
 	$(call run, ./zc_post_rules +p1 scoped )
 	$(call run, ./zc_post_rules +p2 scoped_group )
 	-rm -rf zc_post_rules.ckpt
@@ -79,6 +80,7 @@ ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 pair_pending )
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 carry )
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p2 whole_array )
+	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 order )
 endif
 	$(call expect_warning,wait_warn,$(WAIT_MSG),+p2 +zc_post_warn_seconds 1)
 	$(call expect_warning,partial,$(PARTIAL_MSG),+p2 +zc_post_warn_seconds 1)
