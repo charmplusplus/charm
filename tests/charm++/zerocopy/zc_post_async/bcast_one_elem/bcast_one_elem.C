@@ -38,8 +38,8 @@ static const CmiUInt8 kLeakBytes = 32;
 static int value(int round, int i) { return round * 3 + i; }
 
 // The receivers, in the order Main broadcasts to them.
-enum Target { GROUP, NODEGROUP, ARRAY1, ARRAY2, NUM_TARGETS };
-static const char *targetName[NUM_TARGETS] = {"group", "nodegroup", "array (1 per PE)",
+enum Target { T_GROUP, T_NODEGROUP, T_ARRAY1, T_ARRAY2, T_COUNT };
+static const char *targetName[T_COUNT] = {"group", "nodegroup", "array (1 per PE)",
                                               "array (2 per PE)"};
 
 class Main : public CBase_Main {
@@ -47,17 +47,17 @@ class Main : public CBase_Main {
   CProxy_Grp grp;
   CProxy_NodeGrp nodeGrp;
   CProxy_Arr arr1, arr2;
-  int rounds, round = 0, target = GROUP;
+  int rounds, round = 0, target = T_GROUP;
   CmiUInt8 base = 0;
-  double perRound[NUM_TARGETS];
+  double perRound[T_COUNT];
 
   void send() {
     for (int i = 0; i < kSize; i++) src[i] = value(round, i);
     switch (target) {
-      case GROUP: grp.recv(round, CkSendBuffer(src.data()), kSize); break;
-      case NODEGROUP: nodeGrp.recv(round, CkSendBuffer(src.data()), kSize); break;
-      case ARRAY1: arr1.recv(round, CkSendBuffer(src.data()), kSize); break;
-      case ARRAY2: arr2.recv(round, CkSendBuffer(src.data()), kSize); break;
+      case T_GROUP: grp.recv(round, CkSendBuffer(src.data()), kSize); break;
+      case T_NODEGROUP: nodeGrp.recv(round, CkSendBuffer(src.data()), kSize); break;
+      case T_ARRAY1: arr1.recv(round, CkSendBuffer(src.data()), kSize); break;
+      case T_ARRAY2: arr2.recv(round, CkSendBuffer(src.data()), kSize); break;
     }
   }
 
@@ -85,7 +85,7 @@ public:
     if (round == kWarmRounds) base = CmiMemoryUsage();
     if (round == rounds) {
       perRound[target] = ((double)CmiMemoryUsage() - (double)base) / (rounds - kWarmRounds);
-      if (++target == NUM_TARGETS) {
+      if (++target == T_COUNT) {
         finish();
         return;
       }
@@ -100,17 +100,17 @@ public:
     // _ckBcastEpochSpareBits is nonzero under +bcastEpochBits.
     bool check = precise && _ckBcastEpochSpareBits != 0;
     CkPrintf("bcast_one_elem: bytes per broadcast:");
-    for (int t = 0; t < NUM_TARGETS; t++) CkPrintf(" %s %.1f,", targetName[t], perRound[t]);
+    for (int t = 0; t < T_COUNT; t++) CkPrintf(" %s %.1f,", targetName[t], perRound[t]);
     CkPrintf(" (%s%s)\n", probe,
              _ckBcastEpochSpareBits != 0 ? "" : "; not checked without +bcastEpochBits");
     // See the comment at the top for when the absolute check applies.
     if (CkNumNodes() == 1 || CkMyNodeSize() == 1)
-      for (int t = GROUP; t <= NODEGROUP; t++)
+      for (int t = T_GROUP; t <= T_NODEGROUP; t++)
         if (check && perRound[t] >= kLeakBytes)
           CkAbort("bcast_one_elem: memory grew %.1f bytes per broadcast to the %s; the "
                   "message or the transfer's bookkeeping leaks",
                   perRound[t], targetName[t]);
-    const double arrayDiff = perRound[ARRAY1] - perRound[ARRAY2];
+    const double arrayDiff = perRound[T_ARRAY1] - perRound[T_ARRAY2];
     if (check && arrayDiff >= kLeakBytes)
       CkAbort("bcast_one_elem: a broadcast to one element per PE grew memory %.1f bytes more "
               "than one to two elements per PE; the transfer's bookkeeping leaks",
