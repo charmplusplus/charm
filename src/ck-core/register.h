@@ -253,7 +253,9 @@ class ChareInfo {
 /// Describes a mainchare's constructor.  These are all executed at startup.
 class MainInfo {
   public:
-    void* obj; // real type is Chare*
+    // Real type is Chare*. Stays nullptr after a restart that did not restore
+    // the mainchare (one without a migration constructor).
+    void* obj = nullptr;
     const char *name;
     int chareIdx;
     int entryIdx;

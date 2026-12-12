@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC=../../../bin/charmc $(OPTS)
 
-all: ckpt_restart
+all: ckpt_restart ckpt_plain_main
 	rm -rf log/
 
 # GreedyLB comes from CommonLBs; RotateLB is built into the load balancing manager.
@@ -10,6 +10,12 @@ ckpt_restart: ckpt_restart.decl.h ckpt_restart.C
 
 ckpt_restart.decl.h: ckpt_restart.ci
 	$(CHARMC) ckpt_restart.ci
+
+ckpt_plain_main: ckpt_plain_main.decl.h ckpt_plain_main.C
+	$(CHARMC) -language charm++ ckpt_plain_main.C -o ckpt_plain_main
+
+ckpt_plain_main.decl.h: ckpt_plain_main.ci
+	$(CHARMC) ckpt_plain_main.ci
 
 # Windows CI sets RUN_PROCS= (no multi-process runs there), which makes the
 # two-process lines single-process ones.
@@ -70,6 +76,27 @@ endif
 	$(call run, ./ckpt_restart +p4 +restart log -c -expect-check ref.chk )
 	$(call run, ./ckpt_restart +p4 +restart log -expect-check ref.chk )
 	-rm -rf log ref.chk
+	$(MAKE) test-plain-main
+
+# charm#4468: ckpt_plain_main's mainchare is not [migratable], so the restart
+# does not restore it, and the checkpoint callback then targets a mainchare
+# that does not exist. The restart must exit nonzero with PLAIN_MAIN_MSG (it
+# crashed, or ran the entry on a null or garbage object, before the fix). One
+# process: an abort in one process of an lcrun job may leave the other running.
+PLAIN_MAIN_MSG = which was not restored by the restart
+test-plain-main: ckpt_plain_main
+	-rm -rf plain_main.log
+	TESTRUN_PROCS=1 $(call run, ./ckpt_plain_main +p2 )
+	-sync
+	@TESTRUN_PROCS=1 $(call run, ./ckpt_plain_main +p2 +restart plain_main.log ) > abort-plain-main.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-plain-main.out; echo "ckpt_plain_main restart: expected a nonzero exit"; exit 1; \
+	elif ! grep "$(PLAIN_MAIN_MSG)" abort-plain-main.out > /dev/null; then \
+	  cat abort-plain-main.out; echo "ckpt_plain_main restart: abort message missing"; exit 1; \
+	else \
+	  echo "ckpt_plain_main restart passed (exit $$rc)"; \
+	fi
+	-rm -rf plain_main.log abort-plain-main.out
 
 # Checkpoint on $(P) PEs, restart on $(P) and $(P)/2 PEs; then on $(P)/2, restart on $(P).
 testp: all
@@ -119,5 +146,5 @@ smptest:
 	@echo "ckpt_restart: no separate smptest (make test covers 1 and 2 processes)"
 
 clean:
-	rm -f *.decl.h *.def.h *.o ckpt_restart charmrun ref.chk
-	rm -rf log/
+	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main charmrun ref.chk abort-plain-main.out
+	rm -rf log/ plain_main.log

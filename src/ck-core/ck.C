@@ -1288,7 +1288,15 @@ static inline void *_localPlainChareObj(int epIdx, void *objPtr)
   int mainIdx = _chareTable[chareIdx]->mainChareType();
   if (mainIdx != -1) {           // mainchare
     CmiAssert(CkMyPe()==0);
-    return _mainTable[mainIdx]->getObj();
+    void *mainObj = _mainTable[mainIdx]->getObj();
+    // A restart restores only mainchares that have a migration constructor;
+    // a message to any other mainchare has no object to run on (charm#4468).
+    if (mainObj == nullptr)
+      CkAbort("Message to entry %s of mainchare %s, which was not restored by "
+              "the restart: declare it mainchare [migratable] (with a migration "
+              "constructor) to keep it across a checkpoint.\n",
+              _entryTable[epIdx]->name, _chareTable[chareIdx]->name);
+    return mainObj;
   }
 #ifndef CMK_CHARE_USE_PTR
   if (_chareTable[chareIdx]->chareType == TypeChare)
