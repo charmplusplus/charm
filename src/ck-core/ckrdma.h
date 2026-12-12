@@ -752,8 +752,9 @@ struct CkPostCounts {
 };
 CkPostCounts CkPostCountsForTest();
 // Tests: while on, this PE keeps each point-to-point post completion instead of
-// enqueueing it; off enqueues the kept ones. CkPostTestParked: how many are kept.
-void CkPostTestParkCompletions(bool on);
+// enqueueing it; off enqueues the kept ones, oldest first or newest first.
+// CkPostTestParked: how many are kept.
+void CkPostTestParkCompletions(bool on, bool newestFirst = false);
 int CkPostTestParked();
 
 template <typename T>

@@ -2802,10 +2802,13 @@ void releaseHold(CkLocRec *rec) {
 void messageEnds(std::unordered_map<envelope *, PostMsg>::iterator it) {
   PostPe &P = ppe();
   PostMsg m = it->second;
+  envelope *env = it->first;
   P.msgs.erase(it);
   CkMigrationFinished();
   // swap-remove from the object's list; the message moved into the slot learns it
   std::vector<envelope *> &v = m.po->msgs;
+  if (m.slot >= v.size() || v[m.slot] != env)
+    CkAbort("messageEnds: a zero-copy post message's slot in its object's list is wrong\n");
   if (m.slot + 1 != v.size()) {
     v[m.slot] = v.back();
     P.msgs.at(v[m.slot]).slot = m.slot;
@@ -3116,34 +3119,34 @@ void CkPostRecGone(CkLocRec *rec) {
 void CkPostObjectGone(Chare *obj) {
   if (!postInitialized()) return;
   PostPe &P = ppe();
+  auto o = P.objs.find(obj);
   // an array element's started transfers ended in ~ArrayElement; any here are
   // a chare's, deleted (ckDestroy or delete) with a transfer in flight (Q58).
-  // Groups and nodegroups live until exit (IrrGroup::ckDestroy aborts).
-  if (startedFor(obj)) {
+  // User group and nodegroup branches are not destroyed.
+  if (o != P.objs.end() && o->second.started > 0) {
     char b[200];
-    const std::vector<envelope *> envs = messagesOf(obj);
     CkAbort("Deletion of %s (ckDestroy or delete) while the transfer of a zero-copy post message to it is in "
             "flight. Pause zero-copy messages to a chare before deleting it\n",
-            postDescribe(obj, b, sizeof(b), envs.empty() ? nullptr : envs[0]));
+            postDescribe(obj, b, sizeof(b), o->second.msgs.empty() ? nullptr : o->second.msgs[0]));
   }
   ObjTagBufferMap &posted = CkpvAccess(ncpyPostedBufferMap);
   ObjTagPostMap &waiting = CkpvAccess(ncpyPostedReqMap);
-  if (posted.byObj.empty() && waiting.byObj.empty() && P.objs.empty() && P.carry.empty()) return;
+  if (posted.byObj.empty() && waiting.byObj.empty() && o == P.objs.end() && P.carry.empty()) return;
   posted.eraseObj(obj);
   waiting.eraseObj(obj);
-  // a waiting message is freed; one whose transfer is in flight is left to complete
-  for (envelope *env : messagesOf(obj)) {
-    auto it = P.msgs.find(env);
-    if (it == P.msgs.end()) continue;
-    const bool started = it->second.started;
-    NcpyEmInfo *info = it->second.info;
-    messageEnds(it);
-    if (!started) {
+  if (o != P.objs.end()) {
+    // its tracked messages wait for buffers (none started: that aborts above)
+    // and are freed
+    const std::vector<envelope *> envs = o->second.msgs;  // messageEnds changes the list
+    for (envelope *env : envs) {
+      auto it = P.msgs.find(env);
+      NcpyEmInfo *info = it->second.info;
+      messageEnds(it);
       CmiFree(info);
       CmiFree(env);
     }
+    P.objs.erase(o);
   }
-  P.objs.erase(obj);
   if (!P.carry.empty()) P.carry.erase(obj);
 }
 
@@ -3156,12 +3159,13 @@ CkPostRemovalScope::~CkPostRemovalScope() {
 
 CkPostCounts CkPostCountsForTest() { return ppe().counts; }
 
-void CkPostTestParkCompletions(bool on) {
+void CkPostTestParkCompletions(bool on, bool newestFirst) {
   PostPe &P = ppe();
   P.parkCompletions = on;
   if (on) return;
   std::vector<std::pair<int, void *>> v = std::move(P.parked);
   P.parked.clear();
+  if (newestFirst) std::reverse(v.begin(), v.end());
   for (auto &c : v) enqueueNcpyMessage(c.first, c.second);
 }
 

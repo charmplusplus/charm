@@ -20,6 +20,7 @@ mainmodule zc_post_rules
     entry [reductiontarget] void partnerHolds(int n);
     entry void notMigrated();
     entry void destroyed();
+    entry void orderDone();
     entry void roundDone();
     entry void counted(CkReductionMsg* m);
     entry void elemDone();
@@ -65,6 +66,7 @@ mainmodule zc_post_rules
   {
     entry Probe();
     entry void park(bool on);
+    entry void release(bool newestFirst);
     entry void count();
     entry void postFor(int idx, int tag);
     entry void removeAll();
@@ -86,6 +88,7 @@ mainmodule zc_post_rules
     entry void brecv(int tag, int n, nocopypost char data[n]);
     entry void go();
     entry void nextRound();
+    entry void orderRound(int phase);
     entry void probe();
     entry void check();
   };
