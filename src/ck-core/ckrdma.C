@@ -2341,6 +2341,22 @@ void setPostStruct(CkNcpyBufferPost *ncpyPost, int index, CkNcpyBuffer &buffObj,
   ncpyPostElem.arrayIndex = elemIndex;
 }
 
+// Every receiver on this node is done: send the ALL_DONE message to the first
+// receiver's PE and free the transfer's bookkeeping.
+static void sendBcastRecvAllDone(NcpyEmInfo *ncpyEmInfo) {
+  NcpyBcastRecvPeerAckInfo *peerAckInfo = ncpyEmInfo->peerAckInfo;
+  envelope *env = (envelope *)peerAckInfo->msg;
+  CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_ALL_DONE_MSG;
+  if(env->getMsgtype() == ArrayBcastFwdMsg) {
+    QdCreate(1);
+    enqueueNcpyMessage(peerAckInfo->peerParentPe, env);
+  } else if(env->getMsgtype() == ForBocMsg) {
+    QdCreate(1); // Matching the process of the ALL_DONE message on peerParentPe
+    CmiPushPE(CmiRankOf(peerAckInfo->peerParentPe), env);
+  }
+  freeNcpyEmInfo(ncpyEmInfo);
+}
+
 void updateTagArray(envelope *env, int localElems) {
   int numops = 0;
   int rootNode;
@@ -2352,8 +2368,15 @@ void updateTagArray(envelope *env, int localElems) {
     up|w;
     w.ncpyEmInfo->tagArray[CmiMyRank()].resize(static_cast<size_t>(localElems) * numops);
     std::fill(w.ncpyEmInfo->tagArray[CmiMyRank()].begin(), w.ncpyEmInfo->tagArray[CmiMyRank()].end(), -1);
-    w.ncpyEmInfo->peerAckInfo->incNumElems(localElems);
-    w.ncpyEmInfo->peerAckInfo->decNumPeers();
+    NcpyBcastRecvPeerAckInfo *peerAckInfo = w.ncpyEmInfo->peerAckInfo;
+    // Add this PE's elements before releasing the count that stood for this PE
+    // (see CkRdmaAsyncPostPreprocess), so the count cannot reach zero while an
+    // element here is still to receive. It reaches zero here only on a PE with
+    // no elements that arrives last.
+    peerAckInfo->incNumElems(localElems);
+    peerAckInfo->decNumPeers();
+    if(peerAckInfo->decNumElems() - 1 == 0)
+      sendBcastRecvAllDone(w.ncpyEmInfo);
     break;
   }
 }
@@ -2367,17 +2390,10 @@ void updatePeerCounter(NcpyEmInfo *ncpyEmInfo) {
   // pointer, taking one reference per peer; the peer's read-only deliveries
   // never release it, so the peer does here, once its element is done.
   const bool dropPeerRef = env->getMsgtype() == ForBocMsg && CmiMsgIsNokeep(env);
-  if(peerAckInfo->decNumElems() - 1 == 0 && peerAckInfo->getNumPeers() == 0) {
-    CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_ALL_DONE_MSG;
-    if(env->getMsgtype() == ArrayBcastFwdMsg) {
-      QdCreate(1);
-      enqueueNcpyMessage(peerAckInfo->peerParentPe, env);
-    } else if(env->getMsgtype() == ForBocMsg) {
-      QdCreate(1); // Matching the process of the ALL_DONE message on peerParentPe
-      CmiPushPE(CmiRankOf(peerAckInfo->peerParentPe), env);
-    }
-    freeNcpyEmInfo(ncpyEmInfo);
-  }
+  // One counter, so that exactly one receiver sees it reach zero (see
+  // CkRdmaAsyncPostPreprocess)
+  if(peerAckInfo->decNumElems() - 1 == 0)
+    sendBcastRecvAllDone(ncpyEmInfo);
   if(dropPeerRef)
     CmiFree(env);
 }
@@ -2481,8 +2497,11 @@ void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post
       tagArray[CmiMyRank()].resize(static_cast<size_t>(numElems) * numops);
       std::fill(tagArray[CmiMyRank()].begin(), tagArray[CmiMyRank()].end(), -1);
 
+      // The count of receivers still to finish: the other local elements, plus
+      // one for each peer PE until that PE adds its own elements
+      // (updateTagArray). Whoever brings it to zero sends the ALL_DONE message.
       peerAckInfo = new NcpyBcastRecvPeerAckInfo();
-      peerAckInfo->init(numElems - 1, CmiMyNodeSize() - 1, env, CmiMyPe());
+      peerAckInfo->init(numElems - 1 + CmiMyNodeSize() - 1, CmiMyNodeSize() - 1, env, CmiMyPe());
     }
 #if CMK_SMP
     else if(env->getMsgtype() == ForBocMsg) {

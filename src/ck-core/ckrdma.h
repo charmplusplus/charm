@@ -89,8 +89,10 @@ struct NcpyBcastRecvPeerAckInfo{
     int incNumElems(int r) {
         return numElems.fetch_add(r, std::memory_order_release);
     }
+    // acq_rel: the receiver that brings the count to zero frees what the
+    // others wrote
     int decNumElems() {
-         return numElems.fetch_sub(1, std::memory_order_release);
+         return numElems.fetch_sub(1, std::memory_order_acq_rel);
     }
 #else
     int getNumElems() const { return numElems; }
