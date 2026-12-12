@@ -110,8 +110,8 @@ static const char* countNames[] = {"holds",       "releases",       "releases wi
                                    "carried out", "carried in",     "wait warnings",
                                    "hold warnings", "warnings for a partly posted message"};
 
-// this process started the checkpoint (a restart calls chkptDone with no Main
-// object, so the flag is not a member)
+// this process started the checkpoint (false in the restarted run, whose Main
+// is restored from the checkpoint and receives chkptDone too)
 static bool checkpointStarted = false;
 
 static char fillOf(int idx) { return (char)('a' + idx % 26); }
@@ -938,7 +938,7 @@ public:
 
   void finish()
   {
-    if ((mode == CKPT || mode == CKPT_QD) && !checkpointStarted) {  // the restart: no Main object
+    if ((mode == CKPT || mode == CKPT_QD) && !checkpointStarted) {  // the restart: the data checked, no counts
       CkPrintf("zc_post_rules: %s passed\n", modeNames[mode]);
       CkExit();
       return;
