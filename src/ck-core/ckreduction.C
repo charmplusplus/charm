@@ -179,7 +179,38 @@ namespace {
 // A message from one reduction manager to another (CkReductionCounts).
 inline void countSent() { CkpvAccess(_ckReductionCounts).sent++; }
 inline void countHandled() { CkpvAccess(_ckReductionCounts).handled++; }
+
+// Test hook (+ckreduction_test_delay_one): one partial result kept back from
+// its parent after it was counted as sent. See doc/internals/rescale.md.
+bool testDelayAllowed = false;
 }  // namespace
+CkpvStaticDeclare(int, testDelayState);  // 0 idle, 1 armed, 2 holding
+CkpvStaticDeclare(CkReductionMsg *, testDelayMsg);
+CkpvStaticDeclare(CProxyElement_CkReductionMgr, testDelayTo);
+
+void CkReductionTestInit(char **argv)
+{
+  testDelayAllowed = testDelayAllowed ||
+      CmiGetArgFlagDesc(argv, "+ckreduction_test_delay_one", "Testing: CkReductionTestDelayNextUp may keep back one message");
+  CkpvInitialize(int, testDelayState);
+  CkpvAccess(testDelayState) = 0;
+  CkpvInitialize(CkReductionMsg *, testDelayMsg);
+  CkpvInitialize(CProxyElement_CkReductionMgr, testDelayTo);
+}
+
+void CkReductionTestDelayNextUp()
+{
+  if (!testDelayAllowed || CkpvAccess(testDelayState) != 0)
+    CkAbort("CkReductionTestDelayNextUp: a test hook; run with +ckreduction_test_delay_one, once at a time\n");
+  CkpvAccess(testDelayState) = 1;
+}
+
+void CkReductionTestReleaseDelayed()
+{
+  if (CkpvAccess(testDelayState) != 2) CkAbort("CkReductionTestReleaseDelayed: no message is kept back\n");
+  CkpvAccess(testDelayState) = 0;
+  CkpvAccess(testDelayTo).RecvMsg(CkpvAccess(testDelayMsg));
+}
 
 long CkReductionOpenRounds()
 {
@@ -729,7 +760,12 @@ void CkReductionMgr::finishReduction(void)
     DEBR((AA "Message gcount is %d+%d+%d.\n" AB,result->gcount,gcount,adj(redNo).gcount));
     result->gcount+=gcount+adj(redNo).gcount;
     countSent();
-    thisProxy[treeParent()].RecvMsg(result);
+    if (CkpvAccess(testDelayState) == 1) {
+      CkpvAccess(testDelayState) = 2;
+      CkpvAccess(testDelayMsg) = result;
+      CkpvAccess(testDelayTo) = thisProxy[treeParent()];
+    } else
+      thisProxy[treeParent()].RecvMsg(result);
   }
   else 
   {//We are root-- pass data to client

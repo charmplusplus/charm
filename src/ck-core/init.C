@@ -1515,6 +1515,7 @@ void _initCharm(int unused_argc, char **argv)
 	CkpvAccess(ncpyPostNextTag) = INT_MIN;
 	CkRdmaPostInit(argv);
 	CkpvInitialize(CkReductionCounts, _ckReductionCounts);
+	CkReductionTestInit(argv);
 	CkMigrationHoldInit(argv);
 	_ckRescaleInit();
 

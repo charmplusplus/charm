@@ -824,5 +824,11 @@ CkpvExtern(CkReductionCounts, _ckReductionCounts);
 // The reduction managers on this PE (groups, arrays, nodegroups) with a round
 // open (roundOpen).
 long CkReductionOpenRounds();
+// Tests only, with +ckreduction_test_delay_one: the next partial result a
+// group or array reduction manager on this PE sends to its parent is counted
+// as sent and kept back until CkReductionTestReleaseDelayed sends it.
+void CkReductionTestInit(char **argv);
+void CkReductionTestDelayNextUp();
+void CkReductionTestReleaseDelayed();
 
 #endif //_CKREDUCTION_H
