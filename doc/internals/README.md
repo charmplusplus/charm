@@ -45,6 +45,7 @@ entry, and is planned once there is more than one chapter.
 | The reconverse layer: what Charm++ asks of the machine layer | not yet written |
 | [Coroutine entry methods (ckcoro)](coroutine-sdag.md) | written 2026-11-09 with the prototype: entry methods as C++20 coroutines, the inbox, the restart protocol (design in `doc/coroutine-sdag-design.md`) |
 | [Regions, counters and targets: the Charm++ layer](persistent-family.md) | written 2026-12-02 with milestone 1 of phase 4: records and incarnations, target entries and their registration, rounds, control messages, teardown and deletion, the migration of origins and owners at load-balancing steps (milestone 2a: the step check, access updates and the held arrival), quiescence counts, what remains; the Converse layer has its own chapter in reconverse (`contrib/reconverse/doc/internals/persistent-family.md`) |
+| [Feature combinations: policy and matrix](feature-combinations.md) | written 2026-12-11: the rules (F1-F6) for runtime-core pull requests that add or change an API, option, hold or refusal; the status words; the matrix of feature pairs for merged code, with notes by cell id; planned work that would change cells |
 
 ## Models
 
