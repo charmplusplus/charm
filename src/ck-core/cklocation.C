@@ -2766,7 +2766,7 @@ struct MigrationHoldPe
   struct Wait
   {
     double since;
-    bool warned;
+    double warned;  // when the last line was printed, or -1
   };
   std::unordered_map<CkLocRec*, Wait> waiting;
   bool pollOn = false;
@@ -2814,23 +2814,22 @@ static void holdPollAfter()
   CcdCallFnAfter(holdPoll, nullptr, std::min(1000.0, 500.0 * _migrationHoldWarnSeconds));
 }
 
-// One line per waiting migration, once it has waited the warning's time. The
-// poll only prints; it runs while a waiting migration has not been reported.
+// A line per waiting migration once it has waited the warning's time, then
+// every kHoldWarnEvery seconds. The poll only prints; it runs while a
+// migration waits.
+static const double kHoldWarnEvery = 10.0;
 static void holdPoll(void*, double)
 {
   MigrationHoldPe& H = *CkpvAccess(_migrationHoldPe);
   H.pollOn = false;
   const double now = CkWallTimer();
-  bool unreported = false, printed = false;
+  bool printed = false;
   for (auto& w : H.waiting)
   {
-    if (w.second.warned) continue;
-    if (now - w.second.since < _migrationHoldWarnSeconds)
-    {
-      unreported = true;
+    if (w.second.warned < 0 ? now - w.second.since < _migrationHoldWarnSeconds
+                            : now - w.second.warned < kHoldWarnEvery)
       continue;
-    }
-    w.second.warned = true;
+    w.second.warned = now;
     H.warnings++;
     printed = true;
     CkLocRec* rec = w.first;
@@ -2853,13 +2852,13 @@ static void holdPoll(void*, double)
              rec->migrationHolds, rec->migrationHolds == 1 ? "" : "s", kinds[0] ? kinds : "unknown");
   }
   if (printed) fflush(stdout);
-  if (unreported) holdPollAfter();
+  if (!H.waiting.empty()) holdPollAfter();
 }
 
 static void holdWaitBegins(CkLocRec* rec)
 {
   MigrationHoldPe& H = *CkpvAccess(_migrationHoldPe);
-  H.waiting[rec] = MigrationHoldPe::Wait{CkWallTimer(), false};
+  H.waiting[rec] = MigrationHoldPe::Wait{CkWallTimer(), -1};
   if (!H.pollOn) holdPollAfter();
 }
 
