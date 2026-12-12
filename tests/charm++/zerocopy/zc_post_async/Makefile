@@ -1,6 +1,10 @@
 DIRS = \
   post_and_match \
   bcast_subset_async \
+  bcast_sdag_post \
+  bcast_partial_post \
+  bcast_one_elem \
+  bcast_secondary_destroy \
 
 TESTDIRS = $(DIRS)
 

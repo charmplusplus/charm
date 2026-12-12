@@ -1986,6 +1986,8 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
 
       for (int index = 0; index < numRdmaRecvParams; index++)
         str << "      if(ncpyPost[" << index << "].postAsync) numPostAsync++;\n";
+      str << "      if(numPostAsync > 0 && numPostAsync < " << numRdmaRecvParams << ")\n";
+      str << "        CkAbort(\"Partial async posting of buffers is currently not supported!\");\n";
 
       param->copyFromPostedPtrs(str, isSDAGGen);
       str << "      if(numPostAsync == 0) {\n";
@@ -2013,6 +2015,10 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
     genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
     if (param->hasRecvRdma() || param->hasDevice()) {
       str << "  }\n";
+      // The closure is released once, at the end of the wrapper, whichever
+      // branch ran; a when that buffers it takes its own reference.
+      if (needsClosure)
+        str << "  genClosure->deref();\n";
     }
   }
 }
@@ -2072,10 +2078,10 @@ void Entry::genRegularCall(XStr& str, const XStr& preCall, bool redn_wrapper, bo
           }
         }
         str << ");\n";
-        if (needsClosure) {
-          if(!isRdmaPost)
-            str << "  genClosure->deref();\n";
-        }
+        // A wrapper with zero-copy parameters releases the closure at its
+        // end (see genCall).
+        if (needsClosure && !isRdmaPost && !param->hasRecvRdma() && !param->hasDevice())
+          str << "  genClosure->deref();\n";
       } else {
         str << "(";
         param->unmarshall(str, false, true, isRdmaPost);

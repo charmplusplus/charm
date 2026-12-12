@@ -877,8 +877,9 @@ void CkDeliverMessageReadonly(int epIdx,const void *msg,void *obj)
 #endif
 }
 
-// A zero-copy receive message (P2P_RECV, BCAST_RECV or BCAST_RECV_DONE) is freed
-// by the zero-copy code, never by its delivery.
+// A zero-copy receive message (P2P_RECV, BCAST_RECV or BCAST_RECV_DONE) for a
+// nokeep entry, as the generated zero-copy wrappers are, is freed by the
+// zero-copy code, never by its delivery (_invokeEntryNoTrace).
 static inline bool _isZcRecvMsg(const envelope *env)
 {
   const int t = CMI_ZC_MSGTYPE(env);
@@ -889,7 +890,12 @@ static inline void _invokeEntryNoTrace(int epIdx,envelope *env,void *obj)
 {
   void *msg = EnvToUsr(env);
   _SET_USED(env, 0);
-  if(_isZcRecvMsg(env))
+  // Only a nokeep entry (the generated zero-copy wrappers) gets the message
+  // without taking it. Any other entry takes the message itself: for a
+  // read-only delivery it would get a copy and the original would never be
+  // freed, as with CkArray::sendNoKeepBroadcast forwarding a zero-copy
+  // broadcast.
+  if(_isZcRecvMsg(env) && _entryTable[epIdx]->noKeep)
     CkDeliverMessageReadonly(epIdx,msg,obj);
   else
     CkDeliverMessageFree(epIdx,msg,obj);
@@ -1352,7 +1358,9 @@ static inline void _processDeleteVidMsg(CkCoreState *ck,envelope *env)
  is freed, counted as processed, and NULL is returned; this includes any message
  whose group dependency was destroyed. So every message passed in must have
  been counted with _qd->create(). A zero-copy receive message is counted but
- not freed, as in delivery. See doc/internals/array-send-order.md.
+ not freed, as in delivery to a nokeep entry; this includes one for an entry
+ that is not nokeep (a [threaded] one), which delivery would hand over to the
+ entry. See doc/internals/array-send-order.md.
 */
 static inline IrrGroup *_lookupGroupAndBufferIfNotThere(CkCoreState *ck, envelope *env, const CkGroupID &groupID)
 {

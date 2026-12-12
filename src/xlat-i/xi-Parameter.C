@@ -737,6 +737,9 @@ void Parameter::extractPostedPtrs(XStr& str, bool isSDAGGen, bool isPrimary, boo
         else
           str << "impl_num_rdma_fields, ";
         str << count++ << ");\n";
+        // An SDAG when body reads the pointer from the closure.
+        if(isSDAGGen)
+          str << "      genClosure->ncpyBuffer_" << name << ".ptr = ncpyBuffer_" << name << "_ptr;\n";
       }
     } else if(devicePath) {
       str << "      deviceBuffer_" << name << "_ptr = ";
@@ -784,7 +787,7 @@ void Parameter::copyFromPostedPtrs(XStr& str, bool isSDAGGen, bool device, int &
          str << " sizeof(" << dt << ") * genClosure->"<< arrLen << ")\n";
       else
         str << " sizeof(" << dt << ") * "<< arrLen << ".t)\n";
-      str << "          CkAbort(\"Size of the posted buffer > Size of the source buffer \");\n";
+      str << "          CkAbort(\"Posted buffer for " << name << " is larger than the buffer the first receiver of the broadcast posted\");\n";
 
       str << "        if(ncpyBuffer_" << name << "_ptr == nullptr)\n";
       str << "          CkAbort(\"Post Entry Method either doesn't call CkMatchBuffer or doesn't post the buffer by initializing the reference to the pointer for " << name << "\");\n";
@@ -797,6 +800,9 @@ void Parameter::copyFromPostedPtrs(XStr& str, bool isSDAGGen, bool device, int &
         str << " sizeof(" << dt << ") * genClosure->"<< arrLen << ");\n";
       else
         str << " sizeof(" << dt << ") * "<< arrLen << ".t);\n";
+      // An SDAG when body reads the pointer from the closure.
+      if(isSDAGGen)
+        str << "        genClosure->ncpyBuffer_" << name << ".ptr = ncpyBuffer_" << name << "_ptr;\n";
       str << "        ncpyPost[" << count << "].ncpyEmInfo->counter++;\n";
       str << "        setPosted(tagArray, env, myIndex, ";
 
