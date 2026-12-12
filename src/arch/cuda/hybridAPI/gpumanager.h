@@ -97,10 +97,13 @@ struct hapi_ipc_device_info {
 };
 
 #ifdef HAPI_TRACE
-#define QUEUE_SIZE_INIT 128
 extern "C" int traceRegisterUserEvent(const char* x, int e);
 extern "C" void traceUserBracketEvent(int e, double beginT, double endT);
+#endif
 
+// The tracing data is declared whether or not HAPI_TRACE is defined, here and
+// in hapiWorkRequest, so that every includer sees one layout.
+#define QUEUE_SIZE_INIT 128
 typedef struct gpuEventTimer {
   int stage;
   double cmi_start_time;
@@ -108,7 +111,6 @@ typedef struct gpuEventTimer {
   int event_type;
   const char* trace_name;
 } gpuEventTimer;
-#endif
 
 // Event stages used for profiling.
 enum WorkRequestStage{
@@ -154,10 +156,8 @@ struct GPUManager {
   int data_setup_idx_;
   int data_cleanup_idx_;
 
-#ifdef HAPI_TRACE
   gpuEventTimer gpu_events_[QUEUE_SIZE_INIT * 3];
   std::atomic<int> time_idx_;
-#endif
 
 #ifdef HAPI_INSTRUMENT_WRS
   std::vector<std::vector<std::vector<hapiRequestTimeInfo>>> avg_times_;
@@ -356,9 +356,7 @@ struct GPUManager {
     device_mapping_lock = CmiCreateLock();
 #endif
 
-#ifdef HAPI_TRACE
     time_idx_ = 0;
-#endif
 
     // Number of PEs mapped to each device
     pes_per_device = -1;
