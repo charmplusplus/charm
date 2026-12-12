@@ -971,7 +971,7 @@ void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, int arrayInd
     up|source;
 
     if((size_t)arrSizes[i] > source.cnt)
-      CkAbort("CkPostBuffer: posted buffer of %zu bytes is larger than the %zu-byte source (operation %d); the posted size must be <= the source size",
+      CkAbort("CkPostBuffer: posted buffer of %zu bytes is larger than the %zu bytes available (operation %d): the source's size, or in a broadcast the size the first receiver posted; the posted size must not be larger",
               (size_t)arrSizes[i], source.cnt, i);
 
 #if CMK_USE_CMA && CMK_REG_REQUIRED
@@ -986,6 +986,8 @@ void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, int arrayInd
 
     //Update the CkRdmaWrapper pointer of the new message
     source.ptr = arrPtrs[i];
+    // Later readers (other elements, child nodes) get at most what was posted
+    source.cnt = arrSizes[i];
 
     source.isRegistered = dest.isRegistered;
 
@@ -2547,7 +2549,7 @@ int CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
       if(i == destIndex) {
 
         if((size_t)destSize > source.cnt)
-          CkAbort("CkPostBuffer: posted buffer of %zu bytes is larger than the %zu-byte source (tag %zu); the posted size must be <= the source size",
+          CkAbort("CkPostBuffer: posted buffer of %zu bytes is larger than the %zu bytes available (tag %zu): the source's size, or in a broadcast the size the first receiver posted; the posted size must not be larger",
                   (size_t)destSize, source.cnt, post.tag);
 
 #if CMK_USE_CMA && CMK_REG_REQUIRED
@@ -2562,6 +2564,8 @@ int CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
 
         //Update the CkRdmaWrapper pointer of the new message
         source.ptr = destBuffer;
+        // Later readers (other elements, child nodes) get at most what was posted
+        source.cnt = destSize;
 
         source.isRegistered = dest.isRegistered;
 
@@ -2651,7 +2655,7 @@ int CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
     // The node-level receive already completed, so the source size is the one
     // recorded in the post structure rather than one unpacked from the message.
     if((size_t)destSize > post.srcSize)
-      CkAbort("CkPostBuffer: posted buffer of %zu bytes is larger than the %zu-byte source (tag %zu); the posted size must be <= the source size",
+      CkAbort("CkPostBuffer: posted buffer of %zu bytes is larger than the %zu bytes the first receiver of the broadcast posted (tag %zu); the posted size must not be larger",
               (size_t)destSize, post.srcSize, post.tag);
 
     // Only the posted size is copied (destSize <= srcSize, checked above), as
