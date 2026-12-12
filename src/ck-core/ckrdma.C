@@ -2246,9 +2246,11 @@ void CkPostNodeBufferInternal(void *destBuffer, size_t destSize, int tag) {
 
     CkNcpyBufferPost post = iter->second;
 
+    // By key: the inline delivery may insert into the table, and a rehash
+    // invalidates iter.
     if(CkPerformRget(post, destBuffer, destSize)) {
       CmiLock(CksvAccess(_nodeZCPostReqLock));
-      CksvAccess(ncpyPostedReqNodeMap).erase(iter);
+      CksvAccess(ncpyPostedReqNodeMap).erase(tag);
       CmiUnlock(CksvAccess(_nodeZCPostReqLock));
     }
   }
@@ -2312,9 +2314,11 @@ void CkMatchNodeBuffer(CkNcpyBufferPost *post, int index, int tag) {
     CkPostedBuffer *buff = &(iter->second);
     post[index].tag = tag;
 
+    // By key: the inline delivery may insert into the table, and a rehash
+    // invalidates iter.
     if(CkPerformRget((post[index]), buff->buffer, buff->bufferSize)) {
       CmiLock(CksvAccess(_nodeZCBufferReqLock));
-      CksvAccess(ncpyPostedBufferNodeMap).erase(iter);
+      CksvAccess(ncpyPostedBufferNodeMap).erase(tag);
       CmiUnlock(CksvAccess(_nodeZCBufferReqLock));
     }
   }
