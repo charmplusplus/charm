@@ -174,6 +174,7 @@ Chare::~Chare() {
   // A ckDestroyLater message still on its way finds nothing to destroy.
   if (CkpvInitialized(_ckDestroyLaterPending) && !CkpvAccess(_ckDestroyLaterPending).empty())
     CkpvAccess(_ckDestroyLaterPending).erase(this);
+  CkPostObjectGone(this);  // a post transfer in flight aborts; its posts and waiting messages go
 
 #ifndef CMK_CHARE_USE_PTR
 /*
@@ -318,8 +319,12 @@ void IrrGroup::ckJustMigrated(void)
 {
 }
 
-void IrrGroup::CkAddThreadListeners(CthThread tid, void *msg) {
-  /* FIXME: **CW** not entirely sure what we should do here yet */
+// Nodegroups and the runtime's groups (Group overrides this with the same
+// calls): the listener puts the branch back on the running-object stack of the
+// PE where its thread resumes, so CkPostBuffer works after a suspend.
+void IrrGroup::CkAddThreadListeners(CthThread th, void *msg) {
+  Chare::CkAddThreadListeners(th, msg);
+  CthSetThreadID(th, thisgroup.idx, 0, 0);
 }
 
 void Group::CkAddThreadListeners(CthThread th, void *msg) {
