@@ -110,6 +110,19 @@ on the sending side and forwards the payload inline as
 `CMK_ZC_SEND_DONE_MSG`, so the receive path above is not taken on it; the
 rule is kept for layers that forward the broadcast down a spanning tree.)
 
+For a `nocopypost` broadcast the PE counts its elements before the first
+element's post entry method runs (`CkRdmaAsyncPostPreprocess`, called by the
+generated wrapper), and the count decides which receiver sends
+`CMK_ZC_BCAST_RECV_ALL_DONE_MSG`; so the manual forbids destroying an
+element, or migrating one onto or off a PE, while such a broadcast is in
+progress. Two departures are handled. A secondary may destroy itself in its
+own regular entry method for the broadcast, which can run inline during the
+forwarding: the first element decides whether it is the only element before
+it forwards. With one PE per process, a first element may be left alone on
+its PE by another element's departure during its transfer:
+`handleArrayMsgOnChildPostCompletionForRecvBcast` also reads the current
+count.
+
 ## Order
 
 The epochs also order broadcasts. A PE processes broadcasts in whatever order

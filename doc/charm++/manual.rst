@@ -6599,6 +6599,10 @@ point to point operations and only collection-wide broadcast operations like bro
 across an entire chare array or group or nodegroup. It is yet to be supported for
 section broadcasts. Additionally, there is also no support for migration of chares that have
 pending RDMA transfer requests.
+A ``nocopypost`` broadcast to a chare array is in progress from the broadcast call until every
+element's regular entry method for it has run. During that period no element of the array may be
+destroyed, migrate off a PE, or migrate onto one; otherwise the broadcast may not complete. An
+element may destroy itself in its own regular entry method for that broadcast.
 
 
 Using Zerocopy Post API in iterative applications
