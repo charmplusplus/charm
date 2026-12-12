@@ -6,7 +6,7 @@
 // transfer's bookkeeping (NcpyEmInfo, with its tag array and peer counter) when
 // it delivers the regular entry method.
 //
-// Usage: ./bcast_one_elem [rounds] (default 400 per receiver)
+// Usage: ./bcast_one_elem [rounds] (default 1650 per receiver)
 //
 // Main measures the growth of the process's malloc usage (CmiMemoryUsage) over
 // the rounds after kWarmRounds, for each receiver in turn, and aborts if
@@ -32,6 +32,7 @@
 
 static const int kSize = 256;
 static const int kWarmRounds = 50;
+static const int kCleaningPeriod = 32;  // broadcasts per cleaning pass under +bcastEpochBits 8
 static const CmiUInt8 kLeakBytes = 32;
 
 static int value(int round, int i) { return round * 3 + i; }
@@ -62,8 +63,13 @@ class Main : public CBase_Main {
 
 public:
   Main(CkArgMsg *m) {
-    rounds = m->argc > 1 ? atoi(m->argv[1]) : 400;
-    if (rounds <= kWarmRounds) rounds = kWarmRounds + 1;
+    // The measured window, rounds - kWarmRounds, is a whole number of cleaning
+    // periods, and long: one-time allocations during it spread over its rounds.
+    rounds = m->argc > 1 ? atoi(m->argv[1]) : kWarmRounds + 1600;
+    {
+      int periods = (rounds - kWarmRounds + kCleaningPeriod - 1) / kCleaningPeriod;
+      rounds = kWarmRounds + (periods < 1 ? 1 : periods) * kCleaningPeriod;
+    }
     delete m;
     mainProxy = thisProxy;
     src.resize(kSize);
