@@ -375,7 +375,7 @@ public:
     if (start_idx == num_readers)
     {
       int tag = CkNewPostTag();
-      CkPostBuffer(info.data, bytes, tag);
+      CkPostBuffer(info.data, bytes, tag, this);  // for this ReadAssembler, which matches it
       CProxy_BufferChares(_session.sessionID)[start_idx - 1].sendData(
           read_tag, tag, read_offset, bytes, thisProxy, CkMyPe());
       return;
@@ -417,7 +417,7 @@ public:
       }
       // do the CkPost call
       int tag = CkNewPostTag();
-      CkPostBuffer(info.data + data_idx, data_len, tag);
+      CkPostBuffer(info.data + data_idx, data_len, tag, this);
       CProxy_BufferChares(_session.sessionID)[i].sendData(
           read_tag, tag, read_offset, read_bytes, thisProxy, CkMyPe());
     }

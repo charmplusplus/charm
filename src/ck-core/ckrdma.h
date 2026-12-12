@@ -12,6 +12,8 @@
 #include <type_traits>
 #include <vector>
 
+class Chare;
+
 /*********************************** Zerocopy Direct API
  * **********************************/
 
@@ -130,6 +132,8 @@ struct NcpyEmInfo{
 
   NcpyBcastRecvPeerAckInfo *peerAckInfo;
 
+  // Post API: the object the message is delivered to; its tags are keyed by it
+  Chare *recvObj;
 };
 
 // Class to represent an Zerocopy buffer
@@ -247,7 +251,12 @@ static inline CkNcpyBuffer CkSendBuffer(const void *ptr_, unsigned short int reg
 
 void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *postStructs, CmiUInt8 arrayIndex, void *ackInfo);
 
-void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post);
+// The first delivery of a point-to-point post message to recvObj.
+void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post, Chare *recvObj);
+// The regular entry method of a post message is being delivered: its transfer is over.
+void CkRdmaPostDelivered(envelope *env);
+// The post API's per-PE state and options, at startup.
+void CkRdmaPostInit(char **argv);
 
 // This structure is used to store the buffer information specific to each buffer being sent
 // using the Zerocopy Entry Method API. A variable of the structure stores the information associated
@@ -653,7 +662,7 @@ void setPostStruct(CkNcpyBufferPost *ncpyPost, int index, CkNcpyBuffer &buffObj,
 
 void initPostStruct(CkNcpyBufferPost *ncpyPost, int index);
 
-void CkPostBufferInternal(void *destBuffer, size_t destSize, int tag);
+void CkPostBufferInternal(void *destBuffer, size_t destSize, int tag, Chare *obj = nullptr);
 void CkPostNodeBufferInternal(void *destBuffer, size_t destSize, int tag);
 
 namespace sizeofutils {
@@ -676,6 +685,83 @@ void CkPostBuffer(T *buffer, size_t size, int tag) {
   void *destBuffer = (void *)buffer;
   CkPostBufferInternal(destBuffer, destSize, tag);
 }
+
+// The same for the messages of obj, for a library that posts for its own
+// object from a call another object makes (CkIO's ReadAssembler).
+template <typename T>
+void CkPostBuffer(T *buffer, size_t size, int tag, Chare *obj) {
+  int destSize = (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
+  CkPostBufferInternal((void *)buffer, destSize, tag, obj);
+}
+
+class CkLocRec;
+class CkMigratable;
+// Post API rules at a migration and a destruction (ckrdma.C, Post rules;
+// doc/internals/zerocopy-post.md). A point-to-point post transfer holds its
+// element's migration from its start to its regular entry method.
+// Generated post entry code, before the post entry method: true if obj's
+// migration is pending; the message is kept and delivered again after it.
+bool CkRdmaPostHeldBack(envelope *env, Chare *obj);
+// emigrate, after ckAboutToMigrate: a transfer started since aborts; el's
+// unmatched posts are dropped, its point-to-point matches waiting for a buffer
+// go in the migration message (a broadcast one aborts), and messages kept back
+// for it are sent after it.
+void CkPostPackElement(CkMigratable *el);
+// pupElementsFor at a migration: el's waiting matches, which wait again at
+// the new PE.
+void CkPostPupElement(PUP::er &p, CkMigratable *el);
+// _migrateResumeHandler: rec's deferred migration is no longer pending and
+// its elements stayed: messages kept back are delivered here.
+void CkPostMigrationResumed(CkLocRec *rec);
+// ArrayElement::ckDestroy: aborts on a transfer in flight unless the whole
+// array is destroyed or the runtime deletes every object (CkPostQuietScope);
+// under CkPostRemovalScope the message names the in-memory checkpoint rollback.
+void CkPostElementDestroyed(CkMigratable *el, bool wholeArray);
+// ~ArrayElement, while el's record is linked: its started transfers end and
+// release their holds (bound elements keep the record); messages kept for it
+// are dropped.
+void CkPostElementGone(CkMigratable *el);
+// ~CkLocRec: checks, in builds with error checking, that nothing of the post
+// API refers to rec.
+void CkPostRecGone(CkLocRec *rec);
+// ~Chare: aborts if a transfer to obj is in flight (a chare or group branch
+// deleted by ckDestroy or delete) unless the runtime deletes it; obj's posts
+// and waiting messages are dropped.
+void CkPostObjectGone(Chare *obj);
+// While one exists on a PE, the runtime deletes every object (CkDeleteChares):
+// transfers in flight do not abort.
+struct CkPostQuietScope {
+  CkPostQuietScope();
+  ~CkPostQuietScope();
+};
+// While one exists on a PE, the runtime removes the array elements
+// (flushLocalRecs, for an in-memory checkpoint rollback): a transfer in flight
+// aborts, naming that combination, which is not supported.
+struct CkPostRemovalScope {
+  CkPostRemovalScope();
+  ~CkPostRemovalScope();
+};
+
+// This PE's post API counts, for tests.
+struct CkPostCounts {
+  long long holds = 0;              // transfers that held their element's migration
+  long long releases = 0;           // holds released
+  long long releasesDeferred = 0;   // released while a migration of the element waited
+  long long heldBack = 0;           // messages kept while their element's migration was pending
+  long long heldBackHere = 0;       // delivered again here: the element stayed
+  long long heldBackForwarded = 0;  // sent after the element at its pack
+  long long carriedOut = 0;         // messages whose waiting match went with the element
+  long long carriedIn = 0;          // such matches waiting again at the new PE
+  long long waitWarnings = 0;       // warnings printed for messages waiting for a buffer
+  long long holdWarnings = 0;       // warnings for a migration that waited long for a transfer
+  long long partialWaitWarnings = 0;  // the other warning, printed instead for a message with a transfer
+                                      // started while its element's migration is pending
+};
+CkPostCounts CkPostCountsForTest();
+// Tests: while on, this PE keeps each point-to-point post completion instead of
+// enqueueing it; off enqueues the kept ones. CkPostTestParked: how many are kept.
+void CkPostTestParkCompletions(bool on);
+int CkPostTestParked();
 
 template <typename T>
 void CkPostNodeBuffer(T *buffer, size_t size, int tag) {

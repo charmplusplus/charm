@@ -453,6 +453,11 @@ void CkPersistentPupElement(PUP::er& p, CkMigratable* elt);
 // a saved pair, not a stack per thread: a [threaded] method that suspends
 // inside one may see another set and restored around the suspension, which is
 // harmless where the scope's element is the running object itself.
+// For the post API (ckrdma.C): the object a call is made for, or null; and a
+// description of an object for messages.
+Chare* CkPostCurrentObject();
+const char* CkDescribeObject(Chare* obj, char* buf, size_t n);
+
 struct CkPersistentScope {
   explicit CkPersistentScope(Chare* el);
   ~CkPersistentScope();

@@ -1005,6 +1005,16 @@ and no handle has been detached. A cause that arises in `ckAboutToMigrate`
 (a transfer issued or a round fired there) is after the check and still
 aborts at the pack (`region_errors action_pending`, `inflight`).
 
+The zero-copy post API holds every migration of an element through the same
+`CkLocRec::noteMigrationHold` and `noteMigrationRelease`, from the start of
+each post message's first transfer to the element until its regular entry method
+(zerocopy-post.md, Migration). It is not a step hold (no `stepHeld` entry, no
+cause, no step-hold warning, no count for quiescence detection, since the
+transfer itself is counted until its regular entry method releases the hold),
+and the location record resumes the migration once both kinds are released.
+A post transfer that starts in `ckAboutToMigrate` aborts at the pack, as a
+cause that arises there does here.
+
 The deferred migration goes through the same path as a device channel's: the
 ordered move stays recorded (`isLBOrderedMigrate`, `lbOrderedTo`), so step
 1's `migratesAtSyncStep` holds again at the resume; the element, still
@@ -1335,7 +1345,7 @@ from a checkpoint is marked `restored`, and every call on it aborts.
 | an origin's access update detaching its old handle (`takeAccess`) | nothing: `CmiDetachTarget` with no callback; Converse counts its notice | |
 | a step hold (`raiseStepHold`) | 1 | 1 in `dropStepHold`, at its release or where the element goes |
 | a count request and its reply (`requestCounts`) | as a detach and its reply: an array message, or a Converse control message | the same |
-| the resume message of a deferred migration (`MigrateResumeMsg`, after the last migration hold, `CkChannel`'s or a step hold, is released) | 1 when `noteMigrationRelease` posts it | 1 in `_migrateResumeHandler`, also when the element is gone |
+| the resume message of a deferred migration (`MigrateResumeMsg`, after the last migration hold, `CkChannel`'s, a step hold or a post transfer's, is released) | 1 when `noteMigrationRelease` posts it | 1 in `_migrateResumeHandler`, also when the element is gone |
 | a destroy waiting for reported transfers to land (`landWaitPoll`) | counted by the destroy's own 1 | |
 | transfers and rounds | by Converse through `CmiRegionSetQdHook(qdHook)`, installed in `CkPersistentInit` before any contribution | the same |
 | a round's action message | Charm++'s own accounting of the send, inline or queued | the same |
@@ -1582,8 +1592,8 @@ and under 13 ns between processes on Anvil.
   report (`CkLocRec::reportHeldArrival`, `CkHeldArrival::report`, also in
   `~CkLocRec`); the blocking join (`CkMigratable::lbJoinWaited`,
   `ckmigratable.h`);
-  `CkPersistentRecGone` in `~CkLocRec`; the migration hold that `CkChannel`
-  and the step holds use (`noteMigrationHold`, `noteMigrationRelease`,
+  `CkPersistentRecGone` in `~CkLocRec`; the migration hold that `CkChannel`,
+  the step holds and the post API use (`noteMigrationHold`, `noteMigrationRelease`,
   `MigrateResumeMsg`, counted for quiescence detection); `CkLocMgr::homeNoteDeath`, which calls
   `CkArray::abortDeletedHeld` (`ckarray.C`) for the messages held for an id
   the home now knows dead.

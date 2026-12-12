@@ -491,6 +491,7 @@ void ArrayElement::ckDestroy(void)
 {
   CK_ARRAYLISTENER_LOOP(thisArray->listeners, l->ckElementDied(this));
   if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDeleted(this);
+  CkPostElementDestroyed(this, thisArray->isDestroying);  // a post transfer in flight aborts
   thisArray->deleteElt(CkMigratable::ckGetID());
 }
 
@@ -505,6 +506,7 @@ ArrayElement::~ArrayElement()
   DEBC((AA "Removing %" PRIu64 " from PE level hashtable\n" AB, ckGetID().getID()));
   CkpvAccess(array_objs).erase(ckGetID().getID());
   if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDestroyed(this);
+  CkPostElementGone(this);  // its post transfers' holds of the record, which bound elements keep
   // To detect use-after-delete:
   thisArray = (CkArray*)(intptr_t)0xDEADa7a1;
 }
