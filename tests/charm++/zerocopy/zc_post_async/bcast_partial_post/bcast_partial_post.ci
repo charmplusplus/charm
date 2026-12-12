@@ -1,5 +1,6 @@
 mainmodule bcast_partial_post {
   readonly CProxy_Main mainProxy;
+  readonly int mode;
 
   mainchare Main {
     entry Main(CkArgMsg *m);

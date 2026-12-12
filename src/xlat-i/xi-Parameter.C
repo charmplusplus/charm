@@ -787,7 +787,7 @@ void Parameter::copyFromPostedPtrs(XStr& str, bool isSDAGGen, bool device, int &
          str << " sizeof(" << dt << ") * genClosure->"<< arrLen << ")\n";
       else
         str << " sizeof(" << dt << ") * "<< arrLen << ".t)\n";
-      str << "          CkAbort(\"Size of the posted buffer > Size of the source buffer \");\n";
+      str << "          CkAbort(\"Posted buffer for " << name << " is larger than the buffer the first receiver of the broadcast posted\");\n";
 
       str << "        if(ncpyBuffer_" << name << "_ptr == nullptr)\n";
       str << "          CkAbort(\"Post Entry Method either doesn't call CkMatchBuffer or doesn't post the buffer by initializing the reference to the pointer for " << name << "\");\n";

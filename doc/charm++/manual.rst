@@ -6476,6 +6476,9 @@ The first parameter is the destination buffer pointer where the user wants the s
 is the size of the destination buffer. This size must be smaller than or equal to the size of the source buffer; a larger posted
 size aborts the run. When it is smaller, only that many bytes are transferred, and the size argument of the regular entry method
 still carries the sender's size, so the receiver must use its own record of what it posted (see issue #3989).
+In a broadcast, one receiver on each PE or process receives the transfer and the others copy from its buffer, so a
+receiver that posts more than that first receiver posted also aborts the run. The program does not choose which receiver
+is first, so all receivers of one broadcast should post the same size.
 The third parameter is the same integer tag (``myTag`` in this case) that was used in the corresponding ``CkMatchBuffer``
 call inside the Post Entry Method.
 
