@@ -68,13 +68,19 @@
  *                        putting, and calls AtSync at once; as the owner's
  *                        count request reaches it, it gets the piece again
  *                        (a hook, CkPersistentCountRequestHookForTest), so a
- *                        get is in flight at the request every time: the
- *                        reply goes once the owner has applied the detach,
- *                        after the get's data is in place, so the owner is
- *                        not packed under it (checked with two processes
- *                        and +nordma, -deferred: one such reply per owner
- *                        migration; none in one process, where the get has
- *                        completed when CkGet returns). The element checks
+ *                        get is in flight at the request whenever the owner
+ *                        is in another process: the reply goes once the
+ *                        owner has applied the detach, after the get's data
+ *                        is in place, so the owner is not packed under it
+ *                        (checked with two processes and +nordma,
+ *                        -deferred: one such reply per request that met a
+ *                        get to another process, and at least one). A get
+ *                        from the owner's process has completed when CkGet
+ *                        returns, so its reply goes at once: always in one
+ *                        process, and with two when the origin migrated
+ *                        into the owner's process (its own step decision
+ *                        came first) before the request reached it. The
+ *                        element checks
  *                        the bytes in ResumeFromSync; the owner writes the
  *                        next round's bytes there
  *            -origins K  K pieces (1 or 2), the j-th filled by the element
@@ -107,6 +113,7 @@
  */
 #include "region_holds.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere
+#include <atomic>
 #include <cstring>
 #include <vector>
 
@@ -152,6 +159,13 @@ static void check(const char* b, size_t n, int p, int r, const char* what) {
 }
 
 static void requestHook(const CkObjId& origin, const CkObjId& owner);
+
+// halo -get: for each element, the round of its last AtSync in this process
+// (shared by the process's PEs). An owner stays on the PE of its AtSync until
+// its count replies are in, so at the request of round r it is in the
+// origin's process exactly when the entry here is r.
+static const int kMaxGetElts = 1024;
+static std::atomic<int> syncRoundHere[kMaxGetElts];
 
 static void watchdog(void*, double) {
   fflush(stdout);
@@ -200,6 +214,7 @@ public:
     delete m;
     const int P = CkNumPes();
     if (nElts <= 0) nElts = 2 * P < 4 ? 4 : 2 * P;
+    if (getMode && nElts > kMaxGetElts) CkAbort("region_holds: -get takes at most %d elements\n", kMaxGetElts);
     CkPrintf("region_holds: %s: %d elements, %d rounds, %d PEs, %d processes\n", modeNames[mode], nElts, rounds, P,
              CkNumNodes());
     mainProxy = thisProxy;
@@ -270,10 +285,15 @@ public:
       if (c[8] != want || c[9] != 0)
         CkAbort("region_holds: halo: %llu of %llu packs found what landed equal to what was reported, %llu more\n",
                 c[8], want, c[9]);
-      const unsigned long long wantDeferred = CkNumNodes() > 1 ? want : 0;
-      if (getMode && (deferred || CkNumNodes() == 1) && c[7] != wantDeferred)
-        CkAbort("region_holds: halo -get: %llu count replies waited for the get, expected %llu\n", c[7],
-                wantDeferred);
+      // -get: a request that found the hook's get to an owner in another
+      // process in flight (c[10]) waits for it; a get from the owner's process
+      // has completed when CkGet returns (the origin may have migrated into
+      // the owner's process before the request reached it)
+      if (getMode) CkPrintf("region_holds: halo -get: %llu count requests met a get in flight\n", c[10]);
+      if (getMode && (deferred || CkNumNodes() == 1) && c[7] != c[10])
+        CkAbort("region_holds: halo -get: %llu count replies waited for the get, expected %llu\n", c[7], c[10]);
+      if (getMode && deferred && CkNumNodes() > 1 && c[10] == 0)
+        CkAbort("region_holds: halo -get: no count request met a get in flight\n");
     }
     if (CkNumPes() > 1) {
       if (moves == 0) CkAbort("region_holds: %s: no element migrated\n", modeNames[mode]);
@@ -299,6 +319,7 @@ class Helper : public CBase_Helper {
 
 public:
   int resumedRound = 0;  // queued: an element of this PE resumed in this round
+  unsigned long long getsInFlight = 0;  // halo -get: requests here that met a get in flight
   Helper() {
     if (getMode) CkPersistentCountRequestHookForTest = requestHook;
   }
@@ -331,9 +352,9 @@ public:
   }
   void count() {
     const CkPersistentMigrationCounts& k = CkPersistentMigrationCountsHere();
-    unsigned long long v[10] = {k.holdTransfers, k.holdQueued,    k.holdPending,     k.holdsReleased,
+    unsigned long long v[11] = {k.holdTransfers, k.holdQueued,    k.holdPending,     k.holdsReleased,
                                 k.holdCounts,    k.countRequests, k.countsReported,  k.repliesDeferred,
-                                k.packsExact,    k.packsOver};
+                                k.packsExact,    k.packsOver,     getsInFlight};
     contribute(sizeof(v), v, CkReduction::sum_ulong_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
 };
@@ -533,6 +554,7 @@ public:
       CkPut(j == 0 ? t : t2, s.data(), bigBytes);
     }
     if (r == rounds && noCounter) cRound = r;  // nothing to wait for in the last round
+    if (getMode) syncRoundHere[thisIndex].store(r);
     if (r < rounds) AtSync();
     else maybeDone();
     if (r < rounds && blocksHere()) {
@@ -541,9 +563,12 @@ public:
       helpers[CkMyPe()].block(r, delayMs, &low);
     }
   }
-  // -get: a get in flight as the owner's count request reaches this element
-  void getAgain() {
-    if (round < rounds) CkGet(gbuf.data(), bigBytes, t);
+  // -get: a get in flight as the owner's count request reaches this element,
+  // unless the owner is in this process (syncRoundHere)
+  void getAgain(int owner) {
+    if (round >= rounds) return;
+    CkGet(gbuf.data(), bigBytes, t);
+    if (syncRoundHere[owner].load() != round) helpers.ckLocalBranch()->getsInFlight++;
   }
   void ResumeFromSync() override {
     resumed = round;
@@ -593,8 +618,9 @@ public:
 static void requestHook(const CkObjId& origin, const CkObjId& owner) {
   if (origin.kind != CkObjId::ArrayElement || origin.mgr != ((CkGroupID)hProxy.ckGetArrayID()).idx) return;
   const int i = ((const CkArrayIndex&)origin.idx).data()[0];
-  if (i == ((const CkArrayIndex&)owner.idx).data()[0]) return;  // the owner's own request
-  if (H* h = hProxy[i].ckLocal()) h->getAgain();
+  const int o = ((const CkArrayIndex&)owner.idx).data()[0];
+  if (i == o) return;  // the owner's own request
+  if (H* h = hProxy[i].ckLocal()) h->getAgain(o);
 }
 
 #include "region_holds.def.h"
