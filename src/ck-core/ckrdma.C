@@ -1686,13 +1686,17 @@ void handleArrayMsgOnChildPostCompletionForRecvBcast(envelope *env, NcpyEmInfo *
 
   CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_DONE_MSG;
   CkArray *mgr = getArrayMgrFromMsg(env);
-  // Decided from the count of other elements recorded when the transfer began,
-  // and before the deliveries below: a secondary can complete inline there
+  // Decided before the deliveries below: a secondary can complete inline there
   // (updatePeerCounter sends the final delivery and frees ncpyEmInfo) and then
-  // destroy itself, leaving this element alone.
+  // destroy itself, leaving this element alone. This element is the only one
+  // either if it was alone when the PE's count was recorded (in
+  // CkRdmaAsyncPostPreprocess, which the generated wrapper calls before this
+  // element's post entry method), or if it is alone now: an element that was
+  // here then may have been destroyed or migrated away since, and nothing
+  // removes it from the recorded count.
   NcpyBcastRecvPeerAckInfo *peerAckInfo = ncpyEmInfo ? ncpyEmInfo->peerAckInfo : nullptr;
-  const bool onlyElem = peerAckInfo ? (peerAckInfo->getNumElems() == 0 && peerAckInfo->getNumPeers() == 0)
-                                    : (mgr->getNumLocalElems() == 1);
+  const bool onlyElem = (peerAckInfo && peerAckInfo->getNumElems() == 0 && peerAckInfo->getNumPeers() == 0)
+                        || mgr->getNumLocalElems() == 1;
   mgr->forwardZCMsgToOtherElems(env);
 
 #if CMK_SMP
