@@ -2431,9 +2431,13 @@ void Entry::genDefs(XStr& str) {
     genCall(str, preCall, false, false);
     param->endUnmarshall(str);
     str << postCall;
-    if (isThreaded() && param->isMarshalled()) str << "  delete impl_msg_typed;\n";
-    else if (isThreaded() && isNoKeep() && !param->isVoid())
-      str << "  CkFreeMsg(impl_msg);\n";
+    // A nokeep thread releases the reference callThread took. CmiFree, not
+    // CkFreeMsg: when the thread ends without suspending, the runtime's own
+    // reference is still held, and CkFreeMsg's error check would take this
+    // free for the entry method freeing a message the runtime owns.
+    if (isThreaded() && isNoKeep() && !param->isVoid())
+      str << "  CmiFree(UsrToEnv(impl_msg));\n";
+    else if (isThreaded() && param->isMarshalled()) str << "  delete impl_msg_typed;\n";
   } else if (isWhenIdle()) {
     str << "  bool res = impl_obj->" << name << "();\n";
     str << "  if (res) CkCallWhenIdle(idx_" << epStr() << "(), impl_obj);\n";

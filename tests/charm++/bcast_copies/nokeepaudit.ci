@@ -14,7 +14,7 @@ mainmodule nokeepaudit {
     entry [reductiontarget] void stressDone(int bad, int migrations);
   };
 
-  // The same thirteen receivers on a group (one per PE) and on a 1D array
+  // The same fourteen receivers on a group (one per PE) and on a 1D array
   // (perPe elements per PE). Suffix NK = explicit [nokeep]; T = [threaded],
   // the only way to make a marshalled entry NOT nokeep (xi-Entry.C).
   // S = the thread suspends (CthYield) before touching its data, so the
@@ -27,6 +27,7 @@ mainmodule nokeepaudit {
     entry [threaded, nokeep] void marshTNK(int n, uint64_t data[n]);
     entry [threaded, nokeep] void marshTNKS(int n, uint64_t data[n]);
     entry [threaded, nokeep] void fixedTNKS(FixedMsg* m);
+    entry [threaded, nokeep] void fixedTNK(FixedMsg* m);
     entry void fixed(FixedMsg* m);
     entry [nokeep] void fixedNK(FixedMsg* m);
     entry void var(VarMsg* m);
@@ -43,6 +44,7 @@ mainmodule nokeepaudit {
     entry [threaded, nokeep] void marshTNK(int n, uint64_t data[n]);
     entry [threaded, nokeep] void marshTNKS(int n, uint64_t data[n]);
     entry [threaded, nokeep] void fixedTNKS(FixedMsg* m);
+    entry [threaded, nokeep] void fixedTNK(FixedMsg* m);
     entry void fixed(FixedMsg* m);
     entry [nokeep] void fixedNK(FixedMsg* m);
     entry void var(VarMsg* m);
