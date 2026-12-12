@@ -2260,9 +2260,7 @@ void CkMatchBuffer(CkNcpyBufferPost *post, int index, int tag) {
   CkPostedBuffer *b = posted.find(obj, tag);
 
   if(b == nullptr) { // no buffer: the match waits for one
-    const int type = info->recvObj->ckGetChareType();
-    const bool nodeGroup = type >= 0 && _chareTable[type]->chareType == TypeNodeGroup;
-    if(CkpvAccess(ncpyPostedReqMap).insert(obj, tag, CkPostWaiting{post[index], CkWallTimer(), 0, nodeGroup}) == nullptr) {
+    if(CkpvAccess(ncpyPostedReqMap).insert(obj, tag, CkPostWaiting{post[index], CkWallTimer(), 0}) == nullptr) {
       char d[160];
       CkAbort("CkMatchBuffer: a message to %s already waits for the buffer of tag %d; use another tag\n",
               postDescribe(info->recvObj, d, sizeof(d), (envelope *)info->msg), tag);
@@ -2700,15 +2698,19 @@ namespace {
 // A point-to-point post message, from its first wait for a buffer or the
 // start of its transfer until its regular entry method is delivered. Counted
 // as a migration in progress for a disk checkpoint (CkMigrationStarted).
+struct PostObj;
 struct PostMsg {
   Chare *obj;
   NcpyEmInfo *info;
   bool started;       // its transfer has started
   CkLocRec *rec;      // the record whose migration the transfer holds, or null
+  PostObj *po;        // obj's entry in PostPe::objs
+  size_t slot;        // this message's index in po->msgs
   double deferredSince = -1, warned = -1;  // postPoll: since when rec's migration waits for it
 };
 
-// An object's tracked messages, so that its own are found without a scan.
+// An object's tracked messages, so that its own are found without a scan. It
+// stays when its list empties, until the object is deleted (CkPostObjectGone).
 struct PostObj {
   int started = 0;  // of msgs, those whose transfer has started
   std::vector<envelope *> msgs;
@@ -2734,8 +2736,7 @@ struct PostPe {
   std::unordered_map<const Chare *, PostObj> objs;
   std::unordered_map<CkLocRec *, std::vector<PostHeldBack>> heldBack;
   std::unordered_map<const Chare *, std::vector<PostCarried>> carry;  // from the pack to the pup
-  int quiet = 0;              // CkPostQuietScope: the runtime deletes objects at the end; no abort
-  int removing = 0;           // CkPostRemovalScope: an in-memory checkpoint rollback removes elements
+  int removing = 0;           // CkPostRemovalScope: the runtime removes array elements (rollback)
   int held = 0;               // tracked messages whose transfer holds their record
   bool pollOn = false;
   double warnSeconds = 10;    // +zc_post_warn_seconds
@@ -2771,14 +2772,19 @@ void startPoll() {
   CcdCallFnAfter(postPoll, nullptr, std::min(1000.0, 500.0 * P.warnSeconds));
 }
 
+// The message's tracking, made at its first wait or transfer; m.po is its
+// object's entry (elements of an unordered_map keep their address).
 PostMsg &messageOf(NcpyEmInfo *info) {
   PostPe &P = ppe();
-  auto r = P.msgs.try_emplace((envelope *)info->msg, PostMsg{info->recvObj, info, false, nullptr});
+  auto r = P.msgs.try_emplace((envelope *)info->msg, PostMsg{info->recvObj, info, false, nullptr, nullptr, 0});
+  PostMsg &m = r.first->second;
   if (r.second) {
     CkMigrationStarted();
-    P.objs[info->recvObj].msgs.push_back((envelope *)info->msg);
+    m.po = &P.objs[info->recvObj];
+    m.slot = m.po->msgs.size();
+    m.po->msgs.push_back((envelope *)info->msg);
   }
-  return r.first->second;
+  return m;
 }
 
 // A transfer's hold of its record ends; the last release of a deferred
@@ -2796,21 +2802,16 @@ void releaseHold(CkLocRec *rec) {
 void messageEnds(std::unordered_map<envelope *, PostMsg>::iterator it) {
   PostPe &P = ppe();
   PostMsg m = it->second;
-  envelope *env = it->first;
   P.msgs.erase(it);
   CkMigrationFinished();
-  auto o = P.objs.find(m.obj);
-  if (o != P.objs.end()) {
-    std::vector<envelope *> &v = o->second.msgs;
-    for (size_t k = 0; k < v.size(); k++)
-      if (v[k] == env) {
-        v[k] = v.back();
-        v.pop_back();
-        break;
-      }
-    if (m.started) o->second.started--;
-    if (v.empty()) P.objs.erase(o);
+  // swap-remove from the object's list; the message moved into the slot learns it
+  std::vector<envelope *> &v = m.po->msgs;
+  if (m.slot + 1 != v.size()) {
+    v[m.slot] = v.back();
+    P.msgs.at(v[m.slot]).slot = m.slot;
   }
+  v.pop_back();
+  if (m.started) m.po->started--;
   if (m.rec != nullptr) releaseHold(m.rec);
 }
 
@@ -2874,7 +2875,7 @@ static void postTransferStarts(NcpyEmInfo *info) {
   if (m.started) return;
   m.started = true;
   PostPe &P = ppe();
-  P.objs[m.obj].started++;
+  m.po->started++;
   CkLocRec *rec = m.obj->getCkLocRec();
   if (rec == nullptr) return;
   m.rec = rec;
@@ -2968,8 +2969,10 @@ void CkPostPackElement(CkMigratable *el) {
       CkPackMessage(&c.env);  // its pointers into itself become offsets, as for a send
       P.counts.carriedOut++;
     }
-    std::vector<PostCarried> &out = P.carry[el];
-    out.insert(out.end(), carried.begin(), carried.end());
+    if (!carried.empty()) {
+      std::vector<PostCarried> &out = P.carry[el];
+      out.insert(out.end(), carried.begin(), carried.end());
+    }
   }
   // unmatched posts are dropped: the pack frees their buffers
   posted.eraseObj(el);
@@ -3050,13 +3053,18 @@ void CkPostMigrationResumed(CkLocRec *rec) {
 }
 
 void CkPostElementDestroyed(CkMigratable *el, bool wholeArray) {
-  if (wholeArray || ppe().quiet > 0 || !startedFor(el)) return;
+  if (!startedFor(el)) return;  // waiting and unstarted posts and matches are dropped quietly
   char b[200];
   if (ppe().removing > 0)  // a combination not supported: refused (feature-combination guideline G2)
-    CkAbort("In-memory checkpoint rollback with a zero-copy post transfer to %s in flight is not supported: the "
-            "rollback removes the element while the transfer may still write into its buffer. Use the disk "
-            "checkpoint (CkStartCheckpoint) with the zero-copy post API, or the zero-copy send API with the "
-            "in-memory checkpoint\n",
+    CkAbort("Removal of array elements (in-memory checkpoint rollback) with a zero-copy post transfer to %s in "
+            "flight is not supported: the removal deletes the element while the transfer may still write into "
+            "its buffer. Use the disk checkpoint (CkStartCheckpoint) with the zero-copy post API, or the "
+            "zero-copy send API with the in-memory checkpoint\n",
+            postDescribe(el, b, sizeof(b), nullptr));
+  if (wholeArray)
+    CkAbort("Destruction of the whole array of %s while the transfer of a zero-copy post message to that element "
+            "is in flight: the transfer may still write into the deleted element. Pause zero-copy messages to an "
+            "array's elements before destroying it\n",
             postDescribe(el, b, sizeof(b), nullptr));
   CkAbort("ckDestroy of %s while the transfer of a zero-copy post message to it is in flight. Pause zero-copy "
           "messages to an element before destroying it\n",
@@ -3067,8 +3075,9 @@ void CkPostElementGone(CkMigratable *el) {
   if (!postInitialized()) return;
   PostPe &P = ppe();
   // its started transfers end here and release their holds, since the record
-  // can stay for bound elements; the transfers complete into memory the
-  // element no longer uses (whole-array destruction, the runtime's deletions)
+  // can stay for bound elements. Every deletion with a transfer in flight
+  // aborts first (CkPostElementDestroyed, CkPostPackElement), so none is
+  // expected; a hold must still never outlive its element.
   if (startedFor(el))
     for (envelope *env : messagesOf(el)) {
       auto m = P.msgs.find(env);
@@ -3095,8 +3104,9 @@ void CkPostRecGone(CkLocRec *rec) {
   // a record dies after its last element's ~ArrayElement (CkPostElementGone)
   if (!postInitialized()) return;
   PostPe &P = ppe();
-  for (auto &kv : P.msgs)
-    if (kv.second.rec == rec) CkAbort("CkPostRecGone: a post transfer still holds a dying location record\n");
+  if (P.held > 0)
+    for (auto &kv : P.msgs)
+      if (kv.second.rec == rec) CkAbort("CkPostRecGone: a post transfer still holds a dying location record\n");
   if (P.heldBack.count(rec)) CkAbort("CkPostRecGone: post messages are still kept for a dying location record\n");
 #else
   (void)rec;
@@ -3107,17 +3117,20 @@ void CkPostObjectGone(Chare *obj) {
   if (!postInitialized()) return;
   PostPe &P = ppe();
   // an array element's started transfers ended in ~ArrayElement; any here are
-  // a chare's or a group branch's, deleted (ckDestroy or delete) with a
-  // transfer in flight, unless the runtime deletes it (Q58)
-  if (P.quiet == 0 && startedFor(obj)) {
+  // a chare's, deleted (ckDestroy or delete) with a transfer in flight (Q58).
+  // Groups and nodegroups live until exit (IrrGroup::ckDestroy aborts).
+  if (startedFor(obj)) {
     char b[200];
     const std::vector<envelope *> envs = messagesOf(obj);
     CkAbort("Deletion of %s (ckDestroy or delete) while the transfer of a zero-copy post message to it is in "
             "flight. Pause zero-copy messages to a chare before deleting it\n",
             postDescribe(obj, b, sizeof(b), envs.empty() ? nullptr : envs[0]));
   }
-  CkpvAccess(ncpyPostedBufferMap).eraseObj(obj);
-  CkpvAccess(ncpyPostedReqMap).eraseObj(obj);
+  ObjTagBufferMap &posted = CkpvAccess(ncpyPostedBufferMap);
+  ObjTagPostMap &waiting = CkpvAccess(ncpyPostedReqMap);
+  if (posted.byObj.empty() && waiting.byObj.empty() && P.objs.empty() && P.carry.empty()) return;
+  posted.eraseObj(obj);
+  waiting.eraseObj(obj);
   // a waiting message is freed; one whose transfer is in flight is left to complete
   for (envelope *env : messagesOf(obj)) {
     auto it = P.msgs.find(env);
@@ -3130,6 +3143,7 @@ void CkPostObjectGone(Chare *obj) {
       CmiFree(env);
     }
   }
+  P.objs.erase(obj);
   if (!P.carry.empty()) P.carry.erase(obj);
 }
 
@@ -3138,13 +3152,6 @@ CkPostRemovalScope::CkPostRemovalScope() {
 }
 CkPostRemovalScope::~CkPostRemovalScope() {
   if (postInitialized()) ppe().removing--;
-}
-
-CkPostQuietScope::CkPostQuietScope() {
-  if (postInitialized()) ppe().quiet++;
-}
-CkPostQuietScope::~CkPostQuietScope() {
-  if (postInitialized()) ppe().quiet--;
 }
 
 CkPostCounts CkPostCountsForTest() { return ppe().counts; }
@@ -3177,13 +3184,7 @@ void postPoll(void *, double) {
       const Chare *obj = (const Chare *)o.first;
       const char *ep = _entryTable[env->getEpIdx()]->name;  // its name, without the parameters
       const int epLen = strchr(ep, '(') != nullptr ? (int)(strchr(ep, '(') - ep) : (int)strlen(ep);
-      // a nodegroup branch may have been destroyed on another PE of the node
-      // (its entries here stay): it is named from the message, not read
-      if (w.nodeGroup)
-        snprintf(b, sizeof(b), "a branch of nodegroup %s on PE %d",
-                 _chareTable[_entryTable[env->getEpIdx()]->chareIdx]->name, CkMyPe());
-      else
-        postDescribe(obj, b, sizeof(b), env);
+      postDescribe(obj, b, sizeof(b), env);  // the object lives: nodegroups too, until exit
       // another buffer of the same message is being filled: the message holds
       // the element's migration until this one is posted too (Q74). rec is set
       // only for an array element, which is alive while its message is tracked.

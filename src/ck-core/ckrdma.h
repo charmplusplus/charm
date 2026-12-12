@@ -713,9 +713,9 @@ void CkPostPupElement(PUP::er &p, CkMigratable *el);
 // _migrateResumeHandler: rec's deferred migration is no longer pending and
 // its elements stayed: messages kept back are delivered here.
 void CkPostMigrationResumed(CkLocRec *rec);
-// ArrayElement::ckDestroy: aborts on a transfer in flight unless the whole
-// array is destroyed or the runtime deletes every object (CkPostQuietScope);
-// under CkPostRemovalScope the message names the in-memory checkpoint rollback.
+// ArrayElement::ckDestroy: aborts on a transfer in flight, with a message for
+// a whole-array destruction and one for CkPostRemovalScope (the in-memory
+// checkpoint rollback); waiting and unstarted posts are dropped quietly.
 void CkPostElementDestroyed(CkMigratable *el, bool wholeArray);
 // ~ArrayElement, while el's record is linked: its started transfers end and
 // release their holds (bound elements keep the record); messages kept for it
@@ -724,19 +724,12 @@ void CkPostElementGone(CkMigratable *el);
 // ~CkLocRec: checks, in builds with error checking, that nothing of the post
 // API refers to rec.
 void CkPostRecGone(CkLocRec *rec);
-// ~Chare: aborts if a transfer to obj is in flight (a chare or group branch
-// deleted by ckDestroy or delete) unless the runtime deletes it; obj's posts
-// and waiting messages are dropped.
+// ~Chare: aborts if a transfer to obj is in flight (a chare deleted by
+// ckDestroy or delete); obj's posts and waiting messages are dropped.
 void CkPostObjectGone(Chare *obj);
-// While one exists on a PE, the runtime deletes every object (CkDeleteChares):
-// transfers in flight do not abort.
-struct CkPostQuietScope {
-  CkPostQuietScope();
-  ~CkPostQuietScope();
-};
 // While one exists on a PE, the runtime removes the array elements
-// (flushLocalRecs, for an in-memory checkpoint rollback): a transfer in flight
-// aborts, naming that combination, which is not supported.
+// (flushLocalRecs: an in-memory checkpoint rollback, CkRemoveArrayElements): a
+// transfer in flight aborts, naming that combination, which is not supported.
 struct CkPostRemovalScope {
   CkPostRemovalScope();
   ~CkPostRemovalScope();

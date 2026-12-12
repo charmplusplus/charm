@@ -19,6 +19,7 @@ mainmodule zc_post_rules
     entry [reductiontarget] void pending(int n);
     entry [reductiontarget] void partnerHolds(int n);
     entry void notMigrated();
+    entry void destroyed();
     entry void roundDone();
     entry void counted(CkReductionMsg* m);
     entry void elemDone();

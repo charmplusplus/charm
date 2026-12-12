@@ -6621,10 +6621,11 @@ Migration and destruction of the receiving element follow these rules:
   buffer the element posts meanwhile for a message that was already waiting is filled on its present PE, and the
   migration waits for it too.
 - An element does not call AtSync() or migrateMe() while a message with several nocopypost buffers has some of
-  its buffers posted and others not. Between AtSync() and ResumeFromSync(), post either all of such a message's
-  buffers or none. A message whose first transfer has started holds the element's migration until all its
-  buffers are filled, so a buffer held back until after the migration (ckJustMigrated or ResumeFromSync) is
-  never posted. Such a message prints its own warning, naming the element and the entry method.
+  its buffers posted and others not. Between AtSync() and ResumeFromSync(), the buffers of one multi-buffer
+  message are all posted or none, whether or not the message has arrived. A message whose first transfer has
+  started holds the element's migration until all its buffers are filled, so a buffer held back until after the
+  migration (ckJustMigrated or ResumeFromSync) is never posted. Such a message prints its own warning, naming the
+  element and the entry method.
 - At a migration, the runtime drops the element's posted buffers that no message has matched, since the pack
   frees them. Post them again in ``ckJustMigrated``, with the element's new buffers. Post in ``ckJustMigrated``,
   not in ``ckAboutToMigrate``: a transfer that starts in ``ckAboutToMigrate`` aborts the run.
@@ -6633,9 +6634,11 @@ Migration and destruction of the receiving element follow these rules:
   ``ckJustMigrated`` with the same tag receives the data. A broadcast post message whose match waits when the
   element migrates aborts the run.
 - A ``ckDestroy`` of an array element, or a ``ckDestroy`` or ``delete this`` of a chare, with a transfer in
-  flight aborts the run. Destroying the whole array, and the end of the program, drop pending posts without a
+  flight aborts the run, and so does destroying the whole array with a transfer into one of its elements in
+  flight. Destroying the whole array, and the end of the program, drop waiting posts and matches without a
   warning.
-- The in-memory checkpoint is not supported with a transfer in flight: a rollback that finds one aborts the run.
+- The in-memory checkpoint is not supported with a transfer in flight: a rollback (the removal of the array
+  elements) that finds one aborts the run.
   Use the disk checkpoint with the post API.
 
 A disk checkpoint started while a message waits for its buffer or its transfer is in flight is written after
@@ -6655,9 +6658,9 @@ Supported:
 - ``+LBAsync``: the same (``hold_lb +LBAsync``).
 - MetaLB: the same, at the steps it balances (``hold_lb +MetaLB``).
 - disk checkpoint: written after waiting and in-flight messages complete (``ckpt``, ``ckpt_qd``).
-- destroying the whole array: its elements' holds are released (``whole_array``).
-- bound arrays: the hold is on the shared location record (``whole_array``); migrating the surviving array after
-  the other is destroyed crashes (charm#4460), outside the post API.
+- destroying the whole array with waiting or unstarted posts and matches: dropped quietly (``whole_array``).
+- bound arrays: the hold is on the shared location record; destroying one bound array leaves none there
+  (``whole_array``); migrating the surviving array afterwards crashes (charm#4460), outside the post API.
 
 Supported with a rule:
 
@@ -6668,6 +6671,7 @@ Supported with a rule:
 Refused (the run aborts with a message):
 
 - an in-memory checkpoint rollback with a transfer in flight (``rollback_remove``).
+- destroying the whole array with a transfer in flight (``whole_array_started``).
 - a transfer started in ``ckAboutToMigrate`` (``about_to_migrate``).
 - ``ckDestroy`` of an element, or ``ckDestroy`` or ``delete`` of a chare, with a transfer in flight
   (``destroy``, ``chare_destroy``, ``chare_delete_this``).

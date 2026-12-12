@@ -2482,7 +2482,6 @@ public:
 };
 
 void CkDeleteChares() {
-  CkPostQuietScope quiet;  // post transfers in flight do not abort the deletions
   int i;
   int numGroups = CkpvAccess(_groupIDTable)->size();
 
