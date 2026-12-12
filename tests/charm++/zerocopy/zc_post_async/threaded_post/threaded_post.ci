@@ -1,0 +1,52 @@
+mainmodule threaded_post {
+
+  readonly CProxy_Main mainProxy;
+  readonly int leakRounds;
+  readonly bool suspendInPost;
+  readonly int bcastCase;
+  readonly int segRounds;
+
+  initproc void recordSchedulerThread();
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void prepared();
+    entry void received();
+    entry void sample();
+  };
+
+  // One receiver of each kind: a singleton chare, a group, a nodegroup and an
+  // array. Each has a [threaded] entry method with a nocopypost parameter,
+  // whose regular entry method suspends in a [sync] call to ping.
+  chare Solo {
+    entry Solo();
+    entry void prepare(int round);
+    entry [threaded] void recv(int round, int check[2], nocopypost int data[n], int n) stacksize=32768;
+    entry void latePost();
+    entry [sync] void ping();
+  };
+
+  group Grp {
+    entry Grp();
+    entry void prepare(int round);
+    entry [threaded] void recv(int round, int check[2], nocopypost int data[n], int n) stacksize=32768;
+    entry void latePost();
+    entry [sync] void ping();
+  };
+
+  nodegroup NGrp {
+    entry NGrp();
+    entry void prepare(int round);
+    entry [threaded] void recv(int round, int check[2], nocopypost int data[n], int n) stacksize=32768;
+    entry void latePost();
+    entry [sync] void ping();
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void prepare(int round);
+    entry [threaded] void recv(int round, int check[2], nocopypost int data[n], int n) stacksize=32768;
+    entry void latePost();
+    entry [sync] void ping();
+  };
+};

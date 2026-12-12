@@ -150,6 +150,7 @@ class Entry : public Member {
 
   void genRegularCall(XStr& dest, const XStr& preCall, bool redn_wrapper = false,
                bool usesImplBuf = false, bool isRdmaPost = false);
+  void genPostCall(XStr& dest, const XStr& preCall, bool redn_wrapper, bool usesImplBuf);
 
   XStr epStr(bool isForRedn = false, bool templateCall = false);
   XStr epIdx(int fromProxy = 1, bool isForRedn = false);
@@ -205,6 +206,7 @@ class Entry : public Member {
   XStr syncPostCall(void);
   XStr marshallMsg(void);
   XStr callThread(const XStr& procName, int prependEntryName = 0, bool referenceNoKeep = true);
+  void genThreadedPostDispatch(XStr& str);
 
   // SDAG support
   std::list<CStateVar*> estateVars;

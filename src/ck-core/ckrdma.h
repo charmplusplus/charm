@@ -89,8 +89,10 @@ struct NcpyBcastRecvPeerAckInfo{
     int incNumElems(int r) {
         return numElems.fetch_add(r, std::memory_order_release);
     }
+    // acq_rel: the receiver that brings the count to zero frees what the
+    // others wrote
     int decNumElems() {
-         return numElems.fetch_sub(1, std::memory_order_release);
+         return numElems.fetch_sub(1, std::memory_order_acq_rel);
     }
 #else
     int getNumElems() const { return numElems; }
@@ -644,6 +646,24 @@ void updateTagArray(envelope *env, int localElems);
 void setPosted(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops, int opIndex);
 
 bool isUnposted(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops);
+
+// Set by the generated wrapper of a [threaded] entry around its post entry
+// method, which runs outside the entry's thread and must not suspend. With
+// error checking, a suspend of the thread that runs it aborts.
+#if CMK_ERROR_CHECKING
+struct CkThreadedPostScope {
+  CthThread prevThread;
+  int prevEp;
+  explicit CkThreadedPostScope(int ep);
+  ~CkThreadedPostScope();
+};
+void CkThreadedPostCheckSuspend();
+void CkThreadedPostCheckInit();
+#else
+struct CkThreadedPostScope {
+  explicit CkThreadedPostScope(int) {}
+};
+#endif
 
 void *extractStoredBuffer(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops, int opIndex);
 

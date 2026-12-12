@@ -1963,8 +1963,11 @@ void CkArray::forwardZCMsgToOtherElems(envelope* env)
 
   int len = localElemVec.size();
 
-  for (unsigned int i = 1; i < len; ++i)
-  {  // Send to all elements except the first element
+  // Send to all elements except the first, in reverse order: an element that
+  // destroys itself in its regular entry method (delivered inline here) is
+  // replaced in localElemVec by the last element, which has then been served.
+  for (int i = len - 1; i >= 1; --i)
+  {
     bool doFree = false;
     broadcaster->attemptDelivery((CkArrayMessage*)EnvToUsr(env), (ArrayElement*)localElemVec[i],
                          doFree);

@@ -240,6 +240,9 @@ struct CkChareThreadListener: public CkThreadListener {
 };
 
 static void CkChareThreadListener_suspend(CkThreadListener *l) {
+#if CMK_ERROR_CHECKING
+  CkThreadedPostCheckSuspend();
+#endif
   CkCallstackPop(((CkChareThreadListener *)l)->obj);
 }
 
@@ -837,10 +840,22 @@ void CkDeliverMessageFree(int epIdx,void *msg,void *obj)
     }
   }
 }
+// A zero-copy receive message (P2P_RECV, BCAST_RECV or BCAST_RECV_DONE) is
+// freed by the zero-copy code, never by its delivery: not by the runtime for a
+// nokeep entry (_invokeEntryNoTrace), as the generated zero-copy wrappers are,
+// and not by the generated wrapper of a [threaded] entry.
+static inline bool _isZcRecvMsg(const envelope *env)
+{
+  const int t = CMI_ZC_MSGTYPE(env);
+  return t == CMK_ZC_P2P_RECV_MSG || t == CMK_ZC_BCAST_RECV_MSG || t == CMK_ZC_BCAST_RECV_DONE_MSG;
+}
+
 void CkDeliverMessageReadonly(int epIdx,const void *msg,void *obj)
 {
   void *deliverMsg;
-  if (_entryTable[epIdx]->noKeep)
+  // A zero-copy receive message stays with the zero-copy code, which delivers
+  // it again; a [threaded] entry, not nokeep, gets it without a copy too.
+  if (_entryTable[epIdx]->noKeep || _isZcRecvMsg(UsrToEnv(msg)))
   { /* Deliver a read-only copy of the message */
     deliverMsg=(void *)msg;
   } else
@@ -877,19 +892,16 @@ void CkDeliverMessageReadonly(int epIdx,const void *msg,void *obj)
 #endif
 }
 
-// A zero-copy receive message (P2P_RECV, BCAST_RECV or BCAST_RECV_DONE) is freed
-// by the zero-copy code, never by its delivery.
-static inline bool _isZcRecvMsg(const envelope *env)
-{
-  const int t = CMI_ZC_MSGTYPE(env);
-  return t == CMK_ZC_P2P_RECV_MSG || t == CMK_ZC_BCAST_RECV_MSG || t == CMK_ZC_BCAST_RECV_DONE_MSG;
-}
-
 static inline void _invokeEntryNoTrace(int epIdx,envelope *env,void *obj)
 {
   void *msg = EnvToUsr(env);
   _SET_USED(env, 0);
-  if(_isZcRecvMsg(env))
+  // Only a nokeep entry (the generated zero-copy wrappers) gets the message
+  // without taking it. Any other entry gets the message itself: for a
+  // read-only delivery it would get a copy and the original would never be
+  // freed, as with CkArray::sendNoKeepBroadcast forwarding a zero-copy
+  // broadcast. A [threaded] zero-copy entry's wrapper does not free it.
+  if(_isZcRecvMsg(env) && _entryTable[epIdx]->noKeep)
     CkDeliverMessageReadonly(epIdx,msg,obj);
   else
     CkDeliverMessageFree(epIdx,msg,obj);
@@ -1352,7 +1364,9 @@ static inline void _processDeleteVidMsg(CkCoreState *ck,envelope *env)
  is freed, counted as processed, and NULL is returned; this includes any message
  whose group dependency was destroyed. So every message passed in must have
  been counted with _qd->create(). A zero-copy receive message is counted but
- not freed, as in delivery. See doc/internals/array-send-order.md.
+ not freed, as in delivery to a nokeep entry; this includes one for an entry
+ that is not nokeep (a [threaded] one), which delivery would hand over to the
+ entry. See doc/internals/array-send-order.md.
 */
 static inline IrrGroup *_lookupGroupAndBufferIfNotThere(CkCoreState *ck, envelope *env, const CkGroupID &groupID)
 {

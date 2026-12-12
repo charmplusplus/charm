@@ -6476,6 +6476,9 @@ The first parameter is the destination buffer pointer where the user wants the s
 is the size of the destination buffer. This size must be smaller than or equal to the size of the source buffer; a larger posted
 size aborts the run. When it is smaller, only that many bytes are transferred, and the size argument of the regular entry method
 still carries the sender's size, so the receiver must use its own record of what it posted (see issue #3989).
+In a broadcast, one receiver on each PE or process receives the transfer and the others copy from its buffer, so a
+receiver that posts more than that first receiver posted also aborts the run. The program does not choose which receiver
+is first, so all receivers of one broadcast should post the same size.
 The third parameter is the same integer tag (``myTag`` in this case) that was used in the corresponding ``CkMatchBuffer``
 call inside the Post Entry Method.
 
@@ -6557,6 +6560,24 @@ In the .C file, we define a post entry method and a regular entry method:
 It is important to note that the ``CkNcpyBufferPost`` array has as many elements as the
 number of ``nocopypost`` parameters in the entry method declaration in the .ci file. For
 n nocopypost parameters, the ``CkNcpyBufferPost`` array is indexed by 0 to n-1.
+
+An entry method with ``nocopypost`` parameters can be ``[threaded]``. Only its
+regular entry method runs in a thread of its own, and it may suspend there, for
+example in a ``[sync]`` call or a wait on a future. The post entry method runs
+without a thread, in the context that delivers the message, and must not
+suspend: a ``CthSuspend``, a ``[sync]`` call or a wait in it aborts the run in
+a build with error checking, with a message that names the entry method. As
+the post entry method only supplies the receiver's buffers, it has no reason to
+wait.
+
+A ``[threaded]`` entry method with ``nocopypost`` parameters takes point to
+point messages only. A broadcast to it, to a group, a nodegroup or a chare
+array, including sections, aborts the run at the sender's broadcast call, with
+a message that names the entry method, in every build. To broadcast
+such data to code that needs a thread, broadcast to a ``nocopypost`` entry
+method that is not ``[threaded]``, whose regular entry method calls a
+``[threaded]`` entry method, or broadcast the data as plain marshalled
+parameters.
 
 This API for point to point communication and broadcast is demonstrated in
 ``tests/charm++/zerocopy/zc_post_async``.
