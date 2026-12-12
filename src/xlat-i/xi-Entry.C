@@ -1986,6 +1986,8 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
 
       for (int index = 0; index < numRdmaRecvParams; index++)
         str << "      if(ncpyPost[" << index << "].postAsync) numPostAsync++;\n";
+      str << "      if(numPostAsync > 0 && numPostAsync < " << numRdmaRecvParams << ")\n";
+      str << "        CkAbort(\"Partial async posting of buffers is currently not supported!\");\n";
 
       param->copyFromPostedPtrs(str, isSDAGGen);
       str << "      if(numPostAsync == 0) {\n";

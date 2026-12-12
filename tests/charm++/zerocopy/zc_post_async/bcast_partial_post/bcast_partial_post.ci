@@ -1,0 +1,14 @@
+mainmodule bcast_partial_post {
+  readonly CProxy_Main mainProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry [reductiontarget] void done();
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void recv(nocopypost int a[n], nocopypost int b[n], int n);
+    entry void latePost();
+  };
+};
