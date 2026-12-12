@@ -6,17 +6,26 @@ mainmodule chare_post {
     entry void received(int which);
     entry void mainRecv(int which, nocopypost char d[n], int n);
     entry void mainRecvNocopy(int which, nocopy char d[n], int n);
+    entry void leakAck(int round);
   };
   chare Receiver {
     entry Receiver();
     entry void recv(int which, nocopypost char d[n], int n);
     entry void sdagRecv(int which, nocopypost char d[n], int n);
     entry void sendToMain();
+    entry void sdagLeak(int round, nocopypost char d[n], int n);
     entry void run() {
       for (k = 0; k < 2; k++) {
         when sdagRecv(int which, nocopypost char d[n], int n) serial {
           check(which, d, n);
           mainProxy.received(which);
+        }
+      }
+    };
+    entry void leakRun(int rounds) {
+      for (r = 0; r < rounds; r++) {
+        when sdagLeak(int round, nocopypost char d[n], int n) serial {
+          leakReceived(round, d, n, rounds);
         }
       }
     };
