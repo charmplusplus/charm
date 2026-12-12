@@ -298,6 +298,10 @@ progress. Each PE counts migrations started (`migrateMe`,
 `CkLocMgr::emigrate`) and finished (`ArrayElement::ckEmigrateCounted`,
 `CkLocMgr::immigrate`, or `processAfterActiveRgetsCompleted` once the
 element's zero-copy buffers are filled).
+A zero-copy post message counts too, from its first wait for a buffer or the
+start of its transfer until its regular entry method is delivered
+(zerocopy-post.md, Tracking a message), so the posted buffer is written with
+its data.
 `TCharm::migrateTo` (`AMPI_Migrate_to_pe`,
 `TCHARM_Migrate_to`) calls `migrateMe`. A program that sends
 `ckEmigrate` itself counts no start, so `ckEmigrate` counts no finish: a
@@ -312,5 +316,10 @@ element being packed. A finished total never exceeds the started total
 and every count of a round is taken after the round before ends, so when
 the started total of a round equals the finished total of the round
 before, nothing was in progress between them (the four-counter method).
+While the counts show migrations in progress, node 0 counts again after a
+delay that starts at 0.05 ms and doubles up to 100 ms, so that the counting
+leaves room for quiescence detection (a program may post the buffers its
+waiting post messages need from a `CkStartQD` callback; zerocopy-post.md,
+Checkpoint), and prints one line after 10 s.
 Quiescence detection would also work, but it would deliver the program's
 own `CkStartQD` callbacks at the checkpoint.

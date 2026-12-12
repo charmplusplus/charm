@@ -57,6 +57,9 @@ void CkRemoveArrayElements();
 void CkStartCheckpoint(const char* dirname, const CkCallback& cb,
                        bool requestStatus = false, int writersPerNode = 0);
 void CkRestartMain(const char* dirname, CkArgMsg* args);
+// On PE 0: how many times a disk checkpoint has counted migrations again
+// because some were in progress (tests).
+long long CkCheckpointMigrationWaits();
 // also used by the in-memory checkpoint, which does not need __FAULT__
 #if __FAULT__ || CMK_MEM_CHECKPOINT
 int  CkCountArrayElements();
