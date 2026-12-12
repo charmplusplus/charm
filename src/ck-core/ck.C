@@ -889,7 +889,12 @@ static inline void _invokeEntryNoTrace(int epIdx,envelope *env,void *obj)
 {
   void *msg = EnvToUsr(env);
   _SET_USED(env, 0);
-  if(_isZcRecvMsg(env))
+  // Only a nokeep entry (the generated zero-copy wrappers) gets the message
+  // without taking it. Any other entry takes the message itself: for a
+  // read-only delivery it would get a copy and the original would never be
+  // freed, as with CkArray::sendNoKeepBroadcast forwarding a zero-copy
+  // broadcast.
+  if(_isZcRecvMsg(env) && _entryTable[epIdx]->noKeep)
     CkDeliverMessageReadonly(epIdx,msg,obj);
   else
     CkDeliverMessageFree(epIdx,msg,obj);

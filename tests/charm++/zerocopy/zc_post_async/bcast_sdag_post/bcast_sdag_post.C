@@ -25,16 +25,22 @@
 //     beyond an INLINE round: LATE sends every secondary through the branch
 //     where its buffer is not posted yet;
 //   - a round to the when grows kLeakBytes or more per delivery beyond the
-//     same round to the twin, in either mode.
+//     same round to the twin, in either mode;
+//   - in a run with one process, a round of any phase grows kRoundLeakBytes or
+//     more. A leaked broadcast message (one per round) or closure (one per
+//     delivery) is over 250 bytes; measured growth is below 60 bytes a round
+//     up to 4 PEs.
 // Each delivery to the when makes a closure holding a reference to the
 // message, and must release it (charm#4462); the twin makes none.
 //
 // The array keeps each broadcast until a cleaning pass, normally once a
 // minute, in storage that doubles as it fills, so usage jumps unevenly from
 // round to round. The checks are made only under +bcastEpochBits (the Makefile
-// passes 8), which runs the pass every 32 broadcasts. Even then usage grows
-// by a fixed amount per broadcast, whatever the receiver; the comparisons
-// cancel it.
+// passes 8), which runs the pass every 32 broadcasts, and each measured window
+// is a whole number of those periods. The bound on a phase's own growth is
+// checked only with one process: with several, messages come from the comm
+// backend's memory pool (LCI), whose blocks the malloc-level probe does not
+// see, so a leaked message would not show there.
 
 #include <cstdlib>
 #include <cstring>
@@ -49,8 +55,10 @@
 static const int kElemsPerPe = 4;
 static const int kSize = 256;
 static const CmiUInt8 kLeakBytes = 32;
+static const double kRoundLeakBytes = 128;
 static const int kCheckRounds = 30;
-static const int kWarmRounds = 20;  // skipped at the start of each leak phase
+static const int kWarmRounds = 8;  // skipped at the start of each leak phase
+static const int kCleaningPeriod = 32;  // broadcasts per cleaning pass under +bcastEpochBits 8
 
 enum Mode { INLINE = 0, EARLY = 1, LATE = 2 };
 // Leak phases, in order: when INLINE, when LATE, twin INLINE, twin LATE.
@@ -75,7 +83,12 @@ class Main : public CBase_Main {
 public:
   Main(CkArgMsg *m) {
     leakRounds = m->argc > 1 ? atoi(m->argv[1]) : 200;
-    if (leakRounds != 0 && leakRounds <= kWarmRounds) leakRounds = kWarmRounds + 1;
+    // The measured window, leakRounds - kWarmRounds, is a whole number of
+    // cleaning periods.
+    if (leakRounds > 0) {
+      int periods = (leakRounds - kWarmRounds + kCleaningPeriod - 1) / kCleaningPeriod;
+      leakRounds = kWarmRounds + (periods < 1 ? 1 : periods) * kCleaningPeriod;
+    }
     numRounds = kCheckRounds + 4 * leakRounds;
     numSdagRounds = 0;
     for (int r = 0; r < numRounds; r++) numSdagRounds += toWhen(r);
@@ -139,6 +152,15 @@ public:
       CkAbort("bcast_sdag_post: a LATE round to the when grew memory %.1f bytes per secondary "
               "delivery more than an INLINE round; a closure or a message leaks",
               lateVsInline);
+    // One process only: see the comment at the top.
+    const bool checkAbsolute = check && CkNumNodes() == 1 &&
+                               (1 << (29 - _ckBcastEpochSpareBits)) == kCleaningPeriod;
+    static const char *phaseName[4] = {"when INLINE", "when LATE", "twin INLINE", "twin LATE"};
+    for (int p = 0; p < 4; p++)
+      if (checkAbsolute && perRound[p] >= kRoundLeakBytes)
+        CkAbort("bcast_sdag_post: a %s round grew memory %.1f bytes; a message or a closure "
+                "leaks",
+                phaseName[p], perRound[p]);
     for (int m = 0; m < 2; m++)
       if (check && whenVsTwin[m] >= kLeakBytes)
         CkAbort("bcast_sdag_post: a %s round to the when grew memory %.1f bytes per delivery "
