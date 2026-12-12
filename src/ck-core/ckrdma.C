@@ -2199,7 +2199,13 @@ void CkPostBufferInternal(void *destBuffer, size_t destSize, int tag, Chare *obj
 
   } else { // a message waits for this buffer: perform rget
 
+    // The entry names the element's own buffer before CkPerformRget: for a
+    // broadcast secondary it may deliver the regular entry method inline,
+    // whose extractStoredBuffer reads srcBuffer and erases the entry. The
+    // copy keeps the first element's buffer as the memcpy source.
     CkNcpyBufferPost post = w->post;
+    w->post.srcBuffer = destBuffer;
+    w->post.srcSize = destSize;
     postTransferStarts(post.ncpyEmInfo);
     if(CkPerformRget(post, destBuffer, destSize))  {
       waiting.erase(obj, tag);
