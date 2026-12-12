@@ -14219,8 +14219,8 @@ A program that keeps one of these open, for example a reduction round
 that needs a contribution an element makes only after the rescale, has
 every rescale point postponed until it ends. An array element whose
 migration has waited for its migration holds longer than
-``+migration_hold_warn_seconds`` (default 5) is reported once, with its
-index and the kinds of hold.
+``+migration_hold_warn_seconds`` (default 5) is reported, with its index
+and the kinds of hold, and again every 10 s while it waits.
 
 Rules:
 

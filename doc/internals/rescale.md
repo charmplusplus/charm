@@ -49,7 +49,7 @@ The entries do not decide what happens to a message or an element: in a no-op re
 
 ### Warning: a migration that waits for its holds
 
-`CkLocRec::deferMigration` records the time a record's migration starts to wait for its holds, in a per-PE table (`MigrationHoldPe::waiting`, `cklocation.C`); `noteMigrationRelease`, when it posts the resume message, and `~CkLocRec` remove the record. While the table has a record that has not been reported, a Ccd timer (every half of the warning's time, at most every second) prints one line for each record that has waited `+migration_hold_warn_seconds` (default 5): the element (`Cell(3)`, from its first element's type and its index), the destination, the number of holds and their kinds, which `noteMigrationHold` keeps as bits (`holdKinds`) from the moment the count leaves 0. Each wait is reported once. The timer only prints. `CkMigrationHoldWarnings()` returns the PE's count of these lines, for tests.
+`CkLocRec::deferMigration` records the time a record's migration starts to wait for its holds, in a per-PE table (`MigrationHoldPe::waiting`, `cklocation.C`); `noteMigrationRelease`, when it posts the resume message, and `~CkLocRec` remove the record. While the table is not empty, a Ccd timer (every half of the warning's time, at most every second) prints a line for each record that has waited `+migration_hold_warn_seconds` (default 5), and again every 10 s while the wait lasts (`kHoldWarnEvery`): the element (`Cell(3)`, from its first element's type and its index), the destination, the time waited, the number of holds and their kinds, which `noteMigrationHold` keeps as bits (`holdKinds`) from the moment the count leaves 0. The timer only prints. `CkMigrationHoldWarnings()` returns the PE's count of these lines, for tests.
 
 The zero-copy post API's own line (`postPoll`, `ckrdma.C`, after `+zc_post_warn_seconds`, default 10, repeated every 60 s) stays: it names the entry method whose transfer is in flight and what the program should change.
 
@@ -98,12 +98,22 @@ Which message PE 0 handles first decides whether the hold is used. `CkRescaleOrd
 - `-exit` and `-exitthreaded`: exit requested in the entry method that ordered the rescale point (no hold);
 - `-exitheld` (1 and 2 processes): the exit request is held; an exit function checks it runs on pass 1;
 - `-withhold`, `-section`, `-migratemeearly` and `-hold` (1, 2 and 3 processes): entries 0, 2, 4 and 3 of Charm++'s check, each postponing rescale 1 on pass 0 (the test requires reconverse's warning naming the entry) and then carried out; `-migratemeearly` also checks that the Cell reached the PE its `migrateMe` asked for;
-- `-holdwarn` (2 processes, `+migration_hold_warn_seconds 1`): exactly one warning line about the Holder's held migration, ordered by the PEs' warning counts, not by a delay;
+- `-delaymsg` (2 and 3 processes, with the test hook below): entry 1, `reduction messages`, postpones rescale 1 with no round open on any PE, then the rescale is carried out;
+- `-holdwarn` (2 processes, `+migration_hold_warn_seconds 1`): exactly two warning lines about the Holder's held migration (after 1 s and after 11 s), the release ordered by the PEs' warning counts, not by a delay; the post API's own line appears at 10 s as well;
 - `-postpone` and `-postponeexit` (2 and 3 processes): a Converse reduction open at the rescale point postpones it on pass 0; then carried out, or the held exit released and run on pass 0. `-postponeexit` requires reconverse's postponement warning before the exit function's line, which fails if PE 0 does not hold the exit request;
 - `-raw -ckpt DIR` then `+restart DIR` (1 and 2 processes): a disk checkpoint after rescale 1, and a restart with `+rescalable` that carries out the remaining rescales;
 - expected aborts, message checked: `-orderinmain` (1 and 2 processes), `-pollnested` (1 and 2 processes; if the rescale point were carried out in the nested scheduler, `done` aborts with a FAIL text instead of the run waiting forever), more than one PE per process, ordering without `+rescalable`, and the startup refusal of `+randomized_msgq`.
 
-Not tested: entry 1 (`reduction messages`) alone. Its state is a manager message queued at a receiver whose own manager has not started the round, and the receiver handles nothing between the order and the vote; no message handshake keeps such a message queued until the vote, so a test of it would depend on timing. Also not tested: the handler's `_initdone` abort on a PE other than 0 (the order must overtake the readonly message between two processes, which no test arranges deterministically), and `CkRescaleOrderPoint`'s silent return after PE 0 has held an exit request (it needs a `done` that runs inline and orders again).
+### Test hook: a reduction message kept back
+
+Entry 1's state is a manager message that has been sent and not handled while no manager shows the round open, for example a partial result on its way to a parent that has no contribution of its own yet. The receiver handles nothing between the order and the vote, so no message handshake can keep a real message in that state until the vote. The test therefore uses a hook in `ckreduction.C` that is refused unless the run was started with `+ckreduction_test_delay_one`:
+
+- `CkReductionTestDelayNextUp()` arms the PE: the next partial result a `CkReductionMgr` on it sends to its parent (`finishReduction`) is counted as sent and kept, with its destination, instead of being sent;
+- `CkReductionTestReleaseDelayed()` sends it.
+
+`-delaymsg` arms the hook on the last PE in the entry method in which the only element of a one-element array (the Holder) contributes. That PE finishes its part of the round and keeps its result back, no other PE has started the round, and the vote sees one manager message sent and not handled. After the postponement the test releases the message from an entry method on that PE. Charm++ programs do not call the hook; it is not in the manual.
+
+Not tested: the handler's `_initdone` abort on a PE other than 0 (the order must overtake the readonly message between two processes, which no test arranges deterministically), and `CkRescaleOrderPoint`'s silent return after PE 0 has held an exit request (it needs a `done` that runs inline and orders again).
 
 Without the option the test checks the two refusals of such a build. The `reconverse-linux-x86_64-shrinkexpand` CI job builds with the option and runs the whole `TEST_DIRS` list, this test included.
 
