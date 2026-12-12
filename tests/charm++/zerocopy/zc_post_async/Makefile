@@ -3,6 +3,7 @@ DIRS = \
   bcast_subset_async \
   bcast_sdag_post \
   bcast_partial_post \
+  bcast_one_elem \
 
 TESTDIRS = $(DIRS)
 
