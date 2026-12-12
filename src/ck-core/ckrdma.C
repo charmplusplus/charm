@@ -1031,16 +1031,17 @@ void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, int arrayInd
       case CkNcpyMode::MEMCPY:  // Invoke the bcast Ack Handler after 'numops' memcpy operations are complete
                                 CkAssert(source.refAckInfo != NULL);
                                 CkRdmaEMBcastAckHandler((void *)source.refAckInfo);
-                                handleMsgOnChildPostCompletionForRecvBcast(env, nullptr);
+                                handleMsgOnChildPostCompletionForRecvBcast(env, ncpyEmInfo);
                                 break;
 
       case CkNcpyMode::CMA   :  // Invoke the Ack handler on the parent node to signal completion
                                 sendAckMsgToParent(env);
                                 if(t->child_count == 0) {
-                                  handleMsgOnChildPostCompletionForRecvBcast(env, nullptr);
+                                  handleMsgOnChildPostCompletionForRecvBcast(env, ncpyEmInfo);
                                 } else {
                                   // Allocate a structure NcpyBcastInterimAckInfo to maintain state for ack handling
                                   NcpyBcastInterimAckInfo *bcastAckInfo = allocateInterimNodeAckObj(env, NULL, CkMyPe());
+                                  bcastAckInfo->ncpyEmInfo = ncpyEmInfo;
                                   handleMsgOnInterimPostCompletionForRecvBcast(env, bcastAckInfo, CkMyPe());
                                 }
                                 break;
