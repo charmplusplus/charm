@@ -26,8 +26,8 @@ bool CkRescalable();
 // PE 0 after PE 0's survivor pass with CK_RESCALE_CARRIED_OUT; or every PE
 // returns to its scheduler and done is sent with CK_RESCALE_POSTPONED. done
 // may not be delivered when an exit follows, since the exit discards it.
-// This version runs no check of Charm++'s own state: call it when no message,
-// reduction round or migration is in progress, for example at quiescence.
+// The rescale point is postponed while a reduction round, a section
+// reduction, a migration or a migration hold is in progress (_ckRescaleInit).
 // Aborts off PE 0, before startup has finished, in a run that cannot rescale
 // and while a rescale point is ordered. Does nothing once PE 0 has started
 // the exit or held an exit request. The manual, section "No-restart
@@ -35,6 +35,9 @@ bool CkRescalable();
 void CkRescaleOrderPoint(const CkCallback &done);
 
 // Runtime internals, called from init.C.
+// First pass of _initCharm: registers Charm++'s check of the rescale point
+// in a run started with +rescalable.
+void _ckRescaleInit();
 extern int _ckRescalePointHandlerIdx;
 void _ckRescalePointHandler(void *msg);
 // PE 0: a rescale point is ordered and has not been carried out or postponed.

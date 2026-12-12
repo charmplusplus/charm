@@ -1516,6 +1516,7 @@ void _initCharm(int unused_argc, char **argv)
 	CkRdmaPostInit(argv);
 	CkpvInitialize(CkReductionCounts, _ckReductionCounts);
 	CkMigrationHoldInit(argv);
+	_ckRescaleInit();
 
 	_initChareTables();            // for checkpointable plain chares
 

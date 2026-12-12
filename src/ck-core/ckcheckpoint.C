@@ -46,6 +46,11 @@ static long long _checkpointMigrationWaits = 0;  // on PE 0 (CkCheckpointWriteMg
 long long CkCheckpointMigrationWaits() { return _checkpointMigrationWaits; }
 void CkMigrationStarted() { CkpvAccess(peMigrations).started++; }
 void CkMigrationFinished() { CkpvAccess(peMigrations).finished++; }
+void CkMigrationCounts(long long *started, long long *finished)
+{
+  *started = CkpvAccess(peMigrations).started;
+  *finished = CkpvAccess(peMigrations).finished;
+}
 
 struct GroupInfo
 {
