@@ -660,7 +660,12 @@ void *CkLocalChare(const CkChareID *pCid)
 #ifdef CMK_CHARE_USE_PTR
 		VidBlock *v=(VidBlock *)pCid->objPtr;
 #else
-		VidBlock *v=CkpvAccess(vidblocks)[(CmiIntPtr)pCid->objPtr];
+		// Out of range after a restart on a different PE count; empty if the
+		// chare was deleted.
+		CmiIntPtr idx = (CmiIntPtr)pCid->objPtr;
+		if (idx < 0 || (size_t)idx >= CkpvAccess(vidblocks).size()) return NULL;
+		VidBlock *v=CkpvAccess(vidblocks)[idx];
+		if (v == NULL) return NULL;
 #endif
 		return v->getLocalChareObj();
 	}
@@ -671,7 +676,11 @@ void *CkLocalChare(const CkChareID *pCid)
 #ifdef CMK_CHARE_USE_PTR
 		return pCid->objPtr;
 #else
-		return CkpvAccess(chare_objs)[(CmiIntPtr)pCid->objPtr];
+		// Out of range after a restart on a different PE count, which does
+		// not restore singleton chares.
+		CmiIntPtr idx = (CmiIntPtr)pCid->objPtr;
+		if (idx < 0 || (size_t)idx >= CkpvAccess(chare_objs).size()) return NULL;
+		return CkpvAccess(chare_objs)[idx];
 #endif
 	}
 }
@@ -1279,9 +1288,36 @@ static void _processNewVChareMsg(CkCoreState *ck,envelope *env)
 
 /************** Receive: Chares *************/
 
+#ifndef CMK_CHARE_USE_PTR
+// The entry that id names in a per-PE singleton chare table (chare_objs for a
+// chare's own id, kind "slot"; vidblocks for the virtual id ckNew returns,
+// kind "virtual id"), for a message to entry epIdx. Aborts if the entry is out of range (a restart
+// restores singleton chares and virtual ids only on the PE count of the
+// checkpoint, CkRestartMain) or empty (the chare was deleted).
+template <class T>
+static T *_singletonEntry(const std::vector<T *> &table, void *id, int epIdx,
+                          const char *kind)
+{
+  CmiIntPtr idx = (CmiIntPtr)id;
+  // A negative idx converts to a size_t past any table size.
+  if ((size_t)idx >= table.size())
+    CkAbort("Message to entry %s of singleton chare %s, %s %ld on PE %d, which "
+            "does not exist here (%zu entries): singleton chares are not restored "
+            "by a restart on a different number of PEs.\n",
+            _entryTable[epIdx]->name, _chareTable[_entryTable[epIdx]->chareIdx]->name,
+            kind, (long)idx, CkMyPe(), table.size());
+  if (table[idx] == NULL)
+    CkAbort("Message to entry %s of singleton chare %s, %s %ld on PE %d, which "
+            "no longer exists: it was deleted.\n",
+            _entryTable[epIdx]->name, _chareTable[_entryTable[epIdx]->chareIdx]->name,
+            kind, (long)idx, CkMyPe());
+  return table[idx];
+}
+#endif
+
 // The object on this PE that a chare message for entry epIdx is delivered
 // to; objPtr is the objPtr of its CkChareID (an index into chare_objs for a
-// plain chare unless CMK_CHARE_USE_PTR). NULL if the chare was deleted.
+// plain chare unless CMK_CHARE_USE_PTR). Aborts if there is no such object.
 static inline void *_localPlainChareObj(int epIdx, void *objPtr)
 {
   int chareIdx = _entryTable[epIdx]->chareIdx;
@@ -1300,7 +1336,7 @@ static inline void *_localPlainChareObj(int epIdx, void *objPtr)
   }
 #ifndef CMK_CHARE_USE_PTR
   if (_chareTable[chareIdx]->chareType == TypeChare)
-    return CkpvAccess(chare_objs)[(CmiIntPtr)objPtr];
+    return _singletonEntry(CkpvAccess(chare_objs), objPtr, epIdx, "slot");
 #endif
   return objPtr;
 }
@@ -1335,7 +1371,8 @@ static inline void _processForVidMsg(CkCoreState *ck,envelope *env)
 {
   ck->process(); // ck->process() updates mProcessed count used in QD
 #ifndef CMK_CHARE_USE_PTR
-  VidBlock *vptr = CkpvAccess(vidblocks)[(CmiIntPtr)env->getVidPtr()];
+  VidBlock *vptr = _singletonEntry(CkpvAccess(vidblocks), env->getVidPtr(),
+                                   env->getEpIdx(), "virtual id");
 #else
   VidBlock *vptr = (VidBlock *) env->getVidPtr();
   _CHECK_VALID(vptr, "ForVidMsg: Not a valid VIdPtr\n");
@@ -1994,7 +2031,8 @@ static inline int _prepareMsg(int eIdx,void *msg,const CkChareID *pCid)
     int pe = -(pCid->onPE+1);
     if(pe==CkMyPe()) {
 #ifndef CMK_CHARE_USE_PTR
-      VidBlock *vblk = CkpvAccess(vidblocks)[(CmiIntPtr)pCid->objPtr];
+      VidBlock *vblk = _singletonEntry(CkpvAccess(vidblocks), pCid->objPtr, eIdx,
+                                       "virtual id");
 #else
       VidBlock *vblk = (VidBlock *) pCid->objPtr;
 #endif
