@@ -6643,6 +6643,41 @@ the message's regular entry method has run. The checkpoint does not keep quiesce
 meanwhile, so the buffers may be posted from a ``CkStartQD`` callback. Posted buffers are not checkpointed:
 after a restart, post them again.
 
+Combination with other features
+'''''''''''''''''''''''''''''''
+
+For the point-to-point post API; the tests named are modes of ``tests/charm++/zerocopy/zc_post_rules``.
+
+Supported:
+
+- blocking ``AtSync()`` with a load balancer: transfers hold the migration (``hold_lb``).
+- ``migrateMe``: waits for transfers in flight (``hold_me``, ``held_back``, ``stay``, ``carry``, ``pair_pending``).
+- ``+LBAsync``: the same (``hold_lb +LBAsync``).
+- MetaLB: the same, at the steps it balances (``hold_lb +MetaLB``).
+- disk checkpoint: written after waiting and in-flight messages complete (``ckpt``, ``ckpt_qd``).
+- destroying the whole array: its elements' holds are released (``whole_array``).
+- bound arrays: the hold is on the shared location record (``whole_array``); migrating the surviving array after
+  the other is destroyed crashes (charm#4460), outside the post API.
+
+Supported with a rule:
+
+- messages with several buffers around ``AtSync()``: post all or none; warned, not checked (``partial``,
+  ``two_ops``).
+- rescale (shrink/expand): by mechanism, once rescale waits for migration holds; not tested yet.
+
+Refused (the run aborts with a message):
+
+- an in-memory checkpoint rollback with a transfer in flight (``rollback_remove``).
+- a transfer started in ``ckAboutToMigrate`` (``about_to_migrate``).
+- ``ckDestroy`` of an element, or ``ckDestroy`` or ``delete`` of a chare, with a transfer in flight
+  (``destroy``, ``chare_destroy``, ``chare_delete_this``).
+- the broadcast forms at a migration: a waiting broadcast match aborts (``bcast_carry``); otherwise unchanged.
+
+Not yet considered:
+
+- the node-level calls (``CkMatchNodeBuffer``, ``CkPostNodeBuffer``).
+- device post transfers, which take no migration hold (charm#4459).
+
 .. _callbacks:
 
 Callbacks

@@ -18,6 +18,8 @@ mainmodule zc_post_rules
     entry [reductiontarget] void ready();
     entry [reductiontarget] void pending(int n);
     entry [reductiontarget] void partnerHolds(int n);
+    entry void notMigrated();
+    entry void roundDone();
     entry void counted(CkReductionMsg* m);
     entry void elemDone();
     entry [reductiontarget] void done();
@@ -82,6 +84,7 @@ mainmodule zc_post_rules
     entry void recv2(int tagA, int tagB, int n, nocopypost char a[n], nocopypost char b[n]);
     entry void brecv(int tag, int n, nocopypost char data[n]);
     entry void go();
+    entry void nextRound();
     entry void probe();
     entry void check();
   };

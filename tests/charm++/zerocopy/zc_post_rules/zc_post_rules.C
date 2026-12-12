@@ -15,7 +15,12 @@
 //               element arrives at its new PE with its data. -near: the sender
 //               is on the element's PE and the migration goes half the PEs away
 //               (to the other process with two).
-// hold_lb:      the same with AtSync and RotateLB (also run with +LBAsync).
+// hold_lb:      the same with AtSync and RotateLB (also run with +LBAsync). Under
+//               +MetaLB, which balances only some steps, each round has its
+//               transfer in flight at AtSync; a round whose step migrates no
+//               element ends once the completions are released, and the next
+//               round starts, until a step migrates them (the elements report
+//               the load region_holds uses for MetaLB).
 // held_back:    as hold_me; while the migrations are pending a second message
 //               comes to each element. It is kept, sent after the element at its
 //               pack, and its post entry method runs at the new PE.
@@ -244,6 +249,9 @@ class Recv : public CBase_Recv
   std::map<int, std::vector<char>> bufs;  // by tag
   char* leaked = nullptr;  // whole_array: never freed, since its get may land after the array is gone
   int gotPe = -1, startPe = -1, postRuns = 0, received = 0;
+  int round = 0;             // hold_lb: the round of AtSync steps, and its tag
+  bool resumedHere = false;  // hold_lb: this round's step resumed without migrating it
+  int roundTag() const { return round == 0 ? 7 : 100 + round; }
 
   char* buffer(int tag)
   {
@@ -284,6 +292,7 @@ public:
     p | startPe;
     p | postRuns;
     p | received;
+    p | round;
   }
 
   // a fresh buffer for tag, which another object posts for this element
@@ -334,8 +343,8 @@ public:
           post(8, false);
           break;
         }
-        if (startKind == POST) post(7, false);
-        if (startKind == OBJ) probeProxy[CkMyPe()].postFor(thisIndex, 7);  // it then calls go
+        if (startKind == POST) post(tag, false);
+        if (startKind == OBJ) probeProxy[CkMyPe()].postFor(thisIndex, tag);  // it then calls go
         else thisProxy[thisIndex].go();
         break;
       case PAIR_PENDING:
@@ -375,6 +384,12 @@ public:
     received++;
     gotPe = CkMyPe();
     switch (mode) {
+      case HOLD_LB:
+        if (resumedHere) {  // a round without a migration has its data
+          resumedHere = false;
+          mainProxy.roundDone();
+        }
+        break;
       case HELD_BACK:
         if (tag == 8) {
           if (postRuns != 2) CkAbort("element %d: %d post entry method runs, expected 2\n", thisIndex, postRuns);
@@ -432,11 +447,26 @@ public:
   void go()
   {
     if (mode == HOLD_LB) {
+      if (_lb_args.metaLbOn()) setObjTime(round % 10 == 0 ? CkMyPe() : 32.0);  // as region_holds
       AtSync();
       return;
     }
     migrateMe(targetPe(CkMyPe()));
     if (mode == STAY) ReadyMigrate(false);  // the resumed migration leaves it here
+  }
+
+  // hold_lb under MetaLB: the step resumed without a migration; another round
+  void nextRound()
+  {
+    round++;
+    senderProxy[senderPe(CkMyPe())].send(thisIndex, roundTag(), fill(roundTag()));
+  }
+  void ResumeFromSync() override
+  {
+    if (mode == HOLD_LB && CkMyPe() == startPe) {  // not migrated at this step
+      resumedHere = true;
+      mainProxy.notMigrated();
+    }
   }
 
   // Main's poll: is this element's migration deferred?
@@ -450,7 +480,7 @@ public:
   {
     CBase_Recv::ckAboutToMigrate();
     if (mode == ABOUT_TO_MIGRATE) post(7, false);  // meets the waiting match: aborts at the pack
-    if ((mode == HOLD_ME || mode == HOLD_LB || mode == HOLD_WARN || mode == HELD_BACK) && received == 0)
+    if ((mode == HOLD_ME || mode == HOLD_LB || mode == HOLD_WARN || mode == HELD_BACK) && received <= round)
       CkAbort("element %d migrates before the transfer of its post message completed\n", thisIndex);
   }
 
@@ -462,8 +492,8 @@ public:
       case HOLD_ME:
       case HOLD_LB:
       case HOLD_WARN:
-        arrivedWith(1, "hold");
-        checkTag(7, "Recv after the migration");
+        arrivedWith(round + 1, "hold");
+        checkTag(roundTag(), "Recv after the migration");
         mainProxy.elemDone();
         break;
       case STAY:
@@ -535,8 +565,14 @@ class Main : public CBase_Main
 {
   int stage = 0, nElems = 0, nDone = 0;
   bool finalCount = false;
+  int rounds = 1, notMoved = 0, roundsDone = 0;  // hold_lb under MetaLB
+  bool roundReleased = false, pollOut = false;
 
-  void poll() { CcdCallFnAfter([](void*, double) { recvProxy.probe(); }, nullptr, 5); }
+  void poll()
+  {
+    pollOut = true;
+    CcdCallFnAfter([](void*, double) { recvProxy.probe(); }, nullptr, 5);
+  }
   void recount() { CcdCallFnAfter([](void*, double) { probeProxy.count(); }, nullptr, 5); }
 
   // the counts every passing mode must end with
@@ -545,7 +581,11 @@ class Main : public CBase_Main
     const long long N = nElems;
     for (int k = 0; k < NCOUNTS; k++) e[k] = 0;
     switch (mode) {
-      case HOLD_ME: case HOLD_LB: case TWO_OPS:
+      case HOLD_LB:  // a transfer per round; the last round's migration waited
+        e[HOLDS] = e[RELEASES] = N * rounds;
+        e[RELEASES_DEFERRED] = N;
+        break;
+      case HOLD_ME: case TWO_OPS:
         e[HOLDS] = e[RELEASES] = e[RELEASES_DEFERRED] = N;
         break;
       case PARTIAL:
@@ -637,6 +677,12 @@ public:
   // completions are kept on every PE (or the mode keeps none): start
   void parked()
   {
+    if (mode == HOLD_LB && rounds > 1) {  // completions kept again: the next round
+      roundReleased = false;
+      recvProxy.nextRound();
+      if (!pollOut) poll();
+      return;
+    }
     if (mode == NOOBJ) CcdCallFnAfter(noObjPost, nullptr, 10);
     else if (mode == CHARE_DESTROY || mode == CHARE_DELETE_THIS) CProxy_Victim::ckNew(0);
     else recvProxy.start();
@@ -646,6 +692,8 @@ public:
   // every element: its migration deferred (n == nElems), or not yet
   void pending(int n)
   {
+    pollOut = false;
+    if (roundReleased) return;  // hold_lb: this round's step migrated nothing; nextRound polls again
     if (n < nElems) {
       poll();
       return;
@@ -763,6 +811,22 @@ public:
       default:
         CkAbort("ready in mode %s\n", modeNames[mode]);
     }
+  }
+
+  // hold_lb under MetaLB: every element's step resumed without a migration
+  void notMigrated()
+  {
+    if (++notMoved < nElems) return;
+    notMoved = 0;
+    roundReleased = true;
+    probeProxy.park(false);
+  }
+  // every element of that round has its data: the next round, completions kept
+  void roundDone()
+  {
+    if (++roundsDone % nElems != 0) return;
+    rounds++;
+    probeProxy.park(true);
   }
 
   void partnerHolds(int n)
