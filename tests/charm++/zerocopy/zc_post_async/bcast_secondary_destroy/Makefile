@@ -12,7 +12,9 @@ bcast_secondary_destroy: bcast_secondary_destroy.C bcast_secondary_destroy.decl.
 
 # One PE, one process: the test needs both elements on the same PE.
 test: all
-	TESTRUN_PROCS=1 $(call run, +p1 ./bcast_secondary_destroy)
+	TESTRUN_PROCS=1 $(call run, +p1 ./bcast_secondary_destroy 2)
+	TESTRUN_PROCS=1 $(call run, +p1 ./bcast_secondary_destroy 3)
+	TESTRUN_PROCS=1 $(call run, +p1 ./bcast_secondary_destroy 5)
 
 testp: test
 

@@ -3,13 +3,13 @@ mainmodule bcast_secondary_destroy {
 
   mainchare Main {
     entry Main(CkArgMsg *m);
-    entry void received(int round);
+    entry void receivedFrom(int index);
     entry void checked();
   };
 
   array [1D] Elem {
     entry Elem();
     entry void recv(int round, nocopypost int data[n], int n);
-    entry void check(int round);
+    entry void check();
   };
 };
