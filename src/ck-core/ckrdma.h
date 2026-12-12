@@ -647,6 +647,24 @@ void setPosted(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, in
 
 bool isUnposted(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops);
 
+// Set by the generated wrapper of a [threaded] entry around its post entry
+// method, which runs outside the entry's thread and must not suspend. With
+// error checking, a suspend of the thread that runs it aborts.
+#if CMK_ERROR_CHECKING
+struct CkThreadedPostScope {
+  CthThread prevThread;
+  int prevEp;
+  explicit CkThreadedPostScope(int ep);
+  ~CkThreadedPostScope();
+};
+void CkThreadedPostCheckSuspend();
+void CkThreadedPostCheckInit();
+#else
+struct CkThreadedPostScope {
+  explicit CkThreadedPostScope(int) {}
+};
+#endif
+
 void *extractStoredBuffer(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops, int opIndex);
 
 int CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize);

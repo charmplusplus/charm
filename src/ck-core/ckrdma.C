@@ -2461,6 +2461,50 @@ void *extractStoredBuffer(std::vector<int> *tagArray, envelope *env, CmiUInt8 el
   return ptr;
 }
 
+#if CMK_ERROR_CHECKING
+// The thread running the post entry method of a [threaded] entry, and that
+// entry, while it runs (CkThreadedPostScope).
+CkpvStaticDeclare(CthThread, _threadedPostThread);
+CkpvStaticDeclare(int, _threadedPostEp);
+
+CkThreadedPostScope::CkThreadedPostScope(int ep)
+  : prevThread(CkpvAccess(_threadedPostThread)), prevEp(CkpvAccess(_threadedPostEp)) {
+  CkpvAccess(_threadedPostThread) = CthSelf();
+  CkpvAccess(_threadedPostEp) = ep;
+}
+
+CkThreadedPostScope::~CkThreadedPostScope() {
+  CkpvAccess(_threadedPostThread) = prevThread;
+  CkpvAccess(_threadedPostEp) = prevEp;
+}
+
+void CkThreadedPostCheckSuspend() {
+  if (CkpvAccess(_threadedPostThread) != CthSelf()) return;
+  const int ep = CkpvAccess(_threadedPostEp);
+  CkAbort("The post entry method of the [threaded] entry method %s::%s suspended (CthSuspend, "
+          "a [sync] call, or a wait on a future or a callback). A post entry method runs "
+          "without a thread of its own and must not suspend; only the regular entry method "
+          "runs in the entry's thread.",
+          _chareTable[_entryTable[ep]->chareIdx]->name, _entryTable[ep]->name);
+}
+
+static void _threadedPostMainSuspend(struct CthThreadListener *) {
+  CkThreadedPostCheckSuspend();
+}
+
+void CkThreadedPostCheckInit() {
+  CkpvInitialize(CthThread, _threadedPostThread);
+  CkpvAccess(_threadedPostThread) = nullptr;
+  CkpvInitialize(int, _threadedPostEp);
+  CkpvAccess(_threadedPostEp) = -1;
+  // The scheduler's own thread: the threads of [threaded] entry methods check
+  // in their own listener (CkChareThreadListener_suspend, ck.C).
+  auto *l = new CthThreadListener();
+  l->suspend = _threadedPostMainSuspend;
+  CthAddListener(CthSelf(), l);
+}
+#endif
+
 // Preprocess method executed for primary element (that performs the zcpy operation)
 void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post) {
 

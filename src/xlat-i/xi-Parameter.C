@@ -327,6 +327,17 @@ void ParamList::size(XStr& str)
     }
     else
     {
+      // A [threaded] entry with nocopypost parameters takes point-to-point
+      // messages only; a broadcast to it aborts at the sender.
+      if (!isP2P && hasRecvRdma() && entry->isThreaded())
+      {
+        str << "  CkAbort(\"A broadcast to the [threaded] entry method "
+            << container->baseName(0) << "::" << entry->name
+            << ", which has nocopypost parameters; such an entry method takes "
+               "point-to-point messages only. Broadcast to a nocopypost entry method "
+               "that is not [threaded] (its regular entry method may call a [threaded] "
+               "entry method), or broadcast the data as plain marshalled parameters.\");\n";
+      }
       str << "  int impl_num_rdma_fields = "
           << entry->numRdmaSendParams + entry->numRdmaRecvParams << ";\n";
       // Root node is pupped on the source as it is required for ZC Bcast when the source
