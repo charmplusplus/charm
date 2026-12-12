@@ -2360,8 +2360,14 @@ void updateTagArray(envelope *env, int localElems) {
 
 void updatePeerCounter(NcpyEmInfo *ncpyEmInfo) {
   NcpyBcastRecvPeerAckInfo *peerAckInfo = ncpyEmInfo->peerAckInfo;
+  // Read before the decrement: once the count reaches zero another PE may free
+  // peerAckInfo.
+  envelope *env = (envelope *)peerAckInfo->msg;
+  // CmiForwardMsgToPeers shares a nokeep group message with each peer PE by
+  // pointer, taking one reference per peer; the peer's read-only deliveries
+  // never release it, so the peer does here, once its element is done.
+  const bool dropPeerRef = env->getMsgtype() == ForBocMsg && CmiMsgIsNokeep(env);
   if(peerAckInfo->decNumElems() - 1 == 0 && peerAckInfo->getNumPeers() == 0) {
-    envelope *env = (envelope *)peerAckInfo->msg;
     CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_ALL_DONE_MSG;
     if(env->getMsgtype() == ArrayBcastFwdMsg) {
       QdCreate(1);
@@ -2372,6 +2378,8 @@ void updatePeerCounter(NcpyEmInfo *ncpyEmInfo) {
     }
     freeNcpyEmInfo(ncpyEmInfo);
   }
+  if(dropPeerRef)
+    CmiFree(env);
 }
 
 void setPosted(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops, int opIndex) {

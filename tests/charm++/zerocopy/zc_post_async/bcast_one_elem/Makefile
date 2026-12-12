@@ -15,6 +15,7 @@ bcast_one_elem: bcast_one_elem.C bcast_one_elem.decl.h bcast_one_elem.def.h
 test: all
 	$(call run, +p1 ./bcast_one_elem +bcastEpochBits 8)
 	$(call run, +p2 ./bcast_one_elem +bcastEpochBits 8)
+	$(call run, +p4 ./bcast_one_elem +bcastEpochBits 8)
 
 testp: all
 	$(call run, +p$(P) ./bcast_one_elem +bcastEpochBits 8)
