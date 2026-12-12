@@ -1,0 +1,88 @@
+mainmodule zc_post_rules
+{
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Recv recvProxy;
+  readonly CProxy_Partner partnerProxy;
+  readonly CProxy_Sender senderProxy;
+  readonly CProxy_Poster posterProxy;
+  readonly CProxy_Probe probeProxy;
+  readonly int mode;
+  readonly int startKind;
+  readonly bool nearSender;
+  readonly int bytes;
+
+  mainchare Main
+  {
+    entry Main(CkArgMsg* m);
+    entry [reductiontarget] void parked();
+    entry [reductiontarget] void ready();
+    entry [reductiontarget] void pending(int n);
+    entry [reductiontarget] void partnerHolds(int n);
+    entry void counted(CkReductionMsg* m);
+    entry void elemDone();
+    entry [reductiontarget] void done();
+    entry void waiting(int idx);
+    entry void received(int idx);
+    entry void quiet();
+    entry void chkptDone();
+    entry void finish();
+  };
+
+  group [migratable] PeZeroMap : CkArrayMap
+  {
+    entry PeZeroMap();
+  };
+
+  chare Victim
+  {
+    entry Victim();
+    entry void recv(int tag, int n, nocopypost char data[n]);
+    entry void destroy();
+  };
+
+  group [migratable] Sender
+  {
+    entry Sender();
+    entry void send(int to, int tag, char fill);
+    entry void send2(int to, int tagA, int tagB);
+    entry void sendBcast(int tag);
+    entry void sendPoster(int tag, char fill);
+    entry void sendVictim(CProxy_Victim v, int tag, char fill);
+  };
+
+  group [migratable] Poster
+  {
+    entry Poster();
+    entry void post(int tag);
+    entry void recv(int tag, int n, nocopypost char data[n]);
+  };
+
+  // test hooks on every PE: completions kept, counts, a post for an element
+  group [migratable] Probe
+  {
+    entry Probe();
+    entry void park(bool on);
+    entry void count();
+    entry void postFor(int idx, int tag);
+    entry void removeAll();
+  };
+
+  array[1D] Partner
+  {
+    entry Partner();
+    entry void holds();
+  };
+
+  array[1D] Recv
+  {
+    entry Recv();
+    entry void start();
+    entry void post(int tag);
+    entry void recv(int tag, int n, nocopypost char data[n]);
+    entry void recv2(int tagA, int tagB, int n, nocopypost char a[n], nocopypost char b[n]);
+    entry void brecv(int tag, int n, nocopypost char data[n]);
+    entry void go();
+    entry void probe();
+    entry void check();
+  };
+}
