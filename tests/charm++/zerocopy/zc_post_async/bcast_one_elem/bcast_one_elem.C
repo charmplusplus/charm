@@ -4,14 +4,18 @@
 // receiver (a group or a nodegroup in a process with one PE, an array with one
 // element on a PE that is alone in its process), the runtime must free the
 // transfer's bookkeeping (NcpyEmInfo, with its tag array and peer counter) when
-// it delivers the regular entry method; it leaked once per broadcast.
+// it delivers the regular entry method.
 //
 // Usage: ./bcast_one_elem [rounds] (default 400 per receiver)
 //
 // Main measures the growth of the process's malloc usage (CmiMemoryUsage) over
 // the rounds after kWarmRounds, for each receiver in turn, and aborts if
-//   - in a process with one PE, a broadcast to the group or the nodegroup grows
-//     kLeakBytes or more;
+//   - a broadcast to the group or the nodegroup grows kLeakBytes or more, in a
+//     run with one process or in a process with one PE. In a process with
+//     several PEs a group broadcast's message is shared by the PEs, one
+//     reference each, and each PE must release its reference. With several
+//     processes and several PEs each, messages come from the comm backend's
+//     memory pool (LCI), whose blocks the malloc-level probe does not see;
 //   - a broadcast to the one-per-PE array grows kLeakBytes or more beyond one to
 //     the two-per-PE array. With two elements the second one frees the
 //     bookkeeping, so growth common to both arrays cancels.
@@ -93,13 +97,12 @@ public:
     for (int t = 0; t < NUM_TARGETS; t++) CkPrintf(" %s %.1f,", targetName[t], perRound[t]);
     CkPrintf(" (%s%s)\n", probe,
              _ckBcastEpochSpareBits != 0 ? "" : "; not checked without +bcastEpochBits");
-    // The group and the nodegroup have one element per process only when a
-    // process has one PE.
-    if (CkMyNodeSize() == 1)
+    // See the comment at the top for when the absolute check applies.
+    if (CkNumNodes() == 1 || CkMyNodeSize() == 1)
       for (int t = GROUP; t <= NODEGROUP; t++)
         if (check && perRound[t] >= kLeakBytes)
           CkAbort("bcast_one_elem: memory grew %.1f bytes per broadcast to the %s; the "
-                  "transfer's bookkeeping leaks",
+                  "message or the transfer's bookkeeping leaks",
                   perRound[t], targetName[t]);
     const double arrayDiff = perRound[ARRAY1] - perRound[ARRAY2];
     if (check && arrayDiff >= kLeakBytes)
