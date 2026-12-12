@@ -313,6 +313,7 @@ void (*hapiQdProcess)(int) = NULL;
 
 // Declare GPU Manager as a process-shared object.
 CsvDeclare(GPUManager, gpu_manager);
+extern const size_t hapiGPUManagerSize = sizeof(GPUManager);
 
 CpvDeclare(int, my_device); // GPU device that this thread is mapped to
 CpvDeclare(int, my_device_id); // index to the deviceManager that stores info about the device
@@ -2046,12 +2047,8 @@ hapiWorkRequest::hapiWorkRequest() :
     grid_dim(0), block_dim(0), shared_mem(0), runKernel(NULL), state(0),
     user_data(NULL), free_user_data(false)
 {
-#ifdef HAPI_TRACE
   trace_name = "";
-#endif
-#ifdef HAPI_INSTRUMENT_WRS
   chare_index = -1;
-#endif
 
   // Use hapi per-thread default stream
   stream = hapiStreamPerThread;
@@ -2431,44 +2428,6 @@ static void ipcReportUnopened() {
         unopened, host_procs * (host_procs - 1),
         CmiPhysicalNodeID(CmiMyPe()));
   }
-}
-
-/******************** DEPRECATED ********************/
-// Need to be updated with the Tracing API.
-static inline void gpuEventStart(hapiWorkRequest* wr, int* index,
-                                 WorkRequestStage event, ProfilingStage stage) {
-#ifdef HAPI_TRACE
-  GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
-  gpuEventTimer* shared_gpu_events_ = csv_gpu_manager.gpu_events_;
-  int shared_time_idx_ = csv_gpu_manager.time_idx_++;
-  // shared_gpu_events_[shared_time_idx_].cmi_start_time = CmiWallTimer();
-  shared_gpu_events_[shared_time_idx_].event_type = event;
-  shared_gpu_events_[shared_time_idx_].trace_name = wr->trace_name;
-  *index = shared_time_idx_;
-  shared_gpu_events_[shared_time_idx_].stage = stage;
-#ifdef HAPI_DEBUG
-  CmiPrintf("[HAPI] start event %d of WR %s, profiling stage %d\n",
-         event, wr->trace_name, stage);
-#endif
-#endif // HAPI_TRACE
-}
-
-/******************** DEPRECATED ********************/
-// Need to be updated with the Tracing API.
-static inline void gpuEventEnd(int index) {
-#ifdef HAPI_TRACE
-  GPUManager& csv_gpu_manager = CsvAccess(gpu_manager);
-  // csv_gpu_manager.gpu_events_[index].cmi_end_time = CmiWallTimer();
-  traceUserBracketEvent(csv_gpu_manager.gpu_events_[index].stage,
-                        csv_gpu_manager.gpu_events_[index].cmi_start_time,
-                        csv_gpu_manager.gpu_events_[index].cmi_end_time);
-#ifdef HAPI_DEBUG
-  Cmiprintf("[HAPI] end event %d of WR %s, profiling stage %d\n",
-          csv_gpu_manager.gpu_events_[index].event_type,
-          csv_gpu_manager.gpu_events_[index].trace_name,
-          csv_gpu_manager.gpu_events_[index].stage);
-#endif
-#endif // HAPI_TRACE
 }
 
 static inline void hapiWorkRequestStartTime(hapiWorkRequest* wr) {
