@@ -535,6 +535,21 @@ Checkpoint and fault tolerance:
   loaded at another address aborts with a message instead of
   crashing (#4112).
 
+- Since 9.0.0-beta1: the first part of a shrink/expand that rescales a
+  running job without restarting its processes. A build with
+  --enable-shrinkexpand runs a program started with +rescalable (one
+  PE per process) through reconverse's rescale point, ordered on PE 0
+  with CkRescaleOrderPoint; every process then runs its
+  initialization again and keeps all Charm++ state. Only the no-op
+  rescale, in which every process stays, and no check of Charm++'s
+  own state yet: the program orders it at quiescence. Ordering it
+  before startup has finished, or reaching it in a scheduler nested
+  inside an entry method, aborts. An exit requested meanwhile waits
+  for the rescale point. New test rescale (also postponement, a disk
+  checkpoint and restart after a rescale, and the refusals), run by a
+  shrinkexpand CI job that also runs the whole tier with the option;
+  doc/internals/rescale.md.
+
 AMPI (Adaptive MPI):
 
 - AMPI and TCharm run on reconverse (#4051, #4064; reconverse #298):

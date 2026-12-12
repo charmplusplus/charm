@@ -14067,14 +14067,115 @@ subsequent production runs.
 Malleability: Shrink/Expand Number of Processors
 ------------------------------------------------
 
-This branch does not have shrink/expand yet. The version described in
-this section checkpoints the job, exits and restarts it at the new
-size through ``charmrun``; it is on the classic branch only (Charm++
-8.1), and it was removed from this branch with the classic machine
-layers. Configuring this branch with ``--enable-shrinkexpand`` (or
-``-DSHRINKEXPAND=ON``) stops with an error. A version that shrinks and
-expands a running job without a restart is being ported to reconverse,
-and this section will describe it when it lands.
+This branch is gaining a shrink/expand that rescales a running job
+without restarting its processes. This version carries out only the
+no-op rescale, in which every process and PE stays: every PE leaves its
+scheduler at a moment called the rescale point, and every process then
+runs Charm++'s initialization a second time, keeping all of its state
+(chares, array elements, groups, nodegroups, readonlies, messages in its
+queues). The version described in the second part of this section,
+which checkpoints the job, exits and restarts it at the new size
+through ``charmrun``, is on the classic branch only (Charm++ 8.1).
+
+No-restart rescale
+~~~~~~~~~~~~~~~~~~
+
+Build Charm++ with ``--enable-shrinkexpand`` and start the program with
+``+rescalable``, one PE per process:
+
+.. code-block:: bash
+
+   $ ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand
+   $ srun -n 4 ./app +pe 4 +rescalable
+
+Without ``+rescalable``, a program built this way runs as before, with
+several PEs per process if it asks for them. Because a rescalable run has
+one PE per process, messages between PEs of the same node go through the
+network backend, not through shared memory within a process.
+
+On PE 0, a program orders a rescale point with
+
+.. code-block:: c++
+
+   void CkRescaleOrderPoint(const CkCallback &done);
+
+``done`` receives a ``CkDataMsg`` holding an ``int``:
+``CK_RESCALE_CARRIED_OUT``, sent on PE 0 once PE 0 has run its second
+initialization (other processes may still be running theirs; messages to
+them wait in their queues), or ``CK_RESCALE_POSTPONED`` if the rescale
+point was postponed (a Converse reduction, ``CmiReduce``, was in
+progress), in which case every PE has gone back to its scheduler and
+nothing changed. When an exit follows the rescale point, ``done`` may
+not be delivered: the exit discards Charm++ messages that have not run.
+``CmiRescalePass()`` returns the number of rescales carried out so far
+in this run (it starts from 0 again in a run restarted from a disk
+checkpoint). ``CkRescalable()`` tells whether the run can rescale.
+
+Rules. This version does not check Charm++'s own state at the rescale
+point:
+
+- Order the rescale point when no message is in flight between chares,
+  no reduction is in progress and no element is migrating, for example
+  from a quiescence detection callback (``CkStartQD``). Not checked: a
+  rescale point ordered otherwise is carried out anyway.
+- Order it after Charm++ startup has finished, not from a mainchare
+  constructor. Checked: ``CkRescaleOrderPoint`` aborts while PE 0's
+  startup is not finished, and the rescale point aborts on any PE whose
+  startup is not finished.
+- Do not run the scheduler from an entry method (``CsdSchedulePoll``,
+  ``CsdScheduler`` or a polling loop around them) while a rescale point
+  is ordered: the rescale would abandon that entry method. Checked: the
+  rescale point aborts when it is reached inside an entry method, except
+  inside ``CkExit``. Wait in a ``[threaded]`` entry method or with a
+  callback instead.
+- Do not call ``CkExit`` from a Ccd callback (``CcdCallOnCondition``,
+  ``CcdCallFnAfter``) while a rescale point is ordered. Not checked by
+  Charm++: the rescale point then aborts in reconverse's
+  ``ConverseCleanup`` with a message about Ccd callbacks.
+
+``CkRescaleOrderPoint`` also aborts off PE 0, in a run that cannot
+rescale, and while another rescale point is ordered.
+
+Exit. A ``CkExit`` whose request reaches PE 0 while a rescale point is
+ordered takes effect after the rescale point has been carried out or
+postponed: PE 0 holds the request until then. Once PE 0 has held an exit
+request or started the exit, ``CkRescaleOrderPoint`` orders nothing and
+``done`` is not sent. In a run with ``+rescalable``, ``CkExit`` called
+from a threaded entry method suspends the thread until the exit ends the
+run.
+
+Combinations with other features, in this version:
+
+- Supported (tested): programs whose phases are separated by quiescence,
+  including programs that balance load at a blocking ``AtSync`` step,
+  ordering the rescale point at quiescence; chare arrays, groups,
+  nodegroups, plain chares and readonlies keep their state; a quiescence
+  detection requested before the rescale point still fires; a Converse
+  reduction in progress postpones the rescale point; a disk checkpoint
+  written after a rescale, restarted with ``+rescalable`` on the same
+  number of processes, which can then rescale again.
+- Supported with a rule: no order during startup and no rescale point
+  inside a scheduler nested in an entry method (both checked, above);
+  order at quiescence, and no ``CkExit`` in a Ccd callback while a
+  rescale point is ordered (unchecked, above).
+- Refused: ``+rescalable`` with more than one PE per process, ``+ipc``,
+  ``+randomized_msgq``, ``+partitions``, a shared-memory pool (a build
+  with ``--enable-shmem``) or a communication backend without allreduce
+  (LCW, with more than one process); reconverse stops the run at startup
+  with a message that names the option. ``+rescalable`` in a build
+  without ``--enable-shrinkexpand`` stops the run at startup.
+- Not yet considered, and not supported: the meta-balancer
+  (``+MetaLB``), asynchronous load balancing (``+LBAsync``), regions,
+  counters and targets, ``CkChannel``, the zero-copy post API, the
+  in-memory checkpoint, and every other feature. A rescale point ordered
+  while one of these is in use is not refused, and its outcome is not
+  defined. Later versions add the checks and the request API.
+
+``tests/charm++/rescale`` is an example. How the rescale works inside is
+described in ``doc/internals/rescale.md``.
+
+Shrink/expand on the classic branch
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 This feature enables a Charm++ application to dynamically shrink and
 expand the number of processors that it is running on during the

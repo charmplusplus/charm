@@ -81,6 +81,7 @@ DIRS = \
   bcast_priority \
   persistent \
   expedited_self \
+  rescale \
 
 FTDIRS = \
   jacobi3d \
@@ -110,6 +111,7 @@ NONSCALEDIRS = \
   charmxi_parsing \
   anytime_migration \
   arraymap_insert_abort \
+  rescale \
 
 TESTPDIRS = $(filter-out $(NONSCALEDIRS),$(TESTDIRS))
 
