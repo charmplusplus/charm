@@ -737,6 +737,9 @@ void Parameter::extractPostedPtrs(XStr& str, bool isSDAGGen, bool isPrimary, boo
         else
           str << "impl_num_rdma_fields, ";
         str << count++ << ");\n";
+        // An SDAG when body reads the pointer from the closure.
+        if(isSDAGGen)
+          str << "      genClosure->ncpyBuffer_" << name << ".ptr = ncpyBuffer_" << name << "_ptr;\n";
       }
     } else if(devicePath) {
       str << "      deviceBuffer_" << name << "_ptr = ";
@@ -797,6 +800,9 @@ void Parameter::copyFromPostedPtrs(XStr& str, bool isSDAGGen, bool device, int &
         str << " sizeof(" << dt << ") * genClosure->"<< arrLen << ");\n";
       else
         str << " sizeof(" << dt << ") * "<< arrLen << ".t);\n";
+      // An SDAG when body reads the pointer from the closure.
+      if(isSDAGGen)
+        str << "        genClosure->ncpyBuffer_" << name << ".ptr = ncpyBuffer_" << name << "_ptr;\n";
       str << "        ncpyPost[" << count << "].ncpyEmInfo->counter++;\n";
       str << "        setPosted(tagArray, env, myIndex, ";
 
