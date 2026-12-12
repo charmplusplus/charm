@@ -153,6 +153,7 @@ env:
     tests/charm++/zerocopy/chare_post
     tests/charm++/zerocopy/zc_send_noleak
     tests/charm++/zerocopy/zc_post_noleak
+    tests/charm++/zerocopy/zc_post_demand
     tests/charm++/zerocopy/readonly_zc
     tests/charm++/zerocopy/zc_post_rules
     tests/charm++/bcast_zcpup
