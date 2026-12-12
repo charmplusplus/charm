@@ -3431,6 +3431,26 @@ CkPersistentScope::~CkPersistentScope() {
   p.scopeActive = prevActive;
 }
 
+// The object a post API call is made for (ckrdma.C): the element the runtime
+// is calling, or the running object unless it is one of the runtime's groups
+// or not yet constructed; else null.
+Chare* CkPostCurrentObject() {
+  bool raw;
+  Chare* a = currentObject(raw);
+  if (a == nullptr || raw) return nullptr;
+  if (a == pe().scopeObj) return a;
+  // an array element is never one of the runtime's groups: no dynamic_cast
+  const int type = a->ckGetChareType();
+  if (type >= 0 && _chareTable[type]->chareType == TypeArray) return a;
+  return runtimeGroup(a) != nullptr ? nullptr : a;
+}
+
+const char* CkDescribeObject(Chare* obj, char* buf, size_t n) {
+  CkObjId id;
+  objIdOf(obj, id);
+  return describe(id, buf, n);
+}
+
 void CkPersistentControl(CkMigratable* elt, void* msg) {
   auto* m = static_cast<CkDataMsg*>(msg);
   CkObjId me;

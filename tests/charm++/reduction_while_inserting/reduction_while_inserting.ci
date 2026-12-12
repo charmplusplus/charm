@@ -1,0 +1,17 @@
+mainmodule reduction_while_inserting {
+  readonly CProxy_Main mainProxy;
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void ack();
+    entry void inserted();
+    entry [reductiontarget] void counted(int n);
+  };
+  array [1D] Elem {
+    entry Elem(int role);
+    entry void contributeAndLeave(int to);
+    entry void contributeAndInsert(int idx, int pe);
+    entry void contributeOnly();
+    entry void leave(int to);
+    entry void hit();
+  };
+};

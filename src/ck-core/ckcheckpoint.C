@@ -41,6 +41,9 @@ struct PeMigrations
 };
 CkpvStaticDeclare(PeMigrations, peMigrations);
 void CkInitMigrationCounts() { CkpvInitialize(PeMigrations, peMigrations); }
+
+static long long _checkpointMigrationWaits = 0;  // on PE 0 (CkCheckpointWriteMgr)
+long long CkCheckpointMigrationWaits() { return _checkpointMigrationWaits; }
 void CkMigrationStarted() { CkpvAccess(peMigrations).started++; }
 void CkMigrationFinished() { CkpvAccess(peMigrations).finished++; }
 
@@ -202,6 +205,15 @@ private:
     CProxy_CkCheckpointMgr(_sysChkptMgr).CountMigrations();
   }
 
+  // Migrations in progress (zero-copy post messages too, waiting for their
+  // buffers or in flight): counted again after a delay that starts at 0.05 ms
+  // and doubles up to 100 ms, as the step wait's does, so the counts' traffic
+  // leaves room for quiescence detection, which may be what lets the program
+  // post the buffers.
+  double migrationWaitSince = -1.0;
+  bool migrationWaitReported = false;
+  double migrationWaitDelayMs = 0.05;
+
 public:
   CkCheckpointWriteMgr() {}
 
@@ -264,7 +276,28 @@ public:
     stepWaitReported = false;
     bool settled = started == lastFinished;
     lastFinished = settled ? -1 : finished;
-    if (settled) thisProxy.Write();
+    if (settled)
+    {
+      migrationWaitSince = -1.0;
+      migrationWaitDelayMs = 0.05;
+      migrationWaitReported = false;
+      thisProxy.Write();
+    }
+    else if (started != finished)
+    {
+      _checkpointMigrationWaits++;
+      const double now = CkWallTimer();
+      if (migrationWaitSince < 0.0) migrationWaitSince = now;
+      else if (!migrationWaitReported && now - migrationWaitSince > 10.0)
+      {
+        migrationWaitReported = true;
+        CkPrintf("Checkpoint> waiting for %lld migrations in progress (array elements "
+                 "migrating, or zero-copy post messages waiting for their buffers or in "
+                 "flight); the checkpoint is written once none is.\n", started - finished);
+      }
+      CcdCallFnAfter(recount, nullptr, migrationWaitDelayMs);
+      migrationWaitDelayMs = std::min(2.0 * migrationWaitDelayMs, 100.0);
+    }
     else CProxy_CkCheckpointMgr(_sysChkptMgr).CountMigrations();
   }
 
