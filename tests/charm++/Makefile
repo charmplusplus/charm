@@ -71,6 +71,7 @@ DIRS = \
   qd \
   reduction_migrate_ahead \
   reduction_empty_kid \
+  reduction_while_inserting \
   bcast_epoch_wrap \
   section_migrate \
   mcast_remote \
