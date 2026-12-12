@@ -2192,7 +2192,13 @@ void CkPostBufferInternal(void *destBuffer, size_t destSize, int tag) {
 
   } else { // found, perform rget
 
+    // The entry names the element's own buffer before CkPerformRget: for a
+    // broadcast secondary it may deliver the regular entry method inline,
+    // whose extractStoredBuffer reads srcBuffer and erases the entry. The
+    // copy keeps the first element's buffer as the memcpy source.
     CkNcpyBufferPost post = iter->second;
+    iter->second.srcBuffer = destBuffer;
+    iter->second.srcSize = destSize;
     if(CkPerformRget(post, destBuffer, destSize))  {
       CkpvAccess(ncpyPostedReqMap).erase(iter);
     }

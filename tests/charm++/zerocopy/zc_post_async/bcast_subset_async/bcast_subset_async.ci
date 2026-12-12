@@ -15,12 +15,14 @@ mainmodule bcast_subset_async
     entry tester();
     entry [reductiontarget] void bcastPostDone();
     entry [reductiontarget] void bcastDone();
+    entry [reductiontarget] void verifyDone();
   };
 
   array [1D] arr{
     entry arr();
     entry void readyToPost();
     entry void postBuffers();
+    entry void verifyOwnBuffers();
     entry void recv_zerocopy(nocopypost int buffer[size], size_t size);
   };
 
@@ -28,6 +30,7 @@ mainmodule bcast_subset_async
     entry grp();
     entry void readyToPost();
     entry void postBuffers();
+    entry void verifyOwnBuffers();
     entry void recv_zerocopy(nocopypost int buffer1[size1], size_t size1, nocopypost int buffer2[size2], size_t size2);
   };
 
@@ -35,6 +38,7 @@ mainmodule bcast_subset_async
     entry nodegrp();
     entry void readyToPost();
     entry void postBuffers();
+    entry void verifyOwnBuffers();
     entry void recv_zerocopy(nocopypost int buffer[size], size_t size);
   };
 }
