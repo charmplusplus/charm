@@ -2,6 +2,7 @@ DIRS = \
   post_and_match \
   bcast_subset_async \
   bcast_sdag_post \
+  bcast_partial_post \
 
 TESTDIRS = $(DIRS)
 
