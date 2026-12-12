@@ -1969,10 +1969,6 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
         str << "impl_num_rdma_fields - ";
       str<< " numPostAsync > 0)\n"; // some buffers are posted and some are not\n";
       str << "      CkAbort(\"Partial async posting of buffers is currently not supported!\");\n";
-      // The regular entry method gets a closure of its own when the message
-      // comes back, so this one, and its reference to the message, end here.
-      if (needsClosure)
-        str << "    genClosure->deref();\n";
       str << " } else if(CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_RECV_DONE_MSG) {\n";
       str << "    // Message that executes the Post EM on secondary elements\n";
       param->printPeerAckInfo(str, isSDAGGen);
@@ -1998,10 +1994,6 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
       genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
       str << "        updatePeerCounter(ncpyEmInfo);\n";
       str << "        CmiFree(ncpyPost[0].ncpyEmInfo);\n";
-      if (needsClosure) { // the regular call above derefs the closure
-        str << "      } else {\n";
-        str << "        genClosure->deref();\n";
-      }
       str << "      }\n";
 
       str << "    } else { // Message that executes the Regular EM on secondary elements\n";
@@ -2021,6 +2013,10 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
     genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
     if (param->hasRecvRdma() || param->hasDevice()) {
       str << "  }\n";
+      // The closure is released once, at the end of the wrapper, whichever
+      // branch ran; a when that buffers it takes its own reference.
+      if (needsClosure)
+        str << "  genClosure->deref();\n";
     }
   }
 }
@@ -2080,10 +2076,10 @@ void Entry::genRegularCall(XStr& str, const XStr& preCall, bool redn_wrapper, bo
           }
         }
         str << ");\n";
-        if (needsClosure) {
-          if(!isRdmaPost)
-            str << "  genClosure->deref();\n";
-        }
+        // A wrapper with zero-copy parameters releases the closure at its
+        // end (see genCall).
+        if (needsClosure && !isRdmaPost && !param->hasRecvRdma() && !param->hasDevice())
+          str << "  genClosure->deref();\n";
       } else {
         str << "(";
         param->unmarshall(str, false, true, isRdmaPost);

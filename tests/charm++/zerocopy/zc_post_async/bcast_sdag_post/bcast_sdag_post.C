@@ -1,34 +1,40 @@
-// Broadcasts to a nocopypost parameter of an SDAG when, on an array with
-// kElemsPerPe elements per PE.
+// Broadcasts to a nocopypost parameter of an SDAG when, and of a plain entry
+// method (the twin), on an array with kElemsPerPe elements per PE.
 //
 // Usage: ./bcast_sdag_post [leakRounds] (any number of PEs; default 200)
 //
-// Each round broadcasts once and posts the buffers in one of three modes:
+// Each round broadcasts once, to the when or to the twin, and posts the
+// buffers in one of three modes:
 //   INLINE  the post entry method sets the pointer to the element's buffer;
 //   EARLY   the element posts with CkPostBuffer before the broadcast, and
 //           the post entry method calls CkMatchBuffer, which finds it;
 //   LATE    the post entry method calls CkMatchBuffer, and the element
 //           posts later with CkPostBuffer from a separate entry method.
 // Within a PE only the first element's buffer receives the transfer; the
-// others get a copy of it. The when body checks that it got the element's own
+// others get a copy of it. The receiver checks that it got the element's own
 // buffer and the broadcast values, then writes the element's marker into the
 // buffer. Once every element is done, each checks that its buffer still holds
 // its own marker (charm#4461).
 //
-// The first kCheckRounds rounds cycle through the three modes. Then come
-// leakRounds INLINE rounds and leakRounds LATE rounds, and Main compares the
-// growth of the process's malloc usage (CmiMemoryUsage) over the two. LATE
-// sends every secondary element through the branch where its buffer is not
-// posted yet; that delivery makes a closure holding a reference to the message
-// and must release it (charm#4462). The test aborts if a LATE round grows
-// kLeakBytes or more per secondary delivery beyond an INLINE round.
+// The first kCheckRounds rounds cycle through the three modes, for the when
+// and for the twin. Then come four leak phases of leakRounds rounds each:
+// INLINE and LATE to the when, then INLINE and LATE to the twin. Main measures
+// the growth of the process's malloc usage (CmiMemoryUsage) in each and
+// aborts if
+//   - a LATE round to the when grows kLeakBytes or more per secondary delivery
+//     beyond an INLINE round: LATE sends every secondary through the branch
+//     where its buffer is not posted yet;
+//   - a round to the when grows kLeakBytes or more per delivery beyond the
+//     same round to the twin, in either mode.
+// Each delivery to the when makes a closure holding a reference to the
+// message, and must release it (charm#4462); the twin makes none.
 //
 // The array keeps each broadcast until a cleaning pass, normally once a
 // minute, in storage that doubles as it fills, so usage jumps unevenly from
-// round to round. The check is made only under +bcastEpochBits (the Makefile
+// round to round. The checks are made only under +bcastEpochBits (the Makefile
 // passes 8), which runs the pass every 32 broadcasts. Even then usage grows
-// by a fixed amount per broadcast, whatever the posting mode; comparing the
-// two phases cancels it.
+// by a fixed amount per broadcast, whatever the receiver; the comparisons
+// cancel it.
 
 #include <cstdlib>
 #include <cstring>
@@ -37,6 +43,7 @@
 
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int numRounds;
+/*readonly*/ int numSdagRounds;
 /*readonly*/ int leakRounds;
 
 static const int kElemsPerPe = 4;
@@ -46,9 +53,15 @@ static const int kCheckRounds = 30;
 static const int kWarmRounds = 20;  // skipped at the start of each leak phase
 
 enum Mode { INLINE = 0, EARLY = 1, LATE = 2 };
+// Leak phases, in order: when INLINE, when LATE, twin INLINE, twin LATE.
+static int phaseOf(int round) { return (round - kCheckRounds) / leakRounds; }
 static Mode modeOf(int round) {
   if (round < kCheckRounds) return (Mode)(round % 3);
-  return round < kCheckRounds + leakRounds ? INLINE : LATE;
+  return phaseOf(round) % 2 == 0 ? INLINE : LATE;
+}
+static bool toWhen(int round) {
+  if (round < kCheckRounds) return (round / 3) % 2 == 0;
+  return phaseOf(round) < 2;
 }
 static int value(int round, int i) { return round * 7 + i; }
 static int marker(int index, int round) { return -(index + 1) - round * 1000; }
@@ -57,13 +70,15 @@ class Main : public CBase_Main {
   CProxy_Elem elems;
   std::vector<int> src;
   int round = 0;
-  CmiUInt8 mark[4];  // usage at the start and end of the two leak phases
+  CmiUInt8 mark[4][2];  // usage after the warm rounds and at the end of each leak phase
 
 public:
   Main(CkArgMsg *m) {
     leakRounds = m->argc > 1 ? atoi(m->argv[1]) : 200;
     if (leakRounds != 0 && leakRounds <= kWarmRounds) leakRounds = kWarmRounds + 1;
-    numRounds = kCheckRounds + 2 * leakRounds;
+    numRounds = kCheckRounds + 4 * leakRounds;
+    numSdagRounds = 0;
+    for (int r = 0; r < numRounds; r++) numSdagRounds += toWhen(r);
     delete m;
     mainProxy = thisProxy;
     src.resize(kSize);
@@ -74,49 +89,68 @@ public:
 
   void prepared() {
     for (int i = 0; i < kSize; i++) src[i] = value(round, i);
-    elems.recv(round, CkSendBuffer(src.data()), kSize);
+    if (toWhen(round))
+      elems.recv(round, CkSendBuffer(src.data()), kSize);
+    else
+      elems.recvPlain(round, CkSendBuffer(src.data()), kSize);
   }
 
   void received() { elems.verify(round); }
 
   void verified() {
     ++round;
-    const int inlineStart = kCheckRounds, lateStart = kCheckRounds + leakRounds;
-    if (round == inlineStart + kWarmRounds) mark[0] = CmiMemoryUsage();
-    if (round == lateStart) mark[1] = CmiMemoryUsage();
-    if (round == lateStart + kWarmRounds) mark[2] = CmiMemoryUsage();
+    if (leakRounds > 0 && round > kCheckRounds) {
+      const int phase = phaseOf(round - 1), inPhase = round - kCheckRounds - phase * leakRounds;
+      if (inPhase == kWarmRounds) mark[phase][0] = CmiMemoryUsage();
+      if (inPhase == leakRounds) mark[phase][1] = CmiMemoryUsage();
+    }
     if (round < numRounds) {
       elems.prepare(round);
       return;
     }
-    if (leakRounds > 0) {
-      mark[3] = CmiMemoryUsage();
-      // Only a malloc-level probe is precise enough; a resident size moves by pages.
-      const char *probe = CmiMemoryUsageReporter();
-      bool precise = !strcmp(probe, "mallinfo2") || !strcmp(probe, "malloc_zone_statistics");
-      double perRoundInline = ((double)mark[1] - (double)mark[0]) / (leakRounds - kWarmRounds);
-      double perRoundLate = ((double)mark[3] - (double)mark[2]) / (leakRounds - kWarmRounds);
-      // Secondary elements in this process, each delivered once per round.
-      int secondaries = (kElemsPerPe - 1) * CkMyNodeSize();
-      double perDelivery = (perRoundLate - perRoundInline) / secondaries;
-      CkPrintf("bcast_sdag_post: %.1f bytes per round INLINE, %.1f LATE: %.1f bytes per "
-               "secondary delivery (%s%s)\n",
-               perRoundInline, perRoundLate, perDelivery, probe,
-               _ckBcastEpochSpareBits != 0 ? "" : "; not checked without +bcastEpochBits");
-      // _ckBcastEpochSpareBits is nonzero under +bcastEpochBits.
-      if (precise && _ckBcastEpochSpareBits != 0 && perDelivery >= kLeakBytes)
-        CkAbort("bcast_sdag_post: a LATE round grew memory %.1f bytes per secondary delivery "
-                "more than an INLINE round; a closure or a message leaks",
-                perDelivery);
-    }
+    if (leakRounds > 0) checkLeaks();
     CkPrintf("All tests passed\n");
     CkExit();
+  }
+
+  void checkLeaks() {
+    // Only a malloc-level probe is precise enough; a resident size moves by pages.
+    const char *probe = CmiMemoryUsageReporter();
+    bool precise = !strcmp(probe, "mallinfo2") || !strcmp(probe, "malloc_zone_statistics");
+    // _ckBcastEpochSpareBits is nonzero under +bcastEpochBits.
+    bool check = precise && _ckBcastEpochSpareBits != 0;
+    double perRound[4];
+    for (int p = 0; p < 4; p++)
+      perRound[p] = ((double)mark[p][1] - (double)mark[p][0]) / (leakRounds - kWarmRounds);
+    // Deliveries in this process per round, and those to secondary elements.
+    const int deliveries = kElemsPerPe * CkMyNodeSize();
+    const int secondaries = (kElemsPerPe - 1) * CkMyNodeSize();
+    const double lateVsInline = (perRound[1] - perRound[0]) / secondaries;
+    const double whenVsTwin[2] = {(perRound[0] - perRound[2]) / deliveries,
+                                  (perRound[1] - perRound[3]) / deliveries};
+    CkPrintf("bcast_sdag_post: bytes per round: when INLINE %.1f, when LATE %.1f, twin INLINE "
+             "%.1f, twin LATE %.1f (%s%s)\n",
+             perRound[0], perRound[1], perRound[2], perRound[3], probe,
+             _ckBcastEpochSpareBits != 0 ? "" : "; not checked without +bcastEpochBits");
+    CkPrintf("bcast_sdag_post: when LATE - INLINE: %.1f bytes per secondary delivery; when - "
+             "twin: %.1f (INLINE), %.1f (LATE) bytes per delivery\n",
+             lateVsInline, whenVsTwin[0], whenVsTwin[1]);
+    if (check && lateVsInline >= kLeakBytes)
+      CkAbort("bcast_sdag_post: a LATE round to the when grew memory %.1f bytes per secondary "
+              "delivery more than an INLINE round; a closure or a message leaks",
+              lateVsInline);
+    for (int m = 0; m < 2; m++)
+      if (check && whenVsTwin[m] >= kLeakBytes)
+        CkAbort("bcast_sdag_post: a %s round to the when grew memory %.1f bytes per delivery "
+                "more than the same round to the twin; a closure or a message leaks",
+                m == 0 ? "INLINE" : "LATE", whenVsTwin[m]);
   }
 };
 
 class Elem : public CBase_Elem {
   Elem_SDAG_CODE
-  int r, lateRound = -1;
+  int r, lateRound = -1, expected = -1;
+  bool inWhen = false;  // set by the when body around its call to received
   std::vector<int> buf;
 
   int tag(int round) const { return round * kElemsPerPe * CkNumPes() + thisIndex; }
@@ -125,13 +159,21 @@ public:
   Elem() : buf(kSize) {}
 
   void prepare(int round) {
+    expected = round;
     std::fill(buf.begin(), buf.end(), -7);
     if (modeOf(round) == EARLY) CkPostBuffer(buf.data(), kSize, tag(round));
     contribute(CkCallback(CkReductionTarget(Main, prepared), mainProxy));
   }
 
-  // Post entry method.
+  // Post entry methods of the when and of the twin.
   void recv(int &round, int *&data, int &n, CkNcpyBufferPost *ncpyPost) {
+    post(round, data, n, ncpyPost);
+  }
+  void recvPlain(int &round, int *&data, int &n, CkNcpyBufferPost *ncpyPost) {
+    post(round, data, n, ncpyPost);
+  }
+
+  void post(int round, int *&data, int n, CkNcpyBufferPost *ncpyPost) {
     if (n != kSize) CkAbort("bcast_sdag_post: post entry method got n=%d", n);
     switch (modeOf(round)) {
       case INLINE:
@@ -150,14 +192,20 @@ public:
 
   void latePost() { CkPostBuffer(buf.data(), kSize, tag(lateRound)); }
 
+  // The twin's regular entry method.
+  void recvPlain(int round, int *data, int n) { received(round, data, n); }
+
   void received(int round, int *data, int n) {
-    if (round != r || n != kSize)
-      CkAbort("bcast_sdag_post: element %d expected round %d, got round %d n=%d", thisIndex, r,
-              round, n);
+    if (round != expected || n != kSize)
+      CkAbort("bcast_sdag_post: element %d expected round %d, got round %d n=%d", thisIndex,
+              expected, round, n);
     if (data != buf.data())
       CkAbort("bcast_sdag_post: element %d round %d (mode %d) got buffer %p, not its posted "
               "buffer %p",
               thisIndex, round, (int)modeOf(round), (void *)data, (void *)buf.data());
+    if (toWhen(round) != inWhen)
+      CkAbort("bcast_sdag_post: element %d round %d arrived at the wrong receiver", thisIndex,
+              round);
     for (int i = 0; i < n; i++)
       if (data[i] != value(round, i))
         CkAbort("bcast_sdag_post: element %d round %d value %d is %d, expected %d", thisIndex,

@@ -2,6 +2,7 @@ mainmodule bcast_sdag_post {
 
   readonly CProxy_Main mainProxy;
   readonly int numRounds;
+  readonly int numSdagRounds;
   readonly int leakRounds;
 
   mainchare Main {
@@ -15,12 +16,15 @@ mainmodule bcast_sdag_post {
     entry Elem();
     entry void prepare(int round);
     entry void recv(int round, nocopypost int data[n], int n);
+    entry void recvPlain(int round, nocopypost int data[n], int n);
     entry void latePost();
     entry void verify(int round);
     entry void run() {
-      for (r = 0; r < numRounds; r++) {
+      for (r = 0; r < numSdagRounds; r++) {
         when recv(int round, nocopypost int data[n], int n) serial {
+          inWhen = true;
           received(round, data, n);
+          inWhen = false;
         }
       }
     };
