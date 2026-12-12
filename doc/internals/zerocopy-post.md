@@ -1,0 +1,257 @@
+# Zero-copy post API: tags per object, migration and checkpoint rules
+
+Written 2026-12-10 with the post API rules (Kale's decisions Z1, Z4, Z5, Z13,
+Z14 and Q53 in the post API review), revised 2026-12-11 for decisions Q55 to
+Q58, Q72 and Q74. Files: `src/ck-core/ckrdma.C` (the PE-level match and post,
+and the section "Zerocopy Post API: rules" at its end), `src/ck-core/init.h`
+(the tables), `src/xlat-i/xi-Entry.C` (the calls the generated post entry code
+makes), the hooks in `cklocation.C` (`emigrate`, `pupElementsFor`,
+`_migrateResumeHandler`, `flushLocalRecs`, `~CkLocRec`), `ckarray.C`
+(`ArrayElement::ckDestroy`, `~ArrayElement`) and `ck.C` (`~Chare`), and the
+disk checkpoint's wait in `ckcheckpoint.C`. The
+broadcast forms and the node-level calls (`CkMatchNodeBuffer`,
+`CkPostNodeBuffer`) are not covered here, except where a migration meets a
+broadcast match.
+
+## Tables keyed by object
+
+A point-to-point post message runs its post entry method first, which calls
+`CkMatchBuffer` for an operation, and the receiver calls `CkPostBuffer` with
+the same tag before or after. The two per-PE tables are `CkPostTable`s
+(`init.h`): a map from the receiving object to a map from the tag to the entry,
+so an object's entries are found without a scan of the PE's. An object's inner
+map stays when it empties, until `eraseObj` at the object's pack or deletion,
+and the count `n` of entries keeps `empty()` exact in constant time:
+
+- `ncpyPostedReqMap` (`ObjTagPostMap`): operations of delivered messages that
+  wait for a buffer, with the time of the match (`CkPostWaiting`);
+- `ncpyPostedBufferMap` (`ObjTagBufferMap`): posted buffers that wait for a
+  message.
+
+The broadcast forms use the same tables (`extractStoredBuffer`, keyed by
+`CkActiveObj()`).
+
+The object of a match is the one the message was delivered to: the generated
+code passes `impl_obj` to `CkRdmaAsyncPostPreprocess`, which stores it in the
+message's `NcpyEmInfo::recvObj`. The object of a post is the current one,
+`CkPostCurrentObject` (`ckpersistent.C`): the element a runtime call is made
+for (`CkPersistentScope`, set around `ckJustMigrated`, `ResumeFromSync` and the
+other `callMethod` calls), else the running object unless it is one of the
+runtime's groups (an array element never is, so its type is read from the chare
+table instead of a `dynamic_cast`) or not yet constructed. None aborts.
+`CkPostBuffer(buf, n, tag, obj)` names the object explicitly; CkIO's
+`ReadAssembler` uses it, since its posts are made inside `Ck::IO::read`, called
+by another object.
+
+## Tracking a message: `PostMsg`
+
+Per PE, `PostPe::msgs` maps a point-to-point message's envelope to a
+`PostMsg {obj, info, started, rec, po, slot}` (`po`: the object's `PostPe::objs`
+entry; `slot`: the message's index in that entry's list, so `messageEnds`
+removes it by swapping with the last one and updating that one's slot) from its
+first wait in `ncpyPostedReqMap`
+(`postMessageWaits`) or the start of its transfer (`postTransferStarts`, called
+before `CkPerformRget` and in `CkRdmaIssueRgets`) until the generated code
+delivers its regular entry method and calls `CkRdmaPostDelivered`.
+`PostPe::objs` keeps, per object, its tracked envelopes and how many have a
+transfer started, so the checks at a migration or a destruction take constant
+time for an object with none. A `PostMsg` counts as a migration in progress for
+the disk checkpoint (`CkMigrationStarted` at creation, `CkMigrationFinished` in
+`messageEnds`), so a checkpoint started while a message waits for its buffer or
+its transfer is in flight is written after the message's regular entry method
+(below, Checkpoint).
+
+## Migration: one rule
+
+Every migration of an element waits for the post transfers to it that are in
+flight: a balancer's, under `+LBAsync` too, and the program's own `migrateMe`
+or `ckMigrate` (Q57).
+
+1. **The hold.** `postTransferStarts` takes `CkLocRec::noteMigrationHold` on
+   the receiving element's record when the message's first transfer starts, as
+   device channels do (ckchannel.md), and stores the record in `PostMsg::rec`.
+   `emigrate` finds `migrationHolds` above 0 and defers the migration
+   (`deferMigration`). The message's `CkRdmaPostDelivered` releases it
+   (`releaseHold`: `noteMigrationRelease`, which posts `MigrateResumeMsg` once no
+   hold of any kind remains; the migration is never taken inline). A migration
+   that waits longer than `+zc_post_warn_seconds` is reported by `postPoll`
+   (below, Warnings); `PostPe::held` counts the holds, so the timer stays on
+   while any exists.
+2. **Pending.** `migrationPending(obj)` is true while the record's migration
+   is deferred (`pendingMigrateTo`) or its resume message is queued
+   (`resumePosted`). The generated post entry code first calls
+   `CkRdmaPostHeldBack(env, impl_obj)`: a point-to-point message to a pending
+   element is kept in `PostPe::heldBack[rec]`, counted for quiescence detection,
+   and its post entry method does not run. So no new message's transfer starts
+   while the migration waits. A match that already waited when the migration was
+   deferred, and whose buffer the element posts meanwhile, starts on this PE and
+   holds the migration too; there are finitely many such matches, so the wait is
+   bounded.
+3. **The element stays.** `_migrateResumeHandler`, after
+   `resumeDeferredMigration`, calls `CkPostMigrationResumed(rec)` when the
+   record is still here, of the same life, and no longer pending (the element
+   called `ReadyMigrate(false)`, so the migration waits for its next safe
+   point): kept messages are delivered again to this PE
+   (`CkArrayManagerDeliver`).
+4. **The pack.** After `ckAboutToMigrate`, `CkPostPackElement` for each
+   element of the record:
+   - a transfer started since the wait aborts: it began in `ckAboutToMigrate`
+     (Kale's decision Q72; programs post in `ckJustMigrated`). The test reads
+     `PostPe::objs`, since a single-operation transfer has already left the
+     tables;
+   - kept messages are sent after the element (`CkArrayManagerDeliver` to this
+     PE, which finds the element gone and forwards them); their post entry
+     method runs at the new PE;
+   - a point-to-point message whose match waits for a buffer goes with the
+     element (Q55): its operations (index, tag, registration modes) are taken
+     out of `ncpyPostedReqMap`, its `NcpyEmInfo` freed, its tracking ended and its
+     envelope packed (`CkPackMessage`) into `PostPe::carry`. A broadcast post
+     message's waiting match aborts, naming the broadcast form: its envelope is
+     shared with the broadcaster and the element's peers;
+   - the element's posted buffers are dropped: the pack frees them.
+5. **The migration message.** `pupElementsFor`, at a migration, calls
+   `CkPostPupElement` after the persistent family's entries: the number of
+   carried messages, then for each its envelope's bytes, its operation count
+   and its matched operations. The unpack copies the envelope
+   (`CkUnpackMessage`), makes a new `NcpyEmInfo` for the new PE
+   (`CkRdmaAsyncPostPreprocess`, which reads the transfer mode again) and calls
+   `CkMatchBuffer` for each operation, so the match waits there for the
+   element's post; the post entry method does not run again. The element's
+   re-post in `ckJustMigrated` matches it. The re-posting itself is not
+   tracked (Q56).
+
+**A message with several buffers (Q74).** An element does not call AtSync() or
+migrateMe() while a message with several nocopypost buffers has some of its
+buffers posted and others not. Between AtSync() and ResumeFromSync(), the
+buffers of one multi-buffer message are all posted or none, whether or not the
+message has arrived: a buffer posted before the message arrives starts its
+transfer when the message comes. A message whose first transfer
+has started holds the element's migration until all its buffers are filled, so
+a buffer held back until after the migration (ckJustMigrated or
+ResumeFromSync) is never posted. `postPoll` reports such a message with its own
+warning (below).
+
+## Destruction
+
+- `ArrayElement::ckDestroy` calls `CkPostElementDestroyed`: a started message
+  to the element aborts, with its own message when the whole array is being
+  destroyed (a network get can still write into the deleted element). Waiting
+  and unstarted posts and matches are dropped quietly (below).
+- `~ArrayElement`, while the element's record is still linked, calls
+  `CkPostElementGone`: any started transfer of the element would end there and
+  release its hold, since the record stays for bound elements (as
+  `CkPersistentElementDestroyed` does for step holds); every deletion with a
+  transfer in flight aborts first, so none is expected. Messages kept for it
+  are freed.
+- `~CkLocRec` calls `CkPostRecGone`, which in builds with error checking
+  aborts if a `PostMsg` still names the record or messages are still kept for
+  it: a record dies after its last element's `~ArrayElement`.
+- `~Chare` calls `CkPostObjectGone`. A started transfer here belongs to a
+  plain chare deleted with a transfer in flight, by `ckDestroy` or by `delete
+  this` (both allowed by the manual), and aborts (Q58); a plain chare's type
+  is read from the message's entry method, since `ckGetChareType` has none.
+  User group and nodegroup branches are not destroyed (`IrrGroup::ckDestroy`
+  aborts). Then
+  the object's posted buffers and waiting operations are dropped, its waiting
+  messages freed and its `PostPe::objs` entry erased.
+- `CkLocMgr::flushLocalRecs`, which an in-memory checkpoint rollback uses to
+  remove every array element (`CkMemCheckPT::removeArrayElements`; also
+  `CkRemoveArrayElements`), runs under `CkPostRemovalScope`: a transfer in
+  flight then aborts with a message that names the removal of array elements
+  (in-memory checkpoint rollback) and the post API, a combination that is not
+  supported (feature-combination guideline G2: refused with one check and one
+  message, since a quiet removal would leave a get writing into a freed
+  element). The program's exit drops nothing explicitly.
+
+## Quiescence
+
+A post hold needs no count of its own. From the start of a transfer to its
+regular entry method the transfer is counted: a get by `zcQdIncrement`, a
+copy's completion by the `QdCreate` before it is enqueued; the regular entry
+method releases the hold, and `noteMigrationRelease` counts the resume message
+before that entry method has finished. (The persistent family counts its step
+holds because their release comes from a poll after the transfer's completion
+was processed; persistent-family.md, Step holds.) A kept message is counted
+from `CkRdmaPostHeldBack` until it is delivered again or freed.
+
+## Checkpoint
+
+`CkCheckpointWriteMgr::MigrationCounts` counts migrations again while some
+are in progress (`started != finished`), after a delay that starts at 0.05 ms
+and doubles up to 100 ms, as the wait for a load-balancing step does. The
+counts' broadcasts and reductions would otherwise run back to back and keep
+quiescence detection from finding the quiet it needs, which a program that
+posts its buffers from a `CkStartQD` callback waits for. After 10 s it prints
+one line saying the checkpoint waits for migrations in progress.
+`CkCheckpointMigrationWaits()` returns how many such delayed counts there were
+(tests).
+
+## Warnings
+
+`postPoll`, a `CcdCallFnAfter` timer on while a match waits or a transfer
+holds a record, every `min(1 s, warn/2)`, reports, after
+`+zc_post_warn_seconds` (10 s) and then every 60 s:
+
+- a migration that has waited that long for a transfer in flight (since the
+  poll first saw the record's migration pending, `PostMsg::deferredSince`),
+  naming the element and the message's entry method: the hold is the fallback
+  that keeps both features correct, and a fallback that persists must warn
+  (guideline G4);
+- an operation in `ncpyPostedReqMap` that has waited that long: a message with
+  a transfer already started whose element's migration is pending gets the Q74
+  warning, naming the element, the message's entry method and the rule above;
+  any other gets the Z5 warning, which says that a migration drops an object's
+  unmatched posts, to be posted again in `ckJustMigrated`.
+
+It flushes stdout after printing.
+
+## Testing hooks
+
+- `CkPostTestParkCompletions(true)` keeps each point-to-point completion
+  (`enqueuePostCompletion`) on its PE until `CkPostTestParkCompletions(false)`
+  enqueues them, so tests keep a transfer in flight across a migration or a
+  checkpoint's start without a delay.
+- `CkPostCountsForTest()`: this PE's counts of holds, releases (and those made
+  while a migration waited), kept messages (delivered here or sent after their
+  element), carried matches (out and in), and the three warnings.
+
+Tests: `tests/charm++/zerocopy/zc_post_rules`, one mode per rule; each mode
+that passes checks every count rather than timing.
+
+## Combination with other features
+
+For the point-to-point post API, as merged; the tests are modes of
+`tests/charm++/zerocopy/zc_post_rules`.
+
+Supported:
+- blocking AtSync with a balancer: transfers hold the migration (`hold_lb`).
+- `migrateMe`: waits for transfers in flight (`hold_me`, `held_back`, `stay`, `carry`, `pair_pending`).
+- `+LBAsync`: the same hold (`hold_lb +LBAsync`).
+- MetaLB: the same hold at the steps it balances (`hold_lb +MetaLB`).
+- disk checkpoint: written after waiting and in-flight messages complete (`ckpt`, `ckpt_qd`).
+- whole-array destruction with waiting or unstarted posts and matches: dropped quietly (`whole_array`).
+- bound arrays: a hold is on the shared record; destroying one bound array leaves none there (`whole_array`); a migration of the surviving array afterwards crashes, charm#4460, outside the post API.
+
+Supported with a rule:
+- messages with several buffers around AtSync: post all or none (Q74); warned, not checked (`partial`, `two_ops`).
+- rescale (shrink/expand): by mechanism, once rescale waits for migration holds (lb-strats C2a-2); no test yet.
+
+Refused (abort with a message):
+- in-memory checkpoint rollback (removal of array elements) with a transfer in flight (`rollback_remove`).
+- whole-array destruction with a transfer in flight (`whole_array_started`).
+- a transfer started in `ckAboutToMigrate` (Q72; `about_to_migrate`).
+- `ckDestroy` of an element, or `ckDestroy`/`delete` of a chare, with a transfer in flight (`destroy`, `chare_destroy`, `chare_delete_this`).
+- broadcast forms at a migration: a waiting broadcast match aborts (`bcast_carry`); otherwise unchanged.
+
+Not yet considered:
+- the node-level calls (`CkMatchNodeBuffer`, `CkPostNodeBuffer`): no test.
+- device post transfers: take no hold, charm#4459; no test.
+
+## Known limits
+
+- Device post transfers (`CkRdmaDeviceIssueRgets`) take no migration hold
+  (charm#4459).
+- `CkPostTestParkCompletions` acts on the PE that handles the completion; with
+  completions handled by another PE of the process it may not keep them.
+- `extractStoredBuffer` keys by `CkActiveObj()` and `CkPostBuffer` by
+  `CkPostCurrentObject()`, which differ inside a `CkPersistentScope`.

@@ -17,6 +17,54 @@ typedef std::unordered_map<CmiUInt8, CmiUInt1> ObjNumRdmaOpsMap;
 typedef std::unordered_map<CmiUInt4, CkNcpyBufferPost> ReqTagPostMap;
 typedef std::unordered_map<CmiUInt4, CkPostedBuffer> ReqTagBufferMap;
 
+// A message's operation waiting for its buffer, since CkWallTimer() at the match.
+struct CkPostWaiting {
+  CkNcpyBufferPost post;
+  double since, warned;
+};
+
+// A PE-level post API table, keyed by the receiving object and then the tag, so
+// that an object's entries are found without a scan of the PE's. An object's
+// inner map stays when it empties, until eraseObj (at its pack or deletion);
+// n counts the entries.
+template <typename V>
+struct CkPostTable {
+  typedef std::unordered_map<int, V> Tags;
+  std::unordered_map<const void *, Tags> byObj;
+  size_t n = 0;
+
+  bool empty() const { return n == 0; }
+  V *find(const void *obj, int tag) {
+    auto o = byObj.find(obj);
+    if (o == byObj.end()) return nullptr;
+    auto t = o->second.find(tag);
+    return t == o->second.end() ? nullptr : &t->second;
+  }
+  // The entry inserted, or null if obj already has one for tag.
+  V *insert(const void *obj, int tag, const V &v) {
+    auto r = byObj[obj].try_emplace(tag, v);
+    if (!r.second) return nullptr;
+    n++;
+    return &r.first->second;
+  }
+  void erase(const void *obj, int tag) {
+    auto o = byObj.find(obj);
+    if (o != byObj.end()) n -= o->second.erase(tag);
+  }
+  Tags *of(const void *obj) {
+    auto o = byObj.find(obj);
+    return o == byObj.end() ? nullptr : &o->second;
+  }
+  void eraseObj(const void *obj) {
+    auto o = byObj.find(obj);
+    if (o == byObj.end()) return;
+    n -= o->second.size();
+    byObj.erase(o);
+  }
+};
+typedef CkPostTable<CkPostWaiting> ObjTagPostMap;
+typedef CkPostTable<CkPostedBuffer> ObjTagBufferMap;
+
 class IrrGroup;
 class TableEntry {
     IrrGroup *obj;

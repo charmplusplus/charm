@@ -9,6 +9,7 @@
 #include "spanningTree.h"
 #include <algorithm>
 #include <climits>
+#include <iterator>
 #include "ckarray.h"
 #include "cklocation.h"
 
@@ -22,8 +23,8 @@ static int zcpy_pup_complete_handler_idx;
 // Integer used to store the ncpy ack handler idx
 static int ncpy_handler_idx;
 
-CkpvExtern(ReqTagPostMap, ncpyPostedReqMap);
-CkpvExtern(ReqTagBufferMap, ncpyPostedBufferMap);
+CkpvExtern(ObjTagPostMap, ncpyPostedReqMap);
+CkpvExtern(ObjTagBufferMap, ncpyPostedBufferMap);
 CkpvExtern(int, ncpyPostNextTag);
 CpvExtern(std::vector<NcpyOperationInfo *>, newZCPupGets);
 CksvExtern(ObjNumRdmaOpsMap, pendingZCOps);
@@ -33,6 +34,13 @@ CksvExtern(ReqTagPostMap, ncpyPostedReqNodeMap);
 CksvExtern(ReqTagBufferMap, ncpyPostedBufferNodeMap);
 CksvExtern(CmiNodeLock, _nodeZCPostReqLock);
 CksvExtern(CmiNodeLock, _nodeZCBufferReqLock);
+
+// Post rules (end of this file)
+static Chare *postCallerObject(const char *call, int tag);
+static const char *postDescribe(const Chare *obj, char *b, size_t n, const envelope *env = nullptr);
+static void postMessageWaits(NcpyEmInfo *info);
+static void postTransferStarts(NcpyEmInfo *info);
+static void enqueuePostCompletion(int destPe, void *env);
 
 /*********************************** Zerocopy Direct API **********************************/
 
@@ -488,7 +496,7 @@ void CkRdmaEMAckHandler(int destPe, void *ack) {
                                         // and the next time with Regular EM), hence QdCounter should be added
                                         QdCreate(1);
                                         CMI_ZC_MSGTYPE(ncpyEmInfo->msg) = CMK_REG_NO_ZC_MSG;
-                                        enqueueNcpyMessage(destPe, ncpyEmInfo->msg);
+                                        enqueuePostCompletion(destPe, ncpyEmInfo->msg);
                                         CmiFree(ncpyEmInfo);
                                         break;
 
@@ -668,6 +676,7 @@ void setNcpyEmInfo(NcpyEmInfo *ncpyEmInfo, envelope *env, int &numops, void *for
 
     ncpyEmInfo->tagArray = nullptr;
     ncpyEmInfo->peerAckInfo = nullptr;
+    ncpyEmInfo->recvObj = nullptr;
 }
 
 /* Zerocopy Entry Method API Functions */
@@ -940,6 +949,7 @@ void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, int arrayInd
   int layerInfoSize, ncpyObjSize, extraSize;
 
   ncpyEmApiMode emMode = (CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_RECV_MSG) ? ncpyEmApiMode::BCAST_RECV : ncpyEmApiMode::P2P_RECV;
+  postTransferStarts(ncpyEmInfo);  // a point-to-point message's transfer, until its regular entry method
 
   CkNcpyMode ncpyMode = findTransferMode(getSrcPe(env), CkMyPe());
   CmiSpanningTreeInfo *t = NULL;
@@ -1008,7 +1018,7 @@ void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, int arrayInd
 
     switch(ncpyMode) {
       case CkNcpyMode::MEMCPY:  QdCreate(1);
-                                enqueueNcpyMessage(CkMyPe(), env);
+                                enqueuePostCompletion(CkMyPe(), env);
                                 CmiFree(ncpyEmInfo);
                                 break;
       case CkNcpyMode::CMA   :  if(sendBackToSourceForDereg) {
@@ -1016,7 +1026,7 @@ void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, int arrayInd
                                   invokeRemoteNcpyAckHandler(source.pe, (void *)source.refAckInfo, ncpyHandlerIdx::CMA_DEREG_ACK);
                                 }
                                 QdCreate(1);
-                                enqueueNcpyMessage(CkMyPe(), env);
+                                enqueuePostCompletion(CkMyPe(), env);
                                 CmiFree(ncpyEmInfo);
                                 break;
 
@@ -2171,30 +2181,28 @@ int CkNewPostTag() {
   return tag;
 }
 
-// PE-level Post method
-void CkPostBufferInternal(void *destBuffer, size_t destSize, int tag) {
+// PE-level Post method: the buffer for tag of obj, or of the current object
+void CkPostBufferInternal(void *destBuffer, size_t destSize, int tag, Chare *obj) {
+  if(obj == nullptr) obj = postCallerObject("CkPostBuffer", tag);
+  ObjTagPostMap &waiting = CkpvAccess(ncpyPostedReqMap);
+  CkPostWaiting *w = waiting.find(obj, tag);
 
-  // check if tag exists in posted req table
-  auto iter = CkpvAccess(ncpyPostedReqMap).find(tag);
-
-  if(iter == CkpvAccess(ncpyPostedReqMap).end()) {
-
-    auto iter2 = CkpvAccess(ncpyPostedBufferMap).find(tag);
-
-    if(iter2 == CkpvAccess(ncpyPostedBufferMap).end()) { // not found, insert into ncpyPostedBufferMap
-      CkPostedBuffer postedBuff;
-      postedBuff.buffer = destBuffer;
-      postedBuff.bufferSize = destSize;
-      CkpvAccess(ncpyPostedBufferMap).emplace(tag, postedBuff);
-    } else {
-      CkAbort("CkPostBufferInternal: tag %d already exists, use another tag!\n", tag);
+  if(w == nullptr) { // no message waits: the buffer waits for one
+    CkPostedBuffer postedBuff;
+    postedBuff.buffer = destBuffer;
+    postedBuff.bufferSize = destSize;
+    if(CkpvAccess(ncpyPostedBufferMap).insert(obj, tag, postedBuff) == nullptr) {
+      char b[160];
+      CkAbort("CkPostBuffer: tag %d of %s already has a posted buffer; use another tag\n", tag,
+              postDescribe(obj, b, sizeof(b)));
     }
 
-  } else { // found, perform rget
+  } else { // a message waits for this buffer: perform rget
 
-    CkNcpyBufferPost post = iter->second;
+    CkNcpyBufferPost post = w->post;
+    postTransferStarts(post.ncpyEmInfo);
     if(CkPerformRget(post, destBuffer, destSize))  {
-      CkpvAccess(ncpyPostedReqMap).erase(iter);
+      waiting.erase(obj, tag);
     }
 
   }
@@ -2238,32 +2246,33 @@ void CkPostNodeBufferInternal(void *destBuffer, size_t destSize, int tag) {
   }
 }
 
-// PE-level Match method
+// PE-level Match method: operation index of a message to post->ncpyEmInfo->recvObj
 void CkMatchBuffer(CkNcpyBufferPost *post, int index, int tag) {
 
   post[index].postAsync = true;
+  post[index].tag = tag;
+  NcpyEmInfo *info = post[index].ncpyEmInfo;
+  if(info->recvObj == nullptr) info->recvObj = postCallerObject("CkMatchBuffer", tag);
+  const void *obj = info->recvObj;
 
   // check if tag exists in posted buffer table
-  auto iter = CkpvAccess(ncpyPostedBufferMap).find(tag);
+  ObjTagBufferMap &posted = CkpvAccess(ncpyPostedBufferMap);
+  CkPostedBuffer *b = posted.find(obj, tag);
 
-  if(iter == CkpvAccess(ncpyPostedBufferMap).end()) {
-
-    auto iter2 = CkpvAccess(ncpyPostedReqMap).find(tag);
-
-    if(iter2 == CkpvAccess(ncpyPostedReqMap).end()) { // not found, insert into ncpyPostedReqMap
-      post[index].tag = tag;
-      CkpvAccess(ncpyPostedReqMap).emplace(post[index].tag, post[index]);
-    } else {
-      CkAbort("CkMatchBuffer: tag %d already exists, use another tag!\n", tag);
+  if(b == nullptr) { // no buffer: the match waits for one
+    if(CkpvAccess(ncpyPostedReqMap).insert(obj, tag, CkPostWaiting{post[index], CkWallTimer(), 0}) == nullptr) {
+      char d[160];
+      CkAbort("CkMatchBuffer: a message to %s already waits for the buffer of tag %d; use another tag\n",
+              postDescribe(info->recvObj, d, sizeof(d), (envelope *)info->msg), tag);
     }
+    postMessageWaits(info);
 
   } else { // found, perform rget
 
-    CkPostedBuffer *buff = &(iter->second);
-    post[index].tag = tag;
-
-    if(CkPerformRget((post[index]), buff->buffer, buff->bufferSize)) {
-      CkpvAccess(ncpyPostedBufferMap).erase(iter);
+    CkPostedBuffer buff = *b;
+    postTransferStarts(info);
+    if(CkPerformRget((post[index]), buff.buffer, buff.bufferSize)) {
+      posted.erase(obj, tag);
     }
   }
 }
@@ -2394,29 +2403,24 @@ void *extractStoredBuffer(std::vector<int> *tagArray, envelope *env, CmiUInt8 el
     tag = tagArray[CmiMyRank()][opIndex];
   }
 
-  // Find buffer pointer using tag
-  auto iter = CkpvAccess(ncpyPostedReqMap).find(tag);
-
-  if(iter == CkpvAccess(ncpyPostedReqMap).end()) { // Entry not found in ncpyPostedReqMap
-    auto iter2 = CkpvAccess(ncpyPostedBufferMap).find(tag);
-
-    if(iter2 == CkpvAccess(ncpyPostedBufferMap).end()) {
-      CkAbort("extractStoredBuffer: Tag:%d not found on Pe:%d\n", tag, CmiMyPe());
-    } else {
-      CkPostedBuffer buff = (iter2->second);
-      ptr = buff.buffer; // set ptr
-      CkpvAccess(ncpyPostedBufferMap).erase(iter2);
-    }
+  // Find buffer pointer using the element's tag
+  const void *obj = CkActiveObj();
+  ObjTagPostMap &waiting = CkpvAccess(ncpyPostedReqMap);
+  ObjTagBufferMap &posted = CkpvAccess(ncpyPostedBufferMap);
+  if(CkPostWaiting *w = waiting.find(obj, tag)) {
+    ptr = w->post.srcBuffer; // set ptr
+    waiting.erase(obj, tag);
+  } else if(CkPostedBuffer *b = posted.find(obj, tag)) {
+    ptr = b->buffer; // set ptr
+    posted.erase(obj, tag);
   } else {
-    CkNcpyBufferPost *post = &(iter->second);
-    ptr = post->srcBuffer; // set ptr
-    CkpvAccess(ncpyPostedReqMap).erase(iter);
+    CkAbort("extractStoredBuffer: Tag:%d not found on Pe:%d\n", tag, CmiMyPe());
   }
   return ptr;
 }
 
 // Preprocess method executed for primary element (that performs the zcpy operation)
-void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post) {
+void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post, Chare *recvObj) {
 
   int refSize = 0;
   NcpyEmInfo *ncpyEmInfo = nullptr;
@@ -2473,6 +2477,7 @@ void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post
 
   ncpyEmInfo->tagArray = tagArray;
   ncpyEmInfo->peerAckInfo = peerAckInfo;
+  ncpyEmInfo->recvObj = recvObj;
 
   for(int i=0; i<numops; i++) {
     post[i].ncpyEmInfo = ncpyEmInfo;
@@ -2486,6 +2491,7 @@ void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post
 
   NcpyEmInfo *ncpyEmInfo = (NcpyEmInfo *)CmiAlloc(sizeof(NcpyEmInfo));
   setNcpyEmInfo(ncpyEmInfo, env, numops, NULL, emMode);
+  ncpyEmInfo->recvObj = CkActiveObj();
 
   for(int i=0; i<numops; i++) {
     post[i].ncpyEmInfo = ncpyEmInfo;
@@ -2595,14 +2601,14 @@ int CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
 
       switch(ncpyMode) {
         case CkNcpyMode::MEMCPY:  QdCreate(1);
-                                  enqueueNcpyMessage(CkMyPe(), env);
+                                  enqueuePostCompletion(CkMyPe(), env);
                                   break;
         case CkNcpyMode::CMA   :  if(sendBackToSourceForDereg) {
                                     // Send back to source process to de-register
                                     invokeRemoteNcpyAckHandler(source.pe, (void *)source.refAckInfo, ncpyHandlerIdx::CMA_DEREG_ACK);
                                   }
                                   QdCreate(1);
-                                  enqueueNcpyMessage(CkMyPe(), env);
+                                  enqueuePostCompletion(CkMyPe(), env);
                                   break;
 
         default                :  CmiAbort("Invalid transfer mode\n");
@@ -2682,3 +2688,555 @@ int CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
   }
 }
 /************************* End of Zerocopy Post API Async Support **********************/
+
+/******************** Zerocopy Post API: rules (doc/internals/zerocopy-post.md) ********************/
+
+#include "ckpersistent.h"
+
+namespace {
+
+// A point-to-point post message, from its first wait for a buffer or the
+// start of its transfer until its regular entry method is delivered. Counted
+// as a migration in progress for a disk checkpoint (CkMigrationStarted).
+struct PostObj;
+struct PostMsg {
+  Chare *obj;
+  NcpyEmInfo *info;
+  bool started;       // its transfer has started
+  CkLocRec *rec;      // the record whose migration the transfer holds, or null
+  PostObj *po;        // obj's entry in PostPe::objs
+  size_t slot;        // this message's index in po->msgs
+  double deferredSince = -1, warned = -1;  // postPoll: since when rec's migration waits for it
+};
+
+// An object's tracked messages, so that its own are found without a scan. It
+// stays when its list empties, until the object is deleted (CkPostObjectGone).
+struct PostObj {
+  int started = 0;  // of msgs, those whose transfer has started
+  std::vector<envelope *> msgs;
+};
+
+// A message delivered while its element's migration was pending: its post
+// entry method has not run (CkRdmaPostHeldBack).
+struct PostHeldBack {
+  Chare *obj;
+  envelope *env;
+};
+
+// A message whose match waited for a buffer when its element migrated: it goes
+// in the migration message with its matched operations (CkPostPupElement).
+struct PostCarried {
+  envelope *env;
+  int numOps;
+  std::vector<CkNcpyBufferPost> ops;  // index, tag, regMode, deregMode
+};
+
+struct PostPe {
+  std::unordered_map<envelope *, PostMsg> msgs;
+  std::unordered_map<const Chare *, PostObj> objs;
+  std::unordered_map<CkLocRec *, std::vector<PostHeldBack>> heldBack;
+  std::unordered_map<const Chare *, std::vector<PostCarried>> carry;  // from the pack to the pup
+  int removing = 0;           // CkPostRemovalScope: the runtime removes array elements (rollback)
+  int held = 0;               // tracked messages whose transfer holds their record
+  bool pollOn = false;
+  double warnSeconds = 10;    // +zc_post_warn_seconds
+  bool parkCompletions = false;  // tests: completions kept until released
+  std::vector<std::pair<int, void *>> parked;
+  CkPostCounts counts;
+};
+
+CkpvStaticDeclare(PostPe *, postPe);
+inline PostPe &ppe() { return *CkpvAccess(postPe); }
+inline bool postInitialized() { return CkpvInitialized(postPe) && CkpvAccess(postPe) != nullptr; }
+
+// A waiting message's warning repeats.
+const double kWaitEvery = 60.0;
+
+bool p2pMessage(const NcpyEmInfo *info) {
+  return info->mode == ncpyEmApiMode::P2P_RECV && CMI_ZC_MSGTYPE((envelope *)info->msg) == CMK_ZC_P2P_RECV_MSG;
+}
+
+// obj's migration is pending: deferred by migration holds, or its resume
+// message queued.
+bool migrationPending(const Chare *obj, CkLocRec *&rec) {
+  rec = obj != nullptr ? const_cast<Chare *>(obj)->getCkLocRec() : nullptr;
+  return rec != nullptr && (rec->pendingMigrateTo != -1 || rec->resumePosted);
+}
+
+void postPoll(void *, double);
+
+void startPoll() {
+  PostPe &P = ppe();
+  if (P.pollOn) return;
+  P.pollOn = true;
+  CcdCallFnAfter(postPoll, nullptr, std::min(1000.0, 500.0 * P.warnSeconds));
+}
+
+// The message's tracking, made at its first wait or transfer; m.po is its
+// object's entry (elements of an unordered_map keep their address).
+PostMsg &messageOf(NcpyEmInfo *info) {
+  PostPe &P = ppe();
+  auto r = P.msgs.try_emplace((envelope *)info->msg, PostMsg{info->recvObj, info, false, nullptr, nullptr, 0});
+  PostMsg &m = r.first->second;
+  if (r.second) {
+    CkMigrationStarted();
+    m.po = &P.objs[info->recvObj];
+    m.slot = m.po->msgs.size();
+    m.po->msgs.push_back((envelope *)info->msg);
+  }
+  return m;
+}
+
+// A transfer's hold of its record ends; the last release of a deferred
+// migration posts its resume message, never migrating inline.
+void releaseHold(CkLocRec *rec) {
+  PostPe &P = ppe();
+  P.held--;
+  P.counts.releases++;
+  if (rec->pendingMigrateTo != -1) P.counts.releasesDeferred++;
+  rec->noteMigrationRelease();
+}
+
+// The message's tracking ends: its regular entry method runs, its match goes
+// with its element, or its object is gone.
+void messageEnds(std::unordered_map<envelope *, PostMsg>::iterator it) {
+  PostPe &P = ppe();
+  PostMsg m = it->second;
+  envelope *env = it->first;
+  P.msgs.erase(it);
+  CkMigrationFinished();
+  // swap-remove from the object's list; the message moved into the slot learns it
+  std::vector<envelope *> &v = m.po->msgs;
+  if (m.slot >= v.size() || v[m.slot] != env)
+    CkAbort("messageEnds: a zero-copy post message's slot in its object's list is wrong\n");
+  if (m.slot + 1 != v.size()) {
+    v[m.slot] = v.back();
+    P.msgs.at(v[m.slot]).slot = m.slot;
+  }
+  v.pop_back();
+  if (m.started) m.po->started--;
+  if (m.rec != nullptr) releaseHold(m.rec);
+}
+
+// The envelopes of obj's tracked messages, copied (messageEnds changes them).
+std::vector<envelope *> messagesOf(const Chare *obj) {
+  PostPe &P = ppe();
+  auto o = P.objs.find(obj);
+  return o == P.objs.end() ? std::vector<envelope *>() : o->second.msgs;
+}
+
+bool startedFor(const Chare *obj) {
+  PostPe &P = ppe();
+  if (P.objs.empty()) return false;
+  auto o = P.objs.find(obj);
+  return o != P.objs.end() && o->second.started > 0;
+}
+
+}  // namespace
+
+void CkRdmaPostInit(char **argv) {
+  CkpvInitialize(PostPe *, postPe);
+  CkpvAccess(postPe) = new PostPe;
+  CmiGetArgDoubleDesc(argv, "+zc_post_warn_seconds", &ppe().warnSeconds,
+                      "Seconds before a warning about a zero-copy post message that waits for its buffer");
+  if (ppe().warnSeconds <= 0) ppe().warnSeconds = 10;
+}
+
+static Chare *postCallerObject(const char *call, int tag) {
+  Chare *obj = CkPostCurrentObject();
+  if (obj == nullptr)
+    CkAbort("%s: called with no current object (tag %d). Tags belong to the object that receives the message: "
+            "call it from an entry method or constructor of that object, or from an array element's "
+            "ckJustMigrated; a library posting for its own object passes it: CkPostBuffer(buffer, size, tag, obj)\n",
+            call, tag);
+  return obj;
+}
+
+// A plain chare has no type of its own (ckGetChareType is negative): a
+// message's entry method names it.
+static const char *postDescribe(const Chare *obj, char *b, size_t n, const envelope *env) {
+  int idx = obj->ckGetChareType();
+  if (idx < 0 && env != nullptr) idx = _entryTable[const_cast<envelope *>(env)->getEpIdx()]->chareIdx;
+  const char *type = idx >= 0 ? _chareTable[idx]->name : "chare";
+  char d[128];
+  CkDescribeObject(const_cast<Chare *>(obj), d, sizeof(d));
+  snprintf(b, n, "%s (%s)", d, type);
+  return b;
+}
+
+static void postMessageWaits(NcpyEmInfo *info) {
+  if (info->recvObj != nullptr && p2pMessage(info)) messageOf(info);
+  startPoll();
+}
+
+// The transfer holds its element's migration from here until the regular entry
+// method (CkLocRec::noteMigrationHold, as device channels hold). Device post
+// transfers take no hold (charm#4459).
+static void postTransferStarts(NcpyEmInfo *info) {
+  if (info->recvObj == nullptr || !p2pMessage(info)) return;
+  PostMsg &m = messageOf(info);
+  if (m.started) return;
+  m.started = true;
+  PostPe &P = ppe();
+  m.po->started++;
+  CkLocRec *rec = m.obj->getCkLocRec();
+  if (rec == nullptr) return;
+  m.rec = rec;
+  rec->noteMigrationHold();
+  P.held++;
+  P.counts.holds++;
+  startPoll();  // reports a migration that waits for it too long
+}
+
+static void enqueuePostCompletion(int destPe, void *env) {
+  PostPe &P = ppe();
+  if (P.parkCompletions) P.parked.emplace_back(destPe, env);
+  else enqueueNcpyMessage(destPe, env);
+}
+
+bool CkRdmaPostHeldBack(envelope *env, Chare *obj) {
+  if (CMI_ZC_MSGTYPE(env) != CMK_ZC_P2P_RECV_MSG) return false;
+  CkLocRec *rec;
+  if (!migrationPending(obj, rec)) return false;
+  PostPe &P = ppe();
+  P.heldBack[rec].push_back(PostHeldBack{obj, env});
+  P.counts.heldBack++;
+  QdCreate(1);  // processed when it is delivered again or dropped
+  return true;
+}
+
+void CkRdmaPostDelivered(envelope *env) {
+  PostPe &P = ppe();
+  if (P.msgs.empty()) return;
+  auto it = P.msgs.find(env);
+  if (it != P.msgs.end()) messageEnds(it);
+}
+
+void CkPostPackElement(CkMigratable *el) {
+  PostPe &P = ppe();
+  char b[200];
+  // emigrate waited for every transfer in flight; one started since began in
+  // ckAboutToMigrate (Kale's decision Q72)
+  if (startedFor(el))
+    CkAbort("Migration of %s: the transfer of a zero-copy post message to it started in ckAboutToMigrate, "
+            "after the migration's wait for transfers in flight. Post buffers in ckJustMigrated, not in "
+            "ckAboutToMigrate\n",
+            postDescribe(el, b, sizeof(b), nullptr));
+  // messages kept back while the migration was pending follow the element: the
+  // array manager finds it gone and forwards them
+  if (!P.heldBack.empty()) {
+    auto hb = P.heldBack.find(el->getCkLocRec());
+    if (hb != P.heldBack.end()) {
+      std::vector<PostHeldBack> &v = hb->second;
+      for (size_t k = 0; k < v.size();)
+        if (v[k].obj == el) {
+          envelope *env = v[k].env;
+          v.erase(v.begin() + k);
+          QdProcess(1);
+          P.counts.heldBackForwarded++;
+          CkArrayManagerDeliver(CkMyPe(), EnvToUsr(env), 0);
+        } else {
+          k++;
+        }
+      if (v.empty()) P.heldBack.erase(hb);
+    }
+  }
+  ObjTagBufferMap &posted = CkpvAccess(ncpyPostedBufferMap);
+  ObjTagPostMap &waiting = CkpvAccess(ncpyPostedReqMap);
+  // a point-to-point message whose match waits for a buffer goes with the
+  // element (its post entry method does not run again); the re-post in
+  // ckJustMigrated matches it
+  if (ObjTagPostMap::Tags *tags = waiting.of(el)) {
+    std::vector<PostCarried> carried;
+    std::unordered_map<envelope *, size_t> slot;
+    for (auto &kv : *tags) {
+      NcpyEmInfo *info = kv.second.post.ncpyEmInfo;
+      envelope *env = (envelope *)info->msg;
+      if (!p2pMessage(info))
+        CkAbort("Migration of %s while a broadcast zero-copy post message to it waits for its buffer (tag %d): "
+                "a broadcast post message's match does not go with a migrating element. Post the buffer before "
+                "the element's AtSync() or migrateMe\n",
+                postDescribe(el, b, sizeof(b), env), kv.first);
+      auto s = slot.try_emplace(env, carried.size());
+      if (s.second) carried.push_back(PostCarried{env, info->numOps, {}});
+      CkNcpyBufferPost op = kv.second.post;
+      op.tag = kv.first;
+      carried[s.first->second].ops.push_back(op);
+    }
+    waiting.eraseObj(el);
+    for (PostCarried &c : carried) {
+      auto m = P.msgs.find(c.env);
+      NcpyEmInfo *info = c.ops[0].ncpyEmInfo;
+      if (m != P.msgs.end()) messageEnds(m);
+      CmiFree(info);
+      CkPackMessage(&c.env);  // its pointers into itself become offsets, as for a send
+      P.counts.carriedOut++;
+    }
+    if (!carried.empty()) {
+      std::vector<PostCarried> &out = P.carry[el];
+      out.insert(out.end(), carried.begin(), carried.end());
+    }
+  }
+  // unmatched posts are dropped: the pack frees their buffers
+  posted.eraseObj(el);
+}
+
+void CkPostPupElement(PUP::er &p, CkMigratable *el) {
+  PostPe &P = ppe();
+  std::vector<PostCarried> *out = nullptr;
+  int n = 0;
+  if (!p.isUnpacking() && !P.carry.empty()) {
+    auto it = P.carry.find(el);
+    if (it != P.carry.end()) {
+      out = &it->second;
+      n = (int)out->size();
+    }
+  }
+  p | n;
+  for (int k = 0; k < n; k++) {
+    int size = 0, numOps = 0, nOps = 0;
+    envelope *env = nullptr;
+    if (!p.isUnpacking()) {
+      env = (*out)[k].env;
+      size = env->getTotalsize();
+      numOps = (*out)[k].numOps;
+      nOps = (int)(*out)[k].ops.size();
+    }
+    p | size;
+    if (p.isUnpacking()) env = (envelope *)CmiAlloc(size);
+    p((char *)env, size);
+    if (p.isUnpacking()) CkUnpackMessage(&env);
+    p | numOps;
+    p | nOps;
+    std::vector<CkNcpyBufferPost> post(p.isUnpacking() ? numOps : 0);
+    if (p.isUnpacking()) {
+      for (int i = 0; i < numOps; i++) initPostStruct(post.data(), i);
+      CkRdmaAsyncPostPreprocess(env, numOps, post.data(), static_cast<Chare *>(el));
+    }
+    for (int i = 0; i < nOps; i++) {
+      int index = 0, tag = 0;
+      unsigned short regMode = 0, deregMode = 0;
+      if (!p.isUnpacking()) {
+        const CkNcpyBufferPost &op = (*out)[k].ops[i];
+        index = op.index;
+        tag = (int)op.tag;
+        regMode = op.regMode;
+        deregMode = op.deregMode;
+      }
+      p | index;
+      p | tag;
+      p | regMode;
+      p | deregMode;
+      if (p.isUnpacking()) {  // the match waits again, here, for the element's post
+        post[index].regMode = regMode;
+        post[index].deregMode = deregMode;
+        CkMatchBuffer(post.data(), index, tag);
+      }
+    }
+    if (p.isUnpacking()) P.counts.carriedIn++;
+  }
+  if (p.isPacking() && out != nullptr) {
+    for (PostCarried &c : *out) CmiFree(c.env);
+    P.carry.erase(el);
+  }
+}
+
+void CkPostMigrationResumed(CkLocRec *rec) {
+  PostPe &P = ppe();
+  if (P.heldBack.empty()) return;
+  auto hb = P.heldBack.find(rec);
+  if (hb == P.heldBack.end()) return;
+  std::vector<PostHeldBack> v = std::move(hb->second);
+  P.heldBack.erase(hb);
+  for (PostHeldBack &h : v) {
+    QdProcess(1);
+    P.counts.heldBackHere++;
+    CkArrayManagerDeliver(CkMyPe(), EnvToUsr(h.env), 0);
+  }
+}
+
+void CkPostElementDestroyed(CkMigratable *el, bool wholeArray) {
+  if (!startedFor(el)) return;  // waiting and unstarted posts and matches are dropped quietly
+  char b[200];
+  if (ppe().removing > 0)  // a combination not supported: refused (feature-combination guideline G2)
+    CkAbort("Removal of array elements (in-memory checkpoint rollback) with a zero-copy post transfer to %s in "
+            "flight is not supported: the removal deletes the element while the transfer may still write into "
+            "its buffer. Use the disk checkpoint (CkStartCheckpoint) with the zero-copy post API, or the "
+            "zero-copy send API with the in-memory checkpoint\n",
+            postDescribe(el, b, sizeof(b), nullptr));
+  if (wholeArray)
+    CkAbort("Destruction of the whole array of %s while the transfer of a zero-copy post message to that element "
+            "is in flight: the transfer may still write into the deleted element. Pause zero-copy messages to an "
+            "array's elements before destroying it\n",
+            postDescribe(el, b, sizeof(b), nullptr));
+  CkAbort("ckDestroy of %s while the transfer of a zero-copy post message to it is in flight. Pause zero-copy "
+          "messages to an element before destroying it\n",
+          postDescribe(el, b, sizeof(b), nullptr));
+}
+
+void CkPostElementGone(CkMigratable *el) {
+  if (!postInitialized()) return;
+  PostPe &P = ppe();
+  // its started transfers end here and release their holds, since the record
+  // can stay for bound elements. Every deletion with a transfer in flight
+  // aborts first (CkPostElementDestroyed, CkPostPackElement), so none is
+  // expected; a hold must still never outlive its element.
+  if (startedFor(el))
+    for (envelope *env : messagesOf(el)) {
+      auto m = P.msgs.find(env);
+      if (m != P.msgs.end() && m->second.started) messageEnds(m);
+    }
+  // messages kept back for it are dropped
+  if (P.heldBack.empty()) return;
+  auto hb = P.heldBack.find(el->getCkLocRec());
+  if (hb == P.heldBack.end()) return;
+  std::vector<PostHeldBack> &v = hb->second;
+  for (size_t k = 0; k < v.size();)
+    if (v[k].obj == el) {
+      CmiFree(v[k].env);
+      QdProcess(1);
+      v.erase(v.begin() + k);
+    } else {
+      k++;
+    }
+  if (v.empty()) P.heldBack.erase(hb);
+}
+
+void CkPostRecGone(CkLocRec *rec) {
+#if CMK_ERROR_CHECKING
+  // a record dies after its last element's ~ArrayElement (CkPostElementGone)
+  if (!postInitialized()) return;
+  PostPe &P = ppe();
+  if (P.held > 0)
+    for (auto &kv : P.msgs)
+      if (kv.second.rec == rec) CkAbort("CkPostRecGone: a post transfer still holds a dying location record\n");
+  if (P.heldBack.count(rec)) CkAbort("CkPostRecGone: post messages are still kept for a dying location record\n");
+#else
+  (void)rec;
+#endif
+}
+
+void CkPostObjectGone(Chare *obj) {
+  if (!postInitialized()) return;
+  PostPe &P = ppe();
+  auto o = P.objs.find(obj);
+  // an array element's started transfers ended in ~ArrayElement; any here are
+  // a chare's, deleted (ckDestroy or delete) with a transfer in flight (Q58).
+  // User group and nodegroup branches are not destroyed.
+  if (o != P.objs.end() && o->second.started > 0) {
+    char b[200];
+    CkAbort("Deletion of %s (ckDestroy or delete) while the transfer of a zero-copy post message to it is in "
+            "flight. Pause zero-copy messages to a chare before deleting it\n",
+            postDescribe(obj, b, sizeof(b), o->second.msgs.empty() ? nullptr : o->second.msgs[0]));
+  }
+  ObjTagBufferMap &posted = CkpvAccess(ncpyPostedBufferMap);
+  ObjTagPostMap &waiting = CkpvAccess(ncpyPostedReqMap);
+  if (posted.byObj.empty() && waiting.byObj.empty() && o == P.objs.end() && P.carry.empty()) return;
+  posted.eraseObj(obj);
+  waiting.eraseObj(obj);
+  if (o != P.objs.end()) {
+    // its tracked messages wait for buffers (none started: that aborts above)
+    // and are freed
+    const std::vector<envelope *> envs = o->second.msgs;  // messageEnds changes the list
+    for (envelope *env : envs) {
+      auto it = P.msgs.find(env);
+      NcpyEmInfo *info = it->second.info;
+      messageEnds(it);
+      CmiFree(info);
+      CmiFree(env);
+    }
+    P.objs.erase(o);
+  }
+  if (!P.carry.empty()) P.carry.erase(obj);
+}
+
+CkPostRemovalScope::CkPostRemovalScope() {
+  if (postInitialized()) ppe().removing++;
+}
+CkPostRemovalScope::~CkPostRemovalScope() {
+  if (postInitialized()) ppe().removing--;
+}
+
+CkPostCounts CkPostCountsForTest() { return ppe().counts; }
+
+void CkPostTestParkCompletions(bool on, bool newestFirst) {
+  PostPe &P = ppe();
+  P.parkCompletions = on;
+  if (on) return;
+  std::vector<std::pair<int, void *>> v = std::move(P.parked);
+  P.parked.clear();
+  if (newestFirst) std::reverse(v.begin(), v.end());
+  for (auto &c : v) enqueueNcpyMessage(c.first, c.second);
+}
+
+int CkPostTestParked() { return (int)ppe().parked.size(); }
+
+namespace {
+
+void postPoll(void *, double) {
+  PostPe &P = ppe();
+  const double now = CkWallTimer();
+  bool printed = false;
+  char b[200];
+  for (auto &o : CkpvAccess(ncpyPostedReqMap).byObj)
+    for (auto &kv : o.second) {
+      CkPostWaiting &w = kv.second;
+      if (now - w.since < P.warnSeconds || (w.warned > 0 && now - w.warned < kWaitEvery)) continue;
+      w.warned = now;
+      printed = true;
+      envelope *env = (envelope *)w.post.ncpyEmInfo->msg;
+      const Chare *obj = (const Chare *)o.first;
+      const char *ep = _entryTable[env->getEpIdx()]->name;  // its name, without the parameters
+      const int epLen = strchr(ep, '(') != nullptr ? (int)(strchr(ep, '(') - ep) : (int)strlen(ep);
+      postDescribe(obj, b, sizeof(b), env);  // the object lives: nodegroups too, until exit
+      // another buffer of the same message is being filled: the message holds
+      // the element's migration until this one is posted too (Q74). rec is set
+      // only for an array element, which is alive while its message is tracked.
+      auto m = P.msgs.find(env);
+      if (m != P.msgs.end() && m->second.started && m->second.rec != nullptr &&
+          (m->second.rec->pendingMigrateTo != -1 || m->second.rec->resumePosted)) {
+        P.counts.partialWaitWarnings++;
+        CkPrintf("[%d] Warning: a zero-copy post message to %s (entry method %.*s) has waited %.0f s for the "
+                 "buffer of tag %d while its other buffers are being filled, and the element's migration waits "
+                 "for the whole message. An element does not call AtSync() or migrateMe() while a message with "
+                 "several nocopypost buffers has some of its buffers posted and others not; a buffer held back "
+                 "until after the migration (ckJustMigrated or ResumeFromSync) is never posted\n",
+                 CkMyPe(), b, epLen, ep, now - w.since, kv.first);
+        continue;
+      }
+      P.counts.waitWarnings++;
+      CkPrintf("[%d] Warning: a zero-copy post message to %s has waited %.0f s for its buffer: tag %d has no "
+               "CkPostBuffer from that object. A migration drops an object's unmatched posts; if it migrated "
+               "since posting, post again in ckJustMigrated\n",
+               CkMyPe(), b, now - w.since, kv.first);
+    }
+  // a migration that has waited too long for a transfer in flight (the hold's
+  // fallback must warn when it persists)
+  if (P.held > 0)
+    for (auto &kv : P.msgs) {
+      PostMsg &m = kv.second;
+      if (m.rec == nullptr) continue;
+      if (m.rec->pendingMigrateTo == -1 && !m.rec->resumePosted) {
+        m.deferredSince = -1;
+        continue;
+      }
+      if (m.deferredSince < 0) m.deferredSince = now;
+      if (now - m.deferredSince < P.warnSeconds || (m.warned > 0 && now - m.warned < kWaitEvery)) continue;
+      m.warned = now;
+      printed = true;
+      P.counts.holdWarnings++;
+      const char *ep = _entryTable[kv.first->getEpIdx()]->name;
+      const char *paren = strchr(ep, '(');
+      CkPrintf("[%d] Warning: the migration of %s has waited %.0f s for the transfer of a zero-copy post message "
+               "(entry method %.*s) to it. The element migrates after the message's regular entry method; pause "
+               "zero-copy messages to an element before its AtSync() or migrateMe\n",
+               CkMyPe(), postDescribe(m.obj, b, sizeof(b), kv.first), now - m.deferredSince,
+               paren != nullptr ? (int)(paren - ep) : (int)strlen(ep), ep);
+    }
+  if (printed) fflush(stdout);  // the warnings outlast an abort that may follow
+  P.pollOn = !CkpvAccess(ncpyPostedReqMap).empty() || P.held > 0;
+  if (P.pollOn) CcdCallFnAfter(postPoll, nullptr, std::min(1000.0, 500.0 * P.warnSeconds));
+}
+
+}  // namespace
+/********************** End of Zerocopy Post API rules **********************/

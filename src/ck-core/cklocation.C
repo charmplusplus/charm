@@ -2678,6 +2678,7 @@ CkLocRec::~CkLocRec()
   if (deletedMarker != NULL)
     *deletedMarker = true;
   if (persistent != nullptr) CkPersistentRecGone(this);
+  CkPostRecGone(this);
   // a deferred migration that will now never be made (no resume message was
   // posted for it) is no longer in progress for a disk checkpoint
   if (pendingMigrateTo != -1) CkMigrationFinished();
@@ -2781,6 +2782,11 @@ extern "C" void _migrateResumeHandler(void* arg)
     // sets pendingMigrateTo again if the migration waits again.
     rec->resumePosted = false;
     rec->resumeDeferredMigration(m->toPe);
+    // the element stayed and its migration no longer waits: zero-copy post
+    // messages kept back meanwhile are delivered
+    rec = mgr->localRecord(m->id);
+    if (rec != NULL && rec->getLife() == m->life && rec->pendingMigrateTo == -1 && !rec->resumePosted)
+      CkPostMigrationResumed(rec);
   }
   CmiFree(m);
   QdProcess(1);  // counted when posted
@@ -3187,6 +3193,7 @@ extern "C" void _lbDeferredMoveHandler(void* arg)
 // removes it from the hash table, which would invalidate an iterator.
 void CkLocMgr::flushLocalRecs(void)
 {
+  CkPostRemovalScope removal;  // a post transfer in flight aborts, naming the in-memory checkpoint rollback
   while (hash.size())
   {
     CkLocRec* rec = hash.begin()->second;
@@ -4656,6 +4663,7 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
           int none = 0;
           p | none;
         }
+        CkPostPupElement(p, elt);  // its post messages whose matches wait for a buffer
       }
       elt->virtual_pup(p);
 #if CMK_ERROR_CHECKING
@@ -4958,6 +4966,9 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   // Tell the array's listeners, then let all the elements know we're leaving
   callMethod(rec, &CkMigratable::ckListenersLeaving);
   callMethod(rec, &CkMigratable::ckAboutToMigrate);
+  // the post API: unmatched posts are dropped, waiting matches go with the element
+  for (auto& m : managers)
+    if (CkMigratable* el = m.second->getEltFromArrMgr(id)) CkPostPackElement(el);
   // an owner's regions and counters leave their Converse objects, the
   // element's attachments are detached; the records go in the pack
   const bool persistentArrival = rec->persistent != nullptr && CkPersistentPack(rec, atSyncStep);

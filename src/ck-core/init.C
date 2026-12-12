@@ -203,8 +203,8 @@ CkpvDeclare(GroupIDTable*, _groupIDTable);
 CkpvDeclare(CmiImmediateLockType, _groupTableImmLock);
 CkpvDeclare(UInt, _numGroups);
 
-CkpvDeclare(ReqTagPostMap, ncpyPostedReqMap);
-CkpvDeclare(ReqTagBufferMap, ncpyPostedBufferMap);
+CkpvDeclare(ObjTagPostMap, ncpyPostedReqMap);
+CkpvDeclare(ObjTagBufferMap, ncpyPostedBufferMap);
 CkpvDeclare(int, ncpyPostNextTag);
 CkpvDeclare(CkCoreState *, _coreState);
 
@@ -1450,10 +1450,11 @@ void _initCharm(int unused_argc, char **argv)
 	CkpvInitialize(char**, Ck_argv); CkpvAccess(Ck_argv)=argv;
 	CkpvInitialize(MsgPool*, _msgPool);
 	CkpvInitialize(CkCoreState *, _coreState);
-	CkpvInitialize(ReqTagPostMap, ncpyPostedReqMap);
-	CkpvInitialize(ReqTagBufferMap, ncpyPostedBufferMap);
+	CkpvInitialize(ObjTagPostMap, ncpyPostedReqMap);
+	CkpvInitialize(ObjTagBufferMap, ncpyPostedBufferMap);
 	CkpvInitialize(int, ncpyPostNextTag);
 	CkpvAccess(ncpyPostNextTag) = INT_MIN;
+	CkRdmaPostInit(argv);
 
 	_initChareTables();            // for checkpointable plain chares
 

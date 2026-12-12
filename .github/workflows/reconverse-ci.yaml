@@ -150,6 +150,7 @@ env:
     tests/charm++/zerocopy/zc_send_noleak
     tests/charm++/zerocopy/zc_post_noleak
     tests/charm++/zerocopy/readonly_zc
+    tests/charm++/zerocopy/zc_post_rules
     tests/charm++/bcast_zcpup
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority

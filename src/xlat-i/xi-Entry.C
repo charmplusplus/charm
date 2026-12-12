@@ -1946,13 +1946,18 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
         str << "  CmiUInt8 myIndex = impl_obj->thisIndex;\n";
       else  // a singleton chare has no index; the runtime reads it only for arrays
         str << "  CmiUInt8 myIndex = 0;\n";
-      str << "  if(CMI_IS_ZC_RECV(env)) { // Message that executes Post EM on primary element\n";
+      // a point-to-point post message to an element whose migration is
+      // pending is kept by the runtime and delivered again after it
+      str << "  if(CMI_IS_ZC_RECV(env) && CkRdmaPostHeldBack(env, impl_obj)) {\n";
+      // the closure made for this delivery, and its reference to the message, go
+      if (needsClosure) str << "    genClosure->deref();\n";
+      str << "  } else if(CMI_IS_ZC_RECV(env)) { // Message that executes Post EM on primary element\n";
       str << "    CkRdmaAsyncPostPreprocess(env, ";
       if(isSDAGGen)
         str << "genClosure->num_rdma_fields, ";
       else
         str << "impl_num_rdma_fields, ";
-      str << "ncpyPost);\n";
+      str << "ncpyPost, impl_obj);\n";
       str << "  ";
       genRegularCall(str, preCall, redn_wrapper, usesImplBuf, true);
       for (int index = 0; index < numRdmaRecvParams; index++)
@@ -2003,6 +2008,7 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
       str << "      updatePeerCounter(ncpyEmInfo);\n";
       str << "    }\n";
       str << "  } else {   // Final message that executes the Regular EM on primary element\n";
+      str << "    CkRdmaPostDelivered(env);\n";
       param->extractPostedPtrs(str, isSDAGGen, true, false);
     } else if (param->hasDevice()) {
       str << "  if (CMI_IS_ZC_DEVICE(env)) {\n";

@@ -174,6 +174,7 @@ Chare::~Chare() {
   // A ckDestroyLater message still on its way finds nothing to destroy.
   if (CkpvInitialized(_ckDestroyLaterPending) && !CkpvAccess(_ckDestroyLaterPending).empty())
     CkpvAccess(_ckDestroyLaterPending).erase(this);
+  CkPostObjectGone(this);  // a post transfer in flight aborts; its posts and waiting messages go
 
 #ifndef CMK_CHARE_USE_PTR
 /*

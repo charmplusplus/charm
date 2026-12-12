@@ -1,0 +1,951 @@
+// The post API's rules for a receiving object (doc/internals/zerocopy-post.md),
+// one mode per rule. Each Recv element receives nocopypost messages of 'bytes'
+// bytes from a Sender branch half the PEs away (another process when the run
+// has two), or on its own PE with -near. Transfers are kept in flight
+// deterministically: the Probe group keeps each completion
+// (CkPostTestParkCompletions) until Main releases them. Every mode that passes
+// ends by checking every field of the runtime's counts (CkPostCountsForTest)
+// against the values the mode implies; no claim rests on a delay.
+//
+// hold_me:      each element's transfer starts (-start pre: the buffer is
+//               posted before the message; post: after the match; obj: a Probe
+//               branch posts it with CkPostBuffer(buf, n, tag, element)), then
+//               the element calls migrateMe. Every element is seen with its
+//               migration pending, then the completions are released; the
+//               element arrives at its new PE with its data. -near: the sender
+//               is on the element's PE and the migration goes half the PEs away
+//               (to the other process with two).
+// hold_lb:      the same with AtSync and RotateLB (also run with +LBAsync). Under
+//               +MetaLB, which balances only some steps, each round has its
+//               transfer in flight at AtSync; a round whose step migrates no
+//               element ends once the completions are released, and the next
+//               round starts, until a step migrates them (the elements report
+//               the load region_holds uses for MetaLB).
+// held_back:    as hold_me; while the migrations are pending a second message
+//               comes to each element. It is kept, sent after the element at its
+//               pack, and its post entry method runs at the new PE.
+// stay:         as held_back, but the element calls ReadyMigrate(false) after
+//               migrateMe, so the resumed migration leaves it on its PE: the kept
+//               message is delivered there, and ReadyMigrate(true) in its regular
+//               entry method lets the element migrate.
+// two_ops:      a message with two buffers; the first is posted and its transfer
+//               starts, the element calls migrateMe, and the second is posted
+//               while the migration is pending. It starts on the same PE and the
+//               migration waits for the whole message.
+// pair_pending: a message whose match waits, and a second message in flight
+//               that defers migrateMe; the element posts the first buffer while
+//               the migration is pending. The transfer starts on that PE (nothing
+//               is carried) and the migration waits for it.
+// carry:        each element's match waits for its buffer, then it migrates. The
+//               match goes with it, the post entry method runs exactly once, and
+//               the re-post in ckJustMigrated matches it.
+// whole_array:  Recv is bound to Partner; with every Recv element's match
+//               waiting for its buffer, Recv is destroyed whole: the matches are
+//               dropped quietly and no hold is left on the records the Partner
+//               elements keep. The test reads the Partner records' hold count
+//               instead of migrating Partner elements: such a migration after
+//               the destruction of the bound array crashes in CkLocCache::insert
+//               (charm#4460).
+// order:        each element has three messages tracked at once, their
+//               transfers started; the completions are released oldest first,
+//               then (three more) newest first, so the runtime removes a
+//               message from the middle of its object's list and from its end.
+// scoped:       elements 0 and 1 on PE 0 both use tag 7 (#4304): element 0
+//               posts first, element 1's message must wait for element 1's post.
+// scoped_group: the same with a group branch on PE 0 as the first object.
+// wait_warn:    element 0's message waits for its post until the waiting
+//               message's warning has been printed (+zc_post_warn_seconds 1).
+// hold_warn:    as hold_me, with the completions kept until each element's
+//               waiting migration has been reported (+zc_post_warn_seconds 1).
+// partial:      as two_ops, but the second buffer is held back (as a program
+//               posting it only in ckJustMigrated would): the migration waits
+//               for the message, and each element's distinct warning is printed
+//               (Q74). Main then posts the second buffers so the run ends.
+// ckpt:         a disk checkpoint started while every element's transfer is in
+//               flight waits until the completions are released; the restart
+//               finds the data.
+// ckpt_qd:      every element's match waits for its buffer; a checkpoint is
+//               started, then CkStartQD, whose callback has the elements post.
+// Aborts: destroy (an element's ckDestroy), chare_destroy and
+// chare_delete_this (a plain chare's ckDestroy or delete this, Q58), each with a
+// transfer in flight; about_to_migrate (a post in ckAboutToMigrate that meets a
+// waiting match, Q72); bcast_carry (a waiting broadcast match at a migration);
+// whole_array_started (a whole-array destruction with a transfer in flight);
+// rollback_remove (the runtime's removal of the array elements, as an in-memory
+// checkpoint rollback does, with a transfer in flight: a refused combination);
+// noobj (CkPostBuffer with no current object).
+#include <cstring>
+#include <map>
+#include <vector>
+#include "pup_stl.h"
+#include "zc_post_rules.decl.h"
+
+CProxy_Main mainProxy;
+CProxy_Recv recvProxy;
+CProxy_Partner partnerProxy;
+CProxy_Sender senderProxy;
+CProxy_Poster posterProxy;
+CProxy_Probe probeProxy;
+int mode;
+int startKind;
+bool nearSender;
+int bytes;
+
+enum Mode { HOLD_ME, HOLD_LB, HELD_BACK, STAY, TWO_OPS, PAIR_PENDING, CARRY, WHOLE_ARRAY, SCOPED, SCOPED_GROUP,
+            WAIT_WARN, PARTIAL, HOLD_WARN, CKPT, CKPT_QD, DESTROY, CHARE_DESTROY, CHARE_DELETE_THIS, ABOUT_TO_MIGRATE, BCAST_CARRY,
+            ROLLBACK_REMOVE, WHOLE_ARRAY_STARTED, ORDER, NOOBJ };
+static const char* modeNames[] = {"hold_me",      "hold_lb",     "held_back",    "stay",      "two_ops",
+                                  "pair_pending", "carry",       "whole_array",  "scoped",    "scoped_group",
+                                  "wait_warn",    "partial",     "hold_warn",    "ckpt",        "ckpt_qd",      "destroy",   "chare_destroy",
+                                  "chare_delete_this", "about_to_migrate", "bcast_carry", "rollback_remove", "whole_array_started", "order", "noobj"};
+static const int nModes = sizeof(modeNames) / sizeof(modeNames[0]);
+enum Start { PRE, POST, OBJ };
+static const char* startNames[] = {"pre", "post", "obj"};
+
+// CkPostCounts, summed over the PEs
+enum { HOLDS, RELEASES, RELEASES_DEFERRED, HELD_BACK_N, HELD_BACK_HERE, HELD_BACK_FORWARDED, CARRIED_OUT,
+       CARRIED_IN, WAIT_WARNINGS, HOLD_WARNINGS, PARTIAL_WARNINGS, NCOUNTS };
+static const char* countNames[] = {"holds",       "releases",       "releases with a migration waiting",
+                                   "kept back",   "kept, delivered here", "kept, sent after the element",
+                                   "carried out", "carried in",     "wait warnings",
+                                   "hold warnings", "warnings for a partly posted message"};
+
+// this process started the checkpoint (false in the restarted run, whose Main
+// is restored from the checkpoint and receives chkptDone too)
+static bool checkpointStarted = false;
+
+static char fillOf(int idx) { return (char)('a' + idx % 26); }
+static int senderPe(int pe) { return nearSender ? pe : (pe + CkNumPes() / 2) % CkNumPes(); }
+static int targetPe(int pe) { return (pe + (nearSender ? CkNumPes() / 2 : 1)) % CkNumPes(); }
+static bool parks()
+{
+  switch (mode) {
+    case HOLD_ME: case HOLD_LB: case HOLD_WARN: case HELD_BACK: case STAY: case PAIR_PENDING: case WHOLE_ARRAY_STARTED:
+    case ORDER:
+    case CKPT: case ROLLBACK_REMOVE:
+    case DESTROY: case CHARE_DESTROY: case CHARE_DELETE_THIS:
+      return true;
+    default:
+      return false;
+  }
+}
+static bool migrates()
+{
+  switch (mode) {
+    case HOLD_ME: case HOLD_LB: case HELD_BACK: case STAY: case TWO_OPS: case PAIR_PENDING: case CARRY:
+    case PARTIAL: case HOLD_WARN: case ABOUT_TO_MIGRATE: case BCAST_CARRY:
+      return true;
+    default:
+      return false;
+  }
+}
+// Main sees every element's migration pending before going on
+static bool pollsPending()
+{
+  return mode == HOLD_ME || mode == HOLD_LB || mode == HELD_BACK || mode == STAY || mode == TWO_OPS ||
+         mode == PAIR_PENDING || mode == PARTIAL || mode == HOLD_WARN;
+}
+
+static void checkBytes(const char* p, int n, char fill, const char* what)
+{
+  for (int i = 0; i < n; i++)
+    if (p[i] != fill)
+      CkAbort("%s: byte %d is '%c', expected '%c'\n", what, i, p[i], fill);
+}
+
+static void watchdog(void*, double)
+{
+  CkPrintf("zc_post_rules: watchdog: mode %s did not finish in 30 s\n", modeNames[mode]);
+  fflush(stdout);
+  CkAbort("zc_post_rules: watchdog\n");
+}
+
+static char noObjBuf[16];
+static void noObjPost(void*, double) { CkPostBuffer(noObjBuf, sizeof(noObjBuf), 3); }
+
+class PeZeroMap : public CkArrayMap
+{
+public:
+  PeZeroMap() {}
+  PeZeroMap(CkMigrateMessage* m) : CkArrayMap(m) {}
+  int procNum(int, const CkArrayIndex&) override { return 0; }
+};
+
+class Victim : public CBase_Victim
+{
+  std::vector<char> buf;
+
+public:
+  Victim() { senderProxy[senderPe(CkMyPe())].sendVictim(thisProxy, 4, 'V'); }
+  void recv(int tag, int n, char* data, CkNcpyBufferPost* ncpyPost)
+  {
+    CkMatchBuffer(ncpyPost, 0, tag);
+    buf.assign(bytes, '.');
+    CkPostBuffer(buf.data(), bytes, tag);  // the transfer starts; its completion is kept
+    thisProxy.destroy();
+  }
+  void recv(int tag, int n, char* data) { CkAbort("Victim: the transfer completed before its deletion\n"); }
+  void destroy()
+  {
+    if (mode == CHARE_DELETE_THIS) delete this;  // aborts: a transfer is in flight
+    else ckDestroy();                            // the same
+  }
+};
+
+class Sender : public CBase_Sender
+{
+  std::vector<std::vector<char>> sources;  // kept until exit
+
+public:
+  Sender() {}
+  Sender(CkMigrateMessage* m) : CBase_Sender(m) {}
+  char* source(char fill)
+  {
+    sources.emplace_back(bytes, fill);
+    return sources.back().data();
+  }
+  void send(int to, int tag, char fill) { recvProxy[to].recv(tag, bytes, CkSendBuffer(source(fill))); }
+  void send2(int to, int tagA, int tagB)
+  {
+    char* a = source(fillOf(to));
+    char* b = source(fillOf(to + 1));
+    recvProxy[to].recv2(tagA, tagB, bytes, CkSendBuffer(a), CkSendBuffer(b));
+  }
+  void sendBcast(int tag) { recvProxy.brecv(tag, bytes, CkSendBuffer(source('B'))); }
+  void sendPoster(int tag, char fill) { posterProxy[0].recv(tag, bytes, CkSendBuffer(source(fill))); }
+  void sendVictim(CProxy_Victim v, int tag, char fill) { v.recv(tag, bytes, CkSendBuffer(source(fill))); }
+};
+
+class Poster : public CBase_Poster
+{
+  std::vector<char> buf;
+
+public:
+  Poster() {}
+  Poster(CkMigrateMessage* m) : CBase_Poster(m) {}
+  void post(int tag)
+  {
+    buf.assign(bytes, '.');
+    CkPostBuffer(buf.data(), bytes, tag);
+    mainProxy.waiting(-1);
+  }
+  void recv(int tag, int n, char* data, CkNcpyBufferPost* ncpyPost) { CkMatchBuffer(ncpyPost, 0, tag); }
+  void recv(int tag, int n, char* data)
+  {
+    if (data != buf.data()) CkAbort("Poster: received into another object's buffer\n");
+    checkBytes(data, n, 'P', "Poster");
+    mainProxy.received(-1);
+  }
+};
+
+class Partner : public CBase_Partner
+{
+public:
+  Partner() {}
+  Partner(CkMigrateMessage* m) : CBase_Partner(m) {}
+  // the migration holds left on the record this element shares with Recv's
+  void holds()
+  {
+    int n = getCkLocRec()->migrationHolds;
+    contribute(sizeof(int), &n, CkReduction::sum_int, CkCallback(CkReductionTarget(Main, partnerHolds), mainProxy));
+  }
+};
+
+class Recv : public CBase_Recv
+{
+  std::map<int, std::vector<char>> bufs;  // by tag
+  char* leaked = nullptr;  // whole_array_started: never freed, as a get may land after the abort begins
+  int gotPe = -1, startPe = -1, postRuns = 0, received = 0;
+  int round = 0;             // hold_lb: the round of AtSync steps, and its tag
+  bool resumedHere = false;  // hold_lb: this round's step resumed without migrating it
+  int roundTag() const { return round == 0 ? 7 : 100 + round; }
+
+  char* buffer(int tag)
+  {
+    if (mode == WHOLE_ARRAY_STARTED) {
+      if (leaked == nullptr) leaked = new char[bytes];
+      return leaked;
+    }
+    std::vector<char>& b = bufs[tag];
+    b.assign(bytes, '.');
+    return b.data();
+  }
+  void post(int tag, bool notify)
+  {
+    CkPostBuffer(buffer(tag), bytes, tag);
+    if (notify) mainProxy.waiting(thisIndex);
+  }
+  char fill(int tag) const { return fillOf(thisIndex + (tag == 8 ? 1 : 0)); }
+  void checkTag(int tag, const char* what) { checkBytes(bufs[tag].data(), bytes, fill(tag), what); }
+  // the data came on the element's first PE, and it is now on another
+  void arrivedWith(int nReceived, const char* what)
+  {
+    if (CkMyPe() == startPe) CkAbort("element %d (%s): arrived on the PE it left\n", thisIndex, what);
+    if (received != nReceived || gotPe != startPe)
+      CkAbort("element %d (%s): %d messages received, the last on PE %d; expected %d, on PE %d\n", thisIndex, what,
+              received, gotPe, nReceived, startPe);
+  }
+
+public:
+  Recv() { usesAtSync = (mode == HOLD_LB); }
+  Recv(CkMigrateMessage* m) : CBase_Recv(m) {}
+
+  void pup(PUP::er& p) override
+  {
+    if (p.isCheckpoint() && !p.isUnpacking() && received == 0)
+      CkAbort("element %d: checkpoint written while the transfer of its post message is in flight\n", thisIndex);
+    p | bufs;
+    p | gotPe;
+    p | startPe;
+    p | postRuns;
+    p | received;
+    p | round;
+  }
+
+  // a fresh buffer for tag, which another object posts for this element
+  char* freshBuffer(int tag) { return buffer(tag); }
+
+  void start()
+  {
+    startPe = CkMyPe();
+    switch (mode) {
+      case SCOPED:
+      case SCOPED_GROUP:
+      case WAIT_WARN:
+        contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
+        break;
+      case TWO_OPS:
+      case PARTIAL:
+        senderProxy[senderPe(CkMyPe())].send2(thisIndex, 7, 8);
+        break;
+      case PAIR_PENDING:
+        senderProxy[senderPe(CkMyPe())].send(thisIndex, 6, fill(6));
+        senderProxy[senderPe(CkMyPe())].send(thisIndex, 7, fill(7));
+        break;
+      case BCAST_CARRY:
+        if (thisIndex == 0) senderProxy[senderPe(CkMyPe())].sendBcast(5);
+        break;
+      case ORDER:
+        orderRound(0);
+        break;
+      default:  // the element asks for its message
+        if (startKind == PRE && (mode == HOLD_ME || mode == HOLD_LB || mode == HOLD_WARN)) post(7, false);
+        senderProxy[senderPe(CkMyPe())].send(thisIndex, 7, fill(7));
+    }
+  }
+
+  void post(int tag) { post(tag, mode == SCOPED && thisIndex == 0); }
+
+  // post entry method
+  void recv(int tag, int n, char* data, CkNcpyBufferPost* ncpyPost)
+  {
+    postRuns++;
+    CkMatchBuffer(ncpyPost, 0, tag);
+    switch (mode) {
+      case HOLD_ME:
+      case HOLD_LB:
+      case HOLD_WARN:
+      case HELD_BACK:
+      case STAY:
+        if (tag == 8) {  // the message kept back: at the new PE, or (stay) on this one
+          if ((mode == STAY) != (CkMyPe() == startPe))
+            CkAbort("element %d: kept message delivered on PE %d (first PE %d)\n", thisIndex, CkMyPe(), startPe);
+          post(8, false);
+          break;
+        }
+        if (startKind == POST) post(tag, false);
+        if (startKind == OBJ) probeProxy[CkMyPe()].postFor(thisIndex, tag);  // it then calls go
+        else thisProxy[thisIndex].go();
+        break;
+      case PAIR_PENDING:
+        if (tag == 6) post(6, false);  // in flight; tag 7's match waits
+        if (postRuns == 2) thisProxy[thisIndex].go();
+        break;
+      case CARRY:
+      case ABOUT_TO_MIGRATE:
+        thisProxy[thisIndex].go();  // migrates with its match waiting
+        break;
+      case ORDER:  // the transfer starts; its completion is kept
+        post(tag, false);
+        break;
+      case WHOLE_ARRAY:  // the match waits; the array is destroyed with it
+        contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
+        break;
+      case DESTROY:
+      case WHOLE_ARRAY_STARTED:
+      case CKPT:
+      case ROLLBACK_REMOVE:
+        post(tag, false);
+        if (mode == DESTROY && thisIndex == 0) ckDestroy();  // aborts
+        else contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
+        break;
+      case CKPT_QD:
+        contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));  // posts later, from quiet
+        break;
+      case SCOPED:
+      case SCOPED_GROUP:
+      case WAIT_WARN:
+        if (received == 0) mainProxy.waiting(thisIndex);
+        break;
+      default:
+        break;
+    }
+  }
+
+  // regular entry method
+  void recv(int tag, int n, char* data)
+  {
+    if (data != bufs[tag].data()) CkAbort("element %d: received into another buffer (tag %d)\n", thisIndex, tag);
+    checkBytes(data, n, fill(tag), "Recv");
+    received++;
+    gotPe = CkMyPe();
+    switch (mode) {
+      case ORDER:
+        if (received % 3 == 0) mainProxy.orderDone();
+        break;
+      case HOLD_LB:
+        if (resumedHere) {  // a round without a migration has its data
+          resumedHere = false;
+          mainProxy.roundDone();
+        }
+        break;
+      case HELD_BACK:
+        if (tag == 8) {
+          if (postRuns != 2) CkAbort("element %d: %d post entry method runs, expected 2\n", thisIndex, postRuns);
+          mainProxy.elemDone();
+        }
+        break;
+      case STAY:
+        if (tag == 8) {
+          if (CkMyPe() != startPe) CkAbort("element %d: kept message completed on another PE\n", thisIndex);
+          ReadyMigrate(true);  // the migration buffered while it stayed departs after this entry method
+        }
+        break;
+      case CARRY:
+        if (CkMyPe() == startPe) CkAbort("element %d: its carried message completed on the PE it left\n", thisIndex);
+        if (postRuns != 1) CkAbort("element %d: its post entry method ran %d times, expected once\n", thisIndex, postRuns);
+        mainProxy.elemDone();
+        break;
+      case SCOPED:
+      case SCOPED_GROUP:
+      case WAIT_WARN:
+        mainProxy.received(thisIndex);
+        break;
+      default:
+        break;
+    }
+  }
+
+  // two buffers in one message
+  void recv2(int tagA, int tagB, int n, char* a, char* b, CkNcpyBufferPost* ncpyPost)
+  {
+    postRuns++;
+    CkMatchBuffer(ncpyPost, 0, tagA);
+    CkMatchBuffer(ncpyPost, 1, tagB);
+    post(tagA, false);  // op 0 starts; op 1 is posted while the migration waits
+    thisProxy[thisIndex].go();
+  }
+  void recv2(int tagA, int tagB, int n, char* a, char* b)
+  {
+    if (a != bufs[tagA].data() || b != bufs[tagB].data()) CkAbort("element %d: two_ops into other buffers\n", thisIndex);
+    checkTag(tagA, "recv2 a");
+    checkTag(tagB, "recv2 b");
+    received++;
+    gotPe = CkMyPe();
+  }
+
+  // a broadcast post message: its match waits, then the element migrates
+  void brecv(int tag, int n, char* data, CkNcpyBufferPost* ncpyPost)
+  {
+    CkMatchBuffer(ncpyPost, 0, tag);
+    thisProxy[thisIndex].go();
+  }
+  void brecv(int tag, int n, char* data) { CkAbort("element %d: broadcast completed\n", thisIndex); }
+
+  // the transfer is in flight (or the match waits): migrate
+  void go()
+  {
+    if (mode == HOLD_LB) {
+      if (_lb_args.metaLbOn()) setObjTime(round % 10 == 0 ? CkMyPe() : 32.0);  // as region_holds
+      AtSync();
+      return;
+    }
+    migrateMe(targetPe(CkMyPe()));
+    if (mode == STAY) ReadyMigrate(false);  // the resumed migration leaves it here
+  }
+
+  // order: three messages, tags 11-13 (phase 0) or 21-23 (phase 1)
+  void orderRound(int phase)
+  {
+    for (int k = 1; k <= 3; k++)
+      senderProxy[senderPe(CkMyPe())].send(thisIndex, 10 * (phase + 1) + k, fill(10 * (phase + 1) + k));
+  }
+
+  // hold_lb under MetaLB: the step resumed without a migration; another round
+  void nextRound()
+  {
+    round++;
+    senderProxy[senderPe(CkMyPe())].send(thisIndex, roundTag(), fill(roundTag()));
+  }
+  void ResumeFromSync() override
+  {
+    if (mode == HOLD_LB && CkMyPe() == startPe) {  // not migrated at this step
+      resumedHere = true;
+      mainProxy.notMigrated();
+    }
+  }
+
+  // Main's poll: is this element's migration deferred?
+  void probe()
+  {
+    int pending = getCkLocRec()->pendingMigrateTo != -1 ? 1 : 0;
+    contribute(sizeof(int), &pending, CkReduction::sum_int, CkCallback(CkReductionTarget(Main, pending), mainProxy));
+  }
+
+  void ckAboutToMigrate() override
+  {
+    CBase_Recv::ckAboutToMigrate();
+    if (mode == ABOUT_TO_MIGRATE) post(7, false);  // meets the waiting match: aborts at the pack
+    if ((mode == HOLD_ME || mode == HOLD_LB || mode == HOLD_WARN || mode == HELD_BACK) && received <= round)
+      CkAbort("element %d migrates before the transfer of its post message completed\n", thisIndex);
+  }
+
+  void ckJustMigrated() override
+  {
+    CBase_Recv::ckJustMigrated();
+    if (!migrates()) return;  // a restart from the checkpoint arrives here too
+    switch (mode) {
+      case HOLD_ME:
+      case HOLD_LB:
+      case HOLD_WARN:
+        arrivedWith(round + 1, "hold");
+        checkTag(roundTag(), "Recv after the migration");
+        mainProxy.elemDone();
+        break;
+      case STAY:
+        arrivedWith(2, "stay");
+        checkTag(7, "stay tag 7");
+        checkTag(8, "stay tag 8");
+        mainProxy.elemDone();
+        break;
+      case TWO_OPS:
+      case PARTIAL:  // (partial: the program meant to post tag 8 here; Main posted it instead)
+        arrivedWith(1, "two_ops");
+        mainProxy.elemDone();
+        break;
+      case PAIR_PENDING:
+        arrivedWith(2, "pair_pending");
+        checkTag(6, "pair_pending tag 6");
+        checkTag(7, "pair_pending tag 7");
+        mainProxy.elemDone();
+        break;
+      case CARRY:
+        if (CkMyPe() == startPe) CkAbort("element %d: arrived on the PE it left\n", thisIndex);
+        post(7, false);  // matches the match that came with the element
+        break;
+      default:
+        break;
+    }
+  }
+
+  void check()
+  {
+    if (received != 1) CkAbort("element %d: no data after the checkpoint\n", thisIndex);
+    checkTag(7, "Recv after the checkpoint");
+    contribute(CkCallback(CkReductionTarget(Main, done), mainProxy));
+  }
+};
+
+class Probe : public CBase_Probe
+{
+public:
+  Probe() {}
+  Probe(CkMigrateMessage* m) : CBase_Probe(m) {}
+  void park(bool on)
+  {
+    CkPostTestParkCompletions(on);
+    if (on) contribute(CkCallback(CkReductionTarget(Main, parked), mainProxy));
+  }
+  void release(bool newestFirst) { CkPostTestParkCompletions(false, newestFirst); }
+  void count()
+  {
+    CkPostCounts c = CkPostCountsForTest();
+    long long v[NCOUNTS] = {c.holds,        c.releases,          c.releasesDeferred, c.heldBack, c.heldBackHere,
+                            c.heldBackForwarded, c.carriedOut,   c.carriedIn,        c.waitWarnings,
+                            c.holdWarnings,      c.partialWaitWarnings};
+    contribute(sizeof(v), v, CkReduction::sum_long_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
+  }
+  // the runtime's removal of every array element of this PE, as an in-memory
+  // checkpoint rollback makes it (flushLocalRecs): aborts with a transfer in flight
+  void removeAll() { CkRemoveArrayElements(); }
+  // a library-style post for an element of this PE, then the element migrates
+  void postFor(int idx, int tag)
+  {
+    Recv* e = recvProxy[idx].ckLocal();
+    if (e == nullptr) CkAbort("Probe: element %d is not on PE %d\n", idx, CkMyPe());
+    CkPostBuffer(e->freshBuffer(tag), bytes, tag, e);  // the transfer starts, for the element
+    recvProxy[idx].go();
+  }
+};
+
+class Main : public CBase_Main
+{
+  int stage = 0, nElems = 0, nDone = 0;
+  bool finalCount = false;
+  int rounds = 1, notMoved = 0, roundsDone = 0;  // hold_lb under MetaLB
+  bool roundReleased = false, pollOut = false;
+
+  void poll()
+  {
+    pollOut = true;
+    CcdCallFnAfter([](void*, double) { recvProxy.probe(); }, nullptr, 5);
+  }
+  void recount() { CcdCallFnAfter([](void*, double) { probeProxy.count(); }, nullptr, 5); }
+
+  // the counts every passing mode must end with
+  void expected(long long* e)
+  {
+    const long long N = nElems;
+    for (int k = 0; k < NCOUNTS; k++) e[k] = 0;
+    switch (mode) {
+      case HOLD_LB:  // a transfer per round; the last round's migration waited
+        e[HOLDS] = e[RELEASES] = N * rounds;
+        e[RELEASES_DEFERRED] = N;
+        break;
+      case HOLD_ME: case TWO_OPS:
+        e[HOLDS] = e[RELEASES] = e[RELEASES_DEFERRED] = N;
+        break;
+      case PARTIAL:
+        e[HOLDS] = e[RELEASES] = e[RELEASES_DEFERRED] = e[PARTIAL_WARNINGS] = e[HOLD_WARNINGS] = N;
+        break;
+      case HOLD_WARN:
+        e[HOLDS] = e[RELEASES] = e[RELEASES_DEFERRED] = e[HOLD_WARNINGS] = N;
+        break;
+      case HELD_BACK:
+        e[HOLDS] = e[RELEASES] = 2 * N;
+        e[RELEASES_DEFERRED] = e[HELD_BACK_N] = e[HELD_BACK_FORWARDED] = N;
+        break;
+      case STAY:
+        e[HOLDS] = e[RELEASES] = 2 * N;
+        e[RELEASES_DEFERRED] = e[HELD_BACK_N] = e[HELD_BACK_HERE] = N;
+        break;
+      case PAIR_PENDING:
+        e[HOLDS] = e[RELEASES] = e[RELEASES_DEFERRED] = 2 * N;
+        break;
+      case CARRY:
+        e[HOLDS] = e[RELEASES] = e[CARRIED_OUT] = e[CARRIED_IN] = N;
+        break;
+      case CKPT: case CKPT_QD:
+        e[HOLDS] = e[RELEASES] = N;
+        break;
+      case WHOLE_ARRAY:  // nothing started
+        break;
+      case ORDER:  // three transfers per element in each of two phases
+        e[HOLDS] = e[RELEASES] = 6 * N;
+        break;
+      case SCOPED:
+        e[HOLDS] = e[RELEASES] = 2;
+        break;
+      case SCOPED_GROUP:  // the group branch's transfer has no record to hold
+        e[HOLDS] = e[RELEASES] = 1;
+        break;
+      case WAIT_WARN:
+        e[HOLDS] = e[RELEASES] = e[WAIT_WARNINGS] = 1;
+        break;
+      default:
+        CkAbort("zc_post_rules: no counts for mode %s\n", modeNames[mode]);
+    }
+  }
+
+public:
+  Main(CkArgMsg* m)
+  {
+    mainProxy = thisProxy;
+    bytes = 1 << 20;
+    mode = -1;
+    startKind = POST;
+    nearSender = false;
+    for (int i = 1; i < m->argc; i++) {
+      if (!strcmp(m->argv[i], "-bytes") && i + 1 < m->argc) bytes = atoi(m->argv[++i]);
+      else if (!strcmp(m->argv[i], "-near")) nearSender = true;
+      else if (!strcmp(m->argv[i], "-start") && i + 1 < m->argc) {
+        const char* s = m->argv[++i];
+        for (int k = 0; k < 3; k++)
+          if (!strcmp(s, startNames[k])) startKind = k;
+      }
+      for (int k = 0; k < nModes; k++)
+        if (!strcmp(m->argv[i], modeNames[k])) mode = k;
+    }
+    delete m;
+    if (mode < 0) CkAbort("usage: zc_post_rules <mode> [-start pre|post|obj] [-near] [-bytes N]\n");
+    const int P = CkNumPes();
+    if ((migrates() || mode == WHOLE_ARRAY) && P < 2) CkAbort("mode %s needs 2 or more PEs\n", modeNames[mode]);
+    CkPrintf("zc_post_rules: %s (start %s%s), %d PEs, %d bytes\n", modeNames[mode], startNames[startKind],
+             nearSender ? ", near sender" : "", P, bytes);
+    senderProxy = CProxy_Sender::ckNew();
+    posterProxy = CProxy_Poster::ckNew();
+    probeProxy = CProxy_Probe::ckNew();
+    int n = 2 * P;
+    if (mode == SCOPED || mode == SCOPED_GROUP || mode == WAIT_WARN) n = 2;
+    nElems = n;
+    CkArrayOptions opts(n);
+    if (mode == SCOPED || mode == SCOPED_GROUP) opts.setMap(CProxy_PeZeroMap::ckNew());
+    if (mode == WHOLE_ARRAY) {
+      partnerProxy = CProxy_Partner::ckNew(n);
+      opts.bindTo(partnerProxy);
+    }
+    recvProxy = CProxy_Recv::ckNew(opts);
+    CcdCallFnAfter(watchdog, nullptr, 30000);
+    if (parks()) probeProxy.park(true);
+    else parked();
+  }
+  Main(CkMigrateMessage* m) : CBase_Main(m) { mainProxy = thisProxy; }
+  void pup(PUP::er& p)
+  {
+    p | stage;
+    p | nElems;
+  }
+
+  // completions are kept on every PE (or the mode keeps none): start
+  void parked()
+  {
+    if (mode == HOLD_LB && rounds > 1) {  // completions kept again: the next round
+      roundReleased = false;
+      recvProxy.nextRound();
+      if (!pollOut) poll();
+      return;
+    }
+    if (mode == ORDER) {  // the first phase, or (kept again) the second
+      if (stage == 0) recvProxy.start();
+      else recvProxy.orderRound(1);
+      recount();
+      return;
+    }
+    if (mode == NOOBJ) CcdCallFnAfter(noObjPost, nullptr, 10);
+    else if (mode == CHARE_DESTROY || mode == CHARE_DELETE_THIS) CProxy_Victim::ckNew(0);
+    else recvProxy.start();
+    if (pollsPending()) poll();
+  }
+
+  // every element: its migration deferred (n == nElems), or not yet
+  void pending(int n)
+  {
+    pollOut = false;
+    if (roundReleased) return;  // hold_lb: this round's step migrated nothing; nextRound polls again
+    if (n < nElems) {
+      poll();
+      return;
+    }
+    stage = 1;
+    switch (mode) {
+      case HELD_BACK:
+      case STAY:  // a second message to each element, while pending; kept
+        for (int i = 0; i < nElems; i++) senderProxy[senderPe(i % CkNumPes())].send(i, 8, fillOf(i + 1));
+        recount();
+        break;
+      case TWO_OPS:  // the second buffer, posted while the migration waits
+        recvProxy.post(8);
+        break;
+      case PAIR_PENDING:  // the waiting match's buffer, posted while the migration waits
+        recvProxy.post(7);
+        recount();
+        break;
+      case PARTIAL:  // tag 8 is held back (the program would post it in ckJustMigrated): warning
+      case HOLD_WARN:  // the completions stay kept until the warning
+        recount();
+        break;
+      default:
+        probeProxy.park(false);
+    }
+  }
+
+  void counted(CkReductionMsg* m)
+  {
+    long long c[NCOUNTS];
+    memcpy(c, m->getData(), sizeof(c));
+    delete m;
+    const long long N = nElems;
+    if (!finalCount) {
+      switch (mode) {
+        case HELD_BACK:
+        case STAY:  // until every second message is kept, then release the first transfers
+          if (c[HELD_BACK_N] < N) recount();
+          else probeProxy.park(false);
+          return;
+        case PAIR_PENDING:  // until the posted transfers started too
+          if (c[HOLDS] < 2 * N) recount();
+          else probeProxy.park(false);
+          return;
+        case WAIT_WARN:  // until the waiting message's warning is printed, then post
+          if (c[WAIT_WARNINGS] < 1) recount();
+          else recvProxy[0].post(9);
+          return;
+        case PARTIAL:  // until each element's partly posted message and waiting migration are reported
+          if (c[PARTIAL_WARNINGS] < N || c[HOLD_WARNINGS] < N) recount();
+          else recvProxy.post(8);
+          return;
+        case HOLD_WARN:  // until each element's waiting migration is reported, then release
+          if (c[HOLD_WARNINGS] < N) recount();
+          else probeProxy.park(false);
+          return;
+        case ORDER:  // until every element's three transfers of this phase started, then release
+          if (c[HOLDS] < 3 * N * (stage + 1)) recount();
+          else probeProxy.release(stage == 1);  // oldest first, then newest first
+          return;
+        case WHOLE_ARRAY_STARTED:  // until every element's transfer is in flight; the destruction aborts
+          if (c[HOLDS] < N) recount();
+          else CProxy_CkArray(recvProxy.ckGetArrayID()).ckDestroy();
+          return;
+        default:
+          CkAbort("zc_post_rules %s: unexpected counts\n", modeNames[mode]);
+      }
+    }
+    long long e[NCOUNTS];
+    expected(e);
+    CkPrintf("zc_post_rules: counts:");
+    for (int k = 0; k < NCOUNTS; k++) CkPrintf(" %s %lld;", countNames[k], c[k]);
+    CkPrintf("\n");
+    for (int k = 0; k < NCOUNTS; k++)
+      if (c[k] != e[k]) CkAbort("zc_post_rules %s: %s is %lld, expected %lld\n", modeNames[mode], countNames[k], c[k], e[k]);
+    CkPrintf("zc_post_rules: %s passed\n", modeNames[mode]);
+    CkExit();
+  }
+
+  void ready()
+  {
+    switch (mode) {
+      case WHOLE_ARRAY:  // every element's match waits: destroy the array, then read the partners' records
+        CProxy_CkArray(recvProxy.ckGetArrayID()).ckDestroy();
+        CkStartQD(CkCallback(CkIndex_Main::destroyed(), thisProxy));
+        break;
+      case WHOLE_ARRAY_STARTED:  // every element posted: its transfer is in flight
+        recount();
+        break;
+      case ROLLBACK_REMOVE:  // every transfer is in flight: the removal aborts
+        probeProxy.removeAll();
+        break;
+      case CKPT:  // every transfer is in flight: the checkpoint must wait for them
+        checkpointStarted = true;
+        CkStartCheckpoint("zc_post_rules.ckpt", CkCallback(CkIndex_Main::chkptDone(), thisProxy));
+        CcdCallFnAfter([](void* self, double) { ((Main*)self)->ckptWaits(); }, this, 5);
+        break;
+      case CKPT_QD:  // every match waits; the buffers are posted from a quiescence callback
+        checkpointStarted = true;
+        CkStartCheckpoint("zc_post_rules.ckpt", CkCallback(CkIndex_Main::chkptDone(), thisProxy));
+        CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+        break;
+      case SCOPED:
+        recvProxy[0].post(7);
+        break;
+      case SCOPED_GROUP:
+        posterProxy[0].post(7);
+        break;
+      case WAIT_WARN:
+        senderProxy[senderPe(0)].send(0, 9, fillOf(0));
+        break;
+      default:
+        CkAbort("ready in mode %s\n", modeNames[mode]);
+    }
+  }
+
+  // hold_lb under MetaLB: every element's step resumed without a migration
+  void notMigrated()
+  {
+    if (++notMoved < nElems) return;
+    notMoved = 0;
+    roundReleased = true;
+    probeProxy.park(false);
+  }
+  // every element of that round has its data: the next round, completions kept
+  void roundDone()
+  {
+    if (++roundsDone % nElems != 0) return;
+    rounds++;
+    probeProxy.park(true);
+  }
+
+  void destroyed() { partnerProxy.holds(); }
+
+  // order: every element has its phase's three messages
+  void orderDone()
+  {
+    if (++nDone < nElems) return;
+    nDone = 0;
+    if (stage == 0) {
+      stage = 1;
+      probeProxy.park(true);
+    } else {
+      finish();
+    }
+  }
+
+  void partnerHolds(int n)
+  {
+    if (n != 0) CkAbort("zc_post_rules whole_array: %d migration holds left on the bound elements' records\n", n);
+    finish();
+  }
+
+  // ckpt: the completions are released once the checkpoint has waited
+  void ckptWaits()
+  {
+    if (CkCheckpointMigrationWaits() == 0) {
+      CcdCallFnAfter([](void* self, double) { ((Main*)self)->ckptWaits(); }, this, 5);
+      return;
+    }
+    probeProxy.park(false);
+  }
+
+  void quiet() { recvProxy.post(7); }
+
+  void chkptDone()
+  {
+    if (checkpointStarted) {
+      const long long waits = CkCheckpointMigrationWaits();
+      if (waits == 0) CkAbort("zc_post_rules %s: the checkpoint did not wait\n", modeNames[mode]);
+      CkPrintf("zc_post_rules: the checkpoint counted migrations again %lld times\n", waits);
+    }
+    recvProxy.check();
+  }
+
+  // SCOPED: object 0 (an element, or the group branch) has posted tag 7, then
+  // element 1's message waits for element 1's post. WAIT_WARN: element 0 waits.
+  void waiting(int idx)
+  {
+    stage++;
+    if (mode == WAIT_WARN) {
+      recount();
+      return;
+    }
+    if (stage == 1) senderProxy[senderPe(0)].send(1, 7, fillOf(1));
+    else if (stage == 2) recvProxy[1].post(7);
+  }
+
+  void received(int idx)
+  {
+    if (mode == WAIT_WARN || idx != 1) {  // the first object's message comes last
+      finish();
+      return;
+    }
+    if (mode == SCOPED) senderProxy[senderPe(0)].send(0, 7, fillOf(0));
+    else senderProxy[senderPe(0)].sendPoster(7, 'P');
+  }
+
+  void done() { finish(); }
+  void elemDone()
+  {
+    if (++nDone == nElems) finish();
+  }
+
+  void finish()
+  {
+    if ((mode == CKPT || mode == CKPT_QD) && !checkpointStarted) {  // the restart: the data checked, no counts
+      CkPrintf("zc_post_rules: %s passed\n", modeNames[mode]);
+      CkExit();
+      return;
+    }
+    finalCount = true;
+    probeProxy.count();
+  }
+};
+
+#include "zc_post_rules.def.h"

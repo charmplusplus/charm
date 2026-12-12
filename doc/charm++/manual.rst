@@ -6479,11 +6479,22 @@ still carries the sender's size, so the receiver must use its own record of what
 The third parameter is the same integer tag (``myTag`` in this case) that was used in the corresponding ``CkMatchBuffer``
 call inside the Post Entry Method.
 
-The runtime system keeps the tags in tables per PE that every chare and library on the PE shares, so a tag must be
-unique among all of them while its transfer is in progress. A second ``CkMatchBuffer``, or a second ``CkPostBuffer``,
-with a tag that is in use aborts the run. A ``CkMatchBuffer`` and a ``CkPostBuffer`` with the same tag are paired even
-when they come from different chares, and the data then lands in the other chare's buffer. A constant tag is therefore
-safe only while one chare on the PE uses it.
+Tags belong to the object that receives the message: an array element, a group or nodegroup branch, or a
+chare. ``CkMatchBuffer`` names the object the message was delivered to, and ``CkPostBuffer`` the object whose
+entry method, constructor or ``ckJustMigrated`` makes the call, so a ``CkMatchBuffer`` and a ``CkPostBuffer``
+pair only when both have the same object and the same tag. Two objects on a PE can use the same tag at the same
+time. A ``CkPostBuffer`` with no current object, for example from a timer callback, aborts the run. A library
+that posts for its own object from a call another object makes passes the object as a fourth argument:
+
+.. code-block:: c++
+
+   template <typename T>
+   void CkPostBuffer(T *buffer, size_t size, int tag, Chare *obj);
+
+Within one object a tag must be unique while its transfer is in progress: a second ``CkMatchBuffer``, or a second
+``CkPostBuffer``, with a tag that the object has in use aborts the run. A nodegroup branch makes both calls on the
+same PE, since the tables are kept per PE. A group or nodegroup branch that has used the post API must not be
+deleted (no ``delete this``): waiting matches on other PEs of the node still name it.
 
 ``CkNewPostTag`` returns a tag that no earlier call on the PE has returned:
 
@@ -6495,8 +6506,11 @@ It hands out the negative tags in turn, CkIO takes its tags from it too, and a t
 billion calls on the PE. The chare keeps the tag, as ``myTag`` above, until it has made both calls with it, and needs
 one tag for each buffer in transfer. When the buffer is posted before the data arrives, the chare takes the tag before
 ``CkPostBuffer`` and passes the same tag to ``CkMatchBuffer`` in the Post Entry Method. A tag that the application
-picks itself must be 0 or more and unique on the PE, for example a separate offset for each collection plus the
-element's index.
+picks itself must be 0 or more and unique within the object.
+
+A message that waits for its buffer prints a warning after 10 seconds, naming the object and the tag, and again
+every minute while it waits. ``+zc_post_warn_seconds <s>`` sets the first delay. A migration drops an
+object's unmatched posts, so an object that migrated since posting posts again in ``ckJustMigrated``.
 
 After the execution of the Post Entry Method with the ``CkMatchBuffer`` calls and corresponding ``CkPostBuffer`` calls,
 the regular entry method is executed to signal the completion of all zero copy transfers into the posted receiver buffers.
@@ -6594,16 +6608,80 @@ to post different buffers for each unique sender in order to receive each sender
 buffer. Posting the same buffer for different senders would overwrite the buffer when the receiver
 receives a message for that entry method.
 
-Additionally, in iterative applications which use load balancing, for the load balancing iterations,
-it is required to ensure that the Zerocopy sends are performed only after all chare array elements have
-completed migration. This can be achieved by a chare array wide reduction after ``ResumeFromSync`` has been
-reached. This programming construct has the same effect as that of a barrier, enforced after array elements
-have completed load balancing. This is required to avoid cases where it is possible that the buffer is
-posted on receiving a send and is then freed by the destructor or the unpacking pup method,
-which is invoked by the RTS because of migration due to load balancing. This scheme of using a
-reduction following ``ResumeFromSync`` is illustrated in
-``examples/charm++/zerocopy/entry_method_post_api/reg/simpleZeroCopy`` and
-``examples/charm++/zerocopy/entry_method_post_api/reg/multiplePostedBuffers``.
+Migration and destruction of the receiving element follow these rules:
+
+- Every migration of an element waits for the transfers into it that are in flight: one ordered by a load
+  balancer (including ``+LBAsync``) and the program's own ``migrateMe`` (or ``ckMigrate``) alike. A transfer is in
+  flight from its start (its ``CkMatchBuffer`` and ``CkPostBuffer`` have both been made, or the Post Entry Method
+  assigned its buffers) until its regular entry method runs; the element then migrates. Pause zero-copy messages
+  to an element before its ``AtSync()`` or ``migrateMe``, so that its migration does not wait. A migration that
+  waits longer than ``+zc_post_warn_seconds`` (10 seconds) prints a warning naming the element and the entry
+  method.
+- While such a migration waits, a post message that arrives is kept by the runtime and delivered after the
+  migration, at the element's new PE (or on its PE if it did not migrate), where its Post Entry Method runs. A
+  buffer the element posts meanwhile for a message that was already waiting is filled on its present PE, and the
+  migration waits for it too.
+- An element does not call AtSync() or migrateMe() while a message with several nocopypost buffers has some of
+  its buffers posted and others not. Between AtSync() and ResumeFromSync(), the buffers of one multi-buffer
+  message are all posted or none, whether or not the message has arrived. A message whose first transfer has
+  started holds the element's migration until all its buffers are filled, so a buffer held back until after the
+  migration (ckJustMigrated or ResumeFromSync) is never posted. Such a message prints its own warning, naming the
+  element and the entry method.
+- At a migration, the runtime drops the element's posted buffers that no message has matched, since the pack
+  frees them. Post them again in ``ckJustMigrated``, with the element's new buffers. Post in ``ckJustMigrated``,
+  not in ``ckAboutToMigrate``: a transfer that starts in ``ckAboutToMigrate`` aborts the run.
+- A point-to-point message whose ``CkMatchBuffer`` waits for a buffer when the element migrates goes with the
+  element: its Post Entry Method does not run again, and the buffer the element posts again in
+  ``ckJustMigrated`` with the same tag receives the data. A broadcast post message whose match waits when the
+  element migrates aborts the run.
+- A ``ckDestroy`` of an array element, or a ``ckDestroy`` or ``delete this`` of a chare, with a transfer in
+  flight aborts the run, and so does destroying the whole array with a transfer into one of its elements in
+  flight. Destroying the whole array, and the end of the program, drop waiting posts and matches without a
+  warning.
+- The in-memory checkpoint is not supported with a transfer in flight: a rollback (the removal of the array
+  elements) that finds one aborts the run.
+  Use the disk checkpoint with the post API.
+
+A disk checkpoint started while a message waits for its buffer or its transfer is in flight is written after
+the message's regular entry method has run. The checkpoint does not keep quiescence from being detected
+meanwhile, so the buffers may be posted from a ``CkStartQD`` callback. Posted buffers are not checkpointed:
+after a restart, post them again.
+
+Combination with other features
+'''''''''''''''''''''''''''''''
+
+For the point-to-point post API; the tests named are modes of ``tests/charm++/zerocopy/zc_post_rules``.
+
+Supported:
+
+- blocking ``AtSync()`` with a load balancer: transfers hold the migration (``hold_lb``).
+- ``migrateMe``: waits for transfers in flight (``hold_me``, ``held_back``, ``stay``, ``carry``, ``pair_pending``).
+- ``+LBAsync``: the same (``hold_lb +LBAsync``).
+- MetaLB: the same, at the steps it balances (``hold_lb +MetaLB``).
+- disk checkpoint: written after waiting and in-flight messages complete (``ckpt``, ``ckpt_qd``).
+- destroying the whole array with waiting or unstarted posts and matches: dropped quietly (``whole_array``).
+- bound arrays: the hold is on the shared location record; destroying one bound array leaves none there
+  (``whole_array``); migrating the surviving array afterwards crashes (charm#4460), outside the post API.
+
+Supported with a rule:
+
+- messages with several buffers around ``AtSync()``: post all or none; warned, not checked (``partial``,
+  ``two_ops``).
+- rescale (shrink/expand): by mechanism, once rescale waits for migration holds; not tested yet.
+
+Refused (the run aborts with a message):
+
+- an in-memory checkpoint rollback with a transfer in flight (``rollback_remove``).
+- destroying the whole array with a transfer in flight (``whole_array_started``).
+- a transfer started in ``ckAboutToMigrate`` (``about_to_migrate``).
+- ``ckDestroy`` of an element, or ``ckDestroy`` or ``delete`` of a chare, with a transfer in flight
+  (``destroy``, ``chare_destroy``, ``chare_delete_this``).
+- the broadcast forms at a migration: a waiting broadcast match aborts (``bcast_carry``); otherwise unchanged.
+
+Not yet considered:
+
+- the node-level calls (``CkMatchNodeBuffer``, ``CkPostNodeBuffer``).
+- device post transfers, which take no migration hold (charm#4459).
 
 .. _callbacks:
 
