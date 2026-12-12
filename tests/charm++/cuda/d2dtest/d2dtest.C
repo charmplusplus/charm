@@ -290,6 +290,17 @@ public:
     ep->verify(srcPe, iter, 0);
   }
 
+  // recvThr is compiled only; no run calls it.
+  void recvThr(int& srcPe, int& iter, int& size, double*& a,
+               CkDeviceBufferPost* post) {
+    a = ep->d_recv[0];
+    D2D_POST_STREAM(post[0]) = ep->stream;
+  }
+
+  void recvThr(int srcPe, int iter, int size, double* a) {
+    CkAbort("d2dtest: RingGroup::recvThr is not called");
+  }
+
   void reuse() { ep->tally[T_CALLBACK]++; }
 
   void collect() {
