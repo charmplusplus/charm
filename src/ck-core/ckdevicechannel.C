@@ -1685,7 +1685,7 @@ void CkChannel::startDestroy(const CkCallback& cb, bool hold) {
   if (hold && owner_known) {
     CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(owner_mgr);
     CkLocRec* rec = mgr ? mgr->localRecord(owner_id) : NULL;
-    if (rec) { rec->noteMigrationHold(); destroy_hold = true; }
+    if (rec) { rec->noteMigrationHold(CkMigrationHoldKind::DeviceChannel); destroy_hold = true; }
   }
   for (const Queued& q : pulls) dropAnnounce(q.ev);
   pulls.clear();
@@ -1755,7 +1755,7 @@ void CkChannel::sendClosing(CkLocRec* hold_rec) {
   closing_sent = true;
   resolved_during_closing = false;
   closing_held = (hold_rec != NULL);
-  if (hold_rec) hold_rec->noteMigrationHold();
+  if (hold_rec) hold_rec->noteMigrationHold(CkMigrationHoldKind::DeviceChannel);
   closing_t0 = CkWallTimer();
   auto* m = deviceChannelMsg<DeviceChannelClosing>(device_channel_closing_handler);
   m->token = sender_token;
@@ -2168,7 +2168,7 @@ CkDeviceStatus CkChannel::put(const void* src, size_t bytes, hapiStream_t stream
   // The put holds the sending element in place from now until its source is
   // done, queued or not: the element does not migrate with a put of its
   // buffers in flight or waiting.
-  if (sender_rec) sender_rec->noteMigrationHold();
+  if (sender_rec) sender_rec->noteMigrationHold(CkMigrationHoldKind::DeviceChannel);
   // The balancers' communication edge, recorded here while the sending element
   // is the running object: a put issued later from a credit or resolve handler
   // would be charged to whatever object runs then.
@@ -2564,7 +2564,7 @@ void CkChannel::startPull() {
   if (owner_known) {
     CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(owner_mgr);
     CkLocRec* rec = mgr ? mgr->localRecord(owner_id) : NULL;
-    if (rec) rec->noteMigrationHold();
+    if (rec) rec->noteMigrationHold(CkMigrationHoldKind::DeviceChannel);
   }
   if (deviceChannelDebug())
     CmiPrintf("[CHAN-READ %d] channel %llx: put %llu (%zu bytes) from pe %d, %s\n", CkMyPe(),

@@ -2882,7 +2882,7 @@ static void postTransferStarts(NcpyEmInfo *info) {
   CkLocRec *rec = m.obj->getCkLocRec();
   if (rec == nullptr) return;
   m.rec = rec;
-  rec->noteMigrationHold();
+  rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);
   P.held++;
   P.counts.holds++;
   startPoll();  // reports a migration that waits for it too long

@@ -2674,15 +2674,24 @@ CkLocRec::CkLocRec(CkLocMgr* mgr, bool fromMigration, bool ignoreArrival,
   }
 #endif
 }
+static void holdRecordReleased();
+static void holdWaitBegins(CkLocRec* rec);
+static void holdWaitEnds(CkLocRec* rec);
+
 CkLocRec::~CkLocRec()
 {
   if (deletedMarker != NULL)
     *deletedMarker = true;
   if (persistent != nullptr) CkPersistentRecGone(this);
   CkPostRecGone(this);
+  if (migrationHolds > 0) holdRecordReleased();
   // a deferred migration that will now never be made (no resume message was
   // posted for it) is no longer in progress for a disk checkpoint
-  if (pendingMigrateTo != -1) CkMigrationFinished();
+  if (pendingMigrateTo != -1)
+  {
+    CkMigrationFinished();
+    holdWaitEnds(this);
+  }
 #if CMK_LBDB_ON
   // an arrival still held for acknowledgements: the balancer counts it
   if (arrivalReportHeld) reportHeldArrival();
@@ -2748,6 +2757,114 @@ void CkLocRec::dropOrderedMove(const char* why)
 }
 #endif
 
+// Per PE: the records with migration holds (the rescale point's vote), and
+// the records whose migration waits for holds, with the time the wait began,
+// for the warning after +migration_hold_warn_seconds.
+struct MigrationHoldPe
+{
+  long heldRecords = 0;
+  struct Wait
+  {
+    double since;
+    bool warned;
+  };
+  std::unordered_map<CkLocRec*, Wait> waiting;
+  bool pollOn = false;
+  long warnings = 0;
+};
+CkpvStaticDeclare(MigrationHoldPe*, _migrationHoldPe);
+static double _migrationHoldWarnSeconds = 5;
+
+void CkMigrationHoldInit(char** argv)
+{
+  CkpvInitialize(MigrationHoldPe*, _migrationHoldPe);
+  CkpvAccess(_migrationHoldPe) = new MigrationHoldPe;
+  double s;
+  if (CmiGetArgDoubleDesc(argv, "+migration_hold_warn_seconds", &s,
+                          "Seconds before a warning about an array element whose migration waits for its "
+                          "migration holds (default 5)") &&
+      s > 0)
+    _migrationHoldWarnSeconds = s;
+}
+
+long CkMigrationHeldRecords() { return CkpvAccess(_migrationHoldPe)->heldRecords; }
+long CkMigrationHoldWarnings() { return CkpvAccess(_migrationHoldPe)->warnings; }
+
+static void holdRecordReleased() { CkpvAccess(_migrationHoldPe)->heldRecords--; }
+
+// "Cell(3)": the type of the record's first element, and its index.
+static const char* describeHeldRecord(CkLocRec* rec, char* buf, size_t n)
+{
+  std::vector<CkMigratable*> elts;
+  rec->getLocMgr()->migratableList(rec, elts);
+  const char* type = elts.empty() ? "array element" : _chareTable[elts[0]->ckGetChareType()]->name;
+  const CkArrayIndex& idx = rec->getIndex();
+  int len = snprintf(buf, n, "%s(", type);
+  for (int i = 0; i < idx.nInts && len < (int)n; i++)
+    len += snprintf(buf + len, n - len, i ? ",%d" : "%d", idx.data()[i]);
+  if (len < (int)n) snprintf(buf + len, n - len, ")");
+  return buf;
+}
+
+static void holdPoll(void*, double);
+
+static void holdPollAfter()
+{
+  CkpvAccess(_migrationHoldPe)->pollOn = true;
+  CcdCallFnAfter(holdPoll, nullptr, std::min(1000.0, 500.0 * _migrationHoldWarnSeconds));
+}
+
+// One line per waiting migration, once it has waited the warning's time. The
+// poll only prints; it runs while a waiting migration has not been reported.
+static void holdPoll(void*, double)
+{
+  MigrationHoldPe& H = *CkpvAccess(_migrationHoldPe);
+  H.pollOn = false;
+  const double now = CkWallTimer();
+  bool unreported = false, printed = false;
+  for (auto& w : H.waiting)
+  {
+    if (w.second.warned) continue;
+    if (now - w.second.since < _migrationHoldWarnSeconds)
+    {
+      unreported = true;
+      continue;
+    }
+    w.second.warned = true;
+    H.warnings++;
+    printed = true;
+    CkLocRec* rec = w.first;
+    char who[160], kinds[160];
+    int len = 0;
+    kinds[0] = '\0';
+    const struct
+    {
+      CkMigrationHoldKind kind;
+      const char* name;
+    } names[] = {{CkMigrationHoldKind::DeviceChannel, "device channel operations"},
+                 {CkMigrationHoldKind::RegionWork, "region or counter work"},
+                 {CkMigrationHoldKind::PostTransfer, "zero-copy post transfers"}};
+    for (const auto& k : names)
+      if (rec->holdKinds & (unsigned char)k.kind)
+        len += snprintf(kinds + len, sizeof(kinds) - len, "%s%s", len ? ", " : "", k.name);
+    CkPrintf("[%d] Warning: the migration of %s to PE %d has waited %.0f s for %d migration hold%s (%s); it "
+             "proceeds when they are released\n",
+             CkMyPe(), describeHeldRecord(rec, who, sizeof(who)), rec->pendingMigrateTo, now - w.second.since,
+             rec->migrationHolds, rec->migrationHolds == 1 ? "" : "s", kinds[0] ? kinds : "unknown");
+  }
+  if (printed) fflush(stdout);
+  if (unreported) holdPollAfter();
+}
+
+static void holdWaitBegins(CkLocRec* rec)
+{
+  MigrationHoldPe& H = *CkpvAccess(_migrationHoldPe);
+  H.waiting[rec] = MigrationHoldPe::Wait{CkWallTimer(), false};
+  if (!H.pollOn) holdPollAfter();
+}
+
+static void holdWaitEnds(CkLocRec* rec) { CkpvAccess(_migrationHoldPe)->waiting.erase(rec); }
+
 void CkLocRec::migrateMe(int toPe)  // Leaving this processor
 {
   // This will pack us up, send us off, and delete us
@@ -2799,17 +2916,32 @@ extern "C" void _migrateResumeHandler(void* arg)
 // dies; migrateMe's own count has finished by then (ckEmigrateCounted).
 void CkLocRec::deferMigration(int toPe)
 {
-  if (pendingMigrateTo == -1) CkMigrationStarted();
+  if (pendingMigrateTo == -1)
+  {
+    CkMigrationStarted();
+    holdWaitBegins(this);
+  }
   pendingMigrateTo = toPe;
+}
+
+void CkLocRec::noteMigrationHold(CkMigrationHoldKind kind)
+{
+  if (migrationHolds++ == 0)
+  {
+    holdKinds = 0;
+    CkpvAccess(_migrationHoldPe)->heldRecords++;
+  }
+  holdKinds |= (unsigned char)kind;
 }
 
 void CkLocRec::noteMigrationRelease()
 {
-  if (migrationHolds > 0) migrationHolds--;
+  if (migrationHolds > 0 && --migrationHolds == 0) holdRecordReleased();
   if (migrationHolds == 0 && pendingMigrateTo != -1)
   {
     const int toPe = pendingMigrateTo;
     pendingMigrateTo = -1;
+    holdWaitEnds(this);
     // Posted to this PE's queue, never taken inline: the completion that
     // brought the count to zero can run inside the handler that has just
     // queued this element's notification, and migrating here would pack the
