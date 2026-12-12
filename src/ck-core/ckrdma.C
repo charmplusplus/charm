@@ -2199,14 +2199,13 @@ void CkPostBufferInternal(void *destBuffer, size_t destSize, int tag, Chare *obj
 
   } else { // a message waits for this buffer: perform rget
 
-    // The entry names the element's own buffer before CkPerformRget: for a
-    // broadcast secondary it may deliver the regular entry method inline,
-    // whose extractStoredBuffer reads srcBuffer and erases the entry. The
-    // copy keeps the first element's buffer as the memcpy source.
+    // extractStoredBuffer reads the element's buffer from this entry;
+    // CkPerformRget gets a copy because the inline delivery erases the entry.
     CkNcpyBufferPost post = w->post;
     w->post.srcBuffer = destBuffer;
     w->post.srcSize = destSize;
     postTransferStarts(post.ncpyEmInfo);
+    // By key: the inline delivery may insert into the table.
     if(CkPerformRget(post, destBuffer, destSize))  {
       waiting.erase(obj, tag);
     }
@@ -2658,9 +2657,6 @@ int CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
               (size_t)destSize, post.srcSize, post.tag);
 
     memcpy(destBuffer, post.srcBuffer, post.srcSize);
-
-    post.srcBuffer = destBuffer;
-    post.srcSize = destSize;
 
     post.ncpyEmInfo->counter++;
 
