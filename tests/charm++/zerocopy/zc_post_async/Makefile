@@ -5,6 +5,7 @@ DIRS = \
   bcast_partial_post \
   bcast_one_elem \
   bcast_secondary_destroy \
+  threaded_post \
 
 TESTDIRS = $(DIRS)
 
