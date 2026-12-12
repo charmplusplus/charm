@@ -303,6 +303,30 @@ Programming model and language bindings:
   macro as 1, so it cannot serve as the switch. Read-only arrays of a
   type declared with PUPbytes now compile (charmxi emits PUParray).
 
+- Zero-copy post API, per-object tags (#4467). Incompatible: a tag
+  now belongs to the object that receives the message, so a
+  CkMatchBuffer and a CkPostBuffer pair only when both name the same
+  object and the same tag. A CkMatchBuffer and a CkPostBuffer with the
+  same tag from different chares no longer pair: the message waits for
+  its buffer, with a warning after 10 s (+zc_post_warn_seconds). A
+  CkPostBuffer with no current object (a timer callback, a function
+  callback of CkStartQD) aborts; use the four-argument form,
+  CkPostBuffer(buffer, size, tag, obj), which names the object.
+  An element's migration (migrateMe or a load balancer step) now waits
+  for the post transfers into it that are in flight, and a disk
+  checkpoint waits for those transfers and for matches that wait for
+  their buffers; a post message that arrives while a migration waits
+  is kept and delivered after it, and a waiting point-to-point match
+  migrates with its element.
+  The threads of [threaded] entry methods of nodegroups, and of array
+  elements in builds without load balancing, now have the thread
+  listener that puts their object back on the running-object stack at
+  each resume, as groups and chares already had, so CkPostBuffer works
+  after a suspend there; nodegroup threads are traced per segment in
+  Projections, as group threads are. Manual: "Zero Copy Entry Method
+  Post API"; internals in doc/internals/zerocopy-post.md;
+  tests/charm++/zerocopy/zc_post_rules.
+
 Object ids and element location:
 
 - 64-bit object ids (#3994; #4015, #4016, #4017, #4028, #4021, #4039,

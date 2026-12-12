@@ -38,7 +38,12 @@ message's `NcpyEmInfo::recvObj`. The object of a post is the current one,
 for (`CkPersistentScope`, set around `ckJustMigrated`, `ResumeFromSync` and the
 other `callMethod` calls), else the running object unless it is one of the
 runtime's groups (an array element never is, so its type is read from the chare
-table instead of a `dynamic_cast`) or not yet constructed. None aborts.
+table instead of a `dynamic_cast`) or not yet constructed. None aborts. A
+`[threaded]` entry method's object is the running object after each resume
+because every chare kind adds `CkChareThreadListener` (`ck.C`), which pushes the
+object at a resume and pops it at a suspend: `Chare`, `Group` and `IrrGroup`
+(nodegroups) through their `CkAddThreadListeners`, and `CkMigratable` with or
+without load balancing.
 `CkPostBuffer(buf, n, tag, obj)` names the object explicitly; CkIO's
 `ReadAssembler` uses it, since its posts are made inside `Ck::IO::read`, called
 by another object.

@@ -6480,11 +6480,13 @@ The third parameter is the same integer tag (``myTag`` in this case) that was us
 call inside the Post Entry Method.
 
 Tags belong to the object that receives the message: an array element, a group or nodegroup branch, or a
-chare. ``CkMatchBuffer`` names the object the message was delivered to, and ``CkPostBuffer`` the object whose
-entry method, constructor or ``ckJustMigrated`` makes the call, so a ``CkMatchBuffer`` and a ``CkPostBuffer``
-pair only when both have the same object and the same tag. Two objects on a PE can use the same tag at the same
-time. A ``CkPostBuffer`` with no current object, for example from a timer callback, aborts the run. A library
-that posts for its own object from a call another object makes passes the object as a fourth argument:
+chare. ``CkMatchBuffer`` names the object the message was delivered to, and ``CkPostBuffer`` the object that
+makes the call: from one of its entry methods (a ``[threaded]`` entry method also after it suspends), its
+constructor, or a method the runtime calls on an array element, such as ``ckJustMigrated`` or
+``ResumeFromSync``. A ``CkMatchBuffer`` and a ``CkPostBuffer`` pair only when both have the same object and the
+same tag. Two objects on a PE can use the same tag at the same time. A ``CkPostBuffer`` with no current object,
+for example from a timer callback, aborts the run. A library that posts for its own object from a call another
+object makes passes the object as a fourth argument:
 
 .. code-block:: c++
 
@@ -6617,10 +6619,10 @@ Migration and destruction of the receiving element follow these rules:
   to an element before its ``AtSync()`` or ``migrateMe``, so that its migration does not wait. A migration that
   waits longer than ``+zc_post_warn_seconds`` (10 seconds) prints a warning naming the element and the entry
   method.
-- While such a migration waits, a post message that arrives is kept by the runtime and delivered after the
-  migration, at the element's new PE (or on its PE if it did not migrate), where its Post Entry Method runs. A
-  buffer the element posts meanwhile for a message that was already waiting is filled on its present PE, and the
-  migration waits for it too.
+- While an element's migration waits (for these transfers, or for any other migration hold), a post message
+  that arrives is kept by the runtime and delivered after the migration, at the element's new PE (or on its PE
+  if it did not migrate), where its Post Entry Method runs. A buffer the element posts meanwhile for a message
+  that was already waiting is filled on its present PE, and the migration waits for it too.
 - An element does not call AtSync() or migrateMe() while a message with several nocopypost buffers has some of
   its buffers posted and others not. Between AtSync() and ResumeFromSync(), the buffers of one multi-buffer
   message are all posted or none, whether or not the message has arrived. A message whose first transfer has
