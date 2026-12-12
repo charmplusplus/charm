@@ -57,6 +57,42 @@
  * the PEs the balancer chose, and the balancing steps after the first
  * rescale run on a survivor pass.
  *
+ * Charm++'s check at the rescale point. Each of these modes runs as -raw, but
+ * at the first rescale Main makes one entry of the check fail when it orders
+ * the rescale point: the rescale must be postponed, with CmiRescalePass()
+ * still 0 (reconverse's warning names the entry; the Makefile checks it).
+ * Main then ends the condition, orders the rescale point again, and the run
+ * goes on as -raw.
+ *
+ * -withhold ("reduction rounds"): every Cell but Cell 0 contributes to an
+ * array reduction; at quiescence the round is open. Cell 0 then contributes.
+ *
+ * -section ("section contributions"): Main multicasts to a section of all
+ * Cells (CkMulticastMgr); every member but the last Cell contributes to a
+ * section reduction, which is open at quiescence. The last Cell then
+ * contributes, and Main checks the result.
+ *
+ * -migratemeearly ("migrations and post messages"): in one entry method Main
+ * orders the rescale point and then calls migrateMe on a Cell of PE 0. PE 0's
+ * copy of the order is queued ahead of the migrateMe request, so PE 0 votes
+ * with the request in progress. At quiescence after the postponement Main
+ * orders again; after the rescale the Cell must be on the PE it asked for.
+ *
+ * -hold ("migration holds"): the Probe group keeps each zero-copy post
+ * completion (CkPostTestParkCompletions). A Holder element on the last PE
+ * receives a nocopypost message from PE 0's Sender and posts its buffer, so
+ * the transfer holds its migration until the kept completion is released;
+ * then it tells Main, which orders the rescale point. After the postponement
+ * Main releases the completions, and the Holder's regular entry method tells
+ * Main to order again.
+ *
+ * -holdwarn (2 or more processes, with a short +migration_hold_warn_seconds):
+ * as -hold, but the Holder calls migrateMe after posting, which waits for the
+ * hold, and Main orders nothing. Main asks every PE for its count of warnings
+ * about migrations held too long until one has been printed, then releases
+ * the completions; the Holder migrates and the run goes on as -raw. The
+ * Makefile checks that exactly one warning line was printed.
+ *
  * -ckpt DIR (with -raw or -postpone): after rescale 1 has been checked, Main
  * writes a disk checkpoint to DIR and goes on. A run restarted from it with
  * +restart DIR +rescalable carries out the remaining rescales, with
@@ -84,6 +120,12 @@
 /* readonly */ int numCells;
 /* readonly */ int stamp;
 /* readonly */ int balanceCells;  // -lb: the Cells use AtSync
+/* readonly */ CProxy_Holder holderProxy;  // -hold, -holdwarn
+/* readonly */ CProxy_Sender senderProxy;
+/* readonly */ CProxy_Probe probeProxy;
+
+// A multicast to a section, from which each member takes its cookie.
+class SecMsg : public CkMcastBaseMsg, public CMessage_SecMsg {};
 
 namespace {
 
@@ -96,8 +138,27 @@ enum Mode {
   POSTPONE_EXIT,
   ORDER_IN_MAIN,
   POLL_NESTED,
-  LB
+  LB,
+  WITHHOLD,
+  SECTION,
+  MIGRATEME_EARLY,
+  HOLD,
+  HOLD_WARN
 };
+
+// The modes whose first rescale point must be postponed by Charm++'s check
+// or by an open Converse reduction.
+bool postponesFirst(Mode m) {
+  return m == POSTPONE || m == WITHHOLD || m == SECTION ||
+         m == MIGRATEME_EARLY || m == HOLD;
+}
+
+// The modes that check the state after every rescale, as -raw does.
+bool checksEachRescale(Mode m) {
+  return m == RAW || m == LB || postponesFirst(m) || m == HOLD_WARN;
+}
+
+const int kHoldBytes = 1 << 16;
 
 long nextValue(long v, int it, int index) {
   return (3 * v + it + index) % 1000003;
@@ -181,6 +242,9 @@ void registerReduceHandler() {
   reduceResultIdx = CmiRegisterHandler(reduceResult);
 }
 
+// -migratemeearly: Cell idx, on this PE, calls migrateMe(pe).
+void moveLocalCell(int idx, int pe);
+
 class Main : public CBase_Main {
   Mode mode = RAW;
   int iters = 6;
@@ -197,6 +261,8 @@ class Main : public CBase_Main {
   int passOffset = 0;  // rescales carried out before a restart
   int verifyArrivals = 0, verifyCount = 0;
   int lbSteps = 0, cellMigrations = 0;  // -lb
+  int movedCell = -1, movedTo = -1;      // -migratemeearly
+  int warningPolls = 0;                  // -holdwarn
 
 public:
   Main(CkArgMsg *m) {
@@ -210,6 +276,11 @@ public:
       else if (!strcmp(m->argv[i], "-orderinmain")) mode = ORDER_IN_MAIN;
       else if (!strcmp(m->argv[i], "-pollnested")) mode = POLL_NESTED;
       else if (!strcmp(m->argv[i], "-lb")) mode = LB;
+      else if (!strcmp(m->argv[i], "-withhold")) mode = WITHHOLD;
+      else if (!strcmp(m->argv[i], "-section")) mode = SECTION;
+      else if (!strcmp(m->argv[i], "-migratemeearly")) mode = MIGRATEME_EARLY;
+      else if (!strcmp(m->argv[i], "-hold")) mode = HOLD;
+      else if (!strcmp(m->argv[i], "-holdwarn")) mode = HOLD_WARN;
       else if (!strcmp(m->argv[i], "-ckpt") && i + 1 < m->argc)
         ckptDir = m->argv[++i];
       else if (!strcmp(m->argv[i], "-iters") && i + 1 < m->argc)
@@ -229,6 +300,15 @@ public:
     tallyProxy = CProxy_Tally::ckNew();
     nodeTallyProxy = CProxy_NodeTally::ckNew();
     keeperProxy = CProxy_Keeper::ckNew(CkNumPes() - 1);
+    if (mode == HOLD || mode == HOLD_WARN) {
+      if (mode == HOLD_WARN && CkNumPes() < 2)
+        CkAbort("rescale -holdwarn: needs 2 or more PEs\n");
+      senderProxy = CProxy_Sender::ckNew();
+      probeProxy = CProxy_Probe::ckNew();
+      holderProxy = CProxy_Holder::ckNew();
+      holderProxy[0].insert(CkNumPes() - 1);
+      holderProxy.doneInserting();
+    }
     CkPrintf("rescale: %d PEs, %d cells, %d iterations, a rescale after every "
              "%d\n",
              CkNumPes(), numCells, iters, every);
@@ -334,6 +414,32 @@ public:
       tallyProxy.openReduce();
       return;
     }
+    if (mode == WITHHOLD && !postponedSeen) {
+      cellProxy.openRound();
+      CkStartQD(CkCallback(CkIndex_Main::withheldQuiet(), thisProxy));
+      return;
+    }
+    if (mode == SECTION && !postponedSeen) {
+      CProxySection_Cell all =
+          CProxySection_Cell::ckNew(cellProxy.ckGetArrayID(), 0, numCells - 1, 1);
+      all.joinSection(new SecMsg);
+      CkStartQD(CkCallback(CkIndex_Main::withheldQuiet(), thisProxy));
+      return;
+    }
+    if (mode == MIGRATEME_EARLY && !postponedSeen) {
+      for (int i = 0; i < numCells && movedCell < 0; i++)
+        if (cellProxy[i].ckLocal() != nullptr) movedCell = i;
+      if (movedCell < 0) CkAbort("rescale -migratemeearly: no Cell on PE 0\n");
+      movedTo = CkNumPes() - 1;
+      t0 = CkWallTimer();
+      orderNow();
+      moveLocalCell(movedCell, movedTo);
+      return;
+    }
+    if ((mode == HOLD || mode == HOLD_WARN) && !postponedSeen) {
+      probeProxy.park(true);
+      return;
+    }
     if (mode == POLL_NESTED) {
       CkRescaleOrderPoint(done);
       const double start = CkWallTimer();
@@ -357,6 +463,61 @@ public:
     CkRescaleOrderPoint(CkCallback(CkIndex_Main::rescaled(nullptr), thisProxy));
   }
 
+  // -withhold, -section: quiescence with the round open.
+  void withheldQuiet() {
+    t0 = CkWallTimer();
+    orderNow();
+  }
+
+  // -withhold: Cell 0 has contributed too. The order waits for quiescence,
+  // as in -raw: messages of the round may still be on their way.
+  void roundClosed() { CkStartQD(CkCallback(CkIndex_Main::reduced(), thisProxy)); }
+
+  // -section: the section reduction's result.
+  void sectionReduced(int n) {
+    if (n != numCells)
+      CkAbort("rescale -section: the section reduction summed %d, expected %d\n",
+              n, numCells);
+    CkStartQD(CkCallback(CkIndex_Main::reduced(), thisProxy));
+  }
+
+  // -hold, -holdwarn: completions are kept on every PE.
+  void parked() { holderProxy[0].start(mode == HOLD_WARN); }
+
+  // -hold: the Holder's transfer holds its migration.
+  void transferStarted() {
+    if (mode == HOLD_WARN) {
+      pollWarnings();
+      return;
+    }
+    t0 = CkWallTimer();
+    orderNow();
+  }
+
+  // -holdwarn: asks every PE for its count of warnings.
+  void pollWarnings() { probeProxy.countWarnings(); }
+
+  static void pollAgain(void *, double) { mainProxy.pollWarnings(); }
+
+  void warningsCounted(long n) {
+    if (n == 0) {
+      // a watchdog: the warning is due after +migration_hold_warn_seconds
+      if (++warningPolls > 600)
+        CkAbort("rescale -holdwarn: no warning about the held migration after "
+                "600 polls\n");
+      CcdCallFnAfter(pollAgain, nullptr, 100);
+      return;
+    }
+    if (n != 1)
+      CkAbort("rescale -holdwarn: %ld warnings about a held migration, expected 1\n", n);
+    CkPrintf("rescale: the held migration was reported\n");
+    postponedSeen = true;  // the condition is over once the hold is released
+    probeProxy.park(false);
+  }
+
+  // -hold, -holdwarn: the Holder's regular entry method has run.
+  void holdReleased() { CkStartQD(CkCallback(CkIndex_Main::reduced(), thisProxy)); }
+
   // Every PE but 0 has contributed to the Converse reduction.
   void opened() {
     if (mode == POSTPONE_EXIT) {
@@ -367,7 +528,8 @@ public:
     CkRescaleOrderPoint(CkCallback(CkIndex_Main::rescaled(nullptr), thisProxy));
   }
 
-  // The Converse reduction closed after the postponement.
+  // The Converse reduction closed after the postponement; or quiescence after
+  // the condition of another mode's postponement ended.
   void reduced() { orderAtQuiescence(); }
 
   void orderAndExitThreaded() {
@@ -379,20 +541,29 @@ public:
   void rescaled(CkDataMsg *m) {
     const int outcome = *(int *)m->getData();
     delete m;
-    if (mode == POSTPONE && !postponedSeen) {
+    if (postponesFirst(mode) && !postponedSeen) {
       if (outcome != CK_RESCALE_POSTPONED || CmiRescalePass() != 0)
-        CkAbort("rescale: with a Converse reduction open, rescale 1 had "
-                "outcome %d on pass %d; expected postponed on pass 0\n",
+        CkAbort("rescale: rescale 1 had outcome %d on pass %d; expected "
+                "postponed on pass 0\n",
                 outcome, CmiRescalePass());
       postponedSeen = true;
-      contributeConverse();  // closes the reduction: reduced() follows
+      if (mode == POSTPONE)
+        contributeConverse();  // closes the reduction: reduced() follows
+      else if (mode == WITHHOLD)
+        cellProxy[0].closeRound();  // roundClosed() follows
+      else if (mode == SECTION)
+        cellProxy[numCells - 1].closeSection();  // sectionReduced() follows
+      else if (mode == MIGRATEME_EARLY)
+        CkStartQD(CkCallback(CkIndex_Main::reduced(), thisProxy));
+      else if (mode == HOLD)
+        probeProxy.park(false);  // holdReleased() follows
       return;
     }
     if (mode == POLL_NESTED)
       CkAbort("rescale -pollnested: FAIL: the rescale point in a nested "
               "scheduler was carried out or postponed (outcome %d)\n",
               outcome);
-    if (mode != RAW && mode != POSTPONE && mode != LB) return;
+    if (!checksEachRescale(mode)) return;
     if (outcome != CK_RESCALE_CARRIED_OUT)
       CkAbort("rescale: rescale %d was postponed\n", rescales + 1);
     rescales++;
@@ -406,8 +577,10 @@ public:
     if (CkNumPes() != numPesAtStart)
       CkAbort("rescale: %d PEs after rescale %d, %d before\n", CkNumPes(),
               rescales, numPesAtStart);
-    if (mode == POSTPONE && rescales == 1)
+    if (postponesFirst(mode) && rescales == 1)
       CkPrintf("rescale: rescale 1 postponed once, then carried out\n");
+    if (mode == MIGRATEME_EARLY && rescales == 1)
+      cellProxy[movedCell].atPe(movedTo);
     waitingRescaled = false;
     maybeVerify();
   }
@@ -465,6 +638,7 @@ class Cell : public CBase_Cell {
   int nbrFor = -1;   // the iteration of the last value from the previous Cell
   long nbrVal = 0;
   int migrations = 0;  // times this Cell was unpacked
+  CkSectionInfo cookie;  // -section; the Cells do not migrate in that mode
 
   void tryContribute() {
     if (stepFor < 0 || nbrFor != stepFor) return;
@@ -515,6 +689,37 @@ public:
   }
 
   void balance() { AtSync(); }
+
+  // -migratemeearly, called by Main on PE 0.
+  void moveTo(int pe) { migrateMe(pe); }
+
+  void atPe(int pe) {
+    if (CkMyPe() != pe)
+      CkAbort("Cell %d: on PE %d after the rescale; its migrateMe asked for PE %d\n",
+              thisIndex, CkMyPe(), pe);
+    CkPrintf("rescale: Cell %d reached PE %d through migrateMe\n", thisIndex, pe);
+  }
+
+  // -withhold: Cell 0 contributes only from closeRound.
+  void openRound() {
+    if (thisIndex != 0) closeRound();
+  }
+  void closeRound() {
+    contribute(CkCallback(CkReductionTarget(Main, roundClosed), mainProxy));
+  }
+
+  // -section: the last Cell contributes only from closeSection.
+  void joinSection(SecMsg *m) {
+    CkGetSectionInfo(cookie, m);
+    delete m;
+    if (thisIndex != numCells - 1) closeSection();
+  }
+  void closeSection() {
+    int one = 1;
+    CProxySection_Cell::contribute(sizeof(int), &one, CkReduction::sum_int, cookie,
+                                   CkCallback(CkReductionTarget(Main, sectionReduced),
+                                              mainProxy));
+  }
 
   void ResumeFromSync() {
     contribute(sizeof(int), &migrations, CkReduction::sum_int,
@@ -644,6 +849,72 @@ public:
               "%ld\n",
               CkMyPe(), bornPass, notes, notesAfter(it));
     mainProxy.verified(1);
+  }
+};
+
+void moveLocalCell(int idx, int pe) { cellProxy[idx].ckLocal()->moveTo(pe); }
+
+// -hold, -holdwarn: the element whose zero-copy post transfer holds its
+// migration.
+class Holder : public CBase_Holder {
+  std::vector<char> buf;
+  bool moveAway = false;
+
+public:
+  Holder() {}
+  Holder(CkMigrateMessage *m) : CBase_Holder(m) {}
+
+  void pup(PUP::er &p) {
+    p | buf;
+    p | moveAway;
+  }
+
+  void start(bool away) {
+    moveAway = away;
+    senderProxy[0].send(kHoldBytes);
+  }
+
+  // post entry method: the transfer starts, and its completion is kept
+  void recv(int n, char *data, CkNcpyBufferPost *ncpyPost) {
+    CkMatchBuffer(ncpyPost, 0, 5);
+    buf.assign(n, '.');
+    CkPostBuffer(buf.data(), n, 5);
+    if (moveAway) migrateMe((CkMyPe() + 1) % CkNumPes());  // waits for the hold
+    mainProxy.transferStarted();
+  }
+
+  // regular entry method
+  void recv(int n, char *data) {
+    for (int i = 0; i < n; i++)
+      if (data[i] != (char)(i % 251))
+        CkAbort("Holder: byte %d is %d, expected %d\n", i, data[i], i % 251);
+    mainProxy.holdReleased();
+  }
+};
+
+class Sender : public CBase_Sender {
+  std::vector<char> source;  // kept until exit
+
+public:
+  Sender() {}
+  void send(int n) {
+    source.resize(n);
+    for (int i = 0; i < n; i++) source[i] = (char)(i % 251);
+    holderProxy[0].recv(n, CkSendBuffer(source.data()));
+  }
+};
+
+class Probe : public CBase_Probe {
+public:
+  Probe() {}
+  void park(bool on) {
+    CkPostTestParkCompletions(on);
+    if (on) contribute(CkCallback(CkReductionTarget(Main, parked), mainProxy));
+  }
+  void countWarnings() {
+    long n = CkMigrationHoldWarnings();
+    contribute(sizeof(long), &n, CkReduction::sum_long,
+               CkCallback(CkReductionTarget(Main, warningsCounted), mainProxy));
   }
 };
 

@@ -7,6 +7,11 @@ mainmodule rescale {
   readonly int numCells;
   readonly int stamp;
   readonly int balanceCells;
+  readonly CProxy_Holder holderProxy;
+  readonly CProxy_Sender senderProxy;
+  readonly CProxy_Probe probeProxy;
+
+  message SecMsg;
 
   initproc void registerReduceHandler();
 
@@ -23,6 +28,14 @@ mainmodule rescale {
     entry void qdAfter();
     entry [reductiontarget] void balanced(int moved);
     entry [reductiontarget] void verified(int n);
+    entry void withheldQuiet();
+    entry [reductiontarget] void roundClosed();
+    entry [reductiontarget] void sectionReduced(int n);
+    entry [reductiontarget] void parked();
+    entry void transferStarted();
+    entry void holdReleased();
+    entry void pollWarnings();
+    entry [reductiontarget] void warningsCounted(long n);
   };
 
   array [1D] Cell {
@@ -31,6 +44,28 @@ mainmodule rescale {
     entry void neighbor(int it, long v);
     entry void verify(int pass, int it);
     entry void balance();
+    entry void openRound();
+    entry void closeRound();
+    entry void joinSection(SecMsg *m);
+    entry void closeSection();
+    entry void atPe(int pe);
+  };
+
+  array [1D] Holder {
+    entry Holder();
+    entry void start(bool moveAway);
+    entry void recv(int n, nocopypost char data[n]);
+  };
+
+  group Sender {
+    entry Sender();
+    entry void send(int n);
+  };
+
+  group Probe {
+    entry Probe();
+    entry void park(bool on);
+    entry void countWarnings();
   };
 
   group [migratable] Tally {
