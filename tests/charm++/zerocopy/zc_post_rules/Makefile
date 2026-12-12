@@ -58,6 +58,7 @@ test: all
 	$(call run, ./zc_post_rules +p2 order )
 	$(call run, ./zc_post_rules +p1 scoped )
 	$(call run, ./zc_post_rules +p2 scoped_group )
+	$(call run, ./zc_post_rules +p1 threaded )
 	-rm -rf zc_post_rules.ckpt
 	$(call run, ./zc_post_rules +p2 ckpt )
 	-sync

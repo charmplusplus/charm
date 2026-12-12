@@ -6,6 +6,9 @@ mainmodule zc_post_rules
   readonly CProxy_Sender senderProxy;
   readonly CProxy_Poster posterProxy;
   readonly CProxy_Probe probeProxy;
+  readonly CProxy_ThrGroup thrGroupProxy;
+  readonly CProxy_ThrNode thrNodeProxy;
+  readonly CProxy_ThrElem thrElemProxy;
   readonly int mode;
   readonly int startKind;
   readonly bool nearSender;
@@ -29,6 +32,8 @@ mainmodule zc_post_rules
     entry void waiting(int idx);
     entry void received(int idx);
     entry void quiet();
+    entry void thrPosted(int kind, int tag, int n);
+    entry void thrReceived(int kind);
     entry void chkptDone();
     entry void finish();
   };
@@ -53,6 +58,7 @@ mainmodule zc_post_rules
     entry void sendBcast(int tag);
     entry void sendPoster(int tag, char fill);
     entry void sendVictim(CProxy_Victim v, int tag, char fill);
+    entry void sendThr(int kind, int tag, int n);
   };
 
   group [migratable] Poster
@@ -71,6 +77,28 @@ mainmodule zc_post_rules
     entry void count();
     entry void postFor(int idx, int tag);
     entry void removeAll();
+  };
+
+  // threaded: CkPostBuffer after a suspend in a [threaded] entry method
+  group [migratable] ThrGroup
+  {
+    entry ThrGroup();
+    entry [threaded] void tpost(int tag);
+    entry void recv(int tag, int n, nocopypost char data[n]);
+  };
+
+  nodegroup [migratable] ThrNode
+  {
+    entry ThrNode();
+    entry [threaded] void tpost(int tag);
+    entry void recv(int tag, int n, nocopypost char data[n]);
+  };
+
+  array[1D] ThrElem
+  {
+    entry ThrElem();
+    entry [threaded] void tpost(int tag);
+    entry void recv(int tag, int n, nocopypost char data[n]);
   };
 
   array[1D] Partner

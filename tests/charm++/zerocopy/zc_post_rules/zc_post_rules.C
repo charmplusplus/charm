@@ -74,6 +74,11 @@
 // rollback_remove (the runtime's removal of the array elements, as an in-memory
 // checkpoint rollback does, with a transfer in flight: a refused combination);
 // noobj (CkPostBuffer with no current object).
+// threaded:     a [threaded] entry method of a group branch, then of a nodegroup
+//               branch, then of an array element, calls CthYield and then
+//               CkPostBuffer(buf, 64, 3): the object must be the current object
+//               again after the resume (the thread listeners put it back). A
+//               message from Sender then fills that buffer.
 #include <cstring>
 #include <map>
 #include <vector>
@@ -86,6 +91,9 @@ CProxy_Partner partnerProxy;
 CProxy_Sender senderProxy;
 CProxy_Poster posterProxy;
 CProxy_Probe probeProxy;
+CProxy_ThrGroup thrGroupProxy;
+CProxy_ThrNode thrNodeProxy;
+CProxy_ThrElem thrElemProxy;
 int mode;
 int startKind;
 bool nearSender;
@@ -93,11 +101,12 @@ int bytes;
 
 enum Mode { HOLD_ME, HOLD_LB, HELD_BACK, STAY, TWO_OPS, PAIR_PENDING, CARRY, WHOLE_ARRAY, SCOPED, SCOPED_GROUP,
             WAIT_WARN, PARTIAL, HOLD_WARN, CKPT, CKPT_QD, DESTROY, CHARE_DESTROY, CHARE_DELETE_THIS, ABOUT_TO_MIGRATE, BCAST_CARRY,
-            ROLLBACK_REMOVE, WHOLE_ARRAY_STARTED, ORDER, NOOBJ };
+            ROLLBACK_REMOVE, WHOLE_ARRAY_STARTED, ORDER, NOOBJ, THREADED };
 static const char* modeNames[] = {"hold_me",      "hold_lb",     "held_back",    "stay",      "two_ops",
                                   "pair_pending", "carry",       "whole_array",  "scoped",    "scoped_group",
                                   "wait_warn",    "partial",     "hold_warn",    "ckpt",        "ckpt_qd",      "destroy",   "chare_destroy",
-                                  "chare_delete_this", "about_to_migrate", "bcast_carry", "rollback_remove", "whole_array_started", "order", "noobj"};
+                                  "chare_delete_this", "about_to_migrate", "bcast_carry", "rollback_remove", "whole_array_started", "order", "noobj",
+                                  "threaded"};
 static const int nModes = sizeof(modeNames) / sizeof(modeNames[0]);
 enum Start { PRE, POST, OBJ };
 static const char* startNames[] = {"pre", "post", "obj"};
@@ -214,6 +223,69 @@ public:
   void sendBcast(int tag) { recvProxy.brecv(tag, bytes, CkSendBuffer(source('B'))); }
   void sendPoster(int tag, char fill) { posterProxy[0].recv(tag, bytes, CkSendBuffer(source(fill))); }
   void sendVictim(CProxy_Victim v, int tag, char fill) { v.recv(tag, bytes, CkSendBuffer(source(fill))); }
+  void sendThr(int kind, int tag, int n)
+  {
+    if (kind == 0) thrGroupProxy[0].recv(tag, n, CkSendBuffer(source('T')));
+    else if (kind == 1) thrNodeProxy[0].recv(tag, n, CkSendBuffer(source('T')));
+    else thrElemProxy[0].recv(tag, n, CkSendBuffer(source('T')));
+  }
+};
+
+// threaded: the buffer a [threaded] entry method posts after it has suspended.
+// kind: 0 a group branch, 1 a nodegroup branch, 2 an array element.
+static const char* thrNames[] = {"ThrGroup", "ThrNode", "ThrElem"};
+struct ThrPost {
+  static const int n = 64;
+  char buf[n];
+  void post(int kind, int tag)
+  {
+    memset(buf, '.', n);
+    CthYield();                 // suspends; the object is put back at the resume
+    CkPostBuffer(buf, n, tag);  // names the current object
+    mainProxy.thrPosted(kind, tag, n);
+  }
+  void recv(int kind, int n_, char* data)
+  {
+    if (data != buf || n_ != n) CkAbort("%s: received %d bytes into another buffer\n", thrNames[kind], n_);
+    checkBytes(data, n, 'T', thrNames[kind]);
+    mainProxy.thrReceived(kind);
+  }
+};
+
+class ThrGroup : public CBase_ThrGroup
+{
+  ThrPost p;
+
+public:
+  ThrGroup() {}
+  ThrGroup(CkMigrateMessage* m) : CBase_ThrGroup(m) {}
+  void tpost(int tag) { p.post(0, tag); }
+  void recv(int tag, int n, char* data, CkNcpyBufferPost* ncpyPost) { CkMatchBuffer(ncpyPost, 0, tag); }
+  void recv(int tag, int n, char* data) { p.recv(0, n, data); }
+};
+
+class ThrNode : public CBase_ThrNode
+{
+  ThrPost p;
+
+public:
+  ThrNode() {}
+  ThrNode(CkMigrateMessage* m) : CBase_ThrNode(m) {}
+  void tpost(int tag) { p.post(1, tag); }
+  void recv(int tag, int n, char* data, CkNcpyBufferPost* ncpyPost) { CkMatchBuffer(ncpyPost, 0, tag); }
+  void recv(int tag, int n, char* data) { p.recv(1, n, data); }
+};
+
+class ThrElem : public CBase_ThrElem
+{
+  ThrPost p;
+
+public:
+  ThrElem() {}
+  ThrElem(CkMigrateMessage* m) : CBase_ThrElem(m) {}
+  void tpost(int tag) { p.post(2, tag); }
+  void recv(int tag, int n, char* data, CkNcpyBufferPost* ncpyPost) { CkMatchBuffer(ncpyPost, 0, tag); }
+  void recv(int tag, int n, char* data) { p.recv(2, n, data); }
 };
 
 class Poster : public CBase_Poster
@@ -652,6 +724,9 @@ class Main : public CBase_Main
       case WAIT_WARN:
         e[HOLDS] = e[RELEASES] = e[WAIT_WARNINGS] = 1;
         break;
+      case THREADED:  // the array element's transfer; the branches have no record to hold
+        e[HOLDS] = e[RELEASES] = 1;
+        break;
       default:
         CkAbort("zc_post_rules: no counts for mode %s\n", modeNames[mode]);
     }
@@ -685,6 +760,11 @@ public:
     senderProxy = CProxy_Sender::ckNew();
     posterProxy = CProxy_Poster::ckNew();
     probeProxy = CProxy_Probe::ckNew();
+    if (mode == THREADED) {
+      thrGroupProxy = CProxy_ThrGroup::ckNew();
+      thrNodeProxy = CProxy_ThrNode::ckNew();
+      thrElemProxy = CProxy_ThrElem::ckNew(1);
+    }
     int n = 2 * P;
     if (mode == SCOPED || mode == SCOPED_GROUP || mode == WAIT_WARN) n = 2;
     nElems = n;
@@ -722,6 +802,7 @@ public:
       return;
     }
     if (mode == NOOBJ) CcdCallFnAfter(noObjPost, nullptr, 10);
+    else if (mode == THREADED) thrGroupProxy[0].tpost(3);
     else if (mode == CHARE_DESTROY || mode == CHARE_DELETE_THIS) CProxy_Victim::ckNew(0);
     else recvProxy.start();
     if (pollsPending()) poll();
@@ -928,6 +1009,15 @@ public:
     }
     if (mode == SCOPED) senderProxy[senderPe(0)].send(0, 7, fillOf(0));
     else senderProxy[senderPe(0)].sendPoster(7, 'P');
+  }
+
+  // threaded: the group branch's buffer, then the nodegroup branch's, then the element's
+  void thrPosted(int kind, int tag, int n) { senderProxy[0].sendThr(kind, tag, n); }
+  void thrReceived(int kind)
+  {
+    if (kind == 0) thrNodeProxy[0].tpost(3);
+    else if (kind == 1) thrElemProxy[0].tpost(3);
+    else finish();
   }
 
   void done() { finish(); }

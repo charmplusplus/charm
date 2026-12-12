@@ -2618,12 +2618,6 @@ void CkMigratable::setGPUPupSize(size_t obj_gpu_pup_size)
 #endif
 }
 
-void CkMigratable::CkAddThreadListeners(CthThread tid, void* msg)
-{
-  Chare::CkAddThreadListeners(tid, msg);  // for trace
-  CthSetThreadID(tid, thisIndexMax.data()[0], thisIndexMax.data()[1],
-                 thisIndexMax.data()[2]);
-}
 #else
 void CkMigratable::setObjTime(double cputime) {}
 double CkMigratable::getObjTime() { return 0.0; }
@@ -2633,10 +2627,17 @@ double CkMigratable::getObjGPUTime() { return 0.0; }
 #  if CMK_LB_USER_DATA
 void* CkMigratable::getObjUserData(int idx) { return NULL; }
 #  endif
-
-/* no load balancer: need dummy implementations to prevent link error */
-void CkMigratable::CkAddThreadListeners(CthThread tid, void* msg) {}
 #endif
+
+// With or without load balancing: the listener Chare::CkAddThreadListeners adds
+// puts the element back on the running-object stack when its thread resumes, so
+// calls that name the current object (CkPostBuffer) work after a suspend.
+void CkMigratable::CkAddThreadListeners(CthThread tid, void* msg)
+{
+  Chare::CkAddThreadListeners(tid, msg);
+  CthSetThreadID(tid, thisIndexMax.data()[0], thisIndexMax.data()[1],
+                 thisIndexMax.data()[2]);
+}
 
 /************************** Location Records: *********************************/
 
