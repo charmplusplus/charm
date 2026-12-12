@@ -2,7 +2,6 @@ mainmodule bcast_sdag_post {
 
   readonly CProxy_Main mainProxy;
   readonly int numRounds;
-  readonly int numSdagRounds;
   readonly int leakRounds;
 
   mainchare Main {
@@ -20,7 +19,9 @@ mainmodule bcast_sdag_post {
     entry void latePost();
     entry void verify(int round);
     entry void run() {
-      for (r = 0; r < numSdagRounds; r++) {
+      // never ends: the end of the loop would free each element's SDAG
+      // state within a measured period (see Main::checkLeaks)
+      while (true) {
         when recv(int round, nocopypost int data[n], int n) serial {
           inWhen = true;
           received(round, data, n);
