@@ -1589,9 +1589,12 @@ minimal form before the next set is started.
   object id and the region id, whose handler copies the data and *decrements* the counter; `CkGet` is a
   request and a reply; the location manager forwards messages to a migrating owner as it does any
   message, so no hold or access update is needed. The mode is chosen per run: on whenever `+LBAsync`,
-  a rescale or MetaLB is enabled, or by an option. (MetaLB steps are blocking `AtSync` steps and
-  already work with the holds of 10.3, which `region_holds` tests.) Every region test runs in both
-  modes in CI, and the manual documents where the modes differ.
+  a rescale is enabled, or by an option. MetaLB does not turn it on: under MetaLB most `AtSync` calls
+  migrate nothing, so programs start transfers before `AtSync` that complete before or after
+  `ResumeFromSync`, and the holds of 10.3 (#4448, tested by `region_holds` with `+MetaLB`) already make
+  that safe. For MetaLB the message mode is a fallback, used only if asynchrony problems appear that the
+  holds do not cover (Kale, 2026-12-13). Every region test runs in both modes in CI, and the manual
+  documents where the modes differ.
 
 The message mode is the fallback, not the end state (Kale, 2026-12-12). Elastic does not mean slow:
 cloud providers offer RDMA-class networks (EFA, InfiniBand), and some applications need *get* and *put*
