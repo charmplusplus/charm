@@ -13,6 +13,13 @@
 //     receive the broadcast once.
 //
 // Usage: ./bcast_secondary_destroy [numElems] +pe 1
+
+// Covers: CkArray::forwardZCMsgToOtherElems, handleArrayMsgOnChildPostCompletionForRecvBcast,
+//   CkRdmaAsyncPostPreprocess, updatePeerCounter, sendBcastRecvAllDone
+// Rules: 2: a secondary destroying itself in its regular entry method gives one ALL_DONE, no double
+//   free; 3, 5: the forward loop still reaches every element (reverse order)
+// From: PR #4469
+
 #include <cstdlib>
 #include <vector>
 #include "bcast_secondary_destroy.decl.h"

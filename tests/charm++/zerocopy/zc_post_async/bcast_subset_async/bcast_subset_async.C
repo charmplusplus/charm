@@ -18,6 +18,13 @@
 // Within a PE only the first element's buffer receives the transfer; the
 // others get a copy of it, so a secondary handed the first element's buffer
 // pointer (charm#4461) fails the pointer check.
+
+// Covers: CkPostBufferInternal, CkMatchBuffer, CkPostNodeBufferInternal, CkMatchNodeBuffer,
+//   CkRdmaAsyncPostPreprocess, extractStoredBuffer, CkPerformRget, CkArray::forwardZCMsgToOtherElems
+// Rules: early, delayed, late: each element gets its own posted buffer, by pointer and contents
+//   (#4461); small: a secondary that posts less than the source receives only the posted size
+// From: PR #3388 (added); PR #4469 (extended; issue #4461)
+
 #include "bcast_subset_async.decl.h"
 #define SIZE 2000
 #define GUARD 64 // array elements allocated beyond SIZE, never posted
