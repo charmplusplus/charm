@@ -14206,15 +14206,18 @@ point:
   no reduction is in progress and no element is migrating, for example
   from a quiescence detection callback (``CkStartQD``). Not checked: a
   rescale point ordered otherwise is carried out anyway.
-- Order it after Charm++ startup has finished, not from a mainchare
-  constructor. Checked: ``CkRescaleOrderPoint`` aborts while PE 0's
+- Order it after Charm++ startup has finished on every PE. PE 0
+  finishes first, so a mainchare constructor, or an entry method that
+  runs right after startup, is too early; a quiescence detection
+  callback (``CkStartQD``) is not. Checked: ``CkRescaleOrderPoint`` aborts while PE 0's
   startup is not finished, and the rescale point aborts on any PE whose
   startup is not finished.
 - Do not run the scheduler from an entry method (``CsdSchedulePoll``,
   ``CsdScheduler`` or a polling loop around them) while a rescale point
-  is ordered: the rescale would abandon that entry method. Checked: the
-  rescale point aborts when it is reached inside an entry method, except
-  inside ``CkExit``. Wait in a ``[threaded]`` entry method or with a
+  is ordered: the rescale would abandon that entry method. Checked in
+  most cases: the rescale point aborts when it is reached inside an entry
+  method, except inside ``CkExit``; ``doc/internals/rescale.md`` lists the
+  cases the check misses. Wait in a ``[threaded]`` entry method or with a
   callback instead.
 - Do not call ``CkExit`` from a Ccd callback (``CcdCallOnCondition``,
   ``CcdCallFnAfter``) while a rescale point is ordered. Not checked by
@@ -14247,7 +14250,8 @@ Combinations with other features, in this version:
   order at quiescence, and no ``CkExit`` in a Ccd callback while a
   rescale point is ordered (unchecked, above).
 - Refused: ``+rescalable`` with more than one PE per process, ``+ipc``,
-  ``+randomized_msgq``, ``+partitions``, a shared-memory pool (a build
+  ``+ipcmode`` (other than ``off`` or ``none``), ``+randomized_msgq``,
+  ``+partitions``, ``+replicas``, a shared-memory pool (a build
   with ``--enable-shmem``) or a communication backend without allreduce
   (LCW, with more than one process); reconverse stops the run at startup
   with a message that names the option. ``+rescalable`` in a build
