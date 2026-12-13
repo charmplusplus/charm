@@ -573,7 +573,8 @@ public:
 
 	virtual bool isReductionMgr(void){ return true; }
 	virtual void flushStates();
-	// A round has started here and not finished, or contributions wait.
+	// A round or a barrier has started here and not finished, or
+	// contributions wait.
 	bool roundOpen();
 	/*FAULT_EVAC: used to get the gcount on a processor when 
 		it is evacuated.
@@ -822,8 +823,11 @@ struct CkReductionCounts {
 };
 CkpvExtern(CkReductionCounts, _ckReductionCounts);
 // The reduction managers on this PE (groups, arrays, nodegroups) with a round
-// open (roundOpen).
+// or a barrier open (roundOpen).
 long CkReductionOpenRounds();
+// A message to entry ep was dropped because its group was destroyed: one that
+// a reduction manager counts (CkReductionCounts) is counted as handled.
+void CkReductionNoteDropped(int ep);
 // Tests only, with +ckreduction_test_delay_one: the next partial result a
 // group or array reduction manager on this PE sends to its parent is counted
 // as sent and kept back until CkReductionTestReleaseDelayed sends it.

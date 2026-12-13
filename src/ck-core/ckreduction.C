@@ -231,7 +231,20 @@ long CkReductionOpenRounds()
 
 bool CkReductionMgr::roundOpen()
 {
-  return inProgress || msgs.length() > 0 || futureMsgs.length() > 0 || futureRemoteMsgs.length() > 0;
+  return inProgress || msgs.length() > 0 || futureMsgs.length() > 0 || futureRemoteMsgs.length() > 0 ||
+         barrier_nContrib > 0 || barrier_nRemote > 0;
+}
+
+void CkReductionNoteDropped(int ep)
+{
+  if (ep == CkIndex_CkReductionMgr::idx_RecvMsg_CkReductionMsg() ||
+      ep == CkIndex_CkReductionMgr::idx_ReductionStarting_CkReductionNumberMsg() ||
+      ep == CkIndex_CkReductionMgr::idx_LateMigrantMsg_CkReductionMsg() ||
+      ep == CkIndex_CkReductionMgr::idx_MigrantDied_CkReductionNumberMsg() ||
+      ep == CkIndex_CkReductionMgr::idx_Barrier_RecvMsg_CkReductionMsg() ||
+      ep == CkIndex_CkReductionMgr::idx_AddToInactiveList_CkReductionInactiveMsg() ||
+      ep == CkIndex_CkNodeReductionMgr::idx_RecvMsg_CkReductionMsg())
+    countHandled();
 }
 
 CkReductionMgr::CkReductionMgr()
