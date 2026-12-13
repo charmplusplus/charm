@@ -67,6 +67,11 @@
  * -withhold ("reduction rounds"): every Cell but Cell 0 contributes to an
  * array reduction; at quiescence the round is open. Cell 0 then contributes.
  *
+ * -withholdgroup, -withholdnode, -withholdbarrier ("reduction rounds"; 2 or
+ * more processes): the same with a group reduction of Tally, a nodegroup
+ * reduction of NodeTally, and a Tally barrier (Group::barrier). The branch on
+ * the last PE (node) contributes only after the postponement.
+ *
  * -section ("section contributions"): Main multicasts to a section of all
  * Cells (CkMulticastMgr); every member but the last Cell contributes to a
  * section reduction, which is open at quiescence. The last Cell then
@@ -86,6 +91,17 @@
  * Main releases the completions, and the Holder's regular entry method tells
  * Main to order again.
  *
+ * -holddestroy ("migration holds"): the Holder raises two holds of one kind
+ * on its record (CkLocRec::noteMigrationHold), so the entry counts one record.
+ * After the postponement Main destroys the Holder with its holds open, and the
+ * next order at quiescence must be carried out.
+ *
+ * -destroyarray: at the first rescale, in one entry method, Main destroys the
+ * Holder and then the Holder array (its CkArray manager). The element's
+ * deletion on the last PE sends AddToInactiveList to its parent PE, which has
+ * destroyed its manager by then and drops the message; no rescale may be
+ * postponed (the Makefile checks that no postponement warning is printed).
+ *
  * -delaymsg ("reduction messages"; 2 or more processes, with the test hook
  * +ckreduction_test_delay_one): the Holder, alone on the last PE, arms the
  * hook and contributes to its array's reduction; its PE completes its part
@@ -99,8 +115,12 @@
  * hold, and Main orders nothing. Main asks every PE for its count of warnings
  * about migrations held too long until two have been printed (the first, and
  * its repetition 10 s later), then releases the completions; the Holder
- * migrates and the run goes on as -raw. The Makefile checks that exactly two
- * warning lines were printed.
+ * migrates and the run goes on as -raw. The Makefile checks that at least two
+ * warning lines were printed (a third follows if the release is late).
+ *
+ * Every mode prints a line at each phase of a rescale ("rescale: phase: order
+ * 1", "postponed 1", "retry 1", "carried out 1"), and aborts with the last
+ * phase when no phase follows within 60 s.
  *
  * -ckpt DIR (with -raw or -postpone): after rescale 1 has been checked, Main
  * writes a disk checkpoint to DIR and goes on. A run restarted from it with
@@ -116,6 +136,8 @@
  */
 #include "rescale.decl.h"
 
+#include <cstdarg>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -153,19 +175,39 @@ enum Mode {
   MIGRATEME_EARLY,
   HOLD,
   HOLD_WARN,
-  DELAY_MSG
+  DELAY_MSG,
+  WITHHOLD_GROUP,
+  WITHHOLD_NODE,
+  WITHHOLD_BARRIER,
+  HOLD_DESTROY,
+  DESTROY_ARRAY
 };
 
 // The modes whose first rescale point must be postponed by Charm++'s check
 // or by an open Converse reduction.
 bool postponesFirst(Mode m) {
   return m == POSTPONE || m == WITHHOLD || m == SECTION ||
-         m == MIGRATEME_EARLY || m == HOLD || m == DELAY_MSG;
+         m == MIGRATEME_EARLY || m == HOLD || m == DELAY_MSG ||
+         m == WITHHOLD_GROUP || m == WITHHOLD_NODE || m == WITHHOLD_BARRIER ||
+         m == HOLD_DESTROY;
 }
 
 // The modes that check the state after every rescale, as -raw does.
 bool checksEachRescale(Mode m) {
-  return m == RAW || m == LB || postponesFirst(m) || m == HOLD_WARN;
+  return m == RAW || m == LB || postponesFirst(m) || m == HOLD_WARN ||
+         m == DESTROY_ARRAY;
+}
+
+// The watchdog: Main's last phase and its number. A phase that is not
+// followed by another within kPhaseLimitMs aborts the run.
+std::string lastPhase;
+long phaseNum = 0;
+const double kPhaseLimitMs = 60000;
+
+void phaseWatch(void *arg, double) {
+  if ((long)(intptr_t)arg == phaseNum)
+    CkAbort("rescale: no progress for %.0f s after phase '%s'\n",
+            kPhaseLimitMs / 1000, lastPhase.c_str());
 }
 
 const int kHoldBytes = 1 << 16;
@@ -292,6 +334,11 @@ public:
       else if (!strcmp(m->argv[i], "-hold")) mode = HOLD;
       else if (!strcmp(m->argv[i], "-holdwarn")) mode = HOLD_WARN;
       else if (!strcmp(m->argv[i], "-delaymsg")) mode = DELAY_MSG;
+      else if (!strcmp(m->argv[i], "-withholdgroup")) mode = WITHHOLD_GROUP;
+      else if (!strcmp(m->argv[i], "-withholdnode")) mode = WITHHOLD_NODE;
+      else if (!strcmp(m->argv[i], "-withholdbarrier")) mode = WITHHOLD_BARRIER;
+      else if (!strcmp(m->argv[i], "-holddestroy")) mode = HOLD_DESTROY;
+      else if (!strcmp(m->argv[i], "-destroyarray")) mode = DESTROY_ARRAY;
       else if (!strcmp(m->argv[i], "-ckpt") && i + 1 < m->argc)
         ckptDir = m->argv[++i];
       else if (!strcmp(m->argv[i], "-iters") && i + 1 < m->argc)
@@ -311,9 +358,12 @@ public:
     tallyProxy = CProxy_Tally::ckNew();
     nodeTallyProxy = CProxy_NodeTally::ckNew();
     keeperProxy = CProxy_Keeper::ckNew(CkNumPes() - 1);
-    if (mode == HOLD || mode == HOLD_WARN || mode == DELAY_MSG) {
-      if (mode != HOLD && CkNumPes() < 2)
-        CkAbort("rescale -holdwarn, -delaymsg: need 2 or more PEs\n");
+    if ((mode == HOLD_WARN || mode == DELAY_MSG || mode == WITHHOLD_GROUP ||
+         mode == WITHHOLD_NODE || mode == WITHHOLD_BARRIER) && CkNumPes() < 2)
+      CkAbort("rescale -holdwarn, -delaymsg, -withholdgroup, -withholdnode, "
+              "-withholdbarrier: need 2 or more PEs\n");
+    if (mode == HOLD || mode == HOLD_WARN || mode == DELAY_MSG ||
+        mode == HOLD_DESTROY || mode == DESTROY_ARRAY) {
       senderProxy = CProxy_Sender::ckNew();
       probeProxy = CProxy_Probe::ckNew();
       holderProxy = CProxy_Holder::ckNew();
@@ -406,13 +456,12 @@ public:
   }
 
   void quiet() {
-    CkCallback done(CkIndex_Main::rescaled(nullptr), thisProxy);
     if (mode == EXIT_THREADED) {
       thisProxy.orderAndExitThreaded();
       return;
     }
     if (mode == EXIT) {
-      CkRescaleOrderPoint(done);
+      orderNow();
       CkExit(0);
       return;
     }
@@ -428,6 +477,27 @@ public:
     if (mode == WITHHOLD && !postponedSeen) {
       cellProxy.openRound();
       CkStartQD(CkCallback(CkIndex_Main::withheldQuiet(), thisProxy));
+      return;
+    }
+    if ((mode == WITHHOLD_GROUP || mode == WITHHOLD_BARRIER) && !postponedSeen) {
+      tallyProxy.openRound(mode == WITHHOLD_BARRIER);
+      CkStartQD(CkCallback(CkIndex_Main::withheldQuiet(), thisProxy));
+      return;
+    }
+    if (mode == WITHHOLD_NODE && !postponedSeen) {
+      nodeTallyProxy.openRound();
+      CkStartQD(CkCallback(CkIndex_Main::withheldQuiet(), thisProxy));
+      return;
+    }
+    if (mode == HOLD_DESTROY && !postponedSeen) {
+      holderProxy[0].holdTwice();  // transferStarted() follows
+      return;
+    }
+    if (mode == DESTROY_ARRAY && !postponedSeen) {
+      postponedSeen = true;  // the destruction is done once
+      holderProxy[0].ckDestroy();
+      CProxy_CkArray(holderProxy.ckGetArrayID()).ckDestroy();  // the array manager
+      CkStartQD(CkCallback(CkIndex_Main::reduced(), thisProxy));
       return;
     }
     if (mode == SECTION && !postponedSeen) {
@@ -457,7 +527,7 @@ public:
       return;
     }
     if (mode == POLL_NESTED) {
-      CkRescaleOrderPoint(done);
+      orderNow();
       const double start = CkWallTimer();
       while (CkWallTimer() - start < 20) CsdSchedulePoll();
       CkAbort("rescale -pollnested: the rescale point in a nested scheduler "
@@ -472,11 +542,26 @@ public:
     t0 = CkWallTimer();
     waitingRescaled = waitingQd = true;
     CkStartQD(CkCallback(CkIndex_Main::qdAfter(), thisProxy));
-    CkRescaleOrderPoint(CkCallback(CkIndex_Main::rescaled(nullptr), thisProxy));
+    orderNow();
   }
 
   void orderNow() {
+    phase("%s %d", postponesFirst(mode) && postponedSeen && rescales == 0 ? "retry" : "order",
+          rescales + 1);
     CkRescaleOrderPoint(CkCallback(CkIndex_Main::rescaled(nullptr), thisProxy));
+  }
+
+  // Prints the phase and arms the watchdog for it.
+  void phase(const char *fmt, ...) {
+    char b[80];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof(b), fmt, ap);
+    va_end(ap);
+    lastPhase = b;
+    phaseNum++;
+    CkPrintf("rescale: phase: %s\n", b);
+    CcdCallFnAfter(phaseWatch, (void *)(intptr_t)phaseNum, kPhaseLimitMs);
   }
 
   // -withhold, -section: quiescence with the round open.
@@ -527,9 +612,7 @@ public:
       CcdCallFnAfter(pollAgain, nullptr, 100);
       return;
     }
-    if (n != 2)
-      CkAbort("rescale -holdwarn: %ld warnings about a held migration, expected 2\n", n);
-    CkPrintf("rescale: the held migration was reported twice\n");
+    CkPrintf("rescale: the held migration was reported %ld times\n", n);
     postponedSeen = true;  // the condition is over once the hold is released
     probeProxy.park(false);
   }
@@ -544,7 +627,7 @@ public:
       CkExit(0);
       return;
     }
-    CkRescaleOrderPoint(CkCallback(CkIndex_Main::rescaled(nullptr), thisProxy));
+    orderNow();
   }
 
   // The Converse reduction closed after the postponement; or quiescence after
@@ -552,7 +635,7 @@ public:
   void reduced() { orderAtQuiescence(); }
 
   void orderAndExitThreaded() {
-    CkRescaleOrderPoint(CkCallback(CkIndex_Main::rescaled(nullptr), thisProxy));
+    orderNow();
     CkExit(0);
     CkAbort("rescale: CkExit returned in a threaded entry method\n");
   }
@@ -560,6 +643,8 @@ public:
   void rescaled(CkDataMsg *m) {
     const int outcome = *(int *)m->getData();
     delete m;
+    phase("%s %d", outcome == CK_RESCALE_POSTPONED ? "postponed" : "carried out",
+          rescales + 1);
     if (postponesFirst(mode) && !postponedSeen) {
       if (outcome != CK_RESCALE_POSTPONED || CmiRescalePass() != 0)
         CkAbort("rescale: rescale 1 had outcome %d on pass %d; expected "
@@ -570,6 +655,14 @@ public:
         contributeConverse();  // closes the reduction: reduced() follows
       else if (mode == WITHHOLD)
         cellProxy[0].closeRound();  // roundClosed() follows
+      else if (mode == WITHHOLD_GROUP || mode == WITHHOLD_BARRIER)
+        tallyProxy[CkNumPes() - 1].closeRound(mode == WITHHOLD_BARRIER);  // roundClosed()
+      else if (mode == WITHHOLD_NODE)
+        nodeTallyProxy[CkNumNodes() - 1].closeRound();  // roundClosed() follows
+      else if (mode == HOLD_DESTROY) {
+        holderProxy[0].ckDestroy();  // with its holds open
+        CkStartQD(CkCallback(CkIndex_Main::reduced(), thisProxy));
+      }
       else if (mode == SECTION)
         cellProxy[numCells - 1].closeSection();  // sectionReduced() follows
       else if (mode == MIGRATEME_EARLY)
@@ -797,6 +890,17 @@ public:
     contribute(CkCallback(CkReductionTarget(Main, opened), mainProxy));
   }
 
+  // -withholdgroup, -withholdbarrier: the branch on the last PE contributes
+  // only from closeRound.
+  void openRound(bool useBarrier) {
+    if (CkMyPe() != CkNumPes() - 1) closeRound(useBarrier);
+  }
+  void closeRound(bool useBarrier) {
+    CkCallback cb(CkReductionTarget(Main, roundClosed), mainProxy);
+    if (useBarrier) barrier(cb);
+    else contribute(cb);
+  }
+
   void verify(int pass, int it) {
     checkCommon("Tally", pass);
     if (it == lastVerifiedIt)
@@ -828,6 +932,15 @@ public:
   }
 
   void note(int it) { notes += it + 1; }
+
+  // -withholdnode: the branch on the last node contributes only from
+  // closeRound.
+  void openRound() {
+    if (CkMyNode() != CkNumNodes() - 1) closeRound();
+  }
+  void closeRound() {
+    contribute(CkCallback(CkReductionTarget(Main, roundClosed), mainProxy));
+  }
 
   void verify(int pass, int it) {
     checkCommon("NodeTally", pass);
@@ -894,6 +1007,13 @@ public:
   void delayedContribute() {
     CkReductionTestDelayNextUp();
     contribute(CkCallback(CkReductionTarget(Main, holderReduced), mainProxy));
+  }
+
+  // -holddestroy: two holds of one kind on this record
+  void holdTwice() {
+    getCkLocRec()->noteMigrationHold(CkMigrationHoldKind::RegionWork);
+    getCkLocRec()->noteMigrationHold(CkMigrationHoldKind::RegionWork);
+    mainProxy.transferStarted();
   }
 
   void start(bool away) {

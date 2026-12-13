@@ -61,6 +61,21 @@ define passes_count
 	rm -f rescale.out
 endef
 
+# As passes, and $(4) appears at least $(5) times in the output.
+define passes_min
+	@TESTRUN_PROCS=$(1) $(call run, ./rescale +p$(1) +rescalable $(2)) > rescale.out 2>&1; rc=$$?; \
+	cat rescale.out; \
+	n=$$(grep -c "$(4)" rescale.out); \
+	if [ $$rc -ne 0 ]; then \
+	  echo "rescale $(2) in $(1) processes: exit $$rc"; exit 1; \
+	elif ! grep -q "$(3)" rescale.out; then \
+	  echo "rescale $(2) in $(1) processes: '$(3)' missing"; exit 1; \
+	elif [ "$$n" -lt $(5) ]; then \
+	  echo "rescale $(2) in $(1) processes: '$(4)' printed $$n times, expected at least $(5)"; exit 1; \
+	fi
+	rm -f rescale.out
+endef
+
 # rescale +p$(1) $(2) in one process exits with a nonzero status and prints
 # $(3).
 define refused
@@ -127,6 +142,7 @@ test: rescale
 	$(call passes,1,-section,$(POSTPONED),$(WARN_SECTION))
 	$(call passes,1,-migratemeearly,$(POSTPONED),$(WARN_MIGRATION))
 	$(call passes,1,-hold,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,1,-holddestroy,$(POSTPONED),$(WARN_HOLD))
 	@rm -rf rescale.ckpt
 	$(call passes,1,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
 	$(call passes,1,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
@@ -152,9 +168,19 @@ ifneq ($(RUN_PROCS),)
 	$(call passes,3,-migratemeearly,$(POSTPONED),$(WARN_MIGRATION))
 	$(call passes,2,-hold,$(POSTPONED),$(WARN_HOLD))
 	$(call passes,3,-hold,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,2,-holddestroy,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,3,-holddestroy,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,2,-withholdgroup,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,3,-withholdgroup,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,2,-withholdnode,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,3,-withholdnode,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,2,-withholdbarrier,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,3,-withholdbarrier,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes_count,2,-destroyarray,$(ALL_DONE),$(POSTPONE_WARNING),0)
+	$(call passes_count,3,-destroyarray,$(ALL_DONE),$(POSTPONE_WARNING),0)
 	$(call passes,2,$(DELAY_OPTS),$(POSTPONED),$(WARN_MESSAGES))
 	$(call passes,3,$(DELAY_OPTS),$(POSTPONED),$(WARN_MESSAGES))
-	$(call passes_count,2,-holdwarn +migration_hold_warn_seconds 1,$(ALL_DONE),$(HOLD_WARNING),2)
+	$(call passes_min,2,-holdwarn +migration_hold_warn_seconds 1,$(ALL_DONE),$(HOLD_WARNING),2)
 	$(call passes,2,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
 	$(call passes,2,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
 	@rm -rf rescale.ckpt

@@ -56,6 +56,7 @@ mainmodule rescale {
     entry Holder();
     entry void start(bool moveAway);
     entry void delayedContribute();
+    entry void holdTwice();
     entry void recv(int n, nocopypost char data[n]);
   };
 
@@ -75,12 +76,16 @@ mainmodule rescale {
     entry Tally();
     entry void note(int it);
     entry void openReduce();
+    entry void openRound(bool useBarrier);
+    entry void closeRound(bool useBarrier);
     entry void verify(int pass, int it);
   };
 
   nodegroup [migratable] NodeTally {
     entry NodeTally();
     entry [exclusive] void note(int it);
+    entry [exclusive] void openRound();
+    entry [exclusive] void closeRound();
     entry [exclusive] void verify(int pass, int it);
   };
 
