@@ -327,16 +327,29 @@ void ParamList::size(XStr& str)
     }
     else
     {
-      // A [threaded] entry with nocopypost parameters takes point-to-point
-      // messages only; a broadcast to it aborts at the sender.
-      if (!isP2P && hasRecvRdma() && entry->isThreaded())
+      // Post is point to point: every form without an element (broadcast, PE
+      // list, CmiGroup, section, and a collection's constructor, which is
+      // marshalled here too) aborts at the sender, with a message that names
+      // the entry method and the alternatives.
+      if (!isP2P && hasRecvRdma())
       {
-        str << "  CkAbort(\"A broadcast to the [threaded] entry method "
+        str << "  CkAbort(\"A broadcast or section multicast to the entry method "
             << container->baseName(0) << "::" << entry->name
-            << ", which has nocopypost parameters; such an entry method takes "
-               "point-to-point messages only. Broadcast to a nocopypost entry method "
-               "that is not [threaded] (its regular entry method may call a [threaded] "
-               "entry method), or broadcast the data as plain marshalled parameters.\");\n";
+            << ", which has nocopypost parameters; the post API is point to point "
+               "only. For the whole collection, broadcast the data as nocopy or plain "
+               "marshalled parameters, which give each receiver its own copy; for a "
+               "subset, use a section multicast with plain marshalled parameters; for "
+               "a few elements, or different data for each, send to each element.\");\n";
+      }
+      // The zero-copy send API (nocopy) has no section multicast.
+      else if (container->isForSection() && hasSendRdma())
+      {
+        str << "  CkAbort(\"A section multicast to the entry method "
+            << container->baseName(0) << "::" << entry->name
+            << ", which has nocopy parameters; a section proxy does not support "
+               "nocopy parameters. For the whole array or group, broadcast with nocopy "
+               "parameters; for a subset, pass the data as plain marshalled parameters; "
+               "for a few elements, send to each element.\");\n";
       }
       str << "  int impl_num_rdma_fields = "
           << entry->numRdmaSendParams + entry->numRdmaRecvParams << ";\n";
@@ -431,11 +444,9 @@ void ParamList::marshall(XStr& str, XStr& entry_str) {
             str << "  CMI_ZC_MSGTYPE((char *)UsrToEnv(impl_msg)) = CMK_ZC_P2P_SEND_MSG;\n";
           else if(hasrecvrdma)
             str << "  CMI_ZC_MSGTYPE((char *)UsrToEnv(impl_msg)) = CMK_ZC_P2P_RECV_MSG;\n";
-        } else { // Mark a Ncpy Bcast message to intercept it in the send code path
-          if(hasSendRdma())
-            str << "  CMI_ZC_MSGTYPE((char *)UsrToEnv(impl_msg)) = CMK_ZC_BCAST_SEND_MSG;\n";
-          else if(hasrecvrdma)
-            str << "  CMI_ZC_MSGTYPE((char *)UsrToEnv(impl_msg)) = CMK_ZC_BCAST_RECV_MSG;\n";
+        } else if(hasSendRdma()) {
+          // Mark a nocopy broadcast to intercept it in the send code path
+          str << "  CMI_ZC_MSGTYPE((char *)UsrToEnv(impl_msg)) = CMK_ZC_BCAST_SEND_MSG;\n";
         }
       }
     }

@@ -1040,14 +1040,29 @@ void Entry::genGroupDefs(XStr& str) {
   // entry method on multiple PEs declaration
   if (!forElement && !container->isForSection() && !isSync() && !isLocal() &&
       !container->isNodeGroup()) {
+    // The zero-copy send API (nocopy) has no PE-list or CmiGroup form: these
+    // sends skip CkRdmaPrepareZCMsg, which a nocopy message needs. A nocopypost
+    // entry method aborts in marshallMsg (ParamList::size).
+    XStr multiNocopyAbort;
+    if (param->hasSendRdma() && !param->hasRecvRdma() && !param->hasDevice())
+      multiNocopyAbort << "  CkAbort(\"A group send to a list of PEs or a CmiGroup to the "
+                          "entry method "
+                       << container->baseName(0) << "::" << name
+                       << ", which has nocopy parameters; only a broadcast to the whole "
+                          "group or a send to each branch supports nocopy parameters. "
+                          "For the whole group, broadcast with nocopy parameters; for a "
+                          "subset, pass the data as plain marshalled parameters; for a "
+                          "few branches, send to each branch.\");\n";
     str << "" << makeDecl(retStr, 1) << "::" << name << "(" << paramComma(0, 0)
         << "int npes, int *pes" << eo(0) << ") {\n";
+    str << multiNocopyAbort;
     str << marshallMsg();
     str << "  CkSendMsg" << node << "BranchMulti(" << paramg << ", npes, pes" << opts
         << ");\n";
     str << "}\n";
     str << "" << makeDecl(retStr, 1) << "::" << name << "(" << paramComma(0, 0)
         << "CmiGroup &grp" << eo(0) << ") {\n";
+    str << multiNocopyAbort;
     str << marshallMsg();
     str << "  CkSendMsg" << node << "BranchGroup(" << paramg << ", grp" << opts
         << ");\n";
