@@ -91,6 +91,8 @@
 //   CkPostPupElement, CkPostMigrationResumed, CkPostElementDestroyed, CkPostElementGone, CkPostRecGone,
 //   CkPostObjectGone, CkPostRemovalScope, postPoll, CkLocMgr::emigrate, CkLocMgr::pupElementsFor,
 //   _migrateResumeHandler, CkLocMgr::flushLocalRecs, CkLocRec::noteMigrationHold,
+//   CkLocRec::deferMigration and holdPoll (the shared migration-hold warning), CkPostHoldEntries,
+//   CkMigrationHoldWarnings,
 //   CkCheckpointWriteMgr::MigrationCounts, IrrGroup::CkAddThreadListeners,
 //   CkMigratable::CkAddThreadListeners, Entry::genCall (held-back check in the post wrapper)
 // Rules: hold_me, hold_lb: migrateMe, AtSync, +LBAsync and MetaLB wait for transfers in flight (Q57);
@@ -99,7 +101,7 @@
 //   starts there and is waited for; carry: a waiting match migrates with the element (Q55); whole_array:
 //   whole-array destruction drops waiting matches, leaves no hold; order: removal from any slot of an
 //   object's list; scoped, scoped_group: tags per object (Z4, #4304); wait_warn: waiting message warns (Z5);
-//   hold_warn: waiting migration warns; partial: partly posted message at a migration warns (Q74);
+//   hold_warn: waiting migration warns through the shared migration-hold line, naming the entry (C2a-2); partial: partly posted message at a migration warns (Q74);
 //   ckpt, ckpt_qd: disk checkpoint waits (Z14); destroy, chare_destroy, chare_delete_this: destruction with
 //   a transfer in flight aborts (Q58); about_to_migrate: post in ckAboutToMigrate aborts (Q72);
 //   bcast_carry: waiting broadcast match at a migration aborts; rollback_remove, whole_array_started:

@@ -205,6 +205,8 @@ every 60 s, an operation in `ncpyPostedReqMap` that has waited that long: a mess
 
 It flushes stdout after printing.
 
+A migration that waits for a post transfer in flight is reported by the location manager's shared warning (`CkLocRec::deferMigration`, `holdPoll` in `cklocation.C`; see `rescale.md`), after `+migration_hold_warn_seconds` (5 s) and then every 10 s; `CkPostHoldEntries` gives it the entry methods of the element's messages with transfers in flight. `postPoll` prints no warning of its own for it.
+
 ## Testing hooks
 
 - `CkPostTestParkCompletions(true)` keeps each point-to-point completion
