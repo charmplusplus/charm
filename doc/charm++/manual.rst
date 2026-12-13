@@ -6476,6 +6476,9 @@ The first parameter is the destination buffer pointer where the user wants the s
 is the size of the destination buffer. This size must be smaller than or equal to the size of the source buffer; a larger posted
 size aborts the run. When it is smaller, only that many bytes are transferred, and the size argument of the regular entry method
 still carries the sender's size, so the receiver must use its own record of what it posted (see issue #3989).
+In a broadcast, one receiver on each PE or process receives the transfer and the others copy from its buffer, so a
+receiver that posts more than that first receiver posted also aborts the run. The program does not choose which receiver
+is first, so all receivers of one broadcast should post the same size.
 The third parameter is the same integer tag (``myTag`` in this case) that was used in the corresponding ``CkMatchBuffer``
 call inside the Post Entry Method.
 
@@ -6596,6 +6599,10 @@ point to point operations and only collection-wide broadcast operations like bro
 across an entire chare array or group or nodegroup. It is yet to be supported for
 section broadcasts. Additionally, there is also no support for migration of chares that have
 pending RDMA transfer requests.
+A ``nocopypost`` broadcast to a chare array is in progress from the broadcast call until every
+element's regular entry method for it has run. During that period no element of the array may be
+destroyed, migrate off a PE, or migrate onto one; otherwise the broadcast may not complete. An
+element may destroy itself in its own regular entry method for that broadcast.
 
 
 Using Zerocopy Post API in iterative applications
