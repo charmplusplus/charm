@@ -321,9 +321,8 @@ void ParamList::size(XStr& str)
     else
     {
       // Post is point to point: every form without an element (broadcast, PE
-      // list, CmiGroup, section, and a collection's constructor, which is
-      // marshalled here too) aborts at the sender, with a message that names
-      // the entry method and the alternatives.
+      // list, CmiGroup, section) aborts at the sender, with a message that
+      // names the entry method and the alternatives.
       if (!isP2P && hasRecvRdma())
       {
         str << "  CkAbort(\"A broadcast or section multicast to the entry method "
