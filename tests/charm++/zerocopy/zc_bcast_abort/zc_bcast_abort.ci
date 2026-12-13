@@ -1,0 +1,30 @@
+mainmodule zc_bcast_abort
+{
+  readonly CProxy_Main mainProxy;
+
+  mainchare Main
+  {
+    entry Main(CkArgMsg *m);
+    entry [reductiontarget] void done();
+  };
+
+  array [1D] Arr
+  {
+    entry Arr();
+    entry void recv(int n, nocopypost char d[n]);
+    entry void recvNocopy(int n, nocopy char d[n]);
+  };
+
+  group Grp
+  {
+    entry Grp();
+    entry void recv(int n, nocopypost char d[n]);
+    entry void recvNocopy(int n, nocopy char d[n]);
+  };
+
+  nodegroup NodeGrp
+  {
+    entry NodeGrp();
+    entry void recv(int n, nocopypost char d[n]);
+  };
+};

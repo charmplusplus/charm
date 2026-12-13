@@ -7,8 +7,6 @@ mainmodule zc_post_noleak {
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry [reductiontarget] void p2pDone();
-    entry [reductiontarget] void bcastRoundDone();
-    entry void bcastSourceDone(CkDataMsg *m);
     entry void count(int node, long registered);
   };
 
@@ -18,7 +16,6 @@ mainmodule zc_post_noleak {
     entry void p2p(nocopypost char data[n], int n, int from, int variant, int round);
     entry void p2pAck();
     entry void sourceDone(CkDataMsg *m);
-    entry void bcast(nocopypost char data[n], int n, int variant, int round);
     entry void report();
   };
 };

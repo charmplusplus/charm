@@ -1,4 +1,4 @@
-mainmodule bcast_subset_async
+mainmodule post_early_late
 {
 
   readonly CProxy_arr arrProxy;
@@ -13,8 +13,8 @@ mainmodule bcast_subset_async
 
   chare tester {
     entry tester();
-    entry [reductiontarget] void bcastPostDone();
-    entry [reductiontarget] void bcastDone();
+    entry [reductiontarget] void postsDone();
+    entry [reductiontarget] void recvDone();
     entry [reductiontarget] void verifyDone();
   };
 

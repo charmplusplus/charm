@@ -1,0 +1,49 @@
+-include ../../../common.mk
+-include ../../../../include/conv-mach-opt.mak
+CHARMC = ../../../../bin/charmc $(OPTS)
+
+all: zc_bcast_abort
+
+zc_bcast_abort.decl.h zc_bcast_abort.def.h: zc_bcast_abort.ci
+	$(CHARMC) zc_bcast_abort.ci
+
+zc_bcast_abort: zc_bcast_abort.C zc_bcast_abort.decl.h zc_bcast_abort.def.h
+	$(CHARMC) -language charm++ zc_bcast_abort.C -o zc_bcast_abort
+
+POST_MSG = A broadcast or section multicast to the entry method $(1)::recv, which has nocopypost parameters
+NOCOPY_MSG = A section multicast to the entry method Arr::recvNocopy, which has nocopy parameters
+MULTI_MSG = A group send to a list of PEs or a CmiGroup to the entry method Grp::recvNocopy, which has nocopy parameters
+
+# $(1): a mode that must exit nonzero and print $(2). The sender aborts before
+# any message is sent, so one process is enough.
+define expect_abort
+	@TESTRUN_PROCS=1 $(call run, +p2 ./zc_bcast_abort $(1) ) > abort-$(1).out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-$(1).out; echo "zc_bcast_abort $(1): expected a nonzero exit"; exit 1; \
+	elif ! grep "$(2)" abort-$(1).out > /dev/null; then \
+	  cat abort-$(1).out; echo "zc_bcast_abort $(1): abort message missing"; exit 1; \
+	else \
+	  echo "zc_bcast_abort $(1) passed (exit $$rc)"; \
+	fi
+endef
+
+test: all
+	$(call run, +p1 ./zc_bcast_abort pass )
+	$(call run, +p4 ./zc_bcast_abort pass )
+	$(call expect_abort,array,$(call POST_MSG,Arr))
+	$(call expect_abort,group,$(call POST_MSG,Grp))
+	$(call expect_abort,nodegroup,$(call POST_MSG,NodeGrp))
+	$(call expect_abort,group_pes,$(call POST_MSG,Grp))
+	$(call expect_abort,section_post,$(call POST_MSG,Arr))
+	$(call expect_abort,section_nocopy,$(NOCOPY_MSG))
+	$(call expect_abort,group_pes_nocopy,$(MULTI_MSG))
+	$(call expect_abort,cmigroup_nocopy,$(MULTI_MSG))
+
+testp: all
+	$(call run, +p$(P) ./zc_bcast_abort pass )
+
+smptest: all
+	$(call run, +p4 ./zc_bcast_abort pass )
+
+clean:
+	rm -f *.decl.h *.def.h *.o zc_bcast_abort charmrun abort-*.out

@@ -38,7 +38,6 @@ ROLLBACK_MSG = Removal of array elements (in-memory checkpoint rollback) with a 
 DESTROY_MSG = ckDestroy of array [0-9]* element (0) .* while the transfer of a zero-copy post message
 CHARE_DESTROY_MSG = Deletion of chare .*(Victim) (ckDestroy or delete) while the transfer of a zero-copy post message
 ABOUT_MSG = started in ckAboutToMigrate, after the migration's wait for transfers in flight. Post buffers in ckJustMigrated
-BCAST_MSG = while a broadcast zero-copy post message to it waits for its buffer (tag 5)
 NOOBJ_MSG = CkPostBuffer: called with no current object (tag 3)
 
 test: all
@@ -92,7 +91,6 @@ endif
 	$(call expect_abort,chare_destroy,$(CHARE_DESTROY_MSG),+p2)
 	$(call expect_abort,chare_delete_this,$(CHARE_DESTROY_MSG),+p2)
 	$(call expect_abort,about_to_migrate,$(ABOUT_MSG),+p2)
-	$(call expect_abort,bcast_carry,$(BCAST_MSG),+p2)
 	$(call expect_abort,rollback_remove,$(ROLLBACK_MSG),+p2)
 	$(call expect_abort,whole_array_started,$(WHOLE_STARTED_MSG),+p2)
 	$(call expect_abort,noobj,$(NOOBJ_MSG),+p1)
