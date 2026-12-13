@@ -150,6 +150,17 @@ void Entry::check() {
                        first_line_);
   }
 
+  // ckNew marks a collection's creation message CMK_ZC_BCAST_SEND_MSG, but the
+  // creation paths never call CkRdmaPrepareZCMsg. A chare constructor is a
+  // point-to-point send and is not affected.
+  if (param && param->hasSendRdma() && isConstructor() &&
+      (container->isGroup() || container->isArray()))
+    XLAT_ERROR_NOCOL("a group, nodegroup or array constructor cannot take nocopy "
+                     "parameters: the creation message is not prepared for zero-copy "
+                     "transfers; use a plain parameter, or broadcast the data with "
+                     "nocopy parameters to an entry method after creation",
+                     first_line_);
+
   // (?) Check that every when statement has a corresponding entry method
   // declaration. Otherwise, print all candidates tested (as in clang, gcc.)
   if (isSdag()) {
