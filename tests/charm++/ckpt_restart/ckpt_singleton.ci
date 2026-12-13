@@ -1,0 +1,28 @@
+mainmodule ckpt_singleton {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_R relays;
+
+  // Singleton (plain) chares, all on PE 0; some are deleted before the
+  // checkpoint and the others must be restored by the restart. Declared
+  // before Main, whose entry takes a CProxy_S.
+  chare [migratable] S {
+    entry S(int tag, int value);
+    entry void die();
+    entry void report(int want);
+  };
+
+  // Sends to a chare from another PE: a send through a virtual id there goes
+  // to the creator PE first (ForVidMsg).
+  group [migratable] R {
+    entry R();
+    entry void relay(CProxy_S s, int want);
+  };
+
+  mainchare [migratable] Main {
+    entry Main(CkArgMsg *m);
+    entry void created(int tag, CProxy_S s);
+    entry void died(int tag);
+    entry void checkpointed();
+    entry void reported(int want, int tag, int value, int pe);
+  };
+};

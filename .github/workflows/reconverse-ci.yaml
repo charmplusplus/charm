@@ -90,6 +90,11 @@ env:
   # for the destroyed groups are dropped, and an insert made before the array's
   # branch exists on a PE runs after the branch is created, once startup has
   # finished on the PE.
+  # bcast_copies: how many copies of a broadcast message each process makes
+  # for every kind of entry (nokeep, threaded, message or marshalled), then
+  # keep broadcasts while elements migrate; CI builds check that a
+  # [threaded, nokeep] thread's release of its reference is not taken for the
+  # entry freeing its message.
   # readonly_zc: readonlies of at least 1 MiB are broadcast at startup by gets
   # down the node spanning tree; every byte checked on every PE, small ones
   # still in the message; 2 and 6 processes cross the network.
@@ -121,6 +126,7 @@ env:
     tests/charm++/atsync_reduction
     tests/charm++/migrate_hooks
     tests/charm++/threaded_redn
+    tests/charm++/bcast_copies
     tests/charm++/reduction_migrate_ahead
     tests/charm++/reduction_empty_kid
     tests/charm++/reduction_while_inserting
@@ -153,6 +159,7 @@ env:
     tests/charm++/zerocopy/chare_post
     tests/charm++/zerocopy/zc_send_noleak
     tests/charm++/zerocopy/zc_post_noleak
+    tests/charm++/zerocopy/zc_post_demand
     tests/charm++/zerocopy/readonly_zc
     tests/charm++/zerocopy/zc_post_rules
     tests/charm++/bcast_zcpup
