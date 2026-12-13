@@ -47,6 +47,7 @@ If we haven't gotten a contribution from all living contributors, node zero
 waits for the migrant contributions to straggle in.
 
 */
+#include <algorithm>
 #include <limits>
 
 #include "charm++.h"
@@ -553,7 +554,10 @@ void CkReductionMgr::checkAndAddToInactiveList(int id, int red_no) {
   if (it == inactiveList.end()) {
     inactiveList.emplace(id, red_no);
   } else {
-    it->second = red_no;
+    // A kid's informs carry its own redNo, which only grows, but they can be
+    // handled out of order; keeping the larger one stops an older inform from
+    // lowering the entry so that an older real contribution erases it.
+    it->second = std::max(it->second, red_no);
   }
   // If the red_no is redNo, then check whether this makes this PE inactive
   if (redNo == red_no) {
