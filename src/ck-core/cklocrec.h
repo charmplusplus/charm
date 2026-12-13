@@ -29,8 +29,12 @@ enum class CkMigrationHoldKind : unsigned char {
 };
 // This PE's records with migration holds, read by the rescale point.
 long CkMigrationHeldRecords();
-// This PE's warnings about migrations held too long (tests).
+// This PE's reports of migrations held too long, in a line of their own or
+// in the summary line (tests).
 long CkMigrationHoldWarnings();
+// ckrdma.C: the entry methods of the zero-copy post transfers that hold rec,
+// as "Elem::recv, ..." in b; returns how many.
+int CkPostHoldEntries(const CkLocRec *rec, char *b, size_t n);
 void CkMigrationHoldInit(char **argv);
 
 /**
@@ -76,7 +80,7 @@ public:
   // defers a migration while migrationHolds is nonzero (pendingMigrateTo),
   // and the migration is driven again when it returns to zero.
   int migrationHolds = 0;
-  unsigned char holdKinds = 0;  // CkMigrationHoldKind bits raised since migrationHolds was 0
+  unsigned char holdKinds = 0;  // CkMigrationHoldKind bits raised since migrationHolds last rose from 0
   int pendingMigrateTo = -1;
   bool resumePosted = false;  // the resume message is on its way (noteMigrationRelease)
   // An arrival the balancer has not been told of yet: an owner of regions and

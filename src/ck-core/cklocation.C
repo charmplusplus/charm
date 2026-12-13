@@ -2814,44 +2814,71 @@ static void holdPollAfter()
   CcdCallFnAfter(holdPoll, nullptr, std::min(1000.0, 500.0 * _migrationHoldWarnSeconds));
 }
 
-// A line per waiting migration once it has waited the warning's time, then
-// every kHoldWarnEvery seconds. The poll only prints; it runs while a
+// One record's line: the element, its destination, the time waited, its holds
+// and the kinds raised since its count last rose from 0 (holdKinds).
+static void printHeldRecord(CkLocRec* rec, double waited)
+{
+  char who[160], kinds[400], entries[200];
+  int len = 0;
+  kinds[0] = '\0';
+  const struct
+  {
+    CkMigrationHoldKind kind;
+    const char* name;
+  } names[] = {{CkMigrationHoldKind::DeviceChannel, "device channel operations"},
+               {CkMigrationHoldKind::RegionWork, "region or counter work"},
+               {CkMigrationHoldKind::PostTransfer, "zero-copy post transfers"}};
+  for (const auto& k : names)
+  {
+    if (!(rec->holdKinds & (unsigned char)k.kind) || len >= (int)sizeof(kinds)) continue;
+    len += snprintf(kinds + len, sizeof(kinds) - len, "%s%s", len ? ", " : "", k.name);
+    if (k.kind == CkMigrationHoldKind::PostTransfer && len < (int)sizeof(kinds) &&
+        CkPostHoldEntries(rec, entries, sizeof(entries)) > 0)
+      len += snprintf(kinds + len, sizeof(kinds) - len, " to entry %s", entries);
+  }
+  const bool post = rec->holdKinds & (unsigned char)CkMigrationHoldKind::PostTransfer;
+  CkPrintf("[%d] Warning: the migration of %s to PE %d has waited %.0f s for %d migration hold%s (%s); it "
+           "proceeds when they are released%s\n",
+           CkMyPe(), describeHeldRecord(rec, who, sizeof(who)), rec->pendingMigrateTo, waited,
+           rec->migrationHolds, rec->migrationHolds == 1 ? "" : "s", kinds[0] ? kinds : "unknown",
+           post ? ". Pause zero-copy messages to an element before its AtSync() or migrateMe()" : "");
+}
+
+// The waits due a line: first after the warning's time, then every
+// kHoldWarnEvery seconds. Per poll, a line for each of the kHoldWarnLines
+// oldest, and one line for the rest. The poll only prints; it runs while a
 // migration waits.
 static const double kHoldWarnEvery = 10.0;
+static const size_t kHoldWarnLines = 3;
 static void holdPoll(void*, double)
 {
   MigrationHoldPe& H = *CkpvAccess(_migrationHoldPe);
   H.pollOn = false;
   const double now = CkWallTimer();
-  bool printed = false;
+  std::vector<std::pair<double, CkLocRec*>> due;  // since, record
   for (auto& w : H.waiting)
   {
     if (w.second.warned < 0 ? now - w.second.since < _migrationHoldWarnSeconds
                             : now - w.second.warned < kHoldWarnEvery)
       continue;
     w.second.warned = now;
-    H.warnings++;
-    printed = true;
-    CkLocRec* rec = w.first;
-    char who[160], kinds[160];
-    int len = 0;
-    kinds[0] = '\0';
-    const struct
-    {
-      CkMigrationHoldKind kind;
-      const char* name;
-    } names[] = {{CkMigrationHoldKind::DeviceChannel, "device channel operations"},
-                 {CkMigrationHoldKind::RegionWork, "region or counter work"},
-                 {CkMigrationHoldKind::PostTransfer, "zero-copy post transfers"}};
-    for (const auto& k : names)
-      if (rec->holdKinds & (unsigned char)k.kind)
-        len += snprintf(kinds + len, sizeof(kinds) - len, "%s%s", len ? ", " : "", k.name);
-    CkPrintf("[%d] Warning: the migration of %s to PE %d has waited %.0f s for %d migration hold%s (%s); it "
-             "proceeds when they are released\n",
-             CkMyPe(), describeHeldRecord(rec, who, sizeof(who)), rec->pendingMigrateTo, now - w.second.since,
-             rec->migrationHolds, rec->migrationHolds == 1 ? "" : "s", kinds[0] ? kinds : "unknown");
+    due.emplace_back(w.second.since, w.first);
   }
-  if (printed) fflush(stdout);
+  if (!due.empty())
+  {
+    H.warnings += due.size();
+    const size_t shown = std::min(due.size(), kHoldWarnLines);
+    std::partial_sort(due.begin(), due.begin() + shown, due.end());
+    for (size_t i = 0; i < shown; i++) printHeldRecord(due[i].second, now - due[i].first);
+    if (due.size() > shown)
+    {
+      double oldest = now;
+      for (size_t i = shown; i < due.size(); i++) oldest = std::min(oldest, due[i].first);
+      CkPrintf("[%d] Warning: and %zu more migrations wait for migration holds, the longest %.0f s\n", CkMyPe(),
+               due.size() - shown, now - oldest);
+    }
+    fflush(stdout);
+  }
   if (!H.waiting.empty()) holdPollAfter();
 }
 

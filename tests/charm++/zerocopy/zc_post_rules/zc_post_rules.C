@@ -4,8 +4,11 @@
 // has two), or on its own PE with -near. Transfers are kept in flight
 // deterministically: the Probe group keeps each completion
 // (CkPostTestParkCompletions) until Main releases them. Every mode that passes
-// ends by checking every field of the runtime's counts (CkPostCountsForTest)
-// against the values the mode implies; no claim rests on a delay.
+// ends by checking every field of the runtime's counts (CkPostCountsForTest,
+// and the location manager's count of held-migration reports,
+// CkMigrationHoldWarnings) against the values the mode implies; no claim rests
+// on a delay. The held-migration reports repeat every 10 s, so a mode that
+// expects some checks for at least that many.
 //
 // hold_me:      each element's transfer starts (-start pre: the buffer is
 //               posted before the message; post: after the match; obj: a Probe
@@ -56,11 +59,14 @@
 // wait_warn:    element 0's message waits for its post until the waiting
 //               message's warning has been printed (+zc_post_warn_seconds 1).
 // hold_warn:    as hold_me, with the completions kept until each element's
-//               waiting migration has been reported (+zc_post_warn_seconds 1).
+//               waiting migration has been reported by the location manager's
+//               warning, which names the post entry method
+//               (+migration_hold_warn_seconds 1).
 // partial:      as two_ops, but the second buffer is held back (as a program
 //               posting it only in ckJustMigrated would): the migration waits
 //               for the message, and each element's distinct warning is printed
-//               (Q74). Main then posts the second buffers so the run ends.
+//               (Q74), as is the location manager's held-migration warning. Main
+//               then posts the second buffers so the run ends.
 // ckpt:         a disk checkpoint started while every element's transfer is in
 //               flight waits until the completions are released; the restart
 //               finds the data.
@@ -117,7 +123,7 @@ enum { HOLDS, RELEASES, RELEASES_DEFERRED, HELD_BACK_N, HELD_BACK_HERE, HELD_BAC
 static const char* countNames[] = {"holds",       "releases",       "releases with a migration waiting",
                                    "kept back",   "kept, delivered here", "kept, sent after the element",
                                    "carried out", "carried in",     "wait warnings",
-                                   "hold warnings", "warnings for a partly posted message"};
+                                   "migration hold warnings", "warnings for a partly posted message"};
 
 // this process started the checkpoint (false in the restarted run, whose Main
 // is restored from the checkpoint and receives chkptDone too)
@@ -644,7 +650,7 @@ public:
     CkPostCounts c = CkPostCountsForTest();
     long long v[NCOUNTS] = {c.holds,        c.releases,          c.releasesDeferred, c.heldBack, c.heldBackHere,
                             c.heldBackForwarded, c.carriedOut,   c.carriedIn,        c.waitWarnings,
-                            c.holdWarnings,      c.partialWaitWarnings};
+                            CkMigrationHoldWarnings(), c.partialWaitWarnings};
     contribute(sizeof(v), v, CkReduction::sum_long_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
   // the runtime's removal of every array element of this PE, as an in-memory
@@ -887,7 +893,8 @@ public:
     for (int k = 0; k < NCOUNTS; k++) CkPrintf(" %s %lld;", countNames[k], c[k]);
     CkPrintf("\n");
     for (int k = 0; k < NCOUNTS; k++)
-      if (c[k] != e[k]) CkAbort("zc_post_rules %s: %s is %lld, expected %lld\n", modeNames[mode], countNames[k], c[k], e[k]);
+      if (k == HOLD_WARNINGS && e[k] > 0 ? c[k] < e[k] : c[k] != e[k])  // the reports repeat
+        CkAbort("zc_post_rules %s: %s is %lld, expected %lld\n", modeNames[mode], countNames[k], c[k], e[k]);
     CkPrintf("zc_post_rules: %s passed\n", modeNames[mode]);
     CkExit();
   }

@@ -111,7 +111,7 @@ WARN_MIGRATION = $(POSTPONE_WARNING): migrations and post messages:
 WARN_HOLD = $(POSTPONE_WARNING): migration holds: 1 open
 WARN_MESSAGES = $(POSTPONE_WARNING): reduction messages:
 DELAY_OPTS = -delaymsg +ckreduction_test_delay_one
-HOLD_WARNING = Warning: the migration of Holder(0) to PE 0 has waited [0-9]* s for 1 migration hold (zero-copy post transfers)
+HOLD_WARNING = Warning: the migration of Holder(0) to PE 0 has waited [0-9]* s for 1 migration hold (zero-copy post transfers to entry Holder::recv); it proceeds when they are released. Pause zero-copy messages
 ALL_DONE = rescale: 3 rescales carried out
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
