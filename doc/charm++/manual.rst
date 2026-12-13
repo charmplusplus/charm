@@ -6591,7 +6591,8 @@ only supplies the receiver's buffers, it has no reason to wait.
 
 A ``[threaded]`` entry method with ``nocopypost`` parameters takes point to
 point messages only. A broadcast to it, to a group, a nodegroup or a chare
-array, including sections, aborts the run at the sender's broadcast call, with
+array, including sections, or a group's send to a list of PEs or a
+``CmiGroup``, aborts the run at the sender's call, with
 a message that names the entry method, in every build. To broadcast
 such data to code that needs a thread, broadcast to a ``nocopypost`` entry
 method that is not ``[threaded]``, whose regular entry method calls a
