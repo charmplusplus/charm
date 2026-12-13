@@ -1,0 +1,84 @@
+# No-restart rescale: the Charm++ side
+
+A build with `--enable-shrinkexpand` can take a running job through reconverse's rescale point and survivor pass (reconverse's chapter: `contrib/reconverse/doc/internals/rescale.md`; its README, section "No-restart rescale", has the Converse API). This version carries out only the no-op rescale, in which every process and every PE stays. PE 0 orders a rescale point with `CkRescaleOrderPoint`; every PE runs reconverse's rescale point from a Converse handler; every process then runs `_initCharm` a second time, which keeps all Charm++ state and returns. How a program uses it is in the manual, section "Malleability: Shrink/Expand Number of Processors".
+
+This version runs no check of Charm++'s own state at the rescale point: the caller must order it when no Charm++ message, reduction round or migration is in progress, for example at quiescence (`tests/charm++/rescale -raw`). Reconverse's own checks (messages between processes in flight, Converse reductions open) still apply.
+
+## Build and start
+
+`--enable-shrinkexpand` (`-DSHRINKEXPAND=ON`) sets reconverse's `RECONVERSE_SHRINK_EXPAND` before the reconverse subdirectory is added (`CMakeLists.txt`), and writes `CMK_SHRINK_EXPAND` into `conv-mach-opt.h` and `conv-mach-opt.mak`: Charm++ code does not include reconverse's `converse_config.h`, and test Makefiles read the `.mak`.
+
+A build with the option still runs several PEs per process, so a run asks for rescaling with `+rescalable`. `charm_main` (`src/ck-core/init.C`) removes the flag from `argv` before `ConverseInit`, sets `_ckRescalable` and starts the run with `ConverseInitRescalable` instead of `ConverseInit`. Reconverse then refuses, at startup and with exit status 1, more than one PE per process and the options under which it cannot rescale (`+ipc`, `+randomized_msgq`, `+partitions`, a shared-memory pool, a backend without allreduce). In a build without the option, `ConverseInitRescalable` is `ConverseInit` and `_initCharm` aborts on `+rescalable`. The code has one path in both builds: reconverse declares every rescale call in both and stubs them without the option. Charm++ tests `CMK_SHRINK_EXPAND` with a plain `if` for the `+rescalable` abort, and to add the Charm++ remedy to `CkRescaleOrderPoint`'s refusal (in a build with the option, the remedy for a run started without `+rescalable`). The interoperation entry points (`CharmLibInit`, `CharmBeginInit`) do not go through `charm_main` and cannot rescale; reconverse refuses interoperation in `ConverseInitRescalable` anyway.
+
+On the first pass of a rescalable run, `_initCharm` replaces its `argv` with a copy (`CmiCopyArgs`) that the run keeps. Reconverse frees the first pass's array at the first survivor pass, and `CkpvAccess(Ck_argv)` and the mainchares' `CkArgMsg` point into Charm++'s array, so they stay valid, with Charm++'s options already removed.
+
+## The rescale point
+
+`CkRescaleOrderPoint(done)` (`src/ck-core/ckrescale.C`) runs on PE 0. It sets the PE's "ordered" mark, keeps `done`, and broadcasts a plain Converse message to every PE with handler `_ckRescalePointHandlerIdx`. The message is not a Charm++ message: quiescence detection does not count it, and it is never held in `_buffQ`. It aborts in a run that cannot rescale (`CmiRescaleRefusal()` is not NULL; `CkRescalable()` returns the same test), off PE 0, before PE 0's `_initdone` (an order from a mainchare constructor; `_mainDone` would not do, since it stays false in a run restarted from a disk checkpoint), and while a rescale point is ordered. Once PE 0 has started the exit or held an exit request (below) it does nothing, and `done` is never sent.
+
+`_ckRescalePointHandler` runs on every PE. It frees the message first: `ConverseCleanup` does not return when the rescale is carried out, so nothing on the handler's stack may need to be released after it. It then checks two rules, each with an abort:
+
+- the PE has finished Charm++ startup (`CkpvAccess(_initdone)`). Before `_initDone`, `_charmHandlerIdx` and `_bocHandlerIdx` are `_bufferHandler` and `_initHandler`; an order that reaches a PE ahead of the readonlies would otherwise take the PE through a rescale point in the middle of startup.
+- the handler is not running in a scheduler nested inside an entry method: `CkActiveObj() != nullptr` and the PE is not inside `CkExit`'s scheduler (`_inCkExit`, a per-PE flag that `CkExit` sets before its `CsdScheduler(-1)`). The jump out of `ConverseCleanup` would abandon the entry method, `CkCallstackPop` and, for an array element, the rest of `CkLocRec::invokeEntry`. `CkExit`'s scheduler is allowed because it never returns to its caller. Gaps: `CkCallstackUnwind` (a chare deleted inside its own entry method) leaves `nullptr` on the object stack, which hides a nested scheduler run below it; and a nested scheduler inside a plain Converse handler (not an entry method) is not seen. A scheduler-depth count kept by reconverse would cover both and would replace this test.
+
+It then calls `CmiRescaleRequest(NULL, n, n)` (the no-op), `CmiSetRescalePending(1)` and `ConverseCleanup()`. The handler is registered in every run, rescalable or not, so that handler indices do not depend on the option or the flag.
+
+If `ConverseCleanup` returns `CMI_RESCALE_POSTPONED` (a Converse reduction was open), every PE withdraws the request with `CmiSetRescalePending(0)`, so that a later exit does not meet a pending rescale, and PE 0 clears its mark, releases a held exit request (below) and sends `done` with `CK_RESCALE_POSTPONED`.
+
+## The survivor pass of `_initCharm`
+
+After the jump, reconverse calls `ConverseInit` again, which calls `_initCharm` with a fresh copy of the first pass's arguments. Charm++ sets no resume hook.
+
+`_initCharm` checks `CmiRescalePass()` first and, on a survivor pass, runs `_initCharmSurvivor` and returns. `_initCharmSurvivor` calls `CmiRescaleKeepHandlers(-1)` and `CkRescaleResume()`, and nothing else of `_initCharm` runs again: the `Ckpv` and `Cksv` cells, the group and nodegroup tables, the readonlies, the mainchares, the registration tables, the initcalls, quiescence detection's `QdState`, the load balancer, tracing, the CPU topology, the binding and `TopoManager` are all kept as they are. `Ck_argv` stays valid because the first pass works on a copy of `argv` (above), not on the array reconverse frees.
+
+### Keeping the handler registrations
+
+Reconverse replays the start function's handler registrations on a survivor pass: registration k must get the index it got on the first pass, from the same function. `_initCharm` registers handlers in about a dozen module initializations, in the CPU topology and affinity calls, and in every `initnode` and `initproc`, and each of these also allocates or resets state. The survivor path therefore keeps all registrations with `CmiRescaleKeepHandlers(-1)`, including those a mainchare constructor made on PE 0, instead of repeating them.
+
+On a no-op rescale nothing resets the topology or the binding, and no Charm++ code waits on `CcdTOPOLOGY_AVAIL`, so the topology calls need not run again. A membership change (R2b/C2b) must gather the topology again: the survivor path will then keep the registrations made before the topology calls, make the calls again (they replay their own registrations) and keep the rest, with the two counts recorded on the first pass by `CmiRescaleStartupHandlerCount()`.
+
+Charm++ messages are not held during the survivor pass: in a no-op rescale nothing in it polls the scheduler, and a PE that had not finished startup cannot reach the rescale point (above), so it keeps its startup handlers and `_buffQ` throughout. A membership change needs a hold, because a PE that has finished its survivor path can send to one that has not: a resume hook will point `_charmHandlerIdx` and `_bocHandlerIdx` at `_bufferHandler`, and the end of the survivor path will point them back and deliver `_buffQ`. That hold must test `CkpvAccess(_initdone)` and leave a PE that has not finished startup alone, or it would run that PE's buffered messages before the readonlies arrive.
+
+### `CkRescaleResume`
+
+On PE 0, when a rescale point was ordered, `CkRescaleResume` clears the mark, releases a held exit request and sends `done` with `CK_RESCALE_CARRIED_OUT`. PE 0 sends `done` after its own survivor pass, without waiting for the other processes' passes; messages sent to them wait in their queues. Messages that were queued at the rescale point are in reconverse's queues and run once `_initCharm` has returned. A `done` callback that runs inline (`CkCallback` to a C function on PE 0) runs inside the survivor pass's `_initCharm`.
+
+## Exit against the rescale point
+
+Reconverse requires one PE to order both exit and rescale (its chapter, "Exit against the rescale point"). In Charm++ that PE is PE 0, where every `CkExit` arrives as a `StartExitMsg`:
+
+- `_exitHandler` on PE 0 keeps a `StartExitMsg` that arrives while a rescale point is ordered (`_heldExitMsgs`), and records that it held one (`_exitRequestHeld`). PE 0 sends the held messages to itself when the rescale point has been carried out (`CkRescaleResume`) or postponed (the handler), and the exit then proceeds as usual. An `ExitMsg` exists only after the exit has started, when no rescale point can be ordered, so it is never held.
+- `CkRescaleOrderPoint` does nothing once PE 0's exit has started or PE 0 has held an exit request. Without the second condition, a `done` run inline after the release could order a second rescale point, and the re-sent exit request would be held again.
+- `done` may not be delivered when an exit follows: the released `StartExitMsg` is ahead of `done`'s message in PE 0's queue, and the exit points `_charmHandlerIdx` at `_discardHandler`.
+
+`CkExit` sends the request to PE 0 and runs the scheduler until the exit ends the process. The rescale point can be ordered while it does, and its handler then runs inside that scheduler. On the PE's main thread this is allowed (the `_inCkExit` exception above): the jump abandons the frame of `CkExit` and of the entry method that called it, which would not have returned in any case; the abandoned entry method's object stays on the PE's object stack. `_inCkExit` is therefore never cleared, and the survivor pass does not reset it: that object stays on `runningObjs`, so `CkActiveObj()` is not null at the PE's top-level scheduler from then on, and a second rescale point on that PE would otherwise abort falsely. As a consequence, after a `CkExit` on a PE's main thread the nested-scheduler check is off on that PE. Inside a user-level thread (a `[threaded]` entry method) `ConverseCleanup` aborts, so in a rescalable run `CkExit` called from a user-level thread suspends the thread instead, and the PE's own scheduler runs the handler. `CkExit` called inside a Ccd callback runs its scheduler there, and a rescale point handled in it aborts in `ConverseCleanup` (a rule in the manual, not checked by Charm++).
+
+Which message PE 0 handles first decides whether the hold is used. `CkRescaleOrderPoint` followed by `CkExit` in one entry method queues PE 0's copy of the order ahead of the `StartExitMsg`, so the rescale point is handled inside `CkExit`'s scheduler and the exit request after the survivor pass, without a hold (`-exit`). An entry method that sends itself the order and then calls `CkExit` queues the `StartExitMsg` first, which is then held (`-exitheld`).
+
+## What this version does not do
+
+- No check of Charm++'s state at the rescale point (open reduction rounds, reduction messages in flight, element migrations, migration holds). A rescale point ordered while one of these is in progress is carried out anyway.
+- No request API, no CCS, and no link to load balancing: a program orders the rescale point itself.
+- No membership change: nothing is renumbered, and nothing in Charm++ is rebuilt.
+
+## Tests
+
+`tests/charm++/rescale` (`rescale.C` describes each mode). With the option:
+
+- `-raw`: three or four rescales at quiescence in 1, 2 and 3 processes, checking on every PE the pass number and the state of array elements, a group, a nodegroup, a plain chare and the readonlies, and that a quiescence detection requested before the rescale point fires;
+- `-lb` (1 and 2 processes, `+balancer GreedyRefineCentralLB`): a blocking `AtSync` step of the array before each of the three rescales, so that two of the steps run after a rescale and each rescale's checks see the Cells where the balancer put them; with 2 processes the test requires that some Cell migrated;
+- `-exit` and `-exitthreaded`: exit requested in the entry method that ordered the rescale point (no hold);
+- `-exitheld` (1 and 2 processes): the exit request is held; an exit function checks it runs on pass 1;
+- `-postpone` and `-postponeexit` (2 and 3 processes): a Converse reduction open at the rescale point postpones it on pass 0; then carried out, or the held exit released and run on pass 0. `-postponeexit` requires reconverse's postponement warning before the exit function's line, which fails if PE 0 does not hold the exit request;
+- `-raw -ckpt DIR` then `+restart DIR` (1 and 2 processes): a disk checkpoint after rescale 1, and a restart with `+rescalable` that carries out the remaining rescales;
+- expected aborts, message checked: `-orderinmain` (1 and 2 processes), `-pollnested` (1 and 2 processes; if the rescale point were carried out in the nested scheduler, `done` aborts with a FAIL text instead of the run waiting forever), more than one PE per process, ordering without `+rescalable`, and the startup refusal of `+randomized_msgq`.
+
+Not tested: the handler's `_initdone` abort on a PE other than 0 (the order must overtake the readonly message between two processes, which no test arranges deterministically), and `CkRescaleOrderPoint`'s silent return after PE 0 has held an exit request (it needs a `done` that runs inline and orders again).
+
+Without the option the test checks the two refusals of such a build. The `reconverse-linux-x86_64-shrinkexpand` CI job builds with the option and runs the whole `TEST_DIRS` list, this test included.
+
+## Where in the source
+
+- `src/ck-core/ckrescale.h`, `ckrescale.C`: `CkRescaleOrderPoint`, `_ckRescalePointHandler` and its two checks, `CkRescaleResume`.
+- `src/ck-core/init.C`: `charm_main` (`+rescalable`), `_initCharm` and `_initCharmSurvivor`, the exit hold in `_exitHandler` and `_ckReleaseHeldExit`, `CkExit` (`_inCkExit`, the suspended thread).
+- `CMakeLists.txt`, `buildcmake`: the build option.

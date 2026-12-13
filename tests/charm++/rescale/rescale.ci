@@ -1,0 +1,54 @@
+mainmodule rescale {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Cell cellProxy;
+  readonly CProxy_Tally tallyProxy;
+  readonly CProxy_NodeTally nodeTallyProxy;
+  readonly CProxy_Keeper keeperProxy;
+  readonly int numCells;
+  readonly int stamp;
+  readonly int balanceCells;
+
+  initproc void registerReduceHandler();
+
+  mainchare [migratable] Main {
+    entry Main(CkArgMsg *m);
+    entry [reductiontarget] void stepDone(long sum);
+    entry void quiet();
+    entry [threaded] void orderAndExitThreaded();
+    entry void orderNow();
+    entry [reductiontarget] void opened();
+    entry void reduced();
+    entry void checkpointed();
+    entry void rescaled(CkDataMsg *m);
+    entry void qdAfter();
+    entry [reductiontarget] void balanced(int moved);
+    entry [reductiontarget] void verified(int n);
+  };
+
+  array [1D] Cell {
+    entry Cell();
+    entry void step(int it);
+    entry void neighbor(int it, long v);
+    entry void verify(int pass, int it);
+    entry void balance();
+  };
+
+  group [migratable] Tally {
+    entry Tally();
+    entry void note(int it);
+    entry void openReduce();
+    entry void verify(int pass, int it);
+  };
+
+  nodegroup [migratable] NodeTally {
+    entry NodeTally();
+    entry [exclusive] void note(int it);
+    entry [exclusive] void verify(int pass, int it);
+  };
+
+  chare [migratable] Keeper {
+    entry Keeper();
+    entry void note(int it);
+    entry void verify(int pass, int it);
+  };
+};
