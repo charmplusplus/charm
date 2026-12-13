@@ -225,9 +225,10 @@ Converse counts each completion in the counter's landed count
 notice reports it. So the counter's teardown (`destroy`, a move assignment
 over the handle, `~CkCounter`, also from the deletion of the object that holds
 it) waits for the completions in the wait on reported transfers (Teardown,
-step 6), and its owner's migration aborts while one is missing (Owner
-migration, step 1): `counterLanded` compares the landed count with `expected`
-plus `localIssued`. Without that wait the teardown would reach
+step 6), and its owner's migration at a step is held while one is missing
+(Step holds; the check of Owner migration, step 1, aborts only for one
+started in `ckAboutToMigrate`): `counterLanded` compares the landed count
+with `expected` plus `localIssued`. Without that wait the teardown would reach
 `CmiCounterDestroy` at once, and a completion after it would write to the
 freed Converse counter; `CmiCounterMove` has the same requirement. Counting
 the completions on both sides also keeps the wait exact for a counter that is
@@ -831,12 +832,13 @@ acknowledgements (`deferDestroy` starts its clock).
 do not destroy an array whose elements hold targets while any owner can be
 between its `AtSync` and `ResumeFromSync`, or before their last transfers have
 completed (normally destroy it at the end of a phase, after the reduction
-that ends it). Where the runtime system can see a breach it aborts; it does
-not see every one: `CkPersistentArrayGone`
-finds an element of the array in an owner's `countsWaiting` (a count
-request outstanding, between the owners' `AtSync` and `ResumeFromSync`),
-and names the element, the owner and the rule. Outside a step, the
-elements' counts not yet reported (`CkPersistentElementDeleted`, entries of
+that ends it). An array whose elements hold no other object's targets may be
+destroyed during a step (Kale's decision Q79, 2026-12-13). The runtime system
+checks one case only: `CkPersistentArrayGone` aborts when it finds an element
+of the array in an owner's `countsWaiting` (a count request outstanding,
+between the owners' `AtSync` and `ResumeFromSync`), and names the element,
+the owner and the rule. The rest of the rule is the program's to keep.
+Outside a step, the elements' counts not yet reported (`CkPersistentElementDeleted`, entries of
 other owners with `issued` above 0) go to each owner as a count reply that
 answers no request, applied while the owner's epoch is the entries': the
 owner's next step then waits for those transfers to land.
@@ -1233,7 +1235,10 @@ false) aborts like a destroy, naming the owner (`CkPersistentElementDeleted`;
 that the deletion comes before the acknowledgement). The destruction of its
 whole array is allowed: `CkPersistentElementDeleted` clears `stepArrived`,
 since the destructor's destroys are not the program's call and a program
-cannot keep an array's destruction away from its elements' step. A destroy
+cannot keep an array's destruction away from its elements' step. The manual
+allows it only for an array whose elements hold no other object's targets
+(Q79, Array destruction), and the runtime system checks only the case of
+Q67. A destroy
 started while the record's `acksWaiting` is not empty (`regionStartDestroy`,
 `counterStartDestroy`), which only that destruction can start, does
 everything but send its detaches: it is kept in `deferredDestroys`, and

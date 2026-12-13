@@ -11553,12 +11553,13 @@ be read by the transfer.
   covers them all. A destroy of ``c`` (``c.destroy(cb)``, assigning another
   counter over ``c``, or deleting the object that holds ``c``) waits until
   every transfer that names it has completed, so ``cb`` also says that their
-  sources are free; a migration of the object that owns ``c`` while one has
-  not completed aborts. That check can miss such a transfer when ``c`` also
-  receives contributions through targets (see Migration, Load Balancing and
-  Checkpoints below), and a missed transfer completes into freed memory, so
-  the program must keep the rule: no transfer that names ``c`` in
-  ``.local`` is in flight when its owner migrates.
+  sources are free. A migration of the object that owns ``c`` at a
+  load-balancing step waits until every transfer that names ``c`` has
+  completed (see Migration, Load Balancing and Checkpoints below). That check
+  can miss such a transfer when ``c`` also receives contributions through
+  targets, and a missed transfer completes into freed memory, so the program
+  must keep the rule: no transfer that names ``c`` in ``.local`` is in flight
+  when its owner migrates.
 
 **The counter's action, and re-arming.** When the round's last transfer
 lands, the counter fires and its action runs on the owner's PE; an action for
@@ -11677,10 +11678,14 @@ or after a reduction that decides to stop.
   reaches its PE, the owners' destroys and arrivals stop waiting for the
   array's elements once the destruction reaches the owner's PE, and the
   elements that own regions and counters destroy them in their destructors
-  as any deleted owner does. The runtime system aborts where it can see a
-  breach of this rule, not always: for example, when an owner migrating
-  between its ``AtSync`` and ``ResumeFromSync`` waits for an element's count,
-  naming the element and the owner.
+  as any deleted owner does. An array whose elements hold no targets of
+  other objects' regions or counters may be destroyed while owners are
+  between their ``AtSync`` and ``ResumeFromSync``. The runtime system checks
+  one case only: it aborts, naming the element and the owner, when the array
+  is destroyed while an owner migrating between its ``AtSync`` and
+  ``ResumeFromSync`` waits for an element's count (its count request to that
+  element is outstanding). It does not detect other breaches; the rest of the
+  rule is the program's to keep.
 
 Migration, Load Balancing and Checkpoints
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -11906,6 +11911,7 @@ it is when they ask.
        if (live) PUParray(p, buf.data(), n);
        if (p.isUnpacking()) ghosts.reopen(buf.data());
      }
+
 - Owner calls may continue in ``ckJustMigrated`` and ``ResumeFromSync``,
   except ``destroy``: an owner that migrated at the step destroys no region or
   counter (by ``destroy``, by assigning over the handle, or by its handle's
@@ -11913,9 +11919,12 @@ it is when they ask.
   ``ckJustMigrated`` included, since an origin may not have the new access
   yet; that aborts, naming the owner and the call. Destroy before ``AtSync``,
   or from ``ResumeFromSync`` on. Deleting the element there (``ckDestroy``)
-  aborts too, naming it. Destroying its whole array there is allowed: the
-  destroys its elements' destructors start wait until every origin in another
-  array has the new access, and so does the end of the step.
+  aborts too, naming it. Destroying its whole array there is allowed only
+  when the array's elements hold no targets of other objects' regions or
+  counters (see Destroying a whole array, above): the destroys that its
+  elements' destructors start wait until every origin in another array has
+  the new access, and so does the end of the step. An array whose elements
+  hold such targets is not destroyed there.
   A destroy or deletion that another object asks for (by a message to the
   owner) while the owner is between its arrival and its ``ResumeFromSync``
   must be deferred by the owner: for example, set a flag in the entry method
