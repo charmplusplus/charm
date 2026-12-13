@@ -50,6 +50,16 @@
 // [threaded] entry of the array, the group or the nodegroup; the broadcast
 // call aborts on the sender in every build, with a message naming the entry
 // method.
+//
+// Covers: Entry::genThreadedPostDispatch, Entry::genPostCall, ParamList::size (broadcast abort),
+//   CkDeliverMessageReadonly, CkThreadedPostScope, CkThreadedPostCheckSuspend,
+//   CkChareThreadListener_suspend, CkRdmaIssueRgets, CkPostBufferInternal, CkMatchBuffer
+// Rules: the post entry method of a [threaded] entry runs in the scheduler's thread and only the
+//   regular one in a thread (all kinds and modes); the thread does not free the message the
+//   zero-copy code keeps (leak phases); a suspend in the post entry method aborts in
+//   error-checking builds (suspend-in-post); a broadcast to such an entry aborts at the
+//   sender, Q76 (bcast-array, bcast-group, bcast-nodegroup)
+// From: #4471 (fixes #4465)
 
 #include <algorithm>
 #include <cstdlib>
