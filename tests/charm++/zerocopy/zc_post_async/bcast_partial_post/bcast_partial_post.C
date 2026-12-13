@@ -17,6 +17,13 @@
 // them. The Makefile checks each run's exit status and message.
 //
 // Usage: ./bcast_partial_post <mode> +pe 1
+
+// Covers: Entry::genCall (partial-post abort in the secondary branch), Parameter::copyFromPostedPtrs,
+//   CkRdmaIssueRgets, CkPerformRget
+// Rules: partial: partial async posting aborts in a secondary too; larger-inline, larger-late: a
+//   receiver that posts more than the first receiver aborts (all receivers post the same size)
+// From: PR #4469
+
 #include <cstring>
 #include <vector>
 #include "bcast_partial_post.decl.h"

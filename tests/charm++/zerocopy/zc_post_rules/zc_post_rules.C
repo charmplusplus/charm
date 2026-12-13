@@ -79,6 +79,28 @@
 //               CkPostBuffer(buf, 64, 3): the object must be the current object
 //               again after the resume (the thread listeners put it back). A
 //               message from Sender then fills that buffer.
+
+// Covers: CkPostBufferInternal, CkMatchBuffer, postCallerObject, CkPostCurrentObject, postMessageWaits,
+//   postTransferStarts, releaseHold, messageEnds, CkRdmaPostHeldBack, CkRdmaPostDelivered, CkPostPackElement,
+//   CkPostPupElement, CkPostMigrationResumed, CkPostElementDestroyed, CkPostElementGone, CkPostRecGone,
+//   CkPostObjectGone, CkPostRemovalScope, postPoll, CkLocMgr::emigrate, CkLocMgr::pupElementsFor,
+//   _migrateResumeHandler, CkLocMgr::flushLocalRecs, CkLocRec::noteMigrationHold,
+//   CkCheckpointWriteMgr::MigrationCounts, IrrGroup::CkAddThreadListeners,
+//   CkMigratable::CkAddThreadListeners, Entry::genCall (held-back check in the post wrapper)
+// Rules: hold_me, hold_lb: migrateMe, AtSync, +LBAsync and MetaLB wait for transfers in flight (Q57);
+//   held_back: a post message during a pending migration is kept, sent after the element; stay: kept
+//   message delivered where the element stays; two_ops, pair_pending: a post during a pending migration
+//   starts there and is waited for; carry: a waiting match migrates with the element (Q55); whole_array:
+//   whole-array destruction drops waiting matches, leaves no hold; order: removal from any slot of an
+//   object's list; scoped, scoped_group: tags per object (Z4, #4304); wait_warn: waiting message warns (Z5);
+//   hold_warn: waiting migration warns; partial: partly posted message at a migration warns (Q74);
+//   ckpt, ckpt_qd: disk checkpoint waits (Z14); destroy, chare_destroy, chare_delete_this: destruction with
+//   a transfer in flight aborts (Q58); about_to_migrate: post in ckAboutToMigrate aborts (Q72);
+//   bcast_carry: waiting broadcast match at a migration aborts; rollback_remove, whole_array_started:
+//   removal with a transfer in flight aborts; noobj: CkPostBuffer with no current object aborts;
+//   threaded: the current object is restored after a [threaded] suspend
+// From: PR #4467; issues #4304, #4382 (point-to-point case), #4398 (first follow-up)
+
 #include <cstring>
 #include <map>
 #include <vector>

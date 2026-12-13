@@ -223,6 +223,16 @@ It flushes stdout after printing.
 Tests: `tests/charm++/zerocopy/zc_post_rules`, one mode per rule; each mode
 that passes checks every count rather than timing.
 
+## Tests
+
+The post API's tests (`zc_post_rules`, `chare_post`, the `bcast_*` programs
+in `zc_post_async`) start their main `.C` file with a fixed header:
+`// Covers:` names the functions in `src/` the test reaches (continued on
+`//   ` lines), `// Rules:` the rule each mode checks, and `// From:` the PRs
+and issues that added or extended the test. The tests to run before changing
+a function, including names on continuation lines:
+`grep -rn -A8 "^// Covers:" tests/ | grep -w CkPostBufferInternal`.
+
 ## Combination with other features
 
 For the point-to-point post API, as merged; the tests are modes of

@@ -52,6 +52,14 @@
 // backend's memory pool (LCI), whose blocks the malloc-level probe does not
 // see, so a leaked message would not show there.
 
+// Covers: Parameter::extractPostedPtrs, Parameter::copyFromPostedPtrs, Entry::genCall,
+//   Entry::genRegularCall, CkPostBufferInternal, CkMatchBuffer, extractStoredBuffer, CkPerformRget,
+//   CkArray::forwardZCMsgToOtherElems, updateTagArray, updatePeerCounter, _invokeEntryNoTrace
+// Rules: inline, early, late: each receiver of a when or its twin gets its own buffer (#4461); leak
+//   phases: a when delivery releases its closure and message reference (#4462), and the broadcast
+//   message is freed; ++ppn 2: one counter decides ALL_DONE (CI race, not hit reliably)
+// From: PR #4469; issues #4461, #4462
+
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>

@@ -23,6 +23,14 @@
 // so the check is made only under +bcastEpochBits (the Makefile passes 8),
 // which runs the pass every 32 broadcasts. Only a malloc-level probe
 // (malloc_zone_statistics, mallinfo2) is precise enough for the check.
+
+// Covers: CkRdmaIssueRgets, handleMsgOnChildPostCompletionForRecvBcast,
+//   handleArrayMsgOnChildPostCompletionForRecvBcast, handleGroupMsgOnChildPostCompletionForRecvBcast,
+//   handleNGMsgOnChildPostCompletionForRecvBcast, updatePeerCounter, sendBcastRecvAllDone
+// Rules: group, nodegroup, arrays: with one receiver per process, the inline-posted transfer's
+//   NcpyEmInfo is freed; group with several PEs per process: each peer drops its message reference
+// From: PR #4469
+
 #include <cstdlib>
 #include <cstring>
 #include <vector>

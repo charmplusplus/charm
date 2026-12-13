@@ -28,6 +28,13 @@
 //
 // Usage: ./bcast_departure async|inline +pe N, with one PE per process
 // (a process with several PEs prints a note and exits).
+
+// Covers: handleArrayMsgOnChildPostCompletionForRecvBcast, CkRdmaAsyncPostPreprocess, CkMatchBuffer,
+//   CkPostBufferInternal, CkPerformRget, CkRdmaIssueRgets
+// Rules: async, inline: with one PE per process, the first receiver's regular entry method runs when its
+//   PE-mate is destroyed during its transfer (the "only element" decision)
+// From: PR #4469 (found in its review)
+
 #include <cstdlib>
 #include <cstring>
 #include <string>

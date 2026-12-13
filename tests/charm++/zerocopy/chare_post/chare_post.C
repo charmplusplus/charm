@@ -21,6 +21,12 @@
 // a closure that holds a reference to the message, for the post entry method
 // and again for the regular one, and both must be released (charm#4462).
 
+// Covers: Entry::genCall, ParamList::marshall, ParamList::size (nocopypost on a singleton chare and a
+//   mainchare), Entry::genRegularCall (SDAG when closure release), CkRdmaIssueRgets
+// Rules: transfers 0-7: nocopypost and nocopy on a singleton chare and a mainchare arrive in the posted
+//   buffer; leak phase: a point-to-point SDAG when delivery releases its closure and message (#4462)
+// From: PR #4277 (added); PR #4469 (leak phase; issue #4462)
+
 #include <cstdlib>
 #include <cstring>
 #include <vector>
