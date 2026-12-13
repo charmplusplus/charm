@@ -568,6 +568,12 @@ void CkPupChareData(PUP::er &p)
 	  }
 	}
 	p|pup_flag;
+	// A chare's id holds its slot i in chare_objs, so on unpack every slot,
+	// present or not, must land at index i: CkCreateLocalChare appends the
+	// restored chare, and a chare deleted before the checkpoint is appended
+	// as an empty slot.
+	if (p.isUnpacking())
+	  CkAssert(CkpvAccess(chare_objs).size() == (size_t)i);
 	if(pup_flag)
 	{
 	  if (p.isUnpacking()) {
@@ -583,9 +589,10 @@ void CkPupChareData(PUP::er &p)
 	  Chare *obj = (Chare*)CkpvAccess(chare_objs)[i];
 	  obj->virtual_pup(p);
 	}
-	else
+	else if (p.isUnpacking())
 	{
-	  CkpvAccess(chare_objs)[i] = NULL;
+	  CkpvAccess(chare_objs).push_back(NULL);
+	  CkpvAccess(chare_types).push_back(chare_type);
 	}
   }
 
@@ -601,15 +608,15 @@ void CkPupChareData(PUP::er &p)
 	  }
 	}
 	p|pup_flag;
+	// A virtual id holds its index i in vidblocks, so as for chare_objs every
+	// entry lands at index i on unpack, a deleted chare's as an empty entry.
+	if (p.isUnpacking()) {
+	  CkAssert(CkpvAccess(vidblocks).size() == (size_t)i);
+	  CkpvAccess(vidblocks).push_back(pup_flag ? new VidBlock() : NULL);
+	}
 	if(pup_flag)
 	{
-	  if (p.isUnpacking()) {
-		  v = new VidBlock();
-		  CkpvAccess(vidblocks).push_back(v);
-	  }
-	  else{
-		  v = CkpvAccess(vidblocks)[i];
-	  }
+	  v = CkpvAccess(vidblocks)[i];
 	  v->pup(p);
 	}
   }

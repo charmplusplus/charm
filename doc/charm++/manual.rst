@@ -9664,7 +9664,9 @@ references to the restarted versions of whatever they originally
 referred to. The only caveat to this is when the application is
 restarted on a different number of processors than it was checkpointed
 on, in which case non-location invariant chares have special behavior:
-singleton chares are not created or restored at all and
+singleton chares are not created or restored at all (a message sent
+to one aborts, unless a chare created after the restart has reused
+its id: charm#4474) and
 group/nodegroup chares are created per PE/node, but each
 group/nodegroup element is restored from the checkpoint corresponding
 to the element originally on PE/node 0. This does not effect
@@ -11554,12 +11556,13 @@ be read by the transfer.
   covers them all. A destroy of ``c`` (``c.destroy(cb)``, assigning another
   counter over ``c``, or deleting the object that holds ``c``) waits until
   every transfer that names it has completed, so ``cb`` also says that their
-  sources are free; a migration of the object that owns ``c`` while one has
-  not completed aborts. That check can miss such a transfer when ``c`` also
-  receives contributions through targets (see Migration, Load Balancing and
-  Checkpoints below), and a missed transfer completes into freed memory, so
-  the program must keep the rule: no transfer that names ``c`` in
-  ``.local`` is in flight when its owner migrates.
+  sources are free. A migration of the object that owns ``c`` at a
+  load-balancing step waits until every transfer that names ``c`` has
+  completed (see Migration, Load Balancing and Checkpoints below). That check
+  can miss such a transfer when ``c`` also receives contributions through
+  targets, and a missed transfer completes into freed memory, so the program
+  must keep the rule: no transfer that names ``c`` in ``.local`` is in flight
+  when its owner migrates.
 
 **The counter's action, and re-arming.** When the round's last transfer
 lands, the counter fires and its action runs on the owner's PE; an action for
@@ -11678,10 +11681,14 @@ or after a reduction that decides to stop.
   reaches its PE, the owners' destroys and arrivals stop waiting for the
   array's elements once the destruction reaches the owner's PE, and the
   elements that own regions and counters destroy them in their destructors
-  as any deleted owner does. The runtime system aborts where it can see a
-  breach of this rule, not always: for example, when an owner migrating
-  between its ``AtSync`` and ``ResumeFromSync`` waits for an element's count,
-  naming the element and the owner.
+  as any deleted owner does. An array whose elements hold no targets of
+  other objects' regions or counters may be destroyed while owners are
+  between their ``AtSync`` and ``ResumeFromSync``. The runtime system checks
+  one case only: it aborts, naming the element and the owner, when the array
+  is destroyed while an owner migrating between its ``AtSync`` and
+  ``ResumeFromSync`` waits for an element's count (its count request to that
+  element is outstanding). It does not detect other breaches; the rest of the
+  rule is the program's to keep.
 
 Migration, Load Balancing and Checkpoints
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -11907,6 +11914,7 @@ it is when they ask.
        if (live) PUParray(p, buf.data(), n);
        if (p.isUnpacking()) ghosts.reopen(buf.data());
      }
+
 - Owner calls may continue in ``ckJustMigrated`` and ``ResumeFromSync``,
   except ``destroy``: an owner that migrated at the step destroys no region or
   counter (by ``destroy``, by assigning over the handle, or by its handle's
@@ -11914,9 +11922,12 @@ it is when they ask.
   ``ckJustMigrated`` included, since an origin may not have the new access
   yet; that aborts, naming the owner and the call. Destroy before ``AtSync``,
   or from ``ResumeFromSync`` on. Deleting the element there (``ckDestroy``)
-  aborts too, naming it. Destroying its whole array there is allowed: the
-  destroys its elements' destructors start wait until every origin in another
-  array has the new access, and so does the end of the step.
+  aborts too, naming it. Destroying its whole array there is allowed only
+  when the array's elements hold no targets of other objects' regions or
+  counters (see Destroying a whole array, above): the destroys that its
+  elements' destructors start wait until every origin in another array has
+  the new access, and so does the end of the step. An array whose elements
+  hold such targets is not destroyed there.
   A destroy or deletion that another object asks for (by a message to the
   owner) while the owner is between its arrival and its ``ResumeFromSync``
   must be deferred by the owner: for example, set a flag in the entry method
@@ -14244,15 +14255,19 @@ Rules:
   Checked as above; a message between chares that is not one of the
   runtime's reduction messages is not checked, and in this version it is
   delivered after the rescale.
-- Order it after Charm++ startup has finished, not from a mainchare
-  constructor. Checked: ``CkRescaleOrderPoint`` aborts while PE 0's
+- Order it after Charm++ startup has finished on every PE. PE 0
+  finishes first, so a mainchare constructor, or an entry method that
+  runs right after startup, is too early; a quiescence detection
+  callback (``CkStartQD``) is not. Checked: ``CkRescaleOrderPoint``
+  aborts while PE 0's
   startup is not finished, and the rescale point aborts on any PE whose
   startup is not finished.
 - Do not run the scheduler from an entry method (``CsdSchedulePoll``,
   ``CsdScheduler`` or a polling loop around them) while a rescale point
-  is ordered: the rescale would abandon that entry method. Checked: the
-  rescale point aborts when it is reached inside an entry method, except
-  inside ``CkExit``. Wait in a ``[threaded]`` entry method or with a
+  is ordered: the rescale would abandon that entry method. Checked in
+  most cases: the rescale point aborts when it is reached inside an entry
+  method, except inside ``CkExit``; ``doc/internals/rescale.md`` lists the
+  cases the check misses. Wait in a ``[threaded]`` entry method or with a
   callback instead.
 - Do not call ``CkExit`` from a Ccd callback (``CcdCallOnCondition``,
   ``CcdCallFnAfter``) while a rescale point is ordered. Not checked by
@@ -14290,7 +14305,8 @@ Combinations with other features, in this version:
   while a section reduction of its elements is in progress (unchecked,
   above).
 - Refused: ``+rescalable`` with more than one PE per process, ``+ipc``,
-  ``+randomized_msgq``, ``+partitions``, a shared-memory pool (a build
+  ``+ipcmode`` (other than ``off`` or ``none``), ``+randomized_msgq``,
+  ``+partitions``, ``+replicas``, a shared-memory pool (a build
   with ``--enable-shmem``) or a communication backend without allreduce
   (LCW, with more than one process); reconverse stops the run at startup
   with a message that names the option. ``+rescalable`` in a build

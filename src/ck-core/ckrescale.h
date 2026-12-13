@@ -13,8 +13,9 @@
 #include "ckcallback.h"
 
 // The int in the CkDataMsg that CkRescaleOrderPoint's callback receives.
-#define CK_RESCALE_POSTPONED 0
-#define CK_RESCALE_CARRIED_OUT 1
+// Values distinct from reconverse's CMI_RESCALE_POSTPONED (1).
+#define CK_RESCALE_POSTPONED 2
+#define CK_RESCALE_CARRIED_OUT 3
 
 // True when this run can rescale (reconverse's CmiRescaleRefusal() is NULL):
 // the build has --enable-shrinkexpand, the run was started with +rescalable,
