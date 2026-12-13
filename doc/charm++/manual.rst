@@ -6618,8 +6618,9 @@ Migration and destruction of the receiving element follow these rules:
   flight from its start (its ``CkMatchBuffer`` and ``CkPostBuffer`` have both been made, or the Post Entry Method
   assigned its buffers) until its regular entry method runs; the element then migrates. Pause zero-copy messages
   to an element before its ``AtSync()`` or ``migrateMe``, so that its migration does not wait. A migration that
-  waits longer than ``+zc_post_warn_seconds`` (10 seconds) prints a warning naming the element and the entry
-  method.
+  waits longer than ``+migration_hold_warn_seconds`` (5 seconds) for its migration holds prints a warning naming
+  the element, the kinds of hold and, for these transfers, the entry methods, and again every 10 seconds while it
+  waits.
 - While an element's migration waits (for these transfers, or for any other migration hold), a post message
   that arrives is kept by the runtime and delivered after the migration, at the element's new PE (or on its PE
   if it did not migrate), where its Post Entry Method runs. A buffer the element posts meanwhile for a message
@@ -14202,7 +14203,8 @@ parentheses):
   own check);
 - a reduction round of a chare array, group or nodegroup that has
   started and not finished, for example one that waits for an element's
-  contribution (``reduction rounds``);
+  contribution, or a group barrier (``Group::barrier``) in progress
+  (``reduction rounds``);
 - a message between the runtime's reduction managers that has not been
   handled, such as a partial result on its way up the reduction tree
   (``reduction messages``);
@@ -14217,10 +14219,16 @@ parentheses):
 
 A program that keeps one of these open, for example a reduction round
 that needs a contribution an element makes only after the rescale, has
-every rescale point postponed until it ends. An array element whose
-migration has waited for its migration holds longer than
-``+migration_hold_warn_seconds`` (default 5) is reported, with its index
-and the kinds of hold, and again every 10 s while it waits.
+every rescale point postponed until it ends. An array that is destroyed
+while a section reduction of its elements is in progress leaves that
+section reduction open, so every later rescale point is postponed (not
+checked). An array element whose migration has waited for its migration
+holds longer than ``+migration_hold_warn_seconds`` (default 5) is
+reported, with its index, the number of holds, the kinds of hold raised
+since its count of holds last rose from 0 and, for zero-copy post
+transfers, the entry methods of the messages, and again every 10 s while
+it waits. Each PE prints a line for at most the three oldest of these
+waits at a time, and one line for the rest.
 
 Rules:
 
@@ -14271,7 +14279,9 @@ Combinations with other features, in this version:
   inside a scheduler nested in an entry method (both checked, above);
   reductions, migrations and migration holds complete before the rescale
   point (checked: postponed, above); no ``CkExit`` in a Ccd callback
-  while a rescale point is ordered (unchecked, above).
+  while a rescale point is ordered (unchecked, above); no array destroyed
+  while a section reduction of its elements is in progress (unchecked,
+  above).
 - Refused: ``+rescalable`` with more than one PE per process, ``+ipc``,
   ``+randomized_msgq``, ``+partitions``, a shared-memory pool (a build
   with ``--enable-shmem``) or a communication backend without allreduce

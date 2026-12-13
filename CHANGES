@@ -584,7 +584,12 @@ Checkpoint and fault tolerance:
   (migrateMe requests and zero-copy post messages included); PE 0's
   warning names the check. An array element whose migration waits for
   its migration holds longer than +migration_hold_warn_seconds
-  (default 5) is reported with the kinds of hold, then every 10 s.
+  (default 5) is reported with the kinds of hold and, for zero-copy
+  post transfers, the entry methods, then every 10 s (at most three
+  lines per PE at a time, and one for the rest). This line replaces
+  the zero-copy post API's warning about a migration that waits for
+  a transfer (+zc_post_warn_seconds now applies only to a message
+  that waits for its buffer).
 
 AMPI (Adaptive MPI):
 

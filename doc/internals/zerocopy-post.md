@@ -79,9 +79,11 @@ or `ckMigrate` (Q57).
    (`deferMigration`). The message's `CkRdmaPostDelivered` releases it
    (`releaseHold`: `noteMigrationRelease`, which posts `MigrateResumeMsg` once no
    hold of any kind remains; the migration is never taken inline). A migration
-   that waits longer than `+zc_post_warn_seconds` is reported by `postPoll`
-   (below, Warnings); `PostPe::held` counts the holds, so the timer stays on
-   while any exists.
+   that waits longer than `+migration_hold_warn_seconds` is reported by the
+   location manager's warning for every kind of hold (rescale.md, "Warning: a
+   migration that waits for its holds"), which names the entry methods of the
+   messages holding it through `CkPostHoldEntries`; `PostPe::held` counts the
+   holds.
 2. **Pending.** `migrationPending(obj)` is true while the record's migration
    is deferred (`pendingMigrateTo`) or its resume message is queued
    (`resumePosted`). The generated post entry code first calls
@@ -193,16 +195,9 @@ one line saying the checkpoint waits for migrations in progress.
 
 ## Warnings
 
-`postPoll`, a `CcdCallFnAfter` timer on while a match waits or a transfer
-holds a record, every `min(1 s, warn/2)`, reports, after
-`+zc_post_warn_seconds` (10 s) and then every 60 s:
-
-- a migration that has waited that long for a transfer in flight (since the
-  poll first saw the record's migration pending, `PostMsg::deferredSince`),
-  naming the element and the message's entry method: the hold is the fallback
-  that keeps both features correct, and a fallback that persists must warn
-  (guideline G4);
-- an operation in `ncpyPostedReqMap` that has waited that long: a message with
+`postPoll`, a `CcdCallFnAfter` timer on while a match waits, every
+`min(1 s, warn/2)`, reports, after `+zc_post_warn_seconds` (10 s) and then
+every 60 s, an operation in `ncpyPostedReqMap` that has waited that long: a message with
   a transfer already started whose element's migration is pending gets the Q74
   warning, naming the element, the message's entry method and the rule above;
   any other gets the Z5 warning, which says that a migration drops an object's
