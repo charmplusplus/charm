@@ -331,10 +331,13 @@ Programming model and language bindings:
   an entry method with nocopypost parameters, through an array, group
   or nodegroup proxy, a group's list of PEs or a CmiGroup, or a
   section proxy, now aborts on the sender with a message naming the
-  entry method. Send to each element instead, or broadcast the data as
-  nocopy or plain marshalled parameters, which give each receiver its
-  own copy. A section multicast to an entry method with nocopy
-  parameters aborts the same way; it was never supported. The runtime
+  entry method. Broadcast the data as nocopy or plain marshalled
+  parameters instead, which give each receiver its own copy; for a
+  subset, use a plain marshalled section multicast; send to each
+  element only for a few elements or different data. A section
+  multicast to an entry method with nocopy parameters, and a group
+  send with nocopy parameters to a list of PEs or a CmiGroup, abort the
+  same way; they were never supported. The runtime
   code that delivered post broadcasts is removed. The nocopy broadcast
   and the read-only zero-copy broadcast are unchanged. Manual: "Zero
   Copy Entry Method Post API"; test:

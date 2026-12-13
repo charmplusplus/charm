@@ -25,8 +25,8 @@ parameters in a section multicast, and in a group send to a list of PEs or a
 time on the sender rather than by omitting these forms, as charmxi does for
 `[sync]` and `[local]` entry methods, so that the error names the entry method
 and the alternatives instead of being a C++ "no member" error, and so that a
-collection's constructor, which goes through the same marshalling code, is
-covered too. So the only post
+collection's constructor with `nocopypost` parameters, which goes through the
+same marshalling code, is covered too. So the only post
 message is `CMK_ZC_P2P_RECV_MSG`, and every `NcpyEmInfo` of the post API has
 mode `P2P_RECV`; the broadcast message types `CMK_ZC_BCAST_RECV_*` that
 reconverse still defines are not used by Charm++.
