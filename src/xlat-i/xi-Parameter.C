@@ -197,17 +197,10 @@ void ParamList::callEach(rdmabasicfn_t f, XStr& str, bool isSDAGGen, int &count)
   } while (NULL != (cur = cur->next));
 }
 
-void ParamList::callEach(rdmafn_t f, XStr& str, bool isSDAGGen, bool isPrimary, bool device) {
+void ParamList::callEach(rdmafn_t f, XStr& str, bool isSDAGGen, bool device) {
   ParamList* cur = this;
   do {
-    ((cur->param)->*f)(str, isSDAGGen, isPrimary, device);
-  } while (NULL != (cur = cur->next));
-}
-
-void ParamList::callEach(rdmacountfn_t f, XStr& str, bool isSDAGGen, bool isPrimary, bool device, int &count) {
-  ParamList* cur = this;
-  do {
-    ((cur->param)->*f)(str, isSDAGGen, isPrimary, device, count);
+    ((cur->param)->*f)(str, isSDAGGen, device);
   } while (NULL != (cur = cur->next));
 }
 
@@ -687,16 +680,6 @@ void ParamList::beginUnmarshall(XStr& str) {
   }
 }
 
-void ParamList::copyFromPostedPtrs(XStr& str, bool isSDAGGen) {
-  int count = 0;
-  callEach(&Parameter::copyFromPostedPtrs, str, isSDAGGen, false, count);
-}
-
-void ParamList::setupPostedPtrs(XStr& str, bool isSDAGGen) {
-  int count = 0;
-  callEach(&Parameter::setupPostedPtrs, str, isSDAGGen, false, count);
-}
-
 void ParamList::storePostedRdmaPtrs(XStr& str, bool isSDAGGen) {
   if (hasDevice()) {
     int count = 0; // Used to keep track of indices
@@ -706,37 +689,11 @@ void ParamList::storePostedRdmaPtrs(XStr& str, bool isSDAGGen) {
   }
 }
 
-void ParamList::extractPostedPtrs(XStr& str, bool isSDAGGen, bool isPrimary, bool device) {
-    int count = 0;
-    callEach(&Parameter::extractPostedPtrs, str, isSDAGGen, isPrimary, device, count);
+void ParamList::extractPostedPtrs(XStr& str, bool isSDAGGen, bool device) {
+    callEach(&Parameter::extractPostedPtrs, str, isSDAGGen, device);
 }
 
-void ParamList::printPeerAckInfo(XStr& str, bool isSDAGGen) {
-    int count = 0;
-    callEach(&Parameter::printPeerAckInfo, str, isSDAGGen, false, count);
-}
-
-void Parameter::printPeerAckInfo(XStr& str, bool isSDAGGen, bool device, int &count) {
-  Type* dt = type->deref();  // Type, without &
-  if (isRdma() && count == 0) {
-    str << "    NcpyEmInfo *ncpyEmInfo = (";
-    if(isSDAGGen)
-      str << "genClosure->";
-    str << "ncpyBuffer_" << name << ".ncpyEmInfo);\n";
-    str << "    NcpyBcastRecvPeerAckInfo *peerAckInfo = (";
-    if(isSDAGGen)
-      str << "genClosure->";
-    str << "ncpyBuffer_" << name << ".ncpyEmInfo->peerAckInfo);\n";
-
-    str << "    std::vector<int> *tagArray = ";
-    if(isSDAGGen)
-      str << "genClosure->";
-    str << "ncpyBuffer_" << name << ".ncpyEmInfo->tagArray;\n";
-    count++;
-  }
-}
-
-void Parameter::extractPostedPtrs(XStr& str, bool isSDAGGen, bool isPrimary, bool device, int &count) {
+void Parameter::extractPostedPtrs(XStr& str, bool isSDAGGen, bool device) {
   Type* dt = type->deref();  // Type, without &
   if (isRdma()) {
     bool hostPath = !device && !isDevice();
@@ -744,25 +701,10 @@ void Parameter::extractPostedPtrs(XStr& str, bool isSDAGGen, bool isPrimary, boo
 
     if(hostPath) {
       str << "      ncpyBuffer_" << name << "_ptr = ";
-      if(isPrimary) {
-        str << "(" << dt << " *)";
-        if(isSDAGGen)
-          str << "genClosure->";
-        str << "ncpyBuffer_" << name << ".ptr;\n";
-      } else {
-        str << " (" << dt << " *)extractStoredBuffer(";
-        if(isSDAGGen)
-          str << "genClosure->";
-        str << "ncpyBuffer_" << name << ".ncpyEmInfo->tagArray, env, myIndex,";
-        if(isSDAGGen)
-          str << "genClosure->num_rdma_fields,";
-        else
-          str << "impl_num_rdma_fields, ";
-        str << count++ << ");\n";
-        // An SDAG when body reads the pointer from the closure.
-        if(isSDAGGen)
-          str << "      genClosure->ncpyBuffer_" << name << ".ptr = ncpyBuffer_" << name << "_ptr;\n";
-      }
+      str << "(" << dt << " *)";
+      if(isSDAGGen)
+        str << "genClosure->";
+      str << "ncpyBuffer_" << name << ".ptr;\n";
     } else if(devicePath) {
       str << "      deviceBuffer_" << name << "_ptr = ";
       str << "(" << dt << " *)";
@@ -772,73 +714,6 @@ void Parameter::extractPostedPtrs(XStr& str, bool isSDAGGen, bool isPrimary, boo
     }
   }
 }
-
-
-void Parameter::setupPostedPtrs(XStr& str, bool isSDAGGen, bool device, int &count) {
-  Type* dt = type->deref();  // Type, without &
-
-  if (isRdma()) {
-    bool hostPath = !device && !isDevice();
-    bool devicePath = device && isDevice();
-    if (hostPath) {
-      str << "      setPostStruct(ncpyPost, " << count++ << ",";
-      if(isSDAGGen) str << "genClosure->";
-      str << "ncpyBuffer_" << name << ",";
-      str << "myIndex);\n";
-    }
-  }
-}
-
-
-
-void Parameter::copyFromPostedPtrs(XStr& str, bool isSDAGGen, bool device, int &count) {
-  Type* dt = type->deref();  // Type, without &
-
-  if (isRdma()) {
-    bool hostPath = !device && !isDevice();
-    bool devicePath = device && isDevice();
-
-    if (hostPath) {
-      str << "      if(ncpyPost[" << count << "].postAsync == false ) {\n";
-      // Error checking if posted buffer is larger than the source buffer
-      str << "        if( ";
-      if(isSDAGGen)
-        str << "genClosure->";
-      str << "ncpyBuffer_" << name << ".cnt < " ;
-      if(isSDAGGen)
-         str << " sizeof(" << dt << ") * genClosure->"<< arrLen << ")\n";
-      else
-        str << " sizeof(" << dt << ") * "<< arrLen << ".t)\n";
-      str << "          CkAbort(\"Posted buffer for " << name << " is larger than the buffer the first receiver of the broadcast posted\");\n";
-
-      str << "        if(ncpyBuffer_" << name << "_ptr == nullptr)\n";
-      str << "          CkAbort(\"Post Entry Method either doesn't call CkMatchBuffer or doesn't post the buffer by initializing the reference to the pointer for " << name << "\");\n";
-
-      str << "        memcpy(" << "ncpyBuffer_" << name << "_ptr,";
-      if(isSDAGGen)
-        str << "genClosure->";
-      str << "ncpyBuffer_" << name << ".ptr,";
-      if(isSDAGGen)
-        str << " sizeof(" << dt << ") * genClosure->"<< arrLen << ");\n";
-      else
-        str << " sizeof(" << dt << ") * "<< arrLen << ".t);\n";
-      // An SDAG when body reads the pointer from the closure.
-      if(isSDAGGen)
-        str << "        genClosure->ncpyBuffer_" << name << ".ptr = ncpyBuffer_" << name << "_ptr;\n";
-      str << "        ncpyPost[" << count << "].ncpyEmInfo->counter++;\n";
-      str << "        setPosted(tagArray, env, myIndex, ";
-
-      if(isSDAGGen)
-        str << " genClosure->num_rdma_fields,";
-      else
-        str << " impl_num_rdma_fields,";
-      str << count++ << ");\n";
-      str << "      }\n";
-    }
-  }
-}
-
-
 
 void Parameter::storePostedRdmaPtrs(XStr& str, bool isSDAGGen, bool device, int &count) {
   Type* dt = type->deref();  // Type, without &

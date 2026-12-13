@@ -1502,14 +1502,6 @@ void CkArrayBroadcaster::ingestIncoming(CkArrayMessage* msg)
 
   CmiMemoryMarkBlock(((char*)UsrToEnv(msg)) - sizeof(CmiChunkHeader));
 
-  // If this is a ZC all done msg, then the message should already be in storedMsgs, so
-  // check and return
-  if (CMI_ZC_MSGTYPE(UsrToEnv(msg)) == CMK_ZC_BCAST_RECV_ALL_DONE_MSG)
-  {
-    CkAssert(storedBcasts.hasBcast(bcastEpoch));
-    return;
-  }
-
   storedBcasts.insert(msg, bcastEpoch);
 }
 
@@ -1531,21 +1523,12 @@ bool CkArrayBroadcaster::attemptDelivery(CkArrayMessage* bcast, ArrayElement* el
   if (owner->getLocMgr()->bufferedActiveRgetMsgs.count(el->CkMigratable::ckGetID()) != 0)
     return false;
 
-  // If this is a ZC all done msg, then we should already have seen this epoch since we're
-  // now at the last part of the ZC delivery, so don't increment the elBcastNo
-  if (CMI_ZC_MSGTYPE(UsrToEnv(bcast)) == CMK_ZC_BCAST_RECV_ALL_DONE_MSG)
-  {
-    CkAssert(ck::bcastEpoch::diff(elBcastNo, bcastEpoch) > 0);
-  }
-  else
-  {
-    // if this array element already received this message, skip it
-    // if this array element can move and hasn't reached this bcast epoch yet, also skip
-    // it for now, it'll be delivered when it catches up
-    if (elBcastNo != bcastEpoch)
-      return false;
-    elBcastNo = ck::bcastEpoch::next(elBcastNo);
-  }
+  // if this array element already received this message, skip it
+  // if this array element can move and hasn't reached this bcast epoch yet, also skip
+  // it for now, it'll be delivered when it catches up
+  if (elBcastNo != bcastEpoch)
+    return false;
+  elBcastNo = ck::bcastEpoch::next(elBcastNo);
 
   if (!performDelivery(bcast, el, doFree))
     return false;
@@ -1571,9 +1554,7 @@ bool CkArrayBroadcaster::bringUpToDate(ArrayElement* el)
   {
     CkArrayMessage* curBcast = storedBcasts.getBcast(elBcastNo);
     elBcastNo = ck::bcastEpoch::next(elBcastNo);
-    const bool curDoFree =
-        CMI_ZC_MSGTYPE(UsrToEnv(curBcast)) == CMK_ZC_BCAST_RECV_ALL_DONE_MSG;
-    const bool curStatus = performDelivery(curBcast, el, curDoFree);
+    const bool curStatus = performDelivery(curBcast, el, false);
     if (!curStatus)
       return false;
   }
@@ -1743,8 +1724,7 @@ void CProxy_ArrayBase::ckBroadcast(CkArrayMessage* msg, int ep, int opts) const
     if (CkMyPe() != serializer)
     {
       DEBB((AA "Forwarding array broadcast to serializer node %d\n" AB, serializer));
-      if (CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_SEND_MSG ||
-          CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_RECV_MSG)
+      if (CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_SEND_MSG)
       {
         // ZC Bcast is implemented on non-zero root nodes by sending a small
         // message to Node 0 (through comm thread) to increment bcastNo on PE 0
@@ -1892,48 +1872,19 @@ void CkArray::recvBroadcast(CkMessage* m)
   broadcaster->ingestIncoming(msg);
 
   int len = localElemVec.size();
-  // extract these fields here so we can still use them even if msg is freed
-  const auto zc_msgtype = CMI_ZC_MSGTYPE(env);
+  // A nocopy broadcast arrives here after its transfer, as a send-done message,
+  // which carries its payload inline and is an ordinary message here
+  CkAssert(CMI_ZC_MSGTYPE(env) == CMK_REG_NO_ZC_MSG || CMI_ZC_MSGTYPE(env) == CMK_ZC_SEND_DONE_MSG);
+  // extract this field here so we can still use it even if msg is freed
   const int epoch = env->getGroupEpoch();
 
   // Attempt to actually deliver the broadcast
-  if (zc_msgtype == CMK_ZC_BCAST_RECV_ALL_DONE_MSG && len > 0)
-  {
-    // Message contains pointers to the posted buffer, which contains the data
-    // received
-    // All operations done, already consumed by other array elements, now
-    // deliver to the first element
-
-    bool doFree = true;  // free it since all ops are done
-    broadcaster->attemptDelivery(msg, (ArrayElement*)localElemVec[0], doFree);
-    // The store held this message through the transfer; the delivery freed it
-    broadcaster->consumeBcast(epoch);
-  }
-  else if (zc_msgtype == CMK_ZC_BCAST_RECV_MSG && len > 0)
-  {
-    // Message is used by the receiver to post the receiver buffer
-    // Initial metadata message, send only to the first element, other elements
-    // are sent CMK_ZC_BCAST_RECV_DONE_MSG after rget completion
-
-    // do not free since msg will be reused to send buffers to peers, msg will
-    // be finally freed by the first element in the
-    // CMK_ZC_BCAST_RECV_ALL_DONE_MSG branch
-    bool doFree = false;
-    // The transfer keeps using this message until its ALL_DONE delivery
-    broadcaster->holdBcast(epoch);
-    broadcaster->attemptDelivery(msg, (ArrayElement*)localElemVec[0], doFree);
-  }
-  else if (len > 0 && CkDynIsDynamicChare(localElemVec[0]->ckGetChareType()))
+  if (len > 0 && CkDynIsDynamicChare(localElemVec[0]->ckGetChareType()))
   {
     broadcaster->deliverAndUpdateDyn(msg, localElemVec);
   }
   else
   {
-    // Do not free if CMK_ZC_BCAST_RECV_DONE_MSG, since it'll be freed by the
-    // first element during CMK_ZC_BCAST_ALL_DONE_MSG
-    if (zc_msgtype == CMK_ZC_BCAST_RECV_DONE_MSG) {
-      updateTagArray(env, localElemVec.size());
-    }
     // Deliver in reverse order in case the target method destroys and removes
     // the element from localElemVec
     for (int i = len - 1; i >= 0; --i)
@@ -1941,11 +1892,8 @@ void CkArray::recvBroadcast(CkMessage* m)
       bool doFree = false;
       // On a stable-locations array the store would free the message right
       // after this delivery, so the last element to receive it takes the
-      // original instead of a copy. A CMK_ZC_BCAST_RECV_DONE_MSG is freed by
-      // the first element at CMK_ZC_BCAST_RECV_ALL_DONE_MSG; a send-done
-      // message carries its payload inline and is an ordinary message here.
+      // original instead of a copy.
       if (i == 0 && stableLocations &&
-          (zc_msgtype == CMK_REG_NO_ZC_MSG || zc_msgtype == CMK_ZC_SEND_DONE_MSG) &&
           broadcaster->isFinalRecipient(localElemVec, (ArrayElement*)localElemVec[0], epoch))
         doFree = true;
       CmiAssert(i < localElemVec.size());
@@ -1957,29 +1905,6 @@ void CkArray::recvBroadcast(CkMessage* m)
   }
 
   broadcaster->releaseDelivered();
-}
-
-void CkArray::forwardZCMsgToOtherElems(envelope* env)
-{
-  CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_DONE_MSG;
-
-  int len = localElemVec.size();
-
-  // Send to all elements except the first, in reverse order: an element that
-  // destroys itself in its regular entry method (delivered inline here) is
-  // replaced in localElemVec by the last element, which has then been served.
-  for (int i = len - 1; i >= 1; --i)
-  {
-    bool doFree = false;
-    broadcaster->attemptDelivery((CkArrayMessage*)EnvToUsr(env), (ArrayElement*)localElemVec[i],
-                         doFree);
-  }
-  broadcaster->releaseDelivered();
-}
-
-void CkArray::forwardZCMsgToSpecificElem(envelope *env, CkMigratable *elem) {
-  bool doFree = false;
-  broadcaster->performDelivery((CkArrayMessage *)EnvToUsr(env), (ArrayElement*)elem, doFree);
 }
 
 void CkArray::flushStates()
