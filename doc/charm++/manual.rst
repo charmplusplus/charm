@@ -9664,7 +9664,8 @@ referred to. The only caveat to this is when the application is
 restarted on a different number of processors than it was checkpointed
 on, in which case non-location invariant chares have special behavior:
 singleton chares are not created or restored at all (a message sent
-to one aborts) and
+to one aborts, unless a chare created after the restart has reused
+its id: charm#4474) and
 group/nodegroup chares are created per PE/node, but each
 group/nodegroup element is restored from the checkpoint corresponding
 to the element originally on PE/node 0. This does not effect
