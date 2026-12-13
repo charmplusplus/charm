@@ -61,6 +61,9 @@ env:
   # reductions on their old PE (#4145).
   # reduction_empty_kid: a PE left with no element and the contributions its
   # migrated elements left behind must stay on its parent's inactive list.
+  # reduction_while_inserting: migrations before doneInserting arrives, or an
+  # element inserted during a reduction and created on another PE, leave a PE
+  # owing the current reduction nothing; it must complete the round itself.
   # bcast_epoch_wrap: array broadcasts across the wraparound of the broadcast
   # epoch, made to wrap at 2^16 (#3860).
   # bcast_zcpup: broadcasts to elements that migrate to another process with
@@ -123,6 +126,7 @@ env:
     tests/charm++/threaded_redn
     tests/charm++/reduction_migrate_ahead
     tests/charm++/reduction_empty_kid
+    tests/charm++/reduction_while_inserting
     tests/charm++/bcast_epoch_wrap
     tests/charm++/section_migrate
     tests/charm++/mcast_remote
@@ -153,6 +157,7 @@ env:
     tests/charm++/zerocopy/zc_send_noleak
     tests/charm++/zerocopy/zc_post_noleak
     tests/charm++/zerocopy/readonly_zc
+    tests/charm++/zerocopy/zc_post_rules
     tests/charm++/bcast_zcpup
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority

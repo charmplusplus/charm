@@ -11,9 +11,14 @@ reduction_empty_kid: reduction_empty_kid.C reduction_empty_kid.decl.h reduction_
 	$(CHARMC) -language charm++ reduction_empty_kid.C -o reduction_empty_kid
 
 # PE 0 with kids 1 and 2, then with kids 1, 2 and 3 (also runs in two processes).
+# The randomized scheduler lets PE 0 handle PE 1's inactive informs and its
+# contributions in another order than PE 1 sent them.
 test: reduction_empty_kid
 	$(call run, ./reduction_empty_kid +p3)
 	$(call run, ./reduction_empty_kid +p4)
+	for s in 1 2 3 4 5 6 7 8 9 10; do \
+	  $(call run, ./reduction_empty_kid +p4 +randomized_msgq +randomized_seed $$s ) || exit 1; \
+	done
 
 smptest: reduction_empty_kid
 	$(call run, ./reduction_empty_kid +p4 ++ppn 4)

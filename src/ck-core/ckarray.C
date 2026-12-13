@@ -491,6 +491,7 @@ void ArrayElement::ckDestroy(void)
 {
   CK_ARRAYLISTENER_LOOP(thisArray->listeners, l->ckElementDied(this));
   if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDeleted(this);
+  CkPostElementDestroyed(this, thisArray->isDestroying);  // a post transfer in flight aborts
   thisArray->deleteElt(CkMigratable::ckGetID());
 }
 
@@ -505,6 +506,7 @@ ArrayElement::~ArrayElement()
   DEBC((AA "Removing %" PRIu64 " from PE level hashtable\n" AB, ckGetID().getID()));
   CkpvAccess(array_objs).erase(ckGetID().getID());
   if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDestroyed(this);
+  CkPostElementGone(this);  // its post transfers' holds of the record, which bound elements keep
   // To detect use-after-delete:
   thisArray = (CkArray*)(intptr_t)0xDEADa7a1;
 }
@@ -1963,8 +1965,11 @@ void CkArray::forwardZCMsgToOtherElems(envelope* env)
 
   int len = localElemVec.size();
 
-  for (unsigned int i = 1; i < len; ++i)
-  {  // Send to all elements except the first element
+  // Send to all elements except the first, in reverse order: an element that
+  // destroys itself in its regular entry method (delivered inline here) is
+  // replaced in localElemVec by the last element, which has then been served.
+  for (int i = len - 1; i >= 1; --i)
+  {
     bool doFree = false;
     broadcaster->attemptDelivery((CkArrayMessage*)EnvToUsr(env), (ArrayElement*)localElemVec[i],
                          doFree);

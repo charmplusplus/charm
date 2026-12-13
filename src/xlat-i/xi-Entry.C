@@ -1946,13 +1946,19 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
         str << "  CmiUInt8 myIndex = impl_obj->thisIndex;\n";
       else  // a singleton chare has no index; the runtime reads it only for arrays
         str << "  CmiUInt8 myIndex = 0;\n";
-      str << "  if(CMI_IS_ZC_RECV(env)) { // Message that executes Post EM on primary element\n";
+      // a point-to-point post message to an element whose migration is
+      // pending is kept by the runtime and delivered again after it
+      str << "  if(CMI_IS_ZC_RECV(env) && CkRdmaPostHeldBack(env, impl_obj)) {\n";
+      // the closure made for this delivery, and its reference to the message,
+      // go at the end of the wrapper, as for every branch (see below)
+      str << "    // kept by the runtime\n";
+      str << "  } else if(CMI_IS_ZC_RECV(env)) { // Message that executes Post EM on primary element\n";
       str << "    CkRdmaAsyncPostPreprocess(env, ";
       if(isSDAGGen)
         str << "genClosure->num_rdma_fields, ";
       else
         str << "impl_num_rdma_fields, ";
-      str << "ncpyPost);\n";
+      str << "ncpyPost, impl_obj);\n";
       str << "  ";
       genRegularCall(str, preCall, redn_wrapper, usesImplBuf, true);
       for (int index = 0; index < numRdmaRecvParams; index++)
@@ -1986,6 +1992,8 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
 
       for (int index = 0; index < numRdmaRecvParams; index++)
         str << "      if(ncpyPost[" << index << "].postAsync) numPostAsync++;\n";
+      str << "      if(numPostAsync > 0 && numPostAsync < " << numRdmaRecvParams << ")\n";
+      str << "        CkAbort(\"Partial async posting of buffers is currently not supported!\");\n";
 
       param->copyFromPostedPtrs(str, isSDAGGen);
       str << "      if(numPostAsync == 0) {\n";
@@ -2003,6 +2011,7 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
       str << "      updatePeerCounter(ncpyEmInfo);\n";
       str << "    }\n";
       str << "  } else {   // Final message that executes the Regular EM on primary element\n";
+      str << "    CkRdmaPostDelivered(env);\n";
       param->extractPostedPtrs(str, isSDAGGen, true, false);
     } else if (param->hasDevice()) {
       str << "  if (CMI_IS_ZC_DEVICE(env)) {\n";
@@ -2013,6 +2022,10 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
     genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
     if (param->hasRecvRdma() || param->hasDevice()) {
       str << "  }\n";
+      // The closure is released once, at the end of the wrapper, whichever
+      // branch ran; a when that buffers it takes its own reference.
+      if (needsClosure)
+        str << "  genClosure->deref();\n";
     }
   }
 }
@@ -2072,10 +2085,10 @@ void Entry::genRegularCall(XStr& str, const XStr& preCall, bool redn_wrapper, bo
           }
         }
         str << ");\n";
-        if (needsClosure) {
-          if(!isRdmaPost)
-            str << "  genClosure->deref();\n";
-        }
+        // A wrapper with zero-copy parameters releases the closure at its
+        // end (see genCall).
+        if (needsClosure && !isRdmaPost && !param->hasRecvRdma() && !param->hasDevice())
+          str << "  genClosure->deref();\n";
       } else {
         str << "(";
         param->unmarshall(str, false, true, isRdmaPost);

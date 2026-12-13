@@ -47,6 +47,7 @@ If we haven't gotten a contribution from all living contributors, node zero
 waits for the migrant contributions to straggle in.
 
 */
+#include <algorithm>
 #include <limits>
 
 #include "charm++.h"
@@ -275,6 +276,10 @@ void CkReductionMgr::doneCreatingContributors(void)
   checkIsActive();
   if (startRequested) startReduction(redNo,CkMyPe());
   finishReduction();
+  // Migrations while creating skip this check (see below), so they can leave
+  // the PE owing the current round nothing with no local contribution to
+  // start it; nothing else would complete the round here.
+  maybeCompleteObligationFreeRound();
 }
 
 //A new contributor will be created
@@ -301,6 +306,9 @@ void CkReductionMgr::contributorCreated(contributorInfo *ci)
   for (int r=redNo;r<ci->redNo;r++)
     adj(r).lcount--;//He won't be contributing to r here
   checkIsActive();
+  // Stamped on the inserting PE: an element stamped for a later round can
+  // leave this PE owing the current round nothing, as an arrival does.
+  maybeCompleteObligationFreeRound();
 }
 
 /*Don't expect any more contributions from this one.
@@ -348,8 +356,9 @@ void CkReductionMgr::contributorDied(contributorInfo *ci)
   maybeCompleteObligationFreeRound();  // same hole as migration (see below)
 }
 
-/* Anytime migration can leave this PE POPULATED BUT OBLIGATION-FREE for
-the current reduction: every local element that owed redNo migrated away
+/* Migration, or the creation of an element stamped ahead of this PE's
+round (stamping runs on the inserting PE), can leave this PE POPULATED BUT
+OBLIGATION-FREE for the current reduction. For migration: every local element that owed redNo migrated away
 before contributing, while every arrival already contributed to redNo
 elsewhere (each such arrival decrements adj(redNo).lcount, balancing its
 lcount++). Such a PE never starts the reduction on its own -- it gets no
@@ -359,7 +368,9 @@ sendReductionStartingToKids pokes only kids on the inactiveList, which
 this PE never joined because lcount never reached 0. The subtree then
 never reports and the whole reduction hangs (issue #3939). When a
 migration event makes the current round's local requirement already
-satisfied, eagerly start and finish it (shipping the empty result up);
+satisfied, or when creation ends (doneCreatingContributors) or an element
+is created (contributorCreated) in that state, eagerly start and finish it
+(shipping the empty result up);
 a migrant that later owes this round contributes through the existing
 LateMigrantMsg path. lcount>0 keeps the barren case on the established
 inactive-list path. */
@@ -367,7 +378,7 @@ void CkReductionMgr::maybeCompleteObligationFreeRound()
 {
   if (!inProgress && !creating && lcount > 0 &&
       nContrib >= lcount + adj(redNo).lcount) {
-    DEBR((AA "Migration left this PE obligation-free for #%d; completing it eagerly\n" AB,redNo));
+    DEBR((AA "This PE is obligation-free for #%d (migration or creation); completing it eagerly\n" AB,redNo));
     startReduction(redNo, CkMyPe());
     finishReduction();
   }
@@ -465,7 +476,10 @@ void CkReductionMgr::checkAndAddToInactiveList(int id, int red_no) {
   if (it == inactiveList.end()) {
     inactiveList.emplace(id, red_no);
   } else {
-    it->second = red_no;
+    // A kid's informs carry its own redNo, which only grows, but they can be
+    // handled out of order; keeping the larger one stops an older inform from
+    // lowering the entry so that an older real contribution erases it.
+    it->second = std::max(it->second, red_no);
   }
   // If the red_no is redNo, then check whether this makes this PE inactive
   if (redNo == red_no) {
