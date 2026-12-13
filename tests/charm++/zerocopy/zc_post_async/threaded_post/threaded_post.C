@@ -58,9 +58,10 @@
 // Rules: the post entry method of a [threaded] entry runs in the scheduler's thread and only the
 //   regular one in a thread (all kinds and modes); the thread does not free the message the
 //   zero-copy code keeps (leak phases); a suspend in the post entry method aborts in
-//   error-checking builds (suspend-in-post); a broadcast to such an entry aborts at the
-//   sender, Q76 (bcast-array, bcast-group, bcast-nodegroup)
-// From: #4471 (fixes #4465)
+//   error-checking builds (suspend-in-post); a broadcast to such an entry, as to any entry
+//   with nocopypost parameters, aborts at the sender, Q78 (bcast-array, bcast-group,
+//   bcast-nodegroup)
+// From: #4471 (fixes #4465), #4483
 
 #include <algorithm>
 #include <cstdlib>
