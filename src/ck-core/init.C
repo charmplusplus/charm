@@ -1486,6 +1486,7 @@ void _initCharm(int unused_argc, char **argv)
 	CkpvAccess(_nokeepMsgInFlight) = NULL;
 	CkpvInitialize(int, _nokeepEpInFlight);
 	CkpvAccess(_nokeepEpInFlight) = -1;
+	CkThreadedPostCheckInit();
 #endif
 	CkpvAccess(_offsets) = new size_t[32];
 	CkpvInitialize(PtrQ*,_buffQ);
