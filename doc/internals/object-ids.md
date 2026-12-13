@@ -270,8 +270,24 @@ and one per read session, `BufferChares`).
 
 Singleton chares have no `ObjID`. They are addressed by `CkChareID`, a PE number
 plus an object pointer (`charm.h`), or in builds without `CMK_CHARE_USE_PTR` an
-index into the per-PE chare table so that checkpoints can re-create them. They
-do not migrate and have no location management. Groups and nodegroups are
+index into the per-PE chare table so that checkpoints can re-create them. That
+is the chare's own id (`thishandle`). The id that `ckNew` returns is a virtual
+id: a negative PE number (the creating PE) and, in those builds, an index into
+the creating PE's virtual id table (`vidblocks`), whose entry forwards to the
+chare once the chare exists; a deleted chare's entry is emptied
+(`DeleteVidMsg`). A deleted chare leaves its slot empty, and a disk restart on
+the same PE count re-creates both tables entry for entry, empty entries
+included (`CkPupChareData`, `ckcheckpoint.C`), so every surviving chare keeps
+both ids. A restored chare deleted after the restart keeps its virtual id
+entry filled: the map from a chare's slot to its virtual id entry (`vmap`,
+`ck.C`), which the deletion uses to empty that entry, is not checkpointed
+(charm#4474), so a message through that virtual id is forwarded to the empty
+slot and aborts there. A restart on a different PE count restores neither table; a message
+through either id to an empty or missing entry aborts (`_singletonEntry`,
+`ck.C`, called at delivery for the chare's own id and at the creating PE for a
+virtual id). `CkSendMsgInline` to a chare's own id on the sending PE looks the
+slot up before it calls the entry, so it aborts at the sender when the chare
+does not exist. They do not migrate and have no location management. Groups and nodegroups are
 addressed by `CkGroupID` alone; no `ObjID` is ever minted for them.
 
 ## 9. Where in the source

@@ -2207,8 +2207,11 @@ void CkArray::deliverToElement(CkArrayMessage* msg, ArrayElement* elem)
   if (msg->array_hops() > 1)
     locMgr->multiHop(msg);
 
-  // Invoke the entry method
-  elem->ckInvokeEntry(msg->array_ep(), (void*)msg, true);
+  // Invoke the entry method. A zero-copy post message (P2P_RECV) is not freed
+  // after the post entry: CkRdmaIssueRgets retyped it and enqueued it, or keeps
+  // it until the get completes (as in _processArrayEltMsg).
+  const bool doFree = CMI_ZC_MSGTYPE(UsrToEnv(msg)) != CMK_ZC_P2P_RECV_MSG;
+  elem->ckInvokeEntry(msg->array_ep(), (void*)msg, doFree);
 }
 
 // Handle a message for an element whose index this PE cannot name (recvMsg): the

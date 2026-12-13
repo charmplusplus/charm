@@ -129,6 +129,38 @@ void Entry::check() {
       }
     }
 
+  // A nocopypost or nocopydevice entry runs its wrapper twice: once to call the
+  // post entry method and issue the transfer, and once, after the data has
+  // landed, to call the entry method itself. The reply of a [sync] or iget
+  // entry (CkSendToFutureID, in postCall) follows each of the two calls, so the
+  // caller would resume before the data landed and its future would get a
+  // second reply. A constructor would construct the object in each of the two
+  // deliveries, and the creation paths free or reuse the creation message
+  // after the first one.
+  if (param && (param->hasRecvRdma() || param->hasDevice())) {
+    if (isSync() || isIget())
+      XLAT_ERROR_NOCOL("a 'sync' or 'iget' entry method cannot take nocopypost or "
+                       "nocopydevice parameters: its reply would be sent before the "
+                       "data arrives, and again after; use nocopy or a plain parameter",
+                       first_line_);
+    if (isConstructor())
+      XLAT_ERROR_NOCOL("a constructor cannot take nocopypost or nocopydevice parameters: "
+                       "it would run once to post the buffer and again when the data "
+                       "arrives; use nocopy or a plain parameter",
+                       first_line_);
+  }
+
+  // ckNew marks a collection's creation message CMK_ZC_BCAST_SEND_MSG, but the
+  // creation paths never call CkRdmaPrepareZCMsg. A chare constructor is a
+  // point-to-point send and is not affected.
+  if (param && param->hasSendRdma() && isConstructor() &&
+      (container->isGroup() || container->isArray()))
+    XLAT_ERROR_NOCOL("a group, nodegroup or array constructor cannot take nocopy "
+                     "parameters: the creation message is not prepared for zero-copy "
+                     "transfers; use a plain parameter, or broadcast the data with "
+                     "nocopy parameters to an entry method after creation",
+                     first_line_);
+
   // (?) Check that every when statement has a corresponding entry method
   // declaration. Otherwise, print all candidates tested (as in clang, gcc.)
   if (isSdag()) {
@@ -2410,9 +2442,13 @@ void Entry::genDefs(XStr& str) {
     genCall(str, preCall, false, false);
     param->endUnmarshall(str);
     str << postCall;
-    if (isThreaded() && param->isMarshalled()) str << "  delete impl_msg_typed;\n";
-    else if (isThreaded() && isNoKeep() && !param->isVoid())
-      str << "  CkFreeMsg(impl_msg);\n";
+    // A nokeep thread releases the reference callThread took. CmiFree, not
+    // CkFreeMsg: when the thread ends without suspending, the runtime's own
+    // reference is still held, and CkFreeMsg's error check would take this
+    // free for the entry method freeing a message the runtime owns.
+    if (isThreaded() && isNoKeep() && !param->isVoid())
+      str << "  CmiFree(UsrToEnv(impl_msg));\n";
+    else if (isThreaded() && param->isMarshalled()) str << "  delete impl_msg_typed;\n";
   } else if (isWhenIdle()) {
     str << "  bool res = impl_obj->" << name << "();\n";
     str << "  if (res) CkCallWhenIdle(idx_" << epStr() << "(), impl_obj);\n";
