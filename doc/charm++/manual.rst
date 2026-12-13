@@ -4738,7 +4738,7 @@ The receiver can choose where the data goes only after seeing the message
    parameter, with ``CkPostBuffer`` and ``CkMatchBuffer`` or a post entry
    method (:numref:`nocopyapi`). The data lands in the receiver's buffer, at
    the cost of a round trip for the metadata. It costs about what the Send
-   API costs.
+   API costs. It is point to point only; for a broadcast use the Send API.
 
 Data that must start and end in buffers of your own, sent repeatedly between the same partners
    Use the **Zero Copy Direct API**: ``CkNcpyBuffer`` objects with ``get``
@@ -6330,7 +6330,8 @@ demonstrated in ``examples/charm++/zerocopy/entry_method_bcast_api``.
 It should be noted that calls to entry methods with nocopy specified
 parameters is currently supported for point to point operations
 and only collection-wide broadcast operations like broadcasts across an entire
-chare array or group or nodegroup. It is yet to be supported for section broadcasts.
+chare array or group or nodegroup. A call through a section proxy, or a group
+send to a list of PEs or a ``CmiGroup``, aborts the run on the sender.
 Additionally, there is also no support for migration of chares that have
 pending RDMA transfer requests.
 
@@ -6377,6 +6378,13 @@ to receive the data in a user posted buffer, which is allocated and managed by t
 The posting of the receiver buffer happens at an object level, where each recipient object,
 for example, a chare array element or a group element or nodegroup element matches the received
 source buffer with a receiver buffer using tag matching.
+
+The Post API is point to point: a message goes to one chare, array element, group branch or
+nodegroup branch, through an element proxy. A broadcast to an entry method with ``nocopypost``
+parameters, through an array, group or nodegroup proxy, a group's list of PEs or a ``CmiGroup``, or a
+section proxy, aborts the run on the sender with a message naming the entry method. To give every
+element of a collection the same data, broadcast it to an entry method with ``nocopy`` or plain
+marshalled parameters, which gives each receiver its own copy, or send to each element.
 
 To send an array using the Zero Copy Post API, specify the array
 parameter in the .ci file with the nocopypost specifier.
@@ -6476,9 +6484,6 @@ The first parameter is the destination buffer pointer where the user wants the s
 is the size of the destination buffer. This size must be smaller than or equal to the size of the source buffer; a larger posted
 size aborts the run. When it is smaller, only that many bytes are transferred, and the size argument of the regular entry method
 still carries the sender's size, so the receiver must use its own record of what it posted (see issue #3989).
-In a broadcast, one receiver on each PE or process receives the transfer and the others copy from its buffer, so a
-receiver that posts more than that first receiver posted also aborts the run. The program does not choose which receiver
-is first, so all receivers of one broadcast should post the same size.
 The third parameter is the same integer tag (``myTag`` in this case) that was used in the corresponding ``CkMatchBuffer``
 call inside the Post Entry Method.
 
@@ -6587,20 +6592,10 @@ a build with error checking, with a message that names the entry method. The
 check covers the scheduler's thread and the threads of the entry methods of
 chares, groups, nodegroups and chare arrays; a thread created outside
 Charm++, such as a user-level thread, is not checked. As the post entry method
-only supplies the receiver's buffers, it has no reason to wait.
+only supplies the receiver's buffers, it has no reason to wait. Like any entry
+method with ``nocopypost`` parameters, it takes point to point messages only.
 
-A ``[threaded]`` entry method with ``nocopypost`` parameters takes point to
-point messages only. A broadcast to it, to a group, a nodegroup or a chare
-array, including sections, or a group's send to a list of PEs or a
-``CmiGroup``, aborts the run at the sender's call, with
-a message that names the entry method, in every build. To broadcast
-such data to code that needs a thread, broadcast to a ``nocopypost`` entry
-method that is not ``[threaded]``, whose regular entry method calls a
-``[threaded]`` entry method, or broadcast the data as plain marshalled
-parameters.
-
-This API for point to point communication and broadcast is demonstrated in
-``tests/charm++/zerocopy/zc_post_async``.
+This API is demonstrated in ``tests/charm++/zerocopy/zc_post_async``.
 
 In addition to the PE-level match and post buffers as described above, there are node-level
 variants of the same methods called ``CkMatchNodeBuffer`` and ``CkPostNodeBuffer``. They
@@ -6614,16 +6609,8 @@ from the runtime system because the same tag cannot be used to denote two differ
 in the internal node-level data structures. ``CkNewPostTag`` keeps tags unique only on a PE,
 so it is not for the node-level calls.
 
-Similar to the Zero Copy Entry Method Send API, it should be noted that calls to
-entry methods with nocopypost specified parameters are currently supported for
-point to point operations and only collection-wide broadcast operations like broadcasts
-across an entire chare array or group or nodegroup. It is yet to be supported for
-section broadcasts. Additionally, there is also no support for migration of chares that have
-pending RDMA transfer requests.
-A ``nocopypost`` broadcast to a chare array is in progress from the broadcast call until every
-element's regular entry method for it has run. During that period no element of the array may be
-destroyed, migrate off a PE, or migrate onto one; otherwise the broadcast may not complete. An
-element may destroy itself in its own regular entry method for that broadcast.
+Calls to entry methods with nocopypost parameters are supported for point to point
+operations only (see above); migration of the receiving element follows the rules below.
 
 
 Using Zerocopy Post API in iterative applications
@@ -6661,10 +6648,9 @@ Migration and destruction of the receiving element follow these rules:
 - At a migration, the runtime drops the element's posted buffers that no message has matched, since the pack
   frees them. Post them again in ``ckJustMigrated``, with the element's new buffers. Post in ``ckJustMigrated``,
   not in ``ckAboutToMigrate``: a transfer that starts in ``ckAboutToMigrate`` aborts the run.
-- A point-to-point message whose ``CkMatchBuffer`` waits for a buffer when the element migrates goes with the
-  element: its Post Entry Method does not run again, and the buffer the element posts again in
-  ``ckJustMigrated`` with the same tag receives the data. A broadcast post message whose match waits when the
-  element migrates aborts the run.
+- A message whose ``CkMatchBuffer`` waits for a buffer when the element migrates goes with the element: its
+  Post Entry Method does not run again, and the buffer the element posts again in ``ckJustMigrated`` with the
+  same tag receives the data.
 - A ``ckDestroy`` of an array element, or a ``ckDestroy`` or ``delete this`` of a chare, with a transfer in
   flight aborts the run, and so does destroying the whole array with a transfer into one of its elements in
   flight. Destroying the whole array, and the end of the program, drop waiting posts and matches without a
@@ -6681,7 +6667,7 @@ after a restart, post them again.
 Combination with other features
 '''''''''''''''''''''''''''''''
 
-For the point-to-point post API; the tests named are modes of ``tests/charm++/zerocopy/zc_post_rules``.
+The tests named are modes of ``tests/charm++/zerocopy/zc_post_rules``.
 
 Supported:
 
@@ -6707,7 +6693,8 @@ Refused (the run aborts with a message):
 - a transfer started in ``ckAboutToMigrate`` (``about_to_migrate``).
 - ``ckDestroy`` of an element, or ``ckDestroy`` or ``delete`` of a chare, with a transfer in flight
   (``destroy``, ``chare_destroy``, ``chare_delete_this``).
-- the broadcast forms at a migration: a waiting broadcast match aborts (``bcast_carry``); otherwise unchanged.
+- a broadcast or section multicast to a ``nocopypost`` entry method, at the sender
+  (``tests/charm++/zerocopy/zc_bcast_abort``).
 
 Not yet considered:
 

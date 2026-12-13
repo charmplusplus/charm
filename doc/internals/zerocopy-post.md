@@ -2,16 +2,34 @@
 
 Written 2026-12-10 with the post API rules (Kale's decisions Z1, Z4, Z5, Z13,
 Z14 and Q53 in the post API review), revised 2026-12-11 for decisions Q55 to
-Q58, Q72 and Q74. Files: `src/ck-core/ckrdma.C` (the PE-level match and post,
+Q58, Q72 and Q74, and 2026-12-13 for Q78 (point to point only). Files: `src/ck-core/ckrdma.C` (the PE-level match and post,
 and the section "Zerocopy Post API: rules" at its end), `src/ck-core/init.h`
 (the tables), `src/xlat-i/xi-Entry.C` (the calls the generated post entry code
 makes), the hooks in `cklocation.C` (`emigrate`, `pupElementsFor`,
 `_migrateResumeHandler`, `flushLocalRecs`, `~CkLocRec`), `ckarray.C`
 (`ArrayElement::ckDestroy`, `~ArrayElement`) and `ck.C` (`~Chare`), and the
-disk checkpoint's wait in `ckcheckpoint.C`. The
-broadcast forms and the node-level calls (`CkMatchNodeBuffer`,
-`CkPostNodeBuffer`) are not covered here, except where a migration meets a
-broadcast match.
+disk checkpoint's wait in `ckcheckpoint.C`. The node-level calls
+(`CkMatchNodeBuffer`, `CkPostNodeBuffer`) are not covered here.
+
+## Point to point only
+
+The post API is point to point (decision Q78). Every proxy form that charmxi
+generates without an element (array, group and nodegroup broadcasts, group
+sends to a list of PEs or a `CmiGroup`, section multicasts) calls `CkAbort`
+for an entry method with `nocopypost` parameters, at the start of the
+generated marshalling code (`ParamList::size` in `xi-Parameter.C`), before any
+message is allocated. The same is done for an entry method with `nocopy`
+parameters in a section multicast, and in a group send to a list of PEs or a
+`CmiGroup` (`Entry::genGroupDefs` in `xi-Entry.C`): those sends skip
+`CkRdmaPrepareZCMsg`, which a `nocopy` message needs. The check is made at run
+time on the sender rather than by omitting these forms, as charmxi does for
+`[sync]` and `[local]` entry methods, so that the error names the entry method
+and the alternatives instead of being a C++ "no member" error, and so that a
+collection's constructor, which goes through the same marshalling code, is
+covered too. So the only post
+message is `CMK_ZC_P2P_RECV_MSG`, and every `NcpyEmInfo` of the post API has
+mode `P2P_RECV`; the broadcast message types `CMK_ZC_BCAST_RECV_*` that
+reconverse still defines are not used by Charm++.
 
 ## Tables keyed by object
 
@@ -27,9 +45,6 @@ and the count `n` of entries keeps `empty()` exact in constant time:
   wait for a buffer, with the time of the match (`CkPostWaiting`);
 - `ncpyPostedBufferMap` (`ObjTagBufferMap`): posted buffers that wait for a
   message.
-
-The broadcast forms use the same tables (`extractStoredBuffer`, keyed by
-`CkActiveObj()`).
 
 The object of a match is the one the message was delivered to: the generated
 code passes `impl_obj` to `CkRdmaAsyncPostPreprocess`, which stores it in the
@@ -107,12 +122,10 @@ or `ckMigrate` (Q57).
    - kept messages are sent after the element (`CkArrayManagerDeliver` to this
      PE, which finds the element gone and forwards them); their post entry
      method runs at the new PE;
-   - a point-to-point message whose match waits for a buffer goes with the
-     element (Q55): its operations (index, tag, registration modes) are taken
-     out of `ncpyPostedReqMap`, its `NcpyEmInfo` freed, its tracking ended and its
-     envelope packed (`CkPackMessage`) into `PostPe::carry`. A broadcast post
-     message's waiting match aborts, naming the broadcast form: its envelope is
-     shared with the broadcaster and the element's peers;
+   - a message whose match waits for a buffer goes with the element (Q55):
+     its operations (index, tag, registration modes) are taken out of
+     `ncpyPostedReqMap`, its `NcpyEmInfo` freed, its tracking ended and its
+     envelope packed (`CkPackMessage`) into `PostPe::carry`;
    - the element's posted buffers are dropped: the pack frees them.
 5. **The migration message.** `pupElementsFor`, at a migration, calls
    `CkPostPupElement` after the persistent family's entries: the number of
@@ -225,8 +238,9 @@ that passes checks every count rather than timing.
 
 ## Tests
 
-The post API's tests (`zc_post_rules`, `chare_post`, the `bcast_*` programs
-in `zc_post_async`) start their main `.C` file with a fixed header:
+The post API's tests (`zc_post_rules`, `chare_post`, `zc_bcast_abort`,
+`post_early_late` in `zc_post_async`) start their main `.C` file with a fixed
+header:
 `// Covers:` names the functions in `src/` the test reaches (continued on
 `//   ` lines), `// Rules:` the rule each mode checks, and `// From:` the PRs
 and issues that added or extended the test. The tests to run before changing
@@ -235,8 +249,7 @@ a function, including names on continuation lines:
 
 ## Combination with other features
 
-For the point-to-point post API, as merged; the tests are modes of
-`tests/charm++/zerocopy/zc_post_rules`.
+The tests are modes of `tests/charm++/zerocopy/zc_post_rules`.
 
 Supported:
 - blocking AtSync with a balancer: transfers hold the migration (`hold_lb`).
@@ -256,7 +269,7 @@ Refused (abort with a message):
 - whole-array destruction with a transfer in flight (`whole_array_started`).
 - a transfer started in `ckAboutToMigrate` (Q72; `about_to_migrate`).
 - `ckDestroy` of an element, or `ckDestroy`/`delete` of a chare, with a transfer in flight (`destroy`, `chare_destroy`, `chare_delete_this`).
-- broadcast forms at a migration: a waiting broadcast match aborts (`bcast_carry`); otherwise unchanged.
+- a broadcast or section multicast to a `nocopypost` entry method, at the sender (`zc_bcast_abort`).
 
 Not yet considered:
 - the node-level calls (`CkMatchNodeBuffer`, `CkPostNodeBuffer`): no test.
@@ -268,5 +281,3 @@ Not yet considered:
   (charm#4459).
 - `CkPostTestParkCompletions` acts on the PE that handles the completion; with
   completions handled by another PE of the process it may not keep them.
-- `extractStoredBuffer` keys by `CkActiveObj()` and `CkPostBuffer` by
-  `CkPostCurrentObject()`, which differ inside a `CkPersistentScope`.
