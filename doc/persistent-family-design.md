@@ -1,14 +1,18 @@
 # The persistent family: regions, counters and put (design)
 
-Status (2026-12-10). Implemented: the Converse regions and counters (phases 1-3: reconverse#342, #343
+Status (2026-12-12). Implemented: the Converse regions and counters (phases 1-3: reconverse#342, #343
 and #351, with reconverse#361), `CkChannel` for device memory (#4312), and in Charm++ the API for owners
-that do not migrate (milestone M1, charm#4391) and migration at load-balancing steps (milestone M2a,
-charm#4437). Under review: charm#4448, in which work in progress delays a migration at a load-balancing
-step instead of aborting it, with the owner's count check and `CkTarget::ready()` (10.3), and charm#4454,
-the order of the migration hooks (10.3, step 3). Built locally: device regions within one process
-(phase 6, milestone G1; 8.6). The rest follows the phases of section 15. Where this document and the
-Charm++ manual's section "Regions, Counters and Targets" or doc/internals/persistent-family.md differ in
-detail, those describe what is built.
+that do not migrate (milestone M1, charm#4391), migration at load-balancing steps (milestone M2a,
+charm#4437), work in progress delaying such a migration instead of aborting it, with the owner's count
+check and `CkTarget::ready()` (charm#4448, merged 2026-12-11; 10.3), and the order of the migration hooks
+(charm#4454; 10.3, step 3). Converse device regions within one process (phase 6, milestone G1;
+reconverse#378, merged 2026-12-11, in charm's reconverse pin since #4478) are described in 8.6. The
+zero-copy post API's rules (charm#4467 and #4469, merged 2026-12-12) are summarized in section 13; two
+reduction defects found while testing them were fixed (#4476, #4479). The work proceeds in two
+spirals (Q75, defined in 10.4): the supercomputer spiral, which this document describes, first, then
+the cloud spiral. The rest follows the phases of section 15. Where this document and the Charm++ manual's
+section "Regions, Counters and Targets", doc/internals/persistent-family.md or
+doc/internals/zerocopy-post.md differ in detail, those describe what is built.
 
 This document states the current design once. The reasons for the choices, with their dates and pull
 requests, are in the decisions log (Appendix E); earlier versions are in the history of PR #4323.
@@ -24,7 +28,8 @@ owner's callback runs, once. The code is the same whether origin and owner share
 or nothing. The Converse calls below are implemented for contiguous host memory, except variable-size
 pieces (phases 1-3, section 15). The Charm++ calls are implemented for host memory by phase 4's
 milestone M1 (charm#4391), with migration at load-balancing steps in milestone M2a (charm#4437; 10.3),
-and `CkChannel` for device memory by #4312; device regions come with phase 6.
+and `CkChannel` for device memory by #4312. Converse device regions within one process are implemented
+(G1, 8.6); the rest of device memory comes with phase 6.
 
 **Added, Charm++** (sections 3.3, 4 and 7):
 
@@ -40,7 +45,7 @@ and `CkChannel` for device memory by #4312; device regions come with phase 6.
 | `CkSignal(t)` | *decrements* the target's counter with no data |
 | `r.destroy(cb)`, `c.destroy(cb)` | teardown: the runtime asks each origin object to *detach* and waits for the transfers it reports; `cb` runs when the application may free the memory (10.2) |
 | `t.ready()`, `t.whenReady(cb)` | for an origin that does not call `AtSync`: whether the target may be used now, while its owner may be migrating, and a callback when it may (10.3) |
-| `CkChannel` | a one-buffer target plus a release credit, for an origin that may run ahead of its owner (4.9); implemented for device memory (#4312), on its own transport until phase 6 rebuilds it on device regions and counters; phase 4 moves it onto the code it shares with regions (13) |
+| `CkChannel` | a one-buffer target plus a release credit, for an origin that may run ahead of its owner (4.9); implemented for device memory (#4312), on its own transport; its move onto the family's code and its rebuild on device regions and counters come after both spirals (13, Q75) |
 
 **Added, Converse** (3.2): the same objects in C: `CmiRegionCreate`, `CmiRegionAlloc`, `CmiRegionAddPiece`,
 `CmiRegionDestroy`; `CmiCounterCreate`, `CmiCounterRearm`, `CmiCounterValue`, `CmiCounterDestroy`;
@@ -52,9 +57,7 @@ and `CkChannel` for device memory by #4312; device regions come with phase 6.
 - a `nocopy` send below the eager limit is copied by the runtime, which removes its 3-4x penalty for small
   data (12.1);
 - within one process, a `nocopy` array is handed to a receiver that takes it as a pointer to const, with
-  no copy (12.1);
-- the Post API's `CkMatchBuffer` returns a ticket that `CkPostBuffer` takes, so posting a buffer later
-  needs no tag (13, open question 11).
+  no copy (12.1).
 
 **Kept, removed and deprecated** (section 13):
 
@@ -62,8 +65,8 @@ and `CkChannel` for device memory by #4312; device regions come with phase 6.
 |---|---|
 | marshalled parameters, messages | unchanged |
 | `nocopy`, `nocopydevice` (Zero Copy Send API) | unchanged, with the two changes above |
-| `nocopypost` (Zero Copy Post API) | kept, with the rules of 13 |
-| Zero Copy Direct API (`CkNcpyBuffer` get and put) | deprecated: a thin layer over regions, removed one release after that layer passes its tests |
+| `nocopypost` (Zero Copy Post API) | kept, point to point only, with the rules of 13 (Q78) |
+| Zero Copy Direct API (`CkNcpyBuffer` get and put) | kept, as the layer for programs that manage their own handles, for objects that do not migrate while a handle is outstanding (13, Q77) |
 | `CkDevicePersistent` | removed by #4312; `CkChannel` replaces it |
 | the reconverse persistent API | removed, once NAMD's PME moves to regions (phase 8) |
 | `CkDeviceChannel` (the branches' name) | merged as `CkChannel` (#4312) |
@@ -121,9 +124,9 @@ Goals:
 - **G4 host and device memory** with the same regions, counters, and *put* and *get* calls. Whether a region
   is in host or device memory is set when the region is created (its memory kind, section 3.2); every
   call that uses the region is the same for both.
-- **G5 a smaller API surface.** Replace the direct API, the user-facing reconverse persistent API and
-  CkDirect with one set of objects (section 13). `CkDevicePersistent` is already replaced, by `CkChannel`
-  (#4312).
+- **G5 a smaller API surface.** Replace the user-facing reconverse persistent API and CkDirect with one
+  set of objects (section 13). `CkDevicePersistent` is already replaced, by `CkChannel` (#4312). The
+  direct API stays, as a thin layer for programs that manage their own handles (Q77).
 - **G6 no source change in existing applications**. ChaNGa, SpECTRE, Quinoa, Enzo-E
   and the other production codes keep compiling and running unchanged. They change code only to adopt
   the persistent family deliberately. The exception is NAMD, which uses the reconverse persistent API;
@@ -148,9 +151,9 @@ collective operations; fault tolerance; pointer-based data (it stays with messag
   step that it joined with a blocking `AtSync()`. Work it began before `AtSync` delays its migration
   until the work has completed, a round partly filled migrates with the owner, and the runtime sends
   each origin the owner's new access, so the application exchanges nothing again (10.3). Any other
-  migration requires the application to tear down first; migration at any time is a later option
-  (10.4). A restart after a disk checkpoint, a rescale and a change of partners remain the
-  application's to handle (10.3, 10.5).
+  migration requires the application to tear down first; migration at any time (`migrateMe`,
+  `+LBAsync`) and rescale belong to the cloud spiral (10.4). A restart after a disk checkpoint and a
+  change of partners remain the application's to handle (10.3, 10.5).
 - **W5 strided arrays use layout descriptors; PUP-style packing is for pointer-based data**.
   Variable-size contributions are a special case to support (section 4.6).
 - **W6 the counter of G2 is one atomic 32-bit word** that origins in every locality update (section
@@ -1002,7 +1005,7 @@ open question 17 whether CUDA and HIP graphs should carry the owner's device wor
 
 | locality | data movement | when the *decrement* happens |
 |---|---|---|
-| same process (same or other GPU) | D2D copy (3D variant for strided) on the producer's stream, batched per PE and stream (8.6) | when the batch's completion runs, by the origin's PE: (a) |
+| same process (same or other GPU) | D2D copy (3D variant for strided) on the producer's stream, issued at the call; completions batched per PE, stream and device (8.6) | when the batch's completion runs, by the origin's PE: (a) |
 | same host, other process | CUDA/HIP IPC handle of the destination opened once when the origin's process *attaches* (ref-counted per process, as `persistIpcPtr` does, ckrdmadevice.C:676-715); D2D copy straight into the mapped region | when the copy's event completes, by the origin's PE, on the shared word: (b) |
 | other host, GPUDirect available | RDMA write with immediate data from device memory to device memory | in the remote-completion handler: (c) |
 | other host, no GPUDirect | device to pinned host staging, host *put* with signal into a pinned staging slot at the owner, host to device copy issued by the owner PE (W7), *decrement* after that copy's event | (c), deferred to the event |
@@ -1092,34 +1095,57 @@ a flush today (survey).
 The phase 6 plan (commperf PHASE6-GPU-PLAN.md, not in this repository) turns these into experiments
 E1-E6, run first as its milestone G0.
 
-### 8.6 Phase 6 as built so far: device regions within one process (G1)
+### 8.6 Device regions within one process (G1, reconverse#378)
 
-Phase 6 proceeds by milestones G1-G8 (15). G1, in reconverse (branch `phase6-g1-device-local`, local),
-gives Converse regions device memory within the owner's process:
+Phase 6 proceeds by milestones G1-G8 (15). G1 (reconverse#378, merged 2026-12-11) gives Converse
+regions device memory within the owner's process:
 - **A device operations table.** Reconverse does not include HAPI, so the layer above installs a table
-  of device operations once per process, `CmiRegionSetDeviceOps(const CmiDeviceOps *)`: the device of
-  a pointer (`pointerDevice`, which reports `CMI_DEVICE_NONE` or `CMI_DEVICE_MANAGED` for memory that is
-  not on one device), an asynchronous copy and an optional batched copy on a stream, `onComplete` (a
-  function run on the calling PE once a stream's queued work has completed), device and pinned
-  allocation, and an optional `poll` that runs ready completions at every scheduler iteration, left NULL
-  where `onComplete`'s own polling runs them, as HAPI's does (Q64). The IPC, allocation-base and
-  remote-write flush members are declared for the later milestones. Charm++ fills the table from HAPI
-  (P1); reconverse ships a native table (CUDA or HIP runtime calls, one event per batch, queried at the
-  PE's poll) for Converse programs, and a mock table in which device memory is host memory and a copy
-  completes one scheduler iteration later, so that CI tests the logic without a GPU.
-- **Device regions.** `CMI_MEM_DEVICE` in `CmiRegionCreate` and `CmiRegionAlloc`. Memory on another
-  device than the one named, and managed memory, are refused (P12).
-- **Per-stream batches.** A device *put* or *get* goes into the PE's batch for its stream, the
-  producer's (P2). The batch is issued when the stream changes, at 256 copies, at every scheduler
-  iteration and on `CmiRegionDeviceFlush` (which Charm++ calls when an entry method returns), as one
-  batched copy and one completion. The completion *decrements* each counter once by the number of the
-  batch's *puts* it received (4.2), then the local counters, and ends each copy on its attachment, so
-  that a detach notice and `CmiAttachmentInFlight` wait for it. Quiescence detection counts a device
-  copy from its call to its completion.
-- **Defaults (Q65, Q66).** The check that a host *put* was not given device memory runs in
-  error-checking builds only; G1 uses an event on the current device, and G2 adds events per device.
+  of device operations once per process with `CmiRegionSetDeviceOps(const CmiDeviceOps *)` (the same
+  table again is allowed, another one aborts): `pointerDevice` (the device of a pointer, or
+  `CMI_DEVICE_NONE` or `CMI_DEVICE_MANAGED`), `copyAsync` (a copy on a stream, after its queued work,
+  which returns the stream's device), `onComplete(stream, dev, fn, arg)` (runs `fn` on the calling PE,
+  from its scheduler, once the work queued on the stream before the call has completed),
+  `allocDevice`, `freeDevice`, and an optional `poll` that runs ready completions, left NULL where
+  `onComplete`'s own polling runs them, as HAPI's does (Q64). Charm++ will fill the table from HAPI (P1,
+  milestone G5); reconverse ships a native table (`CmiDeviceOpsNative`, on the CUDA or HIP runtime) for
+  Converse programs, and a mock table (`CmiDeviceOpsMock`) in which device memory is host memory on two
+  devices and a copy lands one scheduler iteration after it is issued, so that CI tests the logic
+  without a GPU.
+- **Device regions.** `CMI_MEM_DEVICE` in `CmiRegionCreate` and `CmiRegionAlloc`. In every build the
+  first and last byte of the memory are checked with `pointerDevice`: memory of another device than
+  the one named, host memory given as device memory, device memory given as host memory, and managed
+  memory for either kind abort (P12).
+- **Device transfers.** A *put* or *get* is a device transfer when its region is a device region or it
+  names a stream (for a device region, NULL is the default stream). Its source (*put*) or destination
+  (*get*) may be host or device memory. `CmiPut` and `CmiGet` count the contribution on the attachment,
+  report the copy to quiescence detection, raise the attachment's in-flight count and issue the copy
+  on the caller's stream, the producer's (P2), before they return. Work the caller queues on the stream
+  afterwards runs after the copy.
+- **Completions are batched, copies are not.** Each PE has at most one open batch, for one stream of
+  one device. A copy on another stream or device closes it, so does its 256th entry, and the scheduler
+  closes it at every iteration. Closing records one completion on the batch's stream and device
+  (`onComplete`). The completion runs on the issuing PE: it checks each entry's region and counter
+  against the target's generations (in every build), *decrements* each counter once by the number of
+  the batch's *puts* it received (4.2), then the local counters, ends each copy on its attachment (so
+  that a detach notice and `CmiAttachmentInFlight` wait for it), and reports the copies processed to
+  quiescence detection. A PE with no device copy outstanding pays one thread-local load per scheduler
+  iteration.
+- **One completion per batch (Q71).** Since the completion is recorded when the batch closes, it also
+  waits for work the program queued on that stream after its *puts*. A program that wants the
+  *decrements* while it computes issues its *puts* on a stream used only for copies, ordered after the
+  producer with an event. The stream must exist until the PE's next scheduler iteration.
+- **Checks and devices (Q65, Q66).** Error-checking builds check that the source of a host *put* and the
+  destination of a host *get* are not device memory; production builds do not. An event must be
+  recorded on its stream's device, so `copyAsync` returns that device and `onComplete` makes it current
+  around the record. The native table finds the device with `cudaStreamGetDevice` (CUDA 12.8 and later)
+  or `hipStreamGetDevice`; for the NULL stream, and with CUDA before 12.8, it is the device current at
+  the `CmiPut` or `CmiGet` call, which the program must have made the stream's device. Events per device
+  for transfers between processes come with G2.
+- Tested under the mock table in CI and the native table on Anvil (two A100s); the HIP branch has not
+  been compiled.
 - To another process a device *put* or *get* returns `CMI_REGION_EUNSUPPORTED` until G2 (same host) and
-  G3-G4 (across hosts). Charm++'s device regions are G5, and `CkChannel` on the family is G6.
+  G3-G4 (across hosts). Charm++'s device regions are G5: there `CkPut` must count a device *put* as
+  landed at its completion, not when the call returns. `CkChannel` on the family is G6.
 
 ## 9. Origin side and batched notifications
 
@@ -1361,7 +1387,9 @@ own transfers, for its counters' actions or for a round to complete. When the ba
 migration, each of these holds it until the work has completed:
 - the element's own transfers in flight as an origin (`CmiAttachmentInFlight`), whose sources and
   destinations stay valid until then, and a transfer that named one of its counters in `.local` and has
-  not completed;
+  not completed (the check compares the counter's landed count with what is owed, so it can miss such a
+  transfer when another contribution to the counter has landed early; the program keeps the rule that
+  no `.local` transfer is in flight when the counter's owner migrates);
 - an action of one of its counters that has *fired* and not started (`CmiCounterActionPending`), or that
   is queued at the counter's priority (5.3);
 - **transfers that other objects issued into its regions and counters before their own `AtSync`**,
@@ -1536,25 +1564,48 @@ PUP'd.
   before checkpointing; regions, counters and targets are written into a checkpoint as torn down, a
   program that continues after the checkpoint keeps them, and in a restarted one a target, region or
   counter restored from the checkpoint aborts when used, so the program runs setup again.
-- **Shrink and expand (rescale).** PE and process numbers change, and targets and attachments name the
-  owner's process and PE, so every target is stale (Q35). A rescale requires all regions, counters and
-  targets torn down first. Later, a rescale could rewrite every origin's access with the access update
-  of step 4, under a new epoch. On expand, new processes and their host peers must map each other's IPC
-  segments before same-host *puts* work.
+- **Shrink and expand (rescale).** PE and process numbers change, also for elements that do not
+  migrate, and targets and attachments name the owner's process and PE, so every target is stale
+  (Q35). In the supercomputer spiral a rescale requires all regions, counters and targets torn down
+  before the load-balancing step that evacuates the leaving PEs. That step's migrations are ordinary
+  ones, so they wait for migration holds as any step does (post transfers, `CkChannel`). Rescale
+  with live regions is the cloud spiral's (10.4), whose message mode names owners by object, not by
+  PE; a zero-copy form would rewrite every origin's access with the access update of step 4, under a
+  new epoch, and on expand new processes and their host peers must map each other's IPC segments
+  before same-host *puts* work.
 
-### 10.4 Later option: migration at any time (milestone M2b)
+### 10.4 Two spirals: migration at any time and rescale come second (Q75)
 
-Not part of the current design. Milestone M2 built migration at any time for host regions and measured
-it on Anvil and Delta (2026-12-07); the code and its tests are kept on branch `persistent-m2b`, and the
-protocol is described in section 10.3.1 of this document at commit 4f92ecfbe2 of PR #4323. It adapts
-`CkChannel`'s protocol (Appendix A.4.9): before an owner leaves, the runtime closes each of its origin
-objects, which from then on stages its transfers to the owner (a host *put* as a message that carries
-the data, a *get* as a request that the owner answers wherever it is), detaches and replies with its
-counts; the owner migrates once those have landed, and the access update of 10.3 ends the staging. It
-costs three messages per origin object (close, reply, access update) and one per staged transfer; the
-owner's wait for replies measured 20-109 us on Anvil and 28-148 us on Delta for 1 to 16 origin
-processes. It would serve `migrateMe`, `+LBAsync` and evacuation outside a blocking `AtSync`. Until an
-application needs it, those migrations require a teardown (10.5).
+The work is done in two passes, which Kale calls spirals: each completes a set of capabilities in a
+minimal form before the next set is started.
+- **The supercomputer spiral**, first and current: regions, counters and zero-copy posts in programs
+  that migrate at blocking `AtSync` steps with a chosen balancer and checkpoint to disk. Sections 3-10
+  describe it; phase 6 (G2-G4) completes it.
+- **The cloud spiral**, second: shrink and expand, `+LBAsync` and `migrateMe`. Its first form gives
+  regions and counters a message mode: `CkPut` sends a message to the owner element, named by its
+  object id and the region id, whose handler copies the data and *decrements* the counter; `CkGet` is a
+  request and a reply; the location manager forwards messages to a migrating owner as it does any
+  message, so no hold or access update is needed. The mode is chosen per run: on whenever `+LBAsync`,
+  a rescale or MetaLB is enabled, or by an option. (MetaLB steps are blocking `AtSync` steps and
+  already work with the holds of 10.3, which `region_holds` tests.) Every region test runs in both
+  modes in CI, and the manual documents where the modes differ.
+
+The message mode is the fallback, not the end state (Kale, 2026-12-12). Elastic does not mean slow:
+cloud providers offer RDMA-class networks (EFA, InfiniBand), and some applications need *get* and *put*
+performance together with asynchronous migration. Zero-copy regions under asynchronous migration
+therefore remain a goal of the cloud spiral, to be built when measurements show the need. A candidate
+exists: milestone M2b implements migration at any time for host regions, on branch `persistent-m2b`,
+with the protocol in section 10.3.1 of this document at commit 4f92ecfbe2 of PR
+#4323. It adapts `CkChannel`'s protocol (Appendix A.4.9): before an owner leaves, the runtime closes
+each of its origin objects, which from then on stages its transfers to the owner, detaches and replies
+with its counts; the owner migrates once those have landed, and the access update of 10.3 ends the
+staging. It costs three messages per origin object and one per staged transfer; the owner's wait for
+replies measured 20-109 us on Anvil and 28-148 us on Delta for 1 to 16 origin processes.
+
+Zero-copy posts need no message mode: since #4467 every migration, under `+LBAsync` and `migrateMe`
+too, waits for the post transfers in flight to the element (13), and ordinary messages remain the
+fallback for a program that does not post. Until the cloud spiral, an element with live regions,
+counters or attachments tears down before such a migration (10.5).
 
 ### 10.5 What remains with the application
 
@@ -1562,13 +1613,12 @@ The design automates the common case first and gives the rarer ones a rule, with
 runtime can see a breach, before any automation (Q70). What the application handles:
 - **any migration outside a load-balancing step joined with a blocking `AtSync`**: destroy the element's
   regions and counters, wait for the destroy callbacks of those whose targets it holds (their owners'
-  destroys end its attachments, 10.2), migrate, and set up again. A migration that the system starts
-  outside such a load-balancing step (evacuation, an asynchronous balancer) could ask the element to tear down and
-  migrate it after its callback (not built);
+  destroys end its attachments, 10.2), migrate, and set up again, until the cloud spiral's message
+  mode serves these migrations (10.4);
 - **group branch and chare origins**: they are not stopped by an owner's load-balancing step, so the
   program keeps them from using the owner's targets, or has them check `ready()` (10.3); their teardown
   is the program's to order;
-- **a rescale, a change of partners, a restart** (10.3, "Other events"). A helper for a change of
+- **a rescale (until the cloud spiral), a change of partners, a restart** (10.3, "Other events"). A helper for a change of
   partners comes after one or two applications have done it by hand. Proposed for the remaining cases:
   a generation number per object that increases whenever its targets become invalid, by which the
   runtime tells the application which objects must run setup again.
@@ -1600,7 +1650,9 @@ Production builds check only what is free:
   integers that only the owner touches, and a premature *re-arm* would push the counter's one message
   while it is still queued, which corrupts the owner's queue;
 - within a process, a *put* through a target whose counter has been destroyed aborts: the generation
-  is on the line the *decrement* writes next.
+  is on the line the *decrement* writes next;
+- a device region's memory, at its creation: memory of another device, of the wrong kind, or managed
+  memory aborts (8.6).
 
 Error-checking builds add the following:
 - **Count check.** Abort when a *decrement* finds `old < k` (4.2). It catches a *put* that arrives after its
@@ -1620,6 +1672,8 @@ Error-checking builds add the following:
     armed rounds continue, so the check is weaker for it (it can run ahead undetected) but never wrong.
 - **Ready check.** In Charm++, a transfer through a target that is not ready (10.3) aborts, naming the
   origin and the owner.
+- **Host transfers given device memory.** The source of a host *put* or the destination of a host *get*
+  in device memory aborts (Q65, 8.6).
 - **Not caught by either check:** a *put* that lands after an automatic *re-arm* while the owner still uses
   the data. That is why *re-arm* is explicit by default (4.2).
 - **Attach checks**, at a target's first use.
@@ -1856,31 +1910,54 @@ or are removed; as they stand they do not compile.
 |---|---|
 | plain send, marshalled params | unchanged |
 | `nocopy`, `nocopydevice` | unchanged (the Send API, 12.1). The users in charm: AMPI sends every contiguous message of 100 KiB or more (`AMPI_RDMA_THRESHOLD_DEFAULT`, ampiimpl.h) through `genericRdma(nocopy ...)` (ampi.ci:56, ampi.C:3459-3461), so every AMPI program with large messages uses it; the device half of a migration uses `nocopydevice` (cklocation.ci:25). None of the surveyed applications (section 17) uses either. |
-| `nocopypost` | kept, for receivers that can choose a buffer only after seeing the message, or that can take the data only later (the buffer is in use, or memory is short). Since #4285 (merged 2026-11-18) the runtime registers the posted buffer for each message and releases it after, so `deregMode` has no effect there; one registration kept across messages is a region. Tickets are proposed below. |
-| direct API (`CkNcpyBuffer` get/put) | region + `CkPut`/`CkGet` with N = 1 counters; kept as a thin compatibility layer |
+| `nocopypost` | kept, point to point only (Q78), for receivers that can choose a buffer only after seeing the message, or that can take the data only later (the buffer is in use, or memory is short). Since #4285 (merged 2026-11-18) the runtime registers the posted buffer for each message and releases it after, so `deregMode` has no effect there, and the registration modes become hints (Q78); one registration kept across messages is a region. Rules below. |
+| direct API (`CkNcpyBuffer` get/put) | kept as it is (Q77): a thin layer over reconverse's get and put for programs that manage their own handles, under a rule the manual states: neither object migrates while a handle that names its memory is outstanding. Not reimplemented over regions; regions serve repeated transfers |
 | `CkDevicePersistent` | removed by #4312, with no compatibility layer; `CkChannel` replaces it, and CkDyn's persistent device buffers run on the channels' transport |
 | reconverse persistent | removed; NAMD moves to the persistent family (12.3) |
 | CkDirect (removed 2018) | region + `CkPut` + N = 1 counter |
 | `+ipc`, `+gpushm` | transport choices made by the runtime; options stay for tuning |
-| `CkChannel` (#4312, device memory) | kept, with no change for its users; moved onto code shared with regions in phase 4, and rebuilt on a device region, a counter and a release credit in phase 6; see below |
+| `CkChannel` (#4312, device memory) | kept, with no change for its users; moved onto code shared with regions (M4) and rebuilt on a device region, a counter and a release credit, after both spirals (Q75); see below |
 
-G5 holds only after phase 8. Until then the API surface grows: the persistent family is added,
-while `nocopypost` and the direct API remain. The intended deprecation order is:
-1. the reconverse persistent API, removed once NAMD moves (phase 8);
-2. the direct API, deprecated once its compatibility layer over regions passes its tests, and removed a
-   release later.
+G5 holds after phase 8, which removes the reconverse persistent API once NAMD moves. The persistent
+family is added beside the zero-copy APIs (send, post and direct), each kept for what the others do
+not do (Q77, and the commperf report ZC-POST-UTILITY.md, not in this
+repository): regions for repeated transfers, in every context; the direct API for one-off transfers
+between objects that do not migrate while a handle is outstanding; post for a one-off transfer into a
+buffer the receiver chooses after seeing the message; post is the one-off zero-copy form that is
+safe under migration (below). Converting CkIO from post to the direct API is planned as evidence of how thin the
+direct path is.
 
-**The Post API.** It stays a message API, outside the persistent family; this design changes it only
-where the two meet. Its rules were reviewed separately (the commperf study ZC-POST-REVIEW.md, not in
-this repository) and decided as Z1-Z15 and Q55-Q58 (Appendix E), carried by two pull requests that
-build on charm#4448: tags keyed by the receiving object, with an abort when there is none (Z4, closing
-#4304's collisions between chares on one PE); a warning for a post that waits too long (Z5); a matched
-get in flight holds its element's migration, as a transfer does at a load-balancing step (Q57), and a
-pending match travels with a migrating element (Q55); post broadcasts for arrays and groups removed
-(Z3) and the node-level calls deprecated (Z6). Tickets in place of tags for posting later remain a
-proposal (open question 11): `CkMatchBuffer(post, i)` would return a ticket that `CkPostBuffer(buf,
-size, ticket)` takes, and tags from `CkNewPostTag()` would remain for posting before the data arrives
-(CkIO's pattern).
+**The Post API.** It stays a message API, outside the persistent family, and is point to point. Its
+rules were reviewed separately (the commperf studies ZC-POST-REVIEW.md and ZC-POST-UTILITY.md, not in
+this repository) and are described for implementers in doc/internals/zerocopy-post.md. As merged
+(charm#4467, 2026-12-12; #4469 fixed defects of the post broadcasts that Q78 then removes):
+- tags are keyed by the receiving object, with an abort when there is none (Z4, closing #4304's
+  collisions between chares on one PE); a post that waits too long prints a warning (Z5);
+- every migration of an element, by a balancer (`+LBAsync` included) or by `migrateMe`, waits for the
+  post transfers to it in flight (Q57); a message whose match waits for its buffer travels with the
+  element, and the element's re-post in `ckJustMigrated` matches it (Q55); a buffer posted in
+  `ckAboutToMigrate` that meets a waiting match aborts at the pack (Q72);
+- a message with several `nocopypost` buffers: an element does not call `AtSync` or `migrateMe` while
+  some of the message's buffers are posted and others not, and between `AtSync` and `ResumeFromSync`
+  it posts all of them or none; a message held this way gets a warning that names the rule (Q74);
+- a disk checkpoint waits for waiting and in-flight post messages (Z14); destroying an element or a
+  chare with a transfer in flight aborts (Q58).
+
+Under review (#4471): a `[threaded]` entry method with a `nocopypost` parameter runs its post entry
+method inline and only the regular one in a thread, point to point only; a broadcast to such an
+entry method aborts at the sender (Q76). Decided for the next pull request (Q78): post broadcasts to
+arrays, groups and nodegroups are removed (charmxi reports an error on the broadcast proxy, and the
+code goes to an archive branch); a `nocopy` or `nocopypost` call through a section proxy aborts (#4445);
+the registration modes become hints; the manual presents the reference form (the post entry method
+assigns its pointer parameter, `char *&d`) first, with tags for posting later; the posted size is
+passed to the regular entry method; and device post transfers take the migration hold as host ones do
+(#4459). Whether the node-level calls `CkMatchNodeBuffer` and `CkPostNodeBuffer` stay is open (N3): a
+nodegroup cannot otherwise post later, since its entry methods run on any PE of the node; one option
+keeps the capability in `CkMatchBuffer` and `CkPostBuffer`, keyed by nodegroup and tag, and makes the
+node-level calls deprecated aliases. Large broadcasts are the subject of the commperf report
+BCAST-UTILITY.md (not in this repository): a get-based tree broadcast in Converse, not a post
+broadcast, serves them. Nothing further is added to the tag forms (Q78), so the earlier proposal of
+tickets in place of tags (open question 11) is dropped.
 
 **The device channels** (Appendix A) merged first, as `CkChannel` (#4312, 2026-11-25), with this
 design's names: `CkChannel`, `CkPut` with `CkPutOpts`, `CkMem`, `attach()` and `destroy(cb)`. They have a
@@ -1890,7 +1967,8 @@ family removes as well. Two transports for device put and notify would undo G5, 
 rebuilt on a device region, a counter and a release credit, with no change for its users. That waits
 for phase 6: Converse regions hold host memory only until then, and a channel's event carries each
 *put*'s length and tag, which a counter's *firing* does not (lengths need variable-size pieces, 4.6, and
-a tag needs another word). Phase 4 will move `CkChannel` onto the code it shares with regions, and leave
+a tag needs another word). Milestone M4, after both spirals (Q75), moves `CkChannel` onto the code it
+shares with regions, as an experimental feature with restrictions as needed, and leaves
 its public API, transport and protocol messages as they are:
 - its migration hold, compiled in every build (today only in CUDA and HIP builds);
 - a per-object record that lists an element's channels, in place of the scans of every channel on the
@@ -1903,7 +1981,7 @@ What carries over to the family:
   jacobi3d `-k`, the channel benchmark) keep working.
 - **The release credit**, as readiness pattern 3 (4.9).
 - **The migration hold and the access update with epochs** (10.3); its full migration protocol, adapted,
-  is the later option M2b (10.4).
+  is M2b, the candidate for zero-copy regions in the cloud spiral (10.4).
 - **Its mechanisms**, already part of this design:
   - the cross-host verb chosen per machine (8.2);
   - same-host device *puts* batched with one completion flag (8.2);
@@ -1914,7 +1992,6 @@ What carries over to the family:
   - its IPC mapping table, which becomes *attach* for device regions;
   - its read path, which becomes announce-then-read (8.2).
 
-The rebuild is ours to write and Aditya's to review.
 
 ## 14. Tests and measurements
 
@@ -2011,32 +2088,33 @@ Each phase is a PR with tests; measurements gate the next phase.
    - **M2a (charm#4437, merged 2026-12-09):** migration of owners and origins at load-balancing steps
      joined with a blocking `AtSync` (10.3), the automatic synchronized resume (Q34), and the drop of a
      queued action whose counter was destroyed (Q25).
-   - **Holds (charm#4448, under review):** work in progress delays a migration instead of aborting it
-     (Q53), the owner's count check (Q54), partly filled rounds that migrate (Q62), `ready()` and
+   - **Holds (charm#4448, merged 2026-12-11):** work in progress delays a migration instead of aborting
+     it (Q53), the owner's count check (Q54), partly filled rounds that migrate (Q62), `ready()` and
      `whenReady()` (Q60, Q68), and the rules of Q63 and Q67 (10.3).
-   - **Hooks (charm#4454, under review):** the runtime notifies an array's listeners outside
+   - **Hooks (charm#4454, merged 2026-12-10):** the runtime notifies an array's listeners outside
      `ckAboutToMigrate` and `ckJustMigrated`, in the arrival order of Q69.
    - **M3 (charm#4444, merged 2026-12-10):** the regions version of commbench `halo3d` and `transpose`,
      measured on Anvil and Delta.
-   - **M4 (charm):** `CkChannel` on the shared code (13).
-   - Migration at any time (M2b) is a later option, not a milestone of phase 4 (10.4).
+   - **M4 (charm):** `CkChannel` on the shared code (13), after both spirals (Q75).
+   - Migration at any time and rescale are the cloud spiral's (10.4), after phase 6's G2-G4.
 5. **strided layouts** (both sides), staging slots, scatter on the owner PE, per-block *puts*; commbench
    `halo3d` with all faces. Gated on `halo3d` beating messages with the raised eager limit (7.3).
-6. **device memory** (milestones G0-G8 of the phase 6 plan; G1 is built locally, 8.6) after the three
+6. **device memory** (milestones G0-G8 of the phase 6 plan; G1 merged as reconverse#378, 8.6) after the three
    checks of 8.5, and after finding out whether the slow GPUDirect write on A100 and A40 nodes is a node
-   configuration problem (8.2). `CkChannel`'s device paths become
-   the family's, and its transport and protocol messages are replaced by a device region, a counter and
-   a release credit (13); the cross-host write with a signal is added beside its read. The *firing* through
+   configuration problem (8.2). G2-G4 (device transfers between processes and hosts) complete the
+   supercomputer spiral. Later, after both spirals (Q75), `CkChannel`'s device paths become the
+   family's, and its transport and protocol messages are replaced by a device region, a counter and a
+   release credit (13); the cross-host write with a signal is added beside its read. The *firing* through
    a stream wait (open question 16) and graphs (open question 17) are explored here.
 7. **messages:** eager default change (after the many-to-one and rate tests); per-pair rings only if a
    gap remains (12.2).
-8. **NAMD's PME on the persistent family, then remove the reconverse persistent API;** compatibility
-   layers for the direct API and documentation.
+8. **NAMD's PME on the persistent family, then remove the reconverse persistent API,** and documentation.
+   The direct API stays (13, Q77).
 
 ## 16. Open questions
 
-The questions keep their numbers, which other documents cite. Questions 4, 5, 6, 13, 14 and 15 are
-answered; their answers are in the decisions log (Appendix E, OQ4-OQ15).
+The questions keep their numbers, which other documents cite. Questions 4, 5, 6, 11, 13, 14 and 15
+are answered; their answers are in the decisions log (Appendix E, OQ4-OQ15).
 
 - **1.** Counter table: at most 65536 counters per PE (5.1, 5.5). Is that enough for NAMD-scale pencil
    decompositions?
@@ -2052,8 +2130,6 @@ answered; their answers are in the decisions log (Appendix E, OQ4-OQ15).
 - **10.** Lend for update (12.4, postponed to a later pull request): which applications would use it? Candidates are recursive divide and conquer
     (quicksort, its motivating case), a helper that updates a block for its owner, and offload to another
     PE of the same process.
-- **11.** Post API tickets (13): replace tags for posting later, and keep tags, from a per-PE allocator, only for
-    posting before the data arrives? The current calls would stay for existing code.
 - **12.** Strided *gets* across hosts (7.4): per-block reads above a threshold and an owner-side gather below
     it, or none until an application needs them?
 - **16.** A *firing* that starts GPU work without a host launch (8.2; phase 6). Today the action runs on the
@@ -2213,7 +2289,7 @@ Three observations:
   cheap (section 10).
 - **Migration decides adoption, not just static patterns**. Enzo-E uses `migrateMe`, and SpECTRE,
   Enzo-E and Quinoa change partners at AMR. Their objects migrate with live regions only at
-  load-balancing steps, and `migrateMe` requires a teardown first (10.3; M2b, 10.4, would lift that);
+  load-balancing steps, and `migrateMe` requires a teardown first until the cloud spiral (10.3, 10.4);
   the measured cost S of a migration, and the cost of a change of partners, decide whether these codes
   gain from the persistent family. A pattern like NAMD's, with fixed partners, does not test this.
 
@@ -2221,7 +2297,7 @@ Three observations:
 
 The text below is meant for the Charm++ manual, as a section "Choosing how to communicate".
 - The advice on today's calls is in the manual PR #4287 (section "Choosing How to Communicate").
-- The advice on regions and counters goes in with phase 4 (section 15).
+- The advice on regions and counters went in with phase 4 (section 15).
 - The numbers are one-way latencies between two nodes, one process each, measured on two networks:
   Anvil (HDR100 InfiniBand, 2026-11-15) and Delta (Slingshot-11, 2026-11-16, job 24046124). They apply to
   today's default eager limit of 8 KiB. When the limit is raised (12.2), the thresholds of the first three
@@ -2234,9 +2310,9 @@ The text below is meant for the Charm++ manual, as a section "Choosing how to co
 | Data up to the eager limit (8 KiB today), or sent once, or with changing partners | **marshalled parameters** (plain entry methods) | At 8 B: 3.0 us one way on Anvil, 3.8 us on Delta, and 0.5 us within a process (a pointer is passed, no copy). It is also the right choice for pointer-based or variable data, through PUP. Above the eager limit a plain send pays the network layer's rendezvous: at 16 KiB, 9.9 us on Anvil and 17.6 us on Delta. |
 | You want to keep, modify or forward the received data without copying it | **a message** (`CMessage_` class) | You own a received message: keep it, write into it, re-send it, or free it. Marshalled parameters are owned by the runtime (below). |
 | A large array, well above the eager limit; or memory pressure; or a buffer you leave untouched anyway until told (you wait for a reply, output data, read-only fields, a large broadcast) | **Zero Copy Entry Method Send API** (`nocopy` parameter, `CkSendBuffer(ptr, callback)`); it works like `MPI_Isend`, with the callback in place of `MPI_Wait` | It saves the sender's copy into a message, at the cost of a callback and a round trip. At 16 MiB on Anvil it took about 1.47 ms, against 2.0-5.5 ms for the same array as a marshalled parameter, which allocates and fills a 16 MiB message every time. While the data is in flight it exists once on the sender, not twice. Below the eager limit it is 3-4 times slower than a plain send (8 B: 10.2 against 3.4 us on Anvil, 13.4 against 3.8 us on Delta). Above it, it is 0.84-0.96x a plain send on Delta (16 KiB to 1 MiB), where rendezvous is costly, and 1.06-1.22x on Anvil. Within one process it copies once where a plain send passes a pointer. |
-| The receiver can choose where the data goes only after seeing the message (its size or destination depends on the content), or can take the data only later (the buffer is in use, or memory is short) | **Zero Copy Entry Method Post API** (`nocopypost`, `CkMatchBuffer` in the post entry method, `CkPostBuffer` then or later) | The data lands in the receiver's buffer, at the cost of a round trip for the metadata. It costs about what the Send API costs. Until the receiver posts, the data waits at the sender, whose buffer stays in use. Choose tags no other chare on the PE can use (13). |
-| Data that must start and end in your own buffers, repeated with the same partners | today: **Zero Copy Direct API** put or get (`CkNcpyBuffer`), with the handles exchanged once; after phase 4: **a region with a callback** (`CkRegion(buf, bytes, cb)`) for one sender, **a region with pieces and a counter** for several | Against messages plus your own copies, a put is faster from 16 KiB on Delta (1.45x at 16 KiB, 2.31x at 1 MiB, 3.46x at 16 MiB) and from 64 KiB on Anvil (1.33x, 1.69x at 1 MiB, 2.30x at 16 MiB). At 4 KiB and below, plain messages still win (8 B: put 7.4 against 3.8 us on Delta); put with signal (phase 1) removes the acknowledgement behind that. Get and put cost about the same: a get is 2-6% faster on Delta from 4 KiB to 256 KiB, and a put is up to 7% faster on Anvil. |
-| Many senders filling one buffer, with one action when all have arrived (halo faces, FFT transposes) | after phase 4: **one counter with N contributions** (put and decrement); today: messages, counted by hand | One scheduler entry for the whole round instead of one per message, and no copies. Every application surveyed in section 17 counts arrivals by hand today. |
+| The receiver can choose where the data goes only after seeing the message (its size or destination depends on the content), or can take the data only later (the buffer is in use, or memory is short) | **Zero Copy Entry Method Post API** (`nocopypost`, `CkMatchBuffer` in the post entry method, `CkPostBuffer` then or later) | Point to point only. The data lands in the receiver's buffer, at the cost of a round trip for the metadata. It costs about what the Send API costs, and saves the receiver's copy only above the eager limit and between processes. Until the receiver posts, the data waits at the sender, whose buffer stays in use. The simplest form assigns the buffer to the post entry method's reference parameter (`char *&d`); tags, which belong to the receiving object, are for posting later. A migration waits for the receiver's transfers in flight (13). |
+| Data that must start and end in your own buffers, repeated with the same partners | **a region with a callback** (`CkRegion(buf, bytes, cb)`) for one sender, **a region with pieces and a counter** for several; the **Zero Copy Direct API** put or get (`CkNcpyBuffer`) if you manage the handles yourself and neither object migrates while a handle is outstanding (13) | Against messages plus your own copies, a put is faster from 16 KiB on Delta (1.45x at 16 KiB, 2.31x at 1 MiB, 3.46x at 16 MiB) and from 64 KiB on Anvil (1.33x, 1.69x at 1 MiB, 2.30x at 16 MiB). At 4 KiB and below, plain messages still win (8 B: put 7.4 against 3.8 us on Delta); put with signal (phase 1) removes the acknowledgement behind that. Get and put cost about the same: a get is 2-6% faster on Delta from 4 KiB to 256 KiB, and a put is up to 7% faster on Anvil. |
+| Many senders filling one buffer, with one action when all have arrived (halo faces, FFT transposes) | **one counter with N contributions** (put and decrement), instead of messages counted by hand | One scheduler entry for the whole round instead of one per message, and no copies. Every application surveyed in section 17 counts arrivals by hand today. |
 | GPU buffers, one transfer | **`nocopydevice`** (`CkDeviceBuffer`) | Device-to-device without staging through the host where the hardware allows it. |
 | GPU buffers, repeated with the same partners | today: **`CkChannel`**, one sender per buffer, with a release credit; after phase 6, for several senders: **a device region and a counter** | The buffer is exported once, and neither side exchanges anything again after a migration. On the branch they came from (Appendix A), the channels measured 3-10 us less per message than `nocopydevice`. |
 
@@ -3618,6 +3694,8 @@ so.
 - **detach request**: the owner's Converse message asking an origin process to *detach*: sent by a
   destroy with `CMI_DESTROY_DETACH_ALL`, and in answer to a registration for a destroyed region (3.2,
   10.1).
+- **direct API**: the Zero Copy Direct API, `CkNcpyBuffer` get and put between handles the program
+  exchanges itself; kept for objects that do not migrate while a handle is outstanding (13).
 - **DONE**: `CkChannel`'s message from the owner to the origin saying that the owner has read an
   announced or staged *put*, so its source or staging buffer is free (A.1, A.4.8;
   ckdevicechannel.C `onPulled`).
@@ -3657,12 +3735,12 @@ so.
 - **migration hold**: a count of work in flight on an element's location record; while it is above 0
   the element does not migrate, and the deferred migration starts when it returns to 0. `CkChannel`
   raises it per *put*; regions raise it when the balancer orders a migration and work is in progress
-  (10.3).
+  (10.3); a zero-copy post transfer raises it from its start to its completion (13).
 - **nocopy**: an entry-method parameter attribute about the sender's buffer. The runtime reads the
   array in place and runs the sender's callback when the buffer may be modified again: the Zero
   Copy Entry Method Send API (12.1).
-- **nocopypost**: the Zero Copy Entry Method Post API, in which the receiver supplies the buffer
-  with `CkPostBuffer`, then or later (13).
+- **nocopypost**: the Zero Copy Entry Method Post API, point to point, in which the receiver supplies
+  the buffer in its post entry method or with `CkPostBuffer`, then or later (13).
 - **nokeep**: an entry-method attribute about the receiver. The method does not own its message,
   which the runtime frees when the method returns. Every entry method with marshalled parameters is
   `nokeep`, except threaded, inbox and coroutine entries (12.1).
@@ -3715,6 +3793,8 @@ so.
 - ***signal***: two meanings. `CkSignal` and `CmiSignal` make a contribution with no data (3.2, 4.9,
   pattern 3). The signal of a put with signal is the 16-bit value it carries, the counter's index
   (5.5).
+- **spiral**: one pass of the work that completes a set of capabilities in a minimal form; the
+  supercomputer spiral comes first, the cloud spiral second (10.4).
 - **source**: the buffer that data are read from: the origin's buffer for a *put*, the owner's piece
   for a *get* (3.1).
 - **staged put**: in `CkChannel`, a *put* made while its owner migrates: the origin copies the source
@@ -3736,8 +3816,8 @@ so.
 
 ## Appendix E. Decisions log
 
-One line per decision that shaped the current design: an id (Q and Z numbers are those of the commperf
-project's question list, D numbers are this log's own, OQ numbers the open questions of section 16 that
+One line per decision that shaped the current design: an id (Q, Z and N numbers are those of the
+commperf project's question list, D numbers are this log's own, OQ numbers the open questions of section 16 that
 are answered), the date, the decision, the reason in one sentence, and the pull request that carries it.
 
 | id | date | decision | reason | PR |
@@ -3754,13 +3834,13 @@ are answered), the date, the decision, the reason in one sentence, and the pull 
 | D9 | 2026-11-28 | Once a counter's destroy is called its handler runs no action; destroy rules wait for the last action to have started (4.2) | otherwise whether the action ran would depend on a race with the destroy | reconverse#343 |
 | D10 | 2026-11-30, 12-01 | The owner makes each target for one origin object, which alone may use it; no attach call in Charm++ (3.3) | the owner then knows its origin objects, and teardown and migration address them, not processes | #4391 |
 | OQ15 | 2026-12-01 | The Charm++ runtime makes teardown's round trip: detach to each origin object, reply with its counts (10.2) | registrations can still be on their way, so only the owner object knows every origin | #4391 |
-| D11 | 2026-11-30 | `CkChannel` is kept for its users and rebuilt on a device region, a counter and a release credit in phase 6 (13) | two transports for device put and notify would undo G5 | #4312 |
+| D11 | 2026-11-30 | `CkChannel` is kept for its users and rebuilt on a device region, a counter and a release credit, after both spirals (13, Q75) | two transports for device put and notify would undo G5 | #4312 |
 | Q27 | 2026-12-04 | Dead contents of an alloc region are left out of a migration only with `CkRegion::SkipDeadContents` (10.3) | a region the owner writes itself breaks the rule's assumption | #4437 |
 | OQ13 | 2026-12-08 | Deleting a single array element that holds targets of live regions or counters aborts; destroying the whole array detaches them (10.2) | an origin element is then never deleted while it holds attachments | #4437 |
 | Q25 | 2026-12-08 | A queued action for an object on the owner's PE is dropped at delivery if its counter was destroyed (4.2) | one local check removes an action that would read freed memory | #4437 |
 | OQ5, D12 | 2026-12-08 | Elements with regions, counters or attachments migrate only in a load-balancing step joined with a blocking `AtSync` (M2a); migration at any time (M2b) is a later option (10.4) | a migration the system starts can ask the element to tear down first, so M2b adds little now | #4437 |
 | Q34 | 2026-12-08 | The synchronized resume of a load-balancing step is chosen automatically, from one bit per PE in the balancer's gathered data (10.3, step 5) | every origin must hold the owner's new access before any `ResumeFromSync`, and other steps should not pay | #4437 |
-| Q35, OQ6 | 2026-12-08 | A rescale makes every target stale; the first deliverable requires a teardown before it (10.3) | PE and process numbers change at a rescale | (rescale work) |
+| Q35, OQ6 | 2026-12-08 | A rescale makes every target stale; the supercomputer spiral requires a teardown before it, and the cloud spiral's message mode serves it (10.3, 10.4, Q75) | PE and process numbers change at a rescale | (rescale work) |
 | Q36, Q41 | 2026-12-08 | No destroy, and no deletion of the owner element alone, between its arrival at the new PE and its `ResumeFromSync` (10.3) | an origin may not have the new access yet | #4437 |
 | Q37 | 2026-12-08 | Targets and access updates keep the owner's epoch (10.3, step 4) | copies of a target that were not refreshed must be told apart | #4437 |
 | Q38 | 2026-12-08 | Every element of the location record joins the load-balancing step; the abort names a partner that did not (10.3) | bound elements migrate together | #4437 |
@@ -3777,4 +3857,12 @@ are answered), the date, the decision, the reason in one sentence, and the pull 
 | Q70 | 2026-12-10 | Keep the automation; rule out complicating cases with simpler rules first, automate them in later rounds (10.5) | the common case is almost done, and rare cases cost more than they return now | #4323 |
 | P1, P2, P12 | 2026-12-10 | Device operations table in reconverse filled from HAPI, plus native and mock tables; device copies on the producer's stream; managed memory refused for device regions (8.6) | one completion detector, CI without a GPU, and the stream `CkChannel` measured | reconverse (G1) |
 | Q64-Q66 | 2026-12-10 | `CmiDeviceOps` has an optional `poll`, and `pointerDevice` reports `CMI_DEVICE_MANAGED`; the device-pointer check for host *puts* only in error-checking builds; G1 documents the current-device event, G2 adds per-device events (8.6) | defaults Kale accepted for G1 | reconverse (G1) |
-| Z1-Z15, Q55-Q58 | 2026-12-09, 12-10 | Zero-copy post API rules (13) | see section 13 | PR B, PR C |
+| Z1-Z15, Q55-Q58 | 2026-12-09, 12-10 | Zero-copy post API rules (13); Z3 (drop array and group post broadcasts) is widened by Q78, and Z6 (deprecate the node-level calls) is reopened as N3 | see section 13 and doc/internals/zerocopy-post.md | #4467, #4469; Q78's pull request |
+| Q71 | 2026-12-11 | One completion event per batch of device copies; it also covers work queued later on the stream, so overlap uses a copies-only stream, and the stream lives until the next scheduler iteration (8.6) | one event per batch keeps completions cheap; documenting its effect on later stream work costs less than recording an event per copy | reconverse#378 |
+| Q72 | 2026-12-11 | A buffer posted in `ckAboutToMigrate` that meets a waiting match aborts at the pack (13) | no reasonable program posts there; the manual says to post in `ckJustMigrated` | #4467 |
+| Q73 | 2026-12-11 | Device post transfers that take no migration hold, and a bound-array crash after the other bound array is destroyed, filed as issues (#4459, #4460) | outside the post rules' pull request; #4459 is fixed by Q78 | (issues) |
+| Q74 | 2026-12-11 | A message with several `nocopypost` buffers: no `AtSync` or `migrateMe` with some buffers posted and others not; between `AtSync` and `ResumeFromSync` post all or none; a warning names the rule (13) | a message whose transfer has started holds the migration until all its buffers are filled, so a buffer held back until after the migration would never be posted | #4467 |
+| Q75 | 2026-12-11, 12-12 | Two spirals: the supercomputer spiral (blocking `AtSync` with a chosen balancer, disk checkpoint) first; the cloud spiral (rescale, `+LBAsync`, `migrateMe`) second, with message-mode regions and counters chosen per run and tested in both modes; refined 12-12: zero-copy regions under asynchronous migration stay a goal, the message mode is the fallback (10.4) | finish one set of capabilities before the next; clouds also offer RDMA-class networks, so elastic does not mean slow | #4323 |
+| Q76 | 2026-12-12 | A `[threaded]` entry method with `nocopypost` is supported point to point only; a broadcast to it aborts at the sender (13) | the broadcast case needed extra re-posting machinery and has no user | #4471 |
+| Q77 | 2026-12-12 | Regions for repeated transfers everywhere; the direct API kept as a thin layer for objects that do not migrate while a handle is outstanding, not rebuilt over regions; post kept in its point-to-point form, deprecation less likely (13); reverses the earlier plan to deprecate the direct API | post is the migration-safe one-off get, of value also in RDMA-capable clouds (ZC-POST-UTILITY.md) | Q78's pull request (manual) |
+| Q78, OQ11 | 2026-12-12 | Post narrowed: no post broadcasts to arrays, groups or nodegroups; registration modes as hints; the reference form first in the manual and nothing added to the tag forms, so no tickets; the posted size passed to the regular entry method; a section-proxy abort; device post transfers take the migration hold (13). The node-level calls are left for a later decision (N3) | the broadcasts carried most of the defects and have no user outside tests (BCAST-UTILITY.md); post is point to point | next post pull request |
