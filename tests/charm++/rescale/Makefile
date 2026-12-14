@@ -180,7 +180,7 @@ LB_POSTPONED = Charm++> Warning: rescale request 1 postponed at LB step [0-9]* (
 LB_KBOUND = $(LB_REFUSED)postponed at 3 load balancing steps (+rescale_max_postponements 3)
 LB_INLINE = lbrescale: request 2 made inside the reply to request 1
 LB_ORDERRETRY = lbrescale: CkRescaleOrderPoint during request 1's rescale point: postponed once, then carried out
-LB_ASYNC = Warning: rescale request 1 postponed at LB step 0 (1 of 10): [0-9]* elements that joined with AtSync(0)
+LB_ASYNC = Warning: rescale request 1 postponed at LB step 0 (1 of 4): [0-9]* elements that joined with AtSync(0)
 LB_NOT_STARTUP = CkRescaleRequest: called before Charm++ startup finished.*\[combo P23\]
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
 
@@ -254,8 +254,8 @@ ifneq ($(RUN_PROCS),)
 	$(call lbpasses,2,$(LB) -orderretry,$(LB_PASSED),$(LB_ORDERRETRY))
 	$(call lbpasses,2,$(LB) -oneatsync,$(LB_PASSED),$(LB_DEFAULT))
 	$(call lbpasses,3,$(LB) -oneatsync,$(LB_PASSED),$(LB_DEFAULT))
-	$(call lbpasses,2,$(LB) -asyncjoin,$(LB_PASSED),$(LB_ASYNC))
-	$(call lbpasses,3,$(LB) -asyncjoin,$(LB_PASSED),$(LB_ASYNC))
+	$(call lbpasses,2,$(LB) -asyncjoin +rescale_max_postponements 4,$(LB_PASSED),$(LB_ASYNC))
+	$(call lbpasses,3,$(LB) -asyncjoin +rescale_max_postponements 4,$(LB_PASSED),$(LB_ASYNC))
 	$(call lbpasses,3,$(LB) -withhold +LBPeerDecision +LBScatterThreshold 1 +LBForceBatches 2 +LBCentPE 1,$(LB_PASSED),$(LB_WITHHOLD))
 	$(call lbpasses,3,$(LB) -withhold +LBPeerDecision +LBScatterThreshold 2,$(LB_PASSED),$(LB_WITHHOLD))
 	$(call lbpasses,2,$(LB) +LBGreedyRefineTolerance 0,$(LB_PASSED),$(LB_DEFAULT))

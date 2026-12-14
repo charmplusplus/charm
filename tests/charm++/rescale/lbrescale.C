@@ -76,7 +76,9 @@
  * -asyncjoin: the Cells join each step with ReadyMigrate(false) and
  * AtSync(0), and call ReadyMigrate(true) in ResumeFromSync, so a Cell the
  * balancer moves leaves after the step. Each request must be carried out or
- * refused for that cause; the run prints the postponements.
+ * refused for that cause; the run prints the postponements. Run it with
+ * +rescale_max_postponements below 8, so that a refusal comes before the
+ * 8-step limit.
  *
  * -orderretry: one request. A function registered with AddMigrationDoneFn on
  * PE 0 arms, at the step that carries the request, a Ccd callback on
