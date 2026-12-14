@@ -6,8 +6,12 @@
 //   group          a group broadcast to a nocopypost entry method;
 //   nodegroup      a nodegroup broadcast to a nocopypost entry method;
 //   group_pes      a group send to a list of PEs, to a nocopypost entry method;
+//   cmigroup       a group send to a CmiGroup, to a nocopypost entry method;
 //   section_post   an array section multicast to a nocopypost entry method;
 //   section_nocopy an array section multicast to a nocopy entry method;
+//   group_section_post, group_section_nocopy, nodegroup_section_post,
+//   nodegroup_section_nocopy  a group or nodegroup section multicast to a
+//                  nocopypost or a nocopy entry method;
 //   group_pes_nocopy  a group send to a list of PEs, to a nocopy entry method;
 //   cmigroup_nocopy   a group send to a CmiGroup, to a nocopy entry method.
 // The pass mode checks that the same entry methods still work through element
@@ -18,11 +22,13 @@
 
 // Covers: ParamList::size and the group PE-list and CmiGroup forms (the generated aborts),
 //   CkRdmaAsyncPostPreprocess, CkRdmaIssueRgets, CkRdmaPrepareBcastMsg
-// Rules: array, group, nodegroup, group_pes, section_post: a nocopypost entry method takes
-//   point-to-point messages only; section_nocopy: no nocopy through a section proxy;
+// Rules: array, group, nodegroup, group_pes, cmigroup, section_post, group_section_post,
+//   nodegroup_section_post: a nocopypost entry method takes point-to-point messages only;
+//   section_nocopy, group_section_nocopy, nodegroup_section_nocopy: no nocopy through a section
+//   proxy of an array, a group or a nodegroup;
 //   group_pes_nocopy, cmigroup_nocopy: no nocopy in a group send to a list of PEs or a CmiGroup;
 //   pass: element sends to nocopypost entry methods and a nocopy broadcast still work
-// From: the change that made the post API point to point (post broadcasts removed)
+// From: PR #4483 (the post API made point to point, post broadcasts removed)
 
 #include <cstring>
 #include <string>
@@ -71,12 +77,30 @@ class Main : public CBase_Main
     } else if (mode == "group_pes") {
       int pes[1] = {0};
       grp.recv(kSize, b, 1, pes);
+    } else if (mode == "cmigroup") {
+      int pes[1] = {0};
+      CmiGroup g = CmiEstablishGroup(1, pes);
+      grp.recv(kSize, b, g);
     } else if (mode == "section_post") {
       CProxySection_Arr sec = CProxySection_Arr::ckNew(arr.ckGetArrayID(), 0, nElems - 1, 1);
       sec.recv(kSize, b);
     } else if (mode == "section_nocopy") {
       CProxySection_Arr sec = CProxySection_Arr::ckNew(arr.ckGetArrayID(), 0, nElems - 1, 1);
       sec.recvNocopy(kSize, b);
+    } else if (mode == "group_section_post" || mode == "group_section_nocopy") {
+      int pes[1] = {0};
+      CProxySection_Grp sec(grp.ckGetGroupID(), pes, 1);
+      if (mode == "group_section_post")
+        sec.recv(kSize, b);
+      else
+        sec.recvNocopy(kSize, b);
+    } else if (mode == "nodegroup_section_post" || mode == "nodegroup_section_nocopy") {
+      int nodes[1] = {0};
+      CProxySection_NodeGrp sec(ng.ckGetGroupID(), nodes, 1);
+      if (mode == "nodegroup_section_post")
+        sec.recv(kSize, b);
+      else
+        sec.recvNocopy(kSize, b);
     } else if (mode == "group_pes_nocopy") {
       int pes[1] = {0};
       grp.recvNocopy(kSize, b, 1, pes);
@@ -138,7 +162,7 @@ class Grp : public CBase_Grp
     checkData(d, n, "Grp::recv");
     contribute(CkCallback(CkReductionTarget(Main, done), mainProxy));
   }
-  // Reached by no mode: its PE-list and CmiGroup forms abort at the sender.
+  // Reached by no mode: its PE-list, CmiGroup and section forms abort at the sender.
   void recvNocopy(int n, char *d) { CkAbort("Grp %d: recvNocopy ran\n", thisIndex); }
 };
 
@@ -155,6 +179,8 @@ class NodeGrp : public CBase_NodeGrp
     checkData(d, n, "NodeGrp::recv");
     contribute(CkCallback(CkReductionTarget(Main, done), mainProxy));
   }
+  // Reached by no mode: its section form aborts at the sender.
+  void recvNocopy(int n, char *d) { CkAbort("NodeGrp %d: recvNocopy ran\n", thisIndex); }
 };
 
 #include "zc_bcast_abort.def.h"
