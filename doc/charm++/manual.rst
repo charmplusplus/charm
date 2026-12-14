@@ -6490,9 +6490,9 @@ call inside the Post Entry Method.
 
 A post entry method can also post the buffer itself, without ``CkMatchBuffer`` and ``CkPostBuffer``, by setting the
 pointer parameter, which it receives by reference (``int *&arr``). In this inline form, the post entry method sets only
-the buffer pointer, and the posted buffer must hold the sender's size. The length parameter is not to be changed:
-changing it has no effect except on the size check, and the regular entry method still receives the sender's size. A
-buffer of a different capacity is stated only through the size argument of ``CkPostBuffer``.
+the buffer pointer, never the length parameter, and the posted buffer must hold the sender's size. A post entry method
+that changes the length parameter aborts the run. A larger buffer can be posted only through ``CkPostBuffer``, with
+its size stated explicitly.
 
 Tags belong to the object that receives the message: an array element, a group or nodegroup branch, or a
 chare. ``CkMatchBuffer`` names the object the message was delivered to, and ``CkPostBuffer`` the object that
@@ -10846,12 +10846,11 @@ where the data transfer will be enqueued (only used in the device memcpy and IPC
 As with the host-side Zero Copy API, the regular entry method is executed by the runtime
 system after the GPU buffer has arrived at the destination.
 
-The post entry method sets only the buffer pointer (and, optionally, the stream), and the posted buffer
-must hold the sender's size. The length parameter is not to be changed: changing it has no effect except
-on the size check, which aborts the run when the posted size, the length times the element size, is
-smaller than the source's. A device post has no ``CkPostBuffer``, so it cannot state a buffer of a
-different capacity: the transfer moves the sender's bytes, and the regular entry method receives the
-sender's size. A source of 2 GiB or more aborts the run.
+The post entry method sets only the buffer pointer (and, optionally, the stream), never the length
+parameter, and the posted buffer must hold the sender's size. A post entry method that changes the
+length parameter aborts the run. A device post has no ``CkPostBuffer``, so it cannot post a larger
+buffer: the transfer moves the sender's bytes, and the regular entry method receives the sender's
+size. A source of 2 GiB or more aborts the run.
 
 Registration of device buffers, and when a source buffer may be reused
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

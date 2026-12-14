@@ -78,19 +78,24 @@ the transfer mode once per walk). After the transfer `postTransferOp` rewrites
 only the operation's own descriptor, and in it only `ptr`, which the regular
 entry method reads.
 
-The size rule (charm#3989, Q82) is checked by `CkPostCheckSize`, for host posts
-in `postTransferOp` and for device (`nocopydevice`) posts in
-`CkRdmaDeviceIssueRgets` (ckrdmadevice.C). The posted size must be at least the
-source's: a smaller one aborts (`CkAbort` in every build; the message names the
-entry method, the operation index, the tag of a late post and both sizes). A
-larger one receives the source's bytes: the destination buffer is built with
-the source's size, so the memcpy, the RDMA get and the registration of the
-posted buffer cover only those bytes, and the rest of the posted buffer is left
-untouched. On the device path the copies (`hapiMemcpyAsync`), the RDMA get's
-buffer and `DeviceRdmaOp::size` use the source's size. The regular entry method
-gets the sender's length: the generated code unpacks it from the message again
-for that delivery (for an SDAG `when`, into a new closure), so a length the post
-entry method wrote is read only by the size check. Posted sizes pass through
+The size rules (charm#3989, Q82, Q83) are checked by `CkPostCheckSize`, for
+host posts in `postTransferOp` and for device (`nocopydevice`) posts in
+`CkRdmaDeviceIssueRgets` (ckrdmadevice.C); every violation is a `CkAbort` in
+every build. In the inline host form and the device form, the posted size is
+computed from the length parameter, the same expression the sender used, so
+it differs from the source's only if the post entry method wrote the length
+parameter: these forms set only the pointer, and a posted size that differs
+aborts with a message that names that rule, the entry method, the operation
+index and both sizes. A late post (`CkPostBuffer`, `CkPostNodeBuffer`) states
+its size explicitly and must be at least the source's: a smaller one aborts
+(the message also names the tag), and a larger one receives the source's
+bytes: the destination buffer is built with the source's size, so the memcpy,
+the RDMA get and the registration of the posted buffer cover only those bytes,
+and the rest of the posted buffer is left untouched. On the device path the
+copies (`hapiMemcpyAsync`), the RDMA get's buffer and `DeviceRdmaOp::size` use
+the source's size. The regular entry method gets the sender's length: the
+generated code unpacks it from the message again for that delivery (for an SDAG
+`when`, into a new closure). Posted sizes pass through
 `int`, so a source larger than `INT_MAX` aborts before the comparison ("posts of
 2 GiB or more are not supported"). CkDyn device posts keep their own rule,
 equal sizes (`zcCheckPostLen`, ckdyn.C).

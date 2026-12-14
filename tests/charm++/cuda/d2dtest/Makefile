@@ -71,17 +71,24 @@ $(TARGET)CUDA.o: $(TARGET).cu
 	$(HAPICC) $(GPU_FLAGS) -o $@ $(HAPI_FLAGS) $(HAPI_ARCH_FLAGS) $(HAPICC_INC) $(CHARM_INC) $<
 
 clean:
-	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-smaller.out
+	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-*.out
 
 # Two PEs in one process: the same-process (MEMCPY) path only. The IPC and
 # RDMA paths need more than one process and more than one physical node
 # respectively, which a bare `make test` cannot arrange -- see README.txt.
-SIZE_MSG = Zero-copy device post to RingGroup::recvSized: the buffer posted for operation 0 is 8184 bytes and the source is 8192 bytes; the posted size must be at least the source size
+# $(1): the posted bytes (the source is 1024 doubles, 8192 bytes)
+LENGTH_MSG = Zero-copy device post: the post entry method changed the length parameter of RingGroup::recvSized, operation 0: posted $(1) bytes, sent 8192; set only the pointer; a device post cannot post a larger buffer
+
+# $(1): a -p mode that must exit nonzero and print $(2)
+define expect_abort
+	@./$(TARGET) +pe 2 -p $(1) > abort-$(1).out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then cat abort-$(1).out; echo "d2dtest -p $(1): expected a nonzero exit"; exit 1; \
+	elif ! grep "$(2)" abort-$(1).out > /dev/null; then cat abort-$(1).out; echo "d2dtest -p $(1): abort message missing"; exit 1; \
+	else echo "d2dtest -p $(1) passed (exit $$rc)"; fi
+endef
 
 test: all
 	./$(TARGET) +pe 2
-	./$(TARGET) +pe 2 -p larger
-	@./$(TARGET) +pe 2 -p smaller > abort-smaller.out 2>&1; rc=$$?; \
-	if [ $$rc -eq 0 ]; then cat abort-smaller.out; echo "d2dtest -p smaller: expected a nonzero exit"; exit 1; \
-	elif ! grep "$(SIZE_MSG)" abort-smaller.out > /dev/null; then cat abort-smaller.out; echo "d2dtest -p smaller: abort message missing"; exit 1; \
-	else echo "d2dtest -p smaller passed (exit $$rc)"; fi
+	./$(TARGET) +pe 2 -p equal
+	$(call expect_abort,larger,$(call LENGTH_MSG,8704))
+	$(call expect_abort,smaller,$(call LENGTH_MSG,8184))

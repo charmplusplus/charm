@@ -39,8 +39,10 @@ DESTROY_MSG = ckDestroy of array [0-9]* element (0) .* while the transfer of a z
 CHARE_DESTROY_MSG = Deletion of chare .*(Victim) (ckDestroy or delete) while the transfer of a zero-copy post message
 ABOUT_MSG = started in ckAboutToMigrate, after the migration's wait for transfers in flight. Post buffers in ckJustMigrated
 NOOBJ_MSG = CkPostBuffer: called with no current object (tag 3)
-# $(1): the entry; $(2): the operation and, for a late post, its tag (the source is 1048576 bytes)
+# a late post: $(1): the entry; $(2): the operation and its tag (the source is 1048576 bytes)
 SIZE_MSG = Zero-copy post to PostSize::$(1): the buffer posted for operation $(2) is 1048575 bytes and the source is 1048576 bytes; the posted size must be at least the source size
+# an inline post that wrote its length: $(1): the entry; $(2): the operation; $(3): the posted bytes
+LENGTH_MSG = Zero-copy post: the post entry method changed the length parameter of PostSize::$(1), operation $(2): posted $(3) bytes, sent 1048576; set only the pointer; to post a larger buffer use CkPostBuffer with an explicit size
 
 test: all
 	$(call run, ./zc_post_rules +p2 hold_me -start pre )
@@ -62,7 +64,6 @@ test: all
 	$(call run, ./zc_post_rules +p1 scoped )
 	$(call run, ./zc_post_rules +p2 scoped_group )
 	$(call run, ./zc_post_rules +p1 threaded )
-	$(call run, ./zc_post_rules +p2 larger_inline )
 	$(call run, ./zc_post_rules +p2 larger_late )
 	-rm -rf zc_post_rules.ckpt
 	$(call run, ./zc_post_rules +p2 ckpt )
@@ -89,7 +90,6 @@ ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 carry )
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p2 whole_array )
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 order )
-	$(RUN_PROCS) $(call run, ./zc_post_rules +p2 larger_inline )
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p2 larger_late )
 endif
 	$(call expect_warning,wait_warn,$(WAIT_MSG),+p2 +zc_post_warn_seconds 1)
@@ -102,9 +102,10 @@ endif
 	$(call expect_abort,rollback_remove,$(ROLLBACK_MSG),+p2)
 	$(call expect_abort,whole_array_started,$(WHOLE_STARTED_MSG),+p2)
 	$(call expect_abort,noobj,$(NOOBJ_MSG),+p1)
-	$(call expect_abort,smaller_inline,$(call SIZE_MSG,recv,0),+p2)
 	$(call expect_abort,smaller_late,$(call SIZE_MSG,recv,0 (tag 5)),+p2)
-	$(call expect_abort,smaller_second,$(call SIZE_MSG,recv2,1),+p2)
+	$(call expect_abort,smaller_inline,$(call LENGTH_MSG,recv,0,1048575),+p2)
+	$(call expect_abort,larger_inline,$(call LENGTH_MSG,recv,0,1048640),+p2)
+	$(call expect_abort,smaller_second,$(call LENGTH_MSG,recv2,1,1048575),+p2)
 
 testp: all
 	$(call run, ./zc_post_rules +p$(P) held_back )

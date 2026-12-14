@@ -928,8 +928,11 @@ static const char *postEntryName(int ep, char *b, size_t n) {
   return b;
 }
 
+// A late post (CkPostBuffer) may post a larger buffer. In the inline and device
+// forms the posted size is computed from the same length as the sender's, so it
+// differs only if the post entry method wrote the length parameter.
 void CkPostCheckSize(envelope *env, int op, bool device, bool late, int tag, size_t posted, size_t source) {
-  if(posted >= source && source <= INT_MAX) return;
+  if((late ? posted >= source : posted == source) && source <= INT_MAX) return;
   char name[256], t[32] = "";
   if(late) snprintf(t, sizeof(t), " (tag %d)", tag);
   postEntryName(env->getEpIdx(), name, sizeof(name));
@@ -937,6 +940,11 @@ void CkPostCheckSize(envelope *env, int op, bool device, bool late, int tag, siz
   if(source > INT_MAX)
     CkAbort("Zero-copy %s to %s: the source of operation %d%s is %zu bytes; posts of 2 GiB or more are not "
             "supported\n", device ? "device post" : "post", name, op, t, source);
+  if(!late)
+    CkAbort("Zero-copy %s: the post entry method changed the length parameter of %s, operation %d: posted %zu "
+            "bytes, sent %zu; set only the pointer; %s\n", device ? "device post" : "post", name, op, posted,
+            source, device ? "a device post cannot post a larger buffer"
+                           : "to post a larger buffer use CkPostBuffer with an explicit size");
   CkAbort("Zero-copy %s to %s: the buffer posted for operation %d%s is %zu bytes and the source is %zu "
           "bytes; the posted size must be at least the source size\n",
           device ? "device post" : "post", name, op, t, posted, source);

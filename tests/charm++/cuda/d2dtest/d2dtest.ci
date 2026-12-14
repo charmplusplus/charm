@@ -33,7 +33,7 @@ mainmodule d2dtest {
     entry RingGroup();
     entry void send(int iter);
     entry void recv(int srcPe, int iter, int size, nocopydevice double a[size]);
-    // -p larger, -p smaller: a posted buffer of another size than the source
+    // -p equal, larger, smaller: the posted buffer (check 8)
     entry void sendSized();
     entry void recvSized(int srcPe, int size, nocopydevice double a[size]);
     // Compiled, not called: the generated code of a [threaded] entry with a

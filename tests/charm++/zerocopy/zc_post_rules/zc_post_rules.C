@@ -84,15 +84,15 @@
 // whole_array_started (a whole-array destruction with a transfer in flight);
 // rollback_remove (the runtime's removal of the array elements, as an in-memory
 // checkpoint rollback does, with a transfer in flight: a refused combination);
-// noobj (CkPostBuffer with no current object); smaller_inline (a post entry
-// method that sets a buffer one byte smaller than the source), smaller_late
-// (CkMatchBuffer, then CkPostBuffer of such a buffer from another entry
-// method), smaller_second (a two-operation inline post whose second buffer is
+// noobj (CkPostBuffer with no current object); smaller_late (CkMatchBuffer,
+// then CkPostBuffer of a buffer one byte smaller than the source from another
+// entry method): a late post's size must be at least the source size;
+// smaller_inline, larger_inline (a post entry method that sets the pointer and
+// writes a length one byte smaller, or 64 bytes larger, than the source's),
+// smaller_second (a two-operation inline post whose second length is written
 // one byte smaller, refused after the first operation's transfer started): the
-// posted size must be at least the source size.
-// larger_inline, larger_late: as smaller_*, with a buffer 64 bytes larger than
-//               the source (the inline post states the larger size through the
-//               length parameter, which only the size check reads). The
+// inline form must not change the length parameter.
+// larger_late:  CkPostBuffer of a buffer 64 bytes larger than the source. The
 //               source's bytes arrive, the 64 bytes after them keep their fill,
 //               and the regular entry method gets the sender's length.
 // threaded:     a [threaded] entry method of a group branch, then of a nodegroup
@@ -121,10 +121,10 @@
 //   ckpt, ckpt_qd: disk checkpoint waits (Z14); destroy, chare_destroy, chare_delete_this: destruction with
 //   a transfer in flight aborts (Q58); about_to_migrate: post in ckAboutToMigrate aborts (Q72);
 //   rollback_remove, whole_array_started: removal with a transfer in flight aborts; noobj: CkPostBuffer
-//   with no current object aborts; smaller_*: a posted size smaller than the source's aborts, for an
-//   inline and a late post and for the second operation of a message; larger_*: a larger posted buffer
-//   receives the source's bytes and nothing more, and the regular entry method the sender's length
-//   (charm#3989, Q82); hold_me -start inline: an inline post's transfer holds the migration;
+//   with no current object aborts; smaller_late: a late posted size smaller than the source's aborts
+//   (charm#3989, Q82); smaller_inline, larger_inline, smaller_second: a length written in an inline post
+//   aborts, also for the second operation of a message (Q83); larger_late: a larger late posted buffer
+//   receives the source's bytes and nothing more, and the regular entry method the sender's length; hold_me -start inline: an inline post's transfer holds the migration;
 //   threaded: the current object is restored after a [threaded] suspend
 // From: PR #4467; issues #4304, #4382 (point-to-point case), #4398 (first follow-up); larger_*,
 //   smaller_*, -start inline: the one-transfer-path change (inline posts through postTransferOp)
@@ -302,7 +302,8 @@ public:
 };
 
 // larger_*, smaller_*: the branch on PE 0 posts a buffer 64 bytes larger, or
-// one byte smaller, than the source.
+// one byte smaller, than the source; the inline form states the size by
+// writing the length parameter, which aborts.
 static const int kGuard = 64;
 static bool postSize()
 {
@@ -321,7 +322,7 @@ public:
     buf.assign(larger() ? n + kGuard : n - 1, '.');
     if (mode == LARGER_INLINE || mode == SMALLER_INLINE) {  // posted here: CkRdmaIssueRgets
       data = buf.data();
-      n = (int)buf.size();  // read only by the size check
+      n = (int)buf.size();  // not allowed: CkPostCheckSize aborts
     } else {  // posted by post(): CkMatchBuffer, then CkPostBuffer
       CkMatchBuffer(ncpyPost, 0, tag);
       thisProxy[CkMyPe()].post(tag);
@@ -330,14 +331,14 @@ public:
   void post(int tag) { CkPostBuffer(buf.data(), buf.size(), tag); }
   void recv(int tag, int n, char* data)
   {
-    if (!larger()) CkAbort("PostSize: a buffer smaller than the source was filled\n");
+    if (mode != LARGER_LATE) CkAbort("PostSize: mode %s reached the regular entry method\n", modeNames[mode]);
     if (data != buf.data()) CkAbort("PostSize: received into another buffer\n");
     if (n != bytes) CkAbort("PostSize: the regular entry method got n=%d, the sender sent %d\n", n, bytes);
     checkBytes(data, bytes, 'O', "PostSize data");
     checkBytes(data + bytes, kGuard, '.', "PostSize past the source's bytes");
     mainProxy.done();
   }
-  // smaller_second: operation 0 holds its source, operation 1 is one byte short
+  // smaller_second: operation 0 holds its source, operation 1's length is written one byte short
   void recv2(int& na, int& nb, char*& a, char*& b, CkNcpyBufferPost* ncpyPost)
   {
     buf.assign(na, '.');
@@ -346,7 +347,7 @@ public:
     b = second.data();
     nb = (int)second.size();
   }
-  void recv2(int na, int nb, char* a, char* b) { CkAbort("PostSize: a buffer smaller than the source was filled\n"); }
+  void recv2(int na, int nb, char* a, char* b) { CkAbort("PostSize: smaller_second reached the regular entry method\n"); }
 };
 
 // threaded: the buffer a [threaded] entry method posts after it has suspended.
@@ -851,7 +852,7 @@ class Main : public CBase_Main
       case THREADED:  // the array element's transfer; the branches have no record to hold
         e[HOLDS] = e[RELEASES] = 1;
         break;
-      case LARGER_INLINE: case LARGER_LATE:  // a group branch's transfer: no record to hold
+      case LARGER_LATE:  // a group branch's transfer: no record to hold
         break;
       default:
         CkAbort("zc_post_rules: no counts for mode %s\n", modeNames[mode]);

@@ -631,9 +631,8 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
     if (i == 0)
       for (int k = 0; k < source.ack_count; k++) deviceResolveAck(source.acks[k]);
 
+    // a device post has no late form: the posted size must equal the source's
     CkPostCheckSize(env, i, true, false, 0, (size_t)arrSizes[i], source.cnt);
-    // Every copy below moves the source's bytes; the rest of a larger posted
-    // buffer is left as it is.
     const size_t bytes = source.cnt;
 
     // Store information about this buffer

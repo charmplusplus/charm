@@ -52,17 +52,19 @@
 //      is not where the element lives: the sender must not prepare the buffers
 //      for the home's process.
 //
-//   8. The posted size (-p, run instead of 1-7). Each group branch sends one
-//      buffer to the next PE, and the receiver's post entry method writes a
-//      length of its own. -p larger: D2D_GUARD doubles more, into a buffer of
-//      that size whose tail is filled first; the source's values must arrive,
-//      the tail must keep its fill, and the regular entry method must get the
-//      sender's length. -p smaller: one double less, which must abort with
-//      "the posted size must be at least the source size" (Makefile).
+//   8. The posted buffer (-p, run instead of 1-7). Each group branch sends one
+//      buffer to the next PE. -p equal: the post entry method sets only the
+//      pointer, to a buffer D2D_GUARD doubles longer whose whole length is
+//      filled first; the regular entry method must receive that pointer and
+//      the sender's length, the source's values must arrive and the tail must
+//      keep its fill. -p larger, -p smaller: the post entry method also writes
+//      a length D2D_GUARD doubles larger, or one double smaller, which must
+//      abort with "the post entry method changed the length parameter"
+//      (Makefile).
 //
 // Flags:  -s <doubles per buffer, default 1024>   -i <iterations, default 20>
 //         -e <ring elements, default 2*PEs>       -v (verbose)
-//         -p larger|smaller (check 8 only)
+//         -p equal|larger|smaller (check 8 only)
 //
 // Run (reconverse, two Frontier nodes, to reach the RDMA path):
 //   srun -N2 -n2 -c56 --gpus-per-node=8 ./d2dtest +pe 4
@@ -102,9 +104,9 @@ extern hapiError_t invokeFillKernel(double* d, int n, double base, int period,
 /* readonly */ int nIters;
 /* readonly */ int nElems;
 /* readonly */ int verbose;
-/* readonly */ int postMode;  // 0, or (-p) POST_LARGER or POST_SMALLER
+/* readonly */ int postMode;  // 0, or (-p) POST_EQUAL, POST_LARGER or POST_SMALLER
 
-enum { POST_LARGER = 1, POST_SMALLER = 2 };
+enum { POST_EQUAL = 1, POST_LARGER = 2, POST_SMALLER = 3 };
 
 // Tally slots, summed across every sender/receiver in the run.
 enum {
@@ -297,7 +299,7 @@ public:
     delete ep;
   }
 
-  // Check 8: one buffer to the next PE, posted with another size.
+  // Check 8: one buffer to the next PE, into d_sized.
   void sendSized() {
     ep->fill(CkMyPe(), 0, 1);  // synchronizes the stream
     const int dst = (CkMyPe() + 1) % CkNumPes();
@@ -306,13 +308,16 @@ public:
 
   void recvSized(int& srcPe, int& size, double*& a, CkDeviceBufferPost* post) {
     a = d_sized;
-    size = postMode == POST_LARGER ? blockSize + D2D_GUARD : blockSize - 1;  // read only by the size check
+    // not allowed: CkPostCheckSize aborts
+    if (postMode == POST_LARGER) size = blockSize + D2D_GUARD;
+    else if (postMode == POST_SMALLER) size = blockSize - 1;
     D2D_POST_STREAM(post[0]) = ep->stream;
   }
 
   void recvSized(int srcPe, int size, double* a) {
-    if (postMode != POST_LARGER) CkAbort("d2dtest: a buffer smaller than the source was filled");
-    CkEnforce(a == d_sized);
+    if (postMode != POST_EQUAL) CkAbort("d2dtest: a post that wrote its length reached the regular entry method");
+    if (a != d_sized)
+      CkAbort("d2dtest -p equal: the regular entry method got %p, the posted buffer is %p", (void*)a, (void*)d_sized);
     if (size != blockSize)
       CkAbort("d2dtest: the regular entry method got size %d, the sender sent %d", size, blockSize);
     const int n = blockSize + D2D_GUARD;
@@ -323,7 +328,7 @@ public:
     for (int j = 0; j < n; j++) {
       const double expect = j < blockSize ? base + (double)(j % D2D_PERIOD) : D2D_FILL;
       if (h[j] != expect)
-        CkAbort("d2dtest -p larger: PE %d from %d: index %d is %.1f, expected %.1f%s", CkMyPe(), srcPe, j,
+        CkAbort("d2dtest -p equal: PE %d from %d: index %d is %.1f, expected %.1f%s", CkMyPe(), srcPe, j,
                 h[j], expect, j < blockSize ? "" : " (past the source's length)");
     }
     contribute(CkCallback(CkReductionTarget(Main, sizeDone), mainProxy));
@@ -435,9 +440,10 @@ public:
     while ((c = getopt(m->argc, m->argv, "s:i:e:vp:")) != -1) {
       switch (c) {
         case 'p':
-          if (!strcmp(optarg, "larger")) postMode = POST_LARGER;
+          if (!strcmp(optarg, "equal")) postMode = POST_EQUAL;
+          else if (!strcmp(optarg, "larger")) postMode = POST_LARGER;
           else if (!strcmp(optarg, "smaller")) postMode = POST_SMALLER;
-          else CkAbort("d2dtest: -p takes larger or smaller");
+          else CkAbort("d2dtest: -p takes equal, larger or smaller");
           break;
         case 's': blockSize = atoi(optarg); break;
         case 'i': nIters = atoi(optarg); break;
@@ -524,9 +530,9 @@ public:
              what, msgs, msgs * nbufs, total[T_MEMCPY], total[T_IPC], total[T_RDMA]);
   }
 
-  // Check 8: every branch's buffer arrived (-p larger)
+  // Check 8: every branch's buffer arrived (-p equal)
   void sizeDone() {
-    CkPrintf("d2dtest PASS: -p larger, %d PEs, %d processes: %d doubles into %d-double buffers\n",
+    CkPrintf("d2dtest PASS: -p equal, %d PEs, %d processes: %d doubles into %d-double buffers\n",
              CkNumPes(), CkNumNodes(), blockSize, blockSize + D2D_GUARD);
     CkExit();
   }
