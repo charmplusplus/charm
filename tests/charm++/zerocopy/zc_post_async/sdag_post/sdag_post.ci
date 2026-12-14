@@ -1,4 +1,4 @@
-mainmodule bcast_sdag_post {
+mainmodule sdag_post {
 
   readonly CProxy_Main mainProxy;
   readonly int numRounds;

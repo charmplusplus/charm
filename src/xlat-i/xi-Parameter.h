@@ -90,10 +90,7 @@ class Parameter {
   const char* getName(void) const { return name; }
   void printMsg(XStr& str);
   void storePostedRdmaPtrs(XStr& str, bool isSDAGGen, bool device, int &count);
-  void setupPostedPtrs(XStr& str, bool isSDAGGen, bool device, int &count);
-  void copyFromPostedPtrs(XStr& str, bool isSDAGGen, bool device, int &count);
-  void extractPostedPtrs(XStr& str, bool isSDAGGen, bool isPrimary, bool device, int &count);
-  void printPeerAckInfo(XStr& str, bool isSDAGGen, bool device, int &count);
+  void extractPostedPtrs(XStr& str, bool isSDAGGen, bool device);
   int operator==(const Parameter& parm) const;
 
   // DMK - Added for accelerator options
@@ -117,15 +114,13 @@ class ParamList {
   int orEach(pred_t f);
   typedef void (Parameter::*fn_t)(XStr& str);
   typedef void (Parameter::*rdmabasicfn_t)(XStr& str, bool isSDAGGen, int &count);
-  typedef void (Parameter::*rdmafn_t)(XStr& str, bool isSDAGGen, bool isPrimary, bool device);
-  typedef void (Parameter::*rdmacountfn_t)(XStr& str, bool isSDAGGen, bool isPrimary, bool device, int &count);
+  typedef void (Parameter::*rdmafn_t)(XStr& str, bool isSDAGGen, bool device);
   typedef void (Parameter::*rdmaheterofn_t)(XStr& str, bool device);
   typedef void (Parameter::*rdmaheterocountfn_t)(XStr& str, bool isSDAGGen, bool device, int &count);
   typedef void (Parameter::*rdmadevicefn_t)(XStr& str, int& index);
   void callEach(fn_t f, XStr& str);
   void callEach(rdmabasicfn_t f, XStr& str, bool isSDAGGen, int &count);
-  void callEach(rdmafn_t f, XStr& str, bool isSDAGGen, bool isPrimary, bool device);
-  void callEach(rdmacountfn_t f, XStr& str, bool isSDAGGen, bool isPrimary, bool device, int &count);
+  void callEach(rdmafn_t f, XStr& str, bool isSDAGGen, bool device);
   void callEach(rdmaheterofn_t f, XStr& str, bool device);
   void callEach(rdmaheterocountfn_t f, XStr& str, bool isSDAGGen, bool device);
   void callEach(rdmaheterocountfn_t f, XStr& str, bool isSDAGGen, bool device, int& count);
@@ -190,10 +185,7 @@ class ParamList {
   int operator==(ParamList& plist);
   void checkParamList();
   void storePostedRdmaPtrs(XStr& str, bool isSDAGGen);
-  void setupPostedPtrs(XStr& str, bool isSDAGGen);
-  void copyFromPostedPtrs(XStr& str, bool isSDAGGen);
-  void extractPostedPtrs(XStr& str, bool isSDAGGen, bool isPrimary, bool device);
-  void printPeerAckInfo(XStr& str, bool isSDAGGen);
+  void extractPostedPtrs(XStr& str, bool isSDAGGen, bool device);
 };
 
 }  // namespace xi

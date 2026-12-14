@@ -1,31 +1,30 @@
-// Broadcasts to nocopypost entry methods of an array (10 elements per PE), a
-// group and a nodegroup, with the buffers posted at different times:
-//   EARLY_POST    even elements post before the broadcast, odd elements post
+// Point-to-point sends to the nocopypost entry methods of every element of an
+// array (10 elements per PE), of every group branch and of every nodegroup
+// branch, with the buffers posted at different times:
+//   EARLY_POST    even elements post before the message, odd elements post
 //                 in the post entry method after CkMatchBuffer;
 //   DELAYED_POST  odd elements post in the post entry method after
 //                 CkMatchBuffer, even elements post later from a separate
 //                 entry method;
 //   LATE_POST     every element calls CkMatchBuffer in the post entry method
 //                 and posts later from a separate entry method;
-//   SMALL_POST    (with LATE_POST) odd array elements, all secondaries, post
-//                 only the first SIZE/2 elements of their buffer. The rest of
-//                 the buffer, and a guard region after it, must keep their
-//                 initial values: only the posted size is transferred.
+//   SMALL_POST    (with LATE_POST) odd array elements post only the first
+//                 SIZE/2 elements of their buffer. The rest of the buffer, and
+//                 a guard region after it, must keep their initial values: only
+//                 the posted size is transferred.
 // In each mode the regular entry method checks that it is handed the
 // element's own posted buffer, checks the values, and then writes its own
 // marker into the buffer. Once every element is done, each element checks that
 // its buffer still holds its own marker: no other element wrote into it.
-// Within a PE only the first element's buffer receives the transfer; the
-// others get a copy of it, so a secondary handed the first element's buffer
-// pointer (charm#4461) fails the pointer check.
 
 // Covers: CkPostBufferInternal, CkMatchBuffer, CkPostNodeBufferInternal, CkMatchNodeBuffer,
-//   CkRdmaAsyncPostPreprocess, extractStoredBuffer, CkPerformRget, CkArray::forwardZCMsgToOtherElems
-// Rules: early, delayed, late: each element gets its own posted buffer, by pointer and contents
-//   (#4461); small: a secondary that posts less than the source receives only the posted size
-// From: PR #3388 (added); PR #4469 (extended; issue #4461)
+//   CkRdmaAsyncPostPreprocess, CkPerformRget
+// Rules: early, delayed, late: each element gets its own posted buffer, by pointer and contents;
+//   small: a receiver that posts less than the source receives only the posted size
+// From: PR #3388 (added, as bcast_subset_async); PR #4469 (extended; issue #4461); made point to point,
+//   with a send to each element, when post broadcasts were removed
 
-#include "bcast_subset_async.decl.h"
+#include "post_early_late.decl.h"
 #define SIZE 2000
 #define GUARD 64 // array elements allocated beyond SIZE, never posted
 #define NUM_ELEMENTS_PER_PE 10
@@ -80,12 +79,9 @@ class tester : public CBase_tester {
       srcBuffer2 = new int[SIZE];
       assignValuesToConstant(srcBuffer2, SIZE, CONSTANT);
 
-      // Test bcast sends
 #if DELAYED_POST || LATE_POST
       // For delayed and late posting, buffers are posted after the execution of the Post EMs
-      arrProxy.recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE);
-      grpProxy.recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE, CkSendBuffer(srcBuffer2), SIZE);
-      ngProxy.recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE);
+      sendToAll();
 #elif EARLY_POST
       // For early posting, post buffers now before the Post EM is called
       arrProxy.postBuffers();
@@ -94,16 +90,24 @@ class tester : public CBase_tester {
 #endif
     }
 
-    void bcastPostDone() {
-      if(++counter == 3) { // All Bcast buffers are posted, call post EMs
+    // One message to each array element, group branch and nodegroup branch
+    void sendToAll() {
+      for(int i = 0; i < NUM_ARR_ELEMENTS; i++)
+        arrProxy[i].recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE);
+      for(int pe = 0; pe < CkNumPes(); pe++)
+        grpProxy[pe].recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE, CkSendBuffer(srcBuffer2), SIZE);
+      for(int node = 0; node < CkNumNodes(); node++)
+        ngProxy[node].recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE);
+    }
+
+    void postsDone() {
+      if(++counter == 3) { // All buffers are posted, send the messages
         counter = 0;
-        arrProxy.recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE);
-        grpProxy.recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE, CkSendBuffer(srcBuffer2), SIZE);
-        ngProxy.recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE);
+        sendToAll();
       }
     }
 
-    void bcastDone() {
+    void recvDone() {
       if(++counter == 3) { // All regular EMs are complete
         counter = 0;
         delete [] srcBuffer1;
@@ -117,7 +121,7 @@ class tester : public CBase_tester {
     void verifyDone() {
       if(++counter == 3) { // Every element still holds its own marker
         counter = 0;
-        CkPrintf("[%d][%d][%d] All bcasts tests have successfully completed\n", CkMyPe(), CkMyNode(), CkMyRank());
+        CkPrintf("[%d][%d][%d] All post tests have successfully completed\n", CkMyPe(), CkMyNode(), CkMyRank());
         CkExit();
       }
     }
@@ -165,7 +169,7 @@ class arr : public CBase_arr {
         readyToPost();
 
       // Reduction to signal to tester chare to call EM
-      CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastPostDone), chareProxy);
+      CkCallback doneCb = CkCallback(CkReductionTarget(tester, postsDone), chareProxy);
       contribute(doneCb);
     }
 
@@ -185,7 +189,7 @@ class arr : public CBase_arr {
                   (int)thisIndex, i, posted, buffer[i]);
       assignValuesToConstant(buffer, posted, marker(thisIndex, 0)); // modify in place
 
-      CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), chareProxy);
+      CkCallback doneCb = CkCallback(CkReductionTarget(tester, recvDone), chareProxy);
       contribute(doneCb);
     }
 
@@ -240,7 +244,7 @@ class grp : public CBase_grp {
       if(evenElement)
         readyToPost();
 
-      CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastPostDone), chareProxy);
+      CkCallback doneCb = CkCallback(CkReductionTarget(tester, postsDone), chareProxy);
       contribute(doneCb);
     }
 
@@ -260,7 +264,7 @@ class grp : public CBase_grp {
       assignValuesToConstant(buffer1, SIZE, marker(thisIndex, 1)); // modify in place
       assignValuesToConstant(buffer2, SIZE, marker(thisIndex, 2));
 
-      CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), chareProxy);
+      CkCallback doneCb = CkCallback(CkReductionTarget(tester, recvDone), chareProxy);
       contribute(doneCb);
     }
 
@@ -319,7 +323,7 @@ class nodegrp : public CBase_nodegrp {
       if(evenElement)
         readyToPost();
 
-      CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastPostDone), chareProxy);
+      CkCallback doneCb = CkCallback(CkReductionTarget(tester, postsDone), chareProxy);
       contribute(doneCb);
     }
 
@@ -331,7 +335,7 @@ class nodegrp : public CBase_nodegrp {
       verifyValuesWithConstant(buffer, SIZE, CONSTANT);
       assignValuesToConstant(buffer, SIZE, marker(thisIndex, 0)); // modify in place
 
-      CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), chareProxy);
+      CkCallback doneCb = CkCallback(CkReductionTarget(tester, recvDone), chareProxy);
       contribute(doneCb);
     }
 
@@ -364,4 +368,4 @@ void verifyValuesWithIndex(int *arr, int size, int startIndex){
      CkAssert(arr[i] == i);
 }
 
-#include "bcast_subset_async.def.h"
+#include "post_early_late.def.h"
