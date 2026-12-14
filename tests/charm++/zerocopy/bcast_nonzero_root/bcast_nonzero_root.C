@@ -3,7 +3,9 @@
 #define SIZE 129
 #define DEBUG(x) //x
 // A round with a lost message aborts after this long instead of hanging.
-#define WATCHDOG_MS 60000.0
+// 300 s per round: the +p12 six-process line oversubscribes CI runners, and
+// CI stops a test directory after 900 s.
+#define WATCHDOG_MS 300000.0
 
 CProxy_arr arrProxy;
 CProxy_grp grpProxy;
