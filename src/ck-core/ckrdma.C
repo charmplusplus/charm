@@ -484,9 +484,11 @@ void CkRdmaEMAckHandler(int destPe, void *ack) {
   }
 #endif
 
-  // The completions of one message can run on several threads (one per LCI
-  // device with +lci_ndevices > 1, a poll thread): the count is atomic, and
-  // only the completion that brings it to numOps touches ncpyEmInfo after it.
+  // Two completions of one message can run at once, even with one device and
+  // default flags: a registered source's get completes in the progress call of
+  // the PE that polls, a CK_BUFFER_UNREG source's as an EM_ACK message on the
+  // destination PE. The count is atomic, and only the completion that brings it
+  // to numOps touches ncpyEmInfo after it.
   if(__atomic_add_fetch(&ncpyEmInfo->counter, 1, __ATOMIC_ACQ_REL) == numOps) {
     // All operations have been completed
 

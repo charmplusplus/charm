@@ -105,9 +105,14 @@ operation retypes the message `CMK_REG_NO_ZC_MSG`, frees the `NcpyEmInfo` and
 enqueues the regular entry method (`enqueuePostCompletion`). An RDMA get is
 issued in the call, and `CkRdmaEMAckHandler` completes the message after the
 last get. The count of completed operations (`NcpyEmInfo::counter`) is updated
-with `__atomic_add_fetch` (acquire-release) at both places: the completions of
-one message can run on several threads (one per LCI device with
-`+lci_ndevices` above 1, a poll thread, or the PEs of a node-level post). The
+with `__atomic_add_fetch` (acquire-release) at both places: two completions of
+one message can run on different PEs at once, even with one LCI device and
+default flags. A get from a registered source completes inside the progress
+call of the PE that polls the device, and a get from a `CK_BUFFER_UNREG`
+source completes as an `EM_ACK` message that `_ncpyAckHandler` handles on the
+destination PE, outside the device's progress lock. `+lci_ndevices` above 1
+and the PEs of a node-level post add more such cases. (`+backend_poll_thread
+k` starts no thread: it selects which PE ranks call progress.) The
 completion whose increment returns `numOps` completes the message; the others
 read nothing of the `NcpyEmInfo` after their increment. Until then the message
 stays `CMK_ZC_P2P_RECV_MSG`; whether the runtime frees a message after its post
