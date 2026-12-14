@@ -1048,6 +1048,13 @@ static void deviceChannelStallScan(void*) {
 
 static void deviceChannelBatchPoll(void*) { deviceChannelBatchFlush(); }
 
+// The channels with an end on this PE (sender or owner tables); a rescale
+// request is refused while it is not 0 on some PE.
+int CkDeviceChannelCount() {
+  if (!CkpvInitialized(device_channel_senders) || CkpvAccess(device_channel_senders) == nullptr) return 0;
+  return (int)(CkpvAccess(device_channel_senders)->size() + CkpvAccess(device_channel_owners)->size());
+}
+
 void CkDeviceChannelInit(char** argv) {
   if (CmiGetArgFlagDesc(argv, "+gpupersistverbose",
                         "print the mode of CkDyn's persistent device transfers, once per process and mode"))
