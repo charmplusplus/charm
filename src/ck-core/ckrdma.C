@@ -1936,8 +1936,12 @@ int CkNewPostTag() {
   return tag;
 }
 
+// Posted sizes are int: clamped to INT_MAX (a source of 2 GiB or more aborts anyway)
+static int postedSize(size_t bytes) { return bytes > (size_t)INT_MAX ? INT_MAX : (int)bytes; }
+
 // PE-level Post method: the buffer for tag of obj, or of the current object
-void CkPostBufferInternal(void *destBuffer, size_t destSize, int tag, Chare *obj) {
+void CkPostBufferInternal(void *destBuffer, size_t destBytes, int tag, Chare *obj) {
+  const int destSize = postedSize(destBytes);
   if(obj == nullptr) obj = postCallerObject("CkPostBuffer", tag);
   ObjTagPostMap &waiting = CkpvAccess(ncpyPostedReqMap);
   CkPostWaiting *w = waiting.find(obj, tag);
@@ -1963,7 +1967,8 @@ void CkPostBufferInternal(void *destBuffer, size_t destSize, int tag, Chare *obj
 }
 
 // Node-level Post method
-void CkPostNodeBufferInternal(void *destBuffer, size_t destSize, int tag) {
+void CkPostNodeBufferInternal(void *destBuffer, size_t destBytes, int tag) {
+  const int destSize = postedSize(destBytes);
 
   // check if tag exists in posted req node table
   CmiLock(CksvAccess(_nodeZCPostReqLock));

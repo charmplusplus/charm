@@ -576,11 +576,11 @@ namespace sizeofutils {
   }
 }
 
-// posted sizes are int: clamped to INT_MAX (a source of 2 GiB or more aborts anyway)
+// the bytes of size elements of T (size bytes for void); CkPostBufferInternal
+// and CkPostNodeBufferInternal clamp them to INT_MAX
 template <typename T>
-static inline int CkPostedBytes(T *buffer, size_t size) {
-  size_t bytes = (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
-  return bytes > (size_t)INT_MAX ? INT_MAX : (int)bytes;
+static inline size_t CkPostedBytes(T *buffer, size_t size) {
+  return (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
 }
 
 template <typename T>
