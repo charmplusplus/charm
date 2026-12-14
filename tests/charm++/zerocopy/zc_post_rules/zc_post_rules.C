@@ -39,7 +39,11 @@
 // two_ops:      a message with two buffers; the first is posted and its transfer
 //               starts, the element calls migrateMe, and the second is posted
 //               while the migration is pending. It starts on the same PE and the
-//               migration waits for the whole message.
+//               migration waits for the whole message. -mixed: the second source
+//               is CK_BUFFER_UNREG, so with two processes the two operations of
+//               one message complete on different threads (the registered one in
+//               the polling PE's progress, the other as an EM_ACK message on the
+//               receiving PE).
 // pair_pending: a message whose match waits, and a second message in flight
 //               that defers migrateMe; the element posts the first buffer while
 //               the migration is pending. The transfer starts on that PE (nothing
@@ -118,7 +122,8 @@
 // Rules: hold_me, hold_lb: migrateMe, AtSync, +LBAsync and MetaLB wait for transfers in flight (Q57);
 //   held_back: a post message during a pending migration is kept, sent after the element; stay: kept
 //   message delivered where the element stays; two_ops, pair_pending: a post during a pending migration
-//   starts there and is waited for; carry: a waiting match migrates with the element (Q55); whole_array:
+//   starts there and is waited for (two_ops -mixed: also when the message's operations complete on
+//   different threads); carry: a waiting match migrates with the element (Q55); whole_array:
 //   whole-array destruction drops waiting matches, leaves no hold; order: removal from any slot of an
 //   object's list; scoped, scoped_group: tags per object (Z4, #4304); wait_warn: waiting message warns (Z5);
 //   hold_warn: waiting migration warns through the shared migration-hold line, naming the entry (C2a-2); partial: partly posted message at a migration warns (Q74);
@@ -154,6 +159,7 @@ int startKind;
 bool nearSender;
 int bytes;
 bool thrSecond;
+bool mixed;
 
 // The thread that runs this PE's scheduler, recorded at startup (held_back -thr).
 CkpvDeclare(CthThread, schedulerThread);
@@ -293,7 +299,8 @@ public:
   {
     char* a = source(fillOf(to));
     char* b = source(fillOf(to + 1));
-    recvProxy[to].recv2(tagA, tagB, bytes, CkSendBuffer(a), CkSendBuffer(b));
+    if (mixed) recvProxy[to].recv2(tagA, tagB, bytes, CkSendBuffer(a), CkSendBuffer(b, CK_BUFFER_UNREG));
+    else recvProxy[to].recv2(tagA, tagB, bytes, CkSendBuffer(a), CkSendBuffer(b));
   }
   void sendPoster(int tag, char fill) { posterProxy[0].recv(tag, bytes, CkSendBuffer(source(fill))); }
   void sendVictim(CProxy_Victim v, int tag, char fill) { v.recv(tag, bytes, CkSendBuffer(source(fill))); }
@@ -890,10 +897,12 @@ public:
     startKind = POST;
     nearSender = false;
     thrSecond = false;
+    mixed = false;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-bytes") && i + 1 < m->argc) bytes = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-near")) nearSender = true;
       else if (!strcmp(m->argv[i], "-thr")) thrSecond = true;
+      else if (!strcmp(m->argv[i], "-mixed")) mixed = true;
       else if (!strcmp(m->argv[i], "-start") && i + 1 < m->argc) {
         const char* s = m->argv[++i];
         for (int k = 0; k < 4; k++)
@@ -903,13 +912,15 @@ public:
         if (!strcmp(m->argv[i], modeNames[k])) mode = k;
     }
     delete m;
-    if (mode < 0) CkAbort("usage: zc_post_rules <mode> [-start pre|post|obj|inline] [-near] [-thr] [-bytes N]\n");
+    if (mode < 0) CkAbort("usage: zc_post_rules <mode> [-start pre|post|obj|inline] [-near] [-thr] [-mixed] [-bytes N]\n");
     if (thrSecond && mode != HELD_BACK) CkAbort("zc_post_rules: -thr goes with held_back only\n");
+    if (mixed && mode != TWO_OPS) CkAbort("zc_post_rules: -mixed goes with two_ops only\n");
     if (startKind == INLINE && mode != HOLD_ME) CkAbort("zc_post_rules: -start inline goes with hold_me only\n");
     const int P = CkNumPes();
     if ((migrates() || mode == WHOLE_ARRAY) && P < 2) CkAbort("mode %s needs 2 or more PEs\n", modeNames[mode]);
-    CkPrintf("zc_post_rules: %s (start %s%s%s), %d PEs, %d bytes\n", modeNames[mode], startNames[startKind],
-             nearSender ? ", near sender" : "", thrSecond ? ", [threaded] second entry" : "", P, bytes);
+    CkPrintf("zc_post_rules: %s (start %s%s%s%s), %d PEs, %d bytes\n", modeNames[mode], startNames[startKind],
+             nearSender ? ", near sender" : "", thrSecond ? ", [threaded] second entry" : "",
+             mixed ? ", second source unregistered" : "", P, bytes);
     senderProxy = CProxy_Sender::ckNew();
     posterProxy = CProxy_Poster::ckNew();
     probeProxy = CProxy_Probe::ckNew();
