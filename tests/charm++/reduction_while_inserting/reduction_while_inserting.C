@@ -42,13 +42,24 @@
 // Main creates the array only once they have started. So Y can migrate to such
 // a PE before the array exists there; the location manager holds it until the
 // array's constructor registers, and Y then contributes from ckJustMigrated,
-// which needs the array's listeners (#4487).
+// which needs the array's listeners (#4487). The array's map, HoldProbe,
+// records on each PE when the array has been created there (populateInitial),
+// so Y knows from ckJustMigrated whether it was held; the run aborts if no Y
+// was held in any round. A user listener, Arrivals, aborts if an arrival
+// comes before its ckBeginInserting, and counts arrivals in the element, which
+// checks in ckJustMigrated that the listener saw each of its arrivals. Only
+// rounds in which Y leaves first can hold it. 6 PEs held 7-12 Ys in 20 rounds;
+// 4 PEs often held none (the run then aborts), 5 PEs held 12-19 in 40.
 //
 // A watchdog aborts if a step makes no progress for 30 s.
+
+#include <set>
 
 #include "reduction_while_inserting.decl.h"
 
 /*readonly*/ CProxy_Main mainProxy;
+/*readonly*/ bool busy;
+/*readonly*/ CProxy_HoldProbe probe;
 
 enum Role { X, Y, Z, NONE, INSERTED };
 
@@ -67,6 +78,44 @@ public:
     while (CkWallTimer() < end) {}
   }
 };
+// -busy: the array map. Places elements as the default map does for 1D
+// dynamic insertion, and records the arrays that populateInitial has run for
+// on this PE, i.e. the arrays whose constructor has finished registering.
+class HoldProbe : public CBase_HoldProbe
+{
+  std::set<int> created;
+
+public:
+  HoldProbe() {}
+  int procNum(int, const CkArrayIndex& i) override { return i.data()[0] % CkNumPes(); }
+  void populateInitial(int arrayHdl, CkArrayOptions& options, void* ctorMsg,
+                       CkArray* mgr) override
+  {
+    created.insert(mgr->ckGetGroupID().idx);
+    CkArrayMap::populateInitial(arrayHdl, options, ctorMsg, mgr);
+  }
+  bool isCreated(int arrayIdx) const { return created.count(arrayIdx) != 0; }
+};
+
+// -busy: a user listener. Aborts if an element arrives before this PE's
+// ckBeginInserting, and counts arrivals in the element.
+class Arrivals : public CkArrayListener
+{
+  bool begun = false;
+
+public:
+  Arrivals() : CkArrayListener(0) {}
+  Arrivals(CkMigrateMessage* m) : CkArrayListener(m) {}
+  PUPable_decl(Arrivals);
+  void pup(PUP::er& p)
+  {
+    CkArrayListener::pup(p);
+    p | begun;
+  }
+  void ckBeginInserting() { begun = true; }
+  bool ckElementArriving(ArrayElement* elt);
+};
+
 static int siteOf() { return CkNodeFirst(CkNumNodes() - 1); }
 static bool siteHasKids() { return CkNumNodes() >= 2 && CkNodeSize(CkNumNodes() - 1) >= 2; }
 
@@ -99,6 +148,7 @@ class Main : public CBase_Main
   int round = -1;
   int step = 0;
   int acks = 0;
+  int holds = 0;  // -busy: Ys held until their PE created the array
   int progress = 0;
   int wdProgress = -1;
 
@@ -126,6 +176,7 @@ public:
     kidMode = CmiGetArgFlagDesc(m->argv, "-kid", "obligation-free site with element-less tree kids");
     createdMode = CmiGetArgFlagDesc(m->argv, "-created", "element created on the site for the next round");
     busyMode = CmiGetArgFlagDesc(m->argv, "-busy", "Y's target is busy while the array is created there");
+    busy = busyMode && !createdMode;
     if (kidMode && !siteHasKids())
     {
       CkPrintf("reduction_while_inserting: -kid needs 2+ processes and 2+ PEs in the last; "
@@ -142,7 +193,11 @@ public:
       return;
     }
     mainProxy = thisProxy;
-    if (busyMode) spinner = CProxy_Spin::ckNew();
+    if (busyMode)
+    {
+      spinner = CProxy_Spin::ckNew();
+      probe = CProxy_HoldProbe::ckNew();
+    }
     CcdCallFnAfter(watchdogTick, this, watchdogMs);
     nextRound();
   }
@@ -168,8 +223,15 @@ public:
   {
     if (++round == rounds)
     {
-      CkPrintf("reduction_while_inserting%s: %d rounds passed\n",
-               createdMode ? " -created" : kidMode ? " -kid" : "", rounds);
+      if (busy && holds == 0 && count(X) > (roleOf(0) == X))
+        CkAbort("-busy: Y never arrived before its PE created the array; the run did not "
+                "reach #4487");
+      if (busy)
+        CkPrintf("reduction_while_inserting -busy: %d rounds passed, %d Ys held\n", rounds,
+                 holds);
+      else
+        CkPrintf("reduction_while_inserting%s: %d rounds passed\n",
+                 createdMode ? " -created" : kidMode ? " -kid" : "", rounds);
       CkExit();
       return;
     }
@@ -192,7 +254,15 @@ public:
 
   void startRound()
   {
-    arr = CProxy_Elem::ckNew();  // empty: inserting until doneInserting
+    if (busy)
+    {
+      CkArrayOptions opts;
+      opts.setMap(probe);
+      opts.addListener(new Arrivals());
+      arr = CProxy_Elem::ckNew(opts);
+    }
+    else
+      arr = CProxy_Elem::ckNew();  // empty: inserting until doneInserting
     if (createdMode)
     {
       arr[0].insert(X, 0);
@@ -233,9 +303,10 @@ public:
     }
     if (need() == 0) advance();
   }
-  void ack()
+  void ack(bool held)
   {
     progress++;
+    holds += held;
     if (createdMode) return;  // W's arrival; step 3 waits for reduction 1
     if (++acks == need()) advance();
   }
@@ -285,6 +356,10 @@ public:
 class Elem : public CBase_Elem
 {
   int role = Z;
+  int arrived = 0;   // -busy: ckJustMigrated calls
+  int lArrived = 0;  // -busy: Arrivals' calls
+
+  friend class Arrivals;
 
   void contributeOne()
   {
@@ -299,7 +374,12 @@ public:
     if (role == INSERTED) mainProxy.inserted();
   }
   Elem(CkMigrateMessage* m) : CBase_Elem(m) {}
-  void pup(PUP::er& p) override { p | role; }
+  void pup(PUP::er& p) override
+  {
+    p | role;
+    p | arrived;
+    p | lArrived;
+  }
 
   void contributeAndLeave(int to)
   {
@@ -316,7 +396,7 @@ public:
   void contributeOnly()
   {
     contributeOne();
-    mainProxy.ack();
+    mainProxy.ack(false);
   }
   void leave(int to) { migrateMe(to); }
   void hit() { contributeOne(); }
@@ -324,9 +404,27 @@ public:
   void ckJustMigrated() override
   {
     CBase_Elem::ckJustMigrated();
+    bool held = false;
+    if (busy)
+    {
+      if (++arrived != lArrived)
+        CkAbort("-busy: element %d arrived %d times, its listener saw %d", thisIndex, arrived,
+                lArrived);
+      held = role == Y && !probe.ckLocalBranch()->isCreated(
+                              ((CkGroupID)thisProxy.ckGetArrayID()).idx);
+    }
     if (role == Y) contributeOne();  // after arriving: owes the current round here
-    mainProxy.ack();
+    mainProxy.ack(held);
   }
 };
+
+bool Arrivals::ckElementArriving(ArrayElement* elt)
+{
+  if (!begun)
+    CkAbort("-busy: element %d arrived on PE %d before the listener's ckBeginInserting",
+            elt->thisIndexMax.data()[0], CkMyPe());
+  dynamic_cast<Elem*>(elt)->lArrived++;
+  return true;
+}
 
 #include "reduction_while_inserting.def.h"

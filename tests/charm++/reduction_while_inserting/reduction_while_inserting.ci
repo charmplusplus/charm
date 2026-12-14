@@ -1,12 +1,18 @@
 mainmodule reduction_while_inserting {
   readonly CProxy_Main mainProxy;
+  readonly bool busy;
+  PUPable Arrivals;
+  group HoldProbe : CkArrayMap {
+    entry HoldProbe();
+  };
+  readonly CProxy_HoldProbe probe;
   group Spin {
     entry Spin();
     entry void spin(double ms);
   };
   mainchare Main {
     entry Main(CkArgMsg *m);
-    entry void ack();
+    entry void ack(bool held);
     entry void inserted();
     entry void spinning();
     entry [reductiontarget] void counted(int n);

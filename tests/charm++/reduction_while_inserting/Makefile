@@ -20,8 +20,9 @@ test: reduction_while_inserting
 	$(call run, ./reduction_while_inserting +p4 -kid)
 	$(call run, ./reduction_while_inserting +p4 -created)
 	# Y migrates to a busy PE that has not created the array yet and contributes
-	# from ckJustMigrated when the array's creation replays it (#4487).
-	$(call run, ./reduction_while_inserting +p6 -busy +randomized_msgq)
+	# from ckJustMigrated when the array's creation replays it (#4487). The run
+	# aborts if no Y was held; 6 PEs held 7-12 in 20 rounds in every measured run.
+	$(call run, ./reduction_while_inserting +p6 -busy +randomized_msgq +randomized_seed 7)
 
 smptest: reduction_while_inserting
 	$(call run, ./reduction_while_inserting +p4 ++ppn 4)
