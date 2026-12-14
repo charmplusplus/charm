@@ -1,0 +1,16 @@
+mainmodule serveread
+{
+  include "ckio.h";
+
+  mainchare Main
+  {
+    entry Main(CkArgMsg* m);
+    entry void opened(Ck::IO::FileReadyMsg* m);
+    entry void sessionReady(Ck::IO::SessionReadyMsg* m);
+    entry void readDone(Ck::IO::ReadCompleteMsg* m);
+    entry void quiet();
+    entry void sessionClosed(CkReductionMsg* m);
+    entry void quietAfterClose();
+    entry void fileClosed(CkReductionMsg* m);
+  };
+};
