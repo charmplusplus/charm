@@ -1301,15 +1301,7 @@ void handleBcastEntryMethodApiCompletion(NcpyOperationInfo *info){
 
   char *ref = (char *)(emBuffInfo);
 
-  int layerInfoSize = CMK_COMMON_NOCOPY_DIRECT_BYTES + CMK_NOCOPY_DIRECT_BYTES;
-  int ncpyObjSize = getNcpyOpInfoTotalSize(
-                    layerInfoSize,
-                    sizeof(CkCallback),
-                    layerInfoSize,
-                    0);
-
-
-  NcpyEmInfo *ncpyEmInfo = (NcpyEmInfo *)(ref - (emBuffInfo->index) * (sizeof(NcpyEmBufferInfo) + ncpyObjSize - sizeof(NcpyOperationInfo)) - sizeof(NcpyEmInfo));
+  NcpyEmInfo *ncpyEmInfo = (NcpyEmInfo *)(ref - (emBuffInfo->index) * (sizeof(NcpyEmBufferInfo) + ncpyEmExtraSize()) - sizeof(NcpyEmInfo));
 
   int rootNode = getRootNode((envelope *)ncpyEmInfo->msg);
   CmiSpanningTreeInfo *t = getSpanningTreeInfo(rootNode);
