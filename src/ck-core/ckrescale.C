@@ -33,15 +33,28 @@ struct RescalePointMsg {
 bool g_ordered = false;
 bool g_forRequest = false;
 CkCallback g_done;
+// PE 0: the done of a CkRescaleOrderPoint call made during a request's
+// rescale point, sent with CK_RESCALE_POSTPONED when that point ends.
+bool g_waiting = false;
+CkCallback g_waitingDone;
 
-// PE 0: the rescale point was carried out or postponed.
+// PE 0: the rescale point was carried out or postponed. Every mark is cleared
+// before the callbacks are sent: one that runs inline may order again.
 void finishOrder(int outcome) {
   g_ordered = false;
   g_forRequest = false;
   _ckReleaseHeldExit();
   CkCallback done = g_done;
   g_done = CkCallback(CkCallback::ignore);
+  const bool waiting = g_waiting;
+  CkCallback waitingDone = g_waitingDone;
+  g_waiting = false;
+  g_waitingDone = CkCallback(CkCallback::ignore);
   done.send(CkDataMsg::buildNew(sizeof(int), &outcome));
+  if (waiting) {
+    const int postponed = CK_RESCALE_POSTPONED;
+    waitingDone.send(CkDataMsg::buildNew(sizeof(int), &postponed));
+  }
 }
 
 // Charm++'s entries in the rescale point's vote. See doc/internals/rescale.md,
@@ -73,7 +86,10 @@ void pointCheck(long *v) {
   v[7] = refused[0] + refused[1] + refused[2];
 }
 
+// Does nothing once PE 0 has started the exit or held an exit request.
 void orderPoint(const CkCallback &done, bool forRequest) {
+  CkAssert(!g_ordered);
+  if (_ckExitStarted()) return;
   g_ordered = true;
   g_forRequest = forRequest;
   g_done = done;
@@ -124,16 +140,17 @@ void CkRescaleOrderPoint(const CkCallback &done) {
             "(for example in a mainchare constructor): order the rescale "
             "point from an entry method after startup, for example a "
             "quiescence detection callback (CkStartQD)\n");
-  if (g_ordered && g_forRequest) {
-    // The program's point waits for the request's: postponed.
-    const int outcome = CK_RESCALE_POSTPONED;
-    done.send(CkDataMsg::buildNew(sizeof(int), &outcome));
+  if (_ckExitStarted()) return;
+  if (g_ordered && g_forRequest && !g_waiting) {
+    // Postponed by the request's point; done is sent when that point ends
+    // (finishOrder), so a done that orders again does not run inside this call.
+    g_waiting = true;
+    g_waitingDone = done;
     return;
   }
   if (g_ordered)
     CkAbort("CkRescaleOrderPoint: a rescale point is already ordered: order "
             "the next one after the done callback of this one has run\n");
-  if (_ckExitStarted()) return;
   orderPoint(done, false);
 }
 

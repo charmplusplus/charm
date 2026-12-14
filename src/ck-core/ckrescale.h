@@ -32,10 +32,12 @@ bool CkRescalable();
 // regions, counters, targets, device channels or Converse persistent
 // channels exist (_ckRescaleInit). Aborts off PE 0, before startup has
 // finished, in a run that cannot rescale and while a rescale point the
-// program ordered is in progress; while the rescale point of a rescale
-// request is in progress, sends done with CK_RESCALE_POSTPONED at once. Does
-// nothing once PE 0 has started the exit or held an exit request. The manual, section "No-restart
-// rescale", has the rules.
+// program ordered is in progress. Does nothing once PE 0 has started the exit
+// or held an exit request. Called while the rescale point of a rescale request
+// is in progress, it orders nothing and sends done with CK_RESCALE_POSTPONED
+// when that point has been carried out or postponed, never from inside this
+// call; a second such call aborts. The manual, section "No-restart rescale",
+// has the rules.
 void CkRescaleOrderPoint(const CkCallback &done);
 
 // The outcome in a CkRescaleReply, besides CK_RESCALE_CARRIED_OUT.
@@ -85,7 +87,8 @@ void _ckRescalePointHandler(void *msg);
 // PE 0: a rescale point is ordered and has not been carried out or postponed.
 bool _ckRescalePointOrdered();
 // PE 0: orders a rescale point for a rescale request (LBManager.C), during
-// which a call of CkRescaleOrderPoint is answered with CK_RESCALE_POSTPONED.
+// which a call of CkRescaleOrderPoint is answered with CK_RESCALE_POSTPONED
+// after the point ends.
 void _ckRescaleOrderRequestPoint(const CkCallback &done);
 // This PE's state that a rescale refuses: regions, counters, targets and
 // destroys in progress of the persistent family; device channel ends;
