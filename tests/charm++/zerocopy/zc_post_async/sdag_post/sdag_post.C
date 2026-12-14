@@ -15,6 +15,13 @@
 // element is done, each checks that its buffer still holds its own marker
 // (charm#4461).
 //
+// In the INLINE rounds of the first kCheckRounds, the post entry method also
+// writes a larger length (kSize + kGuard) into its length parameter, which the
+// generated code reads only for the size check: the transfer fills kSize
+// values, the kGuard values after them keep their fill, and the when body (a
+// new closure, unpacked from the message) and the twin get the sender's
+// length.
+//
 // The first kCheckRounds rounds cycle through the three modes, for the when
 // and for the twin. Then come four leak phases of leakRounds rounds each:
 // INLINE and LATE to the when, then INLINE and LATE to the twin. Main measures
@@ -50,9 +57,11 @@
 // (LCI), whose blocks the malloc-level probe does not see, so a leaked message
 // would not show there.
 
-// Covers: Parameter::extractPostedPtrs, Entry::genCall, Entry::genRegularCall,
-//   CkPostBufferInternal, CkMatchBuffer, CkPerformRget, _invokeEntryNoTrace
-// Rules: inline, early, late: each receiver of a when or its twin gets its own buffer (#4461); leak
+// Covers: Parameter::extractPostedPtrs, Parameter::storePostedRdmaPtrs, Entry::genCall,
+//   Entry::genRegularCall, CkPostBufferInternal, CkMatchBuffer, CkPerformRget, _invokeEntryNoTrace
+// Rules: inline, early, late: each receiver of a when or its twin gets its own buffer (#4461); inline
+//   with a larger length written in the post entry method: only the source's values arrive, and the
+//   when body and the twin get the sender's length (Q82); leak
 //   phases: a when delivery releases its closure and message reference (#4462), and the message is
 //   freed
 // From: PR #4469 (as bcast_sdag_post), PR #4483 (point to point); issues #4461, #4462
@@ -70,6 +79,7 @@
 
 static const int kElemsPerPe = 4;
 static const int kSize = 256;
+static const int kGuard = 16;  // values past kSize in each element's buffer
 static const CmiUInt8 kLeakBytes = 32;
 static const double kRoundLeakBytes = 128;
 static const int kCheckRounds = 30;
@@ -214,7 +224,7 @@ class Elem : public CBase_Elem {
   int tag(int round) const { return round * kElemsPerPe * CkNumPes() + thisIndex; }
 
 public:
-  Elem() : buf(kSize) {}
+  Elem() : buf(kSize + kGuard) {}
 
   void prepare(int round) {
     expected = round;
@@ -231,11 +241,12 @@ public:
     post(round, data, n, ncpyPost);
   }
 
-  void post(int round, int *&data, int n, CkNcpyBufferPost *ncpyPost) {
+  void post(int round, int *&data, int &n, CkNcpyBufferPost *ncpyPost) {
     if (n != kSize) CkAbort("sdag_post: post entry method got n=%d", n);
     switch (modeOf(round)) {
       case INLINE:
         data = buf.data();
+        if (round < kCheckRounds) n = kSize + kGuard;  // read only by the size check
         break;
       case EARLY:
         CkMatchBuffer(ncpyPost, 0, tag(round));
@@ -268,13 +279,13 @@ public:
       if (data[i] != value(round, i))
         CkAbort("sdag_post: element %d round %d value %d is %d, expected %d", thisIndex,
                 round, i, data[i], value(round, i));
-    std::fill(buf.begin(), buf.end(), marker(thisIndex, round));  // modify in place
+    std::fill(buf.begin(), buf.begin() + kSize, marker(thisIndex, round));  // modify in place
     contribute(CkCallback(CkReductionTarget(Main, received), mainProxy));
   }
 
   void verify(int round) {
-    for (int i = 0; i < kSize; i++)
-      if (buf[i] != marker(thisIndex, round))
+    for (int i = 0; i < kSize + kGuard; i++)
+      if (buf[i] != (i < kSize ? marker(thisIndex, round) : -7))
         CkAbort("sdag_post: element %d round %d: its buffer was overwritten (%d at %d)",
                 thisIndex, round, buf[i], i);
     contribute(CkCallback(CkReductionTarget(Main, verified), mainProxy));
