@@ -14,36 +14,32 @@
 //                  nocopypost or a nocopy entry method;
 //   group_pes_nocopy  a group send to a list of PEs, to a nocopy entry method;
 //   cmigroup_nocopy   a group send to a CmiGroup, to a nocopy entry method;
-//   group_elem_all_post, group_elem_all_nocopy, nodegroup_elem_all_post,
-//   nodegroup_elem_all_nocopy  a send through a group or nodegroup element
-//                  proxy with index CLD_BROADCAST_ALL to a nocopypost or a
-//                  nocopy entry method;
-//   group_elem_others_post  the same through index CLD_BROADCAST, to a
-//                  nocopypost entry method;
-//   group_elem_all_plain, nodegroup_elem_all_plain  the same with a plain
-//                  marshalled parameter, through index CLD_BROADCAST_ALL.
-// The element modes abort in CkSendMsgBranch or CkSendMsgNodeBranch: an
-// element proxy needs a PE (node) number.
+//   group_elem_post, group_elem_nocopy, nodegroup_elem_post,
+//   nodegroup_elem_nocopy <index>  a send through a group or nodegroup element
+//                  proxy with a negative index (CK_PE_ALL, CK_PE_ALL_BUT_ME,
+//                  CK_PE_ANY or another) to a nocopypost or a nocopy entry
+//                  method; the generated element send aborts before marshalling.
 // The pass mode checks that the same entry methods still work through element
 // proxies (a send to each element, group branch and nodegroup branch) and that
 // an array broadcast to the nocopy entry method still works.
 //
-// Usage: ./zc_bcast_abort <mode> (any number of PEs)
+// Usage: ./zc_bcast_abort <mode> [index] (any number of PEs)
 
-// Covers: ParamList::size, the group PE-list and CmiGroup forms (the generated aborts),
-//   CkSendMsgBranch, CkSendMsgNodeBranch (the negative-index abort),
+// Covers: ParamList::size, the group PE-list, CmiGroup and negative-index element forms
+//   (the generated aborts),
 //   CkRdmaAsyncPostPreprocess, CkRdmaIssueRgets, CkRdmaPrepareBcastMsg
 // Rules: array, group, nodegroup, group_pes, cmigroup, section_post, group_section_post,
 //   nodegroup_section_post: a nocopypost entry method takes point-to-point messages only;
 //   section_nocopy, group_section_nocopy, nodegroup_section_nocopy: no nocopy through a section
 //   proxy of an array, a group or a nodegroup;
 //   group_pes_nocopy, cmigroup_nocopy: no nocopy in a group send to a list of PEs or a CmiGroup;
-//   group_elem_all_*, nodegroup_elem_all_*, group_elem_others_post: a group or nodegroup
-//   element proxy needs a PE (node) number, with any parameters;
+//   group_elem_*, nodegroup_elem_*: zero-copy parameters need a single receiver, so a
+//   group or nodegroup element proxy with a negative index refuses them;
 //   pass: element sends to nocopypost entry methods and a nocopy broadcast still work
 // From: PR #4483 (the post API made point to point, post broadcasts removed); the element
 //   modes from its review
 
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -71,6 +67,8 @@ class Main : public CBase_Main
   {
     if (m->argc < 2) CkAbort("usage: %s <mode>\n", m->argv[0]);
     std::string mode = m->argv[1];
+    int argc = m->argc;
+    int index = argc > 2 ? atoi(m->argv[2]) : 0;
     delete m;
     mainProxy = thisProxy;
     src.resize(kSize);
@@ -122,20 +120,17 @@ class Main : public CBase_Main
       int pes[1] = {0};
       CmiGroup g = CmiEstablishGroup(1, pes);
       grp.recvNocopy(kSize, b, g);
-    } else if (mode == "group_elem_all_post") {
-      grp[CLD_BROADCAST_ALL].recv(kSize, b);
-    } else if (mode == "group_elem_all_nocopy") {
-      grp[CLD_BROADCAST_ALL].recvNocopy(kSize, b);
-    } else if (mode == "nodegroup_elem_all_post") {
-      ng[CLD_BROADCAST_ALL].recv(kSize, b);
-    } else if (mode == "nodegroup_elem_all_nocopy") {
-      ng[CLD_BROADCAST_ALL].recvNocopy(kSize, b);
-    } else if (mode == "group_elem_others_post") {
-      grp[CLD_BROADCAST].recv(kSize, b);
-    } else if (mode == "group_elem_all_plain") {
-      grp[CLD_BROADCAST_ALL].plain(1);
-    } else if (mode == "nodegroup_elem_all_plain") {
-      ng[CLD_BROADCAST_ALL].plain(1);
+    } else if (mode == "group_elem_post" || mode == "group_elem_nocopy" ||
+               mode == "nodegroup_elem_post" || mode == "nodegroup_elem_nocopy") {
+      if (argc < 3) CkAbort("mode %s needs an index\n", mode.c_str());
+      if (mode == "group_elem_post")
+        grp[index].recv(kSize, b);
+      else if (mode == "group_elem_nocopy")
+        grp[index].recvNocopy(kSize, b);
+      else if (mode == "nodegroup_elem_post")
+        ng[index].recv(kSize, b);
+      else
+        ng[index].recvNocopy(kSize, b);
     } else if (mode == "pass") {
       for (int i = 0; i < nElems; i++) arr[i].recv(kSize, b);
       for (int pe = 0; pe < CkNumPes(); pe++) grp[pe].recv(kSize, b);
@@ -193,8 +188,6 @@ class Grp : public CBase_Grp
   // Reached by no mode: its PE-list, CmiGroup, section and negative-index element forms
   // abort at the sender.
   void recvNocopy(int n, char *d) { CkAbort("Grp %d: recvNocopy ran\n", thisIndex); }
-  // Reached by no mode: group_elem_all_plain aborts at the sender.
-  void plain(int x) { CkAbort("Grp %d: plain ran\n", thisIndex); }
 };
 
 class NodeGrp : public CBase_NodeGrp
@@ -212,8 +205,6 @@ class NodeGrp : public CBase_NodeGrp
   }
   // Reached by no mode: its section and negative-index element forms abort at the sender.
   void recvNocopy(int n, char *d) { CkAbort("NodeGrp %d: recvNocopy ran\n", thisIndex); }
-  // Reached by no mode: nodegroup_elem_all_plain aborts at the sender.
-  void plain(int x) { CkAbort("NodeGrp %d: plain ran\n", thisIndex); }
 };
 
 #include "zc_bcast_abort.def.h"

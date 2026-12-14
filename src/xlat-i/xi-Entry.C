@@ -958,18 +958,17 @@ void Entry::genGroupDefs(XStr& str) {
   str << "{\n";
   // regular broadcast and section broadcast for an entry method with rdma
     str << "  ckCheck();\n";
-    // CkSendMsgBranch and CkSendMsgNodeBranch abort on a negative index, but
-    // device parameters are marshalled first (CkRdmaDeviceOnSender), which
-    // cannot take a negative destination.
-    if (forElement && !isLocal() && param && param->hasDevice())
+    // A negative index (CK_PE_ALL, CK_PE_ALL_BUT_ME, CK_PE_ANY) reaches several
+    // receivers or one chosen later; zero-copy metadata is prepared for one.
+    if (forElement && !isLocal() && param && param->hasRdma())
     {
       const char* kind = container->isNodeGroup() ? "nodegroup" : "group";
       str << "  if (ckGetGroupPe() < 0)\n";
-      str << "    CkAbort(\"A send through a " << kind << " element proxy to the entry method "
-          << container->baseName(0) << "::" << name
-          << ", which has nocopydevice parameters: a device buffer cannot be sent through an "
-             "element proxy with a negative index; an element proxy needs a "
-          << (container->isNodeGroup() ? "node" : "PE") << " number.\");\n";
+      str << "    CkAbort(\"A send to the entry method " << container->baseName(0) << "::"
+          << name << " through a " << kind << " element proxy with index %d: zero-copy "
+          "parameters (nocopy, nocopypost, nocopydevice) need a single receiver. For a "
+          "broadcast, call an entry method without zero-copy parameters on the " << kind
+          << " proxy, or use CkDyn.\", ckGetGroupPe());\n";
     }
     if (!isLocal()) str << marshallMsg();
 
