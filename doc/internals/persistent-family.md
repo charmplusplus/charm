@@ -225,9 +225,10 @@ Converse counts each completion in the counter's landed count
 notice reports it. So the counter's teardown (`destroy`, a move assignment
 over the handle, `~CkCounter`, also from the deletion of the object that holds
 it) waits for the completions in the wait on reported transfers (Teardown,
-step 6), and its owner's migration aborts while one is missing (Owner
-migration, step 1): `counterLanded` compares the landed count with `expected`
-plus `localIssued`. Without that wait the teardown would reach
+step 6), and its owner's migration at a step is held while one is missing
+(Step holds; the check of Owner migration, step 1, aborts only for one
+started in `ckAboutToMigrate`): `counterLanded` compares the landed count
+with `expected` plus `localIssued`. Without that wait the teardown would reach
 `CmiCounterDestroy` at once, and a completion after it would write to the
 freed Converse counter; `CmiCounterMove` has the same requirement. Counting
 the completions on both sides also keeps the wait exact for a counter that is
@@ -831,12 +832,13 @@ acknowledgements (`deferDestroy` starts its clock).
 do not destroy an array whose elements hold targets while any owner can be
 between its `AtSync` and `ResumeFromSync`, or before their last transfers have
 completed (normally destroy it at the end of a phase, after the reduction
-that ends it). Where the runtime system can see a breach it aborts; it does
-not see every one: `CkPersistentArrayGone`
-finds an element of the array in an owner's `countsWaiting` (a count
-request outstanding, between the owners' `AtSync` and `ResumeFromSync`),
-and names the element, the owner and the rule. Outside a step, the
-elements' counts not yet reported (`CkPersistentElementDeleted`, entries of
+that ends it). An array whose elements hold no other object's targets may be
+destroyed during a step (Kale's decision Q79, 2026-12-13). The runtime system
+checks one case only: `CkPersistentArrayGone` aborts when it finds an element
+of the array in an owner's `countsWaiting` (a count request outstanding,
+between the owners' `AtSync` and `ResumeFromSync`), and names the element,
+the owner and the rule. The rest of the rule is the program's to keep.
+Outside a step, the elements' counts not yet reported (`CkPersistentElementDeleted`, entries of
 other owners with `issued` above 0) go to each owner as a count reply that
 answers no request, applied while the owner's epoch is the entries': the
 owner's next step then waits for those transfers to land.
@@ -1004,6 +1006,16 @@ callback here to release it from. A migration hold raised in step 1, before
 and no handle has been detached. A cause that arises in `ckAboutToMigrate`
 (a transfer issued or a round fired there) is after the check and still
 aborts at the pack (`region_errors action_pending`, `inflight`).
+
+The zero-copy post API holds every migration of an element through the same
+`CkLocRec::noteMigrationHold` and `noteMigrationRelease`, from the start of
+each post message's first transfer to the element until its regular entry method
+(zerocopy-post.md, Migration). It is not a step hold (no `stepHeld` entry, no
+cause, no step-hold warning, no count for quiescence detection, since the
+transfer itself is counted until its regular entry method releases the hold),
+and the location record resumes the migration once both kinds are released.
+A post transfer that starts in `ckAboutToMigrate` aborts at the pack, as a
+cause that arises there does here.
 
 The deferred migration goes through the same path as a device channel's: the
 ordered move stays recorded (`isLBOrderedMigrate`, `lbOrderedTo`), so step
@@ -1223,7 +1235,10 @@ false) aborts like a destroy, naming the owner (`CkPersistentElementDeleted`;
 that the deletion comes before the acknowledgement). The destruction of its
 whole array is allowed: `CkPersistentElementDeleted` clears `stepArrived`,
 since the destructor's destroys are not the program's call and a program
-cannot keep an array's destruction away from its elements' step. A destroy
+cannot keep an array's destruction away from its elements' step. The manual
+allows it only for an array whose elements hold no other object's targets
+(Q79, Array destruction), and the runtime system checks only the case of
+Q67. A destroy
 started while the record's `acksWaiting` is not empty (`regionStartDestroy`,
 `counterStartDestroy`), which only that destruction can start, does
 everything but send its detaches: it is kept in `deferredDestroys`, and
@@ -1335,7 +1350,7 @@ from a checkpoint is marked `restored`, and every call on it aborts.
 | an origin's access update detaching its old handle (`takeAccess`) | nothing: `CmiDetachTarget` with no callback; Converse counts its notice | |
 | a step hold (`raiseStepHold`) | 1 | 1 in `dropStepHold`, at its release or where the element goes |
 | a count request and its reply (`requestCounts`) | as a detach and its reply: an array message, or a Converse control message | the same |
-| the resume message of a deferred migration (`MigrateResumeMsg`, after the last migration hold, `CkChannel`'s or a step hold, is released) | 1 when `noteMigrationRelease` posts it | 1 in `_migrateResumeHandler`, also when the element is gone |
+| the resume message of a deferred migration (`MigrateResumeMsg`, after the last migration hold, `CkChannel`'s, a step hold or a post transfer's, is released) | 1 when `noteMigrationRelease` posts it | 1 in `_migrateResumeHandler`, also when the element is gone |
 | a destroy waiting for reported transfers to land (`landWaitPoll`) | counted by the destroy's own 1 | |
 | transfers and rounds | by Converse through `CmiRegionSetQdHook(qdHook)`, installed in `CkPersistentInit` before any contribution | the same |
 | a round's action message | Charm++'s own accounting of the send, inline or queued | the same |
@@ -1582,8 +1597,8 @@ and under 13 ns between processes on Anvil.
   report (`CkLocRec::reportHeldArrival`, `CkHeldArrival::report`, also in
   `~CkLocRec`); the blocking join (`CkMigratable::lbJoinWaited`,
   `ckmigratable.h`);
-  `CkPersistentRecGone` in `~CkLocRec`; the migration hold that `CkChannel`
-  and the step holds use (`noteMigrationHold`, `noteMigrationRelease`,
+  `CkPersistentRecGone` in `~CkLocRec`; the migration hold that `CkChannel`,
+  the step holds and the post API use (`noteMigrationHold`, `noteMigrationRelease`,
   `MigrateResumeMsg`, counted for quiescence detection); `CkLocMgr::homeNoteDeath`, which calls
   `CkArray::abortDeletedHeld` (`ckarray.C`) for the messages held for an id
   the home now knows dead.

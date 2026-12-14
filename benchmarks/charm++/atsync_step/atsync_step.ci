@@ -1,0 +1,14 @@
+mainmodule atsync_step {
+  readonly CProxy_Main mainProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry [reductiontarget] void ready();
+    entry [reductiontarget] void stepDone(int unpacks);
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void go();
+  };
+};

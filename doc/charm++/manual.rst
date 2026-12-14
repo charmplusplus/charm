@@ -6476,14 +6476,31 @@ The first parameter is the destination buffer pointer where the user wants the s
 is the size of the destination buffer. This size must be smaller than or equal to the size of the source buffer; a larger posted
 size aborts the run. When it is smaller, only that many bytes are transferred, and the size argument of the regular entry method
 still carries the sender's size, so the receiver must use its own record of what it posted (see issue #3989).
+In a broadcast, one receiver on each PE or process receives the transfer and the others copy from its buffer, so a
+receiver that posts more than that first receiver posted also aborts the run. The program does not choose which receiver
+is first, so all receivers of one broadcast should post the same size.
 The third parameter is the same integer tag (``myTag`` in this case) that was used in the corresponding ``CkMatchBuffer``
 call inside the Post Entry Method.
 
-The runtime system keeps the tags in tables per PE that every chare and library on the PE shares, so a tag must be
-unique among all of them while its transfer is in progress. A second ``CkMatchBuffer``, or a second ``CkPostBuffer``,
-with a tag that is in use aborts the run. A ``CkMatchBuffer`` and a ``CkPostBuffer`` with the same tag are paired even
-when they come from different chares, and the data then lands in the other chare's buffer. A constant tag is therefore
-safe only while one chare on the PE uses it.
+Tags belong to the object that receives the message: an array element, a group or nodegroup branch, or a
+chare. ``CkMatchBuffer`` names the object the message was delivered to, and ``CkPostBuffer`` the object that
+makes the call: from one of its entry methods (a ``[threaded]`` entry method also after it suspends), its
+constructor, or a method the runtime calls on an array element, such as ``ckJustMigrated`` or
+``ResumeFromSync``. A ``CkMatchBuffer`` and a ``CkPostBuffer`` pair only when both have the same object and the
+same tag. Two objects on a PE can use the same tag at the same time. A ``CkPostBuffer`` with no current object,
+for example from a timer callback, or from a thread the program created itself (``CthCreate``, an AMPI
+rank's thread) after it suspends, aborts the run. A library that posts for its own object from a call another
+object makes passes the object as a fourth argument:
+
+.. code-block:: c++
+
+   template <typename T>
+   void CkPostBuffer(T *buffer, size_t size, int tag, Chare *obj);
+
+Within one object a tag must be unique while its transfer is in progress: a second ``CkMatchBuffer``, or a second
+``CkPostBuffer``, with a tag that the object has in use aborts the run. A nodegroup branch makes both calls on the
+same PE, since the tables are kept per PE. A group or nodegroup branch that has used the post API must not be
+deleted (no ``delete this``): waiting matches on other PEs of the node still name it.
 
 ``CkNewPostTag`` returns a tag that no earlier call on the PE has returned:
 
@@ -6495,8 +6512,11 @@ It hands out the negative tags in turn, CkIO takes its tags from it too, and a t
 billion calls on the PE. The chare keeps the tag, as ``myTag`` above, until it has made both calls with it, and needs
 one tag for each buffer in transfer. When the buffer is posted before the data arrives, the chare takes the tag before
 ``CkPostBuffer`` and passes the same tag to ``CkMatchBuffer`` in the Post Entry Method. A tag that the application
-picks itself must be 0 or more and unique on the PE, for example a separate offset for each collection plus the
-element's index.
+picks itself must be 0 or more and unique within the object.
+
+A message that waits for its buffer prints a warning after 10 seconds, naming the object and the tag, and again
+every minute while it waits. ``+zc_post_warn_seconds <s>`` sets the first delay. A migration drops an
+object's unmatched posts, so an object that migrated since posting posts again in ``ckJustMigrated``.
 
 After the execution of the Post Entry Method with the ``CkMatchBuffer`` calls and corresponding ``CkPostBuffer`` calls,
 the regular entry method is executed to signal the completion of all zero copy transfers into the posted receiver buffers.
@@ -6558,6 +6578,27 @@ It is important to note that the ``CkNcpyBufferPost`` array has as many elements
 number of ``nocopypost`` parameters in the entry method declaration in the .ci file. For
 n nocopypost parameters, the ``CkNcpyBufferPost`` array is indexed by 0 to n-1.
 
+An entry method with ``nocopypost`` parameters can be ``[threaded]``. Only its
+regular entry method runs in a thread of its own, and it may suspend there, for
+example in a ``[sync]`` call or a wait on a future. The post entry method runs
+without a thread, in the context that delivers the message, and must not
+suspend: a ``CthSuspend``, a ``[sync]`` call or a wait in it aborts the run in
+a build with error checking, with a message that names the entry method. The
+check covers the scheduler's thread and the threads of the entry methods of
+chares, groups, nodegroups and chare arrays; a thread created outside
+Charm++, such as a user-level thread, is not checked. As the post entry method
+only supplies the receiver's buffers, it has no reason to wait.
+
+A ``[threaded]`` entry method with ``nocopypost`` parameters takes point to
+point messages only. A broadcast to it, to a group, a nodegroup or a chare
+array, including sections, or a group's send to a list of PEs or a
+``CmiGroup``, aborts the run at the sender's call, with
+a message that names the entry method, in every build. To broadcast
+such data to code that needs a thread, broadcast to a ``nocopypost`` entry
+method that is not ``[threaded]``, whose regular entry method calls a
+``[threaded]`` entry method, or broadcast the data as plain marshalled
+parameters.
+
 This API for point to point communication and broadcast is demonstrated in
 ``tests/charm++/zerocopy/zc_post_async``.
 
@@ -6579,6 +6620,10 @@ point to point operations and only collection-wide broadcast operations like bro
 across an entire chare array or group or nodegroup. It is yet to be supported for
 section broadcasts. Additionally, there is also no support for migration of chares that have
 pending RDMA transfer requests.
+A ``nocopypost`` broadcast to a chare array is in progress from the broadcast call until every
+element's regular entry method for it has run. During that period no element of the array may be
+destroyed, migrate off a PE, or migrate onto one; otherwise the broadcast may not complete. An
+element may destroy itself in its own regular entry method for that broadcast.
 
 
 Using Zerocopy Post API in iterative applications
@@ -6594,16 +6639,81 @@ to post different buffers for each unique sender in order to receive each sender
 buffer. Posting the same buffer for different senders would overwrite the buffer when the receiver
 receives a message for that entry method.
 
-Additionally, in iterative applications which use load balancing, for the load balancing iterations,
-it is required to ensure that the Zerocopy sends are performed only after all chare array elements have
-completed migration. This can be achieved by a chare array wide reduction after ``ResumeFromSync`` has been
-reached. This programming construct has the same effect as that of a barrier, enforced after array elements
-have completed load balancing. This is required to avoid cases where it is possible that the buffer is
-posted on receiving a send and is then freed by the destructor or the unpacking pup method,
-which is invoked by the RTS because of migration due to load balancing. This scheme of using a
-reduction following ``ResumeFromSync`` is illustrated in
-``examples/charm++/zerocopy/entry_method_post_api/reg/simpleZeroCopy`` and
-``examples/charm++/zerocopy/entry_method_post_api/reg/multiplePostedBuffers``.
+Migration and destruction of the receiving element follow these rules:
+
+- Every migration of an element waits for the transfers into it that are in flight: one ordered by a load
+  balancer (including ``+LBAsync``) and the program's own ``migrateMe`` (or ``ckMigrate``) alike. A transfer is in
+  flight from its start (its ``CkMatchBuffer`` and ``CkPostBuffer`` have both been made, or the Post Entry Method
+  assigned its buffers) until its regular entry method runs; the element then migrates. Pause zero-copy messages
+  to an element before its ``AtSync()`` or ``migrateMe``, so that its migration does not wait. A migration that
+  waits longer than ``+migration_hold_warn_seconds`` (5 seconds) for its migration holds prints a warning naming
+  the element, the kinds of hold and, for these transfers, the entry methods, and again every 10 seconds while it
+  waits.
+- While an element's migration waits (for these transfers, or for any other migration hold), a post message
+  that arrives is kept by the runtime and delivered after the migration, at the element's new PE (or on its PE
+  if it did not migrate), where its Post Entry Method runs. A buffer the element posts meanwhile for a message
+  that was already waiting is filled on its present PE, and the migration waits for it too.
+- An element does not call AtSync() or migrateMe() while a message with several nocopypost buffers has some of
+  its buffers posted and others not. Between AtSync() and ResumeFromSync(), the buffers of one multi-buffer
+  message are all posted or none, whether or not the message has arrived. A message whose first transfer has
+  started holds the element's migration until all its buffers are filled, so a buffer held back until after the
+  migration (ckJustMigrated or ResumeFromSync) is never posted. Such a message prints its own warning, naming the
+  element and the entry method.
+- At a migration, the runtime drops the element's posted buffers that no message has matched, since the pack
+  frees them. Post them again in ``ckJustMigrated``, with the element's new buffers. Post in ``ckJustMigrated``,
+  not in ``ckAboutToMigrate``: a transfer that starts in ``ckAboutToMigrate`` aborts the run.
+- A point-to-point message whose ``CkMatchBuffer`` waits for a buffer when the element migrates goes with the
+  element: its Post Entry Method does not run again, and the buffer the element posts again in
+  ``ckJustMigrated`` with the same tag receives the data. A broadcast post message whose match waits when the
+  element migrates aborts the run.
+- A ``ckDestroy`` of an array element, or a ``ckDestroy`` or ``delete this`` of a chare, with a transfer in
+  flight aborts the run, and so does destroying the whole array with a transfer into one of its elements in
+  flight. Destroying the whole array, and the end of the program, drop waiting posts and matches without a
+  warning.
+- The in-memory checkpoint is not supported with a transfer in flight: a rollback (the removal of the array
+  elements) that finds one aborts the run.
+  Use the disk checkpoint with the post API.
+
+A disk checkpoint started while a message waits for its buffer or its transfer is in flight is written after
+the message's regular entry method has run. The checkpoint does not keep quiescence from being detected
+meanwhile, so the buffers may be posted from a ``CkStartQD`` callback. Posted buffers are not checkpointed:
+after a restart, post them again.
+
+Combination with other features
+'''''''''''''''''''''''''''''''
+
+For the point-to-point post API; the tests named are modes of ``tests/charm++/zerocopy/zc_post_rules``.
+
+Supported:
+
+- blocking ``AtSync()`` with a load balancer: transfers hold the migration (``hold_lb``).
+- ``migrateMe``: waits for transfers in flight (``hold_me``, ``held_back``, ``stay``, ``carry``, ``pair_pending``).
+- ``+LBAsync``: the same (``hold_lb +LBAsync``).
+- MetaLB: the same, at the steps it balances (``hold_lb +MetaLB``).
+- disk checkpoint: written after waiting and in-flight messages complete (``ckpt``, ``ckpt_qd``).
+- destroying the whole array with waiting or unstarted posts and matches: dropped quietly (``whole_array``).
+- bound arrays: the hold is on the shared location record; destroying one bound array leaves none there
+  (``whole_array``); migrating the surviving array afterwards crashes (charm#4460), outside the post API.
+
+Supported with a rule:
+
+- messages with several buffers around ``AtSync()``: post all or none; warned, not checked (``partial``,
+  ``two_ops``).
+- rescale (shrink/expand): by mechanism, once rescale waits for migration holds; not tested yet.
+
+Refused (the run aborts with a message):
+
+- an in-memory checkpoint rollback with a transfer in flight (``rollback_remove``).
+- destroying the whole array with a transfer in flight (``whole_array_started``).
+- a transfer started in ``ckAboutToMigrate`` (``about_to_migrate``).
+- ``ckDestroy`` of an element, or ``ckDestroy`` or ``delete`` of a chare, with a transfer in flight
+  (``destroy``, ``chare_destroy``, ``chare_delete_this``).
+- the broadcast forms at a migration: a waiting broadcast match aborts (``bcast_carry``); otherwise unchanged.
+
+Not yet considered:
+
+- the node-level calls (``CkMatchNodeBuffer``, ``CkPostNodeBuffer``).
+- device post transfers, which take no migration hold (charm#4459).
 
 .. _callbacks:
 
@@ -9575,7 +9685,9 @@ references to the restarted versions of whatever they originally
 referred to. The only caveat to this is when the application is
 restarted on a different number of processors than it was checkpointed
 on, in which case non-location invariant chares have special behavior:
-singleton chares are not created or restored at all and
+singleton chares are not created or restored at all (a message sent
+to one aborts, unless a chare created after the restart has reused
+its id: charm#4474) and
 group/nodegroup chares are created per PE/node, but each
 group/nodegroup element is restored from the checkpoint corresponding
 to the element originally on PE/node 0. This does not effect
@@ -11465,12 +11577,13 @@ be read by the transfer.
   covers them all. A destroy of ``c`` (``c.destroy(cb)``, assigning another
   counter over ``c``, or deleting the object that holds ``c``) waits until
   every transfer that names it has completed, so ``cb`` also says that their
-  sources are free; a migration of the object that owns ``c`` while one has
-  not completed aborts. That check can miss such a transfer when ``c`` also
-  receives contributions through targets (see Migration, Load Balancing and
-  Checkpoints below), and a missed transfer completes into freed memory, so
-  the program must keep the rule: no transfer that names ``c`` in
-  ``.local`` is in flight when its owner migrates.
+  sources are free. A migration of the object that owns ``c`` at a
+  load-balancing step waits until every transfer that names ``c`` has
+  completed (see Migration, Load Balancing and Checkpoints below). That check
+  can miss such a transfer when ``c`` also receives contributions through
+  targets, and a missed transfer completes into freed memory, so the program
+  must keep the rule: no transfer that names ``c`` in ``.local`` is in flight
+  when its owner migrates.
 
 **The counter's action, and re-arming.** When the round's last transfer
 lands, the counter fires and its action runs on the owner's PE; an action for
@@ -11589,10 +11702,14 @@ or after a reduction that decides to stop.
   reaches its PE, the owners' destroys and arrivals stop waiting for the
   array's elements once the destruction reaches the owner's PE, and the
   elements that own regions and counters destroy them in their destructors
-  as any deleted owner does. The runtime system aborts where it can see a
-  breach of this rule, not always: for example, when an owner migrating
-  between its ``AtSync`` and ``ResumeFromSync`` waits for an element's count,
-  naming the element and the owner.
+  as any deleted owner does. An array whose elements hold no targets of
+  other objects' regions or counters may be destroyed while owners are
+  between their ``AtSync`` and ``ResumeFromSync``. The runtime system checks
+  one case only: it aborts, naming the element and the owner, when the array
+  is destroyed while an owner migrating between its ``AtSync`` and
+  ``ResumeFromSync`` waits for an element's count (its count request to that
+  element is outstanding). It does not detect other breaches; the rest of the
+  rule is the program's to keep.
 
 Migration, Load Balancing and Checkpoints
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -11818,6 +11935,7 @@ it is when they ask.
        if (live) PUParray(p, buf.data(), n);
        if (p.isUnpacking()) ghosts.reopen(buf.data());
      }
+
 - Owner calls may continue in ``ckJustMigrated`` and ``ResumeFromSync``,
   except ``destroy``: an owner that migrated at the step destroys no region or
   counter (by ``destroy``, by assigning over the handle, or by its handle's
@@ -11825,9 +11943,12 @@ it is when they ask.
   ``ckJustMigrated`` included, since an origin may not have the new access
   yet; that aborts, naming the owner and the call. Destroy before ``AtSync``,
   or from ``ResumeFromSync`` on. Deleting the element there (``ckDestroy``)
-  aborts too, naming it. Destroying its whole array there is allowed: the
-  destroys its elements' destructors start wait until every origin in another
-  array has the new access, and so does the end of the step.
+  aborts too, naming it. Destroying its whole array there is allowed only
+  when the array's elements hold no targets of other objects' regions or
+  counters (see Destroying a whole array, above): the destroys that its
+  elements' destructors start wait until every origin in another array has
+  the new access, and so does the end of the step. An array whose elements
+  hold such targets is not destroyed there.
   A destroy or deletion that another object asks for (by a message to the
   owner) while the owner is between its arrival and its ``ResumeFromSync``
   must be deferred by the owner: for example, set a flag in the entry method
@@ -14067,14 +14188,163 @@ subsequent production runs.
 Malleability: Shrink/Expand Number of Processors
 ------------------------------------------------
 
-This branch does not have shrink/expand yet. The version described in
-this section checkpoints the job, exits and restarts it at the new
-size through ``charmrun``; it is on the classic branch only (Charm++
-8.1), and it was removed from this branch with the classic machine
-layers. Configuring this branch with ``--enable-shrinkexpand`` (or
-``-DSHRINKEXPAND=ON``) stops with an error. A version that shrinks and
-expands a running job without a restart is being ported to reconverse,
-and this section will describe it when it lands.
+This branch is gaining a shrink/expand that rescales a running job
+without restarting its processes. This version carries out only the
+no-op rescale, in which every process and PE stays: every PE leaves its
+scheduler at a moment called the rescale point, and every process then
+runs Charm++'s initialization a second time, keeping all of its state
+(chares, array elements, groups, nodegroups, readonlies, messages in its
+queues). The version described in the second part of this section,
+which checkpoints the job, exits and restarts it at the new size
+through ``charmrun``, is on the classic branch only (Charm++ 8.1).
+
+No-restart rescale
+~~~~~~~~~~~~~~~~~~
+
+Build Charm++ with ``--enable-shrinkexpand`` and start the program with
+``+rescalable``, one PE per process:
+
+.. code-block:: bash
+
+   $ ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand
+   $ srun -n 4 ./app +pe 4 +rescalable
+
+Without ``+rescalable``, a program built this way runs as before, with
+several PEs per process if it asks for them. Because a rescalable run has
+one PE per process, messages between PEs of the same node go through the
+network backend, not through shared memory within a process.
+
+On PE 0, a program orders a rescale point with
+
+.. code-block:: c++
+
+   void CkRescaleOrderPoint(const CkCallback &done);
+
+``done`` receives a ``CkDataMsg`` holding an ``int``:
+``CK_RESCALE_CARRIED_OUT``, sent on PE 0 once PE 0 has run its second
+initialization (other processes may still be running theirs; messages to
+them wait in their queues), or ``CK_RESCALE_POSTPONED`` if the rescale
+point was postponed by one of the checks below, in which case every PE
+has gone back to its scheduler and nothing changed. PE 0 then prints
+``Reconverse> Warning: rescale N postponed: <check>: ...``, naming the
+first check that failed. A postponed rescale point is not retried by
+itself: the program orders it again when the condition is over. When an exit follows the rescale point, ``done`` may
+not be delivered: the exit discards Charm++ messages that have not run.
+``CmiRescalePass()`` returns the number of rescales carried out so far
+in this run (it starts from 0 again in a run restarted from a disk
+checkpoint). ``CkRescalable()`` tells whether the run can rescale.
+
+Checks. The rescale point is postponed on every PE while any of these is
+in progress anywhere in the job (the name in the warning is in
+parentheses):
+
+- a Converse reduction (``CmiReduce``, ``CmiNodeReduce``; reconverse's
+  own check);
+- a reduction round of a chare array, group or nodegroup that has
+  started and not finished, for example one that waits for an element's
+  contribution, or a group barrier (``Group::barrier``) in progress
+  (``reduction rounds``);
+- a message between the runtime's reduction managers that has not been
+  handled, such as a partial result on its way up the reduction tree
+  (``reduction messages``);
+- a section reduction (``CkMulticastMgr``) with a contribution that has
+  not reached a completed round (``section contributions``);
+- a migration hold of an array element: a zero-copy post transfer to it,
+  a device channel operation, or region and counter work at a load
+  balancing step (``migration holds``);
+- a migration: a ``migrateMe`` request, an element on its way to its new
+  PE, a migration that waits for holds, or a zero-copy post message
+  waiting for its buffer (``migrations and post messages``).
+
+A program that keeps one of these open, for example a reduction round
+that needs a contribution an element makes only after the rescale, has
+every rescale point postponed until it ends. An array that is destroyed
+while a section reduction of its elements is in progress leaves that
+section reduction open, so every later rescale point is postponed (not
+checked). An array element whose migration has waited for its migration
+holds longer than ``+migration_hold_warn_seconds`` (default 5) is
+reported, with its index, the number of holds, the kinds of hold raised
+since its count of holds last rose from 0 and, for zero-copy post
+transfers, the entry methods of the messages, and again every 10 s while
+it waits. Each PE prints a line for at most the three oldest of these
+waits at a time, and one line for the rest.
+
+Rules:
+
+- Order the rescale point when the program's phases allow it, for
+  example from a quiescence detection callback (``CkStartQD``).
+  Checked as above; a message between chares that is not one of the
+  runtime's reduction messages is not checked, and in this version it is
+  delivered after the rescale.
+- Order it after Charm++ startup has finished on every PE. PE 0
+  finishes first, so a mainchare constructor, or an entry method that
+  runs right after startup, is too early; a quiescence detection
+  callback (``CkStartQD``) is not. Checked: ``CkRescaleOrderPoint``
+  aborts while PE 0's
+  startup is not finished, and the rescale point aborts on any PE whose
+  startup is not finished.
+- Do not run the scheduler from an entry method (``CsdSchedulePoll``,
+  ``CsdScheduler`` or a polling loop around them) while a rescale point
+  is ordered: the rescale would abandon that entry method. Checked in
+  most cases: the rescale point aborts when it is reached inside an entry
+  method, except inside ``CkExit``; ``doc/internals/rescale.md`` lists the
+  cases the check misses. Wait in a ``[threaded]`` entry method or with a
+  callback instead.
+- Do not call ``CkExit`` from a Ccd callback (``CcdCallOnCondition``,
+  ``CcdCallFnAfter``) while a rescale point is ordered. Not checked by
+  Charm++: the rescale point then aborts in reconverse's
+  ``ConverseCleanup`` with a message about Ccd callbacks.
+
+``CkRescaleOrderPoint`` also aborts off PE 0, in a run that cannot
+rescale, and while another rescale point is ordered.
+
+Exit. A ``CkExit`` whose request reaches PE 0 while a rescale point is
+ordered takes effect after the rescale point has been carried out or
+postponed: PE 0 holds the request until then. Once PE 0 has held an exit
+request or started the exit, ``CkRescaleOrderPoint`` orders nothing and
+``done`` is not sent. In a run with ``+rescalable``, ``CkExit`` called
+from a threaded entry method suspends the thread until the exit ends the
+run.
+
+Combinations with other features, in this version:
+
+- Supported (tested): programs whose phases are separated by quiescence,
+  including programs that balance load at a blocking ``AtSync`` step,
+  ordering the rescale point at quiescence; chare arrays, groups,
+  nodegroups, plain chares and readonlies keep their state; a quiescence
+  detection requested before the rescale point still fires; a Converse
+  reduction, an array reduction round, a section reduction, a
+  ``migrateMe`` request and a zero-copy post transfer in progress each
+  postpone the rescale point; a disk checkpoint
+  written after a rescale, restarted with ``+rescalable`` on the same
+  number of processes, which can then rescale again.
+- Supported with a rule: no order during startup and no rescale point
+  inside a scheduler nested in an entry method (both checked, above);
+  reductions, migrations and migration holds complete before the rescale
+  point (checked: postponed, above); no ``CkExit`` in a Ccd callback
+  while a rescale point is ordered (unchecked, above); no array destroyed
+  while a section reduction of its elements is in progress (unchecked,
+  above).
+- Refused: ``+rescalable`` with more than one PE per process, ``+ipc``,
+  ``+ipcmode`` (other than ``off`` or ``none``), ``+randomized_msgq``,
+  ``+partitions``, ``+replicas``, a shared-memory pool (a build
+  with ``--enable-shmem``) or a communication backend without allreduce
+  (LCW, with more than one process); reconverse stops the run at startup
+  with a message that names the option. ``+rescalable`` in a build
+  without ``--enable-shrinkexpand`` stops the run at startup.
+- Not yet considered, and not supported: the meta-balancer
+  (``+MetaLB``), asynchronous load balancing (``+LBAsync``), regions,
+  counters and targets, ``CkChannel``, the in-memory checkpoint, and
+  every other feature (the zero-copy post API and section reductions only
+  as far as the checks above go). A rescale point ordered
+  while one of these is in use is not refused, and its outcome is not
+  defined. Later versions add the checks and the request API.
+
+``tests/charm++/rescale`` is an example. How the rescale works inside is
+described in ``doc/internals/rescale.md``.
+
+Shrink/expand on the classic branch
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 This feature enables a Charm++ application to dynamically shrink and
 expand the number of processors that it is running on during the

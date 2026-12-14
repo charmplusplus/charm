@@ -1,7 +1,7 @@
 -include ../../common.mk
 CHARMC=../../../bin/charmc $(OPTS)
 
-all: ckpt_restart
+all: ckpt_restart ckpt_plain_main ckpt_singleton
 	rm -rf log/
 
 # GreedyLB comes from CommonLBs; RotateLB is built into the load balancing manager.
@@ -10,6 +10,18 @@ ckpt_restart: ckpt_restart.decl.h ckpt_restart.C
 
 ckpt_restart.decl.h: ckpt_restart.ci
 	$(CHARMC) ckpt_restart.ci
+
+ckpt_plain_main: ckpt_plain_main.decl.h ckpt_plain_main.C
+	$(CHARMC) -language charm++ ckpt_plain_main.C -o ckpt_plain_main
+
+ckpt_plain_main.decl.h: ckpt_plain_main.ci
+	$(CHARMC) ckpt_plain_main.ci
+
+ckpt_singleton: ckpt_singleton.decl.h ckpt_singleton.C
+	$(CHARMC) -language charm++ ckpt_singleton.C -o ckpt_singleton
+
+ckpt_singleton.decl.h: ckpt_singleton.ci
+	$(CHARMC) ckpt_singleton.ci
 
 # Windows CI sets RUN_PROCS= (no multi-process runs there), which makes the
 # two-process lines single-process ones.
@@ -70,6 +82,63 @@ endif
 	$(call run, ./ckpt_restart +p4 +restart log -c -expect-check ref.chk )
 	$(call run, ./ckpt_restart +p4 +restart log -expect-check ref.chk )
 	-rm -rf log ref.chk
+	$(MAKE) test-plain-main
+	$(MAKE) test-singleton
+
+# charm#4468: ckpt_plain_main's mainchare is not [migratable], so the restart
+# does not restore it, and the checkpoint callback then targets a mainchare
+# that does not exist. The restart must exit nonzero with PLAIN_MAIN_MSG (it
+# crashed, or ran the entry on a null or garbage object, before the fix). One
+# process: an abort in one process of an lcrun job may leave the other running.
+PLAIN_MAIN_MSG = which was not restored by the restart
+test-plain-main: ckpt_plain_main
+	-rm -rf plain_main.log
+	TESTRUN_PROCS=1 $(call run, ./ckpt_plain_main +p2 )
+	-sync
+	@TESTRUN_PROCS=1 $(call run, ./ckpt_plain_main +p2 +restart plain_main.log ) > abort-plain-main.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-plain-main.out; echo "ckpt_plain_main restart: expected a nonzero exit"; exit 1; \
+	elif ! grep "$(PLAIN_MAIN_MSG)" abort-plain-main.out > /dev/null; then \
+	  cat abort-plain-main.out; echo "ckpt_plain_main restart: abort message missing"; exit 1; \
+	else \
+	  echo "ckpt_plain_main restart passed (exit $$rc)"; \
+	fi
+	-rm -rf plain_main.log abort-plain-main.out
+
+# Singleton (plain) chares deleted before a checkpoint: the restart on the same
+# PE count must keep the surviving chares at their slots and their virtual ids
+# (the ids ckNew returns) at theirs (it crashed on the first deleted chare
+# before the fix). A message to a deleted chare (by its own id, or through its
+# virtual id from PE 0 or from PE 1), and a message to a singleton chare after a
+# restart on a different PE count (which does not restore singleton chares),
+# must abort with the runtime's message, which for a deleted chare names the id
+# kind and index the lookup failed on (slot 2 for the own id, virtual id 2 for
+# the virtual id). The abort runs use one process: an abort in one process of
+# an lcrun job may leave the other running.
+SINGLETON_DELETED_MSG = 2 on PE 0, which no longer exists
+SINGLETON_PES_MSG = singleton chares are not restored by a restart on a different number of PEs
+# $(1): arguments of a run that must abort; $(2): text its output must contain.
+define singleton_abort
+	@TESTRUN_PROCS=1 $(call run, ./ckpt_singleton $(1) ) > abort-singleton.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-singleton.out; echo "ckpt_singleton $(1): expected a nonzero exit"; exit 1; \
+	elif ! grep "$(2)" abort-singleton.out > /dev/null; then \
+	  cat abort-singleton.out; echo "ckpt_singleton $(1): abort message missing"; exit 1; \
+	else \
+	  echo "ckpt_singleton $(1) passed (exit $$rc)"; \
+	fi
+endef
+test-singleton: ckpt_singleton
+	-rm -rf singleton.log
+	$(call run, ./ckpt_singleton +p2 )
+	-sync
+	$(call run, ./ckpt_singleton +p2 +restart singleton.log )
+	$(call singleton_abort,+p2 +restart singleton.log -send-deleted,slot $(SINGLETON_DELETED_MSG))
+	$(call singleton_abort,+p2 +restart singleton.log -send-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
+	$(call singleton_abort,+p2 +restart singleton.log -relay-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
+	$(call singleton_abort,+p3 +restart singleton.log,$(SINGLETON_PES_MSG))
+	$(call singleton_abort,+p3 +restart singleton.log -own-ids,$(SINGLETON_PES_MSG))
+	-rm -rf singleton.log abort-singleton.out
 
 # Checkpoint on $(P) PEs, restart on $(P) and $(P)/2 PEs; then on $(P)/2, restart on $(P).
 testp: all
@@ -119,5 +188,6 @@ smptest:
 	@echo "ckpt_restart: no separate smptest (make test covers 1 and 2 processes)"
 
 clean:
-	rm -f *.decl.h *.def.h *.o ckpt_restart charmrun ref.chk
-	rm -rf log/
+	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton charmrun ref.chk \
+	  abort-plain-main.out abort-singleton.out
+	rm -rf log/ plain_main.log singleton.log

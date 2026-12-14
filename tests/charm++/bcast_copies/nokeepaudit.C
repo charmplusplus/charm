@@ -30,10 +30,16 @@
 // sees every broadcast once, in order, with an intact payload. 0 skips it.
 // stressVarOnly=1 sends only the varsize message (no custom pack/unpack).
 //
+// The [threaded, nokeep] cases whose thread does not suspend (a marshalled
+// entry and a message entry) always run (bit 1 of withUnsafe, which used to
+// enable the marshalled one, is ignored). On an error-checking build they check
+// that the thread's release of its own reference is not taken for the entry
+// freeing a nokeep message.
+//
 // withUnsafe (bitmask) also runs two cases that corrupt the heap (found by this
 // audit under ASan), so they are OFF by default:
-//  - bit 1 ([threaded, nokeep] marshalled) and bit 4 (the variants that
-//    suspend before reading their data, marshalled and message):
+//  - bit 4 (the [threaded, nokeep] variants that suspend before reading their
+//    data, marshalled and message):
 //    before the charmxi fix, the threaded wrapper deletes the message when the
 //    thread ends (as for any threaded marshalled entry) while the nokeep
 //    registration makes the runtime share the same buffer with every local
@@ -47,11 +53,14 @@
 //    aborts, "pack/unpack changed message pointer"), and the broadcaster keeps
 //    delivering the freed pointer: heap-use-after-free in PackMsg::pack.
 
+#include <algorithm>
 #include <atomic>
 #include <cinttypes>
+#include <climits>
 #include <cstring>
 #include <map>
 #include <set>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -128,12 +137,19 @@ struct Rec {
 
 static std::atomic<uint64_t> g_nextId{0};  // one per process (shared by PEs)
 
+// The marker is a plain uint64_t inside the message; it is accessed through
+// std::atomic, which has the same size, alignment and representation, and is
+// lock-free, on the compilers Charm++ supports (GCC, Clang, MSVC).
+static_assert(sizeof(std::atomic<uint64_t>) == sizeof(uint64_t) &&
+                  alignof(std::atomic<uint64_t>) == alignof(uint64_t) &&
+                  std::atomic<uint64_t>::is_always_lock_free,
+              "marker cannot be accessed as std::atomic<uint64_t>");
 static uint64_t stamp(uint64_t* slot) {
-  uint64_t cur = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+  std::atomic<uint64_t>* a = reinterpret_cast<std::atomic<uint64_t>*>(slot);
+  uint64_t cur = a->load(std::memory_order_acquire);
   if (cur == 0) {
     uint64_t fresh = ((uint64_t)(CkMyNode() + 1) << 40) | (++g_nextId);
-    if (__atomic_compare_exchange_n(slot, &cur, fresh, false, __ATOMIC_ACQ_REL,
-                                    __ATOMIC_ACQUIRE))
+    if (a->compare_exchange_strong(cur, fresh, std::memory_order_acq_rel))
       cur = fresh;
   }
   return cur;
@@ -159,12 +175,12 @@ static int checkPayload(const uint64_t* d, int n, int expectN) {
 
 enum Kind {
   K_MARSH, K_MARSH_NK, K_MARSH_T, K_MARSH_TNK, K_MARSH_TNKS, K_FIXED_TNKS,
-  K_FIXED, K_FIXED_NK, K_VAR, K_VAR_NK, K_PACK, K_PACK_NK, K_COUNT
+  K_FIXED_TNK, K_FIXED, K_FIXED_NK, K_VAR, K_VAR_NK, K_PACK, K_PACK_NK, K_COUNT
 };
 static const char* kindName[K_COUNT] = {
   "marshalled", "marshalled [nokeep]", "marshalled [threaded]",
   "marshalled [threaded,nokeep]", "marsh [thr,nokeep] suspends",
-  "fixed [thr,nokeep] suspends", "fixed msg", "fixed msg [nokeep]",
+  "fixed [thr,nokeep] suspends", "fixed msg [thr,nokeep]", "fixed msg", "fixed msg [nokeep]",
   "varsize msg", "varsize msg [nokeep]", "packed msg", "packed msg [nokeep]"};
 
 // Shared receiver logic for G and A. Owned messages are held until the next
@@ -226,6 +242,10 @@ struct Receiver {
   }                                                                            \
   void fixedTNKS(FixedMsg* m) {                                                \
     suspendAWhile();                                                           \
+    send(rx.onMsg(ELEM, m, m->data, &m->data[0], kFixedWords, kFixedWords,     \
+                  false));                                                     \
+  }                                                                            \
+  void fixedTNK(FixedMsg* m) {                                                 \
     send(rx.onMsg(ELEM, m, m->data, &m->data[0], kFixedWords, kFixedWords,     \
                   false));                                                     \
   }                                                                            \
@@ -331,6 +351,7 @@ class Main : public CBase_Main {
       case K_MARSH_TNK: return PICK(marshTNK);
       case K_MARSH_TNKS: return PICK(marshTNKS);
       case K_FIXED_TNKS: return PICK(fixedTNKS);
+      case K_FIXED_TNK: return PICK(fixedTNK);
       case K_FIXED: return PICK(fixed);
       case K_FIXED_NK: return PICK(fixedNK);
       case K_VAR: return PICK(var);
@@ -361,11 +382,12 @@ class Main : public CBase_Main {
         else p.marshTNK(payloadWords, buf.data());
         break;
       }
-      case K_FIXED: case K_FIXED_NK: case K_FIXED_TNKS: {
+      case K_FIXED: case K_FIXED_NK: case K_FIXED_TNKS: case K_FIXED_TNK: {
         FixedMsg* m = new FixedMsg;
         fillPayload(m->data, kFixedWords);
         if (k == K_FIXED) p.fixed(m);
         else if (k == K_FIXED_NK) p.fixedNK(m);
+        else if (k == K_FIXED_TNK) p.fixedTNK(m);
         else p.fixedTNKS(m);
         break;
       }
@@ -398,7 +420,7 @@ class Main : public CBase_Main {
     bool isGroup = test < K_COUNT;
     int k = test % K_COUNT;
     bool tnks = k == K_MARSH_TNKS || k == K_FIXED_TNKS;
-    if ((k == K_MARSH_TNK && !(withUnsafe & 1)) || (tnks && !(withUnsafe & 4)) ||
+    if ((tnks && !(withUnsafe & 4)) ||
         (!isGroup && k == K_PACK && perPe > 1 && !(withUnsafe & 2))) {
       rows.push_back(Row{isGroup ? "group" : "array", kindName[k], -1, 0, 0, 0, 0, 0,
                          0, 0, -3});
@@ -429,7 +451,7 @@ class Main : public CBase_Main {
       if (envNK == -2) envNK = r[i].envNokeep;
       else if (envNK != r[i].envNokeep) envNK = 9;  // mixed
     }
-    long mn = 1L << 60, mx = 0;
+    long mn = LONG_MAX, mx = 0;
     for (auto& e : perProc) {
       mn = std::min(mn, (long)e.second.size());
       mx = std::max(mx, (long)e.second.size());

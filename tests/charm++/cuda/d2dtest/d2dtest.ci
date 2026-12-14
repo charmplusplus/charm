@@ -31,6 +31,9 @@ mainmodule d2dtest {
     entry RingGroup();
     entry void send(int iter);
     entry void recv(int srcPe, int iter, int size, nocopydevice double a[size]);
+    // Compiled, not called: the generated code of a [threaded] entry with a
+    // device parameter, whose post entry method runs without a thread.
+    entry [threaded] void recvThr(int srcPe, int iter, int size, nocopydevice double a[size]);
     entry void reuse();
     entry void collect();
   };

@@ -174,6 +174,7 @@ Chare::~Chare() {
   // A ckDestroyLater message still on its way finds nothing to destroy.
   if (CkpvInitialized(_ckDestroyLaterPending) && !CkpvAccess(_ckDestroyLaterPending).empty())
     CkpvAccess(_ckDestroyLaterPending).erase(this);
+  CkPostObjectGone(this);  // a post transfer in flight aborts; its posts and waiting messages go
 
 #ifndef CMK_CHARE_USE_PTR
 /*
@@ -240,6 +241,9 @@ struct CkChareThreadListener: public CkThreadListener {
 };
 
 static void CkChareThreadListener_suspend(CkThreadListener *l) {
+#if CMK_ERROR_CHECKING
+  CkThreadedPostCheckSuspend();
+#endif
   CkCallstackPop(((CkChareThreadListener *)l)->obj);
 }
 
@@ -318,8 +322,12 @@ void IrrGroup::ckJustMigrated(void)
 {
 }
 
-void IrrGroup::CkAddThreadListeners(CthThread tid, void *msg) {
-  /* FIXME: **CW** not entirely sure what we should do here yet */
+// Nodegroups and the runtime's groups (Group overrides this with the same
+// calls): the listener puts the branch back on the running-object stack of the
+// PE where its thread resumes, so CkPostBuffer works after a suspend.
+void IrrGroup::CkAddThreadListeners(CthThread th, void *msg) {
+  Chare::CkAddThreadListeners(th, msg);
+  CthSetThreadID(th, thisgroup.idx, 0, 0);
 }
 
 void Group::CkAddThreadListeners(CthThread th, void *msg) {
@@ -655,7 +663,12 @@ void *CkLocalChare(const CkChareID *pCid)
 #ifdef CMK_CHARE_USE_PTR
 		VidBlock *v=(VidBlock *)pCid->objPtr;
 #else
-		VidBlock *v=CkpvAccess(vidblocks)[(CmiIntPtr)pCid->objPtr];
+		// Out of range after a restart on a different PE count; empty if the
+		// chare was deleted.
+		CmiIntPtr idx = (CmiIntPtr)pCid->objPtr;
+		if (idx < 0 || (size_t)idx >= CkpvAccess(vidblocks).size()) return NULL;
+		VidBlock *v=CkpvAccess(vidblocks)[idx];
+		if (v == NULL) return NULL;
 #endif
 		return v->getLocalChareObj();
 	}
@@ -666,7 +679,11 @@ void *CkLocalChare(const CkChareID *pCid)
 #ifdef CMK_CHARE_USE_PTR
 		return pCid->objPtr;
 #else
-		return CkpvAccess(chare_objs)[(CmiIntPtr)pCid->objPtr];
+		// Out of range after a restart on a different PE count, which does
+		// not restore singleton chares.
+		CmiIntPtr idx = (CmiIntPtr)pCid->objPtr;
+		if (idx < 0 || (size_t)idx >= CkpvAccess(chare_objs).size()) return NULL;
+		return CkpvAccess(chare_objs)[idx];
 #endif
 	}
 }
@@ -837,10 +854,22 @@ void CkDeliverMessageFree(int epIdx,void *msg,void *obj)
     }
   }
 }
+// A zero-copy receive message (P2P_RECV, BCAST_RECV or BCAST_RECV_DONE) is
+// freed by the zero-copy code, never by its delivery: not by the runtime for a
+// nokeep entry (_invokeEntryNoTrace), as the generated zero-copy wrappers are,
+// and not by the generated wrapper of a [threaded] entry.
+static inline bool _isZcRecvMsg(const envelope *env)
+{
+  const int t = CMI_ZC_MSGTYPE(env);
+  return t == CMK_ZC_P2P_RECV_MSG || t == CMK_ZC_BCAST_RECV_MSG || t == CMK_ZC_BCAST_RECV_DONE_MSG;
+}
+
 void CkDeliverMessageReadonly(int epIdx,const void *msg,void *obj)
 {
   void *deliverMsg;
-  if (_entryTable[epIdx]->noKeep)
+  // A zero-copy receive message stays with the zero-copy code, which delivers
+  // it again; a [threaded] entry, not nokeep, gets it without a copy too.
+  if (_entryTable[epIdx]->noKeep || _isZcRecvMsg(UsrToEnv(msg)))
   { /* Deliver a read-only copy of the message */
     deliverMsg=(void *)msg;
   } else
@@ -877,19 +906,16 @@ void CkDeliverMessageReadonly(int epIdx,const void *msg,void *obj)
 #endif
 }
 
-// A zero-copy receive message (P2P_RECV, BCAST_RECV or BCAST_RECV_DONE) is freed
-// by the zero-copy code, never by its delivery.
-static inline bool _isZcRecvMsg(const envelope *env)
-{
-  const int t = CMI_ZC_MSGTYPE(env);
-  return t == CMK_ZC_P2P_RECV_MSG || t == CMK_ZC_BCAST_RECV_MSG || t == CMK_ZC_BCAST_RECV_DONE_MSG;
-}
-
 static inline void _invokeEntryNoTrace(int epIdx,envelope *env,void *obj)
 {
   void *msg = EnvToUsr(env);
   _SET_USED(env, 0);
-  if(_isZcRecvMsg(env))
+  // Only a nokeep entry (the generated zero-copy wrappers) gets the message
+  // without taking it. Any other entry gets the message itself: for a
+  // read-only delivery it would get a copy and the original would never be
+  // freed, as with CkArray::sendNoKeepBroadcast forwarding a zero-copy
+  // broadcast. A [threaded] zero-copy entry's wrapper does not free it.
+  if(_isZcRecvMsg(env) && _entryTable[epIdx]->noKeep)
     CkDeliverMessageReadonly(epIdx,msg,obj);
   else
     CkDeliverMessageFree(epIdx,msg,obj);
@@ -1268,20 +1294,55 @@ static void _processNewVChareMsg(CkCoreState *ck,envelope *env)
 
 /************** Receive: Chares *************/
 
+#ifndef CMK_CHARE_USE_PTR
+// The entry that id names in a per-PE singleton chare table (chare_objs for a
+// chare's own id, kind "slot"; vidblocks for the virtual id ckNew returns,
+// kind "virtual id"), for a message to entry epIdx. Aborts if the entry is out of range (a restart
+// restores singleton chares and virtual ids only on the PE count of the
+// checkpoint, CkRestartMain) or empty (the chare was deleted).
+template <class T>
+static T *_singletonEntry(const std::vector<T *> &table, void *id, int epIdx,
+                          const char *kind)
+{
+  CmiIntPtr idx = (CmiIntPtr)id;
+  // A negative idx converts to a size_t past any table size.
+  if ((size_t)idx >= table.size())
+    CkAbort("Message to entry %s of singleton chare %s, %s %ld on PE %d, which "
+            "does not exist here (%zu entries): singleton chares are not restored "
+            "by a restart on a different number of PEs.\n",
+            _entryTable[epIdx]->name, _chareTable[_entryTable[epIdx]->chareIdx]->name,
+            kind, (long)idx, CkMyPe(), table.size());
+  if (table[idx] == NULL)
+    CkAbort("Message to entry %s of singleton chare %s, %s %ld on PE %d, which "
+            "no longer exists: it was deleted.\n",
+            _entryTable[epIdx]->name, _chareTable[_entryTable[epIdx]->chareIdx]->name,
+            kind, (long)idx, CkMyPe());
+  return table[idx];
+}
+#endif
+
 // The object on this PE that a chare message for entry epIdx is delivered
 // to; objPtr is the objPtr of its CkChareID (an index into chare_objs for a
-// plain chare unless CMK_CHARE_USE_PTR). NULL if the chare was deleted.
+// plain chare unless CMK_CHARE_USE_PTR). Aborts if there is no such object.
 static inline void *_localPlainChareObj(int epIdx, void *objPtr)
 {
   int chareIdx = _entryTable[epIdx]->chareIdx;
   int mainIdx = _chareTable[chareIdx]->mainChareType();
   if (mainIdx != -1) {           // mainchare
     CmiAssert(CkMyPe()==0);
-    return _mainTable[mainIdx]->getObj();
+    void *mainObj = _mainTable[mainIdx]->getObj();
+    // A restart restores only mainchares that have a migration constructor;
+    // a message to any other mainchare has no object to run on (charm#4468).
+    if (mainObj == nullptr)
+      CkAbort("Message to entry %s of mainchare %s, which was not restored by "
+              "the restart: declare it mainchare [migratable] (with a migration "
+              "constructor) to keep it across a checkpoint.\n",
+              _entryTable[epIdx]->name, _chareTable[chareIdx]->name);
+    return mainObj;
   }
 #ifndef CMK_CHARE_USE_PTR
   if (_chareTable[chareIdx]->chareType == TypeChare)
-    return CkpvAccess(chare_objs)[(CmiIntPtr)objPtr];
+    return _singletonEntry(CkpvAccess(chare_objs), objPtr, epIdx, "slot");
 #endif
   return objPtr;
 }
@@ -1316,7 +1377,8 @@ static inline void _processForVidMsg(CkCoreState *ck,envelope *env)
 {
   ck->process(); // ck->process() updates mProcessed count used in QD
 #ifndef CMK_CHARE_USE_PTR
-  VidBlock *vptr = CkpvAccess(vidblocks)[(CmiIntPtr)env->getVidPtr()];
+  VidBlock *vptr = _singletonEntry(CkpvAccess(vidblocks), env->getVidPtr(),
+                                   env->getEpIdx(), "virtual id");
 #else
   VidBlock *vptr = (VidBlock *) env->getVidPtr();
   _CHECK_VALID(vptr, "ForVidMsg: Not a valid VIdPtr\n");
@@ -1349,10 +1411,13 @@ static inline void _processDeleteVidMsg(CkCoreState *ck,envelope *env)
  scheduled again.
 
  If the group was destroyed on this PE (entry ready, object NULL), the message
- is freed, counted as processed, and NULL is returned; this includes any message
+ is freed, counted as processed (for a reduction manager's message, also as
+ handled: CkReductionNoteDropped), and NULL is returned; this includes any message
  whose group dependency was destroyed. So every message passed in must have
  been counted with _qd->create(). A zero-copy receive message is counted but
- not freed, as in delivery. See doc/internals/array-send-order.md.
+ not freed, as in delivery to a nokeep entry; this includes one for an entry
+ that is not nokeep (a [threaded] one), which delivery would hand over to the
+ entry. See doc/internals/array-send-order.md.
 */
 static inline IrrGroup *_lookupGroupAndBufferIfNotThere(CkCoreState *ck, envelope *env, const CkGroupID &groupID)
 {
@@ -1365,6 +1430,7 @@ static inline IrrGroup *_lookupGroupAndBufferIfNotThere(CkCoreState *ck, envelop
 	CmiImmediateUnlock(CkpvAccess(_groupTableImmLock));
 	if (destroyed) {
 		ck->process(); // matches the count made when the message was sent
+		CkReductionNoteDropped(env->getEpIdx());  // and the reduction manager's count
 		if (!_isZcRecvMsg(env))
 			CmiFree(env);
 	}
@@ -1973,7 +2039,8 @@ static inline int _prepareMsg(int eIdx,void *msg,const CkChareID *pCid)
     int pe = -(pCid->onPE+1);
     if(pe==CkMyPe()) {
 #ifndef CMK_CHARE_USE_PTR
-      VidBlock *vblk = CkpvAccess(vidblocks)[(CmiIntPtr)pCid->objPtr];
+      VidBlock *vblk = _singletonEntry(CkpvAccess(vidblocks), pCid->objPtr, eIdx,
+                                       "virtual id");
 #else
       VidBlock *vblk = (VidBlock *) pCid->objPtr;
 #endif

@@ -2618,12 +2618,6 @@ void CkMigratable::setGPUPupSize(size_t obj_gpu_pup_size)
 #endif
 }
 
-void CkMigratable::CkAddThreadListeners(CthThread tid, void* msg)
-{
-  Chare::CkAddThreadListeners(tid, msg);  // for trace
-  CthSetThreadID(tid, thisIndexMax.data()[0], thisIndexMax.data()[1],
-                 thisIndexMax.data()[2]);
-}
 #else
 void CkMigratable::setObjTime(double cputime) {}
 double CkMigratable::getObjTime() { return 0.0; }
@@ -2633,10 +2627,17 @@ double CkMigratable::getObjGPUTime() { return 0.0; }
 #  if CMK_LB_USER_DATA
 void* CkMigratable::getObjUserData(int idx) { return NULL; }
 #  endif
-
-/* no load balancer: need dummy implementations to prevent link error */
-void CkMigratable::CkAddThreadListeners(CthThread tid, void* msg) {}
 #endif
+
+// With or without load balancing: the listener Chare::CkAddThreadListeners adds
+// puts the element back on the running-object stack when its thread resumes, so
+// calls that name the current object (CkPostBuffer) work after a suspend.
+void CkMigratable::CkAddThreadListeners(CthThread tid, void* msg)
+{
+  Chare::CkAddThreadListeners(tid, msg);
+  CthSetThreadID(tid, thisIndexMax.data()[0], thisIndexMax.data()[1],
+                 thisIndexMax.data()[2]);
+}
 
 /************************** Location Records: *********************************/
 
@@ -2673,14 +2674,24 @@ CkLocRec::CkLocRec(CkLocMgr* mgr, bool fromMigration, bool ignoreArrival,
   }
 #endif
 }
+static void holdRecordReleased();
+static void holdWaitBegins(CkLocRec* rec);
+static void holdWaitEnds(CkLocRec* rec);
+
 CkLocRec::~CkLocRec()
 {
   if (deletedMarker != NULL)
     *deletedMarker = true;
   if (persistent != nullptr) CkPersistentRecGone(this);
+  CkPostRecGone(this);
+  if (migrationHolds > 0) holdRecordReleased();
   // a deferred migration that will now never be made (no resume message was
   // posted for it) is no longer in progress for a disk checkpoint
-  if (pendingMigrateTo != -1) CkMigrationFinished();
+  if (pendingMigrateTo != -1)
+  {
+    CkMigrationFinished();
+    holdWaitEnds(this);
+  }
 #if CMK_LBDB_ON
   // an arrival still held for acknowledgements: the balancer counts it
   if (arrivalReportHeld) reportHeldArrival();
@@ -2746,6 +2757,142 @@ void CkLocRec::dropOrderedMove(const char* why)
 }
 #endif
 
+// Per PE: the records with migration holds (the rescale point's vote), and
+// the records whose migration waits for holds, with the time the wait began,
+// for the warning after +migration_hold_warn_seconds.
+struct MigrationHoldPe
+{
+  long heldRecords = 0;
+  struct Wait
+  {
+    double since;
+    double warned;  // when the last line was printed, or -1
+  };
+  std::unordered_map<CkLocRec*, Wait> waiting;
+  bool pollOn = false;
+  long warnings = 0;
+};
+CkpvStaticDeclare(MigrationHoldPe*, _migrationHoldPe);
+static double _migrationHoldWarnSeconds = 5;
+
+void CkMigrationHoldInit(char** argv)
+{
+  CkpvInitialize(MigrationHoldPe*, _migrationHoldPe);
+  CkpvAccess(_migrationHoldPe) = new MigrationHoldPe;
+  double s;
+  if (CmiGetArgDoubleDesc(argv, "+migration_hold_warn_seconds", &s,
+                          "Seconds before a warning about an array element whose migration waits for its "
+                          "migration holds (default 5)") &&
+      s > 0)
+    _migrationHoldWarnSeconds = s;
+}
+
+long CkMigrationHeldRecords() { return CkpvAccess(_migrationHoldPe)->heldRecords; }
+long CkMigrationHoldWarnings() { return CkpvAccess(_migrationHoldPe)->warnings; }
+
+static void holdRecordReleased() { CkpvAccess(_migrationHoldPe)->heldRecords--; }
+
+// "Cell(3)": the type of the record's first element, and its index.
+static const char* describeHeldRecord(CkLocRec* rec, char* buf, size_t n)
+{
+  std::vector<CkMigratable*> elts;
+  rec->getLocMgr()->migratableList(rec, elts);
+  const char* type = elts.empty() ? "array element" : _chareTable[elts[0]->ckGetChareType()]->name;
+  const CkArrayIndex& idx = rec->getIndex();
+  int len = snprintf(buf, n, "%s(", type);
+  for (int i = 0; i < idx.nInts && len < (int)n; i++)
+    len += snprintf(buf + len, n - len, i ? ",%d" : "%d", idx.data()[i]);
+  if (len < (int)n) snprintf(buf + len, n - len, ")");
+  return buf;
+}
+
+static void holdPoll(void*, double);
+
+static void holdPollAfter()
+{
+  CkpvAccess(_migrationHoldPe)->pollOn = true;
+  CcdCallFnAfter(holdPoll, nullptr, std::min(1000.0, 500.0 * _migrationHoldWarnSeconds));
+}
+
+// One record's line: the element, its destination, the time waited, its holds
+// and the kinds raised since its count last rose from 0 (holdKinds).
+static void printHeldRecord(CkLocRec* rec, double waited)
+{
+  char who[160], kinds[400], entries[200];
+  int len = 0;
+  kinds[0] = '\0';
+  const struct
+  {
+    CkMigrationHoldKind kind;
+    const char* name;
+  } names[] = {{CkMigrationHoldKind::DeviceChannel, "device channel operations"},
+               {CkMigrationHoldKind::RegionWork, "region or counter work"},
+               {CkMigrationHoldKind::PostTransfer, "zero-copy post transfers"}};
+  for (const auto& k : names)
+  {
+    if (!(rec->holdKinds & (unsigned char)k.kind) || len >= (int)sizeof(kinds)) continue;
+    len += snprintf(kinds + len, sizeof(kinds) - len, "%s%s", len ? ", " : "", k.name);
+    if (k.kind == CkMigrationHoldKind::PostTransfer && len < (int)sizeof(kinds) &&
+        CkPostHoldEntries(rec, entries, sizeof(entries)) > 0)
+      len += snprintf(kinds + len, sizeof(kinds) - len, " to entry %s", entries);
+  }
+  const bool post = rec->holdKinds & (unsigned char)CkMigrationHoldKind::PostTransfer;
+  CkPrintf("[%d] Warning: the migration of %s to PE %d has waited %.0f s for %d migration hold%s (%s); it "
+           "proceeds when they are released%s\n",
+           CkMyPe(), describeHeldRecord(rec, who, sizeof(who)), rec->pendingMigrateTo, waited,
+           rec->migrationHolds, rec->migrationHolds == 1 ? "" : "s", kinds[0] ? kinds : "unknown",
+           post ? ". Pause zero-copy messages to an element before its AtSync() or migrateMe()" : "");
+}
+
+// The waits due a line: first after the warning's time, then every
+// kHoldWarnEvery seconds. Per poll, a line for each of the kHoldWarnLines
+// oldest, and one line for the rest. The poll only prints; it runs while a
+// migration waits.
+static const double kHoldWarnEvery = 10.0;
+static const size_t kHoldWarnLines = 3;
+static void holdPoll(void*, double)
+{
+  MigrationHoldPe& H = *CkpvAccess(_migrationHoldPe);
+  H.pollOn = false;
+  const double now = CkWallTimer();
+  std::vector<std::pair<double, CkLocRec*>> due;  // since, record
+  for (auto& w : H.waiting)
+  {
+    // region and counter work at a step has its own warning (ckpersistent.C stepHoldPoll)
+    if (w.first->holdKinds == (unsigned char)CkMigrationHoldKind::RegionWork) continue;
+    if (w.second.warned < 0 ? now - w.second.since < _migrationHoldWarnSeconds
+                            : now - w.second.warned < kHoldWarnEvery)
+      continue;
+    w.second.warned = now;
+    due.emplace_back(w.second.since, w.first);
+  }
+  if (!due.empty())
+  {
+    H.warnings += due.size();
+    const size_t shown = std::min(due.size(), kHoldWarnLines);
+    std::partial_sort(due.begin(), due.begin() + shown, due.end());
+    for (size_t i = 0; i < shown; i++) printHeldRecord(due[i].second, now - due[i].first);
+    if (due.size() > shown)
+    {
+      double oldest = now;
+      for (size_t i = shown; i < due.size(); i++) oldest = std::min(oldest, due[i].first);
+      CkPrintf("[%d] Warning: and %zu more migrations wait for migration holds, the longest %.0f s\n", CkMyPe(),
+               due.size() - shown, now - oldest);
+    }
+    fflush(stdout);
+  }
+  if (!H.waiting.empty()) holdPollAfter();
+}
+
+static void holdWaitBegins(CkLocRec* rec)
+{
+  MigrationHoldPe& H = *CkpvAccess(_migrationHoldPe);
+  H.waiting[rec] = MigrationHoldPe::Wait{CkWallTimer(), -1};
+  if (!H.pollOn) holdPollAfter();
+}
+
+static void holdWaitEnds(CkLocRec* rec) { CkpvAccess(_migrationHoldPe)->waiting.erase(rec); }
+
 void CkLocRec::migrateMe(int toPe)  // Leaving this processor
 {
   // This will pack us up, send us off, and delete us
@@ -2781,6 +2928,11 @@ extern "C" void _migrateResumeHandler(void* arg)
     // sets pendingMigrateTo again if the migration waits again.
     rec->resumePosted = false;
     rec->resumeDeferredMigration(m->toPe);
+    // the element stayed and its migration no longer waits: zero-copy post
+    // messages kept back meanwhile are delivered
+    rec = mgr->localRecord(m->id);
+    if (rec != NULL && rec->getLife() == m->life && rec->pendingMigrateTo == -1 && !rec->resumePosted)
+      CkPostMigrationResumed(rec);
   }
   CmiFree(m);
   QdProcess(1);  // counted when posted
@@ -2792,17 +2944,32 @@ extern "C" void _migrateResumeHandler(void* arg)
 // dies; migrateMe's own count has finished by then (ckEmigrateCounted).
 void CkLocRec::deferMigration(int toPe)
 {
-  if (pendingMigrateTo == -1) CkMigrationStarted();
+  if (pendingMigrateTo == -1)
+  {
+    CkMigrationStarted();
+    holdWaitBegins(this);
+  }
   pendingMigrateTo = toPe;
+}
+
+void CkLocRec::noteMigrationHold(CkMigrationHoldKind kind)
+{
+  if (migrationHolds++ == 0)
+  {
+    holdKinds = 0;
+    CkpvAccess(_migrationHoldPe)->heldRecords++;
+  }
+  holdKinds |= (unsigned char)kind;
 }
 
 void CkLocRec::noteMigrationRelease()
 {
-  if (migrationHolds > 0) migrationHolds--;
+  if (migrationHolds > 0 && --migrationHolds == 0) holdRecordReleased();
   if (migrationHolds == 0 && pendingMigrateTo != -1)
   {
     const int toPe = pendingMigrateTo;
     pendingMigrateTo = -1;
+    holdWaitEnds(this);
     // Posted to this PE's queue, never taken inline: the completion that
     // brought the count to zero can run inside the handler that has just
     // queued this element's notification, and migrating here would pack the
@@ -3187,6 +3354,7 @@ extern "C" void _lbDeferredMoveHandler(void* arg)
 // removes it from the hash table, which would invalidate an iterator.
 void CkLocMgr::flushLocalRecs(void)
 {
+  CkPostRemovalScope removal;  // a post transfer in flight aborts, naming the in-memory checkpoint rollback
   while (hash.size())
   {
     CkLocRec* rec = hash.begin()->second;
@@ -4656,6 +4824,7 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
           int none = 0;
           p | none;
         }
+        CkPostPupElement(p, elt);  // its post messages whose matches wait for a buffer
       }
       elt->virtual_pup(p);
 #if CMK_ERROR_CHECKING
@@ -4958,6 +5127,9 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   // Tell the array's listeners, then let all the elements know we're leaving
   callMethod(rec, &CkMigratable::ckListenersLeaving);
   callMethod(rec, &CkMigratable::ckAboutToMigrate);
+  // the post API: unmatched posts are dropped, waiting matches go with the element
+  for (auto& m : managers)
+    if (CkMigratable* el = m.second->getEltFromArrMgr(id)) CkPostPackElement(el);
   // an owner's regions and counters leave their Converse objects, the
   // element's attachments are detached; the records go in the pack
   const bool persistentArrival = rec->persistent != nullptr && CkPersistentPack(rec, atSyncStep);

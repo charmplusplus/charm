@@ -71,6 +71,7 @@ DIRS = \
   qd \
   reduction_migrate_ahead \
   reduction_empty_kid \
+  reduction_while_inserting \
   bcast_epoch_wrap \
   section_migrate \
   mcast_remote \
@@ -81,6 +82,7 @@ DIRS = \
   bcast_priority \
   persistent \
   expedited_self \
+  rescale \
 
 FTDIRS = \
   jacobi3d \
@@ -110,6 +112,7 @@ NONSCALEDIRS = \
   charmxi_parsing \
   anytime_migration \
   arraymap_insert_abort \
+  rescale \
 
 TESTPDIRS = $(filter-out $(NONSCALEDIRS),$(TESTDIRS))
 

@@ -414,7 +414,6 @@ function processArgs() {
         opt_lockless_queue=1
         ;;
       --enable-shrinkexpand)
-        # Removed; passed on so that CMakeLists.txt stops with the reason.
         opt_shrinkexpand=1
         ;;
       --with-numa)

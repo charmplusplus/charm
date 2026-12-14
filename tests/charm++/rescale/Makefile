@@ -1,0 +1,201 @@
+-include ../../common.mk
+-include ../../../include/conv-mach-opt.mak
+CHARMC = ../../../bin/charmc $(OPTS)
+
+all: rescale
+
+rescale: rescale.o
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
+
+rescale.decl.h rescale.def.h: rescale.ci
+	$(CHARMC) $<
+
+rescale.o: rescale.C rescale.decl.h
+	$(CHARMC) -c $<
+
+# rescale in $(1) processes, one PE each, with options $(2): exits with
+# status 0 and prints $(3), and $(4) if given.
+define passes
+	@TESTRUN_PROCS=$(1) $(call run, ./rescale +p$(1) +rescalable $(2)) > rescale.out 2>&1; rc=$$?; \
+	cat rescale.out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "rescale $(2) in $(1) processes: exit $$rc"; exit 1; \
+	elif ! grep -q "$(3)" rescale.out; then \
+	  echo "rescale $(2) in $(1) processes: '$(3)' missing"; exit 1; \
+	elif [ -n "$(4)" ] && ! grep -q "$(4)" rescale.out; then \
+	  echo "rescale $(2) in $(1) processes: '$(4)' missing"; exit 1; \
+	fi
+	rm -f rescale.out
+endef
+
+# As passes, and $(4) must come before $(3) in the output.
+define passes_after
+	@TESTRUN_PROCS=$(1) $(call run, ./rescale +p$(1) +rescalable $(2)) > rescale.out 2>&1; rc=$$?; \
+	cat rescale.out; \
+	first=$$(grep -n "$(4)" rescale.out | head -1 | cut -d: -f1); \
+	last=$$(grep -n "$(3)" rescale.out | head -1 | cut -d: -f1); \
+	if [ $$rc -ne 0 ]; then \
+	  echo "rescale $(2) in $(1) processes: exit $$rc"; exit 1; \
+	elif [ -z "$$last" ]; then \
+	  echo "rescale $(2) in $(1) processes: '$(3)' missing"; exit 1; \
+	elif [ -z "$$first" ]; then \
+	  echo "rescale $(2) in $(1) processes: '$(4)' missing"; exit 1; \
+	elif [ $$first -ge $$last ]; then \
+	  echo "rescale $(2) in $(1) processes: '$(4)' after '$(3)'"; exit 1; \
+	fi
+	rm -f rescale.out
+endef
+
+# As passes, and $(4) appears exactly $(5) times in the output.
+define passes_count
+	@TESTRUN_PROCS=$(1) $(call run, ./rescale +p$(1) +rescalable $(2)) > rescale.out 2>&1; rc=$$?; \
+	cat rescale.out; \
+	n=$$(grep -c "$(4)" rescale.out); \
+	if [ $$rc -ne 0 ]; then \
+	  echo "rescale $(2) in $(1) processes: exit $$rc"; exit 1; \
+	elif ! grep -q "$(3)" rescale.out; then \
+	  echo "rescale $(2) in $(1) processes: '$(3)' missing"; exit 1; \
+	elif [ "$$n" -ne $(5) ]; then \
+	  echo "rescale $(2) in $(1) processes: '$(4)' printed $$n times, expected $(5)"; exit 1; \
+	fi
+	rm -f rescale.out
+endef
+
+# As passes, and $(4) appears at least $(5) times in the output.
+define passes_min
+	@TESTRUN_PROCS=$(1) $(call run, ./rescale +p$(1) +rescalable $(2)) > rescale.out 2>&1; rc=$$?; \
+	cat rescale.out; \
+	n=$$(grep -c "$(4)" rescale.out); \
+	if [ $$rc -ne 0 ]; then \
+	  echo "rescale $(2) in $(1) processes: exit $$rc"; exit 1; \
+	elif ! grep -q "$(3)" rescale.out; then \
+	  echo "rescale $(2) in $(1) processes: '$(3)' missing"; exit 1; \
+	elif [ "$$n" -lt $(5) ]; then \
+	  echo "rescale $(2) in $(1) processes: '$(4)' printed $$n times, expected at least $(5)"; exit 1; \
+	fi
+	rm -f rescale.out
+endef
+
+# rescale +p$(1) $(2) in one process exits with a nonzero status and prints
+# $(3).
+define refused
+	@TESTRUN_PROCS=1 $(call run, ./rescale +p$(1) $(2)) > rescale.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat rescale.out; echo "rescale $(2): expected a nonzero exit"; exit 1; \
+	elif ! grep -q "$(3)" rescale.out; then \
+	  cat rescale.out; echo "rescale $(2): refusal message missing"; exit 1; \
+	else \
+	  echo "rescale +p$(1) $(2) refused as expected (exit $$rc)"; \
+	fi
+	rm -f rescale.out
+endef
+
+# rescale in $(1) processes, one PE each, with +rescalable and options $(2):
+# exits with a nonzero status and prints $(3).
+define aborts
+	@TESTRUN_PROCS=$(1) $(call run, ./rescale +p$(1) +rescalable $(2)) > rescale.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat rescale.out; echo "rescale $(2) in $(1) processes: expected a nonzero exit"; exit 1; \
+	elif ! grep -q "$(3)" rescale.out; then \
+	  cat rescale.out; echo "rescale $(2) in $(1) processes: abort message missing"; exit 1; \
+	else \
+	  echo "rescale $(2) in $(1) processes aborted as expected (exit $$rc)"; \
+	fi
+	rm -f rescale.out
+endef
+
+# The lines of more than one process are left out where RUN_PROCS is empty
+# (the Windows job sets RUN_PROCS=).
+ifeq ($(CMK_GDIR),reconverse)
+RUN_PROCS = TESTRUN_PROCS=2
+endif
+
+HELD = rescale: held exit ran after rescale 1
+POSTPONED = rescale: rescale 1 postponed once, then carried out
+POSTPONED_EXIT = rescale: held exit ran after rescale 1 was postponed
+POSTPONE_WARNING = Reconverse> Warning: rescale 1 postponed
+CKPT_WRITTEN = rescale: checkpoint written after rescale 1
+RESTARTED = rescale: restarted after rescale 1
+NOT_STARTUP = CkRescaleOrderPoint: called before Charm++ startup finished
+NESTED = it was reached in a scheduler run inside an entry method
+LB_OPTS = -lb +balancer GreedyRefineCentralLB
+LB_DONE = rescale: 3 load balancing steps
+WARN_ROUNDS = $(POSTPONE_WARNING): reduction rounds: 1 open
+WARN_SECTION = $(POSTPONE_WARNING): section contributions:
+WARN_MIGRATION = $(POSTPONE_WARNING): migrations and post messages:
+WARN_HOLD = $(POSTPONE_WARNING): migration holds: 1 open
+WARN_MESSAGES = $(POSTPONE_WARNING): reduction messages:
+DELAY_OPTS = -delaymsg +ckreduction_test_delay_one
+HOLD_WARNING = Warning: the migration of Holder(0) to PE 0 has waited [0-9]* s for 1 migration hold (zero-copy post transfers to entry Holder::recv); it proceeds when they are released. Pause zero-copy messages
+ALL_DONE = rescale: 3 rescales carried out
+
+ifeq ($(CMK_SHRINK_EXPAND),1)
+test: rescale
+	$(call passes,1,-raw,rescale: 3 rescales carried out)
+	$(call passes,1,-exit,Reconverse> Rescale 1: continuing)
+	$(call passes,1,-exitthreaded,Reconverse> Rescale 1: continuing)
+	$(call passes,1,-exitheld,$(HELD))
+	$(call passes,1,$(LB_OPTS),rescale: 3 rescales carried out,$(LB_DONE))
+	$(call aborts,1,-orderinmain,$(NOT_STARTUP))
+	$(call aborts,1,-pollnested,$(NESTED))
+	$(call passes,1,-withhold,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,1,-section,$(POSTPONED),$(WARN_SECTION))
+	$(call passes,1,-migratemeearly,$(POSTPONED),$(WARN_MIGRATION))
+	$(call passes,1,-hold,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,1,-holddestroy,$(POSTPONED),$(WARN_HOLD))
+	@rm -rf rescale.ckpt
+	$(call passes,1,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
+	$(call passes,1,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
+	@rm -rf rescale.ckpt
+ifneq ($(RUN_PROCS),)
+	$(call passes,2,-raw,rescale: 3 rescales carried out)
+	$(call passes,3,-raw -iters 4 -every 1,rescale: 4 rescales carried out)
+	$(call passes,2,-exit,Reconverse> Rescale 1: continuing)
+	$(call passes,2,-exitthreaded,Reconverse> Rescale 1: continuing)
+	$(call passes,2,-exitheld,$(HELD))
+	$(call passes,2,$(LB_OPTS),rescale: 3 rescales carried out,$(LB_DONE))
+	$(call passes,2,-postpone,$(POSTPONED),$(POSTPONE_WARNING))
+	$(call passes,3,-postpone,$(POSTPONED),$(POSTPONE_WARNING))
+	$(call passes_after,2,-postponeexit,$(POSTPONED_EXIT),$(POSTPONE_WARNING))
+	$(call passes_after,3,-postponeexit,$(POSTPONED_EXIT),$(POSTPONE_WARNING))
+	$(call aborts,2,-orderinmain,$(NOT_STARTUP))
+	$(call aborts,2,-pollnested,$(NESTED))
+	$(call passes,2,-withhold,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,3,-withhold,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,2,-section,$(POSTPONED),$(WARN_SECTION))
+	$(call passes,3,-section,$(POSTPONED),$(WARN_SECTION))
+	$(call passes,2,-migratemeearly,$(POSTPONED),$(WARN_MIGRATION))
+	$(call passes,3,-migratemeearly,$(POSTPONED),$(WARN_MIGRATION))
+	$(call passes,2,-hold,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,3,-hold,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,2,-holddestroy,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,3,-holddestroy,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,2,-withholdgroup,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,3,-withholdgroup,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,2,-withholdnode,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,3,-withholdnode,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,2,-withholdbarrier,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,3,-withholdbarrier,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes_count,2,-destroyarray,$(ALL_DONE),$(POSTPONE_WARNING),0)
+	$(call passes_count,3,-destroyarray,$(ALL_DONE),$(POSTPONE_WARNING),0)
+	$(call passes,2,$(DELAY_OPTS),$(POSTPONED),$(WARN_MESSAGES))
+	$(call passes,3,$(DELAY_OPTS),$(POSTPONED),$(WARN_MESSAGES))
+	$(call passes_min,2,-holdwarn +migration_hold_warn_seconds 1,$(ALL_DONE),$(HOLD_WARNING),2)
+	$(call passes,2,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
+	$(call passes,2,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
+	@rm -rf rescale.ckpt
+endif
+	$(call refused,2,+rescalable -raw,needs one PE per process)
+	$(call refused,1,+rescalable +randomized_msgq -raw,cannot be combined with +randomized_msgq: drop one of the two options)
+	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: this run was not started with ConverseInitRescalable (Charm++: +rescalable): start the program with +rescalable)
+else
+test: rescale
+	$(call refused,1,+rescalable -raw,+rescalable: this Charm++ was built without --enable-shrinkexpand: build it with --enable-shrinkexpand)
+	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)
+endif
+
+# A rescalable run has one PE per process; test checks the refusal of two.
+smptest: all
+
+clean:
+	rm -rf rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun

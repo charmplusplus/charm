@@ -173,7 +173,13 @@ static Chare *localChare(const CkDynTarget *t) {
     case CKDYN_CHARE:
       if (t->u.chare.pe != CkMyPe()) return nullptr;
 #ifndef CMK_CHARE_USE_PTR
-      return (Chare *)CkpvAccess(chare_objs)[(CmiIntPtr)t->u.chare.ptr];
+    {
+      /* out of range after a restart on a different PE count, which does not
+         restore singleton chares */
+      CmiIntPtr idx = (CmiIntPtr)t->u.chare.ptr;
+      if (idx < 0 || (size_t)idx >= CkpvAccess(chare_objs).size()) return nullptr;
+      return (Chare *)CkpvAccess(chare_objs)[idx];
+    }
 #else
       return (Chare *)t->u.chare.ptr;
 #endif

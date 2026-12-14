@@ -303,6 +303,30 @@ Programming model and language bindings:
   macro as 1, so it cannot serve as the switch. Read-only arrays of a
   type declared with PUPbytes now compile (charmxi emits PUParray).
 
+- Zero-copy post API, per-object tags (#4467). Incompatible: a tag
+  now belongs to the object that receives the message, so a
+  CkMatchBuffer and a CkPostBuffer pair only when both name the same
+  object and the same tag. A CkMatchBuffer and a CkPostBuffer with the
+  same tag from different chares no longer pair: the message waits for
+  its buffer, with a warning after 10 s (+zc_post_warn_seconds). A
+  CkPostBuffer with no current object (a timer callback, a function
+  callback of CkStartQD) aborts; use the four-argument form,
+  CkPostBuffer(buffer, size, tag, obj), which names the object.
+  An element's migration (migrateMe or a load balancer step) now waits
+  for the post transfers into it that are in flight, and a disk
+  checkpoint waits for those transfers and for matches that wait for
+  their buffers; a post message that arrives while a migration waits
+  is kept and delivered after it, and a waiting point-to-point match
+  migrates with its element.
+  The threads of [threaded] entry methods of nodegroups, and of array
+  elements in builds without load balancing, now have the thread
+  listener that puts their object back on the running-object stack at
+  each resume, as groups and chares already had, so CkPostBuffer works
+  after a suspend there; nodegroup threads are traced per segment in
+  Projections, as group threads are. Manual: "Zero Copy Entry Method
+  Post API"; internals in doc/internals/zerocopy-post.md;
+  tests/charm++/zerocopy/zc_post_rules.
+
 Object ids and element location:
 
 - 64-bit object ids (#3994; #4015, #4016, #4017, #4028, #4021, #4039,
@@ -409,9 +433,13 @@ Arrays, reductions, multicast and load balancing:
 
 - Reductions: a reduction no longer hangs when elements migrate in
   after contributing to later rounds on their old PE (#4145, #4151),
-  when a PE empties, fills and empties again (#4191, #4192), or when
-  an empty PE sends contributions left behind by migration (#4234).
-  New tests reduction_migrate_ahead and reduction_empty_kid.
+  when a PE empties, fills and empties again (#4191, #4192), when an
+  empty PE sends contributions left behind by migration (#4234), when
+  migrations before doneInserting reaches a PE leave it owing the
+  current reduction nothing, or when an element inserted during a
+  reduction is created on a PE that is not running it. New tests
+  reduction_migrate_ahead, reduction_empty_kid and
+  reduction_while_inserting.
   Contributions to one reduction that use different reducers abort
   with both reducer names instead of being read with the wrong layout
   (#4249).
@@ -534,6 +562,34 @@ Checkpoint and fault tolerance:
   mapping (#4109); a thread unpacked where the program's code is
   loaded at another address aborts with a message instead of
   crashing (#4112).
+
+- Since 9.0.0-beta1: the first part of a shrink/expand that rescales a
+  running job without restarting its processes. A build with
+  --enable-shrinkexpand runs a program started with +rescalable (one
+  PE per process) through reconverse's rescale point, ordered on PE 0
+  with CkRescaleOrderPoint; every process then runs its
+  initialization again and keeps all Charm++ state. Only the no-op
+  rescale, in which every process stays, and no check of Charm++'s
+  own state yet: the program orders it at quiescence. Ordering it
+  before startup has finished, or reaching it in a scheduler nested
+  inside an entry method, aborts. An exit requested meanwhile waits
+  for the rescale point. New test rescale (also postponement, a disk
+  checkpoint and restart after a rescale, and the refusals), run by a
+  shrinkexpand CI job that also runs the whole tier with the option;
+  doc/internals/rescale.md.
+
+- Since 9.0.0-beta1: the rescale point is postponed while Charm++ has
+  a reduction round open, a reduction manager's message unhandled, a
+  section reduction open, a migration hold, or a migration in progress
+  (migrateMe requests and zero-copy post messages included); PE 0's
+  warning names the check. An array element whose migration waits for
+  its migration holds longer than +migration_hold_warn_seconds
+  (default 5) is reported with the kinds of hold and, for zero-copy
+  post transfers, the entry methods, then every 10 s (at most three
+  lines per PE at a time, and one for the rest). This line replaces
+  the zero-copy post API's warning about a migration that waits for
+  a transfer (+zc_post_warn_seconds now applies only to a message
+  that waits for its buffer).
 
 AMPI (Adaptive MPI):
 

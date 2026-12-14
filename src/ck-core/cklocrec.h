@@ -20,6 +20,23 @@ struct CkHeldArrival {
   void report();
 };
 
+// The users of migration holds (CkLocRec::noteMigrationHold), named by the
+// warning about a migration that waits for them too long.
+enum class CkMigrationHoldKind : unsigned char {
+  DeviceChannel = 1,  // ckdevicechannel.C: puts, reads and closings in flight
+  RegionWork = 2,     // ckpersistent.C: region and counter work at a step
+  PostTransfer = 4,   // ckrdma.C: a zero-copy post message's transfer
+};
+// This PE's records with migration holds, read by the rescale point.
+long CkMigrationHeldRecords();
+// This PE's reports of migrations held too long, in a line of their own or
+// in the summary line (tests).
+long CkMigrationHoldWarnings();
+// ckrdma.C: the entry methods of the zero-copy post transfers that hold rec,
+// as "Elem::recv, ..." in b; returns how many.
+int CkPostHoldEntries(const CkLocRec *rec, char *b, size_t n);
+void CkMigrationHoldInit(char **argv);
+
 /**
  * A CkLocRec is our local representation of an array element.
  * The location manager's main hashtable maps array indices to
@@ -63,6 +80,7 @@ public:
   // defers a migration while migrationHolds is nonzero (pendingMigrateTo),
   // and the migration is driven again when it returns to zero.
   int migrationHolds = 0;
+  unsigned char holdKinds = 0;  // CkMigrationHoldKind bits raised since migrationHolds last rose from 0
   int pendingMigrateTo = -1;
   bool resumePosted = false;  // the resume message is on its way (noteMigrationRelease)
   // An arrival the balancer has not been told of yet: an owner of regions and
@@ -73,7 +91,7 @@ public:
   void reportHeldArrival();
   // The held arrival, which this record no longer reports, or null.
   CkHeldArrival *takeHeldArrival();
-  void noteMigrationHold() { migrationHolds++; }
+  void noteMigrationHold(CkMigrationHoldKind kind);
   void deferMigration(int toPe);  // sets pendingMigrateTo, counted for a disk checkpoint
   void noteMigrationRelease();
   // The deferred migration, from the scheduler: taken now if the element may

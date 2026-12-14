@@ -491,6 +491,7 @@ void ArrayElement::ckDestroy(void)
 {
   CK_ARRAYLISTENER_LOOP(thisArray->listeners, l->ckElementDied(this));
   if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDeleted(this);
+  CkPostElementDestroyed(this, thisArray->isDestroying);  // a post transfer in flight aborts
   thisArray->deleteElt(CkMigratable::ckGetID());
 }
 
@@ -505,6 +506,7 @@ ArrayElement::~ArrayElement()
   DEBC((AA "Removing %" PRIu64 " from PE level hashtable\n" AB, ckGetID().getID()));
   CkpvAccess(array_objs).erase(ckGetID().getID());
   if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDestroyed(this);
+  CkPostElementGone(this);  // its post transfers' holds of the record, which bound elements keep
   // To detect use-after-delete:
   thisArray = (CkArray*)(intptr_t)0xDEADa7a1;
 }
@@ -1963,8 +1965,11 @@ void CkArray::forwardZCMsgToOtherElems(envelope* env)
 
   int len = localElemVec.size();
 
-  for (unsigned int i = 1; i < len; ++i)
-  {  // Send to all elements except the first element
+  // Send to all elements except the first, in reverse order: an element that
+  // destroys itself in its regular entry method (delivered inline here) is
+  // replaced in localElemVec by the last element, which has then been served.
+  for (int i = len - 1; i >= 1; --i)
+  {
     bool doFree = false;
     broadcaster->attemptDelivery((CkArrayMessage*)EnvToUsr(env), (ArrayElement*)localElemVec[i],
                          doFree);
@@ -2202,8 +2207,11 @@ void CkArray::deliverToElement(CkArrayMessage* msg, ArrayElement* elem)
   if (msg->array_hops() > 1)
     locMgr->multiHop(msg);
 
-  // Invoke the entry method
-  elem->ckInvokeEntry(msg->array_ep(), (void*)msg, true);
+  // Invoke the entry method. A zero-copy post message (P2P_RECV) is not freed
+  // after the post entry: CkRdmaIssueRgets retyped it and enqueued it, or keeps
+  // it until the get completes (as in _processArrayEltMsg).
+  const bool doFree = CMI_ZC_MSGTYPE(UsrToEnv(msg)) != CMK_ZC_P2P_RECV_MSG;
+  elem->ckInvokeEntry(msg->array_ep(), (void*)msg, doFree);
 }
 
 // Handle a message for an element whose index this PE cannot name (recvMsg): the

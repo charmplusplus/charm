@@ -1,0 +1,23 @@
+mainmodule bcast_one_elem {
+  readonly CProxy_Main mainProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry [reductiontarget] void done();
+  };
+
+  group Grp {
+    entry Grp();
+    entry void recv(int round, nocopypost int data[n], int n);
+  };
+
+  nodegroup NodeGrp {
+    entry NodeGrp();
+    entry void recv(int round, nocopypost int data[n], int n);
+  };
+
+  array [1D] Arr {
+    entry Arr();
+    entry void recv(int round, nocopypost int data[n], int n);
+  };
+};
