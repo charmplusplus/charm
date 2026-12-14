@@ -14241,7 +14241,11 @@ with
    void CkRescaleOnRequest(const CkCallback &cb);
 
 are sent a ``CkDataMsg`` holding the number (an ``int``). Register them on
-each PE, for example in a group's constructor.
+each PE, for example in a group's constructor. The registrations are not
+saved in a disk checkpoint: a run restarted with ``+restart`` registers
+again, for a group in its ``pup`` routine when ``p.isUnpacking()``
+(``thisProxy`` is not yet valid in the migration constructor, which runs
+before the ``pup``).
 
 A request is refused (its reply says why, with the remedy, and PE 0
 prints ``Charm++> Rescale request N refused: ...``) in a run that cannot

@@ -75,7 +75,10 @@ int CkRescaleArmed();
 // On this PE: cb is sent, with a CkDataMsg holding the request's number (an
 // int), when a request is announced here, after CkRescaleArmed() has become
 // that number. Not sent for an older request than one already announced, or
-// for a request already answered here.
+// for a request already answered here. The registrations are not saved in a
+// disk checkpoint: a run restarted with +restart registers again, for a group
+// in its pup when unpacking (thisProxy is not yet valid in its migration
+// constructor).
 void CkRescaleOnRequest(const CkCallback &cb);
 
 // Runtime internals, called from init.C.

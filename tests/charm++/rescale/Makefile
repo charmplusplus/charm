@@ -154,6 +154,8 @@ POSTPONED_EXIT = rescale: held exit ran after rescale 1 was postponed
 POSTPONE_WARNING = Reconverse> Warning: rescale 1 postponed
 CKPT_WRITTEN = rescale: checkpoint written after rescale 1
 RESTARTED = rescale: restarted after rescale 1
+CKPT_LB = +balancer GreedyRefineCentralLB
+ANNOUNCED_AFTER_RESTART = rescale: request 1 announced on every PE after the restart
 NOT_STARTUP = CkRescaleOrderPoint: called before Charm++ startup finished
 NESTED = it was reached in a scheduler run inside an entry method
 LB_OPTS = -lb +balancer GreedyRefineCentralLB
@@ -219,8 +221,8 @@ test: rescale lbrescale
 	$(call passes,1,-holddestroy,$(POSTPONED),$(WARN_HOLD))
 	$(call passes,1,-region,$(POSTPONED),$(WARN_REGION))
 	@rm -rf rescale.ckpt
-	$(call passes,1,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
-	$(call passes,1,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
+	$(call passes,1,-raw -ckpt rescale.ckpt $(CKPT_LB),$(CKPT_WRITTEN),rescale: 3 rescales carried out)
+	$(call passes,1,+restart rescale.ckpt,$(RESTARTED),$(ANNOUNCED_AFTER_RESTART))
 	@rm -rf rescale.ckpt
 ifneq ($(RUN_PROCS),)
 	$(call passes,2,-raw,rescale: 3 rescales carried out)
@@ -285,8 +287,8 @@ ifneq ($(RUN_PROCS),)
 	$(call passes,2,$(DELAY_OPTS),$(POSTPONED),$(WARN_MESSAGES))
 	$(call passes,3,$(DELAY_OPTS),$(POSTPONED),$(WARN_MESSAGES))
 	$(call passes_min,2,-holdwarn +migration_hold_warn_seconds 1,$(ALL_DONE),$(HOLD_WARNING),2)
-	$(call passes,2,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
-	$(call passes,2,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
+	$(call passes,2,-raw -ckpt rescale.ckpt $(CKPT_LB),$(CKPT_WRITTEN),rescale: 3 rescales carried out)
+	$(call passes,2,+restart rescale.ckpt,$(RESTARTED),$(ANNOUNCED_AFTER_RESTART))
 	@rm -rf rescale.ckpt
 endif
 	$(call refused,2,+rescalable -raw,needs one PE per process)

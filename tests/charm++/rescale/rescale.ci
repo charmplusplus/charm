@@ -38,6 +38,9 @@ mainmodule rescale {
     entry void pollWarnings();
     entry [reductiontarget] void warningsCounted(long n);
     entry [reductiontarget] void holderReduced();
+    entry [reductiontarget] void requestAnnounced(int n);
+    entry void requestReplied(CkDataMsg *m);
+    entry void requestQuiet();
   };
 
   array [1D] Cell {
@@ -82,6 +85,7 @@ mainmodule rescale {
     entry void verify(int pass, int it);
     entry void makeCounter();
     entry void dropCounter();
+    entry void requestArrived(CkDataMsg *m);
   };
 
   nodegroup [migratable] NodeTally {

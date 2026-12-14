@@ -1866,6 +1866,7 @@ int CkRescaleArmed()
   return m != nullptr ? m->rescaleArmed() : 0;
 }
 
+// Not saved in a checkpoint: a restarted run registers again.
 void CkRescaleOnRequest(const CkCallback& cb)
 {
   CkpvAccess(_rescaleOnRequest)->push_back(cb);

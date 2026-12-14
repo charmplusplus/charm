@@ -130,7 +130,13 @@
  * -ckpt DIR (with -raw or -postpone): after rescale 1 has been checked, Main
  * writes a disk checkpoint to DIR and goes on. A run restarted from it with
  * +restart DIR +rescalable carries out the remaining rescales, with
- * CmiRescalePass() counting from 0 again, and checks the same state.
+ * CmiRescalePass() counting from 0 again, and checks the same state. At the
+ * end, the restarted run makes a rescale request (CkRescaleRequest; the runs
+ * need a centralized balancer, for example +balancer GreedyRefineCentralLB),
+ * and every Tally branch, which registers its CkRescaleOnRequest callback in
+ * its constructor and again in its pup when unpacking, must report the
+ * request before quiescence. The
+ * request gets no step and no reply: the run exits at quiescence.
  *
  * Expected aborts: -orderinmain orders the rescale point in Main's
  * constructor, before startup has finished; -pollnested orders it and then
@@ -321,6 +327,11 @@ class Main : public CBase_Main {
   int lbSteps = 0, cellMigrations = 0;  // -lb
   int movedCell = -1, movedTo = -1;      // -migratemeearly
   int warningPolls = 0;                  // -holdwarn
+  // -ckpt, in the restarted run: the request made at the end, and whether
+  // every Tally branch reported it.
+  bool afterRestart = false;
+  int restartRequest = 0;
+  bool requestSeenEverywhere = false;
 
 public:
   Main(CkArgMsg *m) {
@@ -415,6 +426,7 @@ public:
         CkAbort("rescale: restarted on %d PEs, checkpointed on %d\n",
                 CkNumPes(), numPesAtStart);
       CkPrintf("rescale: restarted after rescale %d\n", rescales);
+      afterRestart = true;
     } else {
       CkPrintf("rescale: checkpoint written after rescale %d\n", rescales);
     }
@@ -438,6 +450,13 @@ public:
       }
       CkPrintf("rescale: %d rescales carried out, all checks passed\n",
                rescales);
+      if (afterRestart) {
+        restartRequest = CkRescaleRequest(
+            CkNumPes(), nullptr,
+            CkCallback(CkIndex_Main::requestReplied(nullptr), thisProxy));
+        CkStartQD(CkCallback(CkIndex_Main::requestQuiet(), thisProxy));
+        return;
+      }
       CkExit(0);
       return;
     }
@@ -726,6 +745,33 @@ public:
     CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
   }
 
+  // -ckpt, restarted run: every Tally branch reported the request.
+  void requestAnnounced(int n) {
+    if (n != CkNumPes())
+      CkAbort("rescale: %d Tally branches reported request %d, expected %d\n",
+              n, restartRequest, CkNumPes());
+    requestSeenEverywhere = true;
+  }
+
+  // The request gets no step, so a reply is a refusal.
+  void requestReplied(CkDataMsg *m) {
+    const CkRescaleReply r = *(CkRescaleReply *)m->getData();
+    delete m;
+    CkAbort("rescale: request %d after the restart: outcome %d: %s\n", r.seq,
+            r.outcome, r.text);
+  }
+
+  void requestQuiet() {
+    if (!requestSeenEverywhere)
+      CkAbort("rescale: request %d was not reported by every Tally branch by "
+              "quiescence after the restart (CkRescaleOnRequest callbacks are "
+              "not restored by +restart)\n",
+              restartRequest);
+    CkPrintf("rescale: request %d announced on every PE after the restart\n",
+             restartRequest);
+    CkExit(0);
+  }
+
   void qdAfter() {
     waitingQd = false;
     maybeVerify();
@@ -888,14 +934,33 @@ class Tally : public CBase_Tally {
   CkCounter *counter = nullptr;  // -region; not packed
 
 public:
-  Tally() : bornPass(CmiRescalePass()) {}
+  Tally() : bornPass(CmiRescalePass()) { listen(); }
   Tally(CkMigrateMessage *m) : CBase_Tally(m) {}
+
+  void listen() {
+    CkRescaleOnRequest(
+        CkCallback(CkIndex_Tally::requestArrived(nullptr), thisProxy[CkMyPe()]));
+  }
+
+  void requestArrived(CkDataMsg *m) {
+    const int seq = *(int *)m->getData();
+    delete m;
+    if (CkRescaleArmed() != seq)
+      CkAbort("Tally on PE %d: request %d arrived with CkRescaleArmed() %d\n",
+              CkMyPe(), seq, CkRescaleArmed());
+    const int one = 1;
+    contribute(sizeof(int), &one, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, requestAnnounced), mainProxy));
+  }
 
   void pup(PUP::er &p) {
     p | notes;
     p | bornPass;
     p | lastVerifiedIt;
     p | seen;
+    // A restart: CkRescaleOnRequest's registrations are not in a checkpoint.
+    // Here, unlike in the migration constructor, thisProxy is restored.
+    if (p.isUnpacking()) listen();
   }
 
   void note(int it) {
