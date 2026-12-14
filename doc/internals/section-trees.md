@@ -106,3 +106,7 @@ Not covered by the count:
   way to the root when the root is freed, such as one sent to a root that has
   since retired: the root counts it only when it arrives (`recvFromRemote`).
   Such a proxy must be reset after the root migrates.
+- An old tree left behind by a root that retires before it completes a
+  reduction over its own tree. Only `reduceFragment` sends `freeup` to a
+  root's `oldtree`, and a retired root never reaches it, so that old tree
+  is never freed. This is a leak, not a use after free.
