@@ -1,7 +1,7 @@
 // Reductions on a PE that owes the current round nothing and has no local
 // contribution to start it.
 //
-// Usage: ./reduction_while_inserting [rounds] [-kid | -created]
+// Usage: ./reduction_while_inserting [rounds] [-kid | -created] [-busy]
 //
 // Default (any number of PEs; 2 or more to reach the case): a reduction whose
 // first round is satisfied on a PE before doneInserting reaches it. Each
@@ -37,6 +37,13 @@
 // contributes there; K, now empty, tells S so, and S must complete reduction
 // 1 by itself. Reduction 2 then counts all three elements.
 //
+// -busy (with the default layout; needs +randomized_msgq to reach the case):
+// before each round, the PEs that hold X, other than PE 0, spin for 50 ms, and
+// Main creates the array only once they have started. So Y can migrate to such
+// a PE before the array exists there; the location manager holds it until the
+// array's constructor registers, and Y then contributes from ckJustMigrated,
+// which needs the array's listeners (#4487).
+//
 // A watchdog aborts if a step makes no progress for 30 s.
 
 #include "reduction_while_inserting.decl.h"
@@ -46,6 +53,20 @@
 enum Role { X, Y, Z, NONE, INSERTED };
 
 static bool kidMode = false;
+
+// -busy: keeps a PE busy, so the messages that create the next array there
+// queue up with the arriving Y (#4487).
+class Spin : public CBase_Spin
+{
+public:
+  Spin() {}
+  void spin(double ms)
+  {
+    mainProxy.spinning();
+    double end = CkWallTimer() + ms / 1000;
+    while (CkWallTimer() < end) {}
+  }
+};
 static int siteOf() { return CkNodeFirst(CkNumNodes() - 1); }
 static bool siteHasKids() { return CkNumNodes() >= 2 && CkNodeSize(CkNumNodes() - 1) >= 2; }
 
@@ -71,6 +92,9 @@ class Main : public CBase_Main
   static const int watchdogMs = 30000;
   CProxy_Elem arr;
   bool createdMode = false;
+  bool busyMode = false;
+  CProxy_Spin spinner;
+  int spins = 0;
   int rounds = 20;
   int round = -1;
   int step = 0;
@@ -101,6 +125,7 @@ public:
   {
     kidMode = CmiGetArgFlagDesc(m->argv, "-kid", "obligation-free site with element-less tree kids");
     createdMode = CmiGetArgFlagDesc(m->argv, "-created", "element created on the site for the next round");
+    busyMode = CmiGetArgFlagDesc(m->argv, "-busy", "Y's target is busy while the array is created there");
     if (kidMode && !siteHasKids())
     {
       CkPrintf("reduction_while_inserting: -kid needs 2+ processes and 2+ PEs in the last; "
@@ -117,6 +142,7 @@ public:
       return;
     }
     mainProxy = thisProxy;
+    if (busyMode) spinner = CProxy_Spin::ckNew();
     CcdCallFnAfter(watchdogTick, this, watchdogMs);
     nextRound();
   }
@@ -147,6 +173,25 @@ public:
       CkExit();
       return;
     }
+    if (busyMode && !createdMode && count(X) > (roleOf(0) == X))
+    {
+      spins = 0;
+      for (int pe = 1; pe < CkNumPes(); pe++)
+        if (roleOf(pe) == X) spinner[pe].spin(50);
+      return;  // spinning() starts the round
+    }
+    startRound();
+  }
+
+  // -busy: X's PEs other than PE 0, which Y migrates to, are busy while the
+  // array is created, so Y can arrive there before the array exists.
+  void spinning()
+  {
+    if (++spins == count(X) - (roleOf(0) == X)) startRound();
+  }
+
+  void startRound()
+  {
     arr = CProxy_Elem::ckNew();  // empty: inserting until doneInserting
     if (createdMode)
     {

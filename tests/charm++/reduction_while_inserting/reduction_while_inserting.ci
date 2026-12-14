@@ -1,9 +1,14 @@
 mainmodule reduction_while_inserting {
   readonly CProxy_Main mainProxy;
+  group Spin {
+    entry Spin();
+    entry void spin(double ms);
+  };
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void ack();
     entry void inserted();
+    entry void spinning();
     entry [reductiontarget] void counted(int n);
   };
   array [1D] Elem {

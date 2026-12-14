@@ -19,6 +19,9 @@ test: reduction_while_inserting
 	$(call run, ./reduction_while_inserting +p6)
 	$(call run, ./reduction_while_inserting +p4 -kid)
 	$(call run, ./reduction_while_inserting +p4 -created)
+	# Y migrates to a busy PE that has not created the array yet and contributes
+	# from ckJustMigrated when the array's creation replays it (#4487).
+	$(call run, ./reduction_while_inserting +p6 -busy +randomized_msgq)
 
 smptest: reduction_while_inserting
 	$(call run, ./reduction_while_inserting +p4 ++ppn 4)
