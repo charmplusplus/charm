@@ -97,8 +97,9 @@ the source's size. The regular entry method gets the sender's length: the
 generated code unpacks it from the message again for that delivery (for an SDAG
 `when`, into a new closure). Posted sizes pass through
 `int`, so a source larger than `INT_MAX` aborts before the comparison ("posts of
-2 GiB or more are not supported"). CkDyn device posts keep their own rule,
-equal sizes (`zcCheckPostLen`, ckdyn.C).
+2 GiB or more are not supported"). CkDyn posts, host and device, require equal
+sizes (`zcCheckPostLen`, ckdyn.C); device ones also pass through
+`CkPostCheckSize`, so a device slot of 2 GiB or more aborts.
 
 A memcpy transfer is done inside the call, and the call that completes the last
 operation retypes the message `CMK_REG_NO_ZC_MSG`, frees the `NcpyEmInfo` and
