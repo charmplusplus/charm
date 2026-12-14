@@ -37,7 +37,7 @@ and `CkChannel` for device memory by #4312. Converse device regions within one p
 |---|---|
 | `CkRegion r(buf, bytes, cb)` | the simple form: one buffer, and `cb` runs once per *put*. Shorthand for a region, a counter of 1 that *re-arms* itself, and the target of the whole region (3.3) |
 | `CkRegion r(buf, bytes [, CkMem::Device, dev])`, `CkRegion::alloc(bytes, kind, dev)` | registers memory once: the application's own, or memory the runtime allocates |
-| `int p = r.addPiece(offset, bytes)` or `r.addPiece(offset, CkLayout::box3d(...))` | a part of the region that one origin *puts* into, contiguous or strided |
+| `int p = r.addPiece(offset, bytes)` | a contiguous part of the region that one origin *puts* into (Q84) |
 | `CkCounter c(n, cb [, CkCounter::AutoRearm [, &opts]])`, `c.rearm(n)` | counts the contributions still expected; `cb` runs when the count reaches 0, ahead of queued entry methods unless `opts` (`CkEntryOptions`) gives it a priority (5.3); `rearm` allows the next round |
 | `CkTarget t = r.target(p, c, origin)`; also `r.target(c, origin)`, `r.target(p, origin)`, `c.target(origin)`, `r.target(origin)` | a target, a PUP-able value made for one origin object, which alone may use it (3.3): piece `p` with counter `c`; the whole region with `c` (separate buffers sharing one counter, or one buffer with explicit *re-arm*); a piece whose *puts* are not counted; a counter alone, for `CkSignal`; the simple form's own |
 | `CkPut(t, src, bytes [, CkPutOpts().offset(o).srcLayout(l).local(&c).stream(s)])` | writes `src` into the target's piece and *decrements* its counter; the first use *attaches* the origin's process (3.3); the options give an offset within the piece, a strided source, a local counter that says when `src` may be reused, and a device stream |
@@ -115,7 +115,7 @@ Goals:
   *put* across hosts on machines where the runtime reads instead of writing (8.2), which costs an
   announce, a read and a release.
 - **G2 put and decrement.** Contributions from many origins into one or more of an owner's buffers
-  (contiguous or strided) produce one scheduler entry on the owner when all have arrived. The
+  produce one scheduler entry on the owner when all have arrived. The
   owner's **counter** holds the number of contributions still expected; each contribution *decrements*
   it, and the one that takes it to zero queues the owner's action (section 4.2).
 - **G3 one mechanism in every locality.** The origin and owner can be on the same PE, on two PEs of
@@ -154,15 +154,16 @@ collective operations; fault tolerance; pointer-based data (it stays with messag
   migration requires the application to tear down first; migration at any time (`migrateMe`,
   `+LBAsync`) and rescale belong to the cloud spiral (10.4). A restart after a disk checkpoint and a
   change of partners remain the application's to handle (10.3, 10.5).
-- **W5 strided arrays use layout descriptors; PUP-style packing is for pointer-based data**.
-  Variable-size contributions are a special case to support (section 4.6).
+- **W5 strided arrays use layout descriptors; PUP-style packing is for pointer-based data**. A layout
+  describes the origin's source; the owner's pieces are contiguous (Q84, section 7). Variable-size
+  contributions are a special case to support (section 4.6).
 - **W6 the counter of G2 is one atomic 32-bit word** that origins in every locality update (section
   5 shows that shared-memory and network contributions work together on it; 5.1 gives the reason for the
   width).
 - **W7 only the counter's bookkeeping runs at network poll time.** Bookkeeping means the *decrement* and,
   when that *decrement* *fires*, the push of the action message onto the owner PE's queue (5.3). Completion handlers run inside `lci::progress_x` while the PE holds that device's trylock, with
   `g_in_progress_callback` set (comm_backend_lci.cpp:592-611). So a copy at poll time would stop every
-  other PE from polling the device, and sends from that context are restricted. Copies and scatters run
+  other PE from polling the device, and sends from that context are restricted. Copies run
   on the owner PE instead, which also puts the data in the owner's cache and NUMA domain.
   The application's action always runs on the owner PE through its scheduler.
 - **W8 reconverse facts** (survey of bbb92e1; the line numbers rechecked at 09725a5):
@@ -200,9 +201,9 @@ which replaced `CkDevicePersistent` (#4312), is the family's device case so far.
 
 | object | what it is | owned by | travels as |
 |---|---|---|---|
-| region | memory registered once: base, bytes, memory kind, optional pieces with layouts | one PE, its owner | inside targets |
+| region | memory registered once: base, bytes, memory kind, optional contiguous pieces | one PE, its owner | inside targets |
 | counter | an atomic count, an action, a *re-arm* mode | one PE, its owner | inside targets |
-| layout | a strided description of a piece of a region (section 7) | inside a region | inside the target of that piece |
+| layout | a strided description of an origin's own memory: the source of a *put* or the destination of a *get* (section 7) | the origin | not sent: pieces are contiguous (Q84) |
 | target | one piece of a region paired with one counter: where an origin's data goes and which counter it *decrements* | a value made by the owner, with no state of its own | itself (`CkTarget`, a PUP-able value) |
 | attachment | an origin process's prepared access to a region and a counter: remote keys, xpmem attachment or IPC mapping, registration with the owner | the origin's process, shared by its PEs | not sent |
 
@@ -225,8 +226,8 @@ The words against MPI's one-sided communication:
 | source, destination | origin buffer, target buffer | named by the direction the data moves |
 
 A **piece** is a part of a region that *puts* write into, numbered from 0 in the order the owner declares
-the pieces. Each piece is an offset in the region plus either a byte length (one contiguous range) or a
-layout (a strided set of ranges, section 7). Pieces let one region, registered once, receive several
+the pieces. Each piece is an offset in the region plus a byte length: one contiguous range (Q84; only
+an origin's source may be strided, section 7). Pieces let one region, registered once, receive several
 contributions at different places. For example, a block's ghost buffer is one
 region and each of its 6 ghost faces is a piece.
 
@@ -254,7 +255,7 @@ typedef enum { CMI_MEM_HOST, CMI_MEM_DEVICE } CmiMemKind;
 /* Regions */
 CmiRegion  CmiRegionCreate(void *base, size_t bytes, CmiMemKind kind, int devId, int flags);
 void      *CmiRegionAlloc(size_t bytes, CmiMemKind kind, int devId, int flags, CmiRegion *out);
-int        CmiRegionAddPiece(CmiRegion r, size_t offset, size_t bytes, const CmiLayout *layout,
+int        CmiRegionAddPiece(CmiRegion r, size_t offset, size_t bytes,
                              int flags);              /* CMI_PIECE_VARSIZE (4.6) */
 void       CmiRegionDestroy(CmiRegion r, int flags, CmiDoneFn done, void *arg);
                      /* flags: 0, or CMI_DESTROY_DETACH_ALL, which also sends each attached
@@ -332,8 +333,8 @@ region's destroy completes. An allocation that does not fit is ordinary memory, 
 through the network. A peer maps the arena the first time it *attaches* to a target in it, and finds a
 piece at the same offset from the arena's start as in the owner.
 
-A target is a fixed-size POD: the region's identity, owner and remote keys, the one piece with
-its layout, and the counter's owner and table index. It carries only its own piece, so a region may
+A target is a fixed-size POD: the region's identity, owner and remote keys, the one piece (its
+offset and length), and the counter's owner and table index. It carries only its own piece, so a region may
 have any number of pieces, and an origin never receives the descriptions of other origins'
 pieces. `CmiTarget` is 256 bytes (reconverse#361): it includes a 64-byte field for the device handle
 that phase 6 needs (a CUDA or HIP IPC handle is 64 bytes), an 8-byte offset of the region within the
@@ -375,8 +376,8 @@ A persistent *put*, in either form, requires the origin to know from the program
 owner's buffer may be overwritten (W1); the runtime does not check it in production builds. What
 automatic *re-arm* gives up is one check of error-checking builds: a *put* that lands while the callback
 still reads the buffer passes. (A *put* that lands while the previous notification is still queued is
-still caught.) Code that wants the check uses the general form with explicit *re-arm*. Several origins,
-pieces or strides also use the general form.
+still caught.) Code that wants the check uses the general form with explicit *re-arm*. Several origins
+or pieces also use the general form.
 
 A block that receives its 6 ghost faces from 6 neighbors:
 
@@ -388,7 +389,7 @@ CkCounter halos(6, CkCallback(CkIndex_Block::halosDone(), thisProxy[thisIndex]))
 // Give the neighbor on each face a target made for it: its face's piece and the counter.
 // A target is a PUP-able value.
 for (int f = 0; f < 6; f++) {
-  int piece = ghosts.addPiece(faceOffset[f], CkLayout::box3d(...));
+  int piece = ghosts.addPiece(faceOffset[f], faceBytes[f]);   // contiguous (7.1)
   neighborProxy[f].takeTarget(ghosts.target(piece, halos, neighborProxy[f]));
 }
 // ... in the code that last reads the ghost data, or where it contributes (4.9): halos.rearm(6);
@@ -663,7 +664,7 @@ Applied to the two uses the design claims:
   them, skips release notices, and deregisters memory only after the network is shut down, so a late
   completion cannot touch freed memory.
 - **Attribution of copies.** Same-host copies run in the origin's entry method and are charged to
-  it. Scatters run on the owner PE (W7), charged to the owner. Poll-time work is only that bookkeeping (W7).
+  it. Copies the owner makes (host to device, 8.2) run on the owner PE (W7), charged to the owner. Poll-time work is only that bookkeeping (W7).
 
 ## 5. The counter: one atomic word for every locality
 
@@ -833,8 +834,7 @@ On the network the 16-bit signal is the counter's table index. The remote-comple
 15 bits) chooses what the index means. LCI's fast-path immediate data is the 16-bit tag plus the 15-bit
 `rcomp` (lci src/core/progress.cpp:21-22). One `rcomp` per owner PE and per kind makes the 65536 limit a
 per-PE limit, not a per-process one. Per process it would be tight: 64 PEs with
-over-decomposition and several counters per object. Proposed `rcomp`s: counter *decrement*; strided staging slot
-(section 7.3); per-pair message ring (section 12.2); a *put* without a counter, counted only for QD (4.8). Reconverse registers one `rcomp` today, for active
+over-decomposition and several counters per object. Proposed `rcomp`s: counter *decrement*; per-pair message ring (section 12.2); a *put* without a counter, counted only for QD (4.8). Reconverse registers one `rcomp` today, for active
 messages (comm_backend_lci.cpp:57-61, 307-309). LCI gives a handler completion no context pointer, so
 the backend keeps one completion object, with its own callback, per owner PE and kind (phase 1). A
 `CmiSignal` with no data is an active message instead (3.2). Generation numbers do not fit in the
@@ -896,80 +896,69 @@ Notes:
 
 ## 7. Strided layouts
 
+A piece of a region is always contiguous (Q84). Only the origin's source may be strided:
+`CkPutOpts().srcLayout(l)`, or the `srcLayout` argument of `CmiPut`. The origin copies or gathers its
+source into the contiguous piece and makes one *put*. The owner's entry method copies each face from its
+piece into its own array, the same copy applications write today when they unpack a message.
+
 ### 7.1 Descriptor
 
 `CmiLayout` describes up to three nested levels: element block bytes `b`, and for each level a count and
-a byte stride. Example, a 64^3 array of doubles with one ghost layer stored in a 66^3 array, C order:
+a byte stride. Example, an origin's 64^3 array of doubles with one ghost layer stored in a 66^3 array, C
+order; the faces it sends to its neighbors are its source:
 - the two i-faces are contiguous (one block of 66*66*8 bytes);
 - the two j-faces are 64 runs of 64 doubles (b = 512 B, stride 66*66*8);
 - the two k-faces are 64*64 single doubles (b = 8 B, strides 66*8 and 66*66*8).
 
-An origin may also pass a source layout, so neither side packs by hand.
+Each face lands in a contiguous piece of the owner's ghost region, and the owner copies it from there into
+the ghost layer of its own array. The reader of a *get* may give a layout for its own destination (7.4).
 
-*Putting* faces straight into the ghost layer of the live array, with one counter, is safe only under one
-of the readiness patterns of 4.9. With neither, it is the jacobi3d bug fixed in #3980.
+Why the owner's pieces are contiguous (Q84):
+- Across hosts, a strided destination needs a gather at the origin, a *put* into a contiguous buffer at the
+  owner, and a scatter from it by the owner: the same two copies as a message's pack and unpack.
+- Within a host, a strided destination saves one copy, but *putting* faces straight into the ghost layer of
+  the live array is safe only under one of the readiness patterns of 4.9. With neither, it is the jacobi3d
+  bug fixed in #3980.
+- A program does not know whether its origins share its host, so the rule cannot differ by locality.
 
 ### 7.2 Within a host
 
-The origin copies source layout to destination layout directly (a strided copy; device regions use
-`cudaMemcpy3DPeerAsync` / `hipMemcpy3DPeerAsync`, section 8), then *decrements* once for the piece. No
-staging, no packing.
+The origin copies from its source layout into the contiguous piece directly (a strided copy; device
+regions use `cudaMemcpy3DPeerAsync` / `hipMemcpy3DPeerAsync`, section 8), then *decrements* once for the
+piece. No staging, no packing by the application.
 
 ### 7.3 Across hosts
 
-An RDMA write targets one contiguous remote range, so a strided destination needs either one write per
-block or a contiguous staging area at the owner plus a scatter. Proposal:
+An RDMA write targets one contiguous remote range, and a piece is one. The runtime gathers the source into
+a registered contiguous buffer at the origin, or posts the write with a scatter-gather list on the source
+side when the block count is at most the device's limit, removing the origin's copy (whether LCI exposes
+this is to be checked). It then makes one *put* into the piece, which *decrements* the counter as a
+contiguous *put* does. Nothing is staged at the owner, and the owner PE runs nothing for the transfer
+beyond the counter's bookkeeping (W7). The gather is driven by the layout, in the runtime, not by
+application pack code (W5).
 
-- **Default: gather, one put, scatter** (the staging slot doubles the owner's memory for strided pieces
-  that have remote origins). The runtime gathers the source into a registered contiguous
-  buffer (or posts the write with a scatter-gather list on the source side when the block count is at
-  most the device's limit, removing the origin's copy; whether LCI exposes this is to be checked), *puts*
-  it into a per-piece staging slot at the owner (allocated when the piece is declared, registered
-  once) with the staging `rcomp` and the slot index as signal. The handler only queues a scatter task on
-  the owner PE (W7). The owner scatters from the slot into the piece using the layout, then *decrements*
-  the counter once. This is layout-driven by the runtime, not application pack/unpack (W5).
-- **Large blocks: one write per block, straight into the region**, when the block size is at least a
-  threshold `B_put` (working value 4 KiB, to be measured with commbench halo3d). Each block write carries
-  a signal for the piece's hidden sub-counter (count = number of blocks), and the sub-counter reaching
-  zero *decrements* the user's counter once. Relying instead on in-order completion of writes (signal on
-  the last write only) holds for InfiniBand RC on one queue pair but not with several LCI devices or on
-  cxi without requested ordering, so it is not assumed.
-- **No scatter at poll time.** It would run the copy under the device trylock (W7). Scattering on the owner
-  costs one extra scheduler entry per strided piece with remote origins.
-- **Gate (proposed; open question 7).** Gather, *put* and scatter make the same two copies as a message's pack and
-  unpack. So phase 5 goes ahead only if commbench `halo3d` shows strided *puts* beating messages, with the
-  eager limit raised (12.2).
+No gate. With the owner's copy out of its piece, a strided face costs the two copies of a message's pack
+and unpack, and the *put* saves what it saves for contiguous data (the message's allocation, header and
+protocol), which M3 measured with the contiguous faces of commbench `halo3d`. What `halo3d` with strided
+faces still measures is the runtime's gather against an application's own pack loop, and how much a
+source-side scatter-gather list saves.
 
-### 7.4 Gets from a strided piece (proposed; open question 12)
+### 7.4 Gets into strided memory (Q84)
 
-The API already allows one: `CmiGet` takes the reader's own layout, and the target's piece has its
-layout. How it is carried out depends on the locality.
-- **Within a host** (one process, or xpmem): the reader copies from its mapping of the owner's region,
-  layout to layout, as in 7.2, and *decrements* its local counter. It is one-sided and needs no staging;
-  device regions use `cudaMemcpy3DPeerAsync` through the IPC mapping.
-- **Across hosts** it is harder than a strided *put*. For a *put* the strided side is the origin's own
-  memory, which the origin can gather locally (7.3). For a *get* the strided side is remote, and an RDMA
-  read covers one contiguous remote range. Two ways:
-  - one RDMA read per block, counted at the reader, when blocks are at least a threshold (the mirror of
-    `B_put`). In the 66^3 example of 7.1 an i-face is one read and a j-face 64 reads of 512 B, but a
-    k-face would be 4096 reads of 8 B;
-  - otherwise a gather by the owner: the *get* becomes a request to the owner PE, which gathers the
-    piece into a staging slot from its scheduler (not at poll time, W7) and *puts* it to the reader. That
-    is a request and a reply plus the wait for the owner PE, no better than an entry-method message. It
-    does read data between two of the owner's entry methods, never half-updated, which raw RDMA reads do
-    not guarantee.
-
-  NIC strided memory keys (one read for a strided range) exist as vendor extensions on Mellanox, but
-  neither LCI nor libfabric exposes them and cxi has none. MPI implementations face the same choice for
-  `MPI_Get` with a strided target datatype: one RDMA operation per segment, or packing at the target
-  through active messages.
+A piece is contiguous, so a *get* reads one contiguous range of the owner's region. `CmiGet` takes the
+reader's own layout for its destination, and applying it is a copy in the reader's memory:
+- **Within a host** (one process, or xpmem): the reader copies from its mapping of the owner's region into
+  its strided destination, as in 7.2, and *decrements* its local counter. Device regions use
+  `cudaMemcpy3DPeerAsync` through the IPC mapping.
+- **Across hosts**: one RDMA read into a registered contiguous buffer of the reader, or a read with a
+  scatter-gather list on the reader's side where the device allows it (as in 7.3); the reader's PE then
+  copies the data into its destination by the layout.
 
 Use: reading stable data on demand, where the reader decides when and what (a patch of a distributed
 array, as in Global Arrays; an analysis chare pulling a slice; AMR reading a coarse parent's patch). Not
 for iterative halo exchange: a *get* needs two synchronizations per round (the data is ready; the reader
 is done), a *put* one. None of the applications surveyed uses a zero-copy *get* today (section 17).
-Proposed: strided *gets* within a host in phase 5, with the strided *puts* (the same copy code);
-across hosts, only when an application needs them.
+Proposed: the reader's layout in phase 5, with source layouts (the same copy code).
 
 ## 8. Device memory
 
@@ -1005,7 +994,7 @@ open question 17 whether CUDA and HIP graphs should carry the owner's device wor
 
 | locality | data movement | when the *decrement* happens |
 |---|---|---|
-| same process (same or other GPU) | D2D copy (3D variant for strided) on the producer's stream, issued at the call; completions batched per PE, stream and device (8.6) | when the batch's completion runs, by the origin's PE: (a) |
+| same process (same or other GPU) | D2D copy (3D variant for a strided source) on the producer's stream, issued at the call; completions batched per PE, stream and device (8.6) | when the batch's completion runs, by the origin's PE: (a) |
 | same host, other process | CUDA/HIP IPC handle of the destination opened once when the origin's process *attaches* (ref-counted per process, as `persistIpcPtr` does, ckrdmadevice.C:676-715); D2D copy straight into the mapped region | when the copy's event completes, by the origin's PE, on the shared word: (b) |
 | other host, GPUDirect available | RDMA write with immediate data from device memory to device memory | in the remote-completion handler: (c) |
 | other host, no GPUDirect | device to pinned host staging, host *put* with signal into a pinned staging slot at the owner, host to device copy issued by the owner PE (W7), *decrement* after that copy's event | (c), deferred to the event |
@@ -1066,9 +1055,10 @@ Three rules from Aditya's channel measurements (Appendix A.4.1, A.4.2, A.4.6):
 
 ### 8.3 Strided device data
 
-Within a host, 3D peer copies handle the layout. Across hosts, a gather kernel on the origin's stream
-into a registered device staging buffer, one *put*, and a scatter kernel launched by the owner PE
-(W7); the *decrement* waits for the scatter kernel's event.
+Within a host, a 3D peer copy from the origin's strided source into the contiguous piece. Across hosts,
+a gather kernel on the origin's stream into a registered contiguous device buffer, then one *put* into the
+piece. The owner runs nothing for the transfer beyond the counter (Q84); its own kernel reads each face
+from its piece, as an unpack kernel does today.
 
 ### 8.4 Visibility of GPUDirect writes
 
@@ -1684,7 +1674,6 @@ Error-checking builds add the following:
   the data. That is why *re-arm* is explicit by default (4.2).
 - **Attach checks**, at a target's first use.
   - The source's memory kind matches the declared kind.
-  - The layout fits inside the region.
   - `CMI_PIECE_VARSIZE` is accepted only on pieces with their own header space (4.6).
 
 Every abort names the counter, the owner PE and the round. The message reads: "if the application's
@@ -2012,7 +2001,8 @@ Reconverse tests (CTest, 1 and 2 processes, `+ipc` on and off):
   later-round *put* counted in place of a missing one (round check, 11).
 - `region_qd`: `CkStartQD` with *puts* in flight, a partly filled round, and a counter destroyed mid-round
   (4.8).
-- `region_strided`: the three face kinds of 7.1 in every locality.
+- `region_strided`: the three face kinds of 7.1 as source layouts, each into a contiguous piece, in every
+  locality; and a *get* into a strided destination.
 - device variants of the first two on Delta.
 
 Charm++, in `tests/charm++/persistent` (host memory, since chantest needs CUDA and no CI job runs CUDA
@@ -2034,7 +2024,8 @@ without migration; for migration (10.3):
 
 commbench additions (patterns, with JSON output as today):
 
-- `halo3d`: 6 faces (2 contiguous, 2 row-strided, 2 element-strided), host and device, sizes from 16^3
+- `halo3d`: 6 faces (2 contiguous, 2 row-strided, 2 element-strided in the origin's array, each into a
+  contiguous piece), host and device, sizes from 16^3
   to 256^3 per block; compares *put*+counter against marshalled messages and against today's direct API.
 - `transpose`: P origins into one pencil buffer (NAMD's FFT case), P from 4 to 256.
 - `manytoone` and `rate`: for the eager-limit decision.
@@ -2103,8 +2094,9 @@ Each phase is a PR with tests; measurements gate the next phase.
      measured on Anvil and Delta.
    - **M4 (charm):** `CkChannel` on the shared code (13), after both spirals (Q75).
    - Migration at any time and rescale are the cloud spiral's (10.4), after phase 6's G2-G4.
-5. **strided layouts** (both sides), staging slots, scatter on the owner PE, per-block *puts*; commbench
-   `halo3d` with all faces. Gated on `halo3d` beating messages with the raised eager limit (7.3).
+5. **source layouts:** the origin's strided copy within a host, and its gather or source-side
+   scatter-gather list across hosts, then one *put* into a contiguous piece (7, Q84); the reader's layout
+   for *gets* (7.4); commbench `halo3d` with all faces.
 6. **device memory** (milestones G0-G8 of the phase 6 plan; G1 merged as reconverse#378, 8.6) after the three
    checks of 8.5, and after finding out whether the slow GPUDirect write on A100 and A40 nodes is a node
    configuration problem (8.2). G2-G4 (device transfers between processes and hosts) complete the
@@ -2119,16 +2111,14 @@ Each phase is a PR with tests; measurements gate the next phase.
 
 ## 16. Open questions
 
-The questions keep their numbers, which other documents cite. Questions 4, 5, 6, 11, 13, 14 and 15
-are answered; their answers are in the decisions log (Appendix E, OQ4-OQ15).
+The questions keep their numbers, which other documents cite. Questions 2, 4, 5, 6, 11, 12, 13, 14 and
+15 are answered; their answers are in the decisions log (Appendix E, OQ2-OQ15).
 
 - **1.** Counter table: at most 65536 counters per PE (5.1, 5.5). Is that enough for NAMD-scale pencil
    decompositions?
-- **2.** The per-block *put* threshold `B_put` (working value 4 KiB, 7.3) is to be measured. Is it a reasonable
-   default until then?
 - **3.** The ROCm equivalent of the GPUDirect flush (8.4).
-- **7.** Defer the per-pair ring (12.2) until the eager-limit change has been measured, and build strided
-   cross-host *puts* only if commbench `halo3d` shows a gain over messages (7.3)?
+- **7.** Defer the per-pair ring (12.2) until the eager-limit change has been measured? (Its second part, a
+   gate on strided cross-host *puts*, was dropped by Q84: 7.3.)
 - **8.** Receiving in place for `nokeep` entries (12.2): worth the bookkeeping? Measure the copy saved against
    the packets held while a message waits in the scheduler queue, at the raised eager limit.
 - **9.** The in-process `nocopy` hand-off (12.1) is chosen by a pointer-to-const parameter in the receiving
@@ -2136,8 +2126,6 @@ are answered; their answers are in the decisions log (Appendix E, OQ4-OQ15).
 - **10.** Lend for update (12.4, postponed to a later pull request): which applications would use it? Candidates are recursive divide and conquer
     (quicksort, its motivating case), a helper that updates a block for its owner, and offload to another
     PE of the same process.
-- **12.** Strided *gets* across hosts (7.4): per-block reads above a threshold and an owner-side gather below
-    it, or none until an application needs them?
 - **16.** A *firing* that starts GPU work without a host launch (8.2; phase 6). Today the action runs on the
     owner PE's host thread, so a stencil whose counter waits for six faces pays, after the last face
     lands, a scheduler pass and a kernel launch. Proposed for phase 6: a counter action kind that, instead
@@ -2289,8 +2277,10 @@ G6 then depends only on the message family staying invisible. The rules below ma
 Three observations:
 - **All four count arrivals by hand today.** The counter of G2 replaces code they already have, which is
   the strongest argument that G2 matches practice.
-- **Layouts matter.** Enzo-E's faces and Quinoa's shared nodes are not contiguous, so the layout
-  descriptors of section 7 decide whether those codes gain a copy-free path.
+- **Layouts matter.** Enzo-E's faces and Quinoa's shared nodes are not contiguous in the sender's
+  arrays. A source layout (section 7) lets the runtime gather them in place of the sender's pack code; the
+  receiver still copies each face from its contiguous piece into its arrays, as it unpacks a message
+  today (Q84).
 - **Partner sets change at AMR and domain decomposition,** not only at load balancing, so rebuilds must be
   cheap (section 10).
 - **Migration decides adoption, not just static patterns**. Enzo-E uses `migrateMe`, and SpECTRE,
@@ -3729,8 +3719,9 @@ so.
 - **landed**: a contribution has landed when its data are in the owner's memory and it has reached
   the counter. A counter's landed count is the sum of N over the rounds armed, minus the word (10.2,
   step 3).
-- **layout**: a strided description of a piece: a block size, and a count and a stride for each of
-  up to three levels (7.1).
+- **layout**: a strided description of an origin's own memory, the source of a *put* or the
+  destination of a *get*: a block size, and a count and a stride for each of up to three levels. Pieces
+  are contiguous (7.1, Q84).
 - **local counter**: a counter of the origin, given with `CkPutOpts().local(&c)`, that is
   *decremented* when the source may be used again (4.5).
 - **message family**: today's entry-method invocation: marshalled parameters, messages, and the
@@ -3757,7 +3748,7 @@ so.
   counter's action: MPI's target process (3.1).
 - **persistent family**: regions, counters, targets, *put*, *get* and *signal*: objects set up once,
   used for many rounds, and torn down (3).
-- **piece**: a part of a region that *puts* write into: an offset and a length, or a layout, numbered
+- **piece**: a part of a region that *puts* write into: an offset and a length (one contiguous range, Q84), numbered
   from 0 in the order the owner declares them (3.1).
 - ***put***: `CkPut` or `CmiPut`: writes the origin's source into the target's piece and
   *decrements* the target's counter, if it has one (3.1, 3.3).
@@ -3873,3 +3864,4 @@ are answered), the date, the decision, the reason in one sentence, and the pull 
 | Q77 | 2026-12-12 | Regions for repeated transfers everywhere; the direct API kept as a thin layer for objects that do not migrate while a handle is outstanding, not rebuilt over regions; post kept in its point-to-point form, deprecation less likely (13); reverses the earlier plan to deprecate the direct API | post is the migration-safe one-off get, of value also in RDMA-capable clouds (ZC-POST-UTILITY.md) | Q78's pull request (manual) |
 | Q78, OQ11 | 2026-12-12 | Post narrowed: no post broadcasts to arrays, groups or nodegroups; registration modes as hints; the reference form first in the manual and nothing added to the tag forms, so no tickets; the posted size passed to the regular entry method; a section-proxy abort; device post transfers take the migration hold (13). The node-level calls are left for a later decision (N3) | the broadcasts carried most of the defects and have no user outside tests (BCAST-UTILITY.md); post is point to point | next post pull request |
 | Q79 | 2026-12-13 | No destruction of an array whose elements hold other objects' targets during its owners' load-balancing step, from `AtSync` to `ResumeFromSync`; arrays holding no other object's targets may be destroyed then (10.3) | a rule the program can follow by reading its own code, instead of one tied to the owner's pack, which the program cannot see; the runtime still aborts only in Q67's case, and the in-step deferral of Q41 could later go for arrays with targets | manual edit |
+| Q84, OQ2, OQ12 | 2026-12-14 | Pieces are contiguous, with no destination layouts; only the origin's source may be strided, and the origin copies or gathers it into the piece and makes one *put*, while the owner's entry method copies each face from its piece into its own array (7). This removes the staging slots, the owner's scatter, the per-block *puts* with their threshold `B_put` (OQ2), the owner-side gather for strided *gets* across hosts (OQ12) and the gate of phase 5 (open question 7) | across hosts a destination layout costs the same two copies as a message's pack and unpack, within a host it saves one copy but writing the live ghost layer needs a readiness pattern of 4.9 (#3980), and a program does not know whether its origins share its host | #4323 |
