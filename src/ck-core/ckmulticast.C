@@ -689,6 +689,11 @@ void CkMulticastMgr::setup(multicastSetupMsg *msg)
     int factor = entry->bfactor = msg->bfactor;
 
     DEBUGF(("[%d] setup: %p redNo: %d => %d with %d elems, grpSec: %d, factor: %d\n", CkMyPe(), entry, entry->red.redNo, msg->redNo, msg->nIdx, entry->isGrpSec(), factor));
+    /// A root's number can pass the one initCookie put in this message: a
+    /// reduction client called inline can rebuild the tree before incReduceNo.
+    /// The children get the root's number through msg.
+    if (msg->parent.get_pe() == CkMyPe() && entry->red.redNo > msg->redNo)
+      msg->redNo = entry->red.redNo;
     entry->red.redNo = msg->redNo;
 
     const int numpes = msg->nIdx;

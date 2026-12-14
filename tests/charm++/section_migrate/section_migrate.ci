@@ -6,6 +6,8 @@ mainmodule section_migrate {
   readonly int useLB;
   readonly int rootHops;
   readonly int autoDelegate;
+  readonly int numRounds;
+  readonly int inlineClient;
 
   message WorkMsg;
 
@@ -19,6 +21,7 @@ mainmodule section_migrate {
     entry [reductiontarget] void finished(int members);
     entry void qdDone();
     entry void checkProgress();
+    entry void inlineReduced(int round, int redNo);
   };
 
   array [1D] Elem {
@@ -26,6 +29,7 @@ mainmodule section_migrate {
     entry void makeSection();
     entry void send(int round);
     entry void work(WorkMsg *m);
+    entry void contributeMax(int round);
     entry void ping(WorkMsg *m);
     entry void hop(int round, bool skipRoot);
     entry void hopAgain();
