@@ -917,6 +917,14 @@ envelope* CkRdmaIssueRgets(envelope *env, ncpyEmApiMode emMode, void *forwardMsg
 
 
 /******************************* Zerocopy P2P EM RECV API Functions ***********************/
+// The entry method ep as Chare::entry, without its parameters
+static const char *postEntryName(int ep, char *b, size_t n) {
+  const char *name = _entryTable[ep]->name, *paren = strchr(name, '(');
+  snprintf(b, n, "%s::%.*s", _chareTable[_entryTable[ep]->chareIdx]->name,
+           paren != nullptr ? (int)(paren - name) : (int)strlen(name), name);
+  return b;
+}
+
 namespace {
 // The operation descriptors of a post message, read in order: the header and
 // the transfer mode are read once per walk.
@@ -955,15 +963,11 @@ static void postTransferOp(PostWalk &w, const CkNcpyBufferPost &post, void *dest
 
   if((size_t)destSize != source.cnt) {
     // post.tag is set only by CkMatchBuffer (a late post)
-    const int ep = w.env->getEpIdx();
-    const char *name = _entryTable[ep]->name, *paren = strchr(name, '(');
-    char tag[32] = "";
+    char name[256], tag[32] = "";
     if(post.postAsync) snprintf(tag, sizeof(tag), " (tag %d)", (int)post.tag);
-    CkAbort("Zero-copy post to %s::%.*s: the buffer posted for operation %d%s is %zu bytes and the "
+    CkAbort("Zero-copy post to %s: the buffer posted for operation %d%s is %zu bytes and the "
             "source is %zu bytes; the posted size must equal the source size\n",
-            _chareTable[_entryTable[ep]->chareIdx]->name,
-            paren != nullptr ? (int)(paren - name) : (int)strlen(name), name, i, tag,
-            (size_t)destSize, source.cnt);
+            postEntryName(w.env->getEpIdx(), name, sizeof(name)), i, tag, (size_t)destSize, source.cnt);
   }
 
   CkNcpyBuffer dest((const void *)destBuffer, destSize, post.regMode, post.deregMode);
@@ -2334,11 +2338,9 @@ int CkPostHoldEntries(const CkLocRec *rec, char *b, size_t n) {
   int len = 0;
   b[0] = '\0';
   for (int ep : eps) {
-    const char *name = _entryTable[ep]->name;  // without the parameters
-    const char *paren = strchr(name, '(');
+    char name[256];
     if (len < (int)n)
-      len += snprintf(b + len, n - len, "%s%s::%.*s", len ? ", " : "", _chareTable[_entryTable[ep]->chareIdx]->name,
-                      paren != nullptr ? (int)(paren - name) : (int)strlen(name), name);
+      len += snprintf(b + len, n - len, "%s%s", len ? ", " : "", postEntryName(ep, name, sizeof(name)));
   }
   return (int)eps.size();
 }
