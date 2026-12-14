@@ -83,10 +83,10 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 
 | | regions | post p2p | post bcast | post node | post device | CkChannel | pers. channels | disk ckpt | mem ckpt | GPU pup | timer LB | ins. static | ins. element | ins. demand | rescale |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| **P: AtSync, all stop** | supported M4 | rule-unchecked M5 | rule-unchecked M45 | not cons., unchecked M53 | not cons., unchecked M43 | supported M6 | rule-unchecked M7 | supported M8 | supported M9 | supported M10 | refused M11 | supported M54 | rule-unchecked M13 | | supported M3 |
-| **P: migrateMe** | refused P3 | rule-unchecked M44 | rule-unchecked M45 | not cons., unchecked M53 | not cons., unchecked M43 | | rule-unchecked M7 | | | | | supported M54 | | | supported M58 |
-| **R: MetaLB picks the step** | supported M16 | rule-unchecked M17 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M43 | not cons., unchecked M18 | rule-unchecked M7 | not cons., unchecked M19 | supported M20 | not cons., unchecked M21 | not cons., unchecked M22 | supported M54 | supported M49 | not cons., unchecked M50 | refused M15 |
-| **R: +LBAsync** | refused M24 | not cons., unchecked M25 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M43 | supported M26 | rule-unchecked M7 | supported M27 | not cons., unchecked M28 | supported M29 | not cons., unchecked M22 | supported M54 | | | refused M23 |
+| **P: AtSync, all stop** | supported M4 | supported M5 | rule-unchecked M45 | not cons., unchecked M53 | not cons., unchecked M43 | supported M6 | rule-unchecked M7 | supported M8 | supported M9 | supported M10 | refused M11 | supported M54 | rule-unchecked M13 | | supported M3 |
+| **P: migrateMe** | refused P3 | supported M44 | rule-unchecked M45 | not cons., unchecked M53 | not cons., unchecked M43 | | rule-unchecked M7 | | | | | supported M54 | | | supported M58 |
+| **R: MetaLB picks the step** | supported M16 | supported M17 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M43 | not cons., unchecked M18 | rule-unchecked M7 | not cons., unchecked M19 | supported M20 | not cons., unchecked M21 | not cons., unchecked M22 | supported M54 | supported M49 | not cons., unchecked M50 | refused M15 |
+| **R: +LBAsync** | refused M24 | supported M25 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M43 | supported M26 | rule-unchecked M7 | supported M27 | not cons., unchecked M28 | supported M29 | not cons., unchecked M22 | supported M54 | | | refused M23 |
 | **R: AtSync by 1 element** | refused M40 | rule-unchecked M41 | | | | | | | | | | | | | rule-warned M56 |
 | **R: AtSync, not stopped** | not cons., unchecked M42 | not cons., unchecked M42 | | | | | | | | | | | | | |
 | **R: rescale (no-op)** | refused M30 | supported M31 | | | | refused M32 | refused M33 | supported M34 | refused M35 | | refused M37 | supported M39 | | | |
@@ -103,12 +103,12 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | M24 | P3's abort; the message names `+LBAsync`. | `persistent`: region_errors atsync_async (the `AtSyncStart(0)` form; the `+LBAsync` flag has no test) | yes |
 | M40 | P3's abort: the element is moved outside its own AtSync step. | none in this shape | no |
 | M42 | None. Not examined since #4448 replaced the regions abort with a hold. | none | no |
-| M5 | Manual, "Zero Copy Entry Method Post API": no transfer pending when an element migrates; send again only after a reduction that follows ResumeFromSync. Nothing in `ckrdma.C` checks it. | `examples/charm++/zerocopy`; atsync_reduction `-z` | yes |
-| M44 | M5's rule. | none | no |
-| M45 | M5's rule, for a broadcast post and a migration the program starts. | none with a migration | no |
-| M17 | M5's rule; following it costs one reduction per iteration. | none | no |
-| M25 | None, and M5's rule cannot be followed: there is no stop and no barrier. A posted buffer can be freed while the get is in flight. | none | no |
-| M41 | M5's rule, which such a program can follow only through quiescence detection. | none | no |
+| M5 | A point-to-point transfer in flight holds the element's migration from its start until its regular entry method (`postTransferStarts` in `ckrdma.C`, through the `CkLocRec` hold); a post message that arrives meanwhile is kept and delivered after the migration, and a waiting match goes with the element (#4467). Manual, "Zero Copy Entry Method Post API". | `zerocopy/zc_post_rules`: hold_lb `+balancer RotateLB` (1, 2 processes) | yes |
+| M44 | M5's hold, for `migrateMe`. | `zerocopy/zc_post_rules`: hold_me (`-start pre`, `post`, `obj`, `-near`), held_back, stay, two_ops, pair_pending, carry (1, 2 processes) | yes |
+| M45 | The rule M5 had before #4467 (no transfer pending when an element migrates), for a broadcast post and a migration the program starts. Not re-examined since #4467, whose hold is point to point. | none with a migration | no |
+| M17 | M5's hold, at the steps MetaLB balances. | `zerocopy/zc_post_rules`: hold_lb `+MetaLB` (1, 2 processes) | yes |
+| M25 | M5's hold: the asynchronous step's migration waits for the transfer too. | `zerocopy/zc_post_rules`: hold_lb `+LBAsync` (1, 2 processes) | yes |
+| M41 | The rule M5 had before #4467, which such a program could follow only through quiescence detection. Not re-examined since #4467's hold, which does not depend on what started the migration. | none | no |
 | M52 | None. Issues #4383, #4413, #4398. | none | no |
 | M53 | None. Issue #4414. | none | no |
 | M43 | None: a device post raises no hold. Issue #4459. | none | no |
@@ -184,7 +184,6 @@ Left out on purpose: balancing through an application's own object manager (NAMD
 
 | Work | PR | Cells it would change |
 |---|---|---|
-| Post API rules ("PR B": a pending get is a migration hold) | not opened; issue #4382 | M5, M44, M17, M25 to supported; M45 to rule-checked; P7 to supported; new: post x mem ckpt refused (P10), post in `ckAboutToMigrate` rule-checked (P11), partly posted message at a migration rule-warned (P12) |
 | Rescale requests from a CCS client (step C2a-4) | none yet | P21 and P23 for a request the program did not make |
 | `migrateMe` deferred from the start of a request's step to its rescale point (step C2a-5) | none yet | M58 |
 | Rescale that changes the PEs (turn 1, C2b on) | none yet | every cell of the rescale row and column again, for a rescale that moves elements; P26 to supported; GPU pup (M36); demand creation is to work with rescale |
