@@ -1,6 +1,8 @@
 // Group and nodegroup element proxies with the index constants of charm.h.
-// The pass mode runs five phases; each sends, waits for quiescence, and then
-// checks the count of deliveries on every branch and in total:
+// The pass mode first makes [sync] calls through g[last PE], ng[last node] and
+// ng[CK_PE_ANY], which must return the receiver's PE (node). It then runs five
+// phases; each sends, waits for quiescence, and then checks the count of
+// deliveries on every branch and in total:
 //   0  g[CK_PE_ALL].m() from PE 0: once on every PE;
 //   1  ng[CK_PE_ALL].m() from PE 0: once on every node;
 //   2  g[CK_PE_ALL_BUT_ME].m() from PE 0 and from the last PE: PE p gets
@@ -10,15 +12,20 @@
 // Quiescence must count each delivery as a broadcast does: with one creation
 // counted for several deliveries it is never detected, and a watchdog on PE 0
 // aborts naming the phase. The abort modes send through g[CK_PE_ANY], g[-4]
-// and ng[-4], which abort at the sender.
+// and ng[-4], and make a [sync] call through g or ng with CK_PE_ALL or
+// CK_PE_ALL_BUT_ME (several receivers would reply to one future); each aborts
+// at the sender.
 //
-// Usage: ./group_pe_constants pass|group_any|group_neg4|nodegroup_neg4
+// Usage: ./group_pe_constants pass|group_any|group_neg4|nodegroup_neg4|
+//          group_sync_all|group_sync_others|nodegroup_sync_all|nodegroup_sync_others
 
 // Covers: CkSendMsgBranch, CkSendMsgNodeBranch (negative indices),
-//   _sendMsgBranchAllButMe, CkBroadcastMsgBranch, CkBroadcastMsgNodeBranch
+//   _sendMsgBranchAllButMe, CkBroadcastMsgBranch, CkBroadcastMsgNodeBranch,
+//   CkRemoteBranchCallAsync, CkRemoteNodeBranchCallAsync
 // Rules: CK_PE_ALL through an element proxy behaves as the broadcast;
 //   CK_PE_ALL_BUT_ME reaches every PE (node) but the sender's; CK_PE_ANY works
-//   on nodegroup element proxies only; quiescence counts every delivery
+//   on nodegroup element proxies only; quiescence counts every delivery;
+//   a [sync] call needs one receiver
 // From: the review of #4483 (sends through element proxies with a negative index)
 
 #include <atomic>
@@ -40,6 +47,13 @@ static void watchdog(void *arg, double)
   if (quietPhase < phase)
     CkAbort("group_pe_constants: phase %d (%s): no quiescence after %.0f s\n", phase,
             kPhaseName[phase], kWatchdogMs / 1000);
+}
+
+static bool syncReturned = false;  // on PE 0, for the [sync] abort modes
+
+static void syncWatchdog(void *, double)
+{
+  if (!syncReturned) CkAbort("group_pe_constants: the [sync] call did not return\n");
 }
 
 // Deliveries expected on PE (or node) i of n in each phase but the last.
@@ -70,14 +84,46 @@ class Main : public CBase_Main
       g[-4].m(0);
     } else if (mode == "nodegroup_neg4") {
       ng[-4].m(0);
+    } else if (mode == "group_sync_all" || mode == "group_sync_others" ||
+               mode == "nodegroup_sync_all" || mode == "nodegroup_sync_others") {
+      thisProxy.syncCall(mode[0] == 'n', mode.back() == 'l' ? CK_PE_ALL : CK_PE_ALL_BUT_ME);
+      return;
     } else if (mode == "pass") {
       CkPrintf("group_pe_constants: %d PEs, %d processes\n", CkNumPes(), CkNumNodes());
-      start();
+      thisProxy.syncCall(0, 0);
       return;
     } else {
       CkAbort("unknown mode %s\n", mode.c_str());
     }
     CkAbort("mode %s: the call returned instead of aborting\n", mode.c_str());
+  }
+
+  // Threaded. index 0 (the pass mode): [sync] calls through g[last PE],
+  // ng[last node] and ng[CK_PE_ANY] return the receiver's PE (node), then the
+  // phases start. CK_PE_ALL or CK_PE_ALL_BUT_ME (the abort modes): the call
+  // through g (node 0) or ng (node 1) must abort at the sender.
+  void syncCall(int node, int index)
+  {
+    const int lastPe = CkNumPes() - 1, lastNode = CkNumNodes() - 1;
+    if (index == 0) {
+      int a = g[lastPe].where(), b = ng[lastNode].where(), c = ng[CK_PE_ANY].where();
+      if (a != lastPe || b != lastNode || c < 0 || c > lastNode)
+        CkAbort("group_pe_constants: [sync] calls returned %d, %d, %d; expected %d, %d and "
+                "a node number\n", a, b, c, lastPe, lastNode);
+      CkPrintf("group_pe_constants: [sync] calls returned %d, %d, %d\n", a, b, c);
+      start();
+      return;
+    }
+    CcdCallFnAfter(syncWatchdog, nullptr, kWatchdogMs);
+    int got = node ? ng[index].where() : g[index].where();
+    // With several replies to the first call, a late one can fill the future
+    // that this second call reuses, which then returns the wrong number.
+    int last = node ? ng[lastNode].where() : g[lastPe].where();
+    syncReturned = true;
+    CkAbort("group_pe_constants: the [sync] call through %s[%d] returned %d instead of "
+            "aborting; a second call to the last %s returned %d, expected %d\n",
+            node ? "ng" : "g", index, got, node ? "node" : "PE", last,
+            node ? lastNode : lastPe);
   }
 
   void start()
@@ -138,6 +184,7 @@ class Grp : public CBase_Grp
   Grp() {}
   void m(int phase) { count[phase]++; }
   void sendAllButMe(int phase) { thisProxy[CK_PE_ALL_BUT_ME].m(phase); }
+  int where() { return CkMyPe(); }
   void report(int phase)
   {
     int expected = expectedOn(phase, CkMyPe(), CkNumPes());
@@ -157,6 +204,7 @@ class NodeGrp : public CBase_NodeGrp
   NodeGrp() {}
   void m(int phase) { count[phase]++; }
   void sendAllButMe(int phase) { thisProxy[CK_PE_ALL_BUT_ME].m(phase); }
+  int where() { return CkMyNode(); }
   void report(int phase)
   {
     int got = count[phase];

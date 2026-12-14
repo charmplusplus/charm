@@ -4428,7 +4428,8 @@ index may be one of two constants from ``charm.h``: ``CK_PE_ALL`` sends
 the message to the branch on every PE, as a broadcast through the group
 proxy does, and ``CK_PE_ALL_BUT_ME`` sends it to the branch on every PE
 except the sending PE. Any other negative index, ``CK_PE_ANY`` included,
-aborts the run. An entry method with zero-copy parameters (``nocopy``,
+aborts the run. A ``[sync]`` entry method needs a single receiver, so a
+``[sync]`` call with ``CK_PE_ALL`` or ``CK_PE_ALL_BUT_ME`` aborts. An entry method with zero-copy parameters (``nocopy``,
 ``nocopypost`` or ``nocopydevice``) needs a non-negative index; with a
 negative one the send aborts. A message may be broadcast to all branches of a
 group (i.e., to all PEs) using the notation :
@@ -4562,7 +4563,9 @@ Besides a node number from 0 to ``CkNumNodes()-1``, the index of an
 element proxy may be ``CK_PE_ALL`` (every node, as a broadcast through the
 nodegroup proxy does), ``CK_PE_ALL_BUT_ME`` (every node except the sender's)
 or ``CK_PE_ANY`` (one node, which the runtime chooses). Any other negative
-index aborts the run. An entry method with zero-copy parameters needs a
+index aborts the run. A ``[sync]`` entry method needs a
+single receiver (a node number or ``CK_PE_ANY``), so a ``[sync]`` call with
+``CK_PE_ALL`` or ``CK_PE_ALL_BUT_ME`` aborts. An entry method with zero-copy parameters needs a
 non-negative index; with a negative one the send aborts.
 
 It is worth restating that when an entry method is invoked on a

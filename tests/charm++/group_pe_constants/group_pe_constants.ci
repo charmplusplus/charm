@@ -7,6 +7,7 @@ mainmodule group_pe_constants
     entry Main(CkArgMsg *m);
     entry void quiet();
     entry [reductiontarget] void counted(int total);
+    entry [threaded] void syncCall(int node, int index);
   };
 
   group Grp
@@ -14,6 +15,7 @@ mainmodule group_pe_constants
     entry Grp();
     entry void m(int phase);
     entry void sendAllButMe(int phase);
+    entry [sync] int where();
     entry void report(int phase);
   };
 
@@ -22,6 +24,7 @@ mainmodule group_pe_constants
     entry NodeGrp();
     entry void m(int phase);
     entry void sendAllButMe(int phase);
+    entry [sync] int where();
     entry void report(int phase);
   };
 };

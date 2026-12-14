@@ -18,6 +18,7 @@ in remote process control.
 #include <memory>
 #include <vector>
 #include <cstdlib>
+#include <cstring>
 #include <algorithm>
 #include <unordered_map>
 
@@ -395,9 +396,26 @@ class  FutureMain : public Chare {
     FutureMain(CkMigrateMessage *m) {}
 };
 
+// A [sync] call waits for one reply on one future. Through CK_PE_ALL or
+// CK_PE_ALL_BUT_ME every receiver would reply to that future: the caller wakes
+// on the first reply, and a later one fills whichever future reuses the id.
+static void _checkSyncReceiver(int ep, int pe, bool node)
+{
+  if (pe != CK_PE_ALL && pe != CK_PE_ALL_BUT_ME) return;
+  const char *name = _entryTable[ep]->name;
+  const char *paren = strchr(name, '(');  // the name without the parameters
+  CkAbort("A [sync] call to the entry method %s::%.*s through a %s element proxy with "
+          "index %s. A [sync] entry method needs one receiver: %s.",
+          _chareTable[_entryTable[ep]->chareIdx]->name,
+          paren != nullptr ? (int)(paren - name) : (int)strlen(name), name,
+          node ? "nodegroup" : "group", pe == CK_PE_ALL ? "CK_PE_ALL" : "CK_PE_ALL_BUT_ME",
+          node ? "a node number or CK_PE_ANY" : "a PE number");
+}
+
 extern "C" 
 CkFutureID CkRemoteBranchCallAsync(int ep, void *m, CkGroupID group, int PE)
 { 
+  _checkSyncReceiver(ep, PE, false);
   CkFutureID ret=CkCreateAttachedFuture(m);
   CkSendMsgBranch(ep, m, PE, group);
   return ret;
@@ -413,6 +431,7 @@ void *CkRemoteBranchCall(int ep, void *m, CkGroupID group, int PE)
 extern "C" 
 CkFutureID CkRemoteNodeBranchCallAsync(int ep, void *m, CkGroupID group, int node)
 { 
+  _checkSyncReceiver(ep, node, true);
   CkFutureID ret=CkCreateAttachedFuture(m);
   CkSendMsgNodeBranch(ep, m, node, group);
   return ret;
