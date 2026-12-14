@@ -447,6 +447,23 @@ inline void deregisterSrcBuffer(NcpyOperationInfo *ncpyOpInfo) {
   ncpyOpInfo->isSrcRegistered = 0;
 }
 
+// The bytes after each operation's NcpyOperationInfo in an NcpyEmInfo of an RDMA
+// transfer (the extraSize of preprocessRdmaCaseForRgets)
+static int ncpyEmExtraSize() {
+  const int layerInfoSize = CMK_COMMON_NOCOPY_DIRECT_BYTES + CMK_NOCOPY_DIRECT_BYTES;
+  return getNcpyOpInfoTotalSize(layerInfoSize, sizeof(CkCallback), layerInfoSize, 0) - sizeof(NcpyOperationInfo);
+}
+
+// The last operation of a post message is done: the message is retyped and
+// enqueued a second time, for its regular entry method.
+static void postMessageCompletes(NcpyEmInfo *ncpyEmInfo, int destPe) {
+  envelope *env = (envelope *)ncpyEmInfo->msg;
+  CMI_ZC_MSGTYPE(env) = CMK_REG_NO_ZC_MSG;
+  CmiFree(ncpyEmInfo);
+  QdCreate(1);  // the message is handled a second time
+  enqueuePostCompletion(destPe, env);
+}
+
 // Method called on completion of an Zcpy EM API (Send or Recv, P2P or BCAST)
 void CkRdmaEMAckHandler(int destPe, void *ack) {
 
@@ -456,15 +473,7 @@ void CkRdmaEMAckHandler(int destPe, void *ack) {
 
   char *ref = (char *)(emBuffInfo);
 
-  int layerInfoSize = CMK_COMMON_NOCOPY_DIRECT_BYTES + CMK_NOCOPY_DIRECT_BYTES;
-  int ncpyObjSize = getNcpyOpInfoTotalSize(
-                    layerInfoSize,
-                    sizeof(CkCallback),
-                    layerInfoSize,
-                    0);
-
-
-  NcpyEmInfo *ncpyEmInfo = (NcpyEmInfo *)(ref - (emBuffInfo->index) * (sizeof(NcpyEmBufferInfo) + ncpyObjSize - sizeof(NcpyOperationInfo)) - sizeof(NcpyEmInfo));
+  NcpyEmInfo *ncpyEmInfo = (NcpyEmInfo *)(ref - (emBuffInfo->index) * (sizeof(NcpyEmBufferInfo) + ncpyEmExtraSize()) - sizeof(NcpyEmInfo));
   const int numOps = ncpyEmInfo->numOps;
 
 #if CMK_REG_REQUIRED
@@ -496,12 +505,7 @@ void CkRdmaEMAckHandler(int destPe, void *ack) {
       case ncpyEmApiMode::P2P_SEND    : enqueueNcpyMessage(destPe, ncpyEmInfo->msg);
                                         break;
 
-      case ncpyEmApiMode::P2P_RECV    : // Since P2P_RECV messages are enqueued twice (first with Post EM
-                                        // and the next time with Regular EM), hence QdCounter should be added
-                                        QdCreate(1);
-                                        CMI_ZC_MSGTYPE(ncpyEmInfo->msg) = CMK_REG_NO_ZC_MSG;
-                                        enqueuePostCompletion(destPe, ncpyEmInfo->msg);
-                                        CmiFree(ncpyEmInfo);
+      case ncpyEmApiMode::P2P_RECV    : postMessageCompletes(ncpyEmInfo, destPe);
                                         break;
 
       case ncpyEmApiMode::BCAST_SEND  : processBcastSendEmApiCompletion(ncpyEmInfo, destPe);
@@ -961,7 +965,7 @@ struct PostWalk {
   PUP::fromMem up;
   CkNcpyMode mode;
   int rootNode;
-  int extraSize = 0;
+  const int extraSize = ncpyEmExtraSize();  // read by RDMA gets only
 
   explicit PostWalk(envelope *e)
       : env(e), buf(((CkMarshallMsg *)EnvToUsr(e))->msgBuf), up(buf) {
@@ -969,10 +973,6 @@ struct PostWalk {
     up|numops;
     up|rootNode;
     mode = findTransferMode(getSrcPe(env), CkMyPe());
-    if(mode == CkNcpyMode::RDMA) {
-      int layerInfoSize, ncpyObjSize, refSize = 0;
-      preprocessRdmaCaseForRgets(layerInfoSize, ncpyObjSize, extraSize, refSize, numops);
-    }
   }
 };
 }
@@ -1012,10 +1012,7 @@ static void postTransferOp(PostWalk &w, const CkNcpyBufferPost &post, void *dest
   if(__atomic_add_fetch(&ncpyEmInfo->counter, 1, __ATOMIC_ACQ_REL) < numOps)
     return;  // wait for the other operations
 
-  CMI_ZC_MSGTYPE(w.env) = CMK_REG_NO_ZC_MSG;
-  CmiFree(ncpyEmInfo);
-  QdCreate(1);
-  enqueuePostCompletion(CkMyPe(), w.env);
+  postMessageCompletes(ncpyEmInfo, CkMyPe());
 }
 
 // An inline post (every buffer posted in the post entry method): one walk of
@@ -2146,11 +2143,7 @@ void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post
 // Transfers operation post.index of a post message into destBuffer; once all
 // of the message's operations are done, the regular entry method is enqueued.
 void CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
-  envelope *env = (envelope *)post.ncpyEmInfo->msg;
-  if(!CMI_IS_ZC_RECV(env))
-    CkAbort("CkPerformRget: Incorrect message type\n");
-
-  PostWalk w(env);
+  PostWalk w((envelope *)post.ncpyEmInfo->msg);
   for(int i=0; i<post.index; i++) {  // the descriptors before this operation's
     CkNcpyBuffer skipped;
     w.up|skipped;
