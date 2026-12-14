@@ -65,13 +65,18 @@ by another object.
 
 ## One transfer path
 
-Every operation of a post message is transferred by `CkPerformRget`. A late
-post (`CkMatchBuffer` in the post entry method, `CkPostBuffer` before or after)
-calls it at the match or the post that finds the other half. An inline post,
-where the post entry method sets every buffer pointer itself, reaches
+Every operation of a post message is transferred by `postTransferOp`
+(ckrdma.C). A late post (`CkMatchBuffer` in the post entry method,
+`CkPostBuffer` before or after) calls `CkPerformRget` at the match or the post
+that finds the other half; it reads the message's descriptors up to that
+operation's and calls `postTransferOp` for it. An inline post, where the post
+entry method sets every buffer pointer itself, reaches
 `CkRdmaIssueRgets(env, ptrs, sizes, post)` from the generated code, which calls
-`postTransferStarts` once and then `CkPerformRget` for each operation in
-order. `CkPerformRget` refuses a posted buffer whose size differs from its
+`postTransferStarts` once and then reads the message once, calling
+`postTransferOp` for each operation in order (`PostWalk` reads the header and
+the transfer mode once per walk). After the transfer `postTransferOp` rewrites
+only the operation's own descriptor, and in it only `ptr`, which the regular
+entry method reads. `postTransferOp` refuses a posted buffer whose size differs from its
 source's (`CkAbort` in every build; the message names the entry method, the
 operation index, the tag of a late post and both sizes; charm#3989). A memcpy
 transfer is done inside the call, and the call that completes the last
@@ -89,7 +94,7 @@ entry; `slot`: the message's index in that entry's list, so `messageEnds`
 removes it by swapping with the last one and updating that one's slot) from its
 first wait in `ncpyPostedReqMap`
 (`postMessageWaits`) or the start of its transfer (`postTransferStarts`, called
-before `CkPerformRget`) until the generated code
+before `CkPerformRget` and in `CkRdmaIssueRgets`) until the generated code
 delivers its regular entry method and calls `CkRdmaPostDelivered`.
 `PostPe::objs` keeps, per object, its tracked envelopes and how many have a
 transfer started, so the checks at a migration or a destruction take constant

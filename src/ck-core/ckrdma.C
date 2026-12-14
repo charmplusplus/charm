@@ -917,16 +917,90 @@ envelope* CkRdmaIssueRgets(envelope *env, ncpyEmApiMode emMode, void *forwardMsg
 
 
 /******************************* Zerocopy P2P EM RECV API Functions ***********************/
-// An inline post (every buffer posted in the post entry method): each
-// operation is transferred by CkPerformRget, as a late post's is.
+namespace {
+// The operation descriptors of a post message, read in order: the header and
+// the transfer mode are read once per walk.
+struct PostWalk {
+  envelope *env;
+  char *buf;
+  PUP::fromMem up;
+  CkNcpyMode mode;
+  int rootNode;
+  int extraSize = 0;
+
+  explicit PostWalk(envelope *e)
+      : env(e), buf(((CkMarshallMsg *)EnvToUsr(e))->msgBuf), up(buf) {
+    int numops;
+    up|numops;
+    up|rootNode;
+    mode = findTransferMode(getSrcPe(env), CkMyPe());
+    if(mode == CkNcpyMode::RDMA) {
+      int layerInfoSize, ncpyObjSize, refSize = 0;
+      preprocessRdmaCaseForRgets(layerInfoSize, ncpyObjSize, extraSize, refSize, numops);
+    }
+  }
+};
+}
+
+// Transfers operation post.index, whose descriptor w reads next, into
+// destBuffer, and points the descriptor at destBuffer for the regular entry
+// method. The operation that completes the message frees post.ncpyEmInfo: the
+// caller must not touch it afterwards.
+static void postTransferOp(PostWalk &w, const CkNcpyBufferPost &post, void *destBuffer, int destSize) {
+  NcpyEmInfo *ncpyEmInfo = post.ncpyEmInfo;
+  const int i = post.index;
+  const size_t at = w.up.size();
+  CkNcpyBuffer source;
+  w.up|source;
+
+  if((size_t)destSize != source.cnt) {
+    // post.tag is set only by CkMatchBuffer (a late post)
+    const int ep = w.env->getEpIdx();
+    const char *name = _entryTable[ep]->name, *paren = strchr(name, '(');
+    char tag[32] = "";
+    if(post.postAsync) snprintf(tag, sizeof(tag), " (tag %d)", (int)post.tag);
+    CkAbort("Zero-copy post to %s::%.*s: the buffer posted for operation %d%s is %zu bytes and the "
+            "source is %zu bytes; the posted size must equal the source size\n",
+            _chareTable[_entryTable[ep]->chareIdx]->name,
+            paren != nullptr ? (int)(paren - name) : (int)strlen(name), name, i, tag,
+            (size_t)destSize, source.cnt);
+  }
+
+  CkNcpyBuffer dest((const void *)destBuffer, destSize, post.regMode, post.deregMode);
+  performEmApiNcpyTransfer(source, dest, i, NULL, ncpyEmInfo, w.extraSize, w.mode, w.rootNode, ncpyEmApiMode::P2P_RECV);
+
+  // The regular entry method reads the posted buffer from the message. Only
+  // ptr changes, so the descriptor is rewritten in place at the same width.
+  source.ptr = destBuffer;
+  PUP::toMem p(w.buf + at);
+  p|source;
+
+  if(w.mode == CkNcpyMode::RDMA) {
+    performRget(ncpyEmInfo, i, w.extraSize);
+    return;  // CkRdmaEMAckHandler completes the message
+  }
+
+  // a memcpy transfer is complete
+  if(++ncpyEmInfo->counter < ncpyEmInfo->numOps)
+    return;  // wait for the other operations
+
+  CMI_ZC_MSGTYPE(w.env) = CMK_REG_NO_ZC_MSG;
+  CmiFree(ncpyEmInfo);
+  QdCreate(1);
+  enqueuePostCompletion(CkMyPe(), w.env);
+}
+
+// An inline post (every buffer posted in the post entry method): one walk of
+// the message transfers every operation.
 void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, CkNcpyBufferPost *postStructs){
   NcpyEmInfo *ncpyEmInfo = postStructs[0].ncpyEmInfo;
   const int numops = ncpyEmInfo->numOps;  // the last operation may free ncpyEmInfo
 
   postTransferStarts(ncpyEmInfo);  // the message's transfer, until its regular entry method
 
+  PostWalk w(env);
   for(int i=0; i<numops; i++)
-    CkPerformRget(postStructs[i], arrPtrs[i], arrSizes[i]);
+    postTransferOp(w, postStructs[i], arrPtrs[i], arrSizes[i]);
 }
 
 /***************************** Zerocopy Bcast Entry Method API ****************************/
@@ -2044,80 +2118,16 @@ void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post
 // Transfers operation post.index of a post message into destBuffer; once all
 // of the message's operations are done, the regular entry method is enqueued.
 void CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
-
   envelope *env = (envelope *)post.ncpyEmInfo->msg;
-  int numops = post.ncpyEmInfo->numOps;
-
   if(!CMI_IS_ZC_RECV(env))
     CkAbort("CkPerformRget: Incorrect message type\n");
 
-  int destIndex = post.index;
-  int refSize = 0;
-  int layerInfoSize, ncpyObjSize, extraSize;
-  int rootNode;
-
-  layerInfoSize = CMK_COMMON_NOCOPY_DIRECT_BYTES + CMK_NOCOPY_DIRECT_BYTES;
-
-  CkNcpyMode ncpyMode = findTransferMode(getSrcPe(env), CkMyPe());
-
-  NcpyEmInfo *ncpyEmInfo = post.ncpyEmInfo;
-
-  PUP::toMem p((void *)(((CkMarshallMsg *)EnvToUsr(env))->msgBuf));
-  PUP::fromMem up((void *)((CkMarshallMsg *)EnvToUsr(env))->msgBuf);
-  up|numops;
-  up|rootNode;
-  p|numops;
-  p|rootNode;
-
-  if(ncpyMode == CkNcpyMode::RDMA) {
-    preprocessRdmaCaseForRgets(layerInfoSize, ncpyObjSize, extraSize, refSize, numops);
+  PostWalk w(env);
+  for(int i=0; i<post.index; i++) {  // the descriptors before this operation's
+    CkNcpyBuffer skipped;
+    w.up|skipped;
   }
-
-  // source buffer
-  CkNcpyBuffer source;
-
-  for(int i=0; i<numops; i++){
-    up|source;
-
-    if(i == destIndex) {
-
-      if((size_t)destSize != source.cnt) {
-        // post.tag is set only by CkMatchBuffer (a late post)
-        const int ep = env->getEpIdx();
-        const char *name = _entryTable[ep]->name, *paren = strchr(name, '(');
-        char tag[32] = "";
-        if(post.postAsync) snprintf(tag, sizeof(tag), " (tag %d)", (int)post.tag);
-        CkAbort("Zero-copy post to %s::%.*s: the buffer posted for operation %d%s is %zu bytes and the "
-                "source is %zu bytes; the posted size must equal the source size\n",
-                _chareTable[_entryTable[ep]->chareIdx]->name,
-                paren != nullptr ? (int)(paren - name) : (int)strlen(name), name, destIndex, tag,
-                (size_t)destSize, source.cnt);
-      }
-
-      // destination buffer
-      CkNcpyBuffer dest((const void *)destBuffer, destSize, post.regMode, post.deregMode);
-
-      performEmApiNcpyTransfer(source, dest, i, NULL, ncpyEmInfo, extraSize, ncpyMode, rootNode, ncpyEmApiMode::P2P_RECV);
-
-      // The regular entry method reads the posted buffer from the message
-      source.ptr = destBuffer;
-    }
-    p|source;
-  }
-
-  if(ncpyMode == CkNcpyMode::RDMA) {
-    performRget(ncpyEmInfo, destIndex, extraSize);
-    return;  // CkRdmaEMAckHandler completes the message
-  }
-
-  // a memcpy transfer is complete
-  if(++ncpyEmInfo->counter < ncpyEmInfo->numOps)
-    return;  // wait for the other operations
-
-  CMI_ZC_MSGTYPE(env) = CMK_REG_NO_ZC_MSG;
-  CmiFree(ncpyEmInfo);
-  QdCreate(1);
-  enqueuePostCompletion(CkMyPe(), env);
+  postTransferOp(w, post, destBuffer, destSize);
 }
 /************************* End of Zerocopy Post API Async Support **********************/
 
