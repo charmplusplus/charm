@@ -13,6 +13,9 @@ mainmodule zc_post_rules
   readonly int startKind;
   readonly bool nearSender;
   readonly int bytes;
+  readonly bool thrSecond;
+
+  initproc void recordSchedulerThread();
 
   // migratable: Main is restored at a restart, which delivers chkptDone to it
   mainchare [migratable] Main
@@ -113,6 +116,8 @@ mainmodule zc_post_rules
     entry void start();
     entry void post(int tag);
     entry void recv(int tag, int n, nocopypost char data[n]);
+    // held_back -thr: the kept second message goes to a [threaded] entry
+    entry [threaded] void trecv(int tag, int n, nocopypost char data[n]);
     entry void recv2(int tagA, int tagB, int n, nocopypost char a[n], nocopypost char b[n]);
     entry void brecv(int tag, int n, nocopypost char data[n]);
     entry void go();

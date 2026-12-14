@@ -26,7 +26,11 @@
 //               the load region_holds uses for MetaLB).
 // held_back:    as hold_me; while the migrations are pending a second message
 //               comes to each element. It is kept, sent after the element at its
-//               pack, and its post entry method runs at the new PE.
+//               pack, and its post entry method runs at the new PE. With -thr
+//               the second message goes to trecv, a [threaded] entry: its post
+//               entry method runs in the scheduler's thread (the delivery kept
+//               back too), its regular entry method in a thread that yields
+//               before it reads the data.
 // stay:         as held_back, but the element calls ReadyMigrate(false) after
 //               migrateMe, so the resumed migration leaves it on its PE: the kept
 //               message is delivered there, and ReadyMigrate(true) in its regular
@@ -128,6 +132,15 @@ int mode;
 int startKind;
 bool nearSender;
 int bytes;
+bool thrSecond;
+
+// The thread that runs this PE's scheduler, recorded at startup (held_back -thr).
+CkpvDeclare(CthThread, schedulerThread);
+void recordSchedulerThread()
+{
+  CkpvInitialize(CthThread, schedulerThread);
+  CkpvAccess(schedulerThread) = CthSelf();
+}
 
 enum Mode { HOLD_ME, HOLD_LB, HELD_BACK, STAY, TWO_OPS, PAIR_PENDING, CARRY, WHOLE_ARRAY, SCOPED, SCOPED_GROUP,
             WAIT_WARN, PARTIAL, HOLD_WARN, CKPT, CKPT_QD, DESTROY, CHARE_DESTROY, CHARE_DELETE_THIS, ABOUT_TO_MIGRATE, BCAST_CARRY,
@@ -243,7 +256,11 @@ public:
     sources.emplace_back(bytes, fill);
     return sources.back().data();
   }
-  void send(int to, int tag, char fill) { recvProxy[to].recv(tag, bytes, CkSendBuffer(source(fill))); }
+  void send(int to, int tag, char fill)
+  {
+    if (tag == 8 && thrSecond) recvProxy[to].trecv(tag, bytes, CkSendBuffer(source(fill)));
+    else recvProxy[to].recv(tag, bytes, CkSendBuffer(source(fill)));
+  }
   void send2(int to, int tagA, int tagB)
   {
     char* a = source(fillOf(to));
@@ -538,6 +555,22 @@ public:
     }
   }
 
+  // held_back -thr: the [threaded] entry's post entry method runs without a
+  // thread, its regular entry method in one; both then act as recv
+  void trecv(int tag, int n, char* data, CkNcpyBufferPost* ncpyPost)
+  {
+    if (CthSelf() != CkpvAccess(schedulerThread))
+      CkAbort("element %d: post entry method of trecv in a thread\n", thisIndex);
+    recv(tag, n, data, ncpyPost);
+  }
+  void trecv(int tag, int n, char* data)
+  {
+    if (CthSelf() == CkpvAccess(schedulerThread))
+      CkAbort("element %d: regular entry method of trecv not in a thread\n", thisIndex);
+    CthYield();  // suspends: the message and the buffer must outlast it
+    recv(tag, n, data);
+  }
+
   // two buffers in one message
   void recv2(int tagA, int tagB, int n, char* a, char* b, CkNcpyBufferPost* ncpyPost)
   {
@@ -770,9 +803,11 @@ public:
     mode = -1;
     startKind = POST;
     nearSender = false;
+    thrSecond = false;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-bytes") && i + 1 < m->argc) bytes = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-near")) nearSender = true;
+      else if (!strcmp(m->argv[i], "-thr")) thrSecond = true;
       else if (!strcmp(m->argv[i], "-start") && i + 1 < m->argc) {
         const char* s = m->argv[++i];
         for (int k = 0; k < 3; k++)
@@ -782,11 +817,12 @@ public:
         if (!strcmp(m->argv[i], modeNames[k])) mode = k;
     }
     delete m;
-    if (mode < 0) CkAbort("usage: zc_post_rules <mode> [-start pre|post|obj] [-near] [-bytes N]\n");
+    if (mode < 0) CkAbort("usage: zc_post_rules <mode> [-start pre|post|obj] [-near] [-thr] [-bytes N]\n");
+    if (thrSecond && mode != HELD_BACK) CkAbort("zc_post_rules: -thr goes with held_back only\n");
     const int P = CkNumPes();
     if ((migrates() || mode == WHOLE_ARRAY) && P < 2) CkAbort("mode %s needs 2 or more PEs\n", modeNames[mode]);
-    CkPrintf("zc_post_rules: %s (start %s%s), %d PEs, %d bytes\n", modeNames[mode], startNames[startKind],
-             nearSender ? ", near sender" : "", P, bytes);
+    CkPrintf("zc_post_rules: %s (start %s%s%s), %d PEs, %d bytes\n", modeNames[mode], startNames[startKind],
+             nearSender ? ", near sender" : "", thrSecond ? ", [threaded] second entry" : "", P, bytes);
     senderProxy = CProxy_Sender::ckNew();
     posterProxy = CProxy_Poster::ckNew();
     probeProxy = CProxy_Probe::ckNew();
