@@ -71,9 +71,9 @@ calls it at the match or the post that finds the other half. An inline post,
 where the post entry method sets every buffer pointer itself, reaches
 `CkRdmaIssueRgets(env, ptrs, sizes, post)` from the generated code, which calls
 `postTransferStarts` once and then `CkPerformRget` for each operation in
-order. `CkPerformRget` refuses a posted buffer larger than its source
-(`CkAbort` in every build; the message names the entry method, the operation
-index, the tag of a late post and both sizes). A memcpy or CMA transfer is
+order. `CkPerformRget` refuses a posted buffer whose size differs from its
+source's (`CkAbort` in every build; the message names the entry method, the
+operation index, the tag of a late post and both sizes; charm#3989). A memcpy or CMA transfer is
 done inside the call, and the call that completes the last operation retypes
 the message `CMK_REG_NO_ZC_MSG`, frees the `NcpyEmInfo`, sends the CMA
 de-registration ack (all sources of a message share one `NcpyP2PAckInfo`,

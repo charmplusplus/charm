@@ -2082,14 +2082,14 @@ void CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
 
     if(i == destIndex) {
 
-      if((size_t)destSize > source.cnt) {
+      if((size_t)destSize != source.cnt) {
         // post.tag is set only by CkMatchBuffer (a late post)
         const int ep = env->getEpIdx();
         const char *name = _entryTable[ep]->name, *paren = strchr(name, '(');
         char tag[32] = "";
         if(post.postAsync) snprintf(tag, sizeof(tag), " (tag %d)", (int)post.tag);
-        CkAbort("Zero-copy post to %s::%.*s: the buffer posted for operation %d%s is %zu bytes, larger than "
-                "the source's %zu bytes; the posted size must not be larger than the source\n",
+        CkAbort("Zero-copy post to %s::%.*s: the buffer posted for operation %d%s is %zu bytes and the "
+                "source is %zu bytes; the posted size must equal the source size\n",
                 _chareTable[_entryTable[ep]->chareIdx]->name,
                 paren != nullptr ? (int)(paren - name) : (int)strlen(name), name, destIndex, tag,
                 (size_t)destSize, source.cnt);
