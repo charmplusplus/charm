@@ -9,6 +9,7 @@
 #include "ckcallback.h"
 #include "conv-rdma.h"
 #include <atomic>
+#include <climits>
 #include <type_traits>
 #include <vector>
 
@@ -575,19 +576,23 @@ namespace sizeofutils {
   }
 }
 
+// posted sizes are int: clamped to INT_MAX (a source of 2 GiB or more aborts anyway)
+template <typename T>
+static inline int CkPostedBytes(T *buffer, size_t size) {
+  size_t bytes = (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
+  return bytes > (size_t)INT_MAX ? INT_MAX : (int)bytes;
+}
+
 template <typename T>
 void CkPostBuffer(T *buffer, size_t size, int tag) {
-  int destSize = (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
-  void *destBuffer = (void *)buffer;
-  CkPostBufferInternal(destBuffer, destSize, tag);
+  CkPostBufferInternal((void *)buffer, CkPostedBytes(buffer, size), tag);
 }
 
 // The same for the messages of obj, for a library that posts for its own
 // object from a call another object makes (CkIO's ReadAssembler).
 template <typename T>
 void CkPostBuffer(T *buffer, size_t size, int tag, Chare *obj) {
-  int destSize = (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
-  CkPostBufferInternal((void *)buffer, destSize, tag, obj);
+  CkPostBufferInternal((void *)buffer, CkPostedBytes(buffer, size), tag, obj);
 }
 
 class CkLocRec;
@@ -654,9 +659,7 @@ int CkPostTestParked();
 
 template <typename T>
 void CkPostNodeBuffer(T *buffer, size_t size, int tag) {
-  int destSize = (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
-  void *destBuffer = (void *)buffer;
-  CkPostNodeBufferInternal(destBuffer, destSize, tag);
+  CkPostNodeBufferInternal((void *)buffer, CkPostedBytes(buffer, size), tag);
 }
 
 #endif
