@@ -22,8 +22,15 @@
 // contributes from ckJustMigrated and reports whether
 // EarlyMap::populateInitial had already run for its array on T: it must not
 // have, which shows the element arrived inside the array's constructor. Main
-// calls doneInserting once every element has arrived, and the reduction must
-// count K.
+// calls doneInserting once every element has arrived.
+//
+// Each round's array also has one initial element, index 0, which
+// populateInitial creates on T after the K arrivals; it contributes from its
+// constructor, and the reduction must count K+1. The arrivals contribute
+// while T's reducer is creating (ckBeginInserting comes before addManager),
+// so the first reduction waits for the initial element; otherwise it would
+// complete without it and the initial element would be stamped for the next
+// reduction.
 //
 // Each round's array also has a user listener, Arrivals, added through
 // CkArrayOptions::addListener. It aborts if an element arrives on a PE before
@@ -39,13 +46,28 @@
 
 static const int K = 3;
 
+// The initial element (index 0) of each array.
+static const int kInitial = 0;
+
+// The first PE of process CMK_SPANTREE_MAXSPAN + 1, a child of process 1.
+static int targetPe()
+{
+  const int targetNode = CMK_SPANTREE_MAXSPAN + 1;
+  return CkNumNodes() > targetNode ? CkNodeFirst(targetNode) : 0;
+}
+
 class EarlyMap : public CBase_EarlyMap
 {
   std::set<int> populated;
+  int target = targetPe();
 
 public:
   EarlyMap() {}
-  int procNum(int, const CkArrayIndex&) override { return 0; }
+  // The initial element goes to the target; the inserted ones are placed explicitly.
+  int procNum(int, const CkArrayIndex& idx) override
+  {
+    return idx.data()[0] == kInitial ? target : 0;
+  }
   void populateInitial(int arrayHdl, CkArrayOptions& opts, void* ctorMsg, CkArray* mgr) override
   {
     populated.insert(mgr->ckGetGroupID().idx);
@@ -119,7 +141,7 @@ public:
       return;
     }
     relay = CkNodeFirst(1);
-    target = CkNodeFirst(targetNode);
+    target = targetPe();
     mainProxy = thisProxy;
     mapProxy = CProxy_EarlyMap::ckNew();
     CkArrayOptions opts;
@@ -132,14 +154,15 @@ public:
   // The relay is spinning: the array's creation will reach the target late.
   void spinning()
   {
-    CkArrayOptions opts;
+    CkArrayOptions opts(1);  // the initial element, on the target
     opts.bindTo(base);
     opts.addListener(new Arrivals());
-    arr = CProxy_Elem::ckNew(opts);
+    arr = CProxy_Elem::ckNew(-1, opts);
     arrivals = 0;
     for (int k = 0; k < K; k++)
     {
-      const int idx = round * K + k;  // bound elements of earlier rounds are on the target
+      // Bound elements of earlier rounds are on the target.
+      const int idx = 1 + round * K + k;
       arr[idx].insert(idx, 0);
       arr[idx].go(target);
     }
@@ -159,12 +182,15 @@ public:
 
   void counted(int n)
   {
-    if (n != K)
-      CkAbort("immigrate_before_array: round %d counted %d, expected %d", round, n, K);
+    if (n != K + 1)
+      CkAbort("immigrate_before_array: round %d counted %d, expected %d (%d arrivals and the "
+              "initial element)",
+              round, n, K + 1, K);
     if (++round == rounds)
     {
       CkPrintf("immigrate_before_array: %d rounds passed; in each, %d elements arrived on PE %d "
-               "inside their array's constructor\n",
+               "inside their array's constructor, and its initial element contributed to the "
+               "same reduction\n",
                rounds, K, target);
       CkExit();
       return;
@@ -182,7 +208,19 @@ class Elem : public CBase_Elem
   friend class Arrivals;
 
 public:
-  Elem(int k_) : k(k_) {}
+  // k is -1 for the initial element, which contributes here.
+  Elem(int k_) : k(k_)
+  {
+    if (k < 0)
+    {
+      if (CkMyPe() != targetPe())
+        CkAbort("immigrate_before_array: the initial element is on PE %d, expected %d", CkMyPe(),
+                targetPe());
+      int one = 1;
+      contribute(sizeof(int), &one, CkReduction::sum_int,
+                 CkCallback(CkReductionTarget(Main, counted), mainProxy));
+    }
+  }
   Elem(CkMigrateMessage* m) : CBase_Elem(m) {}
   void pup(PUP::er& p) override
   {
