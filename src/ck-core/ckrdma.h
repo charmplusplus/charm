@@ -552,8 +552,8 @@ struct CkThreadedPostScope {
 
 void CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize);
 // Aborts unless the buffer posted for operation op of the post message env
-// holds the source (a larger one receives the source's bytes); tag is printed
-// for a late post.
+// holds the source (a larger one receives the source's bytes), and aborts for
+// a source of 2 GiB or more; tag is printed for a late post.
 void CkPostCheckSize(envelope *env, int op, bool device, bool late, int tag, size_t posted, size_t source);
 
 void initPostStruct(CkNcpyBufferPost *ncpyPost, int index);
