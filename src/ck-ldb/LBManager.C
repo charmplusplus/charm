@@ -24,6 +24,12 @@ void LBObjLoadsCcsHandler(char* msg);
 #include "hapi.h"
 #endif
 
+#include "CentralLB.h"
+#include <cstdarg>
+#if CMK_HAS_PERSISTENT_HANDLE_COUNT
+#include "persistent.h"
+#endif
+
 CkGroupID _lbmgr;
 // CkLBSetAsync called before the LBManager group exists (see LBMgrInit):
 // remembered here and broadcast once it does. Whether it exists is whether the
@@ -1253,6 +1259,7 @@ void LBManager::ResumeClients()
   // The step's bit (setStepSyncResume). In a step resumed together no move of
   // the step is outstanding here: the global resume waits for every arrival.
   step_sync_resume = false;
+  step_rescale = 0;
   if (_lb_args.metaLbOn())
   {
     if (metabalancer == NULL)
@@ -1543,6 +1550,310 @@ void LBSetPeriod(double period)
 }
 
 int LBRegisterObjUserData(int size) { return CkpvAccess(lbobjdatalayout).claim(size); }
+
+/* No-restart rescale requests (doc/internals/rescale.md, "The request and the
+   load balancing step"). */
+
+// init.C
+bool _ckInitDone();
+bool _ckExitStarted();
+extern bool _ckRescalable;
+
+#if CMK_GPU
+int CkDeviceChannelCount();
+#endif
+
+void LBManager::rescaleCounts(int* counts)
+{
+  counts[0] = CkPersistentLiveCount();
+#if CMK_GPU
+  counts[1] = CkDeviceChannelCount();
+#else
+  counts[1] = 0;
+#endif
+#if CMK_HAS_PERSISTENT_HANDLE_COUNT
+  counts[2] = CmiPersistentHandleCount();
+#else
+  counts[2] = 0;
+#endif
+}
+
+void LBManager::rescaleReply(const CkCallback& cb, int outcome, int seq, int step,
+                             const char* fmt, ...)
+{
+  CkRescaleReply r;
+  memset(&r, 0, sizeof(r));
+  r.outcome = outcome;
+  r.seq = seq;
+  r.step = step;
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(r.text, sizeof(r.text), fmt, ap);
+  va_end(ap);
+  if (outcome == CK_RESCALE_REFUSED)
+    CkPrintf("Charm++> Rescale request %d refused: %s\n", seq, r.text);
+  else if (_lb_args.debug())
+    CkPrintf("CharmLB> rescale request %d: %s\n", seq, r.text);
+  cb.send(CkDataMsg::buildNew(sizeof(r), &r));
+}
+
+// The reason a request is refused from what PE 0 knows by itself, or nullptr.
+static const char* rescaleLocalRefusal(LBManager* mgr, int targetNumPes, const char* keep,
+                                       char* buf, size_t n)
+{
+  const char* why = CmiRescaleRefusal();
+  if (why != nullptr)
+  {
+    snprintf(buf, n, "this run cannot rescale: %s%s", why,
+             !CMK_SHRINK_EXPAND ? " (Charm++: build it with --enable-shrinkexpand and start the "
+                                  "program with +rescalable)"
+             : !_ckRescalable   ? ": start the program with +rescalable"
+                                : "");
+    return buf;
+  }
+  if (_ckExitStarted())
+    return "the exit has started on PE 0: request a rescale before CkExit";
+  if (keep != nullptr && keep[0] == 0)
+    return "the request names PE 0 as leaving: PE 0 stays in every rescale; keep it";
+  int kept = 0;
+  for (int pe = 0; pe < CkNumPes(); pe++) kept += keep == nullptr || keep[pe] != 0;
+  if (targetNumPes != CkNumPes() || kept != CkNumPes())
+  {
+    snprintf(buf, n, "the request asks for %d PEs and keeps %d of the %d: this version carries "
+             "out the no-op rescale only (%d PEs, every PE kept)",
+             targetNumPes, kept, CkNumPes(), CkNumPes());
+    return buf;
+  }
+#if CMK_MEM_CHECKPOINT
+  return "a rescale request (+rescalable) in a build with the in-memory checkpoint "
+         "(--enable-syncft) is not supported [combo M35]: build Charm++ without it";
+#endif
+  if (_lb_args.metaLbOn())
+    return "a rescale request (+rescalable) with the meta-balancer (+MetaLB), which chooses "
+           "the load balancing steps itself, is not supported [combo M15]: run without "
+           "+MetaLB and call AtSync at a period the program chooses";
+  if (_lb_args.lbAsync())
+    return "a rescale request (+rescalable) with asynchronous load balancing (+LBAsync or "
+           "CkLBSetAsync), whose steps do not hold the elements, is not supported [combo M23]: "
+           "run without +LBAsync and balance at a blocking AtSync step";
+  if (_lb_args.lbperiod() != -1.0)
+  {
+    snprintf(buf, n, "a rescale request (+rescalable) with timer-driven load balancing "
+             "(+LBPeriod %g or LBManager::SetLBPeriod), whose steps do not hold the elements, is "
+             "not supported [combo M37]: run without +LBPeriod and balance at a blocking AtSync "
+             "step", _lb_args.lbperiod());
+    return buf;
+  }
+  int balancers = 0;
+  for (BaseLB* lb : mgr->loadbalancers)
+  {
+    if (lb == nullptr) continue;
+    balancers++;
+    if (dynamic_cast<CentralLB*>(lb) == nullptr)
+    {
+      snprintf(buf, n, "a rescale request (+rescalable) with the load balancer %s is not "
+               "supported: a rescale is carried out at a step of a centralized balancer (a "
+               "CentralLB) only [combo M55]; use one, for example +balancer "
+               "GreedyRefineCentralLB (GreedyRefineLB, GreedyLB, RefineLB and the other "
+               "legacy names run as TreeLB)", lb->lbName());
+      return buf;
+    }
+  }
+  if (balancers == 0)
+    return "a rescale request (+rescalable) needs a load balancer, at whose step it is carried "
+           "out, and this run has none [combo M55]: link one and choose it, for example "
+           "-module CommonLBs and +balancer GreedyRefineCentralLB";
+  return nullptr;
+}
+
+// The refusal for job-wide counts of rescaleCounts, or nullptr.
+static const char* rescaleCountsRefusal(const int* c, const char* when, char* buf, size_t n)
+{
+  if (c[0] > 0)
+    snprintf(buf, n, "%s, %d regions, counters, targets or destroys of the persistent family "
+             "are live in the job: a rescale (+rescalable) with regions, counters or targets "
+             "is not supported [combo M30]; destroy them (wait for their destroy callbacks) "
+             "before requesting a rescale", when, c[0]);
+  else if (c[1] > 0)
+    snprintf(buf, n, "%s, %d device channel ends (CkChannel) exist in the job: a rescale "
+             "(+rescalable) with device channels is not supported [combo M32]; destroy the "
+             "channels before requesting a rescale", when, c[1]);
+  else if (c[2] > 0)
+    snprintf(buf, n, "%s, %d Converse persistent channel ends (CmiCreatePersistent) exist in "
+             "the job: a rescale (+rescalable) with persistent channels is not supported "
+             "[combo M33]; destroy them (CmiDestroyAllPersistent on each PE) before requesting "
+             "a rescale, or run without +rescalable", when, c[2]);
+  else
+    return nullptr;
+  return buf;
+}
+
+int LBManager::rescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply)
+{
+  const int seq = rescale_next_seq++;
+  char buf[sizeof(CkRescaleReply::text)];
+  const char* why = rescaleLocalRefusal(this, targetNumPes, keep, buf, sizeof(buf));
+  if (why != nullptr)
+  {
+    rescaleReply(reply, CK_RESCALE_REFUSED, seq, -1, "%s", why);
+    return seq;
+  }
+  if (rescale_pending.seq != 0)
+    rescaleReply(rescale_pending.reply, CK_RESCALE_SUPERSEDED, rescale_pending.seq, -1,
+                 "superseded by request %d", seq);
+  rescale_pending = RescaleRequest();
+  rescale_pending.seq = seq;
+  rescale_pending.reply = reply;
+  // One announcement is acknowledged at a time; a newer request waits for the
+  // previous announcement's acknowledgements (RescaleArmedAck).
+  if (rescale_ack_seq == 0) rescaleAnnounce(seq);
+  return seq;
+}
+
+void LBManager::rescaleAnnounce(int seq)
+{
+  rescale_ack_seq = seq;
+  rescale_acks = 0;
+  rescale_ack_counts[0] = rescale_ack_counts[1] = rescale_ack_counts[2] = 0;
+  thisProxy.RescaleArmed(seq);
+}
+
+void LBManager::RescaleArmed(int seq)
+{
+  if (seq > rescale_armed && seq > rescale_finished) rescale_armed = seq;
+  int c[3];
+  rescaleCounts(c);
+  thisProxy[0].RescaleArmedAck(seq, c[0], c[1], c[2]);
+}
+
+void LBManager::RescaleArmedAck(int seq, int regions, int channels, int handles)
+{
+  if (seq != rescale_ack_seq)
+    CkAbort("LBManager: acknowledgement of rescale request %d while request %d is announced\n",
+            seq, rescale_ack_seq);
+  rescale_ack_counts[0] += regions;
+  rescale_ack_counts[1] += channels;
+  rescale_ack_counts[2] += handles;
+  if (++rescale_acks < CkNumPes()) return;
+  rescale_ack_seq = 0;
+  if (rescale_pending.seq != seq)
+  {
+    // Superseded while announced: announce the newer request, if any.
+    if (rescale_pending.seq != 0) rescaleAnnounce(rescale_pending.seq);
+    return;
+  }
+  char buf[sizeof(CkRescaleReply::text)];
+  if (rescaleCountsRefusal(rescale_ack_counts, "at the request", buf, sizeof(buf)) != nullptr)
+  {
+    rescaleReply(rescale_pending.reply, CK_RESCALE_REFUSED, seq, -1, "%s", buf);
+    rescale_pending = RescaleRequest();
+    thisProxy.RescaleFinished(seq);
+    return;
+  }
+  rescale_pending.ready = true;
+  if (_lb_args.debug())
+    CkPrintf("CharmLB> rescale request %d: announced to every PE; carried out at the next "
+             "load balancing step\n", seq);
+}
+
+void LBManager::RescaleFinished(int seq)
+{
+  if (seq > rescale_finished) rescale_finished = seq;
+  if (rescale_armed <= rescale_finished) rescale_armed = 0;
+}
+
+int LBManager::rescaleSeqForStep() const
+{
+  return rescale_pending.ready ? rescale_pending.seq : 0;
+}
+
+void LBManager::setStepRescale(int seq)
+{
+  // The step carries a request only once every PE has acknowledged it.
+  if (rescale_armed < seq)
+    CkAbort("LBManager: the load balancing step carries rescale request %d, which was not "
+            "announced to PE %d (newest: %d)\n", seq, CkMyPe(), rescale_armed);
+  step_rescale = seq;
+  step_sync_resume = true;
+}
+
+bool LBManager::rescaleAtStep(int seq, const int* counts, int step, int* finished)
+{
+  *finished = 0;
+  if (_ckExitStarted()) return false;
+  if (rescale_pending.seq != seq)
+  {
+    if (_lb_args.debug())
+      CkPrintf("CharmLB> rescale request %d: superseded during step %d; request %d waits for "
+               "the next step\n", seq, step, rescale_pending.seq);
+    return false;
+  }
+  char buf[sizeof(CkRescaleReply::text)];
+  char when[64];
+  snprintf(when, sizeof(when), "at step %d", step);
+  if (rescaleCountsRefusal(counts, when, buf, sizeof(buf)) != nullptr)
+  {
+    rescaleReply(rescale_pending.reply, CK_RESCALE_REFUSED, seq, step, "%s", buf);
+    rescale_pending = RescaleRequest();
+    *finished = seq;
+    return false;
+  }
+  if (_ckRescalePointOrdered())
+  {
+    if (_lb_args.debug())
+      CkPrintf("CharmLB> rescale request %d: a rescale point ordered by the program is in "
+               "progress at step %d; the request waits for the next step\n", seq, step);
+    return false;
+  }
+  rescale_in_point = rescale_pending;
+  rescale_pending = RescaleRequest();
+  return true;
+}
+
+int LBManager::rescalePointDone(int outcome, int step)
+{
+  RescaleRequest r = rescale_in_point;
+  rescale_in_point = RescaleRequest();
+  if (outcome == CK_RESCALE_CARRIED_OUT)
+  {
+    rescaleReply(r.reply, CK_RESCALE_CARRIED_OUT, r.seq, step,
+                 "carried out at step %d, after %d postponements", step, r.postponements);
+    return r.seq;
+  }
+  r.postponements++;
+  if (_lb_args.debug())
+    CkPrintf("CharmLB> rescale request %d: rescale point postponed at step %d, %d time(s) so "
+             "far\n", r.seq, step, r.postponements);
+  if (rescale_pending.seq != 0)
+  {
+    rescaleReply(r.reply, CK_RESCALE_SUPERSEDED, r.seq, step,
+                 "postponed at step %d and superseded by request %d", step, rescale_pending.seq);
+    return 0;
+  }
+  rescaleReply(r.reply, CK_RESCALE_POSTPONED, r.seq, step,
+               "postponed at step %d (%d time(s)); still pending for the next step", step,
+               r.postponements);
+  rescale_pending = r;
+  return 0;
+}
+
+int CkRescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply)
+{
+  if (CkMyPe() != 0)
+    CkAbort("CkRescaleRequest: called on PE %d: a rescale is requested on PE 0 only; call it "
+            "from an entry method that runs on PE 0\n", CkMyPe());
+  if (!_ckInitDone() || LBManager::Object() == nullptr)
+    CkAbort("CkRescaleRequest: called before Charm++ startup finished (for example in a "
+            "mainchare constructor): request the rescale from an entry method after startup\n");
+  return LBManager::Object()->rescaleRequest(targetNumPes, keep, reply);
+}
+
+int CkRescaleArmed()
+{
+  LBManager* m = LBManager::Object();
+  return m != nullptr ? m->rescaleArmed() : 0;
+}
+
 
 #include "LBManager.def.h"
 

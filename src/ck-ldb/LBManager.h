@@ -350,6 +350,27 @@ class LBManager : public CBase_LBManager
   bool step_sync_resume = false;
   int sync_resume_steps = 0;
 
+  // Rescale requests. Every PE: the newest request announced (RescaleArmed)
+  // and not finished since, the newest finished one, the current step's.
+  int rescale_armed = 0;
+  int rescale_finished = 0;
+  int step_rescale = 0;
+  // PE 0: the request waiting for a step (pending) and the one whose rescale
+  // point is ordered (inPoint), and the announcement being acknowledged.
+  struct RescaleRequest {
+    int seq = 0;  // 0: none
+    CkCallback reply;
+    bool ready = false;  // every PE acknowledged the announcement, nothing refused
+    int postponements = 0;
+  };
+  RescaleRequest rescale_pending, rescale_in_point;
+  int rescale_next_seq = 1;
+  int rescale_ack_seq = 0;  // the announcement whose acknowledgements are counted
+  int rescale_acks = 0;
+  int rescale_ack_counts[3] = {0, 0, 0};
+  void rescaleAnnounce(int seq);
+  void rescaleReply(const CkCallback& cb, int outcome, int seq, int step, const char* fmt, ...);
+
  public:
   int chare_count;
 
@@ -382,6 +403,31 @@ class LBManager : public CBase_LBManager
     return sync;
   }
   int syncResumeSteps() const { return sync_resume_steps; }
+
+  // No-restart rescale requests (CkRescaleRequest; doc/internals/rescale.md,
+  // "The request and the load balancing step"). PE 0 keeps the request; every
+  // PE keeps the number of the newest request announced to it.
+  int rescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply);
+  void RescaleArmed(int seq);                                   // entry, every PE
+  void RescaleArmedAck(int seq, int regions, int channels, int handles);  // entry, PE 0
+  void RescaleFinished(int seq);                                // entry, every PE
+  int rescaleArmed() const { return rescale_armed; }
+  // PE 0: the request a step whose statistics are built now carries, or 0.
+  int rescaleSeqForStep() const;
+  // The request the current step carries (from its decision), until this PE's
+  // ResumeClients.
+  void setStepRescale(int seq);
+  int stepRescale() const { return step_rescale; }
+  // PE 0, at the end of a step that carries seq, with the job-wide counts of
+  // rescaleCounts: true to order the rescale point; otherwise *finished is the
+  // request to disarm on every PE (0 for none).
+  bool rescaleAtStep(int seq, const int* counts, int step, int* finished);
+  // PE 0: the rescale point ordered by rescaleAtStep was carried out or
+  // postponed. Returns the request to disarm on every PE (0 for none).
+  int rescalePointDone(int outcome, int step);
+  // This PE's live state that a rescale is refused with: regions, counters
+  // and targets; device channels; Converse persistent channel ends.
+  static void rescaleCounts(int* counts);
 
   // In-memory checkpoint recovery flushes every group on every PE, and a
   // restarted PE's LBManager starts at epoch 0. The survivors start there too:

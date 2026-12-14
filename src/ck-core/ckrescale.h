@@ -35,6 +35,39 @@ bool CkRescalable();
 // rescale", has the rules.
 void CkRescaleOrderPoint(const CkCallback &done);
 
+// The outcome in a CkRescaleReply, besides CK_RESCALE_CARRIED_OUT and
+// CK_RESCALE_POSTPONED.
+#define CK_RESCALE_SUPERSEDED 4
+#define CK_RESCALE_REFUSED 5
+
+// The data of the CkDataMsg that CkRescaleRequest's reply callback receives.
+struct CkRescaleReply {
+  int outcome;    // CK_RESCALE_CARRIED_OUT, CK_RESCALE_POSTPONED (the request
+                  // stays pending), CK_RESCALE_SUPERSEDED or CK_RESCALE_REFUSED
+  int seq;        // the request's number, as CkRescaleRequest returned it
+  int step;       // the load balancing step of the outcome, or -1
+  char text[480]; // the outcome in words; for a refusal, the reason and remedy
+};
+
+// On PE 0, after Charm++ startup: requests a rescale to targetNumPes PEs,
+// keeping the PEs whose entry in keep (CkNumPes() chars) is nonzero; keep may
+// be NULL (every PE stays). The rescale is carried out at the end of the next
+// load balancing step of a centralized balancer (a CentralLB) at which every
+// array element that uses AtSync is held. Returns the request's number (1,
+// 2, ...). reply is sent once with CK_RESCALE_CARRIED_OUT, CK_RESCALE_SUPERSEDED
+// (a newer request replaced this one before its rescale point) or
+// CK_RESCALE_REFUSED, and before that once per step at which the rescale
+// point was postponed, with CK_RESCALE_POSTPONED. This version accepts only
+// the no-op rescale: targetNumPes == CkNumPes() and every PE kept. Aborts off
+// PE 0 and before startup has finished. The manual, section "No-restart
+// rescale", lists the refusals.
+int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply);
+
+// On this PE: the number of the newest request whose announcement has
+// arrived here and that has not been carried out, refused or superseded
+// since; 0 when none.
+int CkRescaleArmed();
+
 // Runtime internals, called from init.C.
 // First pass of _initCharm: registers Charm++'s check of the rescale point
 // in a run started with +rescalable.
