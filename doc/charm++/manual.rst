@@ -899,7 +899,8 @@ arguments should be passed in order to ``ckNew``. If the constructor
 takes no arguments, the parameters are omitted. By default, the new
 chare’s location is determined by the runtime system. However, this can
 be overridden by passing a value for ``destPE``, which specifies the PE
-where the chare will be created.
+where the chare will be created. Passing ``CK_PE_ANY`` (the default) as
+``destPE`` lets the runtime system place the chare.
 
 The chare creation method deposits the *seed* for a chare in a pool of
 seeds and returns immediately. The chare will be created later on some
@@ -4425,9 +4426,10 @@ accomplish this with the following syntax:
 This call is asynchronous and non-blocking; it returns immediately after
 sending the message. The index of an element proxy must be a PE number
 from 0 to ``CkNumPes()-1``; a send through an element proxy with a
-negative index aborts the run, including index -1 (``CLD_ANYWHERE``),
-which does not choose a PE for the message. A message may be broadcast to all branches of a
-group (i.e., to all PEs) using the notation :
+negative index aborts the run. Index -1 is refused too: it does not
+choose a PE for the message. To reach every branch, call the entry
+method on the group proxy itself. A message may be broadcast to all
+branches of a group (i.e., to all PEs) using the notation:
 
 .. code-block:: c++
 
@@ -4556,9 +4558,9 @@ completeness, example syntax for these two cases is shown below:
 
 The index of an element proxy must be a node number from 0 to
 ``CkNumNodes()-1``; a send through an element proxy with a negative index
-aborts the run, and a broadcast goes through the nodegroup proxy. Index -1
-(``CLD_ANYWHERE``) is refused too: it does not send the message to any
-one node.
+aborts the run. Index -1 is refused too: it does not choose a node for
+the message. To reach every branch, call the entry method on the
+nodegroup proxy itself, as above.
 
 It is worth restating that when an entry method is invoked on a
 particular branch of a nodegroup, it may be executed by *any* PE in that
