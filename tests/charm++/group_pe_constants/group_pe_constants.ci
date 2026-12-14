@@ -1,0 +1,27 @@
+mainmodule group_pe_constants
+{
+  readonly CProxy_Main mainProxy;
+
+  mainchare Main
+  {
+    entry Main(CkArgMsg *m);
+    entry void quiet();
+    entry [reductiontarget] void counted(int total);
+  };
+
+  group Grp
+  {
+    entry Grp();
+    entry void m(int phase);
+    entry void sendAllButMe(int phase);
+    entry void report(int phase);
+  };
+
+  nodegroup NodeGrp
+  {
+    entry NodeGrp();
+    entry void m(int phase);
+    entry void sendAllButMe(int phase);
+    entry void report(int phase);
+  };
+};

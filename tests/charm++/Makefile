@@ -73,6 +73,7 @@ DIRS = \
   reduction_empty_kid \
   reduction_while_inserting \
   immigrate_before_array \
+  group_pe_constants \
   bcast_epoch_wrap \
   section_migrate \
   mcast_remote \

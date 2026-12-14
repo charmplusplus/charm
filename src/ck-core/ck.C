@@ -2196,7 +2196,8 @@ static inline void _sendMsgBranch(int eIdx, void *msg, CkGroupID gID,
           env = _prepareMsgBranch(eIdx,msg,gID,ForBocMsg);
     }
 
-  _TRACE_ONLY(numPes = (pe==CLD_BROADCAST_ALL?CkNumPes():1));
+  _TRACE_ONLY(numPes = (pe==CLD_BROADCAST_ALL?CkNumPes():
+                         pe==CLD_BROADCAST?CkNumPes()-CkMyNodeSize():1));
   _TRACE_CREATION_N(env, numPes);
   bool withinNodeHere = false;
   if (opts & CK_MSG_SKIP_OR_IMM)
@@ -2288,24 +2289,57 @@ void CkSendMsgBranchInline(int eIdx, void *msg, int destPE, CkGroupID gID, int o
   CkSendMsgBranch(eIdx, msg, destPE, gID, opts & (~CK_MSG_INLINE));
 }
 
-// A negative PE would make _sendMsgBranch broadcast a send that quiescence
-// detection counts once.
+// A negative index that charm.h does not define for this kind of element proxy.
 static void _abortNegativeBranch(int eIdx, int pe, bool node)
 {
   const char *name = _entryTable[eIdx]->name;
   const char *paren = strchr(name, '(');  // the name without the parameters
   CkAbort("A send to the entry method %s::%.*s through a %s element proxy (or callback) "
-          "with index %d. An element proxy needs a %s number; to reach every branch, "
-          "call the entry method on the %s proxy.",
+          "with index %d. The index of a %s",
           _chareTable[_entryTable[eIdx]->chareIdx]->name,
           paren != nullptr ? (int)(paren - name) : (int)strlen(name), name,
-          node ? "nodegroup" : "group", pe, node ? "node" : "PE",
-          node ? "nodegroup" : "group");
+          node ? "nodegroup" : "group", pe,
+          node ? "nodegroup element proxy is a node number, CK_PE_ALL, CK_PE_ALL_BUT_ME "
+                 "or CK_PE_ANY."
+               : "group element proxy is a PE number, CK_PE_ALL or CK_PE_ALL_BUT_ME; "
+                 "CK_PE_ANY is for nodegroup element proxies only.");
+}
+
+// CK_PE_ALL_BUT_ME: the other processes get a node broadcast that leaves out
+// this process (CLD_BROADCAST), the other PEs of this process a copy each.
+static void _sendMsgBranchAllButMe(int eIdx, void *msg, CkGroupID gID, int opts)
+{
+  const int nPeers = CkMyNodeSize() - 1;
+  const int nOther = CkNumPes() - CkMyNodeSize();
+  if (nPeers > 0) {
+    std::vector<int> peers;
+    for (int r = 0; r < CkMyNodeSize(); r++)
+      if (r != CkMyRank()) peers.push_back(CkNodeFirst(CkMyNode()) + r);
+    void *copy = nOther > 0 ? CkCopyMsg(&msg) : msg;
+    CkSendMsgBranchMulti(eIdx, copy, gID, nPeers, peers.data(), opts);
+  }
+  if (nOther > 0) {
+    _sendMsgBranch(eIdx, msg, gID, CLD_BROADCAST, opts);
+    _STATS_RECORD_SEND_BRANCH_N(nOther);
+    CpvAccess(_qd)->create(nOther);
+  } else if (nPeers == 0) {
+    CkFreeMsg(msg);
+  }
 }
 
 void CkSendMsgBranch(int eIdx, void *msg, int pe, CkGroupID gID, int opts)
 {
-  if (pe < 0) _abortNegativeBranch(eIdx, pe, false);
+  if (pe < 0) {
+    if (pe == CK_PE_ALL) {
+      CkBroadcastMsgBranch(eIdx, msg, gID, opts);
+      return;
+    }
+    if (pe == CK_PE_ALL_BUT_ME) {
+      _sendMsgBranchAllButMe(eIdx, msg, gID, opts);
+      return;
+    }
+    _abortNegativeBranch(eIdx, pe, false);
+  }
   if (opts & CK_MSG_INLINE) {
     CkSendMsgBranchInline(eIdx, msg, pe, gID, opts);
     return;
@@ -2394,7 +2428,7 @@ static inline void _sendMsgNodeBranch(int eIdx, void *msg, CkGroupID gID,
     {
         env = _prepareMsgBranch(eIdx,msg,gID,ForNodeBocMsg);
     }
-  numPes = (node==CLD_BROADCAST_ALL?CkNumNodes():1);
+  numPes = (node==CLD_BROADCAST_ALL?CkNumNodes():node==CLD_BROADCAST?CkNumNodes()-1:1);
   _TRACE_CREATION_N(env, numPes);
   if (opts & CK_MSG_SKIP_OR_IMM) {
     _noCldNodeEnqueue(node, env);
@@ -2468,7 +2502,22 @@ void CkSendMsgNodeBranchInline(int eIdx, void *msg, int node, CkGroupID gID, int
 
 void CkSendMsgNodeBranch(int eIdx, void *msg, int node, CkGroupID gID, int opts)
 {
-  if (node < 0) _abortNegativeBranch(eIdx, node, true);
+  if (node < 0) {
+    if (node == CK_PE_ALL) {
+      CkBroadcastMsgNodeBranch(eIdx, msg, gID, opts);
+      return;
+    }
+    if (node == CK_PE_ALL_BUT_ME) {  // every node but this one
+      _sendMsgNodeBranch(eIdx, msg, gID, CLD_BROADCAST, opts);
+      _STATS_RECORD_SEND_NODE_BRANCH_N(CkNumNodes() - 1);
+      CpvAccess(_qd)->create(CkNumNodes() - 1);
+      return;
+    }
+    if (node != CK_PE_ANY) _abortNegativeBranch(eIdx, node, true);
+    // CK_PE_ANY: CldNodeEnqueue picks the node; the inline, immediate and
+    // expedited paths need a node number.
+    opts &= ~(CK_MSG_INLINE | CK_MSG_SKIP_OR_IMM);
+  }
   if (opts & CK_MSG_INLINE) {
     CkSendMsgNodeBranchInline(eIdx, msg, node, gID, opts);
     return;
