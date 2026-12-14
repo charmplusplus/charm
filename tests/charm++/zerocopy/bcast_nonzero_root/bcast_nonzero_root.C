@@ -2,6 +2,8 @@
 #define NUM_ELEMENTS_PER_PE 10
 #define SIZE 129
 #define DEBUG(x) //x
+// A round with a lost message aborts after this long instead of hanging.
+#define WATCHDOG_MS 60000.0
 
 CProxy_arr arrProxy;
 CProxy_grp grpProxy;
@@ -34,6 +36,9 @@ class main : public CBase_main {
 
       mProxy = thisProxy;
 
+      CkPrintf("bcast_nonzero_root: %d PEs in %d processes, %d PEs in process 0\n", CkNumPes(),
+               CkNumNodes(), CkNodeSize(0));
+
       testIndex = -1; // will be incremented to 0 in beginTest
       beginTest();
     }
@@ -54,13 +59,27 @@ class tester : public CBase_tester {
   int *srcBuffer;
   int counter;    // reductions of the three broadcasts
   int srcDone;    // source callbacks of the three broadcasts
+  int round = 0;  // rounds started on this PE; the watchdog of an earlier round does nothing
+
+  static void watchdogFn(void *arg, double) {
+    testerProxy.ckLocalBranch()->watchdog((int)(intptr_t)arg);
+  }
 
   public:
     tester() {}
 
+    // Reports only: the round's state is decided by its messages.
+    void watchdog(int armedRound) {
+      if (armedRound != round) return;
+      CkAbort("bcast_nonzero_root: source PE %d: after %.0f s, %d of 3 reductions and %d of 3 "
+              "source callbacks arrived\n", thisIndex, WATCHDOG_MS / 1000, counter, srcDone);
+    }
+
     void beginTest() {
       counter = 0;
       srcDone = 0;
+      ++round;
+      CcdCallFnAfter(watchdogFn, (void *)(intptr_t)round, WATCHDOG_MS);
 
       srcBuffer = new int[SIZE];
       assignValuesToIndex(srcBuffer, SIZE);
@@ -90,6 +109,7 @@ class tester : public CBase_tester {
     void maybeNext() {
       if(counter < 3 || srcDone < 3) return;
       counter = srcDone = 0;
+      ++round;  // the watchdog of the finished round does nothing
 
       CkPrintf("[%d][%d][%d] Testing with source pe:%d completed\n", CkMyPe(), CkMyNode(), CkMyRank(), thisIndex);
 
