@@ -126,7 +126,6 @@ class tester : public CBase_tester {
 class arr : public CBase_arr {
   int *destBuffer;
   int tag;
-  int posted; // elements of destBuffer that are posted
   bool evenElement;
   public:
     arr() {
@@ -134,7 +133,6 @@ class arr : public CBase_arr {
       assignValuesToIndex(destBuffer, SIZE + GUARD); // Initial values
       tag = 1 * NUM_ARR_ELEMENTS + thisIndex;
       evenElement = (thisIndex % 2 == 0);
-      posted = SIZE;
     }
 
     void recv_zerocopy(int *buffer, size_t size, CkNcpyBufferPost *ncpyPost) {
@@ -166,28 +164,28 @@ class arr : public CBase_arr {
     }
 
     void readyToPost() {
-      CkPostBuffer(destBuffer, (size_t) posted, tag);
+      CkPostBuffer(destBuffer, (size_t) SIZE, tag);
     }
 
     void recv_zerocopy(int *buffer, size_t size) {
-      CkAssert(size == SIZE); // the sender's size, whatever was posted
+      CkAssert(size == SIZE);
       if(buffer != destBuffer)
         CkAbort("arr %d: regular entry method got buffer %p, not its posted buffer %p\n",
                 (int)thisIndex, (void *)buffer, (void *)destBuffer);
-      verifyValuesWithConstant(buffer, posted, CONSTANT);
-      for(int i = posted; i < SIZE + GUARD; i++)
+      verifyValuesWithConstant(buffer, SIZE, CONSTANT);
+      for(int i = SIZE; i < SIZE + GUARD; i++)
         if(buffer[i] != i)
           CkAbort("arr %d: element %d, beyond the %d posted, was written (%d)\n",
-                  (int)thisIndex, i, posted, buffer[i]);
-      assignValuesToConstant(buffer, posted, marker(thisIndex, 0)); // modify in place
+                  (int)thisIndex, i, SIZE, buffer[i]);
+      assignValuesToConstant(buffer, SIZE, marker(thisIndex, 0)); // modify in place
 
       CkCallback doneCb = CkCallback(CkReductionTarget(tester, recvDone), chareProxy);
       contribute(doneCb);
     }
 
     void verifyOwnBuffers() {
-      verifyValuesWithConstant(destBuffer, posted, marker(thisIndex, 0));
-      verifyValuesWithIndex(destBuffer, SIZE + GUARD, posted);
+      verifyValuesWithConstant(destBuffer, SIZE, marker(thisIndex, 0));
+      verifyValuesWithIndex(destBuffer, SIZE + GUARD, SIZE);
       delete [] destBuffer;
       CkCallback doneCb = CkCallback(CkReductionTarget(tester, verifyDone), chareProxy);
       contribute(doneCb);
