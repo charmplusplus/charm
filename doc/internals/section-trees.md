@@ -26,6 +26,8 @@ the one a member takes from it (`CkGetSectionInfo`) and contributes with.
 A section's root entry is always on the section's home PE, the PE where the
 section was registered with the manager (delegation, `setSection`). It does
 not follow the chare that owns the proxy; `resetSection` does nothing.
+CkDyn sections follow the same rule one level up: a send from another PE
+goes to the section's fixed `root_pe` in one hop (`ckdyn.md`).
 
 The cookie in a section proxy (`CkSectionID::_cookie`) does not name an
 entry. It names the section's record (`mCastRoot`) on the home PE, by PE and

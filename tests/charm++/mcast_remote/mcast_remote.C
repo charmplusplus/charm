@@ -2,8 +2,10 @@
 //
 // ./mcast_remote +balancer <LB> +LBCommOn
 //   Element 0 builds a section of all elements and hands the proxy to the last
-//   element, on another PE, which multicasts through it. That PE must record the
-//   multicast for the load balancer once, from the sender to every member.
+//   element, on another PE, which multicasts through it. CkMulticast sends that
+//   multicast to the section's home PE (element 0's), which sends it down the
+//   tree. The sending PE, not the home PE, must record the multicast for the
+//   load balancer, once, from the sender to every member.
 // ./mcast_remote -readonly
 //   Main delegates a section of all elements to a CkMulticastMgr and keeps the
 //   proxy in a readonly and in itself. The last element multicasts through the
@@ -127,7 +129,7 @@ class Elem : public CBase_Elem {
   }
   void takeSection(CProxySection_Elem sec) {
     if (sec.ckGetSectionInfo().get_pe() == CkMyPe())
-      CkAbort("mcast_remote: element %d is on the root's PE %d", thisIndex, CkMyPe());
+      CkAbort("mcast_remote: element %d is on the section's home PE %d", thisIndex, CkMyPe());
     sec.work(new WorkMsg);
 #if CMK_LBDB_ON
     LBManager *lb = LBManagerObj();
