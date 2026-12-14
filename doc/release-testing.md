@@ -17,7 +17,7 @@ lines.
 | 4 | Newest compilers | x86_64, cluster or container | what a new GCC or clang release changes |
 | 5 | Build from the release tarball | any machine | the archive a user downloads, without git |
 | 6 | GPU channel run | one node with at least two NVIDIA GPUs, and two nodes with one each | device channels across processes and hosts, which no CI runner can run |
-| 7 | Zero-copy post run | one node with two NVIDIA GPUs, and two nodes with one each | device posts (`nocopydevice`) across processes and hosts, and host posts with two LCI devices per process across hosts, which no CI runner can run |
+| 7 | Zero-copy post run | one node with two NVIDIA GPUs, and two nodes with one each | device posts (`nocopydevice`) across processes and hosts, and host posts across hosts with two LCI devices per process, which spread different messages over the two devices; no CI runner can run these |
 
 ## 2. Production site run
 
@@ -108,8 +108,8 @@ such a run on #4347.
 
 ## 7. Zero-copy post run
 
-No CI job runs a device post (`nocopydevice`), and CI's one host cannot give a
-post's operations to two LCI devices on two nodes. With the cuda build of
+No CI job runs a device post (`nocopydevice`), and CI's one host cannot run
+host posts between two nodes with two LCI devices per process. With the cuda build of
 section 6, `make` in `tests/charm++/cuda/d2dtest` of the build directory and run
 it, with two PEs per process, in two layouts:
 
@@ -126,7 +126,17 @@ fails a run whose transfers did not take the path the layout makes reachable.
 
 Then run the host posts with several operations per message, two nodes with one
 process each and `+lci_ndevices 2`, from the build directory's
-`tests/charm++/zerocopy`: `zc_post_rules +pe 4 two_ops` in `zc_post_rules`,
-which must print `zc_post_rules: two_ops passed`, and `post_early_late_late +pe
-4` and `post_early_late_early +pe 4` in `zc_post_async/post_early_late`, which
-must print `All post tests have successfully completed`.
+`tests/charm++/zerocopy`: `zc_post_rules +pe 4 two_ops` and `zc_post_rules +pe
+4 two_ops -mixed` in `zc_post_rules`, which must print `zc_post_rules: two_ops
+passed`, and `post_early_late_late +pe 4` and `post_early_late_early +pe 4` in
+`zc_post_async/post_early_late`, which must print `All post tests have
+successfully completed`. These runs spread different messages over the two
+devices; they do not give the operations of one message to two devices. A get
+uses the device of the PE that registered its source, and the sources of one
+message in these tests are made on one PE. The two completions of one message
+run on different threads in `two_ops -mixed`: the registered source's get
+completes in the progress call of the PE that polls the device, and the
+`CK_BUFFER_UNREG` source's as an `EM_ACK` message on the destination PE (CI
+runs this shape at two processes on one host). One message on two devices needs
+its sources registered on PEs bound to different devices, which no test does
+yet.
