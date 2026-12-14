@@ -973,10 +973,6 @@ CkArray::CkArray(CkArrayOptions&& opts, CkMarshalledMessage&& initMsg)
       numPesInited(0)
 {
   CkAssert(wideCollection == locMgr->isWideCollection());
-  // Register with our location manager
-  locMgr->addManager(thisgroup, this);
-  locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
-  locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
 
   setupSpringCleaning();
 
@@ -1000,6 +996,14 @@ CkArray::CkArray(CkArrayOptions&& opts, CkMarshalledMessage&& initMsg)
   for (lNo = 0; lNo < nL; lNo++) addListener(opts.getListener(lNo));
 
   for (int l = 0; l < listeners.size(); l++) listeners[l]->ckBeginInserting();
+
+  // Register with our location manager only now: addManager immigrates the
+  // elements that arrived before this array existed here, and their
+  // ckJustMigrated may contribute or receive broadcasts, which need the
+  // listeners above (#4487).
+  locMgr->addManager(thisgroup, this);
+  locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
+  locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
 
   /// Set up initial elements (if any)
   CkGroupID mapID = opts.getMap();
@@ -1059,14 +1063,15 @@ void CkArray::pup(PUP::er& p)
     thisProxy = thisgroup;
     locMgr = CProxy_CkLocMgr::ckLocalBranch(locMgrID);
     ck::objid::noteRestoredCollection(collectionNumber, wideCollection);
-    locMgr->addManager(thisgroup, this);
-    locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
-    locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
     /// Restore our default listeners:
     broadcaster = (CkArrayBroadcaster*)(CkArrayListener*)(listeners[0]);
     broadcaster->setOwner(this);
     reducer = (CkArrayReducer*)(CkArrayListener*)(listeners[1]);
     setupSpringCleaning();
+    // After the listeners, as in the constructor (#4487).
+    locMgr->addManager(thisgroup, this);
+    locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
+    locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
   }
 }
 
