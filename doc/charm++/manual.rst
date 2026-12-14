@@ -4423,7 +4423,9 @@ accomplish this with the following syntax:
    fooProxy[somePE].someEntryMethod(parameters);
 
 This call is asynchronous and non-blocking; it returns immediately after
-sending the message. A message may be broadcast to all branches of a
+sending the message. The index of an element proxy must be a PE number
+from 0 to ``CkNumPes()-1``; a send through an element proxy with a
+negative index aborts the run. A message may be broadcast to all branches of a
 group (i.e., to all PEs) using the notation :
 
 .. code-block:: c++
@@ -4550,6 +4552,10 @@ completeness, example syntax for these two cases is shown below:
     // Invoke `someEntryMethod' on all logical nodes of
     // a NodeGroup whose proxy is `myNodeGroupProxy':
     myNodeGroupProxy.someEntryMethod(parameters);
+
+The index of an element proxy must be a node number from 0 to
+``CkNumNodes()-1``; a send through an element proxy with a negative index
+aborts the run, and a broadcast goes through the nodegroup proxy.
 
 It is worth restating that when an entry method is invoked on a
 particular branch of a nodegroup, it may be executed by *any* PE in that
