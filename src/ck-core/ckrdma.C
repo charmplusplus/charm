@@ -2076,7 +2076,6 @@ void CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
   // source buffer
   CkNcpyBuffer source;
 
-  bool sendBackToSourceForDereg = false;
   for(int i=0; i<numops; i++){
     up|source;
 
@@ -2095,11 +2094,6 @@ void CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
                 (size_t)destSize, source.cnt);
       }
 
-#if CMK_USE_CMA && CMK_REG_REQUIRED
-      if(!sendBackToSourceForDereg && ncpyMode == CkNcpyMode::CMA && source.refAckInfo != NULL)
-        sendBackToSourceForDereg = true;
-#endif
-
       // destination buffer
       CkNcpyBuffer dest((const void *)destBuffer, destSize, post.regMode, post.deregMode);
 
@@ -2116,17 +2110,12 @@ void CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
     return;  // CkRdmaEMAckHandler completes the message
   }
 
-  // a memcpy or CMA transfer is complete
+  // a memcpy transfer is complete
   if(++ncpyEmInfo->counter < ncpyEmInfo->numOps)
     return;  // wait for the other operations
 
   CMI_ZC_MSGTYPE(env) = CMK_REG_NO_ZC_MSG;
   CmiFree(ncpyEmInfo);
-
-  if(sendBackToSourceForDereg) {
-    // Send back to source process to de-register
-    invokeRemoteNcpyAckHandler(source.pe, (void *)source.refAckInfo, ncpyHandlerIdx::CMA_DEREG_ACK);
-  }
   QdCreate(1);
   enqueuePostCompletion(CkMyPe(), env);
 }
