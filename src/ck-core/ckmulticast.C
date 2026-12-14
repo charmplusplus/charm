@@ -176,16 +176,19 @@ class mCastEntry
         /// -1 until freeup sets it
         int expected;
         char freeRequested;
+        /// childrenReady has run: every child is registered, so a teardown
+        /// has reached or been sent to each of them
+        char built;
     private:
         char flag;
 	char grpSec;
     public:
         mCastEntry(CkArrayID _aid): aid(_aid), numChild(0), localGrpElem(0), asm_msg(NULL),
                    asm_fill(0), oldc(NULL), newc(NULL), needRebuild(0), received(0), injected(0),
-                   expected(-1), freeRequested(0), redNoPending(0), flag(COOKIE_NOTREADY), grpSec(0) {}
+                   expected(-1), freeRequested(0), built(0), redNoPending(0), flag(COOKIE_NOTREADY), grpSec(0) {}
         mCastEntry(CkGroupID _gid): aid(_gid), numChild(0), localGrpElem(0), asm_msg(NULL),
                    asm_fill(0), oldc(NULL), newc(NULL), needRebuild(0), received(0), injected(0),
-                   expected(-1), freeRequested(0), redNoPending(0), flag(COOKIE_NOTREADY), grpSec(1) {}
+                   expected(-1), freeRequested(0), built(0), redNoPending(0), flag(COOKIE_NOTREADY), grpSec(1) {}
         mCastEntry(mCastEntry *);
         /// Check if this tree is only a branch and has a parent
         inline int hasParent() { return parentGrp.get_val()?1:0; }
@@ -294,7 +297,7 @@ void _ckMulticastInit(void)
 
 mCastEntry::mCastEntry (mCastEntry *old): 
   numChild(0), oldc(NULL), newc(NULL), received(0), injected(0), expected(-1), freeRequested(0),
-  redNoPending(0), flag(COOKIE_NOTREADY), grpSec(old->isGrpSec())
+  built(0), redNoPending(0), flag(COOKIE_NOTREADY), grpSec(old->isGrpSec())
 {
   aid = old->aid;
   parentGrp = old->parentGrp;
@@ -598,51 +601,41 @@ void CkMulticastMgr::initGrpCookie(CkSectionInfo s)
 
 
 
-void CkMulticastMgr::teardown(CkSectionInfo cookie)
+/// Mark sect obsolete, send its buffered contributions to rootSid, and tear
+/// down its children. Every message to a child entry except freeup is counted
+/// (doc/internals/section-trees.md).
+void CkMulticastMgr::obsoleteTree(mCastEntry *sect)
 {
-    int i;
-    mCastEntry *sect = (mCastEntry *)cookie.get_val();
-    // Mark this section as obsolete
     sect->setObsolete();
-    // Release the buffered messages 
     releaseBufferedReduceMsgs(sect);
-    // Propagate the teardown to each of your children
     CProxy_CkMulticastMgr mp(thisgroup);
-    for (i=0; i<sect->children.size(); i++) {
+    for (size_t i=0; i<sect->children.size(); i++) {
         mp[sect->children[i].get_pe()].teardown(sect->children[i]);
         sect->sentToChild[i]++;
     }
-    // A root tears itself down by a direct call (resetCookie); a child's
-    // teardown is a message from its parent, counted toward freeing it.
-    if (sect->hasParent()) delivered(sect);
 }
 
-
-
+/// Sent only by a parent to a child entry; roots use obsoleteTree directly.
+void CkMulticastMgr::teardown(CkSectionInfo cookie)
+{
+    mCastEntry *sect = (mCastEntry *)cookie.get_val();
+    CkAssert(sect->hasParent());
+    obsoleteTree(sect);
+    delivered(sect);  // last: may free sect
+}
 
 void CkMulticastMgr::retire(CkSectionInfo cookie, CkSectionInfo newroot)
 {
-    int i;
     mCastEntry *sect = (mCastEntry *)cookie.get_val();
-    // Reset the root section info
-    sect->rootSid = newroot;
-    // Mark this section as obsolete
-    sect->setObsolete();
-    // Release the buffered messages 
-    releaseBufferedReduceMsgs(sect);
-    // Propagate the teardown to each of your children
-    CProxy_CkMulticastMgr mp(thisgroup);
-    for (i=0; i<sect->children.size(); i++) {
-        mp[sect->children[i].get_pe()].teardown(sect->children[i]);
-        sect->sentToChild[i]++;
-    }
+    sect->rootSid = newroot;  // before obsoleteTree, which sends to rootSid
+    obsoleteTree(sect);
 }
 
 
 
 
-/// expected is the number of multicasts the parent forwarded to this entry,
-/// or -1 for a root, which counted the messages handed to it itself. The
+/// expected is the number of counted messages the parent sent to this entry,
+/// or -1 for a root, which counted the multicasts handed to it itself. The
 /// entry, and the chain of older roots behind it on this PE, are freed once
 /// that many have arrived (tryFree).
 void CkMulticastMgr::freeup(CkSectionInfo cookie, int expected)
@@ -658,13 +651,13 @@ void CkMulticastMgr::freeup(CkSectionInfo cookie, int expected)
   }
 }
 
-/// Free an old entry when nothing more will arrive for it: multicasts,
-/// teardown and updateRedNo in flight inside the old tree are not ordered
-/// with respect to freeup, so the count, not the freeup message, decides. The children get
-/// their counts only now, when this entry's forwarding is complete.
+/// Free an old entry when nothing more will arrive for it: its tree is built
+/// (a retired root may still await setup and its children's recvCookie), and
+/// the count, not the order of freeup, covers the counted messages in flight.
+/// The children get their counts only now, when this entry's sends are done.
 void CkMulticastMgr::tryFree(mCastEntry *sect)
 {
-  if (sect->received < sect->expected) return;
+  if (!sect->built || sect->received < sect->expected) return;
   CkAssert(sect->received == sect->expected);
   CProxy_CkMulticastMgr mp(thisgroup);
   for (int i=0; i<sect->children.size(); i++)
@@ -816,13 +809,11 @@ void CkMulticastMgr::childrenReady(mCastEntry *entry)
         /// Retired while the tree was still being built: retire found no
         /// children to tear down, so tear them down now. The entry stays
         /// obsolete; the messages released below still go down this tree.
-        for (size_t i=0; i<entry->children.size(); i++) {
-            mCastGrp[entry->children[i].get_pe()].teardown(entry->children[i]);
-            entry->sentToChild[i]++;
-        }
+        obsoleteTree(entry);
     }
     else
         entry->setReady();
+    entry->built = 1;
 
     DEBUGF(("[%d] childrenReady entry %p groupsection?: %d,  Arrayelems: %zu, GroupElems: %zu, redNo: %d\n", CkMyPe(), entry, entry->isGrpSec(), entry->allElem.size(), entry->allGrpElem.size(), entry->red.redNo));
 
@@ -848,6 +839,8 @@ void CkMulticastMgr::childrenReady(mCastEntry *entry)
     }
     // release reduction msgs
     releaseFutureReduceMsgs(entry);
+    // A root retired before its tree was built may already have its freeup
+    if (entry->freeRequested) tryFree(entry);  // last: may free entry
 }
 
 
@@ -898,11 +891,10 @@ void CkMulticastMgr::resetCookie(CkSectionInfo s)
   mCastEntry *newCookie = (mCastEntry*)s.get_val();
   mCastEntry *oldCookie = newCookie->oldc;
 
-  // get rid of old one: a direct call, so the teardown is done before any
-  // freeup for the old root can be sent (freeup is not ordered with messages)
+  // get rid of old one: a direct call, so it is torn down before any freeup
+  // for it can be sent
   DEBUGF(("reset: oldc: %p\n", oldCookie));
-  int mype = CkMyPe();
-  teardown(CkSectionInfo(mype, oldCookie, 0, oldCookie->getAid()));
+  obsoleteTree(oldCookie);
 
   // build a new one
   initCookie(s);
@@ -1713,10 +1705,7 @@ void CkMulticastMgr::recvRedMsg(CkReductionMsg *msg)
             /// old tree) and would hold the next reduction as a future one.
             if (redInfo.mixed) {
                 redInfo.mixed = 0;
-                for (size_t c=0; c<entry->children.size(); c++) {
-                    mCastGrp[entry->children[c].get_pe()].updateRedNo((mCastEntry *)entry->children[c].get_val(), redInfo.redNo);
-                    entry->sentToChild[c]++;
-                }
+                sendRedNoToChildren(entry, redInfo.redNo);
             }
             /// Now that, the current redn is done, release any pending msgs from future redns
             releaseFutureReduceMsgs(entry);
@@ -1769,18 +1758,23 @@ void CkMulticastMgr::releaseBufferedReduceMsgs(mCastEntryPtr entry)
 
 
 
+/// Send red to every child entry, counted (see obsoleteTree).
+void CkMulticastMgr::sendRedNoToChildren(mCastEntry *entry, int red)
+{
+  CProxy_CkMulticastMgr mp(thisgroup);
+  for (size_t i=0; i<entry->children.size(); i++) {
+    mp[entry->children[i].get_pe()].updateRedNo((mCastEntry *)entry->children[i].get_val(), red);
+    entry->sentToChild[i]++;
+  }
+}
+
 void CkMulticastMgr::updateRedNo(mCastEntryPtr entry, int red)
 {
   DEBUGF(("[%d] updateRedNo entry:%p to %d\n", CkMyPe(), entry, red));
   if (entry->red.redNo < red)
     entry->red.redNo = red;
 
-  CProxy_CkMulticastMgr mp(thisgroup);
-  for (int i=0; i<entry->children.size(); i++) {
-    mp[entry->children[i].get_pe()].updateRedNo((mCastEntry *)entry->children[i].get_val(), red);
-    entry->sentToChild[i]++;
-  }
-
+  sendRedNoToChildren(entry, red);
   releaseFutureReduceMsgs(entry);
   // Sent only to a child, by its parent, which counted it; may free entry.
   delivered(entry);
