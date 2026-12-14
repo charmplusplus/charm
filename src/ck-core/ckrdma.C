@@ -2231,7 +2231,6 @@ struct PostMsg {
   CkLocRec *rec;      // the record whose migration the transfer holds, or null
   PostObj *po;        // obj's entry in PostPe::objs
   size_t slot;        // this message's index in po->msgs
-  double deferredSince = -1, warned = -1;  // postPoll: since when rec's migration waits for it
 };
 
 // An object's tracked messages, so that its own are found without a scan. It
@@ -2402,10 +2401,29 @@ static void postTransferStarts(NcpyEmInfo *info) {
   CkLocRec *rec = m.obj->getCkLocRec();
   if (rec == nullptr) return;
   m.rec = rec;
-  rec->noteMigrationHold();
+  rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);
   P.held++;
   P.counts.holds++;
-  startPoll();  // reports a migration that waits for it too long
+}
+
+int CkPostHoldEntries(const CkLocRec *rec, char *b, size_t n) {
+  std::vector<int> eps;
+  if (postInitialized())
+    for (const auto &kv : ppe().msgs)
+      if (kv.second.rec == rec) {
+        const int ep = kv.first->getEpIdx();
+        if (std::find(eps.begin(), eps.end(), ep) == eps.end()) eps.push_back(ep);
+      }
+  int len = 0;
+  b[0] = '\0';
+  for (int ep : eps) {
+    const char *name = _entryTable[ep]->name;  // without the parameters
+    const char *paren = strchr(name, '(');
+    if (len < (int)n)
+      len += snprintf(b + len, n - len, "%s%s::%.*s", len ? ", " : "", _chareTable[_entryTable[ep]->chareIdx]->name,
+                      paren != nullptr ? (int)(paren - name) : (int)strlen(name), name);
+  }
+  return (int)eps.size();
 }
 
 static void enqueuePostCompletion(int destPe, void *env) {
@@ -2724,31 +2742,10 @@ void postPoll(void *, double) {
                "since posting, post again in ckJustMigrated\n",
                CkMyPe(), b, now - w.since, kv.first);
     }
-  // a migration that has waited too long for a transfer in flight (the hold's
-  // fallback must warn when it persists)
-  if (P.held > 0)
-    for (auto &kv : P.msgs) {
-      PostMsg &m = kv.second;
-      if (m.rec == nullptr) continue;
-      if (m.rec->pendingMigrateTo == -1 && !m.rec->resumePosted) {
-        m.deferredSince = -1;
-        continue;
-      }
-      if (m.deferredSince < 0) m.deferredSince = now;
-      if (now - m.deferredSince < P.warnSeconds || (m.warned > 0 && now - m.warned < kWaitEvery)) continue;
-      m.warned = now;
-      printed = true;
-      P.counts.holdWarnings++;
-      const char *ep = _entryTable[kv.first->getEpIdx()]->name;
-      const char *paren = strchr(ep, '(');
-      CkPrintf("[%d] Warning: the migration of %s has waited %.0f s for the transfer of a zero-copy post message "
-               "(entry method %.*s) to it. The element migrates after the message's regular entry method; pause "
-               "zero-copy messages to an element before its AtSync() or migrateMe\n",
-               CkMyPe(), postDescribe(m.obj, b, sizeof(b), kv.first), now - m.deferredSince,
-               paren != nullptr ? (int)(paren - ep) : (int)strlen(ep), ep);
-    }
+  // a migration that waits for a transfer in flight is reported by the
+  // location manager's warning (CkLocRec::deferMigration, CkPostHoldEntries)
   if (printed) fflush(stdout);  // the warnings outlast an abort that may follow
-  P.pollOn = !CkpvAccess(ncpyPostedReqMap).empty() || P.held > 0;
+  P.pollOn = !CkpvAccess(ncpyPostedReqMap).empty();
   if (P.pollOn) CcdCallFnAfter(postPoll, nullptr, std::min(1000.0, 500.0 * P.warnSeconds));
 }
 

@@ -1410,7 +1410,8 @@ static inline void _processDeleteVidMsg(CkCoreState *ck,envelope *env)
  scheduled again.
 
  If the group was destroyed on this PE (entry ready, object NULL), the message
- is freed, counted as processed, and NULL is returned; this includes any message
+ is freed, counted as processed (for a reduction manager's message, also as
+ handled: CkReductionNoteDropped), and NULL is returned; this includes any message
  whose group dependency was destroyed. So every message passed in must have
  been counted with _qd->create(). A zero-copy receive message is counted but
  not freed, as in delivery to a nokeep entry; this includes one for an entry
@@ -1428,6 +1429,7 @@ static inline IrrGroup *_lookupGroupAndBufferIfNotThere(CkCoreState *ck, envelop
 	CmiImmediateUnlock(CkpvAccess(_groupTableImmLock));
 	if (destroyed) {
 		ck->process(); // matches the count made when the message was sent
+		CkReductionNoteDropped(env->getEpIdx());  // and the reduction manager's count
 		if (!_isZcRecvMsg(env))
 			CmiFree(env);
 	}

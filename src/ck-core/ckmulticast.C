@@ -1372,6 +1372,7 @@ void CkMulticastMgr::contribute(int dataSize,void *data,CkReduction::reducerType
     msg->userFlag           = userFlag;
 
 
+    CkpvAccess(_ckReductionCounts).sectionContributed++;
     mCastGrp[mpe].recvRedMsg(msg);
 
     data = (void*)(((char*)data) + fSize);
@@ -1487,6 +1488,8 @@ void CkMulticastMgr::reduceFragment (int index, CkSectionInfo& id,
         DEBUGF(("[%d] ckmulticast: send %p to parent %d\n", CkMyPe(), entry->parentGrp.get_val(), entry->parentGrp.get_pe()));
         mCastGrp[entry->parentGrp.get_pe()].recvRedMsg(newmsg);
     } else {
+        // every contribution to this fragment has reached the root
+        CkpvAccess(_ckReductionCounts).sectionReduced += redInfo.gcount [index];
         newmsg->sid = id;
         // A reducer that builds a new message leaves its callback unset; the
         // cross-array reducer (XArraySectionReducer) reads it from here
