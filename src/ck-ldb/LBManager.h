@@ -91,6 +91,9 @@ class CkLBArgs
   // GreedyRefineCentralLB: while a migratable object is on an unavailable PE,
   // only move the objects off the unavailable PEs (+LBEvacuateOnly).
   bool _lb_evacuateOnly;
+  // Steps at which a rescale request may be postponed before it is refused
+  // (+rescale_max_postponements).
+  int _lb_rescaleMaxPostponements;
 
  public:
   CkLBArgs()
@@ -122,7 +125,9 @@ class CkLBArgs
     _lb_percentMovesAllowed = 100;
     _lb_greedyRefineTolerance = 1.1;  // 10% over greedy; <=0 searches instead
     _lb_evacuateOnly = false;
+    _lb_rescaleMaxPostponements = 10;
   }
+  inline int& rescaleMaxPostponements() { return _lb_rescaleMaxPostponements; }
   inline char*& treeLBFile() { return _lb_treeLBFile; }
   inline double& lbperiod() { return _autoLbPeriod; }
   inline int& debug() { return _lb_debug; }
@@ -350,26 +355,26 @@ class LBManager : public CBase_LBManager
   bool step_sync_resume = false;
   int sync_resume_steps = 0;
 
-  // Rescale requests. Every PE: the newest request announced (RescaleArmed)
-  // and not finished since, the newest finished one, the current step's.
+  // Rescale requests. Every PE: the newest request announced
+  // (RescaleAnnounced) and not finished since, the newest finished one, the
+  // current step's.
   int rescale_armed = 0;
   int rescale_finished = 0;
   int step_rescale = 0;
   // PE 0: the request waiting for a step (pending) and the one whose rescale
-  // point is ordered (inPoint), and the announcement being acknowledged.
+  // point is ordered (inPoint).
   struct RescaleRequest {
     int seq = 0;  // 0: none
     CkCallback reply;
-    bool ready = false;  // every PE acknowledged the announcement, nothing refused
+    int targetNumPes = 0;
+    std::vector<char> keep;  // empty: every PE stays
     int postponements = 0;
   };
   RescaleRequest rescale_pending, rescale_in_point;
   int rescale_next_seq = 1;
-  int rescale_ack_seq = 0;  // the announcement whose acknowledgements are counted
-  int rescale_acks = 0;
-  int rescale_ack_counts[3] = {0, 0, 0};
-  void rescaleAnnounce(int seq);
-  void rescaleReply(const CkCallback& cb, int outcome, int seq, int step, const char* fmt, ...);
+  const char* rescaleRefusal(const RescaleRequest& r, const int* counts, const char* when,
+                             char* buf, size_t n);
+  int rescalePostpone(int step, const char* cause, const char* remedy);
 
  public:
   int chare_count;
@@ -408,26 +413,42 @@ class LBManager : public CBase_LBManager
   // "The request and the load balancing step"). PE 0 keeps the request; every
   // PE keeps the number of the newest request announced to it.
   int rescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply);
-  void RescaleArmed(int seq);                                   // entry, every PE
-  void RescaleArmedAck(int seq, int regions, int channels, int handles);  // entry, PE 0
-  void RescaleFinished(int seq);                                // entry, every PE
+  void RescaleAnnounced(int seq);  // entry, every PE
+  void rescaleFinished(int seq);
   int rescaleArmed() const { return rescale_armed; }
   // PE 0: the request a step whose statistics are built now carries, or 0.
-  int rescaleSeqForStep() const;
+  int rescaleSeqForStep() const { return rescale_pending.seq; }
   // The request the current step carries (from its decision), until this PE's
-  // ResumeClients.
-  void setStepRescale(int seq);
+  // ResumeClients. The step is resumed on every PE together.
+  void setStepRescale(int seq)
+  {
+    step_rescale = seq;
+    step_sync_resume = true;
+  }
   int stepRescale() const { return step_rescale; }
-  // PE 0, at the end of a step that carries seq, with the job-wide counts of
-  // rescaleCounts: true to order the rescale point; otherwise *finished is the
+  // The values every PE contributes at the end of a step that carries a
+  // request (CentralLB::RescaleStepDone), summed over the PEs.
+  enum RescaleStepValue
+  {
+    kRescaleRegions,     // _ckRescaleRefusedState: refused
+    kRescaleChannels,
+    kRescaleHandles,
+    kRescaleAsync,       // +LBAsync or CkLBSetAsync on the PE: refused
+    kRescalePeriod,      // +LBPeriod or SetLBPeriod on the PE: refused
+    kRescaleRounds,      // open reduction rounds, the balancer's own left out: postponed
+    kRescaleSections,    // open section contributions: postponed
+    kRescaleHolds,       // held migration records: postponed
+    kRescaleArrivals,    // moves of elements that joined with AtSync(0) not arrived: postponed
+    kRescaleValues
+  };
+  static void rescaleStepValues(int* values, const IrrGroup* balancer, int pendingArrivals);
+  // PE 0, at the end of a step that carries seq, with the values summed over
+  // the PEs: true to order the rescale point; otherwise *finished is the
   // request to disarm on every PE (0 for none).
-  bool rescaleAtStep(int seq, const int* counts, int step, int* finished);
+  bool rescaleAtStep(int seq, const int* values, int step, int* finished);
   // PE 0: the rescale point ordered by rescaleAtStep was carried out or
   // postponed. Returns the request to disarm on every PE (0 for none).
   int rescalePointDone(int outcome, int step);
-  // This PE's live state that a rescale is refused with: regions, counters
-  // and targets; device channels; Converse persistent channel ends.
-  static void rescaleCounts(int* counts);
 
   // In-memory checkpoint recovery flushes every group on every PE, and a
   // restarted PE's LBManager starts at epoch 0. The survivors start there too:

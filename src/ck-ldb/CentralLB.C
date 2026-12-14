@@ -654,7 +654,10 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
     const int msg_n_objs = m->objData.size();
     DEBUGF(("Stats msg received, %d %d %d %p step %d\n", pe,stats_msg_count,msg_n_objs,m,step()));
 	
-    if (pe == 0) statsAvailVector = m->avail_vector;
+    if (pe == 0) {
+      statsAvailVector = m->avail_vector;
+      statsRescaleSeq = m->rescale_seq;
+    }
 
     if (statsMsgsList[pe] != 0) {
       CkPrintf("*** Unexpected CLBStatsMsg in ReceiveStats from PE %d ***\n",
@@ -663,7 +666,6 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
       statsMsgsList[pe] = m;
       if (stats_msg_count == 0) statsSyncResume = false;
       statsSyncResume |= m->sync_resume;
-      if (pe == 0) statsRescaleSeq = m->rescale_seq;
 #if USE_REDUCTION
       depositData(m);
 #else
@@ -1548,12 +1550,16 @@ void CentralLB::MigrationDoneImpl (int balancing)
 
   LoadbalanceDone(balancing);        // callback
   if (lbmgr->stepRescale() != 0) {
-    // Every PE's arrivals are in before PE 0 orders the rescale point.
+    // PE 0 orders the rescale point once every PE's barrier arrivals are in;
+    // the moves of elements that joined with AtSync(0) are counted instead.
     lbmgr->takeSyncResume(balancing);
     rescaleBalancing = balancing;
-    int counts[3];
-    LBManager::rescaleCounts(counts);
-    contribute(sizeof(counts), counts, CkReduction::sum_int,
+    int values[LBManager::kRescaleValues];
+    const int pendingArrivals = future_migrates_expected > future_migrates_completed
+                                    ? future_migrates_expected - future_migrates_completed
+                                    : 0;
+    LBManager::rescaleStepValues(values, this, pendingArrivals);
+    contribute(sizeof(values), values, CkReduction::sum_int,
                CkCallback(CkReductionTarget(CentralLB, RescaleStepDone), thisProxy[0]));
   }
   // if sync resume invoke a barrier
@@ -1579,13 +1585,14 @@ void CentralLB::ResumeClients()
 }
 
 // PE 0: every PE has finished the step that carries a rescale request.
-void CentralLB::RescaleStepDone(int *counts, int n)
+void CentralLB::RescaleStepDone(int *values, int n)
 {
 #if CMK_LBDB_ON
-  CkAssert(n == 3);
+  CkAssert(n == LBManager::kRescaleValues);
   int finished = 0;
-  if (lbmgr->rescaleAtStep(lbmgr->stepRescale(), counts, step() - 1, &finished))
-    CkRescaleOrderPoint(CkCallback(CkIndex_CentralLB::RescalePointDone(nullptr), thisProxy[0]));
+  if (lbmgr->rescaleAtStep(lbmgr->stepRescale(), values, step() - 1, &finished))
+    _ckRescaleOrderRequestPoint(
+        CkCallback(CkIndex_CentralLB::RescalePointDone(nullptr), thisProxy[0]));
   else
     thisProxy.ResumeAfterRescale(rescaleBalancing, finished);
 #endif
@@ -1606,7 +1613,7 @@ void CentralLB::RescalePointDone(CkDataMsg *m)
 void CentralLB::ResumeAfterRescale(int balancing, int finishedSeq)
 {
 #if CMK_LBDB_ON
-  if (finishedSeq != 0) lbmgr->RescaleFinished(finishedSeq);
+  if (finishedSeq != 0) lbmgr->rescaleFinished(finishedSeq);
   ResumeClients(balancing);
 #endif
 }
@@ -2174,7 +2181,7 @@ void CLBStatsMsg::pup(PUP::er &p) {
 
   p|avail_vector;
   p|sync_resume;
-  p|rescale_seq;
+  if (from_pe == 0) p|rescale_seq;
 }
 
 // CkMarshalledCLBStatsMessage is used in the marshalled parameter in

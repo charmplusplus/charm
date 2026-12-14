@@ -120,7 +120,7 @@ public:
   // A step that carries a rescale request: PE 0 orders the rescale point once
   // every PE has finished the step's migrations, and resumes the clients after
   // its outcome (doc/internals/rescale.md).
-  void RescaleStepDone(int *counts, int n);
+  void RescaleStepDone(int *values, int n);
   void RescalePointDone(CkDataMsg *m);
   void ResumeAfterRescale(int balancing, int finishedSeq);
 

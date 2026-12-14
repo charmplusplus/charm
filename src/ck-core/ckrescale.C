@@ -6,6 +6,7 @@
 #include "ckrescale.h"
 #include "ckcallback-ccs.h"
 #include "ckcheckpoint.h"
+#include "persistent.h"
 
 // init.C
 bool _ckExitStarted();
@@ -13,6 +14,9 @@ bool _ckInitDone();
 bool _ckInCkExit();
 void _ckReleaseHeldExit();
 extern bool _ckRescalable;
+#if CMK_GPU
+int CkDeviceChannelCount();
+#endif
 
 int _ckRescalePointHandlerIdx;
 
@@ -24,13 +28,16 @@ struct RescalePointMsg {
   char header[CmiMsgHeaderSizeBytes];
 };
 
-// PE 0: a rescale point is ordered, and the callback for its outcome.
+// PE 0: a rescale point is ordered, whether a rescale request ordered it
+// (_ckRescaleOrderRequestPoint), and the callback for its outcome.
 bool g_ordered = false;
+bool g_forRequest = false;
 CkCallback g_done;
 
 // PE 0: the rescale point was carried out or postponed.
 void finishOrder(int outcome) {
   g_ordered = false;
+  g_forRequest = false;
   _ckReleaseHeldExit();
   CkCallback done = g_done;
   g_done = CkCallback(CkCallback::ignore);
@@ -41,10 +48,11 @@ void finishOrder(int outcome) {
 // "Charm++'s check at the rescale point".
 const int kCheckKinds[] = {CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_PAIR,
                            CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_OPEN,
-                           CMI_RESCALE_POINT_PAIR};
+                           CMI_RESCALE_POINT_PAIR, CMI_RESCALE_POINT_OPEN};
 const char *const kCheckNames[] = {"reduction rounds", "reduction messages",
                                    "section contributions", "migration holds",
-                                   "migrations and post messages"};
+                                   "migrations and post messages",
+                                   "regions and channels"};
 const int kCheckEntries = sizeof(kCheckKinds) / sizeof(kCheckKinds[0]);
 
 // Fills this process's values, in the order of kCheckKinds. Reads only.
@@ -59,6 +67,19 @@ void pointCheck(long *v) {
   v[4] = CkMigrationHeldRecords();
   v[5] = (long)started;
   v[6] = (long)finished;
+  // One entry for the three (reconverse takes at most 8 values).
+  int refused[3];
+  _ckRescaleRefusedState(refused);
+  v[7] = refused[0] + refused[1] + refused[2];
+}
+
+void orderPoint(const CkCallback &done, bool forRequest) {
+  g_ordered = true;
+  g_forRequest = forRequest;
+  g_done = done;
+  RescalePointMsg *m = (RescalePointMsg *)CmiAlloc(sizeof(RescalePointMsg));
+  CmiSetHandler(m, _ckRescalePointHandlerIdx);
+  CmiSyncBroadcastAllAndFree(sizeof(RescalePointMsg), (char *)m);
 }
 
 } // namespace
@@ -71,6 +92,20 @@ void _ckRescaleInit() {
 bool CkRescalable() { return CmiRescaleRefusal() == nullptr; }
 
 bool _ckRescalePointOrdered() { return g_ordered; }
+
+void _ckRescaleRefusedState(int *counts) {
+  counts[0] = CkPersistentLiveCount();
+#if CMK_GPU
+  counts[1] = CkDeviceChannelCount();
+#else
+  counts[1] = 0;
+#endif
+  counts[2] = CmiPersistentHandleCount();
+}
+
+void _ckRescaleOrderRequestPoint(const CkCallback &done) {
+  orderPoint(done, true);
+}
 
 void CkRescaleOrderPoint(const CkCallback &done) {
   const char *why = CmiRescaleRefusal();
@@ -89,15 +124,17 @@ void CkRescaleOrderPoint(const CkCallback &done) {
             "(for example in a mainchare constructor): order the rescale "
             "point from an entry method after startup, for example a "
             "quiescence detection callback (CkStartQD)\n");
+  if (g_ordered && g_forRequest) {
+    // The program's point waits for the request's: postponed.
+    const int outcome = CK_RESCALE_POSTPONED;
+    done.send(CkDataMsg::buildNew(sizeof(int), &outcome));
+    return;
+  }
   if (g_ordered)
     CkAbort("CkRescaleOrderPoint: a rescale point is already ordered: order "
             "the next one after the done callback of this one has run\n");
   if (_ckExitStarted()) return;
-  g_ordered = true;
-  g_done = done;
-  RescalePointMsg *m = (RescalePointMsg *)CmiAlloc(sizeof(RescalePointMsg));
-  CmiSetHandler(m, _ckRescalePointHandlerIdx);
-  CmiSyncBroadcastAllAndFree(sizeof(RescalePointMsg), (char *)m);
+  orderPoint(done, false);
 }
 
 // On every PE. The message is freed before ConverseCleanup, which does not
