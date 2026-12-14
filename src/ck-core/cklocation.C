@@ -5863,12 +5863,8 @@ void CkLocMgr::admitArrivalsLoop()
 /// Post variant: supply the device buffer the payload should land in. The
 /// transport writes into it and then runs the delivery variant below.
 ///
-/// The buffer is recorded here under the element's id rather than recovered
-/// from the delivery variant's `data` argument: for a non-SDAG entry method
-/// the generated dispatch passes the posted pointer only on the zerocopy leg,
-/// and the delivery leg -- the one that runs once the transfer has landed --
-/// sees a null. Keying off the id is also what an application would do, since
-/// it is the one that knows where it posted.
+/// The buffer is recorded here under the element's id; the delivery variant
+/// also receives it as its `data` argument.
 void CkLocMgr::immigrateGPU(CmiUInt8& id, int& size, char*& data,
                             CkDeviceBufferPost* post)
 {
