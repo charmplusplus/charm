@@ -174,7 +174,9 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | rescale request x the program's own `CkRescaleOrderPoint` | rule-warned P21 | a request's step that meets a program's point in progress is postponed (counted toward K); a program's order during a request's point gets `CK_RESCALE_POSTPONED` at once; manual | none: no deterministic order | no |
 | rescale request x exit started | refused P22 | `rescaleRefusal`, at the request and at the step | none: no deterministic order of the exit and the request | no |
 | rescale request before startup, or off PE 0 | rule-checked P23 | aborts in `CkRescaleRequest` (`LBManager.C`) | `rescale`: lbrescale `-requestinmain` (1, 2 processes), `-requestoffpe0` | shrinkexpand |
-| rescale request pending x disk ckpt | not cons., unchecked P24 | the request is not saved; a restarted run has none and requests again (manual). Issue: none yet (#4491, open question 2) | none | no |
+| rescale request that names PE 0 as leaving | refused P25 | `rescaleRefusal`, at the request: PE 0 stays in every rescale | `rescale`: lbrescale `-refuse -keep0` | shrinkexpand |
+| rescale request that is not the no-op (another PE count, or a keep list that drops a PE) | refused P26 | `rescaleRefusal`, at the request: this version carries out the no-op rescale only | `rescale`: lbrescale `-refuse -target 2`, `-refuse -keeplast` (2 processes), `-supersederefused` | shrinkexpand |
+| rescale request pending x disk ckpt | not cons., unchecked P24 | the request is not saved; a restarted run has none and requests again (manual). Issue #4493 | none | no |
 
 Left out on purpose: balancing through an application's own object manager (NAMD; former row "LB by object manager", M46-M48). It is NAMD's own older abstraction, and charm needs no tests for it (Kale, 2026-12-11).
 
@@ -185,7 +187,7 @@ Left out on purpose: balancing through an application's own object manager (NAMD
 | Post API rules ("PR B": a pending get is a migration hold) | not opened; issue #4382 | M5, M44, M17, M25 to supported; M45 to rule-checked; P7 to supported; new: post x mem ckpt refused (P10), post in `ckAboutToMigrate` rule-checked (P11), partly posted message at a migration rule-warned (P12) |
 | Rescale requests from a CCS client (step C2a-4) | none yet | P21 and P23 for a request the program did not make |
 | `migrateMe` deferred from the start of a request's step to its rescale point (step C2a-5) | none yet | M58 |
-| Rescale that changes the PEs (turn 1, C2b on) | none yet | every cell of the rescale row and column again, for a rescale that moves elements; GPU pup (M36); demand creation is to work with rescale |
+| Rescale that changes the PEs (turn 1, C2b on) | none yet | every cell of the rescale row and column again, for a rescale that moves elements; P26 to supported; GPU pup (M36); demand creation is to work with rescale |
 | MetaLB insertion contract ("PR 2") | none yet | M50 to refused: demand creation, and an insert not made by an element |
 | Broadcast post to elements that migrate in | charm#4402 (paused) | M52; with Kale's restriction R1 (no migration while a post or get is pending), M45 and M52 to rule-checked |
 | Device regions | reconverse#378 merged; charm side not opened | P1 |

@@ -414,7 +414,7 @@ public:
       return;
     }
     if (expectRefusedSeq != 0 && r.seq == expectRefusedSeq) {
-      if (r.outcome != CK_RESCALE_REFUSED || r.step != -1 || !strstr(r.text, "asks for"))
+      if (r.outcome != CK_RESCALE_REFUSED || r.step != -1 || !strstr(r.text, "[combo P26]"))
         CkAbort("lbrescale: request %d: outcome %s, expected refused at the request\n", r.seq,
                 outcomeName(r.outcome));
       refusedAtRequest++;

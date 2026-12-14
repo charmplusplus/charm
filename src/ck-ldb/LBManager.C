@@ -1654,15 +1654,15 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
     return buf;
   }
   if (_ckExitStarted())
-    return "the exit has started on PE 0: request a rescale before CkExit";
+    return "the exit has started on PE 0 [combo P22]: request a rescale before CkExit";
   if (!req.keep.empty() && req.keep[0] == 0)
-    return "the request names PE 0 as leaving: PE 0 stays in every rescale; keep it";
+    return "the request names PE 0 as leaving [combo P25]: PE 0 stays in every rescale; keep it";
   int kept = 0;
   for (int pe = 0; pe < CkNumPes(); pe++) kept += req.keep.empty() || req.keep[pe] != 0;
   if (req.targetNumPes != CkNumPes() || kept != CkNumPes())
   {
     snprintf(buf, n, "the request asks for %d PEs and keeps %d of the %d: this version carries "
-             "out the no-op rescale only (%d PEs, every PE kept)",
+             "out the no-op rescale only (%d PEs, every PE kept) [combo P26]",
              req.targetNumPes, kept, CkNumPes(), CkNumPes());
     return buf;
   }
@@ -1851,11 +1851,12 @@ int LBManager::rescalePointDone(int outcome, int step)
 int CkRescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply)
 {
   if (CkMyPe() != 0)
-    CkAbort("CkRescaleRequest: called on PE %d: a rescale is requested on PE 0 only; call it "
-            "from an entry method that runs on PE 0\n", CkMyPe());
+    CkAbort("CkRescaleRequest: called on PE %d [combo P23]: a rescale is requested on PE 0 "
+            "only; call it from an entry method that runs on PE 0\n", CkMyPe());
   if (!_ckInitDone() || LBManager::Object() == nullptr)
     CkAbort("CkRescaleRequest: called before Charm++ startup finished (for example in a "
-            "mainchare constructor): request the rescale from an entry method after startup\n");
+            "mainchare constructor) [combo P23]: request the rescale from an entry method "
+            "after startup\n");
   return LBManager::Object()->rescaleRequest(targetNumPes, keep, reply);
 }
 

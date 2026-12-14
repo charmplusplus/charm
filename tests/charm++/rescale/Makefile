@@ -178,8 +178,8 @@ LB_POSTPONED = Charm++> Warning: rescale request 1 postponed at LB step [0-9]* (
 LB_KBOUND = $(LB_REFUSED)postponed at 3 load balancing steps (+rescale_max_postponements 3)
 LB_INLINE = lbrescale: request 2 made inside the reply to request 1
 LB_ASYNC = Warning: rescale request 1 postponed at LB step 0 (1 of 10): [0-9]* elements that joined with AtSync(0)
-LB_NOT_STARTUP = CkRescaleRequest: called before Charm++ startup finished
-LB_OFF_PE0 = CkRescaleRequest: called on PE 1
+LB_NOT_STARTUP = CkRescaleRequest: called before Charm++ startup finished.*\[combo P23\]
+LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
 test: rescale lbrescale
@@ -204,8 +204,8 @@ test: rescale lbrescale
 	$(call lbpasses,1,$(LB) -refuse +LBPeriod 100,$(LB_REFUSED).*+LBPeriod 100.*\[combo M37\])
 	$(call lbpasses,1,+rescalable -refuse +balancer TreeLB,$(LB_REFUSED).*load balancer TreeLB.*\[combo M55\]; use one.*+balancer GreedyRefineCentralLB)
 	$(call lbpasses,1,+rescalable -refuse,$(LB_REFUSED).*needs a load balancer.*\[combo M55\])
-	$(call lbpasses,1,$(LB) -refuse -target 2,$(LB_REFUSED)the request asks for 2 PEs)
-	$(call lbpasses,1,$(LB) -refuse -keep0,$(LB_REFUSED)the request names PE 0 as leaving)
+	$(call lbpasses,1,$(LB) -refuse -target 2,$(LB_REFUSED)the request asks for 2 PEs.*\[combo P26\])
+	$(call lbpasses,1,$(LB) -refuse -keep0,$(LB_REFUSED)the request names PE 0 as leaving \[combo P25\])
 	$(call lbpasses,1,$(LB) -refuseregion,$(LB_REFUSED)at step 0.* regions.*\[combo M30\],$(LB_PASSED))
 	$(call lbpasses,1,$(LB) -refusepersistent,$(LB_REFUSED)at step 0.* Converse persistent.*\[combo M33\],$(LB_PASSED))
 	$(call lbpasses,1,+balancer GreedyRefineCentralLB -refuse,$(LB_REFUSED)this run cannot rescale.*start the program with +rescalable)
@@ -257,7 +257,7 @@ ifneq ($(RUN_PROCS),)
 	$(call lbpasses,2,$(LB) -refuseregion,$(LB_REFUSED)at step 0.* regions.*\[combo M30\],$(LB_PASSED))
 	$(call lbpasses,3,$(LB) -refusepersistent,$(LB_REFUSED)at step 0.* Converse persistent.*\[combo M33\],$(LB_PASSED))
 	$(call lbpasses,2,$(LB) -asyncelsewhere,$(LB_REFUSED).*CkLBSetAsync.*\[combo M23\],$(LB_PASSED))
-	$(call lbpasses,2,$(LB) -refuse -keeplast,$(LB_REFUSED)the request asks for 2 PEs and keeps 1 of the 2)
+	$(call lbpasses,2,$(LB) -refuse -keeplast,$(LB_REFUSED)the request asks for 2 PEs and keeps 1 of the 2.*\[combo P26\])
 	$(call lbaborts,2,$(LB) -requestinmain,$(LB_NOT_STARTUP))
 	$(call lbaborts,2,$(LB) -requestoffpe0,$(LB_OFF_PE0))
 	$(call passes,2,-withhold,$(POSTPONED),$(WARN_ROUNDS))
