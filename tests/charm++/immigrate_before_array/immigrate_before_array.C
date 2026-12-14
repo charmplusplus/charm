@@ -21,8 +21,11 @@
 // wait for the array, which arrives once PE 1's spin ends. Each element
 // contributes from ckJustMigrated and reports whether
 // EarlyMap::populateInitial had already run for its array on T: it must not
-// have, which shows the element arrived inside the array's constructor. Main
-// calls doneInserting once every element has arrived.
+// have, which shows the element arrived inside the array's constructor. The
+// array uses dynamic insertion (setStaticInsertion(false); with one initial
+// element it would otherwise be static, and every branch would end insertion
+// at the end of its constructor), so its reduction waits until Main calls
+// doneInserting once every element has arrived.
 //
 // Each round's array also has one initial element, index 0, which
 // populateInitial creates on T after the K arrivals; it contributes from its
@@ -155,6 +158,7 @@ public:
   void spinning()
   {
     CkArrayOptions opts(1);  // the initial element, on the target
+    opts.setStaticInsertion(false);
     opts.bindTo(base);
     opts.addListener(new Arrivals());
     arr = CProxy_Elem::ckNew(-1, opts);
