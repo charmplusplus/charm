@@ -40,6 +40,11 @@ test: section_migrate
 	$(call run, ./section_migrate +p4 -unbounded -lb +balancer RotateLB +LBCommOn)
 	$(call run, ./section_migrate +p4 -unbounded -early -lb +balancer RotateLB +LBCommOn)
 	$(call run, ./section_migrate +p4 -unbounded -lb -auto -inflight -every +balancer RotateLB +LBCommOn +randomized_msgq +randomized_seed 11)
+	$(call run, ./section_migrate +p4 -copy)
+	$(call run, ./section_migrate +p4 -copy -stillroot -inflight +randomized_msgq +randomized_seed 4)
+	$(call run, ./section_migrate +p4 -copy -double +randomized_msgq +randomized_seed 2)
+	$(call run, ./section_migrate +p4 -copy -inflight -root -auto +randomized_msgq +randomized_seed 3)
+	$(call run, ./section_migrate +p4 -copy -double -lb -inflight -every +balancer RotateLB +randomized_msgq +randomized_seed 794)
 
 test-known-failures: section_migrate
 

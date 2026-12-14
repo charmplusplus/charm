@@ -15,8 +15,10 @@
 //   - after both results arrive, every element migrates, by migrateMe
 //     (default) or by AtSync load balancing (-lb, run with +balancer
 //     RotateLB), and the next round starts once the migration is complete.
-// When element 0 unpacks on its new PE it calls resetSection and sets the
-// reduction client again, as the manual describes.
+// The section's root stays on the PE where element 0 built the section; from
+// its other PEs element 0's multicasts go through that PE. When element 0
+// unpacks on a new PE it calls resetSection, which does nothing now, and sets
+// the reduction client again, which reaches the root's PE by a message.
 //
 // By default the section is delegated by hand to a CkMulticastMgr made by main
 // (the manual's "manual delegation"); -auto uses the array's own manager,
@@ -34,6 +36,15 @@
 // multicasts the next round from inside the reduction, so after a move the
 // root rebuilds its tree before recvRedMsg advances the reduction number.
 //
+// With -copy, element 0 hands a copy of the section proxy to a group branch
+// on every PE before the first round, and in every round each branch
+// multicasts copyWork(round) through its copy while the tree is rebuilt and
+// element 0 moves. One copy is on the PE where the section was created, the
+// others are not. In every round element 0 also hands each branch a fresh
+// copy, made on its current PE, and the branch multicasts through it once.
+// Each member checks that it gets every round's copyWork from every PE
+// exactly once through each kind of copy.
+//
 // Options:
 //   -lb        migrate by AtSync load balancing instead of migrateMe
 //   -inflight  odd rounds migrate in flight (see above)
@@ -46,6 +57,7 @@
 //   -every     with -inflight, every round migrates in flight
 //   -auto      use the array's automatic section delegation
 //   -inlineclient  C-function reduction client that multicasts the next round
+//   -copy      every PE also multicasts through copies of the section proxy
 //   -unbounded create an unbounded array (hashed object IDs) placed off PE 0
 //   -early     with -unbounded, build the section before inserting remote elements
 //   -r R       rounds (default 12)     -n N   elements (default 24)
@@ -72,8 +84,14 @@
 /*readonly*/ int autoDelegate;
 /*readonly*/ int numRounds;
 /*readonly*/ int inlineClient;
+/*readonly*/ int useCopies;
+/*readonly*/ CProxy_Copier copierProxy;
 
 static const double kWatchdogSecs = 20.0;
+
+// copyWork sources of a round: the round-0 copy and the fresh copy on each PE.
+static inline int numSources() { return 2 * CkNumPes(); }
+static inline int freshSource(int pe) { return CkNumPes() + pe; }
 
 static inline bool isMember(int i) { return i % 3 != 2; }
 
@@ -86,7 +104,8 @@ static inline unsigned long long mix64(unsigned long long z) {
 
 struct WorkMsg : public CkMcastBaseMsg, public CMessage_WorkMsg {
   int round;
-  WorkMsg(int r) : round(r) {}
+  int src;  // copyWork: which copy of the proxy sent it (numSources)
+  WorkMsg(int r, int s = -1) : round(r), src(s) {}
 };
 
 static void watchdogFire(void*, double) { mainProxy.checkProgress(); }
@@ -168,6 +187,7 @@ public:
     autoDelegate = 0;
     numRounds = 12;
     inlineClient = 0;
+    useCopies = 0;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-lb")) useLB = 1;
       else if (!strcmp(m->argv[i], "-inflight")) inflight = true;
@@ -179,6 +199,7 @@ public:
       else if (!strcmp(m->argv[i], "-unbounded")) unbounded = true;
       else if (!strcmp(m->argv[i], "-early")) earlySection = true;
       else if (!strcmp(m->argv[i], "-inlineclient")) inlineClient = 1;
+      else if (!strcmp(m->argv[i], "-copy")) useCopies = 1;
       else if (!strcmp(m->argv[i], "-r") && i + 1 < m->argc) numRounds = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-n") && i + 1 < m->argc) numElems = atoi(m->argv[++i]);
       else CkAbort("section_migrate: unknown argument %s", m->argv[i]);
@@ -186,10 +207,12 @@ public:
     delete m;
     if (inlineClient && (!stillRoot || useLB || inflight))
       CkAbort("section_migrate: -inlineclient needs -stillroot, without -lb or -inflight");
+    if (useCopies && inlineClient)
+      CkAbort("section_migrate: -copy does not work with -inlineclient");
     for (int i = 0; i < numElems; i++)
       if (isMember(i)) memberCount++;
     CkPrintf("section_migrate: %d PEs, %d processes, %d elements (%d members), "
-             "%d rounds, %s%s%s%s, %s delegation%s%s%s\n", CkNumPes(), CkNumNodes(),
+             "%d rounds, %s%s%s%s, %s delegation%s%s%s%s\n", CkNumPes(), CkNumNodes(),
              numElems, memberCount, numRounds, useLB ? "AtSync LB" : "migrateMe",
              inflight ? (every ? ", in flight every round" : ", in flight in odd rounds") : "",
              rootInFlight ? " including the root" : stillRoot ? ", root stays" : "",
@@ -197,8 +220,10 @@ public:
              autoDelegate ? "automatic" : "manual",
              unbounded ? ", unbounded" : "",
              earlySection ? ", early section" : "",
-             inlineClient ? ", inline client" : "");
+             inlineClient ? ", inline client" : "",
+             useCopies ? ", proxy copies" : "");
     mainProxy = thisProxy;
+    if (useCopies) copierProxy = CProxy_Copier::ckNew();
     mcastGid = CProxy_CkMulticastMgr::ckNew(2);
     if (unbounded) {
       elemProxy = CProxy_Elem::ckNew(CkArrayOptions());
@@ -253,14 +278,19 @@ public:
   void startRound() {
     progress();
     if (round == numRounds) {
-      elemProxy.finish(numRounds);
+      // The copies' multicasts are not part of a round's reductions.
+      if (useCopies) CkStartQD(CkCallback(CkIndex_Main::finishAll(), thisProxy));
+      else finishAll();
       return;
     }
     redSeen = 0;
     migDone = false;
     elemProxy[0].send(round);
+    if (useCopies) copierProxy.send(round);
     if (inFlightRound()) triggerMigration(true);
   }
+
+  void finishAll() { elemProxy.finish(numRounds); }
 
   void redDone(CkReductionMsg* m) {
     progress();
@@ -325,6 +355,21 @@ static CkMulticastMgr* mcastMgr(const CkArrayID& aid) {
   return CProxy_CkMulticastMgr(g).ckLocalBranch();
 }
 
+// -copy: holds copies of the section proxy and multicasts through them.
+class Copier : public CBase_Copier {
+  CProxySection_Elem sec;    // taken before the first round
+  CProxySection_Elem fresh;  // taken in the current round
+
+public:
+  Copier() {}
+  void take(CProxySection_Elem s) { sec = s; }
+  void send(int r) { sec.copyWork(new WorkMsg(r, CkMyPe())); }
+  void takeFresh(int r, CProxySection_Elem s) {
+    fresh = s;
+    fresh.copyWork(new WorkMsg(r, freshSource(CkMyPe())));
+  }
+};
+
 class Elem : public CBase_Elem {
   CProxySection_Elem sec;       // element 0 only
   CProxySection_Elem emptySec;  // element 0 only
@@ -334,6 +379,7 @@ class Elem : public CBase_Elem {
   int worksReceived = 0;
   int hopsLeft = 0, hopRound = 0;
   int clientRound = 0, clientSeen = 0;  // -inlineclient, element 0 only
+  std::vector<int> copyGot;     // -copy: [round * numSources() + source], copyWork messages received
 
   int pickDest(int r, int h) {
     int P = CkNumPes();
@@ -350,7 +396,7 @@ public:
   void pup(PUP::er& p) {
     p | sec; p | emptySec; p | hasSection; p | cookie;
     p | nextRound; p | worksReceived; p | hopsLeft; p | hopRound;
-    p | clientRound; p | clientSeen;
+    p | clientRound; p | clientSeen; p | copyGot;
     if (p.isUnpacking() && hasSection) {
       if (autoDelegate) {
         sec.resetSection();
@@ -381,13 +427,19 @@ public:
       mg->setReductionClient(sec, newClient(this));
     }
     hasSection = true;
-    mainProxy.sectionReady();
+    if (useCopies) {
+      copierProxy.take(sec);
+      CkStartQD(CkCallback(CkIndex_Main::sectionReady(), mainProxy));
+    } else {
+      mainProxy.sectionReady();
+    }
   }
 
   void send(int r) {
     // Multicasting to a genuinely empty section with comm tracing active must be safe.
     emptySec.work(new WorkMsg(r));
     sec.work(new WorkMsg(r));
+    if (useCopies) copierProxy.takeFresh(r, sec);
 #if CMK_LBDB_ON
     LBManager* lbmgr = LBManagerObj();
     if (lbmgr && lbmgr->CollectingCommStats()) {
@@ -461,6 +513,20 @@ public:
     if (!inlineClient) contributeMax(r);
   }
 
+  // -copy: a multicast through a copy of the section proxy, m->src.
+  void copyWork(WorkMsg* m) {
+    int r = m->round, src = m->src;
+    delete m;
+    if (!isMember(thisIndex))
+      CkAbort("section_migrate: element %d is not a member but got round %d from copy %d",
+              thisIndex, r, src);
+    if (r < 0 || r >= numRounds || src < 0 || src >= numSources())
+      CkAbort("section_migrate: element %d got round %d from copy %d", thisIndex, r, src);
+    copyGot.resize(numRounds * numSources(), 0);
+    if (++copyGot[r * numSources() + src] != 1)
+      CkAbort("section_migrate: element %d got round %d from copy %d twice", thisIndex, r, src);
+  }
+
   // With -inlineclient, main calls this once the members have moved.
   void contributeMax(int r) {
     if (!isMember(thisIndex)) return;
@@ -522,6 +588,14 @@ public:
     if (worksReceived != expected)
       CkAbort("section_migrate: element %d received %d work messages, expected %d",
               thisIndex, worksReceived, expected);
+    if (useCopies && isMember(thisIndex)) {
+      copyGot.resize(numRounds * numSources(), 0);
+      for (int r = 0; r < rounds; r++)
+        for (int src = 0; src < numSources(); src++)
+          if (copyGot[r * numSources() + src] != 1)
+            CkAbort("section_migrate: element %d did not get round %d from the %s copy on PE %d",
+                    thisIndex, r, src < CkNumPes() ? "first" : "fresh", src % CkNumPes());
+    }
     int one = isMember(thisIndex) ? 1 : 0;
     contribute(sizeof(int), &one, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, finished), mainProxy));

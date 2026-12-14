@@ -26,11 +26,12 @@
 class CkSectionInfo {
 public:
 
-  /// Pointer to mCastEntry (used by CkMulticast)
+  /// Used by CkMulticast: in a section proxy, the section's record on its home
+  /// PE; in a cookie from CkGetSectionInfo, a spanning tree entry
   void *val;
   /// Array/group ID of the array/group that has been sectioned
   CkGroupID aid;
-  /// The pe on which this object has been created
+  /// The PE that val is valid on
   int pe;
   /// Counter tracking the last reduction that has traversed this section (used by CkMulticast)
   int redNo;

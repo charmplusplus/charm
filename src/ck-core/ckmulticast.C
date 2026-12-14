@@ -106,24 +106,22 @@ public:
 
 typedef CkQ<mCastPacket *> multicastGrpPacketBuf;
 
-class SectionLocation {
-public:
-  mCastEntry *entry;
-  int         pe;
-public:
-  SectionLocation(): entry(NULL), pe(-1) {}
-  SectionLocation( mCastEntry *e, int p) { set(e, p); }
-  inline void set(mCastEntry *e, int p) { entry = e; pe = p; }
-  inline void clear() { entry = NULL; pe = -1; }
-};
 
 
-
+#if CMK_ERROR_CHECKING
+/// First word of an mCastEntry and of an mCastRoot, to tell which of the two
+/// a cookie names.
+#define MCAST_ENTRY_TAG 0x6d43456e
+#define MCAST_ROOT_TAG  0x6d43526f
+#endif
 
 /// Cookie for an array section 
 class mCastEntry 
 {
     public:
+#if CMK_ERROR_CHECKING
+        int tag = MCAST_ENTRY_TAG;
+#endif
         /// Array ID 
         CkArrayID     aid;
         /// Spanning tree parent
@@ -154,14 +152,6 @@ class mCastEntry
         int   asm_fill;
         /// Linked list of entries on the same processor
         mCastEntry *oldc, *newc;
-        /// Old spanning tree
-        SectionLocation   oldtree;
-        /// Root only: the reduction number has been requested from the old
-        /// tree and has not arrived yet
-        char redNoPending;
-        /// Root only: a retrieveCookie received while redNoPending; its
-        /// requester (the next root), answered when the number arrives
-        CkSectionInfo pendingRetrieve;
         // for reduction
         sectionRedInfo red;
         //
@@ -185,10 +175,10 @@ class mCastEntry
     public:
         mCastEntry(CkArrayID _aid): aid(_aid), numChild(0), localGrpElem(0), asm_msg(NULL),
                    asm_fill(0), oldc(NULL), newc(NULL), needRebuild(0), received(0), injected(0),
-                   expected(-1), freeRequested(0), built(0), redNoPending(0), flag(COOKIE_NOTREADY), grpSec(0) {}
+                   expected(-1), freeRequested(0), built(0), flag(COOKIE_NOTREADY), grpSec(0) {}
         mCastEntry(CkGroupID _gid): aid(_gid), numChild(0), localGrpElem(0), asm_msg(NULL),
                    asm_fill(0), oldc(NULL), newc(NULL), needRebuild(0), received(0), injected(0),
-                   expected(-1), freeRequested(0), built(0), redNoPending(0), flag(COOKIE_NOTREADY), grpSec(1) {}
+                   expected(-1), freeRequested(0), built(0), flag(COOKIE_NOTREADY), grpSec(1) {}
         mCastEntry(mCastEntry *);
         /// Check if this tree is only a branch and has a parent
         inline int hasParent() { return parentGrp.get_val()?1:0; }
@@ -217,11 +207,100 @@ class mCastEntry
         }
         /// Get a handle on the array ID this tree is a member of
         inline CkArrayID getAid() { return aid; }
-        inline int hasOldtree() { return oldtree.entry != NULL; }
         inline void print() {
             CmiPrintf("[%d] mCastEntry: %p, numChild: %d pe: %d flag: %d asm_msg:%p asm_fill:%d\n", CkMyPe(), (void *)this, numChild, pe, flag, (void *)asm_msg, asm_fill);
         }
 };
+
+
+
+
+/// A section's record on its home PE, where the section was registered and
+/// where its root stays. A section proxy's cookie names the record, not an
+/// entry, so the proxy and its copies stay valid when the tree is rebuilt
+/// (doc/internals/section-trees.md). Never freed.
+struct mCastRoot {
+#if CMK_ERROR_CHECKING
+  int tag = MCAST_ROOT_TAG;
+#endif
+  /// The section's current root entry, never obsolete
+  mCastEntry *cur;
+  mCastRoot(mCastEntry *e): cur(e) {}
+};
+
+/// p, on this PE, must be a root record: what was given a section proxy's cookie
+static inline void checkRoot(void *p, const char *what)
+{
+#if CMK_ERROR_CHECKING
+  int tag = *(int *)p;
+  if (tag == MCAST_ENTRY_TAG)
+    CkAbort("CkMulticastMgr %s was given a cookie from CkGetSectionInfo; use the section "
+            "proxy's cookie", what);
+  if (tag != MCAST_ROOT_TAG)
+    CkAbort("CkMulticastMgr %s: the cookie does not name a section registered with "
+            "CkMulticastMgr", what);
+#endif
+}
+
+/// p, on this PE, must be a tree entry: what was given a cookie from CkGetSectionInfo
+static inline void checkEntry(void *p, const char *what)
+{
+#if CMK_ERROR_CHECKING
+  int tag = *(int *)p;
+  if (tag == MCAST_ROOT_TAG)
+    CkAbort("CkMulticastMgr %s was given the section proxy's cookie; use the cookie from "
+            "CkGetSectionInfo", what);
+  if (tag != MCAST_ENTRY_TAG)
+    CkAbort("CkMulticastMgr %s: the cookie does not name a section tree entry", what);
+#endif
+}
+
+/// The cookie the tree uses for an entry on this PE
+static inline CkSectionInfo entryCookie(mCastEntry *e)
+{
+  return CkSectionInfo(CkMyPe(), e, 0, e->getAid());
+}
+
+/// Make c the proxy cookie of a section whose home is this PE, with root entry
+static inline void setProxyCookie(CkSectionInfo &c, mCastEntry *entry)
+{
+  c.get_aid() = entry->getAid();
+  c.get_val() = new mCastRoot(entry);
+  c.get_pe() = CkMyPe();
+  // contribute refuses this cookie
+  c.get_redNo() = -1;
+}
+
+/// A cookie the program passes in must not be empty (never delegated, or
+/// emptied by a restart from disk)
+static inline void checkCookie(const CkSectionInfo &s, const char *what)
+{
+  if (s.val == NULL)
+    CkAbort("CkMulticastMgr %s: the section cookie is empty. A section proxy is delegated "
+            "before it is used (ckSectionDelegate, or ckAutoDelegate() for a section its "
+            "array delegates automatically) and must be delegated again after a restart "
+            "from disk; a member takes its cookie from a multicast (CkGetSectionInfo) "
+            "before it contributes.", what);
+}
+
+/// The record proxy cookie s names if this PE is the section's home, else NULL
+static mCastRoot *homeRecord(const CkSectionInfo &s, const char *what)
+{
+  checkCookie(s, what);
+  if (s.pe != CkMyPe()) return NULL;
+  checkRoot(s.val, what);
+  return (mCastRoot *)s.val;
+}
+
+/// The root entry behind proxy cookie s, for a call valid only on the section's home PE
+static mCastEntry *localRoot(const CkSectionInfo &s, const char *what)
+{
+  mCastRoot *rec = homeRecord(s, what);
+  if (rec == NULL)
+    CkAbort("CkMulticastMgr %s: called on PE %d, but the section's home is PE %d",
+            what, CkMyPe(), s.pe);
+  return rec->cur;
+}
 
 
 
@@ -297,7 +376,7 @@ void _ckMulticastInit(void)
 
 mCastEntry::mCastEntry (mCastEntry *old): 
   numChild(0), oldc(NULL), newc(NULL), received(0), injected(0), expected(-1), freeRequested(0),
-  built(0), redNoPending(0), flag(COOKIE_NOTREADY), grpSec(old->isGrpSec())
+  built(0), flag(COOKIE_NOTREADY), grpSec(old->isGrpSec())
 {
   aid = old->aid;
   parentGrp = old->parentGrp;
@@ -330,11 +409,8 @@ void CkMulticastMgr::setSection(CkSectionInfo &_id, CkArrayID aid, CkArrayIndex 
         entry->allElem[i] = al[i];
     }
     entry->bfactor = factor;
-    //  entry->aid = aid;
-    _id.get_aid() = aid;
-    _id.get_val() = entry;		// allocate table for this section
-    // 
-    initCookie(_id);
+    setProxyCookie(_id, entry);
+    initCookie(entry);
 }
 
 
@@ -342,7 +418,7 @@ void CkMulticastMgr::setSection(CkSectionInfo &_id, CkArrayID aid, CkArrayIndex 
 
 void CkMulticastMgr::setSection(CkSectionInfo &id)
 {
-  initCookie(id);
+  initCookie(localRoot(id, "setSection"));
 }
 
 
@@ -365,57 +441,39 @@ void CkMulticastMgr::setSection(CProxySection_ArrayElement &proxy)
     entry->bfactor = dfactor;
   else
     entry->bfactor = proxy.ckGetBfactor();
-  _id.get_aid() = aid;
-  _id.get_val() = entry;		// allocate table for this section
-  initCookie(_id);
+  setProxyCookie(_id, entry);
+  initCookie(entry);
 }
 
 
 
 
-// The entry a cookie names, in a call made by the program: aborts on an empty
-// cookie (never delegated, or cleared by a restart from disk).
-static mCastEntry *entryOf(CkSectionInfo &s, const char *call)
-{
-  if (s.get_val() == NULL)
-    CkAbort("CkMulticastMgr::%s: the section cookie is empty. A section proxy is delegated "
-            "before it is used (ckSectionDelegate, or ckAutoDelegate() for a section its "
-            "array delegates automatically) and must be delegated again after a restart "
-            "from disk; a member takes its cookie from a multicast (CkGetSectionInfo) "
-            "before it contributes.", call);
-  return (mCastEntry *)s.get_val();
-}
-
+/// Does nothing: a section's root stays on its home PE. Kept for source compatibility.
 void CkMulticastMgr::resetSection(CProxySection_ArrayBase &proxy)
 {
-  CkSectionInfo &info = proxy.ckGetSectionInfo();
+  (void)proxy;
+}
 
-  int oldpe = info.get_pe();
-  if (oldpe == CkMyPe()) return;	// we don't have to recreate one
-
-  CkArrayID aid = proxy.ckGetArrayID();
-  CkSectionID *sid = proxy.ckGetSectionIDs();
-  mCastEntry *entry = new mCastEntry(aid);
-
-  mCastEntry *oldentry = (mCastEntry *)info.get_val();
-  DEBUGF(("[%d] resetSection: old entry:%p new entry:%p\n", CkMyPe(), oldentry, entry));
-
-  const std::vector<CkArrayIndex> &al = sid->_elems;
-  CmiAssert(info.get_aid() == (CkGroupID)aid);
-  prepareCookie(entry, *sid, al.data(), sid->_elems.size(), aid);
-
-  CProxy_CkMulticastMgr  mCastGrp(thisgroup);
-
-    // store old tree info
-  entry->oldtree.set(oldentry, oldpe);
-
-  // retire the old tree and fetch its reduction number, in one message
-  entry->redNoPending = 1;
-  mCastGrp[oldpe].retrieveCookie(CkSectionInfo(oldpe, oldentry, 0, aid), info);
+/// The reduction client of every sub-section of a cross-array section: it
+/// deposits the sub-section's result with a reducer over the n sub-sections,
+/// which sends the final result to the callback the members contributed with.
+CkCallback *CkMulticastMgr::newXArrayCallback(int n)
+{
+  /** @warning: Each instantiation is a mem leak! :o
+   * The class is trivially small, but there's one instantiation for each
+   * section delegated to CkMulticast. The objects need to live as long as
+   * their section exists and is used. The idea of 'destroying' an array
+   * section is still academic, and hence no effort has been made to charge
+   * some 'owner' entity with the task of deleting this object.
+   *
+   * Reimplementing delegated x-array reductions will make this consideration moot
+   */
+  ck::impl::XArraySectionReducer *red = new ck::impl::XArraySectionReducer(n, nullptr);
+  return new CkCallback(ck::impl::processSectionContribution, red);
 }
 
 
-/// Build a mCastEntry object with relevant section info and set the section cookie to point to this object
+/// Fill entry with the section's members and make the section cookie name a new root record for it
 void CkMulticastMgr::prepareCookie(mCastEntry *entry, CkSectionID &sid, const CkArrayIndex *al, int count, CkArrayID aid)
 {
   entry->allElem.resize(count);
@@ -427,9 +485,7 @@ void CkMulticastMgr::prepareCookie(mCastEntry *entry, CkSectionID &sid, const Ck
   else
     entry->bfactor = sid.bfactor;
 
-  sid._cookie.get_aid() = aid;
-  sid._cookie.get_val() = entry;	// allocate table for this section
-  sid._cookie.get_pe() = CkMyPe();
+  setProxyCookie(sid._cookie, entry);
 }
 
 
@@ -446,9 +502,7 @@ void CkMulticastMgr::prepareGrpCookie(mCastEntry *entry, CkSectionID &sid, const
   else
     entry->bfactor = sid.bfactor;
 
-  sid._cookie.get_aid() = gid;
-  sid._cookie.get_val() = entry;  // allocate table for this section
-  sid._cookie.get_pe() = CkMyPe();
+  setProxyCookie(sid._cookie, entry);
   DEBUGF(("[%d]In prepareGrpCookie: entry: %p, entry->isGrpSec(): %d\n", CkMyPe(), entry, entry->isGrpSec()));
   CkAssert(entry->isGrpSec());
 }
@@ -464,25 +518,10 @@ void CkMulticastMgr::initDelegateMgr(CProxy *cproxy, int opts)
 
   CProxySection_ArrayBase *proxy = (CProxySection_ArrayBase *)cproxy;
   int numSubSections = proxy->ckGetNumSubSections();
-  CkCallback *sectionCB;
+  CkCallback *sectionCB = NULL;
   // If its a cross-array section,
   if (numSubSections > 1)
-  {
-      /** @warning: Each instantiation is a mem leak! :o
-       * The class is trivially small, but there's one instantiation for each
-       * section delegated to CkMulticast. The objects need to live as long as
-       * their section exists and is used. The idea of 'destroying' an array
-       * section is still academic, and hence no effort has been made to charge
-       * some 'owner' entity with the task of deleting this object.
-       *
-       * Reimplementing delegated x-array reductions will make this consideration moot
-       */
-      // Configure the final cross-section reducer
-      ck::impl::XArraySectionReducer *red =
-          new ck::impl::XArraySectionReducer(numSubSections, nullptr);
-      // Configure the subsection callback to deposit with the final reducer
-      sectionCB = new CkCallback(ck::impl::processSectionContribution, red);
-  }
+      sectionCB = newXArrayCallback(numSubSections);
   for (int i=0; i<numSubSections; i++)
   {
       CkArrayID aid = proxy->ckGetArrayIDn(i);
@@ -492,7 +531,7 @@ void CkMulticastMgr::initDelegateMgr(CProxy *cproxy, int opts)
       if (numSubSections > 1)
           entry->red.storedCallback = sectionCB;
       prepareCookie(entry, *sid, al, proxy->ckGetNumElements(i), aid);
-      initCookie(sid->_cookie);
+      initCookie(entry);
   }
 }
 
@@ -508,50 +547,14 @@ void CkMulticastMgr::initGrpDelegateMgr(CProxySection_Group *proxy, int opts)
       CkSectionID *sid = &( proxy->ckGetSectionID(i) );
       const int *pelist = proxy->ckGetElements(i);
       prepareGrpCookie(entry, *sid, pelist, proxy->ckGetNumElements(i), gid);
-      initGrpCookie(sid->_cookie);
+      initGrpCookie(entry);
   }
 }
 
 
-void CkMulticastMgr::retrieveCookie(CkSectionInfo s, CkSectionInfo srcInfo)
+void CkMulticastMgr::initCookie(mCastEntry *entry)
 {
-  mCastEntry *entry = (mCastEntry *)s.get_val();
-  if (entry->redNoPending) {
-    // The root moved again before this entry learned its own number:
-    // answer from recvCookieInfo.
-    entry->pendingRetrieve = srcInfo;
-    return;
-  }
-  // Retire first: an obsolete root forwards contributions to the new root,
-  // so its redNo no longer advances and the value sent below is final.
-  retire(s, srcInfo);
-  CProxy_CkMulticastMgr  mCastGrp(thisgroup);
-  mCastGrp[srcInfo.get_pe()].recvCookieInfo(srcInfo, entry->red.redNo);
-}
-
-// now that we get reduction number from the old cookie,
-// we continue to build the spanning tree
-void CkMulticastMgr::recvCookieInfo(CkSectionInfo s, int red)
-{
-  mCastEntry *entry = (mCastEntry *)s.get_val();
-  entry->red.redNo = red;
-  entry->redNoPending = 0;
-  if (entry->pendingRetrieve.get_val())
-    retrieveCookie(s, entry->pendingRetrieve);
-
-  // Still build the tree when retired: childrenReady releases the
-  // multicasts buffered here through it.
-  initCookie(s);
-
-  // TODO delete old tree
-}
-
-
-
-
-void CkMulticastMgr::initCookie(CkSectionInfo s)
-{
-  mCastEntry *entry = (mCastEntry *)s.get_val();
+  CkSectionInfo s = entryCookie(entry);
   const int n = entry->allElem.size();
   DEBUGF(("init: %d elems %p at %f\n", n, s.get_val(), CkWallTimer()));
   // might want to consider using unordered_map, but some spanning tree
@@ -589,9 +592,9 @@ void CkMulticastMgr::initCookie(CkSectionInfo s)
 
 
 //similar to initCookie, but for group section
-void CkMulticastMgr::initGrpCookie(CkSectionInfo s)
+void CkMulticastMgr::initGrpCookie(mCastEntry *entry)
 {
-   mCastEntry *entry = (mCastEntry *)s.get_val();
+   CkSectionInfo s = entryCookie(entry);
    int n = entry->allGrpElem.size();
    DEBUGF(("init: %d elems %p\n", n, s.get_val()));
    // Create and initialize a setup message
@@ -637,13 +640,6 @@ void CkMulticastMgr::teardown(CkSectionInfo cookie)
     delivered(sect);  // last: may free sect
 }
 
-void CkMulticastMgr::retire(CkSectionInfo cookie, CkSectionInfo newroot)
-{
-    mCastEntry *sect = (mCastEntry *)cookie.get_val();
-    sect->rootSid = newroot;  // before obsoleteTree, which sends to rootSid
-    obsoleteTree(sect);
-}
-
 
 
 
@@ -665,7 +661,7 @@ void CkMulticastMgr::freeup(CkSectionInfo cookie, int expected)
 }
 
 /// Free an old entry when nothing more will arrive for it: its tree is built
-/// (a retired root may still await setup and its children's recvCookie), and
+/// (a root replaced before then may still await setup and its children's recvCookie), and
 /// the count, not the order of freeup, covers the counted messages in flight.
 /// The children get their counts only now, when this entry's sends are done.
 void CkMulticastMgr::tryFree(mCastEntry *sect)
@@ -696,8 +692,7 @@ void CkMulticastMgr::setup(multicastSetupMsg *msg)
     } 
     entry->aid = aid;
     entry->pe = CkMyPe();
-    /// A root retired before its own setup arrives keeps the new root as rootSid
-    if (!entry->isObsolete()) entry->rootSid = msg->rootSid;
+    entry->rootSid = msg->rootSid;
     entry->parentGrp = msg->parent;
     int factor = entry->bfactor = msg->bfactor;
 
@@ -824,8 +819,8 @@ void CkMulticastMgr::childrenReady(mCastEntry *entry)
 {
     CProxy_CkMulticastMgr  mCastGrp(thisgroup);
     if (entry->isObsolete()) {
-        /// Retired while the tree was still being built: retire found no
-        /// children to tear down, so tear them down now. The entry stays
+        /// Replaced (rebuild) while the tree was still being built: there were
+        /// no children to tear down then, so tear them down now. The entry stays
         /// obsolete; the messages released below still go down this tree.
         obsoleteTree(entry);
     }
@@ -857,7 +852,7 @@ void CkMulticastMgr::childrenReady(mCastEntry *entry)
     }
     // release reduction msgs
     releaseFutureReduceMsgs(entry);
-    // A root retired before its tree was built may already have its freeup
+    // A root replaced before its tree was built may already have its freeup
     if (entry->freeRequested) tryFree(entry);  // last: may free entry
 }
 
@@ -877,16 +872,20 @@ void CkMulticastMgr::recvCookie(CkSectionInfo sid, CkSectionInfo child)
 
 
 
-// rebuild is called when root not migrated
-// when rebuilding, all multicast msgs will be buffered.
+// On the section's home PE. While rebuilding, all multicast msgs will be buffered.
 void CkMulticastMgr::rebuild(CkSectionInfo &sectId)
 {
+  localRoot(sectId, "rebuild");
+  rebuild((mCastRoot *)sectId.get_val());
+}
+
+/// Replace the root entry of rec by a new one, tear the old tree down and
+/// build a new one. Returns the new root.
+mCastEntry *CkMulticastMgr::rebuild(mCastRoot *rec)
+{
   // tear down old tree
-  mCastEntry *curCookie = entryOf(sectId, "rebuild");
-  CkAssert(curCookie->pe == CkMyPe());
-  // make sure I am the newest one
-  while (curCookie->newc) curCookie = curCookie->newc;
-  if (curCookie->isObsolete()) return;
+  mCastEntry *curCookie = rec->cur;
+  CkAssert(!curCookie->newc && !curCookie->isObsolete());
 
   //CmiPrintf("tree rebuild\n");
   mCastEntry *newCookie = new mCastEntry(curCookie);  // allocate table for this section
@@ -895,18 +894,18 @@ void CkMulticastMgr::rebuild(CkSectionInfo &sectId)
   newCookie->oldc = curCookie;
   curCookie->newc = newCookie;
 
-  sectId.get_val() = newCookie;
+  rec->cur = newCookie;
 
   DEBUGF(("rebuild: redNo:%d oldc:%p newc;%p\n", newCookie->red.redNo, curCookie, newCookie));
 
   curCookie->setObsolete();
 
-  resetCookie(sectId);
+  resetCookie(newCookie);
+  return newCookie;
 }
 
-void CkMulticastMgr::resetCookie(CkSectionInfo s)
+void CkMulticastMgr::resetCookie(mCastEntry *newCookie)
 {
-  mCastEntry *newCookie = (mCastEntry*)s.get_val();
   mCastEntry *oldCookie = newCookie->oldc;
 
   // get rid of old one: a direct call, so it is torn down before any freeup
@@ -915,25 +914,28 @@ void CkMulticastMgr::resetCookie(CkSectionInfo s)
   obsoleteTree(oldCookie);
 
   // build a new one
-  initCookie(s);
+  initCookie(newCookie);
 }
 
-void CkMulticastMgr::SimpleSend(int ep,void *m, CkArrayID a, CkSectionID &sid, int opts)
+/// Send m to each member of root's array section individually, without the tree
+void CkMulticastMgr::SimpleSend(mCastEntry *root, multicastGrpMsg *m)
 {
-  DEBUGF(("[%d] SimpleSend: nElems: %zu\n", CkMyPe(), sid._elems.size()));
+  CkArrayID a = root->getAid();
+  const int ep = m->ep;
+  DEBUGF(("[%d] SimpleSend: nElems: %zu\n", CkMyPe(), root->allElem.size()));
     // set an invalid cookie since we don't have it
-  ((multicastGrpMsg *)m)->_cookie = CkSectionInfo(-1, NULL, 0, a);
+  m->_cookie = CkSectionInfo(-1, NULL, 0, a);
   // Every element gets a copy except the last one, which gets m; m is freed
   // when the section has no element.
-  const int n = (int)sid._elems.size();
+  const int n = (int)root->allElem.size();
   if (n == 0) {
      CkFreeMsg(m);
      return;
   }
   for (int i=0; i<n; i++) {
-     CProxyElement_ArrayBase ap(a, sid._elems[i]);
-     void *newMsg = (i == n-1) ? m : CkCopyMsg((void **)&m);
-     ap.ckSend((CkArrayMessage *)newMsg,ep,opts|CK_MSG_LB_NOTRACE);
+     CProxyElement_ArrayBase ap(a, root->allElem[i]);
+     void *newMsg = (i == n-1) ? (void *)m : CkCopyMsg((void **)&m);
+     ap.ckSend((CkArrayMessage *)newMsg,ep,CK_MSG_LB_NOTRACE);
   }
 }
 
@@ -968,11 +970,10 @@ void CkMulticastMgr::sendToSection(CkDelegateData *pd,int ep,void *m, CkSectionI
   multicastGrpMsg *msg = (multicastGrpMsg *)m;
   msg->ep = ep;
   CkSectionInfo &s = sid->_cookie;
-  mCastEntry *entry;
 
 #if CMK_LBDB_ON
-  // Recorded on the sending PE, root or not. A group section has no _elems; off
-  // the root's PE the array may not have been created yet.
+  // Recorded on the sending PE, home or not. A group section has no _elems; off
+  // the home PE the array may not have been created yet.
   if (LBManagerObj()->CollectingCommStats() && !sid->_elems.empty() && CkLocalBranch(s.get_aid())) {
     // fixme: running obj?
     CkLocMgr *mgr = CProxy_ArrayBase(s.get_aid()).ckLocMgr();
@@ -987,59 +988,47 @@ void CkMulticastMgr::sendToSection(CkDelegateData *pd,int ep,void *m, CkSectionI
   }
 #endif
 
-  // Checked on every PE: off the root's PE the message would carry the empty
-  // cookie to the root.
-  entryOf(s, "sendToSection");
-
-  // If this section is rooted at this PE
-  if (s.get_pe() == CkMyPe()) {
-    entry = (mCastEntry *)s.get_val();   
-
-    // update entry pointer in case there is a newer one.
-    if (entry->newc) {
-      do { entry=entry->newc; } while (entry->newc);
-      s.get_val() = entry;
-    }
-
-    // The first time we need to rebuild the spanning tree, we do p2p sends to refresh lastKnown
-    if (entry->needRebuild == 1) {
-      msg->_cookie = s;
-      SimpleSend(ep, msg, s.get_aid(), *sid, opts);
-      entry->needRebuild = 2;
-      return;
-    }
-    // else the second time, we just rebuild cos now we'll have all the lastKnown PEs
-    else if (entry->needRebuild == 2) rebuild(s);
-  }
-  // else, if the root has migrated, we have a sub-optimal mcast
-  else {
-    CmiPrintf("Warning: Multicast not optimized after multicast root migrated. \n");
-    // Only the root can count this multicast toward freeing its tree, so the
-    // whole message goes to the root, which sends it on (recvFromRemote).
+  mCastRoot *rec = homeRecord(s, "multicast");
+  if (rec == NULL) {
+    // The section's home is another PE: the whole message goes there.
     msg->_cookie = s;
     CProxy_CkMulticastMgr(thisgroup)[s.get_pe()].recvFromRemote(msg);
     return;
   }
-
-  // update cookie
-  msg->_cookie = s;
-  ((mCastEntry *)s.get_val())->injected++;
-  sendFromRoot(msg);
+  sendFromHome(rec, msg);
 }
 
-/// A multicast sent through a copy of the section proxy on another PE: count
-/// it at the root entry it is addressed to, then send it down the tree as if
-/// it had been sent here.
+/// A multicast sent through a section proxy on a PE other than the section's home
 void CkMulticastMgr::recvFromRemote(multicastGrpMsg *msg)
 {
-  ((mCastEntry *)msg->_cookie.get_val())->injected++;
-  sendFromRoot(msg);
+  sendFromHome(homeRecord(msg->_cookie, "multicast"), msg);
 }
 
-/// Hand a multicast, already counted in injected, to its root entry on this
-/// PE: whole, or as packets when it is at least split_threshold bytes.
-void CkMulticastMgr::sendFromRoot(multicastGrpMsg *msg)
+/// Every multicast to the section of rec, on its home PE: rebuild the tree
+/// if members have moved, then send msg down the tree from the root.
+void CkMulticastMgr::sendFromHome(mCastRoot *rec, multicastGrpMsg *msg)
 {
+  mCastEntry *entry = rec->cur;
+  // Group members do not move, so only an array section's tree is rebuilt.
+  if (!entry->isGrpSec()) {
+    // The first time we need to rebuild the spanning tree, we do p2p sends to refresh lastKnown
+    if (entry->needRebuild == 1) {
+      SimpleSend(entry, msg);
+      entry->needRebuild = 2;
+      return;
+    }
+    // else the second time, we just rebuild cos now we'll have all the lastKnown PEs
+    if (entry->needRebuild == 2) entry = rebuild(rec);
+  }
+  sendFromRoot(entry, msg);
+}
+
+/// Count a multicast in injected at root, a root entry on this PE, and hand
+/// it to root: whole, or as packets when it is at least split_threshold bytes.
+void CkMulticastMgr::sendFromRoot(mCastEntry *root, multicastGrpMsg *msg)
+{
+  msg->_cookie = entryCookie(root);
+  root->injected++;
 #if SPLIT_MULTICAST
   CkSectionInfo s = msg->_cookie;   // a copy: packing may move the message
   // split multicast msg into SPLIT_NUM copies
@@ -1201,7 +1190,7 @@ void CkMulticastMgr::sendToLocal(multicastGrpMsg *msg)
     ap.ckSend((CkArrayMessage *)msg, msg->ep, CK_MSG_LB_NOTRACE);
   }
   else {
-    CkAssert(!entry->hasParent());   // only a root, current or retired, has no local members
+    CkAssert(!entry->hasParent());   // only a root, current or replaced, has no local members
     delete msg;
   }
   delivered(entry);
@@ -1237,8 +1226,54 @@ void CkGetSectionInfo(CkSectionInfo &id, void *msg)
 
 void CkMulticastMgr::setReductionClient(CProxySection_ArrayBase &proxy, CkCallback *cb)
 {
+  std::vector<CkSectionInfo> secs;
+  for (int i=0; i<proxy.ckGetNumSubSections(); i++)
+    secs.push_back(proxy.ckGetSectionID(i)._cookie);
+  setSectionClient(secs, cb);
+}
+
+//for group sections
+void CkMulticastMgr::setReductionClient(CProxySection_Group &proxy, CkCallback *cb)
+{
+  std::vector<CkSectionInfo> secs;
+  for (int i=0; i<proxy.ckGetNumSections(); i++)
+    secs.push_back(proxy.ckGetSectionID(i)._cookie);
+  setSectionClient(secs, cb);
+}
+
+/// Set cb, which this call owns, as the client of the section with the
+/// sub-sections secs: here if this PE is their home, else by a message to it.
+void CkMulticastMgr::setSectionClient(const std::vector<CkSectionInfo> &secs, CkCallback *cb)
+{
+  int home = secs[0].pe;
+  for (const CkSectionInfo &s : secs) {
+    checkCookie(s, "setReductionClient");
+    if (s.pe != home)
+      CkAbort("CkMulticastMgr setReductionClient: the sub-sections of a cross-array section "
+              "have different home PEs (%d and %d)", home, s.pe);
+  }
+  if (home == CkMyPe()) {
+    homeSectionClient(secs, cb);
+    return;
+  }
+  if (cb->type == CkCallback::callCFn)
+    CkAbort("CkMulticastMgr setReductionClient: called on PE %d for a section whose home is "
+            "PE %d with a C-function callback, which is valid only on the PE that made it; "
+            "use an entry-method CkCallback when the section's owner migrates", CkMyPe(), home);
+  CProxy_CkMulticastMgr(thisgroup)[home].recvSectionClient(secs, *cb);
+  delete cb;
+}
+
+/// entry: setReductionClient called off the home PE of secs
+void CkMulticastMgr::recvSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback &cb)
+{
+  homeSectionClient(secs, new CkCallback(cb));
+}
+
+void CkMulticastMgr::homeSectionClient(const std::vector<CkSectionInfo> &secs, CkCallback *cb)
+{
   CkCallback *sectionCB;
-  int numSubSections = proxy.ckGetNumSubSections();
+  int numSubSections = secs.size();
   // If its a cross-array section,
   if (numSubSections > 1)
   {
@@ -1249,8 +1284,7 @@ void CkMulticastMgr::setReductionClient(CProxySection_ArrayBase &proxy, CkCallba
      * Since this function will eventually be phased out, it is only a quick fix
      */
     // Configure the final cross-section reducer
-    CkSectionInfo &sInfo = proxy.ckGetSectionID(0)._cookie;
-    mCastEntry *entry = entryOf(sInfo, "setReductionClient");
+    mCastEntry *entry = localRoot(secs[0], "setReductionClient");
     delete entry->red.storedCallback;
     ck::impl::XGroupSectionReducer *red =
       new ck::impl::XGroupSectionReducer(numSubSections, cb);
@@ -1262,55 +1296,18 @@ void CkMulticastMgr::setReductionClient(CProxySection_ArrayBase &proxy, CkCallba
       sectionCB = cb;
   // Wire the sections together by storing the subsection cb in each sectionID
   for (int i=0; i<numSubSections; i++)
-  {
-      CkSectionInfo &sInfo = proxy.ckGetSectionID(i)._cookie;
-      mCastEntry *entry = entryOf(sInfo, "setReductionClient");
-      entry->red.storedCallback = sectionCB;
-  }
-}
-
-
-//for group sections
-void CkMulticastMgr::setReductionClient(CProxySection_Group &proxy, CkCallback *cb)
-{
-  CkCallback *sectionCB;
-  int numSubSections = proxy.ckGetNumSections();
-  DEBUGF(("[%d]setReductionClient for grpSec, numSubSections: %d \n", CkMyPe(), numSubSections));
-  // If its a cross-array section,
-  if (numSubSections > 1)
-  {
-    /** @warning: setReductionClient in cross section reduction should be phased out
-     * Issue: https://github.com/charmplusplus/charm/issues/1249
-     * Since finalCB is already set in initDelegateMgr it needs to be deleted here
-     * There will still be a memory leak for the instantiation of XGroupSectionReducer object
-     * Since this function will eventually be phased out, it is only a quick fix
-     */
-    // Configure the final cross-section reducer
-    CkSectionInfo &sInfo = proxy.ckGetSectionID(0)._cookie;
-    mCastEntry *entry = entryOf(sInfo, "setReductionClient");
-    delete entry->red.storedCallback;
-    ck::impl::XGroupSectionReducer *red =
-      new ck::impl::XGroupSectionReducer(numSubSections, cb);
-    // Configure the subsection callback to deposit with the final reducer
-    sectionCB = new CkCallback(ck::impl::processSectionContribution, red);
-  }
-  // else, just direct the reduction to the actual client cb
-  else
-    sectionCB = cb;
-  // Wire the sections together by storing the subsection cb in each sectionID
-  for (int i=0; i<numSubSections; i++)
-  {
-    CkSectionInfo &sInfo = proxy.ckGetSectionID(i)._cookie;
-    mCastEntry *entry = entryOf(sInfo, "setReductionClient");
-    entry->red.storedCallback = sectionCB;
-  }
+      localRoot(secs[i], "setReductionClient")->red.storedCallback = sectionCB;
 }
 
 
 void CkMulticastMgr::setReductionClient(CProxySection_ArrayElement &proxy, redClientFn fn,void *param)
 {
   CkSectionInfo &id = proxy.ckGetSectionInfo();
-  mCastEntry *entry = entryOf(id, "setReductionClient");
+  if (id.get_val() != NULL && id.get_pe() != CkMyPe())
+    CkAbort("CkMulticastMgr setReductionClient: a C-function client can be set only on the "
+            "section's home PE %d, not on PE %d; use a CkCallback client when the section's "
+            "owner migrates", id.get_pe(), CkMyPe());
+  mCastEntry *entry = localRoot(id, "setReductionClient");
   entry->red.storedClient = fn;
   entry->red.storedClientParam = param;
 }
@@ -1350,9 +1347,10 @@ void CkMulticastMgr::contribute(int dataSize,void *data,CkReduction::reducerType
 
 void CkMulticastMgr::contribute(int dataSize,void *data,CkReduction::reducerType type, CkSectionInfo &id, const CkCallback &cb, int userFlag, int fragSize)
 {
-  entryOf(id, "contribute");
+  checkCookie(id, "contribute");
   if (id.get_redNo() == -1)
-    CmiAbort("contribute: SectionID is not initialized\n");
+    CmiAbort("contribute: the cookie is not one from CkGetSectionInfo (a section proxy's own cookie cannot be used to contribute)\n");
+  if (id.get_pe() == CkMyPe()) checkEntry(id.get_val(), "contribute");
 
   int8_t nFrags;
   if (-1 == fragSize) {		// no frag
@@ -1545,12 +1543,6 @@ void CkMulticastMgr::reduceFragment (int index, CkSectionInfo& id,
                     mCastGrp[CkMyPe()].freeup(CkSectionInfo(id.get_pe(), entry->oldc, 0, entry->getAid()), -1);
                     entry->oldc = NULL;
                 }
-                if (entry->hasOldtree()) {
-                    // free old tree on old processor
-                    int oldpe = entry->oldtree.pe;
-                    mCastGrp[oldpe].freeup(CkSectionInfo(oldpe, entry->oldtree.entry, 0, entry->getAid()), -1);
-                    entry->oldtree.clear();
-                }
             }
             // Indicate if a tree rebuild is required
             if (rebuilt && !entry->needRebuild) entry->needRebuild = 1;
@@ -1576,6 +1568,7 @@ void CkMulticastMgr::recvRedMsg(CkReductionMsg *msg)
     /// ... and get at the ptr which shows me which cookie to use
     mCastEntry *entry = (mCastEntry *)id.get_val();
     CmiAssert(entry!=NULL);
+    checkEntry(entry, "contribute");
 
     CProxy_CkMulticastMgr  mCastGrp(thisgroup);
 

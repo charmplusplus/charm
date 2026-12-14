@@ -525,6 +525,13 @@ Arrays, reductions, multicast and load balancing:
   and a retired root only after its tree is built (#4206, #4380); a
   tree rebuilt by a multicast from an inline reduction client keeps
   the reduction number that reduction advanced to (#4489).
+  A section's root now stays on the PE where the section was
+  delegated: a section proxy and its copies name a record there, so
+  they stay usable from any PE after the tree is rebuilt or the
+  owner migrates (a copy used to keep a pointer to a root entry that
+  was later freed), and a multicast sent on another PE takes one hop
+  to that PE. resetSection is no longer needed and does nothing;
+  setReductionClient with a CkCallback works from any PE.
   Cross-array section reductions keep
   the reducer type, user flag and callback (#4199). New test
   section_migrate.

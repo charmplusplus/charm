@@ -15,6 +15,7 @@ test: xarray_section_reduction
 	$(call run, ./xarray_section_reduction +p1)
 	$(call run, ./xarray_section_reduction +p2)
 	$(call run, ./xarray_section_reduction +p4)
+	$(call run, ./xarray_section_reduction +p4 -migrateroot)
 
 smptest: xarray_section_reduction
 
