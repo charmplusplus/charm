@@ -9,6 +9,7 @@ mainmodule zc_post_rules
   readonly CProxy_ThrGroup thrGroupProxy;
   readonly CProxy_ThrNode thrNodeProxy;
   readonly CProxy_ThrElem thrElemProxy;
+  readonly CProxy_Oversize oversizeProxy;
   readonly int mode;
   readonly int startKind;
   readonly bool nearSender;
@@ -61,6 +62,7 @@ mainmodule zc_post_rules
     entry void sendPoster(int tag, char fill);
     entry void sendVictim(CProxy_Victim v, int tag, char fill);
     entry void sendThr(int kind, int tag, int n);
+    entry void sendOversize(int tag);
   };
 
   group [migratable] Poster
@@ -79,6 +81,14 @@ mainmodule zc_post_rules
     entry void count();
     entry void postFor(int idx, int tag);
     entry void removeAll();
+  };
+
+  // larger_inline, larger_late: a posted buffer larger than the source
+  group Oversize
+  {
+    entry Oversize();
+    entry void post(int tag);
+    entry void recv(int tag, int n, nocopypost char data[n]);
   };
 
   // threaded: CkPostBuffer after a suspend in a [threaded] entry method

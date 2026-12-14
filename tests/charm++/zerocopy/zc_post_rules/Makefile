@@ -39,6 +39,7 @@ DESTROY_MSG = ckDestroy of array [0-9]* element (0) .* while the transfer of a z
 CHARE_DESTROY_MSG = Deletion of chare .*(Victim) (ckDestroy or delete) while the transfer of a zero-copy post message
 ABOUT_MSG = started in ckAboutToMigrate, after the migration's wait for transfers in flight. Post buffers in ckJustMigrated
 NOOBJ_MSG = CkPostBuffer: called with no current object (tag 3)
+LARGER_MSG = Zero-copy post to Oversize::recv: the buffer posted for operation 0$(1) is 1048577 bytes, larger than the source's 1048576 bytes
 
 test: all
 	$(call run, ./zc_post_rules +p2 hold_me -start pre )
@@ -94,6 +95,8 @@ endif
 	$(call expect_abort,rollback_remove,$(ROLLBACK_MSG),+p2)
 	$(call expect_abort,whole_array_started,$(WHOLE_STARTED_MSG),+p2)
 	$(call expect_abort,noobj,$(NOOBJ_MSG),+p1)
+	$(call expect_abort,larger_inline,$(call LARGER_MSG,),+p2)
+	$(call expect_abort,larger_late,$(call LARGER_MSG, (tag 5)),+p2)
 
 testp: all
 	$(call run, ./zc_post_rules +p$(P) held_back )
