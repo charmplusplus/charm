@@ -103,6 +103,9 @@
 // larger_late:  CkPostBuffer of a buffer 64 bytes larger than the source. The
 //               source's bytes arrive, the 64 bytes after them keep their fill,
 //               and the regular entry method gets the sender's length.
+// larger_wrap:  as larger_late, but the posted size is 4 GiB + 1 bytes (the
+//               buffer is still the source's size plus 64): the posted size is
+//               clamped to INT_MAX, not narrowed to 1 byte, which would abort.
 // threaded:     a [threaded] entry method of a group branch, then of a nodegroup
 //               branch, then of an array element, calls CthYield and then
 //               CkPostBuffer(buf, 64, 3): the object must be the current object
@@ -133,7 +136,8 @@
 //   with no current object aborts; smaller_late: a late posted size smaller than the source's aborts
 //   (charm#3989, Q82); smaller_inline, larger_inline, smaller_second: a length written in an inline post
 //   aborts, also for the second operation of a message (Q83); huge_*: a source of 2 GiB or more aborts; larger_late: a larger late posted buffer
-//   receives the source's bytes and nothing more, and the regular entry method the sender's length; hold_me -start inline: an inline post's transfer holds the migration;
+//   receives the source's bytes and nothing more, and the regular entry method the sender's length;
+//   larger_wrap: a posted size of 4 GiB or more is clamped, not narrowed; hold_me -start inline: an inline post's transfer holds the migration;
 //   threaded: the current object is restored after a [threaded] suspend
 // From: PR #4467; issues #4304, #4382 (point-to-point case), #4398 (first follow-up); larger_*,
 //   smaller_*, -start inline: the one-transfer-path change (inline posts through postTransferOp)
@@ -172,13 +176,13 @@ void recordSchedulerThread()
 enum Mode { HOLD_ME, HOLD_LB, HELD_BACK, STAY, TWO_OPS, PAIR_PENDING, CARRY, WHOLE_ARRAY, SCOPED, SCOPED_GROUP,
             WAIT_WARN, PARTIAL, HOLD_WARN, CKPT, CKPT_QD, DESTROY, CHARE_DESTROY, CHARE_DELETE_THIS, ABOUT_TO_MIGRATE,
             ROLLBACK_REMOVE, WHOLE_ARRAY_STARTED, ORDER, NOOBJ, THREADED, LARGER_INLINE, LARGER_LATE,
-            SMALLER_INLINE, SMALLER_LATE, SMALLER_SECOND, HUGE_INLINE, HUGE_LATE };
+            SMALLER_INLINE, SMALLER_LATE, SMALLER_SECOND, HUGE_INLINE, HUGE_LATE, LARGER_WRAP };
 static const char* modeNames[] = {"hold_me",      "hold_lb",     "held_back",    "stay",      "two_ops",
                                   "pair_pending", "carry",       "whole_array",  "scoped",    "scoped_group",
                                   "wait_warn",    "partial",     "hold_warn",    "ckpt",        "ckpt_qd",      "destroy",   "chare_destroy",
                                   "chare_delete_this", "about_to_migrate", "rollback_remove", "whole_array_started", "order", "noobj",
                                   "threaded", "larger_inline", "larger_late", "smaller_inline", "smaller_late",
-                                  "smaller_second", "huge_inline", "huge_late"};
+                                  "smaller_second", "huge_inline", "huge_late", "larger_wrap"};
 static const int nModes = sizeof(modeNames) / sizeof(modeNames[0]);
 enum Start { PRE, POST, OBJ, INLINE };
 static const char* startNames[] = {"pre", "post", "obj", "inline"};
@@ -324,10 +328,10 @@ public:
 static const int kGuard = 64;
 static bool postSize()
 {
-  return mode == LARGER_INLINE || mode == LARGER_LATE || mode == SMALLER_INLINE || mode == SMALLER_LATE ||
-         mode == SMALLER_SECOND || huge();
+  return mode == LARGER_INLINE || mode == LARGER_LATE || mode == LARGER_WRAP || mode == SMALLER_INLINE ||
+         mode == SMALLER_LATE || mode == SMALLER_SECOND || huge();
 }
-static bool larger() { return mode == LARGER_INLINE || mode == LARGER_LATE; }
+static bool larger() { return mode == LARGER_INLINE || mode == LARGER_LATE || mode == LARGER_WRAP; }
 class PostSize : public CBase_PostSize
 {
   std::vector<char> buf, second;
@@ -345,10 +349,14 @@ public:
       thisProxy[CkMyPe()].post(tag);
     }
   }
-  void post(int tag) { CkPostBuffer(buf.data(), buf.size(), tag); }
+  void post(int tag)
+  {
+    if (mode == LARGER_WRAP) CkPostBuffer(buf.data(), ((size_t)1 << 32) + 1, tag);  // as an int: 1
+    else CkPostBuffer(buf.data(), buf.size(), tag);
+  }
   void recv(int tag, int n, char* data)
   {
-    if (mode != LARGER_LATE) CkAbort("PostSize: mode %s reached the regular entry method\n", modeNames[mode]);
+    if (mode != LARGER_LATE && mode != LARGER_WRAP) CkAbort("PostSize: mode %s reached the regular entry method\n", modeNames[mode]);
     if (data != buf.data()) CkAbort("PostSize: received into another buffer\n");
     if (n != bytes) CkAbort("PostSize: the regular entry method got n=%d, the sender sent %d\n", n, bytes);
     checkBytes(data, bytes, 'O', "PostSize data");
@@ -881,7 +889,7 @@ class Main : public CBase_Main
       case THREADED:  // the array element's transfer; the branches have no record to hold
         e[HOLDS] = e[RELEASES] = 1;
         break;
-      case LARGER_LATE:  // a group branch's transfer: no record to hold
+      case LARGER_LATE: case LARGER_WRAP:  // a group branch's transfer: no record to hold
         break;
       default:
         CkAbort("zc_post_rules: no counts for mode %s\n", modeNames[mode]);
