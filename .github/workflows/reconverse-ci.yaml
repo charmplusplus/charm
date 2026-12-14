@@ -330,11 +330,12 @@ jobs:
         env:
           LCI_ATTR_BACKEND: ofi
         run: timeout 300 make -C tests/charm++/mpi-interop testabort NP=2 PES=4 LAUNCH="mpirun --oversubscribe --bind-to none -n 2"
-      - name: testexit (mainchare program, CkExit code; 2 MPI ranks of 2 PEs and 1 rank of 4 PEs, mpirun)
+      - name: testexit, testlib (mainchare program, CkExit code; library phases straight into CharmLibExit; 2 MPI ranks of 2 PEs and 1 rank of 4 PEs, mpirun)
         env:
           LCI_ATTR_BACKEND: ofi
         run: |
           timeout 300 make -C tests/charm++/mpi-interop testexit NP=2 PES=4 LAUNCH="mpirun --oversubscribe --bind-to none -n 2"
+          timeout 300 make -C tests/charm++/mpi-interop testlib NP=2 PES=4 LAUNCH="mpirun --oversubscribe --bind-to none -n 2"
           timeout 300 make -C tests/charm++/mpi-interop testexit NP=1 PES=4 LAUNCH="mpirun --oversubscribe --bind-to none -n 1"
       - name: testmain, testmainabort (main mode, CharmMpiMain; 2 ranks of 2 PEs, 2 ranks of 1 PE, 1 rank of 4 PEs, mpirun)
         env:
