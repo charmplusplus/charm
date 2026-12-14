@@ -128,6 +128,20 @@ define lbpasses
 	rm -f lbrescale.out
 endef
 
+# lbrescale in $(1) processes, one PE each, with options $(2): exits with a
+# nonzero status and prints $(3).
+define lbaborts
+	@TESTRUN_PROCS=$(1) $(call run, ./lbrescale +p$(1) $(2)) > lbrescale.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat lbrescale.out; echo "lbrescale $(2) in $(1) processes: expected a nonzero exit"; exit 1; \
+	elif ! grep -q "$(3)" lbrescale.out; then \
+	  cat lbrescale.out; echo "lbrescale $(2) in $(1) processes: abort message missing"; exit 1; \
+	else \
+	  echo "lbrescale $(2) in $(1) processes aborted as expected (exit $$rc)"; \
+	fi
+	rm -f lbrescale.out
+endef
+
 # The lines of more than one process are left out where RUN_PROCS is empty
 # (the Windows job sets RUN_PROCS=).
 ifeq ($(CMK_GDIR),reconverse)
@@ -149,6 +163,7 @@ WARN_SECTION = $(POSTPONE_WARNING): section contributions:
 WARN_MIGRATION = $(POSTPONE_WARNING): migrations and post messages:
 WARN_HOLD = $(POSTPONE_WARNING): migration holds: 1 open
 WARN_MESSAGES = $(POSTPONE_WARNING): reduction messages:
+WARN_REGION = $(POSTPONE_WARNING): regions and channels: 1 open
 DELAY_OPTS = -delaymsg +ckreduction_test_delay_one
 HOLD_WARNING = Warning: the migration of Holder(0) to PE 0 has waited [0-9]* s for 1 migration hold (zero-copy post transfers to entry Holder::recv); it proceeds when they are released. Pause zero-copy messages
 ALL_DONE = rescale: 3 rescales carried out
@@ -156,11 +171,18 @@ LB = +rescalable +balancer GreedyRefineCentralLB
 LB_PASSED = all checks passed
 LB_DEFAULT = 3 carried out, 0 postponements
 LB_WITHHOLD = 3 carried out, 3 postponements
+LB_HOLD2 = 3 carried out, 6 postponements
 LB_SUPERSEDE = 3 carried out, 0 postponements, 3 superseded
 LB_REFUSED = lbrescale: request 1 refused:.*
+LB_POSTPONED = Charm++> Warning: rescale request 1 postponed at LB step [0-9]* (1 of 10): reduction rounds: 1 open
+LB_KBOUND = $(LB_REFUSED)postponed at 3 load balancing steps (+rescale_max_postponements 3)
+LB_INLINE = lbrescale: request 2 made inside the reply to request 1
+LB_ASYNC = Warning: rescale request 1 postponed at LB step 0 (1 of 10): [0-9]* elements that joined with AtSync(0)
+LB_NOT_STARTUP = CkRescaleRequest: called before Charm++ startup finished
+LB_OFF_PE0 = CkRescaleRequest: called on PE 1
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
-test: rescale
+test: rescale lbrescale
 	$(call passes,1,-raw,rescale: 3 rescales carried out)
 	$(call passes,1,-exit,Reconverse> Rescale 1: continuing)
 	$(call passes,1,-exitthreaded,Reconverse> Rescale 1: continuing)
@@ -170,8 +192,13 @@ test: rescale
 	$(call aborts,1,-pollnested,$(NESTED))
 	$(call lbpasses,1,$(LB),$(LB_PASSED),$(LB_DEFAULT))
 	$(call lbpasses,1,$(LB) -withhold,$(LB_PASSED),$(LB_WITHHOLD))
+	$(call lbpasses,1,$(LB) -withhold -holdsteps 2,$(LB_PASSED),$(LB_HOLD2))
+	$(call lbpasses,1,$(LB) -withhold -holdsteps 3 +rescale_max_postponements 3 -expectrefused,$(LB_PASSED),$(LB_KBOUND))
 	$(call lbpasses,1,$(LB) -sameentry,$(LB_PASSED))
 	$(call lbpasses,1,$(LB) -supersede,$(LB_PASSED),$(LB_SUPERSEDE))
+	$(call lbpasses,1,$(LB) +LBDebug 1 -supersedestep,$(LB_SUPERSEDE),superseded during step)
+	$(call lbpasses,1,$(LB) -supersederefused,$(LB_PASSED),$(LB_DEFAULT))
+	$(call lbpasses,1,$(LB) -inlineretry +rescale_max_postponements 1,$(LB_PASSED),$(LB_INLINE))
 	$(call lbpasses,1,$(LB) -refuse +MetaLB,$(LB_REFUSED).*+MetaLB.*\[combo M15\])
 	$(call lbpasses,1,$(LB) -refuse +LBAsync,$(LB_REFUSED).*+LBAsync.*\[combo M23\])
 	$(call lbpasses,1,$(LB) -refuse +LBPeriod 100,$(LB_REFUSED).*+LBPeriod 100.*\[combo M37\])
@@ -179,13 +206,16 @@ test: rescale
 	$(call lbpasses,1,+rescalable -refuse,$(LB_REFUSED).*needs a load balancer.*\[combo M55\])
 	$(call lbpasses,1,$(LB) -refuse -target 2,$(LB_REFUSED)the request asks for 2 PEs)
 	$(call lbpasses,1,$(LB) -refuse -keep0,$(LB_REFUSED)the request names PE 0 as leaving)
-	$(call lbpasses,1,$(LB) -refuseregion,$(LB_REFUSED)at the request.* 1 regions.*\[combo M30\])
+	$(call lbpasses,1,$(LB) -refuseregion,$(LB_REFUSED)at step 0.* regions.*\[combo M30\],$(LB_PASSED))
+	$(call lbpasses,1,$(LB) -refusepersistent,$(LB_REFUSED)at step 0.* Converse persistent.*\[combo M33\],$(LB_PASSED))
 	$(call lbpasses,1,+balancer GreedyRefineCentralLB -refuse,$(LB_REFUSED)this run cannot rescale.*start the program with +rescalable)
+	$(call lbaborts,1,$(LB) -requestinmain,$(LB_NOT_STARTUP))
 	$(call passes,1,-withhold,$(POSTPONED),$(WARN_ROUNDS))
 	$(call passes,1,-section,$(POSTPONED),$(WARN_SECTION))
 	$(call passes,1,-migratemeearly,$(POSTPONED),$(WARN_MIGRATION))
 	$(call passes,1,-hold,$(POSTPONED),$(WARN_HOLD))
 	$(call passes,1,-holddestroy,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,1,-region,$(POSTPONED),$(WARN_REGION))
 	@rm -rf rescale.ckpt
 	$(call passes,1,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
 	$(call passes,1,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
@@ -205,16 +235,31 @@ ifneq ($(RUN_PROCS),)
 	$(call aborts,2,-pollnested,$(NESTED))
 	$(call lbpasses,2,$(LB),$(LB_PASSED),$(LB_DEFAULT))
 	$(call lbpasses,3,$(LB),$(LB_PASSED),$(LB_DEFAULT))
-	$(call lbpasses,2,$(LB) -withhold,$(LB_PASSED),$(LB_WITHHOLD))
-	$(call lbpasses,3,$(LB) -withhold,$(LB_PASSED),$(LB_WITHHOLD))
+	$(call lbpasses,2,$(LB) -withhold,$(LB_WITHHOLD),$(LB_POSTPONED))
+	$(call lbpasses,3,$(LB) -withhold,$(LB_WITHHOLD),$(LB_POSTPONED))
+	$(call lbpasses,2,$(LB) -withhold -holdsteps 3 +rescale_max_postponements 3 -expectrefused,$(LB_PASSED),$(LB_KBOUND); at step [0-9]*: reduction rounds: 1 open)
+	$(call lbpasses,2,$(LB) -gap 2,$(LB_PASSED),$(LB_DEFAULT))
+	$(call lbpasses,3,$(LB) -withhold -gap 2,$(LB_PASSED),$(LB_WITHHOLD))
 	$(call lbpasses,2,$(LB) -sameentry,$(LB_PASSED))
 	$(call lbpasses,3,$(LB) -sameentry,$(LB_PASSED))
 	$(call lbpasses,2,$(LB) -supersede,$(LB_PASSED),$(LB_SUPERSEDE))
+	$(call lbpasses,2,$(LB) +LBDebug 1 -supersedestep,$(LB_SUPERSEDE),superseded during step)
+	$(call lbpasses,3,$(LB) +LBDebug 1 -supersedestep,$(LB_SUPERSEDE),superseded during step)
+	$(call lbpasses,2,$(LB) -supersederefused,$(LB_PASSED),$(LB_DEFAULT))
+	$(call lbpasses,2,$(LB) -inlineretry +rescale_max_postponements 1,$(LB_PASSED),$(LB_INLINE))
 	$(call lbpasses,2,$(LB) -oneatsync,$(LB_PASSED),$(LB_DEFAULT))
 	$(call lbpasses,3,$(LB) -oneatsync,$(LB_PASSED),$(LB_DEFAULT))
+	$(call lbpasses,2,$(LB) -asyncjoin,$(LB_PASSED),$(LB_ASYNC))
+	$(call lbpasses,3,$(LB) -asyncjoin,$(LB_PASSED),$(LB_ASYNC))
 	$(call lbpasses,3,$(LB) -withhold +LBPeerDecision +LBScatterThreshold 1 +LBForceBatches 2 +LBCentPE 1,$(LB_PASSED),$(LB_WITHHOLD))
+	$(call lbpasses,3,$(LB) -withhold +LBPeerDecision +LBScatterThreshold 2,$(LB_PASSED),$(LB_WITHHOLD))
 	$(call lbpasses,2,$(LB) +LBGreedyRefineTolerance 0,$(LB_PASSED),$(LB_DEFAULT))
-	$(call lbpasses,2,$(LB) -refuseregion,$(LB_REFUSED)at the request.* 1 regions.*\[combo M30\])
+	$(call lbpasses,2,$(LB) -refuseregion,$(LB_REFUSED)at step 0.* regions.*\[combo M30\],$(LB_PASSED))
+	$(call lbpasses,3,$(LB) -refusepersistent,$(LB_REFUSED)at step 0.* Converse persistent.*\[combo M33\],$(LB_PASSED))
+	$(call lbpasses,2,$(LB) -asyncelsewhere,$(LB_REFUSED).*CkLBSetAsync.*\[combo M23\],$(LB_PASSED))
+	$(call lbpasses,2,$(LB) -refuse -keeplast,$(LB_REFUSED)the request asks for 2 PEs and keeps 1 of the 2)
+	$(call lbaborts,2,$(LB) -requestinmain,$(LB_NOT_STARTUP))
+	$(call lbaborts,2,$(LB) -requestoffpe0,$(LB_OFF_PE0))
 	$(call passes,2,-withhold,$(POSTPONED),$(WARN_ROUNDS))
 	$(call passes,3,-withhold,$(POSTPONED),$(WARN_ROUNDS))
 	$(call passes,2,-section,$(POSTPONED),$(WARN_SECTION))
@@ -225,6 +270,7 @@ ifneq ($(RUN_PROCS),)
 	$(call passes,3,-hold,$(POSTPONED),$(WARN_HOLD))
 	$(call passes,2,-holddestroy,$(POSTPONED),$(WARN_HOLD))
 	$(call passes,3,-holddestroy,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,2,-region,$(POSTPONED),$(WARN_REGION))
 	$(call passes,2,-withholdgroup,$(POSTPONED),$(WARN_ROUNDS))
 	$(call passes,3,-withholdgroup,$(POSTPONED),$(WARN_ROUNDS))
 	$(call passes,2,-withholdnode,$(POSTPONED),$(WARN_ROUNDS))
@@ -240,19 +286,11 @@ ifneq ($(RUN_PROCS),)
 	$(call passes,2,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
 	@rm -rf rescale.ckpt
 endif
-ifeq ($(CMK_HAS_PERSISTENT_HANDLE_COUNT),1)
-	$(call lbpasses,1,$(LB) -refusepersistent,$(LB_REFUSED)at the request.* Converse persistent.*\[combo M33\])
-	$(call lbpasses,1,$(LB) -refusepersistentstep,$(LB_REFUSED)at step [0-9]*.* Converse persistent.*\[combo M33\],$(LB_PASSED))
-ifneq ($(RUN_PROCS),)
-	$(call lbpasses,2,$(LB) -refusepersistent,$(LB_REFUSED)at the request.* Converse persistent.*\[combo M33\])
-	$(call lbpasses,3,$(LB) -refusepersistentstep,$(LB_REFUSED)at step [0-9]*.* Converse persistent.*\[combo M33\],$(LB_PASSED))
-endif
-endif
 	$(call refused,2,+rescalable -raw,needs one PE per process)
 	$(call refused,1,+rescalable +randomized_msgq -raw,cannot be combined with +randomized_msgq: drop one of the two options)
 	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: this run was not started with ConverseInitRescalable (Charm++: +rescalable): start the program with +rescalable)
 else
-test: rescale
+test: rescale lbrescale
 	$(call refused,1,+rescalable -raw,+rescalable: this Charm++ was built without --enable-shrinkexpand: build it with --enable-shrinkexpand)
 	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)
 	$(call lbpasses,1,+balancer GreedyRefineCentralLB -refuse,lbrescale: request 1 refused: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)

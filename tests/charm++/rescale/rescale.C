@@ -96,6 +96,11 @@
  * After the postponement Main destroys the Holder with its holds open, and the
  * next order at quiescence must be carried out.
  *
+ * -region ("regions, counters, targets and channels"): the Tally on the last
+ * PE creates a counter of the persistent family (CkCounter), and Main orders
+ * the rescale point. After the postponement the Tally destroys the counter,
+ * and Main orders again at quiescence after its destroy callback.
+ *
  * -destroyarray: at the first rescale, in one entry method, Main destroys the
  * Holder and then the Holder array (its CkArray manager). The element's
  * deletion on the last PE sends AddToInactiveList to its parent PE, which has
@@ -180,7 +185,8 @@ enum Mode {
   WITHHOLD_NODE,
   WITHHOLD_BARRIER,
   HOLD_DESTROY,
-  DESTROY_ARRAY
+  DESTROY_ARRAY,
+  REGION
 };
 
 // The modes whose first rescale point must be postponed by Charm++'s check
@@ -189,7 +195,7 @@ bool postponesFirst(Mode m) {
   return m == POSTPONE || m == WITHHOLD || m == SECTION ||
          m == MIGRATEME_EARLY || m == HOLD || m == DELAY_MSG ||
          m == WITHHOLD_GROUP || m == WITHHOLD_NODE || m == WITHHOLD_BARRIER ||
-         m == HOLD_DESTROY;
+         m == HOLD_DESTROY || m == REGION;
 }
 
 // The modes that check the state after every rescale, as -raw does.
@@ -338,6 +344,7 @@ public:
       else if (!strcmp(m->argv[i], "-withholdnode")) mode = WITHHOLD_NODE;
       else if (!strcmp(m->argv[i], "-withholdbarrier")) mode = WITHHOLD_BARRIER;
       else if (!strcmp(m->argv[i], "-holddestroy")) mode = HOLD_DESTROY;
+      else if (!strcmp(m->argv[i], "-region")) mode = REGION;
       else if (!strcmp(m->argv[i], "-destroyarray")) mode = DESTROY_ARRAY;
       else if (!strcmp(m->argv[i], "-ckpt") && i + 1 < m->argc)
         ckptDir = m->argv[++i];
@@ -500,6 +507,10 @@ public:
       CkStartQD(CkCallback(CkIndex_Main::reduced(), thisProxy));
       return;
     }
+    if (mode == REGION && !postponedSeen) {
+      tallyProxy[CkNumPes() - 1].makeCounter();  // counterMade() follows
+      return;
+    }
     if (mode == SECTION && !postponedSeen) {
       CProxySection_Cell all =
           CProxySection_Cell::ckNew(cellProxy.ckGetArrayID(), 0, numCells - 1, 1);
@@ -562,6 +573,12 @@ public:
     phaseNum++;
     CkPrintf("rescale: phase: %s\n", b);
     CcdCallFnAfter(phaseWatch, (void *)(intptr_t)phaseNum, kPhaseLimitMs);
+  }
+
+  // -region: the counter exists.
+  void counterMade() {
+    t0 = CkWallTimer();
+    orderNow();
   }
 
   // -withhold, -section: quiescence with the round open.
@@ -663,6 +680,8 @@ public:
         holderProxy[0].ckDestroy();  // with its holds open
         CkStartQD(CkCallback(CkIndex_Main::reduced(), thisProxy));
       }
+      else if (mode == REGION)
+        tallyProxy[CkNumPes() - 1].dropCounter();  // reduced() follows
       else if (mode == SECTION)
         cellProxy[numCells - 1].closeSection();  // sectionReduced() follows
       else if (mode == MIGRATEME_EARLY)
@@ -866,6 +885,7 @@ class Tally : public CBase_Tally {
   int bornPass;
   int lastVerifiedIt = -1;
   std::vector<int> seen;
+  CkCounter *counter = nullptr;  // -region; not packed
 
 public:
   Tally() : bornPass(CmiRescalePass()) {}
@@ -881,6 +901,16 @@ public:
   void note(int it) {
     notes += it + 1;
     seen.push_back(it);
+  }
+
+  // -region: a counter owned by this branch, until dropCounter.
+  void makeCounter() {
+    counter = new CkCounter(1);
+    mainProxy.counterMade();
+  }
+
+  void dropCounter() {
+    counter->destroy(CkCallback(CkIndex_Main::reduced(), mainProxy));
   }
 
   // Every PE but 0 joins a Converse reduction, which stays open until PE 0

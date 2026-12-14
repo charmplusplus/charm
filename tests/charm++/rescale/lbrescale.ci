@@ -4,6 +4,7 @@ mainmodule lbrescale {
   readonly CProxy_Tally tallyProxy;
   readonly int numCells;
   readonly int oneAtSync;
+  readonly int asyncJoin;
 
   mainchare Main {
     entry Main(CkArgMsg *m);
@@ -27,7 +28,10 @@ mainmodule lbrescale {
 
   group Tally {
     entry Tally();
-    entry void verify(int pass, int armed);
+    entry void arrived(CkDataMsg *m);
+    entry void verify(int pass, int armed, int announced, int syncSteps);
     entry void makePersistent(bool counter);
+    entry void asyncHere();
+    entry void requestHere();
   };
 };

@@ -14,16 +14,21 @@
  * with a load balancing step at which every Cell calls AtSync.
  *
  * Main makes -requests requests (default 3), one at a time: a request at the
- * start of an iteration when none is waiting for its final reply. Each reply
- * is checked: its number, its outcome, CmiRescalePass() (one more after each
- * rescale carried out, unchanged after a postponement), CkWallTimer() not
- * going back and CkNumPes() unchanged. After every reply Main sends verify to
- * every Cell, which checks the pass number and its state (its values of every
+ * start of an iteration when none is waiting for its final reply and -gap
+ * steps (default 0) have passed since the previous final reply. Each request
+ * gets one reply. Each reply is checked: its number, its outcome, its step
+ * (the number of steps resumed so far, or -1), CmiRescalePass() (one more
+ * after each rescale carried out), CkWallTimer() not going back and
+ * CkNumPes() unchanged. After every final reply Main sends verify to every
+ * Cell, which checks the pass number and its state (its values of every
  * iteration, recomputed from its index), and to every branch of the Tally
- * group, which checks the pass number and, after a postponement, that the
- * request is still announced on its PE (CkRescaleArmed). At the end Main waits
- * for quiescence and checks that no request is announced on any PE. A request
- * that has had no final reply after 8 steps aborts the run.
+ * group, which checks the pass number, that the newest request was announced
+ * on its PE (the CkRescaleOnRequest callback ran, with CkRescaleArmed() set),
+ * and, with more than one PE, that its PE took part in every step that
+ * carried a request (LBManager::syncResumeSteps()). At the end Main waits for
+ * quiescence and checks that no request is announced on any PE. A request
+ * that has had no final reply after 8 steps, or a step that has not resumed
+ * after -watchdog seconds (default 120), aborts the run.
  *
  * Modes:
  *
@@ -32,12 +37,13 @@
  * request must be carried out without a postponement; with more than one PE
  * some Cell must have migrated.
  *
- * -withhold: while a request has had no reply, the step iterations end with
- * every Cell contributing and calling AtSync in the same entry method, and
- * Cell 0 makes its contribution only in ResumeFromSync. The round is then
- * open at the step's rescale point, which is postponed (reconverse's warning
- * names "reduction rounds"); the reply says postponed, and the request must be
- * carried out at a later step. Exactly one postponement per request.
+ * -withhold: at the first -holdsteps (default 1) steps after each request,
+ * the iteration ends with every Cell contributing and calling AtSync in the
+ * same entry method, and Cell 0 makes its contribution only in
+ * ResumeFromSync. The round is then open at the step, which postpones the
+ * request ("reduction rounds: 1 open"); it must be carried out at a later
+ * step after exactly -holdsteps postponements. With -expectrefused every
+ * request must instead be refused after +rescale_max_postponements of them.
  *
  * -sameentry: every step iteration ends with every Cell contributing and
  * calling AtSync in the same entry method. Every request must be carried out;
@@ -46,6 +52,20 @@
  * -supersede: Main makes two requests in a row each time; the first must get
  * the reply "superseded" and the second must be carried out.
  *
+ * -supersedestep: a function registered with AddMigrationDoneFn on PE 0
+ * makes a second request at the first step that carries each request, before
+ * PE 0's share of the step is done; the first must be superseded and the
+ * second carried out at a later step.
+ *
+ * -supersederefused: Main makes a valid request and then one that is refused
+ * at once (one PE more than the run has); the refused one must not supersede
+ * the valid one, which must be carried out.
+ *
+ * -inlineretry: the replies go to a C function on PE 0, which runs inside the
+ * runtime's call. One request, withheld at its first step and refused there
+ * (run with +rescale_max_postponements 1); the function requests again at
+ * once, and that request must be carried out.
+ *
  * -oneatsync: only Cell 0 uses AtSync (usesAtSync is false in the others,
  * which the balancer still moves), and at a step iteration only Cell 0 calls
  * AtSync, after the iteration's reduction. Cell 0 does not spin, so the
@@ -53,29 +73,39 @@
  * out; with more than one PE, some Cell that does not use AtSync must have
  * migrated.
  *
- * Refusals (each prints "lbrescale: request N refused: <text>" and exits 0;
- * any other outcome, or no reply by quiescence, aborts):
+ * -asyncjoin: the Cells join each step with ReadyMigrate(false) and
+ * AtSync(0), and call ReadyMigrate(true) in ResumeFromSync, so a Cell the
+ * balancer moves leaves after the step. Each request must be carried out or
+ * refused for that cause; the run prints the postponements.
  *
- * -refuse: one request at startup, expected to be refused (run it with an
- * option the request refuses, such as +MetaLB, or without +rescalable).
- * -target N and -keep0 change the request.
+ * Refusals (each prints "lbrescale: request N refused: <text>"):
+ *
+ * -refuse: one request at startup, refused at the request (run it with an
+ * option the request refuses, such as +MetaLB, or without +rescalable);
+ * exits 0 at quiescence. -target N, -keep0 and -keeplast change the request.
  *
  * -refusepersistent: the Tally on the last PE creates a Converse persistent
- * channel to PE 0 first; the request is refused at the request.
+ * channel to PE 0 first; the request is refused at the first step.
  *
  * -refuseregion: the same with a counter of the persistent family (CkCounter)
  * owned by the Tally on the last PE.
  *
- * -refusepersistentstep: as -withhold for one request; after its
- * postponement the Tally on the last PE creates a persistent channel, and the
- * request is refused at the next step ("at step").
+ * -asyncelsewhere (more than one process): the Tally on the last PE turns on
+ * asynchronous load balancing in its process only (as LBManager::setAsyncMode
+ * does when CkLBSetAsync's broadcast arrives), before any element is there;
+ * the request is refused at the first step from that PE's bit.
+ *
+ * Aborts: -requestinmain (CkRescaleRequest in Main's constructor) and
+ * -requestoffpe0 (on PE 1).
  */
 #include "lbrescale.decl.h"
 
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include "LBManager.h"
 #include "persistent.h"
 #include "pup_stl.h"
 
@@ -84,11 +114,13 @@
 /* readonly */ CProxy_Tally tallyProxy;
 /* readonly */ int numCells;
 /* readonly */ int oneAtSync;
+/* readonly */ int asyncJoin;
 
 namespace {
 
-enum Mode { DEFAULT, WITHHOLD, SAMEENTRY, SUPERSEDE, ONEATSYNC, REFUSE, REFUSE_PERSISTENT,
-            REFUSE_PERSISTENT_STEP, REFUSE_REGION };
+enum Mode { DEFAULT, WITHHOLD, SAMEENTRY, SUPERSEDE, SUPERSEDE_STEP, SUPERSEDE_REFUSED,
+            INLINE_RETRY, ONEATSYNC, ASYNCJOIN, REFUSE, REFUSE_PERSISTENT, REFUSE_REGION, ASYNC_ELSEWHERE,
+            REQUEST_IN_MAIN, REQUEST_OFF_PE0 };
 
 const int kMaxSteps = 8;
 const int kMaxIters = 400;
@@ -104,28 +136,36 @@ long valueAfter(int index, int it) {
 const char *outcomeName(int o) {
   switch (o) {
     case CK_RESCALE_CARRIED_OUT: return "carried out";
-    case CK_RESCALE_POSTPONED: return "postponed";
     case CK_RESCALE_SUPERSEDED: return "superseded";
     case CK_RESCALE_REFUSED: return "refused";
   }
   return "unknown";
 }
 
+int g_stepGen = 0;  // PE 0: the step the watchdog waits for
+
 }  // namespace
+
+class Main;
+static Main *g_main = nullptr;  // PE 0
 
 class Main : public CBase_Main {
   Mode mode = DEFAULT;
-  int every = 2, wanted = 3;
+  int every = 2, wanted = 3, gap = 0, holdSteps = 1;
+  double watchdogSeconds = 120;
+  bool expectRefused = false;
   int target = -1;
-  bool keep0 = true;
+  bool keep0 = true, keepLast = true;
   int it = 0, steps = 0;
   bool isStep = false, sameEntry = false;
   bool waitingSum = false, waitingResume = false, waitingVerify = false;
   bool waitingPersistent = false;
-  int requestsMade = 0, finals = 0, carried = 0, postponedReplies = 0, supersededReplies = 0;
-  int outstanding = 0, expectSuperseded = 0;
-  bool postponedThis = false;
-  int stepsSinceRequest = 0;
+  int requestsMade = 0, finals = 0, carried = 0, refusedFinals = 0, totalPostponements = 0;
+  int supersededReplies = 0, refusedAtRequest = 0;
+  int outstanding = 0, expectSuperseded = 0, expectRefusedSeq = 0;
+  int newestAnnounced = 0, syncSteps = 0;
+  int stepsSinceRequest = 0, stepsSinceFinal = 0;
+  bool retried = false, lateArmed = false, firstOfRetry = false;
   int migrations = 0;
   bool needVerify = false, finalVerify = false;
   int verifyArmed = -1;
@@ -135,6 +175,14 @@ class Main : public CBase_Main {
   int verifyArrivals = 0, verifyCount = 0, verifyMigrations = 0;
   int nonAtSyncMigrations = 0;
 
+  bool refusedAtStep() const {
+    return mode == REFUSE_PERSISTENT || mode == REFUSE_REGION || mode == ASYNC_ELSEWHERE;
+  }
+
+  bool stepModes() const {
+    return mode != REFUSE && mode != REQUEST_IN_MAIN && mode != REQUEST_OFF_PE0;
+  }
+
 public:
   Main(CkArgMsg *m) {
     for (int i = 1; i < m->argc; i++) {
@@ -142,27 +190,40 @@ public:
       if (!strcmp(a, "-withhold")) mode = WITHHOLD;
       else if (!strcmp(a, "-sameentry")) mode = SAMEENTRY;
       else if (!strcmp(a, "-supersede")) mode = SUPERSEDE;
+      else if (!strcmp(a, "-supersedestep")) mode = SUPERSEDE_STEP;
+      else if (!strcmp(a, "-supersederefused")) mode = SUPERSEDE_REFUSED;
+      else if (!strcmp(a, "-inlineretry")) mode = INLINE_RETRY;
       else if (!strcmp(a, "-oneatsync")) mode = ONEATSYNC;
+      else if (!strcmp(a, "-asyncjoin")) mode = ASYNCJOIN;
       else if (!strcmp(a, "-refuse")) mode = REFUSE;
       else if (!strcmp(a, "-refusepersistent")) mode = REFUSE_PERSISTENT;
-      else if (!strcmp(a, "-refusepersistentstep")) mode = REFUSE_PERSISTENT_STEP;
       else if (!strcmp(a, "-refuseregion")) mode = REFUSE_REGION;
+      else if (!strcmp(a, "-asyncelsewhere")) mode = ASYNC_ELSEWHERE;
+      else if (!strcmp(a, "-requestinmain")) mode = REQUEST_IN_MAIN;
+      else if (!strcmp(a, "-requestoffpe0")) mode = REQUEST_OFF_PE0;
+      else if (!strcmp(a, "-expectrefused")) expectRefused = true;
       else if (!strcmp(a, "-keep0")) keep0 = false;
+      else if (!strcmp(a, "-keeplast")) keepLast = false;
       else if (!strcmp(a, "-target") && i + 1 < m->argc) target = atoi(m->argv[++i]);
       else if (!strcmp(a, "-every") && i + 1 < m->argc) every = atoi(m->argv[++i]);
       else if (!strcmp(a, "-requests") && i + 1 < m->argc) wanted = atoi(m->argv[++i]);
+      else if (!strcmp(a, "-gap") && i + 1 < m->argc) gap = atoi(m->argv[++i]);
+      else if (!strcmp(a, "-holdsteps") && i + 1 < m->argc) holdSteps = atoi(m->argv[++i]);
+      else if (!strcmp(a, "-watchdog") && i + 1 < m->argc) watchdogSeconds = atof(m->argv[++i]);
       else CkAbort("lbrescale: unknown option %s\n", a);
     }
     delete m;
-    if (mode == REFUSE_PERSISTENT_STEP) wanted = 1;
+    if (refusedAtStep() || mode == INLINE_RETRY) wanted = 1;
+    g_main = this;
     mainProxy = thisProxy;
     numPesAtStart = CkNumPes();
     oneAtSync = mode == ONEATSYNC;
+    asyncJoin = mode == ASYNCJOIN;
     numCells = 0;
     const int pes = CkNumPes() > 1 ? CkNumPes() - 1 : 1;
     for (int pe = 0; pe < pes; pe++) numCells += 3 + 2 * pe;
-    cellProxy = CProxy_Cell::ckNew();  // empty in the refusal modes
-    if (mode != REFUSE && mode != REFUSE_PERSISTENT && mode != REFUSE_REGION) {
+    cellProxy = CProxy_Cell::ckNew();  // empty without steps
+    if (stepModes()) {
       int idx = 0;
       for (int pe = 0; pe < pes; pe++)
         for (int k = 0; k < 3 + 2 * pe; k++) cellProxy[idx++].insert(pe);
@@ -171,20 +232,68 @@ public:
     tallyProxy = CProxy_Tally::ckNew();
     CkPrintf("lbrescale: %d PEs, %d cells, a step every %d iterations, %d requests\n",
              CkNumPes(), numCells, every, wanted);
+    if (mode == REQUEST_IN_MAIN) request();  // aborts
     // A request is made after startup.
     CkStartQD(CkCallback(CkIndex_Main::started(), thisProxy));
   }
 
-  int request() {
+  int request(int pes = -1) {
     std::vector<char> keep(CkNumPes(), 1);
     if (!keep0) keep[0] = 0;
-    return CkRescaleRequest(target < 0 ? CkNumPes() : target, keep.data(),
-                            CkCallback(CkIndex_Main::replied(nullptr), thisProxy));
+    if (!keepLast) keep[CkNumPes() - 1] = 0;
+    if (pes < 0) pes = target < 0 ? CkNumPes() : target;
+    CkCallback reply = mode == INLINE_RETRY ? CkCallback(inlineReply, nullptr)
+                                            : CkCallback(CkIndex_Main::replied(nullptr), thisProxy);
+    return CkRescaleRequest(pes, keep.data(), reply);
+  }
+
+  // A reply to a C function on PE 0, which runs inline.
+  static void inlineReply(void *, void *msg) {
+    CkDataMsg *m = (CkDataMsg *)msg;
+    const CkRescaleReply r = *(CkRescaleReply *)m->getData();
+    delete m;
+    g_main->handleReply(r);
+    if (r.outcome == CK_RESCALE_REFUSED && !g_main->retried) {
+      g_main->retried = true;
+      g_main->outstanding = g_main->request();
+      g_main->newestAnnounced = g_main->outstanding;
+      g_main->stepsSinceRequest = 0;
+      CkPrintf("lbrescale: request %d made inside the reply to request %d\n",
+               g_main->outstanding, r.seq);
+    }
+  }
+
+  // PE 0, inside every step's MigrationDoneImpl, before PE 0's share of a
+  // step that carries a request is done.
+  void migrationDone() {
+    if (!lateArmed || LBManager::Object()->stepRescale() != outstanding) return;
+    lateArmed = false;
+    expectSuperseded = outstanding;
+    outstanding = request();
+    newestAnnounced = outstanding;
+    syncSteps++;  // the step carries the superseded request
+    CkPrintf("lbrescale: request %d made during the step that carries request %d\n", outstanding,
+             expectSuperseded);
+  }
+
+  static void watchdog(void *arg, double) {
+    if ((int)(intptr_t)arg != g_stepGen) return;
+    CkAbort("lbrescale: the load balancing step of iteration %d has not resumed after %g s "
+            "(request %d outstanding)\n",
+            g_main->it, g_main->watchdogSeconds, g_main->outstanding);
   }
 
   void started() {
-    if (mode == REFUSE_PERSISTENT || mode == REFUSE_REGION) {
-      tallyProxy[CkNumPes() - 1].makePersistent(mode == REFUSE_REGION);  // persistentMade()
+    if (mode == SUPERSEDE_STEP)
+      LBManager::Object()->AddMigrationDoneFn([] { g_main->migrationDone(); });
+    if (mode == REQUEST_OFF_PE0) {
+      tallyProxy[CkNumPes() - 1].requestHere();  // aborts with more than one PE
+      return;
+    }
+    if (refusedAtStep()) {
+      waitingPersistent = true;
+      if (mode == ASYNC_ELSEWHERE) tallyProxy[CkNumPes() - 1].asyncHere();  // persistentMade()
+      else tallyProxy[CkNumPes() - 1].makePersistent(mode == REFUSE_REGION);
       return;
     }
     if (mode == REFUSE) {
@@ -196,13 +305,8 @@ public:
   }
 
   void persistentMade() {
-    if (mode == REFUSE_PERSISTENT || mode == REFUSE_REGION) {
-      outstanding = request();
-      CkStartQD(CkCallback(CkIndex_Main::refusalQuiet(), thisProxy));
-      return;
-    }
     waitingPersistent = false;
-    tryAdvance();
+    next();
   }
 
   void refusalQuiet() {
@@ -216,30 +320,35 @@ public:
       verifyAll();
       return;
     }
-    if (finals == wanted) {
+    if (outstanding == 0 && requestsMade == wanted) {
       finish();
       return;
     }
     if (it == kMaxIters) CkAbort("lbrescale: %d iterations, %d final replies\n", it, finals);
-    if (outstanding == 0 && requestsMade < wanted) {
+    if (outstanding == 0 && requestsMade < wanted && stepsSinceFinal >= gap) {
       requestsMade++;
-      postponedThis = false;
       stepsSinceRequest = 0;
       t0 = CkWallTimer();
       if (mode == SUPERSEDE) {
         expectSuperseded = request();
         outstanding = request();
+      } else if (mode == SUPERSEDE_REFUSED) {
+        outstanding = request();
+        expectRefusedSeq = request(CkNumPes() + 1);
       } else {
         outstanding = request();
       }
+      newestAnnounced = outstanding;
+      lateArmed = mode == SUPERSEDE_STEP;
       CkPrintf("lbrescale: iteration %d: request %d\n", it, outstanding);
     }
     isStep = (it + 1) % every == 0;
-    const bool withhold = isStep && outstanding != 0 && !postponedThis &&
-                          (mode == WITHHOLD || mode == REFUSE_PERSISTENT_STEP);
+    const bool holding = mode == WITHHOLD || (mode == INLINE_RETRY && !retried);
+    const bool withhold = isStep && outstanding != 0 && holding && stepsSinceRequest < holdSteps;
     sameEntry = isStep && (mode == SAMEENTRY || withhold);
     waitingSum = true;
     waitingResume = isStep;
+    if (isStep) CcdCallFnAfter(watchdog, (void *)(intptr_t)++g_stepGen, 1000 * watchdogSeconds);
     cellProxy.step(it, sameEntry, withhold);
   }
 
@@ -258,7 +367,9 @@ public:
 
   void resumed(int moved) {
     waitingResume = false;
+    g_stepGen++;
     steps++;
+    stepsSinceFinal++;
     migrations = moved;
     if (outstanding != 0 && ++stepsSinceRequest > kMaxSteps)
       CkAbort("lbrescale: request %d has had no final reply after %d steps\n", outstanding,
@@ -273,24 +384,41 @@ public:
   }
 
   void replied(CkDataMsg *m) {
-    CkRescaleReply r = *(CkRescaleReply *)m->getData();
+    const CkRescaleReply r = *(CkRescaleReply *)m->getData();
     delete m;
-    CkPrintf("lbrescale: request %d %s (step %d): %s\n", r.seq, outcomeName(r.outcome), r.step,
-             r.text);
-    if (mode == REFUSE || mode == REFUSE_PERSISTENT || mode == REFUSE_REGION) {
-      if (r.outcome != CK_RESCALE_REFUSED || r.seq != outstanding || gotRefusal)
+    handleReply(r);
+  }
+
+  void handleReply(const CkRescaleReply &r) {
+    CkPrintf("lbrescale: request %d %s (step %d, %d postponements): %s\n", r.seq,
+             outcomeName(r.outcome), r.step, r.postponements, r.text);
+    if (mode == REFUSE) {
+      if (r.outcome != CK_RESCALE_REFUSED || r.seq != outstanding || gotRefusal || r.step != -1)
         CkAbort("lbrescale: request %d: outcome %s, expected one refusal of request %d\n", r.seq,
                 outcomeName(r.outcome), outstanding);
       gotRefusal = true;
       CkPrintf("lbrescale: request %d refused: %s\n", r.seq, r.text);
       return;
     }
+    if (r.step >= 0 && r.step != steps)
+      CkAbort("lbrescale: request %d: reply for step %d after %d steps resumed\n", r.seq, r.step,
+              steps);
     if (expectSuperseded != 0 && r.seq == expectSuperseded) {
       if (r.outcome != CK_RESCALE_SUPERSEDED)
         CkAbort("lbrescale: request %d: outcome %s, expected superseded\n", r.seq,
                 outcomeName(r.outcome));
       supersededReplies++;
+      totalPostponements += r.postponements;
+      syncSteps += r.postponements;
       expectSuperseded = 0;
+      return;
+    }
+    if (expectRefusedSeq != 0 && r.seq == expectRefusedSeq) {
+      if (r.outcome != CK_RESCALE_REFUSED || r.step != -1 || !strstr(r.text, "asks for"))
+        CkAbort("lbrescale: request %d: outcome %s, expected refused at the request\n", r.seq,
+                outcomeName(r.outcome));
+      refusedAtRequest++;
+      expectRefusedSeq = 0;
       return;
     }
     if (r.seq != outstanding)
@@ -299,46 +427,42 @@ public:
     if (CkNumPes() != numPesAtStart)
       CkAbort("lbrescale: %d PEs after the reply, %d at the start\n", CkNumPes(), numPesAtStart);
     if (CkWallTimer() < t0) CkAbort("lbrescale: CkWallTimer() went back\n");
-    if (r.outcome == CK_RESCALE_POSTPONED) {
-      postponedReplies++;
-      postponedThis = true;
-      if (CmiRescalePass() != carried)
-        CkAbort("lbrescale: pass %d after a postponement, %d rescales carried out\n",
-                CmiRescalePass(), carried);
-      needVerify = true;
-      verifyArmed = r.seq;
-      if (mode == REFUSE_PERSISTENT_STEP) {
-        waitingPersistent = true;
-        tallyProxy[CkNumPes() - 1].makePersistent(false);  // persistentMade() follows
-      }
-      return;
-    }
+    totalPostponements += r.postponements;
+    // A refusal after the last postponement counts that step among them.
+    const bool refusedPostponed =
+        r.outcome == CK_RESCALE_REFUSED && strstr(r.text, "postponed at") != nullptr;
+    syncSteps += r.postponements + (r.step >= 0 && !refusedPostponed ? 1 : 0);
+    finals++;
+    outstanding = 0;
+    stepsSinceFinal = 0;
+    needVerify = true;
+    verifyArmed = -1;  // the request is disarmed with the step's resume, unordered here
     if (r.outcome == CK_RESCALE_REFUSED) {
-      if (mode != REFUSE_PERSISTENT_STEP || strstr(r.text, "at step") == nullptr)
-        CkAbort("lbrescale: request %d refused: %s\n", r.seq, r.text);
+      const bool allowed =
+          (mode == REFUSE_PERSISTENT || mode == REFUSE_REGION) ? strstr(r.text, "at step") != nullptr
+          : mode == ASYNC_ELSEWHERE ? strstr(r.text, "[combo M23]") != nullptr
+          : (expectRefused || mode == INLINE_RETRY) ? strstr(r.text, "postponed at") != nullptr
+          : mode == ASYNCJOIN ? strstr(r.text, "postponed at") != nullptr
+                              : false;
+      if (!allowed) CkAbort("lbrescale: request %d refused: %s\n", r.seq, r.text);
       CkPrintf("lbrescale: request %d refused: %s\n", r.seq, r.text);
-      finals++;
-      outstanding = 0;
+      refusedFinals++;
       return;
     }
     if (r.outcome != CK_RESCALE_CARRIED_OUT)
       CkAbort("lbrescale: request %d: outcome %s\n", r.seq, outcomeName(r.outcome));
-    if (mode == REFUSE_PERSISTENT_STEP)
-      CkAbort("lbrescale: request %d carried out; expected a refusal at the step\n", r.seq);
+    if (refusedAtStep() || expectRefused)
+      CkAbort("lbrescale: request %d carried out; expected a refusal\n", r.seq);
     carried++;
-    finals++;
-    outstanding = 0;
     if (CmiRescalePass() != carried)
       CkAbort("lbrescale: CmiRescalePass() is %d after %d rescales\n", CmiRescalePass(),
               carried);
-    needVerify = true;
-    verifyArmed = -1;  // the request is disarmed with the step's resume, unordered here
   }
 
   void verifyAll() {
     waitingVerify = true;
     if (!finalVerify) cellProxy.verify(carried, it - 1);
-    tallyProxy.verify(carried, verifyArmed);
+    tallyProxy.verify(carried, verifyArmed, newestAnnounced, CkNumPes() > 1 ? syncSteps : -1);
   }
 
   // n[0]: objects checked; n[1]: migrations of the Cells that do not use AtSync.
@@ -357,24 +481,37 @@ public:
       return;
     }
     CkPrintf("lbrescale: %d requests, %d carried out, %d postponements, %d superseded, %d "
-             "steps, %d Cell migrations; all checks passed\n",
-             requestsMade, carried, postponedReplies, supersededReplies, steps,
+             "refused, %d steps, %d Cell migrations; all checks passed\n",
+             requestsMade, carried, totalPostponements, supersededReplies, refusedFinals, steps,
              oneAtSync ? nonAtSyncMigrations : migrations);
     CkExit(0);
   }
 
   void finish() {
-    if (mode == REFUSE_PERSISTENT_STEP) {
-      if (carried != 0) CkAbort("lbrescale: %d rescales carried out, expected 0\n", carried);
-    } else if (carried != wanted) {
-      CkAbort("lbrescale: %d rescales carried out, expected %d\n", carried, wanted);
-    }
-    if (mode == SUPERSEDE && supersededReplies != wanted)
+    const int wantCarried = (refusedAtStep() || expectRefused)
+                                ? 0
+                                : wanted;
+    if (mode != ASYNCJOIN && carried != wantCarried)
+      CkAbort("lbrescale: %d rescales carried out, expected %d\n", carried, wantCarried);
+    if (mode == ASYNCJOIN && carried + refusedFinals != wanted)
+      CkAbort("lbrescale: %d carried out and %d refused, expected %d final replies\n", carried,
+              refusedFinals, wanted);
+    if ((mode == SUPERSEDE || mode == SUPERSEDE_STEP) && supersededReplies != wanted)
       CkAbort("lbrescale: %d superseded replies, expected %d\n", supersededReplies, wanted);
-    if ((mode == WITHHOLD || mode == REFUSE_PERSISTENT_STEP) && postponedReplies != wanted)
-      CkAbort("lbrescale: %d postponements, expected %d\n", postponedReplies, wanted);
-    if ((mode == DEFAULT || mode == SUPERSEDE || mode == ONEATSYNC) && postponedReplies != 0)
-      CkAbort("lbrescale: %d postponements, expected none\n", postponedReplies);
+    if (mode != SUPERSEDE && mode != SUPERSEDE_STEP && supersededReplies != 0)
+      CkAbort("lbrescale: %d superseded replies, expected none\n", supersededReplies);
+    if (mode == SUPERSEDE_REFUSED && refusedAtRequest != wanted)
+      CkAbort("lbrescale: %d refusals at the request, expected %d\n", refusedAtRequest, wanted);
+    if (mode == INLINE_RETRY && (refusedFinals != 1 || carried != 1))
+      CkAbort("lbrescale: %d refused and %d carried out, expected one each\n", refusedFinals,
+              carried);
+    if (mode == WITHHOLD && !expectRefused && totalPostponements != wanted * holdSteps)
+      CkAbort("lbrescale: %d postponements, expected %d\n", totalPostponements,
+              wanted * holdSteps);
+    if ((mode == DEFAULT || mode == SUPERSEDE || mode == SUPERSEDE_STEP ||
+         mode == SUPERSEDE_REFUSED || mode == ONEATSYNC) &&
+        totalPostponements != 0)
+      CkAbort("lbrescale: %d postponements, expected none\n", totalPostponements);
     if (mode == DEFAULT && CkNumPes() > 1 && migrations == 0)
       CkAbort("lbrescale: %d steps on %d PEs moved no Cell\n", steps, CkNumPes());
     if (mode == ONEATSYNC && CkNumPes() > 1 && nonAtSyncMigrations == 0)
@@ -412,7 +549,13 @@ class Cell : public CBase_Cell {
 
   void callAtSync() {
     atSyncs++;
-    AtSync();
+    if (asyncJoin) {
+      // A move the balancer orders leaves after ResumeFromSync.
+      ReadyMigrate(false);
+      AtSync(0);
+    } else {
+      AtSync();
+    }
   }
 
 public:
@@ -461,6 +604,7 @@ public:
 
   void ResumeFromSync() {
     resumes++;
+    if (asyncJoin) ReadyMigrate(true);
     if (held) {
       held = false;
       tryContribute();
@@ -496,17 +640,45 @@ public:
 
 class Tally : public CBase_Tally {
   CkCounter counter;  // -refuseregion
+  int newestArrival = 0;
 
 public:
-  Tally() {}
+  Tally() {
+    CkRescaleOnRequest(CkCallback(CkIndex_Tally::arrived(nullptr), thisProxy[CkMyPe()]));
+  }
 
-  void verify(int pass, int armed) {
+  // CkRescaleOnRequest's callback.
+  void arrived(CkDataMsg *m) {
+    const int seq = *(int *)m->getData();
+    delete m;
+    if (seq <= newestArrival)
+      CkAbort("Tally on PE %d: request %d arrived after request %d\n", CkMyPe(), seq,
+              newestArrival);
+    if (CkRescaleArmed() < seq)
+      CkAbort("Tally on PE %d: request %d arrived with CkRescaleArmed() %d\n", CkMyPe(), seq,
+              CkRescaleArmed());
+    newestArrival = seq;
+  }
+
+  // syncSteps: the steps that carried a request, or -1.
+  void verify(int pass, int armed, int announced, int syncSteps) {
     if (CmiRescalePass() != pass)
       CkAbort("Tally on PE %d: CmiRescalePass() is %d, expected %d\n", CkMyPe(),
               CmiRescalePass(), pass);
     if (armed >= 0 && CkRescaleArmed() != armed)
       CkAbort("Tally on PE %d: CkRescaleArmed() is %d, expected %d\n", CkMyPe(),
               CkRescaleArmed(), armed);
+    // At quiescence every PE has resumed its last step.
+    if (armed == 0 && LBManager::Object()->stepRescale() != 0)
+      CkAbort("Tally on PE %d: the last step's request %d is still set after its resume\n",
+              CkMyPe(), LBManager::Object()->stepRescale());
+    if (newestArrival != announced)
+      CkAbort("Tally on PE %d: newest request arrived %d, expected %d\n", CkMyPe(),
+              newestArrival, announced);
+    if (syncSteps >= 0 && LBManager::Object()->syncResumeSteps() != syncSteps)
+      CkAbort("Tally on PE %d: %d steps resumed together, expected %d (the steps that "
+              "carried a request)\n",
+              CkMyPe(), LBManager::Object()->syncResumeSteps(), syncSteps);
     int n[2] = {1, 0};
     contribute(sizeof(n), n, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, verified), mainProxy));
@@ -520,6 +692,15 @@ public:
     mainProxy.persistentMade();
   }
 
+  void asyncHere() {
+    _lb_args.lbAsync() = true;
+    mainProxy.persistentMade();
+  }
+
+  void requestHere() {
+    CkRescaleRequest(CkNumPes(), nullptr, CkCallback(CkCallback::ignore));
+    CkExit(0);  // one PE: PE 0 may request
+  }
 };
 
 #include "lbrescale.def.h"
