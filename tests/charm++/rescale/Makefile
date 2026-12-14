@@ -5,7 +5,7 @@ CHARMC = ../../../bin/charmc $(OPTS)
 all: rescale
 
 rescale: rescale.o
-	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
 
 rescale.decl.h rescale.def.h: rescale.ci
 	$(CHARMC) $<
@@ -42,6 +42,36 @@ define passes_after
 	  echo "rescale $(2) in $(1) processes: '$(4)' missing"; exit 1; \
 	elif [ $$first -ge $$last ]; then \
 	  echo "rescale $(2) in $(1) processes: '$(4)' after '$(3)'"; exit 1; \
+	fi
+	rm -f rescale.out
+endef
+
+# As passes, and $(4) appears exactly $(5) times in the output.
+define passes_count
+	@TESTRUN_PROCS=$(1) $(call run, ./rescale +p$(1) +rescalable $(2)) > rescale.out 2>&1; rc=$$?; \
+	cat rescale.out; \
+	n=$$(grep -c "$(4)" rescale.out); \
+	if [ $$rc -ne 0 ]; then \
+	  echo "rescale $(2) in $(1) processes: exit $$rc"; exit 1; \
+	elif ! grep -q "$(3)" rescale.out; then \
+	  echo "rescale $(2) in $(1) processes: '$(3)' missing"; exit 1; \
+	elif [ "$$n" -ne $(5) ]; then \
+	  echo "rescale $(2) in $(1) processes: '$(4)' printed $$n times, expected $(5)"; exit 1; \
+	fi
+	rm -f rescale.out
+endef
+
+# As passes, and $(4) appears at least $(5) times in the output.
+define passes_min
+	@TESTRUN_PROCS=$(1) $(call run, ./rescale +p$(1) +rescalable $(2)) > rescale.out 2>&1; rc=$$?; \
+	cat rescale.out; \
+	n=$$(grep -c "$(4)" rescale.out); \
+	if [ $$rc -ne 0 ]; then \
+	  echo "rescale $(2) in $(1) processes: exit $$rc"; exit 1; \
+	elif ! grep -q "$(3)" rescale.out; then \
+	  echo "rescale $(2) in $(1) processes: '$(3)' missing"; exit 1; \
+	elif [ "$$n" -lt $(5) ]; then \
+	  echo "rescale $(2) in $(1) processes: '$(4)' printed $$n times, expected at least $(5)"; exit 1; \
 	fi
 	rm -f rescale.out
 endef
@@ -90,6 +120,14 @@ NOT_STARTUP = CkRescaleOrderPoint: called before Charm++ startup finished
 NESTED = it was reached in a scheduler run inside an entry method
 LB_OPTS = -lb +balancer GreedyRefineCentralLB
 LB_DONE = rescale: 3 load balancing steps
+WARN_ROUNDS = $(POSTPONE_WARNING): reduction rounds: 1 open
+WARN_SECTION = $(POSTPONE_WARNING): section contributions:
+WARN_MIGRATION = $(POSTPONE_WARNING): migrations and post messages:
+WARN_HOLD = $(POSTPONE_WARNING): migration holds: 1 open
+WARN_MESSAGES = $(POSTPONE_WARNING): reduction messages:
+DELAY_OPTS = -delaymsg +ckreduction_test_delay_one
+HOLD_WARNING = Warning: the migration of Holder(0) to PE 0 has waited [0-9]* s for 1 migration hold (zero-copy post transfers to entry Holder::recv); it proceeds when they are released. Pause zero-copy messages
+ALL_DONE = rescale: 3 rescales carried out
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
 test: rescale
@@ -100,6 +138,11 @@ test: rescale
 	$(call passes,1,$(LB_OPTS),rescale: 3 rescales carried out,$(LB_DONE))
 	$(call aborts,1,-orderinmain,$(NOT_STARTUP))
 	$(call aborts,1,-pollnested,$(NESTED))
+	$(call passes,1,-withhold,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,1,-section,$(POSTPONED),$(WARN_SECTION))
+	$(call passes,1,-migratemeearly,$(POSTPONED),$(WARN_MIGRATION))
+	$(call passes,1,-hold,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,1,-holddestroy,$(POSTPONED),$(WARN_HOLD))
 	@rm -rf rescale.ckpt
 	$(call passes,1,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
 	$(call passes,1,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
@@ -117,6 +160,27 @@ ifneq ($(RUN_PROCS),)
 	$(call passes_after,3,-postponeexit,$(POSTPONED_EXIT),$(POSTPONE_WARNING))
 	$(call aborts,2,-orderinmain,$(NOT_STARTUP))
 	$(call aborts,2,-pollnested,$(NESTED))
+	$(call passes,2,-withhold,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,3,-withhold,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,2,-section,$(POSTPONED),$(WARN_SECTION))
+	$(call passes,3,-section,$(POSTPONED),$(WARN_SECTION))
+	$(call passes,2,-migratemeearly,$(POSTPONED),$(WARN_MIGRATION))
+	$(call passes,3,-migratemeearly,$(POSTPONED),$(WARN_MIGRATION))
+	$(call passes,2,-hold,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,3,-hold,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,2,-holddestroy,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,3,-holddestroy,$(POSTPONED),$(WARN_HOLD))
+	$(call passes,2,-withholdgroup,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,3,-withholdgroup,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,2,-withholdnode,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,3,-withholdnode,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,2,-withholdbarrier,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes,3,-withholdbarrier,$(POSTPONED),$(WARN_ROUNDS))
+	$(call passes_count,2,-destroyarray,$(ALL_DONE),$(POSTPONE_WARNING),0)
+	$(call passes_count,3,-destroyarray,$(ALL_DONE),$(POSTPONE_WARNING),0)
+	$(call passes,2,$(DELAY_OPTS),$(POSTPONED),$(WARN_MESSAGES))
+	$(call passes,3,$(DELAY_OPTS),$(POSTPONED),$(WARN_MESSAGES))
+	$(call passes_min,2,-holdwarn +migration_hold_warn_seconds 1,$(ALL_DONE),$(HOLD_WARNING),2)
 	$(call passes,2,-raw -ckpt rescale.ckpt,$(CKPT_WRITTEN),rescale: 3 rescales carried out)
 	$(call passes,2,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
 	@rm -rf rescale.ckpt

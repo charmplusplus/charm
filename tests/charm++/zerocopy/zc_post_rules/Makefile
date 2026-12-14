@@ -32,7 +32,7 @@ endef
 
 WAIT_MSG = has waited [0-9]* s for its buffer: tag 9 has no CkPostBuffer from that object. A migration drops
 PARTIAL_MSG = (entry method recv2) has waited [0-9]* s for the buffer of tag 8 while its other buffers are being filled
-HOLD_MSG = Warning: the migration of array [0-9]* element (.*) (Recv) has waited [0-9]* s for the transfer of a zero-copy post message (entry method recv)
+HOLD_MSG = Warning: the migration of Recv([0-9]*) to PE [0-9]* has waited [0-9]* s for 1 migration hold (zero-copy post transfers to entry Recv::recv); it proceeds when they are released. Pause zero-copy messages to an element before its AtSync() or migrateMe()
 WHOLE_STARTED_MSG = Destruction of the whole array of array [0-9]* element (.*) (Recv) while the transfer of a zero-copy post message to that element is in flight
 ROLLBACK_MSG = Removal of array elements (in-memory checkpoint rollback) with a zero-copy post transfer to array [0-9]* element (.*) (Recv) in flight is not supported
 DESTROY_MSG = ckDestroy of array [0-9]* element (0) .* while the transfer of a zero-copy post message
@@ -86,8 +86,8 @@ ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 order )
 endif
 	$(call expect_warning,wait_warn,$(WAIT_MSG),+p2 +zc_post_warn_seconds 1)
-	$(call expect_warning,partial,$(PARTIAL_MSG),+p2 +zc_post_warn_seconds 1)
-	$(call expect_warning,hold_warn,$(HOLD_MSG),+p2 +zc_post_warn_seconds 1)
+	$(call expect_warning,partial,$(PARTIAL_MSG),+p2 +zc_post_warn_seconds 1 +migration_hold_warn_seconds 1)
+	$(call expect_warning,hold_warn,$(HOLD_MSG),+p2 +migration_hold_warn_seconds 1)
 	$(call expect_abort,destroy,$(DESTROY_MSG),+p2)
 	$(call expect_abort,chare_destroy,$(CHARE_DESTROY_MSG),+p2)
 	$(call expect_abort,chare_delete_this,$(CHARE_DESTROY_MSG),+p2)

@@ -766,7 +766,6 @@ struct CkPostCounts {
   long long carriedOut = 0;         // messages whose waiting match went with the element
   long long carriedIn = 0;          // such matches waiting again at the new PE
   long long waitWarnings = 0;       // warnings printed for messages waiting for a buffer
-  long long holdWarnings = 0;       // warnings for a migration that waited long for a transfer
   long long partialWaitWarnings = 0;  // the other warning, printed instead for a message with a transfer
                                       // started while its element's migration is pending
 };
