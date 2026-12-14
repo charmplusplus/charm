@@ -1346,7 +1346,7 @@ The following functions comprise the interface to the library for parallel file 
 
   ``Ck::IO::Options`` is a struct with the following input-relevant fields:
 
-  - ``numReaders`` - number of Buffer Chares, or aggregators. The user should chose this number to optimally decompose the read. Typically, chosing the number of Buffer Chares to be the number of PEs performs well.
+  - ``numReaders`` - number of Buffer Chares, or aggregators. The user should chose this number to optimally decompose the read. Typically, chosing the number of Buffer Chares to be the number of PEs performs well. A read session must have at least ``numReaders`` bytes; ``startReadSession`` on a smaller session aborts.
 
 
 - Starting a read session:

@@ -234,6 +234,12 @@ class Director : public CBase_Director
     }
     size_t session_bytes = bytes;  // amount of bytes in the session
     Options& opts = files[file].opts;
+    // Each reader owns bytes / numReaders bytes; serveRead divides by that.
+    if (bytes < opts.numReaders)
+      CkAbort("CkIO: a read session of %zu bytes with %zu readers; a read session needs "
+              "at least one byte per reader (set Options::numReaders to at most the "
+              "session's bytes)\n",
+              bytes, opts.numReaders);
     files[file].sessionID = id;
     // determine the number of reader sessions required, depending on the session size and
     // the number of bytes per reader
@@ -366,24 +372,19 @@ public:
                                   after_read);  // create a tag for the actual read
     // get the necessary info
     size_t bytes = read_bytes;
-    size_t start_idx = (read_offset - _session.offset) /
-                       read_stride;  // the first index that has the relevant data
+    // The first reader that has the relevant data. The last reader also owns the
+    // session's extra bytes (session bytes mod num_readers), so a read that starts in
+    // them maps to it.
+    size_t start_idx =
+        std::min((read_offset - _session.offset) / read_stride, num_readers - 1);
     ReadInfo& info = _read_info_buffer[read_tag];  // get the ReadInfo object
     ReadCompleteMsg* msg = info.msg;
 
-    // the entire read falls in the "extra" bytes that the last BufferChares owns
-    if (start_idx == num_readers)
-    {
-      int tag = CkNewPostTag();
-      CkPostBuffer(info.data, bytes, tag, this);  // for this ReadAssembler, which matches it
-      CProxy_BufferChares(_session.sessionID)[start_idx - 1].sendData(
-          read_tag, tag, read_offset, bytes, thisProxy, CkMyPe());
-      return;
-    }
-    // make sure to account for the last BufferChares holding potentially more data than
-    // the rest
+    // Post only for the readers that start before the end of the read: a reader
+    // to the right of it sends nothing, so its post would never be matched.
     for (size_t i = start_idx;
-         (i < num_readers) && (i * read_stride) < (read_offset + bytes); ++i)
+         (i < num_readers) && (i * read_stride + _session.offset) < (read_offset + bytes);
+         ++i)
     {
       size_t data_idx;
       size_t data_len;
