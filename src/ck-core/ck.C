@@ -854,14 +854,13 @@ void CkDeliverMessageFree(int epIdx,void *msg,void *obj)
     }
   }
 }
-// A zero-copy receive message (P2P_RECV, BCAST_RECV or BCAST_RECV_DONE) is
-// freed by the zero-copy code, never by its delivery: not by the runtime for a
-// nokeep entry (_invokeEntryNoTrace), as the generated zero-copy wrappers are,
-// and not by the generated wrapper of a [threaded] entry.
+// A zero-copy receive message (P2P_RECV) is freed by the zero-copy code, never
+// by its delivery: not by the runtime for a nokeep entry (_invokeEntryNoTrace),
+// as the generated zero-copy wrappers are, and not by the generated wrapper of
+// a [threaded] entry.
 static inline bool _isZcRecvMsg(const envelope *env)
 {
-  const int t = CMI_ZC_MSGTYPE(env);
-  return t == CMK_ZC_P2P_RECV_MSG || t == CMK_ZC_BCAST_RECV_MSG || t == CMK_ZC_BCAST_RECV_DONE_MSG;
+  return CMI_ZC_MSGTYPE(env) == CMK_ZC_P2P_RECV_MSG;
 }
 
 void CkDeliverMessageReadonly(int epIdx,const void *msg,void *obj)
@@ -1411,7 +1410,8 @@ static inline void _processDeleteVidMsg(CkCoreState *ck,envelope *env)
  scheduled again.
 
  If the group was destroyed on this PE (entry ready, object NULL), the message
- is freed, counted as processed, and NULL is returned; this includes any message
+ is freed, counted as processed (for a reduction manager's message, also as
+ handled: CkReductionNoteDropped), and NULL is returned; this includes any message
  whose group dependency was destroyed. So every message passed in must have
  been counted with _qd->create(). A zero-copy receive message is counted but
  not freed, as in delivery to a nokeep entry; this includes one for an entry
@@ -1429,6 +1429,7 @@ static inline IrrGroup *_lookupGroupAndBufferIfNotThere(CkCoreState *ck, envelop
 	CmiImmediateUnlock(CkpvAccess(_groupTableImmLock));
 	if (destroyed) {
 		ck->process(); // matches the count made when the message was sent
+		CkReductionNoteDropped(env->getEpIdx());  // and the reduction manager's count
 		if (!_isZcRecvMsg(env))
 			CmiFree(env);
 	}

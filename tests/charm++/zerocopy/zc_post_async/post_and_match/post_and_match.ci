@@ -14,28 +14,28 @@ mainmodule post_and_match
   chare tester {
     entry tester();
     entry void p2pDone();
-    entry [reductiontarget] void bcastPostDone();
-    entry [reductiontarget] void bcastDone();
+    entry [reductiontarget] void postsDone();
+    entry [reductiontarget] void allDone();
   };
 
   array [1D] arr{
     entry arr();
     entry void readyToPost();
     entry void postBuffers();
-    entry void recv_zerocopy(nocopypost int buffer[size], size_t size, bool isBcast);
+    entry void recv_zerocopy(nocopypost int buffer[size], size_t size, bool toAll);
   };
 
   group grp{
     entry grp();
     entry void readyToPost();
     entry void postBuffers();
-    entry void recv_zerocopy(nocopypost int buffer1[size1], size_t size1, nocopypost int buffer2[size2], size_t size2, bool isBcast);
+    entry void recv_zerocopy(nocopypost int buffer1[size1], size_t size1, nocopypost int buffer2[size2], size_t size2, bool toAll);
   };
 
   nodegroup nodegrp{
     entry nodegrp();
     entry void readyToPost();
     entry void postBuffers();
-    entry void recv_zerocopy(nocopypost int buffer[size], size_t size, bool isBcast);
+    entry void recv_zerocopy(nocopypost int buffer[size], size_t size, bool toAll);
   };
 }

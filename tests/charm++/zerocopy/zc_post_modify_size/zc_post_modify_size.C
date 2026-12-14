@@ -55,14 +55,17 @@ class tester : public CBase_tester {
       if(++counter == 3) {
         counter = 0;
 
-        // Test bcast sends
-        arrProxy.recv_zerocopy(CkSendBuffer(srcBuffer), SIZE, true);
-        grpProxy.recv_zerocopy(CkSendBuffer(srcBuffer), SIZE, true);
-        ngProxy.recv_zerocopy(CkSendBuffer(srcBuffer), SIZE, true);
+        // Then a message to every element (the post API is point to point)
+        for(int i = 0; i < arrSize; i++)
+          arrProxy[i].recv_zerocopy(CkSendBuffer(srcBuffer), SIZE, true);
+        for(int pe = 0; pe < CkNumPes(); pe++)
+          grpProxy[pe].recv_zerocopy(CkSendBuffer(srcBuffer), SIZE, true);
+        for(int node = 0; node < CkNumNodes(); node++)
+          ngProxy[node].recv_zerocopy(CkSendBuffer(srcBuffer), SIZE, true);
       }
     }
 
-    void bcastDone() {
+    void allDone() {
       if(++counter == 3) {
         counter = 0;
         delete [] srcBuffer;
@@ -80,22 +83,22 @@ class arr : public CBase_arr {
       assignValuesToIndex(destBuffer, SIZE);
     }
 
-    void recv_zerocopy(int *buffer, size_t size, bool isBcast, CkNcpyBufferPost *ncpyPost) {
+    void recv_zerocopy(int *buffer, size_t size, bool toAll, CkNcpyBufferPost *ncpyPost) {
       CkMatchBuffer(ncpyPost, 0, thisIndex);
 
-      if(isBcast) {
+      if(toAll) {
         CkPostBuffer(destBuffer, SIZE/2, thisIndex);
       } else {
         CkPostBuffer(destBuffer, SIZE/4, thisIndex);
       }
     }
 
-    void recv_zerocopy(int *buffer, size_t size, bool isBcast) {
-      if(isBcast) {
+    void recv_zerocopy(int *buffer, size_t size, bool toAll) {
+      if(toAll) {
         verifyValuesWithConstant(buffer, SIZE/2, CONSTANT);
         verifyValuesWithIndex(buffer, SIZE, SIZE/2);
 
-        CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), chareProxy);
+        CkCallback doneCb = CkCallback(CkReductionTarget(tester, allDone), chareProxy);
         contribute(doneCb);
 
         delete [] destBuffer;
@@ -116,22 +119,22 @@ class grp : public CBase_grp {
       assignValuesToIndex(destBuffer, SIZE);
     }
 
-    void recv_zerocopy(int *buffer, size_t size, bool isBcast, CkNcpyBufferPost *ncpyPost) {
+    void recv_zerocopy(int *buffer, size_t size, bool toAll, CkNcpyBufferPost *ncpyPost) {
       CkMatchBuffer(ncpyPost, 0, arrSize + thisIndex);
 
-      if(isBcast) {
+      if(toAll) {
         CkPostBuffer(destBuffer, SIZE/2, arrSize + thisIndex);
       } else {
         CkPostBuffer(destBuffer, SIZE/4, arrSize + thisIndex);
       }
     }
 
-    void recv_zerocopy(int *buffer, size_t size, bool isBcast) {
-      if(isBcast) {
+    void recv_zerocopy(int *buffer, size_t size, bool toAll) {
+      if(toAll) {
         verifyValuesWithConstant(buffer, SIZE/2, CONSTANT);
         verifyValuesWithIndex(buffer, SIZE, SIZE/2);
 
-        CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), chareProxy);
+        CkCallback doneCb = CkCallback(CkReductionTarget(tester, allDone), chareProxy);
         contribute(doneCb);
 
         delete [] destBuffer;
@@ -152,21 +155,21 @@ class nodegrp : public CBase_nodegrp {
       assignValuesToIndex(destBuffer, SIZE/2);
     }
 
-    void recv_zerocopy(int *buffer, size_t size, bool isBcast, CkNcpyBufferPost *ncpyPost) {
+    void recv_zerocopy(int *buffer, size_t size, bool toAll, CkNcpyBufferPost *ncpyPost) {
       CkMatchBuffer(ncpyPost, 0, arrSize + CkNumPes() + thisIndex);
 
-      if(isBcast) {
+      if(toAll) {
         CkPostBuffer(destBuffer, SIZE/2, arrSize + CkNumPes() + thisIndex);
       } else {
         CkPostBuffer(destBuffer, SIZE/4, arrSize + CkNumPes() + thisIndex);
       }
     }
 
-    void recv_zerocopy(int *buffer, size_t size, bool isBcast) {
-      if(isBcast) {
+    void recv_zerocopy(int *buffer, size_t size, bool toAll) {
+      if(toAll) {
         verifyValuesWithConstant(buffer, SIZE/2, CONSTANT);
 
-        CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), chareProxy);
+        CkCallback doneCb = CkCallback(CkReductionTarget(tester, allDone), chareProxy);
         contribute(doneCb);
 
         delete [] destBuffer;

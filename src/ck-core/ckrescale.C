@@ -5,6 +5,7 @@
 #include "charm++.h"
 #include "ckrescale.h"
 #include "ckcallback-ccs.h"
+#include "ckcheckpoint.h"
 
 // init.C
 bool _ckExitStarted();
@@ -36,7 +37,36 @@ void finishOrder(int outcome) {
   done.send(CkDataMsg::buildNew(sizeof(int), &outcome));
 }
 
+// Charm++'s entries in the rescale point's vote. See doc/internals/rescale.md,
+// "Charm++'s check at the rescale point".
+const int kCheckKinds[] = {CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_PAIR,
+                           CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_OPEN,
+                           CMI_RESCALE_POINT_PAIR};
+const char *const kCheckNames[] = {"reduction rounds", "reduction messages",
+                                   "section contributions", "migration holds",
+                                   "migrations and post messages"};
+const int kCheckEntries = sizeof(kCheckKinds) / sizeof(kCheckKinds[0]);
+
+// Fills this process's values, in the order of kCheckKinds. Reads only.
+void pointCheck(long *v) {
+  const CkReductionCounts &r = CkpvAccess(_ckReductionCounts);
+  long long started, finished;
+  CkMigrationCounts(&started, &finished);
+  v[0] = CkReductionOpenRounds();
+  v[1] = r.sent;
+  v[2] = r.handled;
+  v[3] = r.sectionContributed - r.sectionReduced;
+  v[4] = CkMigrationHeldRecords();
+  v[5] = (long)started;
+  v[6] = (long)finished;
+}
+
 } // namespace
+
+void _ckRescaleInit() {
+  if (_ckRescalable && CmiMyRank() == 0)
+    CmiRescaleSetPointCheck(kCheckEntries, kCheckKinds, kCheckNames, pointCheck);
+}
 
 bool CkRescalable() { return CmiRescaleRefusal() == nullptr; }
 

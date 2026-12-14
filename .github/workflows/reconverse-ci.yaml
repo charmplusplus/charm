@@ -169,6 +169,7 @@ env:
     tests/charm++/zerocopy/zc_post_demand
     tests/charm++/zerocopy/readonly_zc
     tests/charm++/zerocopy/zc_post_rules
+    tests/charm++/zerocopy/zc_bcast_abort
     tests/charm++/bcast_zcpup
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority

@@ -61,12 +61,10 @@ class tester : public CBase_tester {
         counter = 0;
 
         CkPrintf("[%d][%d][%d] All p2p tests have successfully completed\n", CkMyPe(), CkMyNode(), CkMyRank());
-        // Test bcast sends
+        // Then a message to every element (the post API is point to point)
 #if DELAYED_POST || SYNC_POST
         // For delayed posting, buffers are posted after the execution of the Post EMs
-        arrProxy.recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE, true);
-        grpProxy.recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE, CkSendBuffer(srcBuffer2), SIZE, true);
-        ngProxy.recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE, true);
+        sendToAll();
 #elif EARLY_POST
         // For early posting, post buffers now before the Post EM is called
         arrProxy.postBuffers();
@@ -76,21 +74,29 @@ class tester : public CBase_tester {
       }
     }
 
-    void bcastPostDone() {
-      if(++counter == 3) { // All Bcast buffers are posted, call post EMs
+    // One message to each array element, group branch and nodegroup branch
+    void sendToAll() {
+      for(int i = 0; i < NUM_ARR_ELEMENTS; i++)
+        arrProxy[i].recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE, true);
+      for(int pe = 0; pe < CkNumPes(); pe++)
+        grpProxy[pe].recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE, CkSendBuffer(srcBuffer2), SIZE, true);
+      for(int node = 0; node < CkNumNodes(); node++)
+        ngProxy[node].recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE, true);
+    }
+
+    void postsDone() {
+      if(++counter == 3) { // All buffers are posted, send the messages
         counter = 0;
-        arrProxy.recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE, true);
-        grpProxy.recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE, CkSendBuffer(srcBuffer2), SIZE, true);
-        ngProxy.recv_zerocopy(CkSendBuffer(srcBuffer1), SIZE, true);
+        sendToAll();
       }
     }
 
-    void bcastDone() {
+    void allDone() {
       if(++counter == 3) { // All Post EMs are complete
         counter = 0;
         delete [] srcBuffer1;
         delete [] srcBuffer2;
-        CkPrintf("[%d][%d][%d] All bcasts tests have successfully completed\n", CkMyPe(), CkMyNode(), CkMyRank());
+        CkPrintf("[%d][%d][%d] All tests to every element have successfully completed\n", CkMyPe(), CkMyNode(), CkMyRank());
         CkExit();
       }
     }
@@ -111,7 +117,7 @@ class arr : public CBase_arr {
 #endif
     }
 
-    void recv_zerocopy(int *buffer, size_t size, bool isBcast, CkNcpyBufferPost *ncpyPost) {
+    void recv_zerocopy(int *buffer, size_t size, bool toAll, CkNcpyBufferPost *ncpyPost) {
       CkMatchBuffer(ncpyPost, 0, tag);
 
 #if DELAYED_POST
@@ -126,7 +132,7 @@ class arr : public CBase_arr {
       readyToPost();
 
       // Reduction to signal to tester chare to call EM
-      CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastPostDone), chareProxy);
+      CkCallback doneCb = CkCallback(CkReductionTarget(tester, postsDone), chareProxy);
       contribute(doneCb);
     }
 
@@ -134,12 +140,12 @@ class arr : public CBase_arr {
       CkPostBuffer(destBuffer, (size_t) SIZE, tag);
     }
 
-    void recv_zerocopy(int *buffer, size_t size, bool isBcast) {
+    void recv_zerocopy(int *buffer, size_t size, bool toAll) {
       CkAssert(size == SIZE);
       verifyValuesWithConstant(buffer, SIZE, CONSTANT);
 
-      if(isBcast) {
-        CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), chareProxy);
+      if(toAll) {
+        CkCallback doneCb = CkCallback(CkReductionTarget(tester, allDone), chareProxy);
         contribute(doneCb);
         delete [] destBuffer;
       } else {
@@ -169,7 +175,7 @@ class grp : public CBase_grp {
 #endif
     }
 
-    void recv_zerocopy(int *buffer1, size_t size1, int *buffer2, size_t size2, bool isBcast, CkNcpyBufferPost *ncpyPost) {
+    void recv_zerocopy(int *buffer1, size_t size1, int *buffer2, size_t size2, bool toAll, CkNcpyBufferPost *ncpyPost) {
       CkMatchBuffer(ncpyPost, 0, tag1);
       CkMatchBuffer(ncpyPost, 1, tag2);
 
@@ -183,7 +189,7 @@ class grp : public CBase_grp {
 
     void postBuffers() {
       readyToPost();
-      CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastPostDone), chareProxy);
+      CkCallback doneCb = CkCallback(CkReductionTarget(tester, postsDone), chareProxy);
       contribute(doneCb);
     }
 
@@ -192,14 +198,14 @@ class grp : public CBase_grp {
       CkPostBuffer(destBuffer2, (size_t) SIZE, tag2);
     }
 
-    void recv_zerocopy(int *buffer1, size_t size1, int *buffer2, size_t size2, bool isBcast ) {
+    void recv_zerocopy(int *buffer1, size_t size1, int *buffer2, size_t size2, bool toAll ) {
       CkAssert(size1 == SIZE);
       verifyValuesWithConstant(buffer1, SIZE, CONSTANT);
       CkAssert(size2 == SIZE);
       verifyValuesWithConstant(buffer2, SIZE, CONSTANT);
 
-      if(isBcast) {
-        CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), chareProxy);
+      if(toAll) {
+        CkCallback doneCb = CkCallback(CkReductionTarget(tester, allDone), chareProxy);
         contribute(doneCb);
         delete [] destBuffer1;
         delete [] destBuffer2;
@@ -226,7 +232,7 @@ class nodegrp : public CBase_nodegrp {
 #endif
     }
 
-    void recv_zerocopy(int *buffer, size_t size, bool isBcast, CkNcpyBufferPost *ncpyPost) {
+    void recv_zerocopy(int *buffer, size_t size, bool toAll, CkNcpyBufferPost *ncpyPost) {
       CkMatchNodeBuffer(ncpyPost, 0, tag);
 
 #if DELAYED_POST
@@ -243,16 +249,16 @@ class nodegrp : public CBase_nodegrp {
 
     void postBuffers() {
       readyToPost();
-      CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastPostDone), chareProxy);
+      CkCallback doneCb = CkCallback(CkReductionTarget(tester, postsDone), chareProxy);
       contribute(doneCb);
     }
 
-    void recv_zerocopy(int *buffer, size_t size, bool isBcast) {
+    void recv_zerocopy(int *buffer, size_t size, bool toAll) {
       CkAssert(size == SIZE);
       verifyValuesWithConstant(buffer, SIZE, CONSTANT);
 
-      if(isBcast) {
-        CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), chareProxy);
+      if(toAll) {
+        CkCallback doneCb = CkCallback(CkReductionTarget(tester, allDone), chareProxy);
         contribute(doneCb);
         delete [] destBuffer;
       } else {

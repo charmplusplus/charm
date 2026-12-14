@@ -1,5 +1,4 @@
-// Sends Entry Method Post API messages, point to point and as broadcasts, and
-// checks that no memory registration is left behind for the posted buffers,
+// Sends Entry Method Post API messages, point to point, and checks that no memory registration is left behind for the posted buffers,
 // whatever registration and de-registration modes the receiver gives them.
 // The runtime registers a posted buffer for each message, in a handle the
 // receiver never sees, so the registration must be released after the message
@@ -50,39 +49,13 @@ static const int numVariants = sizeof(variants) / sizeof(variants[0]);
 static char pattern(int pe, int i) { return (char)(pe * 31 + i); }
 
 class Main : public CBase_Main {
-  int phase = 0;  // p2p phases 0..numVariants-1, then broadcast phases
-  int round = 0, reports = 0, roundParts = 0;
+  int phase = 0;  // one phase per variant
+  int reports = 0;
   bool counted = false;
-  char *sendBuf;
 
-  int variant() const { return phase % numVariants; }
-  bool isBcast() const { return phase >= numVariants; }
+  int variant() const { return phase; }
 
-  void startPhase() {
-    round = 0;
-    if (!isBcast()) {
-      peers.startP2p(variant());
-    } else {
-      sendBcast();
-    }
-  }
-
-  void sendBcast() {
-    roundParts = 0;
-    CkCallback cb(CkIndex_Main::bcastSourceDone(NULL), thisProxy);
-    peers.bcast(CkSendBuffer(sendBuf, cb), bufSize, variant(), round);
-  }
-
-  // A broadcast round is over when every PE has run the regular entry method
-  // and the source callback has come back.
-  void bcastPartDone() {
-    if (++roundParts < 2) return;
-    if (++round < numMsgs) {
-      sendBcast();
-      return;
-    }
-    report();
-  }
+  void startPhase() { peers.startP2p(variant()); }
 
   void report() {
     reports = 0;
@@ -94,8 +67,6 @@ public:
     numMsgs = (m->argc > 1) ? atoi(m->argv[1]) : 100;
     delete m;
     mainProxy = thisProxy;
-    sendBuf = new char[bufSize];
-    for (int i = 0; i < bufSize; i++) sendBuf[i] = pattern(CkMyPe(), i);
     CkPrintf("zc_post_noleak: %d messages per phase on %d PEs in %d processes\n",
              numMsgs, CkNumPes(), CkNumNodes());
     peers = CProxy_Peer::ckNew();
@@ -104,22 +75,15 @@ public:
 
   void p2pDone() { report(); }
 
-  void bcastRoundDone() { bcastPartDone(); }
-
-  void bcastSourceDone(CkDataMsg *m) {
-    delete m;
-    bcastPartDone();
-  }
-
   void count(int node, long registered) {
-    const char *what = isBcast() ? "broadcast" : "p2p";
+    const char *what = "p2p";
     if (registered > 0)
       CkAbort("zc_post_noleak: %s with posted %s: process %d still holds %ld "
               "memory registrations\n", what, variants[variant()].name, node, registered);
     if (registered == 0) counted = true;
     if (++reports < CkNumNodes()) return;
     CkPrintf("zc_post_noleak: %s with posted %s passed\n", what, variants[variant()].name);
-    if (++phase < 2 * numVariants) {
+    if (++phase < numVariants) {
       startPhase();
       return;
     }
@@ -204,16 +168,6 @@ public:
     delete m;
     sourcesDone++;
     maybeDone();
-  }
-
-  void bcast(char *data, int n, int v, int round, CkNcpyBufferPost *ncpyPost) {
-    variant = v;
-    post(n, ncpyPost);
-  }
-
-  void bcast(char *data, int n, int v, int round) {
-    check("broadcast", data, n, 0);
-    contribute(CkCallback(CkReductionTarget(Main, bcastRoundDone), mainProxy));
   }
 
   void report() {

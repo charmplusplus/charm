@@ -4738,7 +4738,7 @@ The receiver can choose where the data goes only after seeing the message
    parameter, with ``CkPostBuffer`` and ``CkMatchBuffer`` or a post entry
    method (:numref:`nocopyapi`). The data lands in the receiver's buffer, at
    the cost of a round trip for the metadata. It costs about what the Send
-   API costs.
+   API costs. It is point to point only; for a broadcast use the Send API.
 
 Data that must start and end in buffers of your own, sent repeatedly between the same partners
    Use the **Zero Copy Direct API**: ``CkNcpyBuffer`` objects with ``get``
@@ -6330,7 +6330,8 @@ demonstrated in ``examples/charm++/zerocopy/entry_method_bcast_api``.
 It should be noted that calls to entry methods with nocopy specified
 parameters is currently supported for point to point operations
 and only collection-wide broadcast operations like broadcasts across an entire
-chare array or group or nodegroup. It is yet to be supported for section broadcasts.
+chare array or group or nodegroup. A call through a section proxy, or a group
+send to a list of PEs or a ``CmiGroup``, aborts the run on the sender.
 Additionally, there is also no support for migration of chares that have
 pending RDMA transfer requests.
 
@@ -6377,6 +6378,13 @@ to receive the data in a user posted buffer, which is allocated and managed by t
 The posting of the receiver buffer happens at an object level, where each recipient object,
 for example, a chare array element or a group element or nodegroup element matches the received
 source buffer with a receiver buffer using tag matching.
+
+The Post API is point to point: a message goes to one chare, array element, group branch or
+nodegroup branch, through an element proxy. A broadcast to an entry method with ``nocopypost``
+parameters, through an array, group or nodegroup proxy, a group's list of PEs or a ``CmiGroup``, or a
+section proxy, aborts the run on the sender with a message naming the entry method. To give every
+element of a collection the same data, broadcast it to an entry method with ``nocopy`` or plain
+marshalled parameters, which gives each receiver its own copy, or send to each element.
 
 To send an array using the Zero Copy Post API, specify the array
 parameter in the .ci file with the nocopypost specifier.
@@ -6476,9 +6484,6 @@ The first parameter is the destination buffer pointer where the user wants the s
 is the size of the destination buffer. This size must be smaller than or equal to the size of the source buffer; a larger posted
 size aborts the run. When it is smaller, only that many bytes are transferred, and the size argument of the regular entry method
 still carries the sender's size, so the receiver must use its own record of what it posted (see issue #3989).
-In a broadcast, one receiver on each PE or process receives the transfer and the others copy from its buffer, so a
-receiver that posts more than that first receiver posted also aborts the run. The program does not choose which receiver
-is first, so all receivers of one broadcast should post the same size.
 The third parameter is the same integer tag (``myTag`` in this case) that was used in the corresponding ``CkMatchBuffer``
 call inside the Post Entry Method.
 
@@ -6587,20 +6592,10 @@ a build with error checking, with a message that names the entry method. The
 check covers the scheduler's thread and the threads of the entry methods of
 chares, groups, nodegroups and chare arrays; a thread created outside
 Charm++, such as a user-level thread, is not checked. As the post entry method
-only supplies the receiver's buffers, it has no reason to wait.
+only supplies the receiver's buffers, it has no reason to wait. Like any entry
+method with ``nocopypost`` parameters, it takes point to point messages only.
 
-A ``[threaded]`` entry method with ``nocopypost`` parameters takes point to
-point messages only. A broadcast to it, to a group, a nodegroup or a chare
-array, including sections, or a group's send to a list of PEs or a
-``CmiGroup``, aborts the run at the sender's call, with
-a message that names the entry method, in every build. To broadcast
-such data to code that needs a thread, broadcast to a ``nocopypost`` entry
-method that is not ``[threaded]``, whose regular entry method calls a
-``[threaded]`` entry method, or broadcast the data as plain marshalled
-parameters.
-
-This API for point to point communication and broadcast is demonstrated in
-``tests/charm++/zerocopy/zc_post_async``.
+This API is demonstrated in ``tests/charm++/zerocopy/zc_post_async``.
 
 In addition to the PE-level match and post buffers as described above, there are node-level
 variants of the same methods called ``CkMatchNodeBuffer`` and ``CkPostNodeBuffer``. They
@@ -6614,16 +6609,8 @@ from the runtime system because the same tag cannot be used to denote two differ
 in the internal node-level data structures. ``CkNewPostTag`` keeps tags unique only on a PE,
 so it is not for the node-level calls.
 
-Similar to the Zero Copy Entry Method Send API, it should be noted that calls to
-entry methods with nocopypost specified parameters are currently supported for
-point to point operations and only collection-wide broadcast operations like broadcasts
-across an entire chare array or group or nodegroup. It is yet to be supported for
-section broadcasts. Additionally, there is also no support for migration of chares that have
-pending RDMA transfer requests.
-A ``nocopypost`` broadcast to a chare array is in progress from the broadcast call until every
-element's regular entry method for it has run. During that period no element of the array may be
-destroyed, migrate off a PE, or migrate onto one; otherwise the broadcast may not complete. An
-element may destroy itself in its own regular entry method for that broadcast.
+Calls to entry methods with nocopypost parameters are supported for point to point
+operations only (see above); migration of the receiving element follows the rules below.
 
 
 Using Zerocopy Post API in iterative applications
@@ -6646,8 +6633,9 @@ Migration and destruction of the receiving element follow these rules:
   flight from its start (its ``CkMatchBuffer`` and ``CkPostBuffer`` have both been made, or the Post Entry Method
   assigned its buffers) until its regular entry method runs; the element then migrates. Pause zero-copy messages
   to an element before its ``AtSync()`` or ``migrateMe``, so that its migration does not wait. A migration that
-  waits longer than ``+zc_post_warn_seconds`` (10 seconds) prints a warning naming the element and the entry
-  method.
+  waits longer than ``+migration_hold_warn_seconds`` (5 seconds) for its migration holds prints a warning naming
+  the element, the kinds of hold and, for these transfers, the entry methods, and again every 10 seconds while it
+  waits.
 - While an element's migration waits (for these transfers, or for any other migration hold), a post message
   that arrives is kept by the runtime and delivered after the migration, at the element's new PE (or on its PE
   if it did not migrate), where its Post Entry Method runs. A buffer the element posts meanwhile for a message
@@ -6661,10 +6649,9 @@ Migration and destruction of the receiving element follow these rules:
 - At a migration, the runtime drops the element's posted buffers that no message has matched, since the pack
   frees them. Post them again in ``ckJustMigrated``, with the element's new buffers. Post in ``ckJustMigrated``,
   not in ``ckAboutToMigrate``: a transfer that starts in ``ckAboutToMigrate`` aborts the run.
-- A point-to-point message whose ``CkMatchBuffer`` waits for a buffer when the element migrates goes with the
-  element: its Post Entry Method does not run again, and the buffer the element posts again in
-  ``ckJustMigrated`` with the same tag receives the data. A broadcast post message whose match waits when the
-  element migrates aborts the run.
+- A message whose ``CkMatchBuffer`` waits for a buffer when the element migrates goes with the element: its
+  Post Entry Method does not run again, and the buffer the element posts again in ``ckJustMigrated`` with the
+  same tag receives the data.
 - A ``ckDestroy`` of an array element, or a ``ckDestroy`` or ``delete this`` of a chare, with a transfer in
   flight aborts the run, and so does destroying the whole array with a transfer into one of its elements in
   flight. Destroying the whole array, and the end of the program, drop waiting posts and matches without a
@@ -6681,7 +6668,7 @@ after a restart, post them again.
 Combination with other features
 '''''''''''''''''''''''''''''''
 
-For the point-to-point post API; the tests named are modes of ``tests/charm++/zerocopy/zc_post_rules``.
+The tests named are modes of ``tests/charm++/zerocopy/zc_post_rules``.
 
 Supported:
 
@@ -6707,7 +6694,8 @@ Refused (the run aborts with a message):
 - a transfer started in ``ckAboutToMigrate`` (``about_to_migrate``).
 - ``ckDestroy`` of an element, or ``ckDestroy`` or ``delete`` of a chare, with a transfer in flight
   (``destroy``, ``chare_destroy``, ``chare_delete_this``).
-- the broadcast forms at a migration: a waiting broadcast match aborts (``bcast_carry``); otherwise unchanged.
+- a broadcast or section multicast to a ``nocopypost`` entry method, at the sender
+  (``tests/charm++/zerocopy/zc_bcast_abort``).
 
 Not yet considered:
 
@@ -14223,25 +14211,63 @@ On PE 0, a program orders a rescale point with
 ``CK_RESCALE_CARRIED_OUT``, sent on PE 0 once PE 0 has run its second
 initialization (other processes may still be running theirs; messages to
 them wait in their queues), or ``CK_RESCALE_POSTPONED`` if the rescale
-point was postponed (a Converse reduction, ``CmiReduce``, was in
-progress), in which case every PE has gone back to its scheduler and
-nothing changed. When an exit follows the rescale point, ``done`` may
+point was postponed by one of the checks below, in which case every PE
+has gone back to its scheduler and nothing changed. PE 0 then prints
+``Reconverse> Warning: rescale N postponed: <check>: ...``, naming the
+first check that failed. A postponed rescale point is not retried by
+itself: the program orders it again when the condition is over. When an exit follows the rescale point, ``done`` may
 not be delivered: the exit discards Charm++ messages that have not run.
 ``CmiRescalePass()`` returns the number of rescales carried out so far
 in this run (it starts from 0 again in a run restarted from a disk
 checkpoint). ``CkRescalable()`` tells whether the run can rescale.
 
-Rules. This version does not check Charm++'s own state at the rescale
-point:
+Checks. The rescale point is postponed on every PE while any of these is
+in progress anywhere in the job (the name in the warning is in
+parentheses):
 
-- Order the rescale point when no message is in flight between chares,
-  no reduction is in progress and no element is migrating, for example
-  from a quiescence detection callback (``CkStartQD``). Not checked: a
-  rescale point ordered otherwise is carried out anyway.
+- a Converse reduction (``CmiReduce``, ``CmiNodeReduce``; reconverse's
+  own check);
+- a reduction round of a chare array, group or nodegroup that has
+  started and not finished, for example one that waits for an element's
+  contribution, or a group barrier (``Group::barrier``) in progress
+  (``reduction rounds``);
+- a message between the runtime's reduction managers that has not been
+  handled, such as a partial result on its way up the reduction tree
+  (``reduction messages``);
+- a section reduction (``CkMulticastMgr``) with a contribution that has
+  not reached a completed round (``section contributions``);
+- a migration hold of an array element: a zero-copy post transfer to it,
+  a device channel operation, or region and counter work at a load
+  balancing step (``migration holds``);
+- a migration: a ``migrateMe`` request, an element on its way to its new
+  PE, a migration that waits for holds, or a zero-copy post message
+  waiting for its buffer (``migrations and post messages``).
+
+A program that keeps one of these open, for example a reduction round
+that needs a contribution an element makes only after the rescale, has
+every rescale point postponed until it ends. An array that is destroyed
+while a section reduction of its elements is in progress leaves that
+section reduction open, so every later rescale point is postponed (not
+checked). An array element whose migration has waited for its migration
+holds longer than ``+migration_hold_warn_seconds`` (default 5) is
+reported, with its index, the number of holds, the kinds of hold raised
+since its count of holds last rose from 0 and, for zero-copy post
+transfers, the entry methods of the messages, and again every 10 s while
+it waits. Each PE prints a line for at most the three oldest of these
+waits at a time, and one line for the rest.
+
+Rules:
+
+- Order the rescale point when the program's phases allow it, for
+  example from a quiescence detection callback (``CkStartQD``).
+  Checked as above; a message between chares that is not one of the
+  runtime's reduction messages is not checked, and in this version it is
+  delivered after the rescale.
 - Order it after Charm++ startup has finished on every PE. PE 0
   finishes first, so a mainchare constructor, or an entry method that
   runs right after startup, is too early; a quiescence detection
-  callback (``CkStartQD``) is not. Checked: ``CkRescaleOrderPoint`` aborts while PE 0's
+  callback (``CkStartQD``) is not. Checked: ``CkRescaleOrderPoint``
+  aborts while PE 0's
   startup is not finished, and the rescale point aborts on any PE whose
   startup is not finished.
 - Do not run the scheduler from an entry method (``CsdSchedulePoll``,
@@ -14274,13 +14300,18 @@ Combinations with other features, in this version:
   ordering the rescale point at quiescence; chare arrays, groups,
   nodegroups, plain chares and readonlies keep their state; a quiescence
   detection requested before the rescale point still fires; a Converse
-  reduction in progress postpones the rescale point; a disk checkpoint
+  reduction, an array reduction round, a section reduction, a
+  ``migrateMe`` request and a zero-copy post transfer in progress each
+  postpone the rescale point; a disk checkpoint
   written after a rescale, restarted with ``+rescalable`` on the same
   number of processes, which can then rescale again.
 - Supported with a rule: no order during startup and no rescale point
   inside a scheduler nested in an entry method (both checked, above);
-  order at quiescence, and no ``CkExit`` in a Ccd callback while a
-  rescale point is ordered (unchecked, above).
+  reductions, migrations and migration holds complete before the rescale
+  point (checked: postponed, above); no ``CkExit`` in a Ccd callback
+  while a rescale point is ordered (unchecked, above); no array destroyed
+  while a section reduction of its elements is in progress (unchecked,
+  above).
 - Refused: ``+rescalable`` with more than one PE per process, ``+ipc``,
   ``+ipcmode`` (other than ``off`` or ``none``), ``+randomized_msgq``,
   ``+partitions``, ``+replicas``, a shared-memory pool (a build
@@ -14290,8 +14321,9 @@ Combinations with other features, in this version:
   without ``--enable-shrinkexpand`` stops the run at startup.
 - Not yet considered, and not supported: the meta-balancer
   (``+MetaLB``), asynchronous load balancing (``+LBAsync``), regions,
-  counters and targets, ``CkChannel``, the zero-copy post API, the
-  in-memory checkpoint, and every other feature. A rescale point ordered
+  counters and targets, ``CkChannel``, the in-memory checkpoint, and
+  every other feature (the zero-copy post API and section reductions only
+  as far as the checks above go). A rescale point ordered
   while one of these is in use is not refused, and its outcome is not
   defined. Later versions add the checks and the request API.
 

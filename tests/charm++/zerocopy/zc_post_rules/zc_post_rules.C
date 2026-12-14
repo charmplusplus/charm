@@ -4,8 +4,11 @@
 // has two), or on its own PE with -near. Transfers are kept in flight
 // deterministically: the Probe group keeps each completion
 // (CkPostTestParkCompletions) until Main releases them. Every mode that passes
-// ends by checking every field of the runtime's counts (CkPostCountsForTest)
-// against the values the mode implies; no claim rests on a delay.
+// ends by checking every field of the runtime's counts (CkPostCountsForTest,
+// and the location manager's count of held-migration reports,
+// CkMigrationHoldWarnings) against the values the mode implies; no claim rests
+// on a delay. The held-migration reports repeat every 10 s, so a mode that
+// expects some checks for at least that many.
 //
 // hold_me:      each element's transfer starts (-start pre: the buffer is
 //               posted before the message; post: after the match; obj: a Probe
@@ -60,11 +63,14 @@
 // wait_warn:    element 0's message waits for its post until the waiting
 //               message's warning has been printed (+zc_post_warn_seconds 1).
 // hold_warn:    as hold_me, with the completions kept until each element's
-//               waiting migration has been reported (+zc_post_warn_seconds 1).
+//               waiting migration has been reported by the location manager's
+//               warning, which names the post entry method
+//               (+migration_hold_warn_seconds 1).
 // partial:      as two_ops, but the second buffer is held back (as a program
 //               posting it only in ckJustMigrated would): the migration waits
 //               for the message, and each element's distinct warning is printed
-//               (Q74). Main then posts the second buffers so the run ends.
+//               (Q74), as is the location manager's held-migration warning. Main
+//               then posts the second buffers so the run ends.
 // ckpt:         a disk checkpoint started while every element's transfer is in
 //               flight waits until the completions are released; the restart
 //               finds the data.
@@ -73,7 +79,7 @@
 // Aborts: destroy (an element's ckDestroy), chare_destroy and
 // chare_delete_this (a plain chare's ckDestroy or delete this, Q58), each with a
 // transfer in flight; about_to_migrate (a post in ckAboutToMigrate that meets a
-// waiting match, Q72); bcast_carry (a waiting broadcast match at a migration);
+// waiting match, Q72);
 // whole_array_started (a whole-array destruction with a transfer in flight);
 // rollback_remove (the runtime's removal of the array elements, as an in-memory
 // checkpoint rollback does, with a transfer in flight: a refused combination);
@@ -89,6 +95,8 @@
 //   CkPostPupElement, CkPostMigrationResumed, CkPostElementDestroyed, CkPostElementGone, CkPostRecGone,
 //   CkPostObjectGone, CkPostRemovalScope, postPoll, CkLocMgr::emigrate, CkLocMgr::pupElementsFor,
 //   _migrateResumeHandler, CkLocMgr::flushLocalRecs, CkLocRec::noteMigrationHold,
+//   CkLocRec::deferMigration and holdPoll (the shared migration-hold warning), CkPostHoldEntries,
+//   CkMigrationHoldWarnings,
 //   CkCheckpointWriteMgr::MigrationCounts, IrrGroup::CkAddThreadListeners,
 //   CkMigratable::CkAddThreadListeners, Entry::genCall (held-back check in the post wrapper)
 // Rules: hold_me, hold_lb: migrateMe, AtSync, +LBAsync and MetaLB wait for transfers in flight (Q57);
@@ -97,12 +105,11 @@
 //   starts there and is waited for; carry: a waiting match migrates with the element (Q55); whole_array:
 //   whole-array destruction drops waiting matches, leaves no hold; order: removal from any slot of an
 //   object's list; scoped, scoped_group: tags per object (Z4, #4304); wait_warn: waiting message warns (Z5);
-//   hold_warn: waiting migration warns; partial: partly posted message at a migration warns (Q74);
+//   hold_warn: waiting migration warns through the shared migration-hold line, naming the entry (C2a-2); partial: partly posted message at a migration warns (Q74);
 //   ckpt, ckpt_qd: disk checkpoint waits (Z14); destroy, chare_destroy, chare_delete_this: destruction with
 //   a transfer in flight aborts (Q58); about_to_migrate: post in ckAboutToMigrate aborts (Q72);
-//   bcast_carry: waiting broadcast match at a migration aborts; rollback_remove, whole_array_started:
-//   removal with a transfer in flight aborts; noobj: CkPostBuffer with no current object aborts;
-//   threaded: the current object is restored after a [threaded] suspend
+//   rollback_remove, whole_array_started: removal with a transfer in flight aborts; noobj: CkPostBuffer
+//   with no current object aborts; threaded: the current object is restored after a [threaded] suspend
 // From: PR #4467; issues #4304, #4382 (point-to-point case), #4398 (first follow-up)
 
 #include <cstring>
@@ -135,12 +142,12 @@ void recordSchedulerThread()
 }
 
 enum Mode { HOLD_ME, HOLD_LB, HELD_BACK, STAY, TWO_OPS, PAIR_PENDING, CARRY, WHOLE_ARRAY, SCOPED, SCOPED_GROUP,
-            WAIT_WARN, PARTIAL, HOLD_WARN, CKPT, CKPT_QD, DESTROY, CHARE_DESTROY, CHARE_DELETE_THIS, ABOUT_TO_MIGRATE, BCAST_CARRY,
+            WAIT_WARN, PARTIAL, HOLD_WARN, CKPT, CKPT_QD, DESTROY, CHARE_DESTROY, CHARE_DELETE_THIS, ABOUT_TO_MIGRATE,
             ROLLBACK_REMOVE, WHOLE_ARRAY_STARTED, ORDER, NOOBJ, THREADED };
 static const char* modeNames[] = {"hold_me",      "hold_lb",     "held_back",    "stay",      "two_ops",
                                   "pair_pending", "carry",       "whole_array",  "scoped",    "scoped_group",
                                   "wait_warn",    "partial",     "hold_warn",    "ckpt",        "ckpt_qd",      "destroy",   "chare_destroy",
-                                  "chare_delete_this", "about_to_migrate", "bcast_carry", "rollback_remove", "whole_array_started", "order", "noobj",
+                                  "chare_delete_this", "about_to_migrate", "rollback_remove", "whole_array_started", "order", "noobj",
                                   "threaded"};
 static const int nModes = sizeof(modeNames) / sizeof(modeNames[0]);
 enum Start { PRE, POST, OBJ };
@@ -152,7 +159,7 @@ enum { HOLDS, RELEASES, RELEASES_DEFERRED, HELD_BACK_N, HELD_BACK_HERE, HELD_BAC
 static const char* countNames[] = {"holds",       "releases",       "releases with a migration waiting",
                                    "kept back",   "kept, delivered here", "kept, sent after the element",
                                    "carried out", "carried in",     "wait warnings",
-                                   "hold warnings", "warnings for a partly posted message"};
+                                   "migration hold warnings", "warnings for a partly posted message"};
 
 // this process started the checkpoint (false in the restarted run, whose Main
 // is restored from the checkpoint and receives chkptDone too)
@@ -177,7 +184,7 @@ static bool migrates()
 {
   switch (mode) {
     case HOLD_ME: case HOLD_LB: case HELD_BACK: case STAY: case TWO_OPS: case PAIR_PENDING: case CARRY:
-    case PARTIAL: case HOLD_WARN: case ABOUT_TO_MIGRATE: case BCAST_CARRY:
+    case PARTIAL: case HOLD_WARN: case ABOUT_TO_MIGRATE:
       return true;
     default:
       return false;
@@ -259,7 +266,6 @@ public:
     char* b = source(fillOf(to + 1));
     recvProxy[to].recv2(tagA, tagB, bytes, CkSendBuffer(a), CkSendBuffer(b));
   }
-  void sendBcast(int tag) { recvProxy.brecv(tag, bytes, CkSendBuffer(source('B'))); }
   void sendPoster(int tag, char fill) { posterProxy[0].recv(tag, bytes, CkSendBuffer(source(fill))); }
   void sendVictim(CProxy_Victim v, int tag, char fill) { v.recv(tag, bytes, CkSendBuffer(source(fill))); }
   void sendThr(int kind, int tag, int n)
@@ -433,9 +439,6 @@ public:
         senderProxy[senderPe(CkMyPe())].send(thisIndex, 6, fill(6));
         senderProxy[senderPe(CkMyPe())].send(thisIndex, 7, fill(7));
         break;
-      case BCAST_CARRY:
-        if (thisIndex == 0) senderProxy[senderPe(CkMyPe())].sendBcast(5);
-        break;
       case ORDER:
         orderRound(0);
         break;
@@ -581,14 +584,6 @@ public:
     gotPe = CkMyPe();
   }
 
-  // a broadcast post message: its match waits, then the element migrates
-  void brecv(int tag, int n, char* data, CkNcpyBufferPost* ncpyPost)
-  {
-    CkMatchBuffer(ncpyPost, 0, tag);
-    thisProxy[thisIndex].go();
-  }
-  void brecv(int tag, int n, char* data) { CkAbort("element %d: broadcast completed\n", thisIndex); }
-
   // the transfer is in flight (or the match waits): migrate
   void go()
   {
@@ -699,7 +694,7 @@ public:
     CkPostCounts c = CkPostCountsForTest();
     long long v[NCOUNTS] = {c.holds,        c.releases,          c.releasesDeferred, c.heldBack, c.heldBackHere,
                             c.heldBackForwarded, c.carriedOut,   c.carriedIn,        c.waitWarnings,
-                            c.holdWarnings,      c.partialWaitWarnings};
+                            CkMigrationHoldWarnings(), c.partialWaitWarnings};
     contribute(sizeof(v), v, CkReduction::sum_long_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
   // the runtime's removal of every array element of this PE, as an in-memory
@@ -945,7 +940,8 @@ public:
     for (int k = 0; k < NCOUNTS; k++) CkPrintf(" %s %lld;", countNames[k], c[k]);
     CkPrintf("\n");
     for (int k = 0; k < NCOUNTS; k++)
-      if (c[k] != e[k]) CkAbort("zc_post_rules %s: %s is %lld, expected %lld\n", modeNames[mode], countNames[k], c[k], e[k]);
+      if (k == HOLD_WARNINGS && e[k] > 0 ? c[k] < e[k] : c[k] != e[k])  // the reports repeat
+        CkAbort("zc_post_rules %s: %s is %lld, expected %lld\n", modeNames[mode], countNames[k], c[k], e[k]);
     CkPrintf("zc_post_rules: %s passed\n", modeNames[mode]);
     CkExit();
   }

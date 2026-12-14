@@ -45,10 +45,6 @@ class Main : public CBase_Main {
                 break;
         case 3:
                 CkPrintf("[%d][%d][%d] Test 3 (ZC EM Bcast Send API - CK_BUFFER_DEREG and CK_BUFFER_NODEREG) Completed\n", CkMyPe(), CkMyNode(), CkMyRank());
-                arr1[0].test4();
-                break;
-        case 4:
-                CkPrintf("[%d][%d][%d] Test 4 (ZC EM Bcast Post API - CK_BUFFER_DEREG and CK_BUFFER_NODEREG) Completed\n", CkMyPe(), CkMyNode(), CkMyRank());
                 CkExit();
                 break;
         default:
@@ -181,18 +177,6 @@ class testArr : public CBase_testArr {
 
       // Broadcast the buffer buff to the array proxy
       thisProxy.recvBuffer1(CkSendBuffer(buff, sourceDoneCb1),
-                            CkSendBuffer(buff, sourceDoneCb2, CK_BUFFER_REG, CK_BUFFER_DEREG),
-                            CkSendBuffer(buff, sourceDoneCb3, CK_BUFFER_REG, CK_BUFFER_NODEREG), size);
-    }
-
-    // only executed on Arr Index 0
-    void test4() {
-      isBcast = true;
-
-      assignValuesToIndex(buff, size);
-
-      // Broadcast the buffer buff to the array proxy
-      thisProxy.recvBuffer2(CkSendBuffer(buff, sourceDoneCb1),
                             CkSendBuffer(buff, sourceDoneCb2, CK_BUFFER_REG, CK_BUFFER_DEREG),
                             CkSendBuffer(buff, sourceDoneCb3, CK_BUFFER_REG, CK_BUFFER_NODEREG), size);
     }
