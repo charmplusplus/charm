@@ -352,9 +352,7 @@ void ArrayElement::ckListenersArrived(void)
 }
 void ArrayElement::ckMissedBroadcasts(void)
 {
-  // An element migrated here before this PE created the array is replayed
-  // from the CkArray constructor (addManager), before the listeners exist.
-  if (CkArrayBroadcaster* b = thisArray->getBroadcaster()) b->ckElementArriving(this);
+  thisArray->getBroadcaster()->ckElementArriving(this);
 }
 
 void ArrayElement::ckJustRestored(void)
@@ -997,10 +995,9 @@ CkArray::CkArray(CkArrayOptions&& opts, CkMarshalledMessage&& initMsg)
 
   for (int l = 0; l < listeners.size(); l++) listeners[l]->ckBeginInserting();
 
-  // Register with our location manager only now: addManager immigrates the
-  // elements that arrived before this array existed here, and their
-  // ckJustMigrated may contribute or receive broadcasts, which need the
-  // listeners above (#4487).
+  // Register after ckBeginInserting: a contribution from an element that
+  // addManager replays must see creating, so populateInitial below does not
+  // stamp this PE's initial elements for the next reduction (#4487).
   locMgr->addManager(thisgroup, this);
   locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
   locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
@@ -1068,7 +1065,7 @@ void CkArray::pup(PUP::er& p)
     broadcaster->setOwner(this);
     reducer = (CkArrayReducer*)(CkArrayListener*)(listeners[1]);
     setupSpringCleaning();
-    // After the listeners, as in the constructor (#4487).
+    // After the listeners (#4487).
     locMgr->addManager(thisgroup, this);
     locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
     locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
