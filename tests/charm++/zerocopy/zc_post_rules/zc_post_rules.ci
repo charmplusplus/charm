@@ -9,7 +9,7 @@ mainmodule zc_post_rules
   readonly CProxy_ThrGroup thrGroupProxy;
   readonly CProxy_ThrNode thrNodeProxy;
   readonly CProxy_ThrElem thrElemProxy;
-  readonly CProxy_WrongSize wrongSizeProxy;
+  readonly CProxy_PostSize postSizeProxy;
   readonly int mode;
   readonly int startKind;
   readonly bool nearSender;
@@ -62,7 +62,7 @@ mainmodule zc_post_rules
     entry void sendPoster(int tag, char fill);
     entry void sendVictim(CProxy_Victim v, int tag, char fill);
     entry void sendThr(int kind, int tag, int n);
-    entry void sendWrongSize(int tag);
+    entry void sendPostSize(int tag);
   };
 
   group [migratable] Poster
@@ -84,11 +84,12 @@ mainmodule zc_post_rules
   };
 
   // larger_*, smaller_*: a posted buffer whose size differs from the source
-  group WrongSize
+  group PostSize
   {
-    entry WrongSize();
+    entry PostSize();
     entry void post(int tag);
     entry void recv(int tag, int n, nocopypost char data[n]);
+    entry void recv2(int na, int nb, nocopypost char a[na], nocopypost char b[nb]);
   };
 
   // threaded: CkPostBuffer after a suspend in a [threaded] entry method

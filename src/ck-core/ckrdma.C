@@ -925,6 +925,16 @@ static const char *postEntryName(int ep, char *b, size_t n) {
   return b;
 }
 
+void CkPostCheckSize(envelope *env, int op, bool device, bool late, int tag, size_t posted, size_t source) {
+  if(posted >= source) return;
+  char name[256], t[32] = "";
+  if(late) snprintf(t, sizeof(t), " (tag %d)", tag);
+  CkAbort("Zero-copy %s to %s: the buffer posted for operation %d%s is %zu bytes and the source is %zu "
+          "bytes; the posted size must be at least the source size\n",
+          device ? "device post" : "post", postEntryName(env->getEpIdx(), name, sizeof(name)), op, t,
+          posted, source);
+}
+
 namespace {
 // The operation descriptors of a post message, read in order: the header and
 // the transfer mode are read once per walk.
@@ -961,16 +971,12 @@ static void postTransferOp(PostWalk &w, const CkNcpyBufferPost &post, void *dest
   CkNcpyBuffer source;
   w.up|source;
 
-  if((size_t)destSize != source.cnt) {
-    // post.tag is set only by CkMatchBuffer (a late post)
-    char name[256], tag[32] = "";
-    if(post.postAsync) snprintf(tag, sizeof(tag), " (tag %d)", (int)post.tag);
-    CkAbort("Zero-copy post to %s: the buffer posted for operation %d%s is %zu bytes and the "
-            "source is %zu bytes; the posted size must equal the source size\n",
-            postEntryName(w.env->getEpIdx(), name, sizeof(name)), i, tag, (size_t)destSize, source.cnt);
-  }
+  // post.tag is set only by CkMatchBuffer (a late post)
+  CkPostCheckSize(w.env, i, false, post.postAsync, (int)post.tag, (size_t)destSize, source.cnt);
 
-  CkNcpyBuffer dest((const void *)destBuffer, destSize, post.regMode, post.deregMode);
+  // The transfer, and the registration of the posted buffer, cover the
+  // source's bytes; the rest of a larger posted buffer is left as it is.
+  CkNcpyBuffer dest((const void *)destBuffer, source.cnt, post.regMode, post.deregMode);
   performEmApiNcpyTransfer(source, dest, i, NULL, ncpyEmInfo, w.extraSize, w.mode, w.rootNode, ncpyEmApiMode::P2P_RECV);
 
   // The regular entry method reads the posted buffer from the message. Only
