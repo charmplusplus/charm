@@ -52,8 +52,17 @@
 //      is not where the element lives: the sender must not prepare the buffers
 //      for the home's process.
 //
+//   8. The posted size (-p, run instead of 1-7). Each group branch sends one
+//      buffer to the next PE, and the receiver's post entry method writes a
+//      length of its own. -p larger: D2D_GUARD doubles more, into a buffer of
+//      that size whose tail is filled first; the source's values must arrive,
+//      the tail must keep its fill, and the regular entry method must get the
+//      sender's length. -p smaller: one double less, which must abort with
+//      "the posted size must be at least the source size" (Makefile).
+//
 // Flags:  -s <doubles per buffer, default 1024>   -i <iterations, default 20>
 //         -e <ring elements, default 2*PEs>       -v (verbose)
+//         -p larger|smaller (check 8 only)
 //
 // Run (reconverse, two Frontier nodes, to reach the RDMA path):
 //   srun -N2 -n2 -c56 --gpus-per-node=8 ./d2dtest +pe 4
@@ -65,6 +74,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <unistd.h>
+#include <cstring>
+#include <vector>
 
 // CkDeviceBufferPost names its stream field differently in the two runtimes:
 // the reconverse half of ckrdmadevice.h carries hapi_stream, the classic half
@@ -79,6 +90,8 @@ extern hapiError_t invokeFillKernel(double* d, int n, double base, int period,
                                     hapiStream_t stream);
 
 #define D2D_PERIOD 7
+#define D2D_GUARD 64    // doubles past the source's length (-p larger)
+#define D2D_FILL (-1.0) // their fill
 
 /* readonly */ CProxy_Main mainProxy;
 /* readonly */ CProxy_Ring ringProxy;
@@ -89,6 +102,9 @@ extern hapiError_t invokeFillKernel(double* d, int n, double base, int period,
 /* readonly */ int nIters;
 /* readonly */ int nElems;
 /* readonly */ int verbose;
+/* readonly */ int postMode;  // 0, or (-p) POST_LARGER or POST_SMALLER
+
+enum { POST_LARGER = 1, POST_SMALLER = 2 };
 
 // Tally slots, summed across every sender/receiver in the run.
 enum {
@@ -265,10 +281,53 @@ public:
 // ---------------------------------------------------------------------------
 class RingGroup : public CBase_RingGroup {
   Endpoint* ep;
+  double* d_sized = nullptr;  // -p: blockSize + D2D_GUARD doubles
 
 public:
-  RingGroup() : ep(new Endpoint()) {}
-  ~RingGroup() { delete ep; }
+  RingGroup() : ep(new Endpoint()) {
+    if (postMode == 0) return;
+    // before any message: the receive buffer, its whole length filled
+    const int n = blockSize + D2D_GUARD;
+    hapiCheck(hapiMalloc((void**)&d_sized, sizeof(double) * n));
+    hapiCheck(invokeFillKernel(d_sized, n, D2D_FILL, 1, ep->stream));
+    hapiCheck(hapiStreamSynchronize(ep->stream));
+  }
+  ~RingGroup() {
+    if (d_sized) hapiCheck(hapiFree(d_sized));
+    delete ep;
+  }
+
+  // Check 8: one buffer to the next PE, posted with another size.
+  void sendSized() {
+    ep->fill(CkMyPe(), 0, 1);  // synchronizes the stream
+    const int dst = (CkMyPe() + 1) % CkNumPes();
+    groupProxy[dst].recvSized(CkMyPe(), blockSize, CkDeviceBuffer(ep->d_send[0], ep->stream));
+  }
+
+  void recvSized(int& srcPe, int& size, double*& a, CkDeviceBufferPost* post) {
+    a = d_sized;
+    size = postMode == POST_LARGER ? blockSize + D2D_GUARD : blockSize - 1;  // read only by the size check
+    D2D_POST_STREAM(post[0]) = ep->stream;
+  }
+
+  void recvSized(int srcPe, int size, double* a) {
+    if (postMode != POST_LARGER) CkAbort("d2dtest: a buffer smaller than the source was filled");
+    CkEnforce(a == d_sized);
+    if (size != blockSize)
+      CkAbort("d2dtest: the regular entry method got size %d, the sender sent %d", size, blockSize);
+    const int n = blockSize + D2D_GUARD;
+    std::vector<double> h(n);
+    hapiCheck(hapiMemcpyAsync(h.data(), d_sized, sizeof(double) * n, hapiMemcpyDeviceToHost, ep->stream));
+    hapiCheck(hapiStreamSynchronize(ep->stream));
+    const double base = d2dBase(srcPe, 0, 0);
+    for (int j = 0; j < n; j++) {
+      const double expect = j < blockSize ? base + (double)(j % D2D_PERIOD) : D2D_FILL;
+      if (h[j] != expect)
+        CkAbort("d2dtest -p larger: PE %d from %d: index %d is %.1f, expected %.1f%s", CkMyPe(), srcPe, j,
+                h[j], expect, j < blockSize ? "" : " (past the source's length)");
+    }
+    contribute(CkCallback(CkReductionTarget(Main, sizeDone), mainProxy));
+  }
 
   void send(int iter) {
     ep->fill(CkMyPe(), iter, 1);
@@ -368,12 +427,18 @@ public:
     nIters = 20;
     nElems = 0;
     verbose = 0;
+    postMode = 0;
     phase = 0;
     waiting = NULL;
 
     int c;
-    while ((c = getopt(m->argc, m->argv, "s:i:e:v")) != -1) {
+    while ((c = getopt(m->argc, m->argv, "s:i:e:vp:")) != -1) {
       switch (c) {
+        case 'p':
+          if (!strcmp(optarg, "larger")) postMode = POST_LARGER;
+          else if (!strcmp(optarg, "smaller")) postMode = POST_SMALLER;
+          else CkAbort("d2dtest: -p takes larger or smaller");
+          break;
         case 's': blockSize = atoi(optarg); break;
         case 'i': nIters = atoi(optarg); break;
         case 'e': nElems = atoi(optarg); break;
@@ -459,8 +524,19 @@ public:
              what, msgs, msgs * nbufs, total[T_MEMCPY], total[T_IPC], total[T_RDMA]);
   }
 
+  // Check 8: every branch's buffer arrived (-p larger)
+  void sizeDone() {
+    CkPrintf("d2dtest PASS: -p larger, %d PEs, %d processes: %d doubles into %d-double buffers\n",
+             CkNumPes(), CkNumNodes(), blockSize, blockSize + D2D_GUARD);
+    CkExit();
+  }
+
   void run() {
     startTime = CkWallTimer();
+    if (postMode != 0) {
+      groupProxy.sendSized();
+      return;
+    }
 
     // ---- 1. chare array, two device buffers per message ----
     for (int it = 0; it < nIters; it++) {

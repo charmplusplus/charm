@@ -61,6 +61,15 @@ What it checks
      sender's first message may: the sender then asks the home for the
      location, so N is at most the number of senders in either ring.
 
+  8. The posted size (-p larger, -p smaller; run instead of checks 1-7). Each
+     group branch sends one buffer to the next PE, and the receiver's post
+     entry method writes a length of its own into the length parameter, which
+     only the size check reads. With -p larger (64 doubles more) the source's
+     values must arrive, the 64 doubles after them must keep their fill, and
+     the regular entry method must get the sender's length. With -p smaller
+     (one double less) the run must abort with "the posted size must be at
+     least the source size"; `make test` checks the message.
+
 Building
 --------
   make GPU=hip  CHARM_DIR=<build>          # AMD/ROCm; HIP_ARCH defaults to gfx90a

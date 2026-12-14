@@ -71,10 +71,17 @@ $(TARGET)CUDA.o: $(TARGET).cu
 	$(HAPICC) $(GPU_FLAGS) -o $@ $(HAPI_FLAGS) $(HAPI_ARCH_FLAGS) $(HAPICC_INC) $(CHARM_INC) $<
 
 clean:
-	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun
+	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-smaller.out
 
 # Two PEs in one process: the same-process (MEMCPY) path only. The IPC and
 # RDMA paths need more than one process and more than one physical node
 # respectively, which a bare `make test` cannot arrange -- see README.txt.
+SIZE_MSG = Zero-copy device post to RingGroup::recvSized: the buffer posted for operation 0 is 8184 bytes and the source is 8192 bytes; the posted size must be at least the source size
+
 test: all
 	./$(TARGET) +pe 2
+	./$(TARGET) +pe 2 -p larger
+	@./$(TARGET) +pe 2 -p smaller > abort-smaller.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then cat abort-smaller.out; echo "d2dtest -p smaller: expected a nonzero exit"; exit 1; \
+	elif ! grep "$(SIZE_MSG)" abort-smaller.out > /dev/null; then cat abort-smaller.out; echo "d2dtest -p smaller: abort message missing"; exit 1; \
+	else echo "d2dtest -p smaller passed (exit $$rc)"; fi

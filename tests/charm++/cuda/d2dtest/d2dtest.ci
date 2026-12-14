@@ -8,11 +8,13 @@ mainmodule d2dtest {
   readonly int nIters;
   readonly int nElems;
   readonly int verbose;
+  readonly int postMode;
 
   mainchare Main {
     entry Main(CkArgMsg* m);
     entry [threaded] void run();
     entry void tally(CkReductionMsg* m);
+    entry [reductiontarget] void sizeDone();
   };
 
   // Two device buffers per message, so the multi-op path (numops > 1) is
@@ -31,6 +33,9 @@ mainmodule d2dtest {
     entry RingGroup();
     entry void send(int iter);
     entry void recv(int srcPe, int iter, int size, nocopydevice double a[size]);
+    // -p larger, -p smaller: a posted buffer of another size than the source
+    entry void sendSized();
+    entry void recvSized(int srcPe, int size, nocopydevice double a[size]);
     // Compiled, not called: the generated code of a [threaded] entry with a
     // device parameter, whose post entry method runs without a thread.
     entry [threaded] void recvThr(int srcPe, int iter, int size, nocopydevice double a[size]);
