@@ -2,10 +2,19 @@
 -include ../../../include/conv-mach-opt.mak
 CHARMC = ../../../bin/charmc $(OPTS)
 
-all: rescale
+all: rescale lbrescale
 
 rescale: rescale.o
 	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
+
+lbrescale: lbrescale.o
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs
+
+lbrescale.decl.h lbrescale.def.h: lbrescale.ci
+	$(CHARMC) $<
+
+lbrescale.o: lbrescale.C lbrescale.decl.h
+	$(CHARMC) -c $<
 
 rescale.decl.h rescale.def.h: rescale.ci
 	$(CHARMC) $<
@@ -104,6 +113,21 @@ define aborts
 	rm -f rescale.out
 endef
 
+# lbrescale in $(1) processes, one PE each, with options $(2): exits with
+# status 0 and prints $(3), and $(4) if given.
+define lbpasses
+	@TESTRUN_PROCS=$(1) $(call run, ./lbrescale +p$(1) $(2)) > lbrescale.out 2>&1; rc=$$?; \
+	cat lbrescale.out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "lbrescale $(2) in $(1) processes: exit $$rc"; exit 1; \
+	elif ! grep -q "$(3)" lbrescale.out; then \
+	  echo "lbrescale $(2) in $(1) processes: '$(3)' missing"; exit 1; \
+	elif [ -n "$(4)" ] && ! grep -q "$(4)" lbrescale.out; then \
+	  echo "lbrescale $(2) in $(1) processes: '$(4)' missing"; exit 1; \
+	fi
+	rm -f lbrescale.out
+endef
+
 # The lines of more than one process are left out where RUN_PROCS is empty
 # (the Windows job sets RUN_PROCS=).
 ifeq ($(CMK_GDIR),reconverse)
@@ -128,6 +152,12 @@ WARN_MESSAGES = $(POSTPONE_WARNING): reduction messages:
 DELAY_OPTS = -delaymsg +ckreduction_test_delay_one
 HOLD_WARNING = Warning: the migration of Holder(0) to PE 0 has waited [0-9]* s for 1 migration hold (zero-copy post transfers to entry Holder::recv); it proceeds when they are released. Pause zero-copy messages
 ALL_DONE = rescale: 3 rescales carried out
+LB = +rescalable +balancer GreedyRefineCentralLB
+LB_PASSED = all checks passed
+LB_DEFAULT = 3 carried out, 0 postponements
+LB_WITHHOLD = 3 carried out, 3 postponements
+LB_SUPERSEDE = 3 carried out, 0 postponements, 3 superseded
+LB_REFUSED = lbrescale: request 1 refused:.*
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
 test: rescale
@@ -138,6 +168,19 @@ test: rescale
 	$(call passes,1,$(LB_OPTS),rescale: 3 rescales carried out,$(LB_DONE))
 	$(call aborts,1,-orderinmain,$(NOT_STARTUP))
 	$(call aborts,1,-pollnested,$(NESTED))
+	$(call lbpasses,1,$(LB),$(LB_PASSED),$(LB_DEFAULT))
+	$(call lbpasses,1,$(LB) -withhold,$(LB_PASSED),$(LB_WITHHOLD))
+	$(call lbpasses,1,$(LB) -sameentry,$(LB_PASSED))
+	$(call lbpasses,1,$(LB) -supersede,$(LB_PASSED),$(LB_SUPERSEDE))
+	$(call lbpasses,1,$(LB) -refuse +MetaLB,$(LB_REFUSED).*+MetaLB.*\[combo M15\])
+	$(call lbpasses,1,$(LB) -refuse +LBAsync,$(LB_REFUSED).*+LBAsync.*\[combo M23\])
+	$(call lbpasses,1,$(LB) -refuse +LBPeriod 100,$(LB_REFUSED).*+LBPeriod 100.*\[combo M37\])
+	$(call lbpasses,1,+rescalable -refuse +balancer TreeLB,$(LB_REFUSED).*load balancer TreeLB.*\[combo M55\]; use one.*+balancer GreedyRefineCentralLB)
+	$(call lbpasses,1,+rescalable -refuse,$(LB_REFUSED).*needs a load balancer.*\[combo M55\])
+	$(call lbpasses,1,$(LB) -refuse -target 2,$(LB_REFUSED)the request asks for 2 PEs)
+	$(call lbpasses,1,$(LB) -refuse -keep0,$(LB_REFUSED)the request names PE 0 as leaving)
+	$(call lbpasses,1,$(LB) -refuseregion,$(LB_REFUSED)at the request.* 1 regions.*\[combo M30\])
+	$(call lbpasses,1,+balancer GreedyRefineCentralLB -refuse,$(LB_REFUSED)this run cannot rescale.*start the program with +rescalable)
 	$(call passes,1,-withhold,$(POSTPONED),$(WARN_ROUNDS))
 	$(call passes,1,-section,$(POSTPONED),$(WARN_SECTION))
 	$(call passes,1,-migratemeearly,$(POSTPONED),$(WARN_MIGRATION))
@@ -160,6 +203,16 @@ ifneq ($(RUN_PROCS),)
 	$(call passes_after,3,-postponeexit,$(POSTPONED_EXIT),$(POSTPONE_WARNING))
 	$(call aborts,2,-orderinmain,$(NOT_STARTUP))
 	$(call aborts,2,-pollnested,$(NESTED))
+	$(call lbpasses,2,$(LB),$(LB_PASSED),$(LB_DEFAULT))
+	$(call lbpasses,3,$(LB),$(LB_PASSED),$(LB_DEFAULT))
+	$(call lbpasses,2,$(LB) -withhold,$(LB_PASSED),$(LB_WITHHOLD))
+	$(call lbpasses,3,$(LB) -withhold,$(LB_PASSED),$(LB_WITHHOLD))
+	$(call lbpasses,2,$(LB) -sameentry,$(LB_PASSED))
+	$(call lbpasses,3,$(LB) -sameentry,$(LB_PASSED))
+	$(call lbpasses,2,$(LB) -supersede,$(LB_PASSED),$(LB_SUPERSEDE))
+	$(call lbpasses,2,$(LB) -oneatsync,$(LB_PASSED),$(LB_DEFAULT))
+	$(call lbpasses,3,$(LB) -oneatsync,$(LB_PASSED),$(LB_DEFAULT))
+	$(call lbpasses,2,$(LB) -refuseregion,$(LB_REFUSED)at the request.* 1 regions.*\[combo M30\])
 	$(call passes,2,-withhold,$(POSTPONED),$(WARN_ROUNDS))
 	$(call passes,3,-withhold,$(POSTPONED),$(WARN_ROUNDS))
 	$(call passes,2,-section,$(POSTPONED),$(WARN_SECTION))
@@ -185,6 +238,14 @@ ifneq ($(RUN_PROCS),)
 	$(call passes,2,+restart rescale.ckpt,$(RESTARTED),rescale: 3 rescales carried out)
 	@rm -rf rescale.ckpt
 endif
+ifeq ($(CMK_HAS_PERSISTENT_HANDLE_COUNT),1)
+	$(call lbpasses,1,$(LB) -refusepersistent,$(LB_REFUSED)at the request.* Converse persistent.*\[combo M33\])
+	$(call lbpasses,1,$(LB) -refusepersistentstep,$(LB_REFUSED)at step [0-9]*.* Converse persistent.*\[combo M33\],$(LB_PASSED))
+ifneq ($(RUN_PROCS),)
+	$(call lbpasses,2,$(LB) -refusepersistent,$(LB_REFUSED)at the request.* Converse persistent.*\[combo M33\])
+	$(call lbpasses,3,$(LB) -refusepersistentstep,$(LB_REFUSED)at step [0-9]*.* Converse persistent.*\[combo M33\],$(LB_PASSED))
+endif
+endif
 	$(call refused,2,+rescalable -raw,needs one PE per process)
 	$(call refused,1,+rescalable +randomized_msgq -raw,cannot be combined with +randomized_msgq: drop one of the two options)
 	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: this run was not started with ConverseInitRescalable (Charm++: +rescalable): start the program with +rescalable)
@@ -192,10 +253,12 @@ else
 test: rescale
 	$(call refused,1,+rescalable -raw,+rescalable: this Charm++ was built without --enable-shrinkexpand: build it with --enable-shrinkexpand)
 	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)
+	$(call lbpasses,1,+balancer GreedyRefineCentralLB -refuse,lbrescale: request 1 refused: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)
 endif
 
 # A rescalable run has one PE per process; test checks the refusal of two.
 smptest: all
 
 clean:
-	rm -rf rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun
+	rm -rf rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \
+	  lbrescale lbrescale.o lbrescale.decl.h lbrescale.def.h lbrescale.out
