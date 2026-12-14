@@ -540,17 +540,6 @@ add_compile_definitions(CMK_OPTIMIZE=${CMK_OPTIMIZE})
 # but after CMAKE_LIBRARY_OUTPUT_DIRECTORY has been set
 add_subdirectory(cmake/reconverse)
 
-# CmiPersistentHandleCount (reconverse#387), with which a rescale request
-# refuses Converse persistent channels; a reconverse without it leaves that
-# refusal out.
-file(STRINGS ${CMAKE_BINARY_DIR}/include/persistent.h _persistent_count_decl
-     REGEX "int CmiPersistentHandleCount")
-if(_persistent_count_decl)
-  set(CMK_HAS_PERSISTENT_HANDLE_COUNT 1)
-else()
-  set(CMK_HAS_PERSISTENT_HANDLE_COUNT 0)
-endif()
-
 if (NOT CMK_MEMPOOL_CUTOFFNUM)
   set(CMK_MEMPOOL_CUTOFFNUM 28)
 endif()
@@ -1145,7 +1134,6 @@ endif()
 # The same definition as reconverse's converse_config.h, which Charm++ code
 # does not include.
 file(APPEND ${optfile_h} "#define CMK_SHRINK_EXPAND ${CMK_SHRINK_EXPAND}\n")
-file(APPEND ${optfile_h} "#define CMK_HAS_PERSISTENT_HANDLE_COUNT ${CMK_HAS_PERSISTENT_HANDLE_COUNT}\n")
 
 if(NOT ${NETWORK} STREQUAL "mpi" AND NOT ${NETWORK} MATCHES "gni-" AND NOT ${NETWORK} MATCHES "-cray")
     file(APPEND ${optfile_h} "#include \"cc-${CMK_COMPILER}.h\"\n")
@@ -1173,7 +1161,7 @@ foreach(l CUDA_DIR HIP_DIR BUILD_CUDA BUILD_HIP CMK_AMPI_WITH_ROMIO CMK_MACOSX C
         CMK_SUPPORTS_SWAPGLOBALS CMK_SUPPORTS_TLSGLOBALS CMK_HAS_OPENMP
         CMK_TRACE_ENABLED CMK_USE_LRTS CMK_VDIR OPTSATBUILDTIME CMK_AMPI_ONLY CMK_WINDOWS
         CMK_USE_CMA CMK_USER_SUFFIX CMK_CAN_LINK_FORTRAN CMK_SUPPORTS_MEMORY_ISOMALLOC
-	CMK_CXI CMK_MEM_CHECKPOINT CMK_SHRINK_EXPAND CMK_HAS_PERSISTENT_HANDLE_COUNT)
+	CMK_CXI CMK_MEM_CHECKPOINT CMK_SHRINK_EXPAND)
     file(APPEND ${optfile_mak} "${l}:=${${l}}\n" )
 endforeach(l)
 
