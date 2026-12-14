@@ -83,13 +83,14 @@ mainmodule zc_post_rules
     entry void removeAll();
   };
 
-  // larger_*, smaller_*: a posted buffer whose size differs from the source
+  // larger_*, smaller_*: a posted buffer whose size differs from the source; huge_*: a 2 GiB source
   group PostSize
   {
     entry PostSize();
     entry void post(int tag);
     entry void recv(int tag, int n, nocopypost char data[n]);
     entry void recv2(int na, int nb, nocopypost char a[na], nocopypost char b[nb]);
+    entry void recvHuge(int tag, int n, nocopypost double data[n]);
   };
 
   // threaded: CkPostBuffer after a suspend in a [threaded] entry method

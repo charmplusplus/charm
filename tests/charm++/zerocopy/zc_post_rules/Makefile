@@ -41,6 +41,8 @@ ABOUT_MSG = started in ckAboutToMigrate, after the migration's wait for transfer
 NOOBJ_MSG = CkPostBuffer: called with no current object (tag 3)
 # a late post: $(1): the entry; $(2): the operation and its tag (the source is 1048576 bytes)
 SIZE_MSG = Zero-copy post to PostSize::$(1): the buffer posted for operation $(2) is 1048575 bytes and the source is 1048576 bytes; the posted size must be at least the source size
+# huge_*: $(1): the operation and, for a late post, its tag
+HUGE_MSG = Zero-copy post to PostSize::recvHuge: the source of operation $(1) is 2147483656 bytes; posts of 2 GiB or more are not supported
 # an inline post that wrote its length: $(1): the entry; $(2): the operation; $(3): the posted bytes
 LENGTH_MSG = Zero-copy post: the post entry method changed the length parameter of PostSize::$(1), operation $(2): posted $(3) bytes, sent 1048576; set only the pointer; to post a larger buffer use CkPostBuffer with an explicit size
 
@@ -106,6 +108,8 @@ endif
 	$(call expect_abort,smaller_inline,$(call LENGTH_MSG,recv,0,1048575),+p2)
 	$(call expect_abort,larger_inline,$(call LENGTH_MSG,recv,0,1048640),+p2)
 	$(call expect_abort,smaller_second,$(call LENGTH_MSG,recv2,1,1048575),+p2)
+	$(call expect_abort,huge_inline,$(call HUGE_MSG,0),+p2)
+	$(call expect_abort,huge_late,$(call HUGE_MSG,0 (tag 5)),+p2)
 
 testp: all
 	$(call run, ./zc_post_rules +p$(P) held_back )

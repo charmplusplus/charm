@@ -92,6 +92,10 @@
 // smaller_second (a two-operation inline post whose second length is written
 // one byte smaller, refused after the first operation's transfer started): the
 // inline form must not change the length parameter.
+// huge_inline, huge_late: a source of (1<<28)+1 doubles (2 GiB + 8 bytes),
+//               CK_BUFFER_UNREG over a 64-byte array: nothing reads past the
+//               array before the receiver's size check, which must refuse a
+//               source of 2 GiB or more, posted inline or late.
 // larger_late:  CkPostBuffer of a buffer 64 bytes larger than the source. The
 //               source's bytes arrive, the 64 bytes after them keep their fill,
 //               and the regular entry method gets the sender's length.
@@ -123,7 +127,7 @@
 //   rollback_remove, whole_array_started: removal with a transfer in flight aborts; noobj: CkPostBuffer
 //   with no current object aborts; smaller_late: a late posted size smaller than the source's aborts
 //   (charm#3989, Q82); smaller_inline, larger_inline, smaller_second: a length written in an inline post
-//   aborts, also for the second operation of a message (Q83); larger_late: a larger late posted buffer
+//   aborts, also for the second operation of a message (Q83); huge_*: a source of 2 GiB or more aborts; larger_late: a larger late posted buffer
 //   receives the source's bytes and nothing more, and the regular entry method the sender's length; hold_me -start inline: an inline post's transfer holds the migration;
 //   threaded: the current object is restored after a [threaded] suspend
 // From: PR #4467; issues #4304, #4382 (point-to-point case), #4398 (first follow-up); larger_*,
@@ -162,13 +166,13 @@ void recordSchedulerThread()
 enum Mode { HOLD_ME, HOLD_LB, HELD_BACK, STAY, TWO_OPS, PAIR_PENDING, CARRY, WHOLE_ARRAY, SCOPED, SCOPED_GROUP,
             WAIT_WARN, PARTIAL, HOLD_WARN, CKPT, CKPT_QD, DESTROY, CHARE_DESTROY, CHARE_DELETE_THIS, ABOUT_TO_MIGRATE,
             ROLLBACK_REMOVE, WHOLE_ARRAY_STARTED, ORDER, NOOBJ, THREADED, LARGER_INLINE, LARGER_LATE,
-            SMALLER_INLINE, SMALLER_LATE, SMALLER_SECOND };
+            SMALLER_INLINE, SMALLER_LATE, SMALLER_SECOND, HUGE_INLINE, HUGE_LATE };
 static const char* modeNames[] = {"hold_me",      "hold_lb",     "held_back",    "stay",      "two_ops",
                                   "pair_pending", "carry",       "whole_array",  "scoped",    "scoped_group",
                                   "wait_warn",    "partial",     "hold_warn",    "ckpt",        "ckpt_qd",      "destroy",   "chare_destroy",
                                   "chare_delete_this", "about_to_migrate", "rollback_remove", "whole_array_started", "order", "noobj",
                                   "threaded", "larger_inline", "larger_late", "smaller_inline", "smaller_late",
-                                  "smaller_second"};
+                                  "smaller_second", "huge_inline", "huge_late"};
 static const int nModes = sizeof(modeNames) / sizeof(modeNames[0]);
 enum Start { PRE, POST, OBJ, INLINE };
 static const char* startNames[] = {"pre", "post", "obj", "inline"};
@@ -263,6 +267,11 @@ public:
   }
 };
 
+// huge_*: the sender's cnt is sizeof(double) * kHugeN, 2 GiB + 8 bytes
+static bool huge() { return mode == HUGE_INLINE || mode == HUGE_LATE; }
+static const int kHugeN = (1 << 28) + 1;
+static double hugeSource[8];
+
 class Sender : public CBase_Sender
 {
   std::vector<std::vector<char>> sources;  // kept until exit
@@ -297,6 +306,7 @@ public:
   void sendPostSize(int tag)
   {
     if (mode == SMALLER_SECOND) postSizeProxy[0].recv2(bytes, bytes, CkSendBuffer(source('A')), CkSendBuffer(source('B')));
+    else if (huge()) postSizeProxy[0].recvHuge(tag, kHugeN, CkSendBuffer(hugeSource, CK_BUFFER_UNREG));
     else postSizeProxy[0].recv(tag, bytes, CkSendBuffer(source('O')));
   }
 };
@@ -308,7 +318,7 @@ static const int kGuard = 64;
 static bool postSize()
 {
   return mode == LARGER_INLINE || mode == LARGER_LATE || mode == SMALLER_INLINE || mode == SMALLER_LATE ||
-         mode == SMALLER_SECOND;
+         mode == SMALLER_SECOND || huge();
 }
 static bool larger() { return mode == LARGER_INLINE || mode == LARGER_LATE; }
 class PostSize : public CBase_PostSize
@@ -348,6 +358,18 @@ public:
     nb = (int)second.size();
   }
   void recv2(int na, int nb, char* a, char* b) { CkAbort("PostSize: smaller_second reached the regular entry method\n"); }
+  // huge_*: posts 64 bytes; the size check refuses the source first
+  void recvHuge(int& tag, int& n, double*& data, CkNcpyBufferPost* ncpyPost)
+  {
+    buf.assign(sizeof(hugeSource), '.');
+    if (mode == HUGE_INLINE) {
+      data = (double*)buf.data();
+    } else {
+      CkMatchBuffer(ncpyPost, 0, tag);
+      thisProxy[CkMyPe()].post(tag);
+    }
+  }
+  void recvHuge(int tag, int n, double* data) { CkAbort("PostSize: a source of 2 GiB or more was transferred\n"); }
 };
 
 // threaded: the buffer a [threaded] entry method posts after it has suspended.
