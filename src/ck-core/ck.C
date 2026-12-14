@@ -2182,6 +2182,11 @@ static inline void _sendMsgBranch(int eIdx, void *msg, CkGroupID gID,
 {
   int numPes = 1;
   envelope *env;
+  // An immediate message is handled once per process, but a group broadcast
+  // counts one delivery per PE (charmxi allows [immediate] on nodegroups only).
+  if ((opts & CK_MSG_IMMEDIATE) && pe < 0)
+    CkAbort("An immediate group broadcast to the entry method %s (index %d): "
+            "[immediate] is for nodegroup entry methods.", _entryTable[eIdx]->name, pe);
     if (opts & CK_MSG_IMMEDIATE) {
         env = _prepareImmediateMsgBranch(eIdx,msg,gID,ForBocMsg);
     }else
