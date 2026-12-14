@@ -15,21 +15,21 @@ mainmodule zc_post_modify_size
   chare tester {
     entry tester();
     entry void p2pDone();
-    entry [reductiontarget] void bcastDone();
+    entry [reductiontarget] void allDone();
   };
 
   array [1D] arr{
     entry arr();
-    entry void recv_zerocopy(nocopypost int buffer[size], size_t size, bool isBcast);
+    entry void recv_zerocopy(nocopypost int buffer[size], size_t size, bool toAll);
   };
 
   group grp{
     entry grp();
-    entry void recv_zerocopy(nocopypost int buffer[size], size_t size, bool isBcast);
+    entry void recv_zerocopy(nocopypost int buffer[size], size_t size, bool toAll);
   };
 
   nodegroup nodegrp{
     entry nodegrp();
-    entry void recv_zerocopy(nocopypost int buffer[size], size_t size, bool isBcast);
+    entry void recv_zerocopy(nocopypost int buffer[size], size_t size, bool toAll);
   };
 }

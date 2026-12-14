@@ -79,7 +79,7 @@
 // Aborts: destroy (an element's ckDestroy), chare_destroy and
 // chare_delete_this (a plain chare's ckDestroy or delete this, Q58), each with a
 // transfer in flight; about_to_migrate (a post in ckAboutToMigrate that meets a
-// waiting match, Q72); bcast_carry (a waiting broadcast match at a migration);
+// waiting match, Q72);
 // whole_array_started (a whole-array destruction with a transfer in flight);
 // rollback_remove (the runtime's removal of the array elements, as an in-memory
 // checkpoint rollback does, with a transfer in flight: a refused combination);
@@ -108,9 +108,8 @@
 //   hold_warn: waiting migration warns through the shared migration-hold line, naming the entry (C2a-2); partial: partly posted message at a migration warns (Q74);
 //   ckpt, ckpt_qd: disk checkpoint waits (Z14); destroy, chare_destroy, chare_delete_this: destruction with
 //   a transfer in flight aborts (Q58); about_to_migrate: post in ckAboutToMigrate aborts (Q72);
-//   bcast_carry: waiting broadcast match at a migration aborts; rollback_remove, whole_array_started:
-//   removal with a transfer in flight aborts; noobj: CkPostBuffer with no current object aborts;
-//   threaded: the current object is restored after a [threaded] suspend
+//   rollback_remove, whole_array_started: removal with a transfer in flight aborts; noobj: CkPostBuffer
+//   with no current object aborts; threaded: the current object is restored after a [threaded] suspend
 // From: PR #4467; issues #4304, #4382 (point-to-point case), #4398 (first follow-up)
 
 #include <cstring>
@@ -143,12 +142,12 @@ void recordSchedulerThread()
 }
 
 enum Mode { HOLD_ME, HOLD_LB, HELD_BACK, STAY, TWO_OPS, PAIR_PENDING, CARRY, WHOLE_ARRAY, SCOPED, SCOPED_GROUP,
-            WAIT_WARN, PARTIAL, HOLD_WARN, CKPT, CKPT_QD, DESTROY, CHARE_DESTROY, CHARE_DELETE_THIS, ABOUT_TO_MIGRATE, BCAST_CARRY,
+            WAIT_WARN, PARTIAL, HOLD_WARN, CKPT, CKPT_QD, DESTROY, CHARE_DESTROY, CHARE_DELETE_THIS, ABOUT_TO_MIGRATE,
             ROLLBACK_REMOVE, WHOLE_ARRAY_STARTED, ORDER, NOOBJ, THREADED };
 static const char* modeNames[] = {"hold_me",      "hold_lb",     "held_back",    "stay",      "two_ops",
                                   "pair_pending", "carry",       "whole_array",  "scoped",    "scoped_group",
                                   "wait_warn",    "partial",     "hold_warn",    "ckpt",        "ckpt_qd",      "destroy",   "chare_destroy",
-                                  "chare_delete_this", "about_to_migrate", "bcast_carry", "rollback_remove", "whole_array_started", "order", "noobj",
+                                  "chare_delete_this", "about_to_migrate", "rollback_remove", "whole_array_started", "order", "noobj",
                                   "threaded"};
 static const int nModes = sizeof(modeNames) / sizeof(modeNames[0]);
 enum Start { PRE, POST, OBJ };
@@ -185,7 +184,7 @@ static bool migrates()
 {
   switch (mode) {
     case HOLD_ME: case HOLD_LB: case HELD_BACK: case STAY: case TWO_OPS: case PAIR_PENDING: case CARRY:
-    case PARTIAL: case HOLD_WARN: case ABOUT_TO_MIGRATE: case BCAST_CARRY:
+    case PARTIAL: case HOLD_WARN: case ABOUT_TO_MIGRATE:
       return true;
     default:
       return false;
@@ -267,7 +266,6 @@ public:
     char* b = source(fillOf(to + 1));
     recvProxy[to].recv2(tagA, tagB, bytes, CkSendBuffer(a), CkSendBuffer(b));
   }
-  void sendBcast(int tag) { recvProxy.brecv(tag, bytes, CkSendBuffer(source('B'))); }
   void sendPoster(int tag, char fill) { posterProxy[0].recv(tag, bytes, CkSendBuffer(source(fill))); }
   void sendVictim(CProxy_Victim v, int tag, char fill) { v.recv(tag, bytes, CkSendBuffer(source(fill))); }
   void sendThr(int kind, int tag, int n)
@@ -441,9 +439,6 @@ public:
         senderProxy[senderPe(CkMyPe())].send(thisIndex, 6, fill(6));
         senderProxy[senderPe(CkMyPe())].send(thisIndex, 7, fill(7));
         break;
-      case BCAST_CARRY:
-        if (thisIndex == 0) senderProxy[senderPe(CkMyPe())].sendBcast(5);
-        break;
       case ORDER:
         orderRound(0);
         break;
@@ -588,14 +583,6 @@ public:
     received++;
     gotPe = CkMyPe();
   }
-
-  // a broadcast post message: its match waits, then the element migrates
-  void brecv(int tag, int n, char* data, CkNcpyBufferPost* ncpyPost)
-  {
-    CkMatchBuffer(ncpyPost, 0, tag);
-    thisProxy[thisIndex].go();
-  }
-  void brecv(int tag, int n, char* data) { CkAbort("element %d: broadcast completed\n", thisIndex); }
 
   // the transfer is in flight (or the match waits): migrate
   void go()

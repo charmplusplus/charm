@@ -854,14 +854,13 @@ void CkDeliverMessageFree(int epIdx,void *msg,void *obj)
     }
   }
 }
-// A zero-copy receive message (P2P_RECV, BCAST_RECV or BCAST_RECV_DONE) is
-// freed by the zero-copy code, never by its delivery: not by the runtime for a
-// nokeep entry (_invokeEntryNoTrace), as the generated zero-copy wrappers are,
-// and not by the generated wrapper of a [threaded] entry.
+// A zero-copy receive message (P2P_RECV) is freed by the zero-copy code, never
+// by its delivery: not by the runtime for a nokeep entry (_invokeEntryNoTrace),
+// as the generated zero-copy wrappers are, and not by the generated wrapper of
+// a [threaded] entry.
 static inline bool _isZcRecvMsg(const envelope *env)
 {
-  const int t = CMI_ZC_MSGTYPE(env);
-  return t == CMK_ZC_P2P_RECV_MSG || t == CMK_ZC_BCAST_RECV_MSG || t == CMK_ZC_BCAST_RECV_DONE_MSG;
+  return CMI_ZC_MSGTYPE(env) == CMK_ZC_P2P_RECV_MSG;
 }
 
 void CkDeliverMessageReadonly(int epIdx,const void *msg,void *obj)

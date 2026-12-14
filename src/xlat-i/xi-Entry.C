@@ -1040,14 +1040,29 @@ void Entry::genGroupDefs(XStr& str) {
   // entry method on multiple PEs declaration
   if (!forElement && !container->isForSection() && !isSync() && !isLocal() &&
       !container->isNodeGroup()) {
+    // The zero-copy send API (nocopy) has no PE-list or CmiGroup form: these
+    // sends skip CkRdmaPrepareZCMsg, which a nocopy message needs. A nocopypost
+    // entry method aborts in marshallMsg (ParamList::size).
+    XStr multiNocopyAbort;
+    if (param->hasSendRdma() && !param->hasRecvRdma() && !param->hasDevice())
+      multiNocopyAbort << "  CkAbort(\"A group send to a list of PEs or a CmiGroup to the "
+                          "entry method "
+                       << container->baseName(0) << "::" << name
+                       << ", which has nocopy parameters; only a broadcast to the whole "
+                          "group or a send to each branch supports nocopy parameters. "
+                          "For the whole group, broadcast with nocopy parameters; for a "
+                          "subset, pass the data as plain marshalled parameters; for a "
+                          "few branches, send to each branch.\");\n";
     str << "" << makeDecl(retStr, 1) << "::" << name << "(" << paramComma(0, 0)
         << "int npes, int *pes" << eo(0) << ") {\n";
+    str << multiNocopyAbort;
     str << marshallMsg();
     str << "  CkSendMsg" << node << "BranchMulti(" << paramg << ", npes, pes" << opts
         << ");\n";
     str << "}\n";
     str << "" << makeDecl(retStr, 1) << "::" << name << "(" << paramComma(0, 0)
         << "CmiGroup &grp" << eo(0) << ") {\n";
+    str << multiNocopyAbort;
     str << marshallMsg();
     str << "  CkSendMsg" << node << "BranchGroup(" << paramg << ", grp" << opts
         << ");\n";
@@ -1972,19 +1987,13 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
 
   else {  // Normal case: call regular method
     if(param->hasRecvRdma()) {
-      if(getContainer()->isArray())
-        str << "  CmiUInt8 myIndex = static_cast<CkMigratable *>(impl_obj)->ckGetID();\n";
-      else if(getContainer()->isGroup())  // groups and nodegroups
-        str << "  CmiUInt8 myIndex = impl_obj->thisIndex;\n";
-      else  // a singleton chare has no index; the runtime reads it only for arrays
-        str << "  CmiUInt8 myIndex = 0;\n";
       // a point-to-point post message to an element whose migration is
       // pending is kept by the runtime and delivered again after it
       str << "  if(CMI_IS_ZC_RECV(env) && CkRdmaPostHeldBack(env, impl_obj)) {\n";
       // the closure made for this delivery, and its reference to the message,
       // go at the end of the wrapper, as for every branch (see below)
       str << "    // kept by the runtime\n";
-      str << "  } else if(CMI_IS_ZC_RECV(env)) { // Message that executes Post EM on primary element\n";
+      str << "  } else if(CMI_IS_ZC_RECV(env)) { // the post entry method\n";
       str << "    CkRdmaAsyncPostPreprocess(env, ";
       if(isSDAGGen)
         str << "genClosure->num_rdma_fields, ";
@@ -1999,7 +2008,7 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
       str << "      void *buffPtrs["<< numRdmaRecvParams <<"];\n";
       str << "      int buffSizes["<< numRdmaRecvParams <<"];\n";
       param->storePostedRdmaPtrs(str, isSDAGGen);
-      str << "      CkRdmaIssueRgets(env, buffPtrs, buffSizes, myIndex, ncpyPost);\n";
+      str << "      CkRdmaIssueRgets(env, buffPtrs, buffSizes, ncpyPost);\n";
       str << "    } else if(";
       if(isSDAGGen)
         str << "genClosure->num_rdma_fields - ";
@@ -2007,48 +2016,13 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
         str << "impl_num_rdma_fields - ";
       str<< " numPostAsync > 0)\n"; // some buffers are posted and some are not\n";
       str << "      CkAbort(\"Partial async posting of buffers is currently not supported!\");\n";
-      str << " } else if(CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_RECV_DONE_MSG) {\n";
-      str << "    // Message that executes the Post EM on secondary elements\n";
-      param->printPeerAckInfo(str, isSDAGGen);
-
-      str << "    if(isUnposted(tagArray, env, myIndex,";
-      if (isSDAGGen)
-        str << " genClosure->num_rdma_fields)) {\n";
-      else
-        str << " impl_num_rdma_fields)) {\n";
-      str << "      CkRdmaAsyncPostPreprocess(env, " << numRdmaRecvParams << ", ncpyPost, myIndex, peerAckInfo);\n";
-      param->setupPostedPtrs(str, isSDAGGen);
-      str << "      ";
-
-      genPostCall(str, preCall, redn_wrapper, usesImplBuf);
-
-      for (int index = 0; index < numRdmaRecvParams; index++)
-        str << "      if(ncpyPost[" << index << "].postAsync) numPostAsync++;\n";
-      str << "      if(numPostAsync > 0 && numPostAsync < " << numRdmaRecvParams << ")\n";
-      str << "        CkAbort(\"Partial async posting of buffers is currently not supported!\");\n";
-
-      param->copyFromPostedPtrs(str, isSDAGGen);
-      str << "      if(numPostAsync == 0) {\n";
-      str << "        // Message that executes the Regular EM on secondary elements when all elements are posted inline\n";
-      str << "      ";
-      genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
-      str << "        updatePeerCounter(ncpyEmInfo);\n";
-      str << "        CmiFree(ncpyPost[0].ncpyEmInfo);\n";
-      str << "      }\n";
-
-      str << "    } else { // Message that executes the Regular EM on secondary elements\n";
-      param->extractPostedPtrs(str, isSDAGGen, false, false);
-      str << "    ";
-      genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
-      str << "      updatePeerCounter(ncpyEmInfo);\n";
-      str << "    }\n";
-      str << "  } else {   // Final message that executes the Regular EM on primary element\n";
+      str << "  } else {   // the regular entry method, after the transfer\n";
       str << "    CkRdmaPostDelivered(env);\n";
-      param->extractPostedPtrs(str, isSDAGGen, true, false);
+      param->extractPostedPtrs(str, isSDAGGen, false);
     } else if (param->hasDevice()) {
       str << "  if (CMI_IS_ZC_DEVICE(env)) {\n";
       genPostCall(str, preCall, redn_wrapper, usesImplBuf);
-      param->extractPostedPtrs(str, isSDAGGen, false, true);
+      param->extractPostedPtrs(str, isSDAGGen, true);
       str << "  } else {\n";
     }
     genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);

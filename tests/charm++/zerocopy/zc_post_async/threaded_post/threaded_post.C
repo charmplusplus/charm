@@ -33,12 +33,14 @@
 // modes. Each phase is measured in kSegments segments; a segment's growth is
 // the difference of the memory usage (CmiMemoryUsage) at its two ends, taken
 // at quiescence, when every thread of the last round has ended. In a run with
-// one process, a phase whose median segment grows kRoundLeakBytes or more per
-// round aborts: a leaked message is over 250 bytes, in every segment. Now
+// one process, a phase whose smallest segment grows kRoundLeakBytes or more per
+// round aborts: a leaked message is over 250 bytes, in every segment. So it
+// catches a leak in every round, not one that leaves a segment flat. Now
 // and then the usage steps up by one thread stack and stays there, with a
 // threaded entry method without zero-copy parameters as well; the .ci file
 // gives recv a 32 KB stack, so that a step adds about 110 bytes per round to
-// one segment, and the median leaves out segments with more. With several
+// the segment it falls in. Steps can fall in most segments of a phase (one run
+// in 49 had three at about 200 bytes per round), but not in all. With several
 // processes messages come from the comm backend's pool, which the probe does
 // not see.
 //
@@ -57,9 +59,10 @@
 // Rules: the post entry method of a [threaded] entry runs in the scheduler's thread and only the
 //   regular one in a thread (all kinds and modes); the thread does not free the message the
 //   zero-copy code keeps (leak phases); a suspend in the post entry method aborts in
-//   error-checking builds (suspend-in-post); a broadcast to such an entry aborts at the
-//   sender, Q76 (bcast-array, bcast-group, bcast-nodegroup)
-// From: #4471 (fixes #4465)
+//   error-checking builds (suspend-in-post); a broadcast to such an entry, as to any entry
+//   with nocopypost parameters, aborts at the sender, Q78 (bcast-array, bcast-group,
+//   bcast-nodegroup)
+// From: #4471 (fixes #4465), #4483
 
 #include <algorithm>
 #include <cstdlib>
@@ -385,9 +388,10 @@ public:
       for (int i = 0; i < kSegments; i++)
         seg[i] = ((double)low[k][i + 1] - (double)low[k][i]) / segRounds;
       std::sort(seg, seg + kSegments);
-      const double perRound = seg[kSegments / 2];
-      CkPrintf("threaded_post: %s: %.1f bytes per round (segments %.1f to %.1f; %s%s)\n",
-               kindName[k], perRound, seg[0], seg[kSegments - 1], probe,
+      const double perRound = seg[0];
+      CkPrintf("threaded_post: %s: %.1f bytes per round (smallest segment; median %.1f, "
+               "largest %.1f; %s%s)\n",
+               kindName[k], perRound, seg[kSegments / 2], seg[kSegments - 1], probe,
                check ? "" : "; not checked");
       if (check && perRound >= kRoundLeakBytes)
         CkAbort("threaded_post: a %s round grew memory %.1f bytes; a message leaks", kindName[k],
