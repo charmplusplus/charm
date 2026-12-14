@@ -450,7 +450,8 @@ Arrays, reductions, multicast and load balancing:
   flight (#4181); a root retired while its tree is being built stays
   retired (#4185); a root that moves twice in a row answers the next
   root later (#4188); a replaced tree is freed only after its last
-  message has arrived (#4206). Cross-array section reductions keep
+  message, including a late teardown or updateRedNo, has arrived
+  (#4206, #4380). Cross-array section reductions keep
   the reducer type, user flag and callback (#4199). New test
   section_migrate.
 
