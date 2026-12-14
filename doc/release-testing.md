@@ -17,6 +17,7 @@ lines.
 | 4 | Newest compilers | x86_64, cluster or container | what a new GCC or clang release changes |
 | 5 | Build from the release tarball | any machine | the archive a user downloads, without git |
 | 6 | GPU channel run | one node with at least two NVIDIA GPUs, and two nodes with one each | device channels across processes and hosts, which no CI runner can run |
+| 7 | Zero-copy post run | one node with two NVIDIA GPUs, and two nodes with one each | device posts (`nocopydevice`) across processes and hosts, and host posts with two LCI devices per process across hosts, which no CI runner can run |
 
 ## 2. Production site run
 
@@ -104,3 +105,28 @@ process registers the staging buffer for the reader (another put would show it
 in `CkChannel::issue`, where the sender registers its source): the run aborts
 inside LCI with `Failed to register memory.  Errno: 14 (Bad address)`. Record
 such a run on #4347.
+
+## 7. Zero-copy post run
+
+No CI job runs a device post (`nocopydevice`), and CI's one host cannot give a
+post's operations to two LCI devices on two nodes. With the cuda build of
+section 6, `make` in `tests/charm++/cuda/d2dtest` of the build directory and run
+it, with two PEs per process, in two layouts:
+
+| layout | launch | path the transfers take |
+|---|---|---|
+| two processes on one node | `srun -N 1 -n 2 --gpus-per-task=1`, `+pe 4` | CUDA IPC |
+| two nodes, one process each | `srun -N 2 -n 2 --ntasks-per-node=1 --gpus-per-task=1`, `+pe 4` | RDMA between hosts |
+
+In each layout run `d2dtest` with no flag (checks 1-7) and with `-p equal`,
+which must both print `d2dtest PASS`, and with `-p larger` and `-p smaller`,
+which must exit nonzero with `the post entry method changed the length
+parameter` (the message the `LENGTH_MSG` line of its Makefile gives). Check 1
+fails a run whose transfers did not take the path the layout makes reachable.
+
+Then run the host posts with several operations per message, two nodes with one
+process each and `+lci_ndevices 2`, from the build directory's
+`tests/charm++/zerocopy`: `zc_post_rules +pe 4 two_ops` in `zc_post_rules`,
+which must print `zc_post_rules: two_ops passed`, and `post_early_late_late +pe
+4` and `post_early_late_early +pe 4` in `zc_post_async/post_early_late`, which
+must print `All post tests have successfully completed`.
