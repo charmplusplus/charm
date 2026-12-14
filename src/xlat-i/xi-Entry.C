@@ -2022,8 +2022,8 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
     } else if (param->hasDevice()) {
       str << "  if (CMI_IS_ZC_DEVICE(env)) {\n";
       genPostCall(str, preCall, redn_wrapper, usesImplBuf);
+      str << "  } else {  // the regular entry method: the posted buffers\n";
       param->extractPostedPtrs(str, isSDAGGen, true);
-      str << "  } else {\n";
     }
     genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
     if (param->hasRecvRdma() || param->hasDevice()) {
