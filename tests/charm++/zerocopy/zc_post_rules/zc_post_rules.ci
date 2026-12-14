@@ -15,6 +15,7 @@ mainmodule zc_post_rules
   readonly bool nearSender;
   readonly int bytes;
   readonly bool thrSecond;
+  readonly bool mixed;
 
   initproc void recordSchedulerThread();
 
