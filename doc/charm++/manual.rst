@@ -14400,8 +14400,9 @@ Combinations with other features, in this version:
   steps without a request between requests, a newer request superseding
   a pending one (also during the step that carries it), a reply callback
   that requests again, and a program in which only one element uses
-  AtSync while the balancer moves the others, quiet at the step; programs whose phases are
-  including programs that balance load at a blocking ``AtSync`` step,
+  AtSync while the balancer moves the others, quiet at the step; programs
+  whose phases are separated by quiescence, including programs that
+  balance load at a blocking ``AtSync`` step,
   ordering the rescale point at quiescence; chare arrays, groups,
   nodegroups, plain chares and readonlies keep their state; a quiescence
   detection requested before the rescale point still fires; a Converse
