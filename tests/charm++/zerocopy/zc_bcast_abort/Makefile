@@ -13,6 +13,8 @@ zc_bcast_abort: zc_bcast_abort.C zc_bcast_abort.decl.h zc_bcast_abort.def.h
 POST_MSG = A broadcast, section multicast, or group send to a list of PEs or a CmiGroup to the entry method $(1)::recv, which has nocopypost parameters
 NOCOPY_MSG = A section multicast to the entry method $(1)::recvNocopy, which has nocopy parameters
 MULTI_MSG = A group send to a list of PEs or a CmiGroup to the entry method Grp::recvNocopy, which has nocopy parameters
+# $(1): group or nodegroup, $(2): the entry method, $(3): nocopypost or nocopy
+ELEM_MSG = A send through a $(1) element proxy with a negative index (CLD_BROADCAST_ALL or CLD_BROADCAST), which is a broadcast, to the entry method $(2), which has $(3) parameters
 
 # $(1): a mode that must exit nonzero and print $(2). The sender aborts before
 # any message is sent, so one process is enough.
@@ -43,6 +45,11 @@ test: all
 	$(call expect_abort,nodegroup_section_nocopy,$(call NOCOPY_MSG,NodeGrp))
 	$(call expect_abort,group_pes_nocopy,$(MULTI_MSG))
 	$(call expect_abort,cmigroup_nocopy,$(MULTI_MSG))
+	$(call expect_abort,group_elem_all_post,$(call ELEM_MSG,group,Grp::recv,nocopypost))
+	$(call expect_abort,group_elem_all_nocopy,$(call ELEM_MSG,group,Grp::recvNocopy,nocopy))
+	$(call expect_abort,nodegroup_elem_all_post,$(call ELEM_MSG,nodegroup,NodeGrp::recv,nocopypost))
+	$(call expect_abort,nodegroup_elem_all_nocopy,$(call ELEM_MSG,nodegroup,NodeGrp::recvNocopy,nocopy))
+	$(call expect_abort,group_elem_others_post,$(call ELEM_MSG,group,Grp::recv,nocopypost))
 
 testp: all
 	$(call run, +p$(P) ./zc_bcast_abort pass )

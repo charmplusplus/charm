@@ -958,6 +958,31 @@ void Entry::genGroupDefs(XStr& str) {
   str << "{\n";
   // regular broadcast and section broadcast for an entry method with rdma
     str << "  ckCheck();\n";
+    // An element proxy with a negative index (CLD_BROADCAST_ALL or
+    // CLD_BROADCAST) broadcasts (_sendMsgBranch, _sendMsgNodeBranch), which a
+    // zero-copy message sent as point to point does not support.
+    if (forElement && !isLocal() && param && !param->hasDevice() &&
+        (param->hasSendRdma() || param->hasRecvRdma()))
+    {
+      const char* kind = container->isNodeGroup() ? "nodegroup" : "group";
+      str << "  if (ckGetGroupPe() < 0)\n";
+      str << "    CkAbort(\"A send through a " << kind
+          << " element proxy with a negative index (CLD_BROADCAST_ALL or CLD_BROADCAST), "
+             "which is a broadcast, to the entry method "
+          << container->baseName(0) << "::" << name;
+      if (param->hasRecvRdma())
+        str << ", which has nocopypost parameters; the post API is point to point only. "
+               "For the whole " << kind << ", broadcast the data as nocopy or plain "
+               "marshalled parameters, which give each branch its own copy; for a subset, "
+               "use a section multicast with plain marshalled parameters; for a few "
+               "branches, or different data for each, send to each branch.\");\n";
+      else
+        str << ", which has nocopy parameters; an element proxy sends a nocopy message "
+               "to one branch only. For the whole " << kind << ", broadcast with nocopy "
+               "parameters through the " << kind << " proxy; for a subset, pass the data "
+               "as plain marshalled parameters; for a few branches, send to each "
+               "branch.\");\n";
+    }
     if (!isLocal()) str << marshallMsg();
 
     if (isLocal()) {
