@@ -4563,7 +4563,8 @@ Besides a node number from 0 to ``CkNumNodes()-1``, the index of an
 element proxy may be ``CK_PE_ALL`` (every node, as a broadcast through the
 nodegroup proxy does), ``CK_PE_ALL_BUT_ME`` (every node except the sender's)
 or ``CK_PE_ANY`` (one node, which the runtime chooses). Any other negative
-index aborts the run. A ``[sync]`` entry method needs a
+index aborts the run. With ``CK_PE_ANY``, the ``[inline]``, ``[immediate]``
+and ``[expedited]`` attributes are ignored. A ``[sync]`` entry method needs a
 single receiver (a node number or ``CK_PE_ANY``), so a ``[sync]`` call with
 ``CK_PE_ALL`` or ``CK_PE_ALL_BUT_ME`` aborts. An entry method with zero-copy parameters needs a
 non-negative index; with a negative one the send aborts.
