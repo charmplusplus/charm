@@ -76,15 +76,37 @@ entry method sets every buffer pointer itself, reaches
 `postTransferOp` for each operation in order (`PostWalk` reads the header and
 the transfer mode once per walk). After the transfer `postTransferOp` rewrites
 only the operation's own descriptor, and in it only `ptr`, which the regular
-entry method reads. `postTransferOp` refuses a posted buffer whose size differs from its
-source's (`CkAbort` in every build; the message names the entry method, the
-operation index, the tag of a late post and both sizes; charm#3989). A memcpy
-transfer is done inside the call, and the call that completes the last
+entry method reads.
+
+The size rule (charm#3989, Q82) is checked by `CkPostCheckSize`, for host posts
+in `postTransferOp` and for device (`nocopydevice`) posts in
+`CkRdmaDeviceIssueRgets` (ckrdmadevice.C). The posted size must be at least the
+source's: a smaller one aborts (`CkAbort` in every build; the message names the
+entry method, the operation index, the tag of a late post and both sizes). A
+larger one receives the source's bytes: the destination buffer is built with
+the source's size, so the memcpy, the RDMA get and the registration of the
+posted buffer cover only those bytes, and the rest of the posted buffer is left
+untouched. On the device path the copies (`hapiMemcpyAsync`), the RDMA get's
+buffer and `DeviceRdmaOp::size` use the source's size. The regular entry method
+gets the sender's length: the generated code unpacks it from the message again
+for that delivery (for an SDAG `when`, into a new closure), so a length the post
+entry method wrote is read only by the size check. Posted sizes pass through
+`int`, so a source larger than `INT_MAX` aborts before the comparison ("posts of
+2 GiB or more are not supported"). CkDyn device posts keep their own rule,
+equal sizes (`zcCheckPostLen`, ckdyn.C).
+
+A memcpy transfer is done inside the call, and the call that completes the last
 operation retypes the message `CMK_REG_NO_ZC_MSG`, frees the `NcpyEmInfo` and
-enqueues the regular entry method (`enqueuePostCompletion`). An RDMA get is issued in the call, and
-`CkRdmaEMAckHandler` completes the message after the last get. Until then the
-message stays `CMK_ZC_P2P_RECV_MSG`; whether the runtime frees a message after
-its post entry method is decided before that entry method runs.
+enqueues the regular entry method (`enqueuePostCompletion`). An RDMA get is
+issued in the call, and `CkRdmaEMAckHandler` completes the message after the
+last get. The count of completed operations (`NcpyEmInfo::counter`) is updated
+with `__atomic_add_fetch` (acquire-release) at both places: the completions of
+one message can run on several threads (one per LCI device with
+`+lci_ndevices` above 1, a poll thread, or the PEs of a node-level post). The
+completion whose increment returns `numOps` completes the message; the others
+read nothing of the `NcpyEmInfo` after their increment. Until then the message
+stays `CMK_ZC_P2P_RECV_MSG`; whether the runtime frees a message after its post
+entry method is decided before that entry method runs.
 
 ## Tracking a message: `PostMsg`
 
