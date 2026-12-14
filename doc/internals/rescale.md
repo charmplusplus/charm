@@ -129,7 +129,7 @@ The postponement values are a pre-check of the vote's entries 0, 2 and 3 and of 
 
 ### Postponements and their bound
 
-`rescalePostpone` counts a postponement of the pending request. Below the bound (`+rescale_max_postponements`, default 10, `CkLBArgs::rescaleMaxPostponements`) PE 0 prints `Charm++> Warning: rescale request S postponed at LB step T (k of K): <cause>` and the request stays pending for the next step. The K-th refuses it, with a reply that names the last step's cause and a remedy. The causes found by the pre-check are named in the line; for a postponement decided by the vote, the line refers to reconverse's `Reconverse> Warning: rescale N postponed: <entry>` line printed just before it, since reconverse returns only `CMI_RESCALE_POSTPONED`.
+`rescalePostpone` counts a postponement of the pending request. Below the bound (`+rescale_max_postponements`, default 10, `CkLBArgs::rescaleMaxPostponements`) PE 0 prints `Charm++> Warning: rescale request S postponed at LB step T (k of K): <cause>` and the request stays pending for the next step. The K-th refuses it, with a reply that names the last step's cause and a remedy. The causes found by the pre-check are named in the line; for a postponement decided by the vote, the line refers to reconverse's `Reconverse> Warning: rescale N postponed: <entry>` line printed just before it, since reconverse returns only `CMI_RESCALE_POSTPONED`, and a refusal there gives a remedy for each entry (`kRemedyVote`) rather than one.
 
 Every reply site updates PE 0's state before it sends: `rescaleReply` takes the callback by value and is the last call at each site, so a reply callback that runs inline (`CkCallback(fn, param)` on PE 0, `isendChare`) can request again.
 

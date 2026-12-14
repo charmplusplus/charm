@@ -1580,6 +1580,11 @@ const char* const kRemedyAsync =
     "is pending [combo M57]";
 const char* const kRemedyProgramPoint =
     "do not order rescale points with CkRescaleOrderPoint while a request is pending";
+// Reconverse's vote returns only that it postponed; its warning names the entry.
+const char* const kRemedyVote =
+    "close what that warning names before the step: pause reductions (CkRescaleOnRequest), "
+    "release held zero-copy post transfers, let migrations and post messages finish, "
+    "destroy regions and channels";
 
 // Sends a reply. The caller has updated its state: the callback may run
 // inline and request again.
@@ -1845,7 +1850,7 @@ int LBManager::rescalePointDone(int outcome, int step)
   }
   rescale_pending = std::move(r);
   return rescalePostpone(step, "the check at the rescale point (the \"Reconverse> Warning\" "
-                         "line printed before this one names the open entry)", kRemedyQuiet);
+                         "line printed before this one names the open entry)", kRemedyVote);
 }
 
 int CkRescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply)
