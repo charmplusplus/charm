@@ -3,7 +3,6 @@ DIRS = \
   entry_method_api \
   entry_method_bcast_api \
   entry_method_post_api \
-  entry_method_bcast_post_api \
   p2pPingpong \
   bcastPingAll \
   readonlyBcast \
@@ -12,7 +11,6 @@ TESTDIRS = $(DIRS)
 
 TESTPDIRS = \
   entry_method_bcast_api \
-  entry_method_bcast_post_api \
   bcastPingAll \
   readonlyBcast \
 

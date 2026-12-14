@@ -104,7 +104,7 @@ public:
   // -hold: a migration hold, as CkChannel raises one, released after 0.5 s
   // (or never, for -hold_delete: the element is deleted while it waits)
   void holdAndMigrate(int release) {
-    getCkLocRec()->noteMigrationHold();
+    getCkLocRec()->noteMigrationHold(CkMigrationHoldKind::DeviceChannel);
     migrateMe((CkMyPe() + 1) % CkNumPes());  // deferred
     if (release) CcdCallFnAfter(releaseHold, this, 500);
     mainProxy.deferred();

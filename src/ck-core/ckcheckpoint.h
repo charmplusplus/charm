@@ -60,6 +60,9 @@ void CkRestartMain(const char* dirname, CkArgMsg* args);
 // On PE 0: how many times a disk checkpoint has counted migrations again
 // because some were in progress (tests).
 long long CkCheckpointMigrationWaits();
+// This PE's migrations in progress, as a disk checkpoint counts them
+// (CkMigrationStarted, CkMigrationFinished); read by the rescale point.
+void CkMigrationCounts(long long *started, long long *finished);
 // also used by the in-memory checkpoint, which does not need __FAULT__
 #if __FAULT__ || CMK_MEM_CHECKPOINT
 int  CkCountArrayElements();

@@ -11,7 +11,7 @@ threaded_post: threaded_post.C threaded_post.decl.h threaded_post.def.h
 	$(CHARMC) -language charm++ threaded_post.C -o threaded_post
 
 SUSPEND_MSG = The post entry method of the \[threaded\] entry method Solo::recv
-BCAST_MSG = A broadcast to the \[threaded\] entry method
+BCAST_MSG = A broadcast, section multicast, or group send to a list of PEs or a CmiGroup to the entry method
 
 # $(1) is a case that must exit nonzero and print $(2). Only suspend-in-post
 # depends on error checking; without it the program says it skipped.

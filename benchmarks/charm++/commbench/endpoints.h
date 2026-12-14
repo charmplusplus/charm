@@ -70,10 +70,6 @@ class EP : public CBase, public Link {
 
 class ChareEP : public EP<CBase_ChareEP, CProxy_ChareEP, CkIndex_ChareEP, false> {
  public:
-  // charmxi's code for a nocopypost entry reads thisIndex, which a singleton
-  // chare lacks; the index only matters for broadcasts, so 0 serves.
-  int thisIndex = 0;
-
   explicit ChareEP(CkFuture created) {
     ResultMsg *r = new ResultMsg;
     r->cid = thishandle;

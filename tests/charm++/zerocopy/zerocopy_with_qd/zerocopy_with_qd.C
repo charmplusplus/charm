@@ -150,36 +150,25 @@ class Main : public CBase_Main {
                   testIndex++;
                   reductionCompleted = false;
                   srcCompletedCounter = destCompletedCounter = 0;
-                  arr1[0].testEmBcastPostApi();
-                  CkStartQD(CkCallback(CkIndex_Main::qdReached(), mProxy));
-                  break;
-
-        case 6 :  // EM Post Bcast API QD reached
-                  CkAssert(srcCompletedCounter == 3);
-                  CkAssert(reductionCompleted == true);
-                  CkPrintf("[%d][%d][%d] Test 6: QD has been reached for EM Bcast Post API\n", CmiMyPe(), CmiMyNode(), CmiMyRank());
-                  testIndex++;
-                  reductionCompleted = false;
-                  srcCompletedCounter = destCompletedCounter = 0;
-                  grp1[0].testEmBcastPostApi();
+                  grp1[0].testEmP2pPostApiGroup();
                   startQdWithTimeout(testIndex, CkCallback(CkIndex_Main::qdReached(), mProxy));
                   break;
 
-        case 7 :
-                  CkAssert(srcCompletedCounter == 3);
+        case 6 :  // EM Post API to each group branch (CkMatchBuffer, CkPostBuffer) QD reached
+                  CkAssert(srcCompletedCounter == 3 * CkNumPes());
                   CkAssert(reductionCompleted == true);
-                  CkPrintf("[%d][%d][%d] Test 7: QD has been reached for EM Bcast Post API to a group\n", CmiMyPe(), CmiMyNode(), CmiMyRank());
+                  CkPrintf("[%d][%d][%d] Test 6: QD has been reached for EM Post API to each group branch\n", CmiMyPe(), CmiMyNode(), CmiMyRank());
                   testIndex++;
                   reductionCompleted = false;
                   srcCompletedCounter = destCompletedCounter = 0;
-                  grp1[0].testEmBcastPostApiInline();
+                  grp1[0].testEmP2pPostApiGroupInline();
                   startQdWithTimeout(testIndex, CkCallback(CkIndex_Main::qdReached(), mProxy));
                   break;
 
-        case 8 :
-                  CkAssert(srcCompletedCounter == 3);
+        case 7 :  // EM Post API to each group branch, posted in the post entry method, QD reached
+                  CkAssert(srcCompletedCounter == 3 * CkNumPes());
                   CkAssert(reductionCompleted == true);
-                  CkPrintf("[%d][%d][%d] Test 8: QD has been reached for EM Bcast Post API to a group with inline posting\n", CmiMyPe(), CmiMyNode(), CmiMyRank());
+                  CkPrintf("[%d][%d][%d] Test 7: QD has been reached for EM Post API to each group branch with inline posting\n", CmiMyPe(), CmiMyNode(), CmiMyRank());
                   CkExit();
                   break;
 
@@ -330,14 +319,6 @@ class testArr : public CBase_testArr {
                                     CkSendBuffer(buff2, srcCompletionCb), size2,
                                     CkSendBuffer(buff3, srcCompletionCb), size3);
     }
-
-    // Only executed on index 0
-    void testEmBcastPostApi() {
-      thisProxy.recvEmPostApiBuffer(CkSendBuffer(buff1, srcCompletionCb), size1,
-                                    CkSendBuffer(buff2, srcCompletionCb), size2,
-                                    CkSendBuffer(buff3, srcCompletionCb), size3);
-    }
-
 };
 
 class testGroup : public CBase_testGroup {
@@ -377,11 +358,18 @@ class testGroup : public CBase_testGroup {
       checkPattern(this->buff3, size3, seed + 2, test);
     }
 
-    void testEmBcastPostApi() {
+    // Only executed on PE 0: one point-to-point message to each branch
+    void testEmP2pPostApiGroup() {
       fillSendBuffers(10);
-      thisProxy.recvEmPostApiBuffer(CkSendBuffer(sbuff1, srcCompletionCb), size1,
-                                    CkSendBuffer(sbuff2, srcCompletionCb), size2,
-                                    CkSendBuffer(sbuff3, srcCompletionCb), size3);
+      for(int pe = 0; pe < CkNumPes(); pe++)
+        thisProxy[pe].recvEmPostApiBuffer(CkSendBuffer(sbuff1, srcCompletionCb), size1,
+                                          CkSendBuffer(sbuff2, srcCompletionCb), size2,
+                                          CkSendBuffer(sbuff3, srcCompletionCb), size3);
+    }
+
+    void checkPosted(char *b1, char *b2, char *b3, int test) {
+      if(b1 != this->buff1 || b2 != this->buff2 || b3 != this->buff3)
+        CkAbort("Test %d: PE %d: not its posted buffer\n", test, CkMyPe());
     }
 
     void recvEmPostApiBuffer(char *buff1, int size1, char *buff2, int size2, char *buff3, int size3, CkNcpyBufferPost *ncpyPost) {
@@ -396,15 +384,18 @@ class testGroup : public CBase_testGroup {
     }
 
     void recvEmPostApiBuffer(char *buff1, int size1, char *buff2, int size2, char *buff3, int size3) {
-      checkRecvBuffers(10, 7);
+      checkPosted(buff1, buff2, buff3, 6);
+      checkRecvBuffers(10, 6);
       contribute(reductionCb);
     }
 
-    void testEmBcastPostApiInline() {
+    // Only executed on PE 0: one point-to-point message to each branch
+    void testEmP2pPostApiGroupInline() {
       fillSendBuffers(20);
-      thisProxy.recvEmPostApiBufferInline(CkSendBuffer(sbuff1, srcCompletionCb), size1,
-                                          CkSendBuffer(sbuff2, srcCompletionCb), size2,
-                                          CkSendBuffer(sbuff3, srcCompletionCb), size3);
+      for(int pe = 0; pe < CkNumPes(); pe++)
+        thisProxy[pe].recvEmPostApiBufferInline(CkSendBuffer(sbuff1, srcCompletionCb), size1,
+                                                CkSendBuffer(sbuff2, srcCompletionCb), size2,
+                                                CkSendBuffer(sbuff3, srcCompletionCb), size3);
     }
 
     void recvEmPostApiBufferInline(char *&buff1, int &size1, char *&buff2, int &size2, char *&buff3, int &size3, CkNcpyBufferPost *ncpyPost) {
@@ -414,7 +405,8 @@ class testGroup : public CBase_testGroup {
     }
 
     void recvEmPostApiBufferInline(char *buff1, int size1, char *buff2, int size2, char *buff3, int size3) {
-      checkRecvBuffers(20, 8);
+      checkPosted(buff1, buff2, buff3, 7);
+      checkRecvBuffers(20, 7);
       contribute(reductionCb);
     }
 };

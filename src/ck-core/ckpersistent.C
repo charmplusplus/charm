@@ -2714,7 +2714,7 @@ void raiseStepHold(CkLocRec* rec, CkPersistentObj* po, StepHold k) {
     case StepHold::Pending: p.counts.holdPending++; break;
     default: p.counts.holdCounts++; break;
   }
-  rec->noteMigrationHold();
+  rec->noteMigrationHold(CkMigrationHoldKind::RegionWork);
   p.stepPollMs = kStepPollFirstMs;
   if (!p.stepPollOn) {
     p.stepPollOn = true;

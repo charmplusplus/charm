@@ -32,85 +32,12 @@ class Chare;
 #define CkNcpyMode CmiNcpyMode
 
 
-struct NcpyBcastRecvPeerAckInfo;
-
 // P2P_SEND mode is used for EM P2P Send API
 // BCAST_SEND mode is used for EM BCAST Send API
-// P2P_RECV mode is used for EM P2P Recv API
-// BCAST_RECV mode is used for EM BCAST Send API
-enum class ncpyEmApiMode : char { P2P_SEND, BCAST_SEND, P2P_RECV, BCAST_RECV };
+// P2P_RECV mode is used for the EM Post API, which is point to point only
+enum class ncpyEmApiMode : char { P2P_SEND, BCAST_SEND, P2P_RECV };
 
 struct CkNcpyBufferPost;
-
-struct NcpyBcastRecvPeerAckInfo{
-  envelope *msg;
-  int peerParentPe;
-
-#if CMK_SMP
-  std::atomic<int> numPeers;
-#else
-  int numPeers;
-#endif
-
-#if CMK_SMP
-  std::atomic<int> numElems;
-#else
-  int numElems;
-#endif
-
-#if CMK_SMP
-    int getNumPeers() const {
-       return numPeers.load(std::memory_order_acquire);
-    }
-    void setNumPeers(int r) {
-       return numPeers.store(r, std::memory_order_release);
-    }
-    int incNumPeers() {
-        return numPeers.fetch_add(1, std::memory_order_release);
-    }
-    int decNumPeers() {
-         return numPeers.fetch_sub(1, std::memory_order_release);
-    }
-#else
-    int getNumPeers() const { return numPeers; }
-    void setNumPeers(int r) { numPeers = r; }
-    int incNumPeers() { return numPeers++; }
-    int decNumPeers() { return numPeers--; }
-#endif
-
-#if CMK_SMP
-    int getNumElems() const {
-       return numElems.load(std::memory_order_acquire);
-    }
-    void setNumElems(int r) {
-       return numElems.store(r, std::memory_order_release);
-    }
-    int incNumElems() {
-        return numElems.fetch_add(1, std::memory_order_release);
-    }
-    int incNumElems(int r) {
-        return numElems.fetch_add(r, std::memory_order_release);
-    }
-    // acq_rel: the receiver that brings the count to zero frees what the
-    // others wrote
-    int decNumElems() {
-         return numElems.fetch_sub(1, std::memory_order_acq_rel);
-    }
-#else
-    int getNumElems() const { return numElems; }
-    void setNumElems(int r) { numElems = r; }
-    int incNumElems() { return numElems++; }
-    int incNumElems(int r) { numElems += r; return numElems; }
-    int decNumElems() { return numElems--; }
-#endif
-
-    void init(int nElems, int nPeers, envelope *myMsg, int ppPe) {
-      setNumElems(nElems);
-      setNumPeers(nPeers);
-      msg = myMsg;
-      peerParentPe = ppPe;
-    }
-};
 
 // NOTE: Inside CkRdmaIssueRgets, a large message allocation is made consisting of space
 // for the destination or receiver buffers and some additional information required for processing
@@ -130,10 +57,6 @@ struct NcpyEmInfo{
   void *msg; // pointer to the Charm++ message which will be enqueued after completion of all Rgets
   void *forwardMsg; // used for the ncpy broadcast api
 
-  std::vector<int> *tagArray;
-
-  NcpyBcastRecvPeerAckInfo *peerAckInfo;
-
   // Post API: the object the message is delivered to; its tags are keyed by it
   Chare *recvObj;
 };
@@ -142,8 +65,6 @@ struct NcpyEmInfo{
 // CkSendBuffer(....) passed by the user internally translates to a CkNcpyBuffer
 class CkNcpyBuffer : public CmiNcpyBuffer {
   public:
-
-  NcpyEmInfo *ncpyEmInfo;
 
   // callback to be invoked on the sender/receiver
   CkCallback cb;
@@ -186,7 +107,6 @@ class CkNcpyBuffer : public CmiNcpyBuffer {
   void pup(PUP::er &p) {
     CmiNcpyBuffer::pup(p);
     p|cb;
-    p((char *)&ncpyEmInfo, sizeof(NcpyEmInfo));
     // Not a transmitted field: it names a local operation, so an unpacked
     // buffer must not inherit the sender's value (or uninitialised memory).
     if (p.isUnpacking()) clearDeviceRdmaOpInfo();
@@ -200,7 +120,7 @@ class CkNcpyBuffer : public CmiNcpyBuffer {
   friend void constructDestinationBufferObject(NcpyOperationInfo *info, CkNcpyBuffer &dest);
 
   friend envelope* CkRdmaIssueRgets(envelope *env, ncpyEmApiMode emMode, void *forwardMsg);
-  friend void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, int localIndex, CkNcpyBufferPost *postStructs);
+  friend void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, CkNcpyBufferPost *postStructs);
 
   friend void readonlyGet(CkNcpyBuffer &src, CkNcpyBuffer &dest, void *refPtr);
   friend void readonlyCreateOnSource(CkNcpyBuffer &src);
@@ -214,7 +134,7 @@ class CkNcpyBuffer : public CmiNcpyBuffer {
 
   friend void performEmApiMemcpy(CkNcpyBuffer &source, CkNcpyBuffer &dest, ncpyEmApiMode emMode);
 
-  friend void deregisterMemFromMsg(envelope *env, bool isRecv);
+  friend void deregisterMemFromMsg(envelope *env);
   friend void CkRdmaEMDeregAndAckHandler(void *ack);
 };
 
@@ -251,9 +171,7 @@ static inline CkNcpyBuffer CkSendBuffer(const void *ptr_, unsigned short int reg
   return CkNcpyBuffer(ptr_, 0, regMode_, deregMode_);
 }
 
-void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *postStructs, CmiUInt8 arrayIndex, void *ackInfo);
-
-// The first delivery of a point-to-point post message to recvObj.
+// The first delivery of a post message to recvObj.
 void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post, Chare *recvObj);
 // The regular entry method of a post message is being delivered: its transfer is over.
 void CkRdmaPostDelivered(envelope *env);
@@ -275,7 +193,7 @@ struct NcpyEmBufferInfo{
  */
 envelope* CkRdmaIssueRgets(envelope *env, ncpyEmApiMode emMode, void *forwardMsg = NULL);
 
-void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, int localIndex, CkNcpyBufferPost *postStructs);
+void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, CkNcpyBufferPost *postStructs);
 
 void handleEntryMethodApiCompletion(NcpyOperationInfo *info);
 
@@ -293,8 +211,6 @@ void getRdmaNumopsAndBufsize(envelope *env, int &numops, int &bufsize, int &root
 
 // Ack handler function for the nocopy EM API
 void CkRdmaEMAckHandler(int destPe, void *ack);
-
-void CkRdmaEMBcastPostAckHandler(void *msg);
 
 // Structure is used for storing source buffer info to de-reg and invoke acks after completion of CMA operations
 struct NcpyP2PAckInfo{
@@ -358,9 +274,6 @@ struct NcpyBcastRootAckInfo : public NcpyBcastAckInfo {
 
 struct NcpyBcastInterimAckInfo : public NcpyBcastAckInfo {
   void *msg;
-  bool isRecv;
-  bool isArray;
-  NcpyEmInfo *ncpyEmInfo;
 };
 
 // Method called on the bcast source to store some information for ack handling
@@ -372,13 +285,11 @@ void CkRdmaPrepareZCMsg(envelope *env, int node);
 // Method called on ZC API source (internally calls CkRdmaPrepareBcastMsg or CkRdmaPrepareZCMsg)
 void CkRdmaPrepareP2PMsg(envelope *env);
 
-void CkReplaceSourcePtrsInBcastMsg(envelope *env, NcpyBcastInterimAckInfo *bcastAckInfo, int origPe);
-
 // Method called to extract the parent bcastAckInfo from the received message for ack handling
 const void *getParentBcastAckInfo(void *msg, int &srcPe);
 
 // Allocate a NcpyBcastInterimAckInfo and return the pointer
-NcpyBcastInterimAckInfo *allocateInterimNodeAckObj(envelope *myEnv, envelope *myChildEnv, int pe);
+NcpyBcastInterimAckInfo *allocateInterimNodeAckObj(envelope *myEnv, int pe);
 
 void CkRdmaSendBcastMsgToChildNodes(envelope *env, int rootNode);
 
@@ -390,7 +301,7 @@ void handleBcastEntryMethodApiCompletion(NcpyOperationInfo *info);
 
 void handleBcastReverseEntryMethodApiCompletion(NcpyOperationInfo *info);
 
-void deregisterMemFromMsg(envelope *env, bool isRecv);
+void deregisterMemFromMsg(envelope *env);
 
 void handleMsgUsingCMAPostCompletionForSendBcast(envelope *copyenv, envelope *env, CkNcpyBuffer &source);
 
@@ -399,14 +310,9 @@ void processBcastSendEmApiCompletion(NcpyEmInfo *ncpyEmInfo, int destPe);
 // Method called on intermediate nodes after RGET to switch old source pointers with my pointers
 void CkReplaceSourcePtrsInBcastMsg(envelope *prevEnv, envelope *env, void *bcastAckInfo, int origPe);
 
-void processBcastRecvEmApiCompletion(NcpyEmInfo *ncpyEmInfo, int destPe);
-
 // Method called on the root node and other intermediate parent nodes on completion of RGET through ZC Bcast
 void CkRdmaEMBcastAckHandler(void *ack);
 
-void handleMsgOnChildPostCompletionForRecvBcast(envelope *env, NcpyEmInfo *ncpyEmInfo);
-
-void handleMsgOnInterimPostCompletionForRecvBcast(envelope *env, NcpyBcastInterimAckInfo *bcastAckInfo, int pe);
 
 
 
@@ -538,15 +444,7 @@ void readonlyGet(CkNcpyBuffer &src, CkNcpyBuffer &dest, void *refPtr);
 
 void readonlyGetCompleted(NcpyOperationInfo *ncpyOpInfo);
 
-#if CMK_SMP
-void updatePeerCounterAndPush(envelope *env);
-#endif
-
-CkArray* getArrayMgrFromMsg(envelope *env);
-
 void sendAckMsgToParent(envelope *env);
-
-void sendRecvDoneMsgToPeers(envelope *env, CkArray *mgr);
 
 /***************************** Other Util Methods ****************************/
 
@@ -626,35 +524,13 @@ struct CkNcpyBufferPost {
 
   // NcpyEmInfo
   NcpyEmInfo *ncpyEmInfo;
-
-  void *srcBuffer;
-
-  size_t srcSize;
-
-  int opIndex;
-
-  CmiUInt8 arrayIndex;
 };
-
-void handleArrayMsgOnChildPostCompletionForRecvBcast(envelope *env, NcpyEmInfo *ncpyEmInfo);
-
-void handleGroupMsgOnChildPostCompletionForRecvBcast(envelope *env, NcpyEmInfo *ncpyEmInfo);
-
-void handleNGMsgOnChildPostCompletionForRecvBcast(envelope *env, NcpyEmInfo *ncpyEmInfo);
 
 int CkNewPostTag();
 
 void CkMatchBuffer(CkNcpyBufferPost *post, int index, int tag);
 
 void CkMatchNodeBuffer(CkNcpyBufferPost *post, int index, int tag);
-
-void updatePeerCounter(NcpyEmInfo *ncpyEmInfo);
-
-void updateTagArray(envelope *env, int localElems);
-
-void setPosted(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops, int opIndex);
-
-bool isUnposted(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops);
 
 // Set by the generated wrapper of a [threaded] entry around its post entry
 // method, which runs outside the entry's thread and must not suspend. With
@@ -674,11 +550,7 @@ struct CkThreadedPostScope {
 };
 #endif
 
-void *extractStoredBuffer(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops, int opIndex);
-
-int CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize);
-
-void setPostStruct(CkNcpyBufferPost *ncpyPost, int index, CkNcpyBuffer &buffObj, CmiUInt8 elemIndex);
+void CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize);
 
 void initPostStruct(CkNcpyBufferPost *ncpyPost, int index);
 
@@ -766,7 +638,6 @@ struct CkPostCounts {
   long long carriedOut = 0;         // messages whose waiting match went with the element
   long long carriedIn = 0;          // such matches waiting again at the new PE
   long long waitWarnings = 0;       // warnings printed for messages waiting for a buffer
-  long long holdWarnings = 0;       // warnings for a migration that waited long for a transfer
   long long partialWaitWarnings = 0;  // the other warning, printed instead for a message with a transfer
                                       // started while its element's migration is pending
 };

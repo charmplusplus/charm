@@ -197,17 +197,10 @@ void ParamList::callEach(rdmabasicfn_t f, XStr& str, bool isSDAGGen, int &count)
   } while (NULL != (cur = cur->next));
 }
 
-void ParamList::callEach(rdmafn_t f, XStr& str, bool isSDAGGen, bool isPrimary, bool device) {
+void ParamList::callEach(rdmafn_t f, XStr& str, bool isSDAGGen, bool device) {
   ParamList* cur = this;
   do {
-    ((cur->param)->*f)(str, isSDAGGen, isPrimary, device);
-  } while (NULL != (cur = cur->next));
-}
-
-void ParamList::callEach(rdmacountfn_t f, XStr& str, bool isSDAGGen, bool isPrimary, bool device, int &count) {
-  ParamList* cur = this;
-  do {
-    ((cur->param)->*f)(str, isSDAGGen, isPrimary, device, count);
+    ((cur->param)->*f)(str, isSDAGGen, device);
   } while (NULL != (cur = cur->next));
 }
 
@@ -327,16 +320,29 @@ void ParamList::size(XStr& str)
     }
     else
     {
-      // A [threaded] entry with nocopypost parameters takes point-to-point
-      // messages only; a broadcast to it aborts at the sender.
-      if (!isP2P && hasRecvRdma() && entry->isThreaded())
+      // Post is point to point: every form without an element (broadcast, PE
+      // list, CmiGroup, section) aborts at the sender, with a message that
+      // names the entry method and the alternatives.
+      if (!isP2P && hasRecvRdma())
       {
-        str << "  CkAbort(\"A broadcast to the [threaded] entry method "
+        str << "  CkAbort(\"A broadcast, section multicast, or group send to a list of PEs or a "
+               "CmiGroup to the entry method "
             << container->baseName(0) << "::" << entry->name
-            << ", which has nocopypost parameters; such an entry method takes "
-               "point-to-point messages only. Broadcast to a nocopypost entry method "
-               "that is not [threaded] (its regular entry method may call a [threaded] "
-               "entry method), or broadcast the data as plain marshalled parameters.\");\n";
+            << ", which has nocopypost parameters; the post API is point to point "
+               "only. For the whole collection, broadcast the data as nocopy or plain "
+               "marshalled parameters, which give each receiver its own copy; for a "
+               "subset, use a section multicast with plain marshalled parameters; for "
+               "a few elements, or different data for each, send to each element.\");\n";
+      }
+      // The zero-copy send API (nocopy) has no section multicast.
+      else if (container->isForSection() && hasSendRdma())
+      {
+        str << "  CkAbort(\"A section multicast to the entry method "
+            << container->baseName(0) << "::" << entry->name
+            << ", which has nocopy parameters; a section proxy does not support "
+               "nocopy parameters. For the whole array or group, broadcast with nocopy "
+               "parameters; for a subset, pass the data as plain marshalled parameters; "
+               "for a few elements, send to each element.\");\n";
       }
       str << "  int impl_num_rdma_fields = "
           << entry->numRdmaSendParams + entry->numRdmaRecvParams << ";\n";
@@ -431,11 +437,9 @@ void ParamList::marshall(XStr& str, XStr& entry_str) {
             str << "  CMI_ZC_MSGTYPE((char *)UsrToEnv(impl_msg)) = CMK_ZC_P2P_SEND_MSG;\n";
           else if(hasrecvrdma)
             str << "  CMI_ZC_MSGTYPE((char *)UsrToEnv(impl_msg)) = CMK_ZC_P2P_RECV_MSG;\n";
-        } else { // Mark a Ncpy Bcast message to intercept it in the send code path
-          if(hasSendRdma())
-            str << "  CMI_ZC_MSGTYPE((char *)UsrToEnv(impl_msg)) = CMK_ZC_BCAST_SEND_MSG;\n";
-          else if(hasrecvrdma)
-            str << "  CMI_ZC_MSGTYPE((char *)UsrToEnv(impl_msg)) = CMK_ZC_BCAST_RECV_MSG;\n";
+        } else if(hasSendRdma()) {
+          // Mark a nocopy broadcast to intercept it in the send code path
+          str << "  CMI_ZC_MSGTYPE((char *)UsrToEnv(impl_msg)) = CMK_ZC_BCAST_SEND_MSG;\n";
         }
       }
     }
@@ -676,16 +680,6 @@ void ParamList::beginUnmarshall(XStr& str) {
   }
 }
 
-void ParamList::copyFromPostedPtrs(XStr& str, bool isSDAGGen) {
-  int count = 0;
-  callEach(&Parameter::copyFromPostedPtrs, str, isSDAGGen, false, count);
-}
-
-void ParamList::setupPostedPtrs(XStr& str, bool isSDAGGen) {
-  int count = 0;
-  callEach(&Parameter::setupPostedPtrs, str, isSDAGGen, false, count);
-}
-
 void ParamList::storePostedRdmaPtrs(XStr& str, bool isSDAGGen) {
   if (hasDevice()) {
     int count = 0; // Used to keep track of indices
@@ -695,37 +689,11 @@ void ParamList::storePostedRdmaPtrs(XStr& str, bool isSDAGGen) {
   }
 }
 
-void ParamList::extractPostedPtrs(XStr& str, bool isSDAGGen, bool isPrimary, bool device) {
-    int count = 0;
-    callEach(&Parameter::extractPostedPtrs, str, isSDAGGen, isPrimary, device, count);
+void ParamList::extractPostedPtrs(XStr& str, bool isSDAGGen, bool device) {
+    callEach(&Parameter::extractPostedPtrs, str, isSDAGGen, device);
 }
 
-void ParamList::printPeerAckInfo(XStr& str, bool isSDAGGen) {
-    int count = 0;
-    callEach(&Parameter::printPeerAckInfo, str, isSDAGGen, false, count);
-}
-
-void Parameter::printPeerAckInfo(XStr& str, bool isSDAGGen, bool device, int &count) {
-  Type* dt = type->deref();  // Type, without &
-  if (isRdma() && count == 0) {
-    str << "    NcpyEmInfo *ncpyEmInfo = (";
-    if(isSDAGGen)
-      str << "genClosure->";
-    str << "ncpyBuffer_" << name << ".ncpyEmInfo);\n";
-    str << "    NcpyBcastRecvPeerAckInfo *peerAckInfo = (";
-    if(isSDAGGen)
-      str << "genClosure->";
-    str << "ncpyBuffer_" << name << ".ncpyEmInfo->peerAckInfo);\n";
-
-    str << "    std::vector<int> *tagArray = ";
-    if(isSDAGGen)
-      str << "genClosure->";
-    str << "ncpyBuffer_" << name << ".ncpyEmInfo->tagArray;\n";
-    count++;
-  }
-}
-
-void Parameter::extractPostedPtrs(XStr& str, bool isSDAGGen, bool isPrimary, bool device, int &count) {
+void Parameter::extractPostedPtrs(XStr& str, bool isSDAGGen, bool device) {
   Type* dt = type->deref();  // Type, without &
   if (isRdma()) {
     bool hostPath = !device && !isDevice();
@@ -733,25 +701,10 @@ void Parameter::extractPostedPtrs(XStr& str, bool isSDAGGen, bool isPrimary, boo
 
     if(hostPath) {
       str << "      ncpyBuffer_" << name << "_ptr = ";
-      if(isPrimary) {
-        str << "(" << dt << " *)";
-        if(isSDAGGen)
-          str << "genClosure->";
-        str << "ncpyBuffer_" << name << ".ptr;\n";
-      } else {
-        str << " (" << dt << " *)extractStoredBuffer(";
-        if(isSDAGGen)
-          str << "genClosure->";
-        str << "ncpyBuffer_" << name << ".ncpyEmInfo->tagArray, env, myIndex,";
-        if(isSDAGGen)
-          str << "genClosure->num_rdma_fields,";
-        else
-          str << "impl_num_rdma_fields, ";
-        str << count++ << ");\n";
-        // An SDAG when body reads the pointer from the closure.
-        if(isSDAGGen)
-          str << "      genClosure->ncpyBuffer_" << name << ".ptr = ncpyBuffer_" << name << "_ptr;\n";
-      }
+      str << "(" << dt << " *)";
+      if(isSDAGGen)
+        str << "genClosure->";
+      str << "ncpyBuffer_" << name << ".ptr;\n";
     } else if(devicePath) {
       str << "      deviceBuffer_" << name << "_ptr = ";
       str << "(" << dt << " *)";
@@ -761,73 +714,6 @@ void Parameter::extractPostedPtrs(XStr& str, bool isSDAGGen, bool isPrimary, boo
     }
   }
 }
-
-
-void Parameter::setupPostedPtrs(XStr& str, bool isSDAGGen, bool device, int &count) {
-  Type* dt = type->deref();  // Type, without &
-
-  if (isRdma()) {
-    bool hostPath = !device && !isDevice();
-    bool devicePath = device && isDevice();
-    if (hostPath) {
-      str << "      setPostStruct(ncpyPost, " << count++ << ",";
-      if(isSDAGGen) str << "genClosure->";
-      str << "ncpyBuffer_" << name << ",";
-      str << "myIndex);\n";
-    }
-  }
-}
-
-
-
-void Parameter::copyFromPostedPtrs(XStr& str, bool isSDAGGen, bool device, int &count) {
-  Type* dt = type->deref();  // Type, without &
-
-  if (isRdma()) {
-    bool hostPath = !device && !isDevice();
-    bool devicePath = device && isDevice();
-
-    if (hostPath) {
-      str << "      if(ncpyPost[" << count << "].postAsync == false ) {\n";
-      // Error checking if posted buffer is larger than the source buffer
-      str << "        if( ";
-      if(isSDAGGen)
-        str << "genClosure->";
-      str << "ncpyBuffer_" << name << ".cnt < " ;
-      if(isSDAGGen)
-         str << " sizeof(" << dt << ") * genClosure->"<< arrLen << ")\n";
-      else
-        str << " sizeof(" << dt << ") * "<< arrLen << ".t)\n";
-      str << "          CkAbort(\"Posted buffer for " << name << " is larger than the buffer the first receiver of the broadcast posted\");\n";
-
-      str << "        if(ncpyBuffer_" << name << "_ptr == nullptr)\n";
-      str << "          CkAbort(\"Post Entry Method either doesn't call CkMatchBuffer or doesn't post the buffer by initializing the reference to the pointer for " << name << "\");\n";
-
-      str << "        memcpy(" << "ncpyBuffer_" << name << "_ptr,";
-      if(isSDAGGen)
-        str << "genClosure->";
-      str << "ncpyBuffer_" << name << ".ptr,";
-      if(isSDAGGen)
-        str << " sizeof(" << dt << ") * genClosure->"<< arrLen << ");\n";
-      else
-        str << " sizeof(" << dt << ") * "<< arrLen << ".t);\n";
-      // An SDAG when body reads the pointer from the closure.
-      if(isSDAGGen)
-        str << "        genClosure->ncpyBuffer_" << name << ".ptr = ncpyBuffer_" << name << "_ptr;\n";
-      str << "        ncpyPost[" << count << "].ncpyEmInfo->counter++;\n";
-      str << "        setPosted(tagArray, env, myIndex, ";
-
-      if(isSDAGGen)
-        str << " genClosure->num_rdma_fields,";
-      else
-        str << " impl_num_rdma_fields,";
-      str << count++ << ");\n";
-      str << "      }\n";
-    }
-  }
-}
-
-
 
 void Parameter::storePostedRdmaPtrs(XStr& str, bool isSDAGGen, bool device, int &count) {
   Type* dt = type->deref();  // Type, without &

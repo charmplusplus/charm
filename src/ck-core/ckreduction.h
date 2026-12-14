@@ -415,6 +415,9 @@ public:
 
 	virtual int getTotalGCount(){return 0;};
 
+	// A round has started here and not finished, or contributions wait.
+	bool roundOpen();
+
 private:
 //Data members
 	//Stored callback function (may be NULL if none has been set)
@@ -570,6 +573,9 @@ public:
 
 	virtual bool isReductionMgr(void){ return true; }
 	virtual void flushStates();
+	// A round or a barrier has started here and not finished, or
+	// contributions wait.
+	bool roundOpen();
 	/*FAULT_EVAC: used to get the gcount on a processor when 
 		it is evacuated.
 		TODO: It needs to be fixed as it should return the gcount
@@ -623,6 +629,7 @@ private:
 //State:
 	void startReduction(int number,int srcPE);
 	void addContribution(CkReductionMsg *m);
+	void recvRemote(CkReductionMsg *m);
 	void finishReduction(void);
   void maybeCompleteObligationFreeRound();
   void checkIsActive();
@@ -805,5 +812,27 @@ public:
 	// CkMsgQ<CkReductionMsg> allred_msgs;
 };
 #endif // _PIPELINED_ALLREDUCE_
+
+// Per PE, read by the rescale point's check (ckrescale.C): messages one
+// reduction manager sent to another and those it handled, and section
+// reduction contributions made on this PE and those completed at their
+// section's root (ckmulticast.C).
+struct CkReductionCounts {
+  long sent = 0, handled = 0;
+  long sectionContributed = 0, sectionReduced = 0;
+};
+CkpvExtern(CkReductionCounts, _ckReductionCounts);
+// The reduction managers on this PE (groups, arrays, nodegroups) with a round
+// or a barrier open (roundOpen).
+long CkReductionOpenRounds();
+// A message to entry ep was dropped because its group was destroyed: one that
+// a reduction manager counts (CkReductionCounts) is counted as handled.
+void CkReductionNoteDropped(int ep);
+// Tests only, with +ckreduction_test_delay_one: the next partial result a
+// group or array reduction manager on this PE sends to its parent is counted
+// as sent and kept back until CkReductionTestReleaseDelayed sends it.
+void CkReductionTestInit(char **argv);
+void CkReductionTestDelayNextUp();
+void CkReductionTestReleaseDelayed();
 
 #endif //_CKREDUCTION_H

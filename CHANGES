@@ -327,6 +327,22 @@ Programming model and language bindings:
   Post API"; internals in doc/internals/zerocopy-post.md;
   tests/charm++/zerocopy/zc_post_rules.
 
+- Zero-copy post API is point to point. Incompatible: a broadcast to
+  an entry method with nocopypost parameters, through an array, group
+  or nodegroup proxy, a group's list of PEs or a CmiGroup, or a
+  section proxy, now aborts on the sender with a message naming the
+  entry method. Broadcast the data as nocopy or plain marshalled
+  parameters instead, which give each receiver its own copy; for a
+  subset, use a plain marshalled section multicast; send to each
+  element only for a few elements or different data. A section
+  multicast to an entry method with nocopy parameters, and a group
+  send with nocopy parameters to a list of PEs or a CmiGroup, abort the
+  same way; they were never supported. The runtime
+  code that delivered post broadcasts is removed. The nocopy broadcast
+  and the read-only zero-copy broadcast are unchanged. Manual: "Zero
+  Copy Entry Method Post API"; test:
+  tests/charm++/zerocopy/zc_bcast_abort.
+
 Object ids and element location:
 
 - 64-bit object ids (#3994; #4015, #4016, #4017, #4028, #4021, #4039,
@@ -577,6 +593,19 @@ Checkpoint and fault tolerance:
   checkpoint and restart after a rescale, and the refusals), run by a
   shrinkexpand CI job that also runs the whole tier with the option;
   doc/internals/rescale.md.
+
+- Since 9.0.0-beta1: the rescale point is postponed while Charm++ has
+  a reduction round open, a reduction manager's message unhandled, a
+  section reduction open, a migration hold, or a migration in progress
+  (migrateMe requests and zero-copy post messages included); PE 0's
+  warning names the check. An array element whose migration waits for
+  its migration holds longer than +migration_hold_warn_seconds
+  (default 5) is reported with the kinds of hold and, for zero-copy
+  post transfers, the entry methods, then every 10 s (at most three
+  lines per PE at a time, and one for the rest). This line replaces
+  the zero-copy post API's warning about a migration that waits for
+  a transfer (+zc_post_warn_seconds now applies only to a message
+  that waits for its buffer).
 
 AMPI (Adaptive MPI):
 
