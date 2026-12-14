@@ -1,8 +1,8 @@
 # No-restart rescale: the Charm++ side
 
-A build with `--enable-shrinkexpand` can take a running job through reconverse's rescale point and survivor pass (reconverse's chapter: `contrib/reconverse/doc/internals/rescale.md`; its README, section "No-restart rescale", has the Converse API). This version carries out only the no-op rescale, in which every process and every PE stays. PE 0 orders a rescale point with `CkRescaleOrderPoint`; every PE runs reconverse's rescale point from a Converse handler; every process then runs `_initCharm` a second time, which keeps all Charm++ state and returns. How a program uses it is in the manual, section "Malleability: Shrink/Expand Number of Processors".
+A build with `--enable-shrinkexpand` can take a running job through reconverse's rescale point and survivor pass (reconverse's chapter: `contrib/reconverse/doc/internals/rescale.md`; its README, section "No-restart rescale", has the Converse API). This version carries out only the no-op rescale, in which every process and every PE stays. A program requests a rescale on PE 0 with `CkRescaleRequest`, and the next load balancing step of a centralized balancer carries it out at its end (section "The request and the load balancing step"); the lower-level `CkRescaleOrderPoint` orders a rescale point directly. In both cases PE 0 orders the rescale point; every PE runs reconverse's rescale point from a Converse handler; every process then runs `_initCharm` a second time, which keeps all Charm++ state and returns. How a program uses it is in the manual, section "Malleability: Shrink/Expand Number of Processors".
 
-At the rescale point Charm++ adds five entries to reconverse's vote (section "Charm++'s check at the rescale point"): a reduction round, a reduction manager's message, a section reduction, a migration hold or a migration in progress postpones the rescale point on every PE. Reconverse's own checks (messages between processes in flight, Converse reductions open) apply as well. A program still orders the rescale point itself, for example at quiescence (`tests/charm++/rescale -raw`).
+At the rescale point Charm++ adds five entries to reconverse's vote (section "Charm++'s check at the rescale point"): a reduction round, a reduction manager's message, a section reduction, a migration hold or a migration in progress postpones the rescale point on every PE. Reconverse's own checks (messages between processes in flight, Converse reductions open) apply as well. With `CkRescaleOrderPoint` a program orders the rescale point itself, for example at quiescence (`tests/charm++/rescale -raw`).
 
 ## Build and start
 
@@ -71,6 +71,49 @@ Charm++ messages are not held during the survivor pass: in a no-op rescale nothi
 
 On PE 0, when a rescale point was ordered, `CkRescaleResume` clears the mark, releases a held exit request and sends `done` with `CK_RESCALE_CARRIED_OUT`. PE 0 sends `done` after its own survivor pass, without waiting for the other processes' passes; messages sent to them wait in their queues. Messages that were queued at the rescale point are in reconverse's queues and run once `_initCharm` has returned. A `done` callback that runs inline (`CkCallback` to a C function on PE 0) runs inside the survivor pass's `_initCharm`.
 
+## The request and the load balancing step
+
+`CkRescaleRequest(targetNumPes, keep, reply)` (declared in `ckrescale.h`, defined with the rest of the request in `src/ck-ldb/LBManager.C`) runs on PE 0 after startup; it aborts elsewhere and before `_initdone`. It numbers the request (`seq` = 1, 2, ...) and returns the number. `reply` receives a `CkDataMsg` holding a `CkRescaleReply` (outcome, `seq`, step, text): once with the final outcome (carried out, superseded or refused), and before that once for each step whose rescale point was postponed.
+
+### Refusals
+
+A refused request changes nothing; its reply says why and names the remedy, and PE 0 prints `Charm++> Rescale request N refused: <text>`. The ids are those of `doc/internals/feature-combinations.md` (planned there).
+
+| Checked | Where | Refused when | Id |
+|---|---|---|---|
+| at the request, on PE 0 | `rescaleLocalRefusal` | the run cannot rescale (`CmiRescaleRefusal()`), PE 0 has started the exit, PE 0 is named as leaving, the request is not the no-op (another PE count, or a PE not kept), an in-memory checkpoint build (`CMK_MEM_CHECKPOINT`), `+MetaLB`, `+LBAsync` (or `CkLBSetAsync`), timer load balancing (`+LBPeriod`), a balancer that is not a `CentralLB` (TreeLB, DistributedLB, the hybrid balancers), no balancer | M35, M15, M23, M37, M55 |
+| job-wide, at the request's announcement and again at the end of the step that carries it | `rescaleCounts` on each PE, `rescaleCountsRefusal` on PE 0 | regions, counters, targets or destroys of the persistent family (`CkPersistentLiveCount`); device channel ends (`CkDeviceChannelCount`, GPU builds); Converse persistent channel ends (`CmiPersistentHandleCount`, when reconverse has it: `CMK_HAS_PERSISTENT_HANDLE_COUNT`, set by `CMakeLists.txt` from reconverse's `persistent.h`) | M30, M32, M33 |
+
+The counts are checked twice because a program can create such state between its request and the step; the second check reads it while the elements that use AtSync are held.
+
+### Announcement
+
+An accepted request becomes PE 0's pending request (`rescale_pending`), replacing a pending one, whose reply says superseded. PE 0 broadcasts `LBManager::RescaleArmed(seq)`; every PE records the newest number announced to it (`CkRescaleArmed()`, until the request is carried out, refused or superseded: `RescaleFinished`) and sends PE 0 `RescaleArmedAck` with its three counts. One announcement is acknowledged at a time; a request made meanwhile is announced when the previous announcement's acknowledgements are in. Point-to-point acknowledgements are used, not a reduction of the `LBManager` group, because that group's reductions for the CCS load snapshot (`collectObjLoads`) are started by broadcasts too, and two broadcasts can reach the PEs in different orders. When every PE has acknowledged and no count is nonzero, the request is ready: from then on PE 0's statistics carry it. A request that arrives after PE 0 built its statistics for a step therefore waits for the next step, and every PE knows the request before any step carries it (`setStepRescale` aborts otherwise).
+
+### The step
+
+| Message | Field | Set | Read |
+|---|---|---|---|
+| `CLBStatsMsg` | `rescale_seq` | PE 0, `BuildStatsMsg`, from `rescaleSeqForStep()` | `ReceiveStats` on the deciding PE: `statsRescaleSeq` |
+| `LBMigrateMsg` | `rescale_seq` | `sendDecision`, from `statsRescaleSeq` (every batch) | `ReceiveMigration` on every PE: `setStepRescale` |
+| `LBScatterMsg` | `rescale_seq` | `InitiateScatter`, `ScatterMigrationResults` (copied) | `ReceiveMigration` on every PE: `setStepRescale` |
+
+`setStepRescale(seq)` also makes the step one that is resumed on every PE together (`step_sync_resume`), so the persistent family's rule for owners with origins elsewhere sees it as one. With one PE there is no decision: `InvokeLB` sets the step's request from PE 0's pending one. A step that does not balance (`QueryBalanceNow` false) carries nothing.
+
+At the end of the step's last batch, `MigrationDoneImpl` on a PE whose step carries a request contributes its counts to `CentralLB::RescaleStepDone` on PE 0, instead of resuming its clients (alone, or through the sync-resume reduction). The reduction is what orders the rescale point after every PE has installed its arrivals: a PE inside the rescale point runs no handler, so a migration still in progress to or from it would not finish.
+
+`RescaleStepDone` on PE 0 (`LBManager::rescaleAtStep`):
+
+- the exit has started, the step's request was superseded during the step, or a rescale point ordered by the program with `CkRescaleOrderPoint` is in progress: no rescale point; the clients are resumed, and a newer request waits for the next step;
+- a count is nonzero: the request is refused ("at step N") and disarmed;
+- otherwise the request moves to `rescale_in_point` and PE 0 calls `CkRescaleOrderPoint` with `CentralLB::RescalePointDone` as its callback.
+
+`RescalePointDone` (`LBManager::rescalePointDone`): carried out, the reply says so and the request is disarmed; postponed, the request becomes pending again, still ready, and the reply says postponed (or, when a newer request arrived while the rescale point was ordered, superseded). PE 0 then broadcasts `CentralLB::ResumeAfterRescale(balancing, finished)`, which disarms the finished request on every PE and calls `ResumeClients(balancing)`, as the sync-resume reduction would have. The clients are released by the step's own `ResumeClients`, so `ResumeFromSync` reaches every element that called `AtSync`, on the far side of a carried-out rescale point.
+
+### Elements that do not call AtSync
+
+The step holds only the elements that use AtSync. An element with `usesAtSync` false (for example SpECTRE's pattern: one element calls AtSync, and the balancer moves the others) keeps running until the rescale point; the balancer moves it like the others, and it pauses only inside the rescale point, where handlers do not run. Charm++'s check at the rescale point postpones the rescale while such an element has a reduction round open, a migration in progress or a migration hold. The manual states the rule: such elements should be quiet at the step; a program whose other elements always have a round open is postponed at every step (each postponement is reported). `tests/charm++/rescale/lbrescale -oneatsync` tests the pattern with elements that are quiet.
+
 ## Exit against the rescale point
 
 Reconverse requires one PE to order both exit and rescale (its chapter, "Exit against the rescale point"). In Charm++ that PE is PE 0, where every `CkExit` arrives as a `StartExitMsg`:
@@ -86,7 +129,8 @@ Which message PE 0 handles first decides whether the hold is used. `CkRescaleOrd
 ## What this version does not do
 
 - No check of user-level threads waiting, Ccd timers, quiescence detection in progress, or messages in a PE's own queues that are not reduction messages: in a no-op rescale they all survive unchanged.
-- No request API, no CCS, and no link to load balancing: a program orders the rescale point itself.
+- No CCS handlers for a request (C2a-4), and no deferral of `migrateMe` from the step to the rescale point (C2a-5).
+- No rescale at a step of TreeLB, DistributedLB or the hybrid balancers, under `+MetaLB`, `+LBAsync` or timer load balancing: the request refuses them.
 - No membership change: nothing is renumbered, and nothing in Charm++ is rebuilt.
 
 ## Tests
@@ -118,7 +162,9 @@ Entry 1's state is a manager message that has been sent and not handled while no
 
 Not tested: the handler's `_initdone` abort on a PE other than 0 (the order must overtake the readonly message between two processes, which no test arranges deterministically), and `CkRescaleOrderPoint`'s silent return after PE 0 has held an exit request (it needs a `done` that runs inline and orders again).
 
-Without the option the test checks the two refusals of such a build. The `reconverse-linux-x86_64-shrinkexpand` CI job builds with the option and runs the whole `TEST_DIRS` list, this test included.
+`lbrescale` (same directory) tests the request at load balancing steps under `+balancer GreedyRefineCentralLB`, on an uneven array with no element on the last PE, in 1, 2 and 3 processes: the default (three requests, each carried out with no postponement, Cells migrated), `-withhold` (Cell 0 contributes only in `ResumeFromSync`, so each request is postponed exactly once, `CkRescaleArmed` is checked on every PE after the postponement, then carried out), `-sameentry`, `-supersede` and `-oneatsync` (only Cell 0 uses AtSync; the test requires that the balancer moved one of the others). Its refusal lines check each refusal's message and id; the Converse persistent channel lines (at the request, and created after a postponement so that the step refuses) run only when `CMK_HAS_PERSISTENT_HANDLE_COUNT` is 1. Not tested on this platform: the device channel refusal (GPU builds) and the in-memory checkpoint refusal (a `--enable-syncft` build).
+
+Without the option the test checks the two refusals of such a build, and `lbrescale`'s refusal of a request. The `reconverse-linux-x86_64-shrinkexpand` CI job builds with the option and runs the whole `TEST_DIRS` list, this test included.
 
 ## Where in the source
 

@@ -14214,7 +14214,59 @@ several PEs per process if it asks for them. Because a rescalable run has
 one PE per process, messages between PEs of the same node go through the
 network backend, not through shared memory within a process.
 
-On PE 0, a program orders a rescale point with
+Requesting a rescale. On PE 0, after startup, a program requests a
+rescale with
+
+.. code-block:: c++
+
+   int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply);
+
+``keep`` has ``CkNumPes()`` entries, nonzero for each PE that stays, or
+is ``NULL`` (every PE stays). This version carries out only the no-op
+rescale: ``targetNumPes`` must be ``CkNumPes()`` and every PE kept. The
+call returns the request's number (1, 2, ...). The rescale is carried
+out at the end of the next load balancing step of a centralized balancer
+(a ``CentralLB``, for example ``+balancer GreedyRefineCentralLB``),
+after the step's migrations, while the elements that called ``AtSync``
+are held; they receive ``ResumeFromSync`` after the rescale. ``reply``
+receives a ``CkDataMsg`` whose data is a ``CkRescaleReply``: ``outcome``
+(``CK_RESCALE_CARRIED_OUT``, ``CK_RESCALE_POSTPONED``,
+``CK_RESCALE_SUPERSEDED`` or ``CK_RESCALE_REFUSED``), ``seq`` (the
+request's number), ``step`` (the load balancing step, or -1) and
+``text``. The reply is sent once with the final outcome: carried out;
+superseded, when a newer request replaced this one before its rescale
+point; or refused. Before that, it is sent once for every step at which
+the rescale point was postponed by one of the checks below; the request
+then stays pending and is carried out at a later step. A request made
+after PE 0 has sent its statistics for a step waits for the next step.
+``CkRescaleArmed()`` returns, on the calling PE, the number of the newest
+request announced to it and not yet carried out, refused or superseded
+(0 if none). ``CkRescaleRequest`` aborts off PE 0 and before startup has
+finished.
+
+A request is refused (its reply says why, with the remedy, and PE 0
+prints ``Charm++> Rescale request N refused: ...``) in a run that cannot
+rescale, after the exit has started, when it names PE 0 as leaving or is
+not the no-op, and with: the meta-balancer (``+MetaLB``); asynchronous
+load balancing (``+LBAsync``, ``CkLBSetAsync``); timer-driven load
+balancing (``+LBPeriod``); a balancer that is not a ``CentralLB``, such as
+``TreeLB`` (the default, and the balancer behind the legacy names
+``GreedyLB``, ``GreedyRefineLB``, ``RefineLB``), ``DistributedLB`` or the
+hybrid balancers, or no balancer; an in-memory checkpoint build
+(``--enable-syncft``); and while regions, counters or targets of the
+persistent family, device channels (``CkChannel``) or Converse persistent
+channels (``CmiCreatePersistent``) exist anywhere in the job. The last
+three are checked when the request is announced and again at the step.
+
+Elements that do not use AtSync. The step holds only the elements that
+call ``AtSync``. The balancer still moves elements whose ``usesAtSync`` is
+false, and those keep running until the rescale point; they should be
+quiet at the step (no reduction round open, no migration of their own in
+progress), otherwise the rescale point is postponed, at every step if
+they never are. Checked: postponed, and reported.
+
+Ordering a rescale point directly. On PE 0, a program can also order a
+rescale point itself, outside any load balancing step, with
 
 .. code-block:: c++
 
@@ -14308,7 +14360,14 @@ run.
 
 Combinations with other features, in this version:
 
-- Supported (tested): programs whose phases are separated by quiescence,
+- Supported (tested): a request carried out at a blocking ``AtSync``
+  step of a centralized balancer, including a step whose rescale point is
+  postponed by a reduction round that an element closes only in
+  ``ResumeFromSync`` (carried out at a later step), programs that
+  contribute and call ``AtSync`` in the same entry method, a newer request
+  superseding a pending one, and a program in which only one element uses
+  AtSync while the balancer moves the others; programs whose phases are
+  separated by quiescence,
   including programs that balance load at a blocking ``AtSync`` step,
   ordering the rescale point at quiescence; chare arrays, groups,
   nodegroups, plain chares and readonlies keep their state; a quiescence
@@ -14332,13 +14391,15 @@ Combinations with other features, in this version:
   (LCW, with more than one process); reconverse stops the run at startup
   with a message that names the option. ``+rescalable`` in a build
   without ``--enable-shrinkexpand`` stops the run at startup.
-- Not yet considered, and not supported: the meta-balancer
-  (``+MetaLB``), asynchronous load balancing (``+LBAsync``), regions,
-  counters and targets, ``CkChannel``, the in-memory checkpoint, and
-  every other feature (the zero-copy post API and section reductions only
-  as far as the checks above go). A rescale point ordered
-  while one of these is in use is not refused, and its outcome is not
-  defined. Later versions add the checks and the request API.
+- Refused at the request (above): the meta-balancer, asynchronous and
+  timer-driven load balancing, balancers that are not a ``CentralLB``,
+  the in-memory checkpoint, regions, counters and targets, ``CkChannel``
+  and Converse persistent channels.
+- Not yet considered, and not supported: every other feature (the
+  zero-copy post API and section reductions only as far as the checks
+  above go), and every feature above with a rescale point ordered
+  directly with ``CkRescaleOrderPoint``, which checks none of them. Later
+  versions add the CCS interface to the request.
 
 ``tests/charm++/rescale`` is an example. How the rescale works inside is
 described in ``doc/internals/rescale.md``.
