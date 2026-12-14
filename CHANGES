@@ -456,6 +456,10 @@ Arrays, reductions, multicast and load balancing:
   reduction is created on a PE that is not running it. New tests
   reduction_migrate_ahead, reduction_empty_kid and
   reduction_while_inserting.
+  An element that migrates to a PE before its array's branch exists
+  there arrives once the branch has its reducer and broadcaster, so a
+  contribution from ckJustMigrated no longer crashes (SIGSEGV in
+  ArrayElement::contribute). New test immigrate_before_array.
   Contributions to one reduction that use different reducers abort
   with both reducer names instead of being read with the wrong layout
   (#4249).
