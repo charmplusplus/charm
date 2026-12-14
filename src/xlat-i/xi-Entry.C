@@ -963,12 +963,21 @@ void Entry::genGroupDefs(XStr& str) {
     if (forElement && !isLocal() && param && param->hasRdma())
     {
       const char* kind = container->isNodeGroup() ? "nodegroup" : "group";
+      // A nocopy broadcast through the group (nodegroup) proxy is supported; a
+      // nocopypost or nocopydevice one is not, and CkDyn refuses zero-copy
+      // parameters for a broadcast.
+      XStr advice;
+      if (param->hasRecvRdma() || param->hasDevice())
+        advice << "For a broadcast, call an entry method without nocopypost or "
+                  "nocopydevice parameters on the " << kind << " proxy.";
+      else
+        advice << "For a broadcast, call the same entry method on the " << kind
+               << " proxy.";
       str << "  if (ckGetGroupPe() < 0)\n";
       str << "    CkAbort(\"A send to the entry method " << container->baseName(0) << "::"
           << name << " through a " << kind << " element proxy with index %d: zero-copy "
-          "parameters (nocopy, nocopypost, nocopydevice) need a single receiver. For a "
-          "broadcast, call an entry method without zero-copy parameters on the " << kind
-          << " proxy, or use CkDyn.\", ckGetGroupPe());\n";
+          "parameters (nocopy, nocopypost, nocopydevice) need a single receiver. "
+          << advice << "\", ckGetGroupPe());\n";
     }
     if (!isLocal()) str << marshallMsg();
 
