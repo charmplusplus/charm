@@ -2107,15 +2107,6 @@ void CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
 
       // The regular entry method reads the posted buffer from the message
       source.ptr = destBuffer;
-      source.cnt = destSize;
-
-      source.isRegistered = dest.isRegistered;
-
-      source.regMode = dest.regMode;
-
-      source.deregMode = dest.deregMode;
-
-      memcpy(source.layerInfo, dest.layerInfo, layerInfoSize);
     }
     p|source;
   }
