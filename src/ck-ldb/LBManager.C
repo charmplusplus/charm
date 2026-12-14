@@ -1659,7 +1659,11 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
     return buf;
   }
   if (_ckExitStarted())
-    return "the exit has started on PE 0 [combo P22]: request a rescale before CkExit";
+  {
+    snprintf(buf, n, "%s, the exit has started on PE 0 [combo P22]: request a rescale before "
+             "CkExit", when);
+    return buf;
+  }
   if (!req.keep.empty() && req.keep[0] == 0)
     return "the request names PE 0 as leaving [combo P25]: PE 0 stays in every rescale; keep it";
   int kept = 0;
@@ -1680,17 +1684,20 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
            "the load balancing steps itself, is not supported [combo M15]: run without "
            "+MetaLB and call AtSync at a period the program chooses";
   if (_lb_args.lbAsync() || (v != nullptr && v[kRescaleAsync] > 0))
-    return "a rescale request (+rescalable) with asynchronous load balancing (+LBAsync or "
-           "CkLBSetAsync), whose steps do not hold the elements, is not supported [combo M23]: "
-           "run without +LBAsync and balance at a blocking AtSync step";
+  {
+    snprintf(buf, n, "%s, a rescale request (+rescalable) with asynchronous load balancing "
+             "(+LBAsync or CkLBSetAsync), whose steps do not hold the elements, is not supported "
+             "[combo M23]: run without +LBAsync and balance at a blocking AtSync step", when);
+    return buf;
+  }
   if (_lb_args.lbperiod() != -1.0 || (v != nullptr && v[kRescalePeriod] > 0))
   {
     char period[32] = "";
     if (_lb_args.lbperiod() != -1.0) snprintf(period, sizeof(period), " %g", _lb_args.lbperiod());
-    snprintf(buf, n, "a rescale request (+rescalable) with timer-driven load balancing "
+    snprintf(buf, n, "%s, a rescale request (+rescalable) with timer-driven load balancing "
              "(+LBPeriod%s or LBManager::SetLBPeriod), whose steps do not hold the elements, is "
              "not supported [combo M37]: run without +LBPeriod and balance at a blocking AtSync "
-             "step", period);
+             "step", when, period);
     return buf;
   }
   int balancers = 0;

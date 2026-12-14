@@ -121,7 +121,7 @@ The postponement values are a pre-check of the vote's entries 0, 2 and 3 and of 
 `RescaleStepDone` on PE 0 (`LBManager::rescaleAtStep`):
 
 - the step's request was superseded during the step: no rescale point; the clients are resumed and the newer request waits for the next step;
-- `rescaleRefusal` with the values refuses it: the reply says refused "at step N", and the request is finished;
+- `rescaleRefusal` with the values refuses it: the reply's text starts with "at step N" for the refusals that the step can find (M23, M30, M32, M33, M37, P22; the same texts start with "at the request" when made there), and the request is finished;
 - a postponement value is nonzero, or a rescale point the program ordered with `CkRescaleOrderPoint` is in progress: a postponement (below);
 - otherwise the request moves to `rescale_in_point` and PE 0 orders the rescale point with `_ckRescaleOrderRequestPoint`, whose callback is `CentralLB::RescalePointDone`. While it is in progress, a call of `CkRescaleOrderPoint` by the program orders nothing: PE 0 keeps its `done` (`g_waiting`), and `finishOrder` sends it with `CK_RESCALE_POSTPONED` after the request's point has been carried out or postponed and every mark has been cleared, so a `done` that runs inline and orders again starts a new point instead of recursing. A second such call aborts as for an ordered point.
 

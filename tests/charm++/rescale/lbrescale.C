@@ -508,7 +508,8 @@ public:
     if (r.outcome == CK_RESCALE_REFUSED) {
       const bool allowed =
           (mode == REFUSE_PERSISTENT || mode == REFUSE_REGION) ? strstr(r.text, "at step") != nullptr
-          : mode == ASYNC_ELSEWHERE ? strstr(r.text, "[combo M23]") != nullptr
+          : mode == ASYNC_ELSEWHERE ? strstr(r.text, "at step") == r.text &&
+                                          strstr(r.text, "[combo M23]") != nullptr
           : (expectRefused || mode == INLINE_RETRY) ? strstr(r.text, "postponed at") != nullptr
           : mode == ASYNCJOIN ? strstr(r.text, "postponed at") != nullptr
                               : false;
