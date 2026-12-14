@@ -14378,8 +14378,11 @@ Rules:
 ``CkRescaleOrderPoint`` also aborts off PE 0, in a run that cannot
 rescale, and while another rescale point it ordered is in progress.
 While the rescale point of a request (``CkRescaleRequest``) is in
-progress, it sends ``done`` with ``CK_RESCALE_POSTPONED`` at once; order
-again later. A step that carries a request while a rescale point ordered
+progress, it orders nothing and sends ``done`` with
+``CK_RESCALE_POSTPONED`` once that point has been carried out or
+postponed, never from inside the call, so a ``done`` that orders again
+on ``CK_RESCALE_POSTPONED`` does not recurse; a second call before then
+aborts. A step that carries a request while a rescale point ordered
 with ``CkRescaleOrderPoint`` is in progress postpones the request.
 
 Exit. A ``CkExit`` whose request reaches PE 0 while a rescale point is
