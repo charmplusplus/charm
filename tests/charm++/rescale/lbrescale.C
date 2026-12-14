@@ -78,6 +78,16 @@
  * balancer moves leaves after the step. Each request must be carried out or
  * refused for that cause; the run prints the postponements.
  *
+ * -orderretry: one request. A function registered with AddMigrationDoneFn on
+ * PE 0 arms, at the step that carries the request, a Ccd callback on
+ * CcdSCHEDLOOP, which PE 0's scheduler raises before it takes each message.
+ * The callback calls CkRescaleOrderPoint once the request's rescale point is
+ * ordered (_ckRescalePointOrdered()), which is before PE 0 handles that
+ * point. Its done is a C function that orders again on CK_RESCALE_POSTPONED
+ * (at most 3 times). The first outcome must be CK_RESCALE_POSTPONED, sent
+ * after the request's point has ended, and the retry must be carried out; a
+ * done that runs inside itself aborts the run.
+ *
  * Refusals (each prints "lbrescale: request N refused: <text>"):
  *
  * -refuse: one request at startup, refused at the request (run it with an
@@ -119,7 +129,7 @@
 namespace {
 
 enum Mode { DEFAULT, WITHHOLD, SAMEENTRY, SUPERSEDE, SUPERSEDE_STEP, SUPERSEDE_REFUSED,
-            INLINE_RETRY, ONEATSYNC, ASYNCJOIN, REFUSE, REFUSE_PERSISTENT, REFUSE_REGION, ASYNC_ELSEWHERE,
+            INLINE_RETRY, ONEATSYNC, ASYNCJOIN, ORDER_RETRY, REFUSE, REFUSE_PERSISTENT, REFUSE_REGION, ASYNC_ELSEWHERE,
             REQUEST_IN_MAIN, REQUEST_OFF_PE0 };
 
 const int kMaxSteps = 8;
@@ -174,6 +184,11 @@ class Main : public CBase_Main {
   int numPesAtStart = 0;
   int verifyArrivals = 0, verifyCount = 0, verifyMigrations = 0;
   int nonAtSyncMigrations = 0;
+  // -orderretry: the Ccd callback is armed; the program's orders and their
+  // outcomes; rescales carried out at the program's own points.
+  bool orderArmed = false, orderCcd = false;
+  int programOrders = 0, programCarried = 0, orderDepth = 0;
+  std::vector<int> orderOutcomes;
 
   bool refusedAtStep() const {
     return mode == REFUSE_PERSISTENT || mode == REFUSE_REGION || mode == ASYNC_ELSEWHERE;
@@ -195,6 +210,7 @@ public:
       else if (!strcmp(a, "-inlineretry")) mode = INLINE_RETRY;
       else if (!strcmp(a, "-oneatsync")) mode = ONEATSYNC;
       else if (!strcmp(a, "-asyncjoin")) mode = ASYNCJOIN;
+      else if (!strcmp(a, "-orderretry")) mode = ORDER_RETRY;
       else if (!strcmp(a, "-refuse")) mode = REFUSE;
       else if (!strcmp(a, "-refusepersistent")) mode = REFUSE_PERSISTENT;
       else if (!strcmp(a, "-refuseregion")) mode = REFUSE_REGION;
@@ -213,7 +229,7 @@ public:
       else CkAbort("lbrescale: unknown option %s\n", a);
     }
     delete m;
-    if (refusedAtStep() || mode == INLINE_RETRY) wanted = 1;
+    if (refusedAtStep() || mode == INLINE_RETRY || mode == ORDER_RETRY) wanted = 1;
     g_main = this;
     mainProxy = thisProxy;
     numPesAtStart = CkNumPes();
@@ -276,6 +292,54 @@ public:
              expectSuperseded);
   }
 
+  // -orderretry: PE 0, inside every step's MigrationDoneImpl. Arms the Ccd
+  // callback at the step that carries the request.
+  void armOrder() {
+    if (programOrders > 0 || orderArmed || outstanding == 0 ||
+        LBManager::Object()->stepRescale() != outstanding)
+      return;
+    orderArmed = true;
+    if (!orderCcd) {
+      orderCcd = true;
+      CcdCallOnConditionKeep(CcdSCHEDLOOP, orderInPoint, nullptr);
+    }
+  }
+
+  // Raised before PE 0's scheduler takes each message: orders a rescale
+  // point once the request's is ordered and not yet handled here.
+  static void orderInPoint(void *) {
+    if (!g_main->orderArmed || !_ckRescalePointOrdered()) return;
+    g_main->orderArmed = false;
+    g_main->programOrders++;
+    CkPrintf("lbrescale: CkRescaleOrderPoint called while the rescale point of request %d is "
+             "ordered\n", g_main->outstanding);
+    CkRescaleOrderPoint(CkCallback(orderDone, nullptr));
+  }
+
+  // CkRescaleOrderPoint's done, a C function on PE 0, which runs inline.
+  static void orderDone(void *, void *msg) {
+    CkDataMsg *m = (CkDataMsg *)msg;
+    const int outcome = *(int *)m->getData();
+    delete m;
+    Main *self = g_main;
+    if (++self->orderDepth > 1)
+      CkAbort("lbrescale: the done callback of CkRescaleOrderPoint ran inside itself (depth "
+              "%d): done was sent inline from the call that the callback made\n",
+              self->orderDepth);
+    self->orderOutcomes.push_back(outcome);
+    CkPrintf("lbrescale: order %zu %s\n", self->orderOutcomes.size(),
+             outcome == CK_RESCALE_POSTPONED ? "postponed" : outcomeName(outcome));
+    if (outcome == CK_RESCALE_CARRIED_OUT) self->programCarried++;
+    if (outcome == CK_RESCALE_POSTPONED) {
+      if (self->programOrders > 3)
+        CkAbort("lbrescale: the program's rescale point was postponed %d times\n",
+                self->programOrders);
+      self->programOrders++;
+      CkRescaleOrderPoint(CkCallback(orderDone, nullptr));
+    }
+    self->orderDepth--;
+  }
+
   static void watchdog(void *arg, double) {
     if ((int)(intptr_t)arg != g_stepGen) return;
     CkAbort("lbrescale: the load balancing step of iteration %d has not resumed after %g s "
@@ -286,6 +350,8 @@ public:
   void started() {
     if (mode == SUPERSEDE_STEP)
       LBManager::Object()->AddMigrationDoneFn([] { g_main->migrationDone(); });
+    if (mode == ORDER_RETRY)
+      LBManager::Object()->AddMigrationDoneFn([] { g_main->armOrder(); });
     if (mode == REQUEST_OFF_PE0) {
       tallyProxy[CkNumPes() - 1].requestHere();  // aborts with more than one PE
       return;
@@ -454,15 +520,15 @@ public:
     if (refusedAtStep() || expectRefused)
       CkAbort("lbrescale: request %d carried out; expected a refusal\n", r.seq);
     carried++;
-    if (CmiRescalePass() != carried)
-      CkAbort("lbrescale: CmiRescalePass() is %d after %d rescales\n", CmiRescalePass(),
-              carried);
+    if (CmiRescalePass() != carried + programCarried)
+      CkAbort("lbrescale: CmiRescalePass() is %d after %d rescales and %d of the program's\n",
+              CmiRescalePass(), carried, programCarried);
   }
 
   void verifyAll() {
     waitingVerify = true;
-    if (!finalVerify) cellProxy.verify(carried, it - 1);
-    tallyProxy.verify(carried, verifyArmed, newestAnnounced, CkNumPes() > 1 ? syncSteps : -1);
+    if (!finalVerify) cellProxy.verify(carried + programCarried, it - 1);
+    tallyProxy.verify(carried + programCarried, verifyArmed, newestAnnounced, CkNumPes() > 1 ? syncSteps : -1);
   }
 
   // n[0]: objects checked; n[1]: migrations of the Cells that do not use AtSync.
@@ -505,6 +571,14 @@ public:
     if (mode == INLINE_RETRY && (refusedFinals != 1 || carried != 1))
       CkAbort("lbrescale: %d refused and %d carried out, expected one each\n", refusedFinals,
               carried);
+    if (mode == ORDER_RETRY) {
+      if (orderOutcomes.size() != 2 || orderOutcomes[0] != CK_RESCALE_POSTPONED ||
+          orderOutcomes[1] != CK_RESCALE_CARRIED_OUT)
+        CkAbort("lbrescale: the program's orders had %zu outcomes, expected postponed, then "
+                "carried out\n", orderOutcomes.size());
+      CkPrintf("lbrescale: CkRescaleOrderPoint during request 1's rescale point: postponed "
+               "once, then carried out\n");
+    }
     if (mode == WITHHOLD && !expectRefused && totalPostponements != wanted * holdSteps)
       CkAbort("lbrescale: %d postponements, expected %d\n", totalPostponements,
               wanted * holdSteps);
