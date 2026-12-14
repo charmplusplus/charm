@@ -51,7 +51,7 @@ struct CkNcpyBufferPost;
 // the entry method
 struct NcpyEmInfo{
   int numOps; // number of zerocopy operations i.e number of buffers sent using CkSendBuffer
-  int counter; // used for tracking the number of completed RDMA operations
+  int counter; // completed operations; updated with __atomic_add_fetch (several threads)
   int pe;
   ncpyEmApiMode mode; // used to distinguish between p2p and bcast
   void *msg; // pointer to the Charm++ message which will be enqueued after completion of all Rgets

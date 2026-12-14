@@ -465,7 +465,7 @@ void CkRdmaEMAckHandler(int destPe, void *ack) {
 
 
   NcpyEmInfo *ncpyEmInfo = (NcpyEmInfo *)(ref - (emBuffInfo->index) * (sizeof(NcpyEmBufferInfo) + ncpyObjSize - sizeof(NcpyOperationInfo)) - sizeof(NcpyEmInfo));
-  ncpyEmInfo->counter++; // Operation completed, update counter
+  const int numOps = ncpyEmInfo->numOps;
 
 #if CMK_REG_REQUIRED
   CmiSpanningTreeInfo *t = NULL;
@@ -484,7 +484,10 @@ void CkRdmaEMAckHandler(int destPe, void *ack) {
   }
 #endif
 
-  if(ncpyEmInfo->counter == ncpyEmInfo->numOps) {
+  // The completions of one message can run on several threads (one per LCI
+  // device with +lci_ndevices > 1, a poll thread): the count is atomic, and
+  // only the completion that brings it to numOps touches ncpyEmInfo after it.
+  if(__atomic_add_fetch(&ncpyEmInfo->counter, 1, __ATOMIC_ACQ_REL) == numOps) {
     // All operations have been completed
 
     switch(ncpyEmInfo->mode) {
@@ -994,8 +997,9 @@ static void postTransferOp(PostWalk &w, const CkNcpyBufferPost &post, void *dest
     return;  // CkRdmaEMAckHandler completes the message
   }
 
-  // a memcpy transfer is complete
-  if(++ncpyEmInfo->counter < ncpyEmInfo->numOps)
+  // a memcpy transfer is complete; the count is atomic, as in CkRdmaEMAckHandler
+  const int numOps = ncpyEmInfo->numOps;
+  if(__atomic_add_fetch(&ncpyEmInfo->counter, 1, __ATOMIC_ACQ_REL) < numOps)
     return;  // wait for the other operations
 
   CMI_ZC_MSGTYPE(w.env) = CMK_REG_NO_ZC_MSG;
