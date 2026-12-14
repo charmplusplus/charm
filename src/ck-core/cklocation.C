@@ -2858,6 +2858,8 @@ static void holdPoll(void*, double)
   std::vector<std::pair<double, CkLocRec*>> due;  // since, record
   for (auto& w : H.waiting)
   {
+    // region and counter work at a step has its own warning (ckpersistent.C stepHoldPoll)
+    if (w.first->holdKinds == (unsigned char)CkMigrationHoldKind::RegionWork) continue;
     if (w.second.warned < 0 ? now - w.second.since < _migrationHoldWarnSeconds
                             : now - w.second.warned < kHoldWarnEvery)
       continue;
