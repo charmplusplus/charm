@@ -1,6 +1,6 @@
 // Group and nodegroup element proxies with the index constants of charm.h.
 // The pass mode first makes [sync] calls through g[last PE], ng[last node] and
-// ng[CK_PE_ANY], which must return the receiver's PE (node). It then runs five
+// ng[CK_PE_ANY], which must return the receiver's PE (node). It then runs nine
 // phases; each sends, waits for quiescence, and then checks the count of
 // deliveries on every branch and in total:
 //   0  g[CK_PE_ALL].m() from PE 0: once on every PE;
@@ -8,7 +8,8 @@
 //   2  g[CK_PE_ALL_BUT_ME].m() from PE 0 and from the last PE: PE p gets
 //      (p != 0) + (p != last), so the sender's peers in its process count;
 //   3  ng[CK_PE_ALL_BUT_ME].m() from node 0 and from the last node: likewise;
-//   4  ng[CK_PE_ANY].m(): once on one node.
+//   4  ng[CK_PE_ANY].m(): once on one node;
+//   5-8  as 0-3 with the [expedited] entry method mx.
 // Quiescence must count each delivery as a broadcast does: with one creation
 // counted for several deliveries it is never detected, and a watchdog on PE 0
 // aborts naming the phase. The abort modes send through g[CK_PE_ANY], g[-4]
@@ -24,8 +25,8 @@
 //   CkRemoteBranchCallAsync, CkRemoteNodeBranchCallAsync
 // Rules: CK_PE_ALL through an element proxy behaves as the broadcast;
 //   CK_PE_ALL_BUT_ME reaches every PE (node) but the sender's; CK_PE_ANY works
-//   on nodegroup element proxies only; quiescence counts every delivery;
-//   a [sync] call needs one receiver
+//   on nodegroup element proxies only; quiescence counts every delivery, with
+//   and without [expedited]; a [sync] call needs one receiver
 // From: the review of #4483 (sends through element proxies with a negative index)
 
 #include <atomic>
@@ -34,10 +35,15 @@
 
 CProxy_Main mainProxy;
 
-static const int kPhases = 5;
+static const int kPhases = 9;
+static const int kAnyPhase = 4;  // ng[CK_PE_ANY]; phases 5-8 repeat 0-3 with mx
 static const char *kPhaseName[kPhases] = {
     "g[CK_PE_ALL]", "ng[CK_PE_ALL]", "g[CK_PE_ALL_BUT_ME]", "ng[CK_PE_ALL_BUT_ME]",
-    "ng[CK_PE_ANY]"};
+    "ng[CK_PE_ANY]", "g[CK_PE_ALL] expedited", "ng[CK_PE_ALL] expedited",
+    "g[CK_PE_ALL_BUT_ME] expedited", "ng[CK_PE_ALL_BUT_ME] expedited"};
+
+// The phase among 0-4 that phase repeats.
+static int kindOf(int phase) { return phase > kAnyPhase ? phase - kAnyPhase - 1 : phase; }
 static const double kWatchdogMs = 120000;
 static int quietPhase = -1;  // on PE 0: the last phase whose quiescence arrived
 
@@ -56,10 +62,10 @@ static void syncWatchdog(void *, double)
   if (!syncReturned) CkAbort("group_pe_constants: the [sync] call did not return\n");
 }
 
-// Deliveries expected on PE (or node) i of n in each phase but the last.
+// Deliveries expected on PE (or node) i of n in each phase but kAnyPhase.
 static int expectedOn(int phase, int i, int n)
 {
-  if (phase <= 1) return 1;
+  if (kindOf(phase) <= 1) return 1;
   return (i != 0) + (i != n - 1);
 }
 
@@ -128,15 +134,16 @@ class Main : public CBase_Main
 
   void start()
   {
-    switch (phase) {
-      case 0: g[CK_PE_ALL].m(phase); break;
-      case 1: ng[CK_PE_ALL].m(phase); break;
+    const bool x = phase > kAnyPhase;  // expedited
+    switch (kindOf(phase)) {
+      case 0: x ? g[CK_PE_ALL].mx(phase) : g[CK_PE_ALL].m(phase); break;
+      case 1: x ? ng[CK_PE_ALL].mx(phase) : ng[CK_PE_ALL].m(phase); break;
       case 2:
-        g[CK_PE_ALL_BUT_ME].m(phase);
+        x ? g[CK_PE_ALL_BUT_ME].mx(phase) : g[CK_PE_ALL_BUT_ME].m(phase);
         g[CkNumPes() - 1].sendAllButMe(phase);
         break;
       case 3:
-        ng[CK_PE_ALL_BUT_ME].m(phase);
+        x ? ng[CK_PE_ALL_BUT_ME].mx(phase) : ng[CK_PE_ALL_BUT_ME].m(phase);
         ng[CkNumNodes() - 1].sendAllButMe(phase);
         break;
       case 4: ng[CK_PE_ANY].m(phase); break;
@@ -148,7 +155,7 @@ class Main : public CBase_Main
   void quiet()
   {
     quietPhase = phase;
-    if (phase == 0 || phase == 2)
+    if (kindOf(phase) == 0 || kindOf(phase) == 2)
       g.report(phase);
     else
       ng.report(phase);
@@ -157,11 +164,13 @@ class Main : public CBase_Main
   void counted(int total)
   {
     int expected;
-    if (phase == 0) expected = CkNumPes();
-    else if (phase == 1) expected = CkNumNodes();
-    else if (phase == 2) expected = 2 * (CkNumPes() - 1);
-    else if (phase == 3) expected = 2 * (CkNumNodes() - 1);
-    else expected = 1;
+    switch (kindOf(phase)) {
+      case 0: expected = CkNumPes(); break;
+      case 1: expected = CkNumNodes(); break;
+      case 2: expected = 2 * (CkNumPes() - 1); break;
+      case 3: expected = 2 * (CkNumNodes() - 1); break;
+      default: expected = 1;
+    }
     if (total != expected)
       CkAbort("group_pe_constants: phase %d (%s): %d deliveries, expected %d\n", phase,
               kPhaseName[phase], total, expected);
@@ -183,7 +192,14 @@ class Grp : public CBase_Grp
  public:
   Grp() {}
   void m(int phase) { count[phase]++; }
-  void sendAllButMe(int phase) { thisProxy[CK_PE_ALL_BUT_ME].m(phase); }
+  void mx(int phase) { count[phase]++; }
+  void sendAllButMe(int phase)
+  {
+    if (phase > kAnyPhase)
+      thisProxy[CK_PE_ALL_BUT_ME].mx(phase);
+    else
+      thisProxy[CK_PE_ALL_BUT_ME].m(phase);
+  }
   int where() { return CkMyPe(); }
   void report(int phase)
   {
@@ -203,12 +219,19 @@ class NodeGrp : public CBase_NodeGrp
  public:
   NodeGrp() {}
   void m(int phase) { count[phase]++; }
-  void sendAllButMe(int phase) { thisProxy[CK_PE_ALL_BUT_ME].m(phase); }
+  void mx(int phase) { count[phase]++; }
+  void sendAllButMe(int phase)
+  {
+    if (phase > kAnyPhase)
+      thisProxy[CK_PE_ALL_BUT_ME].mx(phase);
+    else
+      thisProxy[CK_PE_ALL_BUT_ME].m(phase);
+  }
   int where() { return CkMyNode(); }
   void report(int phase)
   {
     int got = count[phase];
-    if (phase < kPhases - 1) {
+    if (phase != kAnyPhase) {
       int expected = expectedOn(phase, CkMyNode(), CkNumNodes());
       if (got != expected)
         CkAbort("group_pe_constants: phase %d (%s): node %d got %d, expected %d\n", phase,

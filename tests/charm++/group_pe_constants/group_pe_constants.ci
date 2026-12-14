@@ -14,6 +14,7 @@ mainmodule group_pe_constants
   {
     entry Grp();
     entry void m(int phase);
+    entry [expedited] void mx(int phase);
     entry void sendAllButMe(int phase);
     entry [sync] int where();
     entry void report(int phase);
@@ -23,6 +24,7 @@ mainmodule group_pe_constants
   {
     entry NodeGrp();
     entry void m(int phase);
+    entry [expedited] void mx(int phase);
     entry void sendAllButMe(int phase);
     entry [sync] int where();
     entry void report(int phase);
