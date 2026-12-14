@@ -4125,11 +4125,15 @@ bool CkLocMgr::hasManagersFor(CkArrayElementMigrateMessage* msg) const
   return true;
 }
 
-/// Add a new local array manager to our list.
+/// Add a new local array manager to our list. The array must have created its
+/// listeners: this delivers the elements that migrated here before it existed.
 void CkLocMgr::addManager(CkArrayID id, CkArray* mgr)
 {
   CK_MAGICNUMBER_CHECK
   DEBC((AA "Adding new array manager\n" AB));
+  if (mgr->getBroadcaster() == nullptr)
+    CkAbort("CkLocMgr::addManager: an array must create its listeners before it registers; "
+            "registration delivers the elements that migrated here before the array existed");
   managers[id] = mgr;
   auto i = pendingImmigrate.begin();
   while (i != pendingImmigrate.end())

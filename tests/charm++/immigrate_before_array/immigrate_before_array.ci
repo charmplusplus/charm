@@ -1,6 +1,7 @@
 mainmodule immigrate_before_array {
   readonly CProxy_Main mainProxy;
   readonly CProxy_EarlyMap mapProxy;
+  PUPable Arrivals;
 
   mainchare Main {
     entry Main(CkArgMsg* m);

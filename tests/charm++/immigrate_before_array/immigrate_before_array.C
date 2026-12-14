@@ -24,6 +24,11 @@
 // have, which shows the element arrived inside the array's constructor. Main
 // calls doneInserting once every element has arrived, and the reduction must
 // count K.
+//
+// Each round's array also has a user listener, Arrivals, added through
+// CkArrayOptions::addListener. It aborts if an element arrives on a PE before
+// its ckBeginInserting there, and counts the arrivals it sees in the element,
+// which checks in ckJustMigrated that the listener saw its arrival.
 
 #include <set>
 
@@ -47,6 +52,25 @@ public:
     CkArrayMap::populateInitial(arrayHdl, opts, ctorMsg, mgr);
   }
   bool hasPopulated(CkGroupID array) const { return populated.count(array.idx) > 0; }
+};
+
+// A user listener: an arrival must come after this PE's ckBeginInserting, and
+// the listener counts arrivals in the element.
+class Arrivals : public CkArrayListener
+{
+  bool begun = false;
+
+public:
+  Arrivals() : CkArrayListener(0) {}
+  Arrivals(CkMigrateMessage* m) : CkArrayListener(m) {}
+  PUPable_decl(Arrivals);
+  void pup(PUP::er& p)
+  {
+    CkArrayListener::pup(p);
+    p | begun;
+  }
+  void ckBeginInserting() { begun = true; }
+  bool ckElementArriving(ArrayElement* elt);
 };
 
 class Spinner : public CBase_Spinner
@@ -110,6 +134,7 @@ public:
   {
     CkArrayOptions opts;
     opts.bindTo(base);
+    opts.addListener(new Arrivals());
     arr = CProxy_Elem::ckNew(opts);
     arrivals = 0;
     for (int k = 0; k < K; k++)
@@ -151,17 +176,29 @@ public:
 class Elem : public CBase_Elem
 {
   int k = -1;
+  int arrived = 0;   // ckJustMigrated calls
+  int lArrived = 0;  // Arrivals::ckElementArriving calls
+
+  friend class Arrivals;
 
 public:
   Elem(int k_) : k(k_) {}
   Elem(CkMigrateMessage* m) : CBase_Elem(m) {}
-  void pup(PUP::er& p) override { p | k; }
+  void pup(PUP::er& p) override
+  {
+    p | k;
+    p | arrived;
+    p | lArrived;
+  }
 
   void go(int to) { migrateMe(to); }
 
   void ckJustMigrated() override
   {
     CBase_Elem::ckJustMigrated();
+    if (++arrived != lArrived)
+      CkAbort("immigrate_before_array: element %d arrived %d times on PE %d, its listener saw %d",
+              k, arrived, CkMyPe(), lArrived);
     const bool early = !mapProxy.ckLocalBranch()->hasPopulated(thisProxy.ckGetArrayID());
     int one = 1;
     contribute(sizeof(int), &one, CkReduction::sum_int,
@@ -169,5 +206,15 @@ public:
     mainProxy.arrived(k, CkMyPe(), early);
   }
 };
+
+bool Arrivals::ckElementArriving(ArrayElement* elt)
+{
+  if (!begun)
+    CkAbort("immigrate_before_array: element %d arrived on PE %d before the user listener's "
+            "ckBeginInserting",
+            elt->thisIndexMax.data()[0], CkMyPe());
+  dynamic_cast<Elem*>(elt)->lArrived++;
+  return true;
+}
 
 #include "immigrate_before_array.def.h"
