@@ -100,6 +100,23 @@ void fatalError(string desc, string file)
           file.c_str(), desc.c_str(), strerror(errno));
 }
 
+// How a read session's bytes are split among its readers (BufferChares): with
+// q = bytes / readers and e = bytes % readers, readers 0..e-1 own q+1 bytes and the
+// others q. Offsets are relative to the session start. Needs bytes >= readers.
+struct ReaderSplit
+{
+  size_t q, e;
+  ReaderSplit(size_t bytes, size_t readers) : q(bytes / readers), e(bytes % readers) {}
+  size_t offset(size_t i) const { return i * q + std::min(i, e); }
+  size_t length(size_t i) const { return q + (i < e ? 1 : 0); }
+  // the reader that owns byte x
+  size_t readerOf(size_t x) const
+  {
+    size_t b = e * (q + 1);
+    return x < b ? x / (q + 1) : e + (x - b) / q;
+  }
+};
+
 class Director : public CBase_Director
 {
   int filesOpened;
@@ -234,7 +251,7 @@ class Director : public CBase_Director
     }
     size_t session_bytes = bytes;  // amount of bytes in the session
     Options& opts = files[file].opts;
-    // Each reader owns bytes / numReaders bytes; serveRead divides by that.
+    // ReaderSplit gives each reader at least one byte.
     if (bytes < opts.numReaders)
       CkAbort("CkIO: a read session of %zu bytes with %zu readers; a read session needs "
               "at least one byte per reader (set Options::numReaders to at most the "
@@ -366,59 +383,28 @@ public:
    * as well as other read infrastructure
    */
   void serveRead(size_t read_bytes, size_t read_offset, char* data, CkCallback after_read,
-                 size_t read_stride, size_t num_readers)
+                 const ReaderSplit& split)
   {
     int read_tag = addReadToTable(read_bytes, read_offset, data,
                                   after_read);  // create a tag for the actual read
-    // get the necessary info
-    size_t bytes = read_bytes;
-    // The first reader that has the relevant data. The last reader also owns the
-    // session's extra bytes (session bytes mod num_readers), so a read that starts in
-    // them maps to it.
-    size_t start_idx =
-        std::min((read_offset - _session.offset) / read_stride, num_readers - 1);
     ReadInfo& info = _read_info_buffer[read_tag];  // get the ReadInfo object
-    ReadCompleteMsg* msg = info.msg;
-
-    // Post only for the readers that start before the end of the read: a reader
-    // to the right of it sends nothing, so its post would never be matched.
-    for (size_t i = start_idx;
-         (i < num_readers) && (i * read_stride + _session.offset) < (read_offset + bytes);
-         ++i)
+    if (read_bytes == 0)
+    {  // no reader answers an empty read
+      info.after_read.send(info.msg);
+      removeEntryFromReadTable(read_tag);
+      return;
+    }
+    // [start, end) relative to the session start
+    size_t start = read_offset - _session.offset;
+    size_t end = start + read_bytes;
+    size_t last = split.readerOf(end - 1);
+    // One post per reader that owns part of the read, for that part.
+    for (size_t i = split.readerOf(start); i <= last; ++i)
     {
-      size_t data_idx;
-      size_t data_len;
-      if (i == start_idx)
-      {
-        data_idx = 0;  // at the start of read
-        // if intrabuffer, just take read size; o/w go from offset to end of buffer chare
-        data_len =
-            std::min((read_stride * (i + 1) + _session.offset - read_offset), bytes);
-        if (i == num_readers - 1)
-        {  // the read is contained entirely in data of the last buffer chare; make sure
-           // to account for the extra bytes if there are any!
-          data_len = read_bytes;
-        }
-      }
-      else
-      {
-        data_idx = (read_stride * i + _session.offset -
-                    read_offset);  // first byte of fille in buffer chare, offset from the
-                                   // read offset
-        data_len = std::min(read_stride,
-                            read_offset + bytes - (read_stride * i + _session.offset));
-        // the length is gonna be the entire chare's readstripe, or what's remainig of the
-        // read
-        //
-        if (i == num_readers - 1)
-        {  // we are searching the last buffer chare; make sure to account for the extra
-           // bytes if there are any!
-          data_len = read_offset + read_bytes - (read_stride * i + _session.offset);
-        }
-      }
-      // do the CkPost call
+      size_t lo = std::max(start, split.offset(i));
+      size_t hi = std::min(end, split.offset(i) + split.length(i));
       int tag = CkNewPostTag();
-      CkPostBuffer(info.data + data_idx, data_len, tag, this);
+      CkPostBuffer(info.data + (lo - start), hi - lo, tag, this);
       CProxy_BufferChares(_session.sessionID)[i].sendData(
           read_tag, tag, read_offset, read_bytes, thisProxy, CkMyPe());
     }
@@ -512,15 +498,12 @@ public:
       CkAbort("CkIO: read on a session that is not open on PE %d\n", CkMyPe());
     CProxy_ReadAssembler ra = _session_to_read_assembler[session];
     Options& opt = files[session.file].opts;
-    size_t num_readers = opt.numReaders;
-    // the number of bytes each BufferChare owns, exlcuding the bytes that aren't
-    // available
-    size_t read_stride = session.getBytes() / num_readers;
     // get the readassembler on this PE
     ReadAssembler* grp_ptr = ra.ckLocalBranch();
     if (!grp_ptr)
       CkAbort("CkIO: the session's ReadAssembler has no branch on PE %d\n", CkMyPe());
-    grp_ptr->serveRead(bytes, offset, data, after_read, read_stride, num_readers);
+    grp_ptr->serveRead(bytes, offset, data, after_read,
+                       ReaderSplit(session.getBytes(), opt.numReaders));
   }
 
   void write(Session session, const char* data, size_t bytes, size_t offset)
@@ -741,9 +724,6 @@ class BufferChares : public CBase_BufferChares
   size_t _my_bytes;
   std::shared_future<char*> _buffer;
 
-  size_t _num_readers;
-  size_t _read_stride;
-
 public:
   BufferChares(FileToken file, size_t offset, size_t bytes, size_t num_readers)
       : _token(file),
@@ -751,15 +731,9 @@ public:
         _session_bytes(bytes),
         _session_offset(offset)
   {
-    _num_readers = num_readers;
-    _read_stride = bytes / num_readers;
-    _my_offset = thisIndex * (_read_stride) + _session_offset;
-    _my_bytes = min(_read_stride,
-                    _session_offset + _session_bytes -
-                        _my_offset);  // get the number of bytes owned by the session
-    // last BufferChares array; read the remaining stuff
-    if (thisIndex == _num_readers - 1)
-      _my_bytes = _session_offset + _session_bytes - _my_offset;
+    ReaderSplit split(bytes, num_readers);
+    _my_offset = _session_offset + split.offset(thisIndex);
+    _my_bytes = split.length(thisIndex);
 
     CkAssert(_file->fd != -1);
     CkAssert(_my_offset >= _session_offset);

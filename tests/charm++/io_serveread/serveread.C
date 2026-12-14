@@ -1,13 +1,12 @@
 // CkIO ReadAssembler::serveRead (issue #4494). A read session covers file bytes
-// [S, S+B) with N readers (BufferChares); reader i < N-1 owns B/N bytes and the last
-// reader also owns the B mod N extra bytes. The mainchare (PE 0) issues one read at a
+// [S, S+B) with N readers (BufferChares); with q = B/N and E = B mod N, readers
+// 0..E-1 own q+1 bytes and the others q. The mainchare (PE 0) issues one read at a
 // time and, at quiescence after each read, checks:
-//  - that the read callback has run, including for a read that starts in the last
-//    reader's extra bytes at session offset (N+1)*(B/N) or later;
+//  - that the read callback has run, including for reads that cross the boundary
+//    E*(q+1) between (q+1)-byte and q-byte readers;
 //  - that the data matches the file's byte pattern;
 //  - that PE 0 has no new entries in ncpyPostedBufferMap: serveRead posts a buffer
-//    only for a reader that overlaps the read, since only those answer (this needs
-//    S > 0 to show, as serveRead compares reader starts with the read's end).
+//    only for a reader that overlaps the read, since only those answer.
 // Usage: ./serveread <numReaders> <sessionOffset> <sessionBytes> off:len [off:len ...]
 // with off relative to the session start. Exits nonzero on any failed check.
 #include "serveread.decl.h"
@@ -53,8 +52,8 @@ public:
     FILE* fp = fopen(fname, "wb");
     for (size_t i = 0; i < S + B; i++) fputc(pattern(i), fp);
     fclose(fp);
-    CkPrintf("session offset %zu, bytes %zu, readers %zu: stride %zu, extra %zu\n", S, B, N,
-             B / N, B - (B / N) * N);
+    CkPrintf("session offset %zu, bytes %zu, readers %zu: %zu of %zu bytes, then %zu\n", S,
+             B, N, B % N, B / N + 1, B / N);
     Ck::IO::Options opts;
     opts.numReaders = N;
     Ck::IO::open(fname, CkCallback(CkIndex_Main::opened(0), thisProxy), opts);
