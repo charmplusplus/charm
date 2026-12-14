@@ -1,0 +1,32 @@
+mainmodule immigrate_before_array {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_EarlyMap mapProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry void spinning();
+    entry void arrived(int idx, int pe, bool early);
+    entry [reductiontarget] void counted(int n);
+  };
+
+  // Records, on each PE, the arrays whose constructor has reached
+  // populateInitial, the step after CkLocMgr::addManager.
+  group EarlyMap : CkArrayMap {
+    entry EarlyMap();
+  };
+
+  group Spinner {
+    entry Spinner();
+    entry [expedited] void spin(double seconds);
+  };
+
+  // Created at startup: owns the location manager each round's array binds to.
+  array [1D] Base {
+    entry Base();
+  };
+
+  array [1D] Elem {
+    entry Elem(int k);
+    entry void go(int to);
+  };
+};
