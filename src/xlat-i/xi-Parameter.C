@@ -325,7 +325,8 @@ void ParamList::size(XStr& str)
       // names the entry method and the alternatives.
       if (!isP2P && hasRecvRdma())
       {
-        str << "  CkAbort(\"A broadcast or section multicast to the entry method "
+        str << "  CkAbort(\"A broadcast, section multicast, or group send to a list of PEs or a "
+               "CmiGroup to the entry method "
             << container->baseName(0) << "::" << entry->name
             << ", which has nocopypost parameters; the post API is point to point "
                "only. For the whole collection, broadcast the data as nocopy or plain "

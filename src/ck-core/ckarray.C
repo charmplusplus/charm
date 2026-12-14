@@ -1874,7 +1874,7 @@ void CkArray::recvBroadcast(CkMessage* m)
   int len = localElemVec.size();
   // A nocopy broadcast arrives here after its transfer, as a send-done message,
   // which carries its payload inline and is an ordinary message here
-  CkAssert(CMI_ZC_MSGTYPE(env) == CMK_REG_NO_ZC_MSG || CMI_ZC_MSGTYPE(env) == CMK_ZC_SEND_DONE_MSG);
+  CkEnforce(CMI_ZC_MSGTYPE(env) == CMK_REG_NO_ZC_MSG || CMI_ZC_MSGTYPE(env) == CMK_ZC_SEND_DONE_MSG);
   // extract this field here so we can still use it even if msg is freed
   const int epoch = env->getGroupEpoch();
 

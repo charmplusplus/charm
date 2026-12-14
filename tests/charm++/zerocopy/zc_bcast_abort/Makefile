@@ -10,7 +10,7 @@ zc_bcast_abort.decl.h zc_bcast_abort.def.h: zc_bcast_abort.ci
 zc_bcast_abort: zc_bcast_abort.C zc_bcast_abort.decl.h zc_bcast_abort.def.h
 	$(CHARMC) -language charm++ zc_bcast_abort.C -o zc_bcast_abort
 
-POST_MSG = A broadcast or section multicast to the entry method $(1)::recv, which has nocopypost parameters
+POST_MSG = A broadcast, section multicast, or group send to a list of PEs or a CmiGroup to the entry method $(1)::recv, which has nocopypost parameters
 NOCOPY_MSG = A section multicast to the entry method Arr::recvNocopy, which has nocopy parameters
 MULTI_MSG = A group send to a list of PEs or a CmiGroup to the entry method Grp::recvNocopy, which has nocopy parameters
 

@@ -34,7 +34,8 @@
 // the difference of the memory usage (CmiMemoryUsage) at its two ends, taken
 // at quiescence, when every thread of the last round has ended. In a run with
 // one process, a phase whose smallest segment grows kRoundLeakBytes or more per
-// round aborts: a leaked message is over 250 bytes, in every segment. Now
+// round aborts: a leaked message is over 250 bytes, in every segment. So it
+// catches a leak in every round, not one that leaves a segment flat. Now
 // and then the usage steps up by one thread stack and stays there, with a
 // threaded entry method without zero-copy parameters as well; the .ci file
 // gives recv a 32 KB stack, so that a step adds about 110 bytes per round to
