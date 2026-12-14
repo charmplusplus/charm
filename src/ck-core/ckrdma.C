@@ -498,7 +498,7 @@ void CkRdmaEMAckHandler(int destPe, void *ack) {
   // the PE that polls, a CK_BUFFER_UNREG source's as an EM_ACK message on the
   // destination PE. The count is atomic, and only the completion that brings it
   // to numOps touches ncpyEmInfo after it.
-  if(__atomic_add_fetch(&ncpyEmInfo->counter, 1, __ATOMIC_ACQ_REL) == numOps) {
+  if((ncpyEmInfo->counter.fetch_add(1, std::memory_order_acq_rel) + 1) == numOps) {
     // All operations have been completed
 
     switch(ncpyEmInfo->mode) {
@@ -1009,7 +1009,7 @@ static void postTransferOp(PostWalk &w, const CkNcpyBufferPost &post, void *dest
 
   // a memcpy transfer is complete; the count is atomic, as in CkRdmaEMAckHandler
   const int numOps = ncpyEmInfo->numOps;
-  if(__atomic_add_fetch(&ncpyEmInfo->counter, 1, __ATOMIC_ACQ_REL) < numOps)
+  if((ncpyEmInfo->counter.fetch_add(1, std::memory_order_acq_rel) + 1) < numOps)
     return;  // wait for the other operations
 
   postMessageCompletes(ncpyEmInfo, CkMyPe());
