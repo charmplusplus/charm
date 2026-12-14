@@ -958,26 +958,18 @@ void Entry::genGroupDefs(XStr& str) {
   str << "{\n";
   // regular broadcast and section broadcast for an entry method with rdma
     str << "  ckCheck();\n";
-    // A negative index (CK_PE_ALL, CK_PE_ALL_BUT_ME, CK_PE_ANY) reaches several
-    // receivers or one chosen later; zero-copy metadata is prepared for one.
-    if (forElement && !isLocal() && param && param->hasRdma())
+    // CkSendMsgBranch and CkSendMsgNodeBranch abort on a negative index, but
+    // device parameters are marshalled first (CkRdmaDeviceOnSender), which
+    // cannot take a negative destination.
+    if (forElement && !isLocal() && param && param->hasDevice())
     {
       const char* kind = container->isNodeGroup() ? "nodegroup" : "group";
-      // A nocopy broadcast through the group (nodegroup) proxy is supported; a
-      // nocopypost or nocopydevice one is not, and CkDyn refuses zero-copy
-      // parameters for a broadcast.
-      XStr advice;
-      if (param->hasRecvRdma() || param->hasDevice())
-        advice << "For a broadcast, call an entry method without nocopypost or "
-                  "nocopydevice parameters on the " << kind << " proxy.";
-      else
-        advice << "For a broadcast, call the same entry method on the " << kind
-               << " proxy.";
       str << "  if (ckGetGroupPe() < 0)\n";
-      str << "    CkAbort(\"A send to the entry method " << container->baseName(0) << "::"
-          << name << " through a " << kind << " element proxy with index %d: zero-copy "
-          "parameters (nocopy, nocopypost, nocopydevice) need a single receiver. "
-          << advice << "\", ckGetGroupPe());\n";
+      str << "    CkAbort(\"A send through a " << kind << " element proxy to the entry method "
+          << container->baseName(0) << "::" << name
+          << ", which has nocopydevice parameters: a device buffer cannot be sent through an "
+             "element proxy with a negative index; an element proxy needs a "
+          << (container->isNodeGroup() ? "node" : "PE") << " number.\");\n";
     }
     if (!isLocal()) str << marshallMsg();
 

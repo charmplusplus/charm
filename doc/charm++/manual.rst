@@ -4423,15 +4423,10 @@ accomplish this with the following syntax:
    fooProxy[somePE].someEntryMethod(parameters);
 
 This call is asynchronous and non-blocking; it returns immediately after
-sending the message. Besides a PE number from 0 to ``CkNumPes()-1``, the
-index may be one of two constants from ``charm.h``: ``CK_PE_ALL`` sends
-the message to the branch on every PE, as a broadcast through the group
-proxy does, and ``CK_PE_ALL_BUT_ME`` sends it to the branch on every PE
-except the sending PE. Any other negative index, ``CK_PE_ANY`` included,
-aborts the run. A ``[sync]`` entry method needs a single receiver, so a
-``[sync]`` call with ``CK_PE_ALL`` or ``CK_PE_ALL_BUT_ME`` aborts. An entry method with zero-copy parameters (``nocopy``,
-``nocopypost`` or ``nocopydevice``) needs a non-negative index; with a
-negative one the send aborts. A message may be broadcast to all branches of a
+sending the message. The index of an element proxy must be a PE number
+from 0 to ``CkNumPes()-1``; a send through an element proxy with a
+negative index aborts the run, including index -1 (``CLD_ANYWHERE``),
+which does not choose a PE for the message. A message may be broadcast to all branches of a
 group (i.e., to all PEs) using the notation :
 
 .. code-block:: c++
@@ -4559,15 +4554,11 @@ completeness, example syntax for these two cases is shown below:
     // a NodeGroup whose proxy is `myNodeGroupProxy':
     myNodeGroupProxy.someEntryMethod(parameters);
 
-Besides a node number from 0 to ``CkNumNodes()-1``, the index of an
-element proxy may be ``CK_PE_ALL`` (every node, as a broadcast through the
-nodegroup proxy does), ``CK_PE_ALL_BUT_ME`` (every node except the sender's)
-or ``CK_PE_ANY`` (one node, which the runtime chooses). Any other negative
-index aborts the run. With ``CK_PE_ANY``, the ``[inline]``, ``[immediate]``
-and ``[expedited]`` attributes are ignored. A ``[sync]`` entry method needs a
-single receiver (a node number or ``CK_PE_ANY``), so a ``[sync]`` call with
-``CK_PE_ALL`` or ``CK_PE_ALL_BUT_ME`` aborts. An entry method with zero-copy parameters needs a
-non-negative index; with a negative one the send aborts.
+The index of an element proxy must be a node number from 0 to
+``CkNumNodes()-1``; a send through an element proxy with a negative index
+aborts the run, and a broadcast goes through the nodegroup proxy. Index -1
+(``CLD_ANYWHERE``) is refused too: it does not send the message to any
+one node.
 
 It is worth restating that when an entry method is invoked on a
 particular branch of a nodegroup, it may be executed by *any* PE in that
