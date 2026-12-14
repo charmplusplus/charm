@@ -12,7 +12,8 @@
 //
 // hold_me:      each element's transfer starts (-start pre: the buffer is
 //               posted before the message; post: after the match; obj: a Probe
-//               branch posts it with CkPostBuffer(buf, n, tag, element)), then
+//               branch posts it with CkPostBuffer(buf, n, tag, element);
+//               inline: the post entry method sets the buffer pointer), then
 //               the element calls migrateMe. Every element is seen with its
 //               migration pending, then the completions are released; the
 //               element arrives at its new PE with its data. -near: the sender
@@ -123,9 +124,10 @@
 //   with no current object aborts; smaller_*: a posted size smaller than the source's aborts, for an
 //   inline and a late post and for the second operation of a message; larger_*: a larger posted buffer
 //   receives the source's bytes and nothing more, and the regular entry method the sender's length
-//   (charm#3989, Q82); threaded: the current object is restored after a [threaded] suspend
+//   (charm#3989, Q82); hold_me -start inline: an inline post's transfer holds the migration;
+//   threaded: the current object is restored after a [threaded] suspend
 // From: PR #4467; issues #4304, #4382 (point-to-point case), #4398 (first follow-up); larger_*,
-//   smaller_*: the one-transfer-path change (inline posts through postTransferOp)
+//   smaller_*, -start inline: the one-transfer-path change (inline posts through postTransferOp)
 
 #include <cstring>
 #include <map>
@@ -168,8 +170,8 @@ static const char* modeNames[] = {"hold_me",      "hold_lb",     "held_back",   
                                   "threaded", "larger_inline", "larger_late", "smaller_inline", "smaller_late",
                                   "smaller_second"};
 static const int nModes = sizeof(modeNames) / sizeof(modeNames[0]);
-enum Start { PRE, POST, OBJ };
-static const char* startNames[] = {"pre", "post", "obj"};
+enum Start { PRE, POST, OBJ, INLINE };
+static const char* startNames[] = {"pre", "post", "obj", "inline"};
 
 // CkPostCounts, summed over the PEs
 enum { HOLDS, RELEASES, RELEASES_DEFERRED, HELD_BACK_N, HELD_BACK_HERE, HELD_BACK_FORWARDED, CARRIED_OUT,
@@ -522,10 +524,11 @@ public:
   void post(int tag) { post(tag, mode == SCOPED && thisIndex == 0); }
 
   // post entry method
-  void recv(int tag, int n, char* data, CkNcpyBufferPost* ncpyPost)
+  void recv(int tag, int n, char*& data, CkNcpyBufferPost* ncpyPost)
   {
     postRuns++;
-    CkMatchBuffer(ncpyPost, 0, tag);
+    if (startKind == INLINE && tag == 7) data = buffer(tag);  // hold_me -start inline: CkRdmaIssueRgets
+    else CkMatchBuffer(ncpyPost, 0, tag);
     switch (mode) {
       case HOLD_ME:
       case HOLD_LB:
@@ -870,15 +873,16 @@ public:
       else if (!strcmp(m->argv[i], "-thr")) thrSecond = true;
       else if (!strcmp(m->argv[i], "-start") && i + 1 < m->argc) {
         const char* s = m->argv[++i];
-        for (int k = 0; k < 3; k++)
+        for (int k = 0; k < 4; k++)
           if (!strcmp(s, startNames[k])) startKind = k;
       }
       for (int k = 0; k < nModes; k++)
         if (!strcmp(m->argv[i], modeNames[k])) mode = k;
     }
     delete m;
-    if (mode < 0) CkAbort("usage: zc_post_rules <mode> [-start pre|post|obj] [-near] [-thr] [-bytes N]\n");
+    if (mode < 0) CkAbort("usage: zc_post_rules <mode> [-start pre|post|obj|inline] [-near] [-thr] [-bytes N]\n");
     if (thrSecond && mode != HELD_BACK) CkAbort("zc_post_rules: -thr goes with held_back only\n");
+    if (startKind == INLINE && mode != HOLD_ME) CkAbort("zc_post_rules: -start inline goes with hold_me only\n");
     const int P = CkNumPes();
     if ((migrates() || mode == WHOLE_ARRAY) && P < 2) CkAbort("mode %s needs 2 or more PEs\n", modeNames[mode]);
     CkPrintf("zc_post_rules: %s (start %s%s%s), %d PEs, %d bytes\n", modeNames[mode], startNames[startKind],

@@ -46,6 +46,7 @@ test: all
 	$(call run, ./zc_post_rules +p2 hold_me -start pre )
 	$(call run, ./zc_post_rules +p2 hold_me -start post )
 	$(call run, ./zc_post_rules +p2 hold_me -start obj )
+	$(call run, ./zc_post_rules +p2 hold_me -start inline )
 	$(call run, ./zc_post_rules +p2 hold_me -near )
 	$(call run, ./zc_post_rules +p4 hold_lb $(STEP) )
 	$(call run, ./zc_post_rules +p4 hold_lb $(STEP) +LBAsync )
@@ -75,6 +76,7 @@ test: all
 ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	# the transfers are gets between processes; -near: a copy, then a migration to the other process
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 hold_me -start obj )
+	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 hold_me -start inline )
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 hold_me -near )
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 hold_lb $(STEP) )
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 hold_lb $(STEP) +LBAsync )
