@@ -917,98 +917,16 @@ envelope* CkRdmaIssueRgets(envelope *env, ncpyEmApiMode emMode, void *forwardMsg
 
 
 /******************************* Zerocopy P2P EM RECV API Functions ***********************/
-/*
- * Extract ncpy buffer information from the metadata message
- * and issue ncpy calls (either memcpy or cma read or rdma get). Main method called on
- * the destination to perform zerocopy operations as a part of the Zerocopy Entry Method
- * API
- */
+// An inline post (every buffer posted in the post entry method): each
+// operation is transferred by CkPerformRget, as a late post's is.
 void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, CkNcpyBufferPost *postStructs){
-
-  int numops, rootNode;
-  int refSize = 0;
   NcpyEmInfo *ncpyEmInfo = postStructs[0].ncpyEmInfo;
-  int layerInfoSize, ncpyObjSize, extraSize;
+  const int numops = ncpyEmInfo->numOps;  // the last operation may free ncpyEmInfo
 
   postTransferStarts(ncpyEmInfo);  // the message's transfer, until its regular entry method
 
-  CkNcpyMode ncpyMode = findTransferMode(getSrcPe(env), CkMyPe());
-
-  layerInfoSize = CMK_COMMON_NOCOPY_DIRECT_BYTES + CMK_NOCOPY_DIRECT_BYTES;
-
-  PUP::toMem p((void *)(((CkMarshallMsg *)EnvToUsr(env))->msgBuf));
-  PUP::fromMem up((void *)((CkMarshallMsg *)EnvToUsr(env))->msgBuf);
-  up|numops;
-  up|rootNode;
-  p|numops;
-  p|rootNode;
-
-  if(ncpyMode == CkNcpyMode::RDMA) {
-    preprocessRdmaCaseForRgets(layerInfoSize, ncpyObjSize, extraSize, refSize, numops);
-  }
-
-  // source buffer
-  CkNcpyBuffer source;
-
-  bool sendBackToSourceForDereg = false;
-
-  for(int i=0; i<numops; i++){
-    up|source;
-
-    if((size_t)arrSizes[i] > source.cnt)
-      CkAbort("CkPostBuffer: posted buffer of %zu bytes is larger than the source's %zu bytes (operation %d); the posted size must not be larger",
-              (size_t)arrSizes[i], source.cnt, i);
-
-#if CMK_USE_CMA && CMK_REG_REQUIRED
-    if(!sendBackToSourceForDereg && ncpyMode == CkNcpyMode::CMA && source.refAckInfo != NULL)
-      sendBackToSourceForDereg = true;
-#endif
-
-    // destination buffer
-    CkNcpyBuffer dest((const void *)arrPtrs[i], arrSizes[i], postStructs[i].regMode, postStructs[i].deregMode);
-
-    performEmApiNcpyTransfer(source, dest, i, NULL, ncpyEmInfo, extraSize, ncpyMode, rootNode, ncpyEmApiMode::P2P_RECV);
-
-    // The regular entry method reads the posted buffer from the message
-    source.ptr = arrPtrs[i];
-    source.cnt = arrSizes[i];
-
-    source.isRegistered = dest.isRegistered;
-
-    source.regMode = dest.regMode;
-
-    source.deregMode = dest.deregMode;
-
-    memcpy(source.layerInfo, dest.layerInfo, layerInfoSize);
-
-    p|source;
-  }
-
-
-  // Make the message a regular message to prevent message handler on the receiver
-  // from intercepting it
-  CMI_ZC_MSGTYPE(env) = CMK_REG_NO_ZC_MSG;
-
-  switch(ncpyMode) {
-    case CkNcpyMode::MEMCPY:  QdCreate(1);
-                              enqueuePostCompletion(CkMyPe(), env);
-                              CmiFree(ncpyEmInfo);
-                              break;
-    case CkNcpyMode::CMA   :  if(sendBackToSourceForDereg) {
-                                // Send back to source process to de-register
-                                invokeRemoteNcpyAckHandler(source.pe, (void *)source.refAckInfo, ncpyHandlerIdx::CMA_DEREG_ACK);
-                              }
-                              QdCreate(1);
-                              enqueuePostCompletion(CkMyPe(), env);
-                              CmiFree(ncpyEmInfo);
-                              break;
-
-    case CkNcpyMode::RDMA  :  performRgets(ncpyEmInfo, numops, extraSize);
-                              break;
-
-    default                :  CmiAbort("Invalid transfer mode\n");
-                              break;
-  }
+  for(int i=0; i<numops; i++)
+    CkPerformRget(postStructs[i], arrPtrs[i], arrSizes[i]);
 }
 
 /***************************** Zerocopy Bcast Entry Method API ****************************/
@@ -2164,9 +2082,18 @@ void CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
 
     if(i == destIndex) {
 
-      if((size_t)destSize > source.cnt)
-        CkAbort("CkPostBuffer: posted buffer of %zu bytes is larger than the source's %zu bytes (tag %zu); the posted size must not be larger",
-                (size_t)destSize, source.cnt, post.tag);
+      if((size_t)destSize > source.cnt) {
+        // post.tag is set only by CkMatchBuffer (a late post)
+        const int ep = env->getEpIdx();
+        const char *name = _entryTable[ep]->name, *paren = strchr(name, '(');
+        char tag[32] = "";
+        if(post.postAsync) snprintf(tag, sizeof(tag), " (tag %d)", (int)post.tag);
+        CkAbort("Zero-copy post to %s::%.*s: the buffer posted for operation %d%s is %zu bytes, larger than "
+                "the source's %zu bytes; the posted size must not be larger than the source\n",
+                _chareTable[_entryTable[ep]->chareIdx]->name,
+                paren != nullptr ? (int)(paren - name) : (int)strlen(name), name, destIndex, tag,
+                (size_t)destSize, source.cnt);
+      }
 
 #if CMK_USE_CMA && CMK_REG_REQUIRED
       if(!sendBackToSourceForDereg && ncpyMode == CkNcpyMode::CMA && source.refAckInfo != NULL)

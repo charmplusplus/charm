@@ -63,6 +63,26 @@ without load balancing.
 `ReadAssembler` uses it, since its posts are made inside `Ck::IO::read`, called
 by another object.
 
+## One transfer path
+
+Every operation of a post message is transferred by `CkPerformRget`. A late
+post (`CkMatchBuffer` in the post entry method, `CkPostBuffer` before or after)
+calls it at the match or the post that finds the other half. An inline post,
+where the post entry method sets every buffer pointer itself, reaches
+`CkRdmaIssueRgets(env, ptrs, sizes, post)` from the generated code, which calls
+`postTransferStarts` once and then `CkPerformRget` for each operation in
+order. `CkPerformRget` refuses a posted buffer larger than its source
+(`CkAbort` in every build; the message names the entry method, the operation
+index, the tag of a late post and both sizes). A memcpy or CMA transfer is
+done inside the call, and the call that completes the last operation retypes
+the message `CMK_REG_NO_ZC_MSG`, frees the `NcpyEmInfo`, sends the CMA
+de-registration ack (all sources of a message share one `NcpyP2PAckInfo`,
+`CkRdmaPrepareP2PMsg`) and enqueues the regular entry method
+(`enqueuePostCompletion`). An RDMA get is issued in the call, and
+`CkRdmaEMAckHandler` completes the message after the last get. Until then the
+message stays `CMK_ZC_P2P_RECV_MSG`; whether the runtime frees a message after
+its post entry method is decided before that entry method runs.
+
 ## Tracking a message: `PostMsg`
 
 Per PE, `PostPe::msgs` maps a point-to-point message's envelope to a
@@ -71,7 +91,7 @@ entry; `slot`: the message's index in that entry's list, so `messageEnds`
 removes it by swapping with the last one and updating that one's slot) from its
 first wait in `ncpyPostedReqMap`
 (`postMessageWaits`) or the start of its transfer (`postTransferStarts`, called
-before `CkPerformRget` and in `CkRdmaIssueRgets`) until the generated code
+before `CkPerformRget`) until the generated code
 delivers its regular entry method and calls `CkRdmaPostDelivered`.
 `PostPe::objs` keeps, per object, its tracked envelopes and how many have a
 transfer started, so the checks at a migration or a destruction take constant
