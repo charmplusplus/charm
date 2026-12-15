@@ -2308,6 +2308,12 @@ void Entry::genDefs(XStr& str) {
     // marshalled entry but inbox, coroutine and threaded ones), so the resend
     // takes a copy; otherwise the original is resent.
     if (param->isMarshalled() && isNoKeep()) {
+      // A post or device message's regular delivery ends its tracking here
+      // (CkRdmaPostDelivered), since the copy is a different message and the
+      // original is freed; a nodegroup has no record, so nothing is held.
+      if (param->hasRecvRdma() || param->hasDevice())
+        preMarshall << "    if (CMI_ZC_MSGTYPE(UsrToEnv(impl_msg)) == CMK_REG_NO_ZC_MSG) "
+                       "CkRdmaPostDelivered(UsrToEnv(impl_msg));\n";
       preMarshall << "    impl_msg = CkCopyMsg(&impl_msg);\n";
     }
     preMarshall << "    CkSendMsgNodeBranch(" << epIdx()
