@@ -228,10 +228,15 @@ post:
   cloud spiral).
 - CkDyn delivers the regular entry method itself, not through generated code:
   its device slots (`zcDeviceIssue`, ckdyn.C) pass the running object
-  (`CkPostCurrentObject()`: the `ArrayElemDyn`, `ChareDyn` or `GroupDyn` that
-  `CkInvokeEP` pushed) to `CkRdmaDeviceIssueRgets`, and `dispatch` calls
-  `CkRdmaPostDelivered` on the second delivery, the `CMK_REG_NO_ZC_MSG` copy,
-  before the binding's hook. The test is `ckdyntest`'s `device/migrate` phase.
+  (`CkPostCurrentObject()`: the `ArrayElemDyn`, `ChareDyn`, `MainchareDyn`,
+  `GroupDyn` or `NodeGroupDyn` that `CkInvokeEP` pushed) to
+  `CkRdmaDeviceIssueRgets`, and `dispatch` calls `CkRdmaPostDelivered` on the
+  second delivery, the `CMK_REG_NO_ZC_MSG` copy, before the binding's hook.
+  Only an `ArrayElemDyn` has a record to hold; for the others the call ends
+  the tracking. An exclusive `NodeGroupDyn` entry whose node lock is taken
+  re-sends a copy of the message without reaching `dispatch`, so
+  `NodeGroupDyn::callEntry` calls `CkRdmaPostDelivered` on the device delivery
+  before it copies it. The test is `ckdyntest`'s `device/migrate` phase.
 
 The location manager's own device post, `CkLocMgr::immigrateGPU` (the device
 half of a migration, received by the location manager group), is tracked like
@@ -355,9 +360,11 @@ Supported:
 - MetaLB: the same hold at the steps it balances (`hold_lb +MetaLB`).
 - device posts with `migrateMe` and with AtSync and a balancer: the same hold,
   in every device mode (`cuda/d2dtest -m +balancer RotateLB`, and CkDyn device
-  slots in `ckdyntest` `device/migrate`; GPU only, CI builds them and does not
-  run them), for a migration within a process, and for a migration to another
-  process when no sender has the element's old location (below, Known limits).
+  slots in `ckdyntest` `device/migrate`; GPU only: CI builds d2dtest and does
+  not run it, and ckdyntest's device phases print SKIP on a build without CUDA
+  or HIP), for a migration within a process, and for a migration to another
+  process when no sender has the element's old location (below, Known limits;
+  with `CMK_GLOBAL_LOCATION_UPDATE`, every AtSync migration).
 - disk checkpoint: written after waiting and in-flight messages complete (`ckpt`, `ckpt_qd`).
 - whole-array destruction with waiting or unstarted posts and matches: dropped quietly (`whole_array`).
 - bound arrays: a hold is on the shared record; destroying one bound array leaves none there (`whole_array`); a migration of the surviving array afterwards crashes, charm#4460, outside the post API.
@@ -388,7 +395,14 @@ Not yet considered:
   reached learn of a migration, so the message comes from a sender in a third
   process that still has the old location. `d2dtest -m` round 4 sends from such
   a sender (the previous process) after RotateLB's step; with 3 or more
-  processes it aborts there (an expected abort, README.txt). To be fixed in the
-  device send path (follow-up of charm#4459).
+  processes it aborts there (an expected abort, README.txt). Workaround: build
+  Charm++ with `-DCMK_GLOBAL_LOCATION_UPDATE=1`, which the manual already
+  requires for migrating GPU applications (the note on GPU load balancing and
+  "Global Location Update"): every process then learns the new locations at
+  each load balancing step. With it, migrations must happen at AtSync
+  (`migrateMe` and `+LBAsync` are not supported in that mode), so AtSync
+  migration of device post receivers across 3 or more processes works with
+  that build (not run for this change). The general fix, in the device send
+  path, is a follow-up of charm#4459.
 - `CkPostTestParkCompletions` acts on the PE that handles the completion; with
   completions handled by another PE of the process it may not keep them.

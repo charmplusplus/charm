@@ -6694,7 +6694,11 @@ Supported:
   migration to another process when no sender still has the element's old location. A device message sent
   after such a migration from a process that has the old location (neither the process the element left
   nor the one it reached, which needs three or more processes) aborts the run today, with "Destination
-  process does not match the one the sender determined"; this is to be fixed.
+  process does not match the one the sender determined". The workaround is the build the note on migrating
+  GPU applications already requires: Charm++ built with ``-DCMK_GLOBAL_LOCATION_UPDATE=1``
+  (see `Global Location Update`_) gives every process the new locations at each load balancing step. Migrations must then
+  happen at ``AtSync()`` (``migrateMe`` and ``+LBAsync`` are not supported in that mode), and ``AtSync()``
+  migration of device post receivers across three or more processes works. A general fix is to follow.
 - disk checkpoint: written after waiting and in-flight messages complete (``ckpt``, ``ckpt_qd``).
 - destroying the whole array with waiting or unstarted posts and matches: dropped quietly (``whole_array``).
 - bound arrays: the hold is on the shared location record; destroying one bound array leaves none there
