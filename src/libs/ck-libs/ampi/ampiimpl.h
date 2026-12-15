@@ -1283,7 +1283,7 @@ enum AmpiReqType : uint8_t {
   AMPI_GATHERV_REQ = 7,
   AMPI_G_REQ       = 8,
   AMPI_SCAN_REQ    = 9,
-#if CMK_CUDA
+#if CMK_GPU
   AMPI_GPU_REQ     = 10
 #endif
 };
@@ -1739,7 +1739,7 @@ class SsendReq final : public AmpiRequest {
   void print() const noexcept override;
 };
 
-#if CMK_CUDA
+#if CMK_GPU
 class GPUReq : public AmpiRequest {
  public:
   GPUReq() noexcept;

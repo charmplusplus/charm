@@ -24,7 +24,10 @@ ifeq ($(GPU),hip)
   HAPICC_INC = -I$(HAPITOOLKIT_HOME)/include
   # gfx90a is the MI250X (Frontier); override HIP_ARCH for other devices.
   HIP_ARCH ?= gfx90a
-  HAPI_ARCH_FLAGS = --offload-arch=$(HIP_ARCH)
+  # -fPIC: charmc links with the system g++, which on Ubuntu and other
+  # distributions builds position-independent executables by default; hipcc's
+  # clang does not emit position-independent code unless asked.
+  HAPI_ARCH_FLAGS = --offload-arch=$(HIP_ARCH) -fPIC
   HAPI_FAST_MATH = -ffast-math
 else ifeq ($(GPU),cuda)
   GPU_FLAGS =

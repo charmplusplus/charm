@@ -157,7 +157,27 @@ the element died on the home and from `reclaimRemote` otherwise); a message that
 still reaches a PE by id for a deleted element is handed to the home, which
 recovers the index from that table, in constant time, and holds the message by
 index until an element of that index exists again (or creates one, if the message
-asks for demand creation). The other processes keep the dead element's location,
+asks for demand creation).
+
+A message whose policy for a missing element (`CkArray_IfNotThere`, in the
+envelope) is `CkArray_IfNotThere_abortdeleted` aborts instead at the home, when
+the home knows the element it names was deleted and knows of no later element of
+its index (`CkLocMgr::homeKnowsDeleted`): no location for the id here or in the
+process's table, and the id either in `homeDeadIds` (the ids whose death notice
+the home has processed and of which it has recorded no life since; never pruned)
+or, for the hashed kind, retired. Any other PE forwards such a message to the
+home, without re-addressing it to a newer id of the index (`CkArray::
+handleUnknownByID`, `handleUnknown`), and a PE where the element is in transit or
+bound to a live sibling holds it as `buffer` does; so does a sender that has no id
+for the index (hashed kind). Before aborting, `CkArray::abortDeleted` calls the
+entry method's `CkRegisterIfDeleted` function, which may abort with its own
+message. The home cannot tell a deleted element from one being inserted
+elsewhere, whose location has not reached it yet, after an earlier element of
+the index died: such a message aborts too. Deaths during the destruction of the
+whole array are not reported to the homes (`duringDestruction`), and messages to
+the destroyed array are dropped where it is gone. The persistent family sends its
+detaches and access updates to origin elements with this policy
+(persistent-family.md, Deletion). The other processes keep the dead element's location,
 and one of them may be told to create it again. A demand creation the home
 approved (`CkArray::demandCreateElement`) is created on the requesting PE without
 looking at that entry: the home grants it only when its table has no location
@@ -250,8 +270,24 @@ and one per read session, `BufferChares`).
 
 Singleton chares have no `ObjID`. They are addressed by `CkChareID`, a PE number
 plus an object pointer (`charm.h`), or in builds without `CMK_CHARE_USE_PTR` an
-index into the per-PE chare table so that checkpoints can re-create them. They
-do not migrate and have no location management. Groups and nodegroups are
+index into the per-PE chare table so that checkpoints can re-create them. That
+is the chare's own id (`thishandle`). The id that `ckNew` returns is a virtual
+id: a negative PE number (the creating PE) and, in those builds, an index into
+the creating PE's virtual id table (`vidblocks`), whose entry forwards to the
+chare once the chare exists; a deleted chare's entry is emptied
+(`DeleteVidMsg`). A deleted chare leaves its slot empty, and a disk restart on
+the same PE count re-creates both tables entry for entry, empty entries
+included (`CkPupChareData`, `ckcheckpoint.C`), so every surviving chare keeps
+both ids. A restored chare deleted after the restart keeps its virtual id
+entry filled: the map from a chare's slot to its virtual id entry (`vmap`,
+`ck.C`), which the deletion uses to empty that entry, is not checkpointed
+(charm#4474), so a message through that virtual id is forwarded to the empty
+slot and aborts there. A restart on a different PE count restores neither table; a message
+through either id to an empty or missing entry aborts (`_singletonEntry`,
+`ck.C`, called at delivery for the chare's own id and at the creating PE for a
+virtual id). `CkSendMsgInline` to a chare's own id on the sending PE looks the
+slot up before it calls the entry, so it aborts at the sender when the chare
+does not exist. They do not migrate and have no location management. Groups and nodegroups are
 addressed by `CkGroupID` alone; no `ObjID` is ever minted for them.
 
 ## 9. Where in the source

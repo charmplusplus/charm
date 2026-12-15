@@ -28,14 +28,21 @@ void LBObj::Clear(void)
   data.minWall = 1e6;
   data.maxWall = 0.;
 #endif
-#if CMK_CUDA
+#if CMK_GPU
   data.gpuTime = 0.;
   data.gpuPupSize = 0;
 #endif
+  bankedWindow = 0.;
+  windowOpenedAt = joinedStep ? -1.0 : CkWallTimer();
+  activeSince = -1.0;
+  closedAt = -1.0;
 }
 
 void LBObj::IncrementTime(LBRealType walltime, LBRealType cputime)
 {
+  // Joined the step: this work belongs to the next round, not the one whose
+  // loads are being read. See setJoinedStep.
+  if (joinedStep) return;
   data.wallTime += walltime;
 #if CMK_LB_CPUTIMER
   data.cpuTime += cputime;
@@ -48,10 +55,11 @@ void LBObj::IncrementTime(LBRealType walltime, LBRealType cputime)
 
 void LBObj::IncrementGPUTime(LBRealType gputime)
 {
-#if CMK_CUDA
+  if (joinedStep) return;
+#if CMK_GPU
   data.gpuTime += gputime;
 #else
-  CmiAbort("LBObj::IncrementGPUTime called but CMK_CUDA is not set");
+  CmiAbort("LBObj::IncrementGPUTime called but CMK_GPU is not set");
 #endif
 }
 

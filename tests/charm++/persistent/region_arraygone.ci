@@ -1,0 +1,30 @@
+mainmodule region_arraygone {
+  readonly CProxy_Main mainProxy;
+  readonly int nOrigins;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void sourceFree();
+    entry void ownersSettled();
+    entry void destroyed();
+    entry void quiet();
+  };
+
+  array [1D] A {
+    entry A();
+    entry void takeTarget(int k, CkTarget t);
+    entry void putLater();
+    entry void putNow();
+  };
+
+  array [1D] O {
+    entry O(CProxy_A origins, int k);
+  };
+
+  group Own {
+    entry Own();
+    entry void setup(CProxy_A origins);
+    entry void destroyAfter(double seconds);
+    entry void destroyed();
+  };
+};

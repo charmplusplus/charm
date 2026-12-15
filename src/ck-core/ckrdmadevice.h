@@ -8,13 +8,21 @@
 #include "ckcallback.h"
 #include "conv-rdmadevice.h"
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 #include "hapi_portable.h"
 
 #define CkNcpyModeDevice CmiNcpyModeDevice
 #define CkDeviceStatus CmiDeviceStatus
 
 #define CK_DEVICE_ACK_CAP 8
+
+// Destination PE of a device send to an array element whose location the
+// sending PE does not have (CkLocMgr::whichPe is -1): the message is routed
+// through the element's home, so the sender cannot tell which process will
+// receive it. CkRdmaDeviceOnSender then registers the buffers with the
+// network, which a receiver in any other process can read, and the receiver
+// copies on the device instead if it turns out to be in the sender's process.
+#define CK_DEVICE_DEST_UNKNOWN (-2)
 
 struct CkDeviceBufferPost {
   // CUDA stream for device transfers
@@ -96,6 +104,10 @@ void CkRdmaDeviceRecvHandler(void* data);
 void CkRdmaDeviceRecvHandler(void* data, void* msg);
 void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrSizes, CkDeviceBufferPost *postStructs);
 void CkRdmaDeviceOnSender(int dest_pe, int numops, CkDeviceBuffer** buffers);
+// How many device sends of this process went by RDMA because the
+// communication buffer or the sending PE's IPC event slots were full
+// (+gpushm), since the last call.
+int CkRdmaDeviceTakeCommFallbacks();
 
 extern "C" {
   /* implementations arrive with stage 9.2 (reconverse D2D in ckrdmadevice.C);
@@ -108,12 +120,21 @@ extern "C" {
   extern int device_ack_handler;
 }
 
-// Device pool: arenas registered lazily, whole, on first network use.
-// Every other device buffer is registered per message and released on
-// completion; holding registrations across messages is the network layer's
-// registration cache to do.
+// Device pool (hapiDevPool* in hapi.h): segments registered lazily, whole, on
+// first network use. Every other device buffer is registered per message and
+// released on completion; holding registrations across messages is the
+// network layer's registration cache to do. Allocation and free are host-side
+// bookkeeping; a free does not wait for device work on the block, so a block
+// still being read must not be freed (or must go through hapiFreeAsync; a
+// pup_buffer_device buffer goes through hapiFreeMigratable once that work is
+// done).
+// Aborts when the device has no memory for the request (hapiMalloc under
+// +gpupool returns the error instead).
 void* CkDeviceMalloc(size_t size);
 void CkDeviceFree(void* ptr);
+// +gpupool: the pool is the runtime's allocation policy (hapiMalloc, migration
+// payloads and receive arenas come from it).
+bool CkDevicePoolOn();
 // Per-PE init of the device zerocopy path (idle-time ack flush, options).
 void CkRdmaDeviceInit(char** argv);
 // Called on each PE when its exit sequence reaches ConverseExit: after it, a
@@ -122,6 +143,6 @@ void CkRdmaDeviceExit();
 
 #include "ckdevicechannel.h"
 
-#endif // CMK_CUDA
+#endif // CMK_GPU
 
 #endif

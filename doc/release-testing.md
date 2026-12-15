@@ -16,6 +16,8 @@ lines.
 | 3 | Checking site run | one cluster, x86_64 | out-of-bounds accesses, use after free and double frees |
 | 4 | Newest compilers | x86_64, cluster or container | what a new GCC or clang release changes |
 | 5 | Build from the release tarball | any machine | the archive a user downloads, without git |
+| 6 | GPU channel run | one node with at least two NVIDIA GPUs, and two nodes with one each | device channels across processes and hosts, which no CI runner can run |
+| 7 | Zero-copy post run | one node with two NVIDIA GPUs, and two nodes with one each | device posts (`nocopydevice`) across processes and hosts, and host posts across hosts with two LCI devices per process, which spread different messages over the two devices; no CI runner can run these |
 
 ## 2. Production site run
 
@@ -64,3 +66,77 @@ crashes on them at `-O1`.
 
 Download the release asset, check its `sha256sum`, and build `LIBS` from it
 with `--with-production` in a directory that is not a git checkout.
+
+## 6. GPU channel run
+
+No CI runner has a GPU: the `reconverse-cuda` workflow only builds with
+`cuda`. Build `./build charm++ reconverse-linux-x86_64 cuda -j8
+--with-production`, then `make` in
+`examples/charm++/cuda/gpudirect/chantest` of the build directory, and run
+`chantest -a +pe 2` (array elements migrate while puts are in flight, so some
+puts go through a staging buffer) 25 times in each of four layouts, with
+`CHARM_CHANNEL_STATS=1`. With Slurm:
+
+| layout | launch | path the puts take |
+|---|---|---|
+| one process | `srun -N 1 -n 1 --gpus-per-task=2` | a copy within the process |
+| two processes, each seeing both GPUs | `srun -N 1 -n 2 --gres=gpu:2` | CUDA IPC |
+| two processes, each seeing only its own GPU | `srun -N 1 -n 2 --gpus-per-task=1` | RDMA: every IPC open fails |
+| two nodes, one process each | `srun -N 2 -n 2 --ntasks-per-node=1 --gpus-per-task=1` | RDMA between hosts |
+
+The `-N 1` keeps the first three layouts on one node when all four run in one
+two-node allocation; without it, Slurm places the two tasks on different nodes.
+
+Every run must print `[chantest] PASS`. Record how many runs read a staged put
+(the `staged put read` count of the `CHAN-STATS` lines); in the third layout
+the reads of staged puts are RDMA reads of a buffer registered on request. The
+fourth layout is the only one in which puts cross hosts: a put is announced and
+the receiver reads it with RDMA from the sender's source, which the sender
+registers at its first put from that buffer; a staged put is read the same way,
+after the receiver's PE has asked the sender's PE to register the staging
+buffer (`device_endpoint_reg_req_handler`; with `CHARM_DEBUG_CHANNEL` set, each
+request prints a `CHAN-REG-ASK` line). Multi-process launches need the site's
+PMI option (`--mpi=pmix` on Delta).
+
+On TACC Vista (GH200, LCI over ibverbs), registering some device buffers fails
+with EFAULT (errno 14), charm #4347. In the fourth layout a staged put would
+show that failure in `device_endpoint_reg_req_bridge`, where the sender's
+process registers the staging buffer for the reader (another put would show it
+in `CkChannel::issue`, where the sender registers its source): the run aborts
+inside LCI with `Failed to register memory.  Errno: 14 (Bad address)`. Record
+such a run on #4347.
+
+## 7. Zero-copy post run
+
+No CI job runs a device post (`nocopydevice`), and CI's one host cannot run
+host posts between two nodes with two LCI devices per process. With the cuda build of
+section 6, `make` in `tests/charm++/cuda/d2dtest` of the build directory and run
+it, with two PEs per process, in two layouts:
+
+| layout | launch | path the transfers take |
+|---|---|---|
+| two processes on one node | `srun -N 1 -n 2 --gpus-per-task=1`, `+pe 4` | CUDA IPC |
+| two nodes, one process each | `srun -N 2 -n 2 --ntasks-per-node=1 --gpus-per-task=1`, `+pe 4` | RDMA between hosts |
+
+In each layout run `d2dtest` with no flag (checks 1-7) and with `-p equal`,
+which must both print `d2dtest PASS`, and with `-p larger` and `-p smaller`,
+which must exit nonzero with `the post entry method changed the length
+parameter` (the message the `LENGTH_MSG` line of its Makefile gives). Check 1
+fails a run whose transfers did not take the path the layout makes reachable.
+
+Then run the host posts with several operations per message, two nodes with one
+process each and `+lci_ndevices 2`, from the build directory's
+`tests/charm++/zerocopy`: `zc_post_rules +pe 4 two_ops` and `zc_post_rules +pe
+4 two_ops -mixed` in `zc_post_rules`, which must print `zc_post_rules: two_ops
+passed`, and `post_early_late_late +pe 4` and `post_early_late_early +pe 4` in
+`zc_post_async/post_early_late`, which must print `All post tests have
+successfully completed`. These runs spread different messages over the two
+devices; they do not give the operations of one message to two devices. A get
+uses the device of the PE that registered its source, and the sources of one
+message in these tests are made on one PE. The two completions of one message
+run on different threads in `two_ops -mixed`: the registered source's get
+completes in the progress call of the PE that polls the device, and the
+`CK_BUFFER_UNREG` source's as an `EM_ACK` message on the destination PE (CI
+runs this shape at two processes on one host). One message on two devices needs
+its sources registered on PEs bound to different devices, which no test does
+yet.

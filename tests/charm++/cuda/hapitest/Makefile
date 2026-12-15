@@ -27,7 +27,11 @@ ifeq ($(GPU),hip)
   # -ffp-contract=off: the result check in hapitest.C is an exact double
   # comparison, so the kernel must not contract its multiply-add into an FMA
   # with different rounding from the host expression.
-  HAPI_ARCH_FLAGS = --offload-arch=$(HIP_ARCH) -ffp-contract=off
+  # -fPIC: charmc links with the system g++, which on Ubuntu and other
+  # distributions builds position-independent executables by default; hipcc's
+  # clang does not emit position-independent code unless asked, and the link
+  # then fails with "relocation R_X86_64_32 ... can not be used".
+  HAPI_ARCH_FLAGS = --offload-arch=$(HIP_ARCH) -ffp-contract=off -fPIC
   LD_LIBS =
 else ifeq ($(GPU),cuda)
   GPU_FLAGS =

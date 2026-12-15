@@ -27,7 +27,21 @@ that takes the broadcast then also takes every stored broadcast that follows
 in sequence (`bringUpToDate`).
 
 When an element arrives on a PE, after its pup, the broadcaster runs the same
-catch-up (`ckElementArriving`). This covers both orders in which a broadcast
+catch-up (`ckElementArriving`). The location manager calls the array's
+listeners itself, outside the element's overridable hooks, through `final`
+methods of `ArrayElement`, so an override of a hook that does not call the
+base class still leaves the reduction manager's contributor counts and the
+broadcast epochs right. Leaving: `ckListenersLeaving` (every listener), then
+`ckAboutToMigrate`. Arriving (`CkLocMgr::callArrived`), for every element
+bound to the location in turn at each step: `ckListenersArrived` (every
+listener but the broadcaster: the reduction manager's count, user
+listeners), then `ckJustMigrated`, then `ckMissedBroadcasts` (the
+broadcaster's catch-up). The hook can thus contribute or migrate the element
+with the count already right, and a missed broadcast finds the element set
+up by its hook. The location manager stops after any step that removed the
+location's record: the element migrated away, or deleted itself with no bound
+element left. A bound element that deleted itself is skipped by the later
+steps. This covers both orders in which a broadcast
 and a migration can meet: a broadcast that reached the destination PE before
 the element is in the store and is delivered on arrival; one that reached the
 source PE before the element left was delivered there, and its epoch tells
@@ -39,15 +53,14 @@ in the local element table before its zero-copy reads complete, and its
 `processAfterActiveRgetsCompleted`). While the reads are pending the element
 is listed in the location manager's `bufferedActiveRgetMsgs`, where ordinary
 messages to it wait. `attemptDelivery` skips such an element without
-advancing its epoch, so the broadcast stays in the store and the catch-up on
-`ckJustMigrated` delivers it.
+advancing its epoch, so the broadcast stays in the store and the catch-up
+after `ckJustMigrated` delivers it.
 
 The store (`BcastQueue`, ckarray.h) keeps one slot per epoch from its head
-upward. A slot records whether its broadcast has arrived (seen), the message
-while the store still owns it, and whether the message is held by a zero-copy
-transfer. Freeing always starts at the head and stops at the first epoch not
-seen yet, because a broadcast still on its way may be older than a stored one
-(the next section says why), and at a held slot. Spring cleaning
+upward. A slot records whether its broadcast has arrived (seen) and the
+message while the store still owns it. Freeing always starts at the head and
+stops at the first epoch not seen yet, because a broadcast still on its way
+may be older than a stored one (the next section says why). Spring cleaning
 (`CkArrayBroadcaster::springCleaning`, on the array's periodic timer) frees
 up to the newest epoch seen at the previous pass under that rule, so a
 broadcast is kept for one to two minutes after it arrived.
@@ -84,17 +97,15 @@ restored element is restamped to expect the next one
 broadcasts it would ask for were delivered before the rollback and are not
 sent again.
 
-A zero-copy broadcast (`CMK_ZC_BCAST_RECV_MSG`) is delivered first to one
-local element, which posts its buffers; the transfer then runs on the same
-message, the other local elements receive it as `CMK_ZC_BCAST_RECV_DONE_MSG`
-(`CkArray::forwardZCMsgToOtherElems`), and the first element receives it once
-more as `CMK_ZC_BCAST_RECV_ALL_DONE_MSG`, which frees it. The store holds the
-slot from the first delivery (`holdBcast`) and marks it consumed at the last
-(`consumeBcast`): the message is gone, but the epoch counts as seen, so the
-head can move past it. (Reconverse completes a zero-copy broadcast's transfer
-on the sending side and forwards the payload inline as
-`CMK_ZC_SEND_DONE_MSG`, so the receive path above is not taken on it; the
-rule is kept for layers that forward the broadcast down a spanning tree.)
+A slot's message can leave the store before its epoch is freed: on an array
+with stable locations (next sections) the last local element to receive a
+broadcast takes the original message, which its delivery frees, and the store
+marks the slot consumed (`consumeBcast`): the message is gone, but the epoch
+counts as seen, so the head can move past it. A `nocopy` broadcast reaches
+`recvBroadcast` with its transfer complete, as `CMK_ZC_SEND_DONE_MSG`, which
+carries its payload inline and is stored and delivered like any other
+broadcast. A `nocopypost` entry method takes point-to-point messages only; a
+broadcast to one aborts at the sender.
 
 ## Order
 
@@ -139,14 +150,15 @@ receives it twice.
 Under the promise no element will ever need a broadcast that every element on
 its PE has received, so such an array keeps no spring cleaning timer and
 instead frees the stored broadcasts after every delivery path: at the end of
-`recvBroadcast`, after an arriving or newly created element has caught up,
-and after the zero-copy forwarding (`CkArrayBroadcaster::releaseDelivered`).
+`recvBroadcast`, and after an arriving or newly created element has caught up
+(`CkArrayBroadcaster::releaseDelivered`).
 It frees every stored broadcast older than the lowest expected epoch among
 the PE's elements, under the same stopping rule as spring cleaning. A
 broadcast is then held only while an earlier one is still on its way, and the
 ordering above holds. When the last local element to receive a plain
 broadcast is the one the store would free right afterwards, it takes the
-original message instead of a copy (`isFinalRecipient`), so an array with one
+original message instead of a copy (`isFinalRecipient`, then
+`consumeBcast`), so an array with one
 element per PE receives broadcasts without a copy, as it did before
 broadcasts were stored for it. Everything else, storing, the epoch check and
 the catch-up, is the same code in both modes.
@@ -171,11 +183,18 @@ migration, at the memory cost of broadcasts kept until spring cleaning.
   `CkArray::sendBroadcast`, `CkArray::recvBroadcast`,
   `CkArrayBroadcaster::ingestIncoming`, `attemptDelivery`,
   `bringUpToDate`, `releaseDelivered`, `springCleaning`.
-- src/ck-core/ckarray.h: `BcastQueue` (`releaseBelow`, `hold`, `consume`, `pup`, `clear`).
+- src/ck-core/ckarray.h: `BcastQueue` (`releaseBelow`, `consume`, `pup`, `clear`).
 - src/ck-core/ckarray.C: `CkArrayBroadcaster::flushState`, `CkArray::restampBroadcast`
   (in-memory rollback).
 - src/ck-core/ckarray.h: `CkArrayBroadcaster` (`ckElementStamp`,
   `ckElementArriving`), `CkArray::stableLocations`.
+- src/ck-core/ckarray.C: `ArrayElement::ckListenersLeaving`,
+  `ckListenersArrived`, `ckMissedBroadcasts`; src/ck-core/cklocation.C:
+  `CkLocMgr::callArrived` and the calls in `emigrate`, `immigrateWithDevice`,
+  `processAfterActiveRgetsCompleted`, `resume`.
+- tests/charm++/migrate_hooks: elements whose hook overrides skip, or call,
+  the base class migrate, with a broadcast in flight; a user listener checks
+  it runs once per migration, before the hooks.
 - src/ck-core/init.C: `+noAnytimeMigration`.
 - src/libs/ck-libs/ampi/ampi.C: `isMigrateWithCollsEnabled`,
   `checkNoCollectiveOutstanding`, the `setAnytimeMigration` calls.

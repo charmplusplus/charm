@@ -1,0 +1,103 @@
+mainmodule region_migrate {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Drv drv;
+  readonly CProxy_Mover mover;
+  readonly int anyLb;
+
+  message UrgentMsg;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void arrived(int pe);
+    entry void urgentRan(int pe, int hops, int fillersBefore);
+    entry void fillersDone();
+    entry void ready();
+    entry void originDone(int k, int r);
+    entry void ownerDone(int r);
+    entry void resumed(int k, int fromPe, int pe, int ePut, int eSig, int eGet);
+    entry void cellDone(int i, int r);
+    entry void nextRound();
+    entry void readerDone(int r);
+    entry void destroyed();
+    entry void quiet();
+    entry void runNext();
+    entry void counted(CkReductionMsg* m);
+    entry void measureReset();
+    entry void measureDone(std::vector<double> times, std::vector<int> migRounds);
+    entry void peStats(int pe, int n, char s[n]);
+    entry void flipReady();
+    entry void flipStep(int s);
+    entry [reductiontarget] void flipCounted(int together);
+  };
+
+  group Drv {
+    entry Drv();
+    entry void fill(int n, double us, int fromPe);
+    entry void filler(double us);
+    entry void go(int toPe);
+    entry void gather();
+    entry void statsReset();
+    entry void statsSend();
+    entry void gatherSync();
+  };
+
+  array [1D] Mover {
+    entry Mover();
+    entry [expedited] void urgent(UrgentMsg *m);
+  };
+
+  array [1D] Org {
+    entry Org();
+    entry void take(CkTarget t);
+    entry void go(int r);
+    entry void putDone();
+    entry void step();
+  };
+
+  group Own {
+    entry Own();
+    entry void setup(int nOrig, CProxy_Org org);
+    entry void action(CkDataMsg *m);
+    entry void teardown();
+  };
+
+  group Reader {
+    entry Reader(int nCells);
+    entry void take(int i, CkTarget t);
+    entry void go(int r, std::vector<int> migs);
+    entry void getDone();
+  };
+
+  array [1D] Cell {
+    entry Cell(int nCells, CProxy_Reader reader);
+    entry void takePut(CkTarget t);
+    entry void takeLeft(CkTarget sig, CkTarget get);
+    entry void go(int r);
+    entry void action(CkDataMsg *m);
+    entry void putDone();
+    entry void getDone();
+    entry void step();
+    entry void teardown();
+  };
+
+  array [1D] Mor {
+    entry Mor(int k, int bytes);
+    entry void take(CkTarget t);
+    entry void go(int r);
+  };
+
+  array [1D] Flip {
+    entry Flip(int nElts, int ownSteps);
+    entry void setup();
+    entry void take(CkTarget t);
+    entry void go();
+    entry void destroyed();
+  };
+
+  array [1D] Meo {
+    entry Meo(int nOrig, int bytes, int every, int migs, CProxy_Mor mor);
+    entry void start();
+    entry void action(CkDataMsg *m);
+    entry void teardown();
+  };
+};

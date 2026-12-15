@@ -8,7 +8,11 @@
 
 int main(int argc, char **argv) {
   int provided = MPI_THREAD_SINGLE;
-  MPI_Init_thread(&argc, &argv, MPI_THREAD_SERIALIZED, &provided);
+  // MULTIPLE with the LCW backend over MPI, where every PE calls MPI.
+  MPI_Init_thread(&argc, &argv,
+                  CmiInteropMpiTransport(argv) ? MPI_THREAD_MULTIPLE
+                                               : MPI_THREAD_SERIALIZED,
+                  &provided);
   int rank;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
 

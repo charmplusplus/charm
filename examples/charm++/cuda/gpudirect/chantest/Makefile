@@ -24,7 +24,10 @@ ifeq ($(GPU),hip)
   HAPICC_INC = -I$(HAPITOOLKIT_HOME)/include
   # gfx90a is the MI250X (Frontier); override HIP_ARCH for other devices.
   HIP_ARCH ?= gfx90a
-  HAPI_ARCH_FLAGS = --offload-arch=$(HIP_ARCH)
+  # -fPIC: charmc links with the system g++, which on Ubuntu and other
+  # distributions builds position-independent executables by default; hipcc's
+  # clang does not emit position-independent code unless asked.
+  HAPI_ARCH_FLAGS = --offload-arch=$(HIP_ARCH) -fPIC
   HAPI_FAST_MATH = -ffast-math
 else ifeq ($(GPU),cuda)
   GPU_FLAGS =
@@ -63,12 +66,67 @@ $(TARGET).o: $(TARGET).C $(TARGET).decl.h $(TARGET).def.h
 $(TARGET)CUDA.o: $(TARGET).cu
 	$(HAPICC) $(GPU_FLAGS) -o $@ $(HAPI_FLAGS) $(HAPI_ARCH_FLAGS) $(HAPICC_INC) $(CHARM_INC) $<
 
-test: all
+test: all test-abort test-batch
 	$(call run, ./$(TARGET) +p2)
 	$(call run, ./$(TARGET) +p2 -l)
 	$(call run, ./$(TARGET) +p2 -q)
 	$(call run, ./$(TARGET) +p2 -r)
 	$(call run, ./$(TARGET) +p2 -a -i 30 -d 8 -u 200)
 
+# The modes that must abort, each with its message (grep -E).
+ABORT_n = CkChannel::put \(CkPut\): channel [0-9a-f]+'s sending copy is bound to PE 0, where its first put or attach ran, but is used on PE 1
+ABORT_o = CkChannel::assignment or destruction: channel [0-9a-f]+'s sending copy is bound to PE 0, where its first put or attach ran, but is used on PE 1
+ABORT_x = CkChannel: channel [0-9a-f]+ has a second sender
+ABORT_e = CkPut: channel [0-9a-f]+ was destroyed by its owner; no put may follow the destroy
+ABORT_c = CkChannel::put \(CkPut\): this object was copied, and the copy holds channel
+
+# Each run must exit nonzero and print ABORT_$(1). -n and -o need one process:
+# with TESTRUN_PROCS=2 they stop at chantest's own check, counted as skipped.
+# $(1): the mode letter
+define expect_abort
+	@$(call run, ./$(TARGET) +p2 -$(1) ) > abort-$(1).out 2>&1; rc=$$?; \
+	if grep -q "need both PEs in one process" abort-$(1).out; then \
+	  echo "chantest -$(1) skipped (needs one process)"; \
+	elif [ $$rc -eq 0 ]; then \
+	  cat abort-$(1).out; echo "chantest -$(1): expected a nonzero exit"; exit 1; \
+	elif ! grep -qE "$(ABORT_$(1))" abort-$(1).out; then \
+	  cat abort-$(1).out; echo "chantest -$(1): abort message missing"; exit 1; \
+	else \
+	  echo "chantest -$(1) passed (exit $$rc)"; \
+	fi
+endef
+
+test-abort: all
+	$(call expect_abort,n)
+	$(call expect_abort,o)
+	$(call expect_abort,x)
+	$(call expect_abort,e)
+	$(call expect_abort,c)
+
+# -b 4: four puts per step from a source that a 10 ms kernel on the element's
+# stream writes. Without a stream each copy must wait for the kernel, and every
+# PE's CHAN-STATS line must report no batched copy (a stream-0 batch is copied
+# one by one). With -S the puts name that stream; built with CUDA 12.8 or later
+# (the run says "batched copies expected"), every PE must then report batched
+# copies, since a refused batch falls back to one copy per put silently.
+# $(1): extra flags, $(2): output file
+define expect_batch
+	@CHARM_CHANNEL_STATS=1 $(call run, ./$(TARGET) +p2 -b 4 $(1) ) > $(2) 2>&1; rc=$$?; cat $(2); \
+	lines=$$(grep -c 'batched copies:' $(2)); made=$$(grep -c 'batched copies: [1-9]' $(2)); \
+	if [ $$rc -ne 0 ]; then \
+	  echo "chantest -b $(1): failed (exit $$rc)"; exit 1; \
+	elif grep -q 'batched copies expected' $(2); then \
+	  if [ $$lines -eq 0 ] || [ $$made -ne $$lines ]; then \
+	    echo "chantest -b $(1): $$made of $$lines PEs made batched copies, all expected"; exit 1; fi; \
+	elif [ $$made -ne 0 ]; then \
+	  echo "chantest -b $(1): $$made of $$lines PEs made batched copies, none expected"; exit 1; \
+	fi; \
+	echo "chantest -b $(1) passed ($$made of $$lines PEs made batched copies)"
+endef
+
+test-batch: all
+	$(call expect_batch,,batch.out)
+	$(call expect_batch,-S,batch-S.out)
+
 clean:
-	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun
+	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-*.out batch.out batch-S.out

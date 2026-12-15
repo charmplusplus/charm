@@ -1,6 +1,7 @@
 #ifndef __GPUMANAGER_H_
 #define __GPUMANAGER_H_
 
+#include <algorithm>
 #include <vector>
 #include <string>
 #include <unordered_map>
@@ -40,6 +41,13 @@ void hapiRefreshTopologyCache();
 
 inline int CmiMyNodeRankLocal() { return CpvAccess(my_node_rank_local); }
 
+// Under +gpushm: returns to dm's communication buffer every block a receiver
+// has finished reading, and frees its IPC event slot. Covers the calling PE's
+// slots, or with all_pes those of every PE of this process on dm's device: a
+// block goes back only when a PE looks, and the PE that sent it may not send
+// again soon. The caller holds dm->lock in an SMP build.
+void hapiReclaimCommBlocks(DeviceManager* dm, bool all_pes);
+
 // Initial size of the user-addressed portion of host/device buffer arrays;
 // the system-addressed portion of host/device buffer arrays (used when there
 // is no need to share buffers between work requests) will be equivalant in size.
@@ -59,6 +67,14 @@ struct hapi_ipc_event_shared {
   bool src_flag; // Unused for now
   bool dst_flag;
   pthread_mutex_t lock;
+};
+
+// The device behind one IPC chunk (the handles a process publishes for one of
+// its devices), by PCI bus id, stored at the end of the chunk. Another process
+// opens the chunk only if it sees that device.
+#define HAPI_IPC_BUS_ID_LEN 32
+struct hapi_ipc_chunk_device {
+  char pci_bus_id[HAPI_IPC_BUS_ID_LEN];
 };
 
 #if CMK_CUDA && CMK_LBDB_ON
@@ -184,9 +200,56 @@ struct GPUManager {
   int hapi_ipc_event_pool_size_pe;
   int hapi_ipc_event_pool_size_total;
 
+  // The device pool (hapiDevPool* in hapi_impl.cpp). CkDeviceMalloc takes from
+  // it whatever these say; +gpupool (device_pool_on) also makes it the
+  // runtime's allocation policy: hapiMalloc, migration payloads and receive
+  // arenas come from it, and the migration admission check is on.
+  //   device_pool_arena_bytes   +gpupoolsize: an arena (buddy) or the startup
+  //                             mapping unit (vmm); 0 for CK_GPU_ARENA_MB / 256 MB
+  //   device_pool_arenas        +gpupoolarenas: arenas opened per device at
+  //                             startup (0: one)
+  //   device_pool_backend       +gpupoolalloc: 0 buddy, 1 vmm
+  //   device_pool_chunk_bytes   +gpupoolchunk: vmm chunk (0: 256 MB)
+  //   device_pool_reserve_bytes +gpupoolreserve: vmm range per device (0:
+  //                             twice the device's memory)
+  //   device_pool_verbose       +gpupoolverbose: a line for every segment the
+  //                             pool opens, grows or registers
+  bool device_pool_on;
+  bool device_pool_verbose;
+  size_t device_pool_arena_bytes;
+  int device_pool_arenas;
+  int device_pool_backend;
+  size_t device_pool_chunk_bytes;
+  size_t device_pool_reserve_bytes;
+
   // CUDA IPC handles opened for processes on the same node
   // Vector size is equal to the number of devices on the physical node
   std::vector<hapi_ipc_device_info> hapi_ipc_device_infos;
+
+  // The processes on this host, by node number in ascending order; a
+  // process's index here is its rank on the host, which indexes its chunks.
+  std::vector<int> shm_host_nodes;
+  // Offset in the shared memory region of a table with one byte per ordered
+  // pair of processes on the host, [source rank * processes + destination
+  // rank]: 1 if the destination opened the source's IPC handles at startup.
+  size_t shm_ipc_open_offset;
+
+  int shmHostRank(int node) const {
+    auto it = std::lower_bound(shm_host_nodes.begin(), shm_host_nodes.end(), node);
+    return (it != shm_host_nodes.end() && *it == node) ? (int)(it - shm_host_nodes.begin()) : -1;
+  }
+
+  // Whether device buffers from process srcNode to process dstNode go through
+  // the IPC path: +gpushm, both on this host, and dstNode opened srcNode's
+  // handles. Otherwise they go by RDMA.
+  bool ipcPath(int srcNode, int dstNode) const {
+    if (!use_shm || shm_ptr == NULL) return false;
+    const int procs = (int)shm_host_nodes.size();
+    const int s = shmHostRank(srcNode);
+    const int d = shmHostRank(dstNode);
+    if (s < 0 || d < 0) return false;
+    return ((const char*)shm_ptr + shm_ipc_open_offset)[s * procs + d] != 0;
+  }
 
   //CUPTI load balancing
 #if CMK_CUDA && CMK_LBDB_ON
@@ -257,7 +320,7 @@ struct GPUManager {
   // can: a PE waiting here waits on a PE that is running, not on one that has
   // yet to arrive.
   std::mutex cupti_prepare_lock_;
-  // Set once this round's loads are built; cleared by hapiClearCuptiData.
+  // Set once this round's loads are built; cleared by hapiCuptiRoundOver.
   bool cupti_loads_ready_ = false;
   // Epoch the built loads correspond to, so a second caller in the same round
   // reads what the first built instead of rebuilding it.
@@ -310,10 +373,20 @@ struct GPUManager {
     shm_chunk_size = 0;
     shm_size = 0;
     shm_my_ptr = NULL;
+    shm_ipc_open_offset = 0;
 
     // Number of CUDA IPC events per PE
     hapi_ipc_event_pool_size_pe = -1;
     hapi_ipc_event_pool_size_total = -1;
+
+    // Device pool: on demand only, buddy arenas of the default size
+    device_pool_on = false;
+    device_pool_verbose = false;
+    device_pool_arena_bytes = 0;
+    device_pool_arenas = 0;
+    device_pool_backend = 0;
+    device_pool_chunk_bytes = 0;
+    device_pool_reserve_bytes = 0;
 
 #if CMK_CUDA && CMK_LBDB_ON
     // CUPTI load balancing
@@ -550,7 +623,10 @@ struct GPUManager {
 
       if (device_buffers_[index] == NULL) {
         // allocate device memory
-        hapiCheck(hapiMalloc((void **)&device_buffers_[index], size));
+        if (hapiMalloc((void **)&device_buffers_[index], size) != hapiSuccess)
+          CmiAbort("HAPI> PE %d: no device memory for a %zu-byte buffer of a work "
+                   "request (hapiEnqueue)%s\n", CmiMyPe(), size,
+                   hapiDevPoolOn() ? " from the pool (+gpupool)" : "");
 
 #ifdef HAPI_DEBUG
         CmiPrintf("[HAPI] allocated buffer %d at %p, time: %.2f, size: %zu\n",

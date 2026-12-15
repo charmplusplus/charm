@@ -20,12 +20,23 @@ void LBObjLoadsCcsHandler(char* msg);
 #include "json.hpp"
 #include <atomic>
 
+#if CMK_CUDA && CMK_LBDB_ON
+#include "hapi.h"
+#endif
+
 CkGroupID _lbmgr;
+// CkLBSetAsync called before the LBManager group exists (see LBMgrInit):
+// remembered here and broadcast once it does. Whether it exists is whether the
+// readonly _lbmgr is set, which a restart restores before any user code runs.
+static int pendingAsyncRequest = -1;
 
 CkpvDeclare(LBUserDataLayout, lbobjdatalayout);
 CkpvDeclare(int, _lb_obj_index);
 
 CkpvDeclare(bool, lbmanagerInited); /**< true if lbdatabase is inited */
+CkpvDeclare(int, _lbStepRequested);
+CkpvDeclare(int, _lbStepPeriod);
+CkpvDeclare(int, _lbStepTentative);
 
 extern int quietModeRequested;
 
@@ -152,6 +163,10 @@ LBMgrInit::LBMgrInit(CkArgMsg* m)
 {
 #if CMK_LBDB_ON
   _lbmgr = CProxy_LBManager::ckNew();
+  // An application main chare that ran before this one asked for asynchronous
+  // balancing: tell every PE now that the group exists.
+  if (pendingAsyncRequest >= 0)
+    CProxy_LBManager(_lbmgr).setAsyncMode(pendingAsyncRequest != 0);
 
   // runtime specified load balancer
   if (!lbRegistry.runtime_lbs.empty())
@@ -173,6 +188,23 @@ LBMgrInit::LBMgrInit(CkArgMsg* m)
     }
   }
 
+  // +LBEvacuateOnly: only GreedyRefineCentralLB reads it.
+  if (_lb_args.evacuateOnly())
+  {
+    const std::vector<const char*>& lbs =
+        lbRegistry.runtime_lbs.empty() ? lbRegistry.compile_lbs : lbRegistry.runtime_lbs;
+    for (int i = 0; i < (int)lbs.size(); i++)
+      if (strcmp(lbs[i], "GreedyRefineCentralLB") != 0)
+      {
+        const bool legacy = !lbRegistry.runtime_lbs.empty() &&
+                            lbRegistry.legacy_runtime_treelbs.count(i) > 0;
+        CkPrintf("CharmLB> Warning: +LBEvacuateOnly has no effect on %s%s%s%s; only "
+                 "GreedyRefineCentralLB uses it.\n",
+                 lbs[i], legacy ? " (" : "",
+                 legacy ? lbRegistry.legacy_runtime_treelbs[i] : "", legacy ? ")" : "");
+      }
+  }
+
   // simulation mode
   if (LBSimulation::doSimulation)
   {
@@ -189,6 +221,13 @@ void _loadbalancerInit()
   CkpvInitialize(bool, lbmanagerInited);
   CkpvAccess(lbmanagerInited) = false;
 
+  CkpvInitialize(int, _lbStepRequested);
+  CkpvAccess(_lbStepRequested) = 0;
+  CkpvInitialize(int, _lbStepPeriod);
+  CkpvAccess(_lbStepPeriod) = 0;
+  CkpvInitialize(int, _lbStepTentative);
+  CkpvAccess(_lbStepTentative) = 0;
+
   CkpvInitialize(LBUserDataLayout, lbobjdatalayout);
   CkpvInitialize(int, _lb_obj_index);
   CkpvAccess(_lb_obj_index) = -1;
@@ -203,6 +242,11 @@ void _loadbalancerInit()
   _lb_args.metaLbOn() = CmiGetArgFlagDesc(argv, "+MetaLB", "Turn on MetaBalancer");
   CmiGetArgStringDesc(argv, "+MetaLBModelDir", &_lb_args.metaLbModelDir(),
                       "Use this directory to read model for MetaLB");
+  _lb_args.metaLbGpuTrigger() = CmiGetArgFlagDesc(
+      argv, "+MetaLBGpuTrigger", "MetaBalancer triggers on per-device GPU load imbalance");
+  CmiGetArgDoubleDesc(argv, "+MetaLBGpuTolerance", &_lb_args.metaLbGpuTolerance(),
+                      "max/avg GPU device load above which MetaLB balances");
+  if (_lb_args.metaLbGpuTolerance() <= 1.0) _lb_args.metaLbGpuTolerance() = 1.1;
 
   if (_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr)
   {
@@ -216,6 +260,9 @@ void _loadbalancerInit()
       lbNames.push_back("RefineA");
       lbNames.push_back("Hybrid");
       lbNames.push_back("MetisLB");
+      // As for MetisLB, switchLoadbalancer does nothing for these two.
+      lbNames.push_back("GreedyCentralLB");
+      lbNames.push_back("GreedyRefineCentralLB");
       if (CkMyPe() == 0)
       {
         if (CmiGetArgStringDesc(argv, "+balancer", &balancer, "Use this load balancer"))
@@ -319,11 +366,28 @@ void _loadbalancerInit()
   CmiGetArgIntDesc(argv, "+LBVersion", &_lb_args.lbversion(),
                    "LB database file version number");
   CmiGetArgIntDesc(argv, "+LBCentPE", &_lb_args.central_pe(), "CentralLB processor");
+  if (_lb_args.central_pe() < 0 || _lb_args.central_pe() >= CkNumPes())
+    CmiAbort("+LBCentPE %d is not a PE of this run (0 to %d)\n", _lb_args.central_pe(),
+             CkNumPes() - 1);
+  CmiGetArgIntDesc(argv, "+LBForceBatches", &_lb_args.forceBatches(),
+                   "CentralLB runs every decision's moves in this many batches (for tests)");
+  CmiGetArgIntDesc(argv, "+LBTestDevices", &_lb_args.testDevices(),
+                   "Without GPUs, the central strategies see the PEs in this many "
+                   "device groups (for tests)");
+#if CMK_GPU
+  if (_lb_args.testDevices() > 0 && CkMyPe() == 0)
+    CmiPrintf("CharmLB> +LBTestDevices is for builds without GPUs; this build groups the "
+              "PEs by their GPUs and ignores it\n");
+#endif
   CmiGetArgIntDesc(argv, "+LBPercentMovesAllowed", &_lb_args.percentMovesAllowed(),
                    "For the greedy-refine balancers, the percentage of chares that can be moved");
   CmiGetArgDoubleDesc(argv, "+LBGreedyRefineTolerance", &_lb_args.greedyRefineTolerance(),
                       "For the greedy-refine balancers, how far above plain greedy's max load to "
                       "allow in exchange for fewer migrations (1.1 = 10% higher, the default). 0 or below runs the parameter search instead");
+  _lb_args.evacuateOnly() =
+      CmiGetArgFlagDesc(argv, "+LBEvacuateOnly",
+                        "For GreedyRefineCentralLB, while a migratable object is on an "
+                        "unavailable PE, move only the objects on unavailable PEs");
   bool _lb_dump_activated = false;
   if (CmiGetArgIntDesc(argv, "+LBDump", &LBSimulation::dumpStep,
                        "Dump the LB state from this step"))
@@ -373,9 +437,39 @@ void _loadbalancerInit()
                         "Write to File: Load Balancing Object to Processor Map decisions "
                         "during LB Simulation");
 
+  // Asynchronous load balancing: AtSyncStart() returns without waiting for the
+  // step it joins, and AtSyncWait() is the separate rendezvous for its
+  // completion.
+  _lb_args.lbAsync() = CmiGetArgFlagDesc(
+      argv, "+LBAsync",
+      "AtSyncStart returns immediately; AtSyncWait waits for the step's migrations");
+  _lb_args.asyncFromFlag() = _lb_args.lbAsync();
+  _lb_args.lbPeerDecision() = CmiGetArgFlagDesc(
+      argv, "+LBPeerDecision",
+      "Send each PE only the moves of a centralized decision it is the source of, "
+      "instead of broadcasting the whole decision");
+  // Forced under +LBAsync: a location-update broadcast can race a migration
+  // made while the application runs, and a device zerocopy sender reading the
+  // stale entry picks its transfer mode for the process the element just left
+  // -- a MEMCPY chosen that way hands the receiver a pointer into an address
+  // space it cannot read. The price is that a bystander keeps a stale entry
+  // and pays the forwarding hop until the location repair reaches it, so an
+  // application that sends nothing device-to-device can opt out with
+  // CHARM_LB_ASYNC_NO_PEER_DECISION=1.
+  if (_lb_args.lbAsync() && getenv("CHARM_LB_ASYNC_NO_PEER_DECISION") == NULL)
+    _lb_args.lbPeerDecision() = true;
+  CmiGetArgIntDesc(argv, "+LBScatterThreshold", &_lb_args.scatterThreshold(),
+                   "With +LBPeerDecision, a span of at most this many PEs gets the "
+                   "decision by broadcast rather than by scatter (default 32)");
+  if (_lb_args.scatterThreshold() < 1) _lb_args.scatterThreshold() = 1;
+
   // force a global barrier after migration done
   _lb_args.syncResume() = CmiGetArgFlagDesc(
       argv, "+LBSyncResume", "LB performs a barrier after migration is finished");
+  // AtSyncWait() means "every migration this step planned, everywhere, is
+  // done". Only the sync-resume reduction gives that; a per-PE resume would let
+  // a waiter return while other PEs were still moving objects.
+  if (_lb_args.lbAsync()) _lb_args.syncResume() = true;
 
   // both +LBDebug and +LBDebug level should work
   if (!CmiGetArgIntDesc(argv, "+LBDebug", &_lb_args.debug(),
@@ -418,6 +512,20 @@ void _loadbalancerInit()
   if(CkMyPe()==0 && lbcommOff)
     CmiPrintf("Warning: Ignoring the deprecated +LBCommOff option as communication is off by default.\n");
 
+  _lb_args.diffusionGpuDim() = CmiGetArgFlagDesc(
+      argv, "+LBDiffusionGpuDim",
+      "Balance device occupancy across nodes/GPU groups (default: whichever dimension binds)");
+  _lb_args.diffusionHostDim() = CmiGetArgFlagDesc(
+      argv, "+LBDiffusionHostDim",
+      "Balance host time across nodes/GPU groups (default: whichever dimension binds)");
+  CmiGetArgDoubleDesc(argv, "+LBLoadVectorAbove", &_lb_args.loadVectorAbove(),
+                      "Balance both load dimensions (host time and device occupancy) when neither "
+                      "has slack below this fraction of the binding one (default 0.5; >1 never)");
+  // Transfer-cost table for MetisLB's cross-group edges; without it, the
+  // built-in table.
+  CmiGetArgStringDesc(argv, "+LBCostConfig", (char**)&_lb_args.costConfig(),
+                      "Path to the transfer-cost table MetisLB prices cross-group edges with");
+
   // set alpha and beta
   _lb_args.alpha() = PER_MESSAGE_SEND_OVERHEAD_DEFAULT;
   _lb_args.beta() = PER_BYTE_SEND_OVERHEAD_DEFAULT;
@@ -457,21 +565,13 @@ void _loadbalancerInit()
 
 bool LBManager::manualOn = false;
 std::vector<char> LBManager::avail_vector;
-bool LBManager::avail_vector_set = false;
 CmiNodeLock avail_vector_lock;
-
-static LBRealType* _expectedLoad = NULL;
 
 void LBManager::initnodeFn()
 {
-  int proc;
   int num_proc = CkNumPes();
-  avail_vector.clear();
-  avail_vector.resize(num_proc, 1);
+  avail_vector.assign(num_proc, 1);
   avail_vector_lock = CmiCreateLock();
-
-  _expectedLoad = new LBRealType[num_proc];
-  for (proc = 0; proc < num_proc; proc++) _expectedLoad[proc] = 0.0;
 
   _registerCommandLineOpt("+balancer");
   _registerCommandLineOpt("+LBPeriod");
@@ -483,7 +583,10 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBPredictorWindow");
   _registerCommandLineOpt("+LBVersion");
   _registerCommandLineOpt("+LBCentPE");
+  _registerCommandLineOpt("+LBForceBatches");
+  _registerCommandLineOpt("+LBTestDevices");
   _registerCommandLineOpt("+LBPercentMovesAllowed");
+  _registerCommandLineOpt("+LBEvacuateOnly");
   _registerCommandLineOpt("+LBDump");
   _registerCommandLineOpt("+LBDumpSteps");
   _registerCommandLineOpt("+LBDumpFile");
@@ -492,6 +595,9 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBSimProcs");
   _registerCommandLineOpt("+LBShowDecisions");
   _registerCommandLineOpt("+LBSyncResume");
+  _registerCommandLineOpt("+LBAsync");
+  _registerCommandLineOpt("+LBPeerDecision");
+  _registerCommandLineOpt("+LBScatterThreshold");
   _registerCommandLineOpt("+LBDebug");
   _registerCommandLineOpt("+LBPrintSummary");
   _registerCommandLineOpt("+LBNoBackground");
@@ -502,7 +608,13 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBOff");
   _registerCommandLineOpt("+LBCommOn");
   _registerCommandLineOpt("+LBCommOff");
+  _registerCommandLineOpt("+LBDiffusionGpuDim");
+  _registerCommandLineOpt("+LBDiffusionHostDim");
+  _registerCommandLineOpt("+LBLoadVectorAbove");
+  _registerCommandLineOpt("+LBCostConfig");
   _registerCommandLineOpt("+MetaLB");
+  _registerCommandLineOpt("+MetaLBGpuTrigger");
+  _registerCommandLineOpt("+MetaLBGpuTolerance");
   _registerCommandLineOpt("+LBAlpha");
   _registerCommandLineOpt("+LBBeta");
 }
@@ -541,7 +653,7 @@ void LBManager::setTimer()
 void LBManager::init(void)
 {
   mystep = 0;
-  new_ld_balancer = 0;
+  decided_avail.assign(CkNumPes(), 1);
   chare_count = 0;
   metabalancer = nullptr;
   lbdb_obj = new LBDatabase();
@@ -556,6 +668,11 @@ void LBManager::init(void)
   CkpvAccess(lbmanagerInited) = true;
 #if CMK_LBDB_ON
   if (manualOn) TurnManualLBOn();
+  // Move-ledger stall report; costs two loads per second while no step drains.
+  CcdCallOnConditionKeep(CcdPERIODIC_1second, (CcdCondFn)ledgerWatch, this);
+#if CMK_CUDA
+  hapiCuptiSetAsyncLB(_lb_args.lbAsync());
+#endif
 #endif
   objLoadsCollecting = false;
   // Registered through the C-level table, which exists since ConverseInit:
@@ -737,63 +854,168 @@ void LBManager::Migrated(LDObjHandle h, int waitBarrier)
   if (loadbalancers.size() > 0) loadbalancers[currentLBIndex]->Migrated(waitBarrier);
 }
 
-LBManager::LastLBInfo::LastLBInfo() { expectedLoad = _expectedLoad; }
+void LBManager::OrderedMoveDropped(int toPe, int waitBarrier, int lbIndex)
+{
+  // To the balancer that ordered the move, not the current one.
+  if (lbIndex >= 0 && lbIndex < (int)loadbalancers.size() && loadbalancers[lbIndex])
+    loadbalancers[lbIndex]->MoveDropped(toPe, waitBarrier);
+}
+
+// ---- Move ledger (see LBManager.h for the contract) --------------------------
+
+void LBManager::ledgerOpen(int step)
+{
+  if (ledgerActive)
+    CkAbort("[%d] LBManager: move ledger for step %d opened while step %d is "
+            "still draining (%zu moves outstanding): overlapping balancer steps\n",
+            CkMyPe(), step, ledgerStep, ledgerEntries.size());
+  ledgerEntries.clear();
+  ledgerRecording = true;
+  ledgerActive = true;
+  ledgerClosed = false;
+  ledgerStep = step;
+  ledgerOpenTime = ledgerLastWarn = CkWallTimer();
+  ledgerDoneFn = nullptr;
+}
+
+int LBManager::ledgerRecord(int locMgr, CmiUInt8 id, int toPe)
+{
+  if (!ledgerRecording) return -1;
+  // A second decision for the same element in one step is still one move:
+  // keep one entry.
+  ledgerEntries[std::make_pair(locMgr, id)] = toPe;
+  return ledgerStep;
+}
+
+void LBManager::ledgerClose(std::function<void()> done)
+{
+  if (!ledgerActive)
+  {
+    // Never opened: nothing to wait for.
+    done();
+    return;
+  }
+  ledgerRecording = false;
+  ledgerClosed = true;
+  ledgerDoneFn = std::move(done);
+  maybeFireLedger();
+}
+
+void LBManager::ledgerRetire(int locMgr, CmiUInt8 id, int step)
+{
+  auto it = ledgerEntries.find(std::make_pair(locMgr, id));
+  if (!ledgerActive || it == ledgerEntries.end() || step != ledgerStep)
+    CkAbort("[%d] LBManager: move-ledger ack for element %llu (location manager %d) "
+            "of step %d matches nothing here (ledger %s, step %d, %zu outstanding): "
+            "a duplicate registration ack or a straggler from another step\n",
+            CkMyPe(), (unsigned long long)id, locMgr, step,
+            ledgerActive ? "active" : "inactive", ledgerStep, ledgerEntries.size());
+  ledgerEntries.erase(it);
+  maybeFireLedger();
+}
+
+void LBManager::ledgerRetireLocal(int locMgr, CmiUInt8 id, const char* why)
+{
+  auto it = ledgerEntries.find(std::make_pair(locMgr, id));
+  if (it == ledgerEntries.end()) return;
+  if (_lb_args.debug())
+    CkPrintf("[%d] LBManager: retiring the move of element %llu here (%s); no "
+             "destination will ack it\n",
+             CkMyPe(), (unsigned long long)id, why);
+  ledgerEntries.erase(it);
+  maybeFireLedger();
+}
+
+void LBManager::maybeFireLedger()
+{
+  if (!ledgerActive || !ledgerClosed || !ledgerEntries.empty()) return;
+  ledgerActive = false;
+  ledgerClosed = false;
+  std::function<void()> fn;
+  fn.swap(ledgerDoneFn);
+  if (fn) fn();
+}
+
+// Once a second: a ledger that stays non-empty is a step that cannot resume,
+// and it can name the moves holding it. Reported every ten seconds.
+void LBManager::ledgerWatch(void* arg)
+{
+  LBManager* mgr = (LBManager*)arg;
+  if (!mgr->ledgerActive || mgr->ledgerEntries.empty() || quietModeRequested) return;
+  // A slow step is not a stuck one: without +LBDebug the report waits two
+  // minutes, then repeats every minute while the ledger does not drain.
+  const double now = CkWallTimer();
+  const double first = _lb_args.debug() ? 10.0 : 120.0;
+  const double every = _lb_args.debug() ? 10.0 : 60.0;
+  if (now - mgr->ledgerOpenTime < first) return;
+  if (mgr->ledgerLastWarn > mgr->ledgerOpenTime && now - mgr->ledgerLastWarn < every) return;
+  mgr->ledgerLastWarn = now;
+  CkPrintf("[%d] LBManager: step %d has %zu move(s) outstanding after %.0f s%s:\n",
+           CkMyPe(), mgr->ledgerStep, mgr->ledgerEntries.size(),
+           now - mgr->ledgerOpenTime,
+           mgr->ledgerClosed ? "" : " (decision loop still open)");
+  int shown = 0;
+  for (const auto& kv : mgr->ledgerEntries)
+  {
+    if (++shown > 8)
+    {
+      CkPrintf("[%d]   ... and %zu more\n", CkMyPe(), mgr->ledgerEntries.size() - 8);
+      break;
+    }
+    CkPrintf("[%d]   element %llu (location manager %d) -> PE %d\n", CkMyPe(),
+             (unsigned long long)kv.first.second, kv.first.first, kv.second);
+  }
+  fflush(stdout);
+}
+
 
 void LBManager::get_avail_vector(char* bitmap) const
 {
   CmiAssert(bitmap);
-  const int num_proc = CkNumPes();
-  CmiAssert(num_proc <= avail_vector.size());
-  std::copy(avail_vector.begin(), avail_vector.begin() + num_proc, bitmap);
+  CmiLock(avail_vector_lock);
+  std::copy(avail_vector.begin(), avail_vector.begin() + CkNumPes(), bitmap);
+  CmiUnlock(avail_vector_lock);
 }
 
-// new_ld == -1(default) : calcualte a new ld
-//           -2 : ignore new ld
-//           >=0: given a new ld
-void LBManager::set_avail_vector(const char* bitmap, int new_ld)
+void LBManager::get_avail_vector(std::vector<char>& bitmap) const
 {
-  int assigned = 0;
-  const int num_proc = CkNumPes();
-  if (new_ld == -2)
-    assigned = 1;
-  else if (new_ld >= 0)
-  {
-    CmiAssert(new_ld < num_proc);
-    new_ld_balancer = new_ld;
-    assigned = 1;
-  }
-  CmiAssert(bitmap);
-  CmiAssert(num_proc <= avail_vector.size());
-  for (int count = 0; count < num_proc; count++)
-  {
-    avail_vector[count] = bitmap[count];
-    if ((bitmap[count] == 1) && !assigned)
-    {
-      new_ld_balancer = count;
-      assigned = 1;
-    }
-  }
+  CmiLock(avail_vector_lock);
+  bitmap = avail_vector;
+  CmiUnlock(avail_vector_lock);
 }
-void LBManager::set_avail_vector(const std::vector<char> & bitmap, int new_ld)
+
+void LBManager::set_avail_vector(const char* bitmap)
 {
-  int assigned = 0;
+  CmiAssert(bitmap);
   const int num_proc = CkNumPes();
-  if (new_ld == -2)
-    assigned = 1;
-  else if (new_ld >= 0)
+  if (CkMyPe() != 0) CkAbort("set_avail_vector must be called on PE 0, not on PE %d\n", CkMyPe());
+  if (std::count(bitmap, bitmap + num_proc, 0) == num_proc)
+    CkAbort("set_avail_vector: at least one PE must be available\n");
+  CmiLock(avail_vector_lock);
+  std::copy(bitmap, bitmap + num_proc, avail_vector.begin());
+  CmiUnlock(avail_vector_lock);
+}
+
+void LBManager::set_avail_vector(const std::vector<char>& bitmap)
+{
+  const int num_proc = CkNumPes();
+  if ((int)bitmap.size() < num_proc)
+    CkAbort("set_avail_vector: the vector has %d entries, fewer than the %d PEs\n",
+            (int)bitmap.size(), num_proc);
+  set_avail_vector(bitmap.data());
+}
+
+// Outside PE 0's process the process's vector follows the decisions.
+void LBManager::setDecidedAvail(const char* bitmap)
+{
+  const int num_proc = CkNumPes();
+  if (std::equal(bitmap, bitmap + num_proc, decided_avail.begin())) return;
+  std::copy(bitmap, bitmap + num_proc, decided_avail.begin());
+  if (CkMyNode() != CkNodeOf(0))
   {
-    CmiAssert(new_ld < num_proc);
-    new_ld_balancer = new_ld;
-    assigned = 1;
-  }
-  avail_vector = bitmap;
-  for (int count = 0; count < num_proc; count++)
-  {
-    if (bitmap[count] == 1 && !assigned)
-    {
-      new_ld_balancer = count;
-      assigned = 1;
-    }
+    CmiLock(avail_vector_lock);
+    std::copy(bitmap, bitmap + num_proc, avail_vector.begin());
+    CmiUnlock(avail_vector_lock);
   }
 }
 
@@ -824,6 +1046,42 @@ void LBManager::addLoadbalancer(BaseLB* lb, int seq)
   loadbalancers[seq] = lb;
 }
 
+// Asynchronous balancing requested by the application (CkLBSetAsync). What
+// +LBAsync implies at startup is derived here the same way. _lb_args is shared
+// by every PE of the process, so one branch per process would do, but every
+// branch runs it so the order of arrival does not matter.
+static void lbApplyAsync(bool on)
+{
+  if (_lb_args.asyncFromFlag()) return;  // the command line already decided
+  _lb_args.lbAsync() = on;
+  if (on)
+  {
+    _lb_args.syncResume() = true;
+    if (getenv("CHARM_LB_ASYNC_NO_PEER_DECISION") == NULL) _lb_args.lbPeerDecision() = true;
+  }
+#if CMK_CUDA && CMK_LBDB_ON
+  hapiCuptiSetAsyncLB(on);
+#endif
+}
+
+void LBManager::setAsyncMode(bool on) { lbApplyAsync(on); }
+
+void CkLBSetAsync(bool on)
+{
+  // This process at once (its PEs share _lb_args), every other PE by broadcast
+  // once the group exists.
+  lbApplyAsync(on);
+  if (CkMyPe() == 0)
+    CmiPrintf("CharmLB> asynchronous balancing %s by the application%s\n", on ? "on" : "off",
+              _lb_args.asyncFromFlag() ? " (ignored: +LBAsync was given)" : "");
+#if CMK_LBDB_ON
+  if (!_lbmgr.isZero())
+    CProxy_LBManager(_lbmgr).setAsyncMode(on);
+  else
+    pendingAsyncRequest = on ? 1 : 0;
+#endif
+}
+
 // switch strategy in order
 void LBManager::nextLoadbalancer(int seq)
 {
@@ -848,7 +1106,9 @@ void LBManager::nextLoadbalancer(int seq)
 // switch strategy
 void LBManager::switchLoadbalancer(int switchFrom, int switchTo)
 {
-  if (lbNames[switchTo] != "DistributedLB" && lbNames[switchTo] != "MetisLB")
+  // The CentralLB strategies are not TreeLB strategies.
+  if (lbNames[switchTo] != "DistributedLB" && lbNames[switchTo] != "MetisLB" &&
+      lbNames[switchTo] != "GreedyCentralLB" && lbNames[switchTo] != "GreedyRefineCentralLB")
   {
     json config;
     if (lbNames[switchTo] == "Hybrid")
@@ -893,32 +1153,34 @@ const char* LBManager::loadbalancer(int seq)
 void LBManager::pup(PUP::er& p)
 {
   IrrGroup::pup(p);
+  // PE 0's vector is packed on PE 0 only and restored in PE 0's process; the
+  // other processes take the last decision's. A restart on more PEs makes the
+  // new ones available.
+  std::vector<char> avail;
+  if (!p.isUnpacking() && CkMyPe() == 0) get_avail_vector(avail);
+  p | avail;
+  p | decided_avail;
   if (p.isUnpacking())
   {
-    // Since avail_vector is static, only unpack one of them for real in SMP mode, the
-    // rest to some tmp variable
-    CmiLock(avail_vector_lock);
-    if (!avail_vector_set)
+    avail.resize(std::max<size_t>(avail.size(), CkNumPes()), 1);
+    decided_avail.resize(std::max<size_t>(decided_avail.size(), CkNumPes()), 1);
+    if (CkMyPe() == 0 || CkMyNode() != CkNodeOf(0))
     {
-      avail_vector_set = true;
-      p | avail_vector;
-      // If we're restarting with more PEs, make the new ones available
-      if (avail_vector.size() < CkNumPes())
-        avail_vector.resize(CkNumPes(), 1);
+      CmiLock(avail_vector_lock);
+      avail_vector = CkMyPe() == 0 ? avail : decided_avail;
+      CmiUnlock(avail_vector_lock);
     }
-    else
-    {
-      decltype(avail_vector) tmp;
-      p | tmp;
-    }
-    CmiUnlock(avail_vector_lock);
-  }
-  else
-  {
-    p | avail_vector;
   }
   p | mystep;
   p | useBarrier;  // init() sets it from the initproc-time manualOn; restore the run's value
+  // Asynchronous balancing as the run had it, whether from +LBAsync or from
+  // CkLBSetAsync: a restart runs no main chare, so an application that chose
+  // the mode there would otherwise come back without it, and every process
+  // applies what its own branches unpack, so they all agree. +LBAsync given to
+  // the restarted run still wins (lbApplyAsync).
+  bool asyncMode = _lb_args.lbAsync();
+  p | asyncMode;
+  if (p.isUnpacking()) lbApplyAsync(asyncMode);
   if (p.isUnpacking())
   {
     if (_lb_args.metaLbOn())
@@ -972,9 +1234,25 @@ void LBManager::ResetAdaptive()
 #endif
 }
 
+bool LBManager::stepSyncBit() { return CkPersistentStepNeedsSync(); }
+
 void LBManager::ResumeClients()
 {
 #if CMK_LBDB_ON
+  // Every move this step ordered from this PE leaves before the step is handed
+  // back here. Under +LBAsync a move is posted to this PE's queue
+  // (CkLocRec::recvMigrate), and the message that drives this resume -- the
+  // end of a global reduction -- can be scheduled ahead of it: the element
+  // would then be resumed, could reopen its measurement window or join the
+  // next step, and only then move. A move taken here reaches a destination
+  // that may have resumed already; lbCheckWaitRelease hands it back there.
+  CkTakePostedLBMoves();
+  // Every balancer increments the step before it resumes its clients.
+  CkReportDroppedLBMoves(step() - 1);
+  resume_epoch++;
+  // The step's bit (setStepSyncResume). In a step resumed together no move of
+  // the step is outstanding here: the global resume waits for every arrival.
+  step_sync_resume = false;
   if (_lb_args.metaLbOn())
   {
     if (metabalancer == NULL)

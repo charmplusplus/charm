@@ -145,6 +145,19 @@ void TreeLB::configure(LBTreeBuilder& builder, json& config)
     CkPrintf("[%d] Reconfiguring TreeLB\n", CkMyPe());
   }
 
+  // Reconfiguring deletes the level logic and clears the step counters, so it is
+  // an error while this PE is in a step at any level: awaiting a decision, or
+  // holding statistics from its comm-tree children before its own are ready.
+  // Both vectors are empty before the first configuration.
+  bool in_step = false;
+  for (bool awaiting : awaitingLB) in_step = in_step || awaiting;
+  for (LevelLogic* l : comm_logic)
+    in_step = in_step || (l != nullptr && l->numStatsReceived() > 0);
+  if (in_step)
+    CkAbort("TreeLB: PE %d was reconfigured during load balancing step %d. A "
+            "configuration change must reach every PE before the step starts.\n",
+            CkMyPe(), lbmgr->step());
+
   mcast_bfactor = builder.getProperty("mcast_bfactor", mcast_bfactor, config);
   step_report_lb_times =
       builder.getProperty("report_lb_times_at_step", step_report_lb_times, config);
@@ -165,6 +178,9 @@ void TreeLB::configure(LBTreeBuilder& builder, json& config)
   load_received.resize(numLevels);
   // notify_after_transfer.resize(numLevels);
   awaitingLB.resize(numLevels);
+  commSync.assign(numLevels, 0);
+  levelSync.assign(numLevels, 0);
+  stepSync.assign(numLevels, 0);
 
   // reset all values since this may be a re-configuration
   std::fill(expected_incoming.begin(), expected_incoming.end(), 0);
@@ -248,6 +264,7 @@ void TreeLB::ProcessAtSync()
   CkAssert(numLevels > 0 && !awaitingLB[level]);
   TreeLBMessage* stats = logic[level]->getStats();
   stats->level = level;
+  stats->syncResume = LBManager::stepSyncBit();
   awaitingLB[level] = true;
   sendStatsUp((CkMessage*)stats);
 #endif
@@ -274,11 +291,14 @@ void TreeLB::sendStatsUp(CkMessage* msg)
   else
   {
     LevelLogic* logic = comm_logic[level];
+    commSync[level] |= stats->syncResume;
     logic->depositStats(stats);
     if (logic->numStatsReceived() == comm_children[level].size() + 1)
     {
       TreeLBMessage* newMsg = logic->mergeStats();
       newMsg->level = level;
+      newMsg->syncResume = commSync[level];
+      commSync[level] = 0;
       thisProxy[comm_parent_pe].sendStatsUp((CkMessage*)newMsg);
     }
   }
@@ -289,6 +309,7 @@ void TreeLB::receiveStats(TreeLBMessage* stats, int level)
   level += 1;
   awaitingLB[level] = true;
   LevelLogic* l = logic[level];
+  levelSync[level] |= stats->syncResume;
   l->depositStats(stats);
   size_t expected_msgs = comm_children[level - 1].size();
   if (logic[level - 1] != nullptr) expected_msgs += 1;  // expect msg from myself too
@@ -298,13 +319,20 @@ void TreeLB::receiveStats(TreeLBMessage* stats, int level)
     if (level == numLevels - 1 || l->cutoff())
     {
       // cutoff can be adjusted dynamically, to prevent lb between upper-level domains.
-      // can be used, for example, to only do within-node lb on some steps
+      // can be used, for example, to only do within-node lb on some steps.
+      // Only the root has every PE's bit: a step balanced within subtrees is
+      // resumed on each PE on its own (CkPersistentBeforeMigrate aborts if it
+      // would migrate an owner that needs otherwise).
+      stepSync[level] = (level == numLevels - 1) ? levelSync[level] : 0;
+      levelSync[level] = 0;
       loadBalanceSubtree(level);
     }
     else
     {
       TreeLBMessage* newMsg = l->mergeStats();
       newMsg->level = level;
+      newMsg->syncResume = levelSync[level];
+      levelSync[level] = 0;
       sendStatsUp((CkMessage*)newMsg);
     }
   }
@@ -341,15 +369,17 @@ void TreeLB::loadBalanceSubtree(int level)
     int num_subtrees =
         tb.buildSpanningTree(idm_dests.begin(), idm_dests.end(), mcast_bfactor);
     for (int i = 0; i < num_subtrees; i++)
-      thisProxy[*tb.begin(i)].multicastIDM(idm, tb.subtreeSize(i), &(*tb.begin(i)));
+      thisProxy[*tb.begin(i)].multicastIDM(idm, tb.subtreeSize(i), &(*tb.begin(i)),
+                                           stepSync[level] != 0);
   }
 
   // send decision to next level
   decision->level = level - 1;
+  decision->syncResume = stepSync[level];
   sendDecisionDown((CkMessage*)decision);
 }
 
-void TreeLB::multicastIDM(const IDM& mig_order, int num_pes, int* _pes)
+void TreeLB::multicastIDM(const IDM& mig_order, int num_pes, int* _pes, bool syncResume)
 {
 #if DEBUG__TREE_LB_L3
   fprintf(stderr, "[%d] Received IDM\n", CkMyPe());
@@ -359,8 +389,10 @@ void TreeLB::multicastIDM(const IDM& mig_order, int num_pes, int* _pes)
   {
     int num_subtrees = tb.buildSpanningTree(_pes, _pes + num_pes, mcast_bfactor);
     for (int i = 0; i < num_subtrees; i++)
-      thisProxy[*tb.begin(i)].multicastIDM(mig_order, tb.subtreeSize(i), tb.begin(i));
+      thisProxy[*tb.begin(i)].multicastIDM(mig_order, tb.subtreeSize(i), tb.begin(i),
+                                           syncResume);
   }
+  if (syncResume) lbmgr->setStepSyncResume();
   migrateObjects(mig_order);
 }
 
@@ -368,6 +400,7 @@ void TreeLB::sendDecisionDown(CkMessage* msg)
 {
   TreeLBMessage* decision = (TreeLBMessage*)msg;
   const int level = decision->level;
+  const uint8_t sync = decision->syncResume;
   std::vector<int>& children = comm_children[level];
   if (children.empty())
   {
@@ -381,6 +414,7 @@ void TreeLB::sendDecisionDown(CkMessage* msg)
     std::vector<TreeLBMessage*> decisions =
         comm_logic[level]->splitDecision(decision, children);
     CkAssert(decisions.size() == children.size() + 1);
+    for (TreeLBMessage* d : decisions) d->syncResume = sync;
     if (logic[level] != nullptr)
     {
       receiveDecision(decisions[0], level);
@@ -407,6 +441,8 @@ void TreeLB::receiveDecision(TreeLBMessage* decision, int level)
   // values
   int& incoming = expected_incoming[level];
   int& outgoing = expected_outgoing[level];
+  stepSync[level] = decision->syncResume;
+  if (level == 0 && decision->syncResume) lbmgr->setStepSyncResume();  // before its moves
   logic[level]->processDecision(decision, incoming, outgoing);
   // fprintf(stderr, "[%d] level=%d incoming=%d outgoing=%d\n", CkMyPe(), level, incoming,
   // outgoing);
@@ -486,7 +522,13 @@ void TreeLB::recvLoadTokens(CkMessage* tokens)
 
 void TreeLB::objMovedIn(bool waitBarrier)
 {
-  if (!waitBarrier) CkAbort("TreeLB future migrates not supported\n");
+  if (!waitBarrier)
+    CkAbort("TreeLB does not support asynchronous arrivals (an element that joined "
+            "the step with AtSync(0) or AtSyncStart(0), such as an AMPI rank "
+            "migrating asynchronously); use a CentralLB balancer, given with "
+            "+balancer, such as MetisLB, RecBipartLB or GreedyRefineCentralGPULB. "
+            "GreedyLB, GreedyRefineLB, RefineLB, RandCentLB, DummyLB and RotateLB "
+            "are strategies of TreeLB\n");
 
   int level = 0;
   // Only arrivals this balancer ordered are reported here (CkLocMgr::emigrate marks
@@ -548,7 +590,10 @@ void TreeLB::lb_done()
   // that it's done. LBManager should take care of the rest.
   // not sure why this has to be called as entry method. but if not, it seems like
   // the last object to migrate in is not resumed
-  if (barrier_after_lb)
+  // syncResume read now, not at construction: CkLBSetAsync can turn it on
+  // (with +LBAsync) after the balancer exists.
+  const bool sync = lbmgr->takeSyncResume();
+  if (barrier_after_lb || sync)
   {
     contribute(CkCallback(CkReductionTarget(TreeLB, resumeClients), thisProxy));
   }

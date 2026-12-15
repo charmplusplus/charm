@@ -5,6 +5,9 @@ DIRS = \
   lb_userdata_test \
   migrate_then_atsync \
   lbsweep \
+  async_arrival \
+  ckpt_async \
+  memcontract \
 
 TESTDIRS = $(DIRS)
 

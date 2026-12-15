@@ -47,6 +47,7 @@ If we haven't gotten a contribution from all living contributors, node zero
 waits for the migrant contributions to straggle in.
 
 */
+#include <algorithm>
 #include <limits>
 
 #include "charm++.h"
@@ -173,6 +174,80 @@ the reduced message up the reduction tree to node zero, where
 they're passed to the user's client function.
 */
 
+CkpvDeclare(CkReductionCounts, _ckReductionCounts);
+
+namespace {
+// A message from one reduction manager to another (CkReductionCounts).
+inline void countSent() { CkpvAccess(_ckReductionCounts).sent++; }
+inline void countHandled() { CkpvAccess(_ckReductionCounts).handled++; }
+
+// Test hook (+ckreduction_test_delay_one): one partial result kept back from
+// its parent after it was counted as sent. See doc/internals/rescale.md.
+bool testDelayAllowed = false;
+}  // namespace
+CkpvStaticDeclare(int, testDelayState);  // 0 idle, 1 armed, 2 holding
+CkpvStaticDeclare(CkReductionMsg *, testDelayMsg);
+CkpvStaticDeclare(CProxyElement_CkReductionMgr, testDelayTo);
+
+void CkReductionTestInit(char **argv)
+{
+  testDelayAllowed = testDelayAllowed ||
+      CmiGetArgFlagDesc(argv, "+ckreduction_test_delay_one", "Testing: CkReductionTestDelayNextUp may keep back one message");
+  CkpvInitialize(int, testDelayState);
+  CkpvAccess(testDelayState) = 0;
+  CkpvInitialize(CkReductionMsg *, testDelayMsg);
+  CkpvInitialize(CProxyElement_CkReductionMgr, testDelayTo);
+}
+
+void CkReductionTestDelayNextUp()
+{
+  if (!testDelayAllowed || CkpvAccess(testDelayState) != 0)
+    CkAbort("CkReductionTestDelayNextUp: a test hook; run with +ckreduction_test_delay_one, once at a time\n");
+  CkpvAccess(testDelayState) = 1;
+}
+
+void CkReductionTestReleaseDelayed()
+{
+  if (CkpvAccess(testDelayState) != 2) CkAbort("CkReductionTestReleaseDelayed: no message is kept back\n");
+  CkpvAccess(testDelayState) = 0;
+  CkpvAccess(testDelayTo).RecvMsg(CkpvAccess(testDelayMsg));
+}
+
+long CkReductionOpenRounds()
+{
+  long open = 0;
+  const GroupIDTable &groups = *CkpvAccess(_groupIDTable);
+  for (const CkGroupID &gid : groups) {
+    IrrGroup *obj = CkpvAccess(_groupTable)->find(gid).getObj();
+    CkReductionMgr *mgr = obj != nullptr && obj->isReductionMgr() ? dynamic_cast<CkReductionMgr *>(obj) : nullptr;
+    if (mgr != nullptr && mgr->roundOpen()) open++;
+  }
+  const GroupIDTable &nodeGroups = CksvAccess(_nodeGroupIDTable);
+  for (const CkGroupID &gid : nodeGroups) {
+    CkNodeReductionMgr *mgr = dynamic_cast<CkNodeReductionMgr *>(CksvAccess(_nodeGroupTable)->find(gid).getObj());
+    if (mgr != nullptr && mgr->roundOpen()) open++;
+  }
+  return open;
+}
+
+bool CkReductionMgr::roundOpen()
+{
+  return inProgress || msgs.length() > 0 || futureMsgs.length() > 0 || futureRemoteMsgs.length() > 0 ||
+         barrier_nContrib > 0 || barrier_nRemote > 0;
+}
+
+void CkReductionNoteDropped(int ep)
+{
+  if (ep == CkIndex_CkReductionMgr::idx_RecvMsg_CkReductionMsg() ||
+      ep == CkIndex_CkReductionMgr::idx_ReductionStarting_CkReductionNumberMsg() ||
+      ep == CkIndex_CkReductionMgr::idx_LateMigrantMsg_CkReductionMsg() ||
+      ep == CkIndex_CkReductionMgr::idx_MigrantDied_CkReductionNumberMsg() ||
+      ep == CkIndex_CkReductionMgr::idx_Barrier_RecvMsg_CkReductionMsg() ||
+      ep == CkIndex_CkReductionMgr::idx_AddToInactiveList_CkReductionInactiveMsg() ||
+      ep == CkIndex_CkNodeReductionMgr::idx_RecvMsg_CkReductionMsg())
+    countHandled();
+}
+
 CkReductionMgr::CkReductionMgr()
   :
   thisProxy(thisgroup),
@@ -275,6 +350,10 @@ void CkReductionMgr::doneCreatingContributors(void)
   checkIsActive();
   if (startRequested) startReduction(redNo,CkMyPe());
   finishReduction();
+  // Migrations while creating skip this check (see below), so they can leave
+  // the PE owing the current round nothing with no local contribution to
+  // start it; nothing else would complete the round here.
+  maybeCompleteObligationFreeRound();
 }
 
 //A new contributor will be created
@@ -301,6 +380,9 @@ void CkReductionMgr::contributorCreated(contributorInfo *ci)
   for (int r=redNo;r<ci->redNo;r++)
     adj(r).lcount--;//He won't be contributing to r here
   checkIsActive();
+  // Stamped on the inserting PE: an element stamped for a later round can
+  // leave this PE owing the current round nothing, as an arrival does.
+  maybeCompleteObligationFreeRound();
 }
 
 /*Don't expect any more contributions from this one.
@@ -327,7 +409,10 @@ void CkReductionMgr::contributorDied(contributorInfo *ci)
   // contribution, which will never come.
     DEBR((AA "Dying guy %p must have been migrating-- he's at #%d!\n" AB,ci,ci->redNo));
     for (int r=ci->redNo;r<redNo;r++)
+    {
+      countSent();
       thisProxy[0].MigrantDied(new CkReductionNumberMsg(r));
+    }
   }
 
   //Add to the global count for all his future messages (wherever they are)
@@ -348,8 +433,9 @@ void CkReductionMgr::contributorDied(contributorInfo *ci)
   maybeCompleteObligationFreeRound();  // same hole as migration (see below)
 }
 
-/* Anytime migration can leave this PE POPULATED BUT OBLIGATION-FREE for
-the current reduction: every local element that owed redNo migrated away
+/* Migration, or the creation of an element stamped ahead of this PE's
+round (stamping runs on the inserting PE), can leave this PE POPULATED BUT
+OBLIGATION-FREE for the current reduction. For migration: every local element that owed redNo migrated away
 before contributing, while every arrival already contributed to redNo
 elsewhere (each such arrival decrements adj(redNo).lcount, balancing its
 lcount++). Such a PE never starts the reduction on its own -- it gets no
@@ -359,7 +445,9 @@ sendReductionStartingToKids pokes only kids on the inactiveList, which
 this PE never joined because lcount never reached 0. The subtree then
 never reports and the whole reduction hangs (issue #3939). When a
 migration event makes the current round's local requirement already
-satisfied, eagerly start and finish it (shipping the empty result up);
+satisfied, or when creation ends (doneCreatingContributors) or an element
+is created (contributorCreated) in that state, eagerly start and finish it
+(shipping the empty result up);
 a migrant that later owes this round contributes through the existing
 LateMigrantMsg path. lcount>0 keeps the barren case on the established
 inactive-list path. */
@@ -367,7 +455,7 @@ void CkReductionMgr::maybeCompleteObligationFreeRound()
 {
   if (!inProgress && !creating && lcount > 0 &&
       nContrib >= lcount + adj(redNo).lcount) {
-    DEBR((AA "Migration left this PE obligation-free for #%d; completing it eagerly\n" AB,redNo));
+    DEBR((AA "This PE is obligation-free for #%d (migration or creation); completing it eagerly\n" AB,redNo));
     startReduction(redNo, CkMyPe());
     finishReduction();
   }
@@ -457,6 +545,7 @@ void CkReductionMgr::checkAndAddToInactiveList(int id, int red_no) {
   // the time to call ReductionStarting is past so explicitly invoke
   // ReductionStarting on the kid
   if (inProgress && redNo == red_no) {
+    countSent();
     thisProxy[id].ReductionStarting(new CkReductionNumberMsg(red_no));
   }
 
@@ -465,7 +554,10 @@ void CkReductionMgr::checkAndAddToInactiveList(int id, int red_no) {
   if (it == inactiveList.end()) {
     inactiveList.emplace(id, red_no);
   } else {
-    it->second = red_no;
+    // A kid's informs carry its own redNo, which only grows, but they can be
+    // handled out of order; keeping the larger one stops an older inform from
+    // lowering the entry so that an older real contribution erases it.
+    it->second = std::max(it->second, red_no);
   }
   // If the red_no is redNo, then check whether this makes this PE inactive
   if (redNo == red_no) {
@@ -494,6 +586,7 @@ void CkReductionMgr::checkAndRemoveFromInactiveList(int id, int red_no) {
 void CkReductionMgr::informParentInactive() {
   if (hasParent()) {
     DEBR((AA "Inform parent to add to inactivelist red_no %d\n" AB, redNo));
+    countSent();
     thisProxy[treeParent()].AddToInactiveList(
       new CkReductionInactiveMsg(CkMyPe(), redNo));
   }
@@ -508,6 +601,7 @@ void CkReductionMgr::sendReductionStartingToKids(int red_no) {
   for (int k=0;k<treeKids();k++)
   {
     DEBR((AA "Asking child PE %d to start #%d\n" AB,kids[k],redNo));
+    countSent();
     thisProxy[kids[k]].ReductionStarting(new CkReductionNumberMsg(redNo));
   }
 #else
@@ -516,6 +610,7 @@ void CkReductionMgr::sendReductionStartingToKids(int red_no) {
     if (it->second <= red_no) {
       DEBR((AA "Parent sending reductionstarting to inactive kid %d\n" AB,
         it->first));
+      countSent();
       thisProxy[it->first].ReductionStarting(new CkReductionNumberMsg(red_no));
     }
   }
@@ -532,6 +627,7 @@ void CkReductionMgr::ReductionStarting(CkReductionNumberMsg *m)
 	//delete m;
 	//return;
  }
+ countHandled();
  DEBR((AA " Group ReductionStarting called for redNo %d\n" AB,m->num));
  int srcPE = (UsrToEnv(m))->getSrcPe();
   if (isPresent(m->num) && !inProgress)
@@ -557,12 +653,14 @@ void CkReductionMgr::ReductionStarting(CkReductionNumberMsg *m)
 // of migrants that missed the main reduction.
 void CkReductionMgr::LateMigrantMsg(CkReductionMsg *m)
 {
+  countHandled();
   addContribution(m);
 }
 
 //A late migrating contributor will never contribute to this reduction
 void CkReductionMgr::MigrantDied(CkReductionNumberMsg *m)
 {
+  countHandled();
   if (CkMyPe() != 0 || m->num < completedRedNo) CkAbort("Late MigrantDied message recv'd!\n");
   DEBR((AA "Migrant died before contributing to #%d\n" AB,m->num));
  // CkPrintf("[%d,%d]Migrant Died called\n",CkMyNode(),CkMyPe());	 		  
@@ -609,6 +707,7 @@ void CkReductionMgr::addContribution(CkReductionMsg *m)
     DEBR((AA "Migrant gives late contribution for #%d!\n" AB,m->redNo));
    	// if (!hasParent()) //Root moved on too soon-- should never happen
    	//   CkAbort("Late reduction contribution received at root!\n");
+    countSent();
     thisProxy[0].LateMigrantMsg(m);
   }
   else if (isFuture(m->redNo)) {//An early contribution-- add to future Q
@@ -677,7 +776,13 @@ void CkReductionMgr::finishReduction(void)
     DEBR((AA "Passing reduced data up to parent node %d.\n" AB,treeParent()));
     DEBR((AA "Message gcount is %d+%d+%d.\n" AB,result->gcount,gcount,adj(redNo).gcount));
     result->gcount+=gcount+adj(redNo).gcount;
-    thisProxy[treeParent()].RecvMsg(result);
+    countSent();
+    if (CkpvAccess(testDelayState) == 1) {
+      CkpvAccess(testDelayState) = 2;
+      CkpvAccess(testDelayMsg) = result;
+      CkpvAccess(testDelayTo) = thisProxy[treeParent()];
+    } else
+      thisProxy[treeParent()].RecvMsg(result);
   }
   else 
   {//We are root-- pass data to client
@@ -735,7 +840,7 @@ void CkReductionMgr::finishReduction(void)
   {
     CkReductionMsg *m=futureRemoteMsgs.deq();
     if (m!=NULL) {
-      RecvMsg(m);//<- if *still* early, puts it back in the queue
+      recvRemote(m);//<- if *still* early, puts it back in the queue
     }
   }
 
@@ -751,7 +856,13 @@ void CkReductionMgr::finishReduction(void)
 }
 
 //Sent up the reduction tree with reduced data
-  void CkReductionMgr::RecvMsg(CkReductionMsg *m)
+void CkReductionMgr::RecvMsg(CkReductionMsg *m)
+{
+  countHandled();
+  recvRemote(m);
+}
+
+void CkReductionMgr::recvRemote(CkReductionMsg *m)
 {
   if (isPresent(m->redNo)) { //Is a regular, in-order reduction message
     DEBR((AA "Recv'd remote contribution %d for #%d\n" AB,nRemote,m->redNo));
@@ -773,6 +884,7 @@ void CkReductionMgr::finishReduction(void)
 }
 
 void CkReductionMgr::AddToInactiveList(CkReductionInactiveMsg *m) {
+  countHandled();
   int id = m->id;
   int last_redno = m->redno;
   delete m;
@@ -1121,6 +1233,7 @@ void CkReductionMgr::finishBarrier(void)
        {
                DEBR(("[%d]send to parent:%d\n",CkMyPe(),treeParent()));
                result->gcount+=gcount;
+               countSent();
                thisProxy[treeParent()].Barrier_RecvMsg(result);
        }
        else{
@@ -1144,6 +1257,7 @@ void CkReductionMgr::finishBarrier(void)
 
 void CkReductionMgr::Barrier_RecvMsg(CkReductionMsg *m)
 {
+       countHandled();
        barrier_nRemote++;
        barrier_gCount+=m->gcount;
        barrier_nSource+=m->nSources();
@@ -1932,6 +2046,12 @@ CkNodeReductionMgr::~CkNodeReductionMgr()
   CmiDestroyLock(lockEverything);
 }
 
+bool CkNodeReductionMgr::roundOpen()
+{
+  return inProgress || msgs.length() > 0 || futureMsgs.length() > 0 || futureRemoteMsgs.length() > 0 ||
+         futureLateMigrantMsgs.length() > 0;
+}
+
 void CkNodeReductionMgr::flushStates()
 {
  if(CkMyRank() == 0){
@@ -2034,6 +2154,7 @@ void CkNodeReductionMgr::RecvMsg(CkReductionMsg *m)
 #endif	
 #endif
    interrupt = true;
+   countHandled();
    CmiLock(lockEverything);   
    DEBR(("[%d,%d] Recv'd REMOTE contribution for %d at %.6f[[[\n",CkMyNode(),CkMyPe(),m->redNo,CkWallTimer()));
    doRecvMsg(m);
@@ -2163,6 +2284,7 @@ void CkNodeReductionMgr::finishReduction(void)
     	DEBR((AA "Passing reduced data up to parent node %d. \n" AB,treeParent()));
     	DEBR(("[%d,%d] Passing data up to parentNode %d at %.6f for redNo %d with ncontrib %d\n",CkMyNode(),CkMyPe(),treeParent(),CkWallTimer(),redNo,nContrib));
 
+	    countSent();
 	    thisProxy[treeParent()].RecvMsg(result);
 	}
 

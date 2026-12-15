@@ -4,6 +4,38 @@
 class CkArray;//Array manager
 class CkLocMgr;//Location manager
 class CkMigratable;//Migratable object
+struct CkPersistentObj;//ckpersistent-impl.h
+class LBManager;
+
+// A held arrival taken from its location record (CkLocRec::takeHeldArrival):
+// what the balancer and the move ledger are told once the persistent family's
+// acknowledgements have come, whether or not the element or its location
+// record still exists then.
+struct CkHeldArrival {
+  LBManager *lbmgr = nullptr;
+  int locMgr = -1;  // the location manager's group, for the ledger
+  CmiUInt8 id = 0;
+  int ledgerSrcPe = -1, ledgerStep = -1;
+  int waiting = 0;  // records still waiting for acknowledgements (ckpersistent.C)
+  void report();
+};
+
+// The users of migration holds (CkLocRec::noteMigrationHold), named by the
+// warning about a migration that waits for them too long.
+enum class CkMigrationHoldKind : unsigned char {
+  DeviceChannel = 1,  // ckdevicechannel.C: puts, reads and closings in flight
+  RegionWork = 2,     // ckpersistent.C: region and counter work at a step
+  PostTransfer = 4,   // ckrdma.C: a zero-copy post message's transfer
+};
+// This PE's records with migration holds, read by the rescale point.
+long CkMigrationHeldRecords();
+// This PE's reports of migrations held too long, in a line of their own or
+// in the summary line (tests).
+long CkMigrationHoldWarnings();
+// ckrdma.C: the entry methods of the zero-copy post transfers that hold rec,
+// as "Elem::recv, ..." in b; returns how many.
+int CkPostHoldEntries(const CkLocRec *rec, char *b, size_t n);
+void CkMigrationHoldInit(char **argv);
 
 /**
  * A CkLocRec is our local representation of an array element.
@@ -38,19 +70,44 @@ public:
   void destroy(void); //User called destructor
   ~CkLocRec();
 
-#if CMK_CUDA || CMK_HIP
-  // Device-channel work that keeps this element in place (ckdevicechannel.C):
-  // its puts whose sources the runtime has not finished reading, reads into
-  // its receive buffers, and closings of its channels that their senders have
-  // not acknowledged. CkLocMgr::emigrate defers a move while it is nonzero
-  // (pendingMigrateTo) and the move is driven again when it returns to zero.
-  int outstandingChannelWork = 0;
+  // The element's regions, counters and targets (ckpersistent.C), or null.
+  CkPersistentObj *persistent = nullptr;
+
+  // Migration holds: work that keeps this element in place, such as a
+  // CkChannel's puts whose sources the runtime has not finished reading,
+  // reads into its receive buffers, and closings of its channels that their
+  // senders have not acknowledged (ckdevicechannel.C). CkLocMgr::emigrate
+  // defers a migration while migrationHolds is nonzero (pendingMigrateTo),
+  // and the migration is driven again when it returns to zero.
+  int migrationHolds = 0;
+  unsigned char holdKinds = 0;  // CkMigrationHoldKind bits raised since migrationHolds last rose from 0
   int pendingMigrateTo = -1;
-  void noteChannelWorkPosted() { outstandingChannelWork++; }
-  void noteChannelWorkDone();
-  // The deferred move, from the scheduler: taken now if the element may
+  bool resumePosted = false;  // the resume message is on its way (noteMigrationRelease)
+  // An arrival the balancer has not been told of yet: an owner of regions and
+  // counters whose origins have not all acknowledged their access updates
+  // (CkPersistentArrived), and the move ledger's source and step to ack then.
+  bool arrivalReportHeld = false;
+  int heldLedgerSrcPe = -1, heldLedgerStep = -1;
+  void reportHeldArrival();
+  // The held arrival, which this record no longer reports, or null.
+  CkHeldArrival *takeHeldArrival();
+  void noteMigrationHold(CkMigrationHoldKind kind);
+  void deferMigration(int toPe);  // sets pendingMigrateTo, counted for a disk checkpoint
+  void noteMigrationRelease();
+  // The deferred migration, from the scheduler: taken now if the element may
   // migrate, else left for its next safe point, as recvMigrate does.
   void resumeDeferredMigration(int toPe);
+
+#if CMK_GPU
+  // The serialized device size the load balancer last recorded for this
+  // element (setGPUPupSize): what a move of it will stage.
+  size_t lbGpuPupSize = 0;
+  // Under +gpupool, the payload block a move the balancer ordered owes the
+  // device pool until emigrate packs it: counted in the floor of owed packs
+  // of its device (pendingPackDevice), which the migration admission check
+  // keeps free.
+  size_t pendingPackBytes = 0;
+  int pendingPackDevice = 0;
 #endif
 
   /** Invoke the given entry method on this element.
@@ -95,11 +152,49 @@ public:
   void AsyncMigrate(bool use);
   bool isAsyncMigrate()   { return asyncMigrate; }
   bool isLBOrderedMigrate() { return lbOrderedMigrate; }
+  // A move recvMigrate posted to this PE's queue under +LBAsync, from the
+  // scheduler: taken now if the element may migrate, else left for its next
+  // safe point.
+  void takeDeferredMove(int toPe);
+  // Step of the balancer's move ledger this element's pending move is recorded
+  // in, or -1. Set in recvMigrate while a step is recording its moves; consumed
+  // by emigrate, which stamps the migration message so the destination knows
+  // whom to ack once the element registers there. Survives any deferral in
+  // between; never pupped (the message carries it instead).
+  int lbLedgerStep = -1;
+  // The destination of the move a balancer ordered for this element and the
+  // kind of arrival it counts it as (AtSync(0): one it does not hold its
+  // migration barrier for), from recvMigrate until emigrate takes the move.
+  // The kind is the one the element joined the ordering step with: by the time
+  // a buffered or posted move runs, the element may have joined a later step
+  // with a different waitForMigration. If the element is destroyed while the
+  // move is still to be made, the balancer is told (LBManager::OrderedMoveDropped)
+  // so that the destination stops waiting for it.
+  int lbOrderedTo = -1;
+  bool lbOrderedAsync = false;
+  int lbOrderedBy = -1;  // the ordering balancer's index in LBManager
+  // The ordered move will not be made and the element stays here: the balancer
+  // is told as for an element destroyed first.
+  void dropOrderedMove(const char* why);
+#if CMK_GPU
+  // Set by checkBufferedMigration: the move emigrate is making is a balancer's
+  // move buffered until the element's safe point, which it drops if the device
+  // has no room for its staging copy.
+  bool lbMoveAtSafePoint = false;
+#endif
+  // A move a balancer ordered, joined with waitForMigration, that is still
+  // waiting for this element's migration holds (CkLocMgr::emigrate), or for
+  // the resume message their release posted.
+  bool orderedMoveWaiting() const
+  {
+    return (pendingMigrateTo != -1 || resumePosted) && lbOrderedTo >= 0 && !lbOrderedAsync;
+  }
   void ReadyMigrate(bool ready) { readyMigrate = ready; } ///called from user
   bool isReadyMigrate()	{ return readyMigrate; }
   bool checkBufferedMigration();	// check and execute pending migration
   int   MigrateToPe();
   inline void setMeasure(bool status) { enable_measure = status; }
+  inline bool isMeasured() const { return enable_measure; }
 #else
   void AsyncMigrate(bool use){};
 #endif

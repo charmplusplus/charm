@@ -27,7 +27,10 @@ ifeq ($(GPU),hip)
   # -ffp-contract=off: the payload check in d2dtest.C is an exact double
   # comparison, so the kernel must not contract arithmetic into an FMA that
   # rounds differently from the host expression.
-  HAPI_ARCH_FLAGS = --offload-arch=$(HIP_ARCH) -ffp-contract=off
+  # -fPIC: charmc links with the system g++, which on Ubuntu and other
+  # distributions builds position-independent executables by default; hipcc's
+  # clang does not emit position-independent code unless asked.
+  HAPI_ARCH_FLAGS = --offload-arch=$(HIP_ARCH) -ffp-contract=off -fPIC
   LD_LIBS =
 else ifeq ($(GPU),cuda)
   GPU_FLAGS =
@@ -68,10 +71,24 @@ $(TARGET)CUDA.o: $(TARGET).cu
 	$(HAPICC) $(GPU_FLAGS) -o $@ $(HAPI_FLAGS) $(HAPI_ARCH_FLAGS) $(HAPICC_INC) $(CHARM_INC) $<
 
 clean:
-	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun
+	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun abort-*.out
 
 # Two PEs in one process: the same-process (MEMCPY) path only. The IPC and
 # RDMA paths need more than one process and more than one physical node
 # respectively, which a bare `make test` cannot arrange -- see README.txt.
+# $(1): the posted bytes (the source is 1024 doubles, 8192 bytes)
+LENGTH_MSG = Zero-copy device post: the post entry method changed the length parameter of RingGroup::recvSized, operation 0: posted $(1) bytes, sent 8192; set only the pointer; a device post cannot post a larger buffer
+
+# $(1): a -p mode that must exit nonzero and print $(2)
+define expect_abort
+	@./$(TARGET) +pe 2 -p $(1) > abort-$(1).out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then cat abort-$(1).out; echo "d2dtest -p $(1): expected a nonzero exit"; exit 1; \
+	elif ! grep "$(2)" abort-$(1).out > /dev/null; then cat abort-$(1).out; echo "d2dtest -p $(1): abort message missing"; exit 1; \
+	else echo "d2dtest -p $(1) passed (exit $$rc)"; fi
+endef
+
 test: all
 	./$(TARGET) +pe 2
+	./$(TARGET) +pe 2 -p equal
+	$(call expect_abort,larger,$(call LENGTH_MSG,8704))
+	$(call expect_abort,smaller,$(call LENGTH_MSG,8184))

@@ -11,11 +11,19 @@
 #include "TopoManager.h"
 #include "charm++.h"
 #include "ck.h"
-#if CMK_CUDA
+#if CMK_GPU
 // For the staged device migration payload: hapiMalloc/hapiFree hold it, and
 // CkDeviceBuffer hands it to the device zerocopy layer.
 #include "hapi.h"
 #include "ckrdmadevice.h"
+#include <atomic>
+// Staged payloads and landing blocks not yet freed, process-wide: CentralLB's
+// batch boundary waits for both (the next batch is planned on the memory they
+// hold).
+static std::atomic<int> ckStagedDeviceBlocksHeld{0};
+int ckStagedDeviceBlocks() { return ckStagedDeviceBlocksHeld.load(std::memory_order_relaxed); }
+static std::atomic<int> ckLandingDeviceBlocksHeld{0};
+int ckLandingDeviceBlocks() { return ckLandingDeviceBlocksHeld.load(std::memory_order_relaxed); }
 #endif
 #include "cksyncbarrier.h"
 #include "hilbert.h"
@@ -44,6 +52,161 @@ CpvExtern(std::vector<NcpyOperationInfo*>, newZCPupGets);  // used for ZC Pup
 #ifndef CMK_CHARE_USE_PTR
 CkpvExtern(int, currentChareIdx);
 #endif
+
+#if CMK_GPU
+#include <deque>
+
+// The admission check (+gpupool): a staged arrival is admitted at its
+// destination only if the device pool can take its receive arena and the
+// element's blocks while keeping free what the destination's process still
+// owes, on that device, for departures the balancer ordered and that pack
+// without waiting on the application -- the floor. The pool counts what it has
+// free and the free device memory it can grow into. Packs are never held. A
+// move buffered for its element's next safe point is not in the floor, since
+// the safe point may itself wait on an arrival held here; at the safe point it
+// takes its staging block before anything else, or is dropped and the element
+// stays (CkLocRec::dropOrderedMove). So a held arrival waits on its process's
+// own packs, a payload the transport has finished reading, or a free. Moves in
+// both directions between two nearly full devices can still wait on each
+// other, each device's memory held by payloads staged for the other; only the
+// timeout in admitArrivalsLoop ends that. A held arrival costs the destination
+// nothing; its payload stays in the sender's block.
+//
+// The arrival's full cost is its payload block plus the element's blocks at
+// the source, sent as the blocks that make it up (GPUMigrateData::blocks). The
+// check reserves by allocating: it takes the receive arena and every one of
+// those blocks from the pool, or holds the arrival. Byte sums are not enough
+// under a buddy allocator -- 8 MB receive arenas can split the 16 MB blocks an
+// arrival's state needs. The blocks taken are the arrival set, which the
+// element's unpack and its ckJustMigrated are served from (hapiPreallocBegin),
+// so they allocate nothing new; what they leave -- everything, for an element
+// that rebinds its buffers into the arena -- is freed after ckJustMigrated
+// (after the unpack, for an element that waits for zerocopy gets).
+//
+// Payloads, receive arenas and chare state are all blocks of one pool per
+// device. Without the floor an arrival could take the bytes a departure from
+// the same device needs to pack. The floor is kept per device, the unit the
+// admission compares it in.
+static const int kCkPoolDevices = 64;
+static std::atomic<size_t> ck_pending_pack_bytes[kCkPoolDevices];
+
+static inline bool ckAdmissionOn() { return CkDevicePoolOn(); }
+
+// What an element allocates on the device while the runtime calls it outside
+// an entry method -- ckJustMigrated, ckJustRestored, ResumeFromSync -- is the
+// element's, though no entry method of it is running to say so
+// (CkActiveLocRec): charged to it, so the admission check reserves it when the
+// element moves again.
+struct CkDeviceChargeScope
+{
+  explicit CkDeviceChargeScope(CkLocRec* rec) { hapiFootprintBegin(rec); }
+  ~CkDeviceChargeScope() { hapiFootprintEnd(); }
+};
+
+// The device this PE's pool blocks come from, as an index into the floors.
+static int ckPoolDevice()
+{
+  const int d = hapiDevPoolDevice();
+  if (d < 0 || d >= kCkPoolDevices)
+    CkAbort("PE %d: device %d is past the %d devices the migration admission check "
+            "keeps a floor for", CkMyPe(), d, kCkPoolDevices);
+  return d;
+}
+
+// What the staging copy of a move of rec can need from the device: for the
+// device size it declared or was sized at, its pool block, or the pool growth
+// that block needs when no free block fits it, or, for a block the vendor's
+// allocator takes, the whole growth units it spans (hapiDevPoolReserveBytes).
+static size_t ckStagedBytes(CkLocRec* rec) { return hapiDevPoolReserveBytes(rec->lbGpuPupSize); }
+
+static void ckClearPendingPack(CkLocRec* rec)
+{
+  if (rec->pendingPackBytes == 0) return;
+  ck_pending_pack_bytes[rec->pendingPackDevice] -= rec->pendingPackBytes;
+  rec->pendingPackBytes = 0;
+}
+
+// A move the balancer ordered owes its payload from now until emigrate packs
+// it, or the element goes without packing.
+static void ckNotePendingPack(CkLocRec* rec)
+{
+  if (!ckAdmissionOn()) return;
+  ckClearPendingPack(rec);
+  const size_t bytes = ckStagedBytes(rec);
+  if (bytes == 0) return;
+  rec->pendingPackDevice = ckPoolDevice();
+  rec->pendingPackBytes = bytes;
+  ck_pending_pack_bytes[rec->pendingPackDevice] += bytes;
+}
+
+// Whether `need` bytes of blocks, the largest `largest`, could be taken on
+// this PE's device now, by bytes: from the pool's free bytes and the device
+// memory it can grow into (hapiDevPoolReachBytes), less the floor. Earlier
+// grants are already allocated, so they are already out of both. The cheap
+// check; the grant allocates.
+static bool ckArrivalAdmissible(size_t need, size_t largest, size_t* reachOut,
+                                size_t* floorOut)
+{
+  const size_t floor = ck_pending_pack_bytes[ckPoolDevice()].load();
+  const size_t reach = hapiDevPoolReachBytes(largest);
+  *reachOut = reach;
+  *floorOut = floor;
+  return reach >= need + floor;
+}
+
+// Takes the receive arena and the element's blocks from the pool: each from
+// the segments the pool has, else by growing it. On any miss, gives
+// everything back and fails. Largest blocks first, the order a buddy
+// allocator fits best.
+static bool ckTakeArrivalSet(int size, const std::vector<CmiUInt8>& blocks,
+                             char** arenaOut, std::multimap<size_t, void*>& set)
+{
+  std::vector<std::pair<size_t, int>> want;
+  for (size_t k = 0; k + 1 < blocks.size(); k += 2)
+    want.emplace_back((size_t)blocks[k], (int)blocks[k + 1]);
+  std::sort(want.begin(), want.end(),
+            [](const std::pair<size_t, int>& a, const std::pair<size_t, int>& b) {
+              return a.first > b.first;
+            });
+  hapiFootprintBegin(nullptr);   // nobody's until the unpack takes them
+  bool ok = true;
+  for (const auto& w : want) {
+    for (int c = 0; ok && c < w.second; c++) {
+      void* p = hapiDevPoolMalloc(w.first);
+      if (p == nullptr) ok = false;
+      else set.emplace(w.first, p);
+    }
+    if (!ok) break;
+  }
+  char* arena = nullptr;
+  if (ok && size > 0) {
+    arena = (char*)hapiDevPoolMalloc((size_t)size);
+    if (arena == nullptr) ok = false;
+  }
+  hapiFootprintEnd();
+  if (!ok) {
+    for (auto& e : set) hapiDevPoolFree(e.second);
+    set.clear();
+    if (arena) hapiDevPoolFree(arena);
+    return false;
+  }
+  *arenaOut = arena;
+  return true;
+}
+#endif
+
+// The runtime's call of an element's ResumeFromSync, which the sync barrier may
+// call while the element is the running object: regions set up there belong to
+// the element, and device memory allocated there is charged to it.
+static inline void ckResumeFromSync(CkMigratable* el)
+{
+  CkPersistentScope scope(el);
+#if CMK_GPU
+  CkDeviceChargeScope charge(el->getCkLocRec());
+#endif
+  if (el->getCkLocRec() != nullptr && el->getCkLocRec()->persistent != nullptr) CkPersistentResumeFromSync(el);
+  el->ResumeFromSync();
+}
 
 #if CMK_GRID_QUEUE_AVAILABLE
 CpvExtern(void*, CkGridObject);
@@ -1560,9 +1723,28 @@ static void _CkMigratable_prefetchInit(void)
 
 CkpvDeclare(CkMigratable_initInfo, mig_initInfo);
 
+#if CMK_LBDB_ON
+// Moves CkLocRec::recvMigrate posted to this PE's queue under +LBAsync and not
+// taken yet, by the sequence number their message carries. See recvMigrate.
+struct LBPostedMove
+{
+  CkGroupID mgrGid;
+  CmiUInt8 id;
+  int toPe;
+};
+typedef std::map<CmiUInt8, LBPostedMove> LBPostedMoves;
+CkpvStaticDeclare(LBPostedMoves, lbPostedMoves);
+CkpvStaticDeclare(CmiUInt8, lbPostedMoveSeq);
+#endif
+
 void _CkMigratable_initInfoInit(void)
 {
   CkpvInitialize(CkMigratable_initInfo, mig_initInfo);
+#if CMK_LBDB_ON
+  CkpvInitialize(LBPostedMoves, lbPostedMoves);
+  CkpvInitialize(CmiUInt8, lbPostedMoveSeq);
+  CkpvAccess(lbPostedMoveSeq) = 0;
+#endif
 #if CMK_OUT_OF_CORE
   _CkMigratable_prefetchInit();
 #endif
@@ -1587,13 +1769,26 @@ void CkMigratable::commonInit(void)
   local_state = OFF;
   prev_load = 0.0;
   can_reset = false;
+  lbStepPending = false;
+  lbJoinWaited = false;
+  waitParked = false;
+  lbWaitEpoch = 0;
+  lbResumedEpoch = -1;
+  lbMeasurementClosed = false;
+  lbStepSeen = 0;
+  lbIterNo = 0;
+  lbStepBlocked = false;
+  lbStepBlockedWait = 1;
+  atsync_iteration = -1;
+  metaLBArrivalEpoch = -1;
+  metaLBAhead = false;
+  metaLBAheadStopped = false;
 
 #if CMK_LBDB_ON
-  if (_lb_args.metaLbOn())
-  {
-    atsync_iteration = myRec->getMetaBalancer()->get_iteration();
-    myRec->getMetaBalancer()->AdjustCountForNewContributor(atsync_iteration);
-  }
+  // Join whatever step this PE has already been asked for rather than trying
+  // to start it: an element created (or arriving) mid-step would otherwise
+  // reach the barrier for an epoch whose local barrier has already fired.
+  lbStepSeen = CkpvAccess(_lbStepRequested);
 #endif
 }
 
@@ -1601,7 +1796,24 @@ CkMigratable::CkMigratable(void)
 {
   DEBC((AA "In CkMigratable constructor\n" AB));
   commonInit();
+#if CMK_LBDB_ON
+  // A new element starts at its PE's sample index on the wall-time path, a
+  // count of this resume epoch, which a move carries (metaLBJoinOnUnpack). A
+  // step this PE is resuming now does not resume it (ResumeFromSyncHelper).
+  // Under the GPU trigger it joins its PE's sample stream at its first sample
+  // (sampleMetaLBLoad): joining records the index it will first contribute
+  // to, which is true only of the instant it is done.
+  if (_lb_args.metaLbOn() && !_lb_args.metaLbGpuTrigger())
+  {
+    atsync_iteration = myRec->getMetaBalancer()->get_iteration();
+    myRec->getMetaBalancer()->AdjustCountForNewContributor(atsync_iteration);
+    lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
+    myRec->getMetaBalancer()->NoteObjectArrived();
+  }
+#endif
 }
+// An arrival or a restored element: its MetaBalancer count is placed once it
+// is unpacked (metaLBJoinOnUnpack), when usesAtSync is known.
 CkMigratable::CkMigratable(CkMigrateMessage* m) : Chare(m) { commonInit(); }
 
 int CkMigratable::ckGetChareType(void) const { return thisChareType; }
@@ -1635,10 +1847,97 @@ void CkMigratable::pup(PUP::er& p)
       epoch = (*ldBarrierHandle)->epoch;
     }
     p | epoch;
+    // +LBAsync wait state. An element can be stopped in AtSyncWait() at the
+    // moment the step it is waiting on moves it, and the destination has to be
+    // able to finish that wait -- see lbCheckWaitRelease. Not checkpointed, for
+    // the same reason the barrier epoch is not: it describes a step in flight.
+    p | lbStepPending;
+    p | lbJoinWaited;
+    p | waitParked;
+    p | lbWaitEpoch;
+    p | lbResumedEpoch;
+    p | atsync_iteration;
+    p | metaLBAheadStopped;
+    p | lbMeasurementClosed;
+    p | lbStepSeen;
+    p | lbIterNo;
+    p | lbStepBlocked;
+    p | lbStepBlockedWait;
+    if (p.isUnpacking()) lbSetMeasurementClosed(lbMeasurementClosed);
   }
 
   if (p.isUnpacking())
+  {
+#if CMK_LBDB_ON
+    metaLBJoinOnUnpack(p.isMigration());
+#endif
     ckFinishConstruction(epoch);
+  }
+}
+
+#if CMK_LBDB_ON
+// Places an unpacked element in this PE's MetaBalancer sample count
+// (doc/internals/async-lb.md, "MetaBalancer: where an element starts"). An
+// AtSync element that migrated keeps the count it carried if it comes from
+// this PE's resume epoch; any other element starts at this PE's index.
+void CkMigratable::metaLBJoinOnUnpack(bool migrated)
+{
+#if CMK_OUT_OF_CORE
+  if (CkpvAccess(CkSaveRestorePrefetch)) return;
+#endif
+  if (!_lb_args.metaLbOn()) return;
+  MetaBalancer* mlb = myRec->getMetaBalancer();
+  if (_lb_args.metaLbGpuTrigger())
+  {
+    // Joins this PE's sample stream at its first sample, as a new element does.
+    atsync_iteration = -1;
+    return;
+  }
+  if (!usesAtSync || !migrated)
+  {
+    atsync_iteration = mlb->get_iteration();
+    mlb->AdjustCountForNewContributor(atsync_iteration);
+    mlb->NoteObjectArrived();
+    return;
+  }
+  const int carried = std::max(lbResumedEpoch, 0);
+  const int here = myRec->getLBMgr()->resumeEpoch();
+  metaLBArrivalEpoch = here;
+  if (carried == here)
+  {
+    mlb->AdjustCountForNewContributor(atsync_iteration);
+  }
+  else if (carried < here)
+  {
+    // Counted in a step this PE has finished: it starts this epoch's count, in
+    // this epoch, which is the epoch its next move carries.
+    atsync_iteration = -1;
+    lbResumedEpoch = here;
+  }
+  else
+  {
+    // This PE has not resumed the step the element has: credited at that
+    // resume (ResumeFromSyncHelper).
+    metaLBAhead = true;
+  }
+  mlb->NoteObjectArrived();
+}
+#endif
+
+void CkMigratable::lbSetMeasurementClosed(bool closed)
+{
+  lbMeasurementClosed = closed;
+#if CMK_LBDB_ON
+  myRec->getLBMgr()->SetObjJoinedStep(myRec->getLdHandle(), closed);
+#if CMK_CUDA
+  // PE-local: an arrival must overwrite both a missing exclusion on its new PE
+  // and a stale one on a PE it is returning to.
+  if (closed)
+    hapiCuptiObjectJoinedStep(myRec->getLdHandle());
+  else
+    hapiCuptiObjectResumed(myRec->getLdHandle());
+#endif
+#endif
 }
 
 void CkMigratable::ckDestroy(void) {}
@@ -1668,10 +1967,19 @@ CkMigratable::~CkMigratable()
       myRec->getSyncBarrier()->removeClient(ldBarrierHandle);
   }
 
-  if (_lb_args.metaLbOn())
+  // Under the GPU trigger atsync_iteration == -1 means this element never
+  // joined its PE's sample stream, so no sample is waiting on it. An element
+  // still ahead of this PE was never credited here. An in-memory rollback
+  // removes every element and then restarts the wall-time stream
+  // (MetaBalancer::flushStates): closing indices here would contribute across
+  // that flush.
+  if (_lb_args.metaLbOn() && !metaLBAhead &&
+      (!_lb_args.metaLbGpuTrigger() || atsync_iteration != -1) &&
+      (_lb_args.metaLbGpuTrigger() || !CkInRestarting()))
   {
     myRec->getMetaBalancer()->AdjustCountForDeadContributor(atsync_iteration);
   }
+  if (_lb_args.metaLbOn()) myRec->getMetaBalancer()->NoteDeparture();
 #endif
   myRec->destroy(); /* Attempt to delete myRec if it's no longer in use */
   // To detect use-after-delete
@@ -1728,7 +2036,12 @@ void CkMigratable::clearMetaLBData()
 {
   //  if (can_reset) {
   local_state = OFF;
-  atsync_iteration = -1;
+  // The GPU trigger's sample stream runs free across balancing steps: every
+  // PE completes every sample index in order. Resetting the counter here would
+  // make this element contribute again to indices its PE has already closed.
+  if (!_lb_args.metaLbGpuTrigger()) atsync_iteration = -1;
+  metaLBAhead = false;
+  metaLBAheadStopped = false;
   prev_load = 0.0;
   can_reset = false;
   //  }
@@ -1736,6 +2049,41 @@ void CkMigratable::clearMetaLBData()
 
 void CkMigratable::recvLBPeriod(void* data)
 {
+  if (_lb_args.metaLbGpuTrigger())
+  {
+    // The GPU trigger schedules on lbIterNo, not on a predicted period, so
+    // none of the state machine below applies. This is the agreed count
+    // arriving: an element stopped at the tentative floor either joins now,
+    // or is let go to keep iterating up to the count.
+    if (!lbStepBlocked) return;
+    lbStepBlocked = false;
+    const int agreed = *((int*)data);
+    if (lbIterNo >= agreed)
+    {
+      // Joined as the AtSyncStart that returned Blocked would have joined it,
+      // with the waitForMigration the application passed there.
+      if (_lb_args.lbAsync())
+      {
+        // Joining never stops an element under +LBAsync, and its AtSyncStart
+        // already returned, so it is handed back to the application here; it
+        // owes AtSyncWait to the step (AtSyncStepInFlight).
+        lbJoinStep(lbStepBlockedWait);
+        ckResumeFromSync(this);
+      }
+      else
+      {
+        // Stopped, as in AtSyncWait, so the step's resume hands it back --
+        // set before the join, which can finish the step inside the call.
+        waitParked = true;
+        lbJoinStep(lbStepBlockedWait);
+      }
+    }
+    else
+    {
+      ckResumeFromSync(this);
+    }
+    return;
+  }
   if (atsync_iteration < 0)
   {
     return;
@@ -1756,7 +2104,7 @@ void CkMigratable::recvLBPeriod(void* data)
     if (atsync_iteration < lb_period)
     {
       local_state = DECIDED;
-      ResumeFromSync();
+      ckResumeFromSync(this);
       return;
     }
     local_state = LOAD_BALANCE;
@@ -1767,10 +2115,27 @@ void CkMigratable::recvLBPeriod(void* data)
   local_state = DECIDED;
 }
 
+// MetaBalancer joins the step for every element of the PE. For an element its
+// AtSyncStart stopped (Blocked: PAUSE or LOAD_BALANCE) the join is recorded as
+// lbJoinStep records it, so that a move of this element that lands on a PE
+// which has already resumed the step hands it back there (lbCheckWaitRelease):
+// without it such an AtSync(0) arrival waits for good, and a TCharm thread
+// keeps the resume it owes. An element still running -- it arrived after this
+// PE closed the period's last index -- is only counted at the barrier; its next
+// AtSyncStart returns Blocked as before.
 void CkMigratable::metaLBCallLB()
 {
-  if (usesAtSync)
-    myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
+  if (!usesAtSync) return;
+  if (local_state == PAUSE || local_state == LOAD_BALANCE)
+  {
+    // Stopped since AtSyncStart, so the step's resume hands it back -- set
+    // before the join, which can finish the step inside the call.
+    waitParked = true;
+    lbStepPending = true;
+    lbWaitEpoch = myRec->getLBMgr()->resumeEpoch();
+    if (_lb_args.lbAsync()) lbSetMeasurementClosed(true);
+  }
+  myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
 }
 
 void CkMigratable::ckFinishConstruction(int epoch)
@@ -1791,24 +2156,29 @@ void CkMigratable::ckFinishConstruction(int epoch)
   barrierRegistered = true;
 }
 
+// The unsplit call: the two halves, back to back, so there is one way to join
+// a balancing step. Code that wants to overlap its own work with the step calls
+// the halves itself and puts that work between them; written that way it is
+// correct with or without +LBAsync, and the flag only decides whether the work
+// in between actually overlaps the step.
 void CkMigratable::AtSync(int waitForMigration)
 {
-  if (!usesAtSync)
-    CkAbort(
-        "You must set usesAtSync=true in your array element constructor to use "
-        "AtSync!\n");
-  // Only actually call AtSync when a receiver exists, otherwise skip it and
-  // directly call ResumeFromSync
-  if (!myRec->getSyncBarrier()->hasReceivers())
-  {
-    ResumeFromSync();
-    return;
-  }
-  myRec->AsyncMigrate(!waitForMigration);
-  if (waitForMigration)
-    ReadyMigrate(true);
-  ckFinishConstruction();
-  DEBL((AA "Element %s going to sync\n" AB, idx2str(thisIndexMax)));
+  // Blocked means the element is stopped and must not run -- so it must not
+  // wait either. It is handed back through ResumeFromSync, which is exactly
+  // what an unsplit caller is already waiting for.
+  if (lbStart(waitForMigration, false) == AtSyncStatus::Blocked) return;
+  AtSyncWait();
+}
+
+CkMigratable::AtSyncStatus CkMigratable::AtSyncStart(int waitForMigration)
+{
+  return lbStart(waitForMigration, true);
+}
+
+// What the load balancer needs to know about this element besides its load:
+// the user-provided load of a model-based element and its serialized size.
+void CkMigratable::recordLBSizes()
+{
   // model-based load balancing, ask user to provide cpu load
   if (usesAutoMeasure == false)
     UserSetLBLoad();
@@ -1819,7 +2189,7 @@ void CkMigratable::AtSync(int waitForMigration)
     this->virtual_pup(ps);
     if (_lb_psizer_on)
       setPupSize(ps.size());
-#if CMK_CUDA
+#if CMK_GPU
     // Device bytes are reported separately and exactly: a balancer weighing a
     // migration against free device memory needs the real figure, and pupSize
     // is an encoded approximation tuned for host state.
@@ -1828,20 +2198,27 @@ void CkMigratable::AtSync(int waitForMigration)
     if (_lb_args.metaLbOn())
       myRec->getMetaBalancer()->SetCharePupSize(ps.size());
   }
+}
 
-  if (!_lb_args.metaLbOn())
-  {
-    myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
-    return;
-  }
-
-  // When MetaBalancer is turned on
-
+// Fold this element's load since its last sample into the local MetaBalancer.
+// Once every element on this PE has done so for a sample index, the PE
+// contributes it. Nothing here is collective and nothing blocks.
+void CkMigratable::sampleMetaLBLoad()
+{
   if (atsync_iteration == -1)
   {
     can_reset = false;
     local_state = OFF;
     prev_load = 0.0;
+    if (_lb_args.metaLbGpuTrigger())
+    {
+      // Join the stream where this PE is now. AdjustCountForNewContributor
+      // credits the samples still open here, which are exactly the ones this
+      // element skips -- so they can complete without it -- and the one it
+      // is about to open is the first it owes.
+      atsync_iteration = myRec->getMetaBalancer()->get_iteration();
+      myRec->getMetaBalancer()->AdjustCountForNewContributor(atsync_iteration);
+    }
   }
 
   atsync_iteration++;
@@ -1859,8 +2236,18 @@ void CkMigratable::AtSync(int waitForMigration)
     current_load = myRec->getObjTime();
   }
 
+  // A step's ClearLoads can fall inside a sample window, restarting the object
+  // timer below the reading this element last took.
+  if (current_load < 0.0) current_load = 0.0;
+
+  // Counted in a step this PE has not resumed yet: nothing to add here.
+  if (metaLBAhead) return;
+
   if (atsync_iteration <= myRec->getMetaBalancer()->get_finished_iteration())
   {
+    // An element that migrated here in this epoch: this PE closed the index
+    // without it, and its source let it go (~CkMigratable).
+    if (metaLBArrivalEpoch == myRec->getLBMgr()->resumeEpoch()) return;
     CkPrintf("[%d:%s] Error!! Contributing to iter %d < current iter %d\n", CkMyPe(),
              idx2str(thisIndexMax), atsync_iteration,
              myRec->getMetaBalancer()->get_finished_iteration());
@@ -1871,41 +2258,342 @@ void CkMigratable::AtSync(int waitForMigration)
   {
     myRec->getMetaBalancer()->AddLoad(atsync_iteration, current_load);
   }
-
-  bool is_tentative;
-  if (atsync_iteration < myRec->getMetaBalancer()->getPredictedLBPeriod(is_tentative))
-  {
-    ResumeFromSync();
-  }
-  else if (is_tentative)
-  {
-    local_state = PAUSE;
-  }
-  else if (local_state == DECIDED)
-  {
-    DEBAD(("[%d:%s] Went to load balance iter %d\n", CkMyPe(), idx2str(thisIndexMax),
-           atsync_iteration));
-    local_state = LOAD_BALANCE;
-    can_reset = true;
-  }
-  else
-  {
-    DEBAD(("[%d:%s] Went to pause state iter %d\n", CkMyPe(), idx2str(thisIndexMax),
-           atsync_iteration));
-    local_state = PAUSE;
-  }
 }
 
-void CkMigratable::ReadyMigrate(bool ready) { myRec->ReadyMigrate(ready); }
+// Contribute this element's load to MetaBalancer without joining anything.
+// Called every few iterations: on CUDA it is the expensive half (the PE's
+// sample builds the process's GPU loads once per sample index).
+void CkMigratable::AtSyncSample()
+{
+  if (!usesAtSync)
+    CkAbort(
+        "You must set usesAtSync=true in your array element constructor to use "
+        "AtSyncSample!\n");
+  // No balancer is listening, or MetaBalancer is off and nothing consumes the
+  // sample: a no-op, so applications can call it unconditionally.
+  if (!_lb_args.metaLbOn() || !myRec->getSyncBarrier()->hasReceivers()) return;
+
+  ckFinishConstruction();
+  recordLBSizes();
+  sampleMetaLBLoad();
+}
+
+bool CkMigratable::AtSyncPending() const
+{
+  if (!usesAtSync || !myRec->getSyncBarrier()->hasReceivers()) return false;
+  // Without MetaBalancer every AtSyncStart joins a step, so one is always due.
+  if (!_lb_args.metaLbOn()) return true;
+  if (_lb_args.metaLbGpuTrigger())
+  {
+    // A step is agreed, and this element's next AtSyncStart is the one it was
+    // agreed for: a step can be requested many iterations before its count.
+    if (CkpvAccess(_lbStepRequested) <= lbStepSeen) return false;
+    const int agreed = CkpvAccess(_lbStepPeriod);
+    // While the count is being agreed, the next AtSyncStart stops at the
+    // tentative floor (Blocked), and from there the element can be joined to
+    // the step without returning to the application: it has to be ready then.
+    if (agreed == 0) return lbIterNo + 1 >= CkpvAccess(_lbStepTentative);
+    return lbIterNo + 1 >= agreed;
+  }
+  // Ahead of this PE, an element stops only at the ring's last index (lbStart).
+  if (metaLBAhead) return atsync_iteration + 1 >= MetaBalancer::SampleRingSize() - 1;
+  bool is_tentative;
+  return atsync_iteration + 1 >=
+         myRec->getMetaBalancer()->getPredictedLBPeriod(is_tentative);
+}
+
+// Join a load balancing step if one is due: AtSyncStart (split) and the first
+// half of AtSync. See the header for the contract.
+//
+// Nothing resumes the element from this half, in either mode: AtSyncWait() is
+// the single point a joined step is handed back, and it resumes inline when
+// there was no step to wait for. That is what lets one code path serve both.
+CkMigratable::AtSyncStatus CkMigratable::lbStart(int waitForMigration, bool split)
+{
+  if (!usesAtSync)
+    CkAbort(
+        "You must set usesAtSync=true in your array element constructor to use "
+        "AtSync!\n");
+  // No balancer is listening; AtSyncWait() resumes the element inline.
+  if (!myRec->getSyncBarrier()->hasReceivers()) return AtSyncStatus::Continue;
+
+  // One step at a time, per element, under the split barrier. Joining again
+  // would pass the barrier twice for one element and could fire the next
+  // step's barrier before this step's migrations had even been released.
+  //
+  // The unsplit AtSync keeps its old meaning: an element still receives
+  // messages while it waits, and one that calls AtSync again before the step's
+  // resume joins the next step, the barrier counting each call. The step that
+  // is in flight resumes it through its stop in AtSyncWait, and the next one
+  // through ResumeFromSyncHelper's resume of an element that did not stop --
+  // once per step, as before.
+  if (lbStepPending && split)
+    CkAbort(
+        "AtSyncStart() called while the load balancing step this element started "
+        "is still in flight. Every AtSyncStart() must be followed by an "
+        "AtSyncWait() before the next one.\n");
+
+  if (_lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger())
+  {
+    // The application calls this on a fixed cadence, so this counter is the
+    // clock every element agrees on. It advances on every call, including the
+    // calls with no step to join, or the counts drift apart.
+    ++lbIterNo;
+    myRec->getMetaBalancer()->reportStartNo(lbIterNo);
+
+    if (CkpvAccess(_lbStepRequested) <= lbStepSeen) return AtSyncStatus::Continue;
+
+    const int agreed = CkpvAccess(_lbStepPeriod);
+    if (agreed == 0)
+    {
+      // A step has been called for but its count is still being agreed. Run
+      // up to the tentative floor and stop there. Stopping is the mechanism:
+      // it bounds how far any element can get before the count is settled, so
+      // the agreed count is one no element has passed.
+      if (lbIterNo < CkpvAccess(_lbStepTentative)) return AtSyncStatus::Continue;
+      lbStepBlocked = true;
+      lbStepBlockedWait = waitForMigration;
+      return AtSyncStatus::Blocked;
+    }
+    if (lbIterNo < agreed) return AtSyncStatus::Continue;
+    lbJoinStep(waitForMigration);
+    return AtSyncStatus::Started;
+  }
+
+  if (_lb_args.metaLbOn())
+  {
+    // MetaBalancer picks a step from a predicted period, and the element joins
+    // the barrier separately, through metaLBCallLB(), once the decision
+    // reaches it. So this half only records where the element is, never joins,
+    // and the element is stopped until that decision arrives.
+    myRec->AsyncMigrate(!waitForMigration);
+    lbJoinWaited = waitForMigration != 0;  // for the join in metaLBCallLB
+    if (waitForMigration) ReadyMigrate(true);
+    ckFinishConstruction();
+    recordLBSizes();
+    sampleMetaLBLoad();
+    // This PE has not resumed the step the element has: its period is the
+    // finished step's. The count is credited at that resume over the PE's
+    // ring of sample slots, so the element stops at the ring's last index and
+    // that resume hands it back (ResumeFromSyncHelper).
+    if (metaLBAhead)
+    {
+      if (atsync_iteration < MetaBalancer::SampleRingSize() - 1) return AtSyncStatus::Continue;
+      local_state = OFF;
+      metaLBAheadStopped = true;
+      return AtSyncStatus::Blocked;
+    }
+
+    bool is_tentative;
+    if (atsync_iteration <
+        myRec->getMetaBalancer()->getPredictedLBPeriod(is_tentative))
+      return AtSyncStatus::Continue;
+
+    if (!is_tentative && local_state == DECIDED)
+    {
+      DEBAD(("[%d:%s] Went to load balance iter %d\n", CkMyPe(), idx2str(thisIndexMax),
+             atsync_iteration));
+      local_state = LOAD_BALANCE;
+      can_reset = true;
+    }
+    else
+    {
+      DEBAD(("[%d:%s] Went to pause state iter %d\n", CkMyPe(), idx2str(thisIndexMax),
+             atsync_iteration));
+      local_state = PAUSE;
+    }
+    return AtSyncStatus::Blocked;
+  }
+
+  // With MetaBalancer off there is nothing to decide for us, so every call
+  // joins a step and the application's own cadence is the trigger.
+  lbJoinStep(waitForMigration);
+  return AtSyncStatus::Started;
+}
+
+// The tail of a step join.
+void CkMigratable::lbJoinStep(int waitForMigration)
+{
+  if (_lb_args.metaLbOn()) lbStepSeen = CkpvAccess(_lbStepRequested);
+  myRec->AsyncMigrate(!waitForMigration);
+  lbJoinWaited = waitForMigration != 0;
+  // Migratable straight away, in both modes. An element that keeps running
+  // under +LBAsync can still be moved at any entry-method boundary, because
+  // making its own state safe to pack is its pup's job: only the application
+  // knows which of its streams to settle. Holding the move until AtSyncWait
+  // instead would mean an element never overlaps its own migration with its
+  // own iterations, which is most of the point of the split. An application
+  // whose pup is valid only at certain points narrows the window with
+  // ReadyMigrate(false); AtSyncWait() opens it again.
+  if (waitForMigration)
+    ReadyMigrate(true);
+  ckFinishConstruction();
+  DEBL((AA "Element %s joining LB step\n" AB, idx2str(thisIndexMax)));
+  recordLBSizes();
+
+  // Under +LBAsync this element's measurement window closes here, at its own
+  // join -- not at the barrier, and not PE-wide. It keeps running until the
+  // step is handed back to it, and that work belongs to the next round:
+  // billing it here would inflate the measured load of whichever elements
+  // joined earliest, so the strategy would see a different imbalance than a
+  // synchronous run of the same work. Reopened when the step is handed back.
+  // Under the barrier a joined element waits, and its measurement is left as
+  // it always was.
+  if (_lb_args.lbAsync()) lbSetMeasurementClosed(true);
+
+  local_state = LOAD_BALANCE;
+  can_reset = true;
+  lbStepPending = true;
+  lbWaitEpoch = myRec->getLBMgr()->resumeEpoch();
+  // Last: if this completes the PE's barrier and no balancer has anything to
+  // do, the step can finish inside this call (ResumeFromSyncHelper).
+  myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
+}
+
+// The blocking half of the split. See the header for the contract.
+void CkMigratable::AtSyncWait()
+{
+  if (!usesAtSync)
+    CkAbort(
+        "You must set usesAtSync=true in your array element constructor to use "
+        "AtSyncWait!\n");
+  if (!lbStepPending)
+  {
+    // No step joined, or the step is already over: hand the element back now,
+    // and the element's measurement window opens again here.
+    lbSetMeasurementClosed(false);
+    ckResumeFromSync(this);
+    return;
+  }
+  waitParked = true;
+  // For a step joined with waitForMigration, the stop is by definition a point
+  // the application has declared safe, so readiness is asserted again here. An
+  // application that narrows its safe window with ReadyMigrate(false) -- which
+  // it must if its pup is valid only at certain points -- would otherwise leave
+  // a move buffered in nextPe with nothing left to run it: invokeEntry calls
+  // checkBufferedMigration when this element's entry method returns, which is
+  // where such a move departs. A step joined with AtSyncStart(0) leaves
+  // readiness to the application, as AtSync(0) always has (TCharm moves its
+  // thread only where it calls allow_migrate).
+  if (!myRec->isAsyncMigrate()) ReadyMigrate(true);
+}
+
+// An element that joined a step and was then moved by it can arrive at its
+// destination after that PE resumed its clients, so nothing there would ever
+// call it back. Nothing holds a destination's resume for an asynchronous
+// arrival (AtSync(0), AtSyncStart(0)), with or without +LBAsync, and under
+// +LBAsync nothing holds it for any arrival on a PE whose own share of the step
+// is done. Every PE resumes each step once, in every mode -- at a step resumed
+// together (+LBSyncResume, which +LBAsync forces, or a step that may migrate an
+// owner whose targets other objects hold) from one global reduction, otherwise
+// each PE when its share is done -- so LBManager::resumeEpoch() counts the same
+// steps on every PE, and comparing the destination's against the one the
+// element joined at settles it.
+void CkMigratable::lbCheckWaitRelease()
+{
+  // Stopped at the ring limit while ahead of its PE (lbStart), then moved to a
+  // PE it is not ahead of: handed back here, as that PE's resume would have.
+  if (metaLBAheadStopped && !metaLBAhead)
+  {
+    metaLBAheadStopped = false;
+    ckResumeFromSync(this);
+    return;
+  }
+  if (!lbStepPending) return;
+  if (myRec->getLBMgr()->resumeEpoch() <= lbWaitEpoch) return;
+
+  lbStepPending = false;
+  lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
+  // MetaBalancer's state needs no reset here: an element that arrived from the
+  // step this PE has resumed starts this PE's epoch at -1 (metaLBJoinOnUnpack),
+  // and one whose move was dropped or put back was reset by the resume that
+  // skipped it (ResumeFromSyncHelper).
+  if (!waitParked) return;  // AtSyncWait() will find the step over
+  waitParked = false;
+  DEBL((AA "Element %s released after migrating into a resumed PE\n" AB,
+        idx2str(thisIndexMax)));
+  lbSetMeasurementClosed(false);
+  ckResumeFromSync(this);
+}
+
+void CkMigratable::ReadyMigrate(bool ready)
+{
+  // an owner's migration window stays open from AtSync to ResumeFromSync (Kale's decision Q63)
+  if (!ready && lbStepPending && lbJoinWaited && myRec->persistent != nullptr) CkPersistentReadyMigrateOff(this);
+  myRec->ReadyMigrate(ready);
+}
 
 void CkMigratable::ResumeFromSyncHelper()
 {
   DEBL((AA "Element %s resuming from sync\n" AB, idx2str(thisIndexMax)));
 
-  if (_lb_args.metaLbOn())
+  // This PE resumes the step the element had already resumed on the PE it
+  // came from: its count belongs to this epoch, and it was handed back there.
+  if (metaLBAhead && lbResumedEpoch >= myRec->getLBMgr()->resumeEpoch())
   {
-    clearMetaLBData();
+    metaLBAhead = false;
+    myRec->getMetaBalancer()->AdjustCountForNewContributor(atsync_iteration);
+    if (metaLBAheadStopped)
+    {
+      metaLBAheadStopped = false;
+      ckResumeFromSync(this);
+    }
+    return;
   }
+  // This resume is for a step this element has not joined: it joined a later
+  // one, on a PE that had already resumed this step, and was then moved here
+  // (by a move the application made, or one an earlier step ordered that ran
+  // late). It keeps waiting for the resume of the step it joined.
+  if (lbStepPending && lbWaitEpoch >= myRec->getLBMgr()->resumeEpoch()) return;
+  // This step was handed back to this element already, on the PE it then left
+  // (a TCharm thread's own move at allow_migrate, or one the application
+  // made): it arrived here while this PE was still in the same step. Under
+  // wall-time MetaLB such an arrival is ahead (above), so this is also an
+  // element created during this resume (an insertion from another element's
+  // ResumeFromSync), whose count is already of this epoch and is kept.
+  if (!lbStepPending && !waitParked &&
+      lbResumedEpoch >= myRec->getLBMgr()->resumeEpoch())
+    return;
+  // The element's MetaBalancer state is reset with its PE's, also for the
+  // return below: one skipped for its waiting move is not reset by the
+  // hand-back if the move is dropped or put back (lbCheckWaitRelease), and a
+  // move made later carries the reset count (metaLBJoinOnUnpack); the source's
+  // destructor then finds no stale index to retire
+  // (AdjustCountForDeadContributor).
+  if (_lb_args.metaLbOn()) clearMetaLBData();
+  // A move this step ordered is still waiting for the element's migration
+  // holds. Handed back here, the element would run on, and could join the next
+  // step, before a move made for a stopped element left. It stays joined and is
+  // handed back where it lands: by that PE's resume, or on arrival if that PE
+  // has resumed (lbCheckWaitRelease). An AtSync(0) move is the element's own
+  // to make after the resume, and is not held.
+  if (lbStepPending && myRec->orderedMoveWaiting()) return;
+  lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
+
+  // The step this element joined is over, in either mode -- AtSyncStart()
+  // refuses to begin another while this is set.
+  const bool joined = lbStepPending;
+  lbStepPending = false;
+  if (waitParked)
+  {
+    waitParked = false;
+  }
+  else if (joined)
+  {
+    // Joined, but not stopped in AtSyncWait() yet: under +LBAsync the element
+    // kept running, and under either mode the step can finish inside the
+    // AtSyncStart() call that completed this PE's barrier. AtSyncWait() finds
+    // the step over and hands the element back itself, so resuming it here
+    // too would resume it twice.
+    return;
+  }
+  // Stopped: in AtSyncWait(), or by an AtSyncStart() that returned Blocked
+  // and was then joined (recvLBPeriod, metaLBCallLB). Neither joined nor
+  // stopped: the later of two steps an unsplit AtSync() joined before the
+  // first resumed (see lbStart), resumed once for it as before.
+
+  // Handed back: this element's measurement window opens again.
+  lbSetMeasurementClosed(false);
 
   CkLocMgr* localLocMgr = myRec->getLocMgr();
   auto iter = localLocMgr->bufferedActiveRgetMsgs.find(ckGetID());
@@ -1915,7 +2603,7 @@ void CkMigratable::ResumeFromSyncHelper()
   }
   else
   {
-    ResumeFromSync();
+    ckResumeFromSync(this);
   }
 }
 
@@ -1925,17 +2613,11 @@ void CkMigratable::setPupSize(size_t obj_pup_size) { myRec->setPupSize(obj_pup_s
 
 void CkMigratable::setGPUPupSize(size_t obj_gpu_pup_size)
 {
-#if CMK_CUDA
+#if CMK_GPU
   myRec->setGPUPupSize(obj_gpu_pup_size);
 #endif
 }
 
-void CkMigratable::CkAddThreadListeners(CthThread tid, void* msg)
-{
-  Chare::CkAddThreadListeners(tid, msg);  // for trace
-  CthSetThreadID(tid, thisIndexMax.data()[0], thisIndexMax.data()[1],
-                 thisIndexMax.data()[2]);
-}
 #else
 void CkMigratable::setObjTime(double cputime) {}
 double CkMigratable::getObjTime() { return 0.0; }
@@ -1945,10 +2627,17 @@ double CkMigratable::getObjGPUTime() { return 0.0; }
 #  if CMK_LB_USER_DATA
 void* CkMigratable::getObjUserData(int idx) { return NULL; }
 #  endif
-
-/* no load balancer: need dummy implementations to prevent link error */
-void CkMigratable::CkAddThreadListeners(CthThread tid, void* msg) {}
 #endif
+
+// With or without load balancing: the listener Chare::CkAddThreadListeners adds
+// puts the element back on the running-object stack when its thread resumes, so
+// calls that name the current object (CkPostBuffer) work after a suspend.
+void CkMigratable::CkAddThreadListeners(CthThread tid, void* msg)
+{
+  Chare::CkAddThreadListeners(tid, msg);
+  CthSetThreadID(tid, thisIndexMax.data()[0], thisIndexMax.data()[1],
+                 thisIndexMax.data()[2]);
+}
 
 /************************** Location Records: *********************************/
 
@@ -1985,16 +2674,225 @@ CkLocRec::CkLocRec(CkLocMgr* mgr, bool fromMigration, bool ignoreArrival,
   }
 #endif
 }
+static void holdRecordReleased();
+static void holdWaitBegins(CkLocRec* rec);
+static void holdWaitEnds(CkLocRec* rec);
+
 CkLocRec::~CkLocRec()
 {
   if (deletedMarker != NULL)
     *deletedMarker = true;
+  if (persistent != nullptr) CkPersistentRecGone(this);
+  CkPostRecGone(this);
+  if (migrationHolds > 0) holdRecordReleased();
+  // a deferred migration that will now never be made (no resume message was
+  // posted for it) is no longer in progress for a disk checkpoint
+  if (pendingMigrateTo != -1)
+  {
+    CkMigrationFinished();
+    holdWaitEnds(this);
+  }
 #if CMK_LBDB_ON
+  // an arrival still held for acknowledgements: the balancer counts it
+  if (arrivalReportHeld) reportHeldArrival();
+  // A move a balancer ordered that will now never be made (emigrate consumes
+  // the order): retired in its step's ledger, or its destination is told to
+  // stop waiting for it, as for an element that died before the decision
+  // reached it (LBDatabase::Migrate returning 0). Else the step never resumes.
+  dropOrderedMove("element destroyed");
   stopTiming();
   DEBL((AA "Unregistering element %s from load balancer\n" AB, idx2str(idx)));
   lbmgr->UnregisterObj(ldHandle);
 #endif
 }
+// An arrival held for the persistent family (CkArrayElementMigrateMessage::
+// persistentArrival) goes to the balancer, and its move ledger's ack to the
+// source, as immigrate does for any other.
+void CkLocRec::reportHeldArrival()
+{
+  if (CkHeldArrival* h = takeHeldArrival())
+  {
+    h->report();
+    delete h;
+  }
+}
+CkHeldArrival* CkLocRec::takeHeldArrival()
+{
+  if (!arrivalReportHeld) return nullptr;
+  arrivalReportHeld = false;
+  auto* h = new CkHeldArrival;
+#if CMK_LBDB_ON
+  h->lbmgr = lbmgr;
+#endif
+  h->locMgr = myLocMgr->ckGetGroupID().idx;
+  h->id = id;
+  h->ledgerSrcPe = heldLedgerSrcPe;
+  h->ledgerStep = heldLedgerStep;
+  heldLedgerSrcPe = -1;
+  return h;
+}
+// LBManager::Migrated does not read the object's handle, which may be gone.
+void CkHeldArrival::report()
+{
+#if CMK_LBDB_ON
+  lbmgr->Migrated(LDObjHandle(), true);
+  if (ledgerSrcPe >= 0) CProxy_LBManager(_lbmgr)[ledgerSrcPe].ledgerRetire(locMgr, id, ledgerStep);
+#endif
+}
+
+#if CMK_LBDB_ON
+void CkLocRec::dropOrderedMove(const char* why)
+{
+#if CMK_GPU
+  ckClearPendingPack(this);
+#endif
+  if (lbLedgerStep >= 0)
+    lbmgr->ledgerRetireLocal(myLocMgr->ckGetGroupID().idx, getID(), why);
+  else if (lbOrderedTo >= 0)
+    lbmgr->OrderedMoveDropped(lbOrderedTo, !lbOrderedAsync, lbOrderedBy);
+  lbLedgerStep = -1;
+  lbOrderedTo = -1;
+  // A later migrateMe of this element is not an arrival the balancer counts.
+  lbOrderedMigrate = false;
+}
+#endif
+
+// Per PE: the records with migration holds (the rescale point's vote), and
+// the records whose migration waits for holds, with the time the wait began,
+// for the warning after +migration_hold_warn_seconds.
+struct MigrationHoldPe
+{
+  long heldRecords = 0;
+  struct Wait
+  {
+    double since;
+    double warned;  // when the last line was printed, or -1
+  };
+  std::unordered_map<CkLocRec*, Wait> waiting;
+  bool pollOn = false;
+  long warnings = 0;
+};
+CkpvStaticDeclare(MigrationHoldPe*, _migrationHoldPe);
+static double _migrationHoldWarnSeconds = 5;
+
+void CkMigrationHoldInit(char** argv)
+{
+  CkpvInitialize(MigrationHoldPe*, _migrationHoldPe);
+  CkpvAccess(_migrationHoldPe) = new MigrationHoldPe;
+  double s;
+  if (CmiGetArgDoubleDesc(argv, "+migration_hold_warn_seconds", &s,
+                          "Seconds before a warning about an array element whose migration waits for its "
+                          "migration holds (default 5)") &&
+      s > 0)
+    _migrationHoldWarnSeconds = s;
+}
+
+long CkMigrationHeldRecords() { return CkpvAccess(_migrationHoldPe)->heldRecords; }
+long CkMigrationHoldWarnings() { return CkpvAccess(_migrationHoldPe)->warnings; }
+
+static void holdRecordReleased() { CkpvAccess(_migrationHoldPe)->heldRecords--; }
+
+// "Cell(3)": the type of the record's first element, and its index.
+static const char* describeHeldRecord(CkLocRec* rec, char* buf, size_t n)
+{
+  std::vector<CkMigratable*> elts;
+  rec->getLocMgr()->migratableList(rec, elts);
+  const char* type = elts.empty() ? "array element" : _chareTable[elts[0]->ckGetChareType()]->name;
+  const CkArrayIndex& idx = rec->getIndex();
+  int len = snprintf(buf, n, "%s(", type);
+  for (int i = 0; i < idx.nInts && len < (int)n; i++)
+    len += snprintf(buf + len, n - len, i ? ",%d" : "%d", idx.data()[i]);
+  if (len < (int)n) snprintf(buf + len, n - len, ")");
+  return buf;
+}
+
+static void holdPoll(void*, double);
+
+static void holdPollAfter()
+{
+  CkpvAccess(_migrationHoldPe)->pollOn = true;
+  CcdCallFnAfter(holdPoll, nullptr, std::min(1000.0, 500.0 * _migrationHoldWarnSeconds));
+}
+
+// One record's line: the element, its destination, the time waited, its holds
+// and the kinds raised since its count last rose from 0 (holdKinds).
+static void printHeldRecord(CkLocRec* rec, double waited)
+{
+  char who[160], kinds[400], entries[200];
+  int len = 0;
+  kinds[0] = '\0';
+  const struct
+  {
+    CkMigrationHoldKind kind;
+    const char* name;
+  } names[] = {{CkMigrationHoldKind::DeviceChannel, "device channel operations"},
+               {CkMigrationHoldKind::RegionWork, "region or counter work"},
+               {CkMigrationHoldKind::PostTransfer, "zero-copy post transfers"}};
+  for (const auto& k : names)
+  {
+    if (!(rec->holdKinds & (unsigned char)k.kind) || len >= (int)sizeof(kinds)) continue;
+    len += snprintf(kinds + len, sizeof(kinds) - len, "%s%s", len ? ", " : "", k.name);
+    if (k.kind == CkMigrationHoldKind::PostTransfer && len < (int)sizeof(kinds) &&
+        CkPostHoldEntries(rec, entries, sizeof(entries)) > 0)
+      len += snprintf(kinds + len, sizeof(kinds) - len, " to entry %s", entries);
+  }
+  const bool post = rec->holdKinds & (unsigned char)CkMigrationHoldKind::PostTransfer;
+  CkPrintf("[%d] Warning: the migration of %s to PE %d has waited %.0f s for %d migration hold%s (%s); it "
+           "proceeds when they are released%s\n",
+           CkMyPe(), describeHeldRecord(rec, who, sizeof(who)), rec->pendingMigrateTo, waited,
+           rec->migrationHolds, rec->migrationHolds == 1 ? "" : "s", kinds[0] ? kinds : "unknown",
+           post ? ". Pause zero-copy messages to an element before its AtSync() or migrateMe()" : "");
+}
+
+// The waits due a line: first after the warning's time, then every
+// kHoldWarnEvery seconds. Per poll, a line for each of the kHoldWarnLines
+// oldest, and one line for the rest. The poll only prints; it runs while a
+// migration waits.
+static const double kHoldWarnEvery = 10.0;
+static const size_t kHoldWarnLines = 3;
+static void holdPoll(void*, double)
+{
+  MigrationHoldPe& H = *CkpvAccess(_migrationHoldPe);
+  H.pollOn = false;
+  const double now = CkWallTimer();
+  std::vector<std::pair<double, CkLocRec*>> due;  // since, record
+  for (auto& w : H.waiting)
+  {
+    // region and counter work at a step has its own warning (ckpersistent.C stepHoldPoll)
+    if (w.first->holdKinds == (unsigned char)CkMigrationHoldKind::RegionWork) continue;
+    if (w.second.warned < 0 ? now - w.second.since < _migrationHoldWarnSeconds
+                            : now - w.second.warned < kHoldWarnEvery)
+      continue;
+    w.second.warned = now;
+    due.emplace_back(w.second.since, w.first);
+  }
+  if (!due.empty())
+  {
+    H.warnings += due.size();
+    const size_t shown = std::min(due.size(), kHoldWarnLines);
+    std::partial_sort(due.begin(), due.begin() + shown, due.end());
+    for (size_t i = 0; i < shown; i++) printHeldRecord(due[i].second, now - due[i].first);
+    if (due.size() > shown)
+    {
+      double oldest = now;
+      for (size_t i = shown; i < due.size(); i++) oldest = std::min(oldest, due[i].first);
+      CkPrintf("[%d] Warning: and %zu more migrations wait for migration holds, the longest %.0f s\n", CkMyPe(),
+               due.size() - shown, now - oldest);
+    }
+    fflush(stdout);
+  }
+  if (!H.waiting.empty()) holdPollAfter();
+}
+
+static void holdWaitBegins(CkLocRec* rec)
+{
+  MigrationHoldPe& H = *CkpvAccess(_migrationHoldPe);
+  H.waiting[rec] = MigrationHoldPe::Wait{CkWallTimer(), -1};
+  if (!H.pollOn) holdPollAfter();
+}
+
+static void holdWaitEnds(CkLocRec* rec) { CkpvAccess(_migrationHoldPe)->waiting.erase(rec); }
+
 void CkLocRec::migrateMe(int toPe)  // Leaving this processor
 {
   // This will pack us up, send us off, and delete us
@@ -2002,44 +2900,90 @@ void CkLocRec::migrateMe(int toPe)  // Leaving this processor
   myLocMgr->emigrate(this, toPe);
 }
 
-#if CMK_CUDA || CMK_HIP
-// A move deferred because of device-channel work, driven again once the work
-// is done (CkLocRec::noteChannelWorkDone).
-struct ChannelMigrateKickMsg
+// A migration deferred by migration holds, driven again once the last hold is
+// released (CkLocRec::noteMigrationRelease).
+struct MigrateResumeMsg
 {
   char header[CmiMsgHeaderSizeBytes];
   CkGroupID mgrGid;
   CmiUInt8 id;
+  CmiUInt8 life;  // the record's life at the post: a record of another life is not its
   int toPe;
 };
-int _channelMigrateKickHandlerIdx;
+int _migrateResumeHandlerIdx;
 
-extern "C" void _channelMigrateKickHandler(void* arg)
+extern "C" void _migrateResumeHandler(void* arg)
 {
-  ChannelMigrateKickMsg* m = (ChannelMigrateKickMsg*)arg;
+  MigrateResumeMsg* m = (MigrateResumeMsg*)arg;
   CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(m->mgrGid);
   CkLocRec* rec = mgr ? mgr->localRecord(m->id) : NULL;
-  // An element that moved or died since the kick was posted makes it moot.
-  if (rec != NULL) rec->resumeDeferredMigration(m->toPe);
+  // the deferral is over (deferMigration counted it), whatever comes of it
+  CkMigrationFinished();
+  // An element that migrated or died since the message was posted makes it
+  // moot, as does a record of a later life with the same id (a destroy and
+  // re-insertion while the message was queued).
+  if (rec != NULL && rec->getLife() == m->life)
+  {
+    // Cleared first: the call deletes the record if the element migrates, and
+    // sets pendingMigrateTo again if the migration waits again.
+    rec->resumePosted = false;
+    rec->resumeDeferredMigration(m->toPe);
+    // the element stayed and its migration no longer waits: zero-copy post
+    // messages kept back meanwhile are delivered
+    rec = mgr->localRecord(m->id);
+    if (rec != NULL && rec->getLife() == m->life && rec->pendingMigrateTo == -1 && !rec->resumePosted)
+      CkPostMigrationResumed(rec);
+  }
   CmiFree(m);
+  QdProcess(1);  // counted when posted
 }
 
-void CkLocRec::noteChannelWorkDone()
+// A migration deferred by migration holds is counted as a migration in progress
+// for a disk checkpoint (CkStartCheckpoint waits until none is), from its first
+// deferral until the resume message runs (_migrateResumeHandler) or the record
+// dies; migrateMe's own count has finished by then (ckEmigrateCounted).
+void CkLocRec::deferMigration(int toPe)
 {
-  if (outstandingChannelWork > 0) outstandingChannelWork--;
-  if (outstandingChannelWork == 0 && pendingMigrateTo != -1)
+  if (pendingMigrateTo == -1)
+  {
+    CkMigrationStarted();
+    holdWaitBegins(this);
+  }
+  pendingMigrateTo = toPe;
+}
+
+void CkLocRec::noteMigrationHold(CkMigrationHoldKind kind)
+{
+  if (migrationHolds++ == 0)
+  {
+    holdKinds = 0;
+    CkpvAccess(_migrationHoldPe)->heldRecords++;
+  }
+  holdKinds |= (unsigned char)kind;
+}
+
+void CkLocRec::noteMigrationRelease()
+{
+  if (migrationHolds > 0 && --migrationHolds == 0) holdRecordReleased();
+  if (migrationHolds == 0 && pendingMigrateTo != -1)
   {
     const int toPe = pendingMigrateTo;
     pendingMigrateTo = -1;
+    holdWaitEnds(this);
     // Posted to this PE's queue, never taken inline: the completion that
     // brought the count to zero can run inside the handler that has just
     // queued this element's notification, and migrating here would pack the
-    // element before that message is delivered.
-    ChannelMigrateKickMsg* m = (ChannelMigrateKickMsg*)CmiAlloc(sizeof(ChannelMigrateKickMsg));
+    // element before that message is delivered. Counted for quiescence
+    // detection, so that quiescence is not detected between the release and
+    // the migration it resumes.
+    MigrateResumeMsg* m = (MigrateResumeMsg*)CmiAlloc(sizeof(MigrateResumeMsg));
     m->mgrGid = myLocMgr->ckGetGroupID();
     m->id = getID();
+    m->life = getLife();
     m->toPe = toPe;
-    CmiSetHandler(m, _channelMigrateKickHandlerIdx);
+    CmiSetHandler(m, _migrateResumeHandlerIdx);
+    QdCreate(1);
+    resumePosted = true;  // the ordered move still waits (orderedMoveWaiting)
     CmiPushPE(CmiMyRank(), m);
   }
 }
@@ -2051,13 +2995,33 @@ void CkLocRec::resumeDeferredMigration(int toPe)
   // waits for its next safe point, as one ordered by the load balancer does.
   if (!readyMigrate)
   {
+    // A hold raised since the resume message was posted (a sender that
+    // resolved meanwhile was closed again from CkChannel::event) is waited for
+    // first, as emigrate waits, so no closing is out when the mark goes below;
+    // the last release posts the resume message again and the window is
+    // checked again.
+    if (migrationHolds > 0)
+    {
+      deferMigration(toPe);
+      return;
+    }
     nextPe = toPe;
+#if CMK_GPU
+    ckClearPendingPack(this);  // a safe-point move is not in the floor
+#endif
+    // Not made now, as for a drop at the safe point: the element's channels
+    // are no longer closing for it (the next emigrate marks them again), and
+    // the element, which its PE's resume skipped while the move waited
+    // (orderedMoveWaiting), gets the step back if that resume has run.
+#if CMK_GPU
+    CkDeviceChannelsMigrationDropped(this);
+#endif
+    myLocMgr->lbCheckWaitRelease(this);
     return;
   }
 #endif
-  myLocMgr->emigrate(this, toPe);  // defers again if new channel work started meanwhile
+  myLocMgr->emigrate(this, toPe);  // defers again if a new hold was raised meanwhile
 }
-#endif
 
 #if CMK_LBDB_ON
 void CkLocRec::startTiming(int ignore_running)
@@ -2085,13 +3049,13 @@ double CkLocRec::getObjTime()
 }
 void CkLocRec::setObjGPUTime(double gputime)
 {
-#if CMK_CUDA
+#if CMK_GPU
   lbmgr->EstObjGPULoad(ldHandle, gputime);
 #endif
 }
 double CkLocRec::getObjGPUTime()
 {
-#if CMK_CUDA
+#if CMK_GPU
   LBRealType gputime;
   lbmgr->GetObjGPULoad(ldHandle, gputime);
   return gputime;
@@ -2184,17 +3148,86 @@ void CkLocRec::staticMigrate(LDObjHandle h, int dest)
   el->recvMigrate(dest);
 }
 
+extern int _lbDeferredMoveHandlerIdx;
+
+// Under +LBAsync a balancer's moves are not executed inline.
+//
+// A strategy's decision loop hands every move of the step to recvMigrate in one
+// go, and each one used to pack, send and destroy its element right there: all
+// of a PE's moves back to back on the scheduler thread, with the application's
+// messages waiting behind them. With the application stopped at the barrier
+// that costs nothing extra; under the split barrier it is the one part of the
+// step that does not overlap the application. So each move is posted to this
+// PE's own scheduler queue instead and runs after the work already queued.
+// The handler takes the element by identity, not by record pointer: the record
+// can die between the post and the handler.
+struct LBDeferredMoveMsg
+{
+  char header[CmiMsgHeaderSizeBytes];
+  CmiUInt8 seq;  // key in lbPostedMoves
+};
+
 void CkLocRec::recvMigrate(int toPe)
 {
   lbOrderedMigrate = true;  // only these arrivals count towards the balancer's step
+  lbOrderedTo = toPe;
+  lbOrderedAsync = asyncMigrate;
+  lbOrderedBy = lbmgr->currentLB();
+  // The one point every move a balancer orders passes through, before any
+  // deferral (the readyMigrate buffer, the +LBAsync post, migration
+  // holds). If a step is recording its moves, enter this one in its ledger and
+  // tag the record so emigrate can tell the destination whom to ack.
+  const int step = lbmgr->ledgerRecord(myLocMgr->ckGetGroupID().idx, getID(), toPe);
+  if (step >= 0) lbLedgerStep = step;
+#if CMK_GPU
+  // Its payload is owed from here until it is packed: the admission check
+  // keeps it free on this device. Not a move left for the element's next safe
+  // point, which the application decides (checkBufferedMigration).
+  if (readyMigrate) ckNotePendingPack(this);
+#endif
   // we are in the mode of delaying actual migration
   // till readyMigrate()
   if (readyMigrate)
   {
+    if (_lb_args.lbAsync())
+    {
+      // Entered in this PE's table of posted moves, which LBManager::
+      // ResumeClients empties (CkTakePostedLBMoves) before it resumes the
+      // step: a move this step ordered leaves before the step is handed back
+      // on its source, however the scheduler orders the posted message against
+      // the resume. Counted as a migration in progress until its message has
+      // run, for a disk checkpoint (CkMigrationStarted) and for quiescence
+      // detection (QdCreate), neither of which would otherwise see it.
+      const CmiUInt8 seq = ++CkpvAccess(lbPostedMoveSeq);
+      CkpvAccess(lbPostedMoves)[seq] = LBPostedMove{myLocMgr->ckGetGroupID(), getID(), toPe};
+      LBDeferredMoveMsg* m = (LBDeferredMoveMsg*)CmiAlloc(sizeof(LBDeferredMoveMsg));
+      m->seq = seq;
+      CmiSetHandler(m, _lbDeferredMoveHandlerIdx);
+      CkMigrationStarted();
+      QdCreate(1);
+      CmiPushPE(CmiMyRank(), m);
+      return;
+    }
     migrateMe(toPe);
   }
   else
     nextPe = toPe;
+}
+
+// The posted move, from the scheduler. The application's window still
+// governs: an element that closed it since the post (ReadyMigrate(false))
+// keeps the move buffered for its next safe point, as recvMigrate does.
+void CkLocRec::takeDeferredMove(int toPe)
+{
+  if (!readyMigrate)
+  {
+    nextPe = toPe;
+#if CMK_GPU
+    ckClearPendingPack(this);  // a safe-point move is not in the floor
+#endif
+    return;
+  }
+  migrateMe(toPe);
 }
 
 void CkLocRec::AsyncMigrate(bool use)
@@ -2211,6 +3244,9 @@ bool CkLocRec::checkBufferedMigration()
   {
     int toPe = nextPe;
     nextPe = -1;
+#if CMK_GPU
+    lbMoveAtSafePoint = true;  // emigrate drops it if the device has no room
+#endif
     // don't migrate inside the object call
     migrateMe(toPe);
     // don't do anything
@@ -2241,17 +3277,84 @@ void CkLocRec::setPupSize(size_t obj_pup_size)
 
 void CkLocRec::setGPUPupSize(size_t obj_gpu_pup_size)
 {
-#if CMK_CUDA
+#if CMK_GPU
   lbmgr->setGPUPupSize(ldHandle, obj_gpu_pup_size);
+  lbGpuPupSize = obj_gpu_pup_size;
 #endif
 }
 
 #endif
 
+#if CMK_LBDB_ON
+// Take one posted move. An element that moved or died since the post makes it
+// moot: a move left to make for an element that died is reported by its
+// record's destructor (LBManager::OrderedMoveDropped).
+static void lbTakePostedMove(const LBPostedMove& mv)
+{
+  CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(mv.mgrGid);
+  CkLocRec* rec = mgr ? mgr->localRecord(mv.id) : NULL;
+  if (rec != NULL) rec->takeDeferredMove(mv.toPe);
+}
+#endif
+
+#if CMK_GPU && CMK_LBDB_ON
+// Balancer moves dropped at their element's safe point on this PE since its
+// previous resume (CkLocMgr::emigrate), for +LBDebug.
+static thread_local int ckSafePointDrops = 0;
+#endif
+
+void CkReportDroppedLBMoves(int step)
+{
+#if CMK_GPU && CMK_LBDB_ON
+  if (ckSafePointDrops > 0 && _lb_args.debug())
+    CkPrintf("[%d] memory contract: %d balancer move(s) dropped at their element's "
+             "safe point on this PE since its previous resume (resuming step %d)\n",
+             CkMyPe(), ckSafePointDrops, step);
+  ckSafePointDrops = 0;
+#endif
+}
+
+// Every move posted on this PE and not taken yet, taken now, in the order they
+// were posted. Called by LBManager::ResumeClients before it hands the step back.
+void CkTakePostedLBMoves()
+{
+#if CMK_LBDB_ON
+  LBPostedMoves& posted = CkpvAccess(lbPostedMoves);
+  while (!posted.empty())
+  {
+    const LBPostedMove mv = posted.begin()->second;
+    posted.erase(posted.begin());
+    lbTakePostedMove(mv);
+  }
+#endif
+}
+
+// Registered in init.C whatever the build; only +LBAsync posts to it.
+int _lbDeferredMoveHandlerIdx;
+extern "C" void _lbDeferredMoveHandler(void* arg)
+{
+#if CMK_LBDB_ON
+  LBDeferredMoveMsg* m = (LBDeferredMoveMsg*)arg;
+  LBPostedMoves& posted = CkpvAccess(lbPostedMoves);
+  // Gone from the table: the step's resume took it already.
+  auto it = posted.find(m->seq);
+  if (it != posted.end())
+  {
+    const LBPostedMove mv = it->second;
+    posted.erase(it);
+    lbTakePostedMove(mv);
+  }
+  CkMigrationFinished();
+  QdProcess(1);
+#endif
+  CmiFree(arg);
+}
+
 // Call ckDestroy for each record, which deletes the record, and ~CkLocRec()
 // removes it from the hash table, which would invalidate an iterator.
 void CkLocMgr::flushLocalRecs(void)
 {
+  CkPostRemovalScope removal;  // a post transfer in flight aborts, naming the in-memory checkpoint rollback
   while (hash.size())
   {
     CkLocRec* rec = hash.begin()->second;
@@ -2917,6 +4020,12 @@ CkLocMgr::CkLocMgr(CkMigrateMessage* m)
 
 CkLocMgr::~CkLocMgr()
 {
+#if CMK_GPU
+  // Each held arrival was counted for quiescence detection (requestArrival),
+  // and only its grant would have processed the count. The entry holds no
+  // memory: its blocks are taken only when it is granted.
+  if (!heldArrivals.empty()) QdProcess((int)heldArrivals.size());
+#endif
 #if CMK_LBDB_ON
   syncBarrier->removeBeginReceiver(lbBarrierBeginReceiver);
   syncBarrier->removeEndReceiver(lbBarrierEndReceiver);
@@ -3088,19 +4197,38 @@ CkLocRec* CkLocMgr::createLocal(const CkArrayIndex& idx, bool forMigration,
   return rec;
 }
 
+// An arrival's persistent-family records (CkPersistentArrived), which report a
+// held arrival once acknowledged.
+static void persistentArrived(CkLocRec* rec)
+{
+  // a held arrival (CkPersistentPack's answer) always brings an owner's record
+  CkAssert(rec->persistent != nullptr || !rec->arrivalReportHeld);
+  if (rec->persistent != nullptr) CkPersistentArrived(rec);
+}
+
 // Used to handle messages that were buffered because of active rgets in progress
 void CkLocMgr::processAfterActiveRgetsCompleted(CmiUInt8 id)
 {
-  // Call ckJustMigrated
+  // The migration finishes now that the element's zero-copy buffers are filled
+  CkMigrationFinished();
   CkLocRec* myLocRec = elementNrec(id);
-  callMethod(myLocRec, &CkMigratable::ckJustMigrated);
+  // an owner's regions are complete: its origins get their access updates
+  persistentArrived(myLocRec);
+  // The listeners, ckJustMigrated, the missed broadcasts (callArrived)
+  const bool here = callArrived(myLocRec);
+  if (here) callMethod(myLocRec, &CkMigratable::lbCheckWaitRelease);
 
   // Call ResumeFromSync on elements that were waiting for rgets
+  // (not if the element deleted itself, its record kept by a bound element)
   auto iter2 = toBeResumeFromSynced.find(id);
   if (iter2 != toBeResumeFromSynced.end())
   {
-    iter2->second->ResumeFromSync();
+    CkMigratable* el = iter2->second;
     toBeResumeFromSynced.erase(iter2);
+    bool alive = false;
+    if (here)
+      for (const auto& m : managers) alive = alive || m.second->getEltFromArrMgr(id) == el;
+    if (alive) ckResumeFromSync(el);
   }
 
   // Deliver buffered messages to the elements that were waiting on rgets
@@ -3261,6 +4389,19 @@ bool CkLocMgr::recoverIndex(CmiUInt8 id, CkArrayIndex& idx) const
   return ck::objid::retiredIds().find(makeID(id).getID(), idx);
 }
 
+bool CkLocMgr::homeKnowsDeleted(CmiUInt8 id) const
+{
+  // An element that lives, or migrates, has a location the home knows; one
+  // inserted elsewhere whose location has not reached the home is not known
+  // dead unless an earlier element of the index died.
+  if (elementNrec(id) != nullptr || cache->getPe(id) != -1) return false;
+  if (homeDeadIds.count(id) != 0) return true;
+  // Hashed kind: an id rebound to a newer element of its index, whose old
+  // element's death notice has not arrived yet (retireId).
+  CkArrayIndex idx;
+  return !compressor && ck::objid::retiredIds().find(makeID(id).getID(), idx);
+}
+
 #if CMK_LBDB_ON && CMK_GLOBAL_LOCATION_UPDATE
 void CkLocMgr::updateLocationFromLB(CmiUInt8 id, int pe)
 {
@@ -3389,6 +4530,7 @@ bool CkLocMgr::homeNoteLocation(const CkArrayIndex& idx, const CkLocEntry& e)
   bool stale = deadLives.count(e.life) != 0;
   if (!stale)
   {
+    homeDeadIds.erase(e.id);
     std::vector<CkLocEntry>& lives = homeLives[e.id];
     size_t i = 0;
     for (; i < lives.size() && lives[i].life != e.life; ++i) {}
@@ -3424,6 +4566,13 @@ void CkLocMgr::homeNoteDeath(const CkArrayIndex& idx, const CkLocEntry& died)
         break;
       }
     if (lives.empty()) homeLives.erase(it);
+  }
+  if (homeLives.count(died.id) == 0 && homeDeadIds.insert(died.id).second &&  // no other life known
+      homeKnowsDeleted(died.id))
+  {
+    // a message held here for the id before the death was known aborts now,
+    // as one arriving after it does (handleUnknownByID)
+    for (auto& m : managers) m.second->abortDeletedHeld(died.id, idx);
   }
   homeReinstall(idx, died.id);
 }
@@ -3666,6 +4815,17 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
     CkMigratable* elt = m.second->getEltFromArrMgr(rec->getID());
     if (elt != NULL)
     {
+      CkPersistentScope scope(elt);  // targets unpacked here are the element's
+      if (p.isMigration()) {
+        // the element's target entries (ckpersistent.C): an int 0 when it has none
+        if (p.isUnpacking() || rec->persistent != nullptr) {
+          CkPersistentPupElement(p, elt);
+        } else {
+          int none = 0;
+          p | none;
+        }
+        CkPostPupElement(p, elt);  // its post messages whose matches wait for a buffer
+      }
       elt->virtual_pup(p);
 #if CMK_ERROR_CHECKING
       if (p.isUnpacking())
@@ -3700,23 +4860,78 @@ void CkLocMgr::pupElementsFor(PUP::er& p, CkLocRec* rec, CkElementCreation_t typ
 /// Call this member function on each element of this location:
 void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_t fn)
 {
+#if CMK_GPU
+  CkDeviceChargeScope charge(rec);
+#endif
   for (auto itr = managers.begin(); itr != managers.end(); ++itr)
   {
     CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
     if (el)
+    {
+      CkPersistentScope scope(el);  // regions made here belong to el
       (el->*fn)();
+    }
   }
+}
+
+// callMethod that stops once an element migrated away or deleted itself
+// (rec is then freed): an arriving element can do either from a broadcast it
+// missed, delivered by its listeners, or from ckJustMigrated.
+bool CkLocMgr::callMethodWhileHere(CkLocRec* rec, CkMigratable_voidfn_t fn)
+{
+  const CmiUInt8 id = rec->getID();
+  for (auto itr = managers.begin(); itr != managers.end(); ++itr)
+  {
+    CkMigratable* el = itr->second->getEltFromArrMgr(id);
+    if (el)
+    {
+#if CMK_GPU
+      CkDeviceChargeScope charge(rec);
+#endif
+      CkPersistentScope scope(el);
+      (el->*fn)();
+    }
+    if (elementNrec(id) != rec) return false;
+  }
+  return true;
+}
+
+// An arrival: the array's listeners of every bound element, then the hooks,
+// then the broadcasts the elements missed, so a hook's setup comes first
+bool CkLocMgr::callArrived(CkLocRec* rec)
+{
+  return callMethodWhileHere(rec, &CkMigratable::ckListenersArrived) &&
+         callMethodWhileHere(rec, &CkMigratable::ckJustMigrated) &&
+         callMethodWhileHere(rec, &CkMigratable::ckMissedBroadcasts);
 }
 
 /// Call this member function on each element of this location:
 void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_arg_t fn, void* data)
 {
+#if CMK_GPU
+  CkDeviceChargeScope charge(rec);
+#endif
   for (auto itr = managers.begin(); itr != managers.end(); ++itr)
   {
     CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
     if (el)
+    {
+      CkPersistentScope scope(el);
       (el->*fn)(data);
+    }
   }
+}
+
+int CkLocMgr::lbStepHolds() const
+{
+  int n = 0;
+  for (const auto& rec : hash)
+    for (const auto& mgr : managers)
+    {
+      CkMigratable* el = mgr.second->getEltFromArrMgr(rec.first);
+      if (el && el->lbStepHeld()) n++;
+    }
+  return n;
 }
 
 /// return a list of migratables in this local record
@@ -3730,6 +4945,79 @@ void CkLocMgr::migratableList(CkLocRec* rec, std::vector<CkMigratable*>& list)
   }
 }
 
+#if CMK_GPU
+// The streams of a staged device migration, one of each per PE, created on
+// first use. The pack copies go on the migration stream and the payload send
+// is ordered behind it; the unpack's copies go on the unpack stream. Both are
+// blocking streams, so like the legacy stream the copies used to go on, they
+// follow legacy-stream work. The arrival stream carries the transfer into a
+// receive arena and is non-blocking: arrivals do not queue behind each other
+// or behind unrelated legacy-stream work.
+static hapiStream_t ckMigrationStream()
+{
+  static thread_local hapiStream_t s = nullptr;
+  if (s == nullptr) hapiCheck(hapiStreamCreate(&s));
+  return s;
+}
+static hapiStream_t ckUnpackStream()
+{
+  static thread_local hapiStream_t s = nullptr;
+  if (s == nullptr) hapiCheck(hapiStreamCreate(&s));
+  return s;
+}
+static hapiStream_t ckArrivalStream()
+{
+  static thread_local hapiStream_t s = nullptr;
+  if (s == nullptr) hapiCheck(hapiStreamCreateWithFlags(&s, hapiStreamNonBlocking));
+  return s;
+}
+
+// Arena mode: the buffer the payload is received into becomes the arriving
+// element's storage, its pup_buffer_device pointers rebound into it
+// (PUP::fromMem::deviceRebind). On under +gpupool, where that buffer is a
+// pool block.
+static inline bool ckMigrateArenaMode() { return CkDevicePoolOn(); }
+
+// PUP::toMem::deviceSourceHook for the pack: a source in the device pool is
+// noted as read on the copy stream, so its free (the element's destructor
+// runs right after the pack) parks the block until the copy has read it. Any
+// other source clears *ctx, and emigrate waits for the copies on the host
+// before the element is destroyed.
+static void ckNotePackSource(void* ctx, const void* src, size_t bytes, void* stream)
+{
+  (void)bytes;
+  if (hapiDevPoolContains(src)) hapiDevPoolNoteRead(src, (hapiStream_t)stream);
+  else *(bool*)ctx = false;
+}
+#endif
+
+// The migration to toPe is the one a load-balancing step ordered for an
+// element whose every bound element joined that step with a blocking AtSync
+// (waitForMigration), outside +LBAsync: the only migration of an element with
+// regions, counters or attachments of the persistent family. absent: the
+// arrays whose element of rec did not join the step with a blocking AtSync,
+// when that is why the migration is refused.
+bool CkLocMgr::migratesAtSyncStep(CkLocRec* rec, int toPe, std::vector<int>& absent)
+{
+#if CMK_LBDB_ON
+  if (_lb_args.lbAsync() || !rec->isLBOrderedMigrate() || rec->lbOrderedTo != toPe) return false;
+  for (auto itr = managers.begin(); itr != managers.end(); ++itr)
+  {
+    CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
+    // AtSync(0) joins the step too, and the element keeps running
+    if (el != nullptr && (!el->AtSyncStepInFlight() || !el->AtSyncStepJoinWaited()))
+      absent.push_back(((CkGroupID)itr->first).idx);
+  }
+  // lbOrderedAsync: the record's flag, from the element that joined last
+  return absent.empty() && !rec->lbOrderedAsync;
+#else
+  (void)rec;
+  (void)toPe;
+  (void)absent;
+  return false;
+#endif
+}
+
 /// Migrate this local element away to another processor.
 void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 {
@@ -3737,24 +5025,47 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   if (toPe == CkMyPe())
     return;  // You're already there!
 
-#if CMK_CUDA || CMK_HIP
+  // regions, counters and attachments migrate only at a blocking AtSync step
+  std::vector<int> absent;
+  const bool atSyncStep = rec->persistent != nullptr && migratesAtSyncStep(rec, toPe, absent);
+  if (rec->persistent != nullptr) CkPersistentBeforeMigrate(rec, atSyncStep, absent.data(), (int)absent.size());
+
+#if CMK_GPU
   // Device channels this element receives on: their senders are told the
-  // channel is closing, and each awaited acknowledgement is channel work of
-  // the element. While any is outstanding -- or a put of the element's, or a
-  // read into its buffers, is in flight -- the move waits, so nothing lands in
-  // or reads from a buffer the pack is about to free; the last completion
-  // drives it again (CkLocRec::noteChannelWorkDone).
+  // channel is closing, and each awaited acknowledgement is a migration hold
+  // of the element, as are a put of the element's and a read into its
+  // buffers in flight, so nothing lands in or reads from a buffer the pack
+  // is about to free.
   CkDeviceChannelsBeforeMigrate(rec);
-  if (rec->outstandingChannelWork > 0)
+#endif
+  // While the element has migration holds the migration waits; the last
+  // release drives it again (CkLocRec::noteMigrationRelease).
+  if (rec->migrationHolds > 0)
   {
-    rec->pendingMigrateTo = toPe;
+    rec->deferMigration(toPe);
     return;
   }
-#endif
 
   CkArrayIndex idx = rec->getIndex();
   CmiUInt8 id = rec->getID();
   const CmiUInt8 life = rec->getLife();  // rec is gone by the time the home is told
+
+#if CMK_GPU
+  // What the element holds on the device now, before the pack frees it, as
+  // blocks: the destination's admission check takes exactly these on top of
+  // the receive arena, since the unpack allocates them again there.
+  std::vector<CmiUInt8> emigBlocks;
+  if (ckAdmissionOn())
+  {
+    std::vector<std::pair<size_t, int>> blocks;
+    hapiObjectBlocks(rec, blocks);
+    for (const auto& b : blocks)
+    {
+      emigBlocks.push_back((CmiUInt8)b.first);
+      emigBlocks.push_back((CmiUInt8)b.second);
+    }
+  }
+#endif
 
 #if CMK_OUT_OF_CORE
   /* Load in any elements that are out-of-core */
@@ -3767,13 +5078,66 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   }
 #endif
 
-  // Let all the elements know we're leaving
+#if CMK_GPU && CMK_LBDB_ON
+  // A balancer's move made at its element's safe point is not in the floor,
+  // so arrivals may have taken the memory its staging copy needs: it takes
+  // the block now, before anything of the move is done, or is dropped.
+  void* gpuMsgEarly = nullptr;
+  size_t gpuMsgEarlyBytes = 0;
+  if (rec->lbMoveAtSafePoint)
+  {
+    rec->lbMoveAtSafePoint = false;
+    if (ckAdmissionOn() && rec->isLBOrderedMigrate() && rec->lbOrderedTo == toPe)
+    {
+      {
+        PUP::sizer p(PUP::er::IS_MIGRATION);
+        pupElementsFor(p, rec, CkElementCreation_migrate);
+        gpuMsgEarlyBytes = p.gpu_size();
+      }
+      if (gpuMsgEarlyBytes > 0)
+      {
+        hapiFootprintBegin(nullptr);
+        const hapiError_t err = hapiMalloc(&gpuMsgEarly, gpuMsgEarlyBytes);
+        hapiFootprintEnd();
+        if (err != hapiSuccess)
+        {
+          static thread_local bool reported = false;
+          if (!reported)
+            CkPrintf("[%d] memory contract: a balancer's move is dropped: at its "
+                     "element's safe point the device has no room for its %zu-byte "
+                     "staging copy (pool free and growable %zu); the element stays\n",
+                     CkMyPe(), gpuMsgEarlyBytes,
+                     hapiDevPoolReachBytes(hapiDevPoolBlockFor(gpuMsgEarlyBytes)));
+          reported = true;
+          ckSafePointDrops++;
+          rec->dropOrderedMove("no device memory for its staging copy");
+          if (rec->persistent != nullptr) CkPersistentMigrationDropped(rec);
+          CkDeviceChannelsMigrationDropped(rec);  // its channels closed for this move
+          // A move that waited for channel work was skipped by this PE's
+          // resume (orderedMoveWaiting); if that resume has run, nothing else
+          // hands the step back to the element now that it stays.
+          callMethod(rec, &CkMigratable::lbCheckWaitRelease);
+          return;
+        }
+      }
+    }
+  }
+#endif
+
+  // Tell the array's listeners, then let all the elements know we're leaving
+  callMethod(rec, &CkMigratable::ckListenersLeaving);
   callMethod(rec, &CkMigratable::ckAboutToMigrate);
+  // the post API: unmatched posts are dropped, waiting matches go with the element
+  for (auto& m : managers)
+    if (CkMigratable* el = m.second->getEltFromArrMgr(id)) CkPostPackElement(el);
+  // an owner's regions and counters leave their Converse objects, the
+  // element's attachments are detached; the records go in the pack
+  const bool persistentArrival = rec->persistent != nullptr && CkPersistentPack(rec, atSyncStep);
 #if CMK_MEM_CHECKPOINT
   CkMemCheckPTNoteMigration();  // a rollback is refused after a migration
 #endif
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   // The channels' exports and registrations go with the buffers the pack is
   // about to free; the element reopens them on its new buffers in its pup.
   CkDeviceChannelsPack(rec);
@@ -3787,14 +5151,31 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
   // First pass: find size of migration message
   size_t bufSize;
   size_t gpuBufSize = 0;
+  size_t nGpuBufs = 0;
   {
     PUP::sizer p(PUP::er::IS_MIGRATION);
     pupElementsFor(p, rec, CkElementCreation_migrate);
     bufSize = p.size();
-#if CMK_CUDA
+#if CMK_GPU
     gpuBufSize = p.gpu_size();
+    nGpuBufs = p.gpu_buf_count();
 #endif
   }
+#if CMK_GPU
+  if (gpuBufSize == 0)
+  {
+    // Nothing to pack after all: nothing owed.
+    ckClearPendingPack(rec);
+  }
+#if CMK_LBDB_ON
+  // A payload that outgrew the block taken at the safe point, or has none.
+  if (gpuMsgEarly != nullptr && (gpuBufSize == 0 || gpuBufSize > gpuMsgEarlyBytes))
+  {
+    hapiCheck(hapiFree(gpuMsgEarly));
+    gpuMsgEarly = nullptr;
+  }
+#endif
+#endif
 #if CMK_ERROR_CHECKING
   if (bufSize > std::numeric_limits<int>::max())
   {
@@ -3804,7 +5185,8 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 #endif
 
   void* gpuMsg = nullptr;
-#if CMK_CUDA
+#if CMK_GPU
+  hapiStream_t migStream = nullptr;
   if (gpuBufSize > 0)
   {
     if (gpuBufSize > (size_t)std::numeric_limits<int>::max())
@@ -3814,26 +5196,105 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     // out, the element can be destroyed as soon as the pack below finishes,
     // and only this buffer has to survive until the destination has read it.
     // Handing the destination the element's own buffers instead would mean
-    // keeping the element alive across the transfer.
-    hapiCheck(hapiMalloc(&gpuMsg, gpuBufSize));
+    // keeping the element alive across the transfer. Under +gpupool hapiMalloc
+    // is the device pool. The block is the runtime's, not the departing
+    // element's.
+#if CMK_LBDB_ON
+    std::swap(gpuMsg, gpuMsgEarly);  // the block taken at the safe point, if any
+#endif
+    if (gpuMsg == nullptr)
+    {
+      hapiFootprintBegin(nullptr);
+      const hapiError_t err = hapiMalloc(&gpuMsg, gpuBufSize);
+      hapiFootprintEnd();
+      if (err != hapiSuccess)
+        CkAbort("PE %d: no device memory for the %zu-byte staging copy of an element "
+                "moving to PE %d. A move copies the element's device state into a new "
+                "device block%s before sending it; leave more device memory free, or "
+                "move fewer elements at once.\n",
+                CkMyPe(), gpuBufSize, toPe,
+                hapiDevPoolOn() ? " from the pool (+gpupool)" : "");
+    }
+    ckStagedDeviceBlocksHeld.fetch_add(1, std::memory_order_relaxed);
+    // Packed: the floor no longer has to keep these bytes free.
+    ckClearPendingPack(rec);
+    // The pack copies run on the migration stream, after everything already
+    // queued on the legacy stream -- the ordering the copies had when they
+    // were issued there.
+    migStream = ckMigrationStream();
+    static thread_local hapiEvent_t legacyDone = nullptr;
+    if (legacyDone == nullptr)
+      hapiCheck(hapiEventCreateWithFlags(&legacyDone, hapiEventDisableTiming));
+    hapiCheck(hapiEventRecord(legacyDone, (hapiStream_t)0));
+    hapiCheck(hapiStreamWaitEvent(migStream, legacyDone, 0));
+  }
+  bool packSourcesAllPool = true;
+#endif
+
+#if CMK_LBDB_ON
+  // A move made somewhere other than where a balancer ordered it (a migrateMe
+  // between the decision and the move, outside the AtSync contract): the
+  // ordered move will never be made, so its destination is told to stop
+  // waiting for it, as for an element destroyed first, and this arrival is not
+  // one the balancer counts. A move ledger that recorded the move retires it
+  // when the element registers wherever it lands.
+  bool countedArrival = rec->isLBOrderedMigrate();
+  if (countedArrival && rec->lbOrderedTo >= 0 && rec->lbOrderedTo != toPe)
+  {
+    if (rec->lbLedgerStep < 0)
+      lbmgr->OrderedMoveDropped(rec->lbOrderedTo, !rec->lbOrderedAsync, rec->lbOrderedBy);
+    rec->lbOrderedTo = -1;
+    countedArrival = false;
   }
 #endif
 
   // Allocate and pack into message
   CkArrayElementMigrateMessage* msg =
-      new (bufSize, 0) CkArrayElementMigrateMessage(idx, id,
+      new (bufSize, nGpuBufs, 0) CkArrayElementMigrateMessage(idx, id,
 #if CMK_LBDB_ON
                                                     // The balancer counts the arrivals it ordered;
                                                     // a migrateMe is not one of them.
-                                                    rec->isAsyncMigrate() || !rec->isLBOrderedMigrate(),
+                                                    !countedArrival,
 #else
                                                     false,
 #endif
                                                     bufSize,
-                                                    newEpoch, life, gpuBufSize > 0);
+                                                    newEpoch, life, gpuBufSize > 0,
+                                                    (int)nGpuBufs);
+#if CMK_LBDB_ON
+  // The kind of arrival the balancer counts this as, from the step that ordered
+  // it (see CkLocRec::lbOrderedTo). The order is taken here, so the record's
+  // destructor, which runs below, does not report it as dropped.
+  msg->asyncArrival = countedArrival ? rec->lbOrderedAsync : rec->isAsyncMigrate();
+  rec->lbOrderedTo = -1;
+  // A move recorded in a step's move ledger: the destination acks this PE once
+  // the element has registered there. The tag is consumed here, so the record's
+  // destructor, which runs below, does not retire the move a second time.
+  msg->lbLedgerSrcPe = (rec->lbLedgerStep >= 0) ? CkMyPe() : -1;
+  msg->lbLedgerStep = rec->lbLedgerStep;
+  // an owner whose origins must have its new access before the step resumes
+  // (CkPersistentPack holds it only at a blocking step the balancer ordered)
+  CkAssert(!persistentArrival || (countedArrival && !msg->asyncArrival));
+  msg->persistentArrival = persistentArrival;
+  rec->lbLedgerStep = -1;
+#endif
+#if CMK_GPU
+  // An element with device state but nothing to copy out still allocates its
+  // blocks again at the destination, so it asks to be admitted like a payload
+  // does, without one.
+  const bool needsReservation = ckAdmissionOn() && gpuBufSize == 0 && !emigBlocks.empty();
+  msg->needsReservation = needsReservation;
+#endif
 
   {
     PUP::toMem p(msg->packData, gpuMsg, PUP::er::IS_MIGRATION);
+#if CMK_GPU
+    p.gpuStream = (void*)migStream;
+    p.deviceManifestOut = msg->gpuManifest;
+    p.deviceManifestCap = nGpuBufs;
+    p.deviceSourceHook = ckNotePackSource;
+    p.deviceSourceCtx = &packSourcesAllPool;
+#endif
     p.becomeDeleting();
     pupElementsFor(p, rec, CkElementCreation_migrate);
     if (p.size() != bufSize)
@@ -3844,25 +5305,35 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
           bufSize, p.size());
       CkAbort("Array element's pup routine has a direction mismatch.\n");
     }
-#if CMK_CUDA
-    if (p.gpu_size() != gpuBufSize)
+#if CMK_GPU
+    if (p.gpu_size() != gpuBufSize || p.deviceManifestIdx != nGpuBufs)
     {
       CkError(
-          "ERROR! Array element claimed it was %zu device bytes to a "
-          "sizing PUP::er, but copied %zu device bytes into the packing "
-          "PUP::er!\n",
-          gpuBufSize, p.gpu_size());
+          "ERROR! Array element claimed %zu device bytes in %zu buffers to a "
+          "sizing PUP::er, but copied %zu device bytes in %zu buffers into the "
+          "packing PUP::er!\n",
+          gpuBufSize, nGpuBufs, p.gpu_size(), p.deviceManifestIdx);
       CkAbort("Array element's pup routine has a device direction mismatch.\n");
     }
 #endif
   }
+
+#if CMK_GPU
+  // The element is destroyed below, and its destructor frees the buffers the
+  // pack copies may still be reading. A device pool source was noted as read
+  // on the migration stream, so its free waits for the copy on the device; a
+  // source from anywhere else has no such ordering, and the host waits for
+  // the copies here.
+  if (gpuBufSize > 0 && !packSourcesAllPool)
+    hapiCheck(hapiStreamSynchronize(migStream));
+#endif
 
   DEBM((AA "Migrated index size %s to %d \n" AB, idx2str(idx), toPe));
 
   CkMigrationStarted();
   thisProxy[toPe].immigrate(msg);
 
-#if CMK_CUDA
+#if CMK_GPU
   if (gpuBufSize > 0)
   {
     // Dispatch the device payload from a fresh entry method rather than
@@ -3870,8 +5341,16 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
     // the running one at this point, and the payload belongs to the runtime
     // rather than to it. sendGPUMsg runs once this call has returned and the
     // element is gone.
-    sendGPUBuffers[id] = GPUMigrateData(toPe, gpuBufSize, gpuMsg);
+    sendGPUBuffers[id] = GPUMigrateData(toPe, gpuBufSize, gpuMsg, (void*)migStream,
+                                        std::move(emigBlocks));
     thisProxy[CkMyPe()].sendGPUMsg(id);
+  }
+  else if (needsReservation)
+  {
+    // Size 0: reserve the blocks, there is nothing to pull. The destination
+    // grants to itself and releases the element's own message.
+    thisProxy[toPe].requestArrival(id, 0, CkMyPe(), (int)emigBlocks.size(),
+                                   emigBlocks.data());
   }
 #endif
 
@@ -3913,6 +5392,11 @@ void CkLocMgr::metaLBCallLB(CkLocRec* rec)
 {
   callMethod(rec, &CkMigratable::metaLBCallLB);
 }
+
+void CkLocMgr::lbCheckWaitRelease(CkLocRec* rec)
+{
+  callMethod(rec, &CkMigratable::lbCheckWaitRelease);
+}
 #endif
 
 /**
@@ -3931,10 +5415,17 @@ void CkLocMgr::immigrate(CkArrayElementMigrateMessage* msg)
     return;
   }
 
-#if CMK_CUDA
+#if CMK_GPU
   // The device payload is a separate send and may not be here yet. Hold the
   // host message until it lands; immigrateGPU resumes from the other side.
   if (msg->hasGPUMsg && receivedDeviceMsgs.find(msg->id) == receivedDeviceMsgs.end())
+  {
+    bufferedHostMigrateMsgs[msg->id] = msg;
+    return;
+  }
+  // Device state but no payload: held until the admission check has reserved
+  // the element's blocks; admitArrivals releases it.
+  if (msg->needsReservation && grantedArrivals.find(msg->id) == grantedArrivals.end())
   {
     bufferedHostMigrateMsgs[msg->id] = msg;
     return;
@@ -3956,21 +5447,67 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
     receivedDeviceMsgs.erase(it);
   }
   PUP::fromMem p(msg->packData, gpuData, PUP::er::IS_MIGRATION);
+  // Every device buffer of the unpack is checked against the sender's
+  // manifest. In arena mode pup_buffer_device rebinds into the receive arena
+  // instead of copying out of it; PUPMode::DEVICE buffers are still copied,
+  // on the unpack stream.
+  const bool gpuArena = msg->hasGPUMsg && ckMigrateArenaMode();
+  if (msg->hasGPUMsg)
+  {
+    p.deviceManifestIn = msg->gpuManifest;
+    p.deviceManifestCount = (size_t)msg->nGpuBufs;
+    p.deviceRebind = gpuArena;
+    p.gpuStream = (void*)ckUnpackStream();
+  }
 #else
   PUP::fromMem p(msg->packData, PUP::er::IS_MIGRATION);
 #endif
 
-  CkMigrationFinished();
   insertID(idx, msg->id);
 
-  // Create a record for this element
-  CkLocRec* rec = createLocal(idx, true, msg->ignoreArrival,
+  // Create a record for this element. The record tells the balancer of an
+  // arrival it holds its barrier for; an asynchronous one is reported below,
+  // once the element has registered.
+  CkLocRec* rec = createLocal(idx, true, msg->ignoreArrival || msg->asyncArrival || msg->persistentArrival,
                               false /* home told on departure */, msg->epoch, msg->life);
+#if CMK_LBDB_ON
+  // Reported once the owner's origins have acknowledged their access updates
+  // (CkPersistentArrived), with the move ledger's ack below.
+  if (msg->persistentArrival)
+  {
+    rec->arrivalReportHeld = true;
+    rec->heldLedgerSrcPe = msg->lbLedgerSrcPe;
+    rec->heldLedgerStep = msg->lbLedgerStep;
+  }
+#endif
 
   CmiAssert(CpvAccess(newZCPupGets).empty());  // Ensure that vector is empty
   // Create the new elements as we unpack the message
+#if CMK_GPU
+  // What the unpack allocates is the arriving element's, though its entry
+  // method is not what is running, and it is served from the arrival set the
+  // admission check took for it, if any.
+  hapiFootprintBegin(rec);
+  {
+    auto ls = arrivalSets.find(msg->id);
+    hapiPreallocBegin(ls != arrivalSets.end() ? &ls->second : nullptr);
+  }
+#endif
   pupElementsFor(p, rec, CkElementCreation_migrate);
+#if CMK_GPU
+  hapiPreallocEnd();
+  hapiFootprintEnd();
+  // A grant without a payload is retired here, once the element it was
+  // reserved for has unpacked (a payload's is retired by immigrateGPU taking
+  // its arena).
+  if (msg->needsReservation) grantedArrivals.erase(msg->id);
+#endif
   bool zcRgetsActive = !CpvAccess(newZCPupGets).empty();
+#if CMK_GPU
+  // What the unpack did not take goes back: here if the element waits for
+  // zerocopy gets, else once ckJustMigrated has run (below).
+  if (zcRgetsActive) releaseArrivalSet(msg->id);
+#endif
   if (zcRgetsActive)
   {
     // newZCPupGets is not empty, rgets need to be launched
@@ -3990,39 +5527,140 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
     CkAbort("Array element's pup routine has a direction mismatch.\n");
   }
 
-#if CMK_CUDA
+#if CMK_LBDB_ON
+  // An asynchronous arrival, reported once the element is registered as a
+  // client of the AtSync barrier: CentralLB tallies these in
+  // future_migrates_completed and holds the end of the step -- and with it the
+  // next step -- until every one of them is in, and the last one can release
+  // the barrier inside this call, which must not fire without the element.
+  if (!msg->ignoreArrival && msg->asyncArrival)
+    getLBMgr()->Migrated(rec->getLdHandle(), false);
+  // The element is registered here: retire its entry in the source's move
+  // ledger. This ack is what releases the source's share of the step's resume.
+  if (msg->lbLedgerSrcPe >= 0 && !msg->persistentArrival)
+    CProxy_LBManager(_lbmgr)[msg->lbLedgerSrcPe].ledgerRetire(thisgroup.idx, msg->id,
+                                                              msg->lbLedgerStep);
+#endif
+
+#if CMK_GPU
   if (msg->hasGPUMsg)
   {
-    // The element's own device buffers now hold copies of everything in the
-    // landed payload, so the landing buffer is finished with. The sender's
-    // staged copy is not this side's concern: its source callback releases it.
-    hapiCheck(hapiFree(gpuData));
+    // An unpack that asked for fewer device buffers than were packed is a
+    // direction mismatch too, one the per-buffer check cannot see.
+    if (p.deviceManifestIdx != p.deviceManifestCount)
+      CkAbort("Device pup direction mismatch: sender packed %zu device buffers "
+              "but the unpack consumed only %zu",
+              p.deviceManifestCount, p.deviceManifestIdx);
+    // The copies out of the receive arena finish before the element runs, and
+    // before the arena can be freed. Rebound buffers need no copy.
+    if (p.deviceManifestIdx > p.deviceReboundCount)
+      hapiCheck(hapiStreamSynchronize(ckUnpackStream()));
+    if (p.deviceReboundCount > 0)
+    {
+      // The arena is the element's storage now: hapiFreeMigratable of its
+      // last rebound buffer frees it. Its extent is the packed region's,
+      // recomputed from the manifest.
+      size_t extent = 0;
+      for (int i = 0; i < msg->nGpuBufs; ++i)
+        extent = PUP::alignDeviceOffset(extent) + msg->gpuManifest[i];
+      hapiArenaRegister(gpuData, extent, p.deviceReboundCount);
+      // And it is the element's footprint on this PE: charged to it, so the
+      // element does not read as holding nothing. Its free takes it back.
+      hapiFootprintCharge(gpuData, extent, rec);
+    }
+    else
+    {
+      // The element's own device buffers now hold copies of everything in
+      // the received payload, so the receive buffer is finished with. The
+      // sender's staged copy is not this side's concern: its source callback
+      // releases it.
+      hapiCheck(hapiFree(gpuData));
+    }
+    // Either way the landing is over: the block is freed, or it is the
+    // element's own storage from here on.
+    ckLandingDeviceBlocksHeld.fetch_sub(1, std::memory_order_relaxed);
   }
 #endif
 
   if (!zcRgetsActive)
   {
-    // Let all the elements know we've arrived
-    callMethod(rec, &CkMigratable::ckJustMigrated);
+    CkMigrationFinished();
+    // an owner's regions are complete: its origins get their access updates
+    persistentArrived(rec);
+#if CMK_GPU
+    // The element's blocks were reserved with what it allocates in
+    // ckJustMigrated (charged to it at its source), so the set serves these
+    // calls too and goes back only after them: given back earlier, it could
+    // be granted to a held arrival first.
+    {
+      auto ls = arrivalSets.find(msg->id);
+      hapiPreallocBegin(ls != arrivalSets.end() ? &ls->second : nullptr);
+    }
+#endif
+    // The listeners, ckJustMigrated, the missed broadcasts (callArrived)
+    if (callArrived(rec)) callMethod(rec, &CkMigratable::lbCheckWaitRelease);
+#if CMK_GPU
+    hapiPreallocEnd();
+    releaseArrivalSet(msg->id);
+#endif
   }
 
   delete msg;
 }
 
-#if CMK_CUDA
+#if CMK_GPU
 /// Source callback for a migration payload: the transport has finished reading
 /// the staged copy, so it goes back to the device allocator.
 ///
 /// CkCallback(CkCallbackFn, param) records the PE that built it and routes back
 /// there however far the buffer travelled, so this runs on the sending PE --
-/// the same context the old finishGPUSend entry method ran in. `param` is the
-/// staged pointer itself, which is why nothing has to be looked up here.
+/// the same context the old finishGPUSend entry method ran in. `param` names
+/// the staged block and the location manager, which is told the block is free.
+struct CkStagedPayload
+{
+  CkGroupID mgr;
+  void* data;
+};
 static void gpuMigrateStagedFree(void* param, void* msg)
 {
-  hapiCheck(hapiFree(param));
+  CkStagedPayload* s = (CkStagedPayload*)param;
+  hapiCheck(hapiFree(s->data));
+  ckStagedDeviceBlocksHeld.fetch_sub(1, std::memory_order_relaxed);
+  CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(s->mgr);
+  if (mgr != nullptr) mgr->stagedPayloadSent();
+  delete s;
+}
+
+void CkLocMgr::stagedPayloadSent()
+{
+  // The freed block may be what a held arrival on this PE waits for.
+  if (!heldArrivals.empty()) admitArrivals();
 }
 
 void CkLocMgr::sendGPUMsg(CmiUInt8 id)
+{
+  if (ckAdmissionOn())
+  {
+    // Ask to be admitted first; the payload waits in its block until the
+    // destination grants it.
+    const GPUMigrateData& gpuData = sendGPUBuffers.at(id);
+    thisProxy[gpuData.toPe].requestArrival(
+        id, (int)gpuData.size, CkMyPe(), (int)gpuData.blocks.size(),
+        const_cast<CmiUInt8*>(gpuData.blocks.data()));
+    return;
+  }
+  dispatchGPUMsg(id);
+}
+
+void CkLocMgr::arrivalGranted(CmiUInt8 id)
+{
+  if (sendGPUBuffers.find(id) == sendGPUBuffers.end())
+    CkAbort("PE %d: arrival granted for migration %llu, which has no payload here",
+            CkMyPe(), (unsigned long long)id);
+  dispatchGPUMsg(id);
+}
+
+void CkLocMgr::dispatchGPUMsg(CmiUInt8 id)
 {
   auto it = sendGPUBuffers.find(id);
   CmiAssert(it != sendGPUBuffers.end());
@@ -4032,28 +5670,231 @@ void CkLocMgr::sendGPUMsg(CmiUInt8 id)
   // The staged block has to outlive this send -- the transport may still be
   // reading it -- but the zerocopy layer already reports exactly that, through
   // the buffer's source callback. Hand it ownership rather than keeping the
-  // entry alive and waiting for the destination to send an ack back.
+  // entry alive and waiting for the destination to send an ack back. The
+  // buffer names the stream the pack copied on, so the transport reads the
+  // block only after those copies.
+  CkStagedPayload* staged = new CkStagedPayload{ckGetGroupID(), gpuData.data};
   thisProxy[gpuData.toPe].immigrateGPU(
       id, (int)gpuData.size,
-      CkDeviceBuffer(gpuData.data, CkCallback(gpuMigrateStagedFree, gpuData.data)));
+      CkDeviceBuffer(gpuData.data, CkCallback(gpuMigrateStagedFree, staged),
+                     (hapiStream_t)gpuData.stream));
+}
+
+// Destination: grant the arrival now, or hold it until the pool can take it
+// above the floor.
+void CkLocMgr::requestArrival(CmiUInt8 id, int size, int srcPe, int n, CmiUInt8* blocks)
+{
+  HeldArrival d;
+  d.id = id;
+  d.size = size;
+  d.srcPe = srcPe;
+  d.blocks.assign(blocks, blocks + n);
+  d.footprint = 0;
+  d.largest = hapiDevPoolBlockFor((size_t)size);
+  for (int k = 0; k + 1 < n; k += 2)
+  {
+    d.footprint += (size_t)blocks[k] * (size_t)blocks[k + 1];
+    d.largest = std::max(d.largest, (size_t)blocks[k]);
+  }
+  d.since = CkWallTimer();
+  // Until its grant the element exists nowhere -- packed at the source, not
+  // yet created here -- and no message for it is in flight: counted for
+  // quiescence detection, which would otherwise see none.
+  QdCreate(1);
+  heldArrivals.push_back(d);
+  admitArrivals();
+}
+
+// The admitted element has unpacked and, unless it waits for zerocopy gets
+// (then this runs right after the unpack), run ckJustMigrated, served from its
+// arrival set. Whatever it did not take -- everything, for an element that
+// rebound its buffers into the arena -- goes back to the pool, where a held
+// arrival may fit now.
+void CkLocMgr::releaseArrivalSet(CmiUInt8 id)
+{
+  auto it = arrivalSets.find(id);
+  if (it == arrivalSets.end()) return;
+  for (auto& e : it->second) hapiDevPoolFree(e.second);
+  arrivalSets.erase(it);
+  if (!heldArrivals.empty()) admitArrivals();
+}
+
+// Not re-entrant: the loop holds a reference into heldArrivals while it
+// takes memory and sends the grant, and a nested call -- a free that admits --
+// would pop that entry from under it, granting it twice. A nested call only
+// asks the running loop for another round.
+void CkLocMgr::admitArrivals()
+{
+  if (admittingArrivals)
+  {
+    admitArrivalsAgain = true;
+    return;
+  }
+  admittingArrivals = true;
+  do
+  {
+    admitArrivalsAgain = false;
+    admitArrivalsLoop();
+  } while (admitArrivalsAgain && !heldArrivals.empty());
+  admittingArrivals = false;
+}
+
+void CkLocMgr::admitArrivalsLoop()
+{
+  // A held arrival is tried again from the scheduler, after 2 ms at first and
+  // twice as long each time it is still held, up to 100 ms. Frees, payload
+  // completions and arrivals on this PE try it at once; the timer covers what
+  // they do not see (a pack on another PE of the device, another process).
+  // The timer carries the group id, not this: the manager is deleted with its
+  // last array (deleteManager), and the timer cannot be cancelled.
+  auto scheduleRetry = [this]() {
+    if (arrivalRetryScheduled) return;
+    arrivalRetryScheduled = true;
+    CcdCallFnAfter(
+        [](void* gid, double) {
+          CkLocMgr* m = (CkLocMgr*)CkLocalBranch(*(CkGroupID*)gid);
+          delete (CkGroupID*)gid;
+          if (m == nullptr) return;
+          m->arrivalRetryScheduled = false;
+          m->admitArrivals();
+        },
+        new CkGroupID(ckGetGroupID()), arrivalRetryMs);  // milliseconds
+    arrivalRetryMs = std::min(arrivalRetryMs * 2.0, 100.0);
+  };
+  // Strictly in arrival order: a large arrival is not starved by smaller ones
+  // taking the bytes it waits for.
+  while (!heldArrivals.empty())
+  {
+    HeldArrival& d = heldArrivals.front();
+    size_t reach = 0, floor = 0;
+    // An arrival that has waited this long is past anything the plan accounted
+    // for -- memory another allocation took, or a cycle of payloads each
+    // waiting on the other's arrival. It is taken anyway: the allocation then
+    // succeeds or fails as it would with no admission check, rather than
+    // hanging the job.
+    static const double timeout = 120.0;
+    const double waited = CkWallTimer() - d.since;
+    const bool expired = waited > timeout;
+    if (expired)  // printed once: an expired arrival is admitted in this pass
+      CkPrintf("[%d] WARNING: admitting a %d-byte migration arrival (+%zu bytes of "
+               "element state) after %.0f s without the admission check's guarantee\n",
+               CkMyPe(), d.size, d.footprint, waited);
+    // The arrival stays held: reported once per PE, warned once at 30 s.
+    auto hold = [&]() {
+      if (!d.reported && arrivalHolds++ == 0)
+        CkPrintf("[%d] memory contract: a migration arrival waits for device memory "
+                 "(admission check)\n", CkMyPe());
+      d.reported = true;
+      if (waited > 30.0 && !d.warned)
+      {
+        d.warned = true;
+        CkPrintf("[%d] WARNING: a %d-byte migration arrival (+%zu bytes of element "
+                 "state) has waited %.0f s for device memory (pool free and growable %zu, "
+                 "owed packs on this device %zu). The balancer planned this step against "
+                 "more memory than the device has now.\n",
+                 CkMyPe(), d.size, d.footprint, waited, reach, floor);
+      }
+      scheduleRetry();
+    };
+    const size_t need = hapiDevPoolBlockFor((size_t)d.size) + d.footprint;
+    if (!expired && !ckArrivalAdmissible(need, d.largest, &reach, &floor))
+    {
+      hold();
+      return;
+    }
+    // Admissible by bytes: now take the arena and the element's blocks for
+    // real, each from what the pool has free first, else by growing into the
+    // device memory the check counted. By shape they may not fit, which the
+    // byte check cannot see, or another process may have taken that memory:
+    // this then waits, like any other held arrival, for a free.
+    char* arena = nullptr;
+    std::multimap<size_t, void*> set;
+    const bool taken = expired || ckTakeArrivalSet(d.size, d.blocks, &arena, set);
+    if (!taken)
+    {
+      hold();
+      return;
+    }
+    if (expired && d.size > 0)
+    {
+      // Past the timeout: the arena the plain way, growing the pool if it
+      // must; the element's unpack then allocates for itself.
+      hapiFootprintBegin(nullptr);
+      const hapiError_t err = hapiMalloc((void**)&arena, (size_t)d.size);
+      hapiFootprintEnd();
+      if (err != hapiSuccess)
+        CkAbort("PE %d: a migration arrival from PE %d waited %.0f s for device memory "
+                "and the device still has no room for its %d-byte receive buffer (pool "
+                "free and growable %zu). Moves in both directions between two nearly "
+                "full devices can wait on each other, each device's memory held by "
+                "payloads staged for the other; leave more device memory free.\n",
+                CkMyPe(), d.srcPe, waited, d.size, hapiDevPoolReachBytes(d.largest));
+    }
+    const CmiUInt8 id = d.id;
+    const int size = d.size;
+    const int srcPe = d.srcPe;
+    grantedArrivals[id] = arena;
+    if (!set.empty()) arrivalSets[id] = std::move(set);
+    heldArrivals.pop_front();
+    QdProcess(1);  // the hold counted in requestArrival
+    arrivalRetryMs = 2.0;
+    if (size == 0)
+    {
+      // Nothing to pull: this grant only reserves the arriving element's
+      // blocks, and the element's own message is what waits for it. Released
+      // through the scheduler, since immigrate() ends in releaseArrivalSet,
+      // which admits. If the grant beat the message, immigrate() finds the id
+      // in grantedArrivals when it arrives.
+      auto h = bufferedHostMigrateMsgs.find(id);
+      if (h != bufferedHostMigrateMsgs.end())
+      {
+        CkArrayElementMigrateMessage* m = h->second;
+        bufferedHostMigrateMsgs.erase(h);
+        thisProxy[CkMyPe()].immigrate(m);
+      }
+    }
+    else
+    {
+      thisProxy[srcPe].arrivalGranted(id);
+    }
+  }
 }
 
 /// Post variant: supply the device buffer the payload should land in. The
 /// transport writes into it and then runs the delivery variant below.
 ///
-/// The buffer is recorded here under the element's id rather than recovered
-/// from the delivery variant's `data` argument: for a non-SDAG entry method
-/// the generated dispatch passes the posted pointer only on the zerocopy leg,
-/// and the delivery leg -- the one that runs once the transfer has landed --
-/// sees a null. Keying off the id is also what an application would do, since
-/// it is the one that knows where it posted.
+/// The buffer is recorded here under the element's id; the delivery variant
+/// also receives it as its `data` argument.
 void CkLocMgr::immigrateGPU(CmiUInt8& id, int& size, char*& data,
                             CkDeviceBufferPost* post)
 {
-  void* landing = nullptr;
-  hapiCheck(hapiMalloc(&landing, (size_t)size));
-  data = (char*)landing;
-  postedDeviceBuffers[id] = landing;
+  // Under +gpupool hapiMalloc is the device pool, and the receive buffer is
+  // the arena the arriving element's buffers are rebound into, taken when the
+  // admission check granted the arrival (every payload asks first). Without
+  // the pool it is allocated here. Charged to nobody here; the unpack charges
+  // it to the element it becomes storage for.
+  void* recvBuf = nullptr;
+  auto granted = grantedArrivals.find(id);
+  if (granted != grantedArrivals.end())
+  {
+    recvBuf = granted->second;
+    grantedArrivals.erase(granted);
+  }
+  if (recvBuf == nullptr)
+  {
+    hapiFootprintBegin(nullptr);
+    const hapiError_t err = hapiMalloc(&recvBuf, (size_t)size);
+    hapiFootprintEnd();
+    if (err != hapiSuccess)
+      CkAbort("PE %d: no device memory for the %d-byte receive buffer of an arriving "
+              "element's device state; leave more device memory free, or move fewer "
+              "elements at once.\n",
+              CkMyPe(), size);
+  }
+  ckLandingDeviceBlocksHeld.fetch_add(1, std::memory_order_relaxed);
+  if (ckMigrateArenaMode()) post[0].hapi_stream = ckArrivalStream();
+  data = (char*)recvBuf;
+  postedDeviceBuffers[id] = recvBuf;
 }
 
 void CkLocMgr::immigrateGPU(CmiUInt8 id, int size, char* data)
@@ -4087,7 +5928,12 @@ void CkLocMgr::restore(const CkArrayIndex& idx, CmiUInt8 id, PUP::er& p)
   CkLocRec* rec = createLocal(idx, false, false, true);
 
   // Create the new elements as we unpack the message
-  pupElementsFor(p, rec, CkElementCreation_restore);
+  {
+#if CMK_GPU
+    CkDeviceChargeScope charge(rec);  // device memory the element rebuilds is its own
+#endif
+    pupElementsFor(p, rec, CkElementCreation_restore);
+  }
 
   callMethod(rec, &CkMigratable::ckJustRestored);
 }
@@ -4102,9 +5948,14 @@ void CkLocMgr::resume(const CkArrayIndex& idx, CmiUInt8 id, PUP::er& p, bool not
                               epoch, life);
 
   // Create the new elements as we unpack the message
-  pupElementsFor(p, rec, CkElementCreation_resume, rebuild);
+  {
+#if CMK_GPU
+    CkDeviceChargeScope charge(rec);  // device memory the element rebuilds is its own
+#endif
+    pupElementsFor(p, rec, CkElementCreation_resume, rebuild);
+  }
 
-  callMethod(rec, &CkMigratable::ckJustMigrated);
+  callArrived(rec);
 }
 
 /********************* LocMgr: UTILITY ****************/

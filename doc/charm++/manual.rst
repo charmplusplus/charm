@@ -1022,6 +1022,33 @@ Similar declarations preceded by extern would appear in the ``.h`` file.
 read-only variables. The user must make sure that no assignments occur
 in the program outside of the mainchare constructor.
 
+.. _readonly zerocopy:
+
+**Large read-only arrays and vectors.** At startup, a read-only array or
+``std::vector`` of at least ``CMK_ONESIDED_RO_THRESHOLD`` bytes (1 MiB)
+whose elements PUP packs as raw bytes (``PUP::as_bytes<T>``, true for the
+built-in types and for types declared with ``PUPbytes``; never
+``std::vector<bool>``) is not copied into the message that carries the
+read-only variables. That message carries a description of the variable's
+memory instead (a ``CkNcpyBuffer``, see :numref:`zerocopy api`), and travels
+down the node spanning tree rooted at node 0: the first PE of each node gets
+the data from its parent node with a zero copy get, directly into the
+variable, and then forwards the message to its own children, whose gets read
+from this node's copy. A short message with the sizes goes down the same
+tree first, so every node allocates, resizes and registers its destinations
+while its ancestors are still receiving. Each node therefore receives the
+data once, without a message buffer holding a second copy, and no node
+serves more than its children in the tree. Startup on a PE finishes, and its
+groups, node groups and chare arrays created in the mainchare are
+constructed, only after its node's gets have completed, so read-only
+variables can be used in those constructors as usual. Smaller read-only
+variables, arrays and vectors of other element types (``std::string``, for
+example), read-only messages and other types are packed into the message as
+before. The feature is compiled in wherever the network layer supports
+one-sided communication; compiling a module with
+``-DCK_READONLY_ZC_BCAST=0`` packs all of its read-only variables into the
+message. Checkpoints store the values themselves.
+
 For concrete examples for using read-only variables, please refer to
 examples such as ``examples/charm++/array`` and
 ``examples/charm++/gaussSeidel3D``.
@@ -1513,6 +1540,13 @@ by using the ``CkReduction::setElement->next()`` iterator.
        current = current->next(); // Iterate.
      }
    }
+
+If the target method is declared ``[reductiontarget]`` and the callback
+is made with ``CkReductionTarget``, the generated wrapper deletes the
+``CkReductionMsg`` after the method returns, so the method must not
+delete it; a plain entry method taking a ``CkReductionMsg*`` (callback
+made with ``CkIndex_SomeClass::reductionTargetMethod(NULL)``) owns its
+message and is responsible for deleting it.
 
 The reduction set order is undefined. You should add a source field to
 the contributed elements if you need to know which array element gave a
@@ -3118,6 +3152,86 @@ infrastructure:
   Charm++, so there is no need to separately get this
   dependence. (``+balancer MetisLB``)
 
+  It partitions in two levels: first across GPU groups (the PEs that share
+  a device; on a build without GPUs every PE is in one group), on whichever
+  load dimension binds the step, host time or device time, with the
+  objects' device memory as a constraint; each group's share is one
+  device's worth of device time and its PEs' worth of host time. After
+  that, objects move from the busiest group to the least busy while that
+  lowers the busier of the two and the receiving device has the memory for
+  them; when the least busy group's device has no memory for any of them,
+  the next least busy group is tried. Then over the PEs of each group on
+  host time, after which objects move the same way between the PEs of a
+  group. In both refinements, of the moves that leave the two sides nearly
+  as level, the one that cuts the least communication is made, judged over
+  the 32 nearest level. Non-migratable objects count as fixed load on their
+  PE.
+
+  A new mapping is applied only when it pays: the step's bound (the load of
+  the busiest resource) must fall by at least ``+LBMetisMinGain`` (a
+  fraction of the bound, default 0.03). Without a transfer-cost table,
+  ``+LBMetisMaxCutRise f`` also keeps out a mapping that raises the
+  communication cut across groups, in bytes, by more than the fraction
+  ``f`` of the current cut; by default there is no such limit, since with
+  one PE per device balancing objects that communicate nearly always raises
+  that cut. It has no effect while all PEs form one group, as on a build
+  without GPUs unless ``+LBTestDevices`` groups them, nor while the current
+  cut is zero. With one (``+LBCostConfig <file>``) the communication and the migrations
+  are priced into the bound instead: each edge cut between two PEs is
+  charged to both, at the tier the two PEs make (one process, two processes
+  sharing a device, two devices on one host, or two hosts), and each
+  migration to the PE it leaves, divided by the intervals the placement is
+  expected to last. The file has one ``key = value`` per line:
+  ``<tier>_alpha`` (seconds per message) and ``<tier>_beta`` (seconds per
+  byte) for the tiers ``intra_process``, ``intra_process_peer`` (optional),
+  ``ipc_same_gpu``, ``ipc_cross_gpu`` and ``inter_node``;
+  ``migrate_alpha``, ``migrate_beta_host`` and ``migrate_beta_device``; and
+  optionally ``placement_lifetime_intervals`` (default 4). With a table,
+  METIS's own partition, before the refinements, is priced as well, and
+  the one with the lower bound is judged. When objects have to leave PEs
+  that are no longer available, those moves are made, each to the least
+  busy PE of the group the new mapping chose for it, and the rest of the
+  new mapping only if it saves the floor over them. With ``+LBDebug``
+  MetisLB prints the bound, the cut and its verdict each step.
+
+  The new parts are renamed to the PEs they overlap most, so a nearly
+  unchanged partition moves few objects (``+LBMetisNoRemap`` turns this
+  off). Host weights are message counts when some object carries device
+  load and host time otherwise (``+LBMetisHostByMsgs`` or
+  ``+LBMetisHostByTime`` forces either); on a GPU build, while both
+  dimensions count, ``+LBMetisHostTight`` holds the host dimension within
+  1.1 of an even spread. ``+LBDiffusionGpuDim`` or
+  ``+LBDiffusionHostDim`` forces the balanced dimension, and
+  ``+LBLoadVectorAbove`` (default 0.5) sets how little slack the other
+  dimension must have before both are balanced.
+
+  An object's device memory is what it declares with
+  ``setGPUPupSize(bytes)`` in each interval before it joins the step (the
+  declaration is cleared with the loads), or, under ``+MetaLB``, the bytes
+  its ``pup`` moves with ``PUP::PUPMode::DEVICE``, measured when it joins;
+  an object with neither counts as holding none. On a GPU build every
+  CentralLB decision is held to the device memory its moves need: a move
+  stages the object's device bytes on the source device and lands them on
+  the destination device, where the object unpacks into memory of its own,
+  and between two processes on one node under ``+gpushm``, when the
+  destination process opened the source's IPC handles at startup, it also
+  copies them into the source process's communication buffer and holds one
+  of the source PE's IPC event slots. Moves that would overfill a device are
+  refused, the rest run in batches that each fit, and an object that joined
+  with ``AtSync(0)`` or ``AtSyncStart(0)`` moves in the last batch. The
+  communication buffer and the slots only decide which moves share a
+  batch: each batch is planned to fill at most the whole buffer, or 95% of
+  it under ``+LBAsync``, where the application's own sends use it during
+  the step, and a move whose copy would not fit in that is planned as a
+  move by RDMA. The sender does not see the plan: it tries the buffer for
+  every copy and sends by RDMA whatever finds the buffer or its slots
+  full, so a copy can take another path than planned, but every move of a
+  batch is made.
+  ``+LBForceBatches <k>`` runs every decision in ``k`` batches, for tests:
+  the moves are dealt to the batches in turn, in place of the batches the
+  device memory calls for, so on a GPU build forced batches are not held to
+  device memory.
+
 - **ScotchLB**: Uses the `SCOTCH
   <http://www.labri.fr/perso/pelegrin/scotch/>`__ library for
   partitioning the object communication graph, while also taking
@@ -3131,8 +3245,78 @@ infrastructure:
   options to point to the include and library directories used,
   respectively. (``+balancer ScotchLB``)
 
+The following centralized greedy balancers use the CentralLB
+infrastructure as well. Each balances the load dimension that binds the
+step, as MetisLB does: host time across PEs, or, on a GPU build where
+device time binds, device time across GPU groups, an object going to the
+PE of its group with the least host time. Non-migratable objects count as
+background load on their PE, and objects on PEs that are no longer
+available are moved off them (a non-migratable object on such a PE is an
+error, except for GreedyRefineCentralLB under ``+LBEvacuateOnly`` below;
+GreedyCentralLB aborts on it with or without the flag). When no
+migratable object has any measured load, every object counts as 1, and a
+PE's background as its number of non-migratable objects, so the objects
+are spread by count.
+
+- **GreedyCentralLB**: Assigns the heaviest remaining object to the
+  least loaded PE (or GPU group), as **Greedy** does, ignoring where it
+  is now. (``+balancer GreedyCentralLB``)
+
+- **GreedyRefineCentralLB**: Greedy refinement: an object stays where it
+  is while its PE (or group) stays under a target, plain greedy's maximum
+  load times a tolerance, and otherwise goes to the least loaded one, so
+  it reaches a maximum load close to greedy's with fewer migrations.
+  Where device time binds, an object kept in its group stays on its PE
+  only while that PE's host time stays under a host target in the same
+  terms, plain greedy's maximum host time over the PEs times the
+  tolerance, and otherwise goes to the group's PE with the least host
+  time, as GreedyRefineCentralGPULB does.
+  ``+LBGreedyRefineTolerance`` works as it does for
+  GreedyRefineCentralGPULB below: it defaults to ``1.1``, and ``0`` asks
+  for the search over parameter pairs, one per PE. In the search,
+  ``+LBPercentMovesAllowed p`` prefers the candidates that move at most
+  ``p`` percent of the migratable objects, and takes the one that moves
+  fewest when none does. The search replicates the load statistics on
+  every PE, so it suits runs of up to a few hundred PEs.
+  (``+balancer GreedyRefineCentralLB``)
+
+  With ``+LBEvacuateOnly``, a step in which a migratable object is on an
+  unavailable PE moves only the objects on the unavailable PEs: heaviest
+  first, each to the least loaded available PE (or, where device time
+  binds, to the lightest GPU group, on its PE with the least host time),
+  after the objects that stay have been counted. Every other object stays
+  on its PE, and the search, if requested, does not run in that step. A
+  non-migratable object on an unavailable PE stays there: the migratable
+  objects still leave, and in each step that moves them the balancer
+  prints a warning naming those PEs and the number of objects that cannot
+  leave. Once no migratable object is left on an unavailable PE, the steps
+  balance the available PEs as usual, and the unavailable PEs receive no
+  object. The other balancers ignore the flag and say so at startup. On a
+  GPU build, the moves off an unavailable PE are not held to device
+  memory: the device memory check above covers only available PEs, so an
+  evacuation can overfill its destination GPU.
+
+  To mark PEs unavailable, call ``set_avail_vector(v)`` (declared in
+  ``LBManager.h``) on PE 0, where ``v`` is a ``std::vector<char>`` with
+  one entry per PE: 1 if the PE is available, 0 if not. A call on another
+  PE aborts the run, and so does a vector with fewer entries than PEs or
+  with no available PE. A step uses the vector that PE 0 holds when its
+  last object calls AtSync for that step; a later call counts from the
+  next step. The step's decision takes the vector to every process. A
+  later call replaces the vector of an earlier one.
+  ``get_avail_vector(v)`` reads the vector back: in PE 0's process the
+  vector of the latest call, in the other processes the vector of the
+  latest decision.
+
+  A step is decided on the ``+LBCentPE`` PE (0 by default) while that PE
+  was available in the previous decision, and otherwise on the
+  lowest-numbered PE that was available in it. Only the decision of a
+  centralized (CentralLB) step carries the vector, so a TreeLB or
+  DistributedLB step in between (``+LBLoop``) changes neither the
+  deciding PE nor ``get_avail_vector`` in the other processes.
+
 The following centralized balancer targets GPU applications, and is
-available on CUDA builds only:
+available on CUDA and HIP builds:
 
 - **GreedyRefineCentralGPULB**: Balances at two granularities at once.
   Objects are assigned across *GPU groups* — the sets of PEs that share a
@@ -3142,13 +3326,16 @@ available on CUDA builds only:
   its device work, and which PE drives it by its host work.
   (``+balancer GreedyRefineCentralGPULB``)
 
-  The GPU load it reads is measured by CUPTI, per object, and normalized
-  to seconds of whole-device occupancy, so it estimates what an object
-  would cost on a *different* device rather than only what it cost where
-  it ran. Measurement follows ``LBTurnInstrumentOn()`` /
+  On a CUDA build the GPU load it reads is measured by CUPTI, per object,
+  and normalized to seconds of whole-device occupancy, so it estimates
+  what an object would cost on a *different* device rather than only what
+  it cost where it ran. Measurement follows ``LBTurnInstrumentOn()`` /
   ``LBTurnInstrumentOff()``, so an application that instruments a window
   around its own ``AtSync`` pays the tracing cost only inside it. See
-  :numref:`lbFramework` for the instrumentation calls.
+  :numref:`lbFramework` for the instrumentation calls. A HIP build does
+  not measure GPU time: an object's GPU load is the one it declares with
+  ``setObjGPUTime``, or zero, and with no GPU load the groups are
+  balanced on host load.
 
   Like the other greedy-refine balancers it accepts a *tolerance*: how far
   above the maximum load plain greedy would produce it may go, in exchange
@@ -3398,6 +3585,24 @@ option to specify the load balancing strategy to use. Metabalancer
 relies on the AtSync() calls specified in Section :numref:`lbarray`
 to collect load statistics.
 
+On a GPU build, *+MetaLBGpuTrigger* makes Metabalancer decide from the
+device loads instead: it balances when the most loaded device carries
+more than *+MetaLBGpuTolerance* ``<ratio>`` (default 1.1) times the mean
+device load, while device time rather than host time is the dimension
+that binds the step, decided as MetisLB decides it (see above). While the
+host binds the step, evening out the devices cannot shorten it, so no step
+is asked for, whatever the strategy: GreedyRefineCentralGPULB, which
+balances device time whichever dimension binds, is not run for a
+host-bound imbalance either; the wall-time trigger (*+MetaLB* alone) or
+a fixed period serves such a run. A HIP build measures no device time, so
+there the device loads are only those the objects declare
+(``setObjGPUTime``), and without any the trigger never fires. The loads are sampled through ``AtSyncSample()``, which an
+element calls every few iterations; every element calls
+``AtSyncStart()``/``AtSyncWait()`` every iteration, and once an
+imbalance is seen all elements join the step at the same iteration,
+agreed among the PEs before anyone joins. ``AtSyncStart()`` returns
+``Blocked`` while that agreement is in progress.
+
 *+MetaLBModelDir* ``<path-to-model>`` can be used to invoke the
 Metabalancer feature to automatically decide which load balancing
 strategy to invoke. A model trained on a generic representative load
@@ -3500,6 +3705,96 @@ The detailed APIs of these two methods are described as follows:
    restart on a different number of PEs gives every PE the mode PE 0
    had.
 
+   ``AtSync()`` is two calls made back to back, which an element can
+   also make itself, with work of its own in between:
+
+   -  ``AtSyncStart()`` joins the balancing step if one is due and
+      returns what it did: ``AtSyncStatus::Continue`` (no step at this
+      call), ``AtSyncStatus::Started`` (it joined the step) or
+      ``AtSyncStatus::Blocked`` (MetaBalancer has not yet decided when
+      to balance; the element is stopped, must not iterate, and is
+      resumed through ``ResumeFromSync()`` -- or joined to the step for
+      it -- once that is decided).
+
+   -  ``AtSyncWait()`` stops the element until the step it joined is
+      over and then calls ``ResumeFromSync()``; if it joined no step, or
+      the step is already over, it calls ``ResumeFromSync()`` at once.
+      Either way the element is resumed exactly once per step.
+
+   Every ``AtSyncStart()`` must be followed by an ``AtSyncWait()``
+   before the next one; calling ``AtSyncStart()`` while the element's
+   previous step is still in flight aborts. (``AtSync()`` keeps its old
+   meaning: an element that calls it again before the step's resume
+   joins the next step as well.) ``AtSyncStepInFlight()`` tells an
+   element whether it still owes ``AtSyncWait()`` to a step, including
+   one it was joined to after ``AtSyncStart()`` returned ``Blocked``,
+   and ``AtSyncPending()`` whether its next ``AtSyncStart()`` will join
+   a step -- or stop at one whose iteration MetaBalancer is still
+   agreeing, from which the element can be joined -- so that work needed
+   only before a migration (draining device streams, say) can be skipped
+   otherwise.
+
+   Without *+LBAsync* a joined element still waits for the step: the
+   step finishes only after every element has joined, as with
+   ``AtSync()``, and the work between the two calls runs before that.
+   With *+LBAsync* -- or ``CkLBSetAsync(true)``, called from a main
+   chare before the first step -- ``AtSyncStart()`` returns once the
+   element has joined, and the element keeps running while the strategy
+   decides and the migrations proceed: an element can be migrated at
+   any entry method boundary after it joins, so its pup routine must be
+   valid there, or it must narrow the window with
+   ``ReadyMigrate(false)`` (``AtSyncWait()`` opens it again).
+   ``AtSyncWait()`` then waits until every migration of the step, on
+   every PE, is over. Code written to the split calls is correct with
+   or without *+LBAsync*; the option decides only whether the work
+   between them overlaps the step. Under *+LBAsync* an element's load is
+   measured from the end of one step to its join of the next; the work
+   it does between its join and its resume is not billed to it, and the
+   load balancer scales its measured load to the time it was active.
+   A disk checkpoint keeps the mode: a restarted run balances
+   asynchronously if the checkpointed run did, whether it was set by
+   *+LBAsync* or by ``CkLBSetAsync``, and *+LBAsync* on the restart's
+   command line turns it on in any case.
+
+   A balancer whose step ends by quiescence detection, such as
+   DistributedLB, finishes its step under *+LBAsync* only once the
+   application has gone quiet, for example with its elements stopped in
+   ``AtSyncWait()``.
+
+   An element that joins with ``AtSync(0)`` or ``AtSyncStart(0)`` (an
+   AMPI rank migrating asynchronously, for one) is an asynchronous
+   arrival wherever the step moves it: the balancer does not hold its
+   destination's resume for it, and the element is resumed on arrival if
+   the destination has already resumed the step. TreeLB, the default
+   balancer, does not support such arrivals and stops with an error; use
+   a balancer derived from CentralLB, given with *+balancer*: MetisLB,
+   RecBipartLB, GreedyCentralLB, GreedyRefineCentralLB or
+   GreedyRefineCentralGPULB in the default build. The
+   names GreedyLB, GreedyRefineLB, RefineLB, RandCentLB, DummyLB and
+   RotateLB select strategies of TreeLB, not CentralLB balancers.
+
+   On a GPU build without *+LBSyncResume*, an element that joined with
+   ``waitForMigration`` and that the step orders to move stays stopped
+   while the move waits for the element's own device-channel work (a put
+   waiting for credit, for one): it is handed the step back where it
+   lands, not on the PE it leaves. So a receiver must not wait for a
+   message from such an element before calling ``release()`` on the
+   channel that element is putting into.
+
+   A disk checkpoint (``CkStartCheckpoint``) started while a load
+   balancing step is in flight on any PE -- possible under *+LBAsync*,
+   where elements keep running through a step -- waits until the step is
+   over everywhere, so an element that has not joined the step yet holds
+   the checkpoint until it does. Since the checkpoint is written after the
+   step ends, nothing the step needs may wait for the checkpoint: an
+   element that waits for the checkpoint's callback calls
+   ``AtSyncWait()`` first (or reopens its window with
+   ``ReadyMigrate(true)``, if it closed it), every element that the step
+   waits for joins it before waiting on the checkpoint, and in manual
+   mode ``CkStartLB()`` is called before. Otherwise the step and the
+   checkpoint wait for each other; after ten seconds the checkpoint says
+   that it is waiting for a step.
+
    .. note:: In AtSync mode, Applications that use dynamic insertion or
 	     deletion of array elements must not be doing so when any element
 	     calls ``AtSync()``. This is because AtSync mode requires an
@@ -3519,12 +3814,19 @@ The detailed APIs of these two methods are described as follows:
 	     and ``ResumeFromSync()``. PEs finish a step at different times, and
 	     an element that arrives on a PE still in a step is resumed with that
 	     PE's elements, so it receives a ``ResumeFromSync()`` it did not ask
-	     for. There is currently no notification that every PE has resumed,
+	     for, unless that step already resumed it on the PE it left. There is currently no notification that every PE has resumed,
 	     so a program that mixes ``migrateMe()`` with load balancing must
 	     keep the two apart by its own synchronization, for example a
 	     reduction after ``ResumeFromSync()`` before any element moves (see
 	     issue #4195). Outside a step, that is after such a reduction and
 	     before the next ``AtSync()``, ``migrateMe()`` is fully supported.
+
+	     Under *+LBAsync* elements keep running through a step, so one
+	     may be deleted during it. A balancer derived from CentralLB or
+	     DistBaseLB then drops the move ordered for it, and its destination
+	     stops waiting for it; the other balancers stop with an error.
+	     Inserting elements during a step is still not supported, under
+	     *+LBAsync* or not.
 
 #. **Periodic load balancing mode**: This mode uses a timer to perform
    load balancing periodically at a user-specified interval. In order
@@ -3590,6 +3892,22 @@ will:
    element.
 
 -  Call your ckJustMigrated method
+
+``ckAboutToMigrate`` and ``ckJustMigrated`` are hooks for the element's own
+needs; the default versions do nothing. ``ckAboutToMigrate`` runs on the old
+processor before the first pup call: use it to release what cannot migrate
+with the element, such as handles to processor-local resources, or to stop
+work the element started. ``ckJustMigrated`` runs on the new processor after
+the unpack: use it to rebuild what the pup left out, such as pointers to
+local groups or caches. An override need not call the base class version.
+The runtime does its own bookkeeping for the migration outside these hooks:
+on leaving, it tells the array's listeners (the reduction manager and any
+added with ``CkArrayOptions::addListener``) that the element leaves, then
+calls ``ckAboutToMigrate``; on arriving, it tells the listeners that the
+element arrived, then calls ``ckJustMigrated``, and then delivers the
+broadcasts the element missed while migrating. ``ckJustMigrated`` may
+contribute to a reduction or migrate the element again, and the
+broadcasts the element missed find it set up.
 
 Migration constructors, then, are normally empty- all the unpacking and
 allocation of the data items is done in the element’s pup routine.
@@ -3754,6 +4072,14 @@ Below are the descriptions about the compiler and runtime options:
         processors at runtime. The load balancer may use this
         measurement to perform speed-aware load balancing.
 
+   -  | *+LBTestDevices* ``<k>``
+      | For tests, on a build without GPUs: the central strategies see
+        the PEs in ``k`` groups of consecutive PEs, as if each group
+        shared a device, so a strategy that balances across devices and
+        then within them (MetisLB, GreedyRefineCentralGPULB) runs both
+        levels on host time. A GPU build groups the PEs by their GPUs
+        and ignores the option, with a note on PE 0.
+
    -  | *+LBObjOnly*
       | This tells load balancer to ignore processor background load
         when making migration decisions.
@@ -3767,7 +4093,35 @@ Below are the descriptions about the compiler and runtime options:
         still busy migrating objects, then this option can be used to
         force a global barrier on all processors to make sure that
         processors can only resume computation after migrations are
-        completed on all processors.
+        completed on all processors. A step at which an owner of
+        regions or counters whose targets other objects hold may
+        migrate is resumed this way without the option (see "Regions,
+        Counters and Targets").
+
+   -  | *+LBAsync*
+      | ``AtSyncStart()`` returns once the element has joined the step,
+        and the element keeps running while the step proceeds;
+        ``AtSyncWait()`` waits for the step's migrations on every PE
+        (see Section :numref:`lbarray`). Implies *+LBSyncResume* and
+        *+LBPeerDecision* (unless ``CHARM_LB_ASYNC_NO_PEER_DECISION=1``
+        is set in the environment). Under +LBSyncResume a distributed
+        balancer's step ends once every migration it ordered has been
+        acknowledged by the element's registration at its destination;
+        a move still outstanding after two minutes (ten seconds with
+        *+LBDebug*) is reported by name.
+
+   -  | *+LBPeerDecision*
+      | A centralized balancer sends each PE only the moves it is the
+        source of, down a tree, instead of broadcasting the whole
+        decision. Spans of at most *+LBScatterThreshold* ``<n>`` PEs
+        (default 32) get it by broadcast anyway.
+
+   -  | ``CHARM_LB_HELPER=near|<cpulist>|1`` (environment, Linux)
+      | Runs the round's CUPTI load build and, for a balancer that allows
+        it (MetisLB), the centralized strategy on a helper thread per
+        process, pinned to the given cores, so the PE keeps scheduling
+        meanwhile. ``CHARM_LB_CUPTI_OFFTHREAD`` and
+        ``CHARM_LB_STRATEGY_THREAD`` turn on one job each.
 
    -  | *+LBOff*
       | This option turns off load balancing instrumentation of both CPU
@@ -4384,7 +4738,7 @@ The receiver can choose where the data goes only after seeing the message
    parameter, with ``CkPostBuffer`` and ``CkMatchBuffer`` or a post entry
    method (:numref:`nocopyapi`). The data lands in the receiver's buffer, at
    the cost of a round trip for the metadata. It costs about what the Send
-   API costs.
+   API costs. It is point to point only; for a broadcast use the Send API.
 
 Data that must start and end in buffers of your own, sent repeatedly between the same partners
    Use the **Zero Copy Direct API**: ``CkNcpyBuffer`` objects with ``get``
@@ -4396,6 +4750,13 @@ Data that must start and end in buffers of your own, sent repeatedly between the
    is faster (8 B: a put takes 7.4 us against 3.8 us for a message on
    Delta), because the receiver learns of a put only through an
    acknowledgement that follows it. Get and put cost about the same.
+
+Transfers repeated between the same partners, handled once per round of them
+   Use **regions and counters** (:numref:`regions`). The receiver registers
+   a buffer once and gives each sender a target. ``CkPut`` writes into the
+   buffer with no message, and a counter on the receiver runs one action when
+   a round's puts have all landed: one scheduler entry per round, not one per
+   transfer. Their latencies have not yet been measured on these clusters.
 
 GPU buffers
    For a single transfer, use a ``nocopydevice`` parameter with
@@ -5026,8 +5387,14 @@ expedited
    expedited entry methods will still be scheduled in the lower-level
    Converse message queue, and be processed in the order of message
    arrival. Therefore, they may still suffer from delays caused by long
-   running entry methods. An example can be found in
-   ``examples/charm++/satisfiability``.
+   running entry methods. An expedited message sent to the sender's own
+   PE runs ahead of the ordinary messages queued on that PE. An expedited
+   entry method that keeps re-sending itself to its own PE therefore
+   keeps that PE's ordinary messages from running, and its suspended
+   threads (``[threaded]`` and ``[sync]`` entry methods, AMPI ranks) from
+   resuming, as a steady stream of expedited messages from other PEs
+   already does. An example can be
+   found in ``examples/charm++/satisfiability``.
 
 inline
    entry methods will be called as a normal C++ member function if the
@@ -5315,6 +5682,8 @@ these attributes, see Section :numref:`attributes` and the example in
 
 .. _nocopyapi:
 
+.. _zerocopy api:
+
 Zero Copy Messaging API
 ~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -5340,6 +5709,9 @@ cases, this API takes advantage of CMA to perform inter-process
 intra-physical host data transfers. This API is also functional on
 non-RDMA enabled networks like regular ethernet, except that it does not
 avoid copies and behaves like a regular Charm++ entry method invocation.
+
+The runtime also uses zero copy gets itself to broadcast large read-only
+variables at startup (see :ref:`large read-only arrays and vectors <readonly zerocopy>`).
 
 There are three APIs that provide zero copy semantics in Charm++:
 
@@ -5958,7 +6330,8 @@ demonstrated in ``examples/charm++/zerocopy/entry_method_bcast_api``.
 It should be noted that calls to entry methods with nocopy specified
 parameters is currently supported for point to point operations
 and only collection-wide broadcast operations like broadcasts across an entire
-chare array or group or nodegroup. It is yet to be supported for section broadcasts.
+chare array or group or nodegroup. A call through a section proxy, or a group
+send to a list of PEs or a ``CmiGroup``, aborts the run on the sender.
 Additionally, there is also no support for migration of chares that have
 pending RDMA transfer requests.
 
@@ -6005,6 +6378,13 @@ to receive the data in a user posted buffer, which is allocated and managed by t
 The posting of the receiver buffer happens at an object level, where each recipient object,
 for example, a chare array element or a group element or nodegroup element matches the received
 source buffer with a receiver buffer using tag matching.
+
+The Post API is point to point: a message goes to one chare, array element, group branch or
+nodegroup branch, through an element proxy. A broadcast to an entry method with ``nocopypost``
+parameters, through an array, group or nodegroup proxy, a group's list of PEs or a ``CmiGroup``, or a
+section proxy, aborts the run on the sender with a message naming the entry method. To give every
+element of a collection the same data, broadcast it to an entry method with ``nocopy`` or plain
+marshalled parameters, which gives each receiver its own copy, or send to each element.
 
 To send an array using the Zero Copy Post API, specify the array
 parameter in the .ci file with the nocopypost specifier.
@@ -6101,17 +6481,38 @@ As seen in the above example, the ``CkPostBuffer`` call has the following signat
 
 It takes three parameters, the destination buffer pointer, the size of the destination buffer and a tag.
 The first parameter is the destination buffer pointer where the user wants the source data. The second parameter
-is the size of the destination buffer. This size must be smaller than or equal to the size of the source buffer; a larger posted
-size aborts the run. When it is smaller, only that many bytes are transferred, and the size argument of the regular entry method
-still carries the sender's size, so the receiver must use its own record of what it posted (see issue #3989).
+is the size of the destination buffer. The posted size must be at least the size of the source buffer: a smaller size
+aborts the run, and a larger buffer receives the source's bytes, with the rest of it left untouched. The regular entry
+method receives the sender's size, which is the length of the data. A source of 2 GiB or more aborts the run, since posted
+sizes pass through ``int``.
 The third parameter is the same integer tag (``myTag`` in this case) that was used in the corresponding ``CkMatchBuffer``
 call inside the Post Entry Method.
 
-The runtime system keeps the tags in tables per PE that every chare and library on the PE shares, so a tag must be
-unique among all of them while its transfer is in progress. A second ``CkMatchBuffer``, or a second ``CkPostBuffer``,
-with a tag that is in use aborts the run. A ``CkMatchBuffer`` and a ``CkPostBuffer`` with the same tag are paired even
-when they come from different chares, and the data then lands in the other chare's buffer. A constant tag is therefore
-safe only while one chare on the PE uses it.
+A post entry method can also post the buffer itself, without ``CkMatchBuffer`` and ``CkPostBuffer``, by setting the
+pointer parameter, which it receives by reference (``int *&arr``). In this inline form, the post entry method sets only
+the buffer pointer, never the length parameter, and the posted buffer must hold the sender's size. A post entry method
+that changes the length parameter aborts the run. A larger buffer can be posted only through ``CkPostBuffer``, with
+its size stated explicitly.
+
+Tags belong to the object that receives the message: an array element, a group or nodegroup branch, or a
+chare. ``CkMatchBuffer`` names the object the message was delivered to, and ``CkPostBuffer`` the object that
+makes the call: from one of its entry methods (a ``[threaded]`` entry method also after it suspends), its
+constructor, or a method the runtime calls on an array element, such as ``ckJustMigrated`` or
+``ResumeFromSync``. A ``CkMatchBuffer`` and a ``CkPostBuffer`` pair only when both have the same object and the
+same tag. Two objects on a PE can use the same tag at the same time. A ``CkPostBuffer`` with no current object,
+for example from a timer callback, or from a thread the program created itself (``CthCreate``, an AMPI
+rank's thread) after it suspends, aborts the run. A library that posts for its own object from a call another
+object makes passes the object as a fourth argument:
+
+.. code-block:: c++
+
+   template <typename T>
+   void CkPostBuffer(T *buffer, size_t size, int tag, Chare *obj);
+
+Within one object a tag must be unique while its transfer is in progress: a second ``CkMatchBuffer``, or a second
+``CkPostBuffer``, with a tag that the object has in use aborts the run. A nodegroup branch makes both calls on the
+same PE, since the tables are kept per PE. A group or nodegroup branch that has used the post API must not be
+deleted (no ``delete this``): waiting matches on other PEs of the node still name it.
 
 ``CkNewPostTag`` returns a tag that no earlier call on the PE has returned:
 
@@ -6123,8 +6524,11 @@ It hands out the negative tags in turn, CkIO takes its tags from it too, and a t
 billion calls on the PE. The chare keeps the tag, as ``myTag`` above, until it has made both calls with it, and needs
 one tag for each buffer in transfer. When the buffer is posted before the data arrives, the chare takes the tag before
 ``CkPostBuffer`` and passes the same tag to ``CkMatchBuffer`` in the Post Entry Method. A tag that the application
-picks itself must be 0 or more and unique on the PE, for example a separate offset for each collection plus the
-element's index.
+picks itself must be 0 or more and unique within the object.
+
+A message that waits for its buffer prints a warning after 10 seconds, naming the object and the tag, and again
+every minute while it waits. ``+zc_post_warn_seconds <s>`` sets the first delay. A migration drops an
+object's unmatched posts, so an object that migrated since posting posts again in ``ckJustMigrated``.
 
 After the execution of the Post Entry Method with the ``CkMatchBuffer`` calls and corresponding ``CkPostBuffer`` calls,
 the regular entry method is executed to signal the completion of all zero copy transfers into the posted receiver buffers.
@@ -6186,8 +6590,19 @@ It is important to note that the ``CkNcpyBufferPost`` array has as many elements
 number of ``nocopypost`` parameters in the entry method declaration in the .ci file. For
 n nocopypost parameters, the ``CkNcpyBufferPost`` array is indexed by 0 to n-1.
 
-This API for point to point communication and broadcast is demonstrated in
-``tests/charm++/zerocopy/zc_post_async``.
+An entry method with ``nocopypost`` parameters can be ``[threaded]``. Only its
+regular entry method runs in a thread of its own, and it may suspend there, for
+example in a ``[sync]`` call or a wait on a future. The post entry method runs
+without a thread, in the context that delivers the message, and must not
+suspend: a ``CthSuspend``, a ``[sync]`` call or a wait in it aborts the run in
+a build with error checking, with a message that names the entry method. The
+check covers the scheduler's thread and the threads of the entry methods of
+chares, groups, nodegroups and chare arrays; a thread created outside
+Charm++, such as a user-level thread, is not checked. As the post entry method
+only supplies the receiver's buffers, it has no reason to wait. Like any entry
+method with ``nocopypost`` parameters, it takes point to point messages only.
+
+This API is demonstrated in ``tests/charm++/zerocopy/zc_post_async``.
 
 In addition to the PE-level match and post buffers as described above, there are node-level
 variants of the same methods called ``CkMatchNodeBuffer`` and ``CkPostNodeBuffer``. They
@@ -6201,12 +6616,8 @@ from the runtime system because the same tag cannot be used to denote two differ
 in the internal node-level data structures. ``CkNewPostTag`` keeps tags unique only on a PE,
 so it is not for the node-level calls.
 
-Similar to the Zero Copy Entry Method Send API, it should be noted that calls to
-entry methods with nocopypost specified parameters are currently supported for
-point to point operations and only collection-wide broadcast operations like broadcasts
-across an entire chare array or group or nodegroup. It is yet to be supported for
-section broadcasts. Additionally, there is also no support for migration of chares that have
-pending RDMA transfer requests.
+Calls to entry methods with nocopypost parameters are supported for point to point
+operations only (see above); migration of the receiving element follows the rules below.
 
 
 Using Zerocopy Post API in iterative applications
@@ -6222,16 +6633,81 @@ to post different buffers for each unique sender in order to receive each sender
 buffer. Posting the same buffer for different senders would overwrite the buffer when the receiver
 receives a message for that entry method.
 
-Additionally, in iterative applications which use load balancing, for the load balancing iterations,
-it is required to ensure that the Zerocopy sends are performed only after all chare array elements have
-completed migration. This can be achieved by a chare array wide reduction after ``ResumeFromSync`` has been
-reached. This programming construct has the same effect as that of a barrier, enforced after array elements
-have completed load balancing. This is required to avoid cases where it is possible that the buffer is
-posted on receiving a send and is then freed by the destructor or the unpacking pup method,
-which is invoked by the RTS because of migration due to load balancing. This scheme of using a
-reduction following ``ResumeFromSync`` is illustrated in
-``examples/charm++/zerocopy/entry_method_post_api/reg/simpleZeroCopy`` and
-``examples/charm++/zerocopy/entry_method_post_api/reg/multiplePostedBuffers``.
+Migration and destruction of the receiving element follow these rules:
+
+- Every migration of an element waits for the transfers into it that are in flight: one ordered by a load
+  balancer (including ``+LBAsync``) and the program's own ``migrateMe`` (or ``ckMigrate``) alike. A transfer is in
+  flight from its start (its ``CkMatchBuffer`` and ``CkPostBuffer`` have both been made, or the Post Entry Method
+  assigned its buffers) until its regular entry method runs; the element then migrates. Pause zero-copy messages
+  to an element before its ``AtSync()`` or ``migrateMe``, so that its migration does not wait. A migration that
+  waits longer than ``+migration_hold_warn_seconds`` (5 seconds) for its migration holds prints a warning naming
+  the element, the kinds of hold and, for these transfers, the entry methods, and again every 10 seconds while it
+  waits.
+- While an element's migration waits (for these transfers, or for any other migration hold), a post message
+  that arrives is kept by the runtime and delivered after the migration, at the element's new PE (or on its PE
+  if it did not migrate), where its Post Entry Method runs. A buffer the element posts meanwhile for a message
+  that was already waiting is filled on its present PE, and the migration waits for it too.
+- An element does not call AtSync() or migrateMe() while a message with several nocopypost buffers has some of
+  its buffers posted and others not. Between AtSync() and ResumeFromSync(), the buffers of one multi-buffer
+  message are all posted or none, whether or not the message has arrived. A message whose first transfer has
+  started holds the element's migration until all its buffers are filled, so a buffer held back until after the
+  migration (ckJustMigrated or ResumeFromSync) is never posted. Such a message prints its own warning, naming the
+  element and the entry method.
+- At a migration, the runtime drops the element's posted buffers that no message has matched, since the pack
+  frees them. Post them again in ``ckJustMigrated``, with the element's new buffers. Post in ``ckJustMigrated``,
+  not in ``ckAboutToMigrate``: a transfer that starts in ``ckAboutToMigrate`` aborts the run.
+- A message whose ``CkMatchBuffer`` waits for a buffer when the element migrates goes with the element: its
+  Post Entry Method does not run again, and the buffer the element posts again in ``ckJustMigrated`` with the
+  same tag receives the data.
+- A ``ckDestroy`` of an array element, or a ``ckDestroy`` or ``delete this`` of a chare, with a transfer in
+  flight aborts the run, and so does destroying the whole array with a transfer into one of its elements in
+  flight. Destroying the whole array, and the end of the program, drop waiting posts and matches without a
+  warning.
+- The in-memory checkpoint is not supported with a transfer in flight: a rollback (the removal of the array
+  elements) that finds one aborts the run.
+  Use the disk checkpoint with the post API.
+
+A disk checkpoint started while a message waits for its buffer or its transfer is in flight is written after
+the message's regular entry method has run. The checkpoint does not keep quiescence from being detected
+meanwhile, so the buffers may be posted from a ``CkStartQD`` callback. Posted buffers are not checkpointed:
+after a restart, post them again.
+
+Combination with other features
+'''''''''''''''''''''''''''''''
+
+The tests named are modes of ``tests/charm++/zerocopy/zc_post_rules``.
+
+Supported:
+
+- blocking ``AtSync()`` with a load balancer: transfers hold the migration (``hold_lb``).
+- ``migrateMe``: waits for transfers in flight (``hold_me``, ``held_back``, ``stay``, ``carry``, ``pair_pending``).
+- ``+LBAsync``: the same (``hold_lb +LBAsync``).
+- MetaLB: the same, at the steps it balances (``hold_lb +MetaLB``).
+- disk checkpoint: written after waiting and in-flight messages complete (``ckpt``, ``ckpt_qd``).
+- destroying the whole array with waiting or unstarted posts and matches: dropped quietly (``whole_array``).
+- bound arrays: the hold is on the shared location record; destroying one bound array leaves none there
+  (``whole_array``); migrating the surviving array afterwards crashes (charm#4460), outside the post API.
+
+Supported with a rule:
+
+- messages with several buffers around ``AtSync()``: post all or none; warned, not checked (``partial``,
+  ``two_ops``).
+- rescale (shrink/expand): by mechanism, once rescale waits for migration holds; not tested yet.
+
+Refused (the run aborts with a message):
+
+- an in-memory checkpoint rollback with a transfer in flight (``rollback_remove``).
+- destroying the whole array with a transfer in flight (``whole_array_started``).
+- a transfer started in ``ckAboutToMigrate`` (``about_to_migrate``).
+- ``ckDestroy`` of an element, or ``ckDestroy`` or ``delete`` of a chare, with a transfer in flight
+  (``destroy``, ``chare_destroy``, ``chare_delete_this``).
+- a broadcast or section multicast to a ``nocopypost`` entry method, at the sender
+  (``tests/charm++/zerocopy/zc_bcast_abort``).
+
+Not yet considered:
+
+- the node-level calls (``CkMatchNodeBuffer``, ``CkPostNodeBuffer``).
+- device post transfers, which take no migration hold (charm#4459).
 
 .. _callbacks:
 
@@ -7334,6 +7810,47 @@ be called multiple times with only the first having any effect until
 
 If you do not specify one, the system will choose a processor to create
 an array element on based on the current map object.
+
+``insert(...)`` is asynchronous: it sends a message to the processor that
+will hold the element, and the constructor runs when that message is
+delivered. ``doneInserting()`` does not wait for the constructors. What the
+array may be used for, and when, follows from three rules:
+
+- A message to a single element may be sent at any time. It is kept until
+  the element exists.
+- A broadcast to the array reaches an inserted element if it is sent after
+  the ``insert(...)`` call, by a chare that knows the call was made, even
+  when the constructor runs later: the runtime keeps the broadcast and
+  delivers it when the element is constructed. A broadcast that reached the
+  inserting processor before the ``insert(...)`` call does not reach the
+  element, and one sent before the call may or may not, since broadcasts can
+  arrive out of order. Therefore send the first broadcast only after every
+  ``insert(...)`` call has been made. The runtime keeps a broadcast for
+  elements not yet constructed for at least one minute after it was sent.
+- A reduction over the array does not start on a processor until
+  ``doneInserting()`` has arrived there, and it waits for every element
+  whose ``insert(...)`` call preceded it. Therefore call ``doneInserting()``
+  only after every ``insert(...)`` call has been made. Elements may then
+  contribute from their constructors.
+
+When one chare makes all the ``insert(...)`` calls, as in the code above,
+calling ``doneInserting()`` and broadcasting after the loop satisfies these
+rules. When chares on several processors insert, for example when each
+element of one array inserts an element of another, no single processor
+knows when the last ``insert(...)`` call has been made, and the program must
+arrange it. The usual way is for every inserting chare to contribute to a
+reduction after its ``insert(...)`` calls; the reduction's target calls
+``doneInserting()`` and starts the first broadcast. To wait until the
+elements have been constructed as well, set an initialization callback with
+``CkArrayOptions::setInitCallback``, or have the new elements contribute to
+a reduction from their constructors. Quiescence detection (see
+:numref:`sec:qd`) also works, at the cost of waiting for the whole program.
+
+A broadcast started from the constructor of one of the new elements, or from
+a callback that such a constructor passes to a library, breaks the rule for
+broadcasts: it follows only that element's own ``insert(...)`` call, and an
+element that another processor inserts after the broadcast arrives there
+never receives it.
 
 A demonstration of dynamic insertion is available:
 ``examples/charm++/hello/fancyarray``
@@ -9162,7 +9679,9 @@ references to the restarted versions of whatever they originally
 referred to. The only caveat to this is when the application is
 restarted on a different number of processors than it was checkpointed
 on, in which case non-location invariant chares have special behavior:
-singleton chares are not created or restored at all and
+singleton chares are not created or restored at all (a message sent
+to one aborts, unless a chare created after the restart has reused
+its id: charm#4474) and
 group/nodegroup chares are created per PE/node, but each
 group/nodegroup element is restored from the checkpoint corresponding
 to the element originally on PE/node 0. This does not effect
@@ -10327,6 +10846,12 @@ where the data transfer will be enqueued (only used in the device memcpy and IPC
 As with the host-side Zero Copy API, the regular entry method is executed by the runtime
 system after the GPU buffer has arrived at the destination.
 
+The post entry method sets only the buffer pointer (and, optionally, the stream), never the length
+parameter, and the posted buffer must hold the sender's size. A post entry method that changes the
+length parameter aborts the run. A device post has no ``CkPostBuffer``, so it cannot post a larger
+buffer: the transfer moves the sender's bytes, and the regular entry method receives the sender's
+size. A source of 2 GiB or more aborts the run.
+
 Registration of device buffers, and when a source buffer may be reused
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -10409,23 +10934,154 @@ Device buffers can also be taken from a pool the runtime registers for you:
    ...
    CkDeviceFree(buf);
 
-The pool hands out buffers from arenas, large device allocations grown on
-demand (``CK_GPU_ARENA_MB`` in the environment sets the arena size, default
-256). An arena is registered with the network the first time a buffer in it
-is sent or received into, whole, and stays registered; arenas whose buffers
-never cross the network are never registered. Arenas are per device: a
-request is served from arenas on the calling PE's current device, so a
-process that drives several GPUs gets one arena set per device. Buffers from
-the pool need no release per message, and a process sending from many such
-buffers holds one registration per arena rather than one per buffer. The
-pool owns the arena, so freeing and reallocating pool buffers is safe with
-respect to registration.
+The pool hands out buffers from segments it maps once and never gives back,
+with one of two backends chosen by ``+gpupoolalloc``. The default,
+``buddy``, uses arenas, large device allocations whose blocks are powers of
+two (``+gpupoolsize <MB>``, or ``CK_GPU_ARENA_MB`` in the environment, sets
+the arena size, default 256, rounded up to a power of two, at most 1024); a
+request no free block fits opens a new arena, of the configured size doubled
+until it holds twice the request (at most 1024 MB). ``vmm`` reserves one
+virtual address range per device and backs it in place with physical chunks
+of ``+gpupoolchunk <MB>`` (default 256, below 2048), so blocks are rounded
+only to 256 bytes and never cross a chunk; a request no free range fits maps
+what it is short of at the end of the range, rounded up to whole chunks.
+``+gpupoolreserve <MB>`` sizes the range (default twice the device's memory).
+Either way the pool grows by a whole arena or chunk: when the device has less
+free memory than that, the request is served by the vendor's allocator
+(``cudaMalloc``, ``hipMalloc``) at its own size, and fails only when that
+does.
+``vmm`` runs in one process only: the network layer finds the device of a
+buffer it sends through the buffer's CUDA context, which memory mapped this
+way does not have, so a job of more than one process refuses it at startup.
+A segment -- an arena, or under ``vmm`` the chunk holding the buffer -- is
+registered with the network the first time a buffer in it is sent or
+received into, whole, and stays registered; segments whose buffers never
+cross the network are never registered. The network takes a registration's
+length as an ``int``, which is why no segment reaches 2048 MB; a request
+larger than a segment can hold (a 1024 MB arena, or one chunk) is served by
+the vendor's allocator. A buffer the vendor's allocator served, for either
+reason, is registered per message like any buffer outside the pool: with the
+network's registration cache off, every transfer that crosses the network
+pays a registration, and with it on (on InfiniBand), such a buffer, once
+freed and reallocated at the same address, can be sent through a stale
+registration and arrive wrong (charmplusplus/reconverse#362). ``+gpupool``
+therefore avoids charmplusplus/reconverse#362 only while the pool can grow
+for a request: not on a nearly full device, and not for a request larger
+than a segment holds. The pool is per device: a request is served from the
+segments of the calling PE's current device, so a process that drives several GPUs gets
+one segment set per device. Buffers from the pool need no release per
+message, and a process sending from many such buffers holds one registration
+per segment rather than one per buffer. The pool owns its segments, so
+freeing and reallocating pool buffers is safe with respect to registration.
+``+gpupoolverbose`` prints a line for every segment opened, grown or
+registered.
+
+``CkDeviceFree`` returns a block at once and does not wait for device work
+that still reads it, and under ``+gpupool`` neither does ``hapiFree``, unlike
+``cudaFree``: free such a block with ``hapiFreeAsync(ptr, stream)`` instead,
+which holds the block until the work queued on ``stream`` so far has
+completed. ``hapiFreeAsync`` is not for a buffer a chare received through
+``pup_buffer_device`` (below): it aborts on a pointer inside the pool block
+the buffer arrived in, and on one at the start of that block it leaves the
+runtime system's record of the block behind.
+
+``+gpupool`` makes the pool the runtime's own allocation policy as well:
+``hapiMalloc`` and ``hapiFree`` take and return pool blocks (a pointer that
+did not come from the pool is still freed with the vendor's free),
+``hapiMalloc`` returns ``hapiErrorMemoryAllocation`` when neither the pool
+nor the vendor's allocator has memory for the request, and migration payloads and receive buffers come
+from the pool. A thread that is not a PE -- an OpenMP worker, a
+``std::thread`` -- allocates with the vendor's allocator. The arenas named by
+``+gpupoolarenas <n>`` (default 1; under ``vmm``, that many arena sizes
+mapped) are opened at startup on every PE's device, so that an application's
+first allocations do not each grow the pool; since that needs each PE's
+device at startup, ``+gpupool`` with ``+gpumap none`` (the application
+chooses the devices later) aborts. The load balancer's memory
+contract counts the bytes the pool has free on a device together with the
+device's free memory, which the pool grows into.
+
+Under ``+gpupool`` the device memory a migration needs is also checked
+while it runs. A migration's device payload is sent only once its
+destination has taken from the pool the receive buffer for the payload and
+the blocks the chare's unpack and its ``ckJustMigrated`` will allocate -- the
+blocks its ``hapiMalloc`` calls held at its source -- while keeping free what that process still owes,
+on that device, for departures the balancer ordered and that have not been
+packed yet, except those waiting for their chare's next safe point. The
+blocks so taken last through the chare's ``ckJustMigrated`` only when it
+waits for no zerocopy gets: a chare whose ``pup`` sends host buffers with
+``pup_buffer`` from another process gets back what its unpack did not take
+after the unpack, so what its ``ckJustMigrated`` allocates is not reserved. A
+departure counts in what a process owes only with the device size its chare declared with
+``setGPUPupSize`` (or that ``+MetaLB`` measured), as what its staging block
+can need from the device: the block, or, for a block of at least half an
+arena (a chunk under ``vmm``), the pool growth it needs when no free block
+fits, or, for a block larger than the pool serves, which the vendor's
+allocator takes, its size rounded up to whole arenas of the ``+gpupoolsize``
+size (whole chunks under ``vmm``); a chare that declares nothing counts as
+zero. Under ``+LBAsync`` a departure is packed some time
+after the balancer orders it, so on a device with little free memory an
+arrival can take the memory its staging block needs (see below), and the
+move then aborts; under ``+gpupool +LBAsync`` a chare that keeps device
+state should call ``setGPUPupSize`` in each interval before it joins the
+step.
+The pool's free blocks are tried first, and the pool grows into free device
+memory when they do not fit. An arrival that does not fit waits, and after
+120 seconds is admitted anyway with a warning. This check is what bounds the
+migrations of balancers that do not plan against device memory (the
+strategies of ``TreeLB`` and ``DistributedLB``) and of ``migrateMe``.
+
+A move needs device memory beyond the chare's own state: at its source, a
+staging block the size of its device payload (rounded up to a power of two
+under ``buddy``), taken when it packs and held until the destination has read
+it; at its destination, a receive buffer of that size and the chare's blocks,
+held until its ``ckJustMigrated`` has run, or, for a chare whose ``pup``
+sends host buffers with ``pup_buffer`` from another process, until its
+unpack. A chare that takes a buffer with ``pup_buffer_device`` keeps the whole receive buffer as its storage, including the bytes of the
+buffers it copied out. The moves a step orders off a device pack at once, so
+the device needs a staging block for each of them. A source with no room for
+one aborts with a message, except for a balancer's move left for its chare's
+next safe point (the chare was not ready to migrate when the move was
+ordered): that move takes its staging block at the safe point, and if the
+device has no room it is dropped and the chare stays where it is. The first
+drop on a PE prints a message; with *+LBDebug* each PE also prints, as it
+resumes a step, how many moves it dropped since its previous resume. Balancers
+built on ``CentralLB`` or ``DistBaseLB`` (``DistributedLB``), with or without
+*+LBSyncResume*, carry on without the move; the others abort. Two nearly full devices that exchange chares can wait on each
+other, each one's memory held by payloads staged for the other: only the
+timeout ends that wait, and the run then aborts if the receive buffer still
+does not fit.
+
+A migrating chare carries its device buffers in its ``pup`` routine in one of
+two ways. ``p(ptr, n, PUP::PUPMode::DEVICE)`` copies into a buffer the chare
+owns, so the unpacking chare allocates ``ptr`` before the call.
+``p.pup_buffer_device(ptr, n)`` leaves the buffer to the runtime system: the
+unpacking chare must not allocate ``ptr``, and receives either a fresh buffer
+holding the data or, under ``+gpupool``, a pointer into the pool block the
+migration's device payload arrived in, which then belongs to the chare and is
+not copied again; an empty buffer (``n`` of 0) unpacks as ``nullptr``.
+Either way such a buffer is freed with ``hapiFreeMigratable(ptr)``, never
+``hapiFree`` or ``hapiFreeAsync``. Under ``+gpupool``, ``hapiFreeMigratable``
+returns the memory to the pool at once, without waiting for device work that
+still reads the buffer, so the free must come after that work. Without
+blocking the PE: ``hapiAddCallback(stream, CkCallback(fn, ptr))``, where
+``fn(void* ptr, void* msg)`` calls ``hapiFreeMigratable(ptr)``, frees it once
+the work queued on ``stream`` so far has completed (a function callback runs
+on the PE that made it). The simple form, which blocks the PE until the
+stream is idle, is ``hapiStreamSynchronize(stream)`` followed by
+``hapiFreeMigratable(ptr)``. Device state is not checkpointed: a chare restarted from a
+checkpoint finds its ``pup_buffer_device`` pointers set to ``nullptr`` and
+rebuilds that state. The device payload of a migration carries the size of
+every buffer packed, and an unpack that asks for a different buffer, or for
+fewer buffers, aborts. The pack copies are ordered behind work queued on the
+legacy default stream; a chare whose device state is written on its own
+non-blocking stream calls ``p.pup_device_order(stream)`` (or
+``p.pup_device_order_event(event)``) before pupping those buffers.
 
 ``CkDeviceMalloc`` is for buffers that are going to be sent or received
-into, not a general device allocator. Registration is per arena and covers
-the whole arena, so anything else allocated from the pool -- scratch space,
+into, not a general device allocator. Registration is per segment and covers
+the whole segment, so anything else allocated from the pool -- scratch space,
 temporaries -- is pinned along with the communication buffers that share
-its arena. Allocate scratch with ``cudaMalloc``/``hipMalloc`` as usual.
+its segment. Allocate scratch with ``cudaMalloc``/``hipMalloc`` as usual.
 
 The pool answers the registration question only. When a send buffer may be
 overwritten is still decided by the callback on ``CkDeviceBuffer`` or by
@@ -10439,7 +11095,25 @@ feature, ``+gpucommbuffer [size]`` specifies the size of the communication buffe
 allocated on each GPU (default is 64MB), and ``+gpuipceventpool`` determines the number of
 device IPC events per PE (default is 16). The size and pool options are
 parsed but ignored, with a note printed on PE 0, unless ``+gpushm`` is also
-given.
+given. A send that finds its process's communication buffer or its PE's
+IPC events all in use goes through the network interface instead, and the
+first such send in a process prints a note; with ``+LBDebug``, each
+balancing step reports how many there were in each process.
+On HIP builds each IPC send and receive completes its device copy on the
+host before continuing: the sender waits for its copy into the communication
+buffer before the message leaves, and the receiver waits for its copy out
+before releasing the block, because on ROCm 6.x an event opened from another
+process does not order work. A change that lets the receiver continue without
+waiting is planned (`charmplusplus/charm#4412
+<https://github.com/charmplusplus/charm/issues/4412>`__).
+
+At startup each process opens the IPC handles of the other processes on its
+host, if it sees their GPUs. Under per-task GPU binding (for example Slurm's
+``--gpus-per-task=1``) a process sees only its own GPU: device buffers sent to
+it from another process go by RDMA instead, and PE 0 prints how many pairs
+of processes on its host do so. The same applies when a process sees another's
+GPU but that process's handles fail to open in it: buffers from that process
+reach it by RDMA.
 
 ``+gpushm`` is opt-in and its absence is silent: without the flag,
 same-node transfers go through the network interface like any other, and
@@ -10477,6 +11151,7 @@ without the per-message descriptor, lookup and acknowledgement of a
      CkChannel(void* dst, size_t capacity, CkMem kind, int device,
                const CkCallback& arrived);    // kind: CkMem::Device
      void reopen(void* new_dst);   // in the receiver's pup, after it migrated
+     void arriving();              // in the receiver's pup, when reopen comes later
      void destroy(const CkCallback& cb);      // cb: the buffer may be freed
      const CkChannelEvent* event(CkDataMsg* m);   // in the arrived entry
      void release();               // the buffer may be overwritten
@@ -10567,7 +11242,10 @@ CUDA/HIP IPC mapping when they are in different processes on one host
 messages); and otherwise, between hosts or where the IPC handle does not open,
 the sender announces the put and the receiver reads it with RDMA, which needs
 no credit. Device memory is registered with the network the first time a
-transfer needs it.
+transfer needs it. The protocol's own messages (credits, the answer to an
+attach, the closing and its acknowledgement, and the note that the receiver
+has read a put) are sent as urgent messages: the receiving PE runs them ahead
+of the work in its scheduler queue.
 
 **Migration.** Neither side has to exchange the channel again after a
 migration. A receiving element that is chosen to migrate does not move until
@@ -10587,12 +11265,48 @@ sender's next put finds the receiver again:
      if (p.isUnpacking()) recv_ch.reopen(d_recv);
    }
 
+A ``pup`` that reopens the channel on unpack, as above, needs nothing more. A
+``pup`` that cannot, because the new buffer exists only later (it is allocated
+after load balancing resumes the element, or asynchronously), calls
+``arriving()`` on the channel on unpack, and ``reopen`` once the buffer exists.
+Calling ``arriving()`` before ``reopen`` in the same ``pup`` is harmless.
+
+``arriving()`` makes the channel known to the runtime system on the new PE, so
+that the events senders address to the element are kept until ``reopen``: a
+sender's attach (its first put after the migration attaches too) is answered
+then, and a put staged during the migration is read into the new buffer then.
+Without ``arriving()``, the first such event to reach the element before
+``reopen`` aborts the program with "a control event for channel ... reached PE
+..., where its element holds no channel of that id".
+
+The same holds for a channel the element destroyed before it migrated and
+still carries in its ``pup``: ``reopen`` does nothing on a destroyed channel,
+so call ``arriving()`` on it, and an attach that reaches the element late
+learns of the destroy instead of aborting. An element that may still migrate
+keeps its destroyed channel objects and carries them in its ``pup``: if it
+deletes one, or assigns another channel to it, and then migrates, an attach
+that reaches the element later aborts with the message above.
+
+Call ``arriving()`` only on the channels the element constructed, never on its
+copies of other elements' channels (``send_ch`` above) or on a channel received
+as an entry method parameter.
+
 The receive buffer is application state: a put whose bytes arrived before the
 pack, and whose ``arrived`` event has not been taken yet, is in the buffer the
 element packs. ``unseenBytes()`` says how many bytes of it are such a put, so
 a ``pup`` can carry only what is needed; it is ``SIZE_MAX`` when that is not
 known and the whole buffer must go. Channels work in elements of chare arrays;
 a channel opened in a group or a singleton chare has no element to follow.
+
+A sender's copy of a channel is bound to the PE of its first put or
+``attach``, where the runtime system handles the credits and acknowledgements
+for it; a sending element that migrates binds its copy again at its new home.
+A nodegroup sender, whose entry methods run on any PE of its process, must
+therefore make every put on a channel from one PE, and assign over or destroy
+its copy only there: once the copy is bound, a put, ``attach``, copy,
+assignment over, or destruction of the copy on another PE aborts. The check
+detects such a later use; two first uses of a fresh copy on two PEs at the
+same time are not detected.
 
 RDMA reads abort with a message when the network layer moves RDMA data through
 host memory (the LCW backend, or ``+nordma``), when a buffer is 2 GiB or
@@ -10627,15 +11341,20 @@ is destroyed. This holds for a sender's copy as it does for the owner: after
 release, reopen or destroy on the original aborts, saying that the copy holds
 the channel. An owner destroyed without ``destroy`` starts the same teardown,
 with no callback, so nothing says when the buffer may be freed: call
-``destroy``. A channel is not restored from a checkpoint: after a restart,
-construct and exchange it again.
+``destroy``. Assigning another channel to an owner (``recv_ch = ...``) does
+not start that teardown: within a host the sender keeps writing into the old
+buffer, and across hosts its next announce aborts the run. Call
+``destroy(cb)`` first, and assign to the channel object only once ``cb`` has
+run. A channel is not restored from a checkpoint:
+after a restart, construct and exchange it again.
 
 With ``CHARM_DEBUG_CHANNEL`` set, each protocol event prints one line. Without
 it, a PE that handles no channel event for 20 seconds while a channel waits on
 something prints what each waiting channel is waiting for. With
 ``CHARM_CHANNEL_STATS`` set, each PE prints at exit how long receivers' moves
 were held for their senders' acknowledgements, how long attaches waited for
-their answers, and how long puts made during a move waited to be read.
+their answers, how long puts made during a move waited to be read, and how
+many copies went out as one batched device copy.
 
 Examples using device channels can be found in
 ``examples/charm++/cuda/gpudirect/chantest`` (with ``-l``, the elements swap PEs
@@ -10644,6 +11363,742 @@ with ``destroy``),
 ``examples/charm++/cuda/gpudirect/jacobi3d`` (option ``-k``; one channel per
 neighbour and iteration parity) and ``benchmarks/charm++/cuda/gpudirect/channel``
 (latency and rate against ``nocopydevice`` sends).
+
+.. _regions:
+
+Regions, Counters and Targets
+-----------------------------
+
+Regions and counters let an object receive the same kind of data many times
+into the same buffer, with no message and no scheduler entry per transfer.
+The sender copies its data directly into the receiver's memory, and a counter
+on the receiver runs one action when a round's data has all arrived: one
+scheduler entry per round, not one per transfer. The API is in
+``ckpersistent.h``, which ``charm++.h`` includes.
+
+- **Owner**: the object that receives. It creates the regions and counters.
+  An owner may be an array element, a group, a nodegroup or a chare (the
+  main chare included).
+- **Region** (``CkRegion``): a buffer the owner registers once. Host memory
+  only; for device memory, use ``CkChannel`` (Section :numref:`gpuchannels`)
+  until a later release.
+- **Piece**: a byte range of a region, usually one per sender.
+- **Counter** (``CkCounter``): counts the transfers of a round. When the count
+  reaches zero, the counter *fires*, and its action (a callback, usually an
+  entry method of the owner) runs.
+- **Round**: the N transfers that make the counter fire once. The owner
+  *re-arms* the counter for the next round.
+- **Origin**: an object that transfers through a target: ``CkPut`` writes into
+  the piece, ``CkGet`` reads from it, ``CkSignal`` counts toward the counter
+  with no data.
+- **Target** (``CkTarget``): a value of 368 bytes that names a piece, the
+  counter that counts transfers into it, and the one origin object that will
+  use it. The owner makes it and sends it to that object in an ordinary entry
+  method, once, at setup.
+
+**Example: a halo exchange.** Each block receives one face from each of its 6
+neighbors per iteration.
+
+.. code-block:: c++
+
+   // In the .ci file:
+   //   entry void takeTarget(int f, CkTarget t);
+   //   entry void halosDone(CkDataMsg* m);
+
+   // Block (the owner), once, in an entry method:
+   ghosts = CkRegion(buf, 6 * faceBytes);
+   for (int f = 0; f < 6; f++) ghosts.addPiece(f * faceBytes, faceBytes);
+   halos = CkCounter(6, CkCallback(CkIndex_Block::halosDone(NULL),
+                                   thisProxy[thisIndex]));
+   for (int f = 0; f < 6; f++) {
+     auto nb = thisProxy[neighbor(f)];
+     // piece f, counted by halos, for nb; nb sees this block across opposite(f)
+     nb.takeTarget(opposite(f), ghosts.target(f, halos, nb));
+   }
+
+   // Block (as an origin), on receiving a neighbor's target:
+   void Block::takeTarget(int f, CkTarget t) { out[f] = t; }
+
+   // Each iteration, once the neighbor is ready for new data (see Readiness):
+   CkPut(out[f], myFace(f), faceBytes);
+
+   // The owner's loop. The message carries the round number as its reference
+   // number; rounds start at 1.
+   for (step = 1; step <= nSteps; step++) {
+     when halosDone[step](CkDataMsg* m) serial {
+       delete m;
+       unpackFaces();       // read the six pieces
+       halos.rearm(6);      // only after reading them
+       contribute(...);     // a reduction: tells neighbors they may send again
+       compute();
+     }
+   }
+   // After the last step (the runtime system stops the neighbors' access first;
+   // buf may be freed once regionDone runs):
+   ghosts.destroy(regionDone);
+   halos.destroy();
+
+Setting Up
+~~~~~~~~~~
+
+The owner makes these calls in its own entry methods or constructor, on its
+own PE (an array element also in its ``ckJustMigrated`` and
+``ResumeFromSync``). A nodegroup's region or counter belongs to the PE that
+created it, and its owner calls must run on that PE; a ``destroy`` called on
+another PE of the node is carried out on the owner's PE. Its counter's action,
+if it is an entry method of the node's own branch and the counter has no
+priority, runs on the owner's PE, so it may re-arm there; with a priority it
+is queued for the node, may run on another PE, and must not re-arm there. An
+owner call on another PE aborts.
+
+The runtime system checks owner calls and the first use of a target against
+the running object. A ``[threaded]`` entry method that suspends and resumes
+keeps that record only for array elements (in builds with load balancing)
+and groups: make owner calls and first uses before a ``[threaded]`` method
+suspends, or in other entry methods. TRAM (``NDMeshStreamer``) delivers items
+to local array elements by a C++ call, without making them the running
+object: owner calls and first uses in a method TRAM calls are not supported.
+
+**Regions.**
+
+- ``CkRegion(buf, bytes)`` registers memory the owner allocated. The owner
+  frees it only after the region's destroy completes (see Teardown).
+- ``CkRegion::alloc(bytes)`` lets the runtime system allocate the memory;
+  ``data()`` returns it. It is freed when the destroy completes.
+- ``r.addPiece(offset, bytes)`` adds a piece and returns its number (0, 1,
+  ... in the order added).
+- **The simple form**, ``CkRegion(buf, bytes, cb)``, makes a region and its
+  own counter of 1, which re-arms itself and calls ``cb`` after each put;
+  ``r.target(origin)`` names the whole region and that counter.
+- A ``CkRegion`` cannot be copied, only moved. Keep it as a member of the
+  owner object.
+
+**Counters.**
+
+- ``CkCounter(n, cb)``: the first round expects ``n`` transfers; ``cb`` runs on
+  the owner's PE each time a round completes.
+- ``CkCounter(n, cb, CkCounter::AutoRearm)`` re-arms itself with the same
+  ``n`` when a round fires. Use it only if the action is the last use of the
+  round's data (see below).
+- ``CkCounter(n, cb, CkCounter::CheckRounds)``: in error-checking builds, an
+  origin's k-th transfer through one target aborts unless the owner has armed
+  at least k rounds, which catches an origin running a round ahead. Use it
+  only when each origin makes one transfer per round. Only origins in the
+  owner's process, or on its host with ``+ipc``, are checked. The flags
+  combine with ``|``.
+- ``CkCounter(n)`` has no action: the owner reads ``c.value()`` (transfers
+  still expected; 0 or less once complete).
+- By default an action that is an entry method of an object on the owner's
+  PE (the owner itself, as a rule) runs ahead of every queued entry method,
+  whatever its priority, in the scheduler entry that handles the round. Pass
+  a ``CkEntryOptions*`` as the fourth argument to queue it with that priority
+  instead (one more scheduler entry). A callback delivered inline (made with
+  ``forceInline``, or to an ``[inline]`` entry method) still runs at once for
+  an object on the owner's PE, and ignores the priority. An action for an
+  object on another PE, an ``[immediate]`` entry method or a callback of
+  another kind is sent as the callback sends it.
+- A queued action (with a priority, for an object on another PE, or a
+  callback that is not an entry method) counts as started when it is
+  queued: ``c.round()`` counts it, and ``rearm`` is accepted from then on. An
+  action queued with a priority for an array element, group branch or chare
+  on the owner's PE is dropped, not delivered, if the counter is destroyed
+  before it runs. Any other queued action is delivered even after a destroy
+  (see Teardown).
+- The action's entry method takes a ``CkDataMsg*`` (or a ``CkMessage*``),
+  which holds the round number, or no parameters. An entry method with other
+  parameters is refused. A ``CkCounter`` cannot be copied, only moved.
+
+**Targets.** The owner makes one target for each origin object and sends it
+to that object. ``origin`` is a proxy to one object: an array element
+(``thisProxy[i]``), a group branch (``proxy[pe]``) or a chare. Name a chare
+by its own ``thisProxy``, which the chare sends to the owner: the proxy
+``ckNew`` returns names a chare that is not created yet and is refused. A
+nodegroup cannot be an origin in this version, since its entry methods can
+run on several PEs at once; it can own regions and counters.
+
+- ``r.target(piece, c, origin)``: a piece whose transfers count toward ``c``.
+- ``r.target(c, origin)``: the whole region, counted by ``c``.
+- ``r.target(piece, origin)``: a piece whose puts are not counted. The owner
+  learns that they have landed only from quiescence detection
+  (Section :numref:`sec:qd`) or a destroy.
+- ``c.target(origin)``: a counter with no region, for ``CkSignal``.
+- A target's region and counter must belong to the same object.
+- **Only the origin object named in a target may use it.** Copies inside that
+  object are fine. The runtime system checks this once per copy, at its
+  first use, or when it arrives in its origin object (as an entry method
+  parameter, or with the object at a migration), never per transfer. A copy
+  handed to another object by a C++ call (a ``[local]`` entry method, an
+  ``[inline]`` entry method of an array element on the same PE, a pointer)
+  is not checked: do not do that.
+- **Origin calls run on the origin object's own PE thread.** ``CkPut``,
+  ``CkGet`` and ``CkSignal``, and copying or destroying a ``CkTarget``, must
+  not run in a helper of the origin's entry method, such as a CkLoop chunk or
+  an OpenMP thread: the runtime system keeps the origin's records with no
+  locks. Error-checking builds abort when a copy registered in the origin
+  (one it received or has used) is used on another PE; production builds do
+  not check.
+- **A target travels only as an entry method parameter or through PUP**
+  (as a member of a pupped object). It must not be copied by bytes: not as a
+  member of a message class, not in a ``PUPbytes`` structure, not as an array
+  parameter (``CkTarget ts[n]`` in the ``.ci`` file, which is copied with
+  ``memcpy``; use ``std::vector<CkTarget>``), not with ``memcpy``.
+- A target is registered in its origin only when it is unpacked there or
+  first used. A copy sent by bytes, or given to an ``[inline]`` entry method
+  of an element on the same PE, is not registered and still refers to the
+  sender's record.
+
+The first transfer through a target sets up its process's access to the
+owner's memory. It does not wait for the owner.
+
+Each Round
+~~~~~~~~~~
+
+**Putting data.** ``CkPut(t, src, bytes)`` copies ``bytes`` from ``src`` into
+the target's piece, at ``CkPutOpts().offset(o)`` when options are given
+(``CkPut(t, src, bytes, opts)``; the default offset is 0). It returns at once
+and sends no message to the owner object. A put past the end of the piece
+aborts.
+
+- Within the owner's process the data is in place when ``CkPut`` returns. To
+  another process it lands later, while the owner may be doing anything: a
+  put is not a message and does not wait for the owner to be ready.
+- If the target counts, each put lowers the counter by one where it lands.
+
+**When the source may be reused.** After ``CkPut`` returns, ``src`` may still
+be read by the transfer.
+
+- ``CkPutOpts().done(cb)`` runs ``cb`` on the calling PE once ``src`` may be
+  overwritten. Each such transfer holds one of the PE's Converse counters
+  (at most 65,536, with ``+counter_table``) until ``cb`` runs, and the PE
+  keeps the counters it used for later ``.done`` transfers. For many
+  transfers in flight at once, use ``.local``.
+- ``CkPutOpts().local(&c)``, for many puts: ``c`` is a ``CkCounter`` of the
+  calling object, lowered once per put when its source is free, so one action
+  covers them all. A destroy of ``c`` (``c.destroy(cb)``, assigning another
+  counter over ``c``, or deleting the object that holds ``c``) waits until
+  every transfer that names it has completed, so ``cb`` also says that their
+  sources are free. A migration of the object that owns ``c`` at a
+  load-balancing step waits until every transfer that names ``c`` has
+  completed (see Migration, Load Balancing and Checkpoints below). That check
+  can miss such a transfer when ``c`` also receives contributions through
+  targets, and a missed transfer completes into freed memory, so the program
+  must keep the rule: no transfer that names ``c`` in ``.local`` is in flight
+  when its owner migrates.
+
+**The counter's action, and re-arming.** When the round's last transfer
+lands, the counter fires and its action runs on the owner's PE; an action for
+an array element on that PE runs directly, in the same scheduler entry. The
+action's message carries the round number (1, 2, ...) as its reference
+number (unless the callback carries a reference number of its own), so SDAG
+(Section :numref:`sec:sdag`) can match rounds:
+``when halosDone[step](CkDataMsg* m)``. For that, the action's entry method
+must take a ``CkDataMsg*`` (``entry void halosDone(CkDataMsg*);``), which also
+holds the round as a ``uint32_t``. An entry method with no parameters also
+runs, but SDAG cannot match it by reference number. The reference number
+holds the round's low bits (16 in a default build, the width of
+``CMK_REFNUM_TYPE``), so SDAG matches rounds up to 65536 apart.
+
+- **Re-arm** with ``c.rearm(n)`` after the owner's last read of the round's
+  data. Re-arming before the action has started aborts.
+- A transfer of the next round that lands before the re-arm is counted
+  correctly, but error-checking builds abort on it: it means the origin did
+  not wait (see Readiness).
+- ``AutoRearm`` re-arms when the counter fires, before the action runs. Use it
+  only when the action is the last use of the data, for example when the
+  action copies the data out, and no origin can put the next round before the
+  action has run. Re-arming an ``AutoRearm`` counter aborts.
+
+**Readiness.** The runtime system does not check readiness: an origin may
+write into a piece only when the program's logic guarantees the owner has
+finished with its previous contents. Three patterns give that guarantee:
+
+#. **A reduction every iteration.** No object starts iteration i+1 until the
+   reduction of iteration i completes, and each object contributes only after
+   its last read of iteration i's data. Re-arm where you contribute, before
+   ``contribute()``.
+#. **Two buffers by parity**, for codes with no reduction every iteration:
+   two regions (and two counters) per neighbor, iteration i in buffer i mod 2.
+   Send your next round only after your last read of the round before, and
+   re-arm that round's counter before you send. This needs the neighbor
+   relation to be symmetric: the objects you write to also write to you.
+#. **A release credit**, for a producer that may run ahead of its consumer.
+   The producer makes a counter of 1 and gives the consumer
+   ``c.target(consumer)``. When the consumer has finished with a round, it
+   re-arms its own counter and calls ``CkSignal`` on the producer's target.
+   The producer puts only after its credit counter fires.
+
+**Getting data, and signals.**
+
+- ``CkGet(dst, bytes, t)`` (or with options) reads the target's piece into
+  ``dst``. It does not touch the target's counter, so the owner must not
+  change the piece while a get reads it: origins tell the owner when their
+  gets are done, for example with a signal. ``done(cb)`` or ``local(&c)``
+  tells the origin when ``dst`` holds the data.
+- ``CkSignal(t)`` lowers the target's counter by one with no data. The target
+  must have a counter.
+
+Teardown
+~~~~~~~~
+
+``r.destroy(cb)`` ends a region. The runtime system tells every origin object
+named in the region's targets to stop using them, waits until every transfer
+they made has landed (puts, gets and signals, counted or not), and then runs
+``cb`` on the owner's PE. Memory from ``CkRegion::alloc`` is freed then;
+memory the owner registered may be freed from ``cb`` on. ``c.destroy(cb)``
+ends a counter the same way. The origins send nothing for it.
+
+**When to call destroy:** once no origin will transfer again through the
+region's targets. The program's logic must know this, for example after the
+last iteration of a loop that every object runs for the same number of steps,
+or after a reduction that decides to stop.
+
+- If you need the last round's action, destroy after it has started: a destroy
+  drops a round that has fired but whose action has not started. An action
+  queued with a priority for an object on the owner's PE is dropped too if it
+  has not run when ``destroy`` is called. Another queued action (see Counters:
+  for an object on another PE, a nodegroup's, or a callback that is not an
+  entry method) counts as started when it is queued, so it is not dropped: it
+  may run after the destroy, even after ``cb``. If such an action reads the
+  region or re-arms, destroy only after it has run.
+- If one counter serves several regions, or counter-only targets too, destroy
+  a region only after the action of the last round its puts counted toward has
+  started (the shared-counter rule).
+- A counter's destroy completes after the regions it counts are destroyed:
+  destroy both, in either order, without waiting for one before the other.
+  Quiescence detection waits for a destroy until it completes, so a program
+  that destroys a counter and then waits for quiescence must destroy the
+  counter's regions too.
+- Deleting an owner object with live regions or counters starts their
+  teardown without a callback; the destructor may call ``destroy(cb)`` itself
+  to learn when it ends. If a region uses the owner's own memory, call
+  ``destroy`` and wait for ``cb`` before deleting the object (or use
+  ``CkRegion::alloc``): a put still in flight could otherwise land in freed
+  memory.
+- **Before deleting an array element** (``ckDestroy`` or ``ckDestroyLater``,
+  also through a broadcast to the array's elements), destroy every region and
+  counter whose targets went to it, and wait for their destroy callbacks: the
+  callback comes after the element has handled the region's detach. Calling
+  ``destroy`` is not enough when the element can be deleted before the
+  detach reaches it. An element's destructor may destroy its own regions and
+  counters, including those whose targets it holds itself. Deleting an
+  element that holds a target of a live region or counter of another object
+  is an error and aborts, naming the element and the owners: at the deletion
+  for a target the element received or used, and, for one it never received
+  (still on its way, or never sent), when the owner's destroy, or its
+  access update after a migration, finds the element deleted at the element's home PE; an element
+  inserted again at that index on another PE is taken for the deleted one
+  until its location reaches the home. Where the home cannot know of the
+  deletion (an element of bound arrays whose partner
+  lives on, or an array without bounds whose element the owner's process
+  never heard of), the owner's destroy waits for that element instead;
+  error-checking builds print the origins a destroy still waits for after 10
+  seconds.
+- **Destroying a whole array** (``CProxy_CkArray(a.ckGetArrayID()).ckDestroy()``)
+  whose elements hold targets of other objects' regions or counters: do not
+  destroy it while any of their owners can be between its ``AtSync`` and
+  ``ResumeFromSync``, or before their last transfers have completed; normally destroy it at the
+  end of a phase, after the reduction that ends it, or destroy those regions
+  and counters first. Then each element's targets are detached as the destruction
+  reaches its PE, the owners' destroys and arrivals stop waiting for the
+  array's elements once the destruction reaches the owner's PE, and the
+  elements that own regions and counters destroy them in their destructors
+  as any deleted owner does. An array whose elements hold no targets of
+  other objects' regions or counters may be destroyed while owners are
+  between their ``AtSync`` and ``ResumeFromSync``. The runtime system checks
+  one case only: it aborts, naming the element and the owner, when the array
+  is destroyed while an owner migrating between its ``AtSync`` and
+  ``ResumeFromSync`` waits for an element's count (its count request to that
+  element is outstanding). It does not detect other breaches; the rest of the
+  rule is the program's to keep.
+
+Migration, Load Balancing and Checkpoints
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+**Migration happens at load-balancing steps.** An element's load-balancing
+step is the interval from its ``AtSync()`` call to the ``ResumeFromSync()``
+the runtime system calls on it; the balancer migrates elements only in this
+interval. An array element that owns
+regions or counters not yet destroyed, or that has used a target (and so holds
+access to an owner's memory), migrates only in a load-balancing step that it
+joined with a blocking ``AtSync()`` (``AtSyncStart(1)`` followed by
+``AtSyncWait()`` counts too), without ``+LBAsync``. For bound arrays every
+element bound to it joins the step with a blocking ``AtSync()`` too; if one
+does not (it does not call ``AtSync``, or calls ``AtSync(0)``), the migration
+aborts naming that element. Any other migration of such
+an element aborts, naming it: ``migrateMe``, ``ckMigrate``, a step joined with
+``AtSync(0)`` or ``AtSyncStart(0)``, and any step under ``+LBAsync``. To migrate
+it there, destroy its regions and counters first (and have the owners of the
+targets it used destroy theirs), wait for the destroy callbacks, and set up
+again after the migration. An element with none of these migrates as any
+other, and an element that holds targets it has never used may migrate at any
+time.
+
+**At the step, work in progress delays the element's migration.** The element
+need not wait, before calling ``AtSync``, for its own transfers, for its
+counters' actions, or for a round to complete. In the load-balancing step these
+delay its migration until they complete:
+
+- transfers of its own in flight (its sources stay valid until then);
+- an action of one of its counters that is queued (at the counter's
+  priority) or about to run: the element migrates once its actions have run;
+- puts and signals that other objects issued into its regions and counters
+  before their ``AtSync``, counted or not, also when none of a round has
+  landed yet (an element that puts its halo into a neighbour and calls
+  ``AtSync`` at once): the runtime system asks each object that holds the
+  owner's targets how many it has issued through them (one message each
+  way, also in a job of one process, where every put has landed when
+  ``CkPut`` returns), and the owner migrates once as many have landed;
+- gets that other objects issued from its regions before their ``AtSync``:
+  an object answers the owner's question only once its transfers through
+  the owner's targets have completed, so the owner is not migrated while a
+  get still reads its memory;
+- a transfer that named one of its counters in ``.local`` and has not
+  completed (this check can miss such a transfer when another contribution
+  to the counter has landed).
+
+A round partly filled travels with the owner: its remaining count goes to
+the new PE, and contributions made there (for example from an origin's
+``ResumeFromSync``) complete it. The load-balancing step does not end until the
+delayed migrations are made, and the runtime system prints a warning 5
+seconds after a migration is delayed, and every 10 seconds after that,
+naming the element and what it waits for. Under ``DistributedLB``, which
+decides only once quiescence is detected, work in progress delays that
+decision instead (a partly filled round keeps quiescence from being
+detected), so no migration is delayed and no warning is printed.
+
+An action queued for an object on another PE is not seen.
+
+**Where to issue the next iteration's puts.** The recommended place is after
+``ResumeFromSync``, not before ``AtSync``. At a load-balancing step that migrates the
+owner, a put issued before ``AtSync`` makes the owner's migration wait for
+it (the count check above), and its data is then packed and copied with the
+owner; a put issued after ``ResumeFromSync`` goes directly to the owner's new
+location. Issuing the puts before ``AtSync`` is still correct and supported,
+since the runtime system waits as needed: use it when overlapping the halo
+exchange with the load-balancing step matters. Overlap pays when most
+load-balancing steps migrate few
+owners: under MetaLB, which decides at each ``AtSync`` whether to balance,
+most ``AtSync`` calls migrate nothing, so the overlap costs nothing there;
+with a balancer called every N iterations, a refinement strategy still
+migrates only a few elements per load-balancing step, and the cost falls only on the owners
+that migrate.
+
+.. code-block:: c++
+
+   void ResumeFromSync() { CkPut(halo, src, n); }  // recommended: data goes to the owner's new PE
+   void endIteration() { CkPut(halo, src, n); AtSync(); }  // overlap: supported, the owner's migration waits
+
+At its ``AtSync`` the program promises:
+
+- no ``destroy`` of the element's regions or counters is in progress;
+- no object uses targets of the element's regions or counters, and the
+  element uses none of its own targets, until the step's ``ResumeFromSync``
+  (transfers issued before the ``AtSync`` may still be in flight, as above);
+- an element that owns regions or counters whose targets other objects hold
+  does not call ``ReadyMigrate(false)`` between its ``AtSync`` and its
+  ``ResumeFromSync``: that aborts, naming the element. Its migration window
+  stays open from ``AtSync`` until ``ResumeFromSync`` (a migration deferred
+  past ``ResumeFromSync`` would abort too); close it only from ``ResumeFromSync`` on,
+  and open it again before the next ``AtSync``. To keep such an element on
+  its PE, call ``setMigratable(false)``, which the balancer respects, or
+  destroy its regions and counters before ``AtSync``.
+
+A destroy in progress aborts the migration, with a message naming the
+element. A group or chare that holds the owner's targets does not call
+``AtSync`` and keeps running between the owner's ``AtSync`` and
+``ResumeFromSync``: a transfer it issues after answering the owner's count request is
+not waited for, which the rule below excludes. Such a transfer, issued
+without checking ``ready()``, can write or read memory the owner has freed
+by migrating (its old buffer), or be lost; when another origin of the same
+owner is in the same process, it can also keep the owner's migration, and so
+the load-balancing step, from completing. Builds with error checking abort at such a
+transfer, naming the origin and the owner.
+
+**An owner whose targets other objects hold.** Its regions and counters
+migrate with it; at the new PE the runtime system sends each origin object the
+new access (one message), and the load balancer counts the owner's arrival only
+once every origin object has acknowledged it (one message back). A step at
+which such an owner exists on any PE is resumed on every PE together, from one
+global reduction after every arrival has been counted, as ``+LBSyncResume``
+does for every step: every origin has the new access before any
+``ResumeFromSync``. The balancer learns this from the statistics it gathers
+(one bit per PE), with no flag; other steps resume as they otherwise would.
+Two kinds of step do not gather the bit, and there such an owner still needs
+``+LBSyncResume``; without it its migration aborts, saying to add the flag: a
+TreeLB step that balances only within subtrees (a tree level with
+``step_freq`` in ``+TreeLBFile``), and a balancer derived from HybridBaseLB. An
+origin that does not call ``AtSync`` (a group branch, a chare, or an element of
+an array whose elements do not call it), and an element between its
+``AtSyncStart(1)`` and ``AtSyncWait()``, keeps running between the owner's
+``AtSync`` and ``ResumeFromSync``. It must not use the owner's targets until the
+program tells it the interval is over (for example from the
+owner's ``ResumeFromSync``), or it checks the target before each use during a
+load-balancing step that may migrate the owner:
+
+- ``t.ready()`` is false from the moment the origin has answered the count
+  request of the owner, which the balancer is migrating, until the owner's new
+  access reaches the origin; a transfer through ``t`` meanwhile (a put, a
+  get or a signal) can write or read memory the owner has freed by migrating
+  (its old buffer), or be lost.
+  It is true at any other time.
+- ``t.whenReady(cb)`` sends ``cb`` once ``t.ready()`` is true, at once if it
+  is, so the origin need not poll. A callback waiting for a target whose
+  region or counter is destroyed is sent then (the transfer would abort). The
+  callback arrives as a message, and the owner may call ``AtSync`` meanwhile: check
+  ``t.ready()`` again where it runs, and call ``whenReady`` again if false. A
+  callback waiting in an array element origin travels with its migration.
+
+Both are called in the origin object, of any kind. Transfers issued before
+the answer are counted in it, and the owner's migration waits for them to
+land. An array element origin that calls ``AtSync`` uses no target until its
+``ResumeFromSync`` and need not check.
+
+The balancer reads each PE's bit when it gathers that PE's statistics, after
+every element of the PE has called ``AtSync``. An owner therefore makes no new
+target for another object between its ``AtSync`` and its migration, neither in
+an entry method it runs meanwhile nor in ``ckAboutToMigrate``: at a step that
+is not resumed together its migration aborts, saying so. Make such a target
+before ``AtSync``, in ``ckJustMigrated`` or later, or run with
+``+LBSyncResume``. The owner's arrival waits for every origin
+object's acknowledgement: a target made for an array element that is never
+inserted is never acknowledged, so the step never ends; the runtime system
+then prints a warning on the owner's new PE after 5 seconds, and every 10
+seconds after that, naming the owner and the element it waits for. If the
+owner's array is destroyed meanwhile, its regions' and counters' destroys wait
+for those acknowledgements too, and the warning names them.
+
+**Origins** need do nothing: their targets travel in their pupped state, and
+at the new PE the first transfer through each target sets up access again. The
+owners' destroys wait for the transfers an origin made before it left, wherever
+it is when they ask.
+
+**Owners**: the owner's ``pup`` must carry its regions and counters:
+
+.. code-block:: c++
+
+   void Block::pup(PUP::er& p) {
+     p | buf;           // the region's memory (a std::vector<char>)
+     p | ghosts;        // the CkRegion
+     p | halos;         // the CkCounter
+     if (p.isUnpacking()) ghosts.reopen(buf.data());   // user memory only
+   }
+
+- Pup every ``CkRegion`` and ``CkCounter`` of the element (``p | r``). A
+  region or counter that does not arrive aborts the migration.
+- A region of the element's own memory needs ``r.reopen(buf)`` in ``pup``,
+  after the buffer has been unpacked, once: it registers the region again at
+  the buffer's new address. Not reopening it aborts the migration.
+  ``reopen`` on an empty handle (a region destroyed before the migration or
+  the checkpoint, or restored from a checkpoint) does nothing, so ``pup``
+  may call it on every unpack, as in the examples. A region
+  from ``CkRegion::alloc`` needs nothing: its contents travel (below), and
+  ``data()`` returns its new address.
+- A counter travels with its round number, its armed count and its state; a
+  round left fired and un-armed is re-armed at the new PE as before.
+- **Dead contents can be left out.** By default a ``CkRegion::alloc``
+  region's contents travel at every migration. Make it with
+  ``CkRegion::alloc(bytes, CkRegion::SkipDeadContents)`` to tell the runtime
+  system that the region only receives transfers, whose data the round's
+  action uses before the counter is re-armed; a migration then leaves its
+  contents out while they are dead. A region's contents are *dead* when every
+  target made for the region names a counter, and each of those counters has
+  been re-armed (by ``rearm``, or by ``AutoRearm`` when a round fires) and has
+  received nothing since: the last round's data has been used and the next
+  round's has not started to arrive. A migration does not carry the contents
+  of a dead ``CkRegion::alloc`` region; at the new PE the region has its size
+  and unspecified contents until the next round's transfers land. The
+  contents are live, and travel, when a round has fired and its counter has
+  not been re-armed (the action, or code after it, may still read them); when
+  the region has a target without a counter, or no target; and when a counter
+  has never been re-armed (the region holds what was there first). The rule
+  takes the transfers into the region as its only contents and the action
+  (before its re-arm) as their last reader. Do not give the flag to a region
+  the program reads after the action, or writes into itself (for example data
+  that origins read with ``CkGet``): its contents would be lost at a migration,
+  with no error.
+- For a region of the element's own memory, ``r.contentsLive()`` in ``pup``
+  says whether its contents must travel by the same rule, with no flag, so
+  that ``pup`` can leave out a dead buffer; the same caution applies, and the
+  choice is the program's (it returns true outside a migration's ``pup``, and
+  for an alloc region made without ``SkipDeadContents``):
+
+  .. code-block:: c++
+
+     void Block::pup(PUP::er& p) {
+       p | ghosts;
+       p | halos;
+       int live = p.isUnpacking() ? 1 : ghosts.contentsLive();
+       p | live;
+       size_t n = buf.size();
+       p | n;
+       if (p.isUnpacking()) buf.resize(n);
+       if (live) PUParray(p, buf.data(), n);
+       if (p.isUnpacking()) ghosts.reopen(buf.data());
+     }
+
+- Owner calls may continue in ``ckJustMigrated`` and ``ResumeFromSync``,
+  except ``destroy``: an owner that migrated at the step destroys no region or
+  counter (by ``destroy``, by assigning over the handle, or by its handle's
+  destructor) between its arrival and its ``ResumeFromSync``,
+  ``ckJustMigrated`` included, since an origin may not have the new access
+  yet; that aborts, naming the owner and the call. Destroy before ``AtSync``,
+  or from ``ResumeFromSync`` on. Deleting the element there (``ckDestroy``)
+  aborts too, naming it. Destroying its whole array there is allowed only
+  when the array's elements hold no targets of other objects' regions or
+  counters (see Destroying a whole array, above): the destroys that its
+  elements' destructors start wait until every origin in another array has
+  the new access, and so does the end of the step. An array whose elements
+  hold such targets is not destroyed there.
+  A destroy or deletion that another object asks for (by a message to the
+  owner) while the owner is between its arrival and its ``ResumeFromSync``
+  must be deferred by the owner: for example, set a flag in the entry method
+  and call ``destroy`` or ``ckDestroy`` in ``ResumeFromSync``.
+  In ``ckAboutToMigrate`` a ``destroy``, a transfer still in flight when the
+  element is packed, or a transfer that completes a round, aborts the
+  migration: the load-balancing step has checked for work in progress before
+  ``ckAboutToMigrate`` runs.
+- The element's destructor also runs for the copy a migration leaves behind;
+  ``destroy`` called there does nothing for a region or counter that left
+  with the element, and other owner calls on it abort.
+- A migration costs, per origin object, two messages (the new access and its
+  acknowledgement), which the step's resume waits for. When partners change,
+  as after mesh refinement, destroy the old regions and send new targets
+  instead.
+
+**Disk checkpoints** (Section :numref:`sec:checkpoint`). A target, region or
+counter restored from a checkpoint aborts when used, and so does a copy of
+such a target, sent in a message or carried by a migration after the
+restart. Tear them down before checkpointing, and after a restart create
+them again and send new targets.
+
+**Record-replay.** Puts land without messages and are not recorded; under
+``+record`` or ``+replay`` each PE's first ``CkRegion`` prints a warning.
+
+Errors and Costs
+~~~~~~~~~~~~~~~~
+
+**Misuse aborts in every build**, naming the call and the owner object: a
+transfer past the end of its piece; a put or get through a counter-only target;
+a signal through a target with no counter; a target used by an object other
+than its origin; a target whose region and counter belong to two objects; an
+owner call on another PE than the owner's; re-arming before the action has
+started, or re-arming an ``AutoRearm`` counter; a use of a destroyed region or
+counter by its owner, and a second destroy; a transfer through a copy of a
+target that the destroy detached (a copy that arrives after the destroy is
+caught by the Converse layer instead, before the copy within the owner's
+process, and from another process where it lands, in most cases but not
+all; this includes the first and only copy when the owner destroys soon
+after sending it, since the destroy's message can overtake it); deleting an
+array element that holds a target of a live region or counter (see When to
+call destroy); device memory; ``r.target(origin)`` on a region not made with a
+callback; an action entry method with parameters; ``.local`` and ``.done``
+together, or ``.local`` naming another PE's counter; a default-constructed
+target; a target, region or counter restored from a checkpoint; a migration of an
+element with live regions or counters, or with access through a target,
+outside a load-balancing step joined with a blocking ``AtSync`` (see
+Migration), or at such a step with a destroy in progress, or with a transfer
+or round begun in ``ckAboutToMigrate``, or, for an
+owner whose targets other objects hold, at a TreeLB step that balances only
+within subtrees or a HybridBaseLB step without ``+LBSyncResume``, or after it
+made a target for another object between its ``AtSync`` and the migration
+(also in ``ckAboutToMigrate``) at a step not resumed together, or with an
+element bound to it that did not join the step with a blocking ``AtSync()``; a
+destroy by an owner, or the deletion of the owner element alone, between its
+arrival at a step and its ``ResumeFromSync``; an owner's
+migration whose regions or counters are not all pupped, or whose regions of
+user memory are not reopened in ``pup`` (or reopened twice).
+
+**Error-checking builds** (``--enable-error-checking``, or a build without
+``--with-production``) also abort on an owner call made from another object
+than the owner, on a transfer through a target on another PE than its
+origin's (in a CkLoop or OpenMP helper), and, through the Converse layer's
+checks, on a transfer of the
+next round that lands before the re-arm, since it means the origin did not
+wait for readiness, and on the round check of ``CkCounter::CheckRounds``.
+
+**Costs.**
+
+.. list-table::
+   :header-rows: 1
+
+   * - when
+     - cost
+   * - setup
+     - sending the targets; at the first transfer, one one-way message per
+       origin process and region, which nothing waits for
+   * - a put within the owner's process
+     - a ``memcpy`` in ``CkPut``; no message
+   * - a put to another process
+     - one network write that also updates the counter. Where the network
+       has no write with notification (Slingshot, cxi), a put of at most
+       LCI's eager size goes, by default, as one message carrying the data
+       and the count (the default of ``+put_message_max_bytes`` on those
+       networks), and a larger one as the write and one small message. With
+       ``+ipc``, a process on the owner's host copies into a region from
+       ``CkRegion::alloc`` through shared memory, with no network
+       operation. A region over the owner's own memory is reached that way
+       only with ``+ipcmode xpmem`` (a build with ``--enable-xpmem``); with
+       ``+ipc`` in POSIX shared memory mode (what ``auto``, the default,
+       selects), or without ``+ipc``, a put into it from another process on
+       the same host goes through the network, and for small pieces it is
+       then slower than a message, which ``+ipc`` carries through shared
+       memory. With
+       ``+nordma``, every put to another process that does not go through
+       shared memory is a message
+   * - a round
+     - one scheduler entry for the action (one more with a priority)
+   * - an origin's migration
+     - nothing at the step. At the new PE the first transfer through each
+       target sets up access again, as at setup
+   * - an owner's migration
+     - per origin object, an access update and its acknowledgement, which the
+       step's resume waits for; at the origin, the Converse layer's detach of
+       the old access; for a ``CkRegion::alloc`` region, one more copy of its
+       contents, unless they are dead
+   * - a destroy
+     - per origin object, one message each way, sent and handled one after
+       another on the owner's PE; per origin process with attachments, the
+       Converse layer's notice and its reply. Each destroy also scans all the
+       targets the owner object has made, so an object that destroys R
+       regions makes R scans
+
+**Statistics.** With ``CHARM_PERSISTENT_STATS`` set in the environment of
+every process, each PE that recorded something prints one line at exit,
+``[PERSISTENT-STATS <pe>]``, giving the count, minimum, mean and maximum of:
+
+- per owner migration that arrived on that PE: the number of origin objects
+  sent the new access, and the wait from the arrival to the last
+  acknowledgement (the time the step's resume waits for the owner);
+- per origin target whose access update was followed by a transfer: the time
+  from the owner's arrival at its new PE to the first transfer, and
+  from the update's arrival at the origin to it (the first compares the two
+  processes' clocks, which start together at start-up, within a few
+  microseconds);
+
+and the counts of ``CkRegion::alloc`` regions whose contents did not travel
+and of counter destroys that waited for ``.local`` transfers. Without the
+variable nothing is recorded; the put path makes no check.
+``region_migrate -measure`` (``tests/charm++/persistent``) measures a
+migration's cost with these statistics, and ``putcost``
+(``benchmarks/charm++/persistent``) compares ``CkPut`` with ``CmiPut`` per
+put.
+
+In builds with tracing, Projections shows user events for each ``CkPut``,
+``CkGet`` and ``CkSignal`` (on the origin's PE) and each counter round (on the
+owner's PE, before the action). A chare's or the main chare's action, run in
+the round's scheduler entry, is not recorded as an entry method execution;
+array, group and nodegroup actions are.
+
+Examples are in ``tests/charm++/persistent``: ``region_basic`` (the readiness
+patterns, gets, source completion, group and chare origins), ``region_sdag``
+(SDAG actions, priorities, group, chare, nodegroup and main-chare owners),
+``region_teardown`` (teardown cases, setting up again after a migration),
+``region_migrate`` (origins, and owners that are origins of each other, that
+migrate at every load-balancing step), ``region_contents`` (the dead-contents
+rule), ``region_arraygone`` (arrays destroyed whole, with destroys under way),
+``region_bound`` (bound arrays), ``region_qd`` (quiescence detection with
+transfers and destroys in flight) and ``region_errors`` (misuse that aborts,
+migrations included).
 
 .. _sec:mpiinterop:
 
@@ -10661,6 +12116,40 @@ launcher's PMI service is left to MPI. Setting ``LCT_PMI_BACKEND``
 selects a different LCI bootstrap backend instead. An example program to demonstrate the interoperation is available in
 ``examples/charm++/mpi-coexist``. In the following text, we will refer to
 this example program for the ease of understanding.
+
+There are two modes:
+
+.. list-table::
+   :header-rows: 1
+
+   * -
+     - Library mode
+     - Main mode
+   * - Use
+     - An MPI program calls Charm++ libraries in phases
+     - A Charm++ program with a mainchare runs inside an MPI job and
+       calls MPI from its entry methods
+   * - Start
+     - ``main`` calls ``MPI_Init_thread``, then ``CharmLibInit``
+     - ``main`` is ``return CharmMpiMain(argc, argv);``, or is supplied
+       by ``charmc -mpi-main``; MPI is initialized there
+   * - ``CkExit``
+     - Returns to its caller; ends a phase (``mpi-interoperate.h``), or
+       ends Charm++ and gives ``CharmLibExit`` its code
+     - As in an ordinary run: does not return to its caller, and its
+       code is the exit status of every process
+   * - End
+     - ``CharmLibExit`` returns; the program calls ``MPI_Finalize``
+     - Charm++ calls ``MPI_Finalize`` on each process just before the
+       process exits
+
+The sections that follow describe library mode;
+:ref:`sec:mpiinterop_main` describes main mode. In both modes a
+``CkAbort`` ends the whole MPI job through ``MPI_Abort``, and both need
+MPI initialized with ``MPI_THREAD_SERIALIZED`` when a process has
+several PEs. :ref:`sec:mpiinterop_lcw` describes the alternative in which
+Charm++ messages travel through MPI itself; the requirements differ
+there.
 
 Control Flow and Memory Structure
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -10800,12 +12289,24 @@ future is not resumed. ``main`` can return the code after
    }
 
 ``tests/charm++/mpi-interop/mpi_exitcode.cpp`` is a working example.
+Such a program ends Charm++ only with ``CkExit(code)``: it does not also
+end a pass with ``CkCallback::ckExit``, which under ``CharmLibInit`` ends
+only that pass. The exit that a later ``CkExit(code)`` broadcasts could
+reach a PE before the end of that pass reaches it, and the run would hang.
 
-Charm++ makes no progress while control is in MPI. Messages still queued
-when ``CkExit`` returns control to MPI stay queued and are delivered when
-Charm++ is next entered (``StartCharmScheduler`` in the next interface
-function call). For a clean boundary between phases, end a Charm++ phase
-with ``CkStartQD`` and call ``CkExit`` from the quiescence callback.
+The rule in library mode: end each Charm++ phase before calling MPI.
+Every message sent during a phase must have been received before the
+phase ends on its destination process. A quiescence callback
+(``CkStartQD``) that calls ``CkExit`` guarantees this. The target of a
+reduction guarantees it only if every message is one its receiver needs
+before contributing; a message sent after contributing, for example a
+boundary for the next phase, may still be on its way. Charm++ makes no
+progress while control is in MPI, so such a message is not delivered
+while its destination is in MPI, and with one PE per process its sender
+may wait for it before returning. Classic Charm++ on its MPI layer had
+the same requirement. A blocking MPI call made from an entry method
+during a Charm++ phase is subject to the rule of main mode
+(:ref:`sec:mpiinterop_main`).
 
 Compilation and Execution
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -10846,6 +12347,101 @@ On HPE Slingshot (the CXI libfabric provider), export
 ``FI_CXI_RX_MATCH_MODE=hybrid`` in the job script. Reconverse sets it
 before LCI starts, but in an MPI program ``MPI_Init`` has already
 initialized libfabric, so that setting may come too late.
+
+.. _sec:mpiinterop_main:
+
+Main Mode: an Ordinary Charm++ Run inside an MPI Job
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A Charm++ program with a mainchare that calls MPI from its entry methods
+(directly or through an MPI-based library) can run unchanged inside an
+MPI job. Its ``main`` is
+
+.. code-block:: c++
+
+   #include <mpi.h>
+   #include "mpi-interoperate.h"
+
+   int main(int argc, char **argv) { return CharmMpiMain(argc, argv); }
+
+or the program has no ``main`` at all and is linked with
+``charmc -ld++ mpicxx -mpi-main``, which compiles this ``main`` at link
+time with the MPI compiler given to ``charmc`` (the Charm++ build itself
+has no MPI). With a ``main`` of its own, link with ``-nomain``.
+
+**int CharmMpiMain(int argc, char \**argv)**
+
+``CharmMpiMain`` calls ``MPI_Init_thread`` requesting
+``MPI_THREAD_SERIALIZED`` (if MPI is already initialized it keeps that
+initialization), starts Charm++ on every rank of ``MPI_COMM_WORLD`` as
+``CharmLibInit`` does, with Charm++ process *i* on rank *i*, and then
+runs the program as an ordinary Charm++ run. It does not return.
+``CkExit(code)`` behaves as in any Charm++ program: it does not return to
+its caller, and every process exits with ``code`` after Charm++ has
+called ``MPI_Finalize`` on the thread that called ``CharmMpiMain``. The
+Charm++ source files need no change. The source files of chares must not
+include ``mpi-interoperate.h``: it redefines ``CkExit`` to the library
+mode function that returns to its caller. Only the file with ``main``
+includes it.
+
+If a process has several PEs and MPI provides a thread level below
+``MPI_THREAD_SERIALIZED``, the run aborts at startup. With
+``MPI_THREAD_SERIALIZED``, at most one PE of a process may be inside an
+MPI call at a time; this holds, for example, when the MPI calls are made
+from nodegroup entry methods that carry the ``[exclusive]`` attribute,
+or from the entry methods of a single chare per process.
+
+The rule in main mode: entry methods that call blocking MPI functions
+need, with LCI as the transport, at least two PEs per process, or else
+the LCW backend (:ref:`sec:mpiinterop_lcw`). A process whose only PE is
+blocked in an MPI call makes no LCI progress, so messages it has already
+posted, including its runtime's forwarding of a broadcast, may not leave
+it; an MPI collective then never completes if the broadcast that tells
+the other processes to enter it is among them. With two or more PEs per
+process another PE keeps polling LCI, provided ``+lci_ndevices`` is left
+at its default of 1 (with one device per PE, each PE polls only its own).
+
+``tests/charm++/mpi-interop`` has a working example (``exitcode.C`` with
+``mpi_main.cpp``, and the same program linked with ``-mpi-main``).
+
+.. _sec:mpiinterop_lcw:
+
+Charm++ Messages over MPI: the LCW Backend
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In both modes Charm++ can send its own messages through the program's
+MPI library instead of LCI. Build Charm++ with the LCW backend and an MPI
+compiler wrapper on the path
+(``./build charm++ <arch> --with-cmake-args="-DRECONVERSE_AUTOFETCH_LCW=ON"``)
+and run the program with ``+backend lcw`` among the arguments given to
+``CharmLibInit`` or ``CharmMpiMain``. Such a build links the MPI library
+into the runtime, so it cannot be used for AMPI programs. Then:
+
+-  The program and Charm++ must be built with the same MPI library.
+   ``+lcw_backend`` must be left at its default, ``mpi``.
+-  ``CharmLibInit`` and ``CharmMpiMain`` set up no TCP rendezvous and
+   ``LCT_PMI_BACKEND`` plays no part. Charm++ uses a duplicate of the
+   communicator, and Charm++ process *i* is rank *i* of it.
+-  The communicator given to ``CharmLibInit`` may be any
+   intracommunicator. Charm++ then runs on the ranks of that communicator
+   only, and all of them must call ``CharmLibInit``. The program may free
+   the communicator after ``CharmLibInit`` has returned. Several disjoint
+   communicators can each run their own Charm++ instance; a ``CkAbort``
+   in one ends the whole MPI job.
+-  Every PE calls MPI. With several PEs per process MPI must provide
+   ``MPI_THREAD_MULTIPLE``; with one PE per process any level will do,
+   plain ``MPI_Init`` included, if the thread that calls ``CharmLibInit``
+   initialized MPI, and ``MPI_THREAD_SERIALIZED`` is needed otherwise.
+   The run aborts at startup, naming both levels, if MPI provides less.
+   ``CharmMpiMain`` requests ``MPI_THREAD_MULTIPLE``. A program can ask
+   ``CmiInteropMpiTransport(argv)`` (nonzero for this transport) before
+   it calls ``MPI_Init_thread``.
+-  MPI and Charm++ share one progress engine, so the stall described
+   above does not occur: a Charm++ message that a process has sent is
+   delivered while that process is blocked in an MPI call.
+   ``mpi_barrier`` in ``tests/charm++/mpi-interop`` shows the case.
+-  Zero-copy sends, persistent channels and regions travel as ordinary
+   messages, since LCW has no one-sided transfers.
 
 User Driven Mode
 ~~~~~~~~~~~~~~~~
@@ -12596,9 +14192,163 @@ subsequent production runs.
 Malleability: Shrink/Expand Number of Processors
 ------------------------------------------------
 
-Shrink/expand is available on the classic branch only (Charm++ 8.1): it
-uses ``charmrun`` to start the processes of the new configuration, and
-reconverse builds do not support ``--enable-shrinkexpand``.
+This branch is gaining a shrink/expand that rescales a running job
+without restarting its processes. This version carries out only the
+no-op rescale, in which every process and PE stays: every PE leaves its
+scheduler at a moment called the rescale point, and every process then
+runs Charm++'s initialization a second time, keeping all of its state
+(chares, array elements, groups, nodegroups, readonlies, messages in its
+queues). The version described in the second part of this section,
+which checkpoints the job, exits and restarts it at the new size
+through ``charmrun``, is on the classic branch only (Charm++ 8.1).
+
+No-restart rescale
+~~~~~~~~~~~~~~~~~~
+
+Build Charm++ with ``--enable-shrinkexpand`` and start the program with
+``+rescalable``, one PE per process:
+
+.. code-block:: bash
+
+   $ ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand
+   $ srun -n 4 ./app +pe 4 +rescalable
+
+Without ``+rescalable``, a program built this way runs as before, with
+several PEs per process if it asks for them. Because a rescalable run has
+one PE per process, messages between PEs of the same node go through the
+network backend, not through shared memory within a process.
+
+On PE 0, a program orders a rescale point with
+
+.. code-block:: c++
+
+   void CkRescaleOrderPoint(const CkCallback &done);
+
+``done`` receives a ``CkDataMsg`` holding an ``int``:
+``CK_RESCALE_CARRIED_OUT``, sent on PE 0 once PE 0 has run its second
+initialization (other processes may still be running theirs; messages to
+them wait in their queues), or ``CK_RESCALE_POSTPONED`` if the rescale
+point was postponed by one of the checks below, in which case every PE
+has gone back to its scheduler and nothing changed. PE 0 then prints
+``Reconverse> Warning: rescale N postponed: <check>: ...``, naming the
+first check that failed. A postponed rescale point is not retried by
+itself: the program orders it again when the condition is over. When an exit follows the rescale point, ``done`` may
+not be delivered: the exit discards Charm++ messages that have not run.
+``CmiRescalePass()`` returns the number of rescales carried out so far
+in this run (it starts from 0 again in a run restarted from a disk
+checkpoint). ``CkRescalable()`` tells whether the run can rescale.
+
+Checks. The rescale point is postponed on every PE while any of these is
+in progress anywhere in the job (the name in the warning is in
+parentheses):
+
+- a Converse reduction (``CmiReduce``, ``CmiNodeReduce``; reconverse's
+  own check);
+- a reduction round of a chare array, group or nodegroup that has
+  started and not finished, for example one that waits for an element's
+  contribution, or a group barrier (``Group::barrier``) in progress
+  (``reduction rounds``);
+- a message between the runtime's reduction managers that has not been
+  handled, such as a partial result on its way up the reduction tree
+  (``reduction messages``);
+- a section reduction (``CkMulticastMgr``) with a contribution that has
+  not reached a completed round (``section contributions``);
+- a migration hold of an array element: a zero-copy post transfer to it,
+  a device channel operation, or region and counter work at a load
+  balancing step (``migration holds``);
+- a migration: a ``migrateMe`` request, an element on its way to its new
+  PE, a migration that waits for holds, or a zero-copy post message
+  waiting for its buffer (``migrations and post messages``).
+
+A program that keeps one of these open, for example a reduction round
+that needs a contribution an element makes only after the rescale, has
+every rescale point postponed until it ends. An array that is destroyed
+while a section reduction of its elements is in progress leaves that
+section reduction open, so every later rescale point is postponed (not
+checked). An array element whose migration has waited for its migration
+holds longer than ``+migration_hold_warn_seconds`` (default 5) is
+reported, with its index, the number of holds, the kinds of hold raised
+since its count of holds last rose from 0 and, for zero-copy post
+transfers, the entry methods of the messages, and again every 10 s while
+it waits. Each PE prints a line for at most the three oldest of these
+waits at a time, and one line for the rest.
+
+Rules:
+
+- Order the rescale point when the program's phases allow it, for
+  example from a quiescence detection callback (``CkStartQD``).
+  Checked as above; a message between chares that is not one of the
+  runtime's reduction messages is not checked, and in this version it is
+  delivered after the rescale.
+- Order it after Charm++ startup has finished on every PE. PE 0
+  finishes first, so a mainchare constructor, or an entry method that
+  runs right after startup, is too early; a quiescence detection
+  callback (``CkStartQD``) is not. Checked: ``CkRescaleOrderPoint``
+  aborts while PE 0's
+  startup is not finished, and the rescale point aborts on any PE whose
+  startup is not finished.
+- Do not run the scheduler from an entry method (``CsdSchedulePoll``,
+  ``CsdScheduler`` or a polling loop around them) while a rescale point
+  is ordered: the rescale would abandon that entry method. Checked in
+  most cases: the rescale point aborts when it is reached inside an entry
+  method, except inside ``CkExit``; ``doc/internals/rescale.md`` lists the
+  cases the check misses. Wait in a ``[threaded]`` entry method or with a
+  callback instead.
+- Do not call ``CkExit`` from a Ccd callback (``CcdCallOnCondition``,
+  ``CcdCallFnAfter``) while a rescale point is ordered. Not checked by
+  Charm++: the rescale point then aborts in reconverse's
+  ``ConverseCleanup`` with a message about Ccd callbacks.
+
+``CkRescaleOrderPoint`` also aborts off PE 0, in a run that cannot
+rescale, and while another rescale point is ordered.
+
+Exit. A ``CkExit`` whose request reaches PE 0 while a rescale point is
+ordered takes effect after the rescale point has been carried out or
+postponed: PE 0 holds the request until then. Once PE 0 has held an exit
+request or started the exit, ``CkRescaleOrderPoint`` orders nothing and
+``done`` is not sent. In a run with ``+rescalable``, ``CkExit`` called
+from a threaded entry method suspends the thread until the exit ends the
+run.
+
+Combinations with other features, in this version:
+
+- Supported (tested): programs whose phases are separated by quiescence,
+  including programs that balance load at a blocking ``AtSync`` step,
+  ordering the rescale point at quiescence; chare arrays, groups,
+  nodegroups, plain chares and readonlies keep their state; a quiescence
+  detection requested before the rescale point still fires; a Converse
+  reduction, an array reduction round, a section reduction, a
+  ``migrateMe`` request and a zero-copy post transfer in progress each
+  postpone the rescale point; a disk checkpoint
+  written after a rescale, restarted with ``+rescalable`` on the same
+  number of processes, which can then rescale again.
+- Supported with a rule: no order during startup and no rescale point
+  inside a scheduler nested in an entry method (both checked, above);
+  reductions, migrations and migration holds complete before the rescale
+  point (checked: postponed, above); no ``CkExit`` in a Ccd callback
+  while a rescale point is ordered (unchecked, above); no array destroyed
+  while a section reduction of its elements is in progress (unchecked,
+  above).
+- Refused: ``+rescalable`` with more than one PE per process, ``+ipc``,
+  ``+ipcmode`` (other than ``off`` or ``none``), ``+randomized_msgq``,
+  ``+partitions``, ``+replicas``, a shared-memory pool (a build
+  with ``--enable-shmem``) or a communication backend without allreduce
+  (LCW, with more than one process); reconverse stops the run at startup
+  with a message that names the option. ``+rescalable`` in a build
+  without ``--enable-shrinkexpand`` stops the run at startup.
+- Not yet considered, and not supported: the meta-balancer
+  (``+MetaLB``), asynchronous load balancing (``+LBAsync``), regions,
+  counters and targets, ``CkChannel``, the in-memory checkpoint, and
+  every other feature (the zero-copy post API and section reductions only
+  as far as the checks above go). A rescale point ordered
+  while one of these is in use is not refused, and its outcome is not
+  defined. Later versions add the checks and the request API.
+
+``tests/charm++/rescale`` is an example. How the rescale works inside is
+described in ``doc/internals/rescale.md``.
+
+Shrink/expand on the classic branch
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 This feature enables a Charm++ application to dynamically shrink and
 expand the number of processors that it is running on during the
@@ -12620,8 +14370,7 @@ restart.
    residual processes behind.
 
 An example program with a CCS client to send shrink/expand commands can
-be found in ``examples/charm++/shrink_expand`` in the charm
-distribution.
+be found in ``examples/charm++/shrink_expand`` on the classic branch.
 
 To enable shrink expand, Charm++ needs to be built with the
 ``--enable-shrinkexpand`` option:
@@ -13305,6 +15054,13 @@ Other general options:
    Use the original scheduler loop instead of the default one. Meant for
    comparison, not for production runs.
 
+``+thread_queue_per_producer``
+   Give each PE's message queues one sub-queue per sending thread, as
+   before reconverse #340, instead of one FIFO that all senders share.
+   Taking a message then costs time proportional to the number of
+   threads that have sent to the PE. Meant for comparison, not for
+   production runs.
+
 ``++server``, ``++server-port P``, ``++server-auth F``
    Start a Converse Client-Server (CCS) server on the program, optionally
    on a given TCP port and with the given authentication file. See
@@ -13333,10 +15089,42 @@ threads among cores, which can cost performance, so the following
 options bind PEs to cores:
 
 ``+setcpuaffinity``
-   Bind each PE to a core chosen by the runtime: the PEs of a process
-   are spread over the cores of the host, and when several processes
-   share a host with several sockets, the processes are assigned to
-   sockets in turn and each one's PEs are spread over its socket.
+   Bind each PE to a core chosen by the runtime.
+
+   A process started on some of its host's cores places its PEs within
+   them. Those cores are the CPU mask the process starts with, as
+   ``srun --cpu-bind``, ``taskset``, ``numactl`` or ``mpirun``'s binding
+   set it. Processes on one host started on the same CPUs (the same
+   set) divide them, as with ``srun --cpu-bind=sockets`` or Open MPI's
+   socket binding of more than two processes. Processes started on
+   different hardware threads of the same cores are placed separately,
+   and their PEs share those cores, as the launcher asked. So are
+   processes whose sets overlap without being equal, and their PEs can
+   share cores too.
+
+   If those cores are fewer than the PEs to be placed on them, following
+   the mask would put several PEs on one core. The PEs are then placed
+   as if the process were not bound. Two common launches lead here:
+   Open MPI's ``mpirun`` binds each process to one core when it starts
+   two or fewer, and a library that binds the main thread before the
+   runtime starts (an OpenMP runtime with ``OMP_PROC_BIND=true``, for
+   example) leaves the mask at one core. Two runs on one host placed
+   this way choose the same cores; ``+pemap`` gives each run its own.
+
+   When the first process was started on some of its host's CPUs, a
+   line at startup says whether its PEs were placed within its mask or
+   as if it were not bound.
+
+   On a host with several hardware threads per core, a core counts once
+   however many of its hardware threads the mask holds. A process bound
+   to 8 cores of 2 hardware threads each thus takes up to 8 PEs, one per
+   core; with 16, they are placed as if the process were not bound. To
+   put one PE on each hardware thread, list them with ``+pemap``.
+
+   A process that may use every core of its host spreads its PEs over
+   them. When several such processes share a host with several sockets,
+   the processes are assigned to sockets in turn, and each one's PEs are
+   spread over its socket.
 
 ``+pemap L[-U[:S[.R]+O]][,...]``
    Bind the PEs to the sequence of cores described by the argument,
@@ -13377,15 +15165,23 @@ options bind PEs to cores:
 Binding uses the Linux affinity interface. On macOS the options are
 accepted but do nothing, and the program says so at startup.
 
-An example run with two processes on a host of two 8-core sockets,
-binding each process's PEs to its socket:
+An example run with two processes on a host of two 8-core sockets, one
+hardware thread per core, binding each process's PEs to its socket:
 
 .. code-block:: bash
 
    $ srun -N 1 -n 2 -c 8 ./app +pe 16 +pemap 0-15
 
 PEs 0-7 (the first process) are bound to cores 0-7 and PEs 8-15 (the
-second) to cores 8-15.
+second) to cores 8-15. Letting ``srun`` bind the processes gives each
+process's PEs the cores ``srun`` chose for it:
+
+.. code-block:: bash
+
+   $ srun -N 1 -n 2 -c 8 --cpu-bind=cores ./app +pe 16 +setcpuaffinity
+
+On a host with two hardware threads per core, ``-c 8`` gives each
+process 4 cores, too few for its 8 PEs; use ``-c 16`` there.
 
 Memory placement on NUMA hosts can be requested with ``+maffinity``,
 ``+mempol {bind,preferred,interleave}`` and ``+memnodemap <list>``,
@@ -13394,7 +15190,10 @@ which use the Linux memory policy interface.
 CPU topology information (which cores share a socket, and so on) is
 gathered at startup for the load balancers and the binding options.
 ``+show_cpu_topology`` prints it; ``+skip_cpu_topology`` disables the
-gathering, which helps on systems where it hangs.
+gathering, which helps on systems where it hangs. Without the gathering,
+each process places its PEs under ``+setcpuaffinity`` on its own:
+processes started on the same CPUs do not divide them, but each places
+its PEs over all of them, so their PEs share cores.
 
 Communication Options
 ^^^^^^^^^^^^^^^^^^^^^

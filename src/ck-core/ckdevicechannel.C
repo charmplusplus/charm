@@ -13,14 +13,13 @@
 #include "envelope.h"
 #include "ckrdmadevice.h"
 
-#if (CMK_CUDA || CMK_HIP)
+#if CMK_GPU
 
 #include <algorithm>
 #include <atomic>
 #include <climits>
 #include <cstring>
 #include <ctime>
-#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <map>
@@ -59,7 +58,9 @@ static std::atomic<bool> channel_exiting{false};   // set once a PE's exit seque
 // CHARM_CHANNEL_STATS: per PE, printed at exit, how long the protocol's waits
 // lasted: a receiving element's move held for its sender's closing ack, a
 // sender's attach waiting for its answer, and a staged put waiting until the
-// receiver read it at its new home. Collected always; printed on request.
+// receiver read it at its new home. Also how many copies went out in a batched
+// copy, and how many batches the runtime refused, whose copies then went one by
+// one. Collected always; printed on request.
 static bool deviceChannelStats() {
   static const bool on = (getenv("CHARM_CHANNEL_STATS") != NULL);
   return on;
@@ -70,6 +71,7 @@ struct ChanWaitStat {
   void add(double s) { n++; sum += s; if (s > max) max = s; }
 };
 static thread_local ChanWaitStat chan_stat_close, chan_stat_attach, chan_stat_staged;
+static thread_local long chan_stat_batched_copies = 0, chan_stat_refused_batches = 0;
 
 void CkRdmaDeviceExit() {
   channel_exiting = true;
@@ -81,50 +83,8 @@ void CkRdmaDeviceExit() {
             "attach answered: %ld, mean %.2f ms, max %.2f ms; staged put read: %ld, mean %.2f ms, max %.2f ms\n",
             CkMyPe(), s[0]->n, mean[0], 1e3 * s[0]->max, s[1]->n, mean[1], 1e3 * s[1]->max, s[2]->n, mean[2],
             1e3 * s[2]->max);
-}
-
-// The base of the allocation holding ptr: what an IPC handle maps in the other
-// process (pool allocators, cupy and torch hand out pieces of allocations).
-static bool chanAllocBase(const void* ptr, uintptr_t* base) {
-#if CMK_HIP
-  void* b = nullptr; size_t sz = 0;
-  if (hipMemGetAddressRange(&b, &sz, (void*)ptr) != hipSuccess) { (void)hipGetLastError(); return false; }
-  *base = (uintptr_t)b;
-  return true;
-#else
-  typedef int (*RangeFn)(unsigned long long*, size_t*, unsigned long long);
-  static RangeFn fn = nullptr;
-  static bool looked = false;
-  if (!looked) {
-    void* s = dlsym(RTLD_DEFAULT, "cuMemGetAddressRange_v2");
-    if (!s) {
-      void* lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_NOLOAD);
-      if (!lib) lib = dlopen("libcuda.so.1", RTLD_NOW);
-      if (lib) s = dlsym(lib, "cuMemGetAddressRange_v2");
-    }
-    fn = (RangeFn)s;
-    looked = true;
-  }
-  if (!fn) return false;
-  unsigned long long b = 0; size_t sz = 0;
-  if (fn(&b, &sz, (unsigned long long)(uintptr_t)ptr) != 0) return false;
-  *base = (uintptr_t)b;
-  return true;
-#endif
-}
-
-// The device a buffer lives on, as this process numbers its devices, or -1
-// when it is not device memory.
-static int chanPointerDevice(const void* ptr) {
-#if CMK_HIP
-  hipPointerAttribute_t a;
-  if (hipPointerGetAttributes(&a, ptr) != hipSuccess) { (void)hipGetLastError(); return -1; }
-  return (a.type == hipMemoryTypeDevice || a.type == hipMemoryTypeManaged || a.isManaged) ? a.device : -1;
-#else
-  cudaPointerAttributes a;
-  if (cudaPointerGetAttributes(&a, ptr) != cudaSuccess) { (void)cudaGetLastError(); return -1; }
-  return (a.type == cudaMemoryTypeDevice || a.type == cudaMemoryTypeManaged) ? a.device : -1;
-#endif
+  CmiPrintf("[CHAN-STATS %d] batched copies: %ld; batches refused and copied one by one: %ld\n", CkMyPe(),
+            chan_stat_batched_copies, chan_stat_refused_batches);
 }
 
 // IPC mappings of other processes' allocations, one per process, shared by
@@ -248,7 +208,7 @@ void CkDeviceChannelEndpoint::open() {
   if (pe != CkMyPe()) CkAbort("CkChannel: a buffer of PE %d opened on PE %d", pe, CkMyPe());
   if (id != 0) close();
   uintptr_t base = 0;
-  if (chanAllocBase(ptr, &base) && hapiIpcGetMemHandle(&ipc_handle, (void*)ptr) == hapiSuccess) {
+  if (hapiAllocationBase(ptr, &base) && hapiIpcGetMemHandle(&ipc_handle, (void*)ptr) == hapiSuccess) {
     ipc_offset = (size_t)((uintptr_t)ptr - base);
     ipc_valid = true;
   } else {
@@ -336,18 +296,23 @@ static void chanIssueGet(CmiNcpyBuffer d, CmiNcpyBuffer s, const CkCallback& don
   d.rdmaGet(s, sizeof(CkCallback), (char*)&srcAck, (char*)&dstAck);
 }
 
+static void endpointAskRegistration(const CkDeviceChannelEndpoint& src, const CmiNcpyBuffer& d, size_t bytes,
+                                    const CkCallback& done, bool channel);
+
 // The receiver's read of an announced put into its buffer: a copy within the
-// process or through the IPC mapping, or an RDMA get of the registration the
-// source's process put in the announce. done runs on this PE once the bytes
-// are in place. Nothing blocks the PE.
+// process or through the IPC mapping, or an RDMA get. A pull-mode announce
+// carries the source's registration; a staged put's does not, and the reader
+// asks the source's process for it, so that a staged put read through IPC is
+// never registered. done runs on this PE once the bytes are in place. Nothing
+// blocks the PE.
 static void chanRead(const CkDeviceChannelEndpoint& dst, const CkDeviceChannelEndpoint& src, size_t bytes,
                      const CkCallback& done) {
   const int m = src.mode();
   if (m == 2) {
     chanCheckRdmaUsable();
-    if (!src.rdma_valid)
-      CkAbort("CkChannel: PE %d reads a put from PE %d with RDMA (another host, or an IPC handle that "
-              "did not open), and the source could not be registered with the network\n", CkMyPe(), src.pe);
+    if (src.id == 0)
+      CkAbort("CkChannel: PE %d reads a put from PE %d with RDMA, but the source buffer was not opened\n",
+              CkMyPe(), src.pe);
     CmiNcpyBuffer d;
     const char* why = "";
     CkDeviceChannelEndpoint dd = dst;
@@ -355,6 +320,10 @@ static void chanRead(const CkDeviceChannelEndpoint& dst, const CkDeviceChannelEn
     if (!dd.registration(&d, &why))
       CkAbort("CkChannel: the receive buffer on PE %d cannot be registered with the network: %s\n",
               CkMyPe(), why);
+    if (!src.rdma_valid) {
+      endpointAskRegistration(src, d, bytes, done, true);
+      return;
+    }
     CmiNcpyBuffer s = src.rdma;
     s.cnt = bytes;
     chanIssueGet(d, s, done);
@@ -374,7 +343,8 @@ static void chanRead(const CkDeviceChannelEndpoint& dst, const CkDeviceChannelEn
 // get; for a put, by the destination's PE, which then acknowledges, because an
 // RDMA put completes at its source before the data is visible at the
 // destination. The source's registration is asked of its process the first
-// time and kept by id. Before an RDMA transfer the local buffer's stream is
+// time and kept by id; a channel reading a staged put asks the same way and
+// does not keep it. Before an RDMA transfer the local buffer's stream is
 // synchronized.
 
 int device_endpoint_reg_req_handler;
@@ -417,7 +387,9 @@ static CmiNcpyBuffer endpointLocalNcpy(const CkDeviceChannelEndpoint& b, size_t 
   return n;
 }
 
-struct EndpointPending { CmiNcpyBuffer d; size_t bytes; int src_pe; CkCallback done; };
+// channel: a channel's read of an announced put, whose source is read once,
+// so its registration is not kept.
+struct EndpointPending { CmiNcpyBuffer d; size_t bytes; int src_pe; CkCallback done; bool channel; };
 struct EndpointRegReqMsg {
   char header[CmiMsgHeaderSizeBytes];
   int issuer;
@@ -455,10 +427,20 @@ static void endpointRdmaGet(const CkDeviceChannelEndpoint& dst, const CkDeviceCh
     chanIssueGet(d, s, done);
     return;
   }
+  endpointAskRegistration(src, d, bytes, done, false);
+}
+
+// Asks src's process for src's registration; the get into d is issued when it
+// replies.
+static void endpointAskRegistration(const CkDeviceChannelEndpoint& src, const CmiNcpyBuffer& d, size_t bytes,
+                                    const CkCallback& done, bool channel) {
+  if (channel && deviceChannelDebug())
+    CmiPrintf("[CHAN-REG-ASK %d] asks PE %d to register the source of a put (%zu bytes)\n", CkMyPe(), src.pe,
+              bytes);
   EndpointRegReqMsg* m = (EndpointRegReqMsg*)CmiAlloc(sizeof(EndpointRegReqMsg));
   m->issuer = CkMyPe();
   m->id = src.id;
-  m->pending = (uint64_t)(uintptr_t)new EndpointPending{ d, bytes, src.pe, done };
+  m->pending = (uint64_t)(uintptr_t)new EndpointPending{ d, bytes, src.pe, done, channel };
   CmiSetHandler(m, device_endpoint_reg_req_handler);
   QdCreate(1);
   CmiSyncSendAndFree(src.pe, sizeof(EndpointRegReqMsg), (char*)m);
@@ -493,23 +475,26 @@ extern "C" void* device_endpoint_reg_req_bridge(void* arg) {
   return NULL;
 }
 
-// On the issuing PE: keep the source's registration and issue the get.
+// On the issuing PE: keep the source's registration (CkDyn) and issue the get.
 extern "C" void* device_endpoint_reg_rep_bridge(void* arg) {
   EndpointRegRepMsg* r = (EndpointRegRepMsg*)arg;
   QdProcess(1);
   EndpointPending* p = (EndpointPending*)(uintptr_t)r->pending;
+  if (!r->ok && p->channel)
+    CkAbort("CkChannel: PE %d reads a put from PE %d with RDMA (another host, or an IPC handle that did not "
+            "open), and the source cannot be registered with the network: %s", CkMyPe(), p->src_pe, r->why);
   if (!r->ok)
     CkAbort("CkDyn: a transfer needs RDMA on PE %d's persistent device buffer of %zu bytes, but it cannot be "
             "registered with the network: %s", p->src_pe, r->cnt, r->why);
   CmiNcpyBuffer s = r->ncpy;
   s.deviceRdmaOpInfo = nullptr;
-  {
+  if (!p->channel) {
     std::lock_guard<std::mutex> g(chan_reg_lock);
     chan_remote[r->id] = s;
   }
   if (p->bytes > s.cnt)
-    CkAbort("CkDyn: a transfer of %zu bytes from PE %d's persistent device buffer exceeds the %zu bytes it "
-            "had at open()", p->bytes, p->src_pe, s.cnt);
+    CkAbort("%s: a transfer of %zu bytes from PE %d's device buffer exceeds the %zu bytes it had at open()",
+            p->channel ? "CkChannel" : "CkDyn", p->bytes, p->src_pe, s.cnt);
   s.cnt = p->bytes;
   chanIssueGet(p->d, s, p->done);
   delete p;
@@ -771,11 +756,11 @@ static inline void deviceChannelProgress() { ++CkpvAccess(device_channel_progres
 static void deviceChannelLateInit();
 
 // The protocol's control messages: the closing, its ack, the resolution, the
-// credit and the DONE. Ordinary sends; where the network has an urgent queue
-// that the destination serves ahead of its scheduler queue, this is the place
-// to use it (each hop otherwise waits for the queue's depth).
+// credit and the DONE. Sent urgent, so that the destination PE runs them ahead
+// of its queued work (a send to this same PE would otherwise wait behind its
+// whole scheduler queue); no step of the protocol relies on message order.
 static inline void chanSendControl(int pe, int size, void* m) {
-  CmiSyncSendAndFree(pe, size, (char*)m);
+  CmiSyncSendAndFreeUrgent(pe, size, (char*)m);
 }
 
 /****************************** Same host: shared memory ******************************/
@@ -1121,6 +1106,21 @@ static uint64_t deviceChannelToken() {
   return ((uint64_t)CkMyPe() << 40) | (++CkpvAccess(device_channel_counter));
 }
 
+// A sender's copy is bound to the PE whose table holds its token (that of its
+// first put or attach): the credits, closings and DONEs for it are handled
+// there, on counters that are not atomic. Called by put, attach, a copy, and
+// an assignment over or destruction of the copy (retire): it detects a use on
+// another PE after the binding. Two first uses of a fresh copy on two PEs at
+// the same time are not detected; the token is not claimed atomically.
+static inline void chanCheckSenderPe(uint64_t token, uint64_t channel, const char* call) {
+  const int bound = (int)(token >> 40);
+  if (token != 0 && bound != CkMyPe())
+    CkAbort("CkChannel::%s: channel %llx's sending copy is bound to PE %d, where its first put or attach ran, "
+            "but is used on PE %d; a nodegroup's entry methods run on any PE of the process, so a nodegroup "
+            "sender must make every put on a channel from one PE, and assign over or destroy its copy only there\n",
+            call, (unsigned long long)channel, bound, CkMyPe());
+}
+
 static CkChannel* deviceChannelSender(uint64_t token) {
   DeviceChannelTable& tab = *CkpvAccess(device_channel_senders);
   auto it = tab.find(token);
@@ -1213,7 +1213,7 @@ extern "C" void* device_channel_done_bridge(void* arg) {
     if (d.holder_known) {
       CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(d.holder_mgr);
       CkLocRec* rec = mgr ? mgr->localRecord(d.holder_elem) : NULL;
-      if (rec) rec->noteChannelWorkDone();
+      if (rec) rec->noteMigrationRelease();
     }
     CkChannel* c = deviceChannelSender(m->token);
     if (c) c->onStagedDone(m->seq);
@@ -1225,11 +1225,21 @@ extern "C" void* device_channel_done_bridge(void* arg) {
   return NULL;
 }
 
+// The options of a control event (a resolve, an announce): expedited to the
+// element's ckDeviceChannelControl ([expedited]; forwards keep it), none when
+// `control` is the application's `arrived`.
+static int chanControlOpts(const CkCallback& control) {
+  return (control.type == CkCallback::sendArray &&
+          control.d.array.ep == CkIndex_ArrayElement::idx_ckDeviceChannelControl_CkMessage())
+             ? CK_MSG_EXPEDITED
+             : 0;
+}
+
 // The announce of a put, sent once the source is complete on the sender's stream.
 struct DeviceChannelAnnounce { CkCallback to; CkDataMsg* msg; };
 static void deviceChannelAnnounceReadyFn(void* param, void*) {
   auto* a = (DeviceChannelAnnounce*)param;
-  a->to.send(a->msg);
+  a->to.send(a->msg, chanControlOpts(a->to));
   delete a;
 }
 // The receiver's read of an announced put completed (runs on the receiver PE).
@@ -1327,26 +1337,14 @@ static void deviceChannelBatchFlush() {
   cur = nullptr;
   const size_t n = b->entries.size();
   hapiStream_t st = b->stream;
-  hapiError_t err = hapiErrorNotSupported;
-#if CMK_CUDA && defined(CUDART_VERSION) && CUDART_VERSION >= 12080
-  if (n > 1) {
-    cudaMemcpyAttributes attr{};
-    attr.srcAccessOrder = cudaMemcpySrcAccessOrderStream;
-    size_t attr_idx = 0;
-#if CUDART_VERSION >= 13000
-    err = cudaMemcpyBatchAsync(b->dsts.data(), b->srcs.data(), b->sizes.data(), n, &attr, &attr_idx, 1, st);
-#else
-    size_t fail_idx = 0;
-    err = cudaMemcpyBatchAsync(b->dsts.data(), b->srcs.data(), b->sizes.data(), n, &attr, &attr_idx, 1, &fail_idx, st);
-#endif
-  }
-#endif
-  if (err != hapiSuccess) {
-    if (n > 1) (void)hapiGetLastError();
+  if (n < 2 || hapiMemcpyBatchAsync(b->dsts.data(), b->srcs.data(), b->sizes.data(), n, st) != hapiSuccess) {
+    if (n >= 2) chan_stat_refused_batches++;
     // hapiMemcpyDefault: a destination may sit on another device (a peer's
     // buffer through its IPC mapping, or a receiver on another GPU).
     for (size_t i = 0; i < n; i++)
       hapiCheck(hapiMemcpyAsync(b->dsts[i], b->srcs[i], b->sizes[i], hapiMemcpyDefault, st));
+  } else {
+    chan_stat_batched_copies += (long)n;
   }
   hapiAddCallback(st, CkCallback(deviceChannelBatchDoneFn, (void*)b));
 }
@@ -1404,7 +1402,7 @@ CkChannel::CkChannel(void* dst_, size_t capacity, CkMem kind, int device, const 
   if (kind != CkMem::Device) {
     CkAbort("CkChannel: only device memory (CkMem::Device) is implemented\n");
   }
-  const int on = chanPointerDevice(dst_);
+  const int on = hapiPointerDevice(dst_);
   if (on < 0) CkAbort("CkChannel: the buffer %p is not device memory\n", dst_);
   if (on != device) CkAbort("CkChannel: the buffer %p is on device %d, not on device %d\n", dst_, on, device);
   dst = CkDeviceChannelEndpoint(dst_, capacity);
@@ -1419,6 +1417,7 @@ CkChannel::CkChannel(void* dst_, size_t capacity, CkMem kind, int device, const 
 // the parameter dies.
 void CkChannel::takeOver(const CkChannel& c) {
   CkChannel& o = const_cast<CkChannel&>(c);
+  chanCheckSenderPe(o.my_token, o.channel_id, "copy");   // the token's table entry is on its own PE
   memcpy(hist, o.hist, sizeof(hist)); hist_n = o.hist_n;
   if (o.my_token != 0) (*CkpvAccess(device_channel_senders))[o.my_token] = this;
   if (o.channel_id != 0) {
@@ -1546,6 +1545,9 @@ CkChannel::~CkChannel() {
 // What this object holds of the runtime: its table entries, the owner's
 // export and registration, its IPC views and registered sources.
 void CkChannel::retire() {
+  // On another PE the bound PE's table entry would stay, pointing here. Not
+  // checked once the exit sequence has begun.
+  if (!channel_exiting) chanCheckSenderPe(my_token, channel_id, "assignment or destruction");
   if (shm_waiting) { deviceChannelShmUnlist(this); shm_waiting = false; }
   if (is_owner) retireCreditSlot();
   if (my_token != 0) {
@@ -1683,7 +1685,7 @@ void CkChannel::startDestroy(const CkCallback& cb, bool hold) {
   if (hold && owner_known) {
     CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(owner_mgr);
     CkLocRec* rec = mgr ? mgr->localRecord(owner_id) : NULL;
-    if (rec) { rec->noteChannelWorkPosted(); destroy_hold = true; }
+    if (rec) { rec->noteMigrationHold(CkMigrationHoldKind::DeviceChannel); destroy_hold = true; }
   }
   for (const Queued& q : pulls) dropAnnounce(q.ev);
   pulls.clear();
@@ -1714,7 +1716,7 @@ void CkChannel::destroyCheck() {
     destroy_hold = false;
     CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(owner_mgr);
     CkLocRec* rec = mgr ? mgr->localRecord(owner_id) : NULL;
-    if (rec) rec->noteChannelWorkDone();
+    if (rec) rec->noteMigrationRelease();
   }
   CkCallback cb = destroy_cb;
   destroy_cb = CkCallback(CkCallback::ignore);
@@ -1753,7 +1755,7 @@ void CkChannel::sendClosing(CkLocRec* hold_rec) {
   closing_sent = true;
   resolved_during_closing = false;
   closing_held = (hold_rec != NULL);
-  if (hold_rec) hold_rec->noteChannelWorkPosted();
+  if (hold_rec) hold_rec->noteMigrationHold(CkMigrationHoldKind::DeviceChannel);
   closing_t0 = CkWallTimer();
   auto* m = deviceChannelMsg<DeviceChannelClosing>(device_channel_closing_handler);
   m->token = sender_token;
@@ -1976,8 +1978,8 @@ void CkChannel::release() {
 }
 
 // Migration of the receiving element (from CkLocMgr::emigrate): the resolved
-// sender is told the channel is closing and the element is held by one unit
-// of channel work until the ack. Once per generation.
+// sender is told the channel is closing and the element is held by one
+// migration hold until the ack. Once per generation.
 void CkChannel::closingForMigration(CkLocRec* rec) {
   if (!is_owner || destroying) return;   // a teardown holds the element until it completes
   note(13, taken_seq, epoch, sender_pe, -1, (int)sender_known);
@@ -1990,9 +1992,21 @@ void CkChannel::closingForMigration(CkLocRec* rec) {
   if (!sender_known || sender_closed || closing_sent) return;
   sendClosing(rec);
   if (deviceChannelDebug())
-    CmiPrintf("[CHAN-CLOSE %d] channel %llx gen %llu: closing resolution %llu sent to pe %d token %llx; element %llu work now %d\n",
+    CmiPrintf("[CHAN-CLOSE %d] channel %llx gen %llu: closing resolution %llu sent to pe %d token %llx; element %llu holds now %d\n",
               CkMyPe(), (unsigned long long)channel_id, (unsigned long long)generation, (unsigned long long)epoch, sender_pe,
-              (unsigned long long)sender_token, (unsigned long long)rec->getID(), rec->outstandingChannelWork);
+              (unsigned long long)sender_token, (unsigned long long)rec->getID(), rec->migrationHolds);
+}
+
+// The move closingForMigration was for is not made now -- dropped at the safe
+// point, or put back to wait for the next one -- and the element stays. The
+// move waited for every closing's ack, so none is out; only the mark goes, or
+// each later resolve would be closed at once from event() and every put after
+// it would go staged.
+void CkChannel::migrationDropped() {
+  if (!is_owner) return;
+  CkAssert(!closing_held);
+  closing_gen = 0;
+  closing_rec = NULL;
 }
 
 void CkChannel::onCloseAck(int pe, uint64_t token, uint64_t last_seq, uint64_t last_bytes) {
@@ -2024,7 +2038,7 @@ void CkChannel::onCloseAck(int pe, uint64_t token, uint64_t last_seq, uint64_t l
   if (reclose && destroying) sendClosing(NULL);
   else if (reclose && rec) closingForMigration(rec);
   else sender_closed = true;
-  if (held && rec) rec->noteChannelWorkDone();
+  if (held && rec) rec->noteMigrationRelease();
   else if (held && deviceChannelDebug())
     CmiPrintf("[CHAN-CLOSE %d] channel %llx: ack but element %llu not found here\n", CkMyPe(),
               (unsigned long long)channel_id, (unsigned long long)owner_id);
@@ -2137,6 +2151,7 @@ void CkChannel::packForMigration() {
 CkDeviceStatus CkChannel::put(const void* src, size_t bytes, hapiStream_t stream,
                                     const CkCallback& src_done, uint64_t tag) {
   checkLive("put (CkPut)");
+  chanCheckSenderPe(my_token, channel_id, "put (CkPut)");
   deviceChannelProgress();
   deviceChannelLateInit();
   if (channel_id == 0) {
@@ -2153,7 +2168,7 @@ CkDeviceStatus CkChannel::put(const void* src, size_t bytes, hapiStream_t stream
   // The put holds the sending element in place from now until its source is
   // done, queued or not: the element does not migrate with a put of its
   // buffers in flight or waiting.
-  if (sender_rec) sender_rec->noteChannelWorkPosted();
+  if (sender_rec) sender_rec->noteMigrationHold(CkMigrationHoldKind::DeviceChannel);
   // The balancers' communication edge, recorded here while the sending element
   // is the running object: a put issued later from a credit or resolve handler
   // would be charged to whatever object runs then.
@@ -2196,8 +2211,10 @@ CkDeviceStatus CkChannel::put(const void* src, size_t bytes, hapiStream_t stream
 // From the owning element's pup on unpack: this channel arrived with it and is
 // reopened later (on the final buffer). In the table from now so that a
 // resolve or an announce reaching the element first is queued here, not
-// refused. A copy unpacked as an entry-method parameter must not call it (the
-// parameter is a temporary; a table entry for it would dangle).
+// refused. A copy unpacked as an entry-method parameter must not call it: its
+// registerOwner would replace the owner's own table entry, so events abort once
+// the parameter is destroyed, or, after `peer = param;`, wait unanswered in a
+// sender's copy.
 void CkChannel::arriving() {
   if (channel_id != 0 && !is_owner) registerOwner();
 }
@@ -2216,6 +2233,7 @@ void CkChannel::noteHolder() {
 
 void CkChannel::attach() {
   checkLive("attach");
+  chanCheckSenderPe(my_token, channel_id, "attach");
   if (channel_id == 0) CkAbort("CkChannel::attach: the channel was never constructed by its receiver\n");
   if (destroyed) {
     CkAbort("CkChannel::attach: channel %llx was destroyed by its owner\n", (unsigned long long)channel_id);
@@ -2226,7 +2244,7 @@ void CkChannel::attach() {
 }
 
 CkDeviceStatus CkPut(CkChannel& ch, const void* src, size_t bytes, const CkPutOpts& opts) {
-  return ch.put(src, bytes, opts.stream_, opts.done_, opts.tag_);
+  return ch.put(src, bytes, static_cast<hapiStream_t>(opts.stream_), opts.done_, opts.tag_);
 }
 
 void CkChannel::requestResolve() {
@@ -2254,7 +2272,7 @@ void CkChannel::requestResolve() {
     ev.sender_mgr = holder_mgr.idx;
     ev.sender_elem = holder_elem;
   }
-  control.send(CkDataMsg::buildNew((int)sizeof(ev), &ev));
+  control.send(CkDataMsg::buildNew((int)sizeof(ev), &ev), chanControlOpts(control));
 }
 
 // The view of an endpoint this copy no longer uses: released now if nothing of
@@ -2460,7 +2478,7 @@ void CkChannel::onSrcDone(uint64_t seq) {
   deviceChannelProgress();
   if (in_flight > 0) in_flight--;
   note(9, seq, epoch, -1, -1, in_flight);
-  if (sender_rec) sender_rec->noteChannelWorkDone();
+  if (sender_rec) sender_rec->noteMigrationRelease();
   if (in_flight == 0 && !stale_views.empty()) {
     for (const CkDeviceChannelEndpoint& v : stale_views) v.releaseView();
     stale_views.clear();
@@ -2546,7 +2564,7 @@ void CkChannel::startPull() {
   if (owner_known) {
     CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(owner_mgr);
     CkLocRec* rec = mgr ? mgr->localRecord(owner_id) : NULL;
-    if (rec) rec->noteChannelWorkPosted();
+    if (rec) rec->noteMigrationHold(CkMigrationHoldKind::DeviceChannel);
   }
   if (deviceChannelDebug())
     CmiPrintf("[CHAN-READ %d] channel %llx: put %llu (%zu bytes) from pe %d, %s\n", CkMyPe(),
@@ -2574,7 +2592,7 @@ void CkChannel::onPulled() {
   if (owner_known) {
     CkLocMgr* mgr = (CkLocMgr*)CkLocalBranch(owner_mgr);
     CkLocRec* rec = mgr ? mgr->localRecord(owner_id) : NULL;
-    if (rec) rec->noteChannelWorkDone();
+    if (rec) rec->noteMigrationRelease();
   }
   auto* d = deviceChannelMsg<DeviceChannelDone>(device_channel_done_handler);
   d->token = pull_ev.sender_token;
@@ -2633,7 +2651,7 @@ void CkChannel::issue(const void* src, size_t bytes, hapiStream_t stream,
   }
   if (pull_mode) {
     // The receiver reads: the source is opened once per buffer (registered
-    // for a reader on another host), the user's source-done waits for the
+    // for a reader that cannot map it), the user's source-done waits for the
     // receiver's DONE, and the announce goes when the producing stream is
     // complete. Several puts may be outstanding; the receiver queues them and
     // reads in order as its buffer frees.
@@ -2690,7 +2708,7 @@ void CkChannel::issue(const void* src, size_t bytes, hapiStream_t stream,
 // the receiving element -- an element message, which the location manager
 // forwards, so it is waiting at the new home when the element reopens and
 // reads it in put order (startPull). Nothing holds the sender; the sending
-// element is held by one unit of channel work until the receiver's DONE frees
+// element is held by one migration hold until the receiver's DONE frees
 // the staging buffer (device_channel_done_bridge), so it does not move with
 // one unread. Balance: the receiver's read takes the buffer as a direct put
 // would and its release credits, so this side debits one credit at the DONE
@@ -2731,10 +2749,7 @@ void CkChannel::issueStaged(const void* src, size_t bytes, hapiStream_t stream,
   if (bytes > 0) {
     hapiCheck(hapiMemcpyAsync(stage, src, bytes, hapiMemcpyDeviceToDevice, stream));
     sep = CkDeviceChannelEndpoint(stage, bytes);
-    sep.open();
-    // The new home is not known yet: a reader on another host needs the
-    // registration (on one host the reader maps the staging buffer).
-    if (CmiNumPhysicalNodes() > 1) sep.rdma_valid = sep.registration(&sep.rdma);
+    sep.open();   // not registered: a reader that cannot map it asks for the registration (chanRead)
   }
   // The application's source is free once the copy has read it.
   hapiAddCallback(stream, CkCallback(deviceChannelStagedCopiedFn, (void*)new DeviceChannelStagedCopied{src_done}));
@@ -2985,6 +3000,16 @@ void CkDeviceChannelsBeforeMigrate(CkLocRec* rec) {
   for (CkChannel* c : owned) c->closingForMigration(rec);
 }
 
+void CkDeviceChannelsMigrationDropped(CkLocRec* rec) {
+  if (!device_channel_batch_ready) return;
+  DeviceChannelTable& tab = *CkpvAccess(device_channel_owners);
+  if (tab.empty()) return;
+  const CmiUInt8 id = rec->getID();
+  const int mgr = rec->getLocMgr()->ckGetGroupID().idx;
+  for (auto& kv : tab)
+    if (kv.second->ownedBy(mgr, id)) kv.second->migrationDropped();
+}
+
 void CkDeviceChannelsPack(CkLocRec* rec) {
   if (!device_channel_batch_ready) return;
   DeviceChannelTable& tab = *CkpvAccess(device_channel_owners);
@@ -2997,4 +3022,4 @@ void CkDeviceChannelsPack(CkLocRec* rec) {
   for (CkChannel* c : owned) c->packForMigration();
 }
 
-#endif // (CMK_CUDA || CMK_HIP)
+#endif // CMK_GPU

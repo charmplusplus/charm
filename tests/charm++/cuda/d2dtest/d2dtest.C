@@ -8,13 +8,16 @@
 // What it covers, and why each piece is worth a check:
 //
 //   1. All three transfer modes, and that the ones the topology makes
-//      reachable were actually taken. findTransferModeDevice() picks MEMCPY
+//      reachable were counted. findTransferModeDevice() picks MEMCPY
 //      (same process), IPC (same physical node, different process) or RDMA
 //      (different physical nodes); each of those is a completely separate code
 //      path in CkRdmaDeviceIssueRgets/CkRdmaDeviceOnSender. Senders tally the
-//      mode they used and Main asserts the tally against CmiNumNodes() and
-//      CmiNumPhysicalNodes() -- so a run that quietly degraded to a single
-//      path (the classic way this breaks) fails instead of passing.
+//      mode the layout gives each send (not a measured one, see Ring::send)
+//      and Main asserts the tally against CmiNumNodes() and
+//      CmiNumPhysicalNodes() -- so a run whose layout quietly maps every send
+//      to a single path (the classic way this breaks) fails instead of
+//      passing. A send that takes a different path from the one its layout
+//      gives is not caught by the tally.
 //
 //   2. Payload correctness against the *sender's* pattern. Every buffer is
 //      filled with a value derived from the sender's index, the iteration and
@@ -43,8 +46,25 @@
 //   6. Chare arrays, groups and nodegroups, which reach the device path
 //      through different proxy machinery.
 //
+//   7. A dynamically inserted chare array, whose elements are put on chosen
+//      PEs. A sender's first message to such an element is sent before the
+//      sending PE has a location for it, and the home PE of the index (a hash)
+//      is not where the element lives: the sender must not prepare the buffers
+//      for the home's process.
+//
+//   8. The posted buffer (-p, run instead of 1-7). Each group branch sends one
+//      buffer to the next PE. -p equal: the post entry method sets only the
+//      pointer, to a buffer D2D_GUARD doubles longer whose whole length is
+//      filled first; the regular entry method must receive that pointer and
+//      the sender's length, the source's values must arrive and the tail must
+//      keep its fill. -p larger, -p smaller: the post entry method also writes
+//      a length D2D_GUARD doubles larger, or one double smaller, which must
+//      abort with "the post entry method changed the length parameter"
+//      (Makefile).
+//
 // Flags:  -s <doubles per buffer, default 1024>   -i <iterations, default 20>
 //         -e <ring elements, default 2*PEs>       -v (verbose)
+//         -p equal|larger|smaller (check 8 only)
 //
 // Run (reconverse, two Frontier nodes, to reach the RDMA path):
 //   srun -N2 -n2 -c56 --gpus-per-node=8 ./d2dtest +pe 4
@@ -56,6 +76,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <unistd.h>
+#include <cstring>
+#include <vector>
 
 // CkDeviceBufferPost names its stream field differently in the two runtimes:
 // the reconverse half of ckrdmadevice.h carries hapi_stream, the classic half
@@ -70,15 +92,21 @@ extern hapiError_t invokeFillKernel(double* d, int n, double base, int period,
                                     hapiStream_t stream);
 
 #define D2D_PERIOD 7
+#define D2D_GUARD 64    // doubles past the source's length (-p larger)
+#define D2D_FILL (-1.0) // their fill
 
 /* readonly */ CProxy_Main mainProxy;
 /* readonly */ CProxy_Ring ringProxy;
+/* readonly */ CProxy_Ring insertedProxy;
 /* readonly */ CProxy_RingGroup groupProxy;
 /* readonly */ CProxy_RingNodeGroup nodegroupProxy;
 /* readonly */ int blockSize;
 /* readonly */ int nIters;
 /* readonly */ int nElems;
 /* readonly */ int verbose;
+/* readonly */ int postMode;  // 0, or (-p) POST_EQUAL, POST_LARGER or POST_SMALLER
+
+enum { POST_EQUAL = 1, POST_LARGER = 2, POST_SMALLER = 3 };
 
 // Tally slots, summed across every sender/receiver in the run.
 enum {
@@ -89,8 +117,14 @@ enum {
   T_IPC,          // sends that took the same-physical-node path
   T_RDMA,         // sends that took the inter-node path
   T_REPORTERS,
+  T_UNKNOWN,      // sends to an element the sending PE had no location for
   T_WIDTH
 };
+
+// Where element e of the dynamically inserted ring is put: the ring order
+// reversed over the PEs, so that neighbours are on different PEs and the
+// placement has nothing to do with the hash of the index.
+static inline int insertedPe(int e) { return CkNumPes() - 1 - (e % CkNumPes()); }
 
 // Distinct, exactly representable value for (id, iter, buf, j).
 static inline double d2dBase(int id, int iter, int buf) {
@@ -169,25 +203,46 @@ struct Endpoint {
 // ---------------------------------------------------------------------------
 class Ring : public CBase_Ring {
   Endpoint* ep;
+  bool inserted;   // an element of insertedProxy, created by insert() on a chosen PE
 
 public:
-  Ring() : ep(new Endpoint()) {}
+  Ring() : ep(new Endpoint()), inserted(false) {}
+  Ring(int inserted_) : ep(new Endpoint()), inserted(inserted_ != 0) {}
   ~Ring() { delete ep; }
 
   void send(int iter) {
     ep->fill(thisIndex, iter, 2);
     const int dst = (thisIndex + 1) % nElems;
-    // Ask the location manager where the neighbour actually is, rather than
-    // assuming the default mapping; the mode tally has to describe the path
-    // the message really takes. Nothing here migrates, so the cached location
-    // and the home PE agree; fall back to the home PE before the cache is
-    // populated.
-    CkLocMgr* locMgr = ringProxy.ckLocMgr();
+    // Ask the location manager where the neighbour is, rather than assuming
+    // the default mapping. In the static ring nothing migrates, so the cached
+    // location and the home PE agree; fall back to the home PE before the
+    // cache is populated.
+    //
+    // A send to a neighbour this PE has no location for (the first one, in
+    // either ring, when the neighbour is in another process) registers the
+    // buffers for a receiver in any process (CK_DEVICE_DEST_UNKNOWN) and asks
+    // the home, so later sends know the PE. In the inserted ring the home PE
+    // of an element is a hash of its index, not where it lives.
+    //
+    // The mode tally is worked out from the layout (findTransferModeDevice
+    // for the PE pair; in the inserted ring, the PE the neighbour was inserted
+    // on), not measured. A send without a location is counted that way too,
+    // although it registers its buffers for the network path: to a receiver
+    // on the same physical node it is counted as IPC.
+    CkLocMgr* locMgr = thisProxy.ckLocMgr();
     const CkArrayIndex1D dstIdx(dst);
     int dstPe = locMgr->whichPe(dstIdx);
-    if (dstPe < 0) dstPe = locMgr->homePe(dstIdx);
+    if (dstPe < 0) {
+      ep->tally[T_UNKNOWN]++;
+      CkEnforce(ep->tally[T_UNKNOWN] <= 1);
+    }
+    if (inserted) {
+      dstPe = insertedPe(dst);
+    } else if (dstPe < 0) {
+      dstPe = locMgr->homePe(dstIdx);
+    }
     ep->countMode(dstPe);
-    ringProxy[dst].recv(thisIndex, iter, blockSize,
+    thisProxy[dst].recv(thisIndex, iter, blockSize,
         CkDeviceBuffer(ep->d_send[0],
           CkCallback(CkIndex_Ring::reuse(), thisProxy[thisIndex]), ep->stream),
         CkDeviceBuffer(ep->d_send[1],
@@ -228,10 +283,56 @@ public:
 // ---------------------------------------------------------------------------
 class RingGroup : public CBase_RingGroup {
   Endpoint* ep;
+  double* d_sized = nullptr;  // -p: blockSize + D2D_GUARD doubles
 
 public:
-  RingGroup() : ep(new Endpoint()) {}
-  ~RingGroup() { delete ep; }
+  RingGroup() : ep(new Endpoint()) {
+    if (postMode == 0) return;
+    // before any message: the receive buffer, its whole length filled
+    const int n = blockSize + D2D_GUARD;
+    hapiCheck(hapiMalloc((void**)&d_sized, sizeof(double) * n));
+    hapiCheck(invokeFillKernel(d_sized, n, D2D_FILL, 1, ep->stream));
+    hapiCheck(hapiStreamSynchronize(ep->stream));
+  }
+  ~RingGroup() {
+    if (d_sized) hapiCheck(hapiFree(d_sized));
+    delete ep;
+  }
+
+  // Check 8: one buffer to the next PE, into d_sized.
+  void sendSized() {
+    ep->fill(CkMyPe(), 0, 1);  // synchronizes the stream
+    const int dst = (CkMyPe() + 1) % CkNumPes();
+    groupProxy[dst].recvSized(CkMyPe(), blockSize, CkDeviceBuffer(ep->d_send[0], ep->stream));
+  }
+
+  void recvSized(int& srcPe, int& size, double*& a, CkDeviceBufferPost* post) {
+    a = d_sized;
+    // not allowed: CkPostCheckSize aborts
+    if (postMode == POST_LARGER) size = blockSize + D2D_GUARD;
+    else if (postMode == POST_SMALLER) size = blockSize - 1;
+    D2D_POST_STREAM(post[0]) = ep->stream;
+  }
+
+  void recvSized(int srcPe, int size, double* a) {
+    if (postMode != POST_EQUAL) CkAbort("d2dtest: a post that wrote its length reached the regular entry method");
+    if (a != d_sized)
+      CkAbort("d2dtest -p equal: the regular entry method got %p, the posted buffer is %p", (void*)a, (void*)d_sized);
+    if (size != blockSize)
+      CkAbort("d2dtest: the regular entry method got size %d, the sender sent %d", size, blockSize);
+    const int n = blockSize + D2D_GUARD;
+    std::vector<double> h(n);
+    hapiCheck(hapiMemcpyAsync(h.data(), d_sized, sizeof(double) * n, hapiMemcpyDeviceToHost, ep->stream));
+    hapiCheck(hapiStreamSynchronize(ep->stream));
+    const double base = d2dBase(srcPe, 0, 0);
+    for (int j = 0; j < n; j++) {
+      const double expect = j < blockSize ? base + (double)(j % D2D_PERIOD) : D2D_FILL;
+      if (h[j] != expect)
+        CkAbort("d2dtest -p equal: PE %d from %d: index %d is %.1f, expected %.1f%s", CkMyPe(), srcPe, j,
+                h[j], expect, j < blockSize ? "" : " (past the source's length)");
+    }
+    contribute(CkCallback(CkReductionTarget(Main, sizeDone), mainProxy));
+  }
 
   void send(int iter) {
     ep->fill(CkMyPe(), iter, 1);
@@ -251,6 +352,17 @@ public:
   void recv(int srcPe, int iter, int size, double* a) {
     CkEnforce(size == blockSize);
     ep->verify(srcPe, iter, 0);
+  }
+
+  // recvThr is compiled only; no run calls it.
+  void recvThr(int& srcPe, int& iter, int& size, double*& a,
+               CkDeviceBufferPost* post) {
+    a = ep->d_recv[0];
+    D2D_POST_STREAM(post[0]) = ep->stream;
+  }
+
+  void recvThr(int srcPe, int iter, int size, double* a) {
+    CkAbort("d2dtest: RingGroup::recvThr is not called");
   }
 
   void reuse() { ep->tally[T_CALLBACK]++; }
@@ -320,12 +432,19 @@ public:
     nIters = 20;
     nElems = 0;
     verbose = 0;
+    postMode = 0;
     phase = 0;
     waiting = NULL;
 
     int c;
-    while ((c = getopt(m->argc, m->argv, "s:i:e:v")) != -1) {
+    while ((c = getopt(m->argc, m->argv, "s:i:e:vp:")) != -1) {
       switch (c) {
+        case 'p':
+          if (!strcmp(optarg, "equal")) postMode = POST_EQUAL;
+          else if (!strcmp(optarg, "larger")) postMode = POST_LARGER;
+          else if (!strcmp(optarg, "smaller")) postMode = POST_SMALLER;
+          else CkAbort("d2dtest: -p takes equal, larger or smaller");
+          break;
         case 's': blockSize = atoi(optarg); break;
         case 'i': nIters = atoi(optarg); break;
         case 'e': nElems = atoi(optarg); break;
@@ -348,9 +467,12 @@ public:
              CkNumPes(), CkNumNodes(), CmiNumPhysicalNodes(),
              nElems, blockSize, nIters);
 
-    ringProxy = CProxy_Ring::ckNew(nElems);
+    ringProxy = CProxy_Ring::ckNew(CkArrayOptions(nElems));
     groupProxy = CProxy_RingGroup::ckNew();
     nodegroupProxy = CProxy_RingNodeGroup::ckNew();
+    insertedProxy = CProxy_Ring::ckNew();
+    for (int e = 0; e < nElems; e++) insertedProxy[e].insert(1, insertedPe(e));
+    insertedProxy.doneInserting();
 
     thisProxy.run();
   }
@@ -384,8 +506,11 @@ public:
 
     const int modes = total[T_MEMCPY] + total[T_IPC] + total[T_RDMA];
     CkEnforce(modes == msgs);
+    // Only a sender's first message can lack the destination's location.
+    CkEnforce(total[T_UNKNOWN] <= nsenders);
 
-    // The modes actually taken have to match what the job layout allows.
+    // The tallied modes (counted by layout, see Ring::send) have to match
+    // what the job layout allows.
     if (CkNumNodes() == 1) {
       CkEnforce(total[T_IPC] == 0);
       CkEnforce(total[T_RDMA] == 0);
@@ -405,8 +530,19 @@ public:
              what, msgs, msgs * nbufs, total[T_MEMCPY], total[T_IPC], total[T_RDMA]);
   }
 
+  // Check 8: every branch's buffer arrived (-p equal)
+  void sizeDone() {
+    CkPrintf("d2dtest PASS: -p equal, %d PEs, %d processes: %d doubles into %d-double buffers\n",
+             CkNumPes(), CkNumNodes(), blockSize, blockSize + D2D_GUARD);
+    CkExit();
+  }
+
   void run() {
     startTime = CkWallTimer();
+    if (postMode != 0) {
+      groupProxy.sendSized();
+      return;
+    }
 
     // ---- 1. chare array, two device buffers per message ----
     for (int it = 0; it < nIters; it++) {
@@ -418,6 +554,8 @@ public:
     awaitTally();
     checkPhase("array", nElems, 2);
     const int arrayValues = total[T_VALUES];
+    CkPrintf("[d2dtest] array     %d sends had no location for the destination\n",
+             total[T_UNKNOWN]);
 
     // ---- 2. group ----
     for (int it = 0; it < nIters; it++) {
@@ -446,10 +584,25 @@ public:
       CkPrintf("[d2dtest] nodegroup skipped: single process\n");
     }
 
+    // ---- 4. dynamically inserted chare array ----
+    // The elements were inserted on chosen PEs, so a sender's first message to
+    // its neighbour is sent without a location for it (see Ring::send).
+    for (int it = 0; it < nIters; it++) {
+      for (int e = 0; e < nElems; e++) insertedProxy[e].send(it);
+      CkWaitQD();
+    }
+    startTally();
+    insertedProxy.collect();
+    awaitTally();
+    checkPhase("inserted", nElems, 2);
+    const int insertedValues = total[T_VALUES];
+    CkPrintf("[d2dtest] inserted  %d sends had no location for the destination\n",
+             total[T_UNKNOWN]);
+
     CkPrintf("d2dtest PASS: %d PEs, %d processes, %d physical nodes, "
              "%lld doubles verified, %.3f s\n",
              CkNumPes(), CkNumNodes(), CmiNumPhysicalNodes(),
-             (long long)arrayValues + groupValues + nodeValues,
+             (long long)arrayValues + groupValues + nodeValues + insertedValues,
              CkWallTimer() - startTime);
     CkExit();
   }

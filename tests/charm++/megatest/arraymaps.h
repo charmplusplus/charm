@@ -6,6 +6,15 @@
 
 #include "arraymaps.decl.h"
 
+// An array listener that does nothing; the decoy array is created with it
+class arraymaps_listener : public CkArrayListener
+{
+public:
+  arraymaps_listener() : CkArrayListener(0) {}
+  arraymaps_listener(CkMigrateMessage* m) : CkArrayListener(m) {}
+  PUPable_decl(arraymaps_listener);
+};
+
 // Flat (row-major) index of an element, for the 1D to 6D shapes used here.
 int arraymaps_flat(int caseId, int i);
 int arraymaps_flat(int caseId, const CkIndex2D& i);

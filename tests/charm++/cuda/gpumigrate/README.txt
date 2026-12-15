@@ -66,15 +66,17 @@ The device payload travels on the ordinary device zerocopy path, so which
 transport carries it is decided by findTransferModeDevice, not by this test:
 
   same process                  device-to-device copy   `+pe 2`
-  same physical node, 2+ procs  CUDA IPC                two processes on one host
+  same physical node, 2+ procs  device IPC (+gpushm)    two processes on one host
   different physical nodes      device RDMA             a 2-node job
 
 `make test` covers only the first. The other two need a job layout a bare make
 cannot arrange, and are what a reviewer with a multi-GPU machine or a two-node
-allocation should run:
+allocation should run. Without +gpushm, two processes on one host use device
+RDMA, not IPC.
 
-  # same node, two processes, one GPU each
-  ./gpumigrate 16 5 +p2 ++ppn 1
+  # same node, two processes, one GPU each (lcrun is in <build>/_deps/lci-src;
+  # on a cluster, the site launcher with both processes on one node)
+  lcrun -n 2 ./gpumigrate 16 5 +pe 2 +balancer RotateLB +gpushm
 
   # two nodes
-  <launcher> -n 2 -N 1 ./gpumigrate 16 5
+  <launcher> -n 2 -N 1 ./gpumigrate 16 5 +pe 2 +balancer RotateLB

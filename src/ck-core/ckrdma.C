@@ -9,6 +9,7 @@
 #include "spanningTree.h"
 #include <algorithm>
 #include <climits>
+#include <iterator>
 #include "ckarray.h"
 #include "cklocation.h"
 
@@ -22,8 +23,8 @@ static int zcpy_pup_complete_handler_idx;
 // Integer used to store the ncpy ack handler idx
 static int ncpy_handler_idx;
 
-CkpvExtern(ReqTagPostMap, ncpyPostedReqMap);
-CkpvExtern(ReqTagBufferMap, ncpyPostedBufferMap);
+CkpvExtern(ObjTagPostMap, ncpyPostedReqMap);
+CkpvExtern(ObjTagBufferMap, ncpyPostedBufferMap);
 CkpvExtern(int, ncpyPostNextTag);
 CpvExtern(std::vector<NcpyOperationInfo *>, newZCPupGets);
 CksvExtern(ObjNumRdmaOpsMap, pendingZCOps);
@@ -33,6 +34,13 @@ CksvExtern(ReqTagPostMap, ncpyPostedReqNodeMap);
 CksvExtern(ReqTagBufferMap, ncpyPostedBufferNodeMap);
 CksvExtern(CmiNodeLock, _nodeZCPostReqLock);
 CksvExtern(CmiNodeLock, _nodeZCBufferReqLock);
+
+// Post rules (end of this file)
+static Chare *postCallerObject(const char *call, int tag);
+static const char *postDescribe(const Chare *obj, char *b, size_t n, const envelope *env = nullptr);
+static void postMessageWaits(NcpyEmInfo *info);
+static void postTransferStarts(NcpyEmInfo *info);
+static void enqueuePostCompletion(int destPe, void *env);
 
 /*********************************** Zerocopy Direct API **********************************/
 
@@ -295,7 +303,7 @@ void handleDirectApiCompletion(NcpyOperationInfo *info) {
 // Ack handler function which invokes the callback
 void CkRdmaDirectAckHandler(void *ack) {
 
-#if (CMK_CUDA || CMK_HIP) && CMK_GPU_COMM
+#if CMK_GPU && CMK_GPU_COMM
   /* Inter-node device (D2D) transfers ride this same ack path, but their
    * completion bookkeeping is entirely different -- see ckrdmadevice.C. They
    * are recognised by the deviceRdmaOpInfo the device path attaches to the
@@ -439,6 +447,23 @@ inline void deregisterSrcBuffer(NcpyOperationInfo *ncpyOpInfo) {
   ncpyOpInfo->isSrcRegistered = 0;
 }
 
+// The bytes after each operation's NcpyOperationInfo in an NcpyEmInfo of an RDMA
+// transfer (the extraSize of preprocessRdmaCaseForRgets)
+static int ncpyEmExtraSize() {
+  const int layerInfoSize = CMK_COMMON_NOCOPY_DIRECT_BYTES + CMK_NOCOPY_DIRECT_BYTES;
+  return getNcpyOpInfoTotalSize(layerInfoSize, sizeof(CkCallback), layerInfoSize, 0) - sizeof(NcpyOperationInfo);
+}
+
+// The last operation of a post message is done: the message is retyped and
+// enqueued a second time, for its regular entry method.
+static void postMessageCompletes(NcpyEmInfo *ncpyEmInfo, int destPe) {
+  envelope *env = (envelope *)ncpyEmInfo->msg;
+  CMI_ZC_MSGTYPE(env) = CMK_REG_NO_ZC_MSG;
+  CmiFree(ncpyEmInfo);
+  QdCreate(1);  // the message is handled a second time
+  enqueuePostCompletion(destPe, env);
+}
+
 // Method called on completion of an Zcpy EM API (Send or Recv, P2P or BCAST)
 void CkRdmaEMAckHandler(int destPe, void *ack) {
 
@@ -448,20 +473,12 @@ void CkRdmaEMAckHandler(int destPe, void *ack) {
 
   char *ref = (char *)(emBuffInfo);
 
-  int layerInfoSize = CMK_COMMON_NOCOPY_DIRECT_BYTES + CMK_NOCOPY_DIRECT_BYTES;
-  int ncpyObjSize = getNcpyOpInfoTotalSize(
-                    layerInfoSize,
-                    sizeof(CkCallback),
-                    layerInfoSize,
-                    0);
-
-
-  NcpyEmInfo *ncpyEmInfo = (NcpyEmInfo *)(ref - (emBuffInfo->index) * (sizeof(NcpyEmBufferInfo) + ncpyObjSize - sizeof(NcpyOperationInfo)) - sizeof(NcpyEmInfo));
-  ncpyEmInfo->counter++; // Operation completed, update counter
+  NcpyEmInfo *ncpyEmInfo = (NcpyEmInfo *)(ref - (emBuffInfo->index) * (sizeof(NcpyEmBufferInfo) + ncpyEmExtraSize()) - sizeof(NcpyEmInfo));
+  const int numOps = ncpyEmInfo->numOps;
 
 #if CMK_REG_REQUIRED
   CmiSpanningTreeInfo *t = NULL;
-  if(ncpyEmInfo->mode == ncpyEmApiMode::BCAST_SEND || ncpyEmInfo->mode == ncpyEmApiMode::BCAST_RECV)
+  if(ncpyEmInfo->mode == ncpyEmApiMode::BCAST_SEND)
     t = getSpanningTreeInfo(getRootNode((envelope *)ncpyEmInfo->msg));
 
   NcpyOperationInfo *ncpyOpInfo = &(emBuffInfo->ncpyOpInfo);
@@ -471,31 +488,27 @@ void CkRdmaEMAckHandler(int destPe, void *ack) {
   // this message, in a handle the user never sees, so it is released
   // whatever the posted deregMode says.
   if(ncpyEmInfo->mode == ncpyEmApiMode::P2P_SEND || ncpyEmInfo->mode == ncpyEmApiMode::P2P_RECV ||
-     ((ncpyEmInfo->mode == ncpyEmApiMode::BCAST_SEND || ncpyEmInfo->mode == ncpyEmApiMode::BCAST_RECV) &&
-      t->child_count == 0)) {
+     (ncpyEmInfo->mode == ncpyEmApiMode::BCAST_SEND && t->child_count == 0)) {
     deregisterDestBuffer(ncpyOpInfo);
   }
 #endif
 
-  if(ncpyEmInfo->counter == ncpyEmInfo->numOps) {
+  // Two completions of one message can run at once, even with one device and
+  // default flags: a registered source's get completes in the progress call of
+  // the PE that polls, a CK_BUFFER_UNREG source's as an EM_ACK message on the
+  // destination PE. The count is atomic, and only the completion that brings it
+  // to numOps touches ncpyEmInfo after it.
+  if((ncpyEmInfo->counter.fetch_add(1, std::memory_order_acq_rel) + 1) == numOps) {
     // All operations have been completed
 
     switch(ncpyEmInfo->mode) {
       case ncpyEmApiMode::P2P_SEND    : enqueueNcpyMessage(destPe, ncpyEmInfo->msg);
                                         break;
 
-      case ncpyEmApiMode::P2P_RECV    : // Since P2P_RECV messages are enqueued twice (first with Post EM
-                                        // and the next time with Regular EM), hence QdCounter should be added
-                                        QdCreate(1);
-                                        CMI_ZC_MSGTYPE(ncpyEmInfo->msg) = CMK_REG_NO_ZC_MSG;
-                                        enqueueNcpyMessage(destPe, ncpyEmInfo->msg);
-                                        CmiFree(ncpyEmInfo);
+      case ncpyEmApiMode::P2P_RECV    : postMessageCompletes(ncpyEmInfo, destPe);
                                         break;
 
       case ncpyEmApiMode::BCAST_SEND  : processBcastSendEmApiCompletion(ncpyEmInfo, destPe);
-                                        break;
-
-      case ncpyEmApiMode::BCAST_RECV  : processBcastRecvEmApiCompletion(ncpyEmInfo, destPe);
                                         break;
 
       default                         : CmiAbort("Invalid operation mode");
@@ -519,12 +532,6 @@ void performEmApiMemcpy(CkNcpyBuffer &source, CkNcpyBuffer &dest, ncpyEmApiMode 
 
     // Invoke source callback
     source.cb.send(sizeof(CkNcpyBuffer), &source);
-
-  } // send a message to the parent to indicate completion
-  else if (emMode == ncpyEmApiMode::BCAST_SEND || emMode == ncpyEmApiMode::BCAST_RECV) {
-    // De-register the posted buffer if its handle registered it (any deregMode)
-    if(emMode == ncpyEmApiMode::BCAST_RECV && dest.isRegistered)
-      deregisterBuffer(dest);
   }
 }
 
@@ -543,19 +550,13 @@ void performEmApiCmaTransfer(CkNcpyBuffer &source, CkNcpyBuffer &dest, CmiSpanni
       source.cb.send(sizeof(CkNcpyBuffer), &source);
     }
   }
-  else if (emMode == ncpyEmApiMode::BCAST_SEND || emMode == ncpyEmApiMode::BCAST_RECV) {
-    if(t->child_count != 0) {
-      if(dest.regMode == CK_BUFFER_UNREG) {
-        // register it because it is required for RGET performed by child nodes
-        CmiSetRdmaBufferInfo(dest.layerInfo + CmiGetRdmaCommonInfoSize(), dest.ptr, dest.cnt, dest.regMode);
-        dest.isRegistered = true;
-      }
-      // Buffers on intermediate nodes are left registered to have their child nodes rget from them
-    } else {
-      // De-register the posted buffer on child nodes if its handle registered it
-      if(emMode == ncpyEmApiMode::BCAST_RECV && dest.isRegistered)
-        deregisterBuffer(dest);
+  else if (emMode == ncpyEmApiMode::BCAST_SEND) {
+    if(t->child_count != 0 && dest.regMode == CK_BUFFER_UNREG) {
+      // register it because it is required for RGET performed by child nodes
+      CmiSetRdmaBufferInfo(dest.layerInfo + CmiGetRdmaCommonInfoSize(), dest.ptr, dest.cnt, dest.regMode);
+      dest.isRegistered = true;
     }
+    // Buffers on intermediate nodes are left registered to have their child nodes rget from them
   }
 }
 #endif
@@ -608,7 +609,7 @@ void performEmApiRget(CkNcpyBuffer &source, CkNcpyBuffer &dest, int opIndex, Ncp
                 );
 
   // set opMode
-  if(emMode == ncpyEmApiMode::BCAST_SEND || emMode == ncpyEmApiMode::BCAST_RECV)
+  if(emMode == ncpyEmApiMode::BCAST_SEND)
     ncpyOpInfo->opMode = CMK_BCAST_EM_API;  // mode for bcast
   else if(emMode == ncpyEmApiMode::P2P_SEND || emMode == ncpyEmApiMode::P2P_RECV)
     ncpyOpInfo->opMode = CMK_EM_API;  // mode for p2p
@@ -666,8 +667,7 @@ void setNcpyEmInfo(NcpyEmInfo *ncpyEmInfo, envelope *env, int &numops, void *for
     ncpyEmInfo->pe = CkMyPe();
     ncpyEmInfo->mode = emMode; // P2P or BCAST
 
-    ncpyEmInfo->tagArray = nullptr;
-    ncpyEmInfo->peerAckInfo = nullptr;
+    ncpyEmInfo->recvObj = nullptr;
 }
 
 /* Zerocopy Entry Method API Functions */
@@ -807,7 +807,7 @@ envelope* CkRdmaIssueRgets(envelope *env, ncpyEmApiMode emMode, void *forwardMsg
 
   CkNcpyMode ncpyMode = findTransferMode(env->getSrcPe(), CkMyPe());
   if(_topoTree == NULL) CkAbort("CkRdmaIssueRgets:: topo tree has not been calculated \n");
-  if(emMode == ncpyEmApiMode::BCAST_SEND || emMode == ncpyEmApiMode::BCAST_RECV)
+  if(emMode == ncpyEmApiMode::BCAST_SEND)
     t = getSpanningTreeInfo(rootNode);
 
   layerInfoSize = CMK_COMMON_NOCOPY_DIRECT_BYTES + CMK_NOCOPY_DIRECT_BYTES;
@@ -926,134 +926,106 @@ envelope* CkRdmaIssueRgets(envelope *env, ncpyEmApiMode emMode, void *forwardMsg
 
 
 /******************************* Zerocopy P2P EM RECV API Functions ***********************/
-/*
- * Extract ncpy buffer information from the metadata message
- * and issue ncpy calls (either memcpy or cma read or rdma get). Main method called on
- * the destination to perform zerocopy operations as a part of the Zerocopy Entry Method
- * API
- */
-void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, int arrayIndex, CkNcpyBufferPost *postStructs){
+// The entry method ep as Chare::entry, without its parameters
+static const char *postEntryName(int ep, char *b, size_t n) {
+  const char *name = _entryTable[ep]->name, *paren = strchr(name, '(');
+  snprintf(b, n, "%s::%.*s", _chareTable[_entryTable[ep]->chareIdx]->name,
+           paren != nullptr ? (int)(paren - name) : (int)strlen(name), name);
+  return b;
+}
 
-  int numops, rootNode;
-  int refSize = 0;
-  NcpyEmInfo *ncpyEmInfo = postStructs[0].ncpyEmInfo;
-  int layerInfoSize, ncpyObjSize, extraSize;
+// A late post (CkPostBuffer) may post a larger buffer. In the inline and device
+// forms the posted size is computed from the same length as the sender's, so it
+// differs only if the post entry method wrote the length parameter.
+void CkPostCheckSize(envelope *env, int op, bool device, bool late, int tag, size_t posted, size_t source) {
+  if((late ? posted >= source : posted == source) && source <= INT_MAX) return;
+  char name[256], t[32] = "";
+  if(late) snprintf(t, sizeof(t), " (tag %d)", tag);
+  postEntryName(env->getEpIdx(), name, sizeof(name));
+  // posted sizes pass through int (CkPostBuffer, the generated buffSizes)
+  if(source > INT_MAX)
+    CkAbort("Zero-copy %s to %s: the source of operation %d%s is %zu bytes; posts of 2 GiB or more are not "
+            "supported\n", device ? "device post" : "post", name, op, t, source);
+  if(!late)
+    CkAbort("Zero-copy %s: the post entry method changed the length parameter of %s, operation %d: posted %zu "
+            "bytes, sent %zu; set only the pointer; %s\n", device ? "device post" : "post", name, op, posted,
+            source, device ? "a device post cannot post a larger buffer"
+                           : "to post a larger buffer use CkPostBuffer with an explicit size");
+  CkAbort("Zero-copy %s to %s: the buffer posted for operation %d%s is %zu bytes and the source is %zu "
+          "bytes; the posted size must be at least the source size\n",
+          device ? "device post" : "post", name, op, t, posted, source);
+}
 
-  ncpyEmApiMode emMode = (CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_RECV_MSG) ? ncpyEmApiMode::BCAST_RECV : ncpyEmApiMode::P2P_RECV;
+namespace {
+// The operation descriptors of a post message, read in order: the header and
+// the transfer mode are read once per walk.
+struct PostWalk {
+  envelope *env;
+  char *buf;
+  PUP::fromMem up;
+  CkNcpyMode mode;
+  int rootNode;
+  const int extraSize = ncpyEmExtraSize();  // read by RDMA gets only
 
-  CkNcpyMode ncpyMode = findTransferMode(getSrcPe(env), CkMyPe());
-  CmiSpanningTreeInfo *t = NULL;
-
-  layerInfoSize = CMK_COMMON_NOCOPY_DIRECT_BYTES + CMK_NOCOPY_DIRECT_BYTES;
-
-  PUP::toMem p((void *)(((CkMarshallMsg *)EnvToUsr(env))->msgBuf));
-  PUP::fromMem up((void *)((CkMarshallMsg *)EnvToUsr(env))->msgBuf);
-  up|numops;
-  up|rootNode;
-  p|numops;
-  p|rootNode;
-
-  if(emMode == ncpyEmApiMode::BCAST_SEND || emMode == ncpyEmApiMode::BCAST_RECV) {
-    if(_topoTree == NULL) CkAbort("CkRdmaIssueRgets:: topo tree has not been calculated \n");
-    t = getSpanningTreeInfo(rootNode);
+  explicit PostWalk(envelope *e)
+      : env(e), buf(((CkMarshallMsg *)EnvToUsr(e))->msgBuf), up(buf) {
+    int numops;
+    up|numops;
+    up|rootNode;
+    mode = findTransferMode(getSrcPe(env), CkMyPe());
   }
+};
+}
 
-  if(ncpyMode == CkNcpyMode::RDMA) {
-    preprocessRdmaCaseForRgets(layerInfoSize, ncpyObjSize, extraSize, refSize, numops);
-  }
-
-  // source buffer
+// Transfers operation post.index, whose descriptor w reads next, into
+// destBuffer, and points the descriptor at destBuffer for the regular entry
+// method. The operation that completes the message frees post.ncpyEmInfo: the
+// caller must not touch it afterwards.
+static void postTransferOp(PostWalk &w, const CkNcpyBufferPost &post, void *destBuffer, int destSize) {
+  NcpyEmInfo *ncpyEmInfo = post.ncpyEmInfo;
+  const int i = post.index;
+  const size_t at = w.up.size();
   CkNcpyBuffer source;
+  w.up|source;
 
-  bool sendBackToSourceForDereg = false;
+  // post.tag is set only by CkMatchBuffer (a late post)
+  CkPostCheckSize(w.env, i, false, post.postAsync, (int)post.tag, (size_t)destSize, source.cnt);
 
-  for(int i=0; i<numops; i++){
-    up|source;
+  // The transfer, and the registration of the posted buffer, cover the
+  // source's bytes; the rest of a larger posted buffer is left as it is.
+  CkNcpyBuffer dest((const void *)destBuffer, source.cnt, post.regMode, post.deregMode);
+  performEmApiNcpyTransfer(source, dest, i, NULL, ncpyEmInfo, w.extraSize, w.mode, w.rootNode, ncpyEmApiMode::P2P_RECV);
 
-    if((size_t)arrSizes[i] > source.cnt)
-      CkAbort("CkPostBuffer: posted buffer of %zu bytes is larger than the %zu-byte source (operation %d); the posted size must be <= the source size",
-              (size_t)arrSizes[i], source.cnt, i);
+  // The regular entry method reads the posted buffer from the message. Only
+  // ptr changes, so the descriptor is rewritten in place at the same width.
+  source.ptr = destBuffer;
+  PUP::toMem p(w.buf + at);
+  p|source;
 
-#if CMK_USE_CMA && CMK_REG_REQUIRED
-    if(!sendBackToSourceForDereg && ncpyMode == CkNcpyMode::CMA && source.refAckInfo != NULL)
-      sendBackToSourceForDereg = true;
-#endif
-
-    // destination buffer
-    CkNcpyBuffer dest((const void *)arrPtrs[i], arrSizes[i], postStructs[i].regMode, postStructs[i].deregMode);
-
-    performEmApiNcpyTransfer(source, dest, i, t, ncpyEmInfo, extraSize, ncpyMode, rootNode, emMode);
-
-    //Update the CkRdmaWrapper pointer of the new message
-    source.ptr = arrPtrs[i];
-
-    source.isRegistered = dest.isRegistered;
-
-    source.regMode = dest.regMode;
-
-    source.deregMode = dest.deregMode;
-
-    source.ncpyEmInfo = postStructs[i].ncpyEmInfo;
-
-    memcpy(source.layerInfo, dest.layerInfo, layerInfoSize);
-
-    p|source;
+  if(w.mode == CkNcpyMode::RDMA) {
+    performRget(ncpyEmInfo, i, w.extraSize);
+    return;  // CkRdmaEMAckHandler completes the message
   }
 
+  // a memcpy transfer is complete; the count is atomic, as in CkRdmaEMAckHandler
+  const int numOps = ncpyEmInfo->numOps;
+  if((ncpyEmInfo->counter.fetch_add(1, std::memory_order_acq_rel) + 1) < numOps)
+    return;  // wait for the other operations
 
-  if(emMode == ncpyEmApiMode::P2P_RECV) {
-    // Make the message a regular message to prevent message handler on the receiver
-    // from intercepting it
-    CMI_ZC_MSGTYPE(env) = CMK_REG_NO_ZC_MSG;
+  postMessageCompletes(ncpyEmInfo, CkMyPe());
+}
 
-    switch(ncpyMode) {
-      case CkNcpyMode::MEMCPY:  QdCreate(1);
-                                enqueueNcpyMessage(CkMyPe(), env);
-                                CmiFree(ncpyEmInfo);
-                                break;
-      case CkNcpyMode::CMA   :  if(sendBackToSourceForDereg) {
-                                  // Send back to source process to de-register
-                                  invokeRemoteNcpyAckHandler(source.pe, (void *)source.refAckInfo, ncpyHandlerIdx::CMA_DEREG_ACK);
-                                }
-                                QdCreate(1);
-                                enqueueNcpyMessage(CkMyPe(), env);
-                                CmiFree(ncpyEmInfo);
-                                break;
+// An inline post (every buffer posted in the post entry method): one walk of
+// the message transfers every operation.
+void CkRdmaIssueRgets(envelope *env, void **arrPtrs, int *arrSizes, CkNcpyBufferPost *postStructs){
+  NcpyEmInfo *ncpyEmInfo = postStructs[0].ncpyEmInfo;
+  const int numops = ncpyEmInfo->numOps;  // the last operation may free ncpyEmInfo
 
-      case CkNcpyMode::RDMA  :  performRgets(ncpyEmInfo, numops, extraSize);
-                                break;
+  postTransferStarts(ncpyEmInfo);  // the message's transfer, until its regular entry method
 
-      default                :  CmiAbort("Invalid transfer mode\n");
-                                break;
-    }
-  } else if(emMode == ncpyEmApiMode::BCAST_RECV) {
-    switch(ncpyMode) {
-      case CkNcpyMode::MEMCPY:  // Invoke the bcast Ack Handler after 'numops' memcpy operations are complete
-                                CkAssert(source.refAckInfo != NULL);
-                                CkRdmaEMBcastAckHandler((void *)source.refAckInfo);
-                                handleMsgOnChildPostCompletionForRecvBcast(env, nullptr);
-                                break;
-
-      case CkNcpyMode::CMA   :  // Invoke the Ack handler on the parent node to signal completion
-                                sendAckMsgToParent(env);
-                                if(t->child_count == 0) {
-                                  handleMsgOnChildPostCompletionForRecvBcast(env, nullptr);
-                                } else {
-                                  // Allocate a structure NcpyBcastInterimAckInfo to maintain state for ack handling
-                                  NcpyBcastInterimAckInfo *bcastAckInfo = allocateInterimNodeAckObj(env, NULL, CkMyPe());
-                                  handleMsgOnInterimPostCompletionForRecvBcast(env, bcastAckInfo, CkMyPe());
-                                }
-                                break;
-
-      case CkNcpyMode::RDMA  :  performRgets(ncpyEmInfo, numops, extraSize);
-                                break;
-
-      default                :  CmiAbort("Invalid transfer mode\n");
-                                break;
-    }
-  } else {
-    CmiAbort("Invalid operation mode\n");
-  }
+  PostWalk w(env);
+  for(int i=0; i<numops; i++)
+    postTransferOp(w, postStructs[i], arrPtrs[i], arrSizes[i]);
 }
 
 /***************************** Zerocopy Bcast Entry Method API ****************************/
@@ -1213,7 +1185,7 @@ const void *getParentBcastAckInfo(void *msg, int &srcPe) {
 
 // Called only on intermediate nodes
 // Allocate a NcpyBcastInterimAckInfo and return it
-NcpyBcastInterimAckInfo *allocateInterimNodeAckObj(envelope *myEnv, envelope *myChildEnv, int pe) {
+NcpyBcastInterimAckInfo *allocateInterimNodeAckObj(envelope *myEnv, int pe) {
 
   CkUnpackMessage(&myEnv);
   CmiSpanningTreeInfo &t = *(getSpanningTreeInfo(getRootNode(myEnv)));
@@ -1228,14 +1200,8 @@ NcpyBcastInterimAckInfo *allocateInterimNodeAckObj(envelope *myEnv, envelope *my
   bcastAckInfo->isRoot = false;
   bcastAckInfo->pe = pe;
 
-  // Recv Bcast API uses myEnv as myChildEnv (and myChildEnv is NULL)
-  bcastAckInfo->isRecv = (myChildEnv == NULL);
-  bcastAckInfo->isArray = (myEnv->getMsgtype() == ArrayBcastFwdMsg);
-
   // initialize derived calss NcpyBcastInterimAckInfo fields
   bcastAckInfo->msg = myEnv; // this message will be enqueued after the completion of all operations
-
-  bcastAckInfo->ncpyEmInfo = nullptr;
 
   return bcastAckInfo;
 }
@@ -1278,38 +1244,16 @@ void CkRdmaEMBcastAckHandler(void *ack) {
       CkUnpackMessage(&myMsg);
       CkPackMessage(&myMsg);
 
-      if(bcastInterimAckInfo->isRecv)  { // bcast post api
-        // deregister using the message
+      // deregister using the message
 #if CMK_REG_REQUIRED
-        deregisterMemFromMsg(myMsg, true);
+      deregisterMemFromMsg(myMsg);
 #endif
-        CMI_ZC_MSGTYPE(myMsg) = CMK_ZC_BCAST_RECV_DONE_MSG;
+      forwardMessageToPeerNodes(myMsg, myMsg->getMsgtype());
 
-        CkUnpackMessage(&myMsg); // DO NOT REMOVE THIS
+      // enquque message to execute EM on the intermediate node
+      enqueueNcpyMessage(bcastAckInfo->pe, bcastInterimAckInfo->msg);
 
-        if(bcastInterimAckInfo->isArray) {
-          handleArrayMsgOnChildPostCompletionForRecvBcast(myMsg, bcastInterimAckInfo->ncpyEmInfo);
-        } else if(myMsg->getMsgtype() == ForBocMsg) {
-          handleGroupMsgOnChildPostCompletionForRecvBcast(myMsg, bcastInterimAckInfo->ncpyEmInfo);
-        } else if(myMsg->getMsgtype() == ForNodeBocMsg) {
-          handleNGMsgOnChildPostCompletionForRecvBcast(myMsg, bcastInterimAckInfo->ncpyEmInfo);
-        }
-
-        CmiFree(bcastInterimAckInfo);
-
-      } else { // bcast send api
-
-        // deregister using the message
-#if CMK_REG_REQUIRED
-        deregisterMemFromMsg(myMsg, false);
-#endif
-        forwardMessageToPeerNodes(myMsg, myMsg->getMsgtype());
-
-        // enquque message to execute EM on the intermediate node
-        enqueueNcpyMessage(bcastAckInfo->pe, bcastInterimAckInfo->msg);
-
-        CmiFree(bcastInterimAckInfo);
-      }
+      CmiFree(bcastInterimAckInfo);
     }
   }
 }
@@ -1357,15 +1301,7 @@ void handleBcastEntryMethodApiCompletion(NcpyOperationInfo *info){
 
   char *ref = (char *)(emBuffInfo);
 
-  int layerInfoSize = CMK_COMMON_NOCOPY_DIRECT_BYTES + CMK_NOCOPY_DIRECT_BYTES;
-  int ncpyObjSize = getNcpyOpInfoTotalSize(
-                    layerInfoSize,
-                    sizeof(CkCallback),
-                    layerInfoSize,
-                    0);
-
-
-  NcpyEmInfo *ncpyEmInfo = (NcpyEmInfo *)(ref - (emBuffInfo->index) * (sizeof(NcpyEmBufferInfo) + ncpyObjSize - sizeof(NcpyOperationInfo)) - sizeof(NcpyEmInfo));
+  NcpyEmInfo *ncpyEmInfo = (NcpyEmInfo *)(ref - (emBuffInfo->index) * (sizeof(NcpyEmBufferInfo) + ncpyEmExtraSize()) - sizeof(NcpyEmInfo));
 
   int rootNode = getRootNode((envelope *)ncpyEmInfo->msg);
   CmiSpanningTreeInfo *t = getSpanningTreeInfo(rootNode);
@@ -1408,7 +1344,7 @@ void handleBcastReverseEntryMethodApiCompletion(NcpyOperationInfo *info) {
     CmiFree(info);
 }
 
-void deregisterMemFromMsg(envelope *env, bool isRecv) {
+void deregisterMemFromMsg(envelope *env) {
   CkUnpackMessage(&env);
   PUP::toMem p((void *)(((CkMarshallMsg *)EnvToUsr(env))->msgBuf));
   PUP::fromMem up((void *)((CkMarshallMsg *)EnvToUsr(env))->msgBuf);
@@ -1423,11 +1359,8 @@ void deregisterMemFromMsg(envelope *env, bool isRecv) {
   for(int i=0; i<numops; i++){
     up|dest;
 
-    // De-register the destination: with the ZC Bcast Send API (isRecv false)
-    // the runtime allocated it; with the Post API it is the posted buffer,
-    // registered for this message whatever its deregMode
-    if(!isRecv || dest.isRegistered)
-      deregisterBuffer(dest);
+    // De-register the destination, which the runtime allocated
+    deregisterBuffer(dest);
 
     p|dest;
   }
@@ -1456,7 +1389,7 @@ void handleMsgUsingCMAPostCompletionForSendBcast(envelope *copyenv, envelope *en
   } else { // intermediate node
 
     // Allocate a structure NcpyBcastInterimAckInfo to maintain state for ack handling
-    NcpyBcastInterimAckInfo *bcastAckInfo = allocateInterimNodeAckObj(copyenv, env, CkMyPe());
+    NcpyBcastInterimAckInfo *bcastAckInfo = allocateInterimNodeAckObj(copyenv, CkMyPe());
 
     //// Replace parent pointers with my pointers for my children
     CkReplaceSourcePtrsInBcastMsg(env, copyenv, bcastAckInfo, CkMyPe());
@@ -1488,7 +1421,7 @@ void processBcastSendEmApiCompletion(NcpyEmInfo *ncpyEmInfo, int destPe) {
     envelope *myChildEnv = (envelope *)(ncpyEmInfo->forwardMsg);
 
     // Allocate a structure NcpyBcastInterimAckInfo to maintain state for ack handling
-    NcpyBcastInterimAckInfo *bcastAckInfo = allocateInterimNodeAckObj(myEnv, myChildEnv, ncpyEmInfo->pe);
+    NcpyBcastInterimAckInfo *bcastAckInfo = allocateInterimNodeAckObj(myEnv, ncpyEmInfo->pe);
 
     // Replace parent pointers with my pointers for my children
     CkReplaceSourcePtrsInBcastMsg(myChildEnv, myEnv, bcastAckInfo, ncpyEmInfo->pe);
@@ -1554,88 +1487,6 @@ void CkReplaceSourcePtrsInBcastMsg(envelope *prevEnv, envelope *env, void *bcast
   CkPackMessage(&env);
 }
 
-/****************************** Zerocopy BCAST EM POST API Functions ***********************/
-
-void processBcastRecvEmApiCompletion(NcpyEmInfo *ncpyEmInfo, int destPe) {
-  // Send message to all peer elements on this PE
-  // Send a message to the worker thread
-#if CMK_SMP
-  invokeRemoteNcpyAckHandler(destPe, ncpyEmInfo, ncpyHandlerIdx::BCAST_POST_ACK);
-#else
-  CkRdmaEMBcastPostAckHandler(ncpyEmInfo);
-#endif
-}
-
-void CkRdmaEMBcastPostAckHandler(void *msg) {
-  NcpyEmInfo *ncpyEmInfo = (NcpyEmInfo *)(msg);
-  envelope *env = (envelope *)(ncpyEmInfo->msg);
-
-  CmiSpanningTreeInfo &t = *(getSpanningTreeInfo(getRootNode(env)));
-
-  // send an ack message to your parent node
-  sendAckMsgToParent(env);
-
-  if(t.child_count == 0) {
-
-    // Send message to all peer elements on this PE
-    handleMsgOnChildPostCompletionForRecvBcast(env, ncpyEmInfo);
-
-  } else if(t.child_count !=0 && t.parent != -1) {
-
-    // Allocate a structure NcpyBcastInterimAckInfo to maintain state for ack handling
-    NcpyBcastInterimAckInfo *bcastAckInfo = allocateInterimNodeAckObj(env, NULL, ncpyEmInfo->pe);
-    bcastAckInfo->ncpyEmInfo = ncpyEmInfo;
-    handleMsgOnInterimPostCompletionForRecvBcast(env, bcastAckInfo, ncpyEmInfo->pe);
-
-  } else {
-    CmiAbort("parent node reaching CkRdmaEMBcastPostAckHandler\n");
-  }
-
-}
-
-void CkReplaceSourcePtrsInBcastMsg(envelope *env, NcpyBcastInterimAckInfo *bcastAckInfo, int origPe) {
-
-  int numops, rootNode;
-  CkUnpackMessage(&env);
-  //CkUnpackRdmaPtrs((((CkMarshallMsg *)EnvToUsr(env))->msgBuf));
-  PUP::toMem p((void *)(((CkMarshallMsg *)EnvToUsr(env))->msgBuf));
-  PUP::fromMem up((void *)((CkMarshallMsg *)EnvToUsr(env))->msgBuf);
-
-  up|numops;
-  up|rootNode;
-  p|numops;
-  p|rootNode;
-
-  // source buffer
-  CkNcpyBuffer source;
-
-  for(int i=0; i<numops; i++){
-    // unpack from current message
-    up|source;
-
-    source.refAckInfo = bcastAckInfo;
-    source.pe = origPe;
-
-    // pack back CkNcpyBuffer into current message
-    p|source;
-  }
-
-  // CkPackRdmaPtrs((((CkMarshallMsg *)EnvToUsr(env))->msgBuf));
-  CkPackMessage(&env);
-
-#if !CMK_SMP || !CMK_NODE_QUEUE_AVAILABLE
-  CMI_SET_BROADCAST_ROOT(env, rootNode+1);
-#endif
-}
-
-
-#if CMK_SMP
-void sendRecvDoneMsgToPeers(envelope *env, CkArray *mgr) {
-
-  CmiForwardMsgToPeers(env->getTotalsize(), (char *)env);
-}
-#endif
-
 // Send a message to the parent node to signal completion
 void sendAckMsgToParent(envelope *env)  {
   int srcPe;
@@ -1647,110 +1498,174 @@ void sendAckMsgToParent(envelope *env)  {
   invokeRemoteNcpyAckHandler(srcPe, ref, ncpyHandlerIdx::BCAST_ACK);
 }
 
-CkArray* getArrayMgrFromMsg(envelope *env) {
-
-  CkArray *mgr = NULL;
-  CkGroupID gId = env->getGroupNum();
-  IrrGroup *obj = _getCkLocalBranchFromGroupID(gId);
-  CkAssert(obj!=NULL);
-  mgr = (CkArray *)obj;
-  return mgr;
-}
-
-void freeNcpyEmInfo(NcpyEmInfo *ncpyEmInfo) {
-  if(ncpyEmInfo) {
-    if(ncpyEmInfo->peerAckInfo)
-      delete ncpyEmInfo->peerAckInfo;
-
-    if(ncpyEmInfo->tagArray)
-      delete [] ncpyEmInfo->tagArray;
-
-    CmiFree(ncpyEmInfo);
-  }
-}
-
-void handleArrayMsgOnChildPostCompletionForRecvBcast(envelope *env, NcpyEmInfo *ncpyEmInfo) {
-
-  CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_DONE_MSG;
-  CkArray *mgr = getArrayMgrFromMsg(env);
-  mgr->forwardZCMsgToOtherElems(env);
-
-#if CMK_SMP
-  if(CmiMyNodeSize() > 1) {
-    sendRecvDoneMsgToPeers(env, mgr);
-  } else
-#endif
-  {
-    if(mgr->getNumLocalElems() == 1) { // this is the only element
-      CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_ALL_DONE_MSG;
-      QdCreate(1);
-      CmiHandleMessage(env);
-      freeNcpyEmInfo(ncpyEmInfo);
-    }
-  }
-  //TODO: Equeue the basic message if there are no elements
-}
-
-void handleGroupMsgOnChildPostCompletionForRecvBcast(envelope *env, NcpyEmInfo *ncpyEmInfo) {
-  CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_DONE_MSG;
-#if CMK_SMP
-  if(CmiMyNodeSize() > 1) {
-    sendRecvDoneMsgToPeers(env, NULL);
-  } else
-#endif
-  {
-    CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_ALL_DONE_MSG;
-    QdCreate(1);
-    CmiHandleMessage(env);
-    freeNcpyEmInfo(ncpyEmInfo);
-  }
-}
-
-void handleNGMsgOnChildPostCompletionForRecvBcast(envelope *env, NcpyEmInfo *ncpyEmInfo) {
-  CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_ALL_DONE_MSG;
-  QdCreate(1);
-  CmiHandleMessage(env);
-  freeNcpyEmInfo(ncpyEmInfo);
-}
-
-void handleMsgOnChildPostCompletionForRecvBcast(envelope *env, NcpyEmInfo *ncpyEmInfo) {
-  switch(env->getMsgtype()) {
-
-    case ArrayBcastFwdMsg : handleArrayMsgOnChildPostCompletionForRecvBcast(env, ncpyEmInfo);
-                            break;
-    case ForBocMsg        : handleGroupMsgOnChildPostCompletionForRecvBcast(env, ncpyEmInfo);
-                            break;
-    case ForNodeBocMsg    : handleNGMsgOnChildPostCompletionForRecvBcast(env, ncpyEmInfo);
-                            break;
-    default               : CmiAbort("Type of message currently not supported\n");
-                            break;
-  }
-}
-
-void handleMsgOnInterimPostCompletionForRecvBcast(envelope *env, NcpyBcastInterimAckInfo *bcastAckInfo, int pe) {
-  // Replace parent pointers with my pointers for my children
-  CkReplaceSourcePtrsInBcastMsg(env, bcastAckInfo, pe);
-
-  CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_MSG;
-
-
-  // Send message to children for them to Rget from me
-  forwardMessageToChildNodes(env, env->getMsgtype());
-}
-
-
 /***************************** Zerocopy Readonly Bcast Support ****************************/
 
 extern int _roRdmaDoneHandlerIdx,_initHandlerIdx;
-CksvExtern(int, _numPendingRORdmaTransfers);
+CksvExtern(std::atomic<int>, _numPendingRORdmaTransfers);
 #if CMK_SMP
 extern std::atomic<UInt> numZerocopyROops;
 #else
 extern UInt  numZerocopyROops;
 #endif
 extern UInt curROIndex;
-extern bool usedCMAForROBcastTransfer;
 extern NcpyROBcastAckInfo *roBcastAckInfo;
+
+// Sends a startup message to the rank 0 PE of each child node of this node in
+// _topoTree, the tree whose parents serve the gets and count the completions
+// (_roRdmaDoneHandler).
+void readonlySendToChildNodes(char *msg, int size) {
+  CmiSpanningTreeInfo &t = *_topoTree;
+  for (int i = 0; i < t.child_count; i++)
+    CmiSyncSend(CmiNodeFirst(t.children[i]), size, msg);
+}
+
+// Peer PEs only count the readonly data message and free it, so they share
+// one header-only copy by reference.
+void readonlyForwardHeaderToPeers(envelope *env) {
+#if CMK_SMP
+  envelope *hdr = _allocEnv(RODataMsg, 0);
+  hdr->setCount(env->getCount());
+  hdr->setSrcPe(env->getSrcPe());
+  CmiSetHandler(hdr, CmiGetHandler(env));
+  CMI_ZC_MSGTYPE(hdr) = CMI_ZC_MSGTYPE(env);
+  CmiSetMsgNokeep(hdr, 1);
+  CmiForwardMsgToPeers(hdr->getTotalsize(), (char *)hdr);
+  CmiFree(hdr);
+#endif
+}
+
+// Startup state of the readonly zerocopy broadcast, used by the rank 0 PE of
+// each node. roZcSizes holds one entry per readonly that can travel as a
+// descriptor, in pup order: its size in bytes, or 0 when it is packed. PE 0
+// fills it while sizing the readonly data message and sends it ahead down the
+// tree (readonlyZcSendSizes); every other node prepares its destinations from
+// it (readonlyZcSizesHandler) while its ancestors are still getting.
+static std::vector<size_t> roZcSizes;
+static size_t roZcSizeCursor = 0;
+static bool roZcInPreparePass = false;
+static bool roZcPrepared = false;
+static bool roZcGetStarted = false;
+static std::vector<CkNcpyBuffer> roZcDest;
+static size_t roZcDestCursor = 0;
+static int roZcSizesHandlerIdx;
+bool _roZcSizesLast = false;  // +roZcSizesLast (init.C): test the other order
+static char *roZcHeldSizes = nullptr;  // sizes message kept under +roZcSizesLast
+
+void readonlyZcResetNotes() { roZcSizes.clear(); }
+
+void readonlyZcNote(size_t bytes) { roZcSizes.push_back(bytes); }
+
+bool readonlyZcPreparing() { return roZcInPreparePass; }
+
+size_t readonlyZcPrepareNext() {
+  CkAssert(roZcSizeCursor < roZcSizes.size());
+  return roZcSizes[roZcSizeCursor++];
+}
+
+// Touches every page of a destination and registers it.
+void readonlyZcPrepareDest(void *ptr, size_t bytes) {
+  volatile char *c = (volatile char *)ptr;
+  for (size_t i = 0; i < bytes; i += 4096) c[i] = 0;
+  roZcDest.emplace_back(ptr, bytes, CK_BUFFER_REG);
+}
+
+// The sizes message: the header, then a count and the sizes, each a CmiUInt8,
+// copied with memcpy as the header size need not be a multiple of 8.
+void readonlyZcSendSizes() {
+  CmiUInt8 n = roZcSizes.size();
+  int size = CmiMsgHeaderSizeBytes + (n + 1) * sizeof(CmiUInt8);
+  char *msg = (char *)CmiAlloc(size);
+  memcpy(msg + CmiMsgHeaderSizeBytes, &n, sizeof(n));
+  for (CmiUInt8 i = 0; i < n; i++) {
+    CmiUInt8 v = roZcSizes[i];
+    memcpy(msg + CmiMsgHeaderSizeBytes + (i + 1) * sizeof(CmiUInt8), &v, sizeof(v));
+  }
+  CmiSetHandler(msg, roZcSizesHandlerIdx);
+  readonlySendToChildNodes(msg, size);
+  CmiFree(msg);
+}
+
+// On the rank 0 PE of a node other than PE 0's: forward the sizes, then run
+// the readonly pup routines in the prepare pass (a sizer) so that each one
+// that will be got resizes, touches and registers its destination. Every
+// other readonly's routine returns before its pup (charmxi emits the check).
+// Skipped if the descriptors came first.
+static void readonlyZcSizesHandler(char *msg) {
+  CmiUInt8 n;
+  memcpy(&n, msg + CmiMsgHeaderSizeBytes, sizeof(n));
+  if (_roZcSizesLast && !roZcGetStarted) {  // test only: keep it until the descriptors
+    CkAssert(roZcHeldSizes == nullptr);
+    roZcHeldSizes = msg;
+    return;
+  }
+  readonlySendToChildNodes(msg, CmiMsgHeaderSizeBytes + (n + 1) * sizeof(CmiUInt8));
+  if (!roZcGetStarted) {
+    roZcSizes.resize(n);
+    for (CmiUInt8 i = 0; i < n; i++) {
+      CmiUInt8 v;
+      memcpy(&v, msg + CmiMsgHeaderSizeBytes + (i + 1) * sizeof(CmiUInt8), sizeof(v));
+      roZcSizes[i] = v;
+    }
+    roZcSizeCursor = 0;
+    roZcInPreparePass = true;
+    PUP::sizer ps;
+    for (size_t i = 0; i < _readonlyTable.size(); i++) _readonlyTable[i]->pupData(ps);
+    roZcInPreparePass = false;
+    roZcPrepared = true;
+  }
+  CmiFree(msg);
+}
+
+// Under +roZcSizesLast: handles the sizes message kept by
+// readonlyZcSizesHandler, once the descriptors have been unpacked.
+void readonlyZcReleaseHeldSizes() {
+  if (roZcHeldSizes == nullptr) return;
+  char *msg = roZcHeldSizes;
+  roZcHeldSizes = nullptr;
+  readonlyZcSizesHandler(msg);
+}
+
+void readonlyZcInitHandlers() {
+  roZcSizesHandlerIdx = CmiRegisterHandler((CmiHandler)readonlyZcSizesHandler);
+}
+
+// Packs or unpacks one readonly sent as a descriptor. On PE 0 the message
+// carries a CkNcpyBuffer for the variable; on every other node rank 0 replaces
+// it in place with one for its own copy, which its children get from, and
+// starts the get from its parent.
+void readonlyZcPupBuffer(PUP::er &p, void *ptr, size_t bytes, void *vec,
+                         void *(*resize)(void *vec, size_t bytes)) {
+  if (p.isSizing()) {
+    CkNcpyBuffer b;
+    p | b;
+    readonlyUpdateNumops();
+  } else if (p.isPacking()) {
+    CkNcpyBuffer myBuffer(ptr, bytes, CkNumNodes() > 1 ? CK_BUFFER_REG : CK_BUFFER_UNREG);
+    p | myBuffer;
+    if (CkNumNodes() > 1) readonlyCreateOnSource(myBuffer);
+    envelope *env = UsrToEnv(((PUP::toMem &)p).get_orig_pointer());
+    CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_SEND_MSG;
+  } else {
+    PUP::fromMem &in = (PUP::fromMem &)p;
+    envelope *env = UsrToEnv(in.get_orig_pointer());
+    char *slot = in.get_current_pointer();
+    CkNcpyBuffer srcBuffer;
+    p | srcBuffer;
+    roZcGetStarted = true;
+    CkNcpyBuffer myBuffer;
+    if (roZcPrepared) {
+      CkAssert(roZcDestCursor < roZcDest.size());
+      myBuffer = roZcDest[roZcDestCursor++];
+      CkAssert(myBuffer.cnt == srcBuffer.cnt);
+    } else {
+      if (resize) ptr = resize(vec, srcBuffer.cnt);
+      myBuffer = CkNcpyBuffer(ptr, srcBuffer.cnt, CK_BUFFER_REG);
+    }
+    PUP::toMem out(slot);
+    out | myBuffer;
+    readonlyGet(srcBuffer, myBuffer, (void *)env);
+  }
+}
 
 void readonlyUpdateNumops() {
   //update numZerocopyROops
@@ -1788,95 +1703,45 @@ void readonlyCreateOnSource(CkNcpyBuffer &src) {
   curROIndex++;
 }
 
-// Method to perform an get for Readonly transfer
-// In the case of SMP mode, readonlyGet is invoked on the worker thread (CmiMyRank == 0)
-// In the case of Non-SMP mode, readonlyGet is invoked on the same process which receives RODataMsg
+// Starts the get of one readonly from this node's parent; called on rank 0.
 void readonlyGet(CkNcpyBuffer &src, CkNcpyBuffer &dest, void *refPtr) {
 
   CkAssert(CkMyRank() == 0);
 
   CmiSpanningTreeInfo &t = *_topoTree;
 
-  CkNcpyMode transferMode = findTransferMode(src.pe, dest.pe);
-  if(transferMode == CkNcpyMode::MEMCPY) {
-    CmiAbort("memcpy: should not happen\n");
-  }
-#if CMK_USE_CMA
-  else if(transferMode == CkNcpyMode::CMA) {
-    dest.cmaGet(src);
+  // Initialize previously allocated structure for ack tracking on intermediate nodes
+  if(t.child_count != 0)
+    readonlyCreateOnSource(dest);
 
-    // Decrement _numPendingRORdmaTransfers after completion of an Get operation
-    CksvAccess(_numPendingRORdmaTransfers)--;
+  int ackSize = 0;
+  int rootNode = 0;// Root Node is always 0 for Readonly bcast (the spanning tree is rooted at Node 0)
 
-    // Initialize previously allocated structure for ack tracking on intermediate nodes
-    if(t.child_count != 0)  // Intermediate Node
-      readonlyCreateOnSource(dest);
-    else // Child Node - deregister dest buffer
-      deregisterBuffer(dest);
+  NcpyOperationInfo *ncpyOpInfo = dest.createNcpyOpInfo(src, dest, ackSize, NULL, NULL, rootNode, CMK_READONLY_BCAST, refPtr);
 
-    // When all pending RO Rdma transfers are complete
-    if(CksvAccess(_numPendingRORdmaTransfers) == 0) {
+  zcQdIncrement();
 
-      if(t.child_count != 0) {  // Intermediate Node
-
-        // Send a message to my child nodes
-        envelope *env = (envelope *)(refPtr);
-        CmiForwardProcBcastMsg(env->getTotalsize(), (char *)env);
-
-      } else { // Child Node
-
-        // Send a message to the parent to signal completion in order to deregister
-        QdCreate(1);
-        envelope *compEnv = _allocEnv(ROChildCompletionMsg);
-        compEnv->setSrcPe(CkMyPe());
-        CmiSetHandler(compEnv, _roRdmaDoneHandlerIdx);
-        CmiSyncSendAndFree(src.pe, compEnv->getTotalsize(), (char *)compEnv);
-      }
-
-      // mark this variable as true in order to invoke checkForInitDone later
-      usedCMAForROBcastTransfer = true;
-    }
-  }
-#endif
-  else {
-    // Initialize previously allocated structure for ack tracking on intermediate nodes
-    if(t.child_count != 0)
-      readonlyCreateOnSource(dest);
-
-    int ackSize = 0;
-    int rootNode = 0;// Root Node is always 0 for Readonly bcast (the spanning tree is rooted at Node 0)
-
-    NcpyOperationInfo *ncpyOpInfo = dest.createNcpyOpInfo(src, dest, ackSize, NULL, NULL, rootNode, CMK_READONLY_BCAST, refPtr);
-
-    zcQdIncrement();
-
-    CmiIssueRget(ncpyOpInfo);
-  }
+  CmiIssueRget(ncpyOpInfo);
 }
 
-// Method invoked when an RO RDMA operation is complete
-// In the case of SMP mode, readonlyGetCompleted is invoked on the comm. thread
-// In the case of Non-SMP mode, readonlyGet is invoked on the same process which receives the RODataMsg
+// Method invoked when an RO RDMA operation is complete. On reconverse it runs
+// on whichever PE of the node polls the device.
 void readonlyGetCompleted(NcpyOperationInfo *ncpyOpInfo) {
 
   if(_topoTree == NULL) CkAbort("CkRdmaIssueRgets:: topo tree has not been calculated \n");
   CmiSpanningTreeInfo &t = *_topoTree;
 
-  // Lock not needed for SMP mode as no other thread decrements _numPendingRORdmaTransfers
-  CksvAccess(_numPendingRORdmaTransfers)--;
-
   if(t.child_count == 0) // deregister dest buffer on the child node
     deregisterDestBuffer(ncpyOpInfo);
 
-  // When all pending RO Rdma transfers are complete
-  if(CksvAccess(_numPendingRORdmaTransfers) == 0) {
+  // Atomic, as a completion runs on whichever PE polls the device; the release
+  // pairs with the acquire load in checkForInitDone.
+  if(CksvAccess(_numPendingRORdmaTransfers).fetch_sub(1, std::memory_order_acq_rel) == 1) {
 
     if(t.child_count != 0) {  // Intermediate Node
-
-      envelope *env = (envelope *)(ncpyOpInfo->refPtr);
-
       // Send a message to my child nodes
-      CmiForwardProcBcastMsg(env->getTotalsize(), (char *)env);
+      envelope *env = (envelope *)(ncpyOpInfo->refPtr);
+      readonlySendToChildNodes((char *)env, env->getTotalsize());
 
     } else {
 
@@ -1889,15 +1754,14 @@ void readonlyGetCompleted(NcpyOperationInfo *ncpyOpInfo) {
     }
 
 #if CMK_SMP
-    // Send a message to my first node to signal completion
+    // Wake rank 0, which may have every init message already
     QdCreate(1);
     envelope *sigEnv = _allocEnv(ROPeerCompletionMsg);
     sigEnv->setSrcPe(CkMyPe());
     CmiSetHandler(sigEnv, _roRdmaDoneHandlerIdx);
     CmiSyncSendAndFree(CmiNodeFirst(CmiMyNode()), sigEnv->getTotalsize(), (char *)sigEnv);
 #else
-    // Directly call checkInitDone to notify RO Rdma completion
-    checkForInitDone(true);
+    checkForInitDone();
 #endif
 
   }
@@ -1927,6 +1791,7 @@ inline void invokeCmaDirectRemoteDeregAckHandler(CkNcpyBuffer &buffInfo, ncpyHan
 // Register converse handler for invoking ncpy ack
 void initEMNcpyAckHandler(void) {
   ncpy_handler_idx = CmiRegisterHandler((CmiHandler)_ncpyAckHandler);
+  readonlyZcInitHandlers();
 #if CMK_SMP
   zcpy_pup_complete_handler_idx = CmiRegisterHandler((CmiHandler)_zcpyPupCompleteHandler);
 #endif
@@ -1949,8 +1814,6 @@ inline void _ncpyAckHandler(ncpyHandlerMsg *msg) {
     case ncpyHandlerIdx::EM_ACK                : CkRdmaEMAckHandler(CmiMyPe(), msg->ref);
                                                  break;
     case ncpyHandlerIdx::BCAST_ACK             : CkRdmaEMBcastAckHandler(msg->ref);
-                                                 break;
-    case ncpyHandlerIdx::BCAST_POST_ACK        : CkRdmaEMBcastPostAckHandler(msg->ref);
                                                  break;
 #if CMK_USE_CMA && CMK_REG_REQUIRED
     case ncpyHandlerIdx::CMA_DEREG_ACK         : CkRdmaEMDeregAndAckHandler(msg->ref);
@@ -2057,7 +1920,7 @@ void zcPupIssueRgets(CmiUInt8 id, CkLocMgr *locMgr) {
 
 /**************************** Zerocopy Post API Async Support **************************/
 
-// Hands out INT_MIN..-2 in turn; -1 marks an unposted buffer in a broadcast's tagArray.
+// Hands out INT_MIN..-2 in turn.
 int CkNewPostTag() {
   int &next = CkpvAccess(ncpyPostNextTag);
   int tag = next;
@@ -2065,37 +1928,39 @@ int CkNewPostTag() {
   return tag;
 }
 
-// PE-level Post method
-void CkPostBufferInternal(void *destBuffer, size_t destSize, int tag) {
+// Posted sizes are int: clamped to INT_MAX (a source of 2 GiB or more aborts anyway)
+static int postedSize(size_t bytes) { return bytes > (size_t)INT_MAX ? INT_MAX : (int)bytes; }
 
-  // check if tag exists in posted req table
-  auto iter = CkpvAccess(ncpyPostedReqMap).find(tag);
+// PE-level Post method: the buffer for tag of obj, or of the current object
+void CkPostBufferInternal(void *destBuffer, size_t destBytes, int tag, Chare *obj) {
+  const int destSize = postedSize(destBytes);
+  if(obj == nullptr) obj = postCallerObject("CkPostBuffer", tag);
+  ObjTagPostMap &waiting = CkpvAccess(ncpyPostedReqMap);
+  CkPostWaiting *w = waiting.find(obj, tag);
 
-  if(iter == CkpvAccess(ncpyPostedReqMap).end()) {
-
-    auto iter2 = CkpvAccess(ncpyPostedBufferMap).find(tag);
-
-    if(iter2 == CkpvAccess(ncpyPostedBufferMap).end()) { // not found, insert into ncpyPostedBufferMap
-      CkPostedBuffer postedBuff;
-      postedBuff.buffer = destBuffer;
-      postedBuff.bufferSize = destSize;
-      CkpvAccess(ncpyPostedBufferMap).emplace(tag, postedBuff);
-    } else {
-      CkAbort("CkPostBufferInternal: tag %d already exists, use another tag!\n", tag);
+  if(w == nullptr) { // no message waits: the buffer waits for one
+    CkPostedBuffer postedBuff;
+    postedBuff.buffer = destBuffer;
+    postedBuff.bufferSize = destSize;
+    if(CkpvAccess(ncpyPostedBufferMap).insert(obj, tag, postedBuff) == nullptr) {
+      char b[160];
+      CkAbort("CkPostBuffer: tag %d of %s already has a posted buffer; use another tag\n", tag,
+              postDescribe(obj, b, sizeof(b)));
     }
 
-  } else { // found, perform rget
+  } else { // a message waits for this buffer: perform rget
 
-    CkNcpyBufferPost post = iter->second;
-    if(CkPerformRget(post, destBuffer, destSize))  {
-      CkpvAccess(ncpyPostedReqMap).erase(iter);
-    }
+    CkNcpyBufferPost post = w->post;
+    waiting.erase(obj, tag);
+    postTransferStarts(post.ncpyEmInfo);
+    CkPerformRget(post, destBuffer, destSize);
 
   }
 }
 
 // Node-level Post method
-void CkPostNodeBufferInternal(void *destBuffer, size_t destSize, int tag) {
+void CkPostNodeBufferInternal(void *destBuffer, size_t destBytes, int tag) {
+  const int destSize = postedSize(destBytes);
 
   // check if tag exists in posted req node table
   CmiLock(CksvAccess(_nodeZCPostReqLock));
@@ -2124,41 +1989,39 @@ void CkPostNodeBufferInternal(void *destBuffer, size_t destSize, int tag) {
 
     CkNcpyBufferPost post = iter->second;
 
-    if(CkPerformRget(post, destBuffer, destSize)) {
-      CmiLock(CksvAccess(_nodeZCPostReqLock));
-      CksvAccess(ncpyPostedReqNodeMap).erase(iter);
-      CmiUnlock(CksvAccess(_nodeZCPostReqLock));
-    }
+    CmiLock(CksvAccess(_nodeZCPostReqLock));
+    CksvAccess(ncpyPostedReqNodeMap).erase(tag);
+    CmiUnlock(CksvAccess(_nodeZCPostReqLock));
+    CkPerformRget(post, destBuffer, destSize);
   }
 }
 
-// PE-level Match method
+// PE-level Match method: operation index of a message to post->ncpyEmInfo->recvObj
 void CkMatchBuffer(CkNcpyBufferPost *post, int index, int tag) {
 
   post[index].postAsync = true;
+  post[index].tag = tag;
+  NcpyEmInfo *info = post[index].ncpyEmInfo;
+  const void *obj = info->recvObj;
 
   // check if tag exists in posted buffer table
-  auto iter = CkpvAccess(ncpyPostedBufferMap).find(tag);
+  ObjTagBufferMap &posted = CkpvAccess(ncpyPostedBufferMap);
+  CkPostedBuffer *b = posted.find(obj, tag);
 
-  if(iter == CkpvAccess(ncpyPostedBufferMap).end()) {
-
-    auto iter2 = CkpvAccess(ncpyPostedReqMap).find(tag);
-
-    if(iter2 == CkpvAccess(ncpyPostedReqMap).end()) { // not found, insert into ncpyPostedReqMap
-      post[index].tag = tag;
-      CkpvAccess(ncpyPostedReqMap).emplace(post[index].tag, post[index]);
-    } else {
-      CkAbort("CkMatchBuffer: tag %d already exists, use another tag!\n", tag);
+  if(b == nullptr) { // no buffer: the match waits for one
+    if(CkpvAccess(ncpyPostedReqMap).insert(obj, tag, CkPostWaiting{post[index], CkWallTimer(), 0}) == nullptr) {
+      char d[160];
+      CkAbort("CkMatchBuffer: a message to %s already waits for the buffer of tag %d; use another tag\n",
+              postDescribe(info->recvObj, d, sizeof(d), (envelope *)info->msg), tag);
     }
+    postMessageWaits(info);
 
   } else { // found, perform rget
 
-    CkPostedBuffer *buff = &(iter->second);
-    post[index].tag = tag;
-
-    if(CkPerformRget((post[index]), buff->buffer, buff->bufferSize)) {
-      CkpvAccess(ncpyPostedBufferMap).erase(iter);
-    }
+    CkPostedBuffer buff = *b;
+    posted.erase(obj, tag);
+    postTransferStarts(info);
+    CkPerformRget(post[index], buff.buffer, buff.bufferSize);
   }
 }
 
@@ -2185,14 +2048,13 @@ void CkMatchNodeBuffer(CkNcpyBufferPost *post, int index, int tag) {
 
   } else { // found, perform rget
 
-    CkPostedBuffer *buff = &(iter->second);
+    CkPostedBuffer buff = iter->second;
     post[index].tag = tag;
 
-    if(CkPerformRget((post[index]), buff->buffer, buff->bufferSize)) {
-      CmiLock(CksvAccess(_nodeZCBufferReqLock));
-      CksvAccess(ncpyPostedBufferNodeMap).erase(iter);
-      CmiUnlock(CksvAccess(_nodeZCBufferReqLock));
-    }
+    CmiLock(CksvAccess(_nodeZCBufferReqLock));
+    CksvAccess(ncpyPostedBufferNodeMap).erase(tag);
+    CmiUnlock(CksvAccess(_nodeZCBufferReqLock));
+    CkPerformRget(post[index], buff.buffer, buff.bufferSize);
   }
 }
 
@@ -2204,118 +2066,57 @@ void initPostStruct(CkNcpyBufferPost *ncpyPost, int index) {
   ncpyPostElem.postAsync = false;
 }
 
-void setPostStruct(CkNcpyBufferPost *ncpyPost, int index, CkNcpyBuffer &buffObj, CmiUInt8 elemIndex) {
-  CkNcpyBufferPost &ncpyPostElem = ncpyPost[index];
-  ncpyPostElem.srcBuffer = (void *)buffObj.ptr;
-  ncpyPostElem.srcSize = buffObj.cnt;
-  ncpyPostElem.ncpyEmInfo->tagArray = buffObj.ncpyEmInfo->tagArray;
-  ncpyPostElem.opIndex = index;
-  ncpyPostElem.arrayIndex = elemIndex;
+#if CMK_ERROR_CHECKING
+// The thread running the post entry method of a [threaded] entry, and that
+// entry, while it runs (CkThreadedPostScope).
+CkpvStaticDeclare(CthThread, _threadedPostThread);
+CkpvStaticDeclare(int, _threadedPostEp);
+
+CkThreadedPostScope::CkThreadedPostScope(int ep)
+  : prevThread(CkpvAccess(_threadedPostThread)), prevEp(CkpvAccess(_threadedPostEp)) {
+  CkpvAccess(_threadedPostThread) = CthSelf();
+  CkpvAccess(_threadedPostEp) = ep;
 }
 
-void updateTagArray(envelope *env, int localElems) {
-  int numops = 0;
-  int rootNode;
-  PUP::fromMem up((void *)((CkMarshallMsg *)EnvToUsr(env))->msgBuf);
-  up|numops;
-  up|rootNode;
-  for(int i=0; i<numops; i++){
-    CkNcpyBuffer w;
-    up|w;
-    w.ncpyEmInfo->tagArray[CmiMyRank()].resize(static_cast<size_t>(localElems) * numops);
-    std::fill(w.ncpyEmInfo->tagArray[CmiMyRank()].begin(), w.ncpyEmInfo->tagArray[CmiMyRank()].end(), -1);
-    w.ncpyEmInfo->peerAckInfo->incNumElems(localElems);
-    w.ncpyEmInfo->peerAckInfo->decNumPeers();
-    break;
-  }
+CkThreadedPostScope::~CkThreadedPostScope() {
+  CkpvAccess(_threadedPostThread) = prevThread;
+  CkpvAccess(_threadedPostEp) = prevEp;
 }
 
-void updatePeerCounter(NcpyEmInfo *ncpyEmInfo) {
-  NcpyBcastRecvPeerAckInfo *peerAckInfo = ncpyEmInfo->peerAckInfo;
-  if(peerAckInfo->decNumElems() - 1 == 0 && peerAckInfo->getNumPeers() == 0) {
-    envelope *env = (envelope *)peerAckInfo->msg;
-    CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_ALL_DONE_MSG;
-    if(env->getMsgtype() == ArrayBcastFwdMsg) {
-      QdCreate(1);
-      enqueueNcpyMessage(peerAckInfo->peerParentPe, env);
-    } else if(env->getMsgtype() == ForBocMsg) {
-      CmiPushPE(CmiRankOf(peerAckInfo->peerParentPe), env);
-    }
-    freeNcpyEmInfo(ncpyEmInfo);
-  }
+void CkThreadedPostCheckSuspend() {
+  if (CkpvAccess(_threadedPostThread) != CthSelf()) return;
+  const int ep = CkpvAccess(_threadedPostEp);
+  CkAbort("The post entry method of the [threaded] entry method %s::%s suspended (CthSuspend, "
+          "a [sync] call, or a wait on a future or a callback). A post entry method runs "
+          "without a thread of its own and must not suspend; only the regular entry method "
+          "runs in the entry's thread.",
+          _chareTable[_entryTable[ep]->chareIdx]->name, _entryTable[ep]->name);
 }
 
-void setPosted(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops, int opIndex) {
-  int localIndex = -1;
-  if(env->getMsgtype() == ArrayBcastFwdMsg) {
-    CkArray *mgr = getArrayMgrFromMsg(env);
-    localIndex = mgr->getEltLocalIndex(elemIndex);
-    tagArray[CmiMyRank()][localIndex * numops + opIndex] = 0;
-  } else {
-    localIndex = CmiMyRank();
-    tagArray[CmiMyRank()][opIndex] = 0;
-  }
+static void _threadedPostMainSuspend(struct CthThreadListener *) {
+  CkThreadedPostCheckSuspend();
 }
 
-bool isUnposted(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops) {
-  int opIndex = 0;
-  int localIndex = -1;
-  if(env->getMsgtype() == ArrayBcastFwdMsg) {
-    CkArray *mgr = getArrayMgrFromMsg(env);
-    localIndex = mgr->getEltLocalIndex(elemIndex);
-    return (tagArray[CmiMyRank()][localIndex * numops + opIndex] == -1);
-  } else {
-    localIndex = CmiMyRank();
-    return (tagArray[CmiMyRank()][opIndex] == -1);
-  }
+void CkThreadedPostCheckInit() {
+  CkpvInitialize(CthThread, _threadedPostThread);
+  CkpvAccess(_threadedPostThread) = nullptr;
+  CkpvInitialize(int, _threadedPostEp);
+  CkpvAccess(_threadedPostEp) = -1;
+  // The scheduler's own thread: the threads of [threaded] entry methods check
+  // in their own listener (CkChareThreadListener_suspend, ck.C).
+  auto *l = new CthThreadListener();
+  l->suspend = _threadedPostMainSuspend;
+  CthAddListener(CthSelf(), l);
 }
+#endif
 
-void *extractStoredBuffer(std::vector<int> *tagArray, envelope *env, CmiUInt8 elemIndex, int numops, int opIndex) {
-  int tag = 0;
-  int localIndex = -1;
-  void *ptr = nullptr;
+// Before the post entry method: the transfer's bookkeeping for the message to recvObj
+void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post, Chare *recvObj) {
 
-  // Retrieve tag
-  if(env->getMsgtype() == ArrayBcastFwdMsg) {
-    CkArray *mgr = getArrayMgrFromMsg(env);
-    localIndex = mgr->getEltLocalIndex(elemIndex);
-    tag = tagArray[CmiMyRank()][localIndex * numops + opIndex];
-
-  } else if(env->getMsgtype() == ForBocMsg) {
-
-    localIndex = CmiMyRank();
-    tag = tagArray[CmiMyRank()][opIndex];
-  }
-
-  // Find buffer pointer using tag
-  auto iter = CkpvAccess(ncpyPostedReqMap).find(tag);
-
-  if(iter == CkpvAccess(ncpyPostedReqMap).end()) { // Entry not found in ncpyPostedReqMap
-    auto iter2 = CkpvAccess(ncpyPostedBufferMap).find(tag);
-
-    if(iter2 == CkpvAccess(ncpyPostedBufferMap).end()) {
-      CkAbort("extractStoredBuffer: Tag:%d not found on Pe:%d\n", tag, CmiMyPe());
-    } else {
-      CkPostedBuffer buff = (iter2->second);
-      ptr = buff.buffer; // set ptr
-      CkpvAccess(ncpyPostedBufferMap).erase(iter2);
-    }
-  } else {
-    CkNcpyBufferPost *post = &(iter->second);
-    ptr = post->srcBuffer; // set ptr
-    CkpvAccess(ncpyPostedReqMap).erase(iter);
-  }
-  return ptr;
-}
-
-// Preprocess method executed for primary element (that performs the zcpy operation)
-void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post) {
-
+  CkAssert(recvObj != nullptr);
   int refSize = 0;
   NcpyEmInfo *ncpyEmInfo = nullptr;
   int layerInfoSize, ncpyObjSize, extraSize;
-
-  ncpyEmApiMode emMode = (CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_RECV_MSG) ? ncpyEmApiMode::BCAST_RECV : ncpyEmApiMode::P2P_RECV;
 
   CkNcpyMode ncpyMode = findTransferMode(getSrcPe(env), CkMyPe());
 
@@ -2324,253 +2125,562 @@ void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post
   if(ncpyMode == CkNcpyMode::RDMA) {
     preprocessRdmaCaseForRgets(layerInfoSize, ncpyObjSize, extraSize, refSize, numops);
     ncpyEmInfo = (NcpyEmInfo *)CmiAlloc(refSize);
-    setNcpyEmInfo(ncpyEmInfo, env, numops, NULL, emMode);
-
   } else {
     ncpyEmInfo = (NcpyEmInfo *)CmiAlloc(sizeof(NcpyEmInfo));
-    refSize = sizeof(NcpyEmInfo);
-    setNcpyEmInfo(ncpyEmInfo, env, numops, NULL, emMode);
   }
+  setNcpyEmInfo(ncpyEmInfo, env, numops, NULL, ncpyEmApiMode::P2P_RECV);
 
-  std::vector<int> *tagArray = NULL;
-  NcpyBcastRecvPeerAckInfo *peerAckInfo = NULL;
-
-  if(emMode == ncpyEmApiMode::BCAST_RECV) {
-    if(env->getMsgtype() == ArrayBcastFwdMsg) {
-      CkArray *mgr = getArrayMgrFromMsg(env);
-      int numElems = mgr->getNumLocalElems();
-
-      tagArray = new std::vector<int>[CmiMyNodeSize()];
-      tagArray[CmiMyRank()].resize(static_cast<size_t>(numElems) * numops);
-      std::fill(tagArray[CmiMyRank()].begin(), tagArray[CmiMyRank()].end(), -1);
-
-      peerAckInfo = new NcpyBcastRecvPeerAckInfo();
-      peerAckInfo->init(numElems - 1, CmiMyNodeSize() - 1, env, CmiMyPe());
-    }
-#if CMK_SMP
-    else if(env->getMsgtype() == ForBocMsg) {
-
-      int numElems = CmiMyNodeSize();
-
-      tagArray = new std::vector<int>[CmiMyNodeSize()];
-      for(int i=0; i < CmiMyNodeSize(); i++) {
-        tagArray[i].resize(numops);
-        std::fill(tagArray[i].begin(), tagArray[i].end(), -1);
-      }
-
-      peerAckInfo = new NcpyBcastRecvPeerAckInfo();
-      peerAckInfo->init(numElems - 1, 0, env, CmiMyPe());
-    }
-#endif
-  }
-
-  ncpyEmInfo->tagArray = tagArray;
-  ncpyEmInfo->peerAckInfo = peerAckInfo;
+  ncpyEmInfo->recvObj = recvObj;
 
   for(int i=0; i<numops; i++) {
     post[i].ncpyEmInfo = ncpyEmInfo;
   }
 }
 
-// Preprocess method executed for the secondary element
-void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post, CmiUInt8 arrayIndex, void *peerAckInfo) {
-
-  ncpyEmApiMode emMode = (CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_RECV_MSG) ? ncpyEmApiMode::BCAST_RECV : ncpyEmApiMode::P2P_RECV;
-
-  NcpyEmInfo *ncpyEmInfo = (NcpyEmInfo *)CmiAlloc(sizeof(NcpyEmInfo));
-  setNcpyEmInfo(ncpyEmInfo, env, numops, NULL, emMode);
-
-  for(int i=0; i<numops; i++) {
-    post[i].ncpyEmInfo = ncpyEmInfo;
+// Transfers operation post.index of a post message into destBuffer; once all
+// of the message's operations are done, the regular entry method is enqueued.
+void CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
+  PostWalk w((envelope *)post.ncpyEmInfo->msg);
+  for(int i=0; i<post.index; i++) {  // the descriptors before this operation's
+    CkNcpyBuffer skipped;
+    w.up|skipped;
   }
-}
-
-int CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize) {
-
-  envelope *env = (envelope *)post.ncpyEmInfo->msg;
-  int numops = post.ncpyEmInfo->numOps;
-  ncpyEmApiMode emMode = post.ncpyEmInfo->mode;
-
-  if(CMI_IS_ZC_RECV(env)) {
-    int destIndex = post.index;
-    int refSize = 0;
-    NcpyEmInfo *ncpyEmInfo;
-    int layerInfoSize, ncpyObjSize, extraSize;
-    int rootNode;
-
-    layerInfoSize = CMK_COMMON_NOCOPY_DIRECT_BYTES + CMK_NOCOPY_DIRECT_BYTES;
-
-    CkNcpyMode ncpyMode = findTransferMode(getSrcPe(env), CkMyPe());
-
-    CmiSpanningTreeInfo *t = NULL;
-    ncpyEmInfo = post.ncpyEmInfo;
-
-    PUP::toMem p((void *)(((CkMarshallMsg *)EnvToUsr(env))->msgBuf));
-    PUP::fromMem up((void *)((CkMarshallMsg *)EnvToUsr(env))->msgBuf);
-    up|numops;
-    up|rootNode;
-    p|numops;
-    p|rootNode;
-
-    if(emMode == ncpyEmApiMode::BCAST_RECV) {
-      if(_topoTree == NULL) CkAbort("CkPostBufferInternal: topo tree has not been calculated \n");
-      t = getSpanningTreeInfo(rootNode);
-    }
-
-    if(ncpyMode == CkNcpyMode::RDMA) {
-      preprocessRdmaCaseForRgets(layerInfoSize, ncpyObjSize, extraSize, refSize, numops);
-    }
-
-    // source buffer
-    CkNcpyBuffer source;
-
-    bool sendBackToSourceForDereg = false;
-    for(int i=0; i<numops; i++){
-      up|source;
-
-      if(i == destIndex) {
-
-        if((size_t)destSize > source.cnt)
-          CkAbort("CkPostBuffer: posted buffer of %zu bytes is larger than the %zu-byte source (tag %zu); the posted size must be <= the source size",
-                  (size_t)destSize, source.cnt, post.tag);
-
-#if CMK_USE_CMA && CMK_REG_REQUIRED
-        if(!sendBackToSourceForDereg && ncpyMode == CkNcpyMode::CMA && source.refAckInfo != NULL)
-          sendBackToSourceForDereg = true;
-#endif
-
-        // destination buffer
-        CkNcpyBuffer dest((const void *)destBuffer, destSize, post.regMode, post.deregMode);
-
-        performEmApiNcpyTransfer(source, dest, i, t, ncpyEmInfo, extraSize, ncpyMode, rootNode, emMode);
-
-        //Update the CkRdmaWrapper pointer of the new message
-        source.ptr = destBuffer;
-
-        source.isRegistered = dest.isRegistered;
-
-        source.regMode = dest.regMode;
-
-        source.deregMode = dest.deregMode;
-
-        source.ncpyEmInfo = post.ncpyEmInfo;
-
-        memcpy(source.layerInfo, dest.layerInfo, layerInfoSize);
-      }
-      p|source;
-    }
-
-    bool allOpsComplete = false;
-
-    // check for completion
-    if(ncpyMode != CkNcpyMode::RDMA) { //operation is complete
-
-      if(numops == 1) // complete
-        allOpsComplete = true;
-
-      else { // update counter
-        ncpyEmInfo->counter++;
-        if(ncpyEmInfo->counter == ncpyEmInfo->numOps) {
-          allOpsComplete = true;
-        }
-      }
-    } else {
-      performRget(ncpyEmInfo, destIndex, extraSize);
-    }
-
-    if(!allOpsComplete) // wait for all ops to be complete
-      return true;
-
-    if(emMode == ncpyEmApiMode::P2P_RECV) {
-
-      CMI_ZC_MSGTYPE(env) = CMK_REG_NO_ZC_MSG;
-      CmiFree(ncpyEmInfo);
-
-      switch(ncpyMode) {
-        case CkNcpyMode::MEMCPY:  QdCreate(1);
-                                  enqueueNcpyMessage(CkMyPe(), env);
-                                  break;
-        case CkNcpyMode::CMA   :  if(sendBackToSourceForDereg) {
-                                    // Send back to source process to de-register
-                                    invokeRemoteNcpyAckHandler(source.pe, (void *)source.refAckInfo, ncpyHandlerIdx::CMA_DEREG_ACK);
-                                  }
-                                  QdCreate(1);
-                                  enqueueNcpyMessage(CkMyPe(), env);
-                                  break;
-
-        default                :  CmiAbort("Invalid transfer mode\n");
-                                  break;
-      }
-    } else if(emMode == ncpyEmApiMode::BCAST_RECV) {
-
-      switch(ncpyMode) {
-        case CkNcpyMode::MEMCPY:  // Invoke the bcast Ack Handler after 'numops' memcpy operations are complete
-                                  CkAssert(source.refAckInfo != NULL);
-                                  CkRdmaEMBcastAckHandler((void *)source.refAckInfo);
-                                  handleMsgOnChildPostCompletionForRecvBcast(env, ncpyEmInfo);
-                                  break;
-
-        case CkNcpyMode::CMA   :  // Invoke the Ack handler on the parent node to signal completion
-                                  sendAckMsgToParent(env);
-                                  if(t->child_count == 0) {
-                                    handleMsgOnChildPostCompletionForRecvBcast(env, ncpyEmInfo);
-                                  } else {
-                                    // Allocate a structure NcpyBcastInterimAckInfo to maintain state for ack handling
-                                    NcpyBcastInterimAckInfo *bcastAckInfo = allocateInterimNodeAckObj(env, NULL, CkMyPe());
-                                    bcastAckInfo->ncpyEmInfo = ncpyEmInfo;
-                                    handleMsgOnInterimPostCompletionForRecvBcast(env, bcastAckInfo, CkMyPe());
-                                  }
-                                  break;
-
-        default                :  CmiAbort("Invalid transfer mode\n");
-                                  break;
-      }
-    } else {
-      CmiAbort("Invalid operation mode\n");
-    }
-    return true;
-
-  } else if(CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_RECV_DONE_MSG) {
-
-    // The node-level receive already completed, so the source size is the one
-    // recorded in the post structure rather than one unpacked from the message.
-    if((size_t)destSize > post.srcSize)
-      CkAbort("CkPostBuffer: posted buffer of %zu bytes is larger than the %zu-byte source (tag %zu); the posted size must be <= the source size",
-              (size_t)destSize, post.srcSize, post.tag);
-
-    memcpy(destBuffer, post.srcBuffer, post.srcSize);
-
-    post.srcBuffer = destBuffer;
-    post.srcSize = destSize;
-
-    post.ncpyEmInfo->counter++;
-
-    if(env->getMsgtype() == ArrayBcastFwdMsg) {
-
-      CkArray *mgr = getArrayMgrFromMsg(env);
-      CkMigratable *elem = mgr->getEltFromArrMgr(post.arrayIndex);
-      int localIndex = mgr->getEltLocalIndex(post.arrayIndex);
-      (post.ncpyEmInfo->tagArray)[CmiMyRank()][localIndex * numops + post.opIndex] = post.tag;
-
-      if(post.ncpyEmInfo->counter == numops) {
-        mgr->forwardZCMsgToSpecificElem(env, elem);
-        CmiFree(post.ncpyEmInfo);
-      }
-
-    } else if(env->getMsgtype() == ForBocMsg) {
-      (post.ncpyEmInfo->tagArray)[CmiMyRank()][post.opIndex] = post.tag;
-
-      if(post.ncpyEmInfo->counter == numops) {
-        CmiHandleMessage(env);
-        CmiFree(post.ncpyEmInfo);
-      }
-    }
-    return false;
-
-  } else {
-
-    CkAbort("CkPerformRget: Incorrect message type\n");
-    return false;
-  }
+  postTransferOp(w, post, destBuffer, destSize);
 }
 /************************* End of Zerocopy Post API Async Support **********************/
+
+/******************** Zerocopy Post API: rules (doc/internals/zerocopy-post.md) ********************/
+
+#include "ckpersistent.h"
+
+namespace {
+
+// A point-to-point post message, from its first wait for a buffer or the
+// start of its transfer until its regular entry method is delivered. Counted
+// as a migration in progress for a disk checkpoint (CkMigrationStarted).
+struct PostObj;
+struct PostMsg {
+  Chare *obj;
+  NcpyEmInfo *info;
+  bool started;       // its transfer has started
+  CkLocRec *rec;      // the record whose migration the transfer holds, or null
+  PostObj *po;        // obj's entry in PostPe::objs
+  size_t slot;        // this message's index in po->msgs
+};
+
+// An object's tracked messages, so that its own are found without a scan. It
+// stays when its list empties, until the object is deleted (CkPostObjectGone).
+struct PostObj {
+  int started = 0;  // of msgs, those whose transfer has started
+  std::vector<envelope *> msgs;
+};
+
+// A message delivered while its element's migration was pending: its post
+// entry method has not run (CkRdmaPostHeldBack).
+struct PostHeldBack {
+  Chare *obj;
+  envelope *env;
+};
+
+// A message whose match waited for a buffer when its element migrated: it goes
+// in the migration message with its matched operations (CkPostPupElement).
+struct PostCarried {
+  envelope *env;
+  int numOps;
+  std::vector<CkNcpyBufferPost> ops;  // index, tag, regMode, deregMode
+};
+
+struct PostPe {
+  std::unordered_map<envelope *, PostMsg> msgs;
+  std::unordered_map<const Chare *, PostObj> objs;
+  std::unordered_map<CkLocRec *, std::vector<PostHeldBack>> heldBack;
+  std::unordered_map<const Chare *, std::vector<PostCarried>> carry;  // from the pack to the pup
+  int removing = 0;           // CkPostRemovalScope: the runtime removes array elements (rollback)
+  int held = 0;               // tracked messages whose transfer holds their record
+  bool pollOn = false;
+  double warnSeconds = 10;    // +zc_post_warn_seconds
+  bool parkCompletions = false;  // tests: completions kept until released
+  std::vector<std::pair<int, void *>> parked;
+  CkPostCounts counts;
+};
+
+CkpvStaticDeclare(PostPe *, postPe);
+inline PostPe &ppe() { return *CkpvAccess(postPe); }
+inline bool postInitialized() { return CkpvInitialized(postPe) && CkpvAccess(postPe) != nullptr; }
+
+// A waiting message's warning repeats.
+const double kWaitEvery = 60.0;
+
+// obj's migration is pending: deferred by migration holds, or its resume
+// message queued.
+bool migrationPending(const Chare *obj, CkLocRec *&rec) {
+  rec = obj != nullptr ? const_cast<Chare *>(obj)->getCkLocRec() : nullptr;
+  return rec != nullptr && (rec->pendingMigrateTo != -1 || rec->resumePosted);
+}
+
+void postPoll(void *, double);
+
+void startPoll() {
+  PostPe &P = ppe();
+  if (P.pollOn) return;
+  P.pollOn = true;
+  CcdCallFnAfter(postPoll, nullptr, std::min(1000.0, 500.0 * P.warnSeconds));
+}
+
+// The message's tracking, made at its first wait or transfer; m.po is its
+// object's entry (elements of an unordered_map keep their address).
+PostMsg &messageOf(NcpyEmInfo *info) {
+  PostPe &P = ppe();
+  auto r = P.msgs.try_emplace((envelope *)info->msg, PostMsg{info->recvObj, info, false, nullptr, nullptr, 0});
+  PostMsg &m = r.first->second;
+  if (r.second) {
+    CkMigrationStarted();
+    m.po = &P.objs[info->recvObj];
+    m.slot = m.po->msgs.size();
+    m.po->msgs.push_back((envelope *)info->msg);
+  }
+  return m;
+}
+
+// A transfer's hold of its record ends; the last release of a deferred
+// migration posts its resume message, never migrating inline.
+void releaseHold(CkLocRec *rec) {
+  PostPe &P = ppe();
+  P.held--;
+  P.counts.releases++;
+  if (rec->pendingMigrateTo != -1) P.counts.releasesDeferred++;
+  rec->noteMigrationRelease();
+}
+
+// The message's tracking ends: its regular entry method runs, its match goes
+// with its element, or its object is gone.
+void messageEnds(std::unordered_map<envelope *, PostMsg>::iterator it) {
+  PostPe &P = ppe();
+  PostMsg m = it->second;
+  envelope *env = it->first;
+  P.msgs.erase(it);
+  CkMigrationFinished();
+  // swap-remove from the object's list; the message moved into the slot learns it
+  std::vector<envelope *> &v = m.po->msgs;
+  if (m.slot >= v.size() || v[m.slot] != env)
+    CkAbort("messageEnds: a zero-copy post message's slot in its object's list is wrong\n");
+  if (m.slot + 1 != v.size()) {
+    v[m.slot] = v.back();
+    P.msgs.at(v[m.slot]).slot = m.slot;
+  }
+  v.pop_back();
+  if (m.started) m.po->started--;
+  if (m.rec != nullptr) releaseHold(m.rec);
+}
+
+// The envelopes of obj's tracked messages, copied (messageEnds changes them).
+std::vector<envelope *> messagesOf(const Chare *obj) {
+  PostPe &P = ppe();
+  auto o = P.objs.find(obj);
+  return o == P.objs.end() ? std::vector<envelope *>() : o->second.msgs;
+}
+
+bool startedFor(const Chare *obj) {
+  PostPe &P = ppe();
+  if (P.objs.empty()) return false;
+  auto o = P.objs.find(obj);
+  return o != P.objs.end() && o->second.started > 0;
+}
+
+}  // namespace
+
+void CkRdmaPostInit(char **argv) {
+  CkpvInitialize(PostPe *, postPe);
+  CkpvAccess(postPe) = new PostPe;
+  CmiGetArgDoubleDesc(argv, "+zc_post_warn_seconds", &ppe().warnSeconds,
+                      "Seconds before a warning about a zero-copy post message that waits for its buffer");
+  if (ppe().warnSeconds <= 0) ppe().warnSeconds = 10;
+}
+
+static Chare *postCallerObject(const char *call, int tag) {
+  Chare *obj = CkPostCurrentObject();
+  if (obj == nullptr)
+    CkAbort("%s: called with no current object (tag %d). Tags belong to the object that receives the message: "
+            "call it from an entry method or constructor of that object, or from an array element's "
+            "ckJustMigrated or ResumeFromSync; a library posting for its own object passes it: CkPostBuffer(buffer, size, tag, obj)\n",
+            call, tag);
+  return obj;
+}
+
+// A plain chare has no type of its own (ckGetChareType is negative): a
+// message's entry method names it.
+static const char *postDescribe(const Chare *obj, char *b, size_t n, const envelope *env) {
+  int idx = obj->ckGetChareType();
+  if (idx < 0 && env != nullptr) idx = _entryTable[const_cast<envelope *>(env)->getEpIdx()]->chareIdx;
+  const char *type = idx >= 0 ? _chareTable[idx]->name : "chare";
+  char d[128];
+  CkDescribeObject(const_cast<Chare *>(obj), d, sizeof(d));
+  snprintf(b, n, "%s (%s)", d, type);
+  return b;
+}
+
+static void postMessageWaits(NcpyEmInfo *info) {
+  messageOf(info);
+  startPoll();
+}
+
+// The transfer holds its element's migration from here until the regular entry
+// method (CkLocRec::noteMigrationHold, as device channels hold). Device post
+// transfers take no hold (charm#4459).
+static void postTransferStarts(NcpyEmInfo *info) {
+  PostMsg &m = messageOf(info);
+  if (m.started) return;
+  m.started = true;
+  PostPe &P = ppe();
+  m.po->started++;
+  CkLocRec *rec = m.obj->getCkLocRec();
+  if (rec == nullptr) return;
+  m.rec = rec;
+  rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);
+  P.held++;
+  P.counts.holds++;
+}
+
+int CkPostHoldEntries(const CkLocRec *rec, char *b, size_t n) {
+  std::vector<int> eps;
+  if (postInitialized())
+    for (const auto &kv : ppe().msgs)
+      if (kv.second.rec == rec) {
+        const int ep = kv.first->getEpIdx();
+        if (std::find(eps.begin(), eps.end(), ep) == eps.end()) eps.push_back(ep);
+      }
+  int len = 0;
+  b[0] = '\0';
+  for (int ep : eps) {
+    char name[256];
+    if (len < (int)n)
+      len += snprintf(b + len, n - len, "%s%s", len ? ", " : "", postEntryName(ep, name, sizeof(name)));
+  }
+  return (int)eps.size();
+}
+
+static void enqueuePostCompletion(int destPe, void *env) {
+  PostPe &P = ppe();
+  if (P.parkCompletions) P.parked.emplace_back(destPe, env);
+  else enqueueNcpyMessage(destPe, env);
+}
+
+bool CkRdmaPostHeldBack(envelope *env, Chare *obj) {
+  if (CMI_ZC_MSGTYPE(env) != CMK_ZC_P2P_RECV_MSG) return false;
+  CkLocRec *rec;
+  if (!migrationPending(obj, rec)) return false;
+  PostPe &P = ppe();
+  P.heldBack[rec].push_back(PostHeldBack{obj, env});
+  P.counts.heldBack++;
+  QdCreate(1);  // processed when it is delivered again or dropped
+  return true;
+}
+
+void CkRdmaPostDelivered(envelope *env) {
+  PostPe &P = ppe();
+  if (P.msgs.empty()) return;
+  auto it = P.msgs.find(env);
+  if (it != P.msgs.end()) messageEnds(it);
+}
+
+void CkPostPackElement(CkMigratable *el) {
+  PostPe &P = ppe();
+  char b[200];
+  // emigrate waited for every transfer in flight; one started since began in
+  // ckAboutToMigrate (Kale's decision Q72)
+  if (startedFor(el))
+    CkAbort("Migration of %s: the transfer of a zero-copy post message to it started in ckAboutToMigrate, "
+            "after the migration's wait for transfers in flight. Post buffers in ckJustMigrated, not in "
+            "ckAboutToMigrate\n",
+            postDescribe(el, b, sizeof(b), nullptr));
+  // messages kept back while the migration was pending follow the element: the
+  // array manager finds it gone and forwards them
+  if (!P.heldBack.empty()) {
+    auto hb = P.heldBack.find(el->getCkLocRec());
+    if (hb != P.heldBack.end()) {
+      std::vector<PostHeldBack> &v = hb->second;
+      for (size_t k = 0; k < v.size();)
+        if (v[k].obj == el) {
+          envelope *env = v[k].env;
+          v.erase(v.begin() + k);
+          QdProcess(1);
+          P.counts.heldBackForwarded++;
+          CkArrayManagerDeliver(CkMyPe(), EnvToUsr(env), 0);
+        } else {
+          k++;
+        }
+      if (v.empty()) P.heldBack.erase(hb);
+    }
+  }
+  ObjTagBufferMap &posted = CkpvAccess(ncpyPostedBufferMap);
+  ObjTagPostMap &waiting = CkpvAccess(ncpyPostedReqMap);
+  // a message whose match waits for a buffer goes with the element (its post
+  // entry method does not run again); the re-post in ckJustMigrated matches it
+  if (ObjTagPostMap::Tags *tags = waiting.of(el)) {
+    std::vector<PostCarried> carried;
+    std::unordered_map<envelope *, size_t> slot;
+    for (auto &kv : *tags) {
+      NcpyEmInfo *info = kv.second.post.ncpyEmInfo;
+      envelope *env = (envelope *)info->msg;
+      auto s = slot.try_emplace(env, carried.size());
+      if (s.second) carried.push_back(PostCarried{env, info->numOps, {}});
+      CkNcpyBufferPost op = kv.second.post;
+      op.tag = kv.first;
+      carried[s.first->second].ops.push_back(op);
+    }
+    waiting.eraseObj(el);
+    for (PostCarried &c : carried) {
+      auto m = P.msgs.find(c.env);
+      NcpyEmInfo *info = c.ops[0].ncpyEmInfo;
+      if (m != P.msgs.end()) messageEnds(m);
+      CmiFree(info);
+      CkPackMessage(&c.env);  // its pointers into itself become offsets, as for a send
+      P.counts.carriedOut++;
+    }
+    if (!carried.empty()) {
+      std::vector<PostCarried> &out = P.carry[el];
+      out.insert(out.end(), carried.begin(), carried.end());
+    }
+  }
+  // unmatched posts are dropped: the pack frees their buffers
+  posted.eraseObj(el);
+}
+
+void CkPostPupElement(PUP::er &p, CkMigratable *el) {
+  PostPe &P = ppe();
+  std::vector<PostCarried> *out = nullptr;
+  int n = 0;
+  if (!p.isUnpacking() && !P.carry.empty()) {
+    auto it = P.carry.find(el);
+    if (it != P.carry.end()) {
+      out = &it->second;
+      n = (int)out->size();
+    }
+  }
+  p | n;
+  for (int k = 0; k < n; k++) {
+    int size = 0, numOps = 0, nOps = 0;
+    envelope *env = nullptr;
+    if (!p.isUnpacking()) {
+      env = (*out)[k].env;
+      size = env->getTotalsize();
+      numOps = (*out)[k].numOps;
+      nOps = (int)(*out)[k].ops.size();
+    }
+    p | size;
+    if (p.isUnpacking()) env = (envelope *)CmiAlloc(size);
+    p((char *)env, size);
+    if (p.isUnpacking()) CkUnpackMessage(&env);
+    p | numOps;
+    p | nOps;
+    std::vector<CkNcpyBufferPost> post(p.isUnpacking() ? numOps : 0);
+    if (p.isUnpacking()) {
+      for (int i = 0; i < numOps; i++) initPostStruct(post.data(), i);
+      CkRdmaAsyncPostPreprocess(env, numOps, post.data(), static_cast<Chare *>(el));
+    }
+    for (int i = 0; i < nOps; i++) {
+      int index = 0, tag = 0;
+      unsigned short regMode = 0, deregMode = 0;
+      if (!p.isUnpacking()) {
+        const CkNcpyBufferPost &op = (*out)[k].ops[i];
+        index = op.index;
+        tag = (int)op.tag;
+        regMode = op.regMode;
+        deregMode = op.deregMode;
+      }
+      p | index;
+      p | tag;
+      p | regMode;
+      p | deregMode;
+      if (p.isUnpacking()) {  // the match waits again, here, for the element's post
+        post[index].regMode = regMode;
+        post[index].deregMode = deregMode;
+        CkMatchBuffer(post.data(), index, tag);
+      }
+    }
+    if (p.isUnpacking()) P.counts.carriedIn++;
+  }
+  if (p.isPacking() && out != nullptr) {
+    for (PostCarried &c : *out) CmiFree(c.env);
+    P.carry.erase(el);
+  }
+}
+
+void CkPostMigrationResumed(CkLocRec *rec) {
+  PostPe &P = ppe();
+  if (P.heldBack.empty()) return;
+  auto hb = P.heldBack.find(rec);
+  if (hb == P.heldBack.end()) return;
+  std::vector<PostHeldBack> v = std::move(hb->second);
+  P.heldBack.erase(hb);
+  for (PostHeldBack &h : v) {
+    QdProcess(1);
+    P.counts.heldBackHere++;
+    CkArrayManagerDeliver(CkMyPe(), EnvToUsr(h.env), 0);
+  }
+}
+
+void CkPostElementDestroyed(CkMigratable *el, bool wholeArray) {
+  if (!startedFor(el)) return;  // waiting and unstarted posts and matches are dropped quietly
+  char b[200];
+  if (ppe().removing > 0)  // a combination not supported: refused (feature-combination guideline G2)
+    CkAbort("Removal of array elements (in-memory checkpoint rollback) with a zero-copy post transfer to %s in "
+            "flight is not supported: the removal deletes the element while the transfer may still write into "
+            "its buffer. Use the disk checkpoint (CkStartCheckpoint) with the zero-copy post API, or the "
+            "zero-copy send API with the in-memory checkpoint\n",
+            postDescribe(el, b, sizeof(b), nullptr));
+  if (wholeArray)
+    CkAbort("Destruction of the whole array of %s while the transfer of a zero-copy post message to that element "
+            "is in flight: the transfer may still write into the deleted element. Pause zero-copy messages to an "
+            "array's elements before destroying it\n",
+            postDescribe(el, b, sizeof(b), nullptr));
+  CkAbort("ckDestroy of %s while the transfer of a zero-copy post message to it is in flight. Pause zero-copy "
+          "messages to an element before destroying it\n",
+          postDescribe(el, b, sizeof(b), nullptr));
+}
+
+void CkPostElementGone(CkMigratable *el) {
+  if (!postInitialized()) return;
+  PostPe &P = ppe();
+  // its started transfers end here and release their holds, since the record
+  // can stay for bound elements. Every deletion with a transfer in flight
+  // aborts first (CkPostElementDestroyed, CkPostPackElement), so none is
+  // expected; a hold must still never outlive its element.
+  if (startedFor(el))
+    for (envelope *env : messagesOf(el)) {
+      auto m = P.msgs.find(env);
+      if (m != P.msgs.end() && m->second.started) messageEnds(m);
+    }
+  // messages kept back for it are dropped
+  if (P.heldBack.empty()) return;
+  auto hb = P.heldBack.find(el->getCkLocRec());
+  if (hb == P.heldBack.end()) return;
+  std::vector<PostHeldBack> &v = hb->second;
+  for (size_t k = 0; k < v.size();)
+    if (v[k].obj == el) {
+      CmiFree(v[k].env);
+      QdProcess(1);
+      v.erase(v.begin() + k);
+    } else {
+      k++;
+    }
+  if (v.empty()) P.heldBack.erase(hb);
+}
+
+void CkPostRecGone(CkLocRec *rec) {
+#if CMK_ERROR_CHECKING
+  // a record dies after its last element's ~ArrayElement (CkPostElementGone)
+  if (!postInitialized()) return;
+  PostPe &P = ppe();
+  if (P.held > 0)
+    for (auto &kv : P.msgs)
+      if (kv.second.rec == rec) CkAbort("CkPostRecGone: a post transfer still holds a dying location record\n");
+  if (P.heldBack.count(rec)) CkAbort("CkPostRecGone: post messages are still kept for a dying location record\n");
+#else
+  (void)rec;
+#endif
+}
+
+void CkPostObjectGone(Chare *obj) {
+  if (!postInitialized()) return;
+  PostPe &P = ppe();
+  auto o = P.objs.find(obj);
+  // an array element's started transfers ended in ~ArrayElement; any here are
+  // a chare's, deleted (ckDestroy or delete) with a transfer in flight (Q58).
+  // User group and nodegroup branches are not destroyed.
+  if (o != P.objs.end() && o->second.started > 0) {
+    char b[200];
+    CkAbort("Deletion of %s (ckDestroy or delete) while the transfer of a zero-copy post message to it is in "
+            "flight. Pause zero-copy messages to a chare before deleting it\n",
+            postDescribe(obj, b, sizeof(b), o->second.msgs.empty() ? nullptr : o->second.msgs[0]));
+  }
+  ObjTagBufferMap &posted = CkpvAccess(ncpyPostedBufferMap);
+  ObjTagPostMap &waiting = CkpvAccess(ncpyPostedReqMap);
+  if (posted.byObj.empty() && waiting.byObj.empty() && o == P.objs.end() && P.carry.empty()) return;
+  posted.eraseObj(obj);
+  waiting.eraseObj(obj);
+  if (o != P.objs.end()) {
+    // its tracked messages wait for buffers (none started: that aborts above)
+    // and are freed
+    const std::vector<envelope *> envs = o->second.msgs;  // messageEnds changes the list
+    for (envelope *env : envs) {
+      auto it = P.msgs.find(env);
+      NcpyEmInfo *info = it->second.info;
+      messageEnds(it);
+      CmiFree(info);
+      CmiFree(env);
+    }
+    P.objs.erase(o);
+  }
+  if (!P.carry.empty()) P.carry.erase(obj);
+}
+
+CkPostRemovalScope::CkPostRemovalScope() {
+  if (postInitialized()) ppe().removing++;
+}
+CkPostRemovalScope::~CkPostRemovalScope() {
+  if (postInitialized()) ppe().removing--;
+}
+
+CkPostCounts CkPostCountsForTest() { return ppe().counts; }
+
+void CkPostTestParkCompletions(bool on, bool newestFirst) {
+  PostPe &P = ppe();
+  P.parkCompletions = on;
+  if (on) return;
+  std::vector<std::pair<int, void *>> v = std::move(P.parked);
+  P.parked.clear();
+  if (newestFirst) std::reverse(v.begin(), v.end());
+  for (auto &c : v) enqueueNcpyMessage(c.first, c.second);
+}
+
+int CkPostTestParked() { return (int)ppe().parked.size(); }
+
+namespace {
+
+void postPoll(void *, double) {
+  PostPe &P = ppe();
+  const double now = CkWallTimer();
+  bool printed = false;
+  char b[200];
+  for (auto &o : CkpvAccess(ncpyPostedReqMap).byObj)
+    for (auto &kv : o.second) {
+      CkPostWaiting &w = kv.second;
+      if (now - w.since < P.warnSeconds || (w.warned > 0 && now - w.warned < kWaitEvery)) continue;
+      w.warned = now;
+      printed = true;
+      envelope *env = (envelope *)w.post.ncpyEmInfo->msg;
+      const Chare *obj = (const Chare *)o.first;
+      const char *ep = _entryTable[env->getEpIdx()]->name;  // its name, without the parameters
+      const int epLen = strchr(ep, '(') != nullptr ? (int)(strchr(ep, '(') - ep) : (int)strlen(ep);
+      postDescribe(obj, b, sizeof(b), env);  // the object lives: nodegroups too, until exit
+      // another buffer of the same message is being filled: the message holds
+      // the element's migration until this one is posted too (Q74). rec is set
+      // only for an array element, which is alive while its message is tracked.
+      auto m = P.msgs.find(env);
+      if (m != P.msgs.end() && m->second.started && m->second.rec != nullptr &&
+          (m->second.rec->pendingMigrateTo != -1 || m->second.rec->resumePosted)) {
+        P.counts.partialWaitWarnings++;
+        CkPrintf("[%d] Warning: a zero-copy post message to %s (entry method %.*s) has waited %.0f s for the "
+                 "buffer of tag %d while its other buffers are being filled, and the element's migration waits "
+                 "for the whole message. An element does not call AtSync() or migrateMe() while a message with "
+                 "several nocopypost buffers has some of its buffers posted and others not; a buffer held back "
+                 "until after the migration (ckJustMigrated or ResumeFromSync) is never posted\n",
+                 CkMyPe(), b, epLen, ep, now - w.since, kv.first);
+        continue;
+      }
+      P.counts.waitWarnings++;
+      CkPrintf("[%d] Warning: a zero-copy post message to %s has waited %.0f s for its buffer: tag %d has no "
+               "CkPostBuffer from that object. A migration drops an object's unmatched posts; if it migrated "
+               "since posting, post again in ckJustMigrated\n",
+               CkMyPe(), b, now - w.since, kv.first);
+    }
+  // a migration that waits for a transfer in flight is reported by the
+  // location manager's warning (CkLocRec::deferMigration, CkPostHoldEntries)
+  if (printed) fflush(stdout);  // the warnings outlast an abort that may follow
+  P.pollOn = !CkpvAccess(ncpyPostedReqMap).empty();
+  if (P.pollOn) CcdCallFnAfter(postPoll, nullptr, std::min(1000.0, 500.0 * P.warnSeconds));
+}
+
+}  // namespace
+/********************** End of Zerocopy Post API rules **********************/

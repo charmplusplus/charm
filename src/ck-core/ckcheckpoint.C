@@ -19,6 +19,7 @@ using std::ostringstream;
 #include "charm++.h"
 #include "ck.h"
 #include "ckcheckpoint.h"
+#include "cksyncbarrier.h"
 #include "memory-isomalloc.h"
 #include "CkCheckpoint.decl.h"
 
@@ -40,8 +41,16 @@ struct PeMigrations
 };
 CkpvStaticDeclare(PeMigrations, peMigrations);
 void CkInitMigrationCounts() { CkpvInitialize(PeMigrations, peMigrations); }
+
+static long long _checkpointMigrationWaits = 0;  // on PE 0 (CkCheckpointWriteMgr)
+long long CkCheckpointMigrationWaits() { return _checkpointMigrationWaits; }
 void CkMigrationStarted() { CkpvAccess(peMigrations).started++; }
 void CkMigrationFinished() { CkpvAccess(peMigrations).finished++; }
+void CkMigrationCounts(long long *started, long long *finished)
+{
+  *started = CkpvAccess(peMigrations).started;
+  *finished = CkpvAccess(peMigrations).finished;
+}
 
 struct GroupInfo
 {
@@ -63,20 +72,6 @@ bool _inrestart = false;
 bool _restarted = false;
 int _oldNumPes = 0;
 bool _chareRestored = false;
-double chkptStartTimer = 0;
-#if CMK_SHRINK_EXPAND
-int originalnumGroups = -1;
-extern int Cmi_isOldProcess;
-extern int Cmi_myoldpe;
-extern char *_shrinkexpand_basedir;
-#endif
-
-// Required for broadcasting RO Data after recovering from failure
-#if CMK_SMP
-extern std::atomic<UInt> numZerocopyROops;
-#else
-extern UInt  numZerocopyROops; 
-#endif
 
 #ifndef CMK_CHARE_USE_PTR
 
@@ -131,14 +126,10 @@ static void bdcastRO(void){
 	// Allocate and fill out the RODataMessage
 	envelope *env = _allocEnv(RODataMsg, ps.size());
 	PUP::toMem pp((char *)EnvToUsr(env), PUP::er::IS_CHECKPOINT);
-	// Messages of type 'RODataMsg' need to have numZerocopyROops pupped in order
-	// to be processed inside _processRODataMsg
-#if CMK_SMP
-	UInt numZerocopyROopsTemp = numZerocopyROops.load(std::memory_order_relaxed);
-	pp|numZerocopyROopsTemp;
-#else
-	pp|numZerocopyROops;
-#endif
+	// _processRODataMsg reads a zerocopy count first; a checkpoint packs every
+	// readonly by value, so it is 0.
+	UInt numZerocopyROopsNone = 0;
+	pp|numZerocopyROopsNone;
 	for(i=0;i<_readonlyTable.size();i++) _readonlyTable[i]->pupData(pp);
 	
 	env->setCount(++_numInitMsgs);
@@ -146,37 +137,6 @@ static void bdcastRO(void){
 	CmiSetHandler(env, _roRestartHandlerIdx);
 	CmiSyncBroadcastAndFree(env->getTotalsize(), (char *)env);
 }
-
-#if CMK_SHRINK_EXPAND
-static void bdcastROGroupData(void){
-	int i;
-	//Determine the size of the RODataMessage
-	PUP::sizer ps(PUP::er::IS_CHECKPOINT), ps1(PUP::er::IS_CHECKPOINT);
-	CkPupROData(ps);
-	int ROSize = ps.size();
-
-	CkPupGroupData(ps1);
-	int GroupSize = ps1.size();
-
-	char *msg = (char *)CmiAlloc(CmiMsgHeaderSizeBytes + 2*sizeof(int) + ps.size() + ps1.size());
-	char *payloadOffset = msg + CmiMsgHeaderSizeBytes;
-
-	// how much data to send
-	*(int*)payloadOffset = ps.size();
-	payloadOffset += sizeof(int);
-	*(int*)payloadOffset = ps1.size();
-	payloadOffset += sizeof(int);
-
-	//Allocate and fill out the RODataMessage
-	PUP::toMem pp((char *)payloadOffset, PUP::er::IS_CHECKPOINT);
-	CkPupROData(pp);
-
-	CkPupGroupData(pp);
-
-	CmiSetHandler(msg, _ROGroupRestartHandlerIdx);
-	CmiSyncBroadcastAllAndFree(CmiMsgHeaderSizeBytes + 2*sizeof(int) + pp.size(), msg);
-}
-#endif
 
 // Print out an array index to this string as decimal fields
 // separated by underscores.
@@ -241,6 +201,23 @@ private:
   CkCallback cb;
   bool requestStatus;
   long long lastFinished = -1;  // on node 0
+  double stepWaitSince = -1.0;  // on node 0: since when a balancing step holds the write
+  bool stepWaitReported = false;
+  double stepWaitDelayMs = 1.0;  // on node 0: until the next count while a step holds it
+
+  static void recount(void*, double)
+  {
+    CProxy_CkCheckpointMgr(_sysChkptMgr).CountMigrations();
+  }
+
+  // Migrations in progress (zero-copy post messages too, waiting for their
+  // buffers or in flight): counted again after a delay that starts at 0.05 ms
+  // and doubles up to 100 ms, as the step wait's does, so the counts' traffic
+  // leaves room for quiescence detection, which may be what lets the program
+  // post the buffers.
+  double migrationWaitSince = -1.0;
+  bool migrationWaitReported = false;
+  double migrationWaitDelayMs = 0.05;
 
 public:
   CkCheckpointWriteMgr() {}
@@ -269,13 +246,63 @@ public:
 
   // On node 0: if all migrations started by this count had finished by the
   // previous one, none was in progress between them (four-counter method).
+  // The write also waits while a load balancing step is in flight anywhere
+  // (counts[2], see CountMigrations), checking again after a delay that starts
+  // at a millisecond and doubles up to 100 ms: each check is a broadcast and a
+  // reduction over every PE, and traffic that never stops can keep quiescence
+  // detection -- which ends some balancers' steps (DistributedLB) -- from
+  // finding the quiet it needs.
   void MigrationCounts(CkReductionMsg* m)
   {
     const long long* counts = (const long long*)m->getData();
-    bool settled = counts[0] == lastFinished;
-    lastFinished = settled ? -1 : counts[1];
+    const long long started = counts[0], finished = counts[1];
+    long long inStep = counts[2];
     delete m;
-    if (settled) thisProxy.Write();
+    if (inStep > 0)
+    {
+      lastFinished = -1;
+      const double now = CkWallTimer();
+      if (stepWaitSince < 0.0) stepWaitSince = now;
+      else if (!stepWaitReported && now - stepWaitSince > 10.0)
+      {
+        stepWaitReported = true;
+        CkPrintf("Checkpoint> waiting for a load balancing step in flight (%lld PEs "
+                 "and elements in it). A checkpoint started during a step is written "
+                 "after the step ends, so nothing the step needs may wait for the "
+                 "checkpoint: call AtSyncWait() (or ReadyMigrate(true), or CkStartLB) "
+                 "before waiting on it.\n", inStep);
+      }
+      CcdCallFnAfter(recount, nullptr, stepWaitDelayMs);
+      stepWaitDelayMs = std::min(2.0 * stepWaitDelayMs, 100.0);
+      return;
+    }
+    stepWaitSince = -1.0;
+    stepWaitDelayMs = 1.0;
+    stepWaitReported = false;
+    bool settled = started == lastFinished;
+    lastFinished = settled ? -1 : finished;
+    if (settled)
+    {
+      migrationWaitSince = -1.0;
+      migrationWaitDelayMs = 0.05;
+      migrationWaitReported = false;
+      thisProxy.Write();
+    }
+    else if (started != finished)
+    {
+      _checkpointMigrationWaits++;
+      const double now = CkWallTimer();
+      if (migrationWaitSince < 0.0) migrationWaitSince = now;
+      else if (!migrationWaitReported && now - migrationWaitSince > 10.0)
+      {
+        migrationWaitReported = true;
+        CkPrintf("Checkpoint> waiting for %lld migrations in progress (array elements "
+                 "migrating, or zero-copy post messages waiting for their buffers or in "
+                 "flight); the checkpoint is written once none is.\n", started - finished);
+      }
+      CcdCallFnAfter(recount, nullptr, migrationWaitDelayMs);
+      migrationWaitDelayMs = std::min(2.0 * migrationWaitDelayMs, 100.0);
+    }
     else CProxy_CkCheckpointMgr(_sysChkptMgr).CountMigrations();
   }
 
@@ -323,9 +350,26 @@ public:
 
 // Each PE counts in its own scheduler, after any entry method it is running,
 // so a migrateMe called after the contribute that led to the checkpoint is seen.
+//
+// It also counts its part in a load balancing step in flight: its AtSync
+// barrier fired and the step has not resumed its clients, or elements joined a
+// step or stopped waiting for one to be agreed. None of that is saved -- a
+// balancer's own step state would make it refuse every later step after a
+// restart, and an element stopped in AtSyncWait would never be resumed -- so
+// the write waits until no PE has any. Under +LBAsync an application can start
+// a checkpoint while its elements run through a step.
 void CkCheckpointMgr::CountMigrations(void)
 {
-  long long counts[2] = {CkpvAccess(peMigrations).started, CkpvAccess(peMigrations).finished};
+  long long inStep = 0;
+#if CMK_LBDB_ON
+  CkSyncBarrier* barrier = CkSyncBarrier::object();
+  if (barrier && barrier->stepInFlight()) inStep++;
+  int i;
+  const int numGroups = CkpvAccess(_groupIDTable)->size();
+  CKLOCMGR_LOOP(inStep += mgr->lbStepHolds(););
+#endif
+  long long counts[3] = {CkpvAccess(peMigrations).started, CkpvAccess(peMigrations).finished,
+                         inStep};
   contribute(sizeof(counts), counts, CkReduction::sum_long_long,
              CkCallback(CkIndex_CkCheckpointWriteMgr::MigrationCounts(NULL),
                         CProxy_CkCheckpointWriteMgr(_sysChkptWriteMgr)[0]));
@@ -371,17 +415,7 @@ void CkCheckpointMgr::Checkpoint(const char *dirname, CkCallback cb, bool _reque
 
 	bool success = true;
 	if (CkMyPe() == 0) {
-#if CMK_SHRINK_EXPAND
-    if (pending_realloc_state == REALLOC_IN_PROGRESS) {
-      // After restarting from this AtSync checkpoint, resume execution along the
-      // normal path (i.e. whatever the user defined as ResumeFromSync.)
-      CkCallback resumeFromSyncCB(CkIndex_LBManager::ResumeClients(), _lbmgr);
-      success &= checkpointOne(dirname, resumeFromSyncCB, requestStatus);
-    } else
-#endif
-    {
-      success &= checkpointOne(dirname, cb, requestStatus);
-    }
+    success &= checkpointOne(dirname, cb, requestStatus);
   }
 
 #ifndef CMK_CHARE_USE_PTR
@@ -508,10 +542,8 @@ void CkPupMainChareData(PUP::er &p, CkArgMsg *args)
 	// in general, if chare proxy is contained in some data structure,
 	// such as CkCallback, it is user's responsibility to
 	// update them after restarting
-#if !CMK_SHRINK_EXPAND
 	if (p.isUnpacking() && CkMyPe()==0)
 		bdcastRO();
-#endif
 
 }
 
@@ -536,6 +568,12 @@ void CkPupChareData(PUP::er &p)
 	  }
 	}
 	p|pup_flag;
+	// A chare's id holds its slot i in chare_objs, so on unpack every slot,
+	// present or not, must land at index i: CkCreateLocalChare appends the
+	// restored chare, and a chare deleted before the checkpoint is appended
+	// as an empty slot.
+	if (p.isUnpacking())
+	  CkAssert(CkpvAccess(chare_objs).size() == (size_t)i);
 	if(pup_flag)
 	{
 	  if (p.isUnpacking()) {
@@ -551,9 +589,10 @@ void CkPupChareData(PUP::er &p)
 	  Chare *obj = (Chare*)CkpvAccess(chare_objs)[i];
 	  obj->virtual_pup(p);
 	}
-	else
+	else if (p.isUnpacking())
 	{
-	  CkpvAccess(chare_objs)[i] = NULL;
+	  CkpvAccess(chare_objs).push_back(NULL);
+	  CkpvAccess(chare_types).push_back(chare_type);
 	}
   }
 
@@ -569,15 +608,15 @@ void CkPupChareData(PUP::er &p)
 	  }
 	}
 	p|pup_flag;
+	// A virtual id holds its index i in vidblocks, so as for chare_objs every
+	// entry lands at index i on unpack, a deleted chare's as an empty entry.
+	if (p.isUnpacking()) {
+	  CkAssert(CkpvAccess(vidblocks).size() == (size_t)i);
+	  CkpvAccess(vidblocks).push_back(pup_flag ? new VidBlock() : NULL);
+	}
 	if(pup_flag)
 	{
-	  if (p.isUnpacking()) {
-		  v = new VidBlock();
-		  CkpvAccess(vidblocks).push_back(v);
-	  }
-	  else{
-		  v = CkpvAccess(vidblocks)[i];
-	  }
+	  v = CkpvAccess(vidblocks)[i];
 	  v->pup(p);
 	}
   }
@@ -972,9 +1011,9 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
 	CmiNodeBarrier();
 	if (CmiMyRank() == 0) _inrestart = false;
 
-	// Every PE finishes its own initialization here, as the shrink/expand restart
-	// path already does. The other ranks of a process used to rely on the readonly
-	// broadcast from PE 0 (bdcastRO -> _roRestartHandler) to reach _initDone. On
+	// Every PE finishes its own initialization here. The other ranks of a
+	// process used to rely on the readonly broadcast from PE 0
+	// (bdcastRO -> _roRestartHandler) to reach _initDone. On
 	// reconverse that broadcast is relayed to the ranks of a remote process by the
 	// process's rank 0, inside a handler, and rank 0 was already blocked in the first
 	// node barrier of its own _initDone waiting for those very ranks: a deadlock
@@ -994,50 +1033,6 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
 		}
 	}
 }
-
-#if CMK_SHRINK_EXPAND
-// after resume and getting message
-void CkResumeRestartMain(char * msg) {
-  int i;
-  char filename[1024];
-  const char * dirname = "";
-  _inrestart = true;
-  _restarted = true;
-  CkMemCheckPT::inRestarting = true;
-  CmiPrintf("[%d]CkResumeRestartMain: Inside Resume Restart\n",CkMyPe());
-  CmiPrintf("[%d]CkResumeRestartMain: Group restored %d\n",CkMyPe(), CkpvAccess(_numGroups)-1);
-
-  int _numPes = -1;
-  if(CkMyPe()!=0) {
-    PUP::fromMem pRO((char *)(msg+CmiMsgHeaderSizeBytes+2*sizeof(int)), PUP::er::IS_CHECKPOINT);
-
-    CkPupROData(pRO);
-    CmiPrintf("[%d]CkRestartMain: readonlys restored\n",CkMyPe());
-
-    CkPupGroupData(pRO);
-    CmiPrintf("[%d]CkResumeRestartMain: Group restored %d\n",CkMyPe(), CkpvAccess(_numGroups)-1);
-  }
-
-  CmiFree(msg);
-  CmiNodeBarrier();
-  if(Cmi_isOldProcess) {
-    /* CmiPrintf("[%d] For shrinkexpand newpe=%d, oldpe=%d \n",Cmi_myoldpe, CkMyPe(), Cmi_myoldpe); */
-    // non-shrink files would be empty since LB would take care
-    FILE *datFile = openCheckpointFile(dirname, "arr", "rb", Cmi_myoldpe);
-    PUP::fromDisk  p(datFile, PUP::er::IS_CHECKPOINT);
-    CkPupArrayElementsData(p);
-    CmiFclose(datFile);
-  }
-  _initDone();
-  _inrestart = false;
-  CkMemCheckPT::inRestarting = false;
-  if(CkMyPe()==0) {
-    CmiPrintf("[%d]CkResumeRestartMain done. sending out callback.\n",CkMyPe());
-    CkPrintf("Restart from shared memory  finished in %fs, sending out the cb...\n", CmiWallTimer() - chkptStartTimer);
-    globalCb.send();
-  }
-}
-#endif
 
 // Main chare: initialize system checkpoint manager
 class CkCheckpointInit : public Chare {

@@ -27,9 +27,8 @@ post_and_match_sync: post_and_match_sync.o
 post_and_match_sync.o: post_and_match.C cifiles
 	$(CHARMC) -DSYNC_POST=1 -c post_and_match.C -o post_and_match_sync.o
 
-# With six processes the node spanning tree (at most four children per node)
-# has an intermediate node, which forwards the zerocopy broadcast to its
-# children. Not run where RUN_PROCS is empty (the Windows job sets RUN_PROCS=).
+# Six processes: transfers between processes. Not run where RUN_PROCS is
+# empty (the Windows job sets RUN_PROCS=).
 ifeq ($(CMK_GDIR),reconverse)
 RUN_PROCS = TESTRUN_PROCS=6
 endif

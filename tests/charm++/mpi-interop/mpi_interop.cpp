@@ -21,15 +21,18 @@ static void check(bool ok, int rank, const char *what, long got, long want) {
 
 int main(int argc, char **argv) {
   // SERIALIZED: with several PEs per process, an abort calls MPI_Abort from a
-  // PE thread that MPI did not create (see CharmLibInit).
+  // PE thread that MPI did not create. MULTIPLE with the LCW backend over
+  // MPI (+backend lcw), where every PE calls MPI (see CharmLibInit).
   int provided = MPI_THREAD_SINGLE;
-  MPI_Init_thread(&argc, &argv, MPI_THREAD_SERIALIZED, &provided);
+  int wanted = CmiInteropMpiTransport(argv) ? MPI_THREAD_MULTIPLE
+                                            : MPI_THREAD_SERIALIZED;
+  MPI_Init_thread(&argc, &argv, wanted, &provided);
   int rank, size;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &size);
-  if (provided < MPI_THREAD_SERIALIZED && rank == 0)
-    fprintf(stderr, "Warning: MPI provides thread level %d, below "
-            "MPI_THREAD_SERIALIZED\n", provided);
+  if (provided < wanted && rank == 0)
+    fprintf(stderr, "Warning: MPI provides thread level %d, below the %d "
+            "asked for\n", provided, wanted);
 
   int expected = argc > 1 ? atoi(argv[1]) : 0;
   if (expected <= 0) {
@@ -78,6 +81,9 @@ int main(int argc, char **argv) {
     check(sum == want, rank, "MPI allreduce", sum, want);
 
     PhaseRun(iter);
+    // The last phase goes straight to CharmLibExit, with no MPI call between,
+    // so the exit can start while another process is still ending the phase.
+    if (iter == 3) CharmLibExit();
 
     long charmSum = PhaseResult();
     MPI_Bcast(&charmSum, 1, MPI_LONG, 0, MPI_COMM_WORLD);
@@ -88,8 +94,6 @@ int main(int argc, char **argv) {
       printf("iteration %d: MPI sum %ld and Charm++ sum %ld correct\n", iter,
              sum, charmSum);
   }
-
-  CharmLibExit();
 
   long one = 1, total = 0;
   MPI_Allreduce(&one, &total, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);

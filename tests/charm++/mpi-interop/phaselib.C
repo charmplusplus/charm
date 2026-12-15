@@ -4,6 +4,7 @@
 
 CProxy_PhaseMain phaseMain;
 CProxy_PhaseElem phaseArray;
+CProxy_PhaseBlock phaseBlock;
 int phaseNumElems;
 static long lastResult = -1;
 
@@ -18,6 +19,7 @@ public:
     phaseNumElems = 4 * CkNumPes();
     phaseMain = thisProxy;
     phaseArray = CProxy_PhaseElem::ckNew(phaseNumElems);
+    phaseBlock = CProxy_PhaseBlock::ckNew();
     // End the CharmLibInit phase once array creation has completed everywhere.
     CkStartQD(CkCallback(CkIndex_PhaseMain::initDone(), thisProxy));
   }
@@ -50,6 +52,27 @@ public:
             CkMyNode(), CkNumNodes());
   }
 };
+
+// The message of PhaseBlockSend ends the scheduler pass of every PE of the
+// process it arrives in.
+class PhaseBlock : public CBase_PhaseBlock {
+public:
+  PhaseBlock() {}
+  void deliver(int n, char *data) {
+    for (int r = 0; r < CkMyNodeSize(); r++)
+      thisProxy[CkNodeFirst(CkMyNode()) + r].stop();
+  }
+  void stop() { StopCharmScheduler(); }
+};
+
+void PhaseBlockSend(int bytes) {
+  char *data = new char[bytes]();
+  for (int node = 1; node < CkNumNodes(); node++)
+    phaseBlock[CkNodeFirst(node)].deliver(bytes, data);
+  delete[] data;
+}
+
+void PhaseBlockWait() { StartCharmScheduler(); }
 
 void PhaseRun(int iter) {
   if (CkMyPe() == 0) phaseMain.run(iter);

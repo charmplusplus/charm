@@ -897,7 +897,8 @@ PR 1  Layout (section 1), packed budget (2), hashed minting with per-process
       only) and PR 1b (allocator, refills, deferred insertion, restart with any
       process count).
       Tests: PR 0's test, bcastred, megatest, pingpong, ckpt tests (tests/charm++/
-      chkpt, shrink/expand example), sections test after restart.
+      chkpt, shrink/expand example [removed with the restart-based shrink/expand,
+      #4419]), sections test after restart.
 PR 2  Manual: id layout, build flags, what "compressible" means, the sizing note,
       shrink/expand guarantees.
 PR 3  Process-level directory and cache (section 7). Measure: directory request
@@ -959,14 +960,15 @@ the release notes must say so.
 | new: 6D custom-index migration (PR 0) | hashed | minting, homePe(id), delivery by id, LB |
 | anytime_bcastred | packed | multi-hop repair |
 | chkpt + restart same P | both | id stability, counter restore |
-| shrink/expand example, P -> P/2 and P -> 2P | both | directory rebuild, counter file, key % newN |
+| shrink/expand example, P -> P/2 and P -> 2P (example removed in #4419; restart with a different P covers it) | both | directory rebuild, counter file, key % newN |
 | sections (ckmulticast) across restart | both | stable cookies |
 | tiny layout (+objid_expand huge, small U; C=4 build) | hashed | every abort, deferred-insert fallback, allocator refill |
 | startupTest, hello/4darray, leanmd | hashed | the sizing note, no behaviour change |
 
 ## 11. Open questions for Aditya
 
-Q1 Which shrink/expand path is in use on rate-aware-gpu-lb: the ckcheckpoint.C
+Q1 [The CkResumeRestartMain route was removed from recharm in #4419.]
+   Which shrink/expand path is in use on rate-aware-gpu-lb: the ckcheckpoint.C
    CkResumeRestartMain route (+shrinkexpand, Cmi_myoldpe) or something newer? Does
    the LB database survive a restart (ids held across it)?
 Q2 The AMR index: custom CkArrayIndexT with how many ints (CK_ARRAYINDEX_MAXLEN)?

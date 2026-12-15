@@ -13,6 +13,7 @@ DIRS = \
   collwake \
   collmatch \
   migrate_colls \
+  async_migrate \
   scan \
   waitall_ata \
   privatization \
@@ -37,6 +38,11 @@ endif
 # Needs a build with the syncft (memft) option.
 ifeq ($(CMK_MEM_CHECKPOINT),1)
   DIRS += memckpt
+endif
+
+# Needs a CUDA or HIP build, and a GPU to run.
+ifneq ($(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP)),)
+  DIRS += gpu_invoke_wr
 endif
 
 NONSCALEDIRS = \
@@ -89,6 +95,7 @@ RECONVERSE_NA += \
   waitall_ata \
   collmatch \
   migrate_colls \
+  async_migrate \
 
 endif
 endif

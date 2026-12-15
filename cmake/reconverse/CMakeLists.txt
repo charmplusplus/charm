@@ -87,6 +87,18 @@ else()
   set(BUILD_SHARED_LIBS ON CACHE INTERNAL "")
 endif()
 
+# Reconverse's checks of regions and counters (CMI_REGION_CHECKS) follow
+# Charm++'s error checking (--enable-error-checking, or a build without
+# --with-production), so --with-production --enable-error-checking gets them
+# too; reconverse's own default follows CMK_OPTIMIZE. FORCE, so that a
+# reconfigured build follows a changed setting: a -DRECONVERSE_ERROR_CHECKING
+# given by hand is overridden.
+if(CMK_ERROR_CHECKING)
+  set(RECONVERSE_ERROR_CHECKING ON CACHE STRING "set from Charm++'s error checking" FORCE)
+else()
+  set(RECONVERSE_ERROR_CHECKING OFF CACHE STRING "set from Charm++'s error checking" FORCE)
+endif()
+
 # Reconverse's build directory lives under charm's, not in the source tree, so
 # an out-of-tree reconverse (and the submodule itself) stays clean.
 add_subdirectory(${_reconverse_src} ${CMAKE_BINARY_DIR}/reconverse)
@@ -115,6 +127,10 @@ configure_file(${_reconverse_src}/include/persistent.h ${CMAKE_BINARY_DIR}/inclu
 # that this copy does not include converse.h itself, so anything including it
 # directly has to include converse.h first.
 configure_file(${_reconverse_src}/include/taskqueue.h ${CMAKE_BINARY_DIR}/include/ COPYONLY)
+# The persistent family's Converse API (reconverse #343: regions, counters and
+# targets; CmiPut, CmiGet, CmiSignal). converse.h does not include it; it
+# includes converse.h itself.
+configure_file(${_reconverse_src}/include/conv-region.h ${CMAKE_BINARY_DIR}/include/ COPYONLY)
 # CCS lives in libreconverse: the server-side API (conv-ccs.h and what it
 # includes) and the client-side header for programs linking ccs-client.
 # cmake/converse.cmake keeps the classic copies out of the include tree.

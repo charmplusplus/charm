@@ -1,0 +1,173 @@
+// A migrating element that reaches a PE before its array's branch exists
+// there.
+//
+// Usage: ./immigrate_before_array [rounds] [spin seconds]
+// Needs 6 processes with one PE in the second (lcrun -n 6 ... +pe 6).
+//
+// A migrant whose array has no branch yet on its new PE waits in the location
+// manager until the array's constructor registers with it
+// (CkLocMgr::addManager), and the element then arrives inside that
+// constructor. Before the fix, the constructor registered before it created
+// its broadcaster and reducer, so an element that contributed from
+// ckJustMigrated found no reducer (SIGSEGV in CkArrayListener::ckGetOffset).
+//
+// Each round makes that happen. A group creation reaches every process
+// through the spanning tree rooted at the creator's process: with
+// CMK_SPANTREE_MAXSPAN 4, process 5 gets it from process 1. PE 1, alone in
+// process 1, spins in an expedited entry method, so process 1 relays nothing.
+// Meanwhile PE 0 creates an array bound to Base, created at startup, so its
+// location manager already exists on T, the first PE of process 5. PE 0
+// inserts K elements there and sends each one to T. They reach T directly and
+// wait for the array, which arrives once PE 1's spin ends. Each element
+// contributes from ckJustMigrated and reports whether
+// EarlyMap::populateInitial had already run for its array on T: it must not
+// have, which shows the element arrived inside the array's constructor. Main
+// calls doneInserting once every element has arrived, and the reduction must
+// count K.
+
+#include <set>
+
+#include "immigrate_before_array.decl.h"
+
+/*readonly*/ CProxy_Main mainProxy;
+/*readonly*/ CProxy_EarlyMap mapProxy;
+
+static const int K = 3;
+
+class EarlyMap : public CBase_EarlyMap
+{
+  std::set<int> populated;
+
+public:
+  EarlyMap() {}
+  int procNum(int, const CkArrayIndex&) override { return 0; }
+  void populateInitial(int arrayHdl, CkArrayOptions& opts, void* ctorMsg, CkArray* mgr) override
+  {
+    populated.insert(mgr->ckGetGroupID().idx);
+    CkArrayMap::populateInitial(arrayHdl, opts, ctorMsg, mgr);
+  }
+  bool hasPopulated(CkGroupID array) const { return populated.count(array.idx) > 0; }
+};
+
+class Spinner : public CBase_Spinner
+{
+public:
+  Spinner() {}
+  void spin(double seconds)
+  {
+    mainProxy.spinning();
+    const double end = CkWallTimer() + seconds;
+    while (CkWallTimer() < end) {}
+  }
+};
+
+class Base : public CBase_Base
+{
+public:
+  Base() {}
+  Base(CkMigrateMessage* m) : CBase_Base(m) {}
+};
+
+class Main : public CBase_Main
+{
+  CProxy_Spinner spinner;
+  CProxy_Base base;
+  CProxy_Elem arr;
+  int rounds = 3;
+  double spinSeconds = 1.0;
+  int round = 0;
+  int arrivals = 0;
+  int relay, target;
+
+public:
+  Main(CkArgMsg* m)
+  {
+    if (m->argc > 1) rounds = atoi(m->argv[1]);
+    if (m->argc > 2) spinSeconds = atof(m->argv[2]);
+    delete m;
+    const int targetNode = CMK_SPANTREE_MAXSPAN + 1;  // a child of process 1
+    if (CkNumNodes() <= targetNode || CkNodeSize(1) != 1)
+    {
+      CkPrintf("skipped: immigrate_before_array needs %d or more processes and one PE in "
+               "process 1\n",
+               targetNode + 1);
+      CkExit();
+      return;
+    }
+    relay = CkNodeFirst(1);
+    target = CkNodeFirst(targetNode);
+    mainProxy = thisProxy;
+    mapProxy = CProxy_EarlyMap::ckNew();
+    CkArrayOptions opts;
+    opts.setMap(mapProxy);
+    base = CProxy_Base::ckNew(opts);
+    spinner = CProxy_Spinner::ckNew();
+    spinner[relay].spin(spinSeconds);
+  }
+
+  // The relay is spinning: the array's creation will reach the target late.
+  void spinning()
+  {
+    CkArrayOptions opts;
+    opts.bindTo(base);
+    arr = CProxy_Elem::ckNew(opts);
+    arrivals = 0;
+    for (int k = 0; k < K; k++)
+    {
+      const int idx = round * K + k;  // bound elements of earlier rounds are on the target
+      arr[idx].insert(idx, 0);
+      arr[idx].go(target);
+    }
+  }
+
+  void arrived(int idx, int pe, bool early)
+  {
+    if (pe != target)
+      CkAbort("immigrate_before_array: round %d: element %d arrived on PE %d, expected %d", round, idx,
+              pe, target);
+    if (!early)
+      CkAbort("immigrate_before_array: round %d: element %d reached PE %d after its array's "
+              "constructor, so the case was not reached (the relay spun %.1f s)",
+              round, idx, pe, spinSeconds);
+    if (++arrivals == K) arr.doneInserting();
+  }
+
+  void counted(int n)
+  {
+    if (n != K)
+      CkAbort("immigrate_before_array: round %d counted %d, expected %d", round, n, K);
+    if (++round == rounds)
+    {
+      CkPrintf("immigrate_before_array: %d rounds passed; in each, %d elements arrived on PE %d "
+               "inside their array's constructor\n",
+               rounds, K, target);
+      CkExit();
+      return;
+    }
+    spinner[relay].spin(spinSeconds);
+  }
+};
+
+class Elem : public CBase_Elem
+{
+  int k = -1;
+
+public:
+  Elem(int k_) : k(k_) {}
+  Elem(CkMigrateMessage* m) : CBase_Elem(m) {}
+  void pup(PUP::er& p) override { p | k; }
+
+  void go(int to) { migrateMe(to); }
+
+  void ckJustMigrated() override
+  {
+    CBase_Elem::ckJustMigrated();
+    const bool early = !mapProxy.ckLocalBranch()->hasPopulated(thisProxy.ckGetArrayID());
+    int one = 1;
+    contribute(sizeof(int), &one, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, counted), mainProxy));
+    mainProxy.arrived(k, CkMyPe(), early);
+  }
+};
+
+#include "immigrate_before_array.def.h"

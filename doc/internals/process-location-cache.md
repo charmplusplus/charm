@@ -442,7 +442,9 @@ other or could drop it, and each is written to keep the rule:
   process learned the id join the id's queue when the next send finds the id.
   Only an index with no id in the process is held by index, and that send asks
   the home (`CkLocMgr::requestLocation(idx)`), whose reply by index releases
-  it. The reply releases what is held under the id too.
+  it. The reply releases what is held under the id too. The choice depends
+  only on whether the process has an id for the index, never on the id the
+  message carries.
 - A retired id (section 2.2) never gets a location, so the PE that rebinds an
   index also takes the waiter bits of the old id's slot and wakes those ranks.
   The woken PE recovers the index, looks up the current id and re-addresses
@@ -625,8 +627,9 @@ affected.
 A device send picks its transfer mode on the sender from the destination PE it
 believes in (`CkRdmaDeviceOnSender`, called from generated code with
 `lastKnown(index)`): same process means the receiver may read the sender's
-device pointer directly, same host means an IPC handle, anything else means the
-network. Today the receiver aborts when the process it runs in is not the one
+device pointer directly, same host means an IPC handle when the receiving
+process opened the sender's at startup (`+gpushm`, and the receiver sees the
+sender's GPU: `GPUManager::ipcPath`), anything else means the network. Today the receiver aborts when the process it runs in is not the one
 the sender assumed (`ckrdmadevice.C`, "Destination process does not match the
 one the sender determined. Please enable CMK_GLOBAL_LOCATION_UPDATE"), and the
 advice is stale: no arch header defines that flag. The reason the question is

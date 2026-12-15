@@ -102,6 +102,8 @@ class EntryInfo {
 
     /// Policy for demand-creation entry methods
     CkArray_IfNotThere ifNotThere;
+    /// Called before CkArray_IfNotThere_abortdeleted aborts, or null
+    CkIfDeletedFn ifDeleted;
 
     EntryInfo(const char *n, CkCallFnPtr c, int m, int ci, bool ownsN=false) :
       call(c), msgIdx(m), chareIdx(ci),
@@ -110,7 +112,7 @@ class EntryInfo {
       ,messagePup(0)
 #endif
       ,traceEnabled(true), noKeep(false), isImmediate(false), isInline(false), inCharm(false), appWork(false),
-      ownsName(ownsN), name(n), ifNotThere(CkArray_IfNotThere_buffer)
+      ownsName(ownsN), name(n), ifNotThere(CkArray_IfNotThere_buffer), ifDeleted(nullptr)
     {
       if (ownsName) initName(n);
 #if CMK_CHARMDEBUG
@@ -251,7 +253,9 @@ class ChareInfo {
 /// Describes a mainchare's constructor.  These are all executed at startup.
 class MainInfo {
   public:
-    void* obj; // real type is Chare*
+    // Real type is Chare*. Stays nullptr after a restart that did not restore
+    // the mainchare (one without a migration constructor).
+    void* obj = nullptr;
     const char *name;
     int chareIdx;
     int entryIdx;

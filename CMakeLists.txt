@@ -179,7 +179,6 @@ option(CONTROLPOINT        "Enable control point" OFF)
 option(PERSISTENT          "Enable Persistent Communication API" OFF)
 option(LBUSERDATA          "Enable LB user data" OFF)
 option(LOCKLESS_QUEUE      "Enable lockless queue for PE local and node queue" OFF)
-option(SHRINKEXPAND        "Enable malleable jobs / shrink expand" OFF)
 option(NUMA                "Support memory affinity with NUMA" OFF)
 set(LBTIME_TYPE "double" CACHE STRING "Load balancing timer type")
 option(QLOGIC              "QLogic based Infiniband" OFF)
@@ -290,6 +289,17 @@ if(RANDOMIZED_MSGQ)
   message(FATAL_ERROR "--enable-randomized-msgq is a classic Converse build option and does nothing on reconverse. Reconverse randomizes at run time instead: run the program with +randomized_msgq (and +randomized_seed <N> to repeat the draws).")
 endif()
 
+# No-restart rescale (--enable-shrinkexpand): reconverse's option, which
+# defines CMK_SHRINK_EXPAND in converse_config.h. FORCE, so that a
+# reconfigured build follows a changed setting.
+if(SHRINKEXPAND)
+  set(RECONVERSE_SHRINK_EXPAND ON CACHE BOOL "set from Charm++'s SHRINKEXPAND" FORCE)
+  set(CMK_SHRINK_EXPAND 1)
+else()
+  set(RECONVERSE_SHRINK_EXPAND OFF CACHE BOOL "set from Charm++'s SHRINKEXPAND" FORCE)
+  set(CMK_SHRINK_EXPAND 0)
+endif()
+
 if(${AMPI_MPICH_TESTS})
   add_definitions(-DAMPI_ERRHANDLER_RETURN=1)
   set(BUILD_MPICH_TESTS true)
@@ -373,7 +383,6 @@ set(CMK_LBTIME_TYPE ${LBTIME_TYPE})
 set(CMK_LB_USER_DATA ${LBUSERDATA})
 
 set(CMK_RANDOMIZED_MSGQ ${RANDOMIZED_MSGQ})
-set(CMK_SHRINK_EXPAND ${SHRINKEXPAND})
 set(CMK_SMP_TRACE_COMMTHREAD ${TRACING_COMMTHREAD})
 
 set(CMK_TRACE_ENABLED ${TRACING})
@@ -1122,6 +1131,9 @@ if(CMK_COVERAGE)
 else()
   file(APPEND ${optfile_h} "#define CMK_COVERAGE 0\n")
 endif()
+# The same definition as reconverse's converse_config.h, which Charm++ code
+# does not include.
+file(APPEND ${optfile_h} "#define CMK_SHRINK_EXPAND ${CMK_SHRINK_EXPAND}\n")
 
 if(NOT ${NETWORK} STREQUAL "mpi" AND NOT ${NETWORK} MATCHES "gni-" AND NOT ${NETWORK} MATCHES "-cray")
     file(APPEND ${optfile_h} "#include \"cc-${CMK_COMPILER}.h\"\n")
@@ -1130,6 +1142,8 @@ endif()
 
 # CMK_MEM_CHECKPOINT reaches Makefiles through conv-mach-opt.mak (tests skip
 # the in-memory checkpoint tests without it); C code gets it from conv-mach-syncft.h.
+# CMK_SHRINK_EXPAND reaches Makefiles the same way, and C code through
+# conv-mach-opt.h.
 if(SYNCFT)
   set(CMK_MEM_CHECKPOINT 1)
 else()
@@ -1147,7 +1161,7 @@ foreach(l CUDA_DIR HIP_DIR BUILD_CUDA BUILD_HIP CMK_AMPI_WITH_ROMIO CMK_MACOSX C
         CMK_SUPPORTS_SWAPGLOBALS CMK_SUPPORTS_TLSGLOBALS CMK_HAS_OPENMP
         CMK_TRACE_ENABLED CMK_USE_LRTS CMK_VDIR OPTSATBUILDTIME CMK_AMPI_ONLY CMK_WINDOWS
         CMK_USE_CMA CMK_USER_SUFFIX CMK_CAN_LINK_FORTRAN CMK_SUPPORTS_MEMORY_ISOMALLOC
-	CMK_CXI CMK_MEM_CHECKPOINT)
+	CMK_CXI CMK_MEM_CHECKPOINT CMK_SHRINK_EXPAND)
     file(APPEND ${optfile_mak} "${l}:=${${l}}\n" )
 endforeach(l)
 
@@ -1169,8 +1183,8 @@ endif()
 # Options that need no .h/.sh additions
 foreach(opt TRACING TRACING_COMMTHREAD ERROR_CHECKING LBUSERDATA QLOGIC
   BUILD_SHARED TASK_QUEUE DRONE_MODE LOCKLESS_QUEUE CHARMDEBUG CCS CONTROLPOINT
-  AMPI_ERROR_CHECKING AMPI_MPICH_TESTS NUMA RANDOMIZED_MSGQ REPLAY SHRINKEXPAND
-  STATS ZLIB)
+  AMPI_ERROR_CHECKING AMPI_MPICH_TESTS NUMA RANDOMIZED_MSGQ REPLAY STATS ZLIB
+  SHRINKEXPAND)
     if(${opt})
         set(opts_enabled "${opts_enabled}${opt} ")
     endif()

@@ -39,6 +39,8 @@ public:
 	
 	/// This is how you must create a CkDataMsg
 	static CkDataMsg *buildNew(int length,const void *data);
+	/// The same, with the priority and queueing of opts
+	static CkDataMsg *buildNew(int length,const void *data,const CkEntryOptions *opts);
 	
 	void check(void);
 };

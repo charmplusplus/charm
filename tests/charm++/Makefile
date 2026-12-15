@@ -18,6 +18,7 @@ DIRS = \
   method_templates \
   demand_creation \
   createhere_race \
+  array_destroy_qd \
   startupTest \
   topology \
   io \
@@ -49,6 +50,7 @@ DIRS = \
   unbounded_migration \
   anytime_bcastred \
   atsync_reduction \
+  migrate_hooks \
   threaded_redn \
   objid_home \
   objid_insert \
@@ -63,11 +65,14 @@ DIRS = \
   objid_detour \
   objid_bindasync \
   objid_boundmany \
+  objid_homebuffer \
   collide \
   objloads \
   qd \
   reduction_migrate_ahead \
   reduction_empty_kid \
+  reduction_while_inserting \
+  immigrate_before_array \
   bcast_epoch_wrap \
   section_migrate \
   mcast_remote \
@@ -75,6 +80,10 @@ DIRS = \
   bcast_zcpup \
   arraymap_insert_abort \
   proxy_delctor \
+  bcast_priority \
+  persistent \
+  expedited_self \
+  rescale \
 
 FTDIRS = \
   jacobi3d \
@@ -104,6 +113,7 @@ NONSCALEDIRS = \
   charmxi_parsing \
   anytime_migration \
   arraymap_insert_abort \
+  rescale \
 
 TESTPDIRS = $(filter-out $(NONSCALEDIRS),$(TESTDIRS))
 

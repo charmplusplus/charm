@@ -22,7 +22,9 @@
 // - chkpt: group and nodegroup data are restored per PE / per node when the PE /
 //   node count is the same; otherwise every PE / node gets PE 0's / node 0's copy.
 //   New: a tag set on every branch before the checkpoint must be on every branch.
-// - New: readonlies are restored (roSteps, roRingSize, checked on every PE).
+// - New: readonlies are restored (roSteps, roRingSize, checked on every PE), and
+//   so is roBig, which at startup is above the zerocopy broadcast threshold (a
+//   checkpoint stores its values, every one checked on every PE).
 // - unbounded_restart: the ids of an unbounded, dynamically inserted array survive
 //   the restart; every element is reachable by index afterwards and replies with
 //   its recorded id.
@@ -38,6 +40,9 @@
 //   (FastArrayMap and HilbertArrayMap), get a message from PE 0 at every
 //   element after the checkpoint and after the restart, and each element's
 //   homePe must name an existing PE.
+// - New: device state is not checkpointed. Every ring element pups an empty
+//   pup_buffer_device buffer that its migration constructor points at a host
+//   byte; every unpack, the restart's included, must leave it nullptr.
 //
 // Options: -steps N (default 16); -ckpt-at K: checkpoint to log/ after step K
 // (without it the 16 insertions of step K happen after step 6); -c;
@@ -63,6 +68,9 @@
 /*readonly*/ CProxy_NodeData nodeGroupProxy;
 /*readonly*/ int roSteps;
 /*readonly*/ int roRingSize;
+/*readonly*/ std::vector<int> roBig;
+static const size_t roBigLen = 300000;  // 1.2 MB
+static int roBigValue(size_t i, int steps) { return (int)(i * 7) + steps; }
 
 static const int ringSize = 48;
 static const int lbPeriod = 4;      // AtSync at every step that is a multiple of this
@@ -73,6 +81,10 @@ static const int chareValue = 7;
 static const int mapX = 5, mapY = 7;  // extents of both MapElem arrays
 
 void unbufferStdout(void) { setvbuf(stdout, NULL, _IONBF, 0); }
+
+// Where a migrated or restarted ring element's empty device buffer points
+// before its unpack; never read.
+static char unpackedDeviceSentinel;
 
 // PE 0, which hosts the mainchare and the plain chare, gets elements too (charm #4218).
 static int insertPe(int i) { return i % CkNumPes(); }
@@ -135,6 +147,8 @@ public:
     a = 123; b[0] = 456; b[1] = 789;
     roSteps = nSteps;
     roRingSize = ringSize;
+    roBig.resize(roBigLen);
+    for (size_t i = 0; i < roBigLen; i++) roBig[i] = roBigValue(i, nSteps);
     mainProxy = thisProxy;
     vals.assign(ringSize, 0.0);
     ringProxy = CProxy_Ring::ckNew(ringSize);
@@ -538,6 +552,7 @@ class Ring : public CBase_Ring
   int got = 0;      // neighbour values received for step cur + (started ? 0 : 1)
   bool started = false;
   double left = 0, right = 0;
+  char* dz = nullptr;  // an empty pup_buffer_device buffer
 
   // This element's value at its index, then the step, 1 (a count of elements)
   // and 1 if the element is away from its home PE.
@@ -569,10 +584,14 @@ class Ring : public CBase_Ring
 
 public:
   Ring() : v(1.0 + 0.01 * thisIndex) { usesAtSync = true; }
-  Ring(CkMigrateMessage* m) : CBase_Ring(m) {}
+  Ring(CkMigrateMessage* m) : CBase_Ring(m) { dz = &unpackedDeviceSentinel; }
   void pup(PUP::er& p)
   {
     p | v; p | cur; p | got; p | started; p | left; p | right;
+    p.pup_buffer_device(dz, (size_t)0);
+    if (p.isUnpacking() && dz != nullptr)
+      CkAbort("ckpt_restart: ring element %d's empty pup_buffer_device buffer unpacked as "
+              "%p, not nullptr (a restart from disk must clear it)", thisIndex, (void*)dz);
   }
   void step(int s)
   {
@@ -671,6 +690,9 @@ public:
     if (roSteps != steps || roRingSize != ringSize)
       CkAbort("PE %d: readonlies roSteps=%d roRingSize=%d, expected %d and %d\n", CkMyPe(),
               roSteps, roRingSize, steps, ringSize);
+    if (roBig.size() != roBigLen) CkAbort("PE %d: readonly roBig has %zu elements\n", CkMyPe(), roBig.size());
+    for (size_t i = 0; i < roBigLen; i++)
+      if (roBig[i] != roBigValue(i, steps)) CkAbort("PE %d: readonly roBig wrong at %zu\n", CkMyPe(), i);
     const int expectPe = fromPe0 ? 0 : CkMyPe();
     if (pe != expectPe || tag != expectTag)
       CkAbort("PE %d: group data pe=%d tag=%d, expected pe=%d tag=%d\n", CkMyPe(), pe, tag,

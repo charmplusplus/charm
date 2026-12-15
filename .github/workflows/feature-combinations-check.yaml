@@ -1,0 +1,124 @@
+# Checks a runtime-core pull request against the feature-combination policy
+# with Claude, and keeps one comment on the pull request up to date.
+#
+# The policy is doc/internals/feature-combinations.md (rules F1-F6 and the
+# matrix) and the "Feature combinations" section of
+# .github/pull_request_template.md, both read from the BASE branch. For each
+# item of that section the comment gives satisfied, not satisfied, unclear or
+# not applicable, with one line of evidence, and names the head commit checked.
+# If the policy file is not on the base branch, the run posts nothing.
+#
+# It runs when a pull request that changes src/ck-core, src/ck-ldb, src/conv-*
+# or the contrib/reconverse submodule is opened, gets new commits, is reopened
+# or is marked ready for review. It skips drafts and pull requests from forks
+# (they get no secrets). A newer push to the same pull request cancels a run in
+# progress. It runs in parallel with CI and takes a few minutes.
+# Started by hand (Actions > feature-combinations-check > Run workflow, with a
+# pull request number), it checks that pull request against the default
+# branch's policy and prints the comment in the run log without posting it.
+#
+# .github/fc-check/check.py calls the Messages API directly, with read-only
+# tools over a checkout of the pull request's head; the tools and the model
+# loop are .github/bot-common/claude_bot.py, shared with design-qa.yaml. It does
+# not use Claude Code: the API refuses Claude Code's requests on an
+# organization that has only promotional credit. The script and its
+# instructions (.github/fc-check/instructions.md) come from the default branch,
+# and nothing from the pull request's branch is run (except this file itself:
+# for a pull_request event GitHub takes the workflow file from the pull
+# request, so a same-repository pull request that edits it runs its own
+# version). Each run stops tool use
+# once it has spent about $2 (COST_LIMIT_USD in check.py) or 25 turns, and the
+# comment states the run's cost.
+#
+# The comment is advisory. This workflow adds no required check, and it never
+# approves, requests changes or pushes; it edits only its own comment, marked
+# <!-- feature-combinations-check -->.
+#
+# It needs the repository secret ANTHROPIC_API_KEY_DESIGN_QA (the key design-qa
+# uses); without it the run posts nothing. To turn the check off, run
+# `gh workflow disable feature-combinations-check.yaml -R charmplusplus/charm`
+# (`gh workflow enable` turns it back on), or delete this file.
+name: feature-combinations-check
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+    paths:
+      - 'src/ck-core/**'
+      - 'src/ck-ldb/**'
+      - 'src/conv-*/**'
+      - 'contrib/reconverse'
+  # By hand, for a trial on any pull request: the check runs and prints its
+  # comment in the run log; nothing is posted.
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'pull request number to check (the comment is printed, not posted)'
+        type: number
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: feature-combinations-check-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.draft == false &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the check script from the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: bot
+          sparse-checkout: |
+            .github/fc-check
+            .github/bot-common
+          persist-credentials: false
+
+      - name: Check out the policy from the base branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch }}
+          path: base
+          sparse-checkout: |
+            doc/internals
+            .github
+          persist-credentials: false
+
+      - name: Check out the pull request's head (read by the tools only)
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || format('refs/pull/{0}/head', inputs.pr) }}
+          path: pr
+          submodules: true
+          fetch-depth: 50
+          persist-credentials: false
+
+      - name: Install the Anthropic SDK
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q anthropic==2.9.0
+
+      - name: Check
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY_DESIGN_QA }}
+          GH_TOKEN: ${{ github.token }}
+          PR_DIR: ${{ github.workspace }}/pr
+          BASE_DIR: ${{ github.workspace }}/base
+          DISPATCH_PR: ${{ inputs.pr }}
+        run: |
+          if [ -n "$DISPATCH_PR" ]; then
+            "$RUNNER_TEMP/venv/bin/python" -I bot/.github/fc-check/check.py --pr "$DISPATCH_PR" --no-post
+          else
+            "$RUNNER_TEMP/venv/bin/python" -I bot/.github/fc-check/check.py
+          fi

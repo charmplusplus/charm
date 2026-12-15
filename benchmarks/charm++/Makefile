@@ -7,6 +7,8 @@ DIRS = \
   taskSpawnRecursive \
   kNeighbor \
   zerocopy \
+  persistent \
+  atsync_step \
 
 #streamingAllToAll benchmark must be rewritten with the [aggregate] API before it can be added back
 TESTDIRS = $(DIRS)

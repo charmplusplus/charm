@@ -1549,7 +1549,7 @@ void ampiParent::pup(PUP::er &p) noexcept {
         case AMPI_SCAN_REQ:
           blockingReq = new ScanReq;
           break;
-#if CMK_CUDA
+#if CMK_GPU
         case AMPI_GPU_REQ:
           CkAbort("AMPI> error trying to PUP a non-migratable GPU request!");
           break;
@@ -1651,9 +1651,6 @@ void ampiParent::setUserJustMigratedFn(MPI_MigrateFn f) noexcept {
 }
 
 void ampiParent::ckAboutToMigrate() noexcept {
-  /* Tells the array's listeners the element is leaving; without it the
-     reduction manager on this PE keeps counting the element and a later
-     reduction over the ampiParent array (a checkpoint) never completes. */
   ArrayElement1D::ckAboutToMigrate();
   if (userAboutToMigrateFn) {
     const auto oldTCharm = CtvAccess(_curTCharm);
@@ -4329,7 +4326,7 @@ void AmpiRequestList::pup(PUP::er &p, AmpiRequestPool* pool) noexcept {
           case AMPI_SCAN_REQ:
             reqs[i] = new ScanReq;
             break;
-#if CMK_CUDA
+#if CMK_GPU
           case AMPI_GPU_REQ:
             CkAbort("AMPI> error trying to PUP a non-migratable GPU request!");
             break;
@@ -12173,7 +12170,7 @@ int AMPI_Uninstall_idle_timer(void)
 }
 
 
-#if CMK_CUDA
+#if CMK_GPU
 GPUReq::GPUReq() noexcept
 {
   comm = MPI_COMM_SELF;
@@ -12242,6 +12239,7 @@ int AMPI_GPU_Iinvoke_wr(hapiWorkRequest *to_call, MPI_Request *request)
   return MPI_SUCCESS;
 }
 
+#if CMK_CUDA
 /* Submit GPU request that will be notified of completion once the previous
  * operations in the given CUDA stream are complete */
 CLINKAGE
@@ -12259,6 +12257,7 @@ int AMPI_GPU_Iinvoke(cudaStream_t stream, MPI_Request *request)
 
   return MPI_SUCCESS;
 }
+#endif // CMK_CUDA
 
 CLINKAGE
 int AMPI_GPU_Invoke_wr(hapiWorkRequest *to_call)
@@ -12272,6 +12271,7 @@ int AMPI_GPU_Invoke_wr(hapiWorkRequest *to_call)
   return MPI_SUCCESS;
 }
 
+#if CMK_CUDA
 CLINKAGE
 int AMPI_GPU_Invoke(cudaStream_t stream)
 {
@@ -12284,6 +12284,7 @@ int AMPI_GPU_Invoke(cudaStream_t stream)
   return MPI_SUCCESS;
 }
 #endif // CMK_CUDA
+#endif // CMK_GPU
 
 #include "ampi.def.h"
 

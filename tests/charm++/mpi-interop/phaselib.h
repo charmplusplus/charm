@@ -10,4 +10,9 @@ long PhaseExpected(int iter);
 // Called by every rank: the array's last element, which is on the last PE,
 // calls CkAbort. Does not return.
 void PhaseAbort();
+// Called by rank 0 only: sends a message with bytes of data to the first PE
+// of every other process, and returns without scheduling.
+void PhaseBlockSend(int bytes);
+// Called by every other rank: returns when that message has arrived.
+void PhaseBlockWait();
 #endif

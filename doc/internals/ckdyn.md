@@ -1096,7 +1096,7 @@ The transport is the endpoint of Charm++'s device channels,
 `CkDeviceEndpointGet`, `CkDeviceEndpointPut` and `CkDeviceEndpointForget`
 written for CkDyn. `open()` takes a CUDA/HIP IPC handle of the allocation
 holding the buffer and the buffer's offset in it (the base from
-`cuMemGetAddressRange` through `dlsym`, or `hipMemGetAddressRange`): cupy,
+`hapiAllocationBase`): cupy,
 torch and pool allocators hand out pieces of larger allocations, and an IPC
 handle maps the whole allocation. `open()` also gives the buffer an `id`,
 node (20 bits) | run token (16 bits) | counter (28 bits), and enters it in its
@@ -1104,7 +1104,9 @@ process's registration table; the memory is registered (`CmiNcpyBuffer::init`,
 `CMK_BUFFER_REG`, `CMK_BUFFER_NODEREG`) the first time a transfer needs RDMA,
 and a PE of another process fetches that registration once
 (`device_endpoint_reg_req_handler`/`device_endpoint_reg_rep_handler`) and keeps
-it by id. The run token differs between a run and its restart, so an endpoint
+it by id. A channel reading a staged put by RDMA (`chanRead`) asks with the same
+pair of handlers and does not keep the registration, since a staging buffer is
+read once. The run token differs between a run and its restart, so an endpoint
 restored from a checkpoint does not name a buffer of the new run. `close()`
 deregisters and removes the entry. The pup carries the pointer, length, PE,
 process, host, the IPC handle and offset, and the id.
@@ -1162,8 +1164,8 @@ holding `cb` and calls `hapiAddCallback(stream, CkCallback(CkDynMgr::hapiDone,
 CkMyPe()), msg)`. When the stream reaches that point HAPI sends the message
 to `CkDynMgr::hapiDone` on the calling PE, which sends an empty `CkDynMsg` to
 `cb` with `CkDynCallbackSend`. `hapiAddCallback` keeps quiescence from being
-detected until then. Every CUDA- or HIP-dependent line is under
-`CMK_CUDA || CMK_HIP`; other builds abort with a message.
+detected until then. Every CUDA- or HIP-dependent line is under `CMK_GPU`;
+other builds abort with a message.
 
 ### Tests
 
@@ -1354,7 +1356,8 @@ in the build system it selects `-build-shared` and leaves out
   reduction payload or broadcast or section callback ("slot %d is an NCPY
   slot; a message with zero-copy slots is sent point to point only, not as
   ..."), a device send whose destination PE is unknown, a posted length
-  that differs from the slot's, a second post for one (object, entry, slot),
+  that differs from the slot's, a device post for a slot of 2 GiB or more
+  ("posts of 2 GiB or more are not supported"), a second post for one (object, entry, slot),
   a post for an object that is not local or for a nodegroup, a host post for
   a `DEVICE` slot or the reverse, an `NCPY` message delivered without its
   transfer, and any device call in a build without CUDA or HIP.

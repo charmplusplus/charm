@@ -10,7 +10,8 @@ ckpt_inflight.decl.h: ckpt_inflight.ci
 	$(CHARMC) ckpt_inflight.ci
 
 # Checkpoint while every element is migrating, then restart, for three seeds;
-# then once more after every element has moved by a direct ckEmigrate.
+# then once more after every element has moved by a direct ckEmigrate; then
+# with a migration deferred by a hold, and with the held element deleted.
 test: ckpt_inflight
 	for s in 1 2 3; do \
 	  rm -rf log; \
@@ -22,6 +23,12 @@ test: ckpt_inflight
 	$(call run, ./ckpt_inflight +p8 -direct )
 	sync
 	$(call run, ./ckpt_inflight +p4 +restart log )
+	rm -rf log
+	$(call run, ./ckpt_inflight +p4 -hold )
+	sync
+	$(call run, ./ckpt_inflight +p4 +restart log )
+	rm -rf log
+	$(call run, ./ckpt_inflight +p4 -hold_delete )
 	-rm -rf log
 
 smptest: all

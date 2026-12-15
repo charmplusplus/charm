@@ -4,16 +4,18 @@ COMMON_LDBS=\
    DistributedLB \
    MetisLB \
    RecBipartLB \
-   GreedyRefineCentralGPULB \
-   manager.o
+   GreedyCentralLB \
+   GreedyRefineCentralLB \
+   GreedyRefineCentralGPULB
 
 ALL_LDBS=\
    TreeLB \
    DistributedLB \
    MetisLB \
    RecBipartLB \
-   GreedyRefineCentralGPULB \
-   manager.o
+   GreedyCentralLB \
+   GreedyRefineCentralLB \
+   GreedyRefineCentralGPULB
 
 $(L)/libmoduleTreeLB.a:
 LBHEADERS += TreeLB.h TreeLB.decl.h
@@ -26,6 +28,12 @@ LBHEADERS += MetisLB.h MetisLB.decl.h
 
 $(L)/libmoduleRecBipartLB.a:
 LBHEADERS += RecBipartLB.h RecBipartLB.decl.h
+
+$(L)/libmoduleGreedyCentralLB.a:
+LBHEADERS += GreedyCentralLB.h GreedyCentralLB.decl.h
+
+$(L)/libmoduleGreedyRefineCentralLB.a:
+LBHEADERS += GreedyRefineCentralLB.h GreedyRefineCentralLB.decl.h
 
 $(L)/libmoduleGreedyRefineCentralGPULB.a:
 LBHEADERS += GreedyRefineCentralGPULB.h GreedyRefineCentralGPULB.decl.h
@@ -43,6 +51,8 @@ ALL_LB_OBJS=EveryLB.o \
     DistributedLB.o \
     MetisLB.o \
     RecBipartLB.o \
+    GreedyCentralLB.o \
+    GreedyRefineCentralLB.o \
     GreedyRefineCentralGPULB.o \
     ScotchLB.o \
     TempAwareRefineLB.o \
@@ -52,6 +62,8 @@ EVERYLB_DEPS=EveryLB.o \
     DistributedLB.o \
     MetisLB.o \
     RecBipartLB.o \
+    GreedyCentralLB.o \
+    GreedyRefineCentralLB.o \
     GreedyRefineCentralGPULB.o \
 # CommonLBs dependencies
 COMMONLBS_DEPS=CommonLBs.o \
@@ -59,8 +71,9 @@ COMMONLBS_DEPS=CommonLBs.o \
     DistributedLB.o \
     MetisLB.o \
     RecBipartLB.o \
+    GreedyCentralLB.o \
+    GreedyRefineCentralLB.o \
     GreedyRefineCentralGPULB.o \
-    manager.o \
 
 $(L)/libmoduleEveryLB.a: $(EVERYLB_DEPS)
 $(L)/libmoduleCommonLBs.a: $(COMMONLBS_DEPS)

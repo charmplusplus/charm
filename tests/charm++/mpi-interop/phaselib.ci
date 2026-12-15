@@ -2,6 +2,7 @@ mainmodule phaselib {
   readonly CProxy_PhaseMain phaseMain;
   readonly CProxy_PhaseElem phaseArray;
   readonly int phaseNumElems;
+  readonly CProxy_PhaseBlock phaseBlock;
 
   mainchare PhaseMain {
     entry PhaseMain(CkArgMsg *m);
@@ -14,5 +15,11 @@ mainmodule phaselib {
     entry PhaseElem();
     entry void work(int iter);
     entry void abortHere();
+  };
+
+  group PhaseBlock {
+    entry PhaseBlock();
+    entry void deliver(int n, char data[n]);
+    entry void stop();
   };
 };

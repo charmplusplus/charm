@@ -8,8 +8,12 @@
 
 #define AMPI_INTERNAL_SKIP_FUNCTIONS
 
+/* CMK_GPU and CMK_CUDA come from conv-mach-opt.h, through conv-config.h. Only
+   AMPI_GPU_Iinvoke and AMPI_GPU_Invoke take a CUDA type (cudaStream_t). */
+#if CMK_GPU
 #if CMK_CUDA
 #include <cuda_runtime.h>
+#endif
 typedef struct hapiWorkRequest hapiWorkRequest;
 #endif
 

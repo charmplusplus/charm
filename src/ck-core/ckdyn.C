@@ -21,7 +21,7 @@
 #include <atomic>
 #include <map>
 #include <type_traits>
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 #include "hapi.h"
 #endif
 
@@ -143,11 +143,18 @@ void ArrayElemDyn::fillTarget(CkDynTarget *t) const {
   fillIndex(thisIndexMax, t->u.array.index, &t->u.array.ndims);
 }
 
-/* The PE an array element was last known on, or -1 before the array has a
-   branch on this PE (the device send path then aborts with its own message). */
+/* The PE of an array element for a device send: -1 before the array has a
+   branch on this PE (the device send path then aborts with its own message),
+   CKDYN_DEVICE_DEST_UNKNOWN (CK_DEVICE_DEST_UNKNOWN) when this PE has no
+   location for the element (the lookup then asks the home, so a later send
+   knows it). Not lastKnown(), which then names the home PE: not where an
+   inserted or migrated element lives. */
+#define CKDYN_DEVICE_DEST_UNKNOWN (-2)
 static int lastKnownPe(int aid, const CkArrayIndex &ix) {
   CkArray *a = CkArrayID(gidOf(aid)).ckLocalBranch();
-  return a ? a->lastKnown(ix) : -1;
+  if (!a) return -1;
+  const int pe = a->getLocMgr()->whichPeOrRequest(ix);
+  return pe < 0 ? CKDYN_DEVICE_DEST_UNKNOWN : pe;
 }
 
 static ArrayElement *localArrayElem(int aid, int ndims, const int *index) {
@@ -166,7 +173,13 @@ static Chare *localChare(const CkDynTarget *t) {
     case CKDYN_CHARE:
       if (t->u.chare.pe != CkMyPe()) return nullptr;
 #ifndef CMK_CHARE_USE_PTR
-      return (Chare *)CkpvAccess(chare_objs)[(CmiIntPtr)t->u.chare.ptr];
+    {
+      /* out of range after a restart on a different PE count, which does not
+         restore singleton chares */
+      CmiIntPtr idx = (CmiIntPtr)t->u.chare.ptr;
+      if (idx < 0 || (size_t)idx >= CkpvAccess(chare_objs).size()) return nullptr;
+      return (Chare *)CkpvAccess(chare_objs)[idx];
+    }
 #else
       return (Chare *)t->u.chare.ptr;
 #endif
@@ -568,7 +581,7 @@ extern "C" void CkDynMsgAddNcpy(CkDynMsgBuilder *b, const CkDynBufDesc *d, CkDyn
 }
 
 extern "C" void CkDynMsgAddDevice(CkDynMsgBuilder *b, const CkDynDevDesc *d, CkDynBufDone done, void *arg) {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   if (!b->zc.empty() && !b->zcDevice) CkAbort("CkDyn: one message cannot carry both NCPY and DEVICE slots");
   b->zcDevice = true;
   ZcRec z = { d->ptr, d->len, done, arg, d->stream };
@@ -2782,7 +2795,7 @@ static size_t zcPrefixLen(const char *buf, int fmt, int *n, std::vector<size_t> 
     for (int i = 0; i < *n; i++) { if (offs) offs->push_back(up.size()); CkNcpyBuffer nb; up | nb; }
     return align16(up.size());
   }
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   PUP::sizer ps;
   ps | *n;
   for (int i = 0; i < *n; i++) {
@@ -2857,7 +2870,7 @@ static void zcFreeUnsent(CkDynMsg *m) {
   for (int i = 0; i < n; i++) {
     PUP::fromMem up(m->buf + offs[i]);
     if (k == ZC_HOST) { CkNcpyBuffer nb; up | nb; zcSendLater(nb.cb); }
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
     else { CkDeviceBuffer db; up | db; zcSendLater(db.cb); }
 #endif
   }
@@ -2885,7 +2898,7 @@ static size_t zcBuildPrefix(CkDynMsgBuilder *b, std::vector<char> &out) {
     for (CkNcpyBuffer &nb : nbs) pm | nb;
     return pre;
   }
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   std::vector<CkDeviceBuffer> dbs;
   dbs.reserve(n);
   for (const ZcRec &z : b->zc)
@@ -2906,17 +2919,19 @@ static size_t zcBuildPrefix(CkDynMsgBuilder *b, std::vector<char> &out) {
 
 /* transfer modes of DEVICE slots and persistent device buffers (dpAnnounce) */
 enum { DP_MEMCPY = 0, DP_MODE_IPC = 1, DP_RDMA = 2 };
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 static void dpAnnounce(const char *what, int mode);
-static bool dpUseShm();
+static bool dpIpcPath(int destPe);
 #endif
 
 /* A device message's sender-side work, once the destination PE is known:
    CkRdmaDeviceOnSender (stream synchronization or IPC staging, registration,
    acknowledgement ids), and the descriptors re-pupped in place. */
 static void zcDevicePrepare(CkDynMsg *m, int destPe) {
-#if CMK_CUDA || CMK_HIP
-  if (destPe < 0 || destPe >= CkNumPes())
+#if CMK_GPU
+  static_assert(CKDYN_DEVICE_DEST_UNKNOWN == CK_DEVICE_DEST_UNKNOWN, "CkDyn: unknown-destination value");
+  const bool unknownDest = (destPe == CK_DEVICE_DEST_UNKNOWN);
+  if (!unknownDest && (destPe < 0 || destPe >= CkNumPes()))
     CkAbort("CkDyn: a message with DEVICE slots needs a destination PE known at send time (got %d)", destPe);
   char *buf = m->buf;
   int n;
@@ -2939,8 +2954,9 @@ static void zcDevicePrepare(CkDynMsg *m, int destPe) {
     }
   std::vector<CkDeviceBuffer *> bp(n);
   for (int i = 0; i < n; i++) bp[i] = &dbs[i];
-  dpAnnounce("DEVICE slots", CmiNodeOf(destPe) == CkMyNode() ? DP_MEMCPY
-             : (CmiPeOnSamePhysicalNode(destPe, CkMyPe()) && dpUseShm()) ? DP_MODE_IPC : DP_RDMA);
+  dpAnnounce("DEVICE slots", unknownDest ? (CkNumNodes() == 1 ? DP_MEMCPY : DP_RDMA)
+             : CmiNodeOf(destPe) == CkMyNode() ? DP_MEMCPY
+             : dpIpcPath(destPe) ? DP_MODE_IPC : DP_RDMA);
   CkRdmaDeviceOnSender(destPe, n, bp.data());
   PUP::toMem pm(buf);
   pm | n;
@@ -3020,7 +3036,7 @@ static void zcApplyHostPosts(CkDynMsg *m, CkDynObj &d, int ep) {
   }
 }
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 /* Device memory CkDyn allocated for received DEVICE slots (CkDeviceMalloc),
    and the delivered messages that still hold some because the binding
    retained them. Process-wide: a binding may release on any PE. */
@@ -3074,7 +3090,7 @@ static bool zcArrive(CkDynMsg *m, CkDynObj *d, int ep) {
     if (d && d->posts) zcApplyHostPosts(m, *d, ep);
     return false;
   }
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   if (t == CMK_ZC_DEVICE_MSG) { zcDeviceIssue(m, d, ep); return true; }
 #endif
   return false;
@@ -3083,7 +3099,7 @@ static bool zcArrive(CkDynMsg *m, CkDynObj *d, int ep) {
 /* After the hook: device memory CkDyn allocated for the slots is freed now
    if the binding kept no retain, else when the last retain is released. */
 static void zcAfterDelivery(void *msg) {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   envelope *env = UsrToEnv(msg);
   if (zcFormat(env) != ZC_DEVICE) return;
   int n;
@@ -3106,7 +3122,7 @@ static void zcAfterDelivery(void *msg) {
 }
 
 static void zcBeforeRelease(void *msg) {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   std::lock_guard<std::mutex> g(g_zcLock);
   if (g_zcHeld.empty()) return;
   auto it = g_zcHeld.find(msg);
@@ -3132,7 +3148,7 @@ static const void *zcViewPtr(const CkDynMsgView *v, const CkDynSlot *s) {
   if ((int)s->reserved2 >= n) CkAbort("CkDyn: zero-copy slot names descriptor %u of %d", s->reserved2, n);
   PUP::fromMem up(m->buf + offs[s->reserved2]);
   if (fmt == ZC_HOST) { CkNcpyBuffer nb; up | nb; return nb.ptr; }
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   CkDeviceBuffer db; up | db; return db.ptr;
 #else
   return nullptr;
@@ -3182,7 +3198,7 @@ extern "C" void CkDynPostBuffer(const CkDynTarget *t, int ep, int slot, const Ck
 }
 
 extern "C" void CkDynPostDeviceBuffer(const CkDynTarget *t, int ep, int slot, const CkDynDevDesc *d) {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   addPost(t, ep, slot, true, d->device, d->ptr, d->len);
 #else
   (void)t; (void)ep; (void)slot; (void)d;
@@ -3201,7 +3217,7 @@ extern "C" void CkDynPostDeviceBuffer(const CkDynTarget *t, int ep, int slot, co
    forgets them in CkDynDevPersistClose (or when a handle of the same peer
    buffer with a new id, a reopen, replaces one). */
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 #include "gpumanager.h"
 #include "ck.h"   /* QdCreate */
 CsvExtern(GPUManager, gpu_manager);
@@ -3225,7 +3241,7 @@ struct CkDynDevPersist {
 
 struct DpOp { CkDynDevPersist *p; uint32_t refnum; };
 
-static bool dpUseShm() { return CsvAccess(gpu_manager).use_shm; }
+static bool dpIpcPath(int destPe) { return CsvAccess(gpu_manager).ipcPath(CkMyNode(), CmiNodeOf(destPe)); }
 
 /* One line per process and mode the first time DEVICE slots use it. */
 static void dpAnnounce(const char *what, int mode) {
@@ -3376,7 +3392,7 @@ extern "C" void CkDynDevPersistPut(const void *, CkDynDevPersist *, uint32_t) { 
    message holding cb; hapiAddCallback keeps quiescence from being detected
    until then. */
 extern "C" void CkDynHapiAddCallback(uint64_t stream, const CkDynCallback *cb) {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   CkDynMsgBuilder *b = CkDynMsgBegin(1, sizeof *cb, 0, 0, -1);
   CkDynMsgAddCallback(b, cb);
   CkDynMsg *m = CkDynMsgFinish(b, 0);
@@ -3398,12 +3414,12 @@ void CkDynMgr::hapiDone(CkDynMsg *m) {
   CkDynCallbackSend(&cb, emptyMsg());
 }
 
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
 CpvExtern(int, my_device);
 #endif
 
 extern "C" int CkDynHapiMyDevice(void) {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   return CpvAccess(my_device);
 #else
   return -1;
@@ -3411,7 +3427,7 @@ extern "C" int CkDynHapiMyDevice(void) {
 }
 
 extern "C" int CkDynHapiUseMyDevice(void) {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   int dev = CpvAccess(my_device);
   hapiCheck(hapiSetDevice(dev));
   return dev;
@@ -3421,7 +3437,7 @@ extern "C" int CkDynHapiUseMyDevice(void) {
 }
 
 extern "C" int CkDynHasDeviceSupport(void) {
-#if CMK_CUDA || CMK_HIP
+#if CMK_GPU
   return 1;
 #else
   return 0;
@@ -3523,6 +3539,7 @@ extern "C" int CkDynRefnumBytes(void) { return (int)sizeof(CMK_REFNUM_TYPE); }
 static size_t s_roSizedLen = 0;   /* pack_readonly_size of the last sizing pass, checked as pupObj does */
 
 static void ckdynRoPup(void *pup_er) {
+  if (readonlyZcPreparing()) return;  // the readonly zerocopy prepare pass: no data here yet
   PUP::er &p = *(PUP::er *)pup_er;
   PUP::mem *mem = dynamic_cast<PUP::mem *>(&p);
   if (!p.isUnpacking()) {

@@ -65,27 +65,37 @@ the teardown that made it obsolete.
 The old tree is freed after the first reduction completes over the new tree
 (`recvRedMsg`, `currentTreeUp`): the root sends `freeup` to the old root
 entry on its own PE (`oldc` chain) or on the old PE (`oldtree`). Freeing is
-by count, not by that message alone, because multicasts may still be in
-flight inside the old tree:
+by count, not by that message alone, because messages may still be in flight
+inside the old tree, and nothing orders them with `freeup`:
 
-- Every entry counts the multicasts it has delivered (`received`, in
-  `delivered`) and the ones it has forwarded to each child (`sentToChild`,
-  same order as `children`). A root also counts the multicasts handed to it
+- Every message a parent sends to a child entry, other than `freeup`, is
+  counted: when sent, in the parent's `sentToChild` (same order as
+  `children`), and when handled, in the child's `received` (`delivered`).
+  These are the multicasts (a split multicast counts once, at packet 0), the
+  `teardown` (`obsoleteTree`), and the `updateRedNo`
+  (`sendRedNoToChildren`). A child can get two teardowns, from a `retire`
+  that found only some children registered and from `childrenReady`; both
+  are counted. A root tears itself down by a direct call (`resetCookie`,
+  `retire`), never by a message. A root also counts the multicasts handed to it
   (`injected`): in `sendToSection` for a send on the root's PE, and in
   `recvFromRemote` for a send through a copy of the section proxy on another
   PE, which `sendToSection` forwards whole to the root ("Multicast not
   optimized" warning).
-- `freeup(cookie, expected)` records `expected`, the number of multicasts the
-  parent forwarded to this entry, or the root's own `injected` when the
-  argument is -1, and sets `freeRequested`.
-- `tryFree` deletes the entry when `received == expected`. Only then are its
-  own `sentToChild` counts final, so only then does it send `freeup` with
-  those counts to its children. `tryFree` runs from `freeup` and from
-  `delivered`, whichever completes the count last.
+- `freeup(cookie, expected)` records `expected`, the number of counted
+  messages the parent sent to this entry, or the root's own `injected` when
+  the argument is -1, and sets `freeRequested`.
+- `tryFree` deletes the entry when its tree is built (`built`, set in
+  `childrenReady`) and `received == expected`. Only then are its own
+  `sentToChild` counts final, so only then does it send `freeup` with those
+  counts to its children. `tryFree` runs from `freeup`, from `delivered` and
+  from `childrenReady`, whichever comes last. The `built` test is for a root
+  retired before its tree was built (the root moved twice in a row): with no
+  multicast, its count is complete at once, while its own `setup` and its
+  children's `recvCookie` may still be queued.
 
-Invariant: an entry is deleted only after the last multicast its parent
-forwarded to it has been delivered through it, so no multicast reaches a
-freed entry. `sendToLocal` asserts that an entry with no local members has no
+Invariant: an entry is deleted only after its tree is built and the last
+counted message its parent sent to it has been handled, so no multicast,
+teardown or reduction number reaches a freed entry. `sendToLocal` asserts that an entry with no local members has no
 parent: only a root, current or retired, is in that state.
 
 Not covered by the count:
@@ -96,3 +106,7 @@ Not covered by the count:
   way to the root when the root is freed, such as one sent to a root that has
   since retired: the root counts it only when it arrives (`recvFromRemote`).
   Such a proxy must be reset after the root migrates.
+- An old tree left behind by a root that retires before it completes a
+  reduction over its own tree. Only `reduceFragment` sends `freeup` to a
+  root's `oldtree`, and a retired root never reaches it, so that old tree
+  is never freed. This is a leak, not a use after free.

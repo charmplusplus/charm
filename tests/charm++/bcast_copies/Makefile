@@ -2,8 +2,9 @@
 -include ../../../include/conv-mach-opt.mak
 CHARMC=../../../bin/charmc $(OPTS)
 
-# Not in tests/charm++/Makefile DIRS on purpose: a stress-and-audit program
-# for hand runs (see README), not a CI test.
+# In TEST_DIRS of .github/workflows/reconverse-ci.yaml (make test, about a
+# second); not in tests/charm++/Makefile DIRS. testall and the site runs in the
+# README are for hand runs.
 
 all: nokeepaudit
 
@@ -20,7 +21,7 @@ clean:
 test: nokeepaudit
 	$(call run, ./nokeepaudit +p4 3 1024 0 0 200)
 
-# Also the [threaded, nokeep] cases (bit 1 and 4) and the custom-packed
+# Also the suspending [threaded, nokeep] cases (bit 4) and the custom-packed
 # array broadcast to a keep entry (bit 2); all safe with charm PRs
 # #4000/#4001 and #4002/#4003.
 testall: nokeepaudit
