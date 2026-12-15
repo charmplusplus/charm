@@ -5,6 +5,7 @@ mainmodule lbrescale {
   readonly int numCells;
   readonly int oneAtSync;
   readonly int asyncJoin;
+  readonly int pinnedIndex;
 
   mainchare Main {
     entry Main(CkArgMsg *m);
@@ -13,6 +14,7 @@ mainmodule lbrescale {
     entry [reductiontarget] void resumed(int migrations);
     entry void replied(CkDataMsg *m);
     entry [reductiontarget] void verified(int n[2], int len);
+    entry [reductiontarget] void censusDone(int n[len], int len);
     entry void persistentMade();
     entry void refusalQuiet();
     entry void verifyAllFinal();
@@ -24,6 +26,7 @@ mainmodule lbrescale {
     entry void neighbor(int it, long v);
     entry void balance();
     entry void verify(int pass, int it);
+    entry void census();
   };
 
   group Tally {

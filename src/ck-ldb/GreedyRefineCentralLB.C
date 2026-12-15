@@ -349,8 +349,8 @@ double GreedyRefineCentralLB::fillData(LDStats *stats,
       unmigratableObjs++;
       GreedyRefineCentralLB::GProc &p = procs[pe];
       if (!p.available) {
-        // +LBEvacuateOnly: it stays there (work() warns), out of every load.
-        if (_lb_args.evacuateOnly()) continue;
+        // An evacuate-only step: it stays there (work() warns), out of every load.
+        if (evacuateOnlyStep()) continue;
         CkAbort("GreedyRefineCentralLB: nonmigratable object on unavailable processor\n");
       }
       // take non-migratable object load as background load
@@ -477,13 +477,14 @@ void GreedyRefineCentralLB::work(LDStats *stats)
   totalObjs = stats->n_migrateobjs;  // receiveSolutions reads it on this PE
   const int n_pes = stats->nprocs();
 
-  // +LBEvacuateOnly in a step in which a migratable object is on an
-  // unavailable PE: every object on an available PE stays, and the objects on
-  // unavailable PEs are placed as in the normal path. Only the decision PE
-  // computes it; in the search the others send no candidate. The statistics,
-  // availability included, are the same on every PE, so all PEs agree.
+  // An evacuate-only step (evacuateOnlyStep) in which a migratable object is
+  // on an unavailable PE: every object on an available PE stays, and the
+  // objects on unavailable PEs are placed as in the normal path. Only the
+  // decision PE computes it; in the search the others send no candidate. The
+  // statistics, availability and request included, are the same on every PE,
+  // so all PEs agree.
   bool stayAll = false;
-  if (_lb_args.evacuateOnly()) {
+  if (evacuateOnlyStep()) {
     std::vector<int> stuck(n_pes, 0);  // non-migratable objects per unavailable PE
     int nStuck = 0;
     for (int i = 0; i < (int)stats->objData.size(); i++) {
@@ -496,7 +497,7 @@ void GreedyRefineCentralLB::work(LDStats *stats)
       std::string pes;
       for (int pe = 0; pe < n_pes; pe++)
         if (stuck[pe]) pes += " " + std::to_string(pe);
-      CkPrintf("CharmLB> %s: +LBEvacuateOnly: %d non-migratable object(s) stay on unavailable "
+      CkPrintf("CharmLB> %s: evacuate only: %d non-migratable object(s) stay on unavailable "
                "PE(s)%s\n", lbname, nStuck, pes.c_str());
     }
   }

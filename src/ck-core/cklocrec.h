@@ -29,6 +29,10 @@ enum class CkMigrationHoldKind : unsigned char {
 };
 // This PE's records with migration holds, read by the rescale point.
 long CkMigrationHeldRecords();
+// The array elements (records) on this PE; the first is named in b as
+// "Cell(3) of array 5 on PE 2, which is not migratable" (or "which the load
+// balancer did not move"). Read at a rescale request's step.
+long CkLocalElements(char *b, size_t n);
 // This PE's reports of migrations held too long, in a line of their own or
 // in the summary line (tests).
 long CkMigrationHoldWarnings();

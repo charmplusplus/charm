@@ -26,6 +26,7 @@ void LBObjLoadsCcsHandler(char* msg);
 
 #include "CentralLB.h"
 #include <cstdarg>
+#include <climits>
 
 CkGroupID _lbmgr;
 // CkLBSetAsync called before the LBManager group exists (see LBMgrInit):
@@ -482,6 +483,11 @@ void _loadbalancerInit()
                    "Load balancing steps at which a rescale request may be postponed before "
                    "it is refused (default 10)");
   if (_lb_args.rescaleMaxPostponements() < 1) _lb_args.rescaleMaxPostponements() = 1;
+  // A test option, not in the manual (doc/internals/rescale.md).
+  _lb_args.rescaleTestEvacuate() =
+      CmiGetArgFlagDesc(argv, "+rescale_test_evacuate",
+                        "A rescale request may drop PEs; its step empties them and the PE count "
+                        "stays (test option)");
 
   // both +LBDebug and +LBDebug level should work
   if (!CmiGetArgIntDesc(argv, "+LBDebug", &_lb_args.debug(),
@@ -623,6 +629,7 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBScatterThreshold");
   _registerCommandLineOpt("+LBDebug");
   _registerCommandLineOpt("+rescale_max_postponements");
+  _registerCommandLineOpt("+rescale_test_evacuate");
   _registerCommandLineOpt("+LBPrintSummary");
   _registerCommandLineOpt("+LBNoBackground");
   _registerCommandLineOpt("+LBObjOnly");
@@ -1038,6 +1045,14 @@ void LBManager::set_avail_vector(const std::vector<char>& bitmap)
     CkAbort("set_avail_vector: the vector has %d entries, fewer than the %d PEs\n",
             (int)bitmap.size(), num_proc);
   set_avail_vector(bitmap.data());
+}
+
+void LBManager::stepAvailVector(std::vector<char>& bitmap) const
+{
+  get_avail_vector(bitmap);
+  const std::vector<char>& keep = rescale_pending.seq != 0 ? rescale_pending.keep : rescale_kept;
+  for (int pe = 0; pe < (int)keep.size(); pe++)
+    if (!keep[pe]) bitmap[pe] = 0;
 }
 
 // Outside PE 0's process the process's vector follows the decisions.
@@ -1653,8 +1668,10 @@ bool rescaleStepCause(const int* v, char* buf, size_t n, const char** remedy)
 
 }  // namespace
 
-void LBManager::rescaleStepValues(int* v, const IrrGroup* balancer, int pendingArrivals)
+void LBManager::rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer,
+                                   int pendingArrivals) const
 {
+  int* v = d->values;
   _ckRescaleRefusedState(v + kRescaleRegions);
   v[kRescaleAsync] = _lb_args.lbAsync() ? 1 : 0;
   v[kRescalePeriod] = _lb_args.lbperiod() != -1.0 ? 1 : 0;
@@ -1663,6 +1680,11 @@ void LBManager::rescaleStepValues(int* v, const IrrGroup* balancer, int pendingA
   v[kRescaleSections] = (int)(r.sectionContributed - r.sectionReduced);
   v[kRescaleHolds] = (int)CkMigrationHeldRecords();
   v[kRescaleArrivals] = pendingArrivals;
+  d->left[0] = 0;
+  v[kRescaleLeft] = _lb_args.rescaleTestEvacuate() && !decided_avail[CkMyPe()]
+                        ? (int)CkLocalElements(d->left, sizeof(d->left))
+                        : 0;
+  d->leftPe = v[kRescaleLeft] > 0 ? CkMyPe() : INT_MAX;
 }
 
 // The reason a request is refused, or nullptr: from what PE 0 knows by itself,
@@ -1690,7 +1712,10 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
     return "the request names PE 0 as leaving [combo P25]: PE 0 stays in every rescale; keep it";
   int kept = 0;
   for (int pe = 0; pe < CkNumPes(); pe++) kept += req.keep.empty() || req.keep[pe] != 0;
-  if (req.targetNumPes != CkNumPes() || kept != CkNumPes())
+  // +rescale_test_evacuate: a keep list that drops PEs, with the target its
+  // count, empties the PEs it drops.
+  const bool evacuate = _lb_args.rescaleTestEvacuate() && req.targetNumPes == kept;
+  if (!evacuate && (req.targetNumPes != CkNumPes() || kept != CkNumPes()))
   {
     snprintf(buf, n, "the request asks for %d PEs and keeps %d of the %d: this version carries "
              "out the no-op rescale only (%d PEs, every PE kept) [combo P26]",
@@ -1821,8 +1846,9 @@ int LBManager::rescalePostpone(int step, const char* cause, const char* remedy)
   return r.seq;
 }
 
-bool LBManager::rescaleAtStep(int seq, const int* v, int step, int* finished)
+bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* finished)
 {
+  const int* v = d.values;
   *finished = 0;
   if (rescale_pending.seq != seq)
   {
@@ -1855,6 +1881,21 @@ bool LBManager::rescaleAtStep(int seq, const int* v, int step, int* finished)
                                 "CkRescaleOrderPoint was in progress", kRemedyProgramPoint);
     return false;
   }
+  // Checked after the postponements: an element whose move off an
+  // unavailable PE waits for its holds is still there.
+  if (v[kRescaleLeft] > 0)
+  {
+    RescaleRequest r = std::move(rescale_pending);
+    rescale_pending = RescaleRequest();
+    *finished = r.seq;
+    rescaleReply(r.reply, CK_RESCALE_REFUSED, r.seq, step, r.postponements,
+                 "%s, an element is on a PE that is unavailable at the step (%d in all): %s "
+                 "[combo P28]: the PEs that a request drops (+rescale_test_evacuate) must be "
+                 "empty after the step; make those elements migratable (setMigratable) and "
+                 "balance with +balancer GreedyRefineCentralLB, or keep their PEs",
+                 when, v[kRescaleLeft], d.left);
+    return false;
+  }
   rescale_in_point = std::move(rescale_pending);
   rescale_pending = RescaleRequest();
   return true;
@@ -1867,8 +1908,20 @@ int LBManager::rescalePointDone(int outcome, int step)
   if (outcome == CK_RESCALE_CARRIED_OUT)
   {
     const int seq = r.seq;
-    rescaleReply(r.reply, CK_RESCALE_CARRIED_OUT, seq, step, r.postponements,
-                 "carried out at step %d, after %d postponements", step, r.postponements);
+    rescale_kept = r.keep;
+    char dropped[256] = "";
+    int len = 0;
+    for (int pe = 0; pe < (int)r.keep.size() && len < (int)sizeof(dropped); pe++)
+      if (!r.keep[pe]) len += snprintf(dropped + len, sizeof(dropped) - len, " %d", pe);
+    if (len == 0)
+      rescaleReply(r.reply, CK_RESCALE_CARRIED_OUT, seq, step, r.postponements,
+                   "carried out at step %d, after %d postponements", step, r.postponements);
+    else
+      rescaleReply(r.reply, CK_RESCALE_CARRIED_OUT, seq, step, r.postponements,
+                   "carried out at step %d, after %d postponements: the PEs it drops (%s) "
+                   "were emptied and stay unavailable to the steps until a request keeps every "
+                   "PE; the PE count is unchanged (+rescale_test_evacuate)",
+                   step, r.postponements, dropped + 1);
     return seq;
   }
   if (rescale_pending.seq != 0)
