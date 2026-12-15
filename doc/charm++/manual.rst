@@ -12320,6 +12320,10 @@ future is not resumed. ``main`` can return the code after
    }
 
 ``tests/charm++/mpi-interop/mpi_exitcode.cpp`` is a working example.
+Such a program ends Charm++ only with ``CkExit(code)``: it does not also
+end a pass with ``CkCallback::ckExit``, which under ``CharmLibInit`` ends
+only that pass. The exit that a later ``CkExit(code)`` broadcasts could
+reach a PE before the end of that pass reaches it, and the run would hang.
 
 The rule in library mode: end each Charm++ phase before calling MPI.
 Every message sent during a phase must have been received before the
