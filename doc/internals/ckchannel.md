@@ -411,19 +411,23 @@ replaces it in each, and a request to stay is a request:
 - **A request for the element's own PE** is a request too. `emigrate` calls
   `requestStay` before its early return: a pending request becomes a stay
   (destination `CkMyPe()`), and `nextPe` is cleared. The stay waits and
-  resumes as any request; `resumeDeferredMigration` then leaves the element
-  where it is, calls the drop hooks of regions and device channels and
-  `lbCheckWaitRelease`, and the handler delivers the zero-copy post messages
-  kept back. A balancer's move that a stay replaces is dropped
-  (`dropOrderedMove`), as one dropped at a safe point for lack of device
-  memory.
+  resumes as any request, and waits again for a hold raised since its resume
+  message was posted, as a move does (below); `resumeDeferredMigration` then
+  leaves the element where it is, calls the drop hooks of regions and device
+  channels and `lbCheckWaitRelease`, and the handler delivers the zero-copy
+  post messages kept back. A balancer's move still to be made is dropped
+  (`dropOrderedMove`) when a stay replaces a request, whether the request is
+  that move or a later one that replaced it, as a move dropped at a safe
+  point for lack of device memory. A balancer that does not support a dropped
+  move (TreeLB, through `BaseLB::MoveDropped`) aborts then.
 
 A message that finds `resumePosted` cleared still counts its deferral as
 finished (`CkMigrationFinished`) and its quiescence count, as for a gone
 element, and delivers no kept post messages (`CkPostMigrationResumed`): a
 request is still pending, and the message that takes it delivers them. Not
 covered: a balancer's move posted under `+LBAsync` (`LBDeferredMoveMsg`)
-before a request and run after it still replaces that request.
+before a request, a request to stay included, and run after it still
+replaces that request.
 
 If the application has turned migration off for the element meanwhile
 (`readyMigrate` false), `resumeDeferredMigration` puts the move back for the
