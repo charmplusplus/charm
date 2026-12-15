@@ -28,6 +28,12 @@
 // rounds element 0 then moves only after a whole round has gone through its
 // current tree, the only point at which the program knows that tree is ready.
 //
+// With -inlineclient (needs -stillroot), the reduction client is a C function,
+// which CkCallback::send calls inside the root's reduceFragment. The members
+// contribute the sum, move, and then contribute the max; the client of the max
+// multicasts the next round from inside the reduction, so after a move the
+// root rebuilds its tree before recvRedMsg advances the reduction number.
+//
 // Options:
 //   -lb        migrate by AtSync load balancing instead of migrateMe
 //   -inflight  odd rounds migrate in flight (see above)
@@ -39,6 +45,7 @@
 //              back to back), before its new tree can finish setting up
 //   -every     with -inflight, every round migrates in flight
 //   -auto      use the array's automatic section delegation
+//   -inlineclient  C-function reduction client that multicasts the next round
 //   -unbounded create an unbounded array (hashed object IDs) placed off PE 0
 //   -early     with -unbounded, build the section before inserting remote elements
 //   -r R       rounds (default 12)     -n N   elements (default 24)
@@ -63,6 +70,8 @@
 /*readonly*/ int useLB;
 /*readonly*/ int rootHops;
 /*readonly*/ int autoDelegate;
+/*readonly*/ int numRounds;
+/*readonly*/ int inlineClient;
 
 static const double kWatchdogSecs = 20.0;
 
@@ -82,12 +91,40 @@ struct WorkMsg : public CkMcastBaseMsg, public CMessage_WorkMsg {
 
 static void watchdogFire(void*, double) { mainProxy.checkProgress(); }
 
-static CkCallback* newClient() {
+// Checks a result of round r: its reduction number (2*r or 2*r+1, not yet in
+// seen, the bits of the ones that arrived) and its value.
+static void checkResult(int round, int seen, CkReductionMsg* m) {
+  int memberCount = 0, sumIdx = 0, maxIdx = -1;
+  for (int i = 0; i < numElems; i++)
+    if (isMember(i)) { memberCount++; sumIdx += i; maxIdx = i; }
+  int redNo = m->getRedNo();
+  int kind = redNo % 2;
+  int* v = (int*)m->getData();
+  int n = m->getSize() / sizeof(int);
+  if (redNo / 2 != round || (seen & (1 << kind)))
+    CkAbort("section_migrate: round %d got reduction number %d (already seen "
+            "0x%x); expected %d or %d once each", round, redNo, seen,
+            2 * round, 2 * round + 1);
+  if (kind == 0) {
+    if (n != 3 || v[0] != sumIdx || v[1] != memberCount || v[2] != memberCount * round)
+      CkAbort("section_migrate: round %d sum: got {%d,%d,%d}, expected {%d,%d,%d}",
+              round, v[0], v[1], v[2], sumIdx, memberCount, memberCount * round);
+  } else {
+    if (n != 2 || v[0] != maxIdx || v[1] != round)
+      CkAbort("section_migrate: round %d max: got {%d,%d}, expected {%d,%d}",
+              round, v[0], v[1], maxIdx, round);
+  }
+}
+
+class Elem;
+static void inlineClientFn(void* root, void* msg);
+
+static CkCallback* newClient(Elem* root) {
+  if (inlineClient) return new CkCallback(inlineClientFn, root);
   return new CkCallback(CkIndex_Main::redDone(NULL), mainProxy);
 }
 
 class Main : public CBase_Main {
-  int numRounds = 12;
   bool inflight = false;
   bool every = false;
   bool rootInFlight = false;
@@ -98,7 +135,8 @@ class Main : public CBase_Main {
   int redSeen = 0;      // bit k: reduction 2*round+k arrived
   bool migDone = false;
   int syncsLeft = 0;
-  int memberCount = 0, sumIdx = 0, maxIdx = -1;
+  int memberCount = 0;
+  int roundsDone = 0;   // -inlineclient: rounds whose max reduction arrived
   double lastProgress;
 
   void progress() { lastProgress = CkWallTimer(); }
@@ -128,6 +166,8 @@ public:
     useLB = 0;
     rootHops = 1;
     autoDelegate = 0;
+    numRounds = 12;
+    inlineClient = 0;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-lb")) useLB = 1;
       else if (!strcmp(m->argv[i], "-inflight")) inflight = true;
@@ -138,22 +178,26 @@ public:
       else if (!strcmp(m->argv[i], "-auto")) autoDelegate = 1;
       else if (!strcmp(m->argv[i], "-unbounded")) unbounded = true;
       else if (!strcmp(m->argv[i], "-early")) earlySection = true;
+      else if (!strcmp(m->argv[i], "-inlineclient")) inlineClient = 1;
       else if (!strcmp(m->argv[i], "-r") && i + 1 < m->argc) numRounds = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-n") && i + 1 < m->argc) numElems = atoi(m->argv[++i]);
       else CkAbort("section_migrate: unknown argument %s", m->argv[i]);
     }
     delete m;
+    if (inlineClient && (!stillRoot || useLB || inflight))
+      CkAbort("section_migrate: -inlineclient needs -stillroot, without -lb or -inflight");
     for (int i = 0; i < numElems; i++)
-      if (isMember(i)) { memberCount++; sumIdx += i; maxIdx = i; }
+      if (isMember(i)) memberCount++;
     CkPrintf("section_migrate: %d PEs, %d processes, %d elements (%d members), "
-             "%d rounds, %s%s%s%s, %s delegation%s%s\n", CkNumPes(), CkNumNodes(),
+             "%d rounds, %s%s%s%s, %s delegation%s%s%s\n", CkNumPes(), CkNumNodes(),
              numElems, memberCount, numRounds, useLB ? "AtSync LB" : "migrateMe",
              inflight ? (every ? ", in flight every round" : ", in flight in odd rounds") : "",
              rootInFlight ? " including the root" : stillRoot ? ", root stays" : "",
              rootHops == 2 ? ", root hops twice" : "",
              autoDelegate ? "automatic" : "manual",
              unbounded ? ", unbounded" : "",
-             earlySection ? ", early section" : "");
+             earlySection ? ", early section" : "",
+             inlineClient ? ", inline client" : "");
     mainProxy = thisProxy;
     mcastGid = CProxy_CkMulticastMgr::ckNew(2);
     if (unbounded) {
@@ -220,30 +264,32 @@ public:
 
   void redDone(CkReductionMsg* m) {
     progress();
-    int redNo = m->getRedNo();
-    int kind = redNo % 2;
-    int* v = (int*)m->getData();
-    int n = m->getSize() / sizeof(int);
-    if (redNo / 2 != round || (redSeen & (1 << kind)))
-      CkAbort("section_migrate: round %d got reduction number %d (already seen "
-              "0x%x); expected %d or %d once each", round, redNo, redSeen,
-              2 * round, 2 * round + 1);
-    if (kind == 0) {
-      if (n != 3 || v[0] != sumIdx || v[1] != memberCount || v[2] != memberCount * round)
-        CkAbort("section_migrate: round %d sum: got {%d,%d,%d}, expected {%d,%d,%d}",
-                round, v[0], v[1], v[2], sumIdx, memberCount, memberCount * round);
-    } else {
-      if (n != 2 || v[0] != maxIdx || v[1] != round)
-        CkAbort("section_migrate: round %d max: got {%d,%d}, expected {%d,%d}",
-                round, v[0], v[1], maxIdx, round);
-    }
+    checkResult(round, redSeen, m);
+    redSeen |= 1 << (m->getRedNo() % 2);
     delete m;
-    redSeen |= 1 << kind;
     if (redSeen == 3 && !inFlightRound()) triggerMigration(false);
     maybeNext();
   }
 
-  void qdDone() { migDone = true; maybeNext(); }
+  // -inlineclient: element 0's client has checked reduction redNo of round r.
+  // The members move after the sum; element 0 multicasts the next round itself.
+  // Reports of consecutive rounds may arrive out of order.
+  void inlineReduced(int r, int redNo) {
+    progress();
+    if (redNo % 2 == 0) {
+      round = r;
+      redSeen = 1;
+      triggerMigration(false);
+    } else if (++roundsDone == numRounds) {
+      elemProxy.finish(numRounds);
+    }
+  }
+
+  void qdDone() {
+    migDone = true;
+    if (inlineClient) elemProxy.contributeMax(round);
+    else maybeNext();
+  }
 
   void synced() {
     progress();
@@ -287,6 +333,7 @@ class Elem : public CBase_Elem {
   int nextRound = 0;
   int worksReceived = 0;
   int hopsLeft = 0, hopRound = 0;
+  int clientRound = 0, clientSeen = 0;  // -inlineclient, element 0 only
 
   int pickDest(int r, int h) {
     int P = CkNumPes();
@@ -303,16 +350,17 @@ public:
   void pup(PUP::er& p) {
     p | sec; p | emptySec; p | hasSection; p | cookie;
     p | nextRound; p | worksReceived; p | hopsLeft; p | hopRound;
+    p | clientRound; p | clientSeen;
     if (p.isUnpacking() && hasSection) {
       if (autoDelegate) {
         sec.resetSection();
         emptySec.resetSection();
-        sec.setReductionClient(newClient());
+        sec.setReductionClient(newClient(this));
       } else {
         CkMulticastMgr* mg = mcastMgr(sec.ckGetArrayID());
         mg->resetSection(sec);
         mg->resetSection(emptySec);
-        mg->setReductionClient(sec, newClient());
+        mg->setReductionClient(sec, newClient(this));
       }
     }
   }
@@ -325,12 +373,12 @@ public:
     sec = CProxySection_Elem::ckNew(thisProxy.ckGetArrayID(), members);
     emptySec = CProxySection_Elem::ckNew(thisProxy.ckGetArrayID(), emptyMembers);
     if (autoDelegate) {
-      sec.setReductionClient(newClient());
+      sec.setReductionClient(newClient(this));
     } else {
       CkMulticastMgr* mg = mcastMgr(thisProxy.ckGetArrayID());
       sec.ckSectionDelegate(mg);
       emptySec.ckSectionDelegate(mg);
-      mg->setReductionClient(sec, newClient());
+      mg->setReductionClient(sec, newClient(this));
     }
     hasSection = true;
     mainProxy.sectionReady();
@@ -410,8 +458,30 @@ public:
     CkMulticastMgr* mg = mcastMgr(thisProxy.ckGetArrayID());
     int s[3] = { thisIndex, 1, r };
     mg->contribute(sizeof(s), s, CkReduction::sum_int, cookie);
+    if (!inlineClient) contributeMax(r);
+  }
+
+  // With -inlineclient, main calls this once the members have moved.
+  void contributeMax(int r) {
+    if (!isMember(thisIndex)) return;
+    if (r != nextRound - 1)
+      CkAbort("section_migrate: element %d asked for round %d's max, last round %d",
+              thisIndex, r, nextRound - 1);
     int x[2] = { thisIndex, r };
-    mg->contribute(sizeof(x), x, CkReduction::max_int, cookie);
+    mcastMgr(thisProxy.ckGetArrayID())->contribute(sizeof(x), x, CkReduction::max_int, cookie);
+  }
+
+  // -inlineclient: element 0's reduction client, called inside reduceFragment
+  // on the root's PE. After a round's max it multicasts the next round.
+  void clientResult(CkReductionMsg* m) {
+    int redNo = m->getRedNo();
+    checkResult(clientRound, clientSeen, m);
+    delete m;
+    clientSeen |= 1 << (redNo % 2);
+    mainProxy.inlineReduced(clientRound, redNo);
+    if (clientSeen != 3) return;
+    clientSeen = 0;
+    if (++clientRound < numRounds) send(clientRound);
   }
 
   void ping(WorkMsg* m) { delete m; }
@@ -457,5 +527,9 @@ public:
                CkCallback(CkReductionTarget(Main, finished), mainProxy));
   }
 };
+
+static void inlineClientFn(void* root, void* msg) {
+  ((Elem*)root)->clientResult((CkReductionMsg*)msg);
+}
 
 #include "section_migrate.def.h"
