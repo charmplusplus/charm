@@ -62,9 +62,31 @@
 //      abort with "the post entry method changed the length parameter"
 //      (Makefile).
 //
+//   9. The migration hold of a device post (-m, run instead of 1-8, with
+//      +balancer RotateLB; charm#4459). Each element of the Hold array asks a
+//      HoldPe branch for one device buffer per round: from its own PE,
+//      another PE of its process, or a PE of the next process, by index. In
+//      rounds 0, 2 and 3 every PE keeps post completions back
+//      (CkPostTestParkCompletions), and the post entry method sends the
+//      element a message whose entry method calls migrateMe (rounds 0 and 2,
+//      to another PE of its process) or AtSync (round 3; RotateLB migrates
+//      every element). The migration must wait for the transfer:
+//      ckAboutToMigrate aborts if it runs before the regular entry method.
+//      Main polls until every element's migration is pending
+//      (pendingMigrateTo), then releases the completions; the regular entry
+//      method must run on the PE of the post, with the sender's values, and
+//      the element must then arrive at another PE. Round 1 does not migrate;
+//      it gives the senders the elements' locations, so later sends to
+//      another process know their destination (IPC or RDMA), where round 0's
+//      to another process do not (registered for any receiver:
+//      CK_DEVICE_DEST_UNKNOWN). At the end the PEs' post counts must show one
+//      hold and one release per message, and one release with a migration
+//      waiting per message of rounds 0, 2 and 3. Needs 2 PEs per process.
+//
 // Flags:  -s <doubles per buffer, default 1024>   -i <iterations, default 20>
 //         -e <ring elements, default 2*PEs>       -v (verbose)
 //         -p equal|larger|smaller (check 8 only)
+//         -m (check 9 only; with +balancer RotateLB)
 //
 // Run (reconverse, two Frontier nodes, to reach the RDMA path):
 //   srun -N2 -n2 -c56 --gpus-per-node=8 ./d2dtest +pe 4
@@ -105,6 +127,9 @@ extern hapiError_t invokeFillKernel(double* d, int n, double base, int period,
 /* readonly */ int nElems;
 /* readonly */ int verbose;
 /* readonly */ int postMode;  // 0, or (-p) POST_EQUAL, POST_LARGER or POST_SMALLER
+/* readonly */ int holdMode;  // -m: check 9 only
+/* readonly */ CProxy_Hold holdProxy;
+/* readonly */ CProxy_HoldPe holdPeProxy;
 
 enum { POST_EQUAL = 1, POST_LARGER = 2, POST_SMALLER = 3 };
 
@@ -415,6 +440,195 @@ public:
 };
 
 // ---------------------------------------------------------------------------
+// Check 9 (-m): a device post transfer holds the receiving element's migration
+// ---------------------------------------------------------------------------
+
+// How a HoldPe send reached its element (Main tallies them per round).
+enum { H_MEMCPY = 0, H_IPC, H_RDMA, H_UNKNOWN, H_WIDTH };
+// What a round's elements do after the post entry method.
+enum { HOLD_NONE = 0, HOLD_MIGRATE_ME, HOLD_ATSYNC };
+
+// The next PE of pe's process: an element migrates there.
+static inline int holdNextInProcess(int pe) {
+  const int node = CkNodeOf(pe);
+  return CkNodeFirst(node) + (CkRankOf(pe) + 1) % CkNodeSize(node);
+}
+
+// The PE whose HoldPe branch sends to element e on PE pe: pe itself, another
+// PE of its process, or a PE of the next process (by e % 3).
+static inline int holdSenderPe(int e, int pe) {
+  switch (e % 3) {
+    case 0: return pe;
+    case 1: return holdNextInProcess(pe);
+    default:
+      if (CkNumNodes() == 1) return holdNextInProcess(pe);
+      const int node = (CkNodeOf(pe) + 1) % CkNumNodes();
+      return CkNodeFirst(node) + CkRankOf(pe) % CkNodeSize(node);
+  }
+}
+
+class HoldPe : public CBase_HoldPe {
+  hapiStream_t stream;
+  std::vector<double*> sent;  // kept until the round is quiet
+
+public:
+  HoldPe() { hapiCheck(hapiStreamCreate(&stream)); }
+  ~HoldPe() {
+    for (double* d : sent) hapiCheck(hapiFree(d));
+    hapiCheck(hapiStreamDestroy(stream));
+  }
+
+  void park(int on, CkCallback cb) {
+    CkPostTestParkCompletions(on != 0);
+    contribute(cb);
+  }
+
+  void send(int elem, int round) {
+    double* d;
+    hapiCheck(hapiMalloc((void**)&d, sizeof(double) * blockSize));
+    hapiCheck(invokeFillKernel(d, blockSize, d2dBase(elem, round, 0), D2D_PERIOD, stream));
+    hapiCheck(hapiStreamSynchronize(stream));
+    sent.push_back(d);
+    const int pe = holdProxy.ckLocMgr()->whichPe(CkArrayIndex1D(elem));
+    int mode = H_UNKNOWN;
+    if (pe >= 0) {
+      const CmiNcpyModeDevice m = findTransferModeDevice(CkMyPe(), pe);
+      mode = m == CmiNcpyModeDevice::MEMCPY ? H_MEMCPY : m == CmiNcpyModeDevice::IPC ? H_IPC : H_RDMA;
+    }
+    holdProxy[elem].recv(round, mode, blockSize, CkDeviceBuffer(d, stream));
+  }
+
+  void freeBuffers(CkCallback cb) {
+    for (double* d : sent) hapiCheck(hapiFree(d));
+    sent.clear();
+    contribute(cb);
+  }
+
+  void counts(CkCallback cb) {
+    const CkPostCounts c = CkPostCountsForTest();
+    long v[3] = {(long)c.holds, (long)c.releases, (long)c.releasesDeferred};
+    contribute(sizeof(v), v, CkReduction::sum_long, cb);
+  }
+};
+
+class Hold : public CBase_Hold {
+  double* d_recv = nullptr;
+  double* h_check = nullptr;
+  hapiStream_t stream;
+  int round = -1;      // the round of the last request
+  int migrate = 0;     // that round: HOLD_NONE, HOLD_MIGRATE_ME or HOLD_ATSYNC
+  int received = 0;    // regular entry methods run: rounds 0..received-1 are done
+  int postPe = -1;     // the PE of the last post entry method
+  int target = -1;     // where go() sends the element
+  int mode = -1;       // how the last buffer came (H_*)
+
+  void alloc() {
+    hapiCheck(hapiStreamCreate(&stream));
+    hapiCheck(hapiMalloc((void**)&d_recv, sizeof(double) * blockSize));
+    hapiCheck(hapiMallocHost((void**)&h_check, sizeof(double) * blockSize));
+  }
+
+public:
+  Hold() {
+    usesAtSync = true;
+    alloc();
+  }
+  Hold(CkMigrateMessage* m) : CBase_Hold(m) {}
+  ~Hold() {
+    hapiCheck(hapiFree(d_recv));
+    hapiCheck(hapiFreeHost(h_check));
+    hapiCheck(hapiStreamDestroy(stream));
+  }
+
+  // The device buffer does not migrate: the element gets a new one.
+  void pup(PUP::er& p) override {
+    p | round;
+    p | migrate;
+    p | received;
+    p | postPe;
+    p | target;
+    p | mode;
+    if (p.isUnpacking()) alloc();
+  }
+
+  void request(int round_, int migrate_) {
+    round = round_;
+    migrate = migrate_;
+    holdPeProxy[holdSenderPe(thisIndex, CkMyPe())].send(thisIndex, round);
+  }
+
+  // Post entry method: the buffer, then (migrating rounds) the message whose
+  // entry method calls migrateMe before the regular entry method runs.
+  void recv(int& round_, int& mode_, int& size, double*& a, CkDeviceBufferPost* post) {
+    a = d_recv;
+    D2D_POST_STREAM(post[0]) = stream;
+    postPe = CkMyPe();
+    if (migrate) thisProxy[thisIndex].go();
+  }
+
+  void recv(int round_, int mode_, int size, double* a) {
+    if (CkMyPe() != postPe)
+      CkAbort("d2dtest -m: element %d's regular entry method ran on PE %d, its post entry method on PE %d "
+              "(round %d): the element migrated with the device transfer in flight",
+              thisIndex, CkMyPe(), postPe, round_);
+    CkEnforce(round_ == round && size == blockSize && a == d_recv);
+    hapiCheck(hapiMemcpyAsync(h_check, d_recv, sizeof(double) * blockSize, hapiMemcpyDeviceToHost, stream));
+    hapiCheck(hapiStreamSynchronize(stream));
+    const double base = d2dBase(thisIndex, round, 0);
+    for (int j = 0; j < blockSize; j++)
+      if (h_check[j] != base + (double)(j % D2D_PERIOD))
+        CkAbort("d2dtest -m: element %d round %d: index %d is %.1f, expected %.1f", thisIndex, round, j,
+                h_check[j], base + (double)(j % D2D_PERIOD));
+    received = round + 1;
+    mode = mode_;
+    if (!migrate) mainProxy.holdDone(mode);
+  }
+
+  // The transfer is in flight: its completion is kept on its PE until Main
+  // has seen every element's migration pending.
+  void go() {
+    if (migrate == HOLD_ATSYNC) {
+      target = -1;  // RotateLB's choice
+      AtSync();
+    } else {
+      target = holdNextInProcess(CkMyPe());
+      migrateMe(target);  // a message to this element, which then migrates or defers
+    }
+    mainProxy.holdCalled();
+  }
+
+  // Main's poll: is this element's migration deferred?
+  void probe(CkCallback cb) {
+    int pending = getCkLocRec()->pendingMigrateTo != -1 ? 1 : 0;
+    contribute(sizeof(int), &pending, CkReduction::sum_int, cb);
+  }
+
+  void ResumeFromSync() override {
+    if (migrate != HOLD_ATSYNC) return;
+    if (CkMyPe() == postPe)
+      CkAbort("d2dtest -m: element %d was not migrated at the AtSync step of round %d (run with +balancer RotateLB)",
+              thisIndex, round);
+    mainProxy.holdDone(mode);
+  }
+
+  void ckAboutToMigrate() override {
+    CBase_Hold::ckAboutToMigrate();
+    if (received <= round)
+      CkAbort("d2dtest -m: element %d migrates before the regular entry method of its device post message "
+              "(round %d): the transfer does not hold the element's migration",
+              thisIndex, round);
+  }
+
+  void ckJustMigrated() override {
+    CBase_Hold::ckJustMigrated();
+    if (migrate != HOLD_MIGRATE_ME) return;  // an AtSync round reports in ResumeFromSync
+    if (CkMyPe() != target)
+      CkAbort("d2dtest -m: element %d arrived on PE %d, its target was PE %d", thisIndex, CkMyPe(), target);
+    mainProxy.holdDone(mode);
+  }
+};
+
+// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
 class Main : public CBase_Main {
@@ -424,6 +638,22 @@ class Main : public CBase_Main {
   int expectSends;      // messages the just-finished phase should have sent
   int buffersPerMsg;
   CthThread waiting;
+  // check 9
+  int holdCalls, holdDones, holdModes[H_WIDTH];
+  CthThread holdWaiting = nullptr;
+
+  void holdAwait(const int& counter, int target) {
+    while (counter < target) {
+      holdWaiting = CthSelf();
+      CthSuspend();
+    }
+  }
+  void holdWake() {
+    if (holdWaiting == nullptr) return;
+    CthThread t = holdWaiting;
+    holdWaiting = nullptr;
+    CthAwaken(t);
+  }
 
 public:
   Main(CkArgMsg* m) {
@@ -433,11 +663,12 @@ public:
     nElems = 0;
     verbose = 0;
     postMode = 0;
+    holdMode = 0;
     phase = 0;
     waiting = NULL;
 
     int c;
-    while ((c = getopt(m->argc, m->argv, "s:i:e:vp:")) != -1) {
+    while ((c = getopt(m->argc, m->argv, "s:i:e:vp:m")) != -1) {
       switch (c) {
         case 'p':
           if (!strcmp(optarg, "equal")) postMode = POST_EQUAL;
@@ -449,6 +680,7 @@ public:
         case 'i': nIters = atoi(optarg); break;
         case 'e': nElems = atoi(optarg); break;
         case 'v': verbose = 1; break;
+        case 'm': holdMode = 1; break;
         default: CkAbort("d2dtest: unknown command line argument");
       }
     }
@@ -467,12 +699,19 @@ public:
              CkNumPes(), CkNumNodes(), CmiNumPhysicalNodes(),
              nElems, blockSize, nIters);
 
-    ringProxy = CProxy_Ring::ckNew(CkArrayOptions(nElems));
-    groupProxy = CProxy_RingGroup::ckNew();
-    nodegroupProxy = CProxy_RingNodeGroup::ckNew();
-    insertedProxy = CProxy_Ring::ckNew();
-    for (int e = 0; e < nElems; e++) insertedProxy[e].insert(1, insertedPe(e));
-    insertedProxy.doneInserting();
+    if (holdMode) {
+      // only check 9's chares: the balancer of its AtSync round would also
+      // migrate the Ring elements, which do not pup their device state
+      holdPeProxy = CProxy_HoldPe::ckNew();
+      holdProxy = CProxy_Hold::ckNew(nElems);
+    } else {
+      ringProxy = CProxy_Ring::ckNew(CkArrayOptions(nElems));
+      groupProxy = CProxy_RingGroup::ckNew();
+      nodegroupProxy = CProxy_RingNodeGroup::ckNew();
+      insertedProxy = CProxy_Ring::ckNew();
+      for (int e = 0; e < nElems; e++) insertedProxy[e].insert(1, insertedPe(e));
+      insertedProxy.doneInserting();
+    }
 
     thisProxy.run();
   }
@@ -537,8 +776,72 @@ public:
     CkExit();
   }
 
+  void holdCalled() {
+    holdCalls++;
+    holdWake();
+  }
+  void holdDone(int mode) {
+    CkEnforce(mode >= 0 && mode < H_WIDTH);
+    holdModes[mode]++;
+    holdDones++;
+    holdWake();
+  }
+
+  static void holdResume(void* t, double) { CthAwaken((CthThread)t); }
+
+  // Check 9: rounds 0, 2 and 3 migrate every element with its transfer in flight.
+  void runHold() {
+    if (CkNodeSize(CkMyNode()) < 2) CkAbort("d2dtest -m needs at least 2 PEs per process");
+    const int rounds = 4;
+    const int migrating[rounds] = {HOLD_MIGRATE_ME, HOLD_NONE, HOLD_MIGRATE_ME, HOLD_ATSYNC};
+    static const char* what[] = {"no migration", "migrateMe in flight", "AtSync in flight"};
+    for (int r = 0; r < rounds; r++) {
+      holdCalls = holdDones = 0;
+      for (int k = 0; k < H_WIDTH; k++) holdModes[k] = 0;
+      if (migrating[r]) holdPeProxy.park(1, CkCallbackResumeThread());
+      holdProxy.request(r, migrating[r]);
+      if (migrating[r]) {
+        holdAwait(holdCalls, nElems);
+        // every migration waits for its transfer; migrateMe and the AtSync
+        // step act after go() has reported, so poll until each is pending
+        for (;;) {
+          CkReductionMsg* pm = nullptr;
+          holdProxy.probe(CkCallbackResumeThread((void*&)pm));
+          const int pending = *(int*)pm->getData();
+          delete pm;
+          if (pending == nElems) break;
+          CcdCallFnAfter(holdResume, CthSelf(), 5);
+          CthSuspend();
+        }
+        holdPeProxy.park(0, CkCallbackResumeThread());
+      }
+      holdAwait(holdDones, nElems);
+      CkWaitQD();
+      holdPeProxy.freeBuffers(CkCallbackResumeThread());
+      CkPrintf("[d2dtest] hold round %d (%s) ok: %d elements; memcpy=%d ipc=%d rdma=%d unknown=%d\n", r,
+               what[migrating[r]], nElems, holdModes[H_MEMCPY],
+               holdModes[H_IPC], holdModes[H_RDMA], holdModes[H_UNKNOWN]);
+      if (CkNumNodes() > 1)
+        CkEnforce(holdModes[H_IPC] + holdModes[H_RDMA] + holdModes[H_UNKNOWN] > 0);
+    }
+    CkReductionMsg* msg = nullptr;
+    holdPeProxy.counts(CkCallbackResumeThread((void*&)msg));
+    const long* v = (const long*)msg->getData();
+    if (v[0] != 4L * nElems || v[1] != 4L * nElems || v[2] != 3L * nElems)
+      CkAbort("d2dtest -m: post counts holds=%ld releases=%ld releasesDeferred=%ld, expected %d, %d, %d", v[0],
+              v[1], v[2], 4 * nElems, 4 * nElems, 3 * nElems);
+    delete msg;
+    CkPrintf("d2dtest PASS: -m, %d PEs, %d processes, %d physical nodes: %d device posts held %d migrations\n",
+             CkNumPes(), CkNumNodes(), CmiNumPhysicalNodes(), 4 * nElems, 3 * nElems);
+    CkExit();
+  }
+
   void run() {
     startTime = CkWallTimer();
+    if (holdMode) {
+      runHold();
+      return;
+    }
     if (postMode != 0) {
       groupProxy.sendSized();
       return;

@@ -72,6 +72,23 @@ What it checks
      "the post entry method changed the length parameter"; `make test` checks
      the message.
 
+  9. The migration hold of a device post (-m with +balancer RotateLB; run
+     instead of checks 1-8). Elements of the Hold array receive one device
+     buffer per round, from a group branch on their own PE, another PE of
+     their process or a PE of the next process. In rounds 0, 2 and 3 the
+     post entry method sends the element a message whose entry method calls
+     migrateMe (rounds 0 and 2, to another PE of its process) or AtSync
+     (round 3, RotateLB), while the post completions are kept back on every
+     PE (CkPostTestParkCompletions): the migration must stay pending until
+     the regular entry method has run, on the PE of the post, with the
+     sender's values. Round 0's sends to another process have no location for the
+     element (registered for any receiver); round 1, without migrations,
+     gives the senders the locations, so round 2's are sent by IPC or RDMA.
+     The PEs' post counts must show a hold and a release per message.
+     Needs at least 2 PEs per process. Fails without the hold that
+     CkRdmaDeviceIssueRgets takes (charm#4459): the element then reaches
+     ckAboutToMigrate before its regular entry method, which aborts.
+
 Building
 --------
   make GPU=hip  CHARM_DIR=<build>          # AMD/ROCm; HIP_ARCH defaults to gfx90a
@@ -97,9 +114,10 @@ buffer, -i iterations, -e ring elements, -v verbose.
 
 Known coverage gaps
 -------------------
-  - Migration. CkRdmaDeviceIssueRgets aborts if a device buffer arrives at a
-    process other than the one the sender addressed, which is what happens when
-    an object migrates without CMK_GLOBAL_LOCATION_UPDATE. Nothing here
-    migrates, so that path is not exercised.
+  - Migration to another process. CkRdmaDeviceIssueRgets aborts if a device
+    buffer arrives at a process other than the one the sender addressed, which
+    is what happens when an object migrates without
+    CMK_GLOBAL_LOCATION_UPDATE. Check 9 migrates elements only within their
+    process, so that path is not exercised.
   - Device channels (CkChannel) are not covered here; see
     examples/charm++/cuda/gpudirect/chantest.
