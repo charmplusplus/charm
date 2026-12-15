@@ -3388,10 +3388,10 @@ sequenceDiagram
   box rgba(52,120,246,0.15) Application
     participant W as Owner object
   end
-  O->>RO: AtSync(): no target use until ResumeFromSync; its puts may be in flight
+  O->>RO: AtSync(): no target use until ResumeFromSync, its puts may be in flight
   W->>RA: AtSync()
   RA->>RA: the balancer orders the owner's migration
-  RA->>RA: checks (no destroy in progress, or abort); holds for its own work in progress
+  RA->>RA: checks (no destroy in progress, or abort), holds for its own work in progress
   RA->>N: count request, to each origin object
   N->>RO: the origin answers once its transfers through these targets have completed
   RO->>N: count reply: transfers issued per target
@@ -3452,7 +3452,7 @@ sequenceDiagram
   box rgba(128,128,128,0.15) Runtime
     participant RW as Owner PE
   end
-  O->>RA: AtSync(); its puts may still be in flight
+  O->>RA: AtSync(), its puts may still be in flight
   RA->>RA: the balancer orders the origin's migration
   RA->>RA: CmiAttachmentInFlight over its attachments, and detach callbacks pending: hold until 0
   RA->>RA: detach its attachments, with no callback
