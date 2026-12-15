@@ -1,6 +1,7 @@
 // CkIO ReadAssembler::serveRead (issue #4494). A read session covers file bytes
-// [S, S+B) with N readers (BufferChares); with q = B/N and E = B mod N, readers
-// 0..E-1 own q+1 bytes and the others q. The mainchare (PE 0) issues one read at a
+// [S, S+B) with min(N, B) readers (BufferChares); with n readers, q = B/n and
+// E = B mod n, readers 0..E-1 own q+1 bytes and the others q. N = 0 uses the default
+// reader count, min(CmiNumNodes(), CkNumPes()). The mainchare (PE 0) issues one read at a
 // time and, at quiescence after each read, checks:
 //  - that the read callback has run, including for reads that cross the boundary
 //    E*(q+1) between (q+1)-byte and q-byte readers;
@@ -8,13 +9,15 @@
 //  - that PE 0 has no new entries in ncpyPostedBufferMap: serveRead posts a buffer
 //    only for a reader that overlaps the read, since only those answer.
 // Usage: ./serveread <numReaders> <sessionOffset> <sessionBytes> off:len [off:len ...]
-// with off relative to the session start. Exits nonzero on any failed check.
+// with off relative to the session start; a negative off reads before the session
+// start, which CkIO rejects with an abort. Exits nonzero on any failed check.
 #include "serveread.decl.h"
 #include "init.h"  // ObjTagBufferMap
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <algorithm>
 
 CkpvExtern(ObjTagBufferMap, ncpyPostedBufferMap);
 
@@ -44,16 +47,21 @@ public:
     B = strtoull(m->argv[3], 0, 10);
     for (int a = 4; a < m->argc; a++)
     {
-      size_t o, l;
-      if (sscanf(m->argv[a], "%zu:%zu", &o, &l) != 2) CkAbort("bad read %s\n", m->argv[a]);
-      reads.push_back({o, l});
+      long long o;
+      size_t l;
+      if (sscanf(m->argv[a], "%lld:%zu", &o, &l) != 2) CkAbort("bad read %s\n", m->argv[a]);
+      reads.push_back({(size_t)o, l});  // o < 0: S + o, in unsigned arithmetic
     }
     delete m;
     FILE* fp = fopen(fname, "wb");
     for (size_t i = 0; i < S + B; i++) fputc(pattern(i), fp);
     fclose(fp);
-    CkPrintf("session offset %zu, bytes %zu, readers %zu: %zu of %zu bytes, then %zu\n", S,
-             B, N, B % N, B / N + 1, B / N);
+    size_t n = N ? N : std::min((size_t)CmiNumNodes(), (size_t)CkNumPes());
+    if (n > B) n = B;
+    if (n)
+      CkPrintf("session offset %zu, bytes %zu, readers %zu (requested %zu): %zu of %zu "
+               "bytes, then %zu\n",
+               S, B, n, N, B % n, B / n + 1, B / n);
     Ck::IO::Options opts;
     opts.numReaders = N;
     Ck::IO::open(fname, CkCallback(CkIndex_Main::opened(0), thisProxy), opts);

@@ -27,7 +27,15 @@ EMPTY = 4 100 7 0:0 2:0 6:0 7:0
 # the io_read shape: 3 readers of 41, 40, 40 bytes; 11 reads of 11 bytes
 IOREAD = 3 0 121 0:11 11:11 22:11 33:11 44:11 55:11 66:11 77:11 88:11 99:11 110:11 40:2 80:2 0:121
 
-ABORT_MSG = CkIO: a read session of 3 bytes with 4 readers; a read session needs at least one byte per reader
+# sessions with fewer bytes than readers: one reader per byte
+SMALL = 4 0 3 0:3 0:1 1:1 2:1 1:2 0:0
+SMALL64 = 64 0 10 0:10 3:4 9:1
+SMALL_OFFSET = 4 100 1 0:1
+# a 1-byte session with the default reader count (2 in 2 processes)
+SMALL_DEFAULT = 0 0 1 0:1
+
+# a read that starts before the session start
+ABORT_MSG = CkIO: a read of 20 bytes at offset 90 is outside the read session of 100 bytes at offset 100
 
 test: serveread
 	$(call run, ./serveread +p2 $(CONTROL) )
@@ -41,10 +49,14 @@ test: serveread
 	$(call run, ./serveread +p4 $(SPLIT64) )
 	$(call run, ./serveread +p2 $(IOREAD) )
 	$(call run, ./serveread +p2 $(EMPTY) )
-	@TESTRUN_PROCS=1 $(call run, ./serveread +p2 4 0 3 0:3 ) > abort-small.out 2>&1; rc=$$?; \
-	if [ $$rc -eq 0 ]; then cat abort-small.out; echo "small session: expected a nonzero exit"; exit 1; \
-	elif ! grep "$(ABORT_MSG)" abort-small.out > /dev/null; then cat abort-small.out; echo "small session: abort message missing"; exit 1; \
-	else echo "serveread small session passed (exit $$rc)"; fi
+	$(call run, ./serveread +p2 $(SMALL) )
+	$(call run, ./serveread +p4 $(SMALL64) )
+	$(call run, ./serveread +p2 $(SMALL_OFFSET) )
+	TESTRUN_PROCS=2 $(call run, ./serveread +p2 $(SMALL_DEFAULT) )
+	@TESTRUN_PROCS=1 $(call run, ./serveread +p2 4 100 100 -10:20 ) > abort-before.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then cat abort-before.out; echo "read before the session: expected a nonzero exit"; exit 1; \
+	elif ! grep "$(ABORT_MSG)" abort-before.out > /dev/null; then cat abort-before.out; echo "read before the session: abort message missing"; exit 1; \
+	else echo "serveread read before the session passed (exit $$rc)"; fi
 
 smptest: serveread
 	$(call run, ./serveread +p4 $(OFFSET) )
@@ -52,4 +64,4 @@ smptest: serveread
 	$(call run, ./serveread +p4 $(SPLIT64) )
 
 clean:
-	rm -f *.o *.decl.h *.def.h serveread serveread_test.dat abort-small.out charmrun
+	rm -f *.o *.decl.h *.def.h serveread serveread_test.dat abort-before.out charmrun

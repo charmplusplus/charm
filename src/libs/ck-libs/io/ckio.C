@@ -102,7 +102,8 @@ void fatalError(string desc, string file)
 
 // How a read session's bytes are split among its readers (BufferChares): with
 // q = bytes / readers and e = bytes % readers, readers 0..e-1 own q+1 bytes and the
-// others q. Offsets are relative to the session start. Needs bytes >= readers.
+// others q. Offsets are relative to the session start. Needs bytes >= readers: the
+// callers use min(Options::numReaders, session bytes) readers.
 struct ReaderSplit
 {
   size_t q, e;
@@ -251,16 +252,10 @@ class Director : public CBase_Director
     }
     size_t session_bytes = bytes;  // amount of bytes in the session
     Options& opts = files[file].opts;
-    // ReaderSplit gives each reader at least one byte.
-    if (bytes < opts.numReaders)
-      CkAbort("CkIO: a read session of %zu bytes with %zu readers; a read session needs "
-              "at least one byte per reader (set Options::numReaders to at most the "
-              "session's bytes)\n",
-              bytes, opts.numReaders);
     files[file].sessionID = id;
-    // determine the number of reader sessions required, depending on the session size and
-    // the number of bytes per reader
-    int num_readers = opts.numReaders;
+    // At most one reader per byte, so that ReaderSplit gives each reader at least one
+    // byte; Manager::read builds its split with the same count.
+    int num_readers = std::min(opts.numReaders, bytes);
 
     CkArrayOptions sessionOpts(
         num_readers);  // set the number of elements in the chare array
@@ -502,8 +497,10 @@ public:
     ReadAssembler* grp_ptr = ra.ckLocalBranch();
     if (!grp_ptr)
       CkAbort("CkIO: the session's ReadAssembler has no branch on PE %d\n", CkMyPe());
-    grp_ptr->serveRead(bytes, offset, data, after_read,
-                       ReaderSplit(session.getBytes(), opt.numReaders));
+    // the reader count of prepareReadSessionHelper: at most one reader per byte
+    grp_ptr->serveRead(
+        bytes, offset, data, after_read,
+        ReaderSplit(session.getBytes(), std::min(opt.numReaders, session.getBytes())));
   }
 
   void write(Session session, const char* data, size_t bytes, size_t offset)
@@ -946,8 +943,13 @@ void write(Session session, const char* data, size_t bytes, size_t offset)
 
 void read(Session session, size_t bytes, size_t offset, char* data, CkCallback after_read)
 {
-  CkAssert(bytes <= session.bytes);
-  CkAssert(offset + bytes <= session.offset + session.bytes);
+  // Both bounds, in production builds too: a read outside the session asks readers
+  // that do not exist, or none, and never completes.
+  if (offset < session.getOffset() || bytes > session.getBytes() ||
+      offset - session.getOffset() > session.getBytes() - bytes)
+    CkAbort("CkIO: a read of %zu bytes at offset %zu is outside the read session of %zu "
+            "bytes at offset %zu\n",
+            bytes, offset, session.getBytes(), session.getOffset());
   using namespace impl;
 
   CkpvAccess(manager)->read(session, bytes, offset, data, after_read);
