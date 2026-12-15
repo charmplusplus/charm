@@ -63,6 +63,9 @@ env:
   # reduction_while_inserting: migrations before doneInserting arrives, or an
   # element inserted during a reduction and created on another PE, leave a PE
   # owing the current reduction nothing; it must complete the round itself.
+  # immigrate_before_array: an element that migrates to a PE before its
+  # array's branch exists there arrives inside the array's constructor, which
+  # must have its reducer by then (six processes; skipped in one).
   # bcast_epoch_wrap: array broadcasts across the wraparound of the broadcast
   # epoch, made to wrap at 2^16 (#3860).
   # bcast_zcpup: broadcasts to elements that migrate to another process with
@@ -132,6 +135,7 @@ env:
     tests/charm++/reduction_migrate_ahead
     tests/charm++/reduction_empty_kid
     tests/charm++/reduction_while_inserting
+    tests/charm++/immigrate_before_array
     tests/charm++/bcast_epoch_wrap
     tests/charm++/section_migrate
     tests/charm++/mcast_remote

@@ -456,6 +456,10 @@ Arrays, reductions, multicast and load balancing:
   reduction is created on a PE that is not running it. New tests
   reduction_migrate_ahead, reduction_empty_kid and
   reduction_while_inserting.
+  An element that migrates to a PE before its array's branch exists
+  there arrives once the branch has its reducer and broadcaster, so a
+  contribution from ckJustMigrated no longer crashes (SIGSEGV in
+  ArrayElement::contribute). New test immigrate_before_array.
   Contributions to one reduction that use different reducers abort
   with both reducer names instead of being read with the wrong layout
   (#4249).
@@ -466,7 +470,11 @@ Arrays, reductions, multicast and load balancing:
   flight (#4181); a root retired while its tree is being built stays
   retired (#4185); a root that moves twice in a row answers the next
   root later (#4188); a replaced tree is freed only after its last
-  message has arrived (#4206). Cross-array section reductions keep
+  message, including a late teardown or updateRedNo, has arrived,
+  and a retired root only after its tree is built (#4206, #4380); a
+  tree rebuilt by a multicast from an inline reduction client keeps
+  the reduction number that reduction advanced to (#4489).
+  Cross-array section reductions keep
   the reducer type, user flag and callback (#4199). New test
   section_migrate.
 
