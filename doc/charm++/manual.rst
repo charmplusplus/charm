@@ -5734,6 +5734,11 @@ beneficial than the Zero Copy Entry Method Send API because unlike the entry
 method Send API, which avoids just the sender side copy, the Zero Copy Direct
 API avoids both sender and receiver side copies.
 
+The Direct API is for objects that do not migrate while a handle is outstanding. A ``CkNcpyBuffer`` names memory
+of a specific object on a specific PE, and the runtime system does not follow the object if it migrates. If that
+object can migrate before the transfer completes, use the `Zero Copy Entry Method Post API
+<#zero-copy-entry-method-post-api>`__ or regions and counters (:numref:`regions`) instead.
+
 To send an array using the Zero Copy Direct API, define a CkNcpyBuffer
 object on the sender chare specifying the pointer, size, a CkCallback
 object and optional reg-mode and dereg-mode parameters.
