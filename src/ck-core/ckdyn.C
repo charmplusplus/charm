@@ -1264,6 +1264,9 @@ void NodeGroupDyn::callEntry(void *msg, void *obj) {
     /* the same protocol charmxi generates for [exclusive]: try the node lock,
        and if another PE holds it, re-send a copy to this node */
     if (CmiTryLock(g->__nodelock) != 0) {
+      /* the device delivery ends its tracking here, since the re-sent copy is
+         a different message (a nodegroup has no record, so nothing is held) */
+      if (CMI_ZC_MSGTYPE((char *)UsrToEnv(msg)) == CMK_REG_NO_ZC_MSG) CkRdmaPostDelivered(UsrToEnv(msg));
       void *copy = CkCopyMsg(&msg);
       CkSendMsgNodeBranch(ep, copy, CkMyNode(), g->thisgroup);
       return;
