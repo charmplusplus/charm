@@ -363,6 +363,12 @@ Programming model and language bindings:
   migration the same way. A device post message to an element whose
   migration is pending is not kept back: its post entry method runs on
   the element's present PE and its transfer holds the migration too.
+  Deleting an object while a device post transfer to it is in flight
+  now aborts, as for a host post. A post or device message whose
+  regular delivery reaches an [exclusive] nodegroup entry method while
+  another PE holds the node lock no longer leaves a migration counted
+  as started (which made a later disk checkpoint wait forever); the
+  same holds for a CkDyn future value with a device slot.
   Known limit: a device message sent after a migration to another
   process, from a third process that still has the element's old
   location, aborts ("Destination process does not match"); build with
@@ -384,9 +390,9 @@ Programming model and language bindings:
   names memory of an object that does not migrate before the transfer
   completes. Manual: "Zero Copy Entry Method Post API"; internals in
   doc/internals/zerocopy-post.md; tests: tests/charm++/cuda/d2dtest
-  (-m), tests/charm++/ckdyn (device/migrate),
-  tests/charm++/zerocopy/zc_post_async/ref_post, zc_post_noleak,
-  zc_bcast_abort.
+  (-m), tests/charm++/ckdyn (device/migrate, device/future,
+  migration_counts), tests/charm++/zerocopy/zc_post_async/ref_post,
+  zc_post_noleak, zc_bcast_abort, zc_post_exclusive.
 
 Object ids and element location:
 
