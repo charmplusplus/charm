@@ -20,6 +20,11 @@
 //     copy. Then the Converse message lets A go.
 //  4. A releases the lock; the copy runs the regular entry method. After
 //     quiescence the summed counts must show as many finished as started.
+// The test also checks that step 3 took the re-send path: the delivery's
+// tracking ended on P before the Converse message let A go, and the regular
+// entry method ran after it. Were the delivery to run after that message, the
+// lock could be free and the counts would balance without the re-send path
+// being reached.
 #include "zc_post_exclusive.decl.h"
 #include <atomic>
 #include <cstring>
@@ -33,6 +38,9 @@ static const int TAG = 7;
 static char srcBuf[bufSize];
 static char postBuf[bufSize];
 static std::atomic<int> g_release{0};
+// on P: finished migrations after the post, and the change when A is let go
+static long long g_finishedAtPost = 0;
+static std::atomic<long long> g_endedUnderLock{-1};
 static int releaseHandlerIdx;
 
 static char pattern(int i) { return (char)(i * 13 + 5); }
@@ -50,6 +58,9 @@ static void releaseHandler(void *msg) {
     return;
   }
   CmiFree(msg);
+  long long started, finished;
+  CkMigrationCounts(&started, &finished);
+  g_endedUnderLock.store(finished - g_finishedAtPost);
   g_release.store(1, std::memory_order_release);
 }
 
@@ -124,6 +135,13 @@ public:
     if (started != 1 || finished != 1)
       CkAbort("zc_post_exclusive: the PEs' migration counts changed by %ld started and %ld finished; expected 1 "
               "and 1 (the post message re-sent under the taken lock was not ended)\n", started, finished);
+    // The delivery's tracking ends when the entry method has run, or, under a
+    // taken lock, when the wrapper re-sends a copy. The entry method ran after
+    // A was let go (NG::recv checks), so an end before is the re-send.
+    if (g_endedUnderLock.load() != 1)
+      CkAbort("zc_post_exclusive: %lld tracking ends on PE %d before the lock holder was let go; expected 1 "
+              "(the regular delivery did not run under the taken lock, so the [exclusive] re-send path was "
+              "not reached, or the re-send did not end the tracking)\n", g_endedUnderLock.load(), postPe);
     CkPrintf("zc_post_exclusive: passed\n");
     CkExit();
   }
@@ -140,6 +158,8 @@ public:
   }
 
   void recv(char *data, int n) {
+    if (g_release.load(std::memory_order_acquire) == 0)
+      CkAbort("zc_post_exclusive: the regular entry method ran before the lock holder was let go\n");
     if (data != postBuf || n != bufSize) CkAbort("zc_post_exclusive: received %p (%d bytes), posted %p\n", data, n, postBuf);
     for (int i = 0; i < n; i++)
       if (data[i] != pattern(i)) CkAbort("zc_post_exclusive: byte %d wrong\n", i);
@@ -167,6 +187,8 @@ public:
   // onto this PE's queue; the release message goes behind it.
   void go() {
     CkPostBuffer(postBuf, bufSize, TAG, ngProxy.ckLocalBranch());
+    long long started;
+    CkMigrationCounts(&started, &g_finishedAtPost);
     ReleaseMsg *msg = (ReleaseMsg *)CmiAlloc(sizeof(ReleaseMsg));
     msg->hops = 0;
     CmiSetHandler(msg, releaseHandlerIdx);
