@@ -28,8 +28,7 @@ and the alternatives instead of being a C++ "no member" error (issue
 charm#4484 proposes omitting them). A constructor with `nocopypost`
 parameters, and a group, nodegroup or array constructor with `nocopy`
 parameters, is a charmxi error (`Entry::check`). So the only post message is `CMK_ZC_P2P_RECV_MSG`, and every `NcpyEmInfo` of the post API has
-mode `P2P_RECV`; the broadcast message types `CMK_ZC_BCAST_RECV_*` that
-reconverse still defines are not used by Charm++.
+mode `P2P_RECV`.
 
 ## Tables keyed by object
 
