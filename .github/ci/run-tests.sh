@@ -9,7 +9,7 @@
 # to $CI_RESULTS/results.tsv (job, label, directory, status, exit code,
 # seconds), and the end of a failed directory's output to a file beside it;
 # the report job of reconverse-ci.yaml reads both. Exits 1 if any directory
-# failed.
+# failed. With CI_PARALLEL=<n>, "build" builds n directories at a time.
 
 mode=$1
 label=$2
@@ -31,23 +31,19 @@ if [[ $mode == test ]]; then
   done
 fi
 
-failed=()
-for d in $DIRS; do
-  log=$out/$label-${d//\//_}.log
-  start=$SECONDS
-  echo "::group::$label $d"
-  "${limit[@]}" make -C "$d" "${target[@]}" "$@" > "$log" 2>&1 &
-  pid=$!
-  tail -f "$log" &
-  follower=$!
-  wait "$pid"
-  rc=$?
-  sleep 1
-  kill "$follower" 2> /dev/null
-  wait "$follower" 2> /dev/null
-  echo "::endgroup::"
-  secs=$((SECONDS - start))
-  status=pass
+# Runs make in one directory; output to its log, "<exit code> <seconds>" to
+# its .rc file.
+run_one() {
+  local d=$1 name=${1//\//_} start=$SECONDS rc=0
+  "${limit[@]}" make -C "$d" "${target[@]}" "${makeargs[@]}" > "$out/$label-$name.log" 2>&1 || rc=$?
+  echo "$rc $((SECONDS - start))" > "$out/$label-$name.rc"
+}
+
+# Records one finished directory.
+record() {
+  local d=$1 name=${1//\//_} rc secs status=pass
+  read -r rc secs < "$out/$label-$name.rc"
+  rm -f "$out/$label-$name.rc"
   if [[ $rc -eq 124 ]]; then
     status=timeout
   elif [[ $rc -ne 0 ]]; then
@@ -55,14 +51,54 @@ for d in $DIRS; do
   fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${CI_JOB:-job}" "$label" "$d" "$status" "$rc" "$secs" >> "$out/results.tsv"
   if [[ $status == pass ]]; then
-    rm -f "$log"
+    rm -f "$out/$label-$name.log"
   else
-    tail -n 200 "$log" > "$log.tail"
-    mv "$log.tail" "$log"
+    tail -n 200 "$out/$label-$name.log" > "$out/$label-$name.tail"
+    mv "$out/$label-$name.tail" "$out/$label-$name.log"
     failed+=("$d ($status)")
     echo "::error::$label $d: $status (exit code $rc) after $secs s"
   fi
-done
+}
+
+makeargs=("$@")
+failed=()
+if [[ $mode == build && ${CI_PARALLEL:-1} -gt 1 ]]; then
+  # Builds of separate directories do not depend on each other: run
+  # $CI_PARALLEL at a time, then print each one's output.
+  batch=()
+  flush() {
+    wait
+    for d in "${batch[@]}"; do
+      echo "::group::$label $d"
+      cat "$out/$label-${d//\//_}.log"
+      echo "::endgroup::"
+      record "$d"
+    done
+    batch=()
+  }
+  for d in $DIRS; do
+    run_one "$d" &
+    batch+=("$d")
+    if [[ ${#batch[@]} -ge $CI_PARALLEL ]]; then flush; fi
+  done
+  if [[ ${#batch[@]} -gt 0 ]]; then flush; fi
+else
+  for d in $DIRS; do
+    echo "::group::$label $d"
+    : > "$out/$label-${d//\//_}.log"
+    run_one "$d" &
+    pid=$!
+    tail -f "$out/$label-${d//\//_}.log" 2> /dev/null &
+    follower=$!
+    wait "$pid"
+    # Give tail one poll to print the end of the output.
+    sleep 0.3
+    kill "$follower" 2> /dev/null
+    wait "$follower" 2> /dev/null
+    echo "::endgroup::"
+    record "$d"
+  done
+fi
 
 if [[ ${#failed[@]} -gt 0 ]]; then
   {

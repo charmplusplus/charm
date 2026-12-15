@@ -61,6 +61,9 @@ env:
   # is provider selection, not queue size.
   FI_PROVIDER: tcp
 
+  # run-tests.sh builds this many test directories at a time.
+  CI_PARALLEL: 4
+
   # Curated test tier. Grows one reviewed PR at a time; every tests/ dir NOT
   # listed here is by definition unsupported-on-reconverse until added (the
   # parity matrix mirrors this list). within_node_bcast and the zerocopy

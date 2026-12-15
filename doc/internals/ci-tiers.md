@@ -38,7 +38,7 @@ directory no job runs) counts as "anything else".
 
 `.github/ci/run-tests.sh build|test <label>` runs `make` in every directory
 of `$DIRS` and goes on after a failure, so one run shows every failing
-directory. It writes one line per directory (job, label, directory, status,
+directory; it builds `CI_PARALLEL` directories at a time. It writes one line per directory (job, label, directory, status,
 exit code, seconds) to `ci-results/results.tsv` and keeps the last 200 lines
 of a failed directory's output; each job uploads `ci-results` as an artifact.
 
