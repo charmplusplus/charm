@@ -476,6 +476,13 @@ void Parameter::marshallRdmaParameters(XStr& str) {
     Type* dt = type->deref();  // Type, without &
     str << "  ncpyBuffer_" << name << ".cnt=sizeof(" << dt << ")*(" << arrLen
         << ");\n";
+    // Every host send of a nocopy or nocopypost parameter, point to point or
+    // broadcast, passes here: a CK_BUFFER_NOREG source is refused.
+    str << "  if (ncpyBuffer_" << name << ".regMode == CK_BUFFER_NOREG)\n"
+        << "    CkAbort(\"The source of parameter " << name << " of the entry method "
+        << entry->getContainer()->baseName(0) << "::" << entry->name
+        << " was made with CK_BUFFER_NOREG, which cannot be used for zero-copy; "
+           "use CK_BUFFER_REG or CK_BUFFER_UNREG\");\n";
     str << "  ncpyBuffer_" << name << ".registerMem()" << ";\n";
   }
 }

@@ -13,22 +13,27 @@
 //   nodegroup_section_nocopy  a group or nodegroup section multicast to a
 //                  nocopypost or a nocopy entry method;
 //   group_pes_nocopy  a group send to a list of PEs, to a nocopy entry method;
-//   cmigroup_nocopy   a group send to a CmiGroup, to a nocopy entry method.
+//   cmigroup_nocopy   a group send to a CmiGroup, to a nocopy entry method;
+//   noreg_post, noreg_nocopy, noreg_bcast  a source made with CK_BUFFER_NOREG
+//                  in a send to one array element's nocopypost or nocopy entry
+//                  method, or in an array broadcast to the nocopy entry method.
 // The pass mode checks that the same entry methods still work through element
 // proxies (a send to each element, group branch and nodegroup branch) and that
 // an array broadcast to the nocopy entry method still works.
 //
 // Usage: ./zc_bcast_abort <mode> (any number of PEs)
 
-// Covers: ParamList::size and the group PE-list and CmiGroup forms (the generated aborts),
+// Covers: ParamList::size, Parameter::marshallRdmaParameters and the group PE-list and
+//   CmiGroup forms (the generated aborts),
 //   CkRdmaAsyncPostPreprocess, CkRdmaIssueRgets, CkRdmaPrepareBcastMsg
 // Rules: array, group, nodegroup, group_pes, cmigroup, section_post, group_section_post,
 //   nodegroup_section_post: a nocopypost entry method takes point-to-point messages only;
 //   section_nocopy, group_section_nocopy, nodegroup_section_nocopy: no nocopy through a section
 //   proxy of an array, a group or a nodegroup;
 //   group_pes_nocopy, cmigroup_nocopy: no nocopy in a group send to a list of PEs or a CmiGroup;
+//   noreg_*: a nocopy or nocopypost source cannot be CK_BUFFER_NOREG;
 //   pass: element sends to nocopypost entry methods and a nocopy broadcast still work
-// From: PR #4483 (the post API made point to point, post broadcasts removed)
+// From: PR #4483 (the post API made point to point, post broadcasts removed); noreg_*: Q91
 
 #include <cstring>
 #include <string>
@@ -67,6 +72,7 @@ class Main : public CBase_Main
     CProxy_Grp grp = CProxy_Grp::ckNew();
     CProxy_NodeGrp ng = CProxy_NodeGrp::ckNew();
     CkNcpyBuffer b(src.data(), kSize);
+    CkNcpyBuffer noreg(src.data(), kSize, CK_BUFFER_NOREG);
 
     if (mode == "array") {
       arr.recv(kSize, b);
@@ -108,6 +114,12 @@ class Main : public CBase_Main
       int pes[1] = {0};
       CmiGroup g = CmiEstablishGroup(1, pes);
       grp.recvNocopy(kSize, b, g);
+    } else if (mode == "noreg_post") {
+      arr[0].recv(kSize, noreg);
+    } else if (mode == "noreg_nocopy") {
+      arr[0].recvNocopy(kSize, noreg);
+    } else if (mode == "noreg_bcast") {
+      arr.recvNocopy(kSize, noreg);
     } else if (mode == "pass") {
       for (int i = 0; i < nElems; i++) arr[i].recv(kSize, b);
       for (int pe = 0; pe < CkNumPes(); pe++) grp[pe].recv(kSize, b);

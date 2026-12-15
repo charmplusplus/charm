@@ -6027,8 +6027,10 @@ segmentation fault. This mode is demonstrated in
 
 This mode is used for just storing pointer information without any
 actual networking or registration information. It cannot be used for
-performing any zerocopy operations. This mode was added as it was useful
-for implementing a runtime system feature.
+performing any zerocopy operations: a send of a ``nocopy`` or ``nocopypost``
+parameter whose ``CkNcpyBuffer`` has this mode aborts at the sender, naming the
+entry method, and the Direct API's ``get`` and ``put`` abort on it too. This
+mode was added as it was useful for implementing a runtime system feature.
 
 Memory De-registration and De-registration Modes
 ''''''''''''''''''''''''''''''''''''''''''''''''
