@@ -28,6 +28,7 @@
 
 int _libExitHandlerIdx;
 int _libStopSchedulerHandlerIdx;
+int _libExitReadyHandlerIdx;
 static bool _libExitStarted = false;
 // Set when CharmLibExit has torn the runtime down and returned (MPI interop).
 static bool _libExitReturned = false;
@@ -44,17 +45,13 @@ static void _libOncePerProcess(const char *what)
 extern int _ckExitCode();
 extern bool _ckExitSequenceDone();
 
-extern std::atomic<int> ckExitComplete;
 extern std::atomic<int> _cleanUp;
-
-extern void LrtsDrainResources(); /* used when exit */
 
 extern bool _ringexit;		    // for charm exit
 extern int _ringtoken;
 extern void _initCharm(int unused_argc, char **argv);
 extern void _registerConverseInitHooks();
 extern void _sendReadonlies();
-void CommunicationServerThread(int sleepTime);
 extern int CharmLibInterOperate;
 extern int userDrivenMode;
 
@@ -125,9 +122,6 @@ void _libExitHandler(envelope *env)
         CmiFree(env);
       //everyone exits here - there may be issues with leftover messages in the queue
       DEBUG(printf("[%d/%d] Am done here\n",CmiMyRank(),CmiMyPe());)
-#if !CMK_SMP
-      LrtsDrainResources();
-#endif
       _libExitStarted = false;
       StopCharmScheduler();
       break;
@@ -370,8 +364,26 @@ void _interopCheckStart() {
 // pass, so rank 0 sends each of them a stop message.
 #undef CkExit
 #define CkExit CKEXIT_0 // CKEXIT_0 and other CkExit macros defined in charm.h
+
+// A node reduction over the process spanning tree, one contribution per
+// process from CharmLibExit; at the root it starts the real exit.
+static void *_libExitReadyMerge(int *size, void *local, void **remote, int n)
+{
+  return local;
+}
+
+void _libExitReadyHandler(void *msg)
+{
+  CmiFree(msg);
+  CkExit();
+}
+
 int CharmLibExit() {
   if (_libExitReturned) _libOncePerProcess("CharmLibExit called again");
+  if (CmiMyRank() != 0)
+    CmiAbort("CharmLibExit is called once per process, by the thread that "
+             "called CharmInit or CharmLibInit (PE rank 0); it was called on "
+             "PE %d, rank %d.", CmiMyPe(), CmiMyRank());
   _cleanUp = 1;
   CmiNodeAllBarrier();
   if (_ckExitSequenceDone()) {
@@ -380,23 +392,23 @@ int CharmLibExit() {
       CmiSetHandler(msg, _libStopSchedulerHandlerIdx);
       CmiSyncSendAndFree(CmiNodeFirst(CmiMyNode()) + r, CmiMsgHeaderSizeBytes, msg);
     }
-  } else if(CkMyPe() == 0) {
-    CkExit();
+  } else {
+    // The real exit waits for every process to leave its last library phase,
+    // because a broadcast from PE 0 can overtake an earlier one on a PE.
+    char *msg = (char *)CmiAlloc(CmiMsgHeaderSizeBytes);
+    CmiSetHandler(msg, _libExitReadyHandlerIdx);
+    CmiNodeReduce(msg, CmiMsgHeaderSizeBytes, _libExitReadyMerge);
   }
-  if (CmiMyRank() == CmiMyNodeSize()) {
-    while (ckExitComplete.load() == 0) { CommunicationServerThread(5); }
-  } else { 
-    CsdScheduler(-1);
-    CmiNodeAllBarrier();
-    if (CmiInteropReturnOnExit) {
-      ConverseInteropFinalize();
-      // The program may call MPI_Finalize next: CharmLibInit's abort hook
-      // must not call MPI_Abort after that.
-      CmiSetAbortHook(nullptr);
-      // The other PE threads have been joined.
-      _interopClearRendezvous();
-      _libExitReturned = true;
-    }
+  CsdScheduler(-1);
+  CmiNodeAllBarrier();
+  if (CmiInteropReturnOnExit) {
+    ConverseInteropFinalize();
+    // The program may call MPI_Finalize next: CharmLibInit's abort hook
+    // must not call MPI_Abort after that.
+    CmiSetAbortHook(nullptr);
+    // The other PE threads have been joined.
+    _interopClearRendezvous();
+    _libExitReturned = true;
   }
   return _ckExitCode();
 }
