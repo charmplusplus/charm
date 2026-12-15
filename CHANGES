@@ -343,6 +343,17 @@ Programming model and language bindings:
   Copy Entry Method Post API"; test:
   tests/charm++/zerocopy/zc_bcast_abort.
 
+- Zero-copy post size rules (#3989, #4499). Incompatible: a post
+  whose size is smaller than the source buffer's now aborts; it used
+  to transfer only the posted number of bytes. A late post
+  (CkPostBuffer, CkPostNodeBuffer) may post a larger buffer, which
+  receives the source's bytes and leaves the rest untouched. In the
+  inline and device (nocopydevice) forms the post entry method sets
+  only the pointer: one that writes the length parameter aborts. A
+  source of 2 GiB or more aborts. Manual: "Zero Copy Entry Method
+  Post API"; internals in doc/internals/zerocopy-post.md; test:
+  tests/charm++/zerocopy/zc_post_rules.
+
 Object ids and element location:
 
 - 64-bit object ids (#3994; #4015, #4016, #4017, #4028, #4021, #4039,

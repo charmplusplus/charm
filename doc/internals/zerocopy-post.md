@@ -78,7 +78,7 @@ the transfer mode once per walk). After the transfer `postTransferOp` rewrites
 only the operation's own descriptor, and in it only `ptr`, which the regular
 entry method reads.
 
-The size rules (charm#3989, Q82, Q83) are checked by `CkPostCheckSize`, for
+The size rules (charm#3989) are checked by `CkPostCheckSize`, for
 host posts in `postTransferOp` and for device (`nocopydevice`) posts in
 `CkRdmaDeviceIssueRgets` (ckrdmadevice.C); every violation is a `CkAbort` in
 every build. In the inline host form and the device form, the posted size is
@@ -105,12 +105,12 @@ A memcpy transfer is done inside the call, and the call that completes the last
 operation retypes the message `CMK_REG_NO_ZC_MSG`, frees the `NcpyEmInfo` and
 enqueues the regular entry method (`enqueuePostCompletion`). An RDMA get is
 issued in the call, and `CkRdmaEMAckHandler` completes the message after the
-last get. The count of completed operations (`NcpyEmInfo::counter`) is updated
-with `__atomic_add_fetch` (acquire-release) at both places: two completions of
-one message can run on different PEs at once, even with one LCI device and
-default flags. A get from a registered source completes inside the progress
-call of the PE that polls the device, and a get from a `CK_BUFFER_UNREG`
-source completes as an `EM_ACK` message that `_ncpyAckHandler` handles on the
+last get. The count of completed operations (`NcpyEmInfo::counter`) is a
+`std::atomic<int>`, updated with `fetch_add` (acquire-release) at both places:
+two completions of one message can run on different PEs at once, even with one
+LCI device and default flags. A get from a registered source completes inside
+the progress call of the PE that polls the device, and a get from a
+`CK_BUFFER_UNREG` source completes as an `EM_ACK` message that `_ncpyAckHandler` handles on the
 destination PE, outside the device's progress lock. `+lci_ndevices` above 1
 and the PEs of a node-level post add more such cases. (`+backend_poll_thread
 k` starts no thread: it selects which PE ranks call progress.) The
