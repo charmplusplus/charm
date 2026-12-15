@@ -878,7 +878,7 @@ public:
         holdAwait(holdCalls, nElems);
         // every migration waits for its transfer; migrateMe and the AtSync
         // step act after go() has reported, so poll until each is pending.
-        // The watchdog only reports a wait that does not end.
+        // The watchdog aborts, naming the round, if the wait has not ended in 60 s.
         holdWatchRound = r;
         holdWatchPending = 0;
         CcdCallFnAfter(holdWatchdog, (void*)(intptr_t)r, 60000);
