@@ -133,13 +133,27 @@
 //               pushes a Converse message to its PE's queue, ahead of R1, whose
 //               handler calls its holdRelease(); that posts the resume for p2
 //               behind R1, so R1 runs while the later resume is queued too.
+//               -buffered: the later request replaces a move left for the safe
+//               point (nextPe). The element calls ReadyMigrate(false), raises a
+//               hold, calls ckMigrate(p1) and releases; after quiescence R1 has
+//               left p1 in nextPe. Main sends staleSecond(): the element raises
+//               a hold, calls ckMigrate(p2) (deferred) and ReadyMigrate(true);
+//               at the method's return the safe point finds no move left.
+//               After quiescence Main sends holdRelease(), and the element must
+//               arrive once, on p2. Without the rule, the safe point defers p1
+//               over p2 and the element arrives on p1. -here: the later request
+//               is for the element's own PE, and it stays: even elements call
+//               ckMigrate(own PE) while R1 is queued, odd ones call ckMigrate(p2)
+//               and then ckMigrate(own PE), both waiting for the hold. After
+//               quiescence Main sends holdRelease(); after quiescence again
+//               every element must be on its first PE, with no arrival.
 
 // Covers: CkPostBufferInternal, CkMatchBuffer, postCallerObject, CkPostCurrentObject, postMessageWaits,
 //   postTransferStarts, releaseHold, messageEnds, CkRdmaPostHeldBack, CkRdmaPostDelivered, CkPostPackElement,
 //   CkPostPupElement, CkPostMigrationResumed, CkPostElementDestroyed, CkPostElementGone, CkPostRecGone,
 //   CkPostObjectGone, CkPostRemovalScope, postPoll, CkLocMgr::emigrate, CkLocMgr::pupElementsFor,
 //   _migrateResumeHandler, CkLocMgr::flushLocalRecs, CkLocRec::noteMigrationHold,
-//   CkLocRec::deferMigration and holdPoll (the shared migration-hold warning), CkPostHoldEntries,
+//   CkLocRec::deferMigration, CkLocRec::requestStay and holdPoll (the shared migration-hold warning), CkPostHoldEntries,
 //   CkMigrationHoldWarnings,
 //   CkCheckpointWriteMgr::MigrationCounts, IrrGroup::CkAddThreadListeners,
 //   CkMigratable::CkAddThreadListeners, Entry::genCall (held-back check in the post wrapper),
@@ -162,7 +176,8 @@
 //   larger_wrap: a posted size of 4 GiB or more is clamped, not narrowed; hold_me -start inline: an inline post's transfer holds the migration;
 //   threaded: the current object is restored after a [threaded] suspend; stale_resume: a later migration
 //   request replaces one whose resume message is queued, and the element arrives once, on the later
-//   request's PE (#4463)
+//   request's PE (#4463); -buffered: it replaces a move left for the safe point; -here: a request to stay
+//   replaces a pending one, and the element stays
 // From: PR #4467; issues #4304, #4382 (point-to-point case), #4398 (first follow-up); larger_*,
 //   smaller_*, -start inline: the one-transfer-path change (inline posts through postTransferOp)
 
@@ -190,6 +205,8 @@ bool thrSecond;
 bool mixed;
 bool stayFirst;
 bool earlyRelease;
+bool staleBuffered;
+bool staleHere;
 
 // The thread that runs this PE's scheduler, recorded at startup (held_back -thr).
 CkpvDeclare(CthThread, schedulerThread);
@@ -742,9 +759,18 @@ public:
 
   // stale_resume: p1 then p2, the first with its resume message queued
   int staleTo(int k) const { return (startPe + k) % CkNumPes(); }
+  int staleDest() const { return staleHere ? startPe : staleTo(2); }
   void staleRequests()
   {
     CkLocRec* rec = getCkLocRec();
+    if (staleBuffered) {  // R1 leaves p1 in nextPe; staleSecond() makes the later request
+      ReadyMigrate(false);
+      rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);
+      ckMigrate(staleTo(1));        // deferred
+      rec->noteMigrationRelease();  // posts the resume message for p1
+      contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
+      return;
+    }
     if (earlyRelease) {  // queued on this PE ahead of the resume message for p1
       EarlyReleaseMsg* m = (EarlyReleaseMsg*)CmiAlloc(sizeof(EarlyReleaseMsg));
       m->idx = thisIndex;
@@ -756,22 +782,39 @@ public:
     ckMigrate(staleTo(1));        // deferred
     rec->noteMigrationRelease();  // posts the resume message for p1
     rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);
-    ckMigrate(staleTo(2));        // deferred; replaces the request for p1
+    if (staleHere) {
+      if (thisIndex % 2) ckMigrate(staleTo(2));  // deferred; replaces the request for p1
+      ckMigrate(startPe);  // replaces the request for p1 (even) or p2 (odd)
+    } else {
+      ckMigrate(staleTo(2));  // deferred; replaces the request for p1
+      if (rec->pendingMigrateTo != staleTo(2))
+        CkAbort("element %d: migration to PE %d not deferred\n", thisIndex, staleTo(2));
+    }
+    if (!earlyRelease) contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
+  }
+  void staleSecond()
+  {
+    if (CkMyPe() != startPe) CkAbort("element %d: left PE %d before ReadyMigrate(true)\n", thisIndex, startPe);
+    CkLocRec* rec = getCkLocRec();
+    rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);
+    ckMigrate(staleTo(2));  // deferred; replaces the move for p1 left for the safe point
     if (rec->pendingMigrateTo != staleTo(2))
       CkAbort("element %d: migration to PE %d not deferred\n", thisIndex, staleTo(2));
-    if (!earlyRelease) contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
+    ReadyMigrate(true);  // the safe point is this method's return
+    contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
   }
   void holdRelease()
   {
     if (CkMyPe() != startPe) CkAbort("element %d: left PE %d with a hold raised\n", thisIndex, startPe);
     getCkLocRec()->noteMigrationRelease();  // posts the resume message for p2
-    if (stayFirst) contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
+    if (stayFirst || staleHere) contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
   }
   void staleCheck()
   {
-    if (CkMyPe() != staleTo(2) || arrivals != 1)
-      CkAbort("element %d: on PE %d after %d arrivals; expected PE %d after 1\n", thisIndex, CkMyPe(), arrivals,
-              staleTo(2));
+    const int expect = staleHere ? 0 : 1;
+    if (CkMyPe() != staleDest() || arrivals != expect)
+      CkAbort("element %d: on PE %d after %d arrivals; expected PE %d after %d\n", thisIndex, CkMyPe(), arrivals,
+              staleDest(), expect);
     contribute(CkCallback(CkReductionTarget(Main, done), mainProxy));
   }
 
@@ -862,6 +905,9 @@ public:
         post(7, false);  // matches the match that came with the element
         break;
       case STALE_RESUME:
+        if (staleHere)
+          CkAbort("element %d: arrival on PE %d; expected none (the later request was to stay on PE %d)\n", thisIndex,
+                  CkMyPe(), startPe);
         if (++arrivals != 1 || CkMyPe() != staleTo(2))
           CkAbort("element %d: arrival %d on PE %d; expected one arrival, on PE %d (the later request)\n", thisIndex,
                   arrivals, CkMyPe(), staleTo(2));
@@ -928,6 +974,7 @@ class Main : public CBase_Main
   int rounds = 1, notMoved = 0, roundsDone = 0;  // hold_lb under MetaLB
   bool roundReleased = false, pollOut = false;
   bool releaseSent = false;  // stale_resume: holdRelease() sent (or, -early, made by the elements)
+  bool secondSent = false;   // stale_resume -buffered: staleSecond() sent
 
   void poll()
   {
@@ -1010,6 +1057,8 @@ public:
     mixed = false;
     stayFirst = false;
     earlyRelease = false;
+    staleBuffered = false;
+    staleHere = false;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-bytes") && i + 1 < m->argc) bytes = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-near")) nearSender = true;
@@ -1017,6 +1066,8 @@ public:
       else if (!strcmp(m->argv[i], "-mixed")) mixed = true;
       else if (!strcmp(m->argv[i], "-stay")) stayFirst = true;
       else if (!strcmp(m->argv[i], "-early")) earlyRelease = true;
+      else if (!strcmp(m->argv[i], "-buffered")) staleBuffered = true;
+      else if (!strcmp(m->argv[i], "-here")) staleHere = true;
       else if (!strcmp(m->argv[i], "-start") && i + 1 < m->argc) {
         const char* s = m->argv[++i];
         for (int k = 0; k < 4; k++)
@@ -1027,19 +1078,24 @@ public:
     }
     delete m;
     if (mode < 0)
-      CkAbort("usage: zc_post_rules <mode> [-start pre|post|obj|inline] [-near] [-thr] [-mixed] [-stay] [-early] [-bytes N]\n");
+      CkAbort("usage: zc_post_rules <mode> [-start pre|post|obj|inline] [-near] [-thr] [-mixed] [-stay] [-early] [-buffered] [-here] [-bytes N]\n");
     if (thrSecond && mode != HELD_BACK) CkAbort("zc_post_rules: -thr goes with held_back only\n");
     if (mixed && mode != TWO_OPS) CkAbort("zc_post_rules: -mixed goes with two_ops only\n");
     if (startKind == INLINE && mode != HOLD_ME) CkAbort("zc_post_rules: -start inline goes with hold_me only\n");
-    if ((stayFirst || earlyRelease) && mode != STALE_RESUME) CkAbort("zc_post_rules: -stay and -early go with stale_resume only\n");
+    if ((stayFirst || earlyRelease || staleBuffered || staleHere) && mode != STALE_RESUME)
+      CkAbort("zc_post_rules: -stay, -early, -buffered and -here go with stale_resume only\n");
+    if ((staleBuffered || staleHere) && (stayFirst || earlyRelease || (staleBuffered && staleHere)))
+      CkAbort("zc_post_rules: -buffered and -here go alone\n");
     const int P = CkNumPes();
     if (mode == STALE_RESUME && P < 3) CkAbort("mode stale_resume needs 3 or more PEs\n");
     releaseSent = earlyRelease;
     if ((migrates() || mode == WHOLE_ARRAY) && P < 2) CkAbort("mode %s needs 2 or more PEs\n", modeNames[mode]);
-    CkPrintf("zc_post_rules: %s (start %s%s%s%s%s%s), %d PEs, %d bytes\n", modeNames[mode], startNames[startKind],
+    CkPrintf("zc_post_rules: %s (start %s%s%s%s%s%s%s%s), %d PEs, %d bytes\n", modeNames[mode], startNames[startKind],
              nearSender ? ", near sender" : "", thrSecond ? ", [threaded] second entry" : "",
              mixed ? ", second source unregistered" : "", stayFirst ? ", ReadyMigrate(false) first" : "",
-             earlyRelease ? ", release ahead of the first resume" : "", P, bytes);
+             earlyRelease ? ", release ahead of the first resume" : "",
+             staleBuffered ? ", later request over a move left for the safe point" : "",
+             staleHere ? ", later request to stay" : "", P, bytes);
     senderProxy = CProxy_Sender::ckNew();
     posterProxy = CProxy_Poster::ckNew();
     probeProxy = CProxy_Probe::ckNew();
@@ -1272,8 +1328,12 @@ public:
       return;
     }
     // every resume message posted so far has run
-    if (nDone == nElems) recvProxy.staleCheck();  // every element arrived; nothing moved it since
-    else if (!releaseSent) {
+    if (nDone == nElems || (staleHere && releaseSent))
+      recvProxy.staleCheck();  // every element arrived (-here: released and stayed); nothing moved it since
+    else if (staleBuffered && !secondSent) {
+      secondSent = true;
+      recvProxy.staleSecond();
+    } else if (!releaseSent) {
       releaseSent = true;
       recvProxy.holdRelease();
     } else {

@@ -18,6 +18,8 @@ mainmodule zc_post_rules
   readonly bool mixed;
   readonly bool stayFirst;
   readonly bool earlyRelease;
+  readonly bool staleBuffered;
+  readonly bool staleHere;
 
   initproc void recordSchedulerThread();
   initproc void registerEarlyRelease();
@@ -141,6 +143,7 @@ mainmodule zc_post_rules
     entry void check();
     // stale_resume
     entry void holdRelease();
+    entry void staleSecond();
     entry void staleCheck();
   };
 }

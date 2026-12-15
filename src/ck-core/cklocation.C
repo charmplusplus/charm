@@ -2908,8 +2908,6 @@ struct MigrateResumeMsg
   CkGroupID mgrGid;
   CmiUInt8 id;
   CmiUInt8 life;  // the record's life at the post: a record of another life is not its
-  unsigned int seq;  // the record's resumeSeq at the post
-  int toPe;
 };
 int _migrateResumeHandlerIdx;
 
@@ -2924,16 +2922,20 @@ extern "C" void _migrateResumeHandler(void* arg)
   // moot, as does a record of a later life with the same id (a destroy and
   // re-insertion while the message was queued).
   if (rec != NULL && rec->getLife() != m->life) rec = NULL;
-  // So does a migration request deferred since the post (deferMigration): it
-  // replaces the one this message resumes and is resumed by its own message.
-  // Zero-copy post messages stay kept back, as that request is pending.
-  if (rec != NULL && (!rec->resumePosted || m->seq != rec->resumeSeq)) rec = NULL;
+  // The message carries no destination: the first one to run after a post
+  // takes the record's current request (resumeTo). A later one, or one whose
+  // request a later deferred request replaced (deferMigration), finds
+  // resumePosted cleared and does nothing more; zero-copy post messages stay
+  // kept back then, as a request is still pending.
+  if (rec != NULL && !rec->resumePosted) rec = NULL;
   if (rec != NULL)
   {
     // Cleared first: the call deletes the record if the element migrates, and
     // sets pendingMigrateTo again if the migration waits again.
     rec->resumePosted = false;
-    rec->resumeDeferredMigration(m->toPe);
+    const int toPe = rec->resumeTo;
+    rec->resumeTo = -1;
+    rec->resumeDeferredMigration(toPe);
     // the element stayed and its migration no longer waits: zero-copy post
     // messages kept back meanwhile are delivered
     rec = mgr->localRecord(m->id);
@@ -2956,9 +2958,31 @@ void CkLocRec::deferMigration(int toPe)
     holdWaitBegins(this);
   }
   pendingMigrateTo = toPe;
-  // a later request while a resume message is queued replaces the request it
-  // resumes: that message is stale (_migrateResumeHandler)
+  // A later request replaces a pending one: a queued resume message is stale
+  // (_migrateResumeHandler), and a move left for the safe point is not made.
   resumePosted = false;
+#if CMK_LBDB_ON
+  nextPe = -1;
+#endif
+}
+
+void CkLocRec::replacePendingMigration(int toPe)
+{
+  if (pendingMigrateTo != -1) pendingMigrateTo = toPe;
+  if (resumePosted) resumeTo = toPe;
+}
+
+void CkLocRec::requestStay()
+{
+#if CMK_LBDB_ON
+  // A balancer's move it replaces will not be made. The step goes back to the
+  // element when the stay resumes (resumeDeferredMigration); a move left in
+  // nextPe kept no step from it (orderedMoveWaiting).
+  const int replaced = pendingMigrateTo != -1 ? pendingMigrateTo : resumePosted ? resumeTo : nextPe;
+  if (lbOrderedTo >= 0 && replaced == lbOrderedTo) dropOrderedMove("a later request to stay replaced it");
+  nextPe = -1;
+#endif
+  replacePendingMigration(CkMyPe());
 }
 
 void CkLocRec::noteMigrationHold(CkMigrationHoldKind kind)
@@ -2989,10 +3013,9 @@ void CkLocRec::noteMigrationRelease()
     m->mgrGid = myLocMgr->ckGetGroupID();
     m->id = getID();
     m->life = getLife();
-    m->seq = ++resumeSeq;
-    m->toPe = toPe;
     CmiSetHandler(m, _migrateResumeHandlerIdx);
     QdCreate(1);
+    resumeTo = toPe;
     resumePosted = true;  // the ordered move still waits (orderedMoveWaiting)
     CmiPushPE(CmiMyRank(), m);
   }
@@ -3000,6 +3023,19 @@ void CkLocRec::noteMigrationRelease()
 
 void CkLocRec::resumeDeferredMigration(int toPe)
 {
+  // A request to stay replaced the deferred one (requestStay): the element
+  // stays, as for a balancer's move dropped at its safe point.
+  if (toPe == CkMyPe())
+  {
+    if (persistent != nullptr) CkPersistentMigrationDropped(this);
+#if CMK_GPU
+    CkDeviceChannelsMigrationDropped(this);
+#endif
+#if CMK_LBDB_ON
+    myLocMgr->lbCheckWaitRelease(this);
+#endif
+    return;
+  }
 #if CMK_LBDB_ON
   // The application's window for migration still governs: outside it the move
   // waits for its next safe point, as one ordered by the load balancer does.
@@ -3221,7 +3257,10 @@ void CkLocRec::recvMigrate(int toPe)
     migrateMe(toPe);
   }
   else
+  {
     nextPe = toPe;
+    replacePendingMigration(toPe);
+  }
 }
 
 // The posted move, from the scheduler. The application's window still
@@ -3232,6 +3271,7 @@ void CkLocRec::takeDeferredMove(int toPe)
   if (!readyMigrate)
   {
     nextPe = toPe;
+    replacePendingMigration(toPe);
 #if CMK_GPU
     ckClearPendingPack(this);  // a safe-point move is not in the floor
 #endif
@@ -5033,7 +5073,10 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 {
   CK_MAGICNUMBER_CHECK
   if (toPe == CkMyPe())
-    return;  // You're already there!
+  {
+    rec->requestStay();  // checked before the holds: a request to stay replaces a pending one
+    return;
+  }
 
   // regions, counters and attachments migrate only at a blocking AtSync step
   std::vector<int> absent;

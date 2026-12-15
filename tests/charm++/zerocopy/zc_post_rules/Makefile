@@ -72,6 +72,8 @@ test: all
 	$(call run, ./zc_post_rules +p4 stale_resume )
 	$(call run, ./zc_post_rules +p4 stale_resume -stay )
 	$(call run, ./zc_post_rules +p4 stale_resume -early )
+	$(call run, ./zc_post_rules +p4 stale_resume -buffered )
+	$(call run, ./zc_post_rules +p4 stale_resume -here )
 	-rm -rf zc_post_rules.ckpt
 	$(call run, ./zc_post_rules +p2 ckpt )
 	-sync
@@ -100,8 +102,6 @@ ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 order )
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p2 larger_late )
 	$(RUN_PROCS) $(call run, ./zc_post_rules +p2 larger_wrap )
-	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 stale_resume )
-	$(RUN_PROCS) $(call run, ./zc_post_rules +p4 stale_resume -stay )
 endif
 	$(call expect_warning,wait_warn,$(WAIT_MSG),+p2 +zc_post_warn_seconds 1)
 	$(call expect_warning,partial,$(PARTIAL_MSG),+p2 +zc_post_warn_seconds 1 +migration_hold_warn_seconds 1)
