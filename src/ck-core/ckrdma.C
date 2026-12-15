@@ -1265,8 +1265,14 @@ void forwardMessageToPeerNodes(envelope *myMsg, UChar msgType) {
 #if CMK_NODE_QUEUE_AVAILABLE
   if(msgType == ForBocMsg) {
 #endif // CMK_NODE_QUEUE_AVAILABLE
-    if(CMI_ZC_MSGTYPE(myMsg) == CMK_ZC_SEND_DONE_MSG)
-      CkPackMessage(&myMsg);
+    // A nokeep block is shared with the peers, so it is shared unpacked; any
+    // other block is copied per peer, so it is packed first (as CldEnqueueWithinNode does).
+    if(CMI_ZC_MSGTYPE(myMsg) == CMK_ZC_SEND_DONE_MSG) {
+      if(CMI_MSG_NOKEEP(myMsg))
+        CkUnpackMessage(&myMsg);
+      else
+        CkPackMessage(&myMsg);
+    }
     CmiForwardMsgToPeers(myMsg->getTotalsize(), (char *)myMsg);
 #if CMK_NODE_QUEUE_AVAILABLE
   }
