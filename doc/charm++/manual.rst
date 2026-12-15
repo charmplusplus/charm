@@ -14266,36 +14266,40 @@ PE's state. A refused request does not replace a pending one.
 Requesting a rescale from a CCS client. A program started with
 ``++server`` (or ``++server-port N``) takes rescale requests from a
 client outside the job (Converse Client-Server, CCS; the client library
-is ``ccs-client.h`` with ``-lccs-client``). Two CCS handlers, registered
-in every run, call ``CkRescaleRequest`` on PE 0:
+is ``ccs-client.h`` with ``-lccs-client``). The CCS handler
+``CkRescaleRequest``, registered on PE 0 in every run, calls
+``CkRescaleRequest`` with the request. Its payload is:
 
-- ``realloc``: one ``int``, the target number of PEs; PEs 0 to
-  target - 1 stay;
-- ``set_bitmap``: two ``int``\ s, the target number of PEs and the number
-  of entries that follow, which must be ``CkNumPes()``, then one ``char``
-  per PE, nonzero for a PE that stays.
+- two 4-byte integers in network byte order (big-endian, as ``htonl``
+  writes them): the target number of PEs, and the number of entries
+  that follow, which must be ``CkNumPes()``;
+- one ``char`` per PE, nonzero for a PE that stays.
 
-The integers are in the byte order of PE 0's machine. Send the request to
-PE 0. The reply is one NUL-terminated line,
-``<OUTCOME> seq=<S> step=<T> postponements=<K>: <text>``, where
-``OUTCOME`` is ``CARRIED_OUT``, ``SUPERSEDED`` or ``REFUSED`` and the
-rest are the fields of ``CkRescaleReply``. There is one reply per
-request, with the final outcome: the client waits until the request has
-been carried out, superseded or refused, which can take up to ``K + 1``
-load balancing steps, since a postponement sends no reply; give the
-client's receive (``CcsRecvResponse``) a timeout longer than that. A
-request sent to another PE, sent before Charm++ startup has finished, or
-whose payload does not have this form is refused at once, with
-``seq=0``. A run that cannot rescale answers with the refusal. If the job
-exits while a request is pending, no reply is sent and the connection
-closes. The handlers return at once, so PE 0 keeps running while a
-request is pending. Caution: until reconverse issue #366 is fixed, PE 0
-reads each CCS request from its socket in one blocking call, so a client
-that connects and then sends nothing, or only part of a request, stops
-PE 0, and with it the job and any rescale, for up to 600 s per read. Use
-the CCS client library, which sends the whole request at once, and do not
-expose the port to other programs. ``examples/charm++/shrink_expand`` has
-a client and a program to rescale; its client is not the one of the
+Send the request to PE 0 (the ``pe`` argument of ``CcsSendRequest`` is
+0). On any other PE the handler is not registered: reconverse prints
+``CCS: Unknown CCS handler name 'CkRescaleRequest' requested`` and
+closes the connection with an empty reply. The reply is one
+NUL-terminated line, ``<OUTCOME> seq=<S> step=<T> postponements=<K>:
+<text>``, where ``OUTCOME`` is ``CARRIED_OUT``, ``SUPERSEDED`` or
+``REFUSED`` and the rest are the fields of ``CkRescaleReply``. There is
+one reply per request, with the final outcome: the client waits until
+the request has been carried out, superseded or refused, which can take
+up to ``K + 1`` load balancing steps, since a postponement sends no
+reply; give the client's receive (``CcsRecvResponse``) a timeout longer
+than that. A request whose payload does not have this form is refused at
+once, with ``seq=0``. A run that cannot rescale answers with the
+refusal, which names the reason. If the job exits while a request is
+pending, no reply is sent and the connection closes. The handler returns
+at once, so PE 0 keeps running while a request is pending. Caution:
+until reconverse issue #366 is fixed, PE 0 reads each CCS request from
+its socket in one blocking call, so a client that connects and then
+sends nothing, or only part of a request, stops PE 0, and with it the
+job and any rescale, for up to 600 s per read. Use the CCS client
+library, which sends the whole request at once, and make the port
+reachable only from the host that sends the requests (for example with a
+firewall). ``++server-auth`` does not help: PE 0 reads the request
+header before it checks the client. ``examples/charm++/shrink_expand``
+has a client and a program to rescale; its client is not the one of the
 classic branch described below.
 
 The rule for programs that are rescaled. The step holds only the elements
@@ -14451,8 +14455,8 @@ Combinations with other features, in this version:
   programs that contribute and call ``AtSync`` in the same entry method,
   steps without a request between requests, a newer request superseding
   a pending one (also during the step that carries it), a reply callback
-  that requests again, a request from a CCS client (``realloc``,
-  ``set_bitmap``), and a program in which only one element uses
+  that requests again, a request from a CCS client (the CCS handler
+  ``CkRescaleRequest``), and a program in which only one element uses
   AtSync while the balancer moves the others, quiet at the step; programs
   whose phases are separated by quiescence, including programs that
   balance load at a blocking ``AtSync`` step,
@@ -14485,9 +14489,7 @@ Combinations with other features, in this version:
   timer-driven load balancing, balancers that are not a ``CentralLB``,
   the in-memory checkpoint, regions, counters and targets, ``CkChannel``
   and Converse persistent channels. The last three also postpone a
-  rescale point ordered with ``CkRescaleOrderPoint``. A CCS request sent
-  to a PE other than 0 or before startup has finished is refused by its
-  reply.
+  rescale point ordered with ``CkRescaleOrderPoint``.
 - Not yet considered, and not supported: every other feature (the
   zero-copy post API and section reductions only as far as the checks
   above go), and the meta-balancer, asynchronous and timer-driven load
