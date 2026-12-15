@@ -18,6 +18,11 @@ workflow and three scripts in `.github/ci/`.
 well only if no directory there reaches its subsystem, or if it depends on
 the compiler or the platform.
 
+The jobs that run these lists set the environment variable `TEST_TIER` to
+`pr` or `full`. A test Makefile whose `make test` takes more than about a
+minute may run a subset of its lines when `TEST_TIER` is `pr`; with the
+variable unset it does the same as for `pr`.
+
 ## What a pull request's changed files leave out
 
 The `plan` job (`.github/ci/plan.py`) lists the files a pull request changes

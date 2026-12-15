@@ -61,6 +61,8 @@ env:
   # is provider selection, not queue size.
   FI_PROVIDER: tcp
 
+  # Each job passes the tier to the test Makefiles as TEST_TIER (pr or full):
+  # a directory may run a subset of its lines when it is pr.
   # run-tests.sh builds this many test directories at a time.
   CI_PARALLEL: 4
 
@@ -295,6 +297,7 @@ jobs:
     env:
       DIRS: ${{ needs.plan.outputs.dirs_x86 }}
       CI_JOB: reconverse-linux-x86_64
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     # ubuntu-24.04 (GCC 13), not ubuntu-latest. Since ubuntu-latest became
     # ubuntu-26.04 (GCC 15.2) on 2026-11-17, tests/charm++/ckcoro with
     # +ck_fakemigrate in 2 processes aborts with a double free when the
@@ -349,6 +352,7 @@ jobs:
     env:
       DIRS: ${{ needs.plan.outputs.dirs_x86 }}
       CI_JOB: reconverse-linux-x86_64-2p
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -436,6 +440,7 @@ jobs:
     env:
       DIRS: ${{ needs.plan.outputs.dirs_shrinkexpand }}
       CI_JOB: reconverse-linux-x86_64-shrinkexpand
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     # ubuntu-24.04 for the reason given at reconverse-linux-x86_64 (ckcoro
     # under GCC 15).
     runs-on: ubuntu-24.04
@@ -548,6 +553,7 @@ jobs:
     env:
       DIRS: ${{ needs.plan.outputs.dirs_arm8 }}
       CI_JOB: reconverse-linux-arm8
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v5
@@ -582,6 +588,7 @@ jobs:
     env:
       DIRS: ${{ needs.plan.outputs.dirs_other }}
       CI_JOB: reconverse-darwin-arm64
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     runs-on: macos-latest  # Apple Silicon
     steps:
       - uses: actions/checkout@v5
@@ -634,6 +641,7 @@ jobs:
     env:
       CHERE_INVOKING: 1
       CI_JOB: reconverse-win-x86_64
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     steps:
       # The build scripts run under bash, so they must be checked out with
       # LF line endings; the runner's git converts to CRLF by default.
