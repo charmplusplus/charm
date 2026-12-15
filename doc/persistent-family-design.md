@@ -31,15 +31,17 @@ milestone M1 (charm#4391), with migration at load-balancing steps in milestone M
 and `CkChannel` for device memory by #4312. Converse device regions within one process are implemented
 (G1, 8.6); the rest of device memory comes with phase 6.
 
-**Added, Charm++** (sections 3.3, 4 and 7):
+**Added, Charm++** (sections 3.3, 4 and 7). An origin writes through a *target*: a piece of a region (or the
+whole region) together with the counter that each *put* into it *decrements*. The owner makes the region,
+adds its pieces, makes the counters, and then makes one target per origin from a piece and a counter:
 
 | call | what it does |
 |---|---|
 | `CkRegion r(buf, bytes, cb)` | the simple form: one buffer, and `cb` runs once per *put*. Shorthand for a region, a counter of 1 that *re-arms* itself, and the target of the whole region (3.3) |
 | `CkRegion r(buf, bytes [, CkMem::Device, dev])`, `CkRegion::alloc(bytes, kind, dev)` | registers memory once: the application's own, or memory the runtime allocates |
-| `int p = r.addPiece(offset, bytes)` | a contiguous part of the region that one origin *puts* into (Q84) |
+| `int piece = r.addPiece(offset, bytes)` | a piece: a contiguous part of the region that one origin *puts* into (Q84); the returned number names the piece when a target is made |
 | `CkCounter c(n, cb [, CkCounter::AutoRearm [, &opts]])`, `c.rearm(n)` | counts the contributions still expected; `cb` runs when the count reaches 0, ahead of queued entry methods unless `opts` (`CkEntryOptions`) gives it a priority (5.3); `rearm` allows the next round |
-| `CkTarget t = r.target(p, c, origin)`; also `r.target(c, origin)`, `r.target(p, origin)`, `c.target(origin)`, `r.target(origin)` | a target, a PUP-able value made for one origin object, which alone may use it (3.3): piece `p` with counter `c`; the whole region with `c` (separate buffers sharing one counter, or one buffer with explicit *re-arm*); a piece whose *puts* are not counted; a counter alone, for `CkSignal`; the simple form's own |
+| `CkTarget t = r.target(piece, c, origin)`; also `r.target(c, origin)`, `r.target(piece, origin)`, `c.target(origin)`, `r.target(origin)` | a target, a PUP-able value made for one origin object, which alone may use it (3.3): the piece with counter `c`; the whole region with `c` (separate buffers sharing one counter, or one buffer with explicit *re-arm*); a piece whose *puts* are not counted; a counter alone, for `CkSignal`; the simple form's own |
 | `CkPut(t, src, bytes [, CkPutOpts().offset(o).srcLayout(l).local(&c).stream(s)])` | writes `src` into the target's piece and *decrements* its counter; the first use *attaches* the origin's process (3.3); the options give an offset within the piece, a strided source, a local counter that says when `src` may be reused, and a device stream |
 | `CkGet(dst, bytes, t [, CkPutOpts()...])` | reads the target's piece into `dst`, with the same options |
 | `CkSignal(t)` | *decrements* the target's counter with no data |
@@ -2744,8 +2746,8 @@ The application code, a block that receives 6 ghost faces (3.3):
 CkRegion ghosts(ghostBuf, ghostBytes);
 CkCounter halos(6, CkCallback(CkIndex_Block::halosDone(), thisProxy[thisIndex]));
 for (int f = 0; f < 6; f++) {
-  int p = ghosts.addPiece(faceOffset[f], faceBytes);
-  neighborProxy[f].takeTarget(ghosts.target(p, halos, neighborProxy[f]));
+  int piece = ghosts.addPiece(faceOffset[f], faceBytes);
+  neighborProxy[f].takeTarget(ghosts.target(piece, halos, neighborProxy[f]));
 }
 // Origin (a neighbor), every iteration, with the target t that it kept:
 CkPut(t, faceBuf, faceBytes);
@@ -2964,8 +2966,8 @@ The application code:
 // Owner (a Block element), once:
 CkRegion ghosts(ghostBuf, ghostBytes);
 CkCounter halos(6, CkCallback(CkIndex_Block::halosDone(), thisProxy[thisIndex]));
-int p = ghosts.addPiece(faceOffset[f], faceBytes);
-neighborProxy[f].takeTarget(ghosts.target(p, halos, neighborProxy[f]));  // made for that object
+int piece = ghosts.addPiece(faceOffset[f], faceBytes);
+neighborProxy[f].takeTarget(ghosts.target(piece, halos, neighborProxy[f]));  // made for that object
 // Origin:
 void Block::takeTarget(CkTarget t) { myTarget = t; }      // keep it
 // later, in an entry method of the same origin object:
@@ -2993,7 +2995,7 @@ sequenceDiagram
   end
   W->>RW: CkRegion(ghostBuf, ghostBytes): CmiRegionCreate registers the memory with the NIC
   W->>RW: CkCounter(6, cb): CmiCounterCreate, a counter line and its FireMsg
-  W->>RW: addPiece, then target(p, halos, neighbor): CmiTargetMake
+  W->>RW: addPiece, then target(piece, halos, neighbor): CmiTargetMake
   RW->>RW: the owner records the origin object, for teardown and migration
   W->>RW: neighbor.takeTarget(t)
   RW->>N: an ordinary entry method message that carries the target
