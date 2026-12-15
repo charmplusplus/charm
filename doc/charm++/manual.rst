@@ -4735,8 +4735,9 @@ A source buffer above the eager limit that you can leave untouched until the run
 
 The receiver can choose where the data goes only after seeing the message
    Use the **Zero Copy Entry Method Post API**: a ``nocopypost``
-   parameter, with ``CkPostBuffer`` and ``CkMatchBuffer`` or a post entry
-   method (:numref:`nocopyapi`). The data lands in the receiver's buffer, at
+   parameter, whose post entry method sets the buffer pointer, or calls
+   ``CkMatchBuffer`` for a buffer given to ``CkPostBuffer``
+   (:numref:`nocopyapi`). The data lands in the receiver's buffer, at
    the cost of a round trip for the metadata. It costs about what the Send
    API costs. It is point to point only; for a broadcast use the Send API.
 
@@ -6406,43 +6407,50 @@ Zero Copy Entry Method Send API and can be referenced from the previous section.
 we will highlight the differences between the two APIs and demonstrate the usage of the Post API
 on the receiver side.
 
-As previously mentioned, the Zero Copy Entry Method Post API matches and posts user buffers to receive the
-data sent by the sender. This is done using a special overloaded version of the recipient
-entry method, called Post entry method. The overloaded function has all the entry method parameters
-and an additional ``CkNcpyBufferPost`` array parameter at the end of the signature. Inside this post
-entry method, the user is required to make calls to ``CkMatchBuffer`` to specify the association between
-the received source buffer and a user provided integer tag. Additionally, for every ``CkMatchBuffer`` call,
-the user is also required to make a corresponding ``CkPostBuffer`` call with the same tag to specify the association
-between that tag and a receiver buffer. Note that the ``CkMatchBuffer`` call should always be made inside
-the Post Entry Method, whereas the ``CkPostBuffer`` call can be made from anywhere in the program whenever the
-receiver is ready to post a buffer. The Post Entry method executes on the arrival of the metadata message, and
-the ``CkPostBuffer`` call for receiving those buffers can be executed before, after, or inside the Post Entry Method.
-However, it is important to note that it is required that both the ``CkMatchBuffer`` and ``CkPostBuffer`` calls are made
-on the same PE.
+On the receiver, the Post API uses two overloads of the entry method. The **post entry method** has all the
+entry method's parameters and an additional ``CkNcpyBufferPost`` array parameter at the end of the signature.
+It runs when the message arrives, before the data is transferred, and supplies the buffer that the data of each
+``nocopypost`` parameter goes to. The **regular entry method** has the entry method's usual signature and runs
+after all the data has arrived in those buffers. The post entry method supplies the buffers in one of two
+forms.
 
-The post entry method can also set a registration mode and a de-registration mode for each buffer, in the
-``regMode`` and ``deregMode`` fields of the elements of the ``CkNcpyBufferPost`` array, before its
-``CkMatchBuffer`` call for that buffer (or, when it sets the buffer pointer itself, before it returns). The
-defaults are ``CK_BUFFER_REG`` and ``CK_BUFFER_DEREG``. For a posted buffer, whether passed with
-``CkPostBuffer`` or set in the post entry method, these modes are hints and the runtime system decides:
+**Setting the buffer pointer.** When the receiver's buffer is ready when the message arrives, the post entry
+method takes the pointer parameter by reference (``int *&arr``) and sets it to the buffer. This is the simplest
+form. For the entry method ``foo`` above:
 
-- ``CK_BUFFER_PREREG`` is treated as ``CK_BUFFER_REG``. With either, the posted buffer is registered when its
-  transfer starts. With ``CK_BUFFER_UNREG`` it is registered only when the transfer is an RDMA get, not for a
-  copy within a process.
-- ``deregMode`` is ignored, ``CK_BUFFER_NODEREG`` included. The registration covers one message, in a handle that
-  the runtime system keeps to itself, and the runtime system releases it once the message has arrived. No
-  handle exists through which a registration could be kept, reused or released by the program.
+.. code-block:: c++
 
-For the entry method ``foo`` specified with a nocopypost specifier, the resulting post entry method defined
-in the .C file will be:
+   // post entry method: runs when the message arrives, before the transfer
+   void foo(int size, int *&arr, CkNcpyBufferPost *ncpyPost) {
+     myBuffer.resize(size);  // myBuffer is a std::vector<int> member of the chare
+     arr = myBuffer.data();  // the data is transferred into myBuffer
+   }
+
+   // regular entry method: runs after the data has arrived
+   void foo(int size, int *arr) {
+     // arr is myBuffer.data()
+   }
+
+The post entry method sets only the buffer pointers. It may take the other parameters by value, as ``size``
+here, or by reference, but it must not change the length parameter: the buffer must hold the sender's size, and
+a post entry method that changes the length parameter aborts the run. A larger buffer can be posted only through
+``CkPostBuffer`` (below), with its size stated explicitly. For an entry method with several ``nocopypost``
+parameters, the post entry method sets every pointer. A message uses one form for all its buffers: a post entry
+method that sets some pointers and calls ``CkMatchBuffer`` for others aborts the run. This form works for every
+kind of receiver: a chare, the mainchare, an array element, a group or nodegroup branch, and an SDAG ``when``
+(``tests/charm++/zerocopy/chare_post`` and ``tests/charm++/zerocopy/zc_post_async/ref_post``).
+
+**Matching a tag to a buffer posted separately.** When the buffer is not ready when the message arrives, or the
+receiver posts it before the message arrives, the post entry method calls ``CkMatchBuffer`` to associate each
+received source buffer with an integer tag, and the receiver calls ``CkPostBuffer`` with the same tag to associate
+that tag with a receiver buffer. The ``CkMatchBuffer`` call is made inside the post entry method, whereas the
+``CkPostBuffer`` call can be made from anywhere in the program whenever the receiver is ready to post a buffer:
+before, after, or inside the post entry method. Both calls must be made on the same PE. For the entry method
+``foo``, the post entry method of this form is:
 
 .. code-block:: c++
 
    void foo (int size, int *arr, CkNcpyBufferPost *ncpyPost) {
-
-     ncpyPost[0].regMode = CK_BUFFER_REG; // specify the regMode for the 0th pointer
-
-     ncpyPost[0].deregMode = CK_BUFFER_DEREG; // specify the deregMode for the 0th pointer
 
      myTag = CkNewPostTag(); // myTag is a member of the chare
 
@@ -6494,12 +6502,6 @@ sizes pass through ``int``.
 The third parameter is the same integer tag (``myTag`` in this case) that was used in the corresponding ``CkMatchBuffer``
 call inside the Post Entry Method.
 
-A post entry method can also post the buffer itself, without ``CkMatchBuffer`` and ``CkPostBuffer``, by setting the
-pointer parameter, which it receives by reference (``int *&arr``). In this inline form, the post entry method sets only
-the buffer pointer, never the length parameter, and the posted buffer must hold the sender's size. A post entry method
-that changes the length parameter aborts the run. A larger buffer can be posted only through ``CkPostBuffer``, with
-its size stated explicitly.
-
 Tags belong to the object that receives the message: an array element, a group or nodegroup branch, or a
 chare. ``CkMatchBuffer`` names the object the message was delivered to, and ``CkPostBuffer`` the object that
 makes the call: from one of its entry methods (a ``[threaded]`` entry method also after it suspends), its
@@ -6536,8 +6538,21 @@ A message that waits for its buffer prints a warning after 10 seconds, naming th
 every minute while it waits. ``+zc_post_warn_seconds <s>`` sets the first delay. A migration drops an
 object's unmatched posts, so an object that migrated since posting posts again in ``ckJustMigrated``.
 
-After the execution of the Post Entry Method with the ``CkMatchBuffer`` calls and corresponding ``CkPostBuffer`` calls,
-the regular entry method is executed to signal the completion of all zero copy transfers into the posted receiver buffers.
+The post entry method can also set a registration mode and a de-registration mode for each buffer, in the
+``regMode`` and ``deregMode`` fields of the elements of the ``CkNcpyBufferPost`` array, before its
+``CkMatchBuffer`` call for that buffer (or, when it sets the buffer pointer itself, before it returns). The
+defaults are ``CK_BUFFER_REG`` and ``CK_BUFFER_DEREG``. For a posted buffer, whether passed with
+``CkPostBuffer`` or set in the post entry method, these modes are hints and the runtime system decides:
+
+- ``CK_BUFFER_PREREG`` is treated as ``CK_BUFFER_REG``. With either, the posted buffer is registered when its
+  transfer starts. With ``CK_BUFFER_UNREG`` it is registered only when the transfer is an RDMA get, not when
+  the data is copied (within a process, or through CMA between processes of one host).
+- ``deregMode`` is ignored, ``CK_BUFFER_NODEREG`` included. The registration covers one message, in a handle that
+  the runtime system keeps to itself, and the runtime system releases it once the message has arrived. No
+  handle exists through which a registration could be kept, reused or released by the program.
+
+Once the data has arrived in every buffer, set by the post entry method or matched and posted, the regular entry
+method is executed to signal the completion of all zero copy transfers into the posted receiver buffers.
 The regular entry method needs to be defined as in the case of the Entry Method Send API as shown below:
 
 .. code-block:: c++

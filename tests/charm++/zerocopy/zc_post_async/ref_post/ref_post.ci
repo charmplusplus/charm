@@ -1,0 +1,29 @@
+mainmodule ref_post {
+  readonly CProxy_Main mainProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void sourceDone(CkDataMsg *m);
+    entry void received(int key, int which);
+  };
+
+  // One receiver of each kind, each with the same two nocopypost entry
+  // methods; every post entry method sets the buffer pointers itself.
+  array [1D] Elem {
+    entry Elem();
+    entry void recv(int key, int which, nocopypost double d[n], int n);
+    entry void recv2(int key, int which, nocopypost double a[na], int na, nocopypost char b[nb], int nb);
+  };
+
+  group Grp {
+    entry Grp();
+    entry void recv(int key, int which, nocopypost double d[n], int n);
+    entry void recv2(int key, int which, nocopypost double a[na], int na, nocopypost char b[nb], int nb);
+  };
+
+  nodegroup NGrp {
+    entry NGrp();
+    entry void recv(int key, int which, nocopypost double d[n], int n);
+    entry void recv2(int key, int which, nocopypost double a[na], int na, nocopypost char b[nb], int nb);
+  };
+};
