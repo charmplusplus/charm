@@ -24,7 +24,7 @@ mainmodule ckdyntest {
   };
 
   // device/migrate: per-PE test hooks of the post API
-  group DevHook {
+  group [migratable] DevHook {
     entry DevHook();
     entry void park(int on, CkCallback cb);
     entry void parked(CkCallback cb);
