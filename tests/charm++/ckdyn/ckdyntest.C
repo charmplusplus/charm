@@ -1880,6 +1880,22 @@ public:
   }
   static void resumeThread(void *t, double) { CthAwaken((CthThread)t); }
   void pause5ms() { CcdCallFnAfter(resumeThread, CthSelf(), 5); CthSuspend(); }
+  /* A report, not a decision: if a poll loop of device/migrate is still
+     waiting after 60 s, print which loop and the last value it saw. Whichever
+     of the loop's end and the timer comes second frees the record. */
+  struct DmWatch { const char *loop; int64_t last; bool done, fired; };
+  static void dmWatchFire(void *p, double) {
+    DmWatch *w = (DmWatch *)p;
+    if (w->done) { delete w; return; }
+    w->fired = true;
+    CkPrintf("device/migrate: still in the loop %s after 60 s; last value %lld\n", w->loop, (long long)w->last);
+  }
+  static DmWatch *dmWatchStart(const char *loop) {
+    DmWatch *w = new DmWatch{loop, -1, false, false};
+    CcdCallFnAfter(dmWatchFire, w, 60000);
+    return w;
+  }
+  static void dmWatchEnd(DmWatch *w) { if (w->fired) delete w; else w->done = true; }
   void devCounts(long c[4]) {
     CkReductionMsg *m = nullptr;
     devHook.counts(CkCallbackResumeThread((void *&)m));
@@ -1900,23 +1916,29 @@ public:
     uint32_t fr = cbNewFuture([&r](const CkDynMsgView *v) { r.pe = cbI64(v, 0); r.done = true; if (r.t) CthAwaken(r.t); });
     const int fromPe = (int)ask(0, P_DMSTART, T, fr);
     /* the transfer has completed and its completion is kept on some PE */
+    DmWatch *w = dmWatchStart("waiting for a kept device completion (parked > 0, value: parked)");
     for (;;) {
       CkReductionMsg *m = nullptr;
       devHook.parked(CkCallbackResumeThread((void *&)m));
       const int parked = *(int *)m->getData();
       delete m;
+      w->last = parked;
       if (parked > 0) break;
       pause5ms();
     }
+    dmWatchEnd(w);
     const int to = (int)ask(T, P_DMMIGRATE, -1);
     /* migrateMe acts through a message: poll until the migration is pending */
+    w = dmWatchStart("waiting for the element's migration to be pending (st == 1, value: st)");
     for (;;) {
       const int64_t st = ask(T, P_DMPENDING);
+      w->last = st;
       CHECK(st != 2, "device/migrate: element %d left PE %d while its device transfer was in flight: the transfer "
             "does not hold the element's migration", T, postPe);
       if (st == 1) break;
       pause5ms();
     }
+    dmWatchEnd(w);
     devHook.park(0, CkCallbackResumeThread());
     r.t = CthSelf();
     while (!r.done) CthSuspend();
