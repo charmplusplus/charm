@@ -101,6 +101,8 @@ env:
   # rescale: no-op rescales (doc/internals/rescale.md) in the build with
   # --enable-shrinkexpand, which reconverse-linux-x86_64-shrinkexpand makes;
   # in every other build, the refusals of a build without the option.
+  # shrink_expand: a CCS client's rescale requests (set_bitmap, realloc) and
+  # their replies; in a build without the option, the refusal.
   TEST_DIRS: >-
     tests/charm++/megatest
     tests/charm++/simplearrayhello
@@ -174,6 +176,7 @@ env:
     tests/charm++/array_destroy_qd
     tests/charm++/expedited_self
     tests/charm++/rescale
+    examples/charm++/shrink_expand
     examples/charm++/user-driven-interop
     examples/charm++/hello/local
 
