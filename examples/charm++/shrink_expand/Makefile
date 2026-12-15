@@ -22,10 +22,10 @@ SERVER = ./server +balancer GreedyRefineCentralLB
 
 # test.sh appends ++server-port 0 to the server command. CI runs make test
 # twice, without TESTRUN_PROCS and with TESTRUN_PROCS=2; each line runs in one
-# of the two. TEST_TIER=full (doc/internals/ci-tiers.md) adds the full
-# request checks, the 2-process line, the two-client supersede test and the
-# +rescalable refusal; the default tier runs one carried-out and one refused
-# request.
+# of the two. With TEST_TIER=pr (doc/internals/ci-tiers.md) only one
+# carried-out and one refused request run; unset or full adds the full request
+# checks, the 2-process line, the two-client supersede test and the
+# +rescalable refusal.
 ifeq ($(CMK_WINDOWS),1)
 test: all
 	@echo "shrink_expand: skipped on Windows (the CCS client and test.sh are not checked there)"
@@ -37,7 +37,7 @@ else
 test: all
 	sh test.sh refuse-build $(call run, $(SERVER) +p1)
 endif
-else ifeq ($(TEST_TIER),full)
+else ifneq ($(TEST_TIER),pr)
 ifeq ($(TESTRUN_PROCS),2)
 test: all
 	sh test.sh rescale $(call run, $(SERVER) +p2 +rescalable)
@@ -49,7 +49,7 @@ test: all
 endif
 else ifeq ($(TESTRUN_PROCS),2)
 test: all
-	@echo "shrink_expand: the 2-process line runs with TEST_TIER=full"
+	@echo "shrink_expand: the 2-process line runs unless TEST_TIER=pr"
 else
 test: all
 	sh test.sh rescale-short $(call run, $(SERVER) +p1 +rescalable)
