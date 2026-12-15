@@ -29,6 +29,8 @@ mainmodule bcast_nonzero_root
   group grp{
     entry grp();
     entry void recv_zerocopy(nocopy int buffer[size], size_t size, int testIndex);
+    // Not nokeep: each peer PE of a process gets its own copy of the message.
+    entry [threaded] void recv_zerocopy_threaded(nocopy int buffer[size], size_t size, int testIndex);
   };
 
   nodegroup nodegrp{

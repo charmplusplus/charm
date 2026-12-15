@@ -52,8 +52,8 @@ class main : public CBase_main {
 
 class tester : public CBase_tester {
   int *srcBuffer;
-  int counter;    // reductions of the three broadcasts
-  int srcDone;    // source callbacks of the three broadcasts
+  int counter;    // reductions of the four broadcasts
+  int srcDone;    // source callbacks of the four broadcasts
 
   public:
     tester() {}
@@ -73,6 +73,7 @@ class tester : public CBase_tester {
       arrProxy.recv_zerocopy(CkSendBuffer(srcBuffer, srcCb), SIZE, thisIndex);
       grpProxy.recv_zerocopy(CkSendBuffer(srcBuffer, srcCb), SIZE, thisIndex);
       ngProxy.recv_zerocopy(CkSendBuffer(srcBuffer, srcCb), SIZE, thisIndex);
+      grpProxy.recv_zerocopy_threaded(CkSendBuffer(srcBuffer, srcCb), SIZE, thisIndex);
     }
 
     void sourceDone(CkDataMsg *m) {
@@ -86,9 +87,9 @@ class tester : public CBase_tester {
       maybeNext();
     }
 
-    // srcBuffer is freed only after the three reductions and the three source callbacks
+    // srcBuffer is freed only after the four reductions and the four source callbacks
     void maybeNext() {
-      if(counter < 3 || srcDone < 3) return;
+      if(counter < 4 || srcDone < 4) return;
       counter = srcDone = 0;
 
       CkPrintf("[%d][%d][%d] Testing with source pe:%d completed\n", CkMyPe(), CkMyNode(), CkMyRank(), thisIndex);
@@ -110,6 +111,11 @@ class grp : public CBase_grp {
       verifyValuesWithIndex(buffer, SIZE);
       CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), testerProxy[testIndex]);
       contribute(doneCb);
+    }
+
+    void recv_zerocopy_threaded(int *buffer, size_t size, int testIndex) {
+      verifyValuesWithIndex(buffer, SIZE);
+      contribute(CkCallback(CkReductionTarget(tester, bcastDone), testerProxy[testIndex]));
     }
 };
 
