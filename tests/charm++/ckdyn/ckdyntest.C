@@ -503,7 +503,7 @@ static int64_t pingDCheck(Obj *, const CkDynMsgView *v) {
  * back (DevHook park) while the target calls CkDynMigrateMe (dmMigrate) and
  * TestMain polls until its migration is pending (dmPending). Then the
  * completion is let go: dmRecv must run on the PE of the post, into the posted
- * buffer, with the migration still pending, and the element must then arrive
+ * buffer, before the migration, and the element must then arrive
  * at its destination (dmWhere). Every method but dmRecv answers the future
  * in its slot 0. Fails without the hold CkDyn's device slots take
  * (zcDeviceIssue): the element migrates before dmRecv. */
@@ -587,8 +587,10 @@ static int64_t pingDmRecv(Obj *o, const CkDynMsgView *v) {
   int64_t seed = cbI64(v, 2);
   CHECK(CkMyPe() == o->s.postPe, "device/migrate: element %d's device data was delivered on PE %d, its buffer was "
         "posted on PE %d: the element migrated with the device transfer in flight", myIndex(o), CkMyPe(), (int)o->s.postPe);
-  CHECK(pingRec(o)->pendingMigrateTo != -1, "device/migrate: element %d's migration is no longer pending at the "
-        "regular delivery", myIndex(o));
+  /* the delivery has released the hold: the migration's resume message is queued */
+  const CkLocRec *rec = pingRec(o);
+  CHECK(rec->pendingMigrateTo != -1 || rec->resumePosted, "device/migrate: element %d's migration is neither "
+        "pending nor resumed at the regular delivery", myIndex(o));
   const int64_t *shape;
   const void *dp = CkDynViewBufferPtr(v, DMSLOT, &shape);
   CHECK(dp == (const void *)(uintptr_t)o->s.postBuf, "device/migrate: the data is at %p, the posted buffer at %p",
