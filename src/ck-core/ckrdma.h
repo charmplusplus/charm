@@ -517,10 +517,10 @@ struct CkPostedBuffer {
 // Struct passed in a ZC Post Entry Method to allow receiver side to post
 // This structure variable is passed in a CkMatchBuffer call in the Post EM
 struct CkNcpyBufferPost {
-  // regMode
+  // Ignored by the runtime system: a posted buffer is registered only for an
+  // RDMA get, and that registration is released when the message has arrived.
+  // Kept so that code setting them compiles.
   unsigned short int regMode;
-
-  // deregMode
   unsigned short int deregMode;
 
   // index within message

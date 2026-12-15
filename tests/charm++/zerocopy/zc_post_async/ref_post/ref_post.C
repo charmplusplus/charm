@@ -6,8 +6,9 @@
 // Usage: ./ref_post [noreg] (any number of PEs and processes)
 //
 // With noreg, every post entry method sets regMode = CK_BUFFER_NOREG on its
-// buffers, which the runtime treats as CK_BUFFER_UNREG: between processes
-// without CMA the transfer is an RDMA get, which registers the posted buffer.
+// buffers, which the runtime ignores, as it ignores every posted mode: between
+// processes (no CMA on reconverse) the transfer is an RDMA get, which registers
+// the posted buffer and releases the registration when the message has arrived.
 //
 // Main sends kIds transfers to every receiver: every element of an array
 // with kElemsPerPe elements per PE, every group branch and every nodegroup
@@ -15,14 +16,19 @@
 //   0, 1  recv, one nocopypost buffer; its post entry method takes the
 //         scalar parameters by value (int key, int which, int n);
 //   2, 3  recv2, two nocopypost buffers of different types; its post entry
-//         method takes the scalar parameters by reference.
-// Even ids send a small buffer, odd ids a 1 MiB one. Each receiver has a key
+//         method takes the scalar parameters by reference;
+//   4     recv with a zero-length array.
+// Ids 0 and 2 send a small buffer, 1 and 3 a 1 MiB one. Each receiver has a key
 // (its position in the list of all receivers), and the bytes sent depend on
 // the key and the id, so data delivered to the wrong receiver or buffer
 // fails the check. The regular entry method checks that each pointer is the
 // buffer its post entry method set, on the same object, and every value.
 // Main waits for one received() per transfer and one source release per
-// buffer sent.
+// buffer sent. Then every process reports the memory registrations it holds
+// (reconverse's CmiRegisteredBuffers), which must be 0: the runtime releases a
+// posted buffer's registration before the regular entry method runs, and a
+// source's before its callback. A watchdog prints the pending counts every
+// 60 s while transfers are outstanding; it decides nothing.
 
 // Covers: Entry::genCall (the inline post branch), Parameter::extractPostedPtrs,
 //   CkRdmaIssueRgets(env, ptrs, sizes, post), postTransferOp
@@ -30,19 +36,32 @@
 //   receives the data in that buffer, on array elements, group branches and
 //   nodegroup branches, with one and two nocopypost parameters
 // From: Z8 in the post API review (the reference form documented first);
-//   noreg: Q86 (CK_BUFFER_NOREG on a posted buffer behaves like CK_BUFFER_UNREG)
+//   noreg: Q86 and Q90 (the registration modes of a posted buffer are ignored);
+//   the registration count: TS-F1 of the same review
 
+#include <climits>
 #include <cstring>
 #include <vector>
 #include "ref_post.decl.h"
 
+// CmiRegisteredBuffers (reconverse#332) is declared weak so that the test also
+// builds against a reconverse without it, and then checks only the transfers.
+// An ELF platform resolves a missing weak reference to null at link time; on
+// macOS the reference is a weak import, which needs the symbol at link time.
+#if defined(__ELF__) || defined(__APPLE__)
+long CmiRegisteredBuffers(void) __attribute__((weak));
+static long registeredBuffers() { return CmiRegisteredBuffers ? CmiRegisteredBuffers() : LONG_MIN; }
+#else
+static long registeredBuffers() { return LONG_MIN; }
+#endif
+
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int postRegMode;  // set on every posted buffer
 
-static const int kIds = 4;
+static const int kIds = 5;
 static const int kElemsPerPe = 2;
 
-static int countOf(int which) { return which % 2 ? (1 << 20) / (int)sizeof(double) : 125; }
+static int countOf(int which) { return which == 4 ? 0 : which % 2 ? (1 << 20) / (int)sizeof(double) : 125; }
 static int charCountOf(int which) { return countOf(which) + 7; }
 static double dval(int key, int which, int i) { return key * 1e7 + which * 1e6 + i; }
 static char cval(int key, int which, int i) { return (char)(i * 7 + which * 13 + key * 29 + 3); }
@@ -81,7 +100,7 @@ struct Buffers {
   void post(int key, int which, double *&ptr, int n, CkNcpyBufferPost *ncpyPost) {
     checkPost(key, which);
     ncpyPost[0].regMode = postRegMode;
-    d[which].assign(n, -1.0);
+    d[which].assign(n > 0 ? n : 1, -1.0);  // a real pointer for a zero-length transfer
     ptr = d[which].data();
   }
 
@@ -157,6 +176,8 @@ public:
     bufs.myKey = (kElemsPerPe + 1) * CkNumPes() + CkMyNode();
   }
 
+  void report() { mainProxy.registrations(CkMyNode(), registeredBuffers()); }
+
   void recv(int key, int which, double *&d, int n, CkNcpyBufferPost *ncpyPost) { bufs.post(key, which, d, n, ncpyPost); }
   void recv(int key, int which, double *d, int n) { bufs.got(key, which, d, n); }
   void recv2(int &key, int &which, double *&a, int &na, char *&b, int &nb, CkNcpyBufferPost *ncpyPost) {
@@ -172,6 +193,17 @@ class Main : public CBase_Main {
   std::vector<std::vector<char>> csrc;
   std::vector<char> seen;  // one flag per (key, id)
   int pendingReceives = 0, pendingReleases = 0;
+  CProxy_NGrp ngrp;
+  int reports = 0;
+  bool counted = false, finished = false;
+
+  static void watchdog(void *arg, double) {
+    Main *m = (Main *)arg;
+    if (m->finished) return;
+    CkPrintf("ref_post: still waiting after another 60 s: %d receipts and %d source releases pending\n",
+             m->pendingReceives, m->pendingReleases);
+    CcdCallFnAfter(watchdog, arg, 60000);
+  }
 
 public:
   Main(CkArgMsg *m) {
@@ -188,17 +220,17 @@ public:
 
     CProxy_Elem elems = CProxy_Elem::ckNew(numElems);
     CProxy_Grp grp = CProxy_Grp::ckNew();
-    CProxy_NGrp ngrp = CProxy_NGrp::ckNew();
+    ngrp = CProxy_NGrp::ckNew();
     CkCallback cb(CkIndex_Main::sourceDone(NULL), thisProxy);
 
     for (int key = 0; key < numKeys; key++) {
       for (int w = 0; w < kIds; w++) {
         std::vector<double> &ds = dsrc[key * kIds + w];
-        ds.resize(countOf(w));
-        for (int i = 0; i < (int)ds.size(); i++) ds[i] = dval(key, w, i);
-        const int n = (int)ds.size();
+        const int n = countOf(w);
+        ds.resize(n > 0 ? n : 1);  // a real pointer for the zero-length transfer
+        for (int i = 0; i < n; i++) ds[i] = dval(key, w, i);
         pendingReceives++;
-        if (w < 2) {
+        if (w < 2 || w == 4) {
           pendingReleases++;
           CkNcpyBuffer d = CkSendBuffer(ds.data(), cb);
           if (key < numElems) elems[key].recv(key, w, d, n);
@@ -219,6 +251,7 @@ public:
     }
     CkPrintf("ref_post: %d transfers to %d array elements, %d group branches and %d nodegroup branches%s\n",
              pendingReceives, numElems, CkNumPes(), CkNumNodes(), noreg ? ", posted with CK_BUFFER_NOREG" : "");
+    CcdCallFnAfter(watchdog, this, 60000);
   }
 
   void sourceDone(CkDataMsg *m) {
@@ -236,9 +269,21 @@ public:
 
   void finishOne() {
     if (pendingReceives == 0 && pendingReleases == 0) {
-      CkPrintf("All tests passed\n");
-      CkExit();
+      finished = true;
+      ngrp.report();
     }
+  }
+
+  void registrations(int node, long registered) {
+    if (registered != LONG_MIN && registered != 0)
+      CkAbort("ref_post: process %d holds %ld memory registrations after all transfers (expected 0)", node,
+              registered);
+    if (registered == 0) counted = true;
+    if (++reports < CkNumNodes()) return;
+    CkPrintf("ref_post: %s\n", counted ? "no registration left"
+                                        : "registrations not counted (no CmiRegisteredBuffers)");
+    CkPrintf("All tests passed\n");
+    CkExit();
   }
 };
 

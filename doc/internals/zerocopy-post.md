@@ -3,8 +3,7 @@
 Written 2026-12-10 with the post API rules (Kale's decisions Z1, Z4, Z5, Z13,
 Z14 and Q53 in the post API review), revised 2026-12-11 for decisions Q55 to
 Q58, Q72 and Q74, 2026-12-13 for Q78 (point to point only), and 2026-12-14 for
-Z7 (registration modes of a posted buffer are hints) and Q86 (`CK_BUFFER_NOREG`
-on a posted buffer behaves like `CK_BUFFER_UNREG`). Files: `src/ck-core/ckrdma.C` (the PE-level match and post,
+Q90 (the registration modes of a posted buffer are ignored). Files: `src/ck-core/ckrdma.C` (the PE-level match and post,
 and the section "Zerocopy Post API: rules" at its end), `src/ck-core/init.h`
 (the tables), `src/xlat-i/xi-Entry.C` (the calls the generated post entry code
 makes), the hooks in `cklocation.C` (`emigrate`, `pupElementsFor`,
@@ -103,21 +102,10 @@ sizes (`zcCheckPostLen`, ckdyn.C); device ones also pass through
 `CkPostCheckSize`, so a device slot of 2 GiB or more aborts.
 
 The registration modes of a posted buffer (`CkNcpyBufferPost::regMode` and
-`deregMode`) are hints (decision Z7). `postTransferOp` builds the destination
-`CkNcpyBuffer` with them, and its constructor (`CmiNcpyBuffer::registerMem`)
-registers the buffer for `CK_BUFFER_REG` and `CK_BUFFER_PREREG` alike:
-reconverse's `CmiSetRdmaBufferInfo` ignores the mode. For `CK_BUFFER_UNREG`,
-`performEmApiRget` registers it before an RDMA get, and a memcpy or CMA
-transfer does not register it. `CK_BUFFER_NOREG` is treated as
-`CK_BUFFER_UNREG` (decision Q86): `postTransferOp` maps it before building
-the destination, since a get into a `CK_BUFFER_NOREG` handle (no common
-information, no registration) would use an unregistered destination
-(`ref_post noreg` in two processes reaches it). The registration is released after the
-transfer whatever the `deregMode`: by `deregisterDestBuffer` in
-`CkRdmaEMAckHandler` for an RDMA get (mode `P2P_RECV`), and by
-`deregisterBuffer` in `performEmApiMemcpy` and `performEmApiCmaTransfer` when
-the handle is registered. The handle is local to `postTransferOp`, so a kept
-registration could not be reached by the program.
+`deregMode`) are ignored (decision Q90). `postTransferOp` builds every
+destination as `CK_BUFFER_UNREG`, as the Send API's receive side does;
+`performEmApiRget` registers it before an RDMA get, a memcpy does not, and
+`CkRdmaEMAckHandler` (`deregisterDestBuffer`) releases it when the get completes.
 
 A memcpy transfer is done inside the call, and the call that completes the last
 operation retypes the message `CMK_REG_NO_ZC_MSG`, frees the `NcpyEmInfo` and

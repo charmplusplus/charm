@@ -6,6 +6,7 @@ mainmodule ref_post {
     entry Main(CkArgMsg *m);
     entry void sourceDone(CkDataMsg *m);
     entry void received(int key, int which);
+    entry void registrations(int node, long registered);
   };
 
   // One receiver of each kind, each with the same two nocopypost entry
@@ -26,5 +27,6 @@ mainmodule ref_post {
     entry NGrp();
     entry void recv(int key, int which, nocopypost double d[n], int n);
     entry void recv2(int key, int which, nocopypost double a[na], int na, nocopypost char b[nb], int nb);
+    entry void report();
   };
 };
