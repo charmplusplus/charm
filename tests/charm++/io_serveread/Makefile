@@ -3,6 +3,9 @@ CHARMC=../../../bin/charmc $(OPTS)
 
 all: serveread
 
+# Two processes where the platform runs them; Windows CI sets RUN_PROCS empty.
+RUN_PROCS = TESTRUN_PROCS=2
+
 serveread: serveread.ci serveread.C
 	$(CHARMC) serveread.ci
 	$(CHARMC) serveread.C -o $@ -module CkIO
@@ -52,7 +55,7 @@ test: serveread
 	$(call run, ./serveread +p2 $(SMALL) )
 	$(call run, ./serveread +p4 $(SMALL64) )
 	$(call run, ./serveread +p2 $(SMALL_OFFSET) )
-	TESTRUN_PROCS=2 $(call run, ./serveread +p2 $(SMALL_DEFAULT) )
+	$(RUN_PROCS) $(call run, ./serveread +p2 $(SMALL_DEFAULT) )
 	@TESTRUN_PROCS=1 $(call run, ./serveread +p2 4 100 100 -10:20 ) > abort-before.out 2>&1; rc=$$?; \
 	if [ $$rc -eq 0 ]; then cat abort-before.out; echo "read before the session: expected a nonzero exit"; exit 1; \
 	elif ! grep "$(ABORT_MSG)" abort-before.out > /dev/null; then cat abort-before.out; echo "read before the session: abort message missing"; exit 1; \
