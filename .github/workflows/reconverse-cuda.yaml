@@ -60,6 +60,8 @@ on:
       - 'src/ck-core/init.C'
       - 'src/ck-core/ck.C'
       - 'src/ck-core/ckdyn.*'
+      # ckdyntest's device phases, compiled below (same '+' caveat as above).
+      - 'tests/charm*/ckdyn/**'
       # The device half of PUP (bytes_device, pup_buffer_device and the device
       # manifest) compiles only in a CUDA or HIP build.
       - 'src/util/pup.h'
@@ -120,6 +122,8 @@ on:
       - 'src/ck-core/init.C'
       - 'src/ck-core/ck.C'
       - 'src/ck-core/ckdyn.*'
+      # ckdyntest's device phases, compiled below (same '+' caveat as above).
+      - 'tests/charm*/ckdyn/**'
       # The device half of PUP (bytes_device, pup_buffer_device and the device
       # manifest) compiles only in a CUDA or HIP build.
       - 'src/util/pup.h'
@@ -356,6 +360,11 @@ jobs:
             echo "::error::libcharm.so has an undefined CUDA device-runtime symbol and cannot be loaded"
             exit 1
           fi
+      - name: ckdyntest compiles
+        # CkDyn's device slots (device/*, devpersist/*, hapi phases), which
+        # only a CUDA or HIP build compiles; running them needs a device.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/ckdyn OPTS="-g"
       - name: migmanifest compiles
         # pup_buffer_device, the device manifest and hapiFreeMigratable: the
         # staged migration's arena receive.
