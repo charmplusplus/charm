@@ -1087,6 +1087,14 @@ a flush today (survey).
 The phase 6 plan (commperf PHASE6-GPU-PLAN.md, not in this repository) turns these into experiments
 E1-E6, run first as its milestone G0.
 
+**A device region's owner stays on PEs with a device (Q103).** At every migration the path is decided again
+from the new locality (10.3): an origin's next put attaches to the new target and finds the same process, the same
+host through IPC (G2) or another host through the network (G3), so any change of locality among PEs with devices is
+handled. A device region does not change its memory kind: an object that owns a device region migrates only to a
+PE with a device, and a migration to a PE without one aborts with a message naming the region (added with device
+region migration in G5). Heterogeneous clusters with hosts without GPUs are not supported for such objects, in the
+first cloud spiral either; `reopen` with host memory would be added only for an application that needs it.
+
 ### 8.6 Device regions within one process (G1, reconverse#378)
 
 Phase 6 proceeds by milestones G1-G8 (15). G1 (reconverse#378, merged 2026-12-11) gives Converse
@@ -3867,3 +3875,4 @@ are answered), the date, the decision, the reason in one sentence, and the pull 
 | Q78, OQ11 | 2026-12-12 | Post narrowed: no post broadcasts to arrays, groups or nodegroups; registration modes as hints; the reference form first in the manual and nothing added to the tag forms, so no tickets; the posted size passed to the regular entry method; a section-proxy abort; device post transfers take the migration hold (13). The node-level calls are left for a later decision (N3) | the broadcasts carried most of the defects and have no user outside tests (BCAST-UTILITY.md); post is point to point | next post pull request |
 | Q79 | 2026-12-13 | No destruction of an array whose elements hold other objects' targets during its owners' load-balancing step, from `AtSync` to `ResumeFromSync`; arrays holding no other object's targets may be destroyed then (10.3) | a rule the program can follow by reading its own code, instead of one tied to the owner's pack, which the program cannot see; the runtime still aborts only in Q67's case, and the in-step deferral of Q41 could later go for arrays with targets | manual edit |
 | Q84, OQ2, OQ12 | 2026-12-14 | Pieces are contiguous, with no destination layouts; only the origin's source may be strided, and the origin copies or gathers it into the piece and makes one *put*, while the owner's entry method copies each face from its piece into its own array (7). This removes the staging slots, the owner's scatter, the per-block *puts* with their threshold `B_put` (OQ2), the owner-side gather for strided *gets* across hosts (OQ12) and the gate of phase 5 (open question 7) | across hosts a destination layout costs the same two copies as a message's pack and unpack, within a host it saves one copy but writing the live ghost layer needs a readiness pattern of 4.9 (#3980), and a program does not know whether its origins share its host | #4323 |
+| Q103 | 2026-12-15 | An object owning a device region migrates only to PEs with a device; a migration to a PE without one aborts (G5), including in the first cloud spiral; no change of memory kind at `reopen` until an application needs it | a change of memory kind adds paths for every locality, and GPU applications need a GPU at the new PE anyway (8.5) |
