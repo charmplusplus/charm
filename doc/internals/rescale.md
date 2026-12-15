@@ -118,7 +118,7 @@ Entry 1's state is a manager message that has been sent and not handled while no
 
 Not tested: the handler's `_initdone` abort on a PE other than 0 (the order must overtake the readonly message between two processes, which no test arranges deterministically), and `CkRescaleOrderPoint`'s silent return after PE 0 has held an exit request (it needs a `done` that runs inline and orders again).
 
-Without the option the test checks the two refusals of such a build. The `reconverse-linux-x86_64-shrinkexpand` CI job builds with the option and runs the whole `TEST_DIRS` list, this test included.
+Without the option the test checks the two refusals of such a build. The `reconverse-linux-x86_64-shrinkexpand` CI job builds with the option and runs this test on every pull request, with `SHORT_DIRS`, and the whole `TEST_DIRS` list in the full tier (`ci-tiers.md`).
 
 ## Where in the source
 

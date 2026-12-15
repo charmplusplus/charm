@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Decide what a run of reconverse-ci.yaml builds and tests.
 
-Reads TEST_DIRS, SHORT_DIRS, EVENT, TIER_INPUT and REPORT_INPUT from the
-environment and the changed files of a pull request, one per line, from the
-file named as the argument. Writes the job outputs to $GITHUB_OUTPUT and a
+Reads TEST_DIRS, SHORT_DIRS, EVENT, REF, REPO, CHANGED_COUNT, TIER_INPUT and
+REPORT_INPUT from the environment and the changed files of a pull request,
+one per line, from the file named as the argument. Writes the job outputs to $GITHUB_OUTPUT and a
 summary to $GITHUB_STEP_SUMMARY. The tiers and the rules for changed files
 are described in doc/internals/ci-tiers.md.
 """
@@ -54,11 +54,14 @@ def classify(files):
             if d:
                 dirs.add(d)
             flags.update(jobs)
-            if d or jobs or not path.startswith("tests/"):
-                # An example or benchmark outside these lists is run by no job here.
+            shared = os.path.basename(path) == "Makefile" or path.endswith(".mk")
+            if d or jobs or not (path.startswith("tests/") or shared):
+                # A source file of an example or benchmark outside these lists
+                # is run by no job here.
                 kinds.add("tests")
             else:
-                kinds.add("other")  # shared test files, or a test no list names
+                # Shared makefiles, or a test directory no list names.
+                kinds.add("other")
         elif path.startswith("src/ck-ldb/"):
             kinds.add("ldb")
         else:
@@ -79,7 +82,10 @@ def main():
     x86, other = FULL, (FULL if tier == "full" else SHORT)
     win_build = FULL
     reason = "full tier" if tier == "full" else "PR tier"
-    report = {"push": "live", "schedule": "live"}.get(EVENT, "off")
+    # Issues are filed only for the default branch of the main repository.
+    main = (os.environ.get("REPO") == "charmplusplus/charm"
+            and os.environ.get("REF") == "refs/heads/recharm")
+    report = "live" if EVENT in ("push", "schedule") and main else "off"
     if EVENT == "workflow_dispatch":
         report = os.environ.get("REPORT_INPUT") or "dry"
 
@@ -89,11 +95,13 @@ def main():
         kinds, dirs, flags = classify(files)
         if "ci" in kinds:
             report = "dry"
-        if not files or kinds & {"ci", "other"}:
+        # The files API lists at most 3000 files.
+        count = int(os.environ.get("CHANGED_COUNT") or 0)
+        if not files or count >= 3000 or kinds & {"ci", "other"}:
             reason = "PR tier: the change is not limited to docs, tests or src/ck-ldb"
         elif "ldb" in kinds:
-            reason = "PR tier without the AMPI, MPI interop and shared-library jobs: src/ck-ldb and tests only"
-            out.update(ampi=False, mpi_interop=False, shared=False)
+            reason = "PR tier without the MPI interop and shared-library jobs: src/ck-ldb and tests only"
+            out.update(mpi_interop=False, shared=False)
         elif "tests" in kinds:
             reason = "short list plus the changed test directories: tests only"
             chosen = [d for d in FULL if d in SHORT or d in dirs]

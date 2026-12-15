@@ -39,7 +39,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -62,7 +62,8 @@ env:
   FI_PROVIDER: tcp
 
   # Each job passes the tier to the test Makefiles as TEST_TIER (pr or full):
-  # a directory may run a subset of its lines when it is pr.
+  # a directory may run a subset of its lines when it is pr, and runs all of
+  # them when it is full or unset.
   # run-tests.sh builds this many test directories at a time.
   CI_PARALLEL: 4
 
@@ -253,6 +254,9 @@ env:
 jobs:
 
   # Chooses the tier and, for a pull request, what its changed files need.
+  # The other jobs run unless an output here is 'false', so that a failure of
+  # this job fails them (run-tests.sh refuses an empty DIRS) and does not
+  # skip them.
   plan:
     timeout-minutes: 5
     runs-on: ubuntu-latest
@@ -282,17 +286,21 @@ jobs:
           TIER_INPUT: ${{ inputs.tier }}
           REPORT_INPUT: ${{ inputs.report }}
           PR: ${{ github.event.pull_request.number }}
+          CHANGED_COUNT: ${{ github.event.pull_request.changed_files }}
+          REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+        # An empty list of changed files selects the whole pull request tier.
         run: |
           : > changed.txt
           if [ "$EVENT" = pull_request ]; then
             gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
-              --jq '.[] | .filename, (.previous_filename // empty)' > changed.txt
+              --jq '.[] | .filename, (.previous_filename // empty)' > changed.txt || : > changed.txt
           fi
-          python3 .github/ci/plan.py changed.txt
+          python3 .github/ci/plan.py changed.txt || python3 .github/ci/plan.py /dev/null
 
   reconverse-linux-x86_64:
     needs: plan
-    if: ${{ needs.plan.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
     timeout-minutes: 90
     env:
       DIRS: ${{ needs.plan.outputs.dirs_x86 }}
@@ -315,6 +323,7 @@ jobs:
       - name: install dependencies
         run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
       - name: build
+        id: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
       - name: build tests
         run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
@@ -323,19 +332,19 @@ jobs:
       # processes; keep them that way, so that one job still exercises the
       # layout every program started by hand or under srun gets.
       - name: test (single process)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: TESTRUN_VA_RANDOMIZATION=1 .github/ci/run-tests.sh test 1p
       # Every example in examples/charm++ (the directories its Makefile lists),
       # in one process here and, in the full tier, in two in the next job
       # (#4161).
       - name: build examples/charm++
-        if: ${{ !cancelled() && needs.plan.outputs.examples == 'true' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.examples != 'false' }}
         run: make -C examples/charm++ CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
       - name: examples/charm++ (single process)
-        if: ${{ !cancelled() && needs.plan.outputs.examples == 'true' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.examples != 'false' }}
         run: TESTRUN_VA_RANDOMIZATION=1 timeout 1800 make -C examples/charm++ test
       - name: keep the results
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: ci-results-${{ github.job }}
@@ -346,7 +355,7 @@ jobs:
   # that the two halves run side by side.
   reconverse-linux-x86_64-2p:
     needs: plan
-    if: ${{ needs.plan.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
     timeout-minutes: 90
     runs-on: ubuntu-24.04
     env:
@@ -360,28 +369,29 @@ jobs:
       - name: install dependencies
         run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
       - name: build
+        id: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
       - name: build tests
         run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
       - name: test (2 processes, lcrun)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: TESTRUN_PROCS=2 TESTRUN_VA_RANDOMIZATION=1 .github/ci/run-tests.sh test 2p
       # In two processes every zerocopy transfer of the examples crosses the
       # network: reg, unreg and prereg buffers for the direct, entry method
       # and broadcast APIs (#4146).
       - name: build examples/charm++
-        if: ${{ !cancelled() && needs.plan.outputs.tier == 'full' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
         run: make -C examples/charm++ CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
       - name: examples/charm++ (2 processes, lcrun)
-        if: ${{ !cancelled() && needs.plan.outputs.tier == 'full' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
         run: TESTRUN_PROCS=2 TESTRUN_VA_RANDOMIZATION=1 timeout 1800 make -C examples/charm++ test
       # CharmLibExit's node reduction forwards contributions of a process's
       # own children from six processes up (#4505).
       - name: user-driven-interop (6 processes, lcrun)
-        if: ${{ !cancelled() && needs.plan.outputs.tier == 'full' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
         run: TESTRUN_PROCS=6 timeout 600 make -C examples/charm++/user-driven-interop testp P=12
       - name: keep the results
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: ci-results-${{ github.job }}
@@ -400,8 +410,10 @@ jobs:
   # campi rank holds no code or data address).
   reconverse-linux-x86_64-syncft:
     needs: plan
-    if: ${{ needs.plan.outputs.code == 'true' && needs.plan.outputs.syncft == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' && needs.plan.outputs.syncft != 'false' }}
     timeout-minutes: 60
+    env:
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -429,13 +441,13 @@ jobs:
         run: TESTRUN_PROCS=2 timeout 900 make -C tests/charm++/load_balancing/lbsweep test
 
   # The shrinkexpand build option (no-restart rescale, reconverse's
-  # RECONVERSE_SHRINK_EXPAND): the whole tier in both steps, because the
-  # option adds handler-registration bookkeeping to the first pass of every
-  # program, and tests/charm++/rescale, which in this build carries out
+  # RECONVERSE_SHRINK_EXPAND): the same lists as the other platforms in both
+  # steps, because the option adds handler-registration bookkeeping to the
+  # first pass of every program, and tests/charm++/rescale, which in this build carries out
   # no-op rescales in 1, 2 and 3 processes (see doc/internals/rescale.md).
   reconverse-linux-x86_64-shrinkexpand:
     needs: plan
-    if: ${{ needs.plan.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
     timeout-minutes: 90
     env:
       DIRS: ${{ needs.plan.outputs.dirs_shrinkexpand }}
@@ -451,17 +463,18 @@ jobs:
       - name: install dependencies
         run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
       - name: build
+        id: build
         run: ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand -j4 -g
       - name: build tests
         run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
       - name: test (single process)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: .github/ci/run-tests.sh test 1p
       - name: test (2 processes, lcrun)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: TESTRUN_PROCS=2 .github/ci/run-tests.sh test 2p
       - name: keep the results
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: ci-results-${{ github.job }}
@@ -472,7 +485,7 @@ jobs:
   # its own so that the MPI packages stay out of the other builds.
   reconverse-linux-x86_64-mpi-interop:
     needs: plan
-    if: ${{ needs.plan.outputs.code == 'true' && needs.plan.outputs.mpi_interop == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' && needs.plan.outputs.mpi_interop != 'false' }}
     timeout-minutes: 60
     runs-on: ubuntu-latest
     steps:
@@ -519,7 +532,7 @@ jobs:
   # and runs both without LD_LIBRARY_PATH.
   reconverse-linux-x86_64-shared:
     needs: plan
-    if: ${{ needs.plan.outputs.code == 'true' && needs.plan.outputs.shared == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' && needs.plan.outputs.shared != 'false' }}
     timeout-minutes: 60
     runs-on: ubuntu-latest
     steps:
@@ -548,7 +561,7 @@ jobs:
   # from those jobs.
   reconverse-linux-arm8:
     needs: plan
-    if: ${{ needs.plan.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
     timeout-minutes: 90
     env:
       DIRS: ${{ needs.plan.outputs.dirs_arm8 }}
@@ -564,17 +577,18 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
       - name: build
         # --enable-tracing: tests/charm++/objloads needs libtrace-utilization.
+        id: build
         run: ./build charm++ reconverse-linux-arm8 -j4 -g -Werror=vla --enable-tracing
       - name: build tests
         run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-linux-arm8/bin/charmc
       - name: test (single process)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: .github/ci/run-tests.sh test 1p
       - name: test (2 processes, lcrun)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: TESTRUN_PROCS=2 .github/ci/run-tests.sh test 2p
       - name: keep the results
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: ci-results-${{ github.job }}
@@ -583,7 +597,7 @@ jobs:
 
   reconverse-darwin-arm64:
     needs: plan
-    if: ${{ needs.plan.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
     timeout-minutes: 150
     env:
       DIRS: ${{ needs.plan.outputs.dirs_other }}
@@ -598,17 +612,18 @@ jobs:
       - name: install dependencies
         run: brew install libfabric coreutils  # coreutils for gtimeout (see the 2-process test step)
       - name: build
+        id: build
         run: ./build charm++ reconverse-darwin-arm8 -j4 -g
       - name: build tests
         run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-darwin-arm8/bin/charmc
       - name: test (single process)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: .github/ci/run-tests.sh test 1p
       - name: test (2 processes, lcrun)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: TESTRUN_PROCS=2 .github/ci/run-tests.sh test 2p
       - name: repeat the race-prone tests (single process, 5 times)
-        if: ${{ !cancelled() && needs.plan.outputs.tier == 'full' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
         run: |
           rc=0
           for i in 1 2 3 4 5; do
@@ -616,7 +631,7 @@ jobs:
           done
           exit $rc
       - name: keep the results
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: ci-results-${{ github.job }}
@@ -630,7 +645,7 @@ jobs:
   # (user-driven-interop) into single-process ones.
   reconverse-win-x86_64:
     needs: plan
-    if: ${{ needs.plan.outputs.code == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
     timeout-minutes: 150
     runs-on: windows-latest
     defaults:
@@ -690,6 +705,7 @@ jobs:
           wait "$watchdog" || true
           exit $rc
       - name: build
+        id: build
         timeout-minutes: 90
         run: make -C reconverse-win-x86_64 -j4
       - name: build tests
@@ -698,13 +714,13 @@ jobs:
           DIRS: ${{ needs.plan.outputs.dirs_win_build }}
         run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-win-x86_64/bin/charmc
       - name: test (single process)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 30
         env:
           DIRS: ${{ needs.plan.outputs.dirs_other }}
         run: .github/ci/run-tests.sh test 1p -- RUN_PROCS=
       - name: keep the results
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
           name: ci-results-${{ github.job }}
@@ -717,8 +733,10 @@ jobs:
   # hardening exists for.
   reconverse-linux-stress:
     needs: plan
-    if: ${{ needs.plan.outputs.code == 'true' && needs.plan.outputs.stress == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' && needs.plan.outputs.stress != 'false' }}
     timeout-minutes: 90
+    env:
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -817,8 +835,10 @@ jobs:
   # program that does not link TCharm.
   ampi-linux-x86_64:
     needs: plan
-    if: ${{ needs.plan.outputs.code == 'true' && needs.plan.outputs.ampi == 'true' }}
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' && needs.plan.outputs.ampi != 'false' }}
     timeout-minutes: 90
+    env:
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -879,7 +899,7 @@ jobs:
       - reconverse-win-x86_64
       - reconverse-linux-stress
       - ampi-linux-x86_64
-    if: ${{ !cancelled() && needs.plan.outputs.code == 'true' && needs.plan.outputs.report != 'off' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.code == 'true' && needs.plan.outputs.report != 'off' }}
     timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:

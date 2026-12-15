@@ -16,6 +16,11 @@ label=$2
 shift 2
 if [[ ${1:-} == -- ]]; then shift; fi
 
+if [[ -z ${DIRS// /} ]]; then
+  echo "::error::run-tests.sh: no directories in DIRS (did the plan job fail?)"
+  exit 1
+fi
+
 out=${CI_RESULTS:-$PWD/ci-results}
 mkdir -p "$out"
 
@@ -41,8 +46,8 @@ run_one() {
 
 # Records one finished directory.
 record() {
-  local d=$1 name=${1//\//_} rc secs status=pass
-  read -r rc secs < "$out/$label-$name.rc"
+  local d=$1 name=${1//\//_} rc=1 secs=0 status=pass
+  read -r rc secs < "$out/$label-$name.rc" || rc=1
   rm -f "$out/$label-$name.rc"
   if [[ $rc -eq 124 ]]; then
     status=timeout
@@ -84,17 +89,11 @@ if [[ $mode == build && ${CI_PARALLEL:-1} -gt 1 ]]; then
   if [[ ${#batch[@]} -gt 0 ]]; then flush; fi
 else
   for d in $DIRS; do
+    name=${d//\//_}
+    start=$SECONDS
     echo "::group::$label $d"
-    : > "$out/$label-${d//\//_}.log"
-    run_one "$d" &
-    pid=$!
-    tail -f "$out/$label-${d//\//_}.log" 2> /dev/null &
-    follower=$!
-    wait "$pid"
-    # Give tail one poll to print the end of the output.
-    sleep 0.3
-    kill "$follower" 2> /dev/null
-    wait "$follower" 2> /dev/null
+    "${limit[@]}" make -C "$d" "${target[@]}" "${makeargs[@]}" 2>&1 | tee "$out/$label-$name.log"
+    echo "${PIPESTATUS[0]} $((SECONDS - start))" > "$out/$label-$name.rc"
     echo "::endgroup::"
     record "$d"
   done

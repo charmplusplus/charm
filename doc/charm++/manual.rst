@@ -14726,8 +14726,10 @@ Testing and coverage
 against the build (``make -C tests test``), or run ``make test`` in one
 directory. A build directory of the git checkout links these directories,
 so ``make -C <builddir>/tests test`` works too. The continuous integration
-runs a fixed subset of the test directories on every pull request
-(``TEST_DIRS`` in ``.github/workflows/reconverse-ci.yaml``).
+runs a fixed subset of the test directories (``TEST_DIRS`` in
+``.github/workflows/reconverse-ci.yaml``): all of it on Linux x86_64 for
+every pull request, a shorter list (``SHORT_DIRS``) on the other platforms,
+and all of it on every platform after each merge and nightly.
 
 How much of the runtime those tests reach is measured weekly with clang
 source-based coverage and published at

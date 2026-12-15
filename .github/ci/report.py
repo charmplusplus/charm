@@ -3,8 +3,9 @@
 
 One open issue per failing test directory (label ci-failure, title
 "CI failure: <directory>"): the first failure opens it and each later one adds
-a comment. A job that failed outside a test directory is reported under its
-name and failed step. A scheduled run also posts a summary comment on the
+a comment. A job that failed outside a test directory, or in more than
+MANY directories at once (a broken build or runner), is reported under its
+name. A scheduled run also posts a summary comment on the
 issue whose number is in STATUS_ISSUE, when that is set.
 
   report.py <directory of downloaded ci-results-* artifacts>
@@ -18,6 +19,7 @@ import csv
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -29,6 +31,9 @@ EVENT = os.environ.get("EVENT", "")
 LIVE = os.environ.get("MODE") == "live"
 STATUS_ISSUE = os.environ.get("STATUS_ISSUE", "")
 LABEL = "ci-failure"
+MANY = 10
+# Steps whose failures are the directories in results.tsv.
+DIR_STEPS = ("build tests", "test (", "repeat ")
 RUN_URL = f"https://github.com/{REPO}/actions/runs/{RUN_ID}"
 
 
@@ -46,7 +51,7 @@ def post(title, body, summary):
         summary.append(f"- would report: {title}")
         return title
     found = json.loads(gh("issue", "list", "-R", REPO, "--label", LABEL, "--state", "open",
-                          "--search", f'in:title "{title}"', "--json", "number,title", "-L", "50"))
+                          "--json", "number,title", "-L", "1000"))
     for issue in found:
         if issue["title"] == title:
             gh("issue", "comment", str(issue["number"]), "-R", REPO, "--body-file", "-", stdin=body)
@@ -72,9 +77,12 @@ def main():
     head = f"Run {RUN_URL} ({EVENT}), commit {SHA[:9]}.\n\n"
     summary, reported = [], []
 
+    failing = [r for r in rows if r["status"] != "pass"]
+    per_job = collections.Counter(r["job"] for r in failing)
+    broken = {j for j, n in per_job.items() if n > MANY}
     by_dir = collections.defaultdict(list)
-    for r in rows:
-        if r["status"] != "pass":
+    for r in failing:
+        if r["job"] not in broken:
             by_dir[r["dir"]].append(r)
     for d, fails in sorted(by_dir.items()):
         body = head + "| job | step | result | seconds |\n|---|---|---|---|\n"
@@ -85,21 +93,30 @@ def main():
         if os.path.exists(log):
             with open(log, errors="replace") as f:
                 tail = "".join(f.readlines()[-60:])[-20000:]
-            body += f"\nEnd of the output in {first['job']}, {first['label']}:\n\n```\n{tail}\n```\n"
+            # A fence longer than any run of backticks in the output.
+            runs = [len(m) for m in re.findall(r"`+", tail)]
+            fence = "`" * max(3, max(runs, default=0) + 1)
+            body += f"\nEnd of the output in {first['job']}, {first['label']}:\n\n{fence}\n{tail}\n{fence}\n"
         ref = post(f"CI failure: {d}", body, summary)
         reported.append(f"{d}: {', '.join(sorted({r['job'] for r in fails}))} ({ref})")
 
-    # Jobs that failed with no failing directory recorded: a build or setup
-    # step, or a job that never started.
-    jobs_with_rows = {r["job"] for r in rows if r["status"] != "pass"}
+    # Failures that are not one directory's: a setup, build or other step,
+    # a job that never started, or a job in which more than MANY directories
+    # failed.
     for j in jobs:
-        if j["conclusion"] not in ("failure", "cancelled", "timed_out") or j["name"] in jobs_with_rows:
+        if j["conclusion"] not in ("failure", "cancelled", "timed_out"):
             continue
-        step = next((s["name"] for s in j.get("steps", []) if s["conclusion"] == "failure"), None)
-        what = step or ("did not start" if not j.get("steps") else j["conclusion"])
-        body = head + f"Job `{j['name']}`: {what}. Log: {j['html_url']}\n"
-        ref = post(f"CI failure: job {j['name']} ({what})", body, summary)
-        reported.append(f"job {j['name']}: {what} ({ref})")
+        steps = [s["name"] for s in j.get("steps", []) if s["conclusion"] == "failure"]
+        if j["name"] in broken:
+            whats = [f"{per_job[j['name']]} directories failed"]
+        else:
+            whats = [s for s in steps if not s.startswith(DIR_STEPS)]
+            if not steps:
+                whats = ["did not start" if not j.get("steps") else j["conclusion"]]
+        for what in whats:
+            body = head + f"Job `{j['name']}`: {what}. Log: {j['html_url']}\n"
+            ref = post(f"CI failure: job {j['name']} ({what})", body, summary)
+            reported.append(f"job {j['name']}: {what} ({ref})")
 
     if EVENT == "schedule" or not LIVE:
         text = head + "| job | result | directories run | failed | minutes of builds and tests |\n|---|---|---|---|---|\n"

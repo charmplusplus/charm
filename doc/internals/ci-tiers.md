@@ -21,7 +21,8 @@ the compiler or the platform.
 The jobs that run these lists set the environment variable `TEST_TIER` to
 `pr` or `full`. A test Makefile whose `make test` takes more than about a
 minute may run a subset of its lines when `TEST_TIER` is `pr`; with the
-variable unset it does the same as for `pr`.
+variable unset (a developer's own run, the coverage run, a site run) it runs
+all of them, as for `full`.
 
 ## What a pull request's changed files leave out
 
@@ -33,11 +34,18 @@ passed for a required check.
 |---|---|
 | `doc/`, `*.md`, `*.rst`, other `.github/` files, `coverage/` | `doc` and `shellcheck` |
 | test, example and benchmark directories | on every platform, `SHORT_DIRS` plus the changed directories of `TEST_DIRS`; the AMPI, syncft, MPI interop, shared-library, stress and examples steps only if their own directories changed |
-| `src/ck-ldb` and the above | the pull request tier without the AMPI, MPI interop and shared-library jobs |
+| `src/ck-ldb` and the above | the pull request tier without the MPI interop and shared-library jobs |
 | anything else, including the workflow and `.github/ci/` | the pull request tier |
 
 A file under `tests/` that is in no listed directory (`tests/common.mk`, a
-directory no job runs) counts as "anything else".
+directory no job runs) counts as "anything else", and so does a `Makefile`
+or `*.mk` file under `examples/` or `benchmarks/` outside the directories a
+job runs. A pull request of 3000 or more files, or one whose file list cannot
+be read, runs the whole tier.
+
+The jobs run unless the `plan` job's output for them is `false`. If `plan`
+fails, they run with an empty directory list, which `run-tests.sh` refuses,
+so the required checks fail.
 
 ## Running and recording
 
@@ -49,11 +57,14 @@ of a failed directory's output; each job uploads `ci-results` as an artifact.
 
 ## Reports
 
-The `report` job (`.github/ci/report.py`) runs after a push or a scheduled
-run. For each failing test directory it comments on the open issue titled
-`CI failure: <directory>` (label `ci-failure`), or opens it. A job that
-failed outside a test directory, or never started, is reported under the
-job's name. After a scheduled run it also posts a table of the jobs on the
+The `report` job (`.github/ci/report.py`) runs after a push to `recharm` or a
+scheduled run, in `charmplusplus/charm` only. For each failing test directory it comments on the open issue titled
+`CI failure: <directory>` (label `ci-failure`), or opens it. Pushes to
+`recharm` do not cancel each other's runs: while one runs, only the newest
+of the waiting ones is kept. A job that
+failed outside a test directory, never started, or had more than 10 failing
+directories (a broken build or runner) is reported once, under the job's
+name. After a scheduled run it also posts a table of the jobs on the
 issue named by the repository variable `CI_STATUS_ISSUE`, if that is set.
 A pull request that changes the workflow or `.github/ci/`, and a manual run
 with `report: dry`, print the reports without posting them.

@@ -150,7 +150,8 @@ runs from `cmd.exe` or PowerShell, without Cygwin.
 
 ## Run the tests
 
-This runs the same tier CI runs. `TEST_DIRS` is defined in
+This runs the list CI runs on Windows after each merge and nightly (a pull
+request runs the shorter `SHORT_DIRS`). `TEST_DIRS` is defined in
 `.github/workflows/reconverse-ci.yaml`:
 
 ```bash
