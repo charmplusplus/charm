@@ -102,8 +102,8 @@ public:
 
 void CkRdmaDeviceRecvHandler(void* data);
 void CkRdmaDeviceRecvHandler(void* data, void* msg);
-// After a device post entry method of recvObj (null for CkDyn, which does not
-// deliver through generated code): issues the transfers of env's buffers.
+// After a device post entry method of recvObj: issues the transfers of env's
+// buffers, which hold recvObj's migration until the regular entry method.
 void CkRdmaDeviceIssueRgets(envelope *env, Chare *recvObj, int numops, void **arrPtrs, int *arrSizes, CkDeviceBufferPost *postStructs);
 void CkRdmaDeviceOnSender(int dest_pe, int numops, CkDeviceBuffer** buffers);
 // How many device sends of this process went by RDMA because the

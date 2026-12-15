@@ -12,6 +12,7 @@ mainmodule ckdyntest {
   readonly int nSecA;
   readonly int nSecB;
   readonly bool g_mixedShape;
+  readonly CProxy_DevHook devHook;
 
   initnode void ckdynRegister(void);
   initproc void ckdynTestInitProc(void);
@@ -19,6 +20,15 @@ mainmodule ckdyntest {
   mainchare TestMain {
     entry TestMain(CkArgMsg *m);
     entry void nextPhase();
+    entry [threaded] void runDevMigrate();
+  };
+
+  // device/migrate: per-PE test hooks of the post API
+  group DevHook {
+    entry DevHook();
+    entry void park(int on, CkCallback cb);
+    entry void parked(CkCallback cb);
+    entry void counts(CkCallback cb);
   };
 
   // a charmxi array: -xisection makes a CkDyn section of it, which must abort

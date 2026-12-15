@@ -51,6 +51,9 @@ struct ObjState {
   int64_t joined;     /* section_joined calls */
   double  t0;
   CkDynSectionID heldSid;   /* DMain: a section id held across checkpoint and restart */
+  int64_t postPe;     /* device/migrate: the PE of the post, */
+  int64_t moveTo;     /*   the migration's destination */
+  int64_t postBuf;    /*   and the posted device buffer */
 };
 
 struct Obj {

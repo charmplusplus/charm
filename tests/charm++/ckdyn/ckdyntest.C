@@ -36,6 +36,7 @@
 /* readonly */ int aidSecB = -1;
 /* readonly */ int nSecA;
 /* readonly */ int nSecB;
+/* readonly */ CProxy_DevHook devHook;   /* device/migrate */
 
 #define CHECK(cond, ...) do { if (!(cond)) cbFail(__VA_ARGS__); } while (0)
 
@@ -83,7 +84,8 @@ extern CbClass Ping, Sec, Grp, NGrp, Single, DMain, Late, Tmp, Mig;
 
 enum { P_CTOR, P_RECV, P_RECVI, P_STARTPING, P_COUNT, P_DORED, P_FOREIGN, P_GOTRED, P_GOTREDB, P_COMPUTE, P_CORO, P_SYNCSTART, P_RESUMED,
        P_ZSTART, P_ZRECV, P_ZPOST, P_ZSPIN, P_ZACK, P_DSTART, P_DRECV, P_DCHECK,
-       P_PSTART, P_PRECV, P_PDONE, P_PCHECK };
+       P_PSTART, P_PRECV, P_PDONE, P_PCHECK,
+       P_DMPOST, P_DMSTART, P_DMMIGRATE, P_DMPENDING, P_DMRECV, P_DMWHERE };
 enum { SC_CTOR, SC_RECV, SC_GOTELEM, SC_GOTBCAST, SC_GOTSEC, SC_SYNCSTART, SC_RESUMED, SC_REDTOSEC, SC_SINK, SC_REDNO };
 enum { G_CTOR, G_GOTRED, G_GOTREDB, G_NGSEND, G_NGREPORT, G_PRIOSTART, G_PRIORECV, G_EXPRECV,
        G_SECRECV, G_GOTELEM, G_GOTSEC, G_SECCREATE, G_LATEREG, G_CSREPORT,
@@ -495,6 +497,115 @@ static int64_t pingDCheck(Obj *, const CkDynMsgView *v) {
   return 0;
 }
 
+/* ---- Ping: a device transfer across a migration (device/migrate) --------
+ * The target element posts a device buffer for dmRecv's DEVICE slot (dmPost),
+ * element 0 sends it 16 MB (dmStart), and every PE keeps post completions
+ * back (DevHook park) while the target calls CkDynMigrateMe (dmMigrate) and
+ * TestMain polls until its migration is pending (dmPending). Then the
+ * completion is let go: dmRecv must run on the PE of the post, into the posted
+ * buffer, with the migration still pending, and the element must then arrive
+ * at its destination (dmWhere). Every method but dmRecv answers the future
+ * in its slot 0. Fails without the hold CkDyn's device slots take
+ * (zcDeviceIssue): the element migrates before dmRecv. */
+static const int DMSLOT = 1;
+
+static void dmAnswer(const CkDynMsgView *v, int64_t value) {
+  CkDynFutureSet(0, (uint32_t)cbI64(v, 0), MsgB().i64(value).finish(0));
+}
+
+static CkLocRec *pingRec(Obj *o) {
+  CkGroupID g;
+  g.idx = aidPing;
+  ArrayElement *el = CkArrayID(g).ckLocalBranch()->lookup(CkArrayIndex1D(myIndex(o)));
+  CHECK(el != nullptr, "device/migrate: element %d is not on PE %d", myIndex(o), CkMyPe());
+  return el->getCkLocRec();
+}
+
+/* dmPost(fut): post a ZN-double device buffer; answers the PE */
+static int64_t pingDmPost(Obj *o, const CkDynMsgView *v) {
+  void *buf = nullptr;
+  hapiCheck(hapiMalloc(&buf, ZN * sizeof(double)));
+  int dev = 0;
+  hapiCheck(hapiGetDevice(&dev));
+  static const int64_t shape[1] = { ZN };
+  CkDynDevDesc d = { buf, (uint64_t)(ZN * sizeof(double)), CKDYN_ELEM_F64, 1, 0, dev, 0, shape };
+  CkDynPostDeviceBuffer(&o->t, Ping.ep(P_DMRECV), DMSLOT, &d);
+  o->s.postPe = CkMyPe();
+  o->s.postBuf = (int64_t)(uintptr_t)buf;
+  dmAnswer(v, CkMyPe());
+  return 0;
+}
+
+static void dmDoneFn(void *src) { hapiCheck(hapiFree(src)); }
+
+/* dmStart(fut, target, recvFut): send target dmRecv(recvFut, DEVICE data, seed) */
+static int64_t pingDmStart(Obj *, const CkDynMsgView *v) {
+  int target = (int)cbI64(v, 1);
+  const int64_t seed = 300 + target;
+  std::vector<double> h(ZN);
+  for (int64_t i = 0; i < ZN; i++) h[i] = zVal(seed, i);
+  void *src = nullptr;
+  hapiCheck(hapiMalloc(&src, ZN * sizeof(double)));
+  hapiCheck(hapiMemcpy(src, h.data(), ZN * sizeof(double), hapiMemcpyHostToDevice));
+  int dev = 0;
+  hapiCheck(hapiGetDevice(&dev));
+  static const int64_t shape[1] = { ZN };
+  CkDynDevDesc d = { src, (uint64_t)(ZN * sizeof(double)), CKDYN_ELEM_F64, 1, 0, dev, 0, shape };
+  MsgB b;
+  b.i64(cbI64(v, 2));
+  CkDynMsgAddDevice(b.b, &d, dmDoneFn, src);
+  sendPing(target, P_DMRECV, b.i64(seed).finish(0));
+  dmAnswer(v, CkMyPe());
+  return 0;
+}
+
+/* dmMigrate(fut, to): CkDynMigrateMe to `to`, or with -1 to the next PE of
+   this process (the next PE when a process has one PE); answers the PE */
+static int64_t pingDmMigrate(Obj *o, const CkDynMsgView *v) {
+  int to = (int)cbI64(v, 1);
+  if (to < 0) {
+    const int node = CkMyNode();
+    to = CkNodeSize(node) > 1 ? CkNodeFirst(node) + (CkRankOf(CkMyPe()) + 1) % CkNodeSize(node)
+                              : (CkMyPe() + 1) % CkNumPes();
+  }
+  o->s.moveTo = to;
+  CkDynMigrateMe(&o->t, to);   /* a message to the element, which then migrates or defers */
+  dmAnswer(v, to);
+  return 0;
+}
+
+/* dmPending(fut): 1 while the migration waits on the PE of the post, 2 when
+   the element has left that PE, else 0 */
+static int64_t pingDmPending(Obj *o, const CkDynMsgView *v) {
+  if (CkMyPe() != o->s.postPe) dmAnswer(v, 2);
+  else dmAnswer(v, pingRec(o)->pendingMigrateTo != -1 ? 1 : 0);
+  return 0;
+}
+
+/* dmRecv(recvFut, DEVICE data, seed): the regular delivery; answers its PE */
+static int64_t pingDmRecv(Obj *o, const CkDynMsgView *v) {
+  int64_t seed = cbI64(v, 2);
+  CHECK(CkMyPe() == o->s.postPe, "device/migrate: element %d's device data was delivered on PE %d, its buffer was "
+        "posted on PE %d: the element migrated with the device transfer in flight", myIndex(o), CkMyPe(), (int)o->s.postPe);
+  CHECK(pingRec(o)->pendingMigrateTo != -1, "device/migrate: element %d's migration is no longer pending at the "
+        "regular delivery", myIndex(o));
+  const int64_t *shape;
+  const void *dp = CkDynViewBufferPtr(v, DMSLOT, &shape);
+  CHECK(dp == (const void *)(uintptr_t)o->s.postBuf, "device/migrate: the data is at %p, the posted buffer at %p",
+        dp, (const void *)(uintptr_t)o->s.postBuf);
+  std::vector<double> h(ZN, -1.0);
+  hapiCheck(hapiMemcpy(h.data(), dp, ZN * sizeof(double), hapiMemcpyDeviceToHost));
+  for (int64_t i = 0; i < ZN; i++)
+    if (h[i] != zVal(seed, i))
+      cbFail("device/migrate: element %d received %g at %lld, expected %g", myIndex(o), h[i], (long long)i, zVal(seed, i));
+  hapiCheck(hapiFree((void *)(uintptr_t)o->s.postBuf));
+  o->s.postBuf = 0;
+  dmAnswer(v, CkMyPe());
+  return 0;
+}
+
+static int64_t pingDmWhere(Obj *, const CkDynMsgView *v) { dmAnswer(v, CkMyPe()); return 0; }
+
 /* ---- Ping: persistent device buffers (the devpersist phases) -------------
  * pStart(target, FUTURE) on element 0 fills a 16 MB device buffer A with
  * pattern seed1, opens it and sends its handle: pRecv(handle, round 1,
@@ -618,6 +729,12 @@ static int64_t pingPCheck(Obj *, const CkDynMsgView *) { return 0; }
 static int64_t pingDStart(Obj *, const CkDynMsgView *) { cbFail("device phase in a build without CUDA or HIP"); return 0; }
 static int64_t pingDRecv(Obj *, const CkDynMsgView *) { return 0; }
 static int64_t pingDCheck(Obj *, const CkDynMsgView *) { return 0; }
+static int64_t pingDmPost(Obj *, const CkDynMsgView *) { return 0; }
+static int64_t pingDmStart(Obj *, const CkDynMsgView *) { return 0; }
+static int64_t pingDmMigrate(Obj *, const CkDynMsgView *) { return 0; }
+static int64_t pingDmPending(Obj *, const CkDynMsgView *) { return 0; }
+static int64_t pingDmRecv(Obj *, const CkDynMsgView *) { return 0; }
+static int64_t pingDmWhere(Obj *, const CkDynMsgView *) { return 0; }
 #endif
 
 CbClass Ping = { "Ping", CKDYN_ARRAY, 1, {
@@ -646,6 +763,12 @@ CbClass Ping = { "Ping", CKDYN_ARRAY, 1, {
   { "Ping.pRecv", 0, pingPRecv },
   { "Ping.pDone", 0, pingPDone },
   { "Ping.pCheck", 0, pingPCheck },
+  { "Ping.dmPost", 0, pingDmPost },
+  { "Ping.dmStart", 0, pingDmStart },
+  { "Ping.dmMigrate", 0, pingDmMigrate },
+  { "Ping.dmPending", 0, pingDmPending },
+  { "Ping.dmRecv", 0, pingDmRecv },
+  { "Ping.dmWhere", 0, pingDmWhere },
 } };
 
 /* ---- section members (Sec array elements and Grp branches) --------------- */
@@ -1262,7 +1385,7 @@ class TestMain : public CBase_TestMain {
     "future_return", "nodegroup", "qd", "priority", "coroutine", "builder", "callstack", "inline_chare",
     "constrained",
     "ncpy/nonpost", "ncpy/post_before", "ncpy/post_after", "ncpy/samepe",
-    "device/remote", "device/samepe", "hapi", "devpersist/remote", "devpersist/samepe",
+    "device/remote", "device/samepe", "device/migrate", "hapi", "devpersist/remote", "devpersist/samepe",
     "sections/array", "sections/group", "sections/contribute", "sections/shaped", "sections/remote", "sections/combine_overlap",
     "sections/combine_arrays", "sections/delete", "sections/order", "sections/migration",
     "migration", "checkpoint", "late", "exit" };
@@ -1326,6 +1449,7 @@ public:
              CkNumPes(), CkNumNodes(), numElems, CkDynRefnumBytes());
     tStart = CkWallTimer();
     CkDynCreateManagers();
+    devHook = CProxy_DevHook::ckNew();
     if (xiSection) {
       CkPrintf("  making a section of a charmxi array; CkDyn must abort\n");
       CProxy_Plain plain = CProxy_Plain::ckNew(2);
@@ -1388,6 +1512,7 @@ public:
     else if (s == "inline_chare") runInlineChare();
     else if (s == "constrained") runConstrained();
     else if (s.compare(0, 5, "ncpy/") == 0) runNcpy(s);
+    else if (s == "device/migrate") thisProxy.runDevMigrate();
     else if (s.compare(0, 7, "device/") == 0) runDevice(s);
     else if (s == "hapi") runHapi();
     else if (s.compare(0, 11, "devpersist/") == 0) runDevPersist(s);
@@ -1736,6 +1861,79 @@ public:
     });
     int target = s == "device/remote" ? numElems - 1 : 1;
     sendPing(0, P_DSTART, MsgB().i64(target).fut(0, f).finish(0));
+#else
+    CkPrintf("SKIP %s (no CUDA or HIP in this build)\n", s.c_str());
+    next();
+#endif
+  }
+
+  /* device/migrate (see dmPost): the last element's migration waits for the
+     device transfer into its posted buffer, which CkDyn's dispatch delivers. */
+  int64_t ask(int elem, int method, int64_t a = 0, int64_t b = 0) {
+    struct W { CthThread t; int64_t v; bool done; } w = { CthSelf(), 0, false };
+    uint32_t f = cbNewFuture([&w](const CkDynMsgView *v) { w.v = cbI64(v, 0); w.done = true; CthAwaken(w.t); });
+    sendPing(elem, method, MsgB().i64(f).i64(a).i64(b).finish(0));
+    while (!w.done) CthSuspend();
+    return w.v;
+  }
+  static void resumeThread(void *t, double) { CthAwaken((CthThread)t); }
+  void pause5ms() { CcdCallFnAfter(resumeThread, CthSelf(), 5); CthSuspend(); }
+  void devCounts(long c[4]) {
+    CkReductionMsg *m = nullptr;
+    devHook.counts(CkCallbackResumeThread((void *&)m));
+    memcpy(c, m->getData(), 4 * sizeof(long));
+    delete m;
+  }
+
+  void runDevMigrate() {
+    const std::string s = "device/migrate";
+#if CMK_GPU
+    if (CkNumPes() < 2) { CkPrintf("SKIP %s (one PE: nowhere to migrate)\n", s.c_str()); next(); return; }
+    const int T = numElems - 1;
+    long c0[4], c1[4];
+    devCounts(c0);
+    devHook.park(1, CkCallbackResumeThread());
+    const int postPe = (int)ask(T, P_DMPOST);
+    struct R { CthThread t; int64_t pe; bool done; } r = { nullptr, -1, false };
+    uint32_t fr = cbNewFuture([&r](const CkDynMsgView *v) { r.pe = cbI64(v, 0); r.done = true; if (r.t) CthAwaken(r.t); });
+    const int fromPe = (int)ask(0, P_DMSTART, T, fr);
+    /* the transfer has completed and its completion is kept on some PE */
+    for (;;) {
+      CkReductionMsg *m = nullptr;
+      devHook.parked(CkCallbackResumeThread((void *&)m));
+      const int parked = *(int *)m->getData();
+      delete m;
+      if (parked > 0) break;
+      pause5ms();
+    }
+    const int to = (int)ask(T, P_DMMIGRATE, -1);
+    /* migrateMe acts through a message: poll until the migration is pending */
+    for (;;) {
+      const int64_t st = ask(T, P_DMPENDING);
+      CHECK(st != 2, "device/migrate: element %d left PE %d while its device transfer was in flight: the transfer "
+            "does not hold the element's migration", T, postPe);
+      if (st == 1) break;
+      pause5ms();
+    }
+    devHook.park(0, CkCallbackResumeThread());
+    r.t = CthSelf();
+    while (!r.done) CthSuspend();
+    CHECK(r.pe == postPe, "device/migrate: dmRecv ran on PE %d, the post on PE %d", (int)r.pe, postPe);
+    CkWaitQD();
+    const int64_t at = ask(T, P_DMWHERE);
+    CHECK(at == to, "device/migrate: element %d is on PE %lld after its migration, its destination was PE %d", T,
+          (long long)at, to);
+    /* back to the PE of the post, so the later phases find the elements where they were */
+    ask(T, P_DMMIGRATE, postPe);
+    CkWaitQD();
+    CHECK(ask(T, P_DMWHERE) == postPe, "device/migrate: element %d did not return to PE %d", T, postPe);
+    devCounts(c1);
+    CHECK(c1[0] - c0[0] == 1 && c1[1] - c0[1] == 1 && c1[2] - c0[2] == 1 && c1[3] == c0[3],
+          "device/migrate: post counts changed by holds %ld, releases %ld, releasesDeferred %ld, heldBack %ld; "
+          "expected 1, 1, 1, 0", c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2], c1[3] - c0[3]);
+    CkPrintf("  %s: 16 MB from PE %d into element %d's buffer on PE %d, delivered there before its migration to PE %d\n",
+             s.c_str(), fromPe, T, postPe, to);
+    pass(s);
 #else
     CkPrintf("SKIP %s (no CUDA or HIP in this build)\n", s.c_str());
     next();
@@ -2206,6 +2404,26 @@ public:
       qRound("Aodd", 0, 0); qRound("C3", 0, 3); qRound("C1", 0, 0); qRound("R", 1, 0);
     }
     go();
+  }
+};
+
+/* device/migrate: the post API's per-PE test hooks */
+class DevHook : public CBase_DevHook {
+public:
+  DevHook() {}
+  DevHook(CkMigrateMessage *m) : CBase_DevHook(m) {}
+  void park(int on, CkCallback cb) {
+    CkPostTestParkCompletions(on != 0);
+    contribute(cb);
+  }
+  void parked(CkCallback cb) {
+    int n = CkPostTestParked();
+    contribute(sizeof n, &n, CkReduction::sum_int, cb);
+  }
+  void counts(CkCallback cb) {
+    const CkPostCounts c = CkPostCountsForTest();
+    long v[4] = { (long)c.holds, (long)c.releases, (long)c.releasesDeferred, (long)c.heldBack };
+    contribute(sizeof v, v, CkReduction::sum_long, cb);
   }
 };
 

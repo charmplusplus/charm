@@ -582,7 +582,8 @@ void CkRdmaDeviceIssueRgets(envelope *env, Chare *recvObj, int numops, void **ar
   // The transfers hold the receiving element's migration until the regular
   // entry method is delivered from new_env (CkRdmaPostDelivered), in every
   // mode below; doc/internals/zerocopy-post.md, "Device posts".
-  if (recvObj != nullptr) CkRdmaDevicePostStarts(new_env, recvObj);
+  CkAssert(recvObj != nullptr);
+  CkRdmaDevicePostStarts(new_env, recvObj);
 
   // Retarget the copied message's device buffers to the buffers this receiver
   // posted. The transfers below land in arrPtrs[], but the copy still carries
