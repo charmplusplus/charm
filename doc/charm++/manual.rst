@@ -6683,6 +6683,9 @@ Supported:
 - ``migrateMe``: waits for transfers in flight (``hold_me``, ``held_back``, ``stay``, ``carry``, ``pair_pending``).
 - ``+LBAsync``: the same (``hold_lb +LBAsync``).
 - MetaLB: the same, at the steps it balances (``hold_lb +MetaLB``).
+- device posts (``nocopydevice``) with ``migrateMe`` and with ``AtSync()`` and a load balancer: the
+  same hold, from the start of the device transfers to the regular entry method
+  (``tests/charm++/cuda/d2dtest -m``, on a GPU machine).
 - disk checkpoint: written after waiting and in-flight messages complete (``ckpt``, ``ckpt_qd``).
 - destroying the whole array with waiting or unstarted posts and matches: dropped quietly (``whole_array``).
 - bound arrays: the hold is on the shared location record; destroying one bound array leaves none there
@@ -6707,7 +6710,7 @@ Refused (the run aborts with a message):
 Not yet considered:
 
 - the node-level calls (``CkMatchNodeBuffer``, ``CkPostNodeBuffer``).
-- device post transfers, which take no migration hold (charm#4459).
+- device posts under ``+LBAsync`` and MetaLB: the same hold, not tested.
 
 .. _callbacks:
 
