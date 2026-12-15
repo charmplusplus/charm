@@ -216,15 +216,22 @@ post:
 
 - A device message delivered while the element's migration is pending is not
   kept back (`CkRdmaPostHeldBack` is for host messages): its post entry method
-  runs and its transfer holds the migration too. A kept device message would
-  be forwarded after the element, and a device message that reaches a process
+  runs on the present PE and its transfer holds the migration too (Kale's
+  decision Q87; `d2dtest -m`, round 2). A kept device message would be
+  forwarded after the element, and a device message that reaches a process
   other than the one its sender named aborts (`CkRdmaDeviceIssueRgets`). The
   wait is bounded by the device messages sent to the element before the
   program stops sending (the AtSync step, or the program's own order around
-  `migrateMe`).
-- CkDyn's device slots (`zcDeviceIssue`, ckdyn.C) call
-  `CkRdmaDeviceIssueRgets` with no object and take no hold: CkDyn delivers the
-  regular entry method itself, not through generated code.
+  `migrateMe`). Under `+LBAsync` or MetaLB the element keeps running while its
+  migration waits, so a steady stream of device messages delays the migration
+  until its senders stop; to be revisited with message-based regions (the
+  cloud spiral).
+- CkDyn delivers the regular entry method itself, not through generated code:
+  its device slots (`zcDeviceIssue`, ckdyn.C) pass the running object
+  (`CkPostCurrentObject()`: the `ArrayElemDyn`, `ChareDyn` or `GroupDyn` that
+  `CkInvokeEP` pushed) to `CkRdmaDeviceIssueRgets`, and `dispatch` calls
+  `CkRdmaPostDelivered` on the second delivery, the `CMK_REG_NO_ZC_MSG` copy,
+  before the binding's hook. The test is `ckdyntest`'s `device/migrate` phase.
 
 The location manager's own device post, `CkLocMgr::immigrateGPU` (the device
 half of a migration, received by the location manager group), is tracked like
@@ -347,8 +354,10 @@ Supported:
 - `+LBAsync`: the same hold (`hold_lb +LBAsync`).
 - MetaLB: the same hold at the steps it balances (`hold_lb +MetaLB`).
 - device posts with `migrateMe` and with AtSync and a balancer: the same hold,
-  in every device mode (`cuda/d2dtest -m +balancer RotateLB`, GPU only; CI
-  builds it and does not run it).
+  in every device mode (`cuda/d2dtest -m +balancer RotateLB`, and CkDyn device
+  slots in `ckdyntest` `device/migrate`; GPU only, CI builds them and does not
+  run them), for a migration within a process, and for a migration to another
+  process when no sender has the element's old location (below, Known limits).
 - disk checkpoint: written after waiting and in-flight messages complete (`ckpt`, `ckpt_qd`).
 - whole-array destruction with waiting or unstarted posts and matches: dropped quietly (`whole_array`).
 - bound arrays: a hold is on the shared record; destroying one bound array leaves none there (`whole_array`); a migration of the surviving array afterwards crashes, charm#4460, outside the post API.
@@ -366,14 +375,20 @@ Refused (abort with a message):
 
 Not yet considered:
 - the node-level calls (`CkMatchNodeBuffer`, `CkPostNodeBuffer`): no test.
-- device posts under `+LBAsync` and MetaLB: the same hold, no test.
-- CkDyn device slots: no hold (above, Device posts).
+- device posts under `+LBAsync` and MetaLB: the same hold, no test; a stream
+  of device messages delays the migration until its senders stop (above,
+  Device posts).
 
 ## Known limits
 
 - A device post message that reaches an element after it migrated to another
-  process aborts (`CkRdmaDeviceIssueRgets`: the sender named the process);
-  `d2dtest -m` migrates within a process, and its AtSync round sends nothing
-  after the step.
+  process aborts (`CkRdmaDeviceIssueRgets`: the sender named the process,
+  "Destination process does not match the one the sender determined"). The
+  location table is per process and only the processes the element left and
+  reached learn of a migration, so the message comes from a sender in a third
+  process that still has the old location. `d2dtest -m` round 4 sends from such
+  a sender (the previous process) after RotateLB's step; with 3 or more
+  processes it aborts there (an expected abort, README.txt). To be fixed in the
+  device send path (follow-up of charm#4459).
 - `CkPostTestParkCompletions` acts on the PE that handles the completion; with
   completions handled by another PE of the process it may not keep them.

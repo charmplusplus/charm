@@ -6647,6 +6647,11 @@ Migration and destruction of the receiving element follow these rules:
   that arrives is kept by the runtime and delivered after the migration, at the element's new PE (or on its PE
   if it did not migrate), where its Post Entry Method runs. A buffer the element posts meanwhile for a message
   that was already waiting is filled on its present PE, and the migration waits for it too.
+  A device post message (``nocopydevice``) is not kept back: its Post Entry Method runs on the element's
+  present PE, and its transfer holds the migration too. Its sender chose the transfer for the receiver's
+  process, so a device message delivered in another process after the element would abort. A migration
+  therefore waits until the senders of device messages to the element stop; under ``+LBAsync`` or MetaLB,
+  where the element keeps running, a steady stream of device messages can delay its migration that long.
 - An element does not call AtSync() or migrateMe() while a message with several nocopypost buffers has some of
   its buffers posted and others not. Between AtSync() and ResumeFromSync(), the buffers of one multi-buffer
   message are all posted or none, whether or not the message has arrived. A message whose first transfer has
@@ -6685,7 +6690,11 @@ Supported:
 - MetaLB: the same, at the steps it balances (``hold_lb +MetaLB``).
 - device posts (``nocopydevice``) with ``migrateMe`` and with ``AtSync()`` and a load balancer: the
   same hold, from the start of the device transfers to the regular entry method
-  (``tests/charm++/cuda/d2dtest -m``, on a GPU machine).
+  (``tests/charm++/cuda/d2dtest -m``, on a GPU machine), for a migration within a process, and for a
+  migration to another process when no sender still has the element's old location. A device message sent
+  after such a migration from a process that has the old location (neither the process the element left
+  nor the one it reached, which needs three or more processes) aborts the run today, with "Destination
+  process does not match the one the sender determined"; this is to be fixed.
 - disk checkpoint: written after waiting and in-flight messages complete (``ckpt``, ``ckpt_qd``).
 - destroying the whole array with waiting or unstarted posts and matches: dropped quietly (``whole_array``).
 - bound arrays: the hold is on the shared location record; destroying one bound array leaves none there
@@ -6710,7 +6719,8 @@ Refused (the run aborts with a message):
 Not yet considered:
 
 - the node-level calls (``CkMatchNodeBuffer``, ``CkPostNodeBuffer``).
-- device posts under ``+LBAsync`` and MetaLB: the same hold, not tested.
+- device posts under ``+LBAsync`` and MetaLB: the same hold, not tested; a migration waits until the
+  senders of device messages to the element stop (above).
 
 .. _callbacks:
 
