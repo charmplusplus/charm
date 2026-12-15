@@ -4,6 +4,7 @@ mainmodule server {
   mainchare Main {
     entry Main(CkArgMsg* m);
     entry void ready();
+    entry void announced(CkDataMsg* m);
     entry void quit();
   };
 

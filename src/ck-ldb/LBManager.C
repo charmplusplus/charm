@@ -693,8 +693,11 @@ void LBManager::init(void)
   // Registered through the C-level table, which exists since ConverseInit:
   // the CkCallback form broadcasts to the callback group, which is not
   // created yet when this group is constructed.
-  if (CkMyPe() == 0) CcsRegisterHandler("LBObjLoads", (CmiHandler)LBObjLoadsCcsHandler);
-  rescaleCcsInit();
+  if (CkMyPe() == 0)
+  {
+    CcsRegisterHandler("LBObjLoads", (CmiHandler)LBObjLoadsCcsHandler);
+    rescaleCcsInit();
+  }
 
   if (CkMyPe()==0 && _lb_args.traceComm() == 0 && !quietModeRequested)
       CkPrintf("CharmLB> Load balancing instrumentation for communication is off.\n");
@@ -1887,24 +1890,12 @@ void CkRescaleOnRequest(const CkCallback& cb)
   CkpvAccess(_rescaleOnRequest)->push_back(cb);
 }
 
-/* Rescale requests from a CCS client: the handlers "set_bitmap" and "realloc".
-   The payloads and the reply are in the manual, section "No-restart rescale". */
+/* CCS handler "CkRescaleRequest": a rescale request from a client outside the
+   job. Payload, integers in network byte order: int targetNumPes, int n (must
+   be CkNumPes()), then n chars, nonzero for each PE that stays. The reply is
+   one NUL-terminated line, "<OUTCOME> seq=<S> step=<T> postponements=<K>: <text>",
+   sent once with the request's final outcome (manual, "No-restart rescale"). */
 namespace {
-
-// Sends the delayed reply, one NUL-terminated line:
-// "<OUTCOME> seq=<S> step=<T> postponements=<K>: <text>".
-void rescaleCcsReply(CcsDelayedReply* d, int outcome, int seq, int step, int postponements,
-                     const char* text)
-{
-  const char* word = outcome == CK_RESCALE_CARRIED_OUT ? "CARRIED_OUT"
-                     : outcome == CK_RESCALE_SUPERSEDED ? "SUPERSEDED"
-                                                        : "REFUSED";
-  char line[sizeof(CkRescaleReply::text) + 96];
-  snprintf(line, sizeof(line), "%s seq=%d step=%d postponements=%d: %s", word, seq, step,
-           postponements, text);
-  CcsSendDelayedReply(*d, (int)strlen(line) + 1, line);
-  delete d;
-}
 
 // CkRescaleRequest's reply callback for a CCS request; param is the delayed reply.
 void rescaleCcsReplyFn(void* param, void* msg)
@@ -1913,98 +1904,49 @@ void rescaleCcsReplyFn(void* param, void* msg)
   CkRescaleReply r;
   memcpy(&r, m->getData(), sizeof(r));
   delete m;
-  rescaleCcsReply((CcsDelayedReply*)param, r.outcome, r.seq, r.step, r.postponements, r.text);
+  const char* word = r.outcome == CK_RESCALE_CARRIED_OUT ? "CARRIED_OUT"
+                     : r.outcome == CK_RESCALE_SUPERSEDED ? "SUPERSEDED"
+                                                          : "REFUSED";
+  char line[sizeof(r.text) + 96];
+  snprintf(line, sizeof(line), "%s seq=%d step=%d postponements=%d: %s", word, r.seq, r.step,
+           r.postponements, r.text);
+  CcsDelayedReply* d = (CcsDelayedReply*)param;
+  CcsSendDelayedReply(*d, (int)strlen(line) + 1, line);
+  delete d;
 }
 
-// Replies at once to a request that does not reach CkRescaleRequest.
-void rescaleCcsRefuse(CcsDelayedReply* d, const char* handler, const char* fmt, ...)
+// Registered on PE 0 only; a request sent to another PE gets reconverse's
+// "Unknown CCS handler" reply, which closes the connection.
+void rescaleCcsHandler(void*, int len, const void* data)
 {
-  char text[sizeof(CkRescaleReply::text)];
-  va_list ap;
-  va_start(ap, fmt);
-  vsnprintf(text, sizeof(text), fmt, ap);
-  va_end(ap);
-  CkPrintf("Charm++> CCS rescale request (%s) refused on PE %d: %s\n", handler, CkMyPe(), text);
-  rescaleCcsReply(d, CK_RESCALE_REFUSED, 0, -1, 0, text);
-}
-
-// Takes the delayed reply; false (refused) when CkRescaleRequest cannot be
-// called here.
-bool rescaleCcsStart(const char* handler, CcsDelayedReply** d)
-{
-  *d = new CcsDelayedReply(CcsDelayReply());
-  if (CkMyPe() != 0)
-  {
-    rescaleCcsRefuse(*d, handler, "the request was sent to PE %d [combo P27]: send it to PE 0",
-                     CkMyPe());
-    return false;
-  }
-  if (!_ckInitDone())
-  {
-    rescaleCcsRefuse(*d, handler, "Charm++ startup has not finished [combo P27]: send the "
-                     "request again later");
-    return false;
-  }
-  return true;
-}
-
-// "set_bitmap": int targetNumPes, int n, then n chars, nonzero for each PE
-// kept; n is CkNumPes().
-void rescaleCcsSetBitmap(void*, int len, const void* data)
-{
-  CcsDelayedReply* d;
-  if (!rescaleCcsStart("set_bitmap", &d)) return;
+  const CkCallback reply(rescaleCcsReplyFn, new CcsDelayedReply(CcsDelayReply()));
   int head[2] = {0, 0};
-  if (len >= (int)sizeof(head)) memcpy(head, data, sizeof(head));
-  if (len >= (int)sizeof(head) && head[1] != CkNumPes())
+  if (len >= (int)sizeof(head))
   {
-    rescaleCcsRefuse(d, "set_bitmap", "the bitmap has %d entries and the job has %d PEs: send "
-                     "one entry per PE", head[1], CkNumPes());
+    memcpy(head, data, sizeof(head));
+    head[0] = (int)ntohl((uint32_t)head[0]);
+    head[1] = (int)ntohl((uint32_t)head[1]);
+  }
+  // CkRescaleRequest reads CkNumPes() chars of the bitmap.
+  if (len != (int)sizeof(head) + CkNumPes() || head[1] != CkNumPes())
+  {
+    rescaleReply(reply, CK_RESCALE_REFUSED, 0, -1, 0,
+                 "the payload has %d bytes and an entry count of %d: expected two ints in "
+                 "network byte order, the target number of PEs and the entry count (%d), then "
+                 "one char per PE, %d bytes in all",
+                 len, head[1], CkNumPes(), (int)sizeof(head) + CkNumPes());
     return;
   }
-  if (len != (int)sizeof(head) + CkNumPes())
-  {
-    rescaleCcsRefuse(d, "set_bitmap", "the payload has %d bytes: expected two ints (the target "
-                     "number of PEs and the number of entries, %d) and one char per PE, %d bytes",
-                     len, CkNumPes(), (int)sizeof(head) + CkNumPes());
-    return;
-  }
-  const char* keep = (const char*)data + sizeof(head);
-  CkRescaleRequest(head[0], keep, CkCallback(rescaleCcsReplyFn, d));
-}
-
-// "realloc": int targetNumPes. PEs 0 to targetNumPes - 1 are kept.
-void rescaleCcsRealloc(void*, int len, const void* data)
-{
-  CcsDelayedReply* d;
-  if (!rescaleCcsStart("realloc", &d)) return;
-  int target = 0;
-  if (len != (int)sizeof(int))
-  {
-    rescaleCcsRefuse(d, "realloc", "the payload has %d bytes: expected one int, the target "
-                     "number of PEs", len);
-    return;
-  }
-  memcpy(&target, data, sizeof(int));
-  if (target < 1)
-  {
-    rescaleCcsRefuse(d, "realloc", "the target number of PEs is %d: it must be positive",
-                     target);
-    return;
-  }
-  std::vector<char> keep(CkNumPes(), 1);
-  for (int pe = target; pe < CkNumPes(); pe++) keep[pe] = 0;
-  CkRescaleRequest(target, keep.data(), CkCallback(rescaleCcsReplyFn, d));
+  CkRescaleRequest(head[0], (const char*)data + sizeof(head), reply);
 }
 
 }  // namespace
 
-// From LBManager::init on every PE, in every run: a job that cannot rescale
-// answers with the refusal instead of leaving the client waiting.
+// From LBManager::init on PE 0, in every run, so that a run that cannot
+// rescale replies with the reason (doc/internals/rescale.md).
 static void rescaleCcsInit()
 {
-  CcsRegisterHandlerFn("set_bitmap", rescaleCcsSetBitmap, nullptr);
-  CcsRegisterHandlerFn("realloc", rescaleCcsRealloc, nullptr);
+  CcsRegisterHandlerFn("CkRescaleRequest", rescaleCcsHandler, nullptr);
 }
 
 #include "LBManager.def.h"
