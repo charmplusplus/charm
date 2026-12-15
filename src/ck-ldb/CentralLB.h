@@ -120,7 +120,7 @@ public:
   // A step that carries a rescale request: PE 0 orders the rescale point once
   // every PE has finished the step's migrations, and resumes the clients after
   // its outcome (doc/internals/rescale.md).
-  void RescaleStepDone(int *values, int n);
+  void RescaleStepDone(CkReductionMsg *m);
   void RescalePointDone(CkDataMsg *m);
   void ResumeAfterRescale(int balancing, int finishedSeq);
 
@@ -246,6 +246,12 @@ protected:
                       LBMigrateMsg* msg, LBSimulation* simResults);
   void removeNonMigratable(LDStats* statsDataList, int count);
   void loadbalance_with_thread() { use_thread = true; }
+  // The step places with +LBEvacuateOnly's rule: under that option, or when
+  // the step carries a rescale request under +rescale_test_evacuate.
+  bool evacuateOnlyStep() const
+  {
+    return _lb_args.evacuateOnly() || (_lb_args.rescaleTestEvacuate() && statsRescaleSeq != 0);
+  }
 
   bool concurrent;
   // The balancer's work() reads nothing but its stats and process-wide state

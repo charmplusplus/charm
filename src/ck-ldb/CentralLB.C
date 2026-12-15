@@ -93,9 +93,29 @@ extern void UpdateLocation(MigrateInfo& migData);
 CkGroupID loadbalancer;
 int * lb_ptr;
 
+// RescaleStepDone's reducer: the values summed, and the element named by the
+// lowest PE that names one.
+static CkReductionMsg* rescaleStepReduce(int n, CkReductionMsg** msgs)
+{
+  LBManager::RescaleStepData r = *(LBManager::RescaleStepData*)msgs[0]->getData();
+  for (int i = 1; i < n; i++)
+  {
+    const auto& d = *(const LBManager::RescaleStepData*)msgs[i]->getData();
+    for (int k = 0; k < LBManager::kRescaleValues; k++) r.values[k] += d.values[k];
+    if (d.leftPe < r.leftPe)
+    {
+      r.leftPe = d.leftPe;
+      memcpy(r.left, d.left, sizeof(r.left));
+    }
+  }
+  return CkReductionMsg::buildNew(sizeof(r), &r, msgs[0]->getReducer());
+}
+static CkReduction::reducerType rescaleStepReducer;
+
 static void lbinit()
 {
   LBRegisterBalancer<CentralLB>("CentralLB", "CentralLB base class", false);
+  rescaleStepReducer = CkReduction::addReducer(rescaleStepReduce, false, "CentralLB::rescaleStep");
 }
 
 // A span of at most this many PEs gets the decision by broadcast rather than by
@@ -457,7 +477,7 @@ void CentralLB::BuildStatsMsg()
 //  lbmgr->ClearLoads();
   DEBUGF(("PE %d BuildStatsMsg %d objs, %d comm\n",CkMyPe(),msg->n_objs,msg->n_comm));
 
-  if (CkMyPe() == 0) lbmgr->get_avail_vector(msg->avail_vector);
+  if (CkMyPe() == 0) lbmgr->stepAvailVector(msg->avail_vector);
 
   msg->sync_resume = LBManager::stepSyncBit();
   if (CkMyPe() == 0) msg->rescale_seq = lbmgr->rescaleSeqForStep();
@@ -1554,13 +1574,13 @@ void CentralLB::MigrationDoneImpl (int balancing)
     // the moves of elements that joined with AtSync(0) are counted instead.
     lbmgr->takeSyncResume(balancing);
     rescaleBalancing = balancing;
-    int values[LBManager::kRescaleValues];
+    LBManager::RescaleStepData d = {};
     const int pendingArrivals = future_migrates_expected > future_migrates_completed
                                     ? future_migrates_expected - future_migrates_completed
                                     : 0;
-    LBManager::rescaleStepValues(values, this, pendingArrivals);
-    contribute(sizeof(values), values, CkReduction::sum_int,
-               CkCallback(CkReductionTarget(CentralLB, RescaleStepDone), thisProxy[0]));
+    lbmgr->rescaleStepValues(&d, this, pendingArrivals);
+    contribute(sizeof(d), &d, rescaleStepReducer,
+               CkCallback(CkIndex_CentralLB::RescaleStepDone(nullptr), thisProxy[0]));
   }
   // if sync resume invoke a barrier
   else if (lbmgr->takeSyncResume(balancing)) {
@@ -1585,12 +1605,14 @@ void CentralLB::ResumeClients()
 }
 
 // PE 0: every PE has finished the step that carries a rescale request.
-void CentralLB::RescaleStepDone(int *values, int n)
+void CentralLB::RescaleStepDone(CkReductionMsg *m)
 {
 #if CMK_LBDB_ON
-  CkAssert(n == LBManager::kRescaleValues);
+  CkAssert(m->getSize() == (int)sizeof(LBManager::RescaleStepData));
+  const LBManager::RescaleStepData d = *(LBManager::RescaleStepData *)m->getData();
+  delete m;
   int finished = 0;
-  if (lbmgr->rescaleAtStep(lbmgr->stepRescale(), values, step() - 1, &finished))
+  if (lbmgr->rescaleAtStep(lbmgr->stepRescale(), d, step() - 1, &finished))
     _ckRescaleOrderRequestPoint(
         CkCallback(CkIndex_CentralLB::RescalePointDone(nullptr), thisProxy[0]));
   else

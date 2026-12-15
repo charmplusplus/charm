@@ -182,6 +182,9 @@ LB_INLINE = lbrescale: request 2 made inside the reply to request 1
 LB_ORDERRETRY = lbrescale: CkRescaleOrderPoint during request 1's rescale point: postponed once, then carried out
 LB_ASYNC = Warning: rescale request 1 postponed at LB step 0 (1 of 4): [0-9]* elements that joined with AtSync(0)
 LB_NOT_STARTUP = CkRescaleRequest: called before Charm++ startup finished.*\[combo P23\]
+LB_EVACUATE = $(LB) +rescale_test_evacuate
+LB_EMPTIED = were emptied and stay unavailable to the steps until a request keeps every PE; the PE count is unchanged
+LB_PINNED = $(LB_REFUSED)at step 0, an element is on a PE that is unavailable at the step (1 in all): Cell(8) of array [0-9]* on PE 2, which is not migratable \[combo P28\]
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
@@ -263,6 +266,19 @@ ifneq ($(RUN_PROCS),)
 	$(call lbpasses,3,$(LB) -refusepersistent,$(LB_REFUSED)at step 0.* Converse persistent.*\[combo M33\],$(LB_PASSED))
 	$(call lbpasses,2,$(LB) -asyncelsewhere,$(LB_REFUSED)at step [0-9]*.*CkLBSetAsync.*\[combo M23\],$(LB_PASSED))
 	$(call lbpasses,2,$(LB) -refuse -keeplast,$(LB_REFUSED)the request asks for 2 PEs and keeps 1 of the 2.*\[combo P26\])
+ifeq ($(TEST_TIER),pr)
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast,$(LB_PASSED),lbrescale: PE 2 held no Cell after the 3 steps)
+else
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast,$(LB_PASSED),lbrescale: PE 2 held no Cell after the 3 steps)
+	$(call lbpasses,4,$(LB_EVACUATE) -keepmid,$(LB_EMPTIED),lbrescale: PE 2 held no Cell after the 3 steps)
+	$(call lbpasses,2,$(LB_EVACUATE) -refuse -keeplast -target 2,$(LB_REFUSED)the request asks for 2 PEs and keeps 1 of the 2.*\[combo P26\])
+	$(call lbpasses,2,$(LB_EVACUATE) -refuse -keep0,$(LB_REFUSED)the request names PE 0 as leaving \[combo P25\])
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned,$(LB_PASSED),$(LB_PINNED))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned +LBGreedyRefineTolerance 0,$(LB_PASSED),$(LB_PINNED))
+	$(call lbpasses,4,$(LB_EVACUATE) -keepmid +LBPeerDecision +LBScatterThreshold 1 +LBCentPE 2,$(LB_PASSED),lbrescale: PE 2 held no Cell after the 3 steps)
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -keepall,$(LB_PASSED),lbrescale: PE 2 held Cells again)
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -oneatsync,$(LB_PASSED),lbrescale: PE 2 held no Cell after the 3 steps)
+endif
 	$(call lbaborts,2,$(LB) -requestinmain,$(LB_NOT_STARTUP))
 	$(call lbaborts,2,$(LB) -requestoffpe0,$(LB_OFF_PE0))
 	$(call passes,2,-withhold,$(POSTPONED),$(WARN_ROUNDS))

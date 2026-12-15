@@ -94,6 +94,9 @@ class CkLBArgs
   // Steps at which a rescale request may be postponed before it is refused
   // (+rescale_max_postponements).
   int _lb_rescaleMaxPostponements;
+  // A rescale request may drop PEs: its step empties them, and the PE count
+  // stays (+rescale_test_evacuate; doc/internals/rescale.md).
+  bool _lb_rescaleTestEvacuate;
 
  public:
   CkLBArgs()
@@ -126,8 +129,10 @@ class CkLBArgs
     _lb_greedyRefineTolerance = 1.1;  // 10% over greedy; <=0 searches instead
     _lb_evacuateOnly = false;
     _lb_rescaleMaxPostponements = 10;
+    _lb_rescaleTestEvacuate = false;
   }
   inline int& rescaleMaxPostponements() { return _lb_rescaleMaxPostponements; }
+  inline bool& rescaleTestEvacuate() { return _lb_rescaleTestEvacuate; }
   inline char*& treeLBFile() { return _lb_treeLBFile; }
   inline double& lbperiod() { return _autoLbPeriod; }
   inline int& debug() { return _lb_debug; }
@@ -372,6 +377,8 @@ class LBManager : public CBase_LBManager
   };
   RescaleRequest rescale_pending, rescale_in_point;
   int rescale_next_seq = 1;
+  // PE 0: the keep list of the last request carried out (empty: every PE).
+  std::vector<char> rescale_kept;
   const char* rescaleRefusal(const RescaleRequest& r, const int* counts, const char* when,
                              char* buf, size_t n);
   int rescalePostpone(int step, const char* cause, const char* remedy);
@@ -435,17 +442,26 @@ class LBManager : public CBase_LBManager
     kRescaleHandles,
     kRescaleAsync,       // +LBAsync or CkLBSetAsync on the PE: refused
     kRescalePeriod,      // +LBPeriod or SetLBPeriod on the PE: refused
+    kRescaleLeft,        // elements on an unavailable PE (+rescale_test_evacuate): refused
     kRescaleRounds,      // open reduction rounds, the balancer's own left out: postponed
     kRescaleSections,    // open section contributions: postponed
     kRescaleHolds,       // held migration records: postponed
     kRescaleArrivals,    // moves of elements that joined with AtSync(0) not arrived: postponed
     kRescaleValues
   };
-  static void rescaleStepValues(int* values, const IrrGroup* balancer, int pendingArrivals);
+  // A PE's share of the step's values; CentralLB's reducer sums the values
+  // and keeps the element named by the lowest PE (left, leftPe).
+  struct RescaleStepData
+  {
+    int values[kRescaleValues];
+    int leftPe;  // this PE if kRescaleLeft is nonzero, else INT_MAX
+    char left[160];
+  };
+  void rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer, int pendingArrivals) const;
   // PE 0, at the end of a step that carries seq, with the values summed over
   // the PEs: true to order the rescale point; otherwise *finished is the
   // request to disarm on every PE (0 for none).
-  bool rescaleAtStep(int seq, const int* values, int step, int* finished);
+  bool rescaleAtStep(int seq, const RescaleStepData& d, int step, int* finished);
   // PE 0: the rescale point ordered by rescaleAtStep was carried out or
   // postponed. Returns the request to disarm on every PE (0 for none).
   int rescalePointDone(int outcome, int step);
@@ -544,6 +560,10 @@ class LBManager : public CBase_LBManager
   void ObjectStop(const LDObjHandle& h) { lbdb_obj->ObjectStop(h); }
   void NonMigratable(LDObjHandle h) { lbdb_obj->NonMigratable(h); }
   void Migratable(LDObjHandle h) { lbdb_obj->Migratable(h); }
+  bool ObjMigratable(const LDObjHandle& h) const
+  {
+    return lbdb_obj->LbObj(h)->ObjData().migratable;
+  }
   void setPupSize(LDObjHandle h, size_t pup_size) { lbdb_obj->setPupSize(h, pup_size); }
   void setGPUPupSize(LDObjHandle h, size_t gpu_pup_size)
   {
@@ -818,6 +838,10 @@ class LBManager : public CBase_LBManager
   // (doc/internals/async-lb.md).
   void set_avail_vector(const char * bitmap);
   void set_avail_vector(const std::vector<char> & bitmap);
+  // PE 0: the vector a step plans from, set_avail_vector's without the PEs
+  // that the step's rescale request drops, or else those that the last
+  // request carried out dropped (+rescale_test_evacuate).
+  void stepAvailVector(std::vector<char> & bitmap) const;
   // The last decision's vector, and its replacement by a decision's (CentralLB).
   const std::vector<char>& decidedAvail() const { return decided_avail; }
   void setDecidedAvail(const char * bitmap);
