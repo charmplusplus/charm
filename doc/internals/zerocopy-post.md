@@ -218,8 +218,12 @@ buffer (IPC) and a network get (RDMA). Each mode's completion
 `enqueuePostCompletion` once all its buffers have landed, and the generated
 regular entry method calls `CkRdmaPostDelivered`, which releases the hold as
 for a host post. The hold covers the receiving element; the sender keeps its
-source buffer until its callback, as before. Two differences from a host
-post:
+source buffer until its callback, as before. A generated `[exclusive]`
+nodegroup entry method whose node lock is taken re-sends a copy of the
+message and frees the original, so for a post or device entry its wrapper
+calls `CkRdmaPostDelivered` on a `CMK_REG_NO_ZC_MSG` delivery before it
+copies it (a host post's regular delivery and a device copy alike; test
+`zerocopy/zc_post_exclusive`). Two differences from a host post:
 
 - A device message delivered while the element's migration is pending is not
   kept back (`CkRdmaPostHeldBack` is for host messages): its post entry method
@@ -237,13 +241,17 @@ post:
   its device slots (`zcDeviceIssue`, ckdyn.C) pass the running object
   (`CkPostCurrentObject()`: the `ArrayElemDyn`, `ChareDyn`, `MainchareDyn`,
   `GroupDyn` or `NodeGroupDyn` that `CkInvokeEP` pushed) to
-  `CkRdmaDeviceIssueRgets`, and `dispatch` calls `CkRdmaPostDelivered` on the
-  second delivery, the `CMK_REG_NO_ZC_MSG` copy, before the binding's hook.
-  Only an `ArrayElemDyn` has a record to hold; for the others the call ends
-  the tracking. An exclusive `NodeGroupDyn` entry whose node lock is taken
+  `CkRdmaDeviceIssueRgets`, and `zcArrive` calls `CkRdmaPostDelivered` on the
+  second delivery, the `CMK_REG_NO_ZC_MSG` copy, before the binding's hook,
+  both from `dispatch` and from `CkDynMgr::deposit` (a future value with a
+  device slot, whose receiving object is the `CkDynMgr` branch). Only an
+  `ArrayElemDyn` has a record to hold; for the others the call ends the
+  tracking. An exclusive `NodeGroupDyn` entry whose node lock is taken
   re-sends a copy of the message without reaching `dispatch`, so
   `NodeGroupDyn::callEntry` calls `CkRdmaPostDelivered` on the device delivery
-  before it copies it. The test is `ckdyntest`'s `device/migrate` phase.
+  before it copies it. The tests are `ckdyntest`'s `device/migrate` and
+  `device/future` phases, and its `migration_counts` phase, which checks that
+  every migration counted as started has finished.
 
 The location manager's own device post, `CkLocMgr::immigrateGPU` (the device
 half of a migration, received by the location manager group), is tracked like
