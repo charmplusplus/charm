@@ -6058,8 +6058,8 @@ completion of the zero copy operation. It is beneficial when the user wants to r
 (and reuse the ``CkNcpyBuffer`` object) by avoiding the cost of de-registration and registration.
 
 For a buffer posted with the `Zero Copy Entry Method Post API <#zero-copy-entry-method-post-api>`__,
-these modes are hints: ``CK_BUFFER_PREREG`` is treated as ``CK_BUFFER_REG``, and the de-registration mode is
-ignored.
+these modes are hints: ``CK_BUFFER_PREREG`` is treated as ``CK_BUFFER_REG``, ``CK_BUFFER_NOREG`` as
+``CK_BUFFER_UNREG``, and the de-registration mode is ignored.
 
 
 Important Methods
@@ -6551,7 +6551,8 @@ defaults are ``CK_BUFFER_REG`` and ``CK_BUFFER_DEREG``. For a posted buffer, whe
 
 - ``CK_BUFFER_PREREG`` is treated as ``CK_BUFFER_REG``. With either, the posted buffer is registered when its
   transfer starts. With ``CK_BUFFER_UNREG`` it is registered only when the transfer is an RDMA get, not when
-  the data is copied (within a process, or through CMA between processes of one host).
+  the data is copied (within a process, or through CMA between processes of one host). ``CK_BUFFER_NOREG``
+  behaves like ``CK_BUFFER_UNREG``.
 - ``deregMode`` is ignored, ``CK_BUFFER_NODEREG`` included. The registration covers one message, in a handle that
   the runtime system keeps to itself, and the runtime system releases it once the message has arrived. No
   handle exists through which a registration could be kept, reused or released by the program.

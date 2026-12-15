@@ -992,7 +992,9 @@ static void postTransferOp(PostWalk &w, const CkNcpyBufferPost &post, void *dest
 
   // The transfer, and the registration of the posted buffer, cover the
   // source's bytes; the rest of a larger posted buffer is left as it is.
-  CkNcpyBuffer dest((const void *)destBuffer, source.cnt, post.regMode, post.deregMode);
+  // CK_BUFFER_NOREG is treated as CK_BUFFER_UNREG: an RDMA get registers it.
+  const unsigned short regMode = post.regMode == CK_BUFFER_NOREG ? CK_BUFFER_UNREG : post.regMode;
+  CkNcpyBuffer dest((const void *)destBuffer, source.cnt, regMode, post.deregMode);
   performEmApiNcpyTransfer(source, dest, i, NULL, ncpyEmInfo, w.extraSize, w.mode, w.rootNode, ncpyEmApiMode::P2P_RECV);
 
   // The regular entry method reads the posted buffer from the message. Only

@@ -3,7 +3,11 @@
 // CkPostBuffer. Point-to-point sends to array elements, group branches and
 // nodegroup branches.
 //
-// Usage: ./ref_post (any number of PEs and processes)
+// Usage: ./ref_post [noreg] (any number of PEs and processes)
+//
+// With noreg, every post entry method sets regMode = CK_BUFFER_NOREG on its
+// buffers, which the runtime treats as CK_BUFFER_UNREG: between processes
+// without CMA the transfer is an RDMA get, which registers the posted buffer.
 //
 // Main sends kIds transfers to every receiver: every element of an array
 // with kElemsPerPe elements per PE, every group branch and every nodegroup
@@ -25,12 +29,15 @@
 // Rules: a post entry method that sets the pointer parameter by reference
 //   receives the data in that buffer, on array elements, group branches and
 //   nodegroup branches, with one and two nocopypost parameters
-// From: Z8 in the post API review (the reference form documented first)
+// From: Z8 in the post API review (the reference form documented first);
+//   noreg: Q86 (CK_BUFFER_NOREG on a posted buffer behaves like CK_BUFFER_UNREG)
 
+#include <cstring>
 #include <vector>
 #include "ref_post.decl.h"
 
 /*readonly*/ CProxy_Main mainProxy;
+/*readonly*/ int postRegMode;  // set on every posted buffer
 
 static const int kIds = 4;
 static const int kElemsPerPe = 2;
@@ -71,14 +78,16 @@ struct Buffers {
   }
 
   // Post entry methods: set the pointers only.
-  void post(int key, int which, double *&ptr, int n) {
+  void post(int key, int which, double *&ptr, int n, CkNcpyBufferPost *ncpyPost) {
     checkPost(key, which);
+    ncpyPost[0].regMode = postRegMode;
     d[which].assign(n, -1.0);
     ptr = d[which].data();
   }
 
-  void post2(int key, int which, double *&pa, int na, char *&pb, int nb) {
+  void post2(int key, int which, double *&pa, int na, char *&pb, int nb, CkNcpyBufferPost *ncpyPost) {
     checkPost(key, which);
+    ncpyPost[0].regMode = ncpyPost[1].regMode = postRegMode;
     d[which].assign(na, -1.0);
     b[which].assign(nb, 0);
     pa = d[which].data();
@@ -113,11 +122,11 @@ public:
   Elem(CkMigrateMessage *m) : CBase_Elem(m) {}
 
   // the scalars by value
-  void recv(int key, int which, double *&d, int n, CkNcpyBufferPost *ncpyPost) { bufs.post(key, which, d, n); }
+  void recv(int key, int which, double *&d, int n, CkNcpyBufferPost *ncpyPost) { bufs.post(key, which, d, n, ncpyPost); }
   void recv(int key, int which, double *d, int n) { bufs.got(key, which, d, n); }
   // the scalars by reference
   void recv2(int &key, int &which, double *&a, int &na, char *&b, int &nb, CkNcpyBufferPost *ncpyPost) {
-    bufs.post2(key, which, a, na, b, nb);
+    bufs.post2(key, which, a, na, b, nb, ncpyPost);
   }
   void recv2(int key, int which, double *a, int na, char *b, int nb) { bufs.got2(key, which, a, na, b, nb); }
 };
@@ -131,10 +140,10 @@ public:
     bufs.myKey = kElemsPerPe * CkNumPes() + CkMyPe();
   }
 
-  void recv(int key, int which, double *&d, int n, CkNcpyBufferPost *ncpyPost) { bufs.post(key, which, d, n); }
+  void recv(int key, int which, double *&d, int n, CkNcpyBufferPost *ncpyPost) { bufs.post(key, which, d, n, ncpyPost); }
   void recv(int key, int which, double *d, int n) { bufs.got(key, which, d, n); }
   void recv2(int &key, int &which, double *&a, int &na, char *&b, int &nb, CkNcpyBufferPost *ncpyPost) {
-    bufs.post2(key, which, a, na, b, nb);
+    bufs.post2(key, which, a, na, b, nb, ncpyPost);
   }
   void recv2(int key, int which, double *a, int na, char *b, int nb) { bufs.got2(key, which, a, na, b, nb); }
 };
@@ -148,10 +157,10 @@ public:
     bufs.myKey = (kElemsPerPe + 1) * CkNumPes() + CkMyNode();
   }
 
-  void recv(int key, int which, double *&d, int n, CkNcpyBufferPost *ncpyPost) { bufs.post(key, which, d, n); }
+  void recv(int key, int which, double *&d, int n, CkNcpyBufferPost *ncpyPost) { bufs.post(key, which, d, n, ncpyPost); }
   void recv(int key, int which, double *d, int n) { bufs.got(key, which, d, n); }
   void recv2(int &key, int &which, double *&a, int &na, char *&b, int &nb, CkNcpyBufferPost *ncpyPost) {
-    bufs.post2(key, which, a, na, b, nb);
+    bufs.post2(key, which, a, na, b, nb, ncpyPost);
   }
   void recv2(int key, int which, double *a, int na, char *b, int nb) { bufs.got2(key, which, a, na, b, nb); }
 };
@@ -166,8 +175,11 @@ class Main : public CBase_Main {
 
 public:
   Main(CkArgMsg *m) {
+    const bool noreg = m->argc > 1 && strcmp(m->argv[1], "noreg") == 0;
+    if (m->argc > 2 || (m->argc > 1 && !noreg)) CkAbort("Usage: ref_post [noreg]");
     delete m;
     mainProxy = thisProxy;
+    postRegMode = noreg ? CK_BUFFER_NOREG : CK_BUFFER_REG;
     const int numElems = kElemsPerPe * CkNumPes();
     numKeys = numElems + CkNumPes() + CkNumNodes();
     dsrc.resize(numKeys * kIds);
@@ -205,8 +217,8 @@ public:
         }
       }
     }
-    CkPrintf("ref_post: %d transfers to %d array elements, %d group branches and %d nodegroup branches\n",
-             pendingReceives, numElems, CkNumPes(), CkNumNodes());
+    CkPrintf("ref_post: %d transfers to %d array elements, %d group branches and %d nodegroup branches%s\n",
+             pendingReceives, numElems, CkNumPes(), CkNumNodes(), noreg ? ", posted with CK_BUFFER_NOREG" : "");
   }
 
   void sourceDone(CkDataMsg *m) {
