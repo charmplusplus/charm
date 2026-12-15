@@ -169,9 +169,10 @@ or `ckMigrate` (Q57).
    record is still here, of the same life, and no longer pending (the element
    called `ReadyMigrate(false)`, so the migration waits for its next safe
    point): kept messages are delivered again to this PE
-   (`CkArrayManagerDeliver`). A resume message that a later migration request
-   replaced is skipped and delivers nothing, as that request is still pending
-   (ckchannel.md, "The receiving element"; charm#4463).
+   (`CkArrayManagerDeliver`). So does one whose request a later request to
+   stay replaced. A resume message that finds `resumePosted` cleared delivers
+   nothing: a later request is still pending, or another message took the
+   request (ckchannel.md, "The receiving element"; charm#4463).
 4. **The pack.** After `ckAboutToMigrate`, `CkPostPackElement` for each
    element of the record:
    - a transfer started since the wait aborts: it began in `ckAboutToMigrate`

@@ -379,32 +379,51 @@ quiescence is not detected between the release and the migration it resumes.
 The message names the element by id and life; the handler treats a record of
 another life (the element was destroyed and re-inserted meanwhile) as gone.
 The life travels with a migrating element, so a message left from before the
-element migrated away and back is not told apart; that needs a queue that
-reorders the message past two migrations. Until the handler runs,
+element migrated away and back reaches the new record; it acts only as the
+rule below allows, on the new record's current request. Until the handler runs,
 `resumePosted` keeps a migration a balancer ordered counted as waiting
 (`orderedMoveWaiting`), so the PE's resume does not hand the step back to the
 element on the PE it is leaving. The handler clears it before calling
 `resumeDeferredMigration`, which deletes the record if the element migrates
 and sets `pendingMigrateTo` again if the migration waits again.
 
-A later migration request replaces one whose resume message is queued
-(charm#4463). The later request (a `migrateMe`, or a balancer's move, made
-while a new hold is up) reaches `deferMigration`, which sets
-`pendingMigrateTo` to its destination and clears `resumePosted`. Each message
-carries the record's number of its post (`MigrateResumeMsg::seq`, from
-`CkLocRec::resumeSeq`), and the handler skips a message that finds
-`resumePosted` cleared or another number: the later request is resumed by the
-message its own last release posts. Without the skip, the older message ran
-`emigrate` with the older destination, which either took the element there or
-deferred it again over the later destination; with `readyMigrate` false both
-messages put a move back for the safe point. A skipped message still counts
-its deferral as finished (`CkMigrationFinished`) and its quiescence count, as
-for a gone element, and it does not deliver the zero-copy post messages kept
-back (`CkPostMigrationResumed`), since the later request is still pending.
-The rule covers requests that are deferred. A balancer's move that
-`recvMigrate` or `takeDeferredMove` buffers in `nextPe` while a resume message
-is queued (the element has called `ReadyMigrate(false)`) is not a deferral,
-and the queued message still sets `nextPe` over it.
+A later migration request replaces a pending one (charm#4463). The resume
+message carries no destination: the record holds the request it resumes
+(`CkLocRec::resumeTo`, set with `resumePosted` at the post), and the handler
+acts only if `resumePosted` is set, and clears it. The first message to run
+after a post takes the record's current request; any other finds the flag
+cleared. A request can be pending in three places: waiting for holds, with
+its resume message queued, or left for the safe point. A later request
+replaces it in each, and a request to stay is a request:
+
+- **Waiting for holds** (`pendingMigrateTo`) **or with its resume message
+  queued** (`resumeTo`). A later request deferred by holds (`deferMigration`)
+  sets `pendingMigrateTo` and clears `resumePosted`, so the queued message
+  does nothing. A balancer's move buffered for the safe point (`recvMigrate`,
+  `takeDeferredMove`, under `ReadyMigrate(false)`) replaces the pending
+  destination too (`replacePendingMigration`): the message that runs later
+  sets `nextPe` to the newer destination and calls `lbCheckWaitRelease`, which
+  hands the step back to an element its PE's resume skipped
+  (`orderedMoveWaiting`).
+- **Left for the safe point** (`nextPe`). `deferMigration` clears it, so
+  `checkBufferedMigration` does not issue the older destination again at the
+  entry method's return.
+- **A request for the element's own PE** is a request too. `emigrate` calls
+  `requestStay` before its early return: a pending request becomes a stay
+  (destination `CkMyPe()`), and `nextPe` is cleared. The stay waits and
+  resumes as any request; `resumeDeferredMigration` then leaves the element
+  where it is, calls the drop hooks of regions and device channels and
+  `lbCheckWaitRelease`, and the handler delivers the zero-copy post messages
+  kept back. A balancer's move that a stay replaces is dropped
+  (`dropOrderedMove`), as one dropped at a safe point for lack of device
+  memory.
+
+A message that finds `resumePosted` cleared still counts its deferral as
+finished (`CkMigrationFinished`) and its quiescence count, as for a gone
+element, and delivers no kept post messages (`CkPostMigrationResumed`): a
+request is still pending, and the message that takes it delivers them. Not
+covered: a balancer's move posted under `+LBAsync` (`LBDeferredMoveMsg`)
+before a request and run after it still replaces that request.
 
 If the application has turned migration off for the element meanwhile
 (`readyMigrate` false), `resumeDeferredMigration` puts the move back for the
