@@ -13,7 +13,7 @@ zc_bcast_abort: zc_bcast_abort.C zc_bcast_abort.decl.h zc_bcast_abort.def.h
 POST_MSG = A broadcast, section multicast, or group send to a list of PEs or a CmiGroup to the entry method $(1)::recv, which has nocopypost parameters
 NOCOPY_MSG = A section multicast to the entry method $(1)::recvNocopy, which has nocopy parameters
 MULTI_MSG = A group send to a list of PEs or a CmiGroup to the entry method Grp::recvNocopy, which has nocopy parameters
-NOREG_MSG = The source of parameter d of the entry method Arr::$(1) was made with CK_BUFFER_NOREG, which cannot be used for zero-copy; use CK_BUFFER_REG or CK_BUFFER_UNREG
+NOREG_MSG = The source of parameter d of the entry method Arr::$(1) was made with CK_BUFFER_NOREG, which cannot be used for zerocopy; use CK_BUFFER_REG, CK_BUFFER_UNREG or CK_BUFFER_PREREG
 
 # $(1): a mode that must exit nonzero and print $(2). The sender aborts before
 # any message is sent, so one process is enough.

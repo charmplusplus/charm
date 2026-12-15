@@ -520,8 +520,8 @@ struct CkNcpyBufferPost {
   // Ignored by the runtime system: a posted buffer is registered only for an
   // RDMA get, and that registration is released when the message has arrived.
   // Kept so that code setting them compiles.
-  unsigned short int regMode;
-  unsigned short int deregMode;
+  unsigned short int regMode = CK_BUFFER_REG;
+  unsigned short int deregMode = CK_BUFFER_DEREG;
 
   // index within message
   int index;
