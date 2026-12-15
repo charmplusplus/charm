@@ -147,13 +147,40 @@
 //               and then ckMigrate(own PE), both waiting for the hold. After
 //               quiescence Main sends holdRelease(); after quiescence again
 //               every element must be on its first PE, with no arrival.
+//               -lb_here: the request to stay replaces a balancer's move. Every
+//               element starts on PE 0 (PeZeroMap), sets its load
+//               (UserSetLBLoad), raises a hold and calls AtSync. A CentralLB
+//               balancer (GreedyCentralLB in make test; TreeLB, which RotateLB
+//               uses, aborts on a dropped move) moves some elements off PE 0,
+//               and the hold defers each such move. PE 0 expects no arrival,
+//               so it resumes the step at once and skips the elements whose
+//               moves wait (orderedMoveWaiting). After quiescence Main sends
+//               lbStay(): an element whose balancer's move waits checks that
+//               PE 0 has resumed without handing it back, calls
+//               ckMigrate(own PE), releases the hold (which posts the stay's
+//               resume message) and raises it again before that message runs;
+//               the other elements release their hold. After quiescence Main
+//               sends lbRelease(): the stay waited for the hold raised again,
+//               so the element has not been handed back; it releases the hold.
+//               After quiescence Main sends lbCheck(): every element is on PE 0
+//               with no arrival, was handed back (ResumeFromSync) once and has
+//               nothing pending, and at least one stayed; then every PE must
+//               have resumed the step once (Probe::lbSteps). Without
+//               dropOrderedMove in the stay, a destination still waits for the
+//               move; without lbCheckWaitRelease in the stay's resume, the
+//               element is not handed back. -lb_user_here: the element calls
+//               ckMigrate(p2) (neither PE 0 nor the balancer's destination),
+//               then ckMigrate(own PE), and releases the hold without raising
+//               it again: the stay replaces a request that had replaced the
+//               balancer's move, and must still drop that move.
 
 // Covers: CkPostBufferInternal, CkMatchBuffer, postCallerObject, CkPostCurrentObject, postMessageWaits,
 //   postTransferStarts, releaseHold, messageEnds, CkRdmaPostHeldBack, CkRdmaPostDelivered, CkPostPackElement,
 //   CkPostPupElement, CkPostMigrationResumed, CkPostElementDestroyed, CkPostElementGone, CkPostRecGone,
 //   CkPostObjectGone, CkPostRemovalScope, postPoll, CkLocMgr::emigrate, CkLocMgr::pupElementsFor,
 //   _migrateResumeHandler, CkLocMgr::flushLocalRecs, CkLocRec::noteMigrationHold,
-//   CkLocRec::deferMigration, CkLocRec::requestStay and holdPoll (the shared migration-hold warning), CkPostHoldEntries,
+//   CkLocRec::deferMigration, CkLocRec::requestStay, CkLocRec::resumeDeferredMigration (the stay),
+//   CkLocRec::dropOrderedMove, CkMigratable::lbCheckWaitRelease and holdPoll (the shared migration-hold warning), CkPostHoldEntries,
 //   CkMigrationHoldWarnings,
 //   CkCheckpointWriteMgr::MigrationCounts, IrrGroup::CkAddThreadListeners,
 //   CkMigratable::CkAddThreadListeners, Entry::genCall (held-back check in the post wrapper),
@@ -177,7 +204,9 @@
 //   threaded: the current object is restored after a [threaded] suspend; stale_resume: a later migration
 //   request replaces one whose resume message is queued, and the element arrives once, on the later
 //   request's PE (#4463); -buffered: it replaces a move left for the safe point; -here: a request to stay
-//   replaces a pending one, and the element stays
+//   replaces a pending one, and the element stays; -lb_here, -lb_user_here: a request to stay replaces a
+//   balancer's move, or a request that replaced it: the move is dropped, the element is handed back once and every
+//   PE resumes the step
 // From: PR #4467; issues #4304, #4382 (point-to-point case), #4398 (first follow-up); larger_*,
 //   smaller_*, -start inline: the one-transfer-path change (inline posts through postTransferOp)
 
@@ -207,6 +236,8 @@ bool stayFirst;
 bool earlyRelease;
 bool staleBuffered;
 bool staleHere;
+enum { LB_NONE, LB_HERE, LB_USER_HERE };
+int staleLB;
 
 // The thread that runs this PE's scheduler, recorded at startup (held_back -thr).
 CkpvDeclare(CthThread, schedulerThread);
@@ -543,6 +574,8 @@ class Recv : public CBase_Recv
   int round = 0;             // hold_lb: the round of AtSync steps, and its tag
   int arrivals = 0;          // stale_resume: ckJustMigrated runs
   bool resumedHere = false;  // hold_lb: this round's step resumed without migrating it
+  int lbResumes = 0;         // stale_resume -lb_*: ResumeFromSync runs
+  bool lbStayed = false;     // stale_resume -lb_*: its balancer's move waited, and it asked to stay
   int roundTag() const { return round == 0 ? 7 : 100 + round; }
 
   char* buffer(int tag)
@@ -572,7 +605,11 @@ class Recv : public CBase_Recv
   }
 
 public:
-  Recv() { usesAtSync = (mode == HOLD_LB); }
+  Recv()
+  {
+    usesAtSync = (mode == HOLD_LB || staleLB != LB_NONE);
+    if (staleLB != LB_NONE) usesAutoMeasure = false;  // UserSetLBLoad
+  }
   Recv(CkMigrateMessage* m) : CBase_Recv(m) {}
 
   void pup(PUP::er& p) override
@@ -586,6 +623,8 @@ public:
     p | received;
     p | round;
     p | arrivals;
+    p | lbResumes;
+    p | lbStayed;
   }
 
   // a fresh buffer for tag, which another object posts for this element
@@ -612,7 +651,12 @@ public:
         orderRound(0);
         break;
       case STALE_RESUME:
-        staleRequests();
+        if (staleLB != LB_NONE) {  // the balancer's move waits for this hold
+          getCkLocRec()->noteMigrationHold(CkMigrationHoldKind::PostTransfer);
+          AtSync();
+        } else {
+          staleRequests();
+        }
         break;
       default:  // the element asks for its message
         if (startKind == PRE && (mode == HOLD_ME || mode == HOLD_LB || mode == HOLD_WARN)) post(7, false);
@@ -818,6 +862,59 @@ public:
     contribute(CkCallback(CkReductionTarget(Main, done), mainProxy));
   }
 
+  // stale_resume -lb_*: every move the balancer ordered waits for the hold, and
+  // PE 0, which expects no arrival, has resumed the step
+  void lbStay()
+  {
+    CkLocRec* rec = getCkLocRec();
+    const int b = rec->pendingMigrateTo;
+    if (b == -1) {  // no move ordered: handed back by PE 0's resume
+      if (lbResumes != 1) CkAbort("element %d: no move, handed back %d times; expected 1\n", thisIndex, lbResumes);
+      rec->noteMigrationRelease();
+      return;
+    }
+    if (rec->lbOrderedTo != b)
+      CkAbort("element %d: the waiting move to PE %d is not the balancer's (PE %d)\n", thisIndex, b, rec->lbOrderedTo);
+    const int epoch = rec->getLBMgr()->resumeEpoch();
+    if (epoch != 1 || lbResumes != 0)
+      CkAbort("element %d: PE %d resumed %d steps and handed it back %d times; expected 1 and 0 (its move waits)\n",
+              thisIndex, CkMyPe(), epoch, lbResumes);
+    lbStayed = true;
+    if (staleLB == LB_USER_HERE) {
+      const int p2 = b % (CkNumPes() - 1) + 1;  // neither PE 0 nor the balancer's destination
+      ckMigrate(p2);                            // deferred; replaces the balancer's move
+      if (rec->pendingMigrateTo != p2) CkAbort("element %d: migration to PE %d not deferred\n", thisIndex, p2);
+    }
+    ckMigrate(CkMyPe());  // the request to stay replaces the pending request
+    if (rec->pendingMigrateTo != CkMyPe())
+      CkAbort("element %d: pending request for PE %d after the request to stay\n", thisIndex, rec->pendingMigrateTo);
+    rec->noteMigrationRelease();  // posts the stay's resume message
+    if (staleLB == LB_HERE) rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);  // before it runs
+  }
+  // -lb_here: the stay's resume message found the hold raised again
+  void lbRelease()
+  {
+    if (!lbStayed || staleLB != LB_HERE) return;
+    CkLocRec* rec = getCkLocRec();
+    if (lbResumes != 0 || rec->pendingMigrateTo != CkMyPe())
+      CkAbort("element %d: handed back %d times, pending request for PE %d; expected 0 and PE %d (the stay waits "
+              "for the hold raised after its release)\n",
+              thisIndex, lbResumes, rec->pendingMigrateTo, CkMyPe());
+    rec->noteMigrationRelease();  // posts the stay's resume message again
+  }
+  void lbCheck()
+  {
+    CkLocRec* rec = getCkLocRec();
+    if (CkMyPe() != startPe || lbResumes != 1 || rec->pendingMigrateTo != -1 || rec->resumePosted ||
+        rec->lbOrderedTo != -1 || rec->migrationHolds != 0)
+      CkAbort("element %d: on PE %d, handed back %d times, pending request %d, resume posted %d, balancer's move "
+              "to %d, %d holds; expected PE %d, once, nothing pending, no holds\n",
+              thisIndex, CkMyPe(), lbResumes, rec->pendingMigrateTo, (int)rec->resumePosted, rec->lbOrderedTo,
+              rec->migrationHolds, startPe);
+    int stayed = lbStayed ? 1 : 0;
+    contribute(sizeof(int), &stayed, CkReduction::sum_int, CkCallback(CkReductionTarget(Main, lbChecked), mainProxy));
+  }
+
   // the transfer is in flight (or the match waits): migrate
   void go()
   {
@@ -848,8 +945,10 @@ public:
     round++;
     senderProxy[senderPe(CkMyPe())].send(thisIndex, roundTag(), fill(roundTag()));
   }
+  void UserSetLBLoad() override { setObjTime(1.0); }  // stale_resume -lb_*: equal loads, all on PE 0
   void ResumeFromSync() override
   {
+    if (staleLB != LB_NONE && ++lbResumes > 1) CkAbort("element %d: handed back twice\n", thisIndex);
     if (mode == HOLD_LB && CkMyPe() == startPe) {  // not migrated at this step
       resumedHere = true;
       mainProxy.notMigrated();
@@ -905,7 +1004,7 @@ public:
         post(7, false);  // matches the match that came with the element
         break;
       case STALE_RESUME:
-        if (staleHere)
+        if (staleHere || staleLB != LB_NONE)
           CkAbort("element %d: arrival on PE %d; expected none (the later request was to stay on PE %d)\n", thisIndex,
                   CkMyPe(), startPe);
         if (++arrivals != 1 || CkMyPe() != staleTo(2))
@@ -957,6 +1056,15 @@ public:
   // the runtime's removal of every array element of this PE, as an in-memory
   // checkpoint rollback makes it (flushLocalRecs): aborts with a transfer in flight
   void removeAll() { CkRemoveArrayElements(); }
+  // stale_resume -lb_*: every PE resumed the step once (no destination still waits for a dropped move)
+  void lbSteps()
+  {
+    const int epoch = LBManager::Object()->resumeEpoch();
+    if (epoch != 1)
+      CkAbort("PE %d resumed %d load balancing steps; expected 1 (a destination still waits for a dropped move)\n",
+              CkMyPe(), epoch);
+    contribute(CkCallback(CkReductionTarget(Main, done), mainProxy));
+  }
   // a library-style post for an element of this PE, then the element migrates
   void postFor(int idx, int tag)
   {
@@ -975,6 +1083,7 @@ class Main : public CBase_Main
   bool roundReleased = false, pollOut = false;
   bool releaseSent = false;  // stale_resume: holdRelease() sent (or, -early, made by the elements)
   bool secondSent = false;   // stale_resume -buffered: staleSecond() sent
+  int lbStage = 0;           // stale_resume -lb_*: the phase that the next quiescence ends
 
   void poll()
   {
@@ -1059,6 +1168,7 @@ public:
     earlyRelease = false;
     staleBuffered = false;
     staleHere = false;
+    staleLB = LB_NONE;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-bytes") && i + 1 < m->argc) bytes = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-near")) nearSender = true;
@@ -1068,6 +1178,8 @@ public:
       else if (!strcmp(m->argv[i], "-early")) earlyRelease = true;
       else if (!strcmp(m->argv[i], "-buffered")) staleBuffered = true;
       else if (!strcmp(m->argv[i], "-here")) staleHere = true;
+      else if (!strcmp(m->argv[i], "-lb_here")) staleLB = LB_HERE;
+      else if (!strcmp(m->argv[i], "-lb_user_here")) staleLB = LB_USER_HERE;
       else if (!strcmp(m->argv[i], "-start") && i + 1 < m->argc) {
         const char* s = m->argv[++i];
         for (int k = 0; k < 4; k++)
@@ -1078,24 +1190,29 @@ public:
     }
     delete m;
     if (mode < 0)
-      CkAbort("usage: zc_post_rules <mode> [-start pre|post|obj|inline] [-near] [-thr] [-mixed] [-stay] [-early] [-buffered] [-here] [-bytes N]\n");
+      CkAbort("usage: zc_post_rules <mode> [-start pre|post|obj|inline] [-near] [-thr] [-mixed] [-stay] [-early] [-buffered] [-here] [-lb_here] [-lb_user_here] [-bytes N]\n");
     if (thrSecond && mode != HELD_BACK) CkAbort("zc_post_rules: -thr goes with held_back only\n");
     if (mixed && mode != TWO_OPS) CkAbort("zc_post_rules: -mixed goes with two_ops only\n");
     if (startKind == INLINE && mode != HOLD_ME) CkAbort("zc_post_rules: -start inline goes with hold_me only\n");
-    if ((stayFirst || earlyRelease || staleBuffered || staleHere) && mode != STALE_RESUME)
-      CkAbort("zc_post_rules: -stay, -early, -buffered and -here go with stale_resume only\n");
-    if ((staleBuffered || staleHere) && (stayFirst || earlyRelease || (staleBuffered && staleHere)))
-      CkAbort("zc_post_rules: -buffered and -here go alone\n");
+    if ((stayFirst || earlyRelease || staleBuffered || staleHere || staleLB != LB_NONE) && mode != STALE_RESUME)
+      CkAbort("zc_post_rules: -stay, -early, -buffered, -here and -lb_* go with stale_resume only\n");
+    if ((int)stayFirst + (int)earlyRelease + (int)staleBuffered + (int)staleHere + (int)(staleLB != LB_NONE) > 1 &&
+        (staleBuffered || staleHere || staleLB != LB_NONE))
+      CkAbort("zc_post_rules: -buffered, -here and -lb_* go alone\n");
     const int P = CkNumPes();
     if (mode == STALE_RESUME && P < 3) CkAbort("mode stale_resume needs 3 or more PEs\n");
     releaseSent = earlyRelease;
     if ((migrates() || mode == WHOLE_ARRAY) && P < 2) CkAbort("mode %s needs 2 or more PEs\n", modeNames[mode]);
-    CkPrintf("zc_post_rules: %s (start %s%s%s%s%s%s%s%s), %d PEs, %d bytes\n", modeNames[mode], startNames[startKind],
+    CkPrintf("zc_post_rules: %s (start %s%s%s%s%s%s%s%s%s), %d PEs, %d bytes\n", modeNames[mode], startNames[startKind],
              nearSender ? ", near sender" : "", thrSecond ? ", [threaded] second entry" : "",
              mixed ? ", second source unregistered" : "", stayFirst ? ", ReadyMigrate(false) first" : "",
              earlyRelease ? ", release ahead of the first resume" : "",
              staleBuffered ? ", later request over a move left for the safe point" : "",
-             staleHere ? ", later request to stay" : "", P, bytes);
+             staleHere ? ", later request to stay" : "",
+             staleLB == LB_HERE        ? ", request to stay over a balancer's move"
+             : staleLB == LB_USER_HERE ? ", request to stay over a request that replaced a balancer's move"
+                                       : "",
+             P, bytes);
     senderProxy = CProxy_Sender::ckNew();
     posterProxy = CProxy_Poster::ckNew();
     probeProxy = CProxy_Probe::ckNew();
@@ -1109,7 +1226,7 @@ public:
     if (mode == SCOPED || mode == SCOPED_GROUP || mode == WAIT_WARN) n = 2;
     nElems = n;
     CkArrayOptions opts(n);
-    if (mode == SCOPED || mode == SCOPED_GROUP) opts.setMap(CProxy_PeZeroMap::ckNew());
+    if (mode == SCOPED || mode == SCOPED_GROUP || staleLB != LB_NONE) opts.setMap(CProxy_PeZeroMap::ckNew());
     if (mode == WHOLE_ARRAY) {
       partnerProxy = CProxy_Partner::ckNew(n);
       opts.bindTo(partnerProxy);
@@ -1147,6 +1264,7 @@ public:
     else if (mode == CHARE_DESTROY || mode == CHARE_DELETE_THIS) CProxy_Victim::ckNew(0);
     else recvProxy.start();
     if (pollsPending()) poll();
+    if (staleLB != LB_NONE) CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
   }
 
   // every element: its migration deferred (n == nElems), or not yet
@@ -1327,6 +1445,10 @@ public:
       recvProxy.post(7);
       return;
     }
+    if (staleLB != LB_NONE) {
+      lbQuiet();
+      return;
+    }
     // every resume message posted so far has run
     if (nDone == nElems || (staleHere && releaseSent))
       recvProxy.staleCheck();  // every element arrived (-here: released and stayed); nothing moved it since
@@ -1339,6 +1461,29 @@ public:
     } else {
       recvProxy.go();  // -stay: the resume left each move for its safe point
     }
+  }
+
+  // stale_resume -lb_*: the phases, each ended by quiescence
+  void lbQuiet()
+  {
+    switch (lbStage++) {
+      case 0:  // every move the balancer ordered waits; PE 0 has resumed the step
+        recvProxy.lbStay();
+        break;
+      case 1:  // every stay's resume message has run
+        recvProxy.lbRelease();
+        break;
+      default:  // every resume message has run
+        recvProxy.lbCheck();
+        return;
+    }
+    CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+  }
+  void lbChecked(int stayers)
+  {
+    if (stayers == 0) CkAbort("zc_post_rules: no balancer's move waited (give a CentralLB balancer)\n");
+    CkPrintf("zc_post_rules: %d elements stayed over their balancer's move\n", stayers);
+    probeProxy.lbSteps();
   }
 
   void chkptDone()

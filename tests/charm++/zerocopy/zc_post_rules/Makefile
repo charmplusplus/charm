@@ -13,6 +13,8 @@ zc_post_rules: zc_post_rules.C zc_post_rules.decl.h zc_post_rules.def.h
 # Windows CI sets RUN_PROCS= (no multi-process runs there).
 RUN_PROCS = TESTRUN_PROCS=2
 STEP = +balancer RotateLB
+# stale_resume -lb_*: a stay drops a balancer's move, which TreeLB (RotateLB) refuses
+STAY_LB = +balancer GreedyCentralLB
 
 # $(1): a mode that must exit nonzero and print $(2); $(3): more arguments.
 # One process: an abort in one process of an lcrun job may leave the other running.
@@ -74,6 +76,8 @@ test: all
 	$(call run, ./zc_post_rules +p4 stale_resume -early )
 	$(call run, ./zc_post_rules +p4 stale_resume -buffered )
 	$(call run, ./zc_post_rules +p4 stale_resume -here )
+	$(call run, ./zc_post_rules +p4 stale_resume -lb_here $(STAY_LB) )
+	$(call run, ./zc_post_rules +p4 stale_resume -lb_user_here $(STAY_LB) )
 	-rm -rf zc_post_rules.ckpt
 	$(call run, ./zc_post_rules +p2 ckpt )
 	-sync
