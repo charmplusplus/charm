@@ -2,7 +2,8 @@
 
 Written 2026-12-10 with the post API rules (Kale's decisions Z1, Z4, Z5, Z13,
 Z14 and Q53 in the post API review), revised 2026-12-11 for decisions Q55 to
-Q58, Q72 and Q74, and 2026-12-13 for Q78 (point to point only). Files: `src/ck-core/ckrdma.C` (the PE-level match and post,
+Q58, Q72 and Q74, 2026-12-13 for Q78 (point to point only), and 2026-12-14 for
+Z7 (registration modes of a posted buffer are hints). Files: `src/ck-core/ckrdma.C` (the PE-level match and post,
 and the section "Zerocopy Post API: rules" at its end), `src/ck-core/init.h`
 (the tables), `src/xlat-i/xi-Entry.C` (the calls the generated post entry code
 makes), the hooks in `cklocation.C` (`emigrate`, `pupElementsFor`,
@@ -99,6 +100,19 @@ generated code unpacks it from the message again for that delivery (for an SDAG
 2 GiB or more are not supported"). CkDyn posts, host and device, require equal
 sizes (`zcCheckPostLen`, ckdyn.C); device ones also pass through
 `CkPostCheckSize`, so a device slot of 2 GiB or more aborts.
+
+The registration modes of a posted buffer (`CkNcpyBufferPost::regMode` and
+`deregMode`) are hints (decision Z7). `postTransferOp` builds the destination
+`CkNcpyBuffer` with them, and its constructor (`CmiNcpyBuffer::registerMem`)
+registers the buffer for `CK_BUFFER_REG` and `CK_BUFFER_PREREG` alike:
+reconverse's `CmiSetRdmaBufferInfo` ignores the mode. For `CK_BUFFER_UNREG`,
+`performEmApiRget` registers it before an RDMA get, and a memcpy or CMA
+transfer does not register it. The registration is released after the
+transfer whatever the `deregMode`: by `deregisterDestBuffer` in
+`CkRdmaEMAckHandler` for an RDMA get (mode `P2P_RECV`), and by
+`deregisterBuffer` in `performEmApiMemcpy` and `performEmApiCmaTransfer` when
+the handle is registered. The handle is local to `postTransferOp`, so a kept
+registration could not be reached by the program.
 
 A memcpy transfer is done inside the call, and the call that completes the last
 operation retypes the message `CMK_REG_NO_ZC_MSG`, frees the `NcpyEmInfo` and

@@ -6051,6 +6051,10 @@ This mode is specified when the user doesn't want the RTS to de-register the buf
 completion of the zero copy operation. It is beneficial when the user wants to reuse the same buffer
 (and reuse the ``CkNcpyBuffer`` object) by avoiding the cost of de-registration and registration.
 
+For a buffer posted with the `Zero Copy Entry Method Post API <#zero-copy-entry-method-post-api>`__,
+these modes are hints: ``CK_BUFFER_PREREG`` is treated as ``CK_BUFFER_REG``, and the de-registration mode is
+ignored.
+
 
 Important Methods
 '''''''''''''''''
@@ -6416,16 +6420,18 @@ the ``CkPostBuffer`` call for receiving those buffers can be executed before, af
 However, it is important to note that it is required that both the ``CkMatchBuffer`` and ``CkPostBuffer`` calls are made
 on the same PE.
 
-The post entry method also allows the receiver to specify the memory registration mode and the memory
-de-registration mode. This is done by indexing the ncpyPost array and assigning the ``regMode`` and ``deregMode``
-parameters present inside each array element of the ``CkNcpyBufferPost`` array. When the network memory
-registration mode is unassigned by the user, the default ``CK_BUFFER_REG`` regMode is used. Similarly, when
-the de-registration mode is unassigned by the user, the default ``CK_BUFFER_DEREG`` deregMode is used.
-It is important to ensure that the ``CkMatchBuffer`` call is made after setting the ``regMode`` and/or ``deregMode``
-parameters. A posted buffer is registered for each message it receives, in a handle that the runtime
-system keeps to itself, and the RTS releases that registration once the message has arrived, whatever the
-``deregMode``: no handle exists through which a registration kept with ``CK_BUFFER_NODEREG`` could
-be reused or released.
+The post entry method can also set a registration mode and a de-registration mode for each buffer, in the
+``regMode`` and ``deregMode`` fields of the elements of the ``CkNcpyBufferPost`` array, before its
+``CkMatchBuffer`` call for that buffer (or, when it sets the buffer pointer itself, before it returns). The
+defaults are ``CK_BUFFER_REG`` and ``CK_BUFFER_DEREG``. For a posted buffer, whether passed with
+``CkPostBuffer`` or set in the post entry method, these modes are hints and the runtime system decides:
+
+- ``CK_BUFFER_PREREG`` is treated as ``CK_BUFFER_REG``. With either, the posted buffer is registered when its
+  transfer starts. With ``CK_BUFFER_UNREG`` it is registered only when the transfer is an RDMA get, not for a
+  copy within a process.
+- ``deregMode`` is ignored, ``CK_BUFFER_NODEREG`` included. The registration covers one message, in a handle that
+  the runtime system keeps to itself, and the runtime system releases it once the message has arrived. No
+  handle exists through which a registration could be kept, reused or released by the program.
 
 For the entry method ``foo`` specified with a nocopypost specifier, the resulting post entry method defined
 in the .C file will be:
@@ -6557,13 +6563,11 @@ In the .C file, we define a post entry method and a regular entry method:
   // post entry method
   void foo(int *arr1, int size1, char *arr2, int size2, CkNcpyBufferPost *ncpyPost) {
 
-    ncpyPost[0].regMode = CK_BUFFER_UNREG;
-    ncpyPost[0].deregMode = CK_BUFFER_DEREG;
+    ncpyPost[0].regMode = CK_BUFFER_UNREG; // a hint: register myBuffer1 only for an RDMA get
     myTag1 = CkNewPostTag();
     CkMatchBuffer(ncpyPost, 0, myTag1);
 
-    ncpyPost[1].regMode = CK_BUFFER_PREREG; // myBuffer2 is allocated using CkRdmaAlloc
-    ncpyPost[1].deregMode = CK_BUFFER_NODEREG;
+    // ncpyPost[1] keeps the default modes
     myTag2 = CkNewPostTag();
     CkMatchBuffer(ncpyPost, 1, myTag2);
   }
