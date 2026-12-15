@@ -111,6 +111,28 @@
 //               CkPostBuffer(buf, 64, 3): the object must be the current object
 //               again after the resume (the thread listeners put it back). A
 //               message from Sender then fills that buffer.
+// stale_resume: a later migration request replaces one whose resume message is
+//               queued (#4463). No post message is used: each element raises
+//               migration holds on its record itself
+//               (CkLocRec::noteMigrationHold), as a post transfer does. In
+//               start() it raises a hold, calls ckMigrate(p1) (deferred; the
+//               direct form of migrateMe, so the deferral happens inside the
+//               call) and releases the hold, which posts the resume message R1
+//               for p1; then it raises a hold again and calls ckMigrate(p2),
+//               deferred too (p1 = first PE + 1, p2 = first PE + 2; 3 or more
+//               PEs).
+//               Main waits for quiescence, which R1 must have run before (it is
+//               counted), and sends holdRelease(), whose release posts the
+//               resume for p2. The element must arrive on p2, and arrive once
+//               (ckJustMigrated runs once). Without the rule, R1 defers p1 again
+//               over p2 and the element arrives on p1. -stay: the element calls
+//               ReadyMigrate(false) first, so the resume leaves the move for its
+//               next safe point; after quiescence Main sends go(), where it
+//               calls ReadyMigrate(true), and it must then arrive on p2. -early:
+//               the release comes first: at the top of start() the element
+//               pushes a Converse message to its PE's queue, ahead of R1, whose
+//               handler calls its holdRelease(); that posts the resume for p2
+//               behind R1, so R1 runs while the later resume is queued too.
 
 // Covers: CkPostBufferInternal, CkMatchBuffer, postCallerObject, CkPostCurrentObject, postMessageWaits,
 //   postTransferStarts, releaseHold, messageEnds, CkRdmaPostHeldBack, CkRdmaPostDelivered, CkPostPackElement,
@@ -138,7 +160,9 @@
 //   aborts, also for the second operation of a message (Q83); huge_*: a source of 2 GiB or more aborts; larger_late: a larger late posted buffer
 //   receives the source's bytes and nothing more, and the regular entry method the sender's length;
 //   larger_wrap: a posted size of 4 GiB or more is clamped, not narrowed; hold_me -start inline: an inline post's transfer holds the migration;
-//   threaded: the current object is restored after a [threaded] suspend
+//   threaded: the current object is restored after a [threaded] suspend; stale_resume: a later migration
+//   request replaces one whose resume message is queued, and the element arrives once, on the later
+//   request's PE (#4463)
 // From: PR #4467; issues #4304, #4382 (point-to-point case), #4398 (first follow-up); larger_*,
 //   smaller_*, -start inline: the one-transfer-path change (inline posts through postTransferOp)
 
@@ -164,6 +188,8 @@ bool nearSender;
 int bytes;
 bool thrSecond;
 bool mixed;
+bool stayFirst;
+bool earlyRelease;
 
 // The thread that runs this PE's scheduler, recorded at startup (held_back -thr).
 CkpvDeclare(CthThread, schedulerThread);
@@ -173,16 +199,29 @@ void recordSchedulerThread()
   CkpvAccess(schedulerThread) = CthSelf();
 }
 
+// stale_resume -early: a Converse message that releases an element's hold
+struct EarlyReleaseMsg {
+  char header[CmiMsgHeaderSizeBytes];
+  int idx;
+};
+CkpvDeclare(int, earlyReleaseIdx);
+static void earlyReleaseHandler(void* msg);
+void registerEarlyRelease()
+{
+  CkpvInitialize(int, earlyReleaseIdx);
+  CkpvAccess(earlyReleaseIdx) = CmiRegisterHandler(earlyReleaseHandler);
+}
+
 enum Mode { HOLD_ME, HOLD_LB, HELD_BACK, STAY, TWO_OPS, PAIR_PENDING, CARRY, WHOLE_ARRAY, SCOPED, SCOPED_GROUP,
             WAIT_WARN, PARTIAL, HOLD_WARN, CKPT, CKPT_QD, DESTROY, CHARE_DESTROY, CHARE_DELETE_THIS, ABOUT_TO_MIGRATE,
             ROLLBACK_REMOVE, WHOLE_ARRAY_STARTED, ORDER, NOOBJ, THREADED, LARGER_INLINE, LARGER_LATE,
-            SMALLER_INLINE, SMALLER_LATE, SMALLER_SECOND, HUGE_INLINE, HUGE_LATE, LARGER_WRAP };
+            SMALLER_INLINE, SMALLER_LATE, SMALLER_SECOND, HUGE_INLINE, HUGE_LATE, LARGER_WRAP, STALE_RESUME };
 static const char* modeNames[] = {"hold_me",      "hold_lb",     "held_back",    "stay",      "two_ops",
                                   "pair_pending", "carry",       "whole_array",  "scoped",    "scoped_group",
                                   "wait_warn",    "partial",     "hold_warn",    "ckpt",        "ckpt_qd",      "destroy",   "chare_destroy",
                                   "chare_delete_this", "about_to_migrate", "rollback_remove", "whole_array_started", "order", "noobj",
                                   "threaded", "larger_inline", "larger_late", "smaller_inline", "smaller_late",
-                                  "smaller_second", "huge_inline", "huge_late", "larger_wrap"};
+                                  "smaller_second", "huge_inline", "huge_late", "larger_wrap", "stale_resume"};
 static const int nModes = sizeof(modeNames) / sizeof(modeNames[0]);
 enum Start { PRE, POST, OBJ, INLINE };
 static const char* startNames[] = {"pre", "post", "obj", "inline"};
@@ -218,7 +257,7 @@ static bool migrates()
 {
   switch (mode) {
     case HOLD_ME: case HOLD_LB: case HELD_BACK: case STAY: case TWO_OPS: case PAIR_PENDING: case CARRY:
-    case PARTIAL: case HOLD_WARN: case ABOUT_TO_MIGRATE:
+    case PARTIAL: case HOLD_WARN: case ABOUT_TO_MIGRATE: case STALE_RESUME:
       return true;
     default:
       return false;
@@ -485,6 +524,7 @@ class Recv : public CBase_Recv
   char* leaked = nullptr;  // whole_array_started: never freed, as a get may land after the abort begins
   int gotPe = -1, startPe = -1, postRuns = 0, received = 0;
   int round = 0;             // hold_lb: the round of AtSync steps, and its tag
+  int arrivals = 0;          // stale_resume: ckJustMigrated runs
   bool resumedHere = false;  // hold_lb: this round's step resumed without migrating it
   int roundTag() const { return round == 0 ? 7 : 100 + round; }
 
@@ -528,6 +568,7 @@ public:
     p | postRuns;
     p | received;
     p | round;
+    p | arrivals;
   }
 
   // a fresh buffer for tag, which another object posts for this element
@@ -552,6 +593,9 @@ public:
         break;
       case ORDER:
         orderRound(0);
+        break;
+      case STALE_RESUME:
+        staleRequests();
         break;
       default:  // the element asks for its message
         if (startKind == PRE && (mode == HOLD_ME || mode == HOLD_LB || mode == HOLD_WARN)) post(7, false);
@@ -696,9 +740,49 @@ public:
     gotPe = CkMyPe();
   }
 
+  // stale_resume: p1 then p2, the first with its resume message queued
+  int staleTo(int k) const { return (startPe + k) % CkNumPes(); }
+  void staleRequests()
+  {
+    CkLocRec* rec = getCkLocRec();
+    if (earlyRelease) {  // queued on this PE ahead of the resume message for p1
+      EarlyReleaseMsg* m = (EarlyReleaseMsg*)CmiAlloc(sizeof(EarlyReleaseMsg));
+      m->idx = thisIndex;
+      CmiSetHandler(m, CkpvAccess(earlyReleaseIdx));
+      CmiPushPE(CmiMyRank(), m);
+    }
+    if (stayFirst) ReadyMigrate(false);
+    rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);
+    ckMigrate(staleTo(1));        // deferred
+    rec->noteMigrationRelease();  // posts the resume message for p1
+    rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);
+    ckMigrate(staleTo(2));        // deferred; replaces the request for p1
+    if (rec->pendingMigrateTo != staleTo(2))
+      CkAbort("element %d: migration to PE %d not deferred\n", thisIndex, staleTo(2));
+    if (!earlyRelease) contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
+  }
+  void holdRelease()
+  {
+    if (CkMyPe() != startPe) CkAbort("element %d: left PE %d with a hold raised\n", thisIndex, startPe);
+    getCkLocRec()->noteMigrationRelease();  // posts the resume message for p2
+    if (stayFirst) contribute(CkCallback(CkReductionTarget(Main, ready), mainProxy));
+  }
+  void staleCheck()
+  {
+    if (CkMyPe() != staleTo(2) || arrivals != 1)
+      CkAbort("element %d: on PE %d after %d arrivals; expected PE %d after 1\n", thisIndex, CkMyPe(), arrivals,
+              staleTo(2));
+    contribute(CkCallback(CkReductionTarget(Main, done), mainProxy));
+  }
+
   // the transfer is in flight (or the match waits): migrate
   void go()
   {
+    if (mode == STALE_RESUME) {  // -stay: the move left for the safe point departs after this entry method
+      if (CkMyPe() != startPe) CkAbort("element %d: migrated before ReadyMigrate(true)\n", thisIndex);
+      ReadyMigrate(true);
+      return;
+    }
     if (mode == HOLD_LB) {
       if (_lb_args.metaLbOn()) setObjTime(round % 10 == 0 ? CkMyPe() : 32.0);  // as region_holds
       AtSync();
@@ -777,6 +861,12 @@ public:
         if (CkMyPe() == startPe) CkAbort("element %d: arrived on the PE it left\n", thisIndex);
         post(7, false);  // matches the match that came with the element
         break;
+      case STALE_RESUME:
+        if (++arrivals != 1 || CkMyPe() != staleTo(2))
+          CkAbort("element %d: arrival %d on PE %d; expected one arrival, on PE %d (the later request)\n", thisIndex,
+                  arrivals, CkMyPe(), staleTo(2));
+        mainProxy.elemDone();
+        break;
       default:
         break;
     }
@@ -789,6 +879,15 @@ public:
     contribute(CkCallback(CkReductionTarget(Main, done), mainProxy));
   }
 };
+
+static void earlyReleaseHandler(void* msg)
+{
+  const int idx = ((EarlyReleaseMsg*)msg)->idx;
+  CmiFree(msg);
+  Recv* e = recvProxy[idx].ckLocal();
+  if (e == nullptr) CkAbort("element %d: left PE %d before its early release\n", idx, CkMyPe());
+  e->holdRelease();
+}
 
 class Probe : public CBase_Probe
 {
@@ -828,6 +927,7 @@ class Main : public CBase_Main
   bool finalCount = false;
   int rounds = 1, notMoved = 0, roundsDone = 0;  // hold_lb under MetaLB
   bool roundReleased = false, pollOut = false;
+  bool releaseSent = false;  // stale_resume: holdRelease() sent (or, -early, made by the elements)
 
   void poll()
   {
@@ -891,6 +991,8 @@ class Main : public CBase_Main
         break;
       case LARGER_LATE: case LARGER_WRAP:  // a group branch's transfer: no record to hold
         break;
+      case STALE_RESUME:  // holds raised by the elements, not by post transfers
+        break;
       default:
         CkAbort("zc_post_rules: no counts for mode %s\n", modeNames[mode]);
     }
@@ -906,11 +1008,15 @@ public:
     nearSender = false;
     thrSecond = false;
     mixed = false;
+    stayFirst = false;
+    earlyRelease = false;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-bytes") && i + 1 < m->argc) bytes = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-near")) nearSender = true;
       else if (!strcmp(m->argv[i], "-thr")) thrSecond = true;
       else if (!strcmp(m->argv[i], "-mixed")) mixed = true;
+      else if (!strcmp(m->argv[i], "-stay")) stayFirst = true;
+      else if (!strcmp(m->argv[i], "-early")) earlyRelease = true;
       else if (!strcmp(m->argv[i], "-start") && i + 1 < m->argc) {
         const char* s = m->argv[++i];
         for (int k = 0; k < 4; k++)
@@ -920,15 +1026,20 @@ public:
         if (!strcmp(m->argv[i], modeNames[k])) mode = k;
     }
     delete m;
-    if (mode < 0) CkAbort("usage: zc_post_rules <mode> [-start pre|post|obj|inline] [-near] [-thr] [-mixed] [-bytes N]\n");
+    if (mode < 0)
+      CkAbort("usage: zc_post_rules <mode> [-start pre|post|obj|inline] [-near] [-thr] [-mixed] [-stay] [-early] [-bytes N]\n");
     if (thrSecond && mode != HELD_BACK) CkAbort("zc_post_rules: -thr goes with held_back only\n");
     if (mixed && mode != TWO_OPS) CkAbort("zc_post_rules: -mixed goes with two_ops only\n");
     if (startKind == INLINE && mode != HOLD_ME) CkAbort("zc_post_rules: -start inline goes with hold_me only\n");
+    if ((stayFirst || earlyRelease) && mode != STALE_RESUME) CkAbort("zc_post_rules: -stay and -early go with stale_resume only\n");
     const int P = CkNumPes();
+    if (mode == STALE_RESUME && P < 3) CkAbort("mode stale_resume needs 3 or more PEs\n");
+    releaseSent = earlyRelease;
     if ((migrates() || mode == WHOLE_ARRAY) && P < 2) CkAbort("mode %s needs 2 or more PEs\n", modeNames[mode]);
-    CkPrintf("zc_post_rules: %s (start %s%s%s%s), %d PEs, %d bytes\n", modeNames[mode], startNames[startKind],
+    CkPrintf("zc_post_rules: %s (start %s%s%s%s%s%s), %d PEs, %d bytes\n", modeNames[mode], startNames[startKind],
              nearSender ? ", near sender" : "", thrSecond ? ", [threaded] second entry" : "",
-             mixed ? ", second source unregistered" : "", P, bytes);
+             mixed ? ", second source unregistered" : "", stayFirst ? ", ReadyMigrate(false) first" : "",
+             earlyRelease ? ", release ahead of the first resume" : "", P, bytes);
     senderProxy = CProxy_Sender::ckNew();
     posterProxy = CProxy_Poster::ckNew();
     probeProxy = CProxy_Probe::ckNew();
@@ -1099,6 +1210,9 @@ public:
       case WAIT_WARN:
         senderProxy[senderPe(0)].send(0, 9, fillOf(0));
         break;
+      case STALE_RESUME:  // every element's requests (or, -stay, its release) made: wait for quiescence
+        CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+        break;
       default:
         CkAbort("ready in mode %s\n", modeNames[mode]);
     }
@@ -1151,7 +1265,21 @@ public:
     probeProxy.park(false);
   }
 
-  void quiet() { recvProxy.post(7); }
+  void quiet()
+  {
+    if (mode != STALE_RESUME) {
+      recvProxy.post(7);
+      return;
+    }
+    // every resume message posted so far has run
+    if (nDone == nElems) recvProxy.staleCheck();  // every element arrived; nothing moved it since
+    else if (!releaseSent) {
+      releaseSent = true;
+      recvProxy.holdRelease();
+    } else {
+      recvProxy.go();  // -stay: the resume left each move for its safe point
+    }
+  }
 
   void chkptDone()
   {
@@ -1198,7 +1326,9 @@ public:
   void done() { finish(); }
   void elemDone()
   {
-    if (++nDone == nElems) finish();
+    if (++nDone != nElems) return;
+    if (mode == STALE_RESUME) CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+    else finish();
   }
 
   void finish()

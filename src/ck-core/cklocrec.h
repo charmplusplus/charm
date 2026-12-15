@@ -83,6 +83,9 @@ public:
   unsigned char holdKinds = 0;  // CkMigrationHoldKind bits raised since migrationHolds last rose from 0
   int pendingMigrateTo = -1;
   bool resumePosted = false;  // the resume message is on its way (noteMigrationRelease)
+  // The number of the last resume message posted; a message of another number,
+  // or one that arrives with resumePosted cleared, is stale (deferMigration).
+  unsigned int resumeSeq = 0;
   // An arrival the balancer has not been told of yet: an owner of regions and
   // counters whose origins have not all acknowledged their access updates
   // (CkPersistentArrived), and the move ledger's source and step to ack then.

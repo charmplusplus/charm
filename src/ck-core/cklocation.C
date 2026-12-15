@@ -2908,6 +2908,7 @@ struct MigrateResumeMsg
   CkGroupID mgrGid;
   CmiUInt8 id;
   CmiUInt8 life;  // the record's life at the post: a record of another life is not its
+  unsigned int seq;  // the record's resumeSeq at the post
   int toPe;
 };
 int _migrateResumeHandlerIdx;
@@ -2922,7 +2923,12 @@ extern "C" void _migrateResumeHandler(void* arg)
   // An element that migrated or died since the message was posted makes it
   // moot, as does a record of a later life with the same id (a destroy and
   // re-insertion while the message was queued).
-  if (rec != NULL && rec->getLife() == m->life)
+  if (rec != NULL && rec->getLife() != m->life) rec = NULL;
+  // So does a migration request deferred since the post (deferMigration): it
+  // replaces the one this message resumes and is resumed by its own message.
+  // Zero-copy post messages stay kept back, as that request is pending.
+  if (rec != NULL && (!rec->resumePosted || m->seq != rec->resumeSeq)) rec = NULL;
+  if (rec != NULL)
   {
     // Cleared first: the call deletes the record if the element migrates, and
     // sets pendingMigrateTo again if the migration waits again.
@@ -2950,6 +2956,9 @@ void CkLocRec::deferMigration(int toPe)
     holdWaitBegins(this);
   }
   pendingMigrateTo = toPe;
+  // a later request while a resume message is queued replaces the request it
+  // resumes: that message is stale (_migrateResumeHandler)
+  resumePosted = false;
 }
 
 void CkLocRec::noteMigrationHold(CkMigrationHoldKind kind)
@@ -2980,6 +2989,7 @@ void CkLocRec::noteMigrationRelease()
     m->mgrGid = myLocMgr->ckGetGroupID();
     m->id = getID();
     m->life = getLife();
+    m->seq = ++resumeSeq;
     m->toPe = toPe;
     CmiSetHandler(m, _migrateResumeHandlerIdx);
     QdCreate(1);

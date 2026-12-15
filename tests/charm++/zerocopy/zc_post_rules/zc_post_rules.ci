@@ -16,8 +16,11 @@ mainmodule zc_post_rules
   readonly int bytes;
   readonly bool thrSecond;
   readonly bool mixed;
+  readonly bool stayFirst;
+  readonly bool earlyRelease;
 
   initproc void recordSchedulerThread();
+  initproc void registerEarlyRelease();
 
   // migratable: Main is restored at a restart, which delivers chkptDone to it
   mainchare [migratable] Main
@@ -136,5 +139,8 @@ mainmodule zc_post_rules
     entry void orderRound(int phase);
     entry void probe();
     entry void check();
+    // stale_resume
+    entry void holdRelease();
+    entry void staleCheck();
   };
 }
