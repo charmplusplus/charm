@@ -41,10 +41,9 @@ env:
   # listed here is by definition unsupported-on-reconverse until added (the
   # parity matrix mirrors this list). within_node_bcast and the zerocopy
   # dirs entered with the reconverse bump to 58921e9 (reconverse #217, #222):
-  # they are the tests that caught both bugs. zerocopy/zc_post_modify_size
-  # stays out until reconverse #223 (2-process data mismatch) is fixed, and
-  # zerocopy/large_p2p (a 2 GiB transfer, kept out of zerocopy/Makefile's own
-  # test target as well) does not fit a hosted runner. amr_1d_simple,
+  # they are the tests that caught both bugs. zerocopy/large_p2p (a 2 GiB
+  # transfer, kept out of zerocopy/Makefile's own test target as well) does
+  # not fit a hosted runner. amr_1d_simple,
   # dynamic_insertion and dynamic_insertion_deletion entered 2026-10-18: a
   # deleted index re-created on another PE (amr_1d_simple at 4 PEs) caught the
   # retired-id defect of the 64-bit id redesign that the tier had missed.

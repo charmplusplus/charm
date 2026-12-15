@@ -9,6 +9,7 @@
 #include "ckcallback.h"
 #include "conv-rdma.h"
 #include <atomic>
+#include <climits>
 #include <type_traits>
 #include <vector>
 
@@ -51,7 +52,7 @@ struct CkNcpyBufferPost;
 // the entry method
 struct NcpyEmInfo{
   int numOps; // number of zerocopy operations i.e number of buffers sent using CkSendBuffer
-  int counter; // used for tracking the number of completed RDMA operations
+  std::atomic<int> counter; // completed operations; several threads may complete them
   int pe;
   ncpyEmApiMode mode; // used to distinguish between p2p and bcast
   void *msg; // pointer to the Charm++ message which will be enqueued after completion of all Rgets
@@ -551,6 +552,10 @@ struct CkThreadedPostScope {
 #endif
 
 void CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize);
+// Aborts unless the buffer posted for operation op of the post message env
+// fits the source: of the same size, or for a late post (CkPostBuffer) at least
+// as large; aborts for a source of 2 GiB or more. tag is printed for a late post.
+void CkPostCheckSize(envelope *env, int op, bool device, bool late, int tag, size_t posted, size_t source);
 
 void initPostStruct(CkNcpyBufferPost *ncpyPost, int index);
 
@@ -571,19 +576,23 @@ namespace sizeofutils {
   }
 }
 
+// the bytes of size elements of T (size bytes for void); CkPostBufferInternal
+// and CkPostNodeBufferInternal clamp them to INT_MAX
+template <typename T>
+static inline size_t CkPostedBytes(T *buffer, size_t size) {
+  return (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
+}
+
 template <typename T>
 void CkPostBuffer(T *buffer, size_t size, int tag) {
-  int destSize = (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
-  void *destBuffer = (void *)buffer;
-  CkPostBufferInternal(destBuffer, destSize, tag);
+  CkPostBufferInternal((void *)buffer, CkPostedBytes(buffer, size), tag);
 }
 
 // The same for the messages of obj, for a library that posts for its own
 // object from a call another object makes (CkIO's ReadAssembler).
 template <typename T>
 void CkPostBuffer(T *buffer, size_t size, int tag, Chare *obj) {
-  int destSize = (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
-  CkPostBufferInternal((void *)buffer, destSize, tag, obj);
+  CkPostBufferInternal((void *)buffer, CkPostedBytes(buffer, size), tag, obj);
 }
 
 class CkLocRec;
@@ -650,9 +659,7 @@ int CkPostTestParked();
 
 template <typename T>
 void CkPostNodeBuffer(T *buffer, size_t size, int tag) {
-  int destSize = (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
-  void *destBuffer = (void *)buffer;
-  CkPostNodeBufferInternal(destBuffer, destSize, tag);
+  CkPostNodeBufferInternal((void *)buffer, CkPostedBytes(buffer, size), tag);
 }
 
 #endif

@@ -62,6 +62,62 @@ without load balancing.
 `ReadAssembler` uses it, since its posts are made inside `Ck::IO::read`, called
 by another object.
 
+## One transfer path
+
+Every operation of a post message is transferred by `postTransferOp`
+(ckrdma.C). A late post (`CkMatchBuffer` in the post entry method,
+`CkPostBuffer` before or after) calls `CkPerformRget` at the match or the post
+that finds the other half; it reads the message's descriptors up to that
+operation's and calls `postTransferOp` for it. An inline post, where the post
+entry method sets every buffer pointer itself, reaches
+`CkRdmaIssueRgets(env, ptrs, sizes, post)` from the generated code, which calls
+`postTransferStarts` once and then reads the message once, calling
+`postTransferOp` for each operation in order (`PostWalk` reads the header and
+the transfer mode once per walk). After the transfer `postTransferOp` rewrites
+only the operation's own descriptor, and in it only `ptr`, which the regular
+entry method reads.
+
+The size rules (charm#3989) are checked by `CkPostCheckSize`, for
+host posts in `postTransferOp` and for device (`nocopydevice`) posts in
+`CkRdmaDeviceIssueRgets` (ckrdmadevice.C); every violation is a `CkAbort` in
+every build. In the inline host form and the device form, the posted size is
+computed from the length parameter, the same expression the sender used, so
+it differs from the source's only if the post entry method wrote the length
+parameter: these forms set only the pointer, and a posted size that differs
+aborts with a message that names that rule, the entry method, the operation
+index and both sizes. A late post (`CkPostBuffer`, `CkPostNodeBuffer`) states
+its size explicitly and must be at least the source's: a smaller one aborts
+(the message also names the tag), and a larger one receives the source's
+bytes: the destination buffer is built with the source's size, so the memcpy,
+the RDMA get and the registration of the posted buffer cover only those bytes,
+and the rest of the posted buffer is left untouched. On the device path the
+copies (`hapiMemcpyAsync`), the RDMA get's buffer and `DeviceRdmaOp::size` use
+the source's size. The regular entry method gets the sender's length: the
+generated code unpacks it from the message again for that delivery (for an SDAG
+`when`, into a new closure). Posted sizes pass through
+`int`, so a source larger than `INT_MAX` aborts before the comparison ("posts of
+2 GiB or more are not supported"). CkDyn posts, host and device, require equal
+sizes (`zcCheckPostLen`, ckdyn.C); device ones also pass through
+`CkPostCheckSize`, so a device slot of 2 GiB or more aborts.
+
+A memcpy transfer is done inside the call, and the call that completes the last
+operation retypes the message `CMK_REG_NO_ZC_MSG`, frees the `NcpyEmInfo` and
+enqueues the regular entry method (`enqueuePostCompletion`). An RDMA get is
+issued in the call, and `CkRdmaEMAckHandler` completes the message after the
+last get. The count of completed operations (`NcpyEmInfo::counter`) is a
+`std::atomic<int>`, updated with `fetch_add` (acquire-release) at both places:
+two completions of one message can run on different PEs at once, even with one
+LCI device and default flags. A get from a registered source completes inside
+the progress call of the PE that polls the device, and a get from a
+`CK_BUFFER_UNREG` source completes as an `EM_ACK` message that `_ncpyAckHandler` handles on the
+destination PE, outside the device's progress lock. `+lci_ndevices` above 1
+and the PEs of a node-level post add more such cases. (`+backend_poll_thread
+k` starts no thread: it selects which PE ranks call progress.) The
+completion whose increment returns `numOps` completes the message; the others
+read nothing of the `NcpyEmInfo` after their increment. Until then the message
+stays `CMK_ZC_P2P_RECV_MSG`; whether the runtime frees a message after its post
+entry method is decided before that entry method runs.
+
 ## Tracking a message: `PostMsg`
 
 Per PE, `PostPe::msgs` maps a point-to-point message's envelope to a

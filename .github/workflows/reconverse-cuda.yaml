@@ -42,10 +42,11 @@ on:
       - 'src/ck-ldb/**'
       - 'src/ck-core/cklocation.*'
       - 'tests/charm*/load_balancing/**'
-      # ckrdma.C routes device (D2D) completions, and xi-Parameter.C emits the
-      # sender-side device call, so both can break the device path on their own.
+      # ckrdma.C routes device (D2D) completions, and charmxi emits the device
+      # calls on both sides (xi-Parameter.C, xi-Entry.C), so both can break the
+      # device path on their own.
       - 'src/ck-core/ckrdma.*'
-      - 'src/xlat-i/xi-Parameter.C'
+      - 'src/xlat-i/**'
       # Device channels (CkChannel), and core files with code that only a CUDA
       # or HIP build compiles: the channels' migration hooks and the device
       # migration payload with its entries (cklocation.*, cklocrec.h), the
@@ -101,10 +102,11 @@ on:
       - 'src/ck-ldb/**'
       - 'src/ck-core/cklocation.*'
       - 'tests/charm*/load_balancing/**'
-      # ckrdma.C routes device (D2D) completions, and xi-Parameter.C emits the
-      # sender-side device call, so both can break the device path on their own.
+      # ckrdma.C routes device (D2D) completions, and charmxi emits the device
+      # calls on both sides (xi-Parameter.C, xi-Entry.C), so both can break the
+      # device path on their own.
       - 'src/ck-core/ckrdma.*'
-      - 'src/xlat-i/xi-Parameter.C'
+      - 'src/xlat-i/**'
       # Device channels (CkChannel), and core files with code that only a CUDA
       # or HIP build compiles: the channels' migration hooks and the device
       # migration payload with its entries (cklocation.*, cklocrec.h), the

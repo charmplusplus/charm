@@ -6481,11 +6481,18 @@ As seen in the above example, the ``CkPostBuffer`` call has the following signat
 
 It takes three parameters, the destination buffer pointer, the size of the destination buffer and a tag.
 The first parameter is the destination buffer pointer where the user wants the source data. The second parameter
-is the size of the destination buffer. This size must be smaller than or equal to the size of the source buffer; a larger posted
-size aborts the run. When it is smaller, only that many bytes are transferred, and the size argument of the regular entry method
-still carries the sender's size, so the receiver must use its own record of what it posted (see issue #3989).
+is the size of the destination buffer. The posted size must be at least the size of the source buffer: a smaller size
+aborts the run, and a larger buffer receives the source's bytes, with the rest of it left untouched. The regular entry
+method receives the sender's size, which is the length of the data. A source of 2 GiB or more aborts the run, since posted
+sizes pass through ``int``.
 The third parameter is the same integer tag (``myTag`` in this case) that was used in the corresponding ``CkMatchBuffer``
 call inside the Post Entry Method.
+
+A post entry method can also post the buffer itself, without ``CkMatchBuffer`` and ``CkPostBuffer``, by setting the
+pointer parameter, which it receives by reference (``int *&arr``). In this inline form, the post entry method sets only
+the buffer pointer, never the length parameter, and the posted buffer must hold the sender's size. A post entry method
+that changes the length parameter aborts the run. A larger buffer can be posted only through ``CkPostBuffer``, with
+its size stated explicitly.
 
 Tags belong to the object that receives the message: an array element, a group or nodegroup branch, or a
 chare. ``CkMatchBuffer`` names the object the message was delivered to, and ``CkPostBuffer`` the object that
@@ -10838,6 +10845,12 @@ where the data transfer will be enqueued (only used in the device memcpy and IPC
 
 As with the host-side Zero Copy API, the regular entry method is executed by the runtime
 system after the GPU buffer has arrived at the destination.
+
+The post entry method sets only the buffer pointer (and, optionally, the stream), never the length
+parameter, and the posted buffer must hold the sender's size. A post entry method that changes the
+length parameter aborts the run. A device post has no ``CkPostBuffer``, so it cannot post a larger
+buffer: the transfer moves the sender's bytes, and the regular entry method receives the sender's
+size. A source of 2 GiB or more aborts the run.
 
 Registration of device buffers, and when a source buffer may be reused
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

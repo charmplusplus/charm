@@ -61,6 +61,17 @@ What it checks
      sender's first message may: the sender then asks the home for the
      location, so N is at most the number of senders in either ring.
 
+  8. The posted buffer (-p equal, -p larger, -p smaller; run instead of checks
+     1-7). Each group branch sends one buffer to the next PE. With -p equal the
+     receiver's post entry method sets only the pointer, to a buffer 64
+     doubles longer whose whole length was filled first: the regular entry
+     method must receive that pointer and the sender's length, the source's
+     values must arrive, and the 64 doubles after them must keep their fill.
+     With -p larger and -p smaller the post entry method also writes a length
+     64 doubles larger, or one double smaller, and the run must abort with
+     "the post entry method changed the length parameter"; `make test` checks
+     the message.
+
 Building
 --------
   make GPU=hip  CHARM_DIR=<build>          # AMD/ROCm; HIP_ARCH defaults to gfx90a
