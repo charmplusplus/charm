@@ -14263,6 +14263,41 @@ the job. Each is checked when the request is made, as far as PE 0 can
 see it, and again at every step that carries the request, with every
 PE's state. A refused request does not replace a pending one.
 
+Requesting a rescale from a CCS client. A program started with
+``++server`` (or ``++server-port N``) takes rescale requests from a
+client outside the job (Converse Client-Server, CCS; the client library
+is ``ccs-client.h`` with ``-lccs-client``). Two CCS handlers, registered
+in every run, call ``CkRescaleRequest`` on PE 0:
+
+- ``realloc``: one ``int``, the target number of PEs; PEs 0 to
+  target - 1 stay;
+- ``set_bitmap``: two ``int``\ s, the target number of PEs and the number
+  of entries that follow, which must be ``CkNumPes()``, then one ``char``
+  per PE, nonzero for a PE that stays.
+
+The integers are in the byte order of PE 0's machine. Send the request to
+PE 0. The reply is one NUL-terminated line,
+``<OUTCOME> seq=<S> step=<T> postponements=<K>: <text>``, where
+``OUTCOME`` is ``CARRIED_OUT``, ``SUPERSEDED`` or ``REFUSED`` and the
+rest are the fields of ``CkRescaleReply``. There is one reply per
+request, with the final outcome: the client waits until the request has
+been carried out, superseded or refused, which can take up to ``K + 1``
+load balancing steps, since a postponement sends no reply; give the
+client's receive (``CcsRecvResponse``) a timeout longer than that. A
+request sent to another PE, sent before Charm++ startup has finished, or
+whose payload does not have this form is refused at once, with
+``seq=0``. A run that cannot rescale answers with the refusal. If the job
+exits while a request is pending, no reply is sent and the connection
+closes. The handlers return at once, so PE 0 keeps running while a
+request is pending. Caution: until reconverse issue #366 is fixed, PE 0
+reads each CCS request from its socket in one blocking call, so a client
+that connects and then sends nothing, or only part of a request, stops
+PE 0, and with it the job and any rescale, for up to 600 s per read. Use
+the CCS client library, which sends the whole request at once, and do not
+expose the port to other programs. ``examples/charm++/shrink_expand`` has
+a client and a program to rescale; its client is not the one of the
+classic branch described below.
+
 The rule for programs that are rescaled. The step holds only the elements
 that wait at ``AtSync`` (``AtSync()``, not ``AtSync(0)``). A program
 that never pauses its reductions at the step cannot be rescaled: its
@@ -14393,6 +14428,20 @@ request or started the exit, ``CkRescaleOrderPoint`` orders nothing and
 from a threaded entry method suspends the thread until the exit ends the
 run.
 
+The rules in brief. A run rescales only in a build with
+``--enable-shrinkexpand`` and when started with ``+rescalable``, one PE
+per process. Reductions: no reduction round (of an array, group,
+nodegroup, section or Converse) may be open at the rescale point, so a
+program pauses its reductions when a request is announced and enters the
+``AtSync`` step with none open; a round that needs a contribution made
+after ``ResumeFromSync`` postpones the request at every step until it is
+refused. Migrations: the step's own migrations finish before the rescale
+point; a ``migrateMe`` or a migration hold still in progress there
+postpones it. Exit: a ``CkExit`` that reaches PE 0 while a rescale point
+is ordered takes effect after it; a request made after the exit has
+started is refused, and one pending at the exit gets no reply. The
+paragraphs above give the details and the checks.
+
 Combinations with other features, in this version:
 
 - Supported (tested): a request carried out at a blocking ``AtSync``
@@ -14402,7 +14451,8 @@ Combinations with other features, in this version:
   programs that contribute and call ``AtSync`` in the same entry method,
   steps without a request between requests, a newer request superseding
   a pending one (also during the step that carries it), a reply callback
-  that requests again, and a program in which only one element uses
+  that requests again, a request from a CCS client (``realloc``,
+  ``set_bitmap``), and a program in which only one element uses
   AtSync while the balancer moves the others, quiet at the step; programs
   whose phases are separated by quiescence, including programs that
   balance load at a blocking ``AtSync`` step,
@@ -14435,15 +14485,16 @@ Combinations with other features, in this version:
   timer-driven load balancing, balancers that are not a ``CentralLB``,
   the in-memory checkpoint, regions, counters and targets, ``CkChannel``
   and Converse persistent channels. The last three also postpone a
-  rescale point ordered with ``CkRescaleOrderPoint``.
+  rescale point ordered with ``CkRescaleOrderPoint``. A CCS request sent
+  to a PE other than 0 or before startup has finished is refused by its
+  reply.
 - Not yet considered, and not supported: every other feature (the
   zero-copy post API and section reductions only as far as the checks
   above go), and the meta-balancer, asynchronous and timer-driven load
   balancing, other balancers and the in-memory checkpoint with a rescale
   point ordered directly with ``CkRescaleOrderPoint``, which checks none
   of them; a request pending when a disk checkpoint is written (a
-  restarted run has none). Later versions add the CCS interface to the
-  request.
+  restarted run has none).
 
 ``tests/charm++/rescale`` is an example. How the rescale works inside is
 described in ``doc/internals/rescale.md``.
