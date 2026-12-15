@@ -8,7 +8,8 @@
 #            with [combo P26], and with more than one PE a request sent to
 #            PE 1 is refused with [combo P27];
 #   refuse   the run cannot rescale: a same-size realloc is refused.
-# The server is killed if it has not exited 60 s after quit.
+# Each reply is awaited for at most 60 s; the server is killed if it has not
+# exited 60 s after quit.
 mode=$1; shift
 out=server.out
 "$@" ++server-port 0 > "$out" 2>&1 &
@@ -38,15 +39,15 @@ expect() {
   fi
 }
 if [ "$mode" = rescale ]; then
-  expect "^client: realloc: CARRIED_OUT seq=1 step=[0-9]* postponements=0: carried out" realloc "$npes"
+  expect "^client: realloc: CARRIED_OUT seq=1 step=[0-9]* postponements=0: carried out" realloc "$npes" 60
   keep=""; i=0; while [ $i -lt "$npes" ]; do keep="${keep}1"; i=$((i+1)); done
-  expect "^client: set_bitmap: CARRIED_OUT seq=2 step=[0-9]*" set_bitmap "$npes" "$keep"
-  expect "^client: realloc: REFUSED seq=3 step=-1 postponements=0: the request asks for $((npes + 1)) PEs.*\[combo P26\]" realloc $((npes + 1))
+  expect "^client: set_bitmap: CARRIED_OUT seq=2 step=[0-9]*" set_bitmap "$npes" "$keep" 60
+  expect "^client: realloc: REFUSED seq=3 step=-1 postponements=0: the request asks for $((npes + 1)) PEs.*\[combo P26\]" realloc $((npes + 1)) 60
   if [ "$npes" -gt 1 ]; then
-    expect "^client: realloc: REFUSED seq=0 step=-1 postponements=0: the request was sent to PE 1 \[combo P27\]" -pe 1 realloc "$npes"
+    expect "^client: realloc: REFUSED seq=0 step=-1 postponements=0: the request was sent to PE 1 \[combo P27\]" -pe 1 realloc "$npes" 60
   fi
 else
-  expect "^client: realloc: REFUSED seq=1 step=-1 postponements=0: this run cannot rescale" realloc "$npes"
+  expect "^client: realloc: REFUSED seq=1 step=-1 postponements=0: this run cannot rescale" realloc "$npes" 60
 fi
 ./client 127.0.0.1 "$port" quit || rc=1
 i=0
