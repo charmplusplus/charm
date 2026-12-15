@@ -40,7 +40,6 @@ static Chare *postCallerObject(const char *call, int tag);
 static const char *postDescribe(const Chare *obj, char *b, size_t n, const envelope *env = nullptr);
 static void postMessageWaits(NcpyEmInfo *info);
 static void postTransferStarts(NcpyEmInfo *info);
-static void enqueuePostCompletion(int destPe, void *env);
 
 /*********************************** Zerocopy Direct API **********************************/
 
@@ -2359,7 +2358,7 @@ int CkPostHoldEntries(const CkLocRec *rec, char *b, size_t n) {
   return (int)eps.size();
 }
 
-static void enqueuePostCompletion(int destPe, void *env) {
+void enqueuePostCompletion(int destPe, void *env) {
   PostPe &P = ppe();
   if (P.parkCompletions) P.parked.emplace_back(destPe, env);
   else enqueueNcpyMessage(destPe, env);

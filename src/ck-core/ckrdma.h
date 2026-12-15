@@ -159,6 +159,9 @@ void invokeDestinationCallback(NcpyOperationInfo *info);
 
 // Method to enqueue a message after the completion of an payload transfer
 void enqueueNcpyMessage(int destPe, void *msg);
+// The same for the regular entry method of a post message, host or device;
+// kept back on its PE while CkPostTestParkCompletions(true) is in effect.
+void enqueuePostCompletion(int destPe, void *env);
 
 // Method to increment Qd counter
 inline void zcQdIncrement();

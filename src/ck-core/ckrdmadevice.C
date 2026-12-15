@@ -523,7 +523,7 @@ void CkRdmaDeviceRecvHandler(void* data)
   // callback and, via loopback_bridge, the network ack -- run on this PE.
   if (info->counter == info->n_ops) {
     QdCreate(1);
-    enqueueNcpyMessage(op->dest_pe, info->msg);
+    enqueuePostCompletion(op->dest_pe, info->msg);
     // 'info' is the whole rdma_data block CkRdmaDeviceIssueRgets allocated,
     // save_op included; the last completion is the last reader of it, so this
     // is where it goes. (The source branch leaves this free commented out and
@@ -550,7 +550,7 @@ void CkRdmaDeviceRecvHandler(void* data, void* msg)
 
   if (info->counter == info->n_ops) {
     QdCreate(1);
-    enqueueNcpyMessage(op->dest_pe, info->msg);
+    enqueuePostCompletion(op->dest_pe, info->msg);
     CmiFree(info);
   }
 }
