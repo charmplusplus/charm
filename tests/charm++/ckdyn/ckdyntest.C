@@ -85,7 +85,7 @@ extern CbClass Ping, Sec, Grp, NGrp, Single, DMain, Late, Tmp, Mig;
 enum { P_CTOR, P_RECV, P_RECVI, P_STARTPING, P_COUNT, P_DORED, P_FOREIGN, P_GOTRED, P_GOTREDB, P_COMPUTE, P_CORO, P_SYNCSTART, P_RESUMED,
        P_ZSTART, P_ZRECV, P_ZPOST, P_ZSPIN, P_ZACK, P_DSTART, P_DRECV, P_DCHECK,
        P_PSTART, P_PRECV, P_PDONE, P_PCHECK,
-       P_DMPOST, P_DMSTART, P_DMMIGRATE, P_DMPENDING, P_DMRECV, P_DMWHERE };
+       P_DMPOST, P_DMSTART, P_DMMIGRATE, P_DMPENDING, P_DMRECV, P_DMWHERE, P_DFUT };
 enum { SC_CTOR, SC_RECV, SC_GOTELEM, SC_GOTBCAST, SC_GOTSEC, SC_SYNCSTART, SC_RESUMED, SC_REDTOSEC, SC_SINK, SC_REDNO };
 enum { G_CTOR, G_GOTRED, G_GOTREDB, G_NGSEND, G_NGREPORT, G_PRIOSTART, G_PRIORECV, G_EXPRECV,
        G_SECRECV, G_GOTELEM, G_GOTSEC, G_SECCREATE, G_LATEREG, G_CSREPORT,
@@ -608,6 +608,27 @@ static int64_t pingDmRecv(Obj *o, const CkDynMsgView *v) {
 
 static int64_t pingDmWhere(Obj *, const CkDynMsgView *v) { dmAnswer(v, CkMyPe()); return 0; }
 
+/* dFut(fut, seed): set the future to (seed, DEVICE data). The value's device
+   transfer is counted as a migration (CkMigrationStarted) until CkDynMgr
+   delivers it: the migration_counts phase then finds it finished. */
+static int64_t pingDFut(Obj *, const CkDynMsgView *v) {
+  const int64_t seed = cbI64(v, 1);
+  std::vector<double> h(ZN);
+  for (int64_t i = 0; i < ZN; i++) h[i] = zVal(seed, i);
+  void *src = nullptr;
+  hapiCheck(hapiMalloc(&src, ZN * sizeof(double)));
+  hapiCheck(hapiMemcpy(src, h.data(), ZN * sizeof(double), hapiMemcpyHostToDevice));
+  int dev = 0;
+  hapiCheck(hapiGetDevice(&dev));
+  static const int64_t shape[1] = { ZN };
+  CkDynDevDesc d = { src, (uint64_t)(ZN * sizeof(double)), CKDYN_ELEM_F64, 1, 0, dev, 0, shape };
+  MsgB b;
+  b.i64(seed);
+  CkDynMsgAddDevice(b.b, &d, dmDoneFn, src);
+  CkDynFutureSet(0, (uint32_t)cbI64(v, 0), b.finish(0));
+  return 0;
+}
+
 /* ---- Ping: persistent device buffers (the devpersist phases) -------------
  * pStart(target, FUTURE) on element 0 fills a 16 MB device buffer A with
  * pattern seed1, opens it and sends its handle: pRecv(handle, round 1,
@@ -737,6 +758,7 @@ static int64_t pingDmMigrate(Obj *, const CkDynMsgView *) { return 0; }
 static int64_t pingDmPending(Obj *, const CkDynMsgView *) { return 0; }
 static int64_t pingDmRecv(Obj *, const CkDynMsgView *) { return 0; }
 static int64_t pingDmWhere(Obj *, const CkDynMsgView *) { return 0; }
+static int64_t pingDFut(Obj *, const CkDynMsgView *) { return 0; }
 #endif
 
 CbClass Ping = { "Ping", CKDYN_ARRAY, 1, {
@@ -771,6 +793,7 @@ CbClass Ping = { "Ping", CKDYN_ARRAY, 1, {
   { "Ping.dmPending", 0, pingDmPending },
   { "Ping.dmRecv", 0, pingDmRecv },
   { "Ping.dmWhere", 0, pingDmWhere },
+  { "Ping.dFut", 0, pingDFut },
 } };
 
 /* ---- section members (Sec array elements and Grp branches) --------------- */
@@ -1387,10 +1410,10 @@ class TestMain : public CBase_TestMain {
     "future_return", "nodegroup", "qd", "priority", "coroutine", "builder", "callstack", "inline_chare",
     "constrained",
     "ncpy/nonpost", "ncpy/post_before", "ncpy/post_after", "ncpy/samepe",
-    "device/remote", "device/samepe", "device/migrate", "hapi", "devpersist/remote", "devpersist/samepe",
+    "device/remote", "device/samepe", "device/migrate", "device/future", "hapi", "devpersist/remote", "devpersist/samepe",
     "sections/array", "sections/group", "sections/contribute", "sections/shaped", "sections/remote", "sections/combine_overlap",
     "sections/combine_arrays", "sections/delete", "sections/order", "sections/migration",
-    "migration", "checkpoint", "late", "exit" };
+    "migration", "migration_counts", "checkpoint", "late", "exit" };
   std::string ckptDir = "ckdyntest.ckpt";
   int step = -1;
   int pending = 0;
@@ -1515,11 +1538,13 @@ public:
     else if (s == "constrained") runConstrained();
     else if (s.compare(0, 5, "ncpy/") == 0) runNcpy(s);
     else if (s == "device/migrate") thisProxy.runDevMigrate();
+    else if (s == "device/future") runDevFuture();
     else if (s.compare(0, 7, "device/") == 0) runDevice(s);
     else if (s == "hapi") runHapi();
     else if (s.compare(0, 11, "devpersist/") == 0) runDevPersist(s);
     else if (s.compare(0, 9, "sections/") == 0) runSections(s);
     else if (s == "migration") runMigration();
+    else if (s == "migration_counts") thisProxy.runMigrationCounts();
     else if (s == "checkpoint") runCheckpoint();
     else if (s == "late") runLate();
     else if (s == "exit") { CkPrintf("ALL DONE (%.3f s)\n", CkWallTimer() - tStart); CkDynExit(0); }
@@ -1962,6 +1987,49 @@ public:
     CkPrintf("SKIP %s (no CUDA or HIP in this build)\n", s.c_str());
     next();
 #endif
+  }
+
+  /* device/future: the last element sets a future on PE 0 to a value with a
+     DEVICE slot (dFut); CkDynMgr delivers it after the transfer. */
+  void runDevFuture() {
+    const std::string s = "device/future";
+#if CMK_GPU
+    const int64_t seed = 500;
+    uint32_t f = cbNewFuture([this, s, seed](const CkDynMsgView *v) {
+      CHECK(cbI64(v, 0) == seed, "%s: seed %lld, expected %lld", s.c_str(), (long long)cbI64(v, 0), (long long)seed);
+      const CkDynSlot &sl = v->slots[1];
+      CHECK(v->hdr->nbuf == 1 && sl.type == CKDYN_SLOT_DEVICE && sl.len == ZN * sizeof(double),
+            "%s: slot lost its type or length", s.c_str());
+      const int64_t *shape;
+      const void *dp = CkDynViewBufferPtr(v, 1, &shape);
+      std::vector<double> h(ZN, -1.0);
+      hapiCheck(hapiMemcpy(h.data(), dp, ZN * sizeof(double), hapiMemcpyDeviceToHost));
+      for (int64_t i = 0; i < ZN; i++)
+        if (h[i] != zVal(seed, i)) cbFail("%s: received %g at %lld, expected %g", s.c_str(), h[i], (long long)i, zVal(seed, i));
+      CkPrintf("  %s: 16 MB device data in a future value from element %d, checked on the host\n", s.c_str(), numElems - 1);
+      pass(s);
+    });
+    sendPing(numElems - 1, P_DFUT, MsgB().i64(f).i64(seed).finish(0));
+#else
+    CkPrintf("SKIP %s (no CUDA or HIP in this build)\n", s.c_str());
+    next();
+#endif
+  }
+
+  /* migration_counts: after quiescence every migration counted as started has
+     finished on the PEs (CkMigrationCounts, which a disk checkpoint and a
+     rescale point wait on), post messages and device transfers included. */
+  void runMigrationCounts() {
+    CkWaitQD();
+    CkReductionMsg *m = nullptr;
+    devHook.migrationCounts(CkCallbackResumeThread((void *&)m));
+    const long *c = (const long *)m->getData();
+    const long started = c[0], finished = c[1];
+    delete m;
+    CHECK(started == finished, "migration_counts: the PEs' migration counts show %ld started and %ld finished",
+          started, finished);
+    CkPrintf("  migration_counts: %ld started, every one finished\n", started);
+    pass("migration_counts");
   }
 
   /* devpersist: persistent device buffers between element 0 and the last
@@ -2447,6 +2515,12 @@ public:
   void counts(CkCallback cb) {
     const CkPostCounts c = CkPostCountsForTest();
     long v[4] = { (long)c.holds, (long)c.releases, (long)c.releasesDeferred, (long)c.heldBack };
+    contribute(sizeof v, v, CkReduction::sum_long, cb);
+  }
+  void migrationCounts(CkCallback cb) {
+    long long started, finished;
+    CkMigrationCounts(&started, &finished);
+    long v[2] = { (long)started, (long)finished };
     contribute(sizeof v, v, CkReduction::sum_long, cb);
   }
 };

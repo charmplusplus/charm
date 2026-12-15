@@ -967,8 +967,6 @@ static void dispatch(CkDynObj &d, void *msg) {
   const bool zc = v.kind == CKDYN_MSGKIND_DYN && v.hdr->nbuf != 0;
   /* a device message's first delivery issues its transfers; it arrives again when they complete */
   if (zc && zcArrive((CkDynMsg *)msg, &d, ep)) return;
-  /* that second delivery ends the transfers' hold of the object's migration */
-  if (zc && CMI_ZC_MSGTYPE((char *)UsrToEnv(msg)) == CMK_REG_NO_ZC_MSG) CkRdmaPostDelivered(UsrToEnv(msg));
   if (d.handle == nullptr) {
     /* a branch outside a constrained group: broadcasts and callback results
        reach every branch and are dropped here; a point-to-point send is an
@@ -3076,9 +3074,10 @@ static void zcDeviceIssue(CkDynMsg *m, CkDynObj *d, int ep) {
   }
   /* copies the message (with the slot changes above), retargets its
      descriptors at ptrs, and enqueues the copy when every transfer is done;
-     the transfers hold the receiving object's migration until dispatch
-     delivers the copy (CkRdmaPostDelivered). The receiving object is the
-     running one: CkInvokeEP pushed it. */
+     the transfers hold the receiving object's migration until the copy is
+     delivered (zcArrive calls CkRdmaPostDelivered). The receiving object is
+     the running one: CkInvokeEP pushed it (for a future value, the CkDynMgr
+     branch, which has no record: the transfers are counted, nothing is held). */
   CkRdmaDeviceIssueRgets(UsrToEnv(m), CkPostCurrentObject(), n, ptrs.data(), sizes.data(), posts.data());
 }
 
@@ -3101,6 +3100,10 @@ static bool zcArrive(CkDynMsg *m, CkDynObj *d, int ep) {
 #if CMK_GPU
   if (t == CMK_ZC_DEVICE_MSG) { zcDeviceIssue(m, d, ep); return true; }
 #endif
+  /* a device message's second delivery, to dispatch or to CkDynMgr::deposit
+     (a future value): it ends the transfers' tracking and their hold of the
+     receiving object's migration (a miss for any other message) */
+  if (t == CMK_REG_NO_ZC_MSG) CkRdmaPostDelivered(UsrToEnv(m));
   return false;
 }
 

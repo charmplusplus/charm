@@ -21,14 +21,16 @@ mainmodule ckdyntest {
     entry TestMain(CkArgMsg *m);
     entry void nextPhase();
     entry [threaded] void runDevMigrate();
+    entry [threaded] void runMigrationCounts();
   };
 
-  // device/migrate: per-PE test hooks of the post API
+  // device/migrate, migration_counts: per-PE test hooks
   group [migratable] DevHook {
     entry DevHook();
     entry void park(int on, CkCallback cb);
     entry void parked(CkCallback cb);
     entry void counts(CkCallback cb);
+    entry void migrationCounts(CkCallback cb);
   };
 
   // a charmxi array: -xisection makes a CkDyn section of it, which must abort
