@@ -387,6 +387,25 @@ element on the PE it is leaving. The handler clears it before calling
 `resumeDeferredMigration`, which deletes the record if the element migrates
 and sets `pendingMigrateTo` again if the migration waits again.
 
+A later migration request replaces one whose resume message is queued
+(charm#4463). The later request (a `migrateMe`, or a balancer's move, made
+while a new hold is up) reaches `deferMigration`, which sets
+`pendingMigrateTo` to its destination and clears `resumePosted`. Each message
+carries the record's number of its post (`MigrateResumeMsg::seq`, from
+`CkLocRec::resumeSeq`), and the handler skips a message that finds
+`resumePosted` cleared or another number: the later request is resumed by the
+message its own last release posts. Without the skip, the older message ran
+`emigrate` with the older destination, which either took the element there or
+deferred it again over the later destination; with `readyMigrate` false both
+messages put a move back for the safe point. A skipped message still counts
+its deferral as finished (`CkMigrationFinished`) and its quiescence count, as
+for a gone element, and it does not deliver the zero-copy post messages kept
+back (`CkPostMigrationResumed`), since the later request is still pending.
+The rule covers requests that are deferred. A balancer's move that
+`recvMigrate` or `takeDeferredMove` buffers in `nextPe` while a resume message
+is queued (the element has called `ReadyMigrate(false)`) is not a deferral,
+and the queued message still sets `nextPe` over it.
+
 If the application has turned migration off for the element meanwhile
 (`readyMigrate` false), `resumeDeferredMigration` puts the move back for the
 element's next safe point instead (`nextPe`), as for a move the load balancer

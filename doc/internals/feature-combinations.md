@@ -145,6 +145,7 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | regions x TreeLB subtree step | refused P4 | `ckpersistent.C`; the message names `+LBSyncResume` | `persistent`: region_migrate owner_sync, `tree3-cutoff.json` | yes |
 | CkChannel x disk ckpt | rule-unchecked P5 | manual, "GPU Channels": set up endpoints again after a restart | none | no |
 | GPU pup x disk ckpt | supported P6 | device pointers come back null; the chare rebuilds | none found | no |
+| a migration hold x a second migration request while the first's resume message is queued (`migrateMe`, a balancer's move) | supported M59 | the later request replaces the first: the queued resume message is skipped (`_migrateResumeHandler`, `cklocation.C`; ckchannel.md, "The receiving element"); a move buffered for the safe point (`nextPe`) while a resume message is queued is not covered | `zerocopy/zc_post_rules`: stale_resume and `-stay` (1, 2 processes), `-early` (1 process) | yes |
 | post API x disk ckpt | not cons., unchecked P7 | general rule: checkpoint when no message is in flight | ckdyn (sequential phases) | yes |
 | mem ckpt x migration since ckpt | refused P9 | `ckmemcheckpoint.C` | memckpt_rollback testrestriction | syncft |
 | pers. channels x CkLoop | not cons., unchecked P15 | a handle used on a helper PE that did not create it sends an ordinary message and prints nothing | none | no |
