@@ -570,7 +570,7 @@ static void deviceUnknownDestCopied(void* data, void* msg)
 /****************************** Recv Entry Method API ******************************/
 
 // Invoked after post entry method
-void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrSizes, CkDeviceBufferPost *postStructs) {
+void CkRdmaDeviceIssueRgets(envelope *env, Chare *recvObj, int numops, void **arrPtrs, int *arrSizes, CkDeviceBufferPost *postStructs) {
   // Change message header to invoke regular entry method
   CMI_ZC_MSGTYPE(env) = CMK_REG_NO_ZC_MSG;
 
@@ -578,6 +578,11 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
   // FIXME: Reuse the old message instead of creating a new one
   void* old_msg = EnvToUsr(env);
   envelope* new_env = UsrToEnv(CkCopyMsg(&old_msg));
+
+  // The transfers hold the receiving element's migration until the regular
+  // entry method is delivered from new_env (CkRdmaPostDelivered), in every
+  // mode below; doc/internals/zerocopy-post.md, "Device posts".
+  if (recvObj != nullptr) CkRdmaDevicePostStarts(new_env, recvObj);
 
   // Retarget the copied message's device buffers to the buffers this receiver
   // posted. The transfers below land in arrPtrs[], but the copy still carries

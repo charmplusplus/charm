@@ -179,6 +179,10 @@ static inline CkNcpyBuffer CkSendBuffer(const void *ptr_, unsigned short int reg
 void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post, Chare *recvObj);
 // The regular entry method of a post message is being delivered: its transfer is over.
 void CkRdmaPostDelivered(envelope *env);
+// CkRdmaDeviceIssueRgets, before any transfer: the device post message whose
+// regular entry method regularEnv carries starts its transfers to obj, which
+// hold obj's migration until CkRdmaPostDelivered(regularEnv).
+void CkRdmaDevicePostStarts(envelope *regularEnv, Chare *obj);
 // The post API's per-PE state and options, at startup.
 void CkRdmaPostInit(char **argv);
 

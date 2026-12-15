@@ -2023,6 +2023,7 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
       str << "  if (CMI_IS_ZC_DEVICE(env)) {\n";
       genPostCall(str, preCall, redn_wrapper, usesImplBuf);
       str << "  } else {  // the regular entry method: the posted buffers\n";
+      str << "    CkRdmaPostDelivered(env);\n";
       param->extractPostedPtrs(str, isSDAGGen, true);
     }
     genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
@@ -2141,7 +2142,7 @@ void Entry::genRegularCall(XStr& str, const XStr& preCall, bool redn_wrapper, bo
           str << "    void *buffPtrs["<< numRdmaDeviceParams <<"];\n";
           str << "    int buffSizes["<< numRdmaDeviceParams <<"];\n";
           param->storePostedRdmaPtrs(str, isSDAGGen);
-          str << "    CkRdmaDeviceIssueRgets(env, ";
+          str << "    CkRdmaDeviceIssueRgets(env, impl_obj, ";
           if (isSDAGGen)
             str << "genClosure->num_device_rdma_fields, ";
           else

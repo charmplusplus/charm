@@ -3071,7 +3071,7 @@ static void zcDeviceIssue(CkDynMsg *m, CkDynObj *d, int ep) {
   }
   /* copies the message (with the slot changes above), retargets its
      descriptors at ptrs, and enqueues the copy when every transfer is done */
-  CkRdmaDeviceIssueRgets(UsrToEnv(m), n, ptrs.data(), sizes.data(), posts.data());
+  CkRdmaDeviceIssueRgets(UsrToEnv(m), nullptr, n, ptrs.data(), sizes.data(), posts.data());
 }
 
 static void zcFreeOwned(const std::vector<void *> &v) {

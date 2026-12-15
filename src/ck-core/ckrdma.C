@@ -2227,18 +2227,36 @@ void startPoll() {
 }
 
 // The message's tracking, made at its first wait or transfer; m.po is its
-// object's entry (elements of an unordered_map keep their address).
-PostMsg &messageOf(NcpyEmInfo *info) {
+// object's entry (elements of an unordered_map keep their address). info is
+// null for a device post message, which has none.
+PostMsg &messageOf(envelope *env, Chare *obj, NcpyEmInfo *info) {
   PostPe &P = ppe();
-  auto r = P.msgs.try_emplace((envelope *)info->msg, PostMsg{info->recvObj, info, false, nullptr, nullptr, 0});
+  auto r = P.msgs.try_emplace(env, PostMsg{obj, info, false, nullptr, nullptr, 0});
   PostMsg &m = r.first->second;
   if (r.second) {
     CkMigrationStarted();
-    m.po = &P.objs[info->recvObj];
+    m.po = &P.objs[obj];
     m.slot = m.po->msgs.size();
-    m.po->msgs.push_back((envelope *)info->msg);
+    m.po->msgs.push_back(env);
   }
   return m;
+}
+
+// The transfer of env to obj starts: it holds obj's migration from here until
+// its regular entry method (CkLocRec::noteMigrationHold, as device channels
+// hold).
+void transferStarts(envelope *env, Chare *obj, NcpyEmInfo *info) {
+  PostMsg &m = messageOf(env, obj, info);
+  if (m.started) return;
+  m.started = true;
+  PostPe &P = ppe();
+  m.po->started++;
+  CkLocRec *rec = m.obj->getCkLocRec();
+  if (rec == nullptr) return;
+  m.rec = rec;
+  rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);
+  P.held++;
+  P.counts.holds++;
 }
 
 // A transfer's hold of its record ends; the last release of a deferred
@@ -2319,25 +2337,18 @@ static const char *postDescribe(const Chare *obj, char *b, size_t n, const envel
 }
 
 static void postMessageWaits(NcpyEmInfo *info) {
-  messageOf(info);
+  messageOf((envelope *)info->msg, info->recvObj, info);
   startPoll();
 }
 
-// The transfer holds its element's migration from here until the regular entry
-// method (CkLocRec::noteMigrationHold, as device channels hold). Device post
-// transfers take no hold (charm#4459).
 static void postTransferStarts(NcpyEmInfo *info) {
-  PostMsg &m = messageOf(info);
-  if (m.started) return;
-  m.started = true;
-  PostPe &P = ppe();
-  m.po->started++;
-  CkLocRec *rec = m.obj->getCkLocRec();
-  if (rec == nullptr) return;
-  m.rec = rec;
-  rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);
-  P.held++;
-  P.counts.holds++;
+  transferStarts((envelope *)info->msg, info->recvObj, info);
+}
+
+// A device post message has no NcpyEmInfo: it is tracked by the copy that
+// carries its regular entry method (ckrdmadevice.C).
+void CkRdmaDevicePostStarts(envelope *regularEnv, Chare *obj) {
+  transferStarts(regularEnv, obj, nullptr);
 }
 
 int CkPostHoldEntries(const CkLocRec *rec, char *b, size_t n) {
