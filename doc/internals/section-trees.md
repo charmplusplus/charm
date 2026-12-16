@@ -58,9 +58,9 @@ cookie given to `rebuild`, aborts with a message.
   in one message; it takes effect when the home PE handles the message, in
   the sender's order. For a cross-array section the home PE then starts a
   new final reducer, so a client set while the sub-sections' results of one
-  reduction are arriving loses that reduction. Off the home PE a `call1Fn` callback
-  (`CkCallback(Ck1CallbackFn)`), whose function would run on the home PE,
-  and the `redClientFn` form abort; a `callCFn` callback is sent like any
+  reduction are arriving loses that reduction. Off the home PE a `call1Fn`
+  callback (`CkCallback(Ck1CallbackFn)`), whose function would run on the
+  home PE, and the `redClientFn` form abort; a `callCFn` callback is sent like any
   other and runs on the PE that made it. A proxy with no section sets
   nothing.
 - `rebuild(CkSectionInfo&)`, valid only on the home PE, makes the next
@@ -80,8 +80,8 @@ record); `recvSectionClient` takes them as parameters. The home PE handles
 a forwarded operation only when its number is the next one from that sender
 (`seqFrom[src]`, `inOrder`); one that arrives early waits in `early` as a
 closure. CkDyn orders its section operations the same way (`ckdyn.md`,
-"Order of section operations"). The counters are not checkpointed; a
-section does not survive a restart, since its cookies hold addresses.
+"Order of section operations"). The counters are not pupped, like the
+entries and the records.
 
 Guaranteed:
 

@@ -43,7 +43,7 @@ class CkMulticastMgr: public CkDelegateMgr
         /// Order of what a PE forwards to a section's home PE: the next
         /// number this PE gives a home PE, the next one this PE, as a home,
         /// handles from a sender, and what arrived ahead of its turn. Not
-        /// pupped: a restart keeps no section.
+        /// pupped, like the entries and records.
         std::unordered_map<int, unsigned int> seqTo, seqFrom;
         std::map<std::pair<int, unsigned int>, std::function<void()> > early;
         void inOrder(int srcPe, unsigned int seq, std::function<void()> op);
