@@ -4,8 +4,10 @@
 # The policy is doc/internals/feature-combinations.md (rules F1-F6 and the
 # matrix) and the "Feature combinations" section of
 # .github/pull_request_template.md, both read from the BASE branch. For each
-# item of that section the comment gives satisfied, not satisfied, unclear or
-# not applicable, with one line of evidence, and names the head commit checked.
+# item of that section that the diff triggers the comment gives satisfied, not
+# satisfied, not stated, unclear or not applicable, with one line of evidence;
+# the items the diff does not trigger go into one line. It names the head
+# commit checked.
 # If the policy file is not on the base branch, the run posts nothing.
 #
 # It runs when a pull request that changes src/ck-core, src/ck-ldb, src/conv-*

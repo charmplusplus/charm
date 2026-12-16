@@ -40,7 +40,6 @@ static Chare *postCallerObject(const char *call, int tag);
 static const char *postDescribe(const Chare *obj, char *b, size_t n, const envelope *env = nullptr);
 static void postMessageWaits(NcpyEmInfo *info);
 static void postTransferStarts(NcpyEmInfo *info);
-static void enqueuePostCompletion(int destPe, void *env);
 
 /*********************************** Zerocopy Direct API **********************************/
 
@@ -484,9 +483,9 @@ void CkRdmaEMAckHandler(int destPe, void *ack) {
   NcpyOperationInfo *ncpyOpInfo = &(emBuffInfo->ncpyOpInfo);
 
   // De-register the destination on a node with no children to rget from it.
-  // The Send API allocated it; the Post API registered the posted buffer for
-  // this message, in a handle the user never sees, so it is released
-  // whatever the posted deregMode says.
+  // For P2P_SEND and P2P_RECV it is a runtime-built CK_BUFFER_UNREG handle
+  // (the Send API's allocated buffer or the posted buffer) that
+  // performEmApiRget registered for this get.
   if(ncpyEmInfo->mode == ncpyEmApiMode::P2P_SEND || ncpyEmInfo->mode == ncpyEmApiMode::P2P_RECV ||
      (ncpyEmInfo->mode == ncpyEmApiMode::BCAST_SEND && t->child_count == 0)) {
     deregisterDestBuffer(ncpyOpInfo);
@@ -526,10 +525,6 @@ void performEmApiMemcpy(CkNcpyBuffer &source, CkNcpyBuffer &dest, ncpyEmApiMode 
     if(isDeregReady(source))
       deregisterBuffer(source);
 
-    // De-register the posted buffer if its handle registered it (any deregMode)
-    if(emMode == ncpyEmApiMode::P2P_RECV && dest.isRegistered)
-      deregisterBuffer(dest);
-
     // Invoke source callback
     source.cb.send(sizeof(CkNcpyBuffer), &source);
   }
@@ -540,10 +535,6 @@ void performEmApiCmaTransfer(CkNcpyBuffer &source, CkNcpyBuffer &dest, CmiSpanni
   dest.cmaGet(source);
 
   if(emMode == ncpyEmApiMode::P2P_SEND || emMode == ncpyEmApiMode::P2P_RECV) {
-
-    // De-register the posted buffer if its handle registered it (any deregMode)
-    if(emMode == ncpyEmApiMode::P2P_RECV && dest.isRegistered)
-      deregisterBuffer(dest);
 
     if(source.refAckInfo == NULL) { // Not a part of a de-registration group
       // Invoke source callback
@@ -625,6 +616,8 @@ void performEmApiRget(CkNcpyBuffer &source, CkNcpyBuffer &dest, int opIndex, Ncp
   // on the comm. thread as the message is being inside this for loop on the worker thread
 }
 
+// dest is a runtime-built CK_BUFFER_UNREG handle; only an RDMA get registers it
+// (and the CMA path, not built on reconverse, on a broadcast node with children).
 void performEmApiNcpyTransfer(CkNcpyBuffer &source, CkNcpyBuffer &dest, int opIndex, CmiSpanningTreeInfo *t, NcpyEmInfo *ref, int extraSize, CkNcpyMode ncpyMode, int rootNode, ncpyEmApiMode emMode){
 
   switch(ncpyMode) {
@@ -992,8 +985,9 @@ static void postTransferOp(PostWalk &w, const CkNcpyBufferPost &post, void *dest
   CkPostCheckSize(w.env, i, false, post.postAsync, (int)post.tag, (size_t)destSize, source.cnt);
 
   // The transfer, and the registration of the posted buffer, cover the
-  // source's bytes; the rest of a larger posted buffer is left as it is.
-  CkNcpyBuffer dest((const void *)destBuffer, source.cnt, post.regMode, post.deregMode);
+  // source's bytes; the rest of a larger posted buffer is left as it is. The
+  // posted regMode and deregMode are ignored, as on the Send API's receive side.
+  CkNcpyBuffer dest((const void *)destBuffer, source.cnt, CK_BUFFER_UNREG);
   performEmApiNcpyTransfer(source, dest, i, NULL, ncpyEmInfo, w.extraSize, w.mode, w.rootNode, ncpyEmApiMode::P2P_RECV);
 
   // The regular entry method reads the posted buffer from the message. Only
@@ -2060,8 +2054,6 @@ void CkMatchNodeBuffer(CkNcpyBufferPost *post, int index, int tag) {
 
 void initPostStruct(CkNcpyBufferPost *ncpyPost, int index) {
   CkNcpyBufferPost &ncpyPostElem = ncpyPost[index];
-  ncpyPostElem.regMode = CK_BUFFER_REG;
-  ncpyPostElem.deregMode = CK_BUFFER_DEREG;
   ncpyPostElem.index = index;
   ncpyPostElem.postAsync = false;
 }
@@ -2187,7 +2179,7 @@ struct PostHeldBack {
 struct PostCarried {
   envelope *env;
   int numOps;
-  std::vector<CkNcpyBufferPost> ops;  // index, tag, regMode, deregMode
+  std::vector<CkNcpyBufferPost> ops;  // index, tag
 };
 
 struct PostPe {
@@ -2228,18 +2220,36 @@ void startPoll() {
 }
 
 // The message's tracking, made at its first wait or transfer; m.po is its
-// object's entry (elements of an unordered_map keep their address).
-PostMsg &messageOf(NcpyEmInfo *info) {
+// object's entry (elements of an unordered_map keep their address). info is
+// null for a device post message, which has none.
+PostMsg &messageOf(envelope *env, Chare *obj, NcpyEmInfo *info) {
   PostPe &P = ppe();
-  auto r = P.msgs.try_emplace((envelope *)info->msg, PostMsg{info->recvObj, info, false, nullptr, nullptr, 0});
+  auto r = P.msgs.try_emplace(env, PostMsg{obj, info, false, nullptr, nullptr, 0});
   PostMsg &m = r.first->second;
   if (r.second) {
     CkMigrationStarted();
-    m.po = &P.objs[info->recvObj];
+    m.po = &P.objs[obj];
     m.slot = m.po->msgs.size();
-    m.po->msgs.push_back((envelope *)info->msg);
+    m.po->msgs.push_back(env);
   }
   return m;
+}
+
+// The transfer of env to obj starts: it holds obj's migration from here until
+// its regular entry method (CkLocRec::noteMigrationHold, as device channels
+// hold).
+void transferStarts(envelope *env, Chare *obj, NcpyEmInfo *info) {
+  PostMsg &m = messageOf(env, obj, info);
+  if (m.started) return;
+  m.started = true;
+  PostPe &P = ppe();
+  m.po->started++;
+  CkLocRec *rec = m.obj->getCkLocRec();
+  if (rec == nullptr) return;
+  m.rec = rec;
+  rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);
+  P.held++;
+  P.counts.holds++;
 }
 
 // A transfer's hold of its record ends; the last release of a deferred
@@ -2320,25 +2330,18 @@ static const char *postDescribe(const Chare *obj, char *b, size_t n, const envel
 }
 
 static void postMessageWaits(NcpyEmInfo *info) {
-  messageOf(info);
+  messageOf((envelope *)info->msg, info->recvObj, info);
   startPoll();
 }
 
-// The transfer holds its element's migration from here until the regular entry
-// method (CkLocRec::noteMigrationHold, as device channels hold). Device post
-// transfers take no hold (charm#4459).
 static void postTransferStarts(NcpyEmInfo *info) {
-  PostMsg &m = messageOf(info);
-  if (m.started) return;
-  m.started = true;
-  PostPe &P = ppe();
-  m.po->started++;
-  CkLocRec *rec = m.obj->getCkLocRec();
-  if (rec == nullptr) return;
-  m.rec = rec;
-  rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);
-  P.held++;
-  P.counts.holds++;
+  transferStarts((envelope *)info->msg, info->recvObj, info);
+}
+
+// A device post message has no NcpyEmInfo: it is tracked by the copy that
+// carries its regular entry method (ckrdmadevice.C).
+void CkRdmaDevicePostStarts(envelope *regularEnv, Chare *obj) {
+  transferStarts(regularEnv, obj, nullptr);
 }
 
 int CkPostHoldEntries(const CkLocRec *rec, char *b, size_t n) {
@@ -2359,7 +2362,7 @@ int CkPostHoldEntries(const CkLocRec *rec, char *b, size_t n) {
   return (int)eps.size();
 }
 
-static void enqueuePostCompletion(int destPe, void *env) {
+void enqueuePostCompletion(int destPe, void *env) {
   PostPe &P = ppe();
   if (P.parkCompletions) P.parked.emplace_back(destPe, env);
   else enqueueNcpyMessage(destPe, env);
@@ -2480,23 +2483,15 @@ void CkPostPupElement(PUP::er &p, CkMigratable *el) {
     }
     for (int i = 0; i < nOps; i++) {
       int index = 0, tag = 0;
-      unsigned short regMode = 0, deregMode = 0;
       if (!p.isUnpacking()) {
         const CkNcpyBufferPost &op = (*out)[k].ops[i];
         index = op.index;
         tag = (int)op.tag;
-        regMode = op.regMode;
-        deregMode = op.deregMode;
       }
       p | index;
       p | tag;
-      p | regMode;
-      p | deregMode;
-      if (p.isUnpacking()) {  // the match waits again, here, for the element's post
-        post[index].regMode = regMode;
-        post[index].deregMode = deregMode;
+      if (p.isUnpacking())  // the match waits again, here, for the element's post
         CkMatchBuffer(post.data(), index, tag);
-      }
     }
     if (p.isUnpacking()) P.counts.carriedIn++;
   }

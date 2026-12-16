@@ -2288,8 +2288,24 @@ void CkSendMsgBranchInline(int eIdx, void *msg, int destPE, CkGroupID gID, int o
   CkSendMsgBranch(eIdx, msg, destPE, gID, opts & (~CK_MSG_INLINE));
 }
 
+// A negative PE would make _sendMsgBranch broadcast a send that quiescence
+// detection counts once.
+static void _abortNegativeBranch(int eIdx, int pe, bool node)
+{
+  const char *name = _entryTable[eIdx]->name;
+  const char *paren = strchr(name, '(');  // the name without the parameters
+  CkAbort("A send to the entry method %s::%.*s through a %s element proxy (or callback) "
+          "with index %d. An element proxy needs a %s number; to reach every branch, "
+          "call the entry method on the %s proxy.",
+          _chareTable[_entryTable[eIdx]->chareIdx]->name,
+          paren != nullptr ? (int)(paren - name) : (int)strlen(name), name,
+          node ? "nodegroup" : "group", pe, node ? "node" : "PE",
+          node ? "nodegroup" : "group");
+}
+
 void CkSendMsgBranch(int eIdx, void *msg, int pe, CkGroupID gID, int opts)
 {
+  if (pe < 0) _abortNegativeBranch(eIdx, pe, false);
   if (opts & CK_MSG_INLINE) {
     CkSendMsgBranchInline(eIdx, msg, pe, gID, opts);
     return;
@@ -2452,6 +2468,7 @@ void CkSendMsgNodeBranchInline(int eIdx, void *msg, int node, CkGroupID gID, int
 
 void CkSendMsgNodeBranch(int eIdx, void *msg, int node, CkGroupID gID, int opts)
 {
+  if (node < 0) _abortNegativeBranch(eIdx, node, true);
   if (opts & CK_MSG_INLINE) {
     CkSendMsgNodeBranchInline(eIdx, msg, node, gID, opts);
     return;

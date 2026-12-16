@@ -2,7 +2,8 @@
 
 Written 2026-12-10 with the post API rules (Kale's decisions Z1, Z4, Z5, Z13,
 Z14 and Q53 in the post API review), revised 2026-12-11 for decisions Q55 to
-Q58, Q72 and Q74, and 2026-12-13 for Q78 (point to point only). Files: `src/ck-core/ckrdma.C` (the PE-level match and post,
+Q58, Q72 and Q74, 2026-12-13 for Q78 (point to point only), and 2026-12-14 for
+Q90 (the registration modes of a posted buffer are ignored). Files: `src/ck-core/ckrdma.C` (the PE-level match and post,
 and the section "Zerocopy Post API: rules" at its end), `src/ck-core/init.h`
 (the tables), `src/xlat-i/xi-Entry.C` (the calls the generated post entry code
 makes), the hooks in `cklocation.C` (`emigrate`, `pupElementsFor`,
@@ -100,6 +101,12 @@ generated code unpacks it from the message again for that delivery (for an SDAG
 sizes (`zcCheckPostLen`, ckdyn.C); device ones also pass through
 `CkPostCheckSize`, so a device slot of 2 GiB or more aborts.
 
+The registration modes of a posted buffer (`CkNcpyBufferPost::regMode` and
+`deregMode`) are ignored (decision Q90). `postTransferOp` builds every
+destination as `CK_BUFFER_UNREG`, as the Send API's receive side does;
+`performEmApiRget` registers it before an RDMA get, a memcpy does not, and
+`CkRdmaEMAckHandler` (`deregisterDestBuffer`) releases it when the get completes.
+
 A memcpy transfer is done inside the call, and the call that completes the last
 operation retypes the message `CMK_REG_NO_ZC_MSG`, frees the `NcpyEmInfo` and
 enqueues the regular entry method (`enqueuePostCompletion`). An RDMA get is
@@ -145,6 +152,7 @@ or `ckMigrate` (Q57).
 1. **The hold.** `postTransferStarts` takes `CkLocRec::noteMigrationHold` on
    the receiving element's record when the message's first transfer starts, as
    device channels do (ckchannel.md), and stores the record in `PostMsg::rec`.
+   A device post takes the same hold (below, Device posts).
    `emigrate` finds `migrationHolds` above 0 and defers the migration
    (`deferMigration`). The message's `CkRdmaPostDelivered` releases it
    (`releaseHold`: `noteMigrationRelease`, which posts `MigrateResumeMsg` once no
@@ -197,6 +205,62 @@ or `ckMigrate` (Q57).
    element's post; the post entry method does not run again. The element's
    re-post in `ckJustMigrated` matches it. The re-posting itself is not
    tracked (Q56).
+
+**Device posts.** A `nocopydevice` message has no `NcpyEmInfo` and no late
+form: its post entry method sets every pointer, and `CkRdmaDeviceIssueRgets`
+(ckrdmadevice.C), called by the generated code with the receiving object,
+copies the message into the one that will carry the regular entry method and
+calls `CkRdmaDevicePostStarts(copy, obj)` before it issues any transfer. That
+tracks the copy as a `PostMsg` (`info` null, `started` set) through the same
+`transferStarts` as a host post, so the element's record is held in every
+device mode: a device-to-device copy in the process (MEMCPY, and a sender
+without a location for the element, `CK_DEVICE_DEST_UNKNOWN`, whose receiver
+turns out to be in its process), a copy out of the sender's communication
+buffer (IPC) and a network get (RDMA). Each mode's completion
+(`CkRdmaDeviceRecvHandler`, `deviceUnknownDestCopied`) enqueues the copy with
+`enqueuePostCompletion` once all its buffers have landed, and the generated
+regular entry method calls `CkRdmaPostDelivered`, which releases the hold as
+for a host post. The hold covers the receiving element; the sender keeps its
+source buffer until its callback, as before. A generated `[exclusive]`
+nodegroup entry method whose node lock is taken re-sends a copy of the
+message and frees the original, so for a post or device entry its wrapper
+calls `CkRdmaPostDelivered` on a `CMK_REG_NO_ZC_MSG` delivery before it
+copies it (a host post's regular delivery and a device copy alike; test
+`zerocopy/zc_post_exclusive`). Two differences from a host post:
+
+- A device message delivered while the element's migration is pending is not
+  kept back (`CkRdmaPostHeldBack` is for host messages): its post entry method
+  runs on the present PE and its transfer holds the migration too (Kale's
+  decision Q87; `d2dtest -m`, round 2). A kept device message would be
+  forwarded after the element, and a device message that reaches a process
+  other than the one its sender named aborts (`CkRdmaDeviceIssueRgets`). The
+  wait is bounded by the device messages sent to the element before the
+  program stops sending (the AtSync step, or the program's own order around
+  `migrateMe`). Under `+LBAsync` or MetaLB the element keeps running while its
+  migration waits, so a steady stream of device messages delays the migration
+  until its senders stop; to be revisited with message-based regions (the
+  cloud spiral).
+- CkDyn delivers the regular entry method itself, not through generated code:
+  its device slots (`zcDeviceIssue`, ckdyn.C) pass the running object
+  (`CkPostCurrentObject()`: the `ArrayElemDyn`, `ChareDyn`, `MainchareDyn`,
+  `GroupDyn` or `NodeGroupDyn` that `CkInvokeEP` pushed) to
+  `CkRdmaDeviceIssueRgets`, and `zcArrive` calls `CkRdmaPostDelivered` on the
+  second delivery, the `CMK_REG_NO_ZC_MSG` copy, before the binding's hook,
+  both from `dispatch` and from `CkDynMgr::deposit` (a future value with a
+  device slot, whose receiving object is the `CkDynMgr` branch). Only an
+  `ArrayElemDyn` has a record to hold; for the others the call ends the
+  tracking. An exclusive `NodeGroupDyn` entry whose node lock is taken
+  re-sends a copy of the message without reaching `dispatch`, so
+  `NodeGroupDyn::callEntry` calls `CkRdmaPostDelivered` on the device delivery
+  before it copies it. The tests are `ckdyntest`'s `device/migrate` and
+  `device/future` phases, and its `migration_counts` phase, which checks that
+  every migration counted as started has finished.
+
+The location manager's own device post, `CkLocMgr::immigrateGPU` (the device
+half of a migration, received by the location manager group), is tracked like
+any object's post but takes no hold: a group branch has no record. It counts as
+a migration in progress for the disk checkpoint until its regular entry method,
+as the element's migration does anyway.
 
 **A message with several buffers (Q74).** An element does not call AtSync() or
 migrateMe() while a message with several nocopypost buffers has some of its
@@ -281,15 +345,16 @@ A migration that waits for a post transfer in flight is reported by the location
 ## Testing hooks
 
 - `CkPostTestParkCompletions(true)` keeps each point-to-point completion
-  (`enqueuePostCompletion`) on its PE until `CkPostTestParkCompletions(false)`
-  enqueues them, so tests keep a transfer in flight across a migration or a
-  checkpoint's start without a delay.
+  (`enqueuePostCompletion`, host and device) on its PE until
+  `CkPostTestParkCompletions(false)` enqueues them, so tests keep a transfer
+  in flight across a migration or a checkpoint's start without a delay.
 - `CkPostCountsForTest()`: this PE's counts of holds, releases (and those made
   while a migration waited), kept messages (delivered here or sent after their
   element), carried matches (out and in), and the three warnings.
 
 Tests: `tests/charm++/zerocopy/zc_post_rules`, one mode per rule; each mode
-that passes checks every count rather than timing.
+that passes checks every count rather than timing. Device posts:
+`tests/charm++/cuda/d2dtest -m` (check 9), on a GPU machine only.
 
 ## Tests
 
@@ -311,6 +376,13 @@ Supported:
 - `migrateMe`: waits for transfers in flight (`hold_me`, `held_back`, `stay`, `carry`, `pair_pending`).
 - `+LBAsync`: the same hold (`hold_lb +LBAsync`).
 - MetaLB: the same hold at the steps it balances (`hold_lb +MetaLB`).
+- device posts with `migrateMe` and with AtSync and a balancer: the same hold,
+  in every device mode (`cuda/d2dtest -m +balancer RotateLB`, and CkDyn device
+  slots in `ckdyntest` `device/migrate`; GPU only: CI builds d2dtest and does
+  not run it, and ckdyntest's device phases print SKIP on a build without CUDA
+  or HIP), for a migration within a process, and for a migration to another
+  process when no sender has the element's old location (below, Known limits;
+  with `CMK_GLOBAL_LOCATION_UPDATE`, every AtSync migration).
 - disk checkpoint: written after waiting and in-flight messages complete (`ckpt`, `ckpt_qd`).
 - whole-array destruction with waiting or unstarted posts and matches: dropped quietly (`whole_array`).
 - bound arrays: a hold is on the shared record; destroying one bound array leaves none there (`whole_array`); a migration of the surviving array afterwards crashes, charm#4460, outside the post API.
@@ -328,11 +400,27 @@ Refused (abort with a message):
 
 Not yet considered:
 - the node-level calls (`CkMatchNodeBuffer`, `CkPostNodeBuffer`): no test.
-- device post transfers: take no hold, charm#4459; no test.
+- device posts under `+LBAsync` and MetaLB: the same hold, no test; a stream
+  of device messages delays the migration until its senders stop (above,
+  Device posts).
 
 ## Known limits
 
-- Device post transfers (`CkRdmaDeviceIssueRgets`) take no migration hold
-  (charm#4459).
+- A device post message that reaches an element after it migrated to another
+  process aborts (`CkRdmaDeviceIssueRgets`: the sender named the process,
+  "Destination process does not match the one the sender determined"). The
+  location table is per process and only the processes the element left and
+  reached learn of a migration, so the message comes from a sender in a third
+  process that still has the old location. `d2dtest -m` round 4 sends from such
+  a sender (the previous process) after RotateLB's step; with 3 or more
+  processes it aborts there (an expected abort, README.txt). Workaround: build
+  Charm++ with `-DCMK_GLOBAL_LOCATION_UPDATE=1`, which the manual already
+  requires for migrating GPU applications (the note on GPU load balancing and
+  "Global Location Update"): every process then learns the new locations at
+  each load balancing step. With it, migrations must happen at AtSync
+  (`migrateMe` and `+LBAsync` are not supported in that mode), so AtSync
+  migration of device post receivers across 3 or more processes works with
+  that build (not run for this change). The general fix, in the device send
+  path, is a follow-up of charm#4459.
 - `CkPostTestParkCompletions` acts on the PE that handles the completion; with
   completions handled by another PE of the process it may not keep them.
