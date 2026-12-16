@@ -837,9 +837,9 @@ void CProxy_ArrayBase::ckInsertIdx(CkArrayMessage* m, int ctor, int proposedPe,
 
   int listenerData[CK_ARRAYLISTENER_MAXLEN];
   ca->prepareCtorMsg(m, listenerData);
-  if (ckIsDelegated())
+  if (CkDelegateMgr *dmgr = ckDelegatedTo())
   {
-    ckDelegatedTo()->ArrayCreate(ckDelegatedPtr(), ctor, m, idx, hostPe, _aid);
+    dmgr->ArrayCreate(ckDelegatedPtr(), ctor, m, idx, hostPe, _aid);
     return;
   }
 
@@ -1339,8 +1339,8 @@ void CProxyElement_ArrayBase::ckSend(CkArrayMessage* msg, int ep, int opts) cons
         "use bytes instead of integers?\n");
 #endif
   msg_prepareSend(msg, ep, ckGetArrayID(), opts);
-  if (ckIsDelegated())  // Just call our delegateMgr
-    ckDelegatedTo()->ArraySend(ckDelegatedPtr(), ep, msg, _idx, ckGetArrayID());
+  if (CkDelegateMgr *dmgr = ckDelegatedTo())  // Just call our delegateMgr
+    dmgr->ArraySend(ckDelegatedPtr(), ep, msg, _idx, ckGetArrayID());
   else
   {  // Usual case: a direct send
     CkArray* localbranch = ckLocalBranch();
@@ -1376,8 +1376,8 @@ void CProxySection_ArrayBase::ckSend(CkArrayMessage* msg, int ep, int opts)
   // Envelopes are not zeroed at allocation and not every caller sets the
   // policy (CkBroadcastMsgSection); the copies made below inherit it.
   CkSetMsgArrayIfNotThere(msg, _entryTable[ep]->ifNotThere);
-  if (ckIsDelegated())  // Just call our delegateMgr
-    ckDelegatedTo()->ArraySectionSend(ckDelegatedPtr(), ep, msg, _sid.size(), _sid.data(),
+  if (CkDelegateMgr *dmgr = ckDelegatedTo())  // Just call our delegateMgr
+    dmgr->ArraySectionSend(ckDelegatedPtr(), ep, msg, _sid.size(), _sid.data(),
                                       opts);
   else
   {
@@ -1717,10 +1717,10 @@ void CProxy_ArrayBase::ckBroadcast(CkArrayMessage* msg, int ep, int opts) const
   envelope* env = UsrToEnv(msg);
   env->setMsgtype(ArrayBcastMsg);
   msg->array_ep_bcast() = ep;
-  if (ckIsDelegated())
+  if (CkDelegateMgr *dmgr = ckDelegatedTo())
   {
     // Just call our delegateMgr
-    ckDelegatedTo()->ArrayBroadcast(ckDelegatedPtr(), ep, msg, _aid);
+    dmgr->ArrayBroadcast(ckDelegatedPtr(), ep, msg, _aid);
   }
   else
   {

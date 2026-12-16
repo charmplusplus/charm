@@ -22,6 +22,13 @@ pointer. A multicast is handed to the root (`sendToSection`), which copies it
 to each child (`recvMsg`, or `recvPacket` for a message above
 `split_threshold`) and delivers it to the local members (`sendToLocal`).
 
+The proxy itself holds the manager's group id, not a pointer to a branch
+(`CProxy::ckDelegatedTo` in `charm++.h` looks the calling PE's branch up at
+each send). So a proxy unpacked before the manager's branch exists, such as
+a readonly proxy in the processes that did not set it, sends through the
+manager once the branch is there, and the PEs of a process that share one
+readonly proxy each use their own branch; no send writes to the proxy.
+
 ## The load balancer's record of a multicast
 
 While communication statistics are being collected, `sendToSection` records

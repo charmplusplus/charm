@@ -701,12 +701,14 @@ class CkDelegateMgr : public IrrGroup {
 */
 class CProxy {
   private:
-    mutable CkDelegateMgr *delegatedMgr; // can be either a group or a nodegroup
-    CkDelegateData *delegatedPtr; // private data for use by delegatedMgr.
-    CkGroupID delegatedGroupId;
-    bool isNodeGroup;
+    // The delegate manager is named by its group id only and its local branch
+    // is looked up at each use (ckDelegatedTo): a proxy can be unpacked before
+    // the branch exists, and one readonly proxy is shared by the PEs of a process.
+    CkDelegateData *delegatedPtr; // private data for use by the delegate manager.
+    CkGroupID delegatedGroupId;   // zero: not delegated
+    bool isNodeGroup;             // the manager is a nodegroup
   protected: //Never allocate CProxy's-- only subclass them.
- CProxy() :  delegatedMgr(0), delegatedPtr(0), isNodeGroup(false)
+ CProxy() :  delegatedPtr(0), isNodeGroup(false)
       {delegatedGroupId.setZero(); }
 
 #define CK_DELCTOR_PARAM CkDelegateMgr *dTo,CkDelegateData *dPtr
@@ -715,14 +717,13 @@ class CProxy {
 /// Delegation constructor: used when building 
 ///   an element proxy from a collective proxy, like in "aProxy[i]".
     CProxy(CK_DELCTOR_PARAM)
-	:delegatedMgr(dTo), isNodeGroup(false)
+	:delegatedPtr(NULL), isNodeGroup(false)
         {
-            delegatedPtr = NULL;
             delegatedGroupId.setZero();  // pup reads it even when not delegated
-            if(delegatedMgr != NULL && dPtr != NULL) {
-                delegatedPtr = delegatedMgr->ckCopyDelegateData(dPtr);            
-		delegatedGroupId = delegatedMgr->CkGetGroupID();
-		isNodeGroup = delegatedMgr->isNodeGroup();
+            if(dTo != NULL) {
+		delegatedGroupId = dTo->CkGetGroupID();
+		isNodeGroup = dTo->isNodeGroup();
+                if (dPtr != NULL) delegatedPtr = dTo->ckCopyDelegateData(dPtr);
 	    }
         }
   public:
@@ -751,42 +752,25 @@ class CProxy {
     /// Remove delegation from this proxy.
     void ckUndelegate(void);
     
-    /// Return true if this proxy is delegated. Asks ckDelegatedTo, which
-    /// finds the manager of a proxy unpacked before the manager existed.
+    /// Return true if this proxy is delegated and its manager has a branch here.
     int ckIsDelegated(void) const { return(ckDelegatedTo()!=NULL);}
     
     /// Return the delegator of this proxy, to which the proxies' messages
-    ///  are actually sent.
+    ///  are actually sent: the calling PE's branch (the process's, for a
+    ///  nodegroup), or NULL when not delegated or a group manager's branch
+    ///  does not exist yet. CkLocalNodeBranch waits for a nodegroup manager.
     inline CkDelegateMgr *ckDelegatedTo(void) const { 
-
-      // needed if proxy was defined before group creation 
-      // (i.e. for delegated readonly proxies)
-      if (delegatedMgr == NULL && !delegatedGroupId.isZero()) {
-	if (isNodeGroup) {
-	  delegatedMgr=(CkDelegateMgr *)CkLocalNodeBranch(delegatedGroupId);
-	}
-	else {
-	  delegatedMgr=(CkDelegateMgr *)CkLocalBranch(delegatedGroupId);
-	}
-      }
-
-      return delegatedMgr; 
+      if (delegatedGroupId.isZero()) return NULL;
+      return (CkDelegateMgr *)(isNodeGroup ? CkLocalNodeBranch(delegatedGroupId)
+                                           : CkLocalBranch(delegatedGroupId));
     }
 
-    
-    
     /// Return the delegator's local data associated with this proxy.
     inline CkDelegateData *ckDelegatedPtr(void) const {return delegatedPtr;}
     
-    /// Return the groupID of our delegator.
+    /// Return the groupID of our delegator (zero when not delegated).
     ///   Note that this can be a GroupID or a NodeGroupID, so be careful!
-    CkGroupID ckDelegatedIdx(void) const {
-    	if (delegatedMgr) return delegatedMgr->CkGetGroupID();
-	else {
-	  CkGroupID gid; gid.setZero();
-	  return gid;
-	}
-    }
+    CkGroupID ckDelegatedIdx(void) const { return delegatedGroupId; }
     
     /// Pup the data for this proxy.  Only needed for delegated proxies.
     void pup(PUP::er &p);
