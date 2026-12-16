@@ -94,7 +94,8 @@ class CkMulticastMgr: public CkDelegateMgr
         void updateRedNo(mCastEntryPtr, int red);
         /// Configure a client to accept the reduction result
         void setReductionClient(CProxySection_ArrayElement &, redClientFn fn,void *param=NULL);
-        /// Configure a client to accept the reduction result
+        /// Configure a client to accept the reduction result. The manager
+        /// copies *cb; the pointer stays the caller's. Valid on any PE.
         void setReductionClient(CProxySection_ArrayBase &, CkCallback *cb);
         /// reduction trigger
         void contribute(CkSectionInfo &sid, int userData=-1, int fragSize=-1);
@@ -116,7 +117,7 @@ class CkMulticastMgr: public CkDelegateMgr
         /// Does nothing; kept for source compatibility
         void resetSection(CProxySection_ArrayBase &proxy);
         /// entry setReductionClient called off the section's home PE
-        void recvSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback &cb);
+        void recvSectionClient(const std::vector<CkSectionInfo> &secs, bool hasCb, const CkCallback &cb);
         /// Implement the CkDelegateMgr interface to accept the delegation of a section proxy
         virtual void initDelegateMgr(CProxy *proxy, int opts=0);
         /// To implement the CkDelegateMgr interface for section mcasts
@@ -127,6 +128,7 @@ class CkMulticastMgr: public CkDelegateMgr
         void rebuild(CkSectionInfo &);
 
         // ------------------------- Group Section Functions ------------------------
+        /// As for an array section: *cb is copied
         void setReductionClient(CProxySection_Group &proxy, CkCallback *cb);
         /// release buffered contributed messages, send them to parent
         void GroupSectionSend(CkDelegateData *pd,int ep,void *m,int nsid,CkSectionID *s);
@@ -137,8 +139,8 @@ class CkMulticastMgr: public CkDelegateMgr
         /// The reduction client of the n sub-sections of a cross-array section
         CkCallback *newXArrayCallback(int n);
         mCastEntry *rebuild(mCastRoot *rec);
-        void setSectionClient(const std::vector<CkSectionInfo> &secs, CkCallback *cb);
-        void homeSectionClient(const std::vector<CkSectionInfo> &secs, CkCallback *cb);
+        void setSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb);
+        void homeSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb);
         /// Call setup() to start the build of the spanning tree rooted at entry
         void initCookie(mCastEntry *entry);
         /// Actually trigger the multicast to a section of a chare array

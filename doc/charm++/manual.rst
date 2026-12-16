@@ -8271,11 +8271,20 @@ required the migrated owner to call, is kept and does nothing.
 
 A reduction client set with ``setReductionClient`` on a PE other than the
 home PE is sent there in a message, so it takes effect when that message
-arrives; set it while no reduction of the section is in progress. Such a
-client must be a ``CkCallback`` to an entry method: a C-function client is
-valid only on the PE that made it, and setting one away from the home PE
-aborts. A migrating owner whose callback names itself by array index does
-not need to set the client again.
+arrives; set it while no reduction of the section is in progress. A
+migrating owner whose callback names itself by array index does not need
+to set the client again.
+
+``setReductionClient`` copies the ``CkCallback``: the pointer passed stays
+the caller's, to reuse or delete, on the home PE and away from it. A null
+pointer removes the client, and results go to the callback the members
+contribute with. Away from the home PE the client can be any
+``CkCallback`` except one made from a one-argument C function
+(``CkCallback(Ck1CallbackFn)``), which would run on the home PE: setting
+it aborts. ``CkCallback(fn, param)`` runs its function on the PE that
+made the callback. The form of ``setReductionClient`` that takes a
+function and a parameter instead of a ``CkCallback`` can be called only
+on the home PE.
 
 .. _cross array section:
 
@@ -8409,7 +8418,8 @@ delegation:
 
      CProxySection_Hello sectProxy;
      CkMulticastMgr *mcastGrp = CProxy_CkMulticastMgr(mCastGrpId).ckLocalBranch();
-     mcastGrp->setReductionClient(sectProxy, new CkCallback(...));
+     CkCallback cb(...);
+     mcastGrp->setReductionClient(sectProxy, &cb);   // cb is copied
 
 The chare that owns the section proxy may migrate; its pup method has
 nothing to do for the section beyond pupping the proxy (see "Section

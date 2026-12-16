@@ -47,13 +47,21 @@ cookie given to `rebuild`, aborts with a message.
   and hands it to the root, which copies it to each child (`recvMsg`, or
   `recvPacket` for a message above `split_threshold`) and delivers it to
   the local members (`sendToLocal`).
-- **Reduction client.** `setReductionClient` with a `CkCallback` on another
-  PE sends the callback to the home PE (`recvSectionClient`), all
-  sub-sections of a cross-array section in one message; it takes effect
-  when the message arrives. For a cross-array section the home PE then
-  starts a new final reducer, so a client set while the sub-sections'
-  results of one reduction are arriving loses that reduction. A C-function
-  callback, and the `redClientFn` form, abort off the home PE.
+- **Reduction client.** `setReductionClient` stores a copy of the
+  `CkCallback` in the root entry (`homeSectionClient`) and deletes the copy
+  it replaces; the caller keeps its pointer. A null pointer stores none, and
+  a result then goes to the callback of the contributions. The root sends a
+  result through a copy of the stored callback, because a client that runs
+  inline may set the next client. On another PE the callback is sent to the
+  home PE (`recvSectionClient`), all sub-sections of a cross-array section
+  in one message; it takes effect when the message arrives. For a
+  cross-array section the home PE then starts a new final reducer, so a
+  client set while the sub-sections' results of one reduction are arriving
+  loses that reduction. Off the home PE a `call1Fn` callback
+  (`CkCallback(Ck1CallbackFn)`), whose function would run on the home PE,
+  and the `redClientFn` form abort; a `callCFn` callback is sent like any
+  other and runs on the PE that made it. A proxy with no section sets
+  nothing.
 - `rebuild(CkSectionInfo&)` and `setSection(CkSectionInfo&)` abort off the
   home PE.
 

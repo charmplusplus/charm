@@ -230,7 +230,8 @@ class Owner : public CBase_Owner {
   int roundAfterMove = -1;
 
   void setClient() {
-    section.setReductionClient(new CkCallback(CkIndex_Main::clientResult(NULL), mainProxy));
+    CkCallback cb(CkIndex_Main::clientResult(NULL), mainProxy);
+    section.setReductionClient(&cb);   // copied
   }
 
 public:

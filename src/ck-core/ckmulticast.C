@@ -1239,11 +1239,14 @@ void CkMulticastMgr::setReductionClient(CProxySection_Group &proxy, CkCallback *
   for (int i=0; i<proxy.ckGetNumSections(); i++)
     secs.push_back(proxy.ckGetSectionID(i)._cookie);
   setSectionClient(secs, cb);
+  if (secs.empty()) return;
 }
 
-/// Set cb, which this call owns, as the client of the section with the
-/// sub-sections secs: here if this PE is their home, else by a message to it.
-void CkMulticastMgr::setSectionClient(const std::vector<CkSectionInfo> &secs, CkCallback *cb)
+/// Make a copy of *cb the client of the section with the sub-sections secs:
+/// here if this PE is their home, else by a message to it. cb stays the
+/// caller's. NULL means no client: a result goes to the callback of the
+/// contributions.
+void CkMulticastMgr::setSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb)
 {
   int home = secs[0].pe;
   for (const CkSectionInfo &s : secs) {
@@ -1256,45 +1259,38 @@ void CkMulticastMgr::setSectionClient(const std::vector<CkSectionInfo> &secs, Ck
     homeSectionClient(secs, cb);
     return;
   }
-  if (cb->type == CkCallback::callCFn)
+  // call1Fn runs its function on the PE that delivers the result, the home PE.
+  if (cb != NULL && cb->type == CkCallback::call1Fn)
     CkAbort("CkMulticastMgr setReductionClient: called on PE %d for a section whose home is "
-            "PE %d with a C-function callback, which is valid only on the PE that made it; "
-            "use an entry-method CkCallback when the section's owner migrates", CkMyPe(), home);
-  CProxy_CkMulticastMgr(thisgroup)[home].recvSectionClient(secs, *cb);
-  delete cb;
+            "PE %d with a CkCallback(Ck1CallbackFn), whose function would run on PE %d; "
+            "use CkCallback(fn, param), which runs on the PE that made it, or an "
+            "entry-method CkCallback", CkMyPe(), home, home);
+  CProxy_CkMulticastMgr(thisgroup)[home].recvSectionClient(secs, cb != NULL, cb ? *cb : CkCallback());
 }
 
 /// entry: setReductionClient called off the home PE of secs
-void CkMulticastMgr::recvSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback &cb)
+void CkMulticastMgr::recvSectionClient(const std::vector<CkSectionInfo> &secs, bool hasCb, const CkCallback &cb)
 {
-  homeSectionClient(secs, new CkCallback(cb));
+  homeSectionClient(secs, hasCb ? &cb : NULL);
 }
 
-void CkMulticastMgr::homeSectionClient(const std::vector<CkSectionInfo> &secs, CkCallback *cb)
+void CkMulticastMgr::homeSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb)
 {
-  CkCallback *sectionCB;
   int numSubSections = secs.size();
-  // If its a cross-array section,
+  // The sub-sections of a cross-array section share one stored callback.
+  delete localRoot(secs[0], "setReductionClient")->red.storedCallback;
+  CkCallback *sectionCB = cb ? new CkCallback(*cb) : NULL;
   if (numSubSections > 1)
   {
     /** @warning: setReductionClient in cross section reduction should be phased out
      * Issue: https://github.com/charmplusplus/charm/issues/1249
-     * Since finalCB is already set in initDelegateMgr it needs to be deleted here
-     * There will still be a memory leak for the instantiation of XGroupSectionReducer object
-     * Since this function will eventually be phased out, it is only a quick fix
+     * The XGroupSectionReducer object is not freed.
      */
-    // Configure the final cross-section reducer
-    mCastEntry *entry = localRoot(secs[0], "setReductionClient");
-    delete entry->red.storedCallback;
+    // Each sub-section deposits its result with the final cross-section reducer
     ck::impl::XGroupSectionReducer *red =
-      new ck::impl::XGroupSectionReducer(numSubSections, cb);
-    // Configure the subsection callback to deposit with the final reducer
+      new ck::impl::XGroupSectionReducer(numSubSections, sectionCB);
     sectionCB = new CkCallback(ck::impl::processSectionContribution, red);
   }
-  // else, just direct the reduction to the actual client cb
-  else
-      sectionCB = cb;
-  // Wire the sections together by storing the subsection cb in each sectionID
   for (int i=0; i<numSubSections; i++)
       localRoot(secs[i], "setReductionClient")->red.storedCallback = sectionCB;
 }
@@ -1524,8 +1520,12 @@ void CkMulticastMgr::reduceFragment (int index, CkSectionInfo& id,
             // Set the reference number based on the user flag at the contribute call
             CkSetRefNum(newmsg, userFlag);
             // Trigger the appropriate reduction client
-            if (redInfo.storedCallback != NULL)
-                redInfo.storedCallback->send(newmsg);
+            if (redInfo.storedCallback != NULL) {
+                // A copy: a client run inline may set a new client, which
+                // deletes the stored one.
+                CkCallback client = *redInfo.storedCallback;
+                client.send(newmsg);
+            }
             else if ( !msg_cb.isInvalid() )
                 msg_cb.send(newmsg);
             else if (redInfo.storedClient != NULL) {

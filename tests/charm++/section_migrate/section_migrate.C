@@ -138,9 +138,10 @@ static void checkResult(int round, int seen, CkReductionMsg* m) {
 class Elem;
 static void inlineClientFn(void* root, void* msg);
 
-static CkCallback* newClient(Elem* root) {
-  if (inlineClient) return new CkCallback(inlineClientFn, root);
-  return new CkCallback(CkIndex_Main::redDone(NULL), mainProxy);
+// setReductionClient copies the callback.
+static CkCallback client(Elem* root) {
+  if (inlineClient) return CkCallback(inlineClientFn, root);
+  return CkCallback(CkIndex_Main::redDone(NULL), mainProxy);
 }
 
 class Main : public CBase_Main {
@@ -401,12 +402,14 @@ public:
       if (autoDelegate) {
         sec.resetSection();
         emptySec.resetSection();
-        sec.setReductionClient(newClient(this));
+        CkCallback cb = client(this);
+        sec.setReductionClient(&cb);
       } else {
         CkMulticastMgr* mg = mcastMgr(sec.ckGetArrayID());
         mg->resetSection(sec);
         mg->resetSection(emptySec);
-        mg->setReductionClient(sec, newClient(this));
+        CkCallback cb = client(this);
+        mg->setReductionClient(sec, &cb);
       }
     }
   }
@@ -419,12 +422,14 @@ public:
     sec = CProxySection_Elem::ckNew(thisProxy.ckGetArrayID(), members);
     emptySec = CProxySection_Elem::ckNew(thisProxy.ckGetArrayID(), emptyMembers);
     if (autoDelegate) {
-      sec.setReductionClient(newClient(this));
+      CkCallback cb = client(this);
+      sec.setReductionClient(&cb);
     } else {
       CkMulticastMgr* mg = mcastMgr(thisProxy.ckGetArrayID());
       sec.ckSectionDelegate(mg);
       emptySec.ckSectionDelegate(mg);
-      mg->setReductionClient(sec, newClient(this));
+      CkCallback cb = client(this);
+      mg->setReductionClient(sec, &cb);
     }
     hasSection = true;
     if (useCopies) {
