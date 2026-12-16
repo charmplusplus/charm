@@ -70,7 +70,7 @@ inline void liveVizRequestUnpack(const liveVizRequestMsg *src,T &dest)
 */
 void liveVizDeposit(const liveVizRequest &req,
                     int startx, int starty,
-                    int sizex, int sizey, const byte * imageData,
+                    int sizex, int sizey, const unsigned char * imageData,
                     ArrayElement* client,
                     liveVizCombine_t combine=sum_image_data);
 
@@ -78,7 +78,7 @@ void liveVizDeposit(const liveVizRequest &req,
 //As above, but taking a message instead of a request:
 inline void liveVizDeposit(liveVizRequestMsg *reqMsg,
 		    int startx, int starty,
-		    int sizex, int sizey, const byte * imageData,
+		    int sizex, int sizey, const unsigned char * imageData,
 		    ArrayElement* client,
                    liveVizCombine_t combine=sum_image_data)
 {
@@ -129,7 +129,7 @@ void liveVizPollDeposit(ArrayElement *from,
 						int startx, int starty, 
 						int sizex, int sizey,             // The dimensions of the piece I'm depositing
 						int imagewidth, int imageheight,  // The dimensions of the entire image
-						const byte * imageData,
+						const unsigned char * imageData,
 						liveVizCombine_t _image_combine_reducer=sum_image_data,
 						int bytes_per_pixel=3
 						);
