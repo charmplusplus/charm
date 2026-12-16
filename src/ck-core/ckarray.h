@@ -980,6 +980,10 @@ private:
     void insert(CkArrayMessage* const msg, const int epoch)
     {
       const int offset = getOffset(epoch);
+      // A negative offset would make the loop below run forever
+      if (offset < 0)
+        CkAbort("Array broadcast %d arrived again (the oldest still expected is %d)",
+                epoch, headEpoch);
       if (offset >= storage.size())
       {
         // Size of storage is always a power of 2 to ease masking

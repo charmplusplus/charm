@@ -914,7 +914,10 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
             }
 	  }
 
-        _inrestart = false;
+	// _inrestart is one flag per process, and CkLocCache::pup reads it while a PE
+	// restores its groups: clear it once every PE of the process is past that.
+	CmiNodeBarrier();
+	if (CmiMyRank()==0) _inrestart = false;
 
    	if (CmiMyRank()==0) _initDone();  // this rank will trigger other ranks
    	//_initDone();
