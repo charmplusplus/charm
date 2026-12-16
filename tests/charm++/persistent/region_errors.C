@@ -16,7 +16,11 @@
  *   rearm_auto      a re-arm of an AutoRearm counter
  *   destroyed_use   addPiece on a destroyed region
  *   destroy_twice   a second destroy
- *   device          a region of device memory
+ *   device          a region of device memory, in a build without CUDA or HIP
+ *                   and without the mock device operations
+ *   stream_host_remote  (two processes, mock device operations) element 1, in
+ *                   the other process, puts with a stream into element 0's
+ *                   region of host memory, which no path carries
  *   local_and_done  a put with both .local and .done
  *   not_simple      r.target(origin) on a region made without a callback
  *   bad_action      a counter whose action takes marshalled parameters
@@ -138,6 +142,10 @@
  *   held_owner_gone as never_inserted; once element 0 has arrived Main
  *                   destroys E's array (the owner's and the origin's): the
  *                   run reaches quiescence and exits normally
+ *   device_alloc_migrate  (mock device operations) element 0 also owns a
+ *                   device region from CkRegion::alloc, written by itself
+ *                   (contents live): its migration aborts at the pack until
+ *                   G5 step 2
  * An origin's transfer in flight at its pack (two processes; make
  * test-inflight, not in make test):
  *   inflight        element 1, on the last PE, holds an uncounted target of
@@ -180,16 +188,18 @@
 /*readonly*/ CProxy_Helper helperProxy;
 
 enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECTS, AFTER_DESTROY, REARM_EARLY,
-            REARM_AUTO, DESTROYED_USE, DESTROY_TWICE, DEVICE, LOCAL_AND_DONE, NOT_SIMPLE, BAD_ACTION, WRONG_OBJECT,
+            REARM_AUTO, DESTROYED_USE, DESTROY_TWICE, DEVICE, STREAM_HOST_REMOTE, LOCAL_AND_DONE, NOT_SIMPLE,
+            BAD_ACTION, WRONG_OBJECT,
             VALUE_DESTROYED, AFTER_OWNER_ARRAY, HELPER_PE, NOT_PUPPED, NOT_REOPENED, REOPEN_TWICE, DESTROY_ABOUT,
             PARTLY_FILLED, ACTION_PENDING, NO_SYNC_RESUME, MIGRATE_OWNER, MIGRATE_ORIGIN, ATSYNC_ASYNC, INFLIGHT,
             ABOUT_TARGET, LATE_TARGET, NEVER_INSERTED, DELETED_USED, DELETED_KEPT, DELETED_UNUSED, DELETED_UNUSED_HASHED,
             DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED,
             HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, READY_MIGRATE_OFF,
-            NOT_READY_PUT, NMODES };
+            NOT_READY_PUT, DEVICE_ALLOC_MIGRATE, NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
+                                        "stream_host_remote",
                                         "local_and_done", "not_simple", "bad_action",    "wrong_object",
                                         "value_destroyed", "after_owner_array", "helper_pe",
                                         "not_pupped",
@@ -201,7 +211,7 @@ static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_pas
                                         "destroy_justmigrated", "release_justmigrated", "destroy_resumed",
                                         "delete_justmigrated", "held_origin_gone",
                                         "held_owner_gone", "delete_array_justmigrated", "deferred_never_acked",
-                                        "ready_migrate_off", "not_ready_put"};
+                                        "ready_migrate_off", "not_ready_put", "device_alloc_migrate"};
 // the modes in which both elements call AtSync
 static bool migrationMode(int m) {
   return (m >= NOT_PUPPED && m <= NO_SYNC_RESUME) || m == ATSYNC_ASYNC || (m >= INFLIGHT && m <= NEVER_INSERTED) ||
@@ -215,6 +225,16 @@ static bool passMode(int m) { return m == DESTROY_RESUMED || m == DELETE_JUSTMIG
 static inline int lastPe() { return CkNumPes() - 1; }
 static const size_t B = 1000;
 static const size_t BIG = 1u << 20;
+
+// The modes that run under the mock device operations, installed on every
+// process before any region (a build without CUDA or HIP).
+void useMockDevice() {
+#if !CMK_GPU
+  char** argv = CkGetArgv();
+  if (argv[1] != nullptr && (!strcmp(argv[1], "stream_host_remote") || !strcmp(argv[1], "device_alloc_migrate")))
+    CkPersistentUseMockDeviceForTest();
+#endif
+}
 
 // late_target: element 0 is asked to make a target after its PE's statistics
 static CProxy_E lateProxy;
@@ -238,6 +258,14 @@ public:
       if (m->argc > 1 && !strcmp(m->argv[1], modeNames[k])) mode = k;
     if (mode < 0) CkAbort("region_errors: give a mode\n");
     if (mode == DELETE_ARRAY_JUSTMIGRATED && CkNumPes() < 3) CkAbort("region_errors: %s needs 3 PEs\n", m->argv[1]);
+    if (mode == STREAM_HOST_REMOTE && CkNumNodes() < 2)
+      CkAbort("region_errors: %s needs 2 processes\n", m->argv[1]);
+#if CMK_GPU
+    if (mode == STREAM_HOST_REMOTE || mode == DEVICE_ALLOC_MIGRATE || mode == DEVICE)
+      CkAbort("region_errors: %s skipped (a CUDA or HIP build): device regions need a CUDA or HIP build; a stream "
+              "into a host region of another process cannot be carried; comes in G5 step 2\n",
+              m->argv[1]);
+#endif
     delete m;
     mainProxy = thisProxy;
     helperProxy = CProxy_Helper::ckNew();
@@ -253,7 +281,7 @@ public:
     }
     e[0].insert(0);
     if (mode != DELETED_KEPT)
-      e[1].insert(deletionMode(mode) || mode == INFLIGHT ? lastPe() : 0);
+      e[1].insert(deletionMode(mode) || mode == INFLIGHT || mode == STREAM_HOST_REMOTE ? lastPe() : 0);
     if (mode == LATE_TARGET) e[2].insert(1);
     e.doneInserting();
     lateProxy = e;  // on PE 0, where element 1 uses it
@@ -404,7 +432,7 @@ static void notReadyHook(const CkObjId& origin, const CkObjId&) {
 
 class E : public CBase_E {
   std::vector<char> buf, src, dst;
-  CkRegion reg;
+  CkRegion reg, dreg;
   CkCounter ctr, local, ctr2;
   CkTarget tgt, self;
   int destroys = 0;
@@ -425,6 +453,7 @@ public:
     p | src;
     p | dst;
     if (mode != NOT_PUPPED) p | reg;
+    p | dreg;
     p | ctr;
     p | local;
     p | ctr2;
@@ -546,6 +575,16 @@ public:
         thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
         AtSync();
         break;
+      case DEVICE_ALLOC_MIGRATE: {
+        // written by its owner: its contents are live at the pack
+        dreg = CkRegion::alloc(B, CkMem::Device, 0, CkRegion::SkipDeadContents);
+        dreg.addPiece(0, B);
+        CkTarget t = dreg.target(0, thisProxy[0]);
+        CkPut(t, src.data(), B);
+        thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
+        AtSync();
+        break;
+      }
       case PARTLY_FILLED:
         thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
         ctr2 = CkCounter(2);
@@ -623,6 +662,11 @@ public:
     switch (mode) {
       case PAST_PIECE: CkPut(tgt, src.data(), B + 1); break;
       case PAST_OFFSET: CkPut(tgt, src.data(), B, CkPutOpts().offset(1)); break;
+      case STREAM_HOST_REMOTE: {
+        static char stream;  // a mock stream: any pointer
+        CkPut(tgt, src.data(), B, CkPutOpts().stream(&stream));
+        break;
+      }
       case GET_PAST: CkGet(dst.data(), 2 * B, tgt); break;
       case NO_REGION: CkPut(tgt, src.data(), 8); break;
       case NO_COUNTER: CkSignal(tgt); break;
