@@ -12,11 +12,13 @@
 //   contributes to a section reduction, which needs the cookie that only a
 //   multicast through the manager carries.
 // ./mcast_remote -ckpt, then ./mcast_remote +restart mcast_remote.log [-stale]
-//   Main keeps the delegated proxy in itself only, hands it to the last
-//   element for one multicast and reduction, and checkpoints. The restarted
-//   Main, restored before the manager, delegates its proxy again and hands it
-//   to the last element; the members contribute as before. With -stale Main
-//   does not delegate again and the multicast must abort.
+//   Main hands its own copy of the delegated proxy to the last element for
+//   one multicast and reduction, and checkpoints. The restart restores the
+//   readonly and Main before the manager, and PE 0 packs the readonlies for
+//   the other processes before the manager exists. The restarted Main
+//   delegates its proxy again and hands it to the last element; the members
+//   contribute as before. With -stale Main does not delegate again and the
+//   multicast must abort.
 #include "mcast_remote.decl.h"
 #include "ckmulticast.h"
 #include "LBManager.h"
@@ -61,8 +63,8 @@ class Main : public CBase_Main {
     for (int i = 0; i < numElems; i++) all.emplace_back(CkArrayIndex1D(i));
     sec = CProxySection_Elem::ckNew(elems.ckGetArrayID(), all);
     delegate();
+    roSec = sec;
     if (mode == 1) {
-      roSec = sec;
       elems[numElems - 1].sendReadonly();
     } else {
       elems[numElems - 1].sendThrough(sec);
