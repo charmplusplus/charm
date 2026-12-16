@@ -242,8 +242,9 @@ env:
     examples/charm++/user-driven-interop
     examples/charm++/hello/local
 
-  # Run again several times on macOS in the full tier: on its 3-core runner
-  # these have failed from races that other platforms did not show.
+  # Run again several times on macOS in the nightly run and in a manual
+  # full-tier run (not after a push): on its 3-core runner these have failed
+  # from races that other platforms did not show.
   MACOS_REPEAT_DIRS: >-
     tests/charm++/bcast_epoch_wrap
     tests/charm++/load_balancing/lbsweep
@@ -623,7 +624,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: TESTRUN_PROCS=2 .github/ci/run-tests.sh test 2p
       - name: repeat the race-prone tests (single process, 5 times)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' && github.event_name != 'push' }}
         run: |
           rc=0
           for i in 1 2 3 4 5; do
