@@ -62,8 +62,10 @@ cookie given to `rebuild`, aborts with a message.
   and the `redClientFn` form abort; a `callCFn` callback is sent like any
   other and runs on the PE that made it. A proxy with no section sets
   nothing.
-- `rebuild(CkSectionInfo&)` and `setSection(CkSectionInfo&)` abort off the
-  home PE.
+- `rebuild(CkSectionInfo&)`, valid only on the home PE, makes the next
+  multicast rebuild the tree (it sets `needRebuild`); it does nothing while
+  the tree is being built, or for a group section.
+  `setSection(CkSectionInfo&)` aborts: a registered section has its tree.
 
 Rescaling (`rescale.md`) carries out only the no-op rescale, in which every
 PE stays, so a home PE is never removed. A rescale that removes PEs will
@@ -110,10 +112,14 @@ refreshes the home PE's knowledge of where they are; the next one rebuilds).
 `rebuild` allocates a new root entry, links it behind the old one
 (`oldc`/`newc`), makes it the record's `cur`, marks the old one obsolete and
 tears it down (`teardown` to each child, recursively), and builds the new
-tree (`initCookie`, `setup`). A root replaced while its own tree was still
-being built (`rebuild` called twice in a row through the public call) tears
-its children down when they report (`childrenReady`). Reductions arriving at
-an old root are passed to the newest (`recvRedMsg`, obsolete branch).
+tree (`initCookie`, `setup`). Only a root whose tree is built is replaced:
+`needRebuild` is set on a ready root, by a completed reduction or by the
+public `rebuild`, and a new root starts with it clear. A child gets its
+teardown only after it has registered with its parent (`recvCookie`, sent
+from its own `childrenReady`). So no entry is obsolete before
+`childrenReady` has run on it, which `childrenReady` and `rebuild` assert.
+Reductions arriving at an old root are passed to the newest (`recvRedMsg`,
+obsolete branch).
 
 An obsolete entry still delivers the multicasts that were already inside the
 old tree: `recvMsg` on an obsolete entry forwards to the old children and to
@@ -134,27 +140,22 @@ inside the old tree, and nothing orders them with `freeup`:
   `children`), and when handled, in the child's `received` (`delivered`).
   These are the multicasts (a split multicast counts once, at packet 0), the
   `teardown` (`obsoleteTree`), and the `updateRedNo`
-  (`sendRedNoToChildren`). A child can get two teardowns, from a rebuild
-  that found only some children registered and from `childrenReady`; both
-  are counted. A root tears itself down by a direct call (`resetCookie`),
+  (`sendRedNoToChildren`). A root tears itself down by a direct call (`resetCookie`),
   never by a message. A root also counts the multicasts handed to it
   (`injected`, in `sendFromRoot`), whichever PE sent them. Only the record's
   `cur` is handed multicasts, so a replaced root gets no further one.
 - `freeup(cookie, expected)` records `expected`, the number of counted
   messages the parent sent to this entry, or the root's own `injected` when
   the argument is -1, and sets `freeRequested`.
-- `tryFree` deletes the entry when its tree is built (`built`, set in
-  `childrenReady`) and `received == expected`. Only then are its own
-  `sentToChild` counts final, so only then does it send `freeup` with those
-  counts to its children. `tryFree` runs from `freeup`, from `delivered` and
-  from `childrenReady`, whichever comes last. The `built` test is for a root
-  replaced before its tree was built (two `rebuild` calls in a row): with no
-  multicast, its count is complete at once, while its own `setup` and its
-  children's `recvCookie` may still be queued.
+- `tryFree` deletes the entry when `received == expected`. Only then are
+  its own `sentToChild` counts final, so only then does it send `freeup`
+  with those counts to its children. `tryFree` runs from `freeup` and from
+  `delivered`, whichever comes last.
 
-Invariant: an entry is deleted only after its tree is built and the last
-counted message its parent sent to it has been handled, so no multicast,
-teardown or reduction number reaches a freed entry. `sendToLocal` asserts that an entry with no local members has no
+Invariant: an entry is deleted only after the last counted message its
+parent sent to it has been handled, and its tree was built before it was
+replaced, so no multicast, teardown, reduction number or child's
+`recvCookie` reaches a freed entry. `sendToLocal` asserts that an entry with no local members has no
 parent: only a root, current or replaced, is in that state.
 
 Not covered by the count:

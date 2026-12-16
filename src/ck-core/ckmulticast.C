@@ -166,19 +166,16 @@ class mCastEntry
         /// -1 until freeup sets it
         int expected;
         char freeRequested;
-        /// childrenReady has run: every child is registered, so a teardown
-        /// has reached or been sent to each of them
-        char built;
     private:
         char flag;
 	char grpSec;
     public:
         mCastEntry(CkArrayID _aid): aid(_aid), numChild(0), localGrpElem(0), asm_msg(NULL),
                    asm_fill(0), oldc(NULL), newc(NULL), needRebuild(0), received(0), injected(0),
-                   expected(-1), freeRequested(0), built(0), flag(COOKIE_NOTREADY), grpSec(0) {}
+                   expected(-1), freeRequested(0), flag(COOKIE_NOTREADY), grpSec(0) {}
         mCastEntry(CkGroupID _gid): aid(_gid), numChild(0), localGrpElem(0), asm_msg(NULL),
                    asm_fill(0), oldc(NULL), newc(NULL), needRebuild(0), received(0), injected(0),
-                   expected(-1), freeRequested(0), built(0), flag(COOKIE_NOTREADY), grpSec(1) {}
+                   expected(-1), freeRequested(0), flag(COOKIE_NOTREADY), grpSec(1) {}
         mCastEntry(mCastEntry *);
         /// Check if this tree is only a branch and has a parent
         inline int hasParent() { return parentGrp.get_val()?1:0; }
@@ -376,7 +373,7 @@ void _ckMulticastInit(void)
 
 mCastEntry::mCastEntry (mCastEntry *old): 
   numChild(0), oldc(NULL), newc(NULL), received(0), injected(0), expected(-1), freeRequested(0),
-  built(0), flag(COOKIE_NOTREADY), grpSec(old->isGrpSec())
+  flag(COOKIE_NOTREADY), grpSec(old->isGrpSec())
 {
   aid = old->aid;
   parentGrp = old->parentGrp;
@@ -418,7 +415,10 @@ void CkMulticastMgr::setSection(CkSectionInfo &_id, CkArrayID aid, CkArrayIndex 
 
 void CkMulticastMgr::setSection(CkSectionInfo &id)
 {
-  initCookie(localRoot(id, "setSection"));
+  (void)id;
+  CkAbort("CkMulticastMgr::setSection(CkSectionInfo &) is not supported: the section's tree "
+          "is built when the section is registered (ckSectionDelegate, or setSection with "
+          "the member list)");
 }
 
 
@@ -660,13 +660,12 @@ void CkMulticastMgr::freeup(CkSectionInfo cookie, int expected)
   }
 }
 
-/// Free an old entry when nothing more will arrive for it: its tree is built
-/// (a root replaced before then may still await setup and its children's recvCookie), and
-/// the count, not the order of freeup, covers the counted messages in flight.
-/// The children get their counts only now, when this entry's sends are done.
+/// Free an old entry when nothing more will arrive for it: the count, not the
+/// order of freeup, covers the counted messages in flight. The children get
+/// their counts only now, when this entry's sends are done.
 void CkMulticastMgr::tryFree(mCastEntry *sect)
 {
-  if (!sect->built || sect->received < sect->expected) return;
+  if (sect->received < sect->expected) return;
   CkAssert(sect->received == sect->expected);
   CProxy_CkMulticastMgr mp(thisgroup);
   for (int i=0; i<sect->children.size(); i++)
@@ -818,15 +817,9 @@ void CkMulticastMgr::setup(multicastSetupMsg *msg)
 void CkMulticastMgr::childrenReady(mCastEntry *entry)
 {
     CProxy_CkMulticastMgr  mCastGrp(thisgroup);
-    if (entry->isObsolete()) {
-        /// Replaced (rebuild) while the tree was still being built: there were
-        /// no children to tear down then, so tear them down now. The entry stays
-        /// obsolete; the messages released below still go down this tree.
-        obsoleteTree(entry);
-    }
-    else
-        entry->setReady();
-    entry->built = 1;
+    // Only a ready entry is replaced (rebuild) or torn down (a registered child).
+    CkAssert(!entry->isObsolete());
+    entry->setReady();
 
     DEBUGF(("[%d] childrenReady entry %p groupsection?: %d,  Arrayelems: %zu, GroupElems: %zu, redNo: %d\n", CkMyPe(), entry, entry->isGrpSec(), entry->allElem.size(), entry->allGrpElem.size(), entry->red.redNo));
 
@@ -852,8 +845,6 @@ void CkMulticastMgr::childrenReady(mCastEntry *entry)
     }
     // release reduction msgs
     releaseFutureReduceMsgs(entry);
-    // A root replaced before its tree was built may already have its freeup
-    if (entry->freeRequested) tryFree(entry);  // last: may free entry
 }
 
 
@@ -872,20 +863,21 @@ void CkMulticastMgr::recvCookie(CkSectionInfo sid, CkSectionInfo child)
 
 
 
-// On the section's home PE. While rebuilding, all multicast msgs will be buffered.
+/// On the section's home PE: the next multicast to the section rebuilds its
+/// tree. Nothing to do while the tree is being built, or for a group section.
 void CkMulticastMgr::rebuild(CkSectionInfo &sectId)
 {
-  localRoot(sectId, "rebuild");
-  rebuild((mCastRoot *)sectId.get_val());
+  mCastEntry *root = localRoot(sectId, "rebuild");
+  if (!root->notReady()) root->needRebuild = 2;
 }
 
-/// Replace the root entry of rec by a new one, tear the old tree down and
-/// build a new one. Returns the new root.
+/// Replace the root entry of rec, whose tree is built, by a new one, tear the
+/// old tree down and build a new one. Returns the new root.
 mCastEntry *CkMulticastMgr::rebuild(mCastRoot *rec)
 {
   // tear down old tree
   mCastEntry *curCookie = rec->cur;
-  CkAssert(!curCookie->newc && !curCookie->isObsolete());
+  CkAssert(!curCookie->newc && !curCookie->isObsolete() && !curCookie->notReady());
 
   //CmiPrintf("tree rebuild\n");
   mCastEntry *newCookie = new mCastEntry(curCookie);  // allocate table for this section
@@ -1239,7 +1231,6 @@ void CkMulticastMgr::setReductionClient(CProxySection_Group &proxy, CkCallback *
   for (int i=0; i<proxy.ckGetNumSections(); i++)
     secs.push_back(proxy.ckGetSectionID(i)._cookie);
   setSectionClient(secs, cb);
-  if (secs.empty()) return;
 }
 
 /// Make a copy of *cb the client of the section with the sub-sections secs:
@@ -1248,6 +1239,7 @@ void CkMulticastMgr::setReductionClient(CProxySection_Group &proxy, CkCallback *
 /// contributions.
 void CkMulticastMgr::setSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb)
 {
+  if (secs.empty()) return;
   int home = secs[0].pe;
   for (const CkSectionInfo &s : secs) {
     checkCookie(s, "setReductionClient");

@@ -57,7 +57,7 @@ class CkMulticastMgr: public CkDelegateMgr
         void setSection(CkSectionInfo &id, CkArrayID aid, CkArrayIndex *, int n);
         /// Stuff section member info into CkSectionInfo and call initCookie for the tree building, with factor
         void setSection(CkSectionInfo &id, CkArrayID aid, CkArrayIndex *, int n, int factor);
-        /// Call initCookie to start the tree build
+        /// Not supported: aborts
         void setSection(CkSectionInfo &id);
         /// @deprecated { Use the other setSection methods }
         void setSection(CProxySection_ArrayElement &proxy);
@@ -70,7 +70,7 @@ class CkMulticastMgr: public CkDelegateMgr
         // ------------------------- Spanning Tree Teardown ------------------------
         /// entry Marks tree as obsolete, releases buffered msgs and propagates the call to children
         void teardown(CkSectionInfo s);
-        /// entry Frees the old spanning tree once it is built and every counted message has arrived. Propagates the call to children
+        /// entry Frees the old spanning tree once every counted message has arrived. Propagates the call to children
         void freeup(CkSectionInfo s, int expected);
         void tryFree(mCastEntry *sect);
         void obsoleteTree(mCastEntry *sect);
@@ -124,7 +124,7 @@ class CkMulticastMgr: public CkDelegateMgr
         void ArraySectionSend(CkDelegateData *pd,int ep,void *m, int nsid, CkSectionID *s, int opts);
         /// Send individually to each section member. Used when tree is out-of-date and needs a rebuild
         void SimpleSend(mCastEntry *root, multicastGrpMsg *m);
-        /// Tear down and rebuild the spanning tree; on the section's home PE
+        /// The next multicast rebuilds the spanning tree; on the section's home PE
         void rebuild(CkSectionInfo &);
 
         // ------------------------- Group Section Functions ------------------------
