@@ -141,8 +141,7 @@ each send). So a proxy unpacked before the manager's branch exists, such as
 a readonly proxy in the processes that did not set it, sends through the
 manager once the branch is there, and the PEs of a process that share one
 readonly proxy each use their own branch; no send writes the manager
-pointer. (The root's PE still updates the cookie in the proxy it sends
-through when the tree has been rebuilt.)
+pointer.
 
 The manager does not checkpoint its entries. A restart from disk
 (`_inrestart`) therefore empties every cookie it unpacks (`CkSectionInfo::pup`
@@ -152,6 +151,10 @@ on any PE, `rebuild`, `setReductionClient`, `contribute`) abort on an empty
 one (`checkCookie`); the program delegates the section again, which makes a
 new record, root entry and cookie, and the members take the new cookie from
 the next multicast. An in-memory checkpoint does not empty cookies.
+One holder is not covered: a multicast message buffered across the
+checkpoint (an SDAG or coroutine buffer packs it as bytes) still carries a
+cookie of the old run, and must not be given to `CkGetSectionInfo` after the
+restart.
 
 ## The load balancer's record of a multicast
 

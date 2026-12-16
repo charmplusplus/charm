@@ -679,11 +679,22 @@ CProxySection_ArrayBase::CProxySection_ArrayBase(
   }
 }
 
+// The array of a section being delegated must have its branch on this PE.
+static CkArray* sectionArray(const CkSectionID& sid)
+{
+  CkArray* ckarr = CProxy_CkArray(sid.get_aid()).ckLocalBranch();
+  if (ckarr == NULL)
+    CkAbort("ckAutoDelegate: the section's array has no branch on PE %d yet. After a restart "
+            "from disk, delegate a section again from the restart callback or later, not "
+            "while a chare is being restored (its pup or migration constructor).", CkMyPe());
+  return ckarr;
+}
+
 void CProxySection_ArrayBase::ckAutoDelegate(int opts)
 {
   if (_sid.empty())
     CmiAbort("Auto Delegation before setting up CkSectionID\n");
-  CkArray* ckarr = CProxy_CkArray(_sid[0].get_aid()).ckLocalBranch();
+  CkArray* ckarr = sectionArray(_sid[0]);
   if (ckarr->isSectionAutoDelegated())
   {
     CkMulticastMgr* mCastGrp =
@@ -696,8 +707,7 @@ bool CProxySection_ArrayBase::ckNeedsAutoDelegate()
 {
   if (ckDelegatedIdx().isZero()) return true;
   if (_sid.empty() || _sid[0]._cookie.get_val() != NULL) return false;
-  CkArray* ckarr = CProxy_CkArray(_sid[0].get_aid()).ckLocalBranch();
-  return ckarr->isSectionAutoDelegated() && ckDelegatedIdx() == ckarr->getmCastMgr();
+  return ckDelegatedIdx() == sectionArray(_sid[0])->getmCastMgr();
 }
 
 void CProxySection_ArrayBase::setReductionClient(CkCallback* cb)

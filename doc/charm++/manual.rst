@@ -8382,6 +8382,8 @@ receive it without a section cookie, so they cannot contribute to a section
 reduction. This happens in the constructor of a group created before the
 manager, and when a manager is created later in the run and a proxy
 delegated to it reaches another PE in a message before the manager does.
+An element proxy taken from a delegated proxy (``proxy[i]``) on such a PE
+is not delegated, and stays so after the manager's branch is created.
 
 One only needs to create one delegation manager group, and it can serve
 all multicast/reduction delegations for different array/group sections
@@ -8438,14 +8440,24 @@ The chare that owns the section proxy may migrate; its pup method has
 nothing to do for the section beyond pupping the proxy (see "Section
 Operations with Migrating Elements" above).
 
-A restart from a checkpoint on disk does not restore the multicast trees.
-After such a restart, delegate each section to CkMulticast again
-(``ckSectionDelegate``; ``sectProxy.ckAutoDelegate()`` for a section that its
-array delegated automatically) and set its reduction client again before
-using its proxy. The restart empties the section's cookies, also the ones its members
-keep, and its reduction numbers start again; a multicast through a restored
-proxy that was not delegated again aborts, and so does a contribution from a
-member that has not received a multicast since the restart.
+A restart from a checkpoint on disk does not restore the multicast trees,
+and it empties every restored copy of a section's cookie: in the section
+proxies, a readonly proxy included, and in the cookies the members keep.
+After such a restart, delegate each section again exactly once, on one PE,
+from the restart callback or later (``ckSectionDelegate``;
+``sectProxy.ckAutoDelegate()`` for a section that its array delegated
+automatically), and set its reduction client again. A chare's pup routine
+or migration constructor is too early: the array and the manager are
+restored after the chares. Delegating again makes a new section, so every
+other holder gets the newly delegated proxy in a message; a restored copy
+stays empty, and delegating it as well would make a second section, whose
+reductions do not complete for members that have seen both. A readonly
+copy cannot be replaced, so do not send through a readonly section proxy
+after a restart. A multicast through an empty proxy aborts, and so does a
+contribution from a member that has not received a multicast since the
+restart. A multicast message that was buffered when the checkpoint was
+taken (by an SDAG ``when``, for example) carries a cookie of the old run:
+do not pass it to ``CkGetSectionInfo`` after the restart.
 
 .. _inheritance:
 
