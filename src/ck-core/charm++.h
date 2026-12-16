@@ -918,7 +918,7 @@ public:
   CProxySection_Group(const CkGroupID &gid, const int *elems, const int nElems, CK_DELCTOR_PARAM)
       :CProxy_Group(gid,CK_DELCTOR_ARGS), _sid({CkSectionID(gid, elems, nElems)}) { }
   CProxySection_Group(const CProxySection_Group &cs)
-      :CProxy_Group(cs.ckGetGroupID()), _sid(cs._sid) { }
+      :CProxy_Group(cs), _sid(cs._sid) { }
   CProxySection_Group(const CProxySection_Group &cs,CK_DELCTOR_PARAM)
       :CProxy_Group(cs.ckGetGroupID(),CK_DELCTOR_ARGS), _sid(cs._sid) { }
   CProxySection_Group(const IrrGroup *g)
