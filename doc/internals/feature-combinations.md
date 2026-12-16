@@ -1,6 +1,6 @@
 # Feature combinations: policy and matrix
 
-Each Charm++ feature works alone; the work is in the pairs (a transfer in flight at a load-balancing step, a step that does not stop elements, a checkpoint during either). A pair that is not supported must abort with a message at the point of use. It must not hang or lose data. This file states the rules for runtime-core pull requests (`src/ck-core`, `src/ck-ldb`, `src/conv-*`, runtime `src/util`, reconverse `src/`) that add or change an API, an option, a build flag, a hold or a refusal, and it holds the matrix of pairs. Background and history: [`reviews/feature-combinations/RATIONALE.md`](https://github.com/charmplusplus/charm-notes/blob/main/reviews/feature-combinations/RATIONALE.md) in charm-notes.
+Each Charm++ feature works alone; the work is in the pairs (a transfer in flight at a load-balancing step, a step that does not stop elements, a checkpoint during either). A pair that is not supported must be refused with a message at the point of use. It must not hang or lose data. This file states the rules for runtime-core pull requests (`src/ck-core`, `src/ck-ldb`, `src/conv-*`, runtime `src/util`, reconverse `src/`) that add or change an API, an option, a build flag, a hold or a refusal, and it holds the matrix of pairs. Background and history: [`reviews/feature-combinations/RATIONALE.md`](https://github.com/charmplusplus/charm-notes/blob/main/reviews/feature-combinations/RATIONALE.md) in charm-notes.
 
 ## 1. Status words
 
@@ -10,7 +10,7 @@ Each Charm++ feature works alone; the work is in the pairs (a transfer in flight
 | **rule-checked** | The program must follow a stated rule; a breach aborts with a message. |
 | **rule-warned** | A stated rule that the runtime cannot enforce by aborting; it prints a warning that names the rule once the state persists. |
 | **rule-unchecked** | A rule stated in the manual; nothing checks it. |
-| **refused** | The runtime aborts with a message that names both features and the remedy. |
+| **refused** | The runtime refuses with a message that names both features, the remedy and the cell id: an abort, or, when the call has a reply channel (for example a rescale request's callback), a reply that carries the message. |
 | **not considered, unchecked** | No decision and no check in code: the pair runs unguarded. An empty cell has this status. |
 
 There is no other status. A pair that is expected to work from the design but has no test is "not considered, unchecked", and its note names the mechanism. Planned work is not a status; it goes in section 5.
@@ -31,11 +31,11 @@ Execution contexts, for a PR that adds a handler or an API call; each gets a sta
 - an inline callback;
 - after `+restart`.
 
-**F2. Classify each review finding, then handle it.** The PR carries a table: finding; inside or outside the supported set; action.
+**F2. Classify each review finding, then handle it.** The PR carries a table: finding; inside or outside the supported set; action. A PR with no review findings writes "none"; with up to 3 findings, a short list with the same three parts is enough.
 
 - Inside a supported cell: fix it in the PR, with a test that fails without the fix. A fix without a test names the line no test reaches and says why.
 - Outside: add one refusal (one check, one message) and file an issue; no fix in this PR.
-- A refusal is an abort with a message. It is never a silent drop or skip. A postponement is a hold (F4), not a refusal.
+- A refusal is an abort with a message, or a reply that carries the message when the call has a reply channel. It is never a silent drop or skip. A postponement is a hold (F4), not a refusal.
 - A refusal goes at the earliest point where both features are known: at startup when both are options, otherwise at the first use.
 - When a breach cannot be detected cheaply, state the rule in the manual and record "rule-unchecked" (or "rule-warned"); do not add code to detect it.
 - A defect that predates the PR is filed as an issue. Its priority is judged on three things, each recorded as L/M/H: how likely the case is in real programs, how easy the fix is, and orthogonality, meaning how strongly users expect A with B to work because each works alone. Likely, easy or commonly expected cases get their own PR soon; the others wait.
@@ -55,16 +55,16 @@ Execution contexts, for a PR that adds a handler or an API call; each gets a sta
 
 - A supported cell has at least one test that CI runs. Where CI cannot run it (GPU: the CUDA job only builds), the cell names the substitute run: machine and command, in the PR template's site field. The PR names the code whose removal makes the test fail.
 - Required shapes for a supported cell's test: a PE with no elements and, in a multi-process run, a process with none; uneven element counts across PEs; 1 process, and 3 or more processes.
-- Each refusal check and each rule-checked rule has one expected-abort test that greps the message (the `expect_abort` macro in [`tests/charm++/persistent/Makefile`](../../tests/charm++/persistent/Makefile); in reconverse, `tests/rescale_noop/expect_refusal.cmake`). One test per check, not per cell.
+- Each refusal check and each rule-checked rule has one test that greps the message: an expected-abort test (the `expect_abort` macro in [`tests/charm++/persistent/Makefile`](../../tests/charm++/persistent/Makefile); in reconverse, `tests/rescale_noop/expect_refusal.cmake`), or a test that checks the refused reply's message. One test per check, not per cell.
 - Tests order events by messages (a handshake), never by a delay.
 - A corner case outside the supported set gets an issue, not a test.
 
-**F6 (measured). The simple mode does not get slower.** The simple mode is AtSync at a period the program chooses, with a chosen balancer, plus disk checkpoint and restart. A PR that touches a per-message or per-step file (`ck.C`, `cklocation.C`, `ckarray*`, `ckreduction*`, `ckrdma*`, `src/ck-ldb`, reconverse `convcore.cpp` and the scheduler) reports, on a production build, before and after, the median of 5 runs on an exclusive node with one PE per core:
+**F6 (measured). The simple mode does not get slower.** The simple mode is AtSync at a period the program chooses, with a chosen balancer, plus disk checkpoint and restart. The per-message and per-step files are `ck.C`, `cklocation.C`, `ckarray*`, `ckreduction*`, `ckrdma*`, `src/ck-ldb`, reconverse `convcore.cpp` and the scheduler. A PR that changes a function on the per-message or per-step path in them reports, on a production build, before and after, the median of 5 runs on an exclusive node with one PE per core:
 
 - pingpong (`benchmarks/charm++/pingpong`) at small sizes, 8 B to 4 KiB;
 - AtSync step time with E elements per PE, for E = 1, 16 and 256; 16 is the normal case. With GPUs, E = 1, 16 and 256 elements per GPU, spread over the PEs that share that GPU.
 
-A difference above about 2%, or above the run-to-run spread, whichever is larger, is explained or removed. Any other PR writes "no listed file". CI does not measure this: its runners are shared and not pinned.
+A difference above about 2%, or above the run-to-run spread, whichever is larger, is explained or removed. A PR that touches a listed file but no function on those paths gives a one-line argument instead: "no function on the delivery or step path changed", or an objdump comparison of the listed functions before and after. Any other PR writes "no listed file". CI does not measure this: its runners are shared and not pinned.
 
 **Tie-breaks.**
 
@@ -73,7 +73,7 @@ A difference above about 2%, or above the run-to-run spread, whichever is larger
 
 ## 3. Cell ids
 
-Every cell with a status has an id (M4, P3). One id names one check or rule and can cover several cells. Each refusal and rule-checked message contains its id as `[combo M24]`, and the expected-abort test greps for that id. A script (`doc/internals/check-feature-combinations.sh`, to be written) reads sections 4.1 and 4.2 and fails when a "refused" or "rule-checked" id has no message in `src/`, or when a cell's test is not in a Makefile or CMakeLists.txt that a CI job runs. No merged message carries an id yet; a PR adds the id when it touches the message.
+Every cell with a status has an id (M4, P3). One id names one check or rule and can cover several cells. Each refusal and rule-checked message contains its id as `[combo M24]`, and its test greps for that id. A script (`doc/internals/check-feature-combinations.sh`, to be written) reads sections 4.1 and 4.2 and fails when a "refused" or "rule-checked" id has no message in `src/`, or when a cell's test is not in a Makefile or CMakeLists.txt that a CI job runs. No merged message carries an id yet; a PR adds the id when it touches the message.
 
 ## 4. Matrix
 
