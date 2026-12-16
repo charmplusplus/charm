@@ -8355,6 +8355,16 @@ While creating a chare array one can set the auto delegation flag to
 CkMulticast library. A CkMulticastMgr (or any other delegation manager)
 group can then be created by the user, and any section delegated to it.
 
+Create a delegation manager in the mainchare's constructor, before any
+group whose constructor sends through a proxy delegated to it. Every PE
+uses its own branch of the manager. A send through a delegated proxy on a
+PE where that branch does not exist yet is not delegated: the message goes
+directly to its destination, and for a CkMulticast section the members
+receive it without a section cookie, so they cannot contribute to a section
+reduction. This happens in the constructor of a group created before the
+manager, and when a manager is created later in the run and a proxy
+delegated to it reaches another PE in a message before the manager does.
+
 One only needs to create one delegation manager group, and it can serve
 all multicast/reduction delegations for different array/group sections
 in an application. In the following we show a manual delegation example
