@@ -7,6 +7,14 @@ mainmodule lbsweep {
   readonly int nonmigEvery;
   readonly int manualLB;
   readonly int leavePe;
+  readonly int availLen;
+  readonly int availPe;
+  readonly int returnStep;
+  readonly int availNone;
+  readonly int loadScaleExp;
+  readonly double spinSec;
+  readonly int deviceMode;
+  readonly double hostShare;
 
   initproc void lbsweepInitProc(void);
 
@@ -14,6 +22,17 @@ mainmodule lbsweep {
     entry Main(CkArgMsg *m);
     entry [reductiontarget] void stepDone(int n, double v[n]);
     entry [reductiontarget] void readyForLB();
+    entry [reductiontarget] void deviceKeys(int n, unsigned long long k[n]);
+    entry [reductiontarget] void availSet();
+  };
+
+  group Avail {
+    entry Avail();
+    entry void setAvail(int pe);
+  };
+
+  group DeviceKey {
+    entry DeviceKey();
   };
 
   group PackedMap : CkArrayMap {
@@ -35,12 +54,13 @@ mainmodule lbsweep {
           }
         }
         serial {
+          if (step == 0 && spinSec > 0 && thisIndex == (3 * numElems) / 4) spin();
           prevPE = CkMyPe();
           AtSync();
           if (manualLB) contribute(CkCallback(CkReductionTarget(Main, readyForLB), mainProxy));
         }
         when ResumeFromSync() serial { report(); }
-        if (leavePe >= 0 && step == 0) {
+        if (leavePe >= 0 && (step == 0 || step == returnStep - 1)) {
           when proceed() { }
         }
       }

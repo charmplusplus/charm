@@ -173,7 +173,13 @@ static Chare *localChare(const CkDynTarget *t) {
     case CKDYN_CHARE:
       if (t->u.chare.pe != CkMyPe()) return nullptr;
 #ifndef CMK_CHARE_USE_PTR
-      return (Chare *)CkpvAccess(chare_objs)[(CmiIntPtr)t->u.chare.ptr];
+    {
+      /* out of range after a restart on a different PE count, which does not
+         restore singleton chares */
+      CmiIntPtr idx = (CmiIntPtr)t->u.chare.ptr;
+      if (idx < 0 || (size_t)idx >= CkpvAccess(chare_objs).size()) return nullptr;
+      return (Chare *)CkpvAccess(chare_objs)[idx];
+    }
 #else
       return (Chare *)t->u.chare.ptr;
 #endif
@@ -1256,6 +1262,9 @@ void NodeGroupDyn::callEntry(void *msg, void *obj) {
     /* the same protocol charmxi generates for [exclusive]: try the node lock,
        and if another PE holds it, re-send a copy to this node */
     if (CmiTryLock(g->__nodelock) != 0) {
+      /* the device delivery ends its tracking here, since the re-sent copy is
+         a different message (a nodegroup has no record, so nothing is held) */
+      if (CMI_ZC_MSGTYPE((char *)UsrToEnv(msg)) == CMK_REG_NO_ZC_MSG) CkRdmaPostDelivered(UsrToEnv(msg));
       void *copy = CkCopyMsg(&msg);
       CkSendMsgNodeBranch(ep, copy, CkMyNode(), g->thisgroup);
       return;
@@ -3064,8 +3073,12 @@ static void zcDeviceIssue(CkDynMsg *m, CkDynObj *d, int ep) {
     sizes[k] = (int)sl[i].len;
   }
   /* copies the message (with the slot changes above), retargets its
-     descriptors at ptrs, and enqueues the copy when every transfer is done */
-  CkRdmaDeviceIssueRgets(UsrToEnv(m), n, ptrs.data(), sizes.data(), posts.data());
+     descriptors at ptrs, and enqueues the copy when every transfer is done;
+     the transfers hold the receiving object's migration until the copy is
+     delivered (zcArrive calls CkRdmaPostDelivered). The receiving object is
+     the running one: CkInvokeEP pushed it (for a future value, the CkDynMgr
+     branch, which has no record: the transfers are counted, nothing is held). */
+  CkRdmaDeviceIssueRgets(UsrToEnv(m), CkPostCurrentObject(), n, ptrs.data(), sizes.data(), posts.data());
 }
 
 static void zcFreeOwned(const std::vector<void *> &v) {
@@ -3087,6 +3100,10 @@ static bool zcArrive(CkDynMsg *m, CkDynObj *d, int ep) {
 #if CMK_GPU
   if (t == CMK_ZC_DEVICE_MSG) { zcDeviceIssue(m, d, ep); return true; }
 #endif
+  /* a device message's second delivery, to dispatch or to CkDynMgr::deposit
+     (a future value): it ends the transfers' tracking and their hold of the
+     receiving object's migration (a miss for any other message) */
+  if (t == CMK_REG_NO_ZC_MSG) CkRdmaPostDelivered(UsrToEnv(m));
   return false;
 }
 
@@ -3533,6 +3550,7 @@ extern "C" int CkDynRefnumBytes(void) { return (int)sizeof(CMK_REFNUM_TYPE); }
 static size_t s_roSizedLen = 0;   /* pack_readonly_size of the last sizing pass, checked as pupObj does */
 
 static void ckdynRoPup(void *pup_er) {
+  if (readonlyZcPreparing()) return;  // the readonly zerocopy prepare pass: no data here yet
   PUP::er &p = *(PUP::er *)pup_er;
   PUP::mem *mem = dynamic_cast<PUP::mem *>(&p);
   if (!p.isUnpacking()) {

@@ -25,6 +25,7 @@ DIRS = \
   io_read \
   io_sessions \
   io_post_tag \
+  io_serveread \
   groupdep_creator \
   sparse \
   sparse-coro \
@@ -50,6 +51,7 @@ DIRS = \
   unbounded_migration \
   anytime_bcastred \
   atsync_reduction \
+  migrate_hooks \
   threaded_redn \
   objid_home \
   objid_insert \
@@ -70,6 +72,8 @@ DIRS = \
   qd \
   reduction_migrate_ahead \
   reduction_empty_kid \
+  reduction_while_inserting \
+  immigrate_before_array \
   bcast_epoch_wrap \
   section_migrate \
   mcast_remote \
@@ -80,6 +84,7 @@ DIRS = \
   bcast_priority \
   persistent \
   expedited_self \
+  rescale \
 
 FTDIRS = \
   jacobi3d \
@@ -109,6 +114,7 @@ NONSCALEDIRS = \
   charmxi_parsing \
   anytime_migration \
   arraymap_insert_abort \
+  rescale \
 
 TESTPDIRS = $(filter-out $(NONSCALEDIRS),$(TESTDIRS))
 

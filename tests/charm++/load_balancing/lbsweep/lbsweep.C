@@ -28,19 +28,74 @@
 // TreeLB process level with a root step_freq of F); on those other steps the
 // bound is computed per process.
 //
+// With -profile zero every element reports a load of 0 to the balancer, and
+// the checks count each element as one unit: the balancer has to spread the
+// elements by count.
+//
+// -profile distinct is the heavy profile plus i/16 for element i, so that no
+// two elements have the same load: a balancer that sorts by load then sees the
+// same order whatever order the statistics arrived in.
+//
+// With -profile tail the last quarter of the elements (with 4 or more PEs, the
+// ones the initial placement keeps off PE 0) weigh 6 units each and the others
+// 1, on every step.
+//
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
 // reaches Main, which calls CkStartLB().
 //
-// With -leave p PE p is no longer available from step 1 on: after step 0 Main
-// clears it in the balancer's availability vector (set_avail_vector) and only
-// then lets the elements go on. The checks then count the other PEs, and fail
-// if a migratable element is left on p.
+// With -leave p PE p is no longer available from step 1 on: after step 0 PE 0
+// clears it in the availability vector (set_avail_vector), and only then do
+// the elements go on. With -return k PE 0 makes p available again after step
+// k-1 in the same way. The checks then count the other PEs, fail if a
+// migratable element is left on p, and fail if any process's vector
+// (get_avail_vector) differs from the one of the step that just ended. With
+// -availpe q PE q makes the call instead, which aborts unless q is 0. With
+// -availlen k the vector has k entries instead of one per PE, and with
+// -availnone 1 no PE is available in it, for tests that such vectors abort.
+//
+// With -scale k every element reports its load times 2^-k; the checks keep the
+// unscaled loads. A power of two scales every sum and comparison exactly, so a
+// balancer whose decisions depend only on load ratios decides the same.
+//
+// With -spin s element 3n/4 (on PE 1 when P >= 4) busy-waits s seconds of
+// wall time in step 0. Elements do not measure their own time, so this is
+// background load of its PE in the balancer's statistics; the element checks
+// that the background reached s.
+//
+// With -device 1 (GPU builds only) every element reports its load as device
+// time (setObjGPUTime) and a share of it as host time (setObjTime): a sixteenth,
+// or s times with -hostshare s. The PEs that drive the same GPU
+// (hapiMyDeviceKey) form a group, as CentralLB groups them, and only -expect
+// improve is checked. The step is taken as LBLoadDim.h models it: the largest
+// group's device time or the busiest PE's host time, whichever is larger. It
+// must stay within the tolerance of its lower bound, the larger of the device
+// bound -- max(total/groups, largest migratable load, largest non-migratable
+// load of a group), over the groups with an available PE -- and the host
+// bound, the PE bound above times the share. So
+// a balance of device time that leaves one PE's host time setting the step
+// fails.
+//
+// -evacuate only (with -leave p, for +LBEvacuateOnly) also fails a step that
+// started with a migratable element on p (an evacuation step) and moved a
+// migratable element off another PE, or left a PE which received elements more
+// than one element load (plus slack for the background time the balancer adds)
+// above the least loaded available PE: the elements that stay count before the
+// movers are placed, each on the least loaded PE. With -device 1 the same holds
+// for the GPU groups, and for the PEs within a group. It also fails unless p
+// held migratable load before step 1. The later steps are checked as -expect
+// says, as steps that balance the available PEs.
 //
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
-//       [-profile heavy|ramp|uniform] [-nonmig 16] [-maxmig 0.5]
-//       [-localfreq 1] [-manual 0] [-leave p] +balancer GreedyLB
+//       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
+//       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
+//       [-availnone 0] [-evacuate only]
+//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] +balancer GreedyLB
 #include "lbsweep.decl.h"
+#if CMK_GPU
+#include "hapi.h"
+#endif
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -54,6 +109,14 @@
 /* readonly */ int nonmigEvery;
 /* readonly */ int manualLB;
 /* readonly */ int leavePe;
+/* readonly */ int availLen;
+/* readonly */ int availPe;
+/* readonly */ int returnStep;
+/* readonly */ int availNone;
+/* readonly */ int loadScaleExp;
+/* readonly */ double spinSec;
+/* readonly */ int deviceMode;
+/* readonly */ double hostShare;
 
 // Runs on every PE before the main chare: manual mode has to be on everywhere
 // before the first AtSync, so the flag is read from argv here as well.
@@ -69,20 +132,25 @@ static bool knownClass(const std::string& c)
   return c == "improve" || c == "rotate" || c == "dummy" || c == "random";
 }
 
-enum { PROFILE_HEAVY, PROFILE_RAMP, PROFILE_UNIFORM };
+enum { PROFILE_HEAVY, PROFILE_DISTINCT, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO, PROFILE_TAIL };
 
 // Large compared with the real busy time per step, which the balancers add
 // as background load.
 static const double UNIT = 10.0;
 
+// The load the checks use; PROFILE_ZERO counts elements.
 static double loadOf(int i, int step)
 {
   switch (profile)
   {
     case PROFILE_HEAVY:
       return UNIT * (((i + 3 * step) % 8 == 0) ? 6.0 : 1.0);
+    case PROFILE_DISTINCT:
+      return UNIT * (((i + 3 * step) % 8 == 0) ? 6.0 : 1.0) + i / 16.0;
     case PROFILE_RAMP:
       return UNIT * (1 + (i + 5 * step) % 8);
+    case PROFILE_TAIL:
+      return UNIT * (i >= 3 * numElems / 4 ? 6.0 : 1.0);
     default:
       return UNIT;
   }
@@ -104,11 +172,18 @@ static double payloadValue(int i, int k) { return i * 1000.0 + k + 0.5; }
 static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
 
 // Reduction layout: fixed slots, then three blocks of CkNumPes() doubles.
-enum { R_COUNT, R_INDEXSUM, R_BAD, R_MOVED, R_NONMIG_MOVED, R_ROTATE_BAD, R_FIXED };
+enum { R_COUNT, R_INDEXSUM, R_BAD, R_MOVED, R_NONMIG_MOVED, R_ROTATE_BAD, R_STAYER_MOVED,
+       R_AVAIL_BAD, R_FIXED };
 static int rBefore() { return R_FIXED; }
 static int rAfter() { return R_FIXED + CkNumPes(); }
 static int rNonmig() { return R_FIXED + 2 * CkNumPes(); }
 static int rSize() { return R_FIXED + 3 * CkNumPes(); }
+
+// -leave: PE leavePe is unavailable in step s.
+static bool leftAt(int s)
+{
+  return leavePe >= 0 && s >= 1 && (returnStep <= 0 || s < returnStep);
+}
 
 class PackedMap : public CBase_PackedMap
 {
@@ -149,7 +224,32 @@ class Elem : public CBase_Elem
     p | payload;
   }
 
-  void UserSetLBLoad() { setObjTime(loadOf(thisIndex, step)); }
+  // With -device 1 the load is device time, and hostShare of it host time.
+  void UserSetLBLoad()
+  {
+    const double l =
+        profile == PROFILE_ZERO ? 0.0 : std::ldexp(loadOf(thisIndex, step), -loadScaleExp);
+    if (deviceMode)
+    {
+      setObjGPUTime(l);
+      setObjTime(l * hostShare);
+    }
+    else
+      setObjTime(l);
+  }
+
+  // -spin: wall time of this element is its PE's background (usesAutoMeasure
+  // is false), which the balancer sees at the next AtSync.
+  void spin()
+  {
+    const double t0 = CkWallTimer();
+    while (CkWallTimer() - t0 < spinSec) {}
+    LBRealType total, cpu, idle, bg, bgcpu;
+    LBManager::Object()->GetTime(&total, &cpu, &idle, &bg, &bgcpu);
+    if (bg < spinSec)
+      CkAbort("lbsweep: PE %d background %.3f s after a %.3f s spin\n", CkMyPe(), (double)bg,
+              spinSec);
+  }
 
   void sendGhosts()
   {
@@ -199,10 +299,52 @@ class Elem : public CBase_Elem
                  thisIndex, prevPE, pe);
     }
     else
+    {
       v[R_ROTATE_BAD] = pe != (prevPE + 1) % P;
+      // Moved off a PE that was available in this step (-leave).
+      v[R_STAYER_MOVED] = moved && leftAt(step) && prevPE != leavePe;
+    }
+    if (leavePe >= 0)
+    {
+      // This process's vector is the one this step was decided with.
+      std::vector<char> av;
+      get_avail_vector(av);
+      for (int p = 0; p < P; p++)
+        if (av[p] != (p == leavePe && leftAt(step) ? 0 : 1)) v[R_AVAIL_BAD] = 1;
+    }
     v[rBefore() + prevPE] += load;
     v[rAfter() + pe] += load;
     contribute(v, CkReduction::sum_double, CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
+  }
+};
+
+// -leave: on PE availPe (0 unless -availpe), marks PE pe unavailable, or every
+// PE available when pe is -1, then reports to Main.
+class Avail : public CBase_Avail
+{
+ public:
+  Avail() {}
+  void setAvail(int pe)
+  {
+    std::vector<char> v(availLen > 0 ? availLen : CkNumPes(), availNone ? 0 : 1);
+    if (pe >= 0 && pe < (int)v.size()) v[pe] = 0;
+    set_avail_vector(v);
+    mainProxy.availSet();
+  }
+};
+
+// -device: each PE reports the GPU it drives, in its own slot.
+class DeviceKey : public CBase_DeviceKey
+{
+ public:
+  DeviceKey()
+  {
+    std::vector<unsigned long long> k(CkNumPes(), 0);
+#if CMK_GPU
+    k[CkMyPe()] = hapiMyDeviceKey();
+#endif
+    contribute(k, CkReduction::sum_ulong_long,
+               CkCallback(CkReductionTarget(Main, deviceKeys), mainProxy));
   }
 };
 
@@ -212,11 +354,16 @@ class Main : public CBase_Main
   double tol = 4.0 / 3.0;
   double maxMigFrac = 1.0;
   int localFreq = 1;
+  std::string evacuate;  // -evacuate: "" or "only"
   int stepsDone = 0;
   int failures = 0;
   // The step summaries and failures again, for the abort message: the abort
   // can end the process before its earlier output is flushed.
   std::string stepText, failText;
+  CProxy_PackedMap map;
+  CProxy_Avail availGroup;
+  std::vector<int> groupOf;  // -device: GPU group of each PE
+  int numGroups = 0;
 
   void fail(const char* what)
   {
@@ -228,7 +375,7 @@ class Main : public CBase_Main
   CProxy_Elem elems;
 
   // PE p is out of the balancer's reach in this step (-leave).
-  bool gone(int p) const { return leavePe >= 0 && stepsDone >= 1 && p == leavePe; }
+  bool gone(int p) const { return p == leavePe && leftAt(stepsDone); }
 
   // Lower bound over the available PEs of [lo, hi): average, largest movable
   // load, largest fixed load. An unavailable PE keeps its fixed load, so only
@@ -259,6 +406,14 @@ class Main : public CBase_Main
     nonmigEvery = 16;
     manualLB = 0;
     leavePe = -1;
+    availLen = 0;
+    availPe = 0;
+    returnStep = 0;
+    availNone = 0;
+    loadScaleExp = 0;
+    spinSec = 0;
+    deviceMode = 0;
+    hostShare = 1.0 / 16;
     for (int a = 1; a < m->argc; a++)
     {
       const char* o = m->argv[a];
@@ -285,11 +440,27 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-maxmig")) maxMigFrac = atof(val);
       else if (!strcmp(o, "-localfreq")) localFreq = atoi(val);
       else if (!strcmp(o, "-leave")) leavePe = atoi(val);
+      else if (!strcmp(o, "-availlen")) availLen = atoi(val);
+      else if (!strcmp(o, "-availpe")) availPe = atoi(val);
+      else if (!strcmp(o, "-return")) returnStep = atoi(val);
+      else if (!strcmp(o, "-availnone")) availNone = atoi(val);
+      else if (!strcmp(o, "-scale")) loadScaleExp = atoi(val);
+      else if (!strcmp(o, "-spin")) spinSec = atof(val);
+      else if (!strcmp(o, "-device")) deviceMode = atoi(val);
+      else if (!strcmp(o, "-hostshare")) hostShare = atof(val);
+      else if (!strcmp(o, "-evacuate"))
+      {
+        evacuate = val;
+        if (evacuate != "only") CkAbort("lbsweep: -evacuate takes only\n");
+      }
       else if (!strcmp(o, "-profile"))
       {
         if (!strcmp(val, "heavy")) profile = PROFILE_HEAVY;
+        else if (!strcmp(val, "distinct")) profile = PROFILE_DISTINCT;
         else if (!strcmp(val, "ramp")) profile = PROFILE_RAMP;
         else if (!strcmp(val, "uniform")) profile = PROFILE_UNIFORM;
+        else if (!strcmp(val, "zero")) profile = PROFILE_ZERO;
+        else if (!strcmp(val, "tail")) profile = PROFILE_TAIL;
         else CkAbort("lbsweep: unknown profile %s\n", val);
       }
       else CkAbort("lbsweep: unknown option %s\n", o);
@@ -303,17 +474,59 @@ class Main : public CBase_Main
     }
     if (numElems < 1 || numSteps < 1 || numIters < 1 || localFreq < 1)
       CkAbort("lbsweep: bad -n/-steps/-iters/-localfreq\n");
+#if !CMK_GPU
+    if (deviceMode) CkAbort("lbsweep: -device needs a GPU build\n");
+#endif
+    if (deviceMode)
+      for (const std::string& c : expects)
+        if (c != "improve") CkAbort("lbsweep: -device checks only -expect improve\n");
     if (leavePe == 0 || leavePe >= CkNumPes())
       CkAbort("lbsweep: -leave takes a PE from 1 to %d\n", CkNumPes() - 1);
+    if (!evacuate.empty() && leavePe < 0) CkAbort("lbsweep: -evacuate needs -leave\n");
+    if (availPe < 0 || availPe >= CkNumPes())
+      CkAbort("lbsweep: -availpe takes a PE below %d\n", CkNumPes());
+    if (returnStep != 0 && (leavePe < 0 || returnStep < 2 || returnStep >= numSteps))
+      CkAbort("lbsweep: -return takes a step from 2 to %d, with -leave\n", numSteps - 1);
     CkPrintf("lbsweep: %d elements on %d PEs in %d processes, %d steps, expect %s, tol %.3f\n",
              numElems, CkNumPes(), CkNumNodes(), numSteps, expectList.c_str(), tol);
     delete m;
     mainProxy = thisProxy;
+    map = CProxy_PackedMap::ckNew();
+    if (leavePe >= 0) availGroup = CProxy_Avail::ckNew();
+    if (deviceMode)
+      CProxy_DeviceKey::ckNew();  // deviceKeys() creates the elements
+    else
+      start();
+  }
+
+  void start()
+  {
     CkArrayOptions opts(numElems);
-    opts.setMap(CProxy_PackedMap::ckNew());
+    opts.setMap(map);
     elems = CProxy_Elem::ckNew(opts);
     elems.run();
   }
+
+  // -device: the GPU of each PE, in PE order; PEs with the same key form a group.
+  void deviceKeys(int n, unsigned long long* k)
+  {
+    std::vector<unsigned long long> keys;
+    groupOf.assign(n, -1);
+    for (int p = 0; p < n; p++)
+    {
+      const size_t g = std::find(keys.begin(), keys.end(), k[p]) - keys.begin();
+      if (g == keys.size()) keys.push_back(k[p]);
+      groupOf[p] = (int)g;
+    }
+    std::string groups;
+    for (int p = 0; p < n; p++) groups += (p ? " " : "") + std::to_string(groupOf[p]);
+    CkPrintf("lbsweep: %zu GPU group(s); group of each PE: %s\n", keys.size(), groups.c_str());
+    numGroups = (int)keys.size();
+    start();
+  }
+
+  // -leave: PE availPe has set the availability vector.
+  void availSet() { elems.proceed(); }
 
   // Every element has called AtSync (manual mode only).
   void readyForLB() { CkStartLB(); }
@@ -341,6 +554,7 @@ class Main : public CBase_Main
     if (lround(v[R_INDEXSUM]) != (long)numElems * (numElems - 1) / 2) fail("index sum wrong");
     if (lround(v[R_BAD]) != 0) fail("ghost or payload check failed");
     if (lround(v[R_NONMIG_MOVED]) != 0) fail("a non-migratable element moved");
+    if (lround(v[R_AVAIL_BAD]) != 0) fail("a process's availability vector is not the step's");
 
     double total = 0, maxB = 0, maxA = 0;
     int avail = 0;
@@ -359,30 +573,106 @@ class Main : public CBase_Main
                after[leavePe] - fixed[leavePe], leavePe);
       fail(msg);
     }
-    const bool local = (stepsDone + 1) % localFreq != 0;
-    double lb = bound(after, fixed, 0, P);
-    if (local)
-      for (int node = 0; node < CkNumNodes(); node++)
-        lb = std::max(lb, bound(before, fixed, CkNodeFirst(node),
-                                CkNodeFirst(node) + CkNodeSize(node)));
-    char line[256];
-    snprintf(line, sizeof(line),
-             "step %d (%s): max/avg %.3f -> %.3f, %s bound %.3f, migrations %ld of %ld",
-             stepsDone, expect.c_str(), maxB / avg, maxA / avg, local ? "process" : "global",
-             lb / avg, moved, migratable);
-    CkPrintf("lbsweep: %s\n", line);
-    stepText += std::string("\n  ") + line;
-
-    if (expect == "improve")
+    if (!evacuate.empty() && stepsDone == 1 && before[leavePe] <= fixed[leavePe] + 1e-9)
+      fail("no migratable load on the leaving PE before step 1, nothing to evacuate");
+    // -evacuate only: a step that starts with migratable load on the leaving PE.
+    const bool evacStep =
+        evacuate == "only" && gone(leavePe) && before[leavePe] > fixed[leavePe] + 1e-9;
+    if (evacStep && lround(v[R_STAYER_MOVED]) != 0)
     {
-      if (maxA > tol * lb * (1 + 1e-6))
+      snprintf(msg, sizeof(msg), "%ld element(s) moved off available PEs",
+               lround(v[R_STAYER_MOVED]));
+      fail(msg);
+    }
+    if (evacStep)
+    {
+      double migMax = 0;
+      for (int i = 0; i < numElems; i++)
+        if (!isNonmig(i)) migMax = std::max(migMax, loadOf(i, stepsDone));
+      // Each mover went to the least loaded group (with -device 1, the PEs
+      // sharing a GPU; otherwise each PE alone), and to its least loaded PE.
+      const int G = deviceMode ? numGroups : P;
+      auto grp = [&](int p) { return deviceMode ? groupOf[p] : p; };
+      std::vector<double> gB(G, 0.0), gA(G, 0.0), peMin(G, 1e300);
+      std::vector<bool> used(G, false);
+      for (int p = 0; p < P; p++)
+        if (!gone(p))
+        {
+          gB[grp(p)] += before[p];
+          gA[grp(p)] += after[p];
+          peMin[grp(p)] = std::min(peMin[grp(p)], after[p]);
+          used[grp(p)] = true;
+        }
+      double gMin = 1e300;
+      for (int g = 0; g < G; g++)
+        if (used[g]) gMin = std::min(gMin, gA[g]);
+      for (int g = 0; g < G; g++)
+        if (used[g] && gA[g] > gB[g] + 1e-9 && gA[g] > gMin + migMax + 1.0)
+        {
+          snprintf(msg, sizeof(msg), "%s %d received elements up to load %.1f, least loaded %.1f",
+                   deviceMode ? "group" : "PE", g, gA[g], gMin);
+          fail(msg);
+        }
+      if (deviceMode)
+        for (int p = 0; p < P; p++)
+          if (!gone(p) && after[p] > before[p] + 1e-9 && after[p] > peMin[grp(p)] + migMax + 1.0)
+          {
+            snprintf(msg, sizeof(msg),
+                     "PE %d received elements up to load %.1f, least loaded PE of its group %.1f",
+                     p, after[p], peMin[grp(p)]);
+            fail(msg);
+          }
+    }
+    if (deviceMode)
+    {
+      // The step as LBLoadDim.h models it: the largest group's device time or
+      // the busiest available PE's host time. A group all of whose PEs are
+      // gone receives nothing, so the bound and the step after it count only
+      // the groups with an available PE.
+      std::vector<double> gB(numGroups, 0.0), gA(numGroups, 0.0), gF(numGroups, 0.0);
+      std::vector<bool> live(numGroups, false);
+      double peMaxB = 0, peMaxA = 0;
+      for (int p = 0; p < P; p++)
       {
-        snprintf(msg, sizeof(msg), "max/avg %.3f above %.3f x bound %.3f", maxA / avg, tol,
-                 lb / avg);
+        gB[groupOf[p]] += before[p];
+        gA[groupOf[p]] += after[p];
+        gF[groupOf[p]] += fixed[p];
+        if (!gone(p)) live[groupOf[p]] = true;
+        peMaxB = std::max(peMaxB, before[p]);
+        if (!gone(p)) peMaxA = std::max(peMaxA, after[p]);
+      }
+      int G = 0;
+      double gTotal = 0, gMaxB = 0, gMaxA = 0, gFixedMax = 0, migMax = 0;
+      for (int g = 0; g < numGroups; g++)
+      {
+        gMaxB = std::max(gMaxB, gB[g]);
+        if (!live[g]) continue;
+        G++;
+        gTotal += gA[g];
+        gMaxA = std::max(gMaxA, gA[g]);
+        gFixedMax = std::max(gFixedMax, gF[g]);
+      }
+      for (int i = 0; i < numElems; i++)
+        if (!isNonmig(i)) migMax = std::max(migMax, loadOf(i, stepsDone));
+      const double devBound = std::max(std::max(gTotal / G, migMax), gFixedMax);
+      const double stepBound = std::max(devBound, hostShare * bound(after, fixed, 0, P));
+      const double stepB = std::max(gMaxB, hostShare * peMaxB);
+      const double stepA = std::max(gMaxA, hostShare * peMaxA);
+      char line[256];
+      snprintf(line, sizeof(line),
+               "step %d (%s): %d GPU group(s), step/bound %.3f -> %.3f (largest group device "
+               "%.3f, busiest PE host %.3f), migrations %ld of %ld",
+               stepsDone, expect.c_str(), G, stepB / stepBound, stepA / stepBound,
+               gMaxA / stepBound, hostShare * peMaxA / stepBound, moved, migratable);
+      CkPrintf("lbsweep: %s\n", line);
+      stepText += std::string("\n  ") + line;
+      if (stepA > tol * stepBound * (1 + 1e-6))
+      {
+        snprintf(msg, sizeof(msg), "step/bound %.3f above %.3f", stepA / stepBound, tol);
         fail(msg);
       }
-      if (stepsDone == 0 && P > 1 && maxB > lb * (1 + 1e-6) && maxA >= maxB * (1 - 1e-6))
-        fail("first step did not reduce the max load");
+      if (stepsDone == 0 && P > 1 && stepB > stepBound * (1 + 1e-6) && stepA >= stepB * (1 - 1e-6))
+        fail("first step did not shorten the step");
       if (stepsDone > 0 && moved > maxMigFrac * migratable)
       {
         snprintf(msg, sizeof(msg), "%ld migrations, more than %.2f of %ld", moved, maxMigFrac,
@@ -390,29 +680,60 @@ class Main : public CBase_Main
         fail(msg);
       }
     }
-    else if (expect == "rotate")
+    else
     {
-      if (P > 1 && lround(v[R_ROTATE_BAD]) != 0)
+      const bool local = (stepsDone + 1) % localFreq != 0;
+      double lb = bound(after, fixed, 0, P);
+      if (local)
+        for (int node = 0; node < CkNumNodes(); node++)
+          lb = std::max(lb, bound(before, fixed, CkNodeFirst(node),
+                                  CkNodeFirst(node) + CkNodeSize(node)));
+      char line[256];
+      snprintf(line, sizeof(line),
+               "step %d (%s): max/avg %.3f -> %.3f, %s bound %.3f, migrations %ld of %ld",
+               stepsDone, expect.c_str(), maxB / avg, maxA / avg, local ? "process" : "global",
+               lb / avg, moved, migratable);
+      CkPrintf("lbsweep: %s\n", line);
+      stepText += std::string("\n  ") + line;
+
+      if (expect == "improve")
       {
-        snprintf(msg, sizeof(msg), "%ld migratable elements not moved to the next PE",
-                 lround(v[R_ROTATE_BAD]));
-        fail(msg);
+        if (maxA > tol * lb * (1 + 1e-6))
+        {
+          snprintf(msg, sizeof(msg), "max/avg %.3f above %.3f x bound %.3f", maxA / avg, tol,
+                   lb / avg);
+          fail(msg);
+        }
+        if (stepsDone == 0 && P > 1 && maxB > lb * (1 + 1e-6) && maxA >= maxB * (1 - 1e-6))
+          fail("first step did not reduce the max load");
+        if (stepsDone > 0 && moved > maxMigFrac * migratable)
+        {
+          snprintf(msg, sizeof(msg), "%ld migrations, more than %.2f of %ld", moved, maxMigFrac,
+                   migratable);
+          fail(msg);
+        }
       }
-    }
-    else if (expect == "dummy")
-    {
-      if (moved != 0) fail("elements moved under a balancer that must not move any");
+      else if (expect == "rotate")
+      {
+        if (P > 1 && lround(v[R_ROTATE_BAD]) != 0)
+        {
+          snprintf(msg, sizeof(msg), "%ld migratable elements not moved to the next PE",
+                   lround(v[R_ROTATE_BAD]));
+          fail(msg);
+        }
+      }
+      else if (expect == "dummy")
+      {
+        if (moved != 0) fail("elements moved under a balancer that must not move any");
+      }
+
     }
 
-    // -leave: PE leavePe is unavailable from step 1 on, set before any
-    // element goes on to that step.
-    if (leavePe >= 0 && stepsDone == 0 && numSteps > 1)
-    {
-      std::vector<char> availVector(P, 1);
-      availVector[leavePe] = 0;
-      set_avail_vector(availVector);
-      elems.proceed();
-    }
+    // -leave, -return: the vector of the next step, set before any element
+    // goes on to it.
+    if (leavePe >= 0 && stepsDone == 0 && numSteps > 1) availGroup[availPe].setAvail(leavePe);
+    if (leavePe >= 0 && returnStep > 0 && stepsDone == returnStep - 1)
+      availGroup[availPe].setAvail(-1);
 
     if (++stepsDone == numSteps)
     {

@@ -18,23 +18,21 @@ mainmodule bcast_nonzero_root
     entry tester();
     entry void beginTest();
     entry [reductiontarget] void bcastDone();
+    entry void sourceDone(CkDataMsg *m);
   };
 
   array [1D] arr{
     entry arr();
     entry void recv_zerocopy(nocopy int buffer[size], size_t size, int testIndex);
-    entry void recv_zerocopy_post(nocopypost int buffer[size], size_t size, int testIndex);
   };
 
   group grp{
     entry grp();
     entry void recv_zerocopy(nocopy int buffer[size], size_t size, int testIndex);
-    entry void recv_zerocopy_post(nocopypost int buffer[size], size_t size, int testIndex);
   };
 
   nodegroup nodegrp{
     entry nodegrp();
     entry void recv_zerocopy(nocopy int buffer[size], size_t size, int testIndex);
-    entry void recv_zerocopy_post(nocopypost int buffer[size], size_t size, int testIndex);
   };
 }

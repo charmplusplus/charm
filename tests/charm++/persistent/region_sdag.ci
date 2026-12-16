@@ -53,6 +53,8 @@ mainmodule region_sdag {
     entry void actDefault(CkDataMsg *m);
     entry void actLow(CkDataMsg *m);
     entry void actHigh();
+    entry void actDropped(CkDataMsg *m);
+    entry void destroyQueued();
     entry void teardown();
     entry void destroyed();
   };

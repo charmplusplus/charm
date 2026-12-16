@@ -15,8 +15,9 @@
  *            destroyed from the region's destroy callback.
  *   spin     the main chare sends the owner "spin 0.3 s, then destroy", then
  *            destroys A whole. The other PEs destroy A during the spin, so the
- *            owner's detaches reach PEs where A is gone, and the elements'
- *            deletion notices answer the destroy.
+ *            owner's detaches reach PEs where A is gone and are dropped there;
+ *            the destroy stops waiting for A's elements once A's destruction
+ *            reaches the owner's PE.
  *
  *   owner_gone  the owner is element 0 of an array O, on PE 0, with a region
  *            from CkRegion::alloc; the origin, element 0 of A on the last PE,

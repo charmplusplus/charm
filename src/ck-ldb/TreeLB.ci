@@ -14,7 +14,7 @@ module TreeLB {
     entry void sendStatsUp(CkMessage *stats);
     entry void sendDecisionDown(CkMessage *decision);
     entry void recvLoadTokens(CkMessage *tokens);
-    entry void multicastIDM(IDM &mig_order, int num_pes, int _pes[num_pes]);
+    entry void multicastIDM(IDM &mig_order, int num_pes, int _pes[num_pes], bool syncResume);
     entry [reductiontarget] void resumeClients(void);
     entry [reductiontarget] void reportLbTime(double times[n], int n);
   };

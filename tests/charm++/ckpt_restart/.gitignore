@@ -1,3 +1,5 @@
 ckpt_restart
 log/
 ref.chk
+ckpt_plain_main
+ckpt_singleton

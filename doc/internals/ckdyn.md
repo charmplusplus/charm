@@ -1096,7 +1096,7 @@ The transport is the endpoint of Charm++'s device channels,
 `CkDeviceEndpointGet`, `CkDeviceEndpointPut` and `CkDeviceEndpointForget`
 written for CkDyn. `open()` takes a CUDA/HIP IPC handle of the allocation
 holding the buffer and the buffer's offset in it (the base from
-`cuMemGetAddressRange` through `dlsym`, or `hipMemGetAddressRange`): cupy,
+`hapiAllocationBase`): cupy,
 torch and pool allocators hand out pieces of larger allocations, and an IPC
 handle maps the whole allocation. `open()` also gives the buffer an `id`,
 node (20 bits) | run token (16 bits) | counter (28 bits), and enters it in its
@@ -1356,7 +1356,8 @@ in the build system it selects `-build-shared` and leaves out
   reduction payload or broadcast or section callback ("slot %d is an NCPY
   slot; a message with zero-copy slots is sent point to point only, not as
   ..."), a device send whose destination PE is unknown, a posted length
-  that differs from the slot's, a second post for one (object, entry, slot),
+  that differs from the slot's, a device post for a slot of 2 GiB or more
+  ("posts of 2 GiB or more are not supported"), a second post for one (object, entry, slot),
   a post for an object that is not local or for a nodegroup, a host post for
   a `DEVICE` slot or the reverse, an `NCPY` message delivered without its
   transfer, and any device call in a build without CUDA or HIP.

@@ -258,29 +258,32 @@ public:
   int numMigrates;
   int firstPeInSpan;
   int lastPeInSpan;
-  // The PE that runs the next centralized step, carried so the scatter needs
-  // nothing from the broadcast it replaces.
-  int next_lb;
   // Batched migration execution (the memory contract's I-batch): which batch
   // of the step's decision this message carries, out of how many, and the PE
   // that holds the batches still to run.
   int lb_batch;
   int lb_nbatches;
   int lb_batch_pe;
+  bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
+  // The decision's availability vector has CkNumPes() entries, or none when it
+  // equals the previous decision's.
+  int avail_len;
   // Arrivals the balancer holds its barrier for, and arrivals it does not,
   // per PE in the span.
   int *numMigratesPerPe;
   int *numFutureMigratesPerPe;
-  MigrateDecision *moves;
+  char *avail_vector;
+  MigrateDecision *moves;  // last: shrinkUsersize trims it
 
   LBScatterMsg(int firstPe, int lastPe) {
     numMigrates = 0;
     firstPeInSpan = firstPe;
     lastPeInSpan = lastPe;
-    next_lb = 0;
     lb_batch = 0;
     lb_nbatches = 1;
     lb_batch_pe = 0;
+    sync_resume = false;
+    avail_len = 0;
   }
 };
 
@@ -297,7 +300,6 @@ public:
   MigrateInfo* moves;
 
   char * avail_vector;		// processor bit vector
-  int next_lb;			// next load balancer
 
   double * expectedLoad;	// expected load for future
 
@@ -307,10 +309,11 @@ public:
   int lb_batch;
   int lb_nbatches;
   int lb_batch_pe;
+  bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
 
 public:
-  LBMigrateMsg(): level(0), n_moves(0), next_lb(0), lb_batch(0), lb_nbatches(1),
-                  lb_batch_pe(0) {}
+  LBMigrateMsg(): level(0), n_moves(0), lb_batch(0), lb_nbatches(1),
+                  lb_batch_pe(0), sync_resume(false) {}
   void pup(PUP::er &p) {
     int i;
     p | level;
@@ -320,7 +323,6 @@ public:
     p | lb_batch_pe;
     // Warning: it relies on the fact that the message has been allocated already
     // with the correct number of moves!
-    p | next_lb;
     int numPes = CkNumPes();
     p | numPes;
     CkAssert(numPes == CkNumPes());

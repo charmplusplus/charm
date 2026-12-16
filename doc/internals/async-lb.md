@@ -19,12 +19,15 @@ Balancing Chare Arrays".
 | `lbStepPending` | the element has joined a step that has not been handed back |
 | `waitParked` | the element is stopped in `AtSyncWait()` |
 | `lbWaitEpoch` | `LBManager::resumeEpoch()` when it joined |
-| `lbResumedEpoch` | `resumeEpoch()` when its last step ended here, or -1 |
+| `lbResumedEpoch` | `resumeEpoch()` when its last step ended here (`ResumeFromSyncHelper`, or on arrival in `lbCheckWaitRelease`), or -1; on MetaBalancer's wall-time path also when the element is created, and when it arrives from an epoch its new PE has finished (`metaLBJoinOnUnpack`) |
 | `lbMeasurementClosed` | its measurement window is closed (below) |
-| `lbStepSeen`, `lbIterNo`, `lbStepBlocked`, `lbStepBlockedWait`, `metaLBStreamJoinedPe` | GPU trigger state (below) |
+| `lbStepSeen`, `lbIterNo`, `lbStepBlocked`, `lbStepBlockedWait` | GPU trigger state (below) |
+| `atsync_iteration` | MetaBalancer's sample count (below) |
+| `metaLBArrivalEpoch`, `metaLBAhead` | wall-time MetaBalancer state of an arrival (below) |
+| `metaLBAheadStopped` | stopped by `AtSync` at the last index of the ring of sample slots while ahead of its PE (below) |
 
-All but `metaLBStreamJoinedPe` are pupped on migration (not on checkpoint, like
-the barrier epoch).
+All but `metaLBArrivalEpoch` and `metaLBAhead` are pupped on migration (not on
+checkpoint, like the barrier epoch).
 
 `AtSyncStart()` (`lbStart(wait, split=true)`) returns `Continue` when no
 balancer is listening or no step is due, `Blocked` when MetaBalancer stops the
@@ -65,10 +68,13 @@ resume. Nor does it resume an element with neither flag set whose
 already, on the PE it left (a TCharm thread's own move at `allow_migrate`,
 say), and it arrived while this PE was still in the step. On a GPU build it
 also leaves joined an element whose move this step ordered, with
-`waitForMigration`, is still waiting for the element's device-channel work
-(`CkLocRec::orderedMoveWaiting`, `pendingMigrateTo`): handed back on the
+`waitForMigration`, is still waiting for the element's migration holds, or
+for the message their release posted (`CkLocRec::orderedMoveWaiting`,
+`pendingMigrateTo`, `resumePosted`): handed back on the
 source, the element would run on before a move made for a stopped element left.
-It is handed back where it lands. Holding the PE's resume instead could stop
+It is handed back where it lands; its MetaBalancer state is reset with its
+PE's before this return, since the PE's resume has reset the indices it
+counted. Holding the PE's resume instead could stop
 two PEs for good: a put waiting for credit holds its sender until the receiving
 application frees its buffer.
 
@@ -78,18 +84,33 @@ its window departs when its entry method returns (`checkBufferedMigration`). A
 step joined with `AtSyncStart(0)` leaves readiness to the application (TCharm
 moves its thread only at `allow_migrate`).
 
-Every PE runs `LBManager::ResumeClients` once per step, in every mode: under
-`+LBSyncResume` (which `+LBAsync` forces) from a global reduction, otherwise
-when its own share of the step is done. So `resume_epoch` counts the same steps
+Every PE runs `LBManager::ResumeClients` once per step, in every mode: at a
+step resumed together (`LBManager::takeSyncResume`: `+LBSyncResume`, which
+`+LBAsync` forces, or a step whose gathered bit asks for it, for owners of the
+persistent family; see persistent-family.md, "Synchronized resume") from a
+global reduction, otherwise when its own share of the step is done. So `resume_epoch` counts the same steps
 on every PE. An element moved by the step it joined carries
 `lbStepPending`/`waitParked`/`lbWaitEpoch`; on arrival (`immigrateWithDevice`,
 `processAfterActiveRgetsCompleted`) `lbCheckWaitRelease` hands it back if its
-new PE's epoch is already past `lbWaitEpoch`. Its MetaBalancer state is left
-as the migration constructor set it, at this PE's current sample index. Nothing holds a destination's resume for an
-asynchronous arrival (`AtSync(0)`), with or without `+LBAsync`, so this is the
+new PE's epoch is already past `lbWaitEpoch`. Its MetaBalancer state needs no
+reset there: such an arrival starts this PE's epoch at -1 (see "MetaBalancer:
+where an element starts"). Nothing holds a destination's resume
+for an asynchronous arrival (`AtSync(0)`), with or without `+LBAsync`, so this is the
 usual path for one. In-memory checkpoint recovery flushes every group, and
 `LBManager::flushStates` sets `resume_epoch` back to 0 on every PE, where a
-restarted PE starts.
+restarted PE starts. `MetaBalancer::flushStates`, which runs after the
+elements are removed and before they are restored, starts MetaBalancer's
+wall-time sample stream again on every PE as a resume does, and also zeroes
+the per-index counts and clears the PE 0 state of the notice protocol (below):
+the group's reductions start again at their first, so every PE's next
+contribution must carry the same index, whatever each had reached or
+contributed empty before the flush. While the rollback runs
+(`CkInRestarting`), the removal of an element does not close indices
+(`AdjustCountForDeadContributor` is skipped in `~CkMigratable`), an emptied PE
+does not report (`NoteDeparture`), and a trigger is ignored
+(`TriggerAdaptiveReduction`); the restored elements do not sample before the
+rollback is over. A contribution sent before one PE's flush could reach
+another PE after its own ("Recv'd late remote contribution").
 
 TCharm's `async_migrate()` joins with `AtSync(0)` and lets its thread keep
 running; `TCharm::ResumeFromSync` consumes that step's resume
@@ -154,6 +175,14 @@ the end of the step (`CheckMigrationComplete`) until all are in, and the last
 one can turn the AtSync barrier on inside the call. TreeLB refuses
 asynchronous arrivals.
 
+`CheckMigrationComplete` switches to the next balancer under `+LBLoop`
+(`nextLoadbalancer`) before it releases the barrier hold that `SendStats` took.
+The release can fire the barrier inside the call: on a PE whose elements have
+all called `AtSync` again, or on a PE without elements that the next step's
+kick reached while its own step was still in flight (`CkSyncBarrier::kick`
+records the epoch, and `turnOn` checks it). The barrier calls `InvokeLB` of the
+balancer that is current at that moment.
+
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the
 memory contract cannot stage all its moves at once (`LBBatchPlanner`), and
@@ -190,7 +219,8 @@ covered by `OrderedMoveDropped` above.
 
 ## The move ledger
 
-Under `+LBSyncResume` a DistBaseLB step ends on the ledger in `LBManager`
+At a step resumed together (`LBManager::syncResumeStep`) a DistBaseLB step
+ends on the ledger in `LBManager`
 (src/ck-ldb/LBManager.{h,C}) instead of arrival counts:
 
 1. `DistBaseLB::ProcessMigrationDecision` calls `ledgerOpen(step)` before its
@@ -211,7 +241,7 @@ every minute after (ten seconds with `+LBDebug`; never with `++quiet`). The
 key is (location manager group, element id) because element ids are unique
 only within one location manager. A source's MigrationDone no longer waits for
 its own arrivals; the global resume waits for every source's ledger, which
-covers every arrival. Without `+LBSyncResume`, DistBaseLB counts its own
+covers every arrival. At other steps, DistBaseLB counts its own
 arrivals as before, a dropped move's `MissMigrate` among them; a dropped move
 under the ledger is retired there and never reaches `MoveDropped`. CentralLB never opens a ledger.
 
@@ -222,13 +252,55 @@ With `+LBPeerDecision` (forced by `+LBAsync`) `CentralLB::ApplyDecision` calls
 down a binary tree of `LBScatterMsg`s (`ScatterMigrationResults`); each
 carries, per PE of its span, the arrivals the balancer waits for
 (`numMigratesPerPe`) and those it does not (`numFutureMigratesPerPe`), and the
-next step's decision PE (`next_lb`). Spans of at most `+LBScatterThreshold`
+availability vector when it changed (next section). Spans of at most `+LBScatterThreshold`
 PEs (32) are broadcast. `ProcessMigrationDecision` sets the two expected
 counts and issues its own moves; a move whose object died since the
 statistics sends `MissMigrate` (`LBDatabase::Migrate` returns 0 for an
 unregistered slot or a different object id, which `MigrateDecision` carries).
 The left half of the tree starts at PE 0, which need not be the PE that made
 the decision (`+LBCentPE`).
+
+## The availability vector
+
+`set_avail_vector` (src/ck-ldb/LBManager.C) is called on PE 0, and the vector
+reaches the other processes with the decisions.
+
+- The vector is `LBManager::avail_vector`, one per process under
+  `avail_vector_lock`. In PE 0's process it is the vector `set_avail_vector`
+  writes; a call on any other PE aborts. In the other processes it is the
+  vector of the last decision.
+- PE 0's `CentralLB::BuildStatsMsg` attaches PE 0's vector to its statistics
+  at every step, and `LoadBalance` plans from the vector in PE 0's statistics
+  only. Every PE that plans the step, the deciding PE or, in greedy
+  refinement's parameter search (`+LBGreedyRefineTolerance 0`), every PE,
+  receives the same statistics and so plans from the same vector, whichever
+  balancer instance runs the step. A call made after PE 0 built its
+  statistics counts from the next step.
+- The decision carries the vector to every PE: the broadcast `LBMigrateMsg`
+  always, an `LBScatterMsg` only when it differs from the previous
+  decision's, since every PE holds that one already. `LBManager::setDecidedAvail`
+  keeps it once per PE (`decided_avail`, shared by every balancer instance)
+  and, outside PE 0's process, writes it to the process's vector. A decision
+  never writes PE 0's process's vector. Each PE calls it in `ReceiveMigration`,
+  before it contributes to the reduction that starts the moves, so every PE
+  holds the new vector before any PE resumes and sends the next step's
+  statistics. Only a CentralLB decision carries the vector: a TreeLB or
+  DistributedLB step under `+LBLoop` leaves `decided_avail` as it was.
+- The deciding PE (`cur_ld_balancer`) is derived from `decided_avail`:
+  `+LBCentPE` while it is available, else the lowest available PE. No message
+  carries it. `CentralLB::setDecidingPe` derives it in `ProcessAtSync` and
+  again in `ReceiveStats` and `ReceiveStatsFromRoot`, because another PE's
+  statistics can reach a PE before that PE's own `ProcessAtSync` of the step.
+  With the counts reduction (`USE_REDUCTION`) no PE sends its statistics
+  before every PE has run `ProcessAtSync`; under syncft (`CMK_MEM_CHECKPOINT`)
+  there is no counts reduction. In greedy refinement's parameter search the
+  deciding PE forwards every statistics message it receives to the other
+  PEs (`ReceiveStats`) and drops the forwarded copies sent back to it
+  (`ReceiveStatsFromRoot`); with the previous step's deciding PE in either
+  check, some PE never receives every PE's statistics.
+- `LBManager::pup`: PE 0's unpack restores PE 0's process's vector; every PE
+  restores `decided_avail`, and outside PE 0's process the process's vector
+  from it.
 
 ## MetaBalancer's GPU trigger
 
@@ -284,9 +356,9 @@ object count, as `AdjustCountForDeadContributor` does for a departure. No
 element contributes index 0, so both start at 1 (`firstOpenIndex`) even while
 nothing has finished.
 
-An element joins its PE's sample stream at its first sample, and at its first
-sample after arriving on another PE (`metaLBStreamJoinedPe`); the source's
-stream lets it go in `~CkMigratable`. The stream is not reset at a step's
+An element joins its PE's sample stream at its first sample, also after
+arriving from another PE (its count is -1 on arrival); the source's stream
+lets it go in `~CkMigratable`. The stream is not reset at a step's
 resume. The wall-time path keeps its reduction (`lbDataCollection`, with a
 device tail in the payload) and its old stream handling.
 
@@ -313,19 +385,104 @@ index 1 empty and registers with PE 0 (`ReportNoObj` ->
 
 After `ReceiveMinStats(i)` that starts no step, PE 0 triggers the registered
 PEs (`TriggerNoObjPes(i)` -> `TriggerAdaptiveReduction(epoch, i + 1)`); one
-that still has no objects contributes index i + 1. A registration that carries
-the iteration just triggered is triggered on arrival. A PE ignores a trigger
-whose epoch is not its own or whose index is not the one after its last
-contribution.
+that still has no objects contributes index i + 1. A registration that
+carries the iteration just triggered is triggered on arrival. A PE ignores a
+trigger whose epoch is not its own or whose index is not the one after its
+last contribution.
 
-An element created on a PE, or arriving there, starts from that PE's index
-(`get_iteration()` in `CkMigratable::commonInit`), and its next `AtSync` takes
-the index after it. On a PE with objects that is the highest index sampled
-there. On a PE without objects it is the last index contributed empty, which
-is not exact for every order. With c the iteration (counted from 0 at the
-start or at the last resume) in which the PE handles the creation or arrival,
-and m the iteration of the element's first `AtSync`, in an application that
-waits for all elements between iterations:
+PE 0 withholds the trigger after an index that no PE contributed with objects
+(`SUM_OBJ_COUNT` is 0, `withheld_iter_`): once every element is gone (an array
+destroyed) the empty contributions would otherwise keep each other going. An
+element can still exist then, counted on no PE: in transit, or arrived on a PE
+that had already contributed the index empty (its sample is dropped), or
+created on a PE that has just contributed it. So a PE that has reported empty
+in this epoch (`reported_empty_`: it registered or contributed empty) and then
+gets an object (`NoteObjectArrived`, from the normal constructor and the
+unpack) sends PE 0 one `ObjectNotice(epoch, finished index)`. PE 0 then
+triggers the withheld index, or, if the notice comes first, triggers the
+statistics of any index up to the noticed one when they arrive
+(`noticed_iter_`). A step clears the withheld index (`StartLBStep`), so a
+notice never triggers inside one; a PE accepts one trigger per index, so a
+notice that races the ordinary trigger adds no contribution. A trigger of the
+withheld index or a later one clears it (`TriggerNoObjPes`), so a late notice
+does not trigger it again.
+
+On the wall-time path a PE whose last object leaves in mid-epoch
+(`NoteDeparture`, from `~CkMigratable`) reports as `ReportNoObj` does
+(`ReportEmpty`): it registers with the last index it contributed, after
+contributing index 1 empty if it has none in this epoch (before the first
+step, only once PE 0's request has reached it). During a step it reports at
+its resume instead. PE 0 triggers a registration that carries the iteration
+just triggered also when the PE is listed already: it may have had an object
+when the trigger reached it. A PE that registers twice for one index is
+triggered at most once more for it, and ignores that trigger.
+
+## MetaBalancer: where an element starts
+
+An element's sample count (`atsync_iteration`) is the number of its `AtSync`
+calls since its last step, minus one; `sampleMetaLBLoad` increments it and
+contributes it as the sample index (index 0 is not contributed), and the
+step's resume sets it back to -1 (`clearMetaLBData`). A PE contributes an
+index once its count of that index (`total_count_vec`) reaches its object
+count. An element that joins a PE is credited (`AdjustCountForNewContributor`)
+for the indices up to its count that are still open there, so they can close
+without it, and the PE's highest index (`get_iteration()`) becomes at least its
+count.
+
+A new element starts at its PE's index (below), and records the PE's resume
+epoch in `lbResumedEpoch`: its count belongs to that epoch, and a resume the
+PE is running when the element is created (one made inside another element's
+`ResumeFromSync`) neither resumes it nor resets its count: in
+`ResumeFromSyncHelper` the return for a step handed back already comes before
+the reset. Without MetaBalancer such an element is
+handed that resume's `ResumeFromSync` once, before its first `AtSync`.
+
+An element that migrates carries its count (`CkMigratable::pup`), and its
+destination places it when the unpack is done (`metaLBJoinOnUnpack`), by the
+epoch the element last resumed (`lbResumedEpoch`, -1 read as 0) against the
+destination's `resumeEpoch()`:
+
+| epochs | count on arrival | credit |
+|---|---|---|
+| same | carried | at once |
+| element's is older (moved by a step, or across one) | -1; `lbResumedEpoch` becomes the destination's | none |
+| element's is newer (the destination has not resumed that step) | carried (`metaLBAhead`) | at the destination's resume of that step, which does not resume the element again (`ResumeFromSyncHelper`); until then its samples are not added and its `AtSync` does not stop it, since the destination's period is the finished step's, except at the last index of the PE's ring of sample slots (`SampleRingSize() - 1`), where it stops (`metaLBAheadStopped`, pupped) so that the credit does not wrap the ring; that resume then hands it back, or, if it moves while stopped to a PE it is not ahead of, its arrival does (`lbCheckWaitRelease`) |
+
+For an element ahead of its PE, `AtSyncPending()` is true only when its next
+sample reaches the ring's last index, where `AtSync` stops it, not when it
+reaches the PE's period.
+
+The ring of 50 sample slots (`VEC_SIZE`, slot = index % 50) holds the open
+indices of one PE. An element more than 50 indices past its PE's finished
+index F makes two open indices share a slot (index F + 51 uses the slot of
+F + 1), and a later contribution or `AddLoad`'s check then aborts. A
+synchronized application cannot get there; an element that iterates on its
+own can, and the stop above covers only its growth while it waits on a PE that
+has not resumed. Not covered: an element that arrives ahead with a count of 50
+or more already (its first sample there stops it at 51 or more, and the
+resume's credit of 1..count shares a slot); and the samples after the
+hand-back that reach index 51 (slot 1) while a resident of that PE has not yet
+sampled index 1: the second one after a stop at 49, or the first one after an
+arrival with a count of exactly 49, which stops at 50.
+
+The destination may have closed indices the element has not sampled (a PE
+without objects contributes them empty; a PE with objects closes an index the
+source had not). In the epoch of its arrival (`metaLBArrivalEpoch`) the
+element's samples of indices the PE has finished are dropped; for every other
+element such a sample aborts, as a second contribution. Its source let it go
+in `~CkMigratable` (`AdjustCountForDeadContributor`), which closes the indices
+the others had finished.
+
+Under the GPU trigger an arrival joins its new PE's stream at its first
+sample, as a new element does. A new element, a restored one (disk or
+in-memory restart) and an arrival that does not use `AtSync` start from the
+PE's index (`get_iteration()`), and the next `AtSync` takes the index after
+it. On a PE with objects that is the highest index sampled or credited there;
+on a PE without objects it is the last index contributed empty, which is not
+exact for every order. With c the iteration (counted from 0 at the start or at
+the last resume) in which a PE without objects handles the creation, and m the
+iteration of the element's first `AtSync`, in an application that waits for
+all elements between iterations:
 
 | c | m | index needed | before the first step | after a step |
 |---|---|---|---|---|
@@ -338,8 +495,8 @@ waits for all elements between iterations:
 (Rows k >= 2 assume the PE has handled the trigger for index k.) An element
 that starts ahead stops alone at the balancing period, and one that starts
 behind runs on when the others stop; either way a synchronized application
-stops. Exact starting indices need the element's count to travel with the
-insertion or the migration.
+stops. Exact starting indices for a new element need the creator's count to
+travel with the insertion.
 
 ## Measuring while elements run
 
@@ -406,10 +563,11 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
 - A balancer that ends its phases by quiescence (DistributedLB's gossip)
   finishes under `+LBAsync` only once the application is quiet, such as with
   its elements stopped in `AtSyncWait()`.
-- Device transport: an element with device zerocopy sends or receives in
-  flight is not held back from a deferred move here; the runtime's existing
-  device-channel deferral (`outstandingChannelWork`) still applies, and the
-  element is handed back where it lands (above).
+- Device transport: an element with device zerocopy sends in flight is not
+  held back from a deferred move here; the migration holds that device
+  channels and device post transfers into the element raise
+  (`CkLocRec::migrationHolds`; zerocopy-post.md, Device posts) still apply,
+  and the element is handed back where it lands (above).
 - The GPU trigger needs a GPU build; without one it never fires.
 
 ## Where in the source
@@ -423,12 +581,15 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
   asynchronous arrivals).
 - src/ck-core/cklocation.h, cklocrec.h: migration message fields, `lbLedgerStep`.
 - src/ck-ldb/LBManager.{h,C,ci}: `+LBAsync`, `CkLBSetAsync`, `resume_epoch`,
-  the ledger, `+LBPeerDecision`, `+LBScatterThreshold`, `+MetaLBGpuTrigger`.
+  the ledger, `+LBPeerDecision`, `+LBScatterThreshold`, `+MetaLBGpuTrigger`,
+  `set_avail_vector`, `setDecidedAvail`.
 - src/ck-ldb/DistBaseLB.C: barrier hold, ledger use.
-- src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread.
+- src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread, the
+  availability vector's hand-off.
 - src/ck-ldb/MetaBalancer.{h,C,ci}: GPU sample stream and vote.
 - src/ck-ldb/LBObj.{h,C}, LBDatabase.{h,C}, LBComm.{h,C}, lbdb.h: window,
   scaling.
 - src/arch/cuda/hybridAPI/hapi.h, hapi_impl.cpp: joined-object exclusion,
   flush flag.
-- tests/charm++/load_balancing/async_arrival.
+- tests/charm++/load_balancing/async_arrival; lbsweep (`-leave`, `-return`,
+  `-availpe`, the `decider` lines).

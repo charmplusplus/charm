@@ -129,6 +129,12 @@ void CkRegisterIfNotThere(int epIdx, CkArray_IfNotThere policy) {
   }
 }
 
+void CkRegisterIfDeleted(int epIdx, CkIfDeletedFn fn) {
+  if ((epIdx >= 0) && lateRegistrationAllowed()) {
+    _entryTable[epIdx]->ifDeleted = fn;
+  }
+}
+
 void CkRegisterBase(int derivedIdx, int baseIdx)
 {
   if (baseIdx!=-1)

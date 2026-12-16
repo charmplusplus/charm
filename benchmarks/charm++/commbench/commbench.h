@@ -25,6 +25,7 @@ enum Family {
   F_POST,
   F_GET,
   F_PUT,
+  F_REGION,  // CkPut through a CkTarget into the peer's CkRegion, a CkCounter of 1
   F_SYNC,  // the Converse families start here
   F_NODE,
   F_RGET,
@@ -38,6 +39,7 @@ struct MethodInfo {
   int family;
   unsigned short regMode;    // CK_BUFFER_REG / UNREG / PREREG (zerocopy families)
   unsigned short deregMode;  // CK_BUFFER_DEREG / NODEREG (get, put)
+  bool regionAlloc;          // region.alloc: the region's memory from CkRegion::alloc
 };
 
 extern const char *const kEntityName[E_COUNT];
@@ -118,6 +120,13 @@ struct Link {
   // To this endpoint, for a receive handle: the runtime runs it when a get or
   // put into the handle's buffer has completed.
   virtual CkCallback destDoneCallback() = 0;
+  // region: a target of the whole region r, counted by c, for the peer as origin.
+  virtual CkTarget peerTarget(const CkRegion &r, const CkCounter &c) = 0;
+  virtual void sendTarget(const CkTarget &t) = 0;
+  // To this endpoint: the counter's action (an entry method, run inline on
+  // this PE when a round completes) and the destroy callback.
+  virtual CkCallback regionActionCallback() = 0;
+  virtual CkCallback destroyedCallback() = 0;
 };
 
 // One end of the running case. An endpoint takes part in one case at a time.
@@ -129,6 +138,7 @@ struct Side {
   char *sendBuf = nullptr, *recvBuf = nullptr;
 
   CkNcpyBuffer peerSend, peerRecv;  // the peer's handles (get, put, rget, rput)
+  CkTarget peerTarget;              // region: the target of the peer's region
   bool haveHandles = false, setupDone = false, readySent = false;
   CkFuture ready;
 
@@ -143,6 +153,7 @@ struct Side {
   // estimate; -1 when the payload does not travel in a message.
   CmiInt8 msgBytes = -1;
   const char *persistentPath = nullptr;  // persistent.*: local_forward, rma_put, inline_message
+  const char *regionPath = nullptr;      // region.*: memcpy, ipc_arena, xpmem, put_signal, message
 
   CmiInt8 checked = 0, mismatches = 0, firstBad = -1;
   int badExpected = 0, badGot = 0;
@@ -152,6 +163,7 @@ struct Side {
   void begin(int method, int size, int role, int myPe, int peerPe, bool validate,
              Link *link, CkFuture ready);
   void gotHandles(const CkNcpyBuffer &s, const CkNcpyBuffer &r);
+  void gotTarget(const CkTarget &t);
   // The peer's setup data has arrived by another route (persistent.recv).
   void peerReady();
   // Extra fields for the sample's aux object, e.g. "\"persistent_path\":\"rma_put\"".
@@ -165,8 +177,11 @@ struct Side {
   // check and the reply come after the copy.
   void halfArrived(const char *d, CmiInt8 n);
   void end(CkFuture f);
+  // The case's asynchronous teardown has completed (Case::teardownPending).
+  void finishEnd();
 
  private:
+  CkFuture endF;
   void maybeReady();
   void ping();
   void check(const char *d, CmiInt8 n);
@@ -184,6 +199,9 @@ class Case {
   // Send one half round trip from this side.
   virtual void ping() = 0;
   virtual void teardown() {}
+  // true: teardown started work that completes later; the case then calls
+  // s.finishEnd() (region: the destroys of the region and the counter).
+  virtual bool teardownPending() const { return false; }
 
   virtual void onMarshal(int, char *) { unexpected("marshal"); }
   virtual void onMsg(CommMsg *) { unexpected("msg"); }
@@ -193,6 +211,8 @@ class Case {
   virtual void onNotify(CmiInt8, CmiInt8) { unexpected("notify"); }
   virtual void onNotifyHandle(CmiInt8, CmiInt8, CkNcpyBuffer &) { unexpected("notifyHandle"); }
   virtual void onDestDone() { unexpected("destDone"); }
+  virtual void onRegionAction() { unexpected("regionAction"); }
+  virtual void onDestroyed() { unexpected("regionDestroyed"); }
 
  protected:
   Side &s;
@@ -202,11 +222,59 @@ class Case {
 Case *makePlainCase(Side &s);     // cases/plain.C: marshal, msg
 Case *makeZerocopyCase(Side &s);  // cases/zerocopy.C: nocopy.*, post.*
 Case *makeDirectCase(Side &s);    // cases/direct.C: get, put
+Case *makeRegionCase(Side &s);    // cases/region.C: region, region.alloc
 Case *makeConverseCase(Side &s);  // converse_cases.C: sync, node, rget, rput, persistent.*
 
 // Converse handler indices and the HandlerEP sides, per PE (converse_cases.C).
 void converseInitProc();
 void converseInitNode();
 void registerHandlerSide(Side *s);
+
+// How a put from this PE reaches a region on peerPe (cases/region.C):
+// memcpy (same process), ipc_arena (CkRegion::alloc memory, +ipc),
+// xpmem (the owner's memory, +ipcmode xpmem), put_signal (the network),
+// message (+nordma).
+enum RegionPath { RP_MEMCPY, RP_IPC_ARENA, RP_XPMEM, RP_PUT_SIGNAL, RP_MESSAGE, RP_COUNT };
+extern const char *const kRegionPathName[RP_COUNT];
+int regionPathIndex(int peerPe, bool alloc);
+const char *regionPathTo(int peerPe, bool alloc);
+
+// Collective patterns (--pattern halo3d|transpose, patterns.C): one PatBlock
+// array element per PE, each exchanging one piece of `size` bytes with each
+// of its K partners per round. halo3d: a periodic 3D grid of the elements,
+// 6 contiguous faces; transpose: every element sends a piece to every
+// element, itself included.
+enum Pattern { P_LAT, P_HALO3D, P_TRANSPOSE };
+// Pattern methods: marshal (an entry method per piece, counted by hand,
+// copied into the ghost buffer), region (CkPut into the owner's CkRegion over
+// the element's own buffer, a CkCounter per round) and region.alloc (the same
+// with the region's memory from CkRegion::alloc, which host peers reach
+// through the shared region arena under +ipc).
+enum PatMethod { PM_MARSHAL, PM_REGION, PM_REGION_ALLOC, PM_COUNT };
+inline bool isRegionMethod(int m) { return m == PM_REGION || m == PM_REGION_ALLOC; }
+extern const char *const kPatternName[3];
+extern const char *const kPatMethodName[PM_COUNT];
+
+// The process grid of halo3d: px >= py >= pz, px*py*pz = n, the most cubic.
+void haloGrid(int n, int g[3]);
+// The partners of element i, in slot order: halo3d +x,-x,+y,-y,+z,-z; transpose 0..n-1.
+// Slot s of element i sends to dest[s]; the piece it fills there is pieceAt(s).
+std::vector<int> patPartners(int pattern, int i, int n, const int g[3]);
+inline int patPieceAt(int pattern, int i, int slot) { return pattern == P_HALO3D ? (slot ^ 1) : i; }
+// The origin's slot that fills piece `piece` of element i: halo3d's slot
+// s fills the neighbor's piece s^1 (and the reverse), transpose's origin j
+// fills piece j of every element through its slot i.
+inline int patOriginSlot(int pattern, int i, int piece) { return pattern == P_HALO3D ? (piece ^ 1) : i; }
+// Validation byte k of what element `origin` sends from its slot `slot` in
+// round `round`. The sender and its slot, not the receiver, name the bytes,
+// so a piece that reaches the wrong element or the wrong piece fails.
+inline unsigned char patByte(int origin, int slot, int round, size_t k) {
+  CmiUInt4 h = (CmiUInt4)(k + 1) * 0x9E3779B1u ^ (CmiUInt4)(origin + 1) * 0x85EBCA77u ^
+               (CmiUInt4)(slot + 1) * 0xC2B2AE3Du ^ (CmiUInt4)(round + 1) * 0x27D4EB2Fu;
+  h ^= h >> 15;
+  h *= 0x2C1B3C6Du;
+  h ^= h >> 12;
+  return (unsigned char)h;
+}
 
 #endif

@@ -93,6 +93,14 @@ bool _isNotifyChildInRed;
 
 extern int _messageBufferingThreshold;
 
+// A policy that holds a message for a missing element rather than create one:
+// buffer, and abortdeleted, which also holds it unless the element's home
+// knows the element was deleted (CkArray::abortDeleted).
+static inline bool holdsIfNotThere(int policy)
+{
+  return policy == CkArray_IfNotThere_buffer || policy == CkArray_IfNotThere_abortdeleted;
+}
+
 /// This arrayListener is in charge of performing reductions on the array.
 class CkArrayReducer : public CkArrayListener
 {
@@ -328,16 +336,25 @@ ArrayElement::ArrayElement(void)
 
 ArrayElement::ArrayElement(CkMigrateMessage* m) : CkMigratable(m) { initBasics(); }
 
-// Called by the system just before and after migration to another processor:
-void ArrayElement::ckAboutToMigrate(void)
+// The location manager calls these, outside ckAboutToMigrate and ckJustMigrated,
+// so a user override that skips the base class still leaves the counts right.
+void ArrayElement::ckListenersLeaving(void)
 {
   CK_ARRAYLISTENER_LOOP(thisArray->listeners, l->ckElementLeaving(this));
-  CkMigratable::ckAboutToMigrate();
 }
-void ArrayElement::ckJustMigrated(void)
+// The broadcaster's catch-up waits for ckMissedBroadcasts, after ckJustMigrated
+void ArrayElement::ckListenersArrived(void)
 {
-  CkMigratable::ckJustMigrated();
-  CK_ARRAYLISTENER_LOOP(thisArray->listeners, if (!l->ckElementArriving(this)) return;);
+  // A listener returns false if the element migrated away or deleted itself
+  CkArrayListener* b = thisArray->getBroadcaster();
+  CK_ARRAYLISTENER_LOOP(thisArray->listeners,
+                        if (l != b && !l->ckElementArriving(this)) return;);
+}
+void ArrayElement::ckMissedBroadcasts(void)
+{
+  // An element migrated here before this PE created the array is replayed
+  // from the CkArray constructor (addManager), after the listeners exist.
+  thisArray->getBroadcaster()->ckElementArriving(this);
 }
 
 void ArrayElement::ckJustRestored(void)
@@ -474,6 +491,7 @@ void ArrayElement::ckDestroy(void)
 {
   CK_ARRAYLISTENER_LOOP(thisArray->listeners, l->ckElementDied(this));
   if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDeleted(this);
+  CkPostElementDestroyed(this, thisArray->isDestroying);  // a post transfer in flight aborts
   thisArray->deleteElt(CkMigratable::ckGetID());
 }
 
@@ -488,6 +506,7 @@ ArrayElement::~ArrayElement()
   DEBC((AA "Removing %" PRIu64 " from PE level hashtable\n" AB, ckGetID().getID()));
   CkpvAccess(array_objs).erase(ckGetID().getID());
   if (getCkLocRec() != nullptr && getCkLocRec()->persistent != nullptr) CkPersistentElementDestroyed(this);
+  CkPostElementGone(this);  // its post transfers' holds of the record, which bound elements keep
   // To detect use-after-delete:
   thisArray = (CkArray*)(intptr_t)0xDEADa7a1;
 }
@@ -954,10 +973,6 @@ CkArray::CkArray(CkArrayOptions&& opts, CkMarshalledMessage&& initMsg)
       numPesInited(0)
 {
   CkAssert(wideCollection == locMgr->isWideCollection());
-  // Register with our location manager
-  locMgr->addManager(thisgroup, this);
-  locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
-  locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
 
   setupSpringCleaning();
 
@@ -981,6 +996,17 @@ CkArray::CkArray(CkArrayOptions&& opts, CkMarshalledMessage&& initMsg)
   for (lNo = 0; lNo < nL; lNo++) addListener(opts.getListener(lNo));
 
   for (int l = 0; l < listeners.size(); l++) listeners[l]->ckBeginInserting();
+
+  // Register with our location manager. This delivers the elements that
+  // migrated here before this branch existed (CkLocMgr::addManager): the
+  // reducer counts each one, the broadcaster catches it up, and its
+  // ckJustMigrated may contribute, so the listeners above must exist first.
+  // It also comes after ckBeginInserting: such a contribution must see the
+  // reducer creating, or populateInitial below stamps this PE's initial
+  // elements for the next reduction.
+  locMgr->addManager(thisgroup, this);
+  locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
+  locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
 
   /// Set up initial elements (if any)
   CkGroupID mapID = opts.getMap();
@@ -1040,13 +1066,15 @@ void CkArray::pup(PUP::er& p)
     thisProxy = thisgroup;
     locMgr = CProxy_CkLocMgr::ckLocalBranch(locMgrID);
     ck::objid::noteRestoredCollection(collectionNumber, wideCollection);
-    locMgr->addManager(thisgroup, this);
-    locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
-    locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
     /// Restore our default listeners:
     broadcaster = (CkArrayBroadcaster*)(CkArrayListener*)(listeners[0]);
     broadcaster->setOwner(this);
     reducer = (CkArrayReducer*)(CkArrayListener*)(listeners[1]);
+    // After the listeners, as in the constructor: addManager delivers any
+    // element that migrated here before this branch existed.
+    locMgr->addManager(thisgroup, this);
+    locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
+    locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
     setupSpringCleaning();
   }
 }
@@ -1277,11 +1305,14 @@ void CkArray::insertInitial(const CkArrayIndex& idx, void* ctorMsg)
 }
 
 /********************* CkArray Messaging ******************/
-/// Fill out a message's array fields before sending it
-inline void msg_prepareSend(CkArrayMessage* msg, int ep, CkArrayID aid)
+/// Fill out a message's array fields before sending it. CK_MSG_EXPEDITED is
+/// recorded in the envelope, for the array manager's forwards and re-sends
+/// (CkArray::sendToPe).
+inline void msg_prepareSend(CkArrayMessage* msg, int ep, CkArrayID aid, int opts)
 {
   envelope* env = UsrToEnv((void*)msg);
   env->setMsgtype(ForArrayEltMsg);
+  env->setExpedited((opts & CK_MSG_EXPEDITED) != 0);
   env->setArrayMgr(aid);
   env->getsetArraySrcPe() = CkMyPe();
   env->setRecipientID(ck::ObjID(0));
@@ -1307,7 +1338,7 @@ void CProxyElement_ArrayBase::ckSend(CkArrayMessage* msg, int ep, int opts) cons
         "Array index length (nInts) is too long-- did you "
         "use bytes instead of integers?\n");
 #endif
-  msg_prepareSend(msg, ep, ckGetArrayID());
+  msg_prepareSend(msg, ep, ckGetArrayID(), opts);
   if (ckIsDelegated())  // Just call our delegateMgr
     ckDelegatedTo()->ArraySend(ckDelegatedPtr(), ep, msg, _idx, ckGetArrayID());
   else
@@ -1402,7 +1433,7 @@ void CkSendMsgArray(int entryIndex, void* msg, CkArrayID aID, const CkArrayIndex
                     int opts)
 {
   CkArrayMessage* m = (CkArrayMessage*)msg;
-  msg_prepareSend(m, entryIndex, aID);
+  msg_prepareSend(m, entryIndex, aID, opts);
   CkArray* a = (CkArray*)_localBranch(aID);
   if (a == NULL)
     deferArraySend(entryIndex, msg, aID, idx, opts);
@@ -1414,7 +1445,7 @@ void CkSendMsgArrayInline(int entryIndex, void* msg, CkArrayID aID,
                           const CkArrayIndex& idx, int opts)
 {
   CkArrayMessage* m = (CkArrayMessage*)msg;
-  msg_prepareSend(m, entryIndex, aID);
+  msg_prepareSend(m, entryIndex, aID, opts);
   CkArray* a = (CkArray*)_localBranch(aID);
   if (a == NULL)
   {
@@ -1480,14 +1511,6 @@ void CkArrayBroadcaster::ingestIncoming(CkArrayMessage* msg)
 
   CmiMemoryMarkBlock(((char*)UsrToEnv(msg)) - sizeof(CmiChunkHeader));
 
-  // If this is a ZC all done msg, then the message should already be in storedMsgs, so
-  // check and return
-  if (CMI_ZC_MSGTYPE(UsrToEnv(msg)) == CMK_ZC_BCAST_RECV_ALL_DONE_MSG)
-  {
-    CkAssert(storedBcasts.hasBcast(bcastEpoch));
-    return;
-  }
-
   storedBcasts.insert(msg, bcastEpoch);
 }
 
@@ -1509,21 +1532,12 @@ bool CkArrayBroadcaster::attemptDelivery(CkArrayMessage* bcast, ArrayElement* el
   if (owner->getLocMgr()->bufferedActiveRgetMsgs.count(el->CkMigratable::ckGetID()) != 0)
     return false;
 
-  // If this is a ZC all done msg, then we should already have seen this epoch since we're
-  // now at the last part of the ZC delivery, so don't increment the elBcastNo
-  if (CMI_ZC_MSGTYPE(UsrToEnv(bcast)) == CMK_ZC_BCAST_RECV_ALL_DONE_MSG)
-  {
-    CkAssert(ck::bcastEpoch::diff(elBcastNo, bcastEpoch) > 0);
-  }
-  else
-  {
-    // if this array element already received this message, skip it
-    // if this array element can move and hasn't reached this bcast epoch yet, also skip
-    // it for now, it'll be delivered when it catches up
-    if (elBcastNo != bcastEpoch)
-      return false;
-    elBcastNo = ck::bcastEpoch::next(elBcastNo);
-  }
+  // if this array element already received this message, skip it
+  // if this array element can move and hasn't reached this bcast epoch yet, also skip
+  // it for now, it'll be delivered when it catches up
+  if (elBcastNo != bcastEpoch)
+    return false;
+  elBcastNo = ck::bcastEpoch::next(elBcastNo);
 
   if (!performDelivery(bcast, el, doFree))
     return false;
@@ -1549,9 +1563,7 @@ bool CkArrayBroadcaster::bringUpToDate(ArrayElement* el)
   {
     CkArrayMessage* curBcast = storedBcasts.getBcast(elBcastNo);
     elBcastNo = ck::bcastEpoch::next(elBcastNo);
-    const bool curDoFree =
-        CMI_ZC_MSGTYPE(UsrToEnv(curBcast)) == CMK_ZC_BCAST_RECV_ALL_DONE_MSG;
-    const bool curStatus = performDelivery(curBcast, el, curDoFree);
+    const bool curStatus = performDelivery(curBcast, el, false);
     if (!curStatus)
       return false;
   }
@@ -1721,8 +1733,7 @@ void CProxy_ArrayBase::ckBroadcast(CkArrayMessage* msg, int ep, int opts) const
     if (CkMyPe() != serializer)
     {
       DEBB((AA "Forwarding array broadcast to serializer node %d\n" AB, serializer));
-      if (CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_SEND_MSG ||
-          CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_RECV_MSG)
+      if (CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_SEND_MSG)
       {
         // ZC Bcast is implemented on non-zero root nodes by sending a small
         // message to Node 0 (through comm thread) to increment bcastNo on PE 0
@@ -1870,48 +1881,19 @@ void CkArray::recvBroadcast(CkMessage* m)
   broadcaster->ingestIncoming(msg);
 
   int len = localElemVec.size();
-  // extract these fields here so we can still use them even if msg is freed
-  const auto zc_msgtype = CMI_ZC_MSGTYPE(env);
+  // A nocopy broadcast arrives here after its transfer, as a send-done message,
+  // which carries its payload inline and is an ordinary message here
+  CkEnforce(CMI_ZC_MSGTYPE(env) == CMK_REG_NO_ZC_MSG || CMI_ZC_MSGTYPE(env) == CMK_ZC_SEND_DONE_MSG);
+  // extract this field here so we can still use it even if msg is freed
   const int epoch = env->getGroupEpoch();
 
   // Attempt to actually deliver the broadcast
-  if (zc_msgtype == CMK_ZC_BCAST_RECV_ALL_DONE_MSG && len > 0)
-  {
-    // Message contains pointers to the posted buffer, which contains the data
-    // received
-    // All operations done, already consumed by other array elements, now
-    // deliver to the first element
-
-    bool doFree = true;  // free it since all ops are done
-    broadcaster->attemptDelivery(msg, (ArrayElement*)localElemVec[0], doFree);
-    // The store held this message through the transfer; the delivery freed it
-    broadcaster->consumeBcast(epoch);
-  }
-  else if (zc_msgtype == CMK_ZC_BCAST_RECV_MSG && len > 0)
-  {
-    // Message is used by the receiver to post the receiver buffer
-    // Initial metadata message, send only to the first element, other elements
-    // are sent CMK_ZC_BCAST_RECV_DONE_MSG after rget completion
-
-    // do not free since msg will be reused to send buffers to peers, msg will
-    // be finally freed by the first element in the
-    // CMK_ZC_BCAST_RECV_ALL_DONE_MSG branch
-    bool doFree = false;
-    // The transfer keeps using this message until its ALL_DONE delivery
-    broadcaster->holdBcast(epoch);
-    broadcaster->attemptDelivery(msg, (ArrayElement*)localElemVec[0], doFree);
-  }
-  else if (len > 0 && CkDynIsDynamicChare(localElemVec[0]->ckGetChareType()))
+  if (len > 0 && CkDynIsDynamicChare(localElemVec[0]->ckGetChareType()))
   {
     broadcaster->deliverAndUpdateDyn(msg, localElemVec);
   }
   else
   {
-    // Do not free if CMK_ZC_BCAST_RECV_DONE_MSG, since it'll be freed by the
-    // first element during CMK_ZC_BCAST_ALL_DONE_MSG
-    if (zc_msgtype == CMK_ZC_BCAST_RECV_DONE_MSG) {
-      updateTagArray(env, localElemVec.size());
-    }
     // Deliver in reverse order in case the target method destroys and removes
     // the element from localElemVec
     for (int i = len - 1; i >= 0; --i)
@@ -1919,11 +1901,8 @@ void CkArray::recvBroadcast(CkMessage* m)
       bool doFree = false;
       // On a stable-locations array the store would free the message right
       // after this delivery, so the last element to receive it takes the
-      // original instead of a copy. A CMK_ZC_BCAST_RECV_DONE_MSG is freed by
-      // the first element at CMK_ZC_BCAST_RECV_ALL_DONE_MSG; a send-done
-      // message carries its payload inline and is an ordinary message here.
+      // original instead of a copy.
       if (i == 0 && stableLocations &&
-          (zc_msgtype == CMK_REG_NO_ZC_MSG || zc_msgtype == CMK_ZC_SEND_DONE_MSG) &&
           broadcaster->isFinalRecipient(localElemVec, (ArrayElement*)localElemVec[0], epoch))
         doFree = true;
       CmiAssert(i < localElemVec.size());
@@ -1935,26 +1914,6 @@ void CkArray::recvBroadcast(CkMessage* m)
   }
 
   broadcaster->releaseDelivered();
-}
-
-void CkArray::forwardZCMsgToOtherElems(envelope* env)
-{
-  CMI_ZC_MSGTYPE(env) = CMK_ZC_BCAST_RECV_DONE_MSG;
-
-  int len = localElemVec.size();
-
-  for (unsigned int i = 1; i < len; ++i)
-  {  // Send to all elements except the first element
-    bool doFree = false;
-    broadcaster->attemptDelivery((CkArrayMessage*)EnvToUsr(env), (ArrayElement*)localElemVec[i],
-                         doFree);
-  }
-  broadcaster->releaseDelivered();
-}
-
-void CkArray::forwardZCMsgToSpecificElem(envelope *env, CkMigratable *elem) {
-  bool doFree = false;
-  broadcaster->performDelivery((CkArrayMessage *)EnvToUsr(env), (ArrayElement*)elem, doFree);
 }
 
 void CkArray::flushStates()
@@ -1988,6 +1947,8 @@ void CkArray::ckDestroy()
     CkPersistentScope scope(el);  // owner calls in its destructor are its own
     el->ckDestroy();
   }
+  // owners on this PE stop waiting for replies from this array's elements
+  CkPersistentArrayGone(thisgroup);
 
   locMgr->deleteManager(CkGroupID(thisProxy), this);
   if (!mCastMgrID.isZero())
@@ -2102,6 +2063,11 @@ void CkArray::sendToPe(CkArrayMessage* msg, int pe, CkDeliver_t type, int opts)
   CkAssert(thisgroup == UsrToEnv(msg)->getArrayMgr());
   CkAssert(UsrToEnv(msg)->getRecipientID() != 0);
 
+  // Every forward and re-send of an element message leaves through here, most with
+  // no options (recvMsg from deliver, the home forwards, the buffered messages):
+  // an expedited message stays expedited.
+  if (UsrToEnv(msg)->isExpedited()) opts |= CK_MSG_EXPEDITED;
+
   // If the message is not for me, or is supposed to be queued, send it via the normal
   // queuing infrastructure
   if (pe != CkMyPe() || type == CkDeliver_queue)
@@ -2128,10 +2094,11 @@ void CkArray::sendToPe(CkArrayMessage* msg, int pe, CkDeliver_t type, int opts)
     {
       // The element has not yet been created but the location is known. This means the
       // element is bound to a sibling that has already been created here.
-      if (msg->array_ifNotThere() == CkArray_IfNotThere_buffer)
+      if (holdsIfNotThere(msg->array_ifNotThere()))
       {
         // Directly buffer. Since we are the location of a sibling, we don't need to make
-        // a location request.
+        // a location request. (abortdeleted too: an element in transit to this PE, or a
+        // bound element, whose deletion no home records.)
         bufferedIDMsgs[id].push_back(msg);
         return;
       }
@@ -2174,8 +2141,11 @@ void CkArray::deliverToElement(CkArrayMessage* msg, ArrayElement* elem)
   if (msg->array_hops() > 1)
     locMgr->multiHop(msg);
 
-  // Invoke the entry method
-  elem->ckInvokeEntry(msg->array_ep(), (void*)msg, true);
+  // Invoke the entry method. A zero-copy post message (P2P_RECV) is not freed
+  // after the post entry: CkRdmaIssueRgets retyped it and enqueued it, or keeps
+  // it until the get completes (as in _processArrayEltMsg).
+  const bool doFree = CMI_ZC_MSGTYPE(UsrToEnv(msg)) != CMK_ZC_P2P_RECV_MSG;
+  elem->ckInvokeEntry(msg->array_ep(), (void*)msg, doFree);
 }
 
 // Handle a message for an element whose index this PE cannot name (recvMsg): the
@@ -2191,6 +2161,19 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
   const bool isSmall = env->getTotalsize() < _messageBufferingThreshold;
   const int home = locMgr->homePe(id);
   const int ifNotThere = msg->array_ifNotThere();
+
+  // abortdeleted: only the home decides, before any re-addressing below would
+  // hand the message to a newer element of the index; other PEs forward it there.
+  if (ifNotThere == CkArray_IfNotThere_abortdeleted)
+  {
+    if (CkMyPe() != home)
+    {
+      sendToPe(msg, home, type, opts);
+      return;
+    }
+    CkArrayIndex idx;
+    if (locMgr->homeKnowsDeleted(id) && locMgr->recoverIndex(id, idx)) abortDeleted(msg, idx);
+  }
 
   // Hashed kind, an id this PE knows as dead or rebound (retiredIds): re-address to
   // the index's current id if there is a newer one; at the home, teach the sender by
@@ -2210,7 +2193,7 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
         recvMsg(msg, current, type, opts);
         return;
       }
-      if (CkMyPe() == home && ifNotThere == CkArray_IfNotThere_buffer)
+      if (CkMyPe() == home && holdsIfNotThere(ifNotThere))
       {
         bufferForLocation(msg, idx);
         return;
@@ -2218,7 +2201,7 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
     }
   }
 
-  if (ifNotThere != CkArray_IfNotThere_buffer)
+  if (!holdsIfNotThere(ifNotThere))
   {
     // Demand creation. The index-keyed path knows how to get the element created
     // (at the home for createhome, at the original sender for createhere), and it
@@ -2266,6 +2249,29 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
   bufferedIDMsgs[id].push_back(msg);
 }
 
+// The element's home has processed its death and knows of no later element of
+// its index: the entry method's own message (CkRegisterIfDeleted), else this one.
+void CkArray::abortDeleted(CkArrayMessage* msg, const CkArrayIndex& idx)
+{
+  const int ep = msg->array_ep();
+  if (CkIfDeletedFn fn = _entryTable[ep]->ifDeleted) fn(msg);
+  CkAbort("A message for element %s of chare array %d (entry method %s) reached the element's home, PE %d, "
+          "which knows the element was deleted; the message was sent with CkArray_IfNotThere_abortdeleted\n",
+          idx2str(idx), ((CkGroupID)thisgroup).idx, _entryTable[ep]->name, CkMyPe());
+}
+
+void CkArray::abortDeletedHeld(CmiUInt8 id, const CkArrayIndex& idx)
+{
+  auto byId = bufferedIDMsgs.find(id);
+  if (byId != bufferedIDMsgs.end())
+    for (CkArrayMessage* msg : byId->second)
+      if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted) abortDeleted(msg, idx);
+  auto byIdx = bufferedIndexMsgs.find(idx);
+  if (byIdx != bufferedIndexMsgs.end())
+    for (CkArrayMessage* msg : byIdx->second)
+      if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted) abortDeleted(msg, idx);
+}
+
 // Handle a message to an unknown destination. If we at least know the ID, we have the
 // option to send the message to the elements home. If we don't know that, the message
 // must be buffered or trigger demand creation.
@@ -2276,7 +2282,24 @@ void CkArray::handleUnknown(CkArrayMessage* msg, const CkArrayIndex& idx,
   bool hasID = env->getRecipientID() != 0;
   bool isSmall = env->getTotalsize() < _messageBufferingThreshold;
   int home = locMgr->homePe(idx);
-  if (msg->array_ifNotThere() == CkArray_IfNotThere_buffer)
+  if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted)
+  {
+    // As handleUnknownByID: the home decides; a sender without the id (hashed
+    // kind, an index its process never heard of) holds it, as buffer does.
+    if (hasID && CkMyPe() != home)
+    {
+      sendToPe(msg, home, type, opts);
+      return;
+    }
+    CmiUInt8 id = 0;
+    if (CkMyPe() == home && (hasID || locMgr->lookupID(idx, id)))
+    {
+      if (hasID) id = msg->array_element_id();
+      if (locMgr->homeKnowsDeleted(id)) abortDeleted(msg, idx);
+    }
+    bufferForLocation(msg, idx);
+  }
+  else if (msg->array_ifNotThere() == CkArray_IfNotThere_buffer)
   {
     if (isSmall && hasID && CkMyPe() != home)
     {

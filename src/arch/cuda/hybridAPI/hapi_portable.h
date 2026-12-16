@@ -166,6 +166,9 @@ static inline cudaError_t hapiFreeHost(void* ptr) {
 #define hapiHostGetDevicePointer(devPtr, hostPtr, flags) \
     cudaHostGetDevicePointer(devPtr, hostPtr, flags)
 #define hapiStreamCreateWithFlags cudaStreamCreateWithFlags
+/* An event opened from another process's IPC handle orders work: a stream
+ * wait on it, or a query of it, sees the work recorded ahead of it. */
+#define HAPI_HAS_IPC_EVENT_ORDERING 1
 #if CUDART_VERSION >= 12080
 #define HAPI_HAS_STREAM_GET_DEVICE 1
 #define hapiStreamGetDevice(stream, dev) cudaStreamGetDevice(stream, dev)
@@ -407,6 +410,9 @@ static inline hipError_t hapiFreeHost(void* ptr) {
 #define hapiHostGetDevicePointer(devPtr, hostPtr, flags) \
     hipHostGetDevicePointer(devPtr, hostPtr, flags)
 #define hapiStreamCreateWithFlags hipStreamCreateWithFlags
+/* Not on HIP: an event opened from another process reports complete too
+ * early (see the IPC branch of CkRdmaDeviceIssueRgets in ckrdmadevice.C). */
+#define HAPI_HAS_IPC_EVENT_ORDERING 0
 #define HAPI_HAS_STREAM_GET_DEVICE 1
 #define hapiStreamGetDevice(stream, dev) hipStreamGetDevice(stream, dev)
 

@@ -18,10 +18,10 @@ cifiles: readonlyBcast.ci
 	touch cifiles
 
 readonlyBcast.o: readonlyBcast.C cifiles
-	$(CHARMC) -c readonlyBcast.C -DCMK_ONESIDED_RO_DISABLE=1 -o readonlyBcast.o
+	$(CHARMC) -c readonlyBcast.C -DCK_READONLY_ZC_BCAST=0 -o readonlyBcast.o
 
 readonlyZCBcast.o: readonlyBcast.C cifiles
-	$(CHARMC) -c readonlyBcast.C -DCMK_ONESIDED_RO_DISABLE=0 -o readonlyZCBcast.o
+	$(CHARMC) -c readonlyBcast.C -DCMK_ONESIDED_RO_THRESHOLD=0 -o readonlyZCBcast.o
 
 test: all
 	$(call run, +p4 ./readonlyBcast 2000)

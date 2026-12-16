@@ -1163,6 +1163,7 @@ if(CpvAccess(networkProgressCount) >=  p)  \
 #include "waitqd.h"
 #include "sdag.h"
 #include "ckcheckpoint.h"
+#include "ckrescale.h"
 #include "trace.h"
 #include "envelope.h"
 #include "pathHistory.h"
@@ -1296,7 +1297,7 @@ public:
 };
 
 // Method to check if the Charm RTS initialization phase has completed
-void checkForInitDone(bool rdmaROCompleted);
+void checkForInitDone(void);
 
 #endif
 

@@ -368,9 +368,10 @@ public:
   void pup(PUP::er& p);
 
   // Overridden functions:
-  /// Called by the system just before and after migration to another processor:
-  virtual void ckAboutToMigrate(void);
-  virtual void ckJustMigrated(void);
+  // Tell the array's listeners (reductions, broadcasts); not user hooks
+  void ckListenersLeaving(void) final;
+  void ckListenersArrived(void) final;
+  void ckMissedBroadcasts(void) final;
 
   virtual void ckJustRestored(void);
 
@@ -656,6 +657,12 @@ private:
   // computable from the id), never needing the index.
   void handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t type,
                          int opts = 0);
+  // CkArray_IfNotThere_abortdeleted at the element's home, which knows it was
+  // deleted.
+  [[noreturn]] void abortDeleted(CkArrayMessage* msg, const CkArrayIndex& idx);
+  // The home has just learned that the element id of idx was deleted: a message
+  // sent with CkArray_IfNotThere_abortdeleted that it holds for it aborts.
+  void abortDeletedHeld(CmiUInt8 id, const CkArrayIndex& idx);
 
   // If we don't want to send the message, we will buffer the messages and send either a
   // location request or a demand creation request.
@@ -700,11 +707,6 @@ public:
 
  inline size_t getNumLocalElems() {
     return localElemVec.size();
-  }
-
-  inline unsigned int getEltLocalIndex(const CmiUInt8 id) {
-    const auto itr = localElems.find(id);
-    return ( itr == localElems.end() ? -1 : itr->second);
   }
 
   virtual CkMigratable* getEltFromArrMgr(const CmiUInt8 id)
@@ -846,12 +848,10 @@ public:
 
 private:
   CkArrayReducer* reducer;          // Read-only copy of default reducer
-  CkArrayBroadcaster* broadcaster;  // Read-only copy of default broadcaster
+  CkArrayBroadcaster* broadcaster = nullptr;  // Read-only copy of default broadcaster
 public:
   CkArrayBroadcaster* getBroadcaster() { return broadcaster; }
   void flushStates();
-  void forwardZCMsgToOtherElems(envelope *env);
-  void forwardZCMsgToSpecificElem(envelope *env, CkMigratable *elem);
 
   static bool isIrreducible() { return true; }
 };
@@ -927,9 +927,6 @@ public:
   // received. Does nothing for an array whose elements may move at any time.
   void releaseDelivered();
 
-  // The message of this epoch is in use by a zero-copy transfer until the
-  // ALL_DONE delivery, which frees it
-  void holdBcast(const int epoch) { storedBcasts.hold(epoch); }
   // The stored original was handed to an element and freed on delivery
   void consumeBcast(const int epoch) { storedBcasts.consume(epoch); }
   // True if el expects this broadcast and every other local element has it,
@@ -960,13 +957,11 @@ private:
   private:
     // One slot per epoch from headEpoch up. A slot whose broadcast has arrived
     // is seen; its message is null again once an element took the original
-    // (consumed). A held slot's message is still in use by a zero-copy
-    // transfer and is not freed until the ALL_DONE delivery consumes it.
+    // (consumed).
     struct Slot
     {
       CkArrayMessage* msg = nullptr;
       bool seen = false;
-      bool held = false;
     };
     std::vector<Slot> storage{16};
     int headEpoch = 0;
@@ -1058,31 +1053,23 @@ private:
     }
     int getHeadEpoch() const { return headEpoch; }
 
-    // The message is in use by a zero-copy transfer: keep it until consumed
-    void hold(const int epoch)
-    {
-      CkAssert(hasBcast(epoch));
-      slot(epoch).held = true;
-    }
-
     // An element took the original message and it was freed on delivery
     void consume(const int epoch)
     {
       CkAssert(hasBcast(epoch));
       Slot& s = slot(epoch);
       s.msg = nullptr;
-      s.held = false;
     }
 
     // Frees the stored broadcasts below the given epoch, stopping at the first
     // one not received yet (a broadcast still on its way may be older than a
-    // stored one) or still held by a zero-copy transfer
+    // stored one)
     void releaseBelow(const int epoch)
     {
       while (ck::bcastEpoch::diff(headEpoch, epoch) < 0)
       {
         Slot& s = slot(headEpoch);  // offset 0: always within storage
-        if (!s.seen || s.held)
+        if (!s.seen)
           break;
         if (s.msg != nullptr)
           delete s.msg;

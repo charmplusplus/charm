@@ -1,6 +1,9 @@
 DIRS = \
   post_and_match \
-  bcast_subset_async \
+  post_early_late \
+  sdag_post \
+  threaded_post \
+  ref_post \
 
 TESTDIRS = $(DIRS)
 

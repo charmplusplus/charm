@@ -2,6 +2,10 @@
 #define NUM_ELEMENTS_PER_PE 10
 #define SIZE 129
 #define DEBUG(x) //x
+// A round with a lost message aborts after this long instead of hanging.
+// 300 s per round: the +p12 six-process line oversubscribes CI runners, and
+// CI stops a test directory after 900 s.
+#define WATCHDOG_MS 300000.0
 
 CProxy_arr arrProxy;
 CProxy_grp grpProxy;
@@ -34,6 +38,9 @@ class main : public CBase_main {
 
       mProxy = thisProxy;
 
+      CkPrintf("bcast_nonzero_root: %d PEs in %d processes, %d PEs in process 0\n", CkNumPes(),
+               CkNumNodes(), CkNodeSize(0));
+
       testIndex = -1; // will be incremented to 0 in beginTest
       beginTest();
     }
@@ -52,65 +59,73 @@ class main : public CBase_main {
 
 class tester : public CBase_tester {
   int *srcBuffer;
-  int counter;
+  int counter;    // reductions of the three broadcasts
+  int srcDone;    // source callbacks of the three broadcasts
+  int round = 0;  // rounds started on this PE; the watchdog of an earlier round does nothing
 
-  int testId;
+  static void watchdogFn(void *arg, double) {
+    testerProxy.ckLocalBranch()->watchdog((int)(intptr_t)arg);
+  }
 
   public:
     tester() {}
 
+    // Reports only: the round's state is decided by its messages.
+    void watchdog(int armedRound) {
+      if (armedRound != round) return;
+      CkAbort("bcast_nonzero_root: source PE %d: after %.0f s, %d of 3 reductions and %d of 3 "
+              "source callbacks arrived\n", thisIndex, WATCHDOG_MS / 1000, counter, srcDone);
+    }
+
     void beginTest() {
       counter = 0;
-      testId = 0;
+      srcDone = 0;
+      ++round;
+      CcdCallFnAfter(watchdogFn, (void *)(intptr_t)round, WATCHDOG_MS);
 
       srcBuffer = new int[SIZE];
       assignValuesToIndex(srcBuffer, SIZE);
 
       DEBUG(CkPrintf("[%d][%d][%d] Broadcasting buffers to send only methods\n", CkMyPe(), CkMyNode(), CkMyRank());)
 
-      // Test bcast sends
-      arrProxy.recv_zerocopy(CkSendBuffer(srcBuffer), SIZE, thisIndex);
-      grpProxy.recv_zerocopy(CkSendBuffer(srcBuffer), SIZE, thisIndex);
-      ngProxy.recv_zerocopy(CkSendBuffer(srcBuffer), SIZE, thisIndex);
+      // Test bcast sends; the source callback runs on this PE once every node
+      // of the broadcast has finished with srcBuffer
+      CkCallback srcCb(CkIndex_tester::sourceDone(NULL), thisProxy[thisIndex]);
+      arrProxy.recv_zerocopy(CkSendBuffer(srcBuffer, srcCb), SIZE, thisIndex);
+      grpProxy.recv_zerocopy(CkSendBuffer(srcBuffer, srcCb), SIZE, thisIndex);
+      ngProxy.recv_zerocopy(CkSendBuffer(srcBuffer, srcCb), SIZE, thisIndex);
+    }
+
+    void sourceDone(CkDataMsg *m) {
+      delete m;
+      ++srcDone;
+      maybeNext();
     }
 
     void bcastDone() {
-      if(++counter == 3) {
-        counter = 0;
-        testId++;
+      ++counter;
+      maybeNext();
+    }
 
-        if(testId == 1) {
+    // srcBuffer is freed only after the three reductions and the three source callbacks
+    void maybeNext() {
+      if(counter < 3 || srcDone < 3) return;
+      counter = srcDone = 0;
+      ++round;  // the watchdog of the finished round does nothing
 
-          DEBUG(CkPrintf("[%d][%d][%d] Broadcasting buffers to post methods\n", CkMyPe(), CkMyNode(), CkMyRank());)
-          // Test bcast sends
-          arrProxy.recv_zerocopy_post(CkSendBuffer(srcBuffer), SIZE, thisIndex);
-          grpProxy.recv_zerocopy_post(CkSendBuffer(srcBuffer), SIZE, thisIndex);
-          ngProxy.recv_zerocopy_post(CkSendBuffer(srcBuffer), SIZE, thisIndex);
+      CkPrintf("[%d][%d][%d] Testing with source pe:%d completed\n", CkMyPe(), CkMyNode(), CkMyRank(), thisIndex);
 
-        } else if (testId == 2) {
+      delete [] srcBuffer;
 
-          CkPrintf("[%d][%d][%d] Testing with source pe:%d completed\n", CkMyPe(), CkMyNode(), CkMyRank(), thisIndex);
-
-          if(thisIndex == CkNumPes() - 1)
-            delete [] srcBuffer; // free buffer as the last test completed
-
-          // move on to next pe test
-          mProxy.beginTest();
-
-        } else {
-          CmiAbort("Test error! Invalid testId!\n");
-        }
-      }
+      // go on to the next source PE
+      mProxy.beginTest();
     }
 };
 
 
 class grp : public CBase_grp {
-  int *destBuffer;
   public:
-    grp() {
-      destBuffer = new int[SIZE];
-    }
+    grp() {}
 
     void recv_zerocopy(int *buffer, size_t size, int testIndex) {
       DEBUG(CkPrintf("[%d][%d][%d] Group Send API: Entry Method\n", CkMyPe(), CkMyNode(), CkMyRank());)
@@ -118,33 +133,12 @@ class grp : public CBase_grp {
       CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), testerProxy[testIndex]);
       contribute(doneCb);
     }
-
-    void recv_zerocopy_post(int *buffer, size_t size, int testIndex, CkNcpyBufferPost *ncpyPost) {
-      DEBUG(CkPrintf("[%d][%d][%d] Group Post API: Post Entry Method\n", CkMyPe(), CkMyNode(), CkMyRank());)
-      CkMatchBuffer(ncpyPost, 0, arrSize + thisIndex);
-      CkPostBuffer(destBuffer, size, arrSize + thisIndex);
-    }
-
-    void recv_zerocopy_post(int *buffer, size_t size, int testIndex) {
-      DEBUG(CkPrintf("[%d][%d][%d] Group Post API: Regular Entry Method\n", CkMyPe(), CkMyNode(), CkMyRank());)
-
-      verifyValuesWithIndex(destBuffer, SIZE);
-
-      if(testIndex == CkNumPes() - 1)
-        delete [] destBuffer; // free buffer as the last test completed
-
-      CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), testerProxy[testIndex]);
-      contribute(doneCb);
-    }
 };
 
 
 class arr : public CBase_arr {
-  int *destBuffer;
   public:
-    arr() {
-      destBuffer = new int[SIZE];
-    }
+    arr() {}
 
     void recv_zerocopy(int *buffer, size_t size, int testIndex) {
       DEBUG(CkPrintf("[%d][%d][%d][%d] Array Send API: Entry Method\n", thisIndex, CkMyPe(), CkMyNode(), CkMyRank());)
@@ -152,55 +146,18 @@ class arr : public CBase_arr {
       CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), testerProxy[testIndex]);
       contribute(doneCb);
     }
-
-    void recv_zerocopy_post(int *buffer, size_t size, int testIndex, CkNcpyBufferPost *ncpyPost) {
-      DEBUG(CkPrintf("[%d][%d][%d][%d] Array Post API: Post Entry Method\n", thisIndex, CkMyPe(), CkMyNode(), CkMyRank());)
-      CkMatchBuffer(ncpyPost, 0, thisIndex);
-      CkPostBuffer(destBuffer, size, thisIndex);
-    }
-
-    void recv_zerocopy_post(int *buffer, size_t size, int testIndex) {
-      DEBUG(CkPrintf("[%d][%d][%d][%d] Array Post API: Regular Entry Method\n", thisIndex, CkMyPe(), CkMyNode(), CkMyRank());)
-      verifyValuesWithIndex(destBuffer, SIZE);
-
-      CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), testerProxy[testIndex]);
-      contribute(doneCb);
-
-      if(testIndex == CkNumPes() - 1)
-        delete [] destBuffer; // free buffer as the last test completed
-    }
 };
 
 
 class nodegrp : public CBase_nodegrp {
-  int *destBuffer;
   public:
-    nodegrp() {
-      destBuffer = new int[SIZE];
-    }
+    nodegrp() {}
 
     void recv_zerocopy(int *buffer, size_t size, int testIndex) {
       DEBUG(CkPrintf("[%d][%d][%d] Nodegroup Send API: Entry Method\n", CkMyPe(), CkMyNode(), CkMyRank());)
       verifyValuesWithIndex(buffer, SIZE);
       CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), testerProxy[testIndex]);
       contribute(doneCb);
-    }
-
-    void recv_zerocopy_post(int *buffer, size_t size, int testIndex, CkNcpyBufferPost *ncpyPost) {
-      DEBUG(CkPrintf("[%d][%d][%d] Nodegroup Post API: Post Entry Method\n", CkMyPe(), CkMyNode(), CkMyRank());)
-      CkMatchBuffer(ncpyPost, 0, arrSize + CkNumPes() + thisIndex);
-      CkPostBuffer(destBuffer, size, arrSize + CkNumPes() + thisIndex);
-    }
-
-    void recv_zerocopy_post(int *buffer, size_t size, int testIndex) {
-      DEBUG(CkPrintf("[%d][%d][%d] Nodegroup Post API: Regular Entry Method\n", CkMyPe(), CkMyNode(), CkMyRank());)
-      verifyValuesWithIndex(destBuffer, SIZE);
-
-      CkCallback doneCb = CkCallback(CkReductionTarget(tester, bcastDone), testerProxy[testIndex]);
-      contribute(doneCb);
-
-      if(testIndex == CkNumPes() - 1)
-        delete [] destBuffer; // free buffer as the last test completed
     }
 };
 

@@ -1,0 +1,19 @@
+mainmodule region_contents {
+  readonly CProxy_Main mainProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void arrived(int c, int skipped, int expectSkip, int queryLive, int fromPe, int pe);
+    entry void caseDone(int c);
+    entry void quiet();
+    entry void runNext();
+  };
+
+  array [1D] Dd {
+    entry Dd(int c);
+    entry void go();
+    entry void action(CkDataMsg *m);
+    entry void ownerReadDone();
+    entry void destroyed();
+  };
+};

@@ -14,6 +14,7 @@
 
 #include "build_info.h"
 #include "endpoints.h"
+#include "patterns.h"
 #include "persistent.h"
 
 int g_maxSize;
@@ -34,14 +35,24 @@ const char *const kUsage =
     "         [--sample-time SEC] [--pairs auto|A:B,C:D] [--seed N] [--out FILE]\n"
     "         [--deliver message|user] [--source message|user]\n"
     "         [--no-validate] [--list] [--progress] [--run-id ID] [--machine NAME]\n"
+    "         [--pattern lat|halo3d|transpose] [--pattern-max-bytes SIZE]\n"
     "  entities: handler chare group nodegroup array (or all)\n"
     "  methods:  marshal msg nocopy.{reg,unreg,prereg} post.{reg,unreg,prereg}\n"
     "            get.{reg,unreg,prereg}.{nodereg,dereg} put.{reg,unreg,prereg}.{nodereg,dereg}\n"
+    "            region region.alloc (chare, group, array)\n"
     "            sync node rget rput persistent.{send,recv} (or all); a prefix\n"
-    "            selects every method below it, e.g. nocopy, get, get.reg\n"
+    "            selects every method below it, e.g. nocopy, get, get.reg, region\n"
     "  sizes accept k and m suffixes (powers of 1024).\n"
     "  --deliver user: received data must end in the receiver's own buffer;\n"
-    "  --source user: sent data starts in the sender's own buffer.\n";
+    "  --source user: sent data starts in the sender's own buffer.\n"
+    "  --pattern halo3d|transpose: one array element per PE; methods marshal region\n"
+    "            region.alloc (the same prefix rule: region selects both);\n"
+    "            sizes are bytes per piece (per face, per pair), default 8 to 1m by\n"
+    "            powers of 2, leaving out those with K x size over the limit;\n"
+    "            --entities, --pairs, --deliver and --source do not apply.\n"
+    "  --pattern-max-bytes: the limit on K x size (K partners per element), default\n"
+    "            16m; an element holds about 4 x K x size. A --sizes or --extra-sizes\n"
+    "            entry over the limit stops the run.\n";
 
 [[noreturn]] void usageError(const char *fmt, const char *arg) {
   fprintf(stderr, "commbench: ");
@@ -92,6 +103,13 @@ std::vector<int> parseSizes(const std::string &spec) {
     }
   }
   return out;
+}
+
+// The default sizes of --pattern: bytes per piece, 8 B to 1 MiB.
+std::vector<int> patDefaultSizes() {
+  std::vector<int> s;
+  for (int v = 8; v <= (1 << 20); v *= 2) s.push_back(v);
+  return s;
 }
 
 std::vector<int> defaultSizes() {
@@ -197,6 +215,19 @@ struct Item {
   bool live = true, validated = false;
 };
 
+// One (method, size) of a collective pattern.
+struct PatItem {
+  int method, size;
+  int iters = 0, warmup = 0;
+  bool live = true, validated = false;
+};
+
+struct PatOutcome {
+  double elapsed = 0;
+  CmiInt8 mismatches = 0;
+  int paths[RP_COUNT] = {0};  // region methods: partner pairs (origin, slot) by RegionPath
+};
+
 struct Outcome {
   double elapsed = 0;
   bool ok = true;
@@ -230,6 +261,14 @@ class Driver : public CBase_Driver {
   CProxy_HandlerEP handlerP;
   std::vector<CProxy_ChareEP> charesA, charesB;  // per pair
 
+  int pattern = P_LAT;
+  std::vector<bool> patMethods;
+  std::vector<PatItem> patItems;
+  int grid[3] = {1, 1, 1};
+  CProxy_PatBlock patP;
+  std::vector<int> explicitSizes;          // from --sizes and --extra-sizes
+  long long patMaxBytes = 16LL << 20;  // the limit on K x size per element
+
  public:
   Driver(CkArgMsg *m) {
     char **argv = m->argv;
@@ -242,6 +281,22 @@ class Driver : public CBase_Driver {
     }
 
     g_maxSize = *std::max_element(sizes.begin(), sizes.end());
+    if (pattern != P_LAT) {
+      if (!makePatItems()) {
+        CkExit(2);
+        return;
+      }
+      if (listOnly) {
+        printPatList();
+        CkExit();
+        return;
+      }
+      CkArrayOptions popts(CkNumPes());
+      popts.setMap(CProxy_PeMap::ckNew());
+      patP = CProxy_PatBlock::ckNew(popts);
+      thisProxy.go();
+      return;
+    }
     makePairs();
     makeCases();
 
@@ -269,14 +324,27 @@ class Driver : public CBase_Driver {
     }
     entities.assign(E_COUNT, true);
     methods.assign(kNumMethods, true);
+    patMethods.assign(PM_COUNT, true);
+    if (CmiGetArgStringDesc(argv, "--pattern", &s, "lat, halo3d or transpose")) {
+      pattern = -1;
+      for (int k = 0; k < 3; k++)
+        if (!strcmp(s, kPatternName[k])) pattern = k;
+      if (pattern < 0) usageError("unknown pattern '%s'", s);
+    }
     if (CmiGetArgStringDesc(argv, "--entities", &s, "entities to run")) entities = parseEntities(s);
-    if (CmiGetArgStringDesc(argv, "--methods", &s, "methods to run")) methods = parseMethods(s);
-    sizes = defaultSizes();
-    if (CmiGetArgStringDesc(argv, "--sizes", &s, "payload sizes")) sizes = parseSizes(s);
+    if (CmiGetArgStringDesc(argv, "--methods", &s, "methods to run")) {
+      if (pattern == P_LAT) methods = parseMethods(s);
+      else patMethods = parsePatMethods(s);
+    }
+    sizes = pattern == P_LAT ? defaultSizes() : patDefaultSizes();
+    if (CmiGetArgStringDesc(argv, "--sizes", &s, "payload sizes")) explicitSizes = sizes = parseSizes(s);
     if (CmiGetArgStringDesc(argv, "--extra-sizes", &s, "added payload sizes")) {
       std::vector<int> x = parseSizes(s);
       sizes.insert(sizes.end(), x.begin(), x.end());
+      explicitSizes.insert(explicitSizes.end(), x.begin(), x.end());
     }
+    if (CmiGetArgStringDesc(argv, "--pattern-max-bytes", &s, "limit on K x size per element"))
+      patMaxBytes = parseSize(s);
     std::sort(sizes.begin(), sizes.end());
     sizes.erase(std::unique(sizes.begin(), sizes.end()), sizes.end());
     if (sizes.empty()) usageError("%sno sizes", "");
@@ -300,6 +368,234 @@ class Driver : public CBase_Driver {
     progress = CmiGetArgFlagDesc(argv, "--progress", "report each step on stderr");
     if (CmiGetArgc(argv) > 1) usageError("unknown argument '%s'", argv[1]);
     return true;
+  }
+
+  static std::vector<bool> parsePatMethods(const std::string &spec) {
+    std::vector<bool> on(PM_COUNT, false);
+    for (const std::string &t : split(spec, ',')) {
+      bool hit = false;
+      for (int m = 0; m < PM_COUNT; m++) {
+        std::string n = kPatMethodName[m];
+        // The prefix rule of parseMethods: "region" selects region and region.alloc.
+        if (t == "all" || t == n || n.compare(0, t.size() + 1, t + ".") == 0) on[m] = hit = true;
+      }
+      if (!hit) usageError("unknown pattern method '%s' (marshal, region, region.alloc)", t.c_str());
+    }
+    return on;
+  }
+
+  static std::string bytesText(double b) {
+    char t[32];
+    const char *unit[] = {"B", "KiB", "MiB", "GiB", "TiB"};
+    int u = 0;
+    while (b >= 1024 && u < 4) b /= 1024, u++;
+    snprintf(t, sizeof t, "%.4g %s", b, unit[u]);
+    return t;
+  }
+
+  // Each element holds 2 ghost and 2 source buffers of K x size bytes. A
+  // default size with K x size over patMaxBytes is left out; an explicit one
+  // stops the run (returns false).
+  bool makePatItems() {
+    haloGrid(CkNumPes(), grid);
+    long long K = patPartnersPerElement();
+    std::vector<int> kept, dropped;
+    for (int sz : sizes) {
+      if (K * sz <= patMaxBytes) {
+        kept.push_back(sz);
+        continue;
+      }
+      if (std::find(explicitSizes.begin(), explicitSizes.end(), sz) != explicitSizes.end()) {
+        double elem = 4.0 * K * sz, pes = CkNumPes() / (double)CkNumNodes();
+        fprintf(stderr,
+                "commbench: --pattern %s, K = %lld partners per element, size %d: K x size is %s, over the "
+                "limit of %s (--pattern-max-bytes). Each element would hold 4 x K x size = %s in ghost and "
+                "source buffers (%s per process of %g PEs)%s.\n",
+                kPatternName[pattern], K, sz, bytesText((double)K * sz).c_str(), bytesText((double)patMaxBytes).c_str(),
+                bytesText(elem).c_str(), bytesText(elem * pes).c_str(), pes,
+                patMethods[PM_MARSHAL] ? ", and marshal up to 2 x K x size more in messages" : "");
+        return false;
+      }
+      dropped.push_back(sz);
+    }
+    if (!dropped.empty())
+      CkPrintf("commbench: --pattern %s, K = %lld: default sizes %d to %d left out (K x size over %s; "
+               "--pattern-max-bytes)\n",
+               kPatternName[pattern], K, dropped.front(), dropped.back(), bytesText((double)patMaxBytes).c_str());
+    if (kept.empty()) {
+      fprintf(stderr, "commbench: --pattern %s, K = %lld: no size has K x size within %s (--pattern-max-bytes)\n",
+              kPatternName[pattern], K, bytesText((double)patMaxBytes).c_str());
+      return false;
+    }
+    sizes = kept;
+    for (int m = 0; m < PM_COUNT; m++) {
+      if (!patMethods[m]) continue;
+      for (int sz : sizes) {
+        PatItem it;
+        it.method = m;
+        it.size = sz;
+        patItems.push_back(it);
+      }
+    }
+    return true;
+  }
+
+  // Partner pairs (element i to each of its partners) by locality class.
+  std::string patLocality(int counts[4]) {
+    const char *names[4] = {"same_pe", "same_process", "same_host", "cross_host"};
+    for (int k = 0; k < 4; k++) counts[k] = 0;
+    for (int i = 0; i < CkNumPes(); i++)
+      for (int d : patPartners(pattern, i, CkNumPes(), grid)) {
+        const char *l = localityOf(i, d);
+        for (int k = 0; k < 4; k++)
+          if (!strcmp(l, names[k])) counts[k]++;
+      }
+    for (int k = 3; k >= 0; k--)
+      if (counts[k]) return names[k];
+    return names[0];
+  }
+
+  int patPartnersPerElement() { return (int)patPartners(pattern, 0, CkNumPes(), grid).size(); }
+
+  void printPatList() {
+    int counts[4];
+    std::string widest = patLocality(counts);
+    CkPrintf("commbench: pattern %s, %d PEs, %d processes, %d elements, %d partners each", kPatternName[pattern],
+             CkNumPes(), CkNumNodes(), CkNumPes(), patPartnersPerElement());
+    if (pattern == P_HALO3D) CkPrintf(", grid %dx%dx%d", grid[0], grid[1], grid[2]);
+    CkPrintf("; partner pairs same_pe %d, same_process %d, same_host %d, cross_host %d (widest %s)\n", counts[0],
+             counts[1], counts[2], counts[3], widest.c_str());
+    for (const PatItem &it : patItems) CkPrintf("%-8s size %d\n", kPatMethodName[it.method], it.size);
+  }
+
+  static CkReductionMsg *waitReduction(CkFuture f) {
+    CkReductionMsg *r = (CkReductionMsg *)CkWaitFuture(f);
+    CkReleaseFuture(f);
+    return r;
+  }
+
+  // setup, target exchange, an untimed run of warmup rounds, the timed run,
+  // teardown; each step a broadcast to the elements and a reduction back.
+  PatOutcome patSample(const PatItem &it, bool val, int iters, int warmup) {
+    PatOutcome o;
+    CkFuture f = CkCreateFuture();
+    patP.setup(pattern, it.method, it.size, grid[0], grid[1], grid[2], f);
+    CkReductionMsg *paths = waitReduction(f);
+    memcpy(o.paths, paths->getData(), sizeof(o.paths));
+    delete paths;
+    f = CkCreateFuture();
+    patP.exchange(f);
+    delete waitReduction(f);
+    if (warmup > 0) {
+      f = CkCreateFuture();
+      patP.run(warmup, false, f);
+      delete waitReduction(f);
+    }
+    f = CkCreateFuture();
+    patP.run(iters, val, f);
+    CkReductionMsg *r = waitReduction(f);
+    const double *v = (const double *)r->getData();
+    o.elapsed = v[0];
+    o.mismatches = (CmiInt8)v[1];
+    delete r;
+    f = CkCreateFuture();
+    patP.teardown(f);
+    delete waitReduction(f);
+    return o;
+  }
+
+  void patStep(const char *what, int rep, const PatItem &it) {
+    if (!progress) return;
+    fprintf(stderr, "commbench: %s%s%s %s %s size %d\n", what, rep >= 0 ? " " : "",
+            rep >= 0 ? std::to_string(rep).c_str() : "", kPatternName[pattern], kPatMethodName[it.method], it.size);
+    fflush(stderr);
+  }
+
+  std::string patFields(const PatItem &it) {
+    int counts[4];
+    std::string widest = patLocality(counts);
+    return "\"run_id\":" + jstr(runId) + ",\"tool\":\"commbench\",\"entity\":\"array\",\"method\":" +
+           jstr(kPatMethodName[it.method]) + ",\"memory\":\"host\",\"pattern\":" + jstr(kPatternName[pattern]) +
+           ",\"pair\":null,\"locality\":" + jstr(widest) + ",\"size\":" + std::to_string(it.size);
+  }
+
+  void writePatSkip(const PatItem &it, const std::string &reason) {
+    emit("{\"type\":\"skip\"," + patFields(it) + ",\"reason\":" + jstr(reason) + "}");
+  }
+
+  void writePatSample(const PatItem &it, int rep, const PatOutcome &o) {
+    int counts[4];
+    patLocality(counts);
+    int K = patPartnersPerElement();
+    double us = 1e6 * o.elapsed / it.iters;
+    // Payload memcpys of this program per piece: marshal packs at the send
+    // (the runtime's copy, from the generated code) and the receiver copies
+    // the piece into its ghost buffer; region writes the ghost buffer directly.
+    bool marshal = it.method == PM_MARSHAL;
+    std::string aux = "{\"elapsed_s\":" + jnum(o.elapsed) + ",\"elements\":" + std::to_string(CkNumPes()) +
+                      ",\"partners\":" + std::to_string(K) + ",\"bytes_per_element_round\":" +
+                      std::to_string((long long)K * it.size) + ",\"partner_pairs\":{\"same_pe\":" +
+                      std::to_string(counts[0]) + ",\"same_process\":" + std::to_string(counts[1]) +
+                      ",\"same_host\":" + std::to_string(counts[2]) + ",\"cross_host\":" +
+                      std::to_string(counts[3]) + "}";
+    if (pattern == P_HALO3D) aux += ",\"grid\":[" + std::to_string(grid[0]) + "," + std::to_string(grid[1]) + "," + std::to_string(grid[2]) + "]";
+    if (isRegionMethod(it.method)) {
+      aux += ",\"region_path\":{";
+      for (int k = 0; k < RP_COUNT; k++)
+        aux += std::string(k ? "," : "") + jstr(kRegionPathName[k]) + ":" + std::to_string(o.paths[k]);
+      aux += "}";
+    }
+    aux += std::string(",\"copies_sender\":0,\"copies_receiver\":") + (marshal ? "1" : "0") +
+           ",\"copies_runtime_path\":" + (marshal ? "\"pack+message\"" : "\"put\"") + "}";
+    emit("{\"type\":\"sample\"," + patFields(it) + ",\"protocol\":" +
+         jstr(marshal ? "marshal+count" : "put+counter") + ",\"iters\":" + std::to_string(it.iters) +
+         ",\"warmup\":" + std::to_string(it.warmup) + ",\"window\":1,\"pairs_concurrent\":" +
+         std::to_string(CkNumPes() * K) + ",\"rep\":" + std::to_string(rep) +
+         ",\"metric\":\"round_us\",\"value\":" + jnum(us) + ",\"aux\":" + aux +
+         ",\"validated\":" + (it.validated ? "true" : "false") + "}");
+  }
+
+  // The pattern counterpart of go(): validation (3 rounds, every byte of
+  // every piece checked), calibration, then the shuffled repeats. Exits with
+  // status 1 if any item failed validation (make test relies on it).
+  void goPattern() {
+    writeRunRecord();
+    int failed = 0;
+    for (PatItem &it : patItems) {
+      if (validate) {
+        patStep("validate", -1, it);
+        PatOutcome o = patSample(it, true, 3, 0);
+        if (o.mismatches) {
+          it.live = false;
+          failed++;
+          writePatSkip(it, "validation failed: " + std::to_string(o.mismatches) + " bytes differ on some element");
+          fprintf(stderr, "commbench: %s %s size %d: validation failed, %lld bytes differ\n", kPatternName[pattern],
+                  kPatMethodName[it.method], it.size, (long long)o.mismatches);
+          continue;
+        }
+        it.validated = true;
+      }
+      patStep("calibrate", -1, it);
+      PatOutcome o = patSample(it, false, 10, 2);
+      double per = o.elapsed / 10;
+      double n = per > 0 ? std::ceil(sampleTime / per) : 100000;
+      it.iters = (int)std::min(100000.0, std::max(10.0, n));
+      it.warmup = std::max(2, it.iters / 10);
+    }
+    Rng rng{seed};
+    std::vector<int> order;
+    for (int i = 0; i < (int)patItems.size(); i++)
+      if (patItems[i].live) order.push_back(i);
+    for (int rep = 0; rep < reps; rep++) {
+      for (int i = (int)order.size() - 1; i > 0; i--) std::swap(order[i], order[rng.next() % (CmiUInt8)(i + 1)]);
+      for (int idx : order) {
+        PatItem &it = patItems[idx];
+        patStep("rep", rep, it);
+        writePatSample(it, rep, patSample(it, false, it.iters, it.warmup));
+      }
+    }
+    if (out != stdout) fclose(out);
+    CkExit(failed ? 1 : 0);
   }
 
   static int parseMode(const char *opt, const std::string &v) {
@@ -342,6 +638,7 @@ class Driver : public CBase_Driver {
           CaseSpec c{e, m, p, ""};
           if (sameNode && e == E_NODEGROUP) c.skip = "same_process: self-send";
           if (sameNode && familyOf(m) == F_NODE) c.skip = "same_process: node send to its own node";
+          if (e == E_NODEGROUP && familyOf(m) == F_REGION) c.skip = "a nodegroup cannot be a region origin";
           cases.push_back(c);
         }
       }
@@ -374,6 +671,10 @@ class Driver : public CBase_Driver {
     if (!outPath.empty()) {
       out = fopen(outPath.c_str(), "w");
       if (!out) CkAbort("commbench: cannot open %s: %s\n", outPath.c_str(), strerror(errno));
+    }
+    if (pattern != P_LAT) {
+      goPattern();
+      return;
     }
     makeChares();
     writeRunRecord();
@@ -685,10 +986,16 @@ class Driver : public CBase_Driver {
       pairsJ += (i ? ",[" : "[") + std::to_string(pairs[i].first) + "," + std::to_string(pairs[i].second) + "]";
     pairsJ += "]";
     std::string ents = "[", meths = "[";
-    for (int e = 0; e < E_COUNT; e++)
-      if (entities[e]) ents += (ents.size() > 1 ? "," : "") + jstr(kEntityName[e]);
-    for (int m = 0; m < kNumMethods; m++)
-      if (methods[m]) meths += (meths.size() > 1 ? "," : "") + jstr(kMethods[m].name);
+    if (pattern == P_LAT) {
+      for (int e = 0; e < E_COUNT; e++)
+        if (entities[e]) ents += (ents.size() > 1 ? "," : "") + jstr(kEntityName[e]);
+      for (int m = 0; m < kNumMethods; m++)
+        if (methods[m]) meths += (meths.size() > 1 ? "," : "") + jstr(kMethods[m].name);
+    } else {
+      ents += "\"array\"";
+      for (int m = 0; m < PM_COUNT; m++)
+        if (patMethods[m]) meths += (meths.size() > 1 ? "," : "") + jstr(kPatMethodName[m]);
+    }
     ents += "]";
     meths += "]";
 
@@ -704,7 +1011,7 @@ class Driver : public CBase_Driver {
          ",\"pes\":" + std::to_string(CkNumPes()) + ",\"hosts\":" + std::to_string(hosts.size()) +
          ",\"pes_per_process\":" + jarr(perProc) + ",\"physical_node_of_pe\":" + jarr(physOfPe) +
          "},\"argv_runtime\":" + runtimeArgv() + ",\"flags\":" + ipcFlags() + ",\"seed\":" + std::to_string(seed) +
-         ",\"options\":{\"entities\":" + ents + ",\"methods\":" + meths + ",\"sizes\":" + jarr(sizes) +
+         ",\"options\":{\"pattern\":" + jstr(kPatternName[pattern]) + ",\"entities\":" + ents + ",\"methods\":" + meths + ",\"sizes\":" + jarr(sizes) +
          ",\"reps\":" + std::to_string(reps) + ",\"sample_time\":" + jnum(sampleTime) +
          ",\"validate\":" + (validate ? "true" : "false") + ",\"pairs\":" + pairsJ + "}}");
   }

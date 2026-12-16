@@ -16,7 +16,26 @@ period_selection.decl.h: period_selection.ci
 	$(CHARMC) period_selection.ci
 
 # The -emptype lines leave one PE without objects, which MetaBalancer handles
-# separately; -arrive moves an element onto the PE a step left without objects.
+# separately. The -move lines move an element in mid-epoch, which must keep its
+# sample count: before its destination has sampled the index the element just
+# sampled (first), at startup and after a step, onto a PE with elements and onto
+# one without; after the iteration (after) onto a PE without elements, which
+# has then contributed the next index empty. The -alone lines then move it off
+# a PE it is alone on, which must go on contributing: one listed with PE 0 as
+# empty earlier in the epoch, one not; one that has contributed nothing in the
+# epoch (it contributes index 1 empty), and one whose registration reaches PE 0
+# before the statistics of its index. The -insert line moves an element
+# inserted after a step, which must keep the count it started with. The -ahead
+# line moves an element onto a PE that has not resumed the step it has; with
+# far it runs there past that PE's old period, with ring until it stops at the
+# end of the PE's sample ring, with ringmove it then moves to a PE that has
+# resumed and must be handed back there. The -destroy lines destroy the array, at the end
+# and right after a resume: no more than one empty sample may follow. The
+# -single lines have one element, which moves onto a PE that has contributed
+# the next index empty (in epoch 0, and after a step before its PE has
+# contributed index 1), or is destroyed and replaced on its PE: the other PEs
+# must be asked for the indices after it. The -insert resume lines insert an
+# element during a resume, with and without MetaBalancer.
 # The model lines have MetaBalancer pick the strategy with its
 # random forest model (src/ck-ldb/rf_model).
 test: period_selection
@@ -25,7 +44,29 @@ test: period_selection
 	$(call run, +p4 ./period_selection +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -steps 3 +balancer RotateLB +MetaLB +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -steps 3 +balancer RotateLB +MetaLB +LBObjOnly +randomized_msgq)
-	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -arrive +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -move 0 1 first full +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -move 1 1 first full +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 0 1 first empty +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 0 1 after empty +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 1 0 after empty +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 1 1 after empty +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 1 0 after empty -move 1 2 after full -alone +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 1 0 after empty -move 2 1 after full -alone +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 1 0 after empty -move 2 0 first full -alone +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -move 1 0 after empty -move 2 1 first full -alone +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -insert 1 1 -move 1 3 after full +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -destroy end +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -anylb -steps 3 -destroy end +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -destroy resume +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead far +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead ring +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -ahead ringmove +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -single -anylb -steps 1 -move 0 2 after empty +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -single -anylb -steps 2 -move 1 0 after empty +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -emptype -single -anylb -steps 2 -insert 1 2 -replace +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -insert resume +balancer RotateLB +MetaLB +LBObjOnly)
+	$(call run, +p4 ./period_selection -anylb -steps 3 -insert resume +balancer RotateLB +LBObjOnly)
 ifeq ($(HAVE_ZLIB),1)
 	$(call run, +p4 ./period_selection -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly)
 	$(call run, +p4 ./period_selection -emptype -steps 3 -anylb +MetaLB +MetaLBModelDir $(RF_MODEL) +LBObjOnly)

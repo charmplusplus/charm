@@ -129,6 +129,38 @@ void Entry::check() {
       }
     }
 
+  // A nocopypost or nocopydevice entry runs its wrapper twice: once to call the
+  // post entry method and issue the transfer, and once, after the data has
+  // landed, to call the entry method itself. The reply of a [sync] or iget
+  // entry (CkSendToFutureID, in postCall) follows each of the two calls, so the
+  // caller would resume before the data landed and its future would get a
+  // second reply. A constructor would construct the object in each of the two
+  // deliveries, and the creation paths free or reuse the creation message
+  // after the first one.
+  if (param && (param->hasRecvRdma() || param->hasDevice())) {
+    if (isSync() || isIget())
+      XLAT_ERROR_NOCOL("a 'sync' or 'iget' entry method cannot take nocopypost or "
+                       "nocopydevice parameters: its reply would be sent before the "
+                       "data arrives, and again after; use nocopy or a plain parameter",
+                       first_line_);
+    if (isConstructor())
+      XLAT_ERROR_NOCOL("a constructor cannot take nocopypost or nocopydevice parameters: "
+                       "it would run once to post the buffer and again when the data "
+                       "arrives; use nocopy or a plain parameter",
+                       first_line_);
+  }
+
+  // ckNew marks a collection's creation message CMK_ZC_BCAST_SEND_MSG, but the
+  // creation paths never call CkRdmaPrepareZCMsg. A chare constructor is a
+  // point-to-point send and is not affected.
+  if (param && param->hasSendRdma() && isConstructor() &&
+      (container->isGroup() || container->isArray()))
+    XLAT_ERROR_NOCOL("a group, nodegroup or array constructor cannot take nocopy "
+                     "parameters: the creation message is not prepared for zero-copy "
+                     "transfers; use a plain parameter, or broadcast the data with "
+                     "nocopy parameters to an entry method after creation",
+                     first_line_);
+
   // (?) Check that every when statement has a corresponding entry method
   // declaration. Otherwise, print all candidates tested (as in clang, gcc.)
   if (isSdag()) {
@@ -926,6 +958,19 @@ void Entry::genGroupDefs(XStr& str) {
   str << "{\n";
   // regular broadcast and section broadcast for an entry method with rdma
     str << "  ckCheck();\n";
+    // CkSendMsgBranch and CkSendMsgNodeBranch abort on a negative index, but
+    // device parameters are marshalled first (CkRdmaDeviceOnSender), which
+    // cannot take a negative destination.
+    if (forElement && !isLocal() && param && param->hasDevice())
+    {
+      const char* kind = container->isNodeGroup() ? "nodegroup" : "group";
+      str << "  if (ckGetGroupPe() < 0)\n";
+      str << "    CkAbort(\"A send through a " << kind << " element proxy to the entry method "
+          << container->baseName(0) << "::" << name
+          << ", which has nocopydevice parameters: a device buffer cannot be sent through an "
+             "element proxy with a negative index; an element proxy needs a "
+          << (container->isNodeGroup() ? "node" : "PE") << " number.\");\n";
+    }
     if (!isLocal()) str << marshallMsg();
 
     if (isLocal()) {
@@ -1008,14 +1053,29 @@ void Entry::genGroupDefs(XStr& str) {
   // entry method on multiple PEs declaration
   if (!forElement && !container->isForSection() && !isSync() && !isLocal() &&
       !container->isNodeGroup()) {
+    // The zero-copy send API (nocopy) has no PE-list or CmiGroup form: these
+    // sends skip CkRdmaPrepareZCMsg, which a nocopy message needs. A nocopypost
+    // entry method aborts in marshallMsg (ParamList::size).
+    XStr multiNocopyAbort;
+    if (param->hasSendRdma() && !param->hasRecvRdma() && !param->hasDevice())
+      multiNocopyAbort << "  CkAbort(\"A group send to a list of PEs or a CmiGroup to the "
+                          "entry method "
+                       << container->baseName(0) << "::" << name
+                       << ", which has nocopy parameters; only a broadcast to the whole "
+                          "group or a send to each branch supports nocopy parameters. "
+                          "For the whole group, broadcast with nocopy parameters; for a "
+                          "subset, pass the data as plain marshalled parameters; for a "
+                          "few branches, send to each branch.\");\n";
     str << "" << makeDecl(retStr, 1) << "::" << name << "(" << paramComma(0, 0)
         << "int npes, int *pes" << eo(0) << ") {\n";
+    str << multiNocopyAbort;
     str << marshallMsg();
     str << "  CkSendMsg" << node << "BranchMulti(" << paramg << ", npes, pes" << opts
         << ");\n";
     str << "}\n";
     str << "" << makeDecl(retStr, 1) << "::" << name << "(" << paramComma(0, 0)
         << "CmiGroup &grp" << eo(0) << ") {\n";
+    str << multiNocopyAbort;
     str << marshallMsg();
     str << "  CkSendMsg" << node << "BranchGroup(" << paramg << ", grp" << opts
         << ");\n";
@@ -1940,28 +2000,28 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
 
   else {  // Normal case: call regular method
     if(param->hasRecvRdma()) {
-      if(getContainer()->isArray())
-        str << "  CmiUInt8 myIndex = static_cast<CkMigratable *>(impl_obj)->ckGetID();\n";
-      else if(getContainer()->isGroup())  // groups and nodegroups
-        str << "  CmiUInt8 myIndex = impl_obj->thisIndex;\n";
-      else  // a singleton chare has no index; the runtime reads it only for arrays
-        str << "  CmiUInt8 myIndex = 0;\n";
-      str << "  if(CMI_IS_ZC_RECV(env)) { // Message that executes Post EM on primary element\n";
+      // a point-to-point post message to an element whose migration is
+      // pending is kept by the runtime and delivered again after it
+      str << "  if(CMI_IS_ZC_RECV(env) && CkRdmaPostHeldBack(env, impl_obj)) {\n";
+      // the closure made for this delivery, and its reference to the message,
+      // go at the end of the wrapper, as for every branch (see below)
+      str << "    // kept by the runtime\n";
+      str << "  } else if(CMI_IS_ZC_RECV(env)) { // the post entry method\n";
       str << "    CkRdmaAsyncPostPreprocess(env, ";
       if(isSDAGGen)
         str << "genClosure->num_rdma_fields, ";
       else
         str << "impl_num_rdma_fields, ";
-      str << "ncpyPost);\n";
+      str << "ncpyPost, impl_obj);\n";
       str << "  ";
-      genRegularCall(str, preCall, redn_wrapper, usesImplBuf, true);
+      genPostCall(str, preCall, redn_wrapper, usesImplBuf);
       for (int index = 0; index < numRdmaRecvParams; index++)
         str << "    if(ncpyPost[" << index << "].postAsync) numPostAsync++;\n";
       str << "    if(numPostAsync == 0) {\n"; // all buffers are posted
       str << "      void *buffPtrs["<< numRdmaRecvParams <<"];\n";
       str << "      int buffSizes["<< numRdmaRecvParams <<"];\n";
       param->storePostedRdmaPtrs(str, isSDAGGen);
-      str << "      CkRdmaIssueRgets(env, buffPtrs, buffSizes, myIndex, ncpyPost);\n";
+      str << "      CkRdmaIssueRgets(env, buffPtrs, buffSizes, ncpyPost);\n";
       str << "    } else if(";
       if(isSDAGGen)
         str << "genClosure->num_rdma_fields - ";
@@ -1969,52 +2029,52 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
         str << "impl_num_rdma_fields - ";
       str<< " numPostAsync > 0)\n"; // some buffers are posted and some are not\n";
       str << "      CkAbort(\"Partial async posting of buffers is currently not supported!\");\n";
-      str << " } else if(CMI_ZC_MSGTYPE(env) == CMK_ZC_BCAST_RECV_DONE_MSG) {\n";
-      str << "    // Message that executes the Post EM on secondary elements\n";
-      param->printPeerAckInfo(str, isSDAGGen);
-
-      str << "    if(isUnposted(tagArray, env, myIndex,";
-      if (isSDAGGen)
-        str << " genClosure->num_rdma_fields)) {\n";
-      else
-        str << " impl_num_rdma_fields)) {\n";
-      str << "      CkRdmaAsyncPostPreprocess(env, " << numRdmaRecvParams << ", ncpyPost, myIndex, peerAckInfo);\n";
-      param->setupPostedPtrs(str, isSDAGGen);
-      str << "      ";
-
-      genRegularCall(str, preCall, redn_wrapper, usesImplBuf, true);
-
-      for (int index = 0; index < numRdmaRecvParams; index++)
-        str << "      if(ncpyPost[" << index << "].postAsync) numPostAsync++;\n";
-
-      param->copyFromPostedPtrs(str, isSDAGGen);
-      str << "      if(numPostAsync == 0) {\n";
-      str << "        // Message that executes the Regular EM on secondary elements when all elements are posted inline\n";
-      str << "      ";
-      genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
-      str << "        updatePeerCounter(ncpyEmInfo);\n";
-      str << "        CmiFree(ncpyPost[0].ncpyEmInfo);\n";
-      str << "      }\n";
-
-      str << "    } else { // Message that executes the Regular EM on secondary elements\n";
-      param->extractPostedPtrs(str, isSDAGGen, false, false);
-      str << "    ";
-      genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
-      str << "      updatePeerCounter(ncpyEmInfo);\n";
-      str << "    }\n";
-      str << "  } else {   // Final message that executes the Regular EM on primary element\n";
-      param->extractPostedPtrs(str, isSDAGGen, true, false);
+      str << "  } else {   // the regular entry method, after the transfer\n";
+      str << "    CkRdmaPostDelivered(env);\n";
+      param->extractPostedPtrs(str, isSDAGGen, false);
     } else if (param->hasDevice()) {
       str << "  if (CMI_IS_ZC_DEVICE(env)) {\n";
-      genRegularCall(str, preCall, redn_wrapper, usesImplBuf, true);
-      param->extractPostedPtrs(str, isSDAGGen, false, true);
-      str << "  } else {\n";
+      genPostCall(str, preCall, redn_wrapper, usesImplBuf);
+      str << "  } else {  // the regular entry method: the posted buffers\n";
+      str << "    CkRdmaPostDelivered(env);\n";
+      param->extractPostedPtrs(str, isSDAGGen, true);
     }
     genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
     if (param->hasRecvRdma() || param->hasDevice()) {
       str << "  }\n";
+      // The closure is released once, at the end of the wrapper, whichever
+      // branch ran; a when that buffers it takes its own reference.
+      if (needsClosure)
+        str << "  genClosure->deref();\n";
     }
   }
+}
+
+// The call of the post entry method. For a [threaded] entry it runs outside
+// the entry's thread and must not suspend; CkThreadedPostScope marks it for
+// the check (ckrdma.h).
+void Entry::genPostCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool usesImplBuf) {
+  if (isThreaded()) str << "    { CkThreadedPostScope impl_post_scope(" << epIdx(1) << ");\n";
+  genRegularCall(str, preCall, redn_wrapper, usesImplBuf, true);
+  if (isThreaded()) str << "    }\n";
+}
+
+// In the _call_ wrapper of a [threaded] entry with nocopypost or nocopydevice
+// parameters (point to point only; a broadcast aborts at the sender): a
+// delivery that runs the post entry method runs here, in the caller's context,
+// and creates no thread; only a delivery of the regular entry method does. The
+// body (_callthr_) does not free a zero-copy receive message, which the
+// zero-copy code keeps for its next delivery.
+void Entry::genThreadedPostDispatch(XStr& str) {
+  str << "  // A delivery to the post entry method runs here, without a thread.\n";
+  str << "  if (";
+  if (param->hasRecvRdma()) str << "CMI_IS_ZC_RECV(UsrToEnv(impl_msg))";
+  if (param->hasRecvRdma() && param->hasDevice()) str << " || ";
+  if (param->hasDevice()) str << "CMI_IS_ZC_DEVICE(UsrToEnv(impl_msg))";
+  str << ") {\n";
+  str << "    _callthr_" << epStr() << "(new CkThrCallArg(impl_msg, impl_obj));\n";
+  str << "    return;\n";
+  str << "  }\n";
 }
 
 void Entry::genRegularCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool usesImplBuf, bool isRdmaPost) {
@@ -2072,10 +2132,10 @@ void Entry::genRegularCall(XStr& str, const XStr& preCall, bool redn_wrapper, bo
           }
         }
         str << ");\n";
-        if (needsClosure) {
-          if(!isRdmaPost)
-            str << "  genClosure->deref();\n";
-        }
+        // A wrapper with zero-copy parameters releases the closure at its
+        // end (see genCall).
+        if (needsClosure && !isRdmaPost && !param->hasRecvRdma() && !param->hasDevice())
+          str << "  genClosure->deref();\n";
       } else {
         str << "(";
         param->unmarshall(str, false, true, isRdmaPost);
@@ -2095,7 +2155,7 @@ void Entry::genRegularCall(XStr& str, const XStr& preCall, bool redn_wrapper, bo
           str << "    void *buffPtrs["<< numRdmaDeviceParams <<"];\n";
           str << "    int buffSizes["<< numRdmaDeviceParams <<"];\n";
           param->storePostedRdmaPtrs(str, isSDAGGen);
-          str << "    CkRdmaDeviceIssueRgets(env, ";
+          str << "    CkRdmaDeviceIssueRgets(env, impl_obj, ";
           if (isSDAGGen)
             str << "genClosure->num_device_rdma_fields, ";
           else
@@ -2261,6 +2321,12 @@ void Entry::genDefs(XStr& str) {
     // marshalled entry but inbox, coroutine and threaded ones), so the resend
     // takes a copy; otherwise the original is resent.
     if (param->isMarshalled() && isNoKeep()) {
+      // A post or device message's regular delivery ends its tracking here
+      // (CkRdmaPostDelivered), since the copy is a different message and the
+      // original is freed; a nodegroup has no record, so nothing is held.
+      if (param->hasRecvRdma() || param->hasDevice())
+        preMarshall << "    if (CMI_ZC_MSGTYPE(UsrToEnv(impl_msg)) == CMK_REG_NO_ZC_MSG) "
+                       "CkRdmaPostDelivered(UsrToEnv(impl_msg));\n";
       preMarshall << "    impl_msg = CkCopyMsg(&impl_msg);\n";
     }
     preMarshall << "    CkSendMsgNodeBranch(" << epIdx()
@@ -2379,7 +2445,10 @@ void Entry::genDefs(XStr& str) {
         << "_params>(" << epIdx(1) << ", (CkMarshallMsg *)impl_msg);\n";
     str << postCall;
   } else if (!isLocal()) {
-    if (isThreaded()) str << callThread(epStr());
+    if (isThreaded()) {
+      if (param->hasRecvRdma() || param->hasDevice()) genThreadedPostDispatch(str);
+      str << callThread(epStr());
+    }
     // The body of a coroutine entry, and the inbox stub reached by a local
     // delivery, read the message and the entry index being delivered.
     if (isInbox() || isCoroutine())
@@ -2393,13 +2462,26 @@ void Entry::genDefs(XStr& str) {
         str << "  CkMarshallMsg *impl_msg_typed=(CkMarshallMsg *)impl_msg;\n";
       str << "  char *impl_buf=impl_msg_typed->msgBuf;\n";
       str << "  envelope *env = UsrToEnv(impl_msg_typed);\n";
+      if (isThreaded() && param->hasRecvRdma())
+        str << "  // The zero-copy code keeps a receive message for its next delivery.\n"
+            << "  const bool impl_zc_keep = CMI_IS_ZC_RECV(env);\n";
     }
     genCall(str, preCall, false, false);
     param->endUnmarshall(str);
     str << postCall;
-    if (isThreaded() && param->isMarshalled()) str << "  delete impl_msg_typed;\n";
-    else if (isThreaded() && isNoKeep() && !param->isVoid())
-      str << "  CkFreeMsg(impl_msg);\n";
+    // A nokeep thread releases the reference callThread took. CmiFree, not
+    // CkFreeMsg: when the thread ends without suspending, the runtime's own
+    // reference is still held, and CkFreeMsg's error check would take this
+    // free for the entry method freeing a message the runtime owns. The
+    // zero-copy code keeps a receive message for its next delivery.
+    if (isThreaded() && isNoKeep() && !param->isVoid()) {
+      if (param->hasRecvRdma())
+        str << "  if (!impl_zc_keep) CmiFree(UsrToEnv(impl_msg));\n";
+      else
+        str << "  CmiFree(UsrToEnv(impl_msg));\n";
+    } else if (isThreaded() && param->isMarshalled() && param->hasRecvRdma())
+      str << "  if (!impl_zc_keep) delete impl_msg_typed;\n";
+    else if (isThreaded() && param->isMarshalled()) str << "  delete impl_msg_typed;\n";
   } else if (isWhenIdle()) {
     str << "  bool res = impl_obj->" << name << "();\n";
     str << "  if (res) CkCallWhenIdle(idx_" << epStr() << "(), impl_obj);\n";

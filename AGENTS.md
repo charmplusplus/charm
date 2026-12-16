@@ -24,13 +24,35 @@ how to code.
 - `tests/`, `examples/` and `benchmarks/` each have a `make test`; the
   manual's "Testing and coverage" section explains the targets.
 - Every pull request runs the directories listed in `TEST_DIRS` of
-  `.github/workflows/reconverse-ci.yaml`. A change to the runtime is
-  expected to come with a test that reaches it.
+  `.github/workflows/reconverse-ci.yaml` on Linux x86_64 and those in
+  `SHORT_DIRS` on the other platforms; pushes to `recharm` and a nightly
+  run cover `TEST_DIRS` everywhere (`doc/internals/ci-tiers.md`). A change
+  to the runtime is expected to come with a test that reaches it.
 - `doc/release-testing.md` lists the runs a release needs beyond CI: site
   runs on real networks, a memory-checking run and the newest compilers.
 - How much of `src/` and reconverse the tests reach is measured weekly at
   <https://charmplusplus.org/charm-coverage/>; `coverage/README.md` has
   the recipe for measuring locally and the traps in reading the numbers.
+
+## Feature combinations
+
+Rules and the matrix of feature pairs: `doc/internals/feature-combinations.md`.
+They apply to a pull request that changes `src/ck-core`, `src/ck-ldb`,
+`src/conv-*` or the runtime part of `src/util`.
+
+- Before review, the description gives a status word for every matrix cell
+  in the feature's row and column, and the pull request changes the matrix
+  in the same diff. A cell left out is "not considered, unchecked".
+- A review finding is classified first. In a supported cell: fix it, with a
+  test that fails without the fix. Outside: one refusal (an abort whose
+  message names both features, the remedy and the cell id) and an issue.
+- Every added hold, hook, buffer or state split names the supported cell
+  that needs it and a test that fails when it is removed.
+- Protection against migration uses the `CkLocRec` migration hold; a feature
+  does not add its own check at pack time.
+- No timer decides protocol state, and no test orders events by a delay.
+- Before fixing a corner case, check the issue's timeline for an open pull
+  request that already fixes it.
 
 ## Conventions
 

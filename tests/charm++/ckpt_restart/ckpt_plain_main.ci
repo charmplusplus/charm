@@ -1,0 +1,8 @@
+mainmodule ckpt_plain_main {
+  // A plain mainchare: no [migratable], so no migration constructor, and a
+  // restart does not restore it (charm#4468).
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void checkpointed();
+  };
+};

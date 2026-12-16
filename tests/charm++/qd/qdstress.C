@@ -156,7 +156,7 @@ public:
   Mig() {}
   Mig(CkMigrateMessage* m) : CBase_Mig(m) {}
   void pup(PUP::er& p) { p | ctr; p | starts; p | lastStart; }
-  // The base versions run the array listeners (broadcast catch-up, reductions).
+  // The base versions are empty; the runtime tells the array's listeners.
   void ckAboutToMigrate()
   {
     bump(MIG_LEAVE);

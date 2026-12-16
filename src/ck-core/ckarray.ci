@@ -57,7 +57,7 @@ module CkArray {
     entry void ckEmigrate(int toPe);
     // Runtime control events of the device channels this element receives on
     // (a sender's resolve, an announced put), delivered wherever the element lives.
-    entry void ckDeviceChannelControl(CkMessage *);
+    entry [expedited] void ckDeviceChannelControl(CkMessage *);
     // The runtime's control messages for this element's regions, counters and
     // targets (ckpersistent.C), delivered wherever the element lives.
     entry [expedited] void ckPersistentControl(CkMessage *);

@@ -32,18 +32,28 @@
 // stream decided indices up to within a few of the last step.
 // shuffle = 3 (MetaBalancer's wall-time path, sample = 0): after every step
 //            that balanced, Main picks an element that is not alone on its PE
-//            and whose next PE has elements (from the step's reduction). It skips its first iteration's
-//            AtSync (it still finishes the iteration), so it has not sampled
-//            since the step's resume, and moves itself to the next PE in its
-//            second iteration -- when every other element has told Main that
-//            it is taking that iteration's sample (index 1; index 0 is never
-//            contributed), and before it has. Its PE, which must still have
-//            index 1 open then, closes it without it. The new PE must credit
-//            it with index 1, so it finishes that
-//            iteration without a sample (with one, it would block for the next
-//            step an iteration before its peers, which wait for it in this
-//            test's per-step reduction). At least one such move must have been
-//            made by the end.
+//            and whose next PE has elements (from the step's reduction). It
+//            moves itself to the next PE in its second iteration after the
+//            step -- when every other element has told Main that it is taking
+//            that iteration's sample (index 1; index 0 is never contributed),
+//            and before it has. Its PE, which must still have index 1 open
+//            then, closes it without it. Its sample count must arrive
+//            unchanged (0), and it finishes the iteration on the new PE with
+//            its sample of index 1, which that PE has closed without it (its
+//            elements have all sampled it). With a wrong count it would block
+//            for a step in a different iteration from its peers, which wait
+//            for it in this test's per-step reduction. At least one such move
+//            must have been made by the end.
+// Under MetaBalancer's wall-time path, an element that arrives on a PE which
+// has resumed a step since the element was last resumed must start that
+// PE's epoch with sample count -1; every such arrival is checked. With a
+// balancer and wait != 1 (asynchronous arrivals, which nothing holds for the
+// destination's resume) whether one happens depends on message order, so the
+// run goes on past its last step until one has, for at most
+// OLDER_EXTRA_STEPS more iterations. In those the elements of one PE are hot,
+// the next PE with two or more elements after each balancing step, so that
+// MetaBalancer keeps calling steps that move elements. If no such arrival has
+// happened by the bound the run says so and passes.
 // kill = k (split = 1, wait = 1): from step k on, elements close their
 //            migration window (ReadyMigrate(false)) after joining. The first
 //            element on each PE that is then ordered to move destroys itself
@@ -92,6 +102,7 @@
 // previous mapping is never balanced for the new loads. With a balancer, the
 // run fails unless some element migrated.
 
+#include <algorithm>
 #include <cstdlib>
 #include <vector>
 
@@ -110,6 +121,9 @@
 static thread_local bool killedHere = false;
 
 #define OBJS_PER_PE 4
+// Iterations run past the last step while waiting for an arrival on a PE past
+// its last resume (wall-time MetaLB with a balancer and wait != 1).
+#define OLDER_EXTRA_STEPS 240
 
 static void retryWait(void* arg, double)
 {
@@ -121,12 +135,15 @@ static void retryWait(void* arg, double)
 class Main : public CBase_Main
 {
   int step = 0, num_steps;
+  int wait;
   int deaths = 0;
   int departures = 0;
   int sampled = 0;  // shuffle = 3: elements that have reported the sample asked for
   int stepEpoch = 0;  // shuffle = 3: balancing steps seen in the step reduction
   int mover = -1;     // shuffle = 3: the element that moves after the last step
-  int moverStage = 0; // shuffle = 3: 1 the mover skips its sample next, 2 it departs next
+  int moverStage = 0; // shuffle = 3: 1 the mover samples as usual next, 2 it departs next
+  int hotPe = -1;     // past the last step: the PE whose elements are hot
+  int hotEpoch = 0;   // the balancing steps seen when hotPe was chosen
   CProxy_Blk blocks;
 
   static void watchdog(void* arg, double)
@@ -141,7 +158,7 @@ public:
   {
     num_steps = (msg->argc > 1) ? atoi(msg->argv[1]) : 4;
     const int split = (msg->argc > 2) ? atoi(msg->argv[2]) : 0;
-    const int wait = (msg->argc > 3) ? atoi(msg->argv[3]) : 0;
+    wait = (msg->argc > 3) ? atoi(msg->argv[3]) : 0;
     const int sample = (msg->argc > 4) ? atoi(msg->argv[4]) : 0;
     const int measure = (msg->argc > 5) ? atoi(msg->argv[5]) : 0;
     shuffle = (msg->argc > 6) ? atoi(msg->argv[6]) : 0;
@@ -187,21 +204,53 @@ public:
   void stepDone(int n, int r[])
   {
     const int maxResumes = r[0], negMinResumes = r[1], maxMigrations = r[2], epoch = r[3];
-    const int* onPe = r + 4;
+    const int olderArrivals = r[4];
+    const int* onPe = r + 5;
     step++;
     if (maxResumes != step || -negMinResumes != step)
       CkAbort("async_arrival: after step %d elements were resumed between %d and %d times",
               step, -negMinResumes, maxResumes);
     CkPrintf("[TEST] step %d of %d complete, most migrations of one element %d\n", step,
              num_steps, maxMigrations);
-    if (step == num_steps)
+    // A balancer that never moved anything ran none of the arrival paths. The
+    // GPU trigger without a GPU never calls a step, so it is exempt.
+    const bool balancer = LBManager::Object()->getNLoadBalancers() > 0 &&
+                          !(_lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger());
+    const bool olderWanted = balancer && _lb_args.metaLbOn() && wait != 1;
+    if (step >= num_steps && olderWanted && olderArrivals == 0 &&
+        step < num_steps + OLDER_EXTRA_STEPS)
     {
-      // A balancer that never moved anything ran none of the arrival paths. The
-      // GPU trigger without a GPU never calls a step, so it is exempt.
-      const bool balancer = LBManager::Object()->getNLoadBalancers() > 0 &&
-                            !(_lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger());
+      // The next PE with two or more elements after each balancing step.
+      if (hotPe < 0 || epoch > hotEpoch)
+      {
+        hotEpoch = epoch;
+        for (int i = 1; i <= CkNumPes(); i++)
+        {
+          const int pe = (std::max(hotPe, 0) + i) % CkNumPes();
+          if (onPe[pe] > 0)
+          {
+            hotPe = pe;
+            break;
+          }
+        }
+      }
+      blocks.run(-1, hotPe);
+      return;
+    }
+    if (step >= num_steps)
+    {
       if (balancer && maxMigrations == 0)
-        CkAbort("async_arrival: the balancer moved no element in %d steps", num_steps);
+        CkAbort("async_arrival: the balancer moved no element in %d steps", step);
+      if (olderWanted)
+      {
+        CkPrintf("[TEST] most arrivals of one element on a PE past its last resume: %d "
+                 "(%d steps, %d balancing steps)\n",
+                 olderArrivals, step, epoch);
+        if (olderArrivals == 0)
+          CkPrintf("[TEST] no element arrived on a PE that had resumed a later step in %d "
+                   "steps; the arrival check did not run\n",
+                   step);
+      }
       if (killStep)
       {
         CkPrintf("[TEST] %d elements %s with an ordered move still to be made\n", deaths,
@@ -212,7 +261,7 @@ public:
       }
       if (shuffle == 3)
       {
-        CkPrintf("[TEST] %d moves to the next PE before the first sample after a step\n",
+        CkPrintf("[TEST] %d moves to the next PE before the second sample after a step\n",
                  departures);
         if (departures == 0)
           CkAbort("async_arrival: no element left its PE after a balancing step");
@@ -242,7 +291,7 @@ public:
       }
       const int stage = moverStage;
       if (moverStage) moverStage = (moverStage + 1) % 3;
-      blocks.run(stage == 1 ? mover : -1, stage == 2 ? mover : -1);
+      blocks.run(stage == 2 ? mover : -1, -1);
     }
     else
     {
@@ -265,9 +314,18 @@ class Blk : public CBase_Blk
   bool departing = false;  // shuffle = 3: moving, the iteration to finish on arrival
   int reportRun = 0;       // shuffle = 3: iteration whose sample Main asked to hear of
   bool sampledThisRun = false;  // proceed() has run in this iteration
+  int countBefore = -1;    // shuffle = 3: MetaBalancer's sample count when it left
+  int epochSeen = 0;       // the PE's resume epoch at this element's last resume
+  int olderArrivals = 0;   // arrivals on a PE that had resumed a later step
+  int hotPe = -1;          // past the last step: the PE whose elements are hot
 
-  // Hot or cold this step. The hot half rotates by one element per step.
-  bool hot() const { return (thisIndex + resumes) % num_elements < num_elements / 2; }
+  // Hot or cold this step. The hot half rotates by one element per step; past
+  // the last step (waiting for an older arrival) the elements on hotPe are hot.
+  bool hot() const
+  {
+    if (hotPe >= 0) return CkMyPe() == hotPe;
+    return (thisIndex + resumes) % num_elements < num_elements / 2;
+  }
 
   // The element's measurement window, as the load database sees it: closed
   // from its join until the step is handed back to it.
@@ -287,22 +345,17 @@ public:
   }
   Blk(CkMigrateMessage* m) : CBase_Blk(m) {}
 
-  // skip: the element that finishes this iteration without a sample; mover:
-  // the element that moves to the next PE in it (shuffle = 3).
-  void run(int skip, int mover)
+  // mover: the element that moves to the next PE in this iteration (shuffle = 3).
+  void run(int mover, int hotPe_)
   {
     runs++;
+    hotPe = hotPe_;
     sampledThisRun = false;
     killWatch = false;
     if (measure)
     {
       const double until = CkWallTimer() + (hot() ? 1e-3 : 1e-5);
       while (CkWallTimer() < until) {}
-    }
-    if (thisIndex == skip)
-    {
-      ResumeFromSync();
-      return;
     }
     if (thisIndex == mover)
     {
@@ -327,6 +380,7 @@ public:
   // shuffle = 3: leave this PE with this iteration not yet counted here.
   void depart()
   {
+    countBefore = metaLBSampleCount();
     const int finished = MetaBalancer::Object()->get_finished_iteration();
     if (finished != -1)
       CkAbort("async_arrival: PE %d has closed sample index %d before element %d, which "
@@ -337,9 +391,8 @@ public:
     migrateMe((CkMyPe() + 1) % CkNumPes());
   }
 
-  // shuffle = 3: the iteration in which this element moved, finished on arrival
-  // without a sample.
-  void finishUnsampled() { ResumeFromSync(); }
+  // shuffle = 3: the iteration in which this element moved, finished on arrival.
+  void finishArrived() { proceed(); }
 
   // kill with split = 0: after the source's resume. A move still buffered
   // leaves when this entry method returns, unless (kill < 0) this is the
@@ -484,6 +537,16 @@ public:
     migrations++;
     const bool balancerMove = !selfMove;
     selfMove = false;
+    if (_lb_args.metaLbOn() && !_lb_args.metaLbGpuTrigger() &&
+        LBManager::Object()->resumeEpoch() > epochSeen)
+    {
+      if (metaLBSampleCount() != -1)
+        CkAbort("async_arrival: element %d arrived on PE %d, which has resumed step %d, after "
+                "its resume in step %d, with sample count %d",
+                thisIndex, CkMyPe(), LBManager::Object()->resumeEpoch(), epochSeen,
+                metaLBSampleCount());
+      olderArrivals++;
+    }
     // Under +LBAsync the element joined (and closed its window) before the
     // balancer moved it.
     // The destination's database starts every element with its window open,
@@ -493,11 +556,11 @@ public:
     if (departing)
     {
       departing = false;
-      const int index = MetaBalancer::Object()->get_iteration();
-      if (index != 1)
-        CkAbort("async_arrival: element %d was credited sample index %d on PE %d, expected 1",
-                thisIndex, index, CkMyPe());
-      thisProxy[thisIndex].finishUnsampled();
+      if (metaLBSampleCount() != countBefore)
+        CkAbort("async_arrival: element %d left with sample count %d and arrived on PE %d "
+                "with %d",
+                thisIndex, countBefore, CkMyPe(), metaLBSampleCount());
+      thisProxy[thisIndex].finishArrived();
     }
   }
 
@@ -526,12 +589,14 @@ public:
     }
     resumes++;
     LBManager* lbm = getCkLocRec()->getLBMgr();
-    std::vector<int> r(4 + CkNumPes(), -1);
+    epochSeen = lbm->resumeEpoch();
+    std::vector<int> r(5 + CkNumPes(), -1);
     r[0] = resumes;
     r[1] = -resumes;
     r[2] = migrations;
     r[3] = lbm->resumeEpoch();
-    r[4 + CkMyPe()] = lbm->GetObjDataSz() >= 2 ? thisIndex : 0;
+    r[4] = olderArrivals;
+    r[5 + CkMyPe()] = lbm->GetObjDataSz() >= 2 ? thisIndex : 0;
     contribute(r.size() * sizeof(int), r.data(), CkReduction::max_int,
                CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
     if (shuffle == 1 || shuffle == 2)
@@ -567,6 +632,10 @@ public:
     p | departing;
     p | reportRun;
     p | sampledThisRun;
+    p | countBefore;
+    p | epochSeen;
+    p | olderArrivals;
+    p | hotPe;
   }
 };
 

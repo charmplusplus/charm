@@ -3,26 +3,50 @@ mainmodule period_selection {
   readonly CProxy_Main mainProxy;
   readonly CProxy_TestArray arrayProxy;
   readonly bool countMigrations;
+  readonly int moverIndex;
+  readonly int initialElements;
+  readonly int aheadMode;
+  readonly int insertMode;
+  readonly bool singleMode;
 
   mainchare Main {
     entry Main(CkArgMsg* msg);
     entry void next();
     entry [reductiontarget] void resume();
     entry [reductiontarget] void migrated();
-    entry [reductiontarget] void emptyPeIs(int pe);
-    entry void arrived(int index, int pe);
+    entry [reductiontarget] void objCounts(int n, int counts[n]);
+    entry void moverAt(int pe);
+    entry void arrived(int before, int after, int pe);
+    entry void born();
+    entry void destroyed();
+    entry void resumedEarly(int idx, int pe);
+    entry void aheadArrived(int before, int after, int period);
+    entry void aheadRan(int count, bool stopped);
+    entry void insertOne();
+    entry void replacing(int pe);
+    entry void childReport(int resumes);
+    entry void aheadHandedBack(int pe);
+    entry void stoppedMoved(int pe);
+    entry void checkStoppedHandBack();
     entry [reductiontarget] void steps(int n, int counts[n]);
   };
 
   group StepCount {
     entry StepCount();
     entry void report();
-    entry void findEmptyPe();
+    entry void countObjs();
   };
 
   array [1D] TestArray {
     entry TestArray();
     entry void balance(int iteration);
+    entry void whereAreYou();
+    entry void replaceMe();
     entry void moveTo(int pe);
+    entry void balanceAndMove(int iteration, int pe);
+    entry void goAhead(int iteration, int pe);
+    entry void runAhead(int iteration);
+    entry void release();
+    entry void moveStopped(int pe);
   };
 };

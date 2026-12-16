@@ -5,28 +5,38 @@ mainmodule region_bound {
   group Spin {
     entry Spin();
     entry void spin(double s);
+    entry void held();
+    entry void counts();
   };
 
   array [1D] Org {
     entry Org();
     entry void takeTarget(CkTarget t);
-  };
-
-  array [1D] Part {
-    entry Part();
-    entry void takeTarget(CkTarget t, int keep);
-    entry void put();
-    entry void move(int pe);
-    entry void kill();
+    entry void report();
   };
 
   array [1D] Own {
-    entry Own();
+    entry Own(int joins);
     entry void setup(CProxy_Org org);
     entry void action(CkDataMsg *m);
     entry void kill();
     entry void takeTarget(CkTarget t, int keep);
     entry void put();
+    entry void doSync();
+    entry void doSyncTell();
+    entry void teardown();
+    entry void destroyed();
+  };
+
+  array [1D] Part {
+    entry Part(int joins);
+    entry void takeTarget(CkTarget t, int keep);
+    entry void put();
+    entry void move(int pe);
+    entry void kill();
+    entry void doSync();
+    entry void doSyncAsync(CProxy_Own own);
+    entry void doSync0();
   };
 
   group GO {
@@ -43,6 +53,10 @@ mainmodule region_bound {
     entry void allDestroyed();
     entry void got();
     entry void arrived(int pe);
+    entry void resumed(int pe);
+    entry [reductiontarget] void heldCount(int n);
+    entry [reductiontarget] void goneCounts(int n, int c[n]);
     entry void quiet();
+    entry void ownJoined();
   };
 };

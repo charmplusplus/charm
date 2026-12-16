@@ -1094,7 +1094,7 @@ void HybridBaseLB::MigrationDone(int balancing)
   newObjs.clear();
 
   DEBUGF(("[%d] calling ResumeClients.\n", CkMyPe()));
-  if (balancing && _lb_args.syncResume()) {
+  if (lbmgr->takeSyncResume(balancing)) {
     // max load of all
     CkCallback cb(CkReductionTarget(HybridBaseLB, ResumeClients), thisProxy);
     contribute(sizeof(double), &maxLoad, CkReduction::max_double, cb);

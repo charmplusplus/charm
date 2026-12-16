@@ -18,6 +18,8 @@ mainmodule chantest {
   readonly bool ng_assign;
   readonly CProxy_NgSender ng_proxy;
   readonly CProxy_Kick kick_proxy;
+  readonly int batch_puts;
+  readonly bool batch_on_stream;
 
   mainchare Main {
     entry Main(CkArgMsg* m);
@@ -26,6 +28,7 @@ mainmodule chantest {
     entry [reductiontarget] void lbDone(int migrated);
     entry [reductiontarget] void asyncDone(int migrated);
     entry void stepQuiet();
+    entry void quietThenStep();
     entry void quiet();
     entry [reductiontarget] void tornDown();
     entry [reductiontarget] void detached(int sum);
@@ -36,10 +39,12 @@ mainmodule chantest {
     entry void setup();
     entry void takeChannel(CkChannel ch);
     entry void takeOwnCopy(CkChannel ch);
+    entry void takeBatchChannel(int j, CkChannel ch);
     entry void checkStep(int iter);
     entry void lateRelease();
     entry void step(int iter);
     entry void arrived(CkDataMsg* m);
+    entry void arrivedBatch(CkDataMsg* m);
     entry void doLB();
     entry void runAsync();
     entry void sent();

@@ -420,8 +420,8 @@ void CkDeviceChannelInit(char** argv);
 // ArrayElement::ckDeviceChannelControl: a control event for one of this element's channels.
 void CkDeviceChannelControl(void* msg);
 // From CkLocMgr::emigrate: tell the senders of the channels this element owns
-// that the channel is closing (each awaited ack is outstanding channel work of
-// the element, which defers the move); then, once the move goes ahead, retire
+// that the channel is closing (each awaited ack is a migration hold of the
+// element, which defers the move); then, once the move goes ahead, retire
 // the channels' exports before the pack.
 void CkDeviceChannelsBeforeMigrate(CkLocRec* rec);
 void CkDeviceChannelsPack(CkLocRec* rec);

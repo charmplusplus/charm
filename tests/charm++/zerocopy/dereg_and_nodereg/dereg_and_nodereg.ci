@@ -19,6 +19,5 @@ mainmodule entry_method_api {
     entry void recvBuffer2(nocopypost int arr1[length], nocopypost int arr2[length], nocopypost int arr3[length], int length );
 
     entry void test3();
-    entry void test4();
   };
 };
