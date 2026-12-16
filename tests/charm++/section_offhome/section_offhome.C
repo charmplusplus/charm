@@ -1,189 +1,325 @@
-// CkMulticast sections used from a PE other than their home PE.
+// CkMulticast sections used from PEs other than their home PE.
 //
-// Main, on PE 0, builds three sections, so PE 0 is their home: one over an
-// array, one over two arrays (cross-array) and one over a group. No member is
-// on PE 0, and Main sets no reduction client. It hands the three proxies to
-// the user, an array element on the last PE.
+// Main, on PE 0, builds four sections, so PE 0 is their home: one over an
+// array, one over two arrays (cross-array), one over a group, and a second
+// one over the array whose proxy is a readonly ("shared"). An array map puts
+// every member on a PE other than 0, and Main sets no reduction client. It hands the first three proxies
+// to the user, an array element on the last PE, which takes them by value.
 //
-// Each round the user, for each section, sets a new reduction client and then
-// multicasts work(kind, round); every member contributes 1 with the user flag
-// tag(kind, round). The client of a round is Main::result with tag(kind,
-// round) as the callback's reference number, so Main sees in each result
-// which client received it (the reference number) and which multicast it
-// answers (the user flag). They must agree: a client set off the home PE is
-// in place before a multicast sent after it from the same PE. Main starts
-// the next round when the three results of a round have arrived.
+// A multicast carries (kind, n); every member contributes 1 with the user
+// flag tag(kind, n). A client is Main::result with a tag as the callback's
+// reference number, so Main sees in each result which client received it
+// (the reference number) and which multicast it answers (the user flag).
+// They must agree: a client set off the home PE is in place before a
+// multicast sent after it from the same PE.
 //
-// After the last round the user sets, on the array section, first a
-// CkCallback(fn, param) client, whose function must run on the user's PE,
-// and then no client (NULL), where the result must go to the callback the
-// members contribute with. It also sets a client on a section proxy with no
-// section, which does nothing.
+// Each round:
+//  1. The user sets a new client and multicasts, for each of its three
+//     sections. One member of the cross-array section, when the multicast
+//     reaches it, asks the user to set that round's client again
+//     (resetCross), so the client is replaced while the sub-sections'
+//     results are on their way; the result must still arrive, once.
+//  2. Then each PE other than 0 in turn sets a client on the shared section
+//     and multicasts to it, through the readonly proxy. All PEs of a process
+//     share one copy of that proxy; each sends through its own branch of
+//     the manager.
+// Main starts a step when the results of the one before have arrived (and
+// the user has confirmed resetCross).
 //
-// -backlog K: before each round the user sends K messages for an ordinary
-// entry method to PE 0, so that PE 0 has ordinary messages queued when the
-// client and the multicast arrive. It makes no difference to what the run
-// must do.
+// Closing steps, each started by the result of the one before:
+//  0. the user sets a CkCallback(fn, param) client on the array section; the
+//     function must run on the user's PE;
+//  1. Main sets, on PE 0, a C-function client on the cross-array section,
+//     which the root runs inline; inside it Main sets the next client;
+//  2. the next cross-array result must reach that client;
+//  3. the user sets no client (NULL) on the array section: the result goes
+//     to the callback the members contribute with.
+// The user also sets a client on a section proxy with no section, which does
+// nothing.
+//
+// Options:
+//  -bytes B     the array section's multicasts carry B bytes more
+//  -near        the members are on PEs of PE 0's process (not PE 0); with
+//               two processes the user is in the other one
+//  -lbrecord    after its first three multicasts the user checks that its
+//               PE recorded each for the load balancer once, with every
+//               member of the (sub-)section (run with +balancer <LB>
+//               +LBCommOn); the home PE's sends are not recorded as the
+//               user's
 //
 // The run ends by CkExit from Main; reaching quiescence first means a
-// reduction never completed, and aborts.
+// result never arrived, and aborts.
 
 #include "section_offhome.decl.h"
 #include "ckmulticast.h"
+#include "LBManager.h"
 #include <stdlib.h>
 #include <string.h>
 #include <vector>
 
 /*readonly*/ CProxy_Main mainProxy;
+/*readonly*/ CProxy_User userProxy;
 /*readonly*/ CkGroupID mcastGid;
+/*readonly*/ CProxySection_Elem sharedSec;
 /*readonly*/ int rounds;
-/*readonly*/ int backlog;
+/*readonly*/ int bytes;
+/*readonly*/ int lbRecord;
 
-enum { kSingle = 0, kCross = 1, kGroup = 2, kKinds = 3 };
-static const char *kindName[kKinds] = {"array", "cross-array", "group"};
+enum { kSingle = 0, kCross = 1, kGroup = 2, kShared = 3, kKinds = 4 };
+static const char *kindName[kKinds] = {"array", "cross-array", "group", "shared"};
 static const int kSizeA = 9, kSizeB = 5;
+static const int kTagSpan = 10000;
 
-// Rounds rounds and rounds + 1 are the two closing steps on the array section.
-static inline int tag(int kind, int round) { return kind * 1000 + round; }
+static inline int tag(int kind, int n) { return kind * kTagSpan + n; }
 
+// Membership, by index in array A (two arrays for the cross-array section)
 static inline bool inSingle(int i) { return i % 2 == 0; }
+static inline bool inShared(int i) { return i % 2 == 1; }
 static inline bool inCrossA(int i) { return i % 3 != 0; }
 static inline bool inCrossB(int i) { return i >= 1; }
+// The member of array A that asks for the cross-array client to be set again
+static const int kResetter = 1;
+
+static int countA(bool (*in)(int)) {
+  int n = 0;
+  for (int i = 0; i < kSizeA; i++) n += in(i);
+  return n;
+}
+static int countB() {
+  int n = 0;
+  for (int i = 0; i < kSizeB; i++) n += inCrossB(i);
+  return n;
+}
 
 struct WorkMsg : public CkMcastBaseMsg, public CMessage_WorkMsg {
-  int kind, round;
-  WorkMsg(int k, int r) : kind(k), round(r) {}
+  int kind, n;
+  bool reset;   // the resetter asks the user to set the client again
+  bool viaCb;   // contribute with a callback
+  char *pad;
+  WorkMsg(int k, int n_, bool reset_ = false, bool viaCb_ = false)
+      : kind(k), n(n_), reset(reset_), viaCb(viaCb_) {}
+};
+
+static CkCallback clientFor(int kind, int n) {
+  CkCallback cb(CkIndex_Main::result(NULL), mainProxy);
+  cb.setRefnum(tag(kind, n));
+  return cb;
+}
+
+// Places element i on PE 1 + (i + shift) % span: never on PE 0.
+class OffHome : public CBase_OffHome {
+  int span, shift;
+
+public:
+  OffHome(int span_, int shift_) : span(span_), shift(shift_) {}
+  OffHome(CkMigrateMessage *m) : CBase_OffHome(m) {}
+  int procNum(int, const CkArrayIndex &i) override { return 1 + (i.data()[0] + shift) % span; }
 };
 
 class Main : public CBase_Main {
+  int P;
   int round = 0;
-  bool got[kKinds] = {false, false, false};
-  int members[kKinds] = {0, 0, 0};
-  CProxy_User user;
+  bool userPhase = false;
+  bool got[3] = {false, false, false};
+  bool resetOk = false;
+  int sharedPe = 0;        // the PE whose shared step is awaited, 0 if none
+  int sharedN = 0;         // shared steps started
+  int expect[kKinds] = {-1, -1, -1, -1};   // the n of the result awaited, per kind
+  int members[kKinds] = {0, 0, 0, 0};
+  CProxySection_Elem crossSec;
+  CProxy_Sender senders;
 
-  void check(CkReductionMsg *m, int kind, int r, const char *via) {
-    if (m->getUserFlag() != tag(kind, r))
-      CkAbort("section_offhome: round %d, %s: result with user flag %d, expected %d",
-              r, via, (int)m->getUserFlag(), tag(kind, r));
+  void check(CkReductionMsg *m, int kind, int n, const char *via) {
+    if (m->getUserFlag() != tag(kind, n))
+      CkAbort("section_offhome: %s, %s section: result with user flag %d, expected %d",
+              via, kindName[kind], (int)m->getUserFlag(), tag(kind, n));
     if (m->getSize() != sizeof(int) || *(int *)m->getData() != members[kind])
-      CkAbort("section_offhome: round %d, %s section: %d contributions, expected %d",
-              r, kindName[kind], *(int *)m->getData(), members[kind]);
+      CkAbort("section_offhome: %s section, multicast %d: %d contributions, expected %d",
+              kindName[kind], n, *(int *)m->getData(), members[kind]);
+  }
+
+  void startRound() {
+    userPhase = true;
+    resetOk = false;
+    for (int k = 0; k < 3; k++) { got[k] = false; expect[k] = round; }
+    // The user starts round 0 itself, when it has the proxies (take).
+    if (round > 0) userProxy[0].round(round);
+  }
+
+  void userPhaseStep() {
+    if (!got[0] || !got[1] || !got[2] || !resetOk) return;
+    userPhase = false;
+    expect[kSingle] = expect[kCross] = expect[kGroup] = -1;
+    sharedPe = 1;
+    startShared();
+  }
+
+  void startShared() {
+    expect[kShared] = sharedN;
+    senders[sharedPe].sharedStep(sharedN);
+  }
+
+  // Closing step 1: a client the root runs inline, which sets the next client
+  static void inlineClient(void *param, void *msg) { ((Main *)param)->inlineResult((CkReductionMsg *)msg); }
+
+  void inlineResult(CkReductionMsg *m) {
+    if (CkMyPe() != 0) CkAbort("section_offhome: the inline client ran on PE %d", CkMyPe());
+    check(m, kCross, rounds, "inline client");
+    delete m;
+    CkCallback next = clientFor(kCross, rounds + 1);
+    crossSec.setReductionClient(&next);
+    expect[kCross] = rounds + 1;
+    userProxy[0].closing(2);
   }
 
 public:
   Main(CkArgMsg *m) {
     rounds = 10;
-    backlog = 0;
+    bytes = 0;
+    lbRecord = 0;
+    bool near = false;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-rounds") && i + 1 < m->argc) rounds = atoi(m->argv[++i]);
-      else if (!strcmp(m->argv[i], "-backlog") && i + 1 < m->argc) backlog = atoi(m->argv[++i]);
+      else if (!strcmp(m->argv[i], "-bytes") && i + 1 < m->argc) bytes = atoi(m->argv[++i]);
+      else if (!strcmp(m->argv[i], "-near")) near = true;
+      else if (!strcmp(m->argv[i], "-lbrecord")) lbRecord = 1;
       else CkAbort("section_offhome: unknown argument %s", m->argv[i]);
     }
     delete m;
-    if (rounds < 1 || rounds > 900) CkAbort("section_offhome: -rounds must be 1 to 900");
-    const int P = CkNumPes();
+    P = CkNumPes();
     if (P < 2) CkAbort("section_offhome: needs at least 2 PEs");
+    if (rounds < 1 || rounds * (P - 1) >= kTagSpan)
+      CkAbort("section_offhome: -rounds must be 1 to %d on %d PEs", (kTagSpan - 1) / (P - 1), P);
     mainProxy = thisProxy;
 
-    // Every member is on a PE other than 0.
-    CProxy_Elem a = CProxy_Elem::ckNew(), b = CProxy_Elem::ckNew();
-    for (int i = 0; i < kSizeA; i++) a[i].insert(1 + i % (P - 1));
-    for (int i = 0; i < kSizeB; i++) b[i].insert(1 + (i + 1) % (P - 1));
-    a.doneInserting();
-    b.doneInserting();
+    // The members are on PEs 1 .. span, never on PE 0.
+    int span = P - 1;
+    if (near) {
+      if (CkNodeSize(0) < 2)
+        CkPrintf("section_offhome: -near needs 2 PEs in PE 0's process; ignored\n");
+      else
+        span = CkNodeSize(0) - 1;
+    }
+    CkArrayOptions optsA(kSizeA), optsB(kSizeB);
+    optsA.setMap(CProxy_OffHome::ckNew(span, 0));
+    optsB.setMap(CProxy_OffHome::ckNew(span, 1));
+    CProxy_Elem a = CProxy_Elem::ckNew(0, optsA), b = CProxy_Elem::ckNew(1, optsB);
 
-    std::vector<CkArrayIndex> single;
+    std::vector<CkArrayIndex> single, shared;
     std::vector<CkArrayID> aids = {a.ckGetArrayID(), b.ckGetArrayID()};
     std::vector<std::vector<CkArrayIndex>> cross(2);
     for (int i = 0; i < kSizeA; i++) {
       if (inSingle(i)) single.push_back(CkArrayIndex1D(i));
+      if (inShared(i)) shared.push_back(CkArrayIndex1D(i));
       if (inCrossA(i)) cross[0].push_back(CkArrayIndex1D(i));
     }
     for (int i = 0; i < kSizeB; i++)
       if (inCrossB(i)) cross[1].push_back(CkArrayIndex1D(i));
     members[kSingle] = single.size();
+    members[kShared] = shared.size();
     members[kCross] = cross[0].size() + cross[1].size();
-    members[kGroup] = P - 1;
+    members[kGroup] = span;
 
     CProxySection_Elem singleSec = CProxySection_Elem::ckNew(a.ckGetArrayID(), single);
-    CProxySection_Elem crossSec(aids, cross);
+    crossSec = CProxySection_Elem(aids, cross);
+    sharedSec = CProxySection_Elem::ckNew(a.ckGetArrayID(), shared);
 
     mcastGid = CProxy_CkMulticastMgr::ckNew();
     CProxy_Grp grp = CProxy_Grp::ckNew();
     std::vector<int> pes;
-    for (int pe = 1; pe < P; pe++) pes.push_back(pe);
+    for (int pe = 1; pe <= span; pe++) pes.push_back(pe);
     CProxySection_Grp grpSec(grp.ckGetGroupID(), pes.data(), (int)pes.size());
     grpSec.ckSectionDelegate(CProxy_CkMulticastMgr(mcastGid).ckLocalBranch());
 
-    user = CProxy_User::ckNew();
-    user[0].insert(P - 1);
-    user.doneInserting();
-    user[0].take(singleSec, crossSec, grpSec);
+    senders = CProxy_Sender::ckNew();
+    userProxy = CProxy_User::ckNew();
+    userProxy[0].insert(P - 1);
+    userProxy.doneInserting();
+    userProxy[0].take(singleSec, crossSec, grpSec);
     CkStartQD(CkCallback(CkIndex_Main::quiescent(), thisProxy));
+    startRound();
   }
 
-  // The client the user set: the reference number is the client's tag.
+  // A client set off the home PE: the reference number is the client's tag.
   void result(CkReductionMsg *m) {
     int ref = CkGetRefNum(m);
-    int kind = ref / 1000, r = ref % 1000;
+    int kind = ref / kTagSpan, n = ref % kTagSpan;
     if (kind < 0 || kind >= kKinds)
       CkAbort("section_offhome: result with reference number %d", ref);
-    if (r != round || m->getUserFlag() != tag(kind, round))
+    if (m->getUserFlag() != ref)
       CkAbort("section_offhome: %s section: the result of the multicast with tag %d went to "
-              "the client set in round %d; Main is in round %d",
-              kindName[kind], (int)m->getUserFlag(), r, round);
-    check(m, kind, round, "client");
+              "the client with tag %d", kindName[kind], (int)m->getUserFlag(), ref);
+    if (n != expect[kind])
+      CkAbort("section_offhome: %s section: a result of multicast %d, awaited %d (-1: none)",
+              kindName[kind], n, expect[kind]);
+    check(m, kind, n, "client");
     delete m;
-    if (round >= rounds) {   // closing step 1: the CkCallback(fn, param) client
-      user[0].round(++round);
-      return;
+    expect[kind] = -1;
+
+    if (userPhase) {
+      got[kind] = true;
+      userPhaseStep();
+    } else if (kind == kShared) {
+      sharedN++;
+      if (++sharedPe < P) { startShared(); return; }
+      sharedPe = 0;
+      if (++round < rounds) { startRound(); return; }
+      expect[kSingle] = rounds;
+      userProxy[0].closing(0);
+    } else if (kind == kSingle) {   // closing step 0 done; step 1
+      CkCallback cb(inlineClient, this);
+      crossSec.setReductionClient(&cb);
+      userProxy[0].closing(1);
+    } else {                        // closing step 2 done; step 3
+      userProxy[0].closing(3);
     }
-    if (got[kind])
-      CkAbort("section_offhome: round %d: two results for the %s section", round, kindName[kind]);
-    got[kind] = true;
-    for (int k = 0; k < kKinds; k++)
-      if (!got[k]) return;
-    for (int k = 0; k < kKinds; k++) got[k] = false;
-    user[0].round(++round);
   }
 
-  // Closing step 2: no client, so the callback of the contributions
+  void resetDone(int r) {
+    if (!userPhase || r != round || resetOk)
+      CkAbort("section_offhome: resetDone(%d) in round %d", r, round);
+    resetOk = true;
+    userPhaseStep();
+  }
+
+  // Closing step 3: no client, so the callback of the contributions
   void fromContribution(CkReductionMsg *m) {
-    if (round != rounds + 1)
-      CkAbort("section_offhome: round %d: a result went to the callback of the contributions "
-              "while a client was set", round);
-    check(m, kSingle, round, "contribution callback");
+    check(m, kSingle, rounds + 1, "contribution callback");
     delete m;
-    CkPrintf("section_offhome: %d rounds and the closing steps passed\n", rounds);
+    CkPrintf("section_offhome: %d rounds, %d shared steps and the closing steps passed\n",
+             rounds, sharedN);
     CkExit();
   }
 
-  void noop() {}
-
   void quiescent() {
-    CkAbort("section_offhome: quiescence in round %d: a reduction did not complete", round);
+    CkAbort("section_offhome: quiescence in round %d (awaiting array %d, cross-array %d, "
+            "group %d, shared %d from PE %d; -1: none): a result did not arrive",
+            round, expect[kSingle], expect[kCross], expect[kGroup], expect[kShared], sharedPe);
   }
 };
 
 class Elem : public CBase_Elem {
-  // Kept across rounds: a cookie carries the section's reduction number
-  CkSectionInfo cookie[2];
+  int arrayNum;
+  // Kept across multicasts: a cookie carries the section's reduction number
+  CkSectionInfo cookie[kKinds];
 
 public:
-  Elem() {}
+  Elem(int a) : arrayNum(a) {}
   Elem(CkMigrateMessage *m) : CBase_Elem(m) {}
 
   void work(WorkMsg *m) {
-    int kind = m->kind, r = m->round, one = 1;
+    int kind = m->kind, n = m->n, one = 1;
+    bool viaCb = m->viaCb;
+    if (m->reset && arrayNum == 0 && thisIndex == kResetter) userProxy[0].resetCross(n);
     CkGetSectionInfo(cookie[kind], m);
     delete m;
-    if (r == rounds + 1)
+    if (viaCb)
       CProxySection_Elem::contribute(sizeof(int), &one, CkReduction::sum_int, cookie[kind],
                                      CkCallback(CkIndex_Main::fromContribution(NULL), mainProxy),
-                                     tag(kind, r));
+                                     tag(kind, n));
     else
       CProxySection_Elem::contribute(sizeof(int), &one, CkReduction::sum_int, cookie[kind],
-                                     tag(kind, r));
+                                     tag(kind, n));
   }
 };
 
@@ -195,11 +331,25 @@ public:
 
   void work(WorkMsg *m) {
     if (CkMyPe() == 0) CkAbort("section_offhome: the group branch on PE 0 is not a member");
-    int r = m->round, one = 1;
+    int n = m->n, one = 1;
     CkGetSectionInfo(cookie, m);
     delete m;
     CProxy_CkMulticastMgr(mcastGid).ckLocalBranch()->contribute(
-        sizeof(int), &one, CkReduction::sum_int, cookie, tag(kGroup, r));
+        sizeof(int), &one, CkReduction::sum_int, cookie, tag(kGroup, n));
+  }
+};
+
+// One branch per PE: sets a client and multicasts through the readonly proxy.
+class Sender : public CBase_Sender {
+public:
+  Sender() {}
+
+  void sharedStep(int n) {
+    if (sharedSec.ckGetSectionInfo().get_pe() == CkMyPe())
+      CkAbort("section_offhome: shared step on the section's home PE %d", CkMyPe());
+    CkCallback cb = clientFor(kShared, n);
+    sharedSec.setReductionClient(&cb);
+    sharedSec.work(new (0) WorkMsg(kShared, n));
   }
 };
 
@@ -218,52 +368,91 @@ class User : public CBase_User {
   CProxySection_Elem single, cross;
   CProxySection_Grp grp;
 
+  CkMulticastMgr *mgr() { return CProxy_CkMulticastMgr(mcastGid).ckLocalBranch(); }
+
+  // This PE recorded the three array multicasts just sent, each once and with
+  // all its members: the array section and the two sub-sections.
+  void checkLbRecords() {
+#if CMK_LBDB_ON
+    LBManager *lb = LBManagerObj();
+    if (!lb->CollectingCommStats())
+      CkAbort("section_offhome: -lbrecord needs +balancer <LB> +LBCommOn");
+    CkLocMgr *loc = CProxy_ArrayBase(thisArrayID).ckLocMgr();
+    CmiUInt8 me = loc->lbObjID(loc->lookupID(CkArrayIndex1D(thisIndex)));
+    std::vector<LDCommData> comm(lb->GetCommDataSz());
+    lb->GetCommData(comm.data());
+    int want[3] = {countA(inSingle), countA(inCrossA), countB()};
+    int found = 0;
+    for (LDCommData &c : comm) {
+      if (c.recv_type() != LD_OBJLIST_MSG || c.from_proc() || c.sender.objID() != me) continue;
+      int len;
+      c.receiver.get_destObjs(len);
+      int k = 0;
+      while (k < 3 && want[k] != len) k++;
+      if (k == 3 || c.messages != 1)
+        CkAbort("section_offhome: a multicast record with %d members and %d messages",
+                len, c.messages);
+      want[k] = -1;
+      found++;
+    }
+    if (found != 3)
+      CkAbort("section_offhome: PE %d has %d multicast records from the user, expected 3",
+              CkMyPe(), found);
+    CkPrintf("section_offhome: the user's PE recorded its 3 array multicasts\n");
+#endif
+  }
+
 public:
   User() {}
   User(CkMigrateMessage *m) : CBase_User(m) {}
 
-  // By reference and assigned: copy construction of a group section proxy
-  // does not keep its delegation.
-  void take(const CProxySection_Elem &single_, const CProxySection_Elem &cross_,
-            const CProxySection_Grp &grp_) {
-    single = single_; cross = cross_; grp = grp_;
+  // By value: the copies must keep the delegation.
+  void take(CProxySection_Elem single_, CProxySection_Elem cross_, CProxySection_Grp grp_) {
+    single = single_; cross = cross_;
+    CProxySection_Grp copy(grp_);
+    grp = copy;
     if (!grp.ckIsDelegated()) CkAbort("section_offhome: the group section proxy is not delegated");
     if (single.ckGetSectionInfo().get_pe() == CkMyPe())
       CkAbort("section_offhome: the user is on the sections' home PE %d", CkMyPe());
     // A proxy with no section: nothing to set.
     CProxySection_Grp none;
     CkCallback cb(CkCallback::ignore);
-    CProxy_CkMulticastMgr(mcastGid).ckLocalBranch()->setReductionClient(none, &cb);
+    mgr()->setReductionClient(none, &cb);
     round(0);
   }
 
   void round(int r) {
-    for (int i = 0; i < backlog; i++) mainProxy.noop();
-    if (r == rounds) {
+    CkCallback cb = clientFor(kSingle, r);
+    single.setReductionClient(&cb);
+    single.work(new (bytes) WorkMsg(kSingle, r));
+    cb = clientFor(kCross, r);
+    cross.setReductionClient(&cb);
+    cross.work(new (0) WorkMsg(kCross, r, true));
+    cb = clientFor(kGroup, r);
+    mgr()->setReductionClient(grp, &cb);
+    grp.work(new (0) WorkMsg(kGroup, r));
+    if (lbRecord && r == 0) checkLbRecords();
+  }
+
+  // From the resetter, while round r's cross-array reduction is under way
+  void resetCross(int r) {
+    CkCallback cb = clientFor(kCross, r);
+    cross.setReductionClient(&cb);
+    mainProxy.resetDone(r);
+  }
+
+  void closing(int step) {
+    if (step == 0) {
       CkCallback cb(cfnClient, (void *)(intptr_t)(CkMyPe() + 1));
       single.setReductionClient(&cb);
-      single.work(new WorkMsg(kSingle, r));
-      return;
-    }
-    if (r == rounds + 1) {
+      single.work(new (bytes) WorkMsg(kSingle, rounds));
+    } else if (step == 1) {
+      cross.work(new (0) WorkMsg(kCross, rounds));
+    } else if (step == 2) {
+      cross.work(new (0) WorkMsg(kCross, rounds + 1));
+    } else {
       single.setReductionClient(NULL);
-      single.work(new WorkMsg(kSingle, r));
-      return;
-    }
-    // The manager copies the callback.
-    for (int kind = 0; kind < kKinds; kind++) {
-      CkCallback cb(CkIndex_Main::result(NULL), mainProxy);
-      cb.setRefnum(tag(kind, r));
-      if (kind == kSingle) {
-        single.setReductionClient(&cb);
-        single.work(new WorkMsg(kind, r));
-      } else if (kind == kCross) {
-        cross.setReductionClient(&cb);
-        cross.work(new WorkMsg(kind, r));
-      } else {
-        CProxy_CkMulticastMgr(mcastGid).ckLocalBranch()->setReductionClient(grp, &cb);
-        grp.work(new WorkMsg(kind, r));
-      }
+      single.work(new (bytes) WorkMsg(kSingle, rounds + 1, false, true));
     }
   }
 };

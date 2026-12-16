@@ -554,7 +554,8 @@ Arrays, reductions, multicast and load balancing:
   by group id and each PE uses its own branch. After a restart from
   disk a section delegated to CkMulticast must be delegated again
   before use; a multicast through a restored proxy that was not
-  aborts with that advice. Test mcast_remote (-readonly, -ckpt).
+  aborts with that advice. Tests section_offhome (the readonly
+  step) and section_restart.
   A packed proxy now carries only its manager's group id, so a
   delegated readonly proxy no longer aborts a restart from disk on
   PE 0 ("Registered idx is out of bounds"). Incompatible: checkpoints

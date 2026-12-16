@@ -1,23 +1,22 @@
-mainmodule mcast_remote {
+mainmodule section_restart {
   readonly CProxy_Main mainProxy;
+  readonly CProxy_Sender senders;
   readonly int numElems;
-  readonly int mode;
+  readonly bool autoDelegate;
   readonly CkGroupID mcastGrp;
   readonly CProxySection_Elem roSec;
   message WorkMsg;
   mainchare [migratable] Main {
     entry Main(CkArgMsg *m);
-    entry void checked();
-    entry void done();
     entry void reduced(CkReductionMsg *m);
     entry void checkpointed();
   };
   array [1D] Elem {
     entry Elem();
-    entry void start();
-    entry void takeSection(CProxySection_Elem sec);
-    entry void sendReadonly();
-    entry void sendThrough(CProxySection_Elem s);
     entry void work(WorkMsg *m);
+  };
+  group [migratable] Sender {
+    entry Sender();
+    entry void sendThrough(CProxySection_Elem s);
   };
 };
