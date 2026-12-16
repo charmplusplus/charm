@@ -8275,7 +8275,13 @@ it, multicasts and reduction clients, in the order that PE issued them: a
 client is in place before a multicast sent after it on the same PE, so the
 reduction the members contribute in answer to that multicast goes to that
 client, and the multicasts sent on one PE start down the tree in the order
-sent. Nothing is ordered between different PEs (a chare that migrates
+sent. A client set away from the home PE is thus in place only for
+reductions that answer a multicast sent later from the same PE. When the
+members contribute for any other reason (an ordinary broadcast, a message
+of their own), their result can reach the home PE before the client does:
+wait for a handshake before triggering them, or use a callback that names
+its target by index, so that the previous client stays valid. Nothing is
+ordered between different PEs (a chare that migrates
 between two sends issues them on different PEs), and members are not
 promised two multicasts in the order they were sent. A client set while a
 reduction of the section is in progress receives that reduction's result,
