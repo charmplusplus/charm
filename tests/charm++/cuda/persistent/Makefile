@@ -1,0 +1,149 @@
+# tests/charm++/cuda/persistent -- device regions (CkRegion of CkMem::Device,
+# CkPut/CkGet with streams) on GPUs, and their migration.
+#
+# Builds against either GPU backend; pick with GPU=cuda (the default) or
+# GPU=hip. rdshim.cu (the kernels and the device calls) goes through nvcc or
+# hipcc; the test programs are compiled by charmc. GPU=mock builds the same
+# programs against a build without CUDA or HIP, over reconverse's mock device
+# operations (rdshim_mock.C; device memory is host memory on two devices): a
+# check of the tests' logic, not a GPU test.
+#
+# CHARM_DIR defaults to ../../../.., the Charm++ build root when this
+# directory is reached through the build tree, as for the siblings; from the
+# source tree spell it out:
+#
+#   make GPU=cuda CHARM_DIR=../../../../reconverse-linux-x86_64-cuda CUDA_ARCH=sm_80
+#   make GPU=mock CHARM_DIR=../../../../reconverse-darwin-arm8 test-mock
+#
+# Rules (the scheduled site runs): every run goes through $(call run, ...),
+# the exit code decides, a run whose devices or peer access are missing
+# prints "skipped: <reason>" and exits 0, and nothing waits on a timer.
+#
+# Targets:
+#   test           one host: 1 PE; 2 PEs on 2 GPUs in one process; 2
+#                  processes through IPC, through the network
+#                  (+region_device_ipc off) and staged (+nordma); migration.
+#                  Two processes go through testrun's TESTRUN_PROCS=2 (lcrun,
+#                  or TESTRUN_LAUNCHER under a batch system, which must show
+#                  both GPUs to every process for the IPC case).
+#   test-2nodes    two hosts, one process each (TESTRUN_LAUNCHER must place
+#                  them on two hosts): the network and staged paths, and
+#                  migration between the hosts.
+
+-include ../../../common.mk
+
+OPTS = -O2 -g
+
+GPU ?= cuda
+
+ifeq ($(GPU),hip)
+  GPU_FLAGS = -D__HIP_PLATFORM_AMD__=ON
+  HAPITOOLKIT_HOME ?= $(if $(ROCM_PATH),$(ROCM_PATH),/opt/rocm)
+  HAPICC = $(HAPITOOLKIT_HOME)/bin/hipcc
+  # gfx90a is the MI250X (Frontier); override HIP_ARCH elsewhere.
+  HIP_ARCH ?= gfx90a
+  # -fPIC: charmc links with the system g++, which builds position-independent
+  # executables by default; hipcc's clang does not emit such code unless asked.
+  HAPI_ARCH_FLAGS = --offload-arch=$(HIP_ARCH) -fPIC
+  SHIM = rdshim.o
+else ifeq ($(GPU),cuda)
+  GPU_FLAGS =
+  HAPITOOLKIT_HOME ?= $(if $(CUDATOOLKIT_HOME),$(CUDATOOLKIT_HOME),$(if $(CUDA_HOME),$(CUDA_HOME),/usr/local/cuda))
+  HAPICC = $(HAPITOOLKIT_HOME)/bin/nvcc
+  # sm_80 is the A100; override CUDA_ARCH for other devices (sm_86 the A40).
+  CUDA_ARCH ?= sm_80
+  HAPI_ARCH_FLAGS = -arch=$(CUDA_ARCH)
+  SHIM = rdshim.o
+else ifeq ($(GPU),mock)
+  GPU_FLAGS =
+  SHIM = rdshim_mock.o
+else
+  $(error GPU must be one of "cuda", "hip" or "mock", got "$(GPU)")
+endif
+
+CHARM_DIR ?= ../../../..
+CHARMC = $(CHARM_DIR)/bin/charmc $(OPTS)
+
+PROGS = region_device region_device_migrate
+all: $(PROGS)
+
+region_device: region_device.o $(SHIM)
+	$(CHARMC) $(GPU_FLAGS) -language charm++ -o $@ region_device.o $(SHIM)
+
+region_device.decl.h: region_device.ci
+	$(CHARMC) $(GPU_FLAGS) $<
+
+region_device.o: region_device.C region_device.decl.h rdshim.h
+	$(CHARMC) $(GPU_FLAGS) -c $<
+
+region_device_migrate: region_device_migrate.o $(SHIM)
+	$(CHARMC) $(GPU_FLAGS) -language charm++ -o $@ region_device_migrate.o $(SHIM) -module CommonLBs
+
+region_device_migrate.decl.h: region_device_migrate.ci
+	$(CHARMC) $(GPU_FLAGS) $<
+
+region_device_migrate.o: region_device_migrate.C region_device_migrate.decl.h rdshim.h
+	$(CHARMC) $(GPU_FLAGS) -c $<
+
+rdshim.o: rdshim.cu rdshim.h
+	$(HAPICC) $(GPU_FLAGS) -O2 -g -c $(HAPI_ARCH_FLAGS) -o $@ $<
+
+rdshim_mock.o: rdshim_mock.C rdshim.h
+	$(CHARMC) -c $<
+
+clean:
+	rm -f *.decl.h *.def.h conv-host *.o $(PROGS) charmrun path-*.out
+
+STEP = +balancer RotateLB
+
+# region_device between two processes through one path: $(1) a name, $(2)
+# the arguments (expect= and the flags that choose the path), $(3)
+# reconverse's +region_verbose line for that path. A run that prints
+# "region_device: skipped:" passes.
+define device_path
+	@TESTRUN_PROCS=2 $(call run, ./region_device $(2) +region_verbose ) > path-$(1).out 2>&1; rc=$$?; \
+	cat path-$(1).out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "region_device $(1): exit $$rc"; exit 1; \
+	elif grep "region_device: skipped:" path-$(1).out > /dev/null; then \
+	  echo "region_device $(1) skipped"; \
+	elif ! grep "region_device .*: PASS" path-$(1).out > /dev/null || ! grep "$(3)" path-$(1).out > /dev/null; then \
+	  echo "region_device $(1): not passed through that path"; exit 1; \
+	else \
+	  echo "region_device $(1) passed"; \
+	fi
+endef
+
+IPC_LINE = copies through a CUDA or HIP IPC mapping
+NET_LINE = travels as a put with signal into device memory
+STAGED_LINE = is staged through host memory
+
+test: all
+	$(call run, ./region_device +p1 )
+	$(call run, ./region_device +p2 -twogpus )
+	$(call run, ./region_device +p2 -twogpus -xdev )
+	$(call run, ./region_device +p2 -ckmalloc )
+	$(call run, ./region_device +p2 -ckmalloc +gpupool )
+	$(call device_path,ipc,+p4 procs=2 nodes=1 expect=ipc +ipc,$(IPC_LINE))
+	$(call device_path,ipc-pool,+p4 procs=2 nodes=1 expect=ipc -ckmalloc +ipc +gpupool,$(IPC_LINE))
+	$(call device_path,network,+p4 procs=2 nodes=1 expect=network +ipc +region_device_ipc off,$(NET_LINE))
+	$(call device_path,staged,+p4 procs=2 nodes=1 expect=staged +nordma,$(STAGED_LINE))
+	$(call run, ./region_device_migrate +p2 $(STEP) )
+	$(call run, ./region_device_migrate +p2 -ckmalloc $(STEP) +gpupool )
+	TESTRUN_PROCS=2 $(call run, ./region_device_migrate +p4 procs=2 -big 64 $(STEP) +ipc )
+
+test-2nodes: all
+	$(call device_path,2nodes-network,+p2 procs=2 nodes=2 expect=network,$(NET_LINE))
+	$(call device_path,2nodes-staged,+p2 procs=2 nodes=2 expect=staged +nordma,$(STAGED_LINE))
+	TESTRUN_PROCS=2 $(call run, ./region_device_migrate +p2 procs=2 nodes=2 -big 64 $(STEP) )
+
+# GPU=mock: what the mock can carry (no CkDeviceMalloc, no device pool).
+test-mock: all
+	$(call run, ./region_device +p1 )
+	$(call run, ./region_device +p2 -twogpus )
+	$(call run, ./region_device +p2 -twogpus -xdev )
+	$(call device_path,ipc,+p4 procs=2 nodes=1 expect=ipc +ipc,$(IPC_LINE))
+	$(call device_path,network,+p4 procs=2 nodes=1 expect=network +ipc +region_device_ipc off,$(NET_LINE))
+	$(call device_path,staged,+p4 procs=2 nodes=1 expect=staged +nordma,$(STAGED_LINE))
+	$(call run, ./region_device_migrate +p2 $(STEP) )
+	TESTRUN_PROCS=2 $(call run, ./region_device_migrate +p4 procs=2 -big 64 $(STEP) +ipc )
