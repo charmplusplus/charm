@@ -1649,7 +1649,8 @@ host post may be made any time before the message is delivered to the
 object, even after the send was issued: the runtime copies the slot from the
 delivered message into the posted buffer (one copy on the receiving PE), and
 ``CkDynViewBufferPtr`` returns the posted buffer. A device post receives the
-transfer directly.
+transfer directly; a device slot of 2 GiB or more is not supported (the post
+aborts).
 
 ``CkDynUnpostBuffer(t, ep, slot)`` withdraws the post for ``(t, ep, slot)``
 if it is still outstanding and returns 1, or returns 0 when there is none. A

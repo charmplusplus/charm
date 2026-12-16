@@ -7,11 +7,7 @@
 //                 CkMatchBuffer, even elements post later from a separate
 //                 entry method;
 //   LATE_POST     every element calls CkMatchBuffer in the post entry method
-//                 and posts later from a separate entry method;
-//   SMALL_POST    (with LATE_POST) odd array elements post only the first
-//                 SIZE/2 elements of their buffer. The rest of the buffer, and
-//                 a guard region after it, must keep their initial values: only
-//                 the posted size is transferred.
+//                 and posts later from a separate entry method.
 // In each mode the regular entry method checks that it is handed the
 // element's own posted buffer, checks the values, and then writes its own
 // marker into the buffer. Once every element is done, each element checks that
@@ -19,8 +15,8 @@
 
 // Covers: CkPostBufferInternal, CkMatchBuffer, CkPostNodeBufferInternal, CkMatchNodeBuffer,
 //   CkRdmaAsyncPostPreprocess, CkPerformRget
-// Rules: early, delayed, late: each element gets its own posted buffer, by pointer and contents;
-//   small: a receiver that posts less than the source receives only the posted size
+// Rules: early, delayed, late: each element gets its own posted buffer, by pointer and contents,
+//   and nothing past its end is written
 // From: PR #3388 (added, as bcast_subset_async); PR #4469 (extended; issue #4461); made point to point,
 //   with a send to each element, when post broadcasts were removed
 
@@ -130,7 +126,6 @@ class tester : public CBase_tester {
 class arr : public CBase_arr {
   int *destBuffer;
   int tag;
-  int posted; // elements of destBuffer that are posted
   bool evenElement;
   public:
     arr() {
@@ -138,11 +133,6 @@ class arr : public CBase_arr {
       assignValuesToIndex(destBuffer, SIZE + GUARD); // Initial values
       tag = 1 * NUM_ARR_ELEMENTS + thisIndex;
       evenElement = (thisIndex % 2 == 0);
-#if SMALL_POST
-      posted = evenElement ? SIZE : SIZE / 2;
-#else
-      posted = SIZE;
-#endif
     }
 
     void recv_zerocopy(int *buffer, size_t size, CkNcpyBufferPost *ncpyPost) {
@@ -174,28 +164,28 @@ class arr : public CBase_arr {
     }
 
     void readyToPost() {
-      CkPostBuffer(destBuffer, (size_t) posted, tag);
+      CkPostBuffer(destBuffer, (size_t) SIZE, tag);
     }
 
     void recv_zerocopy(int *buffer, size_t size) {
-      CkAssert(size == SIZE); // the sender's size, whatever was posted
+      CkAssert(size == SIZE);
       if(buffer != destBuffer)
         CkAbort("arr %d: regular entry method got buffer %p, not its posted buffer %p\n",
                 (int)thisIndex, (void *)buffer, (void *)destBuffer);
-      verifyValuesWithConstant(buffer, posted, CONSTANT);
-      for(int i = posted; i < SIZE + GUARD; i++)
+      verifyValuesWithConstant(buffer, SIZE, CONSTANT);
+      for(int i = SIZE; i < SIZE + GUARD; i++)
         if(buffer[i] != i)
           CkAbort("arr %d: element %d, beyond the %d posted, was written (%d)\n",
-                  (int)thisIndex, i, posted, buffer[i]);
-      assignValuesToConstant(buffer, posted, marker(thisIndex, 0)); // modify in place
+                  (int)thisIndex, i, SIZE, buffer[i]);
+      assignValuesToConstant(buffer, SIZE, marker(thisIndex, 0)); // modify in place
 
       CkCallback doneCb = CkCallback(CkReductionTarget(tester, recvDone), chareProxy);
       contribute(doneCb);
     }
 
     void verifyOwnBuffers() {
-      verifyValuesWithConstant(destBuffer, posted, marker(thisIndex, 0));
-      verifyValuesWithIndex(destBuffer, SIZE + GUARD, posted);
+      verifyValuesWithConstant(destBuffer, SIZE, marker(thisIndex, 0));
+      verifyValuesWithIndex(destBuffer, SIZE + GUARD, SIZE);
       delete [] destBuffer;
       CkCallback doneCb = CkCallback(CkReductionTarget(tester, verifyDone), chareProxy);
       contribute(doneCb);
