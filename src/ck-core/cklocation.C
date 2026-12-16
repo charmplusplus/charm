@@ -2333,6 +2333,9 @@ void CkLocCache::pup(PUP::er& p)
     {
       CkLocEntry e;
       p | e;
+      // After a restart from disk the elements have new ids, so this entry is stale;
+      // each restored element informs its home itself.
+      if (_inrestart) continue;
       e.epoch = 0;
       updateLocation(e);
       if (homePe(e.id) != CkMyPe())

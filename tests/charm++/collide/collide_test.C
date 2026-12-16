@@ -29,7 +29,13 @@
  continues from there with steps 3 and 4, with the collider, its client and
  the voxels restored from the checkpoint.
 
- Usage: ./collide_test [nChunks] [dist] [ckpt]   (default 32 chunks, serial)
+ With "ckpt2" the restarted run writes another checkpoint, to log2/, before it
+ creates any voxel, and exits; "+restart log2" continues with steps 3 and 4.
+ Restarting on fewer PEs and then on more brings back PEs that did not exist in
+ the middle run, while voxels they created are still alive.
+
+ Usage: ./collide_test [nChunks] [dist] [ckpt|ckpt2]
+ (default 32 chunks, serial client, no checkpoint)
  Needs the collidecharm module, which only a `./build LIBS ...` (or
  `./build charm++ ... ` followed by building ck-libs) provides; the Makefile
  skips the test when the module is missing.
@@ -50,7 +56,7 @@ int nChunks;
 static const int nSteps = 4;
 static const int domain = 8;      // voxels per axis, voxel size 1.0
 static const int stepShift = 2;   // voxels the block moves along x per step
-static const int ckptStep = 2;    // "ckpt": checkpoint after this step
+static const int ckptStep = 2;    // checkpoint after this step
 
 // Deterministic generator shared by the contributors and the checker.
 struct Rng {
@@ -98,18 +104,20 @@ class Main : public CBase_Main {
   CollideGrid3d grid;
   int step;
   int nPassed;
-  bool ckpt;
+  int nCkpts;      // checkpoints still to write
+  bool wroteCkpt;  // this run wrote a checkpoint (not saved)
   CProxy_Chunk chunks;
  public:
   Main(CkArgMsg *m)
     : grid(CkVector3d(0, 0, 0), CkVector3d(1, 1, 1)), step(0), nPassed(0),
-      ckpt(false)
+      nCkpts(0), wroteCkpt(false)
   {
     nChunks = 32;
     bool dist = false;
     for (int i = 1; i < m->argc; i++) {
       if (strcmp(m->argv[i], "dist") == 0) dist = true;
-      else if (strcmp(m->argv[i], "ckpt") == 0) ckpt = true;
+      else if (strcmp(m->argv[i], "ckpt") == 0) nCkpts = 1;
+      else if (strcmp(m->argv[i], "ckpt2") == 0) nCkpts = 2;
       else if (m->argv[i][0] != '+') nChunks = atoi(m->argv[i]);
     }
     delete m;
@@ -132,27 +140,35 @@ class Main : public CBase_Main {
 
   Main(CkMigrateMessage *m)
     : CBase_Main(m), grid(CkVector3d(0, 0, 0), CkVector3d(1, 1, 1)),
-      step(0), nPassed(0), ckpt(false)
+      step(0), nPassed(0), nCkpts(0), wroteCkpt(false)
   {
     mainProxy = thisProxy;
   }
 
   void pup(PUP::er &p)
   {
-    p | step; p | nPassed; p | ckpt; p | chunks;
+    p | step; p | nPassed; p | nCkpts; p | chunks;
   }
 
   // Called after the checkpoint is written, and again after a restart.
   void checkpointed()
   {
-    if (!_restarted) {
+    if (wroteCkpt) {
       CkPrintf("collide_test: checkpoint written after step %d\n", step);
       CkExit();
       return;
     }
     CkPrintf("collide_test: restarted after step %d on %d PEs\n", step,
              CkNumPes());
-    chunks.migrateAway(step);
+    if (nCkpts > 0) checkpoint("log2");
+    else chunks.migrateAway(step);
+  }
+
+  void checkpoint(const char *dir)
+  {
+    nCkpts--;
+    wroteCkpt = true;
+    CkStartCheckpoint(dir, CkCallback(CkIndex_Main::checkpointed(), thisProxy));
   }
 
   void expected(std::vector<Pair> &out, int &nVox, int &nBoxes)
@@ -223,8 +239,8 @@ class Main : public CBase_Main {
       CkExit();
       return;
     }
-    if (ckpt && step == ckptStep) {
-      CkStartCheckpoint("log", CkCallback(CkIndex_Main::checkpointed(), thisProxy));
+    if (nCkpts > 0 && step == ckptStep) {
+      checkpoint("log");
       return;
     }
     chunks.migrateAway(step);

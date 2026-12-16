@@ -647,28 +647,6 @@ void CkPupArrayElementsData(PUP::er &p, int notifyListeners)
 	}
 	p|numElements;
 
-	// Each location manager's element id counter, with the PE it belongs to. A
-	// restart on a different number of PEs restores every group from PE 0's copy, but
-	// the array file of PE i is still read by PE i whenever that PE exists, so this
-	// gives each PE its own counter back. Without it a new element could be given the
-	// id of a restored one.
-	int savedPe = CkMyPe();
-	p|savedPe;
-	std::vector<CkGroupID> locMgrIDs;
-	std::vector<CmiUInt8> idCounters;
-	if (!p.isUnpacking()) {
-	  CKLOCMGR_LOOP(locMgrIDs.push_back(mgr->ckGetGroupID());
-	                idCounters.push_back(mgr->getIDCounter()););
-	}
-	p|locMgrIDs;
-	p|idCounters;
-	if (p.isUnpacking() && savedPe == CkMyPe()) {
-	  for (size_t j=0; j<locMgrIDs.size(); j++) {
-		CkLocMgr *mgr = (CkLocMgr*)CkpvAccess(_groupTable)->find(locMgrIDs[j]).getObj();
-		if (mgr) mgr->raiseIDCounter(idCounters[j]);
-	  }
-	}
-
 	DEBCHK("[%d] CkPupArrayElementsData %s numGroups:%d numElements:%d \n",CkMyPe(),p.typeString(), numGroups, numElements);
 
 	if (!p.isUnpacking())
@@ -687,6 +665,11 @@ void CkPupArrayElementsData(PUP::er &p, int notifyListeners)
                 p|idx;
                 p|id;
 		CkLocMgr *mgr = (CkLocMgr*)CkpvAccess(_groupTable)->find(gID).getObj();
+		// Give the element a new id from this PE. The saved id names the PE that
+		// created the element, which may not exist in this run, or may exist and
+		// have lost count of the ids it assigned. Nothing in the checkpoint refers
+		// to an element by its id.
+		id = mgr->getNewObjectID(idx);
 		if (notifyListeners){
 		  mgr->resume(idx, id, p, true);
 		}
@@ -918,6 +901,9 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
 	// for each location, restore arrays
 	//DEBCHK("[%d]Trying to find location manager\n",CkMyPe());
 	DEBCHK("[%d]Number of PE: %d -> %d\n",CkMyPe(),_numPes,CkNumPes());
+	// No element exists yet, and each one gets a new id below.
+	const int numGroups = CkpvAccess(_groupIDTable)->size();
+	CKLOCMGR_LOOP(mgr->resetIDCounter(););
 	if(CkMyPe() < _numPes) 	// in normal range: restore, otherwise, do nothing
           for (i=0; i<_numPes;i++) {
             if (i%CkNumPes() == CkMyPe()) {

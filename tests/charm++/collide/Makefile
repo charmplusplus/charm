@@ -36,7 +36,15 @@ test: collide_test
 	-sync
 	$(call run, ./collide_test +p2 +restart log)
 	$(call run, ./collide_test +p4 +restart log)
-	-rm -rf log
+	# Checkpoint again right after a restart on fewer PEs, then restart on 4: PEs 2 and
+	# 3 come back while voxels they created in the first run are still alive.
+	-rm -rf log log2
+	$(call run, ./collide_test ckpt2 +p4)
+	-sync
+	$(call run, ./collide_test +p2 +restart log)
+	-sync
+	$(call run, ./collide_test +p4 +restart log2)
+	-rm -rf log log2
 
 testp: collide_test
 	$(call run, ./collide_test +p$(P))
@@ -49,4 +57,4 @@ smptest: collide_test
 endif
 
 clean:
-	rm -rf *.decl.h *.def.h *.o collide_test charmrun log
+	rm -rf *.decl.h *.def.h *.o collide_test charmrun log log2

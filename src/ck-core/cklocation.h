@@ -436,9 +436,6 @@ private:
 
   bool checkInBounds(const CkArrayIndex& idx) const;
 
-  // Get a new ID based on the ID generation scheme
-  CmiUInt8 getNewObjectID(const CkArrayIndex& idx);
-
   // Insert the ID into the idx2id table
   inline void insertID(const CkArrayIndex& idx, const CmiUInt8 id)
   {
@@ -628,10 +625,11 @@ public:
   /// Pass each of our locations (each separate array index) to this destination.
   void iterate(CkLocIterator& dest);
 
-  /// The next element id this PE will assign (arrays without computable ids), saved
-  /// with the array elements at a checkpoint; raised, never lowered, at a restart
-  CmiUInt8 getIDCounter() const { return idCounter; }
-  void raiseIDCounter(CmiUInt8 count) { if (count > idCounter) idCounter = count; }
+  // Return the element's id, assigning it a new one if it has none
+  CmiUInt8 getNewObjectID(const CkArrayIndex& idx);
+
+  /// Assign ids from the start again. Only for a restart, before any element exists
+  void resetIDCounter() { idCounter = 1; }
 
   /// Insert and unpack this array element from this checkpoint (e.g., from
   /// CkLocation::pup), skip listeners
