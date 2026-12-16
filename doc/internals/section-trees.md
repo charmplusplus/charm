@@ -30,10 +30,13 @@ manager once the branch is there, and the PEs of a process that share one
 readonly proxy each use their own branch; no send writes to the proxy.
 
 The manager does not checkpoint its entries. A restart from disk
-(`_inrestart`) therefore clears the pointer of every cookie it unpacks
-(`CkSectionID::pup`), and `sendToSection` aborts on a cleared cookie on any
-PE; the program delegates the section again, which makes a new root entry
-and cookie. An in-memory checkpoint leaves cookies alone.
+(`_inrestart`) therefore empties every cookie it unpacks (`CkSectionInfo::pup`
+clears the pointer and the reduction number), in section proxies and in the
+copies members keep. The calls a program makes with a cookie (`sendToSection`
+on any PE, `rebuild`, `setReductionClient`, `contribute`) abort on an empty
+one (`entryOf`); the program delegates the section again, which makes a new
+root entry and cookie, and the members take the new cookie from the next
+multicast. An in-memory checkpoint does not empty cookies.
 
 ## The load balancer's record of a multicast
 

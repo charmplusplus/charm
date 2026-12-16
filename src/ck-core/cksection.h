@@ -53,9 +53,10 @@ public:
   inline void* &get_val() { return val; }
   inline CkGroupID &get_aid() { return aid; }
   inline CkGroupID get_aid() const { return aid; }
-};
 
-PUPbytes(CkSectionInfo)
+  /// Packed as bytes. A restart from disk empties the cookie (val, redNo).
+  void pup(PUP::er &p);
+};
 
 // ----------- CkMcastBaseMsg -----------
 

@@ -99,13 +99,12 @@ class Main : public CBase_Main {
 };
 
 class Elem : public CBase_Elem {
-  // Not pupped: the section delegated again after a restart is a new section,
-  // whose reduction numbers start at 0.
   CkSectionInfo cookie;
 
  public:
   Elem() {}
   Elem(CkMigrateMessage *m) : CBase_Elem(m) {}
+  void pup(PUP::er &p) { p | cookie; }
   void sendReadonly() {
     if (CkMyPe() == 0) CkAbort("mcast_remote: element %d is on PE 0", thisIndex);
     roSec.work(new WorkMsg);
