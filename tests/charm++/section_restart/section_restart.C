@@ -7,14 +7,17 @@
 //   on the last PE multicasts through Main's proxy, every member contributes
 //   to a section reduction with the cookie it took from the multicast, and
 //   Main checkpoints to section_restart.log.
-// ./section_restart +restart section_restart.log [-stale [-root]]
+// ./section_restart +restart section_restart.log [-stale [-root] | -member]
 //   The restart restores the readonly and Main before the manager, and PE 0
 //   packs the readonlies for the other processes before the manager exists.
 //   The restart empties the proxy's cookie and the members' cookies. Main
 //   delegates its proxy again (ckSectionDelegate, or ckAutoDelegate for -auto)
 //   and the multicast and reduction run as before. With -stale Main does not
 //   delegate again, and the multicast must abort: on the last PE, or with
-//   -root on the section's home PE.
+//   -root on the section's home PE. With -member the members contribute
+//   with their restored cookies, before any multicast, which must abort.
+//   The restarted run aborts if it reaches quiescence: a reduction whose
+//   contributions wait for another reduction number would end that way.
 #include "section_restart.decl.h"
 #include "ckmulticast.h"
 #include <cstring>
@@ -22,6 +25,7 @@
 
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ CProxy_Sender senders;
+/*readonly*/ CProxy_Elem elems;
 /*readonly*/ int numElems;
 /*readonly*/ bool autoDelegate;
 /*readonly*/ CkGroupID mcastGrp;
@@ -63,7 +67,7 @@ class Main : public CBase_Main {
     senders = CProxy_Sender::ckNew();
     CkArrayOptions opts(numElems);
     if (!autoDelegate) opts.setSectionAutoDelegate(false);
-    CProxy_Elem elems = CProxy_Elem::ckNew(opts);
+    elems = CProxy_Elem::ckNew(opts);
     std::vector<CkArrayIndex> all;
     for (int i = 0; i < numElems; i++) all.emplace_back(CkArrayIndex1D(i));
     sec = CProxySection_Elem::ckNew(elems.ckGetArrayID(), all);
@@ -91,10 +95,13 @@ class Main : public CBase_Main {
       CkExit();
       return;
     }
+    CkStartQD(CkCallback(CkIndex_Main::quiescent(), thisProxy));
     if (!hasArg("-stale")) delegate();
-    if (hasArg("-root")) sec.work(new WorkMsg);
+    if (hasArg("-member")) elems.contributeNow();
+    else if (hasArg("-root")) sec.work(new WorkMsg);
     else senders[CkNumPes() - 1].sendThrough(sec);
   }
+  void quiescent() { CkAbort("section_restart: quiescence before the section reduction completed"); }
 };
 
 class Sender : public CBase_Sender {
@@ -113,13 +120,17 @@ class Elem : public CBase_Elem {
   void pup(PUP::er &p) { p | cookie; }
   void work(WorkMsg *m) {
     CkGetSectionInfo(cookie, m);
+    contributeNow();
+    delete m;
+  }
+  // Contributes with the cookie as it is.
+  void contributeNow() {
     int one = 1;
     if (autoDelegate)
       CProxySection_Elem::contribute(sizeof(int), &one, CkReduction::sum_int, cookie);
     else
       CProxy_CkMulticastMgr(mcastGrp).ckLocalBranch()->contribute(sizeof(int), &one,
                                                                   CkReduction::sum_int, cookie);
-    delete m;
   }
 };
 
