@@ -99,6 +99,7 @@ set of directories under `src/arch/`:
 | `reconverse-linux-arm8`   | Linux   | ARM64 (AArch64)| GNU compiler                           |
 | `reconverse-darwin-arm8`  | macOS   | Apple silicon  | Clang C++ compiler                     |
 | `reconverse-win-x86_64`   | Windows | x86-64         | MS Visual C++; see [README.windows.md](README.windows.md) |
+| `reconverse-win-arm8`     | Windows | ARM64          | MS Visual C++; see [README.windows.md](README.windows.md) |
 
 Every reconverse build runs in SMP mode: one OS process per logical
 node, with the PEs as threads of that process. There is no
