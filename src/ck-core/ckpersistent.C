@@ -1813,6 +1813,7 @@ void CkCounter::rearm(int n) {
 
 int CkCounter::value() const {
   checkLiveCounter(impl, restored, "CkCounter::value");
+  checkOwnerCall(impl->obj, impl->ownerPe, "CkCounter::value");  // CmiCounterValue runs on the owner PE only
   return CmiCounterValue(impl->conv);
 }
 

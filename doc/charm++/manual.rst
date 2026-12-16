@@ -11490,8 +11490,8 @@ created it, and its owner calls must run on that PE; a ``destroy`` called on
 another PE of the node is carried out on the owner's PE. Its counter's action,
 if it is an entry method of the node's own branch and the counter has no
 priority, runs on the owner's PE, so it may re-arm there; with a priority it
-is queued for the node, may run on another PE, and must not re-arm there. An
-owner call on another PE aborts.
+is queued for the node, may run on another PE, and must not re-arm or call
+``value()`` there. An owner call on another PE aborts.
 
 The runtime system checks owner calls and the first use of a target against
 the running object. A ``[threaded]`` entry method that suspends and resumes
