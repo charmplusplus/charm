@@ -27,7 +27,9 @@ The proxy itself holds the manager's group id, not a pointer to a branch
 each send). So a proxy unpacked before the manager's branch exists, such as
 a readonly proxy in the processes that did not set it, sends through the
 manager once the branch is there, and the PEs of a process that share one
-readonly proxy each use their own branch; no send writes to the proxy.
+readonly proxy each use their own branch; no send writes the manager
+pointer. (The root's PE still updates the cookie in the proxy it sends
+through when the tree has been rebuilt.)
 
 The manager does not checkpoint its entries. A restart from disk
 (`_inrestart`) therefore empties every cookie it unpacks (`CkSectionInfo::pup`
