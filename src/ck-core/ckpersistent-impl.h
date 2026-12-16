@@ -128,6 +128,8 @@ struct CkRegionImpl {
   void* base = nullptr;
   size_t bytes = 0;
   bool runtimeAllocated = false;  // CkRegion::alloc
+  CkMem kind = CkMem::Host;
+  int device = 0;                 // CkMem::Device: the device, as this process numbers them
   std::vector<std::pair<size_t, size_t>> pieces;  // offset, bytes
   uint32_t id = 0;               // never reused within the owner object
   CkCounterImpl* own = nullptr;  // the simple form's counter, or null
@@ -261,6 +263,12 @@ extern void (*CkPersistentCountReplyHookForTest)(const CkObjId& origin, const Ck
 // origin object, before it is answered.
 extern void (*CkPersistentCountRequestHookForTest)(const CkObjId& origin, const CkObjId& owner);
 int CkTargetStateForTest(const CkTarget& t, uint32_t* epoch = nullptr);
+// For tests only, not a user option: in a build without CUDA or HIP, device
+// regions and streams use reconverse's mock device operations
+// (CmiDeviceOpsMock: device memory is host memory). Call it on every process
+// (an initnode routine) before any region is created; aborts in a CUDA or HIP
+// build, which installs the native operations.
+void CkPersistentUseMockDeviceForTest();
 
 // CHARM_PERSISTENT_STATS (doc/internals/persistent-family.md, Statistics):
 // one quantity's samples on one PE.

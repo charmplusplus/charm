@@ -115,6 +115,15 @@ namespace {
 // +persistent_test_no_count_hold: an owner's step migration does not wait for
 // contributions in flight (tests show that they reach the case)
 bool g_noCountHold = false;
+// The device operations installed in this process (CkPersistentInit, or the
+// test hook), or null: then device regions and streams abort.
+std::atomic<const CmiDeviceOps*> g_deviceOps{nullptr};
+
+const CmiDeviceOps* needDeviceOps(const char* call, const char* what) {
+  const CmiDeviceOps* ops = g_deviceOps.load(std::memory_order_acquire);
+  if (ops == nullptr) CkAbort("%s: %s: device regions need a CUDA or HIP build\n", call, what);
+  return ops;
+}
 CkpvStaticDeclare(int, persistentCtlHandlerIdx);
 CkpvStaticDeclare(int, persistentActionHandlerIdx);
 
@@ -1595,14 +1604,33 @@ struct CkTargetPath {
     recordEdge(e, t.owner, e->ownerPe, bytes);
     return e;
   }
+  // The stream, or null; a stream or a device region needs device operations.
+  static void* streamOf(const CkTarget& t, const CkPutOpts* opts, const char* call) {
+    void* s = opts ? opts->stream_ : nullptr;
+    if (s != nullptr) needDeviceOps(call, "a stream");
+    else if (t.conv.memKind == CMI_MEM_DEVICE) needDeviceOps(call, "a device region");
+    return s;
+  }
+  static void failed(const CkTarget& t, void* stream, int rc, const char* call, const char* conv) {
+    char b[96];
+    if (rc == CMI_REGION_EUNSUPPORTED && t.conv.memKind != CMI_MEM_DEVICE && stream != nullptr)
+      CkAbort("%s: a stream into a host region of another process (%s) cannot be carried; give no stream, or make "
+              "the region device memory\n",
+              call, describe(t.owner, b, sizeof(b)));
+    if (rc == CMI_REGION_EUNSUPPORTED)
+      CkAbort("%s: the device transfer cannot be carried; see the notice above (region of %s)\n", call,
+              describe(t.owner, b, sizeof(b)));
+    CkAbort("%s: %s failed (%d)\n", call, conv, rc);
+  }
   static void put(const CkTarget& t, const void* src, size_t bytes, size_t offset, const CkPutOpts* opts) {
     CkTargetCache* e = enter(t, bytes, offset, "CkPut");
 #if CMK_TRACE_ENABLED
     traceUserEvent(pe().evPut);
 #endif
+    void* stream = streamOf(t, opts, "CkPut");
     CmiCounter local = opts ? localOf(*opts, opts->local_ ? opts->local_->impl : nullptr, "CkPut") : nullptr;
-    int rc = CmiPut(e->handle, offset, src, bytes, NULL, local, NULL);
-    if (rc != CMI_REGION_OK) CkAbort("CkPut: CmiPut failed (%d)\n", rc);
+    int rc = CmiPut(e->handle, offset, src, bytes, NULL, local, stream);
+    if (rc != CMI_REGION_OK) failed(t, stream, rc, "CkPut", "CmiPut");
     e->issued += e->countIt;
   }
   static void get(void* dst, size_t bytes, const CkTarget& t, size_t offset, const CkPutOpts* opts) {
@@ -1610,9 +1638,10 @@ struct CkTargetPath {
 #if CMK_TRACE_ENABLED
     traceUserEvent(pe().evGet);
 #endif
+    void* stream = streamOf(t, opts, "CkGet");
     CmiCounter local = opts ? localOf(*opts, opts->local_ ? opts->local_->impl : nullptr, "CkGet") : nullptr;
-    int rc = CmiGet(dst, bytes, NULL, e->handle, offset, local, NULL);
-    if (rc != CMI_REGION_OK) CkAbort("CkGet: CmiGet failed (%d)\n", rc);
+    int rc = CmiGet(dst, bytes, NULL, e->handle, offset, local, stream);
+    if (rc != CMI_REGION_OK) failed(t, stream, rc, "CkGet", "CmiGet");
   }
 };
 
@@ -1969,11 +1998,14 @@ void CkCounter::pup(PUP::er& p) {
 /****************************** CkRegion ******************************/
 
 namespace {
-CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, bool alloc, const CkCallback* simple,
+CmiMemKind convKind(CkMem kind) { return kind == CkMem::Device ? CMI_MEM_DEVICE : CMI_MEM_HOST; }
+
+CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, int device, bool alloc, const CkCallback* simple,
                         const char* call, int flags = 0) {
   if (flags & ~CkRegion::SkipDeadContents) CkAbort("%s: unknown flags %#x\n", call, flags);
-  if (kind != CkMem::Host)
-    CkAbort("%s: device regions come with phase 6; use CkChannel for device memory\n", call);
+  if (kind != CkMem::Host && kind != CkMem::Device) CkAbort("%s: unknown memory kind %d\n", call, (int)kind);
+  if (kind == CkMem::Device) needDeviceOps(call, "a device region");
+  else device = 0;
   if (simple != nullptr && !hasAction(*simple))
     CkAbort("%s: the simple form needs a callback\n", call);
 #if CMK_REPLAYSYSTEM
@@ -1993,11 +2025,13 @@ CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, bool alloc, const C
   r->bytes = bytes;
   r->runtimeAllocated = alloc;
   r->skipDeadContents = (flags & CkRegion::SkipDeadContents) != 0;
+  r->kind = kind;
+  r->device = device;
   if (alloc) {
-    r->base = CmiRegionAlloc(bytes, CMI_MEM_HOST, 0, 0, &r->conv);
+    r->base = CmiRegionAlloc(bytes, convKind(kind), device, 0, &r->conv);
   } else {
     r->base = buf;
-    r->conv = CmiRegionCreate(buf, bytes, CMI_MEM_HOST, 0, 0);
+    r->conv = CmiRegionCreate(buf, bytes, convKind(kind), device, 0);
   }
   po->regions[r->id] = r;
   po->live++;
@@ -2010,24 +2044,21 @@ CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, bool alloc, const C
 }  // namespace
 
 CkRegion::CkRegion(void* buf, size_t bytes, CkMem kind, int device) : impl(nullptr), restored(false) {
-  (void)device;
-  impl = newRegion(buf, bytes, kind, false, nullptr, "CkRegion");
+  impl = newRegion(buf, bytes, kind, device, false, nullptr, "CkRegion");
 }
 
 CkRegion::CkRegion(void* buf, size_t bytes, const CkCallback& cb) : impl(nullptr), restored(false) {
-  impl = newRegion(buf, bytes, CkMem::Host, false, &cb, "CkRegion");
+  impl = newRegion(buf, bytes, CkMem::Host, 0, false, &cb, "CkRegion");
 }
 
 CkRegion::CkRegion(void* buf, size_t bytes, CkMem kind, int device, const CkCallback& cb)
     : impl(nullptr), restored(false) {
-  (void)device;
-  impl = newRegion(buf, bytes, kind, false, &cb, "CkRegion");
+  impl = newRegion(buf, bytes, kind, device, false, &cb, "CkRegion");
 }
 
 CkRegion CkRegion::alloc(size_t bytes, CkMem kind, int device, int flags) {
-  (void)device;
   CkRegion r;
-  r.impl = newRegion(nullptr, bytes, kind, true, nullptr, "CkRegion::alloc", flags);
+  r.impl = newRegion(nullptr, bytes, kind, device, true, nullptr, "CkRegion::alloc", flags);
   return r;
 }
 
@@ -2120,8 +2151,15 @@ void CkRegion::reopen(void* buf) {
             describe(impl->owner, b, sizeof(b)));
   if (buf == nullptr)
     CkAbort("CkRegion::reopen: a null buffer for the region of %s\n", describe(impl->owner, b, sizeof(b)));
+  if (impl->kind == CkMem::Device) {  // the device the buffer is on here
+    int dev = needDeviceOps("CkRegion::reopen", "a device region")->pointerDevice(buf);
+    if (dev < 0)
+      CkAbort("CkRegion::reopen: the region of %s is device memory, and %p is not device memory\n",
+              describe(impl->owner, b, sizeof(b)), buf);
+    impl->device = dev;
+  }
   impl->base = buf;
-  impl->conv = CmiRegionCreate(buf, impl->bytes, CMI_MEM_HOST, 0, 0);
+  impl->conv = CmiRegionCreate(buf, impl->bytes, convKind(impl->kind), impl->device, 0);
   for (const auto& pc : impl->pieces) CmiRegionAddPiece(impl->conv, pc.first, pc.second, NULL, 0);
   impl->awaitingReopen = false;
 }
@@ -2165,6 +2203,10 @@ void CkRegion::pup(PUP::er& p) {
     p | r->id;
     p | r->bytes;
     p | r->runtimeAllocated;
+    int memKind = (int)r->kind;
+    p | memKind;
+    r->kind = (CkMem)memKind;
+    p | r->device;
     uint32_t np = (uint32_t)r->pieces.size();
     p | np;
     if (p.isUnpacking()) r->pieces.resize(np);
@@ -2184,7 +2226,8 @@ void CkRegion::pup(PUP::er& p) {
       r->owner = po->self;
       r->ownerPe = CkMyPe();
       if (r->runtimeAllocated) {
-        r->base = CmiRegionAlloc(r->bytes, CMI_MEM_HOST, 0, 0, &r->conv);
+        // a device region's contents are dead here (packOwner); same device number
+        r->base = CmiRegionAlloc(r->bytes, convKind(r->kind), r->device, 0, &r->conv);
         for (const auto& pc : r->pieces) CmiRegionAddPiece(r->conv, pc.first, pc.second, NULL, 0);
       } else {
         r->awaitingReopen = true;  // reopen(buf), later in this pup
@@ -2199,7 +2242,8 @@ void CkRegion::pup(PUP::er& p) {
     p | carry;
     if (carry) p((char*)r->base, r->bytes);  // the copy at the pack, or the new memory
 #if CMK_ERROR_CHECKING
-    else if (p.isUnpacking()) memset(r->base, 0xdb, r->bytes);  // unspecified: a program reading them sees 0xdb
+    else if (p.isUnpacking() && r->kind == CkMem::Host)
+      memset(r->base, 0xdb, r->bytes);  // unspecified: a program reading them sees 0xdb
 #endif
     return;
   }
@@ -2318,6 +2362,16 @@ void CkPersistentInit(char** argv) {
   CkpvAccess(persistentActionHandlerIdx) = CmiRegisterHandler((CmiHandler)queuedActionHandler);
   // process-wide; before any contribution
   CmiRegionSetQdHook(qdHook);
+#if CMK_GPU
+  // process-wide; before any device region or stream
+  if (CkMyRank() == 0) {
+    const CmiDeviceOps* ops = CmiDeviceOpsNative();
+    if (ops != nullptr) {
+      CmiRegionSetDeviceOps(ops);
+      g_deviceOps.store(ops, std::memory_order_release);
+    }
+  }
+#endif
 #if CMK_TRACE_ENABLED
   // the same order on every PE, so the same ids
   pe().evPut = traceRegisterUserEvent("CkPut", -1);
@@ -2468,6 +2522,11 @@ void packOwner(CkPersistentObj* po) {
     if (r->runtimeAllocated && !r->contentsLive) {
       r->base = nullptr;  // not carried; the new PE's memory has unspecified contents
       pe().counts.contentsSkipped++;
+    } else if (r->runtimeAllocated && r->kind == CkMem::Device) {
+      CkAbort("Migration of %s: its region from CkRegion::alloc is device memory with live contents; migration "
+              "of an owner with a device region from alloc comes in G5 step 2 (until then, destroy it before the "
+              "step, or make it with CkRegion::SkipDeadContents and let its contents be dead at the step)\n",
+              describe(po->self, b, sizeof(b)));
     } else if (r->runtimeAllocated) {
       r->packed = (char*)malloc(r->bytes);
       if (r->packed == nullptr) CkAbort("Migration of %s: no memory for a region's %zu bytes\n",
@@ -3399,6 +3458,17 @@ void CkPersistentExit() {
 }
 
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere() { return pe().counts; }
+
+void CkPersistentUseMockDeviceForTest() {
+#if CMK_GPU
+  CkAbort("CkPersistentUseMockDeviceForTest: for builds without CUDA or HIP; this build uses the native device "
+          "operations\n");
+#else
+  const CmiDeviceOps* ops = CmiDeviceOpsMock();
+  CmiRegionSetDeviceOps(ops);
+  g_deviceOps.store(ops, std::memory_order_release);
+#endif
+}
 
 int CkTargetStateForTest(const CkTarget& t, uint32_t* epoch) {
   const CkTargetCache* e = t.cache;

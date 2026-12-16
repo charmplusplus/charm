@@ -120,7 +120,10 @@
  * CkRegion::contentsLive), which pup can ask of a region of user
  * memory too. In the destructor of the copy a migration leaves behind,
  * destroy() does nothing.
- * Device memory and layouts are refused. */
+ * Regions take host or device memory (CkMem); device memory needs a CUDA
+ * or HIP build. Layouts are refused. An owner with a device region from
+ * CkRegion::alloc whose contents are live at a migration aborts (G5 step
+ * 2). */
 
 #include "conv-region.h"
 #include <cstddef>
@@ -128,8 +131,10 @@
 #include <stdint.h>
 #include <type_traits>
 
-// The kind of memory a region or a channel's buffer is. Regions take host
-// memory only until phase 6; CkChannel takes device memory only.
+// The kind of memory a region or a channel's buffer is. Regions take either,
+// device memory with the device it is on (as this process numbers them) in a
+// CUDA or HIP build; managed memory is refused. CkChannel takes device memory
+// only.
 enum class CkMem : int { Host = 0, Device = 1 };
 
 class CkCounter;
@@ -195,8 +200,12 @@ public:
   // source (destination) may be used again. Each holds one of the PE's
   // Converse counters until cb runs; use local() for many at once.
   CkPutOpts& done(const CkCallback& cb) { done_ = cb; return *this; }
-  // The stream that produces device data (CkChannel): a cudaStream_t or
-  // hipStream_t (hapiStream_t), or void*.
+  // A cudaStream_t or hipStream_t (hapiStream_t), or void*. A target: the
+  // transfer starts after the work queued on the stream, and a put into a
+  // device region without one uses the default stream. A source or
+  // destination in device memory needs a stream or a device region; a
+  // stream into a host region of another process aborts. CkChannel: the
+  // stream that produces the data.
   template <class S> CkPutOpts& stream(S s) {
     static_assert(std::is_pointer<S>::value, "CkPutOpts::stream takes a stream (a pointer)");
     stream_ = (void*)s;
