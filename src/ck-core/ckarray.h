@@ -1065,10 +1065,15 @@ private:
     void pup(PUP::er& p)
     {
       p | headEpoch;
+      p | curMaxEpoch;
       if (p.isUnpacking())
       {
-        curMaxEpoch = headEpoch;
-        oldMaxEpoch = headEpoch;
+        // The stored messages are not saved, and broadcasts up to the newest one
+        // seen do not arrive again: start the queue just past them. An element
+        // created after the restart is stamped with curMaxEpoch + 1, which must
+        // be the number of the next broadcast.
+        headEpoch = std::max(headEpoch, curMaxEpoch + 1);
+        oldMaxEpoch = curMaxEpoch;
       }
     }
   };
