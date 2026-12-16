@@ -373,6 +373,19 @@ void CkMulticastMgr::setSection(CProxySection_ArrayElement &proxy)
 
 
 
+// The entry a cookie names, in a call made by the program: aborts on an empty
+// cookie (never delegated, or cleared by a restart from disk).
+static mCastEntry *entryOf(CkSectionInfo &s, const char *call)
+{
+  if (s.get_val() == NULL)
+    CkAbort("CkMulticastMgr::%s: the section cookie is empty. A section proxy is delegated "
+            "before it is used (ckSectionDelegate, or ckAutoDelegate() for a section its "
+            "array delegates automatically) and must be delegated again after a restart "
+            "from disk; a member takes its cookie from a multicast (CkGetSectionInfo) "
+            "before it contributes.", call);
+  return (mCastEntry *)s.get_val();
+}
+
 void CkMulticastMgr::resetSection(CProxySection_ArrayBase &proxy)
 {
   CkSectionInfo &info = proxy.ckGetSectionInfo();
@@ -869,7 +882,7 @@ void CkMulticastMgr::recvCookie(CkSectionInfo sid, CkSectionInfo child)
 void CkMulticastMgr::rebuild(CkSectionInfo &sectId)
 {
   // tear down old tree
-  mCastEntry *curCookie = (mCastEntry*)sectId.get_val();
+  mCastEntry *curCookie = entryOf(sectId, "rebuild");
   CkAssert(curCookie->pe == CkMyPe());
   // make sure I am the newest one
   while (curCookie->newc) curCookie = curCookie->newc;
@@ -975,12 +988,8 @@ void CkMulticastMgr::sendToSection(CkDelegateData *pd,int ep,void *m, CkSectionI
 #endif
 
   // Checked on every PE: off the root's PE the message would carry the empty
-  // cookie to the root. CkSectionID::pup empties it in a restart from disk.
-  if (NULL == s.get_val())
-    CmiAbort("CkMulticast: multicast through a section proxy that has no section record. "
-             "After a restart from disk a section delegated to CkMulticast must be "
-             "delegated again (ckSectionDelegate) before it is used; otherwise, was the "
-             "section registered with CkMulticastMgr (ckSectionDelegate or setSection)?");
+  // cookie to the root.
+  entryOf(s, "sendToSection");
 
   // If this section is rooted at this PE
   if (s.get_pe() == CkMyPe()) {
@@ -1241,7 +1250,7 @@ void CkMulticastMgr::setReductionClient(CProxySection_ArrayBase &proxy, CkCallba
      */
     // Configure the final cross-section reducer
     CkSectionInfo &sInfo = proxy.ckGetSectionID(0)._cookie;
-    mCastEntry *entry = (mCastEntry *)sInfo.get_val();
+    mCastEntry *entry = entryOf(sInfo, "setReductionClient");
     delete entry->red.storedCallback;
     ck::impl::XGroupSectionReducer *red =
       new ck::impl::XGroupSectionReducer(numSubSections, cb);
@@ -1255,7 +1264,7 @@ void CkMulticastMgr::setReductionClient(CProxySection_ArrayBase &proxy, CkCallba
   for (int i=0; i<numSubSections; i++)
   {
       CkSectionInfo &sInfo = proxy.ckGetSectionID(i)._cookie;
-      mCastEntry *entry = (mCastEntry *)sInfo.get_val();
+      mCastEntry *entry = entryOf(sInfo, "setReductionClient");
       entry->red.storedCallback = sectionCB;
   }
 }
@@ -1278,7 +1287,7 @@ void CkMulticastMgr::setReductionClient(CProxySection_Group &proxy, CkCallback *
      */
     // Configure the final cross-section reducer
     CkSectionInfo &sInfo = proxy.ckGetSectionID(0)._cookie;
-    mCastEntry *entry = (mCastEntry *)sInfo.get_val();
+    mCastEntry *entry = entryOf(sInfo, "setReductionClient");
     delete entry->red.storedCallback;
     ck::impl::XGroupSectionReducer *red =
       new ck::impl::XGroupSectionReducer(numSubSections, cb);
@@ -1292,7 +1301,7 @@ void CkMulticastMgr::setReductionClient(CProxySection_Group &proxy, CkCallback *
   for (int i=0; i<numSubSections; i++)
   {
     CkSectionInfo &sInfo = proxy.ckGetSectionID(i)._cookie;
-    mCastEntry *entry = (mCastEntry *)sInfo.get_val();
+    mCastEntry *entry = entryOf(sInfo, "setReductionClient");
     entry->red.storedCallback = sectionCB;
   }
 }
@@ -1301,7 +1310,7 @@ void CkMulticastMgr::setReductionClient(CProxySection_Group &proxy, CkCallback *
 void CkMulticastMgr::setReductionClient(CProxySection_ArrayElement &proxy, redClientFn fn,void *param)
 {
   CkSectionInfo &id = proxy.ckGetSectionInfo();
-  mCastEntry *entry = (mCastEntry *)id.get_val();
+  mCastEntry *entry = entryOf(id, "setReductionClient");
   entry->red.storedClient = fn;
   entry->red.storedClientParam = param;
 }
@@ -1341,7 +1350,8 @@ void CkMulticastMgr::contribute(int dataSize,void *data,CkReduction::reducerType
 
 void CkMulticastMgr::contribute(int dataSize,void *data,CkReduction::reducerType type, CkSectionInfo &id, const CkCallback &cb, int userFlag, int fragSize)
 {
-  if (id.get_val() == NULL || id.get_redNo() == -1) 
+  entryOf(id, "contribute");
+  if (id.get_redNo() == -1)
     CmiAbort("contribute: SectionID is not initialized\n");
 
   int8_t nFrags;

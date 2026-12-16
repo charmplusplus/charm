@@ -484,11 +484,19 @@ void CkSectionID::operator=(const CkSectionID &sid) {
   bfactor = sid.bfactor;
 }
 
+// val points to an mCastEntry of the process that wrote a disk checkpoint, and
+// CkMulticastMgr does not checkpoint its entries: the section is delegated
+// again after the restart and its reduction numbers start again at 0.
+void CkSectionInfo::pup(PUP::er &p) {
+  p((char *)this, sizeof(*this));
+  if (p.isUnpacking() && _inrestart) {
+    val = NULL;
+    redNo = 0;
+  }
+}
+
 void CkSectionID::pup(PUP::er &p) {
   p | _cookie;
-  // The cookie's val points into the process that wrote a disk checkpoint. An
-  // in-memory checkpoint restores it in a run whose survivors hold the record.
-  if (p.isUnpacking() && _inrestart) _cookie.val = NULL;
   p | pelist;
   p | _elems;
   p | bfactor;
