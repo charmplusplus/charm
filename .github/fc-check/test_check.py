@@ -129,6 +129,10 @@ TEMPLATE = """## Summary
 """
 
 
+SIX = ["Cells (F1, F3)", "Supported cells (F5)", "Refused and rule-checked cells (F2, F5)",
+       "Holds and added mechanisms (F3, F4)", "Review findings (F2)", "Simple-mode cost (F6)"]
+
+
 def answer(n=2, status="satisfied"):
     return {"items": [{"item": f"i{k}", "status": status, "evidence": f"e{k}"} for k in range(n)],
             "notes": []}
@@ -167,10 +171,52 @@ class Pieces(unittest.TestCase):
         self.assertTrue(body.startswith(check.MARKER))
         self.assertIn("`abc123`", body)
         self.assertIn("| Cells (F1, F3) | **not satisfied** | a \\| b by @​someone line 2 |", body)
-        self.assertIn("Summary: 1 satisfied, 1 not satisfied.", body)
+        self.assertIn("Summary: 1 satisfied, 1 not satisfied, 0 not stated.", body)
+        self.assertNotIn("Not triggered", body)
         last = body.splitlines()[-1]
         self.assertIn(check.FOOTER, last)
         self.assertIn("$0.46", last)
+
+    def test_parse_answer_new_statuses(self):
+        ans = answer()
+        ans["items"][0]["status"], ans["items"][1]["status"] = "not stated", "not triggered"
+        self.assertEqual(check.parse_answer(json.dumps(ans), 2)["items"][1]["status"], "not triggered")
+
+    def test_trigger_rules(self):
+        def ans(*statuses):
+            return json.dumps({"items": [{"item": t, "status": s, "evidence": "e"}
+                                         for t, s in zip(SIX, statuses)], "notes": []})
+        nt, ok = "not triggered", "satisfied"
+        # Cells and Refused not triggered: Supported cells and Review findings follow.
+        check.parse_answer(ans(nt, nt, nt, nt, nt, ok), 6, SIX)
+        # Refused triggered alone: Supported cells and Review findings are judged.
+        check.parse_answer(ans(nt, "not stated", ok, nt, ok, nt), 6, SIX)
+        check.parse_answer(ans(*["not applicable"] * 6), 6, SIX)
+        with self.assertRaisesRegex(ValueError, '"Supported cells" is "not triggered", but Cells'):
+            check.parse_answer(ans(ok, nt, nt, nt, ok, nt), 6, SIX)
+        with self.assertRaisesRegex(ValueError, '"Review findings" must be "not triggered"'):
+            check.parse_answer(ans(nt, nt, nt, ok, ok, ok), 6, SIX)
+        # Without the titles, and for a template without those items, no trigger rule applies.
+        check.parse_answer(ans(ok, nt, nt, nt, ok, nt), 6)
+        check.parse_answer(json.dumps(answer(2, "not triggered")), 2, ["Cells (F1, F3)", "Simple-mode cost (F6)"])
+
+    def test_render_not_triggered(self):
+        statuses = ["not triggered", "not triggered", "satisfied", "not triggered", "not stated", "not triggered"]
+        ans = {"items": [{"item": t, "status": s, "evidence": "e"} for t, s in zip(SIX, statuses)], "notes": []}
+        body = check.render_comment(ans, SIX, "abc", "recharm", 0.1, "x")
+        self.assertIn("| Refused and rule-checked cells (F2, F5) | **satisfied** | e |", body)
+        self.assertIn("| Review findings (F2) | **not stated** | e |", body)
+        self.assertNotIn("| Cells (F1, F3)", body)
+        self.assertIn("Not triggered by this diff: Cells (F1, F3); Supported cells (F5); "
+                      "Holds and added mechanisms (F3, F4); Simple-mode cost (F6).", body)
+        self.assertIn("Summary: 1 satisfied, 0 not satisfied, 1 not stated.", body)
+        ans["items"][2]["status"] = ans["items"][4]["status"] = "not triggered"
+        body = check.render_comment(ans, SIX, "abc", "recharm", 0.1, "x")
+        self.assertIn("No item is triggered by this diff.", body)
+        self.assertNotIn("| Item |", body)
+        ans = {"items": [{"item": t, "status": "unclear", "evidence": "e"} for t in SIX], "notes": []}
+        body = check.render_comment(ans, SIX, "abc", "recharm", 0.1, "x")
+        self.assertIn("Summary: 0 satisfied, 0 not satisfied, 0 not stated, 6 unclear.", body)
 
     def test_facts(self):
         files = ["src/ck-core/cklocation.C", "src/ck-core/ckpersistent.C", "src/util/pup.h",

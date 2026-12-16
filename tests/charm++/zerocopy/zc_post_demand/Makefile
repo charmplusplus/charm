@@ -13,10 +13,13 @@ zc_post_demand.decl.h: zc_post_demand.ci
 
 # The first message to each B[i] demand-creates it; with more PEs than one,
 # the elements sit on every PE, and with TESTRUN_PROCS=2 on both processes.
+# With -next, A[i] sends to B[i+1], from another PE; with TESTRUN_PROCS=2 the
+# messages to the even-numbered B[j] cross processes.
 test: all
 	$(call run, +p1 ./zc_post_demand 4 3)
 	$(call run, +p4 ./zc_post_demand 16 3)
 	$(call run, +p4 ./zc_post_demand 16 3 16)
+	$(call run, +p4 ./zc_post_demand -next 16 3)
 
 testp: all
 	$(call run, +p$(P) ./zc_post_demand $$(( 4 * $(P) )) 3)

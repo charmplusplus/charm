@@ -896,6 +896,12 @@ Removed:
   CmiMemoryUsage stubs of conv-core (#4127); the unbuilt lci1
   backend of reconverse (reconverse #300).
 
+- The constants CK_PE_ALL and CK_PE_ALL_BUT_ME of charm.h, which
+  nothing used on element proxies. A send through a group or nodegroup
+  element proxy with a negative index now aborts; to reach every
+  branch, call the entry method on the group (nodegroup) proxy
+  (#4502). CK_PE_ANY remains, as the default PE of chare creation.
+
 Known gaps in the beta:
 
 - AMPI: dup and split of an intercommunicator (#4099); CkDDT_Struct

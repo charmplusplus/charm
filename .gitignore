@@ -65,3 +65,7 @@ tests/charm++/memckpt_rollback/restriction.out
 
 # Output of coverage/run.sh and coverage/report.sh
 coverage/out/
+
+# Python bytecode written when the .github scripts or their tests run
+__pycache__/
+*.pyc
