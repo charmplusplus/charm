@@ -95,7 +95,7 @@ class XArraySectionReducer
             }
             // Reset the msg list and counters for the corresponding redNo
             msgMap.erase(redNo);
-            numReceivedMap[redNo] = 0;
+            numReceivedMap.erase(redNo);
         }
 
         // The number of subsection redn msgs to expect

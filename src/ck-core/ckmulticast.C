@@ -538,6 +538,7 @@ void CkMulticastMgr::initDelegateMgr(CProxy *cproxy, int opts)
 void CkMulticastMgr::initGrpDelegateMgr(CProxySection_Group *proxy, int opts)
 {
   int numSubSections = proxy->ckGetNumSections();
+  std::vector<mCastRoot *> recs;
   for (int i=0; i<numSubSections; i++)
   {
       CkGroupID gid = proxy->ckGetGroupIDn(i);
@@ -545,8 +546,11 @@ void CkMulticastMgr::initGrpDelegateMgr(CProxySection_Group *proxy, int opts)
       CkSectionID *sid = &( proxy->ckGetSectionID(i) );
       const int *pelist = proxy->ckGetElements(i);
       prepareGrpCookie(entry, *sid, pelist, proxy->ckGetNumElements(i), gid);
+      recs.push_back((mCastRoot *)sid->_cookie.get_val());
       initGrpCookie(entry);
   }
+  // A section over several groups reduces per group and then over them.
+  if (numSubSections > 1) makeXReducer(recs);
 }
 
 
@@ -1307,10 +1311,10 @@ void CkMulticastMgr::homeSectionClient(const std::vector<CkSectionInfo> &secs, c
     /** @warning: setReductionClient in cross section reduction should be phased out
      * Issue: https://github.com/charmplusplus/charm/issues/1249
      */
-    // The section keeps its one final reducer, so sub-section results on
-    // their way are not lost; only the reducer's client changes. A section
-    // over several groups gets the reducer here, at its first client.
-    if (recs[0]->xred == NULL) makeXReducer(recs);
+    // The section keeps the final reducer it got at delegation, so
+    // sub-section results on their way are not lost; only the reducer's
+    // client changes.
+    CkAssert(recs[0]->xred != NULL);
     recs[0]->xred->setFinalCB(cb);
     // A sub-section that was given a client of its own takes the shared one again.
     for (mCastRoot *rec : recs) {

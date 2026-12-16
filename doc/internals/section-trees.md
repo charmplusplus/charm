@@ -56,9 +56,11 @@ cookie given to `rebuild`, aborts with a message.
   inline may set the next client. On another PE the callback is sent to the
   home PE (`recvSectionClient`), all sub-sections of a cross-array section
   in one message; it takes effect when the home PE handles the message, in
-  the sender's order. A cross-array section has one final reducer
-  (`XArraySectionReducer`), made when the section is delegated, or at the
-  first client for a section over several groups. Each sub-section's record
+  the sender's order. A section over several arrays or several groups has
+  one final reducer (`XArraySectionReducer`), made when the section is
+  delegated (`initDelegateMgr`, `initGrpDelegateMgr`), so with no client its
+  sub-sections' results are combined into one result for the callback of
+  the contributions. Each sub-section's record
   holds it (`xred`) together with the stored callback the sub-section roots
   share (`xcb`), which deposits a sub-section's result with the reducer.
   Setting a client replaces only the reducer's final callback (`setFinalCB`;
@@ -122,8 +124,10 @@ section, a group section and a section whose proxy is a readonly used by
 every PE, and checks which client receives each result. Its
 `+randomized_msgq` lines fail when the home PE does not keep a sender's
 order (a result at the previous client, "Did you forget to register a
-reduction client?"); the `-near` line is the one that does so with two
-processes. The same test covers the cross-array client set
+reduction client?"). With two processes the cross-process round trip
+usually hides a lost order; the `-near` line, with the members in the home
+PE's process and 400 rounds, is the one that detects it there (20 of 20
+seeds with the order switched off; with 40 rounds, 10 of 20). The same test covers the cross-array client set
 while sub-section results are arriving, a client set from inside an inline
 client, and the load balancer's record of a multicast sent off home.
 
