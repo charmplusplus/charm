@@ -539,6 +539,14 @@ Arrays, reductions, multicast and load balancing:
   disk a section delegated to CkMulticast must be delegated again
   before use; a multicast through a restored proxy that was not
   aborts with that advice. Test mcast_remote (-readonly, -ckpt).
+  A packed proxy now carries only its manager's group id, so a
+  delegated readonly proxy no longer aborts a restart from disk on
+  PE 0 ("Registered idx is out of bounds"). Incompatible: checkpoints
+  that hold delegated proxies must be written again; the hooks
+  CkDelegateMgr::DelegatePointerPup and ckCopyDelegateData are
+  removed (copies of a proxy share its CkDelegateData, and a proxy
+  that has such data aborts when packed); sizeof(CProxy) changed, so
+  rebuild out-of-tree delegation managers and charm4py.
 
 - Section sends with an empty section ID no longer read past the
   element list, and the message is freed when no section has

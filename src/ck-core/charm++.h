@@ -665,28 +665,6 @@ class CkDelegateMgr : public IrrGroup {
     virtual void ArrayBroadcast(CkDelegateData *pd,int ep,void *m,CkArrayID a);
     virtual void ArraySectionSend(CkDelegateData *pd,int ep,void *m,int nsid,CkSectionID *s,int opts);
     virtual void initDelegateMgr(CProxy *proxy, int opts=0)  { (void)proxy; }
-    virtual CkDelegateData* ckCopyDelegateData(CkDelegateData *data) {
-        data->ref();
-        return data;
-    } 
-    
-    /**
-     Management of per-proxy data: pup this delegate's data.
-     If p.isUnpacking, allocate and return a new set of delegate data.
-     Never delete (or unref) the data-- the proxy will do that itself
-        when it is required.
-     The default implementation just ignores this call.
-     
-     A typical implementation that uses CkDelegateData might look like this:
-     <code>
-       myData *d=(myData *)pd;
-       if (p.isUnpacking()) d=new myData();
-       p|d->myField1;
-       p|d->myField2;
-       return d;
-     </code>
-    */
-    virtual CkDelegateData *DelegatePointerPup(PUP::er &p,CkDelegateData *pd);
 };
 
 
@@ -704,7 +682,9 @@ class CProxy {
     // The delegate manager is named by its group id only and its local branch
     // is looked up at each use (ckDelegatedTo): a proxy can be unpacked before
     // the branch exists, and one readonly proxy is shared by the PEs of a process.
-    CkDelegateData *delegatedPtr; // private data for use by the delegate manager.
+    // Private data for use by the delegate manager; copies of a proxy share
+    // it, and a proxy that has it cannot be packed.
+    CkDelegateData *delegatedPtr;
     CkGroupID delegatedGroupId;   // zero: not delegated
     bool isNodeGroup;             // the manager is a nodegroup
   protected: //Never allocate CProxy's-- only subclass them.
@@ -723,7 +703,7 @@ class CProxy {
             if(dTo != NULL) {
 		delegatedGroupId = dTo->CkGetGroupID();
 		isNodeGroup = dTo->isNodeGroup();
-                if (dPtr != NULL) delegatedPtr = dTo->ckCopyDelegateData(dPtr);
+                if (dPtr != NULL) { dPtr->ref(); delegatedPtr = dPtr; }
 	    }
         }
   public:
@@ -741,8 +721,8 @@ class CProxy {
       intercept calls made to this proxy for further processing.
       
       "ptr" is any delegator-specific data the CkDelegateMgr wants
-      to associate with this proxy: the pointer is owned by this 
-      proxy, but will be copied and pupped by calling delegator routines.
+      to associate with this proxy. It is reference counted and shared by
+      the copies of this proxy; a proxy that has it cannot be packed.
       
       This interface should only be used by library writers,
       not ordinary user code.
