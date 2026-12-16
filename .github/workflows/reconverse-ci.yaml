@@ -153,6 +153,7 @@ env:
     tests/charm++/objid_homebuffer
     tests/charm++/io_sessions
     tests/charm++/io_post_tag
+    tests/charm++/io_serveread
     tests/charm++/groupdep_creator
     tests/charm++/objid_boundrecreate
     tests/charm++/anytime_bcastred

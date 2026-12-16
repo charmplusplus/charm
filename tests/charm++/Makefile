@@ -25,6 +25,7 @@ DIRS = \
   io_read \
   io_sessions \
   io_post_tag \
+  io_serveread \
   groupdep_creator \
   sparse \
   sparse-coro \
