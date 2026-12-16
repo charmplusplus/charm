@@ -9,7 +9,7 @@ workflow and three scripts in `.github/ci/`.
 |---|---|---|
 | runs on | a pull request | a push to `recharm`, the nightly schedule, a manual run |
 | Linux x86_64 | `TEST_DIRS`, in one process (`reconverse-linux-x86_64`) and in two (`reconverse-linux-x86_64-2p`); `examples/charm++` in one process | the same, plus `examples/charm++` in two processes and the six-process interop exit |
-| arm8, macOS, the shrinkexpand build | `SHORT_DIRS`, in one and two processes | `TEST_DIRS`; on macOS, `MACOS_REPEAT_DIRS` five more times |
+| arm8, macOS, the shrinkexpand build | `SHORT_DIRS`, in one and two processes | `TEST_DIRS`; on macOS, in the nightly run and a manual run but not after a push, `MACOS_REPEAT_DIRS` five more times |
 | Windows | compiles `TEST_DIRS`, runs `SHORT_DIRS` | compiles and runs `TEST_DIRS` |
 | failures | fail the pull request | are filed as issues by the `report` job |
 
