@@ -91,24 +91,38 @@
  * done that runs inside itself aborts the run.
  *
  * Evacuation, with +rescale_test_evacuate (more than one process): the
- * request drops one PE, -keeplast the last, -keepmid PE P/2, with the target
- * the number of PEs it keeps. Every PE, the dropped one included, starts with
- * 3 + 2p Cells. After each step, every Cell reports its PE (census); Main
- * checks that each Cell reports once and, from the step whose request was
- * carried out on, that the dropped PE holds none. The run ends -tail steps
- * (default 2) after the step of the final reply, so later steps without a
- * request are checked too.
+ * request drops -keeplast the last PE, -keepmid PE P/2, or both, with the
+ * target the number of PEs it keeps. Every PE, the dropped ones included,
+ * starts with 3 + 2p Cells. After each step, every Cell reports its PE
+ * (census); Main checks that each Cell reports once. The run ends -tail steps
+ * (default 2) after the step of the final reply. At the end Main checks the
+ * censuses against the steps the replies name (r.step): a dropped PE holds no
+ * Cell after the step whose request was carried out, and holds Cells after
+ * each later step, which plans from the program's vector again.
  *
- * -keeplast, -keepmid: one request, carried out with the reply saying the PE
- * was emptied.
+ * -keeplast, -keepmid: one request, carried out.
  *
- * -pinned: the first Cell on the dropped PE is not migratable. The request
- * must be refused at its step, naming that Cell ("Cell(k) of array A on PE p,
- * which is not migratable [combo P28]"), and the census of that step must
- * find that Cell alone on the PE.
+ * -pinned: the first Cell on each dropped PE is not migratable. The request
+ * must be refused at its step, naming the pinned Cell of the lowest dropped
+ * PE ("(K in all): Cell(k) of array A on PE p, which is not migratable
+ * [combo P28]", K the number of dropped PEs), and the census of that step
+ * must find the pinned Cell alone on each dropped PE. With two dropped PEs,
+ * the Tally on the higher one spins 0.2 s in its MigrationDone function at
+ * the step, so that its share of the step reaches PE 0 after the lower one's.
+ * -pinnedonly: as -pinned, and the dropped PE starts with the pinned Cell
+ * only, so no migratable element is on it at the step.
  *
- * -keepall: a second request keeps every PE. Both must be carried out, and a
- * census from the second request's step on must find Cells on the dropped PE.
+ * -keepall: a second request keeps every PE; both must be carried out.
+ *
+ * -readylate (with -oneatsync): the Cells on the dropped PE close their
+ * migration window (ReadyMigrate(false)) when created, and the Tally there
+ * opens it from its MigrationDone function at the request's step, after
+ * which the moves the step buffered leave. The request must be postponed
+ * once (the moves waited for ReadyMigrate(true)) and then carried out.
+ *
+ * -avail N: Main makes PE N unavailable with set_avail_vector before the
+ * first step. Every census must find PE N empty, and at the end PE 0's
+ * vector must still be the program's.
  *
  * Refusals (each prints "lbrescale: request N refused: <text>"):
  *
@@ -132,6 +146,7 @@
  */
 #include "lbrescale.decl.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -147,7 +162,8 @@
 /* readonly */ int numCells;
 /* readonly */ int oneAtSync;
 /* readonly */ int asyncJoin;
-/* readonly */ int pinnedIndex;
+/* readonly */ std::vector<int> pinnedCells;
+/* readonly */ int readyLatePe;
 
 namespace {
 
@@ -189,13 +205,16 @@ class Main : public CBase_Main {
   bool expectRefused = false;
   int target = -1;
   bool keep0 = true, keepLast = true;
-  // Evacuation (+rescale_test_evacuate): the dropped PE; the PEs the censuses
-  // check for no Cell; whether the second request (-keepall) kept every PE.
-  bool keepMid = true, pinned = false, keepAll = false, evacuating = false;
-  int dropPe = -1, tail = 0, emptyChecks = 0;
-  bool requestDrops = false, waitingCensus = false, checkPinned = false;
-  bool restored = false, reused = false;
-  std::vector<int> mustBeEmpty;
+  // Evacuation (+rescale_test_evacuate): the dropped PEs; the census of each
+  // step; the steps of the carried-out request that drops PEs and of the P28
+  // refusal; -avail's PE and the vector the program set.
+  bool keepMid = true, pinned = false, pinnedOnly = false, keepAll = false, evacuating = false;
+  bool readyLate = false;
+  std::vector<int> dropPes;
+  int tail = 0, availOff = -1, emptiedStep = -1, pinnedStep = -1;
+  bool requestDrops = false, waitingCensus = false;
+  std::vector<std::vector<int>> censuses;
+  std::vector<char> programAvail;
   std::string pinnedName;
   int it = 0, steps = 0;
   bool isStep = false, sameEntry = false;
@@ -253,6 +272,9 @@ public:
       else if (!strcmp(a, "-keeplast")) keepLast = false;
       else if (!strcmp(a, "-keepmid")) keepMid = false;
       else if (!strcmp(a, "-pinned")) pinned = true;
+      else if (!strcmp(a, "-pinnedonly")) pinned = pinnedOnly = true;
+      else if (!strcmp(a, "-readylate")) readyLate = true;
+      else if (!strcmp(a, "-avail") && i + 1 < m->argc) availOff = atoi(m->argv[++i]);
       else if (!strcmp(a, "-keepall")) keepAll = true;
       else if (!strcmp(a, "-tail") && i + 1 < m->argc) tail = atoi(m->argv[++i]);
       else if (!strcmp(a, "-target") && i + 1 < m->argc) target = atoi(m->argv[++i]);
@@ -274,23 +296,33 @@ public:
     if (evacuating) {
       wanted = keepAll ? 2 : 1;
       if (tail == 0) tail = 2;
-      dropPe = !keepLast ? CkNumPes() - 1 : CkNumPes() / 2;
+      if (!keepMid) dropPes.push_back(CkNumPes() / 2);
+      if (!keepLast && CkNumPes() - 1 != CkNumPes() / 2) dropPes.push_back(CkNumPes() - 1);
     }
+    auto dropped = [&](int pe) {
+      return std::find(dropPes.begin(), dropPes.end(), pe) != dropPes.end();
+    };
+    auto cellsOn = [&](int pe) { return pinnedOnly && dropped(pe) ? 1 : 3 + 2 * pe; };
     numCells = 0;
     const int pes = evacuating ? CkNumPes() : CkNumPes() > 1 ? CkNumPes() - 1 : 1;
-    pinnedIndex = -1;
+    readyLatePe = readyLate && evacuating ? dropPes[0] : -1;
+    int readyLateFirst = 0;
     for (int pe = 0; pe < pes; pe++) {
-      if (pinned && pe == dropPe) pinnedIndex = numCells;
-      numCells += 3 + 2 * pe;
+      if (pinned && dropped(pe)) pinnedCells.push_back(numCells);
+      if (pe == readyLatePe) readyLateFirst = numCells;
+      numCells += cellsOn(pe);
     }
     cellProxy = CProxy_Cell::ckNew();  // empty without steps
     if (stepModes()) {
       int idx = 0;
       for (int pe = 0; pe < pes; pe++)
-        for (int k = 0; k < 3 + 2 * pe; k++) cellProxy[idx++].insert(pe);
+        for (int k = 0; k < cellsOn(pe); k++) cellProxy[idx++].insert(pe);
     }
     cellProxy.doneInserting();
     tallyProxy = CProxy_Tally::ckNew();
+    if (readyLatePe >= 0)
+      tallyProxy[readyLatePe].requestStepHook(readyLateFirst, cellsOn(readyLatePe), 0);
+    if (pinned && dropPes.size() > 1) tallyProxy[dropPes.back()].requestStepHook(0, 0, 0.2);
     CkPrintf("lbrescale: %d PEs, %d cells, a step every %d iterations, %d requests\n",
              CkNumPes(), numCells, every, wanted);
     if (mode == REQUEST_IN_MAIN) request();  // aborts
@@ -401,9 +433,15 @@ public:
 
   void started() {
     if (pinned)
-      pinnedName = "Cell(" + std::to_string(pinnedIndex) + ") of array " +
+      pinnedName = "(" + std::to_string(dropPes.size()) + " in all): Cell(" +
+                   std::to_string(pinnedCells[0]) + ") of array " +
                    std::to_string(((CkGroupID)cellProxy.ckGetArrayID()).idx) + " on PE " +
-                   std::to_string(dropPe) + ", which is not migratable";
+                   std::to_string(dropPes[0]) + ", which is not migratable";
+    if (availOff >= 0) {
+      programAvail.assign(CkNumPes(), 1);
+      programAvail[availOff] = 0;
+      LBManager::Object()->set_avail_vector(programAvail);
+    }
     if (mode == SUPERSEDE_STEP)
       LBManager::Object()->AddMigrationDoneFn([] { g_main->migrationDone(); });
     if (mode == ORDER_RETRY)
@@ -518,17 +556,47 @@ public:
     if (total != numCells)
       CkAbort("lbrescale: %d Cells reported after step %d, expected %d\n", total, steps - 1,
               numCells);
-    for (int pe : mustBeEmpty)
-      if (n[pe] != 0)
-        CkAbort("lbrescale: PE %d holds %d Cells after step %d; its request was carried out "
-                "and no later request kept it\n", pe, n[pe], steps - 1);
-    if (!mustBeEmpty.empty()) emptyChecks++;
-    if (checkPinned && n[dropPe] != 1)
-      CkAbort("lbrescale: PE %d holds %d Cells after the step that refused the request; "
-              "expected the pinned Cell alone\n", dropPe, n[dropPe]);
-    checkPinned = false;
-    if (restored && n[dropPe] > 0) reused = true;
+    censuses.emplace_back(n, n + len);
+    if ((int)censuses.size() != steps)
+      CkAbort("lbrescale: %zu censuses after %d steps\n", censuses.size(), steps);
     tryAdvance();
+  }
+
+  // The censuses against the steps the replies named. With -asyncjoin a Cell
+  // that a step moves leaves when the census, its first entry method after
+  // ResumeFromSync, returns: census s shows the placement of step s - 1.
+  void checkCensuses() {
+    const int last = (int)censuses.size() - 1, lag = asyncJoin ? 1 : 0;
+    for (int s = lag; s <= last && availOff >= 0; s++)
+      if (censuses[s][availOff] != 0)
+        CkAbort("lbrescale: PE %d holds %d Cells after step %d; set_avail_vector made it "
+                "unavailable\n", availOff, censuses[s][availOff], s - lag);
+    for (int pe : dropPes) {
+      if (pinnedStep >= 0 && censuses[pinnedStep + lag][pe] != 1)
+        CkAbort("lbrescale: PE %d holds %d Cells after step %d, which refused the request; "
+                "expected the pinned Cell alone\n", pe, censuses[pinnedStep + lag][pe],
+                pinnedStep);
+      if (emptiedStep < 0) continue;
+      if (censuses[emptiedStep + lag][pe] != 0)
+        CkAbort("lbrescale: PE %d holds %d Cells after step %d, which carried out the request "
+                "that drops it\n", pe, censuses[emptiedStep + lag][pe], emptiedStep);
+      for (int s = emptiedStep + 1 + lag; s <= last; s++)
+        if (censuses[s][pe] == 0)
+          CkAbort("lbrescale: PE %d holds no Cell after step %d; only the steps of the request "
+                  "that drops it plan without it\n", pe, s - lag);
+      CkPrintf("lbrescale: PE %d was empty after step %d, which carried out its request, and "
+               "held Cells after each of the %d steps after it\n", pe, emptiedStep,
+               last - lag - emptiedStep);
+    }
+    if (availOff >= 0) {
+      std::vector<char> v;
+      LBManager::Object()->get_avail_vector(v);
+      v.resize(CkNumPes());
+      if (v != programAvail)
+        CkAbort("lbrescale: PE 0's vector is not the one the program set\n");
+      CkPrintf("lbrescale: PE %d was empty after each of the %d steps, and PE 0's vector is the "
+               "program's\n", availOff, last + 1);
+    }
   }
 
   void tryAdvance() {
@@ -593,8 +661,7 @@ public:
     verifyArmed = -1;  // the request is disarmed with the step's resume, unordered here
     if (r.outcome == CK_RESCALE_REFUSED) {
       const bool allowed =
-          pinned ? strstr(r.text, pinnedName.c_str()) != nullptr &&
-                       strstr(r.text, "[combo P28]") != nullptr
+          pinned ? strstr(r.text, (pinnedName + " [combo P28]").c_str()) != nullptr
           : (mode == REFUSE_PERSISTENT || mode == REFUSE_REGION) ? strstr(r.text, "at step") != nullptr
           : mode == ASYNC_ELSEWHERE ? strstr(r.text, "at step") == r.text &&
                                           strstr(r.text, "[combo M23]") != nullptr
@@ -604,21 +671,14 @@ public:
       if (!allowed) CkAbort("lbrescale: request %d refused: %s\n", r.seq, r.text);
       CkPrintf("lbrescale: request %d refused: %s\n", r.seq, r.text);
       refusedFinals++;
-      checkPinned = pinned;
+      if (pinned) pinnedStep = r.step;
       return;
     }
     if (r.outcome != CK_RESCALE_CARRIED_OUT)
       CkAbort("lbrescale: request %d: outcome %s\n", r.seq, outcomeName(r.outcome));
     if (refusedAtStep() || expectRefused || pinned)
       CkAbort("lbrescale: request %d carried out; expected a refusal\n", r.seq);
-    if (evacuating) {
-      const bool emptied = strstr(r.text, "were emptied and stay unavailable") != nullptr;
-      if (emptied != requestDrops)
-        CkAbort("lbrescale: request %d carried out with the text \"%s\"\n", r.seq, r.text);
-      mustBeEmpty.clear();
-      if (requestDrops) mustBeEmpty.push_back(dropPe);
-      restored = !requestDrops;
-    }
+    if (evacuating && requestDrops) emptiedStep = r.step;
     carried++;
     if (CmiRescalePass() != carried + programCarried)
       CkAbort("lbrescale: CmiRescalePass() is %d after %d rescales and %d of the program's\n",
@@ -682,28 +742,18 @@ public:
     if (mode == WITHHOLD && !expectRefused && totalPostponements != wanted * holdSteps)
       CkAbort("lbrescale: %d postponements, expected %d\n", totalPostponements,
               wanted * holdSteps);
+    const int wantPostponements = readyLate ? 1 : 0;
     if ((mode == DEFAULT || mode == SUPERSEDE || mode == SUPERSEDE_STEP ||
          mode == SUPERSEDE_REFUSED || mode == ONEATSYNC) &&
-        totalPostponements != 0)
-      CkAbort("lbrescale: %d postponements, expected none\n", totalPostponements);
+        totalPostponements != wantPostponements)
+      CkAbort("lbrescale: %d postponements, expected %d\n", totalPostponements,
+              wantPostponements);
     if (mode == DEFAULT && CkNumPes() > 1 && migrations == 0)
       CkAbort("lbrescale: %d steps on %d PEs moved no Cell\n", steps, CkNumPes());
     if (mode == ONEATSYNC && CkNumPes() > 1 && nonAtSyncMigrations == 0)
       CkAbort("lbrescale: %d steps on %d PEs moved no Cell that does not use AtSync\n", steps,
               CkNumPes());
-    if (evacuating && !pinned && !keepAll) {
-      if (emptyChecks < 1 + tail)
-        CkAbort("lbrescale: PE %d was checked empty after %d steps, expected %d\n", dropPe,
-                emptyChecks, 1 + tail);
-      CkPrintf("lbrescale: PE %d held no Cell after the %d steps from its evacuation on\n",
-               dropPe, emptyChecks);
-    }
-    if (keepAll) {
-      if (!reused)
-        CkAbort("lbrescale: no step after request 2, which kept every PE, placed a Cell on PE "
-                "%d\n", dropPe);
-      CkPrintf("lbrescale: PE %d held Cells again after request 2 kept every PE\n", dropPe);
-    }
+    if (evacuating) checkCensuses();
     CkPrintf("lbrescale: %d rescales carried out\n", carried);
     // Every PE has handled its step's resume at quiescence: no request is
     // announced anywhere.
@@ -748,7 +798,9 @@ class Cell : public CBase_Cell {
 public:
   Cell() : value(thisIndex + 1) {
     usesAtSync = !oneAtSync || thisIndex == 0;
-    if (thisIndex == pinnedIndex) setMigratable(false);
+    if (std::find(pinnedCells.begin(), pinnedCells.end(), (int)thisIndex) != pinnedCells.end())
+      setMigratable(false);
+    if (CkMyPe() == readyLatePe && !usesAtSync) ReadyMigrate(false);
   }
   Cell(CkMigrateMessage *m) : CBase_Cell(m) {}
 
@@ -791,6 +843,8 @@ public:
   }
 
   void balance() { callAtSync(); }
+
+  void open() { ReadyMigrate(true); }  // a buffered move leaves when this returns
 
   void ResumeFromSync() {
     resumes++;
@@ -838,6 +892,7 @@ public:
 class Tally : public CBase_Tally {
   CkCounter counter;  // -refuseregion
   int newestArrival = 0;
+  bool hookRan = false;  // requestStepHook
 
 public:
   Tally() {
@@ -887,6 +942,19 @@ public:
     if (makeCounter) counter = CkCounter(1);
     else CmiCreatePersistent(0, 1024);
     mainProxy.persistentMade();
+  }
+
+  // At the first step that carries a request, from this PE's MigrationDone
+  // function: Cells first .. first+count-1 open their migration window, and
+  // the PE spins for spin seconds before its share of the step is done.
+  void requestStepHook(int first, int count, double spin) {
+    LBManager::Object()->AddMigrationDoneFn([this, first, count, spin] {
+      if (hookRan || LBManager::Object()->stepRescale() == 0) return;
+      hookRan = true;
+      for (int i = first; i < first + count; i++) cellProxy[i].open();
+      const double start = CkWallTimer();
+      while (CkWallTimer() - start < spin) {}
+    });
   }
 
   void asyncHere() {

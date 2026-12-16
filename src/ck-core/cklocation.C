@@ -2809,14 +2809,21 @@ static const char* describeHeldRecord(CkLocRec* rec, char* buf, size_t n)
 namespace {
 struct LocalElementNamer : public CkLocIterator
 {
-  long count = 0;
+  long count = 0, buffered = 0;
   char* b;
   size_t n;
   LocalElementNamer(char* b_, size_t n_) : b(b_), n(n_) {}
   void addLocation(CkLocation& loc) override
   {
-    if (count++ > 0) return;
     CkLocRec* rec = loc.getLocalRecord();
+#if CMK_LBDB_ON
+    if (rec->orderedMoveBuffered())
+    {
+      buffered++;
+      return;
+    }
+#endif
+    if (count++ > 0) return;
     char who[96];
     describeHeldRecord(rec, who, sizeof(who));
     std::vector<CkMigratable*> elts;
@@ -2833,7 +2840,7 @@ struct LocalElementNamer : public CkLocIterator
 };
 }  // namespace
 
-long CkLocalElements(char* b, size_t n)
+long CkLocalElements(char* b, size_t n, long* buffered)
 {
   if (n > 0) b[0] = '\0';
   LocalElementNamer namer(b, n);
@@ -2843,6 +2850,7 @@ long CkLocalElements(char* b, size_t n)
     IrrGroup* obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();
     if (obj && obj->isLocMgr()) ((CkLocMgr*)obj)->iterate(namer);
   }
+  *buffered = namer.buffered;
   return namer.count;
 }
 

@@ -693,7 +693,7 @@ void GreedyRefineCentralLB::work(LDStats *stats)
 
       if (src_gi >= 0 && src_gi == chosen_gi) {
         const GreedyRefineCentralLB::GProc &old = procs[obj->oldPE];
-        // +LBEvacuateOnly: an object on an available PE stays on that PE.
+        // An evacuate-only step (stayAll): an object on an available PE stays on that PE.
         if (stayAll || ((old.hostLoad <= (procs[bestPe].hostLoad + 0.01 * meanHost) * B) &&
                         (old.hostLoad + obj->hostLoad / old.speed <= Mcpu)))
           bestPe = obj->oldPE;

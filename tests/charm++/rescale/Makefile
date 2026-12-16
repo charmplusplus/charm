@@ -183,8 +183,11 @@ LB_ORDERRETRY = lbrescale: CkRescaleOrderPoint during request 1's rescale point:
 LB_ASYNC = Warning: rescale request 1 postponed at LB step 0 (1 of 4): [0-9]* elements that joined with AtSync(0)
 LB_NOT_STARTUP = CkRescaleRequest: called before Charm++ startup finished.*\[combo P23\]
 LB_EVACUATE = $(LB) +rescale_test_evacuate
-LB_EMPTIED = were emptied and stay unavailable to the steps until a request keeps every PE; the PE count is unchanged
-LB_PINNED = $(LB_REFUSED)at step 0, an element is on a PE that is unavailable at the step (1 in all): Cell(8) of array [0-9]* on PE 2, which is not migratable \[combo P28\]
+LB_EVACUATED = evacuate only (host time): moved 7 object(s) off 1 unavailable PE(s)
+LB_EMPTIED = lbrescale: PE 2 was empty after step 0, which carried out its request, and held Cells after each of the 2 steps after it
+LB_READYLATE = Warning: rescale request 1 postponed at LB step 0 (1 of 10): 7 moves off an unavailable PE waited for ReadyMigrate(true)
+# The P28 refusal at step $(1), $(2) elements in all, naming Cell(8) on PE 2.
+lb_pinned = $(LB_REFUSED)at step $(1), an element is on a PE that is unavailable at the step ($(2) in all): Cell(8) of array [0-9]* on PE 2, which is not migratable \[combo P28\]
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
@@ -266,18 +269,22 @@ ifneq ($(RUN_PROCS),)
 	$(call lbpasses,3,$(LB) -refusepersistent,$(LB_REFUSED)at step 0.* Converse persistent.*\[combo M33\],$(LB_PASSED))
 	$(call lbpasses,2,$(LB) -asyncelsewhere,$(LB_REFUSED)at step [0-9]*.*CkLBSetAsync.*\[combo M23\],$(LB_PASSED))
 	$(call lbpasses,2,$(LB) -refuse -keeplast,$(LB_REFUSED)the request asks for 2 PEs and keeps 1 of the 2.*\[combo P26\])
-ifeq ($(TEST_TIER),pr)
-	$(call lbpasses,3,$(LB_EVACUATE) -keeplast,$(LB_PASSED),lbrescale: PE 2 held no Cell after the 3 steps)
-else
-	$(call lbpasses,3,$(LB_EVACUATE) -keeplast,$(LB_PASSED),lbrescale: PE 2 held no Cell after the 3 steps)
-	$(call lbpasses,4,$(LB_EVACUATE) -keepmid,$(LB_EMPTIED),lbrescale: PE 2 held no Cell after the 3 steps)
+	$(call lbpasses,3,$(LB_EVACUATE) +LBDebug 1 -keeplast,$(LB_EVACUATED),$(LB_EMPTIED))
+ifneq ($(TEST_TIER),pr)
+	$(call lbpasses,4,$(LB_EVACUATE) +LBDebug 1 -keepmid,$(LB_EVACUATED),$(LB_EMPTIED))
 	$(call lbpasses,2,$(LB_EVACUATE) -refuse -keeplast -target 2,$(LB_REFUSED)the request asks for 2 PEs and keeps 1 of the 2.*\[combo P26\])
 	$(call lbpasses,2,$(LB_EVACUATE) -refuse -keep0,$(LB_REFUSED)the request names PE 0 as leaving \[combo P25\])
-	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned,$(LB_PASSED),$(LB_PINNED))
-	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned +LBGreedyRefineTolerance 0,$(LB_PASSED),$(LB_PINNED))
-	$(call lbpasses,4,$(LB_EVACUATE) -keepmid +LBPeerDecision +LBScatterThreshold 1 +LBCentPE 2,$(LB_PASSED),lbrescale: PE 2 held no Cell after the 3 steps)
-	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -keepall,$(LB_PASSED),lbrescale: PE 2 held Cells again)
-	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -oneatsync,$(LB_PASSED),lbrescale: PE 2 held no Cell after the 3 steps)
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinnedonly +LBGreedyRefineTolerance 0,$(LB_PASSED),$(call lb_pinned,0,1))
+	$(call lbpasses,3,+rescalable +rescale_test_evacuate +balancer GreedyCentralLB -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned -withhold,$(LB_PASSED),$(call lb_pinned,1,1))
+	$(call lbpasses,4,$(LB_EVACUATE) -keepmid -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,2))
+	$(call lbpasses,4,$(LB_EVACUATE) -keepmid +LBPeerDecision +LBScatterThreshold 1 +LBCentPE 2,$(LB_PASSED),$(LB_EMPTIED))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -oneatsync,$(LB_PASSED),$(LB_EMPTIED))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -oneatsync -readylate,$(LB_READYLATE),lbrescale: PE 2 was empty after step 1, which carried out its request)
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -asyncjoin +rescale_max_postponements 4,$(LB_PASSED),$(LB_ASYNC))
+	$(call lbpasses,4,$(LB_EVACUATE) -avail 1 -keeplast -keepall,$(LB_PASSED),lbrescale: PE 1 was empty after each of the 4 steps, and PE 0's vector is the program's)
+	$(call lbaborts,2,$(LB_EVACUATE) -avail 0 -keeplast,CkRescaleRequest: request 1 (+rescale_test_evacuate) drops every PE that set_avail_vector leaves available.*\[combo P29\])
 endif
 	$(call lbaborts,2,$(LB) -requestinmain,$(LB_NOT_STARTUP))
 	$(call lbaborts,2,$(LB) -requestoffpe0,$(LB_OFF_PE0))

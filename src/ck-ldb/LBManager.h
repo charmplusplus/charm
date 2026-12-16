@@ -377,8 +377,6 @@ class LBManager : public CBase_LBManager
   };
   RescaleRequest rescale_pending, rescale_in_point;
   int rescale_next_seq = 1;
-  // PE 0: the keep list of the last request carried out (empty: every PE).
-  std::vector<char> rescale_kept;
   const char* rescaleRefusal(const RescaleRequest& r, const int* counts, const char* when,
                              char* buf, size_t n);
   int rescalePostpone(int step, const char* cause, const char* remedy);
@@ -447,6 +445,7 @@ class LBManager : public CBase_LBManager
     kRescaleSections,    // open section contributions: postponed
     kRescaleHolds,       // held migration records: postponed
     kRescaleArrivals,    // moves of elements that joined with AtSync(0) not arrived: postponed
+    kRescaleBuffered,    // moves off an unavailable PE buffered by ReadyMigrate(false): postponed
     kRescaleValues
   };
   // A PE's share of the step's values; CentralLB's reducer sums the values
@@ -839,8 +838,8 @@ class LBManager : public CBase_LBManager
   void set_avail_vector(const char * bitmap);
   void set_avail_vector(const std::vector<char> & bitmap);
   // PE 0: the vector a step plans from, set_avail_vector's without the PEs
-  // that the step's rescale request drops, or else those that the last
-  // request carried out dropped (+rescale_test_evacuate).
+  // that the pending rescale request drops (+rescale_test_evacuate). Aborts
+  // when no PE is left available [combo P29].
   void stepAvailVector(std::vector<char> & bitmap) const;
   // The last decision's vector, and its replacement by a decision's (CentralLB).
   const std::vector<char>& decidedAvail() const { return decided_avail; }

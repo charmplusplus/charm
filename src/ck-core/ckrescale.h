@@ -64,8 +64,11 @@ struct CkRescaleReply {
 // sent once, with CK_RESCALE_CARRIED_OUT, CK_RESCALE_SUPERSEDED (a newer
 // request replaced this one before its rescale point) or CK_RESCALE_REFUSED.
 // This version accepts only the no-op rescale: targetNumPes == CkNumPes() and
-// every PE kept. Aborts off PE 0 and before startup has finished. The manual,
-// section "No-restart rescale", lists the refusals and the rule for programs.
+// every PE kept; under the test option +rescale_test_evacuate also a keep list
+// that drops PEs with targetNumPes the number kept, whose step empties those
+// PEs (doc/internals/rescale.md). Aborts off PE 0 and before startup has
+// finished. The manual, section "No-restart rescale", lists the refusals and
+// the rule for programs.
 int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply);
 
 // On this PE: the number of the newest request announced here and not
