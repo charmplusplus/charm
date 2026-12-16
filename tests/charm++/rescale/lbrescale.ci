@@ -36,7 +36,7 @@ mainmodule lbrescale {
     entry void arrived(CkDataMsg *m);
     entry void verify(int pass, int armed, int announced, int syncSteps);
     entry void makePersistent(bool counter);
-    entry void requestStepHook(int first, int count, double spin);
+    entry void requestStepHook(int first, int count);
     entry void asyncHere();
     entry void requestHere();
   };
