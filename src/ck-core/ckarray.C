@@ -1001,6 +1001,9 @@ CkArray::CkArray(CkArrayOptions&& opts, CkMarshalledMessage&& initMsg)
   // migrated here before this branch existed (CkLocMgr::addManager): the
   // reducer counts each one, the broadcaster catches it up, and its
   // ckJustMigrated may contribute, so the listeners above must exist first.
+  // It also comes after ckBeginInserting: such a contribution must see the
+  // reducer creating, or populateInitial below stamps this PE's initial
+  // elements for the next reduction.
   locMgr->addManager(thisgroup, this);
   locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
   locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
