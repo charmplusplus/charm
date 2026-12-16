@@ -34,6 +34,10 @@ test: mcast_remote
 	  echo "mcast_remote -stale passed (exit $$rc)"; \
 	fi
 	-rm -rf mcast_remote.log abort-stale.out
+	$(call run, ./mcast_remote +p4 -ckpt-auto)
+	-sync
+	$(call run, ./mcast_remote +p4 +restart mcast_remote.log)
+	-rm -rf mcast_remote.log
 
 smptest: mcast_remote
 

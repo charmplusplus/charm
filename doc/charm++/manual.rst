@@ -8424,8 +8424,9 @@ Writing the pup method:
 
 A restart from a checkpoint on disk does not restore the multicast trees.
 After such a restart, delegate each section to CkMulticast again
-(``ckSectionDelegate``) and set its reduction client again before using its
-proxy. The restart empties the section's cookies, also the ones its members
+(``ckSectionDelegate``; ``sectProxy.ckAutoDelegate()`` for a section that its
+array delegated automatically) and set its reduction client again before
+using its proxy. The restart empties the section's cookies, also the ones its members
 keep, and its reduction numbers start again; a multicast through a restored
 proxy that was not delegated again aborts, and so does a contribution from a
 member that has not received a multicast since the restart.
