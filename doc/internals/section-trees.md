@@ -29,6 +29,12 @@ a readonly proxy in the processes that did not set it, sends through the
 manager once the branch is there, and the PEs of a process that share one
 readonly proxy each use their own branch; no send writes to the proxy.
 
+The manager does not checkpoint its entries. A restart from disk
+(`_inrestart`) therefore clears the pointer of every cookie it unpacks
+(`CkSectionID::pup`), and `sendToSection` aborts on a cleared cookie on any
+PE; the program delegates the section again, which makes a new root entry
+and cookie. An in-memory checkpoint leaves cookies alone.
+
 ## The load balancer's record of a multicast
 
 While communication statistics are being collected, `sendToSection` records

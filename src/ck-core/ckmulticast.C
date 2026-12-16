@@ -974,11 +974,17 @@ void CkMulticastMgr::sendToSection(CkDelegateData *pd,int ep,void *m, CkSectionI
   }
 #endif
 
+  // Checked on every PE: off the root's PE the message would carry the empty
+  // cookie to the root. CkSectionID::pup empties it in a restart from disk.
+  if (NULL == s.get_val())
+    CmiAbort("CkMulticast: multicast through a section proxy that has no section record. "
+             "After a restart from disk a section delegated to CkMulticast must be "
+             "delegated again (ckSectionDelegate) before it is used; otherwise, was the "
+             "section registered with CkMulticastMgr (ckSectionDelegate or setSection)?");
+
   // If this section is rooted at this PE
   if (s.get_pe() == CkMyPe()) {
     entry = (mCastEntry *)s.get_val();   
-    if (NULL == entry)
-      CmiAbort("Unknown array section, Did you forget to register the array section to CkMulticastMgr using setSection()?");
 
     // update entry pointer in case there is a newer one.
     if (entry->newc) {
