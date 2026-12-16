@@ -19,7 +19,10 @@ bcast_nonzero_root.o: bcast_nonzero_root.C cifiles
 
 # With six processes the node spanning tree (at most four children per node)
 # has an intermediate node, which forwards the zerocopy broadcast to its
-# children. Not run where RUN_PROCS is empty (the Windows job sets RUN_PROCS=).
+# children; with two PEs in each process, the intermediate node also forwards
+# it to its peer PE once its children have acknowledged
+# (CkRdmaEMBcastAckHandler). Not run where RUN_PROCS is empty (the Windows job
+# sets RUN_PROCS=).
 ifeq ($(CMK_GDIR),reconverse)
 RUN_PROCS = TESTRUN_PROCS=6
 endif
@@ -31,6 +34,7 @@ test: all
 	$(call run, +p6 ./bcast_nonzero_root)
 ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, +p6 ./bcast_nonzero_root)
+	$(RUN_PROCS) $(call run, +p12 ./bcast_nonzero_root)
 endif
 ifeq ($(CMK_USE_CMA),1)
 	$(call run, +p2 ./bcast_nonzero_root +noCMAForZC)

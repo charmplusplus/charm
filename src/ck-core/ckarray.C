@@ -353,8 +353,8 @@ void ArrayElement::ckListenersArrived(void)
 void ArrayElement::ckMissedBroadcasts(void)
 {
   // An element migrated here before this PE created the array is replayed
-  // from the CkArray constructor (addManager), before the listeners exist.
-  if (CkArrayBroadcaster* b = thisArray->getBroadcaster()) b->ckElementArriving(this);
+  // from the CkArray constructor (addManager), after the listeners exist.
+  thisArray->getBroadcaster()->ckElementArriving(this);
 }
 
 void ArrayElement::ckJustRestored(void)
@@ -973,10 +973,6 @@ CkArray::CkArray(CkArrayOptions&& opts, CkMarshalledMessage&& initMsg)
       numPesInited(0)
 {
   CkAssert(wideCollection == locMgr->isWideCollection());
-  // Register with our location manager
-  locMgr->addManager(thisgroup, this);
-  locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
-  locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
 
   setupSpringCleaning();
 
@@ -1000,6 +996,17 @@ CkArray::CkArray(CkArrayOptions&& opts, CkMarshalledMessage&& initMsg)
   for (lNo = 0; lNo < nL; lNo++) addListener(opts.getListener(lNo));
 
   for (int l = 0; l < listeners.size(); l++) listeners[l]->ckBeginInserting();
+
+  // Register with our location manager. This delivers the elements that
+  // migrated here before this branch existed (CkLocMgr::addManager): the
+  // reducer counts each one, the broadcaster catches it up, and its
+  // ckJustMigrated may contribute, so the listeners above must exist first.
+  // It also comes after ckBeginInserting: such a contribution must see the
+  // reducer creating, or populateInitial below stamps this PE's initial
+  // elements for the next reduction.
+  locMgr->addManager(thisgroup, this);
+  locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
+  locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
 
   /// Set up initial elements (if any)
   CkGroupID mapID = opts.getMap();
@@ -1059,13 +1066,15 @@ void CkArray::pup(PUP::er& p)
     thisProxy = thisgroup;
     locMgr = CProxy_CkLocMgr::ckLocalBranch(locMgrID);
     ck::objid::noteRestoredCollection(collectionNumber, wideCollection);
-    locMgr->addManager(thisgroup, this);
-    locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
-    locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
     /// Restore our default listeners:
     broadcaster = (CkArrayBroadcaster*)(CkArrayListener*)(listeners[0]);
     broadcaster->setOwner(this);
     reducer = (CkArrayReducer*)(CkArrayListener*)(listeners[1]);
+    // After the listeners, as in the constructor: addManager delivers any
+    // element that migrated here before this branch existed.
+    locMgr->addManager(thisgroup, this);
+    locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
+    locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
     setupSpringCleaning();
   }
 }

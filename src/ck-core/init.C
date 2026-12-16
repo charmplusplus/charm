@@ -247,6 +247,8 @@ extern int _libExitHandlerIdx;
 extern void _libStopSchedulerHandler(void *msg);
 extern void _interopCheckStart();
 extern int _libStopSchedulerHandlerIdx;
+extern void _libExitReadyHandler(void *msg);
+extern int _libExitReadyHandlerIdx;
 CpvCExtern(int,interopExitFlag);
 void StopInteropScheduler();
 
@@ -1601,6 +1603,7 @@ void _initCharm(int unused_argc, char **argv)
 	//added for interoperabilitY
 	CmiAssignOnce(&_libExitHandlerIdx, CkRegisterHandler(_libExitHandler));
 	CmiAssignOnce(&_libStopSchedulerHandlerIdx, CkRegisterHandler(_libStopSchedulerHandler));
+	CmiAssignOnce(&_libExitReadyHandlerIdx, CkRegisterHandler(_libExitReadyHandler));
 	CmiAssignOnce(&_bocHandlerIdx, CkRegisterHandlerEx(_initHandler, CkpvAccess(_coreState)));
 
 	_infoIdx = CldRegisterInfoFn((CldInfoFn)_infoFn);

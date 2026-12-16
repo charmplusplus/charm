@@ -85,8 +85,6 @@ extern int  CkGetArgc(void);
  *
  *****************************************************************************/
 
-#define CK_PE_ALL        CLD_BROADCAST_ALL
-#define CK_PE_ALL_BUT_ME CLD_BROADCAST
 #define CK_PE_ANY        CLD_ANYWHERE
 
 /******************************************************************************
