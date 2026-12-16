@@ -132,8 +132,8 @@ void GreedyCentralLB::work(LDStats* stats)
         int pe = stats->from_proc[obj];
         pe = map[pe];
         if (pe==-1) {
-          // An evacuate-only step (evacuateOnlyStep): it stays there, out of every load.
-          if (evacuateOnlyStep()) continue;
+          // A rescale request's step (rescaleEvacuateStep): it stays there, out of every load.
+          if (rescaleEvacuateStep()) continue;
           CmiAbort("GreedyCentralLB: nonmigratable object on an unavail processor!\n");
         }
         procs[pe].setOverhead(procs[pe].getOverhead() +

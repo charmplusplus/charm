@@ -1676,7 +1676,8 @@ bool rescaleStepCause(const int* v, char* buf, size_t n, const char** remedy)
       "%s%d elements that joined with AtSync(0) or AtSyncStart(0) were still migrating",
       kRemedyAsync);
   add(v[LBManager::kRescaleBuffered],
-      "%s%d moves off an unavailable PE waited for ReadyMigrate(true)", kRemedyReady);
+      "%s%d moves off an unavailable PE had not left (ReadyMigrate(false), or a released "
+      "migration hold's resume)", kRemedyReady);
   return *remedy != nullptr;
 }
 
