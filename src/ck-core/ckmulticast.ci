@@ -17,7 +17,7 @@ module CkMulticast {
     entry void recvCookie(CkSectionInfo sid, CkSectionInfo child);
     entry void teardown(CkSectionInfo sid);
     entry void freeup(CkSectionInfo sid, int expected);
-    entry void recvSectionClient(std::vector<CkSectionInfo> secs, bool hasCb, CkCallback cb);
+    entry [expedited] void recvSectionClient(std::vector<CkSectionInfo> secs, bool hasCb, CkCallback cb, int srcPe, unsigned int seq);
     // multicast
     entry [expedited, notrace] void recvMsg(multicastGrpMsg *m);
     entry [expedited, notrace] void recvFromRemote(multicastGrpMsg *m);

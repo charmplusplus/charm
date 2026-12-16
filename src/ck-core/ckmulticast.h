@@ -2,6 +2,10 @@
 #define _MULTICAST
 
 #include "pup.h"
+#include <functional>
+#include <map>
+#include <unordered_map>
+#include <utility>
 class mCastEntry;
 struct mCastRoot;
 
@@ -36,7 +40,14 @@ class CkMulticastMgr: public CkDelegateMgr
         int dfactor;           // default spanning tree branch factor for this CkMulticastMgr, can be negative
         unsigned int split_size;
         unsigned int split_threshold;
-        
+        /// Order of what a PE forwards to a section's home PE: the next
+        /// number this PE gives a home PE, the next one this PE, as a home,
+        /// handles from a sender, and what arrived ahead of its turn. Not
+        /// pupped: a restart keeps no section.
+        std::unordered_map<int, unsigned int> seqTo, seqFrom;
+        std::map<std::pair<int, unsigned int>, std::function<void()> > early;
+        void inOrder(int srcPe, unsigned int seq, std::function<void()> op);
+
     public:
         // ------------------------- Cons/Des-tructors ------------------------
         CkMulticastMgr(CkMigrateMessage *m)  {}
@@ -117,7 +128,8 @@ class CkMulticastMgr: public CkDelegateMgr
         /// Does nothing; kept for source compatibility
         void resetSection(CProxySection_ArrayBase &proxy);
         /// entry setReductionClient called off the section's home PE
-        void recvSectionClient(const std::vector<CkSectionInfo> &secs, bool hasCb, const CkCallback &cb);
+        void recvSectionClient(const std::vector<CkSectionInfo> &secs, bool hasCb, const CkCallback &cb,
+                               int srcPe, unsigned int seq);
         /// Implement the CkDelegateMgr interface to accept the delegation of a section proxy
         virtual void initDelegateMgr(CProxy *proxy, int opts=0);
         /// To implement the CkDelegateMgr interface for section mcasts

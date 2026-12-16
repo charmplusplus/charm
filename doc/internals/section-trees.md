@@ -42,7 +42,8 @@ cookie given to `rebuild`, aborts with a message.
 
 - **Multicast.** `sendToSection` on the home PE calls `sendFromHome`; on any
   other PE it sends the whole message to the home PE (`recvFromRemote`),
-  which calls `sendFromHome`. That one function applies the rebuild rule
+  which calls `sendFromHome` when the message's turn comes (see "Order of
+  what a PE forwards" below). That one function applies the rebuild rule
   below, and `sendFromRoot` counts the multicast in the root's `injected`
   and hands it to the root, which copies it to each child (`recvMsg`, or
   `recvPacket` for a message above `split_threshold`) and delivers it to
@@ -54,10 +55,10 @@ cookie given to `rebuild`, aborts with a message.
   result through a copy of the stored callback, because a client that runs
   inline may set the next client. On another PE the callback is sent to the
   home PE (`recvSectionClient`), all sub-sections of a cross-array section
-  in one message; it takes effect when the message arrives. For a
-  cross-array section the home PE then starts a new final reducer, so a
-  client set while the sub-sections' results of one reduction are arriving
-  loses that reduction. Off the home PE a `call1Fn` callback
+  in one message; it takes effect when the home PE handles the message, in
+  the sender's order. For a cross-array section the home PE then starts a
+  new final reducer, so a client set while the sub-sections' results of one
+  reduction are arriving loses that reduction. Off the home PE a `call1Fn` callback
   (`CkCallback(Ck1CallbackFn)`), whose function would run on the home PE,
   and the `redClientFn` form abort; a `callCFn` callback is sent like any
   other and runs on the PE that made it. A proxy with no section sets
@@ -66,6 +67,53 @@ cookie given to `rebuild`, aborts with a message.
   multicast rebuild the tree (it sets `needRebuild`); it does nothing while
   the tree is being built, or for a group section.
   `setSection(CkSectionInfo&)` aborts: a registered section has its tree.
+
+### Order of what a PE forwards
+
+Reconverse does not order two messages from one PE to another, and
+`recvFromRemote` and `recvSectionClient` are different entry methods. Each
+`CkMulticastMgr` branch therefore numbers what it forwards to each home PE
+(`seqTo[home]`), multicasts and reduction clients of all sections homed
+there in one sequence. A forwarded multicast carries the sending PE and the
+number in its cookie while in transit (`pe` and `redNo`; `val` is the
+record); `recvSectionClient` takes them as parameters. The home PE handles
+a forwarded operation only when its number is the next one from that sender
+(`seqFrom[src]`, `inOrder`); one that arrives early waits in `early` as a
+closure. CkDyn orders its section operations the same way (`ckdyn.md`,
+"Order of section operations"). The counters are not checkpointed; a
+section does not survive a restart, since its cookies hold addresses.
+
+Guaranteed:
+
+- Multicasts sent on one PE to sections with one home PE enter their trees
+  (`sendFromHome`) in the order sent.
+- A reduction client set on a PE is in place before a multicast sent later
+  on the same PE enters the tree, so the reduction the members contribute
+  in answer to that multicast goes to that client, or to one set after it.
+
+Not guaranteed:
+
+- Any order between operations issued on different PEs, the home PE
+  included: an operation on the home PE takes effect inside the call, ahead
+  of forwarded ones still on their way. A chare that migrates between two
+  sends issues them on different PEs.
+- The order in which a member receives two multicasts. Below `sendFromHome`
+  each multicast is its own message to each child (`recvMsg`), one of
+  `split_threshold` bytes or more goes through `recvPacket` messages even on
+  the root's PE, and one sent while `needRebuild` is 1 goes to each member
+  directly.
+- A client and a contribution already on its way. Contributions travel
+  through the tree, not through the numbered path, so a client set while a
+  reduction is in progress may or may not receive that reduction.
+
+Test: `tests/charm++/section_offhome` sets a new client and then multicasts,
+from a PE other than the home PE, for an array section, a cross-array
+section and a group section whose first client is set that way, and checks
+which client receives each result. Without the numbering it failed in 56 of
+60 runs at `+pe 4` (plain, with `-backlog 300`, and with
+`+randomized_msgq`): a result at the previous client, "Did you forget to
+register a reduction client?", or a cross-array reduction that never
+completed.
 
 Rescaling (`rescale.md`) carries out only the no-op rescale, in which every
 PE stays, so a home PE is never removed. A rescale that removes PEs will

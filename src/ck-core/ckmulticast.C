@@ -982,8 +982,10 @@ void CkMulticastMgr::sendToSection(CkDelegateData *pd,int ep,void *m, CkSectionI
 
   mCastRoot *rec = homeRecord(s, "multicast");
   if (rec == NULL) {
-    // The section's home is another PE: the whole message goes there.
-    msg->_cookie = s;
+    // The section's home is another PE: the whole message goes there. In
+    // transit its cookie holds the record, this PE and this PE's sequence
+    // number for the home PE.
+    msg->_cookie = CkSectionInfo(CkMyPe(), s.get_val(), (int)seqTo[s.get_pe()]++, s.get_aid());
     CProxy_CkMulticastMgr(thisgroup)[s.get_pe()].recvFromRemote(msg);
     return;
   }
@@ -993,7 +995,32 @@ void CkMulticastMgr::sendToSection(CkDelegateData *pd,int ep,void *m, CkSectionI
 /// A multicast sent through a section proxy on a PE other than the section's home
 void CkMulticastMgr::recvFromRemote(multicastGrpMsg *msg)
 {
-  sendFromHome(homeRecord(msg->_cookie, "multicast"), msg);
+  inOrder(msg->_cookie.get_pe(), (unsigned int)msg->_cookie.get_redNo(), [this, msg] {
+    mCastRoot *rec = (mCastRoot *)msg->_cookie.get_val();
+    checkRoot(rec, "multicast");
+    sendFromHome(rec, msg);
+  });
+}
+
+/// On a home PE: run op when seq is the next number from srcPe; one that
+/// arrives early waits. What one PE forwards here (multicasts and reduction
+/// clients, of any section) is handled in the order that PE issued it; there
+/// is no order between PEs (doc/internals/section-trees.md, "Order").
+void CkMulticastMgr::inOrder(int srcPe, unsigned int seq, std::function<void()> op)
+{
+  if (seq != seqFrom[srcPe]) {
+    early.emplace(std::make_pair(srcPe, seq), std::move(op));
+    return;
+  }
+  for (;;) {
+    // Advanced before op runs: op may run user code (an inline delivery).
+    unsigned int next = ++seqFrom[srcPe];
+    op();
+    auto it = early.find(std::make_pair(srcPe, next));
+    if (it == early.end() || seqFrom[srcPe] != next) return;
+    op = std::move(it->second);
+    early.erase(it);
+  }
 }
 
 /// Every multicast to the section of rec, on its home PE: rebuild the tree
@@ -1257,13 +1284,15 @@ void CkMulticastMgr::setSectionClient(const std::vector<CkSectionInfo> &secs, co
             "PE %d with a CkCallback(Ck1CallbackFn), whose function would run on PE %d; "
             "use CkCallback(fn, param), which runs on the PE that made it, or an "
             "entry-method CkCallback", CkMyPe(), home, home);
-  CProxy_CkMulticastMgr(thisgroup)[home].recvSectionClient(secs, cb != NULL, cb ? *cb : CkCallback());
+  CProxy_CkMulticastMgr(thisgroup)[home].recvSectionClient(secs, cb != NULL, cb ? *cb : CkCallback(),
+                                                           CkMyPe(), seqTo[home]++);
 }
 
-/// entry: setReductionClient called off the home PE of secs
-void CkMulticastMgr::recvSectionClient(const std::vector<CkSectionInfo> &secs, bool hasCb, const CkCallback &cb)
+/// entry: setReductionClient called off the home PE of secs, in srcPe's order
+void CkMulticastMgr::recvSectionClient(const std::vector<CkSectionInfo> &secs, bool hasCb, const CkCallback &cb,
+                                       int srcPe, unsigned int seq)
 {
-  homeSectionClient(secs, hasCb ? &cb : NULL);
+  inOrder(srcPe, seq, [this, secs, hasCb, cb] { homeSectionClient(secs, hasCb ? &cb : NULL); });
 }
 
 void CkMulticastMgr::homeSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb)
