@@ -8422,6 +8422,12 @@ Writing the pup method:
       }
     }
 
+A restart from a checkpoint on disk does not restore the multicast trees.
+After such a restart, delegate each section to CkMulticast again
+(``ckSectionDelegate``) and set its reduction client again before using its
+proxy, and have the members start from a new ``CkSectionInfo`` cookie; a
+multicast through a restored proxy that was not delegated again aborts.
+
 .. _inheritance:
 
 Chare and Message Inheritance
