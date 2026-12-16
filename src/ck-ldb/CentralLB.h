@@ -246,12 +246,14 @@ protected:
                       LBMigrateMsg* msg, LBSimulation* simResults);
   void removeNonMigratable(LDStats* statsDataList, int count);
   void loadbalance_with_thread() { use_thread = true; }
-  // The step places with +LBEvacuateOnly's rule: under that option, or when
-  // the step carries a rescale request under +rescale_test_evacuate.
-  bool evacuateOnlyStep() const
+  // The step carries a rescale request under +rescale_test_evacuate.
+  bool rescaleEvacuateStep() const
   {
-    return _lb_args.evacuateOnly() || (_lb_args.rescaleTestEvacuate() && statsRescaleSeq != 0);
+    return _lb_args.rescaleTestEvacuate() && statsRescaleSeq != 0;
   }
+  // The step places with +LBEvacuateOnly's rule: under that option, or at a
+  // rescaleEvacuateStep.
+  bool evacuateOnlyStep() const { return _lb_args.evacuateOnly() || rescaleEvacuateStep(); }
 
   bool concurrent;
   // The balancer's work() reads nothing but its stats and process-wide state

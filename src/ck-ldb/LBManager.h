@@ -445,7 +445,7 @@ class LBManager : public CBase_LBManager
     kRescaleSections,    // open section contributions: postponed
     kRescaleHolds,       // held migration records: postponed
     kRescaleArrivals,    // moves of elements that joined with AtSync(0) not arrived: postponed
-    kRescaleBuffered,    // moves off an unavailable PE buffered by ReadyMigrate(false): postponed
+    kRescaleBuffered,    // ordered moves off an unavailable PE not yet left: postponed
     kRescaleValues
   };
   // A PE's share of the step's values; CentralLB's reducer sums the values

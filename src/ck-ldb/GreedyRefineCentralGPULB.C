@@ -331,8 +331,8 @@ double GreedyRefineCentralGPULB::fillData(LDStats *stats,
       unmigratableObjs++;
       GreedyRefineCentralGPULB::GProc &p = procs[pe];
       if (!p.available) {
-        // An evacuate-only step (evacuateOnlyStep): it stays there, out of every load.
-        if (evacuateOnlyStep()) continue;
+        // A rescale request's step (rescaleEvacuateStep): it stays there, out of every load.
+        if (rescaleEvacuateStep()) continue;
         CkAbort("GreedyRefineCentralGPULB: nonmigratable object on unavailable processor\n");
       }
 #if CMK_GPU
