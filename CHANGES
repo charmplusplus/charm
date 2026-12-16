@@ -538,8 +538,8 @@ Arrays, reductions, multicast and load balancing:
   rebuild for the next multicast, and setSection(CkSectionInfo&),
   which built a registered section's tree a second time, aborts.
   Cross-array section reductions keep
-  the reducer type, user flag and callback (#4199). New test
-  section_migrate.
+  the reducer type, user flag and callback (#4199). New tests
+  section_migrate and section_offhome.
 
 - A delegated proxy unpacked before its delegate manager's branch
   exists (a readonly proxy in every process but the one that set it;

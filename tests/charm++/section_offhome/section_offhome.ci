@@ -1,0 +1,32 @@
+mainmodule section_offhome {
+  readonly CProxy_Main mainProxy;
+  readonly CkGroupID mcastGid;
+  readonly int rounds;
+  readonly int backlog;
+
+  message WorkMsg;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void result(CkReductionMsg *m);
+    entry void fromContribution(CkReductionMsg *m);
+    entry void noop();
+    entry void quiescent();
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void work(WorkMsg *m);
+  };
+
+  group Grp {
+    entry Grp();
+    entry void work(WorkMsg *m);
+  };
+
+  array [1D] User {
+    entry User();
+    entry void take(CProxySection_Elem single, CProxySection_Elem cross, CProxySection_Grp grp);
+    entry void round(int r);
+  };
+};

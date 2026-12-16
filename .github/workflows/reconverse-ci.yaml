@@ -104,6 +104,8 @@ env:
   # members and the section root migrate (migrateMe and AtSync).
   # xarray_section_reduction: reductions over a section that spans two arrays
   # keep their reducer type, user flag and callback.
+  # section_offhome: array, cross-array and group sections used from a PE
+  # other than their home PE; each result must reach the client set last.
   # ckpt_restart: disk checkpoint and restart on other PE and process counts
   # (2 -> 1 and 1 -> 2 processes in the plain pass), with ids of an unbounded
   # array, groups, a plain chare and the mainchare checked after the restart.
@@ -170,6 +172,7 @@ env:
     tests/charm++/bcast_epoch_wrap
     tests/charm++/section_migrate
     tests/charm++/mcast_remote
+    tests/charm++/section_offhome
     tests/charm++/load_balancing/migrate_then_atsync
     tests/charm++/load_balancing/lbsweep
     tests/charm++/load_balancing/meta_lb_test

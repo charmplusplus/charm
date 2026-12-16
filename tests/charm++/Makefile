@@ -77,6 +77,7 @@ DIRS = \
   bcast_epoch_wrap \
   section_migrate \
   mcast_remote \
+  section_offhome \
   xarray_section_reduction \
   bcast_zcpup \
   arraymap_insert_abort \

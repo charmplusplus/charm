@@ -19,6 +19,7 @@ STALE_MSG = must be delegated again
 test: mcast_remote
 	$(call run, ./mcast_remote +p2 +balancer RotateLB +LBCommOn)
 	$(call run, ./mcast_remote +p4 +balancer RotateLB +LBCommOn)
+	$(call run, ./mcast_remote +p4 +balancer RotateLB +LBCommOn +randomized_msgq +randomized_seed 1)
 	$(call run, ./mcast_remote +p2 -readonly)
 	$(call run, ./mcast_remote +p4 -readonly)
 	-rm -rf mcast_remote.log
