@@ -15,6 +15,7 @@ NOCOPY_MSG = A section multicast to the entry method $(1)::recvNocopy, which has
 MULTI_MSG = A group send to a list of PEs or a CmiGroup to the entry method Grp::recvNocopy, which has nocopy parameters
 # $(1): the entry method, $(2): group or nodegroup, $(3): the index
 ELEM_MSG = A send to the entry method $(1) through a $(2) element proxy (or callback) with index $(3)
+NOREG_MSG = The source of parameter d of the entry method Arr::$(1) was made with CK_BUFFER_NOREG, which cannot be used for zerocopy; use CK_BUFFER_REG, CK_BUFFER_UNREG or CK_BUFFER_PREREG
 
 # $(1): a mode that must exit nonzero and print $(2). The sender aborts before
 # any message is sent, so one process is enough.
@@ -52,6 +53,9 @@ test: all
 	$(call expect_abort,group_elem_others_post,$(call ELEM_MSG,Grp::recv,group,-2))
 	$(call expect_abort,group_elem_all_plain,$(call ELEM_MSG,Grp::plain,group,-3))
 	$(call expect_abort,nodegroup_elem_all_plain,$(call ELEM_MSG,NodeGrp::plain,nodegroup,-3))
+	$(call expect_abort,noreg_post,$(call NOREG_MSG,recv))
+	$(call expect_abort,noreg_nocopy,$(call NOREG_MSG,recvNocopy))
+	$(call expect_abort,noreg_bcast,$(call NOREG_MSG,recvNocopy))
 
 testp: all
 	$(call run, +p$(P) ./zc_bcast_abort pass )

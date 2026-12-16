@@ -24,13 +24,17 @@
 //                  marshalled parameter, through index CLD_BROADCAST_ALL.
 // The element modes abort in CkSendMsgBranch or CkSendMsgNodeBranch: an
 // element proxy needs a PE (node) number.
+//   noreg_post, noreg_nocopy, noreg_bcast  a source made with CK_BUFFER_NOREG
+//                  in a send to one array element's nocopypost or nocopy entry
+//                  method, or in an array broadcast to the nocopy entry method.
 // The pass mode checks that the same entry methods still work through element
 // proxies (a send to each element, group branch and nodegroup branch) and that
 // an array broadcast to the nocopy entry method still works.
 //
 // Usage: ./zc_bcast_abort <mode> (any number of PEs)
 
-// Covers: ParamList::size, the group PE-list and CmiGroup forms (the generated aborts),
+// Covers: ParamList::size, Parameter::marshallRdmaParameters and the group PE-list and
+//   CmiGroup forms (the generated aborts),
 //   CkSendMsgBranch, CkSendMsgNodeBranch (the negative-index abort),
 //   CkRdmaAsyncPostPreprocess, CkRdmaIssueRgets, CkRdmaPrepareBcastMsg
 // Rules: array, group, nodegroup, group_pes, cmigroup, section_post, group_section_post,
@@ -40,9 +44,10 @@
 //   group_pes_nocopy, cmigroup_nocopy: no nocopy in a group send to a list of PEs or a CmiGroup;
 //   group_elem_all_*, nodegroup_elem_all_*, group_elem_others_post: a group or nodegroup
 //   element proxy needs a PE (node) number, with any parameters;
+//   noreg_*: a nocopy or nocopypost source cannot be CK_BUFFER_NOREG;
 //   pass: element sends to nocopypost entry methods and a nocopy broadcast still work
 // From: PR #4483 (the post API made point to point, post broadcasts removed); the element
-//   modes from its review
+//   modes from its review; noreg_*: Q91
 
 #include <cstring>
 #include <string>
@@ -81,6 +86,7 @@ class Main : public CBase_Main
     CProxy_Grp grp = CProxy_Grp::ckNew();
     CProxy_NodeGrp ng = CProxy_NodeGrp::ckNew();
     CkNcpyBuffer b(src.data(), kSize);
+    CkNcpyBuffer noreg(src.data(), kSize, CK_BUFFER_NOREG);
 
     if (mode == "array") {
       arr.recv(kSize, b);
@@ -136,6 +142,12 @@ class Main : public CBase_Main
       grp[CLD_BROADCAST_ALL].plain(1);
     } else if (mode == "nodegroup_elem_all_plain") {
       ng[CLD_BROADCAST_ALL].plain(1);
+    } else if (mode == "noreg_post") {
+      arr[0].recv(kSize, noreg);
+    } else if (mode == "noreg_nocopy") {
+      arr[0].recvNocopy(kSize, noreg);
+    } else if (mode == "noreg_bcast") {
+      arr.recvNocopy(kSize, noreg);
     } else if (mode == "pass") {
       for (int i = 0; i < nElems; i++) arr[i].recv(kSize, b);
       for (int pe = 0; pe < CkNumPes(); pe++) grp[pe].recv(kSize, b);

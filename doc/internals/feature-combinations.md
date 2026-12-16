@@ -83,10 +83,10 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 
 | | regions | post p2p | post bcast | post node | post device | CkChannel | pers. channels | disk ckpt | mem ckpt | GPU pup | timer LB | ins. static | ins. element | ins. demand |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| **P: AtSync, all stop** | supported M4 | rule-unchecked M5 | rule-unchecked M45 | not cons., unchecked M53 | not cons., unchecked M43 | supported M6 | rule-unchecked M7 | supported M8 | supported M9 | supported M10 | refused M11 | supported M54 | rule-unchecked M13 | |
-| **P: migrateMe** | refused P3 | rule-unchecked M44 | rule-unchecked M45 | not cons., unchecked M53 | not cons., unchecked M43 | | rule-unchecked M7 | | | | | supported M54 | | |
-| **R: MetaLB picks the step** | supported M16 | rule-unchecked M17 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M43 | not cons., unchecked M18 | rule-unchecked M7 | not cons., unchecked M19 | supported M20 | not cons., unchecked M21 | not cons., unchecked M22 | supported M54 | supported M49 | not cons., unchecked M50 |
-| **R: +LBAsync** | refused M24 | not cons., unchecked M25 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M43 | supported M26 | rule-unchecked M7 | supported M27 | not cons., unchecked M28 | supported M29 | not cons., unchecked M22 | supported M54 | | |
+| **P: AtSync, all stop** | supported M4 | rule-unchecked M5 | rule-unchecked M45 | not cons., unchecked M53 | supported M43 | supported M6 | rule-unchecked M7 | supported M8 | supported M9 | supported M10 | refused M11 | supported M54 | rule-unchecked M13 | |
+| **P: migrateMe** | refused P3 | rule-unchecked M44 | rule-unchecked M45 | not cons., unchecked M53 | supported M43 | | rule-unchecked M7 | | | | | supported M54 | | |
+| **R: MetaLB picks the step** | supported M16 | rule-unchecked M17 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M55 | not cons., unchecked M18 | rule-unchecked M7 | not cons., unchecked M19 | supported M20 | not cons., unchecked M21 | not cons., unchecked M22 | supported M54 | supported M49 | not cons., unchecked M50 |
+| **R: +LBAsync** | refused M24 | not cons., unchecked M25 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M55 | supported M26 | rule-unchecked M7 | supported M27 | not cons., unchecked M28 | supported M29 | not cons., unchecked M22 | supported M54 | | |
 | **R: AtSync by 1 element** | refused M40 | rule-unchecked M41 | | | | | | | | | | | | |
 | **R: AtSync, not stopped** | not cons., unchecked M42 | not cons., unchecked M42 | | | | | | | | | | | | |
 
@@ -110,10 +110,11 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | M41 | M5's rule, which such a program can follow only through quiescence detection. | none | no |
 | M52 | None. Issues #4383, #4413, #4398. | none | no |
 | M53 | None. Issue #4414. | none | no |
-| M43 | None: a device post raises no hold. Issue #4459. | none | no |
+| M43 | Migration hold from the start of the transfers (`CkRdmaDeviceIssueRgets`) to the regular entry method (`CkRdmaPostDelivered`, also from CkDyn's `zcArrive` and a generated `[exclusive]` nodegroup wrapper whose lock is taken), the host post's hold; a device message to an element whose migration is pending is not kept back (Q87). Supported for a migration within a process, and for one to another process when no sender has the element's old location; a device message sent after a migration to another process from a third process that has the old location aborts ("Destination process does not match", pre-existing; section 5). Workaround: a build with `-DCMK_GLOBAL_LOCATION_UPDATE=1`, which the manual already requires for migrating GPU applications; migrations must then happen at AtSync (no `migrateMe`, no `+LBAsync`), and AtSync migration across 3+ processes works with it (not run here). [zerocopy-post.md](zerocopy-post.md), Device posts, Known limits. Issue #4459. Substitute run: Delta A40 (jobs 25269176, 25269652), 1 process, 2 processes on 1 node, 2 nodes; 3 processes abort in round 4 (expected). | cuda/d2dtest `-m +balancer RotateLB`; ckdyn `device/migrate`, `device/future`, `migration_counts`; zerocopy/zc_post_exclusive | no (GPU) |
+| M55 | Expected from M43's hold, which does not depend on what started the migration. The element keeps running while its migration waits, so a stream of device messages delays the migration until its senders stop. | none | no |
 | M6 | Migration hold (`ckdevicechannel.C`; [ckchannel.md](ckchannel.md)). | cuda/migmanifest `-chan 1` | no (GPU) |
 | M18 | Expected from M6's hold, which does not depend on what started the step. | none | no |
-| M26 | M6's hold; `nocopydevice` sends in flight are not held ([async-lb.md](async-lb.md)). | cuda/migmanifest `-dropmove -chan 1` | no (GPU) |
+| M26 | M6's hold; `nocopydevice` sends in flight from the element are not held, transfers into it are (M43, M55; [async-lb.md](async-lb.md)). | cuda/migmanifest `-dropmove -chan 1` | no (GPU) |
 | M7 | Rule, not yet in the manual: create a handle to the PE of an object that does not migrate, or destroy and re-create it after the move. A message for an element that moved away is forwarded. | none with a load-balancing step | no |
 | M8 | The checkpoint write waits for the step (`ckcheckpoint.C`). | ckpt_restart, restart_manual_lb, jacobi3d-coro | yes |
 | M19 | Expected: elements stopped by MetaLB are counted ([async-lb.md](async-lb.md)). | none | no |
@@ -164,4 +165,5 @@ Left out on purpose: balancing through an application's own object manager (NAMD
 | MetaLB insertion contract ("PR 2") | none yet | M50 to refused: demand creation, and an insert not made by an element |
 | Broadcast post to elements that migrate in | charm#4402 (paused) | M52; with Kale's restriction R1 (no migration while a post or get is pending), M45 and M52 to rule-checked |
 | Device regions | reconverse#378 merged; charm side not opened | P1 |
+| Device post to an element that migrated to another process, sent from a process with its old location (workaround today: a `-DCMK_GLOBAL_LOCATION_UPDATE=1` build, AtSync migrations only) | none yet (follow-up of #4459) | M43: every cross-process migration; d2dtest `-m` round 4 at 3 processes from expected abort to pass |
 | Regions in message mode (elastic runs) | none yet | M24, P3, M40 to supported in a second column "regions, message mode" |

@@ -8,11 +8,19 @@ mainmodule d2dtest {
   readonly int nIters;
   readonly int nElems;
   readonly int verbose;
+  readonly int postMode;
+  readonly int holdMode;
+  readonly CProxy_Hold holdProxy;
+  readonly CProxy_HoldPe holdPeProxy;
 
   mainchare Main {
     entry Main(CkArgMsg* m);
     entry [threaded] void run();
     entry void tally(CkReductionMsg* m);
+    entry [reductiontarget] void sizeDone();
+    // -m: the migration hold of a device post (check 9)
+    entry void holdCalled();
+    entry void holdDone(int mode);
   };
 
   // Two device buffers per message, so the multi-op path (numops > 1) is
@@ -31,11 +39,36 @@ mainmodule d2dtest {
     entry RingGroup();
     entry void send(int iter);
     entry void recv(int srcPe, int iter, int size, nocopydevice double a[size]);
+    // -p equal, larger, smaller: the posted buffer (check 8)
+    entry void sendSized();
+    entry void recvSized(int srcPe, int size, nocopydevice double a[size]);
     // Compiled, not called: the generated code of a [threaded] entry with a
     // device parameter, whose post entry method runs without a thread.
     entry [threaded] void recvThr(int srcPe, int iter, int size, nocopydevice double a[size]);
     entry void reuse();
     entry void collect();
+  };
+
+  // Check 9 (-m): elements that receive one device buffer per round and,
+  // in some rounds, call migrateMe from a message sent by the post entry
+  // method, before the regular entry method.
+  array [1D] Hold {
+    entry Hold();
+    entry void request(int round, int migrate, int resend);
+    entry void again();
+    entry void recv(int round, int part, int mode, int size, nocopydevice double a[size]);
+    entry void go();
+    entry void probe(CkCallback cb);
+  };
+
+  // Check 9's senders (they do not migrate) and the per-PE test hooks.
+  group HoldPe {
+    entry HoldPe();
+    entry void park(int on, CkCallback cb);
+    entry void send(int elem, int round, int part);
+    entry void migrationCounts(CkCallback cb);
+    entry void freeBuffers(CkCallback cb);
+    entry void counts(CkCallback cb);
   };
 
   nodegroup RingNodeGroup {

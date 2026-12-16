@@ -2,6 +2,9 @@
 // plain entry method (the twin), on an array with kElemsPerPe elements per PE.
 //
 // Usage: ./sdag_post [leakRounds] (any number of PEs; default 200)
+//        ./sdag_post -writelen: one INLINE round to the when whose post entry
+//        method also sets the length to kSize + 1; must abort (the Makefile
+//        checks the message)
 //
 // Each round sends once to every element, all to the when or all to the twin,
 // and posts the buffers in one of three modes:
@@ -54,7 +57,7 @@
 //   CkPostBufferInternal, CkMatchBuffer, CkPerformRget, _invokeEntryNoTrace
 // Rules: inline, early, late: each receiver of a when or its twin gets its own buffer (#4461); leak
 //   phases: a when delivery releases its closure and message reference (#4462), and the message is
-//   freed
+//   freed; -writelen: a post entry method of a when that writes its length parameter aborts
 // From: PR #4469 (as bcast_sdag_post), PR #4483 (point to point); issues #4461, #4462
 
 #include <algorithm>
@@ -67,6 +70,7 @@
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int numRounds;
 /*readonly*/ int leakRounds;
+/*readonly*/ bool writeLen;
 
 static const int kElemsPerPe = 4;
 static const int kSize = 256;
@@ -100,7 +104,8 @@ class Main : public CBase_Main {
 
 public:
   Main(CkArgMsg *m) {
-    leakRounds = m->argc > 1 ? atoi(m->argv[1]) : 200;
+    writeLen = m->argc > 1 && !strcmp(m->argv[1], "-writelen");
+    leakRounds = writeLen ? 0 : m->argc > 1 ? atoi(m->argv[1]) : 200;
     // The measured window, leakRounds - kWarmRounds, is a whole number of
     // cleaning periods.
     if (leakRounds > 0) {
@@ -109,7 +114,7 @@ public:
     }
     // reserved here so that recording a mark does not allocate
     for (int p = 0; p < 4; p++) mark[p].reserve((leakRounds - kWarmRounds) / kCleaningPeriod + 1);
-    numRounds = kCheckRounds + 4 * leakRounds;
+    numRounds = writeLen ? 1 : kCheckRounds + 4 * leakRounds;
     delete m;
     mainProxy = thisProxy;
     src.resize(kSize);
@@ -231,11 +236,12 @@ public:
     post(round, data, n, ncpyPost);
   }
 
-  void post(int round, int *&data, int n, CkNcpyBufferPost *ncpyPost) {
+  void post(int round, int *&data, int &n, CkNcpyBufferPost *ncpyPost) {
     if (n != kSize) CkAbort("sdag_post: post entry method got n=%d", n);
     switch (modeOf(round)) {
       case INLINE:
         data = buf.data();
+        if (writeLen) n = kSize + 1;  // not allowed: aborts
         break;
       case EARLY:
         CkMatchBuffer(ncpyPost, 0, tag(round));

@@ -68,6 +68,11 @@ test: all
 	@$(MAKE) --no-print-directory testmainabort
 	@$(MAKE) --no-print-directory testbarrier
 
+# mpi_interop alone; with 2 or more PEs per process (PES=4 NP=2) its last
+# phase ends on PEs that forward broadcasts to their peers (#4378).
+testlib: mpi_interop
+	$(TIMEOUT) $(LAUNCH) ./mpi_interop $(NP) +pe $(PES) $(TESTOPTS)
+
 # A CkAbort on the last PE must end the whole job through MPI_Abort, the
 # abort hook CharmLibInit registers (reconverse #321): the run must fail, show
 # the abort, and show the hook's line saying it calls MPI_Abort (the MPI

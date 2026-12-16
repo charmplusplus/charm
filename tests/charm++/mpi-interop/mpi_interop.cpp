@@ -81,6 +81,9 @@ int main(int argc, char **argv) {
     check(sum == want, rank, "MPI allreduce", sum, want);
 
     PhaseRun(iter);
+    // The last phase goes straight to CharmLibExit, with no MPI call between,
+    // so the exit can start while another process is still ending the phase.
+    if (iter == 3) CharmLibExit();
 
     long charmSum = PhaseResult();
     MPI_Bcast(&charmSum, 1, MPI_LONG, 0, MPI_COMM_WORLD);
@@ -91,8 +94,6 @@ int main(int argc, char **argv) {
       printf("iteration %d: MPI sum %ld and Charm++ sum %ld correct\n", iter,
              sum, charmSum);
   }
-
-  CharmLibExit();
 
   long one = 1, total = 0;
   MPI_Allreduce(&one, &total, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);

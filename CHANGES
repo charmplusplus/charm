@@ -343,6 +343,57 @@ Programming model and language bindings:
   Copy Entry Method Post API"; test:
   tests/charm++/zerocopy/zc_bcast_abort.
 
+- Zero-copy post size rules (#3989, #4499). Incompatible: a post
+  whose size is smaller than the source buffer's now aborts; it used
+  to transfer only the posted number of bytes. A late post
+  (CkPostBuffer, CkPostNodeBuffer) may post a larger buffer, which
+  receives the source's bytes and leaves the rest untouched. In the
+  inline and device (nocopydevice) forms the post entry method sets
+  only the pointer: one that writes the length parameter aborts. A
+  source of 2 GiB or more aborts. Manual: "Zero Copy Entry Method
+  Post API"; internals in doc/internals/zerocopy-post.md; test:
+  tests/charm++/zerocopy/zc_post_rules.
+
+- Zero-copy post API, device posts and registration modes (#4459).
+  A device post (nocopydevice) transfer now holds the receiving
+  element's migration, from the start of its transfers to its regular
+  entry method, as a host post transfer does; it used to take no hold,
+  so an element could be packed while the copy into its device buffer
+  was in flight. CkDyn device slots hold the receiving object's
+  migration the same way. A device post message to an element whose
+  migration is pending is not kept back: its post entry method runs on
+  the element's present PE and its transfer holds the migration too.
+  Deleting an object while a device post transfer to it is in flight
+  now aborts, as for a host post. A post or device message whose
+  regular delivery reaches an [exclusive] nodegroup entry method while
+  another PE holds the node lock no longer leaves a migration counted
+  as started (which made a later disk checkpoint wait forever); the
+  same holds for a CkDyn future value with a device slot.
+  Known limit: a device message sent after a migration to another
+  process, from a third process that still has the element's old
+  location, aborts ("Destination process does not match"); build with
+  -DCMK_GLOBAL_LOCATION_UPDATE=1 and migrate only at AtSync.
+  Incompatible: the regMode and deregMode fields of CkNcpyBufferPost
+  are ignored; the runtime system registers a posted buffer only for
+  an RDMA get and releases that registration when the message has
+  arrived. Code that sets the fields still compiles. A match that
+  waits while its element migrates no longer packs the two fields, so
+  a disk checkpoint holding such a match, written before this change,
+  does not restart after it. Incompatible: a send of a nocopy or
+  nocopypost parameter whose source CkNcpyBuffer was made with
+  CK_BUFFER_NOREG aborts at the sender, naming the entry method; such
+  a source used to crash in the receiver's release of a registration
+  that was never made. The manual's Post API section now documents
+  the reference form first (the post entry method takes the pointer
+  parameter by reference and sets it), then CkMatchBuffer and
+  CkPostBuffer, and the Direct API section states that a CkNcpyBuffer
+  names memory of an object that does not migrate before the transfer
+  completes. Manual: "Zero Copy Entry Method Post API"; internals in
+  doc/internals/zerocopy-post.md; tests: tests/charm++/cuda/d2dtest
+  (-m), tests/charm++/ckdyn (device/migrate, device/future,
+  migration_counts), tests/charm++/zerocopy/zc_post_async/ref_post,
+  zc_post_noleak, zc_bcast_abort, zc_post_exclusive.
+
 Object ids and element location:
 
 - 64-bit object ids (#3994; #4015, #4016, #4017, #4028, #4021, #4039,

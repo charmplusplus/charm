@@ -2035,8 +2035,9 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
     } else if (param->hasDevice()) {
       str << "  if (CMI_IS_ZC_DEVICE(env)) {\n";
       genPostCall(str, preCall, redn_wrapper, usesImplBuf);
+      str << "  } else {  // the regular entry method: the posted buffers\n";
+      str << "    CkRdmaPostDelivered(env);\n";
       param->extractPostedPtrs(str, isSDAGGen, true);
-      str << "  } else {\n";
     }
     genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
     if (param->hasRecvRdma() || param->hasDevice()) {
@@ -2154,7 +2155,7 @@ void Entry::genRegularCall(XStr& str, const XStr& preCall, bool redn_wrapper, bo
           str << "    void *buffPtrs["<< numRdmaDeviceParams <<"];\n";
           str << "    int buffSizes["<< numRdmaDeviceParams <<"];\n";
           param->storePostedRdmaPtrs(str, isSDAGGen);
-          str << "    CkRdmaDeviceIssueRgets(env, ";
+          str << "    CkRdmaDeviceIssueRgets(env, impl_obj, ";
           if (isSDAGGen)
             str << "genClosure->num_device_rdma_fields, ";
           else
@@ -2320,6 +2321,12 @@ void Entry::genDefs(XStr& str) {
     // marshalled entry but inbox, coroutine and threaded ones), so the resend
     // takes a copy; otherwise the original is resent.
     if (param->isMarshalled() && isNoKeep()) {
+      // A post or device message's regular delivery ends its tracking here
+      // (CkRdmaPostDelivered), since the copy is a different message and the
+      // original is freed; a nodegroup has no record, so nothing is held.
+      if (param->hasRecvRdma() || param->hasDevice())
+        preMarshall << "    if (CMI_ZC_MSGTYPE(UsrToEnv(impl_msg)) == CMK_REG_NO_ZC_MSG) "
+                       "CkRdmaPostDelivered(UsrToEnv(impl_msg));\n";
       preMarshall << "    impl_msg = CkCopyMsg(&impl_msg);\n";
     }
     preMarshall << "    CkSendMsgNodeBranch(" << epIdx()
