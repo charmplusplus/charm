@@ -117,13 +117,15 @@ Not guaranteed:
   reduction is in progress may or may not receive that reduction.
 
 Test: `tests/charm++/section_offhome` sets a new client and then multicasts,
-from a PE other than the home PE, for an array section, a cross-array
-section and a group section whose first client is set that way, and checks
-which client receives each result. Without the numbering it failed in 56 of
-60 runs at `+pe 4` (plain, with `-backlog 300`, and with
-`+randomized_msgq`): a result at the previous client, "Did you forget to
-register a reduction client?", or a cross-array reduction that never
-completed.
+from PEs other than the home PE, for an array section, a cross-array
+section, a group section and a section whose proxy is a readonly used by
+every PE, and checks which client receives each result. Its
+`+randomized_msgq` lines fail when the home PE does not keep a sender's
+order (a result at the previous client, "Did you forget to register a
+reduction client?"); the `-near` line is the one that does so with two
+processes. The same test covers the cross-array client set
+while sub-section results are arriving, a client set from inside an inline
+client, and the load balancer's record of a multicast sent off home.
 
 Rescaling (`rescale.md`) carries out only the no-op rescale, in which every
 PE stays, so a home PE is never removed. A rescale that removes PEs will
