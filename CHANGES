@@ -529,6 +529,17 @@ Arrays, reductions, multicast and load balancing:
   the reducer type, user flag and callback (#4199). New test
   section_migrate.
 
+- A delegated proxy unpacked before its delegate manager's branch
+  exists (a readonly proxy in every process but the one that set it;
+  a proxy in a mainchare or singleton chare at a restart from disk)
+  now sends through the manager; such sends used to bypass it, so a
+  multicast through a readonly CkMulticast section proxy carried no
+  section cookie in the other processes. A proxy names its manager
+  by group id and each PE uses its own branch. After a restart from
+  disk a section delegated to CkMulticast must be delegated again
+  before use; a multicast through a restored proxy that was not
+  aborts with that advice. Test mcast_remote (-readonly, -ckpt).
+
 - Section sends with an empty section ID no longer read past the
   element list, and the message is freed when no section has
   elements (#4244).
