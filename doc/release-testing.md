@@ -118,11 +118,18 @@ it, with two PEs per process, in two layouts:
 | two processes on one node | `srun -N 1 -n 2 --gpus-per-task=1`, `+pe 4` | CUDA IPC |
 | two nodes, one process each | `srun -N 2 -n 2 --ntasks-per-node=1 --gpus-per-task=1`, `+pe 4` | RDMA between hosts |
 
-In each layout run `d2dtest` with no flag (checks 1-7) and with `-p equal`,
-which must both print `d2dtest PASS`, and with `-p larger` and `-p smaller`,
+In each layout run `d2dtest` with no flag (checks 1-7), with `-p equal` and
+with `-m +balancer RotateLB` (check 9, the migration hold), which must print
+`d2dtest PASS`, and with `-p larger` and `-p smaller`,
 which must exit nonzero with `the post entry method changed the length
 parameter` (the message the `LENGTH_MSG` line of its Makefile gives). Check 1
 fails a run whose transfers did not take the path the layout makes reachable.
+Run `-m +balancer RotateLB` also with three processes, `+pe 6`: until a device
+message from a process with an element's old location is handled, it must exit
+nonzero after `hold round 3` with `Destination process does not match the one
+the sender determined` (d2dtest's README.txt). Run `tests/charm++/ckdyn`'s
+`ckdyntest +pe 4` in the first layout and with one process; its `device/migrate`
+phase must print PASS.
 
 Then run the host posts with several operations per message, two nodes with one
 process each and `+lci_ndevices 2`, from the build directory's

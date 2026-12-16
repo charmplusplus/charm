@@ -159,6 +159,9 @@ void invokeDestinationCallback(NcpyOperationInfo *info);
 
 // Method to enqueue a message after the completion of an payload transfer
 void enqueueNcpyMessage(int destPe, void *msg);
+// The same for the regular entry method of a post message, host or device;
+// kept back on its PE while CkPostTestParkCompletions(true) is in effect.
+void enqueuePostCompletion(int destPe, void *env);
 
 // Method to increment Qd counter
 inline void zcQdIncrement();
@@ -176,6 +179,10 @@ static inline CkNcpyBuffer CkSendBuffer(const void *ptr_, unsigned short int reg
 void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post, Chare *recvObj);
 // The regular entry method of a post message is being delivered: its transfer is over.
 void CkRdmaPostDelivered(envelope *env);
+// CkRdmaDeviceIssueRgets, before any transfer: the device post message whose
+// regular entry method regularEnv carries starts its transfers to obj, which
+// hold obj's migration until CkRdmaPostDelivered(regularEnv).
+void CkRdmaDevicePostStarts(envelope *regularEnv, Chare *obj);
 // The post API's per-PE state and options, at startup.
 void CkRdmaPostInit(char **argv);
 
@@ -510,11 +517,11 @@ struct CkPostedBuffer {
 // Struct passed in a ZC Post Entry Method to allow receiver side to post
 // This structure variable is passed in a CkMatchBuffer call in the Post EM
 struct CkNcpyBufferPost {
-  // regMode
-  unsigned short int regMode;
-
-  // deregMode
-  unsigned short int deregMode;
+  // Ignored by the runtime system: a posted buffer is registered only for an
+  // RDMA get, and that registration is released when the message has arrived.
+  // Kept so that code setting them compiles.
+  unsigned short int regMode = CK_BUFFER_REG;
+  unsigned short int deregMode = CK_BUFFER_DEREG;
 
   // index within message
   int index;

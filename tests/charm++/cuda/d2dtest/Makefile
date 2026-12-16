@@ -59,7 +59,7 @@ all: $(TARGET)
 OBJS = $(TARGET).o $(TARGET)CUDA.o
 
 $(TARGET): $(OBJS)
-	$(CHARMC) $(GPU_FLAGS) -language charm++ -o $@ $(OBJS) $(LD_LIBS)
+	$(CHARMC) $(GPU_FLAGS) -language charm++ -module CommonLBs -o $@ $(OBJS) $(LD_LIBS)
 
 $(TARGET).decl.h $(TARGET).def.h: $(TARGET).ci
 	$(CHARMC) $(GPU_FLAGS) $<
@@ -90,5 +90,6 @@ endef
 test: all
 	./$(TARGET) +pe 2
 	./$(TARGET) +pe 2 -p equal
+	./$(TARGET) +pe 2 -m +balancer RotateLB
 	$(call expect_abort,larger,$(call LENGTH_MSG,8704))
 	$(call expect_abort,smaller,$(call LENGTH_MSG,8184))

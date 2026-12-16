@@ -476,6 +476,17 @@ void Parameter::marshallRdmaParameters(XStr& str) {
     Type* dt = type->deref();  // Type, without &
     str << "  ncpyBuffer_" << name << ".cnt=sizeof(" << dt << ")*(" << arrLen
         << ");\n";
+    // A host send of a nocopy or nocopypost parameter, point to point or
+    // broadcast, passes here: a CK_BUFFER_NOREG source is refused. Not a
+    // point-to-point send of an entry that also has a nocopydevice parameter:
+    // it takes the device marshalling branch, which does not call this. ([inline]
+    // and [local] entries with such a parameter do not compile: their direct
+    // call uses an undeclared ncpyBuffer_<name>_ptr.)
+    str << "  if (ncpyBuffer_" << name << ".regMode == CK_BUFFER_NOREG)\n"
+        << "    CkAbort(\"The source of parameter " << name << " of the entry method "
+        << entry->getContainer()->baseName(0) << "::" << entry->name
+        << " was made with CK_BUFFER_NOREG, which cannot be used for zerocopy; "
+           "use CK_BUFFER_REG, CK_BUFFER_UNREG or CK_BUFFER_PREREG\");\n";
     str << "  ncpyBuffer_" << name << ".registerMem()" << ";\n";
   }
 }

@@ -523,7 +523,7 @@ void CkRdmaDeviceRecvHandler(void* data)
   // callback and, via loopback_bridge, the network ack -- run on this PE.
   if (info->counter == info->n_ops) {
     QdCreate(1);
-    enqueueNcpyMessage(op->dest_pe, info->msg);
+    enqueuePostCompletion(op->dest_pe, info->msg);
     // 'info' is the whole rdma_data block CkRdmaDeviceIssueRgets allocated,
     // save_op included; the last completion is the last reader of it, so this
     // is where it goes. (The source branch leaves this free commented out and
@@ -550,7 +550,7 @@ void CkRdmaDeviceRecvHandler(void* data, void* msg)
 
   if (info->counter == info->n_ops) {
     QdCreate(1);
-    enqueueNcpyMessage(op->dest_pe, info->msg);
+    enqueuePostCompletion(op->dest_pe, info->msg);
     CmiFree(info);
   }
 }
@@ -570,7 +570,7 @@ static void deviceUnknownDestCopied(void* data, void* msg)
 /****************************** Recv Entry Method API ******************************/
 
 // Invoked after post entry method
-void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrSizes, CkDeviceBufferPost *postStructs) {
+void CkRdmaDeviceIssueRgets(envelope *env, Chare *recvObj, int numops, void **arrPtrs, int *arrSizes, CkDeviceBufferPost *postStructs) {
   // Change message header to invoke regular entry method
   CMI_ZC_MSGTYPE(env) = CMK_REG_NO_ZC_MSG;
 
@@ -578,6 +578,14 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
   // FIXME: Reuse the old message instead of creating a new one
   void* old_msg = EnvToUsr(env);
   envelope* new_env = UsrToEnv(CkCopyMsg(&old_msg));
+
+  // The transfers hold the receiving element's migration until the regular
+  // entry method is delivered from new_env (CkRdmaPostDelivered), in every
+  // mode below; doc/internals/zerocopy-post.md, "Device posts".
+  if (recvObj == nullptr)
+    CkAbort("CkRdmaDeviceIssueRgets: no receiving object for the device post of entry method %s",
+            _entryTable[env->getEpIdx()]->name);
+  CkRdmaDevicePostStarts(new_env, recvObj);
 
   // Retarget the copied message's device buffers to the buffers this receiver
   // posted. The transfers below land in arrPtrs[], but the copy still carries
