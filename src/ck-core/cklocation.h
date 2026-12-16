@@ -351,7 +351,12 @@ public:
   }
   int getPe(const CmiUInt8 id) const { return getLocationEntry(id).pe; }
   int getEpoch(const CmiUInt8 id) const { return getLocationEntry(id).epoch; }
-  int homePe(const CmiUInt8 id) const { return ck::ObjID(id).getHomeID(); }
+  int homePe(const CmiUInt8 id) const
+  {
+    // See CkLocMgr::getNewObjectID for home numbers beyond the last PE
+    const int home = ck::ObjID(id).getHomeID();
+    return home < CkNumPes() ? home : home % CkNumPes();
+  }
 
   // Insertion and removal
   void insert(CmiUInt8 id, int epoch = 0);
@@ -503,7 +508,7 @@ public:
   }
   int homePe(const CmiUInt8 id) const
   {
-    return CMK_RANK_0(id >> CMK_OBJID_ELEMENT_BITS);
+    return CMK_RANK_0(cache->homePe(id));
   }
   int procNum(const CkArrayIndex& idx) const
   {

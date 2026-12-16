@@ -2601,15 +2601,13 @@ CmiUInt8 CkLocMgr::getNewObjectID(const CkArrayIndex& idx)
   CmiUInt8 id;
   if (!lookupID(idx, id))
   {
-    id = idCounter++ + ((CmiUInt8)CkMyPe() << CMK_OBJID_ELEMENT_BITS);
-    // A PE that restored many elements can run past its own ids into those of another
-    // PE, which has assigned them to elements it restored.
-    if (_restarted && homePe(id) != CkMyPe() && homePe(id) < CkNumPes())
-      CkAbort(
-          "PE %d ran out of array element ids after a restart (%d per PE and array). "
-          "Restart on more PEs, or build Charm++ with fewer home bits "
-          "(-DCMK_OBJID_HOME_BITS=N, now %d), which leaves more for elements.\n",
-          CkMyPe(), 1 << CMK_OBJID_ELEMENT_BITS, CMK_OBJID_HOME_BITS);
+    // An id is a home number above CMK_OBJID_ELEMENT_BITS bits of count. After using up
+    // the count under its own number, a PE goes on with the numbers that are its own
+    // modulo the PE count, which no other PE uses; homePe(id) maps them back to it.
+    const CmiUInt8 count = idCounter++;
+    const CmiUInt8 home =
+        CkMyPe() + (count >> CMK_OBJID_ELEMENT_BITS) * (CmiUInt8)CkNumPes();
+    id = (home << CMK_OBJID_ELEMENT_BITS) + (count & ck::ObjID::masks::ELEMENT_MASK);
     insertID(idx, id);
   }
   return id;
