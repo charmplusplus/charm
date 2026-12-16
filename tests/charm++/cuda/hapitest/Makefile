@@ -50,6 +50,9 @@ endif
 
 CHARM_DIR ?= ../../../..
 CHARMC = $(CHARM_DIR)/bin/charmc $(OPTS)
+# Every run goes through testrun, so that TESTRUN_PROCS and TESTRUN_LAUNCHER
+# (a site run inside a batch allocation) take effect.
+run = $(CHARM_DIR)/bin/testrun $(PRETESTOPTS) $(1) $(TESTOPTS)
 CHARM_INC = -I$(CHARM_DIR)/include
 
 HAPI_FLAGS = -O2 -g -c -std=c++14
@@ -75,4 +78,4 @@ clean:
 	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun
 
 test: all
-	./$(TARGET) +pe 4
+	$(call run, ./$(TARGET) +p4 )
