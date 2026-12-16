@@ -106,9 +106,7 @@
  * must be refused at its step, naming the pinned Cell of the lowest dropped
  * PE ("(K in all): Cell(k) of array A on PE p, which is not migratable
  * [combo P28]", K the number of dropped PEs), and the census of that step
- * must find the pinned Cell alone on each dropped PE. With two dropped PEs,
- * the Tally on the higher one spins 0.2 s in its MigrationDone function at
- * the step, so that its share of the step reaches PE 0 after the lower one's.
+ * must find the pinned Cell alone on each dropped PE.
  * -pinnedonly: as -pinned, and the dropped PE starts with the pinned Cell
  * only, so no migratable element is on it at the step.
  *
@@ -321,8 +319,7 @@ public:
     cellProxy.doneInserting();
     tallyProxy = CProxy_Tally::ckNew();
     if (readyLatePe >= 0)
-      tallyProxy[readyLatePe].requestStepHook(readyLateFirst, cellsOn(readyLatePe), 0);
-    if (pinned && dropPes.size() > 1) tallyProxy[dropPes.back()].requestStepHook(0, 0, 0.2);
+      tallyProxy[readyLatePe].requestStepHook(readyLateFirst, cellsOn(readyLatePe));
     CkPrintf("lbrescale: %d PEs, %d cells, a step every %d iterations, %d requests\n",
              CkNumPes(), numCells, every, wanted);
     if (mode == REQUEST_IN_MAIN) request();  // aborts
@@ -945,15 +942,12 @@ public:
   }
 
   // At the first step that carries a request, from this PE's MigrationDone
-  // function: Cells first .. first+count-1 open their migration window, and
-  // the PE spins for spin seconds before its share of the step is done.
-  void requestStepHook(int first, int count, double spin) {
-    LBManager::Object()->AddMigrationDoneFn([this, first, count, spin] {
+  // function: Cells first .. first+count-1 open their migration window.
+  void requestStepHook(int first, int count) {
+    LBManager::Object()->AddMigrationDoneFn([this, first, count] {
       if (hookRan || LBManager::Object()->stepRescale() == 0) return;
       hookRan = true;
       for (int i = first; i < first + count; i++) cellProxy[i].open();
-      const double start = CkWallTimer();
-      while (CkWallTimer() - start < spin) {}
     });
   }
 
