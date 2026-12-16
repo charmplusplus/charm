@@ -317,6 +317,9 @@ test: all
 	$(call expect_abort,region_errors,deleted_kept,$(DELETED_MSG))
 	$(call expect_abort,region_errors,deleted_unused,$(DELETED_HOME_MSG))
 	$(call expect_abort,region_errors,deleted_unused_hashed,$(DELETED_HOME_MSG))
+ifneq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
+	$(call expect_inflight)
+endif
 
 testp: all
 	$(call run, ./region_basic +p$(P) all )
@@ -328,13 +331,16 @@ testp: all
 	$(call run, ./region_migrate +p$(P) -d 400 origin_sync owner_sync $(STEP) )
 	$(call run, ./region_contents +p$(P) all $(STEP) )
 
-# An origin's transfer in flight when the step packs it: two processes. Not
-# part of test: on Linux CI (LCI) both processes end with "Network completion
-# failed" before the expected abort is printed; it passes on macOS.
-test-inflight: region_errors
+# An origin's transfer in flight when the step packs it: two processes (in
+# one, a put completes in CkPut). Part of test when TESTRUN_PROCS is 2 or more.
+define expect_inflight
 	@TESTRUN_PROCS=2 $(call run, ./region_errors +p2 inflight $(STEP) ) > abort-inflight.out 2>&1; rc=$$?; \
 	if [ $$rc -ne 0 ] && grep "transfers are in flight" abort-inflight.out > /dev/null; then \
 	  echo "region_errors inflight passed (exit $$rc)"; else cat abort-inflight.out; echo "region_errors inflight: no abort"; exit 1; fi
+endef
+
+test-inflight: region_errors
+	$(call expect_inflight)
 
 HALO_MSG = is packed in round [0-9]* before its action ran
 
