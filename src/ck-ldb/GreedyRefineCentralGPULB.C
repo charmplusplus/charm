@@ -330,8 +330,11 @@ double GreedyRefineCentralGPULB::fillData(LDStats *stats,
       CkAssert(pe < n_pes);
       unmigratableObjs++;
       GreedyRefineCentralGPULB::GProc &p = procs[pe];
-      if (!p.available)
+      if (!p.available) {
+        // A rescale request's step (rescaleEvacuateStep): it stays there, out of every load.
+        if (rescaleEvacuateStep()) continue;
         CkAbort("GreedyRefineCentralGPULB: nonmigratable object on unavailable processor\n");
+      }
 #if CMK_GPU
       // GPU load is background for the PE's GPU group; CPU load is background
       // for the PE itself.

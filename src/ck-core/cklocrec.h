@@ -29,6 +29,12 @@ enum class CkMigrationHoldKind : unsigned char {
 };
 // This PE's records with migration holds, read by the rescale point.
 long CkMigrationHeldRecords();
+// The array elements (records) on this PE, those with an ordered move that has
+// not left (CkLocRec::orderedMoveBuffered) left out and counted in *buffered;
+// the first is named in b as "Cell(3) of array 5 on PE 2, which is not
+// migratable" (or "which the load balancer did not move"). Read at a rescale
+// request's step.
+long CkLocalElements(char *b, size_t n, long *buffered);
 // This PE's reports of migrations held too long, in a line of their own or
 // in the summary line (tests).
 long CkMigrationHoldWarnings();
@@ -189,6 +195,14 @@ public:
   {
     return (pendingMigrateTo != -1 || resumePosted) && lbOrderedTo >= 0 && !lbOrderedAsync;
   }
+#if CMK_LBDB_ON
+  // A move a balancer ordered that has not left: buffered until ReadyMigrate(true)
+  // (recvMigrate), or its holds released and its resume message posted.
+  bool orderedMoveBuffered() const
+  {
+    return (nextPe != -1 || resumePosted) && lbOrderedTo >= 0;
+  }
+#endif
   void ReadyMigrate(bool ready) { readyMigrate = ready; } ///called from user
   bool isReadyMigrate()	{ return readyMigrate; }
   bool checkBufferedMigration();	// check and execute pending migration

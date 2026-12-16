@@ -272,7 +272,7 @@ jobs:
   # RECONVERSE_SHRINK_EXPAND): the whole tier in both steps, because the
   # option adds handler-registration bookkeeping to the first pass of every
   # program, and tests/charm++/rescale, which in this build carries out
-  # no-op rescales in 1, 2 and 3 processes (see doc/internals/rescale.md).
+  # no-op rescales in 1 to 4 processes (see doc/internals/rescale.md).
   reconverse-linux-x86_64-shrinkexpand:
     timeout-minutes: 90
     # ubuntu-24.04 for the reason given at reconverse-linux-x86_64 (ckcoro
