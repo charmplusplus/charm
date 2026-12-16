@@ -751,8 +751,9 @@ class CProxy {
     /// Remove delegation from this proxy.
     void ckUndelegate(void);
     
-    /// Return true if this proxy is delegated.
-    int ckIsDelegated(void) const { return(delegatedMgr!=NULL);}
+    /// Return true if this proxy is delegated. Asks ckDelegatedTo, which
+    /// finds the manager of a proxy unpacked before the manager existed.
+    int ckIsDelegated(void) const { return(ckDelegatedTo()!=NULL);}
     
     /// Return the delegator of this proxy, to which the proxies' messages
     ///  are actually sent.
