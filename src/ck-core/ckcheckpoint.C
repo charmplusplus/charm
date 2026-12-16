@@ -647,6 +647,28 @@ void CkPupArrayElementsData(PUP::er &p, int notifyListeners)
 	}
 	p|numElements;
 
+	// Each location manager's element id counter, with the PE it belongs to. A
+	// restart on a different number of PEs restores every group from PE 0's copy, but
+	// the array file of PE i is still read by PE i whenever that PE exists, so this
+	// gives each PE its own counter back. Without it a new element could be given the
+	// id of a restored one.
+	int savedPe = CkMyPe();
+	p|savedPe;
+	std::vector<CkGroupID> locMgrIDs;
+	std::vector<CmiUInt8> idCounters;
+	if (!p.isUnpacking()) {
+	  CKLOCMGR_LOOP(locMgrIDs.push_back(mgr->ckGetGroupID());
+	                idCounters.push_back(mgr->getIDCounter()););
+	}
+	p|locMgrIDs;
+	p|idCounters;
+	if (p.isUnpacking() && savedPe == CkMyPe()) {
+	  for (size_t j=0; j<locMgrIDs.size(); j++) {
+		CkLocMgr *mgr = (CkLocMgr*)CkpvAccess(_groupTable)->find(locMgrIDs[j]).getObj();
+		if (mgr) mgr->raiseIDCounter(idCounters[j]);
+	  }
+	}
+
 	DEBCHK("[%d] CkPupArrayElementsData %s numGroups:%d numElements:%d \n",CkMyPe(),p.typeString(), numGroups, numElements);
 
 	if (!p.isUnpacking())

@@ -628,6 +628,11 @@ public:
   /// Pass each of our locations (each separate array index) to this destination.
   void iterate(CkLocIterator& dest);
 
+  /// The next element id this PE will assign (arrays without computable ids), saved
+  /// with the array elements at a checkpoint; raised, never lowered, at a restart
+  CmiUInt8 getIDCounter() const { return idCounter; }
+  void raiseIDCounter(CmiUInt8 count) { if (count > idCounter) idCounter = count; }
+
   /// Insert and unpack this array element from this checkpoint (e.g., from
   /// CkLocation::pup), skip listeners
   void restore(const CkArrayIndex& idx, CmiUInt8 id, PUP::er& p);

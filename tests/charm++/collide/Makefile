@@ -24,6 +24,19 @@ test: collide_test
 	$(call run, ./collide_test 2 +p4)
 	$(call run, ./collide_test dist +p4)
 	$(call run, ./collide_test 2 dist +p4)
+	# Checkpoint after step 2, then restart on the same, fewer and more PEs. Step 3
+	# creates voxels, which need correct broadcast numbers and unused element ids.
+	-rm -rf log
+	$(call run, ./collide_test ckpt +p4)
+	-sync
+	$(call run, ./collide_test +p4 +restart log)
+	$(call run, ./collide_test +p2 +restart log)
+	-rm -rf log
+	$(call run, ./collide_test dist ckpt +p3)
+	-sync
+	$(call run, ./collide_test +p2 +restart log)
+	$(call run, ./collide_test +p4 +restart log)
+	-rm -rf log
 
 testp: collide_test
 	$(call run, ./collide_test +p$(P))
