@@ -36,7 +36,7 @@ public:
   /// Counter tracking the last reduction that has traversed this section (used by CkMulticast)
   int redNo;
 
-  CkSectionInfo() : val(NULL), pe(-1), redNo(0) { }
+  CkSectionInfo() : val(NULL), pe(-1), redNo(0) { aid.setZero(); }
 
   CkSectionInfo(CkArrayID _aid, void *p = NULL)
     : val(p), aid(_aid), pe(CkMyPe()), redNo(0) { }

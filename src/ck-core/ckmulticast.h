@@ -108,6 +108,8 @@ class CkMulticastMgr: public CkDelegateMgr
         /// Configure a client to accept the reduction result. The manager
         /// copies *cb; the pointer stays the caller's. Valid on any PE.
         void setReductionClient(CProxySection_ArrayBase &, CkCallback *cb);
+        /// Aborts, naming the call what, when cookie s is empty
+        static void checkCookie(const CkSectionInfo &s, const char *what);
         /// reduction trigger
         void contribute(CkSectionInfo &sid, int userData=-1, int fragSize=-1);
         void contribute(CkSectionInfo &sid, const CkCallback& cb, int userData=-1, int fragSize=-1);

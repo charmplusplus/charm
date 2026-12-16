@@ -289,7 +289,7 @@ static inline void setProxyCookie(CkSectionInfo &c, mCastEntry *entry)
 
 /// A cookie the program passes in must not be empty (never delegated, or
 /// emptied by a restart from disk)
-static inline void checkCookie(const CkSectionInfo &s, const char *what)
+void CkMulticastMgr::checkCookie(const CkSectionInfo &s, const char *what)
 {
   if (s.val == NULL)
     CkAbort("CkMulticastMgr %s: the section cookie is empty. A section proxy is delegated "
@@ -302,7 +302,7 @@ static inline void checkCookie(const CkSectionInfo &s, const char *what)
 /// The record proxy cookie s names if this PE is the section's home, else NULL
 static mCastRoot *homeRecord(const CkSectionInfo &s, const char *what)
 {
-  checkCookie(s, what);
+  CkMulticastMgr::checkCookie(s, what);
   if (s.pe != CkMyPe()) return NULL;
   checkRoot(s.val, what);
   return (mCastRoot *)s.val;
@@ -1184,17 +1184,10 @@ void CkMulticastMgr::sendToLocal(multicastGrpMsg *msg)
     if(nLocal){
       DEBUGF(("[%d] send to local branch, GroupSection\n", CkMyPe()));
       CkAssert(nLocal == 1);
-      CProxyElement_Group ap(aid, CkMyPe());
-      if (ap.ckIsDelegated()) {
-        CkGroupMsgPrep(msg->ep, msg, aid);
-        (ap.ckDelegatedTo())->GroupSend(ap.ckDelegatedPtr(), msg->ep, msg, CkMyPe(), aid);
-      }
-      else{
-        if (_entryTable[msg->ep]->noKeep)
-          CkSendMsgBranchInline(msg->ep, msg, CkMyPe(), aid, 0);
-        else
-          CkSendMsgBranch(msg->ep, msg, CkMyPe(), aid,0);
-      }
+      if (_entryTable[msg->ep]->noKeep)
+        CkSendMsgBranchInline(msg->ep, msg, CkMyPe(), aid, 0);
+      else
+        CkSendMsgBranch(msg->ep, msg, CkMyPe(), aid,0);
     }
     delivered(entry);
     return;

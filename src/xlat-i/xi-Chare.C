@@ -752,6 +752,7 @@ void Chare::genDefs(XStr& str) {
     str << "void " << sectionName()
         << "::contribute(CkSectionInfo &sid, int userData, int fragSize)\n";
     str << "{\n";
+    str << "   CkMulticastMgr::checkCookie(sid, \"contribute\");\n";
     str << "   CkArray *ckarr = CProxy_CkArray(sid.get_aid()).ckLocalBranch();\n";
     str << "   CkMulticastMgr *mCastGrp = "
            "CProxy_CkMulticastMgr(ckarr->getmCastMgr()).ckLocalBranch();\n";
@@ -763,6 +764,7 @@ void Chare::genDefs(XStr& str) {
         << "::contribute(int dataSize,void *data,CkReduction::reducerType type, "
            "CkSectionInfo &sid, int userData, int fragSize)\n";
     str << "{\n";
+    str << "   CkMulticastMgr::checkCookie(sid, \"contribute\");\n";
     str << "   CkArray *ckarr = CProxy_CkArray(sid.get_aid()).ckLocalBranch();\n";
     str << "   CkMulticastMgr *mCastGrp = "
            "CProxy_CkMulticastMgr(ckarr->getmCastMgr()).ckLocalBranch();\n";
@@ -775,6 +777,7 @@ void Chare::genDefs(XStr& str) {
         << "::contribute(std::vector<T> &data, CkReduction::reducerType type, "
            "CkSectionInfo &sid, int userData, int fragSize)\n";
     str << "{\n";
+    str << "   CkMulticastMgr::checkCookie(sid, \"contribute\");\n";
     str << "   CkArray *ckarr = CProxy_CkArray(sid.get_aid()).ckLocalBranch();\n";
     str << "   CkMulticastMgr *mCastGrp = "
            "CProxy_CkMulticastMgr(ckarr->getmCastMgr()).ckLocalBranch();\n";
@@ -785,6 +788,7 @@ void Chare::genDefs(XStr& str) {
     str << "void " << sectionName()
         << "::contribute(CkSectionInfo &sid, const CkCallback &cb, int userData, int fragSize)\n";
     str << "{\n";
+    str << "   CkMulticastMgr::checkCookie(sid, \"contribute\");\n";
     str << "   CkArray *ckarr = CProxy_CkArray(sid.get_aid()).ckLocalBranch();\n";
     str << "   CkMulticastMgr *mCastGrp = "
            "CProxy_CkMulticastMgr(ckarr->getmCastMgr()).ckLocalBranch();\n";
@@ -796,6 +800,7 @@ void Chare::genDefs(XStr& str) {
         << "::contribute(int dataSize,void *data,CkReduction::reducerType type, "
            "CkSectionInfo &sid, const CkCallback &cb, int userData, int fragSize)\n";
     str << "{\n";
+    str << "   CkMulticastMgr::checkCookie(sid, \"contribute\");\n";
     str << "   CkArray *ckarr = CProxy_CkArray(sid.get_aid()).ckLocalBranch();\n";
     str << "   CkMulticastMgr *mCastGrp = "
            "CProxy_CkMulticastMgr(ckarr->getmCastMgr()).ckLocalBranch();\n";
@@ -809,6 +814,7 @@ void Chare::genDefs(XStr& str) {
         << "::contribute(std::vector<T> &data, CkReduction::reducerType type, "
            "CkSectionInfo &sid, const CkCallback &cb, int userData, int fragSize)\n";
     str << "{\n";
+    str << "   CkMulticastMgr::checkCookie(sid, \"contribute\");\n";
     str << "   CkArray *ckarr = CProxy_CkArray(sid.get_aid()).ckLocalBranch();\n";
     str << "   CkMulticastMgr *mCastGrp = "
            "CProxy_CkMulticastMgr(ckarr->getmCastMgr()).ckLocalBranch();\n";
