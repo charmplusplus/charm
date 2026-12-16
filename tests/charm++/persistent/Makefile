@@ -324,7 +324,7 @@ test: all
 	$(call expect_abort,region_errors,destroyed_use,is destroyed)
 	$(call expect_abort,region_errors,destroy_twice,is destroyed)
 	$(call expect_abort,region_errors,device,device regions need a CUDA or HIP build)
-	$(call expect_abort,region_errors,device_alloc_migrate,comes in G5 step 2,$(STEP))
+	$(call expect_abort,region_errors,device_no_device,an owner of a device region migrates only to PEs with a device,$(STEP))
 	$(call expect_abort2,region_errors,stream_host_remote,a stream into a host region of another process)
 	$(call expect_abort,region_errors,local_and_done,give .local or .done)
 	$(call expect_abort,region_errors,not_simple,only for a region made with a callback)

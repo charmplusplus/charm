@@ -734,7 +734,12 @@ in progress still aborts, in `packOwner`), in this order:
 
 1. `Transfers`: transfers of the element in flight (`heldBy`, including
    `detachInFlight`).
-2. Then for each counter (`ownerHoldCause`):
+2. Then for the owner (`ownerHoldCause`):
+   - `DeviceCopyOut`: the live contents of its `CkRegion::alloc` regions of
+     device memory are being copied to host memory (`copyOuts` above 0;
+     Device contents, under Owner migration);
+
+   and for each counter:
    - `Pending`: a round that has fired and whose action has not started
      (`CmiCounterActionPending`; the counter's message is queued);
    - `Queued`: an action `ckCounterFired` queued at the counter's priority
@@ -750,6 +755,10 @@ in progress still aborts, in `packOwner`), in this order:
    - `Counts`: a reply to the request has not come (`countsWaiting`);
    - `Contributions`: a region with fewer puts without a counter landed
      (`CmiRegionLandedUncounted`) than reported (`expectedUncounted`).
+
+When no cause is left, `startCopyOut` issues those copies, once per region
+and step, and the hold, raised or kept, waits for them; so the copies read the
+contents after every contribution has landed.
 
 A round partly filled is no cause (Kale's decision Q62, 2026-12-10): with the
 counts above, every contribution an origin reported has landed before the
@@ -1307,6 +1316,49 @@ the flag, and, without it, a region in the state the rule calls dead (`keep`)
 and one the owner wrote and reads back with `CkGet` (`owner_written`), whose
 contents travel.
 
+**Device contents** (Kale's decisions Q103, Q116 (a), 2026-12-16). The
+contents of a `CkRegion::alloc` region of device memory travel as host bytes
+in the migration message, through the device table (`g_deviceOps`) only:
+
+- At the step, once no other cause holds the migration, `startCopyOut`
+  copies each such region whose contents are live to pinned memory
+  (`allocPinned`, kept in `pinned`) with `copyAsync` on the region device's
+  `runtimeStream`, and the step hold waits (`DeviceCopyOut`, `copyOuts`) until
+  each copy's `onComplete` (`deviceCopyDone`), which checks the hold again. The
+  pack points `base` at the pinned copy, `CkRegion::pup` packs it as for host
+  memory, and the handle left behind frees it (`deleteRegionImpl`). An owner
+  whose migration at the step did not happen frees its copies in
+  `CkPersistentMigrationDropped` or `CkPersistentResumeFromSync`.
+- At the new PE the region is allocated on that PE's device
+  (`arrivalDevice`: the device HAPI made current on the PE in a CUDA or HIP
+  build, the mock's current device otherwise). A PE whose process sees no
+  device (`numDevices` 0, or `CkPersistentSetPeDeviceForTest`) aborts the
+  unpack of any device region (Q103). `copyIn` unpacks the bytes into pinned
+  memory, since the migration message is freed when the unpack returns, and
+  copies them to the region on the device's `runtimeStream`.
+- The arrival waits for those copies: `CkPersistentPack` holds the arrival
+  report also for an owner that carried device contents
+  (`carriesDeviceContents`), and `CkPersistentArrived` defers the access
+  updates (`updatesDeferred`) while `copyIns` is above 0; the last copy's
+  completion (`copyInsDone`) sends them, and the held arrival is reported
+  once they are acknowledged. So no origin has the new access, and the
+  element's `ResumeFromSync` does not run, before the contents are on the
+  device (`region_device -live`: a group origin outside the step puts half of
+  its piece as soon as its target is ready, and the owner's action finds the
+  other half from the copy).
+- A destroy waits while copies are in flight (`detachesWait`), since it may
+  free the memory a copy uses.
+- Reconverse polls the table only while copies it issued itself are
+  outstanding (`CmiRegionDevicePoll`), and counts only those for quiescence
+  detection. So each PE with copies of its own in flight calls the table's
+  `poll` at every scheduler iteration (`devicePoll`, on `CcdSCHEDLOOP`), and
+  counts each copy as created at its issue and processed at its completion.
+
+Dead contents (`SkipDeadContents`) are not copied. A region of device memory
+the program allocated travels as any region of user memory: the program
+carries its buffer (`pup_buffer_device`) and calls `reopen`, which takes the
+device from the new buffer.
+
 **The handles left behind.** The element's destructor at the old PE frees
 the `Moved` records (`releaseRegion`, `releaseCounter`, with the copied
 contents); `destroy` on a `Moved` handle does nothing, since a destructor that
@@ -1349,6 +1401,7 @@ from a checkpoint is marked `restored`, and every call on it aborts.
 | an owner's arrival held for acknowledgements | nothing: each access update and acknowledgement is a message, counted as any, and the arrival is reported in the handler of the last one | |
 | an origin's access update detaching its old handle (`takeAccess`) | nothing: `CmiDetachTarget` with no callback; Converse counts its notice | |
 | a step hold (`raiseStepHold`) | 1 | 1 in `dropStepHold`, at its release or where the element goes |
+| a copy of an owner's device contents at its migration (`issueDeviceCopy`) | 1 at the issue | 1 in `deviceCopyDone`, its `onComplete` |
 | a count request and its reply (`requestCounts`) | as a detach and its reply: an array message, or a Converse control message | the same |
 | the resume message of a deferred migration (`MigrateResumeMsg`, after the last migration hold, `CkChannel`'s, a step hold or a post transfer's, is released) | 1 when `noteMigrationRelease` posts it | 1 in `_migrateResumeHandler`, also when the element is gone |
 | a destroy waiting for reported transfers to land (`landWaitPoll`) | counted by the destroy's own 1 | |

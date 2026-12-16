@@ -11937,6 +11937,19 @@ it is when they ask.
   ``data()`` returns its new address.
 - A counter travels with its round number, its armed count and its state; a
   round left fired and un-armed is re-armed at the new PE as before.
+- A ``CkRegion::alloc`` region of device memory is allocated again on the
+  device of the new PE, and its live contents travel through host memory: the
+  runtime system copies them from the device during the load-balancing step,
+  after every transfer into the region has landed, and to the new device
+  before any origin can use the region's new address. They are on the device
+  from the element's ``ResumeFromSync`` on (not yet in ``ckJustMigrated``).
+  Device work of the program that writes the region must be complete when the
+  element calls ``AtSync``: the copy does not wait for the program's streams.
+  An element that owns a device region migrates only to PEs whose process
+  sees a device; a migration to another PE aborts. A region of device memory
+  the program allocated travels as any region of its own memory: ``pup``
+  carries the buffer (for example with ``pup_buffer_device``) and calls
+  ``reopen``.
 - **Dead contents can be left out.** By default a ``CkRegion::alloc``
   region's contents travel at every migration. Make it with
   ``CkRegion::alloc(bytes, CkRegion::SkipDeadContents)`` to tell the runtime
@@ -12032,7 +12045,8 @@ process, and from another process where it lands, in most cases but not
 all; this includes the first and only copy when the owner destroys soon
 after sending it, since the destroy's message can overtake it); deleting an
 array element that holds a target of a live region or counter (see When to
-call destroy); device memory; ``r.target(origin)`` on a region not made with a
+call destroy); the migration of an element that owns a device region to a PE
+whose process sees no device; ``r.target(origin)`` on a region not made with a
 callback; an action entry method with parameters; ``.local`` and ``.done``
 together, or ``.local`` naming another PE's counter; a default-constructed
 target; a target, region or counter restored from a checkpoint; a migration of an

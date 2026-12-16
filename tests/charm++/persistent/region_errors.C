@@ -142,10 +142,11 @@
  *   held_owner_gone as never_inserted; once element 0 has arrived Main
  *                   destroys E's array (the owner's and the origin's): the
  *                   run reaches quiescence and exits normally
- *   device_alloc_migrate  (mock device operations) element 0 also owns a
- *                   device region from CkRegion::alloc, written by itself
- *                   (contents live): its migration aborts at the pack until
- *                   G5 step 2
+ *   device_no_device  (mock device operations; Kale's decision Q103) the last
+ *                   PE's process sees no device (CkPersistentSetPeDeviceForTest);
+ *                   element 0 also owns a device region from CkRegion::alloc,
+ *                   written by itself (contents live), and the step migrates
+ *                   it to the last PE: its unpack there aborts
  * An origin's transfer in flight at its pack (two processes; make
  * test-inflight, not in make test):
  *   inflight        element 1, on the last PE, holds an uncounted target of
@@ -195,7 +196,7 @@ enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECT
             ABOUT_TARGET, LATE_TARGET, NEVER_INSERTED, DELETED_USED, DELETED_KEPT, DELETED_UNUSED, DELETED_UNUSED_HASHED,
             DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED,
             HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, READY_MIGRATE_OFF,
-            NOT_READY_PUT, DEVICE_ALLOC_MIGRATE, NMODES };
+            NOT_READY_PUT, DEVICE_NO_DEVICE, NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
@@ -211,7 +212,7 @@ static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_pas
                                         "destroy_justmigrated", "release_justmigrated", "destroy_resumed",
                                         "delete_justmigrated", "held_origin_gone",
                                         "held_owner_gone", "delete_array_justmigrated", "deferred_never_acked",
-                                        "ready_migrate_off", "not_ready_put", "device_alloc_migrate"};
+                                        "ready_migrate_off", "not_ready_put", "device_no_device"};
 // the modes in which both elements call AtSync
 static bool migrationMode(int m) {
   return (m >= NOT_PUPPED && m <= NO_SYNC_RESUME) || m == ATSYNC_ASYNC || (m >= INFLIGHT && m <= NEVER_INSERTED) ||
@@ -228,11 +229,14 @@ static const size_t BIG = 1u << 20;
 
 // The modes that run under the mock device operations, installed on every
 // process before any region (a build without CUDA or HIP).
+// device_no_device: the last PE has no device
+static int noDeviceOnLastPe() { return CkMyPe() == CkNumPes() - 1 ? -1 : 0; }
 void useMockDevice() {
 #if !CMK_GPU
   char** argv = CkGetArgv();
-  if (argv[1] != nullptr && (!strcmp(argv[1], "stream_host_remote") || !strcmp(argv[1], "device_alloc_migrate")))
+  if (argv[1] != nullptr && (!strcmp(argv[1], "stream_host_remote") || !strcmp(argv[1], "device_no_device")))
     CkPersistentUseMockDeviceForTest();
+  if (argv[1] != nullptr && !strcmp(argv[1], "device_no_device")) CkPersistentSetPeDeviceForTest(noDeviceOnLastPe);
 #endif
 }
 
@@ -261,9 +265,9 @@ public:
     if (mode == STREAM_HOST_REMOTE && CkNumNodes() < 2)
       CkAbort("region_errors: %s needs 2 processes\n", m->argv[1]);
 #if CMK_GPU
-    if (mode == STREAM_HOST_REMOTE || mode == DEVICE_ALLOC_MIGRATE || mode == DEVICE)
+    if (mode == STREAM_HOST_REMOTE || mode == DEVICE_NO_DEVICE || mode == DEVICE)
       CkAbort("region_errors: %s skipped (a CUDA or HIP build): device regions need a CUDA or HIP build; a stream "
-              "into a host region of another process cannot be carried; comes in G5 step 2\n",
+              "into a host region of another process cannot be carried; migrates only to PEs with a device\n",
               m->argv[1]);
 #endif
     delete m;
@@ -575,7 +579,7 @@ public:
         thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
         AtSync();
         break;
-      case DEVICE_ALLOC_MIGRATE: {
+      case DEVICE_NO_DEVICE: {
         // written by its owner: its contents are live at the pack
         dreg = CkRegion::alloc(B, CkMem::Device, 0, CkRegion::SkipDeadContents);
         dreg.addPiece(0, B);

@@ -121,9 +121,10 @@
  * memory too. In the destructor of the copy a migration leaves behind,
  * destroy() does nothing.
  * Regions take host or device memory (CkMem); device memory needs a CUDA
- * or HIP build. Layouts are refused. An owner with a device region from
- * CkRegion::alloc whose contents are live at a migration aborts (G5 step
- * 2). */
+ * or HIP build. Layouts are refused. The live contents of a device region
+ * from CkRegion::alloc travel as host bytes and are on the new PE's device
+ * from the owner's ResumeFromSync; an owner of a device region migrates
+ * only to PEs with a device. */
 
 #include "conv-region.h"
 #include <cstddef>
