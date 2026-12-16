@@ -397,59 +397,50 @@ CkDelegateData *CkDelegateMgr::DelegatePointerPup(PUP::er &p,CkDelegateData *pd)
 void CProxy::ckDelegate(CkDelegateMgr *dTo,CkDelegateData *dPtr) {
  	if (dPtr) dPtr->ref();
 	ckUndelegate();
-	delegatedMgr = dTo;
 	delegatedPtr = dPtr;
-        delegatedGroupId = delegatedMgr->CkGetGroupID();
-        isNodeGroup = delegatedMgr->isNodeGroup();
+        delegatedGroupId = dTo->CkGetGroupID();
+        isNodeGroup = dTo->isNodeGroup();
 }
 void CProxy::ckUndelegate(void) {
-	delegatedMgr=NULL;
         delegatedGroupId.setZero();
 	if (delegatedPtr) delegatedPtr->unref();
 	delegatedPtr=NULL;
 }
 
+// A copy of src's delegate data for another proxy. Without a manager branch
+// here (src was unpacked before it existed) the data is shared, as the
+// default ckCopyDelegateData does.
+static CkDelegateData *copyDelegateData(const CProxy &src) {
+  CkDelegateData *d = src.ckDelegatedPtr();
+  if (d == NULL) return NULL;
+  if (CkDelegateMgr *mgr = src.ckDelegatedTo()) return mgr->ckCopyDelegateData(d);
+  d->ref();
+  return d;
+}
+
 /// Copy constructor
 CProxy::CProxy(const CProxy &src)
-  :delegatedMgr(src.delegatedMgr), delegatedGroupId(src.delegatedGroupId), 
-   isNodeGroup(src.isNodeGroup) {
-    delegatedPtr = NULL;
-    if(delegatedMgr != NULL && src.delegatedPtr != NULL) {
-        delegatedPtr = src.delegatedMgr->ckCopyDelegateData(src.delegatedPtr);
-    }
-}
+  :delegatedPtr(copyDelegateData(src)), delegatedGroupId(src.delegatedGroupId),
+   isNodeGroup(src.isNodeGroup) {}
 
 /// Assignment operator
 CProxy& CProxy::operator=(const CProxy &src) {
-	CkDelegateData *oldPtr=delegatedPtr;
+	// Copy (ref) before ckUndelegate unrefs: the two may share delegate data.
+	CkDelegateData *newPtr=copyDelegateData(src);
 	ckUndelegate();
-	delegatedMgr=src.delegatedMgr;
         delegatedGroupId = src.delegatedGroupId; 
         isNodeGroup = src.isNodeGroup;
-
-        if(delegatedMgr != NULL && src.delegatedPtr != NULL)
-            delegatedPtr = delegatedMgr->ckCopyDelegateData(src.delegatedPtr);
-        else
-            delegatedPtr = NULL;
-
-        // subtle: do unref *after* ref, because it's possible oldPtr == delegatedPtr
-	if (oldPtr) oldPtr->unref();
+        delegatedPtr = newPtr;
 	return *this;
 }
 
 void CProxy::pup(PUP::er &p) {
-  if (!p.isUnpacking()) {
-    if (ckDelegatedTo() != NULL) {
-      delegatedGroupId = delegatedMgr->CkGetGroupID();
-      isNodeGroup = delegatedMgr->isNodeGroup();
-    }
-  }
   p|delegatedGroupId;
   if (!delegatedGroupId.isZero()) {
     p|isNodeGroup;
-    if (p.isUnpacking()) {
-      delegatedMgr = ckDelegatedTo(); 
-    }
+    // NULL while unpacking before the manager's branch exists (a readonly, or
+    // a restart from disk, which restores groups after readonlies and chares).
+    CkDelegateMgr *mgr = ckDelegatedTo();
 
     int migCtor = 0, cIdx; 
     if (!p.isUnpacking()) {
@@ -469,10 +460,7 @@ void CProxy::pup(PUP::er &p) {
 
     p|migCtor;
 
-    // if delegated manager has not been created, construct a dummy
-    // object on which to call DelegatePointerPup
-    if (delegatedMgr == NULL) {
-
+    if (mgr == NULL) {
       // create a dummy object for calling DelegatePointerPup
       int objId = _entryTable[migCtor]->chareIdx; 
       auto *obj = CkAllocateChare(objId); 
@@ -480,13 +468,9 @@ void CProxy::pup(PUP::er &p) {
       delegatedPtr = static_cast<CkDelegateMgr *> (obj)
         ->DelegatePointerPup(p, delegatedPtr);           
       free(obj);
-
     }
     else {
-
-      // delegated manager has been created, so we can use it
-      delegatedPtr = delegatedMgr->DelegatePointerPup(p,delegatedPtr);
-
+      delegatedPtr = mgr->DelegatePointerPup(p,delegatedPtr);
     }
 
     if (p.isUnpacking() && delegatedPtr) {
