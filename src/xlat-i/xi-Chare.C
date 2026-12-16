@@ -1659,7 +1659,7 @@ void Array::genSubDecls(XStr& str) {
            "    } \n";
 
     str << "    void ckAutoDelegate(int opts=1) {\n"
-        << "      if(ckIsDelegated()) return;\n"
+        << "      if(!" << super << "::ckNeedsAutoDelegate()) return;\n"
         << "      " << super << "::ckAutoDelegate(opts);";
     genProxyNamesExceptFirst(str, "", NULL, "::ckAutoDelegate(0);", "; ");
     str << "\n";

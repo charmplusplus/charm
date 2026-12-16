@@ -287,6 +287,9 @@ public:
   }
 
   void ckAutoDelegate(int opts = 1);
+  /// True when ckAutoDelegate has work to do: the proxy is not delegated, or
+  /// a restart from disk emptied the cookie its array's CkMulticastMgr gave it.
+  bool ckNeedsAutoDelegate();
   using CProxy_ArrayBase::setReductionClient;  // compilation error o/w
   void setReductionClient(CkCallback* cb);
   void resetSection();

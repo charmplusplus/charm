@@ -692,6 +692,14 @@ void CProxySection_ArrayBase::ckAutoDelegate(int opts)
   }
 }
 
+bool CProxySection_ArrayBase::ckNeedsAutoDelegate()
+{
+  if (ckDelegatedIdx().isZero()) return true;
+  if (_sid.empty() || _sid[0]._cookie.get_val() != NULL) return false;
+  CkArray* ckarr = CProxy_CkArray(_sid[0].get_aid()).ckLocalBranch();
+  return ckarr->isSectionAutoDelegated() && ckDelegatedIdx() == ckarr->getmCastMgr();
+}
+
 void CProxySection_ArrayBase::setReductionClient(CkCallback* cb)
 {
   if (_sid.empty())

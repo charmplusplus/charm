@@ -19,6 +19,9 @@
 //   delegates its proxy again and hands it to the last element; the members
 //   contribute as before. With -stale Main does not delegate again and the
 //   multicast must abort.
+// ./mcast_remote -ckpt-auto, then ./mcast_remote +restart mcast_remote.log
+//   The same with the section delegated by its array (the default) to the
+//   array's own CkMulticastMgr; the restarted Main calls ckAutoDelegate().
 #include "mcast_remote.decl.h"
 #include "ckmulticast.h"
 #include "LBManager.h"
@@ -27,7 +30,7 @@
 
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int numElems;
-/*readonly*/ int mode;  // 0: load balancer record, 1: -readonly, 2: -ckpt
+/*readonly*/ int mode;  // 0: load balancer record, 1: -readonly, 2: -ckpt, 3: -ckpt-auto
 /*readonly*/ CkGroupID mcastGrp;
 /*readonly*/ CProxySection_Elem roSec;
 
@@ -39,26 +42,33 @@ class Main : public CBase_Main {
   bool restarted = false;  // not pupped: true only in the restarted run
 
   void delegate() {
-    CkMulticastMgr *mgr = CProxy_CkMulticastMgr(mcastGrp).ckLocalBranch();
-    sec.ckSectionDelegate(mgr);
-    mgr->setReductionClient(sec, new CkCallback(CkIndex_Main::reduced(NULL), thisProxy));
+    CkCallback *cb = new CkCallback(CkIndex_Main::reduced(NULL), thisProxy);
+    if (mode == 3) {
+      sec.ckAutoDelegate();
+      sec.setReductionClient(cb);
+    } else {
+      CkMulticastMgr *mgr = CProxy_CkMulticastMgr(mcastGrp).ckLocalBranch();
+      sec.ckSectionDelegate(mgr);
+      mgr->setReductionClient(sec, cb);
+    }
   }
 
  public:
   Main(CkArgMsg *m) {
-    mode = m->argc < 2 ? 0 : !strcmp(m->argv[1], "-readonly") ? 1 : !strcmp(m->argv[1], "-ckpt") ? 2 : 0;
+    const char *arg = m->argc < 2 ? "" : m->argv[1];
+    mode = !strcmp(arg, "-readonly") ? 1 : !strcmp(arg, "-ckpt") ? 2 : !strcmp(arg, "-ckpt-auto") ? 3 : 0;
     delete m;
     if (CkNumPes() < 2) CkAbort("mcast_remote: needs at least 2 PEs");
     numElems = 2 * CkNumPes();
     mainProxy = thisProxy;
     CkArrayOptions opts(numElems);
-    if (mode) opts.setSectionAutoDelegate(false);
+    if (mode == 1 || mode == 2) opts.setSectionAutoDelegate(false);
     elems = CProxy_Elem::ckNew(opts);
     if (!mode) {
       elems[0].start();
       return;
     }
-    mcastGrp = CProxy_CkMulticastMgr::ckNew();
+    if (mode != 3) mcastGrp = CProxy_CkMulticastMgr::ckNew();
     std::vector<CkArrayIndex> all;
     for (int i = 0; i < numElems; i++) all.emplace_back(CkArrayIndex1D(i));
     sec = CProxySection_Elem::ckNew(elems.ckGetArrayID(), all);
@@ -146,8 +156,11 @@ class Elem : public CBase_Elem {
     if (mode) {
       CkGetSectionInfo(cookie, m);
       int one = 1;
-      CProxy_CkMulticastMgr(mcastGrp).ckLocalBranch()->contribute(sizeof(int), &one,
-                                                                  CkReduction::sum_int, cookie);
+      if (mode == 3)
+        CProxySection_Elem::contribute(sizeof(int), &one, CkReduction::sum_int, cookie);
+      else
+        CProxy_CkMulticastMgr(mcastGrp).ckLocalBranch()->contribute(sizeof(int), &one,
+                                                                    CkReduction::sum_int, cookie);
     }
     delete m;
   }
