@@ -1,0 +1,33 @@
+mainmodule region_device {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_E eProxy;
+  readonly int nElems;
+  readonly int rounds;
+  readonly int stepRound;
+
+  initnode void useMockDevice(void);
+  initproc void setMockDevice(void);
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void path(int pe, int mappings, int staged);
+    entry void originDone(int idx);
+    entry void ownerDone(int skipped);
+    entry void quiet();
+  };
+
+  array [1D] E {
+    entry E();
+    entry void setup();
+    entry void takeTargets(CkTarget a, CkTarget b);
+    entry void go(int r);
+    entry void actA(CkDataMsg *m);
+    entry void actB(CkDataMsg *m);
+    entry void putLocal(CkDataMsg *m);
+    entry void putDone();
+    entry void getLocal(CkDataMsg *m);
+    entry void getDone();
+    entry void teardown();
+    entry void destroyed();
+  };
+};

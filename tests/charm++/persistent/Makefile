@@ -2,7 +2,7 @@
 CHARMC = ../../../bin/charmc $(OPTS)
 
 PROGS = region_basic region_teardown region_sdag region_qd region_errors region_ckpt region_bound \
-	region_arraygone region_migrate region_contents region_holds region_ready
+	region_arraygone region_migrate region_contents region_holds region_ready region_device
 
 all: $(PROGS)
 
@@ -115,6 +115,15 @@ region_ready.decl.h: region_ready.ci
 region_ready.o: region_ready.C region_ready.decl.h
 	$(CHARMC) -c region_ready.C
 
+region_device: region_device.o
+	$(CHARMC) -language charm++ -o $@ region_device.o -module CommonLBs
+
+region_device.decl.h: region_device.ci
+	$(CHARMC) region_device.ci
+
+region_device.o: region_device.C region_device.decl.h
+	$(CHARMC) -c region_device.C
+
 REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
 ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
 MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
@@ -153,6 +162,35 @@ define expect_abort
 	  cat abort-$(2).out; echo "$(1) $(2): abort message missing"; exit 1; \
 	else \
 	  echo "$(1) $(2) passed (exit $$rc)"; \
+	fi
+endef
+
+# As expect_abort, in two processes, for a mode that needs another process;
+# the abort is in the process of the PE that detects it.
+define expect_abort2
+	@TESTRUN_PROCS=2 $(call run, ./$(1) +p2 $(2) $(4) ) > abort-$(2).out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-$(2).out; echo "$(1) $(2): expected a nonzero exit"; exit 1; \
+	elif ! grep "$(3)" abort-$(2).out > /dev/null; then \
+	  cat abort-$(2).out; echo "$(1) $(2): abort message missing"; exit 1; \
+	else \
+	  echo "$(1) $(2) passed (exit $$rc)"; \
+	fi
+endef
+
+# region_device between two processes through one path: $(1) the path
+# (expect=), $(2) the flags that choose it, $(3) reconverse's +region_verbose
+# line for it. A CUDA or HIP build prints "skipped:" and passes.
+define device_path
+	@TESTRUN_PROCS=2 $(call run, ./region_device +p4 procs=2 expect=$(1) $(2) +region_verbose ) > path-$(1).out 2>&1; rc=$$?; \
+	if [ $$rc -ne 0 ]; then \
+	  cat path-$(1).out; echo "region_device $(1): exit $$rc"; exit 1; \
+	elif grep "region_device: skipped:" path-$(1).out > /dev/null; then \
+	  echo "region_device $(1) skipped"; \
+	elif ! grep "region_device: PASS" path-$(1).out > /dev/null || ! grep "$(3)" path-$(1).out > /dev/null; then \
+	  cat path-$(1).out; echo "region_device $(1): not passed through that path"; exit 1; \
+	else \
+	  echo "region_device $(1) passed"; \
 	fi
 endef
 
@@ -246,6 +284,14 @@ test: all
 	$(call run, ./region_ready +p4 -split -chare $(STEP) )
 	$(call run, ./region_ready +p4 -element $(STEP) )
 	$(call run, ./region_ready +p4 -split -element $(STEP) +randomized_msgq )
+	$(call run, ./region_device +p1 )
+	$(call run, ./region_device +p4 )
+	$(call run, ./region_device +p4 +randomized_msgq )
+	$(call run, ./region_device +p2 -step $(STEP) )
+	$(call run, ./region_device +p4 -step $(STEP) )
+	$(call device_path,ipc,+ipc,copies through a CUDA or HIP IPC mapping)
+	$(call device_path,network,,travels as a put with signal into device memory)
+	$(call device_path,staged,+nordma,is staged through host memory)
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_group,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_chare,$(ORIGIN_MSG))
@@ -277,7 +323,9 @@ test: all
 	$(call expect_abort,region_errors,rearm_auto,re-arms itself)
 	$(call expect_abort,region_errors,destroyed_use,is destroyed)
 	$(call expect_abort,region_errors,destroy_twice,is destroyed)
-	$(call expect_abort,region_errors,device,device regions come with phase 6)
+	$(call expect_abort,region_errors,device,device regions need a CUDA or HIP build)
+	$(call expect_abort,region_errors,device_alloc_migrate,comes in G5 step 2,$(STEP))
+	$(call expect_abort2,region_errors,stream_host_remote,a stream into a host region of another process)
 	$(call expect_abort,region_errors,local_and_done,give .local or .done)
 	$(call expect_abort,region_errors,not_simple,only for a region made with a callback)
 	$(call expect_abort,region_errors,bad_action,must take no parameters)
@@ -327,6 +375,7 @@ testp: all
 	$(call run, ./region_arraygone +p$(P) all )
 	$(call run, ./region_migrate +p$(P) -d 400 origin_sync owner_sync $(STEP) )
 	$(call run, ./region_contents +p$(P) all $(STEP) )
+	$(call run, ./region_device +p$(P) )
 
 # An origin's transfer in flight when the step packs it: two processes. Not
 # part of test: on Linux CI (LCI) both processes end with "Network completion
@@ -356,4 +405,4 @@ smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )
 
 clean:
-	rm -rf *.decl.h *.def.h *.o $(PROGS) charmrun abort-*.out region_ckpt.log region_ckpt_teardown.log
+	rm -rf *.decl.h *.def.h *.o $(PROGS) charmrun abort-*.out path-*.out region_ckpt.log region_ckpt_teardown.log
