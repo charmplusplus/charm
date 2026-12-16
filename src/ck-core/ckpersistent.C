@@ -121,7 +121,14 @@ std::atomic<const CmiDeviceOps*> g_deviceOps{nullptr};
 
 const CmiDeviceOps* needDeviceOps(const char* call, const char* what) {
   const CmiDeviceOps* ops = g_deviceOps.load(std::memory_order_acquire);
+#if CMK_GPU
+  if (ops == nullptr)
+    CkAbort("%s: %s: reconverse was built without CUDA or HIP (CmiDeviceOpsNative gives no device operations); "
+            "build it with CUDA or HIP for device regions\n",
+            call, what);
+#else
   if (ops == nullptr) CkAbort("%s: %s: device regions need a CUDA or HIP build\n", call, what);
+#endif
   return ops;
 }
 CkpvStaticDeclare(int, persistentCtlHandlerIdx);
