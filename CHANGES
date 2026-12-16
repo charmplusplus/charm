@@ -537,6 +537,10 @@ Arrays, reductions, multicast and load balancing:
   there in the order sent. rebuild(CkSectionInfo&) schedules the
   rebuild for the next multicast, and setSection(CkSectionInfo&),
   which built a registered section's tree a second time, aborts.
+  A cross-array section keeps one final reducer, so a client set
+  while its sub-sections' results are arriving no longer leaves
+  that reduction incomplete. A copy-constructed group section
+  proxy keeps its delegation.
   Cross-array section reductions keep
   the reducer type, user flag and callback (#4199). New tests
   section_migrate and section_offhome.

@@ -56,9 +56,18 @@ cookie given to `rebuild`, aborts with a message.
   inline may set the next client. On another PE the callback is sent to the
   home PE (`recvSectionClient`), all sub-sections of a cross-array section
   in one message; it takes effect when the home PE handles the message, in
-  the sender's order. For a cross-array section the home PE then starts a
-  new final reducer, so a client set while the sub-sections' results of one
-  reduction are arriving loses that reduction. Off the home PE a `call1Fn`
+  the sender's order. A cross-array section has one final reducer
+  (`XArraySectionReducer`), made when the section is delegated, or at the
+  first client for a section over several groups. Each sub-section's record
+  holds it (`xred`) together with the stored callback the sub-section roots
+  share (`xcb`), which deposits a sub-section's result with the reducer.
+  Setting a client replaces only the reducer's final callback (`setFinalCB`;
+  the reducer too sends through a copy), so sub-section results that are
+  arriving are kept, and the reduction goes to the old client or the new
+  one. A sub-section that was given a client of its own, through a proxy
+  made from one `CkSectionID` of the cross-array proxy, keeps the shared
+  callback undeleted and takes it back at the next cross-array client. Off
+  the home PE a `call1Fn`
   callback (`CkCallback(Ck1CallbackFn)`), whose function would run on the
   home PE, and the `redClientFn` form abort; a `callCFn` callback is sent like any
   other and runs on the PE that made it. A proxy with no section sets

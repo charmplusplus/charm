@@ -148,8 +148,6 @@ class CkMulticastMgr: public CkDelegateMgr
     private:
         /// Fill the SectionInfo cookie in the SectionID obj with relevant info
         void prepareCookie(mCastEntry *entry, CkSectionID &sid, const CkArrayIndex *al, int count, CkArrayID aid);
-        /// The reduction client of the n sub-sections of a cross-array section
-        CkCallback *newXArrayCallback(int n);
         mCastEntry *rebuild(mCastRoot *rec);
         void setSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb);
         void homeSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb);

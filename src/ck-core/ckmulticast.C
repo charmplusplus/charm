@@ -222,8 +222,27 @@ struct mCastRoot {
 #endif
   /// The section's current root entry, never obsolete
   mCastEntry *cur;
+  /// A sub-section of a cross-array section: the section's final reducer,
+  /// and the stored callback its sub-section roots share, which deposits a
+  /// sub-section's result with the reducer. Else NULL.
+  ck::impl::XArraySectionReducer *xred = NULL;
+  CkCallback *xcb = NULL;
   mCastRoot(mCastEntry *e): cur(e) {}
 };
+
+/// Give the sub-sections recs of one cross-array section their final reducer.
+/// Neither object is freed: a section is never destroyed.
+static void makeXReducer(const std::vector<mCastRoot *> &recs)
+{
+  ck::impl::XArraySectionReducer *red = new ck::impl::XArraySectionReducer((int)recs.size());
+  CkCallback *cb = new CkCallback(ck::impl::processSectionContribution, red);
+  for (mCastRoot *rec : recs) {
+    rec->xred = red;
+    rec->xcb = cb;
+    delete rec->cur->red.storedCallback;
+    rec->cur->red.storedCallback = cb;
+  }
+}
 
 /// p, on this PE, must be a root record: what was given a section proxy's cookie
 static inline void checkRoot(void *p, const char *what)
@@ -454,25 +473,6 @@ void CkMulticastMgr::resetSection(CProxySection_ArrayBase &proxy)
   (void)proxy;
 }
 
-/// The reduction client of every sub-section of a cross-array section: it
-/// deposits the sub-section's result with a reducer over the n sub-sections,
-/// which sends the final result to the callback the members contributed with.
-CkCallback *CkMulticastMgr::newXArrayCallback(int n)
-{
-  /** @warning: Each instantiation is a mem leak! :o
-   * The class is trivially small, but there's one instantiation for each
-   * section delegated to CkMulticast. The objects need to live as long as
-   * their section exists and is used. The idea of 'destroying' an array
-   * section is still academic, and hence no effort has been made to charge
-   * some 'owner' entity with the task of deleting this object.
-   *
-   * Reimplementing delegated x-array reductions will make this consideration moot
-   */
-  ck::impl::XArraySectionReducer *red = new ck::impl::XArraySectionReducer(n, nullptr);
-  return new CkCallback(ck::impl::processSectionContribution, red);
-}
-
-
 /// Fill entry with the section's members and make the section cookie name a new root record for it
 void CkMulticastMgr::prepareCookie(mCastEntry *entry, CkSectionID &sid, const CkArrayIndex *al, int count, CkArrayID aid)
 {
@@ -518,21 +518,19 @@ void CkMulticastMgr::initDelegateMgr(CProxy *cproxy, int opts)
 
   CProxySection_ArrayBase *proxy = (CProxySection_ArrayBase *)cproxy;
   int numSubSections = proxy->ckGetNumSubSections();
-  CkCallback *sectionCB = NULL;
-  // If its a cross-array section,
-  if (numSubSections > 1)
-      sectionCB = newXArrayCallback(numSubSections);
+  std::vector<mCastRoot *> recs;
   for (int i=0; i<numSubSections; i++)
   {
       CkArrayID aid = proxy->ckGetArrayIDn(i);
       mCastEntry *entry = new mCastEntry(aid);
       CkSectionID *sid = &( proxy->ckGetSectionID(i) );
       const CkArrayIndex *al = proxy->ckGetArrayElements(i);
-      if (numSubSections > 1)
-          entry->red.storedCallback = sectionCB;
       prepareCookie(entry, *sid, al, proxy->ckGetNumElements(i), aid);
+      recs.push_back((mCastRoot *)sid->_cookie.get_val());
       initCookie(entry);
   }
+  // A cross-array section reduces per sub-section and then over them.
+  if (numSubSections > 1) makeXReducer(recs);
 }
 
 
@@ -1300,23 +1298,34 @@ void CkMulticastMgr::recvSectionClient(const std::vector<CkSectionInfo> &secs, b
 
 void CkMulticastMgr::homeSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb)
 {
-  int numSubSections = secs.size();
-  // The sub-sections of a cross-array section share one stored callback.
-  delete localRoot(secs[0], "setReductionClient")->red.storedCallback;
-  CkCallback *sectionCB = cb ? new CkCallback(*cb) : NULL;
-  if (numSubSections > 1)
-  {
+  std::vector<mCastRoot *> recs;
+  for (const CkSectionInfo &sec : secs) {
+    localRoot(sec, "setReductionClient");
+    recs.push_back((mCastRoot *)sec.val);
+  }
+  if (recs.size() > 1) {
     /** @warning: setReductionClient in cross section reduction should be phased out
      * Issue: https://github.com/charmplusplus/charm/issues/1249
-     * The XGroupSectionReducer object is not freed.
      */
-    // Each sub-section deposits its result with the final cross-section reducer
-    ck::impl::XGroupSectionReducer *red =
-      new ck::impl::XGroupSectionReducer(numSubSections, sectionCB);
-    sectionCB = new CkCallback(ck::impl::processSectionContribution, red);
+    // The section keeps its one final reducer, so sub-section results on
+    // their way are not lost; only the reducer's client changes. A section
+    // over several groups gets the reducer here, at its first client.
+    if (recs[0]->xred == NULL) makeXReducer(recs);
+    recs[0]->xred->setFinalCB(cb);
+    // A sub-section that was given a client of its own takes the shared one again.
+    for (mCastRoot *rec : recs) {
+      sectionRedInfo &red = rec->cur->red;
+      if (red.storedCallback != rec->xcb) {
+        delete red.storedCallback;
+        red.storedCallback = rec->xcb;
+      }
+    }
+    return;
   }
-  for (int i=0; i<numSubSections; i++)
-      localRoot(secs[i], "setReductionClient")->red.storedCallback = sectionCB;
+  // One section. The shared callback of a cross-array section is not deleted.
+  sectionRedInfo &red = recs[0]->cur->red;
+  if (red.storedCallback != recs[0]->xcb) delete red.storedCallback;
+  red.storedCallback = cb ? new CkCallback(*cb) : NULL;
 }
 
 

@@ -8277,9 +8277,10 @@ reduction the members contribute in answer to that multicast goes to that
 client, and the multicasts sent on one PE start down the tree in the order
 sent. Nothing is ordered between different PEs (a chare that migrates
 between two sends issues them on different PEs), and members are not
-promised two multicasts in the order they were sent. Set a client while no
-reduction of the section is in progress. A migrating owner whose callback
-names itself by array index does not need to set the client again.
+promised two multicasts in the order they were sent. A client set while a
+reduction of the section is in progress receives that reduction's result,
+or the previous client does; no result is lost. A migrating owner whose
+callback names itself by array index does not need to set the client again.
 
 ``setReductionClient`` copies the ``CkCallback``: the pointer passed stays
 the caller's, to reuse or delete, on the home PE and away from it. A null
