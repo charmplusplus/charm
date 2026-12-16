@@ -74,7 +74,8 @@ Reconverse does not order two messages from one PE to another, and
 `recvFromRemote` and `recvSectionClient` are different entry methods. Each
 `CkMulticastMgr` branch therefore numbers what it forwards to each home PE
 (`seqTo[home]`), multicasts and reduction clients of all sections homed
-there in one sequence. A forwarded multicast carries the sending PE and the
+there in one sequence. A branch runs only on its own PE, which the
+forwarding paths assert, so the counter is that PE's. A forwarded multicast carries the sending PE and the
 number in its cookie while in transit (`pe` and `redNo`; `val` is the
 record); `recvSectionClient` takes them as parameters. The home PE handles
 a forwarded operation only when its number is the next one from that sender

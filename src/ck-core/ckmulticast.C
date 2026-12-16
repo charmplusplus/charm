@@ -984,7 +984,8 @@ void CkMulticastMgr::sendToSection(CkDelegateData *pd,int ep,void *m, CkSectionI
   if (rec == NULL) {
     // The section's home is another PE: the whole message goes there. In
     // transit its cookie holds the record, this PE and this PE's sequence
-    // number for the home PE.
+    // number for the home PE. seqTo is this PE's: a branch runs on its own PE.
+    CkAssert(this == CProxy_CkMulticastMgr(thisgroup).ckLocalBranch());
     msg->_cookie = CkSectionInfo(CkMyPe(), s.get_val(), (int)seqTo[s.get_pe()]++, s.get_aid());
     CProxy_CkMulticastMgr(thisgroup)[s.get_pe()].recvFromRemote(msg);
     return;
@@ -1009,6 +1010,7 @@ void CkMulticastMgr::recvFromRemote(multicastGrpMsg *msg)
 void CkMulticastMgr::inOrder(int srcPe, unsigned int seq, std::function<void()> op)
 {
   if (seq != seqFrom[srcPe]) {
+    CkAssert((int)(seq - seqFrom[srcPe]) > 0);   // not a number already handled
     early.emplace(std::make_pair(srcPe, seq), std::move(op));
     return;
   }
@@ -1284,6 +1286,7 @@ void CkMulticastMgr::setSectionClient(const std::vector<CkSectionInfo> &secs, co
             "PE %d with a CkCallback(Ck1CallbackFn), whose function would run on PE %d; "
             "use CkCallback(fn, param), which runs on the PE that made it, or an "
             "entry-method CkCallback", CkMyPe(), home, home);
+  CkAssert(this == CProxy_CkMulticastMgr(thisgroup).ckLocalBranch());
   CProxy_CkMulticastMgr(thisgroup)[home].recvSectionClient(secs, cb != NULL, cb ? *cb : CkCallback(),
                                                            CkMyPe(), seqTo[home]++);
 }
