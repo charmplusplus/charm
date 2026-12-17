@@ -2,8 +2,11 @@
  * migrate at load-balancing steps (run with +balancer RotateLB, which moves
  * every element one PE onward at each step).
  *
- * Element i of E (n = 2 x PEs elements, element i on PE i mod PEs) owns, on
- * its PE's device:
+ * Element i of E (n = 2 x PEs elements, element i on PE i mod PEs; with
+ * -elems N, n = N with elements 0 and 1 on PE 0 and element i >= 2 on PE
+ * i - 1 mod PEs, so counts are uneven and, for N <= PEs, the last PE, and with
+ * one PE per process the last process, starts with none) owns, on its PE's
+ * device:
  *   U, a region of its own device memory with 2 pieces (CkRegion(buf, bytes,
  *      CkMem::Device, dev)), the memory from the vendor's allocator or, under
  *      -ckmalloc, from CkDeviceMalloc (a block of HAPI's device pool under
@@ -39,7 +42,7 @@
  *     the runtime: A, and Big for element 0).
  * Then the elements destroy their regions and counters and the run ends at
  * quiescence. Arguments: procs=N, nodes=N (checked), -r N, -big MiB,
- * -ckmalloc. Under -ckmalloc with +gpupool the elements own U only (no A,
+ * -ckmalloc, -elems N. Under -ckmalloc with +gpupool the elements own U only (no A,
  * no Big): under +gpupool CkRegion::alloc of device memory aborts (refusal
  * P41). Device work the program queued on a region is complete at
  * AtSync (the rule for device regions). It prints "region_device_migrate:
@@ -137,6 +140,7 @@ static bool withAlloc() {
 
 class Main : public CBase_Main {
   int procs = 0, nodes = 0, infos = 0, round = 0;
+  int elems = 0;  // -elems: 0 is two elements per PE
   bool noDevice = false;
 
 public:
@@ -149,13 +153,15 @@ public:
       if (!strcmp(a, "-r") && k + 1 < m->argc) rounds = atoi(m->argv[++k]);
       else if (!strcmp(a, "-big") && k + 1 < m->argc) bigBytes = (size_t)atoi(m->argv[++k]) << 20;
       else if (!strcmp(a, "-ckmalloc")) ckMalloc = 1;
+      else if (!strcmp(a, "-elems") && k + 1 < m->argc) elems = atoi(m->argv[++k]);
       else if (!strncmp(a, "procs=", 6)) procs = atoi(a + 6);
       else if (!strncmp(a, "nodes=", 6)) nodes = atoi(a + 6);
       else CkAbort("region_device_migrate: unknown argument %s\n", a);
     }
     delete m;
     mainProxy = thisProxy;
-    nElems = 2 * CkNumPes();
+    if (elems != 0 && elems < 2) CkAbort("region_device_migrate: -elems needs at least 2 elements\n");
+    nElems = elems > 0 ? elems : 2 * CkNumPes();
     eProxy = CProxy_E::ckNew();
     CkPrintf("region_device_migrate %s: %d processes on %d hosts, %d PEs, %d elements, %d rounds, Big %zu MiB\n",
              caseName.c_str(), CkNumNodes(), CmiNumPhysicalNodes(), CkNumPes(), nElems, rounds, bigBytes >> 20);
@@ -187,7 +193,7 @@ public:
       CkExit();
     }
     if (++infos < CkNumPes() || noDevice) return;
-    for (int i = 0; i < nElems; i++) eProxy[i].insert(i % CkNumPes());
+    for (int i = 0; i < nElems; i++) eProxy[i].insert((elems > 0 && i > 0 ? i - 1 : i) % CkNumPes());
     eProxy.doneInserting();
     eProxy.setup();
   }

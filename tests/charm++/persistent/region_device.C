@@ -5,7 +5,10 @@
  * CUDA or HIP build the native operations are installed instead, and the test
  * prints "skipped" and exits.
  *
- * Element i of E is on PE i. Element 0 owns two device regions with a piece
+ * Element i of E is on PE i; with -elems N there are N elements, elements 0
+ * and 1 on PE 0 and element i >= 2 on PE i - 1 (modulo the PEs), so counts
+ * are uneven and, for N <= PEs, the last PE (and with one PE per process
+ * the last process) starts with none. Element 0 owns two device regions with a piece
  * per element: A, of memory it allocates on device 0 (CkRegion(buf, bytes,
  * CkMem::Device, 0)), and B, from CkRegion::alloc on device 1. Each has a
  * counter of nElems whose action takes the round. Every element, element 0
@@ -90,7 +93,7 @@
  * checks it. Element 1 checks those bytes in ckJustMigrated and at
  * ResumeFromSync on the new PE.
  *
- * Usage: region_device [-r rounds] [-step | -live] [expect=...] [procs=N]
+ * Usage: region_device [-r rounds] [-step | -live] [-elems N] [expect=...] [procs=N]
  */
 #include "region_device.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentUseMockDeviceForTest, CkPersistentMigrationCountsHere
@@ -167,6 +170,7 @@ public:
     stepRound = 0;
     live = 0;
     bool step = false;
+    int elems = 0;  // -elems: 0 is one element per PE
     for (int k = 1; k < m->argc; k++) {
       const char* a = m->argv[k];
       if (!strcmp(a, "-r") && k + 1 < m->argc) rounds = atoi(m->argv[++k]);
@@ -176,6 +180,7 @@ public:
       else if (!strcmp(a, "expect=network")) expectPath = NETWORK;
       else if (!strcmp(a, "expect=staged")) expectPath = STAGED;
       else if (!strncmp(a, "procs=", 6)) procs = atoi(a + 6);
+      else if (!strcmp(a, "-elems") && k + 1 < m->argc) elems = atoi(m->argv[++k]);
       else CkAbort("region_device: unknown argument %s\n", a);
     }
     delete m;
@@ -188,18 +193,20 @@ public:
     if (procs > 0 && CkNumNodes() != procs)
       CkAbort("region_device: %d processes, expected %d\n", CkNumNodes(), procs);
     if (step && CkNumPes() < 2) CkAbort("region_device: -step and -live need 2 PEs\n");
+    if (elems != 0 && elems < 2) CkAbort("region_device: -elems needs at least 2 elements\n");
     if (rounds == 0) rounds = live ? 7 : 4;
     if (step && rounds < 3) rounds = 3;
     if (step) stepRound = 2;
-    CkPrintf("region_device: %d processes, %d PEs, %d rounds%s\n", CkNumNodes(), CkNumPes(), rounds,
+    nElems = elems > 0 ? elems : CkNumPes();
+    CkPrintf("region_device: %d processes, %d PEs, %d elements%s, %d rounds%s\n", CkNumNodes(), CkNumPes(), nElems,
+             elems > 0 ? " (two on PE 0)" : "", rounds,
              live   ? ", a migration after every even round, live device contents"
              : step ? ", a migration after round 2"
                     : "");
     mainProxy = thisProxy;
     gProxy = CProxy_G::ckNew();
-    nElems = CkNumPes();
     eProxy = CProxy_E::ckNew();
-    for (int i = 0; i < nElems; i++) eProxy[i].insert(i);
+    for (int i = 0; i < nElems; i++) eProxy[i].insert(elems > 0 ? (i < 2 ? 0 : i - 1) % CkNumPes() : i);
     eProxy.doneInserting();
     eProxy[0].setup();
     CcdCallFnAfter(watchdog, nullptr, 60000.0);
@@ -349,7 +356,10 @@ public:
   }
   void ckAboutToMigrate() {
     ArrayElement::ckAboutToMigrate();
+    // just before this element's pack: another element's pack on this PE
+    // (element 1's D under -elems) is not counted
     skipBase = CkPersistentMigrationCountsHere().contentsSkipped;
+    outBase = CkPersistentMigrationCountsHere().deviceCopiesOut;
   }
 
   // owner
@@ -566,7 +576,6 @@ public:
   void maybeAtSync() {
     if (originReady && (thisIndex != 0 || ownerReady)) {
       originReady = ownerReady = false;
-      if (thisIndex == 0) outBase = CkPersistentMigrationCountsHere().deviceCopiesOut;  // they come at the pack
       dWritten = false;
       AtSync();
       // after the AtSync and before the migration, which departs only once

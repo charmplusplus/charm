@@ -24,7 +24,9 @@
 #                  processes through IPC, through the network
 #                  (+region_device_ipc off) and staged (+nordma); migration;
 #                  the refusal P41 (CkRegion::alloc of device memory under
-#                  +gpupool).
+#                  +gpupool); uneven element counts (-elems) with a PE, and
+#                  in 3 processes a process, that starts with none. This
+#                  directory has no tiers: no CI job runs it.
 #                  Two processes go through testrun's TESTRUN_PROCS=2 (lcrun,
 #                  or TESTRUN_LAUNCHER under a batch system, which must show
 #                  both GPUs to every process for the IPC case).
@@ -152,6 +154,8 @@ test: all
 	$(call run, ./region_device_migrate +p2 $(STEP) )
 	$(call run, ./region_device_migrate +p2 -ckmalloc $(STEP) +gpupool )
 	TESTRUN_PROCS=2 $(call run, ./region_device_migrate +p4 procs=2 -big 64 $(STEP) +ipc )
+	$(call run, ./region_device_migrate +p2 -elems 3 $(STEP) )
+	TESTRUN_PROCS=3 $(call run, ./region_device_migrate +p3 procs=3 -elems 3 -big 64 $(STEP) +ipc )
 
 test-2nodes: all
 	$(call device_path,2nodes-network,+p2 procs=2 nodes=2 expect=network,$(NET_LINE))
@@ -168,3 +172,5 @@ test-mock: all
 	$(call device_path,staged,+p4 procs=2 nodes=1 expect=staged +nordma,$(STAGED_LINE))
 	$(call run, ./region_device_migrate +p2 $(STEP) )
 	TESTRUN_PROCS=2 $(call run, ./region_device_migrate +p4 procs=2 -big 64 $(STEP) +ipc )
+	$(call run, ./region_device_migrate +p2 -elems 3 $(STEP) )
+	TESTRUN_PROCS=3 $(call run, ./region_device_migrate +p3 procs=3 -elems 3 -big 64 $(STEP) +ipc )
