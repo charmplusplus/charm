@@ -2,7 +2,8 @@
  * with 2 PEs in one process, and must exit nonzero with its message (see the
  * Makefile). Element 0 owns a region of two pieces and a counter of 1;
  * element 1 is its origin unless the mode says otherwise. Elements 0 and 1 are
- * on PE 0.
+ * on PE 0. In a CUDA or HIP build, device, stream_host_remote and
+ * device_no_device print "skipped:" and exit 0 (the Makefile does not run them).
  *
  *   past_piece      a put larger than its piece
  *   past_offset     a put that fits but not at its offset
@@ -262,14 +263,18 @@ public:
       if (m->argc > 1 && !strcmp(m->argv[1], modeNames[k])) mode = k;
     if (mode < 0) CkAbort("region_errors: give a mode\n");
     if (mode == DELETE_ARRAY_JUSTMIGRATED && CkNumPes() < 3) CkAbort("region_errors: %s needs 3 PEs\n", m->argv[1]);
+#if CMK_GPU
+    // device checks the refusal of a build without CUDA or HIP; the other two
+    // run under the mock device operations, which a GPU build does not install
+    if (mode == STREAM_HOST_REMOTE || mode == DEVICE_NO_DEVICE || mode == DEVICE) {
+      CkPrintf("region_errors: %s skipped: a CUDA or HIP build installs the native device operations\n", m->argv[1]);
+      delete m;
+      CkExit();
+      return;
+    }
+#endif
     if (mode == STREAM_HOST_REMOTE && CkNumNodes() < 2)
       CkAbort("region_errors: %s needs 2 processes\n", m->argv[1]);
-#if CMK_GPU
-    if (mode == STREAM_HOST_REMOTE || mode == DEVICE_NO_DEVICE || mode == DEVICE)
-      CkAbort("region_errors: %s skipped (a CUDA or HIP build): device regions need a CUDA or HIP build; a stream "
-              "into a host region of another process cannot be carried; migrates only to PEs with a device\n",
-              m->argv[1]);
-#endif
     delete m;
     mainProxy = thisProxy;
     helperProxy = CProxy_Helper::ckNew();

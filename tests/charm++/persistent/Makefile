@@ -1,5 +1,11 @@
 -include ../../common.mk
+-include ../../../include/conv-mach-opt.mak
 CHARMC = ../../../bin/charmc $(OPTS)
+
+# A CUDA or HIP build (BUILD_CUDA or BUILD_HIP, from conv-mach-opt.mak) skips
+# the region_errors modes that check a build without one or that run under the
+# mock device operations.
+GPU_BUILD := $(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP))
 
 PROGS = region_basic region_teardown region_sdag region_qd region_errors region_ckpt region_bound \
 	region_arraygone region_migrate region_contents region_holds region_ready region_device
@@ -327,9 +333,13 @@ test: all
 	$(call expect_abort,region_errors,rearm_auto,re-arms itself)
 	$(call expect_abort,region_errors,destroyed_use,is destroyed)
 	$(call expect_abort,region_errors,destroy_twice,is destroyed)
+ifeq ($(GPU_BUILD),)
 	$(call expect_abort,region_errors,device,device regions need a CUDA or HIP build)
 	$(call expect_abort,region_errors,device_no_device,an owner of a device region migrates only to PEs with a device,$(STEP))
 	$(call expect_abort2,region_errors,stream_host_remote,a stream into a host region of another process)
+else
+	@echo "region_errors device, device_no_device, stream_host_remote skipped (a CUDA or HIP build)"
+endif
 	$(call expect_abort,region_errors,local_and_done,give .local or .done)
 	$(call expect_abort,region_errors,not_simple,only for a region made with a callback)
 	$(call expect_abort,region_errors,bad_action,must take no parameters)
