@@ -27,7 +27,7 @@ class ImageData
                          const int& sizey,
                          const int req_wid,
 						 const int req_ht,
-                         const byte* src);
+                         const unsigned char* src);
 
         /*
            This function returns the pre-calculated size of image data buffer
@@ -85,14 +85,14 @@ class ImageData
            -------------------------------------------------------------------
         */
         int AddImage (const int req_wid,
-                      byte* dest        = NULL);
+                      unsigned char* dest        = NULL);
 	
 	void WriteHeader(ImageDataCombine_t combine,
                       const liveVizRequest* req,
-                      byte* dest);
+                      unsigned char* dest);
 	void ReadHeader(ImageDataCombine_t &combine,
                       liveVizRequest* req,
-                      const byte* src);
+                      const unsigned char* src);
 				  
         /*
            This function calculates the size of buffer required to fit the
@@ -104,7 +104,7 @@ class ImageData
         /*
            This function copies image data from n-input msgs to 'dest' buffer. 
         */
-        void CombineImageData (int nMsg, CkReductionMsg **msgs, byte* dest);
+        void CombineImageData (int nMsg, CkReductionMsg **msgs, unsigned char* dest);
 
 
         /*
@@ -113,7 +113,7 @@ class ImageData
            image (rectangle) and copies data from input image data buffer
            to image buffer.
         */
-        byte* ConstructImage (byte* src, 
+        unsigned char* ConstructImage (unsigned char* src,
                               liveVizRequest& req);
 
     private:
@@ -125,7 +125,7 @@ class ImageData
            "dest" buff. Here 'n' indicates, number of lines of data in 'dest'
            buff.
         */
-        int CopyImageData (byte* dest, int n, const CkReductionMsg* msg,
+        int CopyImageData (unsigned char* dest, int n, const CkReductionMsg* msg,
                            ImageDataCombine_t reducer);
 
 
@@ -133,7 +133,7 @@ class ImageData
            This function clips the input image. In some cases, it allocates
            a buffer for clipped image (freed by destructor).
         */
-        byte* GetClippedImage (const byte* img,
+        unsigned char* GetClippedImage (const unsigned char* img,
                                const int& startx,
                                const int& starty,
                                const int& sizex,
@@ -147,7 +147,7 @@ class ImageData
         /*
            This function checks whether input pixel is black or not.
         */
-        inline bool IsPixelOn (const byte* pixel)
+        inline bool IsPixelOn (const unsigned char* pixel)
         {
             bool isOn = false;
 			
@@ -165,7 +165,7 @@ class ImageData
         /*
            This function copies src pixel to dest pixel.
         */
-        inline void CopyPixel (byte* dest, const byte* src)
+        inline void CopyPixel (unsigned char* dest, const unsigned char* src)
         {
             int i = 0;
             while (i < m_bytesPerPixel)
@@ -245,7 +245,7 @@ class ImageData
 	
 	/// Get the header for this line of this compressed image.
 	LineHeader *getHeader(void *src,int lineNo) {
-		return (LineHeader *)(((byte *)src)
+		return (LineHeader *)(((unsigned char *)src)
 			+sizeof(ImageHeader)
 			+lineNo*sizeof(LineHeader)
 		);
@@ -257,7 +257,7 @@ class ImageData
         /*
            points to buffer holding merged header
         */
-        byte*   m_header;
+        unsigned char*   m_header;
 
 
         // initialized by GetClippedImage ()
@@ -265,7 +265,7 @@ class ImageData
         /*
            points to clipped image buffer
         */
-        byte*   m_clippedImage;
+        unsigned char*   m_clippedImage;
 
         /*
            tells if buffer pointed to by "m_clippedImage" was allocated afresh.

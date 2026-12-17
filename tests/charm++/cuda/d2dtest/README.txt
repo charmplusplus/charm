@@ -61,6 +61,54 @@ What it checks
      sender's first message may: the sender then asks the home for the
      location, so N is at most the number of senders in either ring.
 
+  8. The posted buffer (-p equal, -p larger, -p smaller; run instead of checks
+     1-7). Each group branch sends one buffer to the next PE. With -p equal the
+     receiver's post entry method sets only the pointer, to a buffer 64
+     doubles longer whose whole length was filled first: the regular entry
+     method must receive that pointer and the sender's length, the source's
+     values must arrive, and the 64 doubles after them must keep their fill.
+     With -p larger and -p smaller the post entry method also writes a length
+     64 doubles larger, or one double smaller, and the run must abort with
+     "the post entry method changed the length parameter"; `make test` checks
+     the message.
+
+  9. The migration hold of a device post (-m with +balancer RotateLB; run
+     instead of checks 1-8). Elements of the Hold array receive one device
+     buffer per round, from a group branch on their own PE, another PE of
+     their process or a PE of the previous process. In rounds 0, 2 and 3 the
+     post entry method sends the element a message whose entry method calls
+     migrateMe (rounds 0 and 2, to another PE of its process) or AtSync
+     (round 3, RotateLB), while the post completions are kept back on every
+     PE (CkPostTestParkCompletions): the migration must stay pending until
+     the regular entry method has run, on the PE of the post, with the
+     sender's values. Round 0's sends to another process have no location
+     for the element (registered for any receiver); round 1, without
+     migrations, gives the senders the locations, so round 2's are sent by
+     IPC or RDMA. In round 2, once every migration is pending, each element
+     gets a second message: it is not kept back (as a host post message
+     would be), its post entry method runs on the same PE, and both regular
+     entry methods must run there before the migration. Round 4 does not
+     migrate; each element asks its round-2 sender again (below, 3
+     processes). The PEs' post counts must show a hold and a release per
+     message and no message kept back, and the PEs' migration counts
+     (CkMigrationCounts) must balance, here and after checks 1-7. A watchdog
+     aborts with the round's number if the migrations are not all pending
+     within 60 s. Needs at least 2 PEs per process. Fails without the hold
+     that CkRdmaDeviceIssueRgets takes (charm#4459): the element then
+     reaches ckAboutToMigrate before its regular entry method, which aborts.
+
+     With 3 or more processes round 4 is an EXPECTED ABORT until the device
+     send path handles a stale location: a sender in the previous process
+     still has the location from before RotateLB's step, and an element
+     that RotateLB migrated to the next process receives a message the
+     sender addressed to the process it left. Run
+
+       srun -n 3 ... ./d2dtest +pe 6 -m +balancer RotateLB
+
+     and expect a nonzero exit with "Destination process does not match the
+     one the sender determined" after "hold round 3". `make test` cannot
+     launch 3 processes, so this line is not in the Makefile.
+
 Building
 --------
   make GPU=hip  CHARM_DIR=<build>          # AMD/ROCm; HIP_ARCH defaults to gfx90a
@@ -86,9 +134,11 @@ buffer, -i iterations, -e ring elements, -v verbose.
 
 Known coverage gaps
 -------------------
-  - Migration. CkRdmaDeviceIssueRgets aborts if a device buffer arrives at a
-    process other than the one the sender addressed, which is what happens when
-    an object migrates without CMK_GLOBAL_LOCATION_UPDATE. Nothing here
-    migrates, so that path is not exercised.
+  - Migration to another process. CkRdmaDeviceIssueRgets aborts if a device
+    buffer arrives at a process other than the one the sender addressed, which
+    is what happens when a sender with the element's old location sends after
+    a migration to another process (without CMK_GLOBAL_LOCATION_UPDATE).
+    Check 9's round 4 reaches it with 3 or more processes (above); with 1 or
+    2 processes no sender has a stale location.
   - Device channels (CkChannel) are not covered here; see
     examples/charm++/cuda/gpudirect/chantest.

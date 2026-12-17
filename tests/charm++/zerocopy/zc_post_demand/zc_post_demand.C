@@ -15,7 +15,13 @@
 // Every later round goes to the existing B[i] through the normal path; they
 // check that the element and the data stay right after the first delivery.
 //
-//   ./zc_post_demand [elements, default 8] [rounds, default 3] [doubles, default 4096]
+// With -next, A[i] sends to B[(i+1) % elements] instead, so the message that
+// demand-creates B[i+1] comes from another PE, and in two processes from the
+// other process for some i. Main then waits for quiescence after inserting A
+// before the first send: without the wait, a demand-created bound element can
+// be placed away from its partner (#4485).
+//
+//   ./zc_post_demand [-next] [elements, default 8] [rounds, default 3] [doubles, default 4096]
 #include "zc_post_demand.decl.h"
 #include <vector>
 
@@ -25,6 +31,7 @@
 /*readonly*/ int nElems;
 /*readonly*/ int nRounds;
 /*readonly*/ int bufLen;
+/*readonly*/ int shift;  // A[i] sends to B[(i + shift) % nElems]
 
 static double value(int idx, int round, int k) { return idx * 1000003.0 + round * 1009.0 + k; }
 
@@ -33,13 +40,15 @@ class Main : public CBase_Main {
   int finished = 0;
 public:
   Main(CkArgMsg *m) {
-    nElems = m->argc > 1 ? atoi(m->argv[1]) : 8;
-    nRounds = m->argc > 2 ? atoi(m->argv[2]) : 3;
-    bufLen = m->argc > 3 ? atoi(m->argv[3]) : 4096;
+    shift = CmiGetArgFlagDesc(m->argv, "-next", "A[i] sends to B[i+1]") ? 1 : 0;
+    const int argc = CmiGetArgc(m->argv);
+    nElems = argc > 1 ? atoi(m->argv[1]) : 8;
+    nRounds = argc > 2 ? atoi(m->argv[2]) : 3;
+    bufLen = argc > 3 ? atoi(m->argv[3]) : 4096;
     delete m;
     mainProxy = thisProxy;
-    CkPrintf("zc_post_demand: %d elements, %d rounds, %d doubles, %d PEs\n",
-             nElems, nRounds, bufLen, CkNumPes());
+    CkPrintf("zc_post_demand: %d elements, %d rounds, %d doubles, %d PEs, A[i] sends to B[i+%d]\n",
+             nElems, nRounds, bufLen, CkNumPes(), shift);
 
     aProxy = CProxy_A::ckNew(CkArrayOptions());
     for (int i = 0; i < nElems; i++) aProxy[i].insert(i % CkNumPes());
@@ -49,8 +58,13 @@ public:
     bopts.bindTo(aProxy);
     bProxy = CProxy_B::ckNew(bopts);
     seen.assign(nElems, 0);
-    aProxy.go();
+    if (shift == 0)
+      aProxy.go();
+    else  // until #4485 is fixed: every location is known before B's first message
+      CkStartQD(CkCallback(CkIndex_Main::start(), thisProxy));
   }
+
+  void start() { aProxy.go(); }
 
   void done(int idx, int pe, int rounds) {
     if (idx < 0 || idx >= nElems || seen[idx]++)
@@ -71,9 +85,9 @@ class A : public CBase_A {
   int round = 0, sources = 0, acks = 0;
 
   void sendRound() {
-    for (int k = 0; k < bufLen; k++) src[k] = value(thisIndex, round, k);
+    for (int k = 0; k < bufLen; k++) src[k] = value((thisIndex + shift) % nElems, round, k);
     CkCallback cb(CkIndex_A::sent(nullptr), thisProxy[thisIndex]);
-    bProxy[thisIndex].recv(round, bufLen, CkSendBuffer(src.data(), cb));
+    bProxy[(thisIndex + shift) % nElems].recv(round, bufLen, CkSendBuffer(src.data(), cb));
   }
   void next() {
     // The source buffer is reused only after its transfer finished and the
@@ -86,6 +100,8 @@ public:
   void sent(CkDataMsg *m) { delete m; sources++; next(); }
   void ack() { acks++; next(); }
 };
+
+static int senderOf(int b) { return (b - shift + nElems) % nElems; }
 
 class B : public CBase_B {
   std::vector<double> dst;
@@ -115,7 +131,7 @@ public:
         CkAbort("zc_post_demand: B[%d] round %d: element %d is %g, expected %g\n",
                 thisIndex, round, k, d[k], value(thisIndex, round, k));
     expect++;
-    aProxy[thisIndex].ack();
+    aProxy[senderOf(thisIndex)].ack();
     if (expect == nRounds) mainProxy.done(thisIndex, CkMyPe(), expect);
   }
 };

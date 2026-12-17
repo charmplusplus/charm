@@ -563,10 +563,11 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
 - A balancer that ends its phases by quiescence (DistributedLB's gossip)
   finishes under `+LBAsync` only once the application is quiet, such as with
   its elements stopped in `AtSyncWait()`.
-- Device transport: an element with device zerocopy sends or receives in
-  flight is not held back from a deferred move here; the migration holds
-  that device channels raise (`CkLocRec::migrationHolds`) still apply, and
-  the element is handed back where it lands (above).
+- Device transport: an element with device zerocopy sends in flight is not
+  held back from a deferred move here; the migration holds that device
+  channels and device post transfers into the element raise
+  (`CkLocRec::migrationHolds`; zerocopy-post.md, Device posts) still apply,
+  and the element is handed back where it lands (above).
 - The GPU trigger needs a GPU build; without one it never fires.
 
 ## Where in the source

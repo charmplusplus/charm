@@ -46,7 +46,16 @@ MAX_DIFF_CHARS = 120000
 MARKER = "<!-- feature-combinations-check -->"
 POLICY = "doc/internals/feature-combinations.md"
 TEMPLATE = ".github/pull_request_template.md"
-STATUSES = ("satisfied", "not satisfied", "unclear", "not applicable")
+STATUSES = ("satisfied", "not satisfied", "not stated", "unclear", "not triggered", "not applicable")
+# Always counted in the summary line; the others only when they occur.
+SUMMARY_STATUSES = ("satisfied", "not satisfied", "not stated")
+NOT_TRIGGERED = "not triggered"
+# An item named on the left is triggered exactly when one of the items on the
+# right is (names are template titles without the "(F...)" part).
+TRIGGERED_BY = {
+    "Supported cells": ("Cells", "Refused and rule-checked cells"),
+    "Review findings": ("Cells", "Refused and rule-checked cells"),
+}
 FOOTER = "Automated advisory check (Claude); a reviewer decides."
 RECONVERSE_REPO = "charmplusplus/reconverse"
 
@@ -223,8 +232,28 @@ def build_question(pr: int, info: dict, head_sha: str, base_ref: str, policy: st
 
 # --- The answer ------------------------------------------------------------------
 
-def parse_answer(text: str, n_items: int) -> dict:
-    """The model's JSON answer, checked. Raises ValueError with the reason."""
+def item_name(title: str) -> str:
+    """A template title without its "(F...)" part: "Cells (F1, F3)" -> "Cells"."""
+    return re.sub(r"\s*\(.*$", "", title).strip()
+
+
+def check_triggers(ans: dict, items: list[str]):
+    """Raises ValueError when an item of TRIGGERED_BY disagrees with the items it follows."""
+    status = {item_name(t): it["status"] for t, it in zip(items, ans["items"])}
+    for name, sources in TRIGGERED_BY.items():
+        present = [s for s in sources if s in status]
+        if name not in status or not present:
+            continue
+        triggered = any(status[s] != NOT_TRIGGERED for s in present)
+        if triggered and status[name] == NOT_TRIGGERED:
+            raise ValueError(f'"{name}" is "{NOT_TRIGGERED}", but {" or ".join(present)} is triggered; judge it.')
+        if not triggered and status[name] != NOT_TRIGGERED:
+            raise ValueError(f'"{name}" must be "{NOT_TRIGGERED}" when {" and ".join(present)} are.')
+
+
+def parse_answer(text: str, n_items: int, items: list[str] | None = None) -> dict:
+    """The model's JSON answer, checked. Raises ValueError with the reason.
+    With the template's item titles, also checks the trigger rules (TRIGGERED_BY)."""
     m = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.S)
     raw = m.group(1) if m else text.strip()
     try:
@@ -243,6 +272,8 @@ def parse_answer(text: str, n_items: int) -> dict:
     notes = ans.get("notes", [])
     if not isinstance(notes, list) or not all(isinstance(n, str) for n in notes):
         raise ValueError('"notes" must be a list of strings.')
+    if items is not None:
+        check_triggers(ans, items)
     return ans
 
 
@@ -257,13 +288,23 @@ def render_comment(ans: dict, items: list[str], head_sha: str, base_ref: str,
                    cost: float, run_link: str) -> str:
     lines = [MARKER, "### Feature-combinations check", "",
              f"Commit checked: `{head_sha}`. Policy: `{POLICY}` and the \"Feature combinations\" "
-             f"section of `{TEMPLATE}`, from `{base_ref}`.", "",
-             "| Item | Status | Evidence |", "|---|---|---|"]
+             f"section of `{TEMPLATE}`, from `{base_ref}`.", ""]
     counts = dict.fromkeys(STATUSES, 0)
+    rows, skipped = [], []
     for title, it in zip(items, ans["items"]):
         counts[it["status"]] += 1
-        lines.append(f"| {cell(title, 80)} | **{it['status']}** | {cell(it['evidence'])} |")
-    lines += ["", "Summary: " + ", ".join(f"{n} {s}" for s, n in counts.items() if n) + "."]
+        if it["status"] == NOT_TRIGGERED:
+            skipped.append(cell(title, 80))
+        else:
+            rows.append(f"| {cell(title, 80)} | **{it['status']}** | {cell(it['evidence'])} |")
+    if rows:
+        lines += ["| Item | Status | Evidence |", "|---|---|---|"] + rows
+    else:
+        lines.append("No item is triggered by this diff.")
+    if skipped:
+        lines += ["", "Not triggered by this diff: " + "; ".join(skipped) + "."]
+    shown = [s for s in STATUSES if s in SUMMARY_STATUSES or (counts[s] and s != NOT_TRIGGERED)]
+    lines += ["", "Summary: " + ", ".join(f"{counts[s]} {s}" for s in shown) + "."]
     notes = [n for n in ans.get("notes", []) if n.strip()][:5]
     if notes:
         lines += ["", "Notes:"] + [f"- {cell(n)}" for n in notes]
@@ -384,7 +425,7 @@ def main():
     if a.dry_run:
         print_plan(system, question, repo, pr, a.bot_login)
         if a.answer_file:
-            ans = parse_answer(Path(a.answer_file).read_text(), len(items))
+            ans = parse_answer(Path(a.answer_file).read_text(), len(items), items)
             print("=== Comment rendered from the answer file ===")
             print(render_comment(ans, items, head_sha, base_ref, 0.0, run_link))
         return
@@ -397,7 +438,7 @@ def main():
 
     def check(text):
         try:
-            parse_answer(text, len(items))
+            parse_answer(text, len(items), items)
             return None
         except ValueError as e:
             return str(e)
@@ -410,7 +451,7 @@ def main():
             budget_message="Not run: the budget for this check is used up. Answer now in the JSON "
                            "format with what you have, and say in notes what you could not check.",
             usage=usage)
-        body = render_comment(parse_answer(answer, len(items)), items, head_sha, base_ref,
+        body = render_comment(parse_answer(answer, len(items), items), items, head_sha, base_ref,
                               usage["cost"], run_link)
         print(f"done: {usage['turns']} turns, ${usage['cost']:.2f}", flush=True)
     except anthropic.APIStatusError as e:

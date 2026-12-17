@@ -343,6 +343,57 @@ Programming model and language bindings:
   Copy Entry Method Post API"; test:
   tests/charm++/zerocopy/zc_bcast_abort.
 
+- Zero-copy post size rules (#3989, #4499). Incompatible: a post
+  whose size is smaller than the source buffer's now aborts; it used
+  to transfer only the posted number of bytes. A late post
+  (CkPostBuffer, CkPostNodeBuffer) may post a larger buffer, which
+  receives the source's bytes and leaves the rest untouched. In the
+  inline and device (nocopydevice) forms the post entry method sets
+  only the pointer: one that writes the length parameter aborts. A
+  source of 2 GiB or more aborts. Manual: "Zero Copy Entry Method
+  Post API"; internals in doc/internals/zerocopy-post.md; test:
+  tests/charm++/zerocopy/zc_post_rules.
+
+- Zero-copy post API, device posts and registration modes (#4459).
+  A device post (nocopydevice) transfer now holds the receiving
+  element's migration, from the start of its transfers to its regular
+  entry method, as a host post transfer does; it used to take no hold,
+  so an element could be packed while the copy into its device buffer
+  was in flight. CkDyn device slots hold the receiving object's
+  migration the same way. A device post message to an element whose
+  migration is pending is not kept back: its post entry method runs on
+  the element's present PE and its transfer holds the migration too.
+  Deleting an object while a device post transfer to it is in flight
+  now aborts, as for a host post. A post or device message whose
+  regular delivery reaches an [exclusive] nodegroup entry method while
+  another PE holds the node lock no longer leaves a migration counted
+  as started (which made a later disk checkpoint wait forever); the
+  same holds for a CkDyn future value with a device slot.
+  Known limit: a device message sent after a migration to another
+  process, from a third process that still has the element's old
+  location, aborts ("Destination process does not match"); build with
+  -DCMK_GLOBAL_LOCATION_UPDATE=1 and migrate only at AtSync.
+  Incompatible: the regMode and deregMode fields of CkNcpyBufferPost
+  are ignored; the runtime system registers a posted buffer only for
+  an RDMA get and releases that registration when the message has
+  arrived. Code that sets the fields still compiles. A match that
+  waits while its element migrates no longer packs the two fields, so
+  a disk checkpoint holding such a match, written before this change,
+  does not restart after it. Incompatible: a send of a nocopy or
+  nocopypost parameter whose source CkNcpyBuffer was made with
+  CK_BUFFER_NOREG aborts at the sender, naming the entry method; such
+  a source used to crash in the receiver's release of a registration
+  that was never made. The manual's Post API section now documents
+  the reference form first (the post entry method takes the pointer
+  parameter by reference and sets it), then CkMatchBuffer and
+  CkPostBuffer, and the Direct API section states that a CkNcpyBuffer
+  names memory of an object that does not migrate before the transfer
+  completes. Manual: "Zero Copy Entry Method Post API"; internals in
+  doc/internals/zerocopy-post.md; tests: tests/charm++/cuda/d2dtest
+  (-m), tests/charm++/ckdyn (device/migrate, device/future,
+  migration_counts), tests/charm++/zerocopy/zc_post_async/ref_post,
+  zc_post_noleak, zc_bcast_abort, zc_post_exclusive.
+
 Object ids and element location:
 
 - 64-bit object ids (#3994; #4015, #4016, #4017, #4028, #4021, #4039,
@@ -456,6 +507,10 @@ Arrays, reductions, multicast and load balancing:
   reduction is created on a PE that is not running it. New tests
   reduction_migrate_ahead, reduction_empty_kid and
   reduction_while_inserting.
+  An element that migrates to a PE before its array's branch exists
+  there arrives once the branch has its reducer and broadcaster, so a
+  contribution from ckJustMigrated no longer crashes (SIGSEGV in
+  ArrayElement::contribute). New test immigrate_before_array.
   Contributions to one reduction that use different reducers abort
   with both reducer names instead of being read with the wrong layout
   (#4249).
@@ -466,7 +521,11 @@ Arrays, reductions, multicast and load balancing:
   flight (#4181); a root retired while its tree is being built stays
   retired (#4185); a root that moves twice in a row answers the next
   root later (#4188); a replaced tree is freed only after its last
-  message has arrived (#4206). Cross-array section reductions keep
+  message, including a late teardown or updateRedNo, has arrived,
+  and a retired root only after its tree is built (#4206, #4380); a
+  tree rebuilt by a multicast from an inline reduction client keeps
+  the reduction number that reduction advanced to (#4489).
+  Cross-array section reductions keep
   the reducer type, user flag and callback (#4199). New test
   section_migrate.
 
@@ -546,7 +605,14 @@ Arrays, reductions, multicast and load balancing:
   read sessions on different files can be in progress at the same
   time, a 0-byte write session completes at once, a read session
   frees its array and group, and the output file is opened in binary
-  mode on Windows (#4153). New test io_sessions.
+  mode on Windows (#4153). New test io_sessions. Reads on a session
+  that starts above offset 0, and reads in the last reader's extra
+  bytes, complete and post no unmatched buffers; a session's bytes
+  are split evenly among its readers (sizes differ by at most one
+  byte); the reader count is limited to the session's bytes, so a
+  session smaller than numReaders (or the default reader count) has
+  one reader per byte; Ck::IO::read aborts, in production builds
+  too, on a read outside the session (#4494). New test io_serveread.
 
 Checkpoint and fault tolerance:
 
@@ -836,6 +902,12 @@ Removed:
   (#4048); the TRAM tests, which are ported to htram; the
   CmiMemoryUsage stubs of conv-core (#4127); the unbuilt lci1
   backend of reconverse (reconverse #300).
+
+- The constants CK_PE_ALL and CK_PE_ALL_BUT_ME of charm.h, which
+  nothing used on element proxies. A send through a group or nodegroup
+  element proxy with a negative index now aborts; to reach every
+  branch, call the entry method on the group (nodegroup) proxy
+  (#4502). CK_PE_ANY remains, as the default PE of chare creation.
 
 Known gaps in the beta:
 

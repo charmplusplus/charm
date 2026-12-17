@@ -899,7 +899,8 @@ arguments should be passed in order to ``ckNew``. If the constructor
 takes no arguments, the parameters are omitted. By default, the new
 chare’s location is determined by the runtime system. However, this can
 be overridden by passing a value for ``destPE``, which specifies the PE
-where the chare will be created.
+where the chare will be created. Passing ``CK_PE_ANY`` (the default) as
+``destPE`` lets the runtime system place the chare.
 
 The chare creation method deposits the *seed* for a chare in a pool of
 seeds and returns immediately. The chare will be created later on some
@@ -4423,8 +4424,12 @@ accomplish this with the following syntax:
    fooProxy[somePE].someEntryMethod(parameters);
 
 This call is asynchronous and non-blocking; it returns immediately after
-sending the message. A message may be broadcast to all branches of a
-group (i.e., to all PEs) using the notation :
+sending the message. The index of an element proxy must be a PE number
+from 0 to ``CkNumPes()-1``; a send through an element proxy with a
+negative index aborts the run. Index -1 is refused too: it does not
+choose a PE for the message. To reach every branch, call the entry
+method on the group proxy itself. A message may be broadcast to all
+branches of a group (i.e., to all PEs) using the notation:
 
 .. code-block:: c++
 
@@ -4550,6 +4555,12 @@ completeness, example syntax for these two cases is shown below:
     // Invoke `someEntryMethod' on all logical nodes of
     // a NodeGroup whose proxy is `myNodeGroupProxy':
     myNodeGroupProxy.someEntryMethod(parameters);
+
+The index of an element proxy must be a node number from 0 to
+``CkNumNodes()-1``; a send through an element proxy with a negative index
+aborts the run. Index -1 is refused too: it does not choose a node for
+the message. To reach every branch, call the entry method on the
+nodegroup proxy itself, as above.
 
 It is worth restating that when an entry method is invoked on a
 particular branch of a nodegroup, it may be executed by *any* PE in that
@@ -4735,8 +4746,9 @@ A source buffer above the eager limit that you can leave untouched until the run
 
 The receiver can choose where the data goes only after seeing the message
    Use the **Zero Copy Entry Method Post API**: a ``nocopypost``
-   parameter, with ``CkPostBuffer`` and ``CkMatchBuffer`` or a post entry
-   method (:numref:`nocopyapi`). The data lands in the receiver's buffer, at
+   parameter, whose post entry method sets the buffer pointer, or calls
+   ``CkMatchBuffer`` for a buffer given to ``CkPostBuffer``
+   (:numref:`nocopyapi`). The data lands in the receiver's buffer, at
    the cost of a round trip for the metadata. It costs about what the Send
    API costs. It is point to point only; for a broadcast use the Send API.
 
@@ -5733,6 +5745,11 @@ beneficial than the Zero Copy Entry Method Send API because unlike the entry
 method Send API, which avoids just the sender side copy, the Zero Copy Direct
 API avoids both sender and receiver side copies.
 
+The Direct API is for objects that do not migrate while a handle is outstanding. A ``CkNcpyBuffer`` names memory
+of a specific object on a specific PE, and the runtime system does not follow the object if it migrates. If that
+object can migrate before the transfer completes, use the `Zero Copy Entry Method Post API
+<#zero-copy-entry-method-post-api>`__ or regions and counters (:numref:`regions`) instead.
+
 To send an array using the Zero Copy Direct API, define a CkNcpyBuffer
 object on the sender chare specifying the pointer, size, a CkCallback
 object and optional reg-mode and dereg-mode parameters.
@@ -6021,8 +6038,10 @@ segmentation fault. This mode is demonstrated in
 
 This mode is used for just storing pointer information without any
 actual networking or registration information. It cannot be used for
-performing any zerocopy operations. This mode was added as it was useful
-for implementing a runtime system feature.
+performing any zerocopy operations: a send of a ``nocopy`` or ``nocopypost``
+parameter whose ``CkNcpyBuffer`` has this mode aborts at the sender, naming the
+entry method, and the Direct API's ``get`` and ``put`` abort on it too. This
+mode was added as it was useful for implementing a runtime system feature.
 
 Memory De-registration and De-registration Modes
 ''''''''''''''''''''''''''''''''''''''''''''''''
@@ -6050,6 +6069,10 @@ de-registration responsibility transferred to the RTS.
 This mode is specified when the user doesn't want the RTS to de-register the buffer after the
 completion of the zero copy operation. It is beneficial when the user wants to reuse the same buffer
 (and reuse the ``CkNcpyBuffer`` object) by avoiding the cost of de-registration and registration.
+
+For a buffer posted with the `Zero Copy Entry Method Post API <#zero-copy-entry-method-post-api>`__, the
+``regMode`` and ``deregMode`` fields of ``CkNcpyBufferPost`` are ignored; the runtime system registers a posted
+buffer only when its transfer is an RDMA get and releases that registration when the message has arrived.
 
 
 Important Methods
@@ -6402,41 +6425,50 @@ Zero Copy Entry Method Send API and can be referenced from the previous section.
 we will highlight the differences between the two APIs and demonstrate the usage of the Post API
 on the receiver side.
 
-As previously mentioned, the Zero Copy Entry Method Post API matches and posts user buffers to receive the
-data sent by the sender. This is done using a special overloaded version of the recipient
-entry method, called Post entry method. The overloaded function has all the entry method parameters
-and an additional ``CkNcpyBufferPost`` array parameter at the end of the signature. Inside this post
-entry method, the user is required to make calls to ``CkMatchBuffer`` to specify the association between
-the received source buffer and a user provided integer tag. Additionally, for every ``CkMatchBuffer`` call,
-the user is also required to make a corresponding ``CkPostBuffer`` call with the same tag to specify the association
-between that tag and a receiver buffer. Note that the ``CkMatchBuffer`` call should always be made inside
-the Post Entry Method, whereas the ``CkPostBuffer`` call can be made from anywhere in the program whenever the
-receiver is ready to post a buffer. The Post Entry method executes on the arrival of the metadata message, and
-the ``CkPostBuffer`` call for receiving those buffers can be executed before, after, or inside the Post Entry Method.
-However, it is important to note that it is required that both the ``CkMatchBuffer`` and ``CkPostBuffer`` calls are made
-on the same PE.
+On the receiver, the Post API uses two overloads of the entry method. The **post entry method** has all the
+entry method's parameters and an additional ``CkNcpyBufferPost`` array parameter at the end of the signature.
+It runs when the message arrives, before the data is transferred, and supplies the buffer that the data of each
+``nocopypost`` parameter goes to. The **regular entry method** has the entry method's usual signature and runs
+after all the data has arrived in those buffers. The post entry method supplies the buffers in one of two
+forms.
 
-The post entry method also allows the receiver to specify the memory registration mode and the memory
-de-registration mode. This is done by indexing the ncpyPost array and assigning the ``regMode`` and ``deregMode``
-parameters present inside each array element of the ``CkNcpyBufferPost`` array. When the network memory
-registration mode is unassigned by the user, the default ``CK_BUFFER_REG`` regMode is used. Similarly, when
-the de-registration mode is unassigned by the user, the default ``CK_BUFFER_DEREG`` deregMode is used.
-It is important to ensure that the ``CkMatchBuffer`` call is made after setting the ``regMode`` and/or ``deregMode``
-parameters. A posted buffer is registered for each message it receives, in a handle that the runtime
-system keeps to itself, and the RTS releases that registration once the message has arrived, whatever the
-``deregMode``: no handle exists through which a registration kept with ``CK_BUFFER_NODEREG`` could
-be reused or released.
+**Setting the buffer pointer.** When the receiver's buffer is ready when the message arrives, the post entry
+method takes the pointer parameter by reference (``int *&arr``) and sets it to the buffer. This is the simplest
+form. For the entry method ``foo`` above:
 
-For the entry method ``foo`` specified with a nocopypost specifier, the resulting post entry method defined
-in the .C file will be:
+.. code-block:: c++
+
+   // post entry method: runs when the message arrives, before the transfer
+   void foo(int size, int *&arr, CkNcpyBufferPost *ncpyPost) {
+     myBuffer.resize(size);  // myBuffer is a std::vector<int> member of the chare
+     arr = myBuffer.data();  // the data is transferred into myBuffer
+   }
+
+   // regular entry method: runs after the data has arrived
+   void foo(int size, int *arr) {
+     // arr is myBuffer.data()
+   }
+
+The post entry method sets only the buffer pointers. It may take the other parameters by value, as ``size``
+here, or by reference, but it must not change the length parameter: the buffer must hold the sender's size, and
+a post entry method that changes the length parameter aborts the run. A larger buffer can be posted only through
+``CkPostBuffer`` (below), with its size stated explicitly. For an entry method with several ``nocopypost``
+parameters, the post entry method sets every pointer. A message uses one form for all its buffers: a post entry
+method that sets some pointers and calls ``CkMatchBuffer`` for others aborts the run. This form works for every
+kind of receiver: a chare, the mainchare, an array element, a group or nodegroup branch, and an SDAG ``when``
+(``tests/charm++/zerocopy/chare_post`` and ``tests/charm++/zerocopy/zc_post_async/ref_post``).
+
+**Matching a tag to a buffer posted separately.** When the buffer is not ready when the message arrives, or the
+receiver posts it before the message arrives, the post entry method calls ``CkMatchBuffer`` to associate each
+received source buffer with an integer tag, and the receiver calls ``CkPostBuffer`` with the same tag to associate
+that tag with a receiver buffer. The ``CkMatchBuffer`` call is made inside the post entry method, whereas the
+``CkPostBuffer`` call can be made from anywhere in the program whenever the receiver is ready to post a buffer:
+before, after, or inside the post entry method. Both calls must be made on the same PE. For the entry method
+``foo``, the post entry method of this form is:
 
 .. code-block:: c++
 
    void foo (int size, int *arr, CkNcpyBufferPost *ncpyPost) {
-
-     ncpyPost[0].regMode = CK_BUFFER_REG; // specify the regMode for the 0th pointer
-
-     ncpyPost[0].deregMode = CK_BUFFER_DEREG; // specify the deregMode for the 0th pointer
 
      myTag = CkNewPostTag(); // myTag is a member of the chare
 
@@ -6481,9 +6513,10 @@ As seen in the above example, the ``CkPostBuffer`` call has the following signat
 
 It takes three parameters, the destination buffer pointer, the size of the destination buffer and a tag.
 The first parameter is the destination buffer pointer where the user wants the source data. The second parameter
-is the size of the destination buffer. This size must be smaller than or equal to the size of the source buffer; a larger posted
-size aborts the run. When it is smaller, only that many bytes are transferred, and the size argument of the regular entry method
-still carries the sender's size, so the receiver must use its own record of what it posted (see issue #3989).
+is the size of the destination buffer. The posted size must be at least the size of the source buffer: a smaller size
+aborts the run, and a larger buffer receives the source's bytes, with the rest of it left untouched. The regular entry
+method receives the sender's size, which is the length of the data. A source of 2 GiB or more aborts the run, since posted
+sizes pass through ``int``.
 The third parameter is the same integer tag (``myTag`` in this case) that was used in the corresponding ``CkMatchBuffer``
 call inside the Post Entry Method.
 
@@ -6523,8 +6556,11 @@ A message that waits for its buffer prints a warning after 10 seconds, naming th
 every minute while it waits. ``+zc_post_warn_seconds <s>`` sets the first delay. A migration drops an
 object's unmatched posts, so an object that migrated since posting posts again in ``ckJustMigrated``.
 
-After the execution of the Post Entry Method with the ``CkMatchBuffer`` calls and corresponding ``CkPostBuffer`` calls,
-the regular entry method is executed to signal the completion of all zero copy transfers into the posted receiver buffers.
+The ``regMode`` and ``deregMode`` fields of ``CkNcpyBufferPost`` are ignored; the runtime system registers a
+posted buffer only when its transfer is an RDMA get and releases that registration when the message has arrived.
+
+Once the data has arrived in every buffer, set by the post entry method or matched and posted, the regular entry
+method is executed to signal the completion of all zero copy transfers into the posted receiver buffers.
 The regular entry method needs to be defined as in the case of the Entry Method Send API as shown below:
 
 .. code-block:: c++
@@ -6550,13 +6586,9 @@ In the .C file, we define a post entry method and a regular entry method:
   // post entry method
   void foo(int *arr1, int size1, char *arr2, int size2, CkNcpyBufferPost *ncpyPost) {
 
-    ncpyPost[0].regMode = CK_BUFFER_UNREG;
-    ncpyPost[0].deregMode = CK_BUFFER_DEREG;
     myTag1 = CkNewPostTag();
     CkMatchBuffer(ncpyPost, 0, myTag1);
 
-    ncpyPost[1].regMode = CK_BUFFER_PREREG; // myBuffer2 is allocated using CkRdmaAlloc
-    ncpyPost[1].deregMode = CK_BUFFER_NODEREG;
     myTag2 = CkNewPostTag();
     CkMatchBuffer(ncpyPost, 1, myTag2);
   }
@@ -6640,6 +6672,11 @@ Migration and destruction of the receiving element follow these rules:
   that arrives is kept by the runtime and delivered after the migration, at the element's new PE (or on its PE
   if it did not migrate), where its Post Entry Method runs. A buffer the element posts meanwhile for a message
   that was already waiting is filled on its present PE, and the migration waits for it too.
+  A device post message (``nocopydevice``) is not kept back: its Post Entry Method runs on the element's
+  present PE, and its transfer holds the migration too. Its sender chose the transfer for the receiver's
+  process, so a device message delivered in another process after the element would abort. A migration
+  therefore waits until the senders of device messages to the element stop; under ``+LBAsync`` or MetaLB,
+  where the element keeps running, a steady stream of device messages can delay its migration that long.
 - An element does not call AtSync() or migrateMe() while a message with several nocopypost buffers has some of
   its buffers posted and others not. Between AtSync() and ResumeFromSync(), the buffers of one multi-buffer
   message are all posted or none, whether or not the message has arrived. A message whose first transfer has
@@ -6676,6 +6713,17 @@ Supported:
 - ``migrateMe``: waits for transfers in flight (``hold_me``, ``held_back``, ``stay``, ``carry``, ``pair_pending``).
 - ``+LBAsync``: the same (``hold_lb +LBAsync``).
 - MetaLB: the same, at the steps it balances (``hold_lb +MetaLB``).
+- device posts (``nocopydevice``) with ``migrateMe`` and with ``AtSync()`` and a load balancer: the
+  same hold, from the start of the device transfers to the regular entry method
+  (``tests/charm++/cuda/d2dtest -m``, on a GPU machine), for a migration within a process, and for a
+  migration to another process when no sender still has the element's old location. A device message sent
+  after such a migration from a process that has the old location (neither the process the element left
+  nor the one it reached, which needs three or more processes) aborts the run today, with "Destination
+  process does not match the one the sender determined". The workaround is the build the note on migrating
+  GPU applications already requires: Charm++ built with ``-DCMK_GLOBAL_LOCATION_UPDATE=1``
+  (see `Global Location Update`_) gives every process the new locations at each load balancing step. Migrations must then
+  happen at ``AtSync()`` (``migrateMe`` and ``+LBAsync`` are not supported in that mode), and ``AtSync()``
+  migration of device post receivers across three or more processes works. A general fix is to follow.
 - disk checkpoint: written after waiting and in-flight messages complete (``ckpt``, ``ckpt_qd``).
 - destroying the whole array with waiting or unstarted posts and matches: dropped quietly (``whole_array``).
 - bound arrays: the hold is on the shared location record; destroying one bound array leaves none there
@@ -6700,7 +6748,8 @@ Refused (the run aborts with a message):
 Not yet considered:
 
 - the node-level calls (``CkMatchNodeBuffer``, ``CkPostNodeBuffer``).
-- device post transfers, which take no migration hold (charm#4459).
+- device posts under ``+LBAsync`` and MetaLB: the same hold, not tested; a migration waits until the
+  senders of device messages to the element stop (above).
 
 .. _callbacks:
 
@@ -10839,6 +10888,12 @@ where the data transfer will be enqueued (only used in the device memcpy and IPC
 As with the host-side Zero Copy API, the regular entry method is executed by the runtime
 system after the GPU buffer has arrived at the destination.
 
+The post entry method sets only the buffer pointer (and, optionally, the stream), never the length
+parameter, and the posted buffer must hold the sender's size. A post entry method that changes the
+length parameter aborts the run. A device post has no ``CkPostBuffer``, so it cannot post a larger
+buffer: the transfer moves the sender's bytes, and the regular entry method receives the sender's
+size. A source of 2 GiB or more aborts the run.
+
 Registration of device buffers, and when a source buffer may be reused
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -12276,6 +12331,10 @@ future is not resumed. ``main`` can return the code after
    }
 
 ``tests/charm++/mpi-interop/mpi_exitcode.cpp`` is a working example.
+Such a program ends Charm++ only with ``CkExit(code)``: it does not also
+end a pass with ``CkCallback::ckExit``, which under ``CharmLibInit`` ends
+only that pass. The exit that a later ``CkExit(code)`` broadcasts could
+reach a PE before the end of that pass reaches it, and the run would hang.
 
 The rule in library mode: end each Charm++ phase before calling MPI.
 Every message sent during a phase must have been received before the
@@ -14827,8 +14886,10 @@ Testing and coverage
 against the build (``make -C tests test``), or run ``make test`` in one
 directory. A build directory of the git checkout links these directories,
 so ``make -C <builddir>/tests test`` works too. The continuous integration
-runs a fixed subset of the test directories on every pull request
-(``TEST_DIRS`` in ``.github/workflows/reconverse-ci.yaml``).
+runs a fixed subset of the test directories (``TEST_DIRS`` in
+``.github/workflows/reconverse-ci.yaml``): all of it on Linux x86_64 for
+every pull request, a shorter list (``SHORT_DIRS``) on the other platforms,
+and all of it on every platform after each merge and nightly.
 
 How much of the runtime those tests reach is measured weekly with clang
 source-based coverage and published at

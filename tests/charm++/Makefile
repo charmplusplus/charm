@@ -25,6 +25,7 @@ DIRS = \
   io_read \
   io_sessions \
   io_post_tag \
+  io_serveread \
   groupdep_creator \
   sparse \
   sparse-coro \
@@ -72,6 +73,7 @@ DIRS = \
   reduction_migrate_ahead \
   reduction_empty_kid \
   reduction_while_inserting \
+  immigrate_before_array \
   bcast_epoch_wrap \
   section_migrate \
   mcast_remote \
