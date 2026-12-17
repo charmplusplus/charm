@@ -92,14 +92,18 @@ void UpdateLocation(MigrateInfo& migData)
   CkLocCache *cache = (CkLocCache *)CkLocalBranch(localLocMgr->getLocationCache());
 
   CmiUInt8 elementID = ck::ObjID(migData.obj.id).getElementID();
-  CkArrayIndex idx = localLocMgr->lookupIdx(elementID);
-
   CkLocEntry entry;
   entry.id = elementID;
   entry.pe = migData.to_pe;
   entry.epoch = cache->getEpoch(elementID) + 1;
 
-  localLocMgr->updateLocation(idx, entry);}
+  // A PE that has never seen the element may not know its index.
+  CkArrayIndex idx;
+  if (localLocMgr->lookupIdx(elementID, idx))
+    localLocMgr->updateLocation(idx, entry);
+  else
+    cache->updateLocation(entry);
+}
 #  endif
 
 #endif
