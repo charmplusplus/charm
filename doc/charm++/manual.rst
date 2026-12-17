@@ -11941,8 +11941,9 @@ it is when they ask.
   round left fired and un-armed is re-armed at the new PE as before.
 - A region of device memory travels as above, with the additions in Device
   Memory below: the contents of a ``CkRegion::alloc`` region are on the new
-  PE's device from the element's ``ResumeFromSync`` on, and device work of
-  the program on the region must be complete at ``AtSync``.
+  PE's device before ``ckJustMigrated``, and device work of the program on
+  the region must be complete at ``AtSync`` (and at the end of an entry
+  method that runs after it, before the migration).
 - **Dead contents can be left out.** By default a ``CkRegion::alloc``
   region's contents travel at every migration. Make it with
   ``CkRegion::alloc(bytes, CkRegion::SkipDeadContents)`` to tell the runtime
@@ -12140,17 +12141,19 @@ network prints a notice saying why.
 with these additions:
 
 - Device work of the program that reads or writes a device region must be
-  complete when the element calls ``AtSync``: the runtime system's copies do
-  not wait for the program's streams.
+  complete when the element calls ``AtSync``, and an entry method or action
+  of the element that runs between its ``AtSync`` and its migration must
+  finish its device work on the region before it returns: the runtime
+  system's copies run on a stream of its own and do not wait for the
+  program's streams.
 - A ``CkRegion::alloc`` region of device memory is allocated again on the
   device of the new PE (the one HAPI made current there), and its live
-  contents travel through host memory: during the load-balancing step, after
-  every transfer into the region has landed, the runtime system copies them
-  into pinned memory, sends them in the migration message, and copies them to
-  the new device. Origins get the region's new address, and the element's
-  ``ResumeFromSync`` runs, only once they are on the device (not yet in
-  ``ckJustMigrated``). ``SkipDeadContents`` leaves dead contents out, as for
-  host memory.
+  contents travel through host memory: when the element is packed, the
+  runtime system copies them from the device into the migration message and
+  waits for the copy; when it is unpacked, it copies them to the new device
+  and waits again. They are on the new device before ``ckJustMigrated``, as
+  the contents of a host region are; the PE runs nothing else while it
+  waits. ``SkipDeadContents`` leaves dead contents out, as for host memory.
 - A region of device memory the program allocated travels as any region of
   its own memory: ``pup`` carries the buffer, usually with
   ``pup_buffer_device``, and calls ``reopen``, which takes the device from
