@@ -1,9 +1,10 @@
 // An element that is created by a [createhere] message and destroys itself in that
-// entry method must be created again by the next such message. PE 1 sends three
+// entry method must be created again by the next such message. The last PE sends three
 // messages to one index whose home is PE 0, one after each quiescence.
-// The home's answer to PE 1's location request ("the element is on PE 1") can arrive
-// after the element was destroyed. If PE 1 accepts it, the next message finds a
-// location (PE 1) without an element: classic 8.1.1 crashed in CkArray::sendToPe,
+// (The last PE, so that with ++ppn 2 it is in another process than the home.)
+// The home's answer to the sender's location request ("the element is on you") can
+// arrive after the element was destroyed. If the sender accepts it, the next message
+// finds a location (this PE) without an element: classic 8.1.1 crashed in CkArray::sendToPe,
 // and a message held there for an arriving element would never be released.
 // From a program by Abhinaba Chakraborty (review of charm PR 4530).
 // Usage: ./recreate [b]   (any argument: an array with bounds)
@@ -49,7 +50,7 @@ public:
       return;
     }
     step++;
-    sender[1].send(step);
+    sender[CkNumPes() - 1].send(step);
     CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
   }
 };
@@ -57,7 +58,7 @@ public:
 class Sender : public CBase_Sender {
 public:
   Sender() {}
-  void send(int n) { elems[CkNumPes()].use(n); }  // home is PE 0, the sender is PE 1
+  void send(int n) { elems[CkNumPes()].use(n); }  // home is PE 0
 };
 
 class Elem : public CBase_Elem {

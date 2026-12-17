@@ -2381,6 +2381,8 @@ void CkLocCache::updateLocation(const CkLocEntry& newEntry)
   // An answer that says "the element is on this PE", sent before the element was
   // destroyed here: accepting it would make this PE wait for an element that is
   // not coming (CkArray::sendToPe holds messages for a location without a record).
+  // (An update for a later element with the same id that is migrating to this PE can
+  // be rejected too; its arrival sets the entry.)
   if (newEntry.pe == CkMyPe())
   {
     auto dead = destroyedHere.find(newEntry.id);
