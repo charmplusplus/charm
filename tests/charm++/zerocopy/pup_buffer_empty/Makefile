@@ -17,13 +17,11 @@ cifiles: pup_buffer_empty.ci
 pup_buffer_empty.o: pup_buffer_empty.C cifiles
 	$(CHARMC) -c pup_buffer_empty.C
 
-# The migrations that matter go to another process. Windows CI sets RUN_PROCS=
-# (no multi-process runs there); the runs then stay in one process.
-RUN_PROCS = TESTRUN_PROCS=2
-
+# With TESTRUN_PROCS=2 (CI's two-process step) this is 2 processes x 2 PEs:
+# some migrations cross processes and some stay in one. With one process, all
+# stay in it, and the run is a quick check of the copy path.
 test: all
-	$(RUN_PROCS) $(call run, +p2 ./pup_buffer_empty)
-	$(RUN_PROCS) $(call run, +p4 ./pup_buffer_empty)
+	$(call run, +p4 ./pup_buffer_empty)
 
 testp: all
 	$(call run, +p$(P) ./pup_buffer_empty)

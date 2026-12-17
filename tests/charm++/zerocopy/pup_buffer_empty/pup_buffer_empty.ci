@@ -8,7 +8,7 @@ mainmodule pup_buffer_empty
   {
     entry Main(CkArgMsg* m);
     entry [reductiontarget] void ready();
-    entry [reductiontarget] void arrived(int crossed);
+    entry [reductiontarget] void arrived(int crossed, int stayed);
     entry void sourceReleased();
     entry void quiet();
     entry [reductiontarget] void checked(int mismatches);

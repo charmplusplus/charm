@@ -1,8 +1,11 @@
 // An array element whose pup has two empty pup_buffers (0 elements, one with
 // the default allocator and one with a custom allocator) and one non-empty
 // pup_buffer as a control migrates with migrateMe((CkMyPe()+1)%CkNumPes()).
-// Run with two processes, so some of these migrations go to another process,
-// where a pup_buffer normally travels as a zero-copy get.
+// Run with two processes of two PEs each, so some of these migrations go to
+// another process, where a pup_buffer normally travels as a zero-copy get, and
+// some stay in their process, where the destination takes the source's pointer.
+// Main aborts if, with more than one process, no migration crossed processes,
+// or, with more PEs than processes, none stayed in its process.
 //
 // The test checks that the control buffer arrives intact and that, once the
 // migrations are over, every PE sees the same count of registered buffers in
@@ -10,8 +13,9 @@
 //
 // "Over" is two events, not a delay: every element has run ckJustMigrated
 // (reduction to Main::arrived, which also counts the migrations that crossed
-// processes), and the control buffer's deallocate has run on the source PE
-// once per such migration (Main::sourceReleased). The runtime releases the
+// processes and those that stayed in one), and the control buffer's deallocate
+// has run on the source PE once per migration that crossed processes
+// (Main::sourceReleased). The runtime releases the
 // source registration just before it calls deallocate. Main then waits for
 // quiescence, which covers the destination's get completion and the release
 // of the destination registration, and has every PE compare its count.
@@ -47,6 +51,7 @@ static void freeControl(void *p) {
 class Main : public CBase_Main {
   bool allArrived = false;
   int crossed = 0;
+  int stayed = 0;
   int released = 0;
   bool waiting = false;
 
@@ -72,11 +77,14 @@ public:
     elems.go();
   }
 
-  void arrived(int n) {
-    crossed = n;
+  void arrived(int nCrossed, int nStayed) {
+    crossed = nCrossed;
+    stayed = nStayed;
     allArrived = true;
     if (CkNumNodes() > 1 && crossed == 0)
       CkAbort("pup_buffer_empty: no migration crossed processes\n");
+    if (CkNumPes() > CkNumNodes() && stayed == 0)
+      CkAbort("pup_buffer_empty: no migration stayed in its process\n");
     maybeQuiet();
   }
 
@@ -90,7 +98,8 @@ public:
   void checked(int mismatches) {
     if (mismatches != 0)
       CkAbort("pup_buffer_empty: %d PEs see a changed count of registered buffers\n", mismatches);
-    CkPrintf("pup_buffer_empty: %d migrations, %d between processes: PASS\n", numElems, crossed);
+    CkPrintf("pup_buffer_empty: %d migrations, %d between processes, %d within one: PASS\n",
+             numElems, crossed, stayed);
     CkExit();
   }
 };
@@ -151,8 +160,9 @@ public:
       if (control[i] != pattern(thisIndex, i))
         CkAbort("pup_buffer_empty: element %d: control[%d] is %d, not %d\n", thisIndex, i,
                 control[i], pattern(thisIndex, i));
-    int crossed = CkNodeOf(origin) != CkMyNode() ? 1 : 0;
-    contribute(sizeof(int), &crossed, CkReduction::sum_int,
+    const int crossed = CkNodeOf(origin) != CkMyNode() ? 1 : 0;
+    int counts[2] = {crossed, 1 - crossed};  // crossed processes, stayed in one
+    contribute(sizeof(counts), counts, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, arrived), mainProxy));
   }
 };
