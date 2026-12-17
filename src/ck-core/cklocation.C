@@ -2378,6 +2378,14 @@ void CkLocCache::requestLocation(CmiUInt8 id, const int peToTell)
 void CkLocCache::updateLocation(const CkLocEntry& newEntry)
 {
   CkAssert(newEntry.pe != -1);
+  // An answer that says "the element is on this PE", sent before the element was
+  // destroyed here: accepting it would make this PE wait for an element that is
+  // not coming (CkArray::sendToPe holds messages for a location without a record).
+  if (newEntry.pe == CkMyPe())
+  {
+    auto dead = destroyedHere.find(newEntry.id);
+    if (dead != destroyedHere.end() && newEntry.epoch <= dead->second) return;
+  }
   CkLocEntry& oldEntry = locMap[newEntry.id];
   if (newEntry.epoch > oldEntry.epoch)
   {
@@ -2403,6 +2411,7 @@ void CkLocCache::insert(CmiUInt8 id, int epoch)
   CkLocEntry& e = locMap[id];
   // TODO: This should be > probably, but demand creation needs some fixing up
   CkAssert(epoch >= e.epoch);
+  destroyedHere.erase(id);
   e.id = id;
   e.pe = CkMyPe();
   e.epoch = epoch;
@@ -2797,7 +2806,7 @@ void CkLocMgr::removeFromTable(const CmiUInt8 id)
   // Don't erase this during migration because the entry will be updated to reflect
   // the new location by calling recordEmigration
   if (!duringMigration)
-    cache->erase(id);
+    cache->eraseDestroyed(id);
 #if CMK_ERROR_CHECKING
   // Make sure it's really gone
   if (NULL != elementNrec(id))

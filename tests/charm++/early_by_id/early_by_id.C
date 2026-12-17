@@ -97,6 +97,10 @@ public:
              "by index from the destination %d; sent before the home knew: %d\n",
              CkNumPes(), payloadBytes >> 20, n, early[0], early[1], early[2], early[3],
              notDirect);
+    if (early[1] + early[2] + early[3] == 0)
+      CkPrintf("early_by_id: NOTE: no message arrived before its element, so the code "
+               "that holds such messages did not run (expected in one process, and on "
+               "layers that deliver in the order sent)\n");
     CkExit();
   }
 };

@@ -324,6 +324,8 @@ private:
   // Map of ID to PE
   using LocationMap = std::unordered_map<CmiUInt8, CkLocEntry>;
   LocationMap locMap;
+  // Epoch of the element with this id that was last destroyed on this PE
+  std::unordered_map<CmiUInt8, int> destroyedHere;
 
   using Listener = std::function<void(CmiUInt8, int)>;
   std::list<Listener> listeners;
@@ -361,6 +363,13 @@ public:
   // Insertion and removal
   void insert(CmiUInt8 id, int epoch = 0);
   void erase(CmiUInt8 id) { locMap.erase(id); }
+  // The element was destroyed here (not migrated away): remember its epoch, so that
+  // updateLocation can reject an older "it is on this PE"
+  void eraseDestroyed(CmiUInt8 id)
+  {
+    destroyedHere[id] = getEpoch(id);
+    locMap.erase(id);
+  }
 
   void addListener(Listener l) { listeners.push_back(l); }
   void notifyListeners(CmiUInt8 id, int pe) const

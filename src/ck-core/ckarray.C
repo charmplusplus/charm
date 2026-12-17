@@ -1895,8 +1895,10 @@ void CkArray::recvMsg(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t type, int op
         // it is released when the element arrives (sendBufferedMsgs). No location
         // request is sent: the id's home PE can hold an older location than the
         // senders, and its answer would send the message back to a PE the element
-        // has left. (A message under the old id of an index that was destroyed and
-        // created again on another PE also gets here, and stays held.)
+        // has left. (Messages under the old id of an index that was destroyed and
+        // created again on another PE also get here and stay held: every later
+        // message from a PE that still has the old id. recharm keeps the old ids,
+        // #4057.)
         bufferedIDMsgs[id].push_back(msg);
       }
     }
