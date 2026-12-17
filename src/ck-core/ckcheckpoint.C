@@ -13,6 +13,7 @@ More documentation goes here...
 #include <unistd.h>
 #endif
 #include <string.h>
+#include <atomic>
 #include <sstream>
 using std::ostringstream;
 #include <errno.h>
@@ -42,8 +43,13 @@ struct PeMigrations
 CkpvStaticDeclare(PeMigrations, peMigrations);
 void CkInitMigrationCounts() { CkpvInitialize(PeMigrations, peMigrations); }
 
-static long long _checkpointMigrationWaits = 0;  // on PE 0 (CkCheckpointWriteMgr)
-long long CkCheckpointMigrationWaits() { return _checkpointMigrationWaits; }
+// In node 0's process: written by CkCheckpointWriteMgr::MigrationCounts, an
+// [exclusive] nodegroup entry that may run on any PE of node 0.
+static std::atomic<long long> _checkpointMigrationWaits{0};
+long long CkCheckpointMigrationWaits()
+{
+  return _checkpointMigrationWaits.load(std::memory_order_relaxed);
+}
 void CkMigrationStarted() { CkpvAccess(peMigrations).started++; }
 void CkMigrationFinished() { CkpvAccess(peMigrations).finished++; }
 void CkMigrationCounts(long long *started, long long *finished)
@@ -290,7 +296,7 @@ public:
     }
     else if (started != finished)
     {
-      _checkpointMigrationWaits++;
+      _checkpointMigrationWaits.fetch_add(1, std::memory_order_relaxed);
       const double now = CkWallTimer();
       if (migrationWaitSince < 0.0) migrationWaitSince = now;
       else if (!migrationWaitReported && now - migrationWaitSince > 10.0)

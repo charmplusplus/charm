@@ -228,6 +228,13 @@ class er {
    // You don't want to create raw PUP::er's.
    explicit er(unsigned int inType) : PUP_er_state(inType) {}
 
+   // pup_buffer copies the bytes instead of sending a zero-copy reference
+   // (pup_util.C); the sizer, toMem and fromMem must agree on it.
+   bool copiesBuffer(size_t n, size_t itemSize) const
+   {
+     return (PUP_er_state & IS_CHECKPOINT) != 0 || n * itemSize == 0;
+   }
+
    /// These state bits describe the PUP::er's direction.
    enum
    {

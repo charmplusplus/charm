@@ -18,6 +18,7 @@ lines.
 | 5 | Build from the release tarball | any machine | the archive a user downloads, without git |
 | 6 | GPU channel run | one node with at least two NVIDIA GPUs, and two nodes with one each | device channels across processes and hosts, which no CI runner can run |
 | 7 | Zero-copy post run | one node with two NVIDIA GPUs, and two nodes with one each | device posts (`nocopydevice`) across processes and hosts, and host posts across hosts with two LCI devices per process, which spread different messages over the two devices; no CI runner can run these |
+| 8 | Zero-byte transfer run | two processes on a network that refuses to register 0 bytes (AWS, libfabric's efa provider) | zero-copy sends and posts of empty buffers, which register 0 bytes; CI's tcp provider accepts such a registration |
 
 ## 2. Production site run
 
@@ -147,3 +148,25 @@ completes in the progress call of the PE that polls the device, and the
 runs this shape at two processes on one host). One message on two devices needs
 its sources registered on PEs bound to different devices, which no test does
 yet.
+
+## 8. Zero-byte transfer run
+
+Charm++ registers a buffer of 0 bytes in two places: the `registerMem()` that
+charmxi generates for a `nocopy` parameter, and `performEmApiRget` for the
+receiver's buffer of a `nocopy` or `nocopypost` parameter. libfabric's tcp
+provider, which CI uses, registers 0 bytes without complaint; the efa provider
+of AWS refuses, and reconverse's LCI backend needs reconverse #397 to handle
+the refusal. On an AWS cluster with efa, build with `--with-production`, `make` in
+the build directory's `tests/charm++/zerocopy/nocopy_empty` and
+`tests/charm++/zerocopy/zc_post_async/ref_post`, and run with two processes
+(`srun -N 2 -n 2 --ntasks-per-node=1`, or `lcrun -n 2` on one node):
+
+| program | arguments | must print |
+|---|---|---|
+| `nocopy_empty` | `+pe 2`, then `+pe 4` | `nocopy_empty: PASS` |
+| `ref_post` | `+pe 2` | `All tests passed` |
+
+`nocopy_empty` sends an empty `nocopy` array between processes; `ref_post`
+posts a zero-length array (its transfer id 4). Both also check the
+registrations every process holds at the end. CI runs `ref_post` but not
+`nocopy_empty`: on tcp both pass with or without #397.

@@ -1,0 +1,25 @@
+mainmodule nocopy_empty
+{
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Peer peerProxy;
+
+  mainchare Main
+  {
+    entry Main(CkArgMsg* m);
+    entry [reductiontarget] void ready();
+    entry void received(int which);
+    entry void sourceDone(int which);
+    entry void quiet();
+    entry [reductiontarget] void checked(int mismatches);
+  };
+
+  group Peer
+  {
+    entry Peer();
+    entry void start();
+    entry void recv(int which, nocopy char data[n], int n);
+    entry void emptySent(CkDataMsg* m);
+    entry void controlSent(CkDataMsg* m);
+    entry void check();
+  };
+}
