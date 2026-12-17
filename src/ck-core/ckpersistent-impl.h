@@ -271,6 +271,11 @@ int CkTargetStateForTest(const CkTarget& t, uint32_t* epoch = nullptr);
 // (an initnode routine) before any region is created; aborts in a CUDA or HIP
 // build, which installs the native operations.
 void CkPersistentUseMockDeviceForTest();
+// For tests only, as CkPersistentUseMockDeviceForTest with a table of the
+// test's own, usually the mock's with a member replaced (region_errors
+// device_noreg: allocationId fails, refusal P37). The table must outlive the
+// run; aborts in a CUDA or HIP build.
+void CkPersistentUseDeviceOpsForTest(const CmiDeviceOps* ops);
 // For tests only, with the mock device operations: fn() gives the calling
 // PE's device, as its process numbers them, or -1 for a PE whose process
 // sees no device; an owner's device regions migrate to that device. Call it

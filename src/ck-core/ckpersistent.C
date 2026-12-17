@@ -3547,14 +3547,23 @@ void CkPersistentExit() {
 
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere() { return pe().counts; }
 
+void CkPersistentUseDeviceOpsForTest(const CmiDeviceOps* ops) {
+#if CMK_GPU
+  (void)ops;
+  CkAbort("CkPersistentUseDeviceOpsForTest: for builds without CUDA or HIP; this build uses the native device "
+          "operations\n");
+#else
+  CmiRegionSetDeviceOps(ops);
+  g_deviceOps.store(ops, std::memory_order_release);
+#endif
+}
+
 void CkPersistentUseMockDeviceForTest() {
 #if CMK_GPU
   CkAbort("CkPersistentUseMockDeviceForTest: for builds without CUDA or HIP; this build uses the native device "
           "operations\n");
 #else
-  const CmiDeviceOps* ops = CmiDeviceOpsMock();
-  CmiRegionSetDeviceOps(ops);
-  g_deviceOps.store(ops, std::memory_order_release);
+  CkPersistentUseDeviceOpsForTest(CmiDeviceOpsMock());
 #endif
 }
 

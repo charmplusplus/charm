@@ -403,8 +403,9 @@ ifeq ($(GPU_BUILD),)
 	$(call expect_abort,region_errors,device,device regions need a CUDA or HIP build \[combo P34\])
 	$(call expect_abort,region_errors,device_no_device,an owner of a device region migrates only to PEs with a device.*\[combo P36\]: map and balance,$(STEP))
 	$(call expect_abort2,region_errors,stream_host_remote,a stream into a host region of another process.*\[combo P35\]; give no stream)
+	$(call expect_abort2,region_errors,device_noreg,the device transfer cannot be carried \[combo P37\]; see the notice above)
 else
-	@echo "region_errors device, device_no_device, stream_host_remote skipped (a CUDA or HIP build)"
+	@echo "region_errors device, device_no_device, stream_host_remote, device_noreg skipped (a CUDA or HIP build)"
 endif
 	$(call expect_abort,region_errors,not_simple,only for a region made with a callback)
 	$(call expect_abort,region_errors,bad_action,must take no parameters)
