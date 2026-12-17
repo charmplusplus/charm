@@ -151,8 +151,14 @@ int TopoManager::coordinatesToRank(int x, int y, int z, int t) const {
   if(dimNY > 1)
     return t + (x + (y + z*dimNY) * dimNX) * dimNT;
   else {
-    if (t >= CmiNumPesOnPhysicalNode(x)) return -1;
-    else return CmiGetFirstPeOnPhysicalNode(x)+t;
+    // The t-th PE of host x, from the host's PE list. The PEs of one host are
+    // not always numbered consecutively (cyclic rank placement, a host that
+    // joined later), so first PE + t is wrong. The list is in increasing PE
+    // order and CmiPhysicalRank(pe) is a PE's position in it, which makes
+    // this the inverse of rankToCoordinates.
+    int *pes = nullptr, npes = 0;
+    CmiGetPesOnPhysicalNode(x, &pes, &npes);
+    return (pes != nullptr && t < npes) ? pes[t] : -1;
   }
 #endif
 }
