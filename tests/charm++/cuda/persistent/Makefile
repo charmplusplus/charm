@@ -25,14 +25,15 @@
 #                  (+region_device_ipc off) and staged (+nordma); migration;
 #                  the refusal P41 (CkRegion::alloc of device memory under
 #                  +gpupool); uneven element counts (-elems) with a PE, and
-#                  in 3 processes a process, that starts with none. This
+#                  in 3 processes a process, that starts with none; 2 PEs
+#                  per process across processes (IPC and network). This
 #                  directory has no tiers: no CI job runs it.
 #                  Two processes go through testrun's TESTRUN_PROCS=2 (lcrun,
 #                  or TESTRUN_LAUNCHER under a batch system, which must show
 #                  both GPUs to every process for the IPC case).
 #   test-2nodes    two hosts, one process each (TESTRUN_LAUNCHER must place
 #                  them on two hosts): the network and staged paths, and
-#                  migration between the hosts.
+#                  migration between the hosts (1 and 2 PEs per process).
 
 -include ../../../common.mk
 
@@ -172,11 +173,14 @@ test: all
 	$(call migrate_run,test-p4-procs-2-big-64-ipc,TESTRUN_PROCS=2,+p4 procs=2 -big 64 $(STEP) +ipc)
 	$(call migrate_run,test-p2-elems-3,,+p2 -elems 3 $(STEP))
 	$(call migrate_run,test-p3-procs-3-elems-3-big-64-ipc,TESTRUN_PROCS=3,+p3 procs=3 -elems 3 -big 64 $(STEP) +ipc)
+	$(call migrate_run,test-p4-procs-2-network,TESTRUN_PROCS=2,+p4 procs=2 $(STEP) +ipc +region_device_ipc off)
+	$(call migrate_run,test-p6-procs-3-elems-5-big-64-ipc,TESTRUN_PROCS=3,+p6 procs=3 -elems 5 -big 64 $(STEP) +ipc)
 
 test-2nodes: all
 	$(call device_path,2nodes-network,+p2 procs=2 nodes=2 expect=network,$(NET_LINE))
 	$(call device_path,2nodes-staged,+p2 procs=2 nodes=2 expect=staged +nordma,$(STAGED_LINE))
 	$(call migrate_run,test-2nodes-p2-procs-2-nodes-2-big-64,TESTRUN_PROCS=2,+p2 procs=2 nodes=2 -big 64 $(STEP))
+	$(call migrate_run,test-2nodes-p4-procs-2-nodes-2,TESTRUN_PROCS=2,+p4 procs=2 nodes=2 $(STEP))
 
 # GPU=mock: what the mock can carry (no CkDeviceMalloc, no device pool).
 test-mock: all
@@ -190,3 +194,5 @@ test-mock: all
 	$(call migrate_run,test-mock-p4-procs-2-big-64-ipc,TESTRUN_PROCS=2,+p4 procs=2 -big 64 $(STEP) +ipc)
 	$(call migrate_run,test-mock-p2-elems-3,,+p2 -elems 3 $(STEP))
 	$(call migrate_run,test-mock-p3-procs-3-elems-3-big-64-ipc,TESTRUN_PROCS=3,+p3 procs=3 -elems 3 -big 64 $(STEP) +ipc)
+	$(call migrate_run,test-mock-p4-procs-2-big-64-network,TESTRUN_PROCS=2,+p4 procs=2 -big 64 $(STEP) +ipc +region_device_ipc off)
+	$(call migrate_run,test-mock-p6-procs-3-elems-5-big-64-ipc,TESTRUN_PROCS=3,+p6 procs=3 -elems 5 -big 64 $(STEP) +ipc)
