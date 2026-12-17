@@ -422,6 +422,8 @@ ifeq ($(GPU_BUILD),)
 ifneq ($(MULTI_PROCS),)
 	$(call expect_abort2,region_errors,stream_host_remote,a stream into a host region of another process.*\[combo P35\]; give no stream)
 	$(call expect_abort2,region_errors,device_noreg,the device transfer cannot be carried \[combo P37\]; see the notice above)
+	@grep "cannot be registered with the network: the device operations. allocationId failed" abort-device_noreg.out > /dev/null || \
+	  { cat abort-device_noreg.out; echo "region_errors device_noreg: reconverse's notice missing"; exit 1; }
 endif
 else
 	@echo "region_errors device, device_no_device, device_inflight, stream_host_remote, device_noreg skipped (a CUDA or HIP build)"
