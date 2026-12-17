@@ -2198,7 +2198,7 @@ namespace {
 // enqueue messages or issue network operations, so no entry method or
 // action runs inside the wait.
 void deviceCopyWait(void* dst, const void* src, size_t n, int dev, const CkPersistentObj* po, const CkRegionImpl* r) {
-  const CmiDeviceOps* ops = g_deviceOps.load(std::memory_order_acquire);
+  const CmiDeviceOps* ops = needDeviceOps("Migration", "the contents of a device region");
   char b[96];
   if (ops->poll == nullptr)
     CkAbort("Migration of %s: the device operations have no poll, which the copy of a device region's contents "
@@ -2217,7 +2217,7 @@ void deviceCopyWait(void* dst, const void* src, size_t n, int dev, const CkPersi
 // The device of this PE, for an arriving device region (Kale's decision Q103:
 // a PE whose process sees no device aborts).
 int arrivalDevice(const CkPersistentObj* po, const CkRegionImpl* r) {
-  const CmiDeviceOps* ops = g_deviceOps.load(std::memory_order_acquire);
+  const CmiDeviceOps* ops = needDeviceOps("Migration", "an arriving device region");
   int dev;
   if (g_peDeviceForTest != nullptr) dev = g_peDeviceForTest();
   else if (ops->numDevices != nullptr && ops->numDevices() == 0) dev = -1;
