@@ -1,12 +1,12 @@
 mainmodule ckpt_inflight {
   readonly CProxy_Main mainProxy;
+  readonly int holdMode;
   mainchare [migratable] Main {
     entry Main(CkArgMsg* m);
     entry [reductiontarget] void moved(int n);
     entry void settled();
     entry void written();
     entry void deferred();
-    entry void justMigrated(int pe);
   };
   array [1D] E {
     entry E();
