@@ -1,0 +1,47 @@
+# lbsim: load-balancing simulator, a plain program (no Charm++ runtime linked).
+# It compiles against a charm build's headers and METIS library: CHARMDIR is
+# the build directory (the default works from a build's own tests/ tree).
+CHARMDIR ?= ../../../..
+CXX      ?= c++
+CXXFLAGS ?= -std=c++17 -O2
+INC       = -I. -I$(CHARMDIR)/include -I../../../../src/libs/ck-libs/metis/libmetis
+METISLIB  = $(CHARMDIR)/lib/libckmetis.a
+PYTHON   ?= python3
+
+SRC = lbsim.C lbsim_dump.C lbsim_graph.C lbsim_diffusion.C lbsim_stub.C DiffusionMetric.C
+HDR = lbsim_dump.h lbsim_model.h DiffusionFlow.h DiffusionSelect.h DiffusionMetric.h \
+      DiffusionLoad.h LBLoadDim.h DiffusionCostModel.h DiffusionCostModel.C
+
+all: lbsim
+
+lbsim: $(SRC) $(HDR)
+	$(CXX) $(CXXFLAGS) $(INC) -o $@ $(SRC) $(METISLIB)
+
+CHECKDIR = check.out
+
+# The chain and disc cases (generated in the program), and the dump reader on
+# dumps gen_dump.py writes (formats 3 and 4, a user-data centroid, a series).
+check: lbsim
+	@mkdir -p $(CHECKDIR)
+	./lbsim --grid 16 64 --nodes 16 --map chain --load step --factor 2 --start input \
+	  --metric centroid --k 6 --min-imbalance 0.01 --steps 8 --check-final-below 1.10 > $(CHECKDIR)/chain16.log
+	./lbsim --grid 16 256 --nodes 64 --map chain --load step --factor 2 --start input \
+	  --metric centroid --k 6 --min-imbalance 0.01 --steps 12 --check-final-below 1.15 > $(CHECKDIR)/chain64.log
+	./lbsim --grid 256 256 --nodes 256 --load disc --factor 3 --start metis \
+	  --metric centroid --k 6 --steps 3 --check-final-below 2.5 > $(CHECKDIR)/disc256.log
+	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d3.dat --load disc --factor 3 --version 3 > /dev/null
+	./lbsim --dump $(CHECKDIR)/d3.dat --expect-objects 4096 --metric comm --steps 2 > $(CHECKDIR)/d3.log
+	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d4.dat --load disc --factor 3 --version 4 \
+	  --userdata-centroid > /dev/null
+	./lbsim --dump $(CHECKDIR)/d4.dat --expect-objects 4096 --start-loads uniform --metric centroid \
+	  --steps 2 > $(CHECKDIR)/d4.log
+	for s in 1 2 3 4; do $(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/series.$$s --load disc --factor 3 \
+	  --version 4 --userdata-centroid --disc-centre 0.$$((2 + s)) 0.3 > /dev/null || exit 1; done
+	./lbsim --dump $(CHECKDIR)/series.1 $(CHECKDIR)/series.2 $(CHECKDIR)/series.3 $(CHECKDIR)/series.4 \
+	  --expect-objects 4096 --metric centroid > $(CHECKDIR)/series.log
+	@echo "lbsim check: all cases passed (logs in $(CHECKDIR)/)"
+
+clean:
+	rm -f lbsim $(CHECKDIR)/*.log $(CHECKDIR)/*.dat $(CHECKDIR)/series.*
+
+.PHONY: all check clean
