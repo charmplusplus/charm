@@ -207,7 +207,7 @@ class E : public CBase_E {
   // owner
   CkRegion regU, regA, regBig;
   CkCounter cU, cA, cBig;
-  void* ubuf = nullptr;     // U's memory
+  char* ubuf = nullptr;     // U's memory (typed: pup_buffer_device takes T*&)
   int firedU = 0, firedA = 0, firedBig = 0, checked = 0, bigChecked = 0, destroys = 0;
   // origin: tX[0] is piece 0 of element i+1, tX[1] piece 1 of element i-1
   CkTarget tU[2], tA[2], tBig;
@@ -286,7 +286,7 @@ public:
 #if CMK_GPU
     p.pup_buffer_device(ubuf, 2 * SU);
 #else
-    if (p.isUnpacking()) ubuf = devAlloc(2 * SU, dev);
+    if (p.isUnpacking()) ubuf = (char*)devAlloc(2 * SU, dev);
     p((char*)ubuf, 2 * SU);
 #endif
     if (p.isUnpacking()) regU.reopen(ubuf);
@@ -294,7 +294,7 @@ public:
 
   void setup() {
     allocSources();
-    ubuf = uAlloc(2 * SU, dev);
+    ubuf = (char*)uAlloc(2 * SU, dev);
     regU = CkRegion(ubuf, 2 * SU, CkMem::Device, dev);
     regA = CkRegion::alloc(2 * SA, CkMem::Device, dev);
     cU = CkCounter(2, cb(CkIndex_E::actU(NULL)));
