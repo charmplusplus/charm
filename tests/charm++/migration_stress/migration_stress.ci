@@ -1,0 +1,32 @@
+mainmodule migration_stress {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Elem elems;
+  readonly CProxy_Sibling siblings;
+  readonly CProxy_Sender senders;
+  readonly int seed;
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry void quiet();
+    entry [reductiontarget] void total(int n, long counts[n]);
+  };
+  group Sender {
+    entry Sender();
+    entry void burst();
+    entry void report();
+  };
+  array [1D] Elem {
+    entry Elem(int bytes);
+    entry Elem();
+    entry void plain(int n, char data[n]);
+    entry [createhere] void here();
+    entry [createhome] void home();
+    entry void forwarded();
+    entry void hop(int left);
+  };
+  array [1D] Sibling {
+    entry Sibling(int unused);
+    entry Sibling();
+    entry void plain();
+    entry [createhere] void here();
+  };
+};

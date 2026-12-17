@@ -34,6 +34,7 @@ DIRS = \
   dynamic_insertion_deletion \
   early_by_id \
   recreate \
+  migration_stress \
   insert_chareidx \
   amr_1d_random \
   amr_1d_simple \
