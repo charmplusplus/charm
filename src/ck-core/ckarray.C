@@ -1880,8 +1880,27 @@ void CkArray::recvMsg(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t type, int op
       // been created yet (or has been deleted). If we are not the home this can still
       // occur if we knew the element but it has been deleted or our location cache has
       // been purged.
-      const CkArrayIndex& idx = locMgr->lookupIdx(id);
-      handleUnknown(msg, idx, type, opts);
+      CkArrayIndex idx;
+      if (locMgr->lookupIdx(id, idx))
+      {
+        handleUnknown(msg, idx, type, opts);
+      }
+      else
+      {
+        // This PE has never seen the id: the array's indices are not compressed into
+        // ids, and neither the element nor its index-to-id entry has been here. That
+        // happens when a message addressed by id reaches the destination of a
+        // migration before the element does. The message was sent by id, so the
+        // element exists (or existed): hold the message under its id, whatever its
+        // ifNotThere policy, and ask the id's home PE where the element is. The
+        // message is released when the element arrives here or the home answers
+        // (sendBufferedMsgs).
+        if (bufferedIDMsgs.find(id) == bufferedIDMsgs.end())
+        {
+          locMgr->requestLocation(id);
+        }
+        bufferedIDMsgs[id].push_back(msg);
+      }
     }
     else
     {
