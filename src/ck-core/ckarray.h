@@ -980,6 +980,10 @@ private:
     void insert(CkArrayMessage* const msg, const int epoch)
     {
       const int offset = getOffset(epoch);
+      // A negative offset would make the loop below run forever
+      if (offset < 0)
+        CkAbort("Array broadcast %d arrived again (the oldest still expected is %d)",
+                epoch, headEpoch);
       if (offset >= storage.size())
       {
         // Size of storage is always a power of 2 to ease masking
@@ -1065,10 +1069,15 @@ private:
     void pup(PUP::er& p)
     {
       p | headEpoch;
+      p | curMaxEpoch;
       if (p.isUnpacking())
       {
-        curMaxEpoch = headEpoch;
-        oldMaxEpoch = headEpoch;
+        // The stored messages are not saved, and broadcasts up to the newest one
+        // seen do not arrive again: start the queue just past them. An element
+        // created after the restart is stamped with curMaxEpoch + 1, which must
+        // be the number of the next broadcast.
+        headEpoch = std::max(headEpoch, curMaxEpoch + 1);
+        oldMaxEpoch = curMaxEpoch;
       }
     }
   };

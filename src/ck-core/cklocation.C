@@ -2333,6 +2333,9 @@ void CkLocCache::pup(PUP::er& p)
     {
       CkLocEntry e;
       p | e;
+      // After a restart from disk the elements have new ids, so this entry is stale;
+      // each restored element informs its home itself.
+      if (_inrestart) continue;
       e.epoch = 0;
       updateLocation(e);
       if (homePe(e.id) != CkMyPe())
@@ -2598,7 +2601,13 @@ CmiUInt8 CkLocMgr::getNewObjectID(const CkArrayIndex& idx)
   CmiUInt8 id;
   if (!lookupID(idx, id))
   {
-    id = idCounter++ + ((CmiUInt8)CkMyPe() << CMK_OBJID_ELEMENT_BITS);
+    // An id is a home number above CMK_OBJID_ELEMENT_BITS bits of count. After using up
+    // the count under its own number, a PE goes on with the numbers that are its own
+    // modulo the PE count, which no other PE uses; homePe(id) maps them back to it.
+    const CmiUInt8 count = idCounter++;
+    const CmiUInt8 home =
+        CkMyPe() + (count >> CMK_OBJID_ELEMENT_BITS) * (CmiUInt8)CkNumPes();
+    id = (home << CMK_OBJID_ELEMENT_BITS) + (count & ck::ObjID::masks::ELEMENT_MASK);
     insertID(idx, id);
   }
   return id;
