@@ -96,7 +96,7 @@ rdshim_mock.o: rdshim_mock.C rdshim.h
 	$(CHARMC) -c $<
 
 clean:
-	rm -f *.decl.h *.def.h conv-host *.o $(PROGS) charmrun path-*.out abort-*.out
+	rm -f *.decl.h *.def.h conv-host *.o $(PROGS) charmrun path-*.out abort-*.out migrate-*.out
 
 STEP = +balancer RotateLB
 
@@ -115,6 +115,22 @@ define device_path
 	  echo "region_device $(1): not passed through that path"; exit 1; \
 	else \
 	  echo "region_device $(1) passed"; \
+	fi
+endef
+
+# region_device_migrate: $(1) a name, $(2) the environment for testrun
+# (TESTRUN_PROCS=N or nothing), $(3) the arguments. The run fails on a nonzero
+# exit, and also when the sender reports an acknowledgement id it does not
+# know: each device transfer's id must come back exactly once.
+define migrate_run
+	@$(2) $(call run, ./region_device_migrate $(3) ) > migrate-$(1).out 2>&1; rc=$$?; \
+	cat migrate-$(1).out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "region_device_migrate $(1): exit $$rc"; exit 1; \
+	elif grep "ack for unknown id" migrate-$(1).out > /dev/null; then \
+	  echo "region_device_migrate $(1): an ack id came back twice or unknown"; exit 1; \
+	else \
+	  echo "region_device_migrate $(1) passed"; \
 	fi
 endef
 
@@ -151,16 +167,16 @@ test: all
 	$(call device_path,ipc-pool,+p4 procs=2 nodes=1 expect=ipc -ckmalloc +ipc +gpupool,$(IPC_LINE))
 	$(call device_path,network,+p4 procs=2 nodes=1 expect=network +ipc +region_device_ipc off,$(NET_LINE))
 	$(call device_path,staged,+p4 procs=2 nodes=1 expect=staged +nordma,$(STAGED_LINE))
-	$(call run, ./region_device_migrate +p2 $(STEP) )
-	$(call run, ./region_device_migrate +p2 -ckmalloc $(STEP) +gpupool )
-	TESTRUN_PROCS=2 $(call run, ./region_device_migrate +p4 procs=2 -big 64 $(STEP) +ipc )
-	$(call run, ./region_device_migrate +p2 -elems 3 $(STEP) )
-	TESTRUN_PROCS=3 $(call run, ./region_device_migrate +p3 procs=3 -elems 3 -big 64 $(STEP) +ipc )
+	$(call migrate_run,test-p2,,+p2 $(STEP))
+	$(call migrate_run,test-p2-ckmalloc-gpupool,,+p2 -ckmalloc $(STEP) +gpupool)
+	$(call migrate_run,test-p4-procs-2-big-64-ipc,TESTRUN_PROCS=2,+p4 procs=2 -big 64 $(STEP) +ipc)
+	$(call migrate_run,test-p2-elems-3,,+p2 -elems 3 $(STEP))
+	$(call migrate_run,test-p3-procs-3-elems-3-big-64-ipc,TESTRUN_PROCS=3,+p3 procs=3 -elems 3 -big 64 $(STEP) +ipc)
 
 test-2nodes: all
 	$(call device_path,2nodes-network,+p2 procs=2 nodes=2 expect=network,$(NET_LINE))
 	$(call device_path,2nodes-staged,+p2 procs=2 nodes=2 expect=staged +nordma,$(STAGED_LINE))
-	TESTRUN_PROCS=2 $(call run, ./region_device_migrate +p2 procs=2 nodes=2 -big 64 $(STEP) )
+	$(call migrate_run,test-2nodes-p2-procs-2-nodes-2-big-64,TESTRUN_PROCS=2,+p2 procs=2 nodes=2 -big 64 $(STEP))
 
 # GPU=mock: what the mock can carry (no CkDeviceMalloc, no device pool).
 test-mock: all
@@ -170,7 +186,7 @@ test-mock: all
 	$(call device_path,ipc,+p4 procs=2 nodes=1 expect=ipc +ipc,$(IPC_LINE))
 	$(call device_path,network,+p4 procs=2 nodes=1 expect=network +ipc +region_device_ipc off,$(NET_LINE))
 	$(call device_path,staged,+p4 procs=2 nodes=1 expect=staged +nordma,$(STAGED_LINE))
-	$(call run, ./region_device_migrate +p2 $(STEP) )
-	TESTRUN_PROCS=2 $(call run, ./region_device_migrate +p4 procs=2 -big 64 $(STEP) +ipc )
-	$(call run, ./region_device_migrate +p2 -elems 3 $(STEP) )
-	TESTRUN_PROCS=3 $(call run, ./region_device_migrate +p3 procs=3 -elems 3 -big 64 $(STEP) +ipc )
+	$(call migrate_run,test-mock-p2,,+p2 $(STEP))
+	$(call migrate_run,test-mock-p4-procs-2-big-64-ipc,TESTRUN_PROCS=2,+p4 procs=2 -big 64 $(STEP) +ipc)
+	$(call migrate_run,test-mock-p2-elems-3,,+p2 -elems 3 $(STEP))
+	$(call migrate_run,test-mock-p3-procs-3-elems-3-big-64-ipc,TESTRUN_PROCS=3,+p3 procs=3 -elems 3 -big 64 $(STEP) +ipc)
