@@ -1,0 +1,28 @@
+mainmodule pup_buffer_empty
+{
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Checker checkerProxy;
+  readonly int numElems;
+
+  mainchare Main
+  {
+    entry Main(CkArgMsg* m);
+    entry [reductiontarget] void ready();
+    entry [reductiontarget] void arrived(int crossed);
+    entry void sourceReleased();
+    entry void quiet();
+    entry [reductiontarget] void checked(int mismatches);
+  };
+
+  group Checker
+  {
+    entry Checker();
+    entry void check();
+  };
+
+  array [1D] Elem
+  {
+    entry Elem();
+    entry void go();
+  };
+}

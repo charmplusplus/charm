@@ -5,6 +5,7 @@ DIRS = \
   dereg_and_nodereg \
   bcast_nonzero_root \
   pup_buffer \
+  pup_buffer_empty \
   zc_post_async \
   chare_post \
   zc_send_noleak \

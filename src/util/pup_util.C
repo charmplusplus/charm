@@ -346,8 +346,10 @@ void PUP::fromMem::pup_buffer_device(void *&p, size_t n, size_t itemSize)
 // A pup_buffer normally sends only a reference to the buffer, which the
 // receiver fetches (zero copy). A checkpoint (IS_CHECKPOINT) must hold the
 // bytes as they are now, so the sizer, toMem and fromMem copy them instead.
+// An empty buffer is copied too (zero bytes): a zero-byte buffer is never
+// registered, so it must not become a CmiNcpyBuffer source or destination.
 void PUP::sizer::pup_buffer(void *&p,size_t n, size_t itemSize, dataType t) {
-	if (isCheckpoint()) {
+	if (isCheckpoint() || n * itemSize == 0) {
 		bytes(p, n, itemSize, t);
 		return;
 	}
@@ -366,7 +368,7 @@ void PUP::toMem::pup_buffer(void *&p,size_t n,size_t itemSize,dataType t) {
 }
 
 void PUP::fromMem::pup_buffer_generic(void *&p,size_t n, size_t itemSize, dataType t, std::function<void *(size_t)> allocate, bool isMalloc) {
-	if (isCheckpoint()) {
+	if (isCheckpoint() || n * itemSize == 0) {
 		p = isMalloc ? malloc(n * itemSize) : allocate(n);
 		bytes(p, n, itemSize, t);
 		return;
@@ -411,7 +413,7 @@ void PUP::fromMem::pup_buffer(void *&p,size_t n,size_t itemSize,dataType t) {
 }
 
 void PUP::toMem::pup_buffer(void *&p,size_t n, size_t itemSize, dataType t, std::function<void *(size_t)> allocate, std::function<void (void *)> deallocate) {
-	if (isCheckpoint()) {
+	if (isCheckpoint() || n * itemSize == 0) {
 		bytes(p, n, itemSize, t);
 		if (isDeleting()) deallocate(p);
 		return;
