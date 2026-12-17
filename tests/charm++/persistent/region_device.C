@@ -80,12 +80,15 @@
  *   - the elements' gets of round k+1 read B's round k at its new PE.
  * Element 1 also owns D, from CkRegion::alloc on its PE's device, whose only
  * origin is element 1 itself: it puts each round into D (a piece without a
- * counter). At each step it sends itself writeD just before its AtSync;
- * writeD runs after the AtSync and before the migration (the pack checks
- * that it did) and overwrites all of D through the device operations, with
- * a copy it waits for, as a program's entry method finishes its device work
- * on a region before it returns. Element 1 checks those bytes in
- * ckJustMigrated and at ResumeFromSync on the new PE.
+ * counter). At each step it calls writeD right after its AtSync, in the
+ * same entry method: writeD overwrites all of D through the device
+ * operations, with a copy it waits for, after the AtSync and before the
+ * migration, as an entry method that runs after AtSync finishes its device
+ * work on a region before it returns (the manual's rule). The element
+ * cannot be packed while that entry method runs (a migration departs only
+ * between entry methods), so the order holds by construction; the pack
+ * checks it. Element 1 checks those bytes in ckJustMigrated and at
+ * ResumeFromSync on the new PE.
  *
  * Usage: region_device [-r rounds] [-step | -live] [expect=...] [procs=N]
  */
@@ -249,7 +252,7 @@ class E : public CBase_E {
   CkTarget tD;
   std::vector<uint8_t> srcD;
   int dRound = 0;
-  bool dWritten = false;  // writeD ran since the AtSync
+  bool dWritten = false;  // writeD ran after the AtSync
   int goRound = 0, phase = 0, pending = 0;
   bool originReady = false;
   // owner (element 0)
@@ -290,7 +293,8 @@ public:
   void pup(PUP::er& p) {
     const CkPersistentMigrationCounts& counts = CkPersistentMigrationCountsHere();
     if (p.isPacking() && regD.valid() && !dWritten)
-      CkAbort("region_device: element 1 migrated before its writeD, sent before its AtSync, ran\n");
+      CkAbort("region_device: element 1 was packed before its writeD, which follows its AtSync in the same entry "
+              "method, ran\n");
     if (p.isPacking() && thisIndex == 0) {  // the pack (and its copies from the device) is this PE's
       skipped += (int)(counts.contentsSkipped - skipBase);
       outs += (int)(counts.deviceCopiesOut - outBase);
@@ -563,11 +567,11 @@ public:
     if (originReady && (thisIndex != 0 || ownerReady)) {
       originReady = ownerReady = false;
       if (thisIndex == 0) outBase = CkPersistentMigrationCountsHere().deviceCopiesOut;  // they come at the pack
-      if (regD.valid()) {  // runs after the AtSync, before the migration
-        dWritten = false;
-        thisProxy[thisIndex].writeD();
-      }
+      dWritten = false;
       AtSync();
+      // after the AtSync and before the migration, which departs only once
+      // this entry method has returned
+      if (regD.valid()) writeD();
     }
   }
   // D's last round overwritten through the device operations, waited for
