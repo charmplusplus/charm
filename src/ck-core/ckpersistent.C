@@ -931,8 +931,9 @@ void initEntry(CkTargetCache* e, const CkObjId& owner);
 // until the access update; an object the step does not stop gets an entry
 // for a target it has not used yet. The owner's own entries (the owner asks
 // itself, handled at once) stay ready: its own pack and unpack, and the self
-// path of sendUpdates, give them its new access, and it may transfer through
-// them until it is packed (in ckAboutToMigrate too). Every asked entry's
+// path of sendUpdates, give them its new access. The element uses none of its
+// own targets from its AtSync until the step's ResumeFromSync (a rule of the
+// program, in the manual's Regions section). Every asked entry's
 // handle is detached (it attaches again at its next use, with the access it
 // has then), and the reply goes as a detach's does.
 void handleCountRequest(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey* keys) {
