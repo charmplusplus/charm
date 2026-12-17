@@ -2584,6 +2584,16 @@ const char* ownerNotQuiet(const CkPersistentObj* po, char* buf, size_t n) {
   return ownerHoldCause(po, buf, n) != StepHold::None ? buf : nullptr;
 }
 
+// Aborts when the owner is not quiet (ownerNotQuiet) at its pack.
+void abortIfNotQuiet(const CkPersistentObj* po) {
+  char b[96], why[160];
+  if (const char* w = ownerNotQuiet(po, why, sizeof(why)))
+    CkAbort("Migration of %s at a load-balancing step: %s. A destroy in progress at the step aborts the migration "
+            "of an element that owns regions or counters; an action or a transfer in progress delays it "
+            "until complete, but one begun in ckAboutToMigrate, after that check, aborts it\n",
+            describe(po->self, b, sizeof(b)), w);
+}
+
 // At the pack: the owner's regions and counters leave their Converse objects.
 // Contents of CkRegion::alloc regions are copied first, unless dead (only with
 // SkipDeadContents), since CmiRegionDestroy may free the memory at once, and it
@@ -2591,12 +2601,8 @@ const char* ownerNotQuiet(const CkPersistentObj* po, char* buf, size_t n) {
 // region. Every origin detached at the count request (requestCounts), unless
 // +persistent_test_no_count_hold turned the request off.
 void packOwner(CkPersistentObj* po) {
-  char b[96], why[160];
-  if (const char* w = ownerNotQuiet(po, why, sizeof(why)))
-    CkAbort("Migration of %s at a load-balancing step: %s. A destroy in progress at the step aborts the migration "
-            "of an element that owns regions or counters; an action or a transfer in progress delays it "
-            "until complete, but one begun in ckAboutToMigrate, after that check, aborts it\n",
-            describe(po->self, b, sizeof(b)), w);
+  char b[96];
+  abortIfNotQuiet(po);
   for (auto& kv : po->regions) {
     CkRegionImpl* r = kv.second;
     r->contentsLive = regionContentsLive(po, r);
@@ -2616,6 +2622,7 @@ void packOwner(CkPersistentObj* po) {
       r->base = r->packed;
     }
   }
+  abortIfNotQuiet(po);  // a round that fired while deviceCopyWait polled
   if (po->countsAsked) {  // for tests: what landed matches what is owed
     bool exact = true, over = false;
     for (const auto& kv : po->counters) {
@@ -3004,9 +3011,9 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, in
   }
 }
 
-// After ckAboutToMigrate, before the pack: an owner's regions and counters
-// leave their Converse objects (packOwner), aborting if it is not quiet; an
-// origin with a transfer in flight aborts; the element's handles are detached
+// After ckAboutToMigrate, before the pack: an origin with a transfer in
+// flight aborts; an owner's regions and counters leave their Converse objects
+// (packOwner), aborting if it is not quiet; the element's handles are detached
 // (Converse sends this process's notice once its last handle to the region or
 // counter goes), and its entries travel with it unattached
 // (CkPersistentPupElement). True when the arrival must wait for its origins'
@@ -3033,9 +3040,9 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync) {
                 describe(po->self, b, sizeof(b)));
 #endif
       hold = hold || others;
-      packOwner(po);
     }
-    // at a step, the hold waited for the transfers in flight there
+    // at a step, the hold waited for the transfers in flight there; checked
+    // before packOwner, whose device copies poll and could complete them
     if (const int n = heldBy(po))
       CkAbort("Migration of %s: %d of its transfers are in flight when it is packed, which frees their sources "
               "and destinations. At a load-balancing step, transfers in flight delay the migration until they "
@@ -3043,6 +3050,7 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync) {
               "transfers through targets whose owner is destroying them, counted when the destroy reached this "
               "element and not yet confirmed done\n",
               describe(po->self, b, sizeof(b)), n);
+    if (po->live > 0) packOwner(po);
     std::vector<CmiAttachment> handles;
     for (auto& kv : po->used) takeHandle(po, kv.second, handles);
     if (!handles.empty()) CmiDetachTargets(handles.data(), (int)handles.size(), nullptr, nullptr);

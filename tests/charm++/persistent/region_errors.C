@@ -3,8 +3,8 @@
  * Makefile). Element 0 owns a region of two pieces and a counter of 1;
  * element 1 is its origin unless the mode says otherwise. Elements 0 and 1 are
  * on PE 0. In a CUDA or HIP build, device, stream_host_remote,
- * device_no_device and device_noreg print "skipped:" and exit 0 (the Makefile
- * does not run them).
+ * device_no_device, device_noreg and device_inflight print "skipped:" and
+ * exit 0 (the Makefile does not run them).
  *
  *   past_piece      a put larger than its piece
  *   past_offset     a put that fits but not at its offset
@@ -157,6 +157,16 @@
  *                   the network from device memory that cannot be registered:
  *                   reconverse prints its notice and CmiPut refuses, and
  *                   CkPut aborts
+ *   device_inflight (mock device operations, run with +balancer RotateLB)
+ *                   element 0 owns a device region from CkRegion::alloc, with
+ *                   two targets for itself, and calls AtSync; in
+ *                   ckAboutToMigrate, after the step's hold was checked, it
+ *                   puts through both from mock device memory on two streams:
+ *                   the second put closes the first one's batch of device
+ *                   copies. Aborts in CkPersistentPack with both in flight,
+ *                   checked before the copy of the region's contents, whose
+ *                   wait polls the device operations and would complete the
+ *                   closed batch (the abort would then count 1)
  * An origin's transfer in flight at its pack (two processes: make test with
  * TESTRUN_PROCS=2, or make test-inflight):
  *   inflight        element 1, on the last PE, holds an uncounted target of
@@ -208,7 +218,7 @@ enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECT
             ABOUT_TARGET, LATE_TARGET, NEVER_INSERTED, DELETED_USED, DELETED_KEPT, DELETED_UNUSED, DELETED_UNUSED_HASHED,
             DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED,
             HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, READY_MIGRATE_OFF,
-            NOT_READY_PUT, DEVICE_NO_DEVICE, DEVICE_NOREG, NMODES };
+            NOT_READY_PUT, DEVICE_NO_DEVICE, DEVICE_NOREG, DEVICE_INFLIGHT, NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
@@ -225,11 +235,11 @@ static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_pas
                                         "delete_justmigrated", "held_origin_gone",
                                         "held_owner_gone", "delete_array_justmigrated", "deferred_never_acked",
                                         "ready_migrate_off", "not_ready_put", "device_no_device",
-                                        "device_noreg"};
+                                        "device_noreg", "device_inflight"};
 // the modes in which both elements call AtSync
 static bool migrationMode(int m) {
   return (m >= NOT_PUPPED && m <= NO_SYNC_RESUME) || m == ATSYNC_ASYNC || (m >= INFLIGHT && m <= NEVER_INSERTED) ||
-         (m >= DESTROY_JUSTMIGRATED && m <= DEVICE_NO_DEVICE);
+         (m >= DESTROY_JUSTMIGRATED && m <= DEVICE_NO_DEVICE) || m == DEVICE_INFLIGHT;
 }
 static bool deletionMode(int m) { return m >= DELETED_USED && m <= DELETED_UNUSED_HASHED; }
 // element 0 arrives with its arrival held, and Main or element 0 destroys an array
@@ -260,7 +270,8 @@ void useMockDevice() {
     noRegOps.allocationId = noRegAllocationId;
     CkPersistentUseDeviceOpsForTest(&noRegOps);
   }
-  if (argv[1] != nullptr && (!strcmp(argv[1], "stream_host_remote") || !strcmp(argv[1], "device_no_device")))
+  if (argv[1] != nullptr && (!strcmp(argv[1], "stream_host_remote") || !strcmp(argv[1], "device_no_device") ||
+                             !strcmp(argv[1], "device_inflight")))
     CkPersistentUseMockDeviceForTest();
   if (argv[1] != nullptr && !strcmp(argv[1], "device_no_device")) CkPersistentSetPeDeviceForTest(noDeviceOnLastPe);
 #endif
@@ -291,7 +302,8 @@ public:
 #if CMK_GPU
     // device checks the refusal of a build without CUDA or HIP; the other two
     // run under the mock device operations, which a GPU build does not install
-    if (mode == STREAM_HOST_REMOTE || mode == DEVICE_NO_DEVICE || mode == DEVICE || mode == DEVICE_NOREG) {
+    if (mode == STREAM_HOST_REMOTE || mode == DEVICE_NO_DEVICE || mode == DEVICE || mode == DEVICE_NOREG ||
+        mode == DEVICE_INFLIGHT) {
       CkPrintf("region_errors: %s skipped: a CUDA or HIP build installs the native device operations\n", m->argv[1]);
       delete m;
       CkExit();
@@ -512,6 +524,15 @@ public:
       src.assign(BIG, 2);
       CkPut(tgt, src.data(), BIG);  // to the other process: in flight at the pack
     }
+#if !CMK_GPU
+    if (mode == DEVICE_INFLIGHT && thisIndex == 0) {
+      static char s1, s2;  // mock streams: any pointers
+      void* d = CmiDeviceOpsMock()->allocDevice(2 * B, 0);
+      memset(d, 3, 2 * B);
+      CkPut(self, d, B, CkPutOpts().stream(&s1));
+      CkPut(tgt, (char*)d + B, B, CkPutOpts().stream(&s2));  // closes the first put's batch
+    }
+#endif
   }
   void ckJustMigrated() {
     ArrayElement::ckJustMigrated();
@@ -621,6 +642,17 @@ public:
         AtSync();
         break;
       }
+      case DEVICE_INFLIGHT:
+        dreg = CkRegion::alloc(2 * B, CkMem::Device, 0);
+        dreg.addPiece(0, B);
+        dreg.addPiece(B, B);
+        self = dreg.target(0, thisProxy[0]);
+        tgt = dreg.target(1, thisProxy[0]);
+        CkPut(self, src.data(), B);  // each target used before the step
+        CkPut(tgt, src.data(), B);
+        thisProxy[1].takeTarget(CkTarget());
+        AtSync();
+        break;
       case DEVICE_NOREG:
         dreg = CkRegion::alloc(B, CkMem::Device, 0);
         dreg.addPiece(0, B);
