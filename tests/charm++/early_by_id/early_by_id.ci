@@ -1,0 +1,28 @@
+mainmodule early_by_id {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Elem elemProxy;
+  readonly CProxy_Mover moverProxy;
+  readonly int payloadBytes;
+
+  message PingMsg;
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry void arrived(int idx, int pe);
+    entry void pinged(int idx, int kind, int pe, int hops, bool direct);
+  };
+
+  group Mover {
+    entry Mover();
+    entry void move(int idx, int toPe, int homePe);
+    entry void fire(int idx, int expectPe);
+    entry void poke(int idx);
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry Elem(int tag);
+    entry void ping(PingMsg* m);
+    entry [createhere] void pingCreate(PingMsg* m);
+  };
+};

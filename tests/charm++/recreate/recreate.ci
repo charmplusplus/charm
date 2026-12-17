@@ -1,0 +1,17 @@
+mainmodule recreate {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Elem elems;
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry void received(int n);
+    entry void quiet();
+  };
+  group Sender {
+    entry Sender();
+    entry void send(int n);
+  };
+  array [1D] Elem {
+    entry Elem();
+    entry [createhere] void use(int n);
+  };
+};
