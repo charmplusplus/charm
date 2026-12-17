@@ -400,9 +400,9 @@ test-full: test-pr
 	$(call expect_abort,region_errors,rearm_auto,re-arms itself)
 	$(call expect_abort,region_errors,destroyed_use,is destroyed)
 ifeq ($(GPU_BUILD),)
-	$(call expect_abort,region_errors,device,device regions need a CUDA or HIP build)
-	$(call expect_abort,region_errors,device_no_device,an owner of a device region migrates only to PEs with a device,$(STEP))
-	$(call expect_abort2,region_errors,stream_host_remote,a stream into a host region of another process)
+	$(call expect_abort,region_errors,device,device regions need a CUDA or HIP build \[combo P34\])
+	$(call expect_abort,region_errors,device_no_device,an owner of a device region migrates only to PEs with a device.*\[combo P36\]: map and balance,$(STEP))
+	$(call expect_abort2,region_errors,stream_host_remote,a stream into a host region of another process.*\[combo P35\]; give no stream)
 else
 	@echo "region_errors device, device_no_device, stream_host_remote skipped (a CUDA or HIP build)"
 endif

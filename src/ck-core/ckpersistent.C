@@ -125,7 +125,7 @@ std::atomic<const CmiDeviceOps*> g_deviceOps{nullptr};
 // (a CUDA or HIP build always has them: CkPersistentInit)
 const CmiDeviceOps* needDeviceOps(const char* call, const char* what) {
   const CmiDeviceOps* ops = g_deviceOps.load(std::memory_order_acquire);
-  if (ops == nullptr) CkAbort("%s: %s: device regions need a CUDA or HIP build\n", call, what);
+  if (ops == nullptr) CkAbort("%s: %s: device regions need a CUDA or HIP build [combo P34]\n", call, what);
   return ops;
 }
 // CkPersistentSetPeDeviceForTest: this PE's device under the mock, or null
@@ -1621,11 +1621,11 @@ struct CkTargetPath {
   static void failed(const CkTarget& t, void* stream, int rc, const char* call, const char* conv) {
     char b[96];
     if (rc == CMI_REGION_EUNSUPPORTED && t.conv.memKind != CMI_MEM_DEVICE && stream != nullptr)
-      CkAbort("%s: a stream into a host region of another process (%s) cannot be carried; give no stream, or make "
-              "the region device memory\n",
+      CkAbort("%s: a stream into a host region of another process (%s) cannot be carried [combo P35]; give no "
+              "stream, or make the region device memory\n",
               call, describe(t.owner, b, sizeof(b)));
     if (rc == CMI_REGION_EUNSUPPORTED)
-      CkAbort("%s: the device transfer cannot be carried; see the notice above (region of %s)\n", call,
+      CkAbort("%s: the device transfer cannot be carried [combo P37]; see the notice above (region of %s)\n", call,
               describe(t.owner, b, sizeof(b)));
     CkAbort("%s: %s failed (%d)\n", call, conv, rc);
   }
@@ -2232,7 +2232,8 @@ int arrivalDevice(const CkPersistentObj* po, const CkRegionImpl* r) {
   if (dev < 0) {
     char b[96];
     CkAbort("Migration of %s to PE %d: an owner of a device region migrates only to PEs with a device (region %u "
-            "is device memory, and this PE's process sees no device)\n",
+            "is device memory, and this PE's process sees none) [combo P36]: map and balance the element only onto "
+            "PEs with a device\n",
             describe(po->self, b, sizeof(b)), CkMyPe(), r->id);
   }
   return dev;
