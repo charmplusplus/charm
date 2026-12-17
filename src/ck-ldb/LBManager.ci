@@ -18,6 +18,8 @@ module LBManager {
     entry void ledgerRetire(int locMgr, CmiUInt8 id, int step);
     entry void collectObjLoads();
     entry void objLoadsCollected(CkReductionMsg* m);
+    // A rescale request (CkRescaleRequest), announced to every PE.
+    entry void RescaleAnnounced(int seq);
     initnode void initnodeFn();
   };
 

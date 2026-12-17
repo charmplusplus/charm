@@ -148,10 +148,12 @@
  *                   element 0 also owns a device region from CkRegion::alloc,
  *                   written by itself (contents live), and the step migrates
  *                   it to the last PE: its unpack there aborts
- * An origin's transfer in flight at its pack (two processes; make
- * test-inflight, not in make test):
+ * An origin's transfer in flight at its pack (two processes: make test with
+ * TESTRUN_PROCS=2, or make test-inflight):
  *   inflight        element 1, on the last PE, holds an uncounted target of
- *                   element 0's region and calls AtSync; in ckAboutToMigrate,
+ *                   element 0's region and calls AtSync; element 0 does not
+ *                   migrate (a migrating owner's count request could make the
+ *                   target not ready before element 1 puts); in ckAboutToMigrate,
  *                   after the step's hold was checked, it puts 1 MB through
  *                   it, to the other process, which is still in flight when
  *                   the pack follows (one in flight at the step holds the
@@ -309,8 +311,8 @@ public:
     }
     if (mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED) return;  // the step never ends
     // elements 0 and 1 both migrate: element 1 can arrive first, since element
-    // 0's migration waits for its count reply
-    if (migrationMode(mode) && ++arrivals < 2) return;
+    // 0's migration waits for its count reply (inflight: element 1 only)
+    if (migrationMode(mode) && ++arrivals < (mode == INFLIGHT ? 1 : 2)) return;
     CkAbort("region_errors: %s did not abort\n", modeNames[mode]);
   }
   bool checking = false;
@@ -626,6 +628,10 @@ public:
         break;
       case INFLIGHT:
         thisProxy[1].takeTarget(reg.target(reg.addPiece(0, BIG), thisProxy[1]));  // no counter
+        // An owner that migrates asks element 1 for its counts, which can
+        // reach element 1 before its own migration, and its target is then
+        // not ready for the put in ckAboutToMigrate: this owner stays.
+        setMigratable(false);
         AtSync();
         break;
       case ABOUT_TARGET:

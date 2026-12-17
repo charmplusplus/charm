@@ -96,6 +96,11 @@
  * After the postponement Main destroys the Holder with its holds open, and the
  * next order at quiescence must be carried out.
  *
+ * -region ("regions, counters, targets and channels"): the Tally on the last
+ * PE creates a counter of the persistent family (CkCounter), and Main orders
+ * the rescale point. After the postponement the Tally destroys the counter,
+ * and Main orders again at quiescence after its destroy callback.
+ *
  * -destroyarray: at the first rescale, in one entry method, Main destroys the
  * Holder and then the Holder array (its CkArray manager). The element's
  * deletion on the last PE sends AddToInactiveList to its parent PE, which has
@@ -125,7 +130,15 @@
  * -ckpt DIR (with -raw or -postpone): after rescale 1 has been checked, Main
  * writes a disk checkpoint to DIR and goes on. A run restarted from it with
  * +restart DIR +rescalable carries out the remaining rescales, with
- * CmiRescalePass() counting from 0 again, and checks the same state.
+ * CmiRescalePass() counting from 0 again, and checks the same state. At the
+ * end, the restarted run makes a rescale request (CkRescaleRequest; the runs
+ * need a centralized balancer, for example +balancer GreedyRefineCentralLB),
+ * and every Tally branch, which registers its CkRescaleOnRequest callback in
+ * its constructor and again in its pup when unpacking, must report the
+ * request: at quiescence, Main requires exactly one reduction round of these
+ * reports, summing to CkNumPes() (none: a registration lost at the restart;
+ * two or more: a branch registered more than once). The request gets no step
+ * and no reply: the run exits at quiescence.
  *
  * Expected aborts: -orderinmain orders the rescale point in Main's
  * constructor, before startup has finished; -pollnested orders it and then
@@ -180,7 +193,8 @@ enum Mode {
   WITHHOLD_NODE,
   WITHHOLD_BARRIER,
   HOLD_DESTROY,
-  DESTROY_ARRAY
+  DESTROY_ARRAY,
+  REGION
 };
 
 // The modes whose first rescale point must be postponed by Charm++'s check
@@ -189,7 +203,7 @@ bool postponesFirst(Mode m) {
   return m == POSTPONE || m == WITHHOLD || m == SECTION ||
          m == MIGRATEME_EARLY || m == HOLD || m == DELAY_MSG ||
          m == WITHHOLD_GROUP || m == WITHHOLD_NODE || m == WITHHOLD_BARRIER ||
-         m == HOLD_DESTROY;
+         m == HOLD_DESTROY || m == REGION;
 }
 
 // The modes that check the state after every rescale, as -raw does.
@@ -315,6 +329,11 @@ class Main : public CBase_Main {
   int lbSteps = 0, cellMigrations = 0;  // -lb
   int movedCell = -1, movedTo = -1;      // -migratemeearly
   int warningPolls = 0;                  // -holdwarn
+  // -ckpt, in the restarted run: the request made at the end, and the number
+  // of reduction rounds in which the Tally branches reported it.
+  bool afterRestart = false;
+  int restartRequest = 0;
+  int requestRounds = 0;
 
 public:
   Main(CkArgMsg *m) {
@@ -338,6 +357,7 @@ public:
       else if (!strcmp(m->argv[i], "-withholdnode")) mode = WITHHOLD_NODE;
       else if (!strcmp(m->argv[i], "-withholdbarrier")) mode = WITHHOLD_BARRIER;
       else if (!strcmp(m->argv[i], "-holddestroy")) mode = HOLD_DESTROY;
+      else if (!strcmp(m->argv[i], "-region")) mode = REGION;
       else if (!strcmp(m->argv[i], "-destroyarray")) mode = DESTROY_ARRAY;
       else if (!strcmp(m->argv[i], "-ckpt") && i + 1 < m->argc)
         ckptDir = m->argv[++i];
@@ -408,6 +428,7 @@ public:
         CkAbort("rescale: restarted on %d PEs, checkpointed on %d\n",
                 CkNumPes(), numPesAtStart);
       CkPrintf("rescale: restarted after rescale %d\n", rescales);
+      afterRestart = true;
     } else {
       CkPrintf("rescale: checkpoint written after rescale %d\n", rescales);
     }
@@ -431,6 +452,13 @@ public:
       }
       CkPrintf("rescale: %d rescales carried out, all checks passed\n",
                rescales);
+      if (afterRestart) {
+        restartRequest = CkRescaleRequest(
+            CkNumPes(), nullptr,
+            CkCallback(CkIndex_Main::requestReplied(nullptr), thisProxy));
+        CkStartQD(CkCallback(CkIndex_Main::requestQuiet(), thisProxy));
+        return;
+      }
       CkExit(0);
       return;
     }
@@ -500,6 +528,10 @@ public:
       CkStartQD(CkCallback(CkIndex_Main::reduced(), thisProxy));
       return;
     }
+    if (mode == REGION && !postponedSeen) {
+      tallyProxy[CkNumPes() - 1].makeCounter();  // counterMade() follows
+      return;
+    }
     if (mode == SECTION && !postponedSeen) {
       CProxySection_Cell all =
           CProxySection_Cell::ckNew(cellProxy.ckGetArrayID(), 0, numCells - 1, 1);
@@ -562,6 +594,12 @@ public:
     phaseNum++;
     CkPrintf("rescale: phase: %s\n", b);
     CcdCallFnAfter(phaseWatch, (void *)(intptr_t)phaseNum, kPhaseLimitMs);
+  }
+
+  // -region: the counter exists.
+  void counterMade() {
+    t0 = CkWallTimer();
+    orderNow();
   }
 
   // -withhold, -section: quiescence with the round open.
@@ -663,6 +701,8 @@ public:
         holderProxy[0].ckDestroy();  // with its holds open
         CkStartQD(CkCallback(CkIndex_Main::reduced(), thisProxy));
       }
+      else if (mode == REGION)
+        tallyProxy[CkNumPes() - 1].dropCounter();  // reduced() follows
       else if (mode == SECTION)
         cellProxy[numCells - 1].closeSection();  // sectionReduced() follows
       else if (mode == MIGRATEME_EARLY)
@@ -705,6 +745,39 @@ public:
     lbSteps++;
     cellMigrations = moved;
     CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+  }
+
+  // -ckpt, restarted run: one reduction round of the Tally branches' reports
+  // of the request. requestQuiet requires exactly one round.
+  void requestAnnounced(int n) {
+    if (n != CkNumPes())
+      CkAbort("rescale: %d Tally branches reported request %d, expected %d\n",
+              n, restartRequest, CkNumPes());
+    requestRounds++;
+  }
+
+  // The request gets no step, so a reply is a refusal.
+  void requestReplied(CkDataMsg *m) {
+    const CkRescaleReply r = *(CkRescaleReply *)m->getData();
+    delete m;
+    CkAbort("rescale: request %d after the restart: outcome %d: %s\n", r.seq,
+            r.outcome, r.text);
+  }
+
+  void requestQuiet() {
+    if (requestRounds == 0)
+      CkAbort("rescale: request %d was not reported by every Tally branch by "
+              "quiescence after the restart (CkRescaleOnRequest callbacks are "
+              "not restored by +restart)\n",
+              restartRequest);
+    if (requestRounds != 1)
+      CkAbort("rescale: request %d was reported in %d reduction rounds by "
+              "quiescence after the restart, expected 1 (a Tally branch "
+              "registered its CkRescaleOnRequest callback more than once)\n",
+              restartRequest, requestRounds);
+    CkPrintf("rescale: request %d announced on every PE after the restart\n",
+             restartRequest);
+    CkExit(0);
   }
 
   void qdAfter() {
@@ -866,21 +939,51 @@ class Tally : public CBase_Tally {
   int bornPass;
   int lastVerifiedIt = -1;
   std::vector<int> seen;
+  CkCounter *counter = nullptr;  // -region; not packed
 
 public:
-  Tally() : bornPass(CmiRescalePass()) {}
+  Tally() : bornPass(CmiRescalePass()) { listen(); }
   Tally(CkMigrateMessage *m) : CBase_Tally(m) {}
+
+  void listen() {
+    CkRescaleOnRequest(
+        CkCallback(CkIndex_Tally::requestArrived(nullptr), thisProxy[CkMyPe()]));
+  }
+
+  void requestArrived(CkDataMsg *m) {
+    const int seq = *(int *)m->getData();
+    delete m;
+    if (CkRescaleArmed() != seq)
+      CkAbort("Tally on PE %d: request %d arrived with CkRescaleArmed() %d\n",
+              CkMyPe(), seq, CkRescaleArmed());
+    const int one = 1;
+    contribute(sizeof(int), &one, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, requestAnnounced), mainProxy));
+  }
 
   void pup(PUP::er &p) {
     p | notes;
     p | bornPass;
     p | lastVerifiedIt;
     p | seen;
+    // A restart: CkRescaleOnRequest's registrations are not in a checkpoint.
+    // Here, unlike in the migration constructor, thisProxy is restored.
+    if (p.isUnpacking()) listen();
   }
 
   void note(int it) {
     notes += it + 1;
     seen.push_back(it);
+  }
+
+  // -region: a counter owned by this branch, until dropCounter.
+  void makeCounter() {
+    counter = new CkCounter(1);
+    mainProxy.counterMade();
+  }
+
+  void dropCounter() {
+    counter->destroy(CkCallback(CkIndex_Main::reduced(), mainProxy));
   }
 
   // Every PE but 0 joins a Converse reduction, which stays open until PE 0

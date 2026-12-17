@@ -408,6 +408,10 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent = n
 // Whether this PE has an owner whose targets other objects hold: its balancer
 // then resumes the step on every PE together (LBManager::stepSyncBit).
 bool CkPersistentStepNeedsSync();
+// The number of regions and counters not yet destroyed, of attachments
+// (targets) held and of destroys in progress, of the objects on this PE; a
+// rescale request is refused while it is not 0 on some PE.
+int CkPersistentLiveCount();
 // CkLocMgr::emigrate, after ckAboutToMigrate, before the pack: an owner's
 // Converse regions and counters end (CmiCounterMove keeps the counters'
 // state for the pack), the element's attachments are detached; aborts for an

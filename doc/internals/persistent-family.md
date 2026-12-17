@@ -632,8 +632,8 @@ fourth at the new PE.
    (`CmiAttachmentInFlight`), and `detachInFlight`; if not 0 it aborts,
    naming the element: the pack frees the sources and destinations. The step
    hold waited for the transfers in flight at the step, so these were issued
-   in `ckAboutToMigrate`, after step 1 (`region_errors inflight`, `make
-   test-inflight`). `detachInFlight` covers
+   in `ckAboutToMigrate`, after step 1 (`region_errors inflight`, in `make
+   test` with two processes). `detachInFlight` covers
    an owner's detach handled before the pack (an owner outside the step
    destroyed while the origin waited in it): `handleDetach` sums
    `CmiAttachmentInFlight` over the handles it takes before
@@ -1341,7 +1341,7 @@ travel as host bytes in the migration message, through the device table
   streams: the program's device work on the region is complete at `AtSync`,
   and an entry method or action that runs between the `AtSync` and the
   migration finishes its device work on the region before it returns
-  (feature-combinations.md, P23; `region_device -live` writes a region in such
+  (feature-combinations.md, P32; `region_device -live` writes a region in such
   an entry method and checks the bytes at the new PE).
 - The PE runs nothing else during the two copies. The blocking time could
   overlap other work; that is left until a measurement shows it matters
