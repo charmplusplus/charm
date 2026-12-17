@@ -2,7 +2,7 @@
 // last PE and checks that the memory in use (CmiMemoryUsage) of each process
 // does not grow with the number of messages. Each message also carries a
 // 100 KB marshalled pad, so a message the runtime fails to free costs about
-// 128 KB of message pool, and 1000 round trips would leak over 100 MB per
+// 128 KB of message pool, and 10000 round trips would leak about 1 GB per
 // process. The check guards the receiver of an RDMA transfer, which needs the
 // two PEs in different processes; within one process the transfer is a memcpy.
 #include "zc_send_noleak.decl.h"
@@ -20,7 +20,7 @@ class Main : public CBase_Main {
 
 public:
   Main(CkArgMsg *m) {
-    numIters = (m->argc > 1) ? atoi(m->argv[1]) : 1000;
+    numIters = (m->argc > 1) ? atoi(m->argv[1]) : 10000;
     delete m;
     if (numIters <= warmupIters)
       CkAbort("zc_send_noleak: the iteration count must exceed %d\n", warmupIters);

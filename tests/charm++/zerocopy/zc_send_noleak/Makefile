@@ -18,14 +18,14 @@ zc_send_noleak.o: zc_send_noleak.C cifiles
 	$(CHARMC) -c zc_send_noleak.C
 
 test: all
-	$(call run, +p2 ./zc_send_noleak 1000)
-	$(call run, +p4 ./zc_send_noleak 1000)
+	$(call run, +p2 ./zc_send_noleak 10000)
+	$(call run, +p4 ./zc_send_noleak 10000)
 
 testp: all
-	$(call run, +p$(P) ./zc_send_noleak 1000)
+	$(call run, +p$(P) ./zc_send_noleak 10000)
 
 smptest: all
-	$(call run, +p4 ./zc_send_noleak 1000 ++ppn 2)
+	$(call run, +p4 ./zc_send_noleak 10000 ++ppn 2)
 
 clean:
 	rm -f *.decl.h *.def.h *.o
