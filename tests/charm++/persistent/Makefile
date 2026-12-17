@@ -216,6 +216,17 @@ define expect_restart_abort
 	fi
 endef
 
+# test-full's lines that set their own number of processes (2 or 3) run where
+# RUN_PROCS is not empty (the Windows job, a one-process build, sets
+# RUN_PROCS=), and once: in the job that runs the others in one process
+# (TESTRUN_PROCS unset, 0 or 1), not again in the two-process job.
+RUN_PROCS = TESTRUN_PROCS=2
+ifneq ($(RUN_PROCS),)
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
+MULTI_PROCS = yes
+endif
+endif
+
 # make test runs every line: test-pr's, then test-full's. With TEST_TIER=pr
 # (CI on a pull request, doc/internals/ci-tiers.md) it runs test-pr's only;
 # with TEST_TIER unset or full, all of them. +p4 spreads owners and origins
@@ -387,13 +398,15 @@ test-full: test-pr
 	$(call run, ./region_device +p2 -step $(STEP) )
 	$(call run, ./region_device +p2 -live $(STEP) )
 	$(call run, ./region_device +p4 -live $(STEP) +randomized_msgq )
-	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -live procs=2 $(STEP) )
 	$(call run, ./region_device +p4 -elems 4 -live $(STEP) )
+ifneq ($(MULTI_PROCS),)
+	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -live procs=2 $(STEP) )
 	TESTRUN_PROCS=3 $(call run, ./region_device +p3 -elems 3 -live procs=3 $(STEP) )
 	TESTRUN_PROCS=3 $(call run, ./region_device +p6 -elems 5 -step procs=3 expect=network $(STEP) )
 	$(call device_path,ipc,+ipc,copies through a CUDA or HIP IPC mapping)
 	$(call device_path,network,,travels as a put with signal into device memory)
 	$(call device_path,staged,+nordma,is staged through host memory)
+endif
 	$(call expect_abort,region_basic,wrong_group,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,wrong_chare,$(ORIGIN_MSG))
 	$(call expect_abort,region_sdag,ng_wrong_pe,$(NG_PE_MSG))
@@ -405,8 +418,10 @@ test-full: test-pr
 ifeq ($(GPU_BUILD),)
 	$(call expect_abort,region_errors,device,device regions need a CUDA or HIP build \[combo P34\])
 	$(call expect_abort,region_errors,device_no_device,an owner of a device region migrates only to PEs with a device.*\[combo P36\]: map and balance,$(STEP))
+ifneq ($(MULTI_PROCS),)
 	$(call expect_abort2,region_errors,stream_host_remote,a stream into a host region of another process.*\[combo P35\]; give no stream)
 	$(call expect_abort2,region_errors,device_noreg,the device transfer cannot be carried \[combo P37\]; see the notice above)
+endif
 else
 	@echo "region_errors device, device_no_device, stream_host_remote, device_noreg skipped (a CUDA or HIP build)"
 endif
