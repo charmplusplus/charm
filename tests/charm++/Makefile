@@ -32,6 +32,7 @@ DIRS = \
   varTRAM \
   dynamic_insertion \
   dynamic_insertion_deletion \
+  early_by_id \
   insert_chareidx \
   amr_1d_random \
   amr_1d_simple \
