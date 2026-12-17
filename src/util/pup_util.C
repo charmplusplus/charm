@@ -393,6 +393,11 @@ void PUP::fromMem::pup_buffer_generic(void *&p,size_t n, size_t itemSize, dataTy
 			zcPupGet(src, dest);
 		} else {
 			p = (void *)src.ptr;
+#if CMK_REG_REQUIRED
+			// The source registered the buffer for a get that this process
+			// does not need: release it here, as zcPupDone does after a get.
+			if (src.isRegistered) deregisterBuffer(src);
+#endif
 			// Free the allocated zcPupSourceInfo
 			zcPupSourceInfo *srcInfo = (zcPupSourceInfo *)(src.ref);
 			delete srcInfo;
