@@ -1888,11 +1888,13 @@ void CkArray::recvMsg(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t type, int op
       else
       {
         // This PE has never seen the id: the array's indices are not compressed into
-        // ids, and neither the element nor its index-to-id entry has been here. A
-        // message addressed by id is sent here only when the element is migrating to
-        // this PE, so it has arrived before the element. Hold it under its id,
-        // whatever its ifNotThere policy; it is released when the element arrives
-        // (sendBufferedMsgs). No location request is sent: the id's home PE can hold
+        // ids, and neither the element nor its index-to-id entry has been here. For
+        // an element that has not been destroyed, a message addressed by id is sent
+        // here only when the element is migrating to this PE, so it has arrived
+        // before the element. Hold it under its id, whatever its ifNotThere policy;
+        // it is released when the element arrives (sendBufferedMsgs). (A message
+        // under the old id of an index that was destroyed and created again on
+        // another PE also gets here, and stays held.) No location request is sent: the id's home PE can hold
         // an older location than the senders, and its answer would send the message
         // back to a PE the element has left.
         bufferedIDMsgs[id].push_back(msg);
@@ -1988,7 +1990,7 @@ void CkArray::sendToPe(CkArrayMessage* msg, int pe, CkDeliver_t type, int opts)
       demandCreateElement(idx, ctor);
       elem = lookup(id);
       if (elem == nullptr)
-        CkAbort("CkArray::sendToPe: demand creation did not create the element\n");
+        CkAbort("CkArray::sendToPe: the element is gone after its demand creation\n");
     }
 #if CMK_LBDB_ON
     // This ensures that communication is tracked even for inline sends
