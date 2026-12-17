@@ -151,6 +151,10 @@ int TopoManager::coordinatesToRank(int x, int y, int z, int t) const {
   if(dimNY > 1)
     return t + (x + (y + z*dimNY) * dimNX) * dimNT;
   else {
+    // Without gathered topology (+skip_cpu_topology) every process is its
+    // own host and its PEs are consecutive.
+    if (!CmiCpuTopologyEnabled())
+      return t < CmiNodeSize(x) ? CmiNodeFirst(x) + t : -1;
     // The t-th PE of host x, from the host's PE list. The PEs of one host are
     // not always numbered consecutively (cyclic rank placement, a host that
     // joined later), so first PE + t is wrong. The list is in increasing PE
@@ -158,7 +162,7 @@ int TopoManager::coordinatesToRank(int x, int y, int z, int t) const {
     // this the inverse of rankToCoordinates.
     int *pes = nullptr, npes = 0;
     CmiGetPesOnPhysicalNode(x, &pes, &npes);
-    return (pes != nullptr && t < npes) ? pes[t] : -1;
+    return t < npes ? pes[t] : -1;
   }
 #endif
 }
