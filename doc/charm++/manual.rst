@@ -4713,7 +4713,7 @@ the two sides before the data moves. On reconverse builds with LCI, the eager
 limit is the LCI packet size less 76 bytes, which is 8116 bytes by default.
 
 The times quoted are one-way latencies between two nodes, one process on
-each, measured in November 2026 on two clusters with reconverse and LCI:
+each, measured in November and December 2026 on two clusters with reconverse and LCI:
 Anvil (HDR100 InfiniBand) and Delta (HPE Slingshot-11). Other machines give
 other numbers. The choices below were the same on both clusters, except where
 a threshold is given for each.
@@ -4750,33 +4750,57 @@ The receiver can choose where the data goes only after seeing the message
    ``CkMatchBuffer`` for a buffer given to ``CkPostBuffer``
    (:numref:`nocopyapi`). The data lands in the receiver's buffer, at
    the cost of a round trip for the metadata. It costs about what the Send
-   API costs. It is point to point only; for a broadcast use the Send API.
+   API costs. Until the receiver posts, the data waits at the sender, whose
+   buffer stays in use. A migration of the receiver waits for its transfers
+   in flight. It is point to point only; for a broadcast use the Send API.
 
-Data that must start and end in buffers of your own, sent repeatedly between the same partners
+Data sent repeatedly between the same partners, into the receiver's own buffers
+   Use **regions** (:numref:`regions`). The receiver registers a buffer once
+   and gives each sender a target. ``CkPut`` writes into the buffer with no
+   message. For one sender, use a region with a callback,
+   ``CkRegion(buf, bytes, cb)``, which calls ``cb`` after each put. For
+   several senders and one action per round (halo faces, the blocks of a
+   transpose), give the region one piece per sender and count the round with
+   a ``CkCounter``: one scheduler entry per round, not one per transfer. On
+   Anvil in December 2026, a region was the fastest call between two
+   nodes at every size of a ping-pong: 2.5 us at 8 B against 3.4 us for a
+   message, 5.3 against 9.6 us at 16 KiB, 25.5 against 30.1 us at 256 KiB.
+   With 120 PEs per node, a round of halo3d (faces to 6 neighbors) or
+   transpose (all to all) was faster with regions than with marshalled
+   parameters: on one node, with the puts within the host, 3.7 to 19 times
+   for halo3d and 2.6 to 9 times for transpose; on two nodes, with
+   ``CkRegion::alloc`` and ``+ipc``, 1.6 to 3.3 times for halo3d and 1.1 to
+   1.6 times for transpose (1.5 to 2.1 times for halo3d without ``+ipc``).
+   Regions lose in one case. A region over the
+   object's own memory, between processes of one host run with ``+ipc`` in
+   the default (POSIX shared memory) mode, is 2 to 3 times slower than a
+   message up to 16 KiB: the put goes through the network card, while the
+   message goes through shared memory. There, allocate the buffer with
+   ``CkRegion::alloc``, or build with ``--enable-xpmem`` and run with
+   ``+ipcmode xpmem``.
+
+Data that must start and end in buffers of your own, with buffer handles you manage yourself
    Use the **Zero Copy Direct API**: ``CkNcpyBuffer`` objects with ``get``
    or ``put`` (:numref:`nocopyapi`), with the buffer handles exchanged once.
-   Against sending a message and copying the data out of it, a put is
-   faster from 16 KiB on Delta (1.45 times at 16 KiB, 2.31 times at 1 MiB,
-   3.46 times at 16 MiB) and from 64 KiB on Anvil (1.33 times at 64 KiB,
-   1.69 times at 1 MiB, 2.30 times at 16 MiB). At 4 KiB and below a message
-   is faster (8 B: a put takes 7.4 us against 3.8 us for a message on
-   Delta), because the receiver learns of a put only through an
-   acknowledgement that follows it. Get and put cost about the same.
-
-Transfers repeated between the same partners, handled once per round of them
-   Use **regions and counters** (:numref:`regions`). The receiver registers
-   a buffer once and gives each sender a target. ``CkPut`` writes into the
-   buffer with no message, and a counter on the receiver runs one action when
-   a round's puts have all landed: one scheduler entry per round, not one per
-   transfer. Their latencies have not yet been measured on these clusters.
+   It is for objects that do not migrate while a handle is outstanding.
+   Against sending a message and copying the data out of it, a put is faster
+   from 16 KiB on Delta (1.45 times at 16 KiB, 2.31 times at 1 MiB, 3.46
+   times at 16 MiB) and from 64 KiB on Anvil (1.33 times at 64 KiB, 1.69
+   times at 1 MiB, 2.30 times at 16 MiB). At 4 KiB and below a message is
+   faster (8 B: a put takes 7.4 us against 3.8 us for a message on Delta),
+   because the receiver learns of a put only through an acknowledgement that
+   follows it. Get and put cost about the same.
 
 GPU buffers
    For a single transfer, use a ``nocopydevice`` parameter with
    ``CkDeviceBuffer`` (:numref:`sec-gpu`). It moves the data from device to
    device without staging it through host memory where the hardware allows.
-   For transfers repeated between the same partners, use a
-   ``CkChannel`` (:numref:`gpuchannels`), which sets up the destination
-   once instead of for every transfer.
+   For transfers repeated between the same partners, use a device region, a
+   ``CkRegion`` over device memory (``CkMem::Device``), for example
+   ``CkRegion::alloc(bytes, CkMem::Device, dev)``, with a counter for several
+   senders. ``CkPutOpts().stream(s)`` starts a put after the work queued on a
+   stream (:numref:`regions`). A ``CkChannel`` (:numref:`gpuchannels`)
+   remains available for one sender per buffer, with a release credit.
 
 The following rules apply whichever call you use.
 
@@ -4794,6 +4818,14 @@ The following rules apply whichever call you use.
   Anvil, and 16 KiB from 15.2 to 1.9 us on Delta. A larger message goes
   through the network card (64 KiB takes 17.4 us on Delta). The zero copy
   APIs gain less from ``+ipc``.
+- **For regions, readiness is the program's** (:numref:`regions`): an
+  origin writes into a piece only when the owner has finished with its
+  previous contents. Three patterns give that: a reduction between
+  iterations, two buffers by iteration parity, or a release credit. A target
+  is made for one origin object, and only that object may use it. In ``pup``,
+  after unpacking a buffer that a region names, call ``r.reopen(buf)``. An
+  object with regions migrates at load-balancing steps that it joins with a
+  blocking ``AtSync()``.
 
 
 .. _messages:
