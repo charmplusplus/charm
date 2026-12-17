@@ -40,10 +40,12 @@
  *   expect=ipc|network|staged  the path between processes on the owner's
  *        host or across hosts: each origin in another process reports, after
  *        its first puts, the IPC mappings its process holds and whether puts
- *        are staged (CmiRegionPutMessageMaxBytes() == SIZE_MAX): ipc two
- *        mappings (one per region), not staged; network none, not staged;
- *        staged none, staged. The Makefile also checks reconverse's
- *        +region_verbose line for the path;
+ *        are staged (CmiRegionPutMessageMaxBytes() == SIZE_MAX): ipc one
+ *        mapping per device allocation holding A or B (two, or one when A
+ *        and B are blocks of one pool arena under -ckmalloc +gpupool; the
+ *        owner compares the allocations' bases), not staged; network none,
+ *        not staged; staged none, staged. The Makefile also checks
+ *        reconverse's +region_verbose line for the path;
  *   -twogpus  PEs 0 and 1 must be in one process on two devices;
  *   -xdev     B on another device than the owner PE's;
  *   -ckmalloc A's memory from CkDeviceMalloc (and B's, under +gpupool);
@@ -125,7 +127,12 @@ enum Expect { ANY, IPC, NETWORK, STAGED };
 
 class Main : public CBase_Main {
   int procs = 0, nodes = 0, expectPath = ANY, reports = 0, origins = 0, infos = 0;
+  int allocs = 0;  // distinct device allocations holding A and B (the owner's setup)
   bool twoGpus = false, xdev = false;
+  struct Report {
+    int pe, mappings, staged;
+  };
+  std::vector<Report> unchecked;  // path reports that arrived before allocs
   struct PeInfo {
     int node, host, cur, peerOk;
     std::vector<CmiUInt8> keys;
@@ -237,17 +244,28 @@ public:
     eProxy.doneInserting();
     eProxy[0].setup(devB);
   }
+  void checkPath(const Report& p) {
+    const bool ok = expectPath == ANY || (expectPath == IPC && p.mappings == allocs && !p.staged) ||
+                    (expectPath == NETWORK && p.mappings == 0 && !p.staged) ||
+                    (expectPath == STAGED && p.mappings == 0 && p.staged);
+    if (!ok)
+      CkAbort("region_device %s: PE %d: %d IPC mappings (A and B in %d allocations), staged %d, not the expected "
+              "path\n",
+              caseName.c_str(), p.pe, p.mappings, allocs, p.staged);
+  }
+  // the owner's setup: A and B are in n distinct device allocations
+  void allocations(int n) {
+    allocs = n;
+    for (const Report& p : unchecked) checkPath(p);
+    unchecked.clear();
+  }
   // an origin in another process than the owner's, after its first puts
   void path(int pe, int mappings, int staged) {
     reports++;
-    const bool ok = expectPath == ANY || (expectPath == IPC && mappings == 2 && !staged) ||
-                    (expectPath == NETWORK && mappings == 0 && !staged) ||
-                    (expectPath == STAGED && mappings == 0 && staged);
     CkPrintf("region_device %s: PE %d (process %d) holds %d IPC mappings, staged %d\n", caseName.c_str(), pe,
              CkNodeOf(pe), mappings, staged);
-    if (!ok)
-      CkAbort("region_device %s: PE %d: %d IPC mappings, staged %d, not the expected path\n", caseName.c_str(), pe,
-              mappings, staged);
+    if (allocs == 0) unchecked.push_back(Report{pe, mappings, staged});
+    else checkPath(Report{pe, mappings, staged});
   }
   void originDone(int) {
     if (++origins == nElems) eProxy[0].teardown();
@@ -258,6 +276,7 @@ public:
     CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
   }
   void quiet() {
+    if (allocs == 0) CkAbort("region_device %s: the owner did not report its allocations\n", caseName.c_str());
     CkPrintf("region_device %s: PASS (%d rounds; %d origins in other processes reported the path)\n",
              caseName.c_str(), rounds, reports);
     CkExit();
@@ -340,6 +359,12 @@ public:
     if (ops()->pointerDevice(regB.data()) != devB)
       CkAbort("region_device %s: region B on device %d is memory of device %d\n", caseName.c_str(), devB,
               ops()->pointerDevice(regB.data()));
+    uintptr_t baseA = 0, baseB = 0;
+    size_t bytes;
+    if (ops()->allocationBase == nullptr || ops()->allocationBase(regA.data(), &baseA, &bytes) != 0 ||
+        ops()->allocationBase(regB.data(), &baseB, &bytes) != 0)
+      CkAbort("region_device %s: the device operations' allocationBase failed\n", caseName.c_str());
+    mainProxy.allocations(baseA == baseB ? 1 : 2);
     cA = CkCounter(nElems, cb(CkIndex_E::actA(NULL)));
     cB = CkCounter(nElems, cb(CkIndex_E::actB(NULL)));
     for (int i = 0; i < nElems; i++) {

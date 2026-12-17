@@ -11,6 +11,7 @@ mainmodule region_device {
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void info(int pe, int node, int host, int cur, int peerOk, int nkeys, CmiUInt8 keys[nkeys]);
+    entry void allocations(int n);
     entry void path(int pe, int mappings, int staged);
     entry void originDone(int idx);
     entry void ownerDone();
