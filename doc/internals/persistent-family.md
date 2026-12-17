@@ -1431,7 +1431,9 @@ prints a warning: a put lands without a message and is not recorded.
   (`checkOriginPe`). Production builds do not check; such a use can attach
   twice, leaking a handle whose process notice never goes, so the owner's
   destroy waits forever.
-- Device memory aborts in `newRegion`.
+- Device memory aborts in `newRegion` without device operations (a build
+  without CUDA or HIP, P34), and from `CkRegion::alloc` under `+gpupool`
+  (P41).
 - A migration's misuse aborts: a migration of an element with live regions,
   counters or attachments outside a step joined with a blocking `AtSync`; at
   such a step a destroy in progress, or a transfer, fired round or queued
