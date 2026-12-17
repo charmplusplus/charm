@@ -184,11 +184,11 @@ public:
     rounds = 10;
     bytes = 0;
     lbRecord = 0;
-    bool near = false;
+    bool nearHome = false;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-rounds") && i + 1 < m->argc) rounds = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-bytes") && i + 1 < m->argc) bytes = atoi(m->argv[++i]);
-      else if (!strcmp(m->argv[i], "-near")) near = true;
+      else if (!strcmp(m->argv[i], "-near")) nearHome = true;
       else if (!strcmp(m->argv[i], "-lbrecord")) lbRecord = 1;
       else CkAbort("section_offhome: unknown argument %s", m->argv[i]);
     }
@@ -201,7 +201,7 @@ public:
 
     // The members are on PEs 1 .. span, never on PE 0.
     int span = P - 1;
-    if (near) {
+    if (nearHome) {
       if (CkNodeSize(0) < 2)
         CkPrintf("section_offhome: -near needs 2 PEs in PE 0's process; ignored\n");
       else
