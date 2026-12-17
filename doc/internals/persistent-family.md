@@ -1316,7 +1316,13 @@ travel as host bytes in the migration message, through the device table
   into its packed host copy (`packed`, as for a host region) with `copyAsync`
   on the region device's `runtimeStream`, before `CmiRegionDestroy`; the step
   hold has already waited for every contribution, so the copy reads the
-  contents after they have landed.
+  contents after they have landed. `CmiRegionLandedUncounted` runs first, to
+  flush landed network writes without a counter (a no-op unless a flush is
+  pending). `CkPersistentPack` checks the element's transfers in flight
+  (`heldBy`) before `packOwner`, since the copy's wait polls the device table
+  and can complete a batch begun in `ckAboutToMigrate`, and `packOwner`
+  checks the owner is quiet again after its copies (`region_errors
+  device_inflight`).
 - At the new PE the region is allocated on that PE's device
   (`arrivalDevice`: the device HAPI made current on the PE in a CUDA or HIP
   build, the mock's current device otherwise). A PE whose process sees no
@@ -1339,8 +1345,11 @@ travel as host bytes in the migration message, through the device table
   operations, so no entry method or action runs inside the wait.
 - The copies run on the runtime's stream and do not wait for the program's
   streams: the program's device work on the region is complete at `AtSync`,
-  and an entry method or action that runs between the `AtSync` and the
-  migration finishes its device work on the region before it returns
+  an entry method or action that runs between the `AtSync` and the
+  migration finishes its device work on the region before it returns, and
+  the element's `ckAboutToMigrate` and packing `pup` start none and leave
+  none pending, since the pack's copy follows `ckAboutToMigrate` at once and
+  `CmiRegionDestroy` may free the memory before the `pup`
   (feature-combinations.md, P32; `region_device -live` writes a region in such
   an entry method and checks the bytes at the new PE).
 - The PE runs nothing else during the two copies. The blocking time could

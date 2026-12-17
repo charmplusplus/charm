@@ -12143,9 +12143,13 @@ with these additions:
 - Device work of the program that reads or writes a device region must be
   complete when the element calls ``AtSync``, and an entry method or action
   of the element that runs between its ``AtSync`` and its migration must
-  finish its device work on the region before it returns: the runtime
-  system's copies run on a stream of its own and do not wait for the
-  program's streams.
+  finish its device work on the region before it returns. The element's
+  ``ckAboutToMigrate`` and the ``pup`` that packs it start no device work on
+  the region and leave none pending (no kernel, copy, ``CkPut`` or ``CkGet``
+  into it): the runtime system copies the region's contents right after
+  ``ckAboutToMigrate`` returns and releases the region's device memory
+  before the ``pup``, and its copies run on a stream of its own and do not
+  wait for the program's streams.
 - A ``CkRegion::alloc`` region of device memory is allocated again on the
   device of the new PE (the one HAPI made current there), and its live
   contents travel through host memory: when the element is packed, the
