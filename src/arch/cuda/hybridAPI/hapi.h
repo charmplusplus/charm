@@ -78,10 +78,8 @@ typedef struct hapiWorkRequest {
   bool kernel_cb_set;
   bool device_to_host_cb_set;
 
-#ifdef HAPI_TRACE
   // short identifier used for tracing and logging
   const char *trace_name;
-#endif
 
   // Pointer to host-side function that actually invokes the kernel.
   // The user implements this function, using the given hapi stream and
@@ -102,12 +100,10 @@ typedef struct hapiWorkRequest {
   // hapi stream index provided by the user or assigned by GPUManager
   hapiStream_t stream;
 
-#ifdef HAPI_INSTRUMENT_WRS
   double phase_start_time;
   int chare_index;
   char comp_type;
   char comp_phase;
-#endif
 
   hapiWorkRequest();
 
@@ -155,11 +151,9 @@ typedef struct hapiWorkRequest {
     setDeviceToHostCallback(cb);
   }
 
-#ifdef HAPI_TRACE
   void setTraceName(const char* _trace_name) {
     trace_name = _trace_name;
   }
-#endif
 
   void setRunKernel(void (*_runKernel)(struct hapiWorkRequest*, hapiStream_t, void**)) {
     runKernel = _runKernel;
@@ -206,7 +200,6 @@ typedef struct hapiWorkRequest hapiWorkRequest;
 #define hapiCheck(code) code
 #endif
 
-#ifdef HAPI_INSTRUMENT_WRS
 typedef struct hapiRequestTimeInfo {
   double transfer_time;
   double kernel_time;
@@ -218,7 +211,6 @@ typedef struct hapiRequestTimeInfo {
     n(0) {}
 #endif /* defined __cplusplus */
 } hapiRequestTimeInfo;
-#endif /* defined HAPI_INSTRUMENT_WRS */
 
 #ifndef AMPI_INTERNAL_SKIP_FUNCTIONS
 
