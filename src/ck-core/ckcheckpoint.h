@@ -57,8 +57,8 @@ void CkRemoveArrayElements();
 void CkStartCheckpoint(const char* dirname, const CkCallback& cb,
                        bool requestStatus = false, int writersPerNode = 0);
 void CkRestartMain(const char* dirname, CkArgMsg* args);
-// On PE 0: how many times a disk checkpoint has counted migrations again
-// because some were in progress (tests).
+// How many times a disk checkpoint has counted migrations again because some
+// were in progress (tests). Read it on a PE of node 0.
 long long CkCheckpointMigrationWaits();
 // This PE's migrations in progress, as a disk checkpoint counts them
 // (CkMigrationStarted, CkMigrationFinished); read by the rescale point.
