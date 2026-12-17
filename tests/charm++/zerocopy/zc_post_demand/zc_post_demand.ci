@@ -5,10 +5,12 @@ mainmodule zc_post_demand {
   readonly int nElems;
   readonly int nRounds;
   readonly int bufLen;
+  readonly int shift;
 
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void done(int idx, int pe, int rounds);
+    entry void start();
   };
 
   array [1D] A {
@@ -19,7 +21,7 @@ mainmodule zc_post_demand {
   };
 
   // Bound to A and never inserted: B[i] is demand-created by its first
-  // message, which A[i] sends from its own PE.
+  // message, which A[i] sends from its own PE (A[i-1] with -next).
   array [1D] B {
     entry B();
     entry [createhere] void recv(int round, int n, nocopypost double d[n]);

@@ -50,7 +50,7 @@ void liveViz0Get(const liveVizRequest &req,void *data,int dataLen);
   call to this routine, which delivers an entire, finished image 
   to the client.
 */
-void liveViz0Deposit(const liveVizRequest &req,byte * imageData);
+void liveViz0Deposit(const liveVizRequest &req,unsigned char * imageData);
 
 
 /**
@@ -145,11 +145,11 @@ public:
   int bpp;
   int wid;
   int ht;
-  byte * imageData;
+  unsigned char * imageData;
   
   int len(){return bpp*wid*ht;}
 
-  imageUnit(int _bpp, int _wid, int _ht, byte*_imageData){
+  imageUnit(int _bpp, int _wid, int _ht, unsigned char*_imageData){
 	bpp=_bpp;
 	wid=_wid;
 	ht=_ht;

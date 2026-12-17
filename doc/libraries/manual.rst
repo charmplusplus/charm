@@ -1346,7 +1346,7 @@ The following functions comprise the interface to the library for parallel file 
 
   ``Ck::IO::Options`` is a struct with the following input-relevant fields:
 
-  - ``numReaders`` - number of Buffer Chares, or aggregators. The user should chose this number to optimally decompose the read. Typically, chosing the number of Buffer Chares to be the number of PEs performs well.
+  - ``numReaders`` - number of Buffer Chares, or aggregators. The user should chose this number to optimally decompose the read. Typically, chosing the number of Buffer Chares to be the number of PEs performs well. The default, used when ``numReaders`` is 0, is ``min(CmiNumNodes(), CkNumPes())``. The reader count of a read session is limited to the session's bytes: a session of fewer bytes than ``numReaders`` has one reader per byte.
 
 
 - Starting a read session:
@@ -1380,7 +1380,8 @@ The following functions comprise the interface to the library for parallel file 
   read is only guaranteed complete once the callback ``after_read`` is called. Internally, the read request is buffered
   until the Buffer Chares can respond with the requested data. After the read finishes, the 
   after_read callback is invoked taking a ReadCompleteMsg* which points to a vector<char> buffer, the offset,
-  and the number of bytes of the read.
+  and the number of bytes of the read. The bytes ``[offset, offset + bytes)`` must lie
+  within the read session; a read outside it aborts.
 
 
 - Closing a file:

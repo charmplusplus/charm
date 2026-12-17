@@ -71,9 +71,11 @@ class CkMulticastMgr: public CkDelegateMgr
         void teardown(CkSectionInfo s);
         /// entry Same as teardown, but also resets the root section info
         void retire(CkSectionInfo s, CkSectionInfo root);
-        /// entry Frees the old spanning tree once all its multicasts have arrived. Propagates the call to children
+        /// entry Frees the old spanning tree once it is built and every counted message has arrived. Propagates the call to children
         void freeup(CkSectionInfo s, int expected);
         void tryFree(mCastEntry *sect);
+        void obsoleteTree(mCastEntry *sect);
+        void sendRedNoToChildren(mCastEntry *entry, int red);
         void delivered(mCastEntry *entry);
         // ------------------------- Section Cookie Management ------------------------
         /// entry 
