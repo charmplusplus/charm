@@ -1983,9 +1983,17 @@ void CkArray::sendToPe(CkArrayMessage* msg, int pe, CkDeliver_t type, int opts)
       }
       else
       {
+        CkArrayIndex idx;
+        if (!locMgr->lookupIdx(id, idx))
+        {
+          // No sibling is here either: this PE was told that the element is here
+          // before the element arrived (see recvMsg). It exists, so there is nothing
+          // to create: hold the message until it arrives.
+          bufferedIDMsgs[id].push_back(msg);
+          return;
+        }
         // Directly demand create. Since we are the location of a sibling, we don't need
         // to request permission from home.
-        const CkArrayIndex& idx = locMgr->lookupIdx(id);
         CkAssert(!locMgr->isRemote(id));
         int chareType = _entryTable[msg->array_ep()]->chareIdx;
         int ctor = _chareTable[chareType]->getDefaultCtor();
