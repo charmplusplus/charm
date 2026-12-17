@@ -104,8 +104,6 @@ struct PersistentPe {
   bool stepPollOn = false;               // stepHoldPoll is scheduled
   double stepPollMs = 0;                 // its next interval
   double stepWarned = -1e9;              // its last warning (none yet: the first comes kStepHoldFirst after the hold)
-  int deviceCopies = 0;                  // device contents' copies issued here and not complete (Device contents)
-  bool devicePollOn = false;             // devicePoll is registered for the next scheduler iteration
 };
 
 CkpvStaticDeclare(PersistentPe*, persistentPe);
@@ -539,8 +537,6 @@ void deleteCounterImpl(CkCounterImpl* c) {
 void deleteRegionImpl(CkRegionImpl* r) {
   if (r->own) deleteCounterImpl(r->own);
   free(r->packed);
-  // a copy in flight is not expected (a destroy waits for it, detachesWait); its completion would free it
-  if (r->pinned != nullptr && !r->copyPending) g_deviceOps.load(std::memory_order_acquire)->freePinned(r->pinned);
   delete r;
 }
 
@@ -733,9 +729,7 @@ void armHeldWatch();
 // before its update or request (doc/internals/persistent-family.md, Owner
 // migration).
 inline bool detachesWait(const CkPersistentObj* po) {
-  // and while device contents are copied (Device contents): a destroy frees the memory a copy uses
-  return !po->acksWaiting.empty() || !po->countsWaiting.empty() || po->copyOuts > 0 || po->copyIns > 0 ||
-         po->updatesDeferred;
+  return !po->acksWaiting.empty() || !po->countsWaiting.empty();
 }
 
 // The destroy waits (detachesWait); heldWatch reports the wait.
@@ -2200,16 +2194,62 @@ void CkRegion::destroy(const CkCallback& cb) {
 }
 
 namespace {
-int arrivalDevice(const CkPersistentObj* po, const CkRegionImpl* r);
-void copyIn(PUP::er& p, CkPersistentObj* po, CkRegionImpl* r);
+// Device contents (doc/internals/persistent-family.md, Owner migration): the
+// live contents of a CkRegion::alloc region of device memory travel as host
+// bytes in the migration message, copied from the device at the pack and to
+// the new PE's device at the unpack. Each copy runs on the device's runtime
+// stream and the PE waits for it, running the table's poll: the only other
+// completions registered with the table are reconverse's own, which only
+// enqueue messages or issue network operations, so no entry method or
+// action runs inside the wait.
+void deviceCopyWait(void* dst, const void* src, size_t n, int dev, const CkPersistentObj* po, const CkRegionImpl* r) {
+  const CmiDeviceOps* ops = g_deviceOps.load(std::memory_order_acquire);
+  char b[96];
+  if (ops->poll == nullptr)
+    CkAbort("Migration of %s: the device operations have no poll, which the copy of a device region's contents "
+            "waits with\n",
+            describe(po->self, b, sizeof(b)));
+  void* stream = ops->runtimeStream(dev);
+  const int sdev = stream != nullptr ? ops->copyAsync(dst, src, n, stream) : -1;
+  if (sdev < 0)
+    CkAbort("Migration of %s: the copy of %zu bytes of device region %u %s device %d could not be issued\n",
+            describe(po->self, b, sizeof(b)), n, r->id, dst == r->base ? "to" : "from", dev);
+  bool done = false;
+  ops->onComplete(stream, sdev, [](void* arg) { *static_cast<bool*>(arg) = true; }, &done);
+  while (!done) ops->poll();
+}
+
+// The device of this PE, for an arriving device region (Kale's decision Q103:
+// a PE whose process sees no device aborts).
+int arrivalDevice(const CkPersistentObj* po, const CkRegionImpl* r) {
+  const CmiDeviceOps* ops = g_deviceOps.load(std::memory_order_acquire);
+  int dev;
+  if (g_peDeviceForTest != nullptr) dev = g_peDeviceForTest();
+  else if (ops->numDevices != nullptr && ops->numDevices() == 0) dev = -1;
+  else
+#if CMK_GPU
+    dev = (int)(hapiMyDevice() & 0xffffffffu);
+#else
+    // the mock's current device (CmiDeviceOpsMockSetDevice): the NULL
+    // stream's, which copyAsync returns for a copy of 0 bytes
+    dev = ops->copyAsync(nullptr, nullptr, 0, nullptr);
+#endif
+  if (dev < 0) {
+    char b[96];
+    CkAbort("Migration of %s to PE %d: an owner of a device region migrates only to PEs with a device (region %u "
+            "is device memory, and this PE's process sees no device)\n",
+            describe(po->self, b, sizeof(b)), CkMyPe(), r->id);
+  }
+  return dev;
+}
 }  // namespace
 
 // As CkCounter::pup. At a migration a region of user memory waits for
 // reopen(buf) in the owner's pup; a region from CkRegion::alloc carries its
 // contents, unless the pack found them dead (copied at the pack, since the
 // pack ends the Converse region before the element's pup), and is allocated
-// again at the new PE; one of device memory on the new PE's device, which
-// its contents reach asynchronously (Device contents).
+// again at the new PE; one of device memory on the new PE's device, with its
+// contents copied there before the unpack returns (Device contents).
 void CkRegion::pup(PUP::er& p) {
   if (p.isMigration() && !p.isCheckpoint()) {
     int kind = p.isUnpacking() ? 0 : restored ? 2 : migratingKind(p, impl, "CkRegion", "region");
@@ -2264,9 +2304,17 @@ void CkRegion::pup(PUP::er& p) {
     if (!r->runtimeAllocated) return;
     int carry = p.isUnpacking() ? 0 : r->contentsLive;
     p | carry;
-    if (carry && p.isUnpacking() && r->kind == CkMem::Device && r->bytes > 0)
-      copyIn(p, po, r);  // to the device, through pinned memory
-    else if (carry)
+    if (carry && p.isUnpacking() && r->kind == CkMem::Device && r->bytes > 0) {
+      char* tmp = (char*)malloc(r->bytes);  // the message's bytes, then the device
+      if (tmp == nullptr) {
+        char b[96];
+        CkAbort("Migration of %s: no memory for a region's %zu bytes\n", describe(po->self, b, sizeof(b)), r->bytes);
+      }
+      p(tmp, r->bytes);
+      deviceCopyWait(r->base, tmp, r->bytes, r->device, po, r);
+      free(tmp);
+      pe().counts.deviceCopiesIn++;
+    } else if (carry)
       p((char*)r->base, r->bytes);  // the copy at the pack, or the new memory
 #if CMK_ERROR_CHECKING
     else if (p.isUnpacking() && r->kind == CkMem::Host)
@@ -2459,7 +2507,7 @@ bool destroyInProgress(const CkPersistentObj* po) {
 
 // What delays an element's migration at its load-balancing step until it
 // clears (doc/internals/persistent-family.md, Step holds), described in buf.
-enum class StepHold { None, Transfers, Queued, Pending, Counts, Contributions, DeviceCopyOut };
+enum class StepHold { None, Transfers, Queued, Pending, Counts, Contributions };
 
 // Once the owner has asked its origins for their counts (requestCounts):
 // Counts while a reply has not come, Contributions while a region has fewer
@@ -2491,11 +2539,6 @@ StepHold countsCause(const CkPersistentObj* po, char* buf, size_t n) {
 // reported, and its .local completions), and the causes of countsCause. A partly
 // filled round travels with the owner (Kale's decision Q62).
 StepHold ownerHoldCause(const CkPersistentObj* po, char* buf, size_t n) {
-  if (po->copyOuts > 0) {
-    snprintf(buf, n, "the contents of %d of its device regions from CkRegion::alloc are being copied to host memory",
-             po->copyOuts);
-    return StepHold::DeviceCopyOut;
-  }
   for (const auto& kv : po->counters) {
     const CkCounterImpl* c = kv.second;
     if (hasAction(c->action) && CmiCounterActionPending(c->conv)) {
@@ -2554,18 +2597,16 @@ void packOwner(CkPersistentObj* po) {
     if (r->runtimeAllocated && !r->contentsLive) {
       r->base = nullptr;  // not carried; the new PE's memory has unspecified contents
       pe().counts.contentsSkipped++;
-    } else if (r->runtimeAllocated && r->kind == CkMem::Device) {
-      // copied to pinned memory at the step hold (startCopyOut); freed with the impl
-      if (r->bytes > 0 && (r->pinned == nullptr || r->copyPending))
-        CkAbort("Migration of %s: the contents of its device region %u from CkRegion::alloc became live after "
-                "the step's copy to host memory (a transfer or a re-arm in ckAboutToMigrate)\n",
-                describe(po->self, b, sizeof(b)), r->id);
-      r->base = r->pinned;
     } else if (r->runtimeAllocated) {
       r->packed = (char*)malloc(r->bytes);
       if (r->packed == nullptr) CkAbort("Migration of %s: no memory for a region's %zu bytes\n",
                                         describe(po->self, b, sizeof(b)), r->bytes);
-      memcpy(r->packed, r->base, r->bytes);
+      if (r->kind == CkMem::Device && r->bytes > 0) {  // from the device, waited for (Device contents)
+        deviceCopyWait(r->packed, r->base, r->bytes, r->device, po, r);
+        pe().counts.deviceCopiesOut++;
+      } else {
+        memcpy(r->packed, r->base, r->bytes);
+      }
       r->base = r->packed;
     }
   }
@@ -2746,7 +2787,6 @@ void requestCounts(CkPersistentObj* po) {
 void recheckStepHold(CkPersistentObj* po);
 void stepHoldSoon(CkPersistentObj* po);
 void countsIn(CkPersistentObj* po);
-bool startCopyOut(CkPersistentObj* po);
 
 // An origin's counts restarted when it replied, so a reply is applied
 // whenever its owner record is here, unpacked since the request (by
@@ -2807,7 +2847,6 @@ void raiseStepHold(CkLocRec* rec, CkPersistentObj* po, StepHold k) {
     case StepHold::Transfers: p.counts.holdTransfers++; break;
     case StepHold::Queued: p.counts.holdQueued++; break;
     case StepHold::Pending: p.counts.holdPending++; break;
-    case StepHold::DeviceCopyOut: p.counts.holdDeviceCopies++; break;
     default: p.counts.holdCounts++; break;
   }
   rec->noteMigrationHold(CkMigrationHoldKind::RegionWork);
@@ -2824,7 +2863,6 @@ void recheckStepHold(CkPersistentObj* po) {
   // a destroy begun meanwhile aborts the migration at its pack
   if (!destroyInProgress(po)) {
     if (stepHoldCause(po, why, sizeof(why)) != StepHold::None) return;
-    if (startCopyOut(po)) return;  // the last cause, once no other holds it
   }
   dropStepHold(po);
   pe().counts.holdsReleased++;
@@ -2872,183 +2910,6 @@ void stepHoldPoll(void*, double) {
   if (!p.stepPollOn) return;
   CcdCallFnAfter(stepHoldPoll, nullptr, p.stepPollMs);
   p.stepPollMs = std::min(2 * p.stepPollMs, kStepPollMaxMs);
-}
-
-// Device contents (doc/internals/persistent-family.md, Owner migration): the
-// contents of a CkRegion::alloc region of device memory travel as host bytes
-// in the migration message. At the step hold they are copied to pinned
-// memory (a hold until the copy completes); at the new PE they are copied to
-// the region's new memory on that PE's device, and the owner's access updates
-// and its held arrival wait for that copy. Every copy is issued on the
-// table's runtime stream and completes in deviceCopyDone.
-struct DeviceCopyArg {
-  CmiUInt8 inc;  // the owner's record
-  uint32_t regionId;
-  void* pinned;
-  bool in;  // to the device (at the new PE), else from it
-};
-
-// The table's completions run only from its poll, and reconverse polls only
-// while it has copies of its own: this PE polls at every scheduler iteration
-// while it has device contents' copies in flight.
-void devicePoll(void*) {
-  PersistentPe& p = pe();
-  g_deviceOps.load(std::memory_order_acquire)->poll();
-  p.devicePollOn = p.deviceCopies > 0;
-  if (p.devicePollOn) CcdCallOnCondition(CcdSCHEDLOOP, devicePoll, nullptr);
-}
-
-void deviceCopyDone(void* arg);
-
-// One copy of n bytes on device dev's runtime stream; counted for quiescence
-// detection until deviceCopyDone.
-void issueDeviceCopy(const CmiDeviceOps* ops, void* dst, const void* src, size_t n, int dev, DeviceCopyArg* a,
-                     const CkObjId& owner) {
-  void* stream = ops->runtimeStream(dev);
-  const int sdev = stream != nullptr ? ops->copyAsync(dst, src, n, stream) : -1;
-  if (sdev < 0) {
-    char b[96];
-    CkAbort("Migration of %s: the copy of %zu bytes of device region %u %s device %d could not be issued\n",
-            describe(owner, b, sizeof(b)), n, a->regionId, a->in ? "to" : "from", dev);
-  }
-  PersistentPe& p = pe();
-  qdCreate(1);
-  p.deviceCopies++;
-  ops->onComplete(stream, sdev, deviceCopyDone, a);
-  if (!p.devicePollOn && ops->poll != nullptr) {
-    p.devicePollOn = true;
-    CcdCallOnCondition(CcdSCHEDLOOP, devicePoll, nullptr);
-  }
-}
-
-// At the step, once no other cause holds the owner's migration: each live
-// alloc region of device memory not yet copied is copied to pinned memory.
-// True while such copies are in flight.
-bool startCopyOut(CkPersistentObj* po) {
-  for (auto& kv : po->regions) {
-    CkRegionImpl* r = kv.second;
-    if (!r->runtimeAllocated || r->kind != CkMem::Device || r->bytes == 0 || r->pinned != nullptr ||
-        !regionContentsLive(po, r))
-      continue;
-    const CmiDeviceOps* ops = needDeviceOps("Migration", "a device region");
-    r->pinned = ops->allocPinned(r->bytes);
-    if (r->pinned == nullptr) {
-      char b[96];
-      CkAbort("Migration of %s: no pinned host memory for the %zu bytes of its device region %u\n",
-              describe(po->self, b, sizeof(b)), r->bytes, r->id);
-    }
-    r->copyPending = true;
-    po->copyOuts++;
-    pe().counts.deviceCopiesOut++;
-    issueDeviceCopy(ops, r->pinned, r->base, r->bytes, r->device,
-                    new DeviceCopyArg{po->self.inc, r->id, r->pinned, false}, po->self);
-  }
-  return po->copyOuts > 0;
-}
-
-// The copies of a step whose migration did not happen: the next step copies again.
-void dropCopyOut(CkPersistentObj* po) {
-  for (auto& kv : po->regions) {
-    CkRegionImpl* r = kv.second;
-    if (r->pinned == nullptr || r->copyPending) continue;
-    g_deviceOps.load(std::memory_order_acquire)->freePinned(r->pinned);
-    r->pinned = nullptr;
-  }
-}
-
-// The pack carried device contents (CkPersistentPack holds the arrival for them).
-bool carriesDeviceContents(const CkPersistentObj* po) {
-  for (const auto& kv : po->regions) {
-    const CkRegionImpl* r = kv.second;
-    if (r->runtimeAllocated && r->kind == CkMem::Device && r->bytes > 0 && r->contentsLive) return true;
-  }
-  return false;
-}
-
-// The device of this PE, for an arriving device region (Kale's decision Q103:
-// a PE whose process sees no device aborts).
-int arrivalDevice(const CkPersistentObj* po, const CkRegionImpl* r) {
-  const CmiDeviceOps* ops = needDeviceOps("Migration", "a device region");
-  int dev;
-  if (g_peDeviceForTest != nullptr) dev = g_peDeviceForTest();
-  else if (ops->numDevices != nullptr && ops->numDevices() == 0) dev = -1;
-  else
-#if CMK_GPU
-    dev = (int)(hapiMyDevice() & 0xffffffffu);
-#else
-    // the mock's current device (CmiDeviceOpsMockSetDevice): the NULL
-    // stream's, which copyAsync returns for a copy of 0 bytes
-    dev = ops->copyAsync(nullptr, nullptr, 0, nullptr);
-#endif
-  if (dev < 0) {
-    char b[96];
-    CkAbort("Migration of %s to PE %d: an owner of a device region migrates only to PEs with a device (region %u "
-            "is device memory, and this PE's process sees no device)\n",
-            describe(po->self, b, sizeof(b)), CkMyPe(), r->id);
-  }
-  return dev;
-}
-
-// At the new PE, in the region's pup: the contents go to pinned memory, since
-// the migration message is freed once the unpack returns, and from there to
-// the region's device memory.
-void copyIn(PUP::er& p, CkPersistentObj* po, CkRegionImpl* r) {
-  const CmiDeviceOps* ops = needDeviceOps("Migration", "a device region");
-  r->pinned = ops->allocPinned(r->bytes);
-  if (r->pinned == nullptr) {
-    char b[96];
-    CkAbort("Migration of %s: no pinned host memory for the %zu bytes of its device region %u\n",
-            describe(po->self, b, sizeof(b)), r->bytes, r->id);
-  }
-  p((char*)r->pinned, r->bytes);
-  r->copyPending = true;
-  po->copyIns++;
-  pe().counts.deviceCopiesIn++;
-  issueDeviceCopy(ops, r->base, r->pinned, r->bytes, r->device,
-                  new DeviceCopyArg{po->self.inc, r->id, r->pinned, true}, po->self);
-}
-
-// The last copy in has completed: the access updates CkPersistentArrived
-// deferred go now, and the held arrival is reported once they are
-// acknowledged.
-void copyInsDone(CkPersistentObj* po) {
-  if (!po->updatesDeferred) return;  // CkPersistentArrived has not run; it sends them
-  po->updatesDeferred = false;
-  sendUpdates(po, po->arrivedAt);
-  if (po->acksWaiting.empty()) {
-    acksDone(po);  // may free the record
-  } else if (po->held != nullptr) {
-    pe().counts.heldArrivals++;
-    armHeldWatch();
-  }
-}
-
-void deviceCopyDone(void* arg) {
-  auto* a = static_cast<DeviceCopyArg*>(arg);
-  PersistentPe& p = pe();
-  p.deviceCopies--;
-  // a destroy waits for the copies (detachesWait), so the region is here
-  auto it = p.byInc.find(a->inc);
-  CkPersistentObj* po = it != p.byInc.end() ? it->second : nullptr;
-  CkRegionImpl* r = nullptr;
-  if (po != nullptr) {
-    auto rt = po->regions.find(a->regionId);
-    if (rt != po->regions.end()) r = rt->second;
-  }
-  if (r == nullptr || r->pinned != a->pinned || !r->copyPending)
-    CkAbort("ckpersistent: the copy of device region %u completed for a record or region that is gone\n",
-            a->regionId);
-  r->copyPending = false;
-  if (a->in) {
-    g_deviceOps.load(std::memory_order_acquire)->freePinned(r->pinned);
-    r->pinned = nullptr;
-    if (--po->copyIns == 0) copyInsDone(po);
-  } else if (--po->copyOuts == 0) {
-    if (po->stepHeld) recheckStepHold(po);
-    startDeferredDestroys(po);  // may free the record
-  }
-  delete a;
-  qdProcess(1);
 }
 
 }  // namespace
@@ -3125,9 +2986,7 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, in
     if (po->stepHeld || destroyInProgress(po)) continue;
     requestCounts(po);
     char why[200];
-    StepHold k = stepHoldCause(po, why, sizeof(why));
-    // the device contents are copied once nothing else holds the migration
-    if (k == StepHold::None && startCopyOut(po)) k = StepHold::DeviceCopyOut;
+    const StepHold k = stepHoldCause(po, why, sizeof(why));
     if (k != StepHold::None) raiseStepHold(rec, po, k);
   }
 }
@@ -3160,9 +3019,8 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync) {
                 "AtSync, in ckJustMigrated or later, or run with +LBSyncResume\n",
                 describe(po->self, b, sizeof(b)));
 #endif
+      hold = hold || others;
       packOwner(po);
-      // also until the device contents are on the new PE's device (copyIn)
-      hold = hold || others || carriesDeviceContents(po);
     }
     // at a step, the hold waited for the transfers in flight there
     if (const int n = heldBy(po))
@@ -3204,7 +3062,6 @@ void CkPersistentReadyMigrateOff(CkMigratable* elt) {
 // have, and the next step asks again.
 void CkPersistentMigrationDropped(CkLocRec* rec) {
   for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next) {
-    dropCopyOut(po);
     if (!po->countsAsked) continue;
     po->countsAsked = false;
     sendToAsked(po, OpCountCancel, askedOrigins(po));
@@ -3605,10 +3462,6 @@ void CkPersistentArrived(CkLocRec* rec) {
     po->arrivingCounters.clear();
     po->arrivedAt = g_stats ? CkWallTimer() : 0.0;
     po->stepArrived = po->live > 0;  // until its ResumeFromSync (CkPersistentResumeFromSync)
-    if (po->copyIns > 0) {  // the device contents first (copyInsDone sends the updates)
-      po->updatesDeferred = true;
-      continue;
-    }
     sendUpdates(po, po->arrivedAt);
     if (!po->acksWaiting.empty() && rec->arrivalReportHeld) {
       pe().counts.heldArrivals++;
@@ -3621,7 +3474,7 @@ void CkPersistentArrived(CkLocRec* rec) {
   CkHeldArrival* h = rec->takeHeldArrival();
   if (h == nullptr) return;
   for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next)
-    if (!po->acksWaiting.empty() || po->updatesDeferred) {
+    if (!po->acksWaiting.empty()) {
       CkAssert(po->held == nullptr);
       po->held = h;
       h->waiting++;
@@ -3639,10 +3492,7 @@ void CkPersistentResumeFromSync(CkMigratable* elt) {
   if (rec == nullptr || rec->persistent == nullptr) return;
   CkObjId me;
   objIdOf(elt, me);
-  if (CkPersistentObj* po = recordOfArray(rec, me, false)) {
-    po->stepArrived = false;
-    dropCopyOut(po);  // an owner whose migration at the step did not happen
-  }
+  if (CkPersistentObj* po = recordOfArray(rec, me, false)) po->stepArrived = false;
 }
 
 CkPersistentStats& CkPersistentStatsHere() { return pe().stats; }

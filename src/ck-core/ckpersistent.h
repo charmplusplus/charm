@@ -122,9 +122,9 @@
  * destroy() does nothing.
  * Regions take host or device memory (CkMem); device memory needs a CUDA
  * or HIP build. Layouts are refused. The live contents of a device region
- * from CkRegion::alloc travel as host bytes and are on the new PE's device
- * from the owner's ResumeFromSync; an owner of a device region migrates
- * only to PEs with a device. */
+ * from CkRegion::alloc travel as host bytes, copied at the pack and the
+ * unpack, and are on the new PE's device before ckJustMigrated; an owner of
+ * a device region migrates only to PEs with a device. */
 
 #include "conv-region.h"
 #include <cstddef>

@@ -151,11 +151,6 @@ struct CkRegionImpl {
                                  // do not travel (without it they always do)
   bool uncountedTargets = false; // a target without a counter was made for it
   bool contentsLive = true;      // Moved: the pack found its contents live (contentsLive())
-  // CkRegion::alloc, device memory, at a step migration (Device contents):
-  // the contents in pinned host memory, copied out at the step or being
-  // copied in at the new PE, and whether that copy is still in flight
-  void* pinned = nullptr;
-  bool copyPending = false;
 };
 
 // The owner's record of a target it made.
@@ -218,11 +213,6 @@ struct CkPersistentObj {
   // the owner's request for its origins' counts at a step migration (Step
   // holds, contributions in flight): made (until the pack), and the origin
   // objects that have not replied
-  // device contents (CkRegion::alloc regions of device memory) in flight:
-  // copies out to pinned memory at the step (a step hold until done), copies
-  // in at the new PE (the access updates and the held arrival wait for them)
-  int copyOuts = 0, copyIns = 0;
-  bool updatesDeferred = false;  // CkPersistentArrived ran while copyIns > 0
   bool countsAsked = false;
   uint32_t countsReq = 0;        // the request's number, from the PE's nextToken
   std::unordered_set<CkObjId, CkObjIdHash, CkObjIdEq> countsWaiting;
@@ -263,9 +253,8 @@ struct CkPersistentMigrationCounts {
   uint64_t packsExact;        // owner: packs after a count request at which every reported transfer had
                               // landed and no other
   uint64_t packsOver;         // owner: such packs with more landed than reported
-  uint64_t holdDeviceCopies;  // owner: step holds raised for device contents being copied out
-  uint64_t deviceCopiesOut;   // owner: device regions' contents copied out at a step migration
-  uint64_t deviceCopiesIn;    // owner: device regions' contents copied in at the new PE
+  uint64_t deviceCopiesOut;   // owner: device regions' contents copied to host memory at the pack
+  uint64_t deviceCopiesIn;    // owner: device regions' contents copied to the device at the unpack
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
 // For tests: called on the origin's PE once an origin object has answered an
