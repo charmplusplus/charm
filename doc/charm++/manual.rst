@@ -12154,6 +12154,11 @@ with these additions:
   and waits again. They are on the new device before ``ckJustMigrated``, as
   the contents of a host region are; the PE runs nothing else while it
   waits. ``SkipDeadContents`` leaves dead contents out, as for host memory.
+- Under ``+gpupool``, the device memory of a ``CkRegion::alloc`` region is
+  not admitted with the element's other device memory (a migration that
+  finds no device memory for it at the new PE aborts there). Under
+  ``+gpupool``, give the region memory from ``CkDeviceMalloc`` instead, as a
+  region of the program's own memory (next item).
 - A region of device memory the program allocated travels as any region of
   its own memory: ``pup`` carries the buffer, usually with
   ``pup_buffer_device``, and calls ``reopen``, which takes the device from

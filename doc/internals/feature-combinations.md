@@ -155,6 +155,7 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | regions x managed (unified) memory | refused P29 | reconverse aborts at the region's creation (`CmiRegionCreate`) | none in charm | no |
 | regions x device memory, HIP | not cons., unchecked P30 | the CUDA code through reconverse's HIP table; the HIP CI job compiles `cuda/persistent`; no GPU run yet | none | no |
 | regions x device memory x `+gpupoolalloc vmm` | not cons., unchecked P31 | expected: a VMM block has no IPC handle, so transfers from the owner's host go through the network | none | no |
+| regions x device memory (alloc) x `+gpupool` | not cons., unchecked P32 | `CkRegion::alloc` device memory comes from `cudaMalloc` or `hipMalloc` through reconverse (`CmiRegionAlloc`), not from HAPI's pool, so `+gpupool`'s admission of arrivals (`needsReservation`, `hapiObjectBlocks`) does not count it; a new PE without the memory aborts in `CmiRegionAlloc` where admission would have held the arrival. The manual tells the program to use a region of `CkDeviceMalloc` memory under `+gpupool` (review finding SS-F1) | none | no |
 | regions x device memory x disk ckpt, mem ckpt | rule-checked P2 (disk ckpt); not cons., unchecked P17 (mem ckpt) | a restored region aborts on use; device contents are not checkpointed | none with device memory | no |
 | regions x disk ckpt | rule-checked P2 | a restored region, counter or target aborts on use; set it up again | `persistent`: region_ckpt | yes |
 | regions x mem ckpt | not cons., unchecked P17 | none | none | no |
