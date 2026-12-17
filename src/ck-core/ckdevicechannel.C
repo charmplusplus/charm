@@ -685,6 +685,14 @@ struct DeviceChannelResolved {
 // Each PE's last watchdog tick, by rank: a sibling that stops ticking is
 // spinning or blocked, and a stuck PE never reports itself.
 static double device_channel_last_tick[2048];
+// Set once a PE of this process has held a sender or owner copy. Set where a
+// copy enters the tables, not at the tick: a PE that takes its first copy and
+// then blocks never ticks again.
+static std::atomic<bool> device_channel_held{false};
+static inline void deviceChannelMarkHeld() {
+  if (!device_channel_held.load(std::memory_order_relaxed))
+    device_channel_held.store(true, std::memory_order_relaxed);
+}
 // Watchdog counters (per PE): what arrived for nobody, or was refused.
 static thread_local long device_channel_credits_dropped = 0;
 static thread_local DeviceChannelCredit device_channel_last_dropped_credit;
@@ -988,7 +996,8 @@ extern "C" void* device_channel_probe_bridge(void* arg) {
 // Always armed, silent while channels move: after two 10 s ticks without a
 // channel event on this PE, the copies that are waiting on something are
 // described -- a summary and a few examples -- and again once a minute. A
-// healthy run never prints.
+// process none of whose PEs has held a channel copy prints nothing; in one
+// that has, a sibling running one entry method for over 25 s is reported.
 static void deviceChannelWatch(void*) {
   const double wall = CkWallTimer();
   if (CkMyRank() < 2048) device_channel_last_tick[CkMyRank()] = wall;
@@ -1000,6 +1009,7 @@ static void deviceChannelWatch(void*) {
   }
   const int q = ++CkpvAccess(device_channel_quiet_ticks);
   if (q < 2 || (q - 2) % 6 != 0) return;
+  if (!device_channel_held.load(std::memory_order_relaxed)) return;
   for (int r = 0; r < CkMyNodeSize() && r < 2048; r++) {
     const double t = device_channel_last_tick[r];
     if (r != CkMyRank() && t > 0.0 && wall - t > 25.0)
@@ -1426,7 +1436,7 @@ void CkChannel::takeOver(const CkChannel& c) {
   CkChannel& o = const_cast<CkChannel&>(c);
   chanCheckSenderPe(o.my_token, o.channel_id, "copy");   // the token's table entry is on its own PE
   memcpy(hist, o.hist, sizeof(hist)); hist_n = o.hist_n;
-  if (o.my_token != 0) (*CkpvAccess(device_channel_senders))[o.my_token] = this;
+  if (o.my_token != 0) { (*CkpvAccess(device_channel_senders))[o.my_token] = this; deviceChannelMarkHeld(); }
   if (o.channel_id != 0) {
     // The owners table also lists a destroyed owner (late events find it) and
     // an owner that arrived and is not reopened yet.
@@ -1586,6 +1596,7 @@ void CkChannel::retire() {
 
 void CkChannel::registerOwner() {
   (*CkpvAccess(device_channel_owners))[channel_id] = this;
+  deviceChannelMarkHeld();
 }
 
 void CkChannel::unregisterOwner() {
@@ -2262,6 +2273,7 @@ void CkChannel::requestResolve() {
   if (my_token == 0) {
     my_token = deviceChannelToken();
     (*CkpvAccess(device_channel_senders))[my_token] = this;
+    deviceChannelMarkHeld();
   }
   resolving = true;
   resolve_t0 = CkWallTimer();
@@ -2632,6 +2644,7 @@ void CkChannel::issue(const void* src, size_t bytes, hapiStream_t stream,
   if (my_token == 0) {
     my_token = deviceChannelToken();
     (*CkpvAccess(device_channel_senders))[my_token] = this;
+    deviceChannelMarkHeld();
   }
   CkChannelEvent ev;
   memset(&ev, 0, sizeof(ev));
@@ -2733,6 +2746,7 @@ void CkChannel::issueStaged(const void* src, size_t bytes, hapiStream_t stream,
   if (my_token == 0) {
     my_token = deviceChannelToken();
     (*CkpvAccess(device_channel_senders))[my_token] = this;
+    deviceChannelMarkHeld();
   }
   void* stage = nullptr;
   if (bytes > 0) {
