@@ -346,8 +346,9 @@ void PUP::fromMem::pup_buffer_device(void *&p, size_t n, size_t itemSize)
 // A pup_buffer normally sends only a reference to the buffer, which the
 // receiver fetches (zero copy). A checkpoint (IS_CHECKPOINT) must hold the
 // bytes as they are now, so the sizer, toMem and fromMem copy them instead.
-// An empty buffer is copied too (zero bytes): a zero-byte buffer is never
-// registered, so it must not become a CmiNcpyBuffer source or destination.
+// An empty buffer is copied too (zero bytes): CmiNcpyBuffer::init registers
+// only a buffer with cnt > 0, so a zero-copy get of it would be between
+// unregistered buffers.
 void PUP::sizer::pup_buffer(void *&p,size_t n, size_t itemSize, dataType t) {
 	if (isCheckpoint() || n * itemSize == 0) {
 		bytes(p, n, itemSize, t);
