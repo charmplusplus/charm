@@ -17,7 +17,8 @@
  * of device memory with one piece whose only origin is element 0 itself, and
  * a counter of 1. Its owner fills it with round 0's bytes at setup; round r
  * writes only its first quarter. So the other three quarters travel at every
- * step only through the runtime's copies (out at the step, in at the new PE).
+ * step only through the runtime's copies (from the device at the pack, to the
+ * new PE's device at the unpack, each waited for there).
  *
  * Round r (1 .. rounds, default 6): every element fills its four sources with
  * a kernel on its stream and puts them with .stream(s) and .local; the
@@ -27,15 +28,15 @@
  * reduction once its own puts have completed; the reduction starts the next
  * round (Readiness: a reduction every iteration). After rounds 2, 4, ... (not
  * the last) every element calls AtSync instead. At ResumeFromSync:
- *   - element 0 puts Big's round r+1 at once: the runtime runs
- *     ResumeFromSync only after Big's contents are on the new device, so the
- *     put lands after the copy in. If it did not, the copy in would overwrite
- *     the put, or the put would race with it, and Big's next action would
- *     find the wrong bytes in the first quarter or the rest;
+ *   - element 0 puts Big's round r+1 at once: Big's contents are on the new
+ *     device before ckJustMigrated, so the put lands after the copy to the
+ *     device. If it did not, that copy would overwrite the put, or the put
+ *     would race with it, and Big's next action would find the wrong bytes
+ *     in the first quarter or the rest;
  *   - every element checks with a kernel that U and A hold round r on its new
  *     PE's device, that both are on that device, and that its unpack copied
- *     in the contents of each CkRegion::alloc region (counted by the runtime:
- *     A, and Big for element 0).
+ *     the contents of each CkRegion::alloc region to the device (counted by
+ *     the runtime: A, and Big for element 0).
  * Then the elements destroy their regions and counters and the run ends at
  * quiescence. Arguments: procs=N, nodes=N (checked), -r N, -big MiB,
  * -ckmalloc. Device work the program queued on a region is complete at
@@ -250,7 +251,7 @@ public:
     const uint64_t in0 = counts.deviceCopiesIn;
     p | regU;
     p | regA;
-    p | regBig;  // the copies in (A, Big) start here
+    p | regBig;  // the copies to the device (A, Big) run here
     const int inNow = (int)(counts.deviceCopiesIn - in0);
     p | cU;
     p | cA;
@@ -414,15 +415,15 @@ public:
   void ResumeFromSync() {
     if (!atSync) return;
     atSync = false;
-    if (thisIndex == 0) putBig(round + 1);  // at once: after the copy in, or the next check fails
+    if (thisIndex == 0) putBig(round + 1);  // at once: Big's contents are already on the device
     const int expectSteps = round / 2;
     if (steps != expectSteps)
       CkAbort("region_device_migrate %s: element %d migrated %d times by round %d, expected %d\n", caseName.c_str(),
               thisIndex, steps, round, expectSteps);
     const int expectIns = steps * (thisIndex == 0 ? 2 : 1);
     if (ins != expectIns)
-      CkAbort("region_device_migrate %s: element %d: the runtime copied in %d device regions' contents in %d "
-              "migrations, expected %d\n",
+      CkAbort("region_device_migrate %s: element %d: the runtime copied %d device regions' contents to the "
+              "device in %d migrations, expected %d\n",
               caseName.c_str(), thisIndex, ins, steps, expectIns);
     const int pdA = ops()->pointerDevice(regA.data()), pdU = ops()->pointerDevice(ubuf);
     if (pdA != dev || pdU != dev)

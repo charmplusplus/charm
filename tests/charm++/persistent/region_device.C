@@ -59,9 +59,10 @@
  * branch puts round r into its piece. So element 0 owns two device regions
  * from alloc (B, C) and one of its own device memory (A), and is an origin
  * of A and B. The runtime carries B's and C's contents through host memory
- * (Device contents): two copies out at each step's pack (counted at the
- * owner's pack) and two copies in at its unpack (counted in the owner's pup).
- * At each step:
+ * (Device contents): two copies from the device at each step's pack
+ * (counted at the owner's pack) and two copies to the device at its unpack
+ * (counted in the owner's pup), each complete before the pack or the unpack
+ * goes on. At each step:
  *   - the owner calls AtSync once rounds k of A, B and C have fired; it
  *     re-arms C's counter before, A's and B's after the step;
  *   - a branch of G puts round k+1 as soon as the protocol allows: when the
@@ -69,20 +70,22 @@
  *     which checks that the target is not ready) it calls whenReady, and
  *     puts once the owner's access update has come. It writes only the first
  *     half of its piece; the second half keeps round k, which reaches the new
- *     PE only through the copy in. The action of round k+1 checks every
- *     byte: first halves round k+1, second halves round k. A put that
- *     overtook the copy in would be overwritten by it (first half round k),
- *     and a copy in not complete when the action runs leaves the second
- *     half without round k's bytes;
- *   - at ResumeFromSync, before any put of round k+1 by an element, the
- *     owner checks every byte of A and B (round k) and C's second halves on
- *     the new PE, and that B and C are on the new PE's device; C's round
- *     k+2 starts only after that check;
+ *     PE only through the copy at the unpack. The action of round k+1 checks
+ *     every byte: first halves round k+1, second halves round k;
+ *   - in ckJustMigrated, and again at ResumeFromSync before any put of
+ *     round k+1 by an element, the owner checks B (round k) and C's second
+ *     halves on the new PE, and that B and C are on the new PE's device; at
+ *     ResumeFromSync also every byte of A (round k). C's round k+2 starts
+ *     only after that check;
  *   - the elements' gets of round k+1 read B's round k at its new PE.
  * Element 1 also owns D, from CkRegion::alloc on its PE's device, whose only
  * origin is element 1 itself: it puts each round into D (a piece without a
- * counter) and checks D's last round at its ResumeFromSync after each step.
- * Its arrival has no access update to wait for; it is held for the copy in.
+ * counter). At each step it sends itself writeD just before its AtSync;
+ * writeD runs after the AtSync and before the migration (the pack checks
+ * that it did) and overwrites all of D through the device operations, with
+ * a copy it waits for, as a program's entry method finishes its device work
+ * on a region before it returns. Element 1 checks those bytes in
+ * ckJustMigrated and at ResumeFromSync on the new PE.
  *
  * Usage: region_device [-r rounds] [-step | -live] [expect=...] [procs=N]
  */
@@ -141,7 +144,7 @@ static void check(const void* p, size_t n, int region, int r, int i, const char*
   for (size_t k = from; k < from + n; k++)
     if (((const uint8_t*)p)[k - from] != pat(region, r, i, k))
       CkAbort("region_device: %s: region %c, round %d, piece %d, byte %zu is %u, expected %u\n", where,
-              "ABCD"[region], r, i, k, ((const uint8_t*)p)[k - from], pat(region, r, i, k));
+              "ABCDE"[region], r, i, k, ((const uint8_t*)p)[k - from], pat(region, r, i, k));
 }
 static void watchdog(void*, double) {
   fflush(stdout);
@@ -246,6 +249,7 @@ class E : public CBase_E {
   CkTarget tD;
   std::vector<uint8_t> srcD;
   int dRound = 0;
+  bool dWritten = false;  // writeD ran since the AtSync
   int goRound = 0, phase = 0, pending = 0;
   bool originReady = false;
   // owner (element 0)
@@ -285,7 +289,9 @@ public:
   }
   void pup(PUP::er& p) {
     const CkPersistentMigrationCounts& counts = CkPersistentMigrationCountsHere();
-    if (p.isPacking() && thisIndex == 0) {  // the pack (and the copies out before it) is this PE's
+    if (p.isPacking() && regD.valid() && !dWritten)
+      CkAbort("region_device: element 1 migrated before its writeD, sent before its AtSync, ran\n");
+    if (p.isPacking() && thisIndex == 0) {  // the pack (and its copies from the device) is this PE's
       skipped += (int)(counts.contentsSkipped - skipBase);
       outs += (int)(counts.deviceCopiesOut - outBase);
       steps++;
@@ -301,12 +307,13 @@ public:
     p | tD;
     p | srcD;
     p | dRound;
+    p | dWritten;
     p | goRound;
     p | phase;
     p | pending;
     p | regA;
     p | regB;
-    p | regC;  // the copies in start here (B, C)
+    p | regC;  // the copies to the device run here (B, C)
     const int inNow = (int)(counts.deviceCopiesIn - in0);
     p | cA;
     p | cB;
@@ -364,7 +371,7 @@ public:
     for (int pe = 0; pe < CkNumPes(); pe++) gProxy[pe].takeTarget(regC.target(pe, cC, gProxy[pe]));
   }
   // C: after a step the branches wrote the first halves; the second halves
-  // came with the copy in
+  // came with the copy at the unpack
   void actC(CkDataMsg* m) {
     const int r = roundOf(m);
     if (r != firedC + 1) CkAbort("region_device: round %d of C fired, expected %d\n", r, firedC + 1);
@@ -373,7 +380,7 @@ public:
       char* piece = (char*)regC.data() + pe * SC;
       if (r > 1 && stepAfter(r - 1)) {
         check(piece, SC / 2, 2, r, pe, "owner, C after a step");
-        check(piece + SC / 2, SC / 2, 2, r - 1, pe, "owner, C after a step (the copy in)", SC / 2);
+        check(piece + SC / 2, SC / 2, 2, r - 1, pe, "owner, C after a step (the copy at the unpack)", SC / 2);
       } else {
         check(piece, SC, 2, r, pe, "owner, C");
       }
@@ -420,28 +427,40 @@ public:
     cB.rearm(nElems);
     eProxy.go(ownerRound + 1);
   }
+  // The contents of the alloc device regions on the new PE (-live: B, C's
+  // second halves, D), and that each is on this PE's device.
+  void checkMigrated(const char* where) {
+    if (regD.valid()) {  // writeD's bytes
+      check(regD.data(), SD, 4, dRound, thisIndex, where);
+      if (ops()->pointerDevice(regD.data()) != myDev())
+        CkAbort("region_device: %s: D was allocated again on device %d, not %d\n", where,
+                ops()->pointerDevice(regD.data()), myDev());
+    }
+    if (thisIndex != 0) return;
+    if (ops()->pointerDevice(regB.data()) != myDev())
+      CkAbort("region_device: %s: B was allocated again on device %d, not %d\n", where,
+              ops()->pointerDevice(regB.data()), myDev());
+    if (!live) return;
+    for (int i = 0; i < nElems; i++) check((char*)regB.data() + i * SB, SB, 1, ownerRound, i, where);
+    for (int pe = 0; pe < CkNumPes(); pe++)  // the first halves may have round k+1 already
+      check((char*)regC.data() + pe * SC + SC / 2, SC / 2, 2, ownerRound, pe, where, SC / 2);
+    if (ops()->pointerDevice(regC.data()) != myDev())
+      CkAbort("region_device: %s: C was allocated again on device %d, not %d\n", where,
+              ops()->pointerDevice(regC.data()), myDev());
+  }
+  // the contents are on the new device before the element runs there
+  void ckJustMigrated() {
+    ArrayElement::ckJustMigrated();
+    checkMigrated("in ckJustMigrated");
+  }
   // before any element's put of round k+1: the contents on the new PE
   void ResumeFromSync() {
-    if (regD.valid()) {  // its arrival waited for the copy in, though it has no other origin
-      check(regD.data(), SD, 3, dRound, thisIndex, "element 1 after migration, D");
-      if (ops()->pointerDevice(regD.data()) != myDev())
-        CkAbort("region_device: D was allocated again on device %d, not %d\n", ops()->pointerDevice(regD.data()),
-                myDev());
-    }
+    checkMigrated("at ResumeFromSync");
     if (thisIndex != 0) return;
     const int k = ownerRound;
     if (!liveA) CkAbort("region_device: A's contents were dead at the migration\n");
     for (int i = 0; i < nElems; i++) check((char*)regA.data() + i * SA, SA, 0, k, i, "owner after migration");
-    if (ops()->pointerDevice(regB.data()) != myDev())
-      CkAbort("region_device: B was allocated again on device %d, not %d\n", ops()->pointerDevice(regB.data()),
-              myDev());
     if (live) {
-      for (int i = 0; i < nElems; i++) check((char*)regB.data() + i * SB, SB, 1, k, i, "owner after migration");
-      for (int pe = 0; pe < CkNumPes(); pe++)  // the first halves may have round k+1 already
-        check((char*)regC.data() + pe * SC + SC / 2, SC / 2, 2, k, pe, "owner after migration", SC / 2);
-      if (ops()->pointerDevice(regC.data()) != myDev())
-        CkAbort("region_device: C was allocated again on device %d, not %d\n", ops()->pointerDevice(regC.data()),
-                myDev());
       cB.rearm(nElems);
       resumed = k;
       if (cNext > 0) gProxy.goC(cNext);
@@ -543,9 +562,23 @@ public:
   void maybeAtSync() {
     if (originReady && (thisIndex != 0 || ownerReady)) {
       originReady = ownerReady = false;
-      if (thisIndex == 0) outBase = CkPersistentMigrationCountsHere().deviceCopiesOut;  // they come after AtSync
+      if (thisIndex == 0) outBase = CkPersistentMigrationCountsHere().deviceCopiesOut;  // they come at the pack
+      if (regD.valid()) {  // runs after the AtSync, before the migration
+        dWritten = false;
+        thisProxy[thisIndex].writeD();
+      }
       AtSync();
     }
+  }
+  // D's last round overwritten through the device operations, waited for
+  // here (the mock lands a copy and runs a completion only from its poll)
+  void writeD() {
+    fill(srcD.data(), SD, 4, dRound, thisIndex);
+    bool done = false;
+    if (ops()->copyAsync(regD.data(), srcD.data(), SD, &strm) < 0) CkAbort("region_device: writeD's copy failed\n");
+    ops()->onComplete(&strm, myDev(), [](void* a) { *static_cast<bool*>(a) = true; }, &done);
+    while (!done) ops()->poll();
+    dWritten = true;
   }
 };
 

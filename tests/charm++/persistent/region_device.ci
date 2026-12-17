@@ -31,6 +31,7 @@ mainmodule region_device {
     entry void putDone();
     entry void getLocal(CkDataMsg *m);
     entry void getDone();
+    entry void writeD();
     entry void teardown();
     entry void destroyed();
   };
