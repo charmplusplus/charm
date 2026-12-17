@@ -28,12 +28,58 @@ bool CkRescalable();
 // returns to its scheduler and done is sent with CK_RESCALE_POSTPONED. done
 // may not be delivered when an exit follows, since the exit discards it.
 // The rescale point is postponed while a reduction round, a section
-// reduction, a migration or a migration hold is in progress (_ckRescaleInit).
-// Aborts off PE 0, before startup has finished, in a run that cannot rescale
-// and while a rescale point is ordered. Does nothing once PE 0 has started
-// the exit or held an exit request. The manual, section "No-restart
-// rescale", has the rules.
+// reduction, a migration or a migration hold is in progress, and while
+// regions, counters, targets, device channels or Converse persistent
+// channels exist (_ckRescaleInit). Aborts off PE 0, before startup has
+// finished, in a run that cannot rescale and while a rescale point the
+// program ordered is in progress. Does nothing once PE 0 has started the exit
+// or held an exit request. Called while the rescale point of a rescale request
+// is in progress, it orders nothing and sends done with CK_RESCALE_POSTPONED
+// when that point has been carried out or postponed, never from inside this
+// call; a second such call aborts. The manual, section "No-restart rescale",
+// has the rules.
 void CkRescaleOrderPoint(const CkCallback &done);
+
+// The outcome in a CkRescaleReply, besides CK_RESCALE_CARRIED_OUT.
+#define CK_RESCALE_SUPERSEDED 4
+#define CK_RESCALE_REFUSED 5
+
+// The data of the CkDataMsg that CkRescaleRequest's reply callback receives.
+struct CkRescaleReply {
+  int outcome;       // CK_RESCALE_CARRIED_OUT, CK_RESCALE_SUPERSEDED or
+                     // CK_RESCALE_REFUSED
+  int seq;           // the request's number, as CkRescaleRequest returned it
+  int step;          // the load balancing step of the outcome, or -1
+  int postponements; // the steps at which the request was postponed
+  char text[480];    // the outcome in words; for a refusal, the reason and remedy
+};
+
+// On PE 0, after Charm++ startup: requests a rescale to targetNumPes PEs,
+// keeping the PEs whose entry in keep (CkNumPes() chars) is nonzero; keep may
+// be NULL (every PE stays). The rescale is carried out at the end of a load
+// balancing step of a centralized balancer (a CentralLB) at which every array
+// element that uses AtSync is held; a step at which it cannot be is a
+// postponement, and the request is refused after +rescale_max_postponements
+// (default 10) of them. Returns the request's number (1, 2, ...). reply is
+// sent once, with CK_RESCALE_CARRIED_OUT, CK_RESCALE_SUPERSEDED (a newer
+// request replaced this one before its rescale point) or CK_RESCALE_REFUSED.
+// This version accepts only the no-op rescale: targetNumPes == CkNumPes() and
+// every PE kept. Aborts off PE 0 and before startup has finished. The manual,
+// section "No-restart rescale", lists the refusals and the rule for programs.
+int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply);
+
+// On this PE: the number of the newest request announced here and not
+// carried out or refused since; 0 when none.
+int CkRescaleArmed();
+
+// On this PE: cb is sent, with a CkDataMsg holding the request's number (an
+// int), when a request is announced here, after CkRescaleArmed() has become
+// that number. Not sent for an older request than one already announced, or
+// for a request already answered here. The registrations are not saved in a
+// disk checkpoint: a run restarted with +restart registers again, for a group
+// in its pup when unpacking (thisProxy is not yet valid in its migration
+// constructor).
+void CkRescaleOnRequest(const CkCallback &cb);
 
 // Runtime internals, called from init.C.
 // First pass of _initCharm: registers Charm++'s check of the rescale point
@@ -43,6 +89,14 @@ extern int _ckRescalePointHandlerIdx;
 void _ckRescalePointHandler(void *msg);
 // PE 0: a rescale point is ordered and has not been carried out or postponed.
 bool _ckRescalePointOrdered();
+// PE 0: orders a rescale point for a rescale request (LBManager.C), during
+// which a call of CkRescaleOrderPoint is answered with CK_RESCALE_POSTPONED
+// after the point ends.
+void _ckRescaleOrderRequestPoint(const CkCallback &done);
+// This PE's state that a rescale refuses: regions, counters, targets and
+// destroys in progress of the persistent family; device channel ends;
+// Converse persistent channel ends.
+void _ckRescaleRefusedState(int *counts);
 // The end of the survivor pass of _initCharm, on every PE.
 void CkRescaleResume();
 

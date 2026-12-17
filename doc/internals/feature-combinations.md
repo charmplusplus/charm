@@ -73,26 +73,27 @@ A difference above about 2%, or above the run-to-run spread, whichever is larger
 
 ## 3. Cell ids
 
-Every cell with a status has an id (M4, P3). One id names one check or rule and can cover several cells. Each refusal and rule-checked message contains its id as `[combo M24]`, and its test greps for that id. A script (`doc/internals/check-feature-combinations.sh`, to be written) reads sections 4.1 and 4.2 and fails when a "refused" or "rule-checked" id has no message in `src/`, or when a cell's test is not in a Makefile or CMakeLists.txt that a CI job runs. No merged message carries an id yet; a PR adds the id when it touches the message.
+Every cell with a status has an id (M4, P3). One id names one check or rule and can cover several cells. Each refusal and rule-checked message contains its id as `[combo M24]`, and its test greps for that id. A script (`doc/internals/check-feature-combinations.sh`, to be written) reads sections 4.1 and 4.2 and fails when a "refused" or "rule-checked" id has no message in `src/`, or when a cell's test is not in a Makefile or CMakeLists.txt that a CI job runs. The rescale request's refusals (#4491) carry their ids; a PR adds the id to an older message when it touches the message.
 
 ## 4. Matrix
 
-Merged code only: charm `recharm` at fe2cce7019 and reconverse `main` at 01ca201, 2026-12-11. A PR that changes a cell changes this section in the same diff.
+Merged code only: charm `recharm` with the no-op rescale steps C2a-1 to C2a-3 (#4458, #4482, #4491), and reconverse `main` at 5b01f5d, 2026-12-16. A PR that changes a cell changes this section in the same diff.
 
-Rows are the ways a migration starts. **P:** the program starts it, so a rule about the element's state at migration can be followed. **R:** the runtime starts it, so the feature needs a hold or a refusal. In "MetaLB picks the step" the program calls AtSync at every iteration and cannot tell which call migrates. In "AtSync by 1 element" the balancer moves elements that did not call AtSync (SpECTRE). In "AtSync, not stopped" elements call AtSync and keep computing (quinoa `-n`). Columns: the post API has four (point-to-point, broadcast, node buffers, device) and insertion three (static; from an element between steps; demand creation). Rescale has no row or column: charm has no rescale request in `recharm` (section 5). Sections are outside this matrix ([section-trees.md](section-trees.md)).
+Rows are the ways a migration starts. **P:** the program starts it, so a rule about the element's state at migration can be followed. **R:** the runtime starts it, so the feature needs a hold or a refusal. In "MetaLB picks the step" the program calls AtSync at every iteration and cannot tell which call migrates. In "AtSync by 1 element" the balancer moves elements that did not call AtSync (SpECTRE). In "AtSync, not stopped" elements call AtSync and keep computing (quinoa `-n`). Columns: the post API has four (point-to-point, broadcast, node buffers, device) and insertion three (static; from an element between steps; demand creation). **Rescale** is the no-op rescale of turn 1 (same PEs, no element moves; `+rescalable`, a `--enable-shrinkexpand` build): a rescale point the program orders with `CkRescaleOrderPoint`, or a request with `CkRescaleRequest` that PE 0 carries out at the end of a `CentralLB` step. Its row gives the features in the columns at a rescale point; its column gives the step modes a request meets. A rescale request is refused by a reply (`CK_RESCALE_REFUSED`) whose text names both features, the remedy and the id, not by an abort. Sections are outside this matrix ([section-trees.md](section-trees.md)).
 
-| | regions | post p2p | post bcast | post node | post device | CkChannel | pers. channels | disk ckpt | mem ckpt | GPU pup | timer LB | ins. static | ins. element | ins. demand |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| **P: AtSync, all stop** | supported M4 | rule-unchecked M5 | rule-unchecked M45 | not cons., unchecked M53 | supported M43 | supported M6 | rule-unchecked M7 | supported M8 | supported M9 | supported M10 | refused M11 | supported M54 | rule-unchecked M13 | |
-| **P: migrateMe** | refused P3 | rule-unchecked M44 | rule-unchecked M45 | not cons., unchecked M53 | supported M43 | | rule-unchecked M7 | | | | | supported M54 | | |
-| **R: MetaLB picks the step** | supported M16 | rule-unchecked M17 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M55 | not cons., unchecked M18 | rule-unchecked M7 | not cons., unchecked M19 | supported M20 | not cons., unchecked M21 | not cons., unchecked M22 | supported M54 | supported M49 | not cons., unchecked M50 |
-| **R: +LBAsync** | refused M24 | not cons., unchecked M25 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M55 | supported M26 | rule-unchecked M7 | supported M27 | not cons., unchecked M28 | supported M29 | not cons., unchecked M22 | supported M54 | | |
-| **R: AtSync by 1 element** | refused M40 | rule-unchecked M41 | | | | | | | | | | | | |
-| **R: AtSync, not stopped** | not cons., unchecked M42 | not cons., unchecked M42 | | | | | | | | | | | | |
+| | regions | post p2p | post bcast | post node | post device | CkChannel | pers. channels | disk ckpt | mem ckpt | GPU pup | timer LB | ins. static | ins. element | ins. demand | rescale |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| **P: AtSync, all stop** | supported M4 | supported M5 | rule-unchecked M45 | not cons., unchecked M53 | supported M43 | supported M6 | rule-unchecked M7 | supported M8 | supported M9 | supported M10 | refused M11 | supported M54 | rule-unchecked M13 | | supported M3 |
+| **P: migrateMe** | refused P3 | supported M44 | rule-unchecked M45 | not cons., unchecked M53 | supported M43 | | rule-unchecked M7 | | | | | supported M54 | | | supported M58 |
+| **R: MetaLB picks the step** | supported M16 | supported M17 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M60 | not cons., unchecked M18 | rule-unchecked M7 | not cons., unchecked M19 | supported M20 | not cons., unchecked M21 | not cons., unchecked M22 | supported M54 | supported M49 | not cons., unchecked M50 | refused M15 |
+| **R: +LBAsync** | refused M24 | supported M25 | not cons., unchecked M52 | not cons., unchecked M53 | not cons., unchecked M60 | supported M26 | rule-unchecked M7 | supported M27 | not cons., unchecked M28 | supported M29 | not cons., unchecked M22 | supported M54 | | | refused M23 |
+| **R: AtSync by 1 element** | refused M40 | rule-unchecked M41 | | | | | | | | | | | | | rule-warned M56 |
+| **R: AtSync, not stopped** | not cons., unchecked M42 | not cons., unchecked M42 | | | | | | | | | | | | | |
+| **R: rescale (no-op)** | refused M30 | supported M31 | | | | refused M32 | refused M33 | supported M34 | refused by request M35 | | refused by request M37 | supported M39 | | | |
 
 ### 4.1 Notes by cell id
 
-"CI" says whether a CI job runs the test: yes (`TEST_DIRS` or the examples step of `reconverse-ci.yaml`), syncft (the syncft job), no. Test names are directories under `tests/charm++` and their mode strings unless a path is given.
+"CI" says whether a CI job runs the test: yes (`TEST_DIRS` or the examples step of `reconverse-ci.yaml`), syncft (the syncft job), shrinkexpand (the shrinkexpand job, on a `--enable-shrinkexpand` build: `tests/charm++/rescale` on every pull request, and `TEST_DIRS` in the full tier, [ci-tiers.md](ci-tiers.md)), no. Test names are directories under `tests/charm++` and their mode strings unless a path is given.
 
 | Id | Check or rule, and where | Test | CI |
 |---|---|---|---|
@@ -102,19 +103,19 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | M24 | P3's abort; the message names `+LBAsync`. | `persistent`: region_errors atsync_async (the `AtSyncStart(0)` form; the `+LBAsync` flag has no test) | yes |
 | M40 | P3's abort: the element is moved outside its own AtSync step. | none in this shape | no |
 | M42 | None. Not examined since #4448 replaced the regions abort with a hold. | none | no |
-| M5 | Manual, "Zero Copy Entry Method Post API": no transfer pending when an element migrates; send again only after a reduction that follows ResumeFromSync. Nothing in `ckrdma.C` checks it. | `examples/charm++/zerocopy`; atsync_reduction `-z` | yes |
-| M44 | M5's rule. | none | no |
-| M45 | M5's rule, for a broadcast post and a migration the program starts. | none with a migration | no |
-| M17 | M5's rule; following it costs one reduction per iteration. | none | no |
-| M25 | None, and M5's rule cannot be followed: there is no stop and no barrier. A posted buffer can be freed while the get is in flight. | none | no |
-| M41 | M5's rule, which such a program can follow only through quiescence detection. | none | no |
+| M5 | A point-to-point transfer in flight holds the element's migration from its start until its regular entry method (`postTransferStarts` in `ckrdma.C`, through the `CkLocRec` hold); a post message that arrives meanwhile is kept and delivered after the migration, and a waiting match goes with the element (#4467). Manual, "Zero Copy Entry Method Post API". | `zerocopy/zc_post_rules`: hold_lb `+balancer RotateLB` (1, 2 processes) | yes |
+| M44 | M5's hold, for `migrateMe`. | `zerocopy/zc_post_rules`: hold_me (`-start pre`, `post`, `obj`, `-near`), held_back, stay, two_ops, pair_pending, carry (1, 2 processes) | yes |
+| M45 | The rule M5 had before #4467 (no transfer pending when an element migrates), for a broadcast post and a migration the program starts. Not re-examined since #4467, whose hold is point to point. | none with a migration | no |
+| M17 | M5's hold, at the steps MetaLB balances. | `zerocopy/zc_post_rules`: hold_lb `+MetaLB` (1, 2 processes) | yes |
+| M25 | M5's hold: the asynchronous step's migration waits for the transfer too. | `zerocopy/zc_post_rules`: hold_lb `+LBAsync` (1, 2 processes) | yes |
+| M41 | The rule M5 had before #4467, which such a program could follow only through quiescence detection. Not re-examined since #4467's hold, which does not depend on what started the migration. | none | no |
 | M52 | None. Issues #4383, #4413, #4398. | none | no |
 | M53 | None. Issue #4414. | none | no |
 | M43 | Migration hold from the start of the transfers (`CkRdmaDeviceIssueRgets`) to the regular entry method (`CkRdmaPostDelivered`, also from CkDyn's `zcArrive` and a generated `[exclusive]` nodegroup wrapper whose lock is taken), the host post's hold; a device message to an element whose migration is pending is not kept back (Q87). Supported for a migration within a process, and for one to another process when no sender has the element's old location; a device message sent after a migration to another process from a third process that has the old location aborts ("Destination process does not match", pre-existing; section 5). Workaround: a build with `-DCMK_GLOBAL_LOCATION_UPDATE=1`, which the manual already requires for migrating GPU applications; migrations must then happen at AtSync (no `migrateMe`, no `+LBAsync`), and AtSync migration across 3+ processes works with it (not run here). [zerocopy-post.md](zerocopy-post.md), Device posts, Known limits. Issue #4459. Substitute run: Delta A40 (jobs 25269176, 25269652), 1 process, 2 processes on 1 node, 2 nodes; 3 processes abort in round 4 (expected). | cuda/d2dtest `-m +balancer RotateLB`; ckdyn `device/migrate`, `device/future`, `migration_counts`; zerocopy/zc_post_exclusive | no (GPU) |
-| M55 | Expected from M43's hold, which does not depend on what started the migration. The element keeps running while its migration waits, so a stream of device messages delays the migration until its senders stop. | none | no |
+| M60 | Expected from M43's hold, which does not depend on what started the migration. The element keeps running while its migration waits, so a stream of device messages delays the migration until its senders stop. | none | no |
 | M6 | Migration hold (`ckdevicechannel.C`; [ckchannel.md](ckchannel.md)). | cuda/migmanifest `-chan 1` | no (GPU) |
 | M18 | Expected from M6's hold, which does not depend on what started the step. | none | no |
-| M26 | M6's hold; `nocopydevice` sends in flight from the element are not held, transfers into it are (M43, M55; [async-lb.md](async-lb.md)). | cuda/migmanifest `-dropmove -chan 1` | no (GPU) |
+| M26 | M6's hold; `nocopydevice` sends in flight from the element are not held, transfers into it are (M43, M60; [async-lb.md](async-lb.md)). | cuda/migmanifest `-dropmove -chan 1` | no (GPU) |
 | M7 | Rule, not yet in the manual: create a handle to the PE of an object that does not migrate, or destroy and re-create it after the move. A message for an element that moved away is forwarded. | none with a load-balancing step | no |
 | M8 | The checkpoint write waits for the step (`ckcheckpoint.C`). | ckpt_restart, restart_manual_lb, jacobi3d-coro | yes |
 | M19 | Expected: elements stopped by MetaLB are counted ([async-lb.md](async-lb.md)). | none | no |
@@ -131,6 +132,19 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | M13 | Manual, "Load Balancing Chare Arrays" and "Dynamic Insertion": no insertion and no migrateMe between AtSync and ResumeFromSync; `doneInserting()` before AtSync. | dynamic_insertion; meta_lb_test `-insert` | yes |
 | M49 | An element's MetaLB sample count travels with it; PEs with no elements keep contributing (#4425, #4434). Open: an insert that crosses a step start. | meta_lb_test `-insert`, `-move` | yes |
 | M50 | None. | none | no |
+| M3 | A request is carried out at the end of a `CentralLB` step, after its migrations, while the elements that called AtSync are held (`LBManager::rescaleAtStep`, `CentralLB::RescaleStepDone`). A program's own point at quiescence after a step also works. Manual, "No-restart rescale". The step's open-round count leaves out the balancer's own group (`CkReductionOpenRounds(except)`, `ckreduction.C`), whose round can already be open on an interior PE of the tree: no deterministic test; accepted by Kale 12-14 to limit CI. | `rescale`: lbrescale default, `-gap`, `-withhold`, `-sameentry`, `-supersede`, `-supersedestep`, `-supersederefused`, `-inlineretry` (1, 2, 3 processes); rescale `-lb` | shrinkexpand |
+| M58 | A `migrateMe` in flight at the rescale point postpones it (vote entry 4, `ckrescale.C`). A `migrateMe` between a request and its step proceeds and is counted the same way. | `rescale`: rescale `-migratemeearly` | shrinkexpand |
+| M15 | Refused at the request (`LBManager::rescaleRefusal`). | `rescale`: lbrescale `-refuse +MetaLB` | shrinkexpand |
+| M23 | Refused at the request (PE 0's `+LBAsync`) and at the step (every PE's bit, which `CkLBSetAsync` sets). | `rescale`: lbrescale `-refuse +LBAsync`, `-asyncelsewhere` | shrinkexpand |
+| M56 | Manual rule: the step holds only the elements that wait at `AtSync()`; elements with `usesAtSync` false, and a step started with `TurnManualLBOn` + `CkStartLB`, must be quiet at the step (no reduction round, migration or migration hold open). Otherwise each step postpones the request, with the cause printed, and the K-th postponement (`+rescale_max_postponements`, default 10) refuses it. | `rescale`: lbrescale `-oneatsync` (the elements are quiet; 2, 3 processes) | shrinkexpand |
+| M30 | Refused at the step: the job-wide count of regions, counters, targets and destroys of the persistent family, summed in the step's reduction (`rescaleRefusal`). Vote entry 5 (`ckrescale.C`) postpones a program's own point while the count is nonzero. | `rescale`: lbrescale `-refuseregion` (1, 2 processes); rescale `-region` | shrinkexpand |
+| M31 | A post p2p transfer in flight raises a migration hold; vote entry 3 postpones the point. | `rescale`: rescale `-hold`, `-holddestroy` | shrinkexpand |
+| M32 | As M30, for device channel ends (`ckdevicechannel.C`). | none in CI (GPU builds only); substitute run on DeltaAI, pending (#4491) | no (GPU) |
+| M33 | As M30, for Converse persistent channel ends (`CmiPersistentHandleCount`). | `rescale`: lbrescale `-refusepersistent` (1, 3 processes) | shrinkexpand |
+| M34 | A disk checkpoint written after a rescale restarts with `+rescalable` on the same number of processes and rescales again. `CkRescaleOnRequest` registrations are not saved: the program registers again after `+restart`, for a group in its `pup` when unpacking (manual). A request pending at the checkpoint: P24. | `rescale`: rescale `-raw -ckpt`, then `+restart`, which requests and checks every PE's callback (1, 2 processes) | shrinkexpand |
+| M35 | Refused at the request in a build with `CMK_MEM_CHECKPOINT` (`--enable-syncft`). A point ordered with `CkRescaleOrderPoint` is not checked: not considered, unchecked. | none: needs a syncft build with `--enable-shrinkexpand`, which no CI job makes | no |
+| M37 | Refused at the request (PE 0's `+LBPeriod`) and at the step (every PE's bit: `SetLBPeriod` is per process). A point ordered with `CkRescaleOrderPoint` is not checked: not considered, unchecked. | `rescale`: lbrescale `-refuse +LBPeriod 100` (the per-PE bit has no test) | shrinkexpand |
+| M39 | Arrays inserted at startup, unevenly, keep their state across a no-op rescale. Insertion from an element or on demand around a rescale: not considered. | `rescale`: rescale `-raw`; lbrescale (3 + 2p Cells on PE p, none on the last) | shrinkexpand |
 
 ### 4.2 Other pairs
 
@@ -150,7 +164,20 @@ Rows are the ways a migration starts. **P:** the program starts it, so a rule ab
 | mem ckpt x migration since ckpt | refused P9 | `ckmemcheckpoint.C` | memckpt_rollback testrestriction | syncft |
 | pers. channels x CkLoop | not cons., unchecked P15 | a handle used on a helper PE that did not create it sends an ordinary message and prints nothing | none | no |
 | own balancer x `+balancer` | not cons., unchecked P16 | both run, at alternate steps | none | no |
-| reconverse no-op rescale x `+ipc`, `+randomized_msgq`, LCW, shmem pool | refused P14 | reconverse `refusal()`, checked at the rescale request (`CmiSetRescalePending`) | reconverse ctest rescale_noop-refuse-* | yes |
+| reconverse no-op rescale x several PEs per process, `+ipc`, `+randomized_msgq`, `+partitions`, LCW, shmem pool | refused P14 | reconverse `CmiRescaleRefusal()`, at startup (exit status 1), and again at a request or an order | reconverse ctest rescale_noop-refuse-*; `rescale`: two PEs in one process, `+randomized_msgq` | yes, shrinkexpand |
+| rescale order during startup, or in a scheduler nested in an entry method | rule-checked P13 | aborts in `CkRescaleOrderPoint` and the rescale point handler (`ckrescale.C`). In a run that makes requests, a scheduler run inside an entry method that the step does not hold meets the point at the step's end (manual) | `rescale`: rescale `-orderinmain` (1, 2 processes), `-pollnested` | shrinkexpand |
+| rescale x array, group and nodegroup reductions and group barriers in progress | supported P18 | vote entries 0 and 1 postpone the point (`ckrescale.C`); a manager message dropped at a destroyed array counts as handled | `rescale`: rescale `-withhold`, `-withholdgroup`, `-withholdnode`, `-withholdbarrier`, `-delaymsg`, `-destroyarray` | shrinkexpand |
+| rescale x section reductions in progress | supported M38 | vote entry 2 postpones the point | `rescale`: rescale `-section` | shrinkexpand |
+| rescale x an array destroyed during its section reduction | rule-warned P19 | every later point is postponed by entry 2; manual | none | no |
+| rescale x a reduction round that waits for a contribution made after the rescale | rule-warned P20 | every point is postponed, and reconverse's warning names the entry; a request is refused at the K-th postponement; manual | `rescale`: lbrescale `-withhold -holdsteps 3 +rescale_max_postponements 3 -expectrefused` | shrinkexpand |
+| rescale request x a balancer that is not a `CentralLB`, or none | refused M55 | `LBManager::rescaleRefusal`, at the request | `rescale`: lbrescale `-refuse +balancer TreeLB`, `-refuse` with no `+balancer` | shrinkexpand |
+| rescale request x elements that join with `AtSync(0)` or `AtSyncStart(0)` | rule-warned M57 | the step's pre-check (`CentralLB.C`) postpones the request and names the cause; refused at the K-th postponement; manual | `rescale`: lbrescale `-asyncjoin +rescale_max_postponements 4` (2, 3 processes) | shrinkexpand |
+| rescale request x the program's own `CkRescaleOrderPoint` | rule-warned P21 | a request's step that meets a program's point in progress is postponed (counted toward K); a program's order during a request's point gets `CK_RESCALE_POSTPONED` after that point ends, not inside the call (`ckrescale.C`, `finishOrder`; `g_forRequest` tells the request's point from the program's: `-orderretry` fails if the request's is taken for the program's, and the reverse has no deterministic test, accepted by Kale 12-14 to limit CI); manual | `rescale`: lbrescale `-orderretry` (1, 2 processes; the order during the request's point). A step that meets a program's point: none, no deterministic order | shrinkexpand |
+| rescale request x exit started | refused P22 | `rescaleRefusal`, at the request and at the step | none: no deterministic order of the exit and the request | no |
+| rescale request before startup, or off PE 0 | rule-checked P23 | aborts in `CkRescaleRequest` (`LBManager.C`) | `rescale`: lbrescale `-requestinmain` (1, 2 processes), `-requestoffpe0` | shrinkexpand |
+| rescale request that names PE 0 as leaving | refused P25 | `rescaleRefusal`, at the request: PE 0 stays in every rescale | `rescale`: lbrescale `-refuse -keep0` | shrinkexpand |
+| rescale request that is not the no-op (another PE count, or a keep list that drops a PE) | refused P26 | `rescaleRefusal`, at the request: this version carries out the no-op rescale only | `rescale`: lbrescale `-refuse -target 2`, `-refuse -keeplast` (2 processes), `-supersederefused` | shrinkexpand |
+| rescale request pending x disk ckpt | not cons., unchecked P24 | the request is not saved; a restarted run has none and requests again (manual). Issue #4493 | none | no |
 
 Left out on purpose: balancing through an application's own object manager (NAMD; former row "LB by object manager", M46-M48). It is NAMD's own older abstraction, and charm needs no tests for it (Kale, 2026-12-11).
 
@@ -158,10 +185,9 @@ Left out on purpose: balancing through an application's own object manager (NAMD
 
 | Work | PR | Cells it would change |
 |---|---|---|
-| Post API rules ("PR B": a pending get is a migration hold) | not opened; issue #4382 | M5, M44, M17, M25 to supported; M45 to rule-checked; P7 to supported; new: post x mem ckpt refused (P10), post in `ckAboutToMigrate` rule-checked (P11), partly posted message at a migration rule-warned (P12) |
-| No-op rescale in Charm++ (`+rescalable`, step C2a-1) | charm#4458 | new rescale row and column: blocking AtSync with a CentralLB balancer (M3), disk ckpt (M34), a rescale order during startup or in a nested scheduler rule-checked (P13) |
-| Rescale refusals at startup, `CmiRescaleRefusal` | reconverse#382 | P14: from the request to startup |
-| Rescale that changes the PEs (turn 1) | none yet | refusals for MetaLB (M15), +LBAsync (M23), regions (M30), CkChannel (M32), mem ckpt (M35), timer LB (M37); proposed for live persistent handles (M33); demand creation is to work with rescale |
+| Rescale requests from a CCS client (step C2a-4) | none yet | P21 and P23 for a request the program did not make |
+| `migrateMe` deferred from the start of a request's step to its rescale point (step C2a-5) | none yet | M58 |
+| Rescale that changes the PEs (turn 1, C2b on) | none yet | every cell of the rescale row and column again, for a rescale that moves elements; P26 to supported; GPU pup (M36); demand creation is to work with rescale |
 | MetaLB insertion contract ("PR 2") | none yet | M50 to refused: demand creation, and an insert not made by an element |
 | Broadcast post to elements that migrate in | charm#4402 (paused) | M52; with Kale's restriction R1 (no migration while a post or get is pending), M45 and M52 to rule-checked |
 | Device regions | reconverse#378 merged; charm side not opened | P1 |

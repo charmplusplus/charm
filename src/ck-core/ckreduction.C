@@ -213,12 +213,13 @@ void CkReductionTestReleaseDelayed()
   CkpvAccess(testDelayTo).RecvMsg(CkpvAccess(testDelayMsg));
 }
 
-long CkReductionOpenRounds()
+long CkReductionOpenRounds(const IrrGroup *except)
 {
   long open = 0;
   const GroupIDTable &groups = *CkpvAccess(_groupIDTable);
   for (const CkGroupID &gid : groups) {
     IrrGroup *obj = CkpvAccess(_groupTable)->find(gid).getObj();
+    if (obj == except) continue;
     CkReductionMgr *mgr = obj != nullptr && obj->isReductionMgr() ? dynamic_cast<CkReductionMgr *>(obj) : nullptr;
     if (mgr != nullptr && mgr->roundOpen()) open++;
   }
