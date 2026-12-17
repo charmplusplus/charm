@@ -2614,6 +2614,7 @@ void packOwner(CkPersistentObj* po) {
       if (r->packed == nullptr) CkAbort("Migration of %s: no memory for a region's %zu bytes\n",
                                         describe(po->self, b, sizeof(b)), r->bytes);
       if (r->kind == CkMem::Device && r->bytes > 0) {  // from the device, waited for (Device contents)
+        CmiRegionLandedUncounted(r->conv);  // flushes landed uncounted network writes for the copy
         deviceCopyWait(r->packed, r->base, r->bytes, r->device, po, r);
         pe().counts.deviceCopiesOut++;
       } else {
