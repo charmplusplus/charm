@@ -350,7 +350,7 @@ void PUP::fromMem::pup_buffer_device(void *&p, size_t n, size_t itemSize)
 // only a buffer with cnt > 0, so a zero-copy get of it would be between
 // unregistered buffers.
 void PUP::sizer::pup_buffer(void *&p,size_t n, size_t itemSize, dataType t) {
-	if (isCheckpoint() || n * itemSize == 0) {
+	if (copiesBuffer(n, itemSize)) {
 		bytes(p, n, itemSize, t);
 		return;
 	}
@@ -369,7 +369,7 @@ void PUP::toMem::pup_buffer(void *&p,size_t n,size_t itemSize,dataType t) {
 }
 
 void PUP::fromMem::pup_buffer_generic(void *&p,size_t n, size_t itemSize, dataType t, std::function<void *(size_t)> allocate, bool isMalloc) {
-	if (isCheckpoint() || n * itemSize == 0) {
+	if (copiesBuffer(n, itemSize)) {
 		p = isMalloc ? malloc(n * itemSize) : allocate(n);
 		bytes(p, n, itemSize, t);
 		return;
@@ -396,11 +396,9 @@ void PUP::fromMem::pup_buffer_generic(void *&p,size_t n, size_t itemSize, dataTy
 			zcPupGet(src, dest);
 		} else {
 			p = (void *)src.ptr;
-#if CMK_REG_REQUIRED
 			// The source registered the buffer for a get that this process
 			// does not need: release it here, as zcPupDone does after a get.
-			if (src.isRegistered) deregisterBuffer(src);
-#endif
+			deregisterBuffer(src);
 			// Free the allocated zcPupSourceInfo
 			zcPupSourceInfo *srcInfo = (zcPupSourceInfo *)(src.ref);
 			delete srcInfo;
@@ -414,7 +412,7 @@ void PUP::fromMem::pup_buffer(void *&p,size_t n,size_t itemSize,dataType t) {
 }
 
 void PUP::toMem::pup_buffer(void *&p,size_t n, size_t itemSize, dataType t, std::function<void *(size_t)> allocate, std::function<void (void *)> deallocate) {
-	if (isCheckpoint() || n * itemSize == 0) {
+	if (copiesBuffer(n, itemSize)) {
 		bytes(p, n, itemSize, t);
 		if (isDeleting()) deallocate(p);
 		return;
