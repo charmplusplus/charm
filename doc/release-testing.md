@@ -26,6 +26,12 @@ batch allocation of at least 2 nodes; its header gives the usage and the site
 profiles. Run the multi-process pass with several processes per node as well
 as one (`NODES=2 PROCS=4`), since that is how applications are launched.
 
+Also run `tests/charm++/megatest` once with 4 processes on 2 nodes placed so
+that ranks alternate between the nodes (`srun -N 2 -n 4 --distribution=cyclic`,
+or a host list A, B, A, B for an ssh launcher). The PEs of a node are then not
+numbered consecutively, a layout CI cannot produce on one machine and the
+default block placement never shows.
+
 ## 3. Checking site run
 
 A production build runs through many memory errors without a symptom, and so
