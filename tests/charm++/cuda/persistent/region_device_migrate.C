@@ -39,7 +39,9 @@
  *     the runtime: A, and Big for element 0).
  * Then the elements destroy their regions and counters and the run ends at
  * quiescence. Arguments: procs=N, nodes=N (checked), -r N, -big MiB,
- * -ckmalloc. Device work the program queued on a region is complete at
+ * -ckmalloc. Under -ckmalloc with +gpupool the elements own U only (no A,
+ * no Big): under +gpupool CkRegion::alloc of device memory aborts (refusal
+ * P41). Device work the program queued on a region is complete at
  * AtSync (the rule for device regions). It prints "region_device_migrate:
  * skipped: <reason>" and exits 0 when a PE sees no device.
  */
@@ -123,6 +125,15 @@ static void devCheck(const void* p, size_t from, size_t to, int region, int r, i
             first, got, rdPat(region, r, piece, (size_t)first));
 }
 static bool stepAfter(int r) { return r % 2 == 0 && r < rounds; }
+// The elements own the CkRegion::alloc regions A and Big, except under
+// -ckmalloc with +gpupool, where CkRegion::alloc of device memory aborts (P41)
+static bool withAlloc() {
+#if CMK_GPU
+  return !(ckMalloc && CkDevicePoolOn());
+#else
+  return true;
+#endif
+}
 
 class Main : public CBase_Main {
   int procs = 0, nodes = 0, infos = 0, round = 0;
@@ -297,18 +308,20 @@ public:
     allocSources();
     ubuf = (char*)uAlloc(2 * SU, dev);
     regU = CkRegion(ubuf, 2 * SU, CkMem::Device, dev);
-    regA = CkRegion::alloc(2 * SA, CkMem::Device, dev);
     cU = CkCounter(2, cb(CkIndex_E::actU(NULL)));
-    cA = CkCounter(2, cb(CkIndex_E::actA(NULL)));
-    pl = CkCounter(4, cb(CkIndex_E::putsFree(NULL)), CkCounter::AutoRearm);
-    for (int k = 0; k < 2; k++) {
-      regU.addPiece(k * SU, SU);
-      regA.addPiece(k * SA, SA);
+    pl = CkCounter(withAlloc() ? 4 : 2, cb(CkIndex_E::putsFree(NULL)), CkCounter::AutoRearm);
+    for (int k = 0; k < 2; k++) regU.addPiece(k * SU, SU);
+    CkTarget a[2];
+    if (withAlloc()) {
+      regA = CkRegion::alloc(2 * SA, CkMem::Device, dev);
+      cA = CkCounter(2, cb(CkIndex_E::actA(NULL)));
+      for (int k = 0; k < 2; k++) regA.addPiece(k * SA, SA);
+      a[0] = regA.target(0, cA, thisProxy[left()]);
+      a[1] = regA.target(1, cA, thisProxy[right()]);
     }
-    thisProxy[left()].takeTargets(0, regU.target(0, cU, thisProxy[left()]), regA.target(0, cA, thisProxy[left()]));
-    thisProxy[right()].takeTargets(1, regU.target(1, cU, thisProxy[right()]),
-                                   regA.target(1, cA, thisProxy[right()]));
-    if (thisIndex == 0) {  // Big: round 0's bytes, written by the owner
+    thisProxy[left()].takeTargets(0, regU.target(0, cU, thisProxy[left()]), a[0]);
+    thisProxy[right()].takeTargets(1, regU.target(1, cU, thisProxy[right()]), a[1]);
+    if (thisIndex == 0 && withAlloc()) {  // Big: round 0's bytes, written by the owner
       regBig = CkRegion::alloc(bigBytes, CkMem::Device, dev);
       void* s = rdStream();
       rdFill(regBig.data(), bigBytes, RBIG, 0, 0, 0, s);
@@ -341,9 +354,9 @@ public:
     }
     for (int side = 0; side < 2; side++) {
       CkPut(tU[side], srcOf(side), SU, CkPutOpts().stream(s).local(&pl));
-      CkPut(tA[side], srcOf(2 + side), SA, CkPutOpts().stream(s).local(&pl));
+      if (withAlloc()) CkPut(tA[side], srcOf(2 + side), SA, CkPutOpts().stream(s).local(&pl));
     }
-    if (thisIndex == 0 && bigIssued < r) putBig(r);
+    if (thisIndex == 0 && withAlloc() && bigIssued < r) putBig(r);
   }
   void putBig(int r) {
     void* s = rdStream();
@@ -375,18 +388,19 @@ public:
     const int writer[2] = {left() * 2 + 0, right() * 2 + 1};
     for (int k = 0; k < 2; k++) {
       devCheck((char*)regU.data() + k * SU, 0, SU, RU, r, writer[k], dev, thisIndex, where);
-      devCheck((char*)regA.data() + k * SA, 0, SA, RA, r, writer[k], dev, thisIndex, where);
+      if (withAlloc()) devCheck((char*)regA.data() + k * SA, 0, SA, RA, r, writer[k], dev, thisIndex, where);
     }
   }
   void ownerCheck() {
-    if (firedU <= checked || firedA <= checked) return;
-    if (firedU != checked + 1 || firedA != checked + 1)
+    const int fA = withAlloc() ? firedA : firedU;
+    if (firedU <= checked || fA <= checked) return;
+    if (firedU != checked + 1 || fA != checked + 1)
       CkAbort("region_device_migrate %s: element %d: rounds %d and %d fired, expected %d\n", caseName.c_str(),
-              thisIndex, firedU, firedA, checked + 1);
+              thisIndex, firedU, fA, checked + 1);
     checkUA(checked + 1, "the action");
     checked++;
     cU.rearm(2);
-    cA.rearm(2);
+    if (withAlloc()) cA.rearm(2);
     maybeDone();
   }
   void actBig(CkDataMsg* m) {
@@ -403,7 +417,7 @@ public:
   // the round is done here once checked and once this element's puts completed
   void maybeDone() {
     if (contributed || checked < round || putsDone < round) return;
-    if (thisIndex == 0 && (bigChecked < round || bigDone < round)) return;
+    if (thisIndex == 0 && withAlloc() && (bigChecked < round || bigDone < round)) return;
     contributed = true;
     if (stepAfter(round)) {
       atSync = true;
@@ -415,21 +429,21 @@ public:
   void ResumeFromSync() {
     if (!atSync) return;
     atSync = false;
-    if (thisIndex == 0) putBig(round + 1);  // at once: Big's contents are already on the device
+    if (thisIndex == 0 && withAlloc()) putBig(round + 1);  // at once: Big's contents are already on the device
     const int expectSteps = round / 2;
     if (steps != expectSteps)
       CkAbort("region_device_migrate %s: element %d migrated %d times by round %d, expected %d\n", caseName.c_str(),
               thisIndex, steps, round, expectSteps);
-    const int expectIns = steps * (thisIndex == 0 ? 2 : 1);
+    const int expectIns = withAlloc() ? steps * (thisIndex == 0 ? 2 : 1) : 0;
     if (ins != expectIns)
       CkAbort("region_device_migrate %s: element %d: the runtime copied %d device regions' contents to the "
               "device in %d migrations, expected %d\n",
               caseName.c_str(), thisIndex, ins, steps, expectIns);
-    const int pdA = ops()->pointerDevice(regA.data()), pdU = ops()->pointerDevice(ubuf);
+    const int pdA = withAlloc() ? ops()->pointerDevice(regA.data()) : dev, pdU = ops()->pointerDevice(ubuf);
     if (pdA != dev || pdU != dev)
       CkAbort("region_device_migrate %s: element %d on PE %d (device %d): A is on device %d, U on device %d\n",
               caseName.c_str(), thisIndex, CkMyPe(), dev, pdA, pdU);
-    if (thisIndex == 0 && ops()->pointerDevice(regBig.data()) != dev)
+    if (thisIndex == 0 && withAlloc() && ops()->pointerDevice(regBig.data()) != dev)
       CkAbort("region_device_migrate %s: Big is on device %d, not %d\n", caseName.c_str(),
               ops()->pointerDevice(regBig.data()), dev);
     checkUA(round, "ResumeFromSync, after the migration");
@@ -438,15 +452,16 @@ public:
 
   void teardown() {
     regU.destroy(cb(CkIndex_E::destroyed()));
-    regA.destroy(cb(CkIndex_E::destroyed()));
     cU.destroy(cb(CkIndex_E::destroyed()));
+    if (!withAlloc()) return;
+    regA.destroy(cb(CkIndex_E::destroyed()));
     cA.destroy(cb(CkIndex_E::destroyed()));
     if (thisIndex != 0) return;
     regBig.destroy(cb(CkIndex_E::destroyed()));
     cBig.destroy(cb(CkIndex_E::destroyed()));
   }
   void destroyed() {
-    if (++destroys < (thisIndex == 0 ? 6 : 4)) return;
+    if (++destroys < (!withAlloc() ? 2 : thisIndex == 0 ? 6 : 4)) return;
     uFree(ubuf);  // once U's destroy has completed
     ubuf = nullptr;
     contribute(CkCallback(CkReductionTarget(Main, tornDown), mainProxy));

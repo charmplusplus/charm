@@ -22,7 +22,9 @@
 # Targets:
 #   test           one host: 1 PE; 2 PEs on 2 GPUs in one process; 2
 #                  processes through IPC, through the network
-#                  (+region_device_ipc off) and staged (+nordma); migration.
+#                  (+region_device_ipc off) and staged (+nordma); migration;
+#                  the refusal P41 (CkRegion::alloc of device memory under
+#                  +gpupool).
 #                  Two processes go through testrun's TESTRUN_PROCS=2 (lcrun,
 #                  or TESTRUN_LAUNCHER under a batch system, which must show
 #                  both GPUs to every process for the IPC case).
@@ -92,7 +94,7 @@ rdshim_mock.o: rdshim_mock.C rdshim.h
 	$(CHARMC) -c $<
 
 clean:
-	rm -f *.decl.h *.def.h conv-host *.o $(PROGS) charmrun path-*.out
+	rm -f *.decl.h *.def.h conv-host *.o $(PROGS) charmrun path-*.out abort-*.out
 
 STEP = +balancer RotateLB
 
@@ -114,6 +116,24 @@ define device_path
 	fi
 endef
 
+# $(1) a name, $(2) a run of region_device that must exit nonzero and print
+# $(3). A run that prints "region_device: skipped:" passes.
+define expect_abort
+	@TESTRUN_PROCS=1 $(call run, ./region_device $(2) ) > abort-$(1).out 2>&1; rc=$$?; \
+	if grep "region_device: skipped:" abort-$(1).out > /dev/null; then \
+	  cat abort-$(1).out; echo "region_device $(1) skipped"; \
+	elif [ $$rc -eq 0 ]; then \
+	  cat abort-$(1).out; echo "region_device $(1): expected a nonzero exit"; exit 1; \
+	elif ! grep "$(3)" abort-$(1).out > /dev/null; then \
+	  cat abort-$(1).out; echo "region_device $(1): abort message missing"; exit 1; \
+	else \
+	  echo "region_device $(1) passed (exit $$rc)"; \
+	fi
+endef
+
+# P41: region_device's B is a CkRegion::alloc region of device memory
+P41_MSG = device memory from CkRegion::alloc under +gpupool.*\[combo P41\]; give the region memory from CkDeviceMalloc
+
 IPC_LINE = copies through a CUDA or HIP IPC mapping
 NET_LINE = travels as a put with signal into device memory
 STAGED_LINE = is staged through host memory
@@ -124,6 +144,7 @@ test: all
 	$(call run, ./region_device +p2 -twogpus -xdev )
 	$(call run, ./region_device +p2 -ckmalloc )
 	$(call run, ./region_device +p2 -ckmalloc +gpupool )
+	$(call expect_abort,alloc-pool,+p1 +gpupool,$(P41_MSG))
 	$(call device_path,ipc,+p4 procs=2 nodes=1 expect=ipc +ipc,$(IPC_LINE))
 	$(call device_path,ipc-pool,+p4 procs=2 nodes=1 expect=ipc -ckmalloc +ipc +gpupool,$(IPC_LINE))
 	$(call device_path,network,+p4 procs=2 nodes=1 expect=network +ipc +region_device_ipc off,$(NET_LINE))

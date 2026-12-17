@@ -2024,6 +2024,17 @@ CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, int device, bool al
   }
 #endif
   CkPersistentObj* po = runningRecord(call);
+#if CMK_GPU
+  // P41 (Q140): HAPI's pool does not count this memory when it admits an
+  // arriving element (needsReservation), so a new PE could lack it
+  if (alloc && kind == CkMem::Device && hapiDevPoolOn()) {
+    char b[96];
+    CkAbort("%s: device memory from CkRegion::alloc under +gpupool (owner %s) [combo P41]; give the region memory "
+            "from CkDeviceMalloc instead (CkRegion(buf, bytes, CkMem::Device, device), pup_buffer_device and reopen "
+            "in pup), or run without +gpupool\n",
+            call, describe(po->self, b, sizeof(b)));
+  }
+#endif
   auto* r = new CkRegionImpl();
   r->obj = po;
   r->owner = po->self;

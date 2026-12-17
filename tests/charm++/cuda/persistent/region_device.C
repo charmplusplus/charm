@@ -10,7 +10,9 @@
  *      (a block of HAPI's device pool under +gpupool);
  *   B, from CkRegion::alloc(bytes, CkMem::Device, dev); under -xdev on
  *      another device than its PE's, so that the action's flush and kernel
- *      run on a device that is not current there.
+ *      run on a device that is not current there. Under -ckmalloc with
+ *      +gpupool, B's memory comes from CkDeviceMalloc as A's does: under
+ *      +gpupool CkRegion::alloc of device memory aborts (refusal P41).
  * Each has a counter of nElems whose action takes the round. Every element,
  * element 0 included, is an origin of both, so origins are on the owner's
  * PE, on other PEs of its process (on another GPU where the process sees
@@ -44,8 +46,10 @@
  *        +region_verbose line for the path;
  *   -twogpus  PEs 0 and 1 must be in one process on two devices;
  *   -xdev     B on another device than the owner PE's;
- *   -ckmalloc A's memory from CkDeviceMalloc;
+ *   -ckmalloc A's memory from CkDeviceMalloc (and B's, under +gpupool);
  *   -r N      rounds (default 4).
+ * Under +gpupool without -ckmalloc, B's CkRegion::alloc aborts with the
+ * refusal P41's message (the Makefile's expect_abort line).
  * It prints "region_device: skipped: <reason>" and exits 0 when a PE sees no
  * device, when the devices a case needs are not visible or not peers, or,
  * for expect=ipc, when an origin process on the owner's host does not see
@@ -289,6 +293,7 @@ class E : public CBase_E {
   CkRegion regA, regB;
   CkCounter cA, cB;
   void* abuf = nullptr;
+  void* bbuf = nullptr;  // B's memory under -ckmalloc +gpupool, else B is from CkRegion::alloc
   int devA = 0, devB = 0, firedA = 0, firedB = 0, ownerRound = 0, destroys = 0;
 
   CkCallback cb(int ep) const { return CkCallback(ep, thisProxy[thisIndex]); }
@@ -324,9 +329,16 @@ public:
     abuf = devAlloc(n, devA);
 #endif
     regA = CkRegion(abuf, n, CkMem::Device, devA);
-    regB = CkRegion::alloc((size_t)nElems * SB, CkMem::Device, devB);
+#if CMK_GPU
+    if (ckMalloc && CkDevicePoolOn()) {
+      if (devB != devA) CkAbort("region_device %s: -xdev with -ckmalloc +gpupool\n", caseName.c_str());
+      bbuf = CkDeviceMalloc((size_t)nElems * SB);
+      regB = CkRegion(bbuf, (size_t)nElems * SB, CkMem::Device, devB);
+    } else
+#endif
+      regB = CkRegion::alloc((size_t)nElems * SB, CkMem::Device, devB);
     if (ops()->pointerDevice(regB.data()) != devB)
-      CkAbort("region_device %s: CkRegion::alloc on device %d returned memory of device %d\n", caseName.c_str(), devB,
+      CkAbort("region_device %s: region B on device %d is memory of device %d\n", caseName.c_str(), devB,
               ops()->pointerDevice(regB.data()));
     cA = CkCounter(nElems, cb(CkIndex_E::actA(NULL)));
     cB = CkCounter(nElems, cb(CkIndex_E::actB(NULL)));
@@ -371,6 +383,8 @@ public:
 #if CMK_GPU
     if (ckMalloc) CkDeviceFree(abuf);
     else rdFree(abuf);
+    if (bbuf != nullptr) CkDeviceFree(bbuf);
+    bbuf = nullptr;
 #else
     rdFree(abuf);
 #endif
