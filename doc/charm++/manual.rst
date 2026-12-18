@@ -12311,6 +12311,13 @@ wait for readiness, and on the round check of ``CkCounter::CheckRounds``.
        targets the owner object has made, so an object that destroys R
        regions makes R scans
 
+**Alignment.** For large transfers, in host or device memory, give each piece
+a 64-byte-aligned base, and use ``CkPut`` and ``CkGet`` offsets and ``CkGet``
+destinations that are multiples of 64 bytes: on some networks a write into a
+misaligned destination is several times slower. ``CkRegion::alloc`` returns an
+aligned base; memory the program gives to ``CkRegion(buf, bytes)`` should come
+from ``aligned_alloc``, ``posix_memalign``, ``cudaMalloc`` or ``hipMalloc``.
+
 **Statistics.** With ``CHARM_PERSISTENT_STATS`` set in the environment of
 every process, each PE that recorded something prints one line at exit,
 ``[PERSISTENT-STATS <pe>]``, giving the count, minimum, mean and maximum of:
