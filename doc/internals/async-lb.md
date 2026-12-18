@@ -148,7 +148,10 @@ destination, so the move is counted as an arrival of the kind it carries
 HybridBaseLB overrides `MoveDropped` with an abort (M63). A
 move made somewhere else (a `migrateMe` between the decision and the
 move) is reported the same way and sent as an arrival the balancer does not
-count. The ledger retires a recorded move itself. Under `+gpupool` a move
+count. A request to stay (`migrateMe(CkMyPe())`) that replaces the move, or
+a request that replaced it, drops it the same way and the element stays
+(`CkLocRec::requestStay`; ckchannel.md, "The receiving element"). The ledger
+retires a recorded move itself. Under `+gpupool` a move
 buffered for the element's safe point is not in the admission check's floor of
 owed packs; at the safe point `emigrate` sizes the element and takes its staging
 block before anything else, and if the pool has no room the move is dropped the

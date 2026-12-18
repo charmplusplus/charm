@@ -775,7 +775,8 @@ void HybridBaseLB::TotalObjMigrated(int count, int atlevel)
 void HybridBaseLB::MoveDropped(int toPe, int waitBarrier)
 {
   CkAbort("[%d] %s: a move this balancer ordered (to PE %d) will not be made: "
-          "the element was destroyed, moved elsewhere with migrateMe, or (under "
+          "the element was destroyed, moved elsewhere with migrateMe, asked to stay "
+          "with migrateMe(CkMyPe()) while the move waited, or (under "
           "+gpupool) had no device memory to move, before it. HybridBaseLB and the "
           "balancers derived from it do not support that during a load balancing "
           "step [combo M63]; use a balancer derived from CentralLB, DistBaseLB or "
