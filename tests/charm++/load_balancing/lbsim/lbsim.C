@@ -28,6 +28,13 @@ double now()
   return ts.tv_sec + 1e-9 * ts.tv_nsec;
 }
 
+double cpuNow()
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+  return ts.tv_sec + 1e-9 * ts.tv_nsec;
+}
+
 struct Options
 {
   // synthetic input
@@ -852,19 +859,20 @@ int main(int argc, char** argv)
       fprintf(csv, "step,loads,strategy,max_avg_before,max_avg,bound,moved,moved_bytes,max_node_bytes,"
                    "hop_mean,hop_max,cut_edges,cut_weight,cut_bytes,spread,pieces,max_pieces,"
                    "plan_passes,plan_hops_mean,plan_hops_max,gran_err,t_step,t_load,t_mig,next_max_avg,"
-                   "t_load_next,max_node_cut,t_load_comm,t_load_comm_next,decide_s,sv_mean,sv_max,start\n");
+                   "t_load_next,max_node_cut,t_load_comm,t_load_comm_next,decide_s,sv_mean,sv_max,start,decide_cpu_s\n");
   }
   auto csvRow = [&](int s, int li, const char* name, const Measures& before, const Row& r, const StratInfo& si,
-                    double nextMaxAvg, double tNext, double tCommNext, double td, const std::string& startKind) {
+                    double nextMaxAvg, double tNext, double tCommNext, double td, const std::string& startKind,
+                    double tdCpu) {
     if (!csv) return;
     fprintf(csv,
             "%d,\"%s\",%s,%.6f,%.6f,%.6f,%d,%.0f,%.0f,%.4f,%d,%ld,%.0f,%.0f,%.6f,%d,%d,%d,%.4f,%d,%.5f,%.6g,%.6g,"
-            "%.6g,%.6f,%.6g,%.0f,%.6g,%.6g,%.6f,%.5f,%.5f,%s\n",
+            "%.6g,%.6f,%.6g,%.0f,%.6g,%.6g,%.6f,%.5f,%.5f,%s,%.6f\n",
             s, m.loadSource[li].c_str(), name, before.maxAvg, r.ms.maxAvg, before.boundAvg, r.mv.count,
             r.mv.bytes, r.mv.maxNodeBytes, r.mv.hopMean, r.mv.hopMax, r.ms.cutEdges, r.ms.cutWeight,
             r.ms.cutBytes, r.ms.spread, r.ms.pieces, r.ms.maxPieces, si.passes, si.planHopsMean, si.planHopsMax,
             si.granErr, r.tStep, r.ms.maxLoad * m.unit, r.migTime, nextMaxAvg, tNext, r.ms.maxNodeCut,
-            r.tLoadComm, tCommNext, td, r.ms.svMean, r.ms.svMax, startKind.c_str());
+            r.tLoadComm, tCommNext, td, r.ms.svMean, r.ms.svMax, startKind.c_str(), tdCpu);
   };
   printf("lbsim> cost model: T = max node load x %.3g s/unit + max over nodes of migrated bytes"
          " (in + out) / %.3g B/s\n", m.unit, o.bw);
@@ -900,12 +908,13 @@ int main(int argc, char** argv)
       std::vector<int> newMap;
       std::string note;
       strat->info = StratInfo();
-      double td = now();
+      double td = now(), tdCpu = cpuNow();
       strat->decide(in, map, newMap, note);
       td = now() - td;
+      tdCpu = cpuNow() - tdCpu;
       Row r = evaluate(m, load, map, newMap, nodes, o.bw, o.commIters, commBw);
       printRow(strat->name(), m, r, true);
-      printf("  %-20s %s [%.3f s]\n", "", note.c_str(), td);
+      printf("  %-20s %s [%.3f s, cpu %.3f s]\n", "", note.c_str(), td, tdCpu);
       double nextMaxAvg = -1, tNext = -1, tCommNext = -1;
       if (li + 1 < K && s < steps)
       {
@@ -924,20 +933,21 @@ int main(int argc, char** argv)
       tot.finalMaxAvg = r.ms.maxAvg;
       tot.finalCut = r.ms.cutBytes;
       tot.finalPieces = r.ms.pieces;
-      csvRow(s, li, strat->name(), before, r, strat->info, nextMaxAvg, tNext, tCommNext, td, startKind);
+      csvRow(s, li, strat->name(), before, r, strat->info, nextMaxAvg, tNext, tCommNext, td, startKind, tdCpu);
 
       if (o.compareRemap && kind != "remap")
       {
         std::vector<int> rmap;
         std::string rnote;
-        double tr = now();
+        double tr = now(), trCpu = cpuNow();
         remap->decide(in, map, rmap, rnote);
         tr = now() - tr;
+        trCpu = cpuNow() - trCpu;
         Row rr = evaluate(m, load, map, rmap, nodes, o.bw, o.commIters, commBw);
         printRow("remap (same state)", m, rr, true);
         printf("  %-20s T(%s) - T(remap) = %+.4g s [%.3f s]\n", "", strat->name(), r.tStep - rr.tStep, tr);
         csvRow(s, li, (std::string(strat->name()) + "/remap-compare").c_str(), before, rr, StratInfo(), -1, -1, -1, tr,
-               startKind);
+               startKind, trCpu);
       }
       map = newMap;
     }

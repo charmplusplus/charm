@@ -141,8 +141,8 @@ bytes of the node's comm records to other nodes over `--comm-bw` (default
 
 `--csv FILE` writes one row per step and strategy, plus one per step for the
 same-state remap (`<strategy>/remap-compare`); `t_load_next` is the load term
-under the next step's loads, `decide_s` the wall time of the strategy call,
-`start` the strategy's initial map.
+under the next step's loads, `decide_s` and `decide_cpu_s` the wall and
+process CPU time of the strategy call, `start` the strategy's initial map.
 
 ## Adding a strategy
 
