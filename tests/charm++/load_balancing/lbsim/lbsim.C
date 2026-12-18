@@ -65,6 +65,8 @@ struct Options
   double unit = -1;                // seconds per load unit (grid default 1e-3, dumps 1)
   double commIters = 0;            // comm records' bytes counted this many times per LB period
   double commBw = 0;               // bandwidth for that communication (default --bw)
+  std::vector<double> ratios;      // computation-to-communication ratios for the ratio_t columns
+  std::vector<double> overlapCaps{0.9};  // caps of the overlap fraction; the first is the strategies'
   std::string csv;
   double checkFinalBelow = 0;      // exit 2 if the strategy's final max/avg is above
   int expectObjects = -1;          // exit 2 if the input does not have this many objects
@@ -86,7 +88,14 @@ void usage()
       "    --pattern TERM        load pattern term, repeatable; the terms multiply:\n"
       "        uniform | half:AXIS:F | grad:AXIS:F | sphere:CX,CY,CZ:R:F\n"
       "        | move:CX,CY,CZ:R:F:VX,VY,VZ | noise:A:SEED | noisestep:A:SEED\n"
-      "        (AXIS x|y|z; centres and velocities as fractions of each extent, R of the smallest)\n"
+      "        | blobs:N:A:SIGMA:SPEED:SEED   N Gaussian blobs, 1 + A sum exp(-d^2 / 2 SIGMA^2), moving\n"
+      "          SPEED per step in random directions, reflected at the domain faces\n"
+      "        | walk:S:SEED   per-object random walk: the load times exp(S u) each step, u in [-1, 1)\n"
+      "        | amr:EVERY:FIRST:R:FMIN:FMAX:KEEP:SEED   from load step FIRST, every EVERY steps a sphere\n"
+      "          of radius R objects at a random centre is multiplied by F in [FMIN, FMAX]; with KEEP > 0\n"
+      "          the oldest region returns to 1 when more than KEEP are refined\n"
+      "        (AXIS x|y|z; centres and velocities as fractions of each extent, R and SIGMA of the\n"
+      "        smallest; amr R in objects)\n"
       "  --dump F [F ...]        +LBDump files (formats 3, 4, pos, pos-nnodes); several = a series\n"
       "    --centroid userdata:OFF:DIM:float|double | none   object centroids from LB user data\n"
       " placement and steps:\n"
@@ -104,6 +113,9 @@ void usage()
       "             hash keys: cpn=X,level=L,refine=T,rlevels=R,homes=scan|uniform,adj=26|6,\n"
       "             keep=thresh|top,thresh=X,top=K,reg=adj|xchg] | remap | none\n"
       "        sfc[:curve=hilbert|morton,relabel=1,samples=S,label=L] | sfcinc[:curve=hilbert|morton,tol=X,label=L]\n"
+      "        hybrid[:every=K | rule=cut,ratio=R,mig0=F, ovcap=C, and every plan key]: the planner every\n"
+      "             step, with METIS + relabel before it every K steps, or when the valued cut growth since\n"
+      "             the last re-partition reaches the migration estimate (lbsim_hybrid.C)\n"
       "        every strategy also takes start=metis|input|sfc|sfc-morton\n"
       "  --no-compare-remap      skip the scratch-remap comparison\n"
       " diffusion (lb-strategies decision code):\n"
@@ -116,6 +128,11 @@ void usage()
       "  --comm-iters N          also report max over nodes of (load x unit + N x bytes the node sends\n"
       "                          to other nodes / --comm-bw), N comm-record volumes per LB period (0: off)\n"
       "  --comm-bw B             bandwidth for that term (default --bw)\n"
+      "  --ratios R,R,...        also report each period's time at these computation-to-communication\n"
+      "                          ratios (mean compute / mean communication of the start map on step 1's\n"
+      "                          loads): additive max(c + m), and overlap max(max(c,m) + (1-ov) min(c,m)),\n"
+      "                          ov = min(cap, 1 - 1/objects of the node); CSV columns ratio_t, ratio_t_next\n"
+      "  --overlap-caps C,C,...  caps of ov (0.9); the first is the one hybrid rule=cut uses\n"
       "  --csv FILE              one row per step and strategy\n"
       "  --check-final-below X, --expect-objects N   exit 2 when not met\n");
 }
@@ -166,6 +183,24 @@ bool parse(int argc, char** argv, Options& o)
     else if (a == "--unit") { need(1); o.unit = atof(argv[++i]); }
     else if (a == "--comm-iters") { need(1); o.commIters = atof(argv[++i]); }
     else if (a == "--comm-bw") { need(1); o.commBw = atof(argv[++i]); }
+    else if (a == "--ratios" || a == "--overlap-caps")
+    {
+      need(1);
+      std::vector<double>& v = a == "--ratios" ? o.ratios : o.overlapCaps;
+      v.clear();
+      for (const char* p = argv[++i]; *p;)
+      {
+        char* e;
+        const double x = strtod(p, &e);
+        if (e == p || x <= 0)
+        {
+          fprintf(stderr, "lbsim: %s takes positive numbers, comma-separated\n", a.c_str());
+          exit(1);
+        }
+        v.push_back(x);
+        p = *e == ',' ? e + 1 : e;
+      }
+    }
     else if (a == "--csv") { need(1); o.csv = argv[++i]; }
     else if (a == "--check-final-below") { need(1); o.checkFinalBelow = atof(argv[++i]); }
     else if (a == "--expect-objects") { need(1); o.expectObjects = atoi(argv[++i]); }
@@ -264,7 +299,27 @@ struct PatternTerm
   double f = 1, r = 0, amp = 0;
   double c[3] = {0, 0, 0}, v[3] = {0, 0, 0};
   uint64_t seed = 0;
+  // blobs: count, width, speed; centres and unit directions (fractions of the extents)
+  int nblobs = 0;
+  double sigma = 0, speed = 0;
+  std::vector<double> bc, bv;
+  // amr: schedule and the refined regions (object coordinates); active for load steps t <= s < until
+  int every = 0, first = 0, keep = 0;
+  double fmin = 1, fmax = 1;
+  struct Region
+  {
+    int t, until;
+    double c[3], f;
+  };
+  std::vector<Region> regions;
 };
+
+// x folded onto [0, 1] by reflection at 0 and 1.
+double reflect01(double x)
+{
+  x = std::fmod(std::fabs(x), 2.0);
+  return x > 1.0 ? 2.0 - x : x;
+}
 
 bool parseTriple(const std::string& t, double* out)
 {
@@ -308,6 +363,52 @@ PatternTerm parsePattern(const std::string& spec)
     ok = f.size() == 3;
     if (ok) { p.amp = atof(f[1].c_str()); p.seed = strtoull(f[2].c_str(), NULL, 10); }
     ok = ok && p.amp >= 0 && p.amp < 1;
+  }
+  else if (p.kind == "blobs")
+  {
+    ok = f.size() == 6;
+    if (ok)
+    {
+      p.nblobs = atoi(f[1].c_str());
+      p.amp = atof(f[2].c_str());
+      p.sigma = atof(f[3].c_str());
+      p.speed = atof(f[4].c_str());
+      p.seed = strtoull(f[5].c_str(), NULL, 10);
+      ok = p.nblobs > 0 && p.sigma > 0 && p.amp >= 0 && p.speed >= 0;
+      for (int b = 0; ok && b < p.nblobs; b++)
+      {
+        // Centres in [0.15, 0.85]; directions uniform on the sphere.
+        double dir[3], len = 0;
+        for (int a = 0; a < 3; a++) p.bc.push_back(0.5 + 0.35 * noiseDraw(p.seed, b, a));
+        const double z = noiseDraw(p.seed, b, 3), phi = M_PI * noiseDraw(p.seed, b, 4);
+        dir[0] = std::sqrt(1 - z * z) * std::cos(phi);
+        dir[1] = std::sqrt(1 - z * z) * std::sin(phi);
+        dir[2] = z;
+        for (int a = 0; a < 3; a++) len += dir[a] * dir[a];
+        for (int a = 0; a < 3; a++) p.bv.push_back(dir[a] / std::sqrt(len));
+      }
+    }
+  }
+  else if (p.kind == "walk")
+  {
+    ok = f.size() == 3;
+    if (ok) { p.amp = atof(f[1].c_str()); p.seed = strtoull(f[2].c_str(), NULL, 10); }
+    ok = ok && p.amp >= 0;
+  }
+  else if (p.kind == "amr")
+  {
+    ok = f.size() == 8;
+    if (ok)
+    {
+      p.every = atoi(f[1].c_str());
+      p.first = atoi(f[2].c_str());
+      p.r = atof(f[3].c_str());
+      p.fmin = atof(f[4].c_str());
+      p.fmax = atof(f[5].c_str());
+      p.keep = atoi(f[6].c_str());
+      p.seed = strtoull(f[7].c_str(), NULL, 10);
+      ok = p.every > 0 && p.first >= 0 && p.r > 0 && p.fmin > 0 && p.fmax >= p.fmin && p.keep >= 0;
+    }
   }
   else ok = false;
   if (!ok)
@@ -389,20 +490,73 @@ void buildGrid3(const Options& o, SimModel& m, int steps)
   for (const std::string& t : o.patterns)
   {
     terms.push_back(parsePattern(t));
-    if (terms.back().kind == "move" || terms.back().kind == "noisestep") timeDependent = true;
+    const PatternTerm& p = terms.back();
+    if (p.kind == "move" || p.kind == "noisestep" || p.kind == "walk" || p.kind == "amr" ||
+        (p.kind == "blobs" && p.speed > 0))
+      timeDependent = true;
   }
   const int ext[3] = {X, Y, Z};
   const double minExt = std::min({X, Y, Z});
-  const int K = timeDependent ? std::max(1, steps) : 1;
+  // One more load step than LB steps, so that with --start-loads first step s sees load step s.
+  const int K = timeDependent ? std::max(1, steps) + 1 : 1;
+  // AMR schedules: a region per event; with KEEP > 0 the oldest refined region
+  // returns to 1 at the event that would leave more than KEEP refined.
+  for (size_t ti = 0; ti < terms.size(); ti++)
+  {
+    PatternTerm& p = terms[ti];
+    if (p.kind != "amr") continue;
+    for (int j = 0, t = p.first; t < K; j++, t += p.every)
+    {
+      PatternTerm::Region g;
+      g.t = t;
+      g.until = 1 << 30;
+      for (int a = 0; a < 3; a++)
+      {
+        const double u = 0.5 * (noiseDraw(p.seed, j, a) + 1.0);
+        const double lo = std::min(p.r, 0.5 * ext[a]), hi = std::max(lo, ext[a] - p.r);
+        g.c[a] = lo + u * (hi - lo);
+      }
+      g.f = p.fmin + (p.fmax - p.fmin) * 0.5 * (noiseDraw(p.seed, j, 3) + 1.0);
+      p.regions.push_back(g);
+      int active = 0;
+      for (const auto& q : p.regions) active += q.until > t;
+      int coarsened = -1;
+      if (p.keep > 0 && active > p.keep)
+        for (size_t q = 0; q < p.regions.size(); q++)
+          if (p.regions[q].until > t) { p.regions[q].until = t; coarsened = (int)q; break; }
+      long inside = 0;
+      for (int k = 0; k < m.n; k++)
+      {
+        double r2 = 0.0;
+        for (int a = 0; a < 3; a++)
+        {
+          const double dd = m.pos[3 * (size_t)k + a] + 0.5 - g.c[a];
+          r2 += dd * dd;
+        }
+        inside += r2 <= p.r * p.r;
+      }
+      printf("lbsim> amr event %d at load step %d: refine the sphere at (%.1f, %.1f, %.1f) radius %.1f objects"
+             " (%ld objects) x %.2f", j + 1, t + 1, g.c[0], g.c[1], g.c[2], p.r, inside, g.f);
+      if (coarsened >= 0) printf("; coarsen region %d (refined at load step %d)", coarsened + 1, p.regions[coarsened].t + 1);
+      printf("\n");
+    }
+  }
+  std::vector<std::vector<double>> walkLog(terms.size());
+  for (size_t ti = 0; ti < terms.size(); ti++)
+    if (terms[ti].kind == "walk") walkLog[ti].assign(m.n, 0.0);
   for (int s = 0; s < K; s++)
   {
     std::vector<double> w(m.n, 1.0);
+    for (size_t ti = 0; ti < terms.size(); ti++)
+      if (terms[ti].kind == "walk" && s > 0)
+        for (int k = 0; k < m.n; k++) walkLog[ti][k] += terms[ti].amp * noiseDraw(terms[ti].seed, k, s);
     for (int k = 0; k < m.n; k++)
     {
       const double x[3] = {m.pos[3 * (size_t)k], m.pos[3 * (size_t)k + 1], m.pos[3 * (size_t)k + 2]};
       double f = 1.0;
-      for (const PatternTerm& p : terms)
+      for (size_t ti = 0; ti < terms.size(); ti++)
       {
+        const PatternTerm& p = terms[ti];
         if (p.kind == "half") f *= (x[p.axis] < ext[p.axis] / 2) ? p.f : 1.0;
         else if (p.kind == "grad") f *= 1.0 + (p.f - 1.0) * x[p.axis] / std::max(1, ext[p.axis] - 1);
         else if (p.kind == "sphere" || p.kind == "move")
@@ -419,6 +573,31 @@ void buildGrid3(const Options& o, SimModel& m, int steps)
         }
         else if (p.kind == "noise") f *= 1.0 + p.amp * noiseDraw(p.seed, k, 0);
         else if (p.kind == "noisestep") f *= 1.0 + p.amp * noiseDraw(p.seed, k, s + 1);
+        else if (p.kind == "blobs")
+        {
+          const double sg = p.sigma * minExt;
+          double sum = 0.0;
+          for (int b = 0; b < p.nblobs; b++)
+          {
+            double r2 = 0.0;
+            for (int a = 0; a < 3; a++)
+            {
+              const double c = reflect01(p.bc[3 * b + a] + s * p.speed * p.bv[3 * b + a]) * ext[a];
+              r2 += (x[a] + 0.5 - c) * (x[a] + 0.5 - c);
+            }
+            sum += std::exp(-r2 / (2 * sg * sg));
+          }
+          f *= 1.0 + p.amp * sum;
+        }
+        else if (p.kind == "walk") f *= std::exp(walkLog[ti][k]);
+        else if (p.kind == "amr")
+          for (const auto& g : p.regions)
+          {
+            if (s < g.t || s >= g.until) continue;
+            double r2 = 0.0;
+            for (int a = 0; a < 3; a++) r2 += (x[a] + 0.5 - g.c[a]) * (x[a] + 0.5 - g.c[a]);
+            if (r2 <= p.r * p.r) f *= g.f;
+          }
       }
       w[k] = f;
     }
@@ -764,6 +943,19 @@ std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOpti
       else if (k == "samples") o.sfcSamples = std::max(1, atoi(v.c_str()));
       else if (k == "start") o.start = v;
       else if (k == "label") o.label = v;
+      else if (k == "every") o.hybEvery = atoi(v.c_str());
+      else if (k == "rule")
+      {
+        if (v != "cut")
+        {
+          fprintf(stderr, "lbsim: strategy %s: rule must be cut\n", spec.c_str());
+          exit(1);
+        }
+        o.hybRule = true;
+      }
+      else if (k == "ratio") o.hybRatio = atof(v.c_str());
+      else if (k == "mig0") o.migPrior = atof(v.c_str());
+      else if (k == "ovcap") o.overlapCap = atof(v.c_str());
       else
       {
         fprintf(stderr, "lbsim: strategy %s: unknown key %s\n", spec.c_str(), k.c_str());
@@ -779,7 +971,8 @@ std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOpti
   if (kind == "none") return lbsimMakeNone();
   if (kind == "sfc") return lbsimMakeSfc(o);
   if (kind == "sfcinc") return lbsimMakeSfcInc(o);
-  fprintf(stderr, "lbsim: unknown strategy %s (diffusion, plan, remap, none, sfc, sfcinc)\n", kind.c_str());
+  if (kind == "hybrid") return lbsimMakeHybrid(o);
+  fprintf(stderr, "lbsim: unknown strategy %s (diffusion, plan, remap, none, sfc, sfcinc, hybrid)\n", kind.c_str());
   exit(1);
 }
 
@@ -903,6 +1096,54 @@ int main(int argc, char** argv)
   };
   startMapFor(o.start);
 
+  // Communication coefficient (seconds per cross-node byte per period) at
+  // computation-to-communication ratio 1: mean node compute over mean node
+  // communication of the start map on step 1's loads.
+  double commCoefRef = 0.0;
+  if (!m.comm.empty())
+  {
+    const std::vector<double>& l1 = m.loads[loadsAt(1)];
+    const Measures r0 = lbsimMeasure(m, l1, startMapFor(o.start), nodes);
+    double tot = 0.0;
+    for (double x : l1) tot += x;
+    if (r0.cutBytes > 0) commCoefRef = tot * m.unit / r0.cutBytes;
+    for (double R : o.ratios)
+      printf("lbsim> ratio %g: communication %.4g s per cross-node byte per period (mean compute %.4g s, mean"
+             " communication %.4g s per node on the start map)\n", R, commCoefRef / R, tot * m.unit / nodes,
+             commCoefRef / R * r0.cutBytes / nodes);
+  }
+  o.sim.commCoefRef = commCoefRef;
+  o.sim.bw = o.bw;
+  o.sim.overlapCap = o.overlapCaps[0];
+  // Each period's time at every ratio: additive (a<R>) and overlap with each cap (o<R>c<cap>).
+  auto ratioTimes = [&](const Measures& ms) -> std::string {
+    std::string out;
+    if (o.ratios.empty() || commCoefRef <= 0) return out;
+    char b[64];
+    std::vector<double> tOv(o.overlapCaps.size());
+    for (double R : o.ratios)
+    {
+      const double coef = commCoefRef / R;
+      double tAdd = 0.0;
+      std::fill(tOv.begin(), tOv.end(), 0.0);
+      for (size_t q = 0; q < ms.nodeLoad.size(); q++)
+      {
+        const double c = ms.nodeLoad[q] * m.unit, mm = coef * ms.nodeCut[q];
+        tAdd = std::max(tAdd, c + mm);
+        for (size_t j = 0; j < tOv.size(); j++)
+          tOv[j] = std::max(tOv[j], lbsimOverlapTime(c, mm, ms.nodeObjs[q], o.overlapCaps[j]));
+      }
+      snprintf(b, sizeof(b), "a%g=%.6g;", R, tAdd);
+      out += b;
+      for (size_t j = 0; j < tOv.size(); j++)
+      {
+        snprintf(b, sizeof(b), "o%gc%g=%.6g;", R, o.overlapCaps[j], tOv[j]);
+        out += b;
+      }
+    }
+    return out;
+  };
+
   FILE* csv = NULL;
   if (!o.csv.empty())
   {
@@ -914,16 +1155,16 @@ int main(int argc, char** argv)
                    "t_load_next,max_node_cut,t_load_comm,t_load_comm_next,decide_s,sv_mean,sv_max,start,decide_cpu_s,"
                    "chunk_hop_mean,chunk_hop_max,g_scans,g_allreduces,g_allgathers,g_alltoalls,g_gathers,g_bcasts,"
                    "g_allgather_bytes,g_alltoall_bytes,g_gather_bytes,g_bcast_bytes,g_ops,g_barriers,p2p_msgs,p2p_bytes,"
-                   "extra\n");
+                   "extra,ratio_t,ratio_t_next\n");
   }
   auto csvRow = [&](int s, int li, const char* name, const Measures& before, const Row& r, const StratInfo& si,
                     double nextMaxAvg, double tNext, double tCommNext, double td, const std::string& startKind,
-                    double tdCpu) {
+                    double tdCpu, const std::string& rt, const std::string& rtNext) {
     if (!csv) return;
     fprintf(csv,
             "%d,\"%s\",%s,%.6f,%.6f,%.6f,%d,%.0f,%.0f,%.4f,%d,%ld,%.0f,%.0f,%.6f,%d,%d,%d,%.4f,%d,%.5f,%.6g,%.6g,"
             "%.6g,%.6f,%.6g,%.0f,%.6g,%.6g,%.6f,%.5f,%.5f,%s,%.6f,%.4f,%d,%d,%d,%d,%d,%d,%d,%.0f,%.0f,%.0f,%.0f,\"%s\","
-            "%d,%.0f,%.0f,\"%s\"\n",
+            "%d,%.0f,%.0f,\"%s\",\"%s\",\"%s\"\n",
             s, m.loadSource[li].c_str(), name, before.maxAvg, r.ms.maxAvg, before.boundAvg, r.mv.count,
             r.mv.bytes, r.mv.maxNodeBytes, r.mv.hopMean, r.mv.hopMax, r.ms.cutEdges, r.ms.cutWeight,
             r.ms.cutBytes, r.ms.spread, r.ms.pieces, r.ms.maxPieces, si.passes, si.planHopsMean, si.planHopsMax,
@@ -931,7 +1172,7 @@ int main(int argc, char** argv)
             r.tLoadComm, tCommNext, td, r.ms.svMean, r.ms.svMax, startKind.c_str(), tdCpu, si.chunkHopMean,
             si.chunkHopMax, si.g.scans, si.g.allreduces, si.g.allgathers, si.g.alltoalls, si.g.gathers, si.g.bcasts,
             si.g.allgatherBytes, si.g.alltoallBytes, si.g.gatherBytes, si.g.bcastBytes, si.g.what.c_str(),
-            si.g.barriers, si.g.p2pMsgs, si.g.p2pBytes, si.extra.c_str());
+            si.g.barriers, si.g.p2pMsgs, si.g.p2pBytes, si.extra.c_str(), rt.c_str(), rtNext.c_str());
   };
   printf("lbsim> cost model: T = max node load x %.3g s/unit + max over nodes of migrated bytes"
          " (in + out) / %.3g B/s\n", m.unit, o.bw);
@@ -975,9 +1216,11 @@ int main(int argc, char** argv)
       printRow(strat->name(), m, r, true);
       printf("  %-20s %s [%.3f s, cpu %.3f s]\n", "", note.c_str(), td, tdCpu);
       double nextMaxAvg = -1, tNext = -1, tCommNext = -1;
+      std::string rtNext;
       if (li + 1 < K && s < steps)
       {
         const Measures nx = lbsimMeasure(m, m.loads[li + 1], newMap, nodes);
+        rtNext = ratioTimes(nx);
         nextMaxAvg = nx.maxAvg;
         tNext = nx.maxLoad * m.unit;
         tCommNext = loadCommTime(m, nx, o.commIters, commBw);
@@ -992,7 +1235,8 @@ int main(int argc, char** argv)
       tot.finalMaxAvg = r.ms.maxAvg;
       tot.finalCut = r.ms.cutBytes;
       tot.finalPieces = r.ms.pieces;
-      csvRow(s, li, strat->name(), before, r, strat->info, nextMaxAvg, tNext, tCommNext, td, startKind, tdCpu);
+      csvRow(s, li, strat->name(), before, r, strat->info, nextMaxAvg, tNext, tCommNext, td, startKind, tdCpu,
+             ratioTimes(r.ms), rtNext);
 
       if (o.compareRemap && kind != "remap")
       {
@@ -1006,7 +1250,7 @@ int main(int argc, char** argv)
         printRow("remap (same state)", m, rr, true);
         printf("  %-20s T(%s) - T(remap) = %+.4g s [%.3f s]\n", "", strat->name(), r.tStep - rr.tStep, tr);
         csvRow(s, li, (std::string(strat->name()) + "/remap-compare").c_str(), before, rr, StratInfo(), -1, -1, -1, tr,
-               startKind, trCpu);
+               startKind, trCpu, ratioTimes(rr.ms), "");
       }
       map = newMap;
     }

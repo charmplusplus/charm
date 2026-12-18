@@ -22,6 +22,7 @@
 #include <limits>
 #include <map>
 #include <tuple>
+#include <time.h>
 #include <unordered_map>
 
 namespace {
@@ -496,7 +497,20 @@ void DiffusionStrategy::decide(const StepInput& in, const std::vector<int>& map,
 // METIS depends only on the graph, the loads and its options, not on the
 // current mapping, so one partition per load vector serves every remap in the
 // process (the remap strategy and each strategy's same-state comparison).
-std::map<std::tuple<int, int, int, double>, std::vector<int>> metisCache;
+// The cache keeps the process CPU time METIS took, so a cached lookup can report it.
+struct MetisResult
+{
+  std::vector<int> part;
+  double cpu = 0;
+};
+std::map<std::tuple<int, int, int, double>, MetisResult> metisCache;
+
+double processCpu()
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+  return ts.tv_sec + 1e-9 * ts.tv_nsec;
+}
 
 class RemapStrategy : public SimStrategy
 {
@@ -510,8 +524,14 @@ public:
     auto it = metisCache.find(key);
     const bool cached = it != metisCache.end();
     if (!cached)
-      it = metisCache.emplace(key, lbsimMetis(in.model, in.load, in.nodes, opt.metisKway, opt.ubvec)).first;
-    newMap = lbsimRelabel(in.model, map, it->second, in.nodes);
+    {
+      MetisResult r;
+      const double c0 = processCpu();
+      r.part = lbsimMetis(in.model, in.load, in.nodes, opt.metisKway, opt.ubvec);
+      r.cpu = processCpu() - c0;
+      it = metisCache.emplace(key, r).first;
+    }
+    newMap = lbsimRelabel(in.model, map, it->second.part, in.nodes);
     note = std::string("METIS (") + (opt.metisKway ? "k-way" : "recursive") + ") + relabel" +
            (cached ? " (partition cached for these loads)" : "");
     // Central: MetisLB gathers the LB database to one process (recharm-tip
@@ -527,6 +547,9 @@ public:
     info.g.bcasts = 1;
     info.g.bcastBytes = 28.0 * moved;
     info.g.what = "central gather of the LB database (O(objects + comm records)); scatter of the moves";
+    char eb[96];
+    snprintf(eb, sizeof(eb), "metis_cached=%d;metis_cpu=%.4f", cached ? 1 : 0, it->second.cpu);
+    info.extra = eb;
   }
 
 private:

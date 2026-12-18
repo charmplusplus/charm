@@ -288,6 +288,7 @@ Measures lbsimMeasure(const SimModel& m, const std::vector<double>& load,
         }
       }
   }
+  r.nodeObjs = nobj;
   int nonEmpty = 0;
   for (int q = 0; q < nodes; q++)
     if (nobj[q] > 0)

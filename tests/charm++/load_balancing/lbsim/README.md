@@ -41,8 +41,22 @@ from dump file".
   - `sphere:CX,CY,CZ:R:F`: F inside the sphere;
   - `move:CX,CY,CZ:R:F:VX,VY,VZ`: a sphere whose centre moves by V per step;
   - `noise:A:SEED`: each object times 1 + A u, u uniform in [-1, 1), fixed;
-  - `noisestep:A:SEED`: the same, drawn again every step.
-  With a `move` or `noisestep` term every step has its own loads (`--steps`).
+  - `noisestep:A:SEED`: the same, drawn again every step;
+  - `blobs:N:A:SIGMA:SPEED:SEED`: slow drift of a smooth field, 1 + A x the
+    sum of N Gaussians exp(-d^2 / 2 SIGMA^2) (SIGMA a fraction of the smallest
+    extent), centres random in [0.15, 0.85], each moving SPEED (a fraction of
+    each extent) per step in a random direction, reflected at the faces;
+  - `walk:S:SEED`: per-object random walk, the load times exp(S u) at every
+    step, u uniform in [-1, 1) and drawn per object and step;
+  - `amr:EVERY:FIRST:R:FMIN:FMAX:KEEP:SEED`: refinement events. At load step
+    index FIRST and every EVERY steps after it, a sphere of radius R objects
+    at a random centre is multiplied by a factor drawn from [FMIN, FMAX];
+    with KEEP > 0, an event that would leave more than KEEP regions refined
+    returns the oldest one to 1 (coarsening). The events are printed.
+  With a `move`, `noisestep`, `blobs` (SPEED > 0), `walk` or `amr` term every
+  step has its own loads (`--steps` + 1 load steps, so that with
+  `--start-loads first` the start sees load step 1 and LB step s load step
+  s + 1).
 - `--dump F [F ...]`: files written by `+LBDump` (with `+LBDumpSteps K`, K
   consecutive steps). The reader (`lbsim_dump.C`) accepts recharm formats 3 and
   4 (non-GPU builds), with or without CPU times and LB user data, and the
@@ -123,6 +137,22 @@ from dump file".
     window. At the first step the chunks are taken from the current map when
     it is N runs along the curve (an `sfc` start); otherwise the first step is
     an `sfc` split, relabelled;
+  - `hybrid` (keys `every`, `rule`, `ratio`, `mig0` 0.5, `ovcap`, and every
+    `plan` key for its planner; `lbsim_hybrid.C`): the planner every step,
+    with METIS + relabel before the planner's passes at some steps, each
+    object migrating once. `every=K`: at the steps divisible by K.
+    `rule=cut,ratio=R`: the cut-drift rule. Each step the nodes value the
+    cut growth of the period that just ran under the overlap model at ratio
+    R (below): with g the growth of the total cut since the last
+    re-partition, max_q T(c_q, m_q, k_q) - max_q T(c_q, m_q / (1 + g), k_q).
+    The values are summed since the last re-partition, and the step
+    re-partitions when the sum reaches the migration estimate: the most
+    bytes one node sent plus received at the last re-partition over `--bw`,
+    and before the first, `mig0` of each node's objects out and as many in.
+    Two allreduces per step, two more at a re-partition. The `extra` column
+    has `hyb_repart`, `hyb_reason`, `hyb_growth`, `hyb_dT`, `hyb_acc`,
+    `hyb_mig_est`, and `metis_cached` / `metis_cpu` (the CPU time METIS took
+    when it was computed, also when the partition came from the cache);
   - `none`.
 - Every step also computes a scratch remap from the same state and reports it
   beside the strategy's result (`--no-compare-remap` skips it).
@@ -218,6 +248,27 @@ communication: the maximum over nodes of load x `--unit` plus N times the
 bytes of the node's comm records to other nodes over `--comm-bw` (default
 `--bw`); N is how many times the recorded volume is sent per LB period (for
 `--grid3`, iterations per period).
+
+With `--ratios R,R,...` each step also reports the period's time at those
+computation-to-communication ratios. R is the mean node compute over the
+mean node communication of the start map on step 1's loads, so the
+communication coefficient at R is (total load x `--unit`) / (R x cut bytes
+of the start map), in seconds per cross-node byte per period; compute per
+period and migration are unchanged. Two forms, over the nodes q with compute
+c_q = load x `--unit`, communication m_q = coefficient x the bytes q sends
+to other nodes, and k_q objects:
+
+    additive: max_q (c_q + m_q)
+    overlap:  max_q (max(c_q, m_q) + (1 - ov_q) min(c_q, m_q)),  ov_q = min(cap, 1 - 1/k_q)
+
+The overlap form is a two-stage pipeline (communication, computation) over
+the node's k objects: with equal items it takes max + min / k. The cap
+(`--overlap-caps`, default 0.9; several give several columns) stands for
+what does not overlap: message handling on the CPU and ghosts of several
+objects that arrive together. The CSV columns `ratio_t` (this step's loads)
+and `ratio_t_next` (the next step's loads, the time the application would
+see) hold `a<R>=<s>` and `o<R>c<cap>=<s>` entries; migration time is
+`t_mig`.
 
 `--csv FILE` writes one row per step and strategy, plus one per step for the
 same-state remap (`<strategy>/remap-compare`); `t_load_next` is the load term

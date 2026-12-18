@@ -8,7 +8,8 @@ INC       = -I. -I$(CHARMDIR)/include -I../../../../src/libs/ck-libs/metis/libme
 METISLIB  = $(CHARMDIR)/lib/libckmetis.a
 PYTHON   ?= python3
 
-SRC = lbsim.C lbsim_dump.C lbsim_graph.C lbsim_diffusion.C lbsim_plan.C lbsim_sfc.C lbsim_nbr.C lbsim_stub.C \
+SRC = lbsim.C lbsim_dump.C lbsim_graph.C lbsim_diffusion.C lbsim_plan.C lbsim_sfc.C lbsim_nbr.C lbsim_hybrid.C \
+      lbsim_stub.C \
       DiffusionMetric.C
 HDR = lbsim_dump.h lbsim_model.h lbsim_nbr.h DiffusionFlow.h DiffusionSelect.h DiffusionMetric.h \
       DiffusionLoad.h LBLoadDim.h DiffusionCostModel.h DiffusionCostModel.C
@@ -43,6 +44,11 @@ check: lbsim
 	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=8,keep=top,top=6,lapw=1 \
 	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=1,refine=2,adj=6,keep=top,top=8,homes=uniform \
 	  --strategy plan:passes=20,scale=uniform,graph=true,solve=jacobi,iters=30 --check-final-below 1.12 > $(CHECKDIR)/hash3d.log
+	./lbsim --grid3 16 16 16 --nodes 64 --pattern blobs:3:2:0.15:0.01:5 --pattern walk:0.03:9 \
+	  --pattern amr:3:2:2:4:8:1:13 --steps 8 --start-loads first --no-compare-remap --ratios 0.5,4 \
+	  --overlap-caps 0.9,0.5 --strategy hybrid:every=3,passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi \
+	  --strategy hybrid:rule=cut,ratio=0.5,passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi \
+	  --check-final-below 1.12 > $(CHECKDIR)/hybrid3d.log
 	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d3.dat --load disc --factor 3 --version 3 > /dev/null
 	./lbsim --dump $(CHECKDIR)/d3.dat --expect-objects 4096 --metric comm --steps 2 > $(CHECKDIR)/d3.log
 	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d4.dat --load disc --factor 3 --version 4 \

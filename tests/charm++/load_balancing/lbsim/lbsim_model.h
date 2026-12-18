@@ -2,6 +2,7 @@
 #ifndef LBSIM_MODEL_H
 #define LBSIM_MODEL_H
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -54,7 +55,17 @@ struct Measures
   double maxNodeCut = 0; // most bytes one node sends to other nodes
   double svMean = 0, svMax = 0;  // per non-empty node: graph edges to other nodes / objects; mean, max
   std::vector<double> nodeLoad, nodeCut;  // per node: load, bytes sent to other nodes
+  std::vector<double> nodeObjs;           // per node: objects
 };
+
+// Period time of one node under the overlap model: compute c and communication m
+// in seconds, k objects. Communication and computation form a two-stage pipeline
+// over the k objects, so max(c, m) + (1 - ov) min(c, m), ov = min(cap, 1 - 1/k).
+inline double lbsimOverlapTime(double c, double m, double k, double cap)
+{
+  const double ov = k >= 1 ? std::min(cap, 1.0 - 1.0 / k) : 0.0;
+  return std::max(c, m) + (1.0 - std::max(0.0, ov)) * std::min(c, m);
+}
 Measures lbsimMeasure(const SimModel& m, const std::vector<double>& load,
                       const std::vector<int>& map, int nodes);
 
@@ -137,6 +148,15 @@ struct SimOptions
   int sfcSamples = 32;          // sfc: samples per node in the sample sort
   std::string start;            // this strategy's initial map (metis, input, sfc, sfc-morton); empty: --start
   std::string label;            // name in reports; empty: derived from the options
+  // hybrid (lbsim_hybrid.C): the planner every step, METIS + relabel every hybEvery steps or by the cut rule
+  int hybEvery = 0;             // re-partition at the steps divisible by this (0: never by period)
+  bool hybRule = false;         // re-partition when the accumulated cost of cut growth exceeds the migration estimate
+  double hybRatio = 0;          // computation-to-communication ratio the rule values the cut at
+  double migPrior = 0.5;        // before the first re-partition: it moves this share of each node's objects out and in
+  // set by the driver
+  double commCoefRef = 0;       // seconds per cross-node byte per period at ratio 1
+  double overlapCap = 0.9;      // cap of the overlap fraction
+  double bw = 1e9;              // migration bandwidth per node, bytes/s
 };
 
 // What a strategy sees at one LB step.
@@ -196,6 +216,7 @@ std::unique_ptr<SimStrategy> lbsimMakeRemap(const SimOptions& opt);
 std::unique_ptr<SimStrategy> lbsimMakeNone();
 std::unique_ptr<SimStrategy> lbsimMakeSfc(const SimOptions& opt);
 std::unique_ptr<SimStrategy> lbsimMakeSfcInc(const SimOptions& opt);
+std::unique_ptr<SimStrategy> lbsimMakeHybrid(const SimOptions& opt);
 
 // Hilbert index of the cell X[0..n-1] (b bits per coordinate), n x b bits.
 uint64_t lbsimHilbertIndex(const uint32_t* X, int b, int n);
