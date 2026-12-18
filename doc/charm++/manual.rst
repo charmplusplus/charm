@@ -5819,6 +5819,15 @@ synchronization mechanisms, the callback is not entirely useful and in
 such cases, ``CkCallback::ignore`` can be passed as the callback
 parameter.
 
+The destination of a large RDMA transfer, in host or device memory, should
+start at a 64-byte-aligned address: on some networks a write into a misaligned
+destination is several times slower. For a Direct API buffer, ``CkRdmaAlloc``
+returns such memory, while ``malloc`` and ``new`` give only 16-byte alignment;
+use ``aligned_alloc(64, n)`` (``n`` a multiple of 64) or ``posix_memalign``.
+For the receive pointer of a ``CkDeviceBuffer`` (device zero-copy) transfer, a
+base returned by ``cudaMalloc`` or ``hipMalloc`` is aligned, and an offset into
+it should be a multiple of 64 bytes.
+
 .. code-block:: c++
 
    CkCallback destCb(CkIndex_Ping1::destinationDone, thisProxy[thisIndex]);
@@ -9067,6 +9076,13 @@ the same way.
 
        ~keepsDoubles() { delete[] arr; }
    };
+
+``p.pup_buffer(arr, n)`` and ``p.pup_buffer(arr, n, allocate, deallocate)``
+allocate the array themselves when unpacking (with ``malloc``, or with
+``allocate``), and the runtime system may fill it with a zero-copy get from
+another process. A custom ``allocate`` should return memory aligned to 64
+bytes: some networks write into a misaligned destination several times more
+slowly.
 
 NULL object pointer
 ^^^^^^^^^^^^^^^^^^^

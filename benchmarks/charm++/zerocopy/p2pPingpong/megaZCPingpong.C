@@ -91,7 +91,12 @@ class Ping1 : public CBase_Ping1 {
   public:
     Ping1() {
       nocopySrcBuffer = new char[maxSize];
-      nocopyDestBuffer = new char[maxSize];
+      // The destination of the Direct API gets and puts and of the posted
+      // receives; 64-byte-aligned, as the manual recommends.
+      void *p;
+      if (posix_memalign(&p, 64, maxSize) != 0)
+        CkAbort("megaZCPingpong: cannot allocate %d bytes\n", maxSize);
+      nocopyDestBuffer = (char *)p;
 
       nocopySrcBufferReg = (char *)CkRdmaAlloc(sizeof(char) * maxSize);
       nocopyDestBufferReg = (char *)CkRdmaAlloc(sizeof(char) * maxSize);
