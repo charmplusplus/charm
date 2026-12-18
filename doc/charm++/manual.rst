@@ -15379,6 +15379,13 @@ through the ``efa`` provider, without TCP. To use it:
 Older EFA devices, c5n among them, have no remote read operation in
 hardware, and libfabric carries it out with messages.
 
+Until a fix in Reconverse is released, also set
+``LCI_ATTR_MAX_INJECT_SIZE=0`` on EFA. Without it, the target of a
+small zero-copy *put* (under about 64 bytes) can be told that the put
+is complete and still read the buffer's old contents for a short time.
+This was seen with the ``efa`` provider on c5n instances; the ``tcp``
+provider is not affected.
+
 **Instances with GPUs.** A CUDA build of Charm++ needs the NVIDIA
 driver and the CUDA toolkit on the instance (Amazon Linux 2023 provides
 both as packages after ``sudo dnf install nvidia-release``) and, like
