@@ -100,7 +100,7 @@ void usage()
       "  --strategy SPEC         repeatable; each strategy runs from the same start:\n"
       "        diffusion[:metric=comm|centroid,floor=X,k=K,ring=1,rebuild=1,beta=B,label=L]\n"
       "        plan[:passes=N,target=X,cap=F,scale=node|uniform,k=K,progress=X,label=L] | remap | none\n"
-      "        sfc[:curve=hilbert|morton,relabel=1,label=L] | sfcinc[:curve=hilbert|morton,tol=X,label=L]\n"
+      "        sfc[:curve=hilbert|morton,relabel=1,samples=S,label=L] | sfcinc[:curve=hilbert|morton,tol=X,label=L]\n"
       "        every strategy also takes start=metis|input|sfc|sfc-morton\n"
       "  --no-compare-remap      skip the scratch-remap comparison\n"
       " diffusion (lb-strategies decision code):\n"
@@ -710,6 +710,7 @@ std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOpti
       }
       else if (k == "relabel") o.sfcRelabel = atoi(v.c_str()) != 0;
       else if (k == "tol") o.sfcTol = atof(v.c_str());
+      else if (k == "samples") o.sfcSamples = std::max(1, atoi(v.c_str()));
       else if (k == "start") o.start = v;
       else if (k == "label") o.label = v;
       else
@@ -859,7 +860,9 @@ int main(int argc, char** argv)
       fprintf(csv, "step,loads,strategy,max_avg_before,max_avg,bound,moved,moved_bytes,max_node_bytes,"
                    "hop_mean,hop_max,cut_edges,cut_weight,cut_bytes,spread,pieces,max_pieces,"
                    "plan_passes,plan_hops_mean,plan_hops_max,gran_err,t_step,t_load,t_mig,next_max_avg,"
-                   "t_load_next,max_node_cut,t_load_comm,t_load_comm_next,decide_s,sv_mean,sv_max,start,decide_cpu_s\n");
+                   "t_load_next,max_node_cut,t_load_comm,t_load_comm_next,decide_s,sv_mean,sv_max,start,decide_cpu_s,"
+                   "chunk_hop_mean,chunk_hop_max,g_scans,g_allreduces,g_allgathers,g_alltoalls,g_gathers,g_bcasts,"
+                   "g_allgather_bytes,g_alltoall_bytes,g_gather_bytes,g_bcast_bytes,g_ops\n");
   }
   auto csvRow = [&](int s, int li, const char* name, const Measures& before, const Row& r, const StratInfo& si,
                     double nextMaxAvg, double tNext, double tCommNext, double td, const std::string& startKind,
@@ -867,12 +870,14 @@ int main(int argc, char** argv)
     if (!csv) return;
     fprintf(csv,
             "%d,\"%s\",%s,%.6f,%.6f,%.6f,%d,%.0f,%.0f,%.4f,%d,%ld,%.0f,%.0f,%.6f,%d,%d,%d,%.4f,%d,%.5f,%.6g,%.6g,"
-            "%.6g,%.6f,%.6g,%.0f,%.6g,%.6g,%.6f,%.5f,%.5f,%s,%.6f\n",
+            "%.6g,%.6f,%.6g,%.0f,%.6g,%.6g,%.6f,%.5f,%.5f,%s,%.6f,%.4f,%d,%d,%d,%d,%d,%d,%d,%.0f,%.0f,%.0f,%.0f,\"%s\"\n",
             s, m.loadSource[li].c_str(), name, before.maxAvg, r.ms.maxAvg, before.boundAvg, r.mv.count,
             r.mv.bytes, r.mv.maxNodeBytes, r.mv.hopMean, r.mv.hopMax, r.ms.cutEdges, r.ms.cutWeight,
             r.ms.cutBytes, r.ms.spread, r.ms.pieces, r.ms.maxPieces, si.passes, si.planHopsMean, si.planHopsMax,
             si.granErr, r.tStep, r.ms.maxLoad * m.unit, r.migTime, nextMaxAvg, tNext, r.ms.maxNodeCut,
-            r.tLoadComm, tCommNext, td, r.ms.svMean, r.ms.svMax, startKind.c_str(), tdCpu);
+            r.tLoadComm, tCommNext, td, r.ms.svMean, r.ms.svMax, startKind.c_str(), tdCpu, si.chunkHopMean,
+            si.chunkHopMax, si.g.scans, si.g.allreduces, si.g.allgathers, si.g.alltoalls, si.g.gathers, si.g.bcasts,
+            si.g.allgatherBytes, si.g.alltoallBytes, si.g.gatherBytes, si.g.bcastBytes, si.g.what.c_str());
   };
   printf("lbsim> cost model: T = max node load x %.3g s/unit + max over nodes of migrated bytes"
          " (in + out) / %.3g B/s\n", m.unit, o.bw);

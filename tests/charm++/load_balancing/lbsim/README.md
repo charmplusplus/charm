@@ -96,17 +96,24 @@ from dump file".
     owners they overlap most, in migration bytes. METIS partitions are
     cached per load vector, so the remap strategy and every same-state
     comparison share them;
-  - `sfc` (keys `curve` hilbert or morton, `relabel`, `label`): from scratch
-    every step, objects ordered by the curve key of their position (scaled
-    into a cube of 2^21 cells per axis), the order cut into equal-load chunks
-    by prefix sums; chunk i to node i, or with `relabel=1` to the current
-    owner it overlaps most, as `remap` does;
-  - `sfcinc` (keys `curve`, `tol` 0.02, `label`): the curve order is computed
-    once and kept, and only the chunk boundaries move: boundary j stays while
-    the load before it is within (tol/2) x mean of j x mean, otherwise it moves
-    to the nearest position inside that window. At the first step the chunks
-    are taken from the current map when it is N runs along the curve (an
-    `sfc` start); otherwise they are split from scratch and relabelled;
+  - `sfc` (keys `curve` hilbert or morton, `relabel`, `samples` 32,
+    `label`): from scratch every step, objects ordered by the curve key of
+    their position (scaled into a cube of 2^21 cells per axis), the order cut
+    into equal-load chunks (an object goes to the chunk holding the midpoint
+    of its load interval along the curve). Modelled per node as a
+    load-weighted sample sort: local sort, `samples` per node gathered to one
+    process, N-1 splitters broadcast, an all-to-all of (key, id, load) to the
+    bucket nodes, a scan over the bucket loads, the chunks sent back. Chunk i
+    goes to node i, or with `relabel=1` to the current owner it overlaps most,
+    from a gathered summary of (node, chunk, bytes) pairs;
+  - `sfcinc` (keys `curve`, `tol` 0.02, `label`): the chunks stay on their
+    nodes and only the boundaries move: an exclusive scan of the node loads in
+    chunk order and an allreduce of the total, after which each node decides
+    alone where its objects go. Boundary k stays while the load before it is
+    within (tol/2) x mean of k x mean, otherwise it moves to the edge of that
+    window. At the first step the chunks are taken from the current map when
+    it is N runs along the curve (an `sfc` start); otherwise the first step is
+    an `sfc` split, relabelled;
   - `none`.
 - Every step also computes a scratch remap from the same state and reports it
   beside the strategy's result (`--no-compare-remap` skips it).
@@ -142,7 +149,17 @@ bytes of the node's comm records to other nodes over `--comm-bw` (default
 `--csv FILE` writes one row per step and strategy, plus one per step for the
 same-state remap (`<strategy>/remap-compare`); `t_load_next` is the load term
 under the next step's loads, `decide_s` and `decide_cpu_s` the wall and
-process CPU time of the strategy call, `start` the strategy's initial map.
+process CPU time of the strategy call, `start` the strategy's initial map. The `g_` columns count the global
+operations of the strategy's step on distributed memory (scans, allreduces,
+all-gathers, all-to-alls, gathers to one process, broadcasts) and their bytes:
+all-gather bytes are what each node receives, all-to-all bytes the total sent,
+gather and broadcast bytes what one process receives or sends. Neighbour
+exchanges and object migration are not in them. `remap` counts MetisLB's
+central gather of the LB database (40 B per object, 72 B per comm record, the
+recharm-tip record sizes) and a 28-byte migration record per moved object;
+`plan` counts its allreduces (CG dot products among them) and the all-gather of
+the node centroids in every pass; `chunk_hop_*` is how many chunks along the
+curve the objects `sfcinc` moves travel.
 
 ## Adding a strategy
 

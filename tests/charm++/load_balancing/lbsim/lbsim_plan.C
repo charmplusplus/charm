@@ -143,6 +143,10 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
   };
   for (int i = 0; i < N; i++) nodeLoad[vmap[i]] += in.load[i];
   double cur = maxAvgOf(nodeLoad), curSq = sqExcess(nodeLoad);
+  // Global operations on distributed memory: the total load, then the max and
+  // squared excess of the node loads, by allreduce.
+  GlobalOps g;
+  g.allreduces += 2;
   const double startMaxAvg = cur;
   std::vector<int> bestMap(vmap), bestHops(hops);
   double bestMaxAvg = cur;
@@ -230,6 +234,14 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
       if (comp[q] < 0) b[q] = 0.0;
     componentsMax = std::max(componentsMax, ncomp);
     const int cgIt = cgLaplacian(nb, b, x, 1e-10, 10 * P + 100);
+    // This pass: an all-gather of the node centroids (and loads) for the
+    // k-nearest graph; the component means by one allreduce (the labelling is
+    // a search over the node graph, done here centrally); CG's initial norm
+    // and two dot products per iteration; the uniform scale factor (a min);
+    // the new max and squared excess.
+    g.allgathers++;
+    g.allgatherBytes += live.size() * (8.0 * d + 8.0);
+    g.allreduces += 1 + 1 + 2 * cgIt + (opt.capUniform ? 1 : 0) + 1;
     cgItMax = std::max(cgItMax, cgIt);
     // Outgoing flows per node, capped at capFrac of the node's load: each
     // node's flows scaled together (node), or every flow by the one factor
@@ -393,6 +405,9 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
       returned++;
   }
   info = StratInfo();
+  g.what = "allreduce: loads, max, squared excess, CG dot products, scale; all-gather: node centroids (O(nodes))"
+           " every pass; neighbour exchanges: CG, objects of the virtual moves";
+  info.g = g;
   info.passes = pass;
   info.planHopsMean = moved ? (double)hopSum / moved : 0.0;
   info.planHopsMax = hopMax;

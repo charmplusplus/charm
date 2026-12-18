@@ -111,6 +111,7 @@ struct SimOptions
   bool sfcHilbert = true;       // Hilbert order; false: Morton
   bool sfcRelabel = false;      // sfc: chunks to the current owners they overlap most
   double sfcTol = 0.02;         // sfcinc: a boundary moves when the load before it is off by more than tol/2 x mean
+  int sfcSamples = 32;          // sfc: samples per node in the sample sort
   std::string start;            // this strategy's initial map (metis, input, sfc, sfc-morton); empty: --start
   std::string label;            // name in reports; empty: derived from the options
 };
@@ -125,6 +126,19 @@ struct StepInput
   int loadIndex;                    // which of model.loads `load` is (METIS results are cached by it)
 };
 
+// The global operations one step of a strategy needs on distributed memory,
+// where a node sees only its own objects. Neighbour exchanges are not counted.
+// Object migration is not counted here (MoveStats has it).
+struct GlobalOps
+{
+  int scans = 0, allreduces = 0, allgathers = 0, alltoalls = 0, gathers = 0, bcasts = 0;
+  double allgatherBytes = 0;  // bytes every node receives from the all-gathers
+  double alltoallBytes = 0;   // bytes sent by all nodes together in all-to-all exchanges
+  double gatherBytes = 0;     // bytes gathered to one process
+  double bcastBytes = 0;      // bytes one process broadcasts or scatters, counted once
+  std::string what;           // the operations in words, ';'-separated
+};
+
 // What a strategy reports about its own step beyond the mapping; -1: not applicable.
 struct StratInfo
 {
@@ -132,6 +146,9 @@ struct StratInfo
   double planHopsMean = -1;  // plan: passes that moved each migrating object, mean
   int planHopsMax = -1;
   double granErr = -1;       // plan: sum over nodes of |load selected - planned outflow| / sum of outflows
+  double chunkHopMean = -1;  // sfcinc: chunks along the curve each migrating object moves, mean
+  int chunkHopMax = -1;
+  GlobalOps g;
 };
 
 // A balancing strategy: from the current mapping and this step's loads,
@@ -155,10 +172,8 @@ std::unique_ptr<SimStrategy> lbsimMakeSfcInc(const SimOptions& opt);
 
 // Objects in the order of the Hilbert (or Morton) key of their position.
 std::vector<int> lbsimSfcOrder(const SimModel& m, bool hilbert);
-// Chunk boundaries b[0] = 0 <= b[1] <= ... <= b[nodes] = n of `order` with
-// equal load: b[j] is the position whose prefix load is nearest j x mean.
-std::vector<int> lbsimSfcBounds(const std::vector<int>& order, const std::vector<double>& load, int nodes);
-// The equal-load split of the curve order, chunk j on node j.
+// The equal-load split of the curve order, chunk j on node j: an object goes
+// to the chunk holding the midpoint of its load interval along the curve.
 std::vector<int> lbsimSfcPartition(const SimModel& m, const std::vector<double>& load, int nodes, bool hilbert);
 
 #endif

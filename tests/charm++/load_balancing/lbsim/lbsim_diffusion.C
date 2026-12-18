@@ -514,6 +514,19 @@ public:
     newMap = lbsimRelabel(in.model, map, it->second, in.nodes);
     note = std::string("METIS (") + (opt.metisKway ? "k-way" : "recursive") + ") + relabel" +
            (cached ? " (partition cached for these loads)" : "");
+    // Central: MetisLB gathers the LB database to one process (recharm-tip
+    // record sizes: LDObjData 40 B per object, LDCommData 72 B per comm record;
+    // a centroid of 8 B per coordinate when the graph comes from positions)
+    // and sends a migration record (LDObjHandle 24 B + PE 4 B) per moved object.
+    const SimModel& m = in.model;
+    int moved = 0;
+    for (int o = 0; o < m.n; o++) moved += newMap[o] != map[o];
+    info.g = GlobalOps();
+    info.g.gathers = 1;
+    info.g.gatherBytes = 40.0 * m.n + (m.comm.empty() ? 8.0 * m.posDim * m.n : 72.0 * m.comm.size());
+    info.g.bcasts = 1;
+    info.g.bcastBytes = 28.0 * moved;
+    info.g.what = "central gather of the LB database (O(objects + comm records)); scatter of the moves";
   }
 
 private:
