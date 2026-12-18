@@ -1,0 +1,104 @@
+#!/bin/bash
+# sshrun -n NPROCS [-H hostfile] [-x VAR=VALUE ...] program [args]
+#
+# Starts a Charm++ program as NPROCS processes on machines reached by ssh,
+# for clusters and cloud instances that have no batch system. Each process
+# gets the variables of LCI's TCP bootstrap (LCT_PMI_BACKEND=tcp, RANK,
+# WORLD_SIZE, LCI_MASTER_ADDR, LCI_MASTER_PORT). Run it on the first host of
+# the host file, from a directory every host has at the same path.
+#
+# The host file has one host per line (first word; lines starting with # are
+# skipped). It is given by -H, or by SSHRUN_HOSTFILE, or is ./hosts.
+# Processes are placed in blocks: with 4 processes and 2 hosts, 0 and 1 on
+# the first host, 2 and 3 on the second. For another placement, list a host
+# once per process in the order wanted and give as many lines as processes.
+#
+# Environment variables whose names start with CHARM_, CK_, CMI_, LCI_, FI_,
+# CUDA_ or LCT_PMI_TCP are passed to every process; others are not, and are
+# given with -x. Options come before the program, in any order, so it can
+# be used as TESTRUN_LAUNCHER ("sshrun -H file" followed by "-n N").
+#
+# Exit status: 0 if every process exits 0, otherwise the status of the
+# process that failed first. When a process fails, the others get
+# SSHRUN_GRACE seconds (default 10) and are then killed. SSHRUN_PORT sets
+# the bootstrap port; by default a free one below 32768 is chosen.
+set -u
+me=sshrun
+N=""; HF=${SSHRUN_HOSTFILE:-hosts}; EXTRA=()
+while getopts "n:H:x:" o; do
+  case $o in
+    n) N=$OPTARG ;;
+    H) HF=$OPTARG ;;
+    x) EXTRA+=("$OPTARG") ;;
+    *) echo "usage: $me -n NPROCS [-H hostfile] [-x VAR=VALUE ...] program [args]" >&2; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+case $N in ''|*[!0-9]*|0) echo "$me: give the number of processes with -n" >&2; exit 2 ;; esac
+[ $# -ge 1 ] || { echo "$me: no program" >&2; exit 2; }
+[ -r "$HF" ] || { echo "$me: cannot read host file $HF" >&2; exit 2; }
+HOSTS=()
+while read -r h _; do
+  case $h in ''|\#*) ;; *) HOSTS+=("$h") ;; esac
+done < "$HF"
+NH=${#HOSTS[@]}
+[ "$NH" -ge 1 ] || { echo "$me: no hosts in $HF" >&2; exit 2; }
+
+# The bootstrap port on the first host: below Linux's range for outgoing
+# connections, and not in use where that can be checked.
+PORT=${SSHRUN_PORT:-}
+if [ -z "$PORT" ]; then
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    PORT=$((20000 + RANDOM % 12000))
+    command -v ss >/dev/null 2>&1 || break
+    ss -Htln "sport = :$PORT" 2>/dev/null | grep -q . || break
+  done
+fi
+GRACE=${SSHRUN_GRACE:-10}
+TAG=sshrun.$$.$RANDOM
+CMD=$(printf '%q ' "$@")
+FWD=""
+for v in $(compgen -e | grep -E '^(CHARM_|CK_|CMI_|LCI_|LCT_PMI_TCP|FI_|CUDA_)'); do
+  FWD+="$v=$(printf '%q' "${!v}") "
+done
+XTRA=""
+for x in ${EXTRA[@]+"${EXTRA[@]}"}; do XTRA+="$(printf '%q' "$x") "; done
+SSH="ssh -n -o BatchMode=yes"
+D=$(mktemp -d) || exit 2
+pids=()
+host_of() { echo "${HOSTS[$(($1 * NH / N))]}"; }
+for ((r = 0; r < N; r++)); do
+  h=$(host_of $r)
+  # The remote shell records its process id, then becomes the program.
+  ( $SSH "$h" "cd $(printf '%q' "$PWD") && echo \$\$ > /tmp/$TAG.$r.pid && exec env LCT_PMI_BACKEND=tcp RANK=$r WORLD_SIZE=$N LCI_MASTER_ADDR=${HOSTS[0]} LCI_MASTER_PORT=$PORT $FWD $XTRA $CMD"
+    echo $? > "$D/$r.rc" ) &
+  pids+=($!)
+done
+kill_all() {
+  for ((r = 0; r < N; r++)); do
+    $SSH "$(host_of $r)" "p=\$(cat /tmp/$TAG.$r.pid 2>/dev/null); [ -n \"\$p\" ] && { pkill -9 -P \$p; kill -9 \$p; }; rm -f /tmp/$TAG.$r.pid" >/dev/null 2>&1
+  done
+}
+trap 'kill_all; rm -rf "$D"; exit 130' INT TERM HUP
+failed_at=-1; first_rc=0
+while :; do
+  alive=0
+  for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && alive=1; done
+  [ $alive -eq 0 ] && break
+  if [ $failed_at -lt 0 ]; then
+    for f in "$D"/*.rc; do
+      if [ -e "$f" ] && [ "$(cat "$f")" != 0 ]; then failed_at=$SECONDS; first_rc=$(cat "$f"); break; fi
+    done
+  elif [ $((SECONDS - failed_at)) -ge "$GRACE" ]; then
+    kill_all; break
+  fi
+  sleep 0.2
+done
+wait 2>/dev/null
+rc=$first_rc
+for ((r = 0; r < N; r++)); do
+  c=$(cat "$D/$r.rc" 2>/dev/null || echo 137)
+  [ "$c" != 0 ] && [ "$rc" -eq 0 ] && rc=$c
+done
+kill_all; rm -rf "$D"
+exit "$rc"

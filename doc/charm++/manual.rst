@@ -15196,46 +15196,43 @@ and the program's messages then travel on the network chosen below. A
 process that cannot reach process 0 gives up after 60 seconds
 (``LCT_PMI_TCP_TIMEOUT_SEC`` changes this).
 
-A minimal launcher is a loop over the processes. This one takes a file
-with one host per line, the number of processes and the command, and
-places consecutive processes on the same host:
+The build provides a launcher that does this, ``sshrun``, in
+``<builddir>/bin`` next to ``lcrun``. Run it on the first machine, with
+a file that lists one host per line:
 
 .. code-block:: bash
 
-   #!/bin/bash
-   # usage: sshrun.sh hostfile nprocs ./pgm args...
-   hosts=($(cat "$1")); n=$2; shift 2
-   port=23456
-   for r in $(seq 0 $((n - 1))); do
-     h=${hosts[$((r * ${#hosts[@]} / n))]}
-     ssh "$h" "cd $PWD && env LCT_PMI_BACKEND=tcp RANK=$r WORLD_SIZE=$n \
-         LCI_MASTER_ADDR=${hosts[0]} LCI_MASTER_PORT=$port $*" &
-   done
-   wait
+   $ sshrun -n 4 -H hosts ./pgm +pe 8      # 4 processes on the hosts in the file, 8 PEs in total
 
-.. code-block:: bash
+Processes are placed in blocks over the hosts, so with two hosts in the
+file the first two processes run on the first host. For another
+placement, list a host once for each of its processes, in the order
+wanted. ``sshrun`` needs ``ssh`` from the first machine to every
+machine, itself included, without a password prompt.
 
-   $ ./sshrun.sh hosts 4 ./pgm +pe 8      # 4 processes on the hosts in the file, 8 PEs in total
+- When a process fails, ``sshrun`` stops the others after a few seconds
+  (``SSHRUN_GRACE``, default 10) and returns the failed process's exit
+  status. Without this, a process whose peer has aborted may wait for
+  it.
+- ``ssh`` does not carry environment variables. ``sshrun`` passes on
+  those of the runtime and the network (names starting with ``CHARM_``,
+  ``CK_``, ``CMI_``, ``LCI_``, ``FI_`` and ``CUDA_``); give any other
+  with ``-x VAR=VALUE``.
+- The port is chosen for each run, below the range Linux uses for
+  outgoing connections; ``SSHRUN_PORT`` sets it.
 
-A launcher for regular use needs more than this loop. It should:
+A launcher of your own only has to set the five variables for each
+process, for example ``ssh host "cd dir && env LCT_PMI_BACKEND=tcp
+RANK=1 WORLD_SIZE=2 LCI_MASTER_ADDR=host0 LCI_MASTER_PORT=23456 ./pgm
++pe 2"``.
 
-- choose a port that is free, outside the range the system hands out
-  to outgoing connections (on Linux, below 32768), and a different one
-  for each run, so that two runs do not meet;
-- stop the remaining processes when one fails, since a process whose
-  peer has aborted may wait for it, and return the failed process's
-  exit status;
-- pass on the environment variables the program needs, which ``ssh``
-  does not carry: those of the runtime and of the network (names
-  starting with ``CHARM_``, ``CK_``, ``CMI_``, ``LCI_`` and ``FI_``).
-
-The test harness takes such a launcher like any other, so a test
+The test harness takes ``sshrun`` like any other launcher, so a test
 directory's ``make test`` then runs across the machines
 (:numref:`sec:testing`):
 
 .. code-block:: bash
 
-   $ TESTRUN_PROCS=2 TESTRUN_LAUNCHER="$HOME/sshrun.sh $HOME/hosts" make test
+   $ TESTRUN_PROCS=2 TESTRUN_LAUNCHER="sshrun -H $HOME/hosts" make test
 
 Three things must be the same on every machine:
 
@@ -15407,7 +15404,7 @@ difference. When one instance of a cluster is taken back, stop the
 others: they keep running, and charging, with nothing to do.
 
 **Other providers.** Only AWS has been tried. What should carry over:
-the launch through ``ssh`` and its five variables, the shared
+the launch through ``sshrun``, the shared
 directory, and the ``tcp`` provider, which need nothing from the
 provider but instances that reach each other. What will differ is the
 fast network, which each provider offers under its own name, with its
