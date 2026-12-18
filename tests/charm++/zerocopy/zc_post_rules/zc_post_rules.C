@@ -149,9 +149,10 @@
 //               every element must be on its first PE, with no arrival.
 //               -lb_here: the request to stay replaces a balancer's move. Every
 //               element starts on PE 0 (PeZeroMap), sets its load
-//               (UserSetLBLoad), raises a hold and calls AtSync. A CentralLB
-//               balancer (GreedyCentralLB in make test) moves some elements off
-//               PE 0, and the hold defers each such move. PE 0 expects no arrival,
+//               (UserSetLBLoad), raises a hold and calls AtSync. The balancer
+//               moves elements off PE 0 (in make test GreedyCentralLB, which
+//               moves some, and RotateLB, a TreeLB strategy, which moves all),
+//               and the hold defers each such move. PE 0 expects no arrival,
 //               so it resumes the step at once and skips the elements whose
 //               moves wait (orderedMoveWaiting). After quiescence Main sends
 //               lbStay(): an element whose balancer's move waits checks that
@@ -187,8 +188,9 @@
 //               -lb_buffered_here: a request to stay over a balancer's move left
 //               for the safe point (nextPe), with no hold. Every element starts
 //               on PE 0, sets its load, calls ReadyMigrate(false) and AtSync(0).
-//               The balancer moves some elements off PE 0; each move is left in
-//               nextPe, PE 0 resumes the step and hands every element back. A
+//               A CentralLB balancer (TreeLB refuses an element that joined
+//               with AtSync(0)) moves some elements off PE 0; each move is left
+//               in nextPe, PE 0 resumes the step and hands every element back. A
 //               destination does not hold its resume for these arrivals
 //               (AtSync(0)), but its share of the step ends only when they land
 //               or are dropped, and the next step waits for that. In
@@ -1581,7 +1583,7 @@ public:
   }
   void lbChecked(int stayers)
   {
-    if (stayers == 0) CkAbort("zc_post_rules: no balancer's move waited (give a CentralLB balancer)\n");
+    if (stayers == 0) CkAbort("zc_post_rules: no balancer's move waited (give a balancer that moves elements off PE 0)\n");
     CkPrintf("zc_post_rules: %d elements stayed over their balancer's move\n", stayers);
     if (staleLB != LB_BUFFERED_HERE) {
       probeProxy.lbSteps(1);

@@ -421,7 +421,7 @@ replaces it in each, and a request to stay is a request:
   point for lack of device memory. That includes a move left in `nextPe`
   with no hold (a step joined with `AtSync(0)` under `ReadyMigrate(false)`),
   so `migrateMe(CkMyPe())` cancels it. A balancer that does not support a dropped
-  move (TreeLB, through `BaseLB::MoveDropped`) aborts then.
+  move (HybridBaseLB, through `HybridBaseLB::MoveDropped`) aborts then.
   The element gets the step back in either order of the stay and its PE's
   resume. If the PE resumed the step first, that resume skipped an element
   whose move waited for holds or for its resume message

@@ -591,9 +591,11 @@ Arrays, reductions, multicast and load balancing:
   could arrive on the earlier one. migrateMe(CkMyPe()) is no longer
   always a no-op: it cancels a pending migration request, including a
   move a load balancer left for the element's next safe point (an
-  element that called ReadyMigrate(false)); a balancer derived from
-  CentralLB or DistBaseLB drops that move, and its destination stops
-  waiting for it. ckMigrate(CkMyPe()) does the same. Manual:
+  element that called ReadyMigrate(false)); the balancer drops that
+  move and its destination stops waiting for it, under a balancer
+  derived from CentralLB, DistBaseLB or TreeLB alike, since BaseLB counts
+  a dropped move at its destination (#4548); HybridBaseLB and the
+  balancers derived from it abort. ckMigrate(CkMyPe()) does the same. Manual:
   "Migrating objects"; internals in doc/internals/ckchannel.md; test:
   tests/charm++/zerocopy/zc_post_rules (stale_resume).
 
