@@ -177,6 +177,13 @@
 //               does not call migrateMe in that window): the runtime keeps its
 //               counts consistent there, and these lines check only that
 //               consistency (positions, hand-backs, every PE's resume).
+//               -lb_here +LBSyncResume: the other order. The step is resumed
+//               together, so no PE resumes it before the stays drop the moves:
+//               in lbStay PE 0 has resumed no step and no element has been
+//               handed back. PE 0's resume then hands the element back while
+//               the stay still waits for the hold raised again: lbRelease finds
+//               it handed back once with the stay pending, and the stay's
+//               resume (the drop hooks) runs after ResumeFromSync.
 //               -lb_buffered_here: a request to stay over a balancer's move left
 //               for the safe point (nextPe), with no hold. Every element starts
 //               on PE 0, sets its load, calls ReadyMigrate(false) and AtSync(0).
@@ -233,7 +240,7 @@
 //   request's PE (#4463); -buffered: it replaces a move left for the safe point; -here: a request to stay
 //   replaces a pending one, and the element stays; -lb_here, -lb_user_here: a request to stay replaces a
 //   balancer's move, or a request that replaced it: the move is dropped, the element is handed back once and every
-//   PE resumes the step; -lb_buffered_here: a request to
+//   PE resumes the step (+LBSyncResume: also when the PE resumes after the drop); -lb_buffered_here: a request to
 //   stay cancels a balancer's move left for the safe point with no hold: the element stays, and the next step runs
 // From: PR #4467; issues #4304, #4382 (point-to-point case), #4398 (first follow-up); larger_*,
 //   smaller_*, -start inline: the one-transfer-path change (inline posts through postTransferOp)
@@ -897,21 +904,24 @@ public:
 
   // stale_resume -lb_here, -lb_user_here: every move the balancer ordered waits
   // for the hold, and PE 0, which expects no arrival, has resumed the step
+  // (+LBSyncResume: no PE has, as the step is resumed together)
   void lbStay()
   {
     CkLocRec* rec = getCkLocRec();
     const int b = rec->pendingMigrateTo;
+    const int resumed = _lb_args.syncResume() ? 0 : 1;  // PE 0's resumes so far
     if (b == -1) {  // no move ordered: handed back by PE 0's resume
-      if (lbResumes != 1) CkAbort("element %d: no move, handed back %d times; expected 1\n", thisIndex, lbResumes);
+      if (lbResumes != resumed)
+        CkAbort("element %d: no move, handed back %d times; expected %d\n", thisIndex, lbResumes, resumed);
       rec->noteMigrationRelease();
       return;
     }
     if (rec->lbOrderedTo != b)
       CkAbort("element %d: the waiting move to PE %d is not the balancer's (PE %d)\n", thisIndex, b, rec->lbOrderedTo);
     const int epoch = rec->getLBMgr()->resumeEpoch();
-    if (epoch != 1 || lbResumes != 0)
-      CkAbort("element %d: PE %d resumed %d steps and handed it back %d times; expected 1 and 0 (its move waits)\n",
-              thisIndex, CkMyPe(), epoch, lbResumes);
+    if (epoch != resumed || lbResumes != 0)
+      CkAbort("element %d: PE %d resumed %d steps and handed it back %d times; expected %d and 0 (its move waits)\n",
+              thisIndex, CkMyPe(), epoch, lbResumes, resumed);
     lbStayed = true;
     if (staleLB == LB_USER_HERE) {
       const int p2 = b % (CkNumPes() - 1) + 1;  // neither PE 0 nor the balancer's destination
@@ -924,15 +934,17 @@ public:
     rec->noteMigrationRelease();  // posts the stay's resume message
     if (staleLB == LB_HERE) rec->noteMigrationHold(CkMigrationHoldKind::PostTransfer);  // before it runs
   }
-  // -lb_here: the stay's resume message found the hold raised again
+  // -lb_here: the stay's resume message found the hold raised again. Under
+  // +LBSyncResume PE 0's resume came after the drop and handed the element back.
   void lbRelease()
   {
     if (!lbStayed || staleLB != LB_HERE) return;
     CkLocRec* rec = getCkLocRec();
-    if (lbResumes != 0 || rec->pendingMigrateTo != CkMyPe())
-      CkAbort("element %d: handed back %d times, pending request for PE %d; expected 0 and PE %d (the stay waits "
+    const int resumes = _lb_args.syncResume() ? 1 : 0;
+    if (lbResumes != resumes || rec->pendingMigrateTo != CkMyPe())
+      CkAbort("element %d: handed back %d times, pending request for PE %d; expected %d and PE %d (the stay waits "
               "for the hold raised after its release)\n",
-              thisIndex, lbResumes, rec->pendingMigrateTo, CkMyPe());
+              thisIndex, lbResumes, rec->pendingMigrateTo, resumes, CkMyPe());
     rec->noteMigrationRelease();  // posts the stay's resume message again
   }
   void lbCheck()

@@ -422,6 +422,18 @@ replaces it in each, and a request to stay is a request:
   with no hold (a step joined with `AtSync(0)` under `ReadyMigrate(false)`),
   so `migrateMe(CkMyPe())` cancels it. A balancer that does not support a dropped
   move (TreeLB, through `BaseLB::MoveDropped`) aborts then.
+  The element gets the step back in either order of the stay and its PE's
+  resume. If the PE resumed the step first, that resume skipped an element
+  whose move waited for holds or for its resume message
+  (`orderedMoveWaiting`), and the stay's resume hands it back
+  (`lbCheckWaitRelease`); a move left in `nextPe` kept no step from the
+  element. If the PE resumes the step after the drop (a step
+  resumed together, or a PE still waiting for other arrivals),
+  `orderedMoveWaiting` is false by then, so that resume hands the element
+  back while the stay may still wait for its holds; the drop hooks then run
+  after `ResumeFromSync`, and origins and channel senders wait longer for the
+  cancel or the reopen. `zc_post_rules` `stale_resume -lb_here` tests the
+  first order, `-lb_here +LBSyncResume` the second.
 
 A message that finds `resumePosted` cleared still counts its deferral as
 finished (`CkMigrationFinished`) and its quiescence count, as for a gone

@@ -2977,9 +2977,13 @@ void CkLocRec::requestStay()
 #if CMK_LBDB_ON
   // A balancer's move still to be made is dropped if the stay replaces a
   // request: that move or one that replaced it (under +LBAsync, also one made
-  // before the posted move runs). The step goes back to the element when the
-  // stay resumes (resumeDeferredMigration); a move left in nextPe kept no step
-  // from it (orderedMoveWaiting).
+  // before the posted move runs). The step goes back to the element in either
+  // order: if its PE resumed the step first, when the stay resumes
+  // (resumeDeferredMigration); if the PE resumes it later (a step resumed
+  // together, or a PE still waiting for other arrivals), from that resume,
+  // while the stay may still wait for its holds, and the drop hooks run after
+  // ResumeFromSync (ckchannel.md, "The receiving element"). A move left in
+  // nextPe kept no step from it (orderedMoveWaiting).
   if (lbOrderedTo >= 0 && (pendingMigrateTo != -1 || resumePosted || nextPe != -1))
     dropOrderedMove("a later request to stay replaced it");
   nextPe = -1;
