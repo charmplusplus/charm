@@ -703,6 +703,12 @@ void CkUnpackRdmaPtrs(char *msgBuf){
 }
 
 
+// The receive buffers of CkRdmaIssueRgets are aligned like the data of the
+// CmiAlloc block that holds them, since a NIC writes into a misaligned
+// destination more slowly (reconverse doc/internals/comm-backend.md,
+// "Message memory layout").
+static constexpr int kNcpyRecvAlign = CMI_ALLOC_ALIGN;
+
 // Determine the number of ncpy ops and the sum of the ncpy buffer sizes
 // from the metadata message
 void getRdmaNumopsAndBufsize(envelope *env, int &numops, int &bufsize, int &rootNode) {
@@ -714,7 +720,7 @@ void getRdmaNumopsAndBufsize(envelope *env, int &numops, int &bufsize, int &root
   for(int i=0; i<numops; i++){
     CkNcpyBuffer w;
     up|w;
-    bufsize += CK_ALIGN(w.cnt, 16);
+    bufsize += CK_ALIGN(w.cnt, kNcpyRecvAlign);
   }
 }
 
@@ -792,7 +798,7 @@ envelope* CkRdmaIssueRgets(envelope *env, ncpyEmApiMode emMode, void *forwardMsg
   CkPackMessage(&env); // Pack message to ensure corret copying into copyenv
 
   msgsize = env->getTotalsize();
-  int totalMsgSize = CK_ALIGN(msgsize, 16) + bufsize;
+  int totalMsgSize = CK_ALIGN(msgsize, kNcpyRecvAlign) + bufsize;
   NcpyEmInfo *ncpyEmInfo;
   int layerInfoSize, ncpyObjSize, extraSize;
 
@@ -821,11 +827,11 @@ envelope* CkRdmaIssueRgets(envelope *env, ncpyEmApiMode emMode, void *forwardMsg
   copyenv->setTotalsize(totalMsgSize);
 
   if(ncpyMode == CkNcpyMode::RDMA) {
-    ncpyEmInfo = (NcpyEmInfo *)((char *)copyenv + CK_ALIGN(msgsize, 16) + bufsize);
+    ncpyEmInfo = (NcpyEmInfo *)((char *)copyenv + CK_ALIGN(msgsize, kNcpyRecvAlign) + bufsize);
     setNcpyEmInfo(ncpyEmInfo, copyenv, numops, forwardMsg, emMode);
   }
 
-  char *buf = (char *)copyenv + CK_ALIGN(msgsize, 16);
+  char *buf = (char *)copyenv + CK_ALIGN(msgsize, kNcpyRecvAlign);
 
   CkUnpackMessage(&copyenv);
 
@@ -870,7 +876,7 @@ envelope* CkRdmaIssueRgets(envelope *env, ncpyEmApiMode emMode, void *forwardMsg
     memcpy(source.layerInfo, dest.layerInfo, layerInfoSize);
 
     //Update the pointer
-    buf += CK_ALIGN(source.cnt, 16);
+    buf += CK_ALIGN(source.cnt, kNcpyRecvAlign);
     p|source;
   }
 
