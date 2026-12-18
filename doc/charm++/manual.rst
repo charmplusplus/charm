@@ -5785,9 +5785,16 @@ transfer into the CkNcpyBuffer buffer. In those cases where the
 application can determine data transfer completion through other
 synchronization mechanisms, the callback is not entirely useful and in
 such cases, ``CkCallback::ignore`` can be passed as the callback
-parameter. A destination buffer for a large transfer should be aligned to 64
-bytes (``CkRdmaAlloc`` returns such memory): some networks write into a
-misaligned destination several times more slowly.
+parameter.
+
+The destination of a large RDMA transfer, in host or device memory, should
+start at a 64-byte-aligned address: on some networks a write into a misaligned
+destination is several times slower. For a Direct API buffer, ``CkRdmaAlloc``
+returns such memory, while ``malloc`` and ``new`` give only 16-byte alignment;
+use ``aligned_alloc(64, n)`` (``n`` a multiple of 64) or ``posix_memalign``.
+For the receive pointer of a ``CkDeviceBuffer`` (device zero-copy) transfer, a
+base returned by ``cudaMalloc`` or ``hipMalloc`` is aligned, and an offset into
+it should be a multiple of 64 bytes.
 
 .. code-block:: c++
 
