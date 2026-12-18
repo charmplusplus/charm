@@ -1324,8 +1324,10 @@ travel as host bytes in the migration message, through the device table
   checks the owner is quiet again after its copies (`region_errors
   device_inflight`).
 - At the new PE the region is allocated on that PE's device
-  (`arrivalDevice`: the device HAPI made current on the PE in a CUDA or HIP
-  build, the mock's current device otherwise). A PE whose process sees no
+  (`arrivalDevice`: the device current on the PE, which the table's
+  `copyAsync` returns for 0 bytes on the NULL stream; in a CUDA or HIP build
+  the one HAPI made current under `+gpumap block` or `roundrobin`, the one
+  the program made current under `+gpumap none`). A PE whose process sees no
   device (`numDevices` 0, or `CkPersistentSetPeDeviceForTest`) aborts the
   unpack of any device region (Q103). `CkRegion::pup` unpacks the bytes into
   a temporary host buffer and copies them to the region on the device's
@@ -1441,8 +1443,9 @@ prints a warning: a put lands without a message and is not recorded.
   twice, leaking a handle whose process notice never goes, so the owner's
   destroy waits forever.
 - Device memory aborts in `newRegion` without device operations (a build
-  without CUDA or HIP, P34), and from `CkRegion::alloc` under `+gpupool`
-  (P41).
+  without CUDA or HIP, P34), and from an array element's `CkRegion::alloc`
+  under `+gpupool` (P41; any element, since `setMigratable(true)` can follow
+  the alloc).
 - A migration's misuse aborts: a migration of an element with live regions,
   counters or attachments outside a step joined with a blocking `AtSync`; at
   such a step a destroy in progress, or a transfer, fired round or queued

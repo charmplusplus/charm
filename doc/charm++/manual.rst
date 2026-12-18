@@ -4771,6 +4771,16 @@ Data sent repeatedly between the same partners, into the receiver's own buffers
    for halo3d and 2.6 to 9 times for transpose; on two nodes, with
    ``CkRegion::alloc`` and ``+ipc``, 1.6 to 3.3 times for halo3d and 1.1 to
    1.6 times for transpose (1.5 to 2.1 times for halo3d without ``+ipc``).
+   These numbers come from commbench (``benchmarks/charm++/commbench``), in
+   production builds. The ping-pong is its ``lat`` pattern, one process on
+   each of two nodes: the ``region`` method (a put into a region over the
+   receiver's buffer, counted by a ``CkCounter`` of 1) against ``msg``, the
+   median of 5 runs. halo3d and transpose are its ``--pattern halo3d`` and
+   ``--pattern transpose``, with 8 processes of 15 PEs per node and one array
+   element per PE: faces of 1, 16 and 256 KiB, pieces of 1, 16 and 128 KiB
+   per pair, the ``region`` and ``region.alloc`` methods against ``marshal``,
+   the median of 5 repeats of the time per round; the one-node ratios are
+   with ``+ipcmode xpmem``.
    Regions lose in one case. A region over the
    object's own memory, between processes of one host run with ``+ipc`` in
    the default (POSIX shared memory) mode, is 2 to 3 times slower than a
@@ -12108,8 +12118,8 @@ region, and on memory that is not on ``dev``. Pieces, counters, targets,
 ``s`` before the call. A put into a device region without a stream uses the
 default stream. Sources and destinations may be device or host memory; device
 memory as the source of a put (or the destination of a get) needs a device
-region or a stream (error-checking builds abort otherwise). A stream into a
-host region of the owner's process copies on that stream; a stream into a
+region or a stream (error-checking builds abort otherwise). A stream with a
+host region of the owner's process copies on that stream; a stream with a
 host region of another process aborts, naming the owner.
 
 - A device transfer completes, and its counter and ``.local`` are lowered,
@@ -12180,8 +12190,19 @@ network prints a notice saying why.
   with the network when it is created, whichever path its transfers take.
   An origin's device source (a get's device destination) is registered once
   per allocation and the registration is kept: ``+region_device_reg_cache N``
-  sets how many a process keeps (default 1024). Device memory the network
-  cannot register aborts the transfer, after a notice that says why.
+  sets how many a process keeps (default 1024).
+- **Registration.** In a run of several processes, the NIC must be able to
+  register device memory (GPUDirect RDMA: the peermem kernel module, or
+  DMA-BUF). Where it cannot, the network layer aborts when the region is
+  created, or, for an origin's device source or a get's device destination,
+  when the transfer is issued; the transfer is not staged. Run with
+  ``+lci_no_put_signal`` (device transfers to other processes are then
+  staged through host memory) or with ``+nordma`` (which also stages the
+  transfers of host regions). A later release of Reconverse stages such
+  transfers instead of aborting.
+- Separately, device memory whose allocation the device operations cannot
+  identify (its base or its id) aborts the transfer, after a notice that
+  says why.
 - ``+region_device_ipc off`` sends the device transfers of processes on the
   owner's host through the network instead of IPC mappings (default ``on``).
 
@@ -12199,18 +12220,25 @@ with these additions:
   before the ``pup``, and its copies run on a stream of its own and do not
   wait for the program's streams.
 - A ``CkRegion::alloc`` region of device memory is allocated again on the
-  device of the new PE (the one HAPI made current there), and its live
+  device current on the new PE when the element arrives: under ``+gpumap
+  block`` or ``roundrobin``, the one HAPI made current there; under
+  ``+gpumap none``, the one the program made current on that PE (device 0
+  if it made none). Its live
   contents travel through host memory: when the element is packed, the
   runtime system copies them from the device into the migration message and
   waits for the copy; when it is unpacked, it copies them to the new device
   and waits again. They are on the new device before ``ckJustMigrated``, as
   the contents of a host region are; the PE runs nothing else while it
   waits. ``SkipDeadContents`` leaves dead contents out, as for host memory.
-- Under ``+gpupool``, ``CkRegion::alloc`` of device memory aborts: the
-  pool would not count that memory when it admits a migrating element, so
-  the new PE could lack it. Under ``+gpupool``, give the region memory from
-  ``CkDeviceMalloc`` instead, as a region of the program's own memory (next
-  item).
+- Under ``+gpupool``, ``CkRegion::alloc`` of device memory by an array
+  element aborts: the pool would not count that memory when it admits a
+  migrating element, so the new PE could lack it. This holds for an element
+  that called ``setMigratable(false)`` too, since a later
+  ``setMigratable(true)`` lets the balancer migrate it. Under ``+gpupool``,
+  give an element's region memory from ``CkDeviceMalloc`` instead, as a
+  region of the program's own memory (next item). A group, nodegroup or
+  chare, which does not migrate, may use ``CkRegion::alloc`` of device memory
+  under ``+gpupool``.
 - A region of device memory the program allocated travels as any region of
   its own memory: ``pup`` carries the buffer, usually with
   ``pup_buffer_device``, and calls ``reopen``, which takes the device from
@@ -12252,8 +12280,8 @@ all; this includes the first and only copy when the owner destroys soon
 after sending it, since the destroy's message can overtake it); deleting an
 array element that holds a target of a live region or counter (see When to
 call destroy); a device region, a stream, or a transfer into a device region
-in a build without CUDA or HIP; a stream into a host region of another
-process; a device transfer whose memory the network cannot register; the
+in a build without CUDA or HIP; a stream with a host region of another
+process; a device transfer whose memory's allocation cannot be identified; the
 migration of an element that owns a device region to a PE whose process sees
 no device; ``r.target(origin)`` on a region not made with a
 callback; an action entry method with parameters; ``.local`` and ``.done``

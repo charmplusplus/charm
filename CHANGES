@@ -152,7 +152,8 @@ Programming model and language bindings:
 
 - Regions, counters and targets (ckpersistent.h, included by
   charm++.h): an owner object (an array element, group, nodegroup or
-  chare) registers host memory once as a CkRegion, divided into
+  chare) registers memory once as a CkRegion (host memory, or in a
+  CUDA or HIP build device memory: see the next item), divided into
   pieces, and counts the transfers into it with a CkCounter, whose
   action, a callback, runs once per round of transfers (an action
   entry method taking a CkDataMsg* gets the round as its reference
@@ -231,6 +232,35 @@ Programming model and language bindings:
   except that CkPutOpts::stream takes a pointer or nullptr:
   stream(0) and stream(NULL) no longer compile; pass nullptr for the
   default stream.
+
+- Device regions (#4544): in a build with CUDA or HIP, a CkRegion may
+  be device memory (CkRegion(buf, bytes, CkMem::Device, dev), the
+  simple form with a callback, or CkRegion::alloc(bytes,
+  CkMem::Device, dev)), and CkPutOpts::stream orders a CkPut or CkGet
+  after the work queued on a stream. Within a process a device
+  transfer is a device copy; between processes it goes through a CUDA
+  or HIP IPC mapping (+ipc), through the network into device memory
+  (GPUDirect), or is staged through host memory (+nordma, or a network
+  without put with signal). In a run of several processes the NIC must
+  be able to register device memory (the peermem module or DMA-BUF);
+  where it cannot, run with +lci_no_put_signal or +nordma. An owner of
+  a device region migrates: a CkRegion::alloc region is allocated
+  again on the new PE's device and its live contents travel through
+  host memory; a region of the program's own device memory is carried
+  by its pup and reopened there. Manual: "Device Memory" under
+  "Regions, Counters and Targets"; internals in
+  doc/internals/persistent-family.md; tests/charm++/persistent
+  (region_device, over reconverse's mock device operations) and
+  tests/charm++/cuda/persistent. Changes in behavior:
+  - CkCounter::value() is checked as an owner call: in builds with
+    error checking, a call from outside the owner object, for example
+    from a Ccd callback, now aborts.
+  - In a CUDA or HIP build, the device operations installed at startup
+    make a host region over managed memory, or over device memory,
+    abort when it is created, where before it was accepted.
+  - In such builds with error checking, the source of each host put
+    (the destination of each host get) is checked with pointerDevice:
+    device memory there aborts unless the call gives a stream.
 
 - Coroutine entry methods (#4231): an entry method tagged [coroutine]
   is a C++20 coroutine that waits for [inbox] entry methods with
