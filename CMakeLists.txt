@@ -1133,6 +1133,19 @@ if (NOT CMK_WINDOWS)
   file(APPEND ${optfile_sh} "CMK_LIBS=\"$CMK_LIBS -lz ${DL_LIB}\"\n")
 endif()
 
+# A static libreconverse (the Windows builds) does not carry its own
+# dependencies the way the shared one does, so programs that charmc links must
+# name them: hwloc, when reconverse was built with CPU affinity.
+if(TARGET reconverse)
+  get_target_property(_reconverse_type reconverse TYPE)
+  get_target_property(_reconverse_deps reconverse LINK_LIBRARIES)
+  if(_reconverse_type STREQUAL "STATIC_LIBRARY" AND "HWLOC::HWLOC" IN_LIST _reconverse_deps)
+    # HWLOC::HWLOC is an imported target of reconverse's directory and not
+    # visible here; FindHWLOC's cache entry is.
+    file(APPEND ${optfile_sh} "CMK_LIBS=\"$CMK_LIBS ${HWLOC_LIBRARY}\"\n")
+  endif()
+endif()
+
 if(CMK_COVERAGE)
   file(APPEND ${optfile_sh} "CMK_COVERAGE=1\n")
 endif()
