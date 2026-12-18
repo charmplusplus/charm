@@ -15125,7 +15125,9 @@ build copies into ``<builddir>/bin``:
 
 ``+pe`` is always the total number of PEs across all processes, and it
 must be a multiple of the number of processes; each process gets the
-same number. ``lcrun`` only starts processes on the local machine.
+same number. ``lcrun`` only starts processes on the local machine;
+:numref:`sec:multihost` describes runs on several machines that have no
+batch system, and :numref:`sec:cloud` runs on cloud instances.
 
 Inside a batch allocation, start the program with the site's launcher,
 such as ``srun``, ``mpirun`` or ``mpiexec``, and give it the number of
@@ -15156,6 +15158,266 @@ program:
 .. code-block:: bash
 
    $ gdb --args ./pgm +pe 1
+
+.. _sec:multihost:
+
+Several Machines Without a Batch System
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A group of machines that reach each other by ``ssh``, such as a small
+laboratory cluster or a set of cloud instances, has no launcher that
+sets up the job environment, and ``lcrun`` starts processes on one
+machine only. On such machines each process is started by ``ssh`` with
+five environment variables, from which the network layer (LCI) finds
+its peers over TCP:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Variable
+     - Value
+   * - ``LCT_PMI_BACKEND``
+     - ``tcp``
+   * - ``RANK``
+     - the number of this process, from 0
+   * - ``WORLD_SIZE``
+     - the number of processes
+   * - ``LCI_MASTER_ADDR``
+     - the host name or address of the machine that runs process 0, the
+       same value for every process
+   * - ``LCI_MASTER_PORT``
+     - a TCP port that is free on that machine, the same value for every
+       process
+
+Process 0 listens on that port and the others connect to it; this
+connection is used only to exchange addresses while the program starts,
+and the program's messages then travel on the network chosen below. A
+process that cannot reach process 0 gives up after 60 seconds
+(``LCT_PMI_TCP_TIMEOUT_SEC`` changes this).
+
+A minimal launcher is a loop over the processes. This one takes a file
+with one host per line, the number of processes and the command, and
+places consecutive processes on the same host:
+
+.. code-block:: bash
+
+   #!/bin/bash
+   # usage: sshrun.sh hostfile nprocs ./pgm args...
+   hosts=($(cat "$1")); n=$2; shift 2
+   port=23456
+   for r in $(seq 0 $((n - 1))); do
+     h=${hosts[$((r * ${#hosts[@]} / n))]}
+     ssh "$h" "cd $PWD && env LCT_PMI_BACKEND=tcp RANK=$r WORLD_SIZE=$n \
+         LCI_MASTER_ADDR=${hosts[0]} LCI_MASTER_PORT=$port $*" &
+   done
+   wait
+
+.. code-block:: bash
+
+   $ ./sshrun.sh hosts 4 ./pgm +pe 8      # 4 processes on the hosts in the file, 8 PEs in total
+
+A launcher for regular use needs more than this loop. It should:
+
+- choose a port that is free, outside the range the system hands out
+  to outgoing connections (on Linux, below 32768), and a different one
+  for each run, so that two runs do not meet;
+- stop the remaining processes when one fails, since a process whose
+  peer has aborted may wait for it, and return the failed process's
+  exit status;
+- pass on the environment variables the program needs, which ``ssh``
+  does not carry: those of the runtime and of the network (names
+  starting with ``CHARM_``, ``CK_``, ``CMI_``, ``LCI_`` and ``FI_``).
+
+The test harness takes such a launcher like any other, so a test
+directory's ``make test`` then runs across the machines
+(:numref:`sec:testing`):
+
+.. code-block:: bash
+
+   $ TESTRUN_PROCS=2 TESTRUN_LAUNCHER="$HOME/sshrun.sh $HOME/hosts" make test
+
+Three things must be the same on every machine:
+
+- **The program and its directory.** Every process is started in the
+  same directory by path, loads the same executable and the Charm++
+  libraries it was linked with, and may read files that another process
+  wrote there. Keep the build and the run directory on a file system
+  all machines mount at the same path; exporting the directory from the
+  first machine over NFS is enough for a few machines.
+- **The libfabric library.** LCI reaches the network through libfabric,
+  and all processes must load the same version.
+- **Address-space layout, for migratable threads.** Programs that move
+  user-level threads between processes (AMPI, and Charm++ programs with
+  migratable threaded entry methods) need every process started under
+  ``setarch $(uname -m) -R``, placed in front of the program in the
+  launch.
+
+**Choosing the network.** libfabric offers several *providers*, and
+without direction it may pick a different one than intended. Name the
+provider in the environment of every process:
+
+.. code-block:: bash
+
+   LCI_ATTR_BACKEND=ofi FI_PROVIDER=tcp LCI_ATTR_OFI_PROVIDER_NAME=tcp
+
+``tcp`` works on any network; on a machine with a faster network use
+its provider instead (``fi_info -l`` lists those available, and
+:numref:`sec:cloud` gives the settings for one of them).
+``LCI_ATTR_BACKEND=ofi`` is needed when LCI was built on a machine that
+also has the InfiniBand verbs development files installed: LCI then
+contains a verbs backend as well and may choose it for a device that
+libfabric should drive.
+
+**libfabric version.** Use a recent libfabric. With libfabric 1.14.0,
+the version some Linux distributions still ship, about 1 in 100
+two-process launches across two machines over the ``tcp`` provider hung
+or aborted while starting; on another pair of machines with libfabric
+2.7.0 the same test showed no such failure in 900 launches. A libfabric installed outside the system
+directories is selected at build time with ``OFI_ROOT`` (and
+``PKG_CONFIG_PATH`` pointing at its ``pkgconfig`` directory) in the
+environment of ``./build``.
+
+**Processes, PEs and cores.** As on one machine, ``+pe`` is the total
+and every process gets the same number of PEs. For timing runs, give
+each PE its own physical core: on machines with two hardware threads
+per core, the number of PEs on a machine should not exceed half the
+number of processors the operating system reports.
+
+.. _sec:cloud:
+
+Running in the Cloud
+~~~~~~~~~~~~~~~~~~~~
+
+Virtual machines rented from a cloud provider are machines without a
+batch system, and everything in :numref:`sec:multihost` applies to
+them. This section adds what is particular to the cloud: the network
+between instances has to be asked for, the machines are paid for by the
+second, and they may be taken away. The steps were carried out on
+Amazon Web Services (AWS) with Amazon Linux 2023 on x86_64 instances;
+the last part says what is expected to carry over to other providers.
+
+**A way of working.** Development does not need the fast network.
+Build and debug on two small instances with ordinary networking and the
+``tcp`` provider, and start instances with the fast network only for
+runs that measure it. Install the tools and build Charm++ once,
+save the instance's disk as a machine image, and start later instances
+from the image: a cluster is then ready within minutes of the
+request. Stop or terminate instances when a run ends; a stopped
+cluster costs only the storage of its disks and images.
+
+**Building on Amazon Linux 2023.** The stock image has no compiler. The
+packages a build needs, and the build:
+
+.. code-block:: bash
+
+   $ sudo dnf install -y gcc-c++ make cmake git libfabric-devel hwloc-devel zlib-devel
+   $ git clone --recurse-submodules https://github.com/charmplusplus/charm.git
+   $ cd charm
+   $ ./build charm++ reconverse-linux-x86_64 --with-production -j8
+
+The distribution's libfabric is version 1.14 (see the note on versions
+above) and has no provider for AWS's fast network; installing the EFA
+software described below, on every kind of instance, provides a current
+libfabric for both.
+
+**Instances that can talk to each other.** Start the instances of one
+cluster
+
+- in one availability zone and, for the lowest latency, in one *cluster
+  placement group*;
+- with a *security group* that allows all traffic from the group
+  itself, and ``ssh`` from your own address only. Nothing else needs to
+  be open;
+- with a key pair for ``ssh`` from the first instance to the others,
+  since the launcher runs there.
+
+Use the instances' private addresses in the host file.
+
+**The fast network: Elastic Fabric Adapter (EFA).** EFA is AWS's
+network interface for tightly coupled programs; libfabric drives it
+through the ``efa`` provider, without TCP. To use it:
+
+1. Choose an instance type that supports EFA (the ``n`` types such as
+   c5n, the hpc types, and the larger sizes of many others), and
+   request the network interface with interface type ``efa`` when
+   starting the instance.
+2. Add to the security group an *outbound* rule that allows all traffic
+   to the group itself, next to the inbound one. Without it the
+   connection between two instances is set up and then no data arrives.
+3. Install the EFA software on each instance, and reboot:
+
+   .. code-block:: bash
+
+      $ curl -O https://efa-installer.amazonaws.com/aws-efa-installer-latest.tar.gz
+      $ tar xf aws-efa-installer-latest.tar.gz && cd aws-efa-installer
+      $ sudo ./efa_installer.sh -y && sudo systemctl reboot
+
+   It installs the device driver and a libfabric under
+   ``/opt/amazon/efa``.
+4. Build Charm++ against that libfabric:
+
+   .. code-block:: bash
+
+      $ export OFI_ROOT=/opt/amazon/efa PKG_CONFIG_PATH=/opt/amazon/efa/lib64/pkgconfig
+      $ ./build charm++ reconverse-linux-x86_64 --with-production -j8
+
+5. Check the network by itself before running a Charm++ program:
+   ``fi_info -p efa`` lists the device, and ``fi_pingpong -e rdm -p efa``
+   on one instance with ``fi_pingpong -e rdm -p efa <first instance>``
+   on another exchanges messages.
+6. Run with these settings in the environment of every process:
+
+   .. code-block:: bash
+
+      LCI_ATTR_BACKEND=ofi FI_PROVIDER=efa LCI_ATTR_OFI_PROVIDER_NAME=efa LCI_ATTR_NET_MAX_CQES=32768
+
+   ``FI_PROVIDER`` restricts libfabric to the named provider, so a run
+   that cannot use EFA fails at start instead of using TCP without
+   notice. The last setting reduces the size of the completion queues
+   LCI asks for; the EFA device refuses LCI's default size, and the
+   program then stops at start with an "Invalid argument" error from
+   ``fi_cq_open``.
+
+In a first measurement on a pair of c5n.9xlarge instances, small
+messages between two processes on different instances took about a
+quarter less time over ``efa`` than over ``tcp``. The zero-copy
+operations (:numref:`zerocopy api`) have not been tuned for EFA: in the
+same measurement the zero-copy entry method send was slower over
+``efa`` than over ``tcp``. Older EFA devices, c5n among them, have no
+remote read operation in hardware, and libfabric carries it out with
+messages.
+
+**Instances with GPUs.** A CUDA build of Charm++ needs the NVIDIA
+driver and the CUDA toolkit on the instance (Amazon Linux 2023 provides
+both as packages after ``sudo dnf install nvidia-release``) and, like
+every build, the EFA software's libfabric. On the GPU instance types
+tried so far (g4dn, with T4 GPUs), a CUDA build runs on one instance
+only, with ``LCI_ATTR_BACKEND=ofi FI_PROVIDER=shm
+LCI_ATTR_OFI_PROVIDER_NAME=shm``: it cannot start with the ``tcp``
+provider or with the EFA device of these instance types, because
+neither can carry GPU memory. Charm++'s own tests pass in that
+configuration with one and with two processes; transfers of GPU memory
+between two processes have failed there and are not yet supported.
+Runs across GPU instances need an instance type whose EFA device
+supports GPU memory; none has been tried with Charm++.
+
+**Paying less, and losing instances.** *Spot* instances cost a fraction
+of the regular (*on-demand*) price, but the provider may take one back
+at two minutes' notice, and at times has none to offer for a given type
+and zone. A Charm++ run does not survive the loss of an instance. Use
+spot instances for short runs and for runs that write checkpoints
+(:numref:`sec:checkpoint`) to storage that outlives the instance, and
+on-demand instances when a lost run would cost more than the
+difference. When one instance of a cluster is taken back, stop the
+others: they keep running, and charging, with nothing to do.
+
+**Other providers.** Only AWS has been tried. What should carry over:
+the launch through ``ssh`` and its five variables, the shared
+directory, and the ``tcp`` provider, which need nothing from the
+provider but instances that reach each other. What will differ is the
+fast network, which each provider offers under its own name, with its
+own libfabric provider or with InfiniBand, on its own instance types.
 
 .. _command line options:
 .. _network command line options:
