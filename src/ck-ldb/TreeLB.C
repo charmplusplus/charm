@@ -531,10 +531,11 @@ void TreeLB::objMovedIn(bool waitBarrier)
             "are strategies of TreeLB\n");
 
   int level = 0;
-  // Only arrivals this balancer ordered are reported here (CkLocMgr::emigrate marks
-  // them), so one outside a step, or beyond the ordered count once the decision is
-  // known, is a runtime error. Counting it would leave load_received !=
-  // expected_incoming forever and this PE would never resume its elements.
+  // Only arrivals this balancer ordered (CkLocMgr::emigrate marks them) and its
+  // dropped moves (MissMigrate) are reported here, so one outside a step, or
+  // beyond the ordered count once the decision is known, is a runtime error.
+  // Counting it would leave load_received != expected_incoming forever and this
+  // PE would never resume its elements.
   if (numLevels == 0 || !awaitingLB[level] ||
       (decision_received && load_received[level] >= expected_incoming[level]))
     abortUnorderedArrival();

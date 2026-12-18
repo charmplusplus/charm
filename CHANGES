@@ -619,7 +619,14 @@ Arrays, reductions, multicast and load balancing:
   read sessions on different files can be in progress at the same
   time, a 0-byte write session completes at once, a read session
   frees its array and group, and the output file is opened in binary
-  mode on Windows (#4153). New test io_sessions.
+  mode on Windows (#4153). New test io_sessions. Reads on a session
+  that starts above offset 0, and reads in the last reader's extra
+  bytes, complete and post no unmatched buffers; a session's bytes
+  are split evenly among its readers (sizes differ by at most one
+  byte); the reader count is limited to the session's bytes, so a
+  session smaller than numReaders (or the default reader count) has
+  one reader per byte; Ck::IO::read aborts, in production builds
+  too, on a read outside the session (#4494). New test io_serveread.
 
 Checkpoint and fault tolerance:
 

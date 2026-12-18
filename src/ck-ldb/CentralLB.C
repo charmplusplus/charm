@@ -209,6 +209,10 @@ void CentralLB::InvokeLB()
 
   // if num of processor is only 1, nothing should happen
   if (!QueryBalanceNow(step()) || CkNumPes() == 1) {
+    // With one PE there is no decision to carry a rescale request: the step
+    // takes PE 0's own.
+    if (CkNumPes() == 1 && QueryBalanceNow(step()) && lbmgr->rescaleSeqForStep() != 0)
+      lbmgr->setStepRescale(lbmgr->rescaleSeqForStep());
     MigrationDone(0);
     return;
   }
@@ -456,6 +460,7 @@ void CentralLB::BuildStatsMsg()
   if (CkMyPe() == 0) lbmgr->get_avail_vector(msg->avail_vector);
 
   msg->sync_resume = LBManager::stepSyncBit();
+  if (CkMyPe() == 0) msg->rescale_seq = lbmgr->rescaleSeqForStep();
 
   CmiAssert(statsMsg == NULL);
   statsMsg = msg;
@@ -521,20 +526,6 @@ void CentralLB::Migrated(int waitBarrier)
     }
   }
 #endif
-}
-
-void CentralLB::MissMigrate(int waitForBarrier)
-{
-  Migrated(waitForBarrier);
-}
-
-// An element destroyed after this balancer's move for it was delivered to its
-// PE but before the move was made (posted under +LBAsync, or buffered until the
-// element is ready to migrate): its destination stops waiting for it, as for
-// one that died before the decision reached its PE.
-void CentralLB::MoveDropped(int toPe, int waitBarrier)
-{
-  thisProxy[toPe].MissMigrate(waitBarrier);
 }
 
 // build a complete data from bufferred messages
@@ -649,7 +640,10 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
     const int msg_n_objs = m->objData.size();
     DEBUGF(("Stats msg received, %d %d %d %p step %d\n", pe,stats_msg_count,msg_n_objs,m,step()));
 	
-    if (pe == 0) statsAvailVector = m->avail_vector;
+    if (pe == 0) {
+      statsAvailVector = m->avail_vector;
+      statsRescaleSeq = m->rescale_seq;
+    }
 
     if (statsMsgsList[pe] != 0) {
       CkPrintf("*** Unexpected CLBStatsMsg in ReceiveStats from PE %d ***\n",
@@ -998,6 +992,7 @@ void CentralLB::sendDecision(LBMigrateMsg* migrateMsg)
   const bool scatter = _lb_args.lbPeerDecision();
 #endif
   migrateMsg->sync_resume = statsSyncResume;
+  migrateMsg->rescale_seq = statsRescaleSeq;
   if (scatter)
     InitiateScatter(migrateMsg);
   else
@@ -1062,6 +1057,7 @@ void CentralLB::InitiateScatter(LBMigrateMsg *msg) {
   leftMsg->lb_nbatches = rightMsg->lb_nbatches = msg->lb_nbatches;
   leftMsg->lb_batch_pe = rightMsg->lb_batch_pe = msg->lb_batch_pe;
   leftMsg->sync_resume = rightMsg->sync_resume = msg->sync_resume;
+  leftMsg->rescale_seq = rightMsg->rescale_seq = msg->rescale_seq;
 
   int *migrateTally = new int[CkNumPes()];
   memset(migrateTally, 0, CkNumPes() * sizeof(int));
@@ -1127,6 +1123,7 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
         msgCopy->lb_nbatches = msg->lb_nbatches;
         msgCopy->lb_batch_pe = msg->lb_batch_pe;
         msgCopy->sync_resume = msg->sync_resume;
+        msgCopy->rescale_seq = msg->rescale_seq;
         msgCopy->numMigrates = msg->numMigrates;
         msgCopy->avail_len = msg->avail_len;
         memcpy(msgCopy->avail_vector, msg->avail_vector, msg->avail_len);
@@ -1157,6 +1154,7 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
       rightMsg->lb_nbatches = leftMsg->lb_nbatches;
       rightMsg->lb_batch_pe = leftMsg->lb_batch_pe;
       rightMsg->sync_resume = leftMsg->sync_resume;
+      rightMsg->rescale_seq = leftMsg->rescale_seq;
       leftMsg->numMigrates = 0;
       leftMsg->lastPeInSpan = middlePe - 1;
       for (int i = 0; i < numMigrates; i++) {
@@ -1306,6 +1304,7 @@ void CentralLB::ReceiveMigration(LBScatterMsg *m) {
   storedScatterMsg = m;
   if (m->avail_len > 0) lbmgr->setDecidedAvail(m->avail_vector);
   if (m->sync_resume) lbmgr->setStepSyncResume();
+  if (m->rescale_seq != 0) lbmgr->setStepRescale(m->rescale_seq);
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
 #endif
@@ -1326,6 +1325,7 @@ void CentralLB::ReceiveMigration(LBMigrateMsg *m)
   storedMigrateMsg = m;
   lbmgr->setDecidedAvail(m->avail_vector);
   if (m->sync_resume) lbmgr->setStepSyncResume();
+  if (m->rescale_seq != 0) lbmgr->setStepRescale(m->rescale_seq);
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
 #endif
@@ -1535,8 +1535,21 @@ void CentralLB::MigrationDoneImpl (int balancing)
   LBManager::Object()->MigrationDone();    // call registered callbacks
 
   LoadbalanceDone(balancing);        // callback
+  if (lbmgr->stepRescale() != 0) {
+    // PE 0 orders the rescale point once every PE's barrier arrivals are in;
+    // the moves of elements that joined with AtSync(0) are counted instead.
+    lbmgr->takeSyncResume(balancing);
+    rescaleBalancing = balancing;
+    int values[LBManager::kRescaleValues];
+    const int pendingArrivals = future_migrates_expected > future_migrates_completed
+                                    ? future_migrates_expected - future_migrates_completed
+                                    : 0;
+    LBManager::rescaleStepValues(values, this, pendingArrivals);
+    contribute(sizeof(values), values, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(CentralLB, RescaleStepDone), thisProxy[0]));
+  }
   // if sync resume invoke a barrier
-  if (lbmgr->takeSyncResume(balancing)) {
+  else if (lbmgr->takeSyncResume(balancing)) {
     contribute(CkCallback(CkReductionTarget(CentralLB, ResumeClients),
                 thisProxy));
   }
@@ -1555,6 +1568,40 @@ void CentralLB::MigrationDoneImpl (int balancing)
 void CentralLB::ResumeClients()
 {
   ResumeClients(1);
+}
+
+// PE 0: every PE has finished the step that carries a rescale request.
+void CentralLB::RescaleStepDone(int *values, int n)
+{
+#if CMK_LBDB_ON
+  CkAssert(n == LBManager::kRescaleValues);
+  int finished = 0;
+  if (lbmgr->rescaleAtStep(lbmgr->stepRescale(), values, step() - 1, &finished))
+    _ckRescaleOrderRequestPoint(
+        CkCallback(CkIndex_CentralLB::RescalePointDone(nullptr), thisProxy[0]));
+  else
+    thisProxy.ResumeAfterRescale(rescaleBalancing, finished);
+#endif
+}
+
+// PE 0: the rescale point's outcome (CkRescaleOrderPoint's callback).
+void CentralLB::RescalePointDone(CkDataMsg *m)
+{
+#if CMK_LBDB_ON
+  const int outcome = *(int *)m->getData();
+  delete m;
+  const int finished = lbmgr->rescalePointDone(outcome, step() - 1);
+  thisProxy.ResumeAfterRescale(rescaleBalancing, finished);
+#endif
+}
+
+// Every PE: the end of a step that carried a rescale request.
+void CentralLB::ResumeAfterRescale(int balancing, int finishedSeq)
+{
+#if CMK_LBDB_ON
+  if (finishedSeq != 0) lbmgr->rescaleFinished(finishedSeq);
+  ResumeClients(balancing);
+#endif
 }
 
 void CentralLB::ResumeClients(int balancing)
@@ -2120,6 +2167,7 @@ void CLBStatsMsg::pup(PUP::er &p) {
 
   p|avail_vector;
   p|sync_resume;
+  if (from_pe == 0) p|rescale_seq;
 }
 
 // CkMarshalledCLBStatsMessage is used in the marshalled parameter in

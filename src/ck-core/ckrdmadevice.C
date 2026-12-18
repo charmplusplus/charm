@@ -483,6 +483,10 @@ void CkRdmaDeviceRecvHandler(void* data)
   // registrations are process-level state, so no hand-off is needed; the
   // flags it clears keep the loopback copy below from releasing them twice.
   releaseDeviceRegistrations(ncpy_op_info, op->tag);
+  // The id is now queued back to the sender. The loopback copy below shares
+  // this op and runs this function again on the destination PE; it must not
+  // queue the id a second time.
+  op->tag = 0;
 
   // The backend raises the completion on whichever PE of this process was
   // progressing the network, which is not necessarily the PE that posted the

@@ -2791,6 +2791,13 @@ bool CkPersistentStepNeedsSync() {
   return false;
 }
 
+int CkPersistentLiveCount() {
+  if (!CkpvInitialized(persistentPe) || CkpvAccess(persistentPe) == nullptr) return 0;
+  int n = (int)pe().teardowns.size();
+  for (const auto& kv : pe().byInc) n += kv.second->live + kv.second->handles;
+  return n;
+}
+
 // The first step of an array element's migration (CkLocMgr::emigrate). An
 // element that owns live regions or counters, or holds attachments, migrates
 // only at a load-balancing step it joined with a blocking AtSync; an owner
