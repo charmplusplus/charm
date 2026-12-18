@@ -88,6 +88,21 @@ std::vector<int> lbsimMetis(const SimModel& m, const std::vector<double>& load, 
 std::vector<int> lbsimRelabel(const SimModel& m, const std::vector<int>& current,
                               const std::vector<int>& fresh, int nodes);
 
+// The planner's node graph by spatial hashing (lbsim_nbr.C).
+struct HashOptions
+{
+  int level = -1;              // octree level L of the cells; -1: from cellsPerNode
+  double cellsPerNode = 1;     // L = round(log2(cellsPerNode x nodes) / 3)
+  int refineAbove = 8;         // a cell whose home sees more occupant nodes is split into its 8 children
+  int refineLevels = 2;        // at most this many splits below L (0, 1 or 2)
+  bool homesScan = true;       // home ranges from a scan over registration counts; false: uniform key ranges
+  int adjCells = 26;           // adjacent cells: 26 (faces, edges, corners) or 6 (faces)
+  bool keepTop = false;        // keep the top k by weight; false: weight >= thresh x the node's largest
+  double thresh = 0.1;
+  int top = 6;
+  bool regAdjacent = false;    // which mode's messages go in the p2p columns: A (register in adjacent cells) or B
+};
+
 struct SimOptions
 {
   int k = 6;                  // diffusion neighbours (+LBDiffusionNumNbors)
@@ -107,6 +122,13 @@ struct SimOptions
   double capFrac = 0.5;         // one pass's outflow from a node, at most this fraction of its load
   bool capUniform = false;      // enforce the cap by scaling every flow by one factor
   double progress = 1e-3;       // stop when a pass lowers max/avg by less than this fraction
+  std::string graph = "knn";    // node graph: knn (centroids, all-gather), hash (spatial hashing), true (central)
+  std::string solve = "cg";     // flow solve: cg (to cgTol) or jacobi (jacobiIters damped Jacobi iterations)
+  double cgTol = 1e-10;         // relative residual
+  int jacobiIters = 30;
+  double jacobiOmega = 0.8;
+  bool diag = true;             // compare the node graph with true adjacency every pass (time not in decide_cpu_s)
+  HashOptions hash;
   // sfc, sfcinc (lbsim_sfc.C)
   bool sfcHilbert = true;       // Hilbert order; false: Morton
   bool sfcRelabel = false;      // sfc: chunks to the current owners they overlap most
@@ -136,6 +158,8 @@ struct GlobalOps
   double alltoallBytes = 0;   // bytes sent by all nodes together in all-to-all exchanges
   double gatherBytes = 0;     // bytes gathered to one process
   double bcastBytes = 0;      // bytes one process broadcasts or scatters, counted once
+  int barriers = 0;           // ends of protocol phases (a barrier or quiescence detection)
+  double p2pMsgs = 0, p2pBytes = 0;  // point-to-point messages and their bytes (strategies that count them)
   std::string what;           // the operations in words, ';'-separated
 };
 
@@ -149,6 +173,8 @@ struct StratInfo
   double chunkHopMean = -1;  // sfcinc: chunks along the curve each migrating object moves, mean
   int chunkHopMax = -1;
   GlobalOps g;
+  double diagCpu = 0, diagWall = 0;  // time of diagnostics inside decide(), left out of decide_s and decide_cpu_s
+  std::string extra;         // key=value pairs, ';'-separated, for the CSV
 };
 
 // A balancing strategy: from the current mapping and this step's loads,
@@ -169,6 +195,9 @@ std::unique_ptr<SimStrategy> lbsimMakeRemap(const SimOptions& opt);
 std::unique_ptr<SimStrategy> lbsimMakeNone();
 std::unique_ptr<SimStrategy> lbsimMakeSfc(const SimOptions& opt);
 std::unique_ptr<SimStrategy> lbsimMakeSfcInc(const SimOptions& opt);
+
+// Hilbert index of the cell X[0..n-1] (b bits per coordinate), n x b bits.
+uint64_t lbsimHilbertIndex(const uint32_t* X, int b, int n);
 
 // Objects in the order of the Hilbert (or Morton) key of their position.
 std::vector<int> lbsimSfcOrder(const SimModel& m, bool hilbert);

@@ -99,7 +99,10 @@ void usage()
       "  --steps S               LB steps (default: series length, or 4)\n"
       "  --strategy SPEC         repeatable; each strategy runs from the same start:\n"
       "        diffusion[:metric=comm|centroid,floor=X,k=K,ring=1,rebuild=1,beta=B,label=L]\n"
-      "        plan[:passes=N,target=X,cap=F,scale=node|uniform,k=K,progress=X,label=L] | remap | none\n"
+      "        plan[:passes=N,target=X,cap=F,scale=node|uniform,k=K,progress=X,label=L,\n"
+      "             graph=knn|hash|true,solve=cg|jacobi,tol=X,iters=T,omega=W,diag=0|1,\n"
+      "             hash keys: cpn=X,level=L,refine=T,rlevels=R,homes=scan|uniform,adj=26|6,\n"
+      "             keep=thresh|top,thresh=X,top=K,reg=adj|xchg] | remap | none\n"
       "        sfc[:curve=hilbert|morton,relabel=1,samples=S,label=L] | sfcinc[:curve=hilbert|morton,tol=X,label=L]\n"
       "        every strategy also takes start=metis|input|sfc|sfc-morton\n"
       "  --no-compare-remap      skip the scratch-remap comparison\n"
@@ -699,6 +702,54 @@ std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOpti
         o.capUniform = v == "uniform";
       }
       else if (k == "progress") o.progress = atof(v.c_str());
+      else if (k == "graph") o.graph = v;
+      else if (k == "solve")
+      {
+        if (v != "cg" && v != "jacobi")
+        {
+          fprintf(stderr, "lbsim: strategy %s: solve must be cg or jacobi\n", spec.c_str());
+          exit(1);
+        }
+        o.solve = v;
+      }
+      else if (k == "tol") { o.cgTol = atof(v.c_str()); o.sfcTol = o.cgTol; }
+      else if (k == "iters") o.jacobiIters = std::max(1, atoi(v.c_str()));
+      else if (k == "omega") o.jacobiOmega = atof(v.c_str());
+      else if (k == "diag") o.diag = atoi(v.c_str()) != 0;
+      else if (k == "level") o.hash.level = atoi(v.c_str());
+      else if (k == "cpn") o.hash.cellsPerNode = atof(v.c_str());
+      else if (k == "refine") o.hash.refineAbove = atoi(v.c_str());
+      else if (k == "rlevels") o.hash.refineLevels = atoi(v.c_str());
+      else if (k == "homes")
+      {
+        if (v != "scan" && v != "uniform")
+        {
+          fprintf(stderr, "lbsim: strategy %s: homes must be scan or uniform\n", spec.c_str());
+          exit(1);
+        }
+        o.hash.homesScan = v == "scan";
+      }
+      else if (k == "adj") o.hash.adjCells = atoi(v.c_str());
+      else if (k == "keep")
+      {
+        if (v != "thresh" && v != "top")
+        {
+          fprintf(stderr, "lbsim: strategy %s: keep must be thresh or top\n", spec.c_str());
+          exit(1);
+        }
+        o.hash.keepTop = v == "top";
+      }
+      else if (k == "thresh") o.hash.thresh = atof(v.c_str());
+      else if (k == "top") o.hash.top = std::max(1, atoi(v.c_str()));
+      else if (k == "reg")
+      {
+        if (v != "adj" && v != "xchg")
+        {
+          fprintf(stderr, "lbsim: strategy %s: reg must be adj or xchg\n", spec.c_str());
+          exit(1);
+        }
+        o.hash.regAdjacent = v == "adj";
+      }
       else if (k == "curve")
       {
         if (v != "hilbert" && v != "morton")
@@ -709,7 +760,6 @@ std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOpti
         o.sfcHilbert = v == "hilbert";
       }
       else if (k == "relabel") o.sfcRelabel = atoi(v.c_str()) != 0;
-      else if (k == "tol") o.sfcTol = atof(v.c_str());
       else if (k == "samples") o.sfcSamples = std::max(1, atoi(v.c_str()));
       else if (k == "start") o.start = v;
       else if (k == "label") o.label = v;
@@ -862,7 +912,8 @@ int main(int argc, char** argv)
                    "plan_passes,plan_hops_mean,plan_hops_max,gran_err,t_step,t_load,t_mig,next_max_avg,"
                    "t_load_next,max_node_cut,t_load_comm,t_load_comm_next,decide_s,sv_mean,sv_max,start,decide_cpu_s,"
                    "chunk_hop_mean,chunk_hop_max,g_scans,g_allreduces,g_allgathers,g_alltoalls,g_gathers,g_bcasts,"
-                   "g_allgather_bytes,g_alltoall_bytes,g_gather_bytes,g_bcast_bytes,g_ops\n");
+                   "g_allgather_bytes,g_alltoall_bytes,g_gather_bytes,g_bcast_bytes,g_ops,g_barriers,p2p_msgs,p2p_bytes,"
+                   "extra\n");
   }
   auto csvRow = [&](int s, int li, const char* name, const Measures& before, const Row& r, const StratInfo& si,
                     double nextMaxAvg, double tNext, double tCommNext, double td, const std::string& startKind,
@@ -870,14 +921,16 @@ int main(int argc, char** argv)
     if (!csv) return;
     fprintf(csv,
             "%d,\"%s\",%s,%.6f,%.6f,%.6f,%d,%.0f,%.0f,%.4f,%d,%ld,%.0f,%.0f,%.6f,%d,%d,%d,%.4f,%d,%.5f,%.6g,%.6g,"
-            "%.6g,%.6f,%.6g,%.0f,%.6g,%.6g,%.6f,%.5f,%.5f,%s,%.6f,%.4f,%d,%d,%d,%d,%d,%d,%d,%.0f,%.0f,%.0f,%.0f,\"%s\"\n",
+            "%.6g,%.6f,%.6g,%.0f,%.6g,%.6g,%.6f,%.5f,%.5f,%s,%.6f,%.4f,%d,%d,%d,%d,%d,%d,%d,%.0f,%.0f,%.0f,%.0f,\"%s\","
+            "%d,%.0f,%.0f,\"%s\"\n",
             s, m.loadSource[li].c_str(), name, before.maxAvg, r.ms.maxAvg, before.boundAvg, r.mv.count,
             r.mv.bytes, r.mv.maxNodeBytes, r.mv.hopMean, r.mv.hopMax, r.ms.cutEdges, r.ms.cutWeight,
             r.ms.cutBytes, r.ms.spread, r.ms.pieces, r.ms.maxPieces, si.passes, si.planHopsMean, si.planHopsMax,
             si.granErr, r.tStep, r.ms.maxLoad * m.unit, r.migTime, nextMaxAvg, tNext, r.ms.maxNodeCut,
             r.tLoadComm, tCommNext, td, r.ms.svMean, r.ms.svMax, startKind.c_str(), tdCpu, si.chunkHopMean,
             si.chunkHopMax, si.g.scans, si.g.allreduces, si.g.allgathers, si.g.alltoalls, si.g.gathers, si.g.bcasts,
-            si.g.allgatherBytes, si.g.alltoallBytes, si.g.gatherBytes, si.g.bcastBytes, si.g.what.c_str());
+            si.g.allgatherBytes, si.g.alltoallBytes, si.g.gatherBytes, si.g.bcastBytes, si.g.what.c_str(),
+            si.g.barriers, si.g.p2pMsgs, si.g.p2pBytes, si.extra.c_str());
   };
   printf("lbsim> cost model: T = max node load x %.3g s/unit + max over nodes of migrated bytes"
          " (in + out) / %.3g B/s\n", m.unit, o.bw);
@@ -915,8 +968,8 @@ int main(int argc, char** argv)
       strat->info = StratInfo();
       double td = now(), tdCpu = cpuNow();
       strat->decide(in, map, newMap, note);
-      td = now() - td;
-      tdCpu = cpuNow() - tdCpu;
+      td = now() - td - strat->info.diagWall;
+      tdCpu = cpuNow() - tdCpu - strat->info.diagCpu;
       Row r = evaluate(m, load, map, newMap, nodes, o.bw, o.commIters, commBw);
       printRow(strat->name(), m, r, true);
       printf("  %-20s %s [%.3f s, cpu %.3f s]\n", "", note.c_str(), td, tdCpu);

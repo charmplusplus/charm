@@ -461,6 +461,14 @@ private:
 
 }  // namespace
 
+uint64_t lbsimHilbertIndex(const uint32_t* X, int b, int n)
+{
+  uint32_t Y[3] = {0, 0, 0};
+  for (int i = 0; i < n && i < 3; i++) Y[i] = X[i];
+  if (n > 1 && b > 0) axesToTranspose(Y, b, n);
+  return interleave(Y, b, n);
+}
+
 std::vector<int> lbsimSfcOrder(const SimModel& m, bool hilbert)
 {
   const std::vector<uint64_t> key = curveKeys(m, hilbert);

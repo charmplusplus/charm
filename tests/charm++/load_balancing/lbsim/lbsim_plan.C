@@ -4,13 +4,20 @@
 // until the plan is final; then each object moves once, from the node it was
 // on at the start of the step to the node the last pass left it on. A pass:
 //
-//   1. Node graph: each non-empty node's k nearest nodes by the centroid of its
-//      objects, symmetrised (an edge when either end lists the other). Rebuilt
-//      every pass, since the centroids move with the objects.
+//   1. Node graph, rebuilt every pass since objects move between nodes:
+//      graph=knn, each non-empty node's k nearest nodes by the centroid of its
+//      objects, symmetrised (an edge when either end lists the other), from an
+//      all-gather of the centroids; graph=hash, spatial hashing (lbsim_nbr.C),
+//      from scratch in the step's first pass and by changes after that;
+//      graph=true, the nodes joined by an edge of the object graph, computed
+//      centrally (a reference, not a distributed strategy).
 //   2. Flows: the fixed point of first-order diffusion on that graph, which is
 //      the minimum-norm flow that balances every node to the mean: solve
-//      L x = load - mean with conjugate gradient (L the graph Laplacian, unit
-//      edge weights) and send x_i - x_j from i to j where that is positive. A
+//      L x = load - mean (L the graph Laplacian, unit edge weights) with
+//      conjugate gradient to a relative residual, or with a fixed number of
+//      damped Jacobi iterations x += omega D^-1 (b - L x), which is
+//      first-order diffusion of the excess with neighbour exchanges only, and
+//      send x_i - x_j from i to j where that is positive. A
 //      node's outflow may exceed its own excess (it passes on what it receives
 //      upstream), but one pass's outflow from a node is capped at capFrac of
 //      its load: either the node's outgoing flows are scaled down together
@@ -36,15 +43,38 @@
 // rise for a pass and fall in the next; the step returns the pass with the
 // lowest max/avg, the start counting as pass 0.
 #include "lbsim_model.h"
+#include "lbsim_nbr.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <queue>
+#include <time.h>
 #include <tuple>
 #include <vector>
 
 namespace {
+
+double cpuSec()
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
+  return ts.tv_sec + 1e-9 * ts.tv_nsec;
+}
+
+double wallSec()
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec + 1e-9 * ts.tv_nsec;
+}
+
+// Bytes in the message model of the planner's own exchanges.
+const double kCentroid = 32;   // centroid and load, to each neighbour every pass (hash, true)
+const double kSolveVal = 8;    // one value per neighbour per solver iteration
+const double kObjRec = 64;     // a virtually moved object: id, load, position, its 6 partners' nodes
+const double kPartnerNote = 12;  // object id and its new node, to a node holding a face partner
 
 class PlanStrategy : public SimStrategy
 {
@@ -55,7 +85,8 @@ public:
     else
     {
       char buf[64];
-      snprintf(buf, sizeof(buf), "plan%s-p%d", opt.capUniform ? "-u" : "", opt.passes);
+      snprintf(buf, sizeof(buf), "plan%s-p%d%s%s", opt.capUniform ? "-u" : "", opt.passes,
+               opt.graph == "knn" ? "" : ("-" + opt.graph).c_str(), opt.solve == "cg" ? "" : "-jacobi");
       label = buf;
     }
   }
@@ -68,7 +99,56 @@ private:
   std::string label;
   std::vector<double> lastCentroid;  // per node, kept for a node that holds no objects
   std::vector<char> hasCentroid;
+  std::unique_ptr<HashGraph> hash;
 };
+
+// The nodes joined by an edge of the object graph under vmap; w (optional):
+// the number of such edges per neighbour.
+void trueNodeGraph(const SimModel& m, const std::vector<int>& vmap, const std::vector<std::vector<int>>& objsOf,
+                   int P, std::vector<std::vector<int>>& nb, std::vector<std::vector<double>>* w)
+{
+  nb.assign(P, std::vector<int>());
+  if (w) w->assign(P, std::vector<double>());
+  std::vector<int> stamp(P, -1), slot(P, 0);
+  for (int i = 0; i < P; i++)
+    for (int o : objsOf[i])
+      for (int e = m.xadj.empty() ? 0 : m.xadj[o]; !m.xadj.empty() && e < m.xadj[o + 1]; e++)
+      {
+        const int q = vmap[m.adj[e]];
+        if (q == i) continue;
+        if (stamp[q] != i)
+        {
+          stamp[q] = i;
+          slot[q] = (int)nb[i].size();
+          nb[i].push_back(q);
+          if (w) (*w)[i].push_back(0.0);
+        }
+        if (w) (*w)[i][slot[q]] += 1.0;
+      }
+}
+
+// Damped Jacobi on L x = b for the unit-weight Laplacian of nb, from x = 0:
+// iters iterations of x += omega D^-1 (b - L x).
+int jacobiLaplacian(const std::vector<std::vector<int>>& nb, const std::vector<double>& b, std::vector<double>& x,
+                    int iters, double omega)
+{
+  const int n = (int)nb.size();
+  x.assign(n, 0.0);
+  std::vector<double> xn(n);
+  for (int t = 0; t < iters; t++)
+  {
+    for (int i = 0; i < n; i++)
+    {
+      const double deg = (double)nb[i].size();
+      if (deg == 0) { xn[i] = x[i]; continue; }
+      double lx = deg * x[i];
+      for (int j : nb[i]) lx -= x[j];
+      xn[i] = x[i] + omega * (b[i] - lx) / deg;
+    }
+    x.swap(xn);
+  }
+  return iters;
+}
 
 // Conjugate gradient on L x = b for the unit-weight Laplacian of `nb`. The
 // caller makes b sum to zero on every connected component.
@@ -125,6 +205,14 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
     lastCentroid.assign((size_t)P * d, 0.0);
     hasCentroid.assign(P, 0);
   }
+  const bool graphKnn = opt.graph == "knn", graphTrue = opt.graph == "true", graphHash = opt.graph == "hash";
+  const bool jacobi = opt.solve == "jacobi";
+  if (!graphKnn && !graphTrue && !graphHash)
+  {
+    fprintf(stderr, "lbsim: plan graph must be knn, hash or true (got %s)\n", opt.graph.c_str());
+    exit(1);
+  }
+  if (graphHash && !hash) hash.reset(new HashGraph(m, P, opt.hash));
   std::vector<int> vmap(map), hops(N, 0), dest(N, -1), stamp(N, -1);
   std::vector<double> nodeLoad(P, 0.0), cen((size_t)P * d), score(N, 0.0);
   std::vector<int> cnt(P);
@@ -152,7 +240,22 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
   double bestMaxAvg = cur;
   int bestPass = 0;
 
-  int pass = 0, graphs = 0, edgeId = 0, cgItMax = 0, componentsMax = 0;
+  int pass = 0, graphs = 0, edgeId = 0, cgItMax = 0, componentsMax = 0, attempt = 0;
+  long solveItSum = 0;
+  // Point-to-point messages of the planner itself, and of hash discovery
+  // (first pass, later passes; modes A and B).
+  Traffic cenT, solveT, moveT;
+  HashTraffic full, delta, pt;
+  full.reset(P);
+  delta.reset(P);
+  double discCpu = 0.0, diagCpu = 0.0, diagWall = 0.0;
+  int hashBarriers = 0;
+  // Graph against true adjacency: first pass, and summed over passes.
+  double prec1 = -1, rec1 = -1, cov1 = -1, trueDeg1 = -1, precSum = 0, recSum = 0, covSum = 0;
+  int diagPasses = 0;
+  std::vector<std::vector<int>> tnb;
+  std::vector<std::vector<double>> tw;
+  std::vector<int> mark(P, -1);
   double granAbs = 0.0, edgeAbs = 0.0, flowSum = 0.0, degSum = 0.0, alphaMin = 1.0;
   std::string stop = "pass limit";
   std::vector<std::vector<int>> objsOf(P);
@@ -194,8 +297,9 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
       if (cnt[q] > 0 || hasCentroid[q]) live.push_back(q);
     }
 
-    // 1. Node graph: k nearest by centroid among the live nodes, symmetrised.
+    // 1. Node graph.
     for (auto& v : nb) v.clear();
+    if (graphKnn)
     {
       std::vector<double> pts((size_t)live.size() * d);
       for (size_t t = 0; t < live.size(); t++)
@@ -206,9 +310,84 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
         nb[live[e.first]].push_back(live[e.second]);
         nb[live[e.second]].push_back(live[e.first]);
       }
-      degSum += live.empty() ? 0.0 : 2.0 * edges.size() / live.size();
-      graphs++;
     }
+    else if (graphTrue)
+      trueNodeGraph(m, vmap, objsOf, P, nb, nullptr);
+    else
+    {
+      const double t0 = cpuSec();
+      pt.reset(P);
+      GlobalOps hg;
+      hash->update(vmap, attempt == 0, nb, hg, pt);
+      g.allreduces += hg.allreduces;
+      g.scans += hg.scans;
+      g.barriers += hg.barriers;
+      hashBarriers += hg.barriers;
+      HashTraffic& acc = attempt == 0 ? full : delta;
+      acc.a.add(pt.a.msgs, pt.a.bytes);
+      acc.b.add(pt.b.msgs, pt.b.bytes);
+      acc.lookups += pt.lookups;
+      for (int q = 0; q < P; q++)
+      {
+        acc.homeMsgsA[q] += pt.homeMsgsA[q];
+        acc.homeMsgsB[q] += pt.homeMsgsB[q];
+        acc.homeBytesA[q] += pt.homeBytesA[q];
+        acc.homeBytesB[q] += pt.homeBytesB[q];
+      }
+      discCpu += cpuSec() - t0;
+    }
+    double sumDeg = 0.0;
+    for (int q = 0; q < P; q++) sumDeg += nb[q].size();
+    degSum += live.empty() ? 0.0 : sumDeg / live.size();
+    graphs++;
+    if (!graphKnn) cenT.add(sumDeg, kCentroid * sumDeg);
+    // Diagnostic (central, not part of the strategy): the graph against true adjacency.
+    if (opt.diag && !graphTrue && !m.xadj.empty())
+    {
+      const double c0 = cpuSec(), w0 = wallSec();
+      trueNodeGraph(m, vmap, objsOf, P, tnb, &tw);
+      double inter = 0, tE = 0, faces = 0, facesIn = 0;
+      for (int q = 0; q < P; q++)
+      {
+        for (int j : nb[q]) mark[j] = q;
+        for (size_t k = 0; k < tnb[q].size(); k++)
+        {
+          tE += 1;
+          faces += tw[q][k];
+          if (mark[tnb[q][k]] == q) { inter += 1; facesIn += tw[q][k]; }
+        }
+        if (graphHash)
+        {
+          // Every truly adjacent pair has a positive weight: face partners share a (sub)cell or touch across a face.
+          const auto& wq = hash->weights(q);
+          for (int j : tnb[q])
+            if (!std::binary_search(wq.begin(), wq.end(), std::make_pair(j, 0.0),
+                                    [](const std::pair<int, double>& a, const std::pair<int, double>& b) {
+                                      return a.first < b.first;
+                                    }))
+            {
+              fprintf(stderr, "lbsim: CHECK FAILED: hash graph has no weight for true neighbours %d-%d\n", q, j);
+              exit(2);
+            }
+        }
+      }
+      const double prec = sumDeg > 0 ? inter / sumDeg : 1.0, rec = tE > 0 ? inter / tE : 1.0,
+                   cov = faces > 0 ? facesIn / faces : 1.0;
+      if (diagPasses == 0)
+      {
+        prec1 = prec;
+        rec1 = rec;
+        cov1 = cov;
+        trueDeg1 = live.empty() ? 0.0 : tE / live.size();
+      }
+      precSum += prec;
+      recSum += rec;
+      covSum += cov;
+      diagPasses++;
+      diagCpu += cpuSec() - c0;
+      diagWall += wallSec() - w0;
+    }
+    attempt++;
 
     // 2. Flows. Balance each connected component to its own mean.
     std::fill(comp.begin(), comp.end(), -1);
@@ -233,16 +412,23 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
     for (int q = 0; q < P; q++)
       if (comp[q] < 0) b[q] = 0.0;
     componentsMax = std::max(componentsMax, ncomp);
-    const int cgIt = cgLaplacian(nb, b, x, 1e-10, 10 * P + 100);
+    const int cgIt = jacobi ? jacobiLaplacian(nb, b, x, opt.jacobiIters, opt.jacobiOmega)
+                            : cgLaplacian(nb, b, x, opt.cgTol, 10 * P + 100);
     // This pass: an all-gather of the node centroids (and loads) for the
-    // k-nearest graph; the component means by one allreduce (the labelling is
-    // a search over the node graph, done here centrally); CG's initial norm
-    // and two dot products per iteration; the uniform scale factor (a min);
-    // the new max and squared excess.
-    g.allgathers++;
-    g.allgatherBytes += live.size() * (8.0 * d + 8.0);
-    g.allreduces += 1 + 1 + 2 * cgIt + (opt.capUniform ? 1 : 0) + 1;
+    // k-nearest graph; for CG, the component means by one allreduce (the
+    // labelling is a search over the node graph, done here centrally), the
+    // initial norm and two dot products per iteration (Jacobi needs none);
+    // the uniform scale factor (a min); the new max and squared excess.
+    // Neighbour exchanges: one value per iteration, and the final x for the flows.
+    if (graphKnn)
+    {
+      g.allgathers++;
+      g.allgatherBytes += live.size() * (8.0 * d + 8.0);
+    }
+    g.allreduces += (jacobi ? 0 : 1 + 1 + 2 * cgIt) + (opt.capUniform ? 1 : 0) + 1;
+    solveT.add((cgIt + 1) * sumDeg, kSolveVal * (cgIt + 1) * sumDeg);
     cgItMax = std::max(cgItMax, cgIt);
+    solveItSum += cgIt;
     // Outgoing flows per node, capped at capFrac of the node's load: each
     // node's flows scaled together (node), or every flow by the one factor
     // that keeps all nodes within the cap (uniform).
@@ -344,6 +530,35 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
       passFlow += nodeFlow;
     }
 
+    // Messages of the virtual moves: the objects to their new node, and their
+    // new node to the nodes that hold their face partners.
+    {
+      std::vector<uint64_t> objPairs, notePairs, partners;
+      double objs = 0, notes = 0;
+      for (int o = 0; o < N; o++)
+      {
+        if (dest[o] < 0) continue;
+        const int i = vmap[o], j = dest[o];
+        objPairs.push_back((uint64_t)i * P + j);
+        objs++;
+        partners.clear();
+        for (int e = m.xadj.empty() ? 0 : m.xadj[o]; !m.xadj.empty() && e < m.xadj[o + 1]; e++)
+        {
+          const int k = vmap[m.adj[e]];
+          if (k != i && k != j) partners.push_back(k);
+        }
+        std::sort(partners.begin(), partners.end());
+        partners.erase(std::unique(partners.begin(), partners.end()), partners.end());
+        for (uint64_t k : partners) notePairs.push_back((uint64_t)i * P + k);
+        notes += partners.size();
+      }
+      std::sort(objPairs.begin(), objPairs.end());
+      std::sort(notePairs.begin(), notePairs.end());
+      const double msgs = (std::unique(objPairs.begin(), objPairs.end()) - objPairs.begin()) +
+                          (std::unique(notePairs.begin(), notePairs.end()) - notePairs.begin());
+      moveT.add(msgs, kObjRec * objs + kPartnerNote * notes);
+    }
+
     // 4. Apply in the virtual assignment.
     std::vector<double> nl(nodeLoad);
     int movedThisPass = 0;
@@ -405,22 +620,81 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
       returned++;
   }
   info = StratInfo();
-  g.what = "allreduce: loads, max, squared excess, CG dot products, scale; all-gather: node centroids (O(nodes))"
-           " every pass; neighbour exchanges: CG, objects of the virtual moves";
+  if (graphKnn)
+    g.what = "allreduce: loads, max, squared excess, CG dot products, scale; all-gather: node centroids (O(nodes))"
+             " every pass; neighbour exchanges: CG, objects of the virtual moves";
+  else if (graphTrue)
+    g.what = "allreduce: loads, max, squared excess, solve, scale; node graph from true adjacency, CENTRAL"
+             " (reference)";
+  else
+    g.what = "allreduce: loads, max, squared excess, solve, scale, bounding box, home-split total; scan: home split;"
+             " barriers: protocol phases; point-to-point: hash registration, answers, keeps, solve, moves";
+  const HashTraffic& hf = full;
+  const Traffic disc = graphHash ? Traffic{(opt.hash.regAdjacent ? hf.a.msgs + delta.a.msgs : hf.b.msgs + delta.b.msgs),
+                                           (opt.hash.regAdjacent ? hf.a.bytes + delta.a.bytes : hf.b.bytes + delta.b.bytes)}
+                                 : Traffic();
+  g.p2pMsgs = cenT.msgs + solveT.msgs + moveT.msgs + disc.msgs;
+  g.p2pBytes = cenT.bytes + solveT.bytes + moveT.bytes + disc.bytes;
   info.g = g;
+  info.diagCpu = diagCpu;
+  info.diagWall = diagWall;
+  {
+    auto maxMean = [&](const std::vector<double>& v, double& mx, double& mean) {
+      mx = 0;
+      mean = 0;
+      for (double x : v) { mx = std::max(mx, x); mean += x; }
+      mean = v.empty() ? 0 : mean / v.size();
+    };
+    char eb[1600];
+    int n = snprintf(eb, sizeof(eb),
+                     "graph=%s;solve=%s;solve_it=%ld;solve_it_max=%d;attempts=%d;deg=%.3f;comps=%d;prec1=%.4f;"
+                     "rec1=%.4f;cov1=%.4f;prec=%.4f;rec=%.4f;cov=%.4f;true_deg1=%.3f;cen_msgs=%.0f;cen_bytes=%.0f;"
+                     "solve_msgs=%.0f;solve_bytes=%.0f;move_msgs=%.0f;move_bytes=%.0f;diag_cpu=%.4f",
+                     opt.graph.c_str(), jacobi ? "jacobi" : "cg", solveItSum, cgItMax, attempt,
+                     degSum / std::max(1, graphs), componentsMax, prec1, rec1, cov1,
+                     diagPasses ? precSum / diagPasses : -1.0, diagPasses ? recSum / diagPasses : -1.0,
+                     diagPasses ? covSum / diagPasses : -1.0, trueDeg1, cenT.msgs, cenT.bytes, solveT.msgs,
+                     solveT.bytes, moveT.msgs, moveT.bytes, diagCpu);
+    if (graphHash && n > 0 && n < (int)sizeof(eb))
+    {
+      double fmA, fnA, fmB, fnB, fbA, fbAm, fbB, fbBm, dmA, dnA, dmB, dnB;
+      maxMean(full.homeMsgsA, fmA, fnA);
+      maxMean(full.homeMsgsB, fmB, fnB);
+      maxMean(full.homeBytesA, fbA, fbAm);
+      maxMean(full.homeBytesB, fbB, fbBm);
+      maxMean(delta.homeMsgsA, dmA, dnA);
+      maxMean(delta.homeMsgsB, dmB, dnB);
+      double dbA, dbAm, dbB, dbBm;
+      maxMean(delta.homeBytesA, dbA, dbAm);
+      maxMean(delta.homeBytesB, dbB, dbBm);
+      snprintf(eb + n, sizeof(eb) - n,
+               ";L=%d;cells_per_node=%.3f;occ_per_cell=%.3f;refined=%d;refined_children=%d;"
+               "A_full_msgs=%.0f;A_full_bytes=%.0f;B_full_msgs=%.0f;B_full_bytes=%.0f;"
+               "A_delta_msgs=%.0f;A_delta_bytes=%.0f;B_delta_msgs=%.0f;B_delta_bytes=%.0f;"
+               "A_home_max_msgs=%.0f;A_home_mean_msgs=%.2f;A_home_max_bytes=%.0f;A_home_mean_bytes=%.1f;"
+               "B_home_max_msgs=%.0f;B_home_mean_msgs=%.2f;B_home_max_bytes=%.0f;B_home_mean_bytes=%.1f;"
+               "A_dhome_max_msgs=%.0f;A_dhome_mean_msgs=%.2f;A_dhome_max_bytes=%.0f;B_dhome_max_msgs=%.0f;"
+               "B_dhome_mean_msgs=%.2f;B_dhome_max_bytes=%.0f;lookups=%d;hash_barriers=%d;disc_cpu=%.4f",
+               hash->level(), hash->cellsPerNode, hash->occupantsPerCell, hash->refinedCells,
+               hash->refinedChildren, full.a.msgs, full.a.bytes, full.b.msgs, full.b.bytes, delta.a.msgs,
+               delta.a.bytes, delta.b.msgs, delta.b.bytes, fmA, fnA, fbA, fbAm, fmB, fnB, fbB, fbBm, dmA, dnA,
+               dbA, dmB, dnB, dbB, full.lookups + delta.lookups, hashBarriers, discCpu);
+    }
+    info.extra = eb;
+  }
   info.passes = pass;
   info.planHopsMean = moved ? (double)hopSum / moved : 0.0;
   info.planHopsMax = hopMax;
   info.granErr = flowSum > 0 ? granAbs / flowSum : 0.0;
-  char buf[448];
+  char buf[560];
   snprintf(buf, sizeof(buf),
            "%d pass(es), stop: %s; using pass %d: max/avg %.3f -> %.3f (last pass %.3f); node graph %.1f"
-           " neighbours per node, %d component(s), CG <= %d iterations; plan hops mean %.2f max %d; %d objects"
+           " neighbours per node, %d component(s), solve <= %d iterations; plan hops mean %.2f max %d; %d objects"
            " moved and came back; granularity error %.3f of the flow per node, %.3f per edge; smallest flow"
-           " scale %.3f",
+           " scale %.3f; graph %s vs true: precision %.3f recall %.3f (pass 1)",
            pass, stop.c_str(), bestPass, startMaxAvg, bestMaxAvg, cur, degSum / std::max(1, graphs),
            componentsMax, cgItMax, info.planHopsMean, hopMax, returned, info.granErr,
-           flowSum > 0 ? edgeAbs / flowSum : 0.0, alphaMin);
+           flowSum > 0 ? edgeAbs / flowSum : 0.0, alphaMin, opt.graph.c_str(), prec1, rec1);
   note = buf;
 }
 

@@ -6,7 +6,7 @@ Charm++ runtime is linked; it compiles against a charm build's headers and
 links METIS (`libckmetis.a`).
 
     make CHARMDIR=<charm build dir>     # e.g. .../charm/reconverse-darwin-arm8
-    make check CHARMDIR=<...>           # chain, 3-D stencil, SFC and dump-reader cases, about 1 s
+    make check CHARMDIR=<...>           # chain, 3-D stencil, SFC, hash-graph and dump-reader cases, about 2 s
 
 The files `DiffusionFlow.h`, `DiffusionSelect.h`, `DiffusionMetric.h`,
 `DiffusionMetric.C`, `DiffusionLoad.h`, `LBLoadDim.h`, `DiffusionCostModel.h`
@@ -81,9 +81,16 @@ from dump file".
     rounds, `MetricComm` or `MetricCentroid` selection; `k` neighbours chosen
     by centroid distance or by bytes, no ring backbone unless `ring=1`;
   - `plan` (keys `passes`, `target` 1.01, `cap` 0.5, `scale` node, `k` 6,
-    `progress` 0.001, `label`): the multi-pass planner of `lbsim_plan.C`.
-    Each pass builds the node graph from the k nearest node centroids
-    (symmetrised), solves the diffusion fixed point with conjugate gradient,
+    `progress` 0.001, `graph` knn, `solve` cg, `tol` 1e-10, `iters` 30,
+    `omega` 0.8, `diag` 1, the hash keys below, `label`): the multi-pass
+    planner of `lbsim_plan.C`. Each pass builds the node graph (`graph=knn`:
+    the k nearest node centroids, symmetrised, from an all-gather of the
+    centroids; `graph=hash`: spatial hashing, below; `graph=true`: nodes
+    joined by an object-graph edge, computed centrally as a reference),
+    solves the diffusion fixed point (`solve=cg`: conjugate gradient to
+    relative residual `tol`; `solve=jacobi`: `iters` damped Jacobi iterations
+    x += `omega` D^-1 (b - L x), first-order diffusion of the excess with
+    neighbour exchanges only),
     caps each node's outflow at `cap` of its load (`scale=node`: each node's
     flows scaled down together; `scale=uniform`: every flow scaled by the one
     factor that keeps all nodes within the cap), chooses boundary objects for
@@ -125,6 +132,70 @@ keeps the first step's with its cached graph. Checked against the
 `lb-strategies` lbsim: the same moves on the 512x512 disc (comm metric,
 `--ring`) and on the chain (comm metric; centroid metric with the integer
 distance restored).
+
+## Node graph by spatial hashing
+
+`graph=hash` (`lbsim_nbr.C`) builds the planner's node graph in per-node
+form: a node knows its own objects and what messages bring it. Keys:
+`cpn` 1 (cells per node: level L = round(log2(cpn x nodes) / 3), or `level`),
+`refine` 8, `rlevels` 2, `homes` scan, `adj` 26, `keep` thresh, `thresh` 0.1,
+`top` 6, `reg` xchg.
+
+1. Cells: the cells of octree level L over the bounding box (an allreduce).
+   Each node computes the cells its objects occupy, with a count per cell.
+2. Homes: a cell's home is given by its Hilbert key; homes are key ranges.
+   With `homes=scan` each node sends its cells' keys to the owner of their
+   uniform key range (key x nodes / 8^L); owners count registrations per
+   cell; an exclusive scan over the owners and an allreduce of the total
+   place each cell's count, and the home of a cell is the node whose share
+   of the total holds the midpoint of the cell's count. Each owner replies
+   with the home split of its range; a node or home that needs the home of a
+   cell in another owner's range asks that owner once (a lookup). With
+   `homes=uniform` the owner is the home and nothing is exchanged.
+3. Registration: each node sends (cell, node, count) to the homes of its
+   cells. A home that sees more than `refine` occupant nodes in a cell has
+   them register in its 8 children instead (a notice, then the children's
+   records), at most `rlevels` times (cells, then children). A node entering
+   a split cell registers the whole cell first and is told to split.
+4. Adjacent cells (`adj` 26: faces, edges and corners; 6: faces), counted
+   both ways in one run: (A) each node also registers each record at the
+   homes of the adjacent cells it touches; (B) each home sends the records of
+   its cells to the homes of the adjacent cells they touch. No message goes
+   to a cell's own home.
+5. Answers: each home sends each occupant the other nodes in its cells and
+   in adjacent cells with a weight, an estimate of shared boundary: for two
+   (sub)cells holding a and b objects of two nodes, m = min(a, b), m^(2/3) in
+   the same cell, m^(2/3) times the contact area over the smaller face across
+   a face, m^(1/3) times the contact length over the smaller side across an
+   edge, 1 at a corner. A node sums its answers and keeps the nodes with
+   weight at least `thresh` x its largest (`keep=thresh`) or its `top`
+   heaviest (`keep=top`); it sends a message to each node it starts or stops
+   keeping, and its neighbours are the nodes it keeps plus those that keep it.
+6. Later passes of the same LB step send only what changed: records whose
+   count changed (from nodes whose objects moved), the adjacent-cell updates
+   of those records, answer entries that changed, keep changes.
+
+Every phase ends with a barrier (4 + `rlevels` per pass, column
+`g_barriers`). Message sizes: 16 B per record (key, node, count), 24 B per
+adjacent registration, 8 B per answer entry or keep, 8 B per cell key, 12 B
+per home-split segment. With `diag=1` (default) every pass also compares the
+graph with true adjacency (central, not counted, its time left out of
+`decide_s`) and stops with exit status 2 if a truly adjacent pair has no
+weight, which cannot happen: face partners share a (sub)cell or touch across
+a face.
+
+The planner's own messages are counted for every graph (`p2p_msgs`,
+`p2p_bytes`): with `hash` and `true` each node's centroid and load to each
+neighbour every pass (32 B); one value per neighbour per solver iteration and
+one more for the flows (8 B); each virtually moved object to its new node
+(64 B: id, load, position, its partners' nodes) and its new node to the nodes
+holding its face partners (12 B). `p2p_*` adds the discovery messages of mode
+B (`reg=adj`: mode A). The `extra` column holds key=value details: solver
+iterations, graph degree, precision and recall against true adjacency
+(`prec1`, `rec1` in the first pass; `cov1`: share of the true boundary faces
+on kept edges), and for `hash` the messages and bytes of both modes in the
+first pass and the later passes, the most and the mean per home, splits,
+lookups and the discovery CPU time.
 
 ## Reports
 
