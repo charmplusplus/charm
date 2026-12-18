@@ -51,6 +51,8 @@ struct Measures
   double spread = 0;     // mean distance of an object from its node's centroid
   int pieces = 0;        // connected pieces beyond one per non-empty node
   int maxPieces = 0;     // most connected pieces on one node
+  double maxNodeCut = 0; // most bytes one node sends to other nodes
+  std::vector<double> nodeLoad, nodeCut;  // per node: load, bytes sent to other nodes
 };
 Measures lbsimMeasure(const SimModel& m, const std::vector<double>& load,
                       const std::vector<int>& map, int nodes);

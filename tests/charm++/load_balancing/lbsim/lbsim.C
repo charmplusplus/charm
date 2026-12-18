@@ -56,6 +56,8 @@ struct Options
   bool compareRemap = true;
   double bw = 1e9;                 // migration bandwidth, bytes per second per node
   double unit = -1;                // seconds per load unit (grid default 1e-3, dumps 1)
+  double commIters = 0;            // comm records' bytes counted this many times per LB period
+  double commBw = 0;               // bandwidth for that communication (default --bw)
   std::string csv;
   double checkFinalBelow = 0;      // exit 2 if the strategy's final max/avg is above
   int expectObjects = -1;          // exit 2 if the input does not have this many objects
@@ -98,6 +100,9 @@ void usage()
       "  --obj-bytes B           migration size when the input has none\n"
       "  --bw B                  migration bandwidth per node, bytes/s (1e9)\n"
       "  --unit S                seconds per load unit (grid 1e-3, dumps 1)\n"
+      "  --comm-iters N          also report max over nodes of (load x unit + N x bytes the node sends\n"
+      "                          to other nodes / --comm-bw), N comm-record volumes per LB period (0: off)\n"
+      "  --comm-bw B             bandwidth for that term (default --bw)\n"
       "  --csv FILE              one row per step and strategy\n"
       "  --check-final-below X, --expect-objects N   exit 2 when not met\n");
 }
@@ -146,6 +151,8 @@ bool parse(int argc, char** argv, Options& o)
     else if (a == "--no-compare-remap") o.compareRemap = false;
     else if (a == "--bw") { need(1); o.bw = atof(argv[++i]); }
     else if (a == "--unit") { need(1); o.unit = atof(argv[++i]); }
+    else if (a == "--comm-iters") { need(1); o.commIters = atof(argv[++i]); }
+    else if (a == "--comm-bw") { need(1); o.commBw = atof(argv[++i]); }
     else if (a == "--csv") { need(1); o.csv = argv[++i]; }
     else if (a == "--check-final-below") { need(1); o.checkFinalBelow = atof(argv[++i]); }
     else if (a == "--expect-objects") { need(1); o.expectObjects = atoi(argv[++i]); }
@@ -584,16 +591,28 @@ struct Row
   Measures ms;
   MoveStats mv;
   double tStep = 0, migTime = 0;
+  double tLoadComm = 0;  // max over nodes of load x unit + comm time per LB period
 };
 
+// The period's time with communication: max over nodes of compute plus the
+// time to send its cross-node bytes commIters times.
+double loadCommTime(const SimModel& m, const Measures& ms, double commIters, double commBw)
+{
+  double t = 0.0;
+  for (size_t q = 0; q < ms.nodeLoad.size(); q++)
+    t = std::max(t, ms.nodeLoad[q] * m.unit + (commBw > 0 ? commIters * ms.nodeCut[q] / commBw : 0.0));
+  return t;
+}
+
 Row evaluate(const SimModel& m, const std::vector<double>& load, const std::vector<int>& from,
-             const std::vector<int>& to, int nodes, double bw)
+             const std::vector<int>& to, int nodes, double bw, double commIters, double commBw)
 {
   Row r;
   r.ms = lbsimMeasure(m, load, to, nodes);
   r.mv = lbsimMoves(m, from, to, nodes);
   r.migTime = bw > 0 ? r.mv.maxNodeBytes / bw : 0;
   r.tStep = r.ms.maxLoad * m.unit + r.migTime;
+  r.tLoadComm = loadCommTime(m, r.ms, commIters, commBw);
   return r;
 }
 
@@ -787,21 +806,26 @@ int main(int argc, char** argv)
       fprintf(csv, "step,loads,strategy,max_avg_before,max_avg,bound,moved,moved_bytes,max_node_bytes,"
                    "hop_mean,hop_max,cut_edges,cut_weight,cut_bytes,spread,pieces,max_pieces,"
                    "plan_passes,plan_hops_mean,plan_hops_max,gran_err,t_step,t_load,t_mig,next_max_avg,"
-                   "t_load_next,decide_s\n");
+                   "t_load_next,max_node_cut,t_load_comm,t_load_comm_next,decide_s\n");
   }
   auto csvRow = [&](int s, int li, const char* name, const Measures& before, const Row& r, const StratInfo& si,
-                    double nextMaxAvg, double tNext, double td) {
+                    double nextMaxAvg, double tNext, double tCommNext, double td) {
     if (!csv) return;
     fprintf(csv,
             "%d,\"%s\",%s,%.6f,%.6f,%.6f,%d,%.0f,%.0f,%.4f,%d,%ld,%.0f,%.0f,%.6f,%d,%d,%d,%.4f,%d,%.5f,%.6g,%.6g,"
-            "%.6g,%.6f,%.6g,%.4f\n",
+            "%.6g,%.6f,%.6g,%.0f,%.6g,%.6g,%.4f\n",
             s, m.loadSource[li].c_str(), name, before.maxAvg, r.ms.maxAvg, before.boundAvg, r.mv.count,
             r.mv.bytes, r.mv.maxNodeBytes, r.mv.hopMean, r.mv.hopMax, r.ms.cutEdges, r.ms.cutWeight,
             r.ms.cutBytes, r.ms.spread, r.ms.pieces, r.ms.maxPieces, si.passes, si.planHopsMean, si.planHopsMax,
-            si.granErr, r.tStep, r.ms.maxLoad * m.unit, r.migTime, nextMaxAvg, tNext, td);
+            si.granErr, r.tStep, r.ms.maxLoad * m.unit, r.migTime, nextMaxAvg, tNext, r.ms.maxNodeCut,
+            r.tLoadComm, tCommNext, td);
   };
   printf("lbsim> cost model: T = max node load x %.3g s/unit + max over nodes of migrated bytes"
          " (in + out) / %.3g B/s\n", m.unit, o.bw);
+  const double commBw = o.commBw > 0 ? o.commBw : o.bw;
+  if (o.commIters > 0)
+    printf("lbsim> with communication: max over nodes of (load x %.3g + %.3g x bytes sent to other nodes /"
+           " %.3g B/s), in the CSV as t_load_comm\n", m.unit, o.commIters, commBw);
 
   std::vector<Totals> totals;
   std::unique_ptr<SimStrategy> remap = lbsimMakeRemap(o.sim);
@@ -832,15 +856,16 @@ int main(int argc, char** argv)
       double td = now();
       strat->decide(in, map, newMap, note);
       td = now() - td;
-      Row r = evaluate(m, load, map, newMap, nodes, o.bw);
+      Row r = evaluate(m, load, map, newMap, nodes, o.bw, o.commIters, commBw);
       printRow(strat->name(), m, r, true);
       printf("  %-20s %s [%.3f s]\n", "", note.c_str(), td);
-      double nextMaxAvg = -1, tNext = -1;
+      double nextMaxAvg = -1, tNext = -1, tCommNext = -1;
       if (li + 1 < K && s < steps)
       {
         const Measures nx = lbsimMeasure(m, m.loads[li + 1], newMap, nodes);
         nextMaxAvg = nx.maxAvg;
         tNext = nx.maxLoad * m.unit;
+        tCommNext = loadCommTime(m, nx, o.commIters, commBw);
         tot.sumNext += nx.maxLoad * m.unit + r.migTime;
         printf("  %-20s with the next step's loads: max/avg %.3f\n", "", nx.maxAvg);
       }
@@ -852,7 +877,7 @@ int main(int argc, char** argv)
       tot.finalMaxAvg = r.ms.maxAvg;
       tot.finalCut = r.ms.cutBytes;
       tot.finalPieces = r.ms.pieces;
-      csvRow(s, li, strat->name(), before, r, strat->info, nextMaxAvg, tNext, td);
+      csvRow(s, li, strat->name(), before, r, strat->info, nextMaxAvg, tNext, tCommNext, td);
 
       if (o.compareRemap && kind != "remap")
       {
@@ -861,10 +886,10 @@ int main(int argc, char** argv)
         double tr = now();
         remap->decide(in, map, rmap, rnote);
         tr = now() - tr;
-        Row rr = evaluate(m, load, map, rmap, nodes, o.bw);
+        Row rr = evaluate(m, load, map, rmap, nodes, o.bw, o.commIters, commBw);
         printRow("remap (same state)", m, rr, true);
         printf("  %-20s T(%s) - T(remap) = %+.4g s [%.3f s]\n", "", strat->name(), r.tStep - rr.tStep, tr);
-        csvRow(s, li, (std::string(strat->name()) + "/remap-compare").c_str(), before, rr, StratInfo(), -1, -1, tr);
+        csvRow(s, li, (std::string(strat->name()) + "/remap-compare").c_str(), before, rr, StratInfo(), -1, -1, -1, tr);
       }
       map = newMap;
     }

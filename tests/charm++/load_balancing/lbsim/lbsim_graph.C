@@ -267,7 +267,9 @@ Measures lbsimMeasure(const SimModel& m, const std::vector<double>& load,
     sum += load[i];
   }
   r.avgLoad = sum / nodes;
+  r.nodeLoad = nl;
   for (double x : nl) r.maxLoad = std::max(r.maxLoad, x);
+  r.nodeCut.assign(nodes, 0.0);
   r.maxAvg = r.avgLoad > 0 ? r.maxLoad / r.avgLoad : 0;
   r.boundAvg = r.avgLoad > 0 ? std::max(r.avgLoad, heaviest) / r.avgLoad : 0;
 
@@ -279,7 +281,12 @@ Measures lbsimMeasure(const SimModel& m, const std::vector<double>& load,
         r.cutWeight += m.adjw[e];
       }
   for (const SimComm& c : m.comm)
-    if (map[c.s] != map[c.r]) r.cutBytes += c.bytes;
+    if (map[c.s] != map[c.r])
+    {
+      r.cutBytes += c.bytes;
+      r.nodeCut[map[c.s]] += c.bytes;
+    }
+  for (double x : r.nodeCut) r.maxNodeCut = std::max(r.maxNodeCut, x);
 
   if (m.posDim > 0)
   {

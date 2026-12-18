@@ -114,6 +114,12 @@ passes, hops and granularity error, and the step time of the cost model
 
     T = max node load x --unit + (max over nodes of bytes sent + received) / --bw
 
+With `--comm-iters N` each step also reports the period's time with
+communication: the maximum over nodes of load x `--unit` plus N times the
+bytes of the node's comm records to other nodes over `--comm-bw` (default
+`--bw`); N is how many times the recorded volume is sent per LB period (for
+`--grid3`, iterations per period).
+
 `--csv FILE` writes one row per step and strategy, plus one per step for the
 same-state remap (`<strategy>/remap-compare`); `t_load_next` is the load term
 under the next step's loads.
