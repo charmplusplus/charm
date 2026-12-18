@@ -3823,9 +3823,15 @@ The detailed APIs of these two methods are described as follows:
 	     before the next ``AtSync()``, ``migrateMe()`` is fully supported.
 
 	     Under *+LBAsync* elements keep running through a step, so one
-	     may be deleted during it. A balancer derived from CentralLB or
-	     DistBaseLB then drops the move ordered for it, and its destination
-	     stops waiting for it; the other balancers stop with an error.
+	     may be deleted during it. A balancer derived from CentralLB,
+	     DistBaseLB or TreeLB (TreeLB runs GreedyLB, GreedyRefineLB,
+	     RefineLB, RotateLB, DummyLB and RandCentLB) then drops the move
+	     ordered for it, at whatever point of the step the element is
+	     deleted, and its destination stops waiting for it; a balancer
+	     derived from HybridBaseLB stops with an error. These balancers
+	     treat an element that moved itself elsewhere with ``migrateMe()``
+	     during the step in the same way, although the rule above forbids
+	     that call.
 	     Inserting elements during a step is still not supported, under
 	     *+LBAsync* or not.
 
@@ -3869,7 +3875,12 @@ may choose to pack only a part of the data and may skip temporary data.
 
 An array element can migrate by calling the migrateMe(destination
 processor) member function- this call must be the last action in an
-element entry method. The system can also migrate array elements for
+element entry method. A later ``migrateMe()`` or ``ckMigrate()``
+replaces a migration request that is still pending (one that waits for
+zero-copy post transfers into the element, for example), and one to the
+element's own PE cancels it, including a move the load balancer left
+for the element's next safe point (an element that called
+``ReadyMigrate(false)``). The system can also migrate array elements for
 load balancing (see the section :numref:`lbarray`).
 
 To migrate your array element to another processor, the Charm++ runtime
@@ -5786,6 +5797,15 @@ application can determine data transfer completion through other
 synchronization mechanisms, the callback is not entirely useful and in
 such cases, ``CkCallback::ignore`` can be passed as the callback
 parameter.
+
+The destination of a large RDMA transfer, in host or device memory, should
+start at a 64-byte-aligned address: on some networks a write into a misaligned
+destination is several times slower. For a Direct API buffer, ``CkRdmaAlloc``
+returns such memory, while ``malloc`` and ``new`` give only 16-byte alignment;
+use ``aligned_alloc(64, n)`` (``n`` a multiple of 64) or ``posix_memalign``.
+For the receive pointer of a ``CkDeviceBuffer`` (device zero-copy) transfer, a
+base returned by ``cudaMalloc`` or ``hipMalloc`` is aligned, and an offset into
+it should be a multiple of 64 bytes.
 
 .. code-block:: c++
 
@@ -9035,6 +9055,13 @@ the same way.
 
        ~keepsDoubles() { delete[] arr; }
    };
+
+``p.pup_buffer(arr, n)`` and ``p.pup_buffer(arr, n, allocate, deallocate)``
+allocate the array themselves when unpacking (with ``malloc``, or with
+``allocate``), and the runtime system may fill it with a zero-copy get from
+another process. A custom ``allocate`` should return memory aligned to 64
+bytes: some networks write into a misaligned destination several times more
+slowly.
 
 NULL object pointer
 ^^^^^^^^^^^^^^^^^^^

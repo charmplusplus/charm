@@ -143,12 +143,12 @@
  *   inflight        element 1, on the last PE, holds an uncounted target of
  *                   element 0's region and calls AtSync; element 0 does not
  *                   migrate (a migrating owner's count request could make the
- *                   target not ready before element 1 puts); in ckAboutToMigrate,
- *                   after the step's hold was checked, it puts 1 MB through
- *                   it, to the other process, which is still in flight when
+ *                   target not ready before element 1 gets); in ckAboutToMigrate,
+ *                   after the step's hold was checked, it gets 1 MB through
+ *                   it, from the other process, which is still in flight when
  *                   the pack follows (one in flight at the step holds the
  *                   migration instead: region_holds inflight). (In one process a
- *                   put completes in CkPut, and the completion-delay knob of
+ *                   get completes in CkGet, and the completion-delay knob of
  *                   error-checking builds spins in the PE's own progress, so
  *                   neither reaches the pack with a transfer in flight.)
  *
@@ -446,8 +446,8 @@ public:
     // about_target: a target for element 1, after CkPersistentBeforeMigrate
     if (mode == ABOUT_TARGET && thisIndex == 0) tgt = reg.target(1, thisProxy[1]);
     if (mode == INFLIGHT && thisIndex == 1) {
-      src.assign(BIG, 2);
-      CkPut(tgt, src.data(), BIG);  // to the other process: in flight at the pack
+      dst.assign(BIG, 0);
+      CkGet(dst.data(), BIG, tgt);  // from the other process: in flight at the pack
     }
   }
   void ckJustMigrated() {
