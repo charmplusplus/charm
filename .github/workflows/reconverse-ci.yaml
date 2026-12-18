@@ -765,6 +765,10 @@ jobs:
       - name: configure
         timeout-minutes: 30
         run: |
+          # Which tools Cygwin's shell finds: CMake must be Cygwin's, the
+          # compiler tools MSVC's ARM64-hosted ones.
+          command -v cmake make cpp cl link armasm64 || true
+          cmake --version || echo "::error::cmake --version failed with $?"
           trace=$PWD/configure-trace.log
           ./build charm++ reconverse-win-arm8 -g --only-configure \
             --with-cmake-args="--trace --trace-redirect=$trace" < /dev/null &
@@ -783,6 +787,13 @@ jobs:
           rc=0
           wait "$configure" || rc=$?
           wait "$watchdog" || true
+          # buildcmake does not pass on CMake's status: check for its output.
+          if [[ $rc -eq 0 && ! -f reconverse-win-arm8/Makefile ]]; then
+            echo "::error::configure produced no Makefile; the end of CMake's trace and configure log follow"
+            tail -n 60 "$trace" || true
+            tail -n 80 reconverse-win-arm8/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
+            rc=1
+          fi
           exit $rc
       - name: build
         id: build
