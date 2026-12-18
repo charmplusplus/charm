@@ -560,7 +560,13 @@ needs no synchronize.
 - The stall check, `deviceChannelWatch`, always on: after two 10 s periods in
   which a PE handled no channel event, it prints a summary of the copies and
   owners waiting on something with up to 12 examples (`describeStall`), then
-  again once a minute; it names a sibling PE that stopped running it. A copy
+  again once a minute; it names a sibling PE that stopped running it. It
+  prints nothing in a process none of whose PEs has held a sender or owner
+  copy (`device_channel_held`, set where a copy enters the tables), so a long
+  entry method in a program without channels is not reported. The flag is
+  never cleared: once a PE of the process has held a copy, a sibling that runs
+  one entry method for more than 25 s is named, also after the channels are
+  destroyed. A copy
   waiting for a credit with nothing in flight sends `DeviceChannelProbe` to
   the owner's PE, which prints its own view (`[CHAN-PROBE]`). Counters of
   credits dropped, refused or early, resolutions dropped or ignored, and
