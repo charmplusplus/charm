@@ -12234,7 +12234,8 @@ with these additions:
   wait for the program's streams.
 - A ``CkRegion::alloc`` region of device memory is allocated again on the
   device current on the new PE when the element arrives: under ``+gpumap
-  block`` or ``roundrobin``, the one HAPI made current there; under
+  block`` or ``roundrobin``, the one HAPI made current there, unless the
+  program has since made another device current on that PE; under
   ``+gpumap none``, the one the program made current on that PE (device 0
   if it made none). Its live
   contents travel through host memory: when the element is packed, the
