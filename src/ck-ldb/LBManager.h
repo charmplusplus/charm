@@ -743,8 +743,9 @@ class LBManager : public CBase_LBManager
 
   void Migrated(LDObjHandle h, int waitBarrier = 1);
   // A move balancer lbIndex ordered will not be made: the element was
-  // destroyed first (CkLocRec's destructor). Tells the balancer, so that the
-  // destination stops waiting for the arrival.
+  // destroyed or moved elsewhere first (CkLocRec's destructor, CkLocMgr::
+  // emigrate, TreeLB's PELevel). Tells the balancer, so that the destination
+  // stops waiting for the arrival.
   void OrderedMoveDropped(int toPe, int waitBarrier, int lbIndex);
   // The balancer whose decisions are being executed: recorded with each move
   // it orders (CkLocRec::recvMigrate), since a PE can switch balancers before
