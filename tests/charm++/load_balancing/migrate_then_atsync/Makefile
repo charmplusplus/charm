@@ -46,6 +46,9 @@ endif
 # and before the decision, under RotateLB, +LBAsync, and with 4level.json for an
 # element whose move goes through load tokens (element 2; +LBNoBackground keeps
 # the decision a function of the elements' fixed loads).
+# The abort (one process) and the 4level.json lines (two processes) fix their
+# process count, so they run in the plain pass only; with TESTRUN_PROCS=2 they
+# would repeat the same runs. The other lines run in both passes.
 test: migrate_then_atsync
 	$(call run, ./migrate_then_atsync 0 +p2 +balancer RotateLB)
 	$(call run, ./migrate_then_atsync 1 +p2 +balancer RotateLB)
@@ -62,11 +65,13 @@ test: migrate_then_atsync
 	$(call run, ./migrate_then_atsync 6 +p4 +balancer RotateLB)
 	$(call run, ./migrate_then_atsync 7 +p4 +balancer RotateLB)
 	$(call run, ./migrate_then_atsync 6 +p4 +LBAsync +balancer RotateLB)
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(call aborts,5 +p4 +balancer GreedyLB,TreeLB does not support asynchronous arrivals)
 ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./migrate_then_atsync 3 cross +p4 +balancer TreeLB +TreeLBFile 4level.json)
 	$(RUN_PROCS) $(call run, ./migrate_then_atsync 4 cross +p4 +balancer TreeLB +TreeLBFile 4level.json)
 	$(RUN_PROCS) $(call run, ./migrate_then_atsync 6 victim=2 +p4 +LBNoBackground +balancer TreeLB +TreeLBFile 4level.json)
+endif
 endif
 
 smptest: test
