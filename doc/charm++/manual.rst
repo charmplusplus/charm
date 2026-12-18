@@ -4769,8 +4769,9 @@ Data sent repeatedly between the same partners, into the receiver's own buffers
    transpose (all to all) was faster with regions than with marshalled
    parameters: on one node, with the puts within the host, 3.7 to 19 times
    for halo3d and 2.6 to 9 times for transpose; on two nodes, with
-   ``CkRegion::alloc`` and ``+ipc``, 1.6 to 3.3 times for halo3d and 1.1 to
-   1.6 times for transpose (1.5 to 2.1 times for halo3d without ``+ipc``).
+   ``CkRegion::alloc`` and ``+ipc`` or ``+ipcmode xpmem``, 1.6 to 3.3 times
+   for halo3d and 1.1 to 1.6 times for transpose (1.5 to 2.1 times for halo3d
+   without ``+ipc``).
    These numbers come from commbench (``benchmarks/charm++/commbench``), in
    production builds. The ping-pong is its ``lat`` pattern, one process on
    each of two nodes: the ``region`` method (a put into a region over the
@@ -12196,10 +12197,11 @@ network prints a notice saying why.
   DMA-BUF). Where it cannot, the network layer aborts when the region is
   created, or, for an origin's device source or a get's device destination,
   when the transfer is issued; the transfer is not staged. Run with
-  ``+lci_no_put_signal`` (device transfers to other processes are then
-  staged through host memory) or with ``+nordma`` (which also stages the
-  transfers of host regions). A later release of Reconverse stages such
-  transfers instead of aborting.
+  ``+lci_no_put_signal`` (device transfers to other processes that do not
+  go through an IPC mapping are then staged through host memory, and host
+  puts to other processes travel as messages) or with ``+nordma`` (which
+  also turns off one-sided gets). A fallback that stages such transfers
+  instead of aborting is planned (reconverse#395).
 - Separately, device memory whose allocation the device operations cannot
   identify (its base or its id) aborts the transfer, after a notice that
   says why.
