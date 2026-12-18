@@ -141,9 +141,11 @@ balancer counts it as (`lbOrderedTo`, `lbOrderedAsync`, from the element's
 `emigrate` stamps the message with that kind, not the element's current one,
 and clears the record; a record destroyed with the move still to be made calls
 `LBManager::OrderedMoveDropped`, and the ordering balancer's `MoveDropped`
-tells the destination to stop waiting (CentralLB, DistBaseLB and TreeLB:
-`MissMigrate`, which the destination counts as an arrival; HybridBaseLB, and
-a balancer derived from BaseLB directly, abort in `BaseLB::MoveDropped`). A
+tells the destination to stop waiting: `BaseLB::MoveDropped` sends the
+`BaseLB` entry `MissMigrate`, which calls the balancer's `Migrated` at the
+destination, so the move is counted as an arrival of the kind it carries
+(CentralLB, DistBaseLB, TreeLB, and a balancer derived from BaseLB directly);
+HybridBaseLB overrides `MoveDropped` with an abort (M63). A
 move made somewhere else (a `migrateMe` between the decision and the
 move) is reported the same way and sent as an arrival the balancer does not
 count. The ledger retires a recorded move itself. Under `+gpupool` a move
@@ -174,11 +176,12 @@ TreeLB counts elements at level 0 only. A PE ends its part of the step
 elements whose destination that decision leaves open: they go to another
 subtree, whose level above picks the PE and sends the move back to the
 source (`multicastIDM`). `migrateObjects` counts such a move as sent when it
-hands it to `LBManager::Migrate`, not when the element leaves, and a move whose
-destination the decision names is not counted at the source at all, so a
-dropped move changes nothing at the source. At the destination
-`TreeLB::MoveDropped`'s `MissMigrate` calls `objMovedIn`, which counts the move
-as received, so `load_received[0]` still reaches the count the decision gave.
+hands it to `LBManager::Migrate`, whether or not `Migrate` still finds the
+element, not when the element leaves, and a move whose destination the
+decision names is not counted at the source at all, so a dropped move changes
+nothing at the source. At the destination `MissMigrate` calls
+`TreeLB::Migrated`, that is `objMovedIn`, which counts the move as received,
+so `load_received[0]` still reaches the count the decision gave.
 The levels above count load tokens (`recvLoadTokens`), the descriptions of
 elements that one subtree passes to another before the receiving subtree
 picks their PEs; a dropped move does not change them.
@@ -230,13 +233,21 @@ batch. Under
 `+LBAsync` the elements keep running through the batches, and the step
 resumes its clients once, after the last.
 
-An element destroyed during a step: `LBDatabase::Migrate` checks a move's slot
-and object id, so a dead object, or another one in its slot, is not moved and
-the caller is told (CentralLB sends `MissMigrate`, on both the broadcast and the
+An element destroyed during a step, or moved elsewhere with `migrateMe`:
+`LBDatabase::Migrate` checks a move's slot and object id, so an object no
+longer registered there, or another one in its slot, is not moved and the
+caller is told (CentralLB sends `MissMigrate`, on both the broadcast and the
 scatter path; DistBaseLB under the ledger records nothing, and counting
-arrivals sends `MissMigrate`; HybridBaseLB aborts, and so does TreeLB, in
-`PELevel::processDecision` and `PELevel::migrateObjects`). A move delivered but
-not yet made is covered by `OrderedMoveDropped` above.
+arrivals sends `MissMigrate`; TreeLB's `PELevel` calls
+`LBManager::OrderedMoveDropped` with the element's `asyncArrival` from its
+statistics, in `processDecision` for a move its level-0 decision names and in
+`migrateObjects` for one sent back by the level above, so `BaseLB::MoveDropped`
+sends `MissMigrate` as for a move dropped after its order; HybridBaseLB
+aborts). A move delivered but not yet made is covered by `OrderedMoveDropped`
+above. So every balancer but HybridBaseLB accounts for an element that leaves
+at any point of a step: before its PE's statistics it is not in the decision;
+between the statistics and its order `Migrate` returns 0; after the order its
+record reports the drop.
 
 ## The move ledger
 
