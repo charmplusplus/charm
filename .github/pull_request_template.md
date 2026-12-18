@@ -9,7 +9,9 @@
   fabrics):
 
 ## Feature combinations
-**Runtime-core changes only** (`src/ck-core`, `src/ck-ldb`, `src/conv-*`, reconverse `src/`); otherwise write "not runtime-core". Rules F1-F6 and the matrix are in `doc/internals/feature-combinations.md`.
+Definitions and data: rules F1-F6 are in [doc/internals/feature-combinations.md, section 2](https://github.com/charmplusplus/charm/blob/recharm/doc/internals/feature-combinations.md#2-rules); the matrix of feature pairs is [section 4](https://github.com/charmplusplus/charm/blob/recharm/doc/internals/feature-combinations.md#4-matrix), with notes for each cell id in [section 4.1](https://github.com/charmplusplus/charm/blob/recharm/doc/internals/feature-combinations.md#41-notes-by-cell-id); status words are [section 1](https://github.com/charmplusplus/charm/blob/recharm/doc/internals/feature-combinations.md#1-status-words). <!-- Keep this line: reviewers use it to look up F1-F6, the cell ids and the status words. -->
+
+**Runtime-core changes only** (`src/ck-core`, `src/ck-ldb`, `src/conv-*`, reconverse `src/`); otherwise write "not runtime-core".
 
 - [ ] **Cells (F1, F3).** Feature, turn N, step k of m. Matrix cells added or changed, each with its status word; the matrix is updated in this diff ("none" if no cell changes). Execution contexts, each with a status word: before `_initDone`, nested scheduler, Ccd callback, threaded entry method, during `CkExit`, inline callback, after `+restart`.
 - [ ] **Supported cells (F5).** Each has a test that CI runs, or a named substitute run (machine, command), and names the code whose removal makes the test fail. Shapes run: a PE or process with no elements; uneven element counts; 1 process; 3 or more processes.
