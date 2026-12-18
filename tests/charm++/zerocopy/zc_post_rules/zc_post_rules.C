@@ -150,9 +150,8 @@
 //               -lb_here: the request to stay replaces a balancer's move. Every
 //               element starts on PE 0 (PeZeroMap), sets its load
 //               (UserSetLBLoad), raises a hold and calls AtSync. A CentralLB
-//               balancer (GreedyCentralLB in make test; TreeLB, which RotateLB
-//               uses, aborts on a dropped move) moves some elements off PE 0,
-//               and the hold defers each such move. PE 0 expects no arrival,
+//               balancer (GreedyCentralLB in make test) moves some elements off
+//               PE 0, and the hold defers each such move. PE 0 expects no arrival,
 //               so it resumes the step at once and skips the elements whose
 //               moves wait (orderedMoveWaiting). After quiescence Main sends
 //               lbStay(): an element whose balancer's move waits checks that
@@ -172,7 +171,12 @@
 //               ckMigrate(p2) (neither PE 0 nor the balancer's destination),
 //               then ckMigrate(own PE), and releases the hold without raising
 //               it again: the stay replaces a request that had replaced the
-//               balancer's move, and must still drop that move.
+//               balancer's move, and must still drop that move. -lb_here and
+//               -lb_user_here call ckMigrate between AtSync and ResumeFromSync,
+//               which is outside the manual's rule (an element that uses AtSync
+//               does not call migrateMe in that window): the runtime keeps its
+//               counts consistent there, and these lines check only that
+//               consistency (positions, hand-backs, every PE's resume).
 //               -lb_buffered_here: a request to stay over a balancer's move left
 //               for the safe point (nextPe), with no hold. Every element starts
 //               on PE 0, sets its load, calls ReadyMigrate(false) and AtSync(0).
