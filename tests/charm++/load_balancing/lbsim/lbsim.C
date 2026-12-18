@@ -49,7 +49,7 @@ struct Options
   int nodes = 0;
   std::string graph = "auto";      // comm, knn, auto
   int knn = 6;
-  std::string start = "metis";     // metis, input
+  std::string start = "metis";     // metis, input, sfc, sfc-morton
   std::string startLoads;          // uniform or first (default: uniform for a grid, first for dumps)
   int steps = -1;
   std::vector<std::string> strategies;  // specs NAME[:key=val,...]; default diffusion
@@ -86,12 +86,15 @@ void usage()
       "  --nodes P               virtual nodes (default: the dump's PEs)\n"
       "  --graph comm|knn|auto   object graph for METIS and the cut (auto: comm if recorded)\n"
       "  --knn K                 neighbours per object for the centroid graph (6)\n"
-      "  --start metis|input     initial map: METIS, or the input's own map\n"
+      "  --start metis|input|sfc|sfc-morton   initial map: METIS, the input's own map, or the equal-load\n"
+      "                          split of the Hilbert (Morton) order; a strategy's start= overrides it\n"
       "  --start-loads uniform|first   loads METIS partitions at the start\n"
       "  --steps S               LB steps (default: series length, or 4)\n"
       "  --strategy SPEC         repeatable; each strategy runs from the same start:\n"
       "        diffusion[:metric=comm|centroid,floor=X,k=K,ring=1,rebuild=1,beta=B,label=L]\n"
       "        plan[:passes=N,target=X,cap=F,scale=node|uniform,k=K,progress=X,label=L] | remap | none\n"
+      "        sfc[:curve=hilbert|morton,relabel=1,label=L] | sfcinc[:curve=hilbert|morton,tol=X,label=L]\n"
+      "        every strategy also takes start=metis|input|sfc|sfc-morton\n"
       "  --no-compare-remap      skip the scratch-remap comparison\n"
       " diffusion (lb-strategies decision code):\n"
       "  --k K (6) --ring --metric comm|centroid|auto --min-imbalance X (0.10) --beta B (1.0)\n"
@@ -640,14 +643,16 @@ void printRow(const char* label, const SimModel& m, const Row& r, bool moves)
   if (!m.comm.empty()) printf("  cut %s", fmtBytes(r.ms.cutBytes).c_str());
   else if (!m.xadj.empty()) printf("  cut %ld", r.ms.cutEdges);
   if (m.posDim > 0) printf("  spread %.3f", r.ms.spread);
-  if (!m.xadj.empty()) printf("  pieces %d (max %d)", r.ms.pieces, r.ms.maxPieces);
+  if (!m.xadj.empty()) printf("  pieces %d (max %d)  s/v %.3f (max %.3f)", r.ms.pieces, r.ms.maxPieces, r.ms.svMean,
+                              r.ms.svMax);
   printf("  T %.4g s", r.tStep);
   if (moves) printf(" (load %.4g + mig %.4g)", r.ms.maxLoad * m.unit, r.migTime);
   printf("\n");
 }
 
 // A strategy spec: NAME[:key=val,key=val...], options on top of the global ones.
-std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOptions& base, std::string& kind)
+std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOptions& base, std::string& kind,
+                                          std::string& start)
 {
   SimOptions o = base;
   const size_t colon = spec.find(':');
@@ -687,6 +692,18 @@ std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOpti
         o.capUniform = v == "uniform";
       }
       else if (k == "progress") o.progress = atof(v.c_str());
+      else if (k == "curve")
+      {
+        if (v != "hilbert" && v != "morton")
+        {
+          fprintf(stderr, "lbsim: strategy %s: curve must be hilbert or morton\n", spec.c_str());
+          exit(1);
+        }
+        o.sfcHilbert = v == "hilbert";
+      }
+      else if (k == "relabel") o.sfcRelabel = atoi(v.c_str()) != 0;
+      else if (k == "tol") o.sfcTol = atof(v.c_str());
+      else if (k == "start") o.start = v;
       else if (k == "label") o.label = v;
       else
       {
@@ -696,11 +713,14 @@ std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOpti
       a = b + 1;
     }
   }
+  start = o.start;
   if (kind == "diffusion") return lbsimMakeDiffusion(o);
   if (kind == "plan") return lbsimMakePlan(o);
   if (kind == "remap") return lbsimMakeRemap(o);
   if (kind == "none") return lbsimMakeNone();
-  fprintf(stderr, "lbsim: unknown strategy %s (diffusion, plan, remap, none)\n", kind.c_str());
+  if (kind == "sfc") return lbsimMakeSfc(o);
+  if (kind == "sfcinc") return lbsimMakeSfcInc(o);
+  fprintf(stderr, "lbsim: unknown strategy %s (diffusion, plan, remap, none, sfc, sfcinc)\n", kind.c_str());
   exit(1);
 }
 
@@ -770,42 +790,59 @@ int main(int argc, char** argv)
   const int steps = o.steps > 0 ? o.steps : (K > 1 ? K - offset : 4);
   auto loadsAt = [&](int s) -> int { return std::min(s - 1 + offset, K - 1); };  // s = 1..steps
 
-  // Initial map, the same for every strategy.
-  std::vector<int> startMap;
-  if (o.start == "input")
-  {
-    if (nodes != m.inputNodes)
+  // Initial maps: --start for every strategy without its own start=.
+  const std::vector<double> startW =
+      (startLoads == "uniform") ? std::vector<double>(m.n, 1.0) : m.loads[0];
+  std::map<std::string, std::vector<int>> startMaps;
+  auto startMapFor = [&](const std::string& kind) -> const std::vector<int>& {
+    auto it = startMaps.find(kind);
+    if (it != startMaps.end()) return it->second;
+    const double ts = now();
+    std::vector<int> sm;
+    if (kind == "input")
     {
-      fprintf(stderr, "lbsim: --start input needs --nodes %d (the input's)\n", m.inputNodes);
-      return 1;
+      if (nodes != m.inputNodes)
+      {
+        fprintf(stderr, "lbsim: --start input needs --nodes %d (the input's)\n", m.inputNodes);
+        exit(1);
+      }
+      sm = m.inputMap;
     }
-    startMap = m.inputMap;
-  }
-  else if (o.start == "metis")
-  {
-    if (m.xadj.empty())
+    else if (kind == "metis")
     {
-      fprintf(stderr, "lbsim: no object graph (no comm, no positions); use --start input\n");
-      return 1;
+      if (m.xadj.empty())
+      {
+        fprintf(stderr, "lbsim: no object graph (no comm, no positions); use --start input\n");
+        exit(1);
+      }
+      sm = lbsimMetis(m, startW, nodes, o.sim.metisKway, o.sim.ubvec);
     }
-    const std::vector<double> w = (startLoads == "uniform") ? std::vector<double>(m.n, 1.0) : m.loads[0];
-    startMap = lbsimMetis(m, w, nodes, o.sim.metisKway, o.sim.ubvec);
-  }
-  else
-  {
-    fprintf(stderr, "lbsim: --start must be metis or input\n");
-    return 1;
-  }
-  {
-    const Measures s0 = lbsimMeasure(m, startLoads == "uniform" ? std::vector<double>(m.n, 1.0) : m.loads[0],
-                                     startMap, nodes);
-    printf("lbsim> start: %s on %s loads: max/avg %.3f", o.start == "metis" ? "METIS" : "input map",
+    else if (kind == "sfc" || kind == "sfc-morton")
+    {
+      if (m.posDim == 0)
+      {
+        fprintf(stderr, "lbsim: --start %s needs object positions\n", kind.c_str());
+        exit(1);
+      }
+      sm = lbsimSfcPartition(m, startW, nodes, kind == "sfc");
+    }
+    else
+    {
+      fprintf(stderr, "lbsim: start must be metis, input, sfc or sfc-morton (got %s)\n", kind.c_str());
+      exit(1);
+    }
+    const Measures s0 = lbsimMeasure(m, startW, sm, nodes);
+    printf("lbsim> start %s: %s on %s loads: max/avg %.3f", kind.c_str(),
+           kind == "metis" ? "METIS" : kind == "input" ? "input map" : kind == "sfc" ? "Hilbert split" : "Morton split",
            startLoads == "uniform" ? "uniform" : "the first input step's", s0.maxAvg);
     if (!m.comm.empty()) printf(", cut %s", fmtBytes(s0.cutBytes).c_str());
-    if (!m.xadj.empty()) printf(", cut edges %ld, pieces %d", s0.cutEdges, s0.pieces);
+    if (!m.xadj.empty()) printf(", cut edges %ld, pieces %d, surface/volume %.3f (max %.3f)", s0.cutEdges, s0.pieces,
+                                s0.svMean, s0.svMax);
     if (m.posDim) printf(", spread %.3f", s0.spread);
-    printf("  [%.2f s to read and place]\n", now() - t0);
-  }
+    printf("  [%.2f s; %.2f s since start]\n", now() - ts, now() - t0);
+    return startMaps.emplace(kind, sm).first->second;
+  };
+  startMapFor(o.start);
 
   FILE* csv = NULL;
   if (!o.csv.empty())
@@ -815,19 +852,19 @@ int main(int argc, char** argv)
       fprintf(csv, "step,loads,strategy,max_avg_before,max_avg,bound,moved,moved_bytes,max_node_bytes,"
                    "hop_mean,hop_max,cut_edges,cut_weight,cut_bytes,spread,pieces,max_pieces,"
                    "plan_passes,plan_hops_mean,plan_hops_max,gran_err,t_step,t_load,t_mig,next_max_avg,"
-                   "t_load_next,max_node_cut,t_load_comm,t_load_comm_next,decide_s\n");
+                   "t_load_next,max_node_cut,t_load_comm,t_load_comm_next,decide_s,sv_mean,sv_max,start\n");
   }
   auto csvRow = [&](int s, int li, const char* name, const Measures& before, const Row& r, const StratInfo& si,
-                    double nextMaxAvg, double tNext, double tCommNext, double td) {
+                    double nextMaxAvg, double tNext, double tCommNext, double td, const std::string& startKind) {
     if (!csv) return;
     fprintf(csv,
             "%d,\"%s\",%s,%.6f,%.6f,%.6f,%d,%.0f,%.0f,%.4f,%d,%ld,%.0f,%.0f,%.6f,%d,%d,%d,%.4f,%d,%.5f,%.6g,%.6g,"
-            "%.6g,%.6f,%.6g,%.0f,%.6g,%.6g,%.4f\n",
+            "%.6g,%.6f,%.6g,%.0f,%.6g,%.6g,%.6f,%.5f,%.5f,%s\n",
             s, m.loadSource[li].c_str(), name, before.maxAvg, r.ms.maxAvg, before.boundAvg, r.mv.count,
             r.mv.bytes, r.mv.maxNodeBytes, r.mv.hopMean, r.mv.hopMax, r.ms.cutEdges, r.ms.cutWeight,
             r.ms.cutBytes, r.ms.spread, r.ms.pieces, r.ms.maxPieces, si.passes, si.planHopsMean, si.planHopsMax,
             si.granErr, r.tStep, r.ms.maxLoad * m.unit, r.migTime, nextMaxAvg, tNext, r.ms.maxNodeCut,
-            r.tLoadComm, tCommNext, td);
+            r.tLoadComm, tCommNext, td, r.ms.svMean, r.ms.svMax, startKind.c_str());
   };
   printf("lbsim> cost model: T = max node load x %.3g s/unit + max over nodes of migrated bytes"
          " (in + out) / %.3g B/s\n", m.unit, o.bw);
@@ -840,11 +877,12 @@ int main(int argc, char** argv)
   std::unique_ptr<SimStrategy> remap = lbsimMakeRemap(o.sim);
   for (const std::string& spec : o.strategies)
   {
-    std::string kind;
-    std::unique_ptr<SimStrategy> strat = makeStrategy(spec, o.sim, kind);
-    std::vector<int> map = startMap;
+    std::string kind, startKind;
+    std::unique_ptr<SimStrategy> strat = makeStrategy(spec, o.sim, kind, startKind);
+    if (startKind.empty()) startKind = o.start;
+    std::vector<int> map = startMapFor(startKind);
     Totals tot;
-    printf("lbsim> strategy %s (%s)\n", strat->name(), spec.c_str());
+    printf("lbsim> strategy %s (%s), start %s\n", strat->name(), spec.c_str(), startKind.c_str());
     for (int s = 1; s <= steps; s++)
     {
       const int li = loadsAt(s);
@@ -886,7 +924,7 @@ int main(int argc, char** argv)
       tot.finalMaxAvg = r.ms.maxAvg;
       tot.finalCut = r.ms.cutBytes;
       tot.finalPieces = r.ms.pieces;
-      csvRow(s, li, strat->name(), before, r, strat->info, nextMaxAvg, tNext, tCommNext, td);
+      csvRow(s, li, strat->name(), before, r, strat->info, nextMaxAvg, tNext, tCommNext, td, startKind);
 
       if (o.compareRemap && kind != "remap")
       {
@@ -898,7 +936,8 @@ int main(int argc, char** argv)
         Row rr = evaluate(m, load, map, rmap, nodes, o.bw, o.commIters, commBw);
         printRow("remap (same state)", m, rr, true);
         printf("  %-20s T(%s) - T(remap) = %+.4g s [%.3f s]\n", "", strat->name(), r.tStep - rr.tStep, tr);
-        csvRow(s, li, (std::string(strat->name()) + "/remap-compare").c_str(), before, rr, StratInfo(), -1, -1, -1, tr);
+        csvRow(s, li, (std::string(strat->name()) + "/remap-compare").c_str(), before, rr, StratInfo(), -1, -1, -1, tr,
+               startKind);
       }
       map = newMap;
     }

@@ -273,13 +273,31 @@ Measures lbsimMeasure(const SimModel& m, const std::vector<double>& load,
   r.maxAvg = r.avgLoad > 0 ? r.maxLoad / r.avgLoad : 0;
   r.boundAvg = r.avgLoad > 0 ? std::max(r.avgLoad, heaviest) / r.avgLoad : 0;
 
+  std::vector<double> surf(nodes, 0.0), nobj(nodes, 0.0);
   for (int i = 0; i < m.n; i++)
+  {
+    nobj[map[i]] += 1.0;
     for (int e = m.xadj.empty() ? 0 : m.xadj[i]; !m.xadj.empty() && e < m.xadj[i + 1]; e++)
-      if (m.adj[e] > i && map[m.adj[e]] != map[i])
+      if (map[m.adj[e]] != map[i])
       {
-        r.cutEdges++;
-        r.cutWeight += m.adjw[e];
+        surf[map[i]] += 1.0;
+        if (m.adj[e] > i)
+        {
+          r.cutEdges++;
+          r.cutWeight += m.adjw[e];
+        }
       }
+  }
+  int nonEmpty = 0;
+  for (int q = 0; q < nodes; q++)
+    if (nobj[q] > 0)
+    {
+      const double sv = surf[q] / nobj[q];
+      r.svMean += sv;
+      r.svMax = std::max(r.svMax, sv);
+      nonEmpty++;
+    }
+  if (nonEmpty) r.svMean /= nonEmpty;
   for (const SimComm& c : m.comm)
     if (map[c.s] != map[c.r])
     {

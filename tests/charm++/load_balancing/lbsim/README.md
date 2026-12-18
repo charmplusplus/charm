@@ -6,7 +6,7 @@ Charm++ runtime is linked; it compiles against a charm build's headers and
 links METIS (`libckmetis.a`).
 
     make CHARMDIR=<charm build dir>     # e.g. .../charm/reconverse-darwin-arm8
-    make check CHARMDIR=<...>           # chain, 3-D stencil and dump-reader cases, about 1 s
+    make check CHARMDIR=<...>           # chain, 3-D stencil, SFC and dump-reader cases, about 1 s
 
 The files `DiffusionFlow.h`, `DiffusionSelect.h`, `DiffusionMetric.h`,
 `DiffusionMetric.C`, `DiffusionLoad.h`, `LBLoadDim.h`, `DiffusionCostModel.h`
@@ -64,9 +64,11 @@ from dump file".
 
 - Start: `--start metis` partitions the object graph (recorded communication,
   or each object's `--knn` nearest centroids when there is none) with METIS as
-  MetisLB weighs it; `--start input` keeps the input's map. `--start-loads
-  uniform|first` chooses the loads METIS sees (default: uniform for a grid,
-  the first dump for dumps).
+  MetisLB weighs it; `--start input` keeps the input's map; `--start sfc`
+  (`sfc-morton`) is the equal-load split of the Hilbert (Morton) order, chunk
+  i on node i. `--start-loads uniform|first` chooses the loads the start sees
+  (default: uniform for a grid, the first dump for dumps). A strategy's
+  `start=` key gives it its own start.
 - A series replays: METIS on dump 1, then step s takes the loads of dump s+1
   and keeps the mapping the previous step produced. The report also shows the
   step's mapping against the next dump's loads, which is the imbalance the
@@ -94,6 +96,17 @@ from dump file".
     owners they overlap most, in migration bytes. METIS partitions are
     cached per load vector, so the remap strategy and every same-state
     comparison share them;
+  - `sfc` (keys `curve` hilbert or morton, `relabel`, `label`): from scratch
+    every step, objects ordered by the curve key of their position (scaled
+    into a cube of 2^21 cells per axis), the order cut into equal-load chunks
+    by prefix sums; chunk i to node i, or with `relabel=1` to the current
+    owner it overlaps most, as `remap` does;
+  - `sfcinc` (keys `curve`, `tol` 0.02, `label`): the curve order is computed
+    once and kept, and only the chunk boundaries move: boundary j stays while
+    the load before it is within (tol/2) x mean of j x mean, otherwise it moves
+    to the nearest position inside that window. At the first step the chunks
+    are taken from the current map when it is N runs along the curve (an
+    `sfc` start); otherwise they are split from scratch and relabelled;
   - `none`.
 - Every step also computes a scratch remap from the same state and reports it
   beside the strategy's result (`--no-compare-remap` skips it).
@@ -113,7 +126,9 @@ and their bytes, the hop distance of the moves (shortest path from the old
 node to the new one in the node graph of the old mapping), the cut (bytes of
 comm records across nodes; edges of the object graph without comm), the
 centroid spread (mean distance of an object from its node's centroid), the
-detached pieces (beyond one per node, and the most on one node), the plan's
+detached pieces (beyond one per node, and the most on one node), the
+surface-to-volume ratio of each node (object-graph edges to other nodes per
+object; mean and maximum over the non-empty nodes), the plan's
 passes, hops and granularity error, and the step time of the cost model
 
     T = max node load x --unit + (max over nodes of bytes sent + received) / --bw
@@ -126,7 +141,8 @@ bytes of the node's comm records to other nodes over `--comm-bw` (default
 
 `--csv FILE` writes one row per step and strategy, plus one per step for the
 same-state remap (`<strategy>/remap-compare`); `t_load_next` is the load term
-under the next step's loads.
+under the next step's loads, `decide_s` the wall time of the strategy call,
+`start` the strategy's initial map.
 
 ## Adding a strategy
 

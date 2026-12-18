@@ -52,6 +52,7 @@ struct Measures
   int pieces = 0;        // connected pieces beyond one per non-empty node
   int maxPieces = 0;     // most connected pieces on one node
   double maxNodeCut = 0; // most bytes one node sends to other nodes
+  double svMean = 0, svMax = 0;  // per non-empty node: graph edges to other nodes / objects; mean, max
   std::vector<double> nodeLoad, nodeCut;  // per node: load, bytes sent to other nodes
 };
 Measures lbsimMeasure(const SimModel& m, const std::vector<double>& load,
@@ -106,6 +107,11 @@ struct SimOptions
   double capFrac = 0.5;         // one pass's outflow from a node, at most this fraction of its load
   bool capUniform = false;      // enforce the cap by scaling every flow by one factor
   double progress = 1e-3;       // stop when a pass lowers max/avg by less than this fraction
+  // sfc, sfcinc (lbsim_sfc.C)
+  bool sfcHilbert = true;       // Hilbert order; false: Morton
+  bool sfcRelabel = false;      // sfc: chunks to the current owners they overlap most
+  double sfcTol = 0.02;         // sfcinc: a boundary moves when the load before it is off by more than tol/2 x mean
+  std::string start;            // this strategy's initial map (metis, input, sfc, sfc-morton); empty: --start
   std::string label;            // name in reports; empty: derived from the options
 };
 
@@ -144,5 +150,15 @@ std::unique_ptr<SimStrategy> lbsimMakeDiffusion(const SimOptions& opt);
 std::unique_ptr<SimStrategy> lbsimMakePlan(const SimOptions& opt);
 std::unique_ptr<SimStrategy> lbsimMakeRemap(const SimOptions& opt);
 std::unique_ptr<SimStrategy> lbsimMakeNone();
+std::unique_ptr<SimStrategy> lbsimMakeSfc(const SimOptions& opt);
+std::unique_ptr<SimStrategy> lbsimMakeSfcInc(const SimOptions& opt);
+
+// Objects in the order of the Hilbert (or Morton) key of their position.
+std::vector<int> lbsimSfcOrder(const SimModel& m, bool hilbert);
+// Chunk boundaries b[0] = 0 <= b[1] <= ... <= b[nodes] = n of `order` with
+// equal load: b[j] is the position whose prefix load is nearest j x mean.
+std::vector<int> lbsimSfcBounds(const std::vector<int>& order, const std::vector<double>& load, int nodes);
+// The equal-load split of the curve order, chunk j on node j.
+std::vector<int> lbsimSfcPartition(const SimModel& m, const std::vector<double>& load, int nodes, bool hilbert);
 
 #endif

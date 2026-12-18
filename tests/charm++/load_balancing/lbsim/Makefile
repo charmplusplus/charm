@@ -8,7 +8,8 @@ INC       = -I. -I$(CHARMDIR)/include -I../../../../src/libs/ck-libs/metis/libme
 METISLIB  = $(CHARMDIR)/lib/libckmetis.a
 PYTHON   ?= python3
 
-SRC = lbsim.C lbsim_dump.C lbsim_graph.C lbsim_diffusion.C lbsim_plan.C lbsim_stub.C DiffusionMetric.C
+SRC = lbsim.C lbsim_dump.C lbsim_graph.C lbsim_diffusion.C lbsim_plan.C lbsim_sfc.C lbsim_stub.C \
+      DiffusionMetric.C
 HDR = lbsim_dump.h lbsim_model.h DiffusionFlow.h DiffusionSelect.h DiffusionMetric.h \
       DiffusionLoad.h LBLoadDim.h DiffusionCostModel.h DiffusionCostModel.C
 
@@ -19,7 +20,7 @@ lbsim: $(SRC) $(HDR)
 
 CHECKDIR = check.out
 
-# The chain and 3-D stencil cases (generated in the program), and the dump reader on
+# The chain, 3-D stencil and SFC cases (generated in the program), and the dump reader on
 # dumps gen_dump.py writes (formats 3 and 4, a user-data centroid, a series).
 check: lbsim
 	@mkdir -p $(CHECKDIR)
@@ -34,6 +35,8 @@ check: lbsim
 	  --strategy plan:passes=20 --check-final-below 1.05 > $(CHECKDIR)/half3d.log
 	./lbsim --grid3 16 16 16 --nodes 64 --pattern move:0.25,0.5,0.5:0.25:3:0.05,0,0 \
 	  --pattern noisestep:0.1:3 --steps 4 --strategy plan:passes=20 --check-final-below 1.10 > $(CHECKDIR)/move3d.log
+	./lbsim --grid3 16 16 16 --nodes 64 --pattern half:x:2 --steps 3 --no-compare-remap --strategy sfc \
+	  --strategy sfc:curve=morton,relabel=1 --strategy sfcinc:start=sfc --check-final-below 1.06 > $(CHECKDIR)/sfc3d.log
 	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d3.dat --load disc --factor 3 --version 3 > /dev/null
 	./lbsim --dump $(CHECKDIR)/d3.dat --expect-objects 4096 --metric comm --steps 2 > $(CHECKDIR)/d3.log
 	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d4.dat --load disc --factor 3 --version 4 \
