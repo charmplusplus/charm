@@ -20,6 +20,8 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <map>
+#include <tuple>
 #include <unordered_map>
 
 namespace {
@@ -81,7 +83,11 @@ public:
   {
     for (VNode& n : nodes) delete n.st;
   }
-  const char* name() const override { return centroid ? "diffusion-centroid" : "diffusion-comm"; }
+  const char* name() const override
+  {
+    if (!opt.label.empty()) return opt.label.c_str();
+    return centroid ? "diffusion-centroid" : "diffusion-comm";
+  }
   void decide(const StepInput& in, const std::vector<int>& map, std::vector<int>& newMap,
               std::string& note) override;
 
@@ -487,17 +493,27 @@ void DiffusionStrategy::decide(const StepInput& in, const std::vector<int>& map,
   note = buf;
 }
 
+// METIS depends only on the graph, the loads and its options, not on the
+// current mapping, so one partition per load vector serves every remap in the
+// process (the remap strategy and each strategy's same-state comparison).
+std::map<std::tuple<int, int, int, double>, std::vector<int>> metisCache;
+
 class RemapStrategy : public SimStrategy
 {
 public:
   explicit RemapStrategy(const SimOptions& o) : opt(o) {}
-  const char* name() const override { return "remap"; }
+  const char* name() const override { return opt.label.empty() ? "remap" : opt.label.c_str(); }
   void decide(const StepInput& in, const std::vector<int>& map, std::vector<int>& newMap,
               std::string& note) override
   {
-    const std::vector<int> fresh = lbsimMetis(in.model, in.load, in.nodes, opt.metisKway, opt.ubvec);
-    newMap = lbsimRelabel(in.model, map, fresh, in.nodes);
-    note = std::string("METIS (") + (opt.metisKway ? "k-way" : "recursive") + ") + relabel";
+    const auto key = std::make_tuple(in.loadIndex, in.nodes, opt.metisKway ? 1 : 0, opt.ubvec);
+    auto it = metisCache.find(key);
+    const bool cached = it != metisCache.end();
+    if (!cached)
+      it = metisCache.emplace(key, lbsimMetis(in.model, in.load, in.nodes, opt.metisKway, opt.ubvec)).first;
+    newMap = lbsimRelabel(in.model, map, it->second, in.nodes);
+    note = std::string("METIS (") + (opt.metisKway ? "k-way" : "recursive") + ") + relabel" +
+           (cached ? " (partition cached for these loads)" : "");
   }
 
 private:

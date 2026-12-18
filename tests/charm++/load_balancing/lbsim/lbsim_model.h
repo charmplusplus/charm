@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 // One recorded send from object s to object r (indices into the model).
@@ -46,8 +47,10 @@ struct Measures
   double boundAvg = 0;   // max(avg, heaviest object) / avg: no mapping does better
   double cutWeight = 0;  // graph weight across nodes (bytes for a comm graph)
   long cutEdges = 0;     // undirected graph edges across nodes
+  double cutBytes = 0;   // bytes of the directed comm records whose ends are on different nodes
   double spread = 0;     // mean distance of an object from its node's centroid
   int pieces = 0;        // connected pieces beyond one per non-empty node
+  int maxPieces = 0;     // most connected pieces on one node
 };
 Measures lbsimMeasure(const SimModel& m, const std::vector<double>& load,
                       const std::vector<int>& map, int nodes);
@@ -57,12 +60,21 @@ struct MoveStats
   int count = 0;
   double bytes = 0;
   double maxNodeBytes = 0;  // max over nodes of bytes sent plus received
+  // Hop distance of each move: the shortest path from the old node to the new
+  // one in the node graph of the old mapping (two nodes adjacent when an edge
+  // of the object graph joins them). Only with an object graph.
+  double hopMean = 0;
+  int hopMax = 0;
+  int hopUnreached = 0;     // moves to a node the old node graph does not reach
 };
 MoveStats lbsimMoves(const SimModel& m, const std::vector<int>& from,
                      const std::vector<int>& to, int nodes);
 
 void lbsimBuildCommGraph(SimModel& m);
 void lbsimBuildKnnGraph(SimModel& m, int k);
+// The k nearest points of each of n points (d-D, d <= 3), as undirected edges
+// (a < b, each once): an edge when either end lists the other.
+std::vector<std::pair<int, int>> lbsimKnnEdges(const std::vector<double>& pos, int n, int d, int k);
 
 // METIS on the model's graph with these vertex loads, as MetisLB weighs them
 // (loads scaled to 1..256, edge weights the graph's).
@@ -86,6 +98,12 @@ struct SimOptions
   bool metisKway = false;
   double ubvec = 1.1;
   int debug = 0;
+  // plan (the multi-pass planner, lbsim_plan.C)
+  int passes = 1;               // pass limit
+  double target = 1.01;         // stop once max/avg is at or below this
+  double capFrac = 0.5;         // one pass's outflow from a node, at most this fraction of its load
+  double progress = 1e-3;       // stop when a pass lowers max/avg by less than this fraction
+  std::string label;            // name in reports; empty: derived from the options
 };
 
 // What a strategy sees at one LB step.
@@ -95,6 +113,16 @@ struct StepInput
   const std::vector<double>& load;  // this step's object loads
   int nodes;
   int step;
+  int loadIndex;                    // which of model.loads `load` is (METIS results are cached by it)
+};
+
+// What a strategy reports about its own step beyond the mapping; -1: not applicable.
+struct StratInfo
+{
+  int passes = -1;           // plan: passes executed
+  double planHopsMean = -1;  // plan: passes that moved each migrating object, mean
+  int planHopsMax = -1;
+  double granErr = -1;       // plan: sum over nodes of |load selected - planned outflow| / sum of outflows
 };
 
 // A balancing strategy: from the current mapping and this step's loads,
@@ -106,9 +134,11 @@ public:
   virtual const char* name() const = 0;
   virtual void decide(const StepInput& in, const std::vector<int>& map,
                       std::vector<int>& newMap, std::string& note) = 0;
+  StratInfo info;  // set by decide() for the step it decided
 };
 
 std::unique_ptr<SimStrategy> lbsimMakeDiffusion(const SimOptions& opt);
+std::unique_ptr<SimStrategy> lbsimMakePlan(const SimOptions& opt);
 std::unique_ptr<SimStrategy> lbsimMakeRemap(const SimOptions& opt);
 std::unique_ptr<SimStrategy> lbsimMakeNone();
 

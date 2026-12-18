@@ -32,6 +32,10 @@ struct Options
 {
   // synthetic input
   int nx = 0, ny = 0;
+  int gx = 0, gy = 0, gz = 0;      // 3-D stencil (--grid3)
+  double faceBytes = 8192;         // bytes per face message per iteration (3-D)
+  bool periodic = false;           // 3-D stencil wraps at the domain faces
+  std::vector<std::string> patterns;  // 3-D load pattern terms, multiplied
   std::string gridMap = "block";   // chain or block
   std::string gridLoad = "disc";   // uniform, step, disc, ramp
   double factor = 3.0;
@@ -48,7 +52,7 @@ struct Options
   std::string start = "metis";     // metis, input
   std::string startLoads;          // uniform or first (default: uniform for a grid, first for dumps)
   int steps = -1;
-  std::string strategy = "diffusion";
+  std::vector<std::string> strategies;  // specs NAME[:key=val,...]; default diffusion
   bool compareRemap = true;
   double bw = 1e9;                 // migration bandwidth, bytes per second per node
   double unit = -1;                // seconds per load unit (grid default 1e-3, dumps 1)
@@ -67,6 +71,13 @@ void usage()
       "    --map chain|block     its initial map (chain: strips along j)\n"
       "    --load uniform|step|disc|ramp, --factor F   load pattern (step: j < NY/2 is F)\n"
       "    --ghost-bytes B, --iters I                  bytes per comm record = B*I\n"
+      "  --grid3 X Y Z           3-D stencil generated in the program (6 face neighbours)\n"
+      "    --map block           its block map (--start input); --face-bytes B per face message (8192)\n"
+      "    --periodic            wrap at the domain faces (default: no neighbour beyond a face)\n"
+      "    --pattern TERM        load pattern term, repeatable; the terms multiply:\n"
+      "        uniform | half:AXIS:F | grad:AXIS:F | sphere:CX,CY,CZ:R:F\n"
+      "        | move:CX,CY,CZ:R:F:VX,VY,VZ | noise:A:SEED | noisestep:A:SEED\n"
+      "        (AXIS x|y|z; centres and velocities as fractions of each extent, R of the smallest)\n"
       "  --dump F [F ...]        +LBDump files (formats 3, 4, pos, pos-nnodes); several = a series\n"
       "    --centroid userdata:OFF:DIM:float|double | none   object centroids from LB user data\n"
       " placement and steps:\n"
@@ -76,7 +87,9 @@ void usage()
       "  --start metis|input     initial map: METIS, or the input's own map\n"
       "  --start-loads uniform|first   loads METIS partitions at the start\n"
       "  --steps S               LB steps (default: series length, or 4)\n"
-      "  --strategy diffusion|remap|none\n"
+      "  --strategy SPEC         repeatable; each strategy runs from the same start:\n"
+      "        diffusion[:metric=comm|centroid,floor=X,k=K,ring=1,rebuild=1,beta=B,label=L]\n"
+      "        plan[:passes=N,target=X,cap=F,k=K,progress=X,label=L] | remap | none\n"
       "  --no-compare-remap      skip the scratch-remap comparison\n"
       " diffusion (lb-strategies decision code):\n"
       "  --k K (6) --ring --metric comm|centroid|auto --min-imbalance X (0.10) --beta B (1.0)\n"
@@ -102,6 +115,16 @@ bool parse(int argc, char** argv, Options& o)
       }
     };
     if (a == "--grid") { need(2); o.nx = atoi(argv[++i]); o.ny = atoi(argv[++i]); }
+    else if (a == "--grid3")
+    {
+      need(3);
+      o.gx = atoi(argv[++i]);
+      o.gy = atoi(argv[++i]);
+      o.gz = atoi(argv[++i]);
+    }
+    else if (a == "--face-bytes") { need(1); o.faceBytes = atof(argv[++i]); }
+    else if (a == "--periodic") o.periodic = true;
+    else if (a == "--pattern") { need(1); o.patterns.push_back(argv[++i]); }
     else if (a == "--map") { need(1); o.gridMap = argv[++i]; }
     else if (a == "--load") { need(1); o.gridLoad = argv[++i]; }
     else if (a == "--factor") { need(1); o.factor = atof(argv[++i]); }
@@ -119,7 +142,7 @@ bool parse(int argc, char** argv, Options& o)
     else if (a == "--start") { need(1); o.start = argv[++i]; }
     else if (a == "--start-loads") { need(1); o.startLoads = argv[++i]; }
     else if (a == "--steps") { need(1); o.steps = atoi(argv[++i]); }
-    else if (a == "--strategy") { need(1); o.strategy = argv[++i]; }
+    else if (a == "--strategy") { need(1); o.strategies.push_back(argv[++i]); }
     else if (a == "--no-compare-remap") o.compareRemap = false;
     else if (a == "--bw") { need(1); o.bw = atof(argv[++i]); }
     else if (a == "--unit") { need(1); o.unit = atof(argv[++i]); }
@@ -143,11 +166,12 @@ bool parse(int argc, char** argv, Options& o)
       return false;
     }
   }
-  if ((o.nx > 0) == !o.dumps.empty())
+  if ((o.nx > 0) + (o.gx > 0) + (!o.dumps.empty()) != 1)
   {
-    fprintf(stderr, "lbsim: give either --grid or --dump\n");
+    fprintf(stderr, "lbsim: give one of --grid, --grid3 or --dump\n");
     return false;
   }
+  if (o.strategies.empty()) o.strategies.push_back("diffusion");
   return true;
 }
 
@@ -199,6 +223,199 @@ void buildGrid(const Options& o, SimModel& m)
            o.gridLoad == "uniform" ? "" : (" x" + std::to_string(o.factor).substr(0, 4)).c_str());
   m.source = buf;
   m.loadSource.push_back("generated in program");
+  m.inputNodes = P;
+  m.unit = o.unit > 0 ? o.unit : 1e-3;
+}
+
+// splitmix64: a reproducible uniform draw in [-1, 1) from (seed, a, b).
+double noiseDraw(uint64_t seed, uint64_t a, uint64_t b)
+{
+  uint64_t z = seed * 0x9E3779B97F4A7C15ULL + a * 0xBF58476D1CE4E5B9ULL + b * 0x94D049BB133111EBULL + 1;
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+  z ^= z >> 31;
+  return (double)(z >> 11) / (double)(1ULL << 52) - 1.0;
+}
+
+struct PatternTerm
+{
+  std::string kind;
+  int axis = 0;
+  double f = 1, r = 0, amp = 0;
+  double c[3] = {0, 0, 0}, v[3] = {0, 0, 0};
+  uint64_t seed = 0;
+};
+
+bool parseTriple(const std::string& t, double* out)
+{
+  return sscanf(t.c_str(), "%lf,%lf,%lf", &out[0], &out[1], &out[2]) == 3;
+}
+
+PatternTerm parsePattern(const std::string& spec)
+{
+  std::vector<std::string> f;
+  size_t a = 0;
+  for (size_t b; (b = spec.find(':', a)) != std::string::npos; a = b + 1) f.push_back(spec.substr(a, b - a));
+  f.push_back(spec.substr(a));
+  PatternTerm p;
+  p.kind = f[0];
+  auto axisOf = [&](const std::string& x) {
+    if (x == "x") return 0;
+    if (x == "y") return 1;
+    if (x == "z") return 2;
+    fprintf(stderr, "lbsim: pattern %s: axis must be x, y or z\n", spec.c_str());
+    exit(1);
+  };
+  bool ok = true;
+  if (p.kind == "uniform") ok = f.size() == 1;
+  else if (p.kind == "half" || p.kind == "grad")
+  {
+    ok = f.size() == 3;
+    if (ok) { p.axis = axisOf(f[1]); p.f = atof(f[2].c_str()); }
+  }
+  else if (p.kind == "sphere")
+  {
+    ok = f.size() == 4 && parseTriple(f[1], p.c);
+    if (ok) { p.r = atof(f[2].c_str()); p.f = atof(f[3].c_str()); }
+  }
+  else if (p.kind == "move")
+  {
+    ok = f.size() == 5 && parseTriple(f[1], p.c) && parseTriple(f[4], p.v);
+    if (ok) { p.r = atof(f[2].c_str()); p.f = atof(f[3].c_str()); }
+  }
+  else if (p.kind == "noise" || p.kind == "noisestep")
+  {
+    ok = f.size() == 3;
+    if (ok) { p.amp = atof(f[1].c_str()); p.seed = strtoull(f[2].c_str(), NULL, 10); }
+    ok = ok && p.amp >= 0 && p.amp < 1;
+  }
+  else ok = false;
+  if (!ok)
+  {
+    fprintf(stderr, "lbsim: bad --pattern %s (--help lists the forms)\n", spec.c_str());
+    exit(1);
+  }
+  return p;
+}
+
+// Block decomposition of an X x Y x Z grid onto P nodes: px*py*pz = P with
+// the least block surface.
+void blockShape(int X, int Y, int Z, int P, int& px, int& py, int& pz)
+{
+  double best = -1;
+  px = P; py = pz = 1;
+  for (int a = 1; a <= P; a++)
+  {
+    if (P % a) continue;
+    for (int b = 1; b <= P / a; b++)
+    {
+      if ((P / a) % b) continue;
+      const int c = P / a / b;
+      const double bx = (double)X / a, by = (double)Y / b, bz = (double)Z / c;
+      const double surf = bx * by + by * bz + bx * bz;
+      if (best < 0 || surf < best - 1e-9) { best = surf; px = a; py = b; pz = c; }
+    }
+  }
+}
+
+// The 3-D stencil: object (i, j, l) is index (i*Y + j)*Z + l, at position
+// (i, j, l); it sends one face message of faceBytes to each of its 6 face
+// neighbours per iteration (fewer at the domain faces unless periodic).
+// Loads: the product of the pattern terms, one vector per step when a term
+// changes with the step.
+void buildGrid3(const Options& o, SimModel& m, int steps)
+{
+  const int X = o.gx, Y = o.gy, Z = o.gz, P = o.nodes;
+  m.n = X * Y * Z;
+  m.om.assign(m.n, 1);
+  m.oid.resize(m.n);
+  m.migratable.assign(m.n, 1);
+  m.size.assign(m.n, o.objBytes > 0 ? o.objBytes : 262144.0);
+  m.sizeSource = "parameter";
+  m.posDim = 3;
+  m.pos.resize(3 * (size_t)m.n);
+  m.posSource = "grid cell (i, j, l)";
+  m.inputMap.resize(m.n);
+  int px, py, pz;
+  blockShape(X, Y, Z, P, px, py, pz);
+  m.comm.reserve((size_t)m.n * 6);
+  for (int i = 0; i < X; i++)
+    for (int j = 0; j < Y; j++)
+      for (int l = 0; l < Z; l++)
+      {
+        const int k = (i * Y + j) * Z + l;
+        m.oid[k] = k;
+        m.pos[3 * (size_t)k] = i;
+        m.pos[3 * (size_t)k + 1] = j;
+        m.pos[3 * (size_t)k + 2] = l;
+        m.inputMap[k] = ((long)i * px / X * py + (long)j * py / Y) * pz + (long)l * pz / Z;
+        const int d[6][3] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+        for (int q = 0; q < 6; q++)
+        {
+          int ii = i + d[q][0], jj = j + d[q][1], ll = l + d[q][2];
+          if (o.periodic)
+          {
+            ii = (ii + X) % X;
+            jj = (jj + Y) % Y;
+            ll = (ll + Z) % Z;
+          }
+          if (ii < 0 || jj < 0 || ll < 0 || ii >= X || jj >= Y || ll >= Z) continue;
+          const int r = (ii * Y + jj) * Z + ll;
+          if (r != k) m.comm.push_back(SimComm{k, r, 1, o.faceBytes});
+        }
+      }
+  std::vector<PatternTerm> terms;
+  bool timeDependent = false;
+  for (const std::string& t : o.patterns)
+  {
+    terms.push_back(parsePattern(t));
+    if (terms.back().kind == "move" || terms.back().kind == "noisestep") timeDependent = true;
+  }
+  const int ext[3] = {X, Y, Z};
+  const double minExt = std::min({X, Y, Z});
+  const int K = timeDependent ? std::max(1, steps) : 1;
+  for (int s = 0; s < K; s++)
+  {
+    std::vector<double> w(m.n, 1.0);
+    for (int k = 0; k < m.n; k++)
+    {
+      const double x[3] = {m.pos[3 * (size_t)k], m.pos[3 * (size_t)k + 1], m.pos[3 * (size_t)k + 2]};
+      double f = 1.0;
+      for (const PatternTerm& p : terms)
+      {
+        if (p.kind == "half") f *= (x[p.axis] < ext[p.axis] / 2) ? p.f : 1.0;
+        else if (p.kind == "grad") f *= 1.0 + (p.f - 1.0) * x[p.axis] / std::max(1, ext[p.axis] - 1);
+        else if (p.kind == "sphere" || p.kind == "move")
+        {
+          const double t = p.kind == "move" ? s : 0.0;
+          double r2 = 0.0;
+          for (int a = 0; a < 3; a++)
+          {
+            const double c = (p.c[a] + t * p.v[a]) * ext[a];
+            r2 += (x[a] + 0.5 - c) * (x[a] + 0.5 - c);
+          }
+          const double R = p.r * minExt;
+          f *= (r2 <= R * R) ? p.f : 1.0;
+        }
+        else if (p.kind == "noise") f *= 1.0 + p.amp * noiseDraw(p.seed, k, 0);
+        else if (p.kind == "noisestep") f *= 1.0 + p.amp * noiseDraw(p.seed, k, s + 1);
+      }
+      w[k] = f;
+    }
+    m.loads.push_back(w);
+    m.loadSource.push_back(timeDependent ? "generated in program, step " + std::to_string(s + 1)
+                                         : "generated in program");
+  }
+  std::string pat;
+  for (const std::string& t : o.patterns) pat += (pat.empty() ? "" : " * ") + t;
+  if (pat.empty()) pat = "uniform";
+  char buf[512];
+  snprintf(buf, sizeof(buf),
+           "generated in program: %dx%dx%d %sstencil, 6 faces x %.0f B per iteration, objects %.0f B,"
+           " block map %dx%dx%d, load pattern %s%s",
+           X, Y, Z, o.periodic ? "periodic " : "", o.faceBytes, m.size[0], px, py, pz, pat.c_str(),
+           timeDependent ? (" (" + std::to_string(K) + " load steps)").c_str() : " (static)");
+  m.source = buf;
   m.inputNodes = P;
   m.unit = o.unit > 0 ? o.unit : 1e-3;
 }
@@ -394,15 +611,80 @@ void printRow(const char* label, const SimModel& m, const Row& r, bool moves)
 {
   printf("  %-20s max/avg %6.3f", label, r.ms.maxAvg);
   if (moves)
+  {
     printf("  moved %7d (%s, max node %s)", r.mv.count, fmtBytes(r.mv.bytes).c_str(),
            fmtBytes(r.mv.maxNodeBytes).c_str());
-  if (!m.xadj.empty()) printf("  cut %ld", r.ms.cutEdges);
+    if (r.mv.count && !m.xadj.empty())
+      printf("  hops %.2f/%d%s", r.mv.hopMean, r.mv.hopMax,
+             r.mv.hopUnreached ? (" (" + std::to_string(r.mv.hopUnreached) + " unreached)").c_str() : "");
+  }
+  if (!m.comm.empty()) printf("  cut %s", fmtBytes(r.ms.cutBytes).c_str());
+  else if (!m.xadj.empty()) printf("  cut %ld", r.ms.cutEdges);
   if (m.posDim > 0) printf("  spread %.3f", r.ms.spread);
-  if (!m.xadj.empty()) printf("  pieces %d", r.ms.pieces);
+  if (!m.xadj.empty()) printf("  pieces %d (max %d)", r.ms.pieces, r.ms.maxPieces);
   printf("  T %.4g s", r.tStep);
   if (moves) printf(" (load %.4g + mig %.4g)", r.ms.maxLoad * m.unit, r.migTime);
   printf("\n");
 }
+
+// A strategy spec: NAME[:key=val,key=val...], options on top of the global ones.
+std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOptions& base, std::string& kind)
+{
+  SimOptions o = base;
+  const size_t colon = spec.find(':');
+  kind = spec.substr(0, colon);
+  if (colon != std::string::npos)
+  {
+    std::string rest = spec.substr(colon + 1);
+    size_t a = 0;
+    while (a <= rest.size())
+    {
+      size_t b = rest.find(',', a);
+      if (b == std::string::npos) b = rest.size();
+      const std::string kv = rest.substr(a, b - a);
+      const size_t eq = kv.find('=');
+      if (eq == std::string::npos)
+      {
+        fprintf(stderr, "lbsim: strategy %s: %s is not key=val\n", spec.c_str(), kv.c_str());
+        exit(1);
+      }
+      const std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
+      if (k == "metric") o.metric = v;
+      else if (k == "floor") o.minImbalance = atof(v.c_str());
+      else if (k == "k") o.k = atoi(v.c_str());
+      else if (k == "ring") o.ring = atoi(v.c_str()) != 0;
+      else if (k == "rebuild") o.rebuildGraph = atoi(v.c_str()) != 0;
+      else if (k == "beta") o.beta = atof(v.c_str());
+      else if (k == "passes") o.passes = atoi(v.c_str());
+      else if (k == "target") o.target = atof(v.c_str());
+      else if (k == "cap") o.capFrac = atof(v.c_str());
+      else if (k == "progress") o.progress = atof(v.c_str());
+      else if (k == "label") o.label = v;
+      else
+      {
+        fprintf(stderr, "lbsim: strategy %s: unknown key %s\n", spec.c_str(), k.c_str());
+        exit(1);
+      }
+      a = b + 1;
+    }
+  }
+  if (kind == "diffusion") return lbsimMakeDiffusion(o);
+  if (kind == "plan") return lbsimMakePlan(o);
+  if (kind == "remap") return lbsimMakeRemap(o);
+  if (kind == "none") return lbsimMakeNone();
+  fprintf(stderr, "lbsim: unknown strategy %s (diffusion, plan, remap, none)\n", kind.c_str());
+  exit(1);
+}
+
+struct Totals
+{
+  std::string name;
+  double finalMaxAvg = 0, sumT = 0, sumLoadT = 0, sumMaxNodeBytes = 0, sumNext = 0;
+  long moved = 0;
+  double movedBytes = 0;
+  double finalCut = 0;
+  int finalPieces = 0;
+};
 
 }  // namespace
 
@@ -412,14 +694,15 @@ int main(int argc, char** argv)
   if (!parse(argc, argv, o)) return 1;
   SimModel m;
   const double t0 = now();
-  if (o.nx > 0)
+  if (o.nx > 0 || o.gx > 0)
   {
     if (o.nodes < 2)
     {
-      fprintf(stderr, "lbsim: --grid needs --nodes (at least 2)\n");
+      fprintf(stderr, "lbsim: --grid and --grid3 need --nodes (at least 2)\n");
       return 1;
     }
-    buildGrid(o, m);
+    if (o.nx > 0) buildGrid(o, m);
+    else buildGrid3(o, m, o.steps > 0 ? o.steps : 4);
   }
   else buildFromDumps(o, m);
   const int nodes = o.nodes > 0 ? o.nodes : m.inputNodes;
@@ -452,15 +735,15 @@ int main(int argc, char** argv)
          m.graphKind.empty() ? "none" : m.graphKind.c_str(), m.adj.size() / 2);
 
   // Which loads each step sees.
-  const bool grid = o.nx > 0;
+  const bool grid = o.nx > 0 || o.gx > 0;
   const std::string startLoads = !o.startLoads.empty() ? o.startLoads : (grid ? "uniform" : "first");
   const int K = (int)m.loads.size();
   const int offset = (startLoads == "first" && K > 1) ? 1 : 0;
   const int steps = o.steps > 0 ? o.steps : (K > 1 ? K - offset : 4);
   auto loadsAt = [&](int s) -> int { return std::min(s - 1 + offset, K - 1); };  // s = 1..steps
 
-  // Initial map.
-  std::vector<int> map;
+  // Initial map, the same for every strategy.
+  std::vector<int> startMap;
   if (o.start == "input")
   {
     if (nodes != m.inputNodes)
@@ -468,7 +751,7 @@ int main(int argc, char** argv)
       fprintf(stderr, "lbsim: --start input needs --nodes %d (the input's)\n", m.inputNodes);
       return 1;
     }
-    map = m.inputMap;
+    startMap = m.inputMap;
   }
   else if (o.start == "metis")
   {
@@ -478,7 +761,7 @@ int main(int argc, char** argv)
       return 1;
     }
     const std::vector<double> w = (startLoads == "uniform") ? std::vector<double>(m.n, 1.0) : m.loads[0];
-    map = lbsimMetis(m, w, nodes, o.sim.metisKway, o.sim.ubvec);
+    startMap = lbsimMetis(m, w, nodes, o.sim.metisKway, o.sim.ubvec);
   }
   else
   {
@@ -486,105 +769,130 @@ int main(int argc, char** argv)
     return 1;
   }
   {
-    const Measures s0 = lbsimMeasure(m, startLoads == "uniform" ? std::vector<double>(m.n, 1.0) : m.loads[0], map, nodes);
+    const Measures s0 = lbsimMeasure(m, startLoads == "uniform" ? std::vector<double>(m.n, 1.0) : m.loads[0],
+                                     startMap, nodes);
     printf("lbsim> start: %s on %s loads: max/avg %.3f", o.start == "metis" ? "METIS" : "input map",
            startLoads == "uniform" ? "uniform" : "the first input step's", s0.maxAvg);
-    if (!m.xadj.empty()) printf(", cut %ld, pieces %d", s0.cutEdges, s0.pieces);
+    if (!m.comm.empty()) printf(", cut %s", fmtBytes(s0.cutBytes).c_str());
+    if (!m.xadj.empty()) printf(", cut edges %ld, pieces %d", s0.cutEdges, s0.pieces);
     if (m.posDim) printf(", spread %.3f", s0.spread);
     printf("  [%.2f s to read and place]\n", now() - t0);
   }
 
-  std::unique_ptr<SimStrategy> strat = o.strategy == "diffusion" ? lbsimMakeDiffusion(o.sim)
-                                       : o.strategy == "remap"   ? lbsimMakeRemap(o.sim)
-                                       : o.strategy == "none"    ? lbsimMakeNone()
-                                                                 : nullptr;
-  if (!strat)
-  {
-    fprintf(stderr, "lbsim: --strategy must be diffusion, remap or none\n");
-    return 1;
-  }
-  std::unique_ptr<SimStrategy> remap = lbsimMakeRemap(o.sim);
   FILE* csv = NULL;
   if (!o.csv.empty())
   {
     csv = fopen(o.csv.c_str(), "w");
     if (csv)
       fprintf(csv, "step,loads,strategy,max_avg_before,max_avg,bound,moved,moved_bytes,max_node_bytes,"
-                   "cut_edges,cut_weight,spread,pieces,t_step,t_load,t_mig,next_max_avg,decide_s\n");
+                   "hop_mean,hop_max,cut_edges,cut_weight,cut_bytes,spread,pieces,max_pieces,"
+                   "plan_passes,plan_hops_mean,plan_hops_max,gran_err,t_step,t_load,t_mig,next_max_avg,"
+                   "t_load_next,decide_s\n");
   }
+  auto csvRow = [&](int s, int li, const char* name, const Measures& before, const Row& r, const StratInfo& si,
+                    double nextMaxAvg, double tNext, double td) {
+    if (!csv) return;
+    fprintf(csv,
+            "%d,%s,%s,%.6f,%.6f,%.6f,%d,%.0f,%.0f,%.4f,%d,%ld,%.0f,%.0f,%.6f,%d,%d,%d,%.4f,%d,%.5f,%.6g,%.6g,"
+            "%.6g,%.6f,%.6g,%.4f\n",
+            s, m.loadSource[li].c_str(), name, before.maxAvg, r.ms.maxAvg, before.boundAvg, r.mv.count,
+            r.mv.bytes, r.mv.maxNodeBytes, r.mv.hopMean, r.mv.hopMax, r.ms.cutEdges, r.ms.cutWeight,
+            r.ms.cutBytes, r.ms.spread, r.ms.pieces, r.ms.maxPieces, si.passes, si.planHopsMean, si.planHopsMax,
+            si.granErr, r.tStep, r.ms.maxLoad * m.unit, r.migTime, nextMaxAvg, tNext, td);
+  };
   printf("lbsim> cost model: T = max node load x %.3g s/unit + max over nodes of migrated bytes"
          " (in + out) / %.3g B/s\n", m.unit, o.bw);
 
-  double totMain = 0, totMainNext = 0, totRemap = 0, finalMaxAvg = 0;
-  for (int s = 1; s <= steps; s++)
+  std::vector<Totals> totals;
+  std::unique_ptr<SimStrategy> remap = lbsimMakeRemap(o.sim);
+  for (const std::string& spec : o.strategies)
   {
-    const int li = loadsAt(s);
-    const std::vector<double>& load = m.loads[li];
-    const Measures before = lbsimMeasure(m, load, map, nodes);
-    printf("step %d  loads: %s\n", s, m.loadSource[li].c_str());
-    Row b;
-    b.ms = before;
-    b.tStep = before.maxLoad * m.unit;
-    printRow("before", m, b, false);
-    if (before.boundAvg > 1.0 + 1e-9)
-      printf("  %-20s heaviest object bounds max/avg at %.3f\n", "", before.boundAvg);
-
-    StepInput in{m, load, nodes, s};
-    std::vector<int> newMap;
-    std::string note;
-    double td = now();
-    strat->decide(in, map, newMap, note);
-    td = now() - td;
-    Row r = evaluate(m, load, map, newMap, nodes, o.bw);
-    char label[64];
-    snprintf(label, sizeof(label), "%s", strat->name());
-    printRow(label, m, r, true);
-    printf("  %-20s %s [%.3f s]\n", "", note.c_str(), td);
-    double nextMaxAvg = -1;
-    if (li + 1 < K && s < steps)
+    std::string kind;
+    std::unique_ptr<SimStrategy> strat = makeStrategy(spec, o.sim, kind);
+    std::vector<int> map = startMap;
+    Totals tot;
+    printf("lbsim> strategy %s (%s)\n", strat->name(), spec.c_str());
+    for (int s = 1; s <= steps; s++)
     {
-      const Measures nx = lbsimMeasure(m, m.loads[li + 1], newMap, nodes);
-      nextMaxAvg = nx.maxAvg;
-      totMainNext += nx.maxLoad * m.unit + r.migTime;
-      printf("  %-20s with the next step's loads: max/avg %.3f\n", "", nx.maxAvg);
-    }
-    totMain += r.tStep;
-    finalMaxAvg = r.ms.maxAvg;
-    if (csv)
-      fprintf(csv, "%d,%s,%s,%.6f,%.6f,%.6f,%d,%.0f,%.0f,%ld,%.0f,%.6f,%d,%.6g,%.6g,%.6g,%.6f,%.4f\n", s,
-              m.loadSource[li].c_str(), strat->name(), before.maxAvg, r.ms.maxAvg, before.boundAvg,
-              r.mv.count, r.mv.bytes, r.mv.maxNodeBytes, r.ms.cutEdges, r.ms.cutWeight, r.ms.spread,
-              r.ms.pieces, r.tStep, r.ms.maxLoad * m.unit, r.migTime, nextMaxAvg, td);
+      const int li = loadsAt(s);
+      const std::vector<double>& load = m.loads[li];
+      const Measures before = lbsimMeasure(m, load, map, nodes);
+      printf("step %d  loads: %s\n", s, m.loadSource[li].c_str());
+      Row b;
+      b.ms = before;
+      b.tStep = before.maxLoad * m.unit;
+      printRow("before", m, b, false);
+      if (before.boundAvg > 1.0 + 1e-9)
+        printf("  %-20s heaviest object bounds max/avg at %.3f\n", "", before.boundAvg);
 
-    if (o.compareRemap && o.strategy != "remap")
-    {
-      std::vector<int> rmap;
-      std::string rnote;
-      double tr = now();
-      remap->decide(in, map, rmap, rnote);
-      tr = now() - tr;
-      Row rr = evaluate(m, load, map, rmap, nodes, o.bw);
-      printRow("remap (same state)", m, rr, true);
-      printf("  %-20s T(%s) - T(remap) = %+.4g s [%.3f s]\n", "", strat->name(), r.tStep - rr.tStep, tr);
-      totRemap += rr.tStep;
-      if (csv)
-        fprintf(csv, "%d,%s,remap-compare,%.6f,%.6f,%.6f,%d,%.0f,%.0f,%ld,%.0f,%.6f,%d,%.6g,%.6g,%.6g,,%.4f\n",
-                s, m.loadSource[li].c_str(), before.maxAvg, rr.ms.maxAvg, before.boundAvg, rr.mv.count,
-                rr.mv.bytes, rr.mv.maxNodeBytes, rr.ms.cutEdges, rr.ms.cutWeight, rr.ms.spread,
-                rr.ms.pieces, rr.tStep, rr.ms.maxLoad * m.unit, rr.migTime, tr);
+      StepInput in{m, load, nodes, s, li};
+      std::vector<int> newMap;
+      std::string note;
+      strat->info = StratInfo();
+      double td = now();
+      strat->decide(in, map, newMap, note);
+      td = now() - td;
+      Row r = evaluate(m, load, map, newMap, nodes, o.bw);
+      printRow(strat->name(), m, r, true);
+      printf("  %-20s %s [%.3f s]\n", "", note.c_str(), td);
+      double nextMaxAvg = -1, tNext = -1;
+      if (li + 1 < K && s < steps)
+      {
+        const Measures nx = lbsimMeasure(m, m.loads[li + 1], newMap, nodes);
+        nextMaxAvg = nx.maxAvg;
+        tNext = nx.maxLoad * m.unit;
+        tot.sumNext += nx.maxLoad * m.unit + r.migTime;
+        printf("  %-20s with the next step's loads: max/avg %.3f\n", "", nx.maxAvg);
+      }
+      tot.sumT += r.tStep;
+      tot.sumLoadT += r.ms.maxLoad * m.unit;
+      tot.sumMaxNodeBytes += r.mv.maxNodeBytes;
+      tot.moved += r.mv.count;
+      tot.movedBytes += r.mv.bytes;
+      tot.finalMaxAvg = r.ms.maxAvg;
+      tot.finalCut = r.ms.cutBytes;
+      tot.finalPieces = r.ms.pieces;
+      csvRow(s, li, strat->name(), before, r, strat->info, nextMaxAvg, tNext, td);
+
+      if (o.compareRemap && kind != "remap")
+      {
+        std::vector<int> rmap;
+        std::string rnote;
+        double tr = now();
+        remap->decide(in, map, rmap, rnote);
+        tr = now() - tr;
+        Row rr = evaluate(m, load, map, rmap, nodes, o.bw);
+        printRow("remap (same state)", m, rr, true);
+        printf("  %-20s T(%s) - T(remap) = %+.4g s [%.3f s]\n", "", strat->name(), r.tStep - rr.tStep, tr);
+        csvRow(s, li, (std::string(strat->name()) + "/remap-compare").c_str(), before, rr, StratInfo(), -1, -1, tr);
+      }
+      map = newMap;
     }
-    map = newMap;
+    tot.name = strat->name();
+    printf("lbsim> %s: final max/avg %.3f, sum of T over %d step(s) %.4g s", strat->name(), tot.finalMaxAvg,
+           steps, tot.sumT);
+    if (tot.sumNext > 0) printf(" (with each next step's loads: %.4g s)", tot.sumNext);
+    printf("\n");
+    totals.push_back(tot);
   }
-  printf("lbsim> %s: final max/avg %.3f, sum of T over %d step(s) %.4g s", strat->name(), finalMaxAvg,
-         steps, totMain);
-  if (totMainNext > 0) printf(" (with each next step's loads: %.4g s)", totMainNext);
-  printf("\n");
+  if (totals.size() > 1)
+  {
+    printf("lbsim> summary over %d step(s): strategy, final max/avg, sum T (s), sum load term (s),"
+           " sum max-node migrated bytes, objects moved, final cut, final pieces\n", steps);
+    for (const Totals& t : totals)
+      printf("  %-22s %6.3f  %9.4g  %9.4g  %10s  %8ld  %10s  %6d\n", t.name.c_str(), t.finalMaxAvg, t.sumT,
+             t.sumLoadT, fmtBytes(t.sumMaxNodeBytes).c_str(), t.moved, fmtBytes(t.finalCut).c_str(),
+             t.finalPieces);
+  }
   if (csv) fclose(csv);
   printf("lbsim> done in %.2f s\n", now() - t0);
-  if (o.checkFinalBelow > 0 && finalMaxAvg > o.checkFinalBelow)
-  {
-    fprintf(stderr, "lbsim: CHECK FAILED: final max/avg %.3f above %.3f\n", finalMaxAvg, o.checkFinalBelow);
-    return 2;
-  }
+  if (o.checkFinalBelow > 0)
+    for (const Totals& t : totals)
+      if (t.finalMaxAvg > o.checkFinalBelow)
+      {
+        fprintf(stderr, "lbsim: CHECK FAILED: %s final max/avg %.3f above %.3f\n", t.name.c_str(), t.finalMaxAvg,
+                o.checkFinalBelow);
+        return 2;
+      }
   return 0;
 }

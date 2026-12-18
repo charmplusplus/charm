@@ -77,47 +77,47 @@ void lbsimBuildCommGraph(SimModel& m)
   m.graphKind = "comm";
 }
 
-// k nearest centroids per object, found through a uniform grid of cells, then
-// symmetrised (an edge when either end lists the other). Unit weights.
-void lbsimBuildKnnGraph(SimModel& m, int k)
+// k nearest points per point, found through a uniform grid of cells, then
+// symmetrised (an edge when either end lists the other).
+std::vector<std::pair<int, int>> lbsimKnnEdges(const std::vector<double>& pos, int n, int d, int k)
 {
-  const int d = m.posDim;
-  if (d <= 0 || m.n == 0) return;
+  std::vector<std::pair<int, int>> e;
+  if (d <= 0 || d > 3 || n < 2) return e;
   double lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
-  for (int a = 0; a < d; a++) lo[a] = hi[a] = m.pos[a];
-  for (int i = 0; i < m.n; i++)
+  for (int a = 0; a < d; a++) lo[a] = hi[a] = pos[a];
+  for (int i = 0; i < n; i++)
     for (int a = 0; a < d; a++)
     {
-      lo[a] = std::min(lo[a], m.pos[i * d + a]);
-      hi[a] = std::max(hi[a], m.pos[i * d + a]);
+      lo[a] = std::min(lo[a], pos[(size_t)i * d + a]);
+      hi[a] = std::max(hi[a], pos[(size_t)i * d + a]);
     }
   int effDims = 0;
   double vol = 1.0;
   for (int a = 0; a < d; a++)
     if (hi[a] > lo[a]) { effDims++; vol *= hi[a] - lo[a]; }
-  // About two objects per cell.
-  const double h = effDims ? std::pow(vol * 2.0 / m.n, 1.0 / effDims) : 1.0;
+  // About two points per cell.
+  const double h = effDims ? std::pow(vol * 2.0 / n, 1.0 / effDims) : 1.0;
   long ncell[3] = {1, 1, 1};
   for (int a = 0; a < d; a++)
     if (hi[a] > lo[a]) ncell[a] = std::max(1L, (long)std::ceil((hi[a] - lo[a]) / h));
   auto cellOf = [&](int i, int a) {
     if (a >= d || hi[a] <= lo[a]) return 0L;
-    return std::min(ncell[a] - 1, (long)((m.pos[i * d + a] - lo[a]) / h));
+    return std::min(ncell[a] - 1, (long)((pos[(size_t)i * d + a] - lo[a]) / h));
   };
   auto key = [&](long x, long y, long z) { return (x * ncell[1] + y) * ncell[2] + z; };
-  std::vector<int> order(m.n);
-  std::vector<long> ck(m.n);
-  for (int i = 0; i < m.n; i++)
+  std::vector<int> order(n);
+  std::vector<long> ck(n);
+  for (int i = 0; i < n; i++)
   {
     order[i] = i;
     ck[i] = key(cellOf(i, 0), cellOf(i, 1), cellOf(i, 2));
   }
   std::sort(order.begin(), order.end(), [&](int a, int b) { return ck[a] != ck[b] ? ck[a] < ck[b] : a < b; });
   std::unordered_map<long, std::pair<int, int>> range;
-  for (int s = 0; s < m.n;)
+  for (int s = 0; s < n;)
   {
     int t = s;
-    while (t < m.n && ck[order[t]] == ck[order[s]]) t++;
+    while (t < n && ck[order[t]] == ck[order[s]]) t++;
     range[ck[order[s]]] = {s, t};
     s = t;
   }
@@ -125,15 +125,14 @@ void lbsimBuildKnnGraph(SimModel& m, int k)
     double s = 0;
     for (int x = 0; x < d; x++)
     {
-      const double q = m.pos[a * d + x] - m.pos[b * d + x];
+      const double q = pos[(size_t)a * d + x] - pos[(size_t)b * d + x];
       s += q * q;
     }
     return s;
   };
-  const int kk = std::min(k, m.n - 1);
-  std::vector<std::pair<std::pair<int, int>, double>> e;
-  e.reserve((size_t)m.n * kk);
-  for (int i = 0; i < m.n; i++)
+  const int kk = std::min(k, n - 1);
+  e.reserve((size_t)n * kk);
+  for (int i = 0; i < n; i++)
   {
     const long c[3] = {cellOf(i, 0), cellOf(i, 1), cellOf(i, 2)};
     std::priority_queue<std::pair<double, int>> best;  // max-heap of (dist2, id)
@@ -168,16 +167,22 @@ void lbsimBuildKnnGraph(SimModel& m, int k)
     {
       const int j = best.top().second;
       best.pop();
-      e.push_back({{std::min(i, j), std::max(i, j)}, 1.0});
+      e.push_back({std::min(i, j), std::max(i, j)});
     }
   }
-  // An edge both ends listed would be counted twice; keep weight 1.
   std::sort(e.begin(), e.end());
-  e.erase(std::unique(e.begin(), e.end(), [](const std::pair<std::pair<int, int>, double>& a,
-                                             const std::pair<std::pair<int, int>, double>& b) {
-            return a.first == b.first;
-          }),
-          e.end());
+  e.erase(std::unique(e.begin(), e.end()), e.end());
+  return e;
+}
+
+// k nearest centroids per object, symmetrised. Unit weights.
+void lbsimBuildKnnGraph(SimModel& m, int k)
+{
+  if (m.posDim <= 0 || m.n == 0) return;
+  const std::vector<std::pair<int, int>> pe = lbsimKnnEdges(m.pos, m.n, m.posDim, k);
+  std::vector<std::pair<std::pair<int, int>, double>> e;
+  e.reserve(pe.size());
+  for (const auto& x : pe) e.push_back({x, 1.0});
   toCsr(m, e);
   m.graphKind = "knn-" + std::to_string(k);
 }
@@ -273,6 +278,8 @@ Measures lbsimMeasure(const SimModel& m, const std::vector<double>& load,
         r.cutEdges++;
         r.cutWeight += m.adjw[e];
       }
+  for (const SimComm& c : m.comm)
+    if (map[c.s] != map[c.r]) r.cutBytes += c.bytes;
 
   if (m.posDim > 0)
   {
@@ -319,7 +326,10 @@ Measures lbsimMeasure(const SimModel& m, const std::vector<double>& load,
       }
     }
     for (int q = 0; q < nodes; q++)
+    {
       if (pieces[q] > 1) r.pieces += pieces[q] - 1;
+      r.maxPieces = std::max(r.maxPieces, pieces[q]);
+    }
   }
   return r;
 }
@@ -338,5 +348,69 @@ MoveStats lbsimMoves(const SimModel& m, const std::vector<int>& from, const std:
       nb[to[i]] += m.size[i];
     }
   for (double x : nb) s.maxNodeBytes = std::max(s.maxNodeBytes, x);
+  if (s.count == 0 || m.xadj.empty()) return s;
+
+  // Node graph of the old mapping, as adjacency lists.
+  std::vector<int> start(nodes + 1, 0), objs(m.n);
+  for (int i = 0; i < m.n; i++) start[from[i] + 1]++;
+  for (int q = 0; q < nodes; q++) start[q + 1] += start[q];
+  {
+    std::vector<int> fill(start.begin(), start.end() - 1);
+    for (int i = 0; i < m.n; i++) objs[fill[from[i]]++] = i;
+  }
+  std::vector<std::vector<int>> nbr(nodes);
+  std::vector<int> stamp(nodes, -1);
+  for (int a = 0; a < nodes; a++)
+    for (int x = start[a]; x < start[a + 1]; x++)
+    {
+      const int i = objs[x];
+      for (int e = m.xadj[i]; e < m.xadj[i + 1]; e++)
+      {
+        const int b = from[m.adj[e]];
+        if (b != a && stamp[b] != a) { stamp[b] = a; nbr[a].push_back(b); }
+      }
+    }
+  // Breadth-first from each node that loses objects, until every node its
+  // objects go to has been reached.
+  std::vector<int> dist(nodes, -1), seenBy(nodes, -1), want(nodes, -1), queue;
+  long hopSum = 0;
+  int reached = 0;
+  for (int a = 0; a < nodes; a++)
+  {
+    int targets = 0;
+    for (int x = start[a]; x < start[a + 1]; x++)
+    {
+      const int i = objs[x];
+      if (to[i] != a && want[to[i]] != a) { want[to[i]] = a; targets++; }
+    }
+    if (targets == 0) continue;
+    queue.clear();
+    queue.push_back(a);
+    seenBy[a] = a;
+    dist[a] = 0;
+    int found = 0;
+    for (size_t h = 0; h < queue.size() && found < targets; h++)
+    {
+      const int u = queue[h];
+      for (int v : nbr[u])
+        if (seenBy[v] != a)
+        {
+          seenBy[v] = a;
+          dist[v] = dist[u] + 1;
+          queue.push_back(v);
+          if (want[v] == a) found++;
+        }
+    }
+    for (int x = start[a]; x < start[a + 1]; x++)
+    {
+      const int i = objs[x];
+      if (to[i] == a) continue;
+      if (seenBy[to[i]] != a) { s.hopUnreached++; continue; }
+      hopSum += dist[to[i]];
+      s.hopMax = std::max(s.hopMax, dist[to[i]]);
+      reached++;
+    }
+  }
+  s.hopMean = reached > 0 ? (double)hopSum / reached : 0;
   return s;
 }

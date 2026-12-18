@@ -8,7 +8,7 @@ INC       = -I. -I$(CHARMDIR)/include -I../../../../src/libs/ck-libs/metis/libme
 METISLIB  = $(CHARMDIR)/lib/libckmetis.a
 PYTHON   ?= python3
 
-SRC = lbsim.C lbsim_dump.C lbsim_graph.C lbsim_diffusion.C lbsim_stub.C DiffusionMetric.C
+SRC = lbsim.C lbsim_dump.C lbsim_graph.C lbsim_diffusion.C lbsim_plan.C lbsim_stub.C DiffusionMetric.C
 HDR = lbsim_dump.h lbsim_model.h DiffusionFlow.h DiffusionSelect.h DiffusionMetric.h \
       DiffusionLoad.h LBLoadDim.h DiffusionCostModel.h DiffusionCostModel.C
 
@@ -19,7 +19,7 @@ lbsim: $(SRC) $(HDR)
 
 CHECKDIR = check.out
 
-# The chain and disc cases (generated in the program), and the dump reader on
+# The chain and 3-D stencil cases (generated in the program), and the dump reader on
 # dumps gen_dump.py writes (formats 3 and 4, a user-data centroid, a series).
 check: lbsim
 	@mkdir -p $(CHECKDIR)
@@ -27,8 +27,13 @@ check: lbsim
 	  --metric centroid --k 6 --min-imbalance 0.01 --steps 8 --check-final-below 1.10 > $(CHECKDIR)/chain16.log
 	./lbsim --grid 16 256 --nodes 64 --map chain --load step --factor 2 --start input \
 	  --metric centroid --k 6 --min-imbalance 0.01 --steps 12 --check-final-below 1.15 > $(CHECKDIR)/chain64.log
-	./lbsim --grid 256 256 --nodes 256 --load disc --factor 3 --start metis \
-	  --metric centroid --k 6 --steps 3 --check-final-below 2.5 > $(CHECKDIR)/disc256.log
+	./lbsim --grid3 16 16 16 --nodes 64 --pattern sphere:0.3,0.3,0.3:0.25:3 --start metis --steps 3 \
+	  --strategy diffusion:metric=comm,floor=0.01 --strategy plan:passes=20 --strategy remap \
+	  --check-final-below 1.25 > $(CHECKDIR)/sphere3d.log
+	./lbsim --grid3 16 16 16 --nodes 64 --map block --start input --pattern half:x:2 --steps 3 \
+	  --strategy plan:passes=20 --check-final-below 1.10 > $(CHECKDIR)/half3d.log
+	./lbsim --grid3 16 16 16 --nodes 64 --pattern move:0.25,0.5,0.5:0.25:3:0.05,0,0 \
+	  --pattern noisestep:0.1:3 --steps 4 --strategy plan:passes=20 --check-final-below 1.25 > $(CHECKDIR)/move3d.log
 	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d3.dat --load disc --factor 3 --version 3 > /dev/null
 	./lbsim --dump $(CHECKDIR)/d3.dat --expect-objects 4096 --metric comm --steps 2 > $(CHECKDIR)/d3.log
 	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d4.dat --load disc --factor 3 --version 4 \

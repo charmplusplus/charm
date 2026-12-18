@@ -6,7 +6,7 @@ Charm++ runtime is linked; it compiles against a charm build's headers and
 links METIS (`libckmetis.a`).
 
     make CHARMDIR=<charm build dir>     # e.g. .../charm/reconverse-darwin-arm8
-    make check CHARMDIR=<...>           # chain, disc and dump-reader cases, about 1 s
+    make check CHARMDIR=<...>           # chain, 3-D stencil and dump-reader cases, about 1 s
 
 The files `DiffusionFlow.h`, `DiffusionSelect.h`, `DiffusionMetric.h`,
 `DiffusionMetric.C`, `DiffusionLoad.h`, `LBLoadDim.h`, `DiffusionCostModel.h`
@@ -27,6 +27,22 @@ from dump file".
   uniform|step|disc|ramp --factor F` the load pattern (step: the first half in
   j is F times heavier; disc: a disc of radius 0.22 min(NX,NY) at (0.3, 0.3)).
   Positions are the cells (i, j).
+- `--grid3 X Y Z --nodes P`: a 3-D stencil generated in the program. Object
+  (i, j, l) sits at position (i, j, l) and sends one message of
+  `--face-bytes` (8192) per iteration to each face neighbour: 6, fewer at the
+  domain faces unless `--periodic`. Objects migrate `--obj-bytes` (262144).
+  The input map (`--start input`) is a block decomposition px x py x pz = P
+  with the least block surface. Loads are the product of the `--pattern`
+  terms (repeatable); centres and velocities are fractions of each extent,
+  radii fractions of the smallest extent:
+  - `uniform`;
+  - `half:AXIS:F`: the lower half along AXIS (x, y or z) at F;
+  - `grad:AXIS:F`: 1 at the low face to F at the high face, linear;
+  - `sphere:CX,CY,CZ:R:F`: F inside the sphere;
+  - `move:CX,CY,CZ:R:F:VX,VY,VZ`: a sphere whose centre moves by V per step;
+  - `noise:A:SEED`: each object times 1 + A u, u uniform in [-1, 1), fixed;
+  - `noisestep:A:SEED`: the same, drawn again every step.
+  With a `move` or `noisestep` term every step has its own loads (`--steps`).
 - `--dump F [F ...]`: files written by `+LBDump` (with `+LBDumpSteps K`, K
   consecutive steps). The reader (`lbsim_dump.C`) accepts recharm formats 3 and
   4 (non-GPU builds), with or without CPU times and LB user data, and the
@@ -55,12 +71,26 @@ from dump file".
   and keeps the mapping the previous step produced. The report also shows the
   step's mapping against the next dump's loads, which is the imbalance the
   application would see.
-- Strategies (`--strategy`): `diffusion` (the decision code above: the
-  neighbour handshake, the pseudo rounds, `MetricComm` or `MetricCentroid`
-  selection; `--k` neighbours chosen by centroid distance or by bytes, no ring
-  backbone unless `--ring`), `remap` (METIS on the current loads, parts
-  relabelled to the current owners they overlap most, in migration bytes),
-  `none`.
+- Strategies (`--strategy SPEC`, repeatable: each runs from the same start,
+  and a summary compares them). SPEC is `NAME[:key=val,...]`, the keys
+  overriding the global options:
+  - `diffusion` (keys `metric`, `floor`, `k`, `ring`, `rebuild`, `beta`,
+    `label`): the decision code above: the neighbour handshake, the pseudo
+    rounds, `MetricComm` or `MetricCentroid` selection; `k` neighbours chosen
+    by centroid distance or by bytes, no ring backbone unless `ring=1`;
+  - `plan` (keys `passes`, `target` 1.01, `cap` 0.5, `k` 6, `progress` 0.001,
+    `label`): the multi-pass planner of `lbsim_plan.C`. Each pass builds the
+    node graph from the k nearest node centroids (symmetrised), solves the
+    diffusion fixed point with conjugate gradient, caps each node's outflow
+    at `cap` of its load, chooses boundary objects for each edge and moves
+    them in a virtual assignment. Passes repeat until max/avg is at most
+    `target`, a pass gains less than `progress`, or `passes` is reached;
+    then each object migrates once, from its start node to its final node;
+  - `remap`: METIS on the current loads, parts relabelled to the current
+    owners they overlap most, in migration bytes. METIS partitions are
+    cached per load vector, so the remap strategy and every same-state
+    comparison share them;
+  - `none`.
 - Every step also computes a scratch remap from the same state and reports it
   beside the strategy's result (`--no-compare-remap` skips it).
 
@@ -75,16 +105,22 @@ distance restored).
 ## Reports
 
 Per step: max/avg, the bound max(avg, heaviest object)/avg, objects moved
-and their bytes, the cut (edges of the object graph across nodes), the
+and their bytes, the hop distance of the moves (shortest path from the old
+node to the new one in the node graph of the old mapping), the cut (bytes of
+comm records across nodes; edges of the object graph without comm), the
 centroid spread (mean distance of an object from its node's centroid), the
-detached pieces, and the step time of the cost model
+detached pieces (beyond one per node, and the most on one node), the plan's
+passes, hops and granularity error, and the step time of the cost model
 
     T = max node load x --unit + (max over nodes of bytes sent + received) / --bw
 
-`--csv FILE` writes one row per step and strategy.
+`--csv FILE` writes one row per step and strategy, plus one per step for the
+same-state remap (`<strategy>/remap-compare`); `t_load_next` is the load term
+under the next step's loads.
 
 ## Adding a strategy
 
 Derive from `SimStrategy` (`lbsim_model.h`): `decide()` gets the model, this
-step's loads and the current mapping, and returns the new mapping and a
-one-line note. Add its name to the `--strategy` choice in `lbsim.C`.
+step's loads and the current mapping, and returns the new mapping, a one-line
+note and, in `info`, any plan statistics. Add its name to `makeStrategy` in
+`lbsim.C`.
