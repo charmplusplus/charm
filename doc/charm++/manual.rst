@@ -5785,7 +5785,9 @@ transfer into the CkNcpyBuffer buffer. In those cases where the
 application can determine data transfer completion through other
 synchronization mechanisms, the callback is not entirely useful and in
 such cases, ``CkCallback::ignore`` can be passed as the callback
-parameter.
+parameter. A destination buffer for a large transfer should be aligned to 64
+bytes (``CkRdmaAlloc`` returns such memory): some networks write into a
+misaligned destination several times more slowly.
 
 .. code-block:: c++
 
@@ -9035,6 +9037,13 @@ the same way.
 
        ~keepsDoubles() { delete[] arr; }
    };
+
+``p.pup_buffer(arr, n)`` and ``p.pup_buffer(arr, n, allocate, deallocate)``
+allocate the array themselves when unpacking (with ``malloc``, or with
+``allocate``), and the runtime system may fill it with a zero-copy get from
+another process. A custom ``allocate`` should return memory aligned to 64
+bytes: some networks write into a misaligned destination several times more
+slowly.
 
 NULL object pointer
 ^^^^^^^^^^^^^^^^^^^
