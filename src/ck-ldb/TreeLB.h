@@ -175,7 +175,8 @@ class TreeLB : public CBase_TreeLB
 
   void multicastIDM(const IDM& idm, int num_pes, int* _pes, bool syncResume);
 
-  // called by LBManager when an actual chare migrates into this PE.
+  // called by LBManager when an actual chare migrates into this PE, and by
+  // BaseLB::MissMigrate for a move ordered to this PE that will not be made.
   // only happens in last level of tree
   void objMovedIn(bool waitBarrier = true);
 

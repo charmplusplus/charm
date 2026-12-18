@@ -3823,9 +3823,15 @@ The detailed APIs of these two methods are described as follows:
 	     before the next ``AtSync()``, ``migrateMe()`` is fully supported.
 
 	     Under *+LBAsync* elements keep running through a step, so one
-	     may be deleted during it. A balancer derived from CentralLB or
-	     DistBaseLB then drops the move ordered for it, and its destination
-	     stops waiting for it; the other balancers stop with an error.
+	     may be deleted during it. A balancer derived from CentralLB,
+	     DistBaseLB or TreeLB (TreeLB runs GreedyLB, GreedyRefineLB,
+	     RefineLB, RotateLB, DummyLB and RandCentLB) then drops the move
+	     ordered for it, at whatever point of the step the element is
+	     deleted, and its destination stops waiting for it; a balancer
+	     derived from HybridBaseLB stops with an error. These balancers
+	     treat an element that moved itself elsewhere with ``migrateMe()``
+	     during the step in the same way, although the rule above forbids
+	     that call.
 	     Inserting elements during a step is still not supported, under
 	     *+LBAsync* or not.
 
