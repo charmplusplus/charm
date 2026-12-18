@@ -162,10 +162,6 @@ class TreeLB : public CBase_TreeLB
   // since they are also used in non-AtSync mode
   virtual void InvokeLB();  // Start load balancing at this PE
   void Migrated(int waitBarrier = 1);
-  // A move this balancer ordered will not be made: its destination counts it
-  // as arrived (MissMigrate), so the step ends without it.
-  void MoveDropped(int toPe, int waitBarrier);
-  void MissMigrate(int waitBarrier);
   void ProcessAtSync();  // Receive a message from AtSync to avoid making projections
                          // output look funny
                          // TODO: do we still need this?
@@ -180,7 +176,7 @@ class TreeLB : public CBase_TreeLB
   void multicastIDM(const IDM& idm, int num_pes, int* _pes, bool syncResume);
 
   // called by LBManager when an actual chare migrates into this PE, and by
-  // MissMigrate for a move ordered to this PE that will not be made.
+  // BaseLB::MissMigrate for a move ordered to this PE that will not be made.
   // only happens in last level of tree
   void objMovedIn(bool waitBarrier = true);
 

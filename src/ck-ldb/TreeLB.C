@@ -27,21 +27,6 @@ void TreeLB::Migrated(int waitBarrier)
   objMovedIn(waitBarrier);
 }
 
-// A move this balancer ordered that will not be made: the element was destroyed
-// first, moved elsewhere with migrateMe, or (under +gpupool) dropped at its
-// safe point. Counted at the destination as arrived, as CentralLB does; one
-// that joined the step with AtSync(0) aborts there as its arrival would.
-// See doc/internals/async-lb.md.
-void TreeLB::MoveDropped(int toPe, int waitBarrier)
-{
-  thisProxy[toPe].MissMigrate(waitBarrier);
-}
-
-void TreeLB::MissMigrate(int waitBarrier)
-{
-  objMovedIn(waitBarrier);
-}
-
 void TreeLB::loadConfigFile(const CkLBOptions& opts)
 {
   config.clear();

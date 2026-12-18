@@ -1166,7 +1166,7 @@ class PELevel : public LevelLogic
                    j, i, dest);
 #endif
           // The element left this PE after its statistics: dest counts the move
-          // as arrived (TreeLB::MoveDropped).
+          // as arrived (BaseLB::MoveDropped).
           if (lbmgr->Migrate(myObjs[j].handle, dest) == 0)
             lbmgr->OrderedMoveDropped(dest, !myObjs[j].asyncArrival, lbmgr->currentLB());
         }
