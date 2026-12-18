@@ -12,10 +12,12 @@
 //     overlap model (lbsimOverlapTime), c_q the node's measured compute, m_q
 //     its cross-node bytes x the communication coefficient of the ratio, k_q
 //     its objects. The values are summed since the last re-partition; when the
-//     sum reaches the migration estimate, the step re-partitions. The estimate
-//     is the most bytes one node sent plus received at the last re-partition,
-//     over the bandwidth; before the first, migPrior of every node's objects
-//     out and as many in.
+//     sum is positive and reaches the migration estimate, the step
+//     re-partitions. The estimate is the most bytes one node sent plus
+//     received at the last re-partition that moved objects, over the
+//     bandwidth; before one, migPrior of every node's objects out and as many
+//     in. (A re-partition on unchanged loads can reproduce the current map and
+//     move nothing; that says nothing about the next one's cost.)
 // Global operations of the rule: an allreduce of the cut and one of the two
 // maxima per step; at a re-partition an allreduce of the migrated bytes and
 // one of the new cut.
@@ -130,7 +132,7 @@ void HybridStrategy::decide(const StepInput& in, const std::vector<int>& map, st
       for (int i = 0; i < N; i++) bytes += m.size[i];
       migEst = 2.0 * opt.migPrior * bytes / P / opt.bw;
     }
-    ruleFire = acc >= migEst;
+    ruleFire = acc > 0 && acc >= migEst;
     g.allreduces += 2;
   }
   const bool repart = periodic || ruleFire;
@@ -157,7 +159,8 @@ void HybridStrategy::decide(const StepInput& in, const std::vector<int>& map, st
         nb[map[i]] += m.size[i];
         nb[newMap[i]] += m.size[i];
       }
-    migEst = *std::max_element(nb.begin(), nb.end()) / opt.bw;
+    const double mig = *std::max_element(nb.begin(), nb.end()) / opt.bw;
+    if (mig > 0) migEst = mig;
     nodeCuts(m, newMap, P, cut);
     cutRef = 0.0;
     for (double x : cut) cutRef += x;

@@ -146,9 +146,10 @@ from dump file".
     R (below): with g the growth of the total cut since the last
     re-partition, max_q T(c_q, m_q, k_q) - max_q T(c_q, m_q / (1 + g), k_q).
     The values are summed since the last re-partition, and the step
-    re-partitions when the sum reaches the migration estimate: the most
-    bytes one node sent plus received at the last re-partition over `--bw`,
-    and before the first, `mig0` of each node's objects out and as many in.
+    re-partitions when the sum is positive and reaches the migration
+    estimate: the most bytes one node sent plus received at the last
+    re-partition that moved objects, over `--bw`; before one, `mig0` of each
+    node's objects out and as many in.
     Two allreduces per step, two more at a re-partition. The `extra` column
     has `hyb_repart`, `hyb_reason`, `hyb_growth`, `hyb_dT`, `hyb_acc`,
     `hyb_mig_est`, and `metis_cached` / `metis_cpu` (the CPU time METIS took
