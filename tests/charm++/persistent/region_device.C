@@ -93,7 +93,17 @@
  * checks it. Element 1 checks those bytes in ckJustMigrated and at
  * ResumeFromSync on the new PE.
  *
- * Usage: region_device [-r rounds] [-step | -live] [-elems N] [expect=...] [procs=N]
+ * -simple: element 0 also owns S, a region of the simple form over device
+ * memory it allocates (CkRegion(buf, bytes, CkMem::Device, 0, cb)), whose
+ * only origin is the last element. In round r that element puts SS bytes of
+ * round r into S from device memory, with .done, with a stream in odd rounds
+ * and without in even ones. S's action checks every byte; the owner starts
+ * the next round only after the actions of A, B and S of the round have run,
+ * so a put of round r+1 into S cannot land before S's action of round r. At a
+ * step the owner's pup carries S's buffer and reopens S on the new PE, and
+ * ResumeFromSync checks S's last round there.
+ *
+ * Usage: region_device [-r rounds] [-step | -live] [-simple] [-elems N] [expect=...] [procs=N]
  */
 #include "region_device.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentUseMockDeviceForTest, CkPersistentMigrationCountsHere
@@ -107,12 +117,14 @@
 /*readonly*/ int rounds;
 /*readonly*/ int stepRound;  // 0: no step; -live: the first step
 /*readonly*/ int live;       // -live
+/*readonly*/ int simple;     // -simple
 /*readonly*/ CProxy_G gProxy;
 
 static const size_t SA = 4096;  // A's piece
 static const size_t SB = 1000;  // B's piece
 static const size_t SC = 2048;  // C's piece (-live)
 static const size_t SD = 512;   // D (-live)
+static const size_t SS = 3000;  // S (-simple)
 
 // a step after round r
 static bool stepAfter(int r) { return stepRound > 0 && (live ? r % 2 == 0 && r < rounds : r == stepRound); }
@@ -150,7 +162,7 @@ static void check(const void* p, size_t n, int region, int r, int i, const char*
   for (size_t k = from; k < from + n; k++)
     if (((const uint8_t*)p)[k - from] != pat(region, r, i, k))
       CkAbort("region_device: %s: region %c, round %d, piece %d, byte %zu is %u, expected %u\n", where,
-              "ABCDE"[region], r, i, k, ((const uint8_t*)p)[k - from], pat(region, r, i, k));
+              "ABCDES"[region], r, i, k, ((const uint8_t*)p)[k - from], pat(region, r, i, k));
 }
 static void watchdog(void*, double) {
   fflush(stdout);
@@ -169,6 +181,7 @@ public:
     rounds = 0;
     stepRound = 0;
     live = 0;
+    simple = 0;
     bool step = false;
     int elems = 0;  // -elems: 0 is one element per PE
     for (int k = 1; k < m->argc; k++) {
@@ -176,6 +189,7 @@ public:
       if (!strcmp(a, "-r") && k + 1 < m->argc) rounds = atoi(m->argv[++k]);
       else if (!strcmp(a, "-step")) step = true;
       else if (!strcmp(a, "-live")) step = live = 1;
+      else if (!strcmp(a, "-simple")) simple = 1;
       else if (!strcmp(a, "expect=ipc")) expectPath = IPC;
       else if (!strcmp(a, "expect=network")) expectPath = NETWORK;
       else if (!strcmp(a, "expect=staged")) expectPath = STAGED;
@@ -198,11 +212,12 @@ public:
     if (step && rounds < 3) rounds = 3;
     if (step) stepRound = 2;
     nElems = elems > 0 ? elems : CkNumPes();
-    CkPrintf("region_device: %d processes, %d PEs, %d elements%s, %d rounds%s\n", CkNumNodes(), CkNumPes(), nElems,
+    CkPrintf("region_device: %d processes, %d PEs, %d elements%s, %d rounds%s%s\n", CkNumNodes(), CkNumPes(), nElems,
              elems > 0 ? " (two on PE 0)" : "", rounds,
              live   ? ", a migration after every even round, live device contents"
              : step ? ", a migration after round 2"
-                    : "");
+                    : "",
+             simple ? ", a simple-form device region" : "");
     mainProxy = thisProxy;
     gProxy = CProxy_G::ckNew();
     eProxy = CProxy_E::ckNew();
@@ -253,6 +268,8 @@ class E : public CBase_E {
   void* srcA = nullptr;
   void* dstA = nullptr;
   std::vector<uint8_t> srcB, dstB;
+  CkTarget tS;              // -simple: the last element's target of S
+  void* srcS = nullptr;     // its source, device memory
   char strm = 0;  // a mock stream: any pointer
   // -live, element 1: D, an alloc device region whose only origin is its owner
   CkRegion regD;
@@ -263,9 +280,11 @@ class E : public CBase_E {
   int goRound = 0, phase = 0, pending = 0;
   bool originReady = false;
   // owner (element 0)
-  CkRegion regA, regB, regC;
+  CkRegion regA, regB, regC, regS;
   CkCounter cA, cB, cC;
   void* abuf = nullptr;
+  void* sbuf = nullptr;  // S's memory (-simple)
+  int firedS = 0;
   int firedA = 0, firedB = 0, firedC = 0, ownerRound = 0, destroys = 0, skipped = 0, liveA = 1;
   int steps = 0, outs = 0, ins = 0;  // migrations, device regions' contents copied out and in
   int resumed = 0, cNext = 0;  // the last step resumed; C's round held until it is (0: none)
@@ -279,9 +298,11 @@ class E : public CBase_E {
     delete m;
     return (int)r;
   }
+  bool sOrigin() const { return simple && thisIndex == nElems - 1; }
   void allocOrigin() {
     srcA = devAlloc(SA, myDev());
     dstA = devAlloc(SA, myDev());
+    if (sOrigin()) srcS = devAlloc(SS, myDev());
   }
 
 public:
@@ -295,7 +316,9 @@ public:
   ~E() {
     if (srcA) ops()->freeDevice(srcA);
     if (dstA) ops()->freeDevice(dstA);
+    if (srcS) ops()->freeDevice(srcS);
     if (abuf) ops()->freeDevice(abuf);
+    if (sbuf) ops()->freeDevice(sbuf);
   }
   void pup(PUP::er& p) {
     const CkPersistentMigrationCounts& counts = CkPersistentMigrationCountsHere();
@@ -310,6 +333,7 @@ public:
     const uint64_t in0 = counts.deviceCopiesIn;
     p | tA;
     p | tB;
+    p | tS;
     p | pl;
     p | gl;
     p | srcB;
@@ -325,6 +349,7 @@ public:
     p | regA;
     p | regB;
     p | regC;  // the copies to the device run here (B, C)
+    p | regS;
     const int inNow = (int)(counts.deviceCopiesIn - in0);
     p | cA;
     p | cB;
@@ -332,6 +357,7 @@ public:
     p | firedA;
     p | firedB;
     p | firedC;
+    p | firedS;
     p | ownerRound;
     p | destroys;
     p | skipped;
@@ -353,6 +379,13 @@ public:
     liveA = live;
     if (live) p((char*)abuf, n);  // mock device memory is host memory
     if (p.isUnpacking()) regA.reopen(abuf);
+    // S, of the simple form, the owner's own device memory (-simple)
+    int hasS = sbuf != nullptr;
+    p | hasS;
+    if (!hasS) return;
+    if (p.isUnpacking()) sbuf = devAlloc(SS, myDev());
+    p((char*)sbuf, SS);
+    if (p.isUnpacking()) regS.reopen(sbuf);
   }
   void ckAboutToMigrate() {
     ArrayElement::ckAboutToMigrate();
@@ -376,8 +409,15 @@ public:
       regA.addPiece(i * SA, SA);
       regB.addPiece(i * SB, SB);
     }
+    CkTarget ts;
+    if (simple) {
+      sbuf = devAlloc(SS, 0);
+      regS = CkRegion(sbuf, SS, CkMem::Device, 0, cb(CkIndex_E::actS(NULL)));
+      ts = regS.target(thisProxy[nElems - 1]);
+    }
     for (int i = 0; i < nElems; i++)
-      thisProxy[i].takeTargets(regA.target(i, cA, thisProxy[i]), regB.target(i, cB, thisProxy[i]));
+      thisProxy[i].takeTargets(regA.target(i, cA, thisProxy[i]), regB.target(i, cB, thisProxy[i]),
+                               i == nElems - 1 ? ts : CkTarget());
     if (!live) return;
     regC = CkRegion::alloc((size_t)CkNumPes() * SC, CkMem::Device, myDev());
     cC = CkCounter(CkNumPes(), cb(CkIndex_E::actC(NULL)));
@@ -422,10 +462,17 @@ public:
     firedB = roundOf(m);
     ownerCheck();
   }
+  // S's own counter re-arms itself: its round is the number of puts so far
+  void actS(CkDataMsg* m) {
+    firedS = roundOf(m);
+    check(sbuf, SS, 5, firedS, 0, "owner, S");
+    ownerCheck();
+  }
   void ownerCheck() {
-    if (firedA <= ownerRound || firedB <= ownerRound) return;
-    if (firedA != ownerRound + 1 || firedB != ownerRound + 1)
-      CkAbort("region_device: rounds %d and %d fired, expected %d\n", firedA, firedB, ownerRound + 1);
+    if (firedA <= ownerRound || firedB <= ownerRound || (simple && firedS <= ownerRound)) return;
+    if (firedA != ownerRound + 1 || firedB != ownerRound + 1 || (simple && firedS != ownerRound + 1))
+      CkAbort("region_device: rounds %d, %d and %d (S) fired, expected %d\n", firedA, firedB, firedS,
+              ownerRound + 1);
     ownerRound++;
     for (int i = 0; i < nElems; i++) {
       check((char*)regA.data() + i * SA, SA, 0, ownerRound, i, "owner");
@@ -474,6 +521,7 @@ public:
     const int k = ownerRound;
     if (!liveA) CkAbort("region_device: A's contents were dead at the migration\n");
     for (int i = 0; i < nElems; i++) check((char*)regA.data() + i * SA, SA, 0, k, i, "owner after migration");
+    if (simple) check(sbuf, SS, 5, k, 0, "owner after migration, S");
     if (live) {
       cB.rearm(nElems);
       resumed = k;
@@ -488,21 +536,25 @@ public:
     regB.destroy(cb(CkIndex_E::destroyed()));
     cA.destroy(cb(CkIndex_E::destroyed()));
     cB.destroy(cb(CkIndex_E::destroyed()));
+    if (simple) regS.destroy(cb(CkIndex_E::destroyed()));
     if (!live) return;
     regC.destroy(cb(CkIndex_E::destroyed()));
     cC.destroy(cb(CkIndex_E::destroyed()));
   }
   void destroyed() {
-    if (++destroys < (live ? 6 : 4)) return;
-    ops()->freeDevice(abuf);  // A's memory, once its destroy has completed
+    if (++destroys < (live ? 6 : 4) + simple) return;
+    ops()->freeDevice(abuf);  // A's and S's memory, once their destroys have completed
     abuf = nullptr;
+    if (sbuf) ops()->freeDevice(sbuf);
+    sbuf = nullptr;
     mainProxy.ownerDone(skipped, outs, ins, steps);
   }
 
   // origin
-  void takeTargets(CkTarget a, CkTarget b) {
+  void takeTargets(CkTarget a, CkTarget b, CkTarget s) {
     tA = a;
     tB = b;
+    tS = s;
     if (live && thisIndex == 1) {
       regD = CkRegion::alloc(SD, CkMem::Device, myDev());
       regD.addPiece(0, SD);
@@ -553,6 +605,13 @@ public:
         else ob.stream(&strm);
         CkPut(tA, srcA, SA, oa.local(&pl));
         CkPut(tB, srcB.data(), SB, ob.done(cb(CkIndex_E::putDone())));
+        if (sOrigin()) {  // S: a stream in odd rounds, the default stream in even ones
+          fill(srcS, SS, 5, r, 0);
+          pending++;
+          CkPutOpts os;
+          if (r % 2) os.stream(&strm);
+          CkPut(tS, srcS, SS, os.done(cb(CkIndex_E::putDone())));
+        }
         if (regD.valid()) {  // landed once done (within its process)
           fill(srcD.data(), SD, 3, r, thisIndex);
           pending++;

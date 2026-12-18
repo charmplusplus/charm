@@ -7,7 +7,7 @@
 #include "register.h"
 #include "cksyncbarrier.h"
 #if CMK_GPU
-#include "hapi.h"  // hapiMyDevice: the device HAPI made current on this PE
+#include "hapi.h"  // hapiDevPoolOn
 #endif
 #if CMK_LBDB_ON
 #include "BaseLB.h"
@@ -1621,7 +1621,7 @@ struct CkTargetPath {
   static void failed(const CkTarget& t, void* stream, int rc, const char* call, const char* conv) {
     char b[96];
     if (rc == CMI_REGION_EUNSUPPORTED && t.conv.memKind != CMI_MEM_DEVICE && stream != nullptr)
-      CkAbort("%s: a stream into a host region of another process (%s) cannot be carried [combo P35]; give no "
+      CkAbort("%s: a stream with a host region of another process (%s) cannot be carried [combo P35]; give no "
               "stream, or make the region device memory\n",
               call, describe(t.owner, b, sizeof(b)));
     if (rc == CMI_REGION_EUNSUPPORTED)
@@ -2026,8 +2026,10 @@ CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, int device, bool al
   CkPersistentObj* po = runningRecord(call);
 #if CMK_GPU
   // P41 (Q140): HAPI's pool does not count this memory when it admits an
-  // arriving element (needsReservation), so a new PE could lack it
-  if (alloc && kind == CkMem::Device && hapiDevPoolOn()) {
+  // arriving element (needsReservation), so a new PE could lack it. Every
+  // array element is refused, also one that called setMigratable(false),
+  // which a later setMigratable(true) undoes.
+  if (alloc && kind == CkMem::Device && hapiDevPoolOn() && po->self.kind == CkObjId::ArrayElement) {
     char b[96];
     CkAbort("%s: device memory from CkRegion::alloc under +gpupool (owner %s) [combo P41]; give the region memory "
             "from CkDeviceMalloc instead (CkRegion(buf, bytes, CkMem::Device, device), pup_buffer_device and reopen "
@@ -2171,6 +2173,9 @@ void CkRegion::reopen(void* buf) {
     CkAbort("CkRegion::reopen: a null buffer for the region of %s\n", describe(impl->owner, b, sizeof(b)));
   if (impl->kind == CkMem::Device) {  // the device the buffer is on here
     int dev = needDeviceOps("CkRegion::reopen", "a device region")->pointerDevice(buf);
+    if (dev == CMI_DEVICE_MANAGED)
+      CkAbort("CkRegion::reopen: the region of %s is device memory, and %p is managed (unified) memory\n",
+              describe(impl->owner, b, sizeof(b)), buf);
     if (dev < 0)
       CkAbort("CkRegion::reopen: the region of %s is device memory, and %p is not device memory\n",
               describe(impl->owner, b, sizeof(b)), buf);
@@ -2226,20 +2231,16 @@ void deviceCopyWait(void* dst, const void* src, size_t n, int dev, const CkPersi
 }
 
 // The device of this PE, for an arriving device region (Kale's decision Q103:
-// a PE whose process sees no device aborts).
+// a PE whose process sees no device aborts): the device current on this PE,
+// which copyAsync returns for a copy of 0 bytes on the NULL stream. Under
+// +gpumap block or roundrobin it is the one HAPI made current; under +gpumap
+// none, the one the program made current (device 0 if none).
 int arrivalDevice(const CkPersistentObj* po, const CkRegionImpl* r) {
   const CmiDeviceOps* ops = needDeviceOps("Migration", "an arriving device region");
   int dev;
   if (g_peDeviceForTest != nullptr) dev = g_peDeviceForTest();
   else if (ops->numDevices != nullptr && ops->numDevices() == 0) dev = -1;
-  else
-#if CMK_GPU
-    dev = (int)(hapiMyDevice() & 0xffffffffu);
-#else
-    // the mock's current device (CmiDeviceOpsMockSetDevice): the NULL
-    // stream's, which copyAsync returns for a copy of 0 bytes
-    dev = ops->copyAsync(nullptr, nullptr, 0, nullptr);
-#endif
+  else dev = ops->copyAsync(nullptr, nullptr, 0, nullptr);
   if (dev < 0) {
     char b[96];
     CkAbort("Migration of %s to PE %d: an owner of a device region migrates only to PEs with a device (region %u "

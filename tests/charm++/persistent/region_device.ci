@@ -5,6 +5,7 @@ mainmodule region_device {
   readonly int rounds;
   readonly int stepRound;
   readonly int live;
+  readonly int simple;
   readonly CProxy_G gProxy;
 
   initnode void useMockDevice(void);
@@ -22,11 +23,12 @@ mainmodule region_device {
   array [1D] E {
     entry E();
     entry void setup();
-    entry void takeTargets(CkTarget a, CkTarget b);
+    entry void takeTargets(CkTarget a, CkTarget b, CkTarget s);
     entry void go(int r);
     entry void actA(CkDataMsg *m);
     entry void actB(CkDataMsg *m);
     entry void actC(CkDataMsg *m);
+    entry void actS(CkDataMsg *m);
     entry void putLocal(CkDataMsg *m);
     entry void putDone();
     entry void getLocal(CkDataMsg *m);

@@ -264,6 +264,10 @@ endif
 #                             filled at the step, an array origin
 #   region_device +p4, -step, -live   device regions under the mock device
 #                             operations; their contents across steps
+#   region_device -simple -live   a simple-form device region
+#                             (CkRegion(buf, bytes, CkMem::Device, dev, cb)),
+#                             puts with and without a stream, its owner
+#                             migrating at each step
 #   refusals: a target used by another origin, a chare origin named by
 #     ckNew, migration outside a step, a region made in ckAboutToMigrate, a
 #     nodegroup origin, every use after a checkpoint restart (and a new setup
@@ -296,6 +300,7 @@ test-pr: all
 	$(call run, ./region_device +p4 )
 	$(call run, ./region_device +p4 -step $(STEP) )
 	$(call run, ./region_device +p4 -live $(STEP) )
+	$(call run, ./region_device +p4 -simple -live $(STEP) )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
 	$(call expect_abort,region_teardown,migrate_resumed,$(MIGRATE_MSG))
@@ -399,8 +404,11 @@ test-full: test-pr
 	$(call run, ./region_device +p2 -live $(STEP) )
 	$(call run, ./region_device +p4 -live $(STEP) +randomized_msgq )
 	$(call run, ./region_device +p4 -elems 4 -live $(STEP) )
+	$(call run, ./region_device +p1 -simple )
+	$(call run, ./region_device +p4 -simple -step $(STEP) +randomized_msgq )
 ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -live procs=2 $(STEP) )
+	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -simple -live procs=2 $(STEP) )
 	TESTRUN_PROCS=3 $(call run, ./region_device +p3 -elems 3 -live procs=3 $(STEP) )
 	TESTRUN_PROCS=3 $(call run, ./region_device +p6 -elems 5 -step procs=3 expect=network $(STEP) )
 	$(call device_path,ipc,+ipc,copies through a CUDA or HIP IPC mapping)
@@ -420,7 +428,7 @@ ifeq ($(GPU_BUILD),)
 	$(call expect_abort,region_errors,device_no_device,an owner of a device region migrates only to PEs with a device.*\[combo P36\]: map and balance,$(STEP))
 	$(call expect_abort,region_errors,device_inflight,2 of its transfers are in flight when it is packed,$(STEP))
 ifneq ($(MULTI_PROCS),)
-	$(call expect_abort2,region_errors,stream_host_remote,a stream into a host region of another process.*\[combo P35\]; give no stream)
+	$(call expect_abort2,region_errors,stream_host_remote,a stream with a host region of another process.*\[combo P35\]; give no stream)
 	$(call expect_abort2,region_errors,device_noreg,the device transfer cannot be carried \[combo P37\]; see the notice above)
 	@grep "cannot be registered with the network: the device operations. allocationId failed" abort-device_noreg.out > /dev/null || \
 	  { cat abort-device_noreg.out; echo "region_errors device_noreg: reconverse's notice missing"; exit 1; }
