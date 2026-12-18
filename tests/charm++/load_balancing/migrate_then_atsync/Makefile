@@ -45,7 +45,9 @@ endif
 # destroyed (6) or moved elsewhere (7) after its PE sent the step's statistics
 # and before the decision, under RotateLB, +LBAsync, and with 4level.json for an
 # element whose move goes through load tokens (element 2; +LBNoBackground keeps
-# the decision a function of the elements' fixed loads).
+# the decision a function of the elements' fixed loads: element 2 is a token only
+# while the load moved between the two process groups is between 14 and 20
+# units, so a change to those loads or to the strategy can move it off that path).
 # The abort (one process) and the 4level.json lines (two processes) fix their
 # process count, so they run in the plain pass only; with TESTRUN_PROCS=2 they
 # would repeat the same runs. The other lines run in both passes.
