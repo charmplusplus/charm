@@ -1,8 +1,8 @@
 # No-restart rescale: the Charm++ side
 
-A build with `--enable-shrinkexpand` can take a running job through reconverse's rescale point and survivor pass (reconverse's chapter: `contrib/reconverse/doc/internals/rescale.md`; its README, section "No-restart rescale", has the Converse API). This version carries out only the no-op rescale, in which every process and every PE stays. PE 0 orders a rescale point with `CkRescaleOrderPoint`; every PE runs reconverse's rescale point from a Converse handler; every process then runs `_initCharm` a second time, which keeps all Charm++ state and returns. How a program uses it is in the manual, section "Malleability: Shrink/Expand Number of Processors".
+A build with `--enable-shrinkexpand` can take a running job through reconverse's rescale point and survivor pass (reconverse's chapter: `contrib/reconverse/doc/internals/rescale.md`; its README, section "No-restart rescale", has the Converse API). This version carries out only the no-op rescale, in which every process and every PE stays. A program requests a rescale on PE 0 with `CkRescaleRequest`, and the next load balancing step of a centralized balancer carries it out at its end (section "The request and the load balancing step"); the lower-level `CkRescaleOrderPoint` orders a rescale point directly. In both cases PE 0 orders the rescale point; every PE runs reconverse's rescale point from a Converse handler; every process then runs `_initCharm` a second time, which keeps all Charm++ state and returns. How a program uses it is in the manual, section "Malleability: Shrink/Expand Number of Processors".
 
-At the rescale point Charm++ adds five entries to reconverse's vote (section "Charm++'s check at the rescale point"): a reduction round, a reduction manager's message, a section reduction, a migration hold or a migration in progress postpones the rescale point on every PE. Reconverse's own checks (messages between processes in flight, Converse reductions open) apply as well. A program still orders the rescale point itself, for example at quiescence (`tests/charm++/rescale -raw`).
+At the rescale point Charm++ adds six entries to reconverse's vote (section "Charm++'s check at the rescale point"): a reduction round, a reduction manager's message, a section reduction, a migration hold, a migration in progress, or regions, counters, targets and channels that exist (`regions and channels`) postpone the rescale point on every PE. Reconverse's own checks (messages between processes in flight, Converse reductions open) apply as well. With `CkRescaleOrderPoint` a program orders the rescale point itself, for example at quiescence (`tests/charm++/rescale -raw`).
 
 ## Build and start
 
@@ -14,7 +14,7 @@ On the first pass of a rescalable run, `_initCharm` replaces its `argv` with a c
 
 ## The rescale point
 
-`CkRescaleOrderPoint(done)` (`src/ck-core/ckrescale.C`) runs on PE 0. It sets the PE's "ordered" mark, keeps `done`, and broadcasts a plain Converse message to every PE with handler `_ckRescalePointHandlerIdx`. The message is not a Charm++ message: quiescence detection does not count it, and it is never held in `_buffQ`. It aborts in a run that cannot rescale (`CmiRescaleRefusal()` is not NULL; `CkRescalable()` returns the same test), off PE 0, before PE 0's `_initdone` (an order from a mainchare constructor; `_mainDone` would not do, since it stays false in a run restarted from a disk checkpoint), and while a rescale point is ordered. Once PE 0 has started the exit or held an exit request (below) it does nothing, and `done` is never sent.
+`CkRescaleOrderPoint(done)` (`src/ck-core/ckrescale.C`) runs on PE 0. It sets the PE's "ordered" mark, keeps `done`, and broadcasts a plain Converse message to every PE with handler `_ckRescalePointHandlerIdx`. The message is not a Charm++ message: quiescence detection does not count it, and it is never held in `_buffQ`. It aborts in a run that cannot rescale (`CmiRescaleRefusal()` is not NULL; `CkRescalable()` returns the same test), off PE 0, before PE 0's `_initdone` (an order from a mainchare constructor; `_mainDone` would not do, since it stays false in a run restarted from a disk checkpoint), and while a rescale point it ordered is in progress (during a request's point, below, it waits instead). Once PE 0 has started the exit or held an exit request (below) it does nothing, and `done` is never sent; that check comes before the others that depend on the ordered mark. `orderPoint`, which both paths call, asserts that no point is ordered and does nothing after the exit has started.
 
 `_ckRescalePointHandler` runs on every PE. It frees the message first: `ConverseCleanup` does not return when the rescale is carried out, so nothing on the handler's stack may need to be released after it. It then checks two rules, each with an abort:
 
@@ -36,13 +36,15 @@ If `ConverseCleanup` returns `CMI_RESCALE_POSTPONED` (a Converse reduction was o
 | 2 | OPEN | `section contributions` | `CkMulticastMgr` section reduction fragments contributed on this PE, less the contributions completed at their section's root on this PE | `sectionContributed` in `CkMulticastMgr::contribute`, `sectionReduced` (the fragment's `gcount`) in `reduceFragment` at the root, `ckmulticast.C` |
 | 3 | OPEN | `migration holds` | location records with `migrationHolds > 0` | `CkLocRec::noteMigrationHold` (0 to 1), `noteMigrationRelease` (1 to 0) and `~CkLocRec`, `cklocation.C` |
 | 4 | PAIR | `migrations and post messages` | `peMigrations.started` and `finished` (`ckcheckpoint.C`), the counts a disk checkpoint waits on | `CkMigrationCounts` |
+| 5 | OPEN | `regions and channels` | the sum of `_ckRescaleRefusedState`'s three counts: regions, counters, targets and destroys in progress of the persistent family (`CkPersistentLiveCount`), device channel ends (`CkDeviceChannelCount`, GPU builds) and Converse persistent channel ends (`CmiPersistentHandleCount`) | `ckpersistent.C`, `ckdevicechannel.C`, reconverse's `persistent` module |
 
-Seven of reconverse's eight longs are used.
+All eight of reconverse's longs are used, so entry 5 is one sum.
 
 - Entry 0 counts rounds open now, and a `Group::barrier` in progress (`barrier_nContrib`, `barrier_nRemote`; `CkCheckpointMgr` uses one). A round that waits for a contribution that a program makes later (an element that contributes only after the rescale point's callback, `-withhold`) postpones every rescale point until it is made.
 - Entry 1 covers a round that is closed on the sender and not yet started on the receiver: a partial result queued at its parent, whose own manager shows nothing open yet. A counting site that is missed makes the two sums differ for ever; the failure is a rescale point that is always postponed, with the entry named in the warning. A manager message that reaches a PE whose array (or group) was destroyed is freed without running in `_lookupGroupAndBufferIfNotThere` (`ck.C`), which counts it as handled through `CkReductionNoteDropped` when its entry is one of the counted ones; an element deleted just before its array sends such messages (`AddToInactiveList`, `MigrantDied`), `-destroyarray`.
 - Entry 2 is nonzero exactly while some section reduction has a contribution that has not reached a completed round at its root. A section's reductions are not seen by entry 0, because `CkMulticastMgr` is not a `CkReductionMgr`: their state is in each section's `mCastEntry`, which the manager does not list. Contributions that reach the root through an old tree after a rebuild are counted at the root when their fragment completes, as the others are. An array destroyed while one of its sections has a reduction in progress deletes its `CkMulticastMgr` branch with the contributions in it, so the entry stays nonzero for the rest of the run; the manual states the rule, unchecked.
 - Entry 3 counts holds of every user, whether or not a migration waits for them: device channel operations, region and counter work at a step, and zero-copy post transfers (`CkMigrationHoldKind`). It is voted before entry 4 so that the warning for a post transfer in flight, which entry 4 also counts, names the hold.
+- Entry 5 is the state a rescale request refuses (section "Refusals" below). In the vote it is the enforcement, with no window between a check and the rescale point; the step's check of the same counts is what answers a request with a refusal. A rescale point that a program orders itself with `CkRescaleOrderPoint` is therefore also postponed while such state exists.
 - Entry 4 counts a `migrateMe` request from the call until its message runs, an element from its pack until its install, a migration deferred by holds from the deferral until its resume message runs, a balancer's posted move, and (zero-copy post API) a post message from its first wait for a buffer or its transfer until its regular entry method runs.
 
 The entries do not decide what happens to a message or an element: in a no-op rescale a message queued at the rescale point is delivered on the survivor pass, and an element in flight lands there. They exist for the rescales that change the membership, where the reduction trees are rebuilt and leaving PEs must be empty, and a postponement costs one rescale point.
@@ -71,6 +73,77 @@ Charm++ messages are not held during the survivor pass: in a no-op rescale nothi
 
 On PE 0, when a rescale point was ordered, `CkRescaleResume` clears the mark, releases a held exit request and sends `done` with `CK_RESCALE_CARRIED_OUT`. PE 0 sends `done` after its own survivor pass, without waiting for the other processes' passes; messages sent to them wait in their queues. Messages that were queued at the rescale point are in reconverse's queues and run once `_initCharm` has returned. A `done` callback that runs inline (`CkCallback` to a C function on PE 0) runs inside the survivor pass's `_initCharm`.
 
+## The request and the load balancing step
+
+`CkRescaleRequest(targetNumPes, keep, reply)` (declared in `ckrescale.h`, defined with the rest of the request in `src/ck-ldb/LBManager.C`) runs on PE 0 after startup; it aborts elsewhere and before `_initdone`. It numbers the request (`seq` = 1, 2, ...) and returns the number. `reply` receives one `CkDataMsg` holding a `CkRescaleReply` (outcome, `seq`, step, the number of postponements, text), with the final outcome: carried out, superseded or refused. A postponement sends no reply; PE 0 prints a line for it (below).
+
+### Refusals
+
+A refused request changes nothing; its reply says why and names the remedy, and PE 0 prints `Charm++> Rescale request N refused: <text>`. The ids are those of `doc/internals/feature-combinations.md` (planned there). One function, `LBManager::rescaleRefusal`, checks them all: at the request with what PE 0 knows by itself, and again at the end of every step that carries the request, with the values every PE contributes to the step's reduction.
+
+| Refused when | Seen | Id |
+|---|---|---|
+| the run cannot rescale (`CmiRescaleRefusal()`), PE 0 has started the exit, PE 0 is named as leaving, the request is not the no-op (another PE count, or a PE not kept), an in-memory checkpoint build (`CMK_MEM_CHECKPOINT`), `+MetaLB`, a balancer that is not a `CentralLB` (TreeLB, DistributedLB, the hybrid balancers), no balancer | on PE 0 | M35, M15, M55 |
+| `+LBAsync` or `CkLBSetAsync`; timer load balancing (`+LBPeriod`, `LBManager::SetLBPeriod`) | on PE 0, and at the step from every PE's bit (`SetLBPeriod` is per process, and `CkLBSetAsync` reaches PE 0 by a message) | M23, M37 |
+| regions, counters, targets or destroys of the persistent family; device channel ends (`CkChannel`); Converse persistent channel ends | at the step, summed over the PEs (`_ckRescaleRefusedState`) | M30, M32, M33 |
+
+A request refused at the request is not announced and does not supersede a pending one. The exit, once started, refuses the request at its next step. The same three counts are entry 5 of the vote, so state created after the step's reduction postpones the rescale point and the next step refuses the request.
+
+### Announcement
+
+An accepted request becomes PE 0's pending request (`rescale_pending`), replacing a pending one, whose reply says superseded. PE 0 broadcasts `LBManager::RescaleAnnounced(seq)` once, with no acknowledgement. Each PE records the newest number announced to it (`CkRescaleArmed()`) and then sends, with that number, the callbacks the program registered on the PE with `CkRescaleOnRequest`, in registration order, from a copy of the list (a callback that runs inline may register another). An announcement older than one already seen, or for a request already finished on the PE, does nothing. `CkRescaleArmed()` is cleared by `rescaleFinished(seq)` in `ResumeAfterRescale`, at the end of the step that carried the request out or refused it; the number finished is kept, so a late announcement cannot raise it again, and a newer request already announced is never lowered. A superseded request needs no message of its own: the newer request's announcement raises the number. The list (`_rescaleOnRequest`, per PE, created in `_loadbalancerInit`) is not saved in a disk checkpoint; a restarted run registers again (manual), for a group in its `pup` when unpacking, since `thisgroup` is restored by `IrrGroup::pup`, after the migration constructor.
+
+PE 0's statistics carry the pending request from the next step on: a request made after PE 0 built its statistics for a step waits for the next one.
+
+### The step
+
+| Message | Field | Set | Read |
+|---|---|---|---|
+| `CLBStatsMsg` | `rescale_seq` (packed in PE 0's message only) | PE 0, `BuildStatsMsg`, from `rescaleSeqForStep()` | `ReceiveStats` on the deciding PE: `statsRescaleSeq` |
+| `LBMigrateMsg` | `rescale_seq` | `sendDecision`, from `statsRescaleSeq` (every batch) | `ReceiveMigration` on every PE: `setStepRescale` |
+| `LBScatterMsg` | `rescale_seq` | `InitiateScatter`, `ScatterMigrationResults` (copied) | `ReceiveMigration` on every PE: `setStepRescale` |
+
+`setStepRescale(seq)` also makes the step one that is resumed on every PE together (`step_sync_resume`), so the persistent family's rule for owners with origins elsewhere sees it as one. With one PE there is no decision: `InvokeLB` sets the step's request from PE 0's pending one. A step that does not balance (`QueryBalanceNow` false) carries nothing.
+
+At the end of the step's last batch, `MigrationDoneImpl` on a PE whose step carries a request contributes `LBManager::kRescaleValues` values to `CentralLB::RescaleStepDone` on PE 0, instead of resuming its clients (alone, or through the sync-resume reduction). The reduction orders the rescale point after every PE has installed its barrier arrivals: a PE inside the rescale point runs no handler, so a migration still in progress to or from it would not finish. The values (`rescaleStepValues`), summed over the PEs:
+
+| Value | Read | Use |
+|---|---|---|
+| `kRescaleRegions`, `kRescaleChannels`, `kRescaleHandles` | `_ckRescaleRefusedState` | refusal |
+| `kRescaleAsync`, `kRescalePeriod` | `_lb_args.lbAsync()`, `_lb_args.lbperiod() != -1` | refusal |
+| `kRescaleRounds` | `CkReductionOpenRounds(this)`: every reduction manager but the balancer's own group, whose `RescaleStepDone` round can already be open on an interior PE of the tree (`roundOpen` is true once a child's contribution has arrived) | postponement |
+| `kRescaleSections` | `sectionContributed - sectionReduced` | postponement |
+| `kRescaleHolds` | `CkMigrationHeldRecords()` | postponement |
+| `kRescaleArrivals` | `future_migrates_expected - future_migrates_completed`: the moves of elements that joined with `AtSync(0)` or `AtSyncStart(0)`, which `MigrationDone` does not wait for | postponement |
+
+The postponement values are a pre-check of the vote's entries 0, 2 and 3 and of the asynchronous arrivals that entry 4 would see, so that an obvious postponement orders no rescale point (each costs at least two flush rounds, each a barrier and an allreduce). They are read one reduction and one broadcast earlier than the vote, so they report an open round slightly more often than the vote would. The pair of reduction messages (entry 1) is not pre-checked: the step's own reduction messages are in flight.
+
+`RescaleStepDone` on PE 0 (`LBManager::rescaleAtStep`):
+
+- the step's request was superseded during the step: no rescale point; the clients are resumed and the newer request waits for the next step;
+- `rescaleRefusal` with the values refuses it: the reply's text starts with "at step N" for the refusals that the step can find (M23, M30, M32, M33, M37, P22; the same texts start with "at the request" when made there), and the request is finished;
+- a postponement value is nonzero, or a rescale point the program ordered with `CkRescaleOrderPoint` is in progress: a postponement (below);
+- otherwise the request moves to `rescale_in_point` and PE 0 orders the rescale point with `_ckRescaleOrderRequestPoint`, whose callback is `CentralLB::RescalePointDone`. While it is in progress, a call of `CkRescaleOrderPoint` by the program orders nothing: PE 0 keeps its `done` (`g_waiting`), and `finishOrder` sends it with `CK_RESCALE_POSTPONED` after the request's point has been carried out or postponed and every mark has been cleared, so a `done` that runs inline and orders again starts a new point instead of recursing. A second such call aborts as for an ordered point.
+
+`RescalePointDone` (`LBManager::rescalePointDone`): carried out, the reply says so and the request is finished; postponed by the vote, the request becomes pending again and the postponement is counted, or, when a newer request arrived while the rescale point was ordered, the reply says superseded. PE 0 then broadcasts `CentralLB::ResumeAfterRescale(balancing, finished)`, which finishes the request on every PE (`rescaleFinished`) and calls `ResumeClients(balancing)`, as the sync-resume reduction would have. The clients are released by the step's own `ResumeClients`, so `ResumeFromSync` reaches every element that called `AtSync`, on the far side of a carried-out rescale point.
+
+### Postponements and their bound
+
+`rescalePostpone` counts a postponement of the pending request. Below the bound (`+rescale_max_postponements`, default 10, `CkLBArgs::rescaleMaxPostponements`) PE 0 prints `Charm++> Warning: rescale request S postponed at LB step T (k of K): <cause>` and the request stays pending for the next step. The K-th refuses it, with a reply that names the last step's cause and a remedy. The causes found by the pre-check are named in the line; for a postponement decided by the vote, the line refers to reconverse's `Reconverse> Warning: rescale N postponed: <entry>` line printed just before it, since reconverse returns only `CMI_RESCALE_POSTPONED`, and a refusal there gives a remedy for each entry (`kRemedyVote`) rather than one.
+
+Every reply site updates PE 0's state before it sends: `rescaleReply` takes the callback by value and is the last call at each site, so a reply callback that runs inline (`CkCallback(fn, param)` on PE 0, `isendChare`) can request again.
+
+### The rule for programs
+
+A step that carries a request holds only the elements that call `AtSync`, and only those that wait for the step (`AtSync()`, `AtSync(1)`). A program whose elements always have a reduction round open at the step, or that never pauses the other elements, cannot be rescaled: its request is postponed at every step and refused after K. This covers:
+
+- an element with `usesAtSync` false (SpECTRE's pattern: one element calls AtSync, and the balancer moves the others; M56): it keeps running until the rescale point, and pauses only inside the rescale point, where handlers do not run;
+- elements that join with `AtSync(0)` or `AtSyncStart(0)` (M57): their moves are not awaited by the step, and while one is in flight the request is postponed with that cause;
+- manual load balancing (`TurnManualLBOn` and `CkStartLB`): `StartLB` broadcasts `ProcessAtSync`, and elements that did not call AtSync are not held;
+- a scheduler run inside an entry method (`CsdScheduler`, `CsdSchedulePoll`) that is not held by the step: the rescale point's handler aborts there (above), at a time the program did not choose.
+
+A program becomes rescalable by pausing: from the callback registered with `CkRescaleOnRequest`, or when `CkRescaleArmed()` is nonzero at an iteration boundary, it starts no new reduction and enters the AtSync step with none open. The manual states the rule.
+
 ## Exit against the rescale point
 
 Reconverse requires one PE to order both exit and rescale (its chapter, "Exit against the rescale point"). In Charm++ that PE is PE 0, where every `CkExit` arrives as a `StartExitMsg`:
@@ -86,7 +159,9 @@ Which message PE 0 handles first decides whether the hold is used. `CkRescaleOrd
 ## What this version does not do
 
 - No check of user-level threads waiting, Ccd timers, quiescence detection in progress, or messages in a PE's own queues that are not reduction messages: in a no-op rescale they all survive unchanged.
-- No request API, no CCS, and no link to load balancing: a program orders the rescale point itself.
+- No CCS handlers for a request (C2a-4), and no deferral of `migrateMe` from the step to the rescale point (C2a-5).
+- No wait, in a step that carries a request, for the arrivals of elements that joined with `AtSync(0)`: such a step is postponed instead.
+- No rescale at a step of TreeLB, DistributedLB or the hybrid balancers, under `+MetaLB`, `+LBAsync` or timer load balancing: the request refuses them.
 - No membership change: nothing is renumbered, and nothing in Charm++ is rebuilt.
 
 ## Tests
@@ -101,10 +176,11 @@ Which message PE 0 handles first decides whether the hold is used. `CkRescaleOrd
 - `-delaymsg` (2 and 3 processes, with the test hook below): entry 1, `reduction messages`, postpones rescale 1 with no round open on any PE, then the rescale is carried out;
 - `-withholdgroup`, `-withholdnode`, `-withholdbarrier` (2 and 3 processes): entry 0 for a group reduction, a nodegroup reduction and a `Group::barrier` that the branch on the last PE (node) leaves open, each `reduction rounds: 1 open`;
 - `-holddestroy` (1, 2 and 3 processes): two holds of one kind on one record give `migration holds: 1 open` (records, not holds); the element is then destroyed with its holds open, and the next rescale is carried out;
+- `-region` (1 and 2 processes): entry 5, a counter of the persistent family owned by the group branch on the last PE, `regions and channels: 1 open`; the counter is then destroyed and the next rescale is carried out;
 - `-destroyarray` (2 and 3 processes): an element and then its array destroyed in one entry method; the element's `AddToInactiveList` is dropped at its parent PE, and no rescale may be postponed;
 - `-holdwarn` (2 processes, `+migration_hold_warn_seconds 1`): at least two warning lines about the Holder's held migration (after 1 s and after 11 s), naming `Holder::recv`, the release ordered by the PEs' warning counts, not by a delay;
 - `-postpone` and `-postponeexit` (2 and 3 processes): a Converse reduction open at the rescale point postpones it on pass 0; then carried out, or the held exit released and run on pass 0. `-postponeexit` requires reconverse's postponement warning before the exit function's line, which fails if PE 0 does not hold the exit request;
-- `-raw -ckpt DIR` then `+restart DIR` (1 and 2 processes): a disk checkpoint after rescale 1, and a restart with `+rescalable` that carries out the remaining rescales;
+- `-raw -ckpt DIR` then `+restart DIR` (1 and 2 processes, `+balancer GreedyRefineCentralLB`): a disk checkpoint after rescale 1, and a restart with `+rescalable` that carries out the remaining rescales and then makes a rescale request, which every Tally branch must report through the `CkRescaleOnRequest` callback it registers again in its `pup`, in exactly one reduction round counted at quiescence (fails if the registration is lost at the restart, or if a branch registers twice);
 - expected aborts, message checked: `-orderinmain` (1 and 2 processes), `-pollnested` (1 and 2 processes; if the rescale point were carried out in the nested scheduler, `done` aborts with a FAIL text instead of the run waiting forever), more than one PE per process, ordering without `+rescalable`, and the startup refusal of `+randomized_msgq`.
 
 ### Test hook: a reduction message kept back
@@ -118,11 +194,14 @@ Entry 1's state is a manager message that has been sent and not handled while no
 
 Not tested: the handler's `_initdone` abort on a PE other than 0 (the order must overtake the readonly message between two processes, which no test arranges deterministically), and `CkRescaleOrderPoint`'s silent return after PE 0 has held an exit request (it needs a `done` that runs inline and orders again).
 
-Without the option the test checks the two refusals of such a build. The `reconverse-linux-x86_64-shrinkexpand` CI job builds with the option and runs this test on every pull request, with `SHORT_DIRS`, and the whole `TEST_DIRS` list in the full tier (`ci-tiers.md`).
+`lbrescale` (same directory) tests the request at load balancing steps under `+balancer GreedyRefineCentralLB`, on an uneven array with no element on the last PE, in 1, 2 and 3 processes. Every reply is checked for its step (the steps resumed so far), and after each final reply every PE checks that the `CkRescaleOnRequest` callback ran for the newest request and, with more than one PE, that it took part in every step that carried a request (`syncResumeSteps()`); a step that does not resume within 120 s aborts with its iteration. Modes: the default (three requests, each carried out with no postponement, Cells migrated); `-gap 2` (two steps without a request after each final reply); `-withhold` (Cell 0 contributes only in `ResumeFromSync`, so each request is postponed by the pre-check, `reduction rounds: 1 open`, then carried out), with `-holdsteps 2`, and with `-holdsteps 3 +rescale_max_postponements 3 -expectrefused` (refused after the third); `-sameentry`; `-supersede`; `-supersedestep` (a second request made from a function registered with `AddMigrationDoneFn` on PE 0, before PE 0's share of the step is done: superseded during the step); `-supersederefused` (a refused request does not supersede); `-inlineretry` (the reply is a C function on PE 0 that requests again inside the refusal's reply); `-orderretry` (a `CcdSCHEDLOOP` callback armed from `AddMigrationDoneFn` on PE 0 calls `CkRescaleOrderPoint` after the request's point is ordered and before PE 0 handles it; its `done`, a C function, orders again on `CK_RESCALE_POSTPONED`; the first outcome must be postponed, after the request's point, and the retry carried out, with no `done` inside another); `-oneatsync` (only Cell 0 uses AtSync; the test requires that the balancer moved one of the others); `-asyncjoin` (`ReadyMigrate(false)` and `AtSync(0)`: the first step is postponed with the cause named; with `+rescale_max_postponements 4`, so that a request can be refused before the test's limit of 8 steps); `+LBPeerDecision` with `+LBScatterThreshold 1` and 2 (both copies of the scatter), batches and `+LBCentPE 1`. Its refusal lines check each refusal's message and id; `-refuseregion` and `-refusepersistent` are refused at the step. `-requestinmain` and `-requestoffpe0` abort. Not tested on this platform: the device channel refusal (GPU builds) and the in-memory checkpoint refusal (a `--enable-syncft` build).
+
+Without the option the test checks the two refusals of such a build, and `lbrescale`'s refusal of a request. The `reconverse-linux-x86_64-shrinkexpand` CI job builds with the option and runs this test on every pull request, with `SHORT_DIRS`, and the whole `TEST_DIRS` list in the full tier (`ci-tiers.md`).
 
 ## Where in the source
 
-- `src/ck-core/ckrescale.h`, `ckrescale.C`: `CkRescaleOrderPoint`, `_ckRescalePointHandler` and its two checks, `CkRescaleResume`, the vote entries and `pointCheck`.
+- `src/ck-core/ckrescale.h`, `ckrescale.C`: `CkRescaleOrderPoint`, `_ckRescaleOrderRequestPoint`, `_ckRescalePointHandler` and its two checks, `CkRescaleResume`, the vote entries, `pointCheck` and `_ckRescaleRefusedState`.
+- `src/ck-ldb/LBManager.C`, `.h`, `.ci`: `CkRescaleRequest`, `CkRescaleArmed`, `CkRescaleOnRequest`, `RescaleAnnounced`, the refusals, the step's values, `rescaleAtStep`, `rescalePointDone`, `rescalePostpone`; `CentralLB.C`: the fields in the three messages, `MigrationDoneImpl`'s branch, `RescaleStepDone`, `RescalePointDone`, `ResumeAfterRescale`.
 - `src/ck-core/ckreduction.C`, `.h`: `CkReductionCounts`, `CkReductionOpenRounds`, `roundOpen`; `ckmulticast.C`: the section counts; `ckcheckpoint.C`: `CkMigrationCounts`; `cklocation.C`, `cklocrec.h`: the held-record count, `CkMigrationHoldKind` and the warning.
 - `src/ck-core/init.C`: `charm_main` (`+rescalable`), `_initCharm` and `_initCharmSurvivor`, the exit hold in `_exitHandler` and `_ckReleaseHeldExit`, `CkExit` (`_inCkExit`, the suspended thread).
 - `CMakeLists.txt`, `buildcmake`: the build option.
