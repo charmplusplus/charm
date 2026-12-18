@@ -38,7 +38,9 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # the kill runs destroy elements with a move ordered for them still to be made,
 # or (kill < 0) move them elsewhere first; the DistributedLB kill runs do so
 # after the source PE has resumed, so the destination stops waiting only
-# through DistBaseLB::MoveDropped.
+# through DistBaseLB::MoveDropped. The GreedyLB and RotateLB kill runs do so
+# under TreeLB, whose destination counts the dropped move through
+# TreeLB::MoveDropped.
 # The +LBForceBatches runs make each decision in three batches, decided on PE 1
 # (+LBCentPE), which holds the batches: held arrivals spread over the batches,
 # and asynchronous ones made in the last; with wait = 2 one step has both, and
@@ -105,6 +107,10 @@ test: async_arrival
 	$(call batched_mixed, ./async_arrival 4 1 2 +p4 +LBAsync +LBCentPE 1 +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB +randomized_msgq)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +LBAsync +balancer GreedyRefineCentralGPULB +randomized_msgq)
+	$(call run, ./async_arrival 4 1 1 0 0 0 2 +p4 +balancer GreedyLB)
+	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +balancer GreedyLB)
+	$(call run, ./async_arrival 4 1 1 0 0 0 2 +p4 +LBAsync +balancer RotateLB)
+	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +balancer RotateLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBSyncResume +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBAsync +balancer DistributedLB)

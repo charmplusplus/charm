@@ -3825,7 +3825,11 @@ The detailed APIs of these two methods are described as follows:
 	     Under *+LBAsync* elements keep running through a step, so one
 	     may be deleted during it. A balancer derived from CentralLB or
 	     DistBaseLB then drops the move ordered for it, and its destination
-	     stops waiting for it; the other balancers stop with an error.
+	     stops waiting for it. TreeLB, which runs GreedyLB, GreedyRefineLB,
+	     RefineLB, RotateLB, DummyLB and RandCentLB, does the same for an
+	     element deleted after the step's decision has reached its PE, and
+	     stops with an error for one deleted while its PE waits for that
+	     decision; the other balancers stop with an error.
 	     Inserting elements during a step is still not supported, under
 	     *+LBAsync* or not.
 

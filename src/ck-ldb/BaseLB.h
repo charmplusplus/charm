@@ -194,14 +194,16 @@ public:
   // A move this balancer ordered will not be made: the element was destroyed
   // first, moved elsewhere (migrateMe) before it, or, under +gpupool, found no
   // device memory for its staging copy at its safe point. A balancer that
-  // tolerates that (CentralLB, DistBaseLB) tells the destination; the others
-  // stop here rather than leave the destination waiting forever.
+  // tolerates that (CentralLB, DistBaseLB, TreeLB) tells the destination; the
+  // others (HybridBaseLB, one derived from BaseLB directly) stop here rather
+  // than leave the destination waiting forever.
   virtual void MoveDropped(int toPe, int waitBarrier)
   {
     CkAbort("[%d] %s: a move this balancer ordered (to PE %d) will not be made: "
             "the element was destroyed, moved elsewhere with migrateMe, or (under "
             "+gpupool) had no device memory to move, before it. This balancer does "
-            "not support that during a load balancing step\n",
+            "not support that during a load balancing step [combo M63]; use one derived "
+            "from CentralLB, DistBaseLB or TreeLB, as every balancer +balancer names is\n",
             CkMyPe(), lbname, toPe);
   }
 
