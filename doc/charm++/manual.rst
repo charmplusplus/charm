@@ -10774,6 +10774,16 @@ options change the detection:
    * - ``+gpucompletionstats``
      - Print, per PE at exit, how many completions were detected each way.
 
+A flag is used for a callback on a stream of the PE's device: the device
+``+gpumap block`` or ``roundrobin`` assigned to the PE, or, under ``+gpumap
+none``, the device current on the PE's thread when ``hapiAddCallback`` is
+called (the one the program selected with ``hapiSetDevice`` or
+``cudaSetDevice``; the program may select another one later).
+``hapiMyDevice`` reports the same device. A callback on a stream of any other
+device is detected by an event query, and the runtime says so once per
+process. In every case the stream's device must be the thread's current
+device when ``hapiAddCallback`` is called; otherwise the run aborts.
+
 When the callback runs, another process or the network may read what the
 stream's work wrote. With an event query the callback runs once CUDA reports
 the work complete. For a CUDA flag written by a memset, CUDA documents only

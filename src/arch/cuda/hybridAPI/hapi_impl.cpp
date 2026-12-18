@@ -318,6 +318,19 @@ CpvDeclare(int, my_device); // GPU device that this thread is mapped to
 CpvDeclare(int, my_device_id); // index to the deviceManager that stores info about the device
 CpvDeclare(bool, device_rep); // Is this PE a device representative thread? (1 per device)
 
+// +gpumap none: the program selects each PE's device (hapiSetDevice). Written
+// by rank 0 during startup.
+static bool hapi_map_none = false;
+
+// This PE's device: the one the mapping assigned or, under +gpumap none, the
+// thread's current device at this call.
+static int hapiPeDevice() {
+  if (!hapi_map_none) return CpvAccess(my_device);
+  int dev = 0;
+  hapiCheck(hapiGetDevice(&dev));
+  return dev;
+}
+
 // See gpumanager.h for what this indexes and why it is cached.
 CpvDeclare(int, my_node_rank_local);
 
@@ -1424,6 +1437,7 @@ static void hapiMapping(char** argv) {
 
   // No mapping specified, user assumes responsibility
   if (map_type == Mapping::None) {
+    if (CmiMyRank() == 0) hapi_map_none = true;
     if (CmiMyPe() == 0) {
       CmiPrintf("HAPI> User should explicitly select devices for PEs/chares\n");
     }
@@ -1722,8 +1736,10 @@ void recordEvent(hapiStream_t stream, const CkCallback& cb, void* cb_msg, hapiWo
   // A new busy period: the handle may name another stream than in the last one.
   if (sq.q.empty()) sq.device = HAPI_DEVICE_UNKNOWN;
   // Pinned flag: chosen (see hapi_flag_max_polls), a stream of this PE's
-  // device (the ring's device alias belongs to it) and a free slot. Sequence
-  // number 0 is a slot never written.
+  // device (hapiPeDevice: the flag write is a driver call in the thread's
+  // current context) and a free slot. The ring is portable pinned memory:
+  // its device alias is valid on every device. Sequence number 0 is a slot
+  // never written.
   unsigned char* busy = CpvAccess(hapi_flag_busy);
   const int pending_streams = cq.busy_streams + (sq.q.empty() ? 1 : 0);
   cq.at_busy += pending_streams;
@@ -1733,13 +1749,14 @@ void recordEvent(hapiStream_t stream, const CkCallback& cb, void* cb_msg, hapiWo
   if (busy != NULL && want_flag) {
     if (sq.device == HAPI_DEVICE_UNKNOWN) sq.device = hapiStreamDevice(stream);
     const int dev = sq.device;
+    const int pe_dev = hapiPeDevice();
     // The next sequence number whose slot is free. A slot still held by an
     // entry behind a blocked stream head is skipped, so that one such entry
     // does not turn flags off for the PE. The sequence advances past the slots
     // tried even when none is free, so the next completion tries the next ones.
     uint32_t seq = CpvAccess(hapi_flag_seq);
     bool free_slot = false;
-    if (dev == CpvAccess(my_device)) {
+    if (dev == pe_dev) {
       for (int k = 0; k < HAPI_FLAG_PROBE && !free_slot; k++) {
         if (++seq == 0) seq = 1;   // 0 is a slot never written
         free_slot = !busy[seq & (HAPI_FLAG_SLOTS - 1)];
@@ -1766,15 +1783,17 @@ void recordEvent(hapiStream_t stream, const CkCallback& cb, void* cb_msg, hapiWo
       hapiQueuePush(sq, hev);
       return;
     }
-    // Said once per PE: such a completion costs an event record and a driver
-    // query on every scheduler loop until it completes.
-    static thread_local bool warned_ring = false, warned_dev = false;
-    if (dev != CpvAccess(my_device)) {
-      if (!warned_dev) {
-        warned_dev = true;
-        CmiPrintf("HAPI[pe=%d]: a callback on a stream of device %d, not this PE's %d: completion by event "
-                  "(reported once)\n", CmiMyPe(), dev, CpvAccess(my_device));
-      }
+    // Such a completion costs an event record and a driver query on every
+    // scheduler loop until it completes. The device note is said once per
+    // process, the ring notes once per PE.
+    static std::atomic<bool> warned_dev{false};
+    static thread_local bool warned_ring = false;
+    if (dev != pe_dev) {
+      if (!warned_dev.exchange(true))
+        CmiPrintf("HAPI[pe=%d]: a callback on a stream of device %d, while this PE's device is %d (%s): "
+                  "completion by event query, not by pinned flag (reported once per process)\n",
+                  CmiMyPe(), dev, pe_dev,
+                  hapi_map_none ? "+gpumap none: the thread's current device" : "assigned by the PE-to-device mapping");
     } else if (!warned_ring) {
       warned_ring = true;
       const int inflight = CpvAccess(hapi_flag_inflight);
@@ -1796,7 +1815,13 @@ void recordEvent(hapiStream_t stream, const CkCallback& cb, void* cb_msg, hapiWo
     ev = hapi_event_pool_local.front();
     hapi_event_pool_local.pop();
   }
-  hapiEventRecord(ev, stream);
+  // An event belongs to the thread's current device. Recorded on a stream of
+  // another device it fails, and its query would report completion at once.
+  const hapiError_t rec = hapiEventRecord(ev, stream);
+  if (rec != hapiSuccess)
+    CmiAbort("HAPI> hapiAddCallback: the event record on the stream failed (%s). The stream's device must be "
+             "the calling thread's current device (hapiSetDevice) when the callback is added\n",
+             hapiGetErrorString(rec));
 
   hapiEvent hev(ev, cb, cb_msg, wr);
 
@@ -3182,7 +3207,7 @@ void hapiErrorDie(hapiError_t retCode, const char* code, const char* file, int l
 
 uint64_t hapiMyDevice() {
   int physical_node_id = CmiPhysicalNodeID(CmiMyPe());
-  int my_device = CpvAccess(my_device);
+  int my_device = hapiPeDevice();
   return (static_cast<uint64_t>(physical_node_id) << 32) | my_device;
 }
 

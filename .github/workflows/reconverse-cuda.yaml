@@ -371,3 +371,8 @@ jobs:
         run: |
           make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/migmanifest \
             OPTS="-g"
+      - name: gpumapnone compiles
+        # +gpumap none with devices selected by the program.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/gpumapnone \
+            OPTS="-g"
