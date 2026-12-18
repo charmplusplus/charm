@@ -41,6 +41,8 @@ mainmodule zc_post_rules
     entry void elemDone();
     entry [reductiontarget] void done();
     entry [reductiontarget] void lbChecked(int stayers);
+    entry [reductiontarget] void lbBuffered(int left);
+    entry [reductiontarget] void lbSecondDone();
     entry void waiting(int idx);
     entry void received(int idx);
     entry void quiet();
@@ -89,7 +91,7 @@ mainmodule zc_post_rules
     entry void count();
     entry void postFor(int idx, int tag);
     entry void removeAll();
-    entry void lbSteps();
+    entry void lbSteps(int steps);
   };
 
   // larger_*, smaller_*: a posted buffer whose size differs from the source; huge_*: a 2 GiB source
@@ -152,5 +154,8 @@ mainmodule zc_post_rules
     entry void lbStay();
     entry void lbRelease();
     entry void lbCheck();
+    // stale_resume -lb_buffered_here
+    entry void lbStayBuffered();
+    entry void lbStep2();
   };
 }

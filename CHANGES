@@ -583,6 +583,20 @@ Arrays, reductions, multicast and load balancing:
   share; the new test load_balancing/lbsweep runs every usable
   balancer on a modelled imbalanced load (#4250).
 
+- Migration requests (#4512, fixes #4463): a later migrateMe or
+  ckMigrate replaces a request that is still pending -- one that waits
+  for migration holds (zero-copy post transfers into the element), one
+  whose resume is queued, or one left for the element's next safe
+  point -- so the element moves once, to the later request's PE; it
+  could arrive on the earlier one. migrateMe(CkMyPe()) is no longer
+  always a no-op: it cancels a pending migration request, including a
+  move a load balancer left for the element's next safe point (an
+  element that called ReadyMigrate(false)); a balancer derived from
+  CentralLB or DistBaseLB drops that move, and its destination stops
+  waiting for it. ckMigrate(CkMyPe()) does the same. Manual:
+  "Migrating objects"; internals in doc/internals/ckchannel.md; test:
+  tests/charm++/zerocopy/zc_post_rules (stale_resume).
+
 - Load balancing under TurnManualLBOn: AtSync no longer starts a step
   of its own, so a CkStartLB step runs once. +LBSim reads the files
   +LBDump writes (the unsigned 64-bit size was missing from

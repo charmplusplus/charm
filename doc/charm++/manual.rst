@@ -3869,7 +3869,12 @@ may choose to pack only a part of the data and may skip temporary data.
 
 An array element can migrate by calling the migrateMe(destination
 processor) member function- this call must be the last action in an
-element entry method. The system can also migrate array elements for
+element entry method. A later ``migrateMe()`` or ``ckMigrate()``
+replaces a migration request that is still pending (one that waits for
+zero-copy post transfers into the element, for example), and one to the
+element's own PE cancels it, including a move the load balancer left
+for the element's next safe point (an element that called
+``ReadyMigrate(false)``). The system can also migrate array elements for
 load balancing (see the section :numref:`lbarray`).
 
 To migrate your array element to another processor, the Charm++ runtime

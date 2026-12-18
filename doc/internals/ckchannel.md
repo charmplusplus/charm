@@ -418,7 +418,9 @@ replaces it in each, and a request to stay is a request:
   post messages kept back. A balancer's move still to be made is dropped
   (`dropOrderedMove`) when a stay replaces a request, whether the request is
   that move or a later one that replaced it, as a move dropped at a safe
-  point for lack of device memory. A balancer that does not support a dropped
+  point for lack of device memory. That includes a move left in `nextPe`
+  with no hold (a step joined with `AtSync(0)` under `ReadyMigrate(false)`),
+  so `migrateMe(CkMyPe())` cancels it. A balancer that does not support a dropped
   move (TreeLB, through `BaseLB::MoveDropped`) aborts then.
 
 A message that finds `resumePosted` cleared still counts its deferral as
