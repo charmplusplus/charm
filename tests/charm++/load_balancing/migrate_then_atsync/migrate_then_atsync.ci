@@ -6,6 +6,11 @@ mainmodule migrate_then_atsync {
     entry [reductiontarget] void syncDone();
     entry void movesBuffered();
     entry [reductiontarget] void reported(int len, int r[len]);
+    entry void statsHeld();
+    entry [reductiontarget] void heldReported(int len, int r[len]);
+    entry void dropped();
+    entry void othersMoved();
+    entry [reductiontarget] void waiting(int len, int r[len]);
     entry void stepOver();
     entry [reductiontarget] void checked(int len, int r[len]);
   };
@@ -16,6 +21,7 @@ mainmodule migrate_then_atsync {
     entry void report(const CkCallback& cb);
     entry void release();
     entry void moveElsewhere(int to);
+    entry void joinLate();
     entry void check(const CkCallback& cb);
   };
 };

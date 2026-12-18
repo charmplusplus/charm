@@ -1165,11 +1165,10 @@ class PELevel : public LevelLogic
           CkPrintf("[%d] (processDecision) My obj %d (abs=%d) moving to %d\n", CkMyPe(),
                    j, i, dest);
 #endif
+          // The element left this PE after its statistics: dest counts the move
+          // as arrived (TreeLB::MoveDropped).
           if (lbmgr->Migrate(myObjs[j].handle, dest) == 0)
-          {
-            CkAbort("PELevel: Migrate call returned 0\n");
-            // missed.push_back(dest);
-          }
+            lbmgr->OrderedMoveDropped(dest, !myObjs[j].asyncArrival, lbmgr->currentLB());
         }
         else
         {
@@ -1198,10 +1197,10 @@ class PELevel : public LevelLogic
       // import random
       // toPe = random.randint(0, charm.numPes() - 1)  # this is to verify that
       // verification framework works :)
+      // As in processDecision; the move stays counted as sent.
       if (lbmgr->Migrate(myObjs[obj_local_id].handle, toPe) == 0)
-      {
-        CkAbort("PELevel: Migrate call returned 0\n");
-      }
+        lbmgr->OrderedMoveDropped(toPe, !myObjs[obj_local_id].asyncArrival,
+                                  lbmgr->currentLB());
     }
     return mig_order.size();
   }

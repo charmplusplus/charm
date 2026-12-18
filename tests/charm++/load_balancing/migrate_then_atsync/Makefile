@@ -36,10 +36,16 @@ endif
 # Elements migrateMe() to the next PE, then run three AtSync steps (#4195).
 # which = 3, 4: a move the balancer ordered is dropped, the element destroyed
 # (3) or moved elsewhere with migrateMe (4), under the TreeLB strategies
-# GreedyLB and RotateLB, a 3-level tree, +LBAsync, and across two processes a
-# 4-level tree whose moves between processes go through load tokens ("cross":
-# the dropped move must be one of those). which = 5: a dropped move of an
-# element that joined with AtSync(0) aborts as an asynchronous arrival does.
+# GreedyLB and RotateLB (with "late", the drop is the destination's last event
+# of the step), a 3-level tree (the decision forwarded through the process
+# level), +LBAsync, and across two processes a 4-level tree whose moves between
+# processes go through load tokens ("cross": the dropped move must be one of
+# those). which = 5: a dropped move of an element that joined with AtSync(0)
+# aborts as an asynchronous arrival does. which = 6, 7: the element is
+# destroyed (6) or moved elsewhere (7) after its PE sent the step's statistics
+# and before the decision, under RotateLB, +LBAsync, and with 4level.json for an
+# element whose move goes through load tokens (element 2; +LBNoBackground keeps
+# the decision a function of the elements' fixed loads).
 test: migrate_then_atsync
 	$(call run, ./migrate_then_atsync 0 +p2 +balancer RotateLB)
 	$(call run, ./migrate_then_atsync 1 +p2 +balancer RotateLB)
@@ -49,14 +55,18 @@ test: migrate_then_atsync
 	$(call run, ./migrate_then_atsync 2 +p4 +balancer RotateLB)
 	$(call run, ./migrate_then_atsync 3 +p4 +balancer GreedyLB)
 	$(call run, ./migrate_then_atsync 4 +p4 +balancer GreedyLB)
-	$(call run, ./migrate_then_atsync 3 +p4 +balancer RotateLB)
-	$(call run, ./migrate_then_atsync 4 +p4 +balancer RotateLB)
+	$(call run, ./migrate_then_atsync 3 late +p4 +balancer RotateLB)
+	$(call run, ./migrate_then_atsync 4 late +p4 +balancer RotateLB)
 	$(call run, ./migrate_then_atsync 3 +p4 +balancer TreeLB +TreeLBFile 3level.json)
 	$(call run, ./migrate_then_atsync 3 +p4 +LBAsync +balancer GreedyLB)
+	$(call run, ./migrate_then_atsync 6 +p4 +balancer RotateLB)
+	$(call run, ./migrate_then_atsync 7 +p4 +balancer RotateLB)
+	$(call run, ./migrate_then_atsync 6 +p4 +LBAsync +balancer RotateLB)
 	$(call aborts,5 +p4 +balancer GreedyLB,TreeLB does not support asynchronous arrivals)
 ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./migrate_then_atsync 3 cross +p4 +balancer TreeLB +TreeLBFile 4level.json)
 	$(RUN_PROCS) $(call run, ./migrate_then_atsync 4 cross +p4 +balancer TreeLB +TreeLBFile 4level.json)
+	$(RUN_PROCS) $(call run, ./migrate_then_atsync 6 victim=2 +p4 +LBNoBackground +balancer TreeLB +TreeLBFile 4level.json)
 endif
 
 smptest: test
