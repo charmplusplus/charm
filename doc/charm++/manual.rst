@@ -15379,14 +15379,8 @@ through the ``efa`` provider, without TCP. To use it:
    program then stops at start with an "Invalid argument" error from
    ``fi_cq_open``.
 
-In a first measurement on a pair of c5n.9xlarge instances, small
-messages between two processes on different instances took about a
-quarter less time over ``efa`` than over ``tcp``. The zero-copy
-operations (:numref:`zerocopy api`) have not been tuned for EFA: in the
-same measurement the zero-copy entry method send was slower over
-``efa`` than over ``tcp``. Older EFA devices, c5n among them, have no
-remote read operation in hardware, and libfabric carries it out with
-messages.
+Older EFA devices, c5n among them, have no remote read operation in
+hardware, and libfabric carries it out with messages.
 
 **Instances with GPUs.** A CUDA build of Charm++ needs the NVIDIA
 driver and the CUDA toolkit on the instance (Amazon Linux 2023 provides
