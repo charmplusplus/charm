@@ -40,6 +40,7 @@ check: lbsim
 	  --strategy sfc:curve=morton,relabel=1 --strategy sfcinc:start=sfc --check-final-below 1.06 > $(CHECKDIR)/sfc3d.log
 	./lbsim --grid3 16 16 16 --nodes 64 --pattern move:0.25,0.5,0.5:0.25:3:0.05,0,0 --steps 3 --no-compare-remap \
 	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=8 \
+	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=8,keep=top,top=6,lapw=1 \
 	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=1,refine=2,adj=6,keep=top,top=8,homes=uniform \
 	  --strategy plan:passes=20,scale=uniform,graph=true,solve=jacobi,iters=30 --check-final-below 1.12 > $(CHECKDIR)/hash3d.log
 	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d3.dat --load disc --factor 3 --version 3 > /dev/null

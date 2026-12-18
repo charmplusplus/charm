@@ -128,6 +128,7 @@ struct SimOptions
   int jacobiIters = 30;
   double jacobiOmega = 0.8;
   bool diag = true;             // compare the node graph with true adjacency every pass (time not in decide_cpu_s)
+  bool lapWeights = false;      // Laplacian edge weights: shared boundary (hash: estimate; true: face edges); knn: unit
   HashOptions hash;
   // sfc, sfcinc (lbsim_sfc.C)
   bool sfcHilbert = true;       // Hilbert order; false: Morton

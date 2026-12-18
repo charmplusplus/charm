@@ -82,7 +82,7 @@ from dump file".
     by centroid distance or by bytes, no ring backbone unless `ring=1`;
   - `plan` (keys `passes`, `target` 1.01, `cap` 0.5, `scale` node, `k` 6,
     `progress` 0.001, `graph` knn, `solve` cg, `tol` 1e-10, `iters` 30,
-    `omega` 0.8, `diag` 1, the hash keys below, `label`): the multi-pass
+    `omega` 0.8, `diag` 1, `lapw` 0, the hash keys below, `label`): the multi-pass
     planner of `lbsim_plan.C`. Each pass builds the node graph (`graph=knn`:
     the k nearest node centroids, symmetrised, from an all-gather of the
     centroids; `graph=hash`: spatial hashing, below; `graph=true`: nodes
@@ -90,7 +90,9 @@ from dump file".
     solves the diffusion fixed point (`solve=cg`: conjugate gradient to
     relative residual `tol`; `solve=jacobi`: `iters` damped Jacobi iterations
     x += `omega` D^-1 (b - L x), first-order diffusion of the excess with
-    neighbour exchanges only),
+    neighbour exchanges only; `lapw=1` weighs each Laplacian edge, and so
+    its flow, by the shared boundary: face edges for `true`, the hash
+    weight averaged over the two ends for `hash`, unit for `knn`),
     caps each node's outflow at `cap` of its load (`scale=node`: each node's
     flows scaled down together; `scale=uniform`: every flow scaled by the one
     factor that keeps all nodes within the cap), chooses boundary objects for

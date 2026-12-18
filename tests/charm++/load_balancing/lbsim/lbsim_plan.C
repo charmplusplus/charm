@@ -85,8 +85,9 @@ public:
     else
     {
       char buf[64];
-      snprintf(buf, sizeof(buf), "plan%s-p%d%s%s", opt.capUniform ? "-u" : "", opt.passes,
-               opt.graph == "knn" ? "" : ("-" + opt.graph).c_str(), opt.solve == "cg" ? "" : "-jacobi");
+      snprintf(buf, sizeof(buf), "plan%s-p%d%s%s%s", opt.capUniform ? "-u" : "", opt.passes,
+               opt.graph == "knn" ? "" : ("-" + opt.graph).c_str(), opt.solve == "cg" ? "" : "-jacobi",
+               opt.lapWeights ? "-w" : "");
       label = buf;
     }
   }
@@ -127,10 +128,28 @@ void trueNodeGraph(const SimModel& m, const std::vector<int>& vmap, const std::v
       }
 }
 
-// Damped Jacobi on L x = b for the unit-weight Laplacian of nb, from x = 0:
-// iters iterations of x += omega D^-1 (b - L x).
+typedef std::vector<std::vector<double>> EdgeW;  // per node, parallel to its neighbour list
+
+inline double ew(const EdgeW* w, int i, size_t k) { return w ? (*w)[i][k] : 1.0; }
+
+// (L x)_i for the Laplacian of nb with edge weights w (unit when null).
+inline double lapRow(const std::vector<std::vector<int>>& nb, const EdgeW* w, const std::vector<double>& x, int i)
+{
+  if (!w)
+  {
+    double s = nb[i].size() * x[i];
+    for (int j : nb[i]) s -= x[j];
+    return s;
+  }
+  double s = 0.0;
+  for (size_t k = 0; k < nb[i].size(); k++) s += (*w)[i][k] * (x[i] - x[nb[i][k]]);
+  return s;
+}
+
+// Damped Jacobi on L x = b, from x = 0: iters iterations of
+// x += omega D^-1 (b - L x), D the weighted degrees.
 int jacobiLaplacian(const std::vector<std::vector<int>>& nb, const std::vector<double>& b, std::vector<double>& x,
-                    int iters, double omega)
+                    int iters, double omega, const EdgeW* w)
 {
   const int n = (int)nb.size();
   x.assign(n, 0.0);
@@ -139,21 +158,20 @@ int jacobiLaplacian(const std::vector<std::vector<int>>& nb, const std::vector<d
   {
     for (int i = 0; i < n; i++)
     {
-      const double deg = (double)nb[i].size();
+      double deg = 0.0;
+      for (size_t k = 0; k < nb[i].size(); k++) deg += ew(w, i, k);
       if (deg == 0) { xn[i] = x[i]; continue; }
-      double lx = deg * x[i];
-      for (int j : nb[i]) lx -= x[j];
-      xn[i] = x[i] + omega * (b[i] - lx) / deg;
+      xn[i] = x[i] + omega * (b[i] - lapRow(nb, w, x, i)) / deg;
     }
     x.swap(xn);
   }
   return iters;
 }
 
-// Conjugate gradient on L x = b for the unit-weight Laplacian of `nb`. The
-// caller makes b sum to zero on every connected component.
+// Conjugate gradient on L x = b for the Laplacian of `nb` with edge weights w
+// (unit when null). The caller makes b sum to zero on every connected component.
 int cgLaplacian(const std::vector<std::vector<int>>& nb, const std::vector<double>& b, std::vector<double>& x,
-                double tol, int maxIt)
+                double tol, int maxIt, const EdgeW* w)
 {
   const int n = (int)nb.size();
   x.assign(n, 0.0);
@@ -168,8 +186,7 @@ int cgLaplacian(const std::vector<std::vector<int>>& nb, const std::vector<doubl
     double pAp = 0.0;
     for (int i = 0; i < n; i++)
     {
-      double s = nb[i].size() * p[i];
-      for (int j : nb[i]) s -= p[j];
+      const double s = lapRow(nb, w, p, i);
       Ap[i] = s;
       pAp += p[i] * s;
     }
@@ -412,8 +429,32 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
     for (int q = 0; q < P; q++)
       if (comp[q] < 0) b[q] = 0.0;
     componentsMax = std::max(componentsMax, ncomp);
-    const int cgIt = jacobi ? jacobiLaplacian(nb, b, x, opt.jacobiIters, opt.jacobiOmega)
-                            : cgLaplacian(nb, b, x, opt.cgTol, 10 * P + 100);
+    // Edge weights: shared boundary (true: face edges; hash: the estimate,
+    // averaged over the two ends, which exchange it in the keep messages).
+    EdgeW nbw;
+    if (opt.lapWeights && !graphKnn)
+    {
+      nbw.assign(P, std::vector<double>());
+      std::vector<std::vector<int>> tgw;
+      std::vector<std::vector<double>> tww;
+      if (graphTrue) trueNodeGraph(m, vmap, objsOf, P, tgw, &tww);
+      auto wOf = [&](int i, int j) {
+        if (graphTrue)
+        {
+          for (size_t k = 0; k < tgw[i].size(); k++)
+            if (tgw[i][k] == j) return tww[i][k];
+          return 0.0;
+        }
+        const auto& v = hash->weights(i);
+        auto it = std::lower_bound(v.begin(), v.end(), std::make_pair(j, -1.0));
+        return (it != v.end() && it->first == j) ? it->second : 0.0;
+      };
+      for (int i = 0; i < P; i++)
+        for (int j : nb[i]) nbw[i].push_back(graphTrue ? wOf(i, j) : 0.5 * (wOf(i, j) + wOf(j, i)));
+    }
+    const EdgeW* wp = nbw.empty() ? nullptr : &nbw;
+    const int cgIt = jacobi ? jacobiLaplacian(nb, b, x, opt.jacobiIters, opt.jacobiOmega, wp)
+                            : cgLaplacian(nb, b, x, opt.cgTol, 10 * P + 100, wp);
     // This pass: an all-gather of the node centroids (and loads) for the
     // k-nearest graph; for CG, the component means by one allreduce (the
     // labelling is a search over the node graph, done here centrally), the
@@ -437,9 +478,10 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
     double alpha = 1.0;
     for (int i : live)
     {
-      for (int j : nb[i])
+      for (size_t k = 0; k < nb[i].size(); k++)
       {
-        const double f = x[i] - x[j];
+        const int j = nb[i][k];
+        const double f = ew(wp, i, k) * (x[i] - x[j]);
         if (f > 0) { out[i].push_back({f, j}); outSum[i] += f; }
       }
       const double cap = opt.capFrac * nodeLoad[i];
@@ -647,10 +689,10 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
     };
     char eb[1600];
     int n = snprintf(eb, sizeof(eb),
-                     "graph=%s;solve=%s;solve_it=%ld;solve_it_max=%d;attempts=%d;deg=%.3f;comps=%d;prec1=%.4f;"
+                     "graph=%s;lapw=%d;solve=%s;solve_it=%ld;solve_it_max=%d;attempts=%d;deg=%.3f;comps=%d;prec1=%.4f;"
                      "rec1=%.4f;cov1=%.4f;prec=%.4f;rec=%.4f;cov=%.4f;true_deg1=%.3f;cen_msgs=%.0f;cen_bytes=%.0f;"
                      "solve_msgs=%.0f;solve_bytes=%.0f;move_msgs=%.0f;move_bytes=%.0f;diag_cpu=%.4f",
-                     opt.graph.c_str(), jacobi ? "jacobi" : "cg", solveItSum, cgItMax, attempt,
+                     opt.graph.c_str(), opt.lapWeights ? 1 : 0, jacobi ? "jacobi" : "cg", solveItSum, cgItMax, attempt,
                      degSum / std::max(1, graphs), componentsMax, prec1, rec1, cov1,
                      diagPasses ? precSum / diagPasses : -1.0, diagPasses ? recSum / diagPasses : -1.0,
                      diagPasses ? covSum / diagPasses : -1.0, trueDeg1, cenT.msgs, cenT.bytes, solveT.msgs,
