@@ -26,9 +26,12 @@
 //   4. The chosen objects move in the virtual assignment and the node loads
 //      are updated.
 //
-// Passes repeat until max/avg is at or below the target, a pass lowers it by
-// less than the progress fraction (a pass that raises it is undone), or the
-// pass limit is reached.
+// Passes repeat until max/avg is at or below the target, a pass lowers the
+// sum of squared node excess over the mean by less than the progress fraction
+// (that pass is undone), or the pass limit is reached. A relay node can end a
+// pass above its start load, since its inflow is not capped, so max/avg may
+// rise for a pass and fall in the next; the step returns the pass with the
+// lowest max/avg, the start counting as pass 0.
 #include "lbsim_model.h"
 
 #include <algorithm>
@@ -130,11 +133,19 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
     for (double x : nl) mx = std::max(mx, x);
     return avg > 0 ? mx / avg : 0.0;
   };
+  auto sqExcess = [&](const std::vector<double>& nl) {
+    double s = 0.0;
+    for (double x : nl) s += (x - avg) * (x - avg);
+    return s;
+  };
   for (int i = 0; i < N; i++) nodeLoad[vmap[i]] += in.load[i];
-  double cur = maxAvgOf(nodeLoad);
+  double cur = maxAvgOf(nodeLoad), curSq = sqExcess(nodeLoad);
   const double startMaxAvg = cur;
+  std::vector<int> bestMap(vmap), bestHops(hops);
+  double bestMaxAvg = cur;
+  int bestPass = 0;
 
-  int pass = 0, edgeId = 0, cgItMax = 0, componentsMax = 0;
+  int pass = 0, graphs = 0, edgeId = 0, cgItMax = 0, componentsMax = 0;
   double granAbs = 0.0, edgeAbs = 0.0, flowSum = 0.0, degSum = 0.0;
   std::string stop = "pass limit";
   std::vector<std::vector<int>> objsOf(P);
@@ -189,6 +200,7 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
         nb[live[e.second]].push_back(live[e.first]);
       }
       degSum += live.empty() ? 0.0 : 2.0 * edges.size() / live.size();
+      graphs++;
     }
 
     // 2. Flows. Balance each connected component to its own mean.
@@ -318,20 +330,18 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
         nl[dest[o]] += in.load[o];
         movedThisPass++;
       }
-    const double next = maxAvgOf(nl);
-    pass++;
+    const double next = maxAvgOf(nl), nextSq = sqExcess(nl);
     if (movedThisPass == 0)
     {
       stop = "no object fits the flows";
-      pass--;
       break;
     }
-    if (next > cur)
+    if (curSq - nextSq < opt.progress * curSq)
     {
-      stop = "pass raised max/avg (undone)";
-      pass--;
+      stop = "no progress (pass undone)";
       break;
     }
+    pass++;
     for (int o = 0; o < N; o++)
       if (dest[o] >= 0)
       {
@@ -342,18 +352,21 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
     granAbs += passGranAbs;
     edgeAbs += passEdgeAbs;
     flowSum += passFlow;
-    const double prev = cur;
     cur = next;
-    if (prev - cur < opt.progress * prev && cur > opt.target)
+    curSq = nextSq;
+    if (cur < bestMaxAvg)
     {
-      stop = "no progress";
-      break;
+      bestMaxAvg = cur;
+      bestMap = vmap;
+      bestHops = hops;
+      bestPass = pass;
     }
   }
   if (pass >= opt.passes && cur > opt.target) stop = "pass limit";
   if (cur <= opt.target) stop = "target reached";
 
-  newMap = vmap;
+  newMap.swap(bestMap);
+  hops.swap(bestHops);
   long hopSum = 0;
   int moved = 0, hopMax = 0, returned = 0;
   for (int o = 0; o < N; o++)
@@ -372,13 +385,14 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
   info.planHopsMean = moved ? (double)hopSum / moved : 0.0;
   info.planHopsMax = hopMax;
   info.granErr = flowSum > 0 ? granAbs / flowSum : 0.0;
-  char buf[320];
+  char buf[384];
   snprintf(buf, sizeof(buf),
-           "%d pass(es), stop: %s; max/avg %.3f -> %.3f; node graph %.1f neighbours per node, %d component(s),"
-           " CG <= %d iterations; plan hops mean %.2f max %d; %d objects moved and came back; granularity"
-           " error %.3f of the flow per node, %.3f per edge",
-           pass, stop.c_str(), startMaxAvg, cur, pass ? degSum / std::max(1, pass) : 0.0, componentsMax, cgItMax,
-           info.planHopsMean, hopMax, returned, info.granErr, flowSum > 0 ? edgeAbs / flowSum : 0.0);
+           "%d pass(es), stop: %s; using pass %d: max/avg %.3f -> %.3f (last pass %.3f); node graph %.1f"
+           " neighbours per node, %d component(s), CG <= %d iterations; plan hops mean %.2f max %d; %d objects"
+           " moved and came back; granularity error %.3f of the flow per node, %.3f per edge",
+           pass, stop.c_str(), bestPass, startMaxAvg, bestMaxAvg, cur, degSum / std::max(1, graphs),
+           componentsMax, cgItMax, info.planHopsMean, hopMax, returned, info.granErr,
+           flowSum > 0 ? edgeAbs / flowSum : 0.0);
   note = buf;
 }
 

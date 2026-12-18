@@ -29,11 +29,11 @@ check: lbsim
 	  --metric centroid --k 6 --min-imbalance 0.01 --steps 12 --check-final-below 1.15 > $(CHECKDIR)/chain64.log
 	./lbsim --grid3 16 16 16 --nodes 64 --pattern sphere:0.3,0.3,0.3:0.25:3 --start metis --steps 3 \
 	  --strategy diffusion:metric=comm,floor=0.01 --strategy plan:passes=20 --strategy remap \
-	  --check-final-below 1.25 > $(CHECKDIR)/sphere3d.log
+	  --check-final-below 1.15 > $(CHECKDIR)/sphere3d.log
 	./lbsim --grid3 16 16 16 --nodes 64 --map block --start input --pattern half:x:2 --steps 3 \
-	  --strategy plan:passes=20 --check-final-below 1.10 > $(CHECKDIR)/half3d.log
+	  --strategy plan:passes=20 --check-final-below 1.05 > $(CHECKDIR)/half3d.log
 	./lbsim --grid3 16 16 16 --nodes 64 --pattern move:0.25,0.5,0.5:0.25:3:0.05,0,0 \
-	  --pattern noisestep:0.1:3 --steps 4 --strategy plan:passes=20 --check-final-below 1.25 > $(CHECKDIR)/move3d.log
+	  --pattern noisestep:0.1:3 --steps 4 --strategy plan:passes=20 --check-final-below 1.10 > $(CHECKDIR)/move3d.log
 	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d3.dat --load disc --factor 3 --version 3 > /dev/null
 	./lbsim --dump $(CHECKDIR)/d3.dat --expect-objects 4096 --metric comm --steps 2 > $(CHECKDIR)/d3.log
 	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d4.dat --load disc --factor 3 --version 4 \
