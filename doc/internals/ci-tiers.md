@@ -24,6 +24,12 @@ minute may run a subset of its lines when `TEST_TIER` is `pr`; with the
 variable unset (a developer's own run, the coverage run, a site run) it runs
 all of them, as for `full`.
 
+The `ampi-linux-x86_64` job is the only one that builds the `LIBS` target, so it
+is the only one that compiles `src/libs/conv-libs` and `src/libs/ck-libs`. A test
+or example that needs one of their modules (`tests/charm++/collide`,
+`examples/charm++/wave2d`) runs in that job, and its directory is in the job's
+list in `.github/ci/plan.py`.
+
 ## What a pull request's changed files leave out
 
 The `plan` job (`.github/ci/plan.py`) lists the files a pull request changes
