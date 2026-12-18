@@ -12,7 +12,8 @@
 //           sorts them locally; s samples per node, weighted by load, are
 //           gathered to one process, which broadcasts N-1 splitters; an
 //           all-to-all sends (key, id, load) of each object to the node of
-//           its bucket, which sorts them; an exclusive scan over the bucket
+//           its bucket (the node that held chunk b after the previous step,
+//           or node b), which sorts them; an exclusive scan over the bucket
 //           loads gives every object its prefix; the chunk of each object
 //           goes back to its owner in a second all-to-all. Chunk i goes to
 //           node i (the curve's own numbering), or, with relabel, to the
@@ -149,8 +150,10 @@ void addOp(GlobalOps& g, const char* w)
 
 // The from-scratch split by load-weighted sample sort. Returns each object's
 // chunk; counts the exchanges in g.
+// bucketNode[b]: the node that sorts bucket b (empty: node b).
 std::vector<int> sampleSortSplit(const SimModel& m, const std::vector<double>& load, const std::vector<int>& map,
-                                 int N, const std::vector<uint64_t>& key, int s, GlobalOps& g)
+                                 int N, const std::vector<uint64_t>& key, int s, GlobalOps& g,
+                                 const std::vector<int>& bucketNode = std::vector<int>())
 {
   const int n = m.n;
   const ByKey less{key};
@@ -209,9 +212,9 @@ std::vector<int> sampleSortSplit(const SimModel& m, const std::vector<double>& l
     for (int o : local[q])
     {
       const int b = (int)(std::lower_bound(split.begin(), split.end(), o, less) - split.begin());
-      bucketOf[o] = b;
+      bucketOf[o] = bucketNode.empty() ? b : bucketNode[b];
       bucket[b].push_back(o);
-      if (b != q) g.alltoallBytes += kKeyIdLoad;
+      if (bucketOf[o] != q) g.alltoallBytes += kKeyIdLoad;
     }
   g.alltoalls++;
   addOp(g, "all-to-all: (key, id, load) to the bucket's node");
@@ -276,8 +279,16 @@ public:
   {
     info.g = GlobalOps();
     const std::vector<uint64_t> key = curveKeys(in.model, opt.sfcHilbert);
-    const std::vector<int> chunk = sampleSortSplit(in.model, in.load, map, in.nodes, key, opt.sfcSamples, info.g);
+    const std::vector<int> chunk =
+        sampleSortSplit(in.model, in.load, map, in.nodes, key, opt.sfcSamples, info.g, nodeOfChunk);
     newMap = opt.sfcRelabel ? relabelFromSummary(in.model, map, chunk, in.nodes, info.g) : chunk;
+    if (opt.sfcRelabel)
+    {
+      // Every node knows the broadcast labels: bucket b goes to chunk b's node next step.
+      nodeOfChunk.assign(in.nodes, -1);
+      for (int o = 0; o < in.model.n; o++) nodeOfChunk[chunk[o]] = newMap[o];
+      if (std::find(nodeOfChunk.begin(), nodeOfChunk.end(), -1) != nodeOfChunk.end()) nodeOfChunk.clear();
+    }
     char buf[256];
     snprintf(buf, sizeof(buf), "%s order, sample sort (%d samples per node), equal-load chunks%s; all-to-all %.3g B,"
              " gathered %.3g B", curveName(opt.sfcHilbert).c_str(), opt.sfcSamples,
@@ -289,6 +300,7 @@ public:
 private:
   SimOptions opt;
   std::string label;
+  std::vector<int> nodeOfChunk;  // relabel: the node of each chunk after the previous step
 };
 
 class SfcIncStrategy : public SimStrategy
