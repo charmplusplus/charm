@@ -91,7 +91,7 @@ void usage()
       "  --steps S               LB steps (default: series length, or 4)\n"
       "  --strategy SPEC         repeatable; each strategy runs from the same start:\n"
       "        diffusion[:metric=comm|centroid,floor=X,k=K,ring=1,rebuild=1,beta=B,label=L]\n"
-      "        plan[:passes=N,target=X,cap=F,k=K,progress=X,label=L] | remap | none\n"
+      "        plan[:passes=N,target=X,cap=F,scale=node|uniform,k=K,progress=X,label=L] | remap | none\n"
       "  --no-compare-remap      skip the scratch-remap comparison\n"
       " diffusion (lb-strategies decision code):\n"
       "  --k K (6) --ring --metric comm|centroid|auto --min-imbalance X (0.10) --beta B (1.0)\n"
@@ -677,6 +677,15 @@ std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOpti
       else if (k == "passes") o.passes = atoi(v.c_str());
       else if (k == "target") o.target = atof(v.c_str());
       else if (k == "cap") o.capFrac = atof(v.c_str());
+      else if (k == "scale")
+      {
+        if (v != "node" && v != "uniform")
+        {
+          fprintf(stderr, "lbsim: strategy %s: scale must be node or uniform\n", spec.c_str());
+          exit(1);
+        }
+        o.capUniform = v == "uniform";
+      }
       else if (k == "progress") o.progress = atof(v.c_str());
       else if (k == "label") o.label = v;
       else

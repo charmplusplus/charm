@@ -78,14 +78,18 @@ from dump file".
     `label`): the decision code above: the neighbour handshake, the pseudo
     rounds, `MetricComm` or `MetricCentroid` selection; `k` neighbours chosen
     by centroid distance or by bytes, no ring backbone unless `ring=1`;
-  - `plan` (keys `passes`, `target` 1.01, `cap` 0.5, `k` 6, `progress` 0.001,
-    `label`): the multi-pass planner of `lbsim_plan.C`. Each pass builds the
-    node graph from the k nearest node centroids (symmetrised), solves the
-    diffusion fixed point with conjugate gradient, caps each node's outflow
-    at `cap` of its load, chooses boundary objects for each edge and moves
-    them in a virtual assignment. Passes repeat until max/avg is at most
-    `target`, a pass gains less than `progress`, or `passes` is reached;
-    then each object migrates once, from its start node to its final node;
+  - `plan` (keys `passes`, `target` 1.01, `cap` 0.5, `scale` node, `k` 6,
+    `progress` 0.001, `label`): the multi-pass planner of `lbsim_plan.C`.
+    Each pass builds the node graph from the k nearest node centroids
+    (symmetrised), solves the diffusion fixed point with conjugate gradient,
+    caps each node's outflow at `cap` of its load (`scale=node`: each node's
+    flows scaled down together; `scale=uniform`: every flow scaled by the one
+    factor that keeps all nodes within the cap), chooses boundary objects for
+    each edge and moves them in a virtual assignment. Passes repeat until
+    max/avg is at most `target`, a pass lowers the sum of squared node excess
+    by less than `progress`, or `passes` is reached; the step takes the pass
+    with the lowest max/avg, and each object migrates once, from its start
+    node to its node after that pass;
   - `remap`: METIS on the current loads, parts relabelled to the current
     owners they overlap most, in migration bytes. METIS partitions are
     cached per load vector, so the remap strategy and every same-state

@@ -13,7 +13,10 @@
 //      edge weights) and send x_i - x_j from i to j where that is positive. A
 //      node's outflow may exceed its own excess (it passes on what it receives
 //      upstream), but one pass's outflow from a node is capped at capFrac of
-//      its load; the node's outgoing flows are scaled down together.
+//      its load: either the node's outgoing flows are scaled down together
+//      (capUniform false), or every flow in the graph is scaled by the one
+//      factor that keeps all nodes within the cap (capUniform true, which
+//      keeps each node's net flow proportional to its excess).
 //   3. Selection: for each edge i -> j, largest flow first, i's objects in
 //      order of most comm bytes to objects already on j (or chosen for j in
 //      this pass), then nearest to j's centroid, until the flow is met. An
@@ -52,7 +55,7 @@ public:
     else
     {
       char buf[64];
-      snprintf(buf, sizeof(buf), "plan-p%d", opt.passes);
+      snprintf(buf, sizeof(buf), "plan%s-p%d", opt.capUniform ? "-u" : "", opt.passes);
       label = buf;
     }
   }
@@ -146,7 +149,7 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
   int bestPass = 0;
 
   int pass = 0, graphs = 0, edgeId = 0, cgItMax = 0, componentsMax = 0;
-  double granAbs = 0.0, edgeAbs = 0.0, flowSum = 0.0, degSum = 0.0;
+  double granAbs = 0.0, edgeAbs = 0.0, flowSum = 0.0, degSum = 0.0, alphaMin = 1.0;
   std::string stop = "pass limit";
   std::vector<std::vector<int>> objsOf(P);
   std::vector<std::vector<int>> nb(P);
@@ -228,19 +231,28 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
     componentsMax = std::max(componentsMax, ncomp);
     const int cgIt = cgLaplacian(nb, b, x, 1e-10, 10 * P + 100);
     cgItMax = std::max(cgItMax, cgIt);
-    // Outgoing flows per node, capped together at capFrac of the node's load.
+    // Outgoing flows per node, capped at capFrac of the node's load: each
+    // node's flows scaled together (node), or every flow by the one factor
+    // that keeps all nodes within the cap (uniform).
     std::vector<std::vector<std::pair<double, int>>> out(P);
+    std::vector<double> outSum(P, 0.0);
+    double alpha = 1.0;
     for (int i : live)
     {
-      double outSum = 0.0;
       for (int j : nb[i])
       {
         const double f = x[i] - x[j];
-        if (f > 0) { out[i].push_back({f, j}); outSum += f; }
+        if (f > 0) { out[i].push_back({f, j}); outSum[i] += f; }
       }
       const double cap = opt.capFrac * nodeLoad[i];
-      if (outSum > cap && outSum > 0)
-        for (auto& fj : out[i]) fj.first *= cap / outSum;
+      if (outSum[i] > cap && outSum[i] > 0) alpha = std::min(alpha, cap / outSum[i]);
+    }
+    alphaMin = std::min(alphaMin, alpha);
+    for (int i : live)
+    {
+      const double cap = opt.capFrac * nodeLoad[i];
+      const double scale = opt.capUniform ? alpha : (outSum[i] > cap && outSum[i] > 0 ? cap / outSum[i] : 1.0);
+      for (auto& fj : out[i]) fj.first *= scale;
       std::sort(out[i].begin(), out[i].end(), [](const std::pair<double, int>& a, const std::pair<double, int>& c) {
         return a.first != c.first ? a.first > c.first : a.second < c.second;
       });
@@ -385,14 +397,15 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
   info.planHopsMean = moved ? (double)hopSum / moved : 0.0;
   info.planHopsMax = hopMax;
   info.granErr = flowSum > 0 ? granAbs / flowSum : 0.0;
-  char buf[384];
+  char buf[448];
   snprintf(buf, sizeof(buf),
            "%d pass(es), stop: %s; using pass %d: max/avg %.3f -> %.3f (last pass %.3f); node graph %.1f"
            " neighbours per node, %d component(s), CG <= %d iterations; plan hops mean %.2f max %d; %d objects"
-           " moved and came back; granularity error %.3f of the flow per node, %.3f per edge",
+           " moved and came back; granularity error %.3f of the flow per node, %.3f per edge; smallest flow"
+           " scale %.3f",
            pass, stop.c_str(), bestPass, startMaxAvg, bestMaxAvg, cur, degSum / std::max(1, graphs),
            componentsMax, cgItMax, info.planHopsMean, hopMax, returned, info.granErr,
-           flowSum > 0 ? edgeAbs / flowSum : 0.0);
+           flowSum > 0 ? edgeAbs / flowSum : 0.0, alphaMin);
   note = buf;
 }
 

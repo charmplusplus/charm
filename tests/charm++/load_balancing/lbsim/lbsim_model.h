@@ -104,6 +104,7 @@ struct SimOptions
   int passes = 1;               // pass limit
   double target = 1.01;         // stop once max/avg is at or below this
   double capFrac = 0.5;         // one pass's outflow from a node, at most this fraction of its load
+  bool capUniform = false;      // enforce the cap by scaling every flow by one factor
   double progress = 1e-3;       // stop when a pass lowers max/avg by less than this fraction
   std::string label;            // name in reports; empty: derived from the options
 };
