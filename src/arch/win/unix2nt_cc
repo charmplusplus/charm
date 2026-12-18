@@ -333,6 +333,30 @@ do
 			ARMASM_OPTS+=(-i "$path")
 		fi
 		;;
+#System include directories. CMake passes the include directories of
+#imported targets as -external:I<dir> (with -external:W0) for MSVC, and as
+#-isystem <dir> for GCC-like compilers. Treat them as ordinary -I.
+	-external:I|-isystem)
+		if path="$(cygpath -w "$1" 2>/dev/null)"
+		then
+			CL+=("-I$path")
+			ML+=("-I$path")
+			ARMASM_OPTS+=(-i "$path")
+		fi
+		shift
+		;;
+	-external:I*|-isystem*)
+		dir="${arg#-external:I}"
+		dir="${dir#-isystem}"
+		if path="$(cygpath -w "$dir" 2>/dev/null)"
+		then
+			CL+=("-I$path")
+			ML+=("-I$path")
+			ARMASM_OPTS+=(-i "$path")
+		fi
+		;;
+	-external:W*|-external:anglebrackets|-external:templates-)
+		;;
 	-MM|-M)
 		DODEPS='1'
 		;;
