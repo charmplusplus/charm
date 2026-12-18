@@ -279,7 +279,9 @@ __attribute__((weak)) void CmiMemoryInit(char ** argv) {}
 #else
 void CmiMemoryInit(char ** argv);
 void CmiMemoryInit_default(char ** argv) {}
-/* The C++ names, as MSVC decorates them for x64. */
+/* The C++ names, as MSVC decorates them for x64 and ARM64 alike (64-bit
+   pointers, "E" in the decoration); ARM64EC, which decorates differently,
+   is not a Windows target. */
 #pragma comment(linker, "/alternatename:?CmiMemoryInit@@YAXPEAPEAD@Z=?CmiMemoryInit_default@@YAXPEAPEAD@Z")
 #endif
 
