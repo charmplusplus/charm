@@ -24,7 +24,8 @@ lbsim: $(SRC) $(HDR)
 CHECKDIR = check.out
 
 # The chain, 2-D block, 3-D stencil, SFC and hash node-graph cases (generated in the program; a hash case
-# exits 2 when a truly adjacent node pair gets no weight), and the dump reader on
+# exits 2 when a truly adjacent node pair gets no weight; the plancut case exits 2 when the planner's tracked
+# cut differs from a recount), and the dump reader on
 # dumps gen_dump.py writes (formats 3 and 4, a user-data centroid, a series).
 check: lbsim
 	@mkdir -p $(CHECKDIR)
@@ -53,6 +54,12 @@ check: lbsim
 	  --overlap-caps 0.9,0.5 --strategy hybrid:every=3,passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi \
 	  --strategy hybrid:rule=cut,ratio=0.5,passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi \
 	  --check-final-below 1.12 > $(CHECKDIR)/hybrid3d.log
+	./lbsim --grid3 16 16 16 --nodes 64 --pattern blobs:3:2:0.15:0.01:5 --pattern walk:0.03:9 \
+	  --pattern amr:3:2:2:4:8:1:13 --steps 8 --start-loads first --no-compare-remap \
+	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi,cutcheck=1,cutstop=1 \
+	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi,cutcheck=1,select=topo \
+	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi,cutcheck=1,select=topo,frontier=1,order=2,cutstop=1,cutpasses=2,alpha=0.5,target=1.01 \
+	  --check-final-below 1.12 > $(CHECKDIR)/plancut3d.log
 	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d3.dat --load disc --factor 3 --version 3 > /dev/null
 	./lbsim --dump $(CHECKDIR)/d3.dat --expect-objects 4096 --steps 2 > $(CHECKDIR)/d3.log
 	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d4.dat --load disc --factor 3 --version 4 \

@@ -129,7 +129,7 @@ struct SimOptions
   int debug = 0;
   // plan (the multi-pass planner, lbsim_plan.C)
   int passes = 1;               // pass limit
-  double target = 1.01;         // stop once max/avg is at or below this
+  double target = -1;           // stop once max/avg is at or below this; -1: 1.05 with cutStop, else 1.01
   double capFrac = 0.5;         // one pass's outflow from a node, at most this fraction of its load
   bool capUniform = false;      // enforce the cap by scaling every flow by one factor
   double progress = 1e-3;       // stop when a pass lowers max/avg by less than this fraction
@@ -140,6 +140,18 @@ struct SimOptions
   double jacobiOmega = 0.8;
   bool diag = true;             // compare the node graph with true adjacency every pass (time not in decide_cpu_s)
   bool lapWeights = false;      // Laplacian edge weights: shared boundary (hash: estimate; true: face edges); knn: unit
+  // plan: cut-aware stopping. The cut is the object graph's weight across nodes, tracked per move.
+  bool cutStop = false;         // stop when cutPasses consecutive passes raise the cut and gain less than cutEps
+  double cutEps = 0.005;        // a pass gains enough when it lowers max/avg by at least this fraction of it
+  int cutPasses = 1;            // consecutive low-gain passes that stop the step (they are undone)
+  double cutAlpha = 0;          // > 0: stop before the cut exceeds (1 + cutAlpha) x the cut at the step's start
+  bool cutCheck = false;        // recount the cut after every pass and exit 2 when the tracked value differs
+  // plan: object selection. bytes: per edge, most bytes toward the destination first; topo: one heap per
+  // node over all its destinations, by cut increase per unit load and regret (TopoLB, Agarwal et al. 2006)
+  std::string select = "bytes";
+  int selOrder = 1;             // topo: 1, partners at their current placement; 2, also expected moves
+  double regretW = 1.0;         // topo: score = best cost - regretW x (mean cost - best cost)
+  bool selFrontier = false;     // topo: candidates for j only among objects with a partner at j; re-seed when none
   HashOptions hash;
   // sfc, sfcinc (lbsim_sfc.C)
   bool sfcHilbert = true;       // Hilbert order; false: Morton

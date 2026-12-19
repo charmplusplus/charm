@@ -115,6 +115,8 @@ void usage()
       "        diffusion[:floor=X,k=K,rebuild=1,beta=B,label=L]\n"
       "        plan[:passes=N,target=X,cap=F,scale=node|uniform,k=K,progress=X,label=L,\n"
       "             graph=knn|hash|true,solve=cg|jacobi,tol=X,iters=T,omega=W,diag=0|1,lapw=0|1,\n"
+      "             cutstop=0|1,eps=X,cutpasses=N,alpha=X,cutcheck=0|1,select=bytes|topo,order=1|2,regret=X,\n"
+      "             frontier=0|1,\n"
       "             hash keys: cpn=X,level=L,refine=T,rlevels=R,homes=scan|uniform,adj=26|6,\n"
       "             keep=thresh|top,thresh=X,top=K,reg=adj|xchg] | remap | none\n"
       "        sfc[:curve=hilbert|morton,relabel=1,samples=S,label=L] | sfcinc[:curve=hilbert|morton,tol=X,label=L]\n"
@@ -955,6 +957,31 @@ std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOpti
       else if (k == "omega") o.jacobiOmega = atof(v.c_str());
       else if (k == "diag") o.diag = atoi(v.c_str()) != 0;
       else if (k == "lapw") o.lapWeights = atoi(v.c_str()) != 0;
+      else if (k == "cutstop") o.cutStop = atoi(v.c_str()) != 0;
+      else if (k == "eps") o.cutEps = atof(v.c_str());
+      else if (k == "cutpasses") o.cutPasses = std::max(1, atoi(v.c_str()));
+      else if (k == "alpha") o.cutAlpha = atof(v.c_str());
+      else if (k == "cutcheck") o.cutCheck = atoi(v.c_str()) != 0;
+      else if (k == "select")
+      {
+        if (v != "bytes" && v != "topo")
+        {
+          fprintf(stderr, "lbsim: strategy %s: select must be bytes or topo\n", spec.c_str());
+          exit(1);
+        }
+        o.select = v;
+      }
+      else if (k == "order")
+      {
+        o.selOrder = atoi(v.c_str());
+        if (o.selOrder != 1 && o.selOrder != 2)
+        {
+          fprintf(stderr, "lbsim: strategy %s: order must be 1 or 2\n", spec.c_str());
+          exit(1);
+        }
+      }
+      else if (k == "regret") o.regretW = atof(v.c_str());
+      else if (k == "frontier") o.selFrontier = atoi(v.c_str()) != 0;
       else if (k == "level") o.hash.level = atoi(v.c_str());
       else if (k == "cpn") o.hash.cellsPerNode = atof(v.c_str());
       else if (k == "refine") o.hash.refineAbove = atoi(v.c_str());

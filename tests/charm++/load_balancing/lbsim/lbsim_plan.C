@@ -33,15 +33,24 @@
 //      flow is smaller than one object. Only the objects i holds at the start
 //      of the pass are candidates, so what i receives in this pass can leave
 //      only in a later pass.
-//   4. The chosen objects move in the virtual assignment and the node loads
-//      are updated.
+//      select=topo replaces this order (selectTopo below): one heap per node
+//      over all its destinations, scored by cut increase per unit load and
+//      by regret, after TopoLB (Agarwal, Sharma and Kale, IPDPS 2006).
+//   4. The chosen objects move in the virtual assignment, the node loads are
+//      updated, and the cut (object-graph weight across nodes) is updated by
+//      each move's change: weight to partners on the old node minus weight to
+//      partners on the new one.
 //
 // Passes repeat until max/avg is at or below the target, a pass lowers the
 // sum of squared node excess over the mean by less than the progress fraction
-// (that pass is undone), or the pass limit is reached. A relay node can end a
-// pass above its start load, since its inflow is not capped, so max/avg may
-// rise for a pass and fall in the next; the step returns the pass with the
-// lowest max/avg, the start counting as pass 0.
+// (that pass is undone), or the pass limit is reached. With cutStop, also
+// when cutPasses consecutive passes raise the cut and lower max/avg by less
+// than cutEps of it (those passes are undone); with cutAlpha > 0, when a pass
+// would take the cut above (1 + cutAlpha) x its value at the step's start
+// (undone). A relay node can end a pass above its start load, since its
+// inflow is not capped, so max/avg may rise for a pass and fall in the next;
+// the step returns the pass with the lowest max/avg, the start counting as
+// pass 0.
 #include "lbsim_model.h"
 #include "lbsim_nbr.h"
 
@@ -76,18 +85,286 @@ const double kSolveVal = 8;    // one value per neighbour per solver iteration
 const double kObjRec = 64;     // a virtually moved object: id, load, position, its 6 partners' nodes
 const double kPartnerNote = 12;  // object id and its new node, to a node holding a face partner
 
+// Weight of the object-graph edges whose ends vmap places on different nodes.
+double graphCut(const SimModel& m, const std::vector<int>& vmap)
+{
+  double c = 0.0;
+  if (m.xadj.empty()) return 0.0;
+  for (int o = 0; o < m.n; o++)
+    for (int e = m.xadj[o]; e < m.xadj[o + 1]; e++)
+      if (m.adj[e] > o && vmap[m.adj[e]] != vmap[o]) c += m.adjw[e];
+  return c;
+}
+
+// Change of graphCut when o moves from vmap[o] to node b.
+double cutDelta(const SimModel& m, const std::vector<int>& vmap, int o, int b)
+{
+  if (m.xadj.empty()) return 0.0;
+  const int a = vmap[o];
+  double onA = 0.0, onB = 0.0;
+  for (int e = m.xadj[o]; e < m.xadj[o + 1]; e++)
+  {
+    const int n = vmap[m.adj[e]];
+    if (n == a) onA += m.adjw[e];
+    else if (n == b) onB += m.adjw[e];
+  }
+  return onA - onB;
+}
+
+// Selection with select=topo for node i: TopoLB's estimate and criticality
+// applied to the choice of which objects leave a node in a pass.
+//
+// For object o and destination j (an edge with outflow), the cost is the cut
+// change of moving o from i to j, per unit of o's load: (weight to partners
+// at i) - (weight to partners at j). With order 1 a partner is where it is
+// now: on i, its destination when i has chosen to move it in this pass; on
+// another node, that node (which chooses at the same time, unseen). With
+// order 2 a partner that may still move counts at its expected placement:
+// on node p with outflow F_pd to d and load L_p it is at d with probability
+// F_pd / L_p and stays with 1 - sum_d F_pd / L_p.
+//
+// Score: best cost - regretW x (mean cost - best cost), over the destinations
+// that still need load; the lowest score goes first, to the cheapest
+// destination whose remaining flow it brings closer to zero, or, when none
+// does, to the cheapest one if it brings the node's remaining outflow closer
+// to zero. Scores sit in a heap; a move updates only the partners of the
+// moved object on i, and an entry whose score has grown since it was pushed
+// (a destination closed) is pushed again with its current score when popped.
+// With frontier, an object is a candidate only for destinations that hold one
+// of its partners (or will, by a move chosen in this pass); when no candidate
+// is left and flow remains, the best-scoring object that fits goes anywhere
+// (a re-seed) and its partners become candidates.
+struct TopoScratch
+{
+  std::vector<int> slotOf;  // per node: index in the current node's destinations, or -1
+  std::vector<int> ver;     // per object: version of its heap entry
+  std::vector<char> rejected;
+  std::vector<double> phi;  // per node: outflow / load in this pass (order 2)
+  std::vector<double> bk, cost;
+};
+
+void selectTopo(const SimModel& m, const std::vector<double>& load, const std::vector<int>& vmap,
+                std::vector<int>& dest, const std::vector<std::vector<std::pair<double, int>>>& out,
+                const std::vector<double>& nodeLoad, const std::vector<double>& cen, int d, int i,
+                const std::vector<int>& objs, int order, double regretW, bool frontier, double loadFloor,
+                TopoScratch& t, double& nodeFlow, double& nodeSel, double& edgeAbs, long& reseeds)
+{
+  const auto& D = out[i];
+  const int nd = (int)D.size();
+  nodeFlow = nodeSel = 0.0;
+  if (nd == 0) return;
+  std::vector<double> need(nd), sel(nd, 0.0);
+  double U = 0.0;
+  for (int k = 0; k < nd; k++)
+  {
+    need[k] = D[k].first;
+    U += need[k];
+    t.slotOf[D[k].second] = k;
+  }
+  nodeFlow = U;
+  const double Li = nodeLoad[i];
+  t.bk.assign(nd, 0.0);
+  t.cost.assign(nd, 0.0);
+  std::vector<char> near(nd, 0);
+  const bool graph = !m.xadj.empty();
+  // Costs of o to every destination into t.cost; returns the score, best slot
+  // in kBest (-1: none open, or with restrict none that holds a partner).
+  auto score = [&](int o, int& kBest, bool restrict) {
+    double bi = 0.0, undecided = 0.0;
+    std::fill(t.bk.begin(), t.bk.end(), 0.0);
+    std::fill(near.begin(), near.end(), 0);
+    for (int e = graph ? m.xadj[o] : 0; graph && e < m.xadj[o + 1]; e++)
+    {
+      const int q = m.adj[e];
+      const double w = m.adjw[e];
+      const int p = vmap[q];
+      if (p == i)
+      {
+        if (dest[q] >= 0)
+        {
+          const int s = t.slotOf[dest[q]];
+          if (s >= 0) { t.bk[s] += w; near[s] = 1; }
+        }
+        else if (order == 1)
+          bi += w;
+        else
+          undecided += w;
+        continue;
+      }
+      if (t.slotOf[p] >= 0) near[t.slotOf[p]] = 1;
+      if (order == 1)
+      {
+        const int s = t.slotOf[p];
+        if (s >= 0) t.bk[s] += w;
+        continue;
+      }
+      const double Lp = nodeLoad[p];
+      const int sp = t.slotOf[p];
+      if (sp >= 0) t.bk[sp] += w * (1.0 - t.phi[p]);
+      if (Lp > 0)
+        for (const auto& fd : out[p])
+        {
+          if (fd.second == i) bi += w * fd.first / Lp;
+          else
+          {
+            const int s = t.slotOf[fd.second];
+            if (s >= 0) t.bk[s] += w * fd.first / Lp;
+          }
+        }
+    }
+    if (undecided > 0)
+    {
+      bi += undecided * (1.0 - t.phi[i]);
+      if (Li > 0)
+        for (int k = 0; k < nd; k++) t.bk[k] += undecided * need[k] / Li;
+    }
+    const double l = std::max(load[o], loadFloor);
+    double best = 0.0, sum = 0.0;
+    int open = 0;
+    kBest = -1;
+    for (int k = 0; k < nd; k++)
+    {
+      t.cost[k] = (bi - t.bk[k]) / l;
+      if (need[k] - sel[k] <= 0) continue;
+      open++;
+      sum += t.cost[k];
+      if (restrict && !near[k]) continue;
+      if (kBest < 0 || t.cost[k] < best) { best = t.cost[k]; kBest = k; }
+    }
+    if (kBest < 0) return 0.0;
+    return best - regretW * (sum / open - best);
+  };
+  auto distTo = [&](int o, int j) {
+    double s = 0.0;
+    for (int a = 0; a < d; a++)
+    {
+      const double q = m.pos[(size_t)o * d + a] - cen[(size_t)j * d + a];
+      s += q * q;
+    }
+    return std::sqrt(s);
+  };
+  struct Entry
+  {
+    double s, dist;
+    int o, ver;
+    bool operator<(const Entry& b) const  // priority_queue top: lowest score, then nearest, then lowest id
+    {
+      if (s != b.s) return s > b.s;
+      if (dist != b.dist) return dist > b.dist;
+      return o > b.o;
+    }
+  };
+  std::priority_queue<Entry> pq;
+  auto push = [&](int o) {
+    int kb;
+    const double s = score(o, kb, frontier);
+    if (kb < 0) return;
+    pq.push(Entry{s, distTo(o, D[kb].second), o, ++t.ver[o]});
+  };
+  for (int o : objs)
+  {
+    t.rejected[o] = 0;
+    if (dest[o] >= 0 || !m.migratable[o]) continue;
+    push(o);
+  }
+  std::vector<int> order_;
+  // The destination for o (its costs in t.cost, best open slot kb), or -1 when it fits none.
+  auto fit = [&](int o, int kb, bool restrict) {
+    const double l = load[o];
+    if (l <= 0) return t.cost[kb] < 0 ? kb : -1;
+    order_.clear();
+    for (int k = 0; k < nd; k++)
+      if (need[k] - sel[k] > 0 && (!restrict || near[k])) order_.push_back(k);
+    std::sort(order_.begin(), order_.end(), [&](int a, int b) {
+      return t.cost[a] != t.cost[b] ? t.cost[a] < t.cost[b] : a < b;
+    });
+    for (int k : order_)
+      if (l < 2.0 * (need[k] - sel[k])) return k;
+    return l < 2.0 * U ? kb : -1;
+  };
+  auto place = [&](int o, int k) {
+    dest[o] = D[k].second;
+    sel[k] += load[o];
+    U -= load[o];
+    if (graph)
+      for (int e = m.xadj[o]; e < m.xadj[o + 1]; e++)
+      {
+        const int q = m.adj[e];
+        if (vmap[q] == i && dest[q] < 0 && !t.rejected[q] && m.migratable[q]) push(q);
+      }
+  };
+  while (U > 0)
+  {
+    if (pq.empty())
+    {
+      if (!frontier) break;
+      // Re-seed: the best-scoring object that fits, wherever it is.
+      std::vector<std::pair<double, int>> all;
+      for (int o : objs)
+      {
+        if (dest[o] >= 0 || t.rejected[o] || !m.migratable[o]) continue;
+        int kb;
+        const double s = score(o, kb, false);
+        if (kb >= 0) all.push_back({s, o});
+      }
+      std::sort(all.begin(), all.end());
+      bool seeded = false;
+      for (const auto& so : all)
+      {
+        int kb;
+        score(so.second, kb, false);
+        const int k = kb >= 0 ? fit(so.second, kb, false) : -1;
+        if (k < 0) { t.rejected[so.second] = 1; continue; }
+        place(so.second, k);
+        reseeds++;
+        seeded = true;
+        break;
+      }
+      if (!seeded) break;
+      continue;
+    }
+    const Entry c = pq.top();
+    pq.pop();
+    const int o = c.o;
+    if (dest[o] >= 0 || t.rejected[o] || c.ver != t.ver[o]) continue;
+    int kb;
+    const double s = score(o, kb, frontier);
+    if (kb < 0) continue;  // no open destination holds a partner
+    if (s > c.s + 1e-9 * (1.0 + std::fabs(c.s)))
+    {
+      pq.push(Entry{s, distTo(o, D[kb].second), o, ++t.ver[o]});
+      continue;
+    }
+    const int take = fit(o, kb, frontier);
+    if (take < 0)
+    {
+      t.rejected[o] = 1;  // remaining flows only shrink, so o never fits later in this pass
+      continue;
+    }
+    place(o, take);
+  }
+  for (int k = 0; k < nd; k++)
+  {
+    nodeSel += sel[k];
+    edgeAbs += std::fabs(need[k] - sel[k]);
+    t.slotOf[D[k].second] = -1;
+  }
+}
+
 class PlanStrategy : public SimStrategy
 {
 public:
   explicit PlanStrategy(const SimOptions& o) : opt(o)
   {
+    if (opt.target < 0) opt.target = opt.cutStop ? 1.05 : 1.01;
     if (!opt.label.empty()) label = opt.label;
     else
     {
       char buf[64];
-      snprintf(buf, sizeof(buf), "plan%s-p%d%s%s%s", opt.capUniform ? "-u" : "", opt.passes,
+      snprintf(buf, sizeof(buf), "plan%s-p%d%s%s%s%s%s", opt.capUniform ? "-u" : "", opt.passes,
                opt.graph == "knn" ? "" : ("-" + opt.graph).c_str(), opt.solve == "cg" ? "" : "-jacobi",
-               opt.lapWeights ? "-w" : "");
+               opt.lapWeights ? "-w" : "", opt.cutStop ? "-cut" : "",
+               opt.select == "topo" ? (opt.selFrontier ? "-topoF" : "-topo") : "");
       label = buf;
     }
   }
@@ -256,6 +533,35 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
   std::vector<int> bestMap(vmap), bestHops(hops);
   double bestMaxAvg = cur;
   int bestPass = 0;
+  // The cut, kept up to date by each move's change. Distributed: each node
+  // sums the changes of its moved objects once the partner notes have
+  // arrived, and an allreduce adds them up (counted when a stop rule uses it).
+  const bool cutRules = opt.cutStop || opt.cutAlpha > 0;
+  const double cut0 = graphCut(m, vmap);
+  double cut = cut0, bestCut = cut0;
+  if (cutRules) g.allreduces++;
+  int lowRun = 0, lowUndone = 0;
+  std::string stopCode = "limit";
+  // State before the first pass of a run of low-gain passes (cutPasses > 1).
+  struct Snapshot
+  {
+    std::vector<int> vmap, hops, bestMap, bestHops;
+    std::vector<double> nodeLoad;
+    double cur, curSq, cut, bestMaxAvg, bestCut, granAbs, edgeAbs, flowSum;
+    int pass, bestPass;
+  } snap;
+  const bool topo = opt.select == "topo";
+  TopoScratch ts;
+  if (topo)
+  {
+    ts.slotOf.assign(P, -1);
+    ts.ver.assign(N, 0);
+    ts.rejected.assign(N, 0);
+    ts.phi.assign(P, 0.0);
+  }
+  double meanObjLoad = N > 0 ? total / N : 0.0;
+  long reseeds = 0;
+  Traffic flowT;  // order 2: each node's outflows to its neighbours
 
   int pass = 0, graphs = 0, edgeId = 0, cgItMax = 0, componentsMax = 0, attempt = 0;
   long solveItSum = 0;
@@ -284,8 +590,12 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
     if (cur <= opt.target)
     {
       stop = "target reached";
+      stopCode = "target";
       break;
     }
+    if (opt.cutStop && opt.cutPasses > 1 && lowRun == 0)
+      snap = Snapshot{vmap,   hops,    bestMap, bestHops, nodeLoad, cur,      curSq, cut, bestMaxAvg,
+                      bestCut, granAbs, edgeAbs, flowSum,  pass,     bestPass};
     // Objects and centroids of the virtual assignment.
     for (auto& v : objsOf) v.clear();
     std::fill(cen.begin(), cen.end(), 0.0);
@@ -501,8 +811,30 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
     // 3. Selection.
     std::fill(dest.begin(), dest.end(), -1);
     double passGranAbs = 0.0, passEdgeAbs = 0.0, passFlow = 0.0;
+    if (topo)
+    {
+      if (opt.selOrder == 2)
+      {
+        // Each node's outflows to its neighbours: one neighbour exchange.
+        for (int i : live)
+        {
+          double s = 0.0;
+          for (const auto& fj : out[i]) s += fj.first;
+          ts.phi[i] = nodeLoad[i] > 0 ? std::min(1.0, s / nodeLoad[i]) : 0.0;
+          flowT.add(nb[i].size(), nb[i].size() * (8.0 + 12.0 * out[i].size()));
+        }
+      }
+      for (int i : live)
+      {
+        double nodeFlow = 0.0, nodeSel = 0.0;
+        selectTopo(m, in.load, vmap, dest, out, nodeLoad, cen, d, i, objsOf[i], opt.selOrder, opt.regretW,
+                   opt.selFrontier, 1e-6 * meanObjLoad, ts, nodeFlow, nodeSel, passEdgeAbs, reseeds);
+        passGranAbs += std::fabs(nodeFlow - nodeSel);
+        passFlow += nodeFlow;
+      }
+    }
     typedef std::tuple<double, double, int> Cand;  // (bytes toward j, -distance to j, -object)
-    for (int i : live)
+    for (int i : topo ? std::vector<int>() : live)
     {
       double carry = 0.0, nodeFlow = 0.0, nodeSel = 0.0;
       for (const auto& fj : out[i])
@@ -601,51 +933,118 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
       moveT.add(msgs, kObjRec * objs + kPartnerNote * notes);
     }
 
-    // 4. Apply in the virtual assignment.
+    // 4. Apply in the virtual assignment, one move after another, the cut
+    // changing by each move's cutDelta; undone below if a stop rule rejects the pass.
     std::vector<double> nl(nodeLoad);
-    int movedThisPass = 0;
+    std::vector<std::pair<int, int>> movedList;  // (object, node before the pass)
+    double nextCut = cut;
     for (int o = 0; o < N; o++)
       if (dest[o] >= 0)
       {
         nl[vmap[o]] -= in.load[o];
         nl[dest[o]] += in.load[o];
-        movedThisPass++;
+        nextCut += cutDelta(m, vmap, o, dest[o]);
+        movedList.push_back({o, vmap[o]});
+        vmap[o] = dest[o];
       }
+    const int movedThisPass = (int)movedList.size();
+    if (cutRules && movedThisPass > 0) g.allreduces++;
+    if (opt.cutCheck)
+    {
+      const double full = graphCut(m, vmap);
+      if (std::fabs(full - nextCut) > 1e-9 * std::max(1.0, full))
+      {
+        fprintf(stderr, "lbsim: CHECK FAILED: tracked cut %.17g, recounted %.17g (step %d, pass %d)\n", nextCut,
+                full, in.step, pass + 1);
+        exit(2);
+      }
+    }
+    auto undoPass = [&]() {
+      for (const auto& mv : movedList) vmap[mv.first] = mv.second;
+    };
     const double next = maxAvgOf(nl), nextSq = sqExcess(nl);
     if (movedThisPass == 0)
     {
       stop = "no object fits the flows";
+      stopCode = "nofit";
       break;
     }
     if (curSq - nextSq < opt.progress * curSq)
     {
+      undoPass();
       stop = "no progress (pass undone)";
+      stopCode = "progress";
       break;
     }
-    pass++;
-    for (int o = 0; o < N; o++)
-      if (dest[o] >= 0)
+    if (opt.cutAlpha > 0 && nextCut > (1.0 + opt.cutAlpha) * cut0)
+    {
+      undoPass();
+      stop = "cut above (1 + alpha) x the start's (pass undone)";
+      stopCode = "cut_alpha";
+      break;
+    }
+    if (opt.cutStop && nextCut > cut && cur - next < opt.cutEps * cur)
+    {
+      if (++lowRun >= opt.cutPasses)
       {
-        vmap[o] = dest[o];
-        hops[o]++;
+        undoPass();
+        lowUndone = lowRun;
+        if (lowRun > 1)
+        {
+          vmap = snap.vmap;
+          hops = snap.hops;
+          bestMap = snap.bestMap;
+          bestHops = snap.bestHops;
+          nodeLoad = snap.nodeLoad;
+          cur = snap.cur;
+          curSq = snap.curSq;
+          cut = snap.cut;
+          bestMaxAvg = snap.bestMaxAvg;
+          bestCut = snap.bestCut;
+          granAbs = snap.granAbs;
+          edgeAbs = snap.edgeAbs;
+          flowSum = snap.flowSum;
+          pass = snap.pass;
+          bestPass = snap.bestPass;
+        }
+        stop = "cut rose with max/avg gain below eps (" + std::to_string(lowRun) + " pass(es) undone)";
+        stopCode = "cut_eps";
+        break;
       }
+    }
+    else
+      lowRun = 0;
+    pass++;
+    for (const auto& mv : movedList) hops[mv.first]++;
     nodeLoad.swap(nl);
     granAbs += passGranAbs;
     edgeAbs += passEdgeAbs;
     flowSum += passFlow;
     cur = next;
     curSq = nextSq;
+    cut = nextCut;
     if (cur < bestMaxAvg)
     {
       bestMaxAvg = cur;
       bestMap = vmap;
       bestHops = hops;
       bestPass = pass;
+      bestCut = cut;
     }
   }
-  if (pass >= opt.passes && cur > opt.target) stop = "pass limit";
-  if (cur <= opt.target) stop = "target reached";
+  if (pass >= opt.passes && cur > opt.target) { stop = "pass limit"; stopCode = "limit"; }
+  if (cur <= opt.target) { stop = "target reached"; stopCode = "target"; }
 
+  if (opt.cutCheck)
+  {
+    const double full = graphCut(m, bestMap);
+    if (std::fabs(full - bestCut) > 1e-9 * std::max(1.0, full))
+    {
+      fprintf(stderr, "lbsim: CHECK FAILED: cut of the chosen pass %.17g, recounted %.17g (step %d)\n", bestCut, full,
+              in.step);
+      exit(2);
+    }
+  }
   newMap.swap(bestMap);
   hops.swap(bestHops);
   long hopSum = 0;
@@ -675,8 +1074,8 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
   const Traffic disc = graphHash ? Traffic{(opt.hash.regAdjacent ? hf.a.msgs + delta.a.msgs : hf.b.msgs + delta.b.msgs),
                                            (opt.hash.regAdjacent ? hf.a.bytes + delta.a.bytes : hf.b.bytes + delta.b.bytes)}
                                  : Traffic();
-  g.p2pMsgs = cenT.msgs + solveT.msgs + moveT.msgs + disc.msgs;
-  g.p2pBytes = cenT.bytes + solveT.bytes + moveT.bytes + disc.bytes;
+  g.p2pMsgs = cenT.msgs + solveT.msgs + moveT.msgs + disc.msgs + flowT.msgs;
+  g.p2pBytes = cenT.bytes + solveT.bytes + moveT.bytes + disc.bytes + flowT.bytes;
   info.g = g;
   info.diagCpu = diagCpu;
   info.diagWall = diagWall;
@@ -687,16 +1086,20 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
       for (double x : v) { mx = std::max(mx, x); mean += x; }
       mean = v.empty() ? 0 : mean / v.size();
     };
-    char eb[1600];
+    char eb[1800];
     int n = snprintf(eb, sizeof(eb),
                      "graph=%s;lapw=%d;solve=%s;solve_it=%ld;solve_it_max=%d;attempts=%d;deg=%.3f;comps=%d;prec1=%.4f;"
                      "rec1=%.4f;cov1=%.4f;prec=%.4f;rec=%.4f;cov=%.4f;true_deg1=%.3f;cen_msgs=%.0f;cen_bytes=%.0f;"
-                     "solve_msgs=%.0f;solve_bytes=%.0f;move_msgs=%.0f;move_bytes=%.0f;diag_cpu=%.4f",
+                     "solve_msgs=%.0f;solve_bytes=%.0f;move_msgs=%.0f;move_bytes=%.0f;diag_cpu=%.4f;stop=%s;"
+                     "target=%.4g;select=%s;order=%d;cut0=%.6g;cut_end=%.6g;cut_last=%.6g;low_undone=%d;"
+                     "flow_msgs=%.0f;flow_bytes=%.0f;frontier=%d;reseeds=%ld",
                      opt.graph.c_str(), opt.lapWeights ? 1 : 0, jacobi ? "jacobi" : "cg", solveItSum, cgItMax, attempt,
                      degSum / std::max(1, graphs), componentsMax, prec1, rec1, cov1,
                      diagPasses ? precSum / diagPasses : -1.0, diagPasses ? recSum / diagPasses : -1.0,
                      diagPasses ? covSum / diagPasses : -1.0, trueDeg1, cenT.msgs, cenT.bytes, solveT.msgs,
-                     solveT.bytes, moveT.msgs, moveT.bytes, diagCpu);
+                     solveT.bytes, moveT.msgs, moveT.bytes, diagCpu, stopCode.c_str(), opt.target, opt.select.c_str(),
+                     opt.selOrder, cut0, bestCut, cut, lowUndone, flowT.msgs, flowT.bytes, opt.selFrontier ? 1 : 0,
+                     reseeds);
     if (graphHash && n > 0 && n < (int)sizeof(eb))
     {
       double fmA, fnA, fmB, fnB, fbA, fbAm, fbB, fbBm, dmA, dnA, dmB, dnB;
@@ -728,13 +1131,14 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
   info.planHopsMean = moved ? (double)hopSum / moved : 0.0;
   info.planHopsMax = hopMax;
   info.granErr = flowSum > 0 ? granAbs / flowSum : 0.0;
-  char buf[560];
+  char buf[640];
   snprintf(buf, sizeof(buf),
-           "%d pass(es), stop: %s; using pass %d: max/avg %.3f -> %.3f (last pass %.3f); node graph %.1f"
+           "%d pass(es), stop: %s; using pass %d: max/avg %.3f -> %.3f (last pass %.3f), graph cut %.4g -> %.4g;"
+           " node graph %.1f"
            " neighbours per node, %d component(s), solve <= %d iterations; plan hops mean %.2f max %d; %d objects"
            " moved and came back; granularity error %.3f of the flow per node, %.3f per edge; smallest flow"
            " scale %.3f; graph %s vs true: precision %.3f recall %.3f (pass 1)",
-           pass, stop.c_str(), bestPass, startMaxAvg, bestMaxAvg, cur, degSum / std::max(1, graphs),
+           pass, stop.c_str(), bestPass, startMaxAvg, bestMaxAvg, cur, cut0, bestCut, degSum / std::max(1, graphs),
            componentsMax, cgItMax, info.planHopsMean, hopMax, returned, info.granErr,
            flowSum > 0 ? edgeAbs / flowSum : 0.0, alphaMin, opt.graph.c_str(), prec1, rec1);
   note = buf;

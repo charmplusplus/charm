@@ -113,9 +113,9 @@ from dump file".
     no neighbour is either. Communication only: the port has no centroid
     metric. Without recorded communication the graph is the ring plus edges
     between the lowest node ids, and every neighbour is open to flow;
-  - `plan` (keys `passes`, `target` 1.01, `cap` 0.5, `scale` node, `k` 6,
+  - `plan` (keys `passes`, `target` 1.01 (1.05 with `cutstop=1`), `cap` 0.5, `scale` node, `k` 6,
     `progress` 0.001, `graph` knn, `solve` cg, `tol` 1e-10, `iters` 30,
-    `omega` 0.8, `diag` 1, `lapw` 0, the hash keys below, `label`): the multi-pass
+    `omega` 0.8, `diag` 1, `lapw` 0, the cut and selection keys below, the hash keys below, `label`): the multi-pass
     planner of `lbsim_plan.C`. Each pass builds the node graph (`graph=knn`:
     the k nearest node centroids, symmetrised, from an all-gather of the
     centroids; `graph=hash`: spatial hashing, below; `graph=true`: nodes
@@ -133,7 +133,36 @@ from dump file".
     max/avg is at most `target`, a pass lowers the sum of squared node excess
     by less than `progress`, or `passes` is reached; the step takes the pass
     with the lowest max/avg, and each object migrates once, from its start
-    node to its node after that pass;
+    node to its node after that pass.
+    - Cut: the planner keeps the object graph's weight across nodes (the cut)
+      up to date by each virtual move's change, (weight to partners on the old
+      node) - (weight to partners on the new one), O(degree) per move; on
+      distributed memory each node sums its moves' changes after the partner
+      notes and one allreduce per pass adds them. `cutcheck=1` recounts the
+      cut after every pass and exits 2 when the two differ. Stop rules:
+      `cutstop=1` stops when `cutpasses` (1) consecutive passes raise the cut
+      and lower max/avg by less than `eps` (0.005) of it, and undoes them;
+      `alpha=A` (0: off) stops before a pass that would take the cut above
+      (1 + A) times its value at the step's start. The CSV `extra` column has
+      `stop` (target, progress, nofit, limit, cut_eps, cut_alpha), `cut0`,
+      `cut_end` (the chosen pass), `cut_last` and `low_undone`.
+    - Selection: `select=bytes` (default) is the per-edge order above.
+      `select=topo` follows TopoLB's estimate and criticality (Agarwal, Sharma
+      and Kale, IPDPS 2006): for each of node i's objects and each destination
+      j with outflow, the cost is the cut change of moving it to j per unit of
+      its load; the score is the best cost minus `regret` (1) times (the mean
+      cost over the destinations still open minus the best); one heap per node,
+      lowest score first, to the cheapest destination whose remaining flow it
+      brings closer to zero (or, failing that, the cheapest one when it brings
+      the node's remaining outflow closer to zero); a move rescores only the
+      moved object's partners on i. `order=1`: partners where they are now (on
+      i, their destination when i has chosen to move them this pass); `order=2`:
+      a partner that may still move counts at its expected placement, at d with
+      probability (its node's flow to d) / (its node's load), which costs one
+      neighbour exchange of the flows per pass. `frontier=1` makes an object a
+      candidate only for destinations holding one of its partners, and when
+      none is left with flow remaining, places the best-scoring object that
+      fits anywhere and continues from it;
   - `remap`: METIS on the current loads, parts relabelled to the current
     owners they overlap most, in migration bytes. METIS partitions are
     cached per load vector, so the remap strategy and every same-state
