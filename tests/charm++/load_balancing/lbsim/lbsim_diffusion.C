@@ -378,6 +378,15 @@ void DiffusionStrategy::decide(const StepInput& in, const std::vector<int>& map,
              in.model.comm.empty() ? ", no comm recorded" : "");
   }
   const int rounds = pseudoRounds();
+  if (opt.debug >= 2)
+    for (const VNode& n : nodes)
+    {
+      // As the chare's +LBDebug 2 line, with the bytes sent to each neighbour.
+      std::string s;
+      for (size_t i = 0; i < n.neighbors.size(); i++)
+        s += " " + std::to_string(n.neighbors[i]) + "(" + std::to_string((long)n.bytesToNbor[i]) + " B)";
+      printf("[diffusion] node %d: load %.6f -> %.6f, neighbours%s\n", n.id, n.myLoad, n.myPseudoLoad, s.c_str());
+    }
   double maxPseudo = 0.0, sumLoad = 0.0;
   for (const VNode& n : nodes)
   {
