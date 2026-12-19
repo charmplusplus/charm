@@ -6,7 +6,9 @@
 // elements on PE 0 and the rest on PEs 1..P/2-1 (all on PE 0 when P < 4),
 // leaving the upper half of the PEs empty. Every element exchanges a message with both ring
 // neighbours each iteration, so communication-aware balancers see a graph;
-// with -ghosts 0 no element sends anything, and the graph is empty.
+// with -ghosts 0 no element sends anything, and the graph is empty; with
+// -ghosts 2 element i exchanges with element i^1 only, and the graph is
+// pairs.
 // Elements with i % nonmig == 0 (-nonmig, default 16, 0 for none) are
 // non-migratable and must never move.
 //
@@ -100,7 +102,7 @@
 //       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
 //       [-availnone 0] [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process]
-//       [-inprocess 0] [-ghosts 1] +balancer GreedyLB
+//       [-inprocess 0] [-ghosts 1|0|2] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #if CMK_GPU
 #include "hapi.h"
@@ -180,6 +182,11 @@ static int initialPe(int i)
   if (i < onZero) return 0;
   return 1 + (i - onZero) % (half - 1);
 }
+
+// The elements element i exchanges ghosts with: both ring neighbours, or with
+// -ghosts 2 its pair partner i^1 (itself when it has none).
+static int pairOf(int i) { return (i ^ 1) < numElems ? (i ^ 1) : i; }
+static int ghostsExpected() { return ghosts == 2 ? 1 : 2; }
 
 static double payloadValue(int i, int k) { return i * 1000.0 + k + 0.5; }
 static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
@@ -268,14 +275,20 @@ class Elem : public CBase_Elem
   {
     const int ref = step * numIters + iter;
     const double v = ghostValue(thisIndex, ref);
+    if (ghosts == 2)
+    {
+      thisProxy[pairOf(thisIndex)].recvGhost(ref, thisIndex, v);
+      return;
+    }
     thisProxy[(thisIndex + 1) % numElems].recvGhost(ref, thisIndex, v);
     thisProxy[(thisIndex + numElems - 1) % numElems].recvGhost(ref, thisIndex, v);
   }
 
   void checkGhost(int ref, int from, double v)
   {
-    const bool neighbour = from == (thisIndex + 1) % numElems ||
-                           from == (thisIndex + numElems - 1) % numElems;
+    const bool neighbour = ghosts == 2 ? from == pairOf(thisIndex)
+                                       : from == (thisIndex + 1) % numElems ||
+                                             from == (thisIndex + numElems - 1) % numElems;
     if (!neighbour || v != ghostValue(from, ref))
     {
       CkPrintf("lbsweep: element %d got ghost ref %d from %d value %g\n", thisIndex, ref,

@@ -179,7 +179,8 @@ void DistBaseLB::LoadBalance() {
 
 // At a step resumed on every PE together (LBManager::syncResumeStep:
 // +LBSyncResume, which +LBAsync forces, or the bit DistributedLB gathers in its
-// first reduction) a step ends on the move ledger:
+// first reduction and DiffusionLB through its process roots) a step ends on
+// the move ledger:
 // each source PE holds its share of the global resume until every move it
 // issued has been acked by the element's registration at its destination
 // (ProcessMigrationDecision), and the global resume therefore waits for every

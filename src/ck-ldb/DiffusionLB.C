@@ -1,9 +1,9 @@
 // DiffusionLB: the balancer's messages and phases; doc/internals/diffusion-lb.md
 // describes the protocol and where each decision lives.
-// Designed and developed by Kavitha Chandrasekar, Maya Taylor, Advait
-// Tahilyani and Aditya Bhosale with Laxmikant Kale; described in Taylor,
-// Chandrasekar and Kale, PDSEC 2026 (arXiv:2603.23329). Ported to recharm with
-// process-level placement, 2026.
+// Designed and developed by Kavitha Chandrasekar, Monika G., Maya Taylor,
+// Advait Tahilyani and Aditya Bhosale with Laxmikant Kale; described in
+// Taylor, Chandrasekar and Kale, PDSEC 2026 (arXiv:2603.23329). Ported to
+// recharm with process-level placement, 2026.
 
 #include "DiffusionLB.h"
 
@@ -85,7 +85,7 @@ void DiffusionLB::Strategy(const DistBaseLB::LDStats* const stats)
       if (!avail[p])
         CkAbort("DiffusionLB: PE %d is marked unavailable (set_avail_vector), and DiffusionLB "
                 "places objects on every PE. Use GreedyRefineCentralLB or GreedyCentralLB "
-                "with set_avail_vector [combo M87]\n",
+                "with set_avail_vector [combo M88]\n",
                 (int)p);
   }
   thisProxy[procRoot].ReceiveStats(CkMyPe(), stats->total_walltime,

@@ -48,11 +48,13 @@ LBS += GreedyLB,+balancer,RotateLB:-expect,improve/rotate
 LBS += MetisLB,+balancer,DummyLB:-expect,improve/dummy,-tol,1.5
 LBS += RotateLB,+balancer,DummyLB,+LBLoop:-expect,rotate/dummy/rotate
 # A chain that starts with a DistBaseLB balancer: DistributedLB hands over
-# once its step's arrivals have landed, to a TreeLB balancer (which aborts on
-# an arrival it did not order) or to a CentralLB one, and with +LBLoop back.
+# once its step's arrivals have landed (on arrival counts, and on the move
+# ledger with +LBSyncResume), to a TreeLB balancer (which aborts on an arrival
+# it did not order) or to a CentralLB one; with +LBLoop it comes back (the
+# loopback line under test).
 LBS += DistributedLB,+balancer,RotateLB:-expect,improve/rotate,-tol,2.0
+LBS += DistributedLB,+balancer,RotateLB,+LBSyncResume:-expect,improve/rotate,-tol,2.0
 LBS += DistributedLB,+balancer,GreedyRefineCentralLB:-expect,improve/improve,-tol,2.0
-LBS += DistributedLB,+balancer,RotateLB,+LBLoop:-expect,improve/rotate/improve/rotate,-steps,4,-tol,2.0
 # Manual load balancing: TurnManualLBOn on every PE, CkStartLB from Main once
 # every element has called AtSync; for the distributed balancers, which start
 # the step only on the PE that calls it, on every PE (-manual 2).
@@ -141,19 +143,22 @@ LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps
 # only; in two (CI's lcrun step) it also diffuses load between the processes.
 # The rows: the default; +LBDebug 2; the move ledger (+LBSyncResume); momentum
 # and the per-step cap; no communication at all (-ghosts 0), where every
-# object that leaves is a piece of its own; a cost table whose moves pay for
+# object that leaves is a piece of its own, and objects that talk in pairs
+# only (-ghosts 2), where every pair is a piece; a cost table whose moves pay for
 # themselves; one whose migration costs more than any element carries, and
 # one in which only communication between processes costs (costcomm.cfg), so
 # that no element changes process (-inprocess 1); processes already even
 # against each other with every element on the first PE of its process
 # (-map process), where only moves inside a process may be made, the first
 # step must make them and the later ones none (-maxmig 0); MetisLB for step 0,
-# DiffusionLB after it; and chains that start with DiffusionLB.
+# DiffusionLB after it; and chains that start with DiffusionLB (with +LBLoop
+# in the loopback line under test).
 LBS += DiffusionLB:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBDebug,2:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBSyncResume:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBDiffusionBeta,1.5,+LBDiffusionMaxMoveFrac,0.5:-expect,improve,-tol,1.5
 LBS += DiffusionLB:-expect,improve,-tol,1.5,-ghosts,0
+LBS += DiffusionLB:-expect,improve,-tol,1.5,-ghosts,2
 LBS += DiffusionLB,+LBCostConfig,costs.cfg:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBCostConfig,costly.cfg:-expect,random,-inprocess,1
 LBS += DiffusionLB,+LBCostConfig,costcomm.cfg:-expect,random,-inprocess,1
@@ -161,7 +166,7 @@ LBS += DiffusionLB:-expect,improve,-tol,1.07,-maxmig,0,-map,process,-inprocess,1
 LBS += MetisLB,+balancer,DiffusionLB:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+balancer,RotateLB:-expect,improve/rotate,-tol,1.5
 LBS += DiffusionLB,+balancer,GreedyRefineCentralLB:-expect,improve/improve,-tol,1.5
-LBS += DiffusionLB,+balancer,RotateLB,+LBLoop:-expect,improve/rotate/improve/rotate,-steps,4,-tol,1.5
+LBS += DiffusionLB,+balancer,RotateLB,+LBSyncResume:-expect,improve/rotate,-tol,1.5
 # PE backgrounds under 1 ms that differ: PE 0's non-migratable element reports
 # 10 x 2^-16 s and +LBNoBackground drops the measured part. The PE heap of
 # greedy refinement must still be ordered, or 2 elements stay on PE 0.
@@ -183,6 +188,17 @@ define batched
 	grep -q "in 3 batches" batched.out
 	! grep -qE "and [1-9][0-9]* in earlier ones" batched.out
 	rm -f batched.out
+endef
+
+# lbsweep $(1) with +LBDebug 1 and +LBLoop: the DistBaseLB balancer $(2), first
+# in the list, must start steps 0 and 2 ("[$(2)] Load balancing step N
+# starting"), so the chain came back to it.
+define loopback
+	$(call run, ./lbsweep +p4 +LBDebug 1 $(1)) > loop.out 2>&1 || { cat loop.out; exit 1; }
+	cat loop.out
+	grep -q "^\[$(2)\] Load balancing step 0 starting" loop.out
+	grep -q "^\[$(2)\] Load balancing step 2 starting" loop.out
+	rm -f loop.out
 endef
 
 # lbsweep $(1) with +LBDebug 1, which prints the deciding PE of each step (in
@@ -232,6 +248,9 @@ endif
 
 test: lbsweep
 	$(foreach e,$(LBS),$(call lbline,$(e)))
+	# +LBLoop back to a DistBaseLB balancer.
+	$(call loopback,-expect improve/rotate/improve/rotate -steps 4 -tol 2.0 +balancer DistributedLB +balancer RotateLB +LBLoop,DistributedLB)
+	$(call loopback,-expect improve/rotate/improve/rotate -steps 4 -tol 1.5 +balancer DiffusionLB +balancer RotateLB +LBLoop,DiffusionLB)
 	# Batches decided off PE 0: on PE 1 (+LBCentPE 1), with and without
 	# +LBAsync, and by the concurrent search of the GPU greedy-refine
 	# balancer, where the PE with the best solution decides.
@@ -293,7 +312,7 @@ endif
 	$(call aborts,-expect improve -nonmig 0 -leave 1 -availnone 1 +balancer GreedyRefineCentralLB,set_avail_vector: at least one PE must be available)
 	$(call aborts,-expect improve -nonmig 0 -leave 1 -availpe 1 +balancer GreedyRefineCentralLB,set_avail_vector must be called on PE 0)
 	# DiffusionLB refuses a PE marked unavailable.
-	$(call aborts,-expect improve -nonmig 0 -leave 1 +balancer DiffusionLB,combo M87)
+	$(call aborts,-expect improve -nonmig 0 -leave 1 +balancer DiffusionLB,combo M88)
 	# The decision on a PE that leaves or stays; broadcast, scattered (threshold
 	# 2 reaches the copy loop of ScatterMigrationResults), in the search; and
 	# the vector changed twice (-return 3).
@@ -342,13 +361,11 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# The neighbour graph (nbors.awk checks the lists +LBDebug 2 prints): four
 	# processes even against each other, each talking to its two ring
 	# neighbours only, with +LBDiffusionNumNbors 3: three neighbours each; six
-	# processes with +LBDiffusionNumNbors 4: symmetric, two to four each
-	# (-tol 2.0: process 0 starts with 3/4 of the load and process 4 is not
-	# its neighbour, so its share arrives a step later).
+	# processes with +LBDiffusionNumNbors 4: symmetric, two to four each.
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect improve -map process -inprocess 1 -profile uniform -nonmig 0 +LBDiffusionNumNbors 3 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=4 -v least=3 -v most=3 -f nbors.awk nbors.out
-	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -steps 4 -expect improve -tol 2.0 +LBDiffusionNumNbors 4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
+	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -steps 4 -expect improve -tol 1.5 +LBDiffusionNumNbors 4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=6 -v least=2 -v most=4 -f nbors.awk nbors.out
 	rm -f nbors.out
@@ -359,4 +376,4 @@ smptest: all
 
 clean:
 	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out \
-	  evacuate.out decider.out scale0.* scale20.* nbors.out
+	  evacuate.out decider.out scale0.* scale20.* nbors.out loop.out

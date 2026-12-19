@@ -56,7 +56,7 @@ mainmodule lbsweep {
         if (ghosts) {
           for (iter = 0; iter < numIters; iter++) {
             serial { sendGhosts(); }
-            for (got = 0; got < 2; got++) {
+            for (got = 0; got < ghostsExpected(); got++) {
               when recvGhost[step * numIters + iter](int ref, int from, double v)
                 serial { checkGhost(ref, from, v); }
             }

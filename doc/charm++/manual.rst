@@ -3382,10 +3382,10 @@ Listed below are the distributed load balancers:
   Each process has neighbours: the processes before and after it in a
   ring, and, with ``+LBDiffusionNumNbors k`` above 2, more chosen at the
   first step, up to ``k`` neighbours in all (default 1: the ring alone).
-  The candidates are the processes each process's objects sent the most
-  bytes to; the edges with the most bytes in both directions come first,
-  and an edge is added while both of its ends have fewer than ``k``
-  neighbours. The neighbours stay the same for the rest of the run. In each
+  The candidates are the processes, other than its ring neighbours, each
+  process's objects sent the most bytes to; the edges with the most bytes
+  come first, and an edge is added while both of its ends have fewer than
+  ``k`` neighbours. The neighbours stay the same for the rest of the run. In each
   step the processes exchange their loads with their neighbours for up to
   40 rounds of diffusion, which decide how much load each process sends to
   each neighbour; load goes only to a neighbour the process's objects

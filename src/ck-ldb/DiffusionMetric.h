@@ -116,11 +116,9 @@ private:
   int nObjs;
   std::vector<char> objAvailable;
   // Per neighbour: objects already sent to it this step; partners of those
-  // objects (the piece's frontier); whether no object sent to it had a
-  // movable partner with load.
+  // objects (the piece's frontier).
   std::vector<int> movesTo;
   std::vector<std::vector<char>> nearPiece;
-  std::vector<char> independentPiece;
   int rejectedMoves = 0;
 
   int selectPass(int nbor, bool asSeed, bool confine, double& bestScore);

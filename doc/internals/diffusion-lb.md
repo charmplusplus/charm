@@ -46,7 +46,7 @@ root; everything else goes between neighbour roots, or from a root to the PEs
 of its process.
 
 1. **Statistics.** On every PE `DistBaseLB` calls `Strategy`. On PE 0 it
-   aborts if any PE is marked unavailable (cell M87). Every PE sends its
+   aborts if any PE is marked unavailable (cell M88). Every PE sends its
    object records, its communication records (with one process, none) and its
    bit for resuming the step on every PE together (`LBManager::stepSyncBit`)
    to its root (`ReceiveStats`). The root orders them by PE, ORs the bits,
@@ -120,13 +120,17 @@ calls, so that a simulator can link them (the plan is that `lbsim`,
 of keeping copies). The chare gathers the inputs and carries out the result.
 
 **The graph** (`diffusionBuildGraph`, `diffusionGraphCandidates`,
-`DiffusionGraph.h`). First the ring: each process and the next one. Then the
-candidate edges, by decreasing bytes summed over both directions, ties by
-the lower process id and then the higher: an edge is added when both ends
-have fewer than `+LBDiffusionNumNbors` neighbours. A process's candidates
-include processes it sent nothing to when it has fewer than that many
-partners, so the graph fills up to the count where it can. The ring's edges
-count toward it: with a count of 2 or less the graph is the ring.
+`DiffusionGraph.h`). First the ring: each process and the next one. A
+process's candidates are up to `+LBDiffusionNumNbors` processes other than
+itself and its ring neighbours: those its objects sent the most bytes to,
+then, among equal bytes (none sent, typically), the farthest around the ring,
+so that two processes that sent each other nothing list each other. The
+candidate edges are added, each when both ends have fewer than
+`+LBDiffusionNumNbors` neighbours, by decreasing bytes (an edge both ends
+listed counts both directions' bytes, one that one end listed that end's),
+then the edges both ends listed first, then the farthest around the ring,
+then by process id. The ring's edges count toward the number: with 2 or less
+the graph is the ring.
 
 **A round** (`diffusionRoundFlows`, `DiffusionFlow.h`). The rounds are
 first-order diffusion of a virtual load (Cybenko 1989; Hu and Blake 1999,
@@ -158,11 +162,12 @@ within half of the heaviest load that fits the neighbour's remaining quota,
 by least edge cut (external bytes to the neighbour minus internal bytes).
 Later objects for the same neighbour come from the frontier of the piece
 sent so far, the partners of its objects, so the piece stays connected. When
-the frontier holds objects but none movable with load, the next object may
-come from anywhere; so may it when the frontier is empty because no object
-sent so far has a movable partner with load (objects that communicate with
-no other object of the process, or only through groups, reductions or
-broadcasts, which the statistics do not record between objects). With a cost table (`+LBCostConfig`) the score is the load shed,
+the frontier holds no movable object with load, or no object at all, the
+piece has ended by structure and the next object may come from anywhere: a
+piece of objects that communicate with no other object of the process (or
+only through groups, reductions or broadcasts, which the statistics do not
+record between objects), or of a small group used up whole, is followed by
+another. With a cost table (`+LBCostConfig`) the score is the load shed,
 capped at what is still owed (`DiffusionCostModel::loadBenefit`), minus the
 migration cost divided by the placement lifetime and the change in
 communication time (`DiffusionCostModel::commDelta`, at the tier between the
@@ -177,11 +182,12 @@ current PE under the cap, the process mean times one plus
 `+LBDiffusionMinImbalance`; then each of the others on the least loaded PE
 (fewest objects on a tie, which spreads arriving objects with no measured
 load). A process whose PEs are all under the cap moves nothing inside itself,
-and the largest PE load is at most the larger of the cap and the mean plus
-the heaviest object. When every load is zero (no instrumentation, no loads
-set), the cap is zero, every object stays, and nothing moves; DiffusionLB
-does not count objects as units as the greedy CentralLB balancers do. Host time is the measure because the PEs of a process share
-its devices: a move inside a process does not change device time.
+and the largest PE load is at most the larger of the cap and the mean plus the
+heaviest object. When every load is zero (no instrumentation, no loads set),
+the cap is zero, every object stays, and nothing moves; DiffusionLB does not
+count objects as units as the greedy CentralLB balancers do. Host time is the
+measure because the PEs of a process share its devices: a move inside a
+process does not change device time.
 
 ## Load dimension
 
@@ -203,21 +209,21 @@ GPU always diffuses host time. Object loads come from
   neighbour handshake (replaced by the graph PE 0 builds), and the switches
   `+LBnoMST`, `CHARM_DIFFUSION_NODE_SIZE`, `CHARM_DIFFUSION_GROW_ANY` and
   `CHARM_LB_RAWLOAD` of the development branch.
-- PE availability (`set_avail_vector`): refused (M87). Under manual load
+- PE availability (`set_avail_vector`): refused (M88). Under manual load
   balancing every PE must call `CkStartLB`, as for DistributedLB: a
-  `DistBaseLB` balancer starts the step on the calling PE only (M88,
+  `DistBaseLB` balancer starts the step on the calling PE only (M89,
   rule-unchecked; issue #4561).
 
 ## History and credits
 
-DiffusionLB was designed and developed by Kavitha Chandrasekar (from 2018),
-Maya Taylor (2025-26), Advait Tahilyani and Aditya Bhosale (2026), with
-Laxmikant Kale. Its published description is M. Taylor, K. Chandrasekar and
-L. V. Kale, "Communication-Aware Diffusion Load Balancing for Persistently
-Interacting Objects", PDSEC 2026 (IEEE IPDPS workshops), arXiv:2603.23329.
-This version is the one on Aditya Bhosale's `lb-strategies` branch, ported to
-recharm in 2026 with the process as the unit and the placement within a
-process as a separate step.
+DiffusionLB was designed and developed by Kavitha Chandrasekar and Monika G.
+(from 2018), Maya Taylor (2025-26), Advait Tahilyani and Aditya Bhosale
+(2026), with Laxmikant Kale. Its published description is M. Taylor, K.
+Chandrasekar and L. V. Kale, "Communication-Aware Diffusion Load Balancing for
+Persistently Interacting Objects", PDSEC 2026 (IEEE IPDPS workshops),
+arXiv:2603.23329. This version is the one on Aditya Bhosale's `lb-strategies`
+branch, ported to recharm in 2026 with the process as the unit and the
+placement within a process as a separate step.
 
 Related work: F. C. H. Lin and R. M. Keller, the gradient model (IEEE TSE
 13(1), 1987); W. Shu and L. V. Kale, ACWN in the Chare Kernel (1989);
@@ -228,20 +234,21 @@ Diffusive Load Balancing at Large Scale" (EuroMPI 2016).
 
 ## Tests
 
-`tests/charm++/load_balancing/lbsweep` (Makefile rows for DiffusionLB in 1
-and 2 processes; in the 2-process run also 3, 4 and 6 processes) checks the
+`tests/charm++/load_balancing/lbsweep` (Makefile rows for DiffusionLB in 1 and
+2 processes; in the 2-process run also 3, 4 and 6 processes) checks the
 balance after each step, the move ledger, objects with no communication
-(`-ghosts 0`), a cost table that pays, one whose migration and one whose
-communication refuse every move between processes (`-inprocess 1`),
-processes already even against each other where only moves inside a process
-may happen and none after the first step (`-map process -inprocess 1
--maxmig 0`), the default ring with four processes, the graph (three
-neighbours each in four processes; symmetric, two to four each, in six,
-checked by `nbors.awk`), chains that start with DiffusionLB, manual load
-balancing with `CkStartLB` on every PE (`-manual 2`), and the refusal of an
-unavailable PE. `tests/charm++/load_balancing/async_arrival` runs DiffusionLB
-under `+LBSyncResume`, `+LBAsync`, asynchronous arrivals, elements destroyed
-or moved elsewhere with a move still to be made, and `+MetaLB`.
+(`-ghosts 0`) or in pairs only (`-ghosts 2`), a cost table that pays, one
+whose migration and one whose communication refuse every move between
+processes (`-inprocess 1`), processes already even against each other where
+only moves inside a process may happen and none after the first step (`-map
+process -inprocess 1 -maxmig 0`), the default ring with four processes, the
+graph (three neighbours each in four processes; symmetric, two to four each,
+in six, checked by `nbors.awk`), chains that start with DiffusionLB (with
+`+LBSyncResume`, and with `+LBLoop` back to it), manual load balancing with
+`CkStartLB` on every PE (`-manual 2`), and the refusal of an unavailable PE.
+`tests/charm++/load_balancing/async_arrival` runs DiffusionLB under
+`+LBSyncResume`, `+LBAsync`, asynchronous arrivals, elements destroyed or
+moved elsewhere with a move still to be made, and `+MetaLB`.
 `tests/charm++/persistent` (`region_migrate owner_sync -anylb`) moves owners
-of regions with outside origins without `+LBSyncResume`, which needs the
-sync bit.
+of regions with outside origins without `+LBSyncResume`, which needs the sync
+bit.
