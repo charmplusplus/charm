@@ -473,7 +473,7 @@ testp: all
 	$(call run, ./region_device +p$(P) )
 
 # An origin's transfer in flight when the step packs it: two processes (in
-# one, a put completes in CkPut). Part of test when TESTRUN_PROCS is 2 or more.
+# one, a get completes in CkGet). Part of test when TESTRUN_PROCS is 2 or more.
 define expect_inflight
 	@TESTRUN_PROCS=2 $(call run, ./region_errors +p2 inflight $(STEP) ) > abort-inflight.out 2>&1; rc=$$?; \
 	if [ $$rc -ne 0 ] && grep "transfers are in flight" abort-inflight.out > /dev/null; then \
