@@ -13073,7 +13073,11 @@ runtime has measured for the current array element using *getObjTime()*.
       measuredTiming = getObjTime();
 
 This is useful when the users want to derive a new CPU load based on the
-existing one.
+existing one. Note that *setObjTime()* called in the entry method that
+calls *AtSync()* is not the load the balancer sees: the time of that
+entry method, and of any entry method the element runs before the step
+reads its load, is added to it. To replace the whole measured load of
+a step, override *predictLBLoad()* (see :ref:`lbPredictLoad`).
 
 Model-based Load Balancing
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -13100,6 +13104,102 @@ when *AtSync()* is called and ready to do load balancing. The
 implementation of *UserSetLBLoad()* is simply to set the current chare
 object’s CPU load in load balancing framework. *setObjTime()* described
 above can be used for this.
+
+The runtime still times the entry methods of such an element, and the
+time counts as object time on its PE, so it is not part of the PE's
+background load, which balancers add to the PE's load. The load a
+balancer sees for the element is the one *UserSetLBLoad()* set, used
+once: at a step at which the element set none it is 0. *getObjTime()*
+returns the set value until the step's statistics read it. On one PE,
+balancers derived from ``CentralLB``, ``DistBaseLB`` and
+``HybridBaseLB`` read no statistics (some still clear the measured
+loads), so the value stays until the next *UserSetLBLoad()* replaces
+it. Under ``+LBAsync`` the set value is not scaled.
+(Before Charm++ 9.0.0-beta2 the time was counted as background, and a
+balancer counted the element twice: as background on its current PE and
+as its set load where it placed it.) With bound arrays, the elements of
+one location share one load; if several of them, or some of them, set
+their load, the value of one of them is used, which one is not
+specified.
+
+.. _lbPredictLoad:
+
+Predicting an Element's Load
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An element can replace its load at each balancing step with a value of
+its own, for example when it knows that its next iterations will cost
+more or less than the last ones (a block that will be refined, a
+particle count that changes):
+
+.. code-block:: c++
+
+      class Block : public CBase_Block {
+        int cellsDone, cellsNext;
+        ...
+        double predictLBLoad(double measuredLoad) override {
+          // the measured time per cell, times the cells of the next phase
+          return measuredLoad / cellsDone * cellsNext;
+        }
+      };
+
+.. code-block:: c++
+
+      virtual double CkMigratable::predictLBLoad(double measuredLoad);  // default: returns measuredLoad
+
+The runtime calls it once per element at each balancing step, on the
+element's PE, when the balancer reads that PE's load statistics, with the
+element's load for the step in seconds:
+
+- for an element that measures itself, the time of its entry methods
+  since the previous step (or since it arrived on this PE, after a
+  *migrateMe()* between steps), including the entry method that called
+  *AtSync()* and any time charged to it with
+  ``LBManager::ObjectStart``/``ObjectStop``. Under ``+LBAsync`` it is the
+  load measured up to the element's *AtSyncStart()*, scaled to the time
+  the element was active, the value the balancer would use without the
+  hook;
+- for an element with ``usesAutoMeasure = false``, the value its
+  *UserSetLBLoad()* set (0 if it set none).
+
+The returned value replaces the element's load in the statistics the
+balancer uses, and in what ``+LBDump`` writes (so ``+LBSim`` replays the
+returned values). The PE's background load is computed from the measured
+time and does not change. *getObjTime()* and MetaBalancer, which picks
+the steps under ``+MetaLB``, do not see the returned value.
+
+The hooks of a PE's elements run one after another before the PE's
+statistics are sent, so keep each one short (constant time).
+
+Rules:
+
+- Return a time in seconds, finite and 0 or more; any other value aborts
+  the program.
+- The hook runs inside the balancer's step, not as an entry method of the
+  element. It computes a number from the element's state, and may send
+  messages; it must not create, destroy or migrate elements (the program
+  aborts if it does) or wait for messages. Under ``+LBAsync`` the element
+  may have continued past its *AtSyncStart()* by then. A *CkStartLB()*
+  call under ``DistributedLB`` reads the statistics, and so runs the
+  hooks of that PE's elements, inside the call, including the hook of an
+  element that makes the call from its own entry method.
+- Elements of bound arrays share one load: the hook of each is called in
+  turn, each getting the value the previous one returned, in an order
+  that is not specified.
+- It covers the host (CPU) load only. A device load is set with
+  *setObjGPUTime()* before the element joins the step.
+- A step that reads no statistics does not call it: on one PE, balancers
+  derived from ``CentralLB``, ``DistBaseLB`` (``DistributedLB``) and
+  ``HybridBaseLB`` read none; TreeLB balancers read them and call it.
+- Under ``+LBObjOnly`` an element that is not migratable is not in
+  the statistics, and its hook is not called.
+- An element that moves to another PE during a step, between the reads
+  of the two PEs, can be read on both (its hook called twice) or on
+  neither.
+
+This hook is separate from the ``+LBPredictor`` model above, which
+``CentralLB`` fits on its PE to the loads it receives over several
+steps; with both, the model learns from the values the hooks return.
 
 .. _lbWriteNewLB:
 

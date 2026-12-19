@@ -58,10 +58,12 @@
 // unscaled loads. A power of two scales every sum and comparison exactly, so a
 // balancer whose decisions depend only on load ratios decides the same.
 //
-// With -spin s element 3n/4 (on PE 1 when P >= 4) busy-waits s seconds of
-// wall time in step 0. Elements do not measure their own time, so this is
-// background load of its PE in the balancer's statistics; the element checks
-// that the background reached s.
+// With -spin s, in step 0, element 3n/4 (on PE 1 when P >= 4) has the Spinner
+// group busy-wait s seconds of wall time on its PE before it calls AtSync. A
+// group's entry method is not object time, so this is background load of that
+// PE in the balancer's statistics; Spinner checks that the background reached
+// s at the end of its entry method (the background does not decrease before
+// the step reads it).
 //
 // With -device 1 (GPU builds only) every element reports its load as device
 // time (setObjGPUTime) and a share of it as host time (setObjTime): a sixteenth,
@@ -102,6 +104,7 @@
 #include <vector>
 
 /* readonly */ CProxy_Main mainProxy;
+/* readonly */ CProxy_Spinner spinner;
 /* readonly */ int numElems;
 /* readonly */ int numSteps;
 /* readonly */ int numIters;
@@ -238,19 +241,6 @@ class Elem : public CBase_Elem
       setObjTime(l);
   }
 
-  // -spin: wall time of this element is its PE's background (usesAutoMeasure
-  // is false), which the balancer sees at the next AtSync.
-  void spin()
-  {
-    const double t0 = CkWallTimer();
-    while (CkWallTimer() - t0 < spinSec) {}
-    LBRealType total, cpu, idle, bg, bgcpu;
-    LBManager::Object()->GetTime(&total, &cpu, &idle, &bg, &bgcpu);
-    if (bg < spinSec)
-      CkAbort("lbsweep: PE %d background %.3f s after a %.3f s spin\n", CkMyPe(), (double)bg,
-              spinSec);
-  }
-
   void sendGhosts()
   {
     const int ref = step * numIters + iter;
@@ -315,6 +305,25 @@ class Elem : public CBase_Elem
     v[rBefore() + prevPE] += load;
     v[rAfter() + pe] += load;
     contribute(v, CkReduction::sum_double, CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
+  }
+};
+
+// -spin: busy-waits spinSec on this PE in a group entry method, which is
+// background load, then lets element idx call AtSync.
+class Spinner : public CBase_Spinner
+{
+ public:
+  Spinner() {}
+  void spin(CProxy_Elem elems, int idx)
+  {
+    const double t0 = CkWallTimer();
+    while (CkWallTimer() - t0 < spinSec) {}
+    LBRealType total, cpu, idle, bg, bgcpu;
+    LBManager::Object()->GetTime(&total, &cpu, &idle, &bg, &bgcpu);
+    if (bg < spinSec)
+      CkAbort("lbsweep: PE %d background %.3f s after a %.3f s spin\n", CkMyPe(), (double)bg,
+              spinSec);
+    elems[idx].spun();
   }
 };
 
@@ -492,6 +501,7 @@ class Main : public CBase_Main
     delete m;
     mainProxy = thisProxy;
     map = CProxy_PackedMap::ckNew();
+    spinner = CProxy_Spinner::ckNew();
     if (leavePe >= 0) availGroup = CProxy_Avail::ckNew();
     if (deviceMode)
       CProxy_DeviceKey::ckNew();  // deviceKeys() creates the elements

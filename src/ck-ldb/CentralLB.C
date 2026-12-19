@@ -417,9 +417,8 @@ void CentralLB::BuildStatsMsg()
 #if CMK_LBDB_ON
   // build and send stats
   const int osz = lbmgr->GetObjDataSz();
-  const int csz = lbmgr->GetCommDataSz();
 
-  CLBStatsMsg* msg = new CLBStatsMsg(osz, csz);
+  CLBStatsMsg* msg = new CLBStatsMsg(osz, 0);
   _MEMCHECK(msg);
   msg->from_pe = CkMyPe();
   //msg->serial = CrnRand();
@@ -452,7 +451,8 @@ void CentralLB::BuildStatsMsg()
 
   msg->objData.resize(osz);
   lbmgr->GetObjData(msg->objData.data());
-  msg->commData.resize(csz);
+  // After GetObjData: an element's predictLBLoad may send, adding a record.
+  msg->commData.resize(lbmgr->GetCommDataSz());
   lbmgr->GetCommData(msg->commData.data());
 //  lbmgr->ClearLoads();
   DEBUGF(("PE %d BuildStatsMsg %d objs, %d comm\n",CkMyPe(),msg->n_objs,msg->n_comm));
