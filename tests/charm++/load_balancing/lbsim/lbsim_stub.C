@@ -16,6 +16,13 @@
 // from (lbdb.h). LBManager declares and initialises it in the runtime.
 #if CMK_LB_USER_DATA
 CkpvDeclare(LBUserDataLayout, lbobjdatalayout);
+void lbsimInitUserDataLayout()
+{
+  static LBUserDataLayout layout;
+  CMK_TAG(Cpv_, lbobjdatalayout) = &layout;
+}
+#else
+void lbsimInitUserDataLayout() {}
 #endif
 
 // ---- printing (CkPrintf is CmiPrintf) ---------------------------------------

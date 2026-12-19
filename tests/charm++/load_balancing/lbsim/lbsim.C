@@ -1047,8 +1047,11 @@ struct Totals
 
 }  // namespace
 
+void lbsimInitUserDataLayout();
+
 int main(int argc, char** argv)
 {
+  lbsimInitUserDataLayout();
   Options o;
   if (!parse(argc, argv, o)) return 1;
   SimModel m;
