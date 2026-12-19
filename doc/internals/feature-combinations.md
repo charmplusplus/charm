@@ -192,7 +192,7 @@ Left out on purpose: balancing through an application's own object manager (NAMD
 | Rescale requests from a CCS client (step C2a-4) | none yet | P21 and P23 for a request the program did not make |
 | `migrateMe` deferred from the start of a request's step to its rescale point (step C2a-5) | none yet | M58 |
 | Rescale that changes the PEs (turn 1, C2b on) | none yet | every cell of the rescale row and column again, for a rescale that moves elements; P26 to supported; GPU pup (M36); demand creation is to work with rescale |
-| MetaLB insertion contract ("PR 2") | none yet | M50 to refused: demand creation, and an insert not made by an element |
+| MetaLB insertion contract ("PR 2"): the manual's rule ("Dynamic Insertion") that after the initial population only elements of the same array insert, a new element inheriting its creator's position; stated, rule-unchecked until this work, after 9.0 | none yet | enforcement: M50 to refused (demand creation), and an insert not made by an element refused; stamps taken from the creating element instead of the inserting PE's state |
 | Broadcast post to elements that migrate in | charm#4402 (paused) | M52; with Kale's restriction R1 (no migration while a post or get is pending), M45 and M52 to rule-checked |
 | Device regions | reconverse#378 merged; charm side not opened | P1 |
 | Device post to an element that migrated to another process, sent from a process with its old location (workaround today: a `-DCMK_GLOBAL_LOCATION_UPDATE=1` build, AtSync migrations only) | none yet (follow-up of #4459) | M43: every cross-process migration; d2dtest `-m` round 4 at 3 processes from expected abort to pass |
