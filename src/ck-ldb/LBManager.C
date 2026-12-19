@@ -543,9 +543,11 @@ void _loadbalancerInit()
   CmiGetArgDoubleDesc(argv, "+LBDiffusionBeta", &_lb_args.diffusionBeta(),
                       "DiffusionLB second-order momentum of the rounds, in [1,2) (default 1.0: first order)");
   CmiGetArgDoubleDesc(argv, "+LBDiffusionMinImbalance", &_lb_args.diffusionMinImbalance(),
-                      "DiffusionLB leaves an imbalance below this fraction of the mean alone (default 0.10)");
+                      "DiffusionLB leaves an imbalance between processes below this fraction of the mean alone (default 0.10)");
   CmiGetArgDoubleDesc(argv, "+LBDiffusionMaxMoveFrac", &_lb_args.diffusionMaxMoveFrac(),
                       "DiffusionLB moves at most this fraction of a process's migratable load to other processes per step (default 1.0)");
+  CmiGetArgDoubleDesc(argv, "+LBDiffusionWithinTolerance", &_lb_args.diffusionWithinTolerance(),
+                      "DiffusionLB keeps an object on its PE while the PE stays within this fraction above its process's mean (default 0.03)");
 
   // set alpha and beta
   _lb_args.alpha() = PER_MESSAGE_SEND_OVERHEAD_DEFAULT;
@@ -638,6 +640,7 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBDiffusionBeta");
   _registerCommandLineOpt("+LBDiffusionMinImbalance");
   _registerCommandLineOpt("+LBDiffusionMaxMoveFrac");
+  _registerCommandLineOpt("+LBDiffusionWithinTolerance");
   _registerCommandLineOpt("+MetaLB");
   _registerCommandLineOpt("+MetaLBGpuTrigger");
   _registerCommandLineOpt("+MetaLBGpuTolerance");
