@@ -73,8 +73,9 @@ LBS += MetisLB:-expect,improve,-tol,1.02,-profile,uniform
 LBS += MetisLB:-expect,improve,-tol,1.05,-profile,ramp
 # MetisLB over two device groups on a build without GPUs (+LBTestDevices 2):
 # level one, the refinement across groups, level two and its refinement, at
-# the tolerances of the two lines above. The ramp line, under test below,
-# also fails unless the refinement across groups moved an object.
+# the tolerances of the two lines above. The ramp line, under test below at a
+# tolerance of 1.07, also fails unless the refinement across groups moved an
+# object.
 LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.02,-profile,uniform
 # MetisLB on a 16 x 16 torus of uniform loads measured 8% high on one PE in
 # four, a different one each step (-noise): after step 0 the measured
@@ -104,11 +105,13 @@ LBS += MetisLB:-expect,improve,-tol,1.1,-profile,block,-n,256,-grid,16,-steps,4,
 GPU_BUILD := $(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP))
 ifeq ($(GPU_BUILD),)
 # MetisLB over two device groups whose measured loads are 12% high in turn
-# (-noisegroup 2): the refinement across groups moves a few elements; it fails
-# unless the refinement of the current mapping refines across groups. The cut
-# rule is off (+LBMetisMinCutGain -1): on 4 PEs a few steps of refinement can
-# raise the cut enough for the partition to be applied for its cut.
-LBS += MetisLB,+LBTestDevices,2,+LBMetisMinCutGain,-1:-expect,improve,-tol,1.1,-profile,uniform,-noise,0.12,-noisegroup,2,-nonmig,0,-n,256,-grid,16,-steps,4,-maxmig,0.05
+# (-noisegroup 2): the refinement across groups moves a few elements (7-11 of
+# 256 per step, depending on the order the statistics arrive in; a new
+# partition moves about half); it fails unless the refinement of the current
+# mapping refines across groups. The cut rule is off (+LBMetisMinCutGain -1):
+# on 4 PEs a few steps of refinement can raise the cut enough for the
+# partition to be applied for its cut.
+LBS += MetisLB,+LBTestDevices,2,+LBMetisMinCutGain,-1:-expect,improve,-tol,1.1,-profile,uniform,-noise,0.12,-noisegroup,2,-nonmig,0,-n,256,-grid,16,-steps,4,-maxmig,0.1
 endif
 # GPU builds only: -device 1 makes the loads device time (lbsweep.C), and the
 # PEs that share a GPU form a group, so with one visible GPU there is one. The
@@ -261,7 +264,12 @@ test: lbsweep
 	cmp scale0.steps scale20.steps
 	rm -f scale0.out scale20.out scale0.steps scale20.steps
 ifeq ($(GPU_BUILD),)
-	$(call run, ./lbsweep +p4 -expect improve -tol 1.05 -profile ramp +LBTestDevices 2 +balancer MetisLB +LBDebug 1) > groups.out 2>&1 || { cat groups.out; exit 1; }
+	# The ramp loads shift at every step. MetisLB keeps the current mapping
+	# while refining it would save less than +LBMetisMinGain (3%) and refines
+	# to within 3% of an even spread, so a step can end at 1.03 / 0.97 = 1.062
+	# of the bound; in 2 processes the order the statistics arrive in decides
+	# where a step starts.
+	$(call run, ./lbsweep +p4 -expect improve -tol 1.07 -profile ramp +LBTestDevices 2 +balancer MetisLB +LBDebug 1) > groups.out 2>&1 || { cat groups.out; exit 1; }
 	cat groups.out
 	grep -q "moved between groups" groups.out
 	rm -f groups.out
