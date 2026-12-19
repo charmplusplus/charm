@@ -507,7 +507,7 @@ void DiffusionLB::withinProcess()
     movable.push_back(1);
   }
   const std::vector<int> rank = diffusionWithinAllocate(
-      load, current, movable, procSize, _lb_args.diffusionMinImbalance());
+      load, current, movable, procSize, _lb_args.diffusionWithinTolerance());
 
   for (size_t e = 0; e < local.size(); e++)
   {
