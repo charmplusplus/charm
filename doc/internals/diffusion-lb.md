@@ -69,10 +69,13 @@ of its process.
    (`diffusionRoundFlows`), sends each neighbour its flow (`PseudoLoad`) and
    adds the flows it receives. It then reports how much its notional load
    changed, as a share of the larger of its load and the mean process load,
-   to PE 0 (`pseudoMetricContribute`), which returns the largest change to
-   every root (`pseudoVerdict`). The rounds stop when that is at most 2%, or
-   after 40 rounds. Messages carry the round number as their SDAG reference,
-   so a neighbour one round ahead is buffered.
+   and its notional load over the mean process load, to PE 0
+   (`pseudoMetricContribute`), which returns the largest of each to every
+   root (`pseudoVerdict`). The rounds stop when every process is within the
+   floor (at most the mean times one plus `+LBDiffusionMinImbalance`), when no
+   notional load changed by more than 0.1% in the round, or after 40 rounds.
+   Messages carry the round number as their SDAG reference, so a neighbour
+   one round ahead is buffered.
 4. **Across processes** (`acrossProcess`). The root builds the communication
    graph of its objects (`DiffusionCommGraph`: traffic with objects of its own
    process, and with each neighbour's), runs the selection
@@ -134,22 +137,27 @@ the graph is the ring.
 
 **A round** (`diffusionRoundFlows`, `DiffusionFlow.h`). The rounds are
 first-order diffusion of a virtual load (Cybenko 1989; Hu and Blake 1999,
-under "History and credits"); objects move only after them. A process balances
-with the neighbours below the running mean of itself and those taken so far,
-lightest first, by more than the threshold (`+LBDiffusionMinImbalance` times
-the neighbourhood mean). Under the threshold it still gives what it holds
-above the job-wide target, the mean process load times one plus the floor,
-so that a gradient whose step between neighbours is under the threshold
-still moves. It never plans to send more than it held at the start of the
-step, since it can hand over only those objects: load that must cross
-several processes takes several steps. Flow it received earlier in the step
-from a neighbour goes back first. `+LBDiffusionBeta` adds second-order
-momentum (Diekmann, Frommer and Monien). The chare closes a neighbour to
-flow (`flowAdjacent`) when the process's objects do not communicate with it
-and it holds objects, unless the process communicates with none of its
-neighbours, so that a piece of objects does not arrive detached from the
-receiver's own objects; and when the neighbour is already above the step
-target in the dimension not diffused (`stepTarget`).
+under "History and credits"); objects move only after them. A process above
+the job-wide target, the mean process load times one plus
+`+LBDiffusionMinImbalance`, sends each neighbour lighter than it the
+difference times 1 / (neighbours + 1); a process at or below the target sends
+nothing. The target decides when a process stops, not which neighbours
+receive, so several neighbouring processes above the target, each within 10%
+of the next, still pass load toward the lighter ones. Flow to a neighbour that
+sent to this process earlier in the step cancels against that flow in the
+plan. A process never plans to send more than it held at the start of the
+step, since it can hand over only those objects: the round's flows are scaled
+down to what it has not yet planned to send. `+LBDiffusionBeta` adds
+second-order momentum (Diekmann, Frommer and Monien). The chare closes a
+neighbour to flow (`flowAdjacent`) when the process's objects do not
+communicate with it and it holds objects, unless the process communicates
+with none of its neighbours, so that a piece of objects does not arrive
+detached from the receiver's own objects; and when the neighbour is already
+above the step target in the dimension not diffused (`stepTarget`). A closed
+neighbour receives nothing however light it is: a process above the target
+whose lighter neighbours are all closed keeps its load, and the rounds end
+once no notional load changes by more than 0.1%. The weight counts closed
+neighbours too.
 
 **Selection** (`MetricComm`, `DiffusionMetric.C`; `diffusionSelectMoves`,
 `DiffusionSelect.h`). The loop stays with one neighbour until it takes
@@ -192,11 +200,10 @@ process does not change device time.
 
 The cap has its own tolerance, separate from the threshold between processes
 (`+LBDiffusionMinImbalance`, default 0.10), because the two multiply. The
-rounds leave a process up to about 1.1 times the mean process load (more when
-several neighbouring processes are above that, each within the threshold of
-the next), and a cap of 1.1 times the process's mean then leaves a PE up to
-1.1 times that again. Later steps do not correct it: every process is within
-the threshold and every PE under the cap. With both at 0.10, a 2D particle
+rounds leave a process up to about 1.1 times the mean process load, and a cap
+of 1.1 times the process's mean then leaves a PE up to 1.1 times that again.
+Later steps do not correct it: every process is within the floor and every PE
+under the cap. With both at 0.10, a 2D particle
 benchmark on Frontier (4 PEs per process, 512-2048 PEs) stayed at a per-PE
 busy max/avg of 1.21-1.27 after each injection of load. A move inside a
 process is a local copy, so the tighter default costs little.
@@ -256,7 +263,9 @@ only moves inside a process may happen and none after the first step (`-map
 process -inprocess 1 -maxmig 0`), processes even against each other whose
 first two PEs are 8% above and below the mean (`-map spread -skew 2`: the
 default within-process tolerance evens them, 0.10 leaves them), the default
-ring with four processes, the graph (three neighbours each in four processes;
+ring with four processes, six processes of one PE in which the heaviest is
+above the target and every process within 10% of its neighbours (it must
+send, `-blockweights`), the graph (three neighbours each in four processes;
 symmetric, two to four each, in six, checked by `nbors.awk`), chains that
 start with DiffusionLB (with `+LBSyncResume`, and with `+LBLoop` back to it),
 manual load balancing with `CkStartLB` on every PE (`-manual 2`), and the

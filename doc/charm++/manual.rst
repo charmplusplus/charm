@@ -3388,7 +3388,9 @@ Listed below are the distributed load balancers:
   ``k`` neighbours. The neighbours stay the same for the rest of the run. In each
   step the processes exchange their loads with their neighbours for up to
   40 rounds of diffusion, which decide how much load each process sends to
-  each neighbour; load goes only to a neighbour the process's objects
+  each neighbour: a process above the target (below) sends each lighter
+  neighbour a share of the difference, until every process is within the
+  target; load goes only to a neighbour the process's objects
   communicate with, or to one that holds no objects, unless it
   communicates with none. A process hands over only objects it held at the
   start of the step, so load that has to cross several processes takes
@@ -3405,8 +3407,9 @@ Listed below are the distributed load balancers:
   communication between objects (``+LBCommOn``), which costs a little on
   every send to an array element.
 
-  An imbalance between processes below ``+LBDiffusionMinImbalance f`` (a
-  fraction of the mean, default 0.10) is left alone. Inside a process an
+  The target between processes is the mean process load times 1 +
+  ``+LBDiffusionMinImbalance f`` (default 0.10): a process at or below it
+  sends nothing. Inside a process an
   object stays on its PE while the PE's load stays within
   ``+LBDiffusionWithinTolerance f`` (default 0.03) above the process's
   mean; a move inside a process is a local copy, so this tolerance is
