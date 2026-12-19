@@ -128,6 +128,8 @@ struct CkRegionImpl {
   void* base = nullptr;
   size_t bytes = 0;
   bool runtimeAllocated = false;  // CkRegion::alloc
+  CkMem kind = CkMem::Host;
+  int device = 0;                 // CkMem::Device: the device, as this process numbers them
   std::vector<std::pair<size_t, size_t>> pieces;  // offset, bytes
   uint32_t id = 0;               // never reused within the owner object
   CkCounterImpl* own = nullptr;  // the simple form's counter, or null
@@ -251,6 +253,8 @@ struct CkPersistentMigrationCounts {
   uint64_t packsExact;        // owner: packs after a count request at which every reported transfer had
                               // landed and no other
   uint64_t packsOver;         // owner: such packs with more landed than reported
+  uint64_t deviceCopiesOut;   // owner: device regions' contents copied to host memory at the pack
+  uint64_t deviceCopiesIn;    // owner: device regions' contents copied to the device at the unpack
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
 // For tests: called on the origin's PE once an origin object has answered an
@@ -261,6 +265,22 @@ extern void (*CkPersistentCountReplyHookForTest)(const CkObjId& origin, const Ck
 // origin object, before it is answered.
 extern void (*CkPersistentCountRequestHookForTest)(const CkObjId& origin, const CkObjId& owner);
 int CkTargetStateForTest(const CkTarget& t, uint32_t* epoch = nullptr);
+// For tests only, not a user option: in a build without CUDA or HIP, device
+// regions and streams use reconverse's mock device operations
+// (CmiDeviceOpsMock: device memory is host memory). Call it on every process
+// (an initnode routine) before any region is created; aborts in a CUDA or HIP
+// build, which installs the native operations.
+void CkPersistentUseMockDeviceForTest();
+// For tests only, as CkPersistentUseMockDeviceForTest with a table of the
+// test's own, usually the mock's with a member replaced (region_errors
+// device_noreg: allocationId fails, refusal P37). The table must outlive the
+// run; aborts in a CUDA or HIP build.
+void CkPersistentUseDeviceOpsForTest(const CmiDeviceOps* ops);
+// For tests only, with the mock device operations: fn() gives the calling
+// PE's device, as its process numbers them, or -1 for a PE whose process
+// sees no device; an owner's device regions migrate to that device. Call it
+// on every process (an initnode routine); aborts in a CUDA or HIP build.
+void CkPersistentSetPeDeviceForTest(int (*fn)());
 
 // CHARM_PERSISTENT_STATS (doc/internals/persistent-family.md, Statistics):
 // one quantity's samples on one PE.
