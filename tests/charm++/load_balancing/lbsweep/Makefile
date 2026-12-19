@@ -150,9 +150,9 @@ LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps
 # greedy refinement must still be ordered, or 2 elements stay on PE 0.
 LBS += GreedyRefineCentralLB,+LBNoBackground:-expect,improve,-n,4,-nonmig,4,-profile,uniform,-scale,16,-tol,1.01
 # +LBNoBackground leaves PE 1's measured background out, in TreeLB and in
-# CentralLB: element 6 spins 0.6 s on PE 1 in step 0, about two element loads
-# at -scale 5, and PE 1 must still get 2 of the 8 elements; counted, it gets at
-# most 1 and another PE 3.
+# CentralLB: the Spinner group busy-waits 0.6 s on PE 1 (element 6's PE) in
+# step 0, about two element loads at -scale 5, and PE 1 must still get 2 of the
+# 8 elements; counted, it gets at most 1 and another PE 3.
 LBS += GreedyLB,+LBNoBackground:-expect,improve,-profile,uniform,-n,8,-nonmig,0,-steps,1,-scale,5,-spin,0.6,-tol,1.01
 LBS += GreedyCentralLB,+LBNoBackground:-expect,improve,-profile,uniform,-n,8,-nonmig,0,-steps,1,-scale,5,-spin,0.6,-tol,1.01
 

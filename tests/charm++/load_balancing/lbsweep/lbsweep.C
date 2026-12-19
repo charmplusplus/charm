@@ -2,9 +2,10 @@
 // and checks the placement after each AtSync step.
 //
 // Elements report a modelled load (usesAutoMeasure = false, UserSetLBLoad),
-// so the checks do not depend on timing. Their real run time is the PEs'
-// measured background, which the Makefile's runs leave out of the balancers'
-// statistics (+LBNoBackground) except with -spin. PackedMap starts 3/4 of the
+// so the checks do not depend on timing: the statistics use the loads they
+// set. Time spent outside elements is the PEs' measured background, which the
+// Makefile's runs leave out of the balancers' statistics (+LBNoBackground)
+// except with -spin. PackedMap starts 3/4 of the
 // elements on PE 0 and the rest on PEs 1..P/2-1 (all on PE 0 when P < 4),
 // leaving the upper half of the PEs empty. Every element exchanges a message with both ring
 // neighbours each iteration, so communication-aware balancers see a graph.
