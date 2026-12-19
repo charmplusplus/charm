@@ -148,6 +148,11 @@ protected:
 public:
   virtual void ResumeFromSync(void);
   virtual void UserSetLBLoad(void);  /// user define this when setLBLoad is true
+  /// The load a balancer uses for this element at a step, in seconds, from
+  /// its measured load for the step (for usesAutoMeasure false, the value
+  /// UserSetLBLoad set). Called once per step on its PE when the PE's
+  /// statistics are read. Default: as is.
+  virtual double predictLBLoad(double measuredLoad);
   void setObjTime(double cputime);
   double getObjTime();
   void setObjGPUTime(double cputime);

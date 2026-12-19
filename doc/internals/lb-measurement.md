@@ -1,7 +1,8 @@
 # Load measurement for load balancing
 
 How a PE's load database gets an element's load and the PE's background
-load, which every balancer reads at a step. The user-facing side is in the
+load, which every balancer reads at a step, and where an element replaces its
+load for the step (`predictLBLoad`). The user-facing side is in the
 manual, sections "Control CPU Load Statistics" and "Model-based Load
 Balancing". How loads are measured while elements keep running under
 `+LBAsync` is in [async-lb.md](async-lb.md), "Measuring while elements run".
@@ -58,6 +59,88 @@ measured load. Each element's `lbStepLoad` runs in turn; a model-loaded one
 replaces the running value with its own. With several model-loaded elements,
 or a mix, the result is the value of the last one in the map's order.
 
+## The element's own figure: `predictLBLoad`
+
+`lbStepLoad` then calls the element's `predictLBLoad` (default: returns its
+argument) with the running value: the measured load, scaled under
+`+LBAsync`, or for a model-loaded element the value it set. The returned
+value is the element's load in the statistics; one that is negative,
+infinite or NaN aborts (`[combo M74]`). With bound arrays each element's hook
+gets the previous one's value, in the map's order.
+
+Why at the read, and not where `UserSetLBLoad` runs (`recordLBSizes`, at the
+element's join):
+
+- **The measured value is complete.** The join happens inside the entry
+  method that calls `AtSync`, whose time `ObjectStop` bills only when it
+  returns; under the barrier a joined element can also run more entry
+  methods before the step. The PE's barrier fires inside that entry method
+  too (`CkSyncBarrier::checkBarrier` calls `LBManager::InvokeLB` inline), but
+  every balancer reads the statistics in a later entry method of its own
+  group: `CentralLB::InvokeLB` sends `ProcessAtSync` to its own PE (on CUDA
+  builds `gpuLoadsReady` first), `TreeLB::InvokeLB` sends `ProcessAtSync` or
+  starts a reduction to it, `DistBaseLB::InvokeLB` starts the reduction to
+  `barrierDone`, `HybridBaseLB::InvokeLB` sends `ProcessAtSync`; `CkStartLB`
+  broadcasts `ProcessAtSync` (`CentralLB`, TreeLB), and `+LBPeriod`'s
+  `CcdCallFnAfterOnPE` callback calls `InvokeLB`, which then sends. So the
+  entry that called `AtSync` has been billed. One exception: under a
+  `DistBaseLB` balancer `CkStartLB` calls `barrierDone` in the caller, so a
+  `CkStartLB` made in an element's entry method reads that PE's statistics,
+  and runs the hooks of its elements, the caller's own included, before
+  that entry is billed. Under `+LBAsync` the element's window closed at its
+  join (`SetObjJoinedStep` bills the entry up to that point), and its load
+  is final from then on.
+- **Once per step.** Each balancer calls `GetObjData` once per PE per step
+  (`CentralLB::BuildStatsMsg`, `DistBaseLB::AssembleStats`,
+  `PELevel::getStats`, `HybridBaseLB::AssembleStats`), followed by
+  `ClearLoads` at the end of the step. A step that reads no statistics does
+  not call the hook: on one PE, `CentralLB::InvokeLB`,
+  `DistBaseLB::barrierDone` and `HybridBaseLB::InvokeLB` return before
+  reading; TreeLB reads and calls it. Under `+LBObjOnly` (`migObjOnly`)
+  `GetObjData` skips non-migratable objects, and their hooks are not called.
+- **Before the statistics leave the PE**: `GetObjData` fills the record
+  that is sent.
+- **One place for every balancer**, including one written outside the tree
+  that reads statistics through `GetObjData`.
+
+The hooks of a PE's elements run one after another inside the balancer's
+entry method, before its statistics are sent: their time is added to the
+step's latency on every PE, and counts as the PE's background in TreeLB,
+which reads `GetTime` after `GetObjData` (CentralLB reads it before).
+
+Program code running inside `GetObjData` constrains what it may do:
+
+- A send adds a record to the PE's communication table under `+LBCommOn`.
+  `CentralLB::BuildStatsMsg` and `HybridBaseLB::AssembleStats` therefore
+  take the table's size after `GetObjData` (DistBaseLB already did; TreeLB
+  reads no communication).
+- Creating, destroying or migrating an element would change the objects
+  `GetObjData` is iterating and writing out. `LBDatabase::readingObjs` is
+  set around each callback, and `RegisterObj`/`UnregisterObj` abort while
+  it is set (`[combo M82]`). A migration that is deferred (a migration hold)
+  is not caught there; it happens after the read.
+
+| path | where `GetObjData` runs | notes |
+|---|---|---|
+| `CentralLB` and its strategies | `ProcessAtSync` → `BuildStatsMsg` | `+LBDump` writes PE 0's statistics, so it records the returned values; `+LBSim` replays a dump, with no elements and no hook |
+| `DistBaseLB` (DistributedLB) | `barrierDone` → `gpuLoadsReady` → `AssembleStats` | `obj_walltime` of `myStats` is the sum of the returned values |
+| TreeLB | `ProcessAtSync` → `PELevel::getStats` | a non-migratable object's value is added to the PE's background there |
+| `HybridBaseLB` | `ProcessAtSync` → `AssembleStats` | not built as a balancer module |
+| `+MetaLB` | the chosen balancer's path, at the steps MetaBalancer starts | MetaBalancer's samples (`sampleMetaLBLoad`) use `getObjTime` |
+| `+LBAsync` | the balancer's path | the value passed is frozen at the join and scaled by `sampleScale` |
+| `+LBPeriod` | the balancer's path, from the periodic callback | elements are not stopped; nothing tested |
+
+An element is in the statistics of the PE that holds it when that PE reads.
+One that moves between two PEs' reads of the same step (a `migrateMe` from an
+entry method it runs while waiting at the barrier, or while it computes on
+under `+LBAsync`) is read on both PEs, its hook called twice and its load
+counted twice, or on neither, depending on the order of the reads. After a
+`migrateMe` between steps the measured load runs from the element's arrival:
+its new `LBObj` starts at 0, and the time it ran on the PE it left is gone
+with the old one (also from that PE's object time). The hook covers the host
+load only: a device load comes from CUPTI or from `setObjGPUTime`
+(`EstObjGPULoad`) made while the element's window is open.
+
 ## Limits
 
 - The idle time of a PE's first interval can be too large by a little over
@@ -74,12 +157,14 @@ or a mix, the result is the value of the last one in the map's order.
   `stopTiming`; `CkMigratable::recordLBSizes`, `setObjTime`, `getObjTime`,
   `sampleMetaLBLoad`, `lbStepLoad`; `CkLocMgr::staticStepLoad`, registered in
   `CkLocMgr::initLB`.
-- src/ck-core/ckmigratable.h: `modelLoad`.
+- src/ck-core/ckmigratable.h: `modelLoad`, `predictLBLoad`.
 - src/ck-ldb/lbdb.h: `LDCallbacks::stepLoad`.
 - src/ck-ldb/LBObj.{h,C}: the timer, `IncrementTime`, `setTiming`.
 - src/ck-ldb/LBDatabase.{h,C}: `ObjectStart`/`ObjectStop`,
-  `MeasuredObjTime`, `GetObjData`, `GetTime`, `BackgroundLoad`, `EstObjLoad`,
-  `ClearLoads`.
+  `MeasuredObjTime`, `GetObjData`, `readingObjs`, `GetTime`,
+  `BackgroundLoad`, `EstObjLoad`, `ClearLoads`.
+- src/ck-ldb/CentralLB.C (`BuildStatsMsg`), HybridBaseLB.C
+  (`AssembleStats`): the communication table's size after `GetObjData`.
 - src/ck-ldb/LBMachineUtil.C: total and idle time.
 - tests/charm++/load_balancing/model_load; lbsweep (`-spin`); async_arrival
-  (`checkSetLoad`).
+  (`checkSetLoad`); examples/charm++/load_balancing/predict_load.

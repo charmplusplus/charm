@@ -32,6 +32,7 @@ int ckLandingDeviceBlocks() { return ckLandingDeviceBlocksHeld.load(std::memory_
 #include "register.h"
 #include "trace.h"
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <numeric>
 #include <sstream>
@@ -2004,6 +2005,8 @@ void CkMigratable::UserSetLBLoad()
 {
   CkAbort("::UserSetLBLoad() not defined for this array element!\n");
 }
+
+double CkMigratable::predictLBLoad(double measuredLoad) { return measuredLoad; }
 
 #if CMK_LBDB_ON  // For load balancing:
 // user can call this helper function to set obj load (for model-based lb)
@@ -5482,11 +5485,20 @@ double CkLocMgr::staticStepLoad(void* rec, double measured)
 
 // A model-loaded element's load is the value it set, used once: a step at
 // which it set none reads 0, as an element that is not measured did before.
+// Then the element's own figure for the step.
 void CkMigratable::lbStepLoad(void* data)
 {
-  if (usesAutoMeasure) return;
-  *(double*)data = modelLoad;
-  modelLoad = 0.0;
+  double& load = *(double*)data;
+  if (!usesAutoMeasure)
+  {
+    load = modelLoad;
+    modelLoad = 0.0;
+  }
+  load = predictLBLoad(load);
+  if (!std::isfinite(load) || load < 0.0)
+    CkAbort("predictLBLoad of element %s returned %g: a load is a time in seconds, 0 or more "
+            "[combo M74]",
+            idx2str(thisIndexMax), load);
 }
 #endif
 

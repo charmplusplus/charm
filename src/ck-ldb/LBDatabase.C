@@ -85,9 +85,18 @@ void LBDatabase::DoneRegisteringObjects(LDOMHandle omh)
 }
 
 
+// GetObjData iterates objs while program code runs (predictLBLoad).
+static void abortIfReading(bool readingObjs)
+{
+  if (readingObjs)
+    CkAbort("An element was created, destroyed or migrated while its PE's load statistics "
+            "were read: predictLBLoad must not create, destroy or migrate elements [combo M82]");
+}
+
 LDObjHandle LBDatabase::RegisterObj(LDOMHandle omh, CmiUInt8 id,
                                     void* userPtr, int migratable) {
 #if CMK_LBDB_ON
+  abortIfReading(readingObjs);
   LDObjHandle newhandle;
 
   newhandle.omhandle = omh;
@@ -118,6 +127,7 @@ LDObjHandle LBDatabase::RegisterObj(LDOMHandle omh, CmiUInt8 id,
 
 void LBDatabase::UnregisterObj(LDObjHandle h)
 {
+  abortIfReading(readingObjs);
   delete objs[h.handle].obj;
 
   objs[h.handle].obj = nullptr;
@@ -234,7 +244,11 @@ void LBDatabase::GetObjData(LDObjData *dp)
     // Replaces the load in the statistics only: obj_walltime, and so the
     // background, keeps the measured time.
     const LDStepLoadFn stepLoad = oms[obj->parentOM().handle]->callbacks.stepLoad;
-    if (stepLoad != nullptr) d.wallTime = stepLoad(obj->getLocalUserData(), d.wallTime);
+    if (stepLoad != nullptr) {
+      readingObjs = true;
+      d.wallTime = stepLoad(obj->getLocalUserData(), d.wallTime);
+      readingObjs = false;
+    }
     if (obj->data.migratable) {
       counted++;
       sumScale += f;
@@ -244,7 +258,7 @@ void LBDatabase::GetObjData(LDObjData *dp)
     *dp++ = d;
   }
   if (_lb_args.debug() > 0) {
-    // Once per interval (the stats are read more than once per step); the
+    // Once per interval (a balancer reads the stats once per step); the
     // interval clock tells the reads of one step from those of the next.
     LBRealType period = 0, cpu = 0;
     TotalTime(&period, &cpu);

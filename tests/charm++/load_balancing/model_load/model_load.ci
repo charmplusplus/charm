@@ -1,6 +1,7 @@
 mainmodule model_load {
   extern module CentralLB;
   readonly CProxy_Main mainProxy;
+  readonly CProxy_Charger chargerProxy;
 
   initnode void registerProbeLB(void);
 
@@ -19,7 +20,16 @@ mainmodule model_load {
   };
 
   array [1D] Elem {
-    entry Elem(int nmeasured);
+    entry Elem(int nm, int n, bool predict, bool negative, bool charge, bool send,
+               bool destroy);
     entry void step(int s);
+    entry void atSync();
+    entry void note();
+  };
+
+  // Charges time to a local element from a group entry method.
+  group Charger {
+    entry Charger(CProxy_Elem arr);
+    entry void charge(int idx, double secs);
   };
 };
