@@ -2351,7 +2351,8 @@ void MetisLB::work(LDStats* stats)
     // call to call. Strictly less: with no edges both cuts are zero.
     double cutBase = 0.0, cutFresh = 0.0, cutNeeded = 0.0;
     bool moreLocal = false;
-    if (!costCfg.calibrated && moving > 0 && metisMinCutGain() >= 0.0)
+    const bool cutCompared = !costCfg.calibrated && moving > 0 && metisMinCutGain() >= 0.0;
+    if (cutCompared)
     {
       cutBase = cutCost(base);
       cutFresh = cutCost(fresh);
@@ -2393,7 +2394,9 @@ void MetisLB::work(LDStats* stats)
     {
       const double inPlace = migLoad > 0.0 ? 100.0 * keptLoad / migLoad : 100.0;
       // What the new partition is judged against.
-      const char* against = refinedOk ? "the refined" : "the current";
+      const char* against = refinedOk         ? "the refined"
+                            : evacuating > 0 ? "the mapping with only the moves off unavailable PEs"
+                                             : "the current";
       if (costCfg.calibrated)
         CkPrintf("[%d] MetisLB priced: step bound %.6f, refined %.6f (%d move(s)), new partition "
                  "%.6f, comm and migration included (saves %.6f s/interval over %s, %.1f%% "
@@ -2404,14 +2407,21 @@ void MetisLB::work(LDStats* stats)
                  cutOld, cutNew, moving, migration, costCfg.placementLifetimeIntervals, inPlace,
                  verdict);
       else
+      {
+        char cut[128] = "cut not compared";
+        if (cutCompared)
+          snprintf(cut, sizeof cut,
+                   "cut between PEs %.6g bytes there, %.6g new (%+.1f%%, against -%.0f%%)",
+                   cutBase, cutFresh,
+                   cutBase > 0.0 ? 100.0 * (cutFresh - cutBase) / cutBase : 0.0,
+                   100.0 * cutNeeded);
         CkPrintf("[%d] MetisLB decision: step bound %.6f, refined %.6f (%d move(s)), new "
                  "partition %.6f (saves %.6f s/interval over %s, %.1f%% against a floor of "
-                 "%.1f%%); cut between PEs %.6g bytes there, %.6g new (%+.1f%%, against -%.0f%%); "
-                 "%d migration(s), %.1f%% of the migratable load in place; %s\n",
+                 "%.1f%%); %s; %d migration(s), %.1f%% of the migratable load in place; %s\n",
                  CkMyPe(), boundOld, boundRefined, refinedMoves, boundNew, gain, against,
-                 boundOld > 0.0 ? 100.0 * gain / boundOld : 0.0, 100.0 * metisMinGain(),
-                 cutBase, cutFresh, cutBase > 0.0 ? 100.0 * (cutFresh - cutBase) / cutBase : 0.0,
-                 100.0 * cutNeeded, moving, inPlace, verdict);
+                 boundOld > 0.0 ? 100.0 * gain / boundOld : 0.0, 100.0 * metisMinGain(), cut,
+                 moving, inPlace, verdict);
+      }
     }
     if (applyFresh)
     {
