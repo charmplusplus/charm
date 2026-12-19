@@ -69,6 +69,9 @@ from dump file".
   - Migration size: the dump's `pupSize`; objects that never packed have 0,
     and those take `--obj-bytes` (default 1024).
   - Communication: object-to-object records of the first dump.
+  - `--positions FILE`: lines `omId objId x y [z]`, a position for every
+    object, in place of any the dump carries (for example a 2-D chare
+    array's index).
   - `--decide-loads FILE`: lines `K omId objId load`; the strategies decide
     on these loads at input step K (objects not listed keep the measured
     load), while every measure uses the dumps' loads. For example a predicted

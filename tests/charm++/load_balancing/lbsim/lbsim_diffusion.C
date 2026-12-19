@@ -4,16 +4,17 @@
 // runtime calls (doc/internals/diffusion-lb.md, "The decisions"):
 // diffusionGraphCandidates and diffusionBuildGraph (DiffusionGraph.h),
 // diffusionRoundFlows (DiffusionFlow.h), MetricComm (DiffusionMetric.h, .C)
-// and diffusionSelectMoves (DiffusionSelect.h). What this file does in place of
-// the chare (DiffusionLB.C, DiffusionLB.ci): it gathers each node's inputs from
-// the model, runs the rounds of every node in lockstep, and applies the moves.
-// A node is one process with one PE, so the placement within a process
-// (DiffusionWithin.h) has nothing to do.
+// and diffusionSelectMoves (DiffusionSelect.h), then diffusionWithinAllocate
+// (DiffusionWithin.h). What this file does in place of the chare (DiffusionLB.C,
+// DiffusionLB.ci): it gathers each node's inputs from the model, runs the rounds
+// of every node in lockstep, and applies the moves. A node is one process with
+// one PE, so the placement within a process puts every object on rank 0.
 #include "DiffusionCostModel.h"
 #include "DiffusionFlow.h"
 #include "DiffusionGraph.h"
 #include "DiffusionMetric.h"
 #include "DiffusionSelect.h"
+#include "DiffusionWithin.h"
 #include "lbsim_model.h"
 
 #include <algorithm>
@@ -379,6 +380,27 @@ void DiffusionStrategy::decide(const StepInput& in, const std::vector<int>& map,
   double unshed = 0.0;
   int priced = 0, refused = 0;
   const int moved = acrossProcess(in, map, newMap, unshed, priced, refused);
+
+  // withinProcess: each node places the objects that stay and the ones that
+  // arrived on its one PE.
+  {
+    std::vector<std::vector<int>> held(nodes.size());
+    for (int i = 0; i < in.model.n; i++) held[newMap[i]].push_back(i);
+    for (const VNode& n : nodes)
+    {
+      const std::vector<int>& h = held[n.id];
+      std::vector<double> load(h.size());
+      std::vector<int> current(h.size());
+      std::vector<char> movable(h.size());
+      for (size_t a = 0; a < h.size(); a++)
+      {
+        load[a] = in.load[h[a]];
+        current[a] = map[h[a]] == n.id ? 0 : -1;
+        movable[a] = in.model.migratable[h[a]];
+      }
+      diffusionWithinAllocate(load, current, movable, 1, opt.minImbalance);
+    }
+  }
 
   // The chare's messages: PE 0 gathers one report per process and answers
   // each (loadDimReport / loadDimVerdict, the graph at the first step) and does

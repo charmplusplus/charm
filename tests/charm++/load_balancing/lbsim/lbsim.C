@@ -51,6 +51,7 @@ struct Options
   // dump input
   std::vector<std::string> dumps;
   std::string decideFile;          // --decide-loads: loads the strategies decide on
+  std::string positionsFile;       // --positions: object positions for dumps without them
   std::string centroidSpec;        // userdata:OFF:DIM:float|double, or none
   // both
   double objBytes = -1;            // migration size when the input has none
@@ -100,6 +101,7 @@ void usage()
       "  --dump F [F ...]        +LBDump files (formats 3, 4, pos, pos-nnodes); several = a series\n"
       "    --decide-loads FILE   lines \"K omId objId load\": the strategies decide on these loads at\n"
       "                          input step K; the measures use the dumps' loads\n"
+      "    --positions FILE      lines \"omId objId x y [z]\": object positions (replace the dump's)\n"
       "    --centroid userdata:OFF:DIM:float|double | none   object centroids from LB user data\n"
       " placement and steps:\n"
       "  --nodes P               virtual nodes (default: the dump's PEs)\n"
@@ -206,6 +208,7 @@ bool parse(int argc, char** argv, Options& o)
     }
     else if (a == "--csv") { need(1); o.csv = argv[++i]; }
     else if (a == "--decide-loads") { need(1); o.decideFile = argv[++i]; }
+    else if (a == "--positions") { need(1); o.positionsFile = argv[++i]; }
     else if (a == "--check-final-below") { need(1); o.checkFinalBelow = atof(argv[++i]); }
     else if (a == "--expect-objects") { need(1); o.expectObjects = atoi(argv[++i]); }
     else if (a == "--k") { need(1); o.sim.k = atoi(argv[++i]); }
@@ -738,6 +741,39 @@ void buildFromDumps(const Options& o, SimModel& m)
           }
         }
         m.posSource = "LB user data at offset " + std::to_string(cs.off);
+      }
+      if (!o.positionsFile.empty())
+      {
+        // Lines "omId objId x y [z]", every object once; the first line sets the dimension.
+        FILE* pf = fopen(o.positionsFile.c_str(), "r");
+        if (pf == NULL) { fprintf(stderr, "lbsim: cannot open %s\n", o.positionsFile.c_str()); exit(1); }
+        std::vector<double> pos;
+        std::vector<char> seen(m.n, 0);
+        int dim = 0, set = 0;
+        char line[512];
+        while (fgets(line, sizeof(line), pf))
+        {
+          int om;
+          unsigned long long id;
+          double v[3];
+          const int got = sscanf(line, "%d %llu %lf %lf %lf", &om, &id, &v[0], &v[1], &v[2]);
+          if (got < 4) continue;
+          if (dim == 0) { dim = got - 2; pos.assign((size_t)m.n * dim, 0.0); }
+          auto it = index.find({om, (uint64_t)id});
+          if (it == index.end() || got - 2 != dim) continue;
+          for (int a = 0; a < dim; a++) pos[(size_t)it->second * dim + a] = v[a];
+          set += !seen[it->second];
+          seen[it->second] = 1;
+        }
+        fclose(pf);
+        if (set != m.n)
+        {
+          fprintf(stderr, "lbsim: %s gives positions for %d of %d objects\n", o.positionsFile.c_str(), set, m.n);
+          exit(1);
+        }
+        m.posDim = dim;
+        m.pos = pos;
+        m.posSource = "file " + o.positionsFile;
       }
       // Object-to-object sends of the first dump.
       long other = 0;
