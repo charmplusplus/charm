@@ -48,11 +48,13 @@ LBS += GreedyLB,+balancer,RotateLB:-expect,improve/rotate
 LBS += MetisLB,+balancer,DummyLB:-expect,improve/dummy,-tol,1.5
 LBS += RotateLB,+balancer,DummyLB,+LBLoop:-expect,rotate/dummy/rotate
 # A chain that starts with a DistBaseLB balancer: DistributedLB hands over
-# once its step's arrivals have landed, to a TreeLB balancer (which aborts on
-# an arrival it did not order) or to a CentralLB one, and with +LBLoop back.
+# once its step's arrivals have landed (on arrival counts, and on the move
+# ledger with +LBSyncResume), to a TreeLB balancer (which aborts on an arrival
+# it did not order) or to a CentralLB one; with +LBLoop it comes back (the
+# loopback line under test).
 LBS += DistributedLB,+balancer,RotateLB:-expect,improve/rotate,-tol,2.0
+LBS += DistributedLB,+balancer,RotateLB,+LBSyncResume:-expect,improve/rotate,-tol,2.0
 LBS += DistributedLB,+balancer,GreedyRefineCentralLB:-expect,improve/improve,-tol,2.0
-LBS += DistributedLB,+balancer,RotateLB,+LBLoop:-expect,improve/rotate/improve/rotate,-steps,4,-tol,2.0
 # Manual load balancing: TurnManualLBOn on every PE, CkStartLB from Main once
 # every element has called AtSync; for the distributed balancers, which start
 # the step only on the PE that calls it, on every PE (-manual 2).
@@ -185,6 +187,17 @@ define batched
 	rm -f batched.out
 endef
 
+# lbsweep $(1) with +LBDebug 1 and +LBLoop: the DistBaseLB balancer $(2), first
+# in the list, must start steps 0 and 2 ("[$(2)] Load balancing step N
+# starting"), so the chain came back to it.
+define loopback
+	$(call run, ./lbsweep +p4 +LBDebug 1 $(1)) > loop.out 2>&1 || { cat loop.out; exit 1; }
+	cat loop.out
+	grep -q "^\[$(2)\] Load balancing step 0 starting" loop.out
+	grep -q "^\[$(2)\] Load balancing step 2 starting" loop.out
+	rm -f loop.out
+endef
+
 # lbsweep $(1) with +LBDebug 1, which prints the deciding PE of each step (in
 # process order, so sorted by step); they must be $(2): +LBCentPE while it is available in the previous step's
 # decision, else the lowest available PE. $(3) sets the process count.
@@ -232,6 +245,8 @@ endif
 
 test: lbsweep
 	$(foreach e,$(LBS),$(call lbline,$(e)))
+	# +LBLoop back to a DistBaseLB balancer.
+	$(call loopback,-expect improve/rotate/improve/rotate -steps 4 -tol 2.0 +balancer DistributedLB +balancer RotateLB +LBLoop,DistributedLB)
 	# Batches decided off PE 0: on PE 1 (+LBCentPE 1), with and without
 	# +LBAsync, and by the concurrent search of the GPU greedy-refine
 	# balancer, where the PE with the best solution decides.
@@ -359,4 +374,4 @@ smptest: all
 
 clean:
 	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out \
-	  evacuate.out decider.out scale0.* scale20.* nbors.out
+	  evacuate.out decider.out scale0.* scale20.* loop.out nbors.out
