@@ -17,6 +17,7 @@ mainmodule lbsweep {
   readonly double hostShare;
   readonly int mapByProcess;
   readonly int skewCount;
+  readonly std::vector<double> blockWeights;
   readonly int ghosts;
 
   initproc void lbsweepInitProc(void);

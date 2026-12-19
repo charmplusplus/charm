@@ -78,6 +78,10 @@
 // -n 100 on 4 PEs, in one process or in two, the first PE of each process
 // holds 27 elements and the second 23, 8% above and below the mean.
 //
+// With -blockweights w0/w1/... the elements are split into as many equal
+// blocks as weights, and every load of block b is multiplied by wb: with
+// -map process and one weight per process, the processes' loads.
+//
 // With -device 1 (GPU builds only) every element reports its load as device
 // time (setObjGPUTime) and a share of it as host time (setObjTime): a sixteenth,
 // or s times with -hostshare s. The PEs that drive the same GPU
@@ -106,7 +110,7 @@
 //       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
 //       [-availnone 0] [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread]
-//       [-skew 0] [-inprocess 0] [-ghosts 1|0|2] +balancer GreedyLB
+//       [-skew 0] [-blockweights 1/1] [-inprocess 0] [-ghosts 1|0|2] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #if CMK_GPU
 #include "hapi.h"
@@ -135,6 +139,7 @@
 /* readonly */ double hostShare;
 /* readonly */ int mapByProcess;
 /* readonly */ int skewCount;
+/* readonly */ std::vector<double> blockWeights;
 /* readonly */ int ghosts;
 
 // Runs on every PE before the main chare: manual mode has to be on everywhere
@@ -157,8 +162,17 @@ enum { PROFILE_HEAVY, PROFILE_DISTINCT, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_Z
 // as background load.
 static const double UNIT = 10.0;
 
+static double profileLoad(int i, int step);
+
 // The load the checks use; PROFILE_ZERO counts elements.
 static double loadOf(int i, int step)
+{
+  const int nb = (int)blockWeights.size();
+  if (nb == 0) return profileLoad(i, step);
+  return profileLoad(i, step) * blockWeights[(int)((long)i * nb / numElems)];
+}
+
+static double profileLoad(int i, int step)
 {
   switch (profile)
   {
@@ -506,6 +520,17 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-inprocess")) inProcess = atoi(val);
       else if (!strcmp(o, "-ghosts")) ghosts = atoi(val);
       else if (!strcmp(o, "-skew")) skewCount = atoi(val);
+      else if (!strcmp(o, "-blockweights"))
+      {
+        std::string list = val;
+        size_t start = 0, slash;
+        do
+        {
+          slash = list.find('/', start);
+          blockWeights.push_back(atof(list.substr(start, slash - start).c_str()));
+          start = slash + 1;
+        } while (slash != std::string::npos);
+      }
       else if (!strcmp(o, "-map"))
       {
         if (!strcmp(val, "process")) mapByProcess = 1;

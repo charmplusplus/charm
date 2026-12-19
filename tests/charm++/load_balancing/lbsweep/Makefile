@@ -368,14 +368,25 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# The neighbour graph (nbors.awk checks the lists +LBDebug 2 prints): four
 	# processes even against each other, each talking to its two ring
 	# neighbours only, with +LBDiffusionNumNbors 3: three neighbours each; six
-	# processes with +LBDiffusionNumNbors 4: symmetric, two to four each.
+	# processes with +LBDiffusionNumNbors 4: symmetric, two to four each. That
+	# run checks -tol 1.6: about 10 elements per process, the heavy ones 35% of
+	# the mean process load; the rounds plan each process down to the target
+	# (1.1 times the mean) and stop, and a heavy element larger than what is
+	# left of a neighbour's share stays (step 2 ends at 1.558).
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect improve -map process -inprocess 1 -profile uniform -nonmig 0 +LBDiffusionNumNbors 3 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=4 -v least=3 -v most=3 -f nbors.awk nbors.out
-	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -steps 4 -expect improve -tol 1.5 +LBDiffusionNumNbors 4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
+	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -steps 4 -expect improve -tol 1.6 +LBDiffusionNumNbors 4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=6 -v least=2 -v most=4 -f nbors.awk nbors.out
 	rm -f nbors.out
+	# Six processes of one PE on the default ring, the processes' loads 1.15,
+	# 1.06, 0.97, 0.90, 0.97 and 1.06 times a uniform element: the first is
+	# 1.13 times the mean, above the target (1.1 times the mean), and every
+	# process is within the threshold (10%) of its neighbours. The first must
+	# send to its lighter neighbours in step 0 (-tol 1.10), and nothing may move
+	# after it (-maxmig 0).
+	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -n 600 -map process -profile uniform -nonmig 0 -blockweights 1.15/1.06/0.97/0.90/0.97/1.06 -expect improve -tol 1.10 -maxmig 0 +balancer DiffusionLB)
 endif
 endif
 
