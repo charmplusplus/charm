@@ -340,6 +340,15 @@ void _loadbalancerInit()
       "The max/avg load ratio that DistributedLB will attempt to achieve");
   CmiGetArgIntDesc(argv, "+DistLBMaxPhases", &_lb_args.maxDistPhases(),
                    "The maximum number of phases that DistributedLB will attempt");
+  CmiGetArgIntDesc(argv, "+LBSFCSamples", &_lb_args.sfcSamples(),
+                   "SFCLB: initial probes each process contributes (default 4)");
+  CmiGetArgDoubleDesc(argv, "+LBSFCTolerance", &_lb_args.sfcTolerance(),
+                      "SFCLB: a splitter is accepted within this share of the mean process "
+                      "load of its target (default 0.005)");
+  CmiGetArgIntDesc(argv, "+LBSFCRounds", &_lb_args.sfcRounds(),
+                   "SFCLB: the most histogram rounds of a step (default 4)");
+  if (_lb_args.sfcSamples() < 1 || _lb_args.sfcRounds() < 1 || !(_lb_args.sfcTolerance() >= 0.0))
+    CmiAbort("SFCLB: +LBSFCSamples and +LBSFCRounds take 1 or more, +LBSFCTolerance 0 or more\n");
 
   // set up init value for LBPeriod time in seconds
   // it can also be set by calling LBSetPeriod/LBManager::SetLBPeriod
@@ -637,6 +646,9 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+rescale_max_postponements");
   _registerCommandLineOpt("+LBPrintSummary");
   _registerCommandLineOpt("+LBNoBackground");
+  _registerCommandLineOpt("+LBSFCSamples");
+  _registerCommandLineOpt("+LBSFCTolerance");
+  _registerCommandLineOpt("+LBSFCRounds");
   _registerCommandLineOpt("+LBObjOnly");
   _registerCommandLineOpt("+LBTestPESpeed");
   _registerCommandLineOpt("+LBSameCpus");
