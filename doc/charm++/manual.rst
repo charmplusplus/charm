@@ -3374,6 +3374,69 @@ Listed below are the distributed load balancers:
   probabilistic transfer of load. This is a refinement based
   strategy. (``+balancer DistributedLB``)
 
+- **DiffusionLB**: Diffuses load between neighbouring processes, then
+  places the objects of each process on its PEs. It balances processes
+  first because moving an object between the PEs of one process is
+  cheap, and one between processes is not. (``+balancer DiffusionLB``)
+
+  Each process has neighbours: the processes before and after it in a
+  ring, and, with ``+LBDiffusionNumNbors k`` above 2, more chosen at the
+  first step, up to ``k`` neighbours in all (default 1: the ring alone).
+  The candidates are the processes, other than its ring neighbours, each
+  process's objects sent the most bytes to; the edges with the most bytes
+  come first, and an edge is added while both of its ends have fewer than
+  ``k`` neighbours. The neighbours stay the same for the rest of the run. In each
+  step the processes exchange their loads with their neighbours for up to
+  40 rounds of diffusion, which decide how much load each process sends to
+  each neighbour: a process above the target (below) sends each lighter
+  neighbour a share of the difference, until every process is within the
+  target; load goes only to a neighbour the process's objects
+  communicate with, or to one that holds no objects, unless it
+  communicates with none. A process hands over only objects it held at the
+  start of the step, so load that has to cross several processes takes
+  several steps. It then chooses the objects that leave, for each neighbour
+  a heavy object on its boundary with that neighbour first and then objects
+  that communicate with the ones already chosen, so that each neighbour
+  receives a connected piece; objects that communicate with no other object
+  of the process are taken one after another. Last, each process places
+  every object it now holds, staying or arriving, on one of its PEs:
+  heaviest first, an object stays on its PE while that PE's load stays
+  within the within-process tolerance of the process's mean, and the
+  others go to the least loaded PE. With one process only this last part
+  runs. With several processes, DiffusionLB turns on the recording of
+  communication between objects (``+LBCommOn``), which costs a little on
+  every send to an array element.
+
+  The target between processes is the mean process load times 1 +
+  ``+LBDiffusionMinImbalance f`` (default 0.10): a process at or below it
+  sends nothing. Inside a process an
+  object stays on its PE while the PE's load stays within
+  ``+LBDiffusionWithinTolerance f`` (default 0.03) above the process's
+  mean; a move inside a process is a local copy, so this tolerance is
+  tighter, and with both at 0.10 a PE could stay up to 1.1 x 1.1 = 1.21
+  times the mean. ``+LBDiffusionMaxMoveFrac f`` (default 1.0) caps the
+  load a process hands to other processes in one step at that fraction of
+  its migratable load. ``+LBDiffusionBeta b`` in [1, 2) adds momentum to
+  the rounds (second-order diffusion; default 1.0, none). With a
+  transfer-cost table (``+LBCostConfig <file>``, the format MetisLB reads
+  above), a move to another process is made only when the load it sheds is
+  worth more than its migration, divided by the intervals the placement is
+  expected to last, plus the communication it adds. The processes diffuse
+  the load dimension that binds the step, as MetisLB balances it
+  (``+LBDiffusionGpuDim`` and ``+LBDiffusionHostDim`` force one), and the
+  placement within a process balances host time. Object loads are read
+  from the load balancing database, measured or set by the application;
+  when every object's load is zero, nothing moves.
+
+  DiffusionLB places objects on every PE: a PE marked unavailable with
+  ``set_avail_vector`` aborts the step. Under manual load balancing
+  (``TurnManualLBOn``) every PE must call ``CkStartLB``, as for
+  DistributedLB; a call on one PE starts the step on that PE only, and the
+  step does not finish. It works with ``+LBAsync``, ``+LBSyncResume`` and
+  ``+MetaLB``, and every process must have the same number of PEs, which
+  reconverse requires. ``+LBDebug 1`` prints each step's load dimension and, for
+  each process, the objects that left it, arrived and moved within it.
+
 Custom strategies should be built using TreeLB or DistBaseLB (the base
 class for DistributedLB). Custom strategies that are based on
 CentralLB or HybridBaseLB will continue to be supported for now, but
@@ -4003,7 +4066,7 @@ Below are the descriptions about the compiler and runtime options:
        used Charm++ built-in load balancers. This set includes the
        following commonly used load balancers: *TreeLB (usable with
        Greedy, GreedyRefine, RefineA, RefineB, Dummy, Random, and
-       Rotate) and DistributedLB*.
+       Rotate), DistributedLB and DiffusionLB*.
 
    - | *-module EveryLB*
      | links a special module EveryLB which includes all Charm++ load
@@ -11140,7 +11203,8 @@ The pool's free blocks are tried first, and the pool grows into free device
 memory when they do not fit. An arrival that does not fit waits, and after
 120 seconds is admitted anyway with a warning. This check is what bounds the
 migrations of balancers that do not plan against device memory (the
-strategies of ``TreeLB`` and ``DistributedLB``) and of ``migrateMe``.
+strategies of ``TreeLB``, ``DistributedLB`` and ``DiffusionLB``) and of
+``migrateMe``.
 
 A move needs device memory beyond the chare's own state: at its source, a
 staging block the size of its device payload (rounded up to a power of two
@@ -11157,7 +11221,7 @@ ordered): that move takes its staging block at the safe point, and if the
 device has no room it is dropped and the chare stays where it is. The first
 drop on a PE prints a message; with *+LBDebug* each PE also prints, as it
 resumes a step, how many moves it dropped since its previous resume. Balancers
-built on ``CentralLB`` or ``DistBaseLB`` (``DistributedLB``), with or without
+built on ``CentralLB`` or ``DistBaseLB`` (``DistributedLB``, ``DiffusionLB``), with or without
 *+LBSyncResume*, carry on without the move; the others abort. Two nearly full devices that exchange chares can wait on each
 other, each one's memory held by payloads staged for the other: only the
 timeout ends that wait, and the run then aborts if the receive buffer still
@@ -11937,7 +12001,8 @@ global reduction after every arrival has been counted, as ``+LBSyncResume``
 does for every step: every origin has the new access before any
 ``ResumeFromSync``. The balancer learns this from the statistics it gathers
 (one bit per PE), with no flag; other steps resume as they otherwise would.
-Two kinds of step do not gather the bit, and there such an owner still needs
+The CentralLB balancers, TreeLB, DistributedLB and DiffusionLB gather it. Two
+kinds of step do not gather the bit, and there such an owner still needs
 ``+LBSyncResume``; without it its migration aborts, saying to add the flag: a
 TreeLB step that balances only within subtrees (a tree level with
 ``step_freq`` in ``+TreeLBFile``), and a balancer derived from HybridBaseLB. An

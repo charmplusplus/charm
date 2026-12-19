@@ -1,0 +1,101 @@
+module DiffusionLB
+{
+  include "DiffusionLBMsg.h";
+  extern module DistBaseLB;
+  initnode void lbinit(void);
+
+  // The messages of the strategy are expedited, so that an application that
+  // keeps the queues of its PEs full does not delay each hop of a step.
+  group[migratable] DiffusionLB : DistBaseLB
+  {
+    entry void DiffusionLB(const CkLBOptions&);
+
+    entry[expedited] void ReceiveStats(int pe, double walltime, int syncBit,
+                                       std::vector<LDObjData> objs, std::vector<LDCommData> comm);
+    entry[expedited] void loadDimReport(int proc, double sumHost, double maxHost, double sumDev,
+                                        double maxDev, int peCount, double period, int syncBit,
+                                        std::vector<int> candProcs,
+                                        std::vector<double> candBytes);
+    entry[expedited] void loadDimVerdict(int device, double globalAvg, int syncBit, int hasGraph,
+                                         std::vector<int> nbors);
+
+    // The notional load of a neighbour for round itr, with its host time per PE,
+    // its device time, its PE count and its object count.
+    entry[expedited] void ReceiveLoadInfo(int itr, double load, int proc, double hostPerPe,
+                                          double dev, int peCount, int objCount);
+    // The flow a neighbour sends this process in round itr.
+    entry[expedited] void PseudoLoad(int itr, double load, int proc);
+    entry[expedited] void pseudoMetricContribute(double metric, double level);
+    entry[expedited] void pseudoVerdict(double maxRatio, double maxLevel);
+
+    entry[expedited] void ReceiveTokens(int fromProc, std::vector<DiffusionToken> tokens);
+    entry[expedited] void ReceivePlacements(int fromProc,
+                                            std::vector<DiffusionPlacement> placements);
+    entry[expedited] void ReceiveOrders(std::vector<DiffusionPlacement> moves, int arrivals,
+                                        int syncBit);
+
+    // The rounds of a root: exchange loads with the neighbours, plan the flows
+    // of the round, and stop on the verdict of PE 0.
+    entry [expedited] void pseudoRounds()
+    {
+      serial { initRounds(); }
+      while (pseudoItr < diffusionIterations() && !pseudoConverged)
+      {
+        serial "Send_load"
+        {
+          for (int i = 0; i < neighborCount; i++)
+            thisProxy[rootOf(neighbors[i])].ReceiveLoadInfo(
+                pseudoItr, myPseudoLoad, myProc, sumHost / procSize, sumDev, procSize,
+                (int)objs.size());
+        }
+        for (tempItr = 0; tempItr < neighborCount; tempItr++)
+        {
+          when ReceiveLoadInfo[pseudoItr](int itr, double load, int proc, double hostPerPe,
+                                          double dev, int peCount, int objCount) serial
+          {
+            const int pos = findNborIdx(proc);
+            CkAssert(pos >= 0);
+            loadNeighbors[pos] = load;
+            nborHostPerPe[pos] = hostPerPe;
+            nborDev[pos] = dev;
+            nborPes[pos] = peCount;
+            nborObjs[pos] = objCount;
+          }
+        }
+        serial "Plan" { pseudoLoadBalancing(); }
+        for (tempItr = 0; tempItr < neighborCount; tempItr++)
+        {
+          when PseudoLoad[pseudoItr](int itr, double load, int proc) serial
+          {
+            const int pos = findNborIdx(proc);
+            CkAssert(pos >= 0);
+            myPseudoLoad += load;
+            toSendLoad[pos] -= load;
+          }
+        }
+        serial "Convergence"
+        {
+          // As a share of the larger of the load of this process and the mean, so
+          // that a nearly empty process does not keep the rounds going.
+          const double denom = std::max(std::max(myLoad, globalAvg), 1e-12);
+          const double metric = fabs(myPseudoLoad - prevPseudoLoad) / denom;
+          prevPseudoLoad = myPseudoLoad;
+          thisProxy[0].pseudoMetricContribute(metric,
+                                              globalAvg > 0.0 ? myPseudoLoad / globalAvg : 0.0);
+        }
+        when pseudoVerdict(double maxRatio, double maxLevel) serial
+        {
+          pseudoConverged = (maxLevel <= 1.0 + _lb_args.diffusionMinImbalance() ||
+                             maxRatio <= diffusionPseudoConvergeRatio());
+          pseudoItr++;
+          if (myProc == 0 && _lb_args.debug() >= 1 &&
+              (pseudoConverged || pseudoItr == diffusionIterations()))
+            CkPrintf("[DiffusionLB] step %d: %d round(s), last change %.3g of the load, "
+                     "largest process %.3f of the mean\n",
+                     step(), pseudoItr, maxRatio, maxLevel);
+        }
+      }
+      serial { acrossProcess(); }
+    };
+  };
+};
