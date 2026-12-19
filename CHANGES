@@ -522,7 +522,8 @@ Arrays, reductions, multicast and load balancing:
   non-migratable objects: it drops the measured background only, as
   CentralLB does. lbsweep runs every balancer with +LBNoBackground
   (except its -spin rows), so that no check depends on timing, and
-  checks DistributedLB against what it guarantees (-expect distlb).
+  checks DistributedLB against what it guarantees (-expect distlb)
+  (#4568).
 
 - Array broadcasts are stored and checked by epoch for every array,
   including arrays with setStaticInsertion(true) and
