@@ -13101,6 +13101,23 @@ implementation of *UserSetLBLoad()* is simply to set the current chare
 object’s CPU load in load balancing framework. *setObjTime()* described
 above can be used for this.
 
+The runtime still times the entry methods of such an element, and the
+time counts as object time on its PE, so it is not part of the PE's
+background load, which balancers add to the PE's load. The load a
+balancer sees for the element is the one *UserSetLBLoad()* set, used
+once: at a step at which the element set none it is 0. *getObjTime()*
+returns the set value until the step's statistics read it. On one PE,
+balancers derived from ``CentralLB``, ``DistBaseLB`` and
+``HybridBaseLB`` read no statistics (some still clear the measured
+loads), so the value stays until the next *UserSetLBLoad()* replaces
+it. Under ``+LBAsync`` the set value is not scaled.
+(Before Charm++ 9.0.0-beta2 the time was counted as background, and a
+balancer counted the element twice: as background on its current PE and
+as its set load where it placed it.) With bound arrays, the elements of
+one location share one load; if several of them, or some of them, set
+their load, the value of one of them is used, which one is not
+specified.
+
 .. _lbWriteNewLB:
 
 Writing a new load balancing strategy

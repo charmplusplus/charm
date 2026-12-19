@@ -1,0 +1,25 @@
+mainmodule model_load {
+  extern module CentralLB;
+  readonly CProxy_Main mainProxy;
+
+  initnode void registerProbeLB(void);
+
+  // CentralLB that records the statistics it receives and moves nothing.
+  group [migratable] ModelLoadProbeLB : CentralLB {
+    entry void ModelLoadProbeLB(const CkLBOptions&);
+  };
+
+  group Pe0Map : CkArrayMap {
+    entry Pe0Map();
+  };
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry [reductiontarget] void stepDone(int n, double r[n]);
+  };
+
+  array [1D] Elem {
+    entry Elem(int nmeasured);
+    entry void step(int s);
+  };
+};

@@ -19,6 +19,9 @@ private:
   bool metaLBAhead;
   bool metaLBAheadStopped;  // stopped while ahead, at the credit's limit; pupped
   double prev_load;
+  // The load UserSetLBLoad set (setObjTime) for an element with
+  // usesAutoMeasure false, until the PE's statistics read it (lbStepLoad).
+  double modelLoad = 0.0;
   enum state : uint8_t {
     OFF,
     ON,
@@ -222,6 +225,10 @@ private:
   void lbJoinStep(int waitForMigration);
   void recordLBSizes();
   void sampleMetaLBLoad();
+  // The element's part of its location's load in the PE's statistics
+  // (CkLocMgr::staticStepLoad); data is the load, a double.
+  void lbStepLoad(void* data);
+  friend class CkLocMgr;
 public:
 
   void ReadyMigrate(bool ready);

@@ -231,6 +231,10 @@ void LBDatabase::GetObjData(LDObjData *dp)
       d.cpuTime *= f;
 #endif
     }
+    // Replaces the load in the statistics only: obj_walltime, and so the
+    // background, keeps the measured time.
+    const LDStepLoadFn stepLoad = oms[obj->parentOM().handle]->callbacks.stepLoad;
+    if (stepLoad != nullptr) d.wallTime = stepLoad(obj->getLocalUserData(), d.wallTime);
     if (obj->data.migratable) {
       counted++;
       sumScale += f;
@@ -420,12 +424,10 @@ void LBDatabase::SetObjJoinedStep(const LDObjHandle &_h, bool joined)
   // window as it stands at the entry's end. So the part of the entry before a
   // close, which belongs to the round being read, is billed here, and the part
   // before an open, which does not, is left out by restarting the entry's
-  // clock. The process's object time still counts the whole entry. An element
-  // that does not measure itself (usesAutoMeasure false) has no entry timer
-  // running, so there is nothing to split.
+  // clock. The process's object time still counts the whole entry.
   auto *activeRec = CkActiveLocRec();
   if (StatsOn() && activeRec != NULL && activeRec->getLdHandle() == _h &&
-      activeRec->isMeasured() && joined != obj->hasJoinedStep()) {
+      joined != obj->hasJoinedStep()) {
     LBRealType walltime, cputime;
     obj->StopTimer(&walltime, &cputime);
     obj->IncrementTime(walltime, cputime);  // nothing while joined
