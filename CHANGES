@@ -518,6 +518,12 @@ Arrays, reductions, multicast and load balancing:
   registered" (AMPI Jacobi, 8 processes x 2 PEs, every run). Each
   child in another process now gets its own copy (#4260).
 
+- TreeLB with +LBNoBackground no longer ignores the load of
+  non-migratable objects: it drops the measured background only, as
+  CentralLB does. lbsweep runs every balancer with +LBNoBackground
+  (except its -spin rows), so that no check depends on timing, and
+  checks DistributedLB against what it guarantees (-expect distlb).
+
 - Array broadcasts are stored and checked by epoch for every array,
   including arrays with setStaticInsertion(true) and
   setAnytimeMigration(false) (TCharm, AMPI, CkIO), so a broadcast

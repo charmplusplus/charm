@@ -2,6 +2,15 @@
 -include ../../../../include/conv-mach-opt.mak
 CHARMC = ../../../../bin/charmc $(OPTS)
 
+# Every run leaves the PEs' measured background out of the balancers'
+# statistics (+LBNoBackground), so that a decision depends on the modelled
+# loads only, not on how fast the machine ran the step. The -spin rows, which
+# test what a balancer does with measured background, and the rows that give
+# the flag themselves run as written.
+nobg = $(if $(findstring -spin,$(1))$(findstring +LBNoBackground,$(1) $(TESTOPTS)),,+LBNoBackground)
+lbsweep_testrun := $(firstword $(call run,))
+run = $(lbsweep_testrun) $(PRETESTOPTS) $(1) $(call nobg,$(1)) $(TESTOPTS)
+
 all: lbsweep
 
 lbsweep: lbsweep.o
@@ -21,7 +30,9 @@ LBS += RefineLB:-expect,improve,-tol,1.5,-maxmig,0.5
 LBS += RotateLB:-expect,rotate
 LBS += DummyLB:-expect,dummy
 LBS += RandCentLB:-expect,random
-LBS += DistributedLB:-expect,improve,-tol,2.0
+# DistributedLB's choices are random (gossip, receivers): -expect distlb checks
+# what it guarantees whatever they are (lbsweep.C).
+LBS += DistributedLB:-expect,distlb
 LBS += MetisLB:-expect,improve,-tol,1.5
 LBS += RecBipartLB:-expect,improve,-tol,1.5
 LBS += GreedyRefineCentralGPULB:-expect,improve

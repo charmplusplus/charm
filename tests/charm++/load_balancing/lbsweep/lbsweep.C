@@ -2,7 +2,9 @@
 // and checks the placement after each AtSync step.
 //
 // Elements report a modelled load (usesAutoMeasure = false, UserSetLBLoad),
-// so the checks do not depend on timing. PackedMap starts 3/4 of the
+// so the checks do not depend on timing. Their real run time is the PEs'
+// measured background, which the Makefile's runs leave out of the balancers'
+// statistics (+LBNoBackground) except with -spin. PackedMap starts 3/4 of the
 // elements on PE 0 and the rest on PEs 1..P/2-1 (all on PE 0 when P < 4),
 // leaving the upper half of the PEs empty. Every element exchanges a message with both ring
 // neighbours each iteration, so communication-aware balancers see a graph.
@@ -19,6 +21,18 @@
 //   rotate   every migratable element moved from PE p to (p+1)%P
 //   dummy    no element moved
 //   random   integrity checks only
+//   distlb   what DistributedLB guarantees whatever its random choices and the
+//            order of its messages, with r its target ratio
+//            (+DistLBTargetRatio) and avg the mean load over all PEs: nothing
+//            moves while the busiest PE is within r x avg; otherwise a PE that
+//            gives load started above r x avg, a PE that receives load started
+//            below it and ends at most at the first phase's threshold
+//            max(r x avg, (max + avg) / 2), and the busiest PE gets no busier.
+//            Step 0 must move an element when every PE below r x avg has room
+//            under it for the lightest migratable element of the busiest PE;
+//            that fails only if no gossip message reached the busiest PE (each
+//            PE sends at most 2 log2 P + 1 rounds to two random PEs; with 4 PEs
+//            the chance is below 1e-7)
 // -expect also takes one class per step separated by slashes, for runs that
 // give several +balancer options (step s uses the s-th class, the last one
 // for the rest): -expect rotate/dummy.
@@ -129,7 +143,7 @@ void lbsweepInitProc(void)
 
 static bool knownClass(const std::string& c)
 {
-  return c == "improve" || c == "rotate" || c == "dummy" || c == "random";
+  return c == "improve" || c == "rotate" || c == "dummy" || c == "random" || c == "distlb";
 }
 
 enum { PROFILE_HEAVY, PROFILE_DISTINCT, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO, PROFILE_TAIL };
@@ -725,6 +739,57 @@ class Main : public CBase_Main
       else if (expect == "dummy")
       {
         if (moved != 0) fail("elements moved under a balancer that must not move any");
+      }
+      else if (expect == "distlb")
+      {
+        const double r = _lb_args.targetRatio();
+        double sum = 0;
+        int busiest = 0;
+        for (int p = 0; p < P; p++)
+        {
+          sum += before[p];
+          if (before[p] > before[busiest]) busiest = p;
+        }
+        const double mean = sum / P, eps = 1e-9 * std::max(maxB, 1.0);
+        const double limit = r * mean, t0 = std::max(limit, (maxB + mean) / 2);
+        if (maxB < limit - eps && moved != 0)
+          fail("elements moved with the busiest PE within the target ratio");
+        if (maxB > limit + eps)
+        {
+          if (maxA > maxB + eps) fail("the busiest PE got busier");
+          for (int p = 0; p < P; p++)
+          {
+            if (after[p] > before[p] + eps && (before[p] > limit + eps || after[p] > t0 + eps))
+            {
+              snprintf(msg, sizeof(msg),
+                       "PE %d received load from %.1f to %.1f (limit %.1f, threshold %.1f)", p,
+                       before[p], after[p], limit, t0);
+              fail(msg);
+            }
+            if (after[p] < before[p] - eps && before[p] < limit - eps)
+            {
+              snprintf(msg, sizeof(msg), "PE %d gave load at %.1f, below the limit %.1f", p,
+                       before[p], limit);
+              fail(msg);
+            }
+          }
+          // Step 0 starts from the initial map, so the busiest PE's elements are known.
+          if (stepsDone == 0 && moved == 0)
+          {
+            double wmin = -1;
+            int movable = 0;
+            for (int i = 0; i < numElems; i++)
+              if (initialPe(i) == busiest && !isNonmig(i) && loadOf(i, 0) > 0)
+              {
+                movable++;
+                if (wmin < 0 || loadOf(i, 0) < wmin) wmin = loadOf(i, 0);
+              }
+            bool room = movable >= 2;
+            for (int p = 0; p < P; p++)
+              if (before[p] < limit - eps && before[p] + wmin > limit - eps) room = false;
+            if (room) fail("nothing moved, though every PE below the limit had room");
+          }
+        }
       }
 
     }
