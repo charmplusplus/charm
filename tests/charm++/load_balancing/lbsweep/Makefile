@@ -68,15 +68,15 @@ LBS += RotateLB,+balancer,DummyLB,+LBLoop:-expect,rotate/dummy/rotate
 # ledger with +LBSyncResume), to a TreeLB balancer (which aborts on an arrival
 # it did not order) or to a CentralLB one; with +LBLoop it comes back (the
 # loopback line under test).
-LBS += DistributedLB,+balancer,RotateLB:-expect,improve/rotate,-tol,2.0
-LBS += DistributedLB,+balancer,RotateLB,+LBSyncResume:-expect,improve/rotate,-tol,2.0
-LBS += DistributedLB,+balancer,GreedyRefineCentralLB:-expect,improve/improve,-tol,2.0
+LBS += DistributedLB,+balancer,RotateLB:-expect,distlb/rotate
+LBS += DistributedLB,+balancer,RotateLB,+LBSyncResume:-expect,distlb/rotate
+LBS += DistributedLB,+balancer,GreedyRefineCentralLB:-expect,distlb/improve,-tol,2.0
 # Manual load balancing: TurnManualLBOn on every PE, CkStartLB from Main once
 # every element has called AtSync; for the distributed balancers, which start
 # the step only on the PE that calls it, on every PE (-manual 2).
 LBS += GreedyLB:-expect,improve,-manual,1
 LBS += MetisLB:-expect,improve,-tol,1.5,-manual,1
-LBS += DistributedLB:-expect,improve,-tol,2.0,-manual,2
+LBS += DistributedLB:-expect,distlb,-manual,2
 LBS += DiffusionLB:-expect,improve,-tol,1.5,-manual,2
 # MetisLB with every 16th element fixed, at a tolerance that sees one element
 # over on a PE: METIS's partition alone is within its own tolerance there.
@@ -278,7 +278,7 @@ endif
 test: lbsweep
 	$(foreach e,$(LBS),$(call lbline,$(e)))
 	# +LBLoop back to a DistBaseLB balancer.
-	$(call loopback,-expect improve/rotate/improve/rotate -steps 4 -tol 2.0 +balancer DistributedLB +balancer RotateLB +LBLoop,DistributedLB)
+	$(call loopback,-expect distlb/rotate/distlb/rotate -steps 4 +balancer DistributedLB +balancer RotateLB +LBLoop,DistributedLB)
 	$(call loopback,-expect improve/rotate/improve/rotate -steps 4 -tol 1.5 +balancer DiffusionLB +balancer RotateLB +LBLoop,DiffusionLB)
 	# Batches decided off PE 0: on PE 1 (+LBCentPE 1), with and without
 	# +LBAsync, and by the concurrent search of the GPU greedy-refine
