@@ -215,7 +215,11 @@ object's record (where the program may have written it directly, an
 arrays the last element that returns true gives the value. A position that
 is not finite aborts (`[combo M102]`). `readingObjs` is set around the
 callback (M82). A balancer reads the slots with `LDObjData::getPosition` and
-`getSfcKey`, which find them through the PE's layout.
+`getSfcKey`, which find them through the PE's layout. SFCLB
+([sfc-lb.md](sfc-lb.md)) claims both slots in its two constructors and reads
+them from `DistBaseLB`'s `myStats`, on the PE that collected them; what it
+sends its process's root is the key or position it read, not the record
+(M118).
 
 ### Dump formats
 

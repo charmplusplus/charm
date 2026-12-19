@@ -34,6 +34,37 @@ What's new after Charm++ 9.0 (unreleased)
   doc/internals/lb-measurement.md; test:
   tests/charm++/load_balancing/lb_userdata_test, now run by CI.
 
+- SFCLB, a distributed balancer, in CommonLBs and EveryLB: it orders
+  the migratable objects along a Hilbert curve and cuts the order into
+  one contiguous range per process, of equal load, then each process's
+  range into one range per PE, of equal load with the PE's
+  non-migratable objects; each range goes to the process, and the PE,
+  that holds most of it already, so a step on unchanged loads moves
+  nothing. An object's place on the curve is the key its element gives
+  (CkMigratable::lbSfcKey), else the position it gives
+  (CkMigratable::lbPosition), else its array index of 1 to 3
+  dimensions; SFCLB claims the key and position slots of the LB user
+  data on every PE when it is created, and reads them from the
+  statistics. The cuts between processes come from histogram sort with
+  sampling (Harsh, Kale and Solomonik, SPAA 2019) among one root per
+  process, with options +LBSFCSamples, +LBSFCTolerance and
+  +LBSFCRounds; only objects that change process are sent to another
+  root. It honours set_avail_vector, moves elements that do not call
+  AtSync when one element's AtSync starts the step, works under
+  +LBAsync, +LBSyncResume and +MetaLB, and restarts from a disk
+  checkpoint. Non-migratable load is not compensated between
+  processes. It builds on the load-balancing simulator's SFC
+  strategies. Manual: "SFCLB: Space-Filling-Curve Load Balancing";
+  internals in doc/internals/sfc-lb.md; tests: lbsweep (-expect sfc, 1
+  to 4 processes), async_arrival, persistent (region_migrate),
+  ckpt_async.
+
+- Load balancing with PEs that resume each on their own: an element
+  handed the step back on its PE, then moved to a PE still in the same
+  step, that joined the next step there before that PE's resume, was
+  resumed by it as if for the next step (async_arrival kill -1 under
+  SFCLB, 8 of 8 runs). It now waits past the step it already had.
+
 - Incompatible: the load-balancing dump (+LBDump) is format 5, with the
   user data records once after the objects. Dumps of formats 1 to 4 are
   still read, without records. Formats 3 and 4 with records inline,

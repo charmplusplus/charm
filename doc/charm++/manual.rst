@@ -3468,9 +3468,16 @@ Listed below are the distributed load balancers:
   reconverse requires. ``+LBDebug 1`` prints each step's load dimension and, for
   each process, the objects that left it, arrived and moved within it.
 
+- **SFCLB**: Orders the migratable objects along a space-filling
+  curve and cuts the order into one contiguous range per process, of
+  equal load, then each process's range into one range per PE. Each
+  object needs a place on the curve: an application key, a position,
+  or an array index of 1 to 3 dimensions (see :numref:`sfcLb`).
+  (``+balancer SFCLB``)
+
 Custom strategies should be built using TreeLB or DistBaseLB (the base
-class for DistributedLB). Custom strategies that are based on
-CentralLB or HybridBaseLB will continue to be supported for now, but
+class for DistributedLB, DiffusionLB and SFCLB). Custom strategies that are
+based on CentralLB or HybridBaseLB will continue to be supported for now, but
 support for these will likely be dropped in a future release.
 
 All built-in load balancers that do not require external dependencies
@@ -3491,6 +3498,96 @@ a large number of nodes. Communication-aware load balancers like
 MetisLB and RecBipartLB are suitable for communication intensive
 applications. The compiler and runtime options are described in
 section :numref:`lbOption`.
+
+.. _sfcLb:
+
+SFCLB: Space-Filling-Curve Load Balancing
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+SFCLB places objects that are near each other in the application's
+space on the same process and PE. It orders the migratable objects
+along a space-filling curve, cuts the order into one contiguous range
+per process with equal migratable load, and cuts each process's range
+into one contiguous range per PE, so that each PE's total load,
+including its non-migratable objects, is as equal as the objects allow.
+Each range then goes to the process, and within it the PE, that already
+holds most of its objects, so a step on loads that have not changed
+moves nothing. The steps are distributed: one PE per process takes part
+in finding the cuts, and no PE gathers the objects of the whole job.
+
+Each migratable object needs a place on the curve, taken from the first
+of:
+
+#. its own key on the curve, from ``lbSfcKey`` (see
+   :ref:`lbPositionKey`). Equal keys are allowed. Use this when the
+   application has its own curve order (for example a key built from a
+   block number and a Morton order within the block);
+#. its position, from ``lbPosition``, 3 floats. SFCLB takes the Hilbert
+   key of the position within the bounding box of all positions, over
+   the axes along which the positions vary, 21 bits per axis in 3-D (31
+   in 1-D and 2-D);
+#. its array index, when the index has 1, 2 or 3 integer dimensions,
+   taken as a position.
+
+The key and the position are the two well-known slots of the object's
+LB user data record (see :ref:`lbPositionKey`). SFCLB claims both on
+every PE in its constructors, which run at startup for every balancer
+the program uses (named with ``+balancer``, or with ``-balancer`` when
+linking), and reads them from the statistics of each step. While they are claimed the runtime calls ``lbPosition`` and
+``lbSfcKey`` at every balancing step, also at the steps of the other
+balancers of a ``+balancer`` list, and each object's statistics carry
+the 32 bytes of the two slots. An element may write a slot into its
+record instead of overriding the method. Both methods default to
+``false``. A step aborts when a migratable object has none of the
+three, or when some objects give a key and others a position or an
+array index.
+
+.. code-block:: c++
+
+   class Block : public CBase_Block {
+     double center[3];
+     ...
+     bool lbPosition(float pos[3]) override {
+       // relative to the domain's center: see "Precision" in
+       // "Giving Balancers a Position or a Key"
+       for (int a = 0; a < 3; a++) pos[a] = (float)(center[a] - domainCenter[a]);
+       return true;
+     }
+   };
+
+The load of an object is its measured host time, or the time it sets
+(``setObjTime``) when ``usesAutoMeasure`` is false. When every load is 0
+the objects are spread by count.
+
+Options:
+
+- ``+LBSFCSamples N``: probes each process contributes to the first
+  round of the search for the cuts between processes (default 4).
+- ``+LBSFCTolerance T``: a cut between processes is accepted when the
+  load before it is within ``T`` times the mean process load of its
+  target (default 0.005). With 0 the cuts are exact, which can take
+  more rounds.
+- ``+LBSFCRounds R``: the most search rounds of a step (default 4);
+  after the last one the closest cut found is taken.
+- ``+LBDebug 1`` prints, per step, the rounds, the messages of the step
+  and the decision time; ``+LBDebug 2`` adds a line per process.
+
+Limits:
+
+- Non-migratable objects count within a process but not between
+  processes: every process gets the same migratable load per available
+  PE, whatever its non-migratable load.
+- Only host load is balanced; communication is not read, since the
+  curve keeps neighbours together.
+- PEs marked unavailable with ``set_avail_vector`` get no range, and a
+  process with no available PE gets none.
+
+SFCLB starts the way every balancer does: at ``AtSync``. Elements with
+``usesAtSync`` false are moved too, so a program that lets one element
+call ``AtSync`` after quiescence, with every other element at
+``usesAtSync = false``, balances all its migratable elements. Given
+first in a list, as in ``+balancer SFCLB +balancer DistributedLB``,
+SFCLB runs at the first step and the next balancer after it.
 
 .. _treeLb:
 
@@ -4106,7 +4203,7 @@ Below are the descriptions about the compiler and runtime options:
        used Charm++ built-in load balancers. This set includes the
        following commonly used load balancers: *TreeLB (usable with
        Greedy, GreedyRefine, RefineA, RefineB, Dummy, Random, and
-       Rotate), DistributedLB and DiffusionLB*.
+       Rotate), DistributedLB, DiffusionLB and SFCLB*.
 
    - | *-module EveryLB*
      | links a special module EveryLB which includes all Charm++ load
@@ -13814,7 +13911,8 @@ statistics of a ``CentralLB`` or ``DistBaseLB`` strategy:
       }
 
 Which balancers claim and read them, and what they do without them, is
-in each balancer's own section. ``+LBDump`` writes them and ``+LBSim``
+in each balancer's own section: SFCLB claims and reads both (see
+:ref:`sfcLb`). ``+LBDump`` writes them and ``+LBSim``
 reads them back (see :ref:`advancedlb`).
 
 Rules:
