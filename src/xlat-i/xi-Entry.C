@@ -474,13 +474,14 @@ void Entry::genChareDefs(XStr& str) {
       str << syncPreCall() << "CkRemoteCall(" << params << ");\n";
       str << syncPostCall();
     } else {  // Regular, non-sync message
-      str << "  if (ckIsDelegated()) {\n";
+      str << "  if (CkDelegateMgr *impl_dmgr = ckDelegatedTo()) {\n";
       if (param->hasRdma()) {
+        str << "    (void)impl_dmgr;\n";
         str << "  CkAbort(\"Entry methods with nocopy parameters not supported when "
                "called with delegation managers\");\n";
       } else {
         str << "    int destPE=CkChareMsgPrep(" << params << ");\n";
-        str << "    if (destPE!=-1) ckDelegatedTo()->ChareSend(ckDelegatedPtr(),"
+        str << "    if (destPE!=-1) impl_dmgr->ChareSend(ckDelegatedPtr(),"
             << params << ",destPE);\n";
       }
       str << "  } else {\n";
@@ -1012,13 +1013,14 @@ void Entry::genGroupDefs(XStr& str) {
       str << syncPostCall();
     } else {             // Non-sync, non-local entry method
       if (forElement) {  // Send
-        str << "  if (ckIsDelegated()) {\n";
+        str << "  if (CkDelegateMgr *impl_dmgr = ckDelegatedTo()) {\n";
         if (param->hasRdma()) {
+          str << "    (void)impl_dmgr;\n";
           str << "    CkAbort(\"Entry methods with nocopy parameters not supported "
                  "when called with delegation managers\");\n";
         } else {
           str << "     Ck" << node << "GroupMsgPrep(" << paramg << ");\n";
-          str << "     ckDelegatedTo()->" << node << "GroupSend(ckDelegatedPtr(),"
+          str << "     impl_dmgr->" << node << "GroupSend(ckDelegatedPtr(),"
               << parampg << ");\n";
         }
         str << "  } else {\n";
@@ -1026,8 +1028,8 @@ void Entry::genGroupDefs(XStr& str) {
             << "(" << parampg << opts << ");\n";
         str << "  }\n";
       } else if (container->isForSection()) {  // Multicast
-        str << "  if (ckIsDelegated()) {\n";
-        str << "     ckDelegatedTo()->" << node << "GroupSectionSend(ckDelegatedPtr(),"
+        str << "  if (CkDelegateMgr *impl_dmgr = ckDelegatedTo()) {\n";
+        str << "     impl_dmgr->" << node << "GroupSectionSend(ckDelegatedPtr(),"
             << params << ", ckGetNumSections(), ckGetSectionIDs());\n";
         str << "  } else {\n";
         str << "    void *impl_msg_tmp;\n";
@@ -1040,9 +1042,9 @@ void Entry::genGroupDefs(XStr& str) {
         str << "    }\n";
         str << "  }\n";
       } else {  // Broadcast
-        str << "  if (ckIsDelegated()) {\n";
+        str << "  if (CkDelegateMgr *impl_dmgr = ckDelegatedTo()) {\n";
         str << "     Ck" << node << "GroupMsgPrep(" << paramg << ");\n";
-        str << "     ckDelegatedTo()->" << node << "GroupBroadcast(ckDelegatedPtr(),"
+        str << "     impl_dmgr->" << node << "GroupBroadcast(ckDelegatedPtr(),"
             << paramg << ");\n";
         str << "  } else CkBroadcastMsg" << node << "Branch(" << paramg << opts
             << ");\n";

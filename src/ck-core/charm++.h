@@ -665,28 +665,6 @@ class CkDelegateMgr : public IrrGroup {
     virtual void ArrayBroadcast(CkDelegateData *pd,int ep,void *m,CkArrayID a);
     virtual void ArraySectionSend(CkDelegateData *pd,int ep,void *m,int nsid,CkSectionID *s,int opts);
     virtual void initDelegateMgr(CProxy *proxy, int opts=0)  { (void)proxy; }
-    virtual CkDelegateData* ckCopyDelegateData(CkDelegateData *data) {
-        data->ref();
-        return data;
-    } 
-    
-    /**
-     Management of per-proxy data: pup this delegate's data.
-     If p.isUnpacking, allocate and return a new set of delegate data.
-     Never delete (or unref) the data-- the proxy will do that itself
-        when it is required.
-     The default implementation just ignores this call.
-     
-     A typical implementation that uses CkDelegateData might look like this:
-     <code>
-       myData *d=(myData *)pd;
-       if (p.isUnpacking()) d=new myData();
-       p|d->myField1;
-       p|d->myField2;
-       return d;
-     </code>
-    */
-    virtual CkDelegateData *DelegatePointerPup(PUP::er &p,CkDelegateData *pd);
 };
 
 
@@ -701,12 +679,16 @@ class CkDelegateMgr : public IrrGroup {
 */
 class CProxy {
   private:
-    mutable CkDelegateMgr *delegatedMgr; // can be either a group or a nodegroup
-    CkDelegateData *delegatedPtr; // private data for use by delegatedMgr.
-    CkGroupID delegatedGroupId;
-    bool isNodeGroup;
+    // The delegate manager is named by its group id only and its local branch
+    // is looked up at each use (ckDelegatedTo): a proxy can be unpacked before
+    // the branch exists, and one readonly proxy is shared by the PEs of a process.
+    // Private data for use by the delegate manager; copies of a proxy share
+    // it, and a proxy that has it cannot be packed.
+    CkDelegateData *delegatedPtr;
+    CkGroupID delegatedGroupId;   // zero: not delegated
+    bool isNodeGroup;             // the manager is a nodegroup
   protected: //Never allocate CProxy's-- only subclass them.
- CProxy() :  delegatedMgr(0), delegatedPtr(0), isNodeGroup(false)
+ CProxy() :  delegatedPtr(0), isNodeGroup(false)
       {delegatedGroupId.setZero(); }
 
 #define CK_DELCTOR_PARAM CkDelegateMgr *dTo,CkDelegateData *dPtr
@@ -715,14 +697,13 @@ class CProxy {
 /// Delegation constructor: used when building 
 ///   an element proxy from a collective proxy, like in "aProxy[i]".
     CProxy(CK_DELCTOR_PARAM)
-	:delegatedMgr(dTo), isNodeGroup(false)
+	:delegatedPtr(NULL), isNodeGroup(false)
         {
-            delegatedPtr = NULL;
             delegatedGroupId.setZero();  // pup reads it even when not delegated
-            if(delegatedMgr != NULL && dPtr != NULL) {
-                delegatedPtr = delegatedMgr->ckCopyDelegateData(dPtr);            
-		delegatedGroupId = delegatedMgr->CkGetGroupID();
-		isNodeGroup = delegatedMgr->isNodeGroup();
+            if(dTo != NULL) {
+		delegatedGroupId = dTo->CkGetGroupID();
+		isNodeGroup = dTo->isNodeGroup();
+                if (dPtr != NULL) { dPtr->ref(); delegatedPtr = dPtr; }
 	    }
         }
   public:
@@ -740,8 +721,8 @@ class CProxy {
       intercept calls made to this proxy for further processing.
       
       "ptr" is any delegator-specific data the CkDelegateMgr wants
-      to associate with this proxy: the pointer is owned by this 
-      proxy, but will be copied and pupped by calling delegator routines.
+      to associate with this proxy. It is reference counted and shared by
+      the copies of this proxy; a proxy that has it cannot be packed.
       
       This interface should only be used by library writers,
       not ordinary user code.
@@ -751,41 +732,25 @@ class CProxy {
     /// Remove delegation from this proxy.
     void ckUndelegate(void);
     
-    /// Return true if this proxy is delegated.
-    int ckIsDelegated(void) const { return(delegatedMgr!=NULL);}
+    /// Return true if this proxy is delegated and its manager has a branch here.
+    int ckIsDelegated(void) const { return(ckDelegatedTo()!=NULL);}
     
     /// Return the delegator of this proxy, to which the proxies' messages
-    ///  are actually sent.
+    ///  are actually sent: the calling PE's branch (the process's, for a
+    ///  nodegroup), or NULL when not delegated or a group manager's branch
+    ///  does not exist yet. CkLocalNodeBranch waits for a nodegroup manager.
     inline CkDelegateMgr *ckDelegatedTo(void) const { 
-
-      // needed if proxy was defined before group creation 
-      // (i.e. for delegated readonly proxies)
-      if (delegatedMgr == NULL && !delegatedGroupId.isZero()) {
-	if (isNodeGroup) {
-	  delegatedMgr=(CkDelegateMgr *)CkLocalNodeBranch(delegatedGroupId);
-	}
-	else {
-	  delegatedMgr=(CkDelegateMgr *)CkLocalBranch(delegatedGroupId);
-	}
-      }
-
-      return delegatedMgr; 
+      if (delegatedGroupId.isZero()) return NULL;
+      return (CkDelegateMgr *)(isNodeGroup ? CkLocalNodeBranch(delegatedGroupId)
+                                           : CkLocalBranch(delegatedGroupId));
     }
 
-    
-    
     /// Return the delegator's local data associated with this proxy.
     inline CkDelegateData *ckDelegatedPtr(void) const {return delegatedPtr;}
     
-    /// Return the groupID of our delegator.
+    /// Return the groupID of our delegator (zero when not delegated).
     ///   Note that this can be a GroupID or a NodeGroupID, so be careful!
-    CkGroupID ckDelegatedIdx(void) const {
-    	if (delegatedMgr) return delegatedMgr->CkGetGroupID();
-	else {
-	  CkGroupID gid; gid.setZero();
-	  return gid;
-	}
-    }
+    CkGroupID ckDelegatedIdx(void) const { return delegatedGroupId; }
     
     /// Pup the data for this proxy.  Only needed for delegated proxies.
     void pup(PUP::er &p);
@@ -953,7 +918,7 @@ public:
   CProxySection_Group(const CkGroupID &gid, const int *elems, const int nElems, CK_DELCTOR_PARAM)
       :CProxy_Group(gid,CK_DELCTOR_ARGS), _sid({CkSectionID(gid, elems, nElems)}) { }
   CProxySection_Group(const CProxySection_Group &cs)
-      :CProxy_Group(cs.ckGetGroupID()), _sid(cs._sid) { }
+      :CProxy_Group(cs), _sid(cs._sid) { }
   CProxySection_Group(const CProxySection_Group &cs,CK_DELCTOR_PARAM)
       :CProxy_Group(cs.ckGetGroupID(),CK_DELCTOR_ARGS), _sid(cs._sid) { }
   CProxySection_Group(const IrrGroup *g)

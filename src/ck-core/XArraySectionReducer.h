@@ -19,10 +19,18 @@ class XArraySectionReducer
 {
     public:
         ///
-        XArraySectionReducer(int _numSubSections, CkCallback *_finalCB)
-            : numSubSections(_numSubSections), finalCB(_finalCB)
+        XArraySectionReducer(int _numSubSections)
+            : numSubSections(_numSubSections), finalCB(nullptr)
         {
             CkAssert(numSubSections > 0);
+        }
+
+        /// The client of the final result: a copy of *cb, or with nullptr
+        /// the callback of the contributions.
+        void setFinalCB(const CkCallback *cb)
+        {
+            delete finalCB;
+            finalCB = cb ? new CkCallback(*cb) : nullptr;
         }
 
         ///
@@ -75,8 +83,11 @@ class XArraySectionReducer
             // Send the final reduced msg to the client
             if (finalCB == nullptr)
                 cb.send(finalMsg);
-            else
-                finalCB->send(finalMsg);
+            else {
+                // A copy: a client run inline may set the next client.
+                CkCallback client = *finalCB;
+                client.send(finalMsg);
+            }
             // Delete the subsection redn msgs, accounting for any msg reuse
             auto& msgs = msgMap[redNo];
             for (auto *msg:msgs) {
@@ -84,13 +95,13 @@ class XArraySectionReducer
             }
             // Reset the msg list and counters for the corresponding redNo
             msgMap.erase(redNo);
-            numReceivedMap[redNo] = 0;
+            numReceivedMap.erase(redNo);
         }
 
         // The number of subsection redn msgs to expect
         const int numSubSections;
         // The final client callback after all redn are done
-        const CkCallback *finalCB;
+        CkCallback *finalCB;
         // A map of counters indexed using redNo to track when all the subsection redns are complete
         // Since a single instance of this class is used to stitch the reductions across arrays,
         // multiple callbacks to a particular cross section array are tagged using their redNo

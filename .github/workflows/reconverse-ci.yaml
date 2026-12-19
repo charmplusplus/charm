@@ -104,6 +104,15 @@ env:
   # members and the section root migrate (migrateMe and AtSync).
   # xarray_section_reduction: reductions over a section that spans two arrays
   # keep their reducer type, user flag and callback.
+  # section_offhome: array, cross-array and group sections, and one whose
+  # proxy is a readonly, used from PEs other than their home PE: each result
+  # must reach the client set last; the sending PE records a multicast for
+  # the load balancer (-lbrecord, formerly the test mcast_remote).
+  # section_restart: a CkMulticast section across a disk checkpoint and
+  # restart: delegated again it works; not delegated again it aborts.
+  # delegation/1darray: a delegated readonly array proxy, used on every PE of a
+  # process, calls the delegation manager's branch on the calling PE for a
+  # send, a broadcast and an insert, and every call reaches the manager.
   # ckpt_restart: disk checkpoint and restart on other PE and process counts
   # (2 -> 1 and 1 -> 2 processes in the plain pass), with ids of an unbounded
   # array, groups, a plain chare and the mainchare checked after the restart.
@@ -159,6 +168,7 @@ env:
     tests/charm++/anytime_bcastred
     tests/charm++/objloads
     tests/charm++/delegation/multicast
+    tests/charm++/delegation/1darray
     tests/charm++/atsync_reduction
     tests/charm++/migrate_hooks
     tests/charm++/threaded_redn
@@ -169,7 +179,8 @@ env:
     tests/charm++/immigrate_before_array
     tests/charm++/bcast_epoch_wrap
     tests/charm++/section_migrate
-    tests/charm++/mcast_remote
+    tests/charm++/section_offhome
+    tests/charm++/section_restart
     tests/charm++/load_balancing/migrate_then_atsync
     tests/charm++/load_balancing/lbsweep
     tests/charm++/load_balancing/meta_lb_test
@@ -226,6 +237,7 @@ env:
     tests/charm++/objid_migrate6
     tests/charm++/io_post_tag
     tests/charm++/delegation/multicast
+    tests/charm++/delegation/1darray
     tests/charm++/atsync_reduction
     tests/charm++/threaded_redn
     tests/charm++/section_migrate

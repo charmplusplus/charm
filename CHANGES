@@ -557,9 +557,48 @@ Arrays, reductions, multicast and load balancing:
   and a retired root only after its tree is built (#4206, #4380); a
   tree rebuilt by a multicast from an inline reduction client keeps
   the reduction number that reduction advanced to (#4489).
+  A section's root now stays on the PE where the section was
+  delegated: a section proxy and its copies name a record there, so
+  they stay usable from any PE after the tree is rebuilt or the
+  owner migrates (a copy used to keep a pointer to a root entry that
+  was later freed), and a multicast sent on another PE takes one hop
+  to that PE. resetSection is no longer needed and does nothing;
+  setReductionClient with a CkCallback works from any PE and copies
+  the callback (the caller keeps its pointer). What one PE sends to
+  a section's home PE, multicasts and reduction clients, is handled
+  there in the order sent. rebuild(CkSectionInfo&) schedules the
+  rebuild for the next multicast, and setSection(CkSectionInfo&),
+  which built a registered section's tree a second time, aborts.
+  A section over several arrays or several groups keeps one
+  final reducer from delegation on, so a client set while its
+  sub-sections' results are arriving no longer leaves that
+  reduction incomplete; a section over several groups with no
+  client now gives one combined result, as one over several
+  arrays does, not one result per group. A copy-constructed group section
+  proxy keeps its delegation.
   Cross-array section reductions keep
-  the reducer type, user flag and callback (#4199). New test
-  section_migrate.
+  the reducer type, user flag and callback (#4199). New tests
+  section_migrate and section_offhome.
+
+- A delegated proxy unpacked before its delegate manager's branch
+  exists (a readonly proxy in every process but the one that set it;
+  a proxy in a mainchare or singleton chare at a restart from disk)
+  now sends through the manager; such sends used to bypass it, so a
+  multicast through a readonly CkMulticast section proxy carried no
+  section cookie in the other processes. A proxy names its manager
+  by group id and each PE uses its own branch. After a restart from
+  disk a section delegated to CkMulticast must be delegated again
+  before use; a multicast through a restored proxy that was not
+  aborts with that advice. Tests section_offhome (the readonly
+  step) and section_restart.
+  A packed proxy now carries only its manager's group id, so a
+  delegated readonly proxy no longer aborts a restart from disk on
+  PE 0 ("Registered idx is out of bounds"). Incompatible: checkpoints
+  that hold delegated proxies must be written again; the hooks
+  CkDelegateMgr::DelegatePointerPup and ckCopyDelegateData are
+  removed (copies of a proxy share its CkDelegateData, and a proxy
+  that has such data aborts when packed); sizeof(CProxy) changed, so
+  rebuild out-of-tree delegation managers and charm4py.
 
 - Section sends with an empty section ID no longer read past the
   element list, and the message is freed when no section has
