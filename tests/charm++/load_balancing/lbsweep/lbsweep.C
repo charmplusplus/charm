@@ -40,6 +40,16 @@
 // ones the initial placement keeps off PE 0) weigh 6 units each and the others
 // 1, on every step.
 //
+// With -grid X the elements form an X by n/X torus (X and n/X at least 3) and
+// each exchanges a message with its four neighbours instead of two on a ring.
+// -profile block is 1 unit everywhere and, from step 2 on, 3 units in the
+// lower left quarter-by-quarter square of that torus (the first n/16 elements
+// without -grid).
+//
+// With -noise f an element reports its load times 1 + f while it is on a PE p
+// with (p + step) % 4 == 0, as a measured load that is off on some PEs; the
+// checks use the true loads.
+//
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
 // reaches Main, which calls CkStartLB().
@@ -90,7 +100,8 @@
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
 //       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
 //       [-availnone 0] [-evacuate only]
-//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] +balancer GreedyLB
+//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-grid X] [-noise f]
+//       +balancer GreedyLB
 #include "lbsweep.decl.h"
 #if CMK_GPU
 #include "hapi.h"
@@ -117,6 +128,9 @@
 /* readonly */ double spinSec;
 /* readonly */ int deviceMode;
 /* readonly */ double hostShare;
+/* readonly */ int gridX;
+/* readonly */ int numNbrs;  // 2 on the ring, 4 on the -grid torus
+/* readonly */ double noiseFrac;
 
 // Runs on every PE before the main chare: manual mode has to be on everywhere
 // before the first AtSync, so the flag is read from argv here as well.
@@ -132,7 +146,8 @@ static bool knownClass(const std::string& c)
   return c == "improve" || c == "rotate" || c == "dummy" || c == "random";
 }
 
-enum { PROFILE_HEAVY, PROFILE_DISTINCT, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO, PROFILE_TAIL };
+enum { PROFILE_HEAVY, PROFILE_DISTINCT, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO, PROFILE_TAIL,
+       PROFILE_BLOCK };
 
 // Large compared with the real busy time per step, which the balancers add
 // as background load.
@@ -151,6 +166,16 @@ static double loadOf(int i, int step)
       return UNIT * (1 + (i + 5 * step) % 8);
     case PROFILE_TAIL:
       return UNIT * (i >= 3 * numElems / 4 ? 6.0 : 1.0);
+    case PROFILE_BLOCK:
+    {
+      bool in = i < numElems / 16;
+      if (gridX > 0)
+      {
+        const int gy = numElems / gridX;
+        in = i % gridX < gridX / 4 && i / gridX < gy / 4;
+      }
+      return UNIT * (step >= 2 && in ? 3.0 : 1.0);
+    }
     default:
       return UNIT;
   }
@@ -169,6 +194,21 @@ static int initialPe(int i)
 }
 
 static double payloadValue(int i, int k) { return i * 1000.0 + k + 0.5; }
+
+// The k-th of the numNbrs elements element i exchanges with.
+static int nbrOf(int i, int k)
+{
+  if (gridX <= 0) return k == 0 ? (i + 1) % numElems : (i + numElems - 1) % numElems;
+  const int gy = numElems / gridX, x = i % gridX, y = i / gridX;
+  switch (k)
+  {
+    case 0: return y * gridX + (x + 1) % gridX;
+    case 1: return y * gridX + (x + gridX - 1) % gridX;
+    case 2: return ((y + 1) % gy) * gridX + x;
+    default: return ((y + gy - 1) % gy) * gridX + x;
+  }
+}
+
 static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
 
 // Reduction layout: fixed slots, then three blocks of CkNumPes() doubles.
@@ -227,8 +267,9 @@ class Elem : public CBase_Elem
   // With -device 1 the load is device time, and hostShare of it host time.
   void UserSetLBLoad()
   {
-    const double l =
+    double l =
         profile == PROFILE_ZERO ? 0.0 : std::ldexp(loadOf(thisIndex, step), -loadScaleExp);
+    if (noiseFrac != 0.0 && (CkMyPe() + step) % 4 == 0) l *= 1.0 + noiseFrac;
     if (deviceMode)
     {
       setObjGPUTime(l);
@@ -255,14 +296,14 @@ class Elem : public CBase_Elem
   {
     const int ref = step * numIters + iter;
     const double v = ghostValue(thisIndex, ref);
-    thisProxy[(thisIndex + 1) % numElems].recvGhost(ref, thisIndex, v);
-    thisProxy[(thisIndex + numElems - 1) % numElems].recvGhost(ref, thisIndex, v);
+    for (int k = 0; k < numNbrs; k++)
+      thisProxy[nbrOf(thisIndex, k)].recvGhost(ref, thisIndex, v);
   }
 
   void checkGhost(int ref, int from, double v)
   {
-    const bool neighbour = from == (thisIndex + 1) % numElems ||
-                           from == (thisIndex + numElems - 1) % numElems;
+    bool neighbour = false;
+    for (int k = 0; k < numNbrs; k++) neighbour = neighbour || from == nbrOf(thisIndex, k);
     if (!neighbour || v != ghostValue(from, ref))
     {
       CkPrintf("lbsweep: element %d got ghost ref %d from %d value %g\n", thisIndex, ref,
@@ -414,6 +455,8 @@ class Main : public CBase_Main
     spinSec = 0;
     deviceMode = 0;
     hostShare = 1.0 / 16;
+    gridX = 0;
+    noiseFrac = 0.0;
     for (int a = 1; a < m->argc; a++)
     {
       const char* o = m->argv[a];
@@ -448,6 +491,8 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-spin")) spinSec = atof(val);
       else if (!strcmp(o, "-device")) deviceMode = atoi(val);
       else if (!strcmp(o, "-hostshare")) hostShare = atof(val);
+      else if (!strcmp(o, "-grid")) gridX = atoi(val);
+      else if (!strcmp(o, "-noise")) noiseFrac = atof(val);
       else if (!strcmp(o, "-evacuate"))
       {
         evacuate = val;
@@ -461,6 +506,7 @@ class Main : public CBase_Main
         else if (!strcmp(val, "uniform")) profile = PROFILE_UNIFORM;
         else if (!strcmp(val, "zero")) profile = PROFILE_ZERO;
         else if (!strcmp(val, "tail")) profile = PROFILE_TAIL;
+        else if (!strcmp(val, "block")) profile = PROFILE_BLOCK;
         else CkAbort("lbsweep: unknown profile %s\n", val);
       }
       else CkAbort("lbsweep: unknown option %s\n", o);
@@ -474,6 +520,9 @@ class Main : public CBase_Main
     }
     if (numElems < 1 || numSteps < 1 || numIters < 1 || localFreq < 1)
       CkAbort("lbsweep: bad -n/-steps/-iters/-localfreq\n");
+    if (gridX != 0 && (gridX < 3 || numElems % gridX != 0 || numElems / gridX < 3))
+      CkAbort("lbsweep: -grid %d needs a multiple of it, at least 3 times it, as -n\n", gridX);
+    numNbrs = gridX > 0 ? 4 : 2;
 #if !CMK_GPU
     if (deviceMode) CkAbort("lbsweep: -device needs a GPU build\n");
 #endif

@@ -60,6 +60,18 @@ LBS += MetisLB:-expect,improve,-tol,1.05,-profile,ramp
 # the tolerances of the two lines above. The ramp line, under test below,
 # also fails unless the refinement across groups moved an object.
 LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.02,-profile,uniform
+# MetisLB on a 16 x 16 torus of uniform loads measured 8% high on one PE in
+# four, a different one each step (-noise): after step 0 the measured
+# imbalance is noise, and a step may move a few elements to refine the
+# current mapping but not half of them to a new partition. With two device
+# groups the refinement across groups is the one that moves. Both fail when
+# every step applies METIS's new partition.
+LBS += MetisLB:-expect,improve,-tol,1.1,-profile,uniform,-noise,0.08,-n,256,-grid,16,-steps,4,-maxmig,0.05
+LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.1,-profile,uniform,-noise,0.08,-nonmig,0,-n,256,-grid,16,-steps,4,-maxmig,0.05
+# The same torus with a block of elements tripled from step 2 on (-profile
+# block): step 2 balances again, to within 1.1 of the bound, moving at most a
+# tenth of the elements.
+LBS += MetisLB:-expect,improve,-tol,1.1,-profile,block,-n,256,-grid,16,-steps,4,-maxmig,0.1
 # A GPU build (BUILD_CUDA or BUILD_HIP, from conv-mach-opt.mak) ignores
 # +LBTestDevices and groups the PEs by their real GPUs, so the next line and the
 # groups line under test below depend on the node: with several PEs per GPU an
@@ -68,9 +80,12 @@ LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.02,-profile,uniform
 GPU_BUILD := $(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP))
 ifeq ($(GPU_BUILD),)
 # MetisLB with PE 1 no longer available from step 1 on (-leave 1), on a
-# balanced uniform load: its elements leave it, spread over the other PEs,
-# and nothing else moves.
-LBS += MetisLB:-expect,improve,-tol,1.05,-maxmig,0.25,-profile,uniform,-nonmig,0,-leave,1
+# balanced uniform load: its elements leave it and spread over the other PEs.
+# With the cut not counted (+LBMetisMinCutGain -1) nothing else moves; by
+# default METIS's new partition may be applied instead, since the moves off
+# PE 1 alone scatter its arc of the ring and the partition cuts far less.
+LBS += MetisLB:-expect,improve,-tol,1.05,-profile,uniform,-nonmig,0,-leave,1
+LBS += MetisLB,+LBMetisMinCutGain,-1:-expect,improve,-tol,1.05,-maxmig,0.25,-profile,uniform,-nonmig,0,-leave,1
 endif
 # GPU builds only: -device 1 makes the loads device time (lbsweep.C), and the
 # PEs that share a GPU form a group, so with one visible GPU there is one. The
