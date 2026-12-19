@@ -7914,6 +7914,55 @@ broadcasts: it follows only that element's own ``insert(...)`` call, and an
 element that another processor inserts after the broadcast arrives there
 never receives it.
 
+**Insertion by elements of the same array.** Elements may insert new
+elements into their own array between steps, for example a tree piece that
+splits into two children, without ``beginInserting()`` or
+``doneInserting()``. The runtime counts a new element for reductions, and
+chooses the broadcasts it receives, on the processor that calls
+``insert(...)``, at the time of the call:
+
+- Its first reduction is that processor's current one, or the next one if
+  that processor has already started the current one. Every new element is
+  therefore counted exactly once, in a definite reduction.
+- It receives every broadcast that had not reached that processor: every
+  broadcast sent after the call, but not the one whose entry method made it.
+
+Contribute to the step's reduction first and insert after, as below: the
+children then contribute first to the parent's next reduction and receive
+the next step's broadcast, provided no element contributes to a reduction
+before the result of the previous one has arrived. An element that inserts
+first gives its children the current reduction when no element on its
+processor, and no processor below it in the reduction tree, has contributed
+yet. The children do not receive the broadcast being handled; if that
+broadcast is what asks for the step's contribution, the reduction does not
+complete. The same can happen to
+inserts made before the array's first ``doneInserting()`` has reached the
+inserting processor: a broadcast sent after ``doneInserting()`` can arrive
+before it, while the result of a reduction over the array cannot (an array
+created with ``ckNew(n)`` has no such window). Do not call
+``beginInserting()`` around such inserts: it can give the children the current
+reduction in the same way, and it holds every reduction over the array
+until ``doneInserting()``, so a program that calls ``doneInserting()`` from
+the result of such a reduction hangs. With AtSync load balancing,
+the rule of :numref:`lbarray` still applies: no insertion between
+``AtSync()`` and ``ResumeFromSync()``.
+
+.. code-block:: c++
+
+   void Piece::step(int s) {  // broadcast by the target of the reduction
+     contribute(sizeof(mass), &mass, CkReduction::sum_long_long,
+                CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
+     if (mustSplit()) {
+       // After contribute: the children contribute first at step s+1,
+       // and receive step(s+1) but not step(s).
+       thisProxy[2 * thisIndex].insert(mass / 2, CkMyPe());
+       thisProxy[2 * thisIndex + 1].insert(mass - mass / 2, CkMyPe());
+       ckDestroy();  // its contribution to step s stays counted
+     }
+   }
+
+``tests/charm++/member_insert`` checks these rules.
+
 A demonstration of dynamic insertion is available:
 ``examples/charm++/hello/fancyarray``
 
