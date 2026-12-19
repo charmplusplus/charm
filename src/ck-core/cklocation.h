@@ -324,6 +324,8 @@ private:
   // Map of ID to PE
   using LocationMap = std::unordered_map<CmiUInt8, CkLocEntry>;
   LocationMap locMap;
+  // Epoch of the element with this id that was last destroyed on this PE
+  std::unordered_map<CmiUInt8, int> destroyedHere;
 
   using Listener = std::function<void(CmiUInt8, int)>;
   std::list<Listener> listeners;
@@ -361,6 +363,13 @@ public:
   // Insertion and removal
   void insert(CmiUInt8 id, int epoch = 0);
   void erase(CmiUInt8 id) { locMap.erase(id); }
+  // The element was destroyed here (not migrated away): remember its epoch, so that
+  // updateLocation can reject an older "it is on this PE"
+  void eraseDestroyed(CmiUInt8 id)
+  {
+    destroyedHere[id] = getEpoch(id);
+    locMap.erase(id);
+  }
 
   void addListener(Listener l) { listeners.push_back(l); }
   void notifyListeners(CmiUInt8 id, int pe) const
@@ -582,28 +591,40 @@ public:
     }
   }
 
-  CkArrayIndex lookupIdx(const CmiUInt8& id) const
+  // The index of an id. Returns false, and leaves idx alone, when it cannot be found
+  // here: the indices are not compressed into ids and this PE has never seen the id.
+  bool lookupIdx(const CmiUInt8& id, CkArrayIndex& idx) const
   {
     CkLocRec* rec = nullptr;
     if (compressor)
     {
-      return compressor->decompress(id);
+      idx = compressor->decompress(id);
+      return true;
     }
-    else if ((rec = elementNrec(id)))
+    if ((rec = elementNrec(id)))
     {
-      return rec->getIndex();
+      idx = rec->getIndex();
+      return true;
     }
-    else
+    for (const auto& itr : idx2id)
     {
-      IdxIdMap::const_iterator itr;
-      for (itr = idx2id.begin(); itr != idx2id.end(); itr++)
+      if (itr.second == id)
       {
-        if (itr->second == id)
-          break;
+        idx = itr.first;
+        return true;
       }
-      CkAssert(itr != idx2id.end());
-      return itr->first;
     }
+    return false;
+  }
+
+  // For an id that this PE is known to have seen.
+  CkArrayIndex lookupIdx(const CmiUInt8& id) const
+  {
+    CkArrayIndex idx;
+    const bool found = lookupIdx(id, idx);
+    CkAssert(found);
+    (void)found;
+    return idx;
   }
 
   int getMapHandle() const { return mapHandle; }

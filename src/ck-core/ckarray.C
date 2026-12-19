@@ -1880,8 +1880,27 @@ void CkArray::recvMsg(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t type, int op
       // been created yet (or has been deleted). If we are not the home this can still
       // occur if we knew the element but it has been deleted or our location cache has
       // been purged.
-      const CkArrayIndex& idx = locMgr->lookupIdx(id);
-      handleUnknown(msg, idx, type, opts);
+      CkArrayIndex idx;
+      if (locMgr->lookupIdx(id, idx))
+      {
+        handleUnknown(msg, idx, type, opts);
+      }
+      else
+      {
+        // This PE has never seen the id: the array's indices are not compressed into
+        // ids, and neither the element nor its index-to-id entry has been here. For
+        // an element that has not been destroyed, a message addressed by id is sent
+        // here only when the element is migrating to this PE, so it has arrived
+        // before the element. Hold it under its id, whatever its ifNotThere policy;
+        // it is released when the element arrives (sendBufferedMsgs). No location
+        // request is sent: the id's home PE can hold an older location than the
+        // senders, and its answer would send the message back to a PE the element
+        // has left. (Messages under the old id of an index that was destroyed and
+        // created again on another PE also get here and stay held: every later
+        // message from a PE that still has the old id. recharm keeps the old ids,
+        // #4057.)
+        bufferedIDMsgs[id].push_back(msg);
+      }
     }
     else
     {
@@ -1953,27 +1972,27 @@ void CkArray::sendToPe(CkArrayMessage* msg, int pe, CkDeliver_t type, int opts)
     ArrayElement* elem = lookup(id);
     if (elem == nullptr)
     {
-      // The element has not yet been created but the location is known. This means the
-      // element is bound to a sibling that has already been created here.
-      if (msg->array_ifNotThere() == CkArray_IfNotThere_buffer)
+      // The location is recorded as this PE, but the element is not here. Either it is
+      // bound to a sibling whose location record is here, or this PE was told the
+      // location before the element arrived (see recvMsg).
+      if (msg->array_ifNotThere() == CkArray_IfNotThere_buffer || locMgr->isRemote(id))
       {
-        // Directly buffer. Since we are the location of a sibling, we don't need to make
-        // a location request.
+        // Hold the message until the element is created here or arrives. No location
+        // request is needed. An element that is on its way exists, so a
+        // demand-creation message for it is held as well.
         bufferedIDMsgs[id].push_back(msg);
         return;
       }
-      else
-      {
-        // Directly demand create. Since we are the location of a sibling, we don't need
-        // to request permission from home.
-        const CkArrayIndex& idx = locMgr->lookupIdx(id);
-        CkAssert(!locMgr->isRemote(id));
-        int chareType = _entryTable[msg->array_ep()]->chareIdx;
-        int ctor = _chareTable[chareType]->getDefaultCtor();
-        CkAssertMsg(ctor != -1,
-            "Can't demand create an element with no default ctor in the .ci file\n");
-        demandCreateElement(idx, ctor);
-      }
+      // A sibling's record is here: demand create directly, without asking the home.
+      const CkArrayIndex idx = locMgr->lookupIdx(id);
+      int chareType = _entryTable[msg->array_ep()]->chareIdx;
+      int ctor = _chareTable[chareType]->getDefaultCtor();
+      CkAssertMsg(ctor != -1,
+          "Can't demand create an element with no default ctor in the .ci file\n");
+      demandCreateElement(idx, ctor);
+      elem = lookup(id);
+      if (elem == nullptr)
+        CkAbort("CkArray::sendToPe: the element is gone after its demand creation\n");
     }
 #if CMK_LBDB_ON
     // This ensures that communication is tracked even for inline sends
