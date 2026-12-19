@@ -18,7 +18,15 @@
 // the first hapiAddCallback must abort, since the stream's device is no longer
 // the thread's current one (the Makefile expects the abort's message).
 //
-// Flags: -shift <s, default 0>   -r <rounds per PE, default 64>   -cross
+// -switch moves each PE to the next device halfway through its rounds: it
+// frees its buffer and stream, selects the device, and makes new ones there.
+// Later completions must be detected on the new device (with event queries,
+// an event of the earlier device cannot be recorded on the new stream), and
+// hapiMyDevice() must name it. The Makefile runs it with -n large enough that
+// a callback run before its copies finished fails the data check.
+//
+// Flags: -shift <s, default 0>   -r <rounds per PE, default 64>
+//        -n <unsigned ints per copy, default 1024>   -cross   -switch
 
 #include "gpumapnone.decl.h"
 #include "hapi.h"
@@ -30,8 +38,10 @@
 /*readonly*/ int deviceShift;
 /*readonly*/ int nRounds;
 /*readonly*/ int crossDevice;
+/*readonly*/ int switchDevice;
+/*readonly*/ int nElems;
 
-enum { V_PES = 0, V_NONZERO, V_ERRORS, V_CALLBACKS, V_DEVICES, V_WIDTH };
+enum { V_PES = 0, V_NONZERO, V_ERRORS, V_CALLBACKS, V_DEVICES, V_SWITCHED, V_WIDTH };
 
 class Main : public CBase_Main {
  public:
@@ -39,10 +49,14 @@ class Main : public CBase_Main {
     deviceShift = 0;
     nRounds = 64;
     crossDevice = 0;
+    switchDevice = 0;
+    nElems = 1024;
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-shift") && i + 1 < m->argc) deviceShift = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-r") && i + 1 < m->argc) nRounds = atoi(m->argv[++i]);
+      else if (!strcmp(m->argv[i], "-n") && i + 1 < m->argc) nElems = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-cross")) crossDevice = 1;
+      else if (!strcmp(m->argv[i], "-switch")) switchDevice = 1;
     }
     delete m;
     if (crossDevice) {
@@ -62,46 +76,63 @@ class Main : public CBase_Main {
   void done(int n, int v[]) {
     CkEnforce(n == V_WIDTH);
     const int devices = v[V_DEVICES] / v[V_PES];
-    if (v[V_ERRORS] != 0 || (devices > 1 && v[V_NONZERO] == 0)) {
-      CkPrintf("gpumapnone FAIL: %d PEs, %d errors, %d PEs on a device other than 0 of %d devices\n",
-               v[V_PES], v[V_ERRORS], v[V_NONZERO], devices);
+    // Under -switch with two or more devices every PE must have switched.
+    const int wantSwitched = (switchDevice && devices > 1) ? v[V_PES] : 0;
+    if (v[V_ERRORS] != 0 || (devices > 1 && v[V_NONZERO] == 0) || v[V_SWITCHED] != wantSwitched) {
+      CkPrintf("gpumapnone FAIL: %d PEs, %d errors, %d PEs on a device other than 0 of %d devices, "
+               "%d PEs switched device (expected %d)\n",
+               v[V_PES], v[V_ERRORS], v[V_NONZERO], devices, v[V_SWITCHED], wantSwitched);
       CkExit(1);
     }
-    CkPrintf("gpumapnone PASS: %d PEs, %d on a device other than 0 of %d devices, %d callbacks%s\n",
-             v[V_PES], v[V_NONZERO], devices, v[V_CALLBACKS],
+    CkPrintf("gpumapnone PASS: %d PEs, %d on a device other than 0 of %d devices, %d switched device, "
+             "%d callbacks%s\n",
+             v[V_PES], v[V_NONZERO], devices, v[V_SWITCHED], v[V_CALLBACKS],
              devices > 1 ? "" : " (one device: the case of a device other than 0 did not run)");
     CkExit();
   }
 };
 
 class DeviceSelect : public CBase_DeviceSelect {
-  static const int kElems = 1024;
-  int devices, device, round, errors;
+  int devices, device, round, errors, switched;
   hapiStream_t stream;
   unsigned int* hostIn;
   unsigned int* hostOut;
   unsigned int* dev;
 
  public:
-  DeviceSelect() : devices(0), device(0), round(0), errors(0), hostIn(NULL), hostOut(NULL), dev(NULL) {
+  DeviceSelect() : devices(0), device(0), round(0), errors(0), switched(0), hostIn(NULL), hostOut(NULL), dev(NULL) {
     hapiCheck(hapiGetDeviceCount(&devices));
     CkEnforce(devices > 0);
     device = (CmiMyNode() + deviceShift) % devices;
     hapiCheck(hapiSetDevice(device));
   }
 
-  void run() {
-    // The device HAPI reports for this PE is the selected one.
+  // The device HAPI reports for this PE is the selected one.
+  void checkMyDevice() {
     if ((int)(hapiMyDevice() & 0xffffffffu) != device) {
       CkPrintf("[%d] hapiMyDevice() names device %d, the program selected %d\n", CkMyPe(),
                (int)(hapiMyDevice() & 0xffffffffu), device);
       errors++;
     }
-    const size_t bytes = kElems * sizeof(unsigned int);
+  }
+
+  // A stream and a buffer on the current device; closeDevice needs their
+  // device current.
+  void openDevice() {
     hapiCheck(hapiStreamCreateWithFlags(&stream, hapiStreamNonBlocking));
+    hapiCheck(hapiMalloc((void**)&dev, (size_t)nElems * sizeof(unsigned int)));
+  }
+  void closeDevice() {
+    hapiCheck(hapiFree(dev));
+    hapiCheck(hapiStreamDestroy(stream));
+  }
+
+  void run() {
+    checkMyDevice();
+    const size_t bytes = (size_t)nElems * sizeof(unsigned int);
     hapiCheck(hapiMallocHost(&hostIn, bytes));
     hapiCheck(hapiMallocHost(&hostOut, bytes));
-    hapiCheck(hapiMalloc((void**)&dev, bytes));
+    openDevice();
     if (crossDevice) hapiCheck(hapiSetDevice((device + 1) % devices));
     issue();
   }
@@ -111,8 +142,8 @@ class DeviceSelect : public CBase_DeviceSelect {
   }
 
   void issue() {
-    const size_t bytes = kElems * sizeof(unsigned int);
-    for (int i = 0; i < kElems; i++) {
+    const size_t bytes = (size_t)nElems * sizeof(unsigned int);
+    for (int i = 0; i < nElems; i++) {
       hostIn[i] = value(CkMyPe(), round, i);
       hostOut[i] = 0xdeadbeefu;
     }
@@ -122,22 +153,30 @@ class DeviceSelect : public CBase_DeviceSelect {
   }
 
   void roundDone() {
-    for (int i = 0; i < kElems; i++)
+    for (int i = 0; i < nElems; i++)
       if (hostOut[i] != value(CkMyPe(), round, i)) {
         errors++;
         break;
       }
     if (++round < nRounds) {
+      if (switchDevice && devices > 1 && round == nRounds / 2) {
+        closeDevice();
+        device = (device + 1) % devices;
+        hapiCheck(hapiSetDevice(device));
+        openDevice();
+        checkMyDevice();
+        switched = 1;
+      }
       issue();
       return;
     }
-    hapiCheck(hapiFree(dev));
+    closeDevice();
     hapiCheck(hapiFreeHost(hostIn));
     hapiCheck(hapiFreeHost(hostOut));
-    hapiCheck(hapiStreamDestroy(stream));
     int v[V_WIDTH];
     v[V_PES] = 1;
-    v[V_NONZERO] = device != 0;
+    v[V_NONZERO] = device != 0 || switched;
+    v[V_SWITCHED] = switched;
     v[V_ERRORS] = errors;
     v[V_CALLBACKS] = round;
     v[V_DEVICES] = devices;

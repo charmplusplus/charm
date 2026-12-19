@@ -3,6 +3,8 @@ mainmodule gpumapnone {
   readonly int deviceShift;
   readonly int nRounds;
   readonly int crossDevice;
+  readonly int switchDevice;
+  readonly int nElems;
 
   mainchare Main {
     entry Main(CkArgMsg*);
