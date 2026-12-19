@@ -525,6 +525,14 @@ Arrays, reductions, multicast and load balancing:
   checks DistributedLB against what it guarantees (-expect distlb)
   (#4568).
 
+- TreeLB's GreedyRefine (GreedyRefineLB) placed objects of equal load,
+  and chose among PEs of equal load, in the order the PEs' statistics
+  arrived, so with equal loads the number of migrations varied from
+  run to run (lbsweep's GreedyRefineLB row, step 2: 20 to 35 of 60 on
+  Linux). Objects of equal load are now placed least loaded old PE
+  first, then by PE and index, and PEs of equal load are taken in PE
+  order.
+
 - Array broadcasts are stored and checked by epoch for every array,
   including arrays with setStaticInsertion(true) and
   setAnytimeMigration(false) (TCharm, AMPI, CkIO), so a broadcast
