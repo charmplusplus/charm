@@ -27,7 +27,6 @@ MetricComm::MetricComm(const std::vector<DiffusionObj>& objs_, const DiffusionCo
   objAvailable.assign(nObjs, 1);
   movesTo.assign(nNbors, 0);
   nearPiece.assign(nNbors, std::vector<char>(nObjs, 0));
-  independentPiece.assign(nNbors, 1);
   nborTier.resize(nNbors, DIFF_TIER_INTER_NODE);
 }
 
@@ -132,21 +131,16 @@ int MetricComm::popBestObject(int nbor)
   int best = selectPass(nbor, !pieceStarted, pieceStarted, bestScore);
   const bool noGo = (best == -1) || (costCfg != nullptr && bestScore <= 0.0);
 
-  // A piece whose frontier holds no movable object with load has ended by
-  // structure, not by refusal; the next object may then come from anywhere.
-  // So may the next object of an independent piece (its objects have no
-  // movable partners with load) when the frontier is empty.
+  // A piece whose frontier holds no movable object with load, or no object at
+  // all, has ended by structure, not by refusal; the next object may then
+  // come from anywhere.
   if (noGo && pieceStarted)
   {
-    bool structuralEnd = true, frontierPresent = false;
-    for (int i = 0; i < nObjs; ++i)
-      if (objAvailable[i] && nearPiece[nbor][i])
-      {
-        frontierPresent = true;
-        if (objs[i].migratable && objs[i].load > 0.0) structuralEnd = false;
-      }
-    if (structuralEnd && (frontierPresent || independentPiece[nbor]))
-      best = selectPass(nbor, false, false, bestScore);
+    bool structuralEnd = true;
+    for (int i = 0; i < nObjs && structuralEnd; ++i)
+      if (objAvailable[i] && nearPiece[nbor][i] && objs[i].migratable && objs[i].load > 0.0)
+        structuralEnd = false;
+    if (structuralEnd) best = selectPass(nbor, false, false, bestScore);
   }
 
   if (costCfg != nullptr && best != -1 && bestScore <= 0.0)
@@ -163,8 +157,6 @@ void MetricComm::updateState(int obj, int nbor)
   quota[nbor] -= objs[obj].load;
   slackTake(objs[obj], nbor);
   movesTo[nbor]++;
-  for (const DiffusionCommGraph::Edge& edge : localEdges[obj])
-    if (objs[edge.obj].migratable && objs[edge.obj].load > 0.0) independentPiece[nbor] = 0;
   // The departing object's local edges now run between its partners and nbor.
   for (const DiffusionCommGraph::Edge& edge : localEdges[obj])
   {
