@@ -1,9 +1,9 @@
-// lbsim_hybrid.C -- the multi-pass planner every step, plus METIS + relabel
-// (scratch remap) at some steps.
+// lbsim_hybrid.C -- multi-pass diffusion (diffusion-mp) every step, plus
+// METIS + relabel (scratch remap) at some steps.
 //
-// A re-partition step runs METIS + relabel and then the planner's passes from
-// the relabelled map; each object migrates once, from its node before the step
-// to its node after the planner. Re-partition steps are chosen by
+// A re-partition step runs METIS + relabel and then the passes of multi-pass
+// diffusion from the relabelled map; each object migrates once, from its node
+// before the step to its node after the passes. Re-partition steps are chosen by
 //   every=K: the steps divisible by K;
 //   rule=cut: the cut-drift rule. At each step a node values the cut growth of
 //     the period that just ran under the overlap model: with g the growth of
@@ -37,7 +37,7 @@ public:
   {
     SimOptions sub = o;
     sub.label.clear();
-    plan = lbsimMakePlan(sub);
+    mp = lbsimMakeMultipass(sub);
     remap = lbsimMakeRemap(sub);
     if (!o.label.empty()) label = o.label;
     else
@@ -60,7 +60,7 @@ public:
 private:
   SimOptions opt;
   std::string label;
-  std::unique_ptr<SimStrategy> plan, remap;
+  std::unique_ptr<SimStrategy> mp, remap;
   double acc = 0;       // valued cut growth since the last re-partition, seconds
   double cutRef = -1;   // total cut after the last re-partition (the start map counts as one)
   double migEst = -1;   // migration time of a re-partition, seconds
@@ -145,10 +145,10 @@ void HybridStrategy::decide(const StepInput& in, const std::vector<int>& map, st
     addOps(g, remap->info.g);
     metisExtra = remap->info.extra;
   }
-  plan->info = StratInfo();
+  mp->info = StratInfo();
   std::string pnote;
-  plan->decide(in, base, newMap, pnote);
-  addOps(g, plan->info.g);
+  mp->decide(in, base, newMap, pnote);
+  addOps(g, mp->info.g);
   const double accBefore = acc, estBefore = migEst;
   if (repart)
   {
@@ -168,7 +168,7 @@ void HybridStrategy::decide(const StepInput& in, const std::vector<int>& map, st
     reparts++;
     g.allreduces += 2;
   }
-  info = plan->info;
+  info = mp->info;
   info.g = g;
   char eb[400];
   snprintf(eb, sizeof(eb), ";hyb_repart=%d;hyb_reason=%s;hyb_reparts=%d;hyb_growth=%.5f;hyb_dT=%.6g;hyb_acc=%.6g;"
@@ -179,10 +179,10 @@ void HybridStrategy::decide(const StepInput& in, const std::vector<int>& map, st
   char buf[256];
   if (opt.hybRule)
     snprintf(buf, sizeof(buf), "%s; cut growth %.4f, valued %.4g s this period, %.4g s since the last re-partition"
-             " against a migration estimate of %.4g s; ", repart ? "RE-PARTITION (METIS + relabel, then the planner)"
-             : "planner", growth, dT, accBefore, estBefore);
+             " against a migration estimate of %.4g s; ", repart ? "RE-PARTITION (METIS + relabel, then diffusion-mp)"
+             : "diffusion-mp", growth, dT, accBefore, estBefore);
   else
-    snprintf(buf, sizeof(buf), "%s; ", repart ? "RE-PARTITION (METIS + relabel, then the planner)" : "planner");
+    snprintf(buf, sizeof(buf), "%s; ", repart ? "RE-PARTITION (METIS + relabel, then diffusion-mp)" : "diffusion-mp");
   note = buf + (repart ? rnote + "; " : std::string()) + pnote;
 }
 

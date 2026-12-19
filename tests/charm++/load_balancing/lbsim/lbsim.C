@@ -113,16 +113,17 @@ void usage()
       "  --steps S               LB steps (default: series length, or 4)\n"
       "  --strategy SPEC         repeatable; each strategy runs from the same start:\n"
       "        diffusion[:floor=X,k=K,rebuild=1,beta=B,label=L]\n"
-      "        plan[:passes=N,target=X,cap=F,scale=node|uniform,k=K,progress=X,label=L,\n"
+      "        diffusion-mp[:passes=N,target=X,cap=F,scale=node|uniform,k=K,progress=X,label=L,\n"
       "             graph=knn|hash|true,solve=cg|jacobi,tol=X,iters=T,omega=W,diag=0|1,lapw=0|1,\n"
       "             cutstop=0|1,eps=X,cutpasses=N,alpha=X,cutcheck=0|1,select=bytes|topo,order=1|2,regret=X,\n"
       "             frontier=0|1,\n"
       "             hash keys: cpn=X,level=L,refine=T,rlevels=R,homes=scan|uniform,adj=26|6,\n"
       "             keep=thresh|top,thresh=X,top=K,reg=adj|xchg] | remap | none\n"
       "        sfc[:curve=hilbert|morton,relabel=1,samples=S,label=L] | sfcinc[:curve=hilbert|morton,tol=X,label=L]\n"
-      "        hybrid[:every=K | rule=cut,ratio=R,mig0=F, ovcap=C, and every plan key]: the planner every\n"
-      "             step, with METIS + relabel before it every K steps, or when the valued cut growth since\n"
-      "             the last re-partition reaches the migration estimate (lbsim_hybrid.C)\n"
+      "        (diffusion-mp: multi-pass diffusion; plan, its name until 2026-12-19, is accepted)\n"
+      "        hybrid[:every=K | rule=cut,ratio=R,mig0=F, ovcap=C, and every diffusion-mp key]: diffusion-mp\n"
+      "             every step, with METIS + relabel before it every K steps, or when the valued cut growth\n"
+      "             since the last re-partition reaches the migration estimate (lbsim_hybrid.C)\n"
       "        every strategy also takes start=metis|input|sfc|sfc-morton\n"
       "  --no-compare-remap      skip the scratch-remap comparison\n"
       " diffusion (DiffusionLB's decision code, src/ck-ldb):\n"
@@ -1052,13 +1053,13 @@ std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOpti
   }
   start = o.start;
   if (kind == "diffusion") return lbsimMakeDiffusion(o);
-  if (kind == "plan") return lbsimMakePlan(o);
+  if (kind == "diffusion-mp" || kind == "plan") return lbsimMakeMultipass(o);  // plan: name until 2026-12-19
   if (kind == "remap") return lbsimMakeRemap(o);
   if (kind == "none") return lbsimMakeNone();
   if (kind == "sfc") return lbsimMakeSfc(o);
   if (kind == "sfcinc") return lbsimMakeSfcInc(o);
   if (kind == "hybrid") return lbsimMakeHybrid(o);
-  fprintf(stderr, "lbsim: unknown strategy %s (diffusion, plan, remap, none, sfc, sfcinc, hybrid)\n", kind.c_str());
+  fprintf(stderr, "lbsim: unknown strategy %s (diffusion, diffusion-mp, remap, none, sfc, sfcinc, hybrid)\n", kind.c_str());
   exit(1);
 }
 

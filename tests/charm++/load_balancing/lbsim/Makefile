@@ -10,7 +10,7 @@ INC       = -I. -I$(LDBDIR) -I$(CHARMDIR)/include -I../../../../src/libs/ck-libs
 METISLIB  = $(CHARMDIR)/lib/libckmetis.a
 PYTHON   ?= python3
 
-SRC = lbsim.C lbsim_dump.C lbsim_graph.C lbsim_diffusion.C lbsim_plan.C lbsim_sfc.C lbsim_nbr.C lbsim_hybrid.C \
+SRC = lbsim.C lbsim_dump.C lbsim_graph.C lbsim_diffusion.C lbsim_multipass.C lbsim_sfc.C lbsim_nbr.C lbsim_hybrid.C \
       lbsim_stub.C \
       $(LDBDIR)/DiffusionMetric.C $(LDBDIR)/DiffusionCostModel.C
 HDR = lbsim_dump.h lbsim_model.h lbsim_nbr.h $(LDBDIR)/DiffusionFlow.h $(LDBDIR)/DiffusionGraph.h \
@@ -24,8 +24,8 @@ lbsim: $(SRC) $(HDR)
 CHECKDIR = check.out
 
 # The chain, 2-D block, 3-D stencil, SFC and hash node-graph cases (generated in the program; a hash case
-# exits 2 when a truly adjacent node pair gets no weight; the plancut case exits 2 when the planner's tracked
-# cut differs from a recount), and the dump reader on
+# exits 2 when a truly adjacent node pair gets no weight; the mpcut case exits 2 when diffusion-mp's
+# tracked cut differs from a recount), and the dump reader on
 # dumps gen_dump.py writes (formats 3 and 4, a user-data centroid, a series).
 check: lbsim
 	@mkdir -p $(CHECKDIR)
@@ -36,19 +36,19 @@ check: lbsim
 	./lbsim --grid 64 64 --nodes 64 --map block --load step --factor 2 --start input \
 	  --k 6 --min-imbalance 0.01 --steps 12 --check-final-below 1.06 > $(CHECKDIR)/block64.log
 	./lbsim --grid3 16 16 16 --nodes 64 --pattern sphere:0.3,0.3,0.3:0.25:3 --start metis --steps 3 \
-	  --strategy diffusion:metric=comm,floor=0.01 --strategy plan:passes=20 --strategy remap \
+	  --strategy diffusion:metric=comm,floor=0.01 --strategy diffusion-mp:passes=20 --strategy remap \
 	  --check-final-below 1.15 > $(CHECKDIR)/sphere3d.log
 	./lbsim --grid3 16 16 16 --nodes 64 --map block --start input --pattern half:x:2 --steps 3 \
-	  --strategy plan:passes=20 --check-final-below 1.05 > $(CHECKDIR)/half3d.log
+	  --strategy diffusion-mp:passes=20 --check-final-below 1.05 > $(CHECKDIR)/half3d.log
 	./lbsim --grid3 16 16 16 --nodes 64 --pattern move:0.25,0.5,0.5:0.25:3:0.05,0,0 \
-	  --pattern noisestep:0.1:3 --steps 4 --strategy plan:passes=20 --check-final-below 1.10 > $(CHECKDIR)/move3d.log
+	  --pattern noisestep:0.1:3 --steps 4 --strategy diffusion-mp:passes=20 --check-final-below 1.10 > $(CHECKDIR)/move3d.log
 	./lbsim --grid3 16 16 16 --nodes 64 --pattern half:x:2 --steps 3 --no-compare-remap --strategy sfc \
 	  --strategy sfc:curve=morton,relabel=1 --strategy sfcinc:start=sfc --check-final-below 1.06 > $(CHECKDIR)/sfc3d.log
 	./lbsim --grid3 16 16 16 --nodes 64 --pattern move:0.25,0.5,0.5:0.25:3:0.05,0,0 --steps 3 --no-compare-remap \
-	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=8 \
-	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=8,keep=top,top=6,lapw=1 \
-	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=1,refine=2,adj=6,keep=top,top=8,homes=uniform \
-	  --strategy plan:passes=20,scale=uniform,graph=true,solve=jacobi,iters=30 --check-final-below 1.12 > $(CHECKDIR)/hash3d.log
+	  --strategy diffusion-mp:passes=20,scale=uniform,graph=hash,cpn=8 \
+	  --strategy diffusion-mp:passes=20,scale=uniform,graph=hash,cpn=8,keep=top,top=6,lapw=1 \
+	  --strategy diffusion-mp:passes=20,scale=uniform,graph=hash,cpn=1,refine=2,adj=6,keep=top,top=8,homes=uniform \
+	  --strategy diffusion-mp:passes=20,scale=uniform,graph=true,solve=jacobi,iters=30 --check-final-below 1.12 > $(CHECKDIR)/hash3d.log
 	./lbsim --grid3 16 16 16 --nodes 64 --pattern blobs:3:2:0.15:0.01:5 --pattern walk:0.03:9 \
 	  --pattern amr:3:2:2:4:8:1:13 --steps 8 --start-loads first --no-compare-remap --ratios 0.5,4 \
 	  --overlap-caps 0.9,0.5 --strategy hybrid:every=3,passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi \
@@ -56,10 +56,10 @@ check: lbsim
 	  --check-final-below 1.12 > $(CHECKDIR)/hybrid3d.log
 	./lbsim --grid3 16 16 16 --nodes 64 --pattern blobs:3:2:0.15:0.01:5 --pattern walk:0.03:9 \
 	  --pattern amr:3:2:2:4:8:1:13 --steps 8 --start-loads first --no-compare-remap \
-	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi,cutcheck=1,cutstop=1 \
-	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi,cutcheck=1,select=topo \
-	  --strategy plan:passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi,cutcheck=1,select=topo,frontier=1,order=2,cutstop=1,cutpasses=2,alpha=0.5,target=1.01 \
-	  --check-final-below 1.12 > $(CHECKDIR)/plancut3d.log
+	  --strategy diffusion-mp:passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi,cutcheck=1,cutstop=1 \
+	  --strategy diffusion-mp:passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi,cutcheck=1,select=topo \
+	  --strategy diffusion-mp:passes=20,scale=uniform,graph=hash,cpn=8,lapw=1,solve=jacobi,cutcheck=1,select=topo,frontier=1,order=2,cutstop=1,cutpasses=2,alpha=0.5,target=1.01 \
+	  --check-final-below 1.12 > $(CHECKDIR)/mpcut3d.log
 	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d3.dat --load disc --factor 3 --version 3 > /dev/null
 	./lbsim --dump $(CHECKDIR)/d3.dat --expect-objects 4096 --steps 2 > $(CHECKDIR)/d3.log
 	$(PYTHON) gen_dump.py 64 64 16 $(CHECKDIR)/d4.dat --load disc --factor 3 --version 4 \

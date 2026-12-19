@@ -1,8 +1,12 @@
-// lbsim_plan.C -- multi-pass diffusion planner (Kale's design, 2026-12-17).
+// lbsim_multipass.C -- multi-pass diffusion, strategy diffusion-mp (named
+// plan until 2026-12-19).
 //
-// One LB step plans in passes over a virtual assignment and migrates nothing
-// until the plan is final; then each object moves once, from the node it was
-// on at the start of the step to the node the last pass left it on. A pass:
+// Repeated passes of diffusion flow and selection within one LB step, each
+// pass selecting only from the objects a node holds at the pass's start. The
+// passes move objects in a virtual assignment and migrate nothing; then each
+// object moves once, from the node it was on at the start of the step to the
+// node the chosen pass (below) left it on. DiffusionLB today is the one-pass
+// case. A pass:
 //
 //   1. Node graph, rebuilt every pass since objects move between nodes:
 //      graph=knn, each non-empty node's k nearest nodes by the centroid of its
@@ -79,7 +83,7 @@ double wallSec()
   return ts.tv_sec + 1e-9 * ts.tv_nsec;
 }
 
-// Bytes in the message model of the planner's own exchanges.
+// Bytes in the message model of the strategy's own exchanges.
 const double kCentroid = 32;   // centroid and load, to each neighbour every pass (hash, true)
 const double kSolveVal = 8;    // one value per neighbour per solver iteration
 const double kObjRec = 64;     // a virtually moved object: id, load, position, its 6 partners' nodes
@@ -351,17 +355,17 @@ void selectTopo(const SimModel& m, const std::vector<double>& load, const std::v
   }
 }
 
-class PlanStrategy : public SimStrategy
+class MultipassStrategy : public SimStrategy
 {
 public:
-  explicit PlanStrategy(const SimOptions& o) : opt(o)
+  explicit MultipassStrategy(const SimOptions& o) : opt(o)
   {
     if (opt.target < 0) opt.target = opt.cutStop ? 1.05 : 1.01;
     if (!opt.label.empty()) label = opt.label;
     else
     {
       char buf[64];
-      snprintf(buf, sizeof(buf), "plan%s-p%d%s%s%s%s%s", opt.capUniform ? "-u" : "", opt.passes,
+      snprintf(buf, sizeof(buf), "diffusion-mp%s-p%d%s%s%s%s%s", opt.capUniform ? "-u" : "", opt.passes,
                opt.graph == "knn" ? "" : ("-" + opt.graph).c_str(), opt.solve == "cg" ? "" : "-jacobi",
                opt.lapWeights ? "-w" : "", opt.cutStop ? "-cut" : "",
                opt.select == "topo" ? (opt.selFrontier ? "-topoF" : "-topo") : "");
@@ -484,14 +488,14 @@ int cgLaplacian(const std::vector<std::vector<int>>& nb, const std::vector<doubl
   return it;
 }
 
-void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std::vector<int>& newMap,
-                          std::string& note)
+void MultipassStrategy::decide(const StepInput& in, const std::vector<int>& map, std::vector<int>& newMap,
+                               std::string& note)
 {
   const SimModel& m = in.model;
   const int P = in.nodes, N = m.n, d = m.posDim;
   if (d <= 0)
   {
-    fprintf(stderr, "lbsim: the plan strategy needs object positions\n");
+    fprintf(stderr, "lbsim: the diffusion-mp strategy needs object positions\n");
     exit(1);
   }
   if ((int)lastCentroid.size() != P * d)
@@ -503,7 +507,7 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
   const bool jacobi = opt.solve == "jacobi";
   if (!graphKnn && !graphTrue && !graphHash)
   {
-    fprintf(stderr, "lbsim: plan graph must be knn, hash or true (got %s)\n", opt.graph.c_str());
+    fprintf(stderr, "lbsim: diffusion-mp graph must be knn, hash or true (got %s)\n", opt.graph.c_str());
     exit(1);
   }
   if (graphHash && !hash) hash.reset(new HashGraph(m, P, opt.hash));
@@ -565,7 +569,7 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
 
   int pass = 0, graphs = 0, edgeId = 0, cgItMax = 0, componentsMax = 0, attempt = 0;
   long solveItSum = 0;
-  // Point-to-point messages of the planner itself, and of hash discovery
+  // Point-to-point messages of the strategy itself, and of hash discovery
   // (first pass, later passes; modes A and B).
   Traffic cenT, solveT, moveT;
   HashTraffic full, delta, pt;
@@ -1146,7 +1150,7 @@ void PlanStrategy::decide(const StepInput& in, const std::vector<int>& map, std:
 
 }  // namespace
 
-std::unique_ptr<SimStrategy> lbsimMakePlan(const SimOptions& opt)
+std::unique_ptr<SimStrategy> lbsimMakeMultipass(const SimOptions& opt)
 {
-  return std::unique_ptr<SimStrategy>(new PlanStrategy(opt));
+  return std::unique_ptr<SimStrategy>(new MultipassStrategy(opt));
 }

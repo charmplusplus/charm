@@ -100,7 +100,7 @@ std::vector<int> lbsimMetis(const SimModel& m, const std::vector<double>& load, 
 std::vector<int> lbsimRelabel(const SimModel& m, const std::vector<int>& current,
                               const std::vector<int>& fresh, int nodes);
 
-// The planner's node graph by spatial hashing (lbsim_nbr.C).
+// The node graph of multi-pass diffusion by spatial hashing (lbsim_nbr.C).
 struct HashOptions
 {
   int level = -1;              // octree level L of the cells; -1: from cellsPerNode
@@ -127,7 +127,7 @@ struct SimOptions
   bool metisKway = false;
   double ubvec = 1.1;
   int debug = 0;
-  // plan (the multi-pass planner, lbsim_plan.C)
+  // diffusion-mp (multi-pass diffusion, lbsim_multipass.C)
   int passes = 1;               // pass limit
   double target = -1;           // stop once max/avg is at or below this; -1: 1.05 with cutStop, else 1.01
   double capFrac = 0.5;         // one pass's outflow from a node, at most this fraction of its load
@@ -140,13 +140,13 @@ struct SimOptions
   double jacobiOmega = 0.8;
   bool diag = true;             // compare the node graph with true adjacency every pass (time not in decide_cpu_s)
   bool lapWeights = false;      // Laplacian edge weights: shared boundary (hash: estimate; true: face edges); knn: unit
-  // plan: cut-aware stopping. The cut is the object graph's weight across nodes, tracked per move.
+  // diffusion-mp: cut-aware stopping. The cut is the object graph's weight across nodes, tracked per move.
   bool cutStop = false;         // stop when cutPasses consecutive passes raise the cut and gain less than cutEps
   double cutEps = 0.005;        // a pass gains enough when it lowers max/avg by at least this fraction of it
   int cutPasses = 1;            // consecutive low-gain passes that stop the step (they are undone)
   double cutAlpha = 0;          // > 0: stop before the cut exceeds (1 + cutAlpha) x the cut at the step's start
   bool cutCheck = false;        // recount the cut after every pass and exit 2 when the tracked value differs
-  // plan: object selection. bytes: per edge, most bytes toward the destination first; topo: one heap per
+  // diffusion-mp: object selection. bytes: per edge, most bytes toward the destination first; topo: one heap per
   // node over all its destinations, by cut increase per unit load and regret (TopoLB, Agarwal et al. 2006)
   std::string select = "bytes";
   int selOrder = 1;             // topo: 1, partners at their current placement; 2, also expected moves
@@ -160,7 +160,7 @@ struct SimOptions
   int sfcSamples = 32;          // sfc: samples per node in the sample sort
   std::string start;            // this strategy's initial map (metis, input, sfc, sfc-morton); empty: --start
   std::string label;            // name in reports; empty: derived from the options
-  // hybrid (lbsim_hybrid.C): the planner every step, METIS + relabel every hybEvery steps or by the cut rule
+  // hybrid (lbsim_hybrid.C): diffusion-mp every step, METIS + relabel every hybEvery steps or by the cut rule
   int hybEvery = 0;             // re-partition at the steps divisible by this (0: never by period)
   bool hybRule = false;         // re-partition when the accumulated cost of cut growth exceeds the migration estimate
   double hybRatio = 0;          // computation-to-communication ratio the rule values the cut at
@@ -199,10 +199,10 @@ struct GlobalOps
 // What a strategy reports about its own step beyond the mapping; -1: not applicable.
 struct StratInfo
 {
-  int passes = -1;           // plan: passes executed
-  double planHopsMean = -1;  // plan: passes that moved each migrating object, mean
+  int passes = -1;           // diffusion-mp: passes executed
+  double planHopsMean = -1;  // diffusion-mp: passes that moved each migrating object, mean
   int planHopsMax = -1;
-  double granErr = -1;       // plan: sum over nodes of |load selected - planned outflow| / sum of outflows
+  double granErr = -1;       // diffusion-mp: sum over nodes of |load selected - planned outflow| / sum of outflows
   double chunkHopMean = -1;  // sfcinc: chunks along the curve each migrating object moves, mean
   int chunkHopMax = -1;
   GlobalOps g;
@@ -223,7 +223,7 @@ public:
 };
 
 std::unique_ptr<SimStrategy> lbsimMakeDiffusion(const SimOptions& opt);
-std::unique_ptr<SimStrategy> lbsimMakePlan(const SimOptions& opt);
+std::unique_ptr<SimStrategy> lbsimMakeMultipass(const SimOptions& opt);
 std::unique_ptr<SimStrategy> lbsimMakeRemap(const SimOptions& opt);
 std::unique_ptr<SimStrategy> lbsimMakeNone();
 std::unique_ptr<SimStrategy> lbsimMakeSfc(const SimOptions& opt);

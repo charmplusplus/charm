@@ -113,10 +113,16 @@ from dump file".
     no neighbour is either. Communication only: the port has no centroid
     metric. Without recorded communication the graph is the ring plus edges
     between the lowest node ids, and every neighbour is open to flow;
-  - `plan` (keys `passes`, `target` 1.01 (1.05 with `cutstop=1`), `cap` 0.5, `scale` node, `k` 6,
+  - `diffusion-mp` (keys `passes`, `target` 1.01 (1.05 with `cutstop=1`), `cap` 0.5, `scale` node, `k` 6,
     `progress` 0.001, `graph` knn, `solve` cg, `tol` 1e-10, `iters` 30,
-    `omega` 0.8, `diag` 1, `lapw` 0, the cut and selection keys below, the hash keys below, `label`): the multi-pass
-    planner of `lbsim_plan.C`. Each pass builds the node graph (`graph=knn`:
+    `omega` 0.8, `diag` 1, `lapw` 0, the cut and selection keys below, the hash keys below, `label`):
+    multi-pass diffusion, `lbsim_multipass.C`: repeated passes of diffusion
+    flow and selection within one balancing step, each pass selecting only
+    from the objects a node holds at the pass's start. The strategy was named
+    `plan` (the planner) until 2026-12-19; `plan` is still accepted. The
+    intended runtime form is a DiffusionLB option, `+LBDiffusionPasses N`,
+    with today's DiffusionLB as the case of 1 pass; the option does not exist
+    yet. Each pass builds the node graph (`graph=knn`:
     the k nearest node centroids, symmetrised, from an all-gather of the
     centroids; `graph=hash`: spatial hashing, below; `graph=true`: nodes
     joined by an object-graph edge, computed centrally as a reference),
@@ -134,7 +140,7 @@ from dump file".
     by less than `progress`, or `passes` is reached; the step takes the pass
     with the lowest max/avg, and each object migrates once, from its start
     node to its node after that pass.
-    - Cut: the planner keeps the object graph's weight across nodes (the cut)
+    - Cut: the strategy keeps the object graph's weight across nodes (the cut)
       up to date by each virtual move's change, (weight to partners on the old
       node) - (weight to partners on the new one), O(degree) per move; on
       distributed memory each node sums its moves' changes after the partner
@@ -186,9 +192,9 @@ from dump file".
     it is N runs along the curve (an `sfc` start); otherwise the first step is
     an `sfc` split, relabelled;
   - `hybrid` (keys `every`, `rule`, `ratio`, `mig0` 0.5, `ovcap`, and every
-    `plan` key for its planner; `lbsim_hybrid.C`): the planner every step,
-    with METIS + relabel before the planner's passes at some steps, each
-    object migrating once. `every=K`: at the steps divisible by K.
+    `diffusion-mp` key; `lbsim_hybrid.C`): multi-pass diffusion every step,
+    with METIS + relabel before its passes at some steps, each object
+    migrating once. `every=K`: at the steps divisible by K.
     `rule=cut,ratio=R`: the cut-drift rule. Each step the nodes value the
     cut growth of the period that just ran under the overlap model at ratio
     R (below): with g the growth of the total cut since the last
@@ -215,8 +221,8 @@ the load dimension is host time and the receiver check never refuses.
 
 ## Node graph by spatial hashing
 
-`graph=hash` (`lbsim_nbr.C`) builds the planner's node graph in per-node
-form: a node knows its own objects and what messages bring it. Keys:
+`graph=hash` (`lbsim_nbr.C`) builds the node graph of `diffusion-mp` in
+per-node form: a node knows its own objects and what messages bring it. Keys:
 `cpn` 1 (cells per node: level L = round(log2(cpn x nodes) / 3), or `level`),
 `refine` 8, `rlevels` 2, `homes` scan, `adj` 26, `keep` thresh, `thresh` 0.1,
 `top` 6, `reg` xchg.
@@ -264,7 +270,7 @@ graph with true adjacency (central, not counted, its time left out of
 weight, which cannot happen: face partners share a (sub)cell or touch across
 a face.
 
-The planner's own messages are counted for every graph (`p2p_msgs`,
+The messages of `diffusion-mp` itself are counted for every graph (`p2p_msgs`,
 `p2p_bytes`): with `hash` and `true` each node's centroid and load to each
 neighbour every pass (32 B); one value per neighbour per solver iteration and
 one more for the flows (8 B); each virtually moved object to its new node
@@ -286,8 +292,10 @@ comm records across nodes; edges of the object graph without comm), the
 centroid spread (mean distance of an object from its node's centroid), the
 detached pieces (beyond one per node, and the most on one node), the
 surface-to-volume ratio of each node (object-graph edges to other nodes per
-object; mean and maximum over the non-empty nodes), the plan's
-passes, hops and granularity error, and the step time of the cost model
+object; mean and maximum over the non-empty nodes), the passes, hops and
+granularity error of `diffusion-mp` (CSV columns `plan_passes`,
+`plan_hops_mean`, `plan_hops_max`, `gran_err`, names kept from before the
+rename), and the step time of the cost model
 
     T = max node load x --unit + (max over nodes of bytes sent + received) / --bw
 
@@ -329,7 +337,7 @@ gather and broadcast bytes what one process receives or sends. Neighbour
 exchanges and object migration are not in them. `remap` counts MetisLB's
 central gather of the LB database (40 B per object, 72 B per comm record, the
 recharm-tip record sizes) and a 28-byte migration record per moved object;
-`plan` counts its allreduces (CG dot products among them) and the all-gather of
+`diffusion-mp` counts its allreduces (CG dot products among them) and the all-gather of
 the node centroids in every pass; `chunk_hop_*` is how many chunks along the
 curve the objects `sfcinc` moves travel.
 
@@ -337,5 +345,13 @@ curve the objects `sfcinc` moves travel.
 
 Derive from `SimStrategy` (`lbsim_model.h`): `decide()` gets the model, this
 step's loads and the current mapping, and returns the new mapping, a one-line
-note and, in `info`, any plan statistics. Add its name to `makeStrategy` in
-`lbsim.C`.
+note and, in `info`, any statistics of its own. Add its name to
+`makeStrategy` in `lbsim.C`.
+
+## Credits
+
+Kavitha Chandrasekar, Maya Taylor, Advait Tahilyani, Sowmya and Aditya
+Bhosale contributed to the development of this simulator and of
+DiffusionLB. DiffusionLB is described in M. Taylor, K. Chandrasekar and
+L. V. Kale, "Communication-Aware Diffusion Load Balancing for Persistently
+Interacting Objects", PDSEC 2026 (IEEE IPDPS workshops), arXiv:2603.23329.

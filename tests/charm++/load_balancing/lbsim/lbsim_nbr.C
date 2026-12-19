@@ -1,5 +1,5 @@
-// lbsim_nbr.C -- the planner's node graph by spatial hashing, in per-node
-// form: a node knows its own objects and what messages bring it, and every
+// lbsim_nbr.C -- the node graph of multi-pass diffusion by spatial hashing,
+// in per-node form: a node knows its own objects and what messages bring it, and every
 // message is counted. The protocol is described in README.md ("Node graph by
 // spatial hashing").
 #include "lbsim_nbr.h"

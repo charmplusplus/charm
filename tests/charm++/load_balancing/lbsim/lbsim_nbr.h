@@ -1,4 +1,5 @@
-// lbsim_nbr.h -- the planner's node graph by spatial hashing (lbsim_nbr.C).
+// lbsim_nbr.h -- the node graph of multi-pass diffusion by spatial hashing
+// (lbsim_nbr.C).
 #ifndef LBSIM_NBR_H
 #define LBSIM_NBR_H
 
