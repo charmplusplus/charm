@@ -616,9 +616,9 @@ Arrays, reductions, multicast and load balancing:
   a nodegroup reduction test with early contributions (#4257).
 
 - DiffusionLB, a distributed balancer designed and developed by Kavitha
-  Chandrasekar, Maya Taylor, Advait Tahilyani and Aditya Bhosale with
-  Laxmikant Kale (PDSEC 2026, arXiv:2603.23329), now in CommonLBs and
-  EveryLB: neighbouring processes diffuse load between them, each
+  Chandrasekar, Monika G., Maya Taylor, Advait Tahilyani and Aditya
+  Bhosale with Laxmikant Kale (PDSEC 2026, arXiv:2603.23329), now in
+  CommonLBs and EveryLB: neighbouring processes diffuse load between them, each
   process chooses the objects that leave as connected pieces on its
   boundary with the receiver, and each process then places the objects
   it holds on its PEs, keeping an object on its PE while the PE is
