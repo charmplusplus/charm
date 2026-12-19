@@ -1133,12 +1133,10 @@ class PELevel : public LevelLogic
 #else
     lbmgr->GetTime(&t1, &t2, &t3, &bg_walltime, &bg_walltime);
 #endif
-    bg_walltime += nonMigratableLoad;
-    if (_lb_args.ignoreBgLoad())  // TODO I think the LBDatabase should return
-                                  // bg_walltime=0 if ignoreBGLoad=True
-      msg->bgloads[0] = 0;
-    else
-      msg->bgloads[0] = float(bg_walltime);
+    // +LBNoBackground drops the measured background only: the non-migratable
+    // objects' load stays, as CentralLB keeps them.
+    if (_lb_args.ignoreBgLoad()) bg_walltime = 0;
+    msg->bgloads[0] = float(bg_walltime + nonMigratableLoad);
     // fprintf(stderr, "[%d] my bgload is %f %f\n", mype, msg->bgloads[0], bg_walltime);
 
     return msg;
