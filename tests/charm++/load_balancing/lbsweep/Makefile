@@ -47,6 +47,12 @@ LBS += GreedyLB,+LBPrintSummary,+LBDebug,2:-expect,improve
 LBS += GreedyLB,+balancer,RotateLB:-expect,improve/rotate
 LBS += MetisLB,+balancer,DummyLB:-expect,improve/dummy,-tol,1.5
 LBS += RotateLB,+balancer,DummyLB,+LBLoop:-expect,rotate/dummy/rotate
+# A chain that starts with a DistBaseLB balancer: DistributedLB hands over
+# once its step's arrivals have landed, to a TreeLB balancer (which aborts on
+# an arrival it did not order) or to a CentralLB one, and with +LBLoop back.
+LBS += DistributedLB,+balancer,RotateLB:-expect,improve/rotate,-tol,2.0
+LBS += DistributedLB,+balancer,GreedyRefineCentralLB:-expect,improve/improve,-tol,2.0
+LBS += DistributedLB,+balancer,RotateLB,+LBLoop:-expect,improve/rotate/improve/rotate,-steps,4,-tol,2.0
 # Manual load balancing: TurnManualLBOn on every PE, CkStartLB from Main once
 # every element has called AtSync.
 LBS += GreedyLB:-expect,improve,-manual,1

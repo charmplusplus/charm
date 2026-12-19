@@ -599,6 +599,13 @@ Arrays, reductions, multicast and load balancing:
   "Migrating objects"; internals in doc/internals/ckchannel.md; test:
   tests/charm++/zerocopy/zc_post_rules (stale_resume).
 
+- Load balancing with several +balancer options: a DistBaseLB balancer
+  (DistributedLB) hands over to the next one once its step's arrivals
+  have landed (DistBaseLB::ResumeClients). DistributedLB switched before
+  them, so a TreeLB balancer after it aborted on an arrival it had not
+  ordered and a CentralLB one hung, and on its early exit it never
+  switched; lbsweep runs such chains.
+
 - Load balancing under TurnManualLBOn: AtSync no longer starts a step
   of its own, so a CkStartLB step runs once. +LBSim reads the files
   +LBDump writes (the unsigned 64-bit size was missing from
