@@ -6,15 +6,14 @@ Charm++ runtime is linked; it compiles against a charm build's headers and
 links METIS (`libckmetis.a`).
 
     make CHARMDIR=<charm build dir>     # e.g. .../charm/reconverse-darwin-arm8
-    make check CHARMDIR=<...>           # chain, 3-D stencil, SFC, hash-graph and dump-reader cases, about 2 s
+    make check CHARMDIR=<...>           # chain, 2-D block, 3-D stencil, SFC, hash-graph and dump-reader cases, about 2 s
 
-The files `DiffusionFlow.h`, `DiffusionSelect.h`, `DiffusionMetric.h`,
-`DiffusionMetric.C`, `DiffusionLoad.h`, `LBLoadDim.h`, `DiffusionCostModel.h`
-and `DiffusionCostModel.C` are a copy of `src/ck-ldb` on the `lb-strategies`
-branch (df494026d5), pending the DiffusionLB port into `src/ck-ldb`. Two
-changes, both in `DiffusionMetric.{h,C}` and marked "lbsim copy": object
-positions are passed to `MetricCentroid` beside the stats (recharm's
-`LDObjData` has no position), and `computeDistance` returns `double`.
+The `diffusion` strategy runs DiffusionLB's decision code from this tree's
+`src/ck-ldb` (`DiffusionGraph.h`, `DiffusionFlow.h`, `DiffusionSelect.h`,
+`DiffusionMetric.{h,C}`, `DiffusionCostModel.{h,C}`), compiled into the
+program; `lbsim_stub.C` supplies the few runtime functions they reference
+(printing, PE queries, the pup size codec). `doc/internals/diffusion-lb.md`
+describes the decisions.
 
 ## Inputs
 
@@ -70,6 +69,11 @@ from dump file".
   - Migration size: the dump's `pupSize`; objects that never packed have 0,
     and those take `--obj-bytes` (default 1024).
   - Communication: object-to-object records of the first dump.
+  - `--decide-loads FILE`: lines `K omId objId load`; the strategies decide
+    on these loads at input step K (objects not listed keep the measured
+    load), while every measure uses the dumps' loads. For example a predicted
+    load, or the object load alone when the dumps carry object plus charged
+    background time.
 - `gen_dump.py` writes synthetic dumps (chain/block/METIS maps, step/disc
   loads, `--userdata-centroid`, `--disc-centre` for a moving hot spot);
   `lbdump.py` summarises and converts dumps.
@@ -90,10 +94,22 @@ from dump file".
 - Strategies (`--strategy SPEC`, repeatable: each runs from the same start,
   and a summary compares them). SPEC is `NAME[:key=val,...]`, the keys
   overriding the global options:
-  - `diffusion` (keys `metric`, `floor`, `k`, `ring`, `rebuild`, `beta`,
-    `label`): the decision code above: the neighbour handshake, the pseudo
-    rounds, `MetricComm` or `MetricCentroid` selection; `k` neighbours chosen
-    by centroid distance or by bytes, no ring backbone unless `ring=1`;
+  - `diffusion` (keys `floor`, `k`, `rebuild`, `beta`, `label`; global
+    `--min-imbalance`, `--beta`, `--max-move-frac`, `--cost-config`):
+    DiffusionLB's decisions, as the chare makes them with one PE per process.
+    The graph is built centrally at the first step (`diffusionBuildGraph`):
+    the ring of node ids, then edges by bytes from each node's top-`k`
+    partners (`diffusionGraphCandidates`) until both ends have `k`
+    neighbours, so `k` 2 or less is the ring (the runtime's default
+    `+LBDiffusionNumNbors` is 1); `rebuild=1` builds it again every step.
+    Then the rounds (`diffusionRoundFlows`, every node in lockstep, at most
+    40, stopping when no node's notional load changed by more than 2% of the
+    larger of its load and the mean), and the selection (`MetricComm`,
+    `diffusionSelectMoves`) against the step's starting map. Flow goes only
+    to a neighbour the node sent bytes to or that holds no objects, unless
+    no neighbour is either. Communication only: the port has no centroid
+    metric. Without recorded communication the graph is the ring plus edges
+    between the lowest node ids, and every neighbour is open to flow;
   - `plan` (keys `passes`, `target` 1.01, `cap` 0.5, `scale` node, `k` 6,
     `progress` 0.001, `graph` knn, `solve` cg, `tol` 1e-10, `iters` 30,
     `omega` 0.8, `diag` 1, `lapw` 0, the hash keys below, `label`): the multi-pass
@@ -158,13 +174,12 @@ from dump file".
 - Every step also computes a scratch remap from the same state and reports it
   beside the strategy's result (`--no-compare-remap` skips it).
 
-Where `diffusion` differs from the DiffusionLB chare: the ring backbone is off
-by default; centroid distances are not truncated to integers when nodes rank
-their candidates; node centroids are recomputed every step, while the chare
-keeps the first step's with its cached graph. Checked against the
-`lb-strategies` lbsim: the same moves on the 512x512 disc (comm metric,
-`--ring`) and on the chain (comm metric; centroid metric with the integer
-distance restored).
+Where `diffusion` differs from the DiffusionLB chare: the chare runs the
+rounds asynchronously, each root advancing when its neighbours' messages for
+the round have arrived, but every round reads only the previous round's
+values, so the lockstep order computes the same flows. Every node is on its
+own host (`DIFF_TIER_INTER_NODE` between nodes) and has no device time, so
+the load dimension is host time and the receiver check never refuses.
 
 ## Node graph by spatial hashing
 

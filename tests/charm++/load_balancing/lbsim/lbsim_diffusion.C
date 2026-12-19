@@ -1,15 +1,17 @@
 // lbsim_diffusion.C -- DiffusionLB's decision code on N virtual nodes.
 //
-// The driver structure is Aditya Bhosale's lbsim (lb-strategies,
-// tests/charm++/load_balancing/lbdriver/lbsim.C): every node is plain data,
-// the steps run in lockstep, and the decisions come from the balancer's own
-// functions -- diffusionRoundFlows (DiffusionFlow.h), MetricComm and
-// MetricCentroid (DiffusionMetric.h), diffusionSelectMoves (DiffusionSelect.h).
-// What this file simulates, because in the balancer it is a protocol: stats
-// assembly per node, the neighbour handshake (DiffusionNeighbors.C), the
-// rounds' message exchange, and the landing of a move. One PE per node.
+// The decisions are the balancer's own functions in src/ck-ldb, which make no
+// runtime calls (doc/internals/diffusion-lb.md, "The decisions"):
+// diffusionGraphCandidates and diffusionBuildGraph (DiffusionGraph.h),
+// diffusionRoundFlows (DiffusionFlow.h), MetricComm (DiffusionMetric.h, .C)
+// and diffusionSelectMoves (DiffusionSelect.h). What this file does in place of
+// the chare (DiffusionLB.C, DiffusionLB.ci): it gathers each node's inputs from
+// the model, runs the rounds of every node in lockstep, and applies the moves.
+// A node is one process with one PE, so the placement within a process
+// (DiffusionWithin.h) has nothing to do.
 #include "DiffusionCostModel.h"
 #include "DiffusionFlow.h"
+#include "DiffusionGraph.h"
 #include "DiffusionMetric.h"
 #include "DiffusionSelect.h"
 #include "lbsim_model.h"
@@ -18,7 +20,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <functional>
 #include <limits>
 #include <map>
 #include <tuple>
@@ -27,51 +28,27 @@
 
 namespace {
 
-const int kRounds = 20;  // ROUNDS in DiffusionNeighbors.C
-
 struct VNode
 {
   int id = 0;
-  std::vector<int> objs;  // model indices, in objData order
-  BaseLB::LDStats* st = NULL;
-  std::vector<std::vector<LBRealType>> positions;  // per objData entry, centroid metric
-  double my_load = 0.0;
-  double hostSum = 0.0, hostMax = 0.0;
-  std::vector<double> centroid;
+  std::vector<int> objs;          // model indices
+  std::vector<DiffusionObj> dobj; // the same objects as the selection reads them
+  double myLoad = 0.0;
+  std::unordered_map<int, double> bytesTo;  // bytes this node's objects sent to each other node (countCommToProcs)
+  std::vector<double> bytesToNbor;          // the same, per neighbour
 
-  std::vector<int> sendToNeighbors;
-  std::unordered_map<int, long> bytesTo;  // bytes this node's objects sent to each node
-  std::vector<int> node_idx;  // preference order for the handshake
-  int pick = 0;
-  std::vector<int> holds;
-
+  std::vector<int> neighbors;
   std::vector<double> loadNeighbors, toSendLoad, prevRoundToSend;
-  double my_pseudo_load = 0.0, prev_pseudo_load = 0.0;
+  std::vector<int> nborObjs;
+  double myPseudoLoad = 0.0, prevPseudoLoad = 0.0;
 
-  bool hasNbor(int node) const
-  {
-    return std::find(sendToNeighbors.begin(), sendToNeighbors.end(), node) != sendToNeighbors.end();
-  }
   int nborIdx(int node) const
   {
-    for (size_t i = 0; i < sendToNeighbors.size(); i++)
-      if (sendToNeighbors[i] == node) return (int)i;
+    for (size_t i = 0; i < neighbors.size(); i++)
+      if (neighbors[i] == node) return (int)i;
     return -1;
   }
-  long bytesToNode(int node) const
-  {
-    auto it = bytesTo.find(node);
-    return it == bytesTo.end() ? 0 : it->second;
-  }
 };
-
-double centroidDist(const VNode& a, const VNode& b)
-{
-  double d = 0.0;
-  for (size_t i = 0; i < a.centroid.size() && i < b.centroid.size(); i++)
-    d += (a.centroid[i] - b.centroid[i]) * (a.centroid[i] - b.centroid[i]);
-  return std::sqrt(d);
-}
 
 class DiffusionStrategy : public SimStrategy
 {
@@ -80,14 +57,10 @@ public:
   {
     if (!opt.costConfig.empty()) costCfg.load(opt.costConfig.c_str());
   }
-  ~DiffusionStrategy()
-  {
-    for (VNode& n : nodes) delete n.st;
-  }
   const char* name() const override
   {
     if (!opt.label.empty()) return opt.label.c_str();
-    return centroid ? "diffusion-centroid" : "diffusion-comm";
+    return "diffusion";
   }
   void decide(const StepInput& in, const std::vector<int>& map, std::vector<int>& newMap,
               std::string& note) override;
@@ -95,26 +68,27 @@ public:
 private:
   SimOptions opt;
   DiffusionCostConfig costCfg;
-  bool centroid = false;
   bool graphBuilt = false;
   std::vector<VNode> nodes;
   std::vector<int> commStart, commIdx;  // the model's comm records grouped by sender
+  double globalAvg = 0.0;
 
   void assemble(const StepInput& in, const std::vector<int>& map);
-  void preferenceOrder(VNode& n);
-  void ask(VNode& a, VNode& t, int rnd, int K);
   void buildGraph();
-  void flowAdjacency(const VNode& n, std::vector<char>& adj) const;
-  int pseudoRounds(double effMinImbalance);
-  int acrossNode(std::vector<int>& newMap, double& unshed);
+  bool flowAdjacent(const VNode& n, int i) const;
+  double stepTarget(const VNode& n) const;
+  int pseudoRounds();
+  int acrossProcess(const StepInput& in, const std::vector<int>& map, std::vector<int>& newMap,
+                    double& unshed, int& priced, int& refused);
 };
 
-// What the runtime would assemble on each node's PE: its objects with this
-// step's loads and, for the comm metric, every send from one of them with the
-// receiver's current node as its PE.
+// What a root holds after ReceiveStats and loadDimVerdict: its objects with this
+// step's loads (host time; no device time here, so lbResolveDeviceDim always
+// picks host time), and the bytes its objects sent to each node.
 void DiffusionStrategy::assemble(const StepInput& in, const std::vector<int>& map)
 {
   const SimModel& m = in.model;
+  const int N = (int)nodes.size();
   if (commStart.empty())
   {
     commStart.assign(m.n + 1, 0);
@@ -127,263 +101,151 @@ void DiffusionStrategy::assemble(const StepInput& in, const std::vector<int>& ma
   for (VNode& n : nodes) n.objs.clear();
   for (int i = 0; i < m.n; i++) nodes[map[i]].objs.push_back(i);
 
+  const bool priced = costCfg.calibrated;
+  const DiffusionCostModel model(costCfg);
+  const double lifetime = std::max(1.0, costCfg.placementLifetimeIntervals);
+  double sum = 0.0;
   for (VNode& n : nodes)
   {
-    delete n.st;
-    n.st = new BaseLB::LDStats(1);
-    n.st->procs[0].pe = n.id;
-    n.st->procs[0].available = true;
-    n.st->procs[0].n_objs = (int)n.objs.size();
-    n.st->procs[0].pe_speed = 1;
-    const int nobj = (int)n.objs.size();
-    n.st->objData.resize(nobj);
-    n.st->from_proc.assign(nobj, n.id);
-    n.st->to_proc.assign(nobj, -1);
-    n.positions.assign(centroid ? nobj : 0, std::vector<LBRealType>());
-    n.my_load = n.hostSum = n.hostMax = 0.0;
-    n.centroid.assign(centroid ? m.posDim : 0, 0.0);
-    int nmig = 0;
-    for (int a = 0; a < nobj; a++)
+    n.dobj.assign(n.objs.size(), DiffusionObj());
+    n.myLoad = 0.0;
+    for (size_t a = 0; a < n.objs.size(); a++)
     {
       const int k = n.objs[a];
-      LDObjData& od = n.st->objData[a];
-      od = LDObjData();
-      od.handle.omhandle.id.id.idx = m.om[k];
-      od.handle.omhandle.handle = 0;
-      od.handle.id = (CmiUInt8)m.oid[k];
-      od.handle.handle = k;
-      od.wallTime = in.load[k];
-#if CMK_LB_CPUTIMER
-      od.cpuTime = in.load[k];
-#endif
-      od.migratable = m.migratable[k] != 0;
-      od.asyncArrival = false;
-      od.pupSize = pup_encodeSize((size_t)m.size[k]);
-      if (od.migratable) nmig++;
-      n.hostSum += od.wallTime;
-      n.hostMax = std::max(n.hostMax, (double)od.wallTime);
-      if (centroid)
+      DiffusionObj& o = n.dobj[a];
+      o.host = in.load[k];
+      o.dev = 0.0;
+      o.load = o.host;
+      o.migratable = m.migratable[k] != 0;
+      if (priced)
       {
-        n.positions[a].assign(m.pos.begin() + (size_t)k * m.posDim,
-                              m.pos.begin() + (size_t)(k + 1) * m.posDim);
-        for (int x = 0; x < m.posDim; x++) n.centroid[x] += m.pos[(size_t)k * m.posDim + x];
+        LDObjData od;
+        od.pupSize = pup_encodeSize((size_t)m.size[k]);
+        o.migrateCost = model.migrateCost(od) / lifetime;
       }
+      n.myLoad += o.load;
     }
-    if (centroid && nobj > 0)
-      for (double& c : n.centroid) c /= nobj;
-    n.st->n_migrateobjs = nmig;
-
-    n.st->commData.clear();
+    sum += n.myLoad;
     n.bytesTo.clear();
-    for (int a = 0; a < nobj; a++)
-    {
-      const int k = n.objs[a];
+    for (int k : n.objs)
       for (int q = commStart[k]; q < commStart[k + 1]; q++)
       {
         const SimComm& c = m.comm[commIdx[q]];
         const int toNode = map[c.r];
-        if (toNode != n.id) n.bytesTo[toNode] += (long)c.bytes;
-        if (centroid) continue;  // MetricCentroid reads no comm
-        LDCommData cd;
-        cd.src_proc = -1;
-        cd.sender.omId.id.idx = m.om[k];
-        cd.sender.objId = (CmiUInt8)m.oid[k];
-        LDOMid om;
-        om.id.idx = m.om[c.r];
-        CmiUInt8 rid = (CmiUInt8)m.oid[c.r];
-        cd.receiver.init_objmsg(om, rid, toNode);
-        cd.sendHash = cd.recvHash = -1;
-        cd.messages = c.msgs;
-        cd.bytes = (int)std::min(c.bytes, (double)std::numeric_limits<int>::max());
-        n.st->commData.push_back(cd);
+        if (toNode != n.id) n.bytesTo[toNode] += c.bytes;
       }
-    }
-    n.st->deleteCommHash();
-    n.st->makeCommHash();
   }
-
-  // loadDimReport / loadDimVerdict: which dimension the step diffuses.
-  LBCriticality c;
-  for (const VNode& n : nodes)
-  {
-    LBCriticality one;
-    one.sumHost = n.hostSum;
-    one.maxHost = n.hostMax;
-    one.pes = 1;
-    one.gpus = 1;
-    c.merge(one);
-  }
-  diffusionLoadDimDevice = lbResolveLoadMode(c);
-  diffusionNodeDeviceBound = 0;
-  for (VNode& n : nodes)
-  {
-    n.my_load = 0.0;
-    for (const LDObjData& od : n.st->objData) n.my_load += diffusionObjLoad(od);
-  }
+  globalAvg = sum / N;
 }
 
-// DiffusionLB::sortArr (comm: most bytes first, ties to the higher id) or
-// pairedSort over centroid distances (nearest first, ties to the lower id).
-// The handshake looks at the first K entries only.
-void DiffusionStrategy::preferenceOrder(VNode& n)
-{
-  const int N = (int)nodes.size();
-  const int K = std::min(opt.k, N - 1);
-  n.node_idx.assign(std::max(1, std::min(N, opt.k)), -1);
-  if (centroid)
-  {
-    std::vector<std::pair<double, int>> vp;
-    vp.reserve(N);
-    for (int i = 0; i < N; i++)
-      if (i != n.id) vp.push_back({centroidDist(n, nodes[i]), i});
-    const int take = std::min(K, (int)vp.size());
-    std::partial_sort(vp.begin(), vp.begin() + take, vp.end());
-    for (int i = 0; i < take; i++) n.node_idx[i] = vp[i].second;
-    return;
-  }
-  std::vector<std::pair<long, int>> vp;
-  for (auto& kv : n.bytesTo)
-    if (kv.second > 0 && kv.first != n.id) vp.push_back({kv.second, kv.first});
-  std::sort(vp.begin(), vp.end());
-  std::reverse(vp.begin(), vp.end());
-  int found = 0;
-  for (size_t i = 0; i < vp.size() && found < K; i++) n.node_idx[found++] = vp[i].second;
-  for (int i = N - 1; i >= 0 && found < K; i--)
-    if (i != n.id && n.bytesToNode(i) == 0) n.node_idx[found++] = i;
-}
-
-// askNbor, okayNbor, ackNbor processed to completion against the state as it
-// stands when each runs.
-void DiffusionStrategy::ask(VNode& a, VNode& t, int rnd, int K)
-{
-  const int neededT = K - (int)t.sendToNeighbors.size() - t.holds[rnd];
-  int agree = 0;
-  if (neededT > 0 && !t.hasNbor(a.id))
-  {
-    agree = 1;
-    t.holds[rnd]++;
-  }
-  const int neededA = K - (int)a.sendToNeighbors.size() - a.holds[rnd];
-  if (neededA > 0 && agree && !a.hasNbor(t.id))
-  {
-    a.sendToNeighbors.push_back(t.id);
-    if (!t.hasNbor(a.id)) t.sendToNeighbors.push_back(a.id);
-  }
-}
-
-// DiffusionLB::findNBors on every node, one ask at a time in node order.
+// loadDimReport / loadDimVerdict at the first step: each node's top-`want`
+// partners by bytes, then the central graph.
 void DiffusionStrategy::buildGraph()
 {
   const int N = (int)nodes.size();
-  const int K = opt.k;
+  std::vector<std::vector<std::pair<int, double>>> cand(N);
+  std::vector<double> dense(N, 0.0);
   for (VNode& n : nodes)
   {
-    n.sendToNeighbors.clear();
-    n.holds.assign(kRounds + 1, 0);
-    n.pick = 0;
-    preferenceOrder(n);
-    if (opt.ring && N >= 2)
-    {
-      n.sendToNeighbors.push_back((n.id + 1) % N);
-      if (N > 2) n.sendToNeighbors.push_back((n.id - 1 + N) % N);
-    }
+    for (const auto& b : n.bytesTo) dense[b.first] = b.second;
+    cand[n.id] = diffusionGraphCandidates(n.id, opt.k, dense);
+    for (const auto& b : n.bytesTo) dense[b.first] = 0.0;
   }
-  for (int round = 1; round < kRounds; round++)
-  {
-    int maxNeeded = 0;
-    for (VNode& n : nodes)
-    {
-      const int nborsNeeded = K - (int)n.sendToNeighbors.size() - n.holds[round];
-      if (nborsNeeded > maxNeeded) maxNeeded = nborsNeeded;
-      if (nborsNeeded <= 0) continue;
-      const int max_neighbors = std::min((int)n.node_idx.size(), std::min(N, K));
-      if (max_neighbors <= 0) continue;
-      int local_tries = 0;
-      while (local_tries < nborsNeeded / 2)
-      {
-        n.pick = (n.pick + 1) % max_neighbors;
-        const int potentialNbor = n.node_idx[n.pick];
-        if (potentialNbor == -1)
-        {
-          local_tries++;
-          continue;
-        }
-        if (n.id != potentialNbor && !n.hasNbor(potentialNbor) && potentialNbor < N && potentialNbor >= 0)
-        {
-          n.node_idx[n.pick] = -1;
-          ask(n, nodes[potentialNbor], round, K);
-        }
-        local_tries++;
-      }
-    }
-    if (maxNeeded == 0) break;
-  }
+  const std::vector<std::vector<int>> graph = diffusionBuildGraph(N, opt.k, cand);
+  for (VNode& n : nodes) n.neighbors = graph[n.id];
 }
 
-// DiffusionLB::nborFlowAdjacent: comm rule (flow only to a node this one sends
-// to, waived when it sends to none); with no comm data every neighbour counts.
-void DiffusionStrategy::flowAdjacency(const VNode& n, std::vector<char>& adj) const
+// DiffusionLB::nborFlowAdjacent: flow only to a neighbour this node's objects
+// sent bytes to or that holds no objects, unless no neighbour is either.
+bool DiffusionStrategy::flowAdjacent(const VNode& n, int i) const
 {
-  const int nc = (int)n.sendToNeighbors.size();
-  adj.assign(nc, 0);
-  bool any = false;
-  for (int i = 0; i < nc; i++)
-  {
-    adj[i] = n.bytesToNode(n.sendToNeighbors[i]) > 0 ? 1 : 0;
-    if (adj[i]) any = true;
-  }
-  if (!any || centroid) adj.assign(nc, 1);
+  auto borders = [&](int j) { return n.nborObjs[j] == 0 || n.bytesToNbor[j] > 0.0; };
+  if (borders(i)) return true;
+  for (int j = 0; j < (int)n.neighbors.size(); j++)
+    if (borders(j)) return false;
+  return true;
 }
 
-// The pseudolb_rounds loop of DiffusionLB.ci, every node in lockstep.
-int DiffusionStrategy::pseudoRounds(double effMinImbalance)
+// DiffusionLB::stepTarget with one PE per process and no device time: the
+// larger of the two dimensions' neighbourhood means, plus the floor. The
+// dimension not diffused (device time) is 0 everywhere here, so the receiver
+// check it feeds never refuses; it is kept so the selection sees the chare's
+// inputs.
+double DiffusionStrategy::stepTarget(const VNode& n) const
+{
+  double diffused = n.myPseudoLoad;
+  for (double l : n.loadNeighbors) diffused += l;
+  diffused /= n.neighbors.size() + 1;
+  return std::max(diffused, 0.0) * (1.0 + opt.minImbalance);
+}
+
+// The rounds of DiffusionLB.ci (pseudoRounds), every node in lockstep: loads
+// to the neighbours, each node's flows (diffusionRoundFlows), the flows
+// delivered, and PE 0's verdict on the largest change.
+int DiffusionStrategy::pseudoRounds()
 {
   for (VNode& n : nodes)
   {
-    const int nc = (int)n.sendToNeighbors.size();
+    const int nc = (int)n.neighbors.size();
     n.loadNeighbors.assign(nc, 0.0);
     n.toSendLoad.assign(nc, 0.0);
     n.prevRoundToSend.assign(nc, 0.0);
-    n.my_pseudo_load = n.my_load;
-    n.prev_pseudo_load = n.my_load;
+    n.nborObjs.assign(nc, 0);
+    n.bytesToNbor.assign(nc, 0.0);
+    for (int i = 0; i < nc; i++)
+    {
+      const auto it = n.bytesTo.find(n.neighbors[i]);
+      if (it != n.bytesTo.end()) n.bytesToNbor[i] = it->second;
+    }
+    n.myPseudoLoad = n.prevPseudoLoad = n.myLoad;
   }
-  double globalAvgLoad = 0.0;
-  for (const VNode& n : nodes) globalAvgLoad += n.my_load;
-  globalAvgLoad /= nodes.size();
+  if (nodes.size() <= 1) return 0;
 
   int itr = 0;
   bool converged = false;
   std::vector<std::vector<double>> flows(nodes.size());
-  std::vector<char> adj;
   while (itr < diffusionIterations() && !converged)
   {
     for (VNode& n : nodes)
-      for (size_t i = 0; i < n.sendToNeighbors.size(); i++)
-        n.loadNeighbors[i] = nodes[n.sendToNeighbors[i]].my_pseudo_load;
+      for (size_t i = 0; i < n.neighbors.size(); i++)
+      {
+        const VNode& t = nodes[n.neighbors[i]];
+        n.loadNeighbors[i] = t.myPseudoLoad;
+        n.nborObjs[i] = (int)t.objs.size();
+      }
     for (VNode& n : nodes)
     {
-      flowAdjacency(n, adj);
-      diffusionRoundFlows(n.my_load, n.my_pseudo_load, effMinImbalance, opt.beta, n.loadNeighbors,
-                          adj, n.toSendLoad, n.prevRoundToSend, flows[n.id], false, globalAvgLoad);
+      const int nc = (int)n.neighbors.size();
+      std::vector<char> adj(nc, 1);
+      for (int i = 0; i < nc; i++) adj[i] = flowAdjacent(n, i) ? 1 : 0;
+      // The chare also closes a neighbour above the step target in the
+      // dimension not diffused (device time), which is 0 here.
+      diffusionRoundFlows(n.myLoad, n.myPseudoLoad, opt.minImbalance, opt.beta, n.loadNeighbors, adj,
+                          n.toSendLoad, n.prevRoundToSend, flows[n.id], globalAvg);
     }
     for (VNode& n : nodes)
-      for (size_t i = 0; i < n.sendToNeighbors.size(); i++)
+      for (size_t i = 0; i < n.neighbors.size(); i++)
       {
         const double f = flows[n.id][i];
         n.toSendLoad[i] += f;
         n.prevRoundToSend[i] = f;
-        n.my_pseudo_load -= f;
-        VNode& t = nodes[n.sendToNeighbors[i]];
-        t.my_pseudo_load += f;
+        n.myPseudoLoad -= f;
+      }
+    for (VNode& n : nodes)
+      for (size_t i = 0; i < n.neighbors.size(); i++)
+      {
+        VNode& t = nodes[n.neighbors[i]];
+        const double f = flows[n.id][i];
+        t.myPseudoLoad += f;
         const int pos = t.nborIdx(n.id);
         if (pos >= 0) t.toSendLoad[pos] -= f;
       }
     double maxRatio = 0.0;
     for (VNode& n : nodes)
     {
-      const double denom = (n.my_load > 1e-12) ? n.my_load : 1e-12;
-      maxRatio = std::max(maxRatio, std::fabs(n.my_pseudo_load - n.prev_pseudo_load) / denom);
-      n.prev_pseudo_load = n.my_pseudo_load;
+      const double denom = std::max(std::max(n.myLoad, globalAvg), 1e-12);
+      maxRatio = std::max(maxRatio, std::fabs(n.myPseudoLoad - n.prevPseudoLoad) / denom);
+      n.prevPseudoLoad = n.myPseudoLoad;
     }
     converged = (maxRatio <= diffusionPseudoConvergeRatio());
     itr++;
@@ -391,56 +253,84 @@ int DiffusionStrategy::pseudoRounds(double effMinImbalance)
   return itr;
 }
 
-// AcrossNodeLB on every node against the pre-step mapping; moves applied after.
-int DiffusionStrategy::acrossNode(std::vector<int>& newMap, double& unshed)
+// DiffusionLB::acrossProcess on every node against the pre-step mapping; the
+// moves are applied after all nodes have chosen.
+int DiffusionStrategy::acrossProcess(const StepInput& in, const std::vector<int>& map,
+                                     std::vector<int>& newMap, double& unshed, int& priced,
+                                     int& refused)
 {
+  const SimModel& m = in.model;
   int moved = 0;
   unshed = 0.0;
+  priced = refused = 0;
+  std::vector<int> localIdx(m.n, -1);
   for (VNode& n : nodes)
   {
-    const int nc = (int)n.sendToNeighbors.size();
+    const int nc = (int)n.neighbors.size();
     if (nc == 0) continue;
+    const int nObj = (int)n.objs.size();
+    for (int a = 0; a < nObj; a++) localIdx[n.objs[a]] = a;
+
+    DiffusionCommGraph comm;
+    comm.reset(nObj, nc);
+    for (int a = 0; a < nObj; a++)
+    {
+      const int k = n.objs[a];
+      for (int q = commStart[k]; q < commStart[k + 1]; q++)
+      {
+        const SimComm& c = m.comm[commIdx[q]];
+        const int toNode = map[c.r];
+        if (toNode == n.id)
+        {
+          comm.internalBytes[a] += c.bytes;
+          comm.internalMsgs[a] += c.msgs;
+          const int to = localIdx[c.r];
+          comm.internalBytes[to] += c.bytes;
+          comm.internalMsgs[to] += c.msgs;
+          comm.localEdges[to].push_back({a, c.bytes, (double)c.msgs});
+          comm.localEdges[a].push_back({to, c.bytes, (double)c.msgs});
+        }
+        else
+        {
+          // The stats hold the sends only; the reverse direction counts the same.
+          const int nb = n.nborIdx(toNode);
+          if (nb < 0) continue;
+          comm.externalBytes[nb][a] += 2.0 * c.bytes;
+          comm.externalMsgs[nb][a] += 2.0 * c.msgs;
+        }
+      }
+    }
+
+    // One process per host: every neighbour is across the network.
+    const std::vector<DiffusionTier> nborTier(nc, DIFF_TIER_INTER_NODE);
+    MetricComm metric(n.dobj, comm, n.toSendLoad, &costCfg, DIFF_TIER_INTRA_PROCESS, nborTier);
+    {
+      const double inf = std::numeric_limits<double>::max();
+      const double limit = stepTarget(n);
+      std::vector<double> capH(nc, inf), capG(nc, std::max(0.0, limit));
+      metric.setReceiverCapacity(capH, capG);
+    }
+
     double planOut = 0.0;
     for (double q : n.toSendLoad)
-      if (q > 0) planOut += q;
-    double remaining = std::min(planOut, n.my_load);
+      if (q > 0.0) planOut += q;
+    double remaining = std::min(planOut, n.myLoad);
     double maxShed = std::numeric_limits<double>::max();
     if (opt.maxMoveFrac < 1.0)
     {
       double migLoad = 0.0;
-      for (const LDObjData& od : n.st->objData)
-        if (od.migratable) migLoad += diffusionObjLoad(od);
+      for (const DiffusionObj& o : n.dobj)
+        if (o.migratable) migLoad += o.load;
       maxShed = opt.maxMoveFrac * migLoad;
     }
-    DiffusionMetric* metric;
-    double internalBytes = 0.0, externalBytes = 0.0;
-    if (centroid)
-    {
-      std::vector<std::vector<double>> nborCentroids;
-      std::vector<double> nborDistances;
-      std::vector<int> nborObjCount;
-      for (int nb : n.sendToNeighbors)
-      {
-        nborCentroids.push_back(nodes[nb].centroid);
-        nborDistances.push_back(centroidDist(n, nodes[nb]));
-        nborObjCount.push_back((int)nodes[nb].objs.size());
-      }
-      std::vector<LBRealType> myC(n.centroid.begin(), n.centroid.end());
-      metric = new MetricCentroid(nborCentroids, nborDistances, myC, n.st, n.id, n.toSendLoad,
-                                  n.sendToNeighbors, nborObjCount, n.positions);
-    }
-    else
-      metric = new MetricComm(n.st, n.id, 1, nc, n.toSendLoad, n.sendToNeighbors, internalBytes,
-                              externalBytes, &costCfg);
     std::vector<DiffusionMove> moves;
-    double shedThisStep = 0.0;
-    int movesThisStep = 0;
-    diffusionSelectMoves(*metric, *n.st, n.toSendLoad, remaining, maxShed,
-                         std::function<void(int, std::vector<char>&)>(), n.id, moves, shedThisStep,
-                         movesThisStep);
-    for (const DiffusionMove& mv : moves) newMap[n.objs[mv.obj]] = n.sendToNeighbors[mv.nbor];
+    double shed = 0.0;
+    bool capReached = false;
+    diffusionSelectMoves(metric, n.dobj, n.toSendLoad, remaining, maxShed, moves, shed, capReached);
+    for (const DiffusionMove& mv : moves) newMap[n.objs[mv.obj]] = n.neighbors[mv.nbor];
     moved += (int)moves.size();
-    delete metric;
+    priced += metric.rejectedCount();
+    refused += metric.slackRefusals;
     if (remaining > 0.0) unshed += remaining;
   }
   return moved;
@@ -451,46 +341,70 @@ void DiffusionStrategy::decide(const StepInput& in, const std::vector<int>& map,
 {
   if (nodes.empty())
   {
-    if (opt.metric == "centroid" && in.model.posDim == 0)
+    if (opt.metric == "centroid")
     {
-      fprintf(stderr, "lbsim: --metric centroid needs object positions\n");
+      fprintf(stderr, "lbsim: the ported DiffusionLB has no centroid metric (only comm)\n");
       exit(1);
     }
-    if (opt.metric == "comm" && in.model.comm.empty())
-    {
-      fprintf(stderr, "lbsim: --metric comm needs recorded communication\n");
-      exit(1);
-    }
-    centroid = (opt.metric == "centroid") || (opt.metric == "auto" && in.model.posDim > 0);
     nodes.resize(in.nodes);
     for (int q = 0; q < in.nodes; q++) nodes[q].id = q;
   }
   assemble(in, map);
-  char graphNote[96] = "";
+  char graphNote[128] = "";
   if (!graphBuilt || opt.rebuildGraph)
   {
     buildGraph();
     graphBuilt = true;
     long edges = 0;
-    for (const VNode& n : nodes) edges += n.sendToNeighbors.size();
-    snprintf(graphNote, sizeof(graphNote), "; graph %.2f neighbours per node%s", (double)edges / nodes.size(),
-             opt.ring ? " (ring + handshake)" : "");
+    int dmin = (int)nodes.size(), dmax = 0;
+    for (const VNode& n : nodes)
+    {
+      edges += n.neighbors.size();
+      dmin = std::min(dmin, (int)n.neighbors.size());
+      dmax = std::max(dmax, (int)n.neighbors.size());
+    }
+    snprintf(graphNote, sizeof(graphNote), "; graph (ring + bytes, want %d) %.2f neighbours per node, %d-%d%s",
+             opt.k, (double)edges / nodes.size(), dmin, dmax,
+             in.model.comm.empty() ? ", no comm recorded" : "");
   }
-  const int rounds = pseudoRounds(opt.minImbalance);
-  DiffusionPlanSummary plan;
+  const int rounds = pseudoRounds();
+  double maxPseudo = 0.0, sumLoad = 0.0;
   for (const VNode& n : nodes)
   {
-    double inF = 0.0, out = 0.0;
-    for (double q : n.toSendLoad)
-      if (q > 0) out += q; else inF -= q;
-    plan.add(n.my_load, n.my_pseudo_load, inF, out);
+    maxPseudo = std::max(maxPseudo, n.myPseudoLoad);
+    sumLoad += n.myLoad;
   }
+  const double planImb = sumLoad > 0 ? maxPseudo / (sumLoad / nodes.size()) : 0.0;
   newMap = map;
   double unshed = 0.0;
-  const int moved = acrossNode(newMap, unshed);
-  char buf[256];
-  snprintf(buf, sizeof(buf), "%d rounds, plan max/avg %.3f, %d moved, unshed %.3g%s", rounds,
-           plan.predictedImbalance(), moved, unshed, graphNote);
+  int priced = 0, refused = 0;
+  const int moved = acrossProcess(in, map, newMap, unshed, priced, refused);
+
+  // The chare's messages: PE 0 gathers one report per process and answers
+  // each (loadDimReport / loadDimVerdict, the graph at the first step) and does
+  // the same once per round (pseudoMetricContribute / pseudoVerdict). Between
+  // neighbours, per round a load message and a flow message each way, then one
+  // token message each way (and, with several PEs, one placement message).
+  long degree = 0;
+  for (const VNode& n : nodes) degree += n.neighbors.size();
+  info.g = GlobalOps();
+  info.g.gathers = 1 + rounds;
+  info.g.bcasts = 1 + rounds;
+  info.g.gatherBytes = 64.0 * nodes.size() + (graphNote[0] ? 12.0 * opt.k * nodes.size() : 0.0) +
+                       8.0 * rounds * nodes.size();
+  info.g.bcastBytes = 24.0 * nodes.size() + (graphNote[0] ? 4.0 * degree : 0.0) + 8.0 * rounds * nodes.size();
+  info.g.what = "PE 0 gathers a load report and answers (graph at the first step); one gather and answer of "
+                "the largest change per round";
+  info.g.p2pMsgs = (2.0 * rounds + 1.0) * degree;
+  info.g.p2pBytes = rounds * degree * (40.0 + 16.0) + 8.0 * degree + 52.0 * moved;
+  char eb[160];
+  snprintf(eb, sizeof(eb), "rounds=%d;plan_maxavg=%.4f;unshed=%.6g;priced_out=%d;refused=%d;degree=%.2f", rounds,
+           planImb, unshed, priced, refused, (double)degree / nodes.size());
+  info.extra = eb;
+
+  char buf[320];
+  snprintf(buf, sizeof(buf), "%d rounds, plan max/avg %.3f, %d moved, unshed %.3g%s", rounds, planImb, moved,
+           unshed, graphNote);
   note = buf;
 }
 

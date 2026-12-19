@@ -36,6 +36,7 @@ struct SimModel
   std::vector<double> adjw;
   std::string graphKind;
   std::vector<std::vector<double>> loads;  // one vector per input step
+  std::vector<std::vector<double>> decideLoads;  // --decide-loads: what the strategies see, per input step
   std::vector<std::string> loadSource;
   int inputNodes = 0;         // PEs of the dump, or nodes of the synthetic map
   std::vector<int> inputMap;  // the dump's from_proc, or the synthetic map
@@ -116,9 +117,8 @@ struct HashOptions
 
 struct SimOptions
 {
-  int k = 6;                  // diffusion neighbours (+LBDiffusionNumNbors)
-  bool ring = false;          // ring backbone by node index (the chare's default)
-  std::string metric = "auto";  // comm, centroid, or auto (centroid with positions)
+  int k = 6;                  // diffusion neighbours (+LBDiffusionNumNbors, whose default is 1: the ring)
+  std::string metric = "comm";  // diffusion: comm only (the port has no centroid metric)
   double minImbalance = 0.10;   // +LBDiffusionMinImbalance
   double beta = 1.0;            // +LBDiffusionBeta
   double maxMoveFrac = 1.0;     // +LBDiffusionMaxMoveFrac

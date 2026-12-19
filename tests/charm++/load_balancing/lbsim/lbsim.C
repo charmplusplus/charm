@@ -50,6 +50,7 @@ struct Options
   int iters = 6;
   // dump input
   std::vector<std::string> dumps;
+  std::string decideFile;          // --decide-loads: loads the strategies decide on
   std::string centroidSpec;        // userdata:OFF:DIM:float|double, or none
   // both
   double objBytes = -1;            // migration size when the input has none
@@ -97,6 +98,8 @@ void usage()
       "        (AXIS x|y|z; centres and velocities as fractions of each extent, R and SIGMA of the\n"
       "        smallest; amr R in objects)\n"
       "  --dump F [F ...]        +LBDump files (formats 3, 4, pos, pos-nnodes); several = a series\n"
+      "    --decide-loads FILE   lines \"K omId objId load\": the strategies decide on these loads at\n"
+      "                          input step K; the measures use the dumps' loads\n"
       "    --centroid userdata:OFF:DIM:float|double | none   object centroids from LB user data\n"
       " placement and steps:\n"
       "  --nodes P               virtual nodes (default: the dump's PEs)\n"
@@ -107,7 +110,7 @@ void usage()
       "  --start-loads uniform|first   loads METIS partitions at the start\n"
       "  --steps S               LB steps (default: series length, or 4)\n"
       "  --strategy SPEC         repeatable; each strategy runs from the same start:\n"
-      "        diffusion[:metric=comm|centroid,floor=X,k=K,ring=1,rebuild=1,beta=B,label=L]\n"
+      "        diffusion[:floor=X,k=K,rebuild=1,beta=B,label=L]\n"
       "        plan[:passes=N,target=X,cap=F,scale=node|uniform,k=K,progress=X,label=L,\n"
       "             graph=knn|hash|true,solve=cg|jacobi,tol=X,iters=T,omega=W,diag=0|1,lapw=0|1,\n"
       "             hash keys: cpn=X,level=L,refine=T,rlevels=R,homes=scan|uniform,adj=26|6,\n"
@@ -118,8 +121,8 @@ void usage()
       "             the last re-partition reaches the migration estimate (lbsim_hybrid.C)\n"
       "        every strategy also takes start=metis|input|sfc|sfc-morton\n"
       "  --no-compare-remap      skip the scratch-remap comparison\n"
-      " diffusion (lb-strategies decision code):\n"
-      "  --k K (6) --ring --metric comm|centroid|auto --min-imbalance X (0.10) --beta B (1.0)\n"
+      " diffusion (DiffusionLB's decision code, src/ck-ldb):\n"
+      "  --k K (6; ring + edges by bytes up to K; 2 or less: the ring) --min-imbalance X (0.10) --beta B (1.0)\n"
       "  --max-move-frac F (1.0) --rebuild-graph --cost-config FILE --metis-kway --debug N\n"
       " cost model and output:\n"
       "  --obj-bytes B           migration size when the input has none\n"
@@ -202,10 +205,10 @@ bool parse(int argc, char** argv, Options& o)
       }
     }
     else if (a == "--csv") { need(1); o.csv = argv[++i]; }
+    else if (a == "--decide-loads") { need(1); o.decideFile = argv[++i]; }
     else if (a == "--check-final-below") { need(1); o.checkFinalBelow = atof(argv[++i]); }
     else if (a == "--expect-objects") { need(1); o.expectObjects = atoi(argv[++i]); }
     else if (a == "--k") { need(1); o.sim.k = atoi(argv[++i]); }
-    else if (a == "--ring") o.sim.ring = true;
     else if (a == "--metric") { need(1); o.sim.metric = argv[++i]; }
     else if (a == "--min-imbalance") { need(1); o.sim.minImbalance = atof(argv[++i]); }
     else if (a == "--beta") { need(1); o.sim.beta = atof(argv[++i]); }
@@ -773,6 +776,27 @@ void buildFromDumps(const Options& o, SimModel& m)
     m.loads.push_back(load);
     m.loadSource.push_back("dump file " + o.dumps[f]);
   }
+  if (!o.decideFile.empty())
+  {
+    // Lines "K omId objId load": the load the strategies decide on at input step K (1-based);
+    // objects not listed keep the measured load.
+    m.decideLoads = m.loads;
+    FILE* f = fopen(o.decideFile.c_str(), "r");
+    if (f == NULL) { fprintf(stderr, "lbsim: cannot open %s\n", o.decideFile.c_str()); exit(1); }
+    int k, om, set = 0, missing = 0;
+    unsigned long long id;
+    double v;
+    while (fscanf(f, "%d %d %llu %lf", &k, &om, &id, &v) == 4)
+    {
+      auto it = index.find({om, (uint64_t)id});
+      if (k < 1 || k > (int)m.decideLoads.size() || it == index.end()) { missing++; continue; }
+      m.decideLoads[k - 1][it->second] = v;
+      set++;
+    }
+    fclose(f);
+    printf("lbsim> strategies decide on the loads in %s (%d values, %d not matched); measures use the dumps\n",
+           o.decideFile.c_str(), set, missing);
+  }
   m.source = "read from dump file" + std::string(o.dumps.size() > 1 ? "s " : " ") + o.dumps[0] +
              (o.dumps.size() > 1 ? " .. " + o.dumps.back() : "");
   m.unit = o.unit > 0 ? o.unit : 1.0;
@@ -865,7 +889,6 @@ std::unique_ptr<SimStrategy> makeStrategy(const std::string& spec, const SimOpti
       if (k == "metric") o.metric = v;
       else if (k == "floor") o.minImbalance = atof(v.c_str());
       else if (k == "k") o.k = atoi(v.c_str());
-      else if (k == "ring") o.ring = atoi(v.c_str()) != 0;
       else if (k == "rebuild") o.rebuildGraph = atoi(v.c_str()) != 0;
       else if (k == "beta") o.beta = atof(v.c_str());
       else if (k == "passes") o.passes = atoi(v.c_str());
@@ -1204,7 +1227,8 @@ int main(int argc, char** argv)
       if (before.boundAvg > 1.0 + 1e-9)
         printf("  %-20s heaviest object bounds max/avg at %.3f\n", "", before.boundAvg);
 
-      StepInput in{m, load, nodes, s, li};
+      const std::vector<double>& dload = m.decideLoads.empty() ? load : m.decideLoads[li];
+      StepInput in{m, dload, nodes, s, li};
       std::vector<int> newMap;
       std::string note;
       strat->info = StratInfo();
