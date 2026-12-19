@@ -376,3 +376,10 @@ jobs:
         run: |
           make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/gpumapnone \
             OPTS="-g"
+      - name: persistent (device regions) compiles
+        # Device regions and streams on the native device operations, and
+        # their migration (CkDeviceMalloc, pup_buffer_device, reopen); running
+        # them needs GPUs.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/persistent \
+            GPU=cuda CUDATOOLKIT_HOME=${{ matrix.cuda_home }} OPTS="-g"

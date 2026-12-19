@@ -4,6 +4,8 @@ mainmodule region_errors {
   readonly CProxy_O oProxy;
   readonly CProxy_Helper helperProxy;
 
+  initnode void useMockDevice(void);
+
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void done();

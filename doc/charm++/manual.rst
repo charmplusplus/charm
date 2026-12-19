@@ -4724,7 +4724,7 @@ the two sides before the data moves. On reconverse builds with LCI, the eager
 limit is the LCI packet size less 76 bytes, which is 8116 bytes by default.
 
 The times quoted are one-way latencies between two nodes, one process on
-each, measured in November 2026 on two clusters with reconverse and LCI:
+each, measured in November and December 2026 on two clusters with reconverse and LCI:
 Anvil (HDR100 InfiniBand) and Delta (HPE Slingshot-11). Other machines give
 other numbers. The choices below were the same on both clusters, except where
 a threshold is given for each.
@@ -4761,33 +4761,68 @@ The receiver can choose where the data goes only after seeing the message
    ``CkMatchBuffer`` for a buffer given to ``CkPostBuffer``
    (:numref:`nocopyapi`). The data lands in the receiver's buffer, at
    the cost of a round trip for the metadata. It costs about what the Send
-   API costs. It is point to point only; for a broadcast use the Send API.
+   API costs. Until the receiver posts, the data waits at the sender, whose
+   buffer stays in use. A migration of the receiver waits for its transfers
+   in flight. It is point to point only; for a broadcast use the Send API.
 
-Data that must start and end in buffers of your own, sent repeatedly between the same partners
+Data sent repeatedly between the same partners, into the receiver's own buffers
+   Use **regions** (:numref:`regions`). The receiver registers a buffer once
+   and gives each sender a target. ``CkPut`` writes into the buffer with no
+   message. For one sender, use a region with a callback,
+   ``CkRegion(buf, bytes, cb)``, which calls ``cb`` after each put. For
+   several senders and one action per round (halo faces, the blocks of a
+   transpose), give the region one piece per sender and count the round with
+   a ``CkCounter``: one scheduler entry per round, not one per transfer. On
+   Anvil in December 2026, a region was the fastest call between two
+   nodes at every size of a ping-pong: 2.5 us at 8 B against 3.4 us for a
+   message, 5.3 against 9.6 us at 16 KiB, 25.5 against 30.1 us at 256 KiB.
+   With 120 PEs per node, a round of halo3d (faces to 6 neighbors) or
+   transpose (all to all) was faster with regions than with marshalled
+   parameters: on one node, with the puts within the host, 3.7 to 19 times
+   for halo3d and 2.6 to 9 times for transpose; on two nodes, with
+   ``CkRegion::alloc`` and ``+ipc`` or ``+ipcmode xpmem``, 1.6 to 3.3 times
+   for halo3d and 1.1 to 1.6 times for transpose (1.5 to 2.1 times for halo3d
+   without ``+ipc``).
+   These numbers come from commbench (``benchmarks/charm++/commbench``), in
+   production builds. The ping-pong is its ``lat`` pattern, one process on
+   each of two nodes: the ``region`` method (a put into a region over the
+   receiver's buffer, counted by a ``CkCounter`` of 1) against ``msg``, the
+   median of 5 runs. halo3d and transpose are its ``--pattern halo3d`` and
+   ``--pattern transpose``, with 8 processes of 15 PEs per node and one array
+   element per PE: faces of 1, 16 and 256 KiB, pieces of 1, 16 and 128 KiB
+   per pair, the ``region`` and ``region.alloc`` methods against ``marshal``,
+   the median of 5 repeats of the time per round; the one-node ratios are
+   with ``+ipcmode xpmem``.
+   Regions lose in one case. A region over the
+   object's own memory, between processes of one host run with ``+ipc`` in
+   the default (POSIX shared memory) mode, is 2 to 3 times slower than a
+   message up to 16 KiB: the put goes through the network card, while the
+   message goes through shared memory. There, allocate the buffer with
+   ``CkRegion::alloc``, or build with ``--enable-xpmem`` and run with
+   ``+ipcmode xpmem``.
+
+Data that must start and end in buffers of your own, with buffer handles you manage yourself
    Use the **Zero Copy Direct API**: ``CkNcpyBuffer`` objects with ``get``
    or ``put`` (:numref:`nocopyapi`), with the buffer handles exchanged once.
-   Against sending a message and copying the data out of it, a put is
-   faster from 16 KiB on Delta (1.45 times at 16 KiB, 2.31 times at 1 MiB,
-   3.46 times at 16 MiB) and from 64 KiB on Anvil (1.33 times at 64 KiB,
-   1.69 times at 1 MiB, 2.30 times at 16 MiB). At 4 KiB and below a message
-   is faster (8 B: a put takes 7.4 us against 3.8 us for a message on
-   Delta), because the receiver learns of a put only through an
-   acknowledgement that follows it. Get and put cost about the same.
-
-Transfers repeated between the same partners, handled once per round of them
-   Use **regions and counters** (:numref:`regions`). The receiver registers
-   a buffer once and gives each sender a target. ``CkPut`` writes into the
-   buffer with no message, and a counter on the receiver runs one action when
-   a round's puts have all landed: one scheduler entry per round, not one per
-   transfer. Their latencies have not yet been measured on these clusters.
+   It is for objects that do not migrate while a handle is outstanding.
+   Against sending a message and copying the data out of it, a put is faster
+   from 16 KiB on Delta (1.45 times at 16 KiB, 2.31 times at 1 MiB, 3.46
+   times at 16 MiB) and from 64 KiB on Anvil (1.33 times at 64 KiB, 1.69
+   times at 1 MiB, 2.30 times at 16 MiB). At 4 KiB and below a message is
+   faster (8 B: a put takes 7.4 us against 3.8 us for a message on Delta),
+   because the receiver learns of a put only through an acknowledgement that
+   follows it. Get and put cost about the same.
 
 GPU buffers
    For a single transfer, use a ``nocopydevice`` parameter with
    ``CkDeviceBuffer`` (:numref:`sec-gpu`). It moves the data from device to
    device without staging it through host memory where the hardware allows.
-   For transfers repeated between the same partners, use a
-   ``CkChannel`` (:numref:`gpuchannels`), which sets up the destination
-   once instead of for every transfer.
+   For transfers repeated between the same partners, use a device region, a
+   ``CkRegion`` over device memory (``CkMem::Device``), for example
+   ``CkRegion::alloc(bytes, CkMem::Device, dev)``, with a counter for several
+   senders. ``CkPutOpts().stream(s)`` starts a put after the work queued on a
+   stream (:numref:`regions`). A ``CkChannel`` (:numref:`gpuchannels`)
+   remains available for one sender per buffer, with a release credit.
 
 The following rules apply whichever call you use.
 
@@ -4805,6 +4840,14 @@ The following rules apply whichever call you use.
   Anvil, and 16 KiB from 15.2 to 1.9 us on Delta. A larger message goes
   through the network card (64 KiB takes 17.4 us on Delta). The zero copy
   APIs gain less from ``+ipc``.
+- **For regions, readiness is the program's** (:numref:`regions`): an
+  origin writes into a piece only when the owner has finished with its
+  previous contents. Three patterns give that: a reduction between
+  iterations, two buffers by iteration parity, or a release credit. A target
+  is made for one origin object, and only that object may use it. In ``pup``,
+  after unpacking a buffer that a region names, call ``r.reopen(buf)``. An
+  object with regions migrates at load-balancing steps that it joins with a
+  blocking ``AtSync()``.
 
 
 .. _messages:
@@ -11461,9 +11504,9 @@ scheduler entry per round, not one per transfer. The API is in
 - **Owner**: the object that receives. It creates the regions and counters.
   An owner may be an array element, a group, a nodegroup or a chare (the
   main chare included).
-- **Region** (``CkRegion``): a buffer the owner registers once. Host memory
-  only; for device memory, use ``CkChannel`` (Section :numref:`gpuchannels`)
-  until a later release.
+- **Region** (``CkRegion``): a buffer the owner registers once, of host
+  memory or, in a build with CUDA or HIP, device memory (see Device Memory
+  below).
 - **Piece**: a byte range of a region, usually one per sender.
 - **Counter** (``CkCounter``): counts the transfers of a round. When the count
   reaches zero, the counter *fires*, and its action (a callback, usually an
@@ -11530,8 +11573,8 @@ created it, and its owner calls must run on that PE; a ``destroy`` called on
 another PE of the node is carried out on the owner's PE. Its counter's action,
 if it is an entry method of the node's own branch and the counter has no
 priority, runs on the owner's PE, so it may re-arm there; with a priority it
-is queued for the node, may run on another PE, and must not re-arm there. An
-owner call on another PE aborts.
+is queued for the node, may run on another PE, and must not re-arm or call
+``value()`` there. An owner call on another PE aborts.
 
 The runtime system checks owner calls and the first use of a target against
 the running object. A ``[threaded]`` entry method that suspends and resumes
@@ -11641,9 +11684,11 @@ the target's piece, at ``CkPutOpts().offset(o)`` when options are given
 and sends no message to the owner object. A put past the end of the piece
 aborts.
 
-- Within the owner's process the data is in place when ``CkPut`` returns. To
-  another process it lands later, while the owner may be doing anything: a
-  put is not a message and does not wait for the owner to be ready.
+- Within the owner's process the data is in place when ``CkPut`` returns
+  (a put into device memory or with a stream: at its completion; see Device
+  Memory). To another process it lands later, while the owner may be doing
+  anything: a put is not a message and does not wait for the owner to be
+  ready.
 - If the target counts, each put lowers the counter by one where it lands.
 
 **When the source may be reused.** After ``CkPut`` returns, ``src`` may still
@@ -11977,6 +12022,11 @@ it is when they ask.
   ``data()`` returns its new address.
 - A counter travels with its round number, its armed count and its state; a
   round left fired and un-armed is re-armed at the new PE as before.
+- A region of device memory travels as above, with the additions in Device
+  Memory below: the contents of a ``CkRegion::alloc`` region are on the new
+  PE's device before ``ckJustMigrated``, and device work of the program on
+  the region must be complete at ``AtSync`` (and at the end of an entry
+  method that runs after it, before the migration).
 - **Dead contents can be left out.** By default a ``CkRegion::alloc``
   region's contents travel at every migration. Make it with
   ``CkRegion::alloc(bytes, CkRegion::SkipDeadContents)`` to tell the runtime
@@ -12056,6 +12106,195 @@ them again and send new targets.
 **Record-replay.** Puts land without messages and are not recorded; under
 ``+record`` or ``+replay`` each PE's first ``CkRegion`` prints a warning.
 
+Device Memory
+~~~~~~~~~~~~~
+
+In a build with CUDA or HIP (Section :numref:`sec-gpu`), a region may be
+device memory, and transfers may be ordered after work on a stream. The
+runtime system installs reconverse's CUDA or HIP device operations at
+startup; in a build without CUDA or HIP, a device region, a transfer into
+one and a stream abort with "device regions need a CUDA or HIP build".
+
+.. code-block:: c++
+
+   // owner: memory it allocated on device dev, or memory from the runtime system
+   CkRegion r(dbuf, bytes, CkMem::Device, dev);
+   CkRegion r2(dbuf, bytes, CkMem::Device, dev, cb);       // the simple form
+   CkRegion a = CkRegion::alloc(bytes, CkMem::Device, dev);
+   CkRegion d = CkRegion::alloc(bytes, CkMem::Device, dev, CkRegion::SkipDeadContents);
+
+   // origin: after the work queued on s
+   CkPut(t, dsrc, n, CkPutOpts().stream(s).local(&c));    // c: dsrc may be reused
+   CkGet(ddst, n, t, CkPutOpts().stream(s).done(cb));     // cb: ddst holds the data
+
+**Regions.** ``dev`` is the device the memory is on, as the owner's process
+numbers its devices (the numbering ``CUDA_VISIBLE_DEVICES`` or
+``HIP_VISIBLE_DEVICES`` gives it; ``hapiGetDevice`` returns the device of the
+calling PE). ``CkRegion::alloc`` allocates the memory on ``dev``, and
+``data()`` returns it. A region of the owner's own memory must lie within
+one allocation (one ``cudaMalloc`` or ``hipMalloc``, or one block from
+``CkDeviceMalloc``). Creating a region checks the memory's first and last
+byte and aborts on managed (unified) memory, on device memory made as a host
+region, and on memory that is not on ``dev``. Pieces, counters, targets,
+``CkSignal``, ``.local`` and ``.done`` work as for host memory.
+
+**Streams.** ``CkPutOpts().stream(s)`` takes a ``cudaStream_t`` or
+``hipStream_t``. A put or get with a stream starts after the work queued on
+``s`` before the call. A put into a device region without a stream uses the
+default stream. Sources and destinations may be device or host memory; device
+memory as the source of a put (or the destination of a get) needs a device
+region or a stream (error-checking builds abort otherwise). A stream with a
+host region of the owner's process copies on that stream; a stream with a
+host region of another process aborts, naming the owner.
+
+- A device transfer completes, and its counter and ``.local`` are lowered,
+  only once the work queued on ``s`` up to the end of the entry method that
+  issued it has completed: the completions of a PE's transfers on one stream
+  are batched until the PE's next scheduler iteration. A program that wants
+  the counts while it computes puts on a stream of its own (made to wait for
+  the producer with an event), not on the stream of the computation.
+- Do not destroy ``s`` before the PE's next scheduler iteration after a
+  transfer on it (for example later in the same entry method).
+- Within the owner's process a device put is in place at its completion, not
+  when ``CkPut`` returns.
+
+**The source rule.** A device put reads ``src`` until its ``.local`` (or
+``.done``) says that ``src`` may be reused, on every path, and ``src`` must
+stay allocated, not only unchanged, until then; the same holds for a device
+get's ``dst`` until it holds the data. Work queued on ``s`` after ``CkPut``
+must not change ``src`` before then. Give every device put whose source the
+program changes or frees later ``.local`` or ``.done``.
+
+**When device work sees the data.** Before a counter's action runs, the
+runtime system makes the round's transfers into its device regions visible
+to device work: a kernel the action launches, on any stream of the region's
+device, reads every byte of the round. For a counter with no action, a
+``value()`` of 0 or less does the same; for a get, its ``.local`` or ``.done``
+does it for the destination's device. Quiescence detection waits for device
+transfers in flight, but makes nothing visible to device work: after
+quiescence, the data of puts without a counter (an uncounted target) into a
+device region may not be seen by device work until the region's destroy
+completes. Give such puts a counter. ``CkSignal`` writes no device memory.
+
+**Paths.** Each device transfer takes one path, chosen per origin process:
+
+.. list-table::
+   :header-rows: 1
+
+   * - where the origin is
+     - how a device put or get goes
+   * - the owner's process
+     - a device copy on the stream (``cudaMemcpyAsync`` or
+       ``hipMemcpyAsync``), between devices too
+   * - another process on the owner's host, both run with ``+ipc``, and the
+       owner's device is visible there
+     - a device copy through a CUDA or HIP IPC mapping of the owner's
+       allocation, opened at the origin process's first transfer
+   * - another host; or the same host without ``+ipc``, with
+       ``+region_device_ipc off``, with the owner's device not visible, or
+       when the IPC mapping cannot be opened
+     - through the network into device memory (GPUDirect): a put with
+       signal or a one-sided get, issued once the work queued on the stream
+       has completed
+   * - as the row above, where the network has no one-sided transfers or no
+       put with signal (``+nordma``, LCW)
+     - staged through host memory: a put copies ``src`` into pinned memory on
+       the stream and sends it in a message, and the owner's PE copies it
+       into the region on a stream of the runtime system's; a get is a
+       request, the owner's copy out of the region, and a reply
+
+``+region_verbose`` prints each path once per process when it is first
+taken, and a process on the owner's host whose transfers go through the
+network prints a notice saying why.
+
+- **Staging** uses pinned host memory from one pool per process, which its PEs
+  share; up to 64 MiB of unused pinned buffers are kept for reuse, and the
+  rest are freed.
+- **Through the network**, in a run of several processes on a network with
+  one-sided transfers and put with signal, every device region is registered
+  with the network when it is created, whichever path its transfers take.
+  An origin's device source (a get's device destination) is registered once
+  per allocation and the registration is kept: ``+region_device_reg_cache N``
+  sets how many a process keeps (default 1024).
+- **Registration.** In a run of several processes, the NIC must be able to
+  register device memory (GPUDirect RDMA: the peermem kernel module, or
+  DMA-BUF). Where it cannot, the network layer aborts when the region is
+  created, or, for an origin's device source or a get's device destination,
+  when the transfer is issued; the transfer is not staged. Run with
+  ``+lci_no_put_signal`` (device transfers to other processes that do not
+  go through an IPC mapping are then staged through host memory, and host
+  puts to other processes travel as messages) or with ``+nordma`` (which
+  also turns off one-sided gets). ``+lci_no_put_signal`` covers the
+  region's transfers and the contents of ``CkRegion::alloc`` regions; an
+  owner whose ``pup`` carries device memory with ``pup_buffer_device``
+  needs ``+nordma`` to migrate between processes on such a network, since
+  that data travels as a zero-copy buffer, which is registered. A fallback
+  that stages such transfers instead of aborting is planned
+  (reconverse#395).
+- Separately, device memory whose allocation the device operations cannot
+  identify (its base or its id) aborts the transfer, after a notice that
+  says why.
+- ``+region_device_ipc off`` sends the device transfers of processes on the
+  owner's host through the network instead of IPC mappings (default ``on``).
+
+**Migration.** The rules of Migration, Load Balancing and Checkpoints apply,
+with these additions:
+
+- Device work of the program that reads or writes a device region must be
+  complete when the element calls ``AtSync``, and an entry method or action
+  of the element that runs between its ``AtSync`` and its migration must
+  finish its device work on the region before it returns. The element's
+  ``ckAboutToMigrate`` and the ``pup`` that packs it start no device work on
+  the region and leave none pending (no kernel, copy, ``CkPut`` or ``CkGet``
+  into it): the runtime system copies the region's contents right after
+  ``ckAboutToMigrate`` returns and releases the region's device memory
+  before the ``pup``, and its copies run on a stream of its own and do not
+  wait for the program's streams.
+- A ``CkRegion::alloc`` region of device memory is allocated again on the
+  device current on the new PE when the element arrives: under ``+gpumap
+  block`` or ``roundrobin``, the one HAPI made current there, unless the
+  program has since made another device current on that PE; under
+  ``+gpumap none``, the one the program made current on that PE (device 0
+  if it made none). Its live
+  contents travel through host memory: when the element is packed, the
+  runtime system copies them from the device into the migration message and
+  waits for the copy; when it is unpacked, it copies them to the new device
+  and waits again. They are on the new device before ``ckJustMigrated``, as
+  the contents of a host region are; the PE runs nothing else while it
+  waits. ``SkipDeadContents`` leaves dead contents out, as for host memory.
+- Under ``+gpupool``, ``CkRegion::alloc`` of device memory by an array
+  element aborts: the pool would not count that memory when it admits a
+  migrating element, so the new PE could lack it. This holds for an element
+  that called ``setMigratable(false)`` too, since a later
+  ``setMigratable(true)`` lets the balancer migrate it. Under ``+gpupool``,
+  give an element's region memory from ``CkDeviceMalloc`` instead, as a
+  region of the program's own memory (next item). A group, nodegroup or
+  chare, which does not migrate, may use ``CkRegion::alloc`` of device memory
+  under ``+gpupool``.
+- A region of device memory the program allocated travels as any region of
+  its own memory: ``pup`` carries the buffer, usually with
+  ``pup_buffer_device``, and calls ``reopen``, which takes the device from
+  the new buffer. Free such a buffer with ``hapiFreeMigratable``, also in the
+  destructor of the copy the migration leaves behind.
+- An element that owns a device region migrates only to PEs whose process
+  sees a device; a migration to another PE aborts at the new PE, naming the
+  element.
+
+**Regions and GPU Channels.** Both write device memory of a receiving chare
+from another chare with no per-transfer message to the receiver. A channel
+(Section :numref:`gpuchannels`) has one sender, and the receiver handles each
+put in its own entry method, with the put's sequence number, size and tag. A
+region has any number of origins, each writing its piece; a counter's action
+runs once per round, gets read the region, and the same code serves host and
+device memory. Use a channel for a stream of puts from one sender that the
+receiver handles one by one; use regions for rounds of data from several
+senders, such as a halo exchange.
+
+The tests are ``region_device`` in ``tests/charm++/persistent`` (reconverse's
+mock device operations, in builds without CUDA or HIP) and
+``tests/charm++/cuda/persistent`` (GPUs: every path, migration with device
+contents, ``CkDeviceMalloc`` memory with and without ``+gpupool``).
+
 Errors and Costs
 ~~~~~~~~~~~~~~~~
 
@@ -12072,7 +12311,11 @@ process, and from another process where it lands, in most cases but not
 all; this includes the first and only copy when the owner destroys soon
 after sending it, since the destroy's message can overtake it); deleting an
 array element that holds a target of a live region or counter (see When to
-call destroy); device memory; ``r.target(origin)`` on a region not made with a
+call destroy); a device region, a stream, or a transfer into a device region
+in a build without CUDA or HIP; a stream with a host region of another
+process; a device transfer whose memory's allocation cannot be identified; the
+migration of an element that owns a device region to a PE whose process sees
+no device; ``r.target(origin)`` on a region not made with a
 callback; an action entry method with parameters; ``.local`` and ``.done``
 together, or ``.local`` naming another PE's counter; a default-constructed
 target; a target, region or counter restored from a checkpoint; a migration of an
@@ -12144,6 +12387,13 @@ wait for readiness, and on the round check of ``CkCounter::CheckRounds``.
        targets the owner object has made, so an object that destroys R
        regions makes R scans
 
+**Alignment.** For large transfers, in host or device memory, give each piece
+a 64-byte-aligned base, and use ``CkPut`` and ``CkGet`` offsets and ``CkGet``
+destinations that are multiples of 64 bytes: on some networks a write into a
+misaligned destination is several times slower. ``CkRegion::alloc`` returns an
+aligned base; memory the program gives to ``CkRegion(buf, bytes)`` should come
+from ``aligned_alloc``, ``posix_memalign``, ``cudaMalloc`` or ``hipMalloc``.
+
 **Statistics.** With ``CHARM_PERSISTENT_STATS`` set in the environment of
 every process, each PE that recorded something prints one line at exit,
 ``[PERSISTENT-STATS <pe>]``, giving the count, minimum, mean and maximum of:
@@ -12179,8 +12429,10 @@ patterns, gets, source completion, group and chare origins), ``region_sdag``
 migrate at every load-balancing step), ``region_contents`` (the dead-contents
 rule), ``region_arraygone`` (arrays destroyed whole, with destroys under way),
 ``region_bound`` (bound arrays), ``region_qd`` (quiescence detection with
-transfers and destroys in flight) and ``region_errors`` (misuse that aborts,
-migrations included).
+transfers and destroys in flight), ``region_device`` (device regions under
+reconverse's mock device operations) and ``region_errors`` (misuse that
+aborts, migrations included); ``tests/charm++/cuda/persistent`` has the
+device-region tests that need GPUs.
 
 .. _sec:mpiinterop:
 
