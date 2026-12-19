@@ -63,6 +63,9 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # that moved them, where they must start the new epoch's count; it runs past
 # its 60 steps until one such arrival has happened.
 # The measure = 0 runs under +LBAsync check the set loads exactly at each join.
+# SFCLB runs the same rows as DiffusionLB, in one process and in three; the
+# elements' array index is their place on the curve.
+
 # A run whose decisions are executed in 3 batches (+LBForceBatches 3): with
 # +LBDebug 1 CentralLB prints each batched step, and the run fails unless one
 # was.
@@ -138,11 +141,24 @@ test: async_arrival
 	$(call run, ./async_arrival 4 0 1 0 0 0 -1 +p4 +balancer DiffusionLB)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +LBAsync +balancer DiffusionLB +randomized_msgq)
 	$(call run, ./async_arrival 60 0 1 0 1 +p4 +MetaLB +balancer DiffusionLB)
+	$(call run, ./async_arrival 4 0 1 +p4 +balancer SFCLB)
+	$(call run, ./async_arrival 4 0 1 +p4 +LBSyncResume +balancer SFCLB)
+	$(call run, ./async_arrival 4 0 1 +p4 +LBAsync +balancer SFCLB)
+	$(call run, ./async_arrival 4 1 1 +p4 +LBAsync +balancer SFCLB)
+	$(call run, ./async_arrival 4 0 0 +p4 +balancer SFCLB +randomized_msgq)
+	$(call run, ./async_arrival 6 0 0 +p4 +LBAsync +balancer SFCLB +randomized_msgq)
+	$(call run, ./async_arrival 4 0 1 0 0 0 1 +p4 +balancer SFCLB)
+	$(call run, ./async_arrival 4 0 1 0 0 0 -1 +p4 +balancer SFCLB)
+	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +LBAsync +balancer SFCLB +randomized_msgq)
+	$(call run, ./async_arrival 60 0 1 0 1 +p4 +MetaLB +balancer SFCLB)
 ifneq ($(RUN_PROCS),)
 ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS) $(call run, ./async_arrival 4 1 1 +p6 +LBAsync +balancer DiffusionLB)
 	$(RUN_PROCS) $(call run, ./async_arrival 4 0 1 0 0 0 1 +p6 +balancer DiffusionLB)
 	$(RUN_PROCS) $(call run, ./async_arrival 60 0 1 0 1 +p6 +MetaLB +balancer DiffusionLB)
+	$(RUN_PROCS) $(call run, ./async_arrival 4 1 1 +p6 +LBAsync +balancer SFCLB)
+	$(RUN_PROCS) $(call run, ./async_arrival 4 0 1 0 0 0 1 +p6 +balancer SFCLB)
+	$(RUN_PROCS) $(call run, ./async_arrival 60 0 1 0 1 +p6 +MetaLB +balancer SFCLB)
 endif
 endif
 	$(call run, ./async_arrival 4 1 1 1 +p4 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)

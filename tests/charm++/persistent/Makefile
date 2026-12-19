@@ -253,11 +253,11 @@ endif
 #                             each mode ending in quiescence (#4399)
 #   region_migrate -d         a forwarded expedited message
 #   region_migrate origin_sync owner_sync, and owner_sync -anylb with
-#                             GreedyRefineCentralLB and DiffusionLB: origins
-#                             and owners migrating at RotateLB steps and at a
-#                             balancer that need not move every element
-#                             (DiffusionLB gathers the sync bit through its
-#                             process roots)
+#                             GreedyRefineCentralLB, DiffusionLB and SFCLB:
+#                             origins and owners migrating at RotateLB steps
+#                             and at a balancer that need not move every
+#                             element (DiffusionLB and SFCLB gather the sync
+#                             bit through their process roots)
 #   region_contents +p4 all   which alloc regions' contents a migration carries
 #   region_holds queued -exact, inflight, halo: the three step holds;
 #                             halo -nocounter -get -deferred: a count reply
@@ -292,6 +292,7 @@ test-pr: all
 	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DiffusionLB )
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer SFCLB )
 	$(call expect_abort,region_migrate,owner_sync,$(SUBTREE_MSG),-anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json)
 	$(call run, ./region_contents +p4 all $(STEP) )
 	$(call run, ./region_holds +p4 queued -exact $(STEP) )
