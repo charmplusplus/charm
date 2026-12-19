@@ -1,7 +1,7 @@
 // DiffusionLB: a distributed balancer that diffuses load between processes
 // and then places each process's objects on its PEs. The protocol is in
 // doc/internals/diffusion-lb.md; the decisions are in DiffusionGraph.h,
-// DiffusionFlow.h, DiffusionMetric.h and DiffusionSelect.h.
+// DiffusionFlow.h, DiffusionMetric.h, DiffusionSelect.h and DiffusionWithin.h.
 // Designed and developed by Kavitha Chandrasekar, Maya Taylor, Advait
 // Tahilyani and Aditya Bhosale with Laxmikant Kale; described in Taylor,
 // Chandrasekar and Kale, PDSEC 2026 (arXiv:2603.23329). Ported to recharm with

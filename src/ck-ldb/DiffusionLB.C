@@ -15,6 +15,7 @@
 #include "DiffusionFlow.h"
 #include "DiffusionGraph.h"
 #include "DiffusionSelect.h"
+#include "DiffusionWithin.h"
 #include "LBLoadDim.h"
 
 // The transfer-cost table (+LBCostConfig), read once per process by its root,
@@ -505,17 +506,8 @@ void DiffusionLB::withinProcess()
     current.push_back(-1);
     movable.push_back(1);
   }
-  // Every object that stays keeps its PE; each arriving one goes to the PE
-  // with the least host time.
-  std::vector<double> peLoad(procSize, 0.0);
-  for (size_t e = 0; e < local.size(); e++) peLoad[current[e]] += load[e];
-  std::vector<int> rank(current);
-  for (size_t e = local.size(); e < rank.size(); e++)
-  {
-    const int r = (int)(std::min_element(peLoad.begin(), peLoad.end()) - peLoad.begin());
-    rank[e] = r;
-    peLoad[r] += load[e];
-  }
+  const std::vector<int> rank = diffusionWithinAllocate(
+      load, current, movable, procSize, _lb_args.diffusionMinImbalance());
 
   for (size_t e = 0; e < local.size(); e++)
   {
