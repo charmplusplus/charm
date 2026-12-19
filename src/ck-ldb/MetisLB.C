@@ -327,6 +327,88 @@ static LabelOverlap overlapWithCurrent(const std::vector<idx_t>& partOf, int npa
   return overlap;
 }
 
+// Sides (the PEs of a group, or the groups) ordered by level, so that a
+// refinement finds its busiest and least busy side in O(log n) a move. Both
+// are the lowest-numbered side at that level, as a scan in side order that
+// keeps the first of equals would find them.
+class MetisLevels
+{
+public:
+  void assign(size_t n)
+  {
+    order_.clear();
+    level_.assign(n, 0.0);
+  }
+  void insert(int j, double l)
+  {
+    level_[j] = l;
+    order_.emplace(l, j);
+  }
+  void update(int j, double l)
+  {
+    order_.erase(std::make_pair(level_[j], j));
+    insert(j, l);
+  }
+  bool empty() const { return order_.empty(); }
+  double level(int j) const { return level_[j]; }
+  int lowest() const { return order_.begin()->second; }
+  int highest() const
+  {
+    const double top = std::prev(order_.end())->first;
+    return order_.lower_bound(std::make_pair(top, std::numeric_limits<int>::min()))->second;
+  }
+  // By level, then by side.
+  const std::set<std::pair<double, int>>& ascending() const { return order_; }
+
+private:
+  std::set<std::pair<double, int>> order_;
+  std::vector<double> level_;
+};
+
+// The least busy PE of a group, for objects placed one at a time: `prefer`
+// when it is as little busy as any, else the group's first least busy PE --
+// what a scan of the group's PEs in order finds that starts at `prefer` and
+// moves only to a less busy PE. level[pe] is a PE's level; land() raises it.
+class MetisLeastBusy
+{
+public:
+  MetisLeastBusy(const std::vector<std::vector<int>>& grpPes, std::vector<double>& level)
+      : grpPes_(grpPes), level_(level), pos_(level.size(), -1), byGroup_(grpPes.size()),
+        built_(grpPes.size(), 0)
+  {
+  }
+  int pick(int g, int prefer)
+  {
+    build(g);
+    const int low = grpPes_[g][byGroup_[g].lowest()];
+    return (prefer >= 0 && level_[prefer] == level_[low]) ? prefer : low;
+  }
+  void land(int g, int pe, double add)
+  {
+    level_[pe] += add;
+    if (built_[g]) byGroup_[g].update(pos_[pe], level_[pe]);
+  }
+
+private:
+  void build(int g)
+  {
+    if (built_[g]) return;
+    built_[g] = 1;
+    const std::vector<int>& pes = grpPes_[g];
+    byGroup_[g].assign(pes.size());
+    for (size_t j = 0; j < pes.size(); j++)
+    {
+      pos_[pes[j]] = (int)j;
+      byGroup_[g].insert((int)j, level_[pes[j]]);
+    }
+  }
+  const std::vector<std::vector<int>>& grpPes_;
+  std::vector<double>& level_;
+  std::vector<int> pos_;
+  std::vector<MetisLevels> byGroup_;
+  std::vector<char> built_;
+};
+
 void MetisLB::work(LDStats* stats)
 {
   /** ========================== INITIALIZATION ============================= */
@@ -1217,6 +1299,12 @@ void MetisLB::work(LDStats* stats)
   // without object k, toAfter(k, side) that of `side` with it (negative for a
   // move not allowed). Moves to the least busy side instead would scatter the
   // objects and raise the cut at every step. Returns {-1, -1} for none.
+  // A call walks the adjacency lists of `list` once and allocates nothing:
+  // sideTraffic[side] is what the object exchanges with that side, summed in
+  // adjacency order, and the sides are scored in increasing order.
+  std::vector<double> sideTraffic(std::max<size_t>((size_t)nGroups, parr->procs.size()), 0.0);
+  std::vector<char> sideSeen(sideTraffic.size(), 0);
+  std::vector<int> sides;
   auto nearMove = [&](const std::vector<int>& list, const std::function<int(int)>& sideOf,
                       int from, double top, double limit,
                       const std::function<double(int)>& fromAfter,
@@ -1224,40 +1312,50 @@ void MetisLB::work(LDStats* stats)
                       DiffusionTier tier) -> std::pair<int, int> {
     std::pair<int, int> inLimit(-1, -1), level(-1, -1);
     double inNet = 0.0, inAfter = 0.0, lvNet = 0.0, lvAfter = 0.0;
-    std::map<int, double> traffic;  // side -> what the object exchanges with it
     for (size_t k = 0; k < list.size(); k++)
     {
-      traffic.clear();
+      sides.clear();
       for (const auto& nb : adj[list[k]])
       {
         const int side = sideOf(nb.first);
-        if (side >= 0) traffic[side] += edgeCost(nb.second, tier);
+        if (side < 0) continue;
+        if (!sideSeen[side])
+        {
+          sideSeen[side] = 1;
+          sides.push_back(side);
+        }
+        sideTraffic[side] += edgeCost(nb.second, tier);
       }
-      const auto own = traffic.find(from);
-      const double ownCost = own == traffic.end() ? 0.0 : own->second;
+      std::sort(sides.begin(), sides.end());
+      const double ownCost = sideTraffic[from];
       const double fa = fromAfter((int)k);
-      for (const auto& st : traffic)
+      for (int side : sides)
       {
-        if (st.first == from) continue;
-        const double ta = toAfter((int)k, st.first);
+        if (side == from) continue;
+        const double ta = toAfter((int)k, side);
         if (ta < 0.0) continue;
         const double a = std::max(fa, ta);
         if (a >= top * (1.0 - 1e-9)) continue;
-        const double net = st.second - ownCost;
+        const double net = sideTraffic[side] - ownCost;
         if (ta <= limit &&
             (inLimit.first < 0 || net > inNet || (net == inNet && a < inAfter)))
         {
-          inLimit = std::make_pair((int)k, st.first);
+          inLimit = std::make_pair((int)k, side);
           inNet = net;
           inAfter = a;
         }
         if (level.first < 0 || a < lvAfter - 1e-3 * top ||
             (a <= lvAfter + 1e-3 * top && net > lvNet))
         {
-          level = std::make_pair((int)k, st.first);
+          level = std::make_pair((int)k, side);
           lvNet = net;
           lvAfter = a;
         }
+      }
+      for (int side : sides)
+      {
+        sideTraffic[side] = 0.0;
+        sideSeen[side] = 0;
       }
     }
     return inLimit.first >= 0 ? inLimit : level;
@@ -1345,19 +1443,15 @@ void MetisLB::work(LDStats* stats)
       target = (1.0 + band) * even;
     }
     std::vector<std::pair<int, double>> cands;
-    std::vector<idx_t> order;
+    MetisLevels levels;
+    levels.assign((size_t)nGroups);
+    for (idx_t g = 0; g < nGroups; g++)
+      if (!grpPes[g].empty()) levels.insert((int)g, at(g, grpLoad[g]));
     for (size_t iter = 0; iter < migVerts.size(); iter++)
     {
-      idx_t hi = -1;
-      order.clear();
-      for (idx_t g = 0; g < nGroups; g++)
-      {
-        if (grpPes[g].empty()) continue;
-        order.push_back(g);
-        if (hi < 0 || at(g, grpLoad[g]) > at(hi, grpLoad[hi])) hi = g;
-      }
-      if (hi < 0) break;
-      const double top = at(hi, grpLoad[hi]);
+      if (levels.empty()) break;
+      const idx_t hi = levels.highest();
+      const double top = levels.level((int)hi);
       if (top <= target) break;
       idx_t lo = -1;
       int best = -1;
@@ -1382,16 +1476,12 @@ void MetisLB::work(LDStats* stats)
       // Otherwise the receiving group is the least busy one that can take a
       // move from hi: one whose device memory has no room for any of hi's
       // candidates passes the turn to the next.
-      if (best < 0)
-        std::sort(order.begin(), order.end(), [&](idx_t a, idx_t b) {
-          const double la = at(a, grpLoad[a]), lb = at(b, grpLoad[b]);
-          return la != lb ? la < lb : a < b;
-        });
-      for (idx_t g : order)
+      for (const auto& gl : levels.ascending())
       {
         if (best >= 0) break;
+        const idx_t g = gl.second;
         if (g == hi) continue;
-        if (at(g, grpLoad[g]) >= top * (1.0 - 1e-9)) break;
+        if (gl.first >= top * (1.0 - 1e-9)) break;
         cands.clear();
         for (size_t k = 0; k < gv[hi].size(); k++)
         {
@@ -1416,6 +1506,8 @@ void MetisLB::work(LDStats* stats)
       const double w = ogr->vertices[v].getCompLoad();
       grpLoad[hi] -= w;
       grpLoad[lo] += w;
+      levels.update((int)hi, at(hi, grpLoad[hi]));
+      levels.update((int)lo, at(lo, grpLoad[lo]));
 #if CMK_GPU
       if (memAware)
       {
@@ -1561,15 +1653,14 @@ void MetisLB::work(LDStats* stats)
                    ? peIdxInGroup[pe] : -1;
       };
 
+      MetisLevels levels;
+      levels.assign(pes.size());
+      for (size_t j = 0; j < pes.size(); j++) levels.insert((int)j, at(j, load[j]));
       for (size_t iter = 0; iter < gv[g].size(); iter++)
       {
-        size_t hi = 0, lo = 0;
-        for (size_t j = 1; j < pes.size(); j++)
-        {
-          if (at(j, load[j]) > at(hi, load[hi])) hi = j;
-          if (at(j, load[j]) < at(lo, load[lo])) lo = j;
-        }
-        const double top = at(hi, load[hi]);
+        const size_t hi = (size_t)levels.highest();
+        size_t lo = (size_t)levels.lowest();
+        const double top = levels.level((int)hi);
         if (top <= target) break;
         int best = -1;
         if (nearFirst)
@@ -1604,6 +1695,8 @@ void MetisLB::work(LDStats* stats)
         const int v = on[hi][best];
         load[hi] -= hostW[v];
         load[lo] += hostW[v];
+        levels.update((int)hi, at(hi, load[hi]));
+        levels.update((int)lo, at(lo, load[lo]));
         on[hi].erase(on[hi].begin() + best);
         on[lo].push_back(v);
         newPe[v] = pes[lo];
@@ -2088,13 +2181,13 @@ void MetisLB::work(LDStats* stats)
       std::sort(evacuees.begin(), evacuees.end(), [&](int a, int b) {
         return hostW[a] != hostW[b] ? hostW[a] > hostW[b] : a < b;
       });
+      MetisLeastBusy leastBusy(grpPes, level);
       for (int i : evacuees)
       {
-        int to = (*fresh)[i];
-        for (int pe : grpPes[groupOfPe[to]])
-          if (level[pe] < level[to]) to = pe;
+        const int g = groupOfPe[(*fresh)[i]];
+        const int to = leastBusy.pick(g, (*fresh)[i]);
         evacOnly[i] = to;
-        level[to] += hostW[i] / peSpeed[to];
+        leastBusy.land(g, to, hostW[i] / peSpeed[to]);
       }
     }
     const std::vector<int>* ref = evacuating > 0 ? &evacOnly : nullptr;
@@ -2156,13 +2249,12 @@ void MetisLB::work(LDStats* stats)
                     return hostW[a.first] != hostW[b.first] ? hostW[a.first] > hostW[b.first]
                                                             : a.first < b.first;
                   });
+        MetisLeastBusy leastBusy(grpPes, level);
         for (const auto& a : arrivals)
         {
-          int to = grpPes[a.second].front();
-          for (int pe : grpPes[a.second])
-            if (level[pe] < level[to]) to = pe;
+          const int to = leastBusy.pick(a.second, -1);
           refined[a.first] = to;
-          level[to] += hostW[a.first] / peSpeed[to];
+          leastBusy.land(a.second, to, hostW[a.first] / peSpeed[to]);
         }
       }
       refinePes(gv, refined, metisMinGain());
