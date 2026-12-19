@@ -615,6 +615,22 @@ Arrays, reductions, multicast and load balancing:
   +LBDump/+LBSim, meta_lb_test runs the model in CI, and megatest has
   a nodegroup reduction test with early contributions (#4257).
 
+- DiffusionLB, a distributed balancer designed and developed by Kavitha
+  Chandrasekar, Maya Taylor, Advait Tahilyani and Aditya Bhosale with
+  Laxmikant Kale (PDSEC 2026, arXiv:2603.23329), now in CommonLBs and
+  EveryLB: neighbouring processes diffuse load between them, each
+  process chooses the objects that leave as connected pieces on its
+  boundary with the receiver, and each process then places the objects
+  it holds on its PEs, keeping an object on its PE while the PE is
+  within the tolerance of the mean. Options +LBDiffusionNumNbors,
+  +LBDiffusionMinImbalance, +LBDiffusionMaxMoveFrac, +LBDiffusionBeta;
+  with +LBCostConfig a move between processes is made only when it pays.
+  It works under +LBAsync, +LBSyncResume and +MetaLB, gathers the sync
+  bit persistent regions need, and aborts on a PE marked unavailable.
+  Manual: the list of balancers; internals in
+  doc/internals/diffusion-lb.md; tests: lbsweep (1 to 6 processes),
+  async_arrival, persistent (region_migrate).
+
 - Availability vector: set_avail_vector is called on PE 0, and the
   load balancing decisions take the vector to every process; a call
   on any other PE now aborts (classic Charm++ allowed any PE) (#4449).
