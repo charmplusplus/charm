@@ -3168,9 +3168,31 @@ infrastructure:
   the 32 nearest level. Non-migratable objects count as fixed load on their
   PE.
 
-  A new mapping is applied only when it pays: the step's bound (the load of
-  the busiest resource) must fall by at least ``+LBMetisMinGain`` (a
-  fraction of the bound, default 0.03). Without a transfer-cost table,
+  A partition computed from scratch differs from the current one in shape,
+  so even with its parts renamed (below) it moves about half of the
+  objects. MetisLB therefore also refines the current mapping: objects move
+  from the busiest PE (group) as above, each to a PE that holds one of the
+  objects it communicates with where such a PE can take it, until the
+  busiest PE is within ``+LBMetisMinGain`` (a fraction, default 0.03) of an
+  even spread. The new partition is applied when the step's bound (the load
+  of the busiest resource) under it is below the refined mapping's by at
+  least ``+LBMetisMinGain`` of the current bound, or, without a
+  transfer-cost table, when it cuts less traffic between PEs than the
+  refined mapping, in bytes, by ``+LBMetisMinCutGain`` of that cut (default
+  0.2; negative never) plus as much again for each half of the objects it
+  moves beyond those the refinement moves, at a bound no more than the floor
+  above the refined mapping's; a partition that cuts no less, for instance
+  when the objects exchange no messages, is never applied for its cut.
+  Otherwise the
+  refined mapping is applied when its bound is at least the floor below the
+  current one, and otherwise nothing moves. So a balanced or slightly noisy
+  load stays where it is, a change in one region of the load moves a few
+  objects, and, without a table, a new partition comes when it is much more
+  local, as from a block or packed initial map; with a table the cut is in
+  the bound, and a new partition comes when its priced bound is lower by
+  the floor. When ``+LBMetisMaxCutRise`` (below) refuses the refined
+  mapping, the new partition is judged against the current one instead.
+  Without a transfer-cost table,
   ``+LBMetisMaxCutRise f`` also keeps out a mapping that raises the
   communication cut across groups, in bytes, by more than the fraction
   ``f`` of the current cut; by default there is no such limit, since with
@@ -3191,9 +3213,11 @@ infrastructure:
   METIS's own partition, before the refinements, is priced as well, and
   the one with the lower bound is judged. When objects have to leave PEs
   that are no longer available, those moves are made, each to the least
-  busy PE of the group the new mapping chose for it, and the rest of the
-  new mapping only if it saves the floor over them. With ``+LBDebug``
-  MetisLB prints the bound, the cut and its verdict each step.
+  busy PE of the group the new mapping chose for it, and the refinement
+  starts from that mapping and both are judged against it as against the
+  current one above. With ``+LBDebug`` MetisLB prints the bounds, the cuts,
+  the share of the load the new partition would leave in place, and its
+  verdict each step.
 
   The new parts are renamed to the PEs they overlap most, so a nearly
   unchanged partition moves few objects (``+LBMetisNoRemap`` turns this
