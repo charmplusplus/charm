@@ -2144,7 +2144,7 @@ void CkMigratable::metaLBCallLB()
     // before the join, which can finish the step inside the call.
     waitParked = true;
     lbStepPending = true;
-    lbWaitEpoch = myRec->getLBMgr()->resumeEpoch();
+    lbWaitEpoch = std::max(myRec->getLBMgr()->resumeEpoch(), lbResumedEpoch);
     if (_lb_args.lbAsync()) lbSetMeasurementClosed(true);
   }
   myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
@@ -2455,7 +2455,10 @@ void CkMigratable::lbJoinStep(int waitForMigration)
   local_state = LOAD_BALANCE;
   can_reset = true;
   lbStepPending = true;
-  lbWaitEpoch = myRec->getLBMgr()->resumeEpoch();
+  // An element handed a step back on a PE that has resumed it, and moved to
+  // one that has not, waits past the step it has already had: this PE's
+  // resume of that step is not the resume of the step it joins now.
+  lbWaitEpoch = std::max(myRec->getLBMgr()->resumeEpoch(), lbResumedEpoch);
   // Last: if this completes the PE's barrier and no balancer has anything to
   // do, the step can finish inside this call (ResumeFromSyncHelper).
   myRec->getLBMgr()->AtLocalBarrier(ldBarrierHandle);
@@ -2554,7 +2557,9 @@ void CkMigratable::ResumeFromSyncHelper()
   // This resume is for a step this element has not joined: it joined a later
   // one, on a PE that had already resumed this step, and was then moved here
   // (by a move the application made, or one an earlier step ordered that ran
-  // late). It keeps waiting for the resume of the step it joined.
+  // late); or it had this step handed back on the PE it left and joined the
+  // next one here before this resume (lbWaitEpoch is at least lbResumedEpoch).
+  // It keeps waiting for the resume of the step it joined.
   if (lbStepPending && lbWaitEpoch >= myRec->getLBMgr()->resumeEpoch()) return;
   // This step was handed back to this element already, on the PE it then left
   // (a TCharm thread's own move at allow_migrate, or one the application
