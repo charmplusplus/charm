@@ -3179,10 +3179,11 @@ infrastructure:
   least ``+LBMetisMinGain`` of the current bound, or, without a
   transfer-cost table, when it cuts less traffic between PEs than the
   refined mapping, in bytes, by ``+LBMetisMinCutGain`` of that cut (default
-  0.2; negative never) for each half of the objects it moves beyond those
-  the refinement moves, at a bound no more than the floor above the
-  refined mapping's; a partition that cuts no less, for instance when the
-  objects exchange no messages, is never applied for its cut. Otherwise the
+  0.2; negative never) plus as much again for each half of the objects it
+  moves beyond those the refinement moves, at a bound no more than the floor
+  above the refined mapping's; a partition that cuts no less, for instance
+  when the objects exchange no messages, is never applied for its cut.
+  Otherwise the
   refined mapping is applied when its bound is at least the floor below the
   current one, and otherwise nothing moves. So a balanced or slightly noisy
   load stays where it is, a change in one region of the load moves a few

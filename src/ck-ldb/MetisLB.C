@@ -205,19 +205,20 @@ static double metisMinGain()
 }
 
 // Without a cost table, the least fall in the traffic cut between PEs, as a
-// fraction of the refined current mapping's cut, for a new partition that
-// moves half of the migratable objects more than the refinement does to be
-// applied at a bound within the floor of that mapping's; in proportion for
-// more or fewer (+LBMetisMinCutGain). Negative: never for the cut alone.
+// fraction of the refined current mapping's cut, for a new partition to be
+// applied at a bound within the floor of that mapping's: this fraction, plus
+// as much again for each half of the migratable objects it moves beyond those
+// the refinement moves (+LBMetisMinCutGain). Negative: never for the cut
+// alone.
 static double metisMinCutGain()
 {
   static const double frac = []() {
     double f = 0.2;
     CmiGetArgDoubleDesc(CkGetArgv(), "+LBMetisMinCutGain", &f,
                         "MetisLB: without +LBCostConfig, least fall in the cut between PEs, as "
-                        "a fraction of the refined current mapping's cut, per half of the "
-                        "objects a new partition moves beyond the refinement's, for it to be "
-                        "applied for its cut alone; negative, never (default 0.2)");
+                        "a fraction of the refined current mapping's cut, for a new partition "
+                        "to be applied for its cut alone, plus as much per half of the objects "
+                        "it moves beyond the refinement's; negative, never (default 0.2)");
     return f;
   }();
   return frac;
@@ -2333,11 +2334,13 @@ void MetisLB::work(LDStats* stats)
     const bool saves = gain > 0.0 && gain >= minGain;
     // Without a table the cut is not in the bound, so the new partition is
     // also applied when it cuts less traffic, in bytes between PEs, than that
-    // mapping, by metisMinCutGain() of its cut for each half of the
-    // migratable objects the partition moves beyond those it moves, at a
-    // bound no more than the floor above it: what makes a block or packed
-    // initial map local, and what restores locality once refinements have
-    // scattered objects. Strictly less: with no edges both cuts are zero.
+    // mapping, by metisMinCutGain() of its cut plus as much again for each
+    // half of the migratable objects the partition moves beyond those it
+    // moves, at a bound no more than the floor above it: what makes a block or
+    // packed initial map local, and what restores locality once refinements
+    // have scattered objects. The fixed part keeps out a partition that is
+    // only a lower-cut answer of METIS on unchanged loads: its cut varies from
+    // call to call. Strictly less: with no edges both cuts are zero.
     double cutBase = 0.0, cutFresh = 0.0, cutNeeded = 0.0;
     bool moreLocal = false;
     if (!costCfg.calibrated && moving > 0 && metisMinCutGain() >= 0.0)
@@ -2346,7 +2349,7 @@ void MetisLB::work(LDStats* stats)
       cutFresh = cutCost(fresh);
       const double extra = std::max(0, moving - baseMigrations) /
                            (double)std::max<size_t>(1, migVerts.size());
-      cutNeeded = metisMinCutGain() * 2.0 * extra;
+      cutNeeded = metisMinCutGain() * (1.0 + 2.0 * extra);
       moreLocal = cutFresh < (1.0 - cutNeeded) * cutBase && boundNew < boundBase + minGain;
     }
     const bool applyFresh = moving > 0 && local && (saves || moreLocal);

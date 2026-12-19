@@ -66,9 +66,13 @@ LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.02,-profile,uniform
 # current mapping but not half of them to a new partition. With two device
 # groups one noisy PE leaves its group within the band, so the refinement
 # within the group moves (-noisegroup below makes the group refinement move).
-# Both fail when every step applies METIS's new partition. The third line has
-# no messages between elements (-edges 0): both cuts are zero, and a partition
-# that cuts no less is not applied for its cut.
+# Both fail when every step applies METIS's new partition. After step 0 a
+# partition cannot win on balance against the refined mapping (within the
+# floor of an even spread), and for its cut it needs 20% less cut plus 40% per
+# half of the elements it moves beyond the refinement's, more than METIS's
+# answers on these loads differ by. The third line has no messages between
+# elements (-edges 0): both cuts are zero, and a partition that cuts no less
+# is not applied for its cut.
 LBS += MetisLB:-expect,improve,-tol,1.1,-profile,uniform,-noise,0.08,-n,256,-grid,16,-steps,4,-maxmig,0.05
 LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.1,-profile,uniform,-noise,0.08,-nonmig,0,-n,256,-grid,16,-steps,4,-maxmig,0.05
 LBS += MetisLB:-expect,improve,-tol,1.1,-profile,uniform,-noise,0.08,-n,256,-steps,4,-maxmig,0.05,-edges,0
@@ -258,6 +262,14 @@ endif
 	$(call run, ./lbsweep +p4 -expect random/improve -tol 1.1 -profile uniform -nonmig 0 -n 256 -grid 16 -steps 2 +balancer RandCentLB +balancer MetisLB +LBDebug 1) > cutrule.out 2>&1 || { cat cutrule.out; exit 1; }
 	cat cutrule.out
 	grep -q "MetisLB decision.*; applied for its cut$$" cutrule.out
+	# The fixed part of the cut rule: at +LBMetisMinCutGain 0.4 that partition
+	# (about 80% less cut, about 0.7 of the objects moved beyond the
+	# refinement's) needs 0.4 + 2 x 0.4 x 0.7 = 96% and is not applied for its
+	# cut; without the fixed part it needed 56%.
+	$(call run, ./lbsweep +p4 -expect random -profile uniform -nonmig 0 -n 256 -grid 16 -steps 2 +balancer RandCentLB +balancer MetisLB +LBMetisMinCutGain 0.4 +LBDebug 1) > cutrule.out 2>&1 || { cat cutrule.out; exit 1; }
+	cat cutrule.out
+	grep -q "MetisLB decision" cutrule.out
+	! grep -q "applied for its cut" cutrule.out
 	rm -f cutrule.out
 	# MetisLB with a transfer-cost table (lbcost.cfg, every key): the decision
 	# is priced.
