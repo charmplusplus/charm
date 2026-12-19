@@ -34,7 +34,12 @@
 /*readonly*/ int extraDepth;  // levels below the initial elements a split may reach
 /*readonly*/ int baseDepth;   // depth of the initial elements' heap numbers
 
-static int depthOf(int h) { return 31 - __builtin_clz((unsigned)h); }
+static int depthOf(int h)
+{
+  int d = -1;
+  for (unsigned u = (unsigned)h; u != 0; u >>= 1) d++;
+  return d;
+}
 
 // Deterministic: about one element in three splits at each step from step 1,
 // while it has room below it. None splits at step 0: step(0) can reach a PE
