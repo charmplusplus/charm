@@ -4092,9 +4092,16 @@ Below are the descriptions about the compiler and runtime options:
         levels on host time. A GPU build groups the PEs by their GPUs
         and ignores the option, with a note on PE 0.
 
+   -  | *+LBNoBackground*
+      | The load balancer ignores each processor's measured background
+        load (its busy time outside the objects it measures). The load of
+        non-migratable objects still counts.
+
    -  | *+LBObjOnly*
-      | This tells load balancer to ignore processor background load
-        when making migration decisions.
+      | The load balancer sees migratable objects only: it leaves
+        non-migratable objects out of its statistics, so their load does
+        not count, and it ignores the background load as with
+        ``+LBNoBackground``.
 
    -  | *+LBSyncResume*
       | After load balancing step, normally a processor can resume

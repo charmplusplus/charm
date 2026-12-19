@@ -31,8 +31,13 @@ LBS += RotateLB:-expect,rotate
 LBS += DummyLB:-expect,dummy
 LBS += RandCentLB:-expect,random
 # DistributedLB's choices are random (gossip, receivers): -expect distlb checks
-# what it guarantees whatever they are (lbsweep.C).
+# what it guarantees whatever they are (lbsweep.C). On the ramp profile a PE
+# that gives away more than it should is caught at step 0 (on the heavy one at
+# step 1). With a target ratio of 4 the busiest PE (3 x avg at every step) is
+# within it, and nothing may move.
 LBS += DistributedLB:-expect,distlb
+LBS += DistributedLB:-expect,distlb,-profile,ramp
+LBS += DistributedLB,+DistLBTargetRatio,4:-expect,distlb
 LBS += MetisLB:-expect,improve,-tol,1.5
 LBS += RecBipartLB:-expect,improve,-tol,1.5
 LBS += GreedyRefineCentralGPULB:-expect,improve
@@ -143,6 +148,12 @@ LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps
 # 10 x 2^-16 s and +LBNoBackground drops the measured part. The PE heap of
 # greedy refinement must still be ordered, or 2 elements stay on PE 0.
 LBS += GreedyRefineCentralLB,+LBNoBackground:-expect,improve,-n,4,-nonmig,4,-profile,uniform,-scale,16,-tol,1.01
+# +LBNoBackground leaves PE 1's measured background out, in TreeLB and in
+# CentralLB: element 6 spins 0.6 s on PE 1 in step 0, about two element loads
+# at -scale 5, and PE 1 must still get 2 of the 8 elements; counted, it gets at
+# most 1 and another PE 3.
+LBS += GreedyLB,+LBNoBackground:-expect,improve,-profile,uniform,-n,8,-nonmig,0,-steps,1,-scale,5,-spin,0.6,-tol,1.01
+LBS += GreedyCentralLB,+LBNoBackground:-expect,improve,-profile,uniform,-n,8,-nonmig,0,-steps,1,-scale,5,-spin,0.6,-tol,1.01
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
