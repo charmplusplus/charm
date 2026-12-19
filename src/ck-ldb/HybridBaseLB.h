@@ -311,6 +311,9 @@ public:
 
   // Migrated-element callback
   void Migrated(int waitBarrier);
+  // A move this balancer ordered will not be made: stops with an error, in
+  // place of BaseLB's MissMigrate to the destination.
+  void MoveDropped(int toPe, int waitBarrier) override;
 
   void ObjMigrated(LDObjData data, std::vector<LDCommData>&& cdata, int n, int level);
   void ObjsMigrated(std::vector<LDObjData>&& data, int m, std::vector<LDCommData>&& cdata, int n, int level);

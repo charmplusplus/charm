@@ -27,6 +27,23 @@ batch allocation of at least 2 nodes; its header gives the usage and the site
 profiles. Run the multi-process pass with several processes per node as well
 as one (`NODES=2 PROCS=4`), since that is how applications are launched.
 
+Also run megatest once with ranks alternating between the two nodes. The PEs
+of a node are then not numbered consecutively, a layout CI cannot produce on
+one machine and the default block placement never shows:
+
+    SITE=<site> NODES=2 PROCS=4 \
+      LAUNCHER_ARGS_MULTI="-N2 --ntasks-per-node=2 -c8 --distribution=cyclic" \
+      CHARM_BUILD=<build> tests/reconverse-site-run.sh tests/charm++/megatest
+
+The script supplies the site's launcher; with the wrong `--mpi` plugin each
+rank starts as its own one-process job and the run passes without reaching
+this layout. Confirm the layout in the same allocation by running
+`megatest +pe 4 -only -arraymaps +show_cpu_topology` through that launcher
+with the same arguments: PE 0 prints the PEs of each node, which must be
+`0 2` and `1 3`. With an ssh launcher, give the host list A, B, A, B and run
+in a directory both nodes share (megatest's file-map test writes `./mapfile`
+on PE 0 and reads it on every PE).
+
 ## 3. Checking site run
 
 A production build runs through many memory errors without a symptom, and so

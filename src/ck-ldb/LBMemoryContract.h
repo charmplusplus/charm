@@ -36,7 +36,8 @@
 // is the plan only. The destination's admission check (cklocation.C) holds an
 // arrival until the pool can take its blocks -- which bytes alone cannot
 // promise, since blocks have shapes -- and it is the only bound on moves no
-// central strategy planned: TreeLB and DistributedLB steps, and migrateMe.
+// central strategy planned: TreeLB, DistributedLB and DiffusionLB steps, and
+// migrateMe.
 //
 // For every device g, with T_g its free bytes when the statistics were taken
 // and eps the margin (headroom = 1 - eps, 0.95 by default):

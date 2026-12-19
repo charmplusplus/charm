@@ -28,6 +28,15 @@ static void startQdWithTimeout(int test, const CkCallback &cb) {
 
 static char pattern(int i, int seed) { return (char)(i * 7 + seed); }
 
+// The runtime places each nocopy receive buffer CMI_ALLOC_ALIGN-aligned in
+// the message it delivers, whatever the sizes of the buffers before it.
+static void checkRecvAligned(const char *buf, int which) {
+  int off = (int)((uintptr_t)buf % CMI_ALLOC_ALIGN);
+  if(off != 0)
+    CkAbort("recvEmSendApiBuffer: nocopy buffer %d at %p is %d bytes past a "
+            "%d-byte boundary\n", which, (const void *)buf, off, CMI_ALLOC_ALIGN);
+}
+
 static void fillPattern(char *buf, int size, int seed) {
   for(int i=0; i<size; i++) buf[i] = pattern(i, seed);
 }
@@ -36,6 +45,15 @@ static void checkPattern(const char *buf, int size, int seed, int test) {
   for(int i=0; i<size; i++)
     if(buf[i] != pattern(i, seed))
       CkAbort("Test %d: PE %d received wrong data at byte %d of %d\n", test, CkMyPe(), i, size);
+}
+
+// Each nocopy receive buffer follows the previous one at its size rounded up
+// to CMI_ALLOC_ALIGN.
+static void checkRecvSpacing(const char *prev, int prevSize, const char *next, int which) {
+  if(next - prev != (ptrdiff_t)CK_ALIGN(prevSize, CMI_ALLOC_ALIGN))
+    CkAbort("recvEmSendApiBuffer: nocopy buffer %d is %td bytes after buffer %d "
+            "of %d bytes, expected %d\n", which, next - prev, which - 1, prevSize,
+            (int)CK_ALIGN(prevSize, CMI_ALLOC_ALIGN));
 }
 
 class Main : public CBase_Main {
@@ -76,7 +94,7 @@ class Main : public CBase_Main {
       grp1 = CProxy_testGroup::ckNew();
 
       // Start QD
-      CkStartQD(CkCallback(CkIndex_Main::qdReached(), mProxy));
+      startQdWithTimeout(testIndex, CkCallback(CkIndex_Main::qdReached(), mProxy));
     };
 
     void done() {
@@ -98,7 +116,7 @@ class Main : public CBase_Main {
                   arr1.testDirectApi();
 
                   // Start QD again for next test
-                  CkStartQD(CkCallback(CkIndex_Main::qdReached(), mProxy));
+                  startQdWithTimeout(testIndex, CkCallback(CkIndex_Main::qdReached(), mProxy));
                   break;
 
         case 2 :  // Direct API QD reached
@@ -114,7 +132,7 @@ class Main : public CBase_Main {
                   testIndex++;
                   arr1.testEmP2pSendApi();
 
-                  CkStartQD(CkCallback(CkIndex_Main::qdReached(), mProxy));
+                  startQdWithTimeout(testIndex, CkCallback(CkIndex_Main::qdReached(), mProxy));
                   break;
 
         case 3 :  // EM Send API QD reached
@@ -129,7 +147,7 @@ class Main : public CBase_Main {
 
                   arr1.testEmP2pPostApi();
 
-                  CkStartQD(CkCallback(CkIndex_Main::qdReached(), mProxy));
+                  startQdWithTimeout(testIndex, CkCallback(CkIndex_Main::qdReached(), mProxy));
                   break;
 
         case 4 :  // EM Post API QD reached
@@ -140,7 +158,7 @@ class Main : public CBase_Main {
                   reductionCompleted = false;
                   srcCompletedCounter = destCompletedCounter = 0;
                   arr1[0].testEmBcastSendApi();
-                  CkStartQD(CkCallback(CkIndex_Main::qdReached(), mProxy));
+                  startQdWithTimeout(testIndex, CkCallback(CkIndex_Main::qdReached(), mProxy));
                   break;
 
         case 5 :  // EM Send Bcast API QD reached
@@ -210,6 +228,11 @@ class testArr : public CBase_testArr {
       buff1 = new char[size1];
       buff2 = new char[size2];
       buff3 = new char[size3];
+      // Every element uses the same seeds, so the Direct API and post tests,
+      // which write one element's buffers into another's, keep the pattern.
+      fillPattern(buff1, size1, 11);
+      fillPattern(buff2, size2, 12);
+      fillPattern(buff3, size3, 13);
 
       for(int i=0; i<arr_size; i++) CkAssert(num_arr1[i] == i);
       for(int i=0; i<vec_size; i++) CkAssert(num_vec1[i] == i);
@@ -274,6 +297,14 @@ class testArr : public CBase_testArr {
 
     void recvEmSendApiBuffer(char *buff1, int size1, char *buff2, int size2, char *buff3, int size3) {
       DEBUG(CkPrintf("[%d][%d][%d] Received nocopy buffers %d\n", CmiMyPe(), CmiMyNode(), CmiMyRank(), thisIndex);)
+      checkRecvAligned(buff1, 1);
+      checkRecvAligned(buff2, 2);
+      checkRecvAligned(buff3, 3);
+      checkRecvSpacing(buff1, size1, buff2, 2);
+      checkRecvSpacing(buff2, size2, buff3, 3);
+      checkPattern(buff1, size1, 11, 3);
+      checkPattern(buff2, size2, 12, 3);
+      checkPattern(buff3, size3, 13, 3);
       // Perform a reduction across all chare array elements to ensure that EM Send API has been received
       // by elements with indices > numElements/2
       contribute(reductionCb);

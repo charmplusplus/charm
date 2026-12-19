@@ -198,9 +198,11 @@ endif
 #                             each mode ending in quiescence (#4399)
 #   region_migrate -d         a forwarded expedited message
 #   region_migrate origin_sync owner_sync, and owner_sync -anylb with
-#                             GreedyRefineCentralLB: origins and owners
-#                             migrating at RotateLB steps and at a balancer
-#                             that need not move every element
+#                             GreedyRefineCentralLB and DiffusionLB: origins
+#                             and owners migrating at RotateLB steps and at a
+#                             balancer that need not move every element
+#                             (DiffusionLB gathers the sync bit through its
+#                             process roots)
 #   region_contents +p4 all   which alloc regions' contents a migration carries
 #   region_holds queued -exact, inflight, halo: the three step holds;
 #                             halo -nocounter -get -deferred: a count reply
@@ -228,6 +230,7 @@ test-pr: all
 	$(call run, ./region_migrate +p4 -d 400 )
 	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB )
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DiffusionLB )
 	$(call expect_abort,region_migrate,owner_sync,$(SUBTREE_MSG),-anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json)
 	$(call run, ./region_contents +p4 all $(STEP) )
 	$(call run, ./region_holds +p4 queued -exact $(STEP) )
@@ -378,7 +381,7 @@ testp: all
 	$(call run, ./region_contents +p$(P) all $(STEP) )
 
 # An origin's transfer in flight when the step packs it: two processes (in
-# one, a put completes in CkPut). Part of test when TESTRUN_PROCS is 2 or more.
+# one, a get completes in CkGet). Part of test when TESTRUN_PROCS is 2 or more.
 define expect_inflight
 	@TESTRUN_PROCS=2 $(call run, ./region_errors +p2 inflight $(STEP) ) > abort-inflight.out 2>&1; rc=$$?; \
 	if [ $$rc -ne 0 ] && grep "transfers are in flight" abort-inflight.out > /dev/null; then \

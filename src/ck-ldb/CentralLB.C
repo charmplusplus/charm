@@ -528,20 +528,6 @@ void CentralLB::Migrated(int waitBarrier)
 #endif
 }
 
-void CentralLB::MissMigrate(int waitForBarrier)
-{
-  Migrated(waitForBarrier);
-}
-
-// An element destroyed after this balancer's move for it was delivered to its
-// PE but before the move was made (posted under +LBAsync, or buffered until the
-// element is ready to migrate): its destination stops waiting for it, as for
-// one that died before the decision reached its PE.
-void CentralLB::MoveDropped(int toPe, int waitBarrier)
-{
-  thisProxy[toPe].MissMigrate(waitBarrier);
-}
-
 // build a complete data from bufferred messages
 // not used when USE_REDUCTION = 1
 void CentralLB::buildStats()

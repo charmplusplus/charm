@@ -195,19 +195,6 @@ void DistBaseLB::Migrated(int waitBarrier) {
   }
 }
 
-// A move this balancer ordered that will not be made: the element was destroyed
-// first, moved elsewhere with migrateMe, or (under +gpupool) dropped at its
-// safe point. Counted at the destination as arrived, as CentralLB does. Under
-// the ledger such a move is retired in the ledger instead and never reaches
-// here (CkLocRec::dropOrderedMove).
-void DistBaseLB::MoveDropped(int toPe, int waitBarrier) {
-  thisProxy[toPe].MissMigrate(waitBarrier);
-}
-
-void DistBaseLB::MissMigrate(int waitBarrier) {
-  Migrated(waitBarrier);
-}
-
 /*
 * Migrates the objs from my PE according to the new mapping specified in the
 * migrateMsg
@@ -312,6 +299,13 @@ void DistBaseLB::ResumeClients(int balancing) {
   }
 
   lbmgr->ResumeClients();
+
+  // The next balancer of the +balancer list takes over once every arrival of
+  // this step has landed on this PE, and before the barrier is released, as
+  // in CentralLB::CheckMigrationComplete: the step's arrivals are counted by
+  // the balancer that ordered them.
+  if (!(_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr))
+    lbmgr->nextLoadbalancer(seqno);
 
   // Release the barrier only after the clients have been resumed, matching
   // CentralLB::CheckMigrationComplete: turning it on any earlier would let an

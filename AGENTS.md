@@ -40,6 +40,11 @@ Rules and the matrix of feature pairs: `doc/internals/feature-combinations.md`.
 They apply to a pull request that changes `src/ck-core`, `src/ck-ldb`,
 `src/conv-*` or the runtime part of `src/util`.
 
+- The description's "Feature combinations" section starts with the
+  template's line of links to the policy (sections 1, 2, 4 and 4.1, as
+  full github.com URLs; a relative path does not resolve in a pull request
+  description). Keep that line, so a reviewer can look up F1-F6, the cell
+  ids and the status words.
 - Before review, the description gives a status word for every matrix cell
   in the feature's row and column, and the pull request changes the matrix
   in the same diff. A cell left out is "not considered, unchecked".
