@@ -3183,24 +3183,15 @@ infrastructure:
   moves beyond those the refinement moves, at a bound no more than the floor
   above the refined mapping's; a partition that cuts no less, for instance
   when the objects exchange no messages, is never applied for its cut.
-  Otherwise the
-  refined mapping is applied when its bound is at least the floor below the
-  current one, and otherwise nothing moves. So a balanced or slightly noisy
-  load stays where it is, a change in one region of the load moves a few
-  objects, and, without a table, a new partition comes when it is much more
-  local, as from a block or packed initial map; with a table the cut is in
-  the bound, and a new partition comes when its priced bound is lower by
-  the floor. When ``+LBMetisMaxCutRise`` (below) refuses the refined
-  mapping, the new partition is judged against the current one instead.
-  Without a transfer-cost table,
-  ``+LBMetisMaxCutRise f`` also keeps out a mapping that raises the
-  communication cut across groups, in bytes, by more than the fraction
-  ``f`` of the current cut; by default there is no such limit, since with
-  one PE per device balancing objects that communicate nearly always raises
-  that cut. It has no effect while all PEs form one group, as on a build
-  without GPUs unless ``+LBTestDevices`` groups them, nor while the current
-  cut is zero. With one (``+LBCostConfig <file>``) the communication and the migrations
-  are priced into the bound instead: each edge cut between two PEs is
+  Otherwise the refined mapping is applied when its bound is at least the
+  floor below the current one, and otherwise nothing moves. So a balanced
+  or slightly noisy load stays where it is, a change in one region of the
+  load moves a few objects, and, without a table, a new partition comes
+  when it is much more local, as from a block or packed initial map; with a
+  table the cut is in the bound, and a new partition comes when its priced
+  bound is lower by the floor. With a transfer-cost table
+  (``+LBCostConfig <file>``) the communication and the migrations are
+  priced into the bound: each edge cut between two PEs is
   charged to both, at the tier the two PEs make (one process, two processes
   sharing a device, two devices on one host, or two hosts), and each
   migration to the PE it leaves, divided by the intervals the placement is
@@ -3220,9 +3211,8 @@ infrastructure:
   verdict each step.
 
   The new parts are renamed to the PEs they overlap most, so a nearly
-  unchanged partition moves few objects (``+LBMetisNoRemap`` turns this
-  off). Host weights are message counts when some object carries device
-  load and host time otherwise (``+LBMetisHostByMsgs`` or
+  unchanged partition moves few objects. Host weights are message counts
+  when some object carries device load and host time otherwise (``+LBMetisHostByMsgs`` or
   ``+LBMetisHostByTime`` forces either); on a GPU build, while both
   dimensions count, ``+LBMetisHostTight`` holds the host dimension within
   1.1 of an even spread. ``+LBDiffusionGpuDim`` or

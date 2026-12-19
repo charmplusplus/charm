@@ -103,10 +103,8 @@ static int metisHostOf(int pe)
 }
 static bool metisSameHost(int a, int b) { return metisHostOf(a) == metisHostOf(b); }
 
-static bool metisRemapOn();
 static double metisMinGain();
 static double metisMinCutGain();
-static double metisMaxCutRise();
 
 // The transfer-cost table (+LBCostConfig), loaded once per process by the
 // constructors; work(), which may run on the LB helper thread, only reads it.
@@ -147,10 +145,8 @@ MetisLB::MetisLB(const CkLBOptions& opt) : CBase_MetisLB(opt)
 // Every +LBMetis* option, read once per process (each reader keeps its value).
 static void metisReadOptions()
 {
-  metisRemapOn();
   metisMinGain();
   metisMinCutGain();
-  metisMaxCutRise();
   metisHostTight();
   metisHostWeightFlag();
 }
@@ -164,18 +160,7 @@ static void metisReadOptions()
 // without touching the partition itself; only parts with equal target shares
 // may exchange labels, so the balance is exactly what METIS produced. This is
 // the remap half of Schloegel, Karypis and Kumar's scratch-remap, and it is
-// what makes a from-scratch partition a repartitioner. Off with
-// +LBMetisNoRemap. Read once per process, since Converse removes an option
-// from argv when it is read and every PE of a process shares one argv.
-static bool metisRemapOn()
-{
-  static const bool on = []() {
-    return !CmiGetArgFlagDesc(CkGetArgv(), "+LBMetisNoRemap",
-                              "MetisLB: do not relabel the new parts to the owners they "
-                              "overlap most (same partition, more migrations)");
-  }();
-  return on;
-}
+// what makes a from-scratch partition a repartitioner.
 
 // The least the step bound must fall, as a fraction of what it is now, for a
 // new mapping to be applied at all. METIS never sees the current placement:
@@ -219,30 +204,6 @@ static double metisMinCutGain()
                         "a fraction of the refined current mapping's cut, for a new partition "
                         "to be applied for its cut alone, plus as much per half of the objects "
                         "it moves beyond the refinement's; negative, never (default 0.2)");
-    return f;
-  }();
-  return frac;
-}
-
-// How much a new mapping may raise the cross-group cut, as a fraction of the
-// current cut, and still be applied, when no cost table prices the cut
-// (+LBMetisMaxCutRise); negative, the default, is no limit. METIS partitions
-// from scratch under a balance constraint and minimises the cut it makes, not
-// the cut it adds, so against a placement that is already local it can reach
-// its balance by moving objects away from what they talk to; the bound the
-// floor judges cannot see that. Without a table, though, the cut is in bytes
-// and the bound in seconds, and nothing says how much of one is worth how
-// much of the other: a limit keeps every imbalance whose placement is local.
-// With one PE per device every PE is a group, and balancing objects that
-// communicate raises the cut almost always.
-static double metisMaxCutRise()
-{
-  static const double frac = []() {
-    double f = -1.0;
-    CmiGetArgDoubleDesc(CkGetArgv(), "+LBMetisMaxCutRise", &f,
-                        "MetisLB: without +LBCostConfig, largest rise in the cross-group cut, "
-                        "as a fraction of the current cut, for a new mapping to be applied "
-                        "(default: no limit)");
     return f;
   }();
   return frac;
@@ -625,8 +586,7 @@ void MetisLB::work(LDStats* stats)
   // of the two happened.
   //
   // The current placement does not enter the graph: what a repartition costs
-  // is judged on the whole mapping, by the floor and, when one is given, the
-  // cut ceiling below.
+  // is judged on the whole mapping, below.
   auto partitionSubset = [&](const std::vector<int>& verts, idx_t nparts,
                              const std::vector<real_t>* tpwgts,
                              const std::vector<idx_t>& weights,
@@ -1127,13 +1087,12 @@ void MetisLB::work(LDStats* stats)
 
   // Level one's labels. With edges to fixed objects the part numbers are
   // relabelled to the groups whose fixed objects the parts talk to most:
-  // that is what makes the anchors mean anything, so it is not optional.
-  // Scratch-remap, where it is on, labels the rest: the group each part
-  // becomes is the group its objects mostly come from, where the shares
-  // allow.
+  // that is what makes the anchors mean anything. Scratch-remap labels the
+  // rest: the group each part becomes is the group its objects mostly come
+  // from, where the shares allow.
   std::vector<idx_t> groupLabel = groupOf;
   int relabelledGroups = 0, relabelledPes = 0;
-  if (nGroups > 1 && !anchorsPinned && (metisRemapOn() || !fixedOverlap.empty()))
+  if (nGroups > 1 && !anchorsPinned)
   {
     std::vector<int> cur(migVerts.size(), -1);
     for (size_t k = 0; k < migVerts.size(); k++)
@@ -1145,8 +1104,7 @@ void MetisLB::work(LDStats* stats)
     for (idx_t g = 0; g < nGroups; g++)
       for (int c = 0; c < nConstraints; c++)
         shares[g].push_back(tpwgts[(size_t)g * nConstraints + c]);
-    const LabelOverlap byPlace = metisRemapOn() ? overlapWithCurrent(groupOf, (int)nGroups, cur)
-                                                : LabelOverlap();
+    const LabelOverlap byPlace = overlapWithCurrent(groupOf, (int)nGroups, cur);
     const std::vector<int> sigma =
         fixedOverlap.empty() ? relabelByWeight(byPlace, (int)nGroups, shares)
                              : relabelByWeight(fixedOverlap, (int)nGroups, shares, &byPlace);
@@ -1711,19 +1669,17 @@ void MetisLB::work(LDStats* stats)
                  CkMyPe(), (int)g, lastFixedEdges, anchorsPinned2 ? "pinned" : "NOT kept apart");
 
       // Level two's labels: to the PEs whose fixed objects the parts talk to
-      // most when there are such edges, and, where scratch-remap is on, the
-      // rest to the PE each part's objects mostly come from, where the shares
-      // allow.
+      // most when there are such edges, and the rest to the PE each part's
+      // objects mostly come from, where the shares allow.
       std::vector<idx_t> peLabel = peOf;
-      if (pes.size() > 1 && !anchorsPinned2 && (metisRemapOn() || !fixedOverlap2.empty()))
+      if (pes.size() > 1 && !anchorsPinned2)
       {
         std::vector<int> cur(gv[g].size(), -1);
         for (size_t k = 0; k < gv[g].size(); k++)
           cur[k] = idxInGroup(ogr->vertices[gv[g][k]].getCurrentPe());
         std::vector<std::vector<double>> shares(pes.size());
         for (size_t j = 0; j < pes.size(); j++) shares[j].push_back(tpwgts2[j]);
-        const LabelOverlap byPlace =
-            metisRemapOn() ? overlapWithCurrent(peOf, (int)pes.size(), cur) : LabelOverlap();
+        const LabelOverlap byPlace = overlapWithCurrent(peOf, (int)pes.size(), cur);
         const std::vector<int> sigma =
             fixedOverlap2.empty()
                 ? relabelByWeight(byPlace, (int)pes.size(), shares)
@@ -1949,12 +1905,9 @@ void MetisLB::work(LDStats* stats)
   // is expected to last. The saving is the fall in the larger of the two
   // bounds, the busiest GPU's device time and the busiest PE's host time,
   // which is the most the step can shorten by; the loads say nothing about
-  // the rest of it. Without a table nothing is priced, and a mapping that
-  // raises the cross-group cut by more than metisMaxCutRise, if one is given,
-  // is kept out. The
-  // memory contract is no reason to skip this: the current mapping is where
-  // the objects already reside, so keeping it cannot exceed a capacity they
-  // already occupy.
+  // the rest of it. Without a table nothing is priced. The memory contract is
+  // no reason to skip this: the current mapping is where the objects already
+  // reside, so keeping it cannot exceed a capacity they already occupy.
   //
   // Before any of that, and with or without a table: the new mapping must
   // beat the current one refined (the refinements alone, from where the
@@ -2254,32 +2207,6 @@ void MetisLB::work(LDStats* stats)
     const double boundOld = bound(ref);
     const double boundRefined = refinedMoves > 0 ? bound(&refined) : boundOld;
     const double minGain = metisMinGain() * boundOld;
-    // The other half of the verdict: what the mapping does to locality. The
-    // cross-group cut -- every edge whose endpoints sit on different groups,
-    // at the tier a group boundary costs -- under the reference and under
-    // the new mapping. A sum, so it is never compared against the bound;
-    // it is compared against itself, and a mapping that raises it beyond
-    // metisMaxCutRise is refused whatever the bound says. See that option
-    // for why the bound alone let through partitions that ran slower.
-    auto crossCut = [&](const std::vector<int>* m) {
-      double c = 0.0;
-      for (int i = 0; i < numVertices; i++)
-      {
-        const int p = peUnder(i, m);
-        const int gp = (p >= 0 && p < (int)groupOfPe.size()) ? groupOfPe[p] : -1;
-        for (const auto& nb : adj[i])
-        {
-          if (nb.first <= i) continue;
-          const int q = peUnder(nb.first, m);
-          const int gq = (q >= 0 && q < (int)groupOfPe.size()) ? groupOfPe[q] : -1;
-          if (gp == gq) continue;
-          c += edgeCost(nb.second, crossTier);
-        }
-      }
-      return c;
-    };
-    const double crossOld = crossCut(ref), crossNew = crossCut(fresh);
-    const double crossRefined = refinedMoves > 0 ? crossCut(&refined) : crossOld;
     // Reported: how the cross-group traffic splits by HOST under each mapping, in messages per
     // interval -- the part of the cut that crosses the network against the part that stays on a
     // host. METIS is priced per edge, not per pair of parts, so this split is not steered; it is
@@ -2311,26 +2238,15 @@ void MetisLB::work(LDStats* stats)
                (shOld + ohOld) > 0 ? 100.0 * ohOld / (shOld + ohOld) : 0.0,
                (shNew + ohNew) > 0 ? 100.0 * ohNew / (shNew + ohNew) : 0.0);
     }
-    const double maxRise = metisMaxCutRise();
     // Priced (+LBCostConfig): the bound already carries every edge's cost at
     // its tier and the migration amortised over the placement's lifetime, so a
-    // mapping is applied when the priced bound falls by the floor, whatever the
-    // raw cut does. The raw-cut ceiling, when one is given, only guards the
-    // uncalibrated case, where bytes and seconds cannot be compared. A
-    // reference with no cross-group cut has no rise to measure against: every
-    // cut is an unbounded rise, so the ceiling does not apply.
-    auto underCeiling = [&](double cross) {
-      return costCfg.calibrated || maxRise < 0.0 || crossOld <= 0.0 ||
-             cross <= crossOld * (1.0 + maxRise) * (1.0 + 1e-9);
-    };
-    const bool local = underCeiling(crossNew);
-    // The new partition is judged against the refined reference, or against
-    // the reference itself when the ceiling refuses the refined one.
-    const bool refinedOk = refinedMoves > 0 && underCeiling(crossRefined);
+    // mapping is applied when the priced bound falls by the floor. The new
+    // partition is judged against the refined reference; when the refinement
+    // moved nothing, that is the reference itself, and boundRefined its bound.
+    const bool refinedOk = refinedMoves > 0;
     const std::vector<int>* base = refinedOk ? &refined : ref;
-    const double boundBase = refinedOk ? boundRefined : boundOld;
     const int baseMigrations = refinedOk ? refinedMigrations : evacuating;
-    const double gain = boundBase - boundNew;
+    const double gain = boundRefined - boundNew;
     const bool saves = gain > 0.0 && gain >= minGain;
     // Without a table the cut is not in the bound, so the new partition is
     // also applied when it cuts less traffic, in bytes between PEs, than that
@@ -2350,9 +2266,9 @@ void MetisLB::work(LDStats* stats)
       const double extra = std::max(0, moving - baseMigrations) /
                            (double)std::max<size_t>(1, migVerts.size());
       cutNeeded = metisMinCutGain() * (1.0 + 2.0 * extra);
-      moreLocal = cutFresh < (1.0 - cutNeeded) * cutBase && boundNew < boundBase + minGain;
+      moreLocal = cutFresh < (1.0 - cutNeeded) * cutBase && boundNew < boundRefined + minGain;
     }
-    const bool applyFresh = moving > 0 && local && (saves || moreLocal);
+    const bool applyFresh = moving > 0 && (saves || moreLocal);
     partitionApplied = applyFresh;
     // Otherwise the refined reference, when it saves the floor itself.
     const bool applyRefined = !applyFresh && refinedOk && boundOld - boundRefined > 0.0 &&
@@ -2370,18 +2286,11 @@ void MetisLB::work(LDStats* stats)
         : applyRefined   ? (evacuating > 0 ? "refinement applied, past the moves off "
                                              "unavailable PEs"
                                            : "refinement of the current mapping applied")
-        : evacuating > 0 ? (!local ? "raises the cross-group cut, only the moves off "
-                                     "unavailable PEs applied"
-                                   : "below the floor, only the moves off unavailable PEs "
-                                     "applied")
+        : evacuating > 0 ? "below the floor, only the moves off unavailable PEs applied"
         : moving == 0 && refinedMoves == 0 ? "nothing moves"
-        : !local         ? "raises the cross-group cut, current mapping kept"
                          : "below the floor, current mapping kept";
-    const double risePct = crossOld > 0.0 ? 100.0 * (crossNew - crossOld) / crossOld
-                           : crossNew > 0.0 ? 100.0 : 0.0;
     // Reported, not priced: the job-wide cut over every tier says how much
-    // traffic the partition makes in all, which is worth seeing next to the
-    // cross-group part the cut ceiling judges.
+    // traffic the partition makes in all.
     double cutOld = 0.0, cutNew = 0.0;
     if (costCfg.calibrated)
     {
@@ -2390,37 +2299,27 @@ void MetisLB::work(LDStats* stats)
     }
     if (_lb_args.debug() > 0 && CkMyPe() == cur_ld_balancer)
     {
-      char ceiling[48];
-      if (costCfg.calibrated || maxRise < 0.0)
-        snprintf(ceiling, sizeof(ceiling), "no ceiling");
-      else
-        snprintf(ceiling, sizeof(ceiling), "a ceiling of %+.1f%%", 100.0 * maxRise);
       const double inPlace = migLoad > 0.0 ? 100.0 * keptLoad / migLoad : 100.0;
       // What the new partition is judged against.
-      const char* against = refinedOk          ? "the refined"
-                            : refinedMoves > 0 ? "the current, the ceiling refuses the refined"
-                                               : "the current";
+      const char* against = refinedOk ? "the refined" : "the current";
       if (costCfg.calibrated)
         CkPrintf("[%d] MetisLB priced: step bound %.6f, refined %.6f (%d move(s)), new partition "
                  "%.6f, comm and migration included (saves %.6f s/interval over %s, %.1f%% "
-                 "against a floor of %.1f%%); cross-group cut %.6f, refined %.6f, new %.6f "
-                 "(%+.1f%%, %s); job cut %.6f -> %.6f; %d migration(s) %.6f s, over %.0f "
-                 "interval(s), %.1f%% of the migratable load in place; %s\n",
+                 "against a floor of %.1f%%); job cut %.6f -> %.6f; %d migration(s) %.6f s, "
+                 "over %.0f interval(s), %.1f%% of the migratable load in place; %s\n",
                  CkMyPe(), boundOld, boundRefined, refinedMoves, boundNew, gain, against,
                  boundOld > 0.0 ? 100.0 * gain / boundOld : 0.0, 100.0 * metisMinGain(),
-                 crossOld, crossRefined, crossNew, risePct, ceiling, cutOld, cutNew, moving,
-                 migration, costCfg.placementLifetimeIntervals, inPlace, verdict);
+                 cutOld, cutNew, moving, migration, costCfg.placementLifetimeIntervals, inPlace,
+                 verdict);
       else
         CkPrintf("[%d] MetisLB decision: step bound %.6f, refined %.6f (%d move(s)), new "
                  "partition %.6f (saves %.6f s/interval over %s, %.1f%% against a floor of "
                  "%.1f%%); cut between PEs %.6g bytes there, %.6g new (%+.1f%%, against -%.0f%%); "
-                 "cross-group cut %.6g bytes, refined %.6g, new %.6g (%+.1f%%, %s); "
                  "%d migration(s), %.1f%% of the migratable load in place; %s\n",
                  CkMyPe(), boundOld, boundRefined, refinedMoves, boundNew, gain, against,
                  boundOld > 0.0 ? 100.0 * gain / boundOld : 0.0, 100.0 * metisMinGain(),
                  cutBase, cutFresh, cutBase > 0.0 ? 100.0 * (cutFresh - cutBase) / cutBase : 0.0,
-                 100.0 * cutNeeded, crossOld, crossRefined, crossNew, risePct, ceiling, moving,
-                 inPlace, verdict);
+                 100.0 * cutNeeded, moving, inPlace, verdict);
     }
     if (applyFresh)
     {
@@ -2437,8 +2336,7 @@ void MetisLB::work(LDStats* stats)
       std::fill(newPe.begin(), newPe.end(), -1);
   }
 
-  if (partitionApplied && metisRemapOn() && _lb_args.debug() > 0 &&
-      CkMyPe() == cur_ld_balancer)
+  if (partitionApplied && _lb_args.debug() > 0 && CkMyPe() == cur_ld_balancer)
   {
     int moved = 0;
     for (int v : migVerts)

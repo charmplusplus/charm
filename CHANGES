@@ -657,7 +657,9 @@ Arrays, reductions, multicast and load balancing:
   high on some PEs or on a device group), -edges 0 (no messages) and
   -profile block, rows that fail when each step applies a new partition,
   and rows that check the verdicts of the cut rule, of an unavailable PE
-  and of a cost table.
+  and of a cost table. The options +LBMetisMaxCutRise (a ceiling on the
+  cut across device groups) and +LBMetisNoRemap (no relabelling of the
+  new parts) are removed.
 
 - Availability vector: set_avail_vector is called on PE 0, and the
   load balancing decisions take the vector to every process; a call
