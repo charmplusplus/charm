@@ -72,7 +72,11 @@
 // layout. With -inprocess 1 a step fails if an element moved to a PE of
 // another process. Together, on a uniform profile, they check a balancer that
 // leaves processes alone when their loads are even and evens the PEs inside
-// each process.
+// each process. With -map spread each block is dealt round robin over the PEs
+// of its process instead, and with -skew k the first k elements dealt to the
+// second PE of each process go to its first PE: on a uniform profile with
+// -n 100 on 4 PEs, in one process or in two, the first PE of each process
+// holds 27 elements and the second 23, 8% above and below the mean.
 //
 // With -device 1 (GPU builds only) every element reports its load as device
 // time (setObjGPUTime) and a share of it as host time (setObjTime): a sixteenth,
@@ -101,8 +105,8 @@
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
 //       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
 //       [-availnone 0] [-evacuate only]
-//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process]
-//       [-inprocess 0] [-ghosts 1|0|2] +balancer GreedyLB
+//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread]
+//       [-skew 0] [-inprocess 0] [-ghosts 1|0|2] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #if CMK_GPU
 #include "hapi.h"
@@ -130,6 +134,7 @@
 /* readonly */ int deviceMode;
 /* readonly */ double hostShare;
 /* readonly */ int mapByProcess;
+/* readonly */ int skewCount;
 /* readonly */ int ghosts;
 
 // Runs on every PE before the main chare: manual mode has to be on everywhere
@@ -174,7 +179,17 @@ static bool isNonmig(int i) { return nonmigEvery > 0 && i % nonmigEvery == 0; }
 
 static int initialPe(int i)
 {
-  if (mapByProcess) return CkNodeFirst((int)((long)i * CkNumNodes() / numElems));
+  if (mapByProcess)
+  {
+    const int N = CkNumNodes();
+    const int node = (int)((long)i * N / numElems);
+    if (mapByProcess == 1) return CkNodeFirst(node);
+    // -map spread: element j of the block on the PE of rank j % size; -skew.
+    const int j = i - (int)(((long)node * numElems + N - 1) / N);
+    const int size = CkNodeSize(node);
+    const int rank = (j % size == 1 && j / size < skewCount) ? 0 : j % size;
+    return CkNodeFirst(node) + rank;
+  }
   const int P = CkNumPes();
   const int half = P / 2 > 1 ? P / 2 : 1;
   if (half == 1) return 0;
@@ -452,6 +467,7 @@ class Main : public CBase_Main
     deviceMode = 0;
     hostShare = 1.0 / 16;
     mapByProcess = 0;
+    skewCount = 0;
     ghosts = 1;
     for (int a = 1; a < m->argc; a++)
     {
@@ -489,10 +505,12 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-hostshare")) hostShare = atof(val);
       else if (!strcmp(o, "-inprocess")) inProcess = atoi(val);
       else if (!strcmp(o, "-ghosts")) ghosts = atoi(val);
+      else if (!strcmp(o, "-skew")) skewCount = atoi(val);
       else if (!strcmp(o, "-map"))
       {
         if (!strcmp(val, "process")) mapByProcess = 1;
-        else if (strcmp(val, "packed")) CkAbort("lbsweep: -map takes packed or process\n");
+        else if (!strcmp(val, "spread")) mapByProcess = 2;
+        else if (strcmp(val, "packed")) CkAbort("lbsweep: -map takes packed, process or spread\n");
       }
       else if (!strcmp(o, "-evacuate"))
       {
@@ -529,6 +547,7 @@ class Main : public CBase_Main
     if (leavePe == 0 || leavePe >= CkNumPes())
       CkAbort("lbsweep: -leave takes a PE from 1 to %d\n", CkNumPes() - 1);
     if (!evacuate.empty() && leavePe < 0) CkAbort("lbsweep: -evacuate needs -leave\n");
+    if (skewCount != 0 && mapByProcess != 2) CkAbort("lbsweep: -skew needs -map spread\n");
     if (availPe < 0 || availPe >= CkNumPes())
       CkAbort("lbsweep: -availpe takes a PE below %d\n", CkNumPes());
     if (returnStep != 0 && (leavePe < 0 || returnStep < 2 || returnStep >= numSteps))

@@ -16,6 +16,7 @@ mainmodule lbsweep {
   readonly int deviceMode;
   readonly double hostShare;
   readonly int mapByProcess;
+  readonly int skewCount;
   readonly int ghosts;
 
   initproc void lbsweepInitProc(void);

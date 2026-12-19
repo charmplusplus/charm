@@ -150,9 +150,14 @@ LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps
 # that no element changes process (-inprocess 1); processes already even
 # against each other with every element on the first PE of its process
 # (-map process), where only moves inside a process may be made, the first
-# step must make them and the later ones none (-maxmig 0); MetisLB for step 0,
-# DiffusionLB after it; and chains that start with DiffusionLB (with +LBLoop
-# in the loopback line under test).
+# step must make them and the later ones none (-maxmig 0), and must spread them
+# evenly (-tol 1.01: 16 per PE, under the within-process tolerance, default
+# 0.03); processes even against each other and the PEs of each process uneven
+# by 8% (-map spread -skew 2: 27 and 23 elements on the first two PEs of each
+# process, 25 on average), which the default within-process tolerance evens in
+# the first step and +LBDiffusionWithinTolerance 0.10 leaves alone; MetisLB for
+# step 0, DiffusionLB after it; and chains that start with DiffusionLB (with
+# +LBLoop in the loopback line under test).
 LBS += DiffusionLB:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBDebug,2:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBSyncResume:-expect,improve,-tol,1.5
@@ -162,7 +167,9 @@ LBS += DiffusionLB:-expect,improve,-tol,1.5,-ghosts,2
 LBS += DiffusionLB,+LBCostConfig,costs.cfg:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBCostConfig,costly.cfg:-expect,random,-inprocess,1
 LBS += DiffusionLB,+LBCostConfig,costcomm.cfg:-expect,random,-inprocess,1
-LBS += DiffusionLB:-expect,improve,-tol,1.07,-maxmig,0,-map,process,-inprocess,1,-profile,uniform,-nonmig,0
+LBS += DiffusionLB:-expect,improve,-tol,1.01,-maxmig,0,-map,process,-inprocess,1,-profile,uniform,-nonmig,0
+LBS += DiffusionLB:-expect,improve,-tol,1.01,-maxmig,0,-n,100,-map,spread,-skew,2,-inprocess,1,-profile,uniform,-nonmig,0
+LBS += DiffusionLB,+LBDiffusionWithinTolerance,0.10:-expect,dummy,-n,100,-map,spread,-skew,2,-inprocess,1,-profile,uniform,-nonmig,0
 LBS += MetisLB,+balancer,DiffusionLB:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+balancer,RotateLB:-expect,improve/rotate,-tol,1.5
 LBS += DiffusionLB,+balancer,GreedyRefineCentralLB:-expect,improve/improve,-tol,1.5
