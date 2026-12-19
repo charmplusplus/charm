@@ -12211,8 +12211,13 @@ network prints a notice saying why.
   ``+lci_no_put_signal`` (device transfers to other processes that do not
   go through an IPC mapping are then staged through host memory, and host
   puts to other processes travel as messages) or with ``+nordma`` (which
-  also turns off one-sided gets). A fallback that stages such transfers
-  instead of aborting is planned (reconverse#395).
+  also turns off one-sided gets). ``+lci_no_put_signal`` covers the
+  region's transfers and the contents of ``CkRegion::alloc`` regions; an
+  owner whose ``pup`` carries device memory with ``pup_buffer_device``
+  needs ``+nordma`` to migrate between processes on such a network, since
+  that data travels as a zero-copy buffer, which is registered. A fallback
+  that stages such transfers instead of aborting is planned
+  (reconverse#395).
 - Separately, device memory whose allocation the device operations cannot
   identify (its base or its id) aborts the transfer, after a notice that
   says why.
