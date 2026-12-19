@@ -3805,9 +3805,12 @@ The detailed APIs of these two methods are described as follows:
 	     to be robust against these issues and will often be able to handle
 	     them, but we make no guarantees if these rules are not obeyed). If
 	     using dynamic insertion, please ensure that insertions and calls to
-	     ``AtSync()`` cannot be interleaved and that ``doneInserting()`` is
-	     called after insertions are complete and before any element calls
-	     ``AtSync()``. Insertions and/or deletions may begin again after
+	     ``AtSync()`` cannot be interleaved and that, for the initial
+	     population, ``doneInserting()`` is called after insertions are
+	     complete and before any element calls ``AtSync()``. Elements that
+	     insert into their own array between steps need no
+	     ``beginInserting()`` or ``doneInserting()``
+	     (:numref:`dynamic_insertion`). Insertions and/or deletions may begin again after
 	     load balancing is complete (i.e. ``ResumeFromSync()`` is called for
 	     an object on the given PE for insertions or for the object in
 	     question for deletions). The same rule applies to ``migrateMe()``:
@@ -7815,13 +7818,28 @@ Dynamic Insertion
 ^^^^^^^^^^^^^^^^^
 
 In addition to creating initial array elements using ``ckNew(...)``,
-you can also create array elements during the computation.
+you can also create array elements during the computation. Insertion
+follows one rule, in two phases:
+
+- **Initial population.** ``ckNew(n)`` creates the initial elements, or
+  any chares call ``insert(...)`` and the program then calls
+  ``doneInserting()``. One chare inserting every element, and the elements
+  of another array each inserting one, are both initial populations.
+- **After the initial population, only elements of the same array
+  insert.** A new element inherits its creator's position in the sequence
+  of the array's reductions, broadcasts and AtSync load balancing steps;
+  without a creator in the array there is no position to give it. See
+  "Insertion by elements of the same array" below. The runtime does not
+  yet check this rule. Demand creation, described in the next section,
+  creates an element from a message instead; such an element takes the
+  position of the processor that creates it.
 
 You insert elements into the array by indexing the proxy and calling
 ``insert(...)``. This call optionally takes parameters, which are
 passed to the constructor, and a processor number, where the element
-will be created. Array elements can be inserted in any order from any
-processor at any time. Array elements need not be contiguous.
+will be created. During the initial population, array elements can be
+inserted in any order, from any processor, by any chare. Array elements
+need not be contiguous.
 
 If using insert to create all the elements of the array, you must call
 ``CProxy_Array::doneInserting()`` before using the array.
@@ -7861,14 +7879,15 @@ be started after the initial elements are inserted. If this is the first wave
 of insertions, and an initialization callback was set on ``CkArrayOptions`` it will be
 invoked once these initial elements have all been created. You may call
 ``doneInserting()`` multiple times, but only the first call actually
-does anything. You may even insert or destroy elements after a call to
-``doneInserting()``, with different semantics - see the reduction
-manager. For AtSync load balancing, subsequent dynamic insertion or
-deletion sessions should begin with a call to
-``CProxy_Array::beginInserting()`` and end with a call to
-``doneInserting()``. ``beginInserting()`` is also idempotent and can
-be called multiple times with only the first having any effect until
-``doneInserting()`` is called on the same array proxy on the same PE.
+does anything. After it, elements of the array may insert elements and
+destroy themselves, as described below, with no ``beginInserting()`` or
+``doneInserting()``, also under AtSync load balancing, where insertion
+must not be interleaved with ``AtSync()`` (:numref:`lbarray`).
+``CProxy_Array::beginInserting()`` holds every reduction over the array
+until the next ``doneInserting()``, so a program whose ``doneInserting()``
+waits for a reduction over the same array hangs. ``beginInserting()`` is
+idempotent: only the first call has any effect until ``doneInserting()``
+is called on the same array proxy on the same PE.
 
 If you do not specify one, the system will choose a processor to create
 an array element on based on the current map object.
@@ -7876,7 +7895,8 @@ an array element on based on the current map object.
 ``insert(...)`` is asynchronous: it sends a message to the processor that
 will hold the element, and the constructor runs when that message is
 delivered. ``doneInserting()`` does not wait for the constructors. What the
-array may be used for, and when, follows from three rules:
+array may be used for during and after the initial population, and when,
+follows from three rules:
 
 - A message to a single element may be sent at any time. It is kept until
   the element exists.
@@ -7895,12 +7915,12 @@ array may be used for, and when, follows from three rules:
   only after every ``insert(...)`` call has been made. Elements may then
   contribute from their constructors.
 
-When one chare makes all the ``insert(...)`` calls, as in the code above,
-calling ``doneInserting()`` and broadcasting after the loop satisfies these
-rules. When chares on several processors insert, for example when each
-element of one array inserts an element of another, no single processor
-knows when the last ``insert(...)`` call has been made, and the program must
-arrange it. The usual way is for every inserting chare to contribute to a
+When one chare makes all the initial ``insert(...)`` calls, as in the code
+above, calling ``doneInserting()`` and broadcasting after the loop satisfies
+these rules. When chares on several processors make the initial population,
+for example when each element of one array inserts an element of another,
+no single processor knows when the last ``insert(...)`` call has been made,
+and the program must arrange it. The usual way is for every inserting chare to contribute to a
 reduction after its ``insert(...)`` calls; the reduction's target calls
 ``doneInserting()`` and starts the first broadcast. To wait until the
 elements have been constructed as well, set an initialization callback with
@@ -7914,38 +7934,45 @@ broadcasts: it follows only that element's own ``insert(...)`` call, and an
 element that another processor inserts after the broadcast arrives there
 never receives it.
 
-**Insertion by elements of the same array.** Elements may insert new
-elements into their own array between steps, for example a tree piece that
-splits into two children, without ``beginInserting()`` or
-``doneInserting()``. The runtime counts a new element for reductions, and
-chooses the broadcasts it receives, on the processor that calls
-``insert(...)``, at the time of the call:
+**Insertion by elements of the same array.** After the initial
+population, elements insert new elements into their own array between
+steps, for example a tree piece that splits into two children, and may
+destroy themselves. No ``beginInserting()`` or ``doneInserting()`` is
+needed. A new element inherits its creator's position; the runtime
+implements this with the state of the processor that calls ``insert(...)``,
+at the time of the call:
 
-- Its first reduction is that processor's current one, or the next one if
-  that processor has already started the current one. Every new element is
-  therefore counted exactly once, in a definite reduction.
+- The new element's first reduction is that processor's current one, or
+  the next one if that processor has already started the current one.
+  Every new element is therefore counted exactly once, in a definite
+  reduction.
 - It receives every broadcast that had not reached that processor: every
   broadcast sent after the call, but not the one whose entry method made it.
 
-Contribute to the step's reduction first and insert after, as below: the
-children then contribute first to the parent's next reduction and receive
-the next step's broadcast, provided no element contributes to a reduction
-before the result of the previous one has arrived. An element that inserts
-first gives its children the current reduction when no element on its
-processor, and no processor below it in the reduction tree, has contributed
-yet. The children do not receive the broadcast being handled; if that
+That state equals the creator's own position when the creator has
+contributed to the current reduction before inserting, as in the code
+below, or when the inserts happen in a quiescent phase, between phases
+separated by quiescence detection (see :numref:`sec:qd`), as the AMR
+mini-app does when it refines its mesh. The children then contribute first
+to the creator's next reduction and receive the next broadcast. Two
+conditions keep this exact. First, no element contributes to a reduction
+before the result of the previous one has arrived; otherwise a
+contribution to the next reduction can already be waiting on the inserting
+processor, and the children are counted one reduction later. Second, the
+inserts start after ``doneInserting()`` has reached the inserting
+processor. A completed reduction over the array guarantees that and a
+broadcast does not, since a broadcast sent after ``doneInserting()`` can
+arrive before it: start inserting after the array's first reduction has
+completed (an array created with ``ckNew(n)`` needs no wait).
+
+An element that inserts before it contributes gives its children its
+current reduction when no element on its processor and no processor below
+it in the reduction tree has contributed yet; inserts made before
+``doneInserting()`` has arrived, or inside ``beginInserting()``, can do the
+same. Such children do not receive the broadcast being handled; if that
 broadcast is what asks for the step's contribution, the reduction does not
-complete. The same can happen to
-inserts made before the array's first ``doneInserting()`` has reached the
-inserting processor: a broadcast sent after ``doneInserting()`` can arrive
-before it, while the result of a reduction over the array cannot (an array
-created with ``ckNew(n)`` has no such window). Do not call
-``beginInserting()`` around such inserts: it can give the children the current
-reduction in the same way, and it holds every reduction over the array
-until ``doneInserting()``, so a program that calls ``doneInserting()`` from
-the result of such a reduction hangs. With AtSync load balancing,
-the rule of :numref:`lbarray` still applies: no insertion between
-``AtSync()`` and ``ResumeFromSync()``.
+complete. With AtSync load balancing, the rule of :numref:`lbarray` still
+applies: no insertion between ``AtSync()`` and ``ResumeFromSync()``.
 
 .. code-block:: c++
 
