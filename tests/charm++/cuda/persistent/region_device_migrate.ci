@@ -1,0 +1,38 @@
+mainmodule region_device_migrate {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_E eProxy;
+  readonly int nElems;
+  readonly int rounds;
+  readonly int ckMalloc;
+  readonly size_t bigBytes;
+
+  initnode void initCase(void);
+  initproc void setMockDevice(void);
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void info(int pe, int ndev);
+    entry [reductiontarget] void setUp();
+    entry [reductiontarget] void roundDone();
+    entry [reductiontarget] void tornDown();
+    entry void quiet();
+  };
+
+  group Info {
+    entry Info();
+  };
+
+  array [1D] E {
+    entry E();
+    entry void setup();
+    entry void takeTargets(int side, CkTarget u, CkTarget a);
+    entry void go(int r);
+    entry void actU(CkDataMsg *m);
+    entry void actA(CkDataMsg *m);
+    entry void actBig(CkDataMsg *m);
+    entry void putsFree(CkDataMsg *m);
+    entry void bigFree(CkDataMsg *m);
+    entry void teardown();
+    entry void destroyed();
+  };
+};
