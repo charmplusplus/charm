@@ -179,15 +179,27 @@ step target (`setReceiverCapacity`).
 Non-migratable objects stay where they are. The migratable ones, staying and
 arriving, are taken by decreasing host time: first each one that fits on its
 current PE under the cap, the process mean times one plus
-`+LBDiffusionMinImbalance`; then each of the others on the least loaded PE
-(fewest objects on a tie, which spreads arriving objects with no measured
-load). A process whose PEs are all under the cap moves nothing inside itself,
-and the largest PE load is at most the larger of the cap and the mean plus the
-heaviest object. When every load is zero (no instrumentation, no loads set),
-the cap is zero, every object stays, and nothing moves; DiffusionLB does not
-count objects as units as the greedy CentralLB balancers do. Host time is the
+`+LBDiffusionWithinTolerance` (default 0.03); then each of the others on the
+least loaded PE (fewest objects on a tie, which spreads arriving objects with
+no measured load). A process whose PEs are all under the cap moves nothing
+inside itself, and the largest PE load is at most the larger of the cap and
+the mean plus the heaviest object. When every load is zero (no
+instrumentation, no loads set), the cap is zero, every object stays, and
+nothing moves; DiffusionLB does not count objects as units as the greedy
+CentralLB balancers do. Host time is the
 measure because the PEs of a process share its devices: a move inside a
 process does not change device time.
+
+The cap has its own tolerance, separate from the threshold between processes
+(`+LBDiffusionMinImbalance`, default 0.10), because the two multiply. The
+rounds leave a process up to about 1.1 times the mean process load (more when
+several neighbouring processes are above that, each within the threshold of
+the next), and a cap of 1.1 times the process's mean then leaves a PE up to
+1.1 times that again. Later steps do not correct it: every process is within
+the threshold and every PE under the cap. With both at 0.10, a 2D particle
+benchmark on Frontier (4 PEs per process, 512-2048 PEs) stayed at a per-PE
+busy max/avg of 1.21-1.27 after each injection of load. A move inside a
+process is a local copy, so the tighter default costs little.
 
 ## Load dimension
 
@@ -241,11 +253,14 @@ balance after each step, the move ledger, objects with no communication
 whose migration and one whose communication refuse every move between
 processes (`-inprocess 1`), processes already even against each other where
 only moves inside a process may happen and none after the first step (`-map
-process -inprocess 1 -maxmig 0`), the default ring with four processes, the
-graph (three neighbours each in four processes; symmetric, two to four each,
-in six, checked by `nbors.awk`), chains that start with DiffusionLB (with
-`+LBSyncResume`, and with `+LBLoop` back to it), manual load balancing with
-`CkStartLB` on every PE (`-manual 2`), and the refusal of an unavailable PE.
+process -inprocess 1 -maxmig 0`), processes even against each other whose
+first two PEs are 8% above and below the mean (`-map spread -skew 2`: the
+default within-process tolerance evens them, 0.10 leaves them), the default
+ring with four processes, the graph (three neighbours each in four processes;
+symmetric, two to four each, in six, checked by `nbors.awk`), chains that
+start with DiffusionLB (with `+LBSyncResume`, and with `+LBLoop` back to it),
+manual load balancing with `CkStartLB` on every PE (`-manual 2`), and the
+refusal of an unavailable PE.
 `tests/charm++/load_balancing/async_arrival` runs DiffusionLB under
 `+LBSyncResume`, `+LBAsync`, asynchronous arrivals, elements destroyed or
 moved elsewhere with a move still to be made, and `+MetaLB`.

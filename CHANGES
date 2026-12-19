@@ -622,8 +622,10 @@ Arrays, reductions, multicast and load balancing:
   process chooses the objects that leave as connected pieces on its
   boundary with the receiver, and each process then places the objects
   it holds on its PEs, keeping an object on its PE while the PE is
-  within the tolerance of the mean. Options +LBDiffusionNumNbors,
-  +LBDiffusionMinImbalance, +LBDiffusionMaxMoveFrac, +LBDiffusionBeta;
+  within the tolerance of its process's mean. Options +LBDiffusionNumNbors,
+  +LBDiffusionMinImbalance (between processes, default 0.10),
+  +LBDiffusionWithinTolerance (inside a process, default 0.03),
+  +LBDiffusionMaxMoveFrac, +LBDiffusionBeta;
   with +LBCostConfig a move between processes is made only when it pays.
   It works under +LBAsync, +LBSyncResume and +MetaLB, gathers the sync
   bit persistent regions need, and aborts on a PE marked unavailable.

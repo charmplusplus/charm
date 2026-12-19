@@ -3399,14 +3399,19 @@ Listed below are the distributed load balancers:
   of the process are taken one after another. Last, each process places
   every object it now holds, staying or arriving, on one of its PEs:
   heaviest first, an object stays on its PE while that PE's load stays
-  within the tolerance of the mean, and the others go to the least loaded
-  PE. With one process only this last part runs. With several processes,
-  DiffusionLB turns on the recording of communication between objects
-  (``+LBCommOn``), which costs a little on every send to an array element.
+  within the within-process tolerance of the process's mean, and the
+  others go to the least loaded PE. With one process only this last part
+  runs. With several processes, DiffusionLB turns on the recording of
+  communication between objects (``+LBCommOn``), which costs a little on
+  every send to an array element.
 
-  An imbalance below ``+LBDiffusionMinImbalance f`` (a fraction of the
-  mean, default 0.10) is left alone, between processes and between the
-  PEs of a process. ``+LBDiffusionMaxMoveFrac f`` (default 1.0) caps the
+  An imbalance between processes below ``+LBDiffusionMinImbalance f`` (a
+  fraction of the mean, default 0.10) is left alone. Inside a process an
+  object stays on its PE while the PE's load stays within
+  ``+LBDiffusionWithinTolerance f`` (default 0.03) above the process's
+  mean; a move inside a process is a local copy, so this tolerance is
+  tighter, and with both at 0.10 a PE could stay up to 1.1 x 1.1 = 1.21
+  times the mean. ``+LBDiffusionMaxMoveFrac f`` (default 1.0) caps the
   load a process hands to other processes in one step at that fraction of
   its migratable load. ``+LBDiffusionBeta b`` in [1, 2) adds momentum to
   the rounds (second-order diffusion; default 1.0, none). With a
