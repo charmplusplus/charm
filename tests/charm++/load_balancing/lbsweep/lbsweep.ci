@@ -15,6 +15,8 @@ mainmodule lbsweep {
   readonly double spinSec;
   readonly int deviceMode;
   readonly double hostShare;
+  readonly int mapByProcess;
+  readonly int ghosts;
 
   initproc void lbsweepInitProc(void);
 
@@ -35,6 +37,11 @@ mainmodule lbsweep {
     entry DeviceKey();
   };
 
+  group Starter {
+    entry Starter();
+    entry void start();
+  };
+
   group PackedMap : CkArrayMap {
     entry PackedMap();
   };
@@ -46,11 +53,13 @@ mainmodule lbsweep {
     entry void proceed();
     entry void run() {
       for (step = 0; step < numSteps; step++) {
-        for (iter = 0; iter < numIters; iter++) {
-          serial { sendGhosts(); }
-          for (got = 0; got < 2; got++) {
-            when recvGhost[step * numIters + iter](int ref, int from, double v)
-              serial { checkGhost(ref, from, v); }
+        if (ghosts) {
+          for (iter = 0; iter < numIters; iter++) {
+            serial { sendGhosts(); }
+            for (got = 0; got < 2; got++) {
+              when recvGhost[step * numIters + iter](int ref, int from, double v)
+                serial { checkGhost(ref, from, v); }
+            }
           }
         }
         serial {

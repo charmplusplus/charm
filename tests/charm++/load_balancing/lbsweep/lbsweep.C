@@ -5,7 +5,8 @@
 // so the checks do not depend on timing. PackedMap starts 3/4 of the
 // elements on PE 0 and the rest on PEs 1..P/2-1 (all on PE 0 when P < 4),
 // leaving the upper half of the PEs empty. Every element exchanges a message with both ring
-// neighbours each iteration, so communication-aware balancers see a graph.
+// neighbours each iteration, so communication-aware balancers see a graph;
+// with -ghosts 0 no element sends anything, and the graph is empty.
 // Elements with i % nonmig == 0 (-nonmig, default 16, 0 for none) are
 // non-migratable and must never move.
 //
@@ -42,7 +43,8 @@
 //
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
-// reaches Main, which calls CkStartLB().
+// reaches Main, which calls CkStartLB(). With -manual 2 Main has every PE call
+// CkStartLB() instead, which a distributed (DistBaseLB) balancer needs.
 //
 // With -leave p PE p is no longer available from step 1 on: after step 0 PE 0
 // clears it in the availability vector (set_avail_vector), and only then do
@@ -62,6 +64,13 @@
 // wall time in step 0. Elements do not measure their own time, so this is
 // background load of its PE in the balancer's statistics; the element checks
 // that the background reached s.
+//
+// With -map process the elements are split into equal blocks, one per
+// process, each block on the first PE of its process, instead of PackedMap's
+// layout. With -inprocess 1 a step fails if an element moved to a PE of
+// another process. Together, on a uniform profile, they check a balancer that
+// leaves processes alone when their loads are even and evens the PEs inside
+// each process.
 //
 // With -device 1 (GPU builds only) every element reports its load as device
 // time (setObjGPUTime) and a share of it as host time (setObjTime): a sixteenth,
@@ -90,7 +99,8 @@
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
 //       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
 //       [-availnone 0] [-evacuate only]
-//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] +balancer GreedyLB
+//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process]
+//       [-inprocess 0] [-ghosts 1] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #if CMK_GPU
 #include "hapi.h"
@@ -117,6 +127,8 @@
 /* readonly */ double spinSec;
 /* readonly */ int deviceMode;
 /* readonly */ double hostShare;
+/* readonly */ int mapByProcess;
+/* readonly */ int ghosts;
 
 // Runs on every PE before the main chare: manual mode has to be on everywhere
 // before the first AtSync, so the flag is read from argv here as well.
@@ -160,6 +172,7 @@ static bool isNonmig(int i) { return nonmigEvery > 0 && i % nonmigEvery == 0; }
 
 static int initialPe(int i)
 {
+  if (mapByProcess) return CkNodeFirst((int)((long)i * CkNumNodes() / numElems));
   const int P = CkNumPes();
   const int half = P / 2 > 1 ? P / 2 : 1;
   if (half == 1) return 0;
@@ -173,7 +186,7 @@ static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
 
 // Reduction layout: fixed slots, then three blocks of CkNumPes() doubles.
 enum { R_COUNT, R_INDEXSUM, R_BAD, R_MOVED, R_NONMIG_MOVED, R_ROTATE_BAD, R_STAYER_MOVED,
-       R_AVAIL_BAD, R_FIXED };
+       R_AVAIL_BAD, R_CROSS_PROCESS, R_FIXED };
 static int rBefore() { return R_FIXED; }
 static int rAfter() { return R_FIXED + CkNumPes(); }
 static int rNonmig() { return R_FIXED + 2 * CkNumPes(); }
@@ -290,6 +303,7 @@ class Elem : public CBase_Elem
     v[R_INDEXSUM] = thisIndex;
     v[R_BAD] = bad;
     v[R_MOVED] = moved;
+    v[R_CROSS_PROCESS] = moved && CkNodeOf(pe) != CkNodeOf(prevPE);
     if (isNonmig(thisIndex))
     {
       v[R_NONMIG_MOVED] = moved;
@@ -333,6 +347,14 @@ class Avail : public CBase_Avail
   }
 };
 
+// -manual 2: every PE starts the step.
+class Starter : public CBase_Starter
+{
+ public:
+  Starter() {}
+  void start() { CkStartLB(); }
+};
+
 // -device: each PE reports the GPU it drives, in its own slot.
 class DeviceKey : public CBase_DeviceKey
 {
@@ -355,6 +377,7 @@ class Main : public CBase_Main
   double maxMigFrac = 1.0;
   int localFreq = 1;
   std::string evacuate;  // -evacuate: "" or "only"
+  int inProcess = 0;     // -inprocess
   int stepsDone = 0;
   int failures = 0;
   // The step summaries and failures again, for the abort message: the abort
@@ -362,6 +385,7 @@ class Main : public CBase_Main
   std::string stepText, failText;
   CProxy_PackedMap map;
   CProxy_Avail availGroup;
+  CProxy_Starter starters;  // -manual 2
   std::vector<int> groupOf;  // -device: GPU group of each PE
   int numGroups = 0;
 
@@ -414,6 +438,8 @@ class Main : public CBase_Main
     spinSec = 0;
     deviceMode = 0;
     hostShare = 1.0 / 16;
+    mapByProcess = 0;
+    ghosts = 1;
     for (int a = 1; a < m->argc; a++)
     {
       const char* o = m->argv[a];
@@ -448,6 +474,13 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-spin")) spinSec = atof(val);
       else if (!strcmp(o, "-device")) deviceMode = atoi(val);
       else if (!strcmp(o, "-hostshare")) hostShare = atof(val);
+      else if (!strcmp(o, "-inprocess")) inProcess = atoi(val);
+      else if (!strcmp(o, "-ghosts")) ghosts = atoi(val);
+      else if (!strcmp(o, "-map"))
+      {
+        if (!strcmp(val, "process")) mapByProcess = 1;
+        else if (strcmp(val, "packed")) CkAbort("lbsweep: -map takes packed or process\n");
+      }
       else if (!strcmp(o, "-evacuate"))
       {
         evacuate = val;
@@ -493,6 +526,7 @@ class Main : public CBase_Main
     mainProxy = thisProxy;
     map = CProxy_PackedMap::ckNew();
     if (leavePe >= 0) availGroup = CProxy_Avail::ckNew();
+    if (manualLB == 2) starters = CProxy_Starter::ckNew();
     if (deviceMode)
       CProxy_DeviceKey::ckNew();  // deviceKeys() creates the elements
     else
@@ -529,7 +563,13 @@ class Main : public CBase_Main
   void availSet() { elems.proceed(); }
 
   // Every element has called AtSync (manual mode only).
-  void readyForLB() { CkStartLB(); }
+  void readyForLB()
+  {
+    if (manualLB == 2)
+      starters.start();
+    else
+      CkStartLB();
+  }
 
   void stepDone(int n, double* v)
   {
@@ -555,6 +595,12 @@ class Main : public CBase_Main
     if (lround(v[R_BAD]) != 0) fail("ghost or payload check failed");
     if (lround(v[R_NONMIG_MOVED]) != 0) fail("a non-migratable element moved");
     if (lround(v[R_AVAIL_BAD]) != 0) fail("a process's availability vector is not the step's");
+    if (inProcess && lround(v[R_CROSS_PROCESS]) != 0)
+    {
+      snprintf(msg, sizeof(msg), "%ld element(s) moved to another process",
+               lround(v[R_CROSS_PROCESS]));
+      fail(msg);
+    }
 
     double total = 0, maxB = 0, maxA = 0;
     int avail = 0;
