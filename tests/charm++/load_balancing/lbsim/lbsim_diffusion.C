@@ -70,6 +70,7 @@ private:
   SimOptions opt;
   DiffusionCostConfig costCfg;
   bool graphBuilt = false;
+  int silentEdges = 0;  // graph edges whose ends sent each other nothing at the build
   std::vector<VNode> nodes;
   std::vector<int> commStart, commIdx;  // the model's comm records grouped by sender
   double globalAvg = 0.0;
@@ -154,6 +155,13 @@ void DiffusionStrategy::buildGraph()
   }
   const std::vector<std::vector<int>> graph = diffusionBuildGraph(N, opt.k, cand);
   for (VNode& n : nodes) n.neighbors = graph[n.id];
+  silentEdges = 0;
+  for (const VNode& n : nodes)
+    for (int q : n.neighbors)
+    {
+      if (q < n.id) continue;
+      if (!n.bytesTo.count(q) && !nodes[q].bytesTo.count(n.id)) silentEdges++;
+    }
 }
 
 // DiffusionLB::nborFlowAdjacent: flow only to a neighbour this node's objects
@@ -351,7 +359,7 @@ void DiffusionStrategy::decide(const StepInput& in, const std::vector<int>& map,
     for (int q = 0; q < in.nodes; q++) nodes[q].id = q;
   }
   assemble(in, map);
-  char graphNote[128] = "";
+  char graphNote[160] = "";
   if (!graphBuilt || opt.rebuildGraph)
   {
     buildGraph();
@@ -364,8 +372,9 @@ void DiffusionStrategy::decide(const StepInput& in, const std::vector<int>& map,
       dmin = std::min(dmin, (int)n.neighbors.size());
       dmax = std::max(dmax, (int)n.neighbors.size());
     }
-    snprintf(graphNote, sizeof(graphNote), "; graph (ring + bytes, want %d) %.2f neighbours per node, %d-%d%s",
-             opt.k, (double)edges / nodes.size(), dmin, dmax,
+    snprintf(graphNote, sizeof(graphNote),
+             "; graph (ring + bytes, want %d) %.2f neighbours per node, %d-%d, %d of %ld edges silent%s", opt.k,
+             (double)edges / nodes.size(), dmin, dmax, silentEdges, edges / 2,
              in.model.comm.empty() ? ", no comm recorded" : "");
   }
   const int rounds = pseudoRounds();
@@ -419,9 +428,9 @@ void DiffusionStrategy::decide(const StepInput& in, const std::vector<int>& map,
                 "the largest change per round";
   info.g.p2pMsgs = (2.0 * rounds + 1.0) * degree;
   info.g.p2pBytes = rounds * degree * (40.0 + 16.0) + 8.0 * degree + 52.0 * moved;
-  char eb[160];
-  snprintf(eb, sizeof(eb), "rounds=%d;plan_maxavg=%.4f;unshed=%.6g;priced_out=%d;refused=%d;degree=%.2f", rounds,
-           planImb, unshed, priced, refused, (double)degree / nodes.size());
+  char eb[192];
+  snprintf(eb, sizeof(eb), "rounds=%d;plan_maxavg=%.4f;unshed=%.6g;priced_out=%d;refused=%d;degree=%.2f;silent_edges=%d",
+           rounds, planImb, unshed, priced, refused, (double)degree / nodes.size(), silentEdges);
   info.extra = eb;
 
   char buf[320];
