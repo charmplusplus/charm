@@ -67,7 +67,7 @@ void DiffusionLB::initState()
   pseudoItr = tempItr = 0;
   pseudoConverged = false;
   pseudoContribCount = 0;
-  pseudoMaxMetric = 0.0;
+  pseudoMaxMetric = pseudoMaxLevel = 0.0;
   tokensReceived = placementsReceived = 0;
   acrossDone = withinDone = false;
   crossOut = crossIn = withinMoves = 0;
@@ -344,16 +344,17 @@ void DiffusionLB::pseudoLoadBalancing()
   }
 }
 
-// PE 0, once per round: the largest change of any process's notional load,
-// back to every root.
-void DiffusionLB::pseudoMetricContribute(double metric)
+// PE 0, once per round: the largest change of any process's notional load and
+// the largest notional load over the mean, back to every root.
+void DiffusionLB::pseudoMetricContribute(double metric, double level)
 {
   pseudoMaxMetric = std::max(pseudoMaxMetric, metric);
+  pseudoMaxLevel = std::max(pseudoMaxLevel, level);
   if (++pseudoContribCount < numProcs) return;
-  const double verdict = pseudoMaxMetric;
+  const double change = pseudoMaxMetric, top = pseudoMaxLevel;
   pseudoContribCount = 0;
-  pseudoMaxMetric = 0.0;
-  for (int p = 0; p < numProcs; p++) thisProxy[rootOf(p)].pseudoVerdict(verdict);
+  pseudoMaxMetric = pseudoMaxLevel = 0.0;
+  for (int p = 0; p < numProcs; p++) thisProxy[rootOf(p)].pseudoVerdict(change, top);
 }
 
 // Root: the objects that leave the process, chosen against the rounds' plan,

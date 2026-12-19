@@ -45,8 +45,8 @@ public:
   void loadDimVerdict(int device, double globalAvg, int syncBit, int hasGraph,
                       std::vector<int> nbors);
 
-  // PE 0: the rounds' convergence, one metric per root per round.
-  void pseudoMetricContribute(double metric);
+  // PE 0: the rounds' convergence, one change and one level per root per round.
+  void pseudoMetricContribute(double metric, double level);
 
   // Roots: the across-process and within-process phases.
   void ReceiveTokens(int fromProc, std::vector<DiffusionToken> tokens);
@@ -104,6 +104,7 @@ private:
   bool pseudoConverged;
   int pseudoContribCount;   // PE 0
   double pseudoMaxMetric;   // PE 0
+  double pseudoMaxLevel;    // PE 0
   bool nborCommAdjacent(int nbor) const;
   bool nborFlowAdjacent(int nbor) const;
   double stepTarget() const;
