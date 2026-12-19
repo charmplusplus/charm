@@ -85,7 +85,7 @@ void DiffusionLB::Strategy(const DistBaseLB::LDStats* const stats)
       if (!avail[p])
         CkAbort("DiffusionLB: PE %d is marked unavailable (set_avail_vector), and DiffusionLB "
                 "places objects on every PE. Use GreedyRefineCentralLB or GreedyCentralLB "
-                "with set_avail_vector [combo M87]\n",
+                "with set_avail_vector [combo M88]\n",
                 (int)p);
   }
   thisProxy[procRoot].ReceiveStats(CkMyPe(), stats->total_walltime,

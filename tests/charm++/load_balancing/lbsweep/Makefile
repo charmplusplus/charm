@@ -312,7 +312,7 @@ endif
 	$(call aborts,-expect improve -nonmig 0 -leave 1 -availnone 1 +balancer GreedyRefineCentralLB,set_avail_vector: at least one PE must be available)
 	$(call aborts,-expect improve -nonmig 0 -leave 1 -availpe 1 +balancer GreedyRefineCentralLB,set_avail_vector must be called on PE 0)
 	# DiffusionLB refuses a PE marked unavailable.
-	$(call aborts,-expect improve -nonmig 0 -leave 1 +balancer DiffusionLB,combo M87)
+	$(call aborts,-expect improve -nonmig 0 -leave 1 +balancer DiffusionLB,combo M88)
 	# The decision on a PE that leaves or stays; broadcast, scattered (threshold
 	# 2 reaches the copy loop of ScatterMigrationResults), in the search; and
 	# the vector changed twice (-return 3).

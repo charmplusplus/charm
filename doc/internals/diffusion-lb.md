@@ -46,7 +46,7 @@ root; everything else goes between neighbour roots, or from a root to the PEs
 of its process.
 
 1. **Statistics.** On every PE `DistBaseLB` calls `Strategy`. On PE 0 it
-   aborts if any PE is marked unavailable (cell M87). Every PE sends its
+   aborts if any PE is marked unavailable (cell M88). Every PE sends its
    object records, its communication records (with one process, none) and its
    bit for resuming the step on every PE together (`LBManager::stepSyncBit`)
    to its root (`ReceiveStats`). The root orders them by PE, ORs the bits,
@@ -209,9 +209,9 @@ GPU always diffuses host time. Object loads come from
   neighbour handshake (replaced by the graph PE 0 builds), and the switches
   `+LBnoMST`, `CHARM_DIFFUSION_NODE_SIZE`, `CHARM_DIFFUSION_GROW_ANY` and
   `CHARM_LB_RAWLOAD` of the development branch.
-- PE availability (`set_avail_vector`): refused (M87). Under manual load
+- PE availability (`set_avail_vector`): refused (M88). Under manual load
   balancing every PE must call `CkStartLB`, as for DistributedLB: a
-  `DistBaseLB` balancer starts the step on the calling PE only (M88,
+  `DistBaseLB` balancer starts the step on the calling PE only (M89,
   rule-unchecked; issue #4561).
 
 ## History and credits
