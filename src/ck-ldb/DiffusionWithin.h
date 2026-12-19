@@ -7,6 +7,9 @@
 // (doc/internals/diffusion-lb.md).
 
 #include <algorithm>
+#include <functional>
+#include <queue>
+#include <tuple>
 #include <vector>
 
 // Returns the PE rank, 0..pes-1, of every object the process holds.
@@ -56,15 +59,18 @@ inline std::vector<int> diffusionWithinAllocate(const std::vector<double>& load,
   for (int i : order)
     if (valid(current[i]) && rankLoad[current[i]] + load[i] <= cap) place(i, current[i]);
 
+  // The least loaded rank, the one with fewer objects on a tie, then the
+  // lower rank: a min-heap of (load, count, rank).
+  typedef std::tuple<double, int, int> Slot;
+  std::priority_queue<Slot, std::vector<Slot>, std::greater<Slot>> least;
+  for (int r = 0; r < pes; r++) least.push(Slot(rankLoad[r], rankCount[r], r));
   for (int i : order)
   {
     if (rank[i] >= 0) continue;
-    int best = 0;
-    for (int r = 1; r < pes; r++)
-      if (rankLoad[r] < rankLoad[best] ||
-          (rankLoad[r] == rankLoad[best] && rankCount[r] < rankCount[best]))
-        best = r;
+    const int best = std::get<2>(least.top());
+    least.pop();
     place(i, best);
+    least.push(Slot(rankLoad[best], rankCount[best], best));
   }
   return rank;
 }
