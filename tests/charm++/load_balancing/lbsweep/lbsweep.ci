@@ -18,6 +18,7 @@ mainmodule lbsweep {
   readonly int gridX;
   readonly int numNbrs;
   readonly double noiseFrac;
+  readonly int noiseGroup;
 
   initproc void lbsweepInitProc(void);
 

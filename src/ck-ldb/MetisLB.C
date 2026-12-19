@@ -1400,13 +1400,6 @@ void MetisLB::work(LDStats* stats)
       if (hi < 0) break;
       const double top = at(hi, grpLoad[hi]);
       if (top <= target) break;
-      // The receiving group is the least busy one that can take a move from
-      // hi: one whose device memory has no room for any of hi's candidates
-      // passes the turn to the next.
-      std::sort(order.begin(), order.end(), [&](idx_t a, idx_t b) {
-        const double la = at(a, grpLoad[a]), lb = at(b, grpLoad[b]);
-        return la != lb ? la < lb : a < b;
-      });
       idx_t lo = -1;
       int best = -1;
       if (nearFirst)
@@ -1427,6 +1420,14 @@ void MetisLB::work(LDStats* stats)
         best = p.first;
         lo = p.second;
       }
+      // Otherwise the receiving group is the least busy one that can take a
+      // move from hi: one whose device memory has no room for any of hi's
+      // candidates passes the turn to the next.
+      if (best < 0)
+        std::sort(order.begin(), order.end(), [&](idx_t a, idx_t b) {
+          const double la = at(a, grpLoad[a]), lb = at(b, grpLoad[b]);
+          return la != lb ? la < lb : a < b;
+        });
       for (idx_t g : order)
       {
         if (best >= 0) break;
@@ -1935,6 +1936,8 @@ void MetisLB::work(LDStats* stats)
   if (!newPeMetis.empty()) repairSlack(newPeMetis, ", METIS's own answer:");
 #endif
 
+  // METIS's partition was applied (for the remap report below).
+  bool partitionApplied = false;
   // ---- is the new mapping worth what it costs? ----------------------------
   //
   // METIS returns the least cut it can find subject to balance, which is the
@@ -2082,8 +2085,9 @@ void MetisLB::work(LDStats* stats)
       }
       return c;
     };
-    // The mapping to judge: the refined one, or with a cost table METIS's own
-    // answer when that prices lower, since the refinements are not priced.
+    // The new partition to judge: METIS's answer after its refinements, or
+    // with a cost table METIS's own answer, unrefined, when that prices
+    // lower, since the refinements are not priced.
     const std::vector<int>* fresh = &newPe;
     double boundNew = bound(fresh);
     bool metisAnswer = false;
@@ -2152,6 +2156,8 @@ void MetisLB::work(LDStats* stats)
     // lands on the least busy PE of its new group, the largest host time first.
     std::vector<int> refined(numVertices, -1);
     int refinedMoves = 0;
+    std::vector<double> hostWNew, hostWRefined;
+    std::vector<idx_t> vwgtIntraNew;
     {
       std::vector<std::vector<int>> gv(nGroups);
       std::vector<int> grpBefore(numVertices, -1);
@@ -2164,6 +2170,14 @@ void MetisLB::work(LDStats* stats)
         gv[groupOfPe[pe]].push_back(v);
       }
       if (nGroups > 1) refineGroups(gv, metisMinGain());
+      // +LBMetisHostByMsgs: host weights for these groups, for the placement
+      // and refinement below; the new partition's are put back after.
+      if (hostByMsgs)
+      {
+        hostWNew = hostW;
+        vwgtIntraNew = vwgtIntra;
+        tierHostWeights(gv);
+      }
       std::vector<std::pair<int, int>> arrivals;  // (object, group)
       for (idx_t g = 0; g < nGroups; g++)
         for (int v : gv[g])
@@ -2197,13 +2211,18 @@ void MetisLB::work(LDStats* stats)
           level[to] += hostW[a.first] / peSpeed[to];
         }
       }
-      tierHostWeights(gv);
       refinePes(gv, refined, metisMinGain());
 #if CMK_GPU
       repairSlack(refined, ", refined reference:");
 #endif
       for (int v : migVerts)
         if (refined[v] >= 0 && refined[v] != peUnder(v, ref)) refinedMoves++;
+      if (hostByMsgs)
+      {
+        hostWRefined.swap(hostW);
+        hostW.swap(hostWNew);
+        vwgtIntra.swap(vwgtIntraNew);
+      }
     }
     int refinedMigrations = 0;
     for (int i = 0; i < numVertices; i++)
@@ -2234,8 +2253,6 @@ void MetisLB::work(LDStats* stats)
     const double boundOld = bound(ref);
     const double boundRefined = refinedMoves > 0 ? bound(&refined) : boundOld;
     const double minGain = metisMinGain() * boundOld;
-    // The new partition's gain is over the refined reference.
-    const double gain = boundRefined - boundNew;
     // The other half of the verdict: what the mapping does to locality. The
     // cross-group cut -- every edge whose endpoints sit on different groups,
     // at the tier a group boundary costs -- under the reference and under
@@ -2306,37 +2323,46 @@ void MetisLB::work(LDStats* stats)
              cross <= crossOld * (1.0 + maxRise) * (1.0 + 1e-9);
     };
     const bool local = underCeiling(crossNew);
+    // The new partition is judged against the refined reference, or against
+    // the reference itself when the ceiling refuses the refined one.
+    const bool refinedOk = refinedMoves > 0 && underCeiling(crossRefined);
+    const std::vector<int>* base = refinedOk ? &refined : ref;
+    const double boundBase = refinedOk ? boundRefined : boundOld;
+    const int baseMigrations = refinedOk ? refinedMigrations : evacuating;
+    const double gain = boundBase - boundNew;
     const bool saves = gain > 0.0 && gain >= minGain;
     // Without a table the cut is not in the bound, so the new partition is
-    // also applied when it cuts less traffic, in bytes between PEs, than the
-    // refined reference, by metisMinCutGain() of that cut for each half of the
-    // migratable objects it moves beyond those the refinement moves, at a
+    // also applied when it cuts less traffic, in bytes between PEs, than that
+    // mapping, by metisMinCutGain() of its cut for each half of the
+    // migratable objects the partition moves beyond those it moves, at a
     // bound no more than the floor above it: what makes a block or packed
     // initial map local, and what restores locality once refinements have
-    // scattered objects.
-    double cutRefined = 0.0, cutFresh = 0.0, cutNeeded = 0.0;
+    // scattered objects. Strictly less: with no edges both cuts are zero.
+    double cutBase = 0.0, cutFresh = 0.0, cutNeeded = 0.0;
     bool moreLocal = false;
     if (!costCfg.calibrated && moving > 0 && metisMinCutGain() >= 0.0)
     {
-      cutRefined = cutCost(&refined);
+      cutBase = cutCost(base);
       cutFresh = cutCost(fresh);
-      const double extra = std::max(0, moving - refinedMigrations) /
+      const double extra = std::max(0, moving - baseMigrations) /
                            (double)std::max<size_t>(1, migVerts.size());
       cutNeeded = metisMinCutGain() * 2.0 * extra;
-      moreLocal = cutFresh <= (1.0 - cutNeeded) * cutRefined && boundNew < boundRefined + minGain;
+      moreLocal = cutFresh < (1.0 - cutNeeded) * cutBase && boundNew < boundBase + minGain;
     }
     const bool applyFresh = moving > 0 && local && (saves || moreLocal);
+    partitionApplied = applyFresh;
     // Otherwise the refined reference, when it saves the floor itself.
-    const bool applyRefined = !applyFresh && refinedMoves > 0 && underCeiling(crossRefined) &&
-                              boundOld - boundRefined > 0.0 &&
+    const bool applyRefined = !applyFresh && refinedOk && boundOld - boundRefined > 0.0 &&
                               boundOld - boundRefined >= minGain;
+    // A partition applied for its cut alone has no table, so never METIS's own answer.
     const char* verdict =
         applyFresh       ? (evacuating > 0
-                                ? (metisAnswer ? "METIS's own answer applied, past the moves "
-                                                 "off unavailable PEs"
-                                               : "applied, past the moves off unavailable PEs")
-                                : !saves ? (metisAnswer ? "METIS's own answer applied for its cut"
-                                                        : "applied for its cut")
+                                ? (!saves        ? "applied for its cut, past the moves off "
+                                                   "unavailable PEs"
+                                   : metisAnswer ? "METIS's own answer applied, past the moves "
+                                                   "off unavailable PEs"
+                                                 : "applied, past the moves off unavailable PEs")
+                                : !saves ? "applied for its cut"
                                 : (metisAnswer ? "METIS's own answer applied" : "applied"))
         : applyRefined   ? (evacuating > 0 ? "refinement applied, past the moves off "
                                              "unavailable PEs"
@@ -2367,27 +2393,30 @@ void MetisLB::work(LDStats* stats)
       else
         snprintf(ceiling, sizeof(ceiling), "a ceiling of %+.1f%%", 100.0 * maxRise);
       const double inPlace = migLoad > 0.0 ? 100.0 * keptLoad / migLoad : 100.0;
+      // What the new partition is judged against.
+      const char* against = refinedOk          ? "the refined"
+                            : refinedMoves > 0 ? "the current, the ceiling refuses the refined"
+                                               : "the current";
       if (costCfg.calibrated)
         CkPrintf("[%d] MetisLB priced: step bound %.6f, refined %.6f (%d move(s)), new partition "
-                 "%.6f, comm and migration included (saves %.6f s/interval over the refined, "
-                 "%.1f%% against a floor of %.1f%%); cross-group cut %.6f -> %.6f (%+.1f%%, %s); "
-                 "job cut %.6f -> %.6f; %d migration(s) %.6f s, over %.0f interval(s), %.1f%% "
-                 "of the migratable load in place; %s\n",
-                 CkMyPe(), boundOld, boundRefined, refinedMoves, boundNew, gain,
+                 "%.6f, comm and migration included (saves %.6f s/interval over %s, %.1f%% "
+                 "against a floor of %.1f%%); cross-group cut %.6f, refined %.6f, new %.6f "
+                 "(%+.1f%%, %s); job cut %.6f -> %.6f; %d migration(s) %.6f s, over %.0f "
+                 "interval(s), %.1f%% of the migratable load in place; %s\n",
+                 CkMyPe(), boundOld, boundRefined, refinedMoves, boundNew, gain, against,
                  boundOld > 0.0 ? 100.0 * gain / boundOld : 0.0, 100.0 * metisMinGain(),
-                 crossOld, crossNew, risePct, ceiling, cutOld, cutNew, moving, migration,
-                 costCfg.placementLifetimeIntervals, inPlace, verdict);
+                 crossOld, crossRefined, crossNew, risePct, ceiling, cutOld, cutNew, moving,
+                 migration, costCfg.placementLifetimeIntervals, inPlace, verdict);
       else
         CkPrintf("[%d] MetisLB decision: step bound %.6f, refined %.6f (%d move(s)), new "
-                 "partition %.6f (saves %.6f s/interval over the refined, %.1f%% against a floor "
-                 "of %.1f%%); cut between PEs %.6g bytes refined, %.6g new (%+.1f%%, against "
-                 "-%.0f%%); cross-group cut %.6g -> %.6g bytes (%+.1f%%, %s); %d migration(s), "
-                 "%.1f%% of the migratable load in place; %s\n",
-                 CkMyPe(), boundOld, boundRefined, refinedMoves, boundNew, gain,
+                 "partition %.6f (saves %.6f s/interval over %s, %.1f%% against a floor of "
+                 "%.1f%%); cut between PEs %.6g bytes there, %.6g new (%+.1f%%, against -%.0f%%); "
+                 "cross-group cut %.6g bytes, refined %.6g, new %.6g (%+.1f%%, %s); "
+                 "%d migration(s), %.1f%% of the migratable load in place; %s\n",
+                 CkMyPe(), boundOld, boundRefined, refinedMoves, boundNew, gain, against,
                  boundOld > 0.0 ? 100.0 * gain / boundOld : 0.0, 100.0 * metisMinGain(),
-                 cutRefined, cutFresh,
-                 cutRefined > 0.0 ? 100.0 * (cutFresh - cutRefined) / cutRefined : 0.0,
-                 100.0 * cutNeeded, crossOld, crossNew, risePct, ceiling, moving,
+                 cutBase, cutFresh, cutBase > 0.0 ? 100.0 * (cutFresh - cutBase) / cutBase : 0.0,
+                 100.0 * cutNeeded, crossOld, crossRefined, crossNew, risePct, ceiling, moving,
                  inPlace, verdict);
     }
     if (applyFresh)
@@ -2395,14 +2424,18 @@ void MetisLB::work(LDStats* stats)
       if (fresh != &newPe) newPe = *fresh;
     }
     else if (applyRefined)
+    {
       newPe = refined;
+      if (hostByMsgs) hostW.swap(hostWRefined);
+    }
     else if (evacuating > 0)
       newPe = evacOnly;
     else
       std::fill(newPe.begin(), newPe.end(), -1);
   }
 
-  if (metisRemapOn() && _lb_args.debug() > 0 && CkMyPe() == cur_ld_balancer)
+  if (partitionApplied && metisRemapOn() && _lb_args.debug() > 0 &&
+      CkMyPe() == cur_ld_balancer)
   {
     int moved = 0;
     for (int v : migVerts)

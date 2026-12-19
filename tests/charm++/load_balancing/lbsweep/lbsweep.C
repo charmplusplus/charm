@@ -48,7 +48,12 @@
 //
 // With -noise f an element reports its load times 1 + f while it is on a PE p
 // with (p + step) % 4 == 0, as a measured load that is off on some PEs; the
-// checks use the true loads.
+// checks use the true loads. With -noisegroup g as well, the PEs whose load is
+// off are those of every other block of g PEs, (p / g + step) % 2 == 0: with
+// +LBTestDevices P/g, a whole device group.
+//
+// With -edges 0 the elements exchange no messages: the object graph has no
+// edges.
 //
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
@@ -101,7 +106,7 @@
 //       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
 //       [-availnone 0] [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-grid X] [-noise f]
-//       +balancer GreedyLB
+//       [-noisegroup g] [-edges 0] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #if CMK_GPU
 #include "hapi.h"
@@ -129,8 +134,9 @@
 /* readonly */ int deviceMode;
 /* readonly */ double hostShare;
 /* readonly */ int gridX;
-/* readonly */ int numNbrs;  // 2 on the ring, 4 on the -grid torus
+/* readonly */ int numNbrs;  // 2 on the ring, 4 on the -grid torus, 0 with -edges 0
 /* readonly */ double noiseFrac;
+/* readonly */ int noiseGroup;
 
 // Runs on every PE before the main chare: manual mode has to be on everywhere
 // before the first AtSync, so the flag is read from argv here as well.
@@ -269,7 +275,9 @@ class Elem : public CBase_Elem
   {
     double l =
         profile == PROFILE_ZERO ? 0.0 : std::ldexp(loadOf(thisIndex, step), -loadScaleExp);
-    if (noiseFrac != 0.0 && (CkMyPe() + step) % 4 == 0) l *= 1.0 + noiseFrac;
+    const bool off = noiseGroup > 0 ? (CkMyPe() / noiseGroup + step) % 2 == 0
+                                    : (CkMyPe() + step) % 4 == 0;
+    if (noiseFrac != 0.0 && off) l *= 1.0 + noiseFrac;
     if (deviceMode)
     {
       setObjGPUTime(l);
@@ -457,6 +465,8 @@ class Main : public CBase_Main
     hostShare = 1.0 / 16;
     gridX = 0;
     noiseFrac = 0.0;
+    noiseGroup = 0;
+    int edges = 1;
     for (int a = 1; a < m->argc; a++)
     {
       const char* o = m->argv[a];
@@ -493,6 +503,8 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-hostshare")) hostShare = atof(val);
       else if (!strcmp(o, "-grid")) gridX = atoi(val);
       else if (!strcmp(o, "-noise")) noiseFrac = atof(val);
+      else if (!strcmp(o, "-noisegroup")) noiseGroup = atoi(val);
+      else if (!strcmp(o, "-edges")) edges = atoi(val);
       else if (!strcmp(o, "-evacuate"))
       {
         evacuate = val;
@@ -522,7 +534,7 @@ class Main : public CBase_Main
       CkAbort("lbsweep: bad -n/-steps/-iters/-localfreq\n");
     if (gridX != 0 && (gridX < 3 || numElems % gridX != 0 || numElems / gridX < 3))
       CkAbort("lbsweep: -grid %d needs a multiple of it, at least 3 times it, as -n\n", gridX);
-    numNbrs = gridX > 0 ? 4 : 2;
+    numNbrs = edges == 0 ? 0 : gridX > 0 ? 4 : 2;
 #if !CMK_GPU
     if (deviceMode) CkAbort("lbsweep: -device needs a GPU build\n");
 #endif

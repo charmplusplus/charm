@@ -3181,11 +3181,16 @@ infrastructure:
   refined mapping, in bytes, by ``+LBMetisMinCutGain`` of that cut (default
   0.2; negative never) for each half of the objects it moves beyond those
   the refinement moves, at a bound no more than the floor above the
-  refined mapping's. Otherwise the refined mapping is applied when its
-  bound is at least the floor below the current one, and otherwise nothing
-  moves. So a balanced or slightly noisy load stays where it is, a change
-  in one region of the load moves a few objects, and a new partition comes
-  when it is much more local, as from a block or packed initial map.
+  refined mapping's; a partition that cuts no less, for instance when the
+  objects exchange no messages, is never applied for its cut. Otherwise the
+  refined mapping is applied when its bound is at least the floor below the
+  current one, and otherwise nothing moves. So a balanced or slightly noisy
+  load stays where it is, a change in one region of the load moves a few
+  objects, and, without a table, a new partition comes when it is much more
+  local, as from a block or packed initial map; with a table the cut is in
+  the bound, and a new partition comes when its priced bound is lower by
+  the floor. When ``+LBMetisMaxCutRise`` (below) refuses the refined
+  mapping, the new partition is judged against the current one instead.
   Without a transfer-cost table,
   ``+LBMetisMaxCutRise f`` also keeps out a mapping that raises the
   communication cut across groups, in bytes, by more than the fraction
