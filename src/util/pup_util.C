@@ -388,9 +388,17 @@ void PUP::fromMem::pup_buffer_generic(void *&p,size_t n, size_t itemSize, dataTy
 	// Allocate only if inter-process
 	if(isUnpacking()) {
 		if(CmiNodeOf(src.pe)!=CmiMyNode()) {
-			if(isMalloc)
+			if(isMalloc) {
+				// A get's destination, aligned like CmiAlloc data; free() releases it
+#ifdef _WIN32
 				p = malloc(n * itemSize);
-			else
+#else
+				if(posix_memalign(&p, CMI_ALLOC_ALIGN, n * itemSize) != 0) p = NULL;
+#endif
+				if(p == NULL)
+					CmiAbort("pup_buffer: could not allocate %zu bytes for a zero-copy get\n",
+					         n * itemSize);
+			} else
 				p = allocate(n);
 			CmiNcpyBuffer dest(p, n*itemSize);
 			zcPupGet(src, dest);

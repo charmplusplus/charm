@@ -98,6 +98,10 @@ The template's section may be titled "Feature combinations"; F1 calls it
 "Combinations". Accept either heading, and accept the information anywhere in
 the description if it is clearly labelled.
 
+The template's section starts with a line of links to the policy. If the
+description's section does not have it, say so in one line after the items,
+asking the author to restore it. It is not an item and changes no status.
+
 1. **Cells (F1, F3).** The description states the feature, "turn N, step k of
    m", and the matrix cells added or changed, each with a status word from
    section 1 of the policy, or "none". If any cell is added or changed, the
