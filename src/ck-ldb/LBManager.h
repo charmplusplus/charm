@@ -120,7 +120,7 @@ class CkLBArgs
     _lb_diffgpudim = false;
     _lb_diffhostdim = false;
     _lb_loadVectorAbove = 0.5;
-    _lb_diffNumNbors = 1;
+    _lb_diffNumNbors = 6;
     _lb_diffBeta = 1.0;
     _lb_diffMinImbalance = 0.10;
     _lb_diffMaxMoveFrac = 1.0;
