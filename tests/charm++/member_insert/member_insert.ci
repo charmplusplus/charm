@@ -1,0 +1,16 @@
+mainmodule member_insert {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Piece pieceProxy;
+  readonly int extraDepth;
+  readonly int baseDepth;
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry [reductiontarget] void stepDone(int n, long long v[n]);
+  };
+
+  array [1D] Piece {
+    entry Piece(long long mass, int born);
+    entry void step(int s);
+  };
+};

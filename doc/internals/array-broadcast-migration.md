@@ -12,9 +12,36 @@ every element receive every broadcast exactly once regardless.
 PE 0 serializes the array's broadcasts (`CkArray::sendBroadcast`): each gets
 the next epoch number before it is sent to all PEs. Each element carries the
 epoch of the next broadcast it expects, in the broadcaster's listener data
-(`bcastNo`, pupped with the element). A new element is stamped with the
-highest epoch its PE has seen plus one (`ckElementStamp`), so it receives
-only broadcasts sent after its creation.
+(`bcastNo`, pupped with the element). After an array's initial population
+(`ckNew(n)`, or inserts by any chares followed by `doneInserting`), only
+elements of the same array insert, and a new element inherits its creator's
+position in the sequence of reductions, broadcasts and AtSync steps (manual,
+"Dynamic Insertion"; nothing checks the rule yet, feature-combinations.md,
+section 5). The runtime implements the inheritance with the state of the
+inserting PE: a new element is stamped on the PE that calls `insert()`,
+during the call, not on the PE that constructs it:
+`CProxy_ArrayBase::ckInsertIdx` runs `CkArray::prepareCtorMsg`, which calls
+every listener's `ckElementStamp`, before it sends `insertElement`. The
+broadcaster stamps the highest epoch that PE has seen plus one, so the
+element receives every broadcast that had not reached the inserting PE at the
+call. The reduction manager is stamped in the same loop:
+`CkReductionMgr::contributorStamped` (ckreduction.C) adds the element to the
+inserting PE's `gcount` and gives it that PE's current reduction number, or
+the next one if a round is in progress there; `contributorCreated` on the
+constructing PE excludes it from that PE's `lcount` for the earlier rounds.
+That state is the creator's own position when the creator contributed to
+the current round before inserting, or when the insert happens in a
+quiescent phase (the AMR mini-app inserts between phases separated by
+quiescence detection). An element that contributes and then inserts
+therefore gives its children its own next round
+(tests/charm++/member_insert), unless a contribution to that next
+round had already reached its PE: `finishReduction` then starts the next
+round as it completes the current one, and the children get the round after.
+Before `doneInserting` has reached the PE, and between `beginInserting` and
+`doneInserting` (`creating` in both cases), a contribution does not start
+the round (`startReduction`), so children inserted after it get the current
+round unless the round had started before; they do not receive the
+broadcast being handled.
 
 ## Delivery
 
@@ -201,6 +228,14 @@ migration, at the memory cost of broadcasts kept until spring cleaning.
 - tests/charm++/bcast_zcpup: broadcasts while elements with `pup_buffer`
   data migrate to another process; the handler checks that `ckJustMigrated`
   ran first.
+- src/ck-core/ckarray.C: `CProxy_ArrayBase::ckInsertIdx`,
+  `CkArray::prepareCtorMsg` (stamping on the inserting PE);
+  src/ck-core/ckreduction.C: `CkReductionMgr::contributorStamped`,
+  `contributorCreated`.
+- tests/charm++/member_insert: elements contribute, then split by inserting
+  two children on their PE and destroying themselves; every round must count
+  exactly the live elements, and the children must contribute first to the
+  next round and receive the next broadcast but not the current one.
 - tests/charm++/atsync_reduction: reductions in flight across an AtSync
   balancing step; with `-s -d`, an array with stable locations keeping the
   promise; `-o` checks the delivery order; `-z` starts each step with a
