@@ -8,8 +8,23 @@
 #include <algorithm>
 #include <vector>
 
-// The most rounds a step runs.
+// The most rounds a step runs on at most 16 processes.
 inline int diffusionIterations() { return 40; }
+
+// The most rounds a step may run on any number of processes. Each round is
+// two neighbour exchanges and a round trip to PE 0, so this bounds the
+// rounds' cost.
+inline int diffusionRoundBudget() { return 200; }
+
+// The most rounds a step runs on numProcs processes: 40, or 10 x log2 of the
+// process count above that (60 at 64 processes, 90 at 512, 120 at 4,096),
+// never more than diffusionRoundBudget().
+inline int diffusionRoundCap(int numProcs)
+{
+  int log2p = 0;
+  while ((1 << log2p) < numProcs && log2p < 30) log2p++;
+  return std::min(diffusionRoundBudget(), std::max(diffusionIterations(), 10 * log2p));
+}
 
 // The rounds stop once every process's notional load is within the floor of
 // the mean (at most the mean times one plus minImbalance), or once no
@@ -17,12 +32,23 @@ inline int diffusionIterations() { return 40; }
 // the last round: nothing more is moving.
 inline double diffusionPseudoConvergeRatio() { return 0.001; }
 
+// PE 0's verdict after a round, from the largest change of any process's
+// notional load (as a share of the larger of its load and the mean) and the
+// largest notional load over the mean: whether the rounds stop.
+inline bool diffusionRoundsDone(double maxChange, double maxLevel, double minImbalance)
+{
+  return maxLevel <= 1.0 + minImbalance || maxChange <= diffusionPseudoConvergeRatio();
+}
+
 // One process's flows for one round: first-order diffusion (Cybenko 1989; Hu
 // and Blake 1999) from a process above the job-wide target, the mean process
 // load times one plus minImbalance, to each of its neighbours that is lighter
 // than it, the flow to each in proportion to the difference, with the weight
-// 1 / (neighbours + 1). A process at or below the target sends nothing: the
-// target decides when a process stops, not which neighbours receive.
+// 1 / (open neighbours + 1): a neighbour closed to flow (flowAdjacent 0, for
+// example one this process's objects exchange nothing with) neither receives
+// nor dilutes the others' share. A process at or below the target sends
+// nothing: the target decides when a process stops, not which neighbours
+// receive.
 //
 //   myLoad           the process's load at the start of the step
 //   myPseudoLoad     its notional load after the rounds so far
@@ -54,7 +80,10 @@ inline void diffusionRoundFlows(double myLoad, double myPseudoLoad, double minIm
   // Second-order diffusion (Diekmann, Frommer and Monien):
   //   f_k = beta * f_firstOrder + (beta - 1) * f_{k-1}
   // never negative, and only to a lighter neighbour.
-  const double weight = 1.0 / (neighborCount + 1);
+  int open = 0;
+  for (int i = 0; i < neighborCount; i++)
+    if (i >= (int)flowAdjacent.size() || flowAdjacent[i]) open++;
+  const double weight = 1.0 / (open + 1);
   double totalSend = 0.0;
   for (int i = 0; i < neighborCount; i++)
   {

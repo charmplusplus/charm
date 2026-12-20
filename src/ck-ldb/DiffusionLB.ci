@@ -39,7 +39,7 @@ module DiffusionLB
     entry [expedited] void pseudoRounds()
     {
       serial { initRounds(); }
-      while (pseudoItr < diffusionIterations() && !pseudoConverged)
+      while (pseudoItr < diffusionRoundCap(numProcs) && !pseudoConverged)
       {
         serial "Send_load"
         {
@@ -85,11 +85,11 @@ module DiffusionLB
         }
         when pseudoVerdict(double maxRatio, double maxLevel) serial
         {
-          pseudoConverged = (maxLevel <= 1.0 + _lb_args.diffusionMinImbalance() ||
-                             maxRatio <= diffusionPseudoConvergeRatio());
+          pseudoConverged =
+              diffusionRoundsDone(maxRatio, maxLevel, _lb_args.diffusionMinImbalance());
           pseudoItr++;
           if (myProc == 0 && _lb_args.debug() >= 1 &&
-              (pseudoConverged || pseudoItr == diffusionIterations()))
+              (pseudoConverged || pseudoItr == diffusionRoundCap(numProcs)))
             CkPrintf("[DiffusionLB] step %d: %d round(s), last change %.3g of the load, "
                      "largest process %.3f of the mean\n",
                      step(), pseudoItr, maxRatio, maxLevel);

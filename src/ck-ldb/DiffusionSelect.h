@@ -16,6 +16,43 @@ struct DiffusionMove
   double shedLoad;  // the object's load in the diffused dimension
 };
 
+// The smallest quota diffusionConcentrateQuotas keeps, in mean object loads of
+// the process.
+inline double diffusionMinQuotaObjects() { return 1.0; }
+
+// Concentrates the rounds' quotas before the selection: a positive quota below
+// minQuota is dropped and its load added to the positive quotas that reach
+// minQuota, in proportion to their size, so that the total outflow is kept and
+// no neighbour is asked for less than about one object. When no quota reaches
+// minQuota the largest one takes the whole outflow. Negative entries (flow
+// received) are kept; minQuota <= 0 leaves every quota as it is.
+inline std::vector<double> diffusionConcentrateQuotas(const std::vector<double>& quota,
+                                                      double minQuota)
+{
+  std::vector<double> q(quota);
+  if (minQuota <= 0.0) return q;
+  double total = 0.0, kept = 0.0;
+  int largest = -1;
+  for (int i = 0; i < (int)q.size(); i++)
+  {
+    if (q[i] <= 0.0) continue;
+    total += q[i];
+    if (q[i] >= minQuota) kept += q[i];
+    if (largest < 0 || q[i] > q[largest]) largest = i;
+  }
+  if (total <= 0.0) return q;
+  if (kept <= 0.0)
+  {
+    for (int i = 0; i < (int)q.size(); i++)
+      if (q[i] > 0.0) q[i] = (i == largest) ? total : 0.0;
+    return q;
+  }
+  const double scale = total / kept;
+  for (double& v : q)
+    if (v > 0.0) v = (v >= minQuota) ? v * scale : 0.0;
+  return q;
+}
+
 // Takes objects from the metric until the process has shed `remaining`, the
 // step's cap `maxShed` is reached, or no neighbour accepts a candidate. It
 // stays with one neighbour until that one takes nothing more.

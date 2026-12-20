@@ -411,7 +411,10 @@ void DiffusionLB::acrossProcess()
   std::vector<DiffusionTier> nborTier(neighborCount);
   for (int i = 0; i < neighborCount; i++)
     nborTier[i] = DiffusionCostConfig::tierBetween(procRoot, rootOf(neighbors[i]));
-  MetricComm metric(objs, comm, toSendLoad, &diffusionCostCfg, DIFF_TIER_INTRA_PROCESS, nborTier);
+  // The rounds' quotas, each at least about one object (diffusionConcentrateQuotas).
+  const std::vector<double> quota = diffusionConcentrateQuotas(
+      toSendLoad, objs.empty() ? 0.0 : diffusionMinQuotaObjects() * myLoad / objs.size());
+  MetricComm metric(objs, comm, quota, &diffusionCostCfg, DIFF_TIER_INTRA_PROCESS, nborTier);
 
   // What a neighbour may take in the dimension not diffused, up to the step
   // target.
@@ -430,7 +433,7 @@ void DiffusionLB::acrossProcess()
   }
 
   double planOut = 0.0;
-  for (double q : toSendLoad)
+  for (double q : quota)
     if (q > 0.0) planOut += q;
   double remaining = std::min(planOut, myLoad);
   double maxShed = std::numeric_limits<double>::max();
@@ -445,7 +448,7 @@ void DiffusionLB::acrossProcess()
   std::vector<DiffusionMove> moves;
   double shed = 0.0;
   bool capReached = false;
-  diffusionSelectMoves(metric, objs, toSendLoad, remaining, maxShed, moves, shed, capReached);
+  diffusionSelectMoves(metric, objs, quota, remaining, maxShed, moves, shed, capReached);
 
   std::vector<std::vector<DiffusionToken>> tokens(neighborCount);
   for (const DiffusionMove& mv : moves)

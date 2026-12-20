@@ -24,7 +24,9 @@
 // one direction's bytes); then by the number of ends that listed it, two
 // first; then by the distance of its ends around the ring, the farthest
 // first; then by the lower process id and the higher. The ring's edges count
-// toward `want`, so with `want` at most 2 the graph is the ring.
+// toward `want`, so with `want` at most 2 the graph is the ring; with `want`
+// at least numProcs - 1 every process lists every other one outside its ring
+// (diffusionGraphCandidates) and the graph is complete.
 inline std::vector<std::vector<int>> diffusionBuildGraph(
     int numProcs, int want, const std::vector<std::vector<std::pair<int, double>>>& cand)
 {
