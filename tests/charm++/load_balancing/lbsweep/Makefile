@@ -164,9 +164,10 @@ LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,4:-expect,
 # greedy refinement 17 on PE 0 (its target is 1.1 x 16).
 LBS += GreedyCentralLB:-expect,improve,-profile,zero,-tol,1.01
 LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-profile,zero,-tol,1.07
-# In unit-weight mode a PE's own busy time counts 0: element 6 spins 1.2 s on
-# PE 1 in step 0 (-spin checks that it reached PE 1's background); counted, it
-# would leave PE 1 one element and PE 0 three, instead of 2 on every PE.
+# In unit-weight mode a PE's own busy time counts 0: a group entry method spins
+# 1.2 s on PE 1 in step 0, before element 6 calls AtSync (-spin checks that it
+# reached PE 1's background); counted, it would leave PE 1 one element and
+# PE 0 three, instead of 2 on every PE.
 LBS += GreedyCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps,1,-spin,1.2,-tol,1.01
 LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps,1,-spin,1.2,-tol,1.01
 # PE backgrounds under 1 ms that differ: PE 0's non-migratable element reports
@@ -174,9 +175,9 @@ LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps
 # greedy refinement must still be ordered, or 2 elements stay on PE 0.
 LBS += GreedyRefineCentralLB,+LBNoBackground:-expect,improve,-n,4,-nonmig,4,-profile,uniform,-scale,16,-tol,1.01
 # +LBNoBackground leaves PE 1's measured background out, in TreeLB and in
-# CentralLB: element 6 spins 0.6 s on PE 1 in step 0, about two element loads
-# at -scale 5, and PE 1 must still get 2 of the 8 elements; counted, it gets at
-# most 1 and another PE 3.
+# CentralLB: the Spinner group busy-waits 0.6 s on PE 1 (element 6's PE) in
+# step 0, about two element loads at -scale 5, and PE 1 must still get 2 of the
+# 8 elements; counted, it gets at most 1 and another PE 3.
 LBS += GreedyLB,+LBNoBackground:-expect,improve,-profile,uniform,-n,8,-nonmig,0,-steps,1,-scale,5,-spin,0.6,-tol,1.01
 LBS += GreedyCentralLB,+LBNoBackground:-expect,improve,-profile,uniform,-n,8,-nonmig,0,-steps,1,-scale,5,-spin,0.6,-tol,1.01
 

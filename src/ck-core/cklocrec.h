@@ -54,7 +54,6 @@ private:
   bool  asyncMigrate;  /// if readyMove is inited
   bool  readyMigrate;    /// status whether it is ready to migrate
   bool  lbOrderedMigrate; /// the pending departure was ordered by the load balancer
-  bool  enable_measure;
   int  nextPe;              /// next migration dest processor
   CkSyncBarrier* syncBarrier;
   LBManager *lbmgr;
@@ -203,8 +202,6 @@ public:
   bool isReadyMigrate()	{ return readyMigrate; }
   bool checkBufferedMigration();	// check and execute pending migration
   int   MigrateToPe();
-  inline void setMeasure(bool status) { enable_measure = status; }
-  inline bool isMeasured() const { return enable_measure; }
 #else
   void AsyncMigrate(bool use){};
 #endif
