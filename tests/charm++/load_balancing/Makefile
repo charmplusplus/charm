@@ -8,6 +8,7 @@ DIRS = \
   async_arrival \
   ckpt_async \
   memcontract \
+  model_load \
 
 TESTDIRS = $(DIRS)
 

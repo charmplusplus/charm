@@ -3168,17 +3168,30 @@ infrastructure:
   the 32 nearest level. Non-migratable objects count as fixed load on their
   PE.
 
-  A new mapping is applied only when it pays: the step's bound (the load of
-  the busiest resource) must fall by at least ``+LBMetisMinGain`` (a
-  fraction of the bound, default 0.03). Without a transfer-cost table,
-  ``+LBMetisMaxCutRise f`` also keeps out a mapping that raises the
-  communication cut across groups, in bytes, by more than the fraction
-  ``f`` of the current cut; by default there is no such limit, since with
-  one PE per device balancing objects that communicate nearly always raises
-  that cut. It has no effect while all PEs form one group, as on a build
-  without GPUs unless ``+LBTestDevices`` groups them, nor while the current
-  cut is zero. With one (``+LBCostConfig <file>``) the communication and the migrations
-  are priced into the bound instead: each edge cut between two PEs is
+  A partition computed from scratch differs from the current one in shape,
+  so even with its parts renamed (below) it moves about half of the
+  objects. MetisLB therefore also refines the current mapping: objects move
+  from the busiest PE (group) as above, each to a PE that holds one of the
+  objects it communicates with where such a PE can take it, until the
+  busiest PE is within ``+LBMetisMinGain`` (a fraction, default 0.03) of an
+  even spread. The new partition is applied when the step's bound (the load
+  of the busiest resource) under it is below the refined mapping's by at
+  least ``+LBMetisMinGain`` of the current bound, or, without a
+  transfer-cost table, when it cuts less traffic between PEs than the
+  refined mapping, in bytes, by ``+LBMetisMinCutGain`` of that cut (default
+  0.2; negative never) plus as much again for each half of the objects it
+  moves beyond those the refinement moves, at a bound no more than the floor
+  above the refined mapping's; a partition that cuts no less, for instance
+  when the objects exchange no messages, is never applied for its cut.
+  Otherwise the refined mapping is applied when its bound is at least the
+  floor below the current one, and otherwise nothing moves. So a balanced
+  or slightly noisy load stays where it is, a change in one region of the
+  load moves a few objects, and, without a table, a new partition comes
+  when it is much more local, as from a block or packed initial map; with a
+  table the cut is in the bound, and a new partition comes when its priced
+  bound is lower by the floor. With a transfer-cost table
+  (``+LBCostConfig <file>``) the communication and the migrations are
+  priced into the bound: each edge cut between two PEs is
   charged to both, at the tier the two PEs make (one process, two processes
   sharing a device, two devices on one host, or two hosts), and each
   migration to the PE it leaves, divided by the intervals the placement is
@@ -3191,14 +3204,15 @@ infrastructure:
   METIS's own partition, before the refinements, is priced as well, and
   the one with the lower bound is judged. When objects have to leave PEs
   that are no longer available, those moves are made, each to the least
-  busy PE of the group the new mapping chose for it, and the rest of the
-  new mapping only if it saves the floor over them. With ``+LBDebug``
-  MetisLB prints the bound, the cut and its verdict each step.
+  busy PE of the group the new mapping chose for it, and the refinement
+  starts from that mapping and both are judged against it as against the
+  current one above. With ``+LBDebug`` MetisLB prints the bounds, the cuts,
+  the share of the load the new partition would leave in place, and its
+  verdict each step.
 
   The new parts are renamed to the PEs they overlap most, so a nearly
-  unchanged partition moves few objects (``+LBMetisNoRemap`` turns this
-  off). Host weights are message counts when some object carries device
-  load and host time otherwise (``+LBMetisHostByMsgs`` or
+  unchanged partition moves few objects. Host weights are message counts
+  when some object carries device load and host time otherwise (``+LBMetisHostByMsgs`` or
   ``+LBMetisHostByTime`` forces either); on a GPU build, while both
   dimensions count, ``+LBMetisHostTight`` holds the host dimension within
   1.1 of an even spread. ``+LBDiffusionGpuDim`` or
@@ -3805,9 +3819,12 @@ The detailed APIs of these two methods are described as follows:
 	     to be robust against these issues and will often be able to handle
 	     them, but we make no guarantees if these rules are not obeyed). If
 	     using dynamic insertion, please ensure that insertions and calls to
-	     ``AtSync()`` cannot be interleaved and that ``doneInserting()`` is
-	     called after insertions are complete and before any element calls
-	     ``AtSync()``. Insertions and/or deletions may begin again after
+	     ``AtSync()`` cannot be interleaved and that, for the initial
+	     population, ``doneInserting()`` is called after insertions are
+	     complete and before any element calls ``AtSync()``. Elements that
+	     insert into their own array between steps need no
+	     ``beginInserting()`` or ``doneInserting()``
+	     (:numref:`dynamic_insertion`). Insertions and/or deletions may begin again after
 	     load balancing is complete (i.e. ``ResumeFromSync()`` is called for
 	     an object on the given PE for insertions or for the object in
 	     question for deletions). The same rule applies to ``migrateMe()``:
@@ -4092,9 +4109,16 @@ Below are the descriptions about the compiler and runtime options:
         levels on host time. A GPU build groups the PEs by their GPUs
         and ignores the option, with a note on PE 0.
 
+   -  | *+LBNoBackground*
+      | The load balancer ignores each processor's measured background
+        load (its busy time outside the objects it measures). The load of
+        non-migratable objects still counts.
+
    -  | *+LBObjOnly*
-      | This tells load balancer to ignore processor background load
-        when making migration decisions.
+      | The load balancer sees migratable objects only: it leaves
+        non-migratable objects out of its statistics, so their load does
+        not count, and it ignores the background load as with
+        ``+LBNoBackground``.
 
    -  | *+LBSyncResume*
       | After load balancing step, normally a processor can resume
@@ -7858,13 +7882,28 @@ Dynamic Insertion
 ^^^^^^^^^^^^^^^^^
 
 In addition to creating initial array elements using ``ckNew(...)``,
-you can also create array elements during the computation.
+you can also create array elements during the computation. Insertion
+follows one rule, in two phases:
+
+- **Initial population.** ``ckNew(n)`` creates the initial elements, or
+  any chares call ``insert(...)`` and the program then calls
+  ``doneInserting()``. One chare inserting every element, and the elements
+  of another array each inserting one, are both initial populations.
+- **After the initial population, only elements of the same array
+  insert.** A new element inherits its creator's position in the sequence
+  of the array's reductions, broadcasts and AtSync load balancing steps;
+  without a creator in the array there is no position to give it. See
+  "Insertion by elements of the same array" below. The runtime does not
+  yet check this rule. Demand creation, described in the next section,
+  creates an element from a message instead; such an element takes the
+  position of the processor that creates it.
 
 You insert elements into the array by indexing the proxy and calling
 ``insert(...)``. This call optionally takes parameters, which are
 passed to the constructor, and a processor number, where the element
-will be created. Array elements can be inserted in any order from any
-processor at any time. Array elements need not be contiguous.
+will be created. During the initial population, array elements can be
+inserted in any order, from any processor, by any chare. Array elements
+need not be contiguous.
 
 If using insert to create all the elements of the array, you must call
 ``CProxy_Array::doneInserting()`` before using the array.
@@ -7904,14 +7943,15 @@ be started after the initial elements are inserted. If this is the first wave
 of insertions, and an initialization callback was set on ``CkArrayOptions`` it will be
 invoked once these initial elements have all been created. You may call
 ``doneInserting()`` multiple times, but only the first call actually
-does anything. You may even insert or destroy elements after a call to
-``doneInserting()``, with different semantics - see the reduction
-manager. For AtSync load balancing, subsequent dynamic insertion or
-deletion sessions should begin with a call to
-``CProxy_Array::beginInserting()`` and end with a call to
-``doneInserting()``. ``beginInserting()`` is also idempotent and can
-be called multiple times with only the first having any effect until
-``doneInserting()`` is called on the same array proxy on the same PE.
+does anything. After it, elements of the array may insert elements and
+destroy themselves, as described below, with no ``beginInserting()`` or
+``doneInserting()``, also under AtSync load balancing, where insertion
+must not be interleaved with ``AtSync()`` (:numref:`lbarray`).
+``CProxy_Array::beginInserting()`` holds every reduction over the array
+until the next ``doneInserting()``, so a program whose ``doneInserting()``
+waits for a reduction over the same array hangs. ``beginInserting()`` is
+idempotent: only the first call has any effect until ``doneInserting()``
+is called on the same array proxy on the same PE.
 
 If you do not specify one, the system will choose a processor to create
 an array element on based on the current map object.
@@ -7919,7 +7959,8 @@ an array element on based on the current map object.
 ``insert(...)`` is asynchronous: it sends a message to the processor that
 will hold the element, and the constructor runs when that message is
 delivered. ``doneInserting()`` does not wait for the constructors. What the
-array may be used for, and when, follows from three rules:
+array may be used for during and after the initial population, and when,
+follows from three rules:
 
 - A message to a single element may be sent at any time. It is kept until
   the element exists.
@@ -7938,12 +7979,12 @@ array may be used for, and when, follows from three rules:
   only after every ``insert(...)`` call has been made. Elements may then
   contribute from their constructors.
 
-When one chare makes all the ``insert(...)`` calls, as in the code above,
-calling ``doneInserting()`` and broadcasting after the loop satisfies these
-rules. When chares on several processors insert, for example when each
-element of one array inserts an element of another, no single processor
-knows when the last ``insert(...)`` call has been made, and the program must
-arrange it. The usual way is for every inserting chare to contribute to a
+When one chare makes all the initial ``insert(...)`` calls, as in the code
+above, calling ``doneInserting()`` and broadcasting after the loop satisfies
+these rules. When chares on several processors make the initial population,
+for example when each element of one array inserts an element of another,
+no single processor knows when the last ``insert(...)`` call has been made,
+and the program must arrange it. The usual way is for every inserting chare to contribute to a
 reduction after its ``insert(...)`` calls; the reduction's target calls
 ``doneInserting()`` and starts the first broadcast. To wait until the
 elements have been constructed as well, set an initialization callback with
@@ -7956,6 +7997,62 @@ a callback that such a constructor passes to a library, breaks the rule for
 broadcasts: it follows only that element's own ``insert(...)`` call, and an
 element that another processor inserts after the broadcast arrives there
 never receives it.
+
+**Insertion by elements of the same array.** After the initial
+population, elements insert new elements into their own array between
+steps, for example a tree piece that splits into two children, and may
+destroy themselves. No ``beginInserting()`` or ``doneInserting()`` is
+needed. A new element inherits its creator's position; the runtime
+implements this with the state of the processor that calls ``insert(...)``,
+at the time of the call:
+
+- The new element's first reduction is that processor's current one, or
+  the next one if that processor has already started the current one.
+  Every new element is therefore counted exactly once, in a definite
+  reduction.
+- It receives every broadcast that had not reached that processor: every
+  broadcast sent after the call, but not the one whose entry method made it.
+
+That state equals the creator's own position when the creator has
+contributed to the current reduction before inserting, as in the code
+below, or when the inserts happen in a quiescent phase, between phases
+separated by quiescence detection (see :numref:`sec:qd`), as the AMR
+mini-app does when it refines its mesh. The children then contribute first
+to the creator's next reduction and receive the next broadcast. Two
+conditions keep this exact. First, no element contributes to a reduction
+before the result of the previous one has arrived; otherwise a
+contribution to the next reduction can already be waiting on the inserting
+processor, and the children are counted one reduction later. Second, the
+inserts start after ``doneInserting()`` has reached the inserting
+processor. A completed reduction over the array guarantees that and a
+broadcast does not, since a broadcast sent after ``doneInserting()`` can
+arrive before it: start inserting after the array's first reduction has
+completed (an array created with ``ckNew(n)`` needs no wait).
+
+An element that inserts before it contributes gives its children its
+current reduction when no element on its processor and no processor below
+it in the reduction tree has contributed yet; inserts made before
+``doneInserting()`` has arrived, or inside ``beginInserting()``, can do the
+same. Such children do not receive the broadcast being handled; if that
+broadcast is what asks for the step's contribution, the reduction does not
+complete. With AtSync load balancing, the rule of :numref:`lbarray` still
+applies: no insertion between ``AtSync()`` and ``ResumeFromSync()``.
+
+.. code-block:: c++
+
+   void Piece::step(int s) {  // broadcast by the target of the reduction
+     contribute(sizeof(mass), &mass, CkReduction::sum_long_long,
+                CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
+     if (mustSplit()) {
+       // After contribute: the children contribute first at step s+1,
+       // and receive step(s+1) but not step(s).
+       thisProxy[2 * thisIndex].insert(mass / 2, CkMyPe());
+       thisProxy[2 * thisIndex + 1].insert(mass - mass / 2, CkMyPe());
+       ckDestroy();  // its contribution to step s stays counted
+     }
+   }
+
+``tests/charm++/member_insert`` checks these rules.
 
 A demonstration of dynamic insertion is available:
 ``examples/charm++/hello/fancyarray``
@@ -13338,7 +13435,11 @@ runtime has measured for the current array element using *getObjTime()*.
       measuredTiming = getObjTime();
 
 This is useful when the users want to derive a new CPU load based on the
-existing one.
+existing one. Note that *setObjTime()* called in the entry method that
+calls *AtSync()* is not the load the balancer sees: the time of that
+entry method, and of any entry method the element runs before the step
+reads its load, is added to it. To replace the whole measured load of
+a step, override *predictLBLoad()* (see :ref:`lbPredictLoad`).
 
 Model-based Load Balancing
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -13365,6 +13466,102 @@ when *AtSync()* is called and ready to do load balancing. The
 implementation of *UserSetLBLoad()* is simply to set the current chare
 object’s CPU load in load balancing framework. *setObjTime()* described
 above can be used for this.
+
+The runtime still times the entry methods of such an element, and the
+time counts as object time on its PE, so it is not part of the PE's
+background load, which balancers add to the PE's load. The load a
+balancer sees for the element is the one *UserSetLBLoad()* set, used
+once: at a step at which the element set none it is 0. *getObjTime()*
+returns the set value until the step's statistics read it. On one PE,
+balancers derived from ``CentralLB``, ``DistBaseLB`` and
+``HybridBaseLB`` read no statistics (some still clear the measured
+loads), so the value stays until the next *UserSetLBLoad()* replaces
+it. Under ``+LBAsync`` the set value is not scaled.
+(Before Charm++ 9.0.0-beta2 the time was counted as background, and a
+balancer counted the element twice: as background on its current PE and
+as its set load where it placed it.) With bound arrays, the elements of
+one location share one load; if several of them, or some of them, set
+their load, the value of one of them is used, which one is not
+specified.
+
+.. _lbPredictLoad:
+
+Predicting an Element's Load
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An element can replace its load at each balancing step with a value of
+its own, for example when it knows that its next iterations will cost
+more or less than the last ones (a block that will be refined, a
+particle count that changes):
+
+.. code-block:: c++
+
+      class Block : public CBase_Block {
+        int cellsDone, cellsNext;
+        ...
+        double predictLBLoad(double measuredLoad) override {
+          // the measured time per cell, times the cells of the next phase
+          return measuredLoad / cellsDone * cellsNext;
+        }
+      };
+
+.. code-block:: c++
+
+      virtual double CkMigratable::predictLBLoad(double measuredLoad);  // default: returns measuredLoad
+
+The runtime calls it once per element at each balancing step, on the
+element's PE, when the balancer reads that PE's load statistics, with the
+element's load for the step in seconds:
+
+- for an element that measures itself, the time of its entry methods
+  since the previous step (or since it arrived on this PE, after a
+  *migrateMe()* between steps), including the entry method that called
+  *AtSync()* and any time charged to it with
+  ``LBManager::ObjectStart``/``ObjectStop``. Under ``+LBAsync`` it is the
+  load measured up to the element's *AtSyncStart()*, scaled to the time
+  the element was active, the value the balancer would use without the
+  hook;
+- for an element with ``usesAutoMeasure = false``, the value its
+  *UserSetLBLoad()* set (0 if it set none).
+
+The returned value replaces the element's load in the statistics the
+balancer uses, and in what ``+LBDump`` writes (so ``+LBSim`` replays the
+returned values). The PE's background load is computed from the measured
+time and does not change. *getObjTime()* and MetaBalancer, which picks
+the steps under ``+MetaLB``, do not see the returned value.
+
+The hooks of a PE's elements run one after another before the PE's
+statistics are sent, so keep each one short (constant time).
+
+Rules:
+
+- Return a time in seconds, finite and 0 or more; any other value aborts
+  the program.
+- The hook runs inside the balancer's step, not as an entry method of the
+  element. It computes a number from the element's state, and may send
+  messages; it must not create, destroy or migrate elements (the program
+  aborts if it does) or wait for messages. Under ``+LBAsync`` the element
+  may have continued past its *AtSyncStart()* by then. A *CkStartLB()*
+  call under ``DistributedLB`` reads the statistics, and so runs the
+  hooks of that PE's elements, inside the call, including the hook of an
+  element that makes the call from its own entry method.
+- Elements of bound arrays share one load: the hook of each is called in
+  turn, each getting the value the previous one returned, in an order
+  that is not specified.
+- It covers the host (CPU) load only. A device load is set with
+  *setObjGPUTime()* before the element joins the step.
+- A step that reads no statistics does not call it: on one PE, balancers
+  derived from ``CentralLB``, ``DistBaseLB`` (``DistributedLB``) and
+  ``HybridBaseLB`` read none; TreeLB balancers read them and call it.
+- Under ``+LBObjOnly`` an element that is not migratable is not in
+  the statistics, and its hook is not called.
+- An element that moves to another PE during a step, between the reads
+  of the two PEs, can be read on both (its hook called twice) or on
+  neither.
+
+This hook is separate from the ``+LBPredictor`` model above, which
+``CentralLB`` fits on its PE to the loads it receives over several
+steps; with both, the model learns from the values the hooks return.
 
 .. _lbWriteNewLB:
 
@@ -15417,7 +15614,9 @@ build copies into ``<builddir>/bin``:
 
 ``+pe`` is always the total number of PEs across all processes, and it
 must be a multiple of the number of processes; each process gets the
-same number. ``lcrun`` only starts processes on the local machine.
+same number. ``lcrun`` only starts processes on the local machine;
+:numref:`sec:multihost` describes runs on several machines that have no
+batch system, and :numref:`sec:cloud` runs on cloud instances.
 
 Inside a batch allocation, start the program with the site's launcher,
 such as ``srun``, ``mpirun`` or ``mpiexec``, and give it the number of
@@ -15448,6 +15647,267 @@ program:
 .. code-block:: bash
 
    $ gdb --args ./pgm +pe 1
+
+.. _sec:multihost:
+
+Several Machines Without a Batch System
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A group of machines that reach each other by ``ssh``, such as a small
+laboratory cluster or a set of cloud instances, has no launcher that
+sets up the job environment, and ``lcrun`` starts processes on one
+machine only. On such machines each process is started by ``ssh`` with
+five environment variables, from which the network layer (LCI) finds
+its peers over TCP:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Variable
+     - Value
+   * - ``LCT_PMI_BACKEND``
+     - ``tcp``
+   * - ``RANK``
+     - the number of this process, from 0
+   * - ``WORLD_SIZE``
+     - the number of processes
+   * - ``LCI_MASTER_ADDR``
+     - the host name or address of the machine that runs process 0, the
+       same value for every process
+   * - ``LCI_MASTER_PORT``
+     - a TCP port that is free on that machine, the same value for every
+       process
+
+Process 0 listens on that port and the others connect to it; this
+connection is used only to exchange addresses while the program starts,
+and the program's messages then travel on the network chosen below. A
+process that cannot reach process 0 gives up after 60 seconds
+(``LCT_PMI_TCP_TIMEOUT_SEC`` changes this).
+
+A minimal launcher is a loop over the processes. This one takes a file
+with one host per line, the number of processes and the command, and
+places consecutive processes on the same host:
+
+.. code-block:: bash
+
+   #!/bin/bash
+   # usage: sshrun.sh hostfile nprocs ./pgm args...
+   hosts=($(cat "$1")); n=$2; shift 2
+   port=23456
+   for r in $(seq 0 $((n - 1))); do
+     h=${hosts[$((r * ${#hosts[@]} / n))]}
+     ssh "$h" "cd $PWD && env LCT_PMI_BACKEND=tcp RANK=$r WORLD_SIZE=$n \
+         LCI_MASTER_ADDR=${hosts[0]} LCI_MASTER_PORT=$port $*" &
+   done
+   wait
+
+.. code-block:: bash
+
+   $ ./sshrun.sh hosts 4 ./pgm +pe 8      # 4 processes on the hosts in the file, 8 PEs in total
+
+A launcher for regular use needs more than this loop. It should:
+
+- choose a port that is free, outside the range the system hands out
+  to outgoing connections (on Linux, below 32768), and a different one
+  for each run, so that two runs do not meet;
+- stop the remaining processes when one fails, since a process whose
+  peer has aborted may wait for it, and return the failed process's
+  exit status;
+- pass on the environment variables the program needs, which ``ssh``
+  does not carry: those of the runtime and of the network (names
+  starting with ``CHARM_``, ``CK_``, ``CMI_``, ``LCI_`` and ``FI_``).
+
+The test harness takes such a launcher like any other, so a test
+directory's ``make test`` then runs across the machines
+(:numref:`sec:testing`):
+
+.. code-block:: bash
+
+   $ TESTRUN_PROCS=2 TESTRUN_LAUNCHER="$HOME/sshrun.sh $HOME/hosts" make test
+
+Three things must be the same on every machine:
+
+- **The program and its directory.** Every process is started in the
+  same directory by path, loads the same executable and the Charm++
+  libraries it was linked with, and may read files that another process
+  wrote there. Keep the build and the run directory on a file system
+  all machines mount at the same path; exporting the directory from the
+  first machine over NFS is enough for a few machines.
+- **The libfabric library.** LCI reaches the network through libfabric,
+  and all processes must load the same version.
+- **Address-space layout, for migratable threads.** Programs that move
+  user-level threads between processes (AMPI, and Charm++ programs with
+  migratable threaded entry methods) need every process started under
+  ``setarch $(uname -m) -R``, placed in front of the program in the
+  launch.
+
+**Choosing the network.** libfabric offers several *providers*, and
+without direction it may pick a different one than intended. Name the
+provider in the environment of every process:
+
+.. code-block:: bash
+
+   LCI_ATTR_BACKEND=ofi FI_PROVIDER=tcp LCI_ATTR_OFI_PROVIDER_NAME=tcp
+
+``tcp`` works on any network; on a machine with a faster network use
+its provider instead (``fi_info -l`` lists those available, and
+:numref:`sec:cloud` gives the settings for one of them).
+``LCI_ATTR_BACKEND=ofi`` is needed when LCI was built on a machine that
+also has the InfiniBand verbs development files installed: LCI then
+contains a verbs backend as well and may choose it for a device that
+libfabric should drive.
+
+**libfabric version.** Use a recent libfabric. With libfabric 1.14.0,
+the version some Linux distributions still ship, about 1 in 100
+two-process launches across two machines over the ``tcp`` provider hung
+or aborted while starting; on another pair of machines with libfabric
+2.7.0 the same test showed no such failure in 900 launches. A libfabric installed outside the system
+directories is selected at build time with ``OFI_ROOT`` (and
+``PKG_CONFIG_PATH`` pointing at its ``pkgconfig`` directory) in the
+environment of ``./build``.
+
+**Processes, PEs and cores.** As on one machine, ``+pe`` is the total
+and every process gets the same number of PEs. For timing runs, give
+each PE its own physical core: on machines with two hardware threads
+per core, the number of PEs on a machine should not exceed half the
+number of processors the operating system reports.
+
+.. _sec:cloud:
+
+Running in the Cloud
+~~~~~~~~~~~~~~~~~~~~
+
+Virtual machines rented from a cloud provider are machines without a
+batch system, and everything in :numref:`sec:multihost` applies to
+them. This section adds what is particular to the cloud: the network
+between instances has to be asked for, the machines are paid for by the
+second, and they may be taken away. The steps were carried out on
+Amazon Web Services (AWS) with Amazon Linux 2023 on x86_64 instances;
+the last part says what is expected to carry over to other providers.
+
+**A way of working.** Development does not need the fast network.
+Build and debug on two small instances with ordinary networking and the
+``tcp`` provider, and start instances with the fast network only for
+runs that measure it. Install the tools and build Charm++ once,
+save the instance's disk as a machine image, and start later instances
+from the image: a cluster is then ready within minutes of the
+request. Stop or terminate instances when a run ends; a stopped
+cluster costs only the storage of its disks and images.
+
+**Building on Amazon Linux 2023.** The stock image has no compiler. The
+packages a build needs, and the build:
+
+.. code-block:: bash
+
+   $ sudo dnf install -y gcc-c++ make cmake git libfabric-devel hwloc-devel zlib-devel
+   $ git clone --recurse-submodules https://github.com/charmplusplus/charm.git
+   $ cd charm
+   $ ./build charm++ reconverse-linux-x86_64 --with-production -j8
+
+The distribution's libfabric is version 1.14 (see the note on versions
+above) and has no provider for AWS's fast network; installing the EFA
+software described below, on every kind of instance, provides a current
+libfabric for both.
+
+**Instances that can talk to each other.** Start the instances of one
+cluster
+
+- in one availability zone and, for the lowest latency, in one *cluster
+  placement group*;
+- with a *security group* that allows all traffic from the group
+  itself, and ``ssh`` from your own address only. Nothing else needs to
+  be open;
+- with a key pair for ``ssh`` from the first instance to the others,
+  since the launcher runs there.
+
+Use the instances' private addresses in the host file.
+
+**The fast network: Elastic Fabric Adapter (EFA).** EFA is AWS's
+network interface for tightly coupled programs; libfabric drives it
+through the ``efa`` provider, without TCP. To use it:
+
+1. Choose an instance type that supports EFA (the ``n`` types such as
+   c5n, the hpc types, and the larger sizes of many others), and
+   request the network interface with interface type ``efa`` when
+   starting the instance.
+2. Add to the security group an *outbound* rule that allows all traffic
+   to the group itself, next to the inbound one. Without it the
+   connection between two instances is set up and then no data arrives.
+3. Install the EFA software on each instance, and reboot:
+
+   .. code-block:: bash
+
+      $ curl -O https://efa-installer.amazonaws.com/aws-efa-installer-latest.tar.gz
+      $ tar xf aws-efa-installer-latest.tar.gz && cd aws-efa-installer
+      $ sudo ./efa_installer.sh -y && sudo systemctl reboot
+
+   It installs the device driver and a libfabric under
+   ``/opt/amazon/efa``.
+4. Build Charm++ against that libfabric:
+
+   .. code-block:: bash
+
+      $ export OFI_ROOT=/opt/amazon/efa PKG_CONFIG_PATH=/opt/amazon/efa/lib64/pkgconfig
+      $ ./build charm++ reconverse-linux-x86_64 --with-production -j8
+
+5. Check the network by itself before running a Charm++ program:
+   ``fi_info -p efa`` lists the device, and ``fi_pingpong -e rdm -p efa``
+   on one instance with ``fi_pingpong -e rdm -p efa <first instance>``
+   on another exchanges messages.
+6. Run with these settings in the environment of every process:
+
+   .. code-block:: bash
+
+      LCI_ATTR_BACKEND=ofi FI_PROVIDER=efa LCI_ATTR_OFI_PROVIDER_NAME=efa LCI_ATTR_NET_MAX_CQES=32768
+
+   ``FI_PROVIDER`` restricts libfabric to the named provider, so a run
+   that cannot use EFA fails at start instead of using TCP without
+   notice. The last setting reduces the size of the completion queues
+   LCI asks for; the EFA device refuses LCI's default size, and the
+   program then stops at start with an "Invalid argument" error from
+   ``fi_cq_open``.
+
+Older EFA devices, c5n among them, have no remote read operation in
+hardware, and libfabric carries it out with messages.
+
+Until a fix in Reconverse is released, also set
+``LCI_ATTR_MAX_INJECT_SIZE=0`` on EFA. Without it, the target of a
+small zero-copy *put* (under about 64 bytes) can be told that the put
+is complete and still read the buffer's old contents for a short time.
+This was seen with the ``efa`` provider on c5n instances; the ``tcp``
+provider is not affected.
+
+**Instances with GPUs.** A CUDA build of Charm++ needs the NVIDIA
+driver and the CUDA toolkit on the instance (Amazon Linux 2023 provides
+both as packages after ``sudo dnf install nvidia-release``) and, like
+every build, the EFA software's libfabric. On the GPU instance types
+tried so far (g4dn, with T4 GPUs), a CUDA build runs on one instance
+only, with ``LCI_ATTR_BACKEND=ofi FI_PROVIDER=shm
+LCI_ATTR_OFI_PROVIDER_NAME=shm``: it cannot start with the ``tcp``
+provider or with the EFA device of these instance types, because
+neither can carry GPU memory. Charm++'s own tests pass in that
+configuration with one and with two processes; transfers of GPU memory
+between two processes have failed there and are not yet supported.
+Runs across GPU instances need an instance type whose EFA device
+supports GPU memory; none has been tried with Charm++.
+
+**Paying less, and losing instances.** *Spot* instances cost a fraction
+of the regular (*on-demand*) price, but the provider may take one back
+at two minutes' notice, and at times has none to offer for a given type
+and zone. A Charm++ run does not survive the loss of an instance. Use
+spot instances for short runs and for runs that write checkpoints
+(:numref:`sec:checkpoint`) to storage that outlives the instance, and
+on-demand instances when a lost run would cost more than the
+difference. When one instance of a cluster is taken back, stop the
+others: they keep running, and charging, with nothing to do.
+
+**Other providers.** Only AWS has been tried. What should carry over:
+the launch through ``ssh`` and its five variables, the shared
+directory, and the ``tcp`` provider, which need nothing from the
+provider but instances that reach each other. What will differ is the
+fast network, which each provider offers under its own name, with its
+own libfabric provider or with InfiniBand, on its own instance types.
 
 .. _command line options:
 .. _network command line options:

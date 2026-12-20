@@ -75,6 +75,27 @@ class GreedyRefine : public Strategy<O, P, S>
 
     M *= tolerance;
 
+    // Objects of equal load are placed in order of their old PE's load,
+    // least loaded first, then by old PE and index: they stay where they
+    // fit before a move can take the room. The order does not depend on the
+    // order in which the PEs' statistics arrived.
+    std::vector<float> oldPeLoad(CkNumPes(), 0.0f);
+    for (const auto& q : procs) oldPeLoad[ptr(q)->id] = ptr(q)->getLoad();
+    for (const auto& o : objs)
+      if (ptr(o)->oldPe >= 0 && ptr(o)->oldPe < CkNumPes())
+        oldPeLoad[ptr(o)->oldPe] += ptr(o)->getLoad();
+    auto peLoadOf = [&](int pe) {
+      return (pe >= 0 && pe < CkNumPes()) ? oldPeLoad[pe] : 0.0f;
+    };
+    std::sort(objs.begin(), objs.end(), [&](const O& a, const O& b) {
+      const float la = ptr(a)->getLoad(), lb = ptr(b)->getLoad();
+      if (la != lb) return la > lb;
+      const float pa = peLoadOf(ptr(a)->oldPe), pb = peLoadOf(ptr(b)->oldPe);
+      if (pa != pb) return pa < pb;
+      if (ptr(a)->oldPe != ptr(b)->oldPe) return ptr(a)->oldPe < ptr(b)->oldPe;
+      return ptr(a)->id < ptr(b)->id;
+    });
+
     // need custom heap that allows removal of elements from any position
     ProcHeap<P> procHeap(procs);
     P p;

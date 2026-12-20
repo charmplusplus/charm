@@ -370,6 +370,7 @@ typedef void (*LDStatsFn)(LDOMHandle h, int state);
 typedef void (*LDQueryEstLoadFn)(LDOMHandle h);
 typedef void (*LDMetaLBResumeWaitingCharesFn) (LDObjHandle handle, int lb_ideal_period);
 typedef void (*LDMetaLBCallLBOnCharesFn) (LDObjHandle handle);
+typedef double (*LDStepLoadFn) (void* objUserData, double measured);
 
 struct LDCallbacks {
   LDMigrateFn migrate;
@@ -377,6 +378,10 @@ struct LDCallbacks {
   LDQueryEstLoadFn queryEstLoad;
   LDMetaLBResumeWaitingCharesFn metaLBResumeWaitingChares;
   LDMetaLBCallLBOnCharesFn metaLBCallLBOnChares;
+  // The object's load in the PE's statistics, from its measured load (and
+  // its user data); LBDatabase::GetObjData calls it once per step. Null
+  // keeps the measured load.
+  LDStepLoadFn stepLoad = nullptr;
 };
 
 /*
