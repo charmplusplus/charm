@@ -4,10 +4,24 @@ mainmodule migrate_then_atsync {
     entry Main(CkArgMsg*);
     entry [reductiontarget] void migDone();
     entry [reductiontarget] void syncDone();
+    entry void movesBuffered();
+    entry [reductiontarget] void reported(int len, int r[len]);
+    entry void statsHeld();
+    entry [reductiontarget] void heldReported(int len, int r[len]);
+    entry void dropped();
+    entry void othersMoved();
+    entry [reductiontarget] void waiting(int len, int r[len]);
+    entry void stepOver();
+    entry [reductiontarget] void checked(int len, int r[len]);
   };
   array [1D] Elem {
-    entry Elem();
+    entry Elem(int which, int n);
     entry void mig(int which);
-    entry void dosync();
+    entry void dosync(int period);
+    entry void report(const CkCallback& cb);
+    entry void release();
+    entry void moveElsewhere(int to);
+    entry void joinLate();
+    entry void check(const CkCallback& cb);
   };
 };

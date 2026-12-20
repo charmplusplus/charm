@@ -156,7 +156,8 @@ Programming model and language bindings:
 
 - Regions, counters and targets (ckpersistent.h, included by
   charm++.h): an owner object (an array element, group, nodegroup or
-  chare) registers host memory once as a CkRegion, divided into
+  chare) registers memory once as a CkRegion (host memory, or in a
+  CUDA or HIP build device memory: see the next item), divided into
   pieces, and counts the transfers into it with a CkCounter, whose
   action, a callback, runs once per round of transfers (an action
   entry method taking a CkDataMsg* gets the round as its reference
@@ -235,6 +236,37 @@ Programming model and language bindings:
   except that CkPutOpts::stream takes a pointer or nullptr:
   stream(0) and stream(NULL) no longer compile; pass nullptr for the
   default stream.
+
+- Device regions (#4544): in a build with CUDA or HIP, a CkRegion may
+  be device memory (CkRegion(buf, bytes, CkMem::Device, dev), the
+  simple form with a callback, or CkRegion::alloc(bytes,
+  CkMem::Device, dev)), and CkPutOpts::stream orders a CkPut or CkGet
+  after the work queued on a stream. Within a process a device
+  transfer is a device copy; between processes it goes through a CUDA
+  or HIP IPC mapping (+ipc), through the network into device memory
+  (GPUDirect), or is staged through host memory (+nordma, or a network
+  without put with signal). In a run of several processes the NIC must
+  be able to register device memory (the peermem module or DMA-BUF);
+  where it cannot, run with +lci_no_put_signal or +nordma (+nordma when
+  an owner's pup carries device memory with pup_buffer_device, which
+  travels as a registered zero-copy buffer). An owner of
+  a device region migrates: a CkRegion::alloc region is allocated
+  again on the new PE's device and its live contents travel through
+  host memory; a region of the program's own device memory is carried
+  by its pup and reopened there. Manual: "Device Memory" under
+  "Regions, Counters and Targets"; internals in
+  doc/internals/persistent-family.md; tests/charm++/persistent
+  (region_device, over reconverse's mock device operations) and
+  tests/charm++/cuda/persistent. Changes in behavior:
+  - CkCounter::value() is checked as an owner call: in builds with
+    error checking, a call from outside the owner object, for example
+    from a Ccd callback, now aborts.
+  - In a CUDA or HIP build, the device operations installed at startup
+    make a host region over managed memory, or over device memory,
+    abort when it is created, where before it was accepted.
+  - In such builds with error checking, the source of each host put
+    (the destination of each host get) is checked with pointerDevice:
+    device memory there aborts unless the call gives a stream.
 
 - Coroutine entry methods (#4231): an entry method tagged [coroutine]
   is a C++20 coroutine that waits for [inbox] entry methods with
@@ -490,6 +522,21 @@ Arrays, reductions, multicast and load balancing:
   registered" (AMPI Jacobi, 8 processes x 2 PEs, every run). Each
   child in another process now gets its own copy (#4260).
 
+- TreeLB with +LBNoBackground no longer ignores the load of
+  non-migratable objects: it drops the measured background only, as
+  CentralLB does. lbsweep runs every balancer with +LBNoBackground
+  (except its -spin rows), so that no check depends on timing, and
+  checks DistributedLB against what it guarantees (-expect distlb)
+  (#4568).
+
+- TreeLB's GreedyRefine (GreedyRefineLB) placed objects of equal load,
+  and chose among PEs of equal load, in the order the PEs' statistics
+  arrived, so with equal loads the number of migrations varied from
+  run to run (lbsweep's GreedyRefineLB row, step 2: 20 to 35 of 60 on
+  Linux). Objects of equal load are now placed least loaded old PE
+  first, then by PE and index, and PEs of equal load are taken in PE
+  order (#4574).
+
 - Array broadcasts are stored and checked by epoch for every array,
   including arrays with setStaticInsertion(true) and
   setAnytimeMigration(false) (TCharm, AMPI, CkIO), so a broadcast
@@ -587,6 +634,22 @@ Arrays, reductions, multicast and load balancing:
   share; the new test load_balancing/lbsweep runs every usable
   balancer on a modelled imbalanced load (#4250).
 
+- Migration requests (#4512, fixes #4463): a later migrateMe or
+  ckMigrate replaces a request that is still pending -- one that waits
+  for migration holds (zero-copy post transfers into the element), one
+  whose resume is queued, or one left for the element's next safe
+  point -- so the element moves once, to the later request's PE; it
+  could arrive on the earlier one. migrateMe(CkMyPe()) is no longer
+  always a no-op: it cancels a pending migration request, including a
+  move a load balancer left for the element's next safe point (an
+  element that called ReadyMigrate(false)); the balancer drops that
+  move and its destination stops waiting for it, under a balancer
+  derived from CentralLB, DistBaseLB or TreeLB alike, since BaseLB counts
+  a dropped move at its destination (#4548); HybridBaseLB and the
+  balancers derived from it abort. ckMigrate(CkMyPe()) does the same. Manual:
+  "Migrating objects"; internals in doc/internals/ckchannel.md; test:
+  tests/charm++/zerocopy/zc_post_rules (stale_resume).
+
 - Load balancing under TurnManualLBOn: AtSync no longer starts a step
   of its own, so a CkStartLB step runs once. +LBSim reads the files
   +LBDump writes (the unsigned 64-bit size was missing from
@@ -595,6 +658,31 @@ Arrays, reductions, multicast and load balancing:
   on builds with error checking (#4258). lbsweep covers manual LB and
   +LBDump/+LBSim, meta_lb_test runs the model in CI, and megatest has
   a nodegroup reduction test with early contributions (#4257).
+
+- MetisLB no longer repartitions at every step. A partition computed
+  from scratch has a different shape from the current one, so even with
+  its parts renamed it moved about half of the objects, and measurement
+  noise alone crossed the 3% floor: on 512 PEs of Frontier (particles2d,
+  32 cells per PE) it moved 8,100-13,500 of 16,384 cells at every step.
+  MetisLB now also refines the current mapping (from the busiest PEs to
+  PEs that hold a neighbour of the moving object, until the busiest is
+  within +LBMetisMinGain of an even spread) and applies the new
+  partition only when its bound is lower than the refined mapping's by
+  the floor or, without +LBCostConfig, its cut between PEs is lower by
+  +LBMetisMinCutGain (default 0.2) plus as much again for each half of
+  the objects it moves beyond those the refinement moves. In a
+  simulation of that run the steps after the first move 0.7-1.9% of the
+  cells. With unavailable PEs, a new partition much more local than the
+  moves off those PEs is now applied by default (lbsweep's -leave 1 row:
+  21-45 moves for a 75-85% lower cut, where 16 moved before);
+  +LBMetisMinCutGain -1 restores the old result. lbsweep has -grid (a 2D
+  torus), -noise and -noisegroup (loads measured high on some PEs or on
+  a device group), -edges 0 (no messages) and -profile block, rows that
+  fail when each step applies a new partition, and rows that check the
+  verdicts of the cut rule, of an unavailable PE and of a cost table.
+  The options +LBMetisMaxCutRise (a ceiling on the cut across device
+  groups) and +LBMetisNoRemap (no relabelling of the new parts) are
+  removed (#4567).
 
 - Availability vector: set_avail_vector is called on PE 0, and the
   load balancing decisions take the vector to every process; a call

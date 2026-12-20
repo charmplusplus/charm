@@ -51,9 +51,12 @@ Committing the moved submodule pointer is what changes the pairing for
 everyone else. To build against a reconverse tree kept outside the
 Charm++ checkout, pass `--with-reconverse-dir=<path>` to `./build`.
 
-Reconverse uses LCI2 as its network layer. The build uses an installed
-LCI when CMake finds one, and otherwise fetches and builds LCI from
-source; `--without-reconverse-fetch-lci` turns the fetch off. The LCI it
+Reconverse uses LCI2 as its network layer. The build fetches and builds
+the LCI commit that Reconverse is tested with, unless an installed LCI is
+named: set `LCI_ROOT` to its prefix in the environment. An LCI that is
+only present in a system prefix is not used. `--without-reconverse-fetch-lci`
+turns the fetch off, and CMake then looks for an installed LCI in its
+default locations (Reconverse's README, "Which LCI is used"). The LCI it
 fetches needs Python 3.8 or newer and CMake 3.21 or newer. With an older
 Python, configure fails with "Cannot find source file
 .../src/binding/generated/binding.cpp"; with an older CMake, it fails

@@ -2,7 +2,9 @@
 // and checks the placement after each AtSync step.
 //
 // Elements report a modelled load (usesAutoMeasure = false, UserSetLBLoad),
-// so the checks do not depend on timing. PackedMap starts 3/4 of the
+// so the checks do not depend on timing. Their real run time is the PEs'
+// measured background, which the Makefile's runs leave out of the balancers'
+// statistics (+LBNoBackground) except with -spin. PackedMap starts 3/4 of the
 // elements on PE 0 and the rest on PEs 1..P/2-1 (all on PE 0 when P < 4),
 // leaving the upper half of the PEs empty. Every element exchanges a message with both ring
 // neighbours each iteration, so communication-aware balancers see a graph.
@@ -19,6 +21,20 @@
 //   rotate   every migratable element moved from PE p to (p+1)%P
 //   dummy    no element moved
 //   random   integrity checks only
+//   distlb   what DistributedLB guarantees whatever its random choices and the
+//            order of its messages, with r its target ratio
+//            (+DistLBTargetRatio) and avg the mean load over all PEs: nothing
+//            moves while the busiest PE is within r x avg; otherwise a PE that
+//            gives load started above r x avg and ends above r x avg less the
+//            largest migratable element load, and a PE that receives load
+//            started below r x avg and ends at most at the first phase's
+//            threshold max(r x avg, (max + avg) / 2), so the busiest PE gets
+//            no busier.
+//            Step 0 must move an element when every PE below r x avg has room
+//            under it for the lightest migratable element of the busiest PE;
+//            that fails only if no gossip message reached the busiest PE (each
+//            PE sends at most 2 log2 P + 1 rounds to two random PEs; with 4 PEs
+//            the chance is below 1e-7)
 // -expect also takes one class per step separated by slashes, for runs that
 // give several +balancer options (step s uses the s-th class, the last one
 // for the rest): -expect rotate/dummy.
@@ -39,6 +55,21 @@
 // With -profile tail the last quarter of the elements (with 4 or more PEs, the
 // ones the initial placement keeps off PE 0) weigh 6 units each and the others
 // 1, on every step.
+//
+// With -grid X the elements form an X by n/X torus (X and n/X at least 3) and
+// each exchanges a message with its four neighbours instead of two on a ring.
+// -profile block is 1 unit everywhere and, from step 2 on, 3 units in the
+// lower left quarter-by-quarter square of that torus (the first n/16 elements
+// without -grid).
+//
+// With -noise f an element reports its load times 1 + f while it is on a PE p
+// with (p + step) % 4 == 0, as a measured load that is off on some PEs; the
+// checks use the true loads. With -noisegroup g as well, the PEs whose load is
+// off are those of every other block of g PEs, (p / g + step) % 2 == 0: with
+// +LBTestDevices P/g, a whole device group.
+//
+// With -edges 0 the elements exchange no messages: the object graph has no
+// edges.
 //
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
@@ -90,7 +121,8 @@
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
 //       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
 //       [-availnone 0] [-evacuate only]
-//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] +balancer GreedyLB
+//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-grid X] [-noise f]
+//       [-noisegroup g] [-edges 0] +balancer GreedyLB
 #include "lbsweep.decl.h"
 #if CMK_GPU
 #include "hapi.h"
@@ -117,6 +149,10 @@
 /* readonly */ double spinSec;
 /* readonly */ int deviceMode;
 /* readonly */ double hostShare;
+/* readonly */ int gridX;
+/* readonly */ int numNbrs;  // 2 on the ring, 4 on the -grid torus, 0 with -edges 0
+/* readonly */ double noiseFrac;
+/* readonly */ int noiseGroup;
 
 // Runs on every PE before the main chare: manual mode has to be on everywhere
 // before the first AtSync, so the flag is read from argv here as well.
@@ -129,10 +165,11 @@ void lbsweepInitProc(void)
 
 static bool knownClass(const std::string& c)
 {
-  return c == "improve" || c == "rotate" || c == "dummy" || c == "random";
+  return c == "improve" || c == "rotate" || c == "dummy" || c == "random" || c == "distlb";
 }
 
-enum { PROFILE_HEAVY, PROFILE_DISTINCT, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO, PROFILE_TAIL };
+enum { PROFILE_HEAVY, PROFILE_DISTINCT, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO, PROFILE_TAIL,
+       PROFILE_BLOCK };
 
 // Large compared with the real busy time per step, which the balancers add
 // as background load.
@@ -151,6 +188,16 @@ static double loadOf(int i, int step)
       return UNIT * (1 + (i + 5 * step) % 8);
     case PROFILE_TAIL:
       return UNIT * (i >= 3 * numElems / 4 ? 6.0 : 1.0);
+    case PROFILE_BLOCK:
+    {
+      bool in = i < numElems / 16;
+      if (gridX > 0)
+      {
+        const int gy = numElems / gridX;
+        in = i % gridX < gridX / 4 && i / gridX < gy / 4;
+      }
+      return UNIT * (step >= 2 && in ? 3.0 : 1.0);
+    }
     default:
       return UNIT;
   }
@@ -169,6 +216,21 @@ static int initialPe(int i)
 }
 
 static double payloadValue(int i, int k) { return i * 1000.0 + k + 0.5; }
+
+// The k-th of the numNbrs elements element i exchanges with.
+static int nbrOf(int i, int k)
+{
+  if (gridX <= 0) return k == 0 ? (i + 1) % numElems : (i + numElems - 1) % numElems;
+  const int gy = numElems / gridX, x = i % gridX, y = i / gridX;
+  switch (k)
+  {
+    case 0: return y * gridX + (x + 1) % gridX;
+    case 1: return y * gridX + (x + gridX - 1) % gridX;
+    case 2: return ((y + 1) % gy) * gridX + x;
+    default: return ((y + gy - 1) % gy) * gridX + x;
+  }
+}
+
 static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
 
 // Reduction layout: fixed slots, then three blocks of CkNumPes() doubles.
@@ -227,8 +289,11 @@ class Elem : public CBase_Elem
   // With -device 1 the load is device time, and hostShare of it host time.
   void UserSetLBLoad()
   {
-    const double l =
+    double l =
         profile == PROFILE_ZERO ? 0.0 : std::ldexp(loadOf(thisIndex, step), -loadScaleExp);
+    const bool off = noiseGroup > 0 ? (CkMyPe() / noiseGroup + step) % 2 == 0
+                                    : (CkMyPe() + step) % 4 == 0;
+    if (noiseFrac != 0.0 && off) l *= 1.0 + noiseFrac;
     if (deviceMode)
     {
       setObjGPUTime(l);
@@ -255,14 +320,14 @@ class Elem : public CBase_Elem
   {
     const int ref = step * numIters + iter;
     const double v = ghostValue(thisIndex, ref);
-    thisProxy[(thisIndex + 1) % numElems].recvGhost(ref, thisIndex, v);
-    thisProxy[(thisIndex + numElems - 1) % numElems].recvGhost(ref, thisIndex, v);
+    for (int k = 0; k < numNbrs; k++)
+      thisProxy[nbrOf(thisIndex, k)].recvGhost(ref, thisIndex, v);
   }
 
   void checkGhost(int ref, int from, double v)
   {
-    const bool neighbour = from == (thisIndex + 1) % numElems ||
-                           from == (thisIndex + numElems - 1) % numElems;
+    bool neighbour = false;
+    for (int k = 0; k < numNbrs; k++) neighbour = neighbour || from == nbrOf(thisIndex, k);
     if (!neighbour || v != ghostValue(from, ref))
     {
       CkPrintf("lbsweep: element %d got ghost ref %d from %d value %g\n", thisIndex, ref,
@@ -414,6 +479,10 @@ class Main : public CBase_Main
     spinSec = 0;
     deviceMode = 0;
     hostShare = 1.0 / 16;
+    gridX = 0;
+    noiseFrac = 0.0;
+    noiseGroup = 0;
+    int edges = 1;
     for (int a = 1; a < m->argc; a++)
     {
       const char* o = m->argv[a];
@@ -448,6 +517,10 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-spin")) spinSec = atof(val);
       else if (!strcmp(o, "-device")) deviceMode = atoi(val);
       else if (!strcmp(o, "-hostshare")) hostShare = atof(val);
+      else if (!strcmp(o, "-grid")) gridX = atoi(val);
+      else if (!strcmp(o, "-noise")) noiseFrac = atof(val);
+      else if (!strcmp(o, "-noisegroup")) noiseGroup = atoi(val);
+      else if (!strcmp(o, "-edges")) edges = atoi(val);
       else if (!strcmp(o, "-evacuate"))
       {
         evacuate = val;
@@ -461,6 +534,7 @@ class Main : public CBase_Main
         else if (!strcmp(val, "uniform")) profile = PROFILE_UNIFORM;
         else if (!strcmp(val, "zero")) profile = PROFILE_ZERO;
         else if (!strcmp(val, "tail")) profile = PROFILE_TAIL;
+        else if (!strcmp(val, "block")) profile = PROFILE_BLOCK;
         else CkAbort("lbsweep: unknown profile %s\n", val);
       }
       else CkAbort("lbsweep: unknown option %s\n", o);
@@ -472,8 +546,15 @@ class Main : public CBase_Main
       if (!knownClass(c)) CkAbort("lbsweep: unknown -expect class %s\n", c.c_str());
       expectList += (expectList.empty() ? "" : "/") + c;
     }
+    // DistributedLB moves only elements above 1e-4 s, which -scale can go below.
+    if (loadScaleExp != 0)
+      for (const std::string& c : expects)
+        if (c == "distlb") CkAbort("lbsweep: -expect distlb takes no -scale\n");
     if (numElems < 1 || numSteps < 1 || numIters < 1 || localFreq < 1)
       CkAbort("lbsweep: bad -n/-steps/-iters/-localfreq\n");
+    if (gridX != 0 && (gridX < 3 || numElems % gridX != 0 || numElems / gridX < 3))
+      CkAbort("lbsweep: -grid %d needs a multiple of it, at least 3 times it, as -n\n", gridX);
+    numNbrs = edges == 0 ? 0 : gridX > 0 ? 4 : 2;
 #if !CMK_GPU
     if (deviceMode) CkAbort("lbsweep: -device needs a GPU build\n");
 #endif
@@ -725,6 +806,68 @@ class Main : public CBase_Main
       else if (expect == "dummy")
       {
         if (moved != 0) fail("elements moved under a balancer that must not move any");
+      }
+      else if (expect == "distlb")
+      {
+        const double r = _lb_args.targetRatio();
+        double sum = 0;
+        int busiest = 0;
+        for (int p = 0; p < P; p++)
+        {
+          sum += before[p];
+          if (before[p] > before[busiest]) busiest = p;
+        }
+        const double mean = sum / P, eps = 1e-9 * std::max(maxB, 1.0);
+        const double limit = r * mean, t0 = std::max(limit, (maxB + mean) / 2);
+        double wmax = 0;
+        for (int i = 0; i < numElems; i++)
+          if (!isNonmig(i)) wmax = std::max(wmax, loadOf(i, stepsDone));
+        if (maxB < limit - eps && moved != 0)
+          fail("elements moved with the busiest PE within the target ratio");
+        if (maxB > limit + eps)
+        {
+          for (int p = 0; p < P; p++)
+          {
+            if (after[p] > before[p] + eps && (before[p] > limit + eps || after[p] > t0 + eps))
+            {
+              snprintf(msg, sizeof(msg),
+                       "PE %d received load from %.1f to %.1f (limit %.1f, threshold %.1f)", p,
+                       before[p], after[p], limit, t0);
+              fail(msg);
+            }
+            if (after[p] < before[p] - eps && before[p] < limit - eps)
+            {
+              snprintf(msg, sizeof(msg), "PE %d gave load at %.1f, below the limit %.1f", p,
+                       before[p], limit);
+              fail(msg);
+            }
+            // A PE gives only while above its threshold, which is never below the limit.
+            if (after[p] < before[p] - eps && after[p] < limit - wmax - eps)
+            {
+              snprintf(msg, sizeof(msg),
+                       "PE %d gave load down to %.1f, below the limit %.1f less the largest "
+                       "element %.1f",
+                       p, after[p], limit, wmax);
+              fail(msg);
+            }
+          }
+          // Step 0 starts from the initial map, so the busiest PE's elements are known.
+          if (stepsDone == 0 && moved == 0)
+          {
+            double wmin = -1;
+            int movable = 0;
+            for (int i = 0; i < numElems; i++)
+              if (initialPe(i) == busiest && !isNonmig(i) && loadOf(i, 0) > 0)
+              {
+                movable++;
+                if (wmin < 0 || loadOf(i, 0) < wmin) wmin = loadOf(i, 0);
+              }
+            bool room = movable >= 2;
+            for (int p = 0; p < P; p++)
+              if (before[p] < limit - eps && before[p] + wmin > limit - eps) room = false;
+            if (room) fail("nothing moved, though every PE below the limit had room");
+          }
+        }
       }
 
     }

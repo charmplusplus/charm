@@ -77,6 +77,8 @@ env:
   # dynamic_insertion and dynamic_insertion_deletion entered 2026-10-18: a
   # deleted index re-created on another PE (amr_1d_simple at 4 PEs) caught the
   # retired-id defect of the 64-bit id redesign that the tier had missed.
+  # member_insert: elements contribute, then insert into their own array
+  # with no beginInserting; every round counts exactly the live elements.
   # objid_insert and objid_wide entered 2026-10-19 with the merge of the id
   # redesign (PR 1d): objid_insert reproduces that defect deterministically
   # (phase 7), objid_wide covers the wide-collection layout.
@@ -142,6 +144,7 @@ env:
     tests/charm++/amr_1d_simple
     tests/charm++/dynamic_insertion
     tests/charm++/dynamic_insertion_deletion
+    tests/charm++/member_insert
     tests/charm++/objid_insert
     tests/charm++/objid_wide
     tests/charm++/objid_migrate6
