@@ -3381,20 +3381,25 @@ Listed below are the distributed load balancers:
 
   Each process has neighbours: the processes before and after it in a
   ring, and, with ``+LBDiffusionNumNbors k`` above 2, more chosen at the
-  first step, up to ``k`` neighbours in all (default 1: the ring alone).
+  first step, up to ``k`` neighbours in all (default 6; with ``k`` at most
+  2 the ring alone; with at most ``k + 1`` processes every other process).
   The candidates are the processes, other than its ring neighbours, each
   process's objects sent the most bytes to; the edges with the most bytes
   come first, and an edge is added while both of its ends have fewer than
   ``k`` neighbours. The neighbours stay the same for the rest of the run. In each
-  step the processes exchange their loads with their neighbours for up to
-  40 rounds of diffusion, which decide how much load each process sends to
-  each neighbour: a process above the target (below) sends each lighter
+  step the processes exchange their loads with their neighbours in rounds
+  of diffusion, which decide how much load each process sends to each
+  neighbour: a process above the target (below) sends each lighter
   neighbour a share of the difference, until every process is within the
   target; load goes only to a neighbour the process's objects
   communicate with, or to one that holds no objects, unless it
-  communicates with none. A process hands over only objects it held at the
+  communicates with none. A step runs at most 40 rounds, or 10 x log2 of
+  the process count when that is more (90 on 512 processes), and never
+  more than 200. A process hands over only objects it held at the
   start of the step, so load that has to cross several processes takes
-  several steps. It then chooses the objects that leave, for each neighbour
+  several steps. A neighbour's share below the mean object load of the
+  process is given to the larger shares (to the largest when none
+  reaches it). The process then chooses the objects that leave, for each neighbour
   a heavy object on its boundary with that neighbour first and then objects
   that communicate with the ones already chosen, so that each neighbour
   receives a connected piece; objects that communicate with no other object

@@ -72,13 +72,16 @@ of its process.
    and its notional load over the mean process load, to PE 0
    (`pseudoMetricContribute`), which returns the largest of each to every
    root (`pseudoVerdict`). The rounds stop when every process is within the
-   floor (at most the mean times one plus `+LBDiffusionMinImbalance`), when no
-   notional load changed by more than 0.1% in the round, or after 40 rounds.
+   floor (at most the mean times one plus `+LBDiffusionMinImbalance`) or when
+   no notional load changed by more than 0.1% in the round
+   (`diffusionRoundsDone`), or at the round cap (`diffusionRoundCap`, under
+   "A round").
    Messages carry the round number as their SDAG reference, so a neighbour
    one round ahead is buffered.
 4. **Across processes** (`acrossProcess`). The root builds the communication
    graph of its objects (`DiffusionCommGraph`: traffic with objects of its own
-   process, and with each neighbour's), runs the selection
+   process, and with each neighbour's), concentrates the rounds' quotas
+   (`diffusionConcentrateQuotas`), runs the selection
    (`diffusionSelectMoves` over a `MetricComm`), and sends each neighbour one
    `ReceiveTokens` message with the objects it hands over, empty or not.
 5. **Within the process** (`withinProcess`), once the root has sent its tokens
@@ -133,15 +136,32 @@ candidate edges are added, each when both ends have fewer than
 listed counts both directions' bytes, one that one end listed that end's),
 then the edges both ends listed first, then the farthest around the ring,
 then by process id. The ring's edges count toward the number: with 2 or less
-the graph is the ring.
+the graph is the ring. With `+LBDiffusionNumNbors` at least the process count
+minus one, every process lists every process outside its ring and every edge
+is added: the graph is complete (with the default of 6, any job of up to 7
+processes).
+
+The default is 6. In lbsim, on 19 cases (stencils on 64 to 4,096 processes
+under drift and AMR events, static half and gradient loads, Barnes-Hut
+traces), k = 6 had the smallest worst-case loss in lagged max/avg against
+the best of k = 4, 6 and 8 (0.012 at a 1% floor), and its neighbours carried
+75-89% of a process's boundary bytes on the stencils, while the ring left a
+METIS map of the stencils unbalanced (report DIFFUSION-K-SWEEP-2026-12-19,
+sections 8.4 and 9; the numbers are in #4566). On Frontier (particles2d,
+512-2,048 PEs, #4566 at b216af4be on the ring), DiffusionLB kept the process
+cut flat but left a per-PE busy max/avg of 1.52-2.04 at 2,048 PEs and
+iterations 8-15% longer than DistributedLB's. A neighbour costs one load
+message and one flow message per round, so k = 6 sends about three times the
+ring's messages per round.
 
 **A round** (`diffusionRoundFlows`, `DiffusionFlow.h`). The rounds are
 first-order diffusion of a virtual load (Cybenko 1989; Hu and Blake 1999,
 under "History and credits"); objects move only after them. A process above
 the job-wide target, the mean process load times one plus
 `+LBDiffusionMinImbalance`, sends each neighbour lighter than it the
-difference times 1 / (neighbours + 1); a process at or below the target sends
-nothing. The target decides when a process stops, not which neighbours
+difference times 1 / (open neighbours + 1), counting the neighbours open to
+flow (below); a process at or below the target sends nothing. The target
+decides when a process stops, not which neighbours
 receive, so several neighbouring processes above the target, each within 10%
 of the next, still pass load toward the lighter ones. Flow to a neighbour that
 sent to this process earlier in the step cancels against that flow in the
@@ -156,8 +176,42 @@ detached from the receiver's own objects; and when the neighbour is already
 above the step target in the dimension not diffused (`stepTarget`). A closed
 neighbour receives nothing however light it is: a process above the target
 whose lighter neighbours are all closed keeps its load, and the rounds end
-once no notional load changes by more than 0.1%. The weight counts closed
-neighbours too.
+once no notional load changes by more than 0.1%. A closed neighbour does not
+count in the weight, so it does not reduce the share of the open ones.
+
+The rounds stop at the cap `diffusionRoundCap(P)` on P processes: 40, or
+10 x ceil(log2 P) above that (60 at 64 processes, 90 at 512, 120 at 4,096),
+never more than `diffusionRoundBudget()`, 200. First-order diffusion moves a
+difference about one hop per round, and in lbsim the rounds a step needed
+before the stop test fired grew like the square of the graph's diameter (0.4
+to 0.8 times it on average; 52 on 512 processes, about 300 on 4,096, at k =
+6), so a fixed cap of 40 cut the rounds short from 512 processes up. The
+logarithm needs only the process count, which every root has; a cap from the
+diameter followed the need more closely in lbsim but would need PE 0 to
+compute the diameter and send it with the graph. Each round sends 2 x P
+messages through PE 0 (`pseudoMetricContribute`, `pseudoVerdict`): the budget
+bounds that, at most 1.6 million per step at 4,096 processes.
+
+**Quotas** (`diffusionConcentrateQuotas`, `DiffusionSelect.h`). The rounds'
+flows to each neighbour, summed over the step, are the selection's quotas.
+Before the selection, a quota below one mean object load of the process
+(`diffusionMinQuotaObjects()` objects) is dropped and its load added to the
+quotas that reach it, in proportion to their size; when none reaches it, the
+largest quota takes the whole outflow. The total outflow is kept. The rounds
+send to every lighter open neighbour, so many quotas are smaller than any
+object: in lbsim (64 processes, k = 6, 1% floor) 68 of the 121 (process,
+neighbour) quotas of a step were below one mean object, and the same objects
+went to 2.7 times as many receivers as under an earlier rule that sent only
+to neighbours below the local mean by more than the floor (194 detached
+pieces against its 26); with the quotas concentrated, 6 of 57 quotas were
+below one object and 35 pieces were detached. Over the 19 cases at k = 6 and
+a 1% floor, the rule with the open-neighbour weight, the round cap and the
+concentrated quotas left the lagged max/avg equal to that of the earlier
+rule on average, with 2% more detached pieces and a 1% larger cut; without
+the quotas concentrated it had 34% more pieces. The cost is on coarse
+objects whose loads change from one period to the next: on Barnes-Hut at 512
+PEs (about 20 pieces per PE) the lagged max/avg was 0.02-0.05 higher at a 1%
+floor.
 
 **Selection** (`MetricComm`, `DiffusionMetric.C`; `diffusionSelectMoves`,
 `DiffusionSelect.h`). The loop stays with one neighbour until it takes
@@ -263,10 +317,12 @@ only moves inside a process may happen and none after the first step (`-map
 process -inprocess 1 -maxmig 0`), processes even against each other whose
 first two PEs are 8% above and below the mean (`-map spread -skew 2`: the
 default within-process tolerance evens them, 0.10 leaves them), the default
-ring with four processes, six processes of one PE in which the heaviest is
-above the target and every process within 10% of its neighbours (it must
-send, `-blockweights`), the graph (three neighbours each in four processes;
-symmetric, two to four each, in six, checked by `nbors.awk`), chains that
+ring (`+LBDiffusionNumNbors 1`) with four processes, six processes of one PE
+on the ring in which the heaviest is above the target and every process
+within 10% of its neighbours (it must send, `-blockweights`), the graph
+(three neighbours each in four processes; symmetric, two to four each, in
+six; at the default in eight processes of one PE, two to six each and at
+least one with six, so not complete; checked by `nbors.awk`), chains that
 start with DiffusionLB (with `+LBSyncResume`, and with `+LBLoop` back to it),
 manual load balancing with `CkStartLB` on every PE (`-manual 2`), and the
 refusal of an unavailable PE.
