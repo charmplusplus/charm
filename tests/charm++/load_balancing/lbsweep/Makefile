@@ -273,6 +273,7 @@ RUN_PROCS = TESTRUN_PROCS=2
 RUN_PROCS3 = TESTRUN_PROCS=3
 RUN_PROCS4 = TESTRUN_PROCS=4
 RUN_PROCS6 = TESTRUN_PROCS=6
+RUN_PROCS8 = TESTRUN_PROCS=8
 endif
 
 test: lbsweep
@@ -384,9 +385,10 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# even against each other, as above.
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -tol 1.5 +balancer DiffusionLB)
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -maxmig 0 -map process -inprocess 1 -profile uniform -nonmig 0 +balancer DiffusionLB)
-	# Four processes on the default ring, which is not a complete graph: load
-	# reaches the process opposite the loaded ones through a neighbour.
-	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -steps 6 -expect improve -tol 1.5 +balancer DiffusionLB)
+	# Four processes on the ring (+LBDiffusionNumNbors 1), which is not a
+	# complete graph: load reaches the process opposite the loaded ones through
+	# a neighbour.
+	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -steps 6 -expect improve -tol 1.5 +LBDiffusionNumNbors 1 +balancer DiffusionLB)
 	# The neighbour graph (nbors.awk checks the lists +LBDebug 2 prints): four
 	# processes even against each other, each talking to its two ring
 	# neighbours only, with +LBDiffusionNumNbors 3: three neighbours each; six
@@ -394,21 +396,28 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# run checks -tol 1.6: about 10 elements per process, the heavy ones 35% of
 	# the mean process load; the rounds plan each process down to the target
 	# (1.1 times the mean) and stop, and a heavy element larger than what is
-	# left of a neighbour's share stays (step 2 ends at 1.558).
+	# left of a neighbour's share stays (step 2 ends at 1.558). Eight processes
+	# of one PE at the default (+LBDiffusionNumNbors 6), 20 elements each: two
+	# to six neighbours each and at least one with six, so the graph is not
+	# complete; -tol 1.4, which the ring misses (step 0 ends at 2.123 against a
+	# bound of 1.477; with six neighbours at 1.477).
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect improve -map process -inprocess 1 -profile uniform -nonmig 0 +LBDiffusionNumNbors 3 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=4 -v least=3 -v most=3 -f nbors.awk nbors.out
 	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -steps 4 -expect improve -tol 1.6 +LBDiffusionNumNbors 4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=6 -v least=2 -v most=4 -f nbors.awk nbors.out
+	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -n 160 -steps 4 -expect improve -tol 1.4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
+	cat nbors.out
+	awk -v procs=8 -v least=2 -v most=6 -v reach=1 -f nbors.awk nbors.out
 	rm -f nbors.out
-	# Six processes of one PE on the default ring, the processes' loads 1.15,
-	# 1.06, 0.97, 0.90, 0.97 and 1.06 times a uniform element: the first is
-	# 1.13 times the mean, above the target (1.1 times the mean), and every
-	# process is within the threshold (10%) of its neighbours. The first must
-	# send to its lighter neighbours in step 0 (-tol 1.10), and nothing may move
-	# after it (-maxmig 0).
-	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -n 600 -map process -profile uniform -nonmig 0 -blockweights 1.15/1.06/0.97/0.90/0.97/1.06 -expect improve -tol 1.10 -maxmig 0 +balancer DiffusionLB)
+	# Six processes of one PE on the ring (+LBDiffusionNumNbors 1), the
+	# processes' loads 1.15, 1.06, 0.97, 0.90, 0.97 and 1.06 times a uniform
+	# element: the first is 1.13 times the mean, above the target (1.1 times
+	# the mean), and every process is within the threshold (10%) of its ring
+	# neighbours. The first must send to its lighter neighbours in step 0
+	# (-tol 1.10), and nothing may move after it (-maxmig 0).
+	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -n 600 -map process -profile uniform -nonmig 0 -blockweights 1.15/1.06/0.97/0.90/0.97/1.06 -expect improve -tol 1.10 -maxmig 0 +LBDiffusionNumNbors 1 +balancer DiffusionLB)
 endif
 endif
 
