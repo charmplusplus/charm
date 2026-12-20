@@ -15,6 +15,10 @@ mainmodule lbsweep {
   readonly double spinSec;
   readonly int deviceMode;
   readonly double hostShare;
+  readonly int gridX;
+  readonly int numNbrs;
+  readonly double noiseFrac;
+  readonly int noiseGroup;
 
   initproc void lbsweepInitProc(void);
 
@@ -48,7 +52,7 @@ mainmodule lbsweep {
       for (step = 0; step < numSteps; step++) {
         for (iter = 0; iter < numIters; iter++) {
           serial { sendGhosts(); }
-          for (got = 0; got < 2; got++) {
+          for (got = 0; got < numNbrs; got++) {
             when recvGhost[step * numIters + iter](int ref, int from, double v)
               serial { checkGhost(ref, from, v); }
           }
