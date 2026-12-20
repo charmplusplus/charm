@@ -292,7 +292,8 @@ endif
 	# cuts far less, not because its bound is lower.
 	$(call run, ./lbsweep +p4 -expect random/improve -tol 1.1 -profile uniform -nonmig 0 -n 256 -grid 16 -steps 2 +balancer RandCentLB +balancer MetisLB +LBDebug 1) > cutrule.out 2>&1 || { cat cutrule.out; exit 1; }
 	cat cutrule.out
-	grep -q "MetisLB decision.*; applied for its cut$$" cutrule.out
+	# [[:space:]]* before the end: on Windows the output's lines end in \r\n.
+	grep -q "MetisLB decision.*; applied for its cut[[:space:]]*$$" cutrule.out
 	# The fixed part of the cut rule: at +LBMetisMinCutGain 0.4 that partition
 	# (about 80% less cut, about 0.7 of the objects moved beyond the
 	# refinement's) needs 0.4 + 2 x 0.4 x 0.7 = 96% and is not applied for its
