@@ -203,7 +203,11 @@ void LrtsInvokeRemoteDeregAckHandler(int pe, NcpyOperationInfo *ncpyOpInfo)
         CmiAbort("UCX: LrtsInvokeRemoteDeregAckHandler - ncpyOpInfo->opMode is not valid for dereg\n");
     }
 
-    UcxSendMsg(CmiNodeOf(pe), pe,
-               newNcpyOpInfo->ncpyOpInfoSize, (char*)newNcpyOpInfo,
-               UCX_RMA_TAG_DEREG_AND_ACK, UcxRmaSendCompletedAndFree);
+    void *req = UcxSendMsg(CmiNodeOf(pe), pe,
+                           newNcpyOpInfo->ncpyOpInfoSize, (char*)newNcpyOpInfo,
+                           UCX_RMA_TAG_DEREG_AND_ACK, UcxRmaSendCompletedAndFree);
+    if (req == NULL) {
+        // Sent inline: the completion callback does not run
+        CmiFree(newNcpyOpInfo);
+    }
 }
