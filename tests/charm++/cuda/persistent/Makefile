@@ -150,6 +150,14 @@ define expect_abort
 	fi
 endef
 
+# Options in TESTOPTS that stage every network put: with one of them the
+# network path cannot be taken, and net_path skips its case.
+STAGING_OPTS = $(filter +lci_no_put_signal +nordma,$(TESTOPTS))
+# the staged cases' +nordma, unless TESTOPTS already passes it (a second
+# copy would reach region_device as an unknown argument)
+NORDMA = $(filter-out $(TESTOPTS),+nordma)
+net_path = $(if $(STAGING_OPTS),@echo "region_device $(1) skipped: TESTOPTS has $(STAGING_OPTS)",$(call device_path,$(1),$(2),$(3)))
+
 # P41: region_device's B is a CkRegion::alloc region of device memory
 P41_MSG = device memory from CkRegion::alloc under +gpupool.*\[combo P41\]; give the region memory from CkDeviceMalloc
 
@@ -166,8 +174,8 @@ test: all
 	$(call expect_abort,alloc-pool,+p1 +gpupool,$(P41_MSG))
 	$(call device_path,ipc,+p4 procs=2 nodes=1 expect=ipc +ipc,$(IPC_LINE))
 	$(call device_path,ipc-pool,+p4 procs=2 nodes=1 expect=ipc -ckmalloc +ipc +gpupool,$(IPC_LINE))
-	$(call device_path,network,+p4 procs=2 nodes=1 expect=network +ipc +region_device_ipc off,$(NET_LINE))
-	$(call device_path,staged,+p4 procs=2 nodes=1 expect=staged +nordma,$(STAGED_LINE))
+	$(call net_path,network,+p4 procs=2 nodes=1 expect=network +ipc +region_device_ipc off,$(NET_LINE))
+	$(call device_path,staged,+p4 procs=2 nodes=1 expect=staged $(NORDMA),$(STAGED_LINE))
 	$(call migrate_run,test-p2,,+p2 $(STEP))
 	$(call migrate_run,test-p2-ckmalloc-gpupool,,+p2 -ckmalloc $(STEP) +gpupool)
 	$(call migrate_run,test-p4-procs-2-big-64-ipc,TESTRUN_PROCS=2,+p4 procs=2 -big 64 $(STEP) +ipc)
@@ -177,8 +185,8 @@ test: all
 	$(call migrate_run,test-p6-procs-3-elems-5-big-64-ipc,TESTRUN_PROCS=3,+p6 procs=3 -elems 5 -big 64 $(STEP) +ipc)
 
 test-2nodes: all
-	$(call device_path,2nodes-network,+p2 procs=2 nodes=2 expect=network,$(NET_LINE))
-	$(call device_path,2nodes-staged,+p2 procs=2 nodes=2 expect=staged +nordma,$(STAGED_LINE))
+	$(call net_path,2nodes-network,+p2 procs=2 nodes=2 expect=network,$(NET_LINE))
+	$(call device_path,2nodes-staged,+p2 procs=2 nodes=2 expect=staged $(NORDMA),$(STAGED_LINE))
 	$(call migrate_run,test-2nodes-p2-procs-2-nodes-2-big-64,TESTRUN_PROCS=2,+p2 procs=2 nodes=2 -big 64 $(STEP))
 	$(call migrate_run,test-2nodes-p4-procs-2-nodes-2,TESTRUN_PROCS=2,+p4 procs=2 nodes=2 $(STEP))
 
@@ -188,8 +196,8 @@ test-mock: all
 	$(call run, ./region_device +p2 -twogpus )
 	$(call run, ./region_device +p2 -twogpus -xdev )
 	$(call device_path,ipc,+p4 procs=2 nodes=1 expect=ipc +ipc,$(IPC_LINE))
-	$(call device_path,network,+p4 procs=2 nodes=1 expect=network +ipc +region_device_ipc off,$(NET_LINE))
-	$(call device_path,staged,+p4 procs=2 nodes=1 expect=staged +nordma,$(STAGED_LINE))
+	$(call net_path,network,+p4 procs=2 nodes=1 expect=network +ipc +region_device_ipc off,$(NET_LINE))
+	$(call device_path,staged,+p4 procs=2 nodes=1 expect=staged $(NORDMA),$(STAGED_LINE))
 	$(call migrate_run,test-mock-p2,,+p2 $(STEP))
 	$(call migrate_run,test-mock-p4-procs-2-big-64-ipc,TESTRUN_PROCS=2,+p4 procs=2 -big 64 $(STEP) +ipc)
 	$(call migrate_run,test-mock-p2-elems-3,,+p2 -elems 3 $(STEP))
