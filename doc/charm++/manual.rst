@@ -3168,17 +3168,30 @@ infrastructure:
   the 32 nearest level. Non-migratable objects count as fixed load on their
   PE.
 
-  A new mapping is applied only when it pays: the step's bound (the load of
-  the busiest resource) must fall by at least ``+LBMetisMinGain`` (a
-  fraction of the bound, default 0.03). Without a transfer-cost table,
-  ``+LBMetisMaxCutRise f`` also keeps out a mapping that raises the
-  communication cut across groups, in bytes, by more than the fraction
-  ``f`` of the current cut; by default there is no such limit, since with
-  one PE per device balancing objects that communicate nearly always raises
-  that cut. It has no effect while all PEs form one group, as on a build
-  without GPUs unless ``+LBTestDevices`` groups them, nor while the current
-  cut is zero. With one (``+LBCostConfig <file>``) the communication and the migrations
-  are priced into the bound instead: each edge cut between two PEs is
+  A partition computed from scratch differs from the current one in shape,
+  so even with its parts renamed (below) it moves about half of the
+  objects. MetisLB therefore also refines the current mapping: objects move
+  from the busiest PE (group) as above, each to a PE that holds one of the
+  objects it communicates with where such a PE can take it, until the
+  busiest PE is within ``+LBMetisMinGain`` (a fraction, default 0.03) of an
+  even spread. The new partition is applied when the step's bound (the load
+  of the busiest resource) under it is below the refined mapping's by at
+  least ``+LBMetisMinGain`` of the current bound, or, without a
+  transfer-cost table, when it cuts less traffic between PEs than the
+  refined mapping, in bytes, by ``+LBMetisMinCutGain`` of that cut (default
+  0.2; negative never) plus as much again for each half of the objects it
+  moves beyond those the refinement moves, at a bound no more than the floor
+  above the refined mapping's; a partition that cuts no less, for instance
+  when the objects exchange no messages, is never applied for its cut.
+  Otherwise the refined mapping is applied when its bound is at least the
+  floor below the current one, and otherwise nothing moves. So a balanced
+  or slightly noisy load stays where it is, a change in one region of the
+  load moves a few objects, and, without a table, a new partition comes
+  when it is much more local, as from a block or packed initial map; with a
+  table the cut is in the bound, and a new partition comes when its priced
+  bound is lower by the floor. With a transfer-cost table
+  (``+LBCostConfig <file>``) the communication and the migrations are
+  priced into the bound: each edge cut between two PEs is
   charged to both, at the tier the two PEs make (one process, two processes
   sharing a device, two devices on one host, or two hosts), and each
   migration to the PE it leaves, divided by the intervals the placement is
@@ -3191,14 +3204,15 @@ infrastructure:
   METIS's own partition, before the refinements, is priced as well, and
   the one with the lower bound is judged. When objects have to leave PEs
   that are no longer available, those moves are made, each to the least
-  busy PE of the group the new mapping chose for it, and the rest of the
-  new mapping only if it saves the floor over them. With ``+LBDebug``
-  MetisLB prints the bound, the cut and its verdict each step.
+  busy PE of the group the new mapping chose for it, and the refinement
+  starts from that mapping and both are judged against it as against the
+  current one above. With ``+LBDebug`` MetisLB prints the bounds, the cuts,
+  the share of the load the new partition would leave in place, and its
+  verdict each step.
 
   The new parts are renamed to the PEs they overlap most, so a nearly
-  unchanged partition moves few objects (``+LBMetisNoRemap`` turns this
-  off). Host weights are message counts when some object carries device
-  load and host time otherwise (``+LBMetisHostByMsgs`` or
+  unchanged partition moves few objects. Host weights are message counts
+  when some object carries device load and host time otherwise (``+LBMetisHostByMsgs`` or
   ``+LBMetisHostByTime`` forces either); on a GPU build, while both
   dimensions count, ``+LBMetisHostTight`` holds the host dimension within
   1.1 of an even spread. ``+LBDiffusionGpuDim`` or
@@ -3805,9 +3819,12 @@ The detailed APIs of these two methods are described as follows:
 	     to be robust against these issues and will often be able to handle
 	     them, but we make no guarantees if these rules are not obeyed). If
 	     using dynamic insertion, please ensure that insertions and calls to
-	     ``AtSync()`` cannot be interleaved and that ``doneInserting()`` is
-	     called after insertions are complete and before any element calls
-	     ``AtSync()``. Insertions and/or deletions may begin again after
+	     ``AtSync()`` cannot be interleaved and that, for the initial
+	     population, ``doneInserting()`` is called after insertions are
+	     complete and before any element calls ``AtSync()``. Elements that
+	     insert into their own array between steps need no
+	     ``beginInserting()`` or ``doneInserting()``
+	     (:numref:`dynamic_insertion`). Insertions and/or deletions may begin again after
 	     load balancing is complete (i.e. ``ResumeFromSync()`` is called for
 	     an object on the given PE for insertions or for the object in
 	     question for deletions). The same rule applies to ``migrateMe()``:
@@ -7865,13 +7882,28 @@ Dynamic Insertion
 ^^^^^^^^^^^^^^^^^
 
 In addition to creating initial array elements using ``ckNew(...)``,
-you can also create array elements during the computation.
+you can also create array elements during the computation. Insertion
+follows one rule, in two phases:
+
+- **Initial population.** ``ckNew(n)`` creates the initial elements, or
+  any chares call ``insert(...)`` and the program then calls
+  ``doneInserting()``. One chare inserting every element, and the elements
+  of another array each inserting one, are both initial populations.
+- **After the initial population, only elements of the same array
+  insert.** A new element inherits its creator's position in the sequence
+  of the array's reductions, broadcasts and AtSync load balancing steps;
+  without a creator in the array there is no position to give it. See
+  "Insertion by elements of the same array" below. The runtime does not
+  yet check this rule. Demand creation, described in the next section,
+  creates an element from a message instead; such an element takes the
+  position of the processor that creates it.
 
 You insert elements into the array by indexing the proxy and calling
 ``insert(...)``. This call optionally takes parameters, which are
 passed to the constructor, and a processor number, where the element
-will be created. Array elements can be inserted in any order from any
-processor at any time. Array elements need not be contiguous.
+will be created. During the initial population, array elements can be
+inserted in any order, from any processor, by any chare. Array elements
+need not be contiguous.
 
 If using insert to create all the elements of the array, you must call
 ``CProxy_Array::doneInserting()`` before using the array.
@@ -7911,14 +7943,15 @@ be started after the initial elements are inserted. If this is the first wave
 of insertions, and an initialization callback was set on ``CkArrayOptions`` it will be
 invoked once these initial elements have all been created. You may call
 ``doneInserting()`` multiple times, but only the first call actually
-does anything. You may even insert or destroy elements after a call to
-``doneInserting()``, with different semantics - see the reduction
-manager. For AtSync load balancing, subsequent dynamic insertion or
-deletion sessions should begin with a call to
-``CProxy_Array::beginInserting()`` and end with a call to
-``doneInserting()``. ``beginInserting()`` is also idempotent and can
-be called multiple times with only the first having any effect until
-``doneInserting()`` is called on the same array proxy on the same PE.
+does anything. After it, elements of the array may insert elements and
+destroy themselves, as described below, with no ``beginInserting()`` or
+``doneInserting()``, also under AtSync load balancing, where insertion
+must not be interleaved with ``AtSync()`` (:numref:`lbarray`).
+``CProxy_Array::beginInserting()`` holds every reduction over the array
+until the next ``doneInserting()``, so a program whose ``doneInserting()``
+waits for a reduction over the same array hangs. ``beginInserting()`` is
+idempotent: only the first call has any effect until ``doneInserting()``
+is called on the same array proxy on the same PE.
 
 If you do not specify one, the system will choose a processor to create
 an array element on based on the current map object.
@@ -7926,7 +7959,8 @@ an array element on based on the current map object.
 ``insert(...)`` is asynchronous: it sends a message to the processor that
 will hold the element, and the constructor runs when that message is
 delivered. ``doneInserting()`` does not wait for the constructors. What the
-array may be used for, and when, follows from three rules:
+array may be used for during and after the initial population, and when,
+follows from three rules:
 
 - A message to a single element may be sent at any time. It is kept until
   the element exists.
@@ -7945,12 +7979,12 @@ array may be used for, and when, follows from three rules:
   only after every ``insert(...)`` call has been made. Elements may then
   contribute from their constructors.
 
-When one chare makes all the ``insert(...)`` calls, as in the code above,
-calling ``doneInserting()`` and broadcasting after the loop satisfies these
-rules. When chares on several processors insert, for example when each
-element of one array inserts an element of another, no single processor
-knows when the last ``insert(...)`` call has been made, and the program must
-arrange it. The usual way is for every inserting chare to contribute to a
+When one chare makes all the initial ``insert(...)`` calls, as in the code
+above, calling ``doneInserting()`` and broadcasting after the loop satisfies
+these rules. When chares on several processors make the initial population,
+for example when each element of one array inserts an element of another,
+no single processor knows when the last ``insert(...)`` call has been made,
+and the program must arrange it. The usual way is for every inserting chare to contribute to a
 reduction after its ``insert(...)`` calls; the reduction's target calls
 ``doneInserting()`` and starts the first broadcast. To wait until the
 elements have been constructed as well, set an initialization callback with
@@ -7963,6 +7997,62 @@ a callback that such a constructor passes to a library, breaks the rule for
 broadcasts: it follows only that element's own ``insert(...)`` call, and an
 element that another processor inserts after the broadcast arrives there
 never receives it.
+
+**Insertion by elements of the same array.** After the initial
+population, elements insert new elements into their own array between
+steps, for example a tree piece that splits into two children, and may
+destroy themselves. No ``beginInserting()`` or ``doneInserting()`` is
+needed. A new element inherits its creator's position; the runtime
+implements this with the state of the processor that calls ``insert(...)``,
+at the time of the call:
+
+- The new element's first reduction is that processor's current one, or
+  the next one if that processor has already started the current one.
+  Every new element is therefore counted exactly once, in a definite
+  reduction.
+- It receives every broadcast that had not reached that processor: every
+  broadcast sent after the call, but not the one whose entry method made it.
+
+That state equals the creator's own position when the creator has
+contributed to the current reduction before inserting, as in the code
+below, or when the inserts happen in a quiescent phase, between phases
+separated by quiescence detection (see :numref:`sec:qd`), as the AMR
+mini-app does when it refines its mesh. The children then contribute first
+to the creator's next reduction and receive the next broadcast. Two
+conditions keep this exact. First, no element contributes to a reduction
+before the result of the previous one has arrived; otherwise a
+contribution to the next reduction can already be waiting on the inserting
+processor, and the children are counted one reduction later. Second, the
+inserts start after ``doneInserting()`` has reached the inserting
+processor. A completed reduction over the array guarantees that and a
+broadcast does not, since a broadcast sent after ``doneInserting()`` can
+arrive before it: start inserting after the array's first reduction has
+completed (an array created with ``ckNew(n)`` needs no wait).
+
+An element that inserts before it contributes gives its children its
+current reduction when no element on its processor and no processor below
+it in the reduction tree has contributed yet; inserts made before
+``doneInserting()`` has arrived, or inside ``beginInserting()``, can do the
+same. Such children do not receive the broadcast being handled; if that
+broadcast is what asks for the step's contribution, the reduction does not
+complete. With AtSync load balancing, the rule of :numref:`lbarray` still
+applies: no insertion between ``AtSync()`` and ``ResumeFromSync()``.
+
+.. code-block:: c++
+
+   void Piece::step(int s) {  // broadcast by the target of the reduction
+     contribute(sizeof(mass), &mass, CkReduction::sum_long_long,
+                CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
+     if (mustSplit()) {
+       // After contribute: the children contribute first at step s+1,
+       // and receive step(s+1) but not step(s).
+       thisProxy[2 * thisIndex].insert(mass / 2, CkMyPe());
+       thisProxy[2 * thisIndex + 1].insert(mass - mass / 2, CkMyPe());
+       ckDestroy();  // its contribution to step s stays counted
+     }
+   }
+
+``tests/charm++/member_insert`` checks these rules.
 
 A demonstration of dynamic insertion is available:
 ``examples/charm++/hello/fancyarray``

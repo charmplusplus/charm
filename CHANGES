@@ -525,6 +525,14 @@ Arrays, reductions, multicast and load balancing:
   checks DistributedLB against what it guarantees (-expect distlb)
   (#4568).
 
+- TreeLB's GreedyRefine (GreedyRefineLB) placed objects of equal load,
+  and chose among PEs of equal load, in the order the PEs' statistics
+  arrived, so with equal loads the number of migrations varied from
+  run to run (lbsweep's GreedyRefineLB row, step 2: 20 to 35 of 60 on
+  Linux). Objects of equal load are now placed least loaded old PE
+  first, then by PE and index, and PEs of equal load are taken in PE
+  order (#4574).
+
 - Array broadcasts are stored and checked by epoch for every array,
   including arrays with setStaticInsertion(true) and
   setAnytimeMigration(false) (TCharm, AMPI, CkIO), so a broadcast
@@ -675,6 +683,31 @@ Arrays, reductions, multicast and load balancing:
   Manual: "Predicting an Element's Load"; internals in
   doc/internals/lb-measurement.md; test load_balancing/model_load,
   example load_balancing/predict_load.
+
+- MetisLB no longer repartitions at every step. A partition computed
+  from scratch has a different shape from the current one, so even with
+  its parts renamed it moved about half of the objects, and measurement
+  noise alone crossed the 3% floor: on 512 PEs of Frontier (particles2d,
+  32 cells per PE) it moved 8,100-13,500 of 16,384 cells at every step.
+  MetisLB now also refines the current mapping (from the busiest PEs to
+  PEs that hold a neighbour of the moving object, until the busiest is
+  within +LBMetisMinGain of an even spread) and applies the new
+  partition only when its bound is lower than the refined mapping's by
+  the floor or, without +LBCostConfig, its cut between PEs is lower by
+  +LBMetisMinCutGain (default 0.2) plus as much again for each half of
+  the objects it moves beyond those the refinement moves. In a
+  simulation of that run the steps after the first move 0.7-1.9% of the
+  cells. With unavailable PEs, a new partition much more local than the
+  moves off those PEs is now applied by default (lbsweep's -leave 1 row:
+  21-45 moves for a 75-85% lower cut, where 16 moved before);
+  +LBMetisMinCutGain -1 restores the old result. lbsweep has -grid (a 2D
+  torus), -noise and -noisegroup (loads measured high on some PEs or on
+  a device group), -edges 0 (no messages) and -profile block, rows that
+  fail when each step applies a new partition, and rows that check the
+  verdicts of the cut rule, of an unavailable PE and of a cost table.
+  The options +LBMetisMaxCutRise (a ceiling on the cut across device
+  groups) and +LBMetisNoRemap (no relabelling of the new parts) are
+  removed (#4567).
 
 - Availability vector: set_avail_vector is called on PE 0, and the
   load balancing decisions take the vector to every process; a call
