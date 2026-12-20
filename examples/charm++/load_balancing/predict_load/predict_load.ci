@@ -1,0 +1,14 @@
+mainmodule predict_load {
+  readonly CProxy_Main mainProxy;
+  readonly bool measuredOnly;
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry [reductiontarget] void phaseDone();
+  };
+
+  array [1D] Block {
+    entry Block();
+    entry void phase(int p);
+  };
+};

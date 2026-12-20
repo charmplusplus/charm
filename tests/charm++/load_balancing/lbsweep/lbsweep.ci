@@ -1,5 +1,6 @@
 mainmodule lbsweep {
   readonly CProxy_Main mainProxy;
+  readonly CProxy_Spinner spinner;
   readonly int numElems;
   readonly int numSteps;
   readonly int numIters;
@@ -48,6 +49,7 @@ mainmodule lbsweep {
     entry void recvGhost(int ref, int from, double v);
     entry void ResumeFromSync();
     entry void proceed();
+    entry void spun();
     entry void run() {
       for (step = 0; step < numSteps; step++) {
         for (iter = 0; iter < numIters; iter++) {
@@ -57,8 +59,11 @@ mainmodule lbsweep {
               serial { checkGhost(ref, from, v); }
           }
         }
+        if (step == 0 && spinSec > 0 && thisIndex == (3 * numElems) / 4) {
+          serial { spinner[CkMyPe()].spin(thisProxy, thisIndex); }
+          when spun() { }
+        }
         serial {
-          if (step == 0 && spinSec > 0 && thisIndex == (3 * numElems) / 4) spin();
           prevPE = CkMyPe();
           AtSync();
           if (manualLB) contribute(CkCallback(CkReductionTarget(Main, readyForLB), mainProxy));
@@ -69,5 +74,10 @@ mainmodule lbsweep {
         }
       }
     };
+  };
+
+  group Spinner {
+    entry Spinner();
+    entry void spin(CProxy_Elem elems, int idx);
   };
 };

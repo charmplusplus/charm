@@ -40,6 +40,8 @@ private:
   int omsRegistering;
   LBCommTable* commTable;
   bool statsAreOn;
+  // GetObjData is running the objects' stepLoad callbacks (program code).
+  bool readingObjs = false;
   double obj_walltime;
   LBMachineUtil machineUtil;
   CkSyncBarrier* syncBarrier;

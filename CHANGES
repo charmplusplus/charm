@@ -659,6 +659,35 @@ Arrays, reductions, multicast and load balancing:
   +LBDump/+LBSim, meta_lb_test runs the model in CI, and megatest has
   a nodegroup reduction test with early contributions (#4257).
 
+- Load balancing: an element whose load the program sets
+  (usesAutoMeasure = false, UserSetLBLoad) is timed like any other, and
+  its time counts as object time on its PE, no longer as the PE's
+  background load; the statistics read the value it set. Before, a
+  balancer counted such an element twice: as background on its current
+  PE and as its set load wherever it placed it. The set value is used
+  once (a step at which none was set reads 0) and is not scaled under
+  +LBAsync. Manual: "Model-based Load Balancing"; internals in
+  doc/internals/lb-measurement.md; new test load_balancing/model_load;
+  lbsweep's -spin lines now make the background with a group's entry
+  method.
+
+- Load balancing: an array element can give the balancer its own load
+  for a step by overriding CkMigratable::predictLBLoad(double
+  measuredLoad) (default: the load as is). The runtime calls it once per
+  element per step, on the element's PE, when the PE's statistics are
+  read, so the measured load includes the entry method that called
+  AtSync(); an element with usesAutoMeasure = false gets the value its
+  UserSetLBLoad set. The returned value replaces the element's load in
+  the statistics (and in what +LBDump writes), not in the PE's
+  background or in getObjTime(). It covers the host load, under every
+  balancer family, +LBAsync and +MetaLB. A negative or non-finite value
+  aborts, and so does a hook that creates, destroys or migrates an
+  element. CentralLB and HybridBaseLB size their communication data after
+  reading the objects' loads, so a hook may send under +LBCommOn.
+  Manual: "Predicting an Element's Load"; internals in
+  doc/internals/lb-measurement.md; test load_balancing/model_load,
+  example load_balancing/predict_load.
+
 - MetisLB no longer repartitions at every step. A partition computed
   from scratch has a different shape from the current one, so even with
   its parts renamed it moved about half of the objects, and measurement
