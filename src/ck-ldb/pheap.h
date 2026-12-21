@@ -65,7 +65,7 @@ class ProcHeap
     Q[pos] = Q.back();
     Q.pop_back();
     elem_pos[ptr(Q[pos])->id] = pos;
-    if (ptr(Q[pos / 2])->getLoad() > ptr(Q[pos])->getLoad())
+    if (lighter(Q[pos], Q[pos / 2]))
       siftUp(pos);
     else
       siftDown(pos);
@@ -77,15 +77,21 @@ class ProcHeap
   }*/
 
  private:
+  // Less load, or equal load and a lower PE: the top does not depend on the
+  // order in which the processors were added.
+  static bool lighter(const P& a, const P& b)
+  {
+    const float la = ptr(a)->getLoad(), lb = ptr(b)->getLoad();
+    return la < lb || (la == lb && ptr(a)->id < ptr(b)->id);
+  }
+
   void min_heapify(int i)
   {
     const int left = 2 * i;
     const int right = 2 * i + 1;
     int smallest = i;
-    if ((left < Q.size()) && (ptr(Q[left])->getLoad()) < ptr(Q[smallest])->getLoad())
-      smallest = left;
-    if ((right < Q.size()) && (ptr(Q[right])->getLoad()) < ptr(Q[smallest])->getLoad())
-      smallest = right;
+    if ((left < Q.size()) && lighter(Q[left], Q[smallest])) smallest = left;
+    if ((right < Q.size()) && lighter(Q[right], Q[smallest])) smallest = right;
     if (smallest != i)
     {
       // swap(i, smallest);
@@ -105,7 +111,7 @@ class ProcHeap
   {
     if (pos == 1) return;  // reached root
     int ppos = pos / 2;
-    if (ptr(Q[ppos])->getLoad() > ptr(Q[pos])->getLoad())
+    if (lighter(Q[pos], Q[ppos]))
     {
       std::swap(Q[ppos], Q[pos]);
       elem_pos[ptr(Q[ppos])->id] = ppos;
@@ -120,7 +126,7 @@ class ProcHeap
     int c2 = pos * 2 + 1;
     if (c1 >= Q.size()) return -1;
     if (c2 >= Q.size()) return c1;
-    if (ptr(Q[c1])->getLoad() < ptr(Q[c2])->getLoad())
+    if (lighter(Q[c1], Q[c2]))
       return c1;
     else
       return c2;
@@ -130,7 +136,7 @@ class ProcHeap
   {
     int cpos = minChild(pos);
     if (cpos == -1) return;
-    if (ptr(Q[pos])->getLoad() > ptr(Q[cpos])->getLoad())
+    if (lighter(Q[cpos], Q[pos]))
     {
       std::swap(Q[pos], Q[cpos]);
       elem_pos[ptr(Q[cpos])->id] = cpos;

@@ -17,7 +17,8 @@ EVENT = os.environ.get("EVENT", "pull_request")
 # Directories outside TEST_DIRS that a job of its own runs.
 JOB_DIRS = {
     "ampi": ["tests/ampi/", "tests/campi/", "examples/ampi/",
-             "tests/charm++/migratable_threads/"],
+             "tests/charm++/migratable_threads/", "tests/charm++/collide/",
+             "examples/charm++/wave2d/"],
     "syncft": ["tests/charm++/memckpt_rollback/", "tests/ampi/memckpt/",
                "tests/campi/jacobi3d/", "tests/charm++/load_balancing/lbsweep/"],
     "mpi_interop": ["tests/charm++/mpi-interop/"],

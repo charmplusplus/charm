@@ -417,9 +417,8 @@ void CentralLB::BuildStatsMsg()
 #if CMK_LBDB_ON
   // build and send stats
   const int osz = lbmgr->GetObjDataSz();
-  const int csz = lbmgr->GetCommDataSz();
 
-  CLBStatsMsg* msg = new CLBStatsMsg(osz, csz);
+  CLBStatsMsg* msg = new CLBStatsMsg(osz, 0);
   _MEMCHECK(msg);
   msg->from_pe = CkMyPe();
   //msg->serial = CrnRand();
@@ -452,7 +451,8 @@ void CentralLB::BuildStatsMsg()
 
   msg->objData.resize(osz);
   lbmgr->GetObjData(msg->objData.data());
-  msg->commData.resize(csz);
+  // After GetObjData: an element's predictLBLoad may send, adding a record.
+  msg->commData.resize(lbmgr->GetCommDataSz());
   lbmgr->GetCommData(msg->commData.data());
 //  lbmgr->ClearLoads();
   DEBUGF(("PE %d BuildStatsMsg %d objs, %d comm\n",CkMyPe(),msg->n_objs,msg->n_comm));
@@ -526,20 +526,6 @@ void CentralLB::Migrated(int waitBarrier)
     }
   }
 #endif
-}
-
-void CentralLB::MissMigrate(int waitForBarrier)
-{
-  Migrated(waitForBarrier);
-}
-
-// An element destroyed after this balancer's move for it was delivered to its
-// PE but before the move was made (posted under +LBAsync, or buffered until the
-// element is ready to migrate): its destination stops waiting for it, as for
-// one that died before the decision reached its PE.
-void CentralLB::MoveDropped(int toPe, int waitBarrier)
-{
-  thisProxy[toPe].MissMigrate(waitBarrier);
 }
 
 // build a complete data from bufferred messages

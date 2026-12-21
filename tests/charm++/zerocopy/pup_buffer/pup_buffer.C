@@ -32,11 +32,13 @@ class arr : public CBase_arr {
   CkCallback cb;
   int iteration;
   int counts[4];
+  int packedOnNode; // the process that packed this element for migration
 
   public:
     arr() {
       buffer = (int *)malloc(sizeof(int) * SIZE);
       iteration = 0;
+      packedOnNode = CkMyNode();
 
       usesAtSync = true;
 
@@ -74,6 +76,8 @@ class arr : public CBase_arr {
       p|cb;
       p|numAtSync;
       p|numNonAtSync;
+      if(p.isPacking()) packedOnNode = CkMyNode();
+      p|packedOnNode;
 
       if(iteration % 2 == 0) // Test pup_buffer custom
         p.pup_buffer(buffer, SIZE, buff_allocate, buff_deallocate);
@@ -134,6 +138,13 @@ class arr : public CBase_arr {
     }
 
     void ckJustMigrated() { // Test data when ckJustMigrated is called by RTS
+      // The default pup_buffer gets the buffer from another process into
+      // memory aligned like CmiAlloc data
+      int off = (int)((uintptr_t)buffer % CMI_ALLOC_ALIGN);
+      if(iteration % 2 == 1 && packedOnNode != CkMyNode() && off != 0)
+        CkAbort("pup_buffer: element %d's buffer arrived from process %d at %p, "
+                "%d bytes past a %d-byte boundary\n", thisIndex, packedOnNode,
+                (void *)buffer, off, CMI_ALLOC_ALIGN);
       verify(1); // local, just after migration
     }
 
