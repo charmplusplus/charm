@@ -734,6 +734,94 @@ jobs:
           path: ci-results
           if-no-files-found: ignore
 
+  # Windows on ARM64: the same build and tests as reconverse-win-x86_64, on
+  # GitHub's ARM64 Windows runner. It has to build natively: the build runs
+  # charmxi, which an x64 runner could not run if compiled for ARM64. Cygwin
+  # has no ARM64 port, so the x64 Cygwin runs under Windows' x64 emulation;
+  # MSVC (vcvarsall arm64) and everything it builds are native.
+  reconverse-win-arm8:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
+    timeout-minutes: 150
+    runs-on: windows-11-arm
+    defaults:
+      run:
+        shell: C:\cygwin\bin\bash.exe --login --norc -eo pipefail -o igncr '{0}'
+    env:
+      CHERE_INVOKING: 1
+      CI_JOB: reconverse-win-arm8
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
+    steps:
+      - name: check out with LF line endings
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - uses: cygwin/cygwin-install-action@v4
+        with:
+          packages: cmake make gcc-core
+      # cl, link and armasm64 for ARM64, hosted on ARM64.
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: arm64
+      # Under the same watchdog as reconverse-win-x86_64's configure.
+      - name: configure
+        timeout-minutes: 30
+        run: |
+          # Which tools Cygwin's shell finds: CMake must be Cygwin's, the
+          # compiler tools MSVC's ARM64-hosted ones.
+          command -v cmake make cpp cl link armasm64 || true
+          cmake --version || echo "::error::cmake --version failed with $?"
+          trace=$PWD/configure-trace.log
+          ./build charm++ reconverse-win-arm8 -g --only-configure \
+            --with-cmake-args="--trace --trace-redirect=$trace" < /dev/null &
+          configure=$!
+          (
+            for _ in $(seq 1500); do
+              sleep 1
+              kill -0 "$configure" 2>/dev/null || exit 0
+            done
+            echo "::error::configure still running after 25 minutes; its last trace lines and the running processes follow"
+            tail -n 40 "$trace"
+            ps -W
+            kill "$configure"
+          ) &
+          watchdog=$!
+          rc=0
+          wait "$configure" || rc=$?
+          wait "$watchdog" || true
+          # buildcmake does not pass on CMake's status: check for its output.
+          if [[ $rc -eq 0 && ! -f reconverse-win-arm8/Makefile ]]; then
+            echo "::error::configure produced no Makefile; the end of CMake's trace and configure log follow"
+            tail -n 60 "$trace" || true
+            tail -n 80 reconverse-win-arm8/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
+            rc=1
+          fi
+          exit $rc
+      - name: build
+        id: build
+        timeout-minutes: 90
+        run: make -C reconverse-win-arm8 -j4
+      - name: build tests
+        timeout-minutes: 30
+        env:
+          DIRS: ${{ needs.plan.outputs.dirs_win_build }}
+        run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-win-arm8/bin/charmc
+      - name: test (single process)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        env:
+          DIRS: ${{ needs.plan.outputs.dirs_other }}
+        run: .github/ci/run-tests.sh test 1p -- RUN_PROCS=
+      - name: keep the results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-results-${{ github.job }}
+          path: ci-results
+          if-no-files-found: ignore
+
   # Race/stress tier: error checking live (CkEnforce-heavy tests with teeth),
   # heavy anytime-migration stress (the #3939 regression class), QD settles,
   # both process shapes. This is the job that hunts the bug class this line's
@@ -913,6 +1001,7 @@ jobs:
       - reconverse-linux-arm8
       - reconverse-darwin-arm64
       - reconverse-win-x86_64
+      - reconverse-win-arm8
       - reconverse-linux-stress
       - ampi-linux-x86_64
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.code == 'true' && needs.plan.outputs.report != 'off' }}

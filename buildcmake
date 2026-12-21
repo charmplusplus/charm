@@ -662,14 +662,44 @@ if [[ $opt_network == "mpi" && $my_os == "win" ]]; then
 fi
 
 # Windows: MSVC, driven from Cygwin through the unix2nt_cc wrapper, which maps
-# Unix compiler options onto cl, link and ml64. A Windows build is a single
-# process with no network, so reconverse gets neither LCI nor LCW.
+# Unix compiler options onto cl, link and ml64 (armasm64 on ARM64). A Windows
+# build is a single process with no network, so reconverse gets neither LCI
+# nor LCW.
 if [[ $my_os == "win" && ( -z $opt_CC || $opt_CC == "msvc" ) ]]; then
   opt_CC="$my_srcdir/src/arch/win/unix2nt_cc"
   opt_CXX="$opt_CC"
   opt_FC=
   opt_reconverse_fetch_lci=0
   opt_cmake_extra_args+=(-DRECONVERSE_TRY_ENABLE_COMM_LCI2=OFF -DRECONVERSE_TRY_ENABLE_COMM_LCW=OFF)
+
+  # The MSVC environment fixes the target (vcvarsall x64, arm64 or x64_arm64),
+  # so it has to be the one the version names. vcvarsall records it in
+  # VSCMD_ARG_TGT_ARCH; CMake checks the compiler itself again at configure.
+  case "$opt_arch" in
+    x86_64) win_tgt=x64 win_prompt='x64 Native Tools' ;;
+    arm8) win_tgt=arm64 win_prompt='ARM64 Native Tools' ;;
+    *) win_tgt='' win_prompt='' ;;
+  esac
+  if [[ -n $win_tgt && -n ${VSCMD_ARG_TGT_ARCH:-} && ${VSCMD_ARG_TGT_ARCH,,} != "$win_tgt" ]]; then
+    echo "Error: $actual_triplet needs MSVC targeting $win_tgt, but this shell's" >&2
+    echo "  MSVC environment targets $VSCMD_ARG_TGT_ARCH. Start Cygwin from the" >&2
+    echo "  $win_prompt Command Prompt for VS 2022 (or run vcvarsall.bat $win_tgt first)." >&2
+    exit 1
+  fi
+  # The build runs programs it compiles (charmxi translates every .ci file),
+  # so Charm++ for ARM64 has to be built on ARM64 Windows; MSVC's x64-hosted
+  # cross compiler alone does not make that possible. Cygwin is an x64
+  # program there and runs emulated, so uname says x86_64 either way; the
+  # machine's own processor architecture is in the registry.
+  win_machine_key='/proc/registry/HKEY_LOCAL_MACHINE/SYSTEM/CurrentControlSet/Control/Session Manager/Environment/PROCESSOR_ARCHITECTURE'
+  if [[ $opt_arch == "arm8" && -r $win_machine_key ]]; then
+    win_machine=$(tr -d '\0' < "$win_machine_key")
+    if [[ $win_machine != ARM64 ]]; then
+      echo "Warning: $actual_triplet is being built on a $win_machine machine. The" >&2
+      echo "  build runs the ARM64 programs it compiles, such as charmxi, so it" >&2
+      echo "  cannot finish there; build on ARM64 Windows." >&2
+    fi
+  fi
 fi
 
 [[ $opt_production -eq 0 ]] && opt_production='Debug' || opt_production='Release'

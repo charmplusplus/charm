@@ -112,16 +112,19 @@ endif()
 set(TARGET "charm++" CACHE STRING "Target build type, can be one of charm++,AMPI,LIBS,ChaNGa,everylb")
 set(ARCH "" CACHE STRING "Target architecture, can be one of i386,x86_64,arm7,arm8,ppc64le") # By default, detect arch we are running on.
 
+# Maps a processor name onto Charm++'s CPU names. Windows spells them its own
+# way: x64 or AMD64 (CMAKE_SYSTEM_PROCESSOR, MSVC's architecture id), ARM64,
+# and X86.
 function(charm_determine_arch output input)
-  if(input STREQUAL "x86_64" OR input STREQUAL "AMD64")
+  if(input STREQUAL "x86_64" OR input STREQUAL "AMD64" OR input STREQUAL "x64")
     set(retval "x86_64")
-  elseif(input STREQUAL "i386" OR input STREQUAL "i686")
+  elseif(input STREQUAL "i386" OR input STREQUAL "i686" OR input STREQUAL "X86")
     set(retval "i386")
   elseif(input STREQUAL "powerpc" OR input MATCHES "^ppc")
     set(retval "ppc64le")
   elseif(input MATCHES "armv6" OR input MATCHES "armv7")
     set(retval "arm7")
-  elseif(input MATCHES "aarch64" OR input MATCHES "arm64")
+  elseif(input MATCHES "aarch64" OR input MATCHES "arm64" OR input STREQUAL "ARM64")
     set(retval "arm8")
   else()
     set(retval ${input})
@@ -137,7 +140,27 @@ set(CHARM_CPU ${ARCH})
 
 charm_determine_arch(CHARM_HOST_CPU ${CMAKE_HOST_SYSTEM_PROCESSOR})
 
-if(NOT CHARM_CPU STREQUAL CHARM_HOST_CPU)
+# MSVC compiles for the CPU its environment was set up for (vcvarsall x64,
+# arm64 or x64_arm64), whatever the version says; stop here, not in the
+# middle of the build, when the two differ. (The id is ARM64EC for /arm64EC,
+# which no Windows version builds.)
+if(CMK_COMPILER STREQUAL "msvc" AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID)
+  charm_determine_arch(_msvc_cpu ${CMAKE_CXX_COMPILER_ARCHITECTURE_ID})
+  if(NOT _msvc_cpu STREQUAL CHARM_CPU)
+    message(FATAL_ERROR
+        "This version is for ${CHARM_CPU}, but MSVC here targets "
+        "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}. Start the build shell from the "
+        "Native Tools Command Prompt for the version's CPU (x64 for x86_64, "
+        "ARM64 for arm8); see README.windows.md.")
+  endif()
+endif()
+
+if(CMK_COMPILER STREQUAL "msvc" AND NOT CHARM_CPU STREQUAL CHARM_HOST_CPU)
+  # Not a cross-compile to set up: MSVC targets what its environment says,
+  # and the host can look foreign when it is not. Cygwin, which runs this
+  # CMake, is an x64 program and runs emulated on ARM64 Windows.
+  message(STATUS "Building for ${CHARM_CPU} with MSVC; CMake runs as ${CHARM_HOST_CPU}.")
+elseif(NOT CHARM_CPU STREQUAL CHARM_HOST_CPU)
   if (CHARM_CPU STREQUAL "i386" AND CHARM_HOST_CPU STREQUAL "x86_64")
     message(STATUS "Attempting to cross-compile from ${CHARM_HOST_CPU} to ${CHARM_CPU}.")
     set(CMAKE_C_FLAGS -m32)
@@ -1108,6 +1131,19 @@ endif()
 
 if (NOT CMK_WINDOWS)
   file(APPEND ${optfile_sh} "CMK_LIBS=\"$CMK_LIBS -lz ${DL_LIB}\"\n")
+endif()
+
+# A static libreconverse (the Windows builds) does not carry its own
+# dependencies the way the shared one does, so programs that charmc links must
+# name them: hwloc, when reconverse was built with CPU affinity.
+if(TARGET reconverse)
+  get_target_property(_reconverse_type reconverse TYPE)
+  get_target_property(_reconverse_deps reconverse LINK_LIBRARIES)
+  if(_reconverse_type STREQUAL "STATIC_LIBRARY" AND "HWLOC::HWLOC" IN_LIST _reconverse_deps)
+    # HWLOC::HWLOC is an imported target of reconverse's directory and not
+    # visible here; FindHWLOC's cache entry is.
+    file(APPEND ${optfile_sh} "CMK_LIBS=\"$CMK_LIBS ${HWLOC_LIBRARY}\"\n")
+  endif()
 endif()
 
 if(CMK_COVERAGE)

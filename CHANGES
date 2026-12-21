@@ -97,6 +97,10 @@ Runtime (reconverse):
   reconverse for one process with several PEs (reconverse #304,
   #316; #4087).
 
+- Windows on ARM64: the target reconverse-win-arm8 builds Charm++ for
+  ARM64 Windows with MSVC (armasm64 context switching), in the same
+  single-process form as reconverse-win-x86_64.
+
 - Interoperation with MPI programs (#4130, reconverse #318): an MPI
   program calls CharmLibInit(MPI_COMM_WORLD, ...) after MPI_Init,
   runs Charm++ libraries in phases, and keeps using MPI after
@@ -986,8 +990,8 @@ Tests, CI and tooling:
 Build and packaging:
 
 - Targets are reconverse-<os>-<arch>: reconverse-linux-x86_64,
-  reconverse-linux-arm8, reconverse-darwin-arm8, reconverse-win-x86_64
-  and the others under src/arch. The build words nolb, tsan,
+  reconverse-linux-arm8, reconverse-darwin-arm8, reconverse-win-x86_64,
+  reconverse-win-arm8 and the others under src/arch. The build words nolb, tsan,
   perftools and craype set the matching CMake options (#4067).
 
 - --with-production passes CMK_OPTIMIZE to every object, including
