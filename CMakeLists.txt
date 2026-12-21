@@ -939,6 +939,8 @@ add_dependencies(modulecompletion ck)
 
 # testrun
 configure_file(src/scripts/testrun bin/ COPYONLY)
+# sshrun: launcher for reconverse programs on machines reached by ssh
+configure_file(src/scripts/sshrun bin/ COPYONLY)
 
 # Charm++ libraries
 

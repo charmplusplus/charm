@@ -1,0 +1,158 @@
+#!/bin/bash
+# sshrun -n NPROCS [-H hostfile] [-x VAR=VALUE ...] program [args]
+#
+# Starts a Charm++ program as NPROCS processes on machines reached by ssh,
+# for clusters and cloud instances that have no batch system. Each process
+# gets the variables of LCI's TCP bootstrap (LCT_PMI_BACKEND=tcp, RANK,
+# WORLD_SIZE, LCI_MASTER_ADDR, LCI_MASTER_PORT). Run it on the first host of
+# the host file, from a directory every host has at the same path.
+#
+# The host file has one host per line (first word; lines starting with # are
+# skipped). It is given by -H, or by SSHRUN_HOSTFILE, or is ./hosts.
+# With fewer hosts than processes, processes are placed in blocks: with 4
+# processes and 2 hosts, 0 and 1 on the first host, 2 and 3 on the second.
+# Otherwise process r runs on host r, and hosts past the first NPROCS are
+# not used. For another placement, list a host once per process in the
+# order wanted.
+#
+# Environment variables whose names start with CHARM_, CK_, CMI_, LCI_, FI_,
+# CUDA_, LCT_PMI_TCP or LCT_LOG are passed to every process; others are
+# not, and are given with -x. The five bootstrap variables are always the
+# ones sshrun sets, except where -x names one. Options come before the program, in any order, so it can
+# be used as TESTRUN_LAUNCHER ("sshrun -H file" followed by "-n N").
+#
+# The remote commands run in bash, whatever the login shell is. Each process
+# gets the hard locked-memory limit (ulimit -l) of a login on its host as its
+# soft limit; InfiniBand needs that to be large (unlimited), which only the
+# host's administrator can set (memlock in /etc/security/limits.d).
+#
+# Exit status: 0 if every process exits 0, otherwise the status of the
+# process that failed first (128 + the signal number if a signal killed it,
+# 255 if ssh could not start it). When a process fails, the others get
+# SSHRUN_GRACE seconds (default 10) and are then killed. SSHRUN_PORT sets
+# the bootstrap port; by default a free one below 32768 is chosen.
+set -u
+me=sshrun
+N=""; HF=${SSHRUN_HOSTFILE:-hosts}; EXTRA=()
+while getopts "n:H:x:" o; do
+  case $o in
+    n) N=$OPTARG ;;
+    H) HF=$OPTARG ;;
+    x) case $OPTARG in [A-Za-z_]*=*) EXTRA+=("$OPTARG") ;; *) echo "$me: -x takes VAR=VALUE, not '$OPTARG'" >&2; exit 2 ;; esac ;;
+    *) echo "usage: $me -n NPROCS [-H hostfile] [-x VAR=VALUE ...] program [args]" >&2; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+case $N in ''|*[!0-9]*|0) echo "$me: give the number of processes with -n" >&2; exit 2 ;; esac
+[ $# -ge 1 ] || { echo "$me: no program" >&2; exit 2; }
+[ -r "$HF" ] || { echo "$me: cannot read host file $HF" >&2; exit 2; }
+HOSTS=()
+while read -r h _ || [ -n "$h" ]; do
+  case $h in ''|\#*) ;; *) HOSTS+=("$h") ;; esac
+done < "$HF"
+NH=${#HOSTS[@]}
+[ "$NH" -ge 1 ] || { echo "$me: no hosts in $HF" >&2; exit 2; }
+
+# The bootstrap port on the first host: below Linux's range for outgoing
+# connections, and not in use where that can be checked.
+PORT=${SSHRUN_PORT:-}
+if [ -z "$PORT" ]; then
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    PORT=$((20000 + RANDOM % 12000))
+    command -v ss >/dev/null 2>&1 || break
+    ss -Htln "sport = :$PORT" 2>/dev/null | grep -q . || break
+  done
+fi
+GRACE=${SSHRUN_GRACE:-10}
+TAG=sshrun.$$.$RANDOM
+CMD=$(printf '%q ' "$@")
+FWD=""
+for v in $(compgen -e | grep -E '^(CHARM_|CK_|CMI_|LCI_|LCT_PMI_TCP|LCT_LOG|FI_|CUDA_)'); do
+  FWD+="$v=$(printf '%q' "${!v}") "
+done
+XTRA=""
+for x in ${EXTRA[@]+"${EXTRA[@]}"}; do XTRA+="$(printf '%q' "$x") "; done
+# The remote side always runs bash, with its script on standard input, whatever
+# the login shell is (csh and tcsh do not take the sh syntax used here).
+SSH="ssh -o BatchMode=yes -o ConnectTimeout=10"
+D=$(mktemp -d) || exit 2
+pids=()
+# Fewer hosts than processes: blocks. Otherwise process r on host r.
+host_of() { if [ "$NH" -ge "$N" ]; then echo "${HOSTS[$1]}"; else echo "${HOSTS[$(($1 * NH / N))]}"; fi; }
+# The hosts in use, each once.
+USED=()
+for ((r = 0; r < N; r++)); do
+  h=$(host_of $r); seen=0
+  for u in ${USED[@]+"${USED[@]}"}; do [ "$u" = "$h" ] && seen=1; done
+  [ $seen -eq 0 ] && USED+=("$h")
+done
+# Kills what is left of this run: one ssh per host, all hosts at once. Each
+# process was started in an ssh session of its own, so its process group
+# holds the program and what the program started (a wrapper's children too);
+# the group is killed unless it is this cleanup's own.
+# The hosts answered at launch, so the connect timeout here is short; a
+# second call does nothing.
+killed=0
+kill_all() {
+  [ $killed -eq 0 ] || return 0
+  killed=1
+  local u k=()
+  for u in "${USED[@]}"; do
+    ssh -o BatchMode=yes -o ConnectTimeout=3 "$u" bash -s >/dev/null 2>&1 <<< "me=\$(ps -o pgid= -p \$\$ | tr -d ' ')
+for f in /tmp/$TAG.*.pid; do
+  [ -e \"\$f\" ] || continue
+  p=\$(cat \"\$f\")
+  if [ -n \"\$p\" ]; then
+    g=\$(ps -o pgid= -p \$p 2>/dev/null | tr -d ' ')
+    if [ -n \"\$g\" ] && [ \"\$g\" != \"\$me\" ]; then kill -9 -- -\$g; else pkill -9 -P \$p; kill -9 \$p; fi
+  fi
+  rm -f \"\$f\"
+done" &
+    k+=($!)
+  done
+  wait "${k[@]}" 2>/dev/null
+}
+# Every process connects to the first host by the name given in the file, so
+# a name that means "this machine" works only when no other host is used.
+case ${HOSTS[0]} in localhost|127.*|::1)
+  [ "${#USED[@]}" -eq 1 ] || { echo "$me: the first host is ${HOSTS[0]}, which the other hosts cannot use to reach it; give its name or address" >&2; exit 2; } ;;
+esac
+trap 'kill_all; wait 2>/dev/null; rm -rf "$D"; exit 130' INT TERM HUP
+for ((r = 0; r < N; r++)); do
+  h=$(host_of $r)
+  # The remote shell raises its locked-memory limit as far as the hard limit
+  # allows (InfiniBand and RoCE lock the memory they register; a login over
+  # ssh gets the system default, 8 MB on many Linux systems, unless
+  # /etc/security/limits.d raises it), records its process id, runs the
+  # program, removes the record and returns the program's status (128 +
+  # signal if it was killed). Forwarded variables come first, so that the
+  # five set here win over them.
+  ( $SSH "$h" bash -s <<< "ulimit -l unlimited 2>/dev/null || ulimit -l \$(ulimit -H -l) 2>/dev/null
+cd $(printf '%q' "$PWD") && echo \$\$ > /tmp/$TAG.$r.pid && env $FWD LCT_PMI_BACKEND=tcp RANK=$r WORLD_SIZE=$N LCI_MASTER_ADDR=${HOSTS[0]} LCI_MASTER_PORT=$PORT $XTRA $CMD < /dev/null; s=\$?; rm -f /tmp/$TAG.$r.pid; exit \$s"
+    { echo $? > "$D/$r.rc.tmp" && mv "$D/$r.rc.tmp" "$D/$r.rc"; } 2>/dev/null ) &
+  pids+=($!)
+done
+failed_at=-1; first_rc=0
+while :; do
+  alive=0
+  for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && alive=1; done
+  [ $alive -eq 0 ] && break
+  if [ $failed_at -lt 0 ]; then
+    for f in "$D"/*.rc; do
+      if [ -e "$f" ] && [ "$(cat "$f")" != 0 ]; then failed_at=$SECONDS; first_rc=$(cat "$f"); break; fi
+    done
+  elif [ $((SECONDS - failed_at)) -ge "$GRACE" ]; then
+    kill_all; break
+  fi
+  sleep 0.2
+done
+wait 2>/dev/null
+rc=$first_rc
+for ((r = 0; r < N; r++)); do
+  c=$(cat "$D/$r.rc" 2>/dev/null || echo 137)
+  [ "$c" != 0 ] && [ "$rc" -eq 0 ] && rc=$c
+done
+# After a clean run every process has removed its own record.
+[ "$rc" -eq 0 ] || kill_all
+rm -rf "$D"
+exit "$rc"
