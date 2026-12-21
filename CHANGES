@@ -21,6 +21,9 @@ Bug fixes:
   fix, a cross-process zero-copy send grew memory by about 134 KB per
   message on ucx before; it now grows by none.
 
+- ofi machine layer: the acknowledgement of a zero-copy send no longer
+  leaks a 64 KB eager receive buffer per message (#4587).
+
 - An array message addressed to an element id that the receiving PE has
   never seen, for example one that reaches the destination of a
   migration before the element, is held until the element arrives
