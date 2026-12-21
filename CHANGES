@@ -725,8 +725,10 @@ Arrays, reductions, multicast and load balancing:
   boundary with the receiver, and each process then places the objects
   it holds on its PEs, keeping an object on its PE while the PE is
   within the tolerance of its process's mean. A process's neighbours are
-  the processes its objects send the most bytes to, plus the fewest edges
-  that connect the graph, along which load may always flow; the
+  the processes its objects send the most bytes to; a process that sends
+  nothing gets the processes around it by id, and the fewest edges that
+  connect the graph are added, and load may always flow along these
+  added edges; the
   processes' totals and each round's convergence test are combined over
   a binary tree of the processes. Options +LBDiffusionNumNbors
   (neighbours per process, default 6),

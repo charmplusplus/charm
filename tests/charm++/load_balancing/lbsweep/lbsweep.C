@@ -300,9 +300,10 @@ static int nbrOf(int i, int k)
 // Builds DiffusionLB's graph from candidates made of byte counts bytes[p][q]
 // and checks it: symmetric, no self-edge or repeated neighbour, connected; at
 // most k neighbours by communication per process, each with bytes between its
-// ends; and the connecting edges, marked symmetrically, one fewer than the
-// components of the communication edges. Returns the number of failures, and
-// the graph and its marks in g and br.
+// ends; the added edges marked symmetrically; and, when every process sent
+// bytes somewhere, one added edge fewer than the components of the
+// communication edges. Returns the number of failures, and the graph and its
+// marks in g and br.
 static int graphCase(const char* name, int k, const std::vector<std::vector<double>>& bytes,
                      std::vector<std::vector<int>>& g, std::vector<std::vector<char>>& br)
 {
@@ -343,9 +344,14 @@ static int graphCase(const char* name, int k, const std::vector<std::vector<doub
     }
     if (commDeg > k) fail("too many communication neighbours", a, commDeg);
   }
-  int comps = 0;
-  for (int p = 0; p < n; p++) comps += find(p) == p;
-  if (n > 0 && bridges != comps - 1) fail("connecting edges, components", bridges, comps);
+  int comps = 0, silent = 0;
+  for (int p = 0; p < n; p++)
+  {
+    comps += find(p) == p;
+    silent += std::count_if(bytes[p].begin(), bytes[p].end(), [](double x) { return x > 0.0; }) == 0;
+  }
+  if (n > 0 && (silent ? bridges < comps - 1 : bridges != comps - 1))
+    fail("added edges, components", bridges, comps);
   std::vector<char> seen(n, 0);
   std::vector<int> stack;
   if (n > 0) { stack.push_back(0); seen[0] = 1; }
@@ -390,12 +396,23 @@ static int diffusionGraphCheck()
   size_t most = 0;
   for (const std::vector<int>& nb : g) most = std::max(most, nb.size());
   expect("two clusters: 6 neighbours by communication", most >= 6);
-  // Three processes that communicate (0-1, 1-2) and six that do not: the
-  // path 2-3-...-8 connects them.
+  // Three processes that communicate (0-1, 1-2) and six that send nothing:
+  // each of those is linked to p+1, p-1, p+2, ... around the ids, up to 6
+  // neighbours on both ends.
   b.assign(9, std::vector<double>(9, 0.0));
   b[0][1] = b[1][0] = b[1][2] = b[2][1] = 50.0;
   bad += graphCase("silent processes", 6, b, g, br);
-  for (int p = 2; p < 8; p++) expect("silent processes: path", graphHas(g, br, p, p + 1, 1));
+  for (int p = 2; p < 9; p++) expect("silent processes: p, p+1", graphHas(g, br, p, (p + 1) % 9, 1));
+  expect("silent processes: 3 has 6", g[3].size() == 6 && graphHas(g, br, 3, 1, 1) &&
+                                          graphHas(g, br, 3, 6, 1) && graphHas(g, br, 3, 0, 1));
+  for (int p = 0; p < 9; p++) expect("silent processes: at most 6", g[p].size() <= 6);
+  // k = 2, processes 0-4 on a ring of bytes, each with its 2 neighbours, and
+  // 5 sends nothing: no process around 5 has room, so only the connecting
+  // pass links it (4-5).
+  b.assign(6, std::vector<double>(6, 0.0));
+  for (int p = 0; p < 5; p++) b[p][(p + 1) % 5] = b[(p + 1) % 5][p] = 20.0;
+  bad += graphCase("silent, no room", 2, b, g, br);
+  expect("silent, no room: 4-5 only", g[5].size() == 1 && graphHas(g, br, 4, 5, 1));
   // No communication at all, and one or two processes.
   bad += graphCase("no bytes", 6, std::vector<std::vector<double>>(5, std::vector<double>(5, 0.0)), g, br);
   bad += graphCase("one process", 6, std::vector<std::vector<double>>(1, std::vector<double>(1, 0.0)), g, br);

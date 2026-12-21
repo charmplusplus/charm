@@ -17,17 +17,23 @@
 //   cand[p]   process p's candidates (diffusionGraphCandidates): pairs of
 //             (process, bytes p's objects sent it)
 //   bridge    if not null, set parallel to the result: 1 for an edge added
-//             to connect the graph, 0 for an edge from communication
+//             for a process with no candidates or to connect the graph, 0
+//             for an edge from communication
 //
 // First the candidate edges, an edge added when both ends have fewer than
 // `want` neighbours, in this order: by decreasing bytes, those of each end
 // that listed the edge added together (an edge one end listed counts one
 // direction's bytes); then by the number of ends that listed it, two first;
-// then by the lower process id and the higher. Then the graph is connected
-// with as few edges as there are components minus one, whatever the degrees:
-// first the candidate edges between components, by decreasing bytes; then,
-// for components with no bytes between them, process p and p + 1 for each p
-// whose component differs from that of p + 1.
+// then by the lower process id and the higher. Then each process with no
+// candidates (its objects sent nothing to another process, or it has none),
+// in id order, is linked to p + 1, p - 1, p + 2, p - 2, ... around the ring of
+// ids, each edge added when both ends have fewer than `want` neighbours,
+// until it has `want`. These edges are marked like the connecting ones. Last,
+// the graph is connected with as few edges as there are components left
+// minus one, whatever the degrees: first the candidate edges between
+// components, by decreasing bytes; then, for components with no bytes
+// between them, process p and p + 1 for each p whose component differs from
+// that of p + 1.
 inline std::vector<std::vector<int>> diffusionBuildGraph(
     int numProcs, int want, const std::vector<std::vector<std::pair<int, double>>>& cand,
     std::vector<std::vector<char>>* bridge = nullptr)
@@ -79,6 +85,19 @@ inline std::vector<std::vector<int>> diffusionBuildGraph(
       link(a, b, 0);
       used[i] = 1;
     }
+  }
+
+  // A process with no candidates: up to `want` processes around it by id.
+  auto linked = [&](int a, int b) {
+    return std::find(nbors[a].begin(), nbors[a].end(), b) != nbors[a].end();
+  };
+  for (int p = 0; p < numProcs; p++)
+  {
+    if (p < (int)cand.size() && !cand[p].empty()) continue;
+    for (int d = 1; 2 * d <= numProcs && (int)nbors[p].size() < want; d++)
+      for (int q : {(p + d) % numProcs, (p - d + numProcs) % numProcs})
+        if (q != p && (int)nbors[p].size() < want && (int)nbors[q].size() < want && !linked(p, q))
+          link(p, q, 1);
   }
 
   // Connectivity: the heaviest candidate edge between two components, until

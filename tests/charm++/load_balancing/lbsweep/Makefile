@@ -410,8 +410,9 @@ endif
 	# DiffusionLB refuses a PE marked unavailable.
 	$(call aborts,-expect improve -nonmig 0 -leave 1 +balancer DiffusionLB,combo M88)
 	# DiffusionLB's graph builder on fixed inputs: two groups of processes
-	# with no bytes between them, processes that send nothing, a process whose
-	# partner has no room left (-graphcheck in lbsweep.C).
+	# with no bytes between them, processes that send nothing (with and
+	# without room around them), a process whose partner has no room left
+	# (-graphcheck in lbsweep.C).
 	TESTRUN_PROCS=1 $(call run, ./lbsweep +p1 -graphcheck 1)
 	# The decision on a PE that leaves or stays; broadcast, scattered (threshold
 	# 2 reaches the copy loop of ScatterMigrationResults), in the search; and
@@ -456,9 +457,10 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -tol 1.5 +balancer DiffusionLB)
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -maxmig 0 -map process -inprocess 1 -profile uniform -nonmig 0 +balancer DiffusionLB)
 	# Four processes of one PE, +LBDiffusionNumNbors 1. PackedMap leaves
-	# processes 2 and 3 empty, so the graph is 0-1 by communication and 1-2,
-	# 2-3 added to connect it: load reaches process 3 through two added edges,
-	# which flowAdjacent never closes (step 0 ends at 1.731).
+	# processes 2 and 3 empty: the graph is 0-1 by communication, 2-3 (process
+	# 2 has no candidates and room for one neighbour) and 1-2 to connect it,
+	# a path: load reaches process 3 through two added edges, which
+	# flowAdjacent never closes (step 0 ends at 1.731).
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -steps 6 -expect improve -tol 1.8 +LBDiffusionNumNbors 1 +balancer DiffusionLB)
 	# Two groups of two processes whose elements form one ring per group
 	# (-clusters 2), so no bytes go between the groups, and all the load in the
@@ -470,20 +472,21 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# processes even against each other, each talking to its two ring
 	# neighbours only, with +LBDiffusionNumNbors 3: those two each; six and
 	# eight processes from PackedMap, which leaves half of them empty: the
-	# processes with elements by communication (at most +LBDiffusionNumNbors),
-	# the empty ones on a path of added edges, one to three neighbours each.
-	# Load spreads along that path one or two processes per step, so step 0
-	# ends at 1.904 (six, against a bound of 1.038) and 3.108 (eight, against
-	# 1.477).
+	# processes with elements by communication, each empty one linked to
+	# p+1, p-1, p+2, ... up to +LBDiffusionNumNbors on both ends. Six with
+	# +LBDiffusionNumNbors 4: four each, step 0 ends at 1.385 against a bound
+	# of 1.038. Eight at the default (+LBDiffusionNumNbors 6), 20 elements
+	# each: four to six each and at least one with six, so the graph is not
+	# complete; step 0 ends at the bound, 1.477.
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect improve -map process -inprocess 1 -profile uniform -nonmig 0 +LBDiffusionNumNbors 3 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=4 -v least=2 -v most=2 -f nbors.awk nbors.out
-	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -steps 4 -expect improve -tol 1.9 +LBDiffusionNumNbors 4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
+	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -steps 4 -expect improve -tol 1.6 +LBDiffusionNumNbors 4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
-	awk -v procs=6 -v least=1 -v most=3 -f nbors.awk nbors.out
-	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -n 160 -steps 4 -expect improve -tol 2.2 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
+	awk -v procs=6 -v least=4 -v most=4 -f nbors.awk nbors.out
+	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -n 160 -steps 4 -expect improve -tol 1.4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
-	awk -v procs=8 -v least=1 -v most=3 -f nbors.awk nbors.out
+	awk -v procs=8 -v least=4 -v most=6 -v reach=1 -f nbors.awk nbors.out
 	rm -f nbors.out
 	# Six processes of one PE whose elements form one ring, so each talks to
 	# its two ring neighbours and +LBDiffusionNumNbors 2 makes the graph that

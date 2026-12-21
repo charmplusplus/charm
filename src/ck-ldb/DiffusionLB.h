@@ -90,7 +90,7 @@ private:
 
   // ---- root: the neighbour graph, built at the first step and kept -----------
   std::vector<int> neighbors;      // process ids
-  std::vector<int> nborBridge;     // 1 for an edge that connects the graph: never closed
+  std::vector<int> nborBridge;     // 1 for an edge added by diffusionBuildGraph: never closed
   std::vector<double> bytesTo;     // per process, bytes this process sent there
   bool graphCached;
   int findNborIdx(int proc) const;

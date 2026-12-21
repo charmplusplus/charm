@@ -145,28 +145,34 @@ decreasing bytes (an edge both ends listed counts both directions' bytes,
 one that one end listed that end's), then the edges both ends listed first,
 then by process id.
 
-Those edges can leave the processes in several components: two groups of
-processes whose objects send each other nothing (Barnes-Hut with a strong
-density variation, a multi-physics code whose modules sit on disjoint
-processes), or processes that hold no objects at the first step. PE 0 then
-connects the graph with as many edges as there are components less one,
-whatever the degrees: union-find over the edges chosen so far, then the
-candidate edges not yet added, by decreasing bytes, each one whose ends are
-in different components; then, for the components with no bytes between
-them, the edge from p to p + 1 for each p whose component differs from that
-of p + 1. These edges are marked (`nborBridge` on each root), and
-`flowAdjacent` never closes them: without the mark it would close every one
-whose ends exchange nothing, and load could not leave a group. The pass is
-near-linear in the candidate edges (at most k P) on PE 0, once per run. The
-graph is symmetric, since PE 0 adds each edge to both ends.
+A process with no candidates (its objects sent nothing to another process,
+or it held no objects at the first step) is then linked, in id order, to
+p + 1, p - 1, p + 2, p - 2, ... around the ring of process ids, each edge
+added when both ends have fewer than `+LBDiffusionNumNbors` neighbours,
+until it has that many. Without these edges such processes would hang off
+the rest on a path and load would reach them one or two processes further
+each step: on lbsweep's packed start, which leaves half the processes empty,
+eight processes of one PE ended step 0 at a max/avg of 3.108 against a bound
+of 1.477 with the path, and reach the bound with these edges.
 
-The graph is built once, from the first step's communication. Processes
-empty at the first step have no candidates and end on a path of added
-edges, so load reaches them one or two processes further each step. lbsweep's
-packed start leaves half the processes empty: eight processes of one PE end
-step 0 at a max/avg of 3.108 against a bound of 1.477, where the earlier
-graph (the ring plus the farthest processes, complete at eight processes
-with k = 6) reached 1.477.
+The edges so far can still leave the processes in several components: two
+groups of processes whose objects send each other nothing (Barnes-Hut with
+a strong density variation, a multi-physics code whose modules sit on
+disjoint processes), or a process with no candidates whose neighbours around
+it had no room. PE 0 then connects the graph with as many edges as there are
+components less one, whatever the degrees: union-find over the edges chosen
+so far, then the candidate edges not yet added, by decreasing bytes, each one
+whose ends are in different components; then, for the components with no
+bytes between them, the edge from p to p + 1 for each p whose component
+differs from that of p + 1.
+
+The edges of a process with no candidates and the connecting edges are
+marked (`nborBridge` on each root), and `flowAdjacent` never closes them:
+without the mark it would close every one whose ends exchange nothing, and
+load could not leave a group. Building the graph is near-linear in the
+candidate edges (at most k P) on PE 0, once per run. The graph is
+symmetric, since PE 0 adds each edge to both ends, and it is built once,
+from the first step's communication.
 
 The default is 6. In lbsim, on 19 cases (stencils on 64 to 4,096 processes
 under drift and AMR events, static half and gradient loads, Barnes-Hut
@@ -354,19 +360,20 @@ process -inprocess 1 -maxmig 0`), processes even against each other whose
 first two PEs are 8% above and below the mean (`-map spread -skew 2`: the
 default within-process tolerance evens them, 0.10 leaves them), four
 processes with `+LBDiffusionNumNbors 1` whose last two are reached only
-through added edges, two groups of processes with no bytes between them and
+through added edges (a path), two groups of processes with no bytes between them and
 all the load in one (`-clusters 2`: load must cross the added edge in step
 0; it fails if `flowAdjacent` closes that edge), six processes of one PE on
 a ring of communication in which the heaviest is above the target and every
 process within 10% of its neighbours (it must send, `-blockweights`), the
 graph (two neighbours each on a ring of communication with
-`+LBDiffusionNumNbors 3` in four processes; symmetric, one to three each,
-in six and eight processes with half of them empty at the start; checked by
-`nbors.awk`), the graph builder on fixed inputs (`-graphcheck 1`: two
-groups with no bytes between them, processes that send nothing, a process
-whose partner has no room left; connected, symmetric, at most
-`+LBDiffusionNumNbors` neighbours by communication, one added edge fewer
-than components), chains that start with DiffusionLB (with
+`+LBDiffusionNumNbors 3` in four processes; four each in six processes with
+`+LBDiffusionNumNbors 4`, and four to six, at least one with six, in eight
+at the default, half of them empty at the start; checked by `nbors.awk`),
+the graph builder on fixed inputs (`-graphcheck 1`: two groups with no
+bytes between them, processes that send nothing with and without room
+around them, a process whose partner has no room left; connected,
+symmetric, at most `+LBDiffusionNumNbors` neighbours by communication, the
+added edges marked), chains that start with DiffusionLB (with
 `+LBSyncResume`, and with `+LBLoop` back to it), manual load balancing with
 `CkStartLB` on every PE (`-manual 2`), and the refusal of an unavailable PE.
 `tests/charm++/load_balancing/async_arrival` runs DiffusionLB under

@@ -3404,15 +3404,15 @@ Listed below are the distributed load balancers:
   ``k`` processes (``+LBDiffusionNumNbors k``, default 6) its objects
   sent the most bytes to; the edges with the most bytes come first, and
   an edge is added while both of its ends have fewer than ``k``
-  neighbours. When these edges leave the processes in several groups
-  with no edge between them (processes whose objects send each other
-  nothing, or processes with no objects), a few edges are added to
+  neighbours. A process whose objects sent nothing to another process
+  (or that holds no objects) is linked to the processes around it by
+  id, p+1, p-1, p+2, ..., up to ``k``. When the edges still leave the
+  processes in several groups with no edge between them (processes
+  whose objects send each other nothing), a few edges are added to
   connect them, as many as there are groups less one: between the two
   groups with the most bytes between them first, then between the
-  nearest process ids. Load may always flow along such an added edge.
-  The neighbours stay the same for the rest of the run, so processes
-  that hold no objects at the first step are reached only through the
-  added edges, one or two processes further each step. In each
+  nearest process ids. Load may always flow along an edge added in
+  either way. The neighbours stay the same for the rest of the run. In each
   step the processes exchange their loads with their neighbours in rounds
   of diffusion, which decide how much load each process sends to each
   neighbour: a process above the target (below) sends each lighter

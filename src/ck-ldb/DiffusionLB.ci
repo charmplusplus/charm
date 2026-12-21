@@ -13,7 +13,7 @@ module DiffusionLB
     entry[expedited] void ReceiveStats(int pe, double walltime, int syncBit,
                                        std::vector<LDObjData> objs, std::vector<LDCommData> comm);
     // First step only: each root's neighbour candidates to PE 0, and PE 0's
-    // graph to each root, with 1 in bridged for an edge that connects the graph.
+    // graph to each root, with 1 in bridged for an edge not from communication.
     entry[expedited] void graphCandidates(int proc, std::vector<int> candProcs,
                                           std::vector<double> candBytes);
     entry[expedited] void ReceiveGraph(std::vector<int> nbors, std::vector<int> bridged);

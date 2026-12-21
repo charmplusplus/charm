@@ -174,7 +174,7 @@ void DiffusionLB::ReceiveStats(int pe, double walltime, int syncBit,
 }
 
 // PE 0, first step: the neighbour graph from every root's candidates, built
-// once and sent to every root with its connecting edges marked.
+// once and sent to every root with its added edges marked.
 void DiffusionLB::graphCandidates(int proc, std::vector<int> candProcs,
                                   std::vector<double> candBytes)
 {
@@ -295,7 +295,7 @@ void DiffusionLB::initRounds()
 // interval.
 bool DiffusionLB::nborCommAdjacent(int nbor) const { return bytesTo[neighbors[nbor]] > 0.0; }
 
-// Load flows to a neighbour on an edge that connects the graph, and otherwise
+// Load flows to a neighbour on an added edge (not from communication), and otherwise
 // only to one this process communicates with or that holds no objects, unless
 // no neighbour is either.
 bool DiffusionLB::nborFlowAdjacent(int nbor) const
