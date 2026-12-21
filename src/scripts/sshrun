@@ -9,17 +9,21 @@
 #
 # The host file has one host per line (first word; lines starting with # are
 # skipped). It is given by -H, or by SSHRUN_HOSTFILE, or is ./hosts.
-# Processes are placed in blocks: with 4 processes and 2 hosts, 0 and 1 on
-# the first host, 2 and 3 on the second. For another placement, list a host
-# once per process in the order wanted and give as many lines as processes.
+# With fewer hosts than processes, processes are placed in blocks: with 4
+# processes and 2 hosts, 0 and 1 on the first host, 2 and 3 on the second.
+# Otherwise process r runs on host r, and hosts past the first NPROCS are
+# not used. For another placement, list a host once per process in the
+# order wanted.
 #
 # Environment variables whose names start with CHARM_, CK_, CMI_, LCI_, FI_,
-# CUDA_ or LCT_PMI_TCP are passed to every process; others are not, and are
-# given with -x. Options come before the program, in any order, so it can
+# CUDA_, LCT_PMI_TCP or LCT_LOG are passed to every process; others are
+# not, and are given with -x. The five bootstrap variables are always the
+# ones sshrun sets, except where -x names one. Options come before the program, in any order, so it can
 # be used as TESTRUN_LAUNCHER ("sshrun -H file" followed by "-n N").
 #
 # Exit status: 0 if every process exits 0, otherwise the status of the
-# process that failed first. When a process fails, the others get
+# process that failed first (128 + the signal number if a signal killed it,
+# 255 if ssh could not start it). When a process fails, the others get
 # SSHRUN_GRACE seconds (default 10) and are then killed. SSHRUN_PORT sets
 # the bootstrap port; by default a free one below 32768 is chosen.
 set -u
@@ -38,7 +42,7 @@ case $N in ''|*[!0-9]*|0) echo "$me: give the number of processes with -n" >&2; 
 [ $# -ge 1 ] || { echo "$me: no program" >&2; exit 2; }
 [ -r "$HF" ] || { echo "$me: cannot read host file $HF" >&2; exit 2; }
 HOSTS=()
-while read -r h _; do
+while read -r h _ || [ -n "$h" ]; do
   case $h in ''|\#*) ;; *) HOSTS+=("$h") ;; esac
 done < "$HF"
 NH=${#HOSTS[@]}
@@ -58,7 +62,7 @@ GRACE=${SSHRUN_GRACE:-10}
 TAG=sshrun.$$.$RANDOM
 CMD=$(printf '%q ' "$@")
 FWD=""
-for v in $(compgen -e | grep -E '^(CHARM_|CK_|CMI_|LCI_|LCT_PMI_TCP|FI_|CUDA_)'); do
+for v in $(compgen -e | grep -E '^(CHARM_|CK_|CMI_|LCI_|LCT_PMI_TCP|LCT_LOG|FI_|CUDA_)'); do
   FWD+="$v=$(printf '%q' "${!v}") "
 done
 XTRA=""
@@ -66,20 +70,34 @@ for x in ${EXTRA[@]+"${EXTRA[@]}"}; do XTRA+="$(printf '%q' "$x") "; done
 SSH="ssh -n -o BatchMode=yes"
 D=$(mktemp -d) || exit 2
 pids=()
-host_of() { echo "${HOSTS[$(($1 * NH / N))]}"; }
+# Fewer hosts than processes: blocks. Otherwise process r on host r.
+host_of() { if [ "$NH" -ge "$N" ]; then echo "${HOSTS[$1]}"; else echo "${HOSTS[$(($1 * NH / N))]}"; fi; }
+# The hosts in use, each once.
+USED=()
+for ((r = 0; r < N; r++)); do
+  h=$(host_of $r); seen=0
+  for u in ${USED[@]+"${USED[@]}"}; do [ "$u" = "$h" ] && seen=1; done
+  [ $seen -eq 0 ] && USED+=("$h")
+done
+# Kills what is left of this run: one ssh per host, all hosts at once.
+kill_all() {
+  local u k=()
+  for u in "${USED[@]}"; do
+    $SSH "$u" "for f in /tmp/$TAG.*.pid; do [ -e \"\$f\" ] || continue; p=\$(cat \"\$f\"); [ -n \"\$p\" ] && { pkill -9 -P \$p; kill -9 \$p; }; rm -f \"\$f\"; done" >/dev/null 2>&1 &
+    k+=($!)
+  done
+  wait "${k[@]}" 2>/dev/null
+}
+trap 'kill_all; rm -rf "$D"; exit 130' INT TERM HUP
 for ((r = 0; r < N; r++)); do
   h=$(host_of $r)
-  # The remote shell records its process id, then becomes the program.
-  ( $SSH "$h" "cd $(printf '%q' "$PWD") && echo \$\$ > /tmp/$TAG.$r.pid && exec env LCT_PMI_BACKEND=tcp RANK=$r WORLD_SIZE=$N LCI_MASTER_ADDR=${HOSTS[0]} LCI_MASTER_PORT=$PORT $FWD $XTRA $CMD"
+  # The remote shell records its process id, runs the program, removes the
+  # record and returns the program's status (128 + signal if it was killed).
+  # Forwarded variables come first, so that the five set here win over them.
+  ( $SSH "$h" "cd $(printf '%q' "$PWD") && echo \$\$ > /tmp/$TAG.$r.pid && env $FWD LCT_PMI_BACKEND=tcp RANK=$r WORLD_SIZE=$N LCI_MASTER_ADDR=${HOSTS[0]} LCI_MASTER_PORT=$PORT $XTRA $CMD; s=\$?; rm -f /tmp/$TAG.$r.pid; exit \$s"
     echo $? > "$D/$r.rc" ) &
   pids+=($!)
 done
-kill_all() {
-  for ((r = 0; r < N; r++)); do
-    $SSH "$(host_of $r)" "p=\$(cat /tmp/$TAG.$r.pid 2>/dev/null); [ -n \"\$p\" ] && { pkill -9 -P \$p; kill -9 \$p; }; rm -f /tmp/$TAG.$r.pid" >/dev/null 2>&1
-  done
-}
-trap 'kill_all; rm -rf "$D"; exit 130' INT TERM HUP
 failed_at=-1; first_rc=0
 while :; do
   alive=0
@@ -100,5 +118,7 @@ for ((r = 0; r < N; r++)); do
   c=$(cat "$D/$r.rc" 2>/dev/null || echo 137)
   [ "$c" != 0 ] && [ "$rc" -eq 0 ] && rc=$c
 done
-kill_all; rm -rf "$D"
+# After a clean run every process has removed its own record.
+[ "$rc" -eq 0 ] || kill_all
+rm -rf "$D"
 exit "$rc"

@@ -15483,22 +15483,32 @@ a file that lists one host per line:
 
    $ sshrun -n 4 -H hosts ./pgm +pe 8      # 4 processes on the hosts in the file, 8 PEs in total
 
-Processes are placed in blocks over the hosts, so with two hosts in the
-file the first two processes run on the first host. For another
-placement, list a host once for each of its processes, in the order
-wanted. ``sshrun`` needs ``ssh`` from the first machine to every
+With fewer hosts than processes, the processes are placed in blocks
+over the hosts, so with two hosts in the file the first two of four
+processes run on the first host. With at least as many hosts as
+processes, each process gets a host of its own, in the file's order, and
+the remaining hosts are not used. For another placement, list a host
+once for each of its processes, in the order wanted. ``sshrun`` needs ``ssh`` from the first machine to every
 machine, itself included, without a password prompt.
 
 - When a process fails, ``sshrun`` stops the others after a few seconds
   (``SSHRUN_GRACE``, default 10) and returns the failed process's exit
-  status. Without this, a process whose peer has aborted may wait for
-  it.
+  status: 128 plus the signal number if a signal killed it, 255 if
+  ``ssh`` could not start it. Without this, a process whose peer has
+  aborted may wait for it.
 - ``ssh`` does not carry environment variables. ``sshrun`` passes on
   those of the runtime and the network (names starting with ``CHARM_``,
-  ``CK_``, ``CMI_``, ``LCI_``, ``FI_`` and ``CUDA_``); give any other
-  with ``-x VAR=VALUE``.
+  ``CK_``, ``CMI_``, ``LCI_``, ``FI_`` and ``CUDA_``, and
+  ``LCT_LOG_LEVEL``); give any other with ``-x VAR=VALUE``. The five
+  bootstrap variables are always the ones ``sshrun`` sets, whatever the
+  calling shell has exported.
 - The port is chosen for each run, below the range Linux uses for
   outgoing connections; ``SSHRUN_PORT`` sets it.
+- ``sshrun`` opens one ``ssh`` connection for each process, all at the
+  same time. The ``ssh`` server limits connections that are still
+  logging in (``MaxStartups``, by default it starts refusing above 10),
+  so several tens of processes on one host can fail to start. Use more
+  PEs in fewer processes on such a host, or raise ``MaxStartups``.
 
 A launcher of your own only has to set the five variables for each
 process, for example ``ssh host "cd dir && env LCT_PMI_BACKEND=tcp
