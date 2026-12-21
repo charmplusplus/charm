@@ -123,8 +123,8 @@ def main():
         dirs_other=" ".join(other),
         # objloads needs the tracing build, which only the arm8 job makes.
         dirs_arm8=" ".join(plus(other, "tests/charm++/objloads")),
-        # rescale carries out rescales only in the shrinkexpand build.
-        dirs_shrinkexpand=" ".join(plus(other, "tests/charm++/rescale")),
+        # rescale and shrink_expand carry out rescales only in the shrinkexpand build.
+        dirs_shrinkexpand=" ".join(plus(plus(other, "tests/charm++/rescale"), "examples/charm++/shrink_expand")),
         dirs_win_build=" ".join(win_build),
     )
     with open(os.environ.get("GITHUB_OUTPUT", "/dev/stdout"), "a") as f:

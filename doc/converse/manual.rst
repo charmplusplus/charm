@@ -1926,6 +1926,11 @@ percent) and scheduler message queue length (in messages). Thus a
 heavily loaded, two-processor system might reply with the string “perf
 98 148230 100 385401”.
 
+A Charm++ program also registers, on PE 0 only, ``LBObjLoads`` (a
+snapshot of the load balancing database on every PE) and
+``CkRescaleRequest`` (a rescale request). The Charm++ manual describes
+them in its load balancing and shrink/expand sections.
+
 CCS: network protocol
 ---------------------
 
