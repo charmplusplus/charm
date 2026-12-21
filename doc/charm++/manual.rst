@@ -3168,17 +3168,30 @@ infrastructure:
   the 32 nearest level. Non-migratable objects count as fixed load on their
   PE.
 
-  A new mapping is applied only when it pays: the step's bound (the load of
-  the busiest resource) must fall by at least ``+LBMetisMinGain`` (a
-  fraction of the bound, default 0.03). Without a transfer-cost table,
-  ``+LBMetisMaxCutRise f`` also keeps out a mapping that raises the
-  communication cut across groups, in bytes, by more than the fraction
-  ``f`` of the current cut; by default there is no such limit, since with
-  one PE per device balancing objects that communicate nearly always raises
-  that cut. It has no effect while all PEs form one group, as on a build
-  without GPUs unless ``+LBTestDevices`` groups them, nor while the current
-  cut is zero. With one (``+LBCostConfig <file>``) the communication and the migrations
-  are priced into the bound instead: each edge cut between two PEs is
+  A partition computed from scratch differs from the current one in shape,
+  so even with its parts renamed (below) it moves about half of the
+  objects. MetisLB therefore also refines the current mapping: objects move
+  from the busiest PE (group) as above, each to a PE that holds one of the
+  objects it communicates with where such a PE can take it, until the
+  busiest PE is within ``+LBMetisMinGain`` (a fraction, default 0.03) of an
+  even spread. The new partition is applied when the step's bound (the load
+  of the busiest resource) under it is below the refined mapping's by at
+  least ``+LBMetisMinGain`` of the current bound, or, without a
+  transfer-cost table, when it cuts less traffic between PEs than the
+  refined mapping, in bytes, by ``+LBMetisMinCutGain`` of that cut (default
+  0.2; negative never) plus as much again for each half of the objects it
+  moves beyond those the refinement moves, at a bound no more than the floor
+  above the refined mapping's; a partition that cuts no less, for instance
+  when the objects exchange no messages, is never applied for its cut.
+  Otherwise the refined mapping is applied when its bound is at least the
+  floor below the current one, and otherwise nothing moves. So a balanced
+  or slightly noisy load stays where it is, a change in one region of the
+  load moves a few objects, and, without a table, a new partition comes
+  when it is much more local, as from a block or packed initial map; with a
+  table the cut is in the bound, and a new partition comes when its priced
+  bound is lower by the floor. With a transfer-cost table
+  (``+LBCostConfig <file>``) the communication and the migrations are
+  priced into the bound: each edge cut between two PEs is
   charged to both, at the tier the two PEs make (one process, two processes
   sharing a device, two devices on one host, or two hosts), and each
   migration to the PE it leaves, divided by the intervals the placement is
@@ -3191,14 +3204,15 @@ infrastructure:
   METIS's own partition, before the refinements, is priced as well, and
   the one with the lower bound is judged. When objects have to leave PEs
   that are no longer available, those moves are made, each to the least
-  busy PE of the group the new mapping chose for it, and the rest of the
-  new mapping only if it saves the floor over them. With ``+LBDebug``
-  MetisLB prints the bound, the cut and its verdict each step.
+  busy PE of the group the new mapping chose for it, and the refinement
+  starts from that mapping and both are judged against it as against the
+  current one above. With ``+LBDebug`` MetisLB prints the bounds, the cuts,
+  the share of the load the new partition would leave in place, and its
+  verdict each step.
 
   The new parts are renamed to the PEs they overlap most, so a nearly
-  unchanged partition moves few objects (``+LBMetisNoRemap`` turns this
-  off). Host weights are message counts when some object carries device
-  load and host time otherwise (``+LBMetisHostByMsgs`` or
+  unchanged partition moves few objects. Host weights are message counts
+  when some object carries device load and host time otherwise (``+LBMetisHostByMsgs`` or
   ``+LBMetisHostByTime`` forces either); on a GPU build, while both
   dimensions count, ``+LBMetisHostTight`` holds the host dimension within
   1.1 of an even spread. ``+LBDiffusionGpuDim`` or
@@ -3805,9 +3819,12 @@ The detailed APIs of these two methods are described as follows:
 	     to be robust against these issues and will often be able to handle
 	     them, but we make no guarantees if these rules are not obeyed). If
 	     using dynamic insertion, please ensure that insertions and calls to
-	     ``AtSync()`` cannot be interleaved and that ``doneInserting()`` is
-	     called after insertions are complete and before any element calls
-	     ``AtSync()``. Insertions and/or deletions may begin again after
+	     ``AtSync()`` cannot be interleaved and that, for the initial
+	     population, ``doneInserting()`` is called after insertions are
+	     complete and before any element calls ``AtSync()``. Elements that
+	     insert into their own array between steps need no
+	     ``beginInserting()`` or ``doneInserting()``
+	     (:numref:`dynamic_insertion`). Insertions and/or deletions may begin again after
 	     load balancing is complete (i.e. ``ResumeFromSync()`` is called for
 	     an object on the given PE for insertions or for the object in
 	     question for deletions). The same rule applies to ``migrateMe()``:
@@ -4092,9 +4109,16 @@ Below are the descriptions about the compiler and runtime options:
         levels on host time. A GPU build groups the PEs by their GPUs
         and ignores the option, with a note on PE 0.
 
+   -  | *+LBNoBackground*
+      | The load balancer ignores each processor's measured background
+        load (its busy time outside the objects it measures). The load of
+        non-migratable objects still counts.
+
    -  | *+LBObjOnly*
-      | This tells load balancer to ignore processor background load
-        when making migration decisions.
+      | The load balancer sees migratable objects only: it leaves
+        non-migratable objects out of its statistics, so their load does
+        not count, and it ignores the background load as with
+        ``+LBNoBackground``.
 
    -  | *+LBSyncResume*
       | After load balancing step, normally a processor can resume
@@ -7858,13 +7882,28 @@ Dynamic Insertion
 ^^^^^^^^^^^^^^^^^
 
 In addition to creating initial array elements using ``ckNew(...)``,
-you can also create array elements during the computation.
+you can also create array elements during the computation. Insertion
+follows one rule, in two phases:
+
+- **Initial population.** ``ckNew(n)`` creates the initial elements, or
+  any chares call ``insert(...)`` and the program then calls
+  ``doneInserting()``. One chare inserting every element, and the elements
+  of another array each inserting one, are both initial populations.
+- **After the initial population, only elements of the same array
+  insert.** A new element inherits its creator's position in the sequence
+  of the array's reductions, broadcasts and AtSync load balancing steps;
+  without a creator in the array there is no position to give it. See
+  "Insertion by elements of the same array" below. The runtime does not
+  yet check this rule. Demand creation, described in the next section,
+  creates an element from a message instead; such an element takes the
+  position of the processor that creates it.
 
 You insert elements into the array by indexing the proxy and calling
 ``insert(...)``. This call optionally takes parameters, which are
 passed to the constructor, and a processor number, where the element
-will be created. Array elements can be inserted in any order from any
-processor at any time. Array elements need not be contiguous.
+will be created. During the initial population, array elements can be
+inserted in any order, from any processor, by any chare. Array elements
+need not be contiguous.
 
 If using insert to create all the elements of the array, you must call
 ``CProxy_Array::doneInserting()`` before using the array.
@@ -7904,14 +7943,15 @@ be started after the initial elements are inserted. If this is the first wave
 of insertions, and an initialization callback was set on ``CkArrayOptions`` it will be
 invoked once these initial elements have all been created. You may call
 ``doneInserting()`` multiple times, but only the first call actually
-does anything. You may even insert or destroy elements after a call to
-``doneInserting()``, with different semantics - see the reduction
-manager. For AtSync load balancing, subsequent dynamic insertion or
-deletion sessions should begin with a call to
-``CProxy_Array::beginInserting()`` and end with a call to
-``doneInserting()``. ``beginInserting()`` is also idempotent and can
-be called multiple times with only the first having any effect until
-``doneInserting()`` is called on the same array proxy on the same PE.
+does anything. After it, elements of the array may insert elements and
+destroy themselves, as described below, with no ``beginInserting()`` or
+``doneInserting()``, also under AtSync load balancing, where insertion
+must not be interleaved with ``AtSync()`` (:numref:`lbarray`).
+``CProxy_Array::beginInserting()`` holds every reduction over the array
+until the next ``doneInserting()``, so a program whose ``doneInserting()``
+waits for a reduction over the same array hangs. ``beginInserting()`` is
+idempotent: only the first call has any effect until ``doneInserting()``
+is called on the same array proxy on the same PE.
 
 If you do not specify one, the system will choose a processor to create
 an array element on based on the current map object.
@@ -7919,7 +7959,8 @@ an array element on based on the current map object.
 ``insert(...)`` is asynchronous: it sends a message to the processor that
 will hold the element, and the constructor runs when that message is
 delivered. ``doneInserting()`` does not wait for the constructors. What the
-array may be used for, and when, follows from three rules:
+array may be used for during and after the initial population, and when,
+follows from three rules:
 
 - A message to a single element may be sent at any time. It is kept until
   the element exists.
@@ -7938,12 +7979,12 @@ array may be used for, and when, follows from three rules:
   only after every ``insert(...)`` call has been made. Elements may then
   contribute from their constructors.
 
-When one chare makes all the ``insert(...)`` calls, as in the code above,
-calling ``doneInserting()`` and broadcasting after the loop satisfies these
-rules. When chares on several processors insert, for example when each
-element of one array inserts an element of another, no single processor
-knows when the last ``insert(...)`` call has been made, and the program must
-arrange it. The usual way is for every inserting chare to contribute to a
+When one chare makes all the initial ``insert(...)`` calls, as in the code
+above, calling ``doneInserting()`` and broadcasting after the loop satisfies
+these rules. When chares on several processors make the initial population,
+for example when each element of one array inserts an element of another,
+no single processor knows when the last ``insert(...)`` call has been made,
+and the program must arrange it. The usual way is for every inserting chare to contribute to a
 reduction after its ``insert(...)`` calls; the reduction's target calls
 ``doneInserting()`` and starts the first broadcast. To wait until the
 elements have been constructed as well, set an initialization callback with
@@ -7956,6 +7997,62 @@ a callback that such a constructor passes to a library, breaks the rule for
 broadcasts: it follows only that element's own ``insert(...)`` call, and an
 element that another processor inserts after the broadcast arrives there
 never receives it.
+
+**Insertion by elements of the same array.** After the initial
+population, elements insert new elements into their own array between
+steps, for example a tree piece that splits into two children, and may
+destroy themselves. No ``beginInserting()`` or ``doneInserting()`` is
+needed. A new element inherits its creator's position; the runtime
+implements this with the state of the processor that calls ``insert(...)``,
+at the time of the call:
+
+- The new element's first reduction is that processor's current one, or
+  the next one if that processor has already started the current one.
+  Every new element is therefore counted exactly once, in a definite
+  reduction.
+- It receives every broadcast that had not reached that processor: every
+  broadcast sent after the call, but not the one whose entry method made it.
+
+That state equals the creator's own position when the creator has
+contributed to the current reduction before inserting, as in the code
+below, or when the inserts happen in a quiescent phase, between phases
+separated by quiescence detection (see :numref:`sec:qd`), as the AMR
+mini-app does when it refines its mesh. The children then contribute first
+to the creator's next reduction and receive the next broadcast. Two
+conditions keep this exact. First, no element contributes to a reduction
+before the result of the previous one has arrived; otherwise a
+contribution to the next reduction can already be waiting on the inserting
+processor, and the children are counted one reduction later. Second, the
+inserts start after ``doneInserting()`` has reached the inserting
+processor. A completed reduction over the array guarantees that and a
+broadcast does not, since a broadcast sent after ``doneInserting()`` can
+arrive before it: start inserting after the array's first reduction has
+completed (an array created with ``ckNew(n)`` needs no wait).
+
+An element that inserts before it contributes gives its children its
+current reduction when no element on its processor and no processor below
+it in the reduction tree has contributed yet; inserts made before
+``doneInserting()`` has arrived, or inside ``beginInserting()``, can do the
+same. Such children do not receive the broadcast being handled; if that
+broadcast is what asks for the step's contribution, the reduction does not
+complete. With AtSync load balancing, the rule of :numref:`lbarray` still
+applies: no insertion between ``AtSync()`` and ``ResumeFromSync()``.
+
+.. code-block:: c++
+
+   void Piece::step(int s) {  // broadcast by the target of the reduction
+     contribute(sizeof(mass), &mass, CkReduction::sum_long_long,
+                CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
+     if (mustSplit()) {
+       // After contribute: the children contribute first at step s+1,
+       // and receive step(s+1) but not step(s).
+       thisProxy[2 * thisIndex].insert(mass / 2, CkMyPe());
+       thisProxy[2 * thisIndex + 1].insert(mass - mass / 2, CkMyPe());
+       ckDestroy();  // its contribution to step s stays counted
+     }
+   }
+
+``tests/charm++/member_insert`` checks these rules.
 
 A demonstration of dynamic insertion is available:
 ``examples/charm++/hello/fancyarray``
@@ -8324,25 +8421,51 @@ updated CkSectionInfo is passed along with a multicast message, so it is
 recommended that CkGetSectionInfo() function is always called when a
 multicast message arrives (as shown in the above SayHi example).
 
-In the case where a multicast root migrates, the library must
-reconstruct the spanning tree to get optimal performance. One will get
-the following warning message if this is not done: “Warning: Multicast
-not optimized after multicast root migrated.” In the current
-implementation, the user needs to initiate the rebuilding process using
-resetSection.
+A section's spanning tree is rooted for good on the PE where the section
+proxy was delegated to CkMulticast, its home PE. The section proxy, and
+any copy of it, can be used from any PE at any time, also after the chare
+that owns it has migrated: a multicast sent on another PE goes to the home
+PE first, one extra hop, and down the tree from there. Nothing has to be
+done when the owner migrates. ``resetSection``, which earlier versions
+required the migrated owner to call, is kept and does nothing. The root
+does not follow the owner: after the owner migrates, every multicast it
+sends from its new PE takes the extra hop to the home PE, for the rest of
+the run, and no warning is printed.
 
-.. code-block:: c++
+``CkMulticastMgr::rebuild(CkSectionInfo &)`` makes the next multicast to
+the section rebuild its spanning tree; a call made while the tree is being
+built has no effect. It can be called only on the section's home PE: a
+call on any other PE aborts, also on the PE an owner has migrated to.
 
-   void Foo::pup(PUP::er & p) {
-       // if I am multicast root and it is unpacking
-      if (ismcastroot && p.isUnpacking()) {
-         CProxySection_Foo fooProxy; // proxy for the section
-         fooProxy.resetSection(fooProxy);
+A reduction client set with ``setReductionClient`` on a PE other than the
+home PE is sent there in a message. The home PE handles what one PE sends
+it, multicasts and reduction clients, in the order that PE issued them: a
+client is in place before a multicast sent after it on the same PE, so the
+reduction the members contribute in answer to that multicast goes to that
+client, and the multicasts sent on one PE start down the tree in the order
+sent. A client set away from the home PE is thus in place only for
+reductions that answer a multicast sent later from the same PE. When the
+members contribute for any other reason (an ordinary broadcast, a message
+of their own), their result can reach the home PE before the client does:
+wait for a handshake before triggering them, or use a callback that names
+its target by index, so that the previous client stays valid. Nothing is
+ordered between different PEs (a chare that migrates
+between two sends issues them on different PEs), and members are not
+promised two multicasts in the order they were sent. A client set while a
+reduction of the section is in progress receives that reduction's result,
+or the previous client does; no result is lost. A migrating owner whose
+callback names itself by array index does not need to set the client again.
 
-         // you may want to reset reduction client to root
-         CkCallback *cb = new CkCallback(...);
-      }
-   }
+``setReductionClient`` copies the ``CkCallback``: the pointer passed stays
+the caller's, to reuse or delete, on the home PE and away from it. A null
+pointer removes the client, and results go to the callback the members
+contribute with. Away from the home PE the client can be any
+``CkCallback`` except one made from a one-argument C function
+(``CkCallback(Ck1CallbackFn)``), which would run on the home PE: setting
+it aborts. ``CkCallback(fn, param)`` runs its function on the PE that
+made the callback. The form of ``setReductionClient`` that takes a
+function and a parameter instead of a ``CkCallback`` can be called only
+on the home PE.
 
 .. _cross array section:
 
@@ -8418,6 +8541,18 @@ While creating a chare array one can set the auto delegation flag to
 CkMulticast library. A CkMulticastMgr (or any other delegation manager)
 group can then be created by the user, and any section delegated to it.
 
+Create a delegation manager in the mainchare's constructor, before any
+group whose constructor sends through a proxy delegated to it. Every PE
+uses its own branch of the manager. A send through a delegated proxy on a
+PE where that branch does not exist yet is not delegated: the message goes
+directly to its destination, and for a CkMulticast section the members
+receive it without a section cookie, so they cannot contribute to a section
+reduction. This happens in the constructor of a group created before the
+manager, and when a manager is created later in the run and a proxy
+delegated to it reaches another PE in a message before the manager does.
+An element proxy taken from a delegated proxy (``proxy[i]``) on such a PE
+is not delegated, and stays so after the manager's branch is created.
+
 One only needs to create one delegation manager group, and it can serve
 all multicast/reduction delegations for different array/group sections
 in an application. In the following we show a manual delegation example
@@ -8466,24 +8601,31 @@ delegation:
 
      CProxySection_Hello sectProxy;
      CkMulticastMgr *mcastGrp = CProxy_CkMulticastMgr(mCastGrpId).ckLocalBranch();
-     mcastGrp->setReductionClient(sectProxy, new CkCallback(...));
+     CkCallback cb(...);
+     mcastGrp->setReductionClient(sectProxy, &cb);   // cb is copied
 
-Writing the pup method:
+The chare that owns the section proxy may migrate; its pup method has
+nothing to do for the section beyond pupping the proxy (see "Section
+Operations with Migrating Elements" above).
 
-.. code-block:: c++
-
-    void Foo::pup(PUP::er & p) {
-      // if I am multicast root and it is unpacking
-      if (ismcastroot && p.isUnpacking()) {
-        CProxySection_Foo fooProxy; // proxy for the section
-        CkMulticastMgr *mg = CProxy_CkMulticastMgr(mCastGrpId).ckLocalBranch();
-        mg->resetSection(fooProxy);
-
-        // you may want to reset reduction client to root
-        CkCallback *cb = new CkCallback(...);
-        mg->setReductionClient(mcp, cb);
-      }
-    }
+A restart from a checkpoint on disk does not restore the multicast trees,
+and it empties every restored copy of a section's cookie: in the section
+proxies, a readonly proxy included, and in the cookies the members keep.
+After such a restart, delegate each section again exactly once, on one PE,
+from the restart callback or later (``ckSectionDelegate``;
+``sectProxy.ckAutoDelegate()`` for a section that its array delegated
+automatically), and set its reduction client again. A chare's pup routine
+or migration constructor is too early: the array and the manager are
+restored after the chares. Delegating again makes a new section, so every
+other holder gets the newly delegated proxy in a message; a restored copy
+stays empty, and delegating it as well would make a second section, whose
+reductions do not complete for members that have seen both. A readonly
+copy cannot be replaced, so do not send through a readonly section proxy
+after a restart. A multicast through an empty proxy aborts, and so does a
+contribution from a member that has not received a multicast since the
+restart. A multicast message that was buffered when the checkpoint was
+taken (by an SDAG ``when``, for example) carries a cookie of the old run:
+do not pass it to ``CkGetSectionInfo`` after the restart.
 
 .. _inheritance:
 
@@ -10816,6 +10958,19 @@ options change the detection:
        IPC events.
    * - ``+gpucompletionstats``
      - Print, per PE at exit, how many completions were detected each way.
+
+A flag is used for a callback on a stream of the PE's device: the device
+``+gpumap block`` or ``roundrobin`` assigned to the PE, or, under ``+gpumap
+none``, the device current on the PE's thread when ``hapiAddCallback`` is
+called (the one the program selected with ``hapiSetDevice`` or
+``cudaSetDevice``). A program may select another device on a PE later: the
+runtime follows the selection for each completion, and ``hapiMyDevice``
+reports the device current at its call. A callback on a stream of any other
+device is detected by an event query, and the runtime says so once per
+process. An event query needs an event of the stream's device, and the
+runtime creates its events on the current device: an event recorded on a
+stream of a device that is not current fails, and the run aborts. So add a
+callback with its stream's device current.
 
 When the callback runs, another process or the network may read what the
 stream's work wrote. With an event query the callback runs once CUDA reports
@@ -13325,7 +13480,11 @@ runtime has measured for the current array element using *getObjTime()*.
       measuredTiming = getObjTime();
 
 This is useful when the users want to derive a new CPU load based on the
-existing one.
+existing one. Note that *setObjTime()* called in the entry method that
+calls *AtSync()* is not the load the balancer sees: the time of that
+entry method, and of any entry method the element runs before the step
+reads its load, is added to it. To replace the whole measured load of
+a step, override *predictLBLoad()* (see :ref:`lbPredictLoad`).
 
 Model-based Load Balancing
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -13352,6 +13511,102 @@ when *AtSync()* is called and ready to do load balancing. The
 implementation of *UserSetLBLoad()* is simply to set the current chare
 object’s CPU load in load balancing framework. *setObjTime()* described
 above can be used for this.
+
+The runtime still times the entry methods of such an element, and the
+time counts as object time on its PE, so it is not part of the PE's
+background load, which balancers add to the PE's load. The load a
+balancer sees for the element is the one *UserSetLBLoad()* set, used
+once: at a step at which the element set none it is 0. *getObjTime()*
+returns the set value until the step's statistics read it. On one PE,
+balancers derived from ``CentralLB``, ``DistBaseLB`` and
+``HybridBaseLB`` read no statistics (some still clear the measured
+loads), so the value stays until the next *UserSetLBLoad()* replaces
+it. Under ``+LBAsync`` the set value is not scaled.
+(Before Charm++ 9.0.0-beta2 the time was counted as background, and a
+balancer counted the element twice: as background on its current PE and
+as its set load where it placed it.) With bound arrays, the elements of
+one location share one load; if several of them, or some of them, set
+their load, the value of one of them is used, which one is not
+specified.
+
+.. _lbPredictLoad:
+
+Predicting an Element's Load
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+An element can replace its load at each balancing step with a value of
+its own, for example when it knows that its next iterations will cost
+more or less than the last ones (a block that will be refined, a
+particle count that changes):
+
+.. code-block:: c++
+
+      class Block : public CBase_Block {
+        int cellsDone, cellsNext;
+        ...
+        double predictLBLoad(double measuredLoad) override {
+          // the measured time per cell, times the cells of the next phase
+          return measuredLoad / cellsDone * cellsNext;
+        }
+      };
+
+.. code-block:: c++
+
+      virtual double CkMigratable::predictLBLoad(double measuredLoad);  // default: returns measuredLoad
+
+The runtime calls it once per element at each balancing step, on the
+element's PE, when the balancer reads that PE's load statistics, with the
+element's load for the step in seconds:
+
+- for an element that measures itself, the time of its entry methods
+  since the previous step (or since it arrived on this PE, after a
+  *migrateMe()* between steps), including the entry method that called
+  *AtSync()* and any time charged to it with
+  ``LBManager::ObjectStart``/``ObjectStop``. Under ``+LBAsync`` it is the
+  load measured up to the element's *AtSyncStart()*, scaled to the time
+  the element was active, the value the balancer would use without the
+  hook;
+- for an element with ``usesAutoMeasure = false``, the value its
+  *UserSetLBLoad()* set (0 if it set none).
+
+The returned value replaces the element's load in the statistics the
+balancer uses, and in what ``+LBDump`` writes (so ``+LBSim`` replays the
+returned values). The PE's background load is computed from the measured
+time and does not change. *getObjTime()* and MetaBalancer, which picks
+the steps under ``+MetaLB``, do not see the returned value.
+
+The hooks of a PE's elements run one after another before the PE's
+statistics are sent, so keep each one short (constant time).
+
+Rules:
+
+- Return a time in seconds, finite and 0 or more; any other value aborts
+  the program.
+- The hook runs inside the balancer's step, not as an entry method of the
+  element. It computes a number from the element's state, and may send
+  messages; it must not create, destroy or migrate elements (the program
+  aborts if it does) or wait for messages. Under ``+LBAsync`` the element
+  may have continued past its *AtSyncStart()* by then. A *CkStartLB()*
+  call under ``DistributedLB`` reads the statistics, and so runs the
+  hooks of that PE's elements, inside the call, including the hook of an
+  element that makes the call from its own entry method.
+- Elements of bound arrays share one load: the hook of each is called in
+  turn, each getting the value the previous one returned, in an order
+  that is not specified.
+- It covers the host (CPU) load only. A device load is set with
+  *setObjGPUTime()* before the element joins the step.
+- A step that reads no statistics does not call it: on one PE, balancers
+  derived from ``CentralLB``, ``DistBaseLB`` (``DistributedLB``) and
+  ``HybridBaseLB`` read none; TreeLB balancers read them and call it.
+- Under ``+LBObjOnly`` an element that is not migratable is not in
+  the statistics, and its hook is not called.
+- An element that moves to another PE during a step, between the reads
+  of the two PEs, can be read on both (its hook called twice) or on
+  neither.
+
+This hook is separate from the ``+LBPredictor`` model above, which
+``CentralLB`` fits on its PE to the loads it receives over several
+steps; with both, the model learns from the values the hooks return.
 
 .. _lbWriteNewLB:
 
@@ -14601,6 +14856,45 @@ the job. Each is checked when the request is made, as far as PE 0 can
 see it, and again at every step that carries the request, with every
 PE's state. A refused request does not replace a pending one.
 
+Requesting a rescale from a CCS client. A program started with
+``++server`` (or ``++server-port N``) takes rescale requests from a
+client outside the job (Converse Client-Server, CCS; the client library
+is ``ccs-client.h`` with ``-lccs-client``). The CCS handler
+``CkRescaleRequest``, registered on PE 0 in every run, calls
+``CkRescaleRequest`` with the request. Its payload is:
+
+- two 4-byte integers in network byte order (big-endian, as ``htonl``
+  writes them): the target number of PEs, and the number of entries
+  that follow, which must be ``CkNumPes()``;
+- one ``char`` per PE, nonzero for a PE that stays.
+
+Send the request to PE 0 (the ``pe`` argument of ``CcsSendRequest`` is
+0). On any other PE the handler is not registered: reconverse prints
+``CCS: Unknown CCS handler name 'CkRescaleRequest' requested`` and
+closes the connection with an empty reply. The reply is one
+NUL-terminated line, ``<OUTCOME> seq=<S> step=<T> postponements=<K>:
+<text>``, where ``OUTCOME`` is ``CARRIED_OUT``, ``SUPERSEDED`` or
+``REFUSED`` and the rest are the fields of ``CkRescaleReply``. There is
+one reply per request, with the final outcome: the client waits until
+the request has been carried out, superseded or refused, which can take
+up to ``K + 1`` load balancing steps, since a postponement sends no
+reply; give the client's receive (``CcsRecvResponse``) a timeout longer
+than that. A request whose payload does not have this form is refused at
+once, with ``seq=0``. A run that cannot rescale answers with the
+refusal, which names the reason. If the job exits while a request is
+pending, no reply is sent and the connection closes. The handler returns
+at once, so PE 0 keeps running while a request is pending. Caution:
+until reconverse issue #366 is fixed, PE 0 reads each CCS request from
+its socket in one blocking call, so a client that connects and then
+sends nothing, or only part of a request, stops PE 0, and with it the
+job and any rescale, for up to 600 s per read. Use the CCS client
+library, which sends the whole request at once, and make the port
+reachable only from the host that sends the requests (for example with a
+firewall). ``++server-auth`` does not help: PE 0 reads the request
+header before it checks the client. ``examples/charm++/shrink_expand``
+has a client and a program to rescale; its client is not the one of the
+classic branch described below.
+
 The rule for programs that are rescaled. The step holds only the elements
 that wait at ``AtSync`` (``AtSync()``, not ``AtSync(0)``). A program
 that never pauses its reductions at the step cannot be rescaled: its
@@ -14731,6 +15025,20 @@ request or started the exit, ``CkRescaleOrderPoint`` orders nothing and
 from a threaded entry method suspends the thread until the exit ends the
 run.
 
+The rules in brief. A run rescales only in a build with
+``--enable-shrinkexpand`` and when started with ``+rescalable``, one PE
+per process. Reductions: no reduction round (of an array, group,
+nodegroup, section or Converse) may be open at the rescale point, so a
+program pauses its reductions when a request is announced and enters the
+``AtSync`` step with none open; a round that needs a contribution made
+after ``ResumeFromSync`` postpones the request at every step until it is
+refused. Migrations: the step's own migrations finish before the rescale
+point; a ``migrateMe`` or a migration hold still in progress there
+postpones it. Exit: a ``CkExit`` that reaches PE 0 while a rescale point
+is ordered takes effect after it; a request made after the exit has
+started is refused, and one pending at the exit gets no reply. The
+paragraphs above give the details and the checks.
+
 Combinations with other features, in this version:
 
 - Supported (tested): a request carried out at a blocking ``AtSync``
@@ -14740,7 +15048,8 @@ Combinations with other features, in this version:
   programs that contribute and call ``AtSync`` in the same entry method,
   steps without a request between requests, a newer request superseding
   a pending one (also during the step that carries it), a reply callback
-  that requests again, and a program in which only one element uses
+  that requests again, a request from a CCS client (the CCS handler
+  ``CkRescaleRequest``), and a program in which only one element uses
   AtSync while the balancer moves the others, quiet at the step; programs
   whose phases are separated by quiescence, including programs that
   balance load at a blocking ``AtSync`` step,
@@ -14780,8 +15089,7 @@ Combinations with other features, in this version:
   balancing, other balancers and the in-memory checkpoint with a rescale
   point ordered directly with ``CkRescaleOrderPoint``, which checks none
   of them; a request pending when a disk checkpoint is written (a
-  restarted run has none). Later versions add the CCS interface to the
-  request.
+  restarted run has none).
 
 ``tests/charm++/rescale`` is an example. How the rescale works inside is
 described in ``doc/internals/rescale.md``.

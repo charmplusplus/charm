@@ -471,16 +471,13 @@ public:
               thisIndex, runs, seen * 1e3);
   }
 
-  // Under +LBAsync the window closed at this element's join, after
-  // UserSetLBLoad set its load: an element that does not measure itself has no
-  // entry timer, so nothing may be added to the load it set.
+  // UserSetLBLoad set this element's load at its join. getObjTime returns the
+  // member UserSetLBLoad just wrote, so this only checks that the set value
+  // survives the join; that the statistics read it unscaled under +LBAsync is
+  // checked by load_balancing/model_load (-nu 4 -probe +LBAsync).
   void checkSetLoad()
   {
-    CkLocRec* rec = getCkLocRec();
-    LBObj* obj = rec->getLBMgr()->getLBDB()->LbObj(rec->getLdHandle());
-    LBRealType w, c;
-    obj->getTime(&w, &c);
-    const double seen = w * obj->sampleScale();  // as LBDatabase::GetObjData reports it
+    const double seen = getObjTime();  // the value the PE's statistics will read
     const double set = hot() ? 100.0 : 1.0;
     if (seen != set)
       CkAbort("async_arrival: element %d set its load to %g at its join in step %d, but it "

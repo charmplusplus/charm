@@ -1,8 +1,19 @@
-# Charm++ on Windows (`reconverse-win-x86_64`)
+# Charm++ on Windows (`reconverse-win-x86_64`, `reconverse-win-arm8`)
 
-`reconverse-win-x86_64` builds Charm++ on Reconverse for 64-bit Windows,
-using Microsoft Visual C++ (MSVC). Programs built with it are native Windows
-executables.
+Two versions build Charm++ on Reconverse for 64-bit Windows, using Microsoft
+Visual C++ (MSVC):
+
+| Version | CPU | Examples |
+|---|---|---|
+| `reconverse-win-x86_64` | x64 (x86-64) | Intel and AMD PCs |
+| `reconverse-win-arm8` | ARM64 | Snapdragon X laptops, Windows VMs on Azure Cobalt or Ampere |
+
+`arm8` is Charm++'s name for 64-bit ARM on every operating system
+(`reconverse-linux-arm8`, `reconverse-darwin-arm8`); Microsoft calls it
+ARM64. Programs built with either version are native Windows executables
+for that CPU. The two work the same way; this page says where they differ.
+`reconverse-win-arm8` is new; it passes the `tests/charm++` suite on ARM64
+hardware.
 
 A program runs as **one process**: its PEs are threads in that process, so
 `+pe N` gives you N PEs on one machine. A Windows build has no communication
@@ -21,9 +32,14 @@ and linking is done by MSVC, through the wrapper script
   calls:
   - `cl`, the compiler
   - `link`, the linker
-  - `ml64`, the assembler (Reconverse's context-switch code is MASM)
+  - `ml64`, the assembler (Reconverse's context-switch code is MASM), or
+    for ARM64 `armasm64` (the ARM64 context-switch code is armasm)
   - `lib`, the library archiver
   - the Windows SDK
+
+  For `reconverse-win-arm8`, also select the individual component **MSVC
+  v143 - VS 2022 C++ ARM64/ARM64EC build tools (Latest)**. On an ARM64
+  machine the installer offers these as the native tools.
 - **Cygwin (64-bit)**, from <https://cygwin.com/install.html>, with these
   packages in addition to the default set:
   - `cmake`
@@ -33,6 +49,11 @@ and linking is done by MSVC, through the wrapper script
   - `git`, unless you clone with Git for Windows
 
   CI installs exactly `cmake make gcc-core`.
+
+  There is no ARM64 Cygwin: on ARM64 Windows, install the same 64-bit
+  (x86-64) Cygwin, which Windows 11 runs through its x64 emulation. Only the
+  shell, make, CMake and `cpp` run emulated; the compiler and everything it
+  builds are native ARM64.
 
 MSYS2, MinGW and Git Bash are not supported: `./build` stops with an error
 under them. You do not need Python, MPI, libfabric or hwloc, because a
@@ -51,22 +72,31 @@ git config --global core.autocrlf false
 git clone --recurse-submodules https://github.com/charmplusplus/charm
 ```
 
-Until charmplusplus/charm#4087 is merged, use its branch:
-
-```bash
-cd charm
-git checkout windows-reconverse
-git submodule update --init -- contrib/reconverse
-```
-
 ## Open a build shell
 
 The build needs two environments at once: MSVC's, so that `cl`, `link` and
-`ml64` are on `PATH` and `VCINSTALLDIR` is set, and Cygwin's. To get both:
+the assembler are on `PATH` and `VCINSTALLDIR` is set, and Cygwin's. To get
+both:
 
-1. From the Start menu, open **x64 Native Tools Command Prompt for VS 2022**.
+1. From the Start menu, open the prompt for your version:
+
+   | Version | Prompt | or, in a plain prompt |
+   |---|---|---|
+   | `reconverse-win-x86_64` | **x64 Native Tools Command Prompt for VS 2022** | `vcvarsall.bat x64` |
+   | `reconverse-win-arm8` | **ARM64 Native Tools Command Prompt for VS 2022** | `vcvarsall.bat arm64` |
+
+   (`vcvarsall.bat` is in `VC\Auxiliary\Build` under the Visual Studio
+   installation.) The prompt also points `LIB` at the right libraries for
+   the CPU, for example `um\x64` or `um\arm64` in the Windows SDK.
    Don't use the plain "Developer Command Prompt": by default it targets
    32-bit x86.
+
+   `reconverse-win-arm8` has to be built on an ARM64 machine. The x64-hosted
+   cross compiler (`vcvarsall.bat x64_arm64`) compiles for ARM64, but the
+   build runs some of the programs it compiles, `charmxi` among them, and an
+   x64 machine cannot run ARM64 programs. On an ARM64 machine,
+   `vcvarsall.bat x64_arm64` also works (the compiler then runs emulated),
+   but the native prompt is faster.
 2. In that prompt, start a Cygwin login shell that stays in the current
    directory:
 
@@ -81,10 +111,14 @@ The build needs two environments at once: MSVC's, so that `cl`, `link` and
 3. Check that the shell finds the tools:
 
    ```bash
-   command -v cl ml64 cmake cpp
+   command -v cl ml64 cmake cpp        # reconverse-win-x86_64
+   command -v cl armasm64 cmake cpp    # reconverse-win-arm8
+   echo $VSCMD_ARG_TGT_ARCH            # x64 or arm64
    ```
 
-   - `cl` and `ml64` should be under `.../MSVC/<version>/bin/Hostx64/x64/`.
+   - `cl` and the assembler should be under
+     `.../MSVC/<version>/bin/Hostx64/x64/` for x64, or
+     `.../MSVC/<version>/bin/Hostarm64/arm64/` for ARM64.
    - `cmake` should be `/usr/bin/cmake`, Cygwin's. Visual Studio's CMake is
      also on `PATH`, but it does not understand Cygwin paths.
    - `command -v link` prints `/usr/bin/link`. This is Cygwin's `link`
@@ -93,14 +127,18 @@ The build needs two environments at once: MSVC's, so that `cl`, `link` and
 ## Build Charm++
 
 ```bash
-./build charm++ reconverse-win-x86_64 --with-production -j8
+./build charm++ reconverse-win-x86_64 --with-production -j8   # x64
+./build charm++ reconverse-win-arm8 --with-production -j8     # ARM64
 ```
 
 - For a debug build, use `-g` instead of `--with-production`.
 - The configure step takes a few minutes on a desktop. The full build takes
   longer.
-- The build goes into `reconverse-win-x86_64/`. The top-level `bin/`,
-  `include/` and `lib/` links point at it.
+- The build goes into a directory named after the version, for example
+  `reconverse-win-x86_64/`. The top-level `bin/`, `include/` and `lib/`
+  links point at it.
+- `./build` stops at once if the shell's MSVC targets the other CPU, and the
+  configure step checks the compiler again.
 
 For this target, the build makes the following choices itself. Don't
 override them:
@@ -156,7 +194,7 @@ request runs the shorter `SHORT_DIRS`). `TEST_DIRS` is defined in
 
 ```bash
 TEST_DIRS=$(sed -n '/^  TEST_DIRS: >-/,/^$/p' .github/workflows/reconverse-ci.yaml | sed 1d)
-B=$PWD/reconverse-win-x86_64
+B=$PWD/reconverse-win-x86_64        # or reconverse-win-arm8
 for d in $TEST_DIRS; do make -C $d CHARMC=$B/bin/charmc; done
 for d in $TEST_DIRS; do make -C $d test RUN_PROCS=; done
 ```
@@ -202,13 +240,21 @@ for d in $TEST_DIRS; do make -C $d test RUN_PROCS=; done
   untested on Windows. Its server opens a TCP listening port,
   and Windows Defender Firewall then asks for administrator approval.
 - **Untested options.** `--build-shared` and compilers other than MSVC (for
-  example clang-cl) have not been tested with this target.
+  example clang-cl) have not been tested with these versions. On ARM64,
+  clang-cl could not build Reconverse as it is: its context-switch code is
+  in armasm syntax, which only Microsoft's `armasm64` assembles.
+- **ARM64EC and ARM64X** (code that mixes ARM64 and x64 in one process) are
+  not supported. `reconverse-win-arm8` builds plain ARM64 programs, which
+  can load ARM64 DLLs only, not x64 ones.
 
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
-| `$VCINSTALLDIR is not set properly` | The Cygwin shell was not started from the x64 Native Tools prompt. Start it as in [Open a build shell](#open-a-build-shell). |
+| `$VCINSTALLDIR is not set properly` | The Cygwin shell was not started from a Native Tools prompt. Start it as in [Open a build shell](#open-a-build-shell). |
+| `needs MSVC targeting arm64, but this shell's MSVC environment targets x64` (or the reverse), or `MSVC here targets x64` from CMake | The prompt is for the other CPU. Open the prompt for your version. |
+| `unix2nt_cc: cannot tell which CPU the MSVC environment targets` | `VSCMD_ARG_TGT_ARCH` is unset and `cl` is not on `PATH`. Start the shell from a Native Tools prompt. |
+| `LNK1112: module machine type 'x64' conflicts with target machine type 'ARM64'` (or the reverse) | Objects or libraries from the other CPU, often a build directory or a third-party library built in the other prompt. Rebuild them for this CPU. |
 | `$'\r': command not found`, or `bad interpreter` from `./build` | The checkout has CRLF line endings. Set `core.autocrlf false` and clone again. |
 | `building Charm++ under MSYS or MinGW is not supported` | You are in Git Bash or MSYS2. Use Cygwin's bash. |
 | CMake errors about paths such as `/cygdrive/...` or `C:/...` | Visual Studio's CMake is being used instead of Cygwin's. `command -v cmake` must print `/usr/bin/cmake`. |

@@ -1,0 +1,19 @@
+mainmodule gpumapnone {
+  readonly CProxy_Main mainProxy;
+  readonly int deviceShift;
+  readonly int nRounds;
+  readonly int crossDevice;
+  readonly int switchDevice;
+  readonly int nElems;
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry [reductiontarget] void done(int n, int v[n]);
+  };
+
+  group DeviceSelect {
+    entry DeviceSelect();
+    entry void run();
+    entry void roundDone();
+  };
+};

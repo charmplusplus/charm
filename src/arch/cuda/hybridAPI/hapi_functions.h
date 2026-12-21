@@ -57,7 +57,8 @@ AMPI_CUSTOM_FUNC(hapiError_t, hapiPoolFree, void*)
 AMPI_CUSTOM_FUNC(void, hapiErrorDie, hapiError_t, const char*, const char*, int)
 
 // The GPU this PE is mapped to, as (physical node id << 32 | its index among
-// the devices this process can see).
+// the devices this process can see). Under +gpumap none: the device current
+// on the calling PE's thread.
 AMPI_CUSTOM_FUNC(uint64_t, hapiMyDevice, void)
 // The same GPU named the same way in every process that uses it, however the
 // process was bound to it: (physical node id << 32 | a 32-bit hash of the

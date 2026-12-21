@@ -662,6 +662,8 @@ void LBManager::setTimer()
   }
 }
 
+static void rescaleCcsInit();
+
 // called my constructor
 void LBManager::init(void)
 {
@@ -691,7 +693,11 @@ void LBManager::init(void)
   // Registered through the C-level table, which exists since ConverseInit:
   // the CkCallback form broadcasts to the callback group, which is not
   // created yet when this group is constructed.
-  if (CkMyPe() == 0) CcsRegisterHandler("LBObjLoads", (CmiHandler)LBObjLoadsCcsHandler);
+  if (CkMyPe() == 0)
+  {
+    CcsRegisterHandler("LBObjLoads", (CmiHandler)LBObjLoadsCcsHandler);
+    rescaleCcsInit();
+  }
 
   if (CkMyPe()==0 && _lb_args.traceComm() == 0 && !quietModeRequested)
       CkPrintf("CharmLB> Load balancing instrumentation for communication is off.\n");
@@ -1882,6 +1888,65 @@ int CkRescaleArmed()
 void CkRescaleOnRequest(const CkCallback& cb)
 {
   CkpvAccess(_rescaleOnRequest)->push_back(cb);
+}
+
+/* CCS handler "CkRescaleRequest": a rescale request from a client outside the
+   job. Payload, integers in network byte order: int targetNumPes, int n (must
+   be CkNumPes()), then n chars, nonzero for each PE that stays. The reply is
+   one NUL-terminated line, "<OUTCOME> seq=<S> step=<T> postponements=<K>: <text>",
+   sent once with the request's final outcome (manual, "No-restart rescale"). */
+namespace {
+
+// CkRescaleRequest's reply callback for a CCS request; param is the delayed reply.
+void rescaleCcsReplyFn(void* param, void* msg)
+{
+  CkDataMsg* m = (CkDataMsg*)msg;
+  CkRescaleReply r;
+  memcpy(&r, m->getData(), sizeof(r));
+  delete m;
+  const char* word = r.outcome == CK_RESCALE_CARRIED_OUT ? "CARRIED_OUT"
+                     : r.outcome == CK_RESCALE_SUPERSEDED ? "SUPERSEDED"
+                                                          : "REFUSED";
+  char line[sizeof(r.text) + 96];
+  snprintf(line, sizeof(line), "%s seq=%d step=%d postponements=%d: %s", word, r.seq, r.step,
+           r.postponements, r.text);
+  CcsDelayedReply* d = (CcsDelayedReply*)param;
+  CcsSendDelayedReply(*d, (int)strlen(line) + 1, line);
+  delete d;
+}
+
+// Registered on PE 0 only; a request sent to another PE gets reconverse's
+// "Unknown CCS handler" reply, which closes the connection.
+void rescaleCcsHandler(void*, int len, const void* data)
+{
+  const CkCallback reply(rescaleCcsReplyFn, new CcsDelayedReply(CcsDelayReply()));
+  int head[2] = {0, 0};
+  if (len >= (int)sizeof(head))
+  {
+    memcpy(head, data, sizeof(head));
+    head[0] = (int)ntohl((uint32_t)head[0]);
+    head[1] = (int)ntohl((uint32_t)head[1]);
+  }
+  // CkRescaleRequest reads CkNumPes() chars of the bitmap.
+  if (len != (int)sizeof(head) + CkNumPes() || head[1] != CkNumPes())
+  {
+    rescaleReply(reply, CK_RESCALE_REFUSED, 0, -1, 0,
+                 "the payload has %d bytes and an entry count of %d: expected two ints in "
+                 "network byte order, the target number of PEs and the entry count (%d), then "
+                 "one char per PE, %d bytes in all",
+                 len, head[1], CkNumPes(), (int)sizeof(head) + CkNumPes());
+    return;
+  }
+  CkRescaleRequest(head[0], (const char*)data + sizeof(head), reply);
+}
+
+}  // namespace
+
+// From LBManager::init on PE 0, in every run, so that a run that cannot
+// rescale replies with the reason (doc/internals/rescale.md).
+static void rescaleCcsInit()
+{
+  CcsRegisterHandlerFn("CkRescaleRequest", rescaleCcsHandler, nullptr);
 }
 
 #include "LBManager.def.h"

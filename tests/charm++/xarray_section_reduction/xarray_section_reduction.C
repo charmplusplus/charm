@@ -14,14 +14,23 @@
 // Main checks in each callback the value, the reducer type, getUserFlag(),
 // the reference number, and that the callback invoked is the one the members
 // passed. The next round starts once both results of a round arrived.
+//
+// With -migrateroot the section is built and multicast to by an array element,
+// the owner, which sets a reduction client (Main::clientResult, which then
+// receives both results instead of the members' callbacks). After round 0 the
+// owner migrates to another PE, where its pup calls resetSection and
+// setReductionClient again; the later rounds check the same values.
 // A watchdog aborts the run after 20 s without progress.
 
 #include "xarray_section_reduction.decl.h"
 #include "ckmulticast.h"
 #include <stdlib.h>
+#include <string.h>
 #include <vector>
 
 /*readonly*/ CProxy_Main mainProxy;
+/*readonly*/ CProxy_Owner ownerProxy;
+/*readonly*/ int migrateRoot;
 
 static const int kNumArrays = 2;
 static const int kArraySize[kNumArrays] = {7, 5};
@@ -88,7 +97,7 @@ class Main : public CBase_Main {
 
   void checkMax(CkReductionMsg *m, char which) {
     char want = round % 2 == 0 ? 'A' : 'B';
-    if (which != want)
+    if (which != want && !migrateRoot)
       CkAbort("xarray_section_reduction: round %d max result went to maxResult%c, "
               "the members passed maxResult%c", round, which, want);
     int max, sum, count;
@@ -116,11 +125,17 @@ class Main : public CBase_Main {
       CkExit();
       return;
     }
-    section.work(new WorkMsg(round));
+    if (migrateRoot) ownerProxy[0].moveAndSend(round);
+    else section.work(new WorkMsg(round));
   }
 
 public:
   Main(CkArgMsg *m) {
+    migrateRoot = 0;
+    for (int i = 1; i < m->argc; i++) {
+      if (!strcmp(m->argv[i], "-migrateroot")) migrateRoot = 1;
+      else CkAbort("xarray_section_reduction: unknown argument %s", m->argv[i]);
+    }
     delete m;
     mainProxy = thisProxy;
     std::vector<CkArrayID> aids(kNumArrays);
@@ -130,11 +145,22 @@ public:
       for (int i = 0; i < kArraySize[a]; i++)
         if (isMember(a, i)) elems[a].push_back(CkArrayIndex1D(i));
     }
-    // A section proxy with several array ids is delegated to CkMulticast
-    section = CProxySection_Elem(aids, elems);
     lastProgressTime = CkWallTimer();
     CcdCallFnAfter(watchdogFire, NULL, 1000);
+    if (migrateRoot) {
+      ownerProxy = CProxy_Owner::ckNew(1);
+      ownerProxy[0].start(aids, elems);
+      return;
+    }
+    // A section proxy with several array ids is delegated to CkMulticast
+    section = CProxySection_Elem(aids, elems);
     section.work(new WorkMsg(round));
+  }
+
+  // -migrateroot: both results of a round, through the owner's reduction client
+  void clientResult(CkReductionMsg *m) {
+    if (m->getReducer() == CkReduction::max_int) checkMax(m, 0);
+    else sumCountResult(m);
   }
 
   void maxResultA(CkReductionMsg *m) { checkMax(m, 'A'); }
@@ -194,6 +220,58 @@ public:
     CProxySection_Elem::contribute(sizeof(pair), pair, sumCountType, cookie,
                                    CkCallback(CkIndex_Main::sumCountResult(NULL), mainProxy),
                                    sumCountFlag(r));
+  }
+};
+
+// -migrateroot: owns the section proxy and migrates once, after round 0.
+class Owner : public CBase_Owner {
+  CProxySection_Elem section;
+  int homePe = -1;
+  int roundAfterMove = -1;
+
+  void setClient() {
+    CkCallback cb(CkIndex_Main::clientResult(NULL), mainProxy);
+    section.setReductionClient(&cb);   // copied
+  }
+
+public:
+  Owner() {}
+  Owner(CkMigrateMessage *m) : CBase_Owner(m) {}
+
+  void pup(PUP::er &p) {
+    p | section; p | homePe; p | roundAfterMove;
+    if (p.isUnpacking()) {
+      section.resetSection();
+      setClient();
+    }
+  }
+
+  void start(const std::vector<CkArrayID> &aids,
+             const std::vector<std::vector<CkArrayIndex>> &elems) {
+    homePe = CkMyPe();
+    section = CProxySection_Elem(aids, elems);
+    setClient();
+    section.work(new WorkMsg(0));
+  }
+
+  void moveAndSend(int r) {
+    if (r == 1 && CkNumPes() > 1) {
+      roundAfterMove = r;
+      migrateMe((CkMyPe() + 1) % CkNumPes());
+    } else {
+      send(r);
+    }
+  }
+
+  void ckJustMigrated() {
+    CBase_Owner::ckJustMigrated();
+    thisProxy[thisIndex].send(roundAfterMove);
+  }
+
+  void send(int r) {
+    if (CkNumPes() > 1 && CkMyPe() == homePe)
+      CkAbort("xarray_section_reduction: the owner is still on PE %d in round %d", homePe, r);
+    section.work(new WorkMsg(r));
   }
 };
 

@@ -51,9 +51,46 @@ CL_COMMON=(-nologo -W1 -EHsc -D_WINDOWS -DNOMINMAX -Zc:__cplusplus -bigobj)
 CL_MT='-MT'
 CL_DLL='-LD'
 
-# assembler
-ML_CMD='ML64.EXE'
+# The target, x64 or ARM64, is whichever the MSVC environment was set up for
+# (vcvarsall x64, arm64 or x64_arm64: the Native Tools or Cross Tools
+# prompts). vcvarsall records it in VSCMD_ARG_TGT_ARCH; without that, cl's
+# banner ("... Compiler Version 19.xx for ARM64") names it. The C library,
+# Windows SDK and MSVC libraries for the target come from LIB, which
+# vcvarsall sets as well (um\x64 or um\arm64, and so on).
+TARGET_ARCH="${VSCMD_ARG_TGT_ARCH:-}"
+if [[ -z "$TARGET_ARCH" ]]
+then
+  case "$("$CL_CMD" 2>&1 < /dev/null | head -n 1)" in
+    *ARM64*) TARGET_ARCH='arm64' ;;
+    *x64*) TARGET_ARCH='x64' ;;
+    *) TARGET_ARCH='' ;;
+  esac
+fi
+case "$TARGET_ARCH" in
+  x64|amd64|AMD64)
+    MACHINE='X64'
+    ;;
+  arm64|ARM64)
+    MACHINE='ARM64'
+    ;;
+  *)
+    echo "unix2nt_cc: cannot tell which CPU the MSVC environment targets (VSCMD_ARG_TGT_ARCH='${VSCMD_ARG_TGT_ARCH:-}');" 1>&2
+    echo "unix2nt_cc: start the shell from an x64 or ARM64 Native Tools (or x64_arm64 Cross Tools) prompt." 1>&2
+    exit 1
+    ;;
+esac
+
+# assembler: ml64 for x64 (Boost.Context's MASM sources), armasm64 for ARM64
+# (its armasm sources). armasm64 takes few of ml64's options: no -c, -D or
+# -W, and -o rather than -Fo; ARMASM_OPTS collects what it does take.
+if [[ "$MACHINE" = 'ARM64' ]]
+then
+  ML_CMD='armasm64.exe'
+else
+  ML_CMD='ML64.EXE'
+fi
 ML_COMMON=(-nologo -W1 -D_WINDOWS -DNOMINMAX)
+ARMASM_OPTS=(-nologo)
 
 #LINK command-line options for -O and -g mode
 #only for the environment that has set corresponding environmental variables
@@ -78,9 +115,13 @@ fi
 # -DEBUG writes a PDB, which lets runtime stack traces name functions; it is
 # metadata only, but it turns dead-code and identical-code folding off unless
 # asked for, so a non-debug link asks for them again below.
-LINK_COMMON=(-nologo -subsystem:console -DYNAMICBASE:NO -STACK:8388608 -DEBUG -INCREMENTAL:NO)
+# -DYNAMICBASE:NO only on x64: ARM64 images are always randomized, and link
+# rejects the option for ARM64.
+LINK_FIXEDBASE=()
+[[ "$MACHINE" = 'X64' ]] && LINK_FIXEDBASE=(-DYNAMICBASE:NO)
+LINK_COMMON=(-nologo -subsystem:console "${LINK_FIXEDBASE[@]}" -STACK:8388608 -DEBUG -INCREMENTAL:NO)
 LINK_OPT=(-OPT:REF -OPT:ICF)
-LINK_POST=(ws2_32.lib kernel32.lib user32.lib psapi.lib gdi32.lib winspool.lib comdlg32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib -MACHINE:X64 -ERRORREPORT:NONE)
+LINK_POST=(ws2_32.lib kernel32.lib user32.lib psapi.lib gdi32.lib winspool.lib comdlg32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib "-MACHINE:$MACHINE" -ERRORREPORT:NONE)
 
 if [[ -z "$LIB" ]]
 then
@@ -166,6 +207,8 @@ SAVE=''
 
 DOCOMPILE=''
 DOASSEMBLE=''
+ASM_SOURCE=''
+ASM_OBJ=''
 DOLINK=''
 DODEPS=''
 SHARED=''
@@ -229,6 +272,7 @@ do
 		# (reconverse, or a production Charm++ under a -g program).
 		CL_OPTS+=(-Z7)
 		ML_OPTS+=(-Zi -Zd)
+		ARMASM_OPTS+=(-g)
 		LINK_OPT=()
 		;;
 # Language level. MSVC has no C++11 mode; its lowest is C++14.
@@ -277,6 +321,7 @@ do
 		then
 			CL+=("-I$path")
 			ML+=("-I$path")
+			ARMASM_OPTS+=(-i "$path")
 		fi
 		shift
 		;;
@@ -285,7 +330,32 @@ do
 		then
 			CL+=("-I$path")
 			ML+=("-I$path")
+			ARMASM_OPTS+=(-i "$path")
 		fi
+		;;
+#System include directories. CMake passes the include directories of
+#imported targets as -external:I<dir> (with -external:W0) for MSVC, and as
+#-isystem <dir> for GCC-like compilers. Treat them as ordinary -I.
+	-external:I|-isystem)
+		if path="$(cygpath -w "$1" 2>/dev/null)"
+		then
+			CL+=("-I$path")
+			ML+=("-I$path")
+			ARMASM_OPTS+=(-i "$path")
+		fi
+		shift
+		;;
+	-external:I*|-isystem*)
+		dir="${arg#-external:I}"
+		dir="${dir#-isystem}"
+		if path="$(cygpath -w "$dir" 2>/dev/null)"
+		then
+			CL+=("-I$path")
+			ML+=("-I$path")
+			ARMASM_OPTS+=(-i "$path")
+		fi
+		;;
+	-external:W*|-external:anglebrackets|-external:templates-)
 		;;
 	-MM|-M)
 		DODEPS='1'
@@ -386,6 +456,8 @@ do
 		base="$(stripExtension "$arg")"
 		source="$arg"
 		ML+=("-Ta$(cygpath -w "$arg")")
+		ASM_SOURCE="$(cygpath -w "$arg")"
+		ASM_OBJ="$(cygpath -w "$base").o"
 #		OUTPUT="-Fo$base.o"
 		LINK+=("$(cygpath -w "$base").o")
 		DOASSEMBLE='1'
@@ -443,7 +515,17 @@ then
 	fi
 fi
 
-if [[ -n "$DOASSEMBLE" ]]
+if [[ -n "$DOASSEMBLE" && "$MACHINE" = 'ARM64' ]]
+then
+	# The object goes where -o said (OUTPUT is -Fo<path>), else beside the
+	# source, where the link above expects it.
+	[[ -n "$OUTPUT" ]] && ASM_OBJ="${OUTPUT#-Fo}"
+	OPTS=("${ARMASM_OPTS[@]}" -o "$ASM_OBJ" "$ASM_SOURCE")
+	if ! runCmd "$ML_CMD" "${OPTS[@]}"
+	then
+		Abort "Error executing" "$ML_CMD" "${OPTS[@]}"
+	fi
+elif [[ -n "$DOASSEMBLE" ]]
 then
 	OPTS=("${ML_OPTS[@]}" "${CLML_OPTS[@]}" "${ML[@]}")
 	if ! runCmd "$ML_CMD" "${OPTS[@]}"
