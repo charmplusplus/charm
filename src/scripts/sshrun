@@ -21,6 +21,11 @@
 # ones sshrun sets, except where -x names one. Options come before the program, in any order, so it can
 # be used as TESTRUN_LAUNCHER ("sshrun -H file" followed by "-n N").
 #
+# The remote commands run in bash, whatever the login shell is. Each process
+# gets the hard locked-memory limit (ulimit -l) of a login on its host as its
+# soft limit; InfiniBand needs that to be large (unlimited), which only the
+# host's administrator can set (memlock in /etc/security/limits.d).
+#
 # Exit status: 0 if every process exits 0, otherwise the status of the
 # process that failed first (128 + the signal number if a signal killed it,
 # 255 if ssh could not start it). When a process fails, the others get
@@ -67,7 +72,9 @@ for v in $(compgen -e | grep -E '^(CHARM_|CK_|CMI_|LCI_|LCT_PMI_TCP|LCT_LOG|FI_|
 done
 XTRA=""
 for x in ${EXTRA[@]+"${EXTRA[@]}"}; do XTRA+="$(printf '%q' "$x") "; done
-SSH="ssh -n -o BatchMode=yes"
+# The remote side always runs bash, with its script on standard input, whatever
+# the login shell is (csh and tcsh do not take the sh syntax used here).
+SSH="ssh -o BatchMode=yes"
 D=$(mktemp -d) || exit 2
 pids=()
 # Fewer hosts than processes: blocks. Otherwise process r on host r.
@@ -83,7 +90,7 @@ done
 kill_all() {
   local u k=()
   for u in "${USED[@]}"; do
-    $SSH "$u" "for f in /tmp/$TAG.*.pid; do [ -e \"\$f\" ] || continue; p=\$(cat \"\$f\"); [ -n \"\$p\" ] && { pkill -9 -P \$p; kill -9 \$p; }; rm -f \"\$f\"; done" >/dev/null 2>&1 &
+    $SSH "$u" bash -s >/dev/null 2>&1 <<< "for f in /tmp/$TAG.*.pid; do [ -e \"\$f\" ] || continue; p=\$(cat \"\$f\"); [ -n \"\$p\" ] && { pkill -9 -P \$p; kill -9 \$p; }; rm -f \"\$f\"; done" &
     k+=($!)
   done
   wait "${k[@]}" 2>/dev/null
@@ -91,10 +98,15 @@ kill_all() {
 trap 'kill_all; rm -rf "$D"; exit 130' INT TERM HUP
 for ((r = 0; r < N; r++)); do
   h=$(host_of $r)
-  # The remote shell records its process id, runs the program, removes the
-  # record and returns the program's status (128 + signal if it was killed).
-  # Forwarded variables come first, so that the five set here win over them.
-  ( $SSH "$h" "cd $(printf '%q' "$PWD") && echo \$\$ > /tmp/$TAG.$r.pid && env $FWD LCT_PMI_BACKEND=tcp RANK=$r WORLD_SIZE=$N LCI_MASTER_ADDR=${HOSTS[0]} LCI_MASTER_PORT=$PORT $XTRA $CMD; s=\$?; rm -f /tmp/$TAG.$r.pid; exit \$s"
+  # The remote shell raises its locked-memory limit as far as the hard limit
+  # allows (InfiniBand and RoCE lock the memory they register; a login over
+  # ssh gets the system default, 8 MB on many Linux systems, unless
+  # /etc/security/limits.d raises it), records its process id, runs the
+  # program, removes the record and returns the program's status (128 +
+  # signal if it was killed). Forwarded variables come first, so that the
+  # five set here win over them.
+  ( $SSH "$h" bash -s <<< "ulimit -l unlimited 2>/dev/null || ulimit -l \$(ulimit -H -l) 2>/dev/null
+cd $(printf '%q' "$PWD") && echo \$\$ > /tmp/$TAG.$r.pid && env $FWD LCT_PMI_BACKEND=tcp RANK=$r WORLD_SIZE=$N LCI_MASTER_ADDR=${HOSTS[0]} LCI_MASTER_PORT=$PORT $XTRA $CMD < /dev/null; s=\$?; rm -f /tmp/$TAG.$r.pid; exit \$s"
     echo $? > "$D/$r.rc" ) &
   pids+=($!)
 done
