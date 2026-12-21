@@ -457,9 +457,13 @@ static void UcxRxReqCompleted(void *request, ucs_status_t status,
         UCX_LOG(4, "Reset ncpy size %zu (meta size %d)", ncpyOpInfo->destSize, ncpyOpInfo->ncpyOpInfoSize);
 
         // send back to destination process to perform GET
-        UcxSendMsg(CmiNodeOf(ncpyOpInfo->destPe), ncpyOpInfo->destPe,
-                   ncpyOpInfo->ncpyOpInfoSize, (char*)ncpyOpInfo,
-                   UCX_RMA_TAG_GET, UcxRmaSendCompletedAndFree);
+        void *sreq = UcxSendMsg(CmiNodeOf(ncpyOpInfo->destPe), ncpyOpInfo->destPe,
+                                ncpyOpInfo->ncpyOpInfoSize, (char*)ncpyOpInfo,
+                                UCX_RMA_TAG_GET, UcxRmaSendCompletedAndFree);
+        if (sreq == NULL) {
+            // Sent inline: the completion callback does not run
+            CmiFree(ncpyOpInfo);
+        }
 
     } else if (info->sender_tag & UCX_RMA_TAG_GET) {
         NcpyOperationInfo *ncpyOpInfo = (NcpyOperationInfo *)(req->msgBuf);
@@ -502,6 +506,12 @@ static void UcxRxReqCompleted(void *request, ucs_status_t status,
 
         } else {
             CmiAbort(" Cannot de-register on a different node than the source or destinaton");
+        }
+
+        // The ack handler copies what it needs and does not free ncpyOpInfo,
+        // which is this receive buffer; UcxHandleRxReq posts a new one.
+        if (req->msgBuf != NULL) {
+            CmiFree(req->msgBuf);
         }
     }
 #endif

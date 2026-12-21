@@ -299,7 +299,7 @@ template <typename Child>
 bool AstChildren<Child>::isTramTarget() {
   for (typename std::list<Child*>::iterator i = children.begin(); i != children.end();
        ++i)
-    if ((*i)->isTramTarget()) return true;
+    if (*i && (*i)->isTramTarget()) return true;
 
   return false;
 }

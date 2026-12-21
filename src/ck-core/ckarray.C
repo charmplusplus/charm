@@ -1370,8 +1370,9 @@ bool CkArrayBroadcaster::attemptDelivery(CkArrayMessage* bcast, ArrayElement* el
   }
 
   const bool deliveryStatus = performDelivery(bcast, el, doFree);
-  // If locations are stable, we deliver msgs as they come in, so only deliver one
-  if (stableLocations)
+  // A deleted or migrated element cannot receive later broadcasts here.
+  // With stable locations, msgs are delivered as they come in: only this one.
+  if (!deliveryStatus || stableLocations)
   {
     return deliveryStatus;
   }
