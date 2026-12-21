@@ -90,10 +90,15 @@ done
 # process was started in an ssh session of its own, so its process group
 # holds the program and what the program started (a wrapper's children too);
 # the group is killed unless it is this cleanup's own.
+# The hosts answered at launch, so the connect timeout here is short; a
+# second call does nothing.
+killed=0
 kill_all() {
+  [ $killed -eq 0 ] || return 0
+  killed=1
   local u k=()
   for u in "${USED[@]}"; do
-    $SSH "$u" bash -s >/dev/null 2>&1 <<< "me=\$(ps -o pgid= -p \$\$ | tr -d ' ')
+    ssh -o BatchMode=yes -o ConnectTimeout=3 "$u" bash -s >/dev/null 2>&1 <<< "me=\$(ps -o pgid= -p \$\$ | tr -d ' ')
 for f in /tmp/$TAG.*.pid; do
   [ -e \"\$f\" ] || continue
   p=\$(cat \"\$f\")
@@ -112,7 +117,7 @@ done" &
 case ${HOSTS[0]} in localhost|127.*|::1)
   [ "${#USED[@]}" -eq 1 ] || { echo "$me: the first host is ${HOSTS[0]}, which the other hosts cannot use to reach it; give its name or address" >&2; exit 2; } ;;
 esac
-trap 'kill_all; rm -rf "$D"; exit 130' INT TERM HUP
+trap 'kill_all; wait 2>/dev/null; rm -rf "$D"; exit 130' INT TERM HUP
 for ((r = 0; r < N; r++)); do
   h=$(host_of $r)
   # The remote shell raises its locked-memory limit as far as the hard limit
@@ -124,7 +129,7 @@ for ((r = 0; r < N; r++)); do
   # five set here win over them.
   ( $SSH "$h" bash -s <<< "ulimit -l unlimited 2>/dev/null || ulimit -l \$(ulimit -H -l) 2>/dev/null
 cd $(printf '%q' "$PWD") && echo \$\$ > /tmp/$TAG.$r.pid && env $FWD LCT_PMI_BACKEND=tcp RANK=$r WORLD_SIZE=$N LCI_MASTER_ADDR=${HOSTS[0]} LCI_MASTER_PORT=$PORT $XTRA $CMD < /dev/null; s=\$?; rm -f /tmp/$TAG.$r.pid; exit \$s"
-    echo $? > "$D/$r.rc.tmp"; mv "$D/$r.rc.tmp" "$D/$r.rc" ) &
+    { echo $? > "$D/$r.rc.tmp" && mv "$D/$r.rc.tmp" "$D/$r.rc"; } 2>/dev/null ) &
   pids+=($!)
 done
 failed_at=-1; first_rc=0
