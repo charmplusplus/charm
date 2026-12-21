@@ -15488,8 +15488,12 @@ over the hosts, so with two hosts in the file the first two of four
 processes run on the first host. With at least as many hosts as
 processes, each process gets a host of its own, in the file's order, and
 the remaining hosts are not used. For another placement, list a host
-once for each of its processes, in the order wanted. ``sshrun`` needs ``ssh`` from the first machine to every
-machine, itself included, without a password prompt.
+once for each of its processes, in the order wanted. ``sshrun`` needs
+``ssh`` from the first machine to every
+machine, itself included, without a password prompt, and ``bash`` on
+every machine; the login shell there can be any. Name the first host as
+the other machines reach it, not as ``localhost``: every process
+connects to it by that name.
 
 - When a process fails, ``sshrun`` stops the others after a few seconds
   (``SSHRUN_GRACE``, default 10) and returns the failed process's exit
@@ -15498,12 +15502,18 @@ machine, itself included, without a password prompt.
   aborted may wait for it.
 - ``ssh`` does not carry environment variables. ``sshrun`` passes on
   those of the runtime and the network (names starting with ``CHARM_``,
-  ``CK_``, ``CMI_``, ``LCI_``, ``FI_`` and ``CUDA_``, and
-  ``LCT_LOG_LEVEL``); give any other with ``-x VAR=VALUE``. The five
+  ``CK_``, ``CMI_``, ``LCI_``, ``FI_``, ``CUDA_``, ``LCT_PMI_TCP`` and
+  ``LCT_LOG``); give any other with ``-x VAR=VALUE``. The five
   bootstrap variables are always the ones ``sshrun`` sets, whatever the
   calling shell has exported.
 - The port is chosen for each run, below the range Linux uses for
   outgoing connections; ``SSHRUN_PORT`` sets it.
+- Each process raises its locked-memory limit as far as the machine
+  allows before the program starts, because InfiniBand and RoCE lock
+  the memory they register and a login over ``ssh`` often gets a small
+  limit (8 MB on many Linux systems). ``sshrun`` cannot go past the
+  hard limit; where that is low, an administrator has to raise
+  ``memlock`` in ``/etc/security/limits.d``.
 - ``sshrun`` opens one ``ssh`` connection for each process, all at the
   same time. The ``ssh`` server limits connections that are still
   logging in (``MaxStartups``, by default it starts refusing above 10),

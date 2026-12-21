@@ -38,7 +38,7 @@ while getopts "n:H:x:" o; do
   case $o in
     n) N=$OPTARG ;;
     H) HF=$OPTARG ;;
-    x) EXTRA+=("$OPTARG") ;;
+    x) case $OPTARG in [A-Za-z_]*=*) EXTRA+=("$OPTARG") ;; *) echo "$me: -x takes VAR=VALUE, not '$OPTARG'" >&2; exit 2 ;; esac ;;
     *) echo "usage: $me -n NPROCS [-H hostfile] [-x VAR=VALUE ...] program [args]" >&2; exit 2 ;;
   esac
 done
@@ -74,7 +74,7 @@ XTRA=""
 for x in ${EXTRA[@]+"${EXTRA[@]}"}; do XTRA+="$(printf '%q' "$x") "; done
 # The remote side always runs bash, with its script on standard input, whatever
 # the login shell is (csh and tcsh do not take the sh syntax used here).
-SSH="ssh -o BatchMode=yes"
+SSH="ssh -o BatchMode=yes -o ConnectTimeout=10"
 D=$(mktemp -d) || exit 2
 pids=()
 # Fewer hosts than processes: blocks. Otherwise process r on host r.
@@ -86,15 +86,32 @@ for ((r = 0; r < N; r++)); do
   for u in ${USED[@]+"${USED[@]}"}; do [ "$u" = "$h" ] && seen=1; done
   [ $seen -eq 0 ] && USED+=("$h")
 done
-# Kills what is left of this run: one ssh per host, all hosts at once.
+# Kills what is left of this run: one ssh per host, all hosts at once. Each
+# process was started in an ssh session of its own, so its process group
+# holds the program and what the program started (a wrapper's children too);
+# the group is killed unless it is this cleanup's own.
 kill_all() {
   local u k=()
   for u in "${USED[@]}"; do
-    $SSH "$u" bash -s >/dev/null 2>&1 <<< "for f in /tmp/$TAG.*.pid; do [ -e \"\$f\" ] || continue; p=\$(cat \"\$f\"); [ -n \"\$p\" ] && { pkill -9 -P \$p; kill -9 \$p; }; rm -f \"\$f\"; done" &
+    $SSH "$u" bash -s >/dev/null 2>&1 <<< "me=\$(ps -o pgid= -p \$\$ | tr -d ' ')
+for f in /tmp/$TAG.*.pid; do
+  [ -e \"\$f\" ] || continue
+  p=\$(cat \"\$f\")
+  if [ -n \"\$p\" ]; then
+    g=\$(ps -o pgid= -p \$p 2>/dev/null | tr -d ' ')
+    if [ -n \"\$g\" ] && [ \"\$g\" != \"\$me\" ]; then kill -9 -- -\$g; else pkill -9 -P \$p; kill -9 \$p; fi
+  fi
+  rm -f \"\$f\"
+done" &
     k+=($!)
   done
   wait "${k[@]}" 2>/dev/null
 }
+# Every process connects to the first host by the name given in the file, so
+# a name that means "this machine" works only when no other host is used.
+case ${HOSTS[0]} in localhost|127.*|::1)
+  [ "${#USED[@]}" -eq 1 ] || { echo "$me: the first host is ${HOSTS[0]}, which the other hosts cannot use to reach it; give its name or address" >&2; exit 2; } ;;
+esac
 trap 'kill_all; rm -rf "$D"; exit 130' INT TERM HUP
 for ((r = 0; r < N; r++)); do
   h=$(host_of $r)
@@ -107,7 +124,7 @@ for ((r = 0; r < N; r++)); do
   # five set here win over them.
   ( $SSH "$h" bash -s <<< "ulimit -l unlimited 2>/dev/null || ulimit -l \$(ulimit -H -l) 2>/dev/null
 cd $(printf '%q' "$PWD") && echo \$\$ > /tmp/$TAG.$r.pid && env $FWD LCT_PMI_BACKEND=tcp RANK=$r WORLD_SIZE=$N LCI_MASTER_ADDR=${HOSTS[0]} LCI_MASTER_PORT=$PORT $XTRA $CMD < /dev/null; s=\$?; rm -f /tmp/$TAG.$r.pid; exit \$s"
-    echo $? > "$D/$r.rc" ) &
+    echo $? > "$D/$r.rc.tmp"; mv "$D/$r.rc.tmp" "$D/$r.rc" ) &
   pids+=($!)
 done
 failed_at=-1; first_rc=0
