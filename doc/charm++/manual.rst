@@ -8427,7 +8427,15 @@ any copy of it, can be used from any PE at any time, also after the chare
 that owns it has migrated: a multicast sent on another PE goes to the home
 PE first, one extra hop, and down the tree from there. Nothing has to be
 done when the owner migrates. ``resetSection``, which earlier versions
-required the migrated owner to call, is kept and does nothing.
+required the migrated owner to call, is kept and does nothing. The root
+does not follow the owner: after the owner migrates, every multicast it
+sends from its new PE takes the extra hop to the home PE, for the rest of
+the run, and no warning is printed.
+
+``CkMulticastMgr::rebuild(CkSectionInfo &)`` makes the next multicast to
+the section rebuild its spanning tree; a call made while the tree is being
+built has no effect. It can be called only on the section's home PE: a
+call on any other PE aborts, also on the PE an owner has migrated to.
 
 A reduction client set with ``setReductionClient`` on a PE other than the
 home PE is sent there in a message. The home PE handles what one PE sends

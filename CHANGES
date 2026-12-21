@@ -593,8 +593,11 @@ Arrays, reductions, multicast and load balancing:
   setReductionClient with a CkCallback works from any PE and copies
   the callback (the caller keeps its pointer). What one PE sends to
   a section's home PE, multicasts and reduction clients, is handled
-  there in the order sent. rebuild(CkSectionInfo&) schedules the
-  rebuild for the next multicast, and setSection(CkSectionInfo&),
+  there in the order sent. A migrated owner's multicasts keep
+  taking that hop, with no warning. rebuild(CkSectionInfo&)
+  schedules the rebuild for the next multicast and can be called
+  only on the home PE (a call on another PE, the migrated owner's
+  new PE included, aborts), and setSection(CkSectionInfo&),
   which built a registered section's tree a second time, aborts.
   A section over several arrays or several groups keeps one
   final reducer from delegation on, so a client set while its
