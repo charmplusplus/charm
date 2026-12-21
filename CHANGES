@@ -1,6 +1,51 @@
 This file describes the most significant changes. For more detail, use
 'git log' on a clone of the charm repository.
 ================================================================================
+What's new in Charm++ 8.1.2
+================================================================================
+
+A bug-fix release of the classic Converse line. It fixes memory leaks in
+zero-copy entry methods, crashes in array messaging and broadcasts, array
+elements created after a restart from disk, a charmxi crash, and the
+liveViz headers under C++17.
+
+Bug fixes:
+
+- A zero-copy (nocopy) entry method sent between processes no longer
+  leaks its metadata message on the receiver when the transfer is an
+  RDMA get (#4282, #4545).
+
+- ucx machine layer: the acknowledgement of a zero-copy send no longer
+  leaks a 32 KB eager receive buffer on the sender, and a send that
+  completes inline frees its copy (#4545). Together with the previous
+  fix, a cross-process zero-copy send grew memory by about 134 KB per
+  message on ucx before; it now grows by none.
+
+- ofi machine layer: the acknowledgement of a zero-copy send no longer
+  leaks a 64 KB eager receive buffer per message (#4587).
+
+- An array message addressed to an element id that the receiving PE has
+  never seen, for example one that reaches the destination of a
+  migration before the element, is held until the element arrives
+  instead of crashing the PE (#4530).
+
+- A broadcast delivery that deletes its element (a broadcast
+  ckDestroy()) no longer reads the deleted element when locations are
+  not stable (#4115, #4545).
+
+- Restart from disk: an array element created after the restart
+  receives later broadcasts, and restored elements get new ids, so a
+  restart on a different number of PEs no longer assigns ids that
+  restored elements already have (#4517).
+
+- charmxi no longer crashes on a declared CkMigrateMessage constructor
+  entry, entry X(CkMigrateMessage*) (#4096, #4545).
+
+- liveViz: the installed headers write unsigned char instead of byte,
+  so a program that includes <cstddef> with using namespace std at
+  C++17 or later compiles (#4500, #4534). The byte typedef remains.
+
+================================================================================
 What's new in Charm++ 8.1.1
 ================================================================================
 
