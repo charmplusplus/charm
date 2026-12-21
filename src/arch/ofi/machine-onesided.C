@@ -449,6 +449,10 @@ void process_onesided_dereg_and_ack(struct fi_cq_tagged_entry *e, OFIRequest *re
 
   ncpyOpInfo->freeMe = CMK_FREE_NCPYOPINFO;
   CmiInvokeNcpyAck(ncpyOpInfo);
+
+  // The ack handler copies what it needs and does not free ncpyOpInfo,
+  // which is this receive buffer; a new one was allocated above.
+  CmiFree(data);
 }
 
 
