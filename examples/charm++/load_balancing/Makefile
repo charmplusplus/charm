@@ -2,6 +2,7 @@ DIRS = \
   hello \
   stencil3d \
   kNeighbor \
+  predict_load \
 
 TESTDIRS = $(DIRS)
 

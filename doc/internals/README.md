@@ -37,11 +37,12 @@ entry, and is planned once there is more than one chapter.
 | [CkDyn: dynamic chares for language bindings](ckdyn.md) | written 2026-11-07, updated 2026-11-08: registration, messages, delivery, callbacks and futures, reductions, sections, zero-copy (host and device slots, posts, HAPI callbacks), pup, start-up; the Python binding (charm4py 2, branch `thin`) is described in the charm4py repository |
 | Message path: envelope, scheduler, entry method dispatch | not yet written |
 | Chare arrays: creation, insertion, migration, sections | not yet written |
-| [Section multicast trees: build, rebuild, retire, free](section-trees.md) | written 2026-11-09 (counted free of a replaced tree, charm #4132 item 2) |
+| [Section multicast trees: build, rebuild, free](section-trees.md) | written 2026-11-09 (counted free of a replaced tree, charm #4132 item 2) |
 | [Nodegroup lookup](nodegroup-lookup.md) | written 2026-11-25: the lock-free table of ready nodegroups read by `CkLocalNodeBranch` and nodegroup message delivery |
 | Groups and nodegroups: creation, dependencies, delivery | not yet written |
 | Load balancing: the LB framework and TreeLB | not yet written |
 | [DiffusionLB: diffusion between processes, placement within them](diffusion-lb.md) | written 2026-12-18 with the port to recharm: the process as the unit, a step's messages from statistics to orders, the neighbour graph and its handshake, the rounds, the selection between processes, the placement within a process, and where each decision function lives |
+| [Load measurement for load balancing](lb-measurement.md) | written 2026-12-18: object time and background, the load in the statistics (`stepLoad`), elements that set their load; where `predictLBLoad` is called and why, per balancer path |
 | [Asynchronous load balancing](async-lb.md) | written 2026-11-27: AtSyncStart/AtSyncWait and `+LBAsync`, the move ledger, `+LBPeerDecision`, the availability vector, MetaBalancer's GPU trigger, measuring while elements run, the helper thread |
 | [Checkpoint, restart, shrink/expand](memckpt.md) | first section written 2026-11-06: the double in-memory checkpoint and its rollback (syncft option); of the disk checkpoint, how it waits for migrations; the rest of the disk checkpoint and shrink/expand not yet written |
 | [No-restart rescale: the Charm++ side](rescale.md) | written 2026-12-11 with the no-op rescale (C2a-1): `+rescalable`, the rescale point's order and handler, the rules it checks (startup finished, no nested scheduler), the survivor pass of `_initCharm` that keeps every handler registration, exit against the rescale point |

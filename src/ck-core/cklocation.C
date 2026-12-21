@@ -32,6 +32,7 @@ int ckLandingDeviceBlocks() { return ckLandingDeviceBlocksHeld.load(std::memory_
 #include "register.h"
 #include "trace.h"
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <numeric>
 #include <sstream>
@@ -2005,10 +2006,20 @@ void CkMigratable::UserSetLBLoad()
   CkAbort("::UserSetLBLoad() not defined for this array element!\n");
 }
 
+double CkMigratable::predictLBLoad(double measuredLoad) { return measuredLoad; }
+
 #if CMK_LBDB_ON  // For load balancing:
 // user can call this helper function to set obj load (for model-based lb)
-void CkMigratable::setObjTime(double cputime) { myRec->setObjTime(cputime); }
-double CkMigratable::getObjTime() { return myRec->getObjTime(); }
+// An element with usesAutoMeasure false keeps the load it sets; lbStepLoad
+// puts it into the PE's statistics.
+void CkMigratable::setObjTime(double cputime)
+{
+  if (usesAutoMeasure)
+    myRec->setObjTime(cputime);
+  else
+    modelLoad = cputime;
+}
+double CkMigratable::getObjTime() { return usesAutoMeasure ? myRec->getObjTime() : modelLoad; }
 void CkMigratable::setObjGPUTime(double gputime) { myRec->setObjGPUTime(gputime); }
 double CkMigratable::getObjGPUTime() { return myRec->getObjGPUTime(); }
 
@@ -2144,7 +2155,6 @@ void CkMigratable::ckFinishConstruction(int epoch)
   if (usesAtSync && _lb_args.lbperiod() != -1.0)
     CkAbort("You must use AtSync or Periodic LB separately!\n");
 
-  myRec->setMeasure(usesAutoMeasure);
   if (barrierRegistered)
     return;
   DEBL((AA "Registering barrier client for %s\n" AB, idx2str(thisIndexMax)));
@@ -2233,7 +2243,7 @@ void CkMigratable::sampleMetaLBLoad()
   // current_load to be whatever is the obj load.
   if (!usesAutoMeasure)
   {
-    current_load = myRec->getObjTime();
+    current_load = modelLoad;
   }
 
   // A step's ClearLoads can fall inside a sample window, restarting the object
@@ -2656,7 +2666,6 @@ CkLocRec::CkLocRec(CkLocMgr* mgr, bool fromMigration, bool ignoreArrival,
   asyncMigrate = false;
   lbOrderedMigrate = false;
   readyMigrate = true;
-  enable_measure = true;
   syncBarrier = CkSyncBarrier::object();
   lbmgr = mgr->getLBMgr();
   if (_lb_args.metaLbOn())
@@ -3087,13 +3096,12 @@ void CkLocRec::startTiming(int ignore_running)
   if (!ignore_running)
     running = true;
   DEBL((AA "Start timing for %s at %.3fs {\n" AB, idx2str(idx), CkWallTimer()));
-  if (enable_measure)
-    lbmgr->ObjectStart(ldHandle);
+  lbmgr->ObjectStart(ldHandle);
 }
 void CkLocRec::stopTiming(int ignore_running)
 {
   DEBL((AA "} Stop timing for %s at %.3fs\n" AB, idx2str(idx), CkWallTimer()));
-  if ((ignore_running || running) && enable_measure)
+  if (ignore_running || running)
     lbmgr->ObjectStop(ldHandle);
   if (!ignore_running)
     running = false;
@@ -5466,6 +5474,32 @@ void CkLocMgr::lbCheckWaitRelease(CkLocRec* rec)
 {
   callMethod(rec, &CkMigratable::lbCheckWaitRelease);
 }
+
+// Each element of the location in turn, in the managers' order (unspecified).
+double CkLocMgr::staticStepLoad(void* rec, double measured)
+{
+  CkLocRec* r = (CkLocRec*)rec;
+  r->getLocMgr()->callMethod(r, &CkMigratable::lbStepLoad, &measured);
+  return measured;
+}
+
+// A model-loaded element's load is the value it set, used once: a step at
+// which it set none reads 0, as an element that is not measured did before.
+// Then the element's own figure for the step.
+void CkMigratable::lbStepLoad(void* data)
+{
+  double& load = *(double*)data;
+  if (!usesAutoMeasure)
+  {
+    load = modelLoad;
+    modelLoad = 0.0;
+  }
+  load = predictLBLoad(load);
+  if (!std::isfinite(load) || load < 0.0)
+    CkAbort("predictLBLoad of element %s returned %g: a load is a time in seconds, 0 or more "
+            "[combo M74]",
+            idx2str(thisIndexMax), load);
+}
 #endif
 
 /**
@@ -6136,6 +6170,7 @@ void CkLocMgr::initLB(CkGroupID lbmgrID_, CkGroupID metalbID_)
       (LDMetaLBResumeWaitingCharesFn)CkLocRec::staticMetaLBResumeWaitingChares;
   myCallbacks.metaLBCallLBOnChares =
       (LDMetaLBCallLBOnCharesFn)CkLocRec::staticMetaLBCallLBOnChares;
+  myCallbacks.stepLoad = CkLocMgr::staticStepLoad;
   myLBHandle = lbmgr->RegisterOM(myId, this, myCallbacks);
 
   // Tell the lbdb that I'm registering objects

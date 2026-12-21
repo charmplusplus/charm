@@ -3,19 +3,25 @@ mainmodule hello {
   readonly CProxy_Hello arr;
   readonly int nElements;
   readonly CProxy_DelegateMgr delMgr;
+  readonly CProxy_Hello delArrRO;
+  readonly CProxy_Hello delExtraRO;
 
   mainchare Main {
     entry Main(CkArgMsg *m);
-    entry void done(void);
+    entry [reductiontarget] void phaseDone(void);
+    entry void counts(int nSend, int nBcast, int nCreate);
   };
 
   array [1D] Hello {
     entry Hello(void);
+    entry Hello(int fromPe);
     entry void SayHi(int hiNo);
+    entry void Greet(void);
   };
   group DelegateMgr {
     entry DelegateMgr(void);
     entry void forwardMsg(int ep,CkArrayIndex idx,CkArrayID a,
 	int nBytes,char msg[nBytes]);
+    entry void report(void);
   };
 };

@@ -97,6 +97,10 @@ Runtime (reconverse):
   reconverse for one process with several PEs (reconverse #304,
   #316; #4087).
 
+- Windows on ARM64: the target reconverse-win-arm8 builds Charm++ for
+  ARM64 Windows with MSVC (armasm64 context switching), in the same
+  single-process form as reconverse-win-x86_64.
+
 - Interoperation with MPI programs (#4130, reconverse #318): an MPI
   program calls CharmLibInit(MPI_COMM_WORLD, ...) after MPI_Init,
   runs Charm++ libraries in phases, and keeps using MPI after
@@ -143,6 +147,14 @@ Runtime (reconverse):
   +gpuflags, +gpuflagpolls N (a choice per completion),
   +gpuflagmemset and +gpuflagkernel override it; the manual's
   "Completion order and detection" has the costs.
+  Under +gpumap none a PE's device is the one current on its thread
+  (the one the program selected), for the pinned flag and for
+  hapiMyDevice; before, it was device 0, and callbacks on any other
+  device fell back to event queries with a note per PE.
+  A later device selection on a PE is followed for each completion.
+  An event recorded on a stream of a device that is not current
+  fails: hapiAddCallback then aborts, where its callback used to run
+  at once.
 
 - charmxi: a [threaded, reductiontarget] entry method runs on its
   own thread (#4079, #4082); charmxi no longer crashes on serial
@@ -525,6 +537,14 @@ Arrays, reductions, multicast and load balancing:
   checks DistributedLB against what it guarantees (-expect distlb)
   (#4568).
 
+- TreeLB's GreedyRefine (GreedyRefineLB) placed objects of equal load,
+  and chose among PEs of equal load, in the order the PEs' statistics
+  arrived, so with equal loads the number of migrations varied from
+  run to run (lbsweep's GreedyRefineLB row, step 2: 20 to 35 of 60 on
+  Linux). Objects of equal load are now placed least loaded old PE
+  first, then by PE and index, and PEs of equal load are taken in PE
+  order (#4574).
+
 - Array broadcasts are stored and checked by epoch for every array,
   including arrays with setStaticInsertion(true) and
   setAnytimeMigration(false) (TCharm, AMPI, CkIO), so a broadcast
@@ -564,9 +584,51 @@ Arrays, reductions, multicast and load balancing:
   and a retired root only after its tree is built (#4206, #4380); a
   tree rebuilt by a multicast from an inline reduction client keeps
   the reduction number that reduction advanced to (#4489).
+  A section's root now stays on the PE where the section was
+  delegated: a section proxy and its copies name a record there, so
+  they stay usable from any PE after the tree is rebuilt or the
+  owner migrates (a copy used to keep a pointer to a root entry that
+  was later freed), and a multicast sent on another PE takes one hop
+  to that PE. resetSection is no longer needed and does nothing;
+  setReductionClient with a CkCallback works from any PE and copies
+  the callback (the caller keeps its pointer). What one PE sends to
+  a section's home PE, multicasts and reduction clients, is handled
+  there in the order sent. A migrated owner's multicasts keep
+  taking that hop, with no warning. rebuild(CkSectionInfo&)
+  schedules the rebuild for the next multicast and can be called
+  only on the home PE (a call on another PE, the migrated owner's
+  new PE included, aborts), and setSection(CkSectionInfo&),
+  which built a registered section's tree a second time, aborts.
+  A section over several arrays or several groups keeps one
+  final reducer from delegation on, so a client set while its
+  sub-sections' results are arriving no longer leaves that
+  reduction incomplete; a section over several groups with no
+  client now gives one combined result, as one over several
+  arrays does, not one result per group. A copy-constructed group section
+  proxy keeps its delegation.
   Cross-array section reductions keep
-  the reducer type, user flag and callback (#4199). New test
-  section_migrate.
+  the reducer type, user flag and callback (#4199). New tests
+  section_migrate and section_offhome.
+
+- A delegated proxy unpacked before its delegate manager's branch
+  exists (a readonly proxy in every process but the one that set it;
+  a proxy in a mainchare or singleton chare at a restart from disk)
+  now sends through the manager; such sends used to bypass it, so a
+  multicast through a readonly CkMulticast section proxy carried no
+  section cookie in the other processes. A proxy names its manager
+  by group id and each PE uses its own branch. After a restart from
+  disk a section delegated to CkMulticast must be delegated again
+  before use; a multicast through a restored proxy that was not
+  aborts with that advice. Tests section_offhome (the readonly
+  step) and section_restart.
+  A packed proxy now carries only its manager's group id, so a
+  delegated readonly proxy no longer aborts a restart from disk on
+  PE 0 ("Registered idx is out of bounds"). Incompatible: checkpoints
+  that hold delegated proxies must be written again; the hooks
+  CkDelegateMgr::DelegatePointerPup and ckCopyDelegateData are
+  removed (copies of a proxy share its CkDelegateData, and a proxy
+  that has such data aborts when packed); sizeof(CProxy) changed, so
+  rebuild out-of-tree delegation managers and charm4py.
 
 - Section sends with an empty section ID no longer read past the
   element list, and the message is freed when no section has
@@ -672,6 +734,60 @@ Arrays, reductions, multicast and load balancing:
   Manual: the list of balancers; internals in
   doc/internals/diffusion-lb.md; tests: lbsweep (1 to 6 processes),
   async_arrival, persistent (region_migrate).
+
+- Load balancing: an element whose load the program sets
+  (usesAutoMeasure = false, UserSetLBLoad) is timed like any other, and
+  its time counts as object time on its PE, no longer as the PE's
+  background load; the statistics read the value it set. Before, a
+  balancer counted such an element twice: as background on its current
+  PE and as its set load wherever it placed it. The set value is used
+  once (a step at which none was set reads 0) and is not scaled under
+  +LBAsync. Manual: "Model-based Load Balancing"; internals in
+  doc/internals/lb-measurement.md; new test load_balancing/model_load;
+  lbsweep's -spin lines now make the background with a group's entry
+  method.
+
+- Load balancing: an array element can give the balancer its own load
+  for a step by overriding CkMigratable::predictLBLoad(double
+  measuredLoad) (default: the load as is). The runtime calls it once per
+  element per step, on the element's PE, when the PE's statistics are
+  read, so the measured load includes the entry method that called
+  AtSync(); an element with usesAutoMeasure = false gets the value its
+  UserSetLBLoad set. The returned value replaces the element's load in
+  the statistics (and in what +LBDump writes), not in the PE's
+  background or in getObjTime(). It covers the host load, under every
+  balancer family, +LBAsync and +MetaLB. A negative or non-finite value
+  aborts, and so does a hook that creates, destroys or migrates an
+  element. CentralLB and HybridBaseLB size their communication data after
+  reading the objects' loads, so a hook may send under +LBCommOn.
+  Manual: "Predicting an Element's Load"; internals in
+  doc/internals/lb-measurement.md; test load_balancing/model_load,
+  example load_balancing/predict_load.
+
+- MetisLB no longer repartitions at every step. A partition computed
+  from scratch has a different shape from the current one, so even with
+  its parts renamed it moved about half of the objects, and measurement
+  noise alone crossed the 3% floor: on 512 PEs of Frontier (particles2d,
+  32 cells per PE) it moved 8,100-13,500 of 16,384 cells at every step.
+  MetisLB now also refines the current mapping (from the busiest PEs to
+  PEs that hold a neighbour of the moving object, until the busiest is
+  within +LBMetisMinGain of an even spread) and applies the new
+  partition only when its bound is lower than the refined mapping's by
+  the floor or, without +LBCostConfig, its cut between PEs is lower by
+  +LBMetisMinCutGain (default 0.2) plus as much again for each half of
+  the objects it moves beyond those the refinement moves. In a
+  simulation of that run the steps after the first move 0.7-1.9% of the
+  cells. With unavailable PEs, a new partition much more local than the
+  moves off those PEs is now applied by default (lbsweep's -leave 1 row:
+  21-45 moves for a 75-85% lower cut, where 16 moved before);
+  +LBMetisMinCutGain -1 restores the old result. lbsweep has -grid (a 2D
+  torus), -noise and -noisegroup (loads measured high on some PEs or on
+  a device group), -edges 0 (no messages) and -profile block, rows that
+  fail when each step applies a new partition, and rows that check the
+  verdicts of the cut rule, of an unavailable PE and of a cost table.
+  The options +LBMetisMaxCutRise (a ceiling on the cut across device
+  groups) and +LBMetisNoRemap (no relabelling of the new parts) are
+  removed (#4567).
 
 - Availability vector: set_avail_vector is called on PE 0, and the
   load balancing decisions take the vector to every process; a call
@@ -942,8 +1058,8 @@ Tests, CI and tooling:
 Build and packaging:
 
 - Targets are reconverse-<os>-<arch>: reconverse-linux-x86_64,
-  reconverse-linux-arm8, reconverse-darwin-arm8, reconverse-win-x86_64
-  and the others under src/arch. The build words nolb, tsan,
+  reconverse-linux-arm8, reconverse-darwin-arm8, reconverse-win-x86_64,
+  reconverse-win-arm8 and the others under src/arch. The build words nolb, tsan,
   perftools and craype set the matching CMake options (#4067).
 
 - --with-production passes CMK_OPTIMIZE to every object, including

@@ -84,20 +84,45 @@ LBS += MetisLB:-expect,improve,-tol,1.02,-profile,uniform
 LBS += MetisLB:-expect,improve,-tol,1.05,-profile,ramp
 # MetisLB over two device groups on a build without GPUs (+LBTestDevices 2):
 # level one, the refinement across groups, level two and its refinement, at
-# the tolerances of the two lines above. The ramp line, under test below,
-# also fails unless the refinement across groups moved an object.
+# the tolerances of the two lines above. The ramp line, under test below at a
+# tolerance of 1.07, also fails unless the refinement across groups moved an
+# object.
 LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.02,-profile,uniform
+# MetisLB on a 16 x 16 torus of uniform loads measured 8% high on one PE in
+# four, a different one each step (-noise): after step 0 the measured
+# imbalance is noise, and a step may move a few elements to refine the
+# current mapping but not half of them to a new partition. With two device
+# groups one noisy PE leaves its group within the band, so the refinement
+# within the group moves (-noisegroup below makes the group refinement move).
+# Both fail when every step applies METIS's new partition. After step 0 a
+# partition cannot win on balance against the refined mapping (within the
+# floor of an even spread), and for its cut it needs 20% less cut plus 40% per
+# half of the elements it moves beyond the refinement's, more than METIS's
+# answers on these loads differ by. The third line has no messages between
+# elements (-edges 0): both cuts are zero, and a partition that cuts no less
+# is not applied for its cut.
+LBS += MetisLB:-expect,improve,-tol,1.1,-profile,uniform,-noise,0.08,-n,256,-grid,16,-steps,4,-maxmig,0.05
+LBS += MetisLB,+LBTestDevices,2:-expect,improve,-tol,1.1,-profile,uniform,-noise,0.08,-nonmig,0,-n,256,-grid,16,-steps,4,-maxmig,0.05
+LBS += MetisLB:-expect,improve,-tol,1.1,-profile,uniform,-noise,0.08,-n,256,-steps,4,-maxmig,0.05,-edges,0
+# The same torus with a block of elements tripled from step 2 on (-profile
+# block): step 2 balances again, to within 1.1 of the bound, moving at most a
+# tenth of the elements.
+LBS += MetisLB:-expect,improve,-tol,1.1,-profile,block,-n,256,-grid,16,-steps,4,-maxmig,0.1
 # A GPU build (BUILD_CUDA or BUILD_HIP, from conv-mach-opt.mak) ignores
 # +LBTestDevices and groups the PEs by their real GPUs, so the next line and the
-# groups line under test below depend on the node: with several PEs per GPU an
-# unavailable PE's elements are not yet spread (#4390), and with one visible GPU
-# there is a single group. They run on builds without GPUs only.
+# groups and -leave lines under test below depend on the node: with several PEs
+# per GPU an unavailable PE's elements are not yet spread (#4390), and with one
+# visible GPU there is a single group. They run on builds without GPUs only.
 GPU_BUILD := $(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP))
 ifeq ($(GPU_BUILD),)
-# MetisLB with PE 1 no longer available from step 1 on (-leave 1), on a
-# balanced uniform load: its elements leave it, spread over the other PEs,
-# and nothing else moves.
-LBS += MetisLB:-expect,improve,-tol,1.05,-maxmig,0.25,-profile,uniform,-nonmig,0,-leave,1
+# MetisLB over two device groups whose measured loads are 12% high in turn
+# (-noisegroup 2): the refinement across groups moves a few elements (7-11 of
+# 256 per step, depending on the order the statistics arrive in; a new
+# partition moves about half); it fails unless the refinement of the current
+# mapping refines across groups. The cut rule is off (+LBMetisMinCutGain -1):
+# on 4 PEs a few steps of refinement can raise the cut enough for the
+# partition to be applied for its cut.
+LBS += MetisLB,+LBTestDevices,2,+LBMetisMinCutGain,-1:-expect,improve,-tol,1.1,-profile,uniform,-noise,0.12,-noisegroup,2,-nonmig,0,-n,256,-grid,16,-steps,4,-maxmig,0.1
 endif
 # GPU builds only: -device 1 makes the loads device time (lbsweep.C), and the
 # PEs that share a GPU form a group, so with one visible GPU there is one. The
@@ -150,9 +175,10 @@ LBS += GreedyRefineCentralLB,+LBEvacuateOnly,+LBGreedyRefineTolerance,4:-expect,
 # greedy refinement 17 on PE 0 (its target is 1.1 x 16).
 LBS += GreedyCentralLB:-expect,improve,-profile,zero,-tol,1.01
 LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-profile,zero,-tol,1.07
-# In unit-weight mode a PE's own busy time counts 0: element 6 spins 1.2 s on
-# PE 1 in step 0 (-spin checks that it reached PE 1's background); counted, it
-# would leave PE 1 one element and PE 0 three, instead of 2 on every PE.
+# In unit-weight mode a PE's own busy time counts 0: a group entry method spins
+# 1.2 s on PE 1 in step 0, before element 6 calls AtSync (-spin checks that it
+# reached PE 1's background); counted, it would leave PE 1 one element and
+# PE 0 three, instead of 2 on every PE.
 LBS += GreedyCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps,1,-spin,1.2,-tol,1.01
 LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps,1,-spin,1.2,-tol,1.01
 # DiffusionLB: in one process it places the objects on the PEs of the process
@@ -195,9 +221,9 @@ LBS += DiffusionLB,+balancer,RotateLB,+LBSyncResume:-expect,improve/rotate,-tol,
 # greedy refinement must still be ordered, or 2 elements stay on PE 0.
 LBS += GreedyRefineCentralLB,+LBNoBackground:-expect,improve,-n,4,-nonmig,4,-profile,uniform,-scale,16,-tol,1.01
 # +LBNoBackground leaves PE 1's measured background out, in TreeLB and in
-# CentralLB: element 6 spins 0.6 s on PE 1 in step 0, about two element loads
-# at -scale 5, and PE 1 must still get 2 of the 8 elements; counted, it gets at
-# most 1 and another PE 3.
+# CentralLB: the Spinner group busy-waits 0.6 s on PE 1 (element 6's PE) in
+# step 0, about two element loads at -scale 5, and PE 1 must still get 2 of the
+# 8 elements; counted, it gets at most 1 and another PE 3.
 LBS += GreedyLB,+LBNoBackground:-expect,improve,-profile,uniform,-n,8,-nonmig,0,-steps,1,-scale,5,-spin,0.6,-tol,1.01
 LBS += GreedyCentralLB,+LBNoBackground:-expect,improve,-profile,uniform,-n,8,-nonmig,0,-steps,1,-scale,5,-spin,0.6,-tol,1.01
 
@@ -303,11 +329,51 @@ test: lbsweep
 	cmp scale0.steps scale20.steps
 	rm -f scale0.out scale20.out scale0.steps scale20.steps
 ifeq ($(GPU_BUILD),)
-	$(call run, ./lbsweep +p4 -expect improve -tol 1.05 -profile ramp +LBTestDevices 2 +balancer MetisLB +LBDebug 1) > groups.out 2>&1 || { cat groups.out; exit 1; }
+	# The ramp loads shift at every step. MetisLB keeps the current mapping
+	# while refining it would save less than +LBMetisMinGain (3%) and refines
+	# to within 3% of an even spread, so a step can end at 1.03 / 0.97 = 1.062
+	# of the bound; in 2 processes the order the statistics arrive in decides
+	# where a step starts.
+	$(call run, ./lbsweep +p4 -expect improve -tol 1.07 -profile ramp +LBTestDevices 2 +balancer MetisLB +LBDebug 1) > groups.out 2>&1 || { cat groups.out; exit 1; }
 	cat groups.out
 	grep -q "moved between groups" groups.out
 	rm -f groups.out
+	# MetisLB with PE 1 no longer available from step 1 on (-leave 1), on a
+	# balanced uniform load: its elements leave it and spread over the other
+	# PEs. The moves off PE 1 alone scatter its arc of the ring, so by default
+	# METIS's partition is applied for its cut; with the cut not counted
+	# (+LBMetisMinCutGain -1) nothing else moves.
+	$(call run, ./lbsweep +p4 -expect improve -tol 1.05 -profile uniform -nonmig 0 -leave 1 +balancer MetisLB +LBDebug 1) > evacmetis.out 2>&1 || { cat evacmetis.out; exit 1; }
+	cat evacmetis.out
+	grep -q "applied for its cut, past the moves off unavailable PEs" evacmetis.out
+	$(call run, ./lbsweep +p4 -expect improve -tol 1.05 -maxmig 0.25 -profile uniform -nonmig 0 -leave 1 +balancer MetisLB +LBMetisMinCutGain -1 +LBDebug 1) > evacmetis.out 2>&1 || { cat evacmetis.out; exit 1; }
+	cat evacmetis.out
+	grep -q "below the floor, only the moves off unavailable PEs applied" evacmetis.out
+	rm -f evacmetis.out
 endif
+	# The cut rule of MetisLB: after RandCentLB's random placement the
+	# refinement balances in place, and METIS's partition is applied because it
+	# cuts far less, not because its bound is lower.
+	$(call run, ./lbsweep +p4 -expect random/improve -tol 1.1 -profile uniform -nonmig 0 -n 256 -grid 16 -steps 2 +balancer RandCentLB +balancer MetisLB +LBDebug 1) > cutrule.out 2>&1 || { cat cutrule.out; exit 1; }
+	cat cutrule.out
+	# [[:space:]]* before the end: on Windows the output's lines end in \r\n.
+	grep -q "MetisLB decision.*; applied for its cut[[:space:]]*$$" cutrule.out
+	# The fixed part of the cut rule: at +LBMetisMinCutGain 0.4 that partition
+	# (about 80% less cut, about 0.7 of the objects moved beyond the
+	# refinement's) needs 0.4 + 2 x 0.4 x 0.7 = 96% and is not applied for its
+	# cut; without the fixed part it needed 56%.
+	$(call run, ./lbsweep +p4 -expect random -profile uniform -nonmig 0 -n 256 -grid 16 -steps 2 +balancer RandCentLB +balancer MetisLB +LBMetisMinCutGain 0.4 +LBDebug 1) > cutrule.out 2>&1 || { cat cutrule.out; exit 1; }
+	cat cutrule.out
+	grep -q "MetisLB decision" cutrule.out
+	! grep -q "applied for its cut" cutrule.out
+	rm -f cutrule.out
+	# MetisLB with a transfer-cost table (lbcost.cfg, every key): the decision
+	# is priced.
+	$(call run, ./lbsweep +p4 -expect improve -tol 1.5 +balancer MetisLB +LBCostConfig lbcost.cfg +LBDebug 1) > priced.out 2>&1 || { cat priced.out; exit 1; }
+	cat priced.out
+	grep -q "transfer-cost model loaded" priced.out
+	grep -q "MetisLB priced" priced.out
+	rm -f priced.out
 	$(call run, ./lbsweep +p4 -profile ramp -nonmig 0 -expect improve +balancer GreedyLB)
 	$(call run, ./lbsweep +p4 -profile uniform -nonmig 0 -expect improve -tol 1.5 +balancer RefineLB)
 	$(call run, ./lbsweep +p4 -n 3 -nonmig 0 -expect improve +balancer GreedyLB)
@@ -425,4 +491,5 @@ smptest: all
 
 clean:
 	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out \
-	  evacuate.out decider.out scale0.* scale20.* nbors.out loop.out
+	  evacuate.out decider.out scale0.* scale20.* nbors.out loop.out evacmetis.out cutrule.out \
+	  priced.out
