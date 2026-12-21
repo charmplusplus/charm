@@ -823,8 +823,8 @@ struct CkReductionCounts {
 };
 CkpvExtern(CkReductionCounts, _ckReductionCounts);
 // The reduction managers on this PE (groups, arrays, nodegroups) with a round
-// or a barrier open (roundOpen).
-long CkReductionOpenRounds();
+// or a barrier open (roundOpen), leaving out the group except.
+long CkReductionOpenRounds(const IrrGroup *except = nullptr);
 // A message to entry ep was dropped because its group was destroyed: one that
 // a reduction manager counts (CkReductionCounts) is counted as handled.
 void CkReductionNoteDropped(int ep);

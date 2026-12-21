@@ -1133,12 +1133,10 @@ class PELevel : public LevelLogic
 #else
     lbmgr->GetTime(&t1, &t2, &t3, &bg_walltime, &bg_walltime);
 #endif
-    bg_walltime += nonMigratableLoad;
-    if (_lb_args.ignoreBgLoad())  // TODO I think the LBDatabase should return
-                                  // bg_walltime=0 if ignoreBGLoad=True
-      msg->bgloads[0] = 0;
-    else
-      msg->bgloads[0] = float(bg_walltime);
+    // +LBNoBackground drops the measured background only: the non-migratable
+    // objects' load stays, as CentralLB keeps them.
+    if (_lb_args.ignoreBgLoad()) bg_walltime = 0;
+    msg->bgloads[0] = float(bg_walltime + nonMigratableLoad);
     // fprintf(stderr, "[%d] my bgload is %f %f\n", mype, msg->bgloads[0], bg_walltime);
 
     return msg;
@@ -1165,11 +1163,10 @@ class PELevel : public LevelLogic
           CkPrintf("[%d] (processDecision) My obj %d (abs=%d) moving to %d\n", CkMyPe(),
                    j, i, dest);
 #endif
+          // The element left this PE after its statistics: dest counts the move
+          // as arrived (BaseLB::MoveDropped).
           if (lbmgr->Migrate(myObjs[j].handle, dest) == 0)
-          {
-            CkAbort("PELevel: Migrate call returned 0\n");
-            // missed.push_back(dest);
-          }
+            lbmgr->OrderedMoveDropped(dest, !myObjs[j].asyncArrival, lbmgr->currentLB());
         }
         else
         {
@@ -1198,10 +1195,10 @@ class PELevel : public LevelLogic
       // import random
       // toPe = random.randint(0, charm.numPes() - 1)  # this is to verify that
       // verification framework works :)
+      // As in processDecision; the move stays counted as sent.
       if (lbmgr->Migrate(myObjs[obj_local_id].handle, toPe) == 0)
-      {
-        CkAbort("PELevel: Migrate call returned 0\n");
-      }
+        lbmgr->OrderedMoveDropped(toPe, !myObjs[obj_local_id].asyncArrival,
+                                  lbmgr->currentLB());
     }
     return mig_order.size();
   }

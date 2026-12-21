@@ -193,17 +193,16 @@ public:
   virtual void Migrated(int waitBarrier=1) { CmiAbort("Migrated not implemented"); }
   // A move this balancer ordered will not be made: the element was destroyed
   // first, moved elsewhere (migrateMe) before it, or, under +gpupool, found no
-  // device memory for its staging copy at its safe point. A balancer that
-  // tolerates that (CentralLB, DistBaseLB) tells the destination; the others
-  // stop here rather than leave the destination waiting forever.
+  // device memory for its staging copy at its safe point. The destination
+  // counts it as the arrival, of the kind waitBarrier gives (MissMigrate calls
+  // Migrated there), so the step ends without it. A move in DistBaseLB's move
+  // ledger is retired there instead and does not come here
+  // (CkLocRec::dropOrderedMove). HybridBaseLB overrides this with an abort.
   virtual void MoveDropped(int toPe, int waitBarrier)
   {
-    CkAbort("[%d] %s: a move this balancer ordered (to PE %d) will not be made: "
-            "the element was destroyed, moved elsewhere with migrateMe, or (under "
-            "+gpupool) had no device memory to move, before it. This balancer does "
-            "not support that during a load balancing step\n",
-            CkMyPe(), lbname, toPe);
+    thisProxy[toPe].MissMigrate(waitBarrier);
   }
+  void MissMigrate(int waitBarrier) { Migrated(waitBarrier); }
 
   CkGroupID getGroupID() {return thisgroup;}
 };
@@ -265,6 +264,7 @@ public:
   int lb_nbatches;
   int lb_batch_pe;
   bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
+  int rescale_seq;   // the rescale request the step carries, or 0 (LBManager::setStepRescale)
   // The decision's availability vector has CkNumPes() entries, or none when it
   // equals the previous decision's.
   int avail_len;
@@ -283,6 +283,7 @@ public:
     lb_nbatches = 1;
     lb_batch_pe = 0;
     sync_resume = false;
+    rescale_seq = 0;
     avail_len = 0;
   }
 };
@@ -310,10 +311,11 @@ public:
   int lb_nbatches;
   int lb_batch_pe;
   bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
+  int rescale_seq;   // the rescale request the step carries, or 0 (LBManager::setStepRescale)
 
 public:
   LBMigrateMsg(): level(0), n_moves(0), lb_batch(0), lb_nbatches(1),
-                  lb_batch_pe(0), sync_resume(false) {}
+                  lb_batch_pe(0), sync_resume(false), rescale_seq(0) {}
   void pup(PUP::er &p) {
     int i;
     p | level;

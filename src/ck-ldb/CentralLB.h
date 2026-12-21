@@ -113,10 +113,14 @@ public:
   void ProcessMigrationDecision();
   void ProcessReceiveMigration();
   void ReleaseNextBatch();
-  void MissMigrate(int waitForBarrier);
-  void MoveDropped(int toPe, int waitBarrier);
 
   void MigrationDoneImpl (int );
+  // A step that carries a rescale request: PE 0 orders the rescale point once
+  // every PE has finished the step's migrations, and resumes the clients after
+  // its outcome (doc/internals/rescale.md).
+  void RescaleStepDone(int *values, int n);
+  void RescalePointDone(CkDataMsg *m);
+  void ResumeAfterRescale(int balancing, int finishedSeq);
 
   // manual start load balancing
   inline void StartLB() { thisProxy.ProcessAtSync(); }
@@ -250,6 +254,8 @@ private:
   int myspeed;
   int stats_msg_count;
   bool statsSyncResume = false;  // the OR of this step's CLBStatsMsg::sync_resume
+  int statsRescaleSeq = 0;  // PE 0's CLBStatsMsg::rescale_seq of this step
+  int rescaleBalancing = 0;  // PE 0: MigrationDoneImpl's balancing at a rescale step
   // The availability vector in PE 0's statistics of this step, which the step
   // plans from and its decision carries.
   std::vector<char> statsAvailVector;
@@ -327,6 +333,7 @@ public:
 
   std::vector<char> avail_vector;  // PE 0's set_avail_vector vector, from PE 0 only
   bool sync_resume = false;  // LBManager::stepSyncBit
+  int rescale_seq = 0;  // PE 0 only: the rescale request the step carries (LBManager::rescaleSeqForStep)
 
 public:
   CLBStatsMsg(int osz, int csz);

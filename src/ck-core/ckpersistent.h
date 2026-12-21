@@ -120,7 +120,11 @@
  * CkRegion::contentsLive), which pup can ask of a region of user
  * memory too. In the destructor of the copy a migration leaves behind,
  * destroy() does nothing.
- * Device memory and layouts are refused. */
+ * Regions take host or device memory (CkMem); device memory needs a CUDA
+ * or HIP build. Layouts are refused. The live contents of a device region
+ * from CkRegion::alloc travel as host bytes, copied at the pack and the
+ * unpack, and are on the new PE's device before ckJustMigrated; an owner of
+ * a device region migrates only to PEs with a device. */
 
 #include "conv-region.h"
 #include <cstddef>
@@ -128,8 +132,10 @@
 #include <stdint.h>
 #include <type_traits>
 
-// The kind of memory a region or a channel's buffer is. Regions take host
-// memory only until phase 6; CkChannel takes device memory only.
+// The kind of memory a region or a channel's buffer is. Regions take either,
+// device memory with the device it is on (as this process numbers them) in a
+// CUDA or HIP build; managed memory is refused. CkChannel takes device memory
+// only.
 enum class CkMem : int { Host = 0, Device = 1 };
 
 class CkCounter;
@@ -195,8 +201,12 @@ public:
   // source (destination) may be used again. Each holds one of the PE's
   // Converse counters until cb runs; use local() for many at once.
   CkPutOpts& done(const CkCallback& cb) { done_ = cb; return *this; }
-  // The stream that produces device data (CkChannel): a cudaStream_t or
-  // hipStream_t (hapiStream_t), or void*.
+  // A cudaStream_t or hipStream_t (hapiStream_t), or void*. A target: the
+  // transfer starts after the work queued on the stream, and a put into a
+  // device region without one uses the default stream. A source or
+  // destination in device memory needs a stream or a device region; a
+  // stream into a host region of another process aborts. CkChannel: the
+  // stream that produces the data.
   template <class S> CkPutOpts& stream(S s) {
     static_assert(std::is_pointer<S>::value, "CkPutOpts::stream takes a stream (a pointer)");
     stream_ = (void*)s;
@@ -398,6 +408,10 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent = n
 // Whether this PE has an owner whose targets other objects hold: its balancer
 // then resumes the step on every PE together (LBManager::stepSyncBit).
 bool CkPersistentStepNeedsSync();
+// The number of regions and counters not yet destroyed, of attachments
+// (targets) held and of destroys in progress, of the objects on this PE; a
+// rescale request is refused while it is not 0 on some PE.
+int CkPersistentLiveCount();
 // CkLocMgr::emigrate, after ckAboutToMigrate, before the pack: an owner's
 // Converse regions and counters end (CmiCounterMove keeps the counters'
 // state for the pack), the element's attachments are detached; aborts for an

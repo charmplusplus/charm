@@ -32,8 +32,11 @@ group [migratable] CentralLB : BaseLB {
   entry [reductiontarget] void ProcessReceiveMigration();
   entry [reductiontarget] void ProcessMigrationDecision();
   entry [reductiontarget] void ReleaseNextBatch();
-  entry void MissMigrate(int);
   entry void MigrationDoneImpl(int);
+  // A step that carries a rescale request (CkRescaleRequest).
+  entry [reductiontarget] void RescaleStepDone(int values[n], int n);
+  entry void RescalePointDone(CkDataMsg *m);
+  entry void ResumeAfterRescale(int balancing, int finishedSeq);
 };
 
 };

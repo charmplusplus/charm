@@ -13,6 +13,11 @@ zc_post_rules: zc_post_rules.C zc_post_rules.decl.h zc_post_rules.def.h
 # Windows CI sets RUN_PROCS= (no multi-process runs there).
 RUN_PROCS = TESTRUN_PROCS=2
 STEP = +balancer RotateLB
+# stale_resume -lb_*: a stay drops a balancer's move, and its destination counts
+# the drop, under a CentralLB balancer (STAY_LB) and under TreeLB (STAY_TREELB).
+# -lb_buffered_here joins the step with AtSync(0), which TreeLB refuses: STAY_LB only.
+STAY_LB = +balancer GreedyCentralLB
+STAY_TREELB = +balancer RotateLB
 
 # $(1): a mode that must exit nonzero and print $(2); $(3): more arguments.
 # One process: an abort in one process of an lcrun job may leave the other running.
@@ -69,6 +74,18 @@ test: all
 	$(call run, ./zc_post_rules +p1 threaded )
 	$(call run, ./zc_post_rules +p2 larger_late )
 	$(call run, ./zc_post_rules +p2 larger_wrap )
+	$(call run, ./zc_post_rules +p4 stale_resume )
+	$(call run, ./zc_post_rules +p4 stale_resume -stay )
+	$(call run, ./zc_post_rules +p4 stale_resume -early )
+	$(call run, ./zc_post_rules +p4 stale_resume -buffered )
+	$(call run, ./zc_post_rules +p4 stale_resume -here )
+	$(call run, ./zc_post_rules +p4 stale_resume -lb_here $(STAY_LB) )
+	$(call run, ./zc_post_rules +p4 stale_resume -lb_user_here $(STAY_LB) )
+	$(call run, ./zc_post_rules +p4 stale_resume -lb_here $(STAY_LB) +LBSyncResume )
+	$(call run, ./zc_post_rules +p4 stale_resume -lb_buffered_here $(STAY_LB) )
+	$(call run, ./zc_post_rules +p4 stale_resume -lb_here $(STAY_TREELB) )
+	$(call run, ./zc_post_rules +p4 stale_resume -lb_user_here $(STAY_TREELB) )
+	$(call run, ./zc_post_rules +p4 stale_resume -lb_here $(STAY_TREELB) +LBSyncResume )
 	-rm -rf zc_post_rules.ckpt
 	$(call run, ./zc_post_rules +p2 ckpt )
 	-sync

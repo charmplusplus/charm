@@ -6,6 +6,9 @@
 #include "qd.h"
 #include "register.h"
 #include "cksyncbarrier.h"
+#if CMK_GPU
+#include "hapi.h"  // hapiDevPoolOn
+#endif
 #if CMK_LBDB_ON
 #include "BaseLB.h"
 #include "LBManager.h"
@@ -115,6 +118,18 @@ namespace {
 // +persistent_test_no_count_hold: an owner's step migration does not wait for
 // contributions in flight (tests show that they reach the case)
 bool g_noCountHold = false;
+// The device operations installed in this process (CkPersistentInit, or the
+// test hook), or null: then device regions and streams abort.
+std::atomic<const CmiDeviceOps*> g_deviceOps{nullptr};
+
+// (a CUDA or HIP build always has them: CkPersistentInit)
+const CmiDeviceOps* needDeviceOps(const char* call, const char* what) {
+  const CmiDeviceOps* ops = g_deviceOps.load(std::memory_order_acquire);
+  if (ops == nullptr) CkAbort("%s: %s: device regions need a CUDA or HIP build [combo P34]\n", call, what);
+  return ops;
+}
+// CkPersistentSetPeDeviceForTest: this PE's device under the mock, or null
+int (*g_peDeviceForTest)() = nullptr;
 CkpvStaticDeclare(int, persistentCtlHandlerIdx);
 CkpvStaticDeclare(int, persistentActionHandlerIdx);
 
@@ -916,8 +931,9 @@ void initEntry(CkTargetCache* e, const CkObjId& owner);
 // until the access update; an object the step does not stop gets an entry
 // for a target it has not used yet. The owner's own entries (the owner asks
 // itself, handled at once) stay ready: its own pack and unpack, and the self
-// path of sendUpdates, give them its new access, and it may transfer through
-// them until it is packed (in ckAboutToMigrate too). Every asked entry's
+// path of sendUpdates, give them its new access. The element uses none of its
+// own targets from its AtSync until the step's ResumeFromSync (a rule of the
+// program, in the manual's Regions section). Every asked entry's
 // handle is detached (it attaches again at its next use, with the access it
 // has then), and the reply goes as a detach's does.
 void handleCountRequest(CkPersistentObj* po, const CtlHdr* h, const CkTargetKey* keys) {
@@ -1595,14 +1611,33 @@ struct CkTargetPath {
     recordEdge(e, t.owner, e->ownerPe, bytes);
     return e;
   }
+  // The stream, or null; a stream or a device region needs device operations.
+  static void* streamOf(const CkTarget& t, const CkPutOpts* opts, const char* call) {
+    void* s = opts ? opts->stream_ : nullptr;
+    if (s != nullptr) needDeviceOps(call, "a stream");
+    else if (t.conv.memKind == CMI_MEM_DEVICE) needDeviceOps(call, "a device region");
+    return s;
+  }
+  static void failed(const CkTarget& t, void* stream, int rc, const char* call, const char* conv) {
+    char b[96];
+    if (rc == CMI_REGION_EUNSUPPORTED && t.conv.memKind != CMI_MEM_DEVICE && stream != nullptr)
+      CkAbort("%s: a stream with a host region of another process (%s) cannot be carried [combo P35]; give no "
+              "stream, or make the region device memory\n",
+              call, describe(t.owner, b, sizeof(b)));
+    if (rc == CMI_REGION_EUNSUPPORTED)
+      CkAbort("%s: the device transfer cannot be carried [combo P37]; see the notice above (region of %s)\n", call,
+              describe(t.owner, b, sizeof(b)));
+    CkAbort("%s: %s failed (%d)\n", call, conv, rc);
+  }
   static void put(const CkTarget& t, const void* src, size_t bytes, size_t offset, const CkPutOpts* opts) {
     CkTargetCache* e = enter(t, bytes, offset, "CkPut");
 #if CMK_TRACE_ENABLED
     traceUserEvent(pe().evPut);
 #endif
+    void* stream = streamOf(t, opts, "CkPut");
     CmiCounter local = opts ? localOf(*opts, opts->local_ ? opts->local_->impl : nullptr, "CkPut") : nullptr;
-    int rc = CmiPut(e->handle, offset, src, bytes, NULL, local, NULL);
-    if (rc != CMI_REGION_OK) CkAbort("CkPut: CmiPut failed (%d)\n", rc);
+    int rc = CmiPut(e->handle, offset, src, bytes, NULL, local, stream);
+    if (rc != CMI_REGION_OK) failed(t, stream, rc, "CkPut", "CmiPut");
     e->issued += e->countIt;
   }
   static void get(void* dst, size_t bytes, const CkTarget& t, size_t offset, const CkPutOpts* opts) {
@@ -1610,9 +1645,10 @@ struct CkTargetPath {
 #if CMK_TRACE_ENABLED
     traceUserEvent(pe().evGet);
 #endif
+    void* stream = streamOf(t, opts, "CkGet");
     CmiCounter local = opts ? localOf(*opts, opts->local_ ? opts->local_->impl : nullptr, "CkGet") : nullptr;
-    int rc = CmiGet(dst, bytes, NULL, e->handle, offset, local, NULL);
-    if (rc != CMI_REGION_OK) CkAbort("CkGet: CmiGet failed (%d)\n", rc);
+    int rc = CmiGet(dst, bytes, NULL, e->handle, offset, local, stream);
+    if (rc != CMI_REGION_OK) failed(t, stream, rc, "CkGet", "CmiGet");
   }
 };
 
@@ -1813,6 +1849,7 @@ void CkCounter::rearm(int n) {
 
 int CkCounter::value() const {
   checkLiveCounter(impl, restored, "CkCounter::value");
+  checkOwnerCall(impl->obj, impl->ownerPe, "CkCounter::value");  // CmiCounterValue runs on the owner PE only
   return CmiCounterValue(impl->conv);
 }
 
@@ -1968,11 +2005,14 @@ void CkCounter::pup(PUP::er& p) {
 /****************************** CkRegion ******************************/
 
 namespace {
-CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, bool alloc, const CkCallback* simple,
+CmiMemKind convKind(CkMem kind) { return kind == CkMem::Device ? CMI_MEM_DEVICE : CMI_MEM_HOST; }
+
+CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, int device, bool alloc, const CkCallback* simple,
                         const char* call, int flags = 0) {
   if (flags & ~CkRegion::SkipDeadContents) CkAbort("%s: unknown flags %#x\n", call, flags);
-  if (kind != CkMem::Host)
-    CkAbort("%s: device regions come with phase 6; use CkChannel for device memory\n", call);
+  if (kind != CkMem::Host && kind != CkMem::Device) CkAbort("%s: unknown memory kind %d\n", call, (int)kind);
+  if (kind == CkMem::Device) needDeviceOps(call, "a device region");
+  else device = 0;
   if (simple != nullptr && !hasAction(*simple))
     CkAbort("%s: the simple form needs a callback\n", call);
 #if CMK_REPLAYSYSTEM
@@ -1984,6 +2024,19 @@ CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, bool alloc, const C
   }
 #endif
   CkPersistentObj* po = runningRecord(call);
+#if CMK_GPU
+  // P41 (Q140): HAPI's pool does not count this memory when it admits an
+  // arriving element (needsReservation), so a new PE could lack it. Every
+  // array element is refused, also one that called setMigratable(false),
+  // which a later setMigratable(true) undoes.
+  if (alloc && kind == CkMem::Device && hapiDevPoolOn() && po->self.kind == CkObjId::ArrayElement) {
+    char b[96];
+    CkAbort("%s: device memory from CkRegion::alloc under +gpupool (owner %s) [combo P41]; give the region memory "
+            "from CkDeviceMalloc instead (CkRegion(buf, bytes, CkMem::Device, device), pup_buffer_device and reopen "
+            "in pup), or run without +gpupool\n",
+            call, describe(po->self, b, sizeof(b)));
+  }
+#endif
   auto* r = new CkRegionImpl();
   r->obj = po;
   r->owner = po->self;
@@ -1992,11 +2045,13 @@ CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, bool alloc, const C
   r->bytes = bytes;
   r->runtimeAllocated = alloc;
   r->skipDeadContents = (flags & CkRegion::SkipDeadContents) != 0;
+  r->kind = kind;
+  r->device = device;
   if (alloc) {
-    r->base = CmiRegionAlloc(bytes, CMI_MEM_HOST, 0, 0, &r->conv);
+    r->base = CmiRegionAlloc(bytes, convKind(kind), device, 0, &r->conv);
   } else {
     r->base = buf;
-    r->conv = CmiRegionCreate(buf, bytes, CMI_MEM_HOST, 0, 0);
+    r->conv = CmiRegionCreate(buf, bytes, convKind(kind), device, 0);
   }
   po->regions[r->id] = r;
   po->live++;
@@ -2009,24 +2064,21 @@ CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, bool alloc, const C
 }  // namespace
 
 CkRegion::CkRegion(void* buf, size_t bytes, CkMem kind, int device) : impl(nullptr), restored(false) {
-  (void)device;
-  impl = newRegion(buf, bytes, kind, false, nullptr, "CkRegion");
+  impl = newRegion(buf, bytes, kind, device, false, nullptr, "CkRegion");
 }
 
 CkRegion::CkRegion(void* buf, size_t bytes, const CkCallback& cb) : impl(nullptr), restored(false) {
-  impl = newRegion(buf, bytes, CkMem::Host, false, &cb, "CkRegion");
+  impl = newRegion(buf, bytes, CkMem::Host, 0, false, &cb, "CkRegion");
 }
 
 CkRegion::CkRegion(void* buf, size_t bytes, CkMem kind, int device, const CkCallback& cb)
     : impl(nullptr), restored(false) {
-  (void)device;
-  impl = newRegion(buf, bytes, kind, false, &cb, "CkRegion");
+  impl = newRegion(buf, bytes, kind, device, false, &cb, "CkRegion");
 }
 
 CkRegion CkRegion::alloc(size_t bytes, CkMem kind, int device, int flags) {
-  (void)device;
   CkRegion r;
-  r.impl = newRegion(nullptr, bytes, kind, true, nullptr, "CkRegion::alloc", flags);
+  r.impl = newRegion(nullptr, bytes, kind, device, true, nullptr, "CkRegion::alloc", flags);
   return r;
 }
 
@@ -2119,8 +2171,18 @@ void CkRegion::reopen(void* buf) {
             describe(impl->owner, b, sizeof(b)));
   if (buf == nullptr)
     CkAbort("CkRegion::reopen: a null buffer for the region of %s\n", describe(impl->owner, b, sizeof(b)));
+  if (impl->kind == CkMem::Device) {  // the device the buffer is on here
+    int dev = needDeviceOps("CkRegion::reopen", "a device region")->pointerDevice(buf);
+    if (dev == CMI_DEVICE_MANAGED)
+      CkAbort("CkRegion::reopen: the region of %s is device memory, and %p is managed (unified) memory\n",
+              describe(impl->owner, b, sizeof(b)), buf);
+    if (dev < 0)
+      CkAbort("CkRegion::reopen: the region of %s is device memory, and %p is not device memory\n",
+              describe(impl->owner, b, sizeof(b)), buf);
+    impl->device = dev;
+  }
   impl->base = buf;
-  impl->conv = CmiRegionCreate(buf, impl->bytes, CMI_MEM_HOST, 0, 0);
+  impl->conv = CmiRegionCreate(buf, impl->bytes, convKind(impl->kind), impl->device, 0);
   for (const auto& pc : impl->pieces) CmiRegionAddPiece(impl->conv, pc.first, pc.second, NULL, 0);
   impl->awaitingReopen = false;
 }
@@ -2142,11 +2204,60 @@ void CkRegion::destroy(const CkCallback& cb) {
   regionStartDestroy(impl, cb);
 }
 
+namespace {
+// Device contents (doc/internals/persistent-family.md, Owner migration): the
+// live contents of a CkRegion::alloc region of device memory travel as host
+// bytes in the migration message, copied from the device at the pack and to
+// the new PE's device at the unpack. Each copy runs on the device's runtime
+// stream and the PE waits for it, running the table's poll: the only other
+// completions registered with the table are reconverse's own, which only
+// enqueue messages or issue network operations, so no entry method or
+// action runs inside the wait.
+void deviceCopyWait(void* dst, const void* src, size_t n, int dev, const CkPersistentObj* po, const CkRegionImpl* r) {
+  const CmiDeviceOps* ops = needDeviceOps("Migration", "the contents of a device region");
+  char b[96];
+  if (ops->poll == nullptr)
+    CkAbort("Migration of %s: the device operations have no poll, which the copy of a device region's contents "
+            "waits with\n",
+            describe(po->self, b, sizeof(b)));
+  void* stream = ops->runtimeStream(dev);
+  const int sdev = stream != nullptr ? ops->copyAsync(dst, src, n, stream) : -1;
+  if (sdev < 0)
+    CkAbort("Migration of %s: the copy of %zu bytes of device region %u %s device %d could not be issued\n",
+            describe(po->self, b, sizeof(b)), n, r->id, dst == r->base ? "to" : "from", dev);
+  bool done = false;
+  ops->onComplete(stream, sdev, [](void* arg) { *static_cast<bool*>(arg) = true; }, &done);
+  while (!done) ops->poll();
+}
+
+// The device of this PE, for an arriving device region (Kale's decision Q103:
+// a PE whose process sees no device aborts): the device current on this PE,
+// which copyAsync returns for a copy of 0 bytes on the NULL stream. Under
+// +gpumap block or roundrobin it is the one HAPI made current; under +gpumap
+// none, the one the program made current (device 0 if none).
+int arrivalDevice(const CkPersistentObj* po, const CkRegionImpl* r) {
+  const CmiDeviceOps* ops = needDeviceOps("Migration", "an arriving device region");
+  int dev;
+  if (g_peDeviceForTest != nullptr) dev = g_peDeviceForTest();
+  else if (ops->numDevices != nullptr && ops->numDevices() == 0) dev = -1;
+  else dev = ops->copyAsync(nullptr, nullptr, 0, nullptr);
+  if (dev < 0) {
+    char b[96];
+    CkAbort("Migration of %s to PE %d: an owner of a device region migrates only to PEs with a device (region %u "
+            "is device memory, and this PE's process sees none) [combo P36]: map and balance the element only onto "
+            "PEs with a device\n",
+            describe(po->self, b, sizeof(b)), CkMyPe(), r->id);
+  }
+  return dev;
+}
+}  // namespace
+
 // As CkCounter::pup. At a migration a region of user memory waits for
 // reopen(buf) in the owner's pup; a region from CkRegion::alloc carries its
 // contents, unless the pack found them dead (copied at the pack, since the
 // pack ends the Converse region before the element's pup), and is allocated
-// again at the new PE.
+// again at the new PE; one of device memory on the new PE's device, with its
+// contents copied there before the unpack returns (Device contents).
 void CkRegion::pup(PUP::er& p) {
   if (p.isMigration() && !p.isCheckpoint()) {
     int kind = p.isUnpacking() ? 0 : restored ? 2 : migratingKind(p, impl, "CkRegion", "region");
@@ -2164,6 +2275,10 @@ void CkRegion::pup(PUP::er& p) {
     p | r->id;
     p | r->bytes;
     p | r->runtimeAllocated;
+    int memKind = (int)r->kind;
+    p | memKind;
+    r->kind = (CkMem)memKind;
+    p | r->device;
     uint32_t np = (uint32_t)r->pieces.size();
     p | np;
     if (p.isUnpacking()) r->pieces.resize(np);
@@ -2182,8 +2297,9 @@ void CkRegion::pup(PUP::er& p) {
       r->obj = po;
       r->owner = po->self;
       r->ownerPe = CkMyPe();
+      if (r->kind == CkMem::Device) r->device = arrivalDevice(po, r);  // this PE's (Q103: aborts if none)
       if (r->runtimeAllocated) {
-        r->base = CmiRegionAlloc(r->bytes, CMI_MEM_HOST, 0, 0, &r->conv);
+        r->base = CmiRegionAlloc(r->bytes, convKind(r->kind), r->device, 0, &r->conv);
         for (const auto& pc : r->pieces) CmiRegionAddPiece(r->conv, pc.first, pc.second, NULL, 0);
       } else {
         r->awaitingReopen = true;  // reopen(buf), later in this pup
@@ -2196,9 +2312,21 @@ void CkRegion::pup(PUP::er& p) {
     if (!r->runtimeAllocated) return;
     int carry = p.isUnpacking() ? 0 : r->contentsLive;
     p | carry;
-    if (carry) p((char*)r->base, r->bytes);  // the copy at the pack, or the new memory
+    if (carry && p.isUnpacking() && r->kind == CkMem::Device && r->bytes > 0) {
+      char* tmp = (char*)malloc(r->bytes);  // the message's bytes, then the device
+      if (tmp == nullptr) {
+        char b[96];
+        CkAbort("Migration of %s: no memory for a region's %zu bytes\n", describe(po->self, b, sizeof(b)), r->bytes);
+      }
+      p(tmp, r->bytes);
+      deviceCopyWait(r->base, tmp, r->bytes, r->device, po, r);
+      free(tmp);
+      pe().counts.deviceCopiesIn++;
+    } else if (carry)
+      p((char*)r->base, r->bytes);  // the copy at the pack, or the new memory
 #if CMK_ERROR_CHECKING
-    else if (p.isUnpacking()) memset(r->base, 0xdb, r->bytes);  // unspecified: a program reading them sees 0xdb
+    else if (p.isUnpacking() && r->kind == CkMem::Host)
+      memset(r->base, 0xdb, r->bytes);  // unspecified: a program reading them sees 0xdb
 #endif
     return;
   }
@@ -2317,6 +2445,15 @@ void CkPersistentInit(char** argv) {
   CkpvAccess(persistentActionHandlerIdx) = CmiRegisterHandler((CmiHandler)queuedActionHandler);
   // process-wide; before any contribution
   CmiRegionSetQdHook(qdHook);
+#if CMK_GPU
+  // process-wide; before any device region or stream
+  if (CkMyRank() == 0) {
+    const CmiDeviceOps* ops = CmiDeviceOpsNative();
+    CkAssert(ops != nullptr);  // reconverse is built with CUDA or HIP whenever charm is (its CMakeLists.txt)
+    CmiRegionSetDeviceOps(ops);
+    g_deviceOps.store(ops, std::memory_order_release);
+  }
+#endif
 #if CMK_TRACE_ENABLED
   // the same order on every PE, so the same ids
   pe().evPut = traceRegisterUserEvent("CkPut", -1);
@@ -2448,6 +2585,16 @@ const char* ownerNotQuiet(const CkPersistentObj* po, char* buf, size_t n) {
   return ownerHoldCause(po, buf, n) != StepHold::None ? buf : nullptr;
 }
 
+// Aborts when the owner is not quiet (ownerNotQuiet) at its pack.
+void abortIfNotQuiet(const CkPersistentObj* po) {
+  char b[96], why[160];
+  if (const char* w = ownerNotQuiet(po, why, sizeof(why)))
+    CkAbort("Migration of %s at a load-balancing step: %s. A destroy in progress at the step aborts the migration "
+            "of an element that owns regions or counters; an action or a transfer in progress delays it "
+            "until complete, but one begun in ckAboutToMigrate, after that check, aborts it\n",
+            describe(po->self, b, sizeof(b)), w);
+}
+
 // At the pack: the owner's regions and counters leave their Converse objects.
 // Contents of CkRegion::alloc regions are copied first, unless dead (only with
 // SkipDeadContents), since CmiRegionDestroy may free the memory at once, and it
@@ -2455,12 +2602,8 @@ const char* ownerNotQuiet(const CkPersistentObj* po, char* buf, size_t n) {
 // region. Every origin detached at the count request (requestCounts), unless
 // +persistent_test_no_count_hold turned the request off.
 void packOwner(CkPersistentObj* po) {
-  char b[96], why[160];
-  if (const char* w = ownerNotQuiet(po, why, sizeof(why)))
-    CkAbort("Migration of %s at a load-balancing step: %s. A destroy in progress at the step aborts the migration "
-            "of an element that owns regions or counters; an action or a transfer in progress delays it "
-            "until complete, but one begun in ckAboutToMigrate, after that check, aborts it\n",
-            describe(po->self, b, sizeof(b)), w);
+  char b[96];
+  abortIfNotQuiet(po);
   for (auto& kv : po->regions) {
     CkRegionImpl* r = kv.second;
     r->contentsLive = regionContentsLive(po, r);
@@ -2471,10 +2614,17 @@ void packOwner(CkPersistentObj* po) {
       r->packed = (char*)malloc(r->bytes);
       if (r->packed == nullptr) CkAbort("Migration of %s: no memory for a region's %zu bytes\n",
                                         describe(po->self, b, sizeof(b)), r->bytes);
-      memcpy(r->packed, r->base, r->bytes);
+      if (r->kind == CkMem::Device && r->bytes > 0) {  // from the device, waited for (Device contents)
+        CmiRegionLandedUncounted(r->conv);  // flushes landed uncounted network writes for the copy
+        deviceCopyWait(r->packed, r->base, r->bytes, r->device, po, r);
+        pe().counts.deviceCopiesOut++;
+      } else {
+        memcpy(r->packed, r->base, r->bytes);
+      }
       r->base = r->packed;
     }
   }
+  abortIfNotQuiet(po);  // a round that fired while deviceCopyWait polled
   if (po->countsAsked) {  // for tests: what landed matches what is owed
     bool exact = true, over = false;
     for (const auto& kv : po->counters) {
@@ -2791,6 +2941,13 @@ bool CkPersistentStepNeedsSync() {
   return false;
 }
 
+int CkPersistentLiveCount() {
+  if (!CkpvInitialized(persistentPe) || CkpvAccess(persistentPe) == nullptr) return 0;
+  int n = (int)pe().teardowns.size();
+  for (const auto& kv : pe().byInc) n += kv.second->live + kv.second->handles;
+  return n;
+}
+
 // The first step of an array element's migration (CkLocMgr::emigrate). An
 // element that owns live regions or counters, or holds attachments, migrates
 // only at a load-balancing step it joined with a blocking AtSync; an owner
@@ -2856,9 +3013,9 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, in
   }
 }
 
-// After ckAboutToMigrate, before the pack: an owner's regions and counters
-// leave their Converse objects (packOwner), aborting if it is not quiet; an
-// origin with a transfer in flight aborts; the element's handles are detached
+// After ckAboutToMigrate, before the pack: an origin with a transfer in
+// flight aborts; an owner's regions and counters leave their Converse objects
+// (packOwner), aborting if it is not quiet; the element's handles are detached
 // (Converse sends this process's notice once its last handle to the region or
 // counter goes), and its entries travel with it unattached
 // (CkPersistentPupElement). True when the arrival must wait for its origins'
@@ -2885,9 +3042,9 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync) {
                 describe(po->self, b, sizeof(b)));
 #endif
       hold = hold || others;
-      packOwner(po);
     }
-    // at a step, the hold waited for the transfers in flight there
+    // at a step, the hold waited for the transfers in flight there; checked
+    // before packOwner, whose device copies poll and could complete them
     if (const int n = heldBy(po))
       CkAbort("Migration of %s: %d of its transfers are in flight when it is packed, which frees their sources "
               "and destinations. At a load-balancing step, transfers in flight delay the migration until they "
@@ -2895,6 +3052,7 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync) {
               "transfers through targets whose owner is destroying them, counted when the destroy reached this "
               "element and not yet confirmed done\n",
               describe(po->self, b, sizeof(b)), n);
+    if (po->live > 0) packOwner(po);
     std::vector<CmiAttachment> handles;
     for (auto& kv : po->used) takeHandle(po, kv.second, handles);
     if (!handles.empty()) CmiDetachTargets(handles.data(), (int)handles.size(), nullptr, nullptr);
@@ -3398,6 +3556,36 @@ void CkPersistentExit() {
 }
 
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere() { return pe().counts; }
+
+void CkPersistentUseDeviceOpsForTest(const CmiDeviceOps* ops) {
+#if CMK_GPU
+  (void)ops;
+  CkAbort("CkPersistentUseDeviceOpsForTest: for builds without CUDA or HIP; this build uses the native device "
+          "operations\n");
+#else
+  CmiRegionSetDeviceOps(ops);
+  g_deviceOps.store(ops, std::memory_order_release);
+#endif
+}
+
+void CkPersistentUseMockDeviceForTest() {
+#if CMK_GPU
+  CkAbort("CkPersistentUseMockDeviceForTest: for builds without CUDA or HIP; this build uses the native device "
+          "operations\n");
+#else
+  CkPersistentUseDeviceOpsForTest(CmiDeviceOpsMock());
+#endif
+}
+
+void CkPersistentSetPeDeviceForTest(int (*fn)()) {
+#if CMK_GPU
+  (void)fn;
+  CkAbort("CkPersistentSetPeDeviceForTest: for builds without CUDA or HIP; this build uses the device HAPI makes "
+          "current on each PE\n");
+#else
+  g_peDeviceForTest = fn;
+#endif
+}
 
 int CkTargetStateForTest(const CkTarget& t, uint32_t* epoch) {
   const CkTargetCache* e = t.cache;

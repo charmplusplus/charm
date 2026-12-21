@@ -456,8 +456,14 @@ public:
     // Unlike other entry methods, the entry method with the nocopy parameter
     // uses a character buffer
     zerocopyMsg = new char[payload];
-    destBuffer=(char *) malloc(payload*sizeof(char));
-    sourceBuffer=(char *) malloc(payload*sizeof(char));
+    // 64-byte-aligned, as the manual recommends for Direct API buffers
+    void *p;
+    if (posix_memalign(&p, 64, payload) != 0)
+      CkAbort("pingpong: cannot allocate %d bytes\n", payload);
+    destBuffer = (char *)p;
+    if (posix_memalign(&p, 64, payload) != 0)
+      CkAbort("pingpong: cannot allocate %d bytes\n", payload);
+    sourceBuffer = (char *)p;
 
     memset(sourceBuffer, 0, payload);
     // setup persistent comm sender and receiver side

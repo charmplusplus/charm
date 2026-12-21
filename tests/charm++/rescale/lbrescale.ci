@@ -1,0 +1,37 @@
+mainmodule lbrescale {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Cell cellProxy;
+  readonly CProxy_Tally tallyProxy;
+  readonly int numCells;
+  readonly int oneAtSync;
+  readonly int asyncJoin;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void started();
+    entry [reductiontarget] void iterationDone(long sum);
+    entry [reductiontarget] void resumed(int migrations);
+    entry void replied(CkDataMsg *m);
+    entry [reductiontarget] void verified(int n[2], int len);
+    entry void persistentMade();
+    entry void refusalQuiet();
+    entry void verifyAllFinal();
+  };
+
+  array [1D] Cell {
+    entry Cell();
+    entry void step(int it, bool atSync, bool withhold);
+    entry void neighbor(int it, long v);
+    entry void balance();
+    entry void verify(int pass, int it);
+  };
+
+  group Tally {
+    entry Tally();
+    entry void arrived(CkDataMsg *m);
+    entry void verify(int pass, int armed, int announced, int syncSteps);
+    entry void makePersistent(bool counter);
+    entry void asyncHere();
+    entry void requestHere();
+  };
+};

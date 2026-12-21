@@ -54,7 +54,6 @@ private:
   bool  asyncMigrate;  /// if readyMove is inited
   bool  readyMigrate;    /// status whether it is ready to migrate
   bool  lbOrderedMigrate; /// the pending departure was ordered by the load balancer
-  bool  enable_measure;
   int  nextPe;              /// next migration dest processor
   CkSyncBarrier* syncBarrier;
   LBManager *lbmgr;
@@ -79,9 +78,13 @@ public:
   // senders have not acknowledged (ckdevicechannel.C). CkLocMgr::emigrate
   // defers a migration while migrationHolds is nonzero (pendingMigrateTo),
   // and the migration is driven again when it returns to zero.
+  // The one-byte fields are grouped after the ints, so they share one slot.
   int migrationHolds = 0;
-  unsigned char holdKinds = 0;  // CkMigrationHoldKind bits raised since migrationHolds last rose from 0
   int pendingMigrateTo = -1;
+  // The request the queued resume message takes (_migrateResumeHandler), valid
+  // while resumePosted is set; a later request replaces it.
+  int resumeTo = -1;
+  unsigned char holdKinds = 0;  // CkMigrationHoldKind bits raised since migrationHolds last rose from 0
   bool resumePosted = false;  // the resume message is on its way (noteMigrationRelease)
   // An arrival the balancer has not been told of yet: an owner of regions and
   // counters whose origins have not all acknowledged their access updates
@@ -93,6 +96,12 @@ public:
   CkHeldArrival *takeHeldArrival();
   void noteMigrationHold(CkMigrationHoldKind kind);
   void deferMigration(int toPe);  // sets pendingMigrateTo, counted for a disk checkpoint
+  // A later request replaces a pending one: one waiting for migration holds
+  // (pendingMigrateTo) or one whose resume message is queued (resumeTo).
+  void replacePendingMigration(int toPe);
+  // A request for this PE (CkLocMgr::emigrate): it replaces a pending request,
+  // which then resumes as a stay, and a move left for the safe point.
+  void requestStay();
   void noteMigrationRelease();
   // The deferred migration, from the scheduler: taken now if the element may
   // migrate, else left for its next safe point, as recvMigrate does.
@@ -193,8 +202,6 @@ public:
   bool isReadyMigrate()	{ return readyMigrate; }
   bool checkBufferedMigration();	// check and execute pending migration
   int   MigrateToPe();
-  inline void setMeasure(bool status) { enable_measure = status; }
-  inline bool isMeasured() const { return enable_measure; }
 #else
   void AsyncMigrate(bool use){};
 #endif

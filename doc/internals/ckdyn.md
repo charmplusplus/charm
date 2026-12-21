@@ -1025,7 +1025,10 @@ naming the slot. A callback of kind `IGNORE` or `EXIT` frees the message
 before the entry runs: it allocates a new message with room for every
 buffer after the original bytes, copies (same process) or gets (other
 process) each buffer into it, rewrites the descriptors' pointers to those
-places, marks it `SEND_DONE`, and enqueues it. The view's pointer is
+places, marks it `SEND_DONE`, and enqueues it. Each buffer starts aligned to
+`CMI_ALLOC_ALIGN` (64 bytes; the original size and every buffer size are
+rounded up to it), as the `CmiAlloc` data that holds them is, since a NIC
+writes into a misaligned destination more slowly. The view's pointer is
 therefore inside the delivered message and lives as long as a retain, as
 for a `BUFFER` slot. If the message is packed again (an array element that
 moved), `CkPackRdmaPtrs` stores those pointers as offsets. `dispatch` aborts
