@@ -1,0 +1,25 @@
+mainmodule section_restart {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Sender senders;
+  readonly CProxy_Elem elems;
+  readonly int numElems;
+  readonly bool autoDelegate;
+  readonly CkGroupID mcastGrp;
+  readonly CProxySection_Elem roSec;
+  message WorkMsg;
+  mainchare [migratable] Main {
+    entry Main(CkArgMsg *m);
+    entry void reduced(CkReductionMsg *m);
+    entry void checkpointed();
+    entry void quiescent();
+  };
+  array [1D] Elem {
+    entry Elem();
+    entry void work(WorkMsg *m);
+    entry void contributeNow();
+  };
+  group [migratable] Sender {
+    entry Sender();
+    entry void sendThrough(CProxySection_Elem s);
+  };
+};

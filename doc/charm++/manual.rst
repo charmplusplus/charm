@@ -8421,25 +8421,51 @@ updated CkSectionInfo is passed along with a multicast message, so it is
 recommended that CkGetSectionInfo() function is always called when a
 multicast message arrives (as shown in the above SayHi example).
 
-In the case where a multicast root migrates, the library must
-reconstruct the spanning tree to get optimal performance. One will get
-the following warning message if this is not done: “Warning: Multicast
-not optimized after multicast root migrated.” In the current
-implementation, the user needs to initiate the rebuilding process using
-resetSection.
+A section's spanning tree is rooted for good on the PE where the section
+proxy was delegated to CkMulticast, its home PE. The section proxy, and
+any copy of it, can be used from any PE at any time, also after the chare
+that owns it has migrated: a multicast sent on another PE goes to the home
+PE first, one extra hop, and down the tree from there. Nothing has to be
+done when the owner migrates. ``resetSection``, which earlier versions
+required the migrated owner to call, is kept and does nothing. The root
+does not follow the owner: after the owner migrates, every multicast it
+sends from its new PE takes the extra hop to the home PE, for the rest of
+the run, and no warning is printed.
 
-.. code-block:: c++
+``CkMulticastMgr::rebuild(CkSectionInfo &)`` makes the next multicast to
+the section rebuild its spanning tree; a call made while the tree is being
+built has no effect. It can be called only on the section's home PE: a
+call on any other PE aborts, also on the PE an owner has migrated to.
 
-   void Foo::pup(PUP::er & p) {
-       // if I am multicast root and it is unpacking
-      if (ismcastroot && p.isUnpacking()) {
-         CProxySection_Foo fooProxy; // proxy for the section
-         fooProxy.resetSection(fooProxy);
+A reduction client set with ``setReductionClient`` on a PE other than the
+home PE is sent there in a message. The home PE handles what one PE sends
+it, multicasts and reduction clients, in the order that PE issued them: a
+client is in place before a multicast sent after it on the same PE, so the
+reduction the members contribute in answer to that multicast goes to that
+client, and the multicasts sent on one PE start down the tree in the order
+sent. A client set away from the home PE is thus in place only for
+reductions that answer a multicast sent later from the same PE. When the
+members contribute for any other reason (an ordinary broadcast, a message
+of their own), their result can reach the home PE before the client does:
+wait for a handshake before triggering them, or use a callback that names
+its target by index, so that the previous client stays valid. Nothing is
+ordered between different PEs (a chare that migrates
+between two sends issues them on different PEs), and members are not
+promised two multicasts in the order they were sent. A client set while a
+reduction of the section is in progress receives that reduction's result,
+or the previous client does; no result is lost. A migrating owner whose
+callback names itself by array index does not need to set the client again.
 
-         // you may want to reset reduction client to root
-         CkCallback *cb = new CkCallback(...);
-      }
-   }
+``setReductionClient`` copies the ``CkCallback``: the pointer passed stays
+the caller's, to reuse or delete, on the home PE and away from it. A null
+pointer removes the client, and results go to the callback the members
+contribute with. Away from the home PE the client can be any
+``CkCallback`` except one made from a one-argument C function
+(``CkCallback(Ck1CallbackFn)``), which would run on the home PE: setting
+it aborts. ``CkCallback(fn, param)`` runs its function on the PE that
+made the callback. The form of ``setReductionClient`` that takes a
+function and a parameter instead of a ``CkCallback`` can be called only
+on the home PE.
 
 .. _cross array section:
 
@@ -8515,6 +8541,18 @@ While creating a chare array one can set the auto delegation flag to
 CkMulticast library. A CkMulticastMgr (or any other delegation manager)
 group can then be created by the user, and any section delegated to it.
 
+Create a delegation manager in the mainchare's constructor, before any
+group whose constructor sends through a proxy delegated to it. Every PE
+uses its own branch of the manager. A send through a delegated proxy on a
+PE where that branch does not exist yet is not delegated: the message goes
+directly to its destination, and for a CkMulticast section the members
+receive it without a section cookie, so they cannot contribute to a section
+reduction. This happens in the constructor of a group created before the
+manager, and when a manager is created later in the run and a proxy
+delegated to it reaches another PE in a message before the manager does.
+An element proxy taken from a delegated proxy (``proxy[i]``) on such a PE
+is not delegated, and stays so after the manager's branch is created.
+
 One only needs to create one delegation manager group, and it can serve
 all multicast/reduction delegations for different array/group sections
 in an application. In the following we show a manual delegation example
@@ -8563,24 +8601,31 @@ delegation:
 
      CProxySection_Hello sectProxy;
      CkMulticastMgr *mcastGrp = CProxy_CkMulticastMgr(mCastGrpId).ckLocalBranch();
-     mcastGrp->setReductionClient(sectProxy, new CkCallback(...));
+     CkCallback cb(...);
+     mcastGrp->setReductionClient(sectProxy, &cb);   // cb is copied
 
-Writing the pup method:
+The chare that owns the section proxy may migrate; its pup method has
+nothing to do for the section beyond pupping the proxy (see "Section
+Operations with Migrating Elements" above).
 
-.. code-block:: c++
-
-    void Foo::pup(PUP::er & p) {
-      // if I am multicast root and it is unpacking
-      if (ismcastroot && p.isUnpacking()) {
-        CProxySection_Foo fooProxy; // proxy for the section
-        CkMulticastMgr *mg = CProxy_CkMulticastMgr(mCastGrpId).ckLocalBranch();
-        mg->resetSection(fooProxy);
-
-        // you may want to reset reduction client to root
-        CkCallback *cb = new CkCallback(...);
-        mg->setReductionClient(mcp, cb);
-      }
-    }
+A restart from a checkpoint on disk does not restore the multicast trees,
+and it empties every restored copy of a section's cookie: in the section
+proxies, a readonly proxy included, and in the cookies the members keep.
+After such a restart, delegate each section again exactly once, on one PE,
+from the restart callback or later (``ckSectionDelegate``;
+``sectProxy.ckAutoDelegate()`` for a section that its array delegated
+automatically), and set its reduction client again. A chare's pup routine
+or migration constructor is too early: the array and the manager are
+restored after the chares. Delegating again makes a new section, so every
+other holder gets the newly delegated proxy in a message; a restored copy
+stays empty, and delegating it as well would make a second section, whose
+reductions do not complete for members that have seen both. A readonly
+copy cannot be replaced, so do not send through a readonly section proxy
+after a restart. A multicast through an empty proxy aborts, and so does a
+contribution from a member that has not received a multicast since the
+restart. A multicast message that was buffered when the checkpoint was
+taken (by an SDAG ``when``, for example) carries a cookie of the old run:
+do not pass it to ``CkGetSectionInfo`` after the restart.
 
 .. _inheritance:
 

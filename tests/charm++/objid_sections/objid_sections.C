@@ -123,12 +123,11 @@ public:
     secLow = CProxySection_Elem::ckNew(elemProxy.ckGetArrayID(), low);
     secEven.ckSectionDelegate(mg);
     secLow.ckSectionDelegate(mg);
-    // setReductionClient keeps the pointer (mCastEntry::red.storedCallback),
-    // so the callbacks must outlive this method.
-    mg->setReductionClient(secEven,
-        new CkCallback(CkReductionTarget(Main, evenDone), thisProxy));
-    mg->setReductionClient(secLow,
-        new CkCallback(CkReductionTarget(Main, lowDone), thisProxy));
+    // setReductionClient copies the callback.
+    CkCallback evenCb(CkReductionTarget(Main, evenDone), thisProxy);
+    CkCallback lowCb(CkReductionTarget(Main, lowDone), thisProxy);
+    mg->setReductionClient(secEven, &evenCb);
+    mg->setReductionClient(secLow, &lowCb);
     round = 0;
     sendRound();
   }

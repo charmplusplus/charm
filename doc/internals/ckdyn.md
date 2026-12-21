@@ -709,8 +709,8 @@ lists (`aids` with one index list per array, or `gid` and `pes`), the
 delegated `CProxySection_ArrayBase` or `CProxySection_Group`, the `done`
 callback, and the state of a combine in progress. Everything else names the
 section by `CkDynSectionID` `(root_pe, idx, coll_id, kind, gen)`, 16 bytes,
-which messages carry as bytes: a `CkSectionID` holds its member list, and its
-cookie points at an `mCastEntry` valid only on the root, so it cannot travel.
+which messages carry as bytes, not a `CkSectionID`, which holds the whole
+member list (its cookie, the section's record on the root PE, could travel).
 `coll_id` is the array or group id, -1 for a combined section (whose arrays a
 combine with remote parts learns only later). Generation 0 is never valid.
 
