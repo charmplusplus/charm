@@ -1,6 +1,7 @@
 # DiffusionLB: diffusion between processes, placement within them
 
-DiffusionLB is a distributed balancer (a `DistBaseLB`). It balances processes
+DiffusionLB is experimental in 9.0: its options, defaults and choice of
+neighbours may change. It is a distributed balancer (a `DistBaseLB`). It balances processes
 against their neighbour processes by diffusion, then places the objects of
 each process on the PEs of that process. This chapter describes the version
 on `recharm`; "History and credits" at the end says where it comes from. The
@@ -13,7 +14,7 @@ Files, all in `src/ck-ldb/`:
 |---|---|
 | `DiffusionLB.h`, `DiffusionLB.ci`, `DiffusionLB.C` | the chare: statistics, the load dimension and the graph, the rounds, the two placement phases, the orders |
 | `DiffusionLBMsg.h` | the token and placement records the roots exchange |
-| `DiffusionGraph.h` | the neighbour graph: ring, then edges by communication volume |
+| `DiffusionGraph.h` | the neighbour graph: edges by communication volume, then the edges that connect it |
 | `DiffusionFlow.h` | the decision of a round: one process's flows to its neighbours |
 | `DiffusionMetric.h`, `DiffusionMetric.C` | object selection: which object goes to which neighbour next |
 | `DiffusionSelect.h` | the selection loop over the metric |
@@ -40,10 +41,14 @@ knows its new set of objects does each process place them on its PEs.
 
 ## A step
 
-All messages of the strategy are expedited. PE 0 counts the reports of the
-roots at two points, once per step and once per round, and answers each
-root; everything else goes between neighbour roots, or from a root to the PEs
-of its process.
+All messages of the strategy are expedited. The roots combine two things
+over a binary tree of the processes, once per step and once per round:
+process k's root is the parent of the roots of processes 2k+1 and 2k+2, a
+root sends its parent the combination of its own values and its children's,
+and PE 0, the root of process 0, sends the result back down the same tree.
+At the first step only, every root also sends its neighbour candidates to PE
+0, which builds the graph and sends each root its neighbours. Everything else
+goes between neighbour roots, or from a root to the PEs of its process.
 
 1. **Statistics.** On every PE `DistBaseLB` calls `Strategy`. On PE 0 it
    aborts if any PE is marked unavailable (cell M88). Every PE sends its
@@ -52,32 +57,38 @@ of its process.
    to its root (`ReceiveStats`). The root orders them by PE, ORs the bits,
    counts the bytes its objects sent to each process (`countCommToProcs`) and
    resets its state for the step.
-2. **Load dimension and graph.** Each root reports its process's host and
-   device totals and its bit to PE 0 (`loadDimReport`); at the first step
-   it adds its neighbour candidates, the `+LBDiffusionNumNbors` processes its
-   objects sent the most bytes to (`diffusionGraphCandidates`). PE 0 adds the
-   totals into an `LBCriticality` (one device per process), chooses the
-   dimension with `lbResolveDeviceDim`, ORs the bits, at the first step
-   builds the graph (`diffusionBuildGraph`), and sends every root the
-   dimension, the mean process load in it, the bit and, at the first step, its
-   neighbours (`loadDimVerdict`). Each root prices its objects in that
-   dimension (`DiffusionObj`) and keeps its neighbours for the rest of the
-   run (`graphCached`).
+2. **Load dimension and graph** (`runStep`, SDAG). Each root adds its
+   process's host and device totals, its PE count and its bit to those of
+   its children in the tree into an `LBCriticality` (one device per
+   process; sums and maxima, the bits ORed) and sends them to its parent
+   (`stepUp`). PE 0 chooses the dimension with `lbResolveDeviceDim` and
+   sends the dimension, the mean process load in it and the bit down the
+   tree (`stepDown`). The step's own counter, `stepNo`, is the reference
+   number of both, so a child's report for the next step waits for the next
+   step. At the first step each root also sends PE 0 its neighbour
+   candidates, the up to `+LBDiffusionNumNbors` processes its objects sent
+   the most bytes to (`diffusionGraphCandidates`, `graphCandidates`); PE 0
+   builds the graph once it has every root's (`diffusionBuildGraph`) and
+   sends each root its neighbours and which of its edges connect the graph
+   (`ReceiveGraph`). Each root prices its objects in the chosen dimension
+   (`DiffusionObj`, `startRounds`) and keeps its neighbours for the rest of
+   the run (`graphCached`).
 3. **Rounds** (`pseudoRounds`, SDAG). In each round every root sends its
    notional load to each neighbour (`ReceiveLoadInfo`, with its host time per
    PE, device time, PE count and object count), computes the round's flows
    (`diffusionRoundFlows`), sends each neighbour its flow (`PseudoLoad`) and
-   adds the flows it receives. It then reports how much its notional load
+   adds the flows it receives. It then computes how much its notional load
    changed, as a share of the larger of its load and the mean process load,
-   and its notional load over the mean process load, to PE 0
-   (`pseudoMetricContribute`), which returns the largest of each to every
-   root (`pseudoVerdict`). The rounds stop when every process is within the
+   and its notional load over the mean process load; the largest of each
+   over all processes goes up the tree (`roundUp`) and back down to every
+   root (`roundDown`). The rounds stop when every process is within the
    floor (at most the mean times one plus `+LBDiffusionMinImbalance`) or when
    no notional load changed by more than 0.1% in the round
    (`diffusionRoundsDone`), or at the round cap (`diffusionRoundCap`, under
    "A round").
    Messages carry the round number as their SDAG reference, so a neighbour
-   one round ahead is buffered.
+   or a child one round ahead is buffered. Every root takes the same
+   decision on the same values, so all stop at the same round.
 4. **Across processes** (`acrossProcess`). The root builds the communication
    graph of its objects (`DiffusionCommGraph`: traffic with objects of its own
    process, and with each neighbour's), concentrates the rounds' quotas
@@ -126,20 +137,36 @@ calls, so that a simulator can link them (the plan is that `lbsim`,
 of keeping copies). The chare gathers the inputs and carries out the result.
 
 **The graph** (`diffusionBuildGraph`, `diffusionGraphCandidates`,
-`DiffusionGraph.h`). First the ring: each process and the next one. A
-process's candidates are up to `+LBDiffusionNumNbors` processes other than
-itself and its ring neighbours: those its objects sent the most bytes to,
-then, among equal bytes (none sent, typically), the farthest around the ring,
-so that two processes that sent each other nothing list each other. The
-candidate edges are added, each when both ends have fewer than
-`+LBDiffusionNumNbors` neighbours, by decreasing bytes (an edge both ends
-listed counts both directions' bytes, one that one end listed that end's),
-then the edges both ends listed first, then the farthest around the ring,
-then by process id. The ring's edges count toward the number: with 2 or less
-the graph is the ring. With `+LBDiffusionNumNbors` at least the process count
-minus one, every process lists every process outside its ring and every edge
-is added: the graph is complete (with the default of 6, any job of up to 7
-processes).
+`DiffusionGraph.h`). A process's candidates are up to `+LBDiffusionNumNbors`
+processes its objects sent bytes to, the most bytes first, then the lower
+id; a process that sent nothing has none. The candidate edges are added,
+each when both ends have fewer than `+LBDiffusionNumNbors` neighbours, by
+decreasing bytes (an edge both ends listed counts both directions' bytes,
+one that one end listed that end's), then the edges both ends listed first,
+then by process id.
+
+Those edges can leave the processes in several components: two groups of
+processes whose objects send each other nothing (Barnes-Hut with a strong
+density variation, a multi-physics code whose modules sit on disjoint
+processes), or processes that hold no objects at the first step. PE 0 then
+connects the graph with as many edges as there are components less one,
+whatever the degrees: union-find over the edges chosen so far, then the
+candidate edges not yet added, by decreasing bytes, each one whose ends are
+in different components; then, for the components with no bytes between
+them, the edge from p to p + 1 for each p whose component differs from that
+of p + 1. These edges are marked (`nborBridge` on each root), and
+`flowAdjacent` never closes them: without the mark it would close every one
+whose ends exchange nothing, and load could not leave a group. The pass is
+near-linear in the candidate edges (at most k P) on PE 0, once per run. The
+graph is symmetric, since PE 0 adds each edge to both ends.
+
+The graph is built once, from the first step's communication. Processes
+empty at the first step have no candidates and end on a path of added
+edges, so load reaches them one or two processes further each step. lbsweep's
+packed start leaves half the processes empty: eight processes of one PE end
+step 0 at a max/avg of 3.108 against a bound of 1.477, where the earlier
+graph (the ring plus the farthest processes, complete at eight processes
+with k = 6) reached 1.477.
 
 The default is 6. In lbsim, on 19 cases (stencils on 64 to 4,096 processes
 under drift and AMR events, static half and gradient loads, Barnes-Hut
@@ -150,9 +177,9 @@ METIS map of the stencils unbalanced (report DIFFUSION-K-SWEEP-2026-12-19,
 sections 8.4 and 9; the numbers are in #4566). On Frontier (particles2d,
 512-2,048 PEs, #4566 at b216af4be on the ring), DiffusionLB kept the process
 cut flat but left a per-PE busy max/avg of 1.52-2.04 at 2,048 PEs and
-iterations 8-15% longer than DistributedLB's. A neighbour costs one load
-message and one flow message per round, so k = 6 sends about three times the
-ring's messages per round.
+iterations 8-15% longer than DistributedLB's (both on the earlier graph with
+the ring). A neighbour costs one load message and one flow message per round
+in each direction.
 
 **A round** (`diffusionRoundFlows`, `DiffusionFlow.h`). The rounds are
 first-order diffusion of a virtual load (Cybenko 1989; Hu and Blake 1999,
@@ -172,7 +199,8 @@ second-order momentum (Diekmann, Frommer and Monien). The chare closes a
 neighbour to flow (`flowAdjacent`) when the process's objects do not
 communicate with it and it holds objects, unless the process communicates
 with none of its neighbours, so that a piece of objects does not arrive
-detached from the receiver's own objects; and when the neighbour is already
+detached from the receiver's own objects (an edge added to connect the
+graph is never closed this way); and when the neighbour is already
 above the step target in the dimension not diffused (`stepTarget`). A closed
 neighbour receives nothing however light it is: a process above the target
 whose lighter neighbours are all closed keeps its load, and the rounds end
@@ -188,9 +216,17 @@ to 0.8 times it on average; 52 on 512 processes, about 300 on 4,096, at k =
 6), so a fixed cap of 40 cut the rounds short from 512 processes up. The
 logarithm needs only the process count, which every root has; a cap from the
 diameter followed the need more closely in lbsim but would need PE 0 to
-compute the diameter and send it with the graph. Each round sends 2 x P
-messages through PE 0 (`pseudoMetricContribute`, `pseudoVerdict`): the budget
-bounds that, at most 1.6 million per step at 4,096 processes.
+compute the diameter and send it with the graph.
+
+Messages per round, on P processes with E edges: 4E between neighbours (a
+load and a flow each way on each edge) and 2(P - 1) over the tree, where
+earlier versions sent 2P through PE 0 (one report from every root, one
+verdict to every root). A root handles at most 6 tree messages per round
+(two from its children and one from its parent, three sent), PE 0 at most 4,
+against 2P on PE 0 before: 8,192 per round at 4,096 processes. The tree adds
+2 ceil(log2 P) hops of latency to each round (24 at 4,096 processes) instead
+of 2. Per step the totals take another 2(P - 1) tree messages; the first
+step's candidates and graph are P messages to and P from PE 0, once per run.
 
 **Quotas** (`diffusionConcentrateQuotas`, `DiffusionSelect.h`). The rounds'
 flows to each neighbour, summed over the step, are the selection's quotas.
@@ -308,7 +344,7 @@ Diffusive Load Balancing at Large Scale" (EuroMPI 2016).
 ## Tests
 
 `tests/charm++/load_balancing/lbsweep` (Makefile rows for DiffusionLB in 1 and
-2 processes; in the 2-process run also 3, 4 and 6 processes) checks the
+2 processes; in the 2-process run also 3, 4, 6 and 8 processes) checks the
 balance after each step, the move ledger, objects with no communication
 (`-ghosts 0`) or in pairs only (`-ghosts 2`), a cost table that pays, one
 whose migration and one whose communication refuse every move between
@@ -316,16 +352,23 @@ processes (`-inprocess 1`), processes already even against each other where
 only moves inside a process may happen and none after the first step (`-map
 process -inprocess 1 -maxmig 0`), processes even against each other whose
 first two PEs are 8% above and below the mean (`-map spread -skew 2`: the
-default within-process tolerance evens them, 0.10 leaves them), the default
-ring (`+LBDiffusionNumNbors 1`) with four processes, six processes of one PE
-on the ring in which the heaviest is above the target and every process
-within 10% of its neighbours (it must send, `-blockweights`), the graph
-(three neighbours each in four processes; symmetric, two to four each, in
-six; at the default in eight processes of one PE, two to six each and at
-least one with six, so not complete; checked by `nbors.awk`), chains that
-start with DiffusionLB (with `+LBSyncResume`, and with `+LBLoop` back to it),
-manual load balancing with `CkStartLB` on every PE (`-manual 2`), and the
-refusal of an unavailable PE.
+default within-process tolerance evens them, 0.10 leaves them), four
+processes with `+LBDiffusionNumNbors 1` whose last two are reached only
+through added edges, two groups of processes with no bytes between them and
+all the load in one (`-clusters 2`: load must cross the added edge in step
+0; it fails if `flowAdjacent` closes that edge), six processes of one PE on
+a ring of communication in which the heaviest is above the target and every
+process within 10% of its neighbours (it must send, `-blockweights`), the
+graph (two neighbours each on a ring of communication with
+`+LBDiffusionNumNbors 3` in four processes; symmetric, one to three each,
+in six and eight processes with half of them empty at the start; checked by
+`nbors.awk`), the graph builder on fixed inputs (`-graphcheck 1`: two
+groups with no bytes between them, processes that send nothing, a process
+whose partner has no room left; connected, symmetric, at most
+`+LBDiffusionNumNbors` neighbours by communication, one added edge fewer
+than components), chains that start with DiffusionLB (with
+`+LBSyncResume`, and with `+LBLoop` back to it), manual load balancing with
+`CkStartLB` on every PE (`-manual 2`), and the refusal of an unavailable PE.
 `tests/charm++/load_balancing/async_arrival` runs DiffusionLB under
 `+LBSyncResume`, `+LBAsync`, asynchronous arrivals, elements destroyed or
 moved elsewhere with a move still to be made, and `+MetaLB`.

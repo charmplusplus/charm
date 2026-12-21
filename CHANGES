@@ -716,14 +716,19 @@ Arrays, reductions, multicast and load balancing:
   +LBDump/+LBSim, meta_lb_test runs the model in CI, and megatest has
   a nodegroup reduction test with early contributions (#4257).
 
-- DiffusionLB, a distributed balancer designed and developed by Kavitha
-  Chandrasekar, Monika G., Maya Taylor, Advait Tahilyani and Aditya
-  Bhosale with Laxmikant Kale (PDSEC 2026, arXiv:2603.23329), now in
+- DiffusionLB (experimental in 9.0), a distributed balancer designed and
+  developed by Kavitha Chandrasekar, Monika G., Maya Taylor, Advait
+  Tahilyani and Aditya Bhosale with Laxmikant Kale (PDSEC 2026,
+  arXiv:2603.23329), now in
   CommonLBs and EveryLB: neighbouring processes diffuse load between them, each
   process chooses the objects that leave as connected pieces on its
   boundary with the receiver, and each process then places the objects
   it holds on its PEs, keeping an object on its PE while the PE is
-  within the tolerance of its process's mean. Options +LBDiffusionNumNbors
+  within the tolerance of its process's mean. A process's neighbours are
+  the processes its objects send the most bytes to, plus the fewest edges
+  that connect the graph, along which load may always flow; the
+  processes' totals and each round's convergence test are combined over
+  a binary tree of the processes. Options +LBDiffusionNumNbors
   (neighbours per process, default 6),
   +LBDiffusionMinImbalance (between processes, default 0.10),
   +LBDiffusionWithinTolerance (inside a process, default 0.03),
@@ -732,8 +737,8 @@ Arrays, reductions, multicast and load balancing:
   It works under +LBAsync, +LBSyncResume and +MetaLB, gathers the sync
   bit persistent regions need, and aborts on a PE marked unavailable.
   Manual: the list of balancers; internals in
-  doc/internals/diffusion-lb.md; tests: lbsweep (1 to 6 processes),
-  async_arrival, persistent (region_migrate).
+  doc/internals/diffusion-lb.md; tests: lbsweep (1 to 8 processes,
+  -clusters, -graphcheck), async_arrival, persistent (region_migrate).
 
 - Load balancing: an element whose load the program sets
   (usesAutoMeasure = false, UserSetLBLoad) is timed like any other, and

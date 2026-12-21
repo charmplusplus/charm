@@ -1095,9 +1095,9 @@ allowed; an owner that does not migrate at the step is not checked.
   `DistBaseLB`'s move ledger (`useMoveLedger`) follows
   `LBManager::syncResumeStep`.
 - `DiffusionLB`: each PE's bit goes with its statistics to its process's
-  root (`ReceiveStats`), each root's OR to PE 0 (`loadDimReport`), PE 0's OR
-  back to every root (`loadDimVerdict`) and to every PE with its moves
-  (`ReceiveOrders`), which sets the step's bit before
+  root (`ReceiveStats`), the roots' OR up the binary tree of processes to
+  PE 0 (`stepUp`), PE 0's OR back down to every root (`stepDown`) and to
+  every PE with its moves (`ReceiveOrders`), which sets the step's bit before
   `ProcessMigrationDecision`.
 
 Two cases carry no bit, and an owner with outside origins still needs

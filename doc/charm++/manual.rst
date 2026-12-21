@@ -3388,26 +3388,38 @@ Listed below are the distributed load balancers:
   probabilistic transfer of load. This is a refinement based
   strategy. (``+balancer DistributedLB``)
 
-- **DiffusionLB**: Diffuses load between neighbouring processes, then
+- **DiffusionLB** (experimental in 9.0: its options, its defaults and
+  the choice of neighbours may change in later releases): Diffuses load
+  between neighbouring processes, then
   places the objects of each process on its PEs. It balances processes
   first because moving an object between the PEs of one process is
   cheap, and one between processes is not. (``+balancer DiffusionLB``)
 
-  Each process has neighbours: the processes before and after it in a
-  ring, and, with ``+LBDiffusionNumNbors k`` above 2, more chosen at the
-  first step, up to ``k`` neighbours in all (default 6; with ``k`` at most
-  2 the ring alone; with at most ``k + 1`` processes every other process).
-  The candidates are the processes, other than its ring neighbours, each
-  process's objects sent the most bytes to; the edges with the most bytes
-  come first, and an edge is added while both of its ends have fewer than
-  ``k`` neighbours. The neighbours stay the same for the rest of the run. In each
+  DiffusionLB does not check device memory when it chooses the objects
+  that move (planned for a later release), so for now it is meant for
+  CPU runs or runs with one GPU per process.
+
+  Each process has neighbours, chosen once, at the first step, from the
+  bytes its objects sent: the candidates of a process are the up to
+  ``k`` processes (``+LBDiffusionNumNbors k``, default 6) its objects
+  sent the most bytes to; the edges with the most bytes come first, and
+  an edge is added while both of its ends have fewer than ``k``
+  neighbours. When these edges leave the processes in several groups
+  with no edge between them (processes whose objects send each other
+  nothing, or processes with no objects), a few edges are added to
+  connect them, as many as there are groups less one: between the two
+  groups with the most bytes between them first, then between the
+  nearest process ids. Load may always flow along such an added edge.
+  The neighbours stay the same for the rest of the run, so processes
+  that hold no objects at the first step are reached only through the
+  added edges, one or two processes further each step. In each
   step the processes exchange their loads with their neighbours in rounds
   of diffusion, which decide how much load each process sends to each
   neighbour: a process above the target (below) sends each lighter
   neighbour a share of the difference, until every process is within the
   target; load goes only to a neighbour the process's objects
-  communicate with, or to one that holds no objects, unless it
-  communicates with none. A step runs at most 40 rounds, or 10 x log2 of
+  communicate with, to one that holds no objects, or along an added
+  edge, unless it communicates with none. A step runs at most 40 rounds, or 10 x log2 of
   the process count when that is more (90 on 512 processes), and never
   more than 200. A process hands over only objects it held at the
   start of the step, so load that has to cross several processes takes
