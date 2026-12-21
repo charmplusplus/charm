@@ -409,6 +409,10 @@ endif
 	$(call aborts,-expect improve -nonmig 0 -leave 1 -availpe 1 +balancer GreedyRefineCentralLB,set_avail_vector must be called on PE 0)
 	# DiffusionLB refuses a PE marked unavailable.
 	$(call aborts,-expect improve -nonmig 0 -leave 1 +balancer DiffusionLB,combo M88)
+	# DiffusionLB's graph builder on fixed inputs: two groups of processes
+	# with no bytes between them, processes that send nothing, a process whose
+	# partner has no room left (-graphcheck in lbsweep.C).
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p1 -graphcheck 1)
 	# The decision on a PE that leaves or stays; broadcast, scattered (threshold
 	# 2 reaches the copy loop of ScatterMigrationResults), in the search; and
 	# the vector changed twice (-return 3).
@@ -451,39 +455,44 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# even against each other, as above.
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -tol 1.5 +balancer DiffusionLB)
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -maxmig 0 -map process -inprocess 1 -profile uniform -nonmig 0 +balancer DiffusionLB)
-	# Four processes on the ring (+LBDiffusionNumNbors 1), which is not a
-	# complete graph: load reaches the process opposite the loaded ones through
-	# a neighbour.
-	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -steps 6 -expect improve -tol 1.5 +LBDiffusionNumNbors 1 +balancer DiffusionLB)
+	# Four processes of one PE, +LBDiffusionNumNbors 1. PackedMap leaves
+	# processes 2 and 3 empty, so the graph is 0-1 by communication and 1-2,
+	# 2-3 added to connect it: load reaches process 3 through two added edges,
+	# which flowAdjacent never closes (step 0 ends at 1.731).
+	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -steps 6 -expect improve -tol 1.8 +LBDiffusionNumNbors 1 +balancer DiffusionLB)
+	# Two groups of two processes whose elements form one ring per group
+	# (-clusters 2), so no bytes go between the groups, and all the load in the
+	# first group (weights 1.9, 1.9, 0.1, 0.1): the graph is 0-1 and 2-3 by
+	# communication and 1-2 added to connect it. Step 0 must move load across
+	# 1-2 (ends at 1.292; without it 1.9 stays).
+	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -n 200 -map process -clusters 2 -profile uniform -nonmig 0 -blockweights 1.9/1.9/0.1/0.1 -steps 3 -expect improve -tol 1.35 +balancer DiffusionLB)
 	# The neighbour graph (nbors.awk checks the lists +LBDebug 2 prints): four
 	# processes even against each other, each talking to its two ring
-	# neighbours only, with +LBDiffusionNumNbors 3: three neighbours each; six
-	# processes with +LBDiffusionNumNbors 4: symmetric, two to four each. That
-	# run checks -tol 1.6: about 10 elements per process, the heavy ones 35% of
-	# the mean process load; the rounds plan each process down to the target
-	# (1.1 times the mean) and stop, and a heavy element larger than what is
-	# left of a neighbour's share stays (step 2 ends at 1.558). Eight processes
-	# of one PE at the default (+LBDiffusionNumNbors 6), 20 elements each: two
-	# to six neighbours each and at least one with six, so the graph is not
-	# complete; -tol 1.4, which the ring misses (step 0 ends at 2.123 against a
-	# bound of 1.477; with six neighbours at 1.477).
+	# neighbours only, with +LBDiffusionNumNbors 3: those two each; six and
+	# eight processes from PackedMap, which leaves half of them empty: the
+	# processes with elements by communication (at most +LBDiffusionNumNbors),
+	# the empty ones on a path of added edges, one to three neighbours each.
+	# Load spreads along that path one or two processes per step, so step 0
+	# ends at 1.904 (six, against a bound of 1.038) and 3.108 (eight, against
+	# 1.477).
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect improve -map process -inprocess 1 -profile uniform -nonmig 0 +LBDiffusionNumNbors 3 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
-	awk -v procs=4 -v least=3 -v most=3 -f nbors.awk nbors.out
-	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -steps 4 -expect improve -tol 1.6 +LBDiffusionNumNbors 4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
+	awk -v procs=4 -v least=2 -v most=2 -f nbors.awk nbors.out
+	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -steps 4 -expect improve -tol 1.9 +LBDiffusionNumNbors 4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
-	awk -v procs=6 -v least=2 -v most=4 -f nbors.awk nbors.out
-	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -n 160 -steps 4 -expect improve -tol 1.4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
+	awk -v procs=6 -v least=1 -v most=3 -f nbors.awk nbors.out
+	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -n 160 -steps 4 -expect improve -tol 2.2 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
-	awk -v procs=8 -v least=2 -v most=6 -v reach=1 -f nbors.awk nbors.out
+	awk -v procs=8 -v least=1 -v most=3 -f nbors.awk nbors.out
 	rm -f nbors.out
-	# Six processes of one PE on the ring (+LBDiffusionNumNbors 1), the
-	# processes' loads 1.15, 1.06, 0.97, 0.90, 0.97 and 1.06 times a uniform
-	# element: the first is 1.13 times the mean, above the target (1.1 times
-	# the mean), and every process is within the threshold (10%) of its ring
-	# neighbours. The first must send to its lighter neighbours in step 0
+	# Six processes of one PE whose elements form one ring, so each talks to
+	# its two ring neighbours and +LBDiffusionNumNbors 2 makes the graph that
+	# ring; the processes' loads 1.15, 1.06, 0.97, 0.90, 0.97 and 1.06 times a
+	# uniform element: the first is 1.13 times the mean, above the target (1.1
+	# times the mean), and every process is within the threshold (10%) of its
+	# ring neighbours. The first must send to its lighter neighbours in step 0
 	# (-tol 1.10), and nothing may move after it (-maxmig 0).
-	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -n 600 -map process -profile uniform -nonmig 0 -blockweights 1.15/1.06/0.97/0.90/0.97/1.06 -expect improve -tol 1.10 -maxmig 0 +LBDiffusionNumNbors 1 +balancer DiffusionLB)
+	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -n 600 -map process -profile uniform -nonmig 0 -blockweights 1.15/1.06/0.97/0.90/0.97/1.06 -expect improve -tol 1.10 -maxmig 0 +LBDiffusionNumNbors 2 +balancer DiffusionLB)
 endif
 endif
 

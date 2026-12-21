@@ -73,7 +73,12 @@
 // +LBTestDevices P/g, a whole device group.
 //
 // With -edges 0 the elements exchange no messages: the object graph has no
-// edges.
+// edges. With -clusters c (no -grid) the elements form c rings, one per equal
+// block of them, instead of one: with -map process and a multiple of c
+// processes, the processes form c groups with no bytes between them.
+//
+// -graphcheck 1 checks DiffusionLB's graph builder (diffusionBuildGraph, in
+// DiffusionGraph.h) on PE 0 on fixed inputs, and exits without balancing.
 //
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
@@ -145,14 +150,17 @@
 //       [-availnone 0] [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread]
 //       [-skew 0] [-blockweights 1/1] [-inprocess 0] [-ghosts 1|0|2] [-grid X] [-noise f]
-//       [-noisegroup g] [-edges 0] +balancer GreedyLB
+//       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] +balancer GreedyLB
 #include "lbsweep.decl.h"
+
+#include "DiffusionGraph.h"
 #if CMK_GPU
 #include "hapi.h"
 #endif
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -177,6 +185,7 @@
 /* readonly */ int skewCount;
 /* readonly */ std::vector<double> blockWeights;
 /* readonly */ int ghosts;
+/* readonly */ int clusters;
 /* readonly */ int gridX;
 /* readonly */ int numNbrs;  // 2 on the ring, 4 on the -grid torus, 1 with -ghosts 2, 0 with -edges 0 or -ghosts 0
 /* readonly */ double noiseFrac;
@@ -273,7 +282,11 @@ static double payloadValue(int i, int k) { return i * 1000.0 + k + 0.5; }
 static int nbrOf(int i, int k)
 {
   if (ghosts == 2) return pairOf(i);
-  if (gridX <= 0) return k == 0 ? (i + 1) % numElems : (i + numElems - 1) % numElems;
+  if (gridX <= 0)
+  {
+    const int size = numElems / clusters, base = i / size * size;
+    return base + (k == 0 ? (i - base + 1) % size : (i - base + size - 1) % size);
+  }
   const int gy = numElems / gridX, x = i % gridX, y = i / gridX;
   switch (k)
   {
@@ -282,6 +295,122 @@ static int nbrOf(int i, int k)
     case 2: return ((y + 1) % gy) * gridX + x;
     default: return ((y + gy - 1) % gy) * gridX + x;
   }
+}
+
+// Builds DiffusionLB's graph from candidates made of byte counts bytes[p][q]
+// and checks it: symmetric, no self-edge or repeated neighbour, connected; at
+// most k neighbours by communication per process, each with bytes between its
+// ends; and the connecting edges, marked symmetrically, one fewer than the
+// components of the communication edges. Returns the number of failures, and
+// the graph and its marks in g and br.
+static int graphCase(const char* name, int k, const std::vector<std::vector<double>>& bytes,
+                     std::vector<std::vector<int>>& g, std::vector<std::vector<char>>& br)
+{
+  const int n = (int)bytes.size();
+  std::vector<std::vector<std::pair<int, double>>> cand(n);
+  for (int p = 0; p < n; p++) cand[p] = diffusionGraphCandidates(p, k, bytes[p]);
+  g = diffusionBuildGraph(n, k, cand, &br);
+  int bad = 0;
+  auto fail = [&](const char* what, int a, int b) {
+    CkPrintf("lbsweep: graph check %s: %s (%d, %d)\n", name, what, a, b);
+    bad++;
+  };
+  if ((int)g.size() != n || (int)br.size() != n) { fail("sizes", (int)g.size(), (int)br.size()); return bad; }
+  std::vector<int> comp(n);
+  for (int p = 0; p < n; p++) comp[p] = p;
+  std::function<int(int)> find = [&](int a) { return comp[a] == a ? a : comp[a] = find(comp[a]); };
+  int bridges = 0;
+  for (int a = 0; a < n; a++)
+  {
+    if (g[a].size() != br[a].size()) fail("marks", a, -1);
+    int commDeg = 0;
+    for (size_t j = 0; j < g[a].size(); j++)
+    {
+      const int b = g[a][j];
+      if (b < 0 || b >= n || b == a) { fail("bad neighbour", a, b); continue; }
+      if (std::count(g[a].begin(), g[a].end(), b) != 1) fail("repeated", a, b);
+      const auto it = std::find(g[b].begin(), g[b].end(), a);
+      if (it == g[b].end()) { fail("not symmetric", a, b); continue; }
+      if (br[b][it - g[b].begin()] != br[a][j]) fail("marks not symmetric", a, b);
+      if (br[a][j])
+        bridges += a < b;
+      else
+      {
+        commDeg++;
+        if (bytes[a][b] <= 0.0 && bytes[b][a] <= 0.0) fail("edge without bytes", a, b);
+        comp[find(a)] = find(b);
+      }
+    }
+    if (commDeg > k) fail("too many communication neighbours", a, commDeg);
+  }
+  int comps = 0;
+  for (int p = 0; p < n; p++) comps += find(p) == p;
+  if (n > 0 && bridges != comps - 1) fail("connecting edges, components", bridges, comps);
+  std::vector<char> seen(n, 0);
+  std::vector<int> stack;
+  if (n > 0) { stack.push_back(0); seen[0] = 1; }
+  int reached = 0;
+  while (!stack.empty())
+  {
+    const int a = stack.back();
+    stack.pop_back();
+    reached++;
+    for (int b : g[a])
+      if (b >= 0 && b < n && !seen[b]) { seen[b] = 1; stack.push_back(b); }
+  }
+  if (reached != n) fail("not connected: reached, of", reached, n);
+  return bad;
+}
+
+static bool graphHas(const std::vector<std::vector<int>>& g, const std::vector<std::vector<char>>& br,
+                     int a, int b, char bridge)
+{
+  const auto it = std::find(g[a].begin(), g[a].end(), b);
+  return it != g[a].end() && br[a][it - g[a].begin()] == bridge;
+}
+
+// The cases of -graphcheck 1.
+static int diffusionGraphCheck()
+{
+  std::vector<std::vector<int>> g;
+  std::vector<std::vector<char>> br;
+  int bad = 0;
+  auto expect = [&](const char* name, bool ok) {
+    if (!ok) { CkPrintf("lbsweep: graph check %s failed\n", name); bad++; }
+  };
+  // Two clusters of 8 processes, every pair inside a cluster exchanging bytes
+  // and none between them: one connecting edge, 7 and 8 (nearest ids).
+  std::vector<std::vector<double>> b(16, std::vector<double>(16, 0.0));
+  for (int p = 0; p < 16; p++)
+    for (int q = 0; q < 16; q++)
+      if (p != q && p / 8 == q / 8) b[p][q] = 100.0 + (p + q) % 7;
+  bad += graphCase("two clusters", 6, b, g, br);
+  expect("two clusters: 7-8 connects", graphHas(g, br, 7, 8, 1));
+  // Each process has 7 partners and room for 6: some process has 6.
+  size_t most = 0;
+  for (const std::vector<int>& nb : g) most = std::max(most, nb.size());
+  expect("two clusters: 6 neighbours by communication", most >= 6);
+  // Three processes that communicate (0-1, 1-2) and six that do not: the
+  // path 2-3-...-8 connects them.
+  b.assign(9, std::vector<double>(9, 0.0));
+  b[0][1] = b[1][0] = b[1][2] = b[2][1] = 50.0;
+  bad += graphCase("silent processes", 6, b, g, br);
+  for (int p = 2; p < 8; p++) expect("silent processes: path", graphHas(g, br, p, p + 1, 1));
+  // No communication at all, and one or two processes.
+  bad += graphCase("no bytes", 6, std::vector<std::vector<double>>(5, std::vector<double>(5, 0.0)), g, br);
+  bad += graphCase("one process", 6, std::vector<std::vector<double>>(1, std::vector<double>(1, 0.0)), g, br);
+  bad += graphCase("two processes", 6, std::vector<std::vector<double>>(2, std::vector<double>(2, 0.0)), g, br);
+  expect("two processes: connected", graphHas(g, br, 0, 1, 1));
+  // k = 1: pairs 0-1 and 2-3 by bytes; 4 sent 10 bytes to 1, whose one place
+  // is taken: 1-4 connects first (bytes), then 1-2 (nearest ids).
+  b.assign(5, std::vector<double>(5, 0.0));
+  b[0][1] = b[1][0] = b[2][3] = b[3][2] = 100.0;
+  b[4][1] = 10.0;
+  bad += graphCase("bytes first", 1, b, g, br);
+  expect("bytes first: 0-1", graphHas(g, br, 0, 1, 0));
+  expect("bytes first: 1-4 connects", graphHas(g, br, 1, 4, 1));
+  expect("bytes first: 1-2 connects", graphHas(g, br, 1, 2, 1));
+  return bad;
 }
 
 static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
@@ -552,6 +681,8 @@ class Main : public CBase_Main
     mapByProcess = 0;
     skewCount = 0;
     ghosts = 1;
+    clusters = 1;
+    int graphCheck = 0;
     gridX = 0;
     noiseFrac = 0.0;
     noiseGroup = 0;
@@ -614,6 +745,8 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-noise")) noiseFrac = atof(val);
       else if (!strcmp(o, "-noisegroup")) noiseGroup = atoi(val);
       else if (!strcmp(o, "-edges")) edges = atoi(val);
+      else if (!strcmp(o, "-clusters")) clusters = atoi(val);
+      else if (!strcmp(o, "-graphcheck")) graphCheck = atoi(val);
       else if (!strcmp(o, "-evacuate"))
       {
         evacuate = val;
@@ -648,6 +781,18 @@ class Main : public CBase_Main
     if (gridX != 0 && (gridX < 3 || numElems % gridX != 0 || numElems / gridX < 3))
       CkAbort("lbsweep: -grid %d needs a multiple of it, at least 3 times it, as -n\n", gridX);
     numNbrs = edges == 0 || ghosts == 0 ? 0 : ghosts == 2 ? 1 : gridX > 0 ? 4 : 2;
+    if (clusters < 1 || numElems % clusters != 0 || numElems / clusters < 3 ||
+        (clusters > 1 && gridX > 0))
+      CkAbort("lbsweep: -clusters c needs a multiple of c, at least 3 times it, as -n, and no "
+              "-grid\n");
+    if (graphCheck)
+    {
+      const int bad = diffusionGraphCheck();
+      CkPrintf("lbsweep: graph check %s\n", bad ? "FAIL" : "PASS");
+      if (bad) CkAbort("lbsweep: diffusionBuildGraph failed %d check(s)\n", bad);
+      CkExit();
+      return;
+    }
 #if !CMK_GPU
     if (deviceMode) CkAbort("lbsweep: -device needs a GPU build\n");
 #endif

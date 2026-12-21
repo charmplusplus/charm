@@ -56,8 +56,9 @@ void DiffusionLB::initState()
   statsReceived = 0;
   period = 0.0;
   sumHost = maxHost = sumDev = maxDev = 0.0;
-  dimReports = 0;
-  rootSync = dimSync = stepSync = 0;
+  rootSync = stepSync = 0;
+  stepNo = 0;
+  graphReports = 0;
   deviceDim = false;
   globalAvg = 0.0;
   myLoad = 0.0;
@@ -66,8 +67,7 @@ void DiffusionLB::initState()
   myPseudoLoad = prevPseudoLoad = 0.0;
   pseudoItr = tempItr = 0;
   pseudoConverged = false;
-  pseudoContribCount = 0;
-  pseudoMaxMetric = pseudoMaxLevel = 0.0;
+  roundChange = roundLevel = 0.0;
   tokensReceived = placementsReceived = 0;
   acrossDone = withinDone = false;
   crossOut = crossIn = withinMoves = 0;
@@ -149,39 +149,53 @@ void DiffusionLB::ReceiveStats(int pe, double walltime, int syncBit,
     sumDev += g;
     maxDev = std::max(maxDev, g);
   }
-  std::vector<int> candProcs;
-  std::vector<double> candBytes;
+  dimCrit = LBCriticality();
+  dimCrit.sumHost = sumHost;
+  dimCrit.maxHost = maxHost;
+  dimCrit.sumDev = sumDev;
+  dimCrit.maxDev = maxDev;
+  dimCrit.pes = procSize;
+  dimCrit.gpus = 1;  // one device per process
+  dimCrit.period = period;
   if (!graphCached)
+  {
+    std::vector<int> candProcs;
+    std::vector<double> candBytes;
     for (const std::pair<int, double>& c :
          diffusionGraphCandidates(myProc, _lb_args.diffusionNumNbors(), bytesTo))
     {
       candProcs.push_back(c.first);
       candBytes.push_back(c.second);
     }
-  thisProxy[0].loadDimReport(myProc, sumHost, maxHost, sumDev, maxDev, procSize, period, rootSync,
-                             candProcs, candBytes);
+    thisProxy[0].graphCandidates(myProc, candProcs, candBytes);
+  }
+  stepNo++;
+  thisProxy[CkMyPe()].runStep();
 }
 
-// PE 0: which dimension the rounds diffuse, the same for every process, the
-// mean process load in it and the step's sync bit; at the first step also the
-// neighbour graph (diffusionBuildGraph).
-void DiffusionLB::loadDimReport(int proc, double sHost, double mHost, double sDev, double mDev,
-                                int peCount, double per, int syncBit, std::vector<int> candProcs,
-                                std::vector<double> candBytes)
+// PE 0, first step: the neighbour graph from every root's candidates, built
+// once and sent to every root with its connecting edges marked.
+void DiffusionLB::graphCandidates(int proc, std::vector<int> candProcs,
+                                  std::vector<double> candBytes)
 {
-  if (dimReports == 0) graphCand.assign(numProcs, std::vector<std::pair<int, double>>());
-  dimCrit.sumHost += sHost;
-  dimCrit.maxHost = std::max(dimCrit.maxHost, mHost);
-  dimCrit.sumDev += sDev;
-  dimCrit.maxDev = std::max(dimCrit.maxDev, mDev);
-  dimCrit.pes += peCount;
-  dimCrit.gpus += 1;  // one device per process
-  dimCrit.period = std::max(dimCrit.period, per);
-  dimSync |= syncBit;
+  if (graphReports == 0) graphCand.assign(numProcs, std::vector<std::pair<int, double>>());
   for (size_t k = 0; k < candProcs.size() && k < candBytes.size(); k++)
     graphCand[proc].push_back(std::make_pair(candProcs[k], candBytes[k]));
-  if (++dimReports < numProcs) return;
-  dimReports = 0;
+  if (++graphReports < numProcs) return;
+  graphReports = 0;
+  std::vector<std::vector<char>> bridge;
+  const std::vector<std::vector<int>> graph =
+      diffusionBuildGraph(numProcs, _lb_args.diffusionNumNbors(), graphCand, &bridge);
+  graphCand.clear();
+  for (int p = 0; p < numProcs; p++)
+    thisProxy[rootOf(p)].ReceiveGraph(graph[p],
+                                      std::vector<int>(bridge[p].begin(), bridge[p].end()));
+}
+
+// PE 0, the top of the tree: which dimension the rounds diffuse, the same for
+// every process, the mean process load in it and the step's sync bit.
+void DiffusionLB::stepVerdict()
+{
   const bool device = lbResolveDeviceDim(dimCrit);
   const double avg = (device ? dimCrit.sumDev : dimCrit.sumHost) / numProcs;
   if (_lb_args.debug() >= 1)
@@ -190,32 +204,23 @@ void DiffusionLB::loadDimReport(int proc, double sHost, double mHost, double sDe
              lbLoadDimName(device), numProcs, avg);
     lbPrintExplained("[DiffusionLB]", dimCrit);
   }
-  dimCrit = LBCriticality();
-  const int stepBit = dimSync;
-  dimSync = 0;
-  // Every root asks for the graph at the same step, the first.
-  const bool build = !graphCached;
-  std::vector<std::vector<int>> graph;
-  if (build) graph = diffusionBuildGraph(numProcs, _lb_args.diffusionNumNbors(), graphCand);
-  graphCand.clear();
-  for (int p = 0; p < numProcs; p++)
-    thisProxy[rootOf(p)].loadDimVerdict(device ? 1 : 0, avg, stepBit, build ? 1 : 0,
-                                        build ? graph[p] : std::vector<int>());
+  applyStepVerdict(device ? 1 : 0, avg, rootSync);
+}
+
+// Root: the step's verdict, passed on to this root's children in the tree.
+void DiffusionLB::applyStepVerdict(int device, double avg, int syncBit)
+{
+  for (int c = 2 * myProc + 1; c <= 2 * myProc + 2 && c < numProcs; c++)
+    thisProxy[rootOf(c)].stepDown(stepNo, device, avg, syncBit);
+  deviceDim = (device != 0);
+  globalAvg = avg;
+  stepSync = syncBit;
 }
 
 // Root: the objects' loads in the chosen dimension, then the rounds, or with
 // one process the placement within it.
-void DiffusionLB::loadDimVerdict(int device, double avg, int syncBit, int hasGraph,
-                                 std::vector<int> nbors)
+void DiffusionLB::startRounds()
 {
-  deviceDim = (device != 0);
-  globalAvg = avg;
-  stepSync = syncBit;
-  if (hasGraph)
-  {
-    neighbors = std::move(nbors);
-    graphCached = true;
-  }
   const bool priced = diffusionCostCfg.calibrated;
   const DiffusionCostModel model(diffusionCostCfg);
   const double lifetime = std::max(1.0, diffusionCostCfg.placementLifetimeIntervals);
@@ -290,10 +295,12 @@ void DiffusionLB::initRounds()
 // interval.
 bool DiffusionLB::nborCommAdjacent(int nbor) const { return bytesTo[neighbors[nbor]] > 0.0; }
 
-// Load flows only to a neighbour this process communicates with or that holds
-// no objects, unless no neighbour is either.
+// Load flows to a neighbour on an edge that connects the graph, and otherwise
+// only to one this process communicates with or that holds no objects, unless
+// no neighbour is either.
 bool DiffusionLB::nborFlowAdjacent(int nbor) const
 {
+  if (nborBridge[nbor]) return true;
   auto borders = [&](int j) { return nborObjs[j] == 0 || nborCommAdjacent(j); };
   if (borders(nbor)) return true;
   for (int j = 0; j < neighborCount; j++)
@@ -342,19 +349,6 @@ void DiffusionLB::pseudoLoadBalancing()
     myPseudoLoad -= thisRound[i];
     thisProxy[rootOf(neighbors[i])].PseudoLoad(pseudoItr, thisRound[i], myProc);
   }
-}
-
-// PE 0, once per round: the largest change of any process's notional load and
-// the largest notional load over the mean, back to every root.
-void DiffusionLB::pseudoMetricContribute(double metric, double level)
-{
-  pseudoMaxMetric = std::max(pseudoMaxMetric, metric);
-  pseudoMaxLevel = std::max(pseudoMaxLevel, level);
-  if (++pseudoContribCount < numProcs) return;
-  const double change = pseudoMaxMetric, top = pseudoMaxLevel;
-  pseudoContribCount = 0;
-  pseudoMaxMetric = pseudoMaxLevel = 0.0;
-  for (int p = 0; p < numProcs; p++) thisProxy[rootOf(p)].pseudoVerdict(change, top);
 }
 
 // Root: the objects that leave the process, chosen against the rounds' plan,

@@ -36,17 +36,9 @@ public:
   // resuming the step on every PE together (LBManager::stepSyncBit).
   void ReceiveStats(int pe, double walltime, int syncBit, std::vector<LDObjData> objs,
                     std::vector<LDCommData> comm);
-  // PE 0: one report per process, with its neighbour candidates at the first
-  // step; then the dimension, the sync bit and, at the first step, the
-  // process's neighbours to every root.
-  void loadDimReport(int proc, double sumHost, double maxHost, double sumDev, double maxDev,
-                     int peCount, double period, int syncBit, std::vector<int> candProcs,
-                     std::vector<double> candBytes);
-  void loadDimVerdict(int device, double globalAvg, int syncBit, int hasGraph,
-                      std::vector<int> nbors);
-
-  // PE 0: the rounds' convergence, one change and one level per root per round.
-  void pseudoMetricContribute(double metric, double level);
+  // PE 0, first step: every root's neighbour candidates; then each root's
+  // neighbours (diffusionBuildGraph).
+  void graphCandidates(int proc, std::vector<int> candProcs, std::vector<double> candBytes);
 
   // Roots: the across-process and within-process phases.
   void ReceiveTokens(int fromProc, std::vector<DiffusionToken> tokens);
@@ -77,18 +69,28 @@ private:
   std::vector<LDCommData> commData;  // the process's communication records
   std::vector<DiffusionObj> objs;    // per object, as the decisions read it
   double sumHost, maxHost, sumDev, maxDev;
-  LBCriticality dimCrit;  // PE 0: the processes' reports so far
-  int dimReports;
-  // The step's sync bit: OR of the root's PEs, OR of every process on PE 0,
-  // and the result each root passes on to its PEs.
-  int rootSync, dimSync, stepSync;
+  // The totals of this root's subtree of processes for the step, and its sync
+  // bit: OR of the root's PEs and of its subtree.
+  LBCriticality dimCrit;
+  int rootSync;
+  int stepSync;  // the step's sync bit for every PE, from PE 0
+  int stepNo;    // the steps this root has run, the step collective's reference
   std::vector<std::vector<std::pair<int, double>>> graphCand;  // PE 0, first step
+  int graphReports;                                             // PE 0, first step
+  int treeChildren() const
+  {
+    return (2 * myProc + 1 < numProcs ? 1 : 0) + (2 * myProc + 2 < numProcs ? 1 : 0);
+  }
+  void stepVerdict();
+  void applyStepVerdict(int device, double avg, int syncBit);
+  void startRounds();
   bool deviceDim;
   double globalAvg;
   double myLoad;
 
   // ---- root: the neighbour graph, built at the first step and kept -----------
   std::vector<int> neighbors;      // process ids
+  std::vector<int> nborBridge;     // 1 for an edge that connects the graph: never closed
   std::vector<double> bytesTo;     // per process, bytes this process sent there
   bool graphCached;
   int findNborIdx(int proc) const;
@@ -102,9 +104,9 @@ private:
   double myPseudoLoad, prevPseudoLoad;
   int pseudoItr, tempItr;
   bool pseudoConverged;
-  int pseudoContribCount;   // PE 0
-  double pseudoMaxMetric;   // PE 0
-  double pseudoMaxLevel;    // PE 0
+  // The round's largest change of notional load (share of max(load, mean))
+  // and largest load over the mean: this root's subtree's, then everyone's.
+  double roundChange, roundLevel;
   bool nborCommAdjacent(int nbor) const;
   bool nborFlowAdjacent(int nbor) const;
   double stepTarget() const;

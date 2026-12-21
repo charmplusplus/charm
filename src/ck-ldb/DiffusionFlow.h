@@ -12,8 +12,8 @@
 inline int diffusionIterations() { return 40; }
 
 // The most rounds a step may run on any number of processes. Each round is
-// two neighbour exchanges and a round trip to PE 0, so this bounds the
-// rounds' cost.
+// two neighbour exchanges and a pass up and down the tree of processes, so
+// this bounds the rounds' cost.
 inline int diffusionRoundBudget() { return 200; }
 
 // The most rounds a step runs on numProcs processes: 40, or 10 x log2 of the
@@ -32,7 +32,7 @@ inline int diffusionRoundCap(int numProcs)
 // the last round: nothing more is moving.
 inline double diffusionPseudoConvergeRatio() { return 0.001; }
 
-// PE 0's verdict after a round, from the largest change of any process's
+// Every root's verdict after a round, from the largest change of any process's
 // notional load (as a share of the larger of its load and the mean) and the
 // largest notional load over the mean: whether the rounds stop.
 inline bool diffusionRoundsDone(double maxChange, double maxLevel, double minImbalance)
