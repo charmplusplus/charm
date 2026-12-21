@@ -20,6 +20,7 @@ mainmodule lbsweep {
   readonly int numNbrs;
   readonly double noiseFrac;
   readonly int noiseGroup;
+  readonly int triggerMode;
 
   initproc void lbsweepInitProc(void);
 
@@ -29,6 +30,15 @@ mainmodule lbsweep {
     entry [reductiontarget] void readyForLB();
     entry [reductiontarget] void deviceKeys(int n, unsigned long long k[n]);
     entry [reductiontarget] void availSet();
+    entry [reductiontarget] void elemsReady();
+    entry void quiet();
+    entry void lbDone();
+  };
+
+  // -trigger 1: the one AtSync client of the job; its AtSync starts each step.
+  array [1D] Trigger {
+    entry Trigger();
+    entry void go();
   };
 
   group Avail {
@@ -47,7 +57,8 @@ mainmodule lbsweep {
   array [1D] Elem {
     entry Elem();
     entry void recvGhost(int ref, int from, double v);
-    entry void ResumeFromSync();
+    entry void synced();
+    entry void resumed(int s);
     entry void proceed();
     entry void spun();
     entry void run() {
@@ -65,10 +76,20 @@ mainmodule lbsweep {
         }
         serial {
           prevPE = CkMyPe();
-          AtSync();
-          if (manualLB) contribute(CkCallback(CkReductionTarget(Main, readyForLB), mainProxy));
+          if (triggerMode) {
+            // The runtime asks only AtSync clients for their load.
+            UserSetLBLoad();
+            contribute(CkCallback(CkReductionTarget(Main, elemsReady), mainProxy));
+          } else {
+            AtSync();
+            if (manualLB) contribute(CkCallback(CkReductionTarget(Main, readyForLB), mainProxy));
+          }
         }
-        when ResumeFromSync() serial { report(); }
+        if (triggerMode) {
+          when resumed[step](int s) serial { report(); }
+        } else {
+          when synced() serial { report(); }
+        }
         if (leavePe >= 0 && (step == 0 || step == returnStep - 1)) {
           when proceed() { }
         }
