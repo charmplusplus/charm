@@ -684,9 +684,10 @@ static CkArray* sectionArray(const CkSectionID& sid)
 {
   CkArray* ckarr = CProxy_CkArray(sid.get_aid()).ckLocalBranch();
   if (ckarr == NULL)
-    CkAbort("ckAutoDelegate: the section's array has no branch on PE %d yet. After a restart "
-            "from disk, delegate a section again from the restart callback or later, not "
-            "while a chare is being restored (its pup or migration constructor).", CkMyPe());
+    CkAbort("ckAutoDelegate on PE %d: the section's array has no branch on this PE yet "
+            "[combo P46]. After a restart from disk, delegate a section again from the restart "
+            "callback or later, not while a chare is being restored (its pup or migration "
+            "constructor).", CkMyPe());
   return ckarr;
 }
 

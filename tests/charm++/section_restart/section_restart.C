@@ -7,7 +7,7 @@
 //   on the last PE multicasts through Main's proxy, every member contributes
 //   to a section reduction with the cookie it took from the multicast, and
 //   Main checkpoints to section_restart.log.
-// ./section_restart +restart section_restart.log [-stale [-root] | -member]
+// ./section_restart +restart section_restart.log [-stale [-root] | -member | -autoinpup]
 //   The restart restores the readonly and Main before the manager, and PE 0
 //   packs the readonlies for the other processes before the manager exists.
 //   The restart empties the proxy's cookie and the members' cookies. Main
@@ -16,6 +16,8 @@
 //   delegate again, and the multicast must abort: on the last PE, or with
 //   -root on the section's home PE. With -member the members contribute
 //   with their restored cookies, before any multicast, which must abort.
+//   With -autoinpup (after an -auto run) Main calls ckAutoDelegate while it
+//   is restored, before the array's branch exists, which must abort.
 //   The restarted run aborts if it reaches quiescence: a reduction whose
 //   contributions wait for another reduction number would end that way.
 #include "section_restart.decl.h"
@@ -76,7 +78,11 @@ class Main : public CBase_Main {
     senders[CkNumPes() - 1].sendThrough(sec);
   }
   Main(CkMigrateMessage *m) : CBase_Main(m), restarted(true) {}
-  void pup(PUP::er &p) { p | sec; }
+  void pup(PUP::er &p) {
+    p | sec;
+    // -autoinpup breaks the restart rule: the array has no branch yet.
+    if (p.isUnpacking() && restarted && hasArg("-autoinpup")) sec.ckAutoDelegate();
+  }
   void reduced(CkReductionMsg *m) {
     int sum = *(int *)m->getData();
     delete m;

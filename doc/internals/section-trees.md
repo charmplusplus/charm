@@ -133,7 +133,12 @@ client, and the load balancer's record of a multicast sent off home.
 
 Rescaling (`rescale.md`) carries out only the no-op rescale, in which every
 PE stays, so a home PE is never removed. A rescale that removes PEs will
-have to move the records and root entries of the sections homed there.
+have to move the records and root entries of the sections homed there. It
+will also have to reset the forwarding order (`seqTo`, `seqFrom`, `early`),
+which is keyed by PE number: after a renumbering a survivor's `seqTo` no
+longer matches the home's `seqFrom` for its new number, and a newcomer that
+reuses a number starts below it. Until then such a rescale is refused at
+the request ([feature-combinations.md](feature-combinations.md), P26 and P49).
 
 The proxy itself holds the manager's group id, not a pointer to a branch
 (`CProxy::ckDelegatedTo` in `charm++.h` looks the calling PE's branch up at

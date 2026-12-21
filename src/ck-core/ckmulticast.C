@@ -292,7 +292,7 @@ static inline void setProxyCookie(CkSectionInfo &c, mCastEntry *entry)
 void CkMulticastMgr::checkCookie(const CkSectionInfo &s, const char *what)
 {
   if (s.val == NULL)
-    CkAbort("CkMulticastMgr %s: the section cookie is empty. A section proxy is delegated "
+    CkAbort("CkMulticastMgr %s: the section cookie is empty [combo P45]. A section proxy is delegated "
             "before it is used (ckSectionDelegate, or ckAutoDelegate() for a section its "
             "array delegates automatically) and must be delegated again after a restart "
             "from disk; a member takes its cookie from a multicast (CkGetSectionInfo) "
