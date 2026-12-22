@@ -1080,7 +1080,11 @@ Arrays, reductions, multicast and load balancing:
   doc/internals/lb-measurement.md; test load_balancing/model_load,
   example load_balancing/predict_load.
 
-[LB-PLACEHOLDER: #4566 (DiffusionLB, experimental; also a "New" line under Since beta1) and #4594 (+LBSyncResume note) go here, from beta2/LB-CHANGES-candidates.txt, only if merged by 22:00; delete this line either way]
+- The manual now says that a program whose elements do not call
+  AtSync, balanced through another element's AtSync (for example one
+  trigger element after quiescence, as SpECTRE does), should run with
+  +LBSyncResume; lbsweep tests this pattern (-trigger) (#4594).
+[LB-PLACEHOLDER: #4566 (DiffusionLB, experimental; also a "New" line under Since beta1), from beta2/LB-CHANGES-candidates.txt, only if merged before the CHANGES PR; delete this line either way]
 
 - Availability vector: set_avail_vector is called on PE 0, and the
   load balancing decisions take the vector to every process; a call
