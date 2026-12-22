@@ -9941,6 +9941,12 @@ group/nodegroup element is restored from the checkpoint corresponding
 to the element originally on PE/node 0. This does not effect
 mainchares, which are always restarted on PE 0.
 
+A mainchare's migration constructor runs after the singleton chares of
+PE 0 have been restored and before the groups are. It may create
+singleton chares (``CProxy_Foo::ckNew``); these are new chares, with ids
+distinct from those of the restored ones, and their constructors run
+after the restart has completed.
+
 The checkpoint must be recorded at a synchronization point in the
 application, to ensure a consistent state upon restart. One easy way to
 achieve this is to synchronize through a reduction to a single chare

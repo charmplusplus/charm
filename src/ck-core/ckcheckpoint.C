@@ -943,19 +943,6 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
 
 	CmiNodeBarrier();
 
-        // Restore mainchares on PE 0
-        if (CkMyPe() == 0)
-        {
-          FILE* fMain = openCheckpointFile(dirname, "MainChares", "rb");
-          if (fMain)
-          {
-            PUP::fromDisk pMain(fMain, PUP::er::IS_CHECKPOINT);
-            CkPupMainChareData(pMain, args);
-            CmiFclose(fMain);
-            DEBCHK("[%d]CkRestartMain: mainchares restored\n", CkMyPe());
-          }
-        }
-
 #ifndef CMK_CHARE_USE_PTR
         // restore chares only when number of pes is the same
         if (CkNumPes() == _numPes)
@@ -968,12 +955,33 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
           if (fChares)
           {
             PUP::fromDisk pChares(fChares, PUP::er::IS_CHECKPOINT);
+            // Restored chares and virtual ids keep their indices, so both
+            // tables must still be empty.
+            if (!CkpvAccess(chare_objs).empty() || !CkpvAccess(vidblocks).empty())
+              CkAbort("Restart: PE %d has %zu singleton chares and %zu virtual ids "
+                      "created before its singleton chares were restored.\n", CkMyPe(),
+                      CkpvAccess(chare_objs).size(), CkpvAccess(vidblocks).size());
             CkPupChareData(pChares);
             CmiFclose(fChares);
             _chareRestored = true;
           }
         }
 #endif
+
+        // Restore mainchares on PE 0, after the singleton chares: a mainchare's
+        // migration constructor may create a singleton chare (ChaNGa's does), and
+        // its virtual id must take the index after the restored ones.
+        if (CkMyPe() == 0)
+        {
+          FILE* fMain = openCheckpointFile(dirname, "MainChares", "rb");
+          if (fMain)
+          {
+            PUP::fromDisk pMain(fMain, PUP::er::IS_CHECKPOINT);
+            CkPupMainChareData(pMain, args);
+            CmiFclose(fMain);
+            DEBCHK("[%d]CkRestartMain: mainchares restored\n", CkMyPe());
+          }
+        }
 
 	// restore groups
 	// content of the file: numGroups, GroupInfo[numGroups], _groupTable(PUP'ed), groups(PUP'ed)
