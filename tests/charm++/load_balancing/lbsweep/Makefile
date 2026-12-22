@@ -456,11 +456,15 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# even against each other, as above.
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -tol 1.5 +balancer DiffusionLB)
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -maxmig 0 -map process -inprocess 1 -profile uniform -nonmig 0 +balancer DiffusionLB)
+	# Four processes of two PEs: the tree of roots has depth 2 and process k's
+	# root is PE 2k, not PE k, so a message of the tree sent to a process id
+	# instead of its root's PE hangs.
+	$(RUN_PROCS4) $(call run, ./lbsweep +p8 -expect improve -maxmig 0 -map process -inprocess 1 -profile uniform -nonmig 0 +balancer DiffusionLB)
 	# Four processes of one PE, +LBDiffusionNumNbors 1. PackedMap leaves
 	# processes 2 and 3 empty: the graph is 0-1 by communication, 2-3 (process
 	# 2 has no candidates and room for one neighbour) and 1-2 to connect it,
-	# a path: load reaches process 3 through two added edges, which
-	# flowAdjacent never closes (step 0 ends at 1.731).
+	# a path: load reaches process 3 through two added edges, open at step 0
+	# because processes 2 and 3 hold no objects (step 0 ends at 1.731).
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -steps 6 -expect improve -tol 1.8 +LBDiffusionNumNbors 1 +balancer DiffusionLB)
 	# Two groups of two processes whose elements form one ring per group
 	# (-clusters 2), so no bytes go between the groups, and all the load in the

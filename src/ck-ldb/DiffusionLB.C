@@ -196,6 +196,9 @@ void DiffusionLB::graphCandidates(int proc, std::vector<int> candProcs,
 // every process, the mean process load in it and the step's sync bit.
 void DiffusionLB::stepVerdict()
 {
+  if (dimCrit.gpus != numProcs || dimCrit.pes != CkNumPes())
+    CkAbort("DiffusionLB: step totals from %d of %d processes, %d of %d PEs\n", dimCrit.gpus,
+            numProcs, dimCrit.pes, CkNumPes());
   const bool device = lbResolveDeviceDim(dimCrit);
   const double avg = (device ? dimCrit.sumDev : dimCrit.sumHost) / numProcs;
   if (_lb_args.debug() >= 1)
