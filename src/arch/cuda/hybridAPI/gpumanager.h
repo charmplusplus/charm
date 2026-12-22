@@ -103,6 +103,9 @@ extern "C" int traceRegisterUserEvent(const char* x, int e);
 // Members of GPUManager and hapiWorkRequest are declared whatever the HAPI_*
 // macros say, so that every includer sees one layout; the macros gate code only.
 
+// sizeof(GPUManager) in HAPI; ck-core aborts at startup if its own differs.
+extern const size_t hapiGPUManagerSize;
+
 // Event stages used for profiling.
 enum WorkRequestStage{
   DataSetup        = 1,
