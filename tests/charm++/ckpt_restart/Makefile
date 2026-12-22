@@ -114,11 +114,13 @@ test-plain-main: ckpt_plain_main
 # must abort with the runtime's message, which for a deleted chare names the id
 # kind and index the lookup failed on (slot 2 for the own id, virtual id 2 for
 # the virtual id). A singleton chare whose migration constructor creates a
-# chare while the others are restored must abort too. The abort runs use one
+# chare while the others are restored must abort with the virtual id check
+# (ckNew appends the virtual id at once; the chare comes from a queued
+# message, so the chare slot check is not reached). The abort runs use one
 # process: an abort in one process of an lcrun job may leave the other running.
 SINGLETON_DELETED_MSG = 2 on PE 0, which no longer exists
 SINGLETON_PES_MSG = singleton chares are not restored by a restart on a different number of PEs
-SINGLETON_NESTED_MSG = was created on this PE while its singleton chares were being restored
+SINGLETON_NESTED_MSG = virtual id .* was created on this PE while its singleton chares were being restored .*\[combo P51\]
 # $(1): arguments of a run that must abort; $(2): text its output must contain.
 define singleton_abort
 	@TESTRUN_PROCS=1 $(call run, ./ckpt_singleton $(1) ) > abort-singleton.out 2>&1; rc=$$?; \

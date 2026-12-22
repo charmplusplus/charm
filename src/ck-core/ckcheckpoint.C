@@ -592,7 +592,7 @@ void CkPupChareData(PUP::er &p)
 	  CkAbort("Restart: chare slot %d of PE %d would land at index %zu: a chare "
 	          "was created on this PE while its singleton chares were being "
 	          "restored (for example by a singleton chare's migration constructor "
-	          "or pup). Create it after the restart callback.\n",
+	          "or pup) [combo P51]. Create it after the restart callback.\n",
 	          i, CkMyPe(), CkpvAccess(chare_objs).size());
 	if(pup_flag)
 	{
@@ -635,7 +635,8 @@ void CkPupChareData(PUP::er &p)
 	    CkAbort("Restart: virtual id %d of PE %d would land at index %zu: a chare "
 	            "was created on this PE while its singleton chares were being "
 	            "restored (for example by a singleton chare's migration "
-	            "constructor or pup). Create it after the restart callback.\n",
+	            "constructor or pup) [combo P51]. Create it after the restart "
+	            "callback.\n",
 	            i, CkMyPe(), CkpvAccess(vidblocks).size());
 	  CkpvAccess(vidblocks).push_back(pup_flag ? new VidBlock() : NULL);
 	}
@@ -978,7 +979,9 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
             // tables must still be empty.
             if (!CkpvAccess(chare_objs).empty() || !CkpvAccess(vidblocks).empty())
               CkAbort("Restart: PE %d has %zu singleton chares and %zu virtual ids "
-                      "created before its singleton chares were restored.\n", CkMyPe(),
+                      "created before its singleton chares were restored "
+                      "[combo P51]. Create chares after the restart callback.\n",
+                      CkMyPe(),
                       CkpvAccess(chare_objs).size(), CkpvAccess(vidblocks).size());
             CkPupChareData(pChares);
             CmiFclose(fChares);
