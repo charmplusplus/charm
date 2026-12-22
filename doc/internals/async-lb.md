@@ -209,6 +209,25 @@ kick reached while its own step was still in flight (`CkSyncBarrier::kick`
 records the epoch, and `turnOn` checks it). The barrier calls `InvokeLB` of the
 balancer that is current at that moment.
 
+A step can have a single AtSync client in the whole job. SpECTRE starts its
+steps that way: its elements set `usesAtSync` false and never call `AtSync`;
+after quiescence `Main` calls `AtSync` on a one-element, non-migratable array on
+PE 0. That PE's barrier fires, `CkSyncBarrier::propagateKick` starts the step
+on the PEs without a client (`kick` calls `checkBarrier` on a PE with no
+clients), the statistics hold every registered migratable element whether it
+uses AtSync or not, and the resume calls `ResumeFromSync` only on the barrier's
+clients. An element that does not call `AtSync` is not asked for its load
+(`recordLBSizes` runs at the join), so a model-loaded one sets it with
+`setObjTime` before the step. Without `+LBSyncResume` the client's PE resumes
+once its own arrivals are in, so a message sent from the client's
+`ResumeFromSync` can reach an element whose PE has not moved it yet; the
+element runs it and moves afterwards. `load_balancing/lbsweep` `-trigger 1`
+tests this pattern, with `+LBSyncResume`, with GreedyRefineLB and RotateLB in
+1 and 2 processes. It checks the balance, that the elements that did not call
+AtSync moved, that their state survived, that only the one element was
+resumed, and that a message from `Main` to every element right after the
+resume is delivered.
+
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the
 memory contract cannot stage all its moves at once (`LBBatchPlanner`), and
