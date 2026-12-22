@@ -76,6 +76,16 @@ Since beta1:
   statistics, LB dump format 4 (#4359); a device memory pool, +gpupool
   (#4350); GPU-aware load balancing on HIP builds (#4395).
 
+- New, experimental: DiffusionLB, a distributed balancer that diffuses
+  load between neighbouring processes, chosen by communication volume
+  (+LBDiffusionNumNbors, default 6, with extra edges that keep the
+  process graph connected), then places each process's objects on its
+  PEs. Objects move once and in connected pieces, and each round's
+  coordination uses a tree over the processes rather than PE 0. It does
+  not yet check device memory, so use it on CPUs or with one GPU per
+  process, and not for runs that restart from a checkpoint (#4565).
+  +balancer DiffusionLB (#4566).
+
 - New (#4563): load prediction for load balancing. An array
   element can override CkMigratable::predictLBLoad(double measuredLoad)
   to return the load the balancer sees for the step; it is called once
@@ -139,7 +149,9 @@ Since beta1:
   database (#4292, #4302, #4308, #4311, #4313). TreeLB no longer aborts
   when an element it ordered to move is destroyed or moves itself first
   (#4548). A later migration request replaces a pending one, and
-  migrateMe(CkMyPe()) cancels a pending one (#4512).
+  migrateMe(CkMyPe()) cancels a pending one (#4512). With several
+  +balancer options, DistributedLB hands over to the next balancer only
+  after its step's arrivals have landed (#4566).
   An element with usesAutoMeasure = false is timed like
   any other; balancers no longer count its time twice, as PE background
   and as its set load (#4563).
@@ -1086,7 +1098,6 @@ Arrays, reductions, multicast and load balancing:
   AtSync, balanced through another element's AtSync (for example one
   trigger element after quiescence, as SpECTRE does), should run with
   +LBSyncResume; lbsweep tests this pattern (-trigger) (#4594).
-[LB-PLACEHOLDER: #4566 (DiffusionLB, experimental; also a "New" line under Since beta1), from beta2/LB-CHANGES-candidates.txt, only if merged before the CHANGES PR; delete this line either way]
 
 - Availability vector: set_avail_vector is called on PE 0, and the
   load balancing decisions take the vector to every process; a call
