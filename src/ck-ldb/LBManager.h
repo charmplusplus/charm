@@ -59,7 +59,7 @@ class CkLBArgs
   // The alpha (LBLoadDim.h) at or above which BOTH load dimensions count:
   // MetisLB then carries the second dimension as a partition constraint. Above 1 never; 0 always.
   double _lb_loadVectorAbove;
-  // DiffusionLB: neighbours per process (the ring's two count toward it), the
+  // DiffusionLB: neighbours per process (chosen by communication; see diffusion-lb.md), the
   // second-order momentum of the rounds (1.0: first order), the imbalance
   // between processes it leaves alone (a fraction of the mean), the share of
   // a process's migratable load that may leave it in one step, and how far

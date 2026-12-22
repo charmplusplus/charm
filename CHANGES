@@ -741,6 +741,8 @@ Arrays, reductions, multicast and load balancing:
   Manual: the list of balancers; internals in
   doc/internals/diffusion-lb.md; tests: lbsweep (1 to 8 processes,
   -clusters, -graphcheck), async_arrival, persistent (region_migrate).
+  Not for runs that restart from a checkpoint: the first step after
+  +restart can hang (#4565).
 
 - Load balancing: an element whose load the program sets
   (usesAutoMeasure = false, UserSetLBLoad) is timed like any other, and

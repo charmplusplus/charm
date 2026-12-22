@@ -539,7 +539,7 @@ void _loadbalancerInit()
   CmiGetArgStringDesc(argv, "+LBCostConfig", (char**)&_lb_args.costConfig(),
                       "Path to the transfer-cost table MetisLB and DiffusionLB price transfers with");
   CmiGetArgIntDesc(argv, "+LBDiffusionNumNbors", &_lb_args.diffusionNumNbors(),
-                   "DiffusionLB neighbours per process, counting the two ring neighbours (default 6; 2 or less: the ring alone)");
+                   "DiffusionLB neighbours per process, chosen by the bytes its objects send (default 6); processes that send nothing get neighbours around them, and a few edges may be added to connect the graph");
   CmiGetArgDoubleDesc(argv, "+LBDiffusionBeta", &_lb_args.diffusionBeta(),
                       "DiffusionLB second-order momentum of the rounds, in [1,2) (default 1.0: first order)");
   CmiGetArgDoubleDesc(argv, "+LBDiffusionMinImbalance", &_lb_args.diffusionMinImbalance(),

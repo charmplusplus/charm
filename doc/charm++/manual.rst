@@ -3397,7 +3397,9 @@ Listed below are the distributed load balancers:
 
   DiffusionLB does not check device memory when it chooses the objects
   that move (planned for a later release), so for now it is meant for
-  CPU runs or runs with one GPU per process.
+  CPU runs or runs with one GPU per process. It is not for runs that
+  restart from a checkpoint: the first step after ``+restart`` can hang
+  (issue #4565, which DistributedLB shares).
 
   Each process has neighbours, chosen once, at the first step, from the
   bytes its objects sent: the candidates of a process are the up to
