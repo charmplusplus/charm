@@ -1094,6 +1094,11 @@ allowed; an owner that does not migrate at the step is not checked.
   starts with (`Strategy`, `LoadReduction`), before any migration;
   `DistBaseLB`'s move ledger (`useMoveLedger`) follows
   `LBManager::syncResumeStep`.
+- `DiffusionLB`: each PE's bit goes with its statistics to its process's
+  root (`ReceiveStats`), the roots' OR up the binary tree of processes to
+  PE 0 (`stepUp`), PE 0's OR back down to every root (`stepDown`) and to
+  every PE with its moves (`ReceiveOrders`), which sets the step's bit before
+  `ProcessMigrationDecision`.
 
 Two cases carry no bit, and an owner with outside origins still needs
 `+LBSyncResume` there; without it its migration aborts in step 1: a `TreeLB`

@@ -47,7 +47,9 @@ class CkLBArgs
   bool _lb_statson;         // stats collection
   bool _lb_traceComm;       // stats collection for comm
   // Path to a transfer-cost table (DiffusionCostConfig::loadDefault), which
-  // MetisLB prices its cross-group edges with. Empty: the built-in table.
+  // MetisLB prices its cross-group edges with and DiffusionLB its moves
+  // between processes. Empty: MetisLB's built-in table; DiffusionLB prices
+  // nothing.
   const char* _lb_costConfig;
   // Which load dimension the one-dimensional balancers (MetisLB's cross level,
   // every ckgraph consumer) balance. Neither
@@ -57,6 +59,16 @@ class CkLBArgs
   // The alpha (LBLoadDim.h) at or above which BOTH load dimensions count:
   // MetisLB then carries the second dimension as a partition constraint. Above 1 never; 0 always.
   double _lb_loadVectorAbove;
+  // DiffusionLB: neighbours per process (chosen by communication; see diffusion-lb.md), the
+  // second-order momentum of the rounds (1.0: first order), the imbalance
+  // between processes it leaves alone (a fraction of the mean), the share of
+  // a process's migratable load that may leave it in one step, and how far
+  // above its process's mean a PE may stay (the placement within a process).
+  int _lb_diffNumNbors;
+  double _lb_diffBeta;
+  double _lb_diffMinImbalance;
+  double _lb_diffMaxMoveFrac;
+  double _lb_diffWithinTolerance;
   int _lb_central_pe;      // processor number for centralized strategy
   int _lb_forceBatches;    // CentralLB runs every decision in this many batches (tests)
   int _lb_testDevices;     // a build without GPUs groups its PEs into this many devices (tests)
@@ -108,6 +120,11 @@ class CkLBArgs
     _lb_diffgpudim = false;
     _lb_diffhostdim = false;
     _lb_loadVectorAbove = 0.5;
+    _lb_diffNumNbors = 6;
+    _lb_diffBeta = 1.0;
+    _lb_diffMinImbalance = 0.10;
+    _lb_diffMaxMoveFrac = 1.0;
+    _lb_diffWithinTolerance = 0.03;
     _lb_loop = false;
     _lb_central_pe = 0;
     _lb_forceBatches = 0;
@@ -146,6 +163,11 @@ class CkLBArgs
   inline bool& diffusionGpuDim() { return _lb_diffgpudim; }
   inline bool& diffusionHostDim() { return _lb_diffhostdim; }
   inline double& loadVectorAbove() { return _lb_loadVectorAbove; }
+  inline int& diffusionNumNbors() { return _lb_diffNumNbors; }
+  inline double& diffusionBeta() { return _lb_diffBeta; }
+  inline double& diffusionMinImbalance() { return _lb_diffMinImbalance; }
+  inline double& diffusionMaxMoveFrac() { return _lb_diffMaxMoveFrac; }
+  inline double& diffusionWithinTolerance() { return _lb_diffWithinTolerance; }
   inline int& central_pe() { return _lb_central_pe; }
   inline int& forceBatches() { return _lb_forceBatches; }
   inline int& testDevices() { return _lb_testDevices; }

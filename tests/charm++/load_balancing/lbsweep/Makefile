@@ -63,10 +63,21 @@ LBS += GreedyLB,+LBPrintSummary,+LBDebug,2:-expect,improve
 LBS += GreedyLB,+balancer,RotateLB:-expect,improve/rotate
 LBS += MetisLB,+balancer,DummyLB:-expect,improve/dummy,-tol,1.5
 LBS += RotateLB,+balancer,DummyLB,+LBLoop:-expect,rotate/dummy/rotate
+# A chain that starts with a DistBaseLB balancer: DistributedLB hands over
+# once its step's arrivals have landed (on arrival counts, and on the move
+# ledger with +LBSyncResume), to a TreeLB balancer (which aborts on an arrival
+# it did not order) or to a CentralLB one; with +LBLoop it comes back (the
+# loopback line under test).
+LBS += DistributedLB,+balancer,RotateLB:-expect,distlb/rotate
+LBS += DistributedLB,+balancer,RotateLB,+LBSyncResume:-expect,distlb/rotate
+LBS += DistributedLB,+balancer,GreedyRefineCentralLB:-expect,distlb/improve,-tol,2.0
 # Manual load balancing: TurnManualLBOn on every PE, CkStartLB from Main once
-# every element has called AtSync.
+# every element has called AtSync; for the distributed balancers, which start
+# the step only on the PE that calls it, on every PE (-manual 2).
 LBS += GreedyLB:-expect,improve,-manual,1
 LBS += MetisLB:-expect,improve,-tol,1.5,-manual,1
+LBS += DistributedLB:-expect,distlb,-manual,2
+LBS += DiffusionLB:-expect,improve,-tol,1.5,-manual,2
 # MetisLB with every 16th element fixed, at a tolerance that sees one element
 # over on a PE: METIS's partition alone is within its own tolerance there.
 LBS += MetisLB:-expect,improve,-tol,1.02,-profile,uniform
@@ -170,6 +181,41 @@ LBS += GreedyRefineCentralLB:-expect,improve,-maxmig,0.5,-profile,zero,-tol,1.07
 # PE 0 three, instead of 2 on every PE.
 LBS += GreedyCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps,1,-spin,1.2,-tol,1.01
 LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps,1,-spin,1.2,-tol,1.01
+# DiffusionLB: in one process it places the objects on the PEs of the process
+# only; in two (CI's lcrun step) it also diffuses load between the processes.
+# The rows: the default; +LBDebug 2; the move ledger (+LBSyncResume); momentum
+# and the per-step cap; no communication at all (-ghosts 0), where every
+# object that leaves is a piece of its own, and objects that talk in pairs
+# only (-ghosts 2), where every pair is a piece; a cost table whose moves pay for
+# themselves; one whose migration costs more than any element carries, and
+# one in which only communication between processes costs (costcomm.cfg), so
+# that no element changes process (-inprocess 1); processes already even
+# against each other with every element on the first PE of its process
+# (-map process), where only moves inside a process may be made, the first
+# step must make them and the later ones none (-maxmig 0), and must spread them
+# evenly (-tol 1.01: 16 per PE, under the within-process tolerance, default
+# 0.03); processes even against each other and the PEs of each process uneven
+# by 8% (-map spread -skew 2: 27 and 23 elements on the first two PEs of each
+# process, 25 on average), which the default within-process tolerance evens in
+# the first step and +LBDiffusionWithinTolerance 0.10 leaves alone; MetisLB for
+# step 0, DiffusionLB after it; and chains that start with DiffusionLB (with
+# +LBLoop in the loopback line under test).
+LBS += DiffusionLB:-expect,improve,-tol,1.5
+LBS += DiffusionLB,+LBDebug,2:-expect,improve,-tol,1.5
+LBS += DiffusionLB,+LBSyncResume:-expect,improve,-tol,1.5
+LBS += DiffusionLB,+LBDiffusionBeta,1.5,+LBDiffusionMaxMoveFrac,0.5:-expect,improve,-tol,1.5
+LBS += DiffusionLB:-expect,improve,-tol,1.5,-ghosts,0
+LBS += DiffusionLB:-expect,improve,-tol,1.5,-ghosts,2
+LBS += DiffusionLB,+LBCostConfig,costs.cfg:-expect,improve,-tol,1.5
+LBS += DiffusionLB,+LBCostConfig,costly.cfg:-expect,random,-inprocess,1
+LBS += DiffusionLB,+LBCostConfig,costcomm.cfg:-expect,random,-inprocess,1
+LBS += DiffusionLB:-expect,improve,-tol,1.01,-maxmig,0,-map,process,-inprocess,1,-profile,uniform,-nonmig,0
+LBS += DiffusionLB:-expect,improve,-tol,1.01,-maxmig,0,-n,100,-map,spread,-skew,2,-inprocess,1,-profile,uniform,-nonmig,0
+LBS += DiffusionLB,+LBDiffusionWithinTolerance,0.10:-expect,dummy,-n,100,-map,spread,-skew,2,-inprocess,1,-profile,uniform,-nonmig,0
+LBS += MetisLB,+balancer,DiffusionLB:-expect,improve,-tol,1.5
+LBS += DiffusionLB,+balancer,RotateLB:-expect,improve/rotate,-tol,1.5
+LBS += DiffusionLB,+balancer,GreedyRefineCentralLB:-expect,improve/improve,-tol,1.5
+LBS += DiffusionLB,+balancer,RotateLB,+LBSyncResume:-expect,improve/rotate,-tol,1.5
 # PE backgrounds under 1 ms that differ: PE 0's non-migratable element reports
 # 10 x 2^-16 s and +LBNoBackground drops the measured part. The PE heap of
 # greedy refinement must still be ordered, or 2 elements stay on PE 0.
@@ -193,8 +239,8 @@ LBS += GreedyCentralLB,+LBNoBackground:-expect,improve,-profile,uniform,-n,8,-no
 # runs are further down.
 LBS += GreedyRefineLB,+LBSyncResume:-expect,improve,-trigger,1,-steps,4
 LBS += RotateLB,+LBSyncResume:-expect,rotate,-trigger,1,-steps,4
-# DiffusionLB, here and in 2 processes below, once PR #4566 has put it on recharm:
-# LBS += DiffusionLB,+LBSyncResume:-expect,improve,-tol,1.5,-trigger,1,-steps,4
+# DiffusionLB, here and in 2 processes below:
+LBS += DiffusionLB,+LBSyncResume:-expect,improve,-tol,1.5,-trigger,1,-steps,4
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
@@ -212,6 +258,17 @@ define batched
 	grep -q "in 3 batches" batched.out
 	! grep -qE "and [1-9][0-9]* in earlier ones" batched.out
 	rm -f batched.out
+endef
+
+# lbsweep $(1) with +LBDebug 1 and +LBLoop: the DistBaseLB balancer $(2), first
+# in the list, must start steps 0 and 2 ("[$(2)] Load balancing step N
+# starting"), so the chain came back to it.
+define loopback
+	$(call run, ./lbsweep +p4 +LBDebug 1 $(1)) > loop.out 2>&1 || { cat loop.out; exit 1; }
+	cat loop.out
+	grep -q "^\[$(2)\] Load balancing step 0 starting" loop.out
+	grep -q "^\[$(2)\] Load balancing step 2 starting" loop.out
+	rm -f loop.out
 endef
 
 # lbsweep $(1) with +LBDebug 1, which prints the deciding PE of each step (in
@@ -254,10 +311,17 @@ endef
 # RUN_PROCS is empty (the Windows job sets RUN_PROCS=).
 ifeq ($(CMK_GDIR),reconverse)
 RUN_PROCS = TESTRUN_PROCS=2
+RUN_PROCS3 = TESTRUN_PROCS=3
+RUN_PROCS4 = TESTRUN_PROCS=4
+RUN_PROCS6 = TESTRUN_PROCS=6
+RUN_PROCS8 = TESTRUN_PROCS=8
 endif
 
 test: lbsweep
 	$(foreach e,$(LBS),$(call lbline,$(e)))
+	# +LBLoop back to a DistBaseLB balancer.
+	$(call loopback,-expect distlb/rotate/distlb/rotate -steps 4 +balancer DistributedLB +balancer RotateLB +LBLoop,DistributedLB)
+	$(call loopback,-expect improve/rotate/improve/rotate -steps 4 -tol 1.5 +balancer DiffusionLB +balancer RotateLB +LBLoop,DiffusionLB)
 	# Batches decided off PE 0: on PE 1 (+LBCentPE 1), with and without
 	# +LBAsync, and by the concurrent search of the GPU greedy-refine
 	# balancer, where the PE with the best solution decides.
@@ -358,6 +422,13 @@ endif
 	$(call aborts,-expect improve -nonmig 0 -leave 1 -availlen 3 +balancer GreedyRefineCentralLB,set_avail_vector: the vector has 3 entries$(comma) fewer than the 4 PEs)
 	$(call aborts,-expect improve -nonmig 0 -leave 1 -availnone 1 +balancer GreedyRefineCentralLB,set_avail_vector: at least one PE must be available)
 	$(call aborts,-expect improve -nonmig 0 -leave 1 -availpe 1 +balancer GreedyRefineCentralLB,set_avail_vector must be called on PE 0)
+	# DiffusionLB refuses a PE marked unavailable.
+	$(call aborts,-expect improve -nonmig 0 -leave 1 +balancer DiffusionLB,combo M88)
+	# DiffusionLB's graph builder on fixed inputs: two groups of processes
+	# with no bytes between them, processes that send nothing (with and
+	# without room around them), a process whose partner has no room left
+	# (-graphcheck in lbsweep.C).
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p1 -graphcheck 1)
 	# The decision on a PE that leaves or stays; broadcast, scattered (threshold
 	# 2 reaches the copy loop of ScatterMigrationResults), in the search; and
 	# the vector changed twice (-return 3).
@@ -398,12 +469,64 @@ ifneq ($(RUN_PROCS),)
 	# no AtSync client at all.
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -trigger 1 -steps 4 +balancer GreedyRefineLB +LBSyncResume)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect rotate -trigger 1 -steps 4 +balancer RotateLB +LBSyncResume)
-# DiffusionLB, once PR #4566 has put it on recharm (see LBS above):
-#	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -trigger 1 -steps 4 +balancer DiffusionLB +LBSyncResume)
+	# DiffusionLB (see LBS above):
+	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -trigger 1 -steps 4 +balancer DiffusionLB +LBSyncResume)
+ifneq ($(filter 2,$(TESTRUN_PROCS)),)
+	# DiffusionLB in more processes, in the 2-process run only. Three processes
+	# of two PEs: one process holds no element at the start; and the processes
+	# even against each other, as above.
+	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -tol 1.5 +balancer DiffusionLB)
+	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -maxmig 0 -map process -inprocess 1 -profile uniform -nonmig 0 +balancer DiffusionLB)
+	# Four processes of two PEs: the tree of roots has depth 2 and process k's
+	# root is PE 2k, not PE k, so a message of the tree sent to a process id
+	# instead of its root's PE hangs.
+	$(RUN_PROCS4) $(call run, ./lbsweep +p8 -expect improve -maxmig 0 -map process -inprocess 1 -profile uniform -nonmig 0 +balancer DiffusionLB)
+	# Four processes of one PE, +LBDiffusionNumNbors 1. PackedMap leaves
+	# processes 2 and 3 empty: the graph is 0-1 by communication, 2-3 (process
+	# 2 has no candidates and room for one neighbour) and 1-2 to connect it,
+	# a path: load reaches process 3 through two added edges, open at step 0
+	# because processes 2 and 3 hold no objects (step 0 ends at 1.731).
+	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -steps 6 -expect improve -tol 1.8 +LBDiffusionNumNbors 1 +balancer DiffusionLB)
+	# Two groups of two processes whose elements form one ring per group
+	# (-clusters 2), so no bytes go between the groups, and all the load in the
+	# first group (weights 1.9, 1.9, 0.1, 0.1): the graph is 0-1 and 2-3 by
+	# communication and 1-2 added to connect it. Step 0 must move load across
+	# 1-2 (ends at 1.292; without it 1.9 stays).
+	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -n 200 -map process -clusters 2 -profile uniform -nonmig 0 -blockweights 1.9/1.9/0.1/0.1 -steps 3 -expect improve -tol 1.35 +balancer DiffusionLB)
+	# The neighbour graph (nbors.awk checks the lists +LBDebug 2 prints): four
+	# processes even against each other, each talking to its two ring
+	# neighbours only, with +LBDiffusionNumNbors 3: those two each; six and
+	# eight processes from PackedMap, which leaves half of them empty: the
+	# processes with elements by communication, each empty one linked to
+	# p+1, p-1, p+2, ... up to +LBDiffusionNumNbors on both ends. Six with
+	# +LBDiffusionNumNbors 4: four each, step 0 ends at 1.385 against a bound
+	# of 1.038. Eight at the default (+LBDiffusionNumNbors 6), 20 elements
+	# each: four to six each and at least one with six, so the graph is not
+	# complete; step 0 ends at the bound, 1.477.
+	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect improve -map process -inprocess 1 -profile uniform -nonmig 0 +LBDiffusionNumNbors 3 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
+	cat nbors.out
+	awk -v procs=4 -v least=2 -v most=2 -f nbors.awk nbors.out
+	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -steps 4 -expect improve -tol 1.6 +LBDiffusionNumNbors 4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
+	cat nbors.out
+	awk -v procs=6 -v least=4 -v most=4 -f nbors.awk nbors.out
+	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -n 160 -steps 4 -expect improve -tol 1.4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
+	cat nbors.out
+	awk -v procs=8 -v least=4 -v most=6 -v reach=1 -f nbors.awk nbors.out
+	rm -f nbors.out
+	# Six processes of one PE whose elements form one ring, so each talks to
+	# its two ring neighbours and +LBDiffusionNumNbors 2 makes the graph that
+	# ring; the processes' loads 1.15, 1.06, 0.97, 0.90, 0.97 and 1.06 times a
+	# uniform element: the first is 1.13 times the mean, above the target (1.1
+	# times the mean), and every process is within the threshold (10%) of its
+	# ring neighbours. The first must send to its lighter neighbours in step 0
+	# (-tol 1.10), and nothing may move after it (-maxmig 0).
+	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -n 600 -map process -profile uniform -nonmig 0 -blockweights 1.15/1.06/0.97/0.90/0.97/1.06 -expect improve -tol 1.10 -maxmig 0 +LBDiffusionNumNbors 2 +balancer DiffusionLB)
+endif
 endif
 
 smptest: all
 
 clean:
 	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out \
-	  evacuate.out decider.out scale0.* scale20.* evacmetis.out cutrule.out priced.out
+	  evacuate.out decider.out scale0.* scale20.* nbors.out loop.out evacmetis.out cutrule.out \
+	  priced.out
