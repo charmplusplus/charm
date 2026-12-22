@@ -351,8 +351,6 @@ void DistributedLB::AfterLBReduction(CkReductionMsg* redn_msg) {
     }
     Cleanup();
     PackAndSendMigrateMsgs();
-    if (!(_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr))
-      lbmgr->nextLoadbalancer(seqno);
   }
   delete [] results;
 }

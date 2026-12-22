@@ -174,7 +174,7 @@ Which message PE 0 handles first decides whether the hold is used. `CkRescaleOrd
 - No check of user-level threads waiting, Ccd timers, quiescence detection in progress, or messages in a PE's own queues that are not reduction messages: in a no-op rescale they all survive unchanged.
 - No deferral of `migrateMe` from the step to the rescale point (C2a-5).
 - No wait, in a step that carries a request, for the arrivals of elements that joined with `AtSync(0)`: such a step is postponed instead.
-- No rescale at a step of TreeLB, DistributedLB or the hybrid balancers, under `+MetaLB`, `+LBAsync` or timer load balancing: the request refuses them.
+- No rescale at a step of TreeLB, DistributedLB, DiffusionLB or the hybrid balancers, under `+MetaLB`, `+LBAsync` or timer load balancing: the request refuses them.
 - No membership change: nothing is renumbered, and nothing in Charm++ is rebuilt.
 
 ## Tests

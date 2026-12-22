@@ -1,5 +1,5 @@
 // The transfer-cost table's loader and tier resolution. Compiled into libck:
-// MetisLB, a separate module, prices its edge cut from it.
+// MetisLB and DiffusionLB, separate modules, price transfers from it.
 
 #include "DiffusionCostModel.h"
 #include <string>
@@ -29,6 +29,15 @@ DiffusionTier DiffusionCostConfig::tierBetween(int pe1, int pe2, uint64_t dev1, 
   if (CmiNodeOf(pe1) == CmiNodeOf(pe2))
     return (dev1 != dev2) ? DIFF_TIER_INTRA_PROCESS_PEER : DIFF_TIER_INTRA_PROCESS;
   return (dev1 == dev2) ? DIFF_TIER_IPC_SAME_GPU : DIFF_TIER_IPC_CROSS_GPU;
+}
+
+DiffusionTier DiffusionCostConfig::tierBetween(int pe1, int pe2)
+{
+  if (pe1 < 0 || pe2 < 0 || pe1 >= CmiNumPes() || pe2 >= CmiNumPes() ||
+      !CmiPeOnSamePhysicalNode(pe1, pe2))
+    return DIFF_TIER_INTER_NODE;
+  if (CmiNodeOf(pe1) == CmiNodeOf(pe2)) return DIFF_TIER_INTRA_PROCESS;
+  return DIFF_TIER_IPC_CROSS_GPU;
 }
 
 bool DiffusionCostConfig::load(const char* path)
