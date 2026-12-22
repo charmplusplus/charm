@@ -101,8 +101,8 @@ extern "C" int traceRegisterUserEvent(const char* x, int e);
 extern "C" void traceUserBracketEvent(int e, double beginT, double endT);
 #endif
 
-// The tracing data is declared whether or not HAPI_TRACE is defined, here and
-// in hapiWorkRequest, so that every includer sees one layout.
+// Members of GPUManager and hapiWorkRequest are declared whatever the HAPI_*
+// macros say, so that every includer sees one layout; the macros gate code only.
 #define QUEUE_SIZE_INIT 128
 typedef struct gpuEventTimer {
   int stage;
@@ -145,12 +145,10 @@ struct GPUManager {
   int n_streams_;
   int last_stream_id_;
 
-#ifdef HAPI_CUDA_CALLBACK
   int host_to_device_cb_idx_;
   int kernel_cb_idx_;
   int device_to_host_cb_idx_;
   int light_cb_idx_; // for lightweight version
-#endif
 
   int running_kernel_idx_;
   int data_setup_idx_;
@@ -159,10 +157,8 @@ struct GPUManager {
   gpuEventTimer gpu_events_[QUEUE_SIZE_INIT * 3];
   std::atomic<int> time_idx_;
 
-#ifdef HAPI_INSTRUMENT_WRS
   std::vector<std::vector<std::vector<hapiRequestTimeInfo>>> avg_times_;
   bool init_instr_;
-#endif
 
 #if CMK_SMP
   CmiNodeLock queue_lock_;
@@ -420,9 +416,7 @@ struct GPUManager {
       buf_size = buf_size << 1;
     }
 
-#ifdef HAPI_INSTRUMENT_WRS
     init_instr_ = false;
-#endif
   }
 
   void destroy() {
