@@ -79,6 +79,7 @@ clean:
 # A bare `make test` runs two PEs in one process: the same-process (MEMCPY)
 # path only. TESTRUN_PROCS=2 runs two processes (the IPC path on one node, the
 # RDMA path with TESTRUN_LAUNCHER placing them on two nodes) -- see README.txt.
+# The -m line stays in one process: it needs two PEs in a process.
 # $(1): the posted bytes (the source is 1024 doubles, 8192 bytes)
 LENGTH_MSG = Zero-copy device post: the post entry method changed the length parameter of RingGroup::recvSized, operation 0: posted $(1) bytes, sent 8192; set only the pointer; a device post cannot post a larger buffer
 
@@ -93,6 +94,6 @@ endef
 test: all
 	$(call run, ./$(TARGET) +p2 )
 	$(call run, ./$(TARGET) +p2 -p equal )
-	$(call run, ./$(TARGET) +p2 -m +balancer RotateLB )
+	TESTRUN_PROCS=1 $(call run, ./$(TARGET) +p2 -m +balancer RotateLB )
 	$(call expect_abort,larger,$(call LENGTH_MSG,8704))
 	$(call expect_abort,smaller,$(call LENGTH_MSG,8184))
