@@ -9943,9 +9943,13 @@ mainchares, which are always restarted on PE 0.
 
 A mainchare's migration constructor runs after the singleton chares of
 PE 0 have been restored and before the groups are. It may create
-singleton chares (``CProxy_Foo::ckNew``); these are new chares, with ids
-distinct from those of the restored ones, and their constructors run
-after the restart has completed.
+singleton chares (``CProxy_Foo::ckNew``); their constructors run after
+the restart has completed, and when the restart uses the checkpoint's
+number of PEs they get ids distinct from those of the restored ones. It
+must not create groups, nodegroups or chare arrays: create those in the
+restart callback. A singleton chare's own migration constructor or PUP
+routine must not create chares at all; the restart aborts if one does
+(create it after the restart callback instead).
 
 The checkpoint must be recorded at a synchronization point in the
 application, to ensure a consistent state upon restart. One easy way to
@@ -10006,8 +10010,8 @@ restart without migratable threads has no such requirement.
 
 When restarting, the runtime system recreates the state of the
 application based on the recorded log files, first restoring readonly
-variables, then mainchares, then singleton chares (only when the
-number of PEs in the restart matches the original number of PEs), then
+variables, then singleton chares (only when the number of PEs in the
+restart matches the original number of PEs), then mainchares, then
 groups, then nodegroups, then chare arrays. Dependencies in group
 creation are implicitly respected since groups are recreated in the
 same order as they were originally created in on every PE (the same

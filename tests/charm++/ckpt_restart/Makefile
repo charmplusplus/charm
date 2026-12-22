@@ -113,10 +113,12 @@ test-plain-main: ckpt_plain_main
 # restart on a different PE count (which does not restore singleton chares),
 # must abort with the runtime's message, which for a deleted chare names the id
 # kind and index the lookup failed on (slot 2 for the own id, virtual id 2 for
-# the virtual id). The abort runs use one process: an abort in one process of
-# an lcrun job may leave the other running.
+# the virtual id). A singleton chare whose migration constructor creates a
+# chare while the others are restored must abort too. The abort runs use one
+# process: an abort in one process of an lcrun job may leave the other running.
 SINGLETON_DELETED_MSG = 2 on PE 0, which no longer exists
 SINGLETON_PES_MSG = singleton chares are not restored by a restart on a different number of PEs
+SINGLETON_NESTED_MSG = was created on this PE while its singleton chares were being restored
 # $(1): arguments of a run that must abort; $(2): text its output must contain.
 define singleton_abort
 	@TESTRUN_PROCS=1 $(call run, ./ckpt_singleton $(1) ) > abort-singleton.out 2>&1; rc=$$?; \
@@ -136,6 +138,7 @@ test-singleton: ckpt_singleton
 	$(call singleton_abort,+p2 +restart singleton.log -send-deleted,slot $(SINGLETON_DELETED_MSG))
 	$(call singleton_abort,+p2 +restart singleton.log -send-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
 	$(call singleton_abort,+p2 +restart singleton.log -relay-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
+	$(call singleton_abort,+p2 +restart singleton.log -nested,$(SINGLETON_NESTED_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log,$(SINGLETON_PES_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log -own-ids,$(SINGLETON_PES_MSG))
 	-rm -rf singleton.log abort-singleton.out

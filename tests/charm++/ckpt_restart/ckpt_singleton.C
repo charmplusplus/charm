@@ -2,7 +2,7 @@
 // checkpoint.
 //
 // Main creates kChares singleton chares on PE 0, one after another, so that
-// chare k has slot k of PE 0's chare table. The chares with an even tag delete
+// chare k has slot k of PE 0's chare table. Chares 2 and 4 delete
 // themselves; then Main writes a disk checkpoint. The checkpoint records the
 // deleted slots as absent. A restart on the same PE count must keep every
 // surviving chare at its slot: Main holds the chares' own ids (PE and slot,
@@ -33,6 +33,10 @@
 //                                           from PE 0
 //   ... -relay-deleted-vid                  the same through its virtual id,
 //                                           from PE 1
+//   ... -nested                             a restored chare's migration
+//                                           constructor creates a chare: must
+//                                           abort ("while its singleton chares
+//                                           were being restored")
 //   ./ckpt_singleton +p3 +restart singleton.log [-own-ids]
 //                                           a different PE count does not
 //                                           restore singleton chares: the first
@@ -48,8 +52,10 @@
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ CProxy_R relays;
 
-static const int kChares = 5;  // tags 0, 2, 4 deleted; 1, 3 survive
-static bool deadTag(int tag) { return tag % 2 == 0; }
+// Tag 0 survives, so entry 0 of both tables is a live chare in the checkpoint
+// (as ChaNGa's is): an id the restarted run creates must not take it.
+static const int kChares = 5;  // tags 2, 4 deleted; 0, 1, 3 survive
+static bool deadTag(int tag) { return tag == 2 || tag == 4; }
 static int valueOf(int tag) { return 1000 + 7 * tag; }
 
 static bool hasArg(const char *flag) {
@@ -170,7 +176,15 @@ class S : public CBase_S {
     // creating proxy holds.
     mainProxy.created(tag, CProxy_S(thishandle));
   }
-  S(CkMigrateMessage *m) : CBase_S(m) {}
+  S(CkMigrateMessage *m) : CBase_S(m) {
+    // -nested: the first restored chare creates one more while the others are
+    // still being restored; its virtual id would take entry 0 of the table.
+    static bool created = false;
+    if (!created && hasArg("-nested")) {
+      created = true;
+      CProxy_S::ckNew(kChares + 1, valueOf(kChares + 1), 0);
+    }
+  }
 
   void pup(PUP::er &p) {
     CBase_S::pup(p);

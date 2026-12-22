@@ -84,6 +84,7 @@ bool _chareRestored = false;
 CkpvExtern(std::vector<void *>, chare_objs);
 CkpvExtern(std::vector<int>, chare_types);
 CkpvExtern(std::vector<VidBlock *>, vidblocks);
+CkpvExtern(int, currentChareIdx);
 
 #endif
 
@@ -536,7 +537,16 @@ void CkPupMainChareData(PUP::er &p, CkArgMsg *args)
 				obj = CkAllocateChare(chareIdx);
 				_mainTable[i]->setObj(obj);
 				//void *m = CkAllocSysMsg();
+#ifndef CMK_CHARE_USE_PTR
+				// Chare::Chare takes its slot from currentChareIdx, which the
+				// last restored singleton chare left set.
+				int callingChareIdx = CkpvAccess(currentChareIdx);
+				CkpvAccess(currentChareIdx) = -1;
+#endif
 				CkInvokeEP(obj, entryMigCtor, args);
+#ifndef CMK_CHARE_USE_PTR
+				CkpvAccess(currentChareIdx) = callingChareIdx;
+#endif
 			}
 			else 
 			 	obj = (Chare *)_mainTable[i]->getObj();
@@ -578,8 +588,12 @@ void CkPupChareData(PUP::er &p)
 	// present or not, must land at index i: CkCreateLocalChare appends the
 	// restored chare, and a chare deleted before the checkpoint is appended
 	// as an empty slot.
-	if (p.isUnpacking())
-	  CkAssert(CkpvAccess(chare_objs).size() == (size_t)i);
+	if (p.isUnpacking() && CkpvAccess(chare_objs).size() != (size_t)i)
+	  CkAbort("Restart: chare slot %d of PE %d would land at index %zu: a chare "
+	          "was created on this PE while its singleton chares were being "
+	          "restored (for example by a singleton chare's migration constructor "
+	          "or pup). Create it after the restart callback.\n",
+	          i, CkMyPe(), CkpvAccess(chare_objs).size());
 	if(pup_flag)
 	{
 	  if (p.isUnpacking()) {
@@ -617,7 +631,12 @@ void CkPupChareData(PUP::er &p)
 	// A virtual id holds its index i in vidblocks, so as for chare_objs every
 	// entry lands at index i on unpack, a deleted chare's as an empty entry.
 	if (p.isUnpacking()) {
-	  CkAssert(CkpvAccess(vidblocks).size() == (size_t)i);
+	  if (CkpvAccess(vidblocks).size() != (size_t)i)
+	    CkAbort("Restart: virtual id %d of PE %d would land at index %zu: a chare "
+	            "was created on this PE while its singleton chares were being "
+	            "restored (for example by a singleton chare's migration "
+	            "constructor or pup). Create it after the restart callback.\n",
+	            i, CkMyPe(), CkpvAccess(vidblocks).size());
 	  CkpvAccess(vidblocks).push_back(pup_flag ? new VidBlock() : NULL);
 	}
 	if(pup_flag)
