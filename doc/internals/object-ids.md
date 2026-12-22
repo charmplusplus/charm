@@ -278,7 +278,9 @@ chare once the chare exists; a deleted chare's entry is emptied
 (`DeleteVidMsg`). A deleted chare leaves its slot empty, and a disk restart on
 the same PE count re-creates both tables entry for entry, empty entries
 included (`CkPupChareData`, `ckcheckpoint.C`), so every surviving chare keeps
-both ids. A restored chare deleted after the restart keeps its virtual id
+both ids. The restart restores these tables before the mainchares
+(`CkRestartMain`): a mainchare's migration constructor may create a singleton
+chare, whose virtual id then takes the index after the restored ones. A restored chare deleted after the restart keeps its virtual id
 entry filled: the map from a chare's slot to its virtual id entry (`vmap`,
 `ck.C`), which the deletion uses to empty that entry, is not checkpointed
 (charm#4474), so a message through that virtual id is forwarded to the empty

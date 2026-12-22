@@ -6,6 +6,10 @@ mainmodule section_migrate {
   readonly int useLB;
   readonly int rootHops;
   readonly int autoDelegate;
+  readonly int numRounds;
+  readonly int inlineClient;
+  readonly int useCopies;
+  readonly CProxy_Copier copierProxy;
 
   message WorkMsg;
 
@@ -16,9 +20,11 @@ mainmodule section_migrate {
     entry void redDone(CkReductionMsg *m);
     entry [reductiontarget] void synced();
     entry void startRound();
+    entry void finishAll();
     entry [reductiontarget] void finished(int members);
     entry void qdDone();
     entry void checkProgress();
+    entry void inlineReduced(int round, int redNo);
   };
 
   array [1D] Elem {
@@ -26,11 +32,20 @@ mainmodule section_migrate {
     entry void makeSection();
     entry void send(int round);
     entry void work(WorkMsg *m);
+    entry void copyWork(WorkMsg *m);
+    entry void contributeMax(int round);
     entry void ping(WorkMsg *m);
     entry void hop(int round, bool skipRoot);
     entry void hopAgain();
     entry void doSync();
     entry void report();
     entry void finish(int rounds);
+  };
+
+  group Copier {
+    entry Copier();
+    entry void take(CProxySection_Elem s);
+    entry void send(int round);
+    entry void takeFresh(int round, CProxySection_Elem s);
   };
 };

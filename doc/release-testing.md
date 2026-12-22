@@ -17,6 +17,8 @@ lines.
 | 4 | Newest compilers | x86_64, cluster or container | what a new GCC or clang release changes |
 | 5 | Build from the release tarball | any machine | the archive a user downloads, without git |
 | 6 | GPU channel run | one node with at least two NVIDIA GPUs, and two nodes with one each | device channels across processes and hosts, which no CI runner can run |
+| 7 | Zero-copy post run | one node with two NVIDIA GPUs, and two nodes with one each | device posts (`nocopydevice`) across processes and hosts, and host posts across hosts with two LCI devices per process, which spread different messages over the two devices; no CI runner can run these |
+| 8 | Zero-byte transfer run | two processes on a network that refuses to register 0 bytes (AWS, libfabric's efa provider) | zero-copy sends and posts of empty buffers, which register 0 bytes; CI's tcp provider accepts such a registration |
 
 ## 2. Production site run
 
@@ -24,6 +26,23 @@ Build with `--with-production` and run `tests/reconverse-site-run.sh` in a
 batch allocation of at least 2 nodes; its header gives the usage and the site
 profiles. Run the multi-process pass with several processes per node as well
 as one (`NODES=2 PROCS=4`), since that is how applications are launched.
+
+Also run megatest once with ranks alternating between the two nodes. The PEs
+of a node are then not numbered consecutively, a layout CI cannot produce on
+one machine and the default block placement never shows:
+
+    SITE=<site> NODES=2 PROCS=4 \
+      LAUNCHER_ARGS_MULTI="-N2 --ntasks-per-node=2 -c8 --distribution=cyclic" \
+      CHARM_BUILD=<build> tests/reconverse-site-run.sh tests/charm++/megatest
+
+The script supplies the site's launcher; with the wrong `--mpi` plugin each
+rank starts as its own one-process job and the run passes without reaching
+this layout. Confirm the layout in the same allocation by running
+`megatest +pe 4 -only -arraymaps +show_cpu_topology` through that launcher
+with the same arguments: PE 0 prints the PEs of each node, which must be
+`0 2` and `1 3`. With an ssh launcher, give the host list A, B, A, B and run
+in a directory both nodes share (megatest's file-map test writes `./mapfile`
+on PE 0 and reads it on every PE).
 
 ## 3. Checking site run
 
@@ -104,3 +123,67 @@ process registers the staging buffer for the reader (another put would show it
 in `CkChannel::issue`, where the sender registers its source): the run aborts
 inside LCI with `Failed to register memory.  Errno: 14 (Bad address)`. Record
 such a run on #4347.
+
+## 7. Zero-copy post run
+
+No CI job runs a device post (`nocopydevice`), and CI's one host cannot run
+host posts between two nodes with two LCI devices per process. With the cuda build of
+section 6, `make` in `tests/charm++/cuda/d2dtest` of the build directory and run
+it, with two PEs per process, in two layouts:
+
+| layout | launch | path the transfers take |
+|---|---|---|
+| two processes on one node | `srun -N 1 -n 2 --gpus-per-task=1`, `+pe 4` | CUDA IPC |
+| two nodes, one process each | `srun -N 2 -n 2 --ntasks-per-node=1 --gpus-per-task=1`, `+pe 4` | RDMA between hosts |
+
+In each layout run `d2dtest` with no flag (checks 1-7), with `-p equal` and
+with `-m +balancer RotateLB` (check 9, the migration hold), which must print
+`d2dtest PASS`, and with `-p larger` and `-p smaller`,
+which must exit nonzero with `the post entry method changed the length
+parameter` (the message the `LENGTH_MSG` line of its Makefile gives). Check 1
+fails a run whose transfers did not take the path the layout makes reachable.
+Run `-m +balancer RotateLB` also with three processes, `+pe 6`: until a device
+message from a process with an element's old location is handled, it must exit
+nonzero after `hold round 3` with `Destination process does not match the one
+the sender determined` (d2dtest's README.txt). Run `tests/charm++/ckdyn`'s
+`ckdyntest +pe 4` in the first layout and with one process; its `device/migrate`
+phase must print PASS.
+
+Then run the host posts with several operations per message, two nodes with one
+process each and `+lci_ndevices 2`, from the build directory's
+`tests/charm++/zerocopy`: `zc_post_rules +pe 4 two_ops` and `zc_post_rules +pe
+4 two_ops -mixed` in `zc_post_rules`, which must print `zc_post_rules: two_ops
+passed`, and `post_early_late_late +pe 4` and `post_early_late_early +pe 4` in
+`zc_post_async/post_early_late`, which must print `All post tests have
+successfully completed`. These runs spread different messages over the two
+devices; they do not give the operations of one message to two devices. A get
+uses the device of the PE that registered its source, and the sources of one
+message in these tests are made on one PE. The two completions of one message
+run on different threads in `two_ops -mixed`: the registered source's get
+completes in the progress call of the PE that polls the device, and the
+`CK_BUFFER_UNREG` source's as an `EM_ACK` message on the destination PE (CI
+runs this shape at two processes on one host). One message on two devices needs
+its sources registered on PEs bound to different devices, which no test does
+yet.
+
+## 8. Zero-byte transfer run
+
+Charm++ registers a buffer of 0 bytes in two places: the `registerMem()` that
+charmxi generates for a `nocopy` parameter, and `performEmApiRget` for the
+receiver's buffer of a `nocopy` or `nocopypost` parameter. libfabric's tcp
+provider, which CI uses, registers 0 bytes without complaint; the efa provider
+of AWS refuses, and reconverse's LCI backend needs reconverse #397 to handle
+the refusal. On an AWS cluster with efa, build with `--with-production`, `make` in
+the build directory's `tests/charm++/zerocopy/nocopy_empty` and
+`tests/charm++/zerocopy/zc_post_async/ref_post`, and run with two processes
+(`srun -N 2 -n 2 --ntasks-per-node=1`, or `lcrun -n 2` on one node):
+
+| program | arguments | must print |
+|---|---|---|
+| `nocopy_empty` | `+pe 2`, then `+pe 4` | `nocopy_empty: PASS` |
+| `ref_post` | `+pe 2` | `All tests passed` |
+
+`nocopy_empty` sends an empty `nocopy` array between processes; `ref_post`
+posts a zero-length array (its transfer id 4). Both also check the
+registrations every process holds at the end. CI runs `ref_post` but not
+`nocopy_empty`: on tcp both pass with or without #397.

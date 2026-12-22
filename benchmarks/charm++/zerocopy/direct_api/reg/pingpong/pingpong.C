@@ -50,6 +50,14 @@ class main : public CBase_main
   }
 };
 
+static char *alignedBuffer(size_t n)
+{
+  void *p = NULL;
+  if (posix_memalign(&p, 64, n) != 0)
+    CkAbort("pingpong: cannot allocate %zu bytes\n", n);
+  return (char *)p;
+}
+
 class Ping1 : public CBase_Ping1
 {
   int size;
@@ -65,8 +73,10 @@ class Ping1 : public CBase_Ping1
   public:
   Ping1()
   {
-    nocopyMsg = new char[maxSize];
-    otherMsg = new char[maxSize];
+    // Each buffer is the destination of a get or a put in one of the
+    // phases; 64-byte-aligned destinations are what the manual recommends.
+    nocopyMsg = alignedBuffer(maxSize);
+    otherMsg = alignedBuffer(maxSize);
     niter = 0;
     otherIndex = (thisIndex + 1) % 2;
   }
@@ -232,8 +242,8 @@ class Ping1 : public CBase_Ping1
   }
 
   void freeBuffer(){
-    delete [] nocopyMsg;
-    delete [] otherMsg;
+    free(nocopyMsg);
+    free(otherMsg);
     if(thisIndex == 0){
       thisProxy[1].freeBuffer();
     }

@@ -1,5 +1,6 @@
 mainmodule lbsweep {
   readonly CProxy_Main mainProxy;
+  readonly CProxy_Spinner spinner;
   readonly int numElems;
   readonly int numSteps;
   readonly int numIters;
@@ -15,6 +16,16 @@ mainmodule lbsweep {
   readonly double spinSec;
   readonly int deviceMode;
   readonly double hostShare;
+  readonly int mapByProcess;
+  readonly int skewCount;
+  readonly std::vector<double> blockWeights;
+  readonly int ghosts;
+  readonly int clusters;
+  readonly int gridX;
+  readonly int numNbrs;
+  readonly double noiseFrac;
+  readonly int noiseGroup;
+  readonly int triggerMode;
 
   initproc void lbsweepInitProc(void);
 
@@ -24,6 +35,15 @@ mainmodule lbsweep {
     entry [reductiontarget] void readyForLB();
     entry [reductiontarget] void deviceKeys(int n, unsigned long long k[n]);
     entry [reductiontarget] void availSet();
+    entry [reductiontarget] void elemsReady();
+    entry void quiet();
+    entry void lbDone();
+  };
+
+  // -trigger 1: the one AtSync client of the job; its AtSync starts each step.
+  array [1D] Trigger {
+    entry Trigger();
+    entry void go();
   };
 
   group Avail {
@@ -35,6 +55,11 @@ mainmodule lbsweep {
     entry DeviceKey();
   };
 
+  group Starter {
+    entry Starter();
+    entry void start();
+  };
+
   group PackedMap : CkArrayMap {
     entry PackedMap();
   };
@@ -42,28 +67,48 @@ mainmodule lbsweep {
   array [1D] Elem {
     entry Elem();
     entry void recvGhost(int ref, int from, double v);
-    entry void ResumeFromSync();
+    entry void synced();
+    entry void resumed(int s);
     entry void proceed();
+    entry void spun();
     entry void run() {
       for (step = 0; step < numSteps; step++) {
         for (iter = 0; iter < numIters; iter++) {
           serial { sendGhosts(); }
-          for (got = 0; got < 2; got++) {
+          for (got = 0; got < numNbrs; got++) {
             when recvGhost[step * numIters + iter](int ref, int from, double v)
               serial { checkGhost(ref, from, v); }
           }
         }
-        serial {
-          if (step == 0 && spinSec > 0 && thisIndex == (3 * numElems) / 4) spin();
-          prevPE = CkMyPe();
-          AtSync();
-          if (manualLB) contribute(CkCallback(CkReductionTarget(Main, readyForLB), mainProxy));
+        if (step == 0 && spinSec > 0 && thisIndex == (3 * numElems) / 4) {
+          serial { spinner[CkMyPe()].spin(thisProxy, thisIndex); }
+          when spun() { }
         }
-        when ResumeFromSync() serial { report(); }
+        serial {
+          prevPE = CkMyPe();
+          if (triggerMode) {
+            // The runtime asks only AtSync clients for their load.
+            UserSetLBLoad();
+            contribute(CkCallback(CkReductionTarget(Main, elemsReady), mainProxy));
+          } else {
+            AtSync();
+            if (manualLB) contribute(CkCallback(CkReductionTarget(Main, readyForLB), mainProxy));
+          }
+        }
+        if (triggerMode) {
+          when resumed[step](int s) serial { report(); }
+        } else {
+          when synced() serial { report(); }
+        }
         if (leavePe >= 0 && (step == 0 || step == returnStep - 1)) {
           when proceed() { }
         }
       }
     };
+  };
+
+  group Spinner {
+    entry Spinner();
+    entry void spin(CProxy_Elem elems, int idx);
   };
 };

@@ -474,13 +474,14 @@ void Entry::genChareDefs(XStr& str) {
       str << syncPreCall() << "CkRemoteCall(" << params << ");\n";
       str << syncPostCall();
     } else {  // Regular, non-sync message
-      str << "  if (ckIsDelegated()) {\n";
+      str << "  if (CkDelegateMgr *impl_dmgr = ckDelegatedTo()) {\n";
       if (param->hasRdma()) {
+        str << "    (void)impl_dmgr;\n";
         str << "  CkAbort(\"Entry methods with nocopy parameters not supported when "
                "called with delegation managers\");\n";
       } else {
         str << "    int destPE=CkChareMsgPrep(" << params << ");\n";
-        str << "    if (destPE!=-1) ckDelegatedTo()->ChareSend(ckDelegatedPtr(),"
+        str << "    if (destPE!=-1) impl_dmgr->ChareSend(ckDelegatedPtr(),"
             << params << ",destPE);\n";
       }
       str << "  } else {\n";
@@ -958,6 +959,19 @@ void Entry::genGroupDefs(XStr& str) {
   str << "{\n";
   // regular broadcast and section broadcast for an entry method with rdma
     str << "  ckCheck();\n";
+    // CkSendMsgBranch and CkSendMsgNodeBranch abort on a negative index, but
+    // device parameters are marshalled first (CkRdmaDeviceOnSender), which
+    // cannot take a negative destination.
+    if (forElement && !isLocal() && param && param->hasDevice())
+    {
+      const char* kind = container->isNodeGroup() ? "nodegroup" : "group";
+      str << "  if (ckGetGroupPe() < 0)\n";
+      str << "    CkAbort(\"A send through a " << kind << " element proxy to the entry method "
+          << container->baseName(0) << "::" << name
+          << ", which has nocopydevice parameters: a device buffer cannot be sent through an "
+             "element proxy with a negative index; an element proxy needs a "
+          << (container->isNodeGroup() ? "node" : "PE") << " number.\");\n";
+    }
     if (!isLocal()) str << marshallMsg();
 
     if (isLocal()) {
@@ -999,13 +1013,14 @@ void Entry::genGroupDefs(XStr& str) {
       str << syncPostCall();
     } else {             // Non-sync, non-local entry method
       if (forElement) {  // Send
-        str << "  if (ckIsDelegated()) {\n";
+        str << "  if (CkDelegateMgr *impl_dmgr = ckDelegatedTo()) {\n";
         if (param->hasRdma()) {
+          str << "    (void)impl_dmgr;\n";
           str << "    CkAbort(\"Entry methods with nocopy parameters not supported "
                  "when called with delegation managers\");\n";
         } else {
           str << "     Ck" << node << "GroupMsgPrep(" << paramg << ");\n";
-          str << "     ckDelegatedTo()->" << node << "GroupSend(ckDelegatedPtr(),"
+          str << "     impl_dmgr->" << node << "GroupSend(ckDelegatedPtr(),"
               << parampg << ");\n";
         }
         str << "  } else {\n";
@@ -1013,8 +1028,8 @@ void Entry::genGroupDefs(XStr& str) {
             << "(" << parampg << opts << ");\n";
         str << "  }\n";
       } else if (container->isForSection()) {  // Multicast
-        str << "  if (ckIsDelegated()) {\n";
-        str << "     ckDelegatedTo()->" << node << "GroupSectionSend(ckDelegatedPtr(),"
+        str << "  if (CkDelegateMgr *impl_dmgr = ckDelegatedTo()) {\n";
+        str << "     impl_dmgr->" << node << "GroupSectionSend(ckDelegatedPtr(),"
             << params << ", ckGetNumSections(), ckGetSectionIDs());\n";
         str << "  } else {\n";
         str << "    void *impl_msg_tmp;\n";
@@ -1027,9 +1042,9 @@ void Entry::genGroupDefs(XStr& str) {
         str << "    }\n";
         str << "  }\n";
       } else {  // Broadcast
-        str << "  if (ckIsDelegated()) {\n";
+        str << "  if (CkDelegateMgr *impl_dmgr = ckDelegatedTo()) {\n";
         str << "     Ck" << node << "GroupMsgPrep(" << paramg << ");\n";
-        str << "     ckDelegatedTo()->" << node << "GroupBroadcast(ckDelegatedPtr(),"
+        str << "     impl_dmgr->" << node << "GroupBroadcast(ckDelegatedPtr(),"
             << paramg << ");\n";
         str << "  } else CkBroadcastMsg" << node << "Branch(" << paramg << opts
             << ");\n";
@@ -2022,8 +2037,9 @@ void Entry::genCall(XStr& str, const XStr& preCall, bool redn_wrapper, bool uses
     } else if (param->hasDevice()) {
       str << "  if (CMI_IS_ZC_DEVICE(env)) {\n";
       genPostCall(str, preCall, redn_wrapper, usesImplBuf);
+      str << "  } else {  // the regular entry method: the posted buffers\n";
+      str << "    CkRdmaPostDelivered(env);\n";
       param->extractPostedPtrs(str, isSDAGGen, true);
-      str << "  } else {\n";
     }
     genRegularCall(str, preCall, redn_wrapper, usesImplBuf, false);
     if (param->hasRecvRdma() || param->hasDevice()) {
@@ -2141,7 +2157,7 @@ void Entry::genRegularCall(XStr& str, const XStr& preCall, bool redn_wrapper, bo
           str << "    void *buffPtrs["<< numRdmaDeviceParams <<"];\n";
           str << "    int buffSizes["<< numRdmaDeviceParams <<"];\n";
           param->storePostedRdmaPtrs(str, isSDAGGen);
-          str << "    CkRdmaDeviceIssueRgets(env, ";
+          str << "    CkRdmaDeviceIssueRgets(env, impl_obj, ";
           if (isSDAGGen)
             str << "genClosure->num_device_rdma_fields, ";
           else
@@ -2307,6 +2323,12 @@ void Entry::genDefs(XStr& str) {
     // marshalled entry but inbox, coroutine and threaded ones), so the resend
     // takes a copy; otherwise the original is resent.
     if (param->isMarshalled() && isNoKeep()) {
+      // A post or device message's regular delivery ends its tracking here
+      // (CkRdmaPostDelivered), since the copy is a different message and the
+      // original is freed; a nodegroup has no record, so nothing is held.
+      if (param->hasRecvRdma() || param->hasDevice())
+        preMarshall << "    if (CMI_ZC_MSGTYPE(UsrToEnv(impl_msg)) == CMK_REG_NO_ZC_MSG) "
+                       "CkRdmaPostDelivered(UsrToEnv(impl_msg));\n";
       preMarshall << "    impl_msg = CkCopyMsg(&impl_msg);\n";
     }
     preMarshall << "    CkSendMsgNodeBranch(" << epIdx()

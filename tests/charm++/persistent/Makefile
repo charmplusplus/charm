@@ -1,8 +1,14 @@
 -include ../../common.mk
+-include ../../../include/conv-mach-opt.mak
 CHARMC = ../../../bin/charmc $(OPTS)
 
+# A CUDA or HIP build (BUILD_CUDA or BUILD_HIP, from conv-mach-opt.mak) skips
+# the region_errors modes that check a build without one or that run under the
+# mock device operations.
+GPU_BUILD := $(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP))
+
 PROGS = region_basic region_teardown region_sdag region_qd region_errors region_ckpt region_bound \
-	region_arraygone region_migrate region_contents region_holds region_ready
+	region_arraygone region_migrate region_contents region_holds region_ready region_device
 
 all: $(PROGS)
 
@@ -115,6 +121,15 @@ region_ready.decl.h: region_ready.ci
 region_ready.o: region_ready.C region_ready.decl.h
 	$(CHARMC) -c region_ready.C
 
+region_device: region_device.o
+	$(CHARMC) -language charm++ -o $@ region_device.o -module CommonLBs
+
+region_device.decl.h: region_device.ci
+	$(CHARMC) region_device.ci
+
+region_device.o: region_device.C region_device.decl.h
+	$(CHARMC) -c region_device.C
+
 REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
 ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
 MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
@@ -156,6 +171,35 @@ define expect_abort
 	fi
 endef
 
+# As expect_abort, in two processes, for a mode that needs another process;
+# the abort is in the process of the PE that detects it.
+define expect_abort2
+	@TESTRUN_PROCS=2 $(call run, ./$(1) +p2 $(2) $(4) ) > abort-$(2).out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-$(2).out; echo "$(1) $(2): expected a nonzero exit"; exit 1; \
+	elif ! grep "$(3)" abort-$(2).out > /dev/null; then \
+	  cat abort-$(2).out; echo "$(1) $(2): abort message missing"; exit 1; \
+	else \
+	  echo "$(1) $(2) passed (exit $$rc)"; \
+	fi
+endef
+
+# region_device between two processes through one path: $(1) the path
+# (expect=), $(2) the flags that choose it, $(3) reconverse's +region_verbose
+# line for it. A CUDA or HIP build prints "skipped:" and passes.
+define device_path
+	@TESTRUN_PROCS=2 $(call run, ./region_device +p4 procs=2 expect=$(1) $(2) +region_verbose ) > path-$(1).out 2>&1; rc=$$?; \
+	if [ $$rc -ne 0 ]; then \
+	  cat path-$(1).out; echo "region_device $(1): exit $$rc"; exit 1; \
+	elif grep "region_device: skipped:" path-$(1).out > /dev/null; then \
+	  echo "region_device $(1) skipped"; \
+	elif ! grep "region_device: PASS" path-$(1).out > /dev/null || ! grep "$(3)" path-$(1).out > /dev/null; then \
+	  cat path-$(1).out; echo "region_device $(1): not passed through that path"; exit 1; \
+	else \
+	  echo "region_device $(1) passed"; \
+	fi
+endef
+
 CKPT_MSG = restored from a checkpoint cannot be used
 
 # $(1): a mode run after a restart from region_ckpt.log, which must exit
@@ -172,87 +216,98 @@ define expect_restart_abort
 	fi
 endef
 
-# Every mode in one run; +p4 spreads owners and origins over PEs, and over
-# processes when TESTRUN_PROCS=2.
-test: all
-	$(call run, ./region_basic +p1 all )
+# test-full's lines that set their own number of processes (2 or 3) run where
+# RUN_PROCS is not empty (the Windows job, a one-process build, sets
+# RUN_PROCS=), and once: in the job that runs the others in one process
+# (TESTRUN_PROCS unset, 0 or 1), not again in the two-process job.
+RUN_PROCS = TESTRUN_PROCS=2
+ifneq ($(RUN_PROCS),)
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
+MULTI_PROCS = yes
+endif
+endif
+
+# make test runs every line: test-pr's, then test-full's. With TEST_TIER=pr
+# (CI on a pull request, doc/internals/ci-tiers.md) it runs test-pr's only;
+# with TEST_TIER unset or full, all of them. +p4 spreads owners and origins
+# over PEs, and over processes when TESTRUN_PROCS=2.
+ifeq ($(TEST_TIER),pr)
+test: test-pr
+else
+test: test-full
+endif
+
+# test-pr: one or two lines for each kind of region, owner and origin, each
+# hold at a step, and each class of refusal, about a quarter of make test's
+# time (the three never-ending holds wait 20 s each; one is kept).
+#   region_basic +p4 all      every basic pattern: regions of own and alloc
+#                             memory, counters, gets, group and chare origins
+#   region_teardown +p4 all   destroy(cb) with work pending, deleted owners
+#                             and origins, arrays destroyed whole, .local
+#   region_sdag +p4 all       SDAG, [threaded] and prioritized actions; group,
+#                             nodegroup and main-chare owners (owners mode:
+#                             the nodegroup destroy count fixed in #4420)
+#   region_qd, region_bound +p4 all   quiescence; bound arrays
+#   region_bound bound_step   a bound pair migrating at a step
+#   region_arraygone +p4 all  arrays destroyed during a region's teardown,
+#                             each mode ending in quiescence (#4399)
+#   region_migrate -d         a forwarded expedited message
+#   region_migrate origin_sync owner_sync, and owner_sync -anylb with
+#                             GreedyRefineCentralLB and DiffusionLB: origins
+#                             and owners migrating at RotateLB steps and at a
+#                             balancer that need not move every element
+#                             (DiffusionLB gathers the sync bit through its
+#                             process roots)
+#   region_contents +p4 all   which alloc regions' contents a migration carries
+#   region_holds queued -exact, inflight, halo: the three step holds;
+#                             halo -nocounter -get -deferred: a count reply
+#                             waiting for a get (#4470)
+#   region_ready -split, -element   whenReady across steps, a round partly
+#                             filled at the step, an array origin
+#   region_device +p4, -step, -live   device regions under the mock device
+#                             operations; their contents across steps
+#   region_device -simple -live   a simple-form device region
+#                             (CkRegion(buf, bytes, CkMem::Device, dev, cb)),
+#                             puts with and without a stream, its owner
+#                             migrating at each step
+#   refusals: a target used by another origin, a chare origin named by
+#     ckNew, migration outside a step, a region made in ckAboutToMigrate, a
+#     nodegroup origin, every use after a checkpoint restart (and a new setup
+#     after it), transfers past a piece, a missing counter, use after and a
+#     second destroy, an early re-arm, .local with .done, a pup that drops or
+#     does not reopen a region, ReadyMigrate(false), an action pending at the
+#     pack, destroy and delete at arrival, a bound partner absent, a target
+#     made after the step began, a held arrival that never ends, deleted
+#     holders of targets; and the modes that must pass at a step
+#     (partly_filled, held_owner_gone, no_sync_resume).
+test-pr: all
 	$(call run, ./region_basic +p4 all )
-	$(call run, ./region_basic +p2 all -lbcheck +balancer GreedyLB +LBCommOn )
-	$(call run, ./region_teardown +p1 all )
 	$(call run, ./region_teardown +p4 all )
-	$(call run, ./region_teardown +p4 uncounted +region_test_completion_delay 20000 )
-	$(call run, ./region_teardown +p4 gets +region_test_completion_delay 20000 )
-	$(call run, ./region_teardown +p4 resync +balancer RotateLB )
-	$(call run, ./region_teardown +p4 local )
-	$(call run, ./region_sdag +p1 all )
 	$(call run, ./region_sdag +p4 all )
-	$(call run, ./region_qd +p1 all )
 	$(call run, ./region_qd +p4 all )
-	$(call run, ./region_bound +p2 all )
 	$(call run, ./region_bound +p4 all )
-	$(call run, ./region_bound +p2 bound_step $(STEP) )
 	$(call run, ./region_bound +p4 bound_step $(STEP) )
-	$(call run, ./region_bound +p4 bound_array_gone $(STEP) )
 	$(call run, ./region_arraygone +p4 all )
-	$(call run, ./region_arraygone +p2 owner_gone +balancer GreedyLB +LBCommOn )
-	$(call run, ./region_teardown +p4 gets +region_test_registration_delay 500 )
 	$(call run, ./region_migrate +p4 -d 400 )
-	$(call run, ./region_migrate +p4 -d 400 -unordered +randomized_msgq )
-	$(call run, ./region_migrate +p1 origin_sync owner_sync $(STEP) )
 	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) )
-	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) +randomized_msgq )
-	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) +LBSyncResume )
-	$(call run, ./region_migrate +p6 origin_sync owner_sync $(STEP) )
-	$(call run, ./region_migrate +p4 -flip 2 $(STEP) )
-	$(call run, ./region_migrate +p4 -flip 2 +balancer GreedyRefineCentralLB )
-	$(call run, ./region_migrate +p4 -flip 2 +balancer DistributedLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB )
-	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB +randomized_msgq )
-	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DistributedLB )
-	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 -r 40 $(STEP) +MetaLB )
-	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer TreeLB +TreeLBFile tree3.json )
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DiffusionLB )
 	$(call expect_abort,region_migrate,owner_sync,$(SUBTREE_MSG),-anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json)
-	CHARM_PERSISTENT_STATS=1 $(call run, ./region_migrate +p4 -measure -migs 6 -every 3 $(STEP) )
-	$(call run, ./region_contents +p1 all $(STEP) )
 	$(call run, ./region_contents +p4 all $(STEP) )
-	$(call run, ./region_contents +p4 all $(STEP) +randomized_msgq )
-	$(call run, ./region_contents +p6 all $(STEP) )
 	$(call run, ./region_holds +p4 queued -exact $(STEP) )
 	$(call run, ./region_holds +p4 inflight -mayhold -delay 500 $(STEP) )
-	$(call run, ./region_holds +p4 queued -mayhold $(STEP) +randomized_msgq )
-	$(call run, ./region_holds +p4 queued -anylb +balancer GreedyRefineCentralLB )
-	$(call run, ./region_holds +p4 inflight -anylb -mayhold -delay 500 +balancer GreedyRefineCentralLB )
-	$(call run, ./region_holds +p4 inflight -anylb -mayhold -delay 500 +balancer TreeLB +TreeLBFile tree3.json )
-	$(call run, ./region_holds +p4 queued -anylb +balancer TreeLB +TreeLBFile tree3.json )
-	$(call run, ./region_holds +p4 queued -anylb -r 40 $(STEP) +MetaLB )
-	$(call run, ./region_holds +p4 queued -anylb -mayhold -spinms 200 -n 12 +balancer DistributedLB )
-	$(call run, ./region_holds +p4 halo -mayhold -delay 500 $(STEP) )
 	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) )
-	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) +randomized_msgq )
-	$(call run, ./region_holds +p4 halo -anylb -mayhold -delay 500 +nordma +balancer GreedyRefineCentralLB )
-	$(call run, ./region_holds +p4 halo -nocounter -delay 500 +nordma $(STEP) )
-	$(call run, ./region_holds +p4 halo -nocounter -delay 0 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -get -deferred -delay 0 +nordma $(STEP) )
-	$(call run, ./region_holds +p4 halo -nocounter -get -delay 0 $(STEP) )
-	$(call run, ./region_holds +p4 halo -origins 2 -delay 500 +nordma $(STEP) )
-	$(call run, ./region_holds +p4 halo -nocounter -origins 2 -delay 500 +nordma $(STEP) )
-	$(call run, ./region_holds +p4 halo -prior -delay 500 +nordma $(STEP) )
-	$(call run, ./region_ready +p4 $(STEP) )
-	$(call run, ./region_ready +p4 $(STEP) +randomized_msgq )
 	$(call run, ./region_ready +p4 -split $(STEP) )
-	$(call run, ./region_ready +p4 -split $(STEP) +randomized_msgq )
-	$(call run, ./region_ready +p4 -late $(STEP) )
-	$(call run, ./region_ready +p4 -chare $(STEP) )
-	$(call run, ./region_ready +p4 -split -chare $(STEP) )
 	$(call run, ./region_ready +p4 -element $(STEP) )
-	$(call run, ./region_ready +p4 -split -element $(STEP) +randomized_msgq )
+	$(call run, ./region_device +p4 )
+	$(call run, ./region_device +p4 -step $(STEP) )
+	$(call run, ./region_device +p4 -live $(STEP) )
+	$(call run, ./region_device +p4 -simple -live $(STEP) )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
-	$(call expect_abort,region_basic,wrong_group,$(ORIGIN_MSG))
-	$(call expect_abort,region_basic,wrong_chare,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
 	$(call expect_abort,region_teardown,migrate_resumed,$(MIGRATE_MSG))
 	$(call expect_abort,region_teardown,about_migrate,$(ABOUT_MSG))
-	$(call expect_abort,region_sdag,ng_wrong_pe,$(NG_PE_MSG))
 	$(call expect_abort,region_sdag,ng_origin,$(NG_ORIGIN_MSG))
 	-rm -rf region_ckpt.log
 	TESTRUN_PROCS=1 $(call run, ./region_ckpt +p2 write )
@@ -267,56 +322,147 @@ test: all
 	TESTRUN_PROCS=1 $(call run, ./region_ckpt +p2 +restart region_ckpt_teardown.log setup_again )
 	-rm -rf region_ckpt_teardown.log
 	$(call expect_abort,region_errors,past_piece,do not fit in the target's piece)
-	$(call expect_abort,region_errors,past_offset,do not fit in the target's piece)
 	$(call expect_abort,region_errors,get_past,do not fit in the target's piece)
-	$(call expect_abort,region_errors,no_region,with no region)
 	$(call expect_abort,region_errors,no_counter,with no counter)
-	$(call expect_abort,region_errors,two_objects,must belong to one object)
 	$(call expect_abort,region_errors,after_destroy,destroyed its region or counter)
 	$(call expect_abort,region_errors,rearm_early,re-armed before the round's action started)
+	$(call expect_abort,region_errors,destroy_twice,is destroyed)
+	$(call expect_abort,region_errors,local_and_done,give .local or .done)
+	$(call expect_abort,region_errors,not_pupped,did not arrive; pup every CkRegion,$(STEP))
+	$(call expect_abort,region_errors,not_reopened,$(REOPEN_MSG),$(STEP))
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 partly_filled $(STEP) )
+	$(call expect_abort,region_errors,ready_migrate_off,$(READY_OFF_MSG),$(STEP))
+	$(call expect_abort,region_errors,action_pending,has fired and its action has not started,$(STEP))
+	$(call expect_abort,region_errors,destroy_justmigrated,$(ARRIVING_MSG),$(STEP))
+	$(call expect_abort,region_errors,delete_justmigrated,$(DELETE_ARRIVING_MSG),$(STEP))
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_owner_gone $(STEP) +persistent_test_no_count_hold )
+	$(call expect_abort,region_bound,bound_absent,$(BOUND_ABSENT_MSG),$(STEP))
+	$(call expect_abort,region_bound,bound_owner_absent,$(MIGRATE_MSG),$(STEP))
+	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 no_sync_resume +balancer RotateLB )
+	$(call expect_abort,region_errors,about_target,$(ABOUT_TARGET_MSG),$(STEP))
+	$(call expect_abort,region_errors,late_target,$(LATE_TARGET_MSG),$(STEP))
+	$(call expect_abort,region_errors,never_inserted,$(NEVER_INSERTED_MSG),$(STEP))
+	$(call expect_abort,region_errors,migrate_owner,$(MIGRATE_MSG))
+	$(call expect_abort,region_errors,deleted_used,$(DELETED_MSG))
+	$(call expect_abort,region_errors,deleted_unused,$(DELETED_HOME_MSG))
+
+# The lines test-pr leaves out; test-pr runs first.
+test-full: test-pr
+	$(call run, ./region_basic +p1 all )
+	$(call run, ./region_basic +p2 all -lbcheck +balancer GreedyLB +LBCommOn )
+	$(call run, ./region_teardown +p1 all )
+	$(call run, ./region_teardown +p4 uncounted +region_test_completion_delay 20000 )
+	$(call run, ./region_teardown +p4 gets +region_test_completion_delay 20000 )
+	$(call run, ./region_teardown +p4 resync +balancer RotateLB )
+	$(call run, ./region_teardown +p4 local )
+	$(call run, ./region_sdag +p1 all )
+	$(call run, ./region_qd +p1 all )
+	$(call run, ./region_bound +p2 all )
+	$(call run, ./region_bound +p2 bound_step $(STEP) )
+	$(call run, ./region_bound +p4 bound_array_gone $(STEP) )
+	$(call run, ./region_arraygone +p2 owner_gone +balancer GreedyLB +LBCommOn )
+	$(call run, ./region_teardown +p4 gets +region_test_registration_delay 500 )
+	$(call run, ./region_migrate +p4 -d 400 -unordered +randomized_msgq )
+	$(call run, ./region_migrate +p1 origin_sync owner_sync $(STEP) )
+	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) +randomized_msgq )
+	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) +LBSyncResume )
+	$(call run, ./region_migrate +p6 origin_sync owner_sync $(STEP) )
+	$(call run, ./region_migrate +p4 -flip 2 $(STEP) )
+	$(call run, ./region_migrate +p4 -flip 2 +balancer GreedyRefineCentralLB )
+	$(call run, ./region_migrate +p4 -flip 2 +balancer DistributedLB )
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB +randomized_msgq )
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DistributedLB )
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 -r 40 $(STEP) +MetaLB )
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer TreeLB +TreeLBFile tree3.json )
+	CHARM_PERSISTENT_STATS=1 $(call run, ./region_migrate +p4 -measure -migs 6 -every 3 $(STEP) )
+	$(call run, ./region_contents +p1 all $(STEP) )
+	$(call run, ./region_contents +p4 all $(STEP) +randomized_msgq )
+	$(call run, ./region_contents +p6 all $(STEP) )
+	$(call run, ./region_holds +p4 queued -mayhold $(STEP) +randomized_msgq )
+	$(call run, ./region_holds +p4 queued -anylb +balancer GreedyRefineCentralLB )
+	$(call run, ./region_holds +p4 inflight -anylb -mayhold -delay 500 +balancer GreedyRefineCentralLB )
+	$(call run, ./region_holds +p4 inflight -anylb -mayhold -delay 500 +balancer TreeLB +TreeLBFile tree3.json )
+	$(call run, ./region_holds +p4 queued -anylb +balancer TreeLB +TreeLBFile tree3.json )
+	$(call run, ./region_holds +p4 queued -anylb -r 40 $(STEP) +MetaLB )
+	$(call run, ./region_holds +p4 queued -anylb -mayhold -spinms 200 -n 12 +balancer DistributedLB )
+	$(call run, ./region_holds +p4 halo -mayhold -delay 500 $(STEP) )
+	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) +randomized_msgq )
+	$(call run, ./region_holds +p4 halo -anylb -mayhold -delay 500 +nordma +balancer GreedyRefineCentralLB )
+	$(call run, ./region_holds +p4 halo -nocounter -delay 500 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -delay 0 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -get -delay 0 $(STEP) )
+	$(call run, ./region_holds +p4 halo -origins 2 -delay 500 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -origins 2 -delay 500 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -prior -delay 500 +nordma $(STEP) )
+	$(call run, ./region_ready +p4 $(STEP) )
+	$(call run, ./region_ready +p4 $(STEP) +randomized_msgq )
+	$(call run, ./region_ready +p4 -split $(STEP) +randomized_msgq )
+	$(call run, ./region_ready +p4 -late $(STEP) )
+	$(call run, ./region_ready +p4 -chare $(STEP) )
+	$(call run, ./region_ready +p4 -split -chare $(STEP) )
+	$(call run, ./region_ready +p4 -split -element $(STEP) +randomized_msgq )
+	$(call run, ./region_device +p1 )
+	$(call run, ./region_device +p4 +randomized_msgq )
+	$(call run, ./region_device +p2 -step $(STEP) )
+	$(call run, ./region_device +p2 -live $(STEP) )
+	$(call run, ./region_device +p4 -live $(STEP) +randomized_msgq )
+	$(call run, ./region_device +p4 -elems 4 -live $(STEP) )
+	$(call run, ./region_device +p1 -simple )
+	$(call run, ./region_device +p4 -simple -step $(STEP) +randomized_msgq )
+ifneq ($(MULTI_PROCS),)
+	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -live procs=2 $(STEP) )
+	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -simple -live procs=2 $(STEP) )
+	TESTRUN_PROCS=3 $(call run, ./region_device +p3 -elems 3 -live procs=3 $(STEP) )
+	TESTRUN_PROCS=3 $(call run, ./region_device +p6 -elems 5 -step procs=3 expect=network $(STEP) )
+	$(call device_path,ipc,+ipc,copies through a CUDA or HIP IPC mapping)
+	$(call device_path,network,,travels as a put with signal into device memory)
+	$(call device_path,staged,+nordma,is staged through host memory)
+endif
+	$(call expect_abort,region_basic,wrong_group,$(ORIGIN_MSG))
+	$(call expect_abort,region_basic,wrong_chare,$(ORIGIN_MSG))
+	$(call expect_abort,region_sdag,ng_wrong_pe,$(NG_PE_MSG))
+	$(call expect_abort,region_errors,past_offset,do not fit in the target's piece)
+	$(call expect_abort,region_errors,no_region,with no region)
+	$(call expect_abort,region_errors,two_objects,must belong to one object)
 	$(call expect_abort,region_errors,rearm_auto,re-arms itself)
 	$(call expect_abort,region_errors,destroyed_use,is destroyed)
-	$(call expect_abort,region_errors,destroy_twice,is destroyed)
-	$(call expect_abort,region_errors,device,device regions come with phase 6)
-	$(call expect_abort,region_errors,local_and_done,give .local or .done)
+ifeq ($(GPU_BUILD),)
+	$(call expect_abort,region_errors,device,device regions need a CUDA or HIP build \[combo P34\])
+	$(call expect_abort,region_errors,device_no_device,an owner of a device region migrates only to PEs with a device.*\[combo P36\]: map and balance,$(STEP))
+	$(call expect_abort,region_errors,device_inflight,2 of its transfers are in flight when it is packed,$(STEP))
+ifneq ($(MULTI_PROCS),)
+	$(call expect_abort2,region_errors,stream_host_remote,a stream with a host region of another process.*\[combo P35\]; give no stream)
+	$(call expect_abort2,region_errors,device_noreg,the device transfer cannot be carried \[combo P37\]; see the notice above)
+	@grep "cannot be registered with the network: the device operations. allocationId failed" abort-device_noreg.out > /dev/null || \
+	  { cat abort-device_noreg.out; echo "region_errors device_noreg: reconverse's notice missing"; exit 1; }
+endif
+else
+	@echo "region_errors device, device_no_device, device_inflight, stream_host_remote, device_noreg skipped (a CUDA or HIP build)"
+endif
 	$(call expect_abort,region_errors,not_simple,only for a region made with a callback)
 	$(call expect_abort,region_errors,bad_action,must take no parameters)
 	$(call expect_abort,region_errors,wrong_object,called outside the owner object)
 	$(call expect_abort,region_errors,value_destroyed,CkCounter::value: the counter of)
 	$(call expect_abort,region_errors,after_owner_array,destroyed its region or counter)
 	$(call expect_abort,region_errors,helper_pe,run on the origin object's own PE thread)
-	$(call expect_abort,region_errors,not_pupped,did not arrive; pup every CkRegion,$(STEP))
-	$(call expect_abort,region_errors,not_reopened,$(REOPEN_MSG),$(STEP))
 	$(call expect_abort,region_errors,reopen_twice,is not waiting for a buffer,$(STEP))
 	$(call expect_abort,region_errors,destroy_about,a destroy is in progress,$(STEP))
-	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 partly_filled $(STEP) )
-	$(call expect_abort,region_errors,ready_migrate_off,$(READY_OFF_MSG),$(STEP))
 	$(call expect_abort,region_errors,not_ready_put,$(NOT_READY_MSG),$(STEP))
-	$(call expect_abort,region_errors,action_pending,has fired and its action has not started,$(STEP))
-	$(call expect_abort,region_errors,destroy_justmigrated,$(ARRIVING_MSG),$(STEP))
 	$(call expect_abort,region_errors,release_justmigrated,$(ARRIVING_MSG),$(STEP))
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 destroy_resumed $(STEP) )
-	$(call expect_abort,region_errors,delete_justmigrated,$(DELETE_ARRIVING_MSG),$(STEP))
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p3 delete_array_justmigrated $(STEP) )
 	$(call expect_abort,region_errors,deferred_never_acked,$(DEFERRED_NEVER_MSG),$(STEP) +persistent_test_no_count_hold)
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_origin_gone $(STEP) +persistent_test_no_count_hold )
-	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_owner_gone $(STEP) +persistent_test_no_count_hold )
-	$(call expect_abort,region_bound,bound_absent,$(BOUND_ABSENT_MSG),$(STEP))
 	$(call expect_abort,region_bound,bound_async,$(BOUND_ABSENT_MSG),$(STEP))
 	$(call expect_abort,region_bound,bound_async_rev,$(BOUND_ABSENT_MSG),$(STEP))
-	$(call expect_abort,region_bound,bound_owner_absent,$(MIGRATE_MSG),$(STEP))
-	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 no_sync_resume +balancer RotateLB )
-	$(call expect_abort,region_errors,about_target,$(ABOUT_TARGET_MSG),$(STEP))
-	$(call expect_abort,region_errors,late_target,$(LATE_TARGET_MSG),$(STEP))
-	$(call expect_abort,region_errors,never_inserted,$(NEVER_INSERTED_MSG),$(STEP))
 	$(call expect_abort,region_errors,never_inserted,$(NEVER_ACKED_MSG),$(STEP) +persistent_test_no_count_hold)
-	$(call expect_abort,region_errors,migrate_owner,$(MIGRATE_MSG))
 	$(call expect_abort,region_errors,migrate_origin,$(MIGRATE_MSG))
 	$(call expect_abort,region_errors,atsync_async,$(MIGRATE_MSG),$(STEP))
-	$(call expect_abort,region_errors,deleted_used,$(DELETED_MSG))
 	$(call expect_abort,region_errors,deleted_kept,$(DELETED_MSG))
-	$(call expect_abort,region_errors,deleted_unused,$(DELETED_HOME_MSG))
 	$(call expect_abort,region_errors,deleted_unused_hashed,$(DELETED_HOME_MSG))
+ifneq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
+	$(call expect_inflight)
+endif
 
 testp: all
 	$(call run, ./region_basic +p$(P) all )
@@ -327,14 +473,18 @@ testp: all
 	$(call run, ./region_arraygone +p$(P) all )
 	$(call run, ./region_migrate +p$(P) -d 400 origin_sync owner_sync $(STEP) )
 	$(call run, ./region_contents +p$(P) all $(STEP) )
+	$(call run, ./region_device +p$(P) )
 
-# An origin's transfer in flight when the step packs it: two processes. Not
-# part of test: on Linux CI (LCI) both processes end with "Network completion
-# failed" before the expected abort is printed; it passes on macOS.
-test-inflight: region_errors
+# An origin's transfer in flight when the step packs it: two processes (in
+# one, a get completes in CkGet). Part of test when TESTRUN_PROCS is 2 or more.
+define expect_inflight
 	@TESTRUN_PROCS=2 $(call run, ./region_errors +p2 inflight $(STEP) ) > abort-inflight.out 2>&1; rc=$$?; \
 	if [ $$rc -ne 0 ] && grep "transfers are in flight" abort-inflight.out > /dev/null; then \
 	  echo "region_errors inflight passed (exit $$rc)"; else cat abort-inflight.out; echo "region_errors inflight: no abort"; exit 1; fi
+endef
+
+test-inflight: region_errors
+	$(call expect_inflight)
 
 HALO_MSG = is packed in round [0-9]* before its action ran
 
@@ -356,4 +506,4 @@ smptest: all
 	$(call run, ./region_basic +p4 ++ppn 2 all )
 
 clean:
-	rm -rf *.decl.h *.def.h *.o $(PROGS) charmrun abort-*.out region_ckpt.log region_ckpt_teardown.log
+	rm -rf *.decl.h *.def.h *.o $(PROGS) charmrun abort-*.out path-*.out region_ckpt.log region_ckpt_teardown.log

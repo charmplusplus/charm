@@ -1,0 +1,31 @@
+mainmodule zc_post_exclusive {
+
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Locker lockers;
+  readonly CProxy_NG ngProxy;
+
+  initproc void registerReleaseHandler(void);
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void counts0(CkReductionMsg *m);
+    entry void posted(int pe);
+    entry void released();
+    entry void got(int pe);
+    entry void sourceDone(CkDataMsg *m);
+    entry void quiet();
+    entry void counts1(CkReductionMsg *m);
+  };
+
+  nodegroup NG {
+    entry NG();
+    entry [exclusive] void recv(nocopypost char data[n], int n);
+  };
+
+  group Locker {
+    entry Locker();
+    entry void hold(int postPe);
+    entry void go();
+    entry void counts(CkCallback cb);
+  };
+};

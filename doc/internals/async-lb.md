@@ -141,11 +141,17 @@ balancer counts it as (`lbOrderedTo`, `lbOrderedAsync`, from the element's
 `emigrate` stamps the message with that kind, not the element's current one,
 and clears the record; a record destroyed with the move still to be made calls
 `LBManager::OrderedMoveDropped`, and the ordering balancer's `MoveDropped`
-tells the destination to stop waiting (CentralLB and DistBaseLB:
-`MissMigrate`, which the destination counts as an arrival; HybridBaseLB and
-TreeLB abort). A move made somewhere else (a `migrateMe` between the decision and the
+tells the destination to stop waiting: `BaseLB::MoveDropped` sends the
+`BaseLB` entry `MissMigrate`, which calls the balancer's `Migrated` at the
+destination, so the move is counted as an arrival of the kind it carries
+(CentralLB, DistBaseLB, TreeLB, and a balancer derived from BaseLB directly);
+HybridBaseLB overrides `MoveDropped` with an abort (M63). A
+move made somewhere else (a `migrateMe` between the decision and the
 move) is reported the same way and sent as an arrival the balancer does not
-count. The ledger retires a recorded move itself. Under `+gpupool` a move
+count. A request to stay (`migrateMe(CkMyPe())`) that replaces the move, or
+a request that replaced it, drops it the same way and the element stays
+(`CkLocRec::requestStay`; ckchannel.md, "The receiving element"). The ledger
+retires a recorded move itself. Under `+gpupool` a move
 buffered for the element's safe point is not in the admission check's floor of
 owed packs; at the safe point `emigrate` sizes the element and takes its staging
 block before anything else, and if the pool has no room the move is dropped the
@@ -166,6 +172,26 @@ that resolved meanwhile is closed again from `CkChannel::event`) sets
 the move again and its window is checked again. The skip at the resume also
 resets the element's MetaBalancer state, which the hand-back does not.
 
+TreeLB counts elements at level 0 only. A PE ends its part of the step
+(`TreeLB::checkLoadExchanged`) when `load_received[0]` reaches
+`expected_incoming[0]`, the arrivals its level-0 decision names
+(`num_incoming`), and `load_sent[0]` reaches `expected_outgoing[0]`, its
+elements whose destination that decision leaves open: they go to another
+subtree, whose level above picks the PE and sends the move back to the
+source (`multicastIDM`). `migrateObjects` counts such a move as sent when it
+hands it to `LBManager::Migrate`, whether or not `Migrate` still finds the
+element, not when the element leaves, and a move whose destination the
+decision names is not counted at the source at all, so a dropped move changes
+nothing at the source. At the destination `MissMigrate` calls
+`TreeLB::Migrated`, that is `objMovedIn`, which counts the move as received,
+so `load_received[0]` still reaches the count the decision gave.
+The levels above count load tokens (`recvLoadTokens`), the descriptions of
+elements that one subtree passes to another before the receiving subtree
+picks their PEs; a dropped move does not change them.
+`MissMigrate` carries the kind of arrival: a dropped move of an element that
+joined with `AtSync(0)` aborts at the destination with the message of an
+asynchronous arrival, as that arrival would. TreeLB opens no move ledger.
+
 Arrival accounting: the migration message carries "ordered by the balancer"
 (`ignoreArrival` false) and "asynchronous" (`asyncArrival`, from
 `AtSync(0)`) separately. An ordered asynchronous arrival is reported as
@@ -182,6 +208,25 @@ all called `AtSync` again, or on a PE without elements that the next step's
 kick reached while its own step was still in flight (`CkSyncBarrier::kick`
 records the epoch, and `turnOn` checks it). The barrier calls `InvokeLB` of the
 balancer that is current at that moment.
+
+A step can have a single AtSync client in the whole job. SpECTRE starts its
+steps that way: its elements set `usesAtSync` false and never call `AtSync`;
+after quiescence `Main` calls `AtSync` on a one-element, non-migratable array on
+PE 0. That PE's barrier fires, `CkSyncBarrier::propagateKick` starts the step
+on the PEs without a client (`kick` calls `checkBarrier` on a PE with no
+clients), the statistics hold every registered migratable element whether it
+uses AtSync or not, and the resume calls `ResumeFromSync` only on the barrier's
+clients. An element that does not call `AtSync` is not asked for its load
+(`recordLBSizes` runs at the join), so a model-loaded one sets it with
+`setObjTime` before the step. Without `+LBSyncResume` the client's PE resumes
+once its own arrivals are in, so a message sent from the client's
+`ResumeFromSync` can reach an element whose PE has not moved it yet; the
+element runs it and moves afterwards. `load_balancing/lbsweep` `-trigger 1`
+tests this pattern, with `+LBSyncResume`, with GreedyRefineLB and RotateLB in
+1 and 2 processes. It checks the balance, that the elements that did not call
+AtSync moved, that their state survived, that only the one element was
+resumed, and that a message from `Main` to every element right after the
+resume is delivered.
 
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the
@@ -210,12 +255,21 @@ batch. Under
 `+LBAsync` the elements keep running through the batches, and the step
 resumes its clients once, after the last.
 
-An element destroyed during a step: `LBDatabase::Migrate` checks a move's slot
-and object id, so a dead object, or another one in its slot, is not moved and
-the caller is told (CentralLB sends `MissMigrate`, on both the broadcast and the
+An element destroyed during a step, or moved elsewhere with `migrateMe`:
+`LBDatabase::Migrate` checks a move's slot and object id, so an object no
+longer registered there, or another one in its slot, is not moved and the
+caller is told (CentralLB sends `MissMigrate`, on both the broadcast and the
 scatter path; DistBaseLB under the ledger records nothing, and counting
-arrivals sends `MissMigrate`; HybridBaseLB and TreeLB abort). A move delivered but not yet made is
-covered by `OrderedMoveDropped` above.
+arrivals sends `MissMigrate`; TreeLB's `PELevel` calls
+`LBManager::OrderedMoveDropped` with the element's `asyncArrival` from its
+statistics, in `processDecision` for a move its level-0 decision names and in
+`migrateObjects` for one sent back by the level above, so `BaseLB::MoveDropped`
+sends `MissMigrate` as for a move dropped after its order; HybridBaseLB
+aborts). A move delivered but not yet made is covered by `OrderedMoveDropped`
+above. So every balancer but HybridBaseLB accounts for an element that leaves
+at any point of a step: before its PE's statistics it is not in the decision;
+between the statistics and its order `Migrate` returns 0; after the order its
+record reports the drop.
 
 ## The move ledger
 
@@ -243,7 +297,8 @@ only within one location manager. A source's MigrationDone no longer waits for
 its own arrivals; the global resume waits for every source's ledger, which
 covers every arrival. At other steps, DistBaseLB counts its own
 arrivals as before, a dropped move's `MissMigrate` among them; a dropped move
-under the ledger is retired there and never reaches `MoveDropped`. CentralLB never opens a ledger.
+under the ledger is retired there and never reaches `MoveDropped`. CentralLB
+and TreeLB never open a ledger.
 
 ## Peer decision
 
@@ -563,10 +618,11 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
 - A balancer that ends its phases by quiescence (DistributedLB's gossip)
   finishes under `+LBAsync` only once the application is quiet, such as with
   its elements stopped in `AtSyncWait()`.
-- Device transport: an element with device zerocopy sends or receives in
-  flight is not held back from a deferred move here; the migration holds
-  that device channels raise (`CkLocRec::migrationHolds`) still apply, and
-  the element is handed back where it lands (above).
+- Device transport: an element with device zerocopy sends in flight is not
+  held back from a deferred move here; the migration holds that device
+  channels and device post transfers into the element raise
+  (`CkLocRec::migrationHolds`; zerocopy-post.md, Device posts) still apply,
+  and the element is handed back where it lands (above).
 - The GPU trigger needs a GPU build; without one it never fires.
 
 ## Where in the source

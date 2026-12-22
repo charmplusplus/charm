@@ -353,8 +353,8 @@ void ArrayElement::ckListenersArrived(void)
 void ArrayElement::ckMissedBroadcasts(void)
 {
   // An element migrated here before this PE created the array is replayed
-  // from the CkArray constructor (addManager), before the listeners exist.
-  if (CkArrayBroadcaster* b = thisArray->getBroadcaster()) b->ckElementArriving(this);
+  // from the CkArray constructor (addManager), after the listeners exist.
+  thisArray->getBroadcaster()->ckElementArriving(this);
 }
 
 void ArrayElement::ckJustRestored(void)
@@ -679,17 +679,36 @@ CProxySection_ArrayBase::CProxySection_ArrayBase(
   }
 }
 
+// The array of a section being delegated must have its branch on this PE.
+static CkArray* sectionArray(const CkSectionID& sid)
+{
+  CkArray* ckarr = CProxy_CkArray(sid.get_aid()).ckLocalBranch();
+  if (ckarr == NULL)
+    CkAbort("ckAutoDelegate on PE %d: the section's array has no branch on this PE yet "
+            "[combo P46]. After a restart from disk, delegate a section again from the restart "
+            "callback or later, not while a chare is being restored (its pup or migration "
+            "constructor).", CkMyPe());
+  return ckarr;
+}
+
 void CProxySection_ArrayBase::ckAutoDelegate(int opts)
 {
   if (_sid.empty())
     CmiAbort("Auto Delegation before setting up CkSectionID\n");
-  CkArray* ckarr = CProxy_CkArray(_sid[0].get_aid()).ckLocalBranch();
+  CkArray* ckarr = sectionArray(_sid[0]);
   if (ckarr->isSectionAutoDelegated())
   {
     CkMulticastMgr* mCastGrp =
         CProxy_CkMulticastMgr(ckarr->getmCastMgr()).ckLocalBranch();
     ckSectionDelegate(mCastGrp, opts);
   }
+}
+
+bool CProxySection_ArrayBase::ckNeedsAutoDelegate()
+{
+  if (ckDelegatedIdx().isZero()) return true;
+  if (_sid.empty() || _sid[0]._cookie.get_val() != NULL) return false;
+  return ckDelegatedIdx() == sectionArray(_sid[0])->getmCastMgr();
 }
 
 void CProxySection_ArrayBase::setReductionClient(CkCallback* cb)
@@ -837,9 +856,9 @@ void CProxy_ArrayBase::ckInsertIdx(CkArrayMessage* m, int ctor, int proposedPe,
 
   int listenerData[CK_ARRAYLISTENER_MAXLEN];
   ca->prepareCtorMsg(m, listenerData);
-  if (ckIsDelegated())
+  if (CkDelegateMgr *dmgr = ckDelegatedTo())
   {
-    ckDelegatedTo()->ArrayCreate(ckDelegatedPtr(), ctor, m, idx, hostPe, _aid);
+    dmgr->ArrayCreate(ckDelegatedPtr(), ctor, m, idx, hostPe, _aid);
     return;
   }
 
@@ -973,10 +992,6 @@ CkArray::CkArray(CkArrayOptions&& opts, CkMarshalledMessage&& initMsg)
       numPesInited(0)
 {
   CkAssert(wideCollection == locMgr->isWideCollection());
-  // Register with our location manager
-  locMgr->addManager(thisgroup, this);
-  locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
-  locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
 
   setupSpringCleaning();
 
@@ -1000,6 +1015,17 @@ CkArray::CkArray(CkArrayOptions&& opts, CkMarshalledMessage&& initMsg)
   for (lNo = 0; lNo < nL; lNo++) addListener(opts.getListener(lNo));
 
   for (int l = 0; l < listeners.size(); l++) listeners[l]->ckBeginInserting();
+
+  // Register with our location manager. This delivers the elements that
+  // migrated here before this branch existed (CkLocMgr::addManager): the
+  // reducer counts each one, the broadcaster catches it up, and its
+  // ckJustMigrated may contribute, so the listeners above must exist first.
+  // It also comes after ckBeginInserting: such a contribution must see the
+  // reducer creating, or populateInitial below stamps this PE's initial
+  // elements for the next reduction.
+  locMgr->addManager(thisgroup, this);
+  locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
+  locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
 
   /// Set up initial elements (if any)
   CkGroupID mapID = opts.getMap();
@@ -1059,13 +1085,15 @@ void CkArray::pup(PUP::er& p)
     thisProxy = thisgroup;
     locMgr = CProxy_CkLocMgr::ckLocalBranch(locMgrID);
     ck::objid::noteRestoredCollection(collectionNumber, wideCollection);
-    locMgr->addManager(thisgroup, this);
-    locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
-    locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
     /// Restore our default listeners:
     broadcaster = (CkArrayBroadcaster*)(CkArrayListener*)(listeners[0]);
     broadcaster->setOwner(this);
     reducer = (CkArrayReducer*)(CkArrayListener*)(listeners[1]);
+    // After the listeners, as in the constructor: addManager delivers any
+    // element that migrated here before this branch existed.
+    locMgr->addManager(thisgroup, this);
+    locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
+    locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
     setupSpringCleaning();
   }
 }
@@ -1330,8 +1358,8 @@ void CProxyElement_ArrayBase::ckSend(CkArrayMessage* msg, int ep, int opts) cons
         "use bytes instead of integers?\n");
 #endif
   msg_prepareSend(msg, ep, ckGetArrayID(), opts);
-  if (ckIsDelegated())  // Just call our delegateMgr
-    ckDelegatedTo()->ArraySend(ckDelegatedPtr(), ep, msg, _idx, ckGetArrayID());
+  if (CkDelegateMgr *dmgr = ckDelegatedTo())  // Just call our delegateMgr
+    dmgr->ArraySend(ckDelegatedPtr(), ep, msg, _idx, ckGetArrayID());
   else
   {  // Usual case: a direct send
     CkArray* localbranch = ckLocalBranch();
@@ -1367,8 +1395,8 @@ void CProxySection_ArrayBase::ckSend(CkArrayMessage* msg, int ep, int opts)
   // Envelopes are not zeroed at allocation and not every caller sets the
   // policy (CkBroadcastMsgSection); the copies made below inherit it.
   CkSetMsgArrayIfNotThere(msg, _entryTable[ep]->ifNotThere);
-  if (ckIsDelegated())  // Just call our delegateMgr
-    ckDelegatedTo()->ArraySectionSend(ckDelegatedPtr(), ep, msg, _sid.size(), _sid.data(),
+  if (CkDelegateMgr *dmgr = ckDelegatedTo())  // Just call our delegateMgr
+    dmgr->ArraySectionSend(ckDelegatedPtr(), ep, msg, _sid.size(), _sid.data(),
                                       opts);
   else
   {
@@ -1708,10 +1736,10 @@ void CProxy_ArrayBase::ckBroadcast(CkArrayMessage* msg, int ep, int opts) const
   envelope* env = UsrToEnv(msg);
   env->setMsgtype(ArrayBcastMsg);
   msg->array_ep_bcast() = ep;
-  if (ckIsDelegated())
+  if (CkDelegateMgr *dmgr = ckDelegatedTo())
   {
     // Just call our delegateMgr
-    ckDelegatedTo()->ArrayBroadcast(ckDelegatedPtr(), ep, msg, _aid);
+    dmgr->ArrayBroadcast(ckDelegatedPtr(), ep, msg, _aid);
   }
   else
   {

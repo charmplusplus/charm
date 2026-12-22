@@ -19,6 +19,9 @@ test: section_migrate
 	$(call run, ./section_migrate +p4 -inflight -auto +randomized_msgq +randomized_seed 3)
 	$(call run, ./section_migrate +p4 -stillroot)
 	$(call run, ./section_migrate +p4 -stillroot -inflight +randomized_msgq +randomized_seed 4)
+	$(call run, ./section_migrate +p4 -inlineclient -stillroot)
+	$(call run, ./section_migrate +p4 -inlineclient -stillroot +randomized_msgq +randomized_seed 5)
+	$(call run, ./section_migrate +p3 -inlineclient -stillroot -auto +randomized_msgq +randomized_seed 6)
 	$(call run, ./section_migrate +p4 -lb +balancer RotateLB)
 	$(call run, ./section_migrate +p3 -lb -inflight -every +balancer RotateLB)
 	$(call run, ./section_migrate +p3 -lb -inflight -every +balancer RotateLB +randomized_msgq +randomized_seed 2)
@@ -37,6 +40,11 @@ test: section_migrate
 	$(call run, ./section_migrate +p4 -unbounded -lb +balancer RotateLB +LBCommOn)
 	$(call run, ./section_migrate +p4 -unbounded -early -lb +balancer RotateLB +LBCommOn)
 	$(call run, ./section_migrate +p4 -unbounded -lb -auto -inflight -every +balancer RotateLB +LBCommOn +randomized_msgq +randomized_seed 11)
+	$(call run, ./section_migrate +p4 -copy)
+	$(call run, ./section_migrate +p4 -copy -stillroot -inflight +randomized_msgq +randomized_seed 4)
+	$(call run, ./section_migrate +p4 -copy -double +randomized_msgq +randomized_seed 2)
+	$(call run, ./section_migrate +p4 -copy -inflight -root -auto +randomized_msgq +randomized_seed 3)
+	$(call run, ./section_migrate +p4 -copy -double -lb -inflight -every +balancer RotateLB +randomized_msgq +randomized_seed 794)
 
 test-known-failures: section_migrate
 

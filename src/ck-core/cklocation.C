@@ -32,6 +32,7 @@ int ckLandingDeviceBlocks() { return ckLandingDeviceBlocksHeld.load(std::memory_
 #include "register.h"
 #include "trace.h"
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <numeric>
 #include <sstream>
@@ -2005,10 +2006,20 @@ void CkMigratable::UserSetLBLoad()
   CkAbort("::UserSetLBLoad() not defined for this array element!\n");
 }
 
+double CkMigratable::predictLBLoad(double measuredLoad) { return measuredLoad; }
+
 #if CMK_LBDB_ON  // For load balancing:
 // user can call this helper function to set obj load (for model-based lb)
-void CkMigratable::setObjTime(double cputime) { myRec->setObjTime(cputime); }
-double CkMigratable::getObjTime() { return myRec->getObjTime(); }
+// An element with usesAutoMeasure false keeps the load it sets; lbStepLoad
+// puts it into the PE's statistics.
+void CkMigratable::setObjTime(double cputime)
+{
+  if (usesAutoMeasure)
+    myRec->setObjTime(cputime);
+  else
+    modelLoad = cputime;
+}
+double CkMigratable::getObjTime() { return usesAutoMeasure ? myRec->getObjTime() : modelLoad; }
 void CkMigratable::setObjGPUTime(double gputime) { myRec->setObjGPUTime(gputime); }
 double CkMigratable::getObjGPUTime() { return myRec->getObjGPUTime(); }
 
@@ -2144,7 +2155,6 @@ void CkMigratable::ckFinishConstruction(int epoch)
   if (usesAtSync && _lb_args.lbperiod() != -1.0)
     CkAbort("You must use AtSync or Periodic LB separately!\n");
 
-  myRec->setMeasure(usesAutoMeasure);
   if (barrierRegistered)
     return;
   DEBL((AA "Registering barrier client for %s\n" AB, idx2str(thisIndexMax)));
@@ -2233,7 +2243,7 @@ void CkMigratable::sampleMetaLBLoad()
   // current_load to be whatever is the obj load.
   if (!usesAutoMeasure)
   {
-    current_load = myRec->getObjTime();
+    current_load = modelLoad;
   }
 
   // A step's ClearLoads can fall inside a sample window, restarting the object
@@ -2656,7 +2666,6 @@ CkLocRec::CkLocRec(CkLocMgr* mgr, bool fromMigration, bool ignoreArrival,
   asyncMigrate = false;
   lbOrderedMigrate = false;
   readyMigrate = true;
-  enable_measure = true;
   syncBarrier = CkSyncBarrier::object();
   lbmgr = mgr->getLBMgr();
   if (_lb_args.metaLbOn())
@@ -2956,7 +2965,6 @@ struct MigrateResumeMsg
   CkGroupID mgrGid;
   CmiUInt8 id;
   CmiUInt8 life;  // the record's life at the post: a record of another life is not its
-  int toPe;
 };
 int _migrateResumeHandlerIdx;
 
@@ -2970,12 +2978,21 @@ extern "C" void _migrateResumeHandler(void* arg)
   // An element that migrated or died since the message was posted makes it
   // moot, as does a record of a later life with the same id (a destroy and
   // re-insertion while the message was queued).
-  if (rec != NULL && rec->getLife() == m->life)
+  if (rec != NULL && rec->getLife() != m->life) rec = NULL;
+  // The message carries no destination: the first one to run after a post
+  // takes the record's current request (resumeTo). A later one, or one whose
+  // request a later deferred request replaced (deferMigration), finds
+  // resumePosted cleared and does nothing more; zero-copy post messages stay
+  // kept back then, as a request is still pending.
+  if (rec != NULL && !rec->resumePosted) rec = NULL;
+  if (rec != NULL)
   {
     // Cleared first: the call deletes the record if the element migrates, and
     // sets pendingMigrateTo again if the migration waits again.
     rec->resumePosted = false;
-    rec->resumeDeferredMigration(m->toPe);
+    const int toPe = rec->resumeTo;
+    rec->resumeTo = -1;
+    rec->resumeDeferredMigration(toPe);
     // the element stayed and its migration no longer waits: zero-copy post
     // messages kept back meanwhile are delivered
     rec = mgr->localRecord(m->id);
@@ -2998,6 +3015,37 @@ void CkLocRec::deferMigration(int toPe)
     holdWaitBegins(this);
   }
   pendingMigrateTo = toPe;
+  // A later request replaces a pending one: a queued resume message is stale
+  // (_migrateResumeHandler), and a move left for the safe point is not made.
+  resumePosted = false;
+#if CMK_LBDB_ON
+  nextPe = -1;
+#endif
+}
+
+void CkLocRec::replacePendingMigration(int toPe)
+{
+  if (pendingMigrateTo != -1) pendingMigrateTo = toPe;
+  if (resumePosted) resumeTo = toPe;
+}
+
+void CkLocRec::requestStay()
+{
+#if CMK_LBDB_ON
+  // A balancer's move still to be made is dropped if the stay replaces a
+  // request: that move or one that replaced it (under +LBAsync, also one made
+  // before the posted move runs). The step goes back to the element in either
+  // order: if its PE resumed the step first, when the stay resumes
+  // (resumeDeferredMigration); if the PE resumes it later (a step resumed
+  // together, or a PE still waiting for other arrivals), from that resume,
+  // while the stay may still wait for its holds, and the drop hooks run after
+  // ResumeFromSync (ckchannel.md, "The receiving element"). A move left in
+  // nextPe kept no step from it (orderedMoveWaiting).
+  if (lbOrderedTo >= 0 && (pendingMigrateTo != -1 || resumePosted || nextPe != -1))
+    dropOrderedMove("a later request to stay replaced it");
+  nextPe = -1;
+#endif
+  replacePendingMigration(CkMyPe());
 }
 
 void CkLocRec::noteMigrationHold(CkMigrationHoldKind kind)
@@ -3028,9 +3076,9 @@ void CkLocRec::noteMigrationRelease()
     m->mgrGid = myLocMgr->ckGetGroupID();
     m->id = getID();
     m->life = getLife();
-    m->toPe = toPe;
     CmiSetHandler(m, _migrateResumeHandlerIdx);
     QdCreate(1);
+    resumeTo = toPe;
     resumePosted = true;  // the ordered move still waits (orderedMoveWaiting)
     CmiPushPE(CmiMyRank(), m);
   }
@@ -3038,6 +3086,25 @@ void CkLocRec::noteMigrationRelease()
 
 void CkLocRec::resumeDeferredMigration(int toPe)
 {
+  // A request to stay replaced the deferred one (requestStay): the element
+  // stays, as for a balancer's move dropped at its safe point.
+  if (toPe == CkMyPe())
+  {
+    // a hold raised since the post is waited for first, as in the branch below
+    if (migrationHolds > 0)
+    {
+      deferMigration(toPe);
+      return;
+    }
+    if (persistent != nullptr) CkPersistentMigrationDropped(this);
+#if CMK_GPU
+    CkDeviceChannelsMigrationDropped(this);
+#endif
+#if CMK_LBDB_ON
+    myLocMgr->lbCheckWaitRelease(this);
+#endif
+    return;
+  }
 #if CMK_LBDB_ON
   // The application's window for migration still governs: outside it the move
   // waits for its next safe point, as one ordered by the load balancer does.
@@ -3077,13 +3144,12 @@ void CkLocRec::startTiming(int ignore_running)
   if (!ignore_running)
     running = true;
   DEBL((AA "Start timing for %s at %.3fs {\n" AB, idx2str(idx), CkWallTimer()));
-  if (enable_measure)
-    lbmgr->ObjectStart(ldHandle);
+  lbmgr->ObjectStart(ldHandle);
 }
 void CkLocRec::stopTiming(int ignore_running)
 {
   DEBL((AA "} Stop timing for %s at %.3fs\n" AB, idx2str(idx), CkWallTimer()));
-  if ((ignore_running || running) && enable_measure)
+  if (ignore_running || running)
     lbmgr->ObjectStop(ldHandle);
   if (!ignore_running)
     running = false;
@@ -3259,7 +3325,10 @@ void CkLocRec::recvMigrate(int toPe)
     migrateMe(toPe);
   }
   else
+  {
     nextPe = toPe;
+    replacePendingMigration(toPe);
+  }
 }
 
 // The posted move, from the scheduler. The application's window still
@@ -3270,6 +3339,7 @@ void CkLocRec::takeDeferredMove(int toPe)
   if (!readyMigrate)
   {
     nextPe = toPe;
+    replacePendingMigration(toPe);
 #if CMK_GPU
     ckClearPendingPack(this);  // a safe-point move is not in the floor
 #endif
@@ -4173,11 +4243,15 @@ bool CkLocMgr::hasManagersFor(CkArrayElementMigrateMessage* msg) const
   return true;
 }
 
-/// Add a new local array manager to our list.
+/// Add a new local array manager to our list. The array must have created its
+/// listeners: this delivers the elements that migrated here before it existed.
 void CkLocMgr::addManager(CkArrayID id, CkArray* mgr)
 {
   CK_MAGICNUMBER_CHECK
   DEBC((AA "Adding new array manager\n" AB));
+  if (mgr->getBroadcaster() == nullptr)
+    CkAbort("CkLocMgr::addManager: an array must create its listeners before it registers; "
+            "registration delivers the elements that migrated here before the array existed");
   managers[id] = mgr;
   auto i = pendingImmigrate.begin();
   while (i != pendingImmigrate.end())
@@ -5071,7 +5145,10 @@ void CkLocMgr::emigrate(CkLocRec* rec, int toPe)
 {
   CK_MAGICNUMBER_CHECK
   if (toPe == CkMyPe())
-    return;  // You're already there!
+  {
+    rec->requestStay();  // checked before the holds: a request to stay replaces a pending one
+    return;
+  }
 
   // regions, counters and attachments migrate only at a blocking AtSync step
   std::vector<int> absent;
@@ -5444,6 +5521,32 @@ void CkLocMgr::metaLBCallLB(CkLocRec* rec)
 void CkLocMgr::lbCheckWaitRelease(CkLocRec* rec)
 {
   callMethod(rec, &CkMigratable::lbCheckWaitRelease);
+}
+
+// Each element of the location in turn, in the managers' order (unspecified).
+double CkLocMgr::staticStepLoad(void* rec, double measured)
+{
+  CkLocRec* r = (CkLocRec*)rec;
+  r->getLocMgr()->callMethod(r, &CkMigratable::lbStepLoad, &measured);
+  return measured;
+}
+
+// A model-loaded element's load is the value it set, used once: a step at
+// which it set none reads 0, as an element that is not measured did before.
+// Then the element's own figure for the step.
+void CkMigratable::lbStepLoad(void* data)
+{
+  double& load = *(double*)data;
+  if (!usesAutoMeasure)
+  {
+    load = modelLoad;
+    modelLoad = 0.0;
+  }
+  load = predictLBLoad(load);
+  if (!std::isfinite(load) || load < 0.0)
+    CkAbort("predictLBLoad of element %s returned %g: a load is a time in seconds, 0 or more "
+            "[combo M74]",
+            idx2str(thisIndexMax), load);
 }
 #endif
 
@@ -5911,12 +6014,8 @@ void CkLocMgr::admitArrivalsLoop()
 /// Post variant: supply the device buffer the payload should land in. The
 /// transport writes into it and then runs the delivery variant below.
 ///
-/// The buffer is recorded here under the element's id rather than recovered
-/// from the delivery variant's `data` argument: for a non-SDAG entry method
-/// the generated dispatch passes the posted pointer only on the zerocopy leg,
-/// and the delivery leg -- the one that runs once the transfer has landed --
-/// sees a null. Keying off the id is also what an application would do, since
-/// it is the one that knows where it posted.
+/// The buffer is recorded here under the element's id; the delivery variant
+/// also receives it as its `data` argument.
 void CkLocMgr::immigrateGPU(CmiUInt8& id, int& size, char*& data,
                             CkDeviceBufferPost* post)
 {
@@ -6119,6 +6218,7 @@ void CkLocMgr::initLB(CkGroupID lbmgrID_, CkGroupID metalbID_)
       (LDMetaLBResumeWaitingCharesFn)CkLocRec::staticMetaLBResumeWaitingChares;
   myCallbacks.metaLBCallLBOnChares =
       (LDMetaLBCallLBOnCharesFn)CkLocRec::staticMetaLBCallLBOnChares;
+  myCallbacks.stepLoad = CkLocMgr::staticStepLoad;
   myLBHandle = lbmgr->RegisterOM(myId, this, myCallbacks);
 
   // Tell the lbdb that I'm registering objects

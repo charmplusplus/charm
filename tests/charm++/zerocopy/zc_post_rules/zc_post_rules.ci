@@ -9,13 +9,21 @@ mainmodule zc_post_rules
   readonly CProxy_ThrGroup thrGroupProxy;
   readonly CProxy_ThrNode thrNodeProxy;
   readonly CProxy_ThrElem thrElemProxy;
+  readonly CProxy_PostSize postSizeProxy;
   readonly int mode;
   readonly int startKind;
   readonly bool nearSender;
   readonly int bytes;
   readonly bool thrSecond;
+  readonly bool mixed;
+  readonly bool stayFirst;
+  readonly bool earlyRelease;
+  readonly bool staleBuffered;
+  readonly bool staleHere;
+  readonly int staleLB;
 
   initproc void recordSchedulerThread();
+  initproc void registerEarlyRelease();
 
   // migratable: Main is restored at a restart, which delivers chkptDone to it
   mainchare [migratable] Main
@@ -32,6 +40,9 @@ mainmodule zc_post_rules
     entry void counted(CkReductionMsg* m);
     entry void elemDone();
     entry [reductiontarget] void done();
+    entry [reductiontarget] void lbChecked(int stayers);
+    entry [reductiontarget] void lbBuffered(int left);
+    entry [reductiontarget] void lbSecondDone();
     entry void waiting(int idx);
     entry void received(int idx);
     entry void quiet();
@@ -61,6 +72,7 @@ mainmodule zc_post_rules
     entry void sendPoster(int tag, char fill);
     entry void sendVictim(CProxy_Victim v, int tag, char fill);
     entry void sendThr(int kind, int tag, int n);
+    entry void sendPostSize(int tag);
   };
 
   group [migratable] Poster
@@ -79,6 +91,17 @@ mainmodule zc_post_rules
     entry void count();
     entry void postFor(int idx, int tag);
     entry void removeAll();
+    entry void lbSteps(int steps);
+  };
+
+  // larger_*, smaller_*: a posted buffer whose size differs from the source; huge_*: a 2 GiB source
+  group PostSize
+  {
+    entry PostSize();
+    entry void post(int tag);
+    entry void recv(int tag, int n, nocopypost char data[n]);
+    entry void recv2(int na, int nb, nocopypost char a[na], nocopypost char b[nb]);
+    entry void recvHuge(int tag, int n, nocopypost double data[n]);
   };
 
   // threaded: CkPostBuffer after a suspend in a [threaded] entry method
@@ -123,5 +146,16 @@ mainmodule zc_post_rules
     entry void orderRound(int phase);
     entry void probe();
     entry void check();
+    // stale_resume
+    entry void holdRelease();
+    entry void staleSecond();
+    entry void staleCheck();
+    // stale_resume -lb_here, -lb_user_here
+    entry void lbStay();
+    entry void lbRelease();
+    entry void lbCheck();
+    // stale_resume -lb_buffered_here
+    entry void lbStayBuffered();
+    entry void lbStep2();
   };
 }

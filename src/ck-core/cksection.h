@@ -26,16 +26,17 @@
 class CkSectionInfo {
 public:
 
-  /// Pointer to mCastEntry (used by CkMulticast)
+  /// Used by CkMulticast: in a section proxy, the section's record on its home
+  /// PE; in a cookie from CkGetSectionInfo, a spanning tree entry
   void *val;
   /// Array/group ID of the array/group that has been sectioned
   CkGroupID aid;
-  /// The pe on which this object has been created
+  /// The PE that val is valid on
   int pe;
   /// Counter tracking the last reduction that has traversed this section (used by CkMulticast)
   int redNo;
 
-  CkSectionInfo() : val(NULL), pe(-1), redNo(0) { }
+  CkSectionInfo() : val(NULL), pe(-1), redNo(0) { aid.setZero(); }
 
   CkSectionInfo(CkArrayID _aid, void *p = NULL)
     : val(p), aid(_aid), pe(CkMyPe()), redNo(0) { }
@@ -53,9 +54,10 @@ public:
   inline void* &get_val() { return val; }
   inline CkGroupID &get_aid() { return aid; }
   inline CkGroupID get_aid() const { return aid; }
-};
 
-PUPbytes(CkSectionInfo)
+  /// Packed as bytes. A restart from disk empties the cookie (val, redNo).
+  void pup(PUP::er &p);
+};
 
 // ----------- CkMcastBaseMsg -----------
 

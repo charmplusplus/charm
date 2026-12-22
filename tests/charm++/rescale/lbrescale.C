@@ -105,7 +105,7 @@
  * -pinned: the first Cell on each dropped PE is not migratable. The request
  * must be refused at its step, naming the pinned Cell of the lowest dropped
  * PE ("(K in all): Cell(k) of array A on PE p, which is not migratable
- * [combo P28]", K the number of dropped PEs), and the census of that step
+ * [combo P54]", K the number of dropped PEs), and the census of that step
  * must find the pinned Cell alone on each dropped PE.
  * -pinnedonly: as -pinned, and the dropped PE starts with the pinned Cell
  * only, so no migratable element is on it at the step.
@@ -204,7 +204,7 @@ class Main : public CBase_Main {
   int target = -1;
   bool keep0 = true, keepLast = true;
   // Evacuation (+rescale_test_evacuate): the dropped PEs; the census of each
-  // step; the steps of the carried-out request that drops PEs and of the P28
+  // step; the steps of the carried-out request that drops PEs and of the P54
   // refusal; -avail's PE and the vector the program set.
   bool keepMid = true, pinned = false, pinnedOnly = false, keepAll = false, evacuating = false;
   bool readyLate = false;
@@ -658,7 +658,7 @@ public:
     verifyArmed = -1;  // the request is disarmed with the step's resume, unordered here
     if (r.outcome == CK_RESCALE_REFUSED) {
       const bool allowed =
-          pinned ? strstr(r.text, (pinnedName + " [combo P28]").c_str()) != nullptr
+          pinned ? strstr(r.text, (pinnedName + " [combo P54]").c_str()) != nullptr
           : (mode == REFUSE_PERSISTENT || mode == REFUSE_REGION) ? strstr(r.text, "at step") != nullptr
           : mode == ASYNC_ELSEWHERE ? strstr(r.text, "at step") == r.text &&
                                           strstr(r.text, "[combo M23]") != nullptr

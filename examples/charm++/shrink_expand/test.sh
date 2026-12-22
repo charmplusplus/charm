@@ -24,8 +24,16 @@ mode=$1; shift
 out=server.out
 "$@" ++server-port 0 > "$out" 2>&1 &
 spid=$!
-# The launcher (testrun) runs the server as its child.
-stop() { pkill -9 -P $spid 2>/dev/null; kill -9 $spid 2>/dev/null; }
+# The launcher (testrun) runs the server as its child; in a 2-process run the
+# servers are lcrun's children, below testrun.
+# descendants <pid>: every process below pid.
+descendants() { for c in $(pgrep -P "$1" 2>/dev/null); do echo "$c"; descendants "$c"; done; }
+# stop: the whole tree is listed first, so no process is missed when a parent
+# exits; SIGTERM lets lcrun clean up, then SIGKILL ends what is left.
+stop() {
+  pids="$(descendants $spid) $spid"
+  kill -TERM $pids 2>/dev/null; sleep 2; kill -9 $pids 2>/dev/null
+}
 # waitfor <pattern>: waits up to 60 s for a line of server.out matching pattern.
 waitfor() {
   i=0

@@ -387,112 +387,54 @@ void CkDelegateMgr::ArraySectionSend(CkDelegateData *pd,int ep,void *m, int nsid
 /*** Proxy <-> delegator communication */
 CkDelegateData::~CkDelegateData() {}
 
-CkDelegateData *CkDelegateMgr::DelegatePointerPup(PUP::er &p,CkDelegateData *pd) {
-  return pd; // default implementation ignores pup call
-}
-
 /** FIXME: make a "CkReferenceHandle<CkDelegateData>" class to avoid
    this tricky manual reference counting business... */
 
 void CProxy::ckDelegate(CkDelegateMgr *dTo,CkDelegateData *dPtr) {
  	if (dPtr) dPtr->ref();
 	ckUndelegate();
-	delegatedMgr = dTo;
 	delegatedPtr = dPtr;
-        delegatedGroupId = delegatedMgr->CkGetGroupID();
-        isNodeGroup = delegatedMgr->isNodeGroup();
+        delegatedGroupId = dTo->CkGetGroupID();
+        isNodeGroup = dTo->isNodeGroup();
 }
 void CProxy::ckUndelegate(void) {
-	delegatedMgr=NULL;
         delegatedGroupId.setZero();
 	if (delegatedPtr) delegatedPtr->unref();
 	delegatedPtr=NULL;
 }
 
-/// Copy constructor
+/// Copy constructor: the copy shares src's delegate data.
 CProxy::CProxy(const CProxy &src)
-  :delegatedMgr(src.delegatedMgr), delegatedGroupId(src.delegatedGroupId), 
+  :delegatedPtr(src.delegatedPtr), delegatedGroupId(src.delegatedGroupId),
    isNodeGroup(src.isNodeGroup) {
-    delegatedPtr = NULL;
-    if(delegatedMgr != NULL && src.delegatedPtr != NULL) {
-        delegatedPtr = src.delegatedMgr->ckCopyDelegateData(src.delegatedPtr);
-    }
+	if (delegatedPtr) delegatedPtr->ref();
 }
 
 /// Assignment operator
 CProxy& CProxy::operator=(const CProxy &src) {
-	CkDelegateData *oldPtr=delegatedPtr;
+	// ref before ckUndelegate unrefs: the two may share delegate data.
+	CkDelegateData *newPtr=src.delegatedPtr;
+	if (newPtr) newPtr->ref();
 	ckUndelegate();
-	delegatedMgr=src.delegatedMgr;
         delegatedGroupId = src.delegatedGroupId; 
         isNodeGroup = src.isNodeGroup;
-
-        if(delegatedMgr != NULL && src.delegatedPtr != NULL)
-            delegatedPtr = delegatedMgr->ckCopyDelegateData(src.delegatedPtr);
-        else
-            delegatedPtr = NULL;
-
-        // subtle: do unref *after* ref, because it's possible oldPtr == delegatedPtr
-	if (oldPtr) oldPtr->unref();
+        delegatedPtr = newPtr;
 	return *this;
 }
 
+// A packed proxy names its delegate manager by group id; it needs no lookup,
+// so it can be packed and unpacked where the manager has no branch.
 void CProxy::pup(PUP::er &p) {
-  if (!p.isUnpacking()) {
-    if (ckDelegatedTo() != NULL) {
-      delegatedGroupId = delegatedMgr->CkGetGroupID();
-      isNodeGroup = delegatedMgr->isNodeGroup();
-    }
+  if (delegatedPtr != NULL) {
+    if (!p.isUnpacking())
+      CkAbort("CProxy::pup: a proxy that carries per-proxy delegate data (the CkDelegateData "
+              "given to ckDelegate) cannot be packed; CkDelegateMgr::DelegatePointerPup is "
+              "no longer supported");
+    delegatedPtr->unref();
+    delegatedPtr = NULL;
   }
   p|delegatedGroupId;
-  if (!delegatedGroupId.isZero()) {
-    p|isNodeGroup;
-    if (p.isUnpacking()) {
-      delegatedMgr = ckDelegatedTo(); 
-    }
-
-    int migCtor = 0, cIdx; 
-    if (!p.isUnpacking()) {
-      if (isNodeGroup) {
-        CmiImmediateLock(CksvAccess(_nodeGroupTableImmLock));
-        cIdx = CksvAccess(_nodeGroupTable)->find(delegatedGroupId).getcIdx(); 
-        migCtor = _chareTable[cIdx]->migCtor; 
-        CmiImmediateUnlock(CksvAccess(_nodeGroupTableImmLock));
-      }
-      else  {
-        CmiImmediateLock(CkpvAccess(_groupTableImmLock));
-        cIdx = CkpvAccess(_groupTable)->find(delegatedGroupId).getcIdx();
-        migCtor = _chareTable[cIdx]->migCtor; 
-        CmiImmediateUnlock(CkpvAccess(_groupTableImmLock));
-      }         
-    }
-
-    p|migCtor;
-
-    // if delegated manager has not been created, construct a dummy
-    // object on which to call DelegatePointerPup
-    if (delegatedMgr == NULL) {
-
-      // create a dummy object for calling DelegatePointerPup
-      int objId = _entryTable[migCtor]->chareIdx; 
-      auto *obj = CkAllocateChare(objId); 
-      CkInvokeEP(obj, migCtor, NULL);
-      delegatedPtr = static_cast<CkDelegateMgr *> (obj)
-        ->DelegatePointerPup(p, delegatedPtr);           
-      free(obj);
-
-    }
-    else {
-
-      // delegated manager has been created, so we can use it
-      delegatedPtr = delegatedMgr->DelegatePointerPup(p,delegatedPtr);
-
-    }
-
-    if (p.isUnpacking() && delegatedPtr) {
-      delegatedPtr->ref();
-    }
-  }
+  if (!delegatedGroupId.isZero()) p|isNodeGroup;
 }
 
 /**** Array sections */
@@ -540,6 +482,18 @@ void CkSectionID::operator=(const CkSectionID &sid) {
   pelist = sid.pelist;
   _elems = sid._elems;
   bfactor = sid.bfactor;
+}
+
+// val points into the process that wrote a disk checkpoint (to an mCastRoot
+// in a section proxy's cookie, to an mCastEntry in a member's), and
+// CkMulticastMgr checkpoints neither: the section is delegated again after
+// the restart and its reduction numbers start again at 0.
+void CkSectionInfo::pup(PUP::er &p) {
+  p((char *)this, sizeof(*this));
+  if (p.isUnpacking() && _inrestart) {
+    val = NULL;
+    redNo = 0;
+  }
 }
 
 void CkSectionID::pup(PUP::er &p) {
@@ -2288,8 +2242,24 @@ void CkSendMsgBranchInline(int eIdx, void *msg, int destPE, CkGroupID gID, int o
   CkSendMsgBranch(eIdx, msg, destPE, gID, opts & (~CK_MSG_INLINE));
 }
 
+// A negative PE would make _sendMsgBranch broadcast a send that quiescence
+// detection counts once.
+static void _abortNegativeBranch(int eIdx, int pe, bool node)
+{
+  const char *name = _entryTable[eIdx]->name;
+  const char *paren = strchr(name, '(');  // the name without the parameters
+  CkAbort("A send to the entry method %s::%.*s through a %s element proxy (or callback) "
+          "with index %d. An element proxy needs a %s number; to reach every branch, "
+          "call the entry method on the %s proxy.",
+          _chareTable[_entryTable[eIdx]->chareIdx]->name,
+          paren != nullptr ? (int)(paren - name) : (int)strlen(name), name,
+          node ? "nodegroup" : "group", pe, node ? "node" : "PE",
+          node ? "nodegroup" : "group");
+}
+
 void CkSendMsgBranch(int eIdx, void *msg, int pe, CkGroupID gID, int opts)
 {
+  if (pe < 0) _abortNegativeBranch(eIdx, pe, false);
   if (opts & CK_MSG_INLINE) {
     CkSendMsgBranchInline(eIdx, msg, pe, gID, opts);
     return;
@@ -2452,6 +2422,7 @@ void CkSendMsgNodeBranchInline(int eIdx, void *msg, int node, CkGroupID gID, int
 
 void CkSendMsgNodeBranch(int eIdx, void *msg, int node, CkGroupID gID, int opts)
 {
+  if (node < 0) _abortNegativeBranch(eIdx, node, true);
   if (opts & CK_MSG_INLINE) {
     CkSendMsgNodeBranchInline(eIdx, msg, node, gID, opts);
     return;

@@ -25,6 +25,7 @@ DIRS = \
   io_read \
   io_sessions \
   io_post_tag \
+  io_serveread \
   groupdep_creator \
   sparse \
   sparse-coro \
@@ -44,6 +45,7 @@ DIRS = \
   varTRAM \
   dynamic_insertion \
   dynamic_insertion_deletion \
+  member_insert \
   amr_1d_random \
   amr_1d_simple \
   anytime_migration \
@@ -72,9 +74,11 @@ DIRS = \
   reduction_migrate_ahead \
   reduction_empty_kid \
   reduction_while_inserting \
+  immigrate_before_array \
   bcast_epoch_wrap \
   section_migrate \
-  mcast_remote \
+  section_offhome \
+  section_restart \
   xarray_section_reduction \
   bcast_zcpup \
   arraymap_insert_abort \

@@ -1,5 +1,7 @@
 mainmodule xarray_section_reduction {
   readonly CProxy_Main mainProxy;
+  readonly CProxy_Owner ownerProxy;
+  readonly int migrateRoot;
 
   message WorkMsg;
 
@@ -11,10 +13,18 @@ mainmodule xarray_section_reduction {
     entry void maxResultB(CkReductionMsg *m);
     entry void sumCountResult(CkReductionMsg *m);
     entry void checkProgress();
+    entry void clientResult(CkReductionMsg *m);
   };
 
   array [1D] Elem {
     entry Elem(int arrayNum);
     entry void work(WorkMsg *m);
+  };
+
+  array [1D] Owner {
+    entry Owner();
+    entry void start(std::vector<CkArrayID> aids, std::vector<std::vector<CkArrayIndex>> elems);
+    entry void moveAndSend(int round);
+    entry void send(int round);
   };
 };

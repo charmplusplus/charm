@@ -135,8 +135,10 @@
  * need a centralized balancer, for example +balancer GreedyRefineCentralLB),
  * and every Tally branch, which registers its CkRescaleOnRequest callback in
  * its constructor and again in its pup when unpacking, must report the
- * request before quiescence. The
- * request gets no step and no reply: the run exits at quiescence.
+ * request: at quiescence, Main requires exactly one reduction round of these
+ * reports, summing to CkNumPes() (none: a registration lost at the restart;
+ * two or more: a branch registered more than once). The request gets no step
+ * and no reply: the run exits at quiescence.
  *
  * Expected aborts: -orderinmain orders the rescale point in Main's
  * constructor, before startup has finished; -pollnested orders it and then
@@ -327,11 +329,11 @@ class Main : public CBase_Main {
   int lbSteps = 0, cellMigrations = 0;  // -lb
   int movedCell = -1, movedTo = -1;      // -migratemeearly
   int warningPolls = 0;                  // -holdwarn
-  // -ckpt, in the restarted run: the request made at the end, and whether
-  // every Tally branch reported it.
+  // -ckpt, in the restarted run: the request made at the end, and the number
+  // of reduction rounds in which the Tally branches reported it.
   bool afterRestart = false;
   int restartRequest = 0;
-  bool requestSeenEverywhere = false;
+  int requestRounds = 0;
 
 public:
   Main(CkArgMsg *m) {
@@ -745,12 +747,13 @@ public:
     CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
   }
 
-  // -ckpt, restarted run: every Tally branch reported the request.
+  // -ckpt, restarted run: one reduction round of the Tally branches' reports
+  // of the request. requestQuiet requires exactly one round.
   void requestAnnounced(int n) {
     if (n != CkNumPes())
       CkAbort("rescale: %d Tally branches reported request %d, expected %d\n",
               n, restartRequest, CkNumPes());
-    requestSeenEverywhere = true;
+    requestRounds++;
   }
 
   // The request gets no step, so a reply is a refusal.
@@ -762,11 +765,16 @@ public:
   }
 
   void requestQuiet() {
-    if (!requestSeenEverywhere)
+    if (requestRounds == 0)
       CkAbort("rescale: request %d was not reported by every Tally branch by "
               "quiescence after the restart (CkRescaleOnRequest callbacks are "
               "not restored by +restart)\n",
               restartRequest);
+    if (requestRounds != 1)
+      CkAbort("rescale: request %d was reported in %d reduction rounds by "
+              "quiescence after the restart, expected 1 (a Tally branch "
+              "registered its CkRescaleOnRequest callback more than once)\n",
+              restartRequest, requestRounds);
     CkPrintf("rescale: request %d announced on every PE after the restart\n",
              restartRequest);
     CkExit(0);

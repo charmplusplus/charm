@@ -42,10 +42,11 @@ on:
       - 'src/ck-ldb/**'
       - 'src/ck-core/cklocation.*'
       - 'tests/charm*/load_balancing/**'
-      # ckrdma.C routes device (D2D) completions, and xi-Parameter.C emits the
-      # sender-side device call, so both can break the device path on their own.
+      # ckrdma.C routes device (D2D) completions, and charmxi emits the device
+      # calls on both sides (xi-Parameter.C, xi-Entry.C), so both can break the
+      # device path on their own.
       - 'src/ck-core/ckrdma.*'
-      - 'src/xlat-i/xi-Parameter.C'
+      - 'src/xlat-i/**'
       # Device channels (CkChannel), and core files with code that only a CUDA
       # or HIP build compiles: the channels' migration hooks and the device
       # migration payload with its entries (cklocation.*, cklocrec.h), the
@@ -59,6 +60,8 @@ on:
       - 'src/ck-core/init.C'
       - 'src/ck-core/ck.C'
       - 'src/ck-core/ckdyn.*'
+      # ckdyntest's device phases, compiled below (same '+' caveat as above).
+      - 'tests/charm*/ckdyn/**'
       # The device half of PUP (bytes_device, pup_buffer_device and the device
       # manifest) compiles only in a CUDA or HIP build.
       - 'src/util/pup.h'
@@ -101,10 +104,11 @@ on:
       - 'src/ck-ldb/**'
       - 'src/ck-core/cklocation.*'
       - 'tests/charm*/load_balancing/**'
-      # ckrdma.C routes device (D2D) completions, and xi-Parameter.C emits the
-      # sender-side device call, so both can break the device path on their own.
+      # ckrdma.C routes device (D2D) completions, and charmxi emits the device
+      # calls on both sides (xi-Parameter.C, xi-Entry.C), so both can break the
+      # device path on their own.
       - 'src/ck-core/ckrdma.*'
-      - 'src/xlat-i/xi-Parameter.C'
+      - 'src/xlat-i/**'
       # Device channels (CkChannel), and core files with code that only a CUDA
       # or HIP build compiles: the channels' migration hooks and the device
       # migration payload with its entries (cklocation.*, cklocrec.h), the
@@ -118,6 +122,8 @@ on:
       - 'src/ck-core/init.C'
       - 'src/ck-core/ck.C'
       - 'src/ck-core/ckdyn.*'
+      # ckdyntest's device phases, compiled below (same '+' caveat as above).
+      - 'tests/charm*/ckdyn/**'
       # The device half of PUP (bytes_device, pup_buffer_device and the device
       # manifest) compiles only in a CUDA or HIP build.
       - 'src/util/pup.h'
@@ -354,9 +360,26 @@ jobs:
             echo "::error::libcharm.so has an undefined CUDA device-runtime symbol and cannot be loaded"
             exit 1
           fi
+      - name: ckdyntest compiles
+        # CkDyn's device slots (device/*, devpersist/*, hapi phases), which
+        # only a CUDA or HIP build compiles; running them needs a device.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/ckdyn OPTS="-g"
       - name: migmanifest compiles
         # pup_buffer_device, the device manifest and hapiFreeMigratable: the
         # staged migration's arena receive.
         run: |
           make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/migmanifest \
             OPTS="-g"
+      - name: gpumapnone compiles
+        # +gpumap none with devices selected by the program.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/gpumapnone \
+            OPTS="-g"
+      - name: persistent (device regions) compiles
+        # Device regions and streams on the native device operations, and
+        # their migration (CkDeviceMalloc, pup_buffer_device, reopen); running
+        # them needs GPUs.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/persistent \
+            GPU=cuda CUDATOOLKIT_HOME=${{ matrix.cuda_home }} OPTS="-g"

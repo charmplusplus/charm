@@ -1,0 +1,46 @@
+mainmodule section_offhome {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_User userProxy;
+  readonly CkGroupID mcastGid;
+  readonly CProxySection_Elem sharedSec;
+  readonly int rounds;
+  readonly int bytes;
+  readonly int lbRecord;
+
+  message WorkMsg { char pad[]; };
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void result(CkReductionMsg *m);
+    entry void resetDone(int round);
+    entry void fromContribution(CkReductionMsg *m);
+    entry void quiescent();
+  };
+
+  group OffHome : CkArrayMap {
+    entry OffHome(int span, int shift);
+  };
+
+  array [1D] Elem {
+    entry Elem(int arrayNum);
+    entry void work(WorkMsg *m);
+  };
+
+  group Grp {
+    entry Grp();
+    entry void work(WorkMsg *m);
+  };
+
+  group Sender {
+    entry Sender();
+    entry void sharedStep(int n);
+  };
+
+  array [1D] User {
+    entry User();
+    entry void take(CProxySection_Elem single, CProxySection_Elem cross, CProxySection_Grp grp);
+    entry void round(int r);
+    entry void resetCross(int r);
+    entry void closing(int step);
+  };
+};

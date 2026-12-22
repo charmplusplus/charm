@@ -39,20 +39,46 @@ step in `.github/workflows/reconverse-ci.yaml`), that an abort message has the
 text the description quotes. Read only what an item needs. The run has a cost
 limit; when a tool result says the budget is used up, answer with what you have.
 
+## Which items this diff triggers
+
+Judge only the items the diff triggers; give every other item the status
+`not triggered`. The comment lists those in one line.
+
+- Item 1 (Cells): the diff changes a matrix cell, a refusal or a rule: it adds
+  or changes a refusal or rule check between two features, a hold, a test of a
+  pair of features, or section 4 of `doc/internals/feature-combinations.md`.
+- Item 3 (Refused and rule-checked cells): the diff adds or changes a refusal
+  or a rule check.
+- Item 4 (Holds and added mechanisms): the diff adds a hold, hook, buffer or
+  state split.
+- Item 6 (Simple-mode cost): the diff changes a function on a per-message or
+  per-step path. A changed F6-listed file is a hint, not the trigger: a new
+  function that only a new API calls, a comment, or a test hook does not
+  trigger it.
+- Items 2 (Supported cells) and 5 (Review findings): when item 1 or item 3 is
+  triggered.
+
+When you are unsure whether the diff triggers an item, judge the item.
+
 ## Status words
 
 Give each item exactly one of:
 
 - `satisfied`: the description gives what the item asks for, and the diff and
   the code agree with it.
-- `not satisfied`: the description leaves out a part the item asks for, or
-  the diff or the code contradicts the description. A part that is left out
-  counts as not satisfied unless the description gives a reason the part does
-  not apply and the diff agrees with that reason. A ticked checkbox is not
-  evidence by itself.
+- `not satisfied`: the diff or the code contradicts what the description
+  claims, or the diff shows a real gap that the item asks about: for example,
+  a refusal added with no test, a hold with no bound, or a matrix cell the
+  code changes while the policy file is not in the diff. A ticked checkbox is
+  not evidence by itself.
+- `not stated`: the description does not address the item, or a part of it,
+  and the diff does not contradict anything; the reviewer has to ask. Use it
+  for an omission in the description, `not satisfied` for a gap in the code or
+  tests.
 - `unclear`: the description gives the information, but you cannot check it
   from the diff, the code and the pull request's comments, for example a
   measurement on a machine, or a substitute run outside CI.
+- `not triggered`: the diff does not trigger the item (see above).
 - `not applicable`: only when the pull request is not a runtime-core change in
   the template's sense, that is, it changes no file under `src/ck-core`,
   `src/ck-ldb`, `src/conv-*`, the runtime part of `src/util` or reconverse
@@ -61,16 +87,20 @@ Give each item exactly one of:
   changes runtime-core files, every item is judged as for any other pull
   request, and item 1 is `not satisfied` with that contradiction as evidence.
 
-An item whose honest answer is "none" (no matrix cell changes, no hold is added,
-no listed file is touched) is `satisfied` when the description says "none" (or
-the equivalent the template gives, such as "no listed file") and the diff
-agrees. If the description does not say it, the item is `not satisfied`.
+An item whose honest answer is "none" (no matrix cell changes, no review
+finding, no listed file touched) is `satisfied` when the description says
+"none" (or the equivalent the template gives, such as "no listed file") and
+the diff agrees, and `not stated` when the description does not say it.
 
 ## What to check, item by item
 
 The template's section may be titled "Feature combinations"; F1 calls it
 "Combinations". Accept either heading, and accept the information anywhere in
 the description if it is clearly labelled.
+
+The template's section starts with a line of links to the policy. If the
+description's section does not have it, say so in one line after the items,
+asking the author to restore it. It is not an item and changes no status.
 
 1. **Cells (F1, F3).** The description states the feature, "turn N, step k of
    m", and the matrix cells added or changed, each with a status word from
@@ -92,12 +122,16 @@ the description if it is clearly labelled.
    Check that each named test exists in the diff or the tree, and whether a CI
    job runs it.
 3. **Refused and rule-checked cells (F2, F5).** For each refusal or rule check
-   the diff adds or changes: one expected-abort test that greps the message
-   (the `expect_abort` macro in `tests/charm++/persistent/Makefile`, or
-   `tests/rescale_noop/expect_refusal.cmake` in reconverse); a message that
+   the diff adds or changes: one test that greps the message, either an
+   expected-abort test (the `expect_abort` macro in
+   `tests/charm++/persistent/Makefile`, or
+   `tests/rescale_noop/expect_refusal.cmake` in reconverse) or, for a refusal
+   sent as a reply (a call with a reply channel, such as a rescale request's
+   callback), a test that checks the refused reply's message; a message that
    names both features, the remedy and the cell id in the form `[combo M24]`;
    and, when both features are command-line or build options, the check at
-   startup. Read the abort calls (`CkAbort`, `CmiAbort`) that the diff adds.
+   startup. Read the abort calls (`CkAbort`, `CmiAbort`) and the refusal
+   replies that the diff adds. A refusal with no test is `not satisfied`.
 4. **Holds and added mechanisms (F3, F4).** For each hold, hook, buffer or
    state split the diff adds: the supported cell that needs it; the test that
    fails when it is removed; where the hold is raised, each event that
@@ -108,16 +142,20 @@ the description if it is clearly labelled.
    timer decides protocol state, and no test orders events by a delay: look
    in the diff for `sleep`, `usleep`, `CcdCallFnAfter` and timeouts used to
    order events.
-5. **Review findings (F2).** The description has a table with one row per
-   finding: the finding; inside or outside the supported set; the action (a
-   fix and the test name, or a refusal and an issue number, or an issue
-   number with likelihood, ease and orthogonality as L/M/H). Before any
-   review, "none yet" is `satisfied`. If the pull request's reviews or
+5. **Review findings (F2).** Each finding gives: the finding; inside or
+   outside the supported set; the action (a fix and the test name, or a
+   refusal and an issue number, or an issue number with likelihood, ease and
+   orthogonality as L/M/H). "none" (or "none yet" before any review) is
+   `satisfied`; up to 3 findings may be a short list; more need a table. If the pull request's reviews or
    comments raise a finding that is not in the table, the item is
    `not satisfied`; name the finding.
 6. **Simple-mode cost (F6).** The message says which changed files are listed
-   in F6. If none is, the description should say "no listed file". If one is,
-   the description gives before and after numbers: pingpong at 8 B to 4 KiB,
+   in F6. If none is, the description should say "no listed file". If a listed
+   file changes but no function on the per-message or per-step path does, a
+   one-line argument is enough ("no function on the delivery or step path
+   changed", or an objdump comparison of the listed functions); check it
+   against the diff. If such a function changes, the description gives before
+   and after numbers: pingpong at 8 B to 4 KiB,
    and AtSync step time at 1, 16 and 256 elements per PE (or per GPU when
    GPUs are used), production build, median of 5, and it explains any
    difference above about 2% or the run-to-run spread, whichever is larger.
@@ -156,7 +194,9 @@ accepted):
 ```
 
 `items` has one entry per template item, in the template's order. `status` is
-exactly one of `satisfied`, `not satisfied`, `unclear`, `not applicable`. Use
+exactly one of `satisfied`, `not satisfied`, `not stated`, `unclear`,
+`not triggered`, `not applicable`. For a `not triggered` item, the evidence says
+in a few words why the diff does not trigger it. Use
 `notes` for things the items do not cover, for example a matrix cell the code
 changes that the description does not mention, or what you could not check
 because the budget ran out. The script adds the head commit, the cost and the

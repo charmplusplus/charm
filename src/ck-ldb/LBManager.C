@@ -539,10 +539,21 @@ void _loadbalancerInit()
   CmiGetArgDoubleDesc(argv, "+LBLoadVectorAbove", &_lb_args.loadVectorAbove(),
                       "Balance both load dimensions (host time and device occupancy) when neither "
                       "has slack below this fraction of the binding one (default 0.5; >1 never)");
-  // Transfer-cost table for MetisLB's cross-group edges; without it, the
-  // built-in table.
+  // Transfer-cost table for MetisLB's cross-group edges and DiffusionLB's
+  // moves between processes; without it, MetisLB uses the built-in table and
+  // DiffusionLB prices nothing.
   CmiGetArgStringDesc(argv, "+LBCostConfig", (char**)&_lb_args.costConfig(),
-                      "Path to the transfer-cost table MetisLB prices cross-group edges with");
+                      "Path to the transfer-cost table MetisLB and DiffusionLB price transfers with");
+  CmiGetArgIntDesc(argv, "+LBDiffusionNumNbors", &_lb_args.diffusionNumNbors(),
+                   "DiffusionLB neighbours per process, chosen by the bytes its objects send (default 6); processes that send nothing get neighbours around them, and a few edges may be added to connect the graph");
+  CmiGetArgDoubleDesc(argv, "+LBDiffusionBeta", &_lb_args.diffusionBeta(),
+                      "DiffusionLB second-order momentum of the rounds, in [1,2) (default 1.0: first order)");
+  CmiGetArgDoubleDesc(argv, "+LBDiffusionMinImbalance", &_lb_args.diffusionMinImbalance(),
+                      "DiffusionLB leaves an imbalance between processes below this fraction of the mean alone (default 0.10)");
+  CmiGetArgDoubleDesc(argv, "+LBDiffusionMaxMoveFrac", &_lb_args.diffusionMaxMoveFrac(),
+                      "DiffusionLB moves at most this fraction of a process's migratable load to other processes per step (default 1.0)");
+  CmiGetArgDoubleDesc(argv, "+LBDiffusionWithinTolerance", &_lb_args.diffusionWithinTolerance(),
+                      "DiffusionLB keeps an object on its PE while the PE stays within this fraction above its process's mean (default 0.03)");
 
   // set alpha and beta
   _lb_args.alpha() = PER_MESSAGE_SEND_OVERHEAD_DEFAULT;
@@ -632,6 +643,11 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBDiffusionHostDim");
   _registerCommandLineOpt("+LBLoadVectorAbove");
   _registerCommandLineOpt("+LBCostConfig");
+  _registerCommandLineOpt("+LBDiffusionNumNbors");
+  _registerCommandLineOpt("+LBDiffusionBeta");
+  _registerCommandLineOpt("+LBDiffusionMinImbalance");
+  _registerCommandLineOpt("+LBDiffusionMaxMoveFrac");
+  _registerCommandLineOpt("+LBDiffusionWithinTolerance");
   _registerCommandLineOpt("+MetaLB");
   _registerCommandLineOpt("+MetaLBGpuTrigger");
   _registerCommandLineOpt("+MetaLBGpuTolerance");
@@ -1044,7 +1060,7 @@ void LBManager::stepAvailVector(std::vector<char>& bitmap) const
   if (available == 0)
     CkAbort("CkRescaleRequest: request %d (+rescale_test_evacuate) drops every PE that "
             "set_avail_vector leaves available, so no PE is available at its load balancing "
-            "step [combo P29]: keep one of those PEs in the request, or make another PE "
+            "step [combo P55]: keep one of those PEs in the request, or make another PE "
             "available with set_avail_vector\n",
             rescale_pending.seq);
 }
@@ -1891,7 +1907,7 @@ bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* 
     *finished = r.seq;
     rescaleReply(r.reply, CK_RESCALE_REFUSED, r.seq, step, r.postponements,
                  "%s, an element is on a PE that is unavailable at the step (%d in all): %s "
-                 "[combo P28]: the PEs that a request drops (+rescale_test_evacuate) must be "
+                 "[combo P54]: the PEs that a request drops (+rescale_test_evacuate) must be "
                  "empty after the step; make those elements migratable (setMigratable) and "
                  "balance with +balancer GreedyRefineCentralLB, or keep their PEs",
                  when, v[kRescaleLeft], d.left);

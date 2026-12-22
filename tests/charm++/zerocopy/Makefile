@@ -2,14 +2,16 @@ DIRS = \
   large_bcast \
   zerocopy_with_qd \
   direct_api \
-  zc_post_modify_size \
   dereg_and_nodereg \
   bcast_nonzero_root \
   pup_buffer \
+  pup_buffer_empty \
+  nocopy_empty \
   zc_post_async \
   chare_post \
   zc_send_noleak \
   zc_post_noleak \
+  zc_post_exclusive \
   zc_post_demand \
   readonly_zc \
   zc_post_rules \

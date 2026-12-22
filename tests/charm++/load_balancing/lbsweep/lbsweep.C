@@ -2,10 +2,16 @@
 // and checks the placement after each AtSync step.
 //
 // Elements report a modelled load (usesAutoMeasure = false, UserSetLBLoad),
-// so the checks do not depend on timing. PackedMap starts 3/4 of the
+// so the checks do not depend on timing: the statistics use the loads they
+// set. Time spent outside elements is the PEs' measured background, which the
+// Makefile's runs leave out of the balancers' statistics (+LBNoBackground)
+// except with -spin. PackedMap starts 3/4 of the
 // elements on PE 0 and the rest on PEs 1..P/2-1 (all on PE 0 when P < 4),
 // leaving the upper half of the PEs empty. Every element exchanges a message with both ring
-// neighbours each iteration, so communication-aware balancers see a graph.
+// neighbours each iteration, so communication-aware balancers see a graph;
+// with -ghosts 0 no element sends anything, and the graph is empty; with
+// -ghosts 2 element i exchanges with element i^1 only, and the graph is
+// pairs.
 // Elements with i % nonmig == 0 (-nonmig, default 16, 0 for none) are
 // non-migratable and must never move.
 //
@@ -19,6 +25,20 @@
 //   rotate   every migratable element moved from PE p to (p+1)%P
 //   dummy    no element moved
 //   random   integrity checks only
+//   distlb   what DistributedLB guarantees whatever its random choices and the
+//            order of its messages, with r its target ratio
+//            (+DistLBTargetRatio) and avg the mean load over all PEs: nothing
+//            moves while the busiest PE is within r x avg; otherwise a PE that
+//            gives load started above r x avg and ends above r x avg less the
+//            largest migratable element load, and a PE that receives load
+//            started below r x avg and ends at most at the first phase's
+//            threshold max(r x avg, (max + avg) / 2), so the busiest PE gets
+//            no busier.
+//            Step 0 must move an element when every PE below r x avg has room
+//            under it for the lightest migratable element of the busiest PE;
+//            that fails only if no gossip message reached the busiest PE (each
+//            PE sends at most 2 log2 P + 1 rounds to two random PEs; with 4 PEs
+//            the chance is below 1e-7)
 // -expect also takes one class per step separated by slashes, for runs that
 // give several +balancer options (step s uses the s-th class, the last one
 // for the rest): -expect rotate/dummy.
@@ -40,9 +60,30 @@
 // ones the initial placement keeps off PE 0) weigh 6 units each and the others
 // 1, on every step.
 //
+// With -grid X the elements form an X by n/X torus (X and n/X at least 3) and
+// each exchanges a message with its four neighbours instead of two on a ring.
+// -profile block is 1 unit everywhere and, from step 2 on, 3 units in the
+// lower left quarter-by-quarter square of that torus (the first n/16 elements
+// without -grid).
+//
+// With -noise f an element reports its load times 1 + f while it is on a PE p
+// with (p + step) % 4 == 0, as a measured load that is off on some PEs; the
+// checks use the true loads. With -noisegroup g as well, the PEs whose load is
+// off are those of every other block of g PEs, (p / g + step) % 2 == 0: with
+// +LBTestDevices P/g, a whole device group.
+//
+// With -edges 0 the elements exchange no messages: the object graph has no
+// edges. With -clusters c (no -grid) the elements form c rings, one per equal
+// block of them, instead of one: with -map process and a multiple of c
+// processes, the processes form c groups with no bytes between them.
+//
+// -graphcheck 1 checks DiffusionLB's graph builder (diffusionBuildGraph, in
+// DiffusionGraph.h) on PE 0 on fixed inputs, and exits without balancing.
+//
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
-// reaches Main, which calls CkStartLB().
+// reaches Main, which calls CkStartLB(). With -manual 2 Main has every PE call
+// CkStartLB() instead, which a distributed (DistBaseLB) balancer needs.
 //
 // With -leave p PE p is no longer available from step 1 on: after step 0 PE 0
 // clears it in the availability vector (set_avail_vector), and only then do
@@ -58,10 +99,27 @@
 // unscaled loads. A power of two scales every sum and comparison exactly, so a
 // balancer whose decisions depend only on load ratios decides the same.
 //
-// With -spin s element 3n/4 (on PE 1 when P >= 4) busy-waits s seconds of
-// wall time in step 0. Elements do not measure their own time, so this is
-// background load of its PE in the balancer's statistics; the element checks
-// that the background reached s.
+// With -spin s, in step 0, element 3n/4 (on PE 1 when P >= 4) has the Spinner
+// group busy-wait s seconds of wall time on its PE before it calls AtSync. A
+// group's entry method is not object time, so this is background load of that
+// PE in the balancer's statistics; Spinner checks that the background reached
+// s at the end of its entry method (the background does not decrease before
+// the step reads it).
+//
+// With -map process the elements are split into equal blocks, one per
+// process, each block on the first PE of its process, instead of PackedMap's
+// layout. With -inprocess 1 a step fails if an element moved to a PE of
+// another process. Together, on a uniform profile, they check a balancer that
+// leaves processes alone when their loads are even and evens the PEs inside
+// each process. With -map spread each block is dealt round robin over the PEs
+// of its process instead, and with -skew k the first k elements dealt to the
+// second PE of each process go to its first PE: on a uniform profile with
+// -n 100 on 4 PEs, in one process or in two, the first PE of each process
+// holds 27 elements and the second 23, 8% above and below the mean.
+//
+// With -blockweights w0/w1/... the elements are split into as many equal
+// blocks as weights, and every load of block b is multiplied by wb: with
+// -map process and one weight per process, the processes' loads.
 //
 // With -device 1 (GPU builds only) every element reports its load as device
 // time (setObjGPUTime) and a share of it as host time (setObjTime): a sixteenth,
@@ -86,22 +144,42 @@
 // held migratable load before step 1. The later steps are checked as -expect
 // says, as steps that balance the available PEs.
 //
+// With -trigger 1 the program starts each step as SpECTRE does: no element
+// calls AtSync (usesAtSync false); each sets its load itself (setObjTime in
+// UserSetLBLoad, which the runtime calls only for AtSync clients) and joins a
+// reduction to Main, which waits for quiescence and calls go() on a
+// one-element, non-migratable Trigger array on PE 0, the job's only AtSync
+// client. The step has to run on every PE, the PEs without an AtSync client
+// included, and balance and move the elements that did not call AtSync; it
+// resumes only the Trigger, whose ResumeFromSync tells Main. An element whose
+// ResumeFromSync the runtime calls fails the step. Main then sends every
+// element one message, a broadcast on even steps and one send per element on
+// odd ones; each element answers with its report, so the count checks that
+// every element got it. The rows add +LBSyncResume, so that the trigger is
+// resumed only after every PE has made its moves.
+//
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
 //       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
 //       [-availnone 0] [-evacuate only]
-//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] +balancer GreedyLB
+//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread]
+//       [-skew 0] [-blockweights 1/1] [-inprocess 0] [-ghosts 1|0|2] [-grid X] [-noise f]
+//       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-trigger 1] +balancer GreedyLB
 #include "lbsweep.decl.h"
+
+#include "DiffusionGraph.h"
 #if CMK_GPU
 #include "hapi.h"
 #endif
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
 /* readonly */ CProxy_Main mainProxy;
+/* readonly */ CProxy_Spinner spinner;
 /* readonly */ int numElems;
 /* readonly */ int numSteps;
 /* readonly */ int numIters;
@@ -117,6 +195,16 @@
 /* readonly */ double spinSec;
 /* readonly */ int deviceMode;
 /* readonly */ double hostShare;
+/* readonly */ int mapByProcess;
+/* readonly */ int skewCount;
+/* readonly */ std::vector<double> blockWeights;
+/* readonly */ int ghosts;
+/* readonly */ int clusters;
+/* readonly */ int gridX;
+/* readonly */ int numNbrs;  // 2 on the ring, 4 on the -grid torus, 1 with -ghosts 2, 0 with -edges 0 or -ghosts 0
+/* readonly */ double noiseFrac;
+/* readonly */ int noiseGroup;
+/* readonly */ int triggerMode;
 
 // Runs on every PE before the main chare: manual mode has to be on everywhere
 // before the first AtSync, so the flag is read from argv here as well.
@@ -129,17 +217,27 @@ void lbsweepInitProc(void)
 
 static bool knownClass(const std::string& c)
 {
-  return c == "improve" || c == "rotate" || c == "dummy" || c == "random";
+  return c == "improve" || c == "rotate" || c == "dummy" || c == "random" || c == "distlb";
 }
 
-enum { PROFILE_HEAVY, PROFILE_DISTINCT, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO, PROFILE_TAIL };
+enum { PROFILE_HEAVY, PROFILE_DISTINCT, PROFILE_RAMP, PROFILE_UNIFORM, PROFILE_ZERO, PROFILE_TAIL,
+       PROFILE_BLOCK };
 
 // Large compared with the real busy time per step, which the balancers add
 // as background load.
 static const double UNIT = 10.0;
 
+static double profileLoad(int i, int step);
+
 // The load the checks use; PROFILE_ZERO counts elements.
 static double loadOf(int i, int step)
+{
+  const int nb = (int)blockWeights.size();
+  if (nb == 0) return profileLoad(i, step);
+  return profileLoad(i, step) * blockWeights[(int)((long)i * nb / numElems)];
+}
+
+static double profileLoad(int i, int step)
 {
   switch (profile)
   {
@@ -151,6 +249,16 @@ static double loadOf(int i, int step)
       return UNIT * (1 + (i + 5 * step) % 8);
     case PROFILE_TAIL:
       return UNIT * (i >= 3 * numElems / 4 ? 6.0 : 1.0);
+    case PROFILE_BLOCK:
+    {
+      bool in = i < numElems / 16;
+      if (gridX > 0)
+      {
+        const int gy = numElems / gridX;
+        in = i % gridX < gridX / 4 && i / gridX < gy / 4;
+      }
+      return UNIT * (step >= 2 && in ? 3.0 : 1.0);
+    }
     default:
       return UNIT;
   }
@@ -160,6 +268,17 @@ static bool isNonmig(int i) { return nonmigEvery > 0 && i % nonmigEvery == 0; }
 
 static int initialPe(int i)
 {
+  if (mapByProcess)
+  {
+    const int N = CkNumNodes();
+    const int node = (int)((long)i * N / numElems);
+    if (mapByProcess == 1) return CkNodeFirst(node);
+    // -map spread: element j of the block on the PE of rank j % size; -skew.
+    const int j = i - (int)(((long)node * numElems + N - 1) / N);
+    const int size = CkNodeSize(node);
+    const int rank = (j % size == 1 && j / size < skewCount) ? 0 : j % size;
+    return CkNodeFirst(node) + rank;
+  }
   const int P = CkNumPes();
   const int half = P / 2 > 1 ? P / 2 : 1;
   if (half == 1) return 0;
@@ -168,12 +287,169 @@ static int initialPe(int i)
   return 1 + (i - onZero) % (half - 1);
 }
 
+// With -ghosts 2 element i exchanges with its pair partner i^1 (itself when it
+// has none).
+static int pairOf(int i) { return (i ^ 1) < numElems ? (i ^ 1) : i; }
+
 static double payloadValue(int i, int k) { return i * 1000.0 + k + 0.5; }
+
+// The k-th of the numNbrs elements element i exchanges with.
+static int nbrOf(int i, int k)
+{
+  if (ghosts == 2) return pairOf(i);
+  if (gridX <= 0)
+  {
+    const int size = numElems / clusters, base = i / size * size;
+    return base + (k == 0 ? (i - base + 1) % size : (i - base + size - 1) % size);
+  }
+  const int gy = numElems / gridX, x = i % gridX, y = i / gridX;
+  switch (k)
+  {
+    case 0: return y * gridX + (x + 1) % gridX;
+    case 1: return y * gridX + (x + gridX - 1) % gridX;
+    case 2: return ((y + 1) % gy) * gridX + x;
+    default: return ((y + gy - 1) % gy) * gridX + x;
+  }
+}
+
+// Builds DiffusionLB's graph from candidates made of byte counts bytes[p][q]
+// and checks it: symmetric, no self-edge or repeated neighbour, connected; at
+// most k neighbours by communication per process, each with bytes between its
+// ends; the added edges marked symmetrically; and, when every process sent
+// bytes somewhere, one added edge fewer than the components of the
+// communication edges. Returns the number of failures, and the graph and its
+// marks in g and br.
+static int graphCase(const char* name, int k, const std::vector<std::vector<double>>& bytes,
+                     std::vector<std::vector<int>>& g, std::vector<std::vector<char>>& br)
+{
+  const int n = (int)bytes.size();
+  std::vector<std::vector<std::pair<int, double>>> cand(n);
+  for (int p = 0; p < n; p++) cand[p] = diffusionGraphCandidates(p, k, bytes[p]);
+  g = diffusionBuildGraph(n, k, cand, &br);
+  int bad = 0;
+  auto fail = [&](const char* what, int a, int b) {
+    CkPrintf("lbsweep: graph check %s: %s (%d, %d)\n", name, what, a, b);
+    bad++;
+  };
+  if ((int)g.size() != n || (int)br.size() != n) { fail("sizes", (int)g.size(), (int)br.size()); return bad; }
+  std::vector<int> comp(n);
+  for (int p = 0; p < n; p++) comp[p] = p;
+  std::function<int(int)> find = [&](int a) { return comp[a] == a ? a : comp[a] = find(comp[a]); };
+  int bridges = 0;
+  for (int a = 0; a < n; a++)
+  {
+    if (g[a].size() != br[a].size()) fail("marks", a, -1);
+    int commDeg = 0;
+    for (size_t j = 0; j < g[a].size(); j++)
+    {
+      const int b = g[a][j];
+      if (b < 0 || b >= n || b == a) { fail("bad neighbour", a, b); continue; }
+      if (std::count(g[a].begin(), g[a].end(), b) != 1) fail("repeated", a, b);
+      const auto it = std::find(g[b].begin(), g[b].end(), a);
+      if (it == g[b].end()) { fail("not symmetric", a, b); continue; }
+      if (br[b][it - g[b].begin()] != br[a][j]) fail("marks not symmetric", a, b);
+      if (br[a][j])
+        bridges += a < b;
+      else
+      {
+        commDeg++;
+        if (bytes[a][b] <= 0.0 && bytes[b][a] <= 0.0) fail("edge without bytes", a, b);
+        comp[find(a)] = find(b);
+      }
+    }
+    if (commDeg > k) fail("too many communication neighbours", a, commDeg);
+  }
+  int comps = 0, silent = 0;
+  for (int p = 0; p < n; p++)
+  {
+    comps += find(p) == p;
+    silent += std::count_if(bytes[p].begin(), bytes[p].end(), [](double x) { return x > 0.0; }) == 0;
+  }
+  if (n > 0 && (silent ? bridges < comps - 1 : bridges != comps - 1))
+    fail("added edges, components", bridges, comps);
+  std::vector<char> seen(n, 0);
+  std::vector<int> stack;
+  if (n > 0) { stack.push_back(0); seen[0] = 1; }
+  int reached = 0;
+  while (!stack.empty())
+  {
+    const int a = stack.back();
+    stack.pop_back();
+    reached++;
+    for (int b : g[a])
+      if (b >= 0 && b < n && !seen[b]) { seen[b] = 1; stack.push_back(b); }
+  }
+  if (reached != n) fail("not connected: reached, of", reached, n);
+  return bad;
+}
+
+static bool graphHas(const std::vector<std::vector<int>>& g, const std::vector<std::vector<char>>& br,
+                     int a, int b, char bridge)
+{
+  const auto it = std::find(g[a].begin(), g[a].end(), b);
+  return it != g[a].end() && br[a][it - g[a].begin()] == bridge;
+}
+
+// The cases of -graphcheck 1.
+static int diffusionGraphCheck()
+{
+  std::vector<std::vector<int>> g;
+  std::vector<std::vector<char>> br;
+  int bad = 0;
+  auto expect = [&](const char* name, bool ok) {
+    if (!ok) { CkPrintf("lbsweep: graph check %s failed\n", name); bad++; }
+  };
+  // Two clusters of 8 processes, every pair inside a cluster exchanging bytes
+  // and none between them: one connecting edge, 7 and 8 (nearest ids).
+  std::vector<std::vector<double>> b(16, std::vector<double>(16, 0.0));
+  for (int p = 0; p < 16; p++)
+    for (int q = 0; q < 16; q++)
+      if (p != q && p / 8 == q / 8) b[p][q] = 100.0 + (p + q) % 7;
+  bad += graphCase("two clusters", 6, b, g, br);
+  expect("two clusters: 7-8 connects", graphHas(g, br, 7, 8, 1));
+  // Each process has 7 partners and room for 6: some process has 6.
+  size_t most = 0;
+  for (const std::vector<int>& nb : g) most = std::max(most, nb.size());
+  expect("two clusters: 6 neighbours by communication", most >= 6);
+  // Three processes that communicate (0-1, 1-2) and six that send nothing:
+  // each of those is linked to p+1, p-1, p+2, ... around the ids, up to 6
+  // neighbours on both ends.
+  b.assign(9, std::vector<double>(9, 0.0));
+  b[0][1] = b[1][0] = b[1][2] = b[2][1] = 50.0;
+  bad += graphCase("silent processes", 6, b, g, br);
+  for (int p = 2; p < 9; p++) expect("silent processes: p, p+1", graphHas(g, br, p, (p + 1) % 9, 1));
+  expect("silent processes: 3 has 6", g[3].size() == 6 && graphHas(g, br, 3, 1, 1) &&
+                                          graphHas(g, br, 3, 6, 1) && graphHas(g, br, 3, 0, 1));
+  for (int p = 0; p < 9; p++) expect("silent processes: at most 6", g[p].size() <= 6);
+  // k = 2, processes 0-4 on a ring of bytes, each with its 2 neighbours, and
+  // 5 sends nothing: no process around 5 has room, so only the connecting
+  // pass links it (4-5).
+  b.assign(6, std::vector<double>(6, 0.0));
+  for (int p = 0; p < 5; p++) b[p][(p + 1) % 5] = b[(p + 1) % 5][p] = 20.0;
+  bad += graphCase("silent, no room", 2, b, g, br);
+  expect("silent, no room: 4-5 only", g[5].size() == 1 && graphHas(g, br, 4, 5, 1));
+  // No communication at all, and one or two processes.
+  bad += graphCase("no bytes", 6, std::vector<std::vector<double>>(5, std::vector<double>(5, 0.0)), g, br);
+  bad += graphCase("one process", 6, std::vector<std::vector<double>>(1, std::vector<double>(1, 0.0)), g, br);
+  bad += graphCase("two processes", 6, std::vector<std::vector<double>>(2, std::vector<double>(2, 0.0)), g, br);
+  expect("two processes: connected", graphHas(g, br, 0, 1, 1));
+  // k = 1: pairs 0-1 and 2-3 by bytes; 4 sent 10 bytes to 1, whose one place
+  // is taken: 1-4 connects first (bytes), then 1-2 (nearest ids).
+  b.assign(5, std::vector<double>(5, 0.0));
+  b[0][1] = b[1][0] = b[2][3] = b[3][2] = 100.0;
+  b[4][1] = 10.0;
+  bad += graphCase("bytes first", 1, b, g, br);
+  expect("bytes first: 0-1", graphHas(g, br, 0, 1, 0));
+  expect("bytes first: 1-4 connects", graphHas(g, br, 1, 4, 1));
+  expect("bytes first: 1-2 connects", graphHas(g, br, 1, 2, 1));
+  return bad;
+}
+
 static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
 
 // Reduction layout: fixed slots, then three blocks of CkNumPes() doubles.
 enum { R_COUNT, R_INDEXSUM, R_BAD, R_MOVED, R_NONMIG_MOVED, R_ROTATE_BAD, R_STAYER_MOVED,
-       R_AVAIL_BAD, R_FIXED };
+       R_AVAIL_BAD, R_CROSS_PROCESS, R_RUNTIME_RESUMED, R_FIXED };
 static int rBefore() { return R_FIXED; }
 static int rAfter() { return R_FIXED + CkNumPes(); }
 static int rNonmig() { return R_FIXED + 2 * CkNumPes(); }
@@ -198,12 +474,13 @@ class Elem : public CBase_Elem
   int step = 0, iter = 0, got = 0;
   int prevPE = -1;
   int bad = 0;
+  int runtimeResumes = 0;  // -trigger: calls of ResumeFromSync, which must be none
   std::vector<double> payload;
 
  public:
   Elem()
   {
-    usesAtSync = true;
+    usesAtSync = !triggerMode;
     usesAutoMeasure = false;
     if (isNonmig(thisIndex)) setMigratable(false);
     if (CkMyPe() != initialPe(thisIndex))
@@ -221,14 +498,31 @@ class Elem : public CBase_Elem
     p | got;
     p | prevPE;
     p | bad;
+    p | runtimeResumes;
     p | payload;
+  }
+
+  // The runtime's resume. With -trigger the elements do not use AtSync and
+  // must not get it.
+  void ResumeFromSync()
+  {
+    if (!triggerMode)
+    {
+      synced();
+      return;
+    }
+    CkPrintf("lbsweep: the runtime resumed element %d in step %d\n", thisIndex, step);
+    runtimeResumes++;
   }
 
   // With -device 1 the load is device time, and hostShare of it host time.
   void UserSetLBLoad()
   {
-    const double l =
+    double l =
         profile == PROFILE_ZERO ? 0.0 : std::ldexp(loadOf(thisIndex, step), -loadScaleExp);
+    const bool off = noiseGroup > 0 ? (CkMyPe() / noiseGroup + step) % 2 == 0
+                                    : (CkMyPe() + step) % 4 == 0;
+    if (noiseFrac != 0.0 && off) l *= 1.0 + noiseFrac;
     if (deviceMode)
     {
       setObjGPUTime(l);
@@ -238,31 +532,18 @@ class Elem : public CBase_Elem
       setObjTime(l);
   }
 
-  // -spin: wall time of this element is its PE's background (usesAutoMeasure
-  // is false), which the balancer sees at the next AtSync.
-  void spin()
-  {
-    const double t0 = CkWallTimer();
-    while (CkWallTimer() - t0 < spinSec) {}
-    LBRealType total, cpu, idle, bg, bgcpu;
-    LBManager::Object()->GetTime(&total, &cpu, &idle, &bg, &bgcpu);
-    if (bg < spinSec)
-      CkAbort("lbsweep: PE %d background %.3f s after a %.3f s spin\n", CkMyPe(), (double)bg,
-              spinSec);
-  }
-
   void sendGhosts()
   {
     const int ref = step * numIters + iter;
     const double v = ghostValue(thisIndex, ref);
-    thisProxy[(thisIndex + 1) % numElems].recvGhost(ref, thisIndex, v);
-    thisProxy[(thisIndex + numElems - 1) % numElems].recvGhost(ref, thisIndex, v);
+    for (int k = 0; k < numNbrs; k++)
+      thisProxy[nbrOf(thisIndex, k)].recvGhost(ref, thisIndex, v);
   }
 
   void checkGhost(int ref, int from, double v)
   {
-    const bool neighbour = from == (thisIndex + 1) % numElems ||
-                           from == (thisIndex + numElems - 1) % numElems;
+    bool neighbour = false;
+    for (int k = 0; k < numNbrs; k++) neighbour = neighbour || from == nbrOf(thisIndex, k);
     if (!neighbour || v != ghostValue(from, ref))
     {
       CkPrintf("lbsweep: element %d got ghost ref %d from %d value %g\n", thisIndex, ref,
@@ -290,6 +571,8 @@ class Elem : public CBase_Elem
     v[R_INDEXSUM] = thisIndex;
     v[R_BAD] = bad;
     v[R_MOVED] = moved;
+    v[R_CROSS_PROCESS] = moved && CkNodeOf(pe) != CkNodeOf(prevPE);
+    v[R_RUNTIME_RESUMED] = runtimeResumes;
     if (isNonmig(thisIndex))
     {
       v[R_NONMIG_MOVED] = moved;
@@ -318,6 +601,45 @@ class Elem : public CBase_Elem
   }
 };
 
+// -trigger 1: the job's one AtSync client, as SpECTRE's AtSyncIndicator.
+class Trigger : public CBase_Trigger
+{
+ public:
+  Trigger()
+  {
+    usesAtSync = true;
+    usesAutoMeasure = false;
+    setMigratable(false);
+  }
+  Trigger(CkMigrateMessage* m) : CBase_Trigger(m) {}
+  void UserSetLBLoad() override { setObjTime(0.0); }
+  void go() { AtSync(); }
+  void ResumeFromSync() override
+  {
+    if (CkMyPe() != 0) CkAbort("lbsweep: the trigger is on PE %d, not on PE 0\n", CkMyPe());
+    mainProxy.lbDone();
+  }
+};
+
+// -spin: busy-waits spinSec on this PE in a group entry method, which is
+// background load, then lets element idx call AtSync.
+class Spinner : public CBase_Spinner
+{
+ public:
+  Spinner() {}
+  void spin(CProxy_Elem elems, int idx)
+  {
+    const double t0 = CkWallTimer();
+    while (CkWallTimer() - t0 < spinSec) {}
+    LBRealType total, cpu, idle, bg, bgcpu;
+    LBManager::Object()->GetTime(&total, &cpu, &idle, &bg, &bgcpu);
+    if (bg < spinSec)
+      CkAbort("lbsweep: PE %d background %.3f s after a %.3f s spin\n", CkMyPe(), (double)bg,
+              spinSec);
+    elems[idx].spun();
+  }
+};
+
 // -leave: on PE availPe (0 unless -availpe), marks PE pe unavailable, or every
 // PE available when pe is -1, then reports to Main.
 class Avail : public CBase_Avail
@@ -331,6 +653,14 @@ class Avail : public CBase_Avail
     set_avail_vector(v);
     mainProxy.availSet();
   }
+};
+
+// -manual 2: every PE starts the step.
+class Starter : public CBase_Starter
+{
+ public:
+  Starter() {}
+  void start() { CkStartLB(); }
 };
 
 // -device: each PE reports the GPU it drives, in its own slot.
@@ -355,6 +685,7 @@ class Main : public CBase_Main
   double maxMigFrac = 1.0;
   int localFreq = 1;
   std::string evacuate;  // -evacuate: "" or "only"
+  int inProcess = 0;     // -inprocess
   int stepsDone = 0;
   int failures = 0;
   // The step summaries and failures again, for the abort message: the abort
@@ -362,6 +693,9 @@ class Main : public CBase_Main
   std::string stepText, failText;
   CProxy_PackedMap map;
   CProxy_Avail availGroup;
+  CProxy_Starter starters;  // -manual 2
+  CProxy_Trigger trigger;
+  int triggerSteps = 0, triggerResumes = 0;  // -trigger
   std::vector<int> groupOf;  // -device: GPU group of each PE
   int numGroups = 0;
 
@@ -414,6 +748,16 @@ class Main : public CBase_Main
     spinSec = 0;
     deviceMode = 0;
     hostShare = 1.0 / 16;
+    mapByProcess = 0;
+    skewCount = 0;
+    ghosts = 1;
+    clusters = 1;
+    int graphCheck = 0;
+    gridX = 0;
+    noiseFrac = 0.0;
+    noiseGroup = 0;
+    triggerMode = 0;
+    int edges = 1;
     for (int a = 1; a < m->argc; a++)
     {
       const char* o = m->argv[a];
@@ -448,6 +792,33 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-spin")) spinSec = atof(val);
       else if (!strcmp(o, "-device")) deviceMode = atoi(val);
       else if (!strcmp(o, "-hostshare")) hostShare = atof(val);
+      else if (!strcmp(o, "-inprocess")) inProcess = atoi(val);
+      else if (!strcmp(o, "-ghosts")) ghosts = atoi(val);
+      else if (!strcmp(o, "-skew")) skewCount = atoi(val);
+      else if (!strcmp(o, "-blockweights"))
+      {
+        std::string list = val;
+        size_t start = 0, slash;
+        do
+        {
+          slash = list.find('/', start);
+          blockWeights.push_back(atof(list.substr(start, slash - start).c_str()));
+          start = slash + 1;
+        } while (slash != std::string::npos);
+      }
+      else if (!strcmp(o, "-map"))
+      {
+        if (!strcmp(val, "process")) mapByProcess = 1;
+        else if (!strcmp(val, "spread")) mapByProcess = 2;
+        else if (strcmp(val, "packed")) CkAbort("lbsweep: -map takes packed, process or spread\n");
+      }
+      else if (!strcmp(o, "-grid")) gridX = atoi(val);
+      else if (!strcmp(o, "-noise")) noiseFrac = atof(val);
+      else if (!strcmp(o, "-noisegroup")) noiseGroup = atoi(val);
+      else if (!strcmp(o, "-edges")) edges = atoi(val);
+      else if (!strcmp(o, "-clusters")) clusters = atoi(val);
+      else if (!strcmp(o, "-graphcheck")) graphCheck = atoi(val);
+      else if (!strcmp(o, "-trigger")) triggerMode = atoi(val);
       else if (!strcmp(o, "-evacuate"))
       {
         evacuate = val;
@@ -461,6 +832,7 @@ class Main : public CBase_Main
         else if (!strcmp(val, "uniform")) profile = PROFILE_UNIFORM;
         else if (!strcmp(val, "zero")) profile = PROFILE_ZERO;
         else if (!strcmp(val, "tail")) profile = PROFILE_TAIL;
+        else if (!strcmp(val, "block")) profile = PROFILE_BLOCK;
         else CkAbort("lbsweep: unknown profile %s\n", val);
       }
       else CkAbort("lbsweep: unknown option %s\n", o);
@@ -472,8 +844,28 @@ class Main : public CBase_Main
       if (!knownClass(c)) CkAbort("lbsweep: unknown -expect class %s\n", c.c_str());
       expectList += (expectList.empty() ? "" : "/") + c;
     }
+    // DistributedLB moves only elements above 1e-4 s, which -scale can go below.
+    if (loadScaleExp != 0)
+      for (const std::string& c : expects)
+        if (c == "distlb") CkAbort("lbsweep: -expect distlb takes no -scale\n");
     if (numElems < 1 || numSteps < 1 || numIters < 1 || localFreq < 1)
       CkAbort("lbsweep: bad -n/-steps/-iters/-localfreq\n");
+    if (gridX != 0 && (gridX < 3 || numElems % gridX != 0 || numElems / gridX < 3))
+      CkAbort("lbsweep: -grid %d needs a multiple of it, at least 3 times it, as -n\n", gridX);
+    numNbrs = edges == 0 || ghosts == 0 ? 0 : ghosts == 2 ? 1 : gridX > 0 ? 4 : 2;
+    if (triggerMode && manualLB) CkAbort("lbsweep: -trigger and -manual exclude each other\n");
+    if (clusters < 1 || numElems % clusters != 0 || numElems / clusters < 3 ||
+        (clusters > 1 && gridX > 0))
+      CkAbort("lbsweep: -clusters c needs a multiple of c, at least 3 times it, as -n, and no "
+              "-grid\n");
+    if (graphCheck)
+    {
+      const int bad = diffusionGraphCheck();
+      CkPrintf("lbsweep: graph check %s\n", bad ? "FAIL" : "PASS");
+      if (bad) CkAbort("lbsweep: diffusionBuildGraph failed %d check(s)\n", bad);
+      CkExit();
+      return;
+    }
 #if !CMK_GPU
     if (deviceMode) CkAbort("lbsweep: -device needs a GPU build\n");
 #endif
@@ -483,6 +875,7 @@ class Main : public CBase_Main
     if (leavePe == 0 || leavePe >= CkNumPes())
       CkAbort("lbsweep: -leave takes a PE from 1 to %d\n", CkNumPes() - 1);
     if (!evacuate.empty() && leavePe < 0) CkAbort("lbsweep: -evacuate needs -leave\n");
+    if (skewCount != 0 && mapByProcess != 2) CkAbort("lbsweep: -skew needs -map spread\n");
     if (availPe < 0 || availPe >= CkNumPes())
       CkAbort("lbsweep: -availpe takes a PE below %d\n", CkNumPes());
     if (returnStep != 0 && (leavePe < 0 || returnStep < 2 || returnStep >= numSteps))
@@ -492,7 +885,15 @@ class Main : public CBase_Main
     delete m;
     mainProxy = thisProxy;
     map = CProxy_PackedMap::ckNew();
+    spinner = CProxy_Spinner::ckNew();
     if (leavePe >= 0) availGroup = CProxy_Avail::ckNew();
+    if (manualLB == 2) starters = CProxy_Starter::ckNew();
+    if (triggerMode)
+    {
+      trigger = CProxy_Trigger::ckNew();
+      trigger[0].insert(0);
+      trigger.doneInserting();
+    }
     if (deviceMode)
       CProxy_DeviceKey::ckNew();  // deviceKeys() creates the elements
     else
@@ -529,7 +930,41 @@ class Main : public CBase_Main
   void availSet() { elems.proceed(); }
 
   // Every element has called AtSync (manual mode only).
-  void readyForLB() { CkStartLB(); }
+  void readyForLB()
+  {
+    if (manualLB == 2)
+      starters.start();
+    else
+      CkStartLB();
+  }
+
+  // -trigger: every element has ended its step. Once nothing is in flight the
+  // trigger starts the balancing step.
+  void elemsReady() { CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy)); }
+  void quiet()
+  {
+    triggerSteps++;
+    trigger[0].go();
+  }
+
+  // -trigger: the step has resumed the trigger. One message to every element,
+  // which answers with its report (stepDone).
+  void lbDone()
+  {
+    const int s = triggerSteps - 1;
+    if (++triggerResumes != triggerSteps)
+    {
+      char msg[128];
+      snprintf(msg, sizeof(msg), "the trigger was resumed %d times in %d steps", triggerResumes,
+               triggerSteps);
+      fail(msg);
+      return;
+    }
+    if (s % 2 == 0)
+      elems.resumed(s);
+    else
+      for (int i = 0; i < numElems; i++) elems[i].resumed(s);
+  }
 
   void stepDone(int n, double* v)
   {
@@ -555,6 +990,14 @@ class Main : public CBase_Main
     if (lround(v[R_BAD]) != 0) fail("ghost or payload check failed");
     if (lround(v[R_NONMIG_MOVED]) != 0) fail("a non-migratable element moved");
     if (lround(v[R_AVAIL_BAD]) != 0) fail("a process's availability vector is not the step's");
+    if (inProcess && lround(v[R_CROSS_PROCESS]) != 0)
+    {
+      snprintf(msg, sizeof(msg), "%ld element(s) moved to another process",
+               lround(v[R_CROSS_PROCESS]));
+      fail(msg);
+    }
+    if (lround(v[R_RUNTIME_RESUMED]) != 0)
+      fail("the runtime resumed an element that does not use AtSync");
 
     double total = 0, maxB = 0, maxA = 0;
     int avail = 0;
@@ -725,6 +1168,68 @@ class Main : public CBase_Main
       else if (expect == "dummy")
       {
         if (moved != 0) fail("elements moved under a balancer that must not move any");
+      }
+      else if (expect == "distlb")
+      {
+        const double r = _lb_args.targetRatio();
+        double sum = 0;
+        int busiest = 0;
+        for (int p = 0; p < P; p++)
+        {
+          sum += before[p];
+          if (before[p] > before[busiest]) busiest = p;
+        }
+        const double mean = sum / P, eps = 1e-9 * std::max(maxB, 1.0);
+        const double limit = r * mean, t0 = std::max(limit, (maxB + mean) / 2);
+        double wmax = 0;
+        for (int i = 0; i < numElems; i++)
+          if (!isNonmig(i)) wmax = std::max(wmax, loadOf(i, stepsDone));
+        if (maxB < limit - eps && moved != 0)
+          fail("elements moved with the busiest PE within the target ratio");
+        if (maxB > limit + eps)
+        {
+          for (int p = 0; p < P; p++)
+          {
+            if (after[p] > before[p] + eps && (before[p] > limit + eps || after[p] > t0 + eps))
+            {
+              snprintf(msg, sizeof(msg),
+                       "PE %d received load from %.1f to %.1f (limit %.1f, threshold %.1f)", p,
+                       before[p], after[p], limit, t0);
+              fail(msg);
+            }
+            if (after[p] < before[p] - eps && before[p] < limit - eps)
+            {
+              snprintf(msg, sizeof(msg), "PE %d gave load at %.1f, below the limit %.1f", p,
+                       before[p], limit);
+              fail(msg);
+            }
+            // A PE gives only while above its threshold, which is never below the limit.
+            if (after[p] < before[p] - eps && after[p] < limit - wmax - eps)
+            {
+              snprintf(msg, sizeof(msg),
+                       "PE %d gave load down to %.1f, below the limit %.1f less the largest "
+                       "element %.1f",
+                       p, after[p], limit, wmax);
+              fail(msg);
+            }
+          }
+          // Step 0 starts from the initial map, so the busiest PE's elements are known.
+          if (stepsDone == 0 && moved == 0)
+          {
+            double wmin = -1;
+            int movable = 0;
+            for (int i = 0; i < numElems; i++)
+              if (initialPe(i) == busiest && !isNonmig(i) && loadOf(i, 0) > 0)
+              {
+                movable++;
+                if (wmin < 0 || loadOf(i, 0) < wmin) wmin = loadOf(i, 0);
+              }
+            bool room = movable >= 2;
+            for (int p = 0; p < P; p++)
+              if (before[p] < limit - eps && before[p] + wmin > limit - eps) room = false;
+            if (room) fail("nothing moved, though every PE below the limit had room");
+          }
+        }
       }
 
     }

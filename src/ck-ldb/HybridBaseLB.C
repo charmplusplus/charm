@@ -170,9 +170,8 @@ CLBStatsMsg* HybridBaseLB::AssembleStats()
 #if CMK_LBDB_ON
   // build and send stats
   const int osz = lbmgr->GetObjDataSz();
-  const int csz = lbmgr->GetCommDataSz();
 
-  CLBStatsMsg* msg = new CLBStatsMsg(osz, csz);
+  CLBStatsMsg* msg = new CLBStatsMsg(osz, 0);
   msg->from_pe = CkMyPe();
 
   // Get stats
@@ -190,8 +189,9 @@ CLBStatsMsg* HybridBaseLB::AssembleStats()
   msg->objData.clear();
   msg->objData.resize(osz);
   lbmgr->GetObjData(msg->objData.data());
+  // After GetObjData: an element's predictLBLoad may send, adding a record.
   msg->commData.clear();
-  msg->commData.resize(csz);
+  msg->commData.resize(lbmgr->GetCommDataSz());
   lbmgr->GetCommData(msg->commData.data());
 
   return msg;
@@ -770,6 +770,18 @@ void HybridBaseLB::TotalObjMigrated(int count, int atlevel)
     if (lData->migrationDone())
       StatsDone(atlevel);
   }
+}
+
+void HybridBaseLB::MoveDropped(int toPe, int waitBarrier)
+{
+  CkAbort("[%d] %s: a move this balancer ordered (to PE %d) will not be made: "
+          "the element was destroyed, moved elsewhere with migrateMe, asked to stay "
+          "with migrateMe(CkMyPe()) while the move waited, or (under "
+          "+gpupool) had no device memory to move, before it. HybridBaseLB and the "
+          "balancers derived from it do not support that during a load balancing "
+          "step [combo M63]; use a balancer derived from CentralLB, DistBaseLB or "
+          "TreeLB\n",
+          CkMyPe(), lbname, toPe);
 }
 
 void HybridBaseLB::Migrated(int waitBarrier)

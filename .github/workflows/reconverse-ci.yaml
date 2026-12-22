@@ -9,6 +9,12 @@ name: reconverse-ci
 # hosted runners are noisy. Real-fabric behavior (IB, Slingshot) is NOT
 # covered here; runtime-core PRs get a manual run on an HPC site by a
 # reviewer (see PR template) until a sanctioned site runner exists.
+#
+# Two tiers (doc/internals/ci-tiers.md). A pull request runs TEST_DIRS on
+# Linux x86_64 and SHORT_DIRS on the other platforms, less what the plan job
+# leaves out for the files it changes. A push to the branch and the nightly
+# schedule run TEST_DIRS everywhere, and the report job files their failures
+# as issues.
 
 on:
   push:
@@ -16,10 +22,28 @@ on:
   pull_request:
     # objid-pr*: the PRs stacked on objid-redesign (their base is the previous PR's branch)
     branches: [reviewed-with-reconverse, recharm, objid-redesign, 'objid-pr*']
+  schedule:
+    - cron: '37 8 * * *'  # nightly, 08:37 UTC
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: pr = the pull request tier; full = the push and nightly tier
+        type: choice
+        default: full
+        options: [full, pr]
+      report:
+        description: dry = print what would be reported; live = open or update issues; off
+        type: choice
+        default: dry
+        options: [dry, live, 'off']
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  pull-requests: read
 
 env:
   # Pin the OFI provider. LCI takes the FIRST fi_getinfo() match, and which
@@ -37,17 +61,24 @@ env:
   # is provider selection, not queue size.
   FI_PROVIDER: tcp
 
+  # Each job passes the tier to the test Makefiles as TEST_TIER (pr or full):
+  # a directory may run a subset of its lines when it is pr, and runs all of
+  # them when it is full or unset.
+  # run-tests.sh builds this many test directories at a time.
+  CI_PARALLEL: 4
+
   # Curated test tier. Grows one reviewed PR at a time; every tests/ dir NOT
   # listed here is by definition unsupported-on-reconverse until added (the
   # parity matrix mirrors this list). within_node_bcast and the zerocopy
   # dirs entered with the reconverse bump to 58921e9 (reconverse #217, #222):
-  # they are the tests that caught both bugs. zerocopy/zc_post_modify_size
-  # stays out until reconverse #223 (2-process data mismatch) is fixed, and
-  # zerocopy/large_p2p (a 2 GiB transfer, kept out of zerocopy/Makefile's own
-  # test target as well) does not fit a hosted runner. amr_1d_simple,
+  # they are the tests that caught both bugs. zerocopy/large_p2p (a 2 GiB
+  # transfer, kept out of zerocopy/Makefile's own test target as well) does
+  # not fit a hosted runner. amr_1d_simple,
   # dynamic_insertion and dynamic_insertion_deletion entered 2026-10-18: a
   # deleted index re-created on another PE (amr_1d_simple at 4 PEs) caught the
   # retired-id defect of the 64-bit id redesign that the tier had missed.
+  # member_insert: elements contribute, then insert into their own array
+  # with no beginInserting; every round counts exactly the live elements.
   # objid_insert and objid_wide entered 2026-10-19 with the merge of the id
   # redesign (PR 1d): objid_insert reproduces that defect deterministically
   # (phase 7), objid_wide covers the wide-collection layout.
@@ -64,6 +95,9 @@ env:
   # reduction_while_inserting: migrations before doneInserting arrives, or an
   # element inserted during a reduction and created on another PE, leave a PE
   # owing the current reduction nothing; it must complete the round itself.
+  # immigrate_before_array: an element that migrates to a PE before its
+  # array's branch exists there arrives inside the array's constructor, which
+  # must have its reducer by then (six processes; skipped in one).
   # bcast_epoch_wrap: array broadcasts across the wraparound of the broadcast
   # epoch, made to wrap at 2^16 (#3860).
   # bcast_zcpup: broadcasts to elements that migrate to another process with
@@ -72,6 +106,15 @@ env:
   # members and the section root migrate (migrateMe and AtSync).
   # xarray_section_reduction: reductions over a section that spans two arrays
   # keep their reducer type, user flag and callback.
+  # section_offhome: array, cross-array and group sections, and one whose
+  # proxy is a readonly, used from PEs other than their home PE: each result
+  # must reach the client set last; the sending PE records a multicast for
+  # the load balancer (-lbrecord, formerly the test mcast_remote).
+  # section_restart: a CkMulticast section across a disk checkpoint and
+  # restart: delegated again it works; not delegated again it aborts.
+  # delegation/1darray: a delegated readonly array proxy, used on every PE of a
+  # process, calls the delegation manager's branch on the calling PE for a
+  # send, a broadcast and an insert, and every call reaches the manager.
   # ckpt_restart: disk checkpoint and restart on other PE and process counts
   # (2 -> 1 and 1 -> 2 processes in the plain pass), with ids of an unbounded
   # array, groups, a plain chare and the mainchare checked after the restart.
@@ -112,6 +155,7 @@ env:
     tests/charm++/amr_1d_simple
     tests/charm++/dynamic_insertion
     tests/charm++/dynamic_insertion_deletion
+    tests/charm++/member_insert
     tests/charm++/objid_insert
     tests/charm++/objid_wide
     tests/charm++/objid_migrate6
@@ -123,11 +167,13 @@ env:
     tests/charm++/objid_homebuffer
     tests/charm++/io_sessions
     tests/charm++/io_post_tag
+    tests/charm++/io_serveread
     tests/charm++/groupdep_creator
     tests/charm++/objid_boundrecreate
     tests/charm++/anytime_bcastred
     tests/charm++/objloads
     tests/charm++/delegation/multicast
+    tests/charm++/delegation/1darray
     tests/charm++/atsync_reduction
     tests/charm++/migrate_hooks
     tests/charm++/threaded_redn
@@ -135,14 +181,17 @@ env:
     tests/charm++/reduction_migrate_ahead
     tests/charm++/reduction_empty_kid
     tests/charm++/reduction_while_inserting
+    tests/charm++/immigrate_before_array
     tests/charm++/bcast_epoch_wrap
     tests/charm++/section_migrate
-    tests/charm++/mcast_remote
+    tests/charm++/section_offhome
+    tests/charm++/section_restart
     tests/charm++/load_balancing/migrate_then_atsync
     tests/charm++/load_balancing/lbsweep
     tests/charm++/load_balancing/meta_lb_test
     tests/charm++/load_balancing/async_arrival
     tests/charm++/load_balancing/ckpt_async
+    tests/charm++/load_balancing/model_load
     tests/charm++/xarray_section_reduction
     tests/charm++/jacobi3d-coro
     tests/charm++/ckcoro
@@ -161,6 +210,7 @@ env:
     tests/charm++/zerocopy/dereg_and_nodereg
     tests/charm++/zerocopy/zc_post_async
     tests/charm++/zerocopy/pup_buffer
+    tests/charm++/zerocopy/pup_buffer_empty
     tests/charm++/zerocopy/chare_post
     tests/charm++/zerocopy/zc_send_noleak
     tests/charm++/zerocopy/zc_post_noleak
@@ -180,10 +230,104 @@ env:
     examples/charm++/user-driven-interop
     examples/charm++/hello/local
 
+  # What a pull request runs on arm8, macOS, Windows and the shrinkexpand
+  # build: one or two directories per subsystem, and those that depend on the
+  # compiler or the platform. Every entry is also in TEST_DIRS.
+  SHORT_DIRS: >-
+    tests/charm++/megatest
+    tests/charm++/simplearrayhello
+    tests/charm++/cxx_standard
+    tests/charm++/ckdyn
+    tests/charm++/anytime_migration
+    tests/charm++/amr_1d_simple
+    tests/charm++/objid_insert
+    tests/charm++/objid_migrate6
+    tests/charm++/io_post_tag
+    tests/charm++/delegation/multicast
+    tests/charm++/delegation/1darray
+    tests/charm++/atsync_reduction
+    tests/charm++/threaded_redn
+    tests/charm++/section_migrate
+    tests/charm++/load_balancing/migrate_then_atsync
+    tests/charm++/ckcoro
+    tests/charm++/jacobi3d-coro
+    tests/charm++/ckpt_restart
+    tests/charm++/qd
+    tests/charm++/within_node_bcast
+    tests/charm++/zerocopy/zerocopy_with_qd
+    tests/charm++/zerocopy/direct_api
+    tests/charm++/zerocopy/pup_buffer
+    tests/charm++/bcast_zcpup
+    tests/charm++/expedited_self
+    tests/util/rangeheap
+    examples/charm++/user-driven-interop
+    examples/charm++/hello/local
+
+  # Run again several times on macOS in the nightly run and in a manual
+  # full-tier run (not after a push): on its 3-core runner these have failed
+  # from races that other platforms did not show.
+  MACOS_REPEAT_DIRS: >-
+    tests/charm++/bcast_epoch_wrap
+    tests/charm++/load_balancing/lbsweep
+    tests/charm++/load_balancing/meta_lb_test
+    tests/charm++/zerocopy/zc_post_async
+    tests/charm++/zerocopy/zerocopy_with_qd
+
 jobs:
 
+  # Chooses the tier and, for a pull request, what its changed files need.
+  # The other jobs run unless an output here is 'false', so that a failure of
+  # this job fails them (run-tests.sh refuses an empty DIRS) and does not
+  # skip them.
+  plan:
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      tier: ${{ steps.plan.outputs.tier }}
+      report: ${{ steps.plan.outputs.report }}
+      code: ${{ steps.plan.outputs.code }}
+      dirs_x86: ${{ steps.plan.outputs.dirs_x86 }}
+      dirs_other: ${{ steps.plan.outputs.dirs_other }}
+      dirs_arm8: ${{ steps.plan.outputs.dirs_arm8 }}
+      dirs_shrinkexpand: ${{ steps.plan.outputs.dirs_shrinkexpand }}
+      dirs_win_build: ${{ steps.plan.outputs.dirs_win_build }}
+      ampi: ${{ steps.plan.outputs.ampi }}
+      syncft: ${{ steps.plan.outputs.syncft }}
+      mpi_interop: ${{ steps.plan.outputs.mpi_interop }}
+      shared: ${{ steps.plan.outputs.shared }}
+      stress: ${{ steps.plan.outputs.stress }}
+      examples: ${{ steps.plan.outputs.examples }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/ci
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TIER_INPUT: ${{ inputs.tier }}
+          REPORT_INPUT: ${{ inputs.report }}
+          PR: ${{ github.event.pull_request.number }}
+          CHANGED_COUNT: ${{ github.event.pull_request.changed_files }}
+          REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+        # An empty list of changed files selects the whole pull request tier.
+        run: |
+          : > changed.txt
+          if [ "$EVENT" = pull_request ]; then
+            gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" \
+              --jq '.[] | .filename, (.previous_filename // empty)' > changed.txt || : > changed.txt
+          fi
+          python3 .github/ci/plan.py changed.txt || python3 .github/ci/plan.py /dev/null
+
   reconverse-linux-x86_64:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
     timeout-minutes: 90
+    env:
+      DIRS: ${{ needs.plan.outputs.dirs_x86 }}
+      CI_JOB: reconverse-linux-x86_64
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     # ubuntu-24.04 (GCC 13), not ubuntu-latest. Since ubuntu-latest became
     # ubuntu-26.04 (GCC 15.2) on 2026-11-17, tests/charm++/ckcoro with
     # +ck_fakemigrate in 2 processes aborts with a double free when the
@@ -201,34 +345,100 @@ jobs:
       - name: install dependencies
         run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
       - name: build
+        id: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
       - name: build tests
-        run: |
-          set -e
-          B=$PWD/reconverse-linux-x86_64
-          for d in $TEST_DIRS; do make -C $d CHARMC=$B/bin/charmc; done
+        run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
       # These steps ran with address space randomization on before testrun
       # turned it off on Linux, and nothing here moves a thread between
       # processes; keep them that way, so that one job still exercises the
       # layout every program started by hand or under srun gets.
       - name: test (single process)
-        run: |
-          set -e
-          for d in $TEST_DIRS; do TESTRUN_VA_RANDOMIZATION=1 timeout 900 make -C $d test; done
-      - name: test (2 processes, lcrun)
-        run: |
-          set -e
-          for d in $TEST_DIRS; do TESTRUN_PROCS=2 TESTRUN_VA_RANDOMIZATION=1 timeout 900 make -C $d test; done
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: TESTRUN_VA_RANDOMIZATION=1 .github/ci/run-tests.sh test 1p
       # Every example in examples/charm++ (the directories its Makefile lists),
-      # in one process and in two (#4161). In two processes every zerocopy
-      # transfer crosses the network: reg, unreg and prereg buffers for the
-      # direct, entry method and broadcast APIs (#4146).
+      # in one process here and, in the full tier, in two in the next job
+      # (#4161).
       - name: build examples/charm++
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.examples != 'false' }}
         run: make -C examples/charm++ CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
       - name: examples/charm++ (single process)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.examples != 'false' }}
         run: TESTRUN_VA_RANDOMIZATION=1 timeout 1800 make -C examples/charm++ test
+      - name: keep the results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-results-${{ github.job }}
+          path: ci-results
+          if-no-files-found: ignore
+
+  # The two-process half of reconverse-linux-x86_64, in a job of its own so
+  # that the two halves run side by side.
+  reconverse-linux-x86_64-2p:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
+    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    env:
+      DIRS: ${{ needs.plan.outputs.dirs_x86 }}
+      CI_JOB: reconverse-linux-x86_64-2p
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - name: install dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+      - name: build
+        id: build
+        run: ./build charm++ reconverse-linux-x86_64 -j4 -g
+      - name: build tests
+        run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
+      - name: test (2 processes, lcrun)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: TESTRUN_PROCS=2 TESTRUN_VA_RANDOMIZATION=1 .github/ci/run-tests.sh test 2p
+      # sshrun, the launcher for machines without a batch system, started
+      # for real over ssh to this machine. The host files have no final
+      # newline and bootstrap variables are left exported: sshrun must use
+      # every host listed and its own bootstrap values (#4557).
+      - name: megatest (2 processes, sshrun over ssh to localhost)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          sudo apt-get install -y openssh-server
+          sudo systemctl start ssh
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          [ -f ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
+          cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
+          ssh-keyscan localhost >> ~/.ssh/known_hosts 2>/dev/null
+          ssh -n -o BatchMode=yes localhost true
+          SSHRUN=$PWD/reconverse-linux-x86_64/bin/sshrun
+          printf 'localhost\nnosuchhost.invalid' > $HOME/hosts-bad
+          if $SSHRUN -n 2 -H $HOME/hosts-bad /bin/true; then echo "sshrun ignored the last host of the file"; exit 1; fi
+          printf 'localhost\nlocalhost' > $HOME/hosts
+          export LCI_MASTER_ADDR=nosuchhost.invalid LCI_MASTER_PORT=1
+          TESTRUN_PROCS=2 TESTRUN_LAUNCHER="$SSHRUN -H $HOME/hosts" timeout 900 make -C tests/charm++/megatest test
+      # In two processes every zerocopy transfer of the examples crosses the
+      # network: reg, unreg and prereg buffers for the direct, entry method
+      # and broadcast APIs (#4146).
+      - name: build examples/charm++
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
+        run: make -C examples/charm++ CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
       - name: examples/charm++ (2 processes, lcrun)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
         run: TESTRUN_PROCS=2 TESTRUN_VA_RANDOMIZATION=1 timeout 1800 make -C examples/charm++ test
+      # CharmLibExit's node reduction forwards contributions of a process's
+      # own children from six processes up (#4505).
+      - name: user-driven-interop (6 processes, lcrun)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' }}
+        run: TESTRUN_PROCS=6 timeout 600 make -C examples/charm++/user-driven-interop testp P=12
+      - name: keep the results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-results-${{ github.job }}
+          path: ci-results
+          if-no-files-found: ignore
 
   # The syncft (in-memory checkpoint) build option: checkpoint, rollback and
   # the migration, insertion and deletion refusals, for Charm++ and AMPI, in
@@ -241,7 +451,11 @@ jobs:
   # ampi-linux-x86_64, its two-process run leaves address randomization on (a
   # campi rank holds no code or data address).
   reconverse-linux-x86_64-syncft:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' && needs.plan.outputs.syncft != 'false' }}
     timeout-minutes: 60
+    env:
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -269,12 +483,18 @@ jobs:
         run: TESTRUN_PROCS=2 timeout 900 make -C tests/charm++/load_balancing/lbsweep test
 
   # The shrinkexpand build option (no-restart rescale, reconverse's
-  # RECONVERSE_SHRINK_EXPAND): the whole tier in both steps, because the
-  # option adds handler-registration bookkeeping to the first pass of every
-  # program, and tests/charm++/rescale, which in this build carries out
+  # RECONVERSE_SHRINK_EXPAND): the same lists as the other platforms in both
+  # steps, because the option adds handler-registration bookkeeping to the
+  # first pass of every program, and tests/charm++/rescale, which in this build carries out
   # no-op rescales in 1 to 4 processes (see doc/internals/rescale.md).
   reconverse-linux-x86_64-shrinkexpand:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
     timeout-minutes: 90
+    env:
+      DIRS: ${{ needs.plan.outputs.dirs_shrinkexpand }}
+      CI_JOB: reconverse-linux-x86_64-shrinkexpand
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     # ubuntu-24.04 for the reason given at reconverse-linux-x86_64 (ckcoro
     # under GCC 15).
     runs-on: ubuntu-24.04
@@ -285,24 +505,29 @@ jobs:
       - name: install dependencies
         run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
       - name: build
+        id: build
         run: ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand -j4 -g
       - name: build tests
-        run: |
-          set -e
-          B=$PWD/reconverse-linux-x86_64
-          for d in $TEST_DIRS; do make -C $d CHARMC=$B/bin/charmc; done
+        run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-linux-x86_64/bin/charmc
       - name: test (single process)
-        run: |
-          set -e
-          for d in $TEST_DIRS; do timeout 900 make -C $d test; done
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: .github/ci/run-tests.sh test 1p
       - name: test (2 processes, lcrun)
-        run: |
-          set -e
-          for d in $TEST_DIRS; do TESTRUN_PROCS=2 timeout 900 make -C $d test; done
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: TESTRUN_PROCS=2 .github/ci/run-tests.sh test 2p
+      - name: keep the results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-results-${{ github.job }}
+          path: ci-results
+          if-no-files-found: ignore
 
   # MPI interop (CharmLibInit/CharmLibExit) in an Open MPI program. A job of
   # its own so that the MPI packages stay out of the other builds.
   reconverse-linux-x86_64-mpi-interop:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' && needs.plan.outputs.mpi_interop != 'false' }}
     timeout-minutes: 60
     runs-on: ubuntu-latest
     steps:
@@ -329,11 +554,12 @@ jobs:
         env:
           LCI_ATTR_BACKEND: ofi
         run: timeout 300 make -C tests/charm++/mpi-interop testabort NP=2 PES=4 LAUNCH="mpirun --oversubscribe --bind-to none -n 2"
-      - name: testexit (mainchare program, CkExit code; 2 MPI ranks of 2 PEs and 1 rank of 4 PEs, mpirun)
+      - name: testexit, testlib (mainchare program, CkExit code; library phases straight into CharmLibExit; 2 MPI ranks of 2 PEs and 1 rank of 4 PEs, mpirun)
         env:
           LCI_ATTR_BACKEND: ofi
         run: |
           timeout 300 make -C tests/charm++/mpi-interop testexit NP=2 PES=4 LAUNCH="mpirun --oversubscribe --bind-to none -n 2"
+          timeout 300 make -C tests/charm++/mpi-interop testlib NP=2 PES=4 LAUNCH="mpirun --oversubscribe --bind-to none -n 2"
           timeout 300 make -C tests/charm++/mpi-interop testexit NP=1 PES=4 LAUNCH="mpirun --oversubscribe --bind-to none -n 1"
       - name: testmain, testmainabort (main mode, CharmMpiMain; 2 ranks of 2 PEs, 2 ranks of 1 PE, 1 rank of 4 PEs, mpirun)
         env:
@@ -347,6 +573,8 @@ jobs:
   # program against the static Charm++ libraries and once with -charm-shared,
   # and runs both without LD_LIBRARY_PATH.
   reconverse-linux-x86_64-shared:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' && needs.plan.outputs.shared != 'false' }}
     timeout-minutes: 60
     runs-on: ubuntu-latest
     steps:
@@ -374,7 +602,13 @@ jobs:
   # arm.medium jobs provided on the classic line; -Werror=vla carried over
   # from those jobs.
   reconverse-linux-arm8:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
     timeout-minutes: 90
+    env:
+      DIRS: ${{ needs.plan.outputs.dirs_arm8 }}
+      CI_JOB: reconverse-linux-arm8
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v5
@@ -385,23 +619,32 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
       - name: build
         # --enable-tracing: tests/charm++/objloads needs libtrace-utilization.
+        id: build
         run: ./build charm++ reconverse-linux-arm8 -j4 -g -Werror=vla --enable-tracing
       - name: build tests
-        run: |
-          set -e
-          B=$PWD/reconverse-linux-arm8
-          for d in $TEST_DIRS; do make -C $d CHARMC=$B/bin/charmc; done
+        run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-linux-arm8/bin/charmc
       - name: test (single process)
-        run: |
-          set -e
-          for d in $TEST_DIRS; do timeout 900 make -C $d test; done
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: .github/ci/run-tests.sh test 1p
       - name: test (2 processes, lcrun)
-        run: |
-          set -e
-          for d in $TEST_DIRS; do TESTRUN_PROCS=2 timeout 900 make -C $d test; done
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: TESTRUN_PROCS=2 .github/ci/run-tests.sh test 2p
+      - name: keep the results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-results-${{ github.job }}
+          path: ci-results
+          if-no-files-found: ignore
 
   reconverse-darwin-arm64:
-    timeout-minutes: 90
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
+    timeout-minutes: 150
+    env:
+      DIRS: ${{ needs.plan.outputs.dirs_other }}
+      CI_JOB: reconverse-darwin-arm64
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     runs-on: macos-latest  # Apple Silicon
     steps:
       - uses: actions/checkout@v5
@@ -411,20 +654,31 @@ jobs:
       - name: install dependencies
         run: brew install libfabric coreutils  # coreutils for gtimeout (see the 2-process test step)
       - name: build
+        id: build
         run: ./build charm++ reconverse-darwin-arm8 -j4 -g
       - name: build tests
-        run: |
-          set -e
-          B=$PWD/reconverse-darwin-arm8
-          for d in $TEST_DIRS; do make -C $d CHARMC=$B/bin/charmc; done
+        run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-darwin-arm8/bin/charmc
       - name: test (single process)
-        run: |
-          set -e
-          for d in $TEST_DIRS; do gtimeout 900 make -C $d test; done
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: .github/ci/run-tests.sh test 1p
       - name: test (2 processes, lcrun)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: TESTRUN_PROCS=2 .github/ci/run-tests.sh test 2p
+      - name: repeat the race-prone tests (single process, 5 times)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.tier == 'full' && github.event_name != 'push' }}
         run: |
-          set -e
-          for d in $TEST_DIRS; do TESTRUN_PROCS=2 gtimeout 900 make -C $d test; done
+          rc=0
+          for i in 1 2 3 4 5; do
+            DIRS="$MACOS_REPEAT_DIRS" .github/ci/run-tests.sh test 1p-repeat$i || rc=1
+          done
+          exit $rc
+      - name: keep the results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-results-${{ github.job }}
+          path: ci-results
+          if-no-files-found: ignore
 
   # Windows (NAMD's desktop users). MSVC driven from Cygwin through unix2nt_cc,
   # as Charm++'s Windows builds always were. A Windows build is one process
@@ -432,6 +686,8 @@ jobs:
   # step; RUN_PROCS= turns the two-process runs that some test Makefiles add
   # (user-driven-interop) into single-process ones.
   reconverse-win-x86_64:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
     timeout-minutes: 150
     runs-on: windows-latest
     defaults:
@@ -441,6 +697,8 @@ jobs:
         shell: C:\cygwin\bin\bash.exe --login --norc -eo pipefail -o igncr '{0}'
     env:
       CHERE_INVOKING: 1
+      CI_JOB: reconverse-win-x86_64
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     steps:
       # The build scripts run under bash, so they must be checked out with
       # LF line endings; the runner's git converts to CRLF by default.
@@ -489,26 +747,126 @@ jobs:
           wait "$watchdog" || true
           exit $rc
       - name: build
+        id: build
         timeout-minutes: 90
         run: make -C reconverse-win-x86_64 -j4
       - name: build tests
-        timeout-minutes: 20
-        run: |
-          set -e
-          B=$PWD/reconverse-win-x86_64
-          for d in $TEST_DIRS; do make -C $d CHARMC=$B/bin/charmc; done
+        timeout-minutes: 30
+        env:
+          DIRS: ${{ needs.plan.outputs.dirs_win_build }}
+        run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-win-x86_64/bin/charmc
       - name: test (single process)
-        timeout-minutes: 20
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        env:
+          DIRS: ${{ needs.plan.outputs.dirs_other }}
+        run: .github/ci/run-tests.sh test 1p -- RUN_PROCS=
+      - name: keep the results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-results-${{ github.job }}
+          path: ci-results
+          if-no-files-found: ignore
+
+  # Windows on ARM64: the same build and tests as reconverse-win-x86_64, on
+  # GitHub's ARM64 Windows runner. It has to build natively: the build runs
+  # charmxi, which an x64 runner could not run if compiled for ARM64. Cygwin
+  # has no ARM64 port, so the x64 Cygwin runs under Windows' x64 emulation;
+  # MSVC (vcvarsall arm64) and everything it builds are native.
+  reconverse-win-arm8:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}
+    timeout-minutes: 150
+    runs-on: windows-11-arm
+    defaults:
+      run:
+        shell: C:\cygwin\bin\bash.exe --login --norc -eo pipefail -o igncr '{0}'
+    env:
+      CHERE_INVOKING: 1
+      CI_JOB: reconverse-win-arm8
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
+    steps:
+      - name: check out with LF line endings
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - uses: cygwin/cygwin-install-action@v4
+        with:
+          packages: cmake make gcc-core
+      # cl, link and armasm64 for ARM64, hosted on ARM64.
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: arm64
+      # Under the same watchdog as reconverse-win-x86_64's configure.
+      - name: configure
+        timeout-minutes: 30
         run: |
-          set -e
-          for d in $TEST_DIRS; do make -C $d test RUN_PROCS=; done
+          # Which tools Cygwin's shell finds: CMake must be Cygwin's, the
+          # compiler tools MSVC's ARM64-hosted ones.
+          command -v cmake make cpp cl link armasm64 || true
+          cmake --version || echo "::error::cmake --version failed with $?"
+          trace=$PWD/configure-trace.log
+          ./build charm++ reconverse-win-arm8 -g --only-configure \
+            --with-cmake-args="--trace --trace-redirect=$trace" < /dev/null &
+          configure=$!
+          (
+            for _ in $(seq 1500); do
+              sleep 1
+              kill -0 "$configure" 2>/dev/null || exit 0
+            done
+            echo "::error::configure still running after 25 minutes; its last trace lines and the running processes follow"
+            tail -n 40 "$trace"
+            ps -W
+            kill "$configure"
+          ) &
+          watchdog=$!
+          rc=0
+          wait "$configure" || rc=$?
+          wait "$watchdog" || true
+          # buildcmake does not pass on CMake's status: check for its output.
+          if [[ $rc -eq 0 && ! -f reconverse-win-arm8/Makefile ]]; then
+            echo "::error::configure produced no Makefile; the end of CMake's trace and configure log follow"
+            tail -n 60 "$trace" || true
+            tail -n 80 reconverse-win-arm8/CMakeFiles/CMakeConfigureLog.yaml 2>/dev/null || true
+            rc=1
+          fi
+          exit $rc
+      - name: build
+        id: build
+        timeout-minutes: 90
+        run: make -C reconverse-win-arm8 -j4
+      - name: build tests
+        timeout-minutes: 30
+        env:
+          DIRS: ${{ needs.plan.outputs.dirs_win_build }}
+        run: .github/ci/run-tests.sh build build -- CHARMC=$PWD/reconverse-win-arm8/bin/charmc
+      - name: test (single process)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 30
+        env:
+          DIRS: ${{ needs.plan.outputs.dirs_other }}
+        run: .github/ci/run-tests.sh test 1p -- RUN_PROCS=
+      - name: keep the results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-results-${{ github.job }}
+          path: ci-results
+          if-no-files-found: ignore
 
   # Race/stress tier: error checking live (CkEnforce-heavy tests with teeth),
   # heavy anytime-migration stress (the #3939 regression class), QD settles,
   # both process shapes. This is the job that hunts the bug class this line's
   # hardening exists for.
   reconverse-linux-stress:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' && needs.plan.outputs.stress != 'false' }}
     timeout-minutes: 90
+    env:
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -589,7 +947,8 @@ jobs:
             package-tarball.sh \
             relink.script \
             src/scripts/commitid.sh \
-            src/scripts/testrun
+            src/scripts/testrun \
+            .github/ci/run-tests.sh
 
   # AMPI tier: TCharm and AMPI on reconverse, with migratable threads and
   # isomalloc. tests/ampi is driven by its own Makefile, which on reconverse
@@ -602,10 +961,17 @@ jobs:
   # tests/campi runs AMPI ranks as C++20 coroutines from the same libampi.
   # migratable_threads packs and unpacks threads in one process, so it keeps
   # randomization on. megatest is
-  # run from the same build to show the AMPI build changes nothing for a
+  # run from the same build to show the LIBS build changes nothing for a
   # program that does not link TCharm.
+  # LIBS is AMPI plus src/libs/conv-libs and src/libs/ck-libs, which no
+  # other job builds: tests/charm++/collide runs the collide library and
+  # examples/charm++/wave2d links liveViz (with libjpeg-dev for its JPEG code).
   ampi-linux-x86_64:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.code != 'false' && needs.plan.outputs.ampi != 'false' }}
     timeout-minutes: 90
+    env:
+      TEST_TIER: ${{ needs.plan.outputs.tier }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -613,9 +979,9 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
-      - name: build AMPI (builds Charm++ and TCharm too)
-        run: ./build AMPI reconverse-linux-x86_64 -j4 -g
+        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libjpeg-dev
+      - name: build LIBS (Charm++, TCharm, AMPI and the libraries)
+        run: ./build LIBS reconverse-linux-x86_64 -j4 -g
       - name: tests/ampi (single process)
         run: make -C tests/ampi test
       - name: tests/ampi (2 processes, lcrun)
@@ -642,9 +1008,65 @@ jobs:
           B=$PWD/reconverse-linux-x86_64
           make -C tests/charm++/migratable_threads CHARMC=$B/bin/charmc
           TESTRUN_VA_RANDOMIZATION=1 make -C tests/charm++/migratable_threads test
-      - name: megatest from the AMPI build
+      - name: megatest from the LIBS build
         run: |
           set -e
           B=$PWD/reconverse-linux-x86_64
           make -C tests/charm++/megatest CHARMC=$B/bin/charmc
           make -C tests/charm++/megatest test
+      - name: tests/charm++/collide (single process)
+        run: timeout 900 make -C tests/charm++/collide test
+      - name: tests/charm++/collide (2 processes, lcrun)
+        run: TESTRUN_PROCS=2 timeout 900 make -C tests/charm++/collide test
+      - name: build examples/charm++/wave2d (liveViz)
+        run: make -C examples/charm++/wave2d
+
+  # Files the failures of a push or nightly run as issues, one per failing
+  # test directory; a pull request that changes the CI files prints what
+  # would be filed.
+  report:
+    needs:
+      - plan
+      - reconverse-linux-x86_64
+      - reconverse-linux-x86_64-2p
+      - reconverse-linux-x86_64-syncft
+      - reconverse-linux-x86_64-shrinkexpand
+      - reconverse-linux-x86_64-mpi-interop
+      - reconverse-linux-x86_64-shared
+      - reconverse-linux-arm8
+      - reconverse-darwin-arm64
+      - reconverse-win-x86_64
+      - reconverse-win-arm8
+      - reconverse-linux-stress
+      - ampi-linux-x86_64
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.code == 'true' && needs.plan.outputs.report != 'off' }}
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ci-results-*
+          path: results
+      - name: report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+          MODE: ${{ needs.plan.outputs.report }}
+          STATUS_ISSUE: ${{ vars.CI_STATUS_ISSUE }}
+        run: |
+          mkdir -p results
+          if [ "$MODE" = live ]; then
+            gh label create ci-failure -R "$REPO" --description "a test failed in a push or nightly CI run" 2> /dev/null || true
+          fi
+          python3 .github/ci/report.py results

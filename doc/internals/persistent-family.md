@@ -632,8 +632,8 @@ fourth at the new PE.
    (`CmiAttachmentInFlight`), and `detachInFlight`; if not 0 it aborts,
    naming the element: the pack frees the sources and destinations. The step
    hold waited for the transfers in flight at the step, so these were issued
-   in `ckAboutToMigrate`, after step 1 (`region_errors inflight`, `make
-   test-inflight`). `detachInFlight` covers
+   in `ckAboutToMigrate`, after step 1 (`region_errors inflight`, in `make
+   test` with two processes). `detachInFlight` covers
    an owner's detach handled before the pack (an owner outside the step
    destroyed while the origin waited in it): `handleDetach` sums
    `CmiAttachmentInFlight` over the handles it takes before
@@ -734,7 +734,7 @@ in progress still aborts, in `packOwner`), in this order:
 
 1. `Transfers`: transfers of the element in flight (`heldBy`, including
    `detachInFlight`).
-2. Then for each counter (`ownerHoldCause`):
+2. Then for the owner (`ownerHoldCause`), for each counter:
    - `Pending`: a round that has fired and whose action has not started
      (`CmiCounterActionPending`; the counter's message is queued);
    - `Queued`: an action `ckCounterFired` queued at the counter's priority
@@ -1094,6 +1094,11 @@ allowed; an owner that does not migrate at the step is not checked.
   starts with (`Strategy`, `LoadReduction`), before any migration;
   `DistBaseLB`'s move ledger (`useMoveLedger`) follows
   `LBManager::syncResumeStep`.
+- `DiffusionLB`: each PE's bit goes with its statistics to its process's
+  root (`ReceiveStats`), the roots' OR up the binary tree of processes to
+  PE 0 (`stepUp`), PE 0's OR back down to every root (`stepDown`) and to
+  every PE with its moves (`ReceiveOrders`), which sets the step's bit before
+  `ProcessMigrationDecision`.
 
 Two cases carry no bit, and an owner with outside origins still needs
 `+LBSyncResume` there; without it its migration aborts in step 1: a `TreeLB`
@@ -1307,6 +1312,62 @@ the flag, and, without it, a region in the state the rule calls dead (`keep`)
 and one the owner wrote and reads back with `CkGet` (`owner_written`), whose
 contents travel.
 
+**Device contents** (Kale's decisions Q103, Q116 (a), 2026-12-16; Q131,
+2026-12-16). The contents of a `CkRegion::alloc` region of device memory
+travel as host bytes in the migration message, through the device table
+(`g_deviceOps`) only, with two copies the PE waits for (`deviceCopyWait`):
+
+- At the pack, `packOwner` copies each such region whose contents are live
+  into its packed host copy (`packed`, as for a host region) with `copyAsync`
+  on the region device's `runtimeStream`, before `CmiRegionDestroy`; the step
+  hold has already waited for every contribution, so the copy reads the
+  contents after they have landed. `CmiRegionLandedUncounted` runs first, to
+  flush landed network writes without a counter (a no-op unless a flush is
+  pending). `CkPersistentPack` checks the element's transfers in flight
+  (`heldBy`) before `packOwner`, since the copy's wait polls the device table
+  and can complete a batch begun in `ckAboutToMigrate`, and `packOwner`
+  checks the owner is quiet again after its copies (`region_errors
+  device_inflight`).
+- At the new PE the region is allocated on that PE's device
+  (`arrivalDevice`: the device current on the PE, which the table's
+  `copyAsync` returns for 0 bytes on the NULL stream; in a CUDA or HIP build
+  the one HAPI made current under `+gpumap block` or `roundrobin`, the one
+  the program made current under `+gpumap none`). A PE whose process sees no
+  device (`numDevices` 0, or `CkPersistentSetPeDeviceForTest`) aborts the
+  unpack of any device region (Q103). `CkRegion::pup` unpacks the bytes into
+  a temporary host buffer and copies them to the region on the device's
+  `runtimeStream`, then frees the buffer. So the contents are on the device
+  before `ckJustMigrated`, and the access updates and the arrival report
+  need no change: no origin has the new access before the contents are
+  there (`region_device -live` checks them in `ckJustMigrated`, and a group
+  origin outside the step puts half of its piece as soon as its target is
+  ready while the owner's action finds the other half from the copy).
+- `deviceCopyWait` registers a completion with `onComplete` and calls the
+  table's `poll` until it has run, so it needs a table with `poll` (both
+  installed tables have one; it aborts otherwise). `poll` also runs the
+  other completions that are ready on the PE; the only other ones
+  registered with the table are reconverse's batch completions
+  (`batchDone`), which only enqueue messages (`CmiPushPE` for counter
+  firings and notices, `postDoneOn` for done callbacks) or issue network
+  operations, so no entry method or action runs inside the wait.
+- The copies run on the runtime's stream and do not wait for the program's
+  streams: the program's device work on the region is complete at `AtSync`,
+  an entry method or action that runs between the `AtSync` and the
+  migration finishes its device work on the region before it returns, and
+  the element's `ckAboutToMigrate` and packing `pup` start none and leave
+  none pending, since the pack's copy follows `ckAboutToMigrate` at once and
+  `CmiRegionDestroy` may free the memory before the `pup`
+  (feature-combinations.md, P32; `region_device -live` writes a region in such
+  an entry method and checks the bytes at the new PE).
+- The PE runs nothing else during the two copies. The blocking time could
+  overlap other work; that is left until a measurement shows it matters
+  (Kale, 2026-12-16).
+
+Dead contents (`SkipDeadContents`) are not copied. A region of device memory
+the program allocated travels as any region of user memory: the program
+carries its buffer (`pup_buffer_device`) and calls `reopen`, which takes the
+device from the new buffer.
+
 **The handles left behind.** The element's destructor at the old PE frees
 the `Moved` records (`releaseRegion`, `releaseCounter`, with the copied
 contents); `destroy` on a `Moved` handle does nothing, since a destructor that
@@ -1386,7 +1447,10 @@ prints a warning: a put lands without a message and is not recorded.
   (`checkOriginPe`). Production builds do not check; such a use can attach
   twice, leaking a handle whose process notice never goes, so the owner's
   destroy waits forever.
-- Device memory aborts in `newRegion`.
+- Device memory aborts in `newRegion` without device operations (a build
+  without CUDA or HIP, P34), and from an array element's `CkRegion::alloc`
+  under `+gpupool` (P41; any element, since `setMigratable(true)` can follow
+  the alloc).
 - A migration's misuse aborts: a migration of an element with live regions,
   counters or attachments outside a step joined with a blocking `AtSync`; at
   such a step a destroy in progress, or a transfer, fired round or queued

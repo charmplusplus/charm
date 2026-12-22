@@ -483,6 +483,10 @@ void CkRdmaDeviceRecvHandler(void* data)
   // registrations are process-level state, so no hand-off is needed; the
   // flags it clears keep the loopback copy below from releasing them twice.
   releaseDeviceRegistrations(ncpy_op_info, op->tag);
+  // The id is now queued back to the sender. The loopback copy below shares
+  // this op and runs this function again on the destination PE; it must not
+  // queue the id a second time.
+  op->tag = 0;
 
   // The backend raises the completion on whichever PE of this process was
   // progressing the network, which is not necessarily the PE that posted the
@@ -523,7 +527,7 @@ void CkRdmaDeviceRecvHandler(void* data)
   // callback and, via loopback_bridge, the network ack -- run on this PE.
   if (info->counter == info->n_ops) {
     QdCreate(1);
-    enqueueNcpyMessage(op->dest_pe, info->msg);
+    enqueuePostCompletion(op->dest_pe, info->msg);
     // 'info' is the whole rdma_data block CkRdmaDeviceIssueRgets allocated,
     // save_op included; the last completion is the last reader of it, so this
     // is where it goes. (The source branch leaves this free commented out and
@@ -550,7 +554,7 @@ void CkRdmaDeviceRecvHandler(void* data, void* msg)
 
   if (info->counter == info->n_ops) {
     QdCreate(1);
-    enqueueNcpyMessage(op->dest_pe, info->msg);
+    enqueuePostCompletion(op->dest_pe, info->msg);
     CmiFree(info);
   }
 }
@@ -570,7 +574,7 @@ static void deviceUnknownDestCopied(void* data, void* msg)
 /****************************** Recv Entry Method API ******************************/
 
 // Invoked after post entry method
-void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrSizes, CkDeviceBufferPost *postStructs) {
+void CkRdmaDeviceIssueRgets(envelope *env, Chare *recvObj, int numops, void **arrPtrs, int *arrSizes, CkDeviceBufferPost *postStructs) {
   // Change message header to invoke regular entry method
   CMI_ZC_MSGTYPE(env) = CMK_REG_NO_ZC_MSG;
 
@@ -578,6 +582,14 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
   // FIXME: Reuse the old message instead of creating a new one
   void* old_msg = EnvToUsr(env);
   envelope* new_env = UsrToEnv(CkCopyMsg(&old_msg));
+
+  // The transfers hold the receiving element's migration until the regular
+  // entry method is delivered from new_env (CkRdmaPostDelivered), in every
+  // mode below; doc/internals/zerocopy-post.md, "Device posts".
+  if (recvObj == nullptr)
+    CkAbort("CkRdmaDeviceIssueRgets: no receiving object for the device post of entry method %s",
+            _entryTable[env->getEpIdx()]->name);
+  CkRdmaDevicePostStarts(new_env, recvObj);
 
   // Retarget the copied message's device buffers to the buffers this receiver
   // posted. The transfers below land in arrPtrs[], but the copy still carries
@@ -631,9 +643,9 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
     if (i == 0)
       for (int k = 0; k < source.ack_count; k++) deviceResolveAck(source.acks[k]);
 
-    if (arrSizes[i] > source.cnt) {
-      CkAbort("CkRdmaDeviceIssueRgets: posted data size is larger than source data size!");
-    }
+    // a device post has no late form: the posted size must equal the source's
+    CkPostCheckSize(env, i, true, false, 0, (size_t)arrSizes[i], source.cnt);
+    const size_t bytes = source.cnt;
 
     // Store information about this buffer
     DeviceRdmaOp& save_op = *(DeviceRdmaOp*)((char*)rdma_data
@@ -644,7 +656,7 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
     // picks the message up, so the sender can only ever name the process.
     save_op.dest_pe  = CkMyPe();
     save_op.dest_ptr = arrPtrs[i];
-    save_op.size = (size_t)arrSizes[i];
+    save_op.size = bytes;
     save_op.info = rdma_info;
     save_op.src_cb = (source.cb.type != CkCallback::ignore) ? new CkCallback(source.cb) : nullptr;
     save_op.dst_cb = nullptr;
@@ -679,7 +691,7 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
     }
 
     // Destination buffer (on this receiver)
-    CkDeviceBuffer dest((const void *)arrPtrs[i], arrSizes[i]);
+    CkDeviceBuffer dest((const void *)arrPtrs[i], bytes);
 
     // Perform data transfers
     if (mode == CkNcpyModeDevice::MEMCPY) {
@@ -751,7 +763,7 @@ void CkRdmaDeviceIssueRgets(envelope *env, int numops, void **arrPtrs, int *arrS
       save_op.tag = source.ack_id;
       if (save_op.tag != 0 && save_op.src_cb) { delete (CkCallback*)save_op.src_cb; save_op.src_cb = nullptr; }
       CmiNcpyBuffer lci_dest_ncpy_buffer;
-      deviceNcpyBufferInit(lci_dest_ncpy_buffer, arrPtrs[i], (size_t)arrSizes[i], (void*)(&save_op));
+      deviceNcpyBufferInit(lci_dest_ncpy_buffer, arrPtrs[i], bytes, (void*)(&save_op));
       lci_dest_ncpy_buffer.rdmaGet(source.lci_ncpy_buffer, 0, nullptr, nullptr);
       continue;  // no stream callback: the network, not the GPU, completes this
     }

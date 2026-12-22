@@ -709,8 +709,8 @@ lists (`aids` with one index list per array, or `gid` and `pes`), the
 delegated `CProxySection_ArrayBase` or `CProxySection_Group`, the `done`
 callback, and the state of a combine in progress. Everything else names the
 section by `CkDynSectionID` `(root_pe, idx, coll_id, kind, gen)`, 16 bytes,
-which messages carry as bytes: a `CkSectionID` holds its member list, and its
-cookie points at an `mCastEntry` valid only on the root, so it cannot travel.
+which messages carry as bytes, not a `CkSectionID`, which holds the whole
+member list (its cookie, the section's record on the root PE, could travel).
 `coll_id` is the array or group id, -1 for a combined section (whose arrays a
 combine with remote parts learns only later). Generation 0 is never valid.
 
@@ -1025,7 +1025,10 @@ naming the slot. A callback of kind `IGNORE` or `EXIT` frees the message
 before the entry runs: it allocates a new message with room for every
 buffer after the original bytes, copies (same process) or gets (other
 process) each buffer into it, rewrites the descriptors' pointers to those
-places, marks it `SEND_DONE`, and enqueues it. The view's pointer is
+places, marks it `SEND_DONE`, and enqueues it. Each buffer starts aligned to
+`CMI_ALLOC_ALIGN` (64 bytes; the original size and every buffer size are
+rounded up to it), as the `CmiAlloc` data that holds them is, since a NIC
+writes into a misaligned destination more slowly. The view's pointer is
 therefore inside the delivered message and lives as long as a retain, as
 for a `BUFFER` slot. If the message is packed again (an array element that
 moved), `CkPackRdmaPtrs` stores those pointers as offsets. `dispatch` aborts
@@ -1356,7 +1359,8 @@ in the build system it selects `-build-shared` and leaves out
   reduction payload or broadcast or section callback ("slot %d is an NCPY
   slot; a message with zero-copy slots is sent point to point only, not as
   ..."), a device send whose destination PE is unknown, a posted length
-  that differs from the slot's, a second post for one (object, entry, slot),
+  that differs from the slot's, a device post for a slot of 2 GiB or more
+  ("posts of 2 GiB or more are not supported"), a second post for one (object, entry, slot),
   a post for an object that is not local or for a nodegroup, a host post for
   a `DEVICE` slot or the reverse, an `NCPY` message delivered without its
   transfer, and any device call in a build without CUDA or HIP.

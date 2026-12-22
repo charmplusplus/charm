@@ -2,7 +2,12 @@
 #define _MULTICAST
 
 #include "pup.h"
+#include <functional>
+#include <map>
+#include <unordered_map>
+#include <utility>
 class mCastEntry;
+struct mCastRoot;
 
 class multicastSetupMsg;
 class multicastGrpMsg;
@@ -35,7 +40,14 @@ class CkMulticastMgr: public CkDelegateMgr
         int dfactor;           // default spanning tree branch factor for this CkMulticastMgr, can be negative
         unsigned int split_size;
         unsigned int split_threshold;
-        
+        /// Order of what a PE forwards to a section's home PE: the next
+        /// number this PE gives a home PE, the next one this PE, as a home,
+        /// handles from a sender, and what arrived ahead of its turn. Not
+        /// pupped, like the entries and records.
+        std::unordered_map<int, unsigned int> seqTo, seqFrom;
+        std::map<std::pair<int, unsigned int>, std::function<void()> > early;
+        void inOrder(int srcPe, unsigned int seq, std::function<void()> op);
+
     public:
         // ------------------------- Cons/Des-tructors ------------------------
         CkMulticastMgr(CkMigrateMessage *m)  {}
@@ -56,7 +68,7 @@ class CkMulticastMgr: public CkDelegateMgr
         void setSection(CkSectionInfo &id, CkArrayID aid, CkArrayIndex *, int n);
         /// Stuff section member info into CkSectionInfo and call initCookie for the tree building, with factor
         void setSection(CkSectionInfo &id, CkArrayID aid, CkArrayIndex *, int n, int factor);
-        /// Call initCookie to start the tree build
+        /// Not supported: aborts
         void setSection(CkSectionInfo &id);
         /// @deprecated { Use the other setSection methods }
         void setSection(CProxySection_ArrayElement &proxy);
@@ -69,23 +81,19 @@ class CkMulticastMgr: public CkDelegateMgr
         // ------------------------- Spanning Tree Teardown ------------------------
         /// entry Marks tree as obsolete, releases buffered msgs and propagates the call to children
         void teardown(CkSectionInfo s);
-        /// entry Same as teardown, but also resets the root section info
-        void retire(CkSectionInfo s, CkSectionInfo root);
-        /// entry Frees the old spanning tree once all its multicasts have arrived. Propagates the call to children
+        /// entry Frees the old spanning tree once every counted message has arrived. Propagates the call to children
         void freeup(CkSectionInfo s, int expected);
         void tryFree(mCastEntry *sect);
+        void obsoleteTree(mCastEntry *sect);
+        void sendRedNoToChildren(mCastEntry *entry, int red);
         void delivered(mCastEntry *entry);
-        // ------------------------- Section Cookie Management ------------------------
-        /// entry 
-        void retrieveCookie(CkSectionInfo s, CkSectionInfo srcInfo);
-        /// entry 
-        void recvCookieInfo(CkSectionInfo s, int red);
         // ------------------------- Multicasts ------------------------
         /// entry
         void recvMsg(multicastGrpMsg *m);
-        /// entry A multicast sent through a section proxy copy on another PE; the root counts it and sends it on
+        /// entry A multicast sent through a section proxy on a PE other than the section's home
         void recvFromRemote(multicastGrpMsg *m);
-        void sendFromRoot(multicastGrpMsg *m);
+        void sendFromHome(mCastRoot *rec, multicastGrpMsg *m);
+        void sendFromRoot(mCastEntry *root, multicastGrpMsg *m);
         /// entry
         void sendToLocal(multicastGrpMsg *m);
         /// entry
@@ -97,8 +105,11 @@ class CkMulticastMgr: public CkDelegateMgr
         void updateRedNo(mCastEntryPtr, int red);
         /// Configure a client to accept the reduction result
         void setReductionClient(CProxySection_ArrayElement &, redClientFn fn,void *param=NULL);
-        /// Configure a client to accept the reduction result
+        /// Configure a client to accept the reduction result. The manager
+        /// copies *cb; the pointer stays the caller's. Valid on any PE.
         void setReductionClient(CProxySection_ArrayBase &, CkCallback *cb);
+        /// Aborts, naming the call what, when cookie s is empty
+        static void checkCookie(const CkSectionInfo &s, const char *what);
         /// reduction trigger
         void contribute(CkSectionInfo &sid, int userData=-1, int fragSize=-1);
         void contribute(CkSectionInfo &sid, const CkCallback& cb, int userData=-1, int fragSize=-1);
@@ -116,18 +127,22 @@ class CkMulticastMgr: public CkDelegateMgr
         /// @note: User should be careful while passing non-default value of fragSize. fragSize%sizeof(data_type) should be zero
 
 
-        /// Recreate the section when root migrate
-        void resetSection(CProxySection_ArrayBase &proxy);  // called by root
+        /// Does nothing; kept for source compatibility
+        void resetSection(CProxySection_ArrayBase &proxy);
+        /// entry setReductionClient called off the section's home PE
+        void recvSectionClient(const std::vector<CkSectionInfo> &secs, bool hasCb, const CkCallback &cb,
+                               int srcPe, unsigned int seq);
         /// Implement the CkDelegateMgr interface to accept the delegation of a section proxy
         virtual void initDelegateMgr(CProxy *proxy, int opts=0);
         /// To implement the CkDelegateMgr interface for section mcasts
         void ArraySectionSend(CkDelegateData *pd,int ep,void *m, int nsid, CkSectionID *s, int opts);
         /// Send individually to each section member. Used when tree is out-of-date and needs a rebuild
-        void SimpleSend(int ep,void *m, CkArrayID a, CkSectionID &sid, int opts);
-        /// Retire and rebuild the spanning tree when one of the intermediate vertices migrates
+        void SimpleSend(mCastEntry *root, multicastGrpMsg *m);
+        /// The next multicast rebuilds the spanning tree; on the section's home PE
         void rebuild(CkSectionInfo &);
 
         // ------------------------- Group Section Functions ------------------------
+        /// As for an array section: *cb is copied
         void setReductionClient(CProxySection_Group &proxy, CkCallback *cb);
         /// release buffered contributed messages, send them to parent
         void GroupSectionSend(CkDelegateData *pd,int ep,void *m,int nsid,CkSectionID *s);
@@ -135,12 +150,15 @@ class CkMulticastMgr: public CkDelegateMgr
     private:
         /// Fill the SectionInfo cookie in the SectionID obj with relevant info
         void prepareCookie(mCastEntry *entry, CkSectionID &sid, const CkArrayIndex *al, int count, CkArrayID aid);
-        /// Get info from the CkSectionInfo and call setup() to start the spanning tree build
-        void initCookie(CkSectionInfo sid);
+        mCastEntry *rebuild(mCastRoot *rec);
+        void setSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb);
+        void homeSectionClient(const std::vector<CkSectionInfo> &secs, const CkCallback *cb);
+        /// Call setup() to start the build of the spanning tree rooted at entry
+        void initCookie(mCastEntry *entry);
         /// Actually trigger the multicast to a section of a chare array
         void sendToSection(CkDelegateData *pd,int ep,void *m, CkSectionID *sid, int opts);
         /// Mark old cookie spanning tree as old and build a new one
-        void resetCookie(CkSectionInfo sid);
+        void resetCookie(mCastEntry *newCookie);
         ///
         void releaseBufferedReduceMsgs(mCastEntryPtr entry);
         /// Release buffered redn msgs from later reductions which arrived early (out of order)
@@ -157,8 +175,8 @@ class CkMulticastMgr: public CkDelegateMgr
         void initGrpDelegateMgr(CProxySection_Group *proxy, int opts);
         /// Fill the SectionInfo cookie in the SectionID obj with relevant info
         void prepareGrpCookie(mCastEntry *entry, CkSectionID &sid, const int *pelist, int count, CkGroupID gid);
-        /// Get info from the CkSectionInfo and call setup() to start the spanning tree build
-        void initGrpCookie(CkSectionInfo sid);
+        /// Call setup() to start the build of the spanning tree rooted at entry
+        void initGrpCookie(mCastEntry *entry);
 };
 
 #endif

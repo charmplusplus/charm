@@ -24,8 +24,10 @@ how to code.
 - `tests/`, `examples/` and `benchmarks/` each have a `make test`; the
   manual's "Testing and coverage" section explains the targets.
 - Every pull request runs the directories listed in `TEST_DIRS` of
-  `.github/workflows/reconverse-ci.yaml`. A change to the runtime is
-  expected to come with a test that reaches it.
+  `.github/workflows/reconverse-ci.yaml` on Linux x86_64 and those in
+  `SHORT_DIRS` on the other platforms; pushes to `recharm` and a nightly
+  run cover `TEST_DIRS` everywhere (`doc/internals/ci-tiers.md`). A change
+  to the runtime is expected to come with a test that reaches it.
 - `doc/release-testing.md` lists the runs a release needs beyond CI: site
   runs on real networks, a memory-checking run and the newest compilers.
 - How much of `src/` and reconverse the tests reach is measured weekly at
@@ -38,6 +40,11 @@ Rules and the matrix of feature pairs: `doc/internals/feature-combinations.md`.
 They apply to a pull request that changes `src/ck-core`, `src/ck-ldb`,
 `src/conv-*` or the runtime part of `src/util`.
 
+- The description's "Feature combinations" section starts with the
+  template's line of links to the policy (sections 1, 2, 4 and 4.1, as
+  full github.com URLs; a relative path does not resolve in a pull request
+  description). Keep that line, so a reviewer can look up F1-F6, the cell
+  ids and the status words.
 - Before review, the description gives a status word for every matrix cell
   in the feature's row and column, and the pull request changes the matrix
   in the same diff. A cell left out is "not considered, unchecked".

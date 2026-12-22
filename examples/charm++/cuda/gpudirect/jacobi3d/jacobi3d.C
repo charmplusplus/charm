@@ -558,10 +558,8 @@ class Block : public CBase_Block {
     CkAssert(dir >= 0 && dir < DIR_COUNT);
     // ref is the sender's iteration; it equals my_iter for the message the
     // SDAG loop is waiting on and my_iter+1 for one that arrived early.
+    // Set only the pointer: the length is the sender's, which a post must not change.
     buf = d_recv_ghosts[ref & 1][dir];
-    if (dir == LEFT || dir == RIGHT) count = x_surf_count;
-    else if (dir == TOP || dir == BOTTOM) count = y_surf_count;
-    else if (dir == FRONT || dir == BACK) count = z_surf_count;
     POST_STREAM(devicePost[0]) = comm_stream;
   }
 

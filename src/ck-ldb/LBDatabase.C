@@ -85,9 +85,18 @@ void LBDatabase::DoneRegisteringObjects(LDOMHandle omh)
 }
 
 
+// GetObjData iterates objs while program code runs (predictLBLoad).
+static void abortIfReading(bool readingObjs)
+{
+  if (readingObjs)
+    CkAbort("An element was created, destroyed or migrated while its PE's load statistics "
+            "were read: predictLBLoad must not create, destroy or migrate elements [combo M82]");
+}
+
 LDObjHandle LBDatabase::RegisterObj(LDOMHandle omh, CmiUInt8 id,
                                     void* userPtr, int migratable) {
 #if CMK_LBDB_ON
+  abortIfReading(readingObjs);
   LDObjHandle newhandle;
 
   newhandle.omhandle = omh;
@@ -118,6 +127,7 @@ LDObjHandle LBDatabase::RegisterObj(LDOMHandle omh, CmiUInt8 id,
 
 void LBDatabase::UnregisterObj(LDObjHandle h)
 {
+  abortIfReading(readingObjs);
   delete objs[h.handle].obj;
 
   objs[h.handle].obj = nullptr;
@@ -231,6 +241,14 @@ void LBDatabase::GetObjData(LDObjData *dp)
       d.cpuTime *= f;
 #endif
     }
+    // Replaces the load in the statistics only: obj_walltime, and so the
+    // background, keeps the measured time.
+    const LDStepLoadFn stepLoad = oms[obj->parentOM().handle]->callbacks.stepLoad;
+    if (stepLoad != nullptr) {
+      readingObjs = true;
+      d.wallTime = stepLoad(obj->getLocalUserData(), d.wallTime);
+      readingObjs = false;
+    }
     if (obj->data.migratable) {
       counted++;
       sumScale += f;
@@ -240,7 +258,7 @@ void LBDatabase::GetObjData(LDObjData *dp)
     *dp++ = d;
   }
   if (_lb_args.debug() > 0) {
-    // Once per interval (the stats are read more than once per step); the
+    // Once per interval (a balancer reads the stats once per step); the
     // interval clock tells the reads of one step from those of the next.
     LBRealType period = 0, cpu = 0;
     TotalTime(&period, &cpu);
@@ -351,13 +369,13 @@ int LBDatabase::Migrate(LDObjHandle h, int dest)
   }
   LBObj* const obj = objs[h.handle].obj;
   if (!obj || obj->GetLDObjHandle().id != h.id) {
-    // The object died between the statistics the strategy planned from and
-    // this decision, and its slot is empty or now holds another object. That
-    // is legal for a CentralLB or DistBaseLB balancer, which tells the
-    // destination to stop expecting it (MissMigrate; a DistBaseLB one under
-    // +LBSyncResume instead never records the move in its ledger); the other
-    // balancers stop with an error. See the manual's note on deleting elements
-    // during a load balancing step.
+    // The object died or moved away between the statistics the strategy
+    // planned from and this decision, and its slot is empty or now holds
+    // another object. That is legal for a CentralLB, DistBaseLB or TreeLB
+    // balancer, which tells the destination to stop expecting it (MissMigrate;
+    // a DistBaseLB one under +LBSyncResume instead never records the move in
+    // its ledger); HybridBaseLB stops with an error. See the manual's note on
+    // deleting elements during a load balancing step.
     return 0;
   }
 
@@ -420,12 +438,10 @@ void LBDatabase::SetObjJoinedStep(const LDObjHandle &_h, bool joined)
   // window as it stands at the entry's end. So the part of the entry before a
   // close, which belongs to the round being read, is billed here, and the part
   // before an open, which does not, is left out by restarting the entry's
-  // clock. The process's object time still counts the whole entry. An element
-  // that does not measure itself (usesAutoMeasure false) has no entry timer
-  // running, so there is nothing to split.
+  // clock. The process's object time still counts the whole entry.
   auto *activeRec = CkActiveLocRec();
   if (StatsOn() && activeRec != NULL && activeRec->getLdHandle() == _h &&
-      activeRec->isMeasured() && joined != obj->hasJoinedStep()) {
+      joined != obj->hasJoinedStep()) {
     LBRealType walltime, cputime;
     obj->StopTimer(&walltime, &cputime);
     obj->IncrementTime(walltime, cputime);  // nothing while joined

@@ -1,9 +1,9 @@
-# Section multicast trees: build, rebuild, retire, free
+# Section multicast trees: build, rebuild, free
 
 How `CkMulticastMgr` (`src/ck-core/ckmulticast.C`, `.h`, `.ci`) keeps the
 spanning tree of an array or group section alive across element migration,
 and when it frees a tree it has replaced. The user-facing side (section
-proxies, `resetSection`, delegation) is in the manual.
+proxies, delegation) is in the manual.
 
 ## Entries
 
@@ -17,10 +17,149 @@ a flag: `COOKIE_NOTREADY` while the subtree is being built, `COOKIE_READY`
 when the children have reported in (`recvCookie`, `childrenReady`), and
 `COOKIE_OLD` once the tree is replaced.
 
-A section proxy's cookie (`CkSectionInfo`) names the root entry by PE and
-pointer. A multicast is handed to the root (`sendToSection`), which copies it
-to each child (`recvMsg`, or `recvPacket` for a message above
-`split_threshold`) and delivers it to the local members (`sendToLocal`).
+Inside a tree, a cookie (`CkSectionInfo`) names an entry by PE and pointer:
+`rootSid`, `parentGrp`, `children`, the cookie in a multicast message, and
+the one a member takes from it (`CkGetSectionInfo`) and contributes with.
+
+## The home PE and the proxy cookie
+
+A section's root entry is always on the section's home PE, the PE where the
+section was registered with the manager (delegation, `setSection`). It does
+not follow the chare that owns the proxy; `resetSection` does nothing.
+CkDyn sections follow the same rule one level up: a send from another PE
+goes to the section's fixed `root_pe` in one hop (`ckdyn.md`).
+
+The cookie in a section proxy (`CkSectionID::_cookie`) does not name an
+entry. It names the section's record (`mCastRoot`) on the home PE, by PE and
+pointer. The record holds `cur`, the current root entry, which a rebuild
+replaces; `cur` is never an obsolete entry. A record is not freed, so the
+proxy and every copy of it, made at any time and held on any PE, stay valid
+while entries are replaced and freed. Its `redNo` is -1, which `contribute`
+refuses, and with error checking on, records and entries start with
+different tag words, checked where a cookie is used (`checkRoot`,
+`checkEntry`), so that a proxy cookie given to `contribute`, or a member's
+cookie given to `rebuild`, aborts with a message.
+
+- **Multicast.** `sendToSection` on the home PE calls `sendFromHome`; on any
+  other PE it sends the whole message to the home PE (`recvFromRemote`),
+  which calls `sendFromHome` when the message's turn comes (see "Order of
+  what a PE forwards" below). That one function applies the rebuild rule
+  below, and `sendFromRoot` counts the multicast in the root's `injected`
+  and hands it to the root, which copies it to each child (`recvMsg`, or
+  `recvPacket` for a message above `split_threshold`) and delivers it to
+  the local members (`sendToLocal`).
+- **Reduction client.** `setReductionClient` stores a copy of the
+  `CkCallback` in the root entry (`homeSectionClient`) and deletes the copy
+  it replaces; the caller keeps its pointer. A null pointer stores none, and
+  a result then goes to the callback of the contributions. The root sends a
+  result through a copy of the stored callback, because a client that runs
+  inline may set the next client. On another PE the callback is sent to the
+  home PE (`recvSectionClient`), all sub-sections of a cross-array section
+  in one message; it takes effect when the home PE handles the message, in
+  the sender's order. A section over several arrays or several groups has
+  one final reducer (`XArraySectionReducer`), made when the section is
+  delegated (`initDelegateMgr`, `initGrpDelegateMgr`), so with no client its
+  sub-sections' results are combined into one result for the callback of
+  the contributions. Each sub-section's record
+  holds it (`xred`) together with the stored callback the sub-section roots
+  share (`xcb`), which deposits a sub-section's result with the reducer.
+  Setting a client replaces only the reducer's final callback (`setFinalCB`;
+  the reducer too sends through a copy), so sub-section results that are
+  arriving are kept, and the reduction goes to the old client or the new
+  one. A sub-section that was given a client of its own, through a proxy
+  made from one `CkSectionID` of the cross-array proxy, keeps the shared
+  callback undeleted and takes it back at the next cross-array client. Off
+  the home PE a `call1Fn`
+  callback (`CkCallback(Ck1CallbackFn)`), whose function would run on the
+  home PE, and the `redClientFn` form abort; a `callCFn` callback is sent like any
+  other and runs on the PE that made it. A proxy with no section sets
+  nothing.
+- `rebuild(CkSectionInfo&)`, valid only on the home PE, makes the next
+  multicast rebuild the tree (it sets `needRebuild`); it does nothing while
+  the tree is being built, or for a group section.
+  `setSection(CkSectionInfo&)` aborts: a registered section has its tree.
+
+### Order of what a PE forwards
+
+Reconverse does not order two messages from one PE to another, and
+`recvFromRemote` and `recvSectionClient` are different entry methods. Each
+`CkMulticastMgr` branch therefore numbers what it forwards to each home PE
+(`seqTo[home]`), multicasts and reduction clients of all sections homed
+there in one sequence. A branch runs only on its own PE, which the
+forwarding paths assert, so the counter is that PE's. A forwarded multicast carries the sending PE and the
+number in its cookie while in transit (`pe` and `redNo`; `val` is the
+record); `recvSectionClient` takes them as parameters. The home PE handles
+a forwarded operation only when its number is the next one from that sender
+(`seqFrom[src]`, `inOrder`); one that arrives early waits in `early` as a
+closure. CkDyn orders its section operations the same way (`ckdyn.md`,
+"Order of section operations"). The counters are not pupped, like the
+entries and the records.
+
+Guaranteed:
+
+- Multicasts sent on one PE to sections with one home PE enter their trees
+  (`sendFromHome`) in the order sent.
+- A reduction client set on a PE is in place before a multicast sent later
+  on the same PE enters the tree, so the reduction the members contribute
+  in answer to that multicast goes to that client, or to one set after it.
+
+Not guaranteed:
+
+- Any order between operations issued on different PEs, the home PE
+  included: an operation on the home PE takes effect inside the call, ahead
+  of forwarded ones still on their way. A chare that migrates between two
+  sends issues them on different PEs.
+- The order in which a member receives two multicasts. Below `sendFromHome`
+  each multicast is its own message to each child (`recvMsg`), one of
+  `split_threshold` bytes or more goes through `recvPacket` messages even on
+  the root's PE, and one sent while `needRebuild` is 1 goes to each member
+  directly.
+- A client and a contribution already on its way. Contributions travel
+  through the tree, not through the numbered path, so a client set while a
+  reduction is in progress may or may not receive that reduction.
+
+Test: `tests/charm++/section_offhome` sets a new client and then multicasts,
+from PEs other than the home PE, for an array section, a cross-array
+section, a group section and a section whose proxy is a readonly used by
+every PE, and checks which client receives each result. Its
+`+randomized_msgq` lines fail when the home PE does not keep a sender's
+order (a result at the previous client, "Did you forget to register a
+reduction client?"). With two processes the cross-process round trip
+usually hides a lost order; the `-near` line, with the members in the home
+PE's process and 400 rounds, is the one that detects it there (20 of 20
+seeds with the order switched off; with 40 rounds, 10 of 20). The same test covers the cross-array client set
+while sub-section results are arriving, a client set from inside an inline
+client, and the load balancer's record of a multicast sent off home.
+
+Rescaling (`rescale.md`) carries out only the no-op rescale, in which every
+PE stays, so a home PE is never removed. A rescale that removes PEs will
+have to move the records and root entries of the sections homed there. It
+will also have to reset the forwarding order (`seqTo`, `seqFrom`, `early`),
+which is keyed by PE number: after a renumbering a survivor's `seqTo` no
+longer matches the home's `seqFrom` for its new number, and a newcomer that
+reuses a number starts below it. Until then such a rescale is refused at
+the request ([feature-combinations.md](feature-combinations.md), P26 and P49).
+
+The proxy itself holds the manager's group id, not a pointer to a branch
+(`CProxy::ckDelegatedTo` in `charm++.h` looks the calling PE's branch up at
+each send). So a proxy unpacked before the manager's branch exists, such as
+a readonly proxy in the processes that did not set it, sends through the
+manager once the branch is there, and the PEs of a process that share one
+readonly proxy each use their own branch; no send writes the manager
+pointer.
+
+The manager does not checkpoint its entries. A restart from disk
+(`_inrestart`) therefore empties every cookie it unpacks (`CkSectionInfo::pup`
+clears the pointer and the reduction number), in section proxies and in the
+copies members keep. The calls a program makes with a cookie (`sendToSection`
+on any PE, `rebuild`, `setReductionClient`, `contribute`) abort on an empty
+one (`checkCookie`); the program delegates the section again, which makes a
+new record, root entry and cookie, and the members take the new cookie from
+the next multicast. An in-memory checkpoint does not empty cookies.
+One holder is not covered: a multicast message buffered across the
+checkpoint (an SDAG or coroutine buffer packs it as bytes) still carries a
+cookie of the old run, and must not be given to `CkGetSectionInfo` after the
+restart.
 
 ## The load balancer's record of a multicast
 
@@ -38,21 +177,21 @@ running is recorded as sent by the PE.
 
 ## Replacing a tree
 
-Two events replace a tree:
-
-- **Rebuild** (`rebuild`, from `sendToSection` when `needRebuild` says
-  enough members moved): the root PE allocates a new entry, links it behind
-  the old one (`oldc`/`newc`), marks the old one obsolete and tears it down
-  (`teardown` to each child, recursively), and builds the new tree
-  (`initCookie`, `setup`).
-- **Root migration** (`resetSection` on the new PE): the new PE allocates a
-  new root entry, remembers the old root (`oldtree`), asks the old PE for the
-  reduction number and retires the old root in one message
-  (`retrieveCookie`, `retire`). `retire` is `teardown` plus setting the old
-  root's `rootSid` to the new root, so reductions arriving at the old tree
-  are forwarded to the new root (`recvRedMsg`, obsolete branch). A root
-  retired while its own tree was still being built keeps that `rootSid`
-  (`setup`) and tears its children down when they report (`childrenReady`).
+A rebuild replaces a tree (`sendFromHome`, for an array section, when
+`needRebuild` says members moved: the first multicast after that is sent to
+each member directly, `SimpleSend`, from the root's member list, which
+refreshes the home PE's knowledge of where they are; the next one rebuilds).
+`rebuild` allocates a new root entry, links it behind the old one
+(`oldc`/`newc`), makes it the record's `cur`, marks the old one obsolete and
+tears it down (`teardown` to each child, recursively), and builds the new
+tree (`initCookie`, `setup`). Only a root whose tree is built is replaced:
+`needRebuild` is set on a ready root, by a completed reduction or by the
+public `rebuild`, and a new root starts with it clear. A child gets its
+teardown only after it has registered with its parent (`recvCookie`, sent
+from its own `childrenReady`). So no entry is obsolete before
+`childrenReady` has run on it, which `childrenReady` and `rebuild` assert.
+Reductions arriving at an old root are passed to the newest (`recvRedMsg`,
+obsolete branch).
 
 An obsolete entry still delivers the multicasts that were already inside the
 old tree: `recvMsg` on an obsolete entry forwards to the old children and to
@@ -64,35 +203,34 @@ the teardown that made it obsolete.
 
 The old tree is freed after the first reduction completes over the new tree
 (`recvRedMsg`, `currentTreeUp`): the root sends `freeup` to the old root
-entry on its own PE (`oldc` chain) or on the old PE (`oldtree`). Freeing is
-by count, not by that message alone, because multicasts may still be in
-flight inside the old tree:
+entry on its own PE (`oldc` chain). Freeing is
+by count, not by that message alone, because messages may still be in flight
+inside the old tree, and nothing orders them with `freeup`:
 
-- Every entry counts the multicasts it has delivered (`received`, in
-  `delivered`) and the ones it has forwarded to each child (`sentToChild`,
-  same order as `children`). A root also counts the multicasts handed to it
-  (`injected`): in `sendToSection` for a send on the root's PE, and in
-  `recvFromRemote` for a send through a copy of the section proxy on another
-  PE, which `sendToSection` forwards whole to the root ("Multicast not
-  optimized" warning).
-- `freeup(cookie, expected)` records `expected`, the number of multicasts the
-  parent forwarded to this entry, or the root's own `injected` when the
-  argument is -1, and sets `freeRequested`.
-- `tryFree` deletes the entry when `received == expected`. Only then are its
-  own `sentToChild` counts final, so only then does it send `freeup` with
-  those counts to its children. `tryFree` runs from `freeup` and from
-  `delivered`, whichever completes the count last.
+- Every message a parent sends to a child entry, other than `freeup`, is
+  counted: when sent, in the parent's `sentToChild` (same order as
+  `children`), and when handled, in the child's `received` (`delivered`).
+  These are the multicasts (a split multicast counts once, at packet 0), the
+  `teardown` (`obsoleteTree`), and the `updateRedNo`
+  (`sendRedNoToChildren`). A root tears itself down by a direct call (`resetCookie`),
+  never by a message. A root also counts the multicasts handed to it
+  (`injected`, in `sendFromRoot`), whichever PE sent them. Only the record's
+  `cur` is handed multicasts, so a replaced root gets no further one.
+- `freeup(cookie, expected)` records `expected`, the number of counted
+  messages the parent sent to this entry, or the root's own `injected` when
+  the argument is -1, and sets `freeRequested`.
+- `tryFree` deletes the entry when `received == expected`. Only then are
+  its own `sentToChild` counts final, so only then does it send `freeup`
+  with those counts to its children. `tryFree` runs from `freeup` and from
+  `delivered`, whichever comes last.
 
-Invariant: an entry is deleted only after the last multicast its parent
-forwarded to it has been delivered through it, so no multicast reaches a
-freed entry. `sendToLocal` asserts that an entry with no local members has no
-parent: only a root, current or retired, is in that state.
+Invariant: an entry is deleted only after the last counted message its
+parent sent to it has been handled, and its tree was built before it was
+replaced, so no multicast, teardown, reduction number or child's
+`recvCookie` reaches a freed entry. `sendToLocal` asserts that an entry with no local members has no
+parent: only a root, current or replaced, is in that state.
 
 Not covered by the count:
 
 - Reduction messages. A member that contributes with the cookie of its last
   multicast through the old tree sends the contribution to that old entry.
-- A multicast from a section proxy copy on another PE that is still on its
-  way to the root when the root is freed, such as one sent to a root that has
-  since retired: the root counts it only when it arrives (`recvFromRemote`).
-  Such a proxy must be reset after the root migrates.

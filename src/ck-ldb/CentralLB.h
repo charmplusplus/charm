@@ -113,8 +113,6 @@ public:
   void ProcessMigrationDecision();
   void ProcessReceiveMigration();
   void ReleaseNextBatch();
-  void MissMigrate(int waitForBarrier);
-  void MoveDropped(int toPe, int waitBarrier);
 
   void MigrationDoneImpl (int );
   // A step that carries a rescale request: PE 0 orders the rescale point once

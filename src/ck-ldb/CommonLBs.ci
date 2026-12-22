@@ -8,6 +8,7 @@ module CommonLBs {
   extern module GreedyCentralLB;
   extern module GreedyRefineCentralLB;
   extern module GreedyRefineCentralGPULB;
+  extern module DiffusionLB;
 
   initnode void initCommonLBs(void);
 };

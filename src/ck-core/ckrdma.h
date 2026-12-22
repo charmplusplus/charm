@@ -9,6 +9,7 @@
 #include "ckcallback.h"
 #include "conv-rdma.h"
 #include <atomic>
+#include <climits>
 #include <type_traits>
 #include <vector>
 
@@ -51,7 +52,7 @@ struct CkNcpyBufferPost;
 // the entry method
 struct NcpyEmInfo{
   int numOps; // number of zerocopy operations i.e number of buffers sent using CkSendBuffer
-  int counter; // used for tracking the number of completed RDMA operations
+  std::atomic<int> counter; // completed operations; several threads may complete them
   int pe;
   ncpyEmApiMode mode; // used to distinguish between p2p and bcast
   void *msg; // pointer to the Charm++ message which will be enqueued after completion of all Rgets
@@ -158,6 +159,9 @@ void invokeDestinationCallback(NcpyOperationInfo *info);
 
 // Method to enqueue a message after the completion of an payload transfer
 void enqueueNcpyMessage(int destPe, void *msg);
+// The same for the regular entry method of a post message, host or device;
+// kept back on its PE while CkPostTestParkCompletions(true) is in effect.
+void enqueuePostCompletion(int destPe, void *env);
 
 // Method to increment Qd counter
 inline void zcQdIncrement();
@@ -175,6 +179,10 @@ static inline CkNcpyBuffer CkSendBuffer(const void *ptr_, unsigned short int reg
 void CkRdmaAsyncPostPreprocess(envelope *env, int numops, CkNcpyBufferPost *post, Chare *recvObj);
 // The regular entry method of a post message is being delivered: its transfer is over.
 void CkRdmaPostDelivered(envelope *env);
+// CkRdmaDeviceIssueRgets, before any transfer: the device post message whose
+// regular entry method regularEnv carries starts its transfers to obj, which
+// hold obj's migration until CkRdmaPostDelivered(regularEnv).
+void CkRdmaDevicePostStarts(envelope *regularEnv, Chare *obj);
 // The post API's per-PE state and options, at startup.
 void CkRdmaPostInit(char **argv);
 
@@ -509,11 +517,11 @@ struct CkPostedBuffer {
 // Struct passed in a ZC Post Entry Method to allow receiver side to post
 // This structure variable is passed in a CkMatchBuffer call in the Post EM
 struct CkNcpyBufferPost {
-  // regMode
-  unsigned short int regMode;
-
-  // deregMode
-  unsigned short int deregMode;
+  // Ignored by the runtime system: a posted buffer is registered only for an
+  // RDMA get, and that registration is released when the message has arrived.
+  // Kept so that code setting them compiles.
+  unsigned short int regMode = CK_BUFFER_REG;
+  unsigned short int deregMode = CK_BUFFER_DEREG;
 
   // index within message
   int index;
@@ -551,6 +559,10 @@ struct CkThreadedPostScope {
 #endif
 
 void CkPerformRget(CkNcpyBufferPost &post, void *destBuffer, int destSize);
+// Aborts unless the buffer posted for operation op of the post message env
+// fits the source: of the same size, or for a late post (CkPostBuffer) at least
+// as large; aborts for a source of 2 GiB or more. tag is printed for a late post.
+void CkPostCheckSize(envelope *env, int op, bool device, bool late, int tag, size_t posted, size_t source);
 
 void initPostStruct(CkNcpyBufferPost *ncpyPost, int index);
 
@@ -571,19 +583,23 @@ namespace sizeofutils {
   }
 }
 
+// the bytes of size elements of T (size bytes for void); CkPostBufferInternal
+// and CkPostNodeBufferInternal clamp them to INT_MAX
+template <typename T>
+static inline size_t CkPostedBytes(T *buffer, size_t size) {
+  return (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
+}
+
 template <typename T>
 void CkPostBuffer(T *buffer, size_t size, int tag) {
-  int destSize = (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
-  void *destBuffer = (void *)buffer;
-  CkPostBufferInternal(destBuffer, destSize, tag);
+  CkPostBufferInternal((void *)buffer, CkPostedBytes(buffer, size), tag);
 }
 
 // The same for the messages of obj, for a library that posts for its own
 // object from a call another object makes (CkIO's ReadAssembler).
 template <typename T>
 void CkPostBuffer(T *buffer, size_t size, int tag, Chare *obj) {
-  int destSize = (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
-  CkPostBufferInternal((void *)buffer, destSize, tag, obj);
+  CkPostBufferInternal((void *)buffer, CkPostedBytes(buffer, size), tag, obj);
 }
 
 class CkLocRec;
@@ -650,9 +666,7 @@ int CkPostTestParked();
 
 template <typename T>
 void CkPostNodeBuffer(T *buffer, size_t size, int tag) {
-  int destSize = (std::is_same<T, void>::value) ? size : sizeofutils::safe_sizeof(buffer) * size;
-  void *destBuffer = (void *)buffer;
-  CkPostNodeBufferInternal(destBuffer, destSize, tag);
+  CkPostNodeBufferInternal((void *)buffer, CkPostedBytes(buffer, size), tag);
 }
 
 #endif

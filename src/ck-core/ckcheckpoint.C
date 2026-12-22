@@ -13,6 +13,7 @@ More documentation goes here...
 #include <unistd.h>
 #endif
 #include <string.h>
+#include <atomic>
 #include <sstream>
 using std::ostringstream;
 #include <errno.h>
@@ -42,8 +43,13 @@ struct PeMigrations
 CkpvStaticDeclare(PeMigrations, peMigrations);
 void CkInitMigrationCounts() { CkpvInitialize(PeMigrations, peMigrations); }
 
-static long long _checkpointMigrationWaits = 0;  // on PE 0 (CkCheckpointWriteMgr)
-long long CkCheckpointMigrationWaits() { return _checkpointMigrationWaits; }
+// In node 0's process: written by CkCheckpointWriteMgr::MigrationCounts, an
+// [exclusive] nodegroup entry that may run on any PE of node 0.
+static std::atomic<long long> _checkpointMigrationWaits{0};
+long long CkCheckpointMigrationWaits()
+{
+  return _checkpointMigrationWaits.load(std::memory_order_relaxed);
+}
 void CkMigrationStarted() { CkpvAccess(peMigrations).started++; }
 void CkMigrationFinished() { CkpvAccess(peMigrations).finished++; }
 void CkMigrationCounts(long long *started, long long *finished)
@@ -78,6 +84,7 @@ bool _chareRestored = false;
 CkpvExtern(std::vector<void *>, chare_objs);
 CkpvExtern(std::vector<int>, chare_types);
 CkpvExtern(std::vector<VidBlock *>, vidblocks);
+CkpvExtern(int, currentChareIdx);
 
 #endif
 
@@ -290,7 +297,7 @@ public:
     }
     else if (started != finished)
     {
-      _checkpointMigrationWaits++;
+      _checkpointMigrationWaits.fetch_add(1, std::memory_order_relaxed);
       const double now = CkWallTimer();
       if (migrationWaitSince < 0.0) migrationWaitSince = now;
       else if (!migrationWaitReported && now - migrationWaitSince > 10.0)
@@ -530,7 +537,16 @@ void CkPupMainChareData(PUP::er &p, CkArgMsg *args)
 				obj = CkAllocateChare(chareIdx);
 				_mainTable[i]->setObj(obj);
 				//void *m = CkAllocSysMsg();
+#ifndef CMK_CHARE_USE_PTR
+				// Chare::Chare takes its slot from currentChareIdx, which the
+				// last restored singleton chare left set.
+				int callingChareIdx = CkpvAccess(currentChareIdx);
+				CkpvAccess(currentChareIdx) = -1;
+#endif
 				CkInvokeEP(obj, entryMigCtor, args);
+#ifndef CMK_CHARE_USE_PTR
+				CkpvAccess(currentChareIdx) = callingChareIdx;
+#endif
 			}
 			else 
 			 	obj = (Chare *)_mainTable[i]->getObj();
@@ -572,8 +588,12 @@ void CkPupChareData(PUP::er &p)
 	// present or not, must land at index i: CkCreateLocalChare appends the
 	// restored chare, and a chare deleted before the checkpoint is appended
 	// as an empty slot.
-	if (p.isUnpacking())
-	  CkAssert(CkpvAccess(chare_objs).size() == (size_t)i);
+	if (p.isUnpacking() && CkpvAccess(chare_objs).size() != (size_t)i)
+	  CkAbort("Restart: chare slot %d of PE %d would land at index %zu: a chare "
+	          "was created on this PE while its singleton chares were being "
+	          "restored (for example by a singleton chare's migration constructor "
+	          "or pup) [combo P51]. Create it after the restart callback.\n",
+	          i, CkMyPe(), CkpvAccess(chare_objs).size());
 	if(pup_flag)
 	{
 	  if (p.isUnpacking()) {
@@ -611,7 +631,13 @@ void CkPupChareData(PUP::er &p)
 	// A virtual id holds its index i in vidblocks, so as for chare_objs every
 	// entry lands at index i on unpack, a deleted chare's as an empty entry.
 	if (p.isUnpacking()) {
-	  CkAssert(CkpvAccess(vidblocks).size() == (size_t)i);
+	  if (CkpvAccess(vidblocks).size() != (size_t)i)
+	    CkAbort("Restart: virtual id %d of PE %d would land at index %zu: a chare "
+	            "was created on this PE while its singleton chares were being "
+	            "restored (for example by a singleton chare's migration "
+	            "constructor or pup) [combo P51]. Create it after the restart "
+	            "callback.\n",
+	            i, CkMyPe(), CkpvAccess(vidblocks).size());
 	  CkpvAccess(vidblocks).push_back(pup_flag ? new VidBlock() : NULL);
 	}
 	if(pup_flag)
@@ -937,19 +963,6 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
 
 	CmiNodeBarrier();
 
-        // Restore mainchares on PE 0
-        if (CkMyPe() == 0)
-        {
-          FILE* fMain = openCheckpointFile(dirname, "MainChares", "rb");
-          if (fMain)
-          {
-            PUP::fromDisk pMain(fMain, PUP::er::IS_CHECKPOINT);
-            CkPupMainChareData(pMain, args);
-            CmiFclose(fMain);
-            DEBCHK("[%d]CkRestartMain: mainchares restored\n", CkMyPe());
-          }
-        }
-
 #ifndef CMK_CHARE_USE_PTR
         // restore chares only when number of pes is the same
         if (CkNumPes() == _numPes)
@@ -962,12 +975,35 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
           if (fChares)
           {
             PUP::fromDisk pChares(fChares, PUP::er::IS_CHECKPOINT);
+            // Restored chares and virtual ids keep their indices, so both
+            // tables must still be empty.
+            if (!CkpvAccess(chare_objs).empty() || !CkpvAccess(vidblocks).empty())
+              CkAbort("Restart: PE %d has %zu singleton chares and %zu virtual ids "
+                      "created before its singleton chares were restored "
+                      "[combo P51]. Create chares after the restart callback.\n",
+                      CkMyPe(),
+                      CkpvAccess(chare_objs).size(), CkpvAccess(vidblocks).size());
             CkPupChareData(pChares);
             CmiFclose(fChares);
             _chareRestored = true;
           }
         }
 #endif
+
+        // Restore mainchares on PE 0, after the singleton chares: a mainchare's
+        // migration constructor may create a singleton chare (ChaNGa's does), and
+        // its virtual id must take the index after the restored ones.
+        if (CkMyPe() == 0)
+        {
+          FILE* fMain = openCheckpointFile(dirname, "MainChares", "rb");
+          if (fMain)
+          {
+            PUP::fromDisk pMain(fMain, PUP::er::IS_CHECKPOINT);
+            CkPupMainChareData(pMain, args);
+            CmiFclose(fMain);
+            DEBCHK("[%d]CkRestartMain: mainchares restored\n", CkMyPe());
+          }
+        }
 
 	// restore groups
 	// content of the file: numGroups, GroupInfo[numGroups], _groupTable(PUP'ed), groups(PUP'ed)
