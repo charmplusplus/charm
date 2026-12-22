@@ -3672,7 +3672,13 @@ The detailed APIs of these two methods are described as follows:
    load balancer is triggered, it is triggered for all array elements,
    even those without ``usesAtSync`` set to true. If they are
    migratable, then they should have PUP routines suitable for anytime
-   migration.) Once all local migrations (both in and out) are
+   migration. A program in which elements that do not call ``AtSync()``
+   are balanced through another element's ``AtSync()``, for example a
+   single trigger element called after quiescence, should run with
+   *+LBSyncResume*: without it, each processor resumes on its own, and
+   the trigger element can be resumed while other processors are
+   still moving elements, so the program continues before every
+   element has moved.) Once all local migrations (both in and out) are
    completed, the load balancer calls the virtual function
    ``ResumeFromSync()`` on each of the local array elements
    participating in the AtSync barrier. This function is usually

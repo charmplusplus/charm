@@ -180,6 +180,21 @@ LBS += GreedyRefineCentralLB,+LBNoBackground:-expect,improve,-n,4,-nonmig,4,-pro
 # 8 elements; counted, it gets at most 1 and another PE 3.
 LBS += GreedyLB,+LBNoBackground:-expect,improve,-profile,uniform,-n,8,-nonmig,0,-steps,1,-scale,5,-spin,0.6,-tol,1.01
 LBS += GreedyCentralLB,+LBNoBackground:-expect,improve,-profile,uniform,-n,8,-nonmig,0,-steps,1,-scale,5,-spin,0.6,-tol,1.01
+# SpECTRE's way of starting a step (-trigger 1, lbsweep.C): the elements do
+# not call AtSync; after each step Main waits for quiescence and calls AtSync
+# on a one-element, non-migratable array on PE 0, the job's only AtSync client.
+# The step has to run on the PEs without a client (CkSyncBarrier::kick), move
+# the elements that did not call AtSync and resume only that one element; Main
+# then sends every element a message, which each answers. 4 steps, so that
+# moved elements move again; RotateLB moves every migratable element at every
+# step. +LBSyncResume: without it PE 0 resumes the trigger once its own
+# arrivals are in, and Main's message can reach an element before its PE has
+# moved it (in 2 processes, step 0 of RotateLB, 4 runs in 49). The 2-process
+# runs are further down.
+LBS += GreedyRefineLB,+LBSyncResume:-expect,improve,-trigger,1,-steps,4
+LBS += RotateLB,+LBSyncResume:-expect,rotate,-trigger,1,-steps,4
+# DiffusionLB, here and in 2 processes below, once PR #4566 has put it on recharm:
+# LBS += DiffusionLB,+LBSyncResume:-expect,improve,-tol,1.5,-trigger,1,-steps,4
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
@@ -379,6 +394,12 @@ ifneq ($(RUN_PROCS),)
 	$(call decider,-leave 1 +LBCentPE 1 +LBGreedyRefineTolerance 0,1 1 0 0 0,$(RUN_PROCS))
 	$(call decider,-leave 3 +LBCentPE 3 +LBGreedyRefineTolerance 0,3 3 0 0 0,$(RUN_PROCS))
 	$(call deciders,-expect improve -steps 4 -nonmig 0 -leave 3 +LBCentPE 3 +balancer GreedyCentralLB +balancer GreedyRefineCentralLB +LBLoop,3 3 0 0,$(RUN_PROCS))
+	# -trigger 1 (SpECTRE's way of starting a step): the second process has
+	# no AtSync client at all.
+	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -trigger 1 -steps 4 +balancer GreedyRefineLB +LBSyncResume)
+	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect rotate -trigger 1 -steps 4 +balancer RotateLB +LBSyncResume)
+# DiffusionLB, once PR #4566 has put it on recharm (see LBS above):
+#	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -trigger 1 -steps 4 +balancer DiffusionLB +LBSyncResume)
 endif
 
 smptest: all
