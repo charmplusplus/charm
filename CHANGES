@@ -700,6 +700,13 @@ Arrays, reductions, multicast and load balancing:
   "Migrating objects"; internals in doc/internals/ckchannel.md; test:
   tests/charm++/zerocopy/zc_post_rules (stale_resume).
 
+- Load balancing with several +balancer options: a DistBaseLB balancer
+  (DistributedLB) hands over to the next one once its step's arrivals
+  have landed (DistBaseLB::ResumeClients). DistributedLB switched before
+  them, so a TreeLB balancer after it aborted on an arrival it had not
+  ordered and a CentralLB one hung, and on its early exit it never
+  switched; lbsweep runs such chains.
+
 - Load balancing under TurnManualLBOn: AtSync no longer starts a step
   of its own, so a CkStartLB step runs once. +LBSim reads the files
   +LBDump writes (the unsigned 64-bit size was missing from
@@ -708,6 +715,34 @@ Arrays, reductions, multicast and load balancing:
   on builds with error checking (#4258). lbsweep covers manual LB and
   +LBDump/+LBSim, meta_lb_test runs the model in CI, and megatest has
   a nodegroup reduction test with early contributions (#4257).
+
+- DiffusionLB (experimental in 9.0), a distributed balancer designed and
+  developed by Kavitha Chandrasekar, Monika G., Maya Taylor, Advait
+  Tahilyani and Aditya Bhosale with Laxmikant Kale (PDSEC 2026,
+  arXiv:2603.23329), now in
+  CommonLBs and EveryLB: neighbouring processes diffuse load between them, each
+  process chooses the objects that leave as connected pieces on its
+  boundary with the receiver, and each process then places the objects
+  it holds on its PEs, keeping an object on its PE while the PE is
+  within the tolerance of its process's mean. A process's neighbours are
+  the processes its objects send the most bytes to; a process that sends
+  nothing gets the processes around it by id, and the fewest edges that
+  connect the graph are added, and load may always flow along these
+  added edges; the
+  processes' totals and each round's convergence test are combined over
+  a binary tree of the processes. Options +LBDiffusionNumNbors
+  (neighbours per process, default 6),
+  +LBDiffusionMinImbalance (between processes, default 0.10),
+  +LBDiffusionWithinTolerance (inside a process, default 0.03),
+  +LBDiffusionMaxMoveFrac, +LBDiffusionBeta;
+  with +LBCostConfig a move between processes is made only when it pays.
+  It works under +LBAsync, +LBSyncResume and +MetaLB, gathers the sync
+  bit persistent regions need, and aborts on a PE marked unavailable.
+  Manual: the list of balancers; internals in
+  doc/internals/diffusion-lb.md; tests: lbsweep (1 to 8 processes,
+  -clusters, -graphcheck), async_arrival, persistent (region_migrate).
+  Not for runs that restart from a checkpoint: the first step after
+  +restart can hang (#4565).
 
 - Load balancing: an element whose load the program sets
   (usesAutoMeasure = false, UserSetLBLoad) is timed like any other, and

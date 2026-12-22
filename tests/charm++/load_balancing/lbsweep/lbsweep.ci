@@ -16,6 +16,11 @@ mainmodule lbsweep {
   readonly double spinSec;
   readonly int deviceMode;
   readonly double hostShare;
+  readonly int mapByProcess;
+  readonly int skewCount;
+  readonly std::vector<double> blockWeights;
+  readonly int ghosts;
+  readonly int clusters;
   readonly int gridX;
   readonly int numNbrs;
   readonly double noiseFrac;
@@ -48,6 +53,11 @@ mainmodule lbsweep {
 
   group DeviceKey {
     entry DeviceKey();
+  };
+
+  group Starter {
+    entry Starter();
+    entry void start();
   };
 
   group PackedMap : CkArrayMap {
