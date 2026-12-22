@@ -68,7 +68,8 @@ case "${1:-}" in
     update cpu || { echo "could not update the cpu clone"; exit 1; }
     update gpu || { echo "could not update the gpu clone"; exit 1; }
     stamp=$(date +%Y%m%d)
-    common=(--parsable --export=ALL,WEEKLY_ROOT="$ROOT",MODE="${MODE:-dry}",STATUS_ISSUE="${STATUS_ISSUE:-}")
+    export WEEKLY_ROOT=$ROOT MODE=${MODE:-dry} STATUS_ISSUE=${STATUS_ISSUE:-}
+    common=(--parsable --export=ALL)
     cpu=$(sbatch "${common[@]}" -J charm-weekly-cpu -A "$CPU_ACCOUNT" -p "$CPU_PARTITION" \
             -N 2 --ntasks-per-node=16 --exclusive -t 120 -o "$ROOT/logs/cpu-$stamp-%j.out" \
             "$(SELF_IN cpu)" cpu) || exit 1
