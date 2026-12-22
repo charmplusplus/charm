@@ -124,13 +124,21 @@ jobs:
         with:
           path: ~/namddata/apoa1
           key: namd-apoa1-files
+      # The input comes from the NAMD web site. When that site does not answer
+      # (three tries), the apoa1 run is skipped with a warning and the job does
+      # not fail: an outage there says nothing about Charm++.
       - name: download the apoa1 input
         if: ${{ env.NAMD_USER != '' && steps.apoa1.outputs.cache-hit != 'true' }}
         run: |
-          set -e
           mkdir -p ~/namddata
           cd ~/namddata
-          wget -nv http://www.ks.uiuc.edu/Research/namd/utilities/apoa1.tar.gz
+          url=https://www.ks.uiuc.edu/Research/namd/utilities/apoa1.tar.gz
+          if ! wget -nv --tries=3 --waitretry=20 --timeout=60 --retry-connrefused "$url"; then
+            echo "::warning::apoa1 input not downloaded from $url; the apoa1 run is skipped"
+            rm -f apoa1.tar.gz
+            exit 0
+          fi
+          set -e
           tar xzf apoa1.tar.gz
           sed -i 's,500,250,' apoa1/apoa1.namd       # 250 steps
           sed -i 's,/usr/tmp,/tmp,' apoa1/apoa1.namd # output prefix
@@ -138,6 +146,10 @@ jobs:
       - name: apoa1, 250 steps (4 PEs)
         if: ${{ env.NAMD_USER != '' }}
         run: |
+          if [ ! -f ~/namddata/apoa1/apoa1.namd ]; then
+            echo "::warning::no apoa1 input; apoa1 run skipped"
+            exit 0
+          fi
           cd ../namd/Linux-x86_64-g++
           timeout 1800 ./namd3 +pe 4 ~/namddata/apoa1/apoa1.namd
 
