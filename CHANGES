@@ -397,6 +397,12 @@ Runtime (reconverse):
   CkDyn's persistent device buffers run on the channels' transport.
   Manual: "GPU Channels".
 
+- +gputrace records the kernels that run on NVIDIA GPUs, and how long
+  finished GPU work waits for its hapiAddCallback callback;
+  projections_gpu_rows.py adds them to the run's Projections trace.
+  Projections manual: "GPU Kernels". HAPI_TRACE, whose recording no
+  longer worked, is gone.
+
 - HAPI reports completions per stream: a callback given to
   hapiAddCallback runs once its own stream's work completes, no
   longer after every callback added before it on any stream, so

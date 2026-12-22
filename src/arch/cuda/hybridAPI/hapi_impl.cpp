@@ -43,6 +43,7 @@
 #include "hapi.h"
 #include "hapi_impl.h"
 #include "gpumanager.h"
+#include "hapi_gputrace.h"
 #ifdef HAPI_NVTX_PROFILE
 #include "hapi_nvtx.h"
 #endif
@@ -100,10 +101,6 @@ static int cuptiDebugLevel()
 
 #define STREAM_BUF_SIZE 1024
 
-#if defined HAPI_TRACE || defined HAPI_INSTRUMENT_WRS
-// extern "C" double CmiWallTimer();
-#endif
-
 extern int CmiSetCPUAffinityLogical(int core);
 
 static void createPool(int *nbuffers, int n_slots, std::vector<BufferPool> &pools);
@@ -125,9 +122,10 @@ typedef struct hapiEvent {
   void* cb_msg;
   hapiWorkRequest* wr; // if this is not NULL, buffers and request itself are deallocated
   uint32_t flag_seq;   // pinned-flag entries: the value the slot must reach
+  size_t trace;        // +gputrace: this completion's record, 0 for none
 
   hapiEvent(hapiEvent_t event_, const CkCallback& cb_, void* cb_msg_, hapiWorkRequest* wr_ = NULL)
-            : event(event_), cb(cb_), cb_msg(cb_msg_), wr(wr_), flag_seq(0) {}
+            : event(event_), cb(cb_), cb_msg(cb_msg_), wr(wr_), flag_seq(0), trace(0) {}
 } hapiEvent;
 
 // Pending completions, one FIFO per stream. Work on one stream completes in
@@ -393,8 +391,26 @@ static void CUPTIAPI cuptiBufferCompleted(CUcontext ctx, uint32_t streamId,
                                           uint8_t *buffer, size_t size, size_t validSize) {
   GPUManager& gm = CsvAccess(gpu_manager);
 
+  if (hapiGpuTraceEnabled()) {
+    hapiGpuTraceRead(ctx, streamId, buffer, validSize);
+    // Only the balancer drains the queue.
+    if (!gm.cupti_lb_reads_buffers_.load(std::memory_order_acquire)) {
+      free(buffer);
+      return;
+    }
+  }
+
   std::lock_guard<std::mutex> lk(gm.cupti_queue_lock_);
   gm.cupti_buffer_queue_.push({buffer, validSize});
+}
+
+// Registers the buffer callbacks, once per process. Needs cupti_tracing_lock_.
+static void hapiCuptiAttach(GPUManager& gm) {
+  if (gm.cupti_initialized_) return;
+  hapiDeviceSynchronize();
+  CUPTI_SAFE_CALL(
+      cuptiActivityRegisterCallbacks(cuptiBufferRequested, cuptiBufferCompleted));
+  gm.cupti_initialized_ = true;
 }
 
 // Populate DeviceManager with the device attributes needed to compute per-kernel
@@ -471,12 +487,8 @@ void hapiCuptiStartTracing() {
   }
   if (gm.cupti_tracing_active_.load(std::memory_order_relaxed)) return;
 
-  if (!gm.cupti_initialized_) {
-    hapiDeviceSynchronize();
-    CUPTI_SAFE_CALL(
-        cuptiActivityRegisterCallbacks(cuptiBufferRequested, cuptiBufferCompleted));
-    gm.cupti_initialized_ = true;
-  }
+  hapiCuptiAttach(gm);
+  gm.cupti_lb_reads_buffers_.store(true, std::memory_order_release);
 
   // RUNTIME must stay enabled alongside the kernel records even though nothing
   // consumes its records directly: EXTERNAL_CORRELATION records are only
@@ -503,8 +515,11 @@ void hapiCuptiStopTracing() {
       !gm.cupti_tracing_active_.load(std::memory_order_relaxed))
     return;
 
-  CUPTI_SAFE_CALL(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL));
-  CUPTI_SAFE_CALL(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_RUNTIME));
+  // +gputrace needs the first two while it records.
+  if (!hapiGpuTraceWindowOpen()) {
+    CUPTI_SAFE_CALL(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL));
+    CUPTI_SAFE_CALL(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_RUNTIME));
+  }
   CUPTI_SAFE_CALL(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_EXTERNAL_CORRELATION));
 
   // Clear the flag before flushing so the buffers handed back by the flush are
@@ -515,6 +530,7 @@ void hapiCuptiStopTracing() {
   // different mutex from the one held here, so this cannot deadlock.
   gm.cupti_tracing_active_.store(false, std::memory_order_relaxed);
   CUPTI_SAFE_CALL(cuptiActivityFlushAll(hapiCuptiFlushFlag()));
+  gm.cupti_lb_reads_buffers_.store(false, std::memory_order_release);
 
   // Deliberately NOT detaching with cuptiFinalize(). Staying attached costs
   // ~1.3 ms per step even with every kind disabled, and detaching measured
@@ -525,6 +541,52 @@ void hapiCuptiStopTracing() {
   // while this one finalizes underneath it, which corrupts CUPTI's allocator
   // and surfaces later as heap corruption in unrelated allocations. Reclaiming
   // that 1.3 ms needs the hooks made safe against detach first.
+}
+
+// Recording does not turn on the entry-method hooks (cupti_tracing_active_):
+// launches are matched to PEs by thread, so it costs nothing per entry method.
+static int gputrace_pes = 0;  // PEs that are tracing; under cupti_tracing_lock_
+
+static void hapiGpuTraceStopActivities(GPUManager& gm) {
+  hapiGpuTraceCloseWindow();
+  if (!gm.cupti_tracing_active_.load(std::memory_order_relaxed)) {
+    CUPTI_SAFE_CALL(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL));
+    CUPTI_SAFE_CALL(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_RUNTIME));
+  }
+  CUPTI_SAFE_CALL(cuptiActivityDisable(CUPTI_ACTIVITY_KIND_MEMSET));
+}
+
+void hapiGpuTraceSwitch(bool on) {
+  if (!hapiGpuTraceEnabled()) return;
+  GPUManager& gm = CsvAccess(gpu_manager);
+  std::lock_guard<std::mutex> lk(gm.cupti_tracing_lock_);
+  gputrace_pes += on ? 1 : -1;
+  if (on && gputrace_pes == 1) {
+    hapiCuptiAttach(gm);
+    CUPTI_SAFE_CALL(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL));
+    CUPTI_SAFE_CALL(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_RUNTIME));
+    CUPTI_SAFE_CALL(cuptiActivityEnable(CUPTI_ACTIVITY_KIND_MEMSET)); // completion flags
+    hapiGpuTraceOpenWindow();
+  } else if (!on && gputrace_pes == 0) {
+    hapiGpuTraceStopActivities(gm);
+  }
+}
+
+// Rank 0, once every PE of the process has reached hapiExit.
+static void hapiGpuTraceFinish() {
+  if (!hapiGpuTraceEnabled()) return;
+  GPUManager& gm = CsvAccess(gpu_manager);
+  std::lock_guard<std::mutex> lk(gm.cupti_tracing_lock_);
+  // A kernel still running at the forced flush would come back without an end.
+  for (DeviceManager& dm : gm.device_managers) {
+    hapiCheck(hapiSetDevice(dm.global_index));
+    hapiCheck(hapiDeviceSynchronize());
+  }
+  hapiCheck(hapiSetDevice(CpvAccess(my_device)));
+  if (hapiGpuTraceWindowOpen()) hapiGpuTraceStopActivities(gm);
+  if (gm.cupti_initialized_)
+    CUPTI_SAFE_CALL(cuptiActivityFlushAll(CUPTI_ACTIVITY_FLAG_FLUSH_FORCED));
+  hapiGpuTraceWrite();
 }
 
 bool hapiCuptiTracingActive() {
@@ -551,8 +613,13 @@ void hapiCuptiStartTracing() {}
 void hapiCuptiStopTracing() {}
 bool hapiCuptiTracingActive() { return false; }
 void hapiCuptiSetAsyncLB(bool) {}
+void hapiGpuTraceSwitch(bool) {}
+static void hapiGpuTraceFinish() {}
 
 #endif /* HAPI_CUPTI_LB */
+#else  /* !(CMK_CUDA && CMK_LBDB_ON) */
+void hapiGpuTraceSwitch(bool) {}
+static void hapiGpuTraceFinish() {}
 #endif /* CMK_CUDA && CMK_LBDB_ON */
 
 #ifndef HAPI_CUDA_CALLBACK
@@ -720,6 +787,8 @@ void hapiInit(char** argv) {
     int& cpv_my_device = CpvAccess(my_device);
     hapiCheck(hapiSetDevice(cpv_my_device));
 
+    hapiGpuTraceInitPe(argv);
+
 #ifndef HAPI_CUDA_CALLBACK
     hapiFlagInit(argv);
     // Register polling function to be invoked at every scheduler loop
@@ -766,6 +835,7 @@ void hapiExit() {
    * with the shrink/expand series (plan item 10) if not superseded. */
 
   if (CmiMyRank() == 0) {
+    hapiGpuTraceFinish();
     shmCleanup();
 
     hapiExitCsv();
@@ -1782,6 +1852,7 @@ void recordEvent(hapiStream_t stream, const CkCallback& cb, void* cb_msg, hapiWo
       CpvAccess(hapi_flag_inflight)++;
       hapiEvent hev(NULL, cb, cb_msg, wr);
       hev.flag_seq = seq;
+      hev.trace = hapiGpuTraceCompletionAdded((void*)stream, dev, seq, cb.type);
       cq.by_flag++;
       hapiQueuePush(sq, hev);
       return;
@@ -1836,6 +1907,10 @@ void recordEvent(hapiStream_t stream, const CkCallback& cb, void* cb_msg, hapiWo
              hapiGetErrorString(rec));
 
   hapiEvent hev(ev, cb, cb_msg, wr);
+  if (hapiGpuTraceWindowOpen()) {
+    if (sq.device == HAPI_DEVICE_UNKNOWN) sq.device = hapiStreamDevice(stream);
+    hev.trace = hapiGpuTraceCompletionAdded((void*)stream, sq.device, 0, cb.type);
+  }
 
   // push event information in this stream's queue; the scheduler polls it
   cq.by_event++;
@@ -2892,7 +2967,9 @@ void hapiPollEvents(void* param) {
       }
 
       // invoke Charm++ callback if one was given
+      hapiGpuTraceCompletionSeen(hev.trace);
       hev.cb.send(hev.cb_msg);
+      hapiGpuTraceCompletionSent(hev.trace);
 
       // clean up hapiWorkRequest
       if (hev.wr) {

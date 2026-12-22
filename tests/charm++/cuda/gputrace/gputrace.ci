@@ -1,0 +1,20 @@
+mainmodule gputrace {
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry void next();
+  };
+  array [1D] Worker {
+    entry Worker();
+    entry void idle();      // returns at once: the PE only polls
+    entry void busy();      // keeps the PE after the launch: it cannot poll
+    entry void queued();    // leaves messages in the queue ahead of the callback
+    entry void untraced();  // with tracing off
+    entry void again();     // with tracing on again
+    entry void filler();
+    entry void idleDone();
+    entry void busyDone();
+    entry void queuedDone();
+    entry void untracedDone();
+    entry void againDone();
+  };
+};

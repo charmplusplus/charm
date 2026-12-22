@@ -16672,6 +16672,13 @@ semantics for all tracemodes:
    started. The user is expected to insert code to turn tracing on at
    some point in the run.
 
+-  ``+gputrace``: also record the kernels that run on the GPUs, and how
+   long finished GPU work waits for its callback (CUDA builds). See the
+   Projections manual, "GPU Kernels".
+
+-  ``+gputracelimit N``: the number of kernels a process keeps for
+   ``+gputrace`` (default 4000000).
+
 -  ``+traceWarn``: By default, warning messages from the framework are
    not displayed. This option enables warning messages to be printed to
    screen. However, on large numbers of processors, they can overwhelm

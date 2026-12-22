@@ -175,6 +175,13 @@ semantics for all tracemodes:
    started. The user is expected to insert code to turn tracing on at
    some point in the run.
 
+-  ``+gputrace``: also record the kernels that run on the GPUs, and how
+   long finished GPU work waits for its callback (CUDA builds). See section
+   :numref:`sec::gpu kernels`.
+
+-  ``+gputracelimit N``: the number of kernels a process keeps for
+   ``+gputrace`` (default 4000000).
+
 -  ``+traceWarn``: By default, warning messages from the framework are
    not displayed. This option enables warning messages to be printed to
    screen. However, on large numbers of processors, they can overwhelm
@@ -185,6 +192,64 @@ semantics for all tracemodes:
    the range (i.e. ``0-31,32-999966:1000,999967-999999`` to record every
    PE on the first 32, only every thousanth for the middle range, and
    the last 32 for a million processor run).
+
+.. _sec::gpu kernels:
+
+GPU Kernels
+~~~~~~~~~~~
+
+A Projections trace shows the entry method that launched a kernel, but not
+when the kernel ran. With ``+gputrace``, a program linked with
+``-tracemode projections`` also records every kernel that its processes run,
+with the PE and the time of its launch, and every callback given to
+``hapiAddCallback``. This needs a CUDA build of Charm++ with tracing, on a
+machine with CUPTI (part of the CUDA toolkit); elsewhere the option prints a
+message and does nothing.
+
+.. code-block:: bash
+
+   $ ./jacobi3d +pe 8 +gputrace +traceroot trace
+   $ <charm>/bin/projections_gpu_rows.py trace/jacobi3d.sts --links
+
+At exit each process writes ``NAME.#.gputrace``, where # is the number of the
+process, next to the log files. ``projections_gpu_rows.py`` (Python 3, no
+other packages) then writes a copy of the trace, by default to
+``<trace directory>-gpu``, in which each GPU has rows of its own. Open that
+copy's ``.sts`` file in Projections. Kernels appear as entry methods of a
+chare ``GPU``, in the timeline, the time profile and the other views.
+
+-  A GPU has more than one row if its kernels overlap. ``--rows stream``
+   gives every CUDA stream a row instead. Projections names the rows
+   ``CommP``; the script lists which row is which GPU, on the screen and in
+   ``NAME.gpurows``.
+
+-  ``--links`` draws a line from the launch of a kernel to the kernel, and a
+   user event from the end of GPU work to the start of its callback. The
+   launches then also count as messages in the other views.
+
+-  ``--summary`` prints the numbers only, and ``--from`` and ``--to`` (in
+   milliseconds) limit them to a part of the run.
+
+The summary gives, for each GPU, the share of time with a kernel running; for
+each kernel, its count, its length and its wait after the launch; and for each
+callback, the *completion delay*, from the end of the stream's work to the
+start of the callback's entry method, in three parts:
+
+-  *flag*: the GPU writes the flag by which HAPI detects the completion.
+
+-  *notice*: until the PE sees the flag. A PE polls between entry methods, so
+   this is long if an entry method is running; the summary lists which.
+
+-  *queue*: the callback's message waits for the messages ahead of it.
+
+Recording follows ``traceBegin()``, ``traceEnd()``, ``+traceoff`` and
+``+traceprocessors``: a process records the kernels that start while at least
+one of its PEs is tracing. The cost depends on the rate of kernels: on a node
+with four GB200 GPUs, a program slowed down by 5% at 160,000 kernels per second
+in one process, and by 20% at 480,000; while tracing is off there is none. As
+CUPTI serves one tool at a time in most versions of CUDA, run the program
+without ``nsys`` or other profilers. Copies between host and GPU memory are
+not recorded.
 
 .. _sec::data reduction:
 
