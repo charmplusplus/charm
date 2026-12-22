@@ -86,8 +86,10 @@ moves its thread only at `allow_migrate`).
 
 Every PE runs `LBManager::ResumeClients` once per step, in every mode: at a
 step resumed together (`LBManager::takeSyncResume`: `+LBSyncResume`, which
-`+LBAsync` forces, or a step whose gathered bit asks for it, for owners of the
-persistent family; see persistent-family.md, "Synchronized resume") from a
+`+LBAsync` forces, or a step whose gathered bit `LBManager::stepSyncBit` asks
+for it—either for owners of the persistent family, see persistent-family.md,
+"Synchronized resume", or when any PE holds a migratable object with
+`usesAtSync == false` under barrier-driven balancing) from a
 global reduction, otherwise when its own share of the step is done. So `resume_epoch` counts the same steps
 on every PE. An element moved by the step it joined carries
 `lbStepPending`/`waitParked`/`lbWaitEpoch`; on arrival (`immigrateWithDevice`,
@@ -218,15 +220,27 @@ clients), the statistics hold every registered migratable element whether it
 uses AtSync or not, and the resume calls `ResumeFromSync` only on the barrier's
 clients. An element that does not call `AtSync` is not asked for its load
 (`recordLBSizes` runs at the join), so a model-loaded one sets it with
-`setObjTime` before the step. Without `+LBSyncResume` the client's PE resumes
-once its own arrivals are in, so a message sent from the client's
-`ResumeFromSync` can reach an element whose PE has not moved it yet; the
-element runs it and moves afterwards. `load_balancing/lbsweep` `-trigger 1`
-tests this pattern, with `+LBSyncResume`, with GreedyRefineLB and RotateLB in
-1 and 2 processes. It checks the balance, that the elements that did not call
-AtSync moved, that their state survived, that only the one element was
-resumed, and that a message from `Main` to every element right after the
-resume is delivered.
+`setObjTime` before the step. `LBManager::stepSyncBit` returns true under
+barrier-driven balancing (`lbperiod == -1.0`) whenever the PE holds at least one
+live migratable object whose `LBObj::usesAtSync` is false. `LBObj::usesAtSync`
+is set in `CkMigratable::ckFinishConstruction` when an element registers with
+`CkSyncBarrier` (shared by bound elements on the same `CkLocRec`), and
+`LBDatabase::nonAtSyncMigratableCount` maintains the per-PE count in O(1) across
+`RegisterObj`, `UnregisterObj`, `Migratable`/`NonMigratable`, and
+`SetObjUsesAtSync`, so reading `stepSyncBit` per step is an O(1) check.
+CentralLB, TreeLB, DistributedLB, and DiffusionLB already gather `stepSyncBit`
+with their step statistics and resume every PE together when any PE sets it
+(HybridBaseLB is deprecated with no registered subclass and does not gather the
+bit). Consequently, the single-trigger pattern no longer needs `+LBSyncResume`,
+and any AtSync program that also has an un-pinned non-AtSync array also gets a
+synchronized resume unless those elements call `setMigratable(false)`.
+`load_balancing/lbsweep` `-trigger 1` tests this pattern without `+LBSyncResume`
+(plus one row with it) with GreedyRefineLB, RotateLB, and DiffusionLB in 1, 2,
+and 3 processes, checking balance, migrations, state survival, single-trigger
+resume, and post-resume message delivery; `load_balancing/lbsweep/sync_resume_check`
+deterministically checks `LBManager::syncResumeSteps()` for all-AtSync, pinned,
+bound, un-pinned auxiliary, trigger, pinned-trigger, and dynamically toggled
+configurations.
 
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the

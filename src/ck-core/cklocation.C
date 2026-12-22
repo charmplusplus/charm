@@ -2162,6 +2162,9 @@ void CkMigratable::ckFinishConstruction(int epoch)
   {
     ldBarrierHandle = myRec->getSyncBarrier()->addClient(
         this, [=]() { this->ResumeFromSyncHelper(); }, epoch);
+#if CMK_LBDB_ON
+    myRec->getLBMgr()->SetObjUsesAtSync(myRec->getLdHandle(), true);
+#endif
   }
   barrierRegistered = true;
 }

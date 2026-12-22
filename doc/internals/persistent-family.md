@@ -1050,10 +1050,12 @@ hold, not 10 s after start-up.
 
 **Synchronized resume (Kale's decision Q34).** A step is resumed on every PE
 together under `+LBSyncResume`, and also, without the flag, whenever some PE
-asks for it: each PE computes one bit per step, `CkPersistentStepNeedsSync`
-(one pass over the PE's records, `byInc`: an array element with live regions
-or counters and an origin other than itself), read through
-`LBManager::stepSyncBit` where the balancer builds the PE's statistics. The
+asks for it via `LBManager::stepSyncBit` where the balancer builds the PE's
+statistics: either `CkPersistentStepNeedsSync` (one pass over the PE's records,
+`byInc`: an array element with live regions or counters and an origin other than
+itself) or `LBDatabase::HasNonAtSyncMigratableObj` under barrier-driven
+balancing (O(1) per-PE counter of migratable objects with `usesAtSync == false`;
+see [async-lb.md](async-lb.md)). The
 bit travels on data the balancer gathers anyway, is ORed where the decision is
 made, and comes back with the decision, which calls
 `LBManager::setStepSyncResume` on each PE before its migrations. Where the

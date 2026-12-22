@@ -11,7 +11,7 @@ nobg = $(if $(findstring -spin,$(1))$(findstring +LBNoBackground,$(1) $(TESTOPTS
 lbsweep_testrun := $(firstword $(call run,))
 run = $(lbsweep_testrun) $(PRETESTOPTS) $(1) $(call nobg,$(1)) $(TESTOPTS)
 
-all: lbsweep
+all: lbsweep sync_resume_check
 
 lbsweep: lbsweep.o
 	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs
@@ -20,6 +20,15 @@ lbsweep.decl.h lbsweep.def.h: lbsweep.ci
 	$(CHARMC) $<
 
 lbsweep.o: lbsweep.C lbsweep.decl.h
+	$(CHARMC) -c $<
+
+sync_resume_check: sync_resume_check.o
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs
+
+sync_resume_check.decl.h sync_resume_check.def.h: sync_resume_check.ci
+	$(CHARMC) $<
+
+sync_resume_check.o: sync_resume_check.C sync_resume_check.decl.h
 	$(CHARMC) -c $<
 
 # One entry per balancer: <+balancer arguments>:<lbsweep options>, with commas
@@ -229,18 +238,15 @@ LBS += GreedyCentralLB,+LBNoBackground:-expect,improve,-profile,uniform,-n,8,-no
 # SpECTRE's way of starting a step (-trigger 1, lbsweep.C): the elements do
 # not call AtSync; after each step Main waits for quiescence and calls AtSync
 # on a one-element, non-migratable array on PE 0, the job's only AtSync client.
-# The step has to run on the PEs without a client (CkSyncBarrier::kick), move
-# the elements that did not call AtSync and resume only that one element; Main
-# then sends every element a message, which each answers. 4 steps, so that
-# moved elements move again; RotateLB moves every migratable element at every
-# step. +LBSyncResume: without it PE 0 resumes the trigger once its own
-# arrivals are in, and Main's message can reach an element before its PE has
-# moved it (in 2 processes, step 0 of RotateLB, 4 runs in 49). The 2-process
-# runs are further down.
-LBS += GreedyRefineLB,+LBSyncResume:-expect,improve,-trigger,1,-steps,4
+# The step runs on the PEs without a client (CkSyncBarrier::kick), moves the
+# elements that did not call AtSync, resumes every PE together via
+# LBManager::stepSyncBit() without needing +LBSyncResume, and resumes only that
+# one element; Main then sends every element a message, which each answers.
+# Keep one row with +LBSyncResume as well. The multi-process runs are further down.
+LBS += GreedyRefineLB:-expect,improve,-trigger,1,-steps,4
+LBS += RotateLB:-expect,rotate,-trigger,1,-steps,4
+LBS += DiffusionLB:-expect,improve,-tol,1.5,-trigger,1,-steps,4
 LBS += RotateLB,+LBSyncResume:-expect,rotate,-trigger,1,-steps,4
-# DiffusionLB, here and in 2 processes below:
-LBS += DiffusionLB,+LBSyncResume:-expect,improve,-tol,1.5,-trigger,1,-steps,4
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
@@ -317,8 +323,19 @@ RUN_PROCS6 = TESTRUN_PROCS=6
 RUN_PROCS8 = TESTRUN_PROCS=8
 endif
 
-test: lbsweep
+test: lbsweep sync_resume_check
 	$(foreach e,$(LBS),$(call lbline,$(e)))
+	# Deterministic check of LBManager::syncResumeSteps() across element modes
+	# (0=atsync, 1=pinned, 2=aux, 3=bound, 4=trigger, 5=trigpin, 6=toggle).
+	for m in 0 1 2 3 4 5 6; do \
+	  $(call run, ./sync_resume_check +p4 -mode $$m -steps 4 +balancer RotateLB) || exit 1; \
+	done
+	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 +balancer GreedyCentralLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 +balancer GreedyCentralLB)
+	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 +balancer DistributedLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 +balancer DistributedLB)
+	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 +balancer DiffusionLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 +balancer DiffusionLB)
 	# +LBLoop back to a DistBaseLB balancer.
 	$(call loopback,-expect distlb/rotate/distlb/rotate -steps 4 +balancer DistributedLB +balancer RotateLB +LBLoop,DistributedLB)
 	$(call loopback,-expect improve/rotate/improve/rotate -steps 4 -tol 1.5 +balancer DiffusionLB +balancer RotateLB +LBLoop,DiffusionLB)
@@ -466,12 +483,20 @@ ifneq ($(RUN_PROCS),)
 	$(call decider,-leave 3 +LBCentPE 3 +LBGreedyRefineTolerance 0,3 3 0 0 0,$(RUN_PROCS))
 	$(call deciders,-expect improve -steps 4 -nonmig 0 -leave 3 +LBCentPE 3 +balancer GreedyCentralLB +balancer GreedyRefineCentralLB +LBLoop,3 3 0 0,$(RUN_PROCS))
 	# -trigger 1 (SpECTRE's way of starting a step): the second process has
-	# no AtSync client at all.
-	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -trigger 1 -steps 4 +balancer GreedyRefineLB +LBSyncResume)
+	# no AtSync client at all. Run without +LBSyncResume, plus one row with it.
+	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -trigger 1 -steps 4 +balancer GreedyRefineLB)
+	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect rotate -trigger 1 -steps 4 +balancer RotateLB)
+	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -trigger 1 -steps 4 +balancer DiffusionLB)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect rotate -trigger 1 -steps 4 +balancer RotateLB +LBSyncResume)
-	# DiffusionLB (see LBS above):
-	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -trigger 1 -steps 4 +balancer DiffusionLB +LBSyncResume)
+	for m in 0 1 2 3 4 5 6; do \
+	  $(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode $$m -steps 4 +balancer RotateLB) || exit 1; \
+	done
 ifneq ($(filter 2,$(TESTRUN_PROCS)),)
+	# 3-process shape (F5): process 2 starts with no elements at all.
+	$(RUN_PROCS3) $(call run, ./sync_resume_check +p6 -mode 4 -steps 4 +balancer RotateLB)
+	$(RUN_PROCS3) $(call run, ./sync_resume_check +p6 -mode 0 -steps 4 +balancer RotateLB)
+	$(RUN_PROCS3) $(call run, ./sync_resume_check +p6 -mode 6 -steps 4 +balancer GreedyCentralLB)
+	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect rotate -trigger 1 -steps 4 +balancer RotateLB)
 	# DiffusionLB in more processes, in the 2-process run only. Three processes
 	# of two PEs: one process holds no element at the start; and the processes
 	# even against each other, as above.
@@ -527,6 +552,6 @@ endif
 smptest: all
 
 clean:
-	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out \
+	rm -f *.decl.h *.def.h *.o lbsweep sync_resume_check charmrun lbdump.* lbsim.out batched.out groups.out \
 	  evacuate.out decider.out scale0.* scale20.* nbors.out loop.out evacmetis.out cutrule.out \
 	  priced.out

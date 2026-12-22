@@ -651,6 +651,14 @@ class LBManager : public CBase_LBManager
   {
     lbdb_obj->SetObjJoinedStep(h, joined);
   }
+  void SetObjUsesAtSync(const LDObjHandle& h, bool usesAtSync)
+  {
+    lbdb_obj->SetObjUsesAtSync(h, usesAtSync);
+  }
+  bool HasNonAtSyncMigratableObj(void) const
+  {
+    return lbdb_obj->HasNonAtSyncMigratableObj();
+  }
   void BackgroundLoad(LBRealType* walltime, LBRealType* cputime)
   {
     lbdb_obj->BackgroundLoad(walltime, cputime);

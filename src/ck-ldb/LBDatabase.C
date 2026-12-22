@@ -5,6 +5,7 @@
 
 LBDatabase::LBDatabase() {
   omCount = omsRegistering = 0;
+  nonAtSyncMigratableCount = 0;
   obj_walltime = 0;
   statsAreOn = false;
   objsEmptyHead = -1;
@@ -119,6 +120,7 @@ LDObjHandle LBDatabase::RegisterObj(LDOMHandle omh, CmiUInt8 id,
       objsEmptyHead = objs[newhandle.handle].nextEmpty;
       objs[newhandle.handle].nextEmpty = LBObjEntry::DEFAULT_NEXT;
     }
+    if (migratable) nonAtSyncMigratableCount++;
   }
 
   return newhandle;
@@ -128,7 +130,14 @@ LDObjHandle LBDatabase::RegisterObj(LDOMHandle omh, CmiUInt8 id,
 void LBDatabase::UnregisterObj(LDObjHandle h)
 {
   abortIfReading(readingObjs);
-  delete objs[h.handle].obj;
+  LBObj* const obj = objs[h.handle].obj;
+#if CMK_LBDB_ON
+  if (obj != nullptr && obj->data.migratable && !obj->getUsesAtSync()) {
+    nonAtSyncMigratableCount--;
+    CmiAssert(nonAtSyncMigratableCount >= 0);
+  }
+#endif
+  delete obj;
 
   objs[h.handle].obj = nullptr;
   // Maintain the linked list of empty positions by adding the newly removed
@@ -449,6 +458,19 @@ void LBDatabase::SetObjJoinedStep(const LDObjHandle &_h, bool joined)
     obj->StartTimer();
   }
   obj->setJoinedStep(joined);
+#endif
+}
+
+void LBDatabase::SetObjUsesAtSync(const LDObjHandle &_h, bool usesAtSync)
+{
+#if CMK_LBDB_ON
+  LBObj *const obj = LbObj(_h);
+  if (obj == nullptr || obj->getUsesAtSync() == usesAtSync) return;
+  if (obj->data.migratable) {
+    nonAtSyncMigratableCount += usesAtSync ? -1 : 1;
+    CmiAssert(nonAtSyncMigratableCount >= 0);
+  }
+  obj->setUsesAtSync(usesAtSync);
 #endif
 }
 

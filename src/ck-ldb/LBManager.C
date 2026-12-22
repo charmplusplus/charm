@@ -1269,7 +1269,14 @@ void LBManager::ResetAdaptive()
 #endif
 }
 
-bool LBManager::stepSyncBit() { return CkPersistentStepNeedsSync(); }
+bool LBManager::stepSyncBit()
+{
+  if (CkPersistentStepNeedsSync()) return true;
+  // Barrier-driven step with a migratable non-AtSync object on this PE.
+  LBManager* mgr = LBManager::Object();
+  return mgr != nullptr && _lb_args.lbperiod() == -1.0 &&
+         mgr->HasNonAtSyncMigratableObj();
+}
 
 void LBManager::ResumeClients()
 {
