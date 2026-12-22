@@ -117,31 +117,18 @@ jobs:
         run: |
           cd ../namd/Linux-x86_64-g++
           timeout 600 ./namd3 +pe 2 src/alanin
-      - name: cache the apoa1 input
-        if: ${{ env.NAMD_USER != '' }}
-        id: apoa1
-        uses: actions/cache@v5
-        with:
-          path: ~/namddata/apoa1
-          key: namd-apoa1-files
       # The input is the copy in charmplusplus/ci-inputs (unchanged from the
-      # NAMD web site), named by commit and checked by SHA-256. If the
-      # download fails (three tries), the apoa1 run is skipped with a warning
-      # and the job does not fail: that says nothing about Charm++.
+      # NAMD web site), named by commit and checked by SHA-256.
       - name: download the apoa1 input
-        if: ${{ env.NAMD_USER != '' && steps.apoa1.outputs.cache-hit != 'true' }}
+        if: ${{ env.NAMD_USER != '' }}
         run: |
+          set -e
           mkdir -p ~/namddata
           cd ~/namddata
           url=https://raw.githubusercontent.com/charmplusplus/ci-inputs/781ae66046d82a073e6c87726df28905de66eb07/namd/apoa1.tar.gz
           sum=fe30322cc94d93dff6c4e517d28584c48d0d0a1a7b23e2cd74cdb36d03863b22
-          if ! wget -nv --tries=3 --waitretry=20 --timeout=60 --retry-connrefused "$url"; then
-            echo "::warning::apoa1 input not downloaded from $url; the apoa1 run is skipped"
-            rm -f apoa1.tar.gz
-            exit 0
-          fi
+          wget -nv --tries=3 --timeout=60 "$url"
           echo "$sum  apoa1.tar.gz" | sha256sum -c -
-          set -e
           tar xzf apoa1.tar.gz
           sed -i 's,500,250,' apoa1/apoa1.namd       # 250 steps
           sed -i 's,/usr/tmp,/tmp,' apoa1/apoa1.namd # output prefix
@@ -149,10 +136,6 @@ jobs:
       - name: apoa1, 250 steps (4 PEs)
         if: ${{ env.NAMD_USER != '' }}
         run: |
-          if [ ! -f ~/namddata/apoa1/apoa1.namd ]; then
-            echo "::warning::no apoa1 input; apoa1 run skipped"
-            exit 0
-          fi
           cd ../namd/Linux-x86_64-g++
           timeout 1800 ./namd3 +pe 4 ~/namddata/apoa1/apoa1.namd
 
