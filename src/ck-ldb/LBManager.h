@@ -862,7 +862,7 @@ class LBManager : public CBase_LBManager
   void set_avail_vector(const std::vector<char> & bitmap);
   // PE 0: the vector a step plans from, set_avail_vector's without the PEs
   // that the pending rescale request drops (+rescale_test_evacuate). Aborts
-  // when no PE is left available [combo P29].
+  // when no PE is left available [combo P55].
   void stepAvailVector(std::vector<char> & bitmap) const;
   // The last decision's vector, and its replacement by a decision's (CentralLB).
   const std::vector<char>& decidedAvail() const { return decided_avail; }

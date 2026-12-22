@@ -1060,7 +1060,7 @@ void LBManager::stepAvailVector(std::vector<char>& bitmap) const
   if (available == 0)
     CkAbort("CkRescaleRequest: request %d (+rescale_test_evacuate) drops every PE that "
             "set_avail_vector leaves available, so no PE is available at its load balancing "
-            "step [combo P29]: keep one of those PEs in the request, or make another PE "
+            "step [combo P55]: keep one of those PEs in the request, or make another PE "
             "available with set_avail_vector\n",
             rescale_pending.seq);
 }
@@ -1907,7 +1907,7 @@ bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* 
     *finished = r.seq;
     rescaleReply(r.reply, CK_RESCALE_REFUSED, r.seq, step, r.postponements,
                  "%s, an element is on a PE that is unavailable at the step (%d in all): %s "
-                 "[combo P28]: the PEs that a request drops (+rescale_test_evacuate) must be "
+                 "[combo P54]: the PEs that a request drops (+rescale_test_evacuate) must be "
                  "empty after the step; make those elements migratable (setMigratable) and "
                  "balance with +balancer GreedyRefineCentralLB, or keep their PEs",
                  when, v[kRescaleLeft], d.left);
