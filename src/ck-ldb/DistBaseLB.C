@@ -179,7 +179,8 @@ void DistBaseLB::LoadBalance() {
 
 // At a step resumed on every PE together (LBManager::syncResumeStep:
 // +LBSyncResume, which +LBAsync forces, or the bit DistributedLB gathers in its
-// first reduction) a step ends on the move ledger:
+// first reduction and DiffusionLB through its process roots) a step ends on
+// the move ledger:
 // each source PE holds its share of the global resume until every move it
 // issued has been acked by the element's registration at its destination
 // (ProcessMigrationDecision), and the global resume therefore waits for every
@@ -299,6 +300,13 @@ void DistBaseLB::ResumeClients(int balancing) {
   }
 
   lbmgr->ResumeClients();
+
+  // The next balancer of the +balancer list takes over once every arrival of
+  // this step has landed on this PE, and before the barrier is released, as
+  // in CentralLB::CheckMigrationComplete: the step's arrivals are counted by
+  // the balancer that ordered them.
+  if (!(_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr))
+    lbmgr->nextLoadbalancer(seqno);
 
   // Release the barrier only after the clients have been resumed, matching
   // CentralLB::CheckMigrationComplete: turning it on any earlier would let an
