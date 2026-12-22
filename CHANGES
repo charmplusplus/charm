@@ -1,16 +1,199 @@
 This file describes the most significant changes. For more detail, use
 'git log' on a clone of the charm repository.
 ================================================================================
-What's new in Charm++ 9.0.0-beta1
+What's new in Charm++ 9.0.0-beta2
 ================================================================================
 
 Charm++ 9.0 runs on reconverse, a new implementation of Converse,
 included as the contrib/reconverse submodule (#3944, #3969). The
 classic Converse line ends with 8.1.0 and continues as the branch
 'classic', for bug fixes only; this line is the branch 'recharm'.
-Two pre-releases preceded this beta, v9.0.0-alpha1 (2026-10-16) and
-v9.0.0-alpha2 (2026-10-19), with per-tag notes on the GitHub releases
-page. This section covers everything since 8.1.0, by topic.
+Three pre-releases preceded this beta: v9.0.0-alpha1 (2026-10-16),
+v9.0.0-alpha2 (2026-10-19) and v9.0.0-beta1 (2026-11-15), with per-tag
+notes on the GitHub releases page. This section covers everything
+since 8.1.0, by topic. "Since beta1" below lists what changed after
+v9.0.0-beta1; the topic sections have the details.
+
+Since beta1:
+
+- Incompatible: a checkpoint written by 9.0.0-beta1 or earlier cannot be
+  restarted; the restart stops with a message that says why (#4336,
+  #4449).
+
+- Incompatible: charmc compiles C++ as C++17, not C++11, and the Charm++
+  sources are built as C++17 (#4306). Code that uses library features
+  removed in C++17, such as std::random_shuffle, must change. The
+  liveViz headers write unsigned char instead of byte, so they compile
+  after "using namespace std" (#4520).
+
+- Incompatible: the zero-copy post API (nocopypost, nocopydevice) is
+  point to point only: a broadcast or section multicast to a nocopypost
+  entry method aborts at the sender (#4483). Tags belong to the
+  receiving object, and CkNewPostTag returns a tag unique on the PE
+  (#4334, #4467). Every migration of the receiver waits for the
+  transfers in flight, and a disk checkpoint waits too (#4467, #4508). A
+  post smaller than the source aborts (#4499). The regMode and deregMode
+  fields of CkNcpyBufferPost are ignored, and a CK_BUFFER_NOREG source
+  aborts at the sender (#4508). See "Zero-copy post API: the rules in
+  9.0" under Programming model.
+
+- Incompatible: device channels (CkChannel) replace CkDevicePersistent
+  (#4312). The charm4py 1.x Ext API is removed and CMK_CHARM4PY is
+  renamed CMK_LIBCHARM_SHARED (#4248). CK_PE_ALL and CK_PE_ALL_BUT_ME
+  are removed (#4502). set_avail_vector is called on PE 0 only (#4449).
+  The restart-based shrink/expand code is removed (#4419).
+
+- Incompatible: a run that asks for CPU binding (+setcpuaffinity,
+  +pemap) on a build without hwloc aborts at startup instead of running
+  unbound (reconverse #344).
+
+- Incompatible (#4522): a packed delegated proxy carries only
+  its manager's group id, so checkpoints that hold delegated proxies
+  must be written again; CkDelegateMgr::DelegatePointerPup and
+  ckCopyDelegateData are removed; sizeof(CProxy) changed. A CkMulticast
+  section's root stays on the PE where the section was delegated, and
+  resetSection does nothing.
+
+- Rule (#4562): after an array's initial population, only
+  elements of the same array insert new elements, and a new element
+  joins its creator's sequence of reductions, broadcasts and AtSync
+  steps. The manual no longer says any PE may insert at any time.
+
+- New: regions, counters and targets (CkRegion, CkCounter, CkTarget,
+  CkPut, CkGet, CkSignal), for repeated transfers into memory an object
+  registers once; owners migrate at AtSync load balancing steps (#4391,
+  #4437, #4448; reconverse #343, #351). Device memory regions in CUDA
+  and HIP builds; across processes the NIC must register device memory,
+  or the run uses +lci_no_put_signal or +nordma (#4544; reconverse #390,
+  #391, #392, #405).
+
+- New: asynchronous load balancing. AtSyncStart() and AtSyncWait() split
+  AtSync(), and with +LBAsync an element keeps running through the step;
+  +LBPeerDecision; +MetaLBGpuTrigger (#4348).
+
+- New: GreedyCentralLB and GreedyRefineCentralLB (#4418);
+  +LBEvacuateOnly (#4422); device memory in the load balancing
+  statistics, LB dump format 4 (#4359); a device memory pool, +gpupool
+  (#4350); GPU-aware load balancing on HIP builds (#4395).
+
+- New, experimental: DiffusionLB, a distributed balancer that diffuses
+  load between neighbouring processes, chosen by communication volume
+  (+LBDiffusionNumNbors, default 6, with extra edges that keep the
+  process graph connected), then places each process's objects on its
+  PEs. Objects move once and in connected pieces, and each round's
+  coordination uses a tree over the processes rather than PE 0. It does
+  not yet check device memory, so use it on CPUs or with one GPU per
+  process, and not for runs that restart from a checkpoint (#4565).
+  +balancer DiffusionLB (#4566).
+
+- New (#4563): load prediction for load balancing. An array
+  element can override CkMigratable::predictLBLoad(double measuredLoad)
+  to return the load the balancer sees for the step; it is called once
+  per element per step, on the element's PE, under every balancer
+  family, +LBAsync and +MetaLB. Manual: "Predicting an Element's Load".
+
+- New: HAPI reports completions per stream (#4315). +gpushm works with
+  one GPU visible per process (#4368), and a pair of processes whose IPC
+  handles do not open uses RDMA (#4353).
+
+- New: MPI interoperation over LCW ('+backend lcw') runs Charm++
+  messages through the program's MPI, on any intracommunicator (#4360,
+  reconverse #354). CharmMpiMain and 'charmc -mpi-main' run a mainchare
+  program inside an MPI job (#4335). The code given to CkExit reaches
+  every process, and CharmLibExit returns it (#4333).
+
+- New, experimental: the no-op rescale, the first part of a
+  shrink/expand without restarting processes: --enable-shrinkexpand,
+  +rescalable, CkRescaleOrderPoint, CkRescaleRequest, and a CCS handler
+  of that name for requests from outside the job (#4458, #4482, #4491,
+  #4510; reconverse #371, #376, #382).
+
+- New: Windows on ARM64, the target reconverse-win-arm8 (#4554,
+  reconverse #403). sshrun, a launcher for machines reached by ssh with
+  no batch system, and manual sections on such machines and on cloud
+  instances (#4551, #4557).
+
+- New: large read-only variables use zerocopy gets at startup again
+  (#4446). benchmarks/charm++/commbench is one benchmark for Charm++ and
+  Converse communication (#4279, #4444).
+
+- Faster: nodegroup lookups take no process-wide lock (#4325); group,
+  array and nodegroup broadcasts are queued fewer times (#4339); an
+  [expedited] send to the sender's own PE skips the priority queue
+  (#4423); the PE thread queue is one FIFO, so delivery no longer slows
+  as the PEs per process grow (reconverse #340); eager messages above 16
+  KiB on Slingshot no longer pay cxi's rendezvous (reconverse #337);
+  zero-copy receive buffers and CmiAlloc data start 64-byte aligned, which
+  makes a NIC write into them 2 to 3.5 times faster on Slingshot (#4550,
+  reconverse #402).
+
+- Fixed: the hang from exhaustion of LCI's receive packet pool under
+  heavy traffic at 8 to 32 nodes (reconverse #336, #257). A send to a
+  process that is not polling no longer holds the sending PE (reconverse
+  #348). +setcpuaffinity places a process's PEs within the CPUs the
+  process started on (reconverse #360). A one-process program started
+  directly inside a Slurm allocation no longer waits for the job's other
+  tasks (reconverse #330), and a job of one process does not start LCI,
+  so it runs on a machine with no network LCI can use (reconverse #414).
+  CmiPrintf, and so CkPrintf, flushes stdout after every call again, as
+  classic did (reconverse #400). The +ipc pool setup no longer aborts
+  when a setup message reaches a process before its manager exists
+  (reconverse #411, fixes reconverse #408); at exit, LCI's transfers
+  in flight complete before registrations are released (reconverse
+  #399).
+
+- Fixed, load balancing: MetaLB hangs and aborts with several PEs per
+  process or PEs without objects (#4342, #4356, #4379, #4425, #4434); a
+  +LBLoop hang with two CentralLB balancers (#4456); an AtSync stall
+  after a restart in manual LB mode (#4336); multicast records in the LB
+  database (#4292, #4302, #4308, #4311, #4313). TreeLB no longer aborts
+  when an element it ordered to move is destroyed or moves itself first
+  (#4548). A later migration request replaces a pending one, and
+  migrateMe(CkMyPe()) cancels a pending one (#4512). With several
+  +balancer options, DistributedLB hands over to the next balancer only
+  after its step's arrivals have landed (#4566).
+  An element with usesAutoMeasure = false is timed like
+  any other; balancers no longer count its time twice, as PE background
+  and as its set load (#4563).
+
+- Fixed, checkpoint: PEs that write later keep the directory name
+  (#4324); a disk checkpoint waits for a zero-copy migration's gets
+  (#4351); a message to a mainchare or singleton chare that a restart
+  did not restore aborts with a message (#4475); a restart no longer
+  crashes when a mainchare's migration constructor creates a singleton
+  chare, as ChaNGa's does (#4593).
+
+- Fixed, arrays and groups: reductions after out-of-order inactive
+  messages and after insertion (#4476, #4479); a multicast tree freed
+  too early (#4489); quiescence after an array is destroyed (#4399); a
+  message for index 0 held at its home (#4424); undelegated proxies with
+  uninitialized delegation fields (#4276); the addListener call of
+  CkArrayOptions (#4454); the broadcast epoch after 2^31 broadcasts
+  (#4322). HilbertArrayMap when the PEs of a host are not numbered
+  consecutively (#4531).
+
+- Fixed, zero-copy: a message leak per nocopy send between processes
+  (#4281); a registration leak per post message (#4285); nocopypost
+  entry methods on singleton chares now compile (#4277); a [threaded]
+  nocopypost entry (#4471); a nocopydevice send to an element with no
+  known location (#4309); pup_buffer with an empty buffer, and a
+  duplicate device ack (#4540).
+
+- Fixed, GPU: CkChannel staged puts no longer register device memory
+  when the reader uses IPC (#4369, #4373); the channel watchdog prints
+  nothing in a program that never held a channel (#4539). GPUManager and
+  hapiWorkRequest have one layout with and without tracing (#4376).
+  Under +gpumap none, HAPI uses the device the program selected on each
+  PE for completion flags, not device 0; a callback whose event cannot
+  be recorded aborts instead of running before its work ends (#4559).
+
+- Fixed, other: CharmLibExit hang in user-driven interop (#4505); the
+  MPI interop TCP rendezvous port race (#4371); CkIO reads above offset
+  0 and in the last reader's extra bytes (#4495, fixes #4494); Collide
+  step counts and restart (#4329); charmxi crash on an entry
+  X(CkMigrateMessage*) (#4314); --build-shared links (#4318); the AMPI
+  example Cjacobi3D jacobi-get (#4396); CentralPredictor read past its
+  data (#4296).
 
 Runtime (reconverse):
 
@@ -26,6 +209,13 @@ Runtime (reconverse):
   there (#4169). There is no communication thread, so every core can
   run a worker PE. The manual's Running chapter has the options
   (#4043).
+
+- Machines with no batch system: <build>/bin/sshrun starts one ssh per
+  process with the variables of LCI's TCP bootstrap, places processes
+  in blocks over a host file, passes on runtime and network environment
+  variables, and stops the remaining processes when one fails (#4557).
+  The manual's Running chapter has sections on several machines reached
+  by ssh and on cloud instances, with AWS as the worked example (#4551).
 
 - Scheduler order: a PE takes node-level work before its own queued
   work, the order classic used; +node_queue_max N bounds the run of
@@ -78,6 +268,56 @@ Runtime (reconverse):
   one core: the main thread's CPU mask is restored after the network
   is opened (reconverse #327).
 
+- Since 9.0.0-beta1, in reconverse: the PE thread queue is one shared
+  FIFO instead of a sub-queue per producer; a ping-pong hop after a
+  fan-in at 127 PEs in one process took 1509 ns before and 113 ns after
+  (reconverse #340). The LCI backend bounds the rendezvous sends a
+  process keeps in flight, which removes the hang from exhaustion of
+  LCI's receive packet pool (reconverse #336, #257); queues a send that
+  LCI refuses, per destination process, instead of holding the sending
+  PE in the send call (reconverse #348); does not poll a device while
+  memory is registered on it (reconverse #367); and raises cxi's
+  rendezvous threshold to the LCI packet size (reconverse #337). A
+  spanning-tree broadcast is relayed to a process's other PEs and child
+  processes when it arrives, not when rank 0 runs its handler
+  (reconverse #333, #335). +setcpuaffinity places each process's PEs
+  within the CPU mask the process started with (srun --cpu-bind,
+  taskset, numactl) (reconverse #360; manual, #4394). A run that asks
+  for +setcpuaffinity or +pemap on a build without hwloc aborts at
+  startup (reconverse #344). +ipc's default mode (auto) picks POSIX
+  shared memory; xpmem runs on Frontier and is chosen with +ipcmode
+  (reconverse #338). Builds with error checking abort on a duplicate
+  free of a message (reconverse #377). New Converse calls:
+  CmiSyncSendAndFreeUrgent and CmiPushPEUrgent, an urgent queue served
+  before every other queue (reconverse #339), and CmiSetExitHook
+  (reconverse #345).
+
+- Also since 9.0.0-beta1, in reconverse: a one-process program started
+  directly in a batch script or shell inside a Slurm job no longer waits
+  at startup for the job's other tasks, because LCI's file bootstrap
+  counts the tasks of the srun step (reconverse #330, LCI #223). A job
+  of one process does not start LCI, so a build with LCI runs on a
+  machine with no network LCI can use, and the LCI flags are consumed
+  either way; when a launcher started several processes that each run as
+  a job of one (for example srun without --mpi=pmi2 where Slurm's
+  default is none), the first prints a warning that they run as separate
+  copies (reconverse #414). A job of several processes raises its soft
+  locked-memory limit to the hard limit, and falls back to libfabric's
+  tcp provider when a process on an RDMA host may lock less than LCI's
+  packet pool (reconverse #415). The +ipc pool's setup starts per host
+  once every process on it has registered the pool, so a setup message
+  no longer aborts a process that has not (reconverse #411, fixes
+  reconverse #408). At exit a process waits for LCI to drain its
+  transfers on every device before the barrier, so a peer no longer
+  releases a registration a transfer still uses (reconverse #399).
+  CmiPrintf (and so CkPrintf) writes each message with one write and
+  flushes stdout, as classic did, so output is no longer lost at an
+  abort or delayed in batch jobs; CmiError and CmiAbort write a message
+  in one piece (reconverse #400). CmiAlloc data is 64-byte aligned
+  (reconverse #402). Zero-byte zero-copy gets and puts complete without
+  a network transfer, and a 0-byte region registers no memory
+  (reconverse #393, #397).
+
 - Converse API: the C-callable declarations of converse.h have C
   linkage, so Converse programs written in C link (reconverse #302);
   Converse futures (Cfuture) are provided (reconverse #295);
@@ -95,17 +335,16 @@ Runtime (reconverse):
 
 - Windows: the target reconverse-win-x86_64 builds Charm++ on
   reconverse for one process with several PEs (reconverse #304,
-  #316; #4087).
-
-- Windows on ARM64: the target reconverse-win-arm8 builds Charm++ for
+  #316; #4087). Since 9.0.0-beta1, reconverse-win-arm8 builds it for
   ARM64 Windows with MSVC (armasm64 context switching), in the same
-  single-process form as reconverse-win-x86_64.
+  single-process form (#4554, reconverse #403).
 
 - Interoperation with MPI programs (#4130, reconverse #318): an MPI
   program calls CharmLibInit(MPI_COMM_WORLD, ...) after MPI_Init,
   runs Charm++ libraries in phases, and keeps using MPI after
-  CharmLibExit, which returns. The Charm++ build needs no MPI. World
-  communicator only; not on Windows. Launch with the launcher the
+  CharmLibExit, which returns. The Charm++ build needs no MPI. Over LCI,
+  the world communicator only (see the next item for LCW); not on
+  Windows. Launch with the launcher the
   MPI library requires (Cray MPICH under Slurm: srun
   --mpi=cray_shasta). User-driven interop (CharmBeginInit,
   CharmInit, StartCharmScheduler, CharmLibExit) from a program's own
@@ -114,6 +353,20 @@ Runtime (reconverse):
   reconverse #326). CharmLibExit returns the code given to CkExit.
   A program with a mainchare runs as an ordinary Charm++ run inside an
   MPI job with CharmMpiMain or charmc -mpi-main (reconverse #345).
+
+- MPI interoperation since 9.0.0-beta1: with '+backend lcw' and LCW's
+  MPI backend, Charm++ messages go through the program's MPI; in library
+  mode any intracommunicator works (process i is rank i of it), and the
+  LCI path still requires MPI_COMM_WORLD (#4360, reconverse #354).
+  CharmLibExit returns int, the code given to CkExit, which now reaches
+  every process (#4333). A program with a mainchare may also run under
+  CharmLibInit (#4333). In user-driven interop the real exit starts only
+  after every process has left its last phase; hello_user hung once in
+  CI before that (#4505, fixes #4378). MPI rank 0 keeps the TCP
+  rendezvous socket open and hands it to LCT, so another process cannot
+  take the port (#4371). Manual: MPI interop over LCW, and the
+  library-mode rule that every message sent in a phase is received
+  before its destination's phase ends.
 
 - Tracing: with tracing compiled out, [local] and [inline] calls no
   longer evaluate trace arguments, which crashed hello/local and
@@ -146,15 +399,39 @@ Runtime (reconverse):
   or by an event query (the default on HIP). +gpueventquery,
   +gpuflags, +gpuflagpolls N (a choice per completion),
   +gpuflagmemset and +gpuflagkernel override it; the manual's
-  "Completion order and detection" has the costs.
-  Under +gpumap none a PE's device is the one current on its thread
-  (the one the program selected), for the pinned flag and for
-  hapiMyDevice; before, it was device 0, and callbacks on any other
-  device fell back to event queries with a note per PE.
-  A later device selection on a PE is followed for each completion.
-  An event recorded on a stream of a device that is not current
-  fails: hapiAddCallback then aborts, where its callback used to run
-  at once.
+  "Completion order and detection" has the costs. Under +gpumap none a
+  PE's device is the one current on its thread (the one the program
+  selected), for the pinned flag and for hapiMyDevice; before, it was
+  device 0, and callbacks on any other device fell back to event
+  queries with a note per PE. A later device selection on a PE is
+  followed for each completion. An event recorded on a stream of a
+  device that is not current fails: hapiAddCallback then aborts, where
+  its callback used to run at once (#4559).
+
+- GPU support since 9.0.0-beta1: a device memory pool in HAPI (+gpupool,
+  buddy or vmm backend), with an admission check that holds a staged
+  arrival at its destination until the pool there can take it; off
+  unless a run passes +gpupool (#4350). The load balancing statistics
+  carry each device's free memory, and LB statistics format 4 names the
+  device layout of a dump (#4359). HIP builds define CMK_GPU, so
+  GPU-aware load balancing and device migration work on AMD GPUs (#4395,
+  #4433). +gpushm with one GPU visible per process (Slurm's
+  --gpus-per-task=1) no longer aborts at startup: a process opens
+  another's IPC handles only if it sees that process's devices (#4368),
+  and a pair whose handles do not open goes by RDMA (#4353). A
+  nocopydevice send to an array element with no known location is no
+  longer prepared for the element's home PE (#4309). CkChannel: a staged
+  put's buffer is registered only when its reader needs RDMA (#4369,
+  #4373); control messages are urgent (#4393); the migration kick is
+  counted for quiescence (#4429); the watchdog prints nothing in a
+  process that never held a channel (#4539). Device RDMA no longer sends
+  a duplicate ack ("ack for unknown id") (#4540).
+
+- (#4376) HAPI declares its tracing members in every build, so
+  GPUManager and hapiWorkRequest have one layout whether or not
+  HAPI_TRACE is defined. Before, in a Debug or --enable-tracing build,
+  +gpushm sent every device buffer within a host by RDMA, and the hello
+  example built with -DUSE_WR crashed (fixes #4374).
 
 - charmxi: a [threaded, reductiontarget] entry method runs on its
   own thread (#4079, #4082); charmxi no longer crashes on serial
@@ -245,36 +522,35 @@ Programming model and language bindings:
   stream(0) and stream(NULL) no longer compile; pass nullptr for the
   default stream.
 
-- Device regions (#4544): in a build with CUDA or HIP, a CkRegion may
-  be device memory (CkRegion(buf, bytes, CkMem::Device, dev), the
-  simple form with a callback, or CkRegion::alloc(bytes,
-  CkMem::Device, dev)), and CkPutOpts::stream orders a CkPut or CkGet
-  after the work queued on a stream. Within a process a device
-  transfer is a device copy; between processes it goes through a CUDA
-  or HIP IPC mapping (+ipc), through the network into device memory
-  (GPUDirect), or is staged through host memory (+nordma, or a network
-  without put with signal). In a run of several processes the NIC must
-  be able to register device memory (the peermem module or DMA-BUF);
-  where it cannot, run with +lci_no_put_signal or +nordma (+nordma when
-  an owner's pup carries device memory with pup_buffer_device, which
-  travels as a registered zero-copy buffer). An owner of
-  a device region migrates: a CkRegion::alloc region is allocated
-  again on the new PE's device and its live contents travel through
-  host memory; a region of the program's own device memory is carried
-  by its pup and reopened there. Manual: "Device Memory" under
-  "Regions, Counters and Targets"; internals in
-  doc/internals/persistent-family.md; tests/charm++/persistent
-  (region_device, over reconverse's mock device operations) and
-  tests/charm++/cuda/persistent. Changes in behavior:
-  - CkCounter::value() is checked as an owner call: in builds with
-    error checking, a call from outside the owner object, for example
-    from a Ccd callback, now aborts.
-  - In a CUDA or HIP build, the device operations installed at startup
-    make a host region over managed memory, or over device memory,
-    abort when it is created, where before it was accepted.
-  - In such builds with error checking, the source of each host put
-    (the destination of each host get) is checked with pointerDevice:
-    device memory there aborts unless the call gives a stream.
+- Device regions (#4544; reconverse #378, #390, #391, #392, #405): in
+  a build with CUDA or HIP, a CkRegion may be device memory
+  (CkRegion(buf, bytes, CkMem::Device, dev), the simple form with a
+  callback, or CkRegion::alloc(bytes, CkMem::Device, dev)), and
+  CkPutOpts::stream orders a CkPut or CkGet after the work queued on a
+  stream. Within a process a device transfer is a device copy; between
+  processes it goes through a CUDA or HIP IPC mapping (+ipc), through
+  the network into device memory (GPUDirect), or is staged through host
+  memory (+nordma, or a network without put with signal). In a run of
+  several processes the NIC must be able to register device memory (the
+  peermem module or DMA-BUF); where it cannot, run with
+  +lci_no_put_signal or +nordma (+nordma when an owner's pup carries
+  device memory with pup_buffer_device, which travels as a registered
+  zero-copy buffer). An owner of a device region migrates at a load
+  balancing step: a CkRegion::alloc region is allocated again on the new
+  PE's device and its live contents travel through host memory; a
+  region of the program's own device memory is carried by its pup and
+  reopened there. Refusals are listed in the manual with their [combo
+  Pxx] ids. Manual: "Device Memory" under "Regions, Counters and
+  Targets"; internals in doc/internals/persistent-family.md;
+  tests/charm++/persistent (region_device, over reconverse's mock
+  device operations) and tests/charm++/cuda/persistent. Changes in
+  behavior: CkCounter::value() is checked as an owner call, so in builds
+  with error checking a call from outside the owner object (a Ccd
+  callback, for example) aborts; in a CUDA or HIP build a host region
+  over managed memory or device memory aborts when it is created, where
+  it used to be accepted; in such builds with error checking, device
+  memory as the source of a host put (the destination of a host get)
+  aborts unless the call gives a stream.
 
 - Coroutine entry methods (#4231): an entry method tagged [coroutine]
   is a C++20 coroutine that waits for [inbox] entry methods with
@@ -438,6 +714,49 @@ Programming model and language bindings:
   migration_counts), tests/charm++/zerocopy/zc_post_async/ref_post,
   zc_post_noleak, zc_bcast_abort, zc_post_exclusive.
 
+- Zero-copy post API: the rules in 9.0 (summary of the four items
+  above). Works: point-to-point sends to an array element, a group or
+  nodegroup branch or a chare; tags per receiving object, with
+  CkNewPostTag() returning a tag no earlier call on the PE returned
+  (#4334); migration by a load balancer (blocking AtSync, +LBAsync,
+  MetaLB) or by migrateMe, which waits for the transfers into the
+  element that are in flight; a disk checkpoint, written after waiting
+  and in-flight messages complete. Rules for the program: posted buffers
+  that no message has matched are dropped at a migration, so post them
+  again in ckJustMigrated; between AtSync() and ResumeFromSync() the
+  buffers of one message with several nocopypost buffers are all posted
+  or none (warned, not checked). The run aborts on: a broadcast or
+  section multicast to a nocopypost entry method (at the sender); a
+  transfer started in ckAboutToMigrate; a ckDestroy or delete of the
+  receiver, or of its whole array, with a transfer in flight; an
+  in-memory checkpoint rollback with a transfer in flight. The
+  node-level calls (CkMatchNodeBuffer, CkPostNodeBuffer) are outside
+  these rules. Manual: "Zero Copy Entry Method Post API", "Combination
+  with other features".
+
+- Zero-copy fixes since 9.0.0-beta1: the metadata message of a nocopy
+  send between processes is freed once its RDMA get is issued (#4281); a
+  posted buffer's registration is released after each message (#4285);
+  charmxi compiles nocopypost entry methods on singleton chares and
+  mainchares (#4277); a [threaded] entry method with a nocopypost
+  parameter runs only its regular entry method in a thread, and takes
+  point-to-point messages only (#4471); charmxi rejects [sync], iget and
+  constructor entries with nocopypost or nocopydevice parameters, and
+  group, nodegroup and array constructors with nocopy parameters
+  (#4475); pup_buffer copies an empty buffer and releases the source
+  registration when an element migrates within a process (#4540).
+
+- Zero-copy alignment since 9.0.0-beta1: the receive buffers of nocopy
+  parameters start 64-byte aligned (each at the previous size rounded up
+  to 64 bytes), and so does the default pup_buffer destination of a get
+  from another process; a failed allocation there aborts instead of
+  issuing a get into NULL. On Slingshot-11 a NIC write into a buffer
+  that is not 64-byte aligned is 2 to 3.5 times slower (a 4 MB get:
+  189.5 us aligned, 620 us at 16 or 48 bytes past a boundary). The
+  manual asks for 64-byte-aligned memory from a custom pup_buffer
+  allocator and for large Direct API destinations (#4550, #4270;
+  reconverse #402).
+
 Object ids and element location:
 
 - 64-bit object ids (#3994; #4015, #4016, #4017, #4028, #4021, #4039,
@@ -530,21 +849,6 @@ Arrays, reductions, multicast and load balancing:
   registered" (AMPI Jacobi, 8 processes x 2 PEs, every run). Each
   child in another process now gets its own copy (#4260).
 
-- TreeLB with +LBNoBackground no longer ignores the load of
-  non-migratable objects: it drops the measured background only, as
-  CentralLB does. lbsweep runs every balancer with +LBNoBackground
-  (except its -spin rows), so that no check depends on timing, and
-  checks DistributedLB against what it guarantees (-expect distlb)
-  (#4568).
-
-- TreeLB's GreedyRefine (GreedyRefineLB) placed objects of equal load,
-  and chose among PEs of equal load, in the order the PEs' statistics
-  arrived, so with equal loads the number of migrations varied from
-  run to run (lbsweep's GreedyRefineLB row, step 2: 20 to 35 of 60 on
-  Linux). Objects of equal load are now placed least loaded old PE
-  first, then by PE and index, and PEs of equal load are taken in PE
-  order (#4574).
-
 - Array broadcasts are stored and checked by epoch for every array,
   including arrays with setStaticInsertion(true) and
   setAnytimeMigration(false) (TCharm, AMPI, CkIO), so a broadcast
@@ -584,55 +888,49 @@ Arrays, reductions, multicast and load balancing:
   and a retired root only after its tree is built (#4206, #4380); a
   tree rebuilt by a multicast from an inline reduction client keeps
   the reduction number that reduction advanced to (#4489).
-  A section's root now stays on the PE where the section was
-  delegated: a section proxy and its copies name a record there, so
-  they stay usable from any PE after the tree is rebuilt or the
-  owner migrates (a copy used to keep a pointer to a root entry that
-  was later freed), and a multicast sent on another PE takes one hop
-  to that PE. resetSection is no longer needed and does nothing;
-  setReductionClient with a CkCallback works from any PE and copies
-  the callback (the caller keeps its pointer). What one PE sends to
-  a section's home PE, multicasts and reduction clients, is handled
-  there in the order sent. A migrated owner's multicasts keep
-  taking that hop, with no warning. rebuild(CkSectionInfo&)
-  schedules the rebuild for the next multicast and can be called
-  only on the home PE (a call on another PE, the migrated owner's
-  new PE included, aborts), and setSection(CkSectionInfo&),
-  which built a registered section's tree a second time, aborts.
-  A section over several arrays or several groups keeps one
-  final reducer from delegation on, so a client set while its
-  sub-sections' results are arriving no longer leaves that
-  reduction incomplete; a section over several groups with no
-  client now gives one combined result, as one over several
-  arrays does, not one result per group. A copy-constructed group section
-  proxy keeps its delegation.
   Cross-array section reductions keep
   the reducer type, user flag and callback (#4199). New tests
   section_migrate and section_offhome.
 
-- A delegated proxy unpacked before its delegate manager's branch
-  exists (a readonly proxy in every process but the one that set it;
-  a proxy in a mainchare or singleton chare at a restart from disk)
-  now sends through the manager; such sends used to bypass it, so a
-  multicast through a readonly CkMulticast section proxy carried no
-  section cookie in the other processes. A proxy names its manager
-  by group id and each PE uses its own branch. After a restart from
-  disk a section delegated to CkMulticast must be delegated again
-  before use; a multicast through a restored proxy that was not
-  aborts with that advice. Tests section_offhome (the readonly
-  step) and section_restart.
-  A packed proxy now carries only its manager's group id, so a
-  delegated readonly proxy no longer aborts a restart from disk on
-  PE 0 ("Registered idx is out of bounds"). Incompatible: checkpoints
-  that hold delegated proxies must be written again; the hooks
-  CkDelegateMgr::DelegatePointerPup and ckCopyDelegateData are
-  removed (copies of a proxy share its CkDelegateData, and a proxy
-  that has such data aborts when packed); sizeof(CProxy) changed, so
-  rebuild out-of-tree delegation managers and charm4py.
-
 - Section sends with an empty section ID no longer read past the
   element list, and the message is freed when no section has
   elements (#4244).
+
+- A CkMulticast section's root stays on the PE where
+  the section was delegated: a section proxy and its copies name a
+  record there, so they stay usable from any PE after the tree is
+  rebuilt or the owner migrates, and a multicast sent on another PE
+  takes one hop to that PE. resetSection is no longer needed and does
+  nothing; setReductionClient with a CkCallback works from any PE and
+  copies the callback. What one PE sends to a section's home PE,
+  multicasts and reduction clients, is handled there in the order sent.
+  A migrated owner's multicasts keep taking that hop, with no warning.
+  rebuild(CkSectionInfo&) schedules the rebuild for the next multicast
+  and can be called only on the home PE (a call on another PE, the
+  migrated owner's new PE included, aborts), and
+  setSection(CkSectionInfo&), which built a registered section's tree a
+  second time, aborts. A section over several arrays or several groups
+  keeps one final reducer from delegation on, so a client set while its
+  sub-sections' results are arriving no longer leaves that reduction
+  incomplete; a section over several groups with no client now gives one
+  combined result, as one over several arrays does, not one result per
+  group. A copy-constructed group section proxy keeps its delegation. A
+  delegated proxy unpacked before its manager's branch exists (a
+  readonly proxy in every process but the one that set it; a proxy in a
+  mainchare or singleton chare at a restart from disk) now sends through
+  the manager; such sends used to bypass it, so a multicast through a
+  readonly CkMulticast section proxy carried no section cookie in the
+  other processes. After a restart from disk a section delegated to
+  CkMulticast must be delegated again before use; a multicast through a
+  restored proxy that was not aborts with that advice. A delegated
+  readonly proxy no longer aborts a restart from disk on PE 0
+  ("Registered idx is out of bounds"). Incompatible: checkpoints that
+  hold delegated proxies must be written again; the hooks
+  CkDelegateMgr::DelegatePointerPup and ckCopyDelegateData are removed
+  (copies of a proxy share its CkDelegateData, and a proxy that has such
+  data aborts when packed); sizeof(CProxy) changed, so rebuild
+  out-of-tree delegation managers and charm4py. New tests
+  section_offhome and section_restart (#4522).
 
 - A group creation's dependence (CkEntryOptions::setGroupDepID)
   holds on the creating PE as well as on the others (#4150, #4172);
@@ -656,6 +954,31 @@ Arrays, reductions, multicast and load balancing:
   boundaries instead of a table with an entry per element on every
   PE, orders every PE rather than one per process, and survives
   checkpoint restart. New test arraymap_insert_abort.
+
+- Since 9.0.0-beta1: a message for a group destroyed on a PE (an array's
+  managers after the array is destroyed) is dropped there, so quiescence
+  completes (#4399). A message that reaches the home of index 0 of an
+  array before the element's location is held under the index's id
+  (#4409, #4424). An undelegated element or section proxy no longer
+  carries uninitialized delegation fields, which could spin in
+  CProxy::pup (#4276). An array created with a user listener
+  (CkArrayOptions::addListener) no longer faults at creation, and
+  listeners are notified outside the migration hooks (#4454). A
+  reduction keeps the larger round when a PE's inactive messages arrive
+  out of order (#4479). The comparison operators of ck-core are const
+  (#3848).
+
+- Since 9.0.0-beta1, performance: CkLocalNodeBranch and nodegroup
+  message delivery look up a ready nodegroup without the process-wide
+  lock (#4325); a group or array broadcast issued on a PE that is alone
+  in its process is queued once, not four times (#4339); an [expedited]
+  message to the sender's own PE goes to the PE's thread queue, ahead of
+  the priority queue (#4423).
+
+- (#4531) TopoManager::coordinatesToRank takes the t-th PE of a
+  host from the host's PE list; with the PEs of a host not numbered
+  consecutively, HilbertArrayMap put two blocks on one PE and none on
+  another (fixes #4521).
 
 - Futures and callbacks (#4225): CkWaitAllIDs with every value
   present, CkSendMsgInline to a chare on another PE, section
@@ -684,21 +1007,12 @@ Arrays, reductions, multicast and load balancing:
   share; the new test load_balancing/lbsweep runs every usable
   balancer on a modelled imbalanced load (#4250).
 
-- Migration requests (#4512, fixes #4463): a later migrateMe or
-  ckMigrate replaces a request that is still pending -- one that waits
-  for migration holds (zero-copy post transfers into the element), one
-  whose resume is queued, or one left for the element's next safe
-  point -- so the element moves once, to the later request's PE; it
-  could arrive on the earlier one. migrateMe(CkMyPe()) is no longer
-  always a no-op: it cancels a pending migration request, including a
-  move a load balancer left for the element's next safe point (an
-  element that called ReadyMigrate(false)); the balancer drops that
-  move and its destination stops waiting for it, under a balancer
-  derived from CentralLB, DistBaseLB or TreeLB alike, since BaseLB counts
-  a dropped move at its destination (#4548); HybridBaseLB and the
-  balancers derived from it abort. ckMigrate(CkMyPe()) does the same. Manual:
-  "Migrating objects"; internals in doc/internals/ckchannel.md; test:
-  tests/charm++/zerocopy/zc_post_rules (stale_resume).
+- Load balancing with several +balancer options: a DistBaseLB balancer
+  (DistributedLB) hands over to the next one once its step's arrivals
+  have landed (DistBaseLB::ResumeClients). DistributedLB switched before
+  them, so a TreeLB balancer after it aborted on an arrival it had not
+  ordered and a CentralLB one hung, and on its early exit it never
+  switched; lbsweep runs such chains.
 
 - Load balancing under TurnManualLBOn: AtSync no longer starts a step
   of its own, so a CkStartLB step runs once. +LBSim reads the files
@@ -709,20 +1023,62 @@ Arrays, reductions, multicast and load balancing:
   +LBDump/+LBSim, meta_lb_test runs the model in CI, and megatest has
   a nodegroup reduction test with early contributions (#4257).
 
-- Load balancing: an element whose load the program sets
-  (usesAutoMeasure = false, UserSetLBLoad) is timed like any other, and
-  its time counts as object time on its PE, no longer as the PE's
-  background load; the statistics read the value it set. Before, a
-  balancer counted such an element twice: as background on its current
-  PE and as its set load wherever it placed it. The set value is used
-  once (a step at which none was set reads 0) and is not scaled under
-  +LBAsync. Manual: "Model-based Load Balancing"; internals in
-  doc/internals/lb-measurement.md; new test load_balancing/model_load;
-  lbsweep's -spin lines now make the background with a group's entry
-  method.
+- MetisLB no longer moves about half of the objects at every step. It
+  refines the current mapping and applies a new METIS partition only
+  when that lowers the step's predicted maximum load by at least 3%
+  (+LBMetisMinGain), or cuts communication between PEs substantially
+  (+LBMetisMinCutGain). On 512-2048 PEs of Frontier, migrations per
+  step fell from 8,000-54,000 cells to a median of 143-525. With PEs
+  made unavailable, a much more local partition is now applied by
+  default (+LBMetisMinCutGain -1 restores the old result). The options
+  +LBMetisMaxCutRise and +LBMetisNoRemap are removed (#4567).
 
-- Load balancing: an array element can give the balancer its own load
-  for a step by overriding CkMigratable::predictLBLoad(double
+- DiffusionLB (experimental in 9.0), a distributed balancer designed
+  and developed by Kavitha Chandrasekar, Monika G., Maya Taylor,
+  Advait Tahilyani and Aditya Bhosale with Laxmikant Kale (PDSEC 2026,
+  arXiv:2603.23329), now in CommonLBs and EveryLB: neighbouring
+  processes diffuse load between them, each process chooses the
+  objects that leave as connected pieces on its boundary with the
+  receiver, and each process then places the objects it holds on its
+  PEs, keeping an object on its PE while the PE is within the
+  tolerance of its process's mean. A process's neighbours are the
+  processes its objects send the most bytes to; a process that sends
+  nothing gets the processes around it by id, and the fewest edges
+  that connect the graph are added, and load may always flow along
+  these added edges; the processes' totals and each round's
+  convergence test are combined over a binary tree of the processes.
+  Options +LBDiffusionNumNbors (neighbours per process, default 6),
+  +LBDiffusionMinImbalance (between processes, default 0.10),
+  +LBDiffusionWithinTolerance (inside a process, default 0.03),
+  +LBDiffusionMaxMoveFrac, +LBDiffusionBeta; with +LBCostConfig a move
+  between processes is made only when it pays. It works under
+  +LBAsync, +LBSyncResume and +MetaLB, gathers the sync bit persistent
+  regions need, and aborts on a PE marked unavailable. Manual: the
+  list of balancers; internals in doc/internals/diffusion-lb.md;
+  tests: lbsweep (1 to 8 processes, -clusters, -graphcheck),
+  async_arrival, persistent (region_migrate). Not for runs that
+  restart from a checkpoint: the first step after +restart can hang
+  (#4565). (#4566)
+
+- TreeLB's +LBNoBackground now drops only the measured background load
+  and keeps the load of non-migratable objects, as CentralLB does;
+  before, TreeLB-based balancers ignored non-migratable load under that
+  option (#4568). TreeLB's GreedyRefine (+balancer GreedyRefineLB)
+  breaks ties between equal loads in a fixed order, so it makes the
+  same decisions whatever order the PEs' statistics arrive in (#4574).
+
+- Load balancing, model-loaded elements (#4563): an element whose load
+  the program sets (usesAutoMeasure = false, UserSetLBLoad) is timed
+  like any other, and its time counts as object time on its PE, no
+  longer as the PE's background load; the statistics read the value it
+  set. Before, a balancer counted such an element twice: as background
+  on its current PE and as its set load wherever it placed it. The set
+  value is used once (a step at which none was set reads 0) and is not
+  scaled under +LBAsync. Manual: "Model-based Load Balancing"; internals
+  in doc/internals/lb-measurement.md; new test load_balancing/model_load.
+
+- Load prediction (#4563): an array element can give the balancer its
+  own load for a step by overriding CkMigratable::predictLBLoad(double
   measuredLoad) (default: the load as is). The runtime calls it once per
   element per step, on the element's PE, when the PE's statistics are
   read, so the measured load includes the entry method that called
@@ -732,36 +1088,16 @@ Arrays, reductions, multicast and load balancing:
   background or in getObjTime(). It covers the host load, under every
   balancer family, +LBAsync and +MetaLB. A negative or non-finite value
   aborts, and so does a hook that creates, destroys or migrates an
-  element. CentralLB and HybridBaseLB size their communication data after
-  reading the objects' loads, so a hook may send under +LBCommOn.
+  element. CentralLB and HybridBaseLB size their communication data
+  after reading the objects' loads, so a hook may send under +LBCommOn.
   Manual: "Predicting an Element's Load"; internals in
   doc/internals/lb-measurement.md; test load_balancing/model_load,
   example load_balancing/predict_load.
 
-- MetisLB no longer repartitions at every step. A partition computed
-  from scratch has a different shape from the current one, so even with
-  its parts renamed it moved about half of the objects, and measurement
-  noise alone crossed the 3% floor: on 512 PEs of Frontier (particles2d,
-  32 cells per PE) it moved 8,100-13,500 of 16,384 cells at every step.
-  MetisLB now also refines the current mapping (from the busiest PEs to
-  PEs that hold a neighbour of the moving object, until the busiest is
-  within +LBMetisMinGain of an even spread) and applies the new
-  partition only when its bound is lower than the refined mapping's by
-  the floor or, without +LBCostConfig, its cut between PEs is lower by
-  +LBMetisMinCutGain (default 0.2) plus as much again for each half of
-  the objects it moves beyond those the refinement moves. In a
-  simulation of that run the steps after the first move 0.7-1.9% of the
-  cells. With unavailable PEs, a new partition much more local than the
-  moves off those PEs is now applied by default (lbsweep's -leave 1 row:
-  21-45 moves for a 75-85% lower cut, where 16 moved before);
-  +LBMetisMinCutGain -1 restores the old result. lbsweep has -grid (a 2D
-  torus), -noise and -noisegroup (loads measured high on some PEs or on
-  a device group), -edges 0 (no messages) and -profile block, rows that
-  fail when each step applies a new partition, and rows that check the
-  verdicts of the cut rule, of an unavailable PE and of a cost table.
-  The options +LBMetisMaxCutRise (a ceiling on the cut across device
-  groups) and +LBMetisNoRemap (no relabelling of the new parts) are
-  removed (#4567).
+- The manual now says that a program whose elements do not call
+  AtSync, balanced through another element's AtSync (for example one
+  trigger element after quiescence, as SpECTRE does), should run with
+  +LBSyncResume; lbsweep tests this pattern (-trigger) (#4594).
 
 - Availability vector: set_avail_vector is called on PE 0, and the
   load balancing decisions take the vector to every process; a call
@@ -770,6 +1106,64 @@ Arrays, reductions, multicast and load balancing:
   on unavailable PEs (#4422). A checkpoint written before #4449
   cannot be restarted after it, and a +record log (ckreplay_*.lb)
   written before it cannot be replayed.
+
+- Asynchronous load balancing (#4348): AtSync() is AtSyncStart()
+  followed by AtSyncWait(). AtSyncStart() joins a step; AtSyncWait()
+  waits for it and resumes the element once. With +LBAsync (or
+  CkLBSetAsync(true)) AtSyncStart() returns once the element has joined,
+  so the element keeps running through the step; the option forces
+  +LBSyncResume and +LBPeerDecision. With +LBPeerDecision CentralLB
+  sends each PE only its own moves and arrival counts. With
+  +MetaLBGpuTrigger MetaBalancer balances when the maximum device load
+  over the mean exceeds +MetaLBGpuTolerance. Manual: the load balancing
+  chapter; internals in doc/internals/async-lb.md.
+
+- New central balancers: GreedyCentralLB assigns the heaviest object to
+  the least loaded available PE, and GreedyRefineCentralLB reaches a
+  maximum load close to it with fewer migrations; both balance the load
+  dimension that binds the step (host time, or device time on a GPU
+  build), and move objects off unavailable PEs (#4418).
+
+- MetaLB since 9.0.0-beta1: every PE switches strategy before the
+  balancing step starts (#4342); a PE with no objects registers with PE
+  0 once, which removes the abort "Intermingling iterations in
+  MetaBalancer" with TreeLB (#4356); late registrations and late step
+  starts on PEs with no objects no longer stop the balancing (#4343,
+  #4379); at startup PE 0 asks the PEs without objects to report,
+  instead of a 10 ms timer on every PE (#4404, #4425); an element's
+  sample count travels with its migration (#4434).
+
+- Other load balancing fixes since 9.0.0-beta1: CentralLB switches to
+  the next balancer before it releases the barrier hold, which removes a
+  hang under +LBLoop with two CentralLB balancers (#4456); the last
+  decision's expected loads are kept per manager (#4453); a section
+  multicast is recorded in the LB database with ids the balancer knows,
+  also when sent from a PE other than the root's or while no element is
+  running, and its destination list is freed (#4187, #4292, #4300,
+  #4302, #4308, #4311, #4313); CentralPredictor no longer reads past its
+  data points (#4296).
+
+- (#4548) TreeLB counts a dropped move at its destination: a
+  step no longer aborts when an element whose move TreeLB ordered is
+  destroyed first, moves itself with migrateMe first, or leaves after
+  its PE sent the step's statistics ("PELevel: Migrate call returned
+  0"). HybridBaseLB and the balancers derived from it still abort,
+  naming themselves (fixes #4547).
+
+- (#4512) A later migrateMe or ckMigrate replaces a request that is
+  still pending -- one that waits for migration holds (zero-copy post
+  transfers into the element), one whose resume is queued, or one left
+  for the element's next safe point -- so the element moves once, to
+  the later request's PE; it could arrive on the earlier one (fixes
+  #4463). migrateMe(CkMyPe()) is no longer always a no-op: it cancels a
+  pending migration request, including a move a load balancer left for
+  the element's next safe point (an element that called
+  ReadyMigrate(false)); the balancer drops that move and its destination
+  stops waiting for it, under a balancer derived from CentralLB,
+  DistBaseLB or TreeLB alike (#4548); HybridBaseLB and the balancers
+  derived from it abort. ckMigrate(CkMyPe()) does the same. Manual:
+  "Migrating objects"; test: tests/charm++/zerocopy/zc_post_rules
+  (stale_resume).
 
 - CkIO: session arrays use the wide-collection layout, so a program
   may run more than 4,095 read and write sessions (#4149, #4152);
@@ -783,7 +1177,13 @@ Arrays, reductions, multicast and load balancing:
   byte); the reader count is limited to the session's bytes, so a
   session smaller than numReaders (or the default reader count) has
   one reader per byte; Ck::IO::read aborts, in production builds
-  too, on a read outside the session (#4494). New test io_serveread.
+  too, on a read outside the session (#4495, fixes #4494). New test
+  io_serveread.
+
+- Collide: voxels are counted in every step, PEs without contributors
+  join a step, and restart works (#4329). The Libraries manual has a
+  section on tramlib (HTram); a phase ends with htramQuiesce, not a
+  plain CkStartQD (#4320, #4321).
 
 Checkpoint and fault tolerance:
 
@@ -808,6 +1208,15 @@ Checkpoint and fault tolerance:
   restart with a message saying so. An AtSync() in manual mode
   prints a warning once per process (#4336). New test
   restart_manual_lb.
+
+- Disk checkpoint fixes since 9.0.0-beta1: with fewer writers per
+  process than PEs, the PEs that write later keep the directory name; PE
+  1 aborted with "failed to open checkpoint file" (#4324). A checkpoint
+  waits for migrations in progress, including the gets of an element
+  that arrives with pup_buffer contents (#4317, #4351). A message to a
+  mainchare without [migratable], or to a singleton chare, that the
+  restart did not restore aborts with a message instead of crashing
+  (#4468, #4475).
 
 - Isomalloc (migratable threads, AMPI): the address region is rounded
   to a stable unit, recorded in disk checkpoints and honored on
@@ -843,6 +1252,33 @@ Checkpoint and fault tolerance:
   the zero-copy post API's warning about a migration that waits for
   a transfer (+zc_post_warn_seconds now applies only to a message
   that waits for its buffer).
+
+- Since 9.0.0-beta1: CkRescaleRequest(targetNumPes, keep, reply), on PE
+  0 after startup, asks for a rescale that is carried out at the end of
+  a CentralLB step. Only the no-op rescale is accepted. A request is
+  refused with a message for a run that cannot rescale, an in-memory
+  checkpoint build, +MetaLB, +LBAsync, +LBPeriod, a balancer that is not
+  a CentralLB, or live regions, counters, targets or device channels
+  (#4491, reconverse #387).
+
+- Since 9.0.0-beta1: a program started with ++server takes rescale
+  requests from a client outside the job through the CCS handler
+  CkRescaleRequest, registered on PE 0 in every run; the payload and the
+  one-line reply (CARRIED_OUT, SUPERSEDED or REFUSED) are described in
+  the manual's "No-restart rescale", and examples/charm++/shrink_expand
+  has a client and a program to rescale. Until reconverse #366 is
+  fixed, a client that connects and sends nothing, or only part of a
+  request, stops PE 0 for up to 600 s per read: use the CCS client
+  library and make the port reachable only from the requesting host
+  (#4510).
+
+- A restart from disk restores a PE's singleton chares before its
+  mainchares, so a singleton chare that a mainchare's migration
+  constructor creates takes an id after the restored ones; ChaNGa's
+  restart crashed after "Restarting at" since #4475. A singleton chare's
+  own migration constructor or pup must not create chares (the restart
+  aborts with a message), and on PE 0 it no longer sees state that the
+  mainchare's migration constructor or pup sets (#4593).
 
 AMPI (Adaptive MPI):
 
@@ -927,6 +1363,10 @@ AMPI (Adaptive MPI):
   supported on reconverse. tests/ampi runs in CI in one and two
   processes (#4116, #4095, #4144).
 
+- examples/ampi/Cjacobi3D: jacobi-get fetches the right halo planes;
+  four of its six gets fetched the wrong plane and maxerr grew over the
+  run (#4159, #4352, #4396).
+
 campi (coroutine AMPI, experimental):
 
 - AMPI ranks as C++20 coroutines in the same library, with no thread
@@ -985,6 +1425,17 @@ Tests, CI and tooling:
   runs on an error-checking build, and objloads on a tracing build
   (#4160, #4182).
 
+- Since 9.0.0-beta1 CI has two tiers: a pull request tier and a full
+  tier that runs nightly and files an issue (label ci-failure) for a
+  failure (#4509). tests/reconverse-site-run.sh has a checking mode,
+  CHECK=1, which builds the tests with AddressSanitizer and libstdc++
+  assertions; doc/release-testing.md lists the runs made before a
+  release (#4293).
+
+- commbench: one benchmark for Charm++ and Converse communication (host
+  latency; halo3d and transpose patterns comparing marshalled messages
+  with regions), in benchmarks/charm++/commbench (#4279, #4444).
+
 - Randomized message queue at run time: +randomized_msgq, and
   +randomized_seed <N> to repeat a run (reconverse #269). The
   classic build option --enable-randomized-msgq is rejected at
@@ -1027,14 +1478,30 @@ Tests, CI and tooling:
   the conventions for comments (#4114, #4141).
 
 - Manuals updated for reconverse: launch, debugging, the Converse
-  API (#4240).
+  API (#4240). Added since 9.0.0-beta1: a section on choosing how to
+  communicate (#4287); the rules for broadcasts and reductions on a
+  dynamically inserted array (#4358); whole-array destruction during
+  a step, and .local at migration (#4480); a [reductiontarget] entry
+  must not delete its CkReductionMsg (#4455).
 
 Build and packaging:
 
 - Targets are reconverse-<os>-<arch>: reconverse-linux-x86_64,
   reconverse-linux-arm8, reconverse-darwin-arm8, reconverse-win-x86_64,
-  reconverse-win-arm8 and the others under src/arch. The build words nolb, tsan,
-  perftools and craype set the matching CMake options (#4067).
+  reconverse-win-arm8 (#4554) and the others under src/arch. The build
+  words nolb, tsan, perftools and craype set the matching CMake options
+  (#4067).
+
+- LCI in a build, since 9.0.0-beta1: the pinned LCI commit is fetched
+  and built unless an installed LCI is named (LCI_ROOT or LCI_DIR); an
+  LCI that CMake found on its default search paths used to be taken
+  silently (reconverse #394). A fetched LCI builds with PAPI and
+  -march=native off, so a build copied to another machine does not need
+  libpapi or the build host's CPU (reconverse #412). The CMake option
+  RECONVERSE_LCI_PORTABLE (default OFF) builds a fetched LCI with LCT's
+  own PMI-1/PMI-2 clients, no TCMalloc and the ofi backend only, for a
+  Charm++ build that runs on other machines (reconverse #413). The
+  pinned LCI is LCI master 60e8298 (reconverse #393).
 
 - --with-production passes CMK_OPTIMIZE to every object, including
   reconverse, so CmiAssert is compiled out of the whole production
@@ -1047,6 +1514,14 @@ Build and packaging:
   headers: charmc passes the -M dependency options on -host compiles.
   An existing build directory gets the dependency files after a
   rebuild with --force (#4256).
+
+- Since 9.0.0-beta1: C++ is compiled as C++17. charmc used to pass
+  -std=gnu++11 after the architecture's flags, so user code was compiled
+  as C++11, and the Charm++ sources were built as C++11 while reconverse
+  is C++17 (#4298, #4306). The liveViz headers and liveVizPoll.ci write
+  unsigned char; the global typedef "byte" of liveViz0.h stays, and
+  applications with "using namespace std" before liveViz.h compile again
+  (#4500, #4520).
 
 - The charm4py target builds and loads on reconverse: libcharm links
   reconverse (#4063).
@@ -1074,6 +1549,20 @@ Removed:
   CmiMemoryUsage stubs of conv-core (#4127); the unbuilt lci1
   backend of reconverse (reconverse #300).
 
+- The charm4py 1.x Ext API: the relay chares (ReadOnlyExt, MainchareExt,
+  GroupExt, SectionManagerExt, ArrayElemExt, ArrayMapExt), their
+  CkRegister*Ext functions and the register*ExtCallback family; charm4py
+  2 uses CkDyn. CMK_CHARM4PY is renamed CMK_LIBCHARM_SHARED (#4248,
+  reconverse #349).
+
+- The restart-based shrink/expand (CMK_SHRINK_EXPAND: checkpoint, exit
+  and restart under charmrun), which had not linked since the classic
+  machine layers were deleted (#4419). --enable-shrinkexpand now builds
+  the no-op rescale (see Checkpoint and fault tolerance).
+
+- Zero-copy post broadcasts: the receive side in Charm++ and the message
+  types in reconverse (#4483, #4498, reconverse #388).
+
 - The constants CK_PE_ALL and CK_PE_ALL_BUT_ME of charm.h, which
   nothing used on element proxies. A send through a group or nodegroup
   element proxy with a negative index now aborts; to reach every
@@ -1091,16 +1580,23 @@ Known gaps in the beta:
   from a checkpoint (no way to turn address randomization off); campi
   can. No shrink/expand; ROMIO is not built by default.
 
-- MetisLB makes the load imbalance worse on more than 4 PEs (#4271);
-  use GreedyRefineLB, TreeLB or DistributedLB.
-
 - CharmDebug is not available.
 
-- Large scale: under heavy traffic at 8 to 32 nodes, exhaustion of
-  LCI's receive packet pool can hang a run (reconverse #257). A
-  one-process program started directly (without srun) inside a Slurm
-  allocation waits in LCI's bootstrap for the job's other tasks; start
-  it with 'srun -n 1' or set LCT_PMI_BACKEND=local (reconverse #320).
+- Zero-copy post API: the node-level calls (CkMatchNodeBuffer,
+  CkPostNodeBuffer) are not covered by the migration rules. A device
+  post message sent after a migration to another process, from a third
+  process that still has the element's old location, aborts; build
+  with -DCMK_GLOBAL_LOCATION_UPDATE=1 and migrate only at AtSync.
+
+- Migrating an element of a bound array after the other bound array
+  was destroyed crashes (#4460).
+
+- CUDA builds on InfiniBand: device data can arrive wrong after a
+  cudaFree, because LCI's registration cache keeps the old
+  registration (reconverse #362; see the manual, #4417).
+
+- Shrink/expand: only the no-op rescale, in which every process
+  stays, with one PE per process.
 
 - Checkpoints written by 9.0.0-beta1 or earlier, 8.x included, cannot
   be restored; the restart stops with a message that says why.
