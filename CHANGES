@@ -147,7 +147,9 @@ Since beta1:
 - Fixed, checkpoint: PEs that write later keep the directory name
   (#4324); a disk checkpoint waits for a zero-copy migration's gets
   (#4351); a message to a mainchare or singleton chare that a restart
-  did not restore aborts with a message (#4475).
+  did not restore aborts with a message (#4475); a restart no longer
+  crashes when a mainchare's migration constructor creates a singleton
+  chare, as ChaNGa's does (#4593).
 
 - Fixed, arrays and groups: reductions after out-of-order inactive
   messages and after insertion (#4476, #4479); a multicast tree freed
@@ -1259,7 +1261,13 @@ Checkpoint and fault tolerance:
   library and make the port reachable only from the requesting host
   (#4510).
 
-[#4593-PLACEHOLDER: if charm #4593 merges before the push, add here: "- A restart from disk restores a PE's singleton chares before its mainchares, so a singleton chare that a mainchare's migration constructor creates takes an id after the restored ones; ChaNGa's restart crashed in VidBlock::fill (since #4475). A singleton chare's migration constructor or pup must not create chares (it aborts, [combo P51]), and on PE 0 it no longer sees state the mainchare's migration constructor or pup sets (#4593)." and a "Fixed, checkpoint" mention under Since beta1; delete this line either way]
+- A restart from disk restores a PE's singleton chares before its
+  mainchares, so a singleton chare that a mainchare's migration
+  constructor creates takes an id after the restored ones; ChaNGa's
+  restart crashed after "Restarting at" since #4475. A singleton chare's
+  own migration constructor or pup must not create chares (the restart
+  aborts with a message), and on PE 0 it no longer sees state that the
+  mainchare's migration constructor or pup sets (#4593).
 
 AMPI (Adaptive MPI):
 
