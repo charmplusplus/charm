@@ -48,7 +48,9 @@ jobs:
           git clone --depth 1 https://github.com/N-BodyShop/utility
           git clone --depth 1 https://github.com/N-BodyShop/changa
           git -C changa log -1 --format='ChaNGa %H %ad'
-          (cd utility/structures && ./configure && make -j4)
+          # Not -j: the library's archive members are added by make's built-in
+          # rule, and two ar commands at once lose the archive.
+          (cd utility/structures && ./configure && make)
           cd changa
           ./configure CHARMC="$GITHUB_WORKSPACE/reconverse-linux-x86_64/bin/charmc"
           # The Makefile links ./charmrun after the program; a reconverse
