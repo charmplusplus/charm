@@ -144,13 +144,27 @@
 // held migratable load before step 1. The later steps are checked as -expect
 // says, as steps that balance the available PEs.
 //
+// With -trigger 1 the program starts each step as SpECTRE does: no element
+// calls AtSync (usesAtSync false); each sets its load itself (setObjTime in
+// UserSetLBLoad, which the runtime calls only for AtSync clients) and joins a
+// reduction to Main, which waits for quiescence and calls go() on a
+// one-element, non-migratable Trigger array on PE 0, the job's only AtSync
+// client. The step has to run on every PE, the PEs without an AtSync client
+// included, and balance and move the elements that did not call AtSync; it
+// resumes only the Trigger, whose ResumeFromSync tells Main. An element whose
+// ResumeFromSync the runtime calls fails the step. Main then sends every
+// element one message, a broadcast on even steps and one send per element on
+// odd ones; each element answers with its report, so the count checks that
+// every element got it. The rows add +LBSyncResume, so that the trigger is
+// resumed only after every PE has made its moves.
+//
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
 //       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
 //       [-availnone 0] [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread]
 //       [-skew 0] [-blockweights 1/1] [-inprocess 0] [-ghosts 1|0|2] [-grid X] [-noise f]
-//       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] +balancer GreedyLB
+//       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-trigger 1] +balancer GreedyLB
 #include "lbsweep.decl.h"
 
 #include "DiffusionGraph.h"
@@ -190,6 +204,7 @@
 /* readonly */ int numNbrs;  // 2 on the ring, 4 on the -grid torus, 1 with -ghosts 2, 0 with -edges 0 or -ghosts 0
 /* readonly */ double noiseFrac;
 /* readonly */ int noiseGroup;
+/* readonly */ int triggerMode;
 
 // Runs on every PE before the main chare: manual mode has to be on everywhere
 // before the first AtSync, so the flag is read from argv here as well.
@@ -434,7 +449,7 @@ static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
 
 // Reduction layout: fixed slots, then three blocks of CkNumPes() doubles.
 enum { R_COUNT, R_INDEXSUM, R_BAD, R_MOVED, R_NONMIG_MOVED, R_ROTATE_BAD, R_STAYER_MOVED,
-       R_AVAIL_BAD, R_CROSS_PROCESS, R_FIXED };
+       R_AVAIL_BAD, R_CROSS_PROCESS, R_RUNTIME_RESUMED, R_FIXED };
 static int rBefore() { return R_FIXED; }
 static int rAfter() { return R_FIXED + CkNumPes(); }
 static int rNonmig() { return R_FIXED + 2 * CkNumPes(); }
@@ -459,12 +474,13 @@ class Elem : public CBase_Elem
   int step = 0, iter = 0, got = 0;
   int prevPE = -1;
   int bad = 0;
+  int runtimeResumes = 0;  // -trigger: calls of ResumeFromSync, which must be none
   std::vector<double> payload;
 
  public:
   Elem()
   {
-    usesAtSync = true;
+    usesAtSync = !triggerMode;
     usesAutoMeasure = false;
     if (isNonmig(thisIndex)) setMigratable(false);
     if (CkMyPe() != initialPe(thisIndex))
@@ -482,7 +498,21 @@ class Elem : public CBase_Elem
     p | got;
     p | prevPE;
     p | bad;
+    p | runtimeResumes;
     p | payload;
+  }
+
+  // The runtime's resume. With -trigger the elements do not use AtSync and
+  // must not get it.
+  void ResumeFromSync()
+  {
+    if (!triggerMode)
+    {
+      synced();
+      return;
+    }
+    CkPrintf("lbsweep: the runtime resumed element %d in step %d\n", thisIndex, step);
+    runtimeResumes++;
   }
 
   // With -device 1 the load is device time, and hostShare of it host time.
@@ -542,6 +572,7 @@ class Elem : public CBase_Elem
     v[R_BAD] = bad;
     v[R_MOVED] = moved;
     v[R_CROSS_PROCESS] = moved && CkNodeOf(pe) != CkNodeOf(prevPE);
+    v[R_RUNTIME_RESUMED] = runtimeResumes;
     if (isNonmig(thisIndex))
     {
       v[R_NONMIG_MOVED] = moved;
@@ -567,6 +598,26 @@ class Elem : public CBase_Elem
     v[rBefore() + prevPE] += load;
     v[rAfter() + pe] += load;
     contribute(v, CkReduction::sum_double, CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
+  }
+};
+
+// -trigger 1: the job's one AtSync client, as SpECTRE's AtSyncIndicator.
+class Trigger : public CBase_Trigger
+{
+ public:
+  Trigger()
+  {
+    usesAtSync = true;
+    usesAutoMeasure = false;
+    setMigratable(false);
+  }
+  Trigger(CkMigrateMessage* m) : CBase_Trigger(m) {}
+  void UserSetLBLoad() override { setObjTime(0.0); }
+  void go() { AtSync(); }
+  void ResumeFromSync() override
+  {
+    if (CkMyPe() != 0) CkAbort("lbsweep: the trigger is on PE %d, not on PE 0\n", CkMyPe());
+    mainProxy.lbDone();
   }
 };
 
@@ -643,6 +694,8 @@ class Main : public CBase_Main
   CProxy_PackedMap map;
   CProxy_Avail availGroup;
   CProxy_Starter starters;  // -manual 2
+  CProxy_Trigger trigger;
+  int triggerSteps = 0, triggerResumes = 0;  // -trigger
   std::vector<int> groupOf;  // -device: GPU group of each PE
   int numGroups = 0;
 
@@ -703,6 +756,7 @@ class Main : public CBase_Main
     gridX = 0;
     noiseFrac = 0.0;
     noiseGroup = 0;
+    triggerMode = 0;
     int edges = 1;
     for (int a = 1; a < m->argc; a++)
     {
@@ -764,6 +818,7 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-edges")) edges = atoi(val);
       else if (!strcmp(o, "-clusters")) clusters = atoi(val);
       else if (!strcmp(o, "-graphcheck")) graphCheck = atoi(val);
+      else if (!strcmp(o, "-trigger")) triggerMode = atoi(val);
       else if (!strcmp(o, "-evacuate"))
       {
         evacuate = val;
@@ -798,6 +853,7 @@ class Main : public CBase_Main
     if (gridX != 0 && (gridX < 3 || numElems % gridX != 0 || numElems / gridX < 3))
       CkAbort("lbsweep: -grid %d needs a multiple of it, at least 3 times it, as -n\n", gridX);
     numNbrs = edges == 0 || ghosts == 0 ? 0 : ghosts == 2 ? 1 : gridX > 0 ? 4 : 2;
+    if (triggerMode && manualLB) CkAbort("lbsweep: -trigger and -manual exclude each other\n");
     if (clusters < 1 || numElems % clusters != 0 || numElems / clusters < 3 ||
         (clusters > 1 && gridX > 0))
       CkAbort("lbsweep: -clusters c needs a multiple of c, at least 3 times it, as -n, and no "
@@ -832,6 +888,12 @@ class Main : public CBase_Main
     spinner = CProxy_Spinner::ckNew();
     if (leavePe >= 0) availGroup = CProxy_Avail::ckNew();
     if (manualLB == 2) starters = CProxy_Starter::ckNew();
+    if (triggerMode)
+    {
+      trigger = CProxy_Trigger::ckNew();
+      trigger[0].insert(0);
+      trigger.doneInserting();
+    }
     if (deviceMode)
       CProxy_DeviceKey::ckNew();  // deviceKeys() creates the elements
     else
@@ -876,6 +938,34 @@ class Main : public CBase_Main
       CkStartLB();
   }
 
+  // -trigger: every element has ended its step. Once nothing is in flight the
+  // trigger starts the balancing step.
+  void elemsReady() { CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy)); }
+  void quiet()
+  {
+    triggerSteps++;
+    trigger[0].go();
+  }
+
+  // -trigger: the step has resumed the trigger. One message to every element,
+  // which answers with its report (stepDone).
+  void lbDone()
+  {
+    const int s = triggerSteps - 1;
+    if (++triggerResumes != triggerSteps)
+    {
+      char msg[128];
+      snprintf(msg, sizeof(msg), "the trigger was resumed %d times in %d steps", triggerResumes,
+               triggerSteps);
+      fail(msg);
+      return;
+    }
+    if (s % 2 == 0)
+      elems.resumed(s);
+    else
+      for (int i = 0; i < numElems; i++) elems[i].resumed(s);
+  }
+
   void stepDone(int n, double* v)
   {
     const int P = CkNumPes();
@@ -906,6 +996,8 @@ class Main : public CBase_Main
                lround(v[R_CROSS_PROCESS]));
       fail(msg);
     }
+    if (lround(v[R_RUNTIME_RESUMED]) != 0)
+      fail("the runtime resumed an element that does not use AtSync");
 
     double total = 0, maxB = 0, maxA = 0;
     int avail = 0;

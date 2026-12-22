@@ -3754,7 +3754,13 @@ The detailed APIs of these two methods are described as follows:
    load balancer is triggered, it is triggered for all array elements,
    even those without ``usesAtSync`` set to true. If they are
    migratable, then they should have PUP routines suitable for anytime
-   migration.) Once all local migrations (both in and out) are
+   migration. A program in which elements that do not call ``AtSync()``
+   are balanced through another element's ``AtSync()``, for example a
+   single trigger element called after quiescence, should run with
+   *+LBSyncResume*: without it, each processor resumes on its own, and
+   the trigger element can be resumed while other processors are
+   still moving elements, so the program continues before every
+   element has moved.) Once all local migrations (both in and out) are
    completed, the load balancer calls the virtual function
    ``ResumeFromSync()`` on each of the local array elements
    participating in the AtSync barrier. This function is usually
@@ -10023,6 +10029,16 @@ group/nodegroup element is restored from the checkpoint corresponding
 to the element originally on PE/node 0. This does not effect
 mainchares, which are always restarted on PE 0.
 
+A mainchare's migration constructor runs after the singleton chares of
+PE 0 have been restored and before the groups are. It may create
+singleton chares (``CProxy_Foo::ckNew``); their constructors run after
+the restart has completed, and when the restart uses the checkpoint's
+number of PEs they get ids distinct from those of the restored ones. It
+must not create groups, nodegroups or chare arrays: create those in the
+restart callback. A singleton chare's own migration constructor or PUP
+routine must not create chares at all; the restart aborts if one does
+(create it after the restart callback instead).
+
 The checkpoint must be recorded at a synchronization point in the
 application, to ensure a consistent state upon restart. One easy way to
 achieve this is to synchronize through a reduction to a single chare
@@ -10082,8 +10098,8 @@ restart without migratable threads has no such requirement.
 
 When restarting, the runtime system recreates the state of the
 application based on the recorded log files, first restoring readonly
-variables, then mainchares, then singleton chares (only when the
-number of PEs in the restart matches the original number of PEs), then
+variables, then singleton chares (only when the number of PEs in the
+restart matches the original number of PEs), then mainchares, then
 groups, then nodegroups, then chare arrays. Dependencies in group
 creation are implicitly respected since groups are recreated in the
 same order as they were originally created in on every PE (the same
