@@ -113,6 +113,11 @@ Since beta1:
   no batch system, and manual sections on such machines and on cloud
   instances (#4551, #4557).
 
+- New: on reconverse, +stdout writes each partition's standard output
+  to its own file, as classic Converse did (reconverse #416). Windows
+  builds find an installed hwloc and bind PEs with +setcpuaffinity and
+  +pemap, as Linux builds do (reconverse #406).
+
 - New: large read-only variables use zerocopy gets at startup again
   (#4446). benchmarks/charm++/commbench is one benchmark for Charm++ and
   Converse communication (#4279, #4444).
@@ -125,7 +130,8 @@ Since beta1:
   KiB on Slingshot no longer pay cxi's rendezvous (reconverse #337);
   zero-copy receive buffers and CmiAlloc data start 64-byte aligned, which
   makes a NIC write into them 2 to 3.5 times faster on Slingshot (#4550,
-  reconverse #402).
+  reconverse #402); zero-copy device buffers keep their registrations
+  between transfers (reconverse #418).
 
 - Fixed: the hang from exhaustion of LCI's receive packet pool under
   heavy traffic at 8 to 32 nodes (reconverse #336, #257). A send to a
