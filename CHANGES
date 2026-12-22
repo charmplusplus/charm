@@ -253,11 +253,11 @@ Programming model and language bindings:
   transfer is a device copy; between processes it goes through a CUDA
   or HIP IPC mapping (+ipc), through the network into device memory
   (GPUDirect), or is staged through host memory (+nordma, or a network
-  without put with signal). In a run of several processes the NIC must
-  be able to register device memory (the peermem module or DMA-BUF);
-  where it cannot, run with +lci_no_put_signal or +nordma (+nordma when
-  an owner's pup carries device memory with pup_buffer_device, which
-  travels as a registered zero-copy buffer). An owner of
+  without put with signal). Where the NIC refuses to register device
+  memory (no peermem module or DMA-BUF), transfers are staged through
+  host memory instead, with one notice per process; a zero-copy buffer
+  (an owner's pup_buffer_device data) has no such path and aborts naming
+  +nordma. An owner of
   a device region migrates: a CkRegion::alloc region is allocated
   again on the new PE's device and its live contents travel through
   host memory; a region of the program's own device memory is carried
