@@ -41,6 +41,13 @@ DIRS = \
   anytime_bcastred \
   collide \
 
+# Calls MPI from worker threads: MPI builds in SMP mode only.
+ifeq ($(CMK_GDIR),mpi)
+ifeq ($(CMK_SMP),1)
+DIRS += mpi_worker_threads
+endif
+endif
+
 FTDIRS = \
   jacobi3d \
   jacobi3d-sdag \

@@ -1446,11 +1446,16 @@ void LrtsInit(int *argc, char ***argv, int *numNodes, int *myNodeID) {
 #endif
     }
 
+    /* Request MPI_THREAD_MULTIPLE so that application code (e.g. Zoltan2) may call MPI
+     * from worker threads. The comm thread still makes all of Charm++'s own sends and
+     * receives, unlike with +comm_thread_only_recv. */
+    const bool wantThreadMultiple = CmiGetArgFlag(largv, "+mpi_thread_multiple");
+
     *argc = CmiGetArgc(largv);     /* update it in case it is out of sync */
 
     if(!CharmLibInterOperate || userDrivenMode) {
 #if CMK_SMP
-    if (Cmi_smp_mode_setting == COMM_THREAD_SEND_RECV)
+    if (Cmi_smp_mode_setting == COMM_THREAD_SEND_RECV && !wantThreadMultiple)
         thread_level = MPI_THREAD_FUNNELED;
       else
         thread_level = MPI_THREAD_MULTIPLE;
@@ -1459,6 +1464,20 @@ void LrtsInit(int *argc, char ***argv, int *numNodes, int *myNodeID) {
 #endif
       MPI_Init_thread(argc, argv, thread_level, &provided);
       _thread_provided = provided;
+#if CMK_SMP
+      if (wantThreadMultiple && provided != MPI_THREAD_MULTIPLE) {
+        /* Continuing would lead to the crash or hang that the option is meant to prevent.
+         * No CmiAbort: the comm thread is not running yet. */
+        int rank;
+        MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+        if (rank == 0) {
+          fprintf(stderr, "Charm++> Error: +mpi_thread_multiple was given, but the MPI library provides only %s\n",
+                  thread_level_tostring(provided));
+          fflush(stderr);
+          MPI_Abort(MPI_COMM_WORLD, 1);
+        }
+      }
+#endif
     }
 
     largc = *argc;
