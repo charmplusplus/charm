@@ -26,6 +26,9 @@ JOB_DIRS = {
     "stress": ["tests/charm++/anytime_bcastred/", "tests/charm++/qd/",
                "tests/charm++/megatest/"],
     "examples": ["examples/charm++/"],
+    # Only a pull request limited to tests, examples or benchmarks leaves the
+    # miniapps out; a change of the miniapps/ submodule runs the PR tier.
+    "miniapps": [],
 }
 FLAGS = list(JOB_DIRS)
 

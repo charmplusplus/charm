@@ -297,6 +297,7 @@ jobs:
       shared: ${{ steps.plan.outputs.shared }}
       stress: ${{ steps.plan.outputs.stress }}
       examples: ${{ steps.plan.outputs.examples }}
+      miniapps: ${{ steps.plan.outputs.miniapps }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -342,8 +343,9 @@ jobs:
         with:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
+      # libfftw3-dev: the fft-trans miniapp.
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libfftw3-dev
       - name: build
         id: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
@@ -365,6 +367,47 @@ jobs:
       - name: examples/charm++ (single process)
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.examples != 'false' }}
         run: TESTRUN_VA_RANDOMIZATION=1 timeout 1800 make -C examples/charm++ test
+      # The Charm++ miniapps (the miniapps/ submodule), built in the build
+      # directory's mirror of miniapps/charm++ and tested in one process. Each
+      # application's directory is made on its own: the top-level miniapps
+      # Makefiles pass OPTS='' down, which drops barnes' -DSTATISTICS, and
+      # barnes' result check reads the statistics that flag prints. barnes needs
+      # the structures headers of ChaNGa's utility repository; without them it
+      # prints "skipped" and succeeds, so that output fails the step here.
+      # fft-trans needs FFTW3 (libfftw3-dev); charmlu and randomAccess print
+      # "skipped" by design.
+      - name: build miniapps
+        id: miniapps-build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.miniapps != 'false' }}
+        run: |
+          git init -q "$RUNNER_TEMP/utility"
+          git -C "$RUNNER_TEMP/utility" fetch -q --depth 1 https://github.com/N-BodyShop/utility.git a97fe5d2e32bab23de89069fa66830ef799eb5e8
+          git -C "$RUNNER_TEMP/utility" checkout -q FETCH_HEAD
+          echo "STRUCTURES_PATH=$RUNNER_TEMP/utility/structures" >> "$GITHUB_ENV"
+          failed=
+          for d in reconverse-linux-x86_64/miniapps/charm++/*/; do
+            echo "::group::build $d"
+            make -C "$d" -j4 all STRUCTURES_PATH="$RUNNER_TEMP/utility/structures" 2>&1 | tee "$RUNNER_TEMP/build.log"
+            st=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            if [ "$st" -ne 0 ]; then failed="$failed $d"; fi
+            if grep -q "barnes: skipped" "$RUNNER_TEMP/build.log"; then failed="$failed $d(skipped)"; fi
+          done
+          if [ -n "$failed" ]; then echo "miniapps that failed to build:$failed"; exit 1; fi
+      - name: miniapps (single process)
+        if: ${{ !cancelled() && steps.miniapps-build.outcome == 'success' }}
+        timeout-minutes: 40
+        run: |
+          failed=
+          for d in reconverse-linux-x86_64/miniapps/charm++/*/; do
+            echo "::group::test $d"
+            TESTRUN_VA_RANDOMIZATION=1 timeout 900 make -C "$d" test STRUCTURES_PATH="$STRUCTURES_PATH" 2>&1 | tee "$RUNNER_TEMP/test.log"
+            st=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            if [ "$st" -ne 0 ]; then echo "FAILED: $d (exit $st)"; failed="$failed $d"; fi
+            if grep -q "barnes: skipped" "$RUNNER_TEMP/test.log"; then failed="$failed $d(skipped)"; fi
+          done
+          if [ -n "$failed" ]; then echo "miniapps that failed:$failed"; exit 1; fi
       - name: keep the results
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
