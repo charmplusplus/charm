@@ -13340,6 +13340,11 @@ specified path. Example usage:
 -  ``+stdout out/%d/log%d`` will write to *out/0/log0, out/1/log1,
    out/2/log2,* :math:`\cdots`.
 
+Every process of a partition appends to that partition's file, and
+standard error is not redirected. Reconverse builds support ``+stdout``
+as well; there, a path with more than three format specifiers, or with
+one that does not take an integer, is rejected at startup.
+
 Inter-partition Communication
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
