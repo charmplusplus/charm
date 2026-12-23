@@ -26,6 +26,16 @@ test: all
 	-sync
 	$(call run, ./restart_manual_lb +p4 +balancer RotateLB +restart log )
 	-rm -rf log
+	# Manual mode kept on, every PE calls CkStartLB: the DistBaseLB balancers'
+	# start function must be registered again by the restart.
+	$(call run, ./restart_manual_lb +p4 -manual +balancer DistributedLB )
+	-sync
+	$(call run, ./restart_manual_lb +p4 -manual +balancer DistributedLB +restart log )
+	-rm -rf log
+	$(call run, ./restart_manual_lb +p4 -manual +balancer DiffusionLB )
+	-sync
+	$(call run, ./restart_manual_lb +p4 -manual +balancer DiffusionLB +restart log )
+	-rm -rf log
 
 testp: all
 	-rm -rf log
