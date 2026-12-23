@@ -52,8 +52,6 @@ protected:
   void Strategy(const DistBaseLB::LDStats* const stats) override;
 
 private:
-  CProxy_DiffusionLB thisProxy;
-
   void initState();
 
   // The process layout: a Charm node is a process.

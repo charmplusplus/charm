@@ -73,7 +73,7 @@ private:
   int migrates_completed;
   LBMigrateMsg** mig_msgs;
 
-  void initLB(const CkLBOptions &);
+  void initLB();
   void AssembleStats();
 };
 

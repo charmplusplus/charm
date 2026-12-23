@@ -31,8 +31,8 @@ static void lbinit()
 
 DiffusionLB::DiffusionLB(const CkLBOptions& opt) : CBase_DiffusionLB(opt) { initState(); }
 
-// Sets nothing: thisgroup, which initState's proxy needs, is restored by the
-// pup that follows.
+// Sets nothing: seqno, lbmgr, the start handle and lbname come from the base
+// classes' pups, which run after it, so initState runs from pup.
 DiffusionLB::DiffusionLB(CkMigrateMessage* m) : CBase_DiffusionLB(m) {}
 
 // The unpack at a restart sets what the constructor sets.
@@ -41,17 +41,15 @@ void DiffusionLB::pup(PUP::er& p)
   if (p.isUnpacking()) initState();
 }
 
-// The registration, the layout and the counters, at construction and restart.
+// The name, the layout and the counters, at construction and restart.
 void DiffusionLB::initState()
 {
 #if CMK_LBDB_ON
-  if (_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr) turnOff();
   // With several processes the communication graph decides the neighbours
   // and the objects that move between processes.
   if (CkNumNodes() > 1) LBTurnCommOn();
 #endif
   lbname = "DiffusionLB";
-  thisProxy = CProxy_DiffusionLB(thisgroup);
   myProc = CkMyNode();
   numProcs = CkNumNodes();
   procRoot = CkNodeFirst(myProc);

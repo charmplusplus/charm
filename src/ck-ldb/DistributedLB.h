@@ -86,7 +86,7 @@ private:
 
   const DistBaseLB::LDStats* my_stats;
 
-  void InitLB(const CkLBOptions &);
+  void InitLB();
   void SendLoadInfo();
   void LoadBalance();
   void MapObjsToPe(minHeap *objs, std::vector<int> &obj_no, std::vector<int> &obj_pe_no);
