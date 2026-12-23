@@ -7,6 +7,7 @@ its CUPTI clock has an offset and runs 100 ppm fast. No GPU is needed.
 
 import gzip
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,12 +18,31 @@ SCRIPT = next(p for p in (
     os.path.join(HERE, "../../../bin/projections_gpu_rows.py"),
     os.path.join(HERE, "../../../src/scripts/projections_gpu_rows.py"))
     if os.path.isfile(p))
+HEADER = next(p for p in (
+    os.path.join(HERE, "../../../include/ckcallback.h"),
+    os.path.join(HERE, "../../../src/ck-core/ckcallback.h"))
+    if os.path.isfile(p))
+sys.path.insert(0, os.path.dirname(SCRIPT))
+sys.dont_write_bytecode = True
+import projections_gpu_rows as rows
 
 RUN, DONE = 0, 1  # entry methods: launches kernels; a HAPI callback
-SEND_ARRAY, IGNORE, C_FUNCTION = 9, 1, 4  # CkCallback types
 
 
-def write_logs(folder):
+def callback_types():
+    """{name: number} of CkCallback::callbackType."""
+    with open(HEADER) as f:
+        body = re.search(r"enum callbackType[^{]*\{(.*?)\}", f.read(), re.S).group(1)
+    names = [re.split(r"\W", w.strip())[0] for w in re.sub("//.*", "", body).split(",")]
+    return {name: i for i, name in enumerate(names)}
+
+
+TYPE = callback_types()
+SEND_ARRAY, IGNORE, C_FUNCTION = TYPE["sendArray"], TYPE["ignore"], TYPE["callCFn"]
+
+
+def write_logs(folder, more={}):
+    """more: {PE: log records} before the end of the PE's log."""
     with open(folder + "/app.sts", "w") as f:
         f.write('PROJECTIONS_ID \nVERSION 11.0\nTOTAL_PHASES 1\nMACHINE "test"\n'
                 "PROCESSORS 4\nSMPMODE 2 2\nTOTAL_CHARES 1\nTOTAL_EPS 2\nTOTAL_MSGS 1\n"
@@ -41,13 +61,13 @@ def write_logs(folder):
                "2 0 %d 1130 40 %d 64 0 %d 0" % (DONE, pe, pe),
                "3 0 %d 1140 40 %d 64 0" % (DONE, pe),
                "2 0 %d 1150 41 %d 64 0 %d 0" % (DONE, pe, pe),
-               "3 0 %d 1160 41 %d 64 0" % (DONE, pe),
-               "7 9000"]
+               "3 0 %d 1160 41 %d 64 0" % (DONE, pe)] + more.get(pe, []) + ["7 9000"]
         with gzip.open("%s/app.%d.log.gz" % (folder, pe), "wt") as f:
             f.write("PROJECTIONS-RECORD %d\n%s\n" % (len(log), "\n".join(log)))
 
 
-def write_gputrace(folder, node, kernels=True):
+def write_gputrace(folder, node, kernels=True, more=()):
+    """more: completions after the usual ones."""
     offset = 5 * 10**15 + node * 123456789
 
     def ns(us):
@@ -78,7 +98,7 @@ def write_gputrace(folder, node, kernels=True):
         done = [(SEND_ARRAY, 7, 1015, 1110.2, 1110.6, 1060, 1064),
                 (SEND_ARRAY, 8, 1016, 1111.1, 1111.5, None, None),  # by an event
                 (IGNORE, 7, 1017, 1112.0, 1112.2, 1064, 1066),
-                (C_FUNCTION, 7, 1018, 1113.0, 1113.4, 1066, 1069)]
+                (C_FUNCTION, 7, 1018, 1113.0, 1113.4, 1066, 1069)] + list(more)
     for kind, stream, added, seen, sent, a, b in done:
         out.append("DONE %d 0 %d %d %.3f %.3f %.3f %d %d" % (
             pe, stream, kind, added, seen, sent, ns(a) if a else 0, ns(b) if b else 0))
@@ -115,8 +135,60 @@ def table(text, head):
     return text[text.index("\n" + head) + 1:].split("\n\n")[0].split("\n")[1:]
 
 
+def check_callback_types(tmp):
+    """The script's numbers, and the kinds that the main trace does not have."""
+    def numbers(*names):
+        return sorted(TYPE[n] for n in names)
+    check("types without a message", sorted(rows.NO_MESSAGE), numbers(
+        "invalid", "ignore", "ckExit", "resumeThread", "callCFn", "call1Fn", "replyCCS"))
+    check("inline types", sorted(rows.INLINE), numbers(
+        "isendChare", "isendGroup", "isendNodeGroup", "isendArray"))
+    check("C functions", sorted(rows.C_FUNCTIONS), numbers("callCFn", "call1Fn"))
+    check("other types", [rows.IGNORE, rows.RESUME_THREAD, rows.SECTION],
+          [TYPE[n] for n in ("ignore", "resumeThread", "bcastSection")])
+
+    # PE 0's poll sends to a section of three, answers a CCS request and sets a
+    # future (here: run()). The section's elements run on PE 2, in the other
+    # process, and on PEs 1 and 0: the callback starts with PE 0's, at 1250.
+    folder = tmp + "/kinds"
+    os.mkdir(folder)
+    begin = "2 0 %d %d %d 0 64 0 0 0"
+    end = "3 0 %d %d %d 0 64 0"
+    write_logs(folder, {
+        0: ["1 0 %d %d %d 0 64 0" % m for m in (
+            (DONE, 1200, 50), (DONE, 1201, 51), (DONE, 1202, 52), (RUN, 1212, 60))]
+           + [begin % (DONE, 1250, 52), end % (DONE, 1260, 52),
+              begin % (RUN, 1400, 60), end % (RUN, 1410, 60)],
+        1: [begin % (DONE, 1300, 51), end % (DONE, 1310, 51)],
+        2: [begin % (DONE, 1230, 50), end % (DONE, 1240, 50)]})
+    write_gputrace(folder, 0, more=[
+        (TYPE["bcastSection"], 7, 1019, 1200.2, 1203.6, 1190, 1192),
+        (TYPE["replyCCS"], 7, 1020, 1210.0, 1210.4, 1194, 1195),
+        (TYPE["sendFuture"], 7, 1021, 1212.1, 1212.5, 1205, 1206)])
+    write_gputrace(folder, 1, kernels=False)
+    code, text, err = run(folder, "--summary")
+    check("callback types run", (code, err), (0, ""))
+    lines = {line[:28].strip(): line[28:].split() for line in table(text, "callback ")}
+    # count, flag, notice 50 and 95%, queue, total; done() also has the two
+    # array callbacks of the main trace, with totals of 70 and 60.
+    check("section, with the array callbacks", (lines["done()"][0], lines["done()"][-1]),
+          ("3", "70.0"))
+    check("CCS reply", lines["(CCS reply)"],
+          ["1", "1.0", "15.0", "15.0", "-", "-", "-", "-"])
+    check("future", lines["run()"],
+          ["1", "1.0", "6.1", "6.1", "187.9", "187.9", "195.0", "195.0"])
+
+    trace = rows.Trace(folder + "/app.sts")
+    process = rows.Process(trace.path(trace.gpu[0]))
+    rows.find_callbacks(trace, process, {pe: rows.PeLog(trace, pe) for pe in trace.logs})
+    check("the section's callback and its start",
+          [(c.callback, c.start) for c in process.completions if c.type == rows.SECTION],
+          [("done()", 1250.0)])
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
+        check_callback_types(tmp)
         trace = tmp + "/trace"
         os.mkdir(trace)
         write_logs(trace)

@@ -57,11 +57,13 @@ BEGIN_IDLE, END_IDLE = 14, 15
 USER_EVENT_PAIR = 100
 WAITING_EVENT = "GPU work done, callback waiting"
 
-# CkCallback::callbackType (ckcallback.h)
+# CkCallback::callbackType (ckcallback.h). The types not named here send one
+# message, and a broadcast counts as one.
 IGNORE, RESUME_THREAD, C_FUNCTIONS, INLINE = 1, 3, (4, 5), (10, 11, 12, 13)
+SECTION = 17  # a message for every element
 NO_MESSAGE = {0: "(invalid callback)", IGNORE: "(ignored)", 2: "(CkExit)",
               RESUME_THREAD: "(resumes a thread)", 4: "(C function)",
-              5: "(C function)", 17: "(CCS reply)"}
+              5: "(C function)", 18: "(CCS reply)"}
 
 Kernel = collections.namedtuple(
     "Kernel", "name device context stream start end pe launch_start launch_end")
@@ -399,9 +401,16 @@ def find_callbacks(trace, process, logs):
                 continue
             created, event, entry = sent[i]
             i += 1
+            events = [event]
+            if c.type == SECTION:  # starts with the first element to run
+                for t, event, e in sent[i:]:
+                    if t > last or e != entry:
+                        break
+                    events.append(event)
             c.callback = trace.entry_names.get(entry, "entry %d" % entry)
             # Other processes have clocks of their own: no start from them.
-            starts = [t for q in mine for t, e in logs[q].begins.get((pe, event), ())
+            starts = [t for q in mine for event in events
+                      for t, e in logs[q].begins.get((pe, event), ())
                       if e == entry and t >= created]
             if starts:
                 c.start = max(float(min(starts)), c.seen)
