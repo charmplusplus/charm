@@ -7,11 +7,10 @@
  *        [-anylb] [-cells N] [-measure] [-every M] [-migs N] [-bytes B] [-flip K]
  *
  * Run the sync modes and measure with +balancer RotateLB: RotateLB moves every
- * element at every step (checked). A step at which an owner whose targets
- * other objects hold can migrate is resumed on every PE together, as under
- * +LBSyncResume, without the flag: the sync modes check the count of such
- * steps (every step of owner_sync, none of origin_sync unless +LBSyncResume
- * is given). -anylb, for any other balancer or +MetaLB: an element need not
+ * element at every step (checked). Every load-balancing step is resumed on
+ * every PE together by default (persistent regions and counters abort under
+ * +LBNoSyncResume): the sync modes check the count of steps resumed together.
+ * -anylb, for any other balancer or +MetaLB: an element need not
  * migrate at every step (at least one must, in owner_sync), and the cells on
  * PE 0 report a load 4 times the others' (UserSetLBLoad; under +MetaLB every
  * 10th round's load is imbalanced instead, and rounds start after quiescence); the
@@ -350,13 +349,10 @@ class Main : public CBase_Main {
     // steps resumed on every PE together, summed over the PEs
     const unsigned long long P = CkNumPes(), together = c[4];
     CkPrintf("region_migrate: %s: %llu PE-steps resumed together\n", modeNames[cur], together);
-    if (cur == ORIGIN_SYNC && !_lb_args.syncResume() && together != 0)
-      CkAbort("region_migrate: origin_sync: %llu PE-steps resumed together; no owner of an array element has "
-              "origins other than itself, so none should be\n", together);
     // (with one PE a step can end without the balancer: nothing can migrate)
-    if (cur == OWNER_SYNC && P > 1 && (together % P != 0 || together == 0 || (!anyLb && together != P * steps)))
-      CkAbort("region_migrate: owner_sync: %llu PE-steps resumed together in %d steps on %llu PEs\n", together, steps,
-              P);
+    if (P > 1 && (together % P != 0 || together == 0 || (!anyLb && together != P * steps)))
+      CkAbort("region_migrate: %s: %llu PE-steps resumed together in %d steps on %llu PEs\n",
+              modeNames[cur], together, steps, P);
     if (anyLb && cur == OWNER_SYNC && CkNumPes() > 1 && moves == 0)
       CkAbort("region_migrate: owner_sync: no cell migrated in %d steps\n", steps);
     if (CkNumPes() > 1) {
@@ -544,9 +540,9 @@ class Main : public CBase_Main {
   void flipCounted(int together) {
     const int P = CkNumPes();
     CkPrintf("region_migrate: flip: %d PE-steps resumed together in %d steps on %d PEs\n", together, flipSteps, P);
-    if (P > 1 && together != flipK * P)
-      CkAbort("region_migrate: flip: %d PE-steps resumed together, expected %d (K = %d steps on %d PEs)\n", together,
-              flipK * P, flipK, P);
+    if (P > 1 && together != flipSteps * P)
+      CkAbort("region_migrate: flip: %d PE-steps resumed together, expected %d (%d steps on %d PEs)\n", together,
+              flipSteps * P, flipSteps, P);
     CProxy_CkArray(flips.ckGetArrayID()).ckDestroy();
     CkPrintf("region_migrate: flip passed\n");
     CkStartQD(CkCallback(CkIndex_Main::runNext(), thisProxy));

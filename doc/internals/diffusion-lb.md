@@ -52,17 +52,16 @@ goes between neighbour roots, or from a root to the PEs of its process.
 
 1. **Statistics.** On every PE `DistBaseLB` calls `Strategy`. On PE 0 it
    aborts if any PE is marked unavailable (cell M88). Every PE sends its
-   object records, its communication records (with one process, none) and its
-   bit for resuming the step on every PE together (`LBManager::stepSyncBit`)
-   to its root (`ReceiveStats`). The root orders them by PE, ORs the bits,
+   object records and its communication records (with one process, none)
+   to its root (`ReceiveStats`). The root orders them by PE,
    counts the bytes its objects sent to each process (`countCommToProcs`) and
    resets its state for the step.
 2. **Load dimension and graph** (`runStep`, SDAG). Each root adds its
-   process's host and device totals, its PE count and its bit to those of
+   process's host and device totals and its PE count to those of
    its children in the tree into an `LBCriticality` (one device per
-   process; sums and maxima, the bits ORed) and sends them to its parent
+   process; sums and maxima) and sends them to its parent
    (`stepUp`). PE 0 chooses the dimension with `lbResolveDeviceDim` and
-   sends the dimension, the mean process load in it and the bit down the
+   sends the dimension and the mean process load in it down the
    tree (`stepDown`). The step's own counter, `stepNo`, is the reference
    number of both, so a child's report for the next step waits for the next
    step. At the first step each root also sends PE 0 its neighbour
@@ -103,11 +102,11 @@ goes between neighbour roots, or from a root to the PEs of its process.
 6. **Orders** (`maybeSendOrders`), once the root has placed its objects and
    received one placement message from each neighbour. Each PE of the process
    gets one `ReceiveOrders` message: the moves of its objects, decided by its
-   own root or, for an object that leaves, by the neighbour that took it; the
-   number of objects that arrive on it; and the step's bit, which it sets
-   (`setStepSyncResume`) before it passes the moves to
+   own root or, for an object that leaves, by the neighbour that took it, and
+   the number of objects that arrive on it, which it passes to
    `DistBaseLB::ProcessMigrationDecision`. That ends the step on the move
-   ledger (`+LBSyncResume`, `+LBAsync`, or the bit) or on the arrival count.
+   ledger (default, and under `+LBAsync`) or on the arrival count (under
+   `+LBNoSyncResume`).
    A move whose object is gone before it is made is counted at its
    destination through `MissMigrate` (sent by `ProcessMigrationDecision`), and
    one whose object goes after it was ordered through `BaseLB::MoveDropped`.
@@ -373,12 +372,11 @@ the graph builder on fixed inputs (`-graphcheck 1`: two groups with no
 bytes between them, processes that send nothing with and without room
 around them, a process whose partner has no room left; connected,
 symmetric, at most `+LBDiffusionNumNbors` neighbours by communication, the
-added edges marked), chains that start with DiffusionLB (with
-`+LBSyncResume`, and with `+LBLoop` back to it), manual load balancing with
+added edges marked), chains that start with DiffusionLB (under the default
+move ledger, with `+LBNoSyncResume`, and with `+LBLoop` back to it), manual load balancing with
 `CkStartLB` on every PE (`-manual 2`), and the refusal of an unavailable PE.
-`tests/charm++/load_balancing/async_arrival` runs DiffusionLB under
-`+LBSyncResume`, `+LBAsync`, asynchronous arrivals, elements destroyed or
+`tests/charm++/load_balancing/async_arrival` runs DiffusionLB under the default,
+`+LBNoSyncResume`, `+LBAsync`, asynchronous arrivals, elements destroyed or
 moved elsewhere with a move still to be made, and `+MetaLB`.
 `tests/charm++/persistent` (`region_migrate owner_sync -anylb`) moves owners
-of regions with outside origins without `+LBSyncResume`, which needs the sync
-bit.
+of regions with outside origins under the default synchronized resume.

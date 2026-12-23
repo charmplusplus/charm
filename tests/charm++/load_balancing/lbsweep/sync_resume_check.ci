@@ -3,12 +3,16 @@ mainmodule sync_resume_check {
   readonly int mode;
   readonly int numSteps;
 
+  initproc void syncResumeCheckInitProc(void);
+
   mainchare Main {
     entry Main(CkArgMsg* m);
     entry void lbDone();
     entry [reductiontarget] void stepDone();
+    entry [reductiontarget] void readyForLB();
     entry [reductiontarget] void toggled();
     entry void quiet();
+    entry void allQuiet();
     entry [reductiontarget] void reported(int k, int v[k]);
   };
 

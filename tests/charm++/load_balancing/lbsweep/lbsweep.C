@@ -155,7 +155,7 @@
 // ResumeFromSync the runtime calls fails the step. Main then sends every
 // element one message, a broadcast on even steps and one send per element on
 // odd ones; each element answers with its report, so the count checks that
-// every element got it. The rows add +LBSyncResume, so that the trigger is
+// every element got it. Synchronized resume is the default, so the trigger is
 // resumed only after every PE has made its moves.
 //
 //   ./lbsweep +p4 -expect improve [-tol 1.34] [-n 64] [-steps 3]

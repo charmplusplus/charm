@@ -103,7 +103,7 @@ PE 0's statistics carry the pending request from the next step on: a request mad
 | `LBMigrateMsg` | `rescale_seq` | `sendDecision`, from `statsRescaleSeq` (every batch) | `ReceiveMigration` on every PE: `setStepRescale` |
 | `LBScatterMsg` | `rescale_seq` | `InitiateScatter`, `ScatterMigrationResults` (copied) | `ReceiveMigration` on every PE: `setStepRescale` |
 
-`setStepRescale(seq)` also makes the step one that is resumed on every PE together (`step_sync_resume`), so the persistent family's rule for owners with origins elsewhere sees it as one. With one PE there is no decision: `InvokeLB` sets the step's request from PE 0's pending one. A step that does not balance (`QueryBalanceNow` false) carries nothing.
+`setStepRescale(seq)` also ensures `syncResumeStep()` is true even under `+LBNoSyncResume`, so a rescale step is always resumed on every PE together. With one PE there is no decision: `InvokeLB` sets the step's request from PE 0's pending one. A step that does not balance (`QueryBalanceNow` false) carries nothing.
 
 At the end of the step's last batch, `MigrationDoneImpl` on a PE whose step carries a request contributes `LBManager::kRescaleValues` values to `CentralLB::RescaleStepDone` on PE 0, instead of resuming its clients (alone, or through the sync-resume reduction). The reduction orders the rescale point after every PE has installed its barrier arrivals: a PE inside the rescale point runs no handler, so a migration still in progress to or from it would not finish. The values (`rescaleStepValues`), summed over the PEs:
 

@@ -39,8 +39,8 @@
  *                   error-checking builds; elsewhere the mode says it skips,
  *                   with the expected message)
  *
- * The owner's migration at a load-balancing step (run with +balancer RotateLB
- * +LBSyncResume, which moves both elements to PE 1): element 0 calls AtSync
+ * The owner's migration at a load-balancing step (run with +balancer RotateLB,
+ * which moves both elements to PE 1): element 0 calls AtSync
  * with its region (of its own memory) and counter live, element 1 holding a
  * target, which it never uses, and calling AtSync too:
  *   not_pupped      its pup leaves the CkRegion out: aborts at the new PE
@@ -67,13 +67,6 @@
  *                   process, at once) after the step's hold was checked, and
  *                   its action has not started at the pack (without the
  *                   check, CmiCounterMove aborts instead)
- *   no_sync_resume  as not_reopened, with its pup correct, run without
- *                   +LBSyncResume: element 1 holds a target. Does not abort:
- *                   the step is resumed on every PE together (checked on
- *                   PE 0), and the run exits normally. After the step PE 0
- *                   checks that the step's bit was cleared by the resume and
- *                   that takeSyncResume only reads it (a migration deferred
- *                   by device-channel migration holds reads it later)
  * An owner that migrated at a step destroys nothing before its ResumeFromSync
  * (Kale's decision Q36); the same setup, run with +balancer RotateLB:
  *   destroy_justmigrated  element 0 calls reg.destroy() in ckJustMigrated:
@@ -105,25 +98,13 @@
  *                   E's array; the destroys element 0's destructor starts
  *                   wait for O[5], and PE 1 warns after 5 s naming element 0
  *                   and O[5]; a 20 s watchdog then aborts
- * Migrations outside such a step (with RotateLB +LBSyncResume where a step
+ * Migrations outside such a step (with RotateLB where a step
  * is taken):
  *   migrate_owner   element 0, with its region live, calls migrateMe(1)
  *   migrate_origin  element 1 puts through element 0's target, then calls
  *                   migrateMe(1)
  *   atsync_async    element 0, with its region live, joins with
  *                   AtSyncStart(0) and AtSyncWait(), element 1 with AtSync()
- * A target made for another object after the balancer read the PE's request
- * to resume the step together (run with +balancer RotateLB, without
- * +LBSyncResume): element 0 owns a region with a target only for itself (so
- * its PE asks for no such resume), element 1 holds an empty target, both call
- * AtSync:
- *   about_target    element 0 makes a target for element 1 in ckAboutToMigrate:
- *                   aborts in CkPersistentPack
- *   late_target     half a second after its AtSync, element 1 asks element 0
- *                   (after its AtSync too, so PE 0 has built its statistics)
- *                   to make a target for element 1; element 0 then tells
- *                   element 2, on PE 1, to call AtSync, and the decision
- *                   follows: aborts at the migration (CkPersistentBeforeMigrate)
  * A held arrival that never ends (run with +balancer RotateLB):
  *   never_inserted  element 0 makes a target for element 5, never inserted,
  *                   and AtSync: its count request waits at element 5's
@@ -214,8 +195,8 @@ enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECT
             REARM_AUTO, DESTROYED_USE, DESTROY_TWICE, DEVICE, STREAM_HOST_REMOTE, LOCAL_AND_DONE, NOT_SIMPLE,
             BAD_ACTION, WRONG_OBJECT,
             VALUE_DESTROYED, AFTER_OWNER_ARRAY, HELPER_PE, NOT_PUPPED, NOT_REOPENED, REOPEN_TWICE, DESTROY_ABOUT,
-            PARTLY_FILLED, ACTION_PENDING, NO_SYNC_RESUME, MIGRATE_OWNER, MIGRATE_ORIGIN, ATSYNC_ASYNC, INFLIGHT,
-            ABOUT_TARGET, LATE_TARGET, NEVER_INSERTED, DELETED_USED, DELETED_KEPT, DELETED_UNUSED, DELETED_UNUSED_HASHED,
+            PARTLY_FILLED, ACTION_PENDING, MIGRATE_OWNER, MIGRATE_ORIGIN, ATSYNC_ASYNC, INFLIGHT,
+            NEVER_INSERTED, DELETED_USED, DELETED_KEPT, DELETED_UNUSED, DELETED_UNUSED_HASHED,
             DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED,
             HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, READY_MIGRATE_OFF,
             NOT_READY_PUT, DEVICE_NO_DEVICE, DEVICE_NOREG, DEVICE_INFLIGHT, NMODES };
@@ -227,8 +208,8 @@ static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_pas
                                         "value_destroyed", "after_owner_array", "helper_pe",
                                         "not_pupped",
                                         "not_reopened", "reopen_twice", "destroy_about", "partly_filled",
-                                        "action_pending", "no_sync_resume", "migrate_owner", "migrate_origin",
-                                        "atsync_async", "inflight", "about_target", "late_target",
+                                        "action_pending", "migrate_owner", "migrate_origin",
+                                        "atsync_async", "inflight",
                                         "never_inserted", "deleted_used",
                                         "deleted_kept", "deleted_unused", "deleted_unused_hashed",
                                         "destroy_justmigrated", "release_justmigrated", "destroy_resumed",
@@ -238,7 +219,7 @@ static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_pas
                                         "device_noreg", "device_inflight"};
 // the modes in which both elements call AtSync
 static bool migrationMode(int m) {
-  return (m >= NOT_PUPPED && m <= NO_SYNC_RESUME) || m == ATSYNC_ASYNC || (m >= INFLIGHT && m <= NEVER_INSERTED) ||
+  return (m >= NOT_PUPPED && m <= ACTION_PENDING) || m == ATSYNC_ASYNC || m == INFLIGHT || m == NEVER_INSERTED ||
          (m >= DESTROY_JUSTMIGRATED && m <= DEVICE_NO_DEVICE) || m == DEVICE_INFLIGHT;
 }
 static bool deletionMode(int m) { return m >= DELETED_USED && m <= DELETED_UNUSED_HASHED; }
@@ -276,10 +257,6 @@ void useMockDevice() {
   if (argv[1] != nullptr && !strcmp(argv[1], "device_no_device")) CkPersistentSetPeDeviceForTest(noDeviceOnLastPe);
 #endif
 }
-
-// late_target: element 0 is asked to make a target after its PE's statistics
-static CProxy_E lateProxy;
-static void sendLateTarget(void*, double) { lateProxy[0].lateTarget(); }
 
 // A mode that neither aborts nor finishes.
 // stdout first: glibc's abort() does not flush it, and the warnings the
@@ -330,9 +307,7 @@ public:
       e[1].insert(deletionMode(mode) || mode == INFLIGHT || mode == STREAM_HOST_REMOTE || mode == DEVICE_NOREG
                       ? lastPe()
                       : 0);
-    if (mode == LATE_TARGET) e[2].insert(1);
     e.doneInserting();
-    lateProxy = e;  // on PE 0, where element 1 uses it
     e[0].run();
     // never_inserted: the step never ends; the warning comes after 5 s
     CcdCallFnAfter(watchdog, nullptr, mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED ? 20000.0 : 60000.0);
@@ -340,19 +315,12 @@ public:
   void done() {
     // passed() ends it, or the abort
     if (passMode(mode) || goneMode(mode)) return;
-    // no_sync_resume: no abort; checked once the step is over
-    if (mode == NO_SYNC_RESUME) {
-      if (!checking) CkStartQD(CkCallback(CkIndex_Main::stepOver(), thisProxy));
-      checking = true;
-      return;
-    }
     if (mode == NEVER_INSERTED || mode == DEFERRED_NEVER_ACKED) return;  // the step never ends
     // elements 0 and 1 both migrate: element 1 can arrive first, since element
     // 0's migration waits for its count reply (inflight: element 1 only)
     if (migrationMode(mode) && ++arrivals < (mode == INFLIGHT ? 1 : 2)) return;
     CkAbort("region_errors: %s did not abort\n", modeNames[mode]);
   }
-  bool checking = false;
   int arrivals = 0;
   // held_origin_gone, held_owner_gone: element 0 has arrived, its arrival held
   void ownerArrived() {
@@ -375,23 +343,6 @@ public:
     const double t0 = CkWallTimer();
     while (CkWallTimer() - t0 < 1.0) {
     }
-  }
-  // no_sync_resume: the step was resumed on every PE together
-  void stepOver() {
-    LBManager* lbm = LBManager::Object();
-    if (lbm->syncResumeSteps() != 1)
-      CkAbort("region_errors: no_sync_resume: PE 0 resumed %d steps together, expected 1\n", lbm->syncResumeSteps());
-    // The step's bit is cleared by the resume (LBManager::ResumeClients), not
-    // where the balancer chooses the resume (takeSyncResume): a migration of
-    // the step deferred by migration holds (device channels) is made after
-    // that choice and reads the bit (CkPersistentBeforeMigrate).
-    if (lbm->syncResumeStep())
-      CkAbort("region_errors: no_sync_resume: the step's bit is still set after the step resumed\n");
-    lbm->setStepSyncResume();
-    if (!lbm->takeSyncResume() || !lbm->syncResumeStep())
-      CkAbort("region_errors: no_sync_resume: takeSyncResume cleared the step's bit\n");
-    CkPrintf("region_errors: no_sync_resume passed: the step was resumed on every PE together\n");
-    CkExit();
   }
   // after_owner_array: the owner's destroys are done
   void ownerDone() {
@@ -518,8 +469,6 @@ public:
     if (mode == DESTROY_ABOUT && thisIndex == 0) reg.destroy();  // element 1's reply cannot come before the pack
     if (mode == DELETE_JUSTMIGRATED && thisIndex == 0) mainProxy.busy();  // runs on PE 0 after the pack
     if (mode == ACTION_PENDING && thisIndex == 0) CkPut(self, src.data(), B);  // the round fires
-    // about_target: a target for element 1, after CkPersistentBeforeMigrate
-    if (mode == ABOUT_TARGET && thisIndex == 0) tgt = reg.target(1, thisProxy[1]);
     if (mode == INFLIGHT && thisIndex == 1) {
       dst.assign(BIG, 0);
       CkGet(dst.data(), BIG, tgt);  // from the other process: in flight at the pack
@@ -624,7 +573,6 @@ public:
       case NOT_REOPENED:
       case REOPEN_TWICE:
       case DESTROY_ABOUT:
-      case NO_SYNC_RESUME:
       case DESTROY_JUSTMIGRATED:
       case RELEASE_JUSTMIGRATED:
       case DESTROY_RESUMED:
@@ -694,13 +642,6 @@ public:
         // reach element 1 before its own migration, and its target is then
         // not ready for the put in ckAboutToMigrate: this owner stays.
         setMigratable(false);
-        AtSync();
-        break;
-      case ABOUT_TARGET:
-      case LATE_TARGET:
-        // only a target for itself: this PE does not ask for a resume together
-        self = reg.target(0, ctr, thisProxy[0]);
-        thisProxy[1].takeTarget(CkTarget());
         AtSync();
         break;
       case DELETE_ARRAY_JUSTMIGRATED:
@@ -796,9 +737,6 @@ public:
     }
     if (migrationMode(mode)) AtSync();  // holds the target, unused
     else if (mode != AFTER_DESTROY && mode != DELETED_USED) mainProxy.done();
-    // late_target: half a second after both AtSyncs, when PE 0 has built its
-    // statistics (the decision waits for element 2 on PE 1)
-    if (mode == LATE_TARGET) CcdCallFnAfter(sendLateTarget, nullptr, 500.0);
   }
 
   void action(CkDataMsg* m) {
@@ -828,13 +766,6 @@ public:
     CkPut(tgt, src.data(), B);
     mainProxy.done();
   }
-  // late_target: element 0, after its AtSync
-  void lateTarget() {
-    tgt = reg.target(1, thisProxy[1]);
-    thisProxy[2].lateAtSync();  // PE 1's statistics, and so the decision, wait for this
-  }
-  // late_target: element 2, on PE 1
-  void lateAtSync() { AtSync(); }
   void marshalled(int) {}
 };
 

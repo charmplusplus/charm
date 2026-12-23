@@ -155,10 +155,14 @@ Since beta1:
   An element with usesAutoMeasure = false is timed like
   any other; balancers no longer count its time twice, as PE background
   and as its set load (#4563).
-  Barrier-driven load balancing steps now resume every PE together
-  automatically whenever any PE holds a migratable object with
-  usesAtSync == false (such as a single-element AtSync trigger pattern),
-  removing the need to pass +LBSyncResume for that case.
+  Load-balancing steps now resume every PE together by default
+  (previously opt-in via +LBSyncResume), adding one global reduction and
+  broadcast per balancing step across all barrier-driven, manual, and
+  periodic modes (including TreeLB subtree steps). +LBSyncResume stays
+  accepted as a no-op; +LBNoSyncResume restores per-PE resume for
+  programs that guarantee no AtSync element resumes before migrations
+  elsewhere land, and aborts if combined with +LBAsync, CkLBSetAsync, or
+  persistent regions and counters.
 
 - Fixed, checkpoint: PEs that write later keep the directory name
   (#4324); a disk checkpoint waits for a zero-copy migration's gets

@@ -26,8 +26,8 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # CentralLB, which counts asynchronous arrivals (TreeLB refuses them), and moves
 # objects without a GPU; so are GreedyCentralLB and GreedyRefineCentralLB. +LBScatterThreshold 1 makes +LBPeerDecision (which
 # +LBAsync forces) scatter the decision down a tree even at 4 PEs, instead of
-# broadcasting it. DistributedLB ends its steps on the move ledger under
-# +LBSyncResume (which +LBAsync forces) and on arrival counts without it; its
+# broadcasting it. DistributedLB ends its steps on the move ledger by default
+# (and under +LBAsync) and on arrival counts under +LBNoSyncResume; its
 # gossip ends by quiescence, so under +LBAsync it runs with AtSync, where the
 # elements stop in AtSyncWait and the application goes quiet (an element that
 # keeps polling, as split=1 does here, would hold the step open). The
@@ -124,24 +124,24 @@ test: async_arrival
 	$(call run, ./async_arrival 4 1 1 0 0 0 2 +p4 +LBAsync +balancer RotateLB)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +balancer RotateLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +balancer DistributedLB)
-	$(call run, ./async_arrival 4 0 1 +p4 +LBSyncResume +balancer DistributedLB)
+	$(call run, ./async_arrival 4 0 1 +p4 +LBNoSyncResume +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBAsync +balancer DistributedLB)
-	$(call run, ./async_arrival 4 0 1 0 0 0 1 +p4 +balancer DistributedLB)
-	$(call run, ./async_arrival 4 0 1 0 0 0 -1 +p4 +balancer DistributedLB)
+	$(call run, ./async_arrival 4 0 1 0 0 0 1 +p4 +LBNoSyncResume +balancer DistributedLB)
+	$(call run, ./async_arrival 4 0 1 0 0 0 -1 +p4 +LBNoSyncResume +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +balancer DiffusionLB)
-	$(call run, ./async_arrival 4 0 1 +p4 +LBSyncResume +balancer DiffusionLB)
+	$(call run, ./async_arrival 4 0 1 +p4 +LBNoSyncResume +balancer DiffusionLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBAsync +balancer DiffusionLB)
 	$(call run, ./async_arrival 4 1 1 +p4 +LBAsync +balancer DiffusionLB)
 	$(call run, ./async_arrival 4 0 0 +p4 +balancer DiffusionLB +randomized_msgq)
 	$(call run, ./async_arrival 6 0 0 +p4 +LBAsync +balancer DiffusionLB +randomized_msgq)
-	$(call run, ./async_arrival 4 0 1 0 0 0 1 +p4 +balancer DiffusionLB)
-	$(call run, ./async_arrival 4 0 1 0 0 0 -1 +p4 +balancer DiffusionLB)
+	$(call run, ./async_arrival 4 0 1 0 0 0 1 +p4 +LBNoSyncResume +balancer DiffusionLB)
+	$(call run, ./async_arrival 4 0 1 0 0 0 -1 +p4 +LBNoSyncResume +balancer DiffusionLB)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +LBAsync +balancer DiffusionLB +randomized_msgq)
 	$(call run, ./async_arrival 60 0 1 0 1 +p4 +MetaLB +balancer DiffusionLB)
 ifneq ($(RUN_PROCS),)
 ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS) $(call run, ./async_arrival 4 1 1 +p6 +LBAsync +balancer DiffusionLB)
-	$(RUN_PROCS) $(call run, ./async_arrival 4 0 1 0 0 0 1 +p6 +balancer DiffusionLB)
+	$(RUN_PROCS) $(call run, ./async_arrival 4 0 1 0 0 0 1 +p6 +LBNoSyncResume +balancer DiffusionLB)
 	$(RUN_PROCS) $(call run, ./async_arrival 60 0 1 0 1 +p6 +MetaLB +balancer DiffusionLB)
 endif
 endif

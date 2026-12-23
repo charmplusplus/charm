@@ -614,16 +614,10 @@ fourth at the new PE.
 
 1. **`CkPersistentBeforeMigrate`**, first in `emigrate`, with the step's
    answer. For each record with live regions or counters or attachments it
-   aborts unless the migration is at such a step, saying to destroy first; and
-   for an owner whose `origins` name another object (`hasOtherOrigins`), unless
-   the step is resumed on every PE together (`LBManager::syncResumeStep`;
-   Synchronized resume, below). The text of that abort names both causes: a
-   target made for another object after the element's `AtSync` and before
-   its migration, which the PE's bit, read when the statistics were built,
-   does not include, and a step whose balancer gathers no bit. Then, at the
-   step, each record with a cause of a step hold and no destroy in progress
-   raises a migration hold of the location record (Step holds), and
-   `emigrate` defers the migration.
+   aborts unless the migration is at such a step, saying to destroy first.
+   Then, at the step, each record with a cause of a step hold and no destroy
+   in progress raises a migration hold of the location record (Step holds),
+   and `emigrate` defers the migration.
 2. **`CkPersistentPack`**, after `ckAboutToMigrate`, before the pack. A record
    that became live in `ckAboutToMigrate` of a migration outside a step aborts
    (made there, or a target first used there). For an owner, `packOwner`
@@ -1048,68 +1042,29 @@ round; the counts not yet come; a counter's landed and owed counts).
 `stepWarned` starts far in the past, so the first warning comes 5 s after the
 hold, not 10 s after start-up.
 
-**Synchronized resume (Kale's decision Q34).** A step is resumed on every PE
-together under `+LBSyncResume`, and also, without the flag, whenever some PE
-asks for it via `LBManager::stepSyncBit` where the balancer builds the PE's
-statistics: either `CkPersistentStepNeedsSync` (one pass over the PE's records,
-`byInc`: an array element with live regions or counters and an origin other than
-itself) or `LBDatabase::HasNonAtSyncMigratableObj` under barrier-driven
-balancing (O(1) per-PE counter of migratable objects with `usesAtSync == false`;
-see [async-lb.md](async-lb.md)). The
-bit travels on data the balancer gathers anyway, is ORed where the decision is
-made, and comes back with the decision, which calls
-`LBManager::setStepSyncResume` on each PE before its migrations. Where the
-balancer resumes the step, `LBManager::takeSyncResume` returns
-`+LBSyncResume` or the step's bit and counts the steps resumed together
-(`syncResumeSteps`, which the tests read); it does not clear the bit.
-`LBManager::ResumeClients` clears it, on each PE at its resume. A source PE
-reaches `takeSyncResume` as soon as its own share is done, and a migration of
-the step that migration holds deferred (a device channel's closing, CMK_GPU)
-is made after that, from `resumeDeferredMigration`, and reads the bit in step
-1; in a step resumed together no move of the step is outstanding at the
-resume, since the global resume waits for every arrival. A step with no such
-owner anywhere resumes as before, with no reduction added.
+**Synchronized resume (Kale's decision Q34, Q243).** Every load-balancing step
+is resumed on every PE together by default (`_lb_args.syncResume()`, set true
+in `LBManager.C` unless `+LBNoSyncResume` is given), including `TreeLB`
+subtree steps (`barrier_after_lb` in `TreeLB.C`) and `HybridBaseLB`. Creating
+a `CkRegion` (`newRegion`) or `CkCounter` (`newCounter`) under
+`+LBNoSyncResume` aborts immediately (`[combo P52]`), naming the flag and
+explaining why.
 
-The bit is read when the balancer builds the PE's statistics, after every
-element of the PE has called `AtSync`, and is not read again. An owner
-therefore makes no new target for another object between its `AtSync` and its
-migration's pack (in an entry method it runs meanwhile, or in
-`ckAboutToMigrate`); if it does and the step is not resumed together, its
-migration aborts in step 1, or in step 2 for a target made in
-`ckAboutToMigrate` (`region_errors late_target`, `about_target`). A target
-made in `ckJustMigrated` or later carries the new access and epoch, and is
-allowed; an owner that does not migrate at the step is not checked.
-
-- `CentralLB`: `CLBStatsMsg::sync_resume`, ORed into `statsSyncResume` as
-  `ReceiveStats` takes each PE's message; `sendDecision` copies it into
-  `LBMigrateMsg::sync_resume` (every batch of a batched step) and
-  `InitiateScatter` and `ScatterMigrationResults` into
-  `LBScatterMsg::sync_resume`; both `ReceiveMigration` overloads set the
-  step's bit.
-- `TreeLB`: `TreeLBMessage::syncResume`, a byte beside `level`. Set in the
-  leaf's stats (`ProcessAtSync`), ORed per level in the comm tree (`commSync`)
-  and at the level's logic (`levelSync`), carried by `mergeStats`' message.
-  The root's OR (`stepSync`) goes into the decision, into every message
-  `splitDecision` returns, and into `multicastIDM` (a parameter); level 0
-  sets the step's bit before `processDecision` migrates.
-- `DistributedLB`: a third element (`max_int`) in the reduction its strategy
-  starts with (`Strategy`, `LoadReduction`), before any migration;
-  `DistBaseLB`'s move ledger (`useMoveLedger`) follows
-  `LBManager::syncResumeStep`.
-- `DiffusionLB`: each PE's bit goes with its statistics to its process's
-  root (`ReceiveStats`), the roots' OR up the binary tree of processes to
-  PE 0 (`stepUp`), PE 0's OR back down to every root (`stepDown`) and to
-  every PE with its moves (`ReceiveOrders`), which sets the step's bit before
-  `ProcessMigrationDecision`.
-
-Two cases carry no bit, and an owner with outside origins still needs
-`+LBSyncResume` there; without it its migration aborts in step 1: a `TreeLB`
-step that balances only within subtrees (a level whose `step_freq` in the
-tree file stops the stats below the root: no PE has every PE's bit, so the
-decision carries 0), and `HybridBaseLB` (no concrete strategy in the tree; it
-only calls `takeSyncResume`). MetaLB decides when a step happens and gathers
-nothing for it; the steps it starts carry the bit like any other
-(`region_migrate owner_sync -anylb +MetaLB`).
+Previously, when per-PE resume was the default, each balancer gathered a
+per-step bit (`LBManager::stepSyncBit` / `CkPersistentStepNeedsSync`) through
+its statistics and decisions so steps with persistent owners resumed together.
+That bit, `CkPersistentStepNeedsSync`, the per-balancer bit plumbing in
+`CentralLB`, `TreeLB`, `DistributedLB`, and `DiffusionLB`, the timing rule
+against making a target for another object between `AtSync` and migration
+(`region_errors about_target`, `late_target`), and the `TreeLB` subtree-step
+refusal (`P4`) were removed once synchronized resume became the default,
+since every step now resumes together (and `+LBNoSyncResume` is refused at
+region/counter creation). `LBManager::takeSyncResume` counts the steps resumed
+together (`syncResumeSteps`, which the tests read). Every other migration rule
+— blocking `AtSync` only, bound partners joining with blocking `AtSync`,
+step holds for transfers/actions/rounds/counts in flight, `ReadyMigrate(false)`
+refusal (`Q63`), and no owner destroy/delete between arrival and
+`ResumeFromSync` (`Q36`, `Q41`) — is unchanged.
 
 A detach on its way when an origin element migrates follows it through the
 location manager (an expedited array message, forwarded expedited); at the new
@@ -1458,15 +1413,11 @@ prints a warning: a put lands without a message and is not recorded.
   such a step a destroy in progress, or a transfer, fired round or queued
   action that arose in `ckAboutToMigrate` (those present at the step are
   held: Step holds), `ReadyMigrate(false)` between the `AtSync` and the
-  `ResumeFromSync` of an owner with other origins (Q63), and an owner whose targets other objects
-  hold at a step not resumed on every PE together (a `TreeLB` step balanced
-  within subtrees, `HybridBaseLB`, without `+LBSyncResume`); a region or counter of the element that does
+  `ResumeFromSync` of an owner with other origins (Q63), and creating a region
+  or counter under `+LBNoSyncResume` (P52); a region or counter of the element that does
   not arrive (its handle not pupped), a region of user memory not reopened in
   pup, `reopen` called twice or on a region not waiting for it, and a live
   handle packed by the migration of an object that does not own it.
-- A target made by an owner for another object between its `AtSync` and its
-  migration's pack, at a step not resumed together, aborts the migration
-  (Synchronized resume).
 - A destroy by an owner between its arrival at a step and its
   `ResumeFromSync` aborts (Q36, Owner migration); its deletion there is
   allowed, and its destroys send their detaches once every origin has
@@ -1668,11 +1619,9 @@ and under 13 ns between processes on Anvil.
   `MigrateResumeMsg`, counted for quiescence detection); `CkLocMgr::homeNoteDeath`, which calls
   `CkArray::abortDeletedHeld` (`ckarray.C`) for the messages held for an id
   the home now knows dead.
-- `src/ck-ldb`: the synchronized resume's bit (`LBManager.h`: `stepSyncBit`,
-  `setStepSyncResume`, `syncResumeStep`, `takeSyncResume`,
-  `syncResumeSteps`; `BaseLB.h`, `CentralLB.h`, `CentralLB.C`, `TreeLB.h`,
-  `TreeLB.ci`, `TreeLB.C`, `DistributedLB.C`, `DistBaseLB.C`,
-  `HybridBaseLB.C`).
+- `src/ck-ldb`: synchronized resume by default (`LBManager.h`: `syncResumeStep`,
+  `takeSyncResume`, `syncResumeSteps`; `LBManager.C`: `+LBNoSyncResume`;
+  `CentralLB.C`, `TreeLB.C`, `DistBaseLB.C`, `HybridBaseLB.C`).
 - `src/ck-core/envelope.h`: the `isExpedited` attribute bit.
 - `src/ck-core/ckarray.ci`, `ckarray.h`, `ckarray.C`:
   `ArrayElement::ckPersistentControl`, the expedited option recorded in

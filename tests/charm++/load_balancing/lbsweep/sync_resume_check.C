@@ -1,6 +1,7 @@
 // Deterministically checks LBManager::syncResumeSteps() on every PE across
 // element configurations (all-AtSync, pinned, bound, un-pinned aux, SpECTRE
-// single-trigger, pinned trigger, and dynamic setMigratable toggle).
+// single-trigger, pinned trigger, dynamic setMigratable toggle, and manual
+// CkStartLB), under the default synchronized resume and under +LBNoSyncResume.
 //
 // Uses modelled loads (usesAutoMeasure = false) and uneven initial placement
 // (PackedMap leaves the upper half of PEs empty at startup) with zero timing
@@ -15,17 +16,28 @@
 /* readonly */ int numSteps;
 
 enum Mode {
-  MODE_ATSYNC = 0,   // all elements usesAtSync=true, migratable -> expect 0
-  MODE_PINNED = 1,   // AtSync + non-AtSync setMigratable(false) -> expect 0
-  MODE_AUX = 2,      // AtSync + non-AtSync migratable helpers -> expect steps
-  MODE_BOUND = 3,    // AtSync + non-AtSync helpers bound via bindTo -> expect 0
-  MODE_TRIGGER = 4,  // non-AtSync migratable + 1 pinned AtSync trigger -> expect steps
-  MODE_TRIGPIN = 5,  // non-AtSync pinned + 1 pinned AtSync trigger -> expect 0
-  MODE_TOGGLE = 6,   // AtSync + non-AtSync helpers toggled migratable on step 2 only -> expect 1
+  MODE_ATSYNC = 0,   // all elements usesAtSync=true, migratable
+  MODE_PINNED = 1,   // AtSync + non-AtSync setMigratable(false)
+  MODE_AUX = 2,      // AtSync + non-AtSync migratable helpers
+  MODE_BOUND = 3,    // AtSync + non-AtSync helpers bound via bindTo
+  MODE_TRIGGER = 4,  // non-AtSync migratable + 1 pinned AtSync trigger
+  MODE_TRIGPIN = 5,  // non-AtSync pinned + 1 pinned AtSync trigger
+  MODE_TOGGLE = 6,   // AtSync + non-AtSync helpers toggled migratable on step 2
+  MODE_MANUAL = 7,   // TurnManualLBOn + AtSync + CkStartLB from Main
 };
 
 static const char* modeName[] = {
-    "atsync", "pinned", "aux", "bound", "trigger", "trigpin", "toggle"};
+    "atsync", "pinned", "aux", "bound", "trigger", "trigpin", "toggle", "manual"};
+
+void syncResumeCheckInitProc(void)
+{
+  char** argv = CkGetArgv();
+  for (int i = 1; argv[i] != nullptr && argv[i + 1] != nullptr; i++)
+  {
+    if (!strcmp(argv[i], "-mode") && atoi(argv[i + 1]) == MODE_MANUAL)
+      TurnManualLBOn();
+  }
+}
 
 // Uneven initial placement: puts elements on PEs 0..max(0, P/2 - 1), leaving
 // the upper half of PEs (and in 3+ processes, the last process) empty.
@@ -50,12 +62,19 @@ class Main : public CBase_Main
   CProxy_Trigger trigger;
   CProxy_Reporter reporter;
   int step = 0;
+  int expectSyncArg = -1;
+
+  static void watchdog(void* arg, double)
+  {
+    Main* self = static_cast<Main*>(arg);
+    CkAbort("sync_resume_check: timed out after 120 s (mode=%s step=%d/%d)",
+            modeName[mode], self->step, numSteps);
+  }
 
   int expectedSyncSteps() const
   {
-    if (mode == MODE_AUX || mode == MODE_TRIGGER) return numSteps;
-    if (mode == MODE_TOGGLE) return numSteps > 2 ? 1 : 0;
-    return 0;
+    if (expectSyncArg >= 0) return expectSyncArg;
+    return _lb_args.syncResume() ? numSteps : 0;
   }
 
  public:
@@ -69,10 +88,16 @@ class Main : public CBase_Main
       if (!strcmp(m->argv[i], "-mode")) mode = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-steps")) numSteps = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-n")) n = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-expectsync")) expectSyncArg = atoi(m->argv[i + 1]);
     }
     delete m;
 
+    if (mode < MODE_ATSYNC || mode > MODE_MANUAL)
+      CkAbort("sync_resume_check: invalid -mode %d", mode);
+
     mainProxy = thisProxy;
+    CcdCallFnAfter(watchdog, this, 120000.0);
+
     reporter = CProxy_Reporter::ckNew();
     CProxy_PackedMap map = CProxy_PackedMap::ckNew();
     CkArrayOptions wopts(n);
@@ -106,7 +131,7 @@ class Main : public CBase_Main
   {
     if (step == numSteps)
     {
-      reporter.report();
+      CkStartQD(CkCallback(CkIndex_Main::allQuiet(), thisProxy));
       return;
     }
     if (mode == MODE_TOGGLE && (step == 2 || step == 3))
@@ -116,6 +141,10 @@ class Main : public CBase_Main
     }
     work.doStep(step++);
   }
+
+  void allQuiet() { reporter.report(); }
+
+  void readyForLB() { CkStartLB(); }
 
   void toggled() { work.doStep(step++); }
 
@@ -140,7 +169,7 @@ class Main : public CBase_Main
     if (syncMin != expect || syncMax != expect)
       CkAbort("sync_resume_check: FAIL mode=%s syncResumeSteps min=%d max=%d expected=%d",
               modeName[mode], syncMin, syncMax, expect);
-    if (expect > 0 && (stepMin != numSteps || stepMax != numSteps))
+    if (stepMin != numSteps || stepMax != numSteps)
       CkAbort("sync_resume_check: FAIL mode=%s lbstep min=%d max=%d expected=%d",
               modeName[mode], stepMin, stepMax, numSteps);
     CkExit();
@@ -168,8 +197,15 @@ class Work : public CBase_Work
   {
     curLoad = 0.01 * (1 + (thisIndex + s) % 4);
     setObjTime(curLoad);
-    if (usesAtSync) AtSync();
-    else contribute(CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
+    if (mode == MODE_MANUAL)
+    {
+      AtSync();
+      contribute(CkCallback(CkReductionTarget(Main, readyForLB), mainProxy));
+    }
+    else if (usesAtSync)
+      AtSync();
+    else
+      contribute(CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
   }
   void ResumeFromSync() override
   {

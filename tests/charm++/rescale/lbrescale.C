@@ -531,7 +531,9 @@ public:
   void verifyAll() {
     waitingVerify = true;
     if (!finalVerify) cellProxy.verify(carried + programCarried, it - 1);
-    tallyProxy.verify(carried + programCarried, verifyArmed, newestAnnounced, CkNumPes() > 1 ? syncSteps : -1);
+    const int expectSync = _lb_args.syncResume() ? steps : syncSteps;
+    tallyProxy.verify(carried + programCarried, verifyArmed, newestAnnounced,
+                      CkNumPes() > 1 ? expectSync : -1);
   }
 
   // n[0]: objects checked; n[1]: migrations of the Cells that do not use AtSync.
@@ -737,7 +739,7 @@ public:
     newestArrival = seq;
   }
 
-  // syncSteps: the steps that carried a request, or -1.
+  // syncSteps: expected steps resumed together, or -1.
   void verify(int pass, int armed, int announced, int syncSteps) {
     if (CmiRescalePass() != pass)
       CkAbort("Tally on PE %d: CmiRescalePass() is %d, expected %d\n", CkMyPe(),
@@ -753,8 +755,7 @@ public:
       CkAbort("Tally on PE %d: newest request arrived %d, expected %d\n", CkMyPe(),
               newestArrival, announced);
     if (syncSteps >= 0 && LBManager::Object()->syncResumeSteps() != syncSteps)
-      CkAbort("Tally on PE %d: %d steps resumed together, expected %d (the steps that "
-              "carried a request)\n",
+      CkAbort("Tally on PE %d: %d steps resumed together, expected %d\n",
               CkMyPe(), LBManager::Object()->syncResumeSteps(), syncSteps);
     int n[2] = {1, 0};
     contribute(sizeof(n), n, CkReduction::sum_int,

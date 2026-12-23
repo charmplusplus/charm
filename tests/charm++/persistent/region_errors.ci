@@ -11,7 +11,6 @@ mainmodule region_errors {
     entry void done();
     entry void ownerDone();
     entry void quiet();
-    entry void stepOver();
     entry void passed();
     entry void ownerArrived();
     entry void busy();
@@ -41,7 +40,5 @@ mainmodule region_errors {
     entry void destroyed();
     entry void destroyAfter();
     entry void putAgain();
-    entry void lateTarget();
-    entry void lateAtSync();
   };
 };

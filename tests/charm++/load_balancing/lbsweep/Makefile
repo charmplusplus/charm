@@ -73,12 +73,12 @@ LBS += GreedyLB,+balancer,RotateLB:-expect,improve/rotate
 LBS += MetisLB,+balancer,DummyLB:-expect,improve/dummy,-tol,1.5
 LBS += RotateLB,+balancer,DummyLB,+LBLoop:-expect,rotate/dummy/rotate
 # A chain that starts with a DistBaseLB balancer: DistributedLB hands over
-# once its step's arrivals have landed (on arrival counts, and on the move
-# ledger with +LBSyncResume), to a TreeLB balancer (which aborts on an arrival
-# it did not order) or to a CentralLB one; with +LBLoop it comes back (the
-# loopback line under test).
+# once its step's arrivals have landed (on the move ledger by default, and on
+# arrival counts with +LBNoSyncResume), to a TreeLB balancer (which aborts on an
+# arrival it did not order) or to a CentralLB one; with +LBLoop it comes back
+# (the loopback line under test).
 LBS += DistributedLB,+balancer,RotateLB:-expect,distlb/rotate
-LBS += DistributedLB,+balancer,RotateLB,+LBSyncResume:-expect,distlb/rotate
+LBS += DistributedLB,+balancer,RotateLB,+LBNoSyncResume:-expect,distlb/rotate
 LBS += DistributedLB,+balancer,GreedyRefineCentralLB:-expect,distlb/improve,-tol,2.0
 # Manual load balancing: TurnManualLBOn on every PE, CkStartLB from Main once
 # every element has called AtSync; for the distributed balancers, which start
@@ -192,7 +192,8 @@ LBS += GreedyCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps,1,-sp
 LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps,1,-spin,1.2,-tol,1.01
 # DiffusionLB: in one process it places the objects on the PEs of the process
 # only; in two (CI's lcrun step) it also diffuses load between the processes.
-# The rows: the default; +LBDebug 2; the move ledger (+LBSyncResume); momentum
+# The rows: the default (move ledger); +LBDebug 2; arrival counts
+# (+LBNoSyncResume); momentum
 # and the per-step cap; no communication at all (-ghosts 0), where every
 # object that leaves is a piece of its own, and objects that talk in pairs
 # only (-ghosts 2), where every pair is a piece; a cost table whose moves pay for
@@ -211,7 +212,7 @@ LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps
 # +LBLoop in the loopback line under test).
 LBS += DiffusionLB:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBDebug,2:-expect,improve,-tol,1.5
-LBS += DiffusionLB,+LBSyncResume:-expect,improve,-tol,1.5
+LBS += DiffusionLB,+LBNoSyncResume:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBDiffusionBeta,1.5,+LBDiffusionMaxMoveFrac,0.5:-expect,improve,-tol,1.5
 LBS += DiffusionLB:-expect,improve,-tol,1.5,-ghosts,0
 LBS += DiffusionLB:-expect,improve,-tol,1.5,-ghosts,2
@@ -224,7 +225,7 @@ LBS += DiffusionLB,+LBDiffusionWithinTolerance,0.10:-expect,dummy,-n,100,-map,sp
 LBS += MetisLB,+balancer,DiffusionLB:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+balancer,RotateLB:-expect,improve/rotate,-tol,1.5
 LBS += DiffusionLB,+balancer,GreedyRefineCentralLB:-expect,improve/improve,-tol,1.5
-LBS += DiffusionLB,+balancer,RotateLB,+LBSyncResume:-expect,improve/rotate,-tol,1.5
+LBS += DiffusionLB,+balancer,RotateLB,+LBNoSyncResume:-expect,improve/rotate,-tol,1.5
 # PE backgrounds under 1 ms that differ: PE 0's non-migratable element reports
 # 10 x 2^-16 s and +LBNoBackground drops the measured part. The PE heap of
 # greedy refinement must still be ordered, or 2 elements stay on PE 0.
@@ -239,14 +240,12 @@ LBS += GreedyCentralLB,+LBNoBackground:-expect,improve,-profile,uniform,-n,8,-no
 # not call AtSync; after each step Main waits for quiescence and calls AtSync
 # on a one-element, non-migratable array on PE 0, the job's only AtSync client.
 # The step runs on the PEs without a client (CkSyncBarrier::kick), moves the
-# elements that did not call AtSync, resumes every PE together via
-# LBManager::stepSyncBit() without needing +LBSyncResume, and resumes only that
-# one element; Main then sends every element a message, which each answers.
-# Keep one row with +LBSyncResume as well. The multi-process runs are further down.
+# elements that did not call AtSync, resumes every PE together by default, and
+# resumes only that one element; Main then sends every element a message, which
+# each answers. The multi-process runs are further down.
 LBS += GreedyRefineLB:-expect,improve,-trigger,1,-steps,4
 LBS += RotateLB:-expect,rotate,-trigger,1,-steps,4
 LBS += DiffusionLB:-expect,improve,-tol,1.5,-trigger,1,-steps,4
-LBS += RotateLB,+LBSyncResume:-expect,rotate,-trigger,1,-steps,4
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
@@ -326,16 +325,30 @@ endif
 test: lbsweep sync_resume_check
 	$(foreach e,$(LBS),$(call lbline,$(e)))
 	# Deterministic check of LBManager::syncResumeSteps() across element modes
-	# (0=atsync, 1=pinned, 2=aux, 3=bound, 4=trigger, 5=trigpin, 6=toggle).
-	for m in 0 1 2 3 4 5 6; do \
-	  $(call run, ./sync_resume_check +p4 -mode $$m -steps 4 +balancer RotateLB) || exit 1; \
+	# (0=atsync, 1=pinned, 2=aux, 3=bound, 4=trigger, 5=trigpin, 6=toggle, 7=manual).
+	# Under the default every mode resumes every step together; under +LBNoSyncResume
+	# every all-AtSync/pinned/bound/manual mode resumes 0 steps together.
+	for m in 0 1 2 3 4 5 6 7; do \
+	  $(call run, ./sync_resume_check +p4 -mode $$m -steps 4 -expectsync 4 +balancer RotateLB) || exit 1; \
 	done
-	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 +balancer GreedyCentralLB)
-	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 +balancer GreedyCentralLB)
-	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 +balancer DistributedLB)
-	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 +balancer DistributedLB)
-	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 +balancer DiffusionLB)
-	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 +balancer DiffusionLB)
+	for m in 0 1 3 5 7; do \
+	  $(call run, ./sync_resume_check +p4 -mode $$m -steps 4 -expectsync 0 +LBNoSyncResume +balancer RotateLB) || exit 1; \
+	done
+	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +balancer TreeLB +TreeLBFile 3level.json)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer TreeLB +TreeLBFile 3level.json)
+	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +balancer GreedyCentralLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer GreedyCentralLB)
+	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +LBPeerDecision +LBScatterThreshold 2 +balancer GreedyCentralLB)
+	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +LBForceBatches 3 +balancer GreedyCentralLB)
+	$(call run, ./sync_resume_check +p4 -mode 7 -steps 4 -expectsync 4 +balancer GreedyCentralLB)
+	$(call run, ./sync_resume_check +p4 -mode 7 -steps 4 -expectsync 0 +LBNoSyncResume +balancer GreedyCentralLB)
+	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +balancer DistributedLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer DistributedLB)
+	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +balancer DiffusionLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer DiffusionLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 4 +LBSyncResume +balancer RotateLB)
+	$(call aborts,-expect improve +LBAsync +LBNoSyncResume +balancer GreedyCentralLB,+LBAsync cannot be combined with +LBNoSyncResume \[combo M91\])
+	$(call aborts,-expect improve +LBSyncResume +LBNoSyncResume +balancer GreedyCentralLB,+LBSyncResume and +LBNoSyncResume cannot both be specified)
 	# +LBLoop back to a DistBaseLB balancer.
 	$(call loopback,-expect distlb/rotate/distlb/rotate -steps 4 +balancer DistributedLB +balancer RotateLB +LBLoop,DistributedLB)
 	$(call loopback,-expect improve/rotate/improve/rotate -steps 4 -tol 1.5 +balancer DiffusionLB +balancer RotateLB +LBLoop,DiffusionLB)
@@ -483,19 +496,24 @@ ifneq ($(RUN_PROCS),)
 	$(call decider,-leave 3 +LBCentPE 3 +LBGreedyRefineTolerance 0,3 3 0 0 0,$(RUN_PROCS))
 	$(call deciders,-expect improve -steps 4 -nonmig 0 -leave 3 +LBCentPE 3 +balancer GreedyCentralLB +balancer GreedyRefineCentralLB +LBLoop,3 3 0 0,$(RUN_PROCS))
 	# -trigger 1 (SpECTRE's way of starting a step): the second process has
-	# no AtSync client at all. Run without +LBSyncResume, plus one row with it.
+	# no AtSync client at all. Runs with default synchronized resume.
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -trigger 1 -steps 4 +balancer GreedyRefineLB)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect rotate -trigger 1 -steps 4 +balancer RotateLB)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -trigger 1 -steps 4 +balancer DiffusionLB)
-	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect rotate -trigger 1 -steps 4 +balancer RotateLB +LBSyncResume)
-	for m in 0 1 2 3 4 5 6; do \
-	  $(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode $$m -steps 4 +balancer RotateLB) || exit 1; \
+	# Default TreeLB 3-level tree (2 processes x 2 PEs) resumes all 4 steps
+	# together, including subtree steps.
+	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +balancer TreeLB)
+	$(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer TreeLB)
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
+	for m in 0 1 2 3 4 5 6 7; do \
+	  $(RUN_PROCS) $(call run, ./sync_resume_check +p4 -mode $$m -steps 4 -expectsync 4 +balancer RotateLB) || exit 1; \
 	done
+endif
 ifneq ($(filter 2,$(TESTRUN_PROCS)),)
-	# 3-process shape (F5): process 2 starts with no elements at all.
-	$(RUN_PROCS3) $(call run, ./sync_resume_check +p6 -mode 4 -steps 4 +balancer RotateLB)
-	$(RUN_PROCS3) $(call run, ./sync_resume_check +p6 -mode 0 -steps 4 +balancer RotateLB)
-	$(RUN_PROCS3) $(call run, ./sync_resume_check +p6 -mode 6 -steps 4 +balancer GreedyCentralLB)
+	# 3-process shape: process 2 starts with no elements at all.
+	$(RUN_PROCS3) $(call run, ./sync_resume_check +p6 -mode 4 -steps 4 -expectsync 4 +balancer RotateLB)
+	$(RUN_PROCS3) $(call run, ./sync_resume_check +p6 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer RotateLB)
+	$(RUN_PROCS3) $(call run, ./sync_resume_check +p6 -mode 6 -steps 4 -expectsync 4 +balancer GreedyCentralLB)
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect rotate -trigger 1 -steps 4 +balancer RotateLB)
 	# DiffusionLB in more processes, in the 2-process run only. Three processes
 	# of two PEs: one process holds no element at the start; and the processes

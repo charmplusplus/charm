@@ -85,12 +85,14 @@ step joined with `AtSyncStart(0)` leaves readiness to the application (TCharm
 moves its thread only at `allow_migrate`).
 
 Every PE runs `LBManager::ResumeClients` once per step, in every mode: at a
-step resumed together (`LBManager::takeSyncResume`: `+LBSyncResume`, which
-`+LBAsync` forces, or a step whose gathered bit `LBManager::stepSyncBit` asks
-for it—either for owners of the persistent family, see persistent-family.md,
-"Synchronized resume", or when any PE holds a migratable object with
-`usesAtSync == false` under barrier-driven balancing) from a
-global reduction, otherwise when its own share of the step is done. So `resume_epoch` counts the same steps
+step resumed together (`LBManager::takeSyncResume`: the default `_lb_args.syncResume()`
+set in `LBManager.C` unless `+LBNoSyncResume` is given, or a rescale step) from a
+global reduction, otherwise (under `+LBNoSyncResume`) when its own share of the
+step is done. `+LBSyncResume` is accepted as a no-op; `+LBNoSyncResume` aborts
+if combined with `+LBSyncResume`, `+LBAsync` / `CkLBSetAsync(true)`, or
+persistent regions and counters. TreeLB sets `barrier_after_lb` from
+`_lb_args.syncResume()` (`TreeLB.C`), so subtree steps resume every PE together
+too. So `resume_epoch` counts the same steps
 on every PE. An element moved by the step it joined carries
 `lbStepPending`/`waitParked`/`lbWaitEpoch`; on arrival (`immigrateWithDevice`,
 `processAfterActiveRgetsCompleted`) `lbCheckWaitRelease` hands it back if its
@@ -220,27 +222,21 @@ clients), the statistics hold every registered migratable element whether it
 uses AtSync or not, and the resume calls `ResumeFromSync` only on the barrier's
 clients. An element that does not call `AtSync` is not asked for its load
 (`recordLBSizes` runs at the join), so a model-loaded one sets it with
-`setObjTime` before the step. `LBManager::stepSyncBit` returns true under
-barrier-driven balancing (`lbperiod == -1.0`) whenever the PE holds at least one
-live migratable object whose `LBObj::usesAtSync` is false. `LBObj::usesAtSync`
-is set in `CkMigratable::ckFinishConstruction` when an element registers with
-`CkSyncBarrier` (shared by bound elements on the same `CkLocRec`), and
-`LBDatabase::nonAtSyncMigratableCount` maintains the per-PE count in O(1) across
-`RegisterObj`, `UnregisterObj`, `Migratable`/`NonMigratable`, and
-`SetObjUsesAtSync`, so reading `stepSyncBit` per step is an O(1) check.
-CentralLB, TreeLB, DistributedLB, and DiffusionLB already gather `stepSyncBit`
-with their step statistics and resume every PE together when any PE sets it
-(HybridBaseLB is deprecated with no registered subclass and does not gather the
-bit). Consequently, the single-trigger pattern no longer needs `+LBSyncResume`,
-and any AtSync program that also has an un-pinned non-AtSync array also gets a
-synchronized resume unless those elements call `setMigratable(false)`.
-`load_balancing/lbsweep` `-trigger 1` tests this pattern without `+LBSyncResume`
-(plus one row with it) with GreedyRefineLB, RotateLB, and DiffusionLB in 1, 2,
-and 3 processes, checking balance, migrations, state survival, single-trigger
-resume, and post-resume message delivery; `load_balancing/lbsweep/sync_resume_check`
-deterministically checks `LBManager::syncResumeSteps()` for all-AtSync, pinned,
-bound, un-pinned auxiliary, trigger, pinned-trigger, and dynamically toggled
-configurations.
+`setObjTime` before the step. Because synchronized resume is the default across
+all balancers and modes (including TreeLB subtree steps, manual `CkStartLB`,
+and `+LBPeriod`), the single-trigger pattern and un-pinned non-AtSync helper
+arrays work without any extra flag and without per-step bit gathering. Under
+`+LBNoSyncResume`, each PE resumes on its own and the application guarantees no
+AtSync element resumes before migrations elsewhere land (ruling out the
+single-trigger pattern). `load_balancing/lbsweep` `-trigger 1` tests this
+pattern under the default with GreedyRefineLB, RotateLB, and DiffusionLB in 1,
+2, and 3 processes (RotateLB in 3), checking balance, migrations, state
+survival, single-trigger resume, and post-resume message delivery;
+`load_balancing/lbsweep/sync_resume_check` deterministically checks
+`LBManager::syncResumeSteps()` across element modes, manual `CkStartLB`,
+`TreeLB` (`3level.json` and default 3-level tree), `+LBPeerDecision`,
+`+LBForceBatches`, `DistributedLB`, and `DiffusionLB`, both under the default
+and under `+LBNoSyncResume`.
 
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the
@@ -591,7 +587,7 @@ record by its sender's factor (`LBCommTable::GetCommData(data, scale)`). Under
 the barrier span and window coincide. Device load is not scaled.
 
 Every PE ends its CUPTI round (`hapiCuptiRoundOver`, from `MigrationDoneImpl`):
-without `+LBSyncResume` a PE can take its next sample before another PE of its
+under `+LBNoSyncResume` a PE can take its next sample before another PE of its
 process ends the round, and would read the round's map. The first call resets
 the round's build; a sampler's build since then stays.
 
