@@ -375,7 +375,7 @@ jobs:
       # the structures headers of ChaNGa's utility repository; without them it
       # prints "skipped" and succeeds, so that output fails the step here.
       # fft-trans needs FFTW3 (libfftw3-dev); charmlu and randomAccess print
-      # "skipped" by design.
+      # "skipped" by design, and charmlu is not built (its build needs cblas.h).
       - name: build miniapps
         id: miniapps-build
         if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.plan.outputs.miniapps != 'false' }}
@@ -386,6 +386,7 @@ jobs:
           echo "STRUCTURES_PATH=$RUNNER_TEMP/utility/structures" >> "$GITHUB_ENV"
           failed=
           for d in reconverse-linux-x86_64/miniapps/charm++/*/; do
+            case "$d" in */charmlu/) continue ;; esac
             echo "::group::build $d"
             make -C "$d" -j4 all STRUCTURES_PATH="$RUNNER_TEMP/utility/structures" 2>&1 | tee "$RUNNER_TEMP/build.log"
             st=${PIPESTATUS[0]}
