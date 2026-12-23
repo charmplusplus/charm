@@ -54,7 +54,7 @@ module migration {
         }
 
         // k stays in scope across the synchronized migration; the when body
-        // keeps the user's reference to it instead of deleting it
+        // keeps the reference of the program in a member instead of deleting it
         when keep(TestMessage* k) {
         serial { kept = k; }
 

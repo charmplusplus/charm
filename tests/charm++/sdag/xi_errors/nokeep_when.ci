@@ -1,4 +1,4 @@
-// error: is not 'nokeep'
+// error: the when body deletes it [combo P57]
 module xe_nokeep_when {
   message M;
   array [1D] A {

@@ -240,7 +240,7 @@ void CEntry::check() {
   } else if (decl_entry->isNoKeep() && decl_entry->param && decl_entry->param->isMessage()) {
     XLAT_ERROR_NOCOL("an entry method that a 'when' waits for and that takes a message is "
                      "not 'nokeep': SDAG keeps the message until the when ends, and the "
-                     "when body deletes it", decl_entry->first_line_);
+                     "when body deletes it [combo P57]", decl_entry->first_line_);
   }
 }
 
