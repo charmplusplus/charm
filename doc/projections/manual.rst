@@ -235,7 +235,9 @@ each kernel, its count, its length and its wait after the launch; and for each
 callback, the *completion delay*, from the end of the stream's work to the
 start of the callback's entry method, in three parts:
 
--  *flag*: the GPU writes the flag by which HAPI detects the completion.
+-  *flag*: the GPU writes the flag by which HAPI detects the completion. With
+   CUDA older than 12.8, or ``+gpueventquery``, HAPI queries an event instead:
+   there is no flag, and the work ends with the stream's last kernel.
 
 -  *notice*: until the PE sees the flag. A PE polls between entry methods, so
    this is long if an entry method is running; the summary lists which.

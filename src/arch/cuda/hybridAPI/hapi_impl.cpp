@@ -1909,7 +1909,11 @@ void recordEvent(hapiStream_t stream, const CkCallback& cb, void* cb_msg, hapiWo
   hapiEvent hev(ev, cb, cb_msg, wr);
   if (hapiGpuTraceWindowOpen()) {
     if (sq.device == HAPI_DEVICE_UNKNOWN) sq.device = hapiStreamDevice(stream);
-    hev.trace = hapiGpuTraceCompletionAdded((void*)stream, sq.device, 0, cb.type);
+    // Before CUDA 12.8 the runtime cannot name a stream's device. It is the
+    // current one, as hapiAddCallback requires (see the abort above).
+    int dev = sq.device;
+    if (dev < 0) hapiCheck(hapiGetDevice(&dev));
+    hev.trace = hapiGpuTraceCompletionAdded((void*)stream, dev, 0, cb.type);
   }
 
   // push event information in this stream's queue; the scheduler polls it
