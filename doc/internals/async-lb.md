@@ -606,20 +606,30 @@ the checkpoint with the step. The mode `CkLBSetAsync` chose is pupped with `LBMa
 At `+restart` each balancer group is rebuilt by its migration constructor and
 then its `pup`. Since no step was in flight, a balancer saves no step state;
 its unpack sets what its constructor sets. The unpack is the place, not the
-migration constructor: `thisgroup` is restored by `IrrGroup::pup`, so a proxy
-made from it in a migration constructor names the wrong group. `BaseLB::pup`
-registers the balancer with `LBManager` at its sequence number again
-(`initLB`), which resets `lbname`, so each family's unpack runs after it and
-sets the name too. `CentralLB::pup` calls its `initLB`, and `TreeLB::pup`
-builds the tree again from the configuration it saved. `DistBaseLB::pup` calls
-its `initLB`: it registers `barrierDone` again as the start function, which
-`CkStartLB` and the hand-over between `+balancer` entries (`turnOn`,
-`turnOff`) use through `startLbFnHdl`, and resets `lb_started`, the arrival
-counts and `myStats`. `DistributedLB::pup` sets the strategy's constants again
-(`InitLB`), and `DiffusionLB::pup` sets its proxy, the process layout and the
-counters again (`initState`), along with the communication recording that a
-run of several processes needs. The neighbour graph is built again at the
-first step after the restart.
+migration constructor, because the base classes' unpacks run after the
+migration constructor and before the derived class's own, and they set what
+that code needs: `seqno` and `lbmgr` (`BaseLB::pup`), the start handle
+(`DistBaseLB::pup`), and `lbname`, which `BaseLB::pup` resets to "Unknown"
+when it registers the balancer with `LBManager` again (`initLB`).
+`CentralLB::pup` calls its `initLB`, which names the balancer "CentralLB", so
+a CentralLB subclass (GreedyRefineCentralLB, MetisLB, ...) prints that name
+after a restart. `TreeLB::pup` builds the tree again from the configuration it
+saved. `DistBaseLB::pup` calls its `initLB`: it registers `barrierDone` again
+as the start function, which `CkStartLB` runs (`LBManager::StartLB` walks the
+registered functions and runs those that are on), and keeps its handle,
+`startLbFnHdl`, which `turnOn` and `turnOff` use at a hand-over between
+`+balancer` entries; it turns the balancer off when `seqno > 0` or under
+`+MetaLBModelDir`, and resets `lb_started`, the arrival counts and `myStats`.
+`DistributedLB::pup` sets the strategy's name and constants again (`InitLB`),
+and `DiffusionLB::pup` its name, the process layout and the counters
+(`initState`), along with the communication recording that a run of several
+processes needs. The neighbour graph is built again at the first step after
+the restart.
+
+The position in the `+balancer` list is not saved: `LBManager::pup` does not
+save `currentLBIndex`, and TreeLB's `current_strategy` is rebuilt at 0. A
+restart therefore starts the list again at its first entry, whichever entry
+the checkpointed run had reached.
 
 ## Helper thread
 
@@ -667,4 +677,6 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
   flush flag.
 - tests/charm++/load_balancing/async_arrival; lbsweep (`-leave`, `-return`,
   `-availpe`, the `decider` lines); ckpt_async (restarts under a CentralLB
-  balancer, DistributedLB and DiffusionLB).
+  balancer, DistributedLB and DiffusionLB). tests/charm++/ckpt_restart (two
+  DistBaseLB balancers, a restart on more PEs and processes) and
+  restart_manual_lb (`-manual`: `CkStartLB` after a restart).
