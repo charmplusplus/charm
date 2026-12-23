@@ -11,6 +11,10 @@ module migration {
     int data[];
   };
 
+  // A message with its own pack and unpack: pack deletes its input, unpack
+  // builds a new message
+  message PackedTestMessage;
+
   array [1D] MigrationTest {
     entry MigrationTest();
 
@@ -18,6 +22,12 @@ module migration {
     entry void sentBefore(TestMessage* msg);
     // Sent after migration, in the ckJustMigratied method
     entry void sentAfter(TestMessage* msg);
+    // Sent before migration; the element keeps it in a member, which its own
+    // pup moves, while SDAG also has it in scope
+    entry void keep(TestMessage* msg);
+    // Packed messages: one sent before the synchronized migration, one after
+    entry void packedBefore(PackedTestMessage* msg);
+    entry void packedAfter(PackedTestMessage* msg);
 
     // All three are sent at the start of the test and will be received
     // throughout the SDAG function after various types of migration.
@@ -39,7 +49,14 @@ module migration {
         serial {
           TestMessage* msg = new (thisIndex+1) TestMessage(thisIndex, CkMyPe());
           thisProxy[thisIndex].sentBefore(msg);
+          thisProxy[thisIndex].keep(new (thisIndex+1) TestMessage(thisIndex, CkMyPe()));
+          thisProxy[thisIndex].packedBefore(new PackedTestMessage(thisIndex, CkMyPe()));
         }
+
+        // k stays in scope across the synchronized migration; the when body
+        // keeps the user's reference to it instead of deleting it
+        when keep(TestMessage* k) {
+        serial { kept = k; }
 
         // Synchronized migration: QD calls doMigration, nothing else happens
         // until migrationDone is called.
@@ -60,7 +77,15 @@ module migration {
             CkAssert(msg2->pe >= 0 && msg2->pe < CkNumPes());
             CkAssert(msg1->validate());
             CkAssert(msg2->validate());
+            donePair(msg1, msg2);
           }
+
+          // packedBefore migrated in the buffer; packedAfter did not
+          serial {
+            thisProxy[thisIndex].packedAfter(new PackedTestMessage(thisIndex, CkMyPe()));
+          }
+          when packedBefore(PackedTestMessage* p1), packedAfter(PackedTestMessage* p2)
+            serial { donePacked(p1, p2); }
 
           // Receive one of the calls, which should have been correctly pupped
           case {
@@ -68,6 +93,9 @@ module migration {
             when call2() serial { thisProxy[thisIndex].response2(); }
             when call3() serial { thisProxy[thisIndex].response3(); }
           }
+        }
+
+        serial { doneKept(); }
         }
 
         // Anytime migration: chares migrate without waiting for QD, and this
@@ -86,6 +114,7 @@ module migration {
           CkAssert(msg2->pe >= 0 && msg2->pe < CkNumPes());
           CkAssert(msg1->validate());
           CkAssert(msg2->validate());
+          donePair(msg1, msg2);
         }
 
         // Receive another call before all migration completes
@@ -123,6 +152,9 @@ module migration {
         when response3() serial { CkAbort("Extra response3\n"); }
         when doMigration() serial { CkAbort("Extra doMigration\n"); }
         when migrationDone() serial { CkAbort("Extra migrationDone\n"); }
+        when keep(TestMessage* msg) serial { CkAbort("Extra keep\n"); }
+        when packedBefore(PackedTestMessage* msg) serial { CkAbort("Extra packedBefore\n"); }
+        when packedAfter(PackedTestMessage* msg) serial { CkAbort("Extra packedAfter\n"); }
       }
     }
   }

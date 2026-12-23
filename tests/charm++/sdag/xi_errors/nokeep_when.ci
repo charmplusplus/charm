@@ -1,0 +1,11 @@
+// error: is not 'nokeep'
+module xe_nokeep_when {
+  message M;
+  array [1D] A {
+    entry A();
+    entry [nokeep] void f(M *m);
+    entry void run() {
+      when f(M *m) serial { }
+    };
+  };
+};

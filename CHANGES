@@ -193,6 +193,13 @@ Since beta1:
   PE for completion flags, not device 0; a callback whose event cannot
   be recorded aborts instead of running before its work ends (#4559).
 
+- Fixed, SDAG: a message buffered for a when keeps its three
+  references when the element migrates. Before, the when body's delete
+  of such a message was a second free on the new PE, and the copy on
+  the old PE was never freed (#4619). charmxi now rejects [nokeep] on
+  an entry method that a when waits for and that takes a message: the
+  when body deletes the message.
+
 - Fixed, other: CharmLibExit hang in user-driven interop (#4505); the
   MPI interop TCP rendezvous port race (#4371); CkIO reads above offset
   0 and in the last reader's extra bytes (#4495, fixes #4494); Collide

@@ -237,6 +237,10 @@ void CEntry::check() {
       for (std::list<Entry*>::iterator it = clist.begin(); it != clist.end(); ++it)
         XLAT_NOTE("candidate method not viable: type signatures must match exactly",
                   (*it)->first_line_);
+  } else if (decl_entry->isNoKeep() && decl_entry->param && decl_entry->param->isMessage()) {
+    XLAT_ERROR_NOCOL("an entry method that a 'when' waits for and that takes a message is "
+                     "not 'nokeep': SDAG keeps the message until the when ends, and the "
+                     "when body deletes it", decl_entry->first_line_);
   }
 }
 
