@@ -30,12 +30,27 @@ $(TARGET).o: $(TARGET).C $(TARGET).decl.h
 $(TARGET)CUDA.o: $(TARGET).cu
 	$(NVCC) -c $< -o $@
 
-# The whole run less the part with tracing off; the part after traceBegin()
-# only; and at most 50 kernels of the first.
+# check.py gets the callbacks whose kernels must be recorded; no other may be.
+# on, events   1 PE; completions by HAPI's flag, and by event (as with CUDA
+#              older than 12.8, where the first line does not use flags either)
+# threads      2 PEs: tracing goes off on PE 0 first, and stays on in the
+#              process until the worker's PE stops too
+# processes    2 processes: the kernels are in the second one's file
+# off          the part after traceBegin() only
+# limit        at most 50 kernels of the first line's 80
+ON = idleDone busyDone queuedDone againDone
+RUNS = on events threads processes off limit
+
 test: all
-	rm -rf out && mkdir -p out/on out/off out/limit
+	rm -rf out && mkdir -p $(RUNS:%=out/%)
 	./$(TARGET) +p1 +gputrace +traceroot out/on > out/on.txt
-	python3 check.py out/on out/on.txt idleDone busyDone queuedDone againDone
+	python3 check.py out/on out/on.txt $(ON)
+	./$(TARGET) +p1 +gputrace +gpueventquery +traceroot out/events > out/events.txt
+	python3 check.py out/events out/events.txt $(ON)
+	./$(TARGET) +p2 +gputrace +traceroot out/threads > out/threads.txt
+	python3 check.py out/threads out/threads.txt $(ON) partlyDone
+	TESTRUN_PROCS=2 $(call run, ./$(TARGET) +p2 +gputrace +traceroot out/processes ) > out/processes.txt
+	python3 check.py out/processes out/processes.txt $(ON) partlyDone
 	./$(TARGET) +p1 +gputrace +traceoff +traceroot out/off > out/off.txt
 	python3 check.py out/off out/off.txt againDone
 	./$(TARGET) +p1 +gputrace +gputracelimit 50 +traceroot out/limit > out/limit.txt

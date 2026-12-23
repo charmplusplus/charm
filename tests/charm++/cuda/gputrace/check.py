@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """check.py <trace folder> <program output> <callback>...
 
-The +gputrace file of a run of ./gputrace: 20 kernels for each callback named,
-and no other; with the known delays, each in its stage and as long as the
-program saw it."""
+The +gputrace files of a run of ./gputrace: 20 kernels for each callback named
+and no other, all launched by the last PE and in its process's file, and every
+completion in the order that the program made. The delays are printed only:
+how long they are depends on the machine."""
 
+import bisect
 import os
 import statistics
 import sys
@@ -16,45 +18,95 @@ for d in "../../../../bin", "../../../../src/scripts":
 sys.dont_write_bytecode = True
 import projections_gpu_rows as rows
 
+EACH = 20
+FILLERS_AFTER = 4  # of the 5, those behind the one in which the work ends
+# The program's entry methods. The runtime's own can run at any time.
+OURS = ("next", "idle", "busy", "queued", "partly", "untraced", "again", "filler")
+
 folder, output, names = sys.argv[1], sys.argv[2], sys.argv[3:]
 
 
-def check(what, ok, got):
-    print("  %-52s %-4s %s" % (what, "ok" if ok else "BAD", got))
-    if not ok:
+def check(what, bad, got=""):
+    """bad: a list of what is wrong, or whether it is."""
+    count = len(bad) if isinstance(bad, list) else int(bad)
+    print("  %-58s %-4s %s" % (what, "BAD" if count else "ok", got))
+    if count:
+        if isinstance(bad, list):
+            print("    %d wrong, the first: %s" % (count, bad[0]))
         sys.exit("check.py: FAILED")
 
 
 trace = rows.Trace(folder + "/gputrace.sts")
-process = rows.Process(trace.path(trace.gpu[0]))
-logs = {pe: rows.PeLog(trace, pe) for pe in trace.logs}
-rows.find_callbacks(trace, process, logs)
-with open(output) as f:
-    saw = [line.split()[1:] for line in f if line.startswith("SAW ")]
-saw = [(n, float(a), float(b)) for n, a, b in saw if n in names]
-done = sorted(process.completions, key=lambda c: c.seen)
-
 print("%s: %s" % (folder, " ".join(names)))
-check("kernels", len(process.kernels) == 20 * len(names), len(process.kernels))
-check("kernels without a launching PE", all(k.pe == 0 for k in process.kernels),
-      sum(k.pe != 0 for k in process.kernels))
-check("callbacks", [c.callback.split("(")[0] for c in done] == [n for n, _, _ in saw],
-      len(done))
-check("completions without their flag's write",
-      all(c.flag_start is not None for c in done),
-      sum(c.flag_start is None for c in done))
+check("a file from every process", len(trace.gpu) != trace.nodes, len(trace.gpu))
+processes = [rows.Process(trace.path(trace.gpu[n])) for n in sorted(trace.gpu)]
+logs = {pe: rows.PeLog(trace, pe) for pe in trace.logs}
+for p in processes:
+    rows.find_callbacks(trace, p, logs)
+with open(output) as f:
+    text = f.read()
+saw = [line.split()[1:] for line in text.split("\n") if line.startswith("SAW ")]
+saw = [(name, float(t)) for name, t in saw if name in names]
+flags = "Completion detection: event queries" not in text
 
-worst = max(abs((b - c.done) - c.stages()[3]) for (_, _, b), c in zip(saw, done))
-check("total delay against the program's, worst (us)", worst < 20, "%.1f" % worst)
-# Not the worst: the first flag after CUPTI starts comes some 100 us late.
-gap = statistics.median(c.done - k.end for k, c in zip(process.kernels, done))
-check("from a kernel's end to its flag, median (us)", -1 < gap < 10, "%.1f" % gap)
-expected = {  # notice and queue: from, to (us)
-    "idleDone": ((-1, 20), (-1, 20)), "againDone": ((-1, 20), (-1, 20)),
-    "busyDone": ((430, 570), (-1, 20)), "queuedDone": ((-1, 210), (700, 1010))}
+process = processes[-1]
+worker = process.first_pe + process.pes - 1
+kernels = process.kernels
+done = sorted(process.completions, key=lambda c: c.seen)
+spans = [(a, b, trace.entry_names[e].split("(")[0]) for a, b, e in logs[worker].spans]
+starts = [s[0] for s in spans]
+
+
+def running(t):
+    """(begin, end, name) of the worker PE's entry method at t."""
+    i = bisect.bisect_right(starts, int(t)) - 1
+    return spans[i] if i >= 0 and int(t) <= spans[i][1] else (None, None, None)
+
+
+check("nothing in the other processes' files",
+      [p.path for p in processes[:-1] if p.kernels or p.completions])
+check("kernels", len(kernels) != EACH * len(names), len(kernels))
+check("launched by PE %d" % worker, [k for k in kernels if k.pe != worker])
+check("callbacks, in the program's order",
+      [c.callback.split("(")[0] if c.callback else None for c in done] != [n for n, _ in saw],
+      len(done))
+check("completions on their kernel's device",
+      [(c.device, k.device) for c, k in zip(done, kernels) if c.device != k.device])
+
+# Work of one stream, in one clock.
+after = [k.start for k in kernels[1:]] + [float("inf")]
+if flags:
+    check("kernel, its flag, the next kernel: in this order",
+          [(k.end, c.flag_start, c.flag_end, n) for k, c, n in zip(kernels, done, after)
+           if c.flag_start is None or not k.end <= c.flag_start <= c.flag_end <= n])
+else:
+    check("no flags: the work ends with its kernel",
+          [(k.end, c.flag_start, c.done) for k, c in zip(kernels, done)
+           if c.flag_start is not None or c.done != k.end])
+
+# The PE, in the trace clock.
+check("the callback found is the one that ran",
+      [(c.callback, c.start, t, running(t)) for c, (name, t) in zip(done, saw)
+       if c.start is None or running(t)[2] != name or not running(t)[0] <= c.start <= t])
+for name, during, between in (("busyDone", "busy", 0),
+                              ("queuedDone", "filler", FILLERS_AFTER)):
+    mine = [c for c, (n, _) in zip(done, saw) if n == name]
+    if not mine:
+        continue
+    ends = [c.done if c.flag_end is None else c.flag_end for c in mine]
+    check("%s: the work ends in %s()" % (name, during),
+          [(t, running(t)) for t in ends if running(t)[2] != during])
+    check("%s: seen after that %s()" % (name, during),
+          [(c.seen, running(t)) for c, t in zip(mine, ends) if c.seen < running(t)[1]])
 for name in names:
-    stages = [c.stages() for c in done if c.callback.startswith(name)]
-    for i, stage in (1, "notice"), (2, "queue"):
-        value = statistics.median(s[i] for s in stages)
-        low, high = expected[name][i - 1]
-        check("%s, median %s (us)" % (name, stage), low < value < high, "%.1f" % value)
+    want = ["filler"] * FILLERS_AFTER if name == "queuedDone" else []
+    ran = [[s[2] for s in spans if int(c.seen) <= s[0] < int(c.start) and s[2] in OURS]
+           for c, (n, _) in zip(done, saw) if n == name]
+    check("%s: %d of our entry methods ahead of it" % (name, len(want)),
+          [r for r in ran if r != want])
+
+for name in names:
+    stages = zip(*[c.stages() for c, (n, _) in zip(done, saw) if n == name])
+    print("  %-14s median delay (us, not checked): %s" % (name, ", ".join(
+        "%s %s" % (what, "-" if None in s else "%.1f" % statistics.median(s))
+        for what, s in zip(("flag", "notice", "queue", "total"), stages))))
