@@ -47,7 +47,9 @@ update() {
   git -C "$d" fetch -q origin || return 1
   git -C "$d" checkout -q --detach "$REF" || return 1
   git -C "$d" submodule -q update --init || return 1
-  git -C "$d" clean -q -fdx || return 1
+  # -ff: the build directory holds a git clone (LCI) that one -f leaves, and
+  # the build then refuses the half-removed directory.
+  git -C "$d" clean -q -ffdx || return 1
   # The clean leaves the top-level bin, include and lib links of the last
   # build dangling until the build remakes them.
   echo "$1: charm $(git -C "$d" rev-parse --short=9 HEAD)"
@@ -123,6 +125,7 @@ case "${1:-}" in
 
   report)
     cd "$ROOT/cpu/charm" || exit 1
+    module load python/3.9.5   # the system python3 is 3.6
     python3 tests/site/report.py anvil "cpu-2nodes=$ROOT/cpu/charm" "gpu-1node=$ROOT/gpu/charm"
     ;;
 
