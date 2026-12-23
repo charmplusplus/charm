@@ -603,6 +603,24 @@ DistributedLB step), and after ten seconds says so and states the rule: nothing
 the step needs may wait for the checkpoint. An element that never joins holds
 the checkpoint with the step. The mode `CkLBSetAsync` chose is pupped with `LBManager`.
 
+At `+restart` each balancer group is rebuilt by its migration constructor and
+then its `pup`. Since no step was in flight, a balancer saves no step state;
+its unpack sets what its constructor sets. The unpack is the place, not the
+migration constructor: `thisgroup` is restored by `IrrGroup::pup`, so a proxy
+made from it in a migration constructor names the wrong group. `BaseLB::pup`
+registers the balancer with `LBManager` at its sequence number again
+(`initLB`), which resets `lbname`, so each family's unpack runs after it and
+sets the name too. `CentralLB::pup` calls its `initLB`, and `TreeLB::pup`
+builds the tree again from the configuration it saved. `DistBaseLB::pup` calls
+its `initLB`: it registers `barrierDone` again as the start function, which
+`CkStartLB` and the hand-over between `+balancer` entries (`turnOn`,
+`turnOff`) use through `startLbFnHdl`, and resets `lb_started`, the arrival
+counts and `myStats`. `DistributedLB::pup` sets the strategy's constants again
+(`InitLB`), and `DiffusionLB::pup` sets its proxy, the process layout and the
+counters again (`initState`), along with the communication recording that a
+run of several processes needs. The neighbour graph is built again at the
+first step after the restart.
+
 ## Helper thread
 
 `LBOffThread.h`: one persistent thread per process (Linux), started on first
@@ -638,7 +656,8 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
 - src/ck-ldb/LBManager.{h,C,ci}: `+LBAsync`, `CkLBSetAsync`, `resume_epoch`,
   the ledger, `+LBPeerDecision`, `+LBScatterThreshold`, `+MetaLBGpuTrigger`,
   `set_avail_vector`, `setDecidedAvail`.
-- src/ck-ldb/DistBaseLB.C: barrier hold, ledger use.
+- src/ck-ldb/DistBaseLB.C: barrier hold, ledger use, `initLB` and `pup`
+  (restart); DistributedLB.C, DiffusionLB.C: their `pup`.
 - src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread, the
   availability vector's hand-off.
 - src/ck-ldb/MetaBalancer.{h,C,ci}: GPU sample stream and vote.
@@ -647,4 +666,5 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
 - src/arch/cuda/hybridAPI/hapi.h, hapi_impl.cpp: joined-object exclusion,
   flush flag.
 - tests/charm++/load_balancing/async_arrival; lbsweep (`-leave`, `-return`,
-  `-availpe`, the `decider` lines).
+  `-availpe`, the `decider` lines); ckpt_async (restarts under a CentralLB
+  balancer, DistributedLB and DiffusionLB).

@@ -29,7 +29,20 @@ static void lbinit()
       "Diffuses load between neighbouring processes, then places each process's objects on its PEs");
 }
 
-DiffusionLB::DiffusionLB(const CkLBOptions& opt) : CBase_DiffusionLB(opt)
+DiffusionLB::DiffusionLB(const CkLBOptions& opt) : CBase_DiffusionLB(opt) { initState(); }
+
+// Sets nothing: thisgroup, which initState's proxy needs, is restored by the
+// pup that follows.
+DiffusionLB::DiffusionLB(CkMigrateMessage* m) : CBase_DiffusionLB(m) {}
+
+// The unpack at a restart sets what the constructor sets.
+void DiffusionLB::pup(PUP::er& p)
+{
+  if (p.isUnpacking()) initState();
+}
+
+// The registration, the layout and the counters, at construction and restart.
+void DiffusionLB::initState()
 {
 #if CMK_LBDB_ON
   if (_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr) turnOff();
@@ -37,14 +50,6 @@ DiffusionLB::DiffusionLB(const CkLBOptions& opt) : CBase_DiffusionLB(opt)
   // and the objects that move between processes.
   if (CkNumNodes() > 1) LBTurnCommOn();
 #endif
-  initState();
-}
-
-DiffusionLB::DiffusionLB(CkMigrateMessage* m) : CBase_DiffusionLB(m) { initState(); }
-
-// The layout and the counters, the same after construction and migration.
-void DiffusionLB::initState()
-{
   lbname = "DiffusionLB";
   thisProxy = CProxy_DiffusionLB(thisgroup);
   myProc = CkMyNode();

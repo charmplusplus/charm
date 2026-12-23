@@ -91,8 +91,19 @@ void DistBaseLB::InvokeLB() {
 }
 
 DistBaseLB::DistBaseLB(const CkLBOptions &opt): CBase_DistBaseLB(opt) {
+  initLB(opt);
+}
+
+// No step is in flight at a checkpoint, so nothing is saved: the unpack at a
+// restart sets what the constructor sets (doc/internals/async-lb.md,
+// Checkpoints).
+void DistBaseLB::pup(PUP::er &p) {
+  if (p.isUnpacking()) initLB(CkLBOptions(seqno));
+}
+
+void DistBaseLB::initLB(const CkLBOptions &opt) {
 #if CMK_LBDB_ON
-  lbname = (char *)"DistBaseLB";
+  lbname = "DistBaseLB";
   thisProxy = CProxy_DistBaseLB(thisgroup);
   startLbFnHdl = lbmgr->AddStartLBFn(this, &DistBaseLB::barrierDone);
 

@@ -31,6 +31,7 @@ public:
 
   DiffusionLB(const CkLBOptions&);
   DiffusionLB(CkMigrateMessage* m);
+  void pup(PUP::er& p) override;
 
   // Every PE: its statistics, to its process's root, with its bit for
   // resuming the step on every PE together (LBManager::stepSyncBit).

@@ -30,6 +30,7 @@ class DistributedLB : public CBase_DistributedLB {
 public:
   DistributedLB(const CkLBOptions &);
   DistributedLB(CkMigrateMessage *m);
+  void pup(PUP::er &p);
   static void initnodeFn(void);
 
   void GossipLoadInfo(int, int, int[], double[]);
