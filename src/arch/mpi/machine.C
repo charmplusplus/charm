@@ -1464,6 +1464,20 @@ void LrtsInit(int *argc, char ***argv, int *numNodes, int *myNodeID) {
 #endif
       MPI_Init_thread(argc, argv, thread_level, &provided);
       _thread_provided = provided;
+#if CMK_SMP
+      if (wantThreadMultiple && provided != MPI_THREAD_MULTIPLE) {
+        /* Continuing would lead to the crash or hang that the option is meant to prevent.
+         * No CmiAbort: the comm thread is not running yet. */
+        int rank;
+        MPI_Comm_rank(MPI_COMM_WORLD, &rank);
+        if (rank == 0) {
+          fprintf(stderr, "Charm++> Error: +mpi_thread_multiple was given, but the MPI library provides only %s\n",
+                  thread_level_tostring(provided));
+          fflush(stderr);
+          MPI_Abort(MPI_COMM_WORLD, 1);
+        }
+      }
+#endif
     }
 
     largc = *argc;
@@ -1510,10 +1524,6 @@ void LrtsInit(int *argc, char ***argv, int *numNodes, int *myNodeID) {
     }
 
 #if CMK_SMP
-    if (wantThreadMultiple && _thread_provided != MPI_THREAD_MULTIPLE && myNID == 0) {
-        fprintf(stderr, "Charm++> Warning: +mpi_thread_multiple was given, but MPI provides only %s; "
-                "calling MPI from worker threads is not safe\n", thread_level_tostring(_thread_provided));
-    }
     if (Cmi_smp_mode_setting == COMM_THREAD_ONLY_RECV && _thread_provided != MPI_THREAD_MULTIPLE) {
         Cmi_smp_mode_setting = COMM_THREAD_SEND_RECV; 
         if ((myNID == 0) && (!quietMode)) {

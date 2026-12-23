@@ -9,13 +9,14 @@ mainmodule mpi_worker_threads {
     entry void quiet();
   };
 
-  nodegroup MpiCaller {
+  group MpiCaller {
     entry MpiCaller();
-    entry void run(int iters);
+    entry void run();
   };
 
   group Traffic {
     entry Traffic();
+    entry void watchdog();
     entry void ping(int hops, int n, char data[n]);
     entry void stop();
   };

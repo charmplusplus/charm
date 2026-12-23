@@ -12520,18 +12520,23 @@ MPI thread level
 ^^^^^^^^^^^^^^^^
 
 In SMP mode, the MPI versions of Charm++ initialize MPI with
-``MPI_THREAD_FUNNELED``: only the communication thread may call MPI. An
-application that calls MPI itself from an entry method, directly or
+``MPI_THREAD_FUNNELED``, which does not allow worker threads to call MPI.
+An application that calls MPI itself from an entry method, directly or
 through a library such as Zoltan2, does so from a worker thread and needs
 a higher level:
 
 ``+mpi_thread_multiple``
    Initialize MPI with ``MPI_THREAD_MULTIPLE``, so that worker threads may
-   call MPI. The communication thread still makes all MPI calls of the
-   Charm++ runtime. The application must use its own communicators, or
-   ``MPI_COMM_WORLD``. A warning is printed if the MPI library does not
-   provide this level. The option has no effect in non-SMP versions, or
-   when the application initializes MPI before Charm++.
+   call MPI. The communication thread still does all sends and receives of
+   the Charm++ runtime. The program aborts at startup if the MPI library
+   does not provide this level. Use the option only if the application
+   needs it: it applies to the whole run, and its cost depends on the MPI
+   library.
+
+The option has no effect in non-SMP versions, or when the application
+initializes MPI before calling ``CharmLibInit``. In the latter case the
+application must itself request ``MPI_THREAD_MULTIPLE`` with
+``MPI_Init_thread``.
 
 .. _io buffer options:
 
