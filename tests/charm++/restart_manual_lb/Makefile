@@ -36,6 +36,21 @@ test: all
 	-sync
 	$(call run, ./restart_manual_lb +p4 -manual +balancer DiffusionLB +restart log )
 	-rm -rf log
+	# Two DistBaseLB balancers in manual mode: the first run's step 0 is
+	# DistributedLB's, steps 1 and 2 DiffusionLB's. A restart starts the list
+	# again at its first entry, so CkStartLB must run only DistributedLB at step
+	# 3 (DiffusionLB, seqno 1, is off) and, after the hand-over, only DiffusionLB
+	# at steps 4 and 5.
+	$(call run, ./restart_manual_lb +p4 -manual +balancer DistributedLB +balancer DiffusionLB )
+	-sync
+	@$(call run, ./restart_manual_lb +p4 -manual +balancer DistributedLB +balancer DiffusionLB +LBDebug 1 +restart log ) > manual-list.out 2>&1; \
+	rc=$$?; cat manual-list.out; if [ $$rc -ne 0 ]; then exit $$rc; fi; \
+	grep "\[DistributedLB\] Load balancing step 3 starting" manual-list.out > /dev/null && \
+	grep "\[DiffusionLB\] Load balancing step 4 starting" manual-list.out > /dev/null && \
+	grep "DiffusionLB> step 5 finished" manual-list.out > /dev/null && \
+	! grep -E "\[DiffusionLB\] Load balancing step 3 starting|\[DistributedLB\] Load balancing step (4|5) starting" manual-list.out > /dev/null || \
+	  { echo "restart_manual_lb: the manual +balancer list after the restart ran the wrong balancer"; exit 1; }
+	-rm -rf log manual-list.out
 
 testp: all
 	-rm -rf log
@@ -49,5 +64,5 @@ smptest:
 	@echo "restart_manual_lb: no separate smptest"
 
 clean:
-	rm -f *.decl.h *.def.h *.o restart_manual_lb charmrun
+	rm -f *.decl.h *.def.h *.o restart_manual_lb charmrun manual-list.out
 	rm -rf log/

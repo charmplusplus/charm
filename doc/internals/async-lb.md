@@ -618,13 +618,13 @@ saved. `DistBaseLB::pup` calls its `initLB`: it registers `barrierDone` again
 as the start function, which `CkStartLB` runs (`LBManager::StartLB` walks the
 registered functions and runs those that are on), and keeps its handle,
 `startLbFnHdl`, which `turnOn` and `turnOff` use at a hand-over between
-`+balancer` entries; it turns the balancer off when `seqno > 0` or under
-`+MetaLBModelDir`, and resets `lb_started`, the arrival counts and `myStats`.
-`DistributedLB::pup` sets the strategy's name and constants again (`InitLB`),
-and `DiffusionLB::pup` its name, the process layout and the counters
-(`initState`), along with the communication recording that a run of several
-processes needs. The neighbour graph is built again at the first step after
-the restart.
+`+balancer` entries; it turns the balancer off when `seqno > 0` or with
+`+MetaLB` and `+MetaLBModelDir`, resets `lb_started` and the arrival counts,
+and sets `myStats.pe_speed` and `myStats.from_pe`. `DistributedLB::pup` sets
+the strategy's name and constants again (`InitLB`), and `DiffusionLB::pup` its
+name, the process layout and the counters (`initState`), along with the
+communication recording that a run of several processes needs. The neighbour
+graph is built again at the first step after the restart.
 
 The position in the `+balancer` list is not saved: `LBManager::pup` does not
 save `currentLBIndex`, and TreeLB's `current_strategy` is rebuilt at 0. A
@@ -679,4 +679,5 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
   `-availpe`, the `decider` lines); ckpt_async (restarts under a CentralLB
   balancer, DistributedLB and DiffusionLB). tests/charm++/ckpt_restart (two
   DistBaseLB balancers, a restart on more PEs and processes) and
-  restart_manual_lb (`-manual`: `CkStartLB` after a restart).
+  restart_manual_lb (`-manual`: `CkStartLB` after a restart, also with a
+  `+balancer` list).

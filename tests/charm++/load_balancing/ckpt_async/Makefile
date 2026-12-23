@@ -37,13 +37,15 @@ test: all
 	# state their pup sets, must be the named balancer's step 1 and must move an
 	# element (-move8). At 2 PEs the rotating loads leave nothing for DiffusionLB
 	# to improve at iteration 8, so those rows load PE 0 instead (-heavy-pe0).
+	# The +p4 DistributedLB rows have no -move8: its random picks move nothing
+	# there in about 1 run in 1,500 (0.4^8).
 	-rm -rf $(DIST_CKPTS)
 	$(call run, $(RUN) A ckptD2 +p2 +balancer DistributedLB )
 	-sync
 	$(call restart_by,+p2 +balancer DistributedLB -heavy-pe0 -move8 +restart ckptD2,DistributedLB)
 	$(call run, $(RUN) A ckptD4 +p4 +balancer DistributedLB )
 	-sync
-	$(call restart_by,+p4 +balancer DistributedLB -move8 +restart ckptD4,DistributedLB)
+	$(call restart_by,+p4 +balancer DistributedLB +restart ckptD4,DistributedLB)
 	$(call run, $(RUN) A ckptF2 +p2 +balancer DiffusionLB )
 	-sync
 	$(call restart_by,+p2 +balancer DiffusionLB -heavy-pe0 -move8 +restart ckptF2,DiffusionLB)
@@ -58,7 +60,7 @@ test: all
 	# restored balancer with seqno > 0; ckpt_restart's DistributedLB row does.
 	$(call run, $(RUN) A ckptC4 +p4 +balancer DistributedLB +balancer DiffusionLB )
 	-sync
-	$(call restart_by,+p4 +balancer DistributedLB +balancer DiffusionLB -move8 +restart ckptC4,DistributedLB)
+	$(call restart_by,+p4 +balancer DistributedLB +balancer DiffusionLB +restart ckptC4,DistributedLB)
 	-rm -rf $(DIST_CKPTS) restart-lb.out
 
 DIST_CKPTS = ckptD2 ckptD4 ckptF2 ckptF4 ckptC4
