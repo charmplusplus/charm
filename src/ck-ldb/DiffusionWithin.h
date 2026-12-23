@@ -24,7 +24,8 @@
 //
 // Fixed objects are placed first. The movable ones follow by decreasing load:
 // first every one that fits on its current rank under the cap, then the rest,
-// each on the least loaded rank (the one with fewer objects on a tie).
+// each on the least loaded rank, or on its current rank when that one is
+// among the least loaded (doc/internals/diffusion-lb.md, "Within a process").
 inline std::vector<int> diffusionWithinAllocate(const std::vector<double>& load,
                                                 const std::vector<int>& current,
                                                 const std::vector<char>& movable, int pes,
@@ -59,18 +60,33 @@ inline std::vector<int> diffusionWithinAllocate(const std::vector<double>& load,
   for (int i : order)
     if (valid(current[i]) && rankLoad[current[i]] + load[i] <= cap) place(i, current[i]);
 
-  // The least loaded rank, the one with fewer objects on a tie, then the
-  // lower rank: a min-heap of (load, count, rank).
+  // pending[r]: objects on rank r not placed yet.
+  std::vector<int> pending(pes, 0);
+  for (int i : order)
+    if (rank[i] < 0 && valid(current[i])) pending[current[i]]++;
+
+  // The least loaded rank, then the one with fewer objects placed or pending
+  // on it, then the lower rank: a min-heap of (load, count, rank), with stale
+  // entries skipped.
   typedef std::tuple<double, int, int> Slot;
+  auto slot = [&](int r) { return Slot(rankLoad[r], rankCount[r] + pending[r], r); };
   std::priority_queue<Slot, std::vector<Slot>, std::greater<Slot>> least;
-  for (int r = 0; r < pes; r++) least.push(Slot(rankLoad[r], rankCount[r], r));
+  for (int r = 0; r < pes; r++) least.push(slot(r));
   for (int i : order)
   {
     if (rank[i] >= 0) continue;
-    const int best = std::get<2>(least.top());
-    least.pop();
+    while (least.top() != slot(std::get<2>(least.top()))) least.pop();
+    const int c = current[i];
+    int best = std::get<2>(least.top());
+    if (valid(c))
+    {
+      pending[c]--;
+      // A move would not lower the larger of the two ranks' loads.
+      if (rankLoad[c] <= rankLoad[best]) best = c;
+    }
     place(i, best);
-    least.push(Slot(rankLoad[best], rankCount[best], best));
+    least.push(slot(best));
+    if (valid(c) && c != best) least.push(slot(c));
   }
   return rank;
 }

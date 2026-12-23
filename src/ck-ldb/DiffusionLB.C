@@ -428,6 +428,19 @@ void DiffusionLB::acrossProcess()
     }
     metric.setReceiverCapacity(capH, capG);
   }
+  // This process's load with the flow the rounds bring it, and each
+  // neighbour's without this process's flow to it: its notional load in the
+  // last round, less what this process planned to send it before that round.
+  {
+    double inflow = 0.0;
+    std::vector<double> recvLoad(neighborCount);
+    for (int i = 0; i < neighborCount; i++)
+    {
+      inflow += std::max(0.0, -toSendLoad[i]);
+      recvLoad[i] = loadNeighbors[i] - (toSendLoad[i] - prevRoundToSend[i]);
+    }
+    metric.setImprovementCheck(myLoad + inflow, recvLoad);
+  }
 
   double planOut = 0.0;
   for (double q : quota)
@@ -458,9 +471,9 @@ void DiffusionLB::acrossProcess()
   crossOut = (int)moves.size();
   if (_lb_args.debug() >= 2)
     CkPrintf("[DiffusionLB] process %d: plan out %.6f, shed %.6f in %d object(s)%s; %d priced "
-             "out, %d refused by the receiver check\n",
+             "out, %d refused by the receiver check, %d by the improvement check\n",
              myProc, planOut, shed, crossOut, capReached ? " (cap reached)" : "",
-             metric.rejectedCount(), metric.slackRefusals);
+             metric.rejectedCount(), metric.slackRefusals, metric.improveRefusals);
   for (int i = 0; i < neighborCount; i++)
     thisProxy[rootOf(neighbors[i])].ReceiveTokens(myProc, tokens[i]);
   acrossDone = true;

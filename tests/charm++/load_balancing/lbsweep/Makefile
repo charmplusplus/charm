@@ -429,6 +429,19 @@ endif
 	# without room around them), a process whose partner has no room left
 	# (-graphcheck in lbsweep.C).
 	TESTRUN_PROCS=1 $(call run, ./lbsweep +p1 -graphcheck 1)
+	# DiffusionLB's selection between processes and placement within one on
+	# fixed inputs (-selectcheck in lbsweep.C): no move that cannot lower the
+	# larger of the two loads.
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p1 -selectcheck 1)
+	# DiffusionLB with fewer elements than PEs, or one per PE: after step 0
+	# every element has a PE of its own, no placement is better, and nothing
+	# may move (-maxmig 0). Uniform loads that the elements on every fourth PE
+	# report 5% high, on PEs that change at every step (-noise), in one
+	# process of 8 PEs and, in the 2-process run, in two of 4; loads that
+	# differ and change at every step (-profile ramp) in one process (in
+	# several, the process loads change too, and moves between them are due).
+	$(call run, ./lbsweep +p8 -n 7 -steps 6 -profile uniform -nonmig 0 -noise 0.05 -expect improve -tol 1.01 -maxmig 0 +balancer DiffusionLB)
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p8 -n 8 -steps 6 -profile ramp -nonmig 0 -expect improve -tol 1.01 -maxmig 0 +balancer DiffusionLB)
 	# The decision on a PE that leaves or stays; broadcast, scattered (threshold
 	# 2 reaches the copy loop of ScatterMigrationResults), in the search; and
 	# the vector changed twice (-return 3).

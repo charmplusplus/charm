@@ -1066,6 +1066,14 @@ Arrays, reductions, multicast and load balancing:
   restart from a checkpoint: the first step after +restart can hang
   (#4565). (#4566)
 
+- DiffusionLB moves an object only when the move lowers the larger of
+  the two loads. Inside a process, an object that does not fit on its PE
+  stays there when that PE is among the least loaded: with one object or
+  fewer per PE it moved objects at every step (18 to 43 of SpECTRE's 48
+  or 64 elements on 8 or 16 processes of 8 PEs). Between processes, an
+  object goes to a neighbour only if the neighbour, with it, stays below
+  the sender.
+
 - TreeLB's +LBNoBackground now drops only the measured background load
   and keeps the load of non-migratable objects, as CentralLB does;
   before, TreeLB-based balancers ignored non-migratable load under that

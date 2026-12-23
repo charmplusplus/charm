@@ -3431,11 +3431,16 @@ Listed below are the distributed load balancers:
   a heavy object on its boundary with that neighbour first and then objects
   that communicate with the ones already chosen, so that each neighbour
   receives a connected piece; objects that communicate with no other object
-  of the process are taken one after another. Last, each process places
+  of the process are taken one after another. An object goes to a neighbour
+  only if the neighbour's load with it stays below the process's own load,
+  both as the rounds plan them. Last, each process places
   every object it now holds, staying or arriving, on one of its PEs:
   heaviest first, an object stays on its PE while that PE's load stays
   within the within-process tolerance of the process's mean, and the
-  others go to the least loaded PE. With one process only this last part
+  others go to the least loaded PE, or stay on their own PE when it is
+  among the least loaded, so that with one object per PE or fewer nothing
+  moves inside a process once each object has a PE of its own. With one
+  process only this last part
   runs. With several processes, DiffusionLB turns on the recording of
   communication between objects (``+LBCommOn``), which costs a little on
   every send to an array element.

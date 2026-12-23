@@ -79,6 +79,9 @@
 //
 // -graphcheck 1 checks DiffusionLB's graph builder (diffusionBuildGraph, in
 // DiffusionGraph.h) on PE 0 on fixed inputs, and exits without balancing.
+// -selectcheck 1 does the same for its selection between processes
+// (DiffusionSelect.h) and its placement within a process (DiffusionWithin.h):
+// a move that cannot lower the larger of the two loads is not made.
 //
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
@@ -164,10 +167,13 @@
 //       [-availnone 0] [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread]
 //       [-skew 0] [-blockweights 1/1] [-inprocess 0] [-ghosts 1|0|2] [-grid X] [-noise f]
-//       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-trigger 1] +balancer GreedyLB
+//       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-selectcheck 1] [-trigger 1]
+//       +balancer GreedyLB
 #include "lbsweep.decl.h"
 
 #include "DiffusionGraph.h"
+#include "DiffusionSelect.h"
+#include "DiffusionWithin.h"
 #if CMK_GPU
 #include "hapi.h"
 #endif
@@ -442,6 +448,65 @@ static int diffusionGraphCheck()
   expect("bytes first: 0-1", graphHas(g, br, 0, 1, 0));
   expect("bytes first: 1-4 connects", graphHas(g, br, 1, 4, 1));
   expect("bytes first: 1-2 connects", graphHas(g, br, 1, 2, 1));
+  return bad;
+}
+
+// The cases of -selectcheck 1.
+static int diffusionSelectCheck()
+{
+  int bad = 0;
+  auto expect = [&](const char* name, bool ok) {
+    if (!ok) { CkPrintf("lbsweep: select check %s failed\n", name); bad++; }
+  };
+  // Selection: a process of load 8 holds 8 objects of load 1 that communicate
+  // with nothing. The rounds' quotas, 0.6 and 0.5 for its two neighbours, are
+  // both below one mean object, so the first neighbour takes the whole
+  // outflow, 1.1, which one object fits. Without this process's flow that
+  // neighbour holds 7.5: with the object 8.5, above 8, so nothing may go. At
+  // 6.5 it would hold 7.5 and one object goes.
+  for (const double recv : {7.5, 6.5})
+  {
+    std::vector<DiffusionObj> objs(8);
+    for (DiffusionObj& o : objs)
+    {
+      o.load = o.host = 1.0;
+      o.migratable = true;
+    }
+    DiffusionCommGraph comm;
+    comm.reset(8, 2);
+    const std::vector<double> quota = diffusionConcentrateQuotas({0.6, 0.5}, 1.0);
+    MetricComm metric(objs, comm, quota, nullptr, DIFF_TIER_INTRA_PROCESS,
+                      {DIFF_TIER_INTER_NODE, DIFF_TIER_INTER_NODE});
+    metric.setImprovementCheck(8.0, {recv, 7.5});
+    std::vector<DiffusionMove> moves;
+    double remaining = 1.1, shed = 0.0;
+    bool capReached = false;
+    diffusionSelectMoves(metric, objs, quota, remaining, 1e30, moves, shed, capReached);
+    if (recv > 7.0)
+      expect("selection: no move to a neighbour that would end above the sender", moves.empty());
+    else
+      expect("selection: one move to a neighbour that stays below the sender",
+             moves.size() == 1 && moves[0].nbor == 0);
+  }
+  // Placement within a process of 4 PEs, cap = mean x 1.03.
+  auto place = [](const std::vector<double>& load, const std::vector<int>& cur) {
+    return diffusionWithinAllocate(load, cur, std::vector<char>(load.size(), 1), 4, 0.03);
+  };
+  // One object per PE, the two heavier ones above the cap, the heavier of
+  // them on the higher PE: each stays.
+  expect("within: one per PE stays",
+         place({1.0, 1.2, 0.9, 1.3}, {0, 1, 2, 3}) == std::vector<int>({0, 1, 2, 3}));
+  // Fewer objects than PEs (the cap is below every load): each stays.
+  expect("within: fewer than PEs stay",
+         place({1.1, 1.0, 1.2}, {3, 1, 2}) == std::vector<int>({3, 1, 2}));
+  // Two objects on PE 0 and PEs 2 and 3 empty: the lighter one moves, to the
+  // lowest empty PE.
+  expect("within: a doubled PE splits",
+         place({1.0, 0.9, 1.0}, {0, 0, 1}) == std::vector<int>({0, 2, 1}));
+  // An object arriving from another process (-1), heavier than the two that
+  // stay on PEs 0 and 1: it takes an empty PE, 2, not one of theirs.
+  expect("within: an arrival takes an empty PE",
+         place({1.5, 1.0, 1.0}, {-1, 0, 1}) == std::vector<int>({2, 0, 1}));
   return bad;
 }
 
@@ -753,6 +818,7 @@ class Main : public CBase_Main
     ghosts = 1;
     clusters = 1;
     int graphCheck = 0;
+    int selectCheck = 0;
     gridX = 0;
     noiseFrac = 0.0;
     noiseGroup = 0;
@@ -818,6 +884,7 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-edges")) edges = atoi(val);
       else if (!strcmp(o, "-clusters")) clusters = atoi(val);
       else if (!strcmp(o, "-graphcheck")) graphCheck = atoi(val);
+      else if (!strcmp(o, "-selectcheck")) selectCheck = atoi(val);
       else if (!strcmp(o, "-trigger")) triggerMode = atoi(val);
       else if (!strcmp(o, "-evacuate"))
       {
@@ -863,6 +930,14 @@ class Main : public CBase_Main
       const int bad = diffusionGraphCheck();
       CkPrintf("lbsweep: graph check %s\n", bad ? "FAIL" : "PASS");
       if (bad) CkAbort("lbsweep: diffusionBuildGraph failed %d check(s)\n", bad);
+      CkExit();
+      return;
+    }
+    if (selectCheck)
+    {
+      const int bad = diffusionSelectCheck();
+      CkPrintf("lbsweep: select check %s\n", bad ? "FAIL" : "PASS");
+      if (bad) CkAbort("lbsweep: DiffusionLB's selection or placement failed %d check(s)\n", bad);
       CkExit();
       return;
     }

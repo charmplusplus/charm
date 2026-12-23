@@ -70,7 +70,33 @@ public:
   // Candidates the receiver check refused.
   int slackRefusals = 0;
 
+  // The improvement check: an object goes to neighbour n only if the
+  // neighbour's load with it stays below this process's load before it
+  // leaves. sendLoad is this process's load with what it receives, and
+  // recvLoad[n] the neighbour's without what this process sends it, both as
+  // the rounds plan them, in the diffused dimension. Empty recvLoad: no check.
+  void setImprovementCheck(double sendLoad, const std::vector<double>& recvLoad)
+  {
+    sendLoad_ = sendLoad;
+    recvLoad_ = recvLoad;
+  }
+  // Candidates the improvement check refused.
+  int improveRefusals = 0;
+
 protected:
+  // An object of a smaller load than this may go to nbor.
+  double improveRoom(int nbor) const
+  {
+    if (nbor < 0 || nbor >= (int)recvLoad_.size()) return std::numeric_limits<double>::max();
+    return sendLoad_ - recvLoad_[nbor];
+  }
+  void improveTake(const DiffusionObj& o, int nbor)
+  {
+    sendLoad_ -= o.load;
+    if (nbor >= 0 && nbor < (int)recvLoad_.size()) recvLoad_[nbor] += o.load;
+  }
+  double sendLoad_ = 0.0;
+  std::vector<double> recvLoad_;
   bool slackFits(const DiffusionObj& o, int nbor) const
   {
     if (nbor < 0 || nbor >= (int)capHost_.size() || nbor >= (int)capDev_.size()) return true;

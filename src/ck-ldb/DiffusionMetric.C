@@ -37,6 +37,7 @@ MetricComm::MetricComm(const std::vector<DiffusionObj>& objs_, const DiffusionCo
 int MetricComm::selectPass(int nbor, bool asSeed, bool confine, double& bestScore)
 {
   const double capacity = quota[nbor];
+  const double room = improveRoom(nbor);
   const DiffusionTier destTier = nborTier[nbor];
   static const DiffusionCostConfig kNoCostConfig;
   const DiffusionCostModel model(costCfg ? *costCfg : kNoCostConfig, localTier);
@@ -50,7 +51,7 @@ int MetricComm::selectPass(int nbor, bool asSeed, bool confine, double& bestScor
     for (int i = 0; i < nObjs; i++)
     {
       if (!objAvailable[i] || !objs[i].migratable) continue;
-      if (objs[i].load > capacity || !slackFits(objs[i], nbor)) continue;
+      if (objs[i].load > capacity || objs[i].load >= room || !slackFits(objs[i], nbor)) continue;
       if (ext[i] > 0.0)
       {
         seedOnBoundary = true;
@@ -62,12 +63,17 @@ int MetricComm::selectPass(int nbor, bool asSeed, bool confine, double& bestScor
   double heaviest = 0.0;
   if (costCfg == nullptr)
   {
-    int refused = 0;
+    int refused = 0, notImproving = 0;
     for (int i = 0; i < nObjs; i++)
     {
       if (!objAvailable[i] || !onPiece(i) || !objs[i].migratable) continue;
       if (seedOnBoundary && ext[i] <= 0.0) continue;
       if (objs[i].load > capacity) continue;
+      if (objs[i].load >= room)
+      {
+        notImproving++;
+        continue;
+      }
       if (!slackFits(objs[i], nbor))
       {
         refused++;
@@ -78,6 +84,7 @@ int MetricComm::selectPass(int nbor, bool asSeed, bool confine, double& bestScor
     if (heaviest <= 0.0)
     {
       slackRefusals += refused;
+      improveRefusals += notImproving;
       bestScore = -std::numeric_limits<double>::max();
       return -1;
     }
@@ -90,6 +97,11 @@ int MetricComm::selectPass(int nbor, bool asSeed, bool confine, double& bestScor
     if (!objAvailable[i] || !onPiece(i) || !objs[i].migratable) continue;
     const double objLoad = objs[i].load;
     if (objLoad > capacity) continue;
+    if (objLoad >= room)
+    {
+      improveRefusals++;
+      continue;
+    }
     if (!slackFits(objs[i], nbor))
     {
       slackRefusals++;
@@ -156,6 +168,7 @@ void MetricComm::updateState(int obj, int nbor)
   if (obj < 0 || obj >= nObjs || nbor < 0 || nbor >= (int)quota.size()) return;
   quota[nbor] -= objs[obj].load;
   slackTake(objs[obj], nbor);
+  improveTake(objs[obj], nbor);
   movesTo[nbor]++;
   // The departing object's local edges now run between its partners and nbor.
   for (const DiffusionCommGraph::Edge& edge : localEdges[obj])

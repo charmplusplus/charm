@@ -279,15 +279,51 @@ two processes), and a move that does not pay is not made. Each neighbour may
 also take only as much of the dimension not diffused as keeps it under the
 step target (`setReceiverCapacity`).
 
+An object goes to a neighbour only if the neighbour's load with it stays
+below this process's load before the object leaves (the improvement check,
+`setImprovementCheck`): a move that cannot lower the larger of the two loads
+is not made. The quota alone does not prevent such a move. A quota never
+exceeds the process's load above the target, but concentration can give one
+neighbour more than the rounds sent it: when no quota reaches one mean
+object, the largest takes the whole outflow, and an object that fits it can
+leave a neighbour that was only a little lighter above the sender. The
+receiver then sheds no more than its own plan, which did not count the extra
+load, so the larger of the two loads goes up.
+
+Both loads are the ones the rounds plan. The neighbour's is its notional load
+in the last round, less the flow this process planned to send it before that
+round, plus the objects the selection has given it so far. This process's is
+its load at the start of the step plus the flow the rounds plan into it, less
+what the selection has taken so far. The inflow counts because a process in
+the middle of a chain passes on its own objects in place of the ones it
+receives: on four processes in a path (lbsweep, `+LBDiffusionNumNbors 1`),
+process 1 receives from process 0 and hands its own objects to process 2,
+and measured against its load at the start alone it could hand over only
+half of them (step 0 ended at 2.000 of the bound instead of 1.731).
+
 **Within a process** (`diffusionWithinAllocate`, `DiffusionWithin.h`).
 Non-migratable objects stay where they are. The migratable ones, staying and
 arriving, are taken by decreasing host time: first each one that fits on its
 current PE under the cap, the process mean times one plus
 `+LBDiffusionWithinTolerance` (default 0.03); then each of the others on the
-least loaded PE (fewest objects on a tie, which spreads arriving objects with
-no measured load). A process whose PEs are all under the cap moves nothing
-inside itself, and the largest PE load is at most the larger of the cap and
-the mean plus the heaviest object. When every load is zero (no
+least loaded PE, or on its own PE when that PE is among the least loaded. On a
+tie in load the PE with fewer objects placed on it or still to be placed
+there wins: that spreads arriving objects with no measured load, and keeps an
+arriving object off the PE of an object that would stay. A process whose PEs
+are all under the cap moves nothing inside itself, and the largest PE load is
+at most the larger of the cap and the mean plus the heaviest object (a PE
+among the least loaded is at most the mean).
+
+So an object that does not fit on its PE moves only when the move lowers the
+larger of the two PEs' loads: when the destination, before the object, is
+lighter than the object's own PE. Without this rule, with one object per PE or
+fewer, the cap is below the load of an object (or of the heavier ones), none
+fits, and each went to the least loaded PE in the order of decreasing load:
+the heaviest to the lowest-numbered empty PE. Any change in the measured
+loads then permuted the objects although no placement was better. SpECTRE on
+Anvil, with 48 or 64 elements on 8 or 16 processes of 8 PEs, moved 18 to 43
+elements inside their processes at every step; on lbsweep's rows for this
+case (under "Tests") nothing moves after the first step. When every load is zero (no
 instrumentation, no loads set), the cap is zero, every object stays, and
 nothing moves; DiffusionLB does not count objects as units as the greedy
 CentralLB balancers do. Host time is the
@@ -358,7 +394,13 @@ processes (`-inprocess 1`), processes already even against each other where
 only moves inside a process may happen and none after the first step (`-map
 process -inprocess 1 -maxmig 0`), processes even against each other whose
 first two PEs are 8% above and below the mean (`-map spread -skew 2`: the
-default within-process tolerance evens them, 0.10 leaves them), four
+default within-process tolerance evens them, 0.10 leaves them), fewer
+elements than PEs with uniform loads that every fourth PE reports 5% high
+(`-n 7 -noise 0.05`, in one process of 8 PEs and in two of 4) and one element
+per PE with loads that change at every step (`-n 8 -profile ramp`, in one
+process), where nothing may move after the first step, the selection and the
+placement on fixed inputs (`-selectcheck 1`: no move that cannot lower the
+larger of the two loads), four
 processes with `+LBDiffusionNumNbors 1` whose last two are reached only
 through added edges (a path), two groups of processes with no bytes between them and
 all the load in one (`-clusters 2`: load must cross the added edge in step
