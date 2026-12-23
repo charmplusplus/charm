@@ -12472,7 +12472,11 @@ network prints a notice saying why.
   (``[combo P52]``), which carries zero-copy transfers in messages.
   ``+lci_no_put_signal`` stages every device transfer to another process
   that does not go through an IPC mapping from the start, so that nothing
-  registers device memory for regions.
+  registers device memory for regions. One failed registration can make
+  later ones fail: on InfiniBand, LCI stops using DMA-BUF in a process after
+  its first DMA-BUF registration that fails, so on a node without the
+  peermem module every later device registration of that process is
+  refused.
 - Separately, device memory whose allocation the device operations cannot
   identify (its base or its id) aborts the transfer, after a notice that
   says why.
