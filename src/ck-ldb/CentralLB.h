@@ -253,7 +253,6 @@ protected:
 private:  
   int myspeed;
   int stats_msg_count;
-  bool statsSyncResume = false;  // the OR of this step's CLBStatsMsg::sync_resume
   int statsRescaleSeq = 0;  // PE 0's CLBStatsMsg::rescale_seq of this step
   int rescaleBalancing = 0;  // PE 0: MigrationDoneImpl's balancing at a rescale step
   // The availability vector in PE 0's statistics of this step, which the step
@@ -332,7 +331,6 @@ public:
   std::vector<LDCommData> commData;
 
   std::vector<char> avail_vector;  // PE 0's set_avail_vector vector, from PE 0 only
-  bool sync_resume = false;  // LBManager::stepSyncBit
   int rescale_seq = 0;  // PE 0 only: the rescale request the step carries (LBManager::rescaleSeqForStep)
 
 public:
@@ -343,15 +341,14 @@ public:
 		 gpu_mem_remaining(0), gpu_comm_free(0), gpu_ipc_slots(0),
 #endif
 		 total_walltime(0.0), idletime(0.0),
-		 bg_walltime(0.0),
+		 bg_walltime(0.0)
 #if defined(TEMP_LDB)
-		pe_temp(1.0),
+		, pe_temp(1.0)
 #endif
-
 #if CMK_LB_CPUTIMER
-		 total_cputime(0.0), bg_cputime(0.0),
+		, total_cputime(0.0), bg_cputime(0.0)
 #endif
-		 sync_resume(false) {}
+		 {}
   ~CLBStatsMsg();
   void pup(PUP::er &p);
 }; 

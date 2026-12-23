@@ -50,10 +50,6 @@ public:
   void IncrementTime(LBRealType walltime, LBRealType cputime);
   void IncrementGPUTime(LBRealType gputime);
 
-  // Set when a CkMigratable sharing this record registers with AtSync.
-  inline void setUsesAtSync(bool v) { usesAtSync = v; }
-  inline bool getUsesAtSync() const { return usesAtSync; }
-
   // Has this object joined the current load balancing step? While it has, its
   // work is not billed to it: the strategy reads (or has read) the load it
   // accumulated up to its join, and anything after belongs to the next round.
@@ -233,7 +229,6 @@ private:
 //  LDOMHandle parentOM;
 //  LDObjHandle myhandle;
   LDObjData data;
-  bool usesAtSync = false;
 //  bool registered;
   double startWTime;             // needs double precision
   LBRealType lastWallTime;

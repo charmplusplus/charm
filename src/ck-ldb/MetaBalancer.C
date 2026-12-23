@@ -302,7 +302,7 @@ void MetaBalancer::ResumeClients() {
   // in the wall-time path only because its period agreement guarantees every PE
   // has contributed the same number of times by now -- would desynchronize them.
   if (gpuTriggerOn()) {
-    // Without +LBSyncResume this PE can be asked for the next step (the vote,
+    // Under +LBNoSyncResume this PE can be asked for the next step (the vote,
     // GpuCollectIter) before it resumes this one; its samples belong to that
     // step from then on.
     gpu_steps_resumed_++;

@@ -2162,9 +2162,6 @@ void CkMigratable::ckFinishConstruction(int epoch)
   {
     ldBarrierHandle = myRec->getSyncBarrier()->addClient(
         this, [=]() { this->ResumeFromSyncHelper(); }, epoch);
-#if CMK_LBDB_ON
-    myRec->getLBMgr()->SetObjUsesAtSync(myRec->getLdHandle(), true);
-#endif
   }
   barrierRegistered = true;
 }
@@ -2497,9 +2494,8 @@ void CkMigratable::AtSyncWait()
 // arrival (AtSync(0), AtSyncStart(0)), with or without +LBAsync, and under
 // +LBAsync nothing holds it for any arrival on a PE whose own share of the step
 // is done. Every PE resumes each step once, in every mode -- at a step resumed
-// together (+LBSyncResume, which +LBAsync forces, or a step that may migrate an
-// owner whose targets other objects hold) from one global reduction, otherwise
-// each PE when its share is done -- so LBManager::resumeEpoch() counts the same
+// together (the default, or a rescale step) from one global reduction, otherwise
+// (under +LBNoSyncResume) each PE when its share is done -- so LBManager::resumeEpoch() counts the same
 // steps on every PE, and comparing the destination's against the one the
 // element joined at settles it.
 void CkMigratable::lbCheckWaitRelease()

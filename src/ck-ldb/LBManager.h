@@ -112,7 +112,8 @@ class CkLBArgs
   {
     _autoLbPeriod = -1.0;  // off by default
     _lb_debug = 0;
-    _lb_ignoreBgLoad = _lb_syncResume = _lb_useCpuTime = false;
+    _lb_ignoreBgLoad = _lb_useCpuTime = false;
+    _lb_syncResume = true;
     _lb_printsummary = _lb_migObjOnly = false;
     _lb_statson = true;
     _lb_traceComm = false;
@@ -374,7 +375,6 @@ class LBManager : public CBase_LBManager
   int startLBFn_count;
 
   int resume_epoch = 0;
-  bool step_sync_resume = false;
   int sync_resume_steps = 0;
 
   // Rescale requests. Every PE: the newest request announced
@@ -402,27 +402,19 @@ class LBManager : public CBase_LBManager
   int chare_count;
 
   // Number of load balancing steps whose clients this PE has resumed. Under
-  // +LBSyncResume -- which +LBAsync forces on -- the resume is driven by a
-  // global reduction, so this advances in lockstep everywhere and is
-  // comparable across PEs. An element stopped in AtSyncWait() records the value
+  // synchronized resume (the default; +LBAsync requires it) the resume is
+  // driven by a global reduction, so this advances in lockstep everywhere and
+  // is comparable across PEs. An element stopped in AtSyncWait() records the value
   // it is waiting past, which is how one that gets migrated by the very step it
   // is waiting on can tell, on arrival, that its destination already resumed.
   int resumeEpoch() const { return resume_epoch; }
 
   // A step is resumed on every PE together (the balancer's synchronized
-  // resume) under +LBSyncResume, or when some PE asked for it in the data the
-  // balancer gathers (stepSyncBit): an owner of persistent-family regions or
-  // counters with origins on other objects migrates only at such a step
-  // (doc/internals/persistent-family.md).
-  // This PE's bit, read where the balancer builds this PE's statistics.
-  static bool stepSyncBit();
-  // The gathered bit, from the balancer's decision.
-  void setStepSyncResume() { step_sync_resume = true; }
-  bool syncResumeStep() const { return _lb_args.syncResume() || step_sync_resume; }
+  // resume) by default unless +LBNoSyncResume is given, and always at a
+  // rescale step.
+  bool syncResumeStep() const { return _lb_args.syncResume() || step_rescale != 0; }
   // Where the balancer resumes the step: whether to resume it together.
-  // Counts the steps resumed together. The bit stays set until this PE's
-  // ResumeClients: a migration of the step deferred by migration holds is
-  // made after this call and reads it (CkPersistentBeforeMigrate).
+  // Counts the steps resumed together.
   bool takeSyncResume(bool balancing = true)
   {
     const bool sync = balancing && syncResumeStep();
@@ -442,11 +434,7 @@ class LBManager : public CBase_LBManager
   int rescaleSeqForStep() const { return rescale_pending.seq; }
   // The request the current step carries (from its decision), until this PE's
   // ResumeClients. The step is resumed on every PE together.
-  void setStepRescale(int seq)
-  {
-    step_rescale = seq;
-    step_sync_resume = true;
-  }
+  void setStepRescale(int seq) { step_rescale = seq; }
   int stepRescale() const { return step_rescale; }
   // The values every PE contributes at the end of a step that carries a
   // request (CentralLB::RescaleStepDone), summed over the PEs.
@@ -650,14 +638,6 @@ class LBManager : public CBase_LBManager
   void SetObjJoinedStep(const LDObjHandle& h, bool joined)
   {
     lbdb_obj->SetObjJoinedStep(h, joined);
-  }
-  void SetObjUsesAtSync(const LDObjHandle& h, bool usesAtSync)
-  {
-    lbdb_obj->SetObjUsesAtSync(h, usesAtSync);
-  }
-  bool HasNonAtSyncMigratableObj(void) const
-  {
-    return lbdb_obj->HasNonAtSyncMigratableObj();
   }
   void BackgroundLoad(LBRealType* walltime, LBRealType* cputime)
   {

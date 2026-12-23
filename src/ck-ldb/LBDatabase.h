@@ -38,8 +38,6 @@ private:
   LDObjIndex objsEmptyHead;
   int omCount;
   int omsRegistering;
-  // Live local objects with migratable == true and usesAtSync == false.
-  int nonAtSyncMigratableCount = 0;
   LBCommTable* commTable;
   bool statsAreOn;
   // GetObjData is running the objects' stepLoad callbacks (program code).
@@ -51,16 +49,6 @@ private:
 #if CMK_LB_CPUTIMER
   double obj_cputime;
 #endif
-
-  inline void setObjMigratable(LDObjHandle h, bool mig) {
-    LBObj* const obj = LbObj(h);
-    if (obj == nullptr || obj->data.migratable == mig) return;
-    if (!obj->getUsesAtSync()) {
-      nonAtSyncMigratableCount += mig ? 1 : -1;
-      CmiAssert(nonAtSyncMigratableCount >= 0);
-    }
-    obj->SetMigratable(mig);
-  }
 
 public:
   inline void MeasuredObjTime(double wtime, double ctime) {
@@ -150,8 +138,8 @@ public:
   inline void QueryKnownObjLoad(LDObjHandle &h, LBRealType &walltime, LBRealType &cputime) {
     LbObj(h)->lastKnownLoad(&walltime, &cputime);
   };
-  inline void NonMigratable(LDObjHandle h) { setObjMigratable(h, false); };
-  inline void Migratable(LDObjHandle h) { setObjMigratable(h, true); };
+  inline void NonMigratable(LDObjHandle h) { LbObj(h)->SetMigratable(false); };
+  inline void Migratable(LDObjHandle h) { LbObj(h)->SetMigratable(true); };
   inline void setPupSize(LDObjHandle h, size_t pup_size) { LbObj(h)->setPupSize(pup_size);};
   inline void setGPUPupSize(LDObjHandle h, size_t gpu_pup_size) { LbObj(h)->setGPUPupSize(gpu_pup_size);};
   inline void UseAsyncMigrate(LDObjHandle h, bool flag) { LbObj(h)->UseAsyncMigrate(flag); };
@@ -189,14 +177,6 @@ public:
   // The object joined (true) or left (false) the current balancing step: its
   // measurement window closes or opens (LBObj::setJoinedStep).
   void SetObjJoinedStep(const LDObjHandle &h, bool joined);
-  void SetObjUsesAtSync(const LDObjHandle &h, bool usesAtSync);
-  inline bool HasNonAtSyncMigratableObj(void) const {
-#if CMK_LBDB_ON
-    return nonAtSyncMigratableCount > 0;
-#else
-    return false;
-#endif
-  }
   void BackgroundLoad(LBRealType *walltime, LBRealType *cputime);
   void Send(const LDOMHandle &destOM, const CmiUInt8 &destID, unsigned int bytes, int destObjProc, int force = 0);
   void MulticastSend(const LDOMHandle &_om, CmiUInt8 *_ids, int _n, unsigned int _b, int _nMsgs=1);

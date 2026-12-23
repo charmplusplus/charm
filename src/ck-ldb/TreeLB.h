@@ -24,9 +24,6 @@ class TreeLBMessage
 {
  public:
   uint8_t level;
-  // Stats: some PE below asked to resume the step on every PE together
-  // (LBManager::stepSyncBit); decisions: the step is resumed so.
-  uint8_t syncResume;
   // WARNING: don't add any virtual methods here
 };
 
@@ -173,7 +170,7 @@ class TreeLB : public CBase_TreeLB
 
   void recvLoadTokens(CkMessage* tokens);
 
-  void multicastIDM(const IDM& idm, int num_pes, int* _pes, bool syncResume);
+  void multicastIDM(const IDM& idm, int num_pes, int* _pes);
 
   // called by LBManager when an actual chare migrates into this PE, and by
   // BaseLB::MissMigrate for a move ordered to this PE that will not be made.
@@ -247,9 +244,6 @@ class TreeLB : public CBase_TreeLB
   std::vector<int> load_received;
   // std::vector<int> notify_after_transfer;
   std::vector<bool> awaitingLB;
-  // Per level: the OR of the syncResume bits of the stats deposited in the
-  // comm tree and at the level, and the bit of the step's decision there.
-  std::vector<uint8_t> commSync, levelSync, stepSync;
   // The level-0 decision of the current step has arrived, so expected_incoming[0]
   // is final and arrivals beyond it can be recognized.
   bool decision_received = false;

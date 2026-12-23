@@ -470,13 +470,25 @@ void _loadbalancerInit()
                    "decision by broadcast rather than by scatter (default 32)");
   if (_lb_args.scatterThreshold() < 1) _lb_args.scatterThreshold() = 1;
 
-  // force a global barrier after migration done
-  _lb_args.syncResume() = CmiGetArgFlagDesc(
-      argv, "+LBSyncResume", "LB performs a barrier after migration is finished");
-  // AtSyncWait() means "every migration this step planned, everywhere, is
-  // done". Only the sync-resume reduction gives that; a per-PE resume would let
-  // a waiter return while other PEs were still moving objects.
-  if (_lb_args.lbAsync()) _lb_args.syncResume() = true;
+  // Synchronized resume is the default; +LBSyncResume is accepted as a no-op
+  // and +LBNoSyncResume opts out to per-PE resume.
+  const bool optSyncResume = CmiGetArgFlagDesc(
+      argv, "+LBSyncResume",
+      "LB performs a barrier after migration is finished (default)");
+  const bool optNoSyncResume = CmiGetArgFlagDesc(
+      argv, "+LBNoSyncResume",
+      "Let each PE resume after its own migrations without a global barrier");
+  if (optSyncResume && optNoSyncResume)
+    CmiAbort("Charm++: +LBSyncResume and +LBNoSyncResume cannot both be specified\n");
+  _lb_args.syncResume() = !optNoSyncResume;
+  // AtSyncWait() requires every PE to resume together; +LBAsync therefore
+  // cannot be combined with +LBNoSyncResume.
+  if (_lb_args.lbAsync())
+  {
+    if (optNoSyncResume)
+      CmiAbort("Charm++: +LBAsync cannot be combined with +LBNoSyncResume [combo M91]\n");
+    _lb_args.syncResume() = true;
+  }
 
   CmiGetArgIntDesc(argv, "+rescale_max_postponements", &_lb_args.rescaleMaxPostponements(),
                    "Load balancing steps at which a rescale request may be postponed before "
@@ -618,6 +630,7 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBSimProcs");
   _registerCommandLineOpt("+LBShowDecisions");
   _registerCommandLineOpt("+LBSyncResume");
+  _registerCommandLineOpt("+LBNoSyncResume");
   _registerCommandLineOpt("+LBAsync");
   _registerCommandLineOpt("+LBPeerDecision");
   _registerCommandLineOpt("+LBScatterThreshold");
@@ -1091,7 +1104,8 @@ static void lbApplyAsync(bool on)
   _lb_args.lbAsync() = on;
   if (on)
   {
-    _lb_args.syncResume() = true;
+    if (!_lb_args.syncResume())
+      CmiAbort("Charm++: CkLBSetAsync(true) cannot be combined with +LBNoSyncResume [combo M91]\n");
     if (getenv("CHARM_LB_ASYNC_NO_PEER_DECISION") == NULL) _lb_args.lbPeerDecision() = true;
   }
 #if CMK_CUDA && CMK_LBDB_ON
@@ -1269,15 +1283,6 @@ void LBManager::ResetAdaptive()
 #endif
 }
 
-bool LBManager::stepSyncBit()
-{
-  if (CkPersistentStepNeedsSync()) return true;
-  // Barrier-driven step with a migratable non-AtSync object on this PE.
-  LBManager* mgr = LBManager::Object();
-  return mgr != nullptr && _lb_args.lbperiod() == -1.0 &&
-         mgr->HasNonAtSyncMigratableObj();
-}
-
 void LBManager::ResumeClients()
 {
 #if CMK_LBDB_ON
@@ -1292,9 +1297,6 @@ void LBManager::ResumeClients()
   // Every balancer increments the step before it resumes its clients.
   CkReportDroppedLBMoves(step() - 1);
   resume_epoch++;
-  // The step's bit (setStepSyncResume). In a step resumed together no move of
-  // the step is outstanding here: the global resume waits for every arrival.
-  step_sync_resume = false;
   step_rescale = 0;
   if (_lb_args.metaLbOn())
   {

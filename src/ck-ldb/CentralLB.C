@@ -459,7 +459,6 @@ void CentralLB::BuildStatsMsg()
 
   if (CkMyPe() == 0) lbmgr->get_avail_vector(msg->avail_vector);
 
-  msg->sync_resume = LBManager::stepSyncBit();
   if (CkMyPe() == 0) msg->rescale_seq = lbmgr->rescaleSeqForStep();
 
   CmiAssert(statsMsg == NULL);
@@ -650,8 +649,6 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
 	     pe);
     } else {
       statsMsgsList[pe] = m;
-      if (stats_msg_count == 0) statsSyncResume = false;
-      statsSyncResume |= m->sync_resume;
 #if USE_REDUCTION
       depositData(m);
 #else
@@ -991,7 +988,6 @@ void CentralLB::sendDecision(LBMigrateMsg* migrateMsg)
 #else
   const bool scatter = _lb_args.lbPeerDecision();
 #endif
-  migrateMsg->sync_resume = statsSyncResume;
   migrateMsg->rescale_seq = statsRescaleSeq;
   if (scatter)
     InitiateScatter(migrateMsg);
@@ -1056,7 +1052,6 @@ void CentralLB::InitiateScatter(LBMigrateMsg *msg) {
   leftMsg->lb_batch = rightMsg->lb_batch = msg->lb_batch;
   leftMsg->lb_nbatches = rightMsg->lb_nbatches = msg->lb_nbatches;
   leftMsg->lb_batch_pe = rightMsg->lb_batch_pe = msg->lb_batch_pe;
-  leftMsg->sync_resume = rightMsg->sync_resume = msg->sync_resume;
   leftMsg->rescale_seq = rightMsg->rescale_seq = msg->rescale_seq;
 
   int *migrateTally = new int[CkNumPes()];
@@ -1122,7 +1117,6 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
         msgCopy->lb_batch = msg->lb_batch;
         msgCopy->lb_nbatches = msg->lb_nbatches;
         msgCopy->lb_batch_pe = msg->lb_batch_pe;
-        msgCopy->sync_resume = msg->sync_resume;
         msgCopy->rescale_seq = msg->rescale_seq;
         msgCopy->numMigrates = msg->numMigrates;
         msgCopy->avail_len = msg->avail_len;
@@ -1153,7 +1147,6 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
       rightMsg->lb_batch = leftMsg->lb_batch;
       rightMsg->lb_nbatches = leftMsg->lb_nbatches;
       rightMsg->lb_batch_pe = leftMsg->lb_batch_pe;
-      rightMsg->sync_resume = leftMsg->sync_resume;
       rightMsg->rescale_seq = leftMsg->rescale_seq;
       leftMsg->numMigrates = 0;
       leftMsg->lastPeInSpan = middlePe - 1;
@@ -1303,7 +1296,6 @@ void CentralLB::ReceiveMigration(LBScatterMsg *m) {
   storedMigrateMsg = NULL;
   storedScatterMsg = m;
   if (m->avail_len > 0) lbmgr->setDecidedAvail(m->avail_vector);
-  if (m->sync_resume) lbmgr->setStepSyncResume();
   if (m->rescale_seq != 0) lbmgr->setStepRescale(m->rescale_seq);
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
@@ -1324,7 +1316,6 @@ void CentralLB::ReceiveMigration(LBMigrateMsg *m)
   }
   storedMigrateMsg = m;
   lbmgr->setDecidedAvail(m->avail_vector);
-  if (m->sync_resume) lbmgr->setStepSyncResume();
   if (m->rescale_seq != 0) lbmgr->setStepRescale(m->rescale_seq);
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
@@ -2166,7 +2157,6 @@ void CLBStatsMsg::pup(PUP::er &p) {
   p|commData;
 
   p|avail_vector;
-  p|sync_resume;
   if (from_pe == 0) p|rescale_seq;
 }
 

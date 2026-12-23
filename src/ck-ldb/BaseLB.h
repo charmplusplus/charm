@@ -263,7 +263,6 @@ public:
   int lb_batch;
   int lb_nbatches;
   int lb_batch_pe;
-  bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
   int rescale_seq;   // the rescale request the step carries, or 0 (LBManager::setStepRescale)
   // The decision's availability vector has CkNumPes() entries, or none when it
   // equals the previous decision's.
@@ -282,7 +281,6 @@ public:
     lb_batch = 0;
     lb_nbatches = 1;
     lb_batch_pe = 0;
-    sync_resume = false;
     rescale_seq = 0;
     avail_len = 0;
   }
@@ -310,12 +308,11 @@ public:
   int lb_batch;
   int lb_nbatches;
   int lb_batch_pe;
-  bool sync_resume;  // resume the step on every PE together (LBManager::syncResumeStep)
   int rescale_seq;   // the rescale request the step carries, or 0 (LBManager::setStepRescale)
 
 public:
   LBMigrateMsg(): level(0), n_moves(0), lb_batch(0), lb_nbatches(1),
-                  lb_batch_pe(0), sync_resume(false), rescale_seq(0) {}
+                  lb_batch_pe(0), rescale_seq(0) {}
   void pup(PUP::er &p) {
     int i;
     p | level;
