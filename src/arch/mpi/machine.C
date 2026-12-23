@@ -1446,11 +1446,16 @@ void LrtsInit(int *argc, char ***argv, int *numNodes, int *myNodeID) {
 #endif
     }
 
+    /* Request MPI_THREAD_MULTIPLE so that application code (e.g. Zoltan2) may call MPI
+     * from worker threads. The comm thread still makes all of Charm++'s own sends and
+     * receives, unlike with +comm_thread_only_recv. */
+    const bool wantThreadMultiple = CmiGetArgFlag(largv, "+mpi_thread_multiple");
+
     *argc = CmiGetArgc(largv);     /* update it in case it is out of sync */
 
     if(!CharmLibInterOperate || userDrivenMode) {
 #if CMK_SMP
-    if (Cmi_smp_mode_setting == COMM_THREAD_SEND_RECV)
+    if (Cmi_smp_mode_setting == COMM_THREAD_SEND_RECV && !wantThreadMultiple)
         thread_level = MPI_THREAD_FUNNELED;
       else
         thread_level = MPI_THREAD_MULTIPLE;
@@ -1505,6 +1510,10 @@ void LrtsInit(int *argc, char ***argv, int *numNodes, int *myNodeID) {
     }
 
 #if CMK_SMP
+    if (wantThreadMultiple && _thread_provided != MPI_THREAD_MULTIPLE && myNID == 0) {
+        fprintf(stderr, "Charm++> Warning: +mpi_thread_multiple was given, but MPI provides only %s; "
+                "calling MPI from worker threads is not safe\n", thread_level_tostring(_thread_provided));
+    }
     if (Cmi_smp_mode_setting == COMM_THREAD_ONLY_RECV && _thread_provided != MPI_THREAD_MULTIPLE) {
         Cmi_smp_mode_setting = COMM_THREAD_SEND_RECV; 
         if ((myNID == 0) && (!quietMode)) {

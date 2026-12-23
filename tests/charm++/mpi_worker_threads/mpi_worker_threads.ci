@@ -1,0 +1,22 @@
+mainmodule mpi_worker_threads {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Traffic trafficProxy;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void start();
+    entry [reductiontarget] void mpiDone();
+    entry void quiet();
+  };
+
+  nodegroup MpiCaller {
+    entry MpiCaller();
+    entry void run(int iters);
+  };
+
+  group Traffic {
+    entry Traffic();
+    entry void ping(int hops, int n, char data[n]);
+    entry void stop();
+  };
+};

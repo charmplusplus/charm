@@ -12516,6 +12516,23 @@ non-smp versions.
    Do not set cpu affinity for the given core number. One can use this
    option multiple times to provide a list of core numbers to avoid.
 
+MPI thread level
+^^^^^^^^^^^^^^^^
+
+In SMP mode, the MPI versions of Charm++ initialize MPI with
+``MPI_THREAD_FUNNELED``: only the communication thread may call MPI. An
+application that calls MPI itself from an entry method, directly or
+through a library such as Zoltan2, does so from a worker thread and needs
+a higher level:
+
+``+mpi_thread_multiple``
+   Initialize MPI with ``MPI_THREAD_MULTIPLE``, so that worker threads may
+   call MPI. The communication thread still makes all MPI calls of the
+   Charm++ runtime. The application must use its own communicators, or
+   ``MPI_COMM_WORLD``. A warning is printed if the MPI library does not
+   provide this level. The option has no effect in non-SMP versions, or
+   when the application initializes MPI before Charm++.
+
 .. _io buffer options:
 
 IO buffering options
