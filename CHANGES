@@ -1071,7 +1071,7 @@ Arrays, reductions, multicast and load balancing:
   objects at every step (18 to 43 of SpECTRE's 48 or 64 elements on 8 or
   16 processes of 8 PEs). An object that does not fit on its PE now stays
   there when that PE is among the least loaded. With more objects per
-  PE, moves that follow noise in the measured loads remain.
+  PE, moves that follow noise in the measured loads remain. (#4627)
 
 - TreeLB's +LBNoBackground now drops only the measured background load
   and keeps the load of non-migratable objects, as CentralLB does;
