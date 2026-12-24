@@ -84,8 +84,7 @@ Since beta1:
   PEs. Objects move once and in connected pieces, and each round's
   coordination uses a tree over the processes rather than PE 0. It does
   not yet check device memory, so use it on CPUs or with one GPU per
-  process, and not for runs that restart from a checkpoint (#4565).
-  +balancer DiffusionLB (#4566).
+  process. +balancer DiffusionLB (#4566).
 
 - New (#4563): load prediction for load balancing. An array
   element can override CkMigratable::predictLBLoad(double measuredLoad)
@@ -160,7 +159,10 @@ Since beta1:
   (#4548). A later migration request replaces a pending one, and
   migrateMe(CkMyPe()) cancels a pending one (#4512). With several
   +balancer options, DistributedLB hands over to the next balancer only
-  after its step's arrivals have landed (#4566).
+  after its step's arrivals have landed (#4566). After a restart from a
+  disk checkpoint, DistributedLB and DiffusionLB start from the state
+  their constructors set; before, the first step after +restart could
+  hang, and +LBDebug named the balancer "Unknown" (fixes #4565).
   An element with usesAutoMeasure = false is timed like
   any other; balancers no longer count its time twice, as PE background
   and as its set load (#4563).
@@ -1074,9 +1076,7 @@ Arrays, reductions, multicast and load balancing:
   regions need, and aborts on a PE marked unavailable. Manual: the
   list of balancers; internals in doc/internals/diffusion-lb.md;
   tests: lbsweep (1 to 8 processes, -clusters, -graphcheck),
-  async_arrival, persistent (region_migrate). Not for runs that
-  restart from a checkpoint: the first step after +restart can hang
-  (#4565). (#4566)
+  async_arrival, persistent (region_migrate). (#4566)
 
 - TreeLB's +LBNoBackground now drops only the measured background load
   and keeps the load of non-migratable objects, as CentralLB does;
@@ -1234,7 +1234,9 @@ Checkpoint and fault tolerance:
   that arrives with pup_buffer contents (#4317, #4351). A message to a
   mainchare without [migratable], or to a singleton chare, that the
   restart did not restore aborts with a message instead of crashing
-  (#4468, #4475).
+  (#4468, #4475). A restart with DistributedLB or DiffusionLB sets the
+  balancer's state as its constructor did, so the first step after
+  +restart no longer hangs (fixes #4565).
 
 - Isomalloc (migratable threads, AMPI): the address region is rounded
   to a stable unit, recorded in disk checkpoints and honored on
