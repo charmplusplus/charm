@@ -159,6 +159,11 @@ class TreeLB : public CBase_TreeLB
   // since they are also used in non-AtSync mode
   virtual void InvokeLB();  // Start load balancing at this PE
   void Migrated(int waitBarrier = 1);
+  int outstandingArrivals() const override
+  {
+    if (!decision_received || numLevels == 0) return 0;
+    return expected_incoming[0] > load_received[0] ? expected_incoming[0] - load_received[0] : 0;
+  }
   void ProcessAtSync();  // Receive a message from AtSync to avoid making projections
                          // output look funny
                          // TODO: do we still need this?

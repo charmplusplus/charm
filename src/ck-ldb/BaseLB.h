@@ -203,6 +203,9 @@ public:
     thisProxy[toPe].MissMigrate(waitBarrier);
   }
   void MissMigrate(int waitBarrier) { Migrated(waitBarrier); }
+  // Arrivals this PE still waits for before its share of the step ends, for
+  // the stall report (LBManager::arrivalWaitBegin).
+  virtual int outstandingArrivals() const { return 0; }
 
   CkGroupID getGroupID() {return thisgroup;}
 };

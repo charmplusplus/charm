@@ -3766,7 +3766,16 @@ The detailed APIs of these two methods are described as follows:
    one PE run after ``ResumeFromSync()`` while elements on other PEs are
    still stopped or in transit; in particular, it starts no new step
    from a single trigger and has no migratable non-``AtSync()``
-   objects. Once migrations are
+   objects. Under the default, a move the step waits for must be able to
+   leave without any ``ResumeFromSync()`` running, because no processor
+   resumes before every such move has landed. For example, an element
+   must not call ``ReadyMigrate(false)`` after its ``AtSync()`` returns
+   and open the window again only from a ``ResumeFromSync()``; a
+   device-channel put waiting for credit from a receiver that releases
+   only in ``ResumeFromSync()`` is another case. Programs that need that
+   order use *+LBNoSyncResume*. A step held this way prints, after two
+   minutes (ten seconds with *+LBDebug*), the elements on each processor
+   whose ordered moves have not left. Once migrations are
    completed, the load balancer calls the virtual function
    ``ResumeFromSync()`` on each of the local array elements
    participating in the AtSync barrier. This function is usually

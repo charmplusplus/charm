@@ -426,6 +426,7 @@ void TreeLB::receiveDecision(TreeLBMessage* decision, int level)
   if (level == 0)
   {
     decision_received = true;
+    lbmgr->arrivalWaitBegin();
     if (load_received[level] > incoming) abortUnorderedArrival();
   }
   if (incoming == 0 && outgoing == 0)

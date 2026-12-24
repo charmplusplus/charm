@@ -989,6 +989,7 @@ void LBManager::maybeFireLedger()
 void LBManager::ledgerWatch(void* arg)
 {
   LBManager* mgr = (LBManager*)arg;
+  mgr->arrivalWatch();
   if (!mgr->ledgerActive || mgr->ledgerEntries.empty() || quietModeRequested) return;
   // A slow step is not a stuck one: without +LBDebug the report waits two
   // minutes, then repeats every minute while the ledger does not drain.
@@ -1016,6 +1017,30 @@ void LBManager::ledgerWatch(void* arg)
   fflush(stdout);
 }
 
+// Once per step, after the ledger's delay: the arrivals this PE waits for and
+// the moves it ordered that have not left (CkReportHeldLBMoves). Only prints.
+void LBManager::arrivalWatch()
+{
+  if (arrivalWaitSince < 0 || arrivalWaitReported || quietModeRequested) return;
+  const double waited = CkWallTimer() - arrivalWaitSince;
+  if (waited < (_lb_args.debug() ? 10.0 : 120.0)) return;
+  arrivalWaitReported = true;
+  const BaseLB* lb =
+      currentLBIndex < (int)loadbalancers.size() ? loadbalancers[currentLBIndex] : nullptr;
+  const int arrivals = lb ? lb->outstandingArrivals() : 0;
+  const int held = CkReportHeldLBMoves(0);
+  if (arrivals <= 0 && held == 0) return;
+  CkPrintf("[%d] LBManager: step %d has not resumed after %.0f s; this PE waits for %d "
+           "arrival(s) and holds %d move(s) the step ordered that have not left%s\n",
+           CkMyPe(), arrivalWaitStep, waited, arrivals > 0 ? arrivals : 0, held, held ? ":" : "");
+  CkReportHeldLBMoves(8);
+  if (_lb_args.syncResume())
+    CkPrintf("[%d]   no PE resumes until every move of the step has landed, so a move "
+             "that leaves only after some ResumeFromSync never does; +LBNoSyncResume "
+             "gives per-PE resume\n",
+             CkMyPe());
+  fflush(stdout);
+}
 
 void LBManager::get_avail_vector(char* bitmap) const
 {
@@ -1296,6 +1321,7 @@ void LBManager::ResumeClients()
   CkTakePostedLBMoves();
   // Every balancer increments the step before it resumes its clients.
   CkReportDroppedLBMoves(step() - 1);
+  arrivalWaitSince = -1.0;
   resume_epoch++;
   step_rescale = 0;
   if (_lb_args.metaLbOn())

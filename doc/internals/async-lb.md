@@ -311,6 +311,22 @@ arrivals as before, a dropped move's `MissMigrate` among them; a dropped move
 under the ledger is retired there and never reaches `MoveDropped`. CentralLB
 and TreeLB never open a ledger.
 
+CentralLB and TreeLB have a stall report instead. Each calls
+`LBManager::arrivalWaitBegin` when the PE learns its moves
+(`ProcessReceiveMigration`, `ProcessMigrationDecision`, TreeLB's level-0
+`receiveDecision`), and `LBManager::ResumeClients` clears it. The same
+once-a-second callback (`arrivalWatch`, from `ledgerWatch`) prints once per
+step, after the ledger's delay, the arrivals this PE still waits for
+(`BaseLB::outstandingArrivals`) and the elements on this PE whose ordered
+move has not left (`lbOrderedTo` set; `CkReportHeldLBMoves`, with the reason:
+a closed migration window, migration holds, or a queued move). Under
+synchronized resume it adds that `+LBNoSyncResume` gives per-PE resume. A PE
+with neither prints nothing, so a slow step on many PEs prints only where the
+moves are. The report only prints; it changes no protocol state. Its usual
+cause is a move that leaves only after some `ResumeFromSync`: under
+synchronized resume no PE resumes until the step's moves have landed, so such
+a move never leaves.
+
 ## Peer decision
 
 With `+LBPeerDecision` (forced by `+LBAsync`) `CentralLB::ApplyDecision` calls

@@ -491,6 +491,12 @@ class LBManager : public CBase_LBManager
   std::function<void()> ledgerDoneFn;
   void maybeFireLedger();
   static void ledgerWatch(void* arg);
+  // Arrival-wait stall report (arrivalWaitBegin): when this PE learned its
+  // moves, or -1 when no step is waiting here; whether it was reported.
+  double arrivalWaitSince = -1.0;
+  int arrivalWaitStep = -1;
+  bool arrivalWaitReported = false;
+  void arrivalWatch();
 
  public:
   LBDatabase* getLBDB() { return lbdb_obj; }
@@ -543,6 +549,17 @@ class LBManager : public CBase_LBManager
   // A recorded move that will never be made (the element was destroyed before
   // it left). Without this the step would wait for it forever.
   void ledgerRetireLocal(int locMgr, CmiUInt8 id, const char* why);
+
+  // A balancer that ends its step on arrival counts (CentralLB, TreeLB) calls
+  // this when the PE learns its moves; ResumeClients clears it. A step still
+  // not resumed after the ledger's delay prints, once, this PE's outstanding
+  // arrivals and the moves it ordered that have not left (ledgerWatch).
+  void arrivalWaitBegin()
+  {
+    arrivalWaitSince = CkWallTimer();
+    arrivalWaitStep = mystep;
+    arrivalWaitReported = false;
+  }
 
   void UnregisterOM(LDOMHandle omh) { lbdb_obj->UnregisterOM(omh); }
   void RegisteringObjects(LDOMHandle omh) { lbdb_obj->RegisteringObjects(omh); }

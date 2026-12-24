@@ -127,6 +127,10 @@ public:
 
   // Migrated-element callback
   void Migrated(int waitBarrier=1);
+  int outstandingArrivals() const override
+  {
+    return migrates_expected > migrates_completed ? migrates_expected - migrates_completed : 0;
+  }
 
   void MigrationDone(int balancing);  // Call when migration is complete
   void CheckMigrationComplete();      // Call when all migration is complete

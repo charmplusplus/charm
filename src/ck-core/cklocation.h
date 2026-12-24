@@ -212,6 +212,9 @@ void CkTakePostedLBMoves();
 // safe point on this PE since its previous resume, and resets the count.
 // LBManager::ResumeClients calls it with the step it resumes.
 void CkReportDroppedLBMoves(int step);
+// The elements on this PE whose balancer-ordered move has not left yet; prints
+// one line for each of the first maxLines. LBManager's stall report calls it.
+int CkReportHeldLBMoves(int maxLines);
 
 #include "cklocrec.h"
 

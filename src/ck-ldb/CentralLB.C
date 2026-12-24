@@ -1348,6 +1348,7 @@ void CentralLB::ProcessMigrationDecision() {
   if (m->lb_batch > 0) hapiReclaimCommBuffer();
 #endif
   const int myIdx = CkMyPe() - m->firstPeInSpan;
+  lbmgr->arrivalWaitBegin();
   migrates_expected = m->numMigratesPerPe[myIdx];
   future_migrates_expected = (m->lb_batch == 0 ? 0 : future_migrates_expected)
                              + m->numFutureMigratesPerPe[myIdx];
@@ -1405,6 +1406,7 @@ void CentralLB::ProcessReceiveMigration()
   lbmgr->lastLBInfo.expectedLoad.assign(m->expectedLoad,
                                         m->expectedLoad + CkNumPes());
   CmiAssert(migrates_expected <= 0 || migrates_completed == migrates_expected);
+  lbmgr->arrivalWaitBegin();
   migrates_expected = 0;
   // Counted over all the batches of a step; see ProcessMigrationDecision.
   if (m->lb_batch == 0) future_migrates_expected = 0;
