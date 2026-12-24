@@ -98,6 +98,7 @@ private:
   // ---- root: the rounds -----------------------------------------------------
   int neighborCount;
   std::vector<double> loadNeighbors, toSendLoad, prevRoundToSend;
+  std::vector<double> nborFinalLoad;  // each neighbour's notional load after the last round
   std::vector<double> nborHostPerPe, nborDev;
   std::vector<int> nborPes, nborObjs;
   double myPseudoLoad, prevPseudoLoad;

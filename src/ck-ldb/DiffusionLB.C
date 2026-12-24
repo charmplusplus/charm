@@ -280,6 +280,7 @@ void DiffusionLB::initRounds()
 {
   neighborCount = (int)neighbors.size();
   loadNeighbors.assign(neighborCount, 0.0);
+  nborFinalLoad.assign(neighborCount, 0.0);
   toSendLoad.assign(neighborCount, 0.0);
   prevRoundToSend.assign(neighborCount, 0.0);
   nborHostPerPe.assign(neighborCount, 0.0);
