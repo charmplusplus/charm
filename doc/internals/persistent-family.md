@@ -1546,7 +1546,11 @@ step counts each new cause a recheck finds (`countHold`), for the tests.
 `stepHoldCause` checks direct transfers, then the owner's causes, then gets. The
 warning a hold that lasts prints (`stepHoldPoll`) describes each record with
 `holdText`, which names a destroy in progress for a hold outside a step
-(`stepHoldCause` has no text for it) and marks such holds.
+(`stepHoldCause` has no text for it) and marks such holds. A destroyed
+counter that a live region's targets name is named with that region: its
+destroy ends only after the region's, so a program that destroys the region
+only after the migration holds the migration for ever (the manual says to
+destroy such regions before the migration or together with the counter).
 A stream of new gets, or of rounds whose actions keep firing, delays the
 migration until it pauses, as for the post API's hold (M60).
 

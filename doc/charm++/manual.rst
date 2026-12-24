@@ -12401,7 +12401,13 @@ the transport does:
   action that has fired and not started, or is queued at the counter's
   priority; while its own gets wait for their replies; and, outside a step,
   while a destroy of its regions or counters is in progress. Each of these
-  ends without the program's help. A partly filled round travels with the
+  ends without the program's help, except one: a counter's destroy ends only
+  after the destroys of the regions whose targets name it, so a program that
+  destroys a counter and then migrates its owner destroys those regions
+  before the migration, or together with the counter. If their destroy waits
+  for the migration (it is called in ``ckJustMigrated``, for example), the
+  migration is held for ever; a warning after 5 s names the counter and the
+  region it waits for. A partly filled round travels with the
   owner, and puts, signals and gets on their way follow it. No access update
   is sent, and the step rules above for owners whose targets other objects
   hold (resume together, ``ReadyMigrate(false)`` between ``AtSync`` and

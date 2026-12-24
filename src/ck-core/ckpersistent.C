@@ -3345,6 +3345,20 @@ void stepHoldSoon(CkPersistentObj* po) {
 void holdText(const CkPersistentObj* po, char* buf, size_t n) {
   buf[0] = '\0';
   if (po->heldAsync && destroyInProgress(po)) {
+    // a counter's destroy ends only after the destroys of the regions naming it
+    for (const auto& c : po->counters) {
+      if (c.second->state == CkPersistentState::Live) continue;
+      for (const auto& r : po->regions) {
+        const std::vector<uint32_t>& ids = r.second->counterIds;
+        if (r.second->state == CkPersistentState::Live && std::find(ids.begin(), ids.end(), c.first) != ids.end()) {
+          snprintf(buf, n,
+                   "the destroy of its counter %u, which waits for the destroy of its region %u, whose targets "
+                   "name it; destroy that region before the migration, or together with the counter",
+                   c.first, r.first);
+          return;
+        }
+      }
+    }
     snprintf(buf, n, "a destroy of one of its regions or counters is in progress");
     return;
   }
