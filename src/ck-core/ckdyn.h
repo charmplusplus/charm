@@ -751,13 +751,13 @@ void     CkDynPutTargetWhenReady(const CkDynTarget *me, int target, const CkDynC
 
 typedef struct CkDynPutOpts {
   uint64_t     offset;       /* within the piece */
-  uint64_t     stream;       /* cudaStream_t / hipStream_t the transfer follows; read when has_stream.
-                              * Its device must be the thread's current one if it is the default
-                              * stream (0) or CUDA is older than 12.8 */
-  int          has_stream;
+  uint64_t     stream;       /* the cudaStream_t / hipStream_t the transfer follows. 0: none; a transfer
+                              * into or out of a device region then follows the default stream, and one
+                              * between a host region and device memory is an error. With CUDA older than
+                              * 12.8 the stream's device must be the thread's current one; so must the
+                              * default stream's */
   int          has_local;
   int          local;        /* a counter of `me`, lowered when the source may be reused; read when has_local */
-  int          flags;        /* must be 0 */
   CkDynBufDone done;         /* or a function, called on this PE at that time with arg; NULL: none */
   void        *arg;
   uint64_t     reserved[2];  /* must be 0 */

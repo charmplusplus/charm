@@ -3005,8 +3005,8 @@ static CkCallback zcDoneCallback(CkDynBufDone done, void *arg);   /* below, Zero
 static CkPutOpts putOpts(PersistCall &c, const CkDynPutOpts &o) {
   CkPutOpts r;
   r.offset((size_t)o.offset);
-  if (o.has_stream) r.stream((void *)(uintptr_t)o.stream);
-  if (o.flags != 0 || o.reserved[0] != 0 || o.reserved[1] != 0)
+  if (o.stream) r.stream((void *)(uintptr_t)o.stream);
+  if (o.reserved[0] != 0 || o.reserved[1] != 0)
     CkAbort("%s: a field of CkDynPutOpts that must be 0 is not; zero the struct first", c.what);
   if (o.has_local) r.local(&c.counter(o.local));
   if (o.done) {
