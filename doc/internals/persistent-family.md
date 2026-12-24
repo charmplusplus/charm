@@ -1561,10 +1561,10 @@ same holds for a get's request: the origin's Gets hold keeps the origin
 until the reply, but no step resumes on every PE together for a `msgOwner`,
 so the owner's PE can resume, and the owner rewrite the piece in its
 `ResumeFromSync`, before the request reaches it. `region_holds halo
--nocounter -get` expected the older data and is skipped under the option
-(it failed 9 of 30 runs on the S1 build with `+randomized_msgq`, and 13 of
-30 plain runs once replies became Converse messages, which are handled
-sooner). Whether a step should order these (a count request carrying
+-nocounter -get` therefore accepts, under the option, the owner's bytes of
+the round or of the next round (anything else fails) and prints how many
+gets read the next round's (11 and 13 of 30 runs did, plain and with
+`+randomized_msgq`). Whether a step should order these (a count request carrying
 `staged`) is Kale's open question Q205.
 
 **Known limits of the home's decision.** A message for a deleted owner is

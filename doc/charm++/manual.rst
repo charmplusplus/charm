@@ -12442,8 +12442,10 @@ the transport does:
 
 The tests are ``region_async`` in ``tests/charm++/persistent`` (owners and
 origins migrating in the middle of rounds, under ``migrateMe`` and
-``+LBAsync``, and a deleted owner), ``region_msgdestroy`` there (destroys
-with messages in flight), and ``make test-messages`` there, which runs every
+``+LBAsync``, a deleted owner, and a get's reply to a deleted origin),
+``region_msgdestroy`` there (destroys with messages in flight, before and
+after a migration of the owner, and after an origin's late count report),
+and ``make test-messages`` there, which runs every
 line of ``make test`` again under ``+region_messages``.
 
 Device Memory
