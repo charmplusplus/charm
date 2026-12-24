@@ -1,3 +1,4 @@
-Demonstrates the use of lb userdata. This functionality is used for setting user
-specified data in the lb database.
-Compile charm with -DCMK_LB_USER_DATA to enable the functionality.
+LB user data records, and the position and SFC key slots claimed on demand
+(LBRegisterObjPosition, LBRegisterObjSfcKey; filled by CkMigratable::lbPosition
+and lbSfcKey or written into the record). hello.C describes the checks. LB
+user data is always compiled.
