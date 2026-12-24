@@ -506,15 +506,19 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# processes with elements by communication, each empty one linked to
 	# p+1, p-1, p+2, ... up to +LBDiffusionNumNbors on both ends. Six with
 	# +LBDiffusionNumNbors 4: four each, step 0 ends at 1.385 against a bound
-	# of 1.038. Eight at the default (+LBDiffusionNumNbors 6), 20 elements
-	# each: four to six each and at least one with six, so the graph is not
-	# complete; step 0 ends at the bound, 1.477.
+	# of 1.038, and in it process 1 sends 4 elements and the improvement check
+	# keeps 3 that its quota allows (5 go without the check; the same line in
+	# 30 runs, half with +randomized_msgq). Eight at the default
+	# (+LBDiffusionNumNbors 6), 20 elements each: four to six each and at
+	# least one with six, so the graph is not complete; step 0 ends at the
+	# bound, 1.477.
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect improve -map process -inprocess 1 -profile uniform -nonmig 0 +LBDiffusionNumNbors 3 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=4 -v least=2 -v most=2 -f nbors.awk nbors.out
 	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -steps 4 -expect improve -tol 1.6 +LBDiffusionNumNbors 4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=6 -v least=4 -v most=4 -f nbors.awk nbors.out
+	grep -m1 "process 1: plan out" nbors.out | grep -q "plan out 104.800000, shed 90.000000 in 4 object(s); .* 3 object(s) kept by the improvement check$$"
 	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -n 160 -steps 4 -expect improve -tol 1.4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=8 -v least=4 -v most=6 -v reach=1 -f nbors.awk nbors.out
@@ -542,6 +546,25 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	cat valley.out
 	grep -q "process 0: load [0-9.]*, neighbours 1 2$$" valley.out
 	grep -q "process 1: planned load 120.000000, neighbours without this process 70.000000$$" valley.out
+	rm -f valley.out
+	# Two senders of different loads into one valley: weights 0.125/0.875/1.125
+	# (loads 15, 105 and 135; graph 1-0-2; 3 rounds). The rounds plan process 2
+	# to send process 0 47.68, but its elements of 11.25 deliver 45. Process 1
+	# sees process 0 planned at 62.68 without its own flow, sends two of its
+	# elements of 8.75, and the check refuses a third that its quota allows.
+	# Step 0 ends at 77.5, 87.5 and 90 with 6 migrations; without the check at
+	# 86.25, 78.75 and 90 with 7 (1.059 either way: process 2 is the largest).
+	# The greps check that the balancer applies the check (6 migrations) and
+	# that process 0 keeps each final load at its neighbour's position (its
+	# planned loads). The row also pins a known limit: the check compares
+	# planned loads, so it can refuse a move that another sender's
+	# under-delivery would have allowed (here the third move would have left
+	# process 0 at 86.25 and process 1 at 78.75, below 87.5).
+	$(RUN_PROCS3) $(call run, ./lbsweep +p3 -n 36 -map process -profile uniform -nonmig 0 -blockweights 0.125/0.875/1.125 -steps 2 -expect improve -tol 1.07 +LBDiffusionNumNbors 1 +LBDebug 2 +balancer DiffusionLB) > valley.out 2>&1 || { cat valley.out; exit 1; }
+	cat valley.out
+	grep -q "process 0: load [0-9.]*, neighbours 1 2$$" valley.out
+	grep -q "^lbsweep: step 0 .*migrations 6 of 36$$" valley.out
+	grep -q "process 0: planned load 90.000000, neighbours without this process 105.000000 135.000000$$" valley.out
 	rm -f valley.out
 endif
 endif
