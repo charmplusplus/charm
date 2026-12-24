@@ -1948,6 +1948,7 @@ void CkMigratable::ckJustRestored(void) {}
 
 CkMigratable::~CkMigratable()
 {
+  myRec->noteElementDeleted(this);
   DEBC((AA "In CkMigratable::~CkMigratable %s\n" AB, idx2str(thisIndexMax)));
 #if CMK_OUT_OF_CORE
   isInCore = false;
@@ -2658,7 +2659,7 @@ represented array elements.
 */
 CkLocRec::CkLocRec(CkLocMgr* mgr, bool fromMigration, bool ignoreArrival,
                    const CkArrayIndex& idx_, CmiUInt8 id_)
-    : myLocMgr(mgr), idx(idx_), id(id_), life(0), deletedMarker(NULL), running(false)
+    : myLocMgr(mgr), idx(idx_), id(id_), life(0), running(false)
 {
 #if CMK_LBDB_ON
   DEBL((AA "Registering element %s with load balancer\n" AB, idx2str(idx)));
@@ -2689,8 +2690,7 @@ static void holdWaitEnds(CkLocRec* rec);
 
 CkLocRec::~CkLocRec()
 {
-  if (deletedMarker != NULL)
-    *deletedMarker = true;
+  for (InvokeFrame* f = frames; f != nullptr; f = f->next) f->recDeleted = true;
   if (persistent != nullptr) CkPersistentRecGone(this);
   CkPostRecGone(this);
   if (migrationHolds > 0) holdRecordReleased();
@@ -3191,8 +3191,13 @@ void CkLocRec::destroy(void) { myLocMgr->reclaim(this); }
 bool CkLocRec::invokeEntry(CkMigratable* obj, void* msg, int epIdx, bool doFree)
 {
   DEBS((AA "   Invoking entry %d on element %s\n" AB, epIdx, idx2str(idx)));
-  bool isDeleted = false;  // Enables us to detect deletion during processing
-  deletedMarker = &isDeleted;
+  // Records a deletion during the call: of the record (~CkLocRec), or of the
+  // element alone (~CkMigratable), whose record lives on when an element of
+  // another bound array remains. obj may be unconstructed (a constructor call).
+  InvokeFrame frame;
+  frame.obj = obj;
+  frame.next = frames;
+  frames = &frame;
 
 #if CMK_TRACE_ENABLED
   if (msg)
@@ -3230,13 +3235,22 @@ bool CkLocRec::invokeEntry(CkMigratable* obj, void* msg, int epIdx, bool doFree)
   }
 #endif
 #if CMK_LBDB_ON
-  if (!isDeleted)
+  if (!frame.recDeleted)
     checkBufferedMigration();  // check if should migrate
 #endif
-  if (isDeleted)
-    return false;  // We were deleted
-  deletedMarker = NULL;
-  return true;
+  if (frame.recDeleted) return false;
+  // Unlink from wherever it is: calls made from threads need not end in the
+  // order they began.
+  InvokeFrame** f = &frames;
+  while (*f != &frame) f = &(*f)->next;
+  *f = frame.next;
+  return !frame.objDeleted;
+}
+
+void CkLocRec::noteElementDeleted(CkMigratable* el)
+{
+  for (InvokeFrame* f = frames; f != nullptr; f = f->next)
+    if (f->obj == el) f->objDeleted = true;
 }
 
 #if CMK_LBDB_ON
@@ -4244,13 +4258,14 @@ bool CkLocMgr::hasManagersFor(CkArrayElementMigrateMessage* msg) const
 }
 
 /// Add a new local array manager to our list. The array must have created its
-/// listeners: this delivers the elements that migrated here before it existed.
+/// broadcaster and reducer (CkArrayListeners): this delivers the elements that
+/// migrated here before it existed.
 void CkLocMgr::addManager(CkArrayID id, CkArray* mgr)
 {
   CK_MAGICNUMBER_CHECK
   DEBC((AA "Adding new array manager\n" AB));
   if (mgr->getBroadcaster() == nullptr)
-    CkAbort("CkLocMgr::addManager: an array must create its listeners before it registers; "
+    CkAbort("CkLocMgr::addManager: an array must create its broadcaster and reducer before it registers; "
             "registration delivers the elements that migrated here before the array existed");
   managers[id] = mgr;
   auto i = pendingImmigrate.begin();
@@ -4267,6 +4282,21 @@ void CkLocMgr::addManager(CkArrayID id, CkArray* mgr)
       i++;
     }
   }
+}
+
+void CkLocMgr::notifyListeners(const CkArrayIndex& idx, CmiUInt8 id, int pe) const
+{
+  for (auto& m : managers) m.second->sendBufferedMsgs(idx, id, pe);
+}
+
+void CkLocMgr::notifyArrays(CmiUInt8 id, int pe) const
+{
+  for (auto& m : managers) m.second->sendBufferedMsgs(id, pe);
+}
+
+void CkLocCache::notifyListeners(CmiUInt8 id, int pe) const
+{
+  if (mgr != nullptr) mgr->notifyArrays(id, pe);
 }
 
 void CkLocMgr::deleteManager(CkArrayID id, CkArray* mgr)
@@ -4427,12 +4457,11 @@ bool CkLocMgr::addElementToRec(CkLocRec* rec, CkArray* mgr, CkMigratable* elt,
   CkpvAccess(currentChareIdx) = -1;
 #endif
 
-  if (!rec->invokeEntry(elt, ctorMsg, ctorIdx, true))
-    return false;
-
+  const bool alive = rec->invokeEntry(elt, ctorMsg, ctorIdx, true);
 #ifndef CMK_CHARE_USE_PTR
   CkpvAccess(currentChareIdx) = callingChareIdx;
 #endif
+  if (!alive) return false;
 
 #if CMK_OUT_OF_CORE
   /* Register new element with out-of-core */
@@ -4985,13 +5014,15 @@ void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_t fn)
 #if CMK_GPU
   CkDeviceChargeScope charge(rec);
 #endif
+  const CmiUInt8 id = rec->getID();  // rec is freed when its last element deletes itself
   for (auto itr = managers.begin(); itr != managers.end(); ++itr)
   {
-    CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
+    CkMigratable* el = itr->second->getEltFromArrMgr(id);
     if (el)
     {
       CkPersistentScope scope(el);  // regions made here belong to el
       (el->*fn)();
+      if (elementNrec(id) != rec) return;
     }
   }
 }
@@ -5033,13 +5064,15 @@ void CkLocMgr::callMethod(CkLocRec* rec, CkMigratable_voidfn_arg_t fn, void* dat
 #if CMK_GPU
   CkDeviceChargeScope charge(rec);
 #endif
+  const CmiUInt8 id = rec->getID();  // rec is freed when its last element deletes itself
   for (auto itr = managers.begin(); itr != managers.end(); ++itr)
   {
-    CkMigratable* el = itr->second->getEltFromArrMgr(rec->getID());
+    CkMigratable* el = itr->second->getEltFromArrMgr(id);
     if (el)
     {
       CkPersistentScope scope(el);
       (el->*fn)(data);
+      if (elementNrec(id) != rec) return;
     }
   }
 }

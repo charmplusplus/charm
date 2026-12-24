@@ -68,7 +68,14 @@ with the count already right, and a missed broadcast finds the element set
 up by its hook. The location manager stops after any step that removed the
 location's record: the element migrated away, or deleted itself with no bound
 element left. A bound element that deleted itself is skipped by the later
-steps. This covers both orders in which a broadcast
+steps. `CkLocRec::invokeEntry` returns false when the entry method deleted the
+element, also when the record lives on for a bound element: each call in
+progress has a frame on its stack, linked from the record, which
+`~CkMigratable` and `~CkLocRec` mark. An `invokeEntry` call must return, or
+its record must already be deleted, before its stack is released: a thread
+freed while suspended inside a nested `invokeEntry` would leave its frame
+linked. So a broadcast of `ckDestroy` to one of two
+bound arrays delivers nothing more to a deleted element. This covers both orders in which a broadcast
 and a migration can meet: a broadcast that reached the destination PE before
 the element is in the store and is delivered on arrival; one that reached the
 source PE before the element left was delivered there, and its epoch tells

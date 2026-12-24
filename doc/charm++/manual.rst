@@ -3397,9 +3397,7 @@ Listed below are the distributed load balancers:
 
   DiffusionLB does not check device memory when it chooses the objects
   that move (planned for a later release), so for now it is meant for
-  CPU runs or runs with one GPU per process. It is not for runs that
-  restart from a checkpoint: the first step after ``+restart`` can hang
-  (issue #4565, which DistributedLB shares).
+  CPU runs or runs with one GPU per process.
 
   Each process has neighbours, chosen once, at the first step, from the
   bytes its objects sent: the candidates of a process are the up to
@@ -5505,6 +5503,11 @@ nokeep
    detect. An example can be found in
    ``examples/charm++/histogram_group``.
 
+   An entry method that takes a message and that a ``when`` in SDAG code
+   waits for cannot be ``nokeep``, and charmxi rejects the combination:
+   the message stays buffered until the ``when`` runs, and the ``when``
+   body owns it and deletes it.
+
 inbox
    entry methods of a chare of any kind deliver to the chare's coroutine
    state (section :numref:`sec:ckcoro`): their bodies are generated. They
@@ -6902,7 +6905,7 @@ Supported:
 - disk checkpoint: written after waiting and in-flight messages complete (``ckpt``, ``ckpt_qd``).
 - destroying the whole array with waiting or unstarted posts and matches: dropped quietly (``whole_array``).
 - bound arrays: the hold is on the shared location record; destroying one bound array leaves none there
-  (``whole_array``); migrating the surviving array afterwards crashes (charm#4460), outside the post API.
+  (``whole_array``), and the surviving array can migrate afterwards.
 
 Supported with a rule:
 
@@ -7963,6 +7966,12 @@ those array elements. If a bound array element does not have the
 usesAtSync flag set to true, then it will migrate along with any
 elements it is bound to when they migrate. In this case, such an array
 element does not need to call *AtSync()* itself.
+
+One of several bound arrays can be destroyed
+(``CProxy_CkArray(b.ckGetArrayID()).ckDestroy()``) while the others live
+on, whichever of them was created first. After destroying it, wait (for
+quiescence, for example) before migrating elements of the others: a
+migration that meets the destruction in flight is not supported yet.
 
 .. _dynamic_insertion:
 
@@ -12458,21 +12467,25 @@ network prints a notice saying why.
   An origin's device source (a get's device destination) is registered once
   per allocation and the registration is kept: ``+region_device_reg_cache N``
   sets how many a process keeps (default 1024).
-- **Registration.** In a run of several processes, the NIC must be able to
-  register device memory (GPUDirect RDMA: the peermem kernel module, or
-  DMA-BUF). Where it cannot, the network layer aborts when the region is
-  created, or, for an origin's device source or a get's device destination,
-  when the transfer is issued; the transfer is not staged. Run with
-  ``+lci_no_put_signal`` (device transfers to other processes that do not
-  go through an IPC mapping are then staged through host memory, and host
-  puts to other processes travel as messages) or with ``+nordma`` (which
-  also turns off one-sided gets). ``+lci_no_put_signal`` covers the
-  region's transfers and the contents of ``CkRegion::alloc`` regions; an
-  owner whose ``pup`` carries device memory with ``pup_buffer_device``
-  needs ``+nordma`` to migrate between processes on such a network, since
-  that data travels as a zero-copy buffer, which is registered. A fallback
-  that stages such transfers instead of aborting is planned
-  (reconverse#395).
+- **Registration.** In a run of several processes, the NIC registers
+  device memory where it can (GPUDirect RDMA: the peermem kernel module, or
+  DMA-BUF). Where it refuses, the transfers are staged through host memory
+  instead: a region refused when it is created is reached by every other
+  process through staging, and an origin's device source or a get's device
+  destination refused at a transfer stages that transfer and later ones
+  from or into its allocation. Each case prints one notice per process
+  (every refusal under ``+region_verbose``). Zero-copy buffers have no such
+  path: an owner whose ``pup`` carries device memory with
+  ``pup_buffer_device`` migrates between processes as a zero-copy buffer,
+  and a refused registration aborts with a message that names ``+nordma``
+  (``[combo P52]``), which carries zero-copy transfers in messages.
+  ``+lci_no_put_signal`` stages every device transfer to another process
+  that does not go through an IPC mapping from the start, so that nothing
+  registers device memory for regions. One failed registration can make
+  later ones fail: on InfiniBand, LCI stops using DMA-BUF in a process after
+  its first DMA-BUF registration that fails, so on a node without the
+  peermem module every later device registration of that process is
+  refused.
 - Separately, device memory whose allocation the device operations cannot
   identify (its base or its id) aborts the transfer, after a notice that
   says why.
@@ -13339,6 +13352,11 @@ specified path. Example usage:
 
 -  ``+stdout out/%d/log%d`` will write to *out/0/log0, out/1/log1,
    out/2/log2,* :math:`\cdots`.
+
+Every process of a partition appends to that partition's file, and
+standard error is not redirected. Reconverse builds support ``+stdout``
+as well; there, a path with more than three format specifiers, or with
+one that does not take an integer, is rejected at startup.
 
 Inter-partition Communication
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

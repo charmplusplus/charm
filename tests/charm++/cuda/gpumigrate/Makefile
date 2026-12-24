@@ -14,6 +14,9 @@ OPTS = -O2 -g
 
 CHARM_DIR ?= ../../../..
 CHARMC = $(CHARM_DIR)/bin/charmc $(OPTS)
+# Every run goes through testrun, so that TESTRUN_PROCS and TESTRUN_LAUNCHER
+# (a site run inside a batch allocation) take effect.
+run = $(CHARM_DIR)/bin/testrun $(PRETESTOPTS) $(1) $(TESTOPTS)
 
 TARGET = gpumigrate
 all: $(TARGET)
@@ -30,12 +33,12 @@ $(TARGET).o: $(TARGET).C $(TARGET).decl.h $(TARGET).def.h
 clean:
 	rm -f *.decl.h *.def.h conv-host *.o $(TARGET) charmrun
 
-# Two PEs in one process: the same-process transport only. IPC needs more than
-# one process and RDMA more than one physical node, which a bare `make test`
-# cannot arrange -- see README.txt.
+# A bare `make test` runs two PEs in one process: the same-process transport
+# only. TESTRUN_PROCS=2 runs two processes (IPC on one node, RDMA with
+# TESTRUN_LAUNCHER placing them on two nodes) -- see README.txt.
 #
 # RotateLB moves every object one PE onward at each step, which is what makes
 # the migration happen at all: no other strategy would move a set of identically
 # loaded objects.
 test: all
-	./$(TARGET) +pe 2 +balancer RotateLB
+	$(call run, ./$(TARGET) +p2 +balancer RotateLB )

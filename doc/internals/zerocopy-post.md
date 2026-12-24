@@ -385,7 +385,7 @@ Supported:
   with `CMK_GLOBAL_LOCATION_UPDATE`, every AtSync migration).
 - disk checkpoint: written after waiting and in-flight messages complete (`ckpt`, `ckpt_qd`).
 - whole-array destruction with waiting or unstarted posts and matches: dropped quietly (`whole_array`).
-- bound arrays: a hold is on the shared record; destroying one bound array leaves none there (`whole_array`); a migration of the surviving array afterwards crashes, charm#4460, outside the post API.
+- bound arrays: a hold is on the shared record; destroying one bound array leaves none there (`whole_array`), and the surviving array can migrate afterwards (charm#4460, fixed; `tests/charm++/bound_destroy`).
 
 Supported with a rule:
 - messages with several buffers around AtSync: post all or none (Q74); warned, not checked (`partial`, `two_ops`).
