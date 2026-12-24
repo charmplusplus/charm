@@ -29,6 +29,8 @@ mainmodule region_migrate {
     entry void flipStep(int s);
     entry [reductiontarget] void flipCounted(int together);
     entry void lateReady();
+    entry [reductiontarget] void lateBased();
+    entry void lateConstructed();
     entry void lateChecked(int fromPe, int pe);
     entry void lateDestroyed();
   };
@@ -42,6 +44,7 @@ mainmodule region_migrate {
     entry void statsReset();
     entry void statsSend();
     entry void gatherSync();
+    entry void lateBase();
   };
 
   array [1D] Mover {

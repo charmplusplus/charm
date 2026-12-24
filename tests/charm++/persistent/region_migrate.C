@@ -97,9 +97,11 @@
  *                target, which element 0 makes and sends it, and only then asks
  *                element 2 to call AtSync, which lets the step start. RotateLB
  *                moves element 0 with the target made (CkPersistentPack holds
- *                its arrival until element 1 has the new access). After its
- *                ResumeFromSync element 1 puts B bytes through the target, and
- *                element 0's action checks them on its new PE.
+ *                its arrival until element 1 has the new access; element 0's
+ *                ckJustMigrated checks that its new PE counted one held
+ *                arrival). After its ResumeFromSync element 1 puts B bytes
+ *                through the target, and element 0's action checks them on its
+ *                new PE. The chain starts once all three elements exist.
  *
  * Each mode has a 60 s watchdog (measure: 300 s) that aborts with its state.
  */
@@ -574,12 +576,23 @@ class Main : public CBase_Main {
       return;
     }
     lateDestroys = 0;
+    drv.lateBase();  // then lateBased
+  }
+  int lateConstructedN = 0;
+  // every PE has recorded its count of held arrivals
+  void lateBased() {
+    const int P = CkNumPes();
+    lateConstructedN = 0;
     lates = CProxy_Late::ckNew();
     lates[0].insert(0);
     lates[1].insert(P - 1);
     lates[2].insert(P - 1);
     lates.doneInserting();
-    lates[0].start();
+  }
+  // element 2 must exist before element 1 calls AtSync, or PE P-1's barrier
+  // would not wait for it
+  void lateConstructed() {
+    if (++lateConstructedN == 3) lates[0].start();
   }
   void lateReady() { lates[0].go(); }
   void lateChecked(int fromPe, int pe) {
@@ -670,6 +683,12 @@ class Drv : public CBase_Drv {
   void go(int toPe);
 
   int syncSeen = 0;  // this PE's steps resumed together at the last gather
+  uint64_t lateHeldBase = 0;  // late_target: this PE's held arrivals at the mode's start
+
+  void lateBase() {
+    lateHeldBase = CkPersistentMigrationCountsHere().heldArrivals;
+    contribute(CkCallback(CkReductionTarget(Main, lateBased), mainProxy));
+  }
 
   // this PE's counts of the migrations' events since the last gather
   void gather() {
@@ -1083,9 +1102,21 @@ class Late : public CBase_Late {
   }
 
  public:
-  Late() { usesAtSync = true; }
+  Late() {
+    usesAtSync = true;
+    mainProxy.lateConstructed();
+  }
   Late(CkMigrateMessage* m) : CBase_Late(m) {}
-  void pup(PUP::er& p) {
+  // element 0's arrival waits for element 1's acknowledgement (CkPersistentPack)
+  void ckJustMigrated() override {
+    CBase_Late::ckJustMigrated();
+    if (thisIndex != 0) return;
+    const uint64_t held = CkPersistentMigrationCountsHere().heldArrivals - drv.ckLocalBranch()->lateHeldBase;
+    if (held != 1)
+      CkAbort("region_migrate: late_target: PE %d counted %" PRIu64 " held arrivals for element 0, expected 1\n",
+              CkMyPe(), held);
+  }
+  void pup(PUP::er& p) override {
     p | fromPe;
     p | resumed;
     p | have;
@@ -1117,7 +1148,7 @@ class Late : public CBase_Late {
     have = true;
     maybePut();
   }
-  void ResumeFromSync() {
+  void ResumeFromSync() override {
     if (CkMyPe() == fromPe)
       CkAbort("region_migrate: late_target: element %d stayed on PE %d at the step\n", thisIndex, fromPe);
     resumed = true;
