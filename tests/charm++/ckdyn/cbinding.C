@@ -15,6 +15,7 @@ struct PeState {
   std::map<int, int64_t> manyCalls;   /* ep -> deliver_many calls */
   std::map<int, int64_t> manyMaxN;    /* ep -> largest n */
   bool inMany = false;
+  int64_t destructs = 0;              /* destruct calls */
   int64_t unpacks = 0;                /* unpack calls whose target carried the class's chare index */
 };
 CkpvStaticDeclare(PeState *, cbPe);
@@ -124,6 +125,7 @@ uint32_t cbNewFuture(CbFutureFn fn) {
   return id;
 }
 
+int64_t cbDestructs(void) { return CkpvAccess(cbPe)->destructs; }
 int64_t cbUnpacks(void) { return CkpvAccess(cbPe)->unpacks; }
 int64_t cbDeliverManyCalls(int ep) { auto &m = CkpvAccess(cbPe)->manyCalls; auto it = m.find(ep); return it == m.end() ? 0 : it->second; }
 int64_t cbMaxDeliverManyN(int ep) { auto &m = CkpvAccess(cbPe)->manyMaxN; auto it = m.find(ep); return it == m.end() ? 0 : it->second; }
@@ -153,7 +155,7 @@ static void hMainchare(void *bd, void **handle_out, const CkDynTarget *t, int, c
   if (c->methods[0].fn) c->methods[0].fn(o, nullptr);
 }
 
-static void hDestruct(void *, void *h) { delete (Obj *)h; }
+static void hDestruct(void *, void *h) { CkpvAccess(cbPe)->destructs++; delete (Obj *)h; }
 
 static void hDeliver(void *bd, void *h, int ep, uint32_t user_id, uint32_t, const CkDynMsgView *v) {
   const CbClass *c = (const CbClass *)bd;

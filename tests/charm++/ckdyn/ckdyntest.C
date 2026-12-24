@@ -1252,6 +1252,7 @@ static void dmainPersistMake(Obj *o) {
   std::vector<char> b(CkDynPutTargetBytes());
   CkDynPutTargetMake(me, -1, -1, 0, me, b.data());
   CHECK(CkDynPutTargetOpen(me, b.data()) == 0, "checkpoint: handle of the main chare's put target");
+  o->s.reg.own = 1; o->s.reg.hasOwn = 1;     /* the unpack hook reopens it, at a restart too */
 }
 static void dmainPersistDrop(Obj *o, std::function<void()> then) {
   const CkDynTarget *me = &o->t;
@@ -1259,11 +1260,76 @@ static void dmainPersistDrop(Obj *o, std::function<void()> then) {
   auto done = [left, then] {
     return cbFutureCb(CkMyPe(), cbNewFuture([left, then](const CkDynMsgView *) { if (--*left == 0) { delete left; then(); } }));
   };
+  o->s.reg.hasOwn = 0;
   CkDynPutTargetClose(me, 0);
   for (int i = 0; i < 2; i++) { CkDynCallback cb = done(); CkDynRegionDestroy(me, i, &cb); }
   CkDynCallback cb = done();
   CkDynCounterDestroy(me, 0, &cb);
 }
+
+/* ---- OwnC, OwnG (a chare and a group, the regions_kinds phase) ------------
+ * An object that owns a region and puts into it itself: set up and first put in
+ * the construct hook, through a target of the whole region, at an offset. Each
+ * round's action starts the next. The group's counter re-arms itself. The chare
+ * is deleted in the action of its own counter, with its handles live. */
+extern CbClass OwnC, OwnG;
+static const int OWN_ROUNDS = 3, OWN_B = 16;
+static void ownPut(Obj *o, int r) {
+  char *src = (char *)o->order.data() + OWN_B * (r - 1);
+  memset(src, 0x40 + r, OWN_B);
+  CkDynPutOpts p;
+  memset(&p, 0, sizeof p);
+  p.offset = OWN_B * (r - 1);
+  CkDynPut(&o->t, o->s.reg.out[0], src, OWN_B, &p);
+}
+static int64_t ownCtor(Obj *o, const CkDynMsgView *v) {
+  int pe; uint32_t id;
+  CHECK(cbFindFuture(v, &pe, &id), "regions_kinds: no future in the constructor message");
+  o->s.fid = id;
+  RegState &g = o->s.reg;
+  const CkDynTarget *me = &o->t;
+  o->order.assign(OWN_ROUNDS * OWN_B / 8, 0);
+  g.region = CkDynRegionAlloc(me, OWN_ROUNDS * OWN_B, CKDYN_MEM_HOST, 0, 0);
+  CkDynCallback act = cbTargetCb(o->t, o->cls->ep(1), 0, 0);
+  g.halo = CkDynCounterCreate(me, 1, &act, me->kind == CKDYN_GROUP ? CKDYN_COUNTER_AUTO_REARM : 0);
+  std::vector<char> b(CkDynPutTargetBytes());
+  CkDynPutTargetMake(me, g.region, -1, g.halo, me, b.data());
+  g.out[0] = CkDynPutTargetOpen(me, b.data());
+  CHECK(CkDynPutTargetCapacity(me, g.out[0]) == OWN_ROUNDS * OWN_B, "regions_kinds: capacity of the whole region");
+  CHECK(CkDynPutTargetReady(me, g.out[0]) == 1, "regions_kinds: a target of an owner that does not migrate is not ready");
+  if (me->kind == CKDYN_GROUP) { ownPut(o, 1); return 0; }
+  CkDynCallback cb = cbFutureCb(CkMyPe(), cbNewFuture([o](const CkDynMsgView *) { ownPut(o, 1); }));
+  CkDynPutTargetWhenReady(me, g.out[0], &cb);
+  return 0;
+}
+static int64_t ownAct(Obj *o, const CkDynMsgView *v) {
+  RegState &g = o->s.reg;
+  const int r = ++g.haloRound;
+  CHECK(v->kind == CKDYN_MSGKIND_SYS && v->refnum == (uint32_t)r, "regions_kinds: view kind %d, refnum %u in round %d",
+        (int)v->kind, v->refnum, r);
+  const char *d = (const char *)CkDynRegionData(&o->t, g.region) + OWN_B * (r - 1);
+  for (int k = 0; k < OWN_B; k++) CHECK(d[k] == 0x40 + r, "regions_kinds: round %d, byte %d is %d", r, k, d[k]);
+  if (r < OWN_ROUNDS) {
+    if (o->t.kind != CKDYN_GROUP) CkDynCounterRearm(&o->t, g.halo, 1);
+    ownPut(o, r + 1);
+    return 0;
+  }
+  const uint32_t f = (uint32_t)o->s.fid;
+  if (o->t.kind == CKDYN_CHARE) {
+    const CkDynTarget t = o->t;
+    CkDynChareDestroy(&t);
+    CkDynFutureSet(0, f, emptyMsg());
+  } else {
+    CkDynPutTargetClose(&o->t, g.out[0]);
+    CkDynRegionDestroy(&o->t, g.region, nullptr);
+    CkDynCounterDestroy(&o->t, g.halo, nullptr);
+    int one = 1;
+    contributeInts(o, &one, 1, cbFutureCb(0, f));
+  }
+  return 0;
+}
+CbClass OwnC = { "OwnC", CKDYN_CHARE, 0, { { "OwnC.OwnC", 0, ownCtor }, { "OwnC.act", 0, ownAct } } };
+CbClass OwnG = { "OwnG", CKDYN_GROUP, 0, { { "OwnG.OwnG", 0, ownCtor }, { "OwnG.act", 0, ownAct } } };
 
 /* resumed: the checkpoint callback, with the marker as its reference number.
  * In the checkpointing run it reports to TestMain; after +restart it is the
@@ -1406,7 +1472,7 @@ CbClass Tmp = { "Tmp", CKDYN_ARRAY, 1, {
 } };
 
 /* ---- Once (singleton chares that delete themselves, the chare_destroy phase) --
- * CkDynCreateChare keeps no id of them; the chare sends to itself with the
+ * CkDynCreateChare keeps an id of half of them; the chare sends to itself with the
  * target its constructor saw, reports, and is deleted in that entry. */
 static std::atomic<int> g_onceAlive{0};   /* in this process */
 extern CbClass Once;
@@ -1421,7 +1487,9 @@ static int64_t onceBye(Obj *o, const CkDynMsgView *v) {
   int pe; uint32_t id;
   CHECK(cbFindFuture(v, &pe, &id), "Once: no future in the message");
   const CkDynTarget t = o->t;
+  const int64_t before = cbDestructs();
   CkDynChareDestroy(&t);                  /* o is gone; the message is not */
+  CHECK(cbDestructs() == before + 1, "chare_destroy: the destruct hook did not run");
   g_onceAlive--;
   CkDynFutureSet(pe, id, MsgB().i64(cbI64(v, 0)).finish(0));
   return 0;
@@ -1710,6 +1778,8 @@ void ckdynRegister(void) {
   Mig.noMany = true;
   cbRegister(&Mig);
   cbRegister(&Reg);
+  cbRegister(&OwnC);
+  cbRegister(&OwnG);
   CkDynAllowLateRegistration();   /* Late is registered by the late phase */
 }
 
@@ -1750,7 +1820,7 @@ class TestMain : public CBase_TestMain {
     "device/remote", "device/samepe", "device/migrate", "device/future", "hapi", "devpersist/remote", "devpersist/samepe",
     "sections/array", "sections/group", "sections/contribute", "sections/shaped", "sections/remote", "sections/combine_overlap",
     "sections/combine_arrays", "sections/delete", "sections/order", "sections/migration",
-    "migration", "regions", "migration_counts", "checkpoint", "late", "exit" };
+    "migration", "regions", "regions_kinds", "migration_counts", "checkpoint", "late", "exit" };
   std::string ckptDir = "ckdyntest.ckpt";
   int step = -1;
   int pending = 0;
@@ -1887,6 +1957,7 @@ public:
     else if (s.compare(0, 9, "sections/") == 0) runSections(s);
     else if (s == "migration") runMigration();
     else if (s == "regions") runRegions();
+    else if (s == "regions_kinds") runRegionsKinds();
     else if (s == "migration_counts") thisProxy.runMigrationCounts();
     else if (s == "checkpoint") runCheckpoint();
     else if (s == "late") runLate();
@@ -2063,6 +2134,7 @@ public:
 
   /* one after the other, so that memory of a deleted chare is used again */
   int onceLeft = 0;
+  CkDynTarget onceId;
   void nextOnce() {
     if (onceLeft-- == 0) {
       CHECK(CkNumNodes() > 1 || g_onceAlive == 0, "chare_destroy: %d chares left", g_onceAlive.load());
@@ -2075,7 +2147,8 @@ public:
       CHECK(cbI64(v, 0) == k, "chare_destroy: chare %d answered %lld", k, (long long)cbI64(v, 0));
       nextOnce();
     });
-    CkDynCreateChare(Once.chareIdx, k % 2 ? k % CkNumPes() : CKDYN_PE_ANY, MsgB().i64(k).fut(0, f).finish(Once.ep(0)), nullptr);
+    CkDynCreateChare(Once.chareIdx, k % 2 ? k % CkNumPes() : CKDYN_PE_ANY, MsgB().i64(k).fut(0, f).finish(Once.ep(0)),
+                     k % 4 < 2 ? &onceId : nullptr);
   }
   void runChareDestroy() { onceLeft = 200; nextOnce(); }
 
@@ -2561,6 +2634,18 @@ public:
     CkDynSendArray(regAid, 1, nullptr, Reg.ep(m), b.fut(0, f).finish(0), nullptr);
   }
   void qReg(int m) { q.push_back([this, m] { regCast(m, [this](int) { go(); }); }); }
+  /* regions_kinds: a chare on the last PE, then every branch of a group, owns a
+     region that it puts into itself, and takes it down. */
+  void runRegionsKinds() {
+    uint32_t f = cbNewFuture([this](const CkDynMsgView *) {
+      uint32_t g = cbNewFuture([this](const CkDynMsgView *v) {
+        CHECK(redInt(v, 0) == CkNumPes(), "regions_kinds: %d branches finished", redInt(v, 0));
+        pass("regions_kinds");
+      });
+      CkDynCreateGroup(OwnG.chareIdx, MsgB().fut(0, g).finish(OwnG.ep(0)));
+    });
+    CkDynCreateChare(OwnC.chareIdx, CkNumPes() - 1, MsgB().fut(0, f).finish(OwnC.ep(0)), nullptr);
+  }
   void runRegions() {
     cur = "regions";
     q.clear();

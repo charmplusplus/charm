@@ -959,7 +959,9 @@ NULL the creating PE keeps no record of the chare, which suits a chare that
 nobody else sends to. ``CkDynChareDestroy(me)`` deletes a chare on its own PE
 and calls the ``destruct`` hook; ``me`` is the target that the ``construct``
 hook received. A chare may delete itself in one of its entries, as the last use
-of itself. Nobody may send to it afterwards.
+of itself. Every message sent to it must have been handled, whoever sent it, and
+nobody may send to it afterwards: a late message aborts. About 12 bytes per chare
+ever constructed remain on its PE.
 
 **Groups and constrained groups.** ``CkDynCreateGroup`` returns the group id;
 a branch is constructed on every PE. To construct branches only on a list of
@@ -1038,7 +1040,8 @@ Destruction
 
 ``CkDynArrayDestroyElement`` destroys a local array element; it aborts for an
 element that is not on the calling PE. CkDyn calls ``destruct`` for the
-handle. The C API has no call to destroy a singleton chare or a group.
+handle. ``CkDynChareDestroy`` destroys a singleton chare. The C API has no call
+to destroy a group.
 
 Local objects
 -------------
@@ -1872,7 +1875,8 @@ The owner's entry ``halo`` runs once per round:
   carries that number and not the round. The round is cut to the width of the
   reference number (``CkDynRefnumBytes()``).
 - A put with ``has_local`` set and ``local`` a counter of ``me`` lowers that
-  counter when the source may be reused. Give ``local`` or ``done``, not both.
+  counter when the source may be reused. One counter for all puts of a round costs
+  less than a ``done`` for each. Give ``local`` or ``done``, not both.
 - ``CkDynGet`` reads a piece and does not lower its counter. ``CkDynSignal``
   lowers the counter of a target with no transfer. Region -1 in
   ``CkDynPutTargetMake`` makes a target for a counter only. Its capacity is 0.
@@ -1880,6 +1884,10 @@ The owner's entry ``halo`` runs once per round:
   the integers stay valid. Read ``CkDynRegionData`` again after a migration.
   An owner, or an object that has used a target, migrates only in a step that
   it joins with ``CkDynAtSync``. ``CkDynMigrateMe`` aborts for it.
+- An origin that does not stop in ``CkDynAtSync`` at the owner's load balancing
+  steps (a group branch, a chare, an element of another array) asks
+  ``CkDynPutTargetReady`` before a transfer, or continues from
+  ``CkDynPutTargetWhenReady``. While the owner migrates, a transfer is an error.
 - ``CkDynRegionCreate`` makes a region of the binding's own memory. The binding
   packs that memory itself, and its ``unpack`` hook calls
   ``CkDynRegionReopen(target, region, buf)`` with the new address, where
@@ -1889,6 +1897,8 @@ The owner's entry ``halo`` runs once per round:
 - An object that made a region with ``CkDynRegionCreate`` destroys it, and
   waits for ``done``, before the object is deleted. Otherwise the binding cannot
   know when the runtime has stopped using the memory.
+- Do not make these calls from the ``destruct`` hook. CkDyn releases what the
+  object still holds after that hook.
 - ``CkDynRegionDestroy`` and ``CkDynCounterDestroy`` free the integer at once.
   ``done`` receives an empty message when the memory is no longer used. Destroy
   regions and counters before deleting the objects that hold their targets.
@@ -2532,7 +2542,7 @@ See :ref:`ckdyn-zerocopy`.
 ``CkDynCounterCreate``, ``CkDynCounterRearm``, ``CkDynCounterValue``, ``CkDynCounterDestroy``
    Counters of transfers.
 
-``CkDynPutTargetBytes``, ``CkDynPutTargetMake``, ``CkDynPutTargetOpen``, ``CkDynPutTargetClose``, ``CkDynPutTargetCapacity``
+``CkDynPutTargetBytes``, ``CkDynPutTargetMake``, ``CkDynPutTargetOpen``, ``CkDynPutTargetClose``, ``CkDynPutTargetCapacity``, ``CkDynPutTargetReady``, ``CkDynPutTargetWhenReady``
    Permission for one object to transfer.
 
 ``CkDynPut``, ``CkDynGet``, ``CkDynSignal``

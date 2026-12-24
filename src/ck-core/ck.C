@@ -2075,6 +2075,9 @@ void CkSendMsgInline(int entryIndex, void *msg, const CkChareID *pCid, int opts)
 		//Just directly call the chare (skip QD handling & scheduler)
     envelope *env = UsrToEnv(msg);
     if (env->isPacked()) CkUnpackMessage(&env);
+    // read by an entry of a language binding (CkDyn), as in _prepareMsg
+    env->setMsgtype(ForChareMsg);
+    env->setEpIdx(entryIndex);
     _STATS_RECORD_PROCESS_MSG_1();
     _invokeEntryNoTrace(entryIndex,env,obj);
   }

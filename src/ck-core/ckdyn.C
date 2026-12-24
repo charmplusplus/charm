@@ -196,6 +196,22 @@ static Chare *localChare(const CkDynTarget *t) {
   return nullptr;
 }
 
+/* The CkDyn part of c, the object that t names (localChare). */
+static CkDynObj *objOf(const CkDynTarget *t, Chare *c) {
+  switch (t->kind) {
+    case CKDYN_MAINCHARE: return &static_cast<MainchareDyn *>(c)->d;
+    case CKDYN_CHARE: return &static_cast<ChareDyn *>(c)->d;
+    case CKDYN_GROUP: return &static_cast<GroupDyn *>(c)->d;
+    case CKDYN_ARRAYMAP: return &static_cast<ArrayMapDyn *>(c)->d;
+    case CKDYN_ARRAY: return &static_cast<ArrayElemDyn *>(static_cast<ArrayElement *>(c))->d;
+    default: return nullptr;
+  }
+}
+static CkDynObj *objOf(const CkDynTarget *t) {
+  Chare *c = localChare(t);
+  return c ? objOf(t, c) : nullptr;
+}
+
 /* ====================================================================== */
 /* Registration                                                            */
 /* ====================================================================== */
@@ -1505,12 +1521,10 @@ extern "C" void CkDynCreateChare(int chare_idx, int on_pe, CkDynMsg *ctor, CkDyn
 
 extern "C" void CkDynChareDestroy(const CkDynTarget *me) {
   if (me->kind != CKDYN_CHARE) CkAbort("CkDynChareDestroy: the target is not a chare");
-  if (me->u.chare.pe != CkMyPe()) CkAbort("CkDynChareDestroy: the chare is on PE %d, not on this PE", (int)me->u.chare.pe);
-  CkChareID id;
-  id.onPE = me->u.chare.pe; id.objPtr = me->u.chare.ptr;
-  void *obj = CkLocalChare(&id);        /* objPtr is an index */
-  if (obj == nullptr) CkAbort("CkDynChareDestroy: the chare does not exist; was it destroyed before?");
-  delete (ChareDyn *)obj;   /* dispatch does not touch the object after the hook */
+  Chare *c = localChare(me);
+  if (c == nullptr) CkAbort("CkDynChareDestroy: no such chare on PE %d (its target names PE %d); was it destroyed before?",
+                            CkMyPe(), (int)me->u.chare.pe);
+  delete static_cast<ChareDyn *>(c);   /* dispatch does not touch the object after the hook */
 }
 
 extern "C" int CkDynCreateGroup(int chare_idx, CkDynMsg *ctor) {
@@ -2780,20 +2794,27 @@ extern "C" void CkDynTraceEndEntry(int ep) { (void)ep; _TRACE_END_EXECUTE(); }
 
 /* doc/internals/ckdyn.md, "Regions and counters". */
 
-/* Slots with reuse; the index is the handle. */
+/* Slots with reuse, the lowest empty one first; the index is the handle. */
 template <class T> struct CkDynSlots {
   std::vector<std::unique_ptr<T>> v;
+  size_t firstFree = 0;                  /* no slot below it is empty */
+  void drop(int i) {
+    v[i].reset();
+    firstFree = std::min(firstFree, (size_t)i);
+  }
   int add(T &&x) {
-    size_t i = 0;
+    size_t i = firstFree;
     while (i < v.size() && v[i]) i++;
     if (i == v.size()) v.emplace_back();
     v[i].reset(new T(std::move(x)));
+    firstFree = i + 1;
     return (int)i;
   }
   void pup(PUP::er &p) {
     int n = (int)v.size();
     p | n;
     v.resize(n);
+    if (p.isUnpacking()) firstFree = 0;
     for (auto &x : v) {
       bool used = x != nullptr;
       p | used;
@@ -2840,14 +2861,8 @@ private:
     return c;
   }
   static CkDynPersist &record(const CkDynTarget *me, Chare *c, const char *w) {
-    CkDynObj *d = nullptr;
-    switch (me->kind) {
-      case CKDYN_MAINCHARE: d = &static_cast<MainchareDyn *>(c)->d; break;
-      case CKDYN_CHARE:     d = &static_cast<ChareDyn *>(c)->d; break;
-      case CKDYN_GROUP:     d = &static_cast<GroupDyn *>(c)->d; break;
-      case CKDYN_ARRAY:     d = &static_cast<ArrayElemDyn *>(c)->d; break;
-      default: CkAbort("%s: called for a target of kind %d, which is not one object", w, (int)me->kind);
-    }
+    CkDynObj *d = objOf(me, c);
+    if (d == nullptr) CkAbort("%s: called for a target of kind %d, which is not one object", w, (int)me->kind);
     if (d->persist == nullptr) d->persist = new CkDynPersist;
     return *d->persist;
   }
@@ -2867,6 +2882,9 @@ template <class T> static void destroyHeld(T &x, const CkDynCallback *done) {
   if (x.valid()) x.destroy(persistCallback(done));
   else if (done) persistCallback(done).send();
 }
+
+static_assert(CKDYN_COUNTER_AUTO_REARM == CkCounter::AutoRearm && CKDYN_COUNTER_CHECK_ROUNDS == CkCounter::CheckRounds,
+              "the flags of ckdyn.h are CkCounter's");
 
 /* A counter's action may be any CkDyn entry: dispatch views its system message. */
 bool CkDynTakesSysMsg(int ep) { return _entryTable[ep]->msgIdx == CkDynMsg::__idx; }
@@ -2895,7 +2913,7 @@ extern "C" int CkDynRegionAddPiece(const CkDynTarget *me, int region, uint64_t o
 extern "C" void CkDynRegionDestroy(const CkDynTarget *me, int region, const CkDynCallback *done) {
   PersistCall c(me, "CkDynRegionDestroy");
   destroyHeld(c.region(region), done);
-  c.ps.regions.v[region].reset();
+  c.ps.regions.drop(region);
 }
 
 extern "C" int CkDynCounterCreate(const CkDynTarget *me, int n, const CkDynCallback *action, int flags) {
@@ -2918,7 +2936,7 @@ extern "C" int CkDynCounterValue(const CkDynTarget *me, int counter) {
 extern "C" void CkDynCounterDestroy(const CkDynTarget *me, int counter, const CkDynCallback *done) {
   PersistCall c(me, "CkDynCounterDestroy");
   destroyHeld(c.counter(counter), done);
-  c.ps.counters.v[counter].reset();
+  c.ps.counters.drop(counter);
 }
 
 extern "C" size_t CkDynPutTargetBytes(void) {
@@ -2933,6 +2951,9 @@ static CkOrigin originOf(const CkDynTarget *t) {
       if (t->u.group.pe_or_node < 0) CkAbort("CkDynPutTargetMake: the origin must be one branch of the group");
       return CkOrigin(CProxyElement_Group(gidOf(t->u.group.gid), t->u.group.pe_or_node));
     case CKDYN_CHARE: case CKDYN_MAINCHARE: {
+      if (t->u.chare.pe < 0)
+        CkAbort("CkDynPutTargetMake: the origin is the id that CkDynCreateChare returned; "
+                "use the target that the chare's construct hook got");
       CkChareID cid; cid.onPE = t->u.chare.pe; cid.objPtr = t->u.chare.ptr;
       return CkOrigin(CProxy_Chare(cid));
     }
@@ -2966,7 +2987,15 @@ extern "C" int CkDynPutTargetOpen(const CkDynTarget *me, const void *bytes) {
 extern "C" void CkDynPutTargetClose(const CkDynTarget *me, int target) {
   PersistCall c(me, "CkDynPutTargetClose");
   c.target(target);
-  c.ps.targets.v[target].reset();
+  c.ps.targets.drop(target);
+}
+extern "C" int CkDynPutTargetReady(const CkDynTarget *me, int target) {
+  PersistCall c(me, "CkDynPutTargetReady");
+  return c.target(target).ready();
+}
+extern "C" void CkDynPutTargetWhenReady(const CkDynTarget *me, int target, const CkDynCallback *cb) {
+  PersistCall c(me, "CkDynPutTargetWhenReady");
+  c.target(target).whenReady(CkDynMakeCallback(cb, true));
 }
 extern "C" uint64_t CkDynPutTargetCapacity(const CkDynTarget *me, int target) {
   PersistCall c(me, "CkDynPutTargetCapacity");
@@ -2981,7 +3010,6 @@ static CkPutOpts putOpts(PersistCall &c, const CkDynPutOpts &o) {
     CkAbort("%s: a field of CkDynPutOpts that must be 0 is not; zero the struct first", c.what);
   if (o.has_local) r.local(&c.counter(o.local));
   if (o.done) {
-    if (o.has_local) CkAbort("%s: give local or done, not both", c.what);
     r.done(zcDoneCallback(o.done, o.arg));
   }
   return r;
@@ -3408,19 +3436,6 @@ static const void *zcViewPtr(const CkDynMsgView *v, const CkDynSlot *s) {
 }
 
 /* ---- posts -------------------------------------------------------------- */
-
-static CkDynObj *objOf(const CkDynTarget *t) {
-  Chare *c = localChare(t);
-  if (c == nullptr) return nullptr;
-  switch (t->kind) {
-    case CKDYN_MAINCHARE: return &static_cast<MainchareDyn *>(c)->d;
-    case CKDYN_CHARE: return &static_cast<ChareDyn *>(c)->d;
-    case CKDYN_GROUP: return &static_cast<GroupDyn *>(c)->d;
-    case CKDYN_ARRAYMAP: return &static_cast<ArrayMapDyn *>(c)->d;
-    case CKDYN_ARRAY: return &static_cast<ArrayElemDyn *>(static_cast<ArrayElement *>(c))->d;
-  }
-  return nullptr;
-}
 
 static void addPost(const CkDynTarget *t, int ep, int slot, bool device, int dev, const void *ptr, uint64_t len) {
   if (t->kind == CKDYN_NODEGROUP) CkAbort("CkDyn: posting a buffer for a nodegroup branch is not supported");

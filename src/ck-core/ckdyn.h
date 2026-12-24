@@ -476,7 +476,8 @@ int  CkDynCreateGroup       (int chare_idx, CkDynMsg *ctor);
 int  CkDynCreateNodeGroup   (int chare_idx, CkDynMsg *ctor);
 /* Deletes a chare and calls the destruct hook, on the chare's PE; `me` is the
  * target the construct hook got. In a hook of the chare it must be the last use of
- * the chare. Nobody may send to it afterwards; a late message aborts. An empty
+ * the chare. Every message sent to it must have been handled, whoever sent it,
+ * and nobody may send to it afterwards; a late message aborts. An empty
  * entry of the PE's table of chares remains, and, unless CkDynCreateChare got
  * out NULL, one on the creating PE. */
 void CkDynChareDestroy      (const CkDynTarget *me);
@@ -714,20 +715,22 @@ int    CkDynRegionAddPiece(const CkDynTarget *me, int region, uint64_t offset, u
 /* done (NULL: none) receives an empty message once the memory is no longer used.
  * Regions, counters and targets restored from a checkpoint cannot be used, but
  * their destroy and close calls release the handles; `done` is then sent at
- * once. In the destruct hook of the copy that a migration leaves behind the
- * destroy calls do nothing and send no `done`: the object lives on elsewhere. */
+ * once. Do not make region, counter or target calls from the destruct hook: they
+ * abort for an array element. CkDyn releases what the object still holds after
+ * that hook. */
 void   CkDynRegionDestroy(const CkDynTarget *me, int region, const CkDynCallback *done);
 
 /* The n-th transfer of a round runs `action`, a TARGET callback to an entry
  * method, normally of `me`. The hook sees a CKDYN_MSGKIND_SYS message whose
- * refnum is the round (1, 2, ..., cut to CkDynRefnumBytes()). NULL: no action, poll CkDynCounterValue. */
+ * refnum is the round (1, 2, ...), cut to CkDynRefnumBytes(): with 2 bytes, rounds
+ * 65535 and 65536 (and so on) show as 0. NULL: no action, poll CkDynCounterValue. */
 int    CkDynCounterCreate(const CkDynTarget *me, int n, const CkDynCallback *action, int flags);
 void   CkDynCounterRearm(const CkDynTarget *me, int counter, int n);
 int    CkDynCounterValue(const CkDynTarget *me, int counter);
 void   CkDynCounterDestroy(const CkDynTarget *me, int counter, const CkDynCallback *done);
 
 /* Permission for one object, `origin` (one element, not a broadcast), to
- * transfer into a piece (-1: the whole region) and lower a counter (-1: none);
+ * transfer into a piece (-1: the whole region, which needs a counter) and lower a counter (-1: none);
  * region -1: a counter only, for CkDynSignal. Writes CkDynPutTargetBytes()
  * bytes, which the binding sends to `origin` in a message. */
 size_t CkDynPutTargetBytes(void);
@@ -737,6 +740,14 @@ void   CkDynPutTargetMake(const CkDynTarget *me, int region, int piece, int coun
 int      CkDynPutTargetOpen(const CkDynTarget *me, const void *bytes);
 void     CkDynPutTargetClose(const CkDynTarget *me, int target);
 uint64_t CkDynPutTargetCapacity(const CkDynTarget *me, int target);   /* the piece's bytes */
+/* 0 while the owner's migration is under way: from this origin's answer to the
+ * owner's step until the owner's new access arrives. A transfer meanwhile is an
+ * error (it can be lost, or touch freed memory). An array element that stops in
+ * CkDynAtSync at the same steps need not ask; a group branch, a chare or an
+ * element that does not take part must. WhenReady sends cb once it is ready, at
+ * once if it is now. */
+int      CkDynPutTargetReady(const CkDynTarget *me, int target);
+void     CkDynPutTargetWhenReady(const CkDynTarget *me, int target, const CkDynCallback *cb);
 
 typedef struct CkDynPutOpts {
   uint64_t     offset;       /* within the piece */
