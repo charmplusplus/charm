@@ -1,0 +1,426 @@
+/* region_async: owners and origins that migrate at any time, under
+ * +region_messages (doc/internals/persistent-family.md, Message mode; matrix
+ * cells P3, M24, M40). Needs +region_messages and 2 PEs or more; arguments
+ * that start with + are ignored (a repeated +region_messages).
+ *
+ * A ring of n elements of E (-n, at least 3; default 6). Element i owns a
+ * region from CkRegion::alloc of three pieces of W ints: piece 0 written by
+ * its left neighbor i-1, piece 1 by its right neighbor i+1, both counted by a
+ * counter C of 2, and piece 2, the owner's published value, which the right
+ * neighbor reads with CkGet through an uncounted target; and a counter S of 2
+ * with counter-only targets, through which both neighbors signal. Round r =
+ * 1..R (-r, default 12):
+ *   - the owner writes g(i, r) into piece 2 and sends go(r) to both neighbors;
+ *   - each neighbor j puts f(j, i, r) into its piece with .local of its own
+ *     counter `sent` (of 1, AutoRearm: the source completion fires a round of
+ *     it at once, whose action has not run when go returns), signals, and the
+ *     right neighbor gets piece 2 with .done; once the get's bytes check, it
+ *     sends getDone(r);
+ *   - the owner checks both pieces' bytes in C's action, counts S's action,
+ *     and waits for getDone(r): then round r+1.
+ * Migrations, each to the next PE (without -lbasync; every = -every, default 3):
+ *   - an owner calls migrateMe right after sending go(r) when (r + i) % every
+ *     is 0: the round's puts, signals and get reach it forwarded, and C and S
+ *     travel partly filled;
+ *   - a neighbor migrates at once (ckMigrate) right after its put to its
+ *     right owner when (r + j) % every is 2 and it has no get waiting: the
+ *     round of `sent` has fired with its action not run (the hold for an
+ *     action pending, alone; with -prio, then queued);
+ *   - a neighbor migrates at once (ckMigrate) right after its get when
+ *     (r + j) % every is 1:
+ *     the get waits for its reply (the hold for gets: its reply writes into
+ *     the element's memory) and the round of `sent` has fired with its action
+ *     not run (the hold for an action pending: CmiCounterMove aborts on one);
+ *     with -prio `sent` has a priority, and the action is then queued (the
+ *     hold for a queued action);
+ *   - at the end each element destroys its region and counters and migrates
+ *     at once (ckMigrate), with the destroys in progress (the hold for a
+ *     destroy).
+ * With -lbasync (run with +LBAsync +balancer RotateLB) no element calls
+ * migrateMe: each calls AtSyncStart() as its round 2 starts, keeps going, and
+ * AtSyncWait() after its last round; the balancer moves every element while
+ * rounds are in flight. The teardown's migration stays.
+ * A 120 s watchdog aborts a run that hangs (an action lost by a migration).
+ * The counts of the run (summed over PEs: messages sent, applied and answered,
+ * nothing dropped, the holds and the packs outside a step) are checked.
+ *
+ * With -delete (PEs 0 and 1 in one process; skipped otherwise): after the
+ * ring, D[0] on PE 0 owns a region with a counter, whose target O[0] on PE 1
+ * holds. D[0] keeps PE 0 busy until O[0] has issued K puts through it (a
+ * flag in the process), then deletes itself: the puts reach a deleted owner
+ * and are dropped and counted (K, checked), its region's destroy completes,
+ * and the run reaches quiescence.
+ */
+#include "region_async.decl.h"
+#include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere
+#include <atomic>
+#include <cstring>
+#include <vector>
+
+/*readonly*/ CProxy_Main mainProxy;
+/*readonly*/ CProxy_E ring;
+/*readonly*/ CProxy_Tally tally;
+/*readonly*/ int nElems;
+/*readonly*/ int nRounds;
+/*readonly*/ int every;
+/*readonly*/ int lbAsync;
+/*readonly*/ int prio;
+
+static const int W = 64;  // ints per piece
+static const int K = 8;   // -delete: puts into the deleted owner
+static std::atomic<int> putsIssued{0}, ownerHeld{0};
+
+static int f(int j, int i, int r, int k) { return j * 1000003 + i * 1009 + r * 31 + k; }
+static int g(int i, int r, int k) { return i * 7919 + r * 104729 + k; }
+static int nextPe() { return (CkMyPe() + 1) % CkNumPes(); }
+
+// The counts Main checks, in this order.
+enum { kSent, kApplied, kReplies, kDropped, kGets, kPending, kQueued, kDestroys, kPacks, kN };
+static void countsHere(uint64_t* v) {
+  const CkPersistentMigrationCounts& c = CkPersistentMigrationCountsHere();
+  v[kSent] = c.msgSent;
+  v[kApplied] = c.msgApplied;
+  v[kReplies] = c.msgReplies;
+  v[kDropped] = c.msgDropped;
+  v[kGets] = c.holdGets;
+  v[kPending] = c.holdPending;
+  v[kQueued] = c.holdQueued;
+  v[kDestroys] = c.holdDestroys;
+  v[kPacks] = c.packsAsync;
+}
+
+static void watchdog(void*, double) {
+  fflush(stdout);
+  CkAbort("region_async: FAIL: not finished after 120 s\n");
+}
+
+class Main : public CBase_Main {
+  bool deleteMode = false, deletePhase = false;
+  CProxy_D dProxy;
+  CProxy_O oProxy;
+
+ public:
+  Main(CkArgMsg* m) {
+    nElems = 6;
+    nRounds = 12;
+    every = 3;
+    lbAsync = 0;
+    prio = 0;
+    for (int a = 1; a < m->argc; a++) {
+      if (!strcmp(m->argv[a], "-n") && a + 1 < m->argc) nElems = atoi(m->argv[++a]);
+      else if (!strcmp(m->argv[a], "-r") && a + 1 < m->argc) nRounds = atoi(m->argv[++a]);
+      else if (!strcmp(m->argv[a], "-every") && a + 1 < m->argc) every = atoi(m->argv[++a]);
+      else if (!strcmp(m->argv[a], "-lbasync")) lbAsync = 1;
+      else if (!strcmp(m->argv[a], "-prio")) prio = 1;
+      else if (!strcmp(m->argv[a], "-delete")) deleteMode = true;
+      else if (m->argv[a][0] != '+') CkAbort("region_async: unknown argument %s\n", m->argv[a]);
+    }
+    delete m;
+    if (nElems < 3 || nRounds < 3 || every < 3) CkAbort("region_async: -n, -r and -every are at least 3\n");
+    if (CkNumPes() < 2) CkAbort("region_async: needs 2 PEs or more\n");
+    if (!CkPersistentMessageMode()) CkAbort("region_async: run it with +region_messages\n");
+    mainProxy = thisProxy;
+    tally = CProxy_Tally::ckNew();
+    ring = CProxy_E::ckNew(nElems);
+    CkPrintf("region_async: %d elements, %d rounds, every %d%s%s\n", nElems, nRounds, every,
+             lbAsync ? ", -lbasync" : "", prio ? ", -prio" : "");
+    ring.start();
+    CcdCallFnAfter(watchdog, nullptr, 120000.0);
+  }
+  void roundsDone() { ring.teardown(); }
+  void tornDown() { tally.report(); }
+  void counted(CkReductionMsg* msg) {
+    const uint64_t* v = (const uint64_t*)msg->getData();
+    if (!deletePhase) {
+      const uint64_t perRound = (uint64_t)nElems * nRounds;
+      CkPrintf("region_async: sent %llu applied %llu replies %llu dropped %llu; holds: gets %llu pending %llu "
+               "queued %llu destroys %llu; packs outside a step %llu\n",
+               (unsigned long long)v[kSent], (unsigned long long)v[kApplied], (unsigned long long)v[kReplies],
+               (unsigned long long)v[kDropped], (unsigned long long)v[kGets], (unsigned long long)v[kPending],
+               (unsigned long long)v[kQueued], (unsigned long long)v[kDestroys], (unsigned long long)v[kPacks]);
+      // per owner and round: 2 puts, 2 signals, 1 get
+      if (v[kSent] != 5 * perRound || v[kApplied] != 5 * perRound || v[kReplies] != perRound || v[kDropped] != 0)
+        CkAbort("region_async: FAIL: message counts\n");
+      if (v[kPacks] == 0) CkAbort("region_async: FAIL: no owner migrated outside a step\n");
+      if (!lbAsync && (v[kGets] == 0 || v[kPending] == 0))
+        CkAbort("region_async: FAIL: no migration held for a get or a pending action\n");
+      if (!lbAsync && prio && v[kQueued] == 0) CkAbort("region_async: FAIL: no migration held for a queued action\n");
+      if (v[kDestroys] == 0) CkAbort("region_async: FAIL: no migration held for a destroy\n");
+      delete msg;
+      if (deleteMode) {
+        if (CkNodeOf(1) != CkNodeOf(0)) {
+          CkPrintf("region_async: -delete skipped: PEs 0 and 1 are not in one process\n");
+        } else {
+          deletePhase = true;
+          oProxy = CProxy_O::ckNew();
+          oProxy[0].insert(1);
+          oProxy.doneInserting();
+          dProxy = CProxy_D::ckNew();
+          dProxy[0].insert(oProxy.ckGetArrayID(), 0);
+          dProxy.doneInserting();
+          return;  // deletedDone, once D[0] is gone
+        }
+      }
+      CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+      return;
+    }
+    CkPrintf("region_async: -delete: dropped %llu of %d puts into the deleted owner\n",
+             (unsigned long long)v[kDropped], K);
+    if (v[kDropped] != (uint64_t)K) CkAbort("region_async: FAIL: dropped messages\n");
+    delete msg;
+    CkPrintf("region_async: PASS\n");
+    CkExit();
+  }
+  void deletedDone() { CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy)); }
+  void quiet() {
+    if (deletePhase) {
+      tally.report();
+      return;
+    }
+    CkPrintf("region_async: PASS\n");
+    CkExit();
+  }
+};
+
+class D;
+class Tally : public CBase_Tally {
+ public:
+  Tally() {}
+  void report() {
+    uint64_t v[kN];
+    countsHere(v);
+    contribute(sizeof(v), v, CkReduction::sum_ulong_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
+  }
+  // -delete, on PE 0: keeps the PE busy from before O[0]'s first put until
+  // D[0], here, is deleted, so that no put is delivered to it.
+  void spin(CkArrayID d);
+};
+
+class E : public CBase_E {
+  CkRegion reg;
+  CkCounter C, S, sent;
+  std::vector<CkTarget> putT, sigT, getT;  // [side]: 0 the left owner, 1 the right owner
+  int pub[W];                              // the get's destination (the left owner's piece 2)
+  int r = 0;                               // the round this element runs as an owner
+  int pubRound = 0;                        // the round of the get in flight
+  bool putsOk = false, sigsOk = false, gotOk = false, finished = false, tearing = false;
+  bool getWaiting = false;  // a get issued, its .done not run yet
+  int targetsIn = 0, started = 0, sentRounds = 0, destroys = 0;
+
+  int left() const { return (thisIndex + nElems - 1) % nElems; }
+  int right() const { return (thisIndex + 1) % nElems; }
+  int* piece(int k) const { return (int*)reg.data() + k * W; }
+  CkCallback cb(int ep) const { return CkCallback(ep, thisProxy[thisIndex]); }
+
+ public:
+  E() : putT(2), sigT(2), getT(2) {
+    usesAtSync = lbAsync != 0;
+    reg = CkRegion::alloc(3 * W * sizeof(int));
+    for (int k = 0; k < 3; k++) reg.addPiece(k * W * sizeof(int), W * sizeof(int));
+    C = CkCounter(2, cb(CkIndex_E::putsDone(NULL)), CkCounter::AutoRearm);
+    S = CkCounter(2, cb(CkIndex_E::sigsDone(NULL)), CkCounter::AutoRearm);
+    CkEntryOptions o;
+    o.setPriority(-1);
+    sent = CkCounter(1, cb(CkIndex_E::sentDone(NULL)), CkCounter::AutoRearm, prio ? &o : nullptr);
+    // the left neighbor writes piece 0 and is the owner's side 1; the right
+    // one writes piece 1, reads piece 2, and is its side 0
+    CkOrigin lo(thisProxy[left()]), ro(thisProxy[right()]);
+    thisProxy[left()].takeTargets(1, reg.target(0, C, lo), S.target(lo), CkTarget());
+    thisProxy[right()].takeTargets(0, reg.target(1, C, ro), S.target(ro), reg.target(2, ro));
+  }
+  E(CkMigrateMessage*) : putT(2), sigT(2), getT(2) {}
+
+  void pup(PUP::er& p) {
+    p | reg;
+    p | C;
+    p | S;
+    p | sent;
+    p | putT;
+    p | sigT;
+    p | getT;
+    PUParray(p, pub, W);
+    p | r;
+    p | pubRound;
+    p | putsOk;
+    p | sigsOk;
+    p | gotOk;
+    p | getWaiting;
+    p | finished;
+    p | tearing;
+    p | targetsIn;
+    p | started;
+    p | sentRounds;
+    p | destroys;
+  }
+
+  void takeTargets(int side, CkTarget put, CkTarget sig, CkTarget get) {
+    putT[side] = put;
+    sigT[side] = sig;
+    getT[side] = get;
+    targetsIn++;
+    maybeStart();
+  }
+  void start() {
+    started = 1;
+    maybeStart();
+  }
+  void maybeStart() {
+    if (started && targetsIn == 2 && r == 0) startRound(1);
+  }
+
+  void startRound(int round) {
+    r = round;
+    putsOk = sigsOk = gotOk = false;
+    for (int k = 0; k < W; k++) piece(2)[k] = g(thisIndex, r, k);
+    thisProxy[left()].go(1, r);
+    thisProxy[right()].go(0, r);
+    if (lbAsync && r == 2) AtSyncStart();
+    if (!lbAsync && (r + thisIndex) % every == 0) migrateMe(nextPe());  // last: the element may leave here
+  }
+
+  // From the owner on `side` (0: the left neighbor, 1: the right one).
+  void go(int side, int round) {
+    if (!putT[side].valid()) {  // the owner's targets are still on their way (+randomized_msgq)
+      thisProxy[thisIndex].go(side, round);
+      return;
+    }
+    const int owner = side == 0 ? left() : right();
+    int buf[W];
+    for (int k = 0; k < W; k++) buf[k] = f(thisIndex, owner, round, k);
+    CkPut(putT[side], buf, sizeof(buf), CkPutOpts().local(&sent));
+    CkSignal(sigT[side]);
+    if (side == 0) {
+      pubRound = round;
+      getWaiting = true;
+      CkGet(pub, sizeof(pub), getT[0], CkPutOpts().done(cb(CkIndex_E::gotPub())));
+      // at once (migrateMe would send itself a message, behind the action's)
+      if (!lbAsync && (round + thisIndex) % every == 1) ckMigrate(nextPe());  // last
+    } else if (!lbAsync && (round + thisIndex) % every == 2 && !getWaiting) {
+      ckMigrate(nextPe());  // only the action of `sent` holds it; last
+    }
+  }
+  void gotPub() {
+    getWaiting = false;
+    for (int k = 0; k < W; k++)
+      if (pub[k] != g(left(), pubRound, k))
+        CkAbort("region_async: FAIL: element %d's get of round %d from element %d: int %d is %d, not %d\n", thisIndex,
+                pubRound, left(), k, pub[k], g(left(), pubRound, k));
+    thisProxy[left()].getDone(pubRound);
+  }
+
+  void putsDone(CkDataMsg* m) {
+    const uint32_t round = *(const uint32_t*)m->getData();
+    delete m;
+    if ((int)round != r) CkAbort("region_async: FAIL: element %d: C's round %u in round %d\n", thisIndex, round, r);
+    for (int k = 0; k < W; k++) {
+      if (piece(0)[k] != f(left(), thisIndex, r, k) || piece(1)[k] != f(right(), thisIndex, r, k))
+        CkAbort("region_async: FAIL: element %d, round %d, int %d: %d %d\n", thisIndex, r, k, piece(0)[k],
+                piece(1)[k]);
+    }
+    putsOk = true;
+    next();
+  }
+  void sigsDone(CkDataMsg* m) {
+    const uint32_t round = *(const uint32_t*)m->getData();
+    delete m;
+    if ((int)round != r) CkAbort("region_async: FAIL: element %d: S's round %u in round %d\n", thisIndex, round, r);
+    sigsOk = true;
+    next();
+  }
+  void getDone(int round) {
+    if (round != r) CkAbort("region_async: FAIL: element %d: getDone(%d) in round %d\n", thisIndex, round, r);
+    gotOk = true;
+    next();
+  }
+  void next() {
+    if (!putsOk || !sigsOk || !gotOk) return;
+    if (r < nRounds) {
+      startRound(r + 1);
+      return;
+    }
+    finished = true;
+    if (lbAsync) AtSyncWait();
+    else contribute(CkCallback(CkReductionTarget(Main, roundsDone), mainProxy));
+  }
+  void ResumeFromSync() {
+    if (finished) contribute(CkCallback(CkReductionTarget(Main, roundsDone), mainProxy));
+  }
+  void sentDone(CkDataMsg* m) {
+    delete m;
+    sentRounds++;
+    if (tearing && sentRounds == 2 * nRounds) doTeardown();
+  }
+
+  // Once every round of `sent` has run its action: destroys, and a migration
+  // while they are in progress.
+  void teardown() {
+    tearing = true;
+    if (sentRounds == 2 * nRounds) doTeardown();
+  }
+  void doTeardown() {
+    if (sentRounds != 2 * nRounds) CkAbort("region_async: FAIL: element %d: %d rounds of sent\n", thisIndex, sentRounds);
+    const CkCallback d = cb(CkIndex_E::destroyed());
+    reg.destroy(d);
+    C.destroy(d);
+    S.destroy(d);
+    sent.destroy(d);
+    ckMigrate(nextPe());  // last: the element may leave here
+  }
+  void destroyed() {
+    if (++destroys == 4) contribute(CkCallback(CkReductionTarget(Main, tornDown), mainProxy));
+  }
+};
+
+// -delete
+class O : public CBase_O {
+  CkTarget t;
+
+ public:
+  O() {}
+  O(CkMigrateMessage*) {}
+  // Waits until PE 0 spins (Tally::spin), then puts.
+  void takeTarget(CkTarget target, CkArrayID d) {
+    t = target;
+    tally[0].spin(d);
+    while (ownerHeld.load(std::memory_order_acquire) == 0) {
+    }
+    int buf[W];
+    for (int k = 0; k < K; k++) {
+      for (int x = 0; x < W; x++) buf[x] = k * W + x;
+      CkPut(t, buf, sizeof(buf));
+    }
+    putsIssued.store(K, std::memory_order_release);
+  }
+};
+
+class D : public CBase_D {
+  CkRegion reg;
+  CkCounter c;
+
+ public:
+  D(CkArrayID id) {
+    CProxy_O o(id);
+    reg = CkRegion::alloc(W * sizeof(int));
+    reg.addPiece(0, W * sizeof(int));
+    c = CkCounter(1, CkCallback(CkIndex_D::got(NULL), thisProxy[thisIndex]), CkCounter::AutoRearm);
+    o[0].takeTarget(reg.target(0, c, CkOrigin(o[0])), thisProxy.ckGetArrayID());
+  }
+  D(CkMigrateMessage*) {}
+  void got(CkDataMsg* m) {
+    delete m;
+    CkAbort("region_async: FAIL: a put reached the owner -delete deletes\n");
+  }
+};
+
+void Tally::spin(CkArrayID id) {
+  CProxy_D d(id);
+  ownerHeld.store(1, std::memory_order_release);
+  while (putsIssued.load(std::memory_order_acquire) < K) {
+  }
+  D* owner = d[0].ckLocal();
+  if (owner == nullptr) CkAbort("region_async: D[0] is not on PE %d\n", CkMyPe());
+  owner->ckDestroy();
+  mainProxy.deletedDone();
+}
+
+#include "region_async.def.h"

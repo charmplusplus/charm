@@ -110,6 +110,13 @@
  * make test lines give -mayhold; make test-holds-timing runs them with
  * RotateLB without it).
  * A watchdog aborts after -watchdog S seconds (60).
+ *
+ * Under +region_messages (make test-messages) the elements' regions go by
+ * messages (inflight's group owner stays direct): in halo no owner asks for
+ * counts (checked: none) and no halo hold exists, since the puts and gets
+ * follow the owner; with -get a get still in flight holds its origin's
+ * migration (counted with the holds raised). halo -nocounter without -get
+ * is skipped: nothing tells the owner that an uncounted put has landed.
  */
 #include "region_holds.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere
@@ -217,6 +224,12 @@ public:
     if (getMode && nElts > kMaxGetElts) CkAbort("region_holds: -get takes at most %d elements\n", kMaxGetElts);
     CkPrintf("region_holds: %s: %d elements, %d rounds, %d PEs, %d processes\n", modeNames[mode], nElts, rounds, P,
              CkNumNodes());
+    if (mode == HALO && noCounter && !getMode && CkPersistentMessageMode()) {
+      CkPrintf("region_holds: halo -nocounter skipped under +region_messages: a put without a counter issued before "
+               "AtSync follows the owner and may land after its ResumeFromSync\n");
+      CkExit();
+      return;
+    }
     mainProxy = thisProxy;
     helpers = CProxy_Helper::ckNew();
     own = CProxy_Own::ckNew();
@@ -266,14 +279,20 @@ public:
   void counted(CkReductionMsg* m) {
     // see Helper::count
     const unsigned long long* c = (const unsigned long long*)m->getData();
-    const unsigned long long raised = c[0] + c[1] + c[2] + c[4];
+    const unsigned long long raised = c[0] + c[1] + c[2] + c[4] + c[11];
+    const bool msg = CkPersistentMessageMode();
     CkPrintf("region_holds: %s: %d migrations; step holds raised: %llu for transfers in flight, %llu for queued "
              "actions, %llu for pending actions, %llu for contributions in flight; %llu released; %llu owner "
              "migrations asked their origins for counts, %llu replies applied, %llu replies waited for the "
              "origin's transfers; %llu packs exact, %llu over\n",
              modeNames[mode], moves, c[0], c[1], c[2], c[4], c[3], c[5], c[6], c[7], c[8], c[9]);
     if (c[3] != raised) CkAbort("region_holds: %llu holds raised, %llu released\n", raised, c[3]);
-    if (mode == HALO) {
+    if (mode == HALO && msg) {
+      // message mode: the puts and gets follow the owner, which asks no counts
+      if (c[5] != 0 || c[6] != 0 || c[8] != 0)
+        CkAbort("region_holds: halo: %llu count requests, %llu replies, %llu exact packs under +region_messages\n",
+                c[5], c[6], c[8]);
+    } else if (mode == HALO) {
       // every element owns a region fed by other elements, whose origins are
       // asked also in one process (there every contribution has landed when
       // CkPut returns, so no reply waits)
@@ -300,7 +319,8 @@ public:
       if (!anyLb && moves != nElts * (rounds - 1))
         CkAbort("region_holds: %s: %d migrations, expected %d\n", modeNames[mode], moves, nElts * (rounds - 1));
       const unsigned long long mine = mode == INFLIGHT ? c[0] : mode == HALO ? c[4] + (getMode ? c[0] : 0) : c[1];
-      if (mine == 0 && !mayHold && (mode == QUEUED || CkNumNodes() > 1))
+      // (message mode has no halo hold: the owner migrates with puts on their way to it)
+      if (mine == 0 && !mayHold && (mode == QUEUED || CkNumNodes() > 1) && !(msg && mode == HALO))
         CkAbort("region_holds: %s: no hold of the mode's cause was raised\n", modeNames[mode]);
       if (exact && mine != (unsigned long long)moves)
         CkAbort("region_holds: %s: %llu holds of the mode's cause for %d migrations\n", modeNames[mode], mine, moves);
@@ -352,9 +372,9 @@ public:
   }
   void count() {
     const CkPersistentMigrationCounts& k = CkPersistentMigrationCountsHere();
-    unsigned long long v[11] = {k.holdTransfers, k.holdQueued,    k.holdPending,     k.holdsReleased,
+    unsigned long long v[12] = {k.holdTransfers, k.holdQueued,    k.holdPending,     k.holdsReleased,
                                 k.holdCounts,    k.countRequests, k.countsReported,  k.repliesDeferred,
-                                k.packsExact,    k.packsOver,     getsInFlight};
+                                k.packsExact,    k.packsOver,     getsInFlight,      k.holdGets + k.holdDestroys};
     contribute(sizeof(v), v, CkReduction::sum_ulong_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
 };
@@ -490,6 +510,9 @@ public:
   void ckAboutToMigrate() override {
     ArrayElement::ckAboutToMigrate();
     if (mode == HALO && noCounter) return;  // checked in ResumeFromSync
+    // message mode: a put may still be on its way (in queued, a message to
+    // itself not yet handled at the step), and follows the owner
+    if (CkPersistentMessageMode()) return;
     if (!actionsRan())
       CkAbort("region_holds: %s: element %d is packed in round %d before its action ran (Q's round %d, C's %d)\n",
               modeNames[mode], thisIndex, round, qRound, cRound);

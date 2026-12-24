@@ -88,7 +88,10 @@
  * Must abort (run alone, 2 PEs or more): migrate_resumed, element 0 sets up a
  * region of its own memory in ckJustMigrated, then calls migrateMe with it
  * live, outside a load-balancing step; about_migrate, element 0 makes a region
- * in ckAboutToMigrate of a migrateMe, which cannot migrate with it.
+ * in ckAboutToMigrate of a migrateMe, which cannot migrate with it. Under
+ * +region_messages (make test-messages, cell P3) both pass: the region
+ * migrates with element 0, which checks its bytes (migrate_resumed: the
+ * partner's put) at the new PE and destroys it.
  *
  * With +region_test_completion_delay or +region_test_registration_delay in a
  * build that does not have them (one without error checking), the run is
@@ -494,11 +497,22 @@ public:
   void ckJustMigrated() {
     ArrayElement::ckJustMigrated();
     if (mode == REUSE) thisProxy[thisIndex].phase2();
+    // +region_messages: the region of migrate_resumed and about_migrate came along
+    if ((mode == MIGRATE_RESUMED && phase == 2) || mode == ABOUT_MIGRATE) {
+      if (!reg.valid()) CkAbort("region_teardown: %s: the region did not migrate\n", modeNames[mode]);
+      if (mode == MIGRATE_RESUMED) check(buf.data(), B, me, partner(me), 1, modeNames[mode]);
+      destroyAll();
+      return;
+    }
     if (mode == JUSTMIGRATED || mode == MIGRATE_RESUMED) setupForPartner();
   }
   void phase2() {
-    if (mode == MIGRATE_RESUMED) migrateMe((CkMyPe() + 1) % CkNumPes());  // aborts: its region is live
-    else setupReuse();
+    if (mode == MIGRATE_RESUMED) {
+      phase = 2;
+      migrateMe((CkMyPe() + 1) % CkNumPes());  // aborts: its region is live (but under +region_messages)
+    } else {
+      setupReuse();
+    }
   }
   void doSync() { AtSync(); }
   void destroyLater() { ckDestroyLater(); }

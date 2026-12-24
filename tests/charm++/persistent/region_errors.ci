@@ -43,5 +43,8 @@ mainmodule region_errors {
     entry void putAgain();
     entry void lateTarget();
     entry void lateAtSync();
+    entry void msgPut();
+    entry void partlyCheck();
+    entry void partlySync();
   };
 };

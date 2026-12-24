@@ -33,11 +33,20 @@
  *              destroy runs on any PE of the node) and the main chare own a
  *              region an array element writes, round after round.
  *
+ * Under +region_messages (make test-messages) an element's puts into its own
+ * region are Charm++ messages at the default priority, which the scheduler
+ * runs after the fillers at priority -100: in priority every action of an
+ * element then sees all the fillers (the group, chare and main-chare owners
+ * stay direct), and in dropped the round fires when the put's message is
+ * handled, so the entry method at priority 0, sent after it, sends itself
+ * again until the round has fired.
+ *
  * Must abort (run alone, 2 PEs in one process): ng_wrong_pe, a nodegroup's
  * owner call on another PE of its node than the one that created the region;
  * ng_origin, a target made for a nodegroup.
  */
 #include "region_sdag.decl.h"
+#include "ckpersistent-impl.h"  // CkPersistentMessageMode
 #include <atomic>
 #include <cstring>
 #include <string>
@@ -437,10 +446,11 @@ class Blk : public CBase_Blk {
   }
   void priorityDone() {
     if (ranDefault < 0 || ranHigh < 0 || ranLow < 0) return;
-    if (ranDefault != 0 || ranHigh != 0 || ranLow != nFillers)
-      CkAbort("region_sdag: element %d: fillers run before the actions: default %d (expected 0), priority -1000 "
-              "%d (expected 0), priority 100 %d (expected %d)\n",
-              me, ranDefault, ranHigh, ranLow, nFillers);
+    const int pre = CkPersistentMessageMode() ? nFillers : 0;  // the puts' messages run after the fillers
+    if (ranDefault != pre || ranHigh != pre || ranLow != nFillers)
+      CkAbort("region_sdag: element %d: fillers run before the actions: default %d (expected %d), priority -1000 "
+              "%d (expected %d), priority 100 %d (expected %d)\n",
+              me, ranDefault, pre, ranHigh, pre, ranLow, nFillers);
     mainProxy.event();
   }
 
@@ -582,6 +592,12 @@ public:
   }
   // dropped: the round has fired and its action is queued
   void destroyQueued() {
+    if (CkPersistentMessageMode() && cLow.round() == 0) {  // the put's message is handled, its round not fired yet
+      CkEntryOptions mid;
+      mid.setPriority(0);
+      thisProxy[me].destroyQueued(&mid);
+      return;
+    }
     if (cLow.round() != 1)
       CkAbort("region_sdag: dropped: element %d: the round has not fired (round %u)\n", me, cLow.round());
     CkCallback cb = cbOf(CkIndex_Blk::destroyed());

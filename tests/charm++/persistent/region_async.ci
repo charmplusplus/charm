@@ -1,0 +1,50 @@
+mainmodule region_async {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_E ring;
+  readonly CProxy_Tally tally;
+  readonly int nElems;
+  readonly int nRounds;
+  readonly int every;
+  readonly int lbAsync;
+  readonly int prio;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry [reductiontarget] void roundsDone();
+    entry [reductiontarget] void tornDown();
+    entry [reductiontarget] void counted(CkReductionMsg *m);
+    entry void quiet();
+    entry void deletedDone();
+  };
+
+  group Tally {
+    entry Tally();
+    entry void report();
+    entry void spin(CkArrayID d);
+  };
+
+  array [1D] E {
+    entry E();
+    entry void takeTargets(int side, CkTarget put, CkTarget sig, CkTarget get);
+    entry void start();
+    entry void go(int side, int r);
+    entry void gotPub();
+    entry void getDone(int r);
+    entry void putsDone(CkDataMsg *m);
+    entry void sigsDone(CkDataMsg *m);
+    entry void sentDone(CkDataMsg *m);
+    entry void teardown();
+    entry void destroyed();
+  };
+
+  // The deleted-owner case: D[0] owns a region whose origin is O[0].
+  array [1D] D {
+    entry D(CkArrayID o);
+    entry void got(CkDataMsg *m);
+  };
+
+  array [1D] O {
+    entry O();
+    entry void takeTarget(CkTarget t, CkArrayID d);
+  };
+};

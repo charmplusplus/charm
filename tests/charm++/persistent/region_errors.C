@@ -112,6 +112,15 @@
  *                   migrateMe(1)
  *   atsync_async    element 0, with its region live, joins with
  *                   AtSyncStart(0) and AtSyncWait(), element 1 with AtSync()
+ * partly_filled under +region_messages: the owner's puts to itself are
+ * messages, so it calls AtSync once the first has been handled, and checks
+ * the round once the second has.
+ * Under +region_messages (make test-messages) migrate_owner and
+ * migrate_origin pass (cell P3): the migration is made, then element 1 puts
+ * once more through its target (migrate_owner: given after element 0's
+ * arrival) and element 0's action checks the bytes at its new PE;
+ * migrate_origin checks its first put too. atsync_async is not run there:
+ * TreeLB refuses the arrival of an element that joined with AtSyncStart(0).
  * A target made for another object after the balancer read the PE's request
  * to resume the step together (run with +balancer RotateLB, without
  * +LBSyncResume): element 0 owns a region with a target only for itself (so
@@ -246,6 +255,10 @@ static bool deletionMode(int m) { return m >= DELETED_USED && m <= DELETED_UNUSE
 static bool goneMode(int m) { return m >= HELD_ORIGIN_GONE && m <= DEFERRED_NEVER_ACKED; }
 // the run exits normally once element 0 says so (passed)
 static bool passMode(int m) { return m == DESTROY_RESUMED || m == DELETE_JUSTMIGRATED || m == PARTLY_FILLED; }
+// +region_messages: the migrations outside a step that message mode allows
+static bool msgPassMode(int m) {
+  return CkPersistentMessageMode() && (m == MIGRATE_OWNER || m == MIGRATE_ORIGIN);
+}
 static inline int lastPe() { return CkNumPes() - 1; }
 static const size_t B = 1000;
 static const size_t BIG = 1u << 20;
@@ -340,6 +353,14 @@ public:
   void done() {
     // passed() ends it, or the abort
     if (passMode(mode) || goneMode(mode)) return;
+    // message mode: the arrivals, then element 1's put, whose action passes
+    if (msgPassMode(mode)) {
+      const int arrivals = 1;
+      const int landings = mode == MIGRATE_ORIGIN ? 1 : 0;
+      if (++msgEvents == arrivals + landings) e[1].msgPut();
+      if (msgEvents == arrivals + landings + 1) passed();
+      return;
+    }
     // no_sync_resume: no abort; checked once the step is over
     if (mode == NO_SYNC_RESUME) {
       if (!checking) CkStartQD(CkCallback(CkIndex_Main::stepOver(), thisProxy));
@@ -353,7 +374,7 @@ public:
     CkAbort("region_errors: %s did not abort\n", modeNames[mode]);
   }
   bool checking = false;
-  int arrivals = 0;
+  int arrivals = 0, msgEvents = 0;
   // held_origin_gone, held_owner_gone: element 0 has arrived, its arrival held
   void ownerArrived() {
     if (mode == HELD_ORIGIN_GONE) CProxy_CkArray(oProxy.ckGetArrayID()).ckDestroy();
@@ -551,10 +572,18 @@ public:
       CkStartQD(CkCallback(CkIndex_Main::passed(), mainProxy));
     }
     if (migrationMode(mode) && thisIndex < 2) mainProxy.done();
+    if (msgPassMode(mode)) {
+      if (mode == MIGRATE_OWNER && thisIndex == 0) thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
+      if ((mode == MIGRATE_OWNER) == (thisIndex == 0)) mainProxy.done();
+    }
   }
   void ResumeFromSync() {
     if (thisIndex == 0 && mode == PARTLY_FILLED) {
       CkPut(self, src.data(), B);  // the round's second contribution, at the new PE
+      if (CkPersistentMessageMode()) {  // a message to itself: checked once it is handled
+        thisProxy[0].partlyCheck();
+        return;
+      }
       if (ctr2.value() != 0)
         CkAbort("region_errors: partly_filled: the round did not complete (%d expected)\n", (int)ctr2.value());
       mainProxy.passed();
@@ -663,7 +692,8 @@ public:
         ctr2 = CkCounter(2);
         self = reg.target(1, ctr2, thisProxy[0]);
         CkPut(self, src.data(), B);  // lands at once: one of the round's 2
-        AtSync();
+        if (CkPersistentMessageMode()) thisProxy[0].partlySync();  // once it has
+        else AtSync();
         break;
       case NOT_READY_PUT:
         helperProxy[0].keepTarget(reg.target(0, ctr, CkOrigin(helperProxy[0])));
@@ -735,6 +765,10 @@ public:
   // element 1
   void takeTarget(CkTarget t) {
     tgt = t;
+    if (msgPassMode(mode) && mode == MIGRATE_OWNER) {
+      if (putWaiting) msgPut();
+      return;
+    }
     if (mode == DELETE_JUSTMIGRATED || mode == DELETE_ARRAY_JUSTMIGRATED) setMigratable(false);  // stays on PE 0
     switch (mode) {
       case PAST_PIECE: CkPut(tgt, src.data(), B + 1); break;
@@ -803,6 +837,14 @@ public:
 
   void action(CkDataMsg* m) {
     delete m;
+    if (msgPassMode(mode)) {  // element 0: element 1's put, by message
+      for (size_t k = 0; k < B; k++)
+        if (buf[k] != 1) CkAbort("region_errors: %s: byte %zu is %d on PE %d\n", modeNames[mode], k, buf[k], CkMyPe());
+      std::fill(buf.begin(), buf.begin() + B, 0);
+      ctr.rearm(1);
+      mainProxy.done();
+      return;
+    }
     if (mode == AFTER_DESTROY || mode == AFTER_OWNER_ARRAY) {
       reg.destroy(cbOf(CkIndex_E::destroyed()));
       ctr.destroy(cbOf(CkIndex_E::destroyed()));
@@ -828,6 +870,30 @@ public:
     CkPut(tgt, src.data(), B);
     mainProxy.done();
   }
+  // partly_filled under +region_messages: the second put's message has been
+  // handled once the round is complete (asks again until then)
+  void partlyCheck() {
+    if (ctr2.value() != 0) {
+      thisProxy[0].partlyCheck();
+      return;
+    }
+    mainProxy.passed();
+  }
+  // partly_filled under +region_messages: AtSync once the first put's message
+  // has been handled (asks again until then)
+  void partlySync() {
+    if (ctr2.value() != 1) thisProxy[0].partlySync();
+    else AtSync();
+  }
+  // message mode, element 1: once its target is here
+  void msgPut() {
+    if (!tgt.valid()) {
+      putWaiting = true;
+      return;
+    }
+    CkPut(tgt, src.data(), B);
+  }
+  bool putWaiting = false;
   // late_target: element 0, after its AtSync
   void lateTarget() {
     tgt = reg.target(1, thisProxy[1]);
