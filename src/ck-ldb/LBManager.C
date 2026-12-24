@@ -708,7 +708,8 @@ void LBManager::init(void)
   CkpvAccess(lbmanagerInited) = true;
 #if CMK_LBDB_ON
   if (manualOn) TurnManualLBOn();
-  // Move-ledger stall report; costs two loads per second while no step drains.
+  // Move-ledger and arrival stall reports; a few loads per second while no
+  // step is waiting.
   CcdCallOnConditionKeep(CcdPERIODIC_1second, (CcdCondFn)ledgerWatch, this);
 #if CMK_CUDA
   hapiCuptiSetAsyncLB(_lb_args.lbAsync());

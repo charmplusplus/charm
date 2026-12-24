@@ -27,7 +27,8 @@ Changes on the 'recharm' branch for the release after 9.0.
   correct when elements on one PE run after ResumeFromSync while
   elements on other PEs are still stopped or in transit. It aborts if
   combined with +LBAsync, CkLBSetAsync(true), or persistent regions and
-  counters.
+  counters, and on a restart from a checkpoint taken in asynchronous
+  mode.
 
 ================================================================================
 What's new in Charm++ 9.0.0-beta2

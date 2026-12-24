@@ -414,7 +414,8 @@ class LBManager : public CBase_LBManager
   // in either case, through CentralLB::RescaleStepDone.
   bool syncResumeStep() const { return _lb_args.syncResume(); }
   // Where the balancer resumes the step: whether to resume it together.
-  // Counts the steps resumed together.
+  // Counts the balancing steps resumed together, except rescale steps under
+  // +LBNoSyncResume, which resume together but are not counted.
   bool takeSyncResume(bool balancing = true)
   {
     const bool sync = balancing && syncResumeStep();

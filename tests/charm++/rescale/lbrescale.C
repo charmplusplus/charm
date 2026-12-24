@@ -25,7 +25,7 @@
  * group, which checks the pass number, that the newest request was announced
  * on its PE (the CkRescaleOnRequest callback ran, with CkRescaleArmed() set),
  * and, with more than one PE, that its PE resumed every step together
- * (LBManager::syncResumeSteps(); none under +LBNoSyncResume). At the end Main waits for
+ * (LBManager::syncResumeSteps(); none counted under +LBNoSyncResume). At the end Main waits for
  * quiescence and checks that no request is announced on any PE. A request
  * that has had no final reply after 8 steps, or a step that has not resumed
  * after -watchdog seconds (default 120), aborts the run.

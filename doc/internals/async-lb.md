@@ -325,7 +325,10 @@ with neither prints nothing, so a slow step on many PEs prints only where the
 moves are. The report only prints; it changes no protocol state. Its usual
 cause is a move that leaves only after some `ResumeFromSync`: under
 synchronized resume no PE resumes until the step's moves have landed, so such
-a move never leaves.
+a move never leaves. Under `+LBNoSyncResume` a source PE has usually resumed
+and cleared its report by then, so only the destination's outstanding
+arrivals are printed, not the held elements; DistributedLB and DiffusionLB
+then end the step on arrival counts and print no stall report.
 
 ## Peer decision
 
