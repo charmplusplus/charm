@@ -13411,7 +13411,10 @@ options:
      *StepStart* into a file on the disk. The name of the file is given
      by the *+LBDumpFile* option. The load balancing step in the program
      is numbered starting from 0. Negative value for *StepStart* will be
-     converted to 0.
+     converted to 0. The dump carries each object's LB user data,
+     including the position and key slots, which ``+LBDump`` and
+     ``+LBSim`` claim for the whole run (see :ref:`lbPositionKey`). Its
+     format is 5, which older builds do not read.
 
 #. | *+LBDumpSteps StepsNo*
    | This option specifies the number of load balancing steps for which
@@ -13725,6 +13728,186 @@ Rules:
 This hook is separate from the ``+LBPredictor`` model above, which
 ``CentralLB`` fits on its PE to the loads it receives over several
 steps; with both, the model learns from the values the hooks return.
+
+.. _lbPositionKey:
+
+Giving Balancers a Position or a Key
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Balancers that place objects by where they are, for example by cutting
+the order of a space-filling curve, read a position and a key for each
+object from its load statistics. These are two well-known slots of the
+object's user data record (see :ref:`lbUserData`), which exist only while
+someone claims them: a balancer that reads them, the program, or
+``+LBDump`` and ``+LBSim`` (so that dumps carry positions). With neither
+slot claimed, nothing is stored and nothing below is called.
+
+The slots are claimed on every PE, before the first load balancing step,
+with
+
+.. code-block:: c++
+
+      int posOffset = LBRegisterObjPosition();   // both are idempotent and
+      int keyOffset = LBRegisterObjSfcKey();     // return the slot's offset
+
+by a balancer that reads them in its constructors, or by the program, under
+the same rules as any claim (see :ref:`lbUserData`).
+
+An element gives its values by overriding two methods of ``CkMigratable``:
+
+.. code-block:: c++
+
+      class Block : public CBase_Block {
+        double center[3];   // in the application's units
+        ...
+        bool lbPosition(float pos[3]) override {
+          // relative to the domain's center: see "Precision" below
+          for (int a = 0; a < 3; a++) pos[a] = (float)(center[a] - domainCenter[a]);
+          return true;
+        }
+        bool lbSfcKey(uint64_t& key) override {
+          key = myCurveKey;   // the application's own curve order
+          return true;
+        }
+      };
+
+.. code-block:: c++
+
+      virtual bool CkMigratable::lbPosition(float pos[3]);  // default: returns false
+      virtual bool CkMigratable::lbSfcKey(uint64_t& key);   // default: returns false
+
+While the position slot is claimed, the runtime calls *lbPosition()* once
+per element at each balancing step, on the element's PE, after
+*predictLBLoad()* (see :ref:`lbPredictLoad`) and under the same rules: it
+runs inside the balancer's step, must be short, must not create, destroy
+or migrate elements or wait for messages, and is not called at a step
+that reads no statistics. *lbSfcKey()* likewise, while the key slot is
+claimed. A balancer of the TreeLB family reads no records, and does not
+call them. A returned value is stored in the statistics of that step only;
+at the next step the element is asked again.
+
+An element may instead write a slot into its own record, as any user
+data: an ``LBPositionSlot`` (or ``LBSfcKeySlot``) with ``present`` set, at
+the offset the claim returned.
+
+.. code-block:: c++
+
+      LBPositionSlot s = {{x, y, z}, 1};
+      memcpy(getObjUserData(posOffset), &s, sizeof(s));
+
+Such a value stays in the PE's load database until the element moves to
+another PE, where its record starts empty: write it again after a
+migration (before each *AtSync()*, for example). A method that returns
+``true`` replaces it in the statistics of that step; one that returns
+``false`` leaves it.
+
+A balancer reads the slots from each object's ``LDObjData``, in the
+statistics of a ``CentralLB`` or ``DistBaseLB`` strategy:
+
+.. code-block:: c++
+
+      for (const LDObjData& od : stats->objData) {
+        float pos[3];
+        uint64_t key;
+        if (od.getPosition(pos)) use(pos[0], pos[1], pos[2]);
+        if (od.getSfcKey(key)) use(key);
+      }
+
+Which balancers claim and read them, and what they do without them, is
+in each balancer's own section. ``+LBDump`` writes them and ``+LBSim``
+reads them back (see :ref:`advancedlb`).
+
+Rules:
+
+- A position has three finite coordinates; give 0 for the coordinates a
+  1-D or 2-D program does not use. A coordinate that is infinite or NaN,
+  from *lbPosition()*, aborts the program.
+- Elements of bound arrays share one record: the methods of each are
+  called in turn, in an order that is not specified, and the last one
+  that returns ``true`` gives the value.
+- Cost while claimed: 16 bytes per slot in each object's record, in the
+  statistics a balancer holds and in the statistics messages, and the
+  method calls in the same visit of the elements as *predictLBLoad()*.
+
+Precision. A position is stored as 3 floats, which keep 24 significant
+bits; a 64-bit key of a 3-D curve has 21 bits per axis. Rounding a
+coordinate :math:`x` to float moves it by at most :math:`2^{-24}|x|`. A
+balancer that takes keys over the bounding box of the positions, of
+largest extent :math:`S`, tells apart objects :math:`S/2^{21}` apart; while
+:math:`|x| \le S` the rounding is at most 1/8 of that, so storing floats
+loses nothing such a key resolves. Coordinates far from the origin
+compared with the extent of the objects lose resolution: at
+:math:`|x| = 16 S` a float step is 2 to 4 key cells, and objects closer than
+that share a position. Give coordinates relative to a point inside the
+domain, such as its center. Objects closer than :math:`S/2^{21}` share a
+21-bit key whether the position is float or double; a program that needs
+a finer order gives its own key with *lbSfcKey()*.
+
+.. _lbUserData:
+
+Object User Data
+~~~~~~~~~~~~~~~~
+
+A balancer, or the program, can attach a record of its own, of fixed
+size, to every object's entry in the load statistics:
+
+.. code-block:: c++
+
+      CkpvDeclare(int, myIdx);   // one per PE
+      // in an initproc:
+      CkpvInitialize(int, myIdx);
+      CkpvAccess(myIdx) = -1;
+
+      // on every PE, in the same order, before the first load balancing
+      // step: in both constructors of the balancer (the normal one and
+      // the migration one, which a restart uses), or in the initproc:
+      if (CkpvAccess(myIdx) == -1)
+        CkpvAccess(myIdx) = LBRegisterObjUserData(sizeof(MyRecord));
+
+      // in an element, before AtSync():
+      MyRecord* r = (MyRecord*)getObjUserData(CkpvAccess(myIdx));
+
+      // in the strategy:
+      MyRecord* r = (MyRecord*)stats->objData[i].getUserData(CkpvAccess(myIdx));
+
+The offset is per PE because the record layout is: a ``static`` would be
+shared by the PEs of a process in an SMP build, and only the first of them
+would claim. Do not pup the offset; claim again in the migration
+constructor, since the offsets of a restarted run can differ (for example
+when ``+LBDump`` or ``+LBSim`` is given to one run and not the other).
+
+``LBRegisterObjUserData(size)`` claims ``size`` bytes in each object's
+record and returns their offset; ``LBObjUserDataSize()`` is the size of
+the record, 0 while nothing is claimed. Every PE claims the same
+records, in the same order, before its first statistics collection; a
+claim after that, or after the PE has received a statistics message,
+aborts, and so does a statistics message whose records differ from the
+receiving PE's. A restart from a disk checkpoint starts with no claims and
+builds the groups through their migration constructors, so a balancer
+claims in both constructors, or the program in an initproc routine; the
+records start empty and are written again.
+
+A record starts zero-filled, and starts again zero-filled when its
+element moves to another PE. A strategy of the ``CentralLB``,
+``DistBaseLB`` or ``HybridBaseLB`` family gets a copy of every object's
+record with its statistics; TreeLB strategies get none. ``+LBDump``
+writes the records and ``+LBSim`` reads them back; a program reading a
+dump claims what the program that wrote it claimed.
+
+LB user data is always compiled. Before, it was compiled only with the
+build option ``--enable-lbuserdata`` (which the ``ChaNGa`` target and the
+CUDA and HIP builds turned on); the option is still accepted and does
+nothing, and ``CMK_LB_USER_DATA`` is defined as 1. While nothing is
+claimed it costs nothing per object: no record, no byte in the
+statistics messages. Dumps of formats 3 and 4 written by a build that
+compiled user data held each object's record inline, which this build
+does not read: a GPU build's format 4 dump is refused with a message
+(read it with a GPU build before format 5); a format 3 or 4 dump from an
+``--enable-lbuserdata`` build, such as the ``ChaNGa`` target, is misread
+(read it with lbsim or a build before format 5). A GPU build writes
+dumps of format 5 only: ``+LBVersion 3`` or ``4`` with ``+LBDump`` stops
+the program at startup. An example is in
+``tests/charm++/load_balancing/lb_userdata_test``.
 
 .. _lbWriteNewLB:
 
