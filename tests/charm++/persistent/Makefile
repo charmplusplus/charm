@@ -296,7 +296,8 @@ endif
 #   region_msgdestroy         +region_messages: a counter and its region
 #                             destroyed in either order, and a destroy after
 #                             an origin's report was lost, with messages in
-#                             flight
+#                             flight; a counter destroyed after an origin's
+#                             unrequested report outlived its region
 #   region_device -simple -live   a simple-form device region
 #                             (CkRegion(buf, bytes, CkMem::Device, dev, cb)),
 #                             puts with and without a stream, its owner
@@ -346,6 +347,7 @@ endif
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 counter_first +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 region_first +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 late_report +region_messages )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
 ifeq ($(MSGMODE),)
@@ -507,6 +509,7 @@ test-full: test-pr
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 counter_first +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 region_first +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count +region_messages +randomized_msgq )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 late_report +region_messages +randomized_msgq )
 	$(call run, ./region_async +p2 -reinsert +region_messages )
 	$(call expect_abort,region_async,-delete-get,deleted before the get reached it,+region_messages)
 ifneq ($(MULTI_PROCS),)

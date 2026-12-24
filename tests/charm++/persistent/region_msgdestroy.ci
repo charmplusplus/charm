@@ -50,4 +50,20 @@ mainmodule region_msgdestroy {
     entry void take(CkTarget t);
     entry void go();
   };
+
+  // late_report: LOwner[0] (PE 0) owns the region and counter, LOrigin[1]
+  // (PE 1) puts.
+  array [1D] LOwner {
+    entry LOwner(CkArrayID a);
+    entry void fired(CkDataMsg *m);
+    entry void tear();
+    entry void regionDone();
+    entry void counterDestroy();
+    entry void counterDone();
+  };
+
+  array [1D] LOrigin {
+    entry LOrigin();
+    entry void take(CkTarget t);
+  };
 };

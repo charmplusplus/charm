@@ -601,12 +601,19 @@ void stagedBalance(CkPersistentObj* po, const CkOriginRec& k, int64_t d) {
 }
 
 // A destroyed region's or counter's balances (an origin whose report never
-// came, deleted with its array) go with it.
+// came, deleted with its array) go with it; what a negative one owed leaves
+// the counter that still lives.
 template <class Match>
 void dropBalances(CkPersistentObj* po, Match match) {
-  for (auto it = po->msgBal.begin(); it != po->msgBal.end();)
-    if (match(it->first)) it = po->msgBal.erase(it);
-    else ++it;
+  for (auto it = po->msgBal.begin(); it != po->msgBal.end();) {
+    if (!match(it->first)) {
+      ++it;
+      continue;
+    }
+    if (it->second < 0)
+      if (int64_t* o = stagedOwedOf(po, it->first)) *o += it->second;
+    it = po->msgBal.erase(it);
+  }
 }
 
 // A message for a region or counter that is not here, or whose Converse
@@ -759,10 +766,17 @@ OriginSet sendDetaches(CkPersistentObj* po, uint64_t token, int ownerPe, Match m
 
 // The counts origin `from` reports, by counter or, for puts without a
 // counter, by region; a destroy waits on them. Its messages are owed per
-// origin and target (stagedBalance).
+// origin and target (stagedBalance), while the target's region (or counter,
+// without a region) exists: a destroyed one's balances were dropped, and ids
+// are never reused, so a report that comes later (an origin deleted with its
+// array) owes nothing.
+bool balanceLive(const CkPersistentObj* po, const CkTargetKey& k) {
+  return k.regionId != CkTarget::kNone ? po->regions.count(k.regionId) > 0 : po->counters.count(k.counterId) > 0;
+}
+
 void applyCounts(CkPersistentObj* po, const CkObjId& from, const CkTargetCount* c, int n) {
   for (int i = 0; i < n; i++) {
-    if (c[i].staged > 0)
+    if (c[i].staged > 0 && balanceLive(po, c[i].key))
       stagedBalance(po, CkOriginRec{from, c[i].key.regionId, c[i].key.piece, c[i].key.counterId},
                     -(int64_t)c[i].staged);
     if (c[i].key.counterId != CkTarget::kNone) {
@@ -3232,7 +3246,10 @@ void handleCountReply(const CtlHdr* h, const CkTargetCount* counts) {
   if (it == pe().byInc.end() || it->second->epoch != (uint32_t)h->token) return;
   CkPersistentObj* po = it->second;
   applyCounts(po, h->dest, counts, h->n);
-  if (po->countsWaiting.erase(h->dest) == 0) return;
+  if (po->countsWaiting.erase(h->dest) == 0) {
+    pe().counts.countsUnasked++;
+    return;
+  }
   pe().counts.countsReported++;
   if (po->countsWaiting.empty()) countsIn(po);
 }

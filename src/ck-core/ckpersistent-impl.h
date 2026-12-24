@@ -298,6 +298,8 @@ struct CkPersistentMigrationCounts {
   uint64_t holdDestroys;      // owner: migrations outside a step held for a destroy in progress
   uint64_t packsAsync;        // owner: records packed by a migration outside a load-balancing step
   uint64_t counterWaits;      // owner: counter destroys that waited for regions naming them
+  uint64_t countsUnasked;     // owner: count replies that answered no request (an origin deleted with
+                              // its array)
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
 // For tests: whether +region_messages is on (Message mode).

@@ -28,23 +28,45 @@
  * (6 applied, none dropped). Without the wait counted per origin, X's 4
  * applied puts make up for Y's 2 in flight, the destroy completes at Y's
  * reply, and Y's puts abort at W ("which is destroyed (+region_messages)").
+ *
+ * late_report (+p2): LOwner[0] (PE 0, never migrates) owns a region R of one
+ * piece and a separate counter C of 2; LOrigin[1] (PE 1) holds the target
+ * (R, C), puts twice, and then spins until R's destroy callback has run (a
+ * flag in the process), so PE 1 handles its array's destruction after that.
+ * Once C's round fires (both puts applied), the owner destroys the origin's
+ * array and, once the array is gone on PE 0 (R's destroy then sends no
+ * detach), destroys R. The origin's deletion on PE 1 then sends the owner its
+ * unrequested count report of 2 puts through (R, C), which arrives after R's
+ * balances were dropped (countsUnasked); only then C is destroyed. Checked: C's
+ * destroy completes (2 applied, none dropped, one unrequested report). Without
+ * the check in applyCounts that the report's region still exists, the report
+ * leaves C owing 2 messages for ever and C's destroy never completes (the
+ * watchdog aborts after 60 s).
+ *
+ * A watchdog on PE 0 aborts any mode that has not finished after 60 s.
  */
 #include "region_msgdestroy.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere, the hook
 #include <atomic>
 #include <cstring>
+#include <cstdlib>
 
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ CProxy_Tally tally;
 /*readonly*/ int mode;
 
-enum { CounterFirst, RegionFirst, LostCount };
+enum { CounterFirst, RegionFirst, LostCount, LateReport, NModes };
+static const char* const modeNames[NModes] = {"counter_first", "region_first", "lost_count", "late_report"};
 static const int W_INTS = 16;
-static std::atomic<int> putsIssued{0}, yReplied{0};
+static std::atomic<int> putsIssued{0}, yReplied{0}, regionGone{0};
+
+static void watchdog(void*, double) {
+  CkAbort("region_msgdestroy %s: FAIL: not finished after 60 s\n", modeNames[mode]);
+}
 
 static void detachReplied(const CkObjId&, const CkObjId&) { yReplied.store(1, std::memory_order_release); }
 
-enum { kApplied, kDropped, kWaits, kN };
+enum { kApplied, kDropped, kWaits, kUnasked, kN };
 
 class Main : public CBase_Main {
   int pes = 2;
@@ -53,13 +75,13 @@ class Main : public CBase_Main {
   Main(CkArgMsg* m) {
     mode = -1;
     for (int a = 1; a < m->argc; a++) {
-      if (!strcmp(m->argv[a], "counter_first")) mode = CounterFirst;
-      else if (!strcmp(m->argv[a], "region_first")) mode = RegionFirst;
-      else if (!strcmp(m->argv[a], "lost_count")) mode = LostCount;
+      int k = 0;
+      while (k < NModes && strcmp(m->argv[a], modeNames[k])) k++;
+      if (k < NModes) mode = k;
       else if (m->argv[a][0] != '+') CkAbort("region_msgdestroy: unknown argument %s\n", m->argv[a]);
     }
     delete m;
-    if (mode < 0) CkAbort("region_msgdestroy: give counter_first, region_first or lost_count\n");
+    if (mode < 0) CkAbort("region_msgdestroy: give counter_first, region_first, lost_count or late_report\n");
     if (!CkPersistentMessageMode()) CkAbort("region_msgdestroy: run it with +region_messages\n");
     mainProxy = thisProxy;
     pes = mode == LostCount ? 4 : 2;
@@ -70,7 +92,15 @@ class Main : public CBase_Main {
     }
     tally = CProxy_Tally::ckNew();
     CkPersistentDetachReplyHookForTest = detachReplied;  // one process
-    if (mode == LostCount) {
+    CcdCallFnAfter(watchdog, nullptr, 60000.0);
+    if (mode == LateReport) {
+      CProxy_LOrigin a = CProxy_LOrigin::ckNew();
+      a[1].insert(1);
+      a.doneInserting();
+      CProxy_LOwner o = CProxy_LOwner::ckNew();
+      o[0].insert(a.ckGetArrayID(), 0);
+      o.doneInserting();
+    } else if (mode == LostCount) {
       CProxy_X x = CProxy_X::ckNew();
       x[3].insert(3);
       x.doneInserting();
@@ -107,11 +137,15 @@ class Main : public CBase_Main {
   void quiet() { tally.report(); }
   void counted(CkReductionMsg* msg) {
     const uint64_t* v = (const uint64_t*)msg->getData();
-    CkPrintf("region_msgdestroy: applied %llu dropped %llu counter destroys that waited %llu\n",
-             (unsigned long long)v[kApplied], (unsigned long long)v[kDropped], (unsigned long long)v[kWaits]);
+    CkPrintf("region_msgdestroy: applied %llu dropped %llu counter destroys that waited %llu unrequested count "
+             "reports %llu\n",
+             (unsigned long long)v[kApplied], (unsigned long long)v[kDropped], (unsigned long long)v[kWaits],
+             (unsigned long long)v[kUnasked]);
     const uint64_t applied = mode == LostCount ? 6 : 2;
     if (v[kApplied] != applied || v[kDropped] != 0) CkAbort("region_msgdestroy: FAIL: message counts\n");
-    if (mode != LostCount && v[kWaits] != 1)
+    if (mode == LateReport && v[kUnasked] != 1)
+      CkAbort("region_msgdestroy: FAIL: the origin's report did not come unrequested\n");
+    if ((mode == CounterFirst || mode == RegionFirst) && v[kWaits] != 1)
       CkAbort("region_msgdestroy: FAIL: the counter's destroy did not wait for the region naming it\n");
     delete msg;
     CkPrintf("region_msgdestroy: PASS\n");
@@ -124,7 +158,7 @@ class Tally : public CBase_Tally {
   Tally() {}
   void report() {
     const CkPersistentMigrationCounts& c = CkPersistentMigrationCountsHere();
-    uint64_t v[kN] = {c.msgApplied, c.msgDropped, c.counterWaits};
+    uint64_t v[kN] = {c.msgApplied, c.msgDropped, c.counterWaits, c.countsUnasked};
     contribute(sizeof(v), v, CkReduction::sum_ulong_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
 };
@@ -263,6 +297,68 @@ class Y : public CBase_Y {
     CkPut(t, buf, sizeof(buf));
     CkPut(t, buf, sizeof(buf));
     putsIssued.store(2, std::memory_order_release);
+  }
+};
+
+/* late_report */
+
+class LOwner : public CBase_LOwner {
+  CkArrayID aid;
+  CkRegion reg;
+  CkCounter C;
+
+ public:
+  LOwner(CkArrayID a) : aid(a) {
+    CProxy_LOrigin origins(aid);
+    reg = CkRegion::alloc(W_INTS * sizeof(int));
+    reg.addPiece(0, W_INTS * sizeof(int));
+    C = CkCounter(2, CkCallback(CkIndex_LOwner::fired(NULL), thisProxy[thisIndex]));
+    origins[1].take(reg.target(0, C, CkOrigin(origins[1])));
+  }
+  LOwner(CkMigrateMessage*) {}
+  // both puts applied: the origin's array is destroyed (its transfers have completed)
+  void fired(CkDataMsg* m) {
+    delete m;
+    CProxy_CkArray(aid).ckDestroy();
+    thisProxy[thisIndex].tear();
+  }
+  // once the array is gone on this PE, R's destroy waits for no reply from it
+  void tear() {
+    if (!CkArrayGoneHere(aid)) {
+      thisProxy[thisIndex].tear();
+      return;
+    }
+    reg.destroy(CkCallback(CkIndex_LOwner::regionDone(), thisProxy[thisIndex]));
+  }
+  void regionDone() {
+    regionGone.store(1, std::memory_order_release);
+    thisProxy[thisIndex].counterDestroy();
+  }
+  // after the origin's unrequested report has been applied here
+  void counterDestroy() {
+    if (CkPersistentMigrationCountsHere().countsUnasked == 0) {
+      thisProxy[thisIndex].counterDestroy();
+      return;
+    }
+    C.destroy(CkCallback(CkIndex_LOwner::counterDone(), thisProxy[thisIndex]));
+  }
+  void counterDone() { mainProxy.done(); }
+};
+
+class LOrigin : public CBase_LOrigin {
+ public:
+  LOrigin() {}
+  LOrigin(CkMigrateMessage*) {}
+  // PE 1 handles the array's destruction only after R's destroy callback
+  void take(CkTarget t) {
+    int buf[W_INTS];
+    for (int k = 0; k < W_INTS; k++) buf[k] = k;
+    CkPut(t, buf, sizeof(buf));
+    CkPut(t, buf, sizeof(buf));
+    const double t0 = CkWallTimer();
+    while (regionGone.load(std::memory_order_acquire) == 0)
+      if (CkWallTimer() - t0 > 30.0)
+        CkAbort("region_msgdestroy late_report: FAIL: the region's destroy did not complete within 30 s\n");
   }
 };
 

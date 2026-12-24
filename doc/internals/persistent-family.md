@@ -1464,7 +1464,13 @@ below zero is owed: `stagedOwed` of the counter, or of the region for an
 uncounted target (`stagedBalance`). `msgBal` travels with the owner
 (`pupOwnerSection`), `stagedOwed` with its counter or region
 (`pupCounterFields`, `CkRegion::pup`); a destroyed region's or counter's
-balances go with it (`dropBalances`). `counterLanded` and `regionLanded`
+balances go with it (`dropBalances`, which takes what a negative one owed
+back out of a counter that still lives), and a report that comes after them
+is not balanced (`balanceLive` in `applyCounts`; ids are never reused): an
+origin deleted with its array reports unasked (`countsUnasked`), possibly
+after its region's destroy, and would otherwise leave a separate counter
+owing those messages for ever (test `region_msgdestroy late_report`).
+`counterLanded` and `regionLanded`
 need nothing owed, or the owner deleted (`stagedDone`: its record has lost
 its location record, and the messages to it are dropped). The balance is per
 origin so that a destroy waits for exactly the messages of the origins it
