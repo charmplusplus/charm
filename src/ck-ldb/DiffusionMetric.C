@@ -38,19 +38,26 @@ MetricComm::MetricComm(const std::vector<DiffusionObj>& objs_, const DiffusionCo
   nborTier.resize(nNbors, DIFF_TIER_INTER_NODE);
   // A neighbour with no planned load receives nothing.
   recvLoad.resize(nNbors, std::numeric_limits<double>::infinity());
-  improveRefused.assign(nObjs, 0);
 }
 
 double MetricComm::improveRoom(int nbor) const
 {
-  return sendLoad - recvLoad[nbor] -
-         kImproveMargin * std::max(sendLoad, std::numeric_limits<double>::min());
+  return sendLoad - recvLoad[nbor] - kImproveMargin * sendLoad;
 }
 
 int MetricComm::improveRefusals() const
 {
   int n = 0;
-  for (int i = 0; i < nObjs; i++) n += (improveRefused[i] && objAvailable[i]) ? 1 : 0;
+  for (int i = 0; i < nObjs; i++)
+  {
+    if (!objAvailable[i] || !objs[i].migratable || objs[i].load <= 0.0) continue;
+    for (int nbor = 0; nbor < (int)quota.size(); nbor++)
+      if (objs[i].load <= quota[nbor] && objs[i].load > improveRoom(nbor))
+      {
+        n++;
+        break;
+      }
+  }
   return n;
 }
 
@@ -60,20 +67,14 @@ int MetricComm::improveRefusals() const
 // object, or -1, and its score in bestScore.
 int MetricComm::selectPass(int nbor, bool asSeed, bool confine, double& bestScore)
 {
-  const double capacity = quota[nbor];
+  // The quota and the improvement check together: no object above either.
+  const double capacity = std::min(quota[nbor], improveRoom(nbor));
   const DiffusionTier destTier = nborTier[nbor];
   static const DiffusionCostConfig kNoCostConfig;
   const DiffusionCostModel model(costCfg ? *costCfg : kNoCostConfig, localTier);
   const std::vector<double>& ext = externalComm[nbor];
   const std::vector<double>& extMsgs = externalMsgs[nbor];
   auto onPiece = [&](int i) { return !confine || nearPiece[nbor][i]; };
-  // The improvement check, which marks the objects it refuses.
-  const double room = improveRoom(nbor);
-  auto improves = [&](int i) {
-    if (objs[i].load < room) return true;
-    improveRefused[i] = 1;
-    return false;
-  };
 
   // A seed must border nbor (send it something) when any candidate does.
   bool seedOnBoundary = false;
@@ -81,7 +82,7 @@ int MetricComm::selectPass(int nbor, bool asSeed, bool confine, double& bestScor
     for (int i = 0; i < nObjs; i++)
     {
       if (!objAvailable[i] || !objs[i].migratable) continue;
-      if (objs[i].load > capacity || !improves(i) || !slackFits(objs[i], nbor)) continue;
+      if (objs[i].load > capacity || !slackFits(objs[i], nbor)) continue;
       if (ext[i] > 0.0)
       {
         seedOnBoundary = true;
@@ -98,7 +99,7 @@ int MetricComm::selectPass(int nbor, bool asSeed, bool confine, double& bestScor
     {
       if (!objAvailable[i] || !onPiece(i) || !objs[i].migratable) continue;
       if (seedOnBoundary && ext[i] <= 0.0) continue;
-      if (objs[i].load > capacity || !improves(i)) continue;
+      if (objs[i].load > capacity) continue;
       if (!slackFits(objs[i], nbor))
       {
         refused++;
@@ -120,7 +121,7 @@ int MetricComm::selectPass(int nbor, bool asSeed, bool confine, double& bestScor
   {
     if (!objAvailable[i] || !onPiece(i) || !objs[i].migratable) continue;
     const double objLoad = objs[i].load;
-    if (objLoad > capacity || !improves(i)) continue;
+    if (objLoad > capacity) continue;
     if (!slackFits(objs[i], nbor))
     {
       slackRefusals++;

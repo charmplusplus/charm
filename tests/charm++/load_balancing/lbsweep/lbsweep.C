@@ -450,11 +450,14 @@ static int diffusionGraphCheck()
   return bad;
 }
 
-// One selection of -selectcheck: n objects of the given loads that communicate
-// with nothing, the quotas and the planned loads; returns the moves.
+// One selection of -selectcheck: n objects of the given loads that
+// communicate with no other object of the process, the quotas, the planned
+// loads and the bytes each object sends each neighbour (ext[n][i]; empty:
+// none); returns the moves.
 static std::vector<DiffusionMove> selectCase(const std::vector<double>& loads,
                                              const std::vector<double>& quota,
-                                             const DiffusionPlannedLoads& planned)
+                                             const DiffusionPlannedLoads& planned,
+                                             const std::vector<std::vector<double>>& ext = {})
 {
   std::vector<DiffusionObj> objs(loads.size());
   for (size_t i = 0; i < loads.size(); i++)
@@ -464,6 +467,8 @@ static std::vector<DiffusionMove> selectCase(const std::vector<double>& loads,
   }
   DiffusionCommGraph comm;
   comm.reset((int)objs.size(), (int)quota.size());
+  for (size_t n = 0; n < ext.size() && n < comm.externalBytes.size(); n++)
+    for (size_t i = 0; i < ext[n].size() && i < objs.size(); i++) comm.externalBytes[n][i] = ext[n][i];
   MetricComm metric(objs, comm, quota, planned, nullptr, DIFF_TIER_INTRA_PROCESS,
                     std::vector<DiffusionTier>(quota.size(), DIFF_TIER_INTER_NODE));
   double remaining = 0.0, shed = 0.0;
@@ -492,14 +497,24 @@ static int diffusionSelectCheck()
     const std::vector<DiffusionMove> m = selectCase(std::vector<double>(8, 1.0), {3.0}, p);
     expect("the room shrinks as objects go", m.size() == 1);
   }
-  // The check in the main scan of a pass, not only in the scan for the
-  // heaviest candidate: objects 1.0 (index 0) and 0.4, quota 1.1, the
-  // neighbour planned at 7.5 without this process against 8, room 0.5. Only
-  // object 1 may go (object 0 without the check in the main scan).
+  // A candidate above the room and one below it: objects 1.0 (index 0) and
+  // 0.4, quota 1.1, the neighbour planned at 7.5 without this process against
+  // 8, room 0.5. Only object 1 may go (object 0 when only the scan for the
+  // heaviest candidate applies the check).
   {
     const DiffusionPlannedLoads p = diffusionPlannedLoads(8.0, {1.1}, {8.6});
     const std::vector<DiffusionMove> m = selectCase({1.0, 0.4}, {1.1}, p);
-    expect("the main scan refuses a candidate at the room", m.size() == 1 && m[0].obj == 1);
+    expect("a candidate above the room is not chosen", m.size() == 1 && m[0].obj == 1);
+  }
+  // The same, with object 0 on the boundary with the neighbour (it sends it
+  // 100 bytes): a seed must be on the boundary when a candidate is, and object
+  // 0 is no candidate, so object 1 still goes. A boundary test that counts
+  // object 0 as a candidate leaves the neighbour with nothing.
+  {
+    const DiffusionPlannedLoads p = diffusionPlannedLoads(8.0, {1.1}, {8.6});
+    const std::vector<DiffusionMove> m = selectCase({1.0, 0.4}, {1.1}, p, {{100.0, 0.0}});
+    expect("a boundary object at the room does not set the seed rule",
+           m.size() == 1 && m[0].obj == 1);
   }
   // Ties: the neighbour at 7.0 without this process, against 8, and an
   // object of 1 that fits the quota; it would leave the neighbour at 8, so

@@ -127,8 +127,8 @@ protected:
 //
 // The improvement check: an object goes to neighbour n only if n's planned
 // load with it stays below this process's planned load before it leaves, so
-// that the move lowers the larger of the two. Each move adds its load to the
-// receiver's and takes it off the sender's.
+// that the move lowers the larger of the two planned loads. Each move adds its
+// load to the receiver's and takes it off the sender's.
 class MetricComm : public DiffusionMetric
 {
 public:
@@ -143,8 +143,8 @@ public:
   void updateState(int obj, int nbor) override;
   void setRemainingShed(double r) override { remainingShed = r; }
   int rejectedCount() const override { return rejectedMoves; }
-  // Objects that fit a neighbour's quota, were refused by the improvement
-  // check and did not leave.
+  // For +LBDebug, after the selection: objects that stay although they fit a
+  // neighbour's remaining quota, because they exceed its improvement room.
   int improveRefusals() const;
 
 private:
@@ -165,13 +165,13 @@ private:
   std::vector<std::vector<char>> nearPiece;
   int rejectedMoves = 0;
   // The improvement check: this process's planned load less the moves so far,
-  // each neighbour's plus the moves to it, and per object whether the check
-  // refused it.
+  // and each neighbour's plus the moves to it.
   double sendLoad;
   std::vector<double> recvLoad;
-  std::vector<char> improveRefused;
 
-  // An object of a smaller load than this may go to nbor.
+  // The largest load that may go to nbor under the improvement check: the
+  // difference of the two planned loads, less a margin of 1e-9 of this
+  // process's load, so that a tie is refused however the loads were rounded.
   double improveRoom(int nbor) const;
   int selectPass(int nbor, bool asSeed, bool confine, double& bestScore);
 };
