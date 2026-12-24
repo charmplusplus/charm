@@ -102,8 +102,6 @@ void TreeLB::init(const CkLBOptions& opts)
 
   lbname = "TreeLB";
 
-  if (_lb_args.syncResume()) barrier_after_lb = true;
-
   // create and turn on by default
   startLbFnHdl = lbmgr->AddStartLBFn(this, &TreeLB::StartLB);
 
@@ -544,9 +542,6 @@ void TreeLB::lb_done()
   // fprintf(stderr, "[%d] lb_done step %d lb_time=%f\n", CkMyPe(), lbmgr->step(),
   // CkWallTimer() - startTime);
 
-  // TODO LBManager should do all of this, including global syncResume ******
-  // Currently, TreeLB does syncResume by setting barrier_after_lb=true
-
   // clear load stats
   lbmgr->ClearLoads();
 
@@ -569,10 +564,7 @@ void TreeLB::lb_done()
   // that it's done. LBManager should take care of the rest.
   // not sure why this has to be called as entry method. but if not, it seems like
   // the last object to migrate in is not resumed
-  // syncResume read now, not at construction: CkLBSetAsync can turn it on
-  // (with +LBAsync) after the balancer exists.
-  const bool sync = lbmgr->takeSyncResume();
-  if (barrier_after_lb || sync)
+  if (lbmgr->takeSyncResume())
   {
     contribute(CkCallback(CkReductionTarget(TreeLB, resumeClients), thisProxy));
   }

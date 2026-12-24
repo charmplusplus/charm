@@ -86,13 +86,13 @@ moves its thread only at `allow_migrate`).
 
 Every PE runs `LBManager::ResumeClients` once per step, in every mode: at a
 step resumed together (`LBManager::takeSyncResume`: the default `_lb_args.syncResume()`
-set in `LBManager.C` unless `+LBNoSyncResume` is given, or a rescale step) from a
+set in `LBManager.C` unless `+LBNoSyncResume` is given; a rescale step always,
+through `CentralLB::RescaleStepDone`) from a
 global reduction, otherwise (under `+LBNoSyncResume`) when its own share of the
 step is done. `+LBSyncResume` is accepted as a no-op; `+LBNoSyncResume` aborts
 if combined with `+LBSyncResume`, `+LBAsync` / `CkLBSetAsync(true)`, or
-persistent regions and counters. TreeLB sets `barrier_after_lb` from
-`_lb_args.syncResume()` (`TreeLB.C`), so subtree steps resume every PE together
-too. So `resume_epoch` counts the same steps
+persistent regions and counters. TreeLB's `lb_done` asks `takeSyncResume` at
+every step (`TreeLB.C`), so subtree steps resume every PE together too. So `resume_epoch` counts the same steps
 on every PE. An element moved by the step it joined carries
 `lbStepPending`/`waitParked`/`lbWaitEpoch`; on arrival (`immigrateWithDevice`,
 `processAfterActiveRgetsCompleted`) `lbCheckWaitRelease` hands it back if its

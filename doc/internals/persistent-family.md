@@ -1045,7 +1045,7 @@ hold, not 10 s after start-up.
 **Synchronized resume (Kale's decision Q34, Q243).** Every load-balancing step
 is resumed on every PE together by default (`_lb_args.syncResume()`, set true
 in `LBManager.C` unless `+LBNoSyncResume` is given), including `TreeLB`
-subtree steps (`barrier_after_lb` in `TreeLB.C`) and `HybridBaseLB`. Creating
+subtree steps (`takeSyncResume` in `TreeLB::lb_done`). Creating
 a `CkRegion` or `CkCounter` under `+LBNoSyncResume` aborts immediately
 (`[combo P52]`, in `runningRecord`, which every creation calls), naming the
 flag and explaining why.

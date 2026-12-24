@@ -1531,6 +1531,7 @@ void CentralLB::MigrationDoneImpl (int balancing)
   if (lbmgr->stepRescale() != 0) {
     // PE 0 orders the rescale point once every PE's barrier arrivals are in;
     // the moves of elements that joined with AtSync(0) are counted instead.
+    // The step resumes through RescaleStepDone; this only counts it.
     lbmgr->takeSyncResume(balancing);
     rescaleBalancing = balancing;
     int values[LBManager::kRescaleValues];

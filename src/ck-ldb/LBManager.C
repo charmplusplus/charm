@@ -483,12 +483,8 @@ void _loadbalancerInit()
   _lb_args.syncResume() = !optNoSyncResume;
   // AtSyncWait() requires every PE to resume together; +LBAsync therefore
   // cannot be combined with +LBNoSyncResume.
-  if (_lb_args.lbAsync())
-  {
-    if (optNoSyncResume)
-      CmiAbort("Charm++: +LBAsync cannot be combined with +LBNoSyncResume [combo M91]\n");
-    _lb_args.syncResume() = true;
-  }
+  if (_lb_args.lbAsync() && optNoSyncResume)
+    CmiAbort("Charm++: +LBAsync cannot be combined with +LBNoSyncResume [combo M91]\n");
 
   CmiGetArgIntDesc(argv, "+rescale_max_postponements", &_lb_args.rescaleMaxPostponements(),
                    "Load balancing steps at which a rescale request may be postponed before "

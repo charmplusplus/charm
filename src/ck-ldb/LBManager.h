@@ -410,9 +410,9 @@ class LBManager : public CBase_LBManager
   int resumeEpoch() const { return resume_epoch; }
 
   // A step is resumed on every PE together (the balancer's synchronized
-  // resume) by default unless +LBNoSyncResume is given, and always at a
-  // rescale step.
-  bool syncResumeStep() const { return _lb_args.syncResume() || step_rescale != 0; }
+  // resume) unless +LBNoSyncResume is given. A rescale step resumes together
+  // in either case, through CentralLB::RescaleStepDone.
+  bool syncResumeStep() const { return _lb_args.syncResume(); }
   // Where the balancer resumes the step: whether to resume it together.
   // Counts the steps resumed together.
   bool takeSyncResume(bool balancing = true)

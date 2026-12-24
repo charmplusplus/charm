@@ -258,9 +258,8 @@ class TreeLB : public CBase_TreeLB
 
   int step_report_lb_times = -1;
   std::vector<double> lb_times;  // lb time of this PE for each step
-  // a barrier before/after lb helps to obtain consistent load balancing times between PEs
+  // a barrier before lb helps to obtain consistent load balancing times between PEs
   bool barrier_before_lb = false;
-  bool barrier_after_lb = false;
   json config;
 };
 
