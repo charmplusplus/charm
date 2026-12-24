@@ -687,7 +687,11 @@ int    CkDynDevPersistMode(const CkDynDevPersist *p, const void *handle);
  * entry waited may call from the resumed code. Regions, counters and opened
  * targets are named by small integers, unique within the object, which stay
  * valid when it migrates; CkDyn carries them with the object. A handle that
- * was destroyed or closed is reused. Nodegroups cannot make these calls. */
+ * was destroyed or closed is reused. Nodegroups cannot make these calls.
+ * (The persistent device buffers above are the older interface for one pair of
+ * buffers: device memory only, no counters, and they do not migrate.)
+ * Added within version 2, with CkDynChareDestroy: a binding that may load an
+ * older libcharm looks the names up. */
 #define CKDYN_MEM_HOST   0
 #define CKDYN_MEM_DEVICE 1            /* a CUDA or HIP build */
 #define CKDYN_COUNTER_AUTO_REARM   1  /* CkCounter::AutoRearm */
@@ -736,7 +740,9 @@ uint64_t CkDynPutTargetCapacity(const CkDynTarget *me, int target);   /* the pie
 
 typedef struct CkDynPutOpts {
   uint64_t     offset;       /* within the piece */
-  uint64_t     stream;       /* cudaStream_t / hipStream_t the transfer follows; read when has_stream */
+  uint64_t     stream;       /* cudaStream_t / hipStream_t the transfer follows; read when has_stream.
+                              * Its device must be the thread's current one if it is the default
+                              * stream (0) or CUDA is older than 12.8 */
   int          has_stream;
   int          has_local;
   int          local;        /* a counter of `me`, lowered when the source may be reused; read when has_local */
