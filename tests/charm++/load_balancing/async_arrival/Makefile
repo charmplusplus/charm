@@ -63,9 +63,10 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # run has an element leave its PE after a step, before its second sample
 # there, and keep its sample count on its new PE. The +MetaLB run with a
 # balancer and wait = 0 has elements arrive on PEs that have resumed the step
-# that moved them, where they must start the new epoch's count; it runs past
-# its 60 steps until one such arrival has happened; its +LBNoSyncResume
-# companion fails if none happens (arrival_checked).
+# that moved them, where they must start the new epoch's count. Under the
+# default such an arrival is rare and the run stops at its 60 steps; its
+# +LBNoSyncResume companion runs past them until one has happened, and fails
+# if none happens (arrival_checked).
 # The measure = 0 runs under +LBAsync check the set loads exactly at each join.
 # A +MetaLB run with wait = 0 that fails unless an element arrived on a PE
 # that had resumed a later step.
@@ -133,6 +134,7 @@ test: async_arrival
 	$(call batched_mixed, ./async_arrival 4 1 2 +p4 +LBAsync +LBCentPE 1 +LBGreedyRefineTolerance 0 +balancer GreedyRefineCentralLB +randomized_msgq)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +LBAsync +balancer GreedyRefineCentralGPULB +randomized_msgq)
+	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +LBNoSyncResume +balancer GreedyRefineCentralGPULB +randomized_msgq)
 	$(call run, ./async_arrival 4 1 1 0 0 0 2 +p4 +balancer GreedyLB)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +balancer GreedyLB)
 	$(call run, ./async_arrival 4 1 1 0 0 0 2 +p4 +LBAsync +balancer RotateLB)

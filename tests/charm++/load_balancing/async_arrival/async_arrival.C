@@ -217,7 +217,9 @@ public:
     const bool balancer = LBManager::Object()->getNLoadBalancers() > 0 &&
                           !(_lb_args.metaLbOn() && _lb_args.metaLbGpuTrigger());
     const bool olderWanted = balancer && _lb_args.metaLbOn() && wait != 1;
-    if (step >= num_steps && olderWanted && olderArrivals == 0 &&
+    // The extra steps only under +LBNoSyncResume: under synchronized resume
+    // such an arrival is rare.
+    if (step >= num_steps && olderWanted && olderArrivals == 0 && !_lb_args.syncResume() &&
         step < num_steps + OLDER_EXTRA_STEPS)
     {
       // The next PE with two or more elements after each balancing step.
