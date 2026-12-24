@@ -1456,17 +1456,45 @@ Neither needs an acknowledgement from the owner.
 transfers in `staged` (puts, signals and gets), apart from `issued`; both go
 into the detach reply (`CkTargetCount::staged`), travel with the origin
 (`CkPersistentPupElement`) and go into the count reply of an origin deleted
-with its array. The owner adds them to `stagedExpected` of the counter, or of
-the region for an uncounted target (`applyCounts`), and counts each message
-applied in `stagedApplied` (a get counts where its key does); both travel
-with the owner (`pupCounterFields`, `CkRegion::pup`). `stagedHere` counts the
+with its array. The owner keeps a balance per origin object and target
+(`msgBal`, keyed as the origin records, `CkOriginRec`): each message applied
+adds one (a get counts where its key does), each report subtracts its count
+(`applyCounts`, which now takes the reporting origin). The part of a balance
+below zero is owed: `stagedOwed` of the counter, or of the region for an
+uncounted target (`stagedBalance`). `msgBal` travels with the owner
+(`pupOwnerSection`), `stagedOwed` with its counter or region
+(`pupCounterFields`, `CkRegion::pup`); a destroyed region's or counter's
+balances go with it (`dropBalances`). `counterLanded` and `regionLanded`
+need nothing owed, or the owner deleted (`stagedDone`: its record has lost
+its location record, and the messages to it are dropped). The balance is per
+origin so that a destroy waits for exactly the messages of the origins it
+detached: messages applied from an origin no destroy asked, or whose report
+was lost, cannot make up for another origin's still in flight. A report is
+lost when an origin deleted with its array sends it (`CkPersistentElementDeleted`)
+to its entry's `ownerPe` and `epoch`, which no access update refreshes in
+message mode, after the owner has migrated (`handleCountReply` drops it);
+that origin's messages are then waited for by no destroy, which is right:
+the array may be destroyed only after its transfers have completed.
+`stagedHere` counts the
 contributions `CmiCounterContribute` made since this PE's
 `CmiCounterCreateFrom`, which `CmiCounterLanded` includes, and is subtracted
 from it wherever the landed count is compared with what direct origins
-reported (`counterLanded`, `ownerHoldCause`, `packOwner`'s test counts).
-`counterLanded` and `regionLanded` also need `stagedApplied >=
-stagedExpected`, or the owner deleted (`stagedDone`: its record has lost its
-location record, and the messages to it are dropped).
+reported (`directLanded`: `counterLanded`, `ownerHoldCause`, `packOwner`'s
+test counts).
+
+**A counter destroyed before its region.** The manual allows destroying a
+region and its counter in either order without waiting. A message through
+a target naming both calls `CmiCounterContribute`, which needs a live
+Converse counter, so a counter's Converse destroy waits while a region
+whose targets go by message and name it (`counterIds`) is not destroyed
+(`msgRegionNames`, `counterConvDestroy`; `awaitRegions`, counted in
+`counterWaits`); `regionConvDone` starts the waiting counter's destroy
+again. This is Converse's own rule for a counter paired with a region
+(`tryCompleteCounter`), which covers direct puts. A round that fires
+meanwhile runs no action (`ckCounterFired` drops it once the destroy is
+called), as Converse does for a direct put after `CmiCounterDestroy`.
+Cell P3 (and M24, M40); test `region_msgdestroy counter_first` and
+`region_first`, each aborting in `dataLate` without the wait.
 
 **Pairing after a migration.** `CmiCounterCreateFrom` makes a counter that no
 `CmiTargetMake` has paired with a region, so its Converse destroy would not
@@ -1479,9 +1507,10 @@ region's, and with it for the messages the region's destroy waits for.
 no device region. `CkPersistentBeforeMigrate` refuses a migration outside a
 blocking step only for a record with direct attachments (`handles`) or one
 that owns live regions or counters and is not a `msgOwner`; the refusal
-names its cell (`asyncCell`: P3 when the balancer did not order the move,
-M24 under `+LBAsync` or `AtSync(0)`, M40 when an element or a bound element
-did not join the step) and, without the option, names it as the remedy
+names its cell (`asyncCell`, from the destination PE and the arrays that
+did not join: P3 when the balancer did not order the move or ordered it to
+another PE, M24 under `+LBAsync` or `AtSync(0)`, M40 when an element or a
+bound element did not join the step) and, without the option, names it as the remedy
 (`msgRemedy`). `CkPersistentPack` lets such a record be packed outside a
 step (`packsAsync` counts it). `hasOtherOrigins`, `askedOrigins` and
 `sendUpdates` ignore message-mode records, so a `msgOwner` asks no counts,
@@ -1499,7 +1528,10 @@ holds (`raiseStepHold`, `heldAsync` set), for these causes:
 `heldBy` counts the gets waiting, so `CkPersistentPack` aborts for a get
 issued in `ckAboutToMigrate`, after the hold was checked. A hold outside a
 step counts each new cause a recheck finds (`countHold`), for the tests.
-`stepHoldCause` checks direct transfers, then the owner's causes, then gets.
+`stepHoldCause` checks direct transfers, then the owner's causes, then gets. The
+warning a hold that lasts prints (`stepHoldPoll`) describes each record with
+`holdText`, which names a destroy in progress for a hold outside a step
+(`stepHoldCause` has no text for it) and marks such holds.
 A stream of new gets, or of rounds whose actions keep firing, delays the
 migration until it pauses, as for the post API's hold (M60).
 
@@ -1507,8 +1539,34 @@ At a step a `msgOwner` asks no counts, so its migration does not wait for
 the puts its origins issued before their `AtSync`: they follow it, and an
 uncounted one can land after its `ResumeFromSync` (the manual says so).
 
+**Known limits of the home's decision.** A message for a deleted owner is
+dropped only where the element's home knows of the death
+(`CkLocMgr::homeKnowsDeleted`); two cases inherited from
+`abortdeleted`, which for the control messages abort or wait, now lose a put
+or signal silently or wait forever:
+
+- An owner of a bound array whose bound partner lives: no home records the
+  deleted element's death, and `CkArray::sendToPe` holds the message in
+  `bufferedIDMsgs` until the job ends. A put or signal is neither dropped nor
+  counted (its memory is kept); a get neither aborts nor completes, and its
+  origin's Gets hold never ends.
+- An owner deleted and re-created at the same index on a PE other than the
+  home, with a message reaching the home before the home learns the new
+  element's location: the id is still in `homeDeadIds`, so the message for
+  the live new owner is dropped (a put) and its round never completes. The
+  incarnation check (`handleOwnerData`: a message naming an earlier owner
+  record is dropped) needs the message to reach the element, which this
+  does not. No program in the tests reaches this order.
+
+Neither is in a supported cell's tests; a program that deletes owners while
+transfers to them may be in flight should not also bind their arrays or
+re-create them at the same index.
+
 **What the mode does not cover.** A message-mode transfer with a stream aborts
-with P35's message. `CheckRounds` sees only contributions through
+with P35's message. One transfer moves at most `INT_MAX` bytes less the
+`DataHdr` (`newDataMsg` aborts above that), and a large put is copied twice:
+into the message at the origin and into the region at the owner's PE, where
+every put into that owner lands. `CheckRounds` sees only contributions through
 attachments. A rescale (M30) still refuses live regions (stage S4). The
 run-time switch between modes (S2, S3) and device regions (S1b) are later
 stages.

@@ -12415,19 +12415,28 @@ the transport does:
   does not wait for it. A get that reaches a deleted owner aborts, naming the
   origin.
 - **Destroys.** Every transfer issued as a message is counted by its origin
-  and reported to the owner's destroy, which waits until each has been applied
-  or answered; these counts travel with the owner and the origin.
+  and reported to the owner's destroy, which waits until each of that
+  origin's has been applied or answered; these counts travel with the owner
+  and the origin. A region and its counter may still be destroyed in either
+  order without waiting: the counter's destroy completes after the region's.
+- **Size.** One put or get moves at most ``INT_MAX`` bytes less a header of
+  about 100 bytes (just under 2 GiB); a larger one aborts. Split a larger
+  transfer into several.
 - **Costs.** Every put is a message carrying its data, copied twice (into the
-  message and into the region), instead of one zero-copy transfer; a get is
-  two messages. ``benchmarks/charm++/persistent`` (``putcost``) measures it.
+  message on the origin's PE and into the region on the owner's PE) instead
+  of one zero-copy transfer, and every put into an owner lands on that
+  owner's PE, which copies them one after another; a large put therefore
+  costs two copies of its size and a message of that size. A get is two
+  messages. ``benchmarks/charm++/persistent`` (``putcost``) measures it.
   The ``CheckRounds`` check sees fewer contributions (it counts those through
   attachments), and the load balancer's communication graph records these
   transfers as the array messages they are.
 
 The tests are ``region_async`` in ``tests/charm++/persistent`` (owners and
 origins migrating in the middle of rounds, under ``migrateMe`` and
-``+LBAsync``, and a deleted owner), and ``make test-messages`` there, which
-runs every line of ``make test`` again under ``+region_messages``.
+``+LBAsync``, and a deleted owner), ``region_msgdestroy`` there (destroys
+with messages in flight), and ``make test-messages`` there, which runs every
+line of ``make test`` again under ``+region_messages``.
 
 Device Memory
 ~~~~~~~~~~~~~
