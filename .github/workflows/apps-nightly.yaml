@@ -1,0 +1,171 @@
+name: apps-nightly
+
+# NAMD and ChaNGa built and run against Charm++ on reconverse, once a night.
+# It does not run on pull requests (except one that changes this file), so it
+# blocks no merge; a failure on the nightly run is filed as an issue with the
+# ci-failure label, as reconverse-ci.yaml's failures are.
+
+on:
+  schedule:
+    - cron: '17 7 * * *'  # nightly, 07:17 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/apps-nightly.yaml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  FI_PROVIDER: tcp
+
+jobs:
+
+  # ChaNGa's own acceptance test (teststep): the energy after 10 steps, in one
+  # process and in two, and a checkpoint followed by a restart. teststep's
+  # Makefile starts the program through charmrun, which a reconverse build
+  # does not have, so the steps below run the same commands directly.
+  changa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # reconverse is the contrib/reconverse submodule.
+          submodules: true
+      - name: install dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libjpeg-dev
+      - name: build Charm++ for ChaNGa
+        run: ./build ChaNGa reconverse-linux-x86_64 -j4 -g --with-production
+      - name: build ChaNGa
+        run: |
+          set -e
+          cd ..
+          git clone --depth 1 https://github.com/N-BodyShop/utility
+          git clone --depth 1 https://github.com/N-BodyShop/changa
+          git -C changa log -1 --format='ChaNGa %H %ad'
+          # Not -j: the library's archive members are added by make's built-in
+          # rule, and two ar commands at once lose the archive.
+          (cd utility/structures && ./configure && make)
+          cd changa
+          ./configure CHARMC="$GITHUB_WORKSPACE/reconverse-linux-x86_64/bin/charmc"
+          # The Makefile links ./charmrun after the program; a reconverse
+          # build has none, and nothing here uses it.
+          make -j4 || { rm -f charmrun; make -j4; }
+          test -x ChaNGa
+      - name: energy (1 process, 2 PEs)
+        run: |
+          set -e
+          cd ../changa/teststep
+          rm -rf pgtest_ms.* lastcheckpoint
+          timeout 900 ../ChaNGa +pe 2 test_pg.param
+          tail -1 pgtest_ms.log | awk '{ d = $4 + 32.19; if (d < 0) d = -d; print "energy is " $4 ", should be -32.19 +- 0.005"; exit !(d < 0.005) }'
+      - name: energy (2 processes, 4 PEs)
+        run: |
+          set -e
+          cd ../changa/teststep
+          rm -rf pgtest_ms.* lastcheckpoint
+          timeout 900 "$GITHUB_WORKSPACE/reconverse-linux-x86_64/bin/lcrun" -n 2 ../ChaNGa +pe 4 test_pg.param
+          tail -1 pgtest_ms.log | awk '{ d = $4 + 32.19; if (d < 0) d = -d; print "energy is " $4 ", should be -32.19 +- 0.005"; exit !(d < 0.005) }'
+      - name: checkpoint and restart
+        run: |
+          set -e -o pipefail
+          cd ../changa/teststep
+          rm -rf pgtest_ms.* lastcheckpoint
+          timeout 900 ../ChaNGa +pe 2 -dt 0.001 -binout 6 -v 1 test_pg.param
+          timeout 900 ../ChaNGa +pe 2 -n 15 +restart pgtest_ms.chk0 | tee restart.out
+          grep -q "Restarting at 10" restart.out
+          test -s pgtest_ms.000015
+
+  # NAMD from its GitLab repository, which needs the two repository secrets;
+  # a run that has no access to them (a fork) skips every step. alanin in 2
+  # PEs, then apoa1 for 250 steps in 4 PEs.
+  namd:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NAMD_USER: ${{ secrets.NAMD_CI_USERNAME_TOKEN }}
+      NAMD_PASSWORD: ${{ secrets.NAMD_CI_DEPLOY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - name: install dependencies
+        if: ${{ env.NAMD_USER != '' }}
+        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libjpeg-dev sfftw-dev
+      - name: build Charm++ (LIBS)
+        if: ${{ env.NAMD_USER != '' }}
+        run: ./build LIBS reconverse-linux-x86_64 -j4 -g --with-production
+      - name: build NAMD
+        if: ${{ env.NAMD_USER != '' }}
+        run: |
+          set -e
+          cd ..
+          git clone --depth 1 "https://$NAMD_USER:$NAMD_PASSWORD@gitlab.com/tcbgUIUC/namd.git"
+          cd namd
+          git log -1 --format='NAMD %H %ad'
+          ./config Linux-x86_64-g++ --charm-base "$GITHUB_WORKSPACE" --charm-arch reconverse-linux-x86_64 --without-tcl
+          cd Linux-x86_64-g++
+          make -j4
+          test -x namd3
+      - name: alanin (2 PEs)
+        if: ${{ env.NAMD_USER != '' }}
+        run: |
+          cd ../namd/Linux-x86_64-g++
+          timeout 600 ./namd3 +pe 2 src/alanin
+      # The input is the copy in charmplusplus/ci-inputs (unchanged from the
+      # NAMD web site), named by commit and checked by SHA-256.
+      - name: download the apoa1 input
+        if: ${{ env.NAMD_USER != '' }}
+        run: |
+          set -e
+          mkdir -p ~/namddata
+          cd ~/namddata
+          url=https://raw.githubusercontent.com/charmplusplus/ci-inputs/781ae66046d82a073e6c87726df28905de66eb07/namd/apoa1.tar.gz
+          sum=fe30322cc94d93dff6c4e517d28584c48d0d0a1a7b23e2cd74cdb36d03863b22
+          wget -nv --tries=3 --timeout=60 "$url"
+          echo "$sum  apoa1.tar.gz" | sha256sum -c -
+          tar xzf apoa1.tar.gz
+          sed -i 's,500,250,' apoa1/apoa1.namd       # 250 steps
+          sed -i 's,/usr/tmp,/tmp,' apoa1/apoa1.namd # output prefix
+          rm apoa1.tar.gz
+      - name: apoa1, 250 steps (4 PEs)
+        if: ${{ env.NAMD_USER != '' }}
+        run: |
+          cd ../namd/Linux-x86_64-g++
+          timeout 1800 ./namd3 +pe 4 ~/namddata/apoa1/apoa1.namd
+
+  # Files a failure of the nightly run as an issue: one open issue per
+  # application, a comment on it for each later failing night.
+  report:
+    needs: [changa, namd]
+    if: ${{ always() && github.event_name == 'schedule' && github.repository == 'charmplusplus/charm' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      CHANGA: ${{ needs.changa.result }}
+      NAMD: ${{ needs.namd.result }}
+    steps:
+      - name: file the failures
+        run: |
+          set -e
+          gh label create ci-failure -R "$REPO" --description "a test failed in a push or nightly CI run" 2> /dev/null || true
+          report() {  # <application> <result>
+            [ "$2" = success ] && return 0
+            title="CI failure: application $1"
+            body="Nightly applications run $RUN_URL, commit ${GITHUB_SHA:0:9}: job \`$1\` ended with \`$2\`."
+            n=$(gh issue list -R "$REPO" --label ci-failure --state open --json number,title -L 1000 \
+                  --jq "[.[] | select(.title == \"$title\")][0].number // empty")
+            if [ -n "$n" ]; then gh issue comment "$n" -R "$REPO" --body "$body"
+            else gh issue create -R "$REPO" --label ci-failure --title "$title" --body "$body"; fi
+          }
+          report ChaNGa "$CHANGA"
+          report NAMD "$NAMD"

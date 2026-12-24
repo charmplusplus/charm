@@ -58,6 +58,21 @@ ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS) $(call run, ./ckpt_restart +p4 +restart log -expect-check ref.chk )
 	$(RUN_PROCS) $(call run, ./ckpt_restart +p6 +restart log -expect-check ref.chk )
 	-rm -rf log
+	# Two DistBaseLB balancers: checkpoint in 1 process on 2 PEs, restart in 2
+	# processes on 6, whose PEs 2 to 5 have no AtSync element (Ring) at first;
+	# they hold some of the UbElem inserted after the restart. A restart starts
+	# the +balancer list again at its first entry, so step 1 is DistributedLB's;
+	# it hands over to the restored DiffusionLB (seqno 1), whose Strategy runs
+	# steps 2 and 3.
+	TESTRUN_PROCS=1 $(call run, $(CKPT) +p2 +balancer DistributedLB +balancer DiffusionLB -expect-check ref.chk )
+	-sync
+	$(RUN_PROCS) $(call run, ./ckpt_restart +p6 +restart log +LBDebug 1 -expect-check ref.chk ) > distlb-restart.out 2>&1; \
+	rc=$$?; cat distlb-restart.out; if [ $$rc -ne 0 ]; then exit $$rc; fi; \
+	grep "\[DistributedLB\] Load balancing step 1 starting" distlb-restart.out > /dev/null && \
+	grep "\[DiffusionLB\] Load balancing step 2 starting" distlb-restart.out > /dev/null && \
+	grep "DiffusionLB> step 3 finished" distlb-restart.out > /dev/null || \
+	  { echo "ckpt_restart: the restart did not run DistributedLB's step 1 and DiffusionLB's steps 2 and 3"; exit 1; }
+	-rm -rf log distlb-restart.out
 endif
 	# The same process count, with GreedyLB: restart on the same and on fewer PEs.
 	$(call run, $(CKPT) +p4 +balancer GreedyLB +LBDebug 1 -expect-check ref.chk )
@@ -113,10 +128,14 @@ test-plain-main: ckpt_plain_main
 # restart on a different PE count (which does not restore singleton chares),
 # must abort with the runtime's message, which for a deleted chare names the id
 # kind and index the lookup failed on (slot 2 for the own id, virtual id 2 for
-# the virtual id). The abort runs use one process: an abort in one process of
-# an lcrun job may leave the other running.
+# the virtual id). A singleton chare whose migration constructor creates a
+# chare while the others are restored must abort with the virtual id check
+# (ckNew appends the virtual id at once; the chare comes from a queued
+# message, so the chare slot check is not reached). The abort runs use one
+# process: an abort in one process of an lcrun job may leave the other running.
 SINGLETON_DELETED_MSG = 2 on PE 0, which no longer exists
 SINGLETON_PES_MSG = singleton chares are not restored by a restart on a different number of PEs
+SINGLETON_NESTED_MSG = virtual id .* was created on this PE while its singleton chares were being restored .*\[combo P51\]
 # $(1): arguments of a run that must abort; $(2): text its output must contain.
 define singleton_abort
 	@TESTRUN_PROCS=1 $(call run, ./ckpt_singleton $(1) ) > abort-singleton.out 2>&1; rc=$$?; \
@@ -136,6 +155,7 @@ test-singleton: ckpt_singleton
 	$(call singleton_abort,+p2 +restart singleton.log -send-deleted,slot $(SINGLETON_DELETED_MSG))
 	$(call singleton_abort,+p2 +restart singleton.log -send-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
 	$(call singleton_abort,+p2 +restart singleton.log -relay-deleted-vid,virtual id $(SINGLETON_DELETED_MSG))
+	$(call singleton_abort,+p2 +restart singleton.log -nested,$(SINGLETON_NESTED_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log,$(SINGLETON_PES_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log -own-ids,$(SINGLETON_PES_MSG))
 	-rm -rf singleton.log abort-singleton.out
@@ -189,5 +209,5 @@ smptest:
 
 clean:
 	rm -f *.decl.h *.def.h *.o ckpt_restart ckpt_plain_main ckpt_singleton charmrun ref.chk \
-	  abort-plain-main.out abort-singleton.out
+	  abort-plain-main.out abort-singleton.out distlb-restart.out
 	rm -rf log/ plain_main.log singleton.log

@@ -20,12 +20,16 @@ DistributedLB::DistributedLB(CkMigrateMessage *m) : CBase_DistributedLB(m) {
 }
 
 DistributedLB::DistributedLB(const CkLBOptions &opt) : CBase_DistributedLB(opt) {
-  lbname = "DistributedLB";
+  InitLB();
   if (CkMyPe() == 0 && !quietModeRequested) {
     CkPrintf("CharmLB> DistributedLB created: threshold %lf, max phases %i\n",
         kTargetRatio, kMaxPhases);
   }
-  InitLB(opt);
+}
+
+// The unpack at a restart sets what the constructor sets.
+void DistributedLB::pup(PUP::er &p) {
+  if (p.isUnpacking()) InitLB();
 }
 
 void DistributedLB::initnodeFn()
@@ -34,10 +38,8 @@ void DistributedLB::initnodeFn()
   _registerCommandLineOpt("+DistLBMaxPhases");
 }
 
-void DistributedLB::InitLB(const CkLBOptions &opt) {
-  thisProxy = CProxy_DistributedLB(thisgroup);
-  if (opt.getSeqNo() > 0 || (_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr))
-    turnOff();
+void DistributedLB::InitLB() {
+  lbname = "DistributedLB";
 
   // Set constants
   kUseAck = true;
@@ -351,8 +353,6 @@ void DistributedLB::AfterLBReduction(CkReductionMsg* redn_msg) {
     }
     Cleanup();
     PackAndSendMigrateMsgs();
-    if (!(_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr))
-      lbmgr->nextLoadbalancer(seqno);
   }
   delete [] results;
 }

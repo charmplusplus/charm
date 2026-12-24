@@ -209,6 +209,25 @@ kick reached while its own step was still in flight (`CkSyncBarrier::kick`
 records the epoch, and `turnOn` checks it). The barrier calls `InvokeLB` of the
 balancer that is current at that moment.
 
+A step can have a single AtSync client in the whole job. SpECTRE starts its
+steps that way: its elements set `usesAtSync` false and never call `AtSync`;
+after quiescence `Main` calls `AtSync` on a one-element, non-migratable array on
+PE 0. That PE's barrier fires, `CkSyncBarrier::propagateKick` starts the step
+on the PEs without a client (`kick` calls `checkBarrier` on a PE with no
+clients), the statistics hold every registered migratable element whether it
+uses AtSync or not, and the resume calls `ResumeFromSync` only on the barrier's
+clients. An element that does not call `AtSync` is not asked for its load
+(`recordLBSizes` runs at the join), so a model-loaded one sets it with
+`setObjTime` before the step. Without `+LBSyncResume` the client's PE resumes
+once its own arrivals are in, so a message sent from the client's
+`ResumeFromSync` can reach an element whose PE has not moved it yet; the
+element runs it and moves afterwards. `load_balancing/lbsweep` `-trigger 1`
+tests this pattern, with `+LBSyncResume`, with GreedyRefineLB and RotateLB in
+1 and 2 processes. It checks the balance, that the elements that did not call
+AtSync moved, that their state survived, that only the one element was
+resumed, and that a message from `Main` to every element right after the
+resume is delivered.
+
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the
 memory contract cannot stage all its moves at once (`LBBatchPlanner`), and
@@ -584,6 +603,34 @@ DistributedLB step), and after ten seconds says so and states the rule: nothing
 the step needs may wait for the checkpoint. An element that never joins holds
 the checkpoint with the step. The mode `CkLBSetAsync` chose is pupped with `LBManager`.
 
+At `+restart` each balancer group is rebuilt by its migration constructor and
+then its `pup`. Since no step was in flight, a balancer saves no step state;
+its unpack sets what its constructor sets. The unpack is the place, not the
+migration constructor, because the base classes' unpacks run after the
+migration constructor and before the derived class's own, and they set what
+that code needs: `seqno` and `lbmgr` (`BaseLB::pup`), the start handle
+(`DistBaseLB::pup`), and `lbname`, which `BaseLB::pup` resets to "Unknown"
+when it registers the balancer with `LBManager` again (`initLB`).
+`CentralLB::pup` calls its `initLB`, which names the balancer "CentralLB", so
+a CentralLB subclass (GreedyRefineCentralLB, MetisLB, ...) prints that name
+after a restart. `TreeLB::pup` builds the tree again from the configuration it
+saved. `DistBaseLB::pup` calls its `initLB`: it registers `barrierDone` again
+as the start function, which `CkStartLB` runs (`LBManager::StartLB` walks the
+registered functions and runs those that are on), and keeps its handle,
+`startLbFnHdl`, which `turnOn` and `turnOff` use at a hand-over between
+`+balancer` entries; it turns the balancer off when `seqno > 0` or with
+`+MetaLB` and `+MetaLBModelDir`, resets `lb_started` and the arrival counts,
+and sets `myStats.pe_speed` and `myStats.from_pe`. `DistributedLB::pup` sets
+the strategy's name and constants again (`InitLB`), and `DiffusionLB::pup` its
+name, the process layout and the counters (`initState`), along with the
+communication recording that a run of several processes needs. The neighbour
+graph is built again at the first step after the restart.
+
+The position in the `+balancer` list is not saved: `LBManager::pup` does not
+save `currentLBIndex`, and TreeLB's `current_strategy` is rebuilt at 0. A
+restart therefore starts the list again at its first entry, whichever entry
+the checkpointed run had reached.
+
 ## Helper thread
 
 `LBOffThread.h`: one persistent thread per process (Linux), started on first
@@ -619,7 +666,8 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
 - src/ck-ldb/LBManager.{h,C,ci}: `+LBAsync`, `CkLBSetAsync`, `resume_epoch`,
   the ledger, `+LBPeerDecision`, `+LBScatterThreshold`, `+MetaLBGpuTrigger`,
   `set_avail_vector`, `setDecidedAvail`.
-- src/ck-ldb/DistBaseLB.C: barrier hold, ledger use.
+- src/ck-ldb/DistBaseLB.C: barrier hold, ledger use, `initLB` and `pup`
+  (restart); DistributedLB.C, DiffusionLB.C: their `pup`.
 - src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread, the
   availability vector's hand-off.
 - src/ck-ldb/MetaBalancer.{h,C,ci}: GPU sample stream and vote.
@@ -628,4 +676,8 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
 - src/arch/cuda/hybridAPI/hapi.h, hapi_impl.cpp: joined-object exclusion,
   flush flag.
 - tests/charm++/load_balancing/async_arrival; lbsweep (`-leave`, `-return`,
-  `-availpe`, the `decider` lines).
+  `-availpe`, the `decider` lines); ckpt_async (restarts under a CentralLB
+  balancer, DistributedLB and DiffusionLB). tests/charm++/ckpt_restart (two
+  DistBaseLB balancers, a restart on more PEs and processes) and
+  restart_manual_lb (`-manual`: `CkStartLB` after a restart, also with a
+  `+balancer` list).

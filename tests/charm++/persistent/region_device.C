@@ -90,8 +90,9 @@
  * work on a region before it returns (the manual's rule). The element
  * cannot be packed while that entry method runs (a migration departs only
  * between entry methods), so the order holds by construction; the pack
- * checks it. Element 1 checks those bytes in ckJustMigrated and at
- * ResumeFromSync on the new PE.
+ * checks it. Element 1 checks those bytes in ckJustMigrated, and again at
+ * ResumeFromSync on the new PE unless it has put round k+1 into D by then:
+ * the owner's go(k+1) can reach element 1 before its own ResumeFromSync.
  *
  * -simple: element 0 also owns S, a region of the simple form over device
  * memory it allocates (CkRegion(buf, bytes, CkMem::Device, 0, cb)), whose
@@ -162,7 +163,7 @@ static void check(const void* p, size_t n, int region, int r, int i, const char*
   for (size_t k = from; k < from + n; k++)
     if (((const uint8_t*)p)[k - from] != pat(region, r, i, k))
       CkAbort("region_device: %s: region %c, round %d, piece %d, byte %zu is %u, expected %u\n", where,
-              "ABCDES"[region], r, i, k, ((const uint8_t*)p)[k - from], pat(region, r, i, k));
+              "ABC?DS"[region], r, i, k, ((const uint8_t*)p)[k - from], pat(region, r, i, k));
 }
 static void watchdog(void*, double) {
   fflush(stdout);
@@ -275,7 +276,7 @@ class E : public CBase_E {
   CkRegion regD;
   CkTarget tD;
   std::vector<uint8_t> srcD;
-  int dRound = 0;
+  int dRound = 0, dWriteRound = 0;  // D's last round put, and the round writeD wrote
   bool dWritten = false;  // writeD ran after the AtSync
   int goRound = 0, phase = 0, pending = 0;
   bool originReady = false;
@@ -342,6 +343,7 @@ public:
     p | tD;
     p | srcD;
     p | dRound;
+    p | dWriteRound;
     p | dWritten;
     p | goRound;
     p | phase;
@@ -491,8 +493,8 @@ public:
   // The contents of the alloc device regions on the new PE (-live: B, C's
   // second halves, D), and that each is on this PE's device.
   void checkMigrated(const char* where) {
-    if (regD.valid()) {  // writeD's bytes
-      check(regD.data(), SD, 4, dRound, thisIndex, where);
+    if (regD.valid()) {
+      if (dRound == dWriteRound) check(regD.data(), SD, 4, dRound, thisIndex, where);  // writeD's bytes, no put since
       if (ops()->pointerDevice(regD.data()) != myDev())
         CkAbort("region_device: %s: D was allocated again on device %d, not %d\n", where,
                 ops()->pointerDevice(regD.data()), myDev());
@@ -512,6 +514,7 @@ public:
   // the contents are on the new device before the element runs there
   void ckJustMigrated() {
     ArrayElement::ckJustMigrated();
+    if (regD.valid() && dRound != dWriteRound) CkAbort("region_device: element %d put into D after its writeD and before its migration\n", thisIndex);
     checkMigrated("in ckJustMigrated");
   }
   // before any element's put of round k+1: the contents on the new PE
@@ -646,6 +649,7 @@ public:
   // here (the mock lands a copy and runs a completion only from its poll)
   void writeD() {
     fill(srcD.data(), SD, 4, dRound, thisIndex);
+    dWriteRound = dRound;
     bool done = false;
     if (ops()->copyAsync(regD.data(), srcD.data(), SD, &strm) < 0) CkAbort("region_device: writeD's copy failed\n");
     ops()->onComplete(&strm, myDev(), [](void* a) { *static_cast<bool*>(a) = true; }, &done);

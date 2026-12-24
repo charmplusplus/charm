@@ -126,19 +126,47 @@ public:
   }
 };
 
+class PackedTestMessage : public CMessage_PackedTestMessage {
+public:
+  int index;
+  int pe;
+  PackedTestMessage() : index(-1), pe(-1) {}
+  PackedTestMessage(int i, int p) : index(i), pe(p) {}
+
+  static void* pack(PackedTestMessage* m) {
+    int* buf = (int*)CkAllocBuffer(m, 2 * sizeof(int));
+    buf[0] = m->index;
+    buf[1] = m->pe;
+    delete m;
+    return buf;
+  }
+  static PackedTestMessage* unpack(void* buf) {
+    int* in = (int*)buf;
+    PackedTestMessage* m =
+        new (CkAllocBuffer(in, sizeof(PackedTestMessage))) PackedTestMessage(in[0], in[1]);
+    CkFreeMsg(buf);
+    return m;
+  }
+};
+
 class MigrationTest : public CBase_MigrationTest {
 private:
   MigrationTest_SDAG_CODE
   int data;
   bool qd_reached;
+  TestMessage* kept;  // the user's reference, moved by pup below
 
 public:
-  MigrationTest() : data(thisIndex), qd_reached(false) {}
-  MigrationTest(CkMigrateMessage* msg) {}
+  MigrationTest() : data(thisIndex), qd_reached(false), kept(nullptr) {}
+  MigrationTest(CkMigrateMessage* msg) : kept(nullptr) {}
+  ~MigrationTest() { if (kept) delete kept; }
 
   void pup(PUP::er& p) {
     p | data;
     p | qd_reached;
+    bool hasKept = kept != nullptr;
+    p | hasKept;
+    if (hasKept) CkPupMessage(p, (void**)&kept);
   }
 
   void migrateToRandomPE() {
@@ -149,6 +177,40 @@ public:
     int migrateToPe = distribution(generator);
     if (migrateToPe == CkMyPe()) migrateToPe = CkNumPes() - 1;
     migrateMe(migrateToPe);
+  }
+
+  // The user's part of a when body that received two messages: delete them.
+  // A message that migrated in SDAG's buffers has the reference count of one
+  // that did not, or one of the deletes here would be one free too many.
+  void donePair(TestMessage* msg1, TestMessage* msg2) {
+    int refs1 = CmiGetReference(UsrToEnv(msg1));
+    int refs2 = CmiGetReference(UsrToEnv(msg2));
+    if (refs1 != refs2)
+      CkAbort("SDAG migration test: reference counts %d and %d of two messages in one when\n",
+              refs1, refs2);
+    delete msg1;
+    delete msg2;
+  }
+
+  // As donePair, for messages whose pack replaces the message object
+  void donePacked(PackedTestMessage* p1, PackedTestMessage* p2) {
+    if (p1->index != thisIndex || p2->index != thisIndex || p1->pe == p2->pe)
+      CkAbort("SDAG migration test: packed messages are wrong\n");
+    int refs1 = CmiGetReference(UsrToEnv(p1));
+    int refs2 = CmiGetReference(UsrToEnv(p2));
+    if (refs1 != refs2)
+      CkAbort("SDAG migration test: reference counts %d and %d of two packed messages in one when\n",
+              refs1, refs2);
+    delete p1;
+    delete p2;
+  }
+
+  // The message the element kept in a member across the synchronized migration
+  void doneKept() {
+    if (!kept || !kept->validate() || kept->pe == CkMyPe())
+      CkAbort("SDAG migration test: kept message is wrong or did not migrate\n");
+    delete kept;
+    kept = nullptr;
   }
 
   void ckJustMigrated() {

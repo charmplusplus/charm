@@ -17,6 +17,7 @@ public:
   DistBaseLB(const CkLBOptions &);
   DistBaseLB(CkMigrateMessage *m) : CBase_DistBaseLB(m) {}
   ~DistBaseLB();
+  void pup(PUP::er &p);
 
   void InvokeLB(void);
   void barrierDone(); // Everything is at the PE barrier
@@ -72,6 +73,7 @@ private:
   int migrates_completed;
   LBMigrateMsg** mig_msgs;
 
+  void initLB();
   void AssembleStats();
 };
 

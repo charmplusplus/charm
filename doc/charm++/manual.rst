@@ -3388,6 +3388,86 @@ Listed below are the distributed load balancers:
   probabilistic transfer of load. This is a refinement based
   strategy. (``+balancer DistributedLB``)
 
+- **DiffusionLB** (experimental in 9.0: its options, its defaults and
+  the choice of neighbours may change in later releases): Diffuses load
+  between neighbouring processes, then
+  places the objects of each process on its PEs. It balances processes
+  first because moving an object between the PEs of one process is
+  cheap, and one between processes is not. (``+balancer DiffusionLB``)
+
+  DiffusionLB does not check device memory when it chooses the objects
+  that move (planned for a later release), so for now it is meant for
+  CPU runs or runs with one GPU per process.
+
+  Each process has neighbours, chosen once, at the first step, from the
+  bytes its objects sent: the candidates of a process are the up to
+  ``k`` processes (``+LBDiffusionNumNbors k``, default 6) its objects
+  sent the most bytes to; the edges with the most bytes come first, and
+  an edge is added while both of its ends have fewer than ``k``
+  neighbours. A process whose objects sent nothing to another process
+  (or that holds no objects) is linked to the processes around it by
+  id, p+1, p-1, p+2, ..., up to ``k``. When the edges still leave the
+  processes in several groups with no edge between them (processes
+  whose objects send each other nothing), a few edges are added to
+  connect them, as many as there are groups less one: between the two
+  groups with the most bytes between them first, then between the
+  nearest process ids. Load may always flow along an edge added in
+  either way. The neighbours stay the same for the rest of the run. In each
+  step the processes exchange their loads with their neighbours in rounds
+  of diffusion, which decide how much load each process sends to each
+  neighbour: a process above the target (below) sends each lighter
+  neighbour a share of the difference, until every process is within the
+  target; load goes only to a neighbour the process's objects
+  communicate with, to one that holds no objects, or along an added
+  edge, unless it communicates with none. A step runs at most 40 rounds, or 10 x log2 of
+  the process count when that is more (90 on 512 processes), and never
+  more than 200. A process hands over only objects it held at the
+  start of the step, so load that has to cross several processes takes
+  several steps. A neighbour's share below the mean object load of the
+  process is given to the larger shares (to the largest when none
+  reaches it). The process then chooses the objects that leave, for each neighbour
+  a heavy object on its boundary with that neighbour first and then objects
+  that communicate with the ones already chosen, so that each neighbour
+  receives a connected piece; objects that communicate with no other object
+  of the process are taken one after another. Last, each process places
+  every object it now holds, staying or arriving, on one of its PEs:
+  heaviest first, an object stays on its PE while that PE's load stays
+  within the within-process tolerance of the process's mean, and the
+  others go to the least loaded PE. With one process only this last part
+  runs. With several processes, DiffusionLB turns on the recording of
+  communication between objects (``+LBCommOn``), which costs a little on
+  every send to an array element.
+
+  The target between processes is the mean process load times 1 +
+  ``+LBDiffusionMinImbalance f`` (default 0.10): a process at or below it
+  sends nothing. Inside a process an
+  object stays on its PE while the PE's load stays within
+  ``+LBDiffusionWithinTolerance f`` (default 0.03) above the process's
+  mean; a move inside a process is a local copy, so this tolerance is
+  tighter, and with both at 0.10 a PE could stay up to 1.1 x 1.1 = 1.21
+  times the mean. ``+LBDiffusionMaxMoveFrac f`` (default 1.0) caps the
+  load a process hands to other processes in one step at that fraction of
+  its migratable load. ``+LBDiffusionBeta b`` in [1, 2) adds momentum to
+  the rounds (second-order diffusion; default 1.0, none). With a
+  transfer-cost table (``+LBCostConfig <file>``, the format MetisLB reads
+  above), a move to another process is made only when the load it sheds is
+  worth more than its migration, divided by the intervals the placement is
+  expected to last, plus the communication it adds. The processes diffuse
+  the load dimension that binds the step, as MetisLB balances it
+  (``+LBDiffusionGpuDim`` and ``+LBDiffusionHostDim`` force one), and the
+  placement within a process balances host time. Object loads are read
+  from the load balancing database, measured or set by the application;
+  when every object's load is zero, nothing moves.
+
+  DiffusionLB places objects on every PE: a PE marked unavailable with
+  ``set_avail_vector`` aborts the step. Under manual load balancing
+  (``TurnManualLBOn``) every PE must call ``CkStartLB``, as for
+  DistributedLB; a call on one PE starts the step on that PE only, and the
+  step does not finish. It works with ``+LBAsync``, ``+LBSyncResume`` and
+  ``+MetaLB``, and every process must have the same number of PEs, which
+  reconverse requires. ``+LBDebug 1`` prints each step's load dimension and, for
+  each process, the objects that left it, arrived and moved within it.
+
 Custom strategies should be built using TreeLB or DistBaseLB (the base
 class for DistributedLB). Custom strategies that are based on
 CentralLB or HybridBaseLB will continue to be supported for now, but
@@ -3672,7 +3752,13 @@ The detailed APIs of these two methods are described as follows:
    load balancer is triggered, it is triggered for all array elements,
    even those without ``usesAtSync`` set to true. If they are
    migratable, then they should have PUP routines suitable for anytime
-   migration.) Once all local migrations (both in and out) are
+   migration. A program in which elements that do not call ``AtSync()``
+   are balanced through another element's ``AtSync()``, for example a
+   single trigger element called after quiescence, should run with
+   *+LBSyncResume*: without it, each processor resumes on its own, and
+   the trigger element can be resumed while other processors are
+   still moving elements, so the program continues before every
+   element has moved.) Once all local migrations (both in and out) are
    completed, the load balancer calls the virtual function
    ``ResumeFromSync()`` on each of the local array elements
    participating in the AtSync barrier. This function is usually
@@ -4020,7 +4106,7 @@ Below are the descriptions about the compiler and runtime options:
        used Charm++ built-in load balancers. This set includes the
        following commonly used load balancers: *TreeLB (usable with
        Greedy, GreedyRefine, RefineA, RefineB, Dummy, Random, and
-       Rotate) and DistributedLB*.
+       Rotate), DistributedLB and DiffusionLB*.
 
    - | *-module EveryLB*
      | links a special module EveryLB which includes all Charm++ load
@@ -5416,6 +5502,11 @@ nokeep
    ``nokeep`` message is also an error, which the runtime does not
    detect. An example can be found in
    ``examples/charm++/histogram_group``.
+
+   An entry method that takes a message and that a ``when`` in SDAG code
+   waits for cannot be ``nokeep``, and charmxi rejects the combination:
+   the message stays buffered until the ``when`` runs, and the ``when``
+   body owns it and deletes it.
 
 inbox
    entry methods of a chare of any kind deliver to the chare's coroutine
@@ -6814,7 +6905,7 @@ Supported:
 - disk checkpoint: written after waiting and in-flight messages complete (``ckpt``, ``ckpt_qd``).
 - destroying the whole array with waiting or unstarted posts and matches: dropped quietly (``whole_array``).
 - bound arrays: the hold is on the shared location record; destroying one bound array leaves none there
-  (``whole_array``); migrating the surviving array afterwards crashes (charm#4460), outside the post API.
+  (``whole_array``), and the surviving array can migrate afterwards.
 
 Supported with a rule:
 
@@ -7875,6 +7966,12 @@ those array elements. If a bound array element does not have the
 usesAtSync flag set to true, then it will migrate along with any
 elements it is bound to when they migrate. In this case, such an array
 element does not need to call *AtSync()* itself.
+
+One of several bound arrays can be destroyed
+(``CProxy_CkArray(b.ckGetArrayID()).ckDestroy()``) while the others live
+on, whichever of them was created first. After destroying it, wait (for
+quiescence, for example) before migrating elements of the others: a
+migration that meets the destruction in flight is not supported yet.
 
 .. _dynamic_insertion:
 
@@ -9941,6 +10038,16 @@ group/nodegroup element is restored from the checkpoint corresponding
 to the element originally on PE/node 0. This does not effect
 mainchares, which are always restarted on PE 0.
 
+A mainchare's migration constructor runs after the singleton chares of
+PE 0 have been restored and before the groups are. It may create
+singleton chares (``CProxy_Foo::ckNew``); their constructors run after
+the restart has completed, and when the restart uses the checkpoint's
+number of PEs they get ids distinct from those of the restored ones. It
+must not create groups, nodegroups or chare arrays: create those in the
+restart callback. A singleton chare's own migration constructor or PUP
+routine must not create chares at all; the restart aborts if one does
+(create it after the restart callback instead).
+
 The checkpoint must be recorded at a synchronization point in the
 application, to ensure a consistent state upon restart. One easy way to
 achieve this is to synchronize through a reduction to a single chare
@@ -10000,8 +10107,8 @@ restart without migratable threads has no such requirement.
 
 When restarting, the runtime system recreates the state of the
 application based on the recorded log files, first restoring readonly
-variables, then mainchares, then singleton chares (only when the
-number of PEs in the restart matches the original number of PEs), then
+variables, then singleton chares (only when the number of PEs in the
+restart matches the original number of PEs), then mainchares, then
 groups, then nodegroups, then chare arrays. Dependencies in group
 creation are implicitly respected since groups are recreated in the
 same order as they were originally created in on every PE (the same
@@ -11295,7 +11402,8 @@ The pool's free blocks are tried first, and the pool grows into free device
 memory when they do not fit. An arrival that does not fit waits, and after
 120 seconds is admitted anyway with a warning. This check is what bounds the
 migrations of balancers that do not plan against device memory (the
-strategies of ``TreeLB`` and ``DistributedLB``) and of ``migrateMe``.
+strategies of ``TreeLB``, ``DistributedLB`` and ``DiffusionLB``) and of
+``migrateMe``.
 
 A move needs device memory beyond the chare's own state: at its source, a
 staging block the size of its device payload (rounded up to a power of two
@@ -11312,7 +11420,7 @@ ordered): that move takes its staging block at the safe point, and if the
 device has no room it is dropped and the chare stays where it is. The first
 drop on a PE prints a message; with *+LBDebug* each PE also prints, as it
 resumes a step, how many moves it dropped since its previous resume. Balancers
-built on ``CentralLB`` or ``DistBaseLB`` (``DistributedLB``), with or without
+built on ``CentralLB`` or ``DistBaseLB`` (``DistributedLB``, ``DiffusionLB``), with or without
 *+LBSyncResume*, carry on without the move; the others abort. Two nearly full devices that exchange chares can wait on each
 other, each one's memory held by payloads staged for the other: only the
 timeout ends that wait, and the run then aborts if the receive buffer still
@@ -12092,7 +12200,8 @@ global reduction after every arrival has been counted, as ``+LBSyncResume``
 does for every step: every origin has the new access before any
 ``ResumeFromSync``. The balancer learns this from the statistics it gathers
 (one bit per PE), with no flag; other steps resume as they otherwise would.
-Two kinds of step do not gather the bit, and there such an owner still needs
+The CentralLB balancers, TreeLB, DistributedLB and DiffusionLB gather it. Two
+kinds of step do not gather the bit, and there such an owner still needs
 ``+LBSyncResume``; without it its migration aborts, saying to add the flag: a
 TreeLB step that balances only within subtrees (a tree level with
 ``step_freq`` in ``+TreeLBFile``), and a balancer derived from HybridBaseLB. An
@@ -12358,21 +12467,25 @@ network prints a notice saying why.
   An origin's device source (a get's device destination) is registered once
   per allocation and the registration is kept: ``+region_device_reg_cache N``
   sets how many a process keeps (default 1024).
-- **Registration.** In a run of several processes, the NIC must be able to
-  register device memory (GPUDirect RDMA: the peermem kernel module, or
-  DMA-BUF). Where it cannot, the network layer aborts when the region is
-  created, or, for an origin's device source or a get's device destination,
-  when the transfer is issued; the transfer is not staged. Run with
-  ``+lci_no_put_signal`` (device transfers to other processes that do not
-  go through an IPC mapping are then staged through host memory, and host
-  puts to other processes travel as messages) or with ``+nordma`` (which
-  also turns off one-sided gets). ``+lci_no_put_signal`` covers the
-  region's transfers and the contents of ``CkRegion::alloc`` regions; an
-  owner whose ``pup`` carries device memory with ``pup_buffer_device``
-  needs ``+nordma`` to migrate between processes on such a network, since
-  that data travels as a zero-copy buffer, which is registered. A fallback
-  that stages such transfers instead of aborting is planned
-  (reconverse#395).
+- **Registration.** In a run of several processes, the NIC registers
+  device memory where it can (GPUDirect RDMA: the peermem kernel module, or
+  DMA-BUF). Where it refuses, the transfers are staged through host memory
+  instead: a region refused when it is created is reached by every other
+  process through staging, and an origin's device source or a get's device
+  destination refused at a transfer stages that transfer and later ones
+  from or into its allocation. Each case prints one notice per process
+  (every refusal under ``+region_verbose``). Zero-copy buffers have no such
+  path: an owner whose ``pup`` carries device memory with
+  ``pup_buffer_device`` migrates between processes as a zero-copy buffer,
+  and a refused registration aborts with a message that names ``+nordma``
+  (``[combo P52]``), which carries zero-copy transfers in messages.
+  ``+lci_no_put_signal`` stages every device transfer to another process
+  that does not go through an IPC mapping from the start, so that nothing
+  registers device memory for regions. One failed registration can make
+  later ones fail: on InfiniBand, LCI stops using DMA-BUF in a process after
+  its first DMA-BUF registration that fails, so on a node without the
+  peermem module every later device registration of that process is
+  refused.
 - Separately, device memory whose allocation the device operations cannot
   identify (its base or its id) aborts the transfer, after a notice that
   says why.
@@ -13239,6 +13352,11 @@ specified path. Example usage:
 
 -  ``+stdout out/%d/log%d`` will write to *out/0/log0, out/1/log1,
    out/2/log2,* :math:`\cdots`.
+
+Every process of a partition appends to that partition's file, and
+standard error is not redirected. Reconverse builds support ``+stdout``
+as well; there, a path with more than three format specifiers, or with
+one that does not take an integer, is rejected at startup.
 
 Inter-partition Communication
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

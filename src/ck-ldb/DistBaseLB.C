@@ -91,12 +91,22 @@ void DistBaseLB::InvokeLB() {
 }
 
 DistBaseLB::DistBaseLB(const CkLBOptions &opt): CBase_DistBaseLB(opt) {
+  initLB();
+}
+
+// No step is in flight at a checkpoint, so nothing is saved: the unpack at a
+// restart sets what the constructor sets (doc/internals/async-lb.md,
+// Checkpoints).
+void DistBaseLB::pup(PUP::er &p) {
+  if (p.isUnpacking()) initLB();
+}
+
+void DistBaseLB::initLB() {
 #if CMK_LBDB_ON
-  lbname = (char *)"DistBaseLB";
-  thisProxy = CProxy_DistBaseLB(thisgroup);
+  lbname = "DistBaseLB";
   startLbFnHdl = lbmgr->AddStartLBFn(this, &DistBaseLB::barrierDone);
 
-  if (opt.getSeqNo() > 0)
+  if (seqno > 0 || (_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr))
     turnOff();
 
   migrates_completed = 0;
@@ -179,7 +189,8 @@ void DistBaseLB::LoadBalance() {
 
 // At a step resumed on every PE together (LBManager::syncResumeStep:
 // +LBSyncResume, which +LBAsync forces, or the bit DistributedLB gathers in its
-// first reduction) a step ends on the move ledger:
+// first reduction and DiffusionLB through its process roots) a step ends on
+// the move ledger:
 // each source PE holds its share of the global resume until every move it
 // issued has been acked by the element's registration at its destination
 // (ProcessMigrationDecision), and the global resume therefore waits for every
@@ -299,6 +310,13 @@ void DistBaseLB::ResumeClients(int balancing) {
   }
 
   lbmgr->ResumeClients();
+
+  // The next balancer of the +balancer list takes over once every arrival of
+  // this step has landed on this PE, and before the barrier is released, as
+  // in CentralLB::CheckMigrationComplete: the step's arrivals are counted by
+  // the balancer that ordered them.
+  if (!(_lb_args.metaLbOn() && _lb_args.metaLbModelDir() != nullptr))
+    lbmgr->nextLoadbalancer(seqno);
 
   // Release the barrier only after the clients have been resumed, matching
   // CentralLB::CheckMigrationComplete: turning it on any earlier would let an
