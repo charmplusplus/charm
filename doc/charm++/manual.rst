@@ -12408,8 +12408,10 @@ the transport does:
   ``ResumeFromSync``, no destroy before ``ResumeFromSync``) do not apply to
   such an owner. Nor does the step's wait for the puts issued before
   ``AtSync``: they follow the owner and may land after its migration, and an
-  uncounted one even after its ``ResumeFromSync``. A program that must know
-  that a put has landed uses a counter.
+  uncounted one even after its ``ResumeFromSync``; likewise a get issued
+  before ``AtSync`` completes before its origin's ``ResumeFromSync`` but may
+  read what the owner wrote in its own ``ResumeFromSync`` (each PE resumes on
+  its own). A program that must know that a put has landed uses a counter.
 - **Deleting an owner.** A put or signal that reaches an owner element after
   its deletion is dropped (deleting an owner is legal); its region's destroy
   does not wait for it. A get that reaches a deleted owner aborts, naming the

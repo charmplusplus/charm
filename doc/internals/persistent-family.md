@@ -1537,7 +1537,16 @@ migration until it pauses, as for the post API's hold (M60).
 
 At a step a `msgOwner` asks no counts, so its migration does not wait for
 the puts its origins issued before their `AtSync`: they follow it, and an
-uncounted one can land after its `ResumeFromSync` (the manual says so).
+uncounted one can land after its `ResumeFromSync` (the manual says so). The
+same holds for a get's request: the origin's Gets hold keeps the origin
+until the reply, but no step resumes on every PE together for a `msgOwner`,
+so the owner's PE can resume, and the owner rewrite the piece in its
+`ResumeFromSync`, before the request reaches it. `region_holds halo
+-nocounter -get` expected the older data and is skipped under the option
+(it failed 9 of 30 runs on the S1 build with `+randomized_msgq`, and 13 of
+30 plain runs once replies became Converse messages, which are handled
+sooner). Whether a step should order these (a count request carrying
+`staged`) is Kale's open question Q205.
 
 **Known limits of the home's decision.** A message for a deleted owner is
 dropped only where the element's home knows of the death

@@ -114,9 +114,10 @@
  * Under +region_messages (make test-messages) the elements' regions go by
  * messages (inflight's group owner stays direct): in halo no owner asks for
  * counts (checked: none) and no halo hold exists, since the puts and gets
- * follow the owner; with -get a get still in flight holds its origin's
- * migration (counted with the holds raised). halo -nocounter without -get
- * is skipped: nothing tells the owner that an uncounted put has landed.
+ * follow the owner. halo -nocounter (with or without -get) is skipped:
+ * nothing tells the owner that an uncounted put has landed, and with -get
+ * the owner may answer a get issued before AtSync after its own
+ * ResumeFromSync has refilled the piece (each PE resumes on its own).
  */
 #include "region_holds.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere
@@ -224,9 +225,10 @@ public:
     if (getMode && nElts > kMaxGetElts) CkAbort("region_holds: -get takes at most %d elements\n", kMaxGetElts);
     CkPrintf("region_holds: %s: %d elements, %d rounds, %d PEs, %d processes\n", modeNames[mode], nElts, rounds, P,
              CkNumNodes());
-    if (mode == HALO && noCounter && !getMode && CkPersistentMessageMode()) {
+    if (mode == HALO && noCounter && CkPersistentMessageMode()) {
       CkPrintf("region_holds: halo -nocounter skipped under +region_messages: a put without a counter issued before "
-               "AtSync follows the owner and may land after its ResumeFromSync\n");
+               "AtSync follows the owner and may land after its ResumeFromSync, and a get issued before AtSync may "
+               "be answered after it (the step does not order them; open question Q205)\n");
       CkExit();
       return;
     }
