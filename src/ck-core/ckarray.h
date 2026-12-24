@@ -664,9 +664,13 @@ private:
   // deleted.
   [[noreturn]] void abortDeleted(CkArrayMessage* msg, const CkArrayIndex& idx);
   // The home has just learned that the element id of idx was deleted: a message
-  // sent with CkArray_IfNotThere_abortdeleted that it holds for it aborts.
+  // sent with CkArray_IfNotThere_abortdeleted that it holds for it aborts, one
+  // sent with dropdeleted is dropped.
   void abortDeletedHeld(CmiUInt8 id, const CkArrayIndex& idx);
 
+  // abortDeleted for abortdeleted; for dropdeleted, the ifDeleted hook, then
+  // the message is freed.
+  void deletedAtHome(CkArrayMessage* msg, const CkArrayIndex& idx);
   // If we don't want to send the message, we will buffer the messages and send either a
   // location request or a demand creation request.
   void bufferForLocation(CkArrayMessage* msg, const CkArrayIndex& idx);

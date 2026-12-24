@@ -98,7 +98,15 @@ extern int _messageBufferingThreshold;
 // knows the element was deleted (CkArray::abortDeleted).
 static inline bool holdsIfNotThere(int policy)
 {
-  return policy == CkArray_IfNotThere_buffer || policy == CkArray_IfNotThere_abortdeleted;
+  return policy == CkArray_IfNotThere_buffer || policy == CkArray_IfNotThere_abortdeleted ||
+         policy == CkArray_IfNotThere_dropdeleted;
+}
+
+// abortdeleted or dropdeleted: the element's home decides what a message for a
+// deleted element does.
+static inline bool homeDecidesDeleted(int policy)
+{
+  return policy == CkArray_IfNotThere_abortdeleted || policy == CkArray_IfNotThere_dropdeleted;
 }
 
 /// This arrayListener is in charge of performing reductions on the array.
@@ -2180,7 +2188,7 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
 
   // abortdeleted: only the home decides, before any re-addressing below would
   // hand the message to a newer element of the index; other PEs forward it there.
-  if (ifNotThere == CkArray_IfNotThere_abortdeleted)
+  if (homeDecidesDeleted(ifNotThere))
   {
     if (CkMyPe() != home)
     {
@@ -2188,7 +2196,11 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
       return;
     }
     CkArrayIndex idx;
-    if (locMgr->homeKnowsDeleted(id) && locMgr->recoverIndex(id, idx)) abortDeleted(msg, idx);
+    if (locMgr->homeKnowsDeleted(id) && locMgr->recoverIndex(id, idx))
+    {
+      deletedAtHome(msg, idx);
+      return;
+    }
   }
 
   // Hashed kind, an id this PE knows as dead or rebound (retiredIds): re-address to
@@ -2278,14 +2290,34 @@ void CkArray::abortDeleted(CkArrayMessage* msg, const CkArrayIndex& idx)
 
 void CkArray::abortDeletedHeld(CmiUInt8 id, const CkArrayIndex& idx)
 {
+// dropdeleted: the entry method's hook (CkRegisterIfDeleted) sees the message,
+// which is then freed.
+void CkArray::deletedAtHome(CkArrayMessage* msg, const CkArrayIndex& idx)
+{
+  if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted) abortDeleted(msg, idx);
+  if (CkIfDeletedFn fn = _entryTable[msg->array_ep()]->ifDeleted) fn(msg);
+  CkFreeMsg(msg);
+}
+
   auto byId = bufferedIDMsgs.find(id);
   if (byId != bufferedIDMsgs.end())
-    for (CkArrayMessage* msg : byId->second)
-      if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted) abortDeleted(msg, idx);
+  auto drain = [&idx, this](std::vector<CkArrayMessage*>& held) {
+    std::vector<CkArrayMessage*> keep;
+    for (CkArrayMessage* msg : held)
+      if (homeDecidesDeleted(msg->array_ifNotThere())) deletedAtHome(msg, idx);
+      else keep.push_back(msg);
+    held.swap(keep);
+  };
+  {
+    drain(byId->second);
+    if (byId->second.empty()) bufferedIDMsgs.erase(byId);
+  }
   auto byIdx = bufferedIndexMsgs.find(idx);
   if (byIdx != bufferedIndexMsgs.end())
-    for (CkArrayMessage* msg : byIdx->second)
-      if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted) abortDeleted(msg, idx);
+  {
+    drain(byIdx->second);
+    if (byIdx->second.empty()) bufferedIndexMsgs.erase(byIdx);
+  }
 }
 
 // Handle a message to an unknown destination. If we at least know the ID, we have the
@@ -2298,7 +2330,7 @@ void CkArray::handleUnknown(CkArrayMessage* msg, const CkArrayIndex& idx,
   bool hasID = env->getRecipientID() != 0;
   bool isSmall = env->getTotalsize() < _messageBufferingThreshold;
   int home = locMgr->homePe(idx);
-  if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted)
+  if (homeDecidesDeleted(msg->array_ifNotThere()))
   {
     // As handleUnknownByID: the home decides; a sender without the id (hashed
     // kind, an index its process never heard of) holds it, as buffer does.
@@ -2311,7 +2343,11 @@ void CkArray::handleUnknown(CkArrayMessage* msg, const CkArrayIndex& idx,
     if (CkMyPe() == home && (hasID || locMgr->lookupID(idx, id)))
     {
       if (hasID) id = msg->array_element_id();
-      if (locMgr->homeKnowsDeleted(id)) abortDeleted(msg, idx);
+      if (locMgr->homeKnowsDeleted(id))
+      {
+        deletedAtHome(msg, idx);
+        return;
+      }
     }
     bufferForLocation(msg, idx);
   }
