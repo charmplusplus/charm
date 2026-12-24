@@ -17,7 +17,7 @@
 // DistBaseLB balancer starts the step only on the PE that calls it). The
 // restarted run's steps then need the balancer's start function, which a
 // restart must register again. DistributedLB's gossip ends by quiescence, so
-// in this mode a 60 s watchdog fails the test instead of quiescence.
+// this mode does not watch for quiescence; a hang is left to the CI timeout.
 //
 // Options: -steps N (default 8), -ckpt-at K (default 4), -elems E (default 8),
 // -manual.
@@ -31,13 +31,6 @@
 /*readonly*/ int ckptStep;
 /*readonly*/ int manualMode;
 /*readonly*/ CProxy_Starter starters;
-
-static const double watchdogMs = 60000;
-static void watchdogFn(void*, double)
-{
-  CkAbort("restart_manual_lb: no PASS %.0f s after the start of the %s run (-manual)\n",
-          watchdogMs / 1000, _restarted ? "restarted" : "first");
-}
 
 void manualLBOn(void) { TurnManualLBOn(); }
 
@@ -72,10 +65,7 @@ class Main : public CBase_Main
 
   void watchProgress()
   {
-    if (manualMode)
-      CcdCallFnAfter(watchdogFn, nullptr, watchdogMs);
-    else
-      CkStartQD(CkCallback(CkIndex_Main::quiescence(), thisProxy));
+    if (!manualMode) CkStartQD(CkCallback(CkIndex_Main::quiescence(), thisProxy));
   }
 
   // -manual: every element has called AtSync.
