@@ -429,6 +429,12 @@ endif
 	# without room around them), a process whose partner has no room left
 	# (-graphcheck in lbsweep.C).
 	TESTRUN_PROCS=1 $(call run, ./lbsweep +p1 -graphcheck 1)
+	# DiffusionLB's selection between processes on fixed inputs: an object
+	# goes to a neighbour only when the move lowers the larger of the two
+	# planned loads; the room shrinks as objects go, ties are refused, and the
+	# neighbour's load is its final planned load less this process's flow
+	# (-selectcheck in lbsweep.C).
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p1 -selectcheck 1)
 	# The decision on a PE that leaves or stays; broadcast, scattered (threshold
 	# 2 reaches the copy loop of ScatterMigrationResults), in the search; and
 	# the vector changed twice (-return 3).
@@ -521,6 +527,22 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# ring neighbours. The first must send to its lighter neighbours in step 0
 	# (-tol 1.10), and nothing may move after it (-maxmig 0).
 	$(RUN_PROCS6) $(call run, ./lbsweep +p6 -n 600 -map process -profile uniform -nonmig 0 -blockweights 1.15/1.06/0.97/0.90/0.97/1.06 -expect improve -tol 1.10 -maxmig 0 +LBDiffusionNumNbors 2 +balancer DiffusionLB)
+	# A valley: three processes of one PE, process 0 light (weights
+	# 0.375/1/1: loads 4.5, 12 and 12) between two that talk only to it
+	# (+LBDiffusionNumNbors 1 gives the graph 1-0-2; the first grep fails the
+	# row if it changes). The rounds over-fill process 0 in round 0 and it
+	# sends 1.25 back to each side in the last round; each heavy process's
+	# quota is 2.5 and two of its elements must go, so step 0 ends at 8.5, 10
+	# and 10 (1.053 of the bound). The improvement check with the neighbour's
+	# load at the start of the last round lets one go (1.158). In units of
+	# lbsweep's loads (x 10), process 1 must see process 0 planned at 70
+	# without its flow: 95 after the last round, less 25 (the second grep;
+	# without the exchange of the loads after the last round it sees -25).
+	$(RUN_PROCS3) $(call run, ./lbsweep +p3 -n 36 -map process -profile uniform -nonmig 0 -blockweights 0.375/1/1 -steps 2 -expect improve -tol 1.06 +LBDiffusionNumNbors 1 +LBDebug 2 +balancer DiffusionLB) > valley.out 2>&1 || { cat valley.out; exit 1; }
+	cat valley.out
+	grep -q "process 0: load [0-9.]*, neighbours 1 2$$" valley.out
+	grep -q "process 1: planned load 120.000000, neighbours without this process 70.000000$$" valley.out
+	rm -f valley.out
 endif
 endif
 
@@ -529,4 +551,4 @@ smptest: all
 clean:
 	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out \
 	  evacuate.out decider.out scale0.* scale20.* nbors.out loop.out evacmetis.out cutrule.out \
-	  priced.out
+	  priced.out valley.out
