@@ -1897,7 +1897,8 @@ that it includes no Charm++ header: PE and node numbers
 ``CkDynMyRank``, ``CkDynNodeSize``, ``CkDynNodeFirst``, ``CkDynNodeOf``),
 physical node topology, spanning tree edges (``CkDynTopoTreeEdges``),
 ``CkDynExit``, ``CkDynAbort``, ``CkDynPrintf``, ``CkDynWallTimer``, timed
-callbacks (``CkDynCallAfter``), and CCS handlers (``CkDynCcsRegister`` and
+callbacks (``CkDynCallAfter``), a source of work of the binding that the
+scheduler polls (``CkDynSetPollSource``), and CCS handlers (``CkDynCcsRegister`` and
 the reply functions). They are listed in :ref:`ckdyn-api`.
 
 .. _ckdyn-walkthrough:
@@ -2464,6 +2465,17 @@ Runtime wrappers
 
 ``void CkDynCallAfter(void (*fn)(void *arg, double now), void *arg, double msecs)``
    Calls ``fn`` from the scheduler after ``msecs`` milliseconds.
+
+``int CkDynSetPollSource(int (*ready)(void *arg), void (*run)(void *arg), void *arg)``
+   Makes the binding's own task queue a source of work for the scheduler of the
+   calling PE, so that a task made runnable by another thread needs no timer.
+   The scheduler calls ``ready(arg)``, which must be cheap and must not block,
+   and ``run(arg)`` if it returned nonzero. A second call replaces the source;
+   a null ``ready`` removes it. Returns 1, or 0 under ``+old-scheduler`` and
+   ``+randomized_msgq``, which do not poll sources; a binding then uses
+   ``CkDynCallAfter``. ``run`` is outside any entry method, quiescence
+   detection does not see work that waits in the source, and ``run`` can be
+   entered again while a hook is on the stack; ``ckdyn.h`` has the details.
 
 ``int CkDynIsRestarting(void)``
    1 in a program started with ``+restart``, from the start of the restart to

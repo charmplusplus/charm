@@ -1400,18 +1400,19 @@ void ckdynTestInitProc(void) {
 /* The main chare                                                          */
 /* ====================================================================== */
 
-/* pollsource phase: the source is added before main, because CkDynStart or
-   ConverseInit must come after it. Only the PE of the phase has work. */
+/* pollsource phase: a thread outside the runtime adds to items */
+struct PollSrc { std::atomic<int> items{0}; int pe = -1, ran = 0; std::function<void()> done; };
 static const int SRC_ITEMS = 100;
-static std::atomic<int> srcItems(0), srcPe(-1);
-static int srcRan = 0;
-static std::function<void()> srcDone;
-static int srcReady(void) { return CkMyPe() == srcPe.load() && srcItems.load() > 0; }
-static void srcRun(void) {
-  srcItems--;
-  if (++srcRan == SRC_ITEMS) srcDone();
+static int srcReady(void *arg) { return ((PollSrc *)arg)->items.load() > 0; }
+static void srcRun(void *arg) {
+  PollSrc *s = (PollSrc *)arg;
+  CHECK(CkMyPe() == s->pe, "pollsource: run() on PE %d, set on PE %d", CkMyPe(), s->pe);
+  s->items--;
+  if (++s->ran == SRC_ITEMS) {
+    CkDynSetPollSource(nullptr, nullptr, nullptr);
+    s->done();
+  }
 }
-static const bool srcAdded = (CkDynAddPollSource(srcReady, srcRun, 1), true);
 
 static void bcastPing(int m, CkDynMsg *msg) { CkDynSendArray(aidPing, 1, nullptr, Ping.ep(m), msg, nullptr); }
 
@@ -1434,6 +1435,7 @@ class TestMain : public CBase_TestMain {
   double tStart = 0;
   CkDynTarget single0, singleAny;
   bool staleSend = false;   /* -stalesend: the delete phase sends to the deleted section, which must abort */
+  bool requirePoll = false; /* -requirepoll: the scheduler polls sources (not +old-scheduler or +randomized_msgq) */
   bool requireMoves = false; /* -requiremoves: a load balancer that moves elements is loaded (RotateLB) */
   bool zcBcast = false;      /* -zcbcast: the ncpy/nonpost phase broadcasts an NCPY slot, which must abort */
   bool xiSection = false;    /* -xisection: a section of a charmxi array, which must abort */
@@ -1469,6 +1471,7 @@ public:
       else if (strcmp(m->argv[i], "-ckptdir") == 0 && i + 1 < m->argc) ckptDir = m->argv[++i];
       else if (strcmp(m->argv[i], "-stalesend") == 0) staleSend = true;
       else if (strcmp(m->argv[i], "-requiremoves") == 0) requireMoves = true;
+      else if (strcmp(m->argv[i], "-requirepoll") == 0) requirePoll = true;
       else if (strcmp(m->argv[i], "-zcbcast") == 0) zcBcast = true;
       else if (strcmp(m->argv[i], "-badlatereg") == 0) {
         /* CkDynRegisterClass after start-up must abort and name CkDynRegisterClassLate */
@@ -1718,13 +1721,19 @@ public:
     CkDynStartQD(&cb);
   }
 
-  /* pollsource: a thread outside the runtime adds to srcItems, and the
-     scheduler of this PE runs them (CkDynAddPollSource) */
+  /* pollsource: this PE's scheduler runs items another thread makes ready
+     (CkDynSetPollSource). -requirepoll: the scheduler in use must poll. */
   void runPollSource() {
-    if (!CkDynPollSourcesActive()) { CkPrintf("  pollsource: not polled by this scheduler\n"); pass("pollsource"); return; }
-    srcPe = CkMyPe();
-    srcDone = [this] { CkPrintf("  pollsource: %d items ran\n", SRC_ITEMS); pass("pollsource"); };
-    std::thread([] { for (int i = 0; i < SRC_ITEMS; i++) srcItems++; }).detach();
+    PollSrc *src = new PollSrc;
+    src->pe = CkMyPe();
+    src->done = [this] { CkPrintf("  pollsource: %d items ran\n", SRC_ITEMS); pass("pollsource"); };
+    if (!CkDynSetPollSource(srcReady, srcRun, src)) {
+      CHECK(!requirePoll, "pollsource: this scheduler does not poll sources");
+      CkPrintf("  pollsource: not polled by this scheduler\n");
+      pass("pollsource");
+      return;
+    }
+    std::thread([src] { for (int i = 0; i < SRC_ITEMS; i++) src->items++; }).detach();
   }
 
   void runPriority() {

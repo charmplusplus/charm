@@ -199,6 +199,12 @@ because main chares are not in `chare_objs`.
 All hooks run on the PE that owns the object, inside the scheduler, except
 `reduce`, which runs inside the reduction manager on whichever PE combines.
 
+`CkDynSetPollSource(ready, run, arg)` is set per PE, not in the hook table. It
+passes the functions to reconverse's `CsdSetPollSource`, which rebuilds that
+PE's scheduler slot table with one more source. A binding calls it from a hook,
+so a source is never polled while the PE starts up (the CPU topology and
+Isomalloc steps run the scheduler before the main chare exists).
+
 ## Messages
 
 ### Two message types
@@ -1238,12 +1244,6 @@ A shared-library binding:
    size, and registers `ckdyn_ro` if the binding has readonly hooks. A
    mismatch prints to stderr and calls `abort()`, since this runs before
    `ConverseInit`.
-   `CkDynAddPollSource(ready, run, weight)`, if the binding uses it, also
-   comes here: it adds the binding's task queue to the scheduler's slot
-   table through reconverse's `CsdAddPollSource`, so a task that another
-   thread made runnable resumes without a timer. `+old-scheduler` and
-   `+randomized_msgq` do not poll sources; `CkDynPollSourcesActive()` tells
-   the binding to use a `CkDynCallAfter` timer instead.
 2. `CkDynStart(argc, argv)` copies argv into storage it owns, calls
    `_registerConverseInitHooks()` and `ConverseInit(argc, argv, _initCharm,
    0, 0)`, and never returns.

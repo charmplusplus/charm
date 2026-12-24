@@ -3491,6 +3491,10 @@ extern "C" int CkDynTopoTreeEdges(int pe, int root, const int *pes, int npes, in
   if (count > 0 && kids) free(kids);   /* spanningTree.C mallocs the list only for a PE with children */
   return count;
 }
+extern "C" int CkDynSetPollSource(int (*ready)(void *arg), void (*run)(void *arg), void *arg) {
+  return CsdSetPollSource(ready, run, arg);
+}
+
 extern "C" void CkDynCallAfter(void (*fn)(void *arg, double now), void *arg, double msecs) {
   CcdCallFnAfter((CcdVoidFn)fn, arg, msecs);
 }
@@ -3594,15 +3598,6 @@ bool CkDynCallRegisterHook() {
 static std::vector<std::vector<char> > s_args;
 static std::vector<char *> s_argv;
 void _registerConverseInitHooks();   /* init.C, C++ linkage */
-
-extern "C" void CkDynAddPollSource(int (*ready)(void), void (*run)(void), int weight) {
-  if (!CsdAddPollSource(ready, run, weight)) {
-    /* before ConverseInit, so CkAbort cannot be used */
-    fprintf(stderr, "CkDyn: CkDynAddPollSource needs two functions and a positive weight, before CkDynStart, at most 8 times\n");
-    abort();
-  }
-}
-extern "C" int CkDynPollSourcesActive(void) { return CsdPollSourcesActive(); }
 
 extern "C" void CkDynStart(int argc, char **argv) {
   if (!g_hooksSet) CkAbort("CkDyn: CkDynStart before CkDynInit");

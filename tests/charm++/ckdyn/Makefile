@@ -59,9 +59,9 @@ endef
 
 test: all
 	$(call run, ./ckdyntest +p4 +balancer RotateLB +randomized_msgq -skip priority -requiremoves )
-	$(call run, ./ckdyntest +p4 +balancer RotateLB -requiremoves )
+	$(call run, ./ckdyntest +p4 +balancer RotateLB -requiremoves -requirepoll )
 	$(call run, ./ckdyntest +p4 +restart ckdyntest.ckpt )
-	$(call run, ./ckdyntest +p1 )
+	$(call run, ./ckdyntest +p1 -requirepoll )
 	$(call run, ./ckdyntest +p1 +restart ckdyntest.ckpt )
 	$(call expect_abort,stalerestart,./ckdyntest +p1 +restart ckdyntest.ckpt -stalerestart)
 	$(call expect_abort,stalesend,./ckdyntest +p1 -stalesend -skip pingpong -skip pingpong_inline)
