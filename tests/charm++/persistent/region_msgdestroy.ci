@@ -1,0 +1,53 @@
+mainmodule region_msgdestroy {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Tally tally;
+  readonly int mode;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void moved();
+    entry void originGone();
+    entry void done();
+    entry void quiet();
+    entry [reductiontarget] void counted(CkReductionMsg *m);
+  };
+
+  group Tally {
+    entry Tally();
+    entry void report();
+  };
+
+  // counter_first, region_first: P[0] on PE 0 owns the region and counter,
+  // Q[1] on PE 1 puts.
+  array [1D] P {
+    entry P(CkArrayID q);
+    entry void tear();
+    entry void fired(CkDataMsg *m);
+    entry void destroyed();
+  };
+
+  array [1D] Q {
+    entry Q();
+    entry void take(CkTarget a, CkTarget b);
+  };
+
+  // lost_count: W[0] owns the region (PE 0, then PE 1); X[3] (PE 3) and Y[2]
+  // (PE 2) put.
+  array [1D] W {
+    entry W(CkArrayID x, CkArrayID y);
+    entry void xDone();
+    entry void tear();
+    entry void destroyed();
+  };
+
+  array [1D] X {
+    entry X();
+    entry void take(CkTarget t, CkArrayID w);
+  };
+
+  array [1D] Y {
+    entry Y();
+    entry void take(CkTarget t);
+    entry void go();
+  };
+};

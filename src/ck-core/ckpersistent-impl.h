@@ -115,6 +115,8 @@ struct CkCounterImpl {
   bool destroySent = false;      // a nodegroup's destroy, sent to the owner's PE
   bool ownedByRegion = false;    // the simple form's counter
   bool convDestroying = false;   // CmiCounterDestroy called: conv may be freed any time
+  bool awaitRegions = false;     // its destroy waits for regions whose targets go by message
+                                 // and name it (Message mode)
   int repliesPending = 0;        // detach replies the destroy waits for
   uint64_t token = 0;            // the destroy's entry in the PE's teardown table
   uint64_t expected = 0;         // transfers the origins reported (detach and count replies)
@@ -122,10 +124,10 @@ struct CkCounterImpl {
                                  // their completions, and its destroy and migration wait for them
   uint32_t queued = 0;           // QueuedActions of its rounds not yet handled; its owner's
                                  // migration aborts while one is
-  // +region_messages (Message mode): the messages its origins reported
-  // (detach replies) and those applied here, which travel with the owner, and
-  // the contributions CmiCounterContribute made since this PE's CmiCounterCreateFrom
-  uint64_t stagedExpected = 0, stagedApplied = 0;
+  // +region_messages (Message mode): messages its origins reported and not yet
+  // applied here (CkPersistentObj::msgBal), which travel with the owner, and the
+  // contributions CmiCounterContribute made since this PE's CmiCounterCreateFrom
+  int64_t stagedOwed = 0;
   int64_t stagedHere = 0;
   CkCallback destroyCb;
   CkPersistentObj* obj = nullptr;
@@ -151,8 +153,7 @@ struct CkRegionImpl {
   int convPending = 0;           // Converse destroys (the region, its own counter) not yet done
   uint64_t token = 0;
   uint64_t expectedUncounted = 0;  // puts without a counter the origins reported
-  uint64_t stagedExpected = 0, stagedApplied = 0;  // as CkCounterImpl's, for its
-                                 // targets without a counter
+  int64_t stagedOwed = 0;        // as CkCounterImpl's, for its targets without a counter
   std::vector<uint32_t> counterIds;  // the counters its targets name, for the destroy's wait
   CkCallback destroyCb;
   CkPersistentObj* obj = nullptr;
@@ -240,6 +241,12 @@ struct CkPersistentObj {
   std::unordered_set<CkObjId, CkObjIdHash, CkObjIdEq> countsWaiting;
   // owner side
   std::unordered_set<CkOriginRec, CkOriginRecHash, CkOriginRecEq> origins;
+  // +region_messages (Message mode): per origin object and target, the messages
+  // applied here minus those the origin reported (detach or count reply); a
+  // negative balance is owed by the counter, or the region for a target
+  // without one (stagedOwed). Kept apart per origin, so that messages of an
+  // origin no destroy asked cannot make up for another's. Travels with the owner.
+  std::unordered_map<CkOriginRec, int64_t, CkOriginRecHash, CkOriginRecEq> msgBal;
   std::unordered_map<uint32_t, CkRegionImpl*> regions;    // not yet destroyed, by id
   std::unordered_map<uint32_t, CkCounterImpl*> counters;  // not yet destroyed, by id
   std::vector<uint64_t> teardowns;  // this owner's destroys waiting for replies
@@ -290,6 +297,7 @@ struct CkPersistentMigrationCounts {
   uint64_t holdGets;          // origin: migration holds raised for gets waiting for their replies
   uint64_t holdDestroys;      // owner: migrations outside a step held for a destroy in progress
   uint64_t packsAsync;        // owner: records packed by a migration outside a load-balancing step
+  uint64_t counterWaits;      // owner: counter destroys that waited for regions naming them
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
 // For tests: whether +region_messages is on (Message mode).
@@ -298,6 +306,9 @@ bool CkPersistentMessageMode();
 // owner's count request, with the object and the owner (CkTarget::ready is
 // then false for the owner's targets).
 extern void (*CkPersistentCountReplyHookForTest)(const CkObjId& origin, const CkObjId& owner);
+// For tests: the same, once an origin object has sent its reply to an owner's
+// detach (a destroy).
+extern void (*CkPersistentDetachReplyHookForTest)(const CkObjId& origin, const CkObjId& owner);
 // For tests: called on the origin's PE as an owner's count request reaches the
 // origin object, before it is answered.
 extern void (*CkPersistentCountRequestHookForTest)(const CkObjId& origin, const CkObjId& owner);

@@ -8,7 +8,8 @@ CHARMC = ../../../bin/charmc $(OPTS)
 GPU_BUILD := $(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP))
 
 PROGS = region_basic region_teardown region_sdag region_qd region_errors region_ckpt region_bound \
-	region_arraygone region_migrate region_contents region_holds region_ready region_device region_async
+	region_arraygone region_migrate region_contents region_holds region_ready region_device region_async \
+	region_msgdestroy
 
 all: $(PROGS)
 
@@ -138,6 +139,15 @@ region_device.decl.h: region_device.ci
 
 region_device.o: region_device.C region_device.decl.h
 	$(CHARMC) -c region_device.C
+
+region_msgdestroy: region_msgdestroy.o
+	$(CHARMC) -language charm++ -o $@ region_msgdestroy.o
+
+region_msgdestroy.decl.h: region_msgdestroy.ci
+	$(CHARMC) region_msgdestroy.ci
+
+region_msgdestroy.o: region_msgdestroy.C region_msgdestroy.decl.h
+	$(CHARMC) -c region_msgdestroy.C
 
 REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
 ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
@@ -275,6 +285,10 @@ endif
 #                             filled at the step, an array origin
 #   region_device +p4, -step, -live   device regions under the mock device
 #                             operations; their contents across steps
+#   region_msgdestroy         +region_messages: a counter and its region
+#                             destroyed in either order, and a destroy after
+#                             an origin's report was lost, with messages in
+#                             flight
 #   region_device -simple -live   a simple-form device region
 #                             (CkRegion(buf, bytes, CkMem::Device, dev, cb)),
 #                             puts with and without a stream, its owner
@@ -318,6 +332,9 @@ endif
 	$(call run, ./region_device +p4 -live $(STEP) )
 	$(call run, ./region_device +p4 -simple -live $(STEP) )
 	$(call run, ./region_async +p4 -delete +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 counter_first +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 region_first +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count +region_messages )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
 ifeq ($(MSGMODE),)
@@ -480,6 +497,9 @@ test-full: test-pr
 	$(call run, ./region_async +p4 -n 3 -r 9 +region_messages )
 	$(call run, ./region_async +p4 -prio +randomized_msgq +region_messages )
 	$(call run, ./region_async +p4 -lbasync +LBAsync +balancer RotateLB +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 counter_first +region_messages +randomized_msgq )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 region_first +region_messages +randomized_msgq )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count +region_messages +randomized_msgq )
 ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_async +p4 -prio -delete +region_messages )
 	TESTRUN_PROCS=3 $(call run, ./region_async +p3 -n 4 +region_messages )
