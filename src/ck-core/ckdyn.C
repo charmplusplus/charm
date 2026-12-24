@@ -1143,7 +1143,7 @@ static void pupObj(PUP::er &p, CkDynObj &d, CkDynTarget t) {
     if (p.isUnpacking() && d.sectionCookies == nullptr) d.sectionCookies = new CkDynCookieMap;
     p | *d.sectionCookies;
   }
-  persistPup(p, d);          /* before the binding's object, whose unpack hook may reopen a region */
+  persistPup(p, d);          /* before the binding's object, whose unpack hook may use a region */
   bool hasHandle = d.handle != nullptr;   /* false on a branch outside a constrained group */
   p | hasHandle;
   if (!hasHandle) return;
@@ -2893,14 +2893,6 @@ extern "C" int CkDynRegionAlloc(const CkDynTarget *me, uint64_t bytes, int mem, 
   PersistCall c(me, "CkDynRegionAlloc");
   return c.ps.regions.add(CkRegion::alloc((size_t)bytes, mem == CKDYN_MEM_DEVICE ? CkMem::Device : CkMem::Host, device,
                                           skip_dead ? CkRegion::SkipDeadContents : 0));
-}
-extern "C" int CkDynRegionCreate(const CkDynTarget *me, void *buf, uint64_t bytes, int mem, int device) {
-  PersistCall c(me, "CkDynRegionCreate");
-  return c.ps.regions.add(CkRegion(buf, (size_t)bytes, mem == CKDYN_MEM_DEVICE ? CkMem::Device : CkMem::Host, device));
-}
-extern "C" void CkDynRegionReopen(const CkDynTarget *me, int region, void *buf) {
-  PersistCall c(me, "CkDynRegionReopen");
-  c.region(region).reopen(buf);
 }
 extern "C" void *CkDynRegionData(const CkDynTarget *me, int region) {
   PersistCall c(me, "CkDynRegionData");

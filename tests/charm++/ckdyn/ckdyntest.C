@@ -1243,16 +1243,14 @@ static int64_t dmainCtor(Obj *o, const CkDynMsgView *v) {
 /* Regions, a counter and a put target that DMain holds during the checkpoint.
  * After a restart they cannot be used, but they can be destroyed or closed, which
  * frees their handles. */
-static double g_dmainOwn[4];
 static void dmainPersistMake(Obj *o) {
   const CkDynTarget *me = &o->t;
   CHECK(CkDynRegionAlloc(me, 64, CKDYN_MEM_HOST, 0, 0) == 0 &&
-        CkDynRegionCreate(me, g_dmainOwn, sizeof g_dmainOwn, CKDYN_MEM_HOST, 0) == 1 &&
+        CkDynRegionAlloc(me, 32, CKDYN_MEM_HOST, 0, 0) == 1 &&
         CkDynCounterCreate(me, 1, nullptr, 0) == 0, "checkpoint: handles of the main chare's regions and counter");
   std::vector<char> b(CkDynPutTargetBytes());
   CkDynPutTargetMake(me, -1, -1, 0, me, b.data());
   CHECK(CkDynPutTargetOpen(me, b.data()) == 0, "checkpoint: handle of the main chare's put target");
-  o->s.reg.own = 1; o->s.reg.hasOwn = 1;     /* the unpack hook reopens it, at a restart too */
 }
 static void dmainPersistDrop(Obj *o, std::function<void()> then) {
   const CkDynTarget *me = &o->t;
@@ -1260,7 +1258,6 @@ static void dmainPersistDrop(Obj *o, std::function<void()> then) {
   auto done = [left, then] {
     return cbFutureCb(CkMyPe(), cbNewFuture([left, then](const CkDynMsgView *) { if (--*left == 0) { delete left; then(); } }));
   };
-  o->s.reg.hasOwn = 0;
   CkDynPutTargetClose(me, 0);
   for (int i = 0; i < 2; i++) { CkDynCallback cb = done(); CkDynRegionDestroy(me, i, &cb); }
   CkDynCallback cb = done();
@@ -1502,7 +1499,7 @@ CbClass Once = { "Once", CKDYN_CHARE, 0, {
 /* ---- Reg (1-D array in a ring, the regions phase) ------------------------
  * Each element owns a region of two pieces, piece 0 written by its left
  * neighbour and piece 1 by its right one, a counter of 2 for them (halo), a
- * second region over its own vector, which its right neighbour gets from, and
+ * second region (own), which its right neighbour gets from, and
  * a counter of 1 (sig), which its left neighbour signals. Side 0 is the left
  * neighbour, side 1 the right one.
  *
@@ -1561,7 +1558,7 @@ static void regEvent(Obj *o) {
     regCheckBytes(o, regBuf(o, 0), REG_BYTES[0], me, right, g.round, "get from the piece");
     const double *d = (const double *)(o->order.data() + REG_BYTES[0] / 8);
     for (int k = 0; k < REG_OWN - 100; k++)
-      CHECK(d[k] == regOwnVal(left, k + 100), "regions: element %d: get from the own-memory region: value %d is %g, expected %g",
+      CHECK(d[k] == regOwnVal(left, k + 100), "regions: element %d: get from the own region: value %d is %g, expected %g",
             me, k, d[k], regOwnVal(left, k + 100));
     CkDynCounterRearm(&o->t, g.sig, 1);
   }
@@ -1601,9 +1598,9 @@ static int64_t regSetup(Obj *o, const CkDynMsgView *v) {
     g.region = CkDynRegionAlloc(me, REG_TOTAL, CKDYN_MEM_HOST, 0, 0);
     for (int s = 0; s < 2; s++)
       CHECK(CkDynRegionAddPiece(me, g.region, REG_OFF[s], REG_BYTES[s]) == s, "regions: piece %d has another number", s);
-    o->vec.resize(REG_OWN);
-    for (int k = 0; k < REG_OWN; k++) o->vec[k] = regOwnVal(i, k);
-    g.own = CkDynRegionCreate(me, o->vec.data(), REG_OWN * sizeof(double), CKDYN_MEM_HOST, 0);
+    g.own = CkDynRegionAlloc(me, REG_OWN * sizeof(double), CKDYN_MEM_HOST, 0, 0);
+    double *own = (double *)CkDynRegionData(me, g.own);
+    for (int k = 0; k < REG_OWN; k++) own[k] = regOwnVal(i, k);
     g.hasOwn = 1;
     CHECK(CkDynRegionAddPiece(me, g.own, 0, REG_OWN * sizeof(double)) == 0, "regions: the own region's piece");
     o->order.assign(REG_TOTAL / 8 + 1, 0);

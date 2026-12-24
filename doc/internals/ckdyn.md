@@ -1185,8 +1185,8 @@ slot. The pup keeps empty slots, so a handle has the same value on every PE.
 
 **Pup.** `persistPup` runs in `pupObj` after the section cookie map and before
 the binding's bytes. When the `unpack` hook runs, the `CkRegion` objects are
-therefore already unpacked, and the hook can call `CkDynRegionReopen` for a
-region over memory that it has just unpacked. The array element is in its
+therefore already unpacked, and the hook can call `CkDynRegionData` for the
+new address. The array element is in its
 location record before its `pup` runs, so `localChare` finds it from the hook.
 A checkpoint writes the same data. A restored region, counter or target
 aborts on use, as in C++. Its destroy or close call only empties the slot
@@ -1220,7 +1220,7 @@ a view of kind `CKDYN_MSGKIND_SYS` with the round as its refnum.
 The callback must carry refnum 0, because a refnum of its own replaces the round.
 
 The `regions` phase of `tests/charm++/ckdyn` covers these calls: rounds before
-and after a migration with the same handles, a region reopened by the `unpack`
+and after a migration with the same handles, `CkDynRegionData` in the `unpack`
 hook, calls from a plain callback, and the destroy callbacks. The
 `-regionpast` run must abort on a put past the end of a piece.
 

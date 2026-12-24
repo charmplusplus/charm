@@ -41,7 +41,7 @@ struct CbClass {
 
 /* The per-object state. Plain old data, so that pack/unpack is a memcpy. */
 struct RegState {     /* the regions phase: handles, and the events of the current stage */
-  int region, own, halo, srcs, sig;    /* own: over vec, reopened by the unpack hook when hasOwn */
+  int region, own, halo, srcs, sig;    /* own: the unpack hook reads its address when hasOwn */
   int out[2], outSig, outOwn;          /* opened targets */
   int hasOwn, stage, need, events, round, haloRound, srcRound, sigRound;
 };

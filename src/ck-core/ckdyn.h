@@ -699,17 +699,9 @@ int    CkDynDevPersistMode(const CkDynDevPersist *p, const void *handle);
 #define CKDYN_COUNTER_CHECK_ROUNDS 2  /* CkCounter::CheckRounds */
 
 /* Memory from the runtime, freed when the destroy completes; its contents
- * migrate with the object. skip_dead: CkRegion::SkipDeadContents. */
+ * migrate with the object. skip_dead: CkRegion::SkipDeadContents. (CkRegion
+ * over memory of the caller has no call here.) */
 int    CkDynRegionAlloc(const CkDynTarget *me, uint64_t bytes, int mem, int device, int skip_dead);
-/* The binding's own memory. The unpack hook of a migrating object must call
- * CkDynRegionReopen, with the buffer it unpacked, for each such region before
- * it returns; the arrival aborts otherwise. A device buffer may be on another
- * device than before. The runtime uses buf until CkDynRegionDestroy's `done`
- * arrives: destroy the region and wait for `done` before `me` is deleted.
- * Deleting `me` first starts the destroy with no notice, and the binding cannot
- * know when it may free buf. */
-int    CkDynRegionCreate(const CkDynTarget *me, void *buf, uint64_t bytes, int mem, int device);
-void   CkDynRegionReopen(const CkDynTarget *me, int region, void *buf);
 void  *CkDynRegionData(const CkDynTarget *me, int region);      /* changes when the object migrates */
 int    CkDynRegionAddPiece(const CkDynTarget *me, int region, uint64_t offset, uint64_t bytes);  /* 0, 1, ... */
 /* done (NULL: none) receives an empty message once the memory is no longer used.

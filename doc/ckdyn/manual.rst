@@ -1815,7 +1815,7 @@ its users.
 Regions and counters
 --------------------
 
-An object can receive rounds of data into a region of its own memory with no
+An object can receive rounds of data into a region of memory with no
 message per transfer. Other objects put into pieces of the region. A counter
 runs one entry method of the owner when all transfers of a round have arrived.
 These functions wrap ``CkRegion``, ``CkCounter`` and ``CkTarget``. The section
@@ -1880,6 +1880,8 @@ The owner's entry ``halo`` runs once per round:
 - ``CkDynGet`` reads a piece and does not lower its counter. ``CkDynSignal``
   lowers the counter of a target with no transfer. Region -1 in
   ``CkDynPutTargetMake`` makes a target for a counter only. Its capacity is 0.
+- The runtime allocates and frees a region's memory. The C API has no call for a
+  ``CkRegion`` over memory that the binding allocated.
 - CkDyn migrates the regions, counters and opened targets with the object, and
   the integers stay valid. Read ``CkDynRegionData`` again after a migration.
   An owner, or an object that has used a target, migrates only in a step that
@@ -1888,15 +1890,6 @@ The owner's entry ``halo`` runs once per round:
   steps (a group branch, a chare, an element of another array) asks
   ``CkDynPutTargetReady`` before a transfer, or continues from
   ``CkDynPutTargetWhenReady``. While the owner migrates, a transfer is an error.
-- ``CkDynRegionCreate`` makes a region of the binding's own memory. The binding
-  packs that memory itself, and its ``unpack`` hook calls
-  ``CkDynRegionReopen(target, region, buf)`` with the new address, where
-  ``target`` is the hook's argument. A region from ``CkDynRegionAlloc``
-  needs nothing. Every region of the binding's own memory must be reopened
-  before the ``unpack`` hook returns.
-- An object that made a region with ``CkDynRegionCreate`` destroys it, and
-  waits for ``done``, before the object is deleted. Otherwise the binding cannot
-  know when the runtime has stopped using the memory.
 - Do not make these calls from the ``destruct`` hook. CkDyn releases what the
   object still holds after that hook.
 - ``CkDynRegionDestroy`` and ``CkDynCounterDestroy`` free the integer at once.
@@ -2536,7 +2529,7 @@ See :ref:`ckdyn-zerocopy`.
 ``CkDynDevPersist *CkDynDevPersistOpen(const CkDynDevDesc *d, const CkDynCallback *done)``, ``CkDynDevPersistClose``, ``CkDynDevPersistHandleSize``, ``CkDynDevPersistHandle``, ``CkDynDevPersistGet``, ``CkDynDevPersistPut``, ``CkDynDevPersistMode``
    Persistent device buffers: :ref:`ckdyn-devpersist`.
 
-``CkDynRegionAlloc``, ``CkDynRegionCreate``, ``CkDynRegionReopen``, ``CkDynRegionData``, ``CkDynRegionAddPiece``, ``CkDynRegionDestroy``
+``CkDynRegionAlloc``, ``CkDynRegionData``, ``CkDynRegionAddPiece``, ``CkDynRegionDestroy``
    Regions of an object's memory: :ref:`ckdyn-regions`.
 
 ``CkDynCounterCreate``, ``CkDynCounterRearm``, ``CkDynCounterValue``, ``CkDynCounterDestroy``

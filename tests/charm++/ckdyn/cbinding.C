@@ -218,7 +218,7 @@ static void *hUnpack(void *bd, const CkDynTarget *t, int, const void *buf, size_
   memcpy(&n, p, 8); p += 8;
   o->order.resize(n); if (n) { memcpy(o->order.data(), p, 8 * n); p += 8 * n; }
   if (p != end) cbFail("unpack: %td bytes left over", end - p);
-  if (o->s.reg.hasOwn) CkDynRegionReopen(t, o->s.reg.own, o->vec.data());
+  if (o->s.reg.hasOwn && CkDynRegionData(t, o->s.reg.own) == nullptr) cbFail("unpack: the object's region has no memory");
   return o;
 }
 
