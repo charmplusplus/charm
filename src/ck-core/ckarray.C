@@ -373,6 +373,8 @@ void ArrayElement::ckJustRestored(void)
 
 void ArrayElement::ckPersistentControl(CkMessage* m) { CkPersistentControl(this, m); }
 
+void ArrayElement::ckPersistentData(CkMessage* m) { CkPersistentData(this, m); }
+
 void ArrayElement::ckDeviceChannelControl(CkMessage* m)
 {
 #if CMK_GPU
@@ -2288,8 +2290,6 @@ void CkArray::abortDeleted(CkArrayMessage* msg, const CkArrayIndex& idx)
           idx2str(idx), ((CkGroupID)thisgroup).idx, _entryTable[ep]->name, CkMyPe());
 }
 
-void CkArray::abortDeletedHeld(CmiUInt8 id, const CkArrayIndex& idx)
-{
 // dropdeleted: the entry method's hook (CkRegisterIfDeleted) sees the message,
 // which is then freed.
 void CkArray::deletedAtHome(CkArrayMessage* msg, const CkArrayIndex& idx)
@@ -2299,8 +2299,8 @@ void CkArray::deletedAtHome(CkArrayMessage* msg, const CkArrayIndex& idx)
   CkFreeMsg(msg);
 }
 
-  auto byId = bufferedIDMsgs.find(id);
-  if (byId != bufferedIDMsgs.end())
+void CkArray::abortDeletedHeld(CmiUInt8 id, const CkArrayIndex& idx)
+{
   auto drain = [&idx, this](std::vector<CkArrayMessage*>& held) {
     std::vector<CkArrayMessage*> keep;
     for (CkArrayMessage* msg : held)
@@ -2308,6 +2308,8 @@ void CkArray::deletedAtHome(CkArrayMessage* msg, const CkArrayIndex& idx)
       else keep.push_back(msg);
     held.swap(keep);
   };
+  auto byId = bufferedIDMsgs.find(id);
+  if (byId != bufferedIDMsgs.end())
   {
     drain(byId->second);
     if (byId->second.empty()) bufferedIDMsgs.erase(byId);
