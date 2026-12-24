@@ -1237,14 +1237,19 @@ the old PE, against the new counter, whose landed count started at 0
 (`CmiCounterCreateFrom`), and its entry, `Destroyed`, would refuse the update
 that follows; the owner's destroy would then wait forever. So an owner that
 migrated at a step makes no destroy between its arrival and its
-`ResumeFromSync`, `ckJustMigrated` included. `CkPersistentArrived` sets the
-record's `stepArrived` when the owner brought live regions or counters;
+`ResumeFromSync`, its `pup` and `ckJustMigrated` included. The record's
+`arrived` is set during the element's `pup` (`pupOwnerSection`, before the
+element's own data) until `CkPersistentArrived`, which sets `stepArrived`
+when the owner brought live regions or counters;
 `CkPersistentResumeFromSync`, called by `ckResumeFromSync` before the
-element's `ResumeFromSync`, clears it. While it is set, `CkRegion::destroy`,
-`CkCounter::destroy` and the release of a live handle (assigning over it, its
+element's `ResumeFromSync`, clears `stepArrived`. While either is set,
+`CkRegion::destroy`, `CkCounter::destroy` and the release of a live handle (assigning over it, its
 destructor) abort with a message naming the owner and the call
 (`checkNotArriving`; `region_errors destroy_justmigrated`,
-`release_justmigrated`; `destroy_resumed` destroys from `ResumeFromSync`).
+`release_justmigrated`, `destroy_in_pup`, `release_in_pup`;
+`destroy_resumed` destroys from `ResumeFromSync`). A destroy in the `pup`
+that waits for no origin would also complete at once and free a Converse
+region or counter that `sendUpdates` then passes to `CmiTargetMake`.
 At a step resumed together every acknowledgement has come before any
 `ResumeFromSync`; an owner whose only origin is itself sends no update that
 can be overtaken.
@@ -1482,9 +1487,9 @@ prints a warning: a put lands without a message and is not recorded.
   migration's pack, at a step not resumed together, aborts the migration
   (Synchronized resume).
 - A destroy by an owner between its arrival at a step and its
-  `ResumeFromSync` aborts (Q36, Owner migration); its deletion there is
-  allowed, and its destroys send their detaches once every origin has
-  acknowledged the access update.
+  `ResumeFromSync`, its `pup` included, aborts (Q36, Owner migration); its
+  deletion there is allowed, and its destroys send their detaches once every
+  origin has acknowledged the access update.
 - The `.local` part of the owner's check and of a counter's destroy is
   inexact. `counterLanded` compares `CmiCounterLanded`, which counts every
   contribution and every `.local` completion together, with the origins'

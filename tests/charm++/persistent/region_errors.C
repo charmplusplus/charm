@@ -80,6 +80,10 @@
  *                   aborts
  *   release_justmigrated  element 0 assigns an empty CkCounter over its
  *                   counter in ckJustMigrated (a destroy by release): aborts
+ *   destroy_in_pup  element 0 calls ctr.destroy() in its pup, at the unpack on
+ *                   the new PE (before CkPersistentArrived): aborts
+ *   release_in_pup  element 0 assigns an empty CkCounter over its counter in
+ *                   its pup, at the unpack on the new PE: aborts
  *   destroy_resumed element 0 destroys both in ResumeFromSync: the destroys
  *                   complete and the run exits normally
  *   delete_justmigrated  element 1 is not migratable (it stays on PE 0). In
@@ -218,7 +222,7 @@ enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECT
             ABOUT_TARGET, LATE_TARGET, NEVER_INSERTED, DELETED_USED, DELETED_KEPT, DELETED_UNUSED, DELETED_UNUSED_HASHED,
             DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED,
             HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, READY_MIGRATE_OFF,
-            NOT_READY_PUT, DEVICE_NO_DEVICE, DEVICE_NOREG, DEVICE_INFLIGHT, NMODES };
+            NOT_READY_PUT, DEVICE_NO_DEVICE, DEVICE_NOREG, DEVICE_INFLIGHT, DESTROY_IN_PUP, RELEASE_IN_PUP, NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
@@ -235,11 +239,12 @@ static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_pas
                                         "delete_justmigrated", "held_origin_gone",
                                         "held_owner_gone", "delete_array_justmigrated", "deferred_never_acked",
                                         "ready_migrate_off", "not_ready_put", "device_no_device",
-                                        "device_noreg", "device_inflight"};
+                                        "device_noreg", "device_inflight", "destroy_in_pup", "release_in_pup"};
 // the modes in which both elements call AtSync
 static bool migrationMode(int m) {
   return (m >= NOT_PUPPED && m <= NO_SYNC_RESUME) || m == ATSYNC_ASYNC || (m >= INFLIGHT && m <= NEVER_INSERTED) ||
-         (m >= DESTROY_JUSTMIGRATED && m <= DEVICE_NO_DEVICE) || m == DEVICE_INFLIGHT;
+         (m >= DESTROY_JUSTMIGRATED && m <= DEVICE_NO_DEVICE) || m == DEVICE_INFLIGHT || m == DESTROY_IN_PUP ||
+         m == RELEASE_IN_PUP;
 }
 static bool deletionMode(int m) { return m >= DELETED_USED && m <= DELETED_UNUSED_HASHED; }
 // element 0 arrives with its arrival held, and Main or element 0 destroys an array
@@ -512,6 +517,8 @@ public:
       reg.reopen(buf.data());
       if (mode == REOPEN_TWICE) reg.reopen(buf.data());
     }
+    if (p.isUnpacking() && thisIndex == 0 && mode == DESTROY_IN_PUP) ctr.destroy();  // aborts (Q36)
+    if (p.isUnpacking() && thisIndex == 0 && mode == RELEASE_IN_PUP) ctr = CkCounter();  // aborts (Q36)
   }
   void ckAboutToMigrate() {
     ArrayElement::ckAboutToMigrate();
@@ -627,6 +634,8 @@ public:
       case NO_SYNC_RESUME:
       case DESTROY_JUSTMIGRATED:
       case RELEASE_JUSTMIGRATED:
+      case DESTROY_IN_PUP:
+      case RELEASE_IN_PUP:
       case DESTROY_RESUMED:
       case DELETE_JUSTMIGRATED:
         thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
