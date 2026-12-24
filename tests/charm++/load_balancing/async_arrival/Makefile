@@ -1,4 +1,5 @@
 -include ../../../common.mk
+-include ../../../../include/conv-mach-opt.mak
 CHARMC = ../../../../bin/charmc $(OPTS)
 
 all: async_arrival
@@ -47,6 +48,13 @@ async_arrival.o: async_arrival.C async_arrival.decl.h
 # those runs fail unless one step shows barrier arrivals in its first two
 # batches and asynchronous ones. Each fails unless +LBDebug 1 reports a
 # batched step.
+# DiffusionLB, also a DistBaseLB balancer, runs the same rows as DistributedLB
+# and more: it has no gossip and no quiescence, so under +LBAsync it also runs
+# with the elements polling (split = 1) and with asynchronous arrivals
+# (wait = 0); its kill runs include one under +LBAsync where the element moves
+# itself elsewhere (kill = -2); and +MetaLB picks its steps. Three of them run
+# again in three processes of two PEs, in the 2-process run (TESTRUN_PROCS=2)
+# where RUN_PROCS is set (not on Windows, whose job sets RUN_PROCS=).
 # The +MetaLB runs without the GPU trigger take MetaBalancer's wall-time path,
 # which predicts the balancing period from the measured loads; the shuffle = 3
 # run has an element leave its PE after a step, before its second sample
@@ -76,6 +84,10 @@ define batched_mixed
 	! grep -qE "and [1-9][0-9]* in earlier ones" batched.out
 	rm -f batched.out
 endef
+
+ifeq ($(CMK_GDIR),reconverse)
+RUN_PROCS = TESTRUN_PROCS=3
+endif
 
 test: async_arrival
 	$(call run, ./async_arrival 4 0 0 +p2 +balancer GreedyRefineCentralGPULB +randomized_msgq)
@@ -116,6 +128,23 @@ test: async_arrival
 	$(call run, ./async_arrival 4 0 1 +p4 +LBAsync +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 0 0 0 1 +p4 +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 0 0 0 -1 +p4 +balancer DistributedLB)
+	$(call run, ./async_arrival 4 0 1 +p4 +balancer DiffusionLB)
+	$(call run, ./async_arrival 4 0 1 +p4 +LBSyncResume +balancer DiffusionLB)
+	$(call run, ./async_arrival 4 0 1 +p4 +LBAsync +balancer DiffusionLB)
+	$(call run, ./async_arrival 4 1 1 +p4 +LBAsync +balancer DiffusionLB)
+	$(call run, ./async_arrival 4 0 0 +p4 +balancer DiffusionLB +randomized_msgq)
+	$(call run, ./async_arrival 6 0 0 +p4 +LBAsync +balancer DiffusionLB +randomized_msgq)
+	$(call run, ./async_arrival 4 0 1 0 0 0 1 +p4 +balancer DiffusionLB)
+	$(call run, ./async_arrival 4 0 1 0 0 0 -1 +p4 +balancer DiffusionLB)
+	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +LBAsync +balancer DiffusionLB +randomized_msgq)
+	$(call run, ./async_arrival 60 0 1 0 1 +p4 +MetaLB +balancer DiffusionLB)
+ifneq ($(RUN_PROCS),)
+ifneq ($(filter 2,$(TESTRUN_PROCS)),)
+	$(RUN_PROCS) $(call run, ./async_arrival 4 1 1 +p6 +LBAsync +balancer DiffusionLB)
+	$(RUN_PROCS) $(call run, ./async_arrival 4 0 1 0 0 0 1 +p6 +balancer DiffusionLB)
+	$(RUN_PROCS) $(call run, ./async_arrival 60 0 1 0 1 +p6 +MetaLB +balancer DiffusionLB)
+endif
+endif
 	$(call run, ./async_arrival 4 1 1 1 +p4 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 70 1 1 1 0 1 +p2 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)
 	$(call run, ./async_arrival 40 1 1 1 0 2 +p2 +LBAsync +MetaLB +MetaLBGpuTrigger +balancer GreedyRefineCentralGPULB)

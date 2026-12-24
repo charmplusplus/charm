@@ -75,10 +75,11 @@
  *
  * -asyncjoin: the Cells join each step with ReadyMigrate(false) and
  * AtSync(0), and call ReadyMigrate(true) in ResumeFromSync, so a Cell the
- * balancer moves leaves after the step. Each request must be carried out or
- * refused for that cause; the run prints the postponements. Run it with
- * +rescale_max_postponements below 8, so that a refusal comes before the
- * 8-step limit.
+ * balancer moves leaves after the step. The Cells report a fixed load
+ * (usesAutoMeasure false) and the run needs +LBNoBackground, so the balancer
+ * uses no measured time: with more than one PE the first step moves Cells to
+ * the empty last PE and no later step moves any. Request 1 must be postponed
+ * once, at the first step, and every request must be carried out.
  *
  * -orderretry: one request. A function registered with AddMigrationDoneFn on
  * PE 0 arms, at the step that carries the request, a Ccd callback on
@@ -237,6 +238,8 @@ public:
     numPesAtStart = CkNumPes();
     oneAtSync = mode == ONEATSYNC;
     asyncJoin = mode == ASYNCJOIN;
+    if (asyncJoin && !_lb_args.ignoreBgLoad())
+      CkAbort("lbrescale: -asyncjoin needs +LBNoBackground\n");
     numCells = 0;
     const int pes = CkNumPes() > 1 ? CkNumPes() - 1 : 1;
     for (int pe = 0; pe < pes; pe++) numCells += 3 + 2 * pe;
@@ -511,8 +514,7 @@ public:
           : mode == ASYNC_ELSEWHERE ? strstr(r.text, "at step") == r.text &&
                                           strstr(r.text, "[combo M23]") != nullptr
           : (expectRefused || mode == INLINE_RETRY) ? strstr(r.text, "postponed at") != nullptr
-          : mode == ASYNCJOIN ? strstr(r.text, "postponed at") != nullptr
-                              : false;
+                                                    : false;
       if (!allowed) CkAbort("lbrescale: request %d refused: %s\n", r.seq, r.text);
       CkPrintf("lbrescale: request %d refused: %s\n", r.seq, r.text);
       refusedFinals++;
@@ -522,6 +524,10 @@ public:
       CkAbort("lbrescale: request %d: outcome %s\n", r.seq, outcomeName(r.outcome));
     if (refusedAtStep() || expectRefused)
       CkAbort("lbrescale: request %d carried out; expected a refusal\n", r.seq);
+    const int wantPostponed = r.seq == 1 && CkNumPes() > 1 ? 1 : 0;
+    if (mode == ASYNCJOIN && r.postponements != wantPostponed)
+      CkAbort("lbrescale: request %d carried out after %d postponements, expected %d\n", r.seq,
+              r.postponements, wantPostponed);
     carried++;
     if (CmiRescalePass() != carried + programCarried)
       CkAbort("lbrescale: CmiRescalePass() is %d after %d rescales and %d of the program's\n",
@@ -560,11 +566,8 @@ public:
     const int wantCarried = (refusedAtStep() || expectRefused)
                                 ? 0
                                 : wanted;
-    if (mode != ASYNCJOIN && carried != wantCarried)
+    if (carried != wantCarried)
       CkAbort("lbrescale: %d rescales carried out, expected %d\n", carried, wantCarried);
-    if (mode == ASYNCJOIN && carried + refusedFinals != wanted)
-      CkAbort("lbrescale: %d carried out and %d refused, expected %d final replies\n", carried,
-              refusedFinals, wanted);
     if ((mode == SUPERSEDE || mode == SUPERSEDE_STEP) && supersededReplies != wanted)
       CkAbort("lbrescale: %d superseded replies, expected %d\n", supersededReplies, wanted);
     if (mode != SUPERSEDE && mode != SUPERSEDE_STEP && supersededReplies != 0)
@@ -636,8 +639,14 @@ class Cell : public CBase_Cell {
   }
 
 public:
-  Cell() : value(thisIndex + 1) { usesAtSync = !oneAtSync || thisIndex == 0; }
+  Cell() : value(thisIndex + 1) {
+    usesAtSync = !oneAtSync || thisIndex == 0;
+    if (asyncJoin) usesAutoMeasure = false;
+  }
   Cell(CkMigrateMessage *m) : CBase_Cell(m) {}
+
+  // -asyncjoin: the load every step's statistics give the balancer.
+  void UserSetLBLoad() override { setObjTime(0.001); }
 
   void pup(PUP::er &p) {
     p | value;

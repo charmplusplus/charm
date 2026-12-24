@@ -8,7 +8,7 @@ workflow and three scripts in `.github/ci/`.
 | | pull request tier | full tier |
 |---|---|---|
 | runs on | a pull request | a push to `recharm`, the nightly schedule, a manual run |
-| Linux x86_64 | `TEST_DIRS`, in one process (`reconverse-linux-x86_64`) and in two (`reconverse-linux-x86_64-2p`); `examples/charm++` in one process | the same, plus `examples/charm++` in two processes and the six-process interop exit |
+| Linux x86_64 | `TEST_DIRS`, in one process (`reconverse-linux-x86_64`) and in two (`reconverse-linux-x86_64-2p`); `examples/charm++` and the `miniapps/charm++` applications in one process | the same, plus `examples/charm++` in two processes and the six-process interop exit |
 | arm8, macOS, the shrinkexpand build | `SHORT_DIRS`, in one and two processes | `TEST_DIRS`; on macOS, in the nightly run and a manual run but not after a push, `MACOS_REPEAT_DIRS` five more times |
 | Windows | compiles `TEST_DIRS`, runs `SHORT_DIRS` | compiles and runs `TEST_DIRS` |
 | failures | fail the pull request | are filed as issues by the `report` job |
@@ -39,7 +39,7 @@ passed for a required check.
 | the pull request changes only | what runs |
 |---|---|
 | `doc/`, `*.md`, `*.rst`, other `.github/` files, `coverage/` | `doc` and `shellcheck` |
-| test, example and benchmark directories | on every platform, `SHORT_DIRS` plus the changed directories of `TEST_DIRS`; the AMPI, syncft, MPI interop, shared-library, stress and examples steps only if their own directories changed |
+| test, example and benchmark directories | on every platform, `SHORT_DIRS` plus the changed directories of `TEST_DIRS`; the AMPI, syncft, MPI interop, shared-library, stress and examples steps only if their own directories changed, and the miniapps steps not at all |
 | `src/ck-ldb` and the above | the pull request tier without the MPI interop and shared-library jobs |
 | anything else, including the workflow and `.github/ci/` | the pull request tier |
 

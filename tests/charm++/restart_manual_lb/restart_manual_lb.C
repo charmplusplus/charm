@@ -12,7 +12,15 @@
 // first run checkpoints to log/ after step -ckpt-at and exits; a run with
 // +restart log must reach step -steps. Quiescence fails the test in either run.
 //
-// Options: -steps N (default 8), -ckpt-at K (default 4), -elems E (default 8).
+// With -manual, LBSwitch leaves manual mode on, and once every element has
+// called AtSync every PE calls CkStartLB (through the Starter group, since a
+// DistBaseLB balancer starts the step only on the PE that calls it). The
+// restarted run's steps then need the balancer's start function, which a
+// restart must register again. DistributedLB's gossip ends by quiescence, so
+// this mode does not watch for quiescence; a hang is left to the CI timeout.
+//
+// Options: -steps N (default 8), -ckpt-at K (default 4), -elems E (default 8),
+// -manual.
 
 #include "restart_manual_lb.decl.h"
 
@@ -21,6 +29,8 @@
 /*readonly*/ int numElems;
 /*readonly*/ int numSteps;
 /*readonly*/ int ckptStep;
+/*readonly*/ int manualMode;
+/*readonly*/ CProxy_Starter starters;
 
 void manualLBOn(void) { TurnManualLBOn(); }
 
@@ -35,22 +45,33 @@ class Main : public CBase_Main
     CmiGetArgIntDesc(m->argv, "-steps", &numSteps, "number of steps");
     CmiGetArgIntDesc(m->argv, "-ckpt-at", &ckptStep, "checkpoint after this step");
     CmiGetArgIntDesc(m->argv, "-elems", &numElems, "number of array elements");
+    manualMode = CmiGetArgFlagDesc(m->argv, "-manual", "keep manual mode, start steps with CkStartLB");
     delete m;
     CkEnforce(0 < ckptStep && ckptStep < numSteps);
     mainProxy = thisProxy;
-    CkStartQD(CkCallback(CkIndex_Main::quiescence(), thisProxy));
-    CkPrintf("restart_manual_lb: %d elements, %d steps, checkpoint after step %d, %d PEs\n",
-             numElems, numSteps, ckptStep, CkNumPes());
+    watchProgress();
+    CkPrintf("restart_manual_lb: %d elements, %d steps, checkpoint after step %d, %d PEs%s\n",
+             numElems, numSteps, ckptStep, CkNumPes(), manualMode ? ", manual mode" : "");
+    if (manualMode) starters = CProxy_Starter::ckNew();
     CProxy_LBSwitch::ckNew();
   }
 
+  // The readonlies are restored before the mainchare.
   Main(CkMigrateMessage* m) : CBase_Main(m)
   {
     mainProxy = thisProxy;
-    CkStartQD(CkCallback(CkIndex_Main::quiescence(), thisProxy));
+    watchProgress();
   }
 
-  // Every PE's LBSwitch has turned manual load balancing off.
+  void watchProgress()
+  {
+    if (!manualMode) CkStartQD(CkCallback(CkIndex_Main::quiescence(), thisProxy));
+  }
+
+  // -manual: every element has called AtSync.
+  void readyForLB() { starters.start(); }
+
+  // Every PE's LBSwitch has run: without -manual, manual load balancing is off.
   void switchedOff()
   {
     elemProxy = CProxy_Elem::ckNew(numElems);
@@ -96,10 +117,19 @@ class LBSwitch : public CBase_LBSwitch
  public:
   LBSwitch()
   {
-    TurnManualLBOff();
+    if (!manualMode) TurnManualLBOff();
     contribute(CkCallback(CkReductionTarget(Main, switchedOff), mainProxy));
   }
   LBSwitch(CkMigrateMessage* m) : CBase_LBSwitch(m) {}
+};
+
+// -manual: every PE starts the step.
+class Starter : public CBase_Starter
+{
+ public:
+  Starter() {}
+  Starter(CkMigrateMessage* m) : CBase_Starter(m) {}
+  void start() { CkStartLB(); }
 };
 
 class Elem : public CBase_Elem
@@ -120,7 +150,10 @@ class Elem : public CBase_Elem
     else if (it == ckptStep && !_restarted)
       contribute(CkCallback(CkReductionTarget(Main, atCheckpoint), mainProxy));
     else
+    {
       AtSync();
+      if (manualMode) contribute(CkCallback(CkReductionTarget(Main, readyForLB), mainProxy));
+    }
   }
 
   void ResumeFromSync() { thisProxy[thisIndex].step(); }
