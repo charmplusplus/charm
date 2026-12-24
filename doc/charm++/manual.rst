@@ -5505,6 +5505,11 @@ nokeep
    detect. An example can be found in
    ``examples/charm++/histogram_group``.
 
+   An entry method that takes a message and that a ``when`` in SDAG code
+   waits for cannot be ``nokeep``, and charmxi rejects the combination:
+   the message stays buffered until the ``when`` runs, and the ``when``
+   body owns it and deletes it.
+
 inbox
    entry methods of a chare of any kind deliver to the chare's coroutine
    state (section :numref:`sec:ckcoro`): their bodies are generated. They

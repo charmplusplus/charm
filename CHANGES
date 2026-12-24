@@ -198,7 +198,8 @@ Since beta1:
   of such a message was a second free on the new PE, and the copy on
   the old PE was never freed (#4619). charmxi now rejects [nokeep] on
   an entry method that a when waits for and that takes a message: the
-  when body deletes the message.
+  when body deletes the message. A message kept in scope across a later
+  when is still freed twice after a migration (#4623).
 
 - Fixed, other: CharmLibExit hang in user-driven interop (#4505); the
   MPI interop TCP rendezvous port race (#4371); CkIO reads above offset
