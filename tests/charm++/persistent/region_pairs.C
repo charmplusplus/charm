@@ -24,12 +24,20 @@
  *   owner_deleted  none: P[0] is deleted (ckDestroy), and its destructor
  *                  releases C before R (members in reverse order), which
  *                  starts their teardowns without callbacks
+ *   mixed_origins  R also names a counter C2 (of 1, no action), whose target
+ *                  (R, C2), made before (R, C) so that R's counterIds is
+ *                  {C2, C}, went to Q2[0], on PE 0 in a third array, which
+ *                  never puts and stays alive (not migratable): at the step
+ *                  P[0] still has that origin record and asks Q2[0] for its
+ *                  counts (checked: one request). P[0] destroys C, then R,
+ *                  then C2
  *
  * The destroy callbacks are C functions, run when each destroy completes.
  * Checked: every callback comes (a 60 s watchdog aborts otherwise) and C's
- * comes last; in owner_deleted, quiescence comes, which waits for both
- * teardowns. -unordered skips the order check, for +randomized_msgq, which
- * may reorder Converse's completion messages.
+ * comes last (in mixed_origins: R's comes first); in owner_deleted,
+ * quiescence comes, which waits for both teardowns. -unordered skips the
+ * order check, for +randomized_msgq, which may reorder Converse's completion
+ * messages.
  *
  * Converse makes a counter's destroy wait for the regions paired with it in
  * CmiTargetMake; at the arrival no origin record names (R, C), so only the
@@ -37,7 +45,9 @@
  * C's destroy in counter_first and two_regions completes at once, its
  * callback comes first, and the region's destroy reads the freed Converse
  * counter (on macOS: "CmiCounterLanded: the counter belongs to PE 0"); in
- * owner_deleted the read is the only symptom.
+ * owner_deleted the read is the only symptom. In mixed_origins Q2[0]'s record
+ * pairs (R, C2) at the arrival, but only counterIds pairs (R, C): without it
+ * C's destroy completes at once and its callback comes before R's.
  */
 #include "region_pairs.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere
@@ -50,10 +60,11 @@
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int unordered;
 
-enum Mode { COUNTER_FIRST, REGION_FIRST, TWO_REGIONS, OWNER_DELETED, NMODES };
-static const char* modeNames[NMODES] = {"counter_first", "region_first", "two_regions", "owner_deleted"};
-enum What { REGION, COUNTER, REGION2 };
-static const char* whatNames[] = {"R", "C", "R2"};
+enum Mode { COUNTER_FIRST, REGION_FIRST, TWO_REGIONS, OWNER_DELETED, MIXED_ORIGINS, NMODES };
+static const char* modeNames[NMODES] = {"counter_first", "region_first", "two_regions", "owner_deleted",
+                                        "mixed_origins"};
+enum What { REGION, COUNTER, REGION2, COUNTER2 };
+static const char* whatNames[] = {"R", "C", "R2", "C2"};
 static const size_t B = 4096;
 static const int ROUNDS = 3;
 
@@ -74,7 +85,7 @@ class Main : public CBase_Main {
   bool rounds = false;
   uint64_t countRequests = 0;
   CProxy_P p;
-  CProxy_Q q;
+  CProxy_Q q, q2;
 
   void maybeDestroyOrigins() {
     if (!rounds || puts < nTargets) return;
@@ -117,10 +128,16 @@ public:
     q = CProxy_Q::ckNew();
     q[0].insert(1);
     q.doneInserting();
+    q2 = CProxy_Q();
+    if (cur == MIXED_ORIGINS) {  // PE 0: another PE than the owner's after its migration
+      q2 = CProxy_Q::ckNew();
+      q2[0].insert(0);
+      q2.doneInserting();
+    }
     p = CProxy_P::ckNew();
     p[0].insert(cur, 0);
     p.doneInserting();
-    p[0].setup(q);
+    p[0].setup(q, q2);
   }
   // the last round's action has run
   void roundsDone() {
@@ -137,13 +154,16 @@ public:
     p[0].step();
   }
   void modeDone(int fromPe, int toPe) {
-    if (CkPersistentMigrationCountsHere().countRequests != countRequests)
-      CkAbort("region_pairs: %s: the owner asked origins for their counts at the step: its origin records were "
-              "not all erased\n",
-              modeNames[cur]);
+    // mixed_origins: Q2[0]'s array is alive at the step, and Q2[0] is asked
+    const uint64_t asked = cur == MIXED_ORIGINS ? 1 : 0;
+    const uint64_t n = CkPersistentMigrationCountsHere().countRequests - countRequests;
+    if (n != asked)
+      CkAbort("region_pairs: %s: the owner asked origins for their counts at %llu steps, expected %llu\n",
+              modeNames[cur], (unsigned long long)n, (unsigned long long)asked);
     CkPrintf("region_pairs: %s passed (the owner migrated from PE %d to PE %d)\n", modeNames[cur], fromPe, toPe);
     wdStage = "the destruction of the owner's array";
     CProxy_CkArray(p.ckGetArrayID()).ckDestroy();
+    if (cur == MIXED_ORIGINS) CProxy_CkArray(q2.ckGetArrayID()).ckDestroy();
     CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
   }
   // owner_deleted: P[0] has sent itself its deletion
@@ -170,6 +190,11 @@ public:
     n = b.valid() ? 2 : 1;
     go(0);
   }
+  // mixed_origins: Q2[0], which never puts
+  void hold(CkTarget a) {
+    tgt[0] = a;
+    setMigratable(false);  // a balancer leaves it on PE 0
+  }
   void go(int r) {
     for (int t = 0; t < n; t++) {
       src[r][t].resize(B);
@@ -186,16 +211,19 @@ class P;
 static void regionDoneFn(void* p, void*);
 static void counterDoneFn(void* p, void*);
 static void region2DoneFn(void* p, void*);
+static void counter2DoneFn(void* p, void*);
 
 class P : public CBase_P {
   int mode = 0, round = 0, startPe = -1;
   std::vector<char> buf;
   CkRegion reg, reg2;
   CkCounter ctr;  // after reg: the destructor releases it first
+  CkCounter ctr2;  // mixed_origins
   CProxy_Q q;
   std::vector<int> order;  // the destroy callbacks, as they came
 
   int nTargets() const { return mode == TWO_REGIONS ? 2 : 1; }
+  int nCallbacks() const { return mode == TWO_REGIONS || mode == MIXED_ORIGINS ? 3 : 2; }
   void check(const char* b, int t) {
     for (size_t i = 0; i < B; i++)
       if (b[i] != pat(t, round, i))
@@ -214,14 +242,19 @@ public:
     p | reg;
     p | reg2;
     p | ctr;
+    p | ctr2;
     p | q;
     p | order;
     if (p.isUnpacking() && reg.valid()) reg.reopen(buf.data());
   }
-  void setup(CProxy_Q qp) {
+  void setup(CProxy_Q qp, CProxy_Q q2) {
     q = qp;
     reg = CkRegion(buf.data(), B);
     ctr = CkCounter(nTargets(), CkCallback(CkIndex_P::action(NULL), thisProxy[thisIndex]));
+    if (mode == MIXED_ORIGINS) {  // first: R's counterIds is {C2, C}
+      ctr2 = CkCounter(1);
+      q2[0].hold(reg.target(ctr2, q2[0]));
+    }
     CkTarget t2;
     if (mode == TWO_REGIONS) {
       reg2 = CkRegion::alloc(B);
@@ -250,7 +283,8 @@ public:
     if (CkMyPe() == startPe)
       CkAbort("region_pairs: %s: the owner did not migrate at the step (run with +balancer RotateLB)\n",
               modeNames[mode]);
-    const CkCallback r(regionDoneFn, this), c(counterDoneFn, this), r2(region2DoneFn, this);
+    const CkCallback r(regionDoneFn, this), c(counterDoneFn, this), r2(region2DoneFn, this),
+        c2(counter2DoneFn, this);
     switch (mode) {
       case COUNTER_FIRST:
         ctr.destroy(c);
@@ -269,17 +303,24 @@ public:
         mainProxy.ownerDeleted(startPe, CkMyPe());
         thisProxy[thisIndex].ckDestroy();
         break;
+      case MIXED_ORIGINS:  // C's origin array is gone, C2's is not
+        ctr.destroy(c);
+        reg.destroy(r);
+        ctr2.destroy(c2);
+        break;
     }
   }
   void completed(int what) {
     for (int w : order)
       if (w == what) CkAbort("region_pairs: %s: the callback of %s came twice\n", modeNames[mode], whatNames[what]);
     order.push_back(what);
-    if ((int)order.size() < nTargets() + 1) return;
+    if ((int)order.size() < nCallbacks()) return;
     std::string s;
     for (int w : order) s += std::string(" ") + whatNames[w];
     CkPrintf("region_pairs: %s: destroy callbacks in the order%s\n", modeNames[mode], s.c_str());
-    if (!unordered && order.back() != COUNTER)
+    // the region's before both counters' (mixed_origins), the counter's last
+    const bool ok = mode == MIXED_ORIGINS ? order.front() == REGION : order.back() == COUNTER;
+    if (!unordered && !ok)
       CkAbort("region_pairs: %s: the counter's destroy completed before the destroys of the regions it counts "
               "(callbacks:%s)\n",
               modeNames[mode], s.c_str());
@@ -290,5 +331,6 @@ public:
 static void regionDoneFn(void* p, void*) { static_cast<P*>(p)->completed(REGION); }
 static void counterDoneFn(void* p, void*) { static_cast<P*>(p)->completed(COUNTER); }
 static void region2DoneFn(void* p, void*) { static_cast<P*>(p)->completed(REGION2); }
+static void counter2DoneFn(void* p, void*) { static_cast<P*>(p)->completed(COUNTER2); }
 
 #include "region_pairs.def.h"
