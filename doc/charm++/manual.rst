@@ -4226,7 +4226,7 @@ Below are the descriptions about the compiler and runtime options:
    -  | *+LBNoSyncResume*
       | Opt out of synchronized resume: each processor resumes
         computation once its own incoming migrations finish, without a
-        global barrier across PEs (the pre-9.0 default). The user then
+        global barrier across PEs (the default through 9.0.0-beta2). The user then
         guarantees that no ``AtSync()`` element is resumed before moves
         elsewhere land (which rules out single-trigger balancing and
         migratable non-``AtSync()`` helper arrays). Aborts if combined
