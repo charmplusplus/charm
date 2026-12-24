@@ -936,6 +936,7 @@ constructor entry (``first_ep``); the ``construct`` hook receives its view.
 .. code-block:: c
 
    void CkDynCreateChare       (int chare_idx, int on_pe, CkDynMsg *ctor, CkDynTarget *out);
+   void CkDynChareDestroy      (const CkDynTarget *me);
    int  CkDynCreateGroup       (int chare_idx, CkDynMsg *ctor);       /* GROUP or ARRAYMAP */
    int  CkDynCreateNodeGroup   (int chare_idx, CkDynMsg *ctor);
    int  CkDynCreateArray       (int chare_idx, CkDynMsg *ctor, const CkDynArrayOpts *o);
@@ -953,7 +954,12 @@ method with a NULL view.
 
 **Singleton chares.** ``CkDynCreateChare(idx, on_pe, ctor, &out)`` creates
 one chare on ``on_pe``, or, with ``CKDYN_PE_ANY``, where the seed balancer
-places it. ``out`` receives a virtual chare id usable at once.
+places it. ``out`` receives a virtual chare id usable at once. With ``out``
+NULL the creating PE keeps no record of the chare, which suits a chare that
+nobody else sends to. ``CkDynChareDestroy(me)`` deletes a chare on its own PE
+and calls the ``destruct`` hook; ``me`` is the target that the ``construct``
+hook received. A chare may delete itself in one of its entries, as the last use
+of itself. Nobody may send to it afterwards.
 
 **Groups and constrained groups.** ``CkDynCreateGroup`` returns the group id;
 a branch is constructed on every PE. To construct branches only on a list of
@@ -2371,6 +2377,9 @@ See :ref:`ckdyn-objects`. Each takes ownership of the constructor message.
 ``void CkDynCreateChare(int chare_idx, int on_pe, CkDynMsg *ctor, CkDynTarget *out)``
    Creates a singleton chare on ``on_pe`` or ``CKDYN_PE_ANY``; ``*out`` is
    usable at once.
+
+``void CkDynChareDestroy(const CkDynTarget *me)``
+   Deletes a singleton chare on the calling PE.
 
 ``int CkDynCreateGroup(int chare_idx, CkDynMsg *ctor)``
    Creates a group or array map; returns its id. Constrained with

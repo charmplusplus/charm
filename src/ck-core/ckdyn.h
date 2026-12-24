@@ -474,6 +474,11 @@ void CkDynCreateChare       (int chare_idx, int on_pe, CkDynMsg *ctor, CkDynTarg
  * message carries CKDYN_MSG_CONSTRAINED and the PE list as its last slot. */
 int  CkDynCreateGroup       (int chare_idx, CkDynMsg *ctor);
 int  CkDynCreateNodeGroup   (int chare_idx, CkDynMsg *ctor);
+/* Deletes a chare and calls the destruct hook, on the chare's PE; `me` is the
+ * target the construct hook got. In a hook of the chare it must be the last use of
+ * the chare. Nobody may send to it afterwards. CkDynCreateChare with out NULL
+ * keeps no record of the chare on the creating PE, so nothing remains. */
+void CkDynChareDestroy      (const CkDynTarget *me);
 int  CkDynCreateArray       (int chare_idx, CkDynMsg *ctor, const CkDynArrayOpts *o);        /* returns aid */
 /* The constructor message must have been finished with the class's constructor
  * entry index (first_ep), which names the class to construct; every element of

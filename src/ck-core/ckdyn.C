@@ -1494,12 +1494,22 @@ extern "C" void CkDynCreateChare(int chare_idx, int on_pe, CkDynMsg *ctor, CkDyn
   zcRefuse(ctor, "a constructor message");
   stampEp(ctor, c->ctorEp);
   CkChareID cid;
-  CkCreateChare(chare_idx, c->ctorEp, ctor, &cid, on_pe < 0 ? CK_PE_ANY : on_pe);
+  CkCreateChare(chare_idx, c->ctorEp, ctor, out ? &cid : nullptr, on_pe < 0 ? CK_PE_ANY : on_pe);
   if (out) {
     memset(out, 0, sizeof *out);
     out->kind = CKDYN_CHARE; out->chare_idx = chare_idx;
     out->u.chare.pe = cid.onPE; out->u.chare.ptr = cid.objPtr;
   }
+}
+
+extern "C" void CkDynChareDestroy(const CkDynTarget *me) {
+  if (me->kind != CKDYN_CHARE) CkAbort("CkDynChareDestroy: the target is not a chare");
+  if (me->u.chare.pe != CkMyPe()) CkAbort("CkDynChareDestroy: the chare is on PE %d, not on this PE", (int)me->u.chare.pe);
+  CkChareID id;
+  id.onPE = me->u.chare.pe; id.objPtr = me->u.chare.ptr;
+  void *obj = CkLocalChare(&id);        /* objPtr is an index */
+  if (obj == nullptr) CkAbort("CkDynChareDestroy: the chare does not exist; was it destroyed before?");
+  delete (ChareDyn *)obj;   /* dispatch does not touch the object after the hook */
 }
 
 extern "C" int CkDynCreateGroup(int chare_idx, CkDynMsg *ctor) {

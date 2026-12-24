@@ -1373,6 +1373,32 @@ CbClass Tmp = { "Tmp", CKDYN_ARRAY, 1, {
   { "Tmp.destroy", 0, tmpDestroy },
 } };
 
+/* ---- Once (singleton chares that delete themselves, the chare_destroy phase) --
+ * CkDynCreateChare keeps no id of them; the chare sends to itself with the
+ * target its constructor saw, reports, and is deleted in that entry. */
+static std::atomic<int> g_onceAlive{0};   /* in this process */
+extern CbClass Once;
+static int64_t onceCtor(Obj *o, const CkDynMsgView *v) {
+  int pe; uint32_t id;
+  CHECK(cbFindFuture(v, &pe, &id), "Once: no future in the constructor message");
+  g_onceAlive++;
+  CkDynSendChare(&o->t, Once.ep(1), MsgB().i64(cbI64(v, 0)).fut(pe, id).finish(0), nullptr);
+  return 0;
+}
+static int64_t onceBye(Obj *o, const CkDynMsgView *v) {
+  int pe; uint32_t id;
+  CHECK(cbFindFuture(v, &pe, &id), "Once: no future in the message");
+  const CkDynTarget t = o->t;
+  CkDynChareDestroy(&t);                  /* o is gone; the message is not */
+  g_onceAlive--;
+  CkDynFutureSet(pe, id, MsgB().i64(cbI64(v, 0)).finish(0));
+  return 0;
+}
+CbClass Once = { "Once", CKDYN_CHARE, 0, {
+  { "Once.Once", 0, onceCtor },
+  { "Once.bye", 0, onceBye },
+} };
+
 /* ---- Reg (1-D array in a ring, the regions phase) ------------------------
  * Each element owns a region of two pieces, piece 0 written by its left
  * neighbour and piece 1 by its right one, a counter of 2 for them (halo), a
@@ -1646,6 +1672,7 @@ void ckdynRegister(void) {
   cbRegister(&Grp);
   cbRegister(&NGrp);
   cbRegister(&Single);
+  cbRegister(&Once);
   cbRegister(&DMain);
   cbRegister(&Tmp);
   Mig.noMany = true;
@@ -1685,7 +1712,7 @@ class TestMain : public CBase_TestMain {
     "pingpong", "pingpong_inline", "bcast", "bcast_migrate",
     "reductions/table", "reductions/single", "reductions/single_any", "reductions/group_elem", "reductions/group_bcast",
     "reductions/array_elem", "reductions/array_bcast", "reductions/future", "reductions/foreign",
-    "future_return", "nodegroup", "qd", "pollsource", "priority", "coroutine", "builder", "callstack", "inline_chare",
+    "future_return", "nodegroup", "qd", "pollsource", "chare_destroy", "priority", "coroutine", "builder", "callstack", "inline_chare",
     "constrained",
     "ncpy/nonpost", "ncpy/post_before", "ncpy/post_after", "ncpy/samepe",
     "device/remote", "device/samepe", "device/migrate", "device/future", "hapi", "devpersist/remote", "devpersist/samepe",
@@ -1812,6 +1839,7 @@ public:
     else if (s == "nodegroup") runNodegroup();
     else if (s == "qd") runQD();
     else if (s == "pollsource") runPollSource();
+    else if (s == "chare_destroy") runChareDestroy();
     else if (s == "priority") runPriority();
     else if (s == "coroutine") runCoroutine();
     else if (s == "builder") runBuilder();
@@ -2000,6 +2028,24 @@ public:
     }
     std::thread([src] { for (int i = 0; i < SRC_ITEMS; i++) src->items++; }).detach();
   }
+
+  /* one after the other, so that memory of a deleted chare is used again */
+  int onceLeft = 0;
+  void nextOnce() {
+    if (onceLeft-- == 0) {
+      CHECK(CkNumNodes() > 1 || g_onceAlive == 0, "chare_destroy: %d chares left", g_onceAlive.load());
+      CkPrintf("  chare_destroy: 200 chares on chosen PEs and by the seed balancer deleted themselves\n");
+      pass("chare_destroy");
+      return;
+    }
+    const int k = onceLeft;
+    uint32_t f = cbNewFuture([this, k](const CkDynMsgView *v) {
+      CHECK(cbI64(v, 0) == k, "chare_destroy: chare %d answered %lld", k, (long long)cbI64(v, 0));
+      nextOnce();
+    });
+    CkDynCreateChare(Once.chareIdx, k % 2 ? k % CkNumPes() : CKDYN_PE_ANY, MsgB().i64(k).fut(0, f).finish(Once.ep(0)), nullptr);
+  }
+  void runChareDestroy() { onceLeft = 200; nextOnce(); }
 
   void runPriority() {
     uint32_t f = cbNewFuture([this](const CkDynMsgView *v) {

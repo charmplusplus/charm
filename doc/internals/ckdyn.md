@@ -425,7 +425,12 @@ the constructor ep into the header and call `CkCreateChare`,
 insertion); it aborts when the dimension count differs from the class's.
 `CkDynCreateChare` returns in `*out` the id `CkCreateChare` fills in, a
 virtual chare id (negative PE) that is usable for sends and callbacks at
-once; `construct` receives the real id. `CkDynArrayInsert` takes the
+once; `construct` receives the real id. With `out` NULL it passes no id, and
+the runtime makes no `VidBlock` on the creating PE. `CkDynChareDestroy` finds
+the object with `CkLocalChare` (the id holds an index into the PE's table of
+chares, not a pointer) and deletes it; `dispatch` does not use the object after
+the `deliver` hook. The table keeps an empty entry for every chare ever
+constructed on the PE. `CkDynArrayInsert` takes the
 constructor ep from the message header, so the binding must have finished the
 message with the class's `first_ep`; it aborts unless that ep is the
 constructor of an array class, or when that class differs from the array's.
