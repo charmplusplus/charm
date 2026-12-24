@@ -527,6 +527,14 @@ void sendData(const CkObjId& dest, CkDataMsg* m) {
   CkSendMsgArray(CkIndex_ArrayElement::ckPersistentData((CkMessage*)NULL), m, CkArrayID(g), dest.idx.asChild());
 }
 
+// An origin's put, signal or get by message through entry e: sent, and
+// counted in e->staged, which the origin reports at the target's detach.
+void sendStaged(CkTargetCache* e, const CkObjId& owner, CkDataMsg* m) {
+  sendData(owner, m);
+  e->staged++;
+  pe().counts.msgSent++;
+}
+
 // A get's reply: a Converse message to the PE that issued the get
 // (dataHandler). The origin's migration is held until the reply comes (Gets),
 // so it is still there, unless it was deleted.
@@ -787,8 +795,12 @@ inline bool stagedDone(uint64_t applied, uint64_t expected, const CkPersistentOb
   return applied >= expected || po == nullptr || po->rec == nullptr;
 }
 
+// The counter's landed count without the contributions of messages applied
+// here (stagedHere): what direct transfers and .local completions landed.
+inline int64_t directLanded(const CkCounterImpl* c) { return CmiCounterLanded(c->conv) - c->stagedHere; }
+
 bool counterLanded(const CkCounterImpl* c) {
-  return CmiCounterLanded(c->conv) - c->stagedHere >= (int64_t)(c->expected + c->localIssued) &&
+  return directLanded(c) >= (int64_t)(c->expected + c->localIssued) &&
          stagedDone(c->stagedApplied, c->stagedExpected, c->obj);
 }
 
@@ -849,7 +861,7 @@ void landWaitPoll(void* arg, double) {
                "its origins reported, and the completions of transfers that named it in .local, to land (%" PRId64
                " of %" PRIu64 ", of which %" PRIu64 " .local; by message: %" PRIu64 " of %" PRIu64 ")\n",
                CkMyPe(), describe(w->c->owner, b, sizeof(b)),
-               (int64_t)CmiCounterLanded(w->c->conv) - w->c->stagedHere, w->c->expected + w->c->localIssued,
+               directLanded(w->c), w->c->expected + w->c->localIssued,
                w->c->localIssued, w->c->stagedApplied, w->c->stagedExpected);
   }
   CcdCallFnAfter(landWaitPoll, w, 0.05);
@@ -885,7 +897,7 @@ void counterDetached(CkCounterImpl* c) {
     return;
   }
   // for tests: the wait includes .local completions not yet landed
-  if (c->localIssued > 0 && CmiCounterLanded(c->conv) - c->stagedHere < (int64_t)(c->expected + c->localIssued))
+  if (c->localIssued > 0 && directLanded(c) < (int64_t)(c->expected + c->localIssued))
     pe().counts.localHeld++;
   CcdCallFnAfter(landWaitPoll, new LandWait{nullptr, c, CkWallTimer(), false}, 0.05);
 }
@@ -1885,9 +1897,7 @@ struct CkTargetPath {
       local = opts->local_->impl;
       checkLocal(local, "CkPut");
     }
-    sendData(t.owner, newDataMsg(msgHdr(e, t, OpPut, offset, bytes), src, bytes, "CkPut"));
-    e->staged++;
-    pe().counts.msgSent++;
+    sendStaged(e, t.owner, newDataMsg(msgHdr(e, t, OpPut, offset, bytes), src, bytes, "CkPut"));
     if (local != nullptr) {
       local->localIssued++;  // as a direct put's: its destroy counts the completion
       CmiCounterContribute(local->conv, 1);
@@ -1916,9 +1926,7 @@ struct CkTargetPath {
     h.token = po->nextGet++;
     h.replyPe = CkMyPe();
     po->msgGets.emplace(h.token, g);
-    sendData(t.owner, newDataMsg(h, nullptr, 0, "CkGet"));
-    e->staged++;
-    pe().counts.msgSent++;
+    sendStaged(e, t.owner, newDataMsg(h, nullptr, 0, "CkGet"));
   }
   // The stream, or null; a stream or a device region needs device operations.
   static void* streamOf(const CkTarget& t, const CkPutOpts* opts, const char* call) {
@@ -1986,9 +1994,7 @@ void CkSignal(const CkTarget& t) {
 #if CMK_TRACE_ENABLED
     traceUserEvent(pe().evSignal);
 #endif
-    sendData(t.owner, newDataMsg(CkTargetPath::msgHdr(e, t, OpSignal, 0, 0), nullptr, 0, "CkSignal"));
-    e->staged++;
-    pe().counts.msgSent++;
+    sendStaged(e, t.owner, newDataMsg(CkTargetPath::msgHdr(e, t, OpSignal, 0, 0), nullptr, 0, "CkSignal"));
     return;
   }
   if (e->state != CkTargetCache::Attached) prepare(e, t.owner, "CkSignal");
@@ -2891,7 +2897,7 @@ StepHold ownerHoldCause(const CkPersistentObj* po, char* buf, size_t n) {
     if (!counterLanded(c)) {
       snprintf(buf, n, "counter %u: %" PRId64 " of %" PRIu64 " owed have landed (%" PRIu64 " reported by origins, %"
                PRIu64 " .local completions); by message %" PRIu64 " of %" PRIu64, c->id,
-               (int64_t)CmiCounterLanded(c->conv) - c->stagedHere, c->expected + c->localIssued, c->expected,
+               directLanded(c), c->expected + c->localIssued, c->expected,
                c->localIssued, c->stagedApplied, c->stagedExpected);
       return StepHold::Contributions;
     }
@@ -2964,7 +2970,7 @@ void packOwner(CkPersistentObj* po) {
   if (po->countsAsked) {  // for tests: what landed matches what is owed
     bool exact = true, over = false;
     for (const auto& kv : po->counters) {
-      const int64_t landed = CmiCounterLanded(kv.second->conv) - kv.second->stagedHere, owed = (int64_t)(kv.second->expected + kv.second->localIssued);
+      const int64_t landed = directLanded(kv.second), owed = (int64_t)(kv.second->expected + kv.second->localIssued);
       exact = exact && landed == owed;
       over = over || landed > owed;
     }
