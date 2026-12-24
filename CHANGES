@@ -1,6 +1,18 @@
 This file describes the most significant changes. For more detail, use
 'git log' on a clone of the charm repository.
 ================================================================================
+What's new in Charm++ 8.1.3
+================================================================================
+
+A one-change release of the classic Converse line for applications that
+call MPI from worker threads of an MPI-SMP build.
+
+- MPI layer, SMP mode: the new run-time option +mpi_thread_multiple
+  requests MPI_THREAD_MULTIPLE, for applications that call MPI from
+  worker threads, for example through Zoltan2. The default is unchanged
+  (#4617, #4618).
+
+================================================================================
 What's new in Charm++ 8.1.2
 ================================================================================
 
