@@ -63,9 +63,10 @@ Since beta1:
   CkPut, CkGet, CkSignal), for repeated transfers into memory an object
   registers once; owners migrate at AtSync load balancing steps (#4391,
   #4437, #4448; reconverse #343, #351). Device memory regions in CUDA
-  and HIP builds; across processes the NIC must register device memory,
-  or the run uses +lci_no_put_signal or +nordma (#4544; reconverse #390,
-  #391, #392, #405).
+  and HIP builds; across processes, where the NIC refuses to register a
+  region's memory, its transfers are staged through host memory, and a
+  zero-copy buffer it refuses aborts naming +nordma (#4544, #4601;
+  reconverse #390, #391, #392, #405, #421).
 
 - New: asynchronous load balancing. AtSyncStart() and AtSyncWait() split
   AtSync(), and with +LBAsync an element keeps running through the step;
@@ -131,7 +132,9 @@ Since beta1:
   zero-copy receive buffers and CmiAlloc data start 64-byte aligned, which
   makes a NIC write into them 2 to 3.5 times faster on Slingshot (#4550,
   reconverse #402); zero-copy device buffers keep their registrations
-  between transfers (reconverse #418).
+  between transfers, one per allocation, and the registrations of freed
+  memory are released at later registrations (reconverse #418, #425,
+  #426).
 
 - Fixed: the hang from exhaustion of LCI's receive packet pool under
   heavy traffic at 8 to 32 nodes (reconverse #336, #257). A send to a
