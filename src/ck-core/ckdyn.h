@@ -711,7 +711,9 @@ void   CkDynCallAfter(void (*fn)(void *arg, double now), void *arg, double msecs
  *   another thread.
  * - run() is never entered while a hook or another run() of the PE is on the
  *   stack. A hook that runs the scheduler (CkDynExit, or a send to a nodegroup
- *   that is not created yet) does not poll the source.
+ *   that is not created yet) does not poll the source, nor does a program's own
+ *   loop of CsdSchedulePoll. A source that stays ready takes turns with the
+ *   PE's messages.
  * - Any hook may make the call, register_classes included (it runs on one PE of
  *   each process). A source set there is first polled after the PE's start-up,
  *   which can be before the readonly and mainchare hooks. On a PE where no hook
