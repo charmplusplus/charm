@@ -513,7 +513,7 @@ static int diffusionSelectCheck()
   {
     const DiffusionPlannedLoads p = diffusionPlannedLoads(8.0, {1.1}, {8.6});
     const std::vector<DiffusionMove> m = selectCase({1.0, 0.4}, {1.1}, p, {{100.0, 0.0}});
-    expect("a boundary object at the room does not set the seed rule",
+    expect("a boundary object above the room does not set the seed rule",
            m.size() == 1 && m[0].obj == 1);
   }
   // Ties: the neighbour at 7.0 without this process, against 8, and an

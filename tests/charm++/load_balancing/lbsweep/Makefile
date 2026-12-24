@@ -507,8 +507,11 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# p+1, p-1, p+2, ... up to +LBDiffusionNumNbors on both ends. Six with
 	# +LBDiffusionNumNbors 4: four each, step 0 ends at 1.385 against a bound
 	# of 1.038, and in it process 1 sends 4 elements and the improvement check
-	# keeps 3 that its quota allows (5 go without the check; the same line in
-	# 30 runs, half with +randomized_msgq). Eight at the default
+	# keeps 3 that its quota allows (5 go without the check). The planned
+	# loads of all six processes at step 0 are checked too: each lists its
+	# neighbours' in its own neighbour order, which a final load stored in
+	# arrival order breaks. These lines were the same in 30 runs, half with
+	# +randomized_msgq. Eight at the default
 	# (+LBDiffusionNumNbors 6), 20 elements each: four to six each and at
 	# least one with six, so the graph is not complete; step 0 ends at the
 	# bound, 1.477.
@@ -519,6 +522,12 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	cat nbors.out
 	awk -v procs=6 -v least=4 -v most=4 -f nbors.awk nbors.out
 	grep -m1 "process 1: plan out" nbors.out | grep -q "plan out 104.800000, shed 90.000000 in 4 object(s); .* 3 object(s) kept by the improvement check$$"
+	grep -m1 "process 0: planned load" nbors.out | grep -q "planned load 780.000000, neighbours without this process 75.200000 39.200000 12.800000 28.800000$$"
+	grep -m1 "process 1: planned load" nbors.out | grep -q "planned load 287.840000, neighbours without this process 167.040000 295.040000 44.000000 168.960000$$"
+	grep -m1 "process 2: planned load" nbors.out | grep -q "planned load 239.840000, neighbours without this process 199.040000 331.040000 60.000000 172.160000$$"
+	grep -m1 "process 3: planned load" nbors.out | grep -q "planned load 104.000000, neighbours without this process 184.960000 227.040000 197.760000 243.040000$$"
+	grep -m1 "process 4: planned load" nbors.out | grep -q "planned load 184.960000, neighbours without this process 104.000000 197.760000 359.360000 195.840000$$"
+	grep -m1 "process 5: planned load" nbors.out | grep -q "planned load 197.760000, neighbours without this process 104.000000 184.960000 356.160000 211.840000$$"
 	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -n 160 -steps 4 -expect improve -tol 1.4 +LBDebug 2 +balancer DiffusionLB) > nbors.out 2>&1 || { cat nbors.out; exit 1; }
 	cat nbors.out
 	awk -v procs=8 -v least=4 -v most=6 -v reach=1 -f nbors.awk nbors.out
