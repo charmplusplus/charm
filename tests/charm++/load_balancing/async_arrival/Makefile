@@ -137,6 +137,7 @@ test: async_arrival
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +balancer GreedyLB)
 	$(call run, ./async_arrival 4 1 1 0 0 0 2 +p4 +LBAsync +balancer RotateLB)
 	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +balancer RotateLB)
+	$(call run, ./async_arrival 4 1 1 0 0 0 -2 +p4 +LBNoSyncResume +balancer RotateLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBNoSyncResume +balancer DistributedLB)
 	$(call run, ./async_arrival 4 0 1 +p4 +LBAsync +balancer DistributedLB)

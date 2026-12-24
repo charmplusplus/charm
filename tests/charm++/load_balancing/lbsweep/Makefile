@@ -357,6 +357,8 @@ test: lbsweep sync_resume_check
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer GreedyCentralLB)
 	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +LBPeerDecision +LBScatterThreshold 2 +balancer GreedyCentralLB)
 	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +LBForceBatches 3 +balancer GreedyCentralLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +LBPeerDecision +LBScatterThreshold 2 +balancer GreedyCentralLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +LBForceBatches 3 +balancer GreedyCentralLB)
 	$(call run, ./sync_resume_check +p4 -mode 7 -steps 4 -expectsync 4 +balancer GreedyCentralLB)
 	$(call run, ./sync_resume_check +p4 -mode 7 -steps 4 -expectsync 0 +LBNoSyncResume +balancer GreedyCentralLB)
 	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 -needmove 0 +balancer DistributedLB)
