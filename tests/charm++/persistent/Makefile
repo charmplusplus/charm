@@ -249,11 +249,12 @@ endif
 #                             each mode ending in quiescence (#4399)
 #   region_migrate -d         a forwarded expedited message
 #   region_migrate origin_sync owner_sync, and owner_sync -anylb with
-#                             GreedyRefineCentralLB and DiffusionLB: origins
-#                             and owners migrating at RotateLB steps and at a
-#                             balancer that need not move every element
-#                             (DiffusionLB gathers the sync bit through its
-#                             process roots)
+#                             GreedyRefineCentralLB, DiffusionLB and TreeLB
+#                             (tree3-cutoff.json: subtree steps): origins and
+#                             owners migrating at RotateLB steps and at a
+#                             balancer that need not move every element; every
+#                             step resumes on all PEs together (DiffusionLB's
+#                             on its move ledger)
 #   region_migrate late_target   a target made for another object after both
 #                             called AtSync, its owner moving at the step
 #   region_contents +p4 all   which alloc regions' contents a migration carries
@@ -274,9 +275,9 @@ endif
 #     after it), transfers past a piece, a missing counter, use after and a
 #     second destroy, an early re-arm, .local with .done, a pup that drops or
 #     does not reopen a region, ReadyMigrate(false), an action pending at the
-#     pack, destroy and delete at arrival, a bound partner absent, a target
-#     made after the step began, a held arrival that never ends, deleted
-#     holders of targets, a region and a counter-only owner under
+#     pack, destroy and delete at arrival, a bound partner absent, a held
+#     arrival that never ends, deleted holders of targets, a region and a
+#     counter-only owner under
 #     +LBNoSyncResume (P52); and the modes that must pass at a step
 #     (partly_filled, held_owner_gone).
 test-pr: all

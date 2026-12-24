@@ -76,7 +76,7 @@
  *                round time and the time of a round with a step, and a line
  *                MEASURE key=value ... for scripts.
  *
- *   flip         (-flip K) The step's bit follows the owners (Synchronized
+ *   flip         (-flip K) Steps with owners and steps without (Synchronized
  *                resume). max(4, PEs) elements of array Flip, element i on
  *                PE i % PEs, each own a counter of 1 without an action whose
  *                counter-only target element i+1 holds (never used). R steps
@@ -84,8 +84,10 @@
  *                ResumeFromSync of step K each destroys its counter, and the
  *                next step starts once every destroy is done. The steps
  *                resumed on every PE together, summed over the PEs, must be
- *                K x PEs (with 2 PEs or more): the bit is 1 for K steps, then
- *                0. Run it with any balancer.
+ *                R x PEs (with 2 PEs or more): every step resumes together,
+ *                the K with owners and the rest without. Run it with any
+ *                balancer. Under +LBNoSyncResume the first counter aborts
+ *                (P52).
  *
  *   late_target  A target made for another object after both called AtSync
  *                (run with +balancer RotateLB, 2 PEs or more). Element 0 of

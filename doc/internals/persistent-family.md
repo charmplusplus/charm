@@ -655,11 +655,12 @@ fourth at the new PE.
    entry becomes `Unattached`; Converse sends the process's notice when its
    last handle to that region or counter goes. It returns true when the owner
    has origins other than itself: `emigrate` then sets the migration
-   message's `persistentArrival` (for an arrival the balancer counts). An
-   owner that has such origins only since `ckAboutToMigrate` (a target made
-   there for another object, after step 1's check) aborts here at a step not
-   resumed together, before `packOwner`: its arrival would be held at a step
-   whose resume does not wait for it.
+   message's `persistentArrival` (for an arrival the balancer counts). This
+   covers an owner that has such origins only since its `AtSync` or its
+   `ckAboutToMigrate` (a target made then for another object): its arrival is
+   held like any other, and the step's resume, always global since regions
+   and counters refuse `+LBNoSyncResume`, waits for it (`region_migrate
+   late_target`).
 3. **`CkPersistentPupElement`**, called by `pupElementsFor` before the
    element's own pup (when packing, only for an element with a record; the
    caller packs a 0 otherwise). Its first int is twice the number of entries,
@@ -715,9 +716,9 @@ fourth at the new PE.
    resumes the step from one global reduction after every PE's arrivals are
    counted (`CentralLB::MigrationDoneImpl`, `DistBaseLB::MigrationDone` on the
    ledger, `TreeLB::lb_done`), so no object's `ResumeFromSync` runs before
-   every origin has the new access. Otherwise each PE resumes when its own
-   share is done, which an origin's PE can reach before the owner's update;
-   hence the check in step 1. A group or chare origin is not stopped by the
+   every origin has the new access. Every step with a region or counter is
+   resumed together: under `+LBNoSyncResume`, where each PE resumes when its
+   own share is done, no region or counter can be made (P52). A group or chare origin is not stopped by the
    step; the manual tells the program to keep it from using the targets until
    the step is over.
 

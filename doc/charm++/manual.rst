@@ -4246,7 +4246,8 @@ Below are the descriptions about the compiler and runtime options:
         stopped or in transit; in particular, it starts no new step from
         a single trigger and has no migratable non-``AtSync()``
         objects. Aborts if combined
-        with *+LBSyncResume*, *+LBAsync* / ``CkLBSetAsync(true)``, or
+        with *+LBSyncResume*, *+LBAsync* / ``CkLBSetAsync(true)``, a
+        restart from a checkpoint taken in asynchronous mode, or
         persistent regions and counters (``CkRegion``, ``CkCounter``).
 
    -  | *+LBAsync*
@@ -12216,7 +12217,7 @@ migrate with it; at the new PE the runtime system sends each origin object the
 new access (one message), and the load balancer counts the owner's arrival only
 once every origin object has acknowledged it (one message back). Because every
 load-balancing step resumes every PE together by default (including TreeLB
-subtree steps and HybridBaseLB), every origin has the new access before any
+subtree steps), every origin has the new access before any
 ``ResumeFromSync``. Creating a ``CkRegion`` or ``CkCounter`` under
 ``+LBNoSyncResume`` aborts, saying to drop the flag. An origin that does not
 call ``AtSync`` (a group branch, a chare, or an element of

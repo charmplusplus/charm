@@ -1250,6 +1250,9 @@ void LBManager::pup(PUP::er& p)
   // the restarted run still wins (lbApplyAsync).
   bool asyncMode = _lb_args.lbAsync();
   p | asyncMode;
+  if (p.isUnpacking() && asyncMode && !_lb_args.syncResume())
+    CmiAbort("Charm++: a checkpoint taken in asynchronous balancing mode (+LBAsync or "
+             "CkLBSetAsync(true)) cannot be restarted with +LBNoSyncResume [combo M91]\n");
   if (p.isUnpacking()) lbApplyAsync(asyncMode);
   if (p.isUnpacking())
   {

@@ -1452,7 +1452,9 @@ every N iterations migrates few elements; the cost falls only on the owners that
 - for an owner whose targets other objects hold: a target made for another object between its `AtSync`
   and its migration (also in `ckAboutToMigrate`) at a load-balancing step not resumed together, and a
   load-balancing step whose balancer does not gather the resume bit (step 5 of the protocol) without
-  `+LBSyncResume`;
+  `+LBSyncResume`. *Superseded by synchronized resume (Q243, charm#4609): every load-balancing step now
+  resumes on every PE together, so neither abort exists; regions and counters refuse
+  `+LBNoSyncResume` (P52).*;
 - a destroy of an owner's region or counter, or the deletion of the owner element alone, between its
   arrival at the new PE and its `ResumeFromSync`, `ckJustMigrated` included (Q36, Q41). A destroy or
   deletion that another object asks for in that interval is deferred by the owner, for example to its
@@ -1503,7 +1505,10 @@ every N iterations migrates few elements; the cost falls only on the owners that
    travels on the balancer's gathered data (CentralLB's statistics message, the reductions of TreeLB and
    the distributed balancers), is ORed and returned with the decisions. Other load-balancing steps resume as they
    otherwise would. Two kinds of step do not gather the bit, a TreeLB step that balances only within
-   subtrees and a balancer derived from HybridBaseLB; there such an owner needs `+LBSyncResume`. A
+   subtrees and a balancer derived from HybridBaseLB; there such an owner needs `+LBSyncResume`.
+   *Superseded by synchronized resume (Q243, charm#4609): every load-balancing step, TreeLB's subtree
+   steps included, resumes on every PE together unless `+LBNoSyncResume` is given, which regions and
+   counters refuse (P52); the per-PE bit and its gathering are gone.* A
    target made for an array element that is never inserted is never acknowledged, so the load-balancing step does not
    end; the owner's new PE prints a warning after 5 s and every 10 s after that.
 
