@@ -1202,8 +1202,9 @@ details 5.1). The steps:
    records do. Then each origin object in the
    records gets one `OpUpdate` (`sendUpdates`) with the new epoch, the owner's
    PE and incarnation and, per target, a `CmiTarget` made from the new region
-   and counter (`CmiTargetMake`, which pairs them in Converse again); the
-   objects other than the owner itself are entered in `acksWaiting` (a hash
+   and counter (`CmiTargetMake`; the pairing above has paired every region
+   and counter an origin record names, so this call only makes the target);
+   the objects other than the owner itself are entered in `acksWaiting` (a hash
    set by object, `CkObjIdHash`: one lookup per acknowledgement), and the
    owner's own targets are updated at once (`toSelf`). At the origin
    (`handleUpdate`) each key's entry is found or created and takes the access
