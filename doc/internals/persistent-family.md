@@ -1056,7 +1056,9 @@ its statistics and decisions so steps with persistent owners resumed together.
 That bit, `CkPersistentStepNeedsSync`, the per-balancer bit plumbing in
 `CentralLB`, `TreeLB`, `DistributedLB`, and `DiffusionLB`, the timing rule
 against making a target for another object between `AtSync` and migration
-(`region_errors about_target`, `late_target`), and the `TreeLB` subtree-step
+(`region_errors about_target`, `late_target`; such a target is now held for
+by `CkPersistentPack`'s arrival hold and tested passing by `region_migrate
+late_target`), and the `TreeLB` subtree-step
 refusal (`P4`) were removed once synchronized resume became the default,
 since every step now resumes together (and `+LBNoSyncResume` is refused at
 region/counter creation). `LBManager::takeSyncResume` counts the steps resumed
