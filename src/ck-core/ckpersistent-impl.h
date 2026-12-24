@@ -12,6 +12,10 @@
 #include <vector>
 
 struct CkPersistentObj;
+
+// ckdyn.C: ep is an entry of a language binding (CkDyn), which reads a counter's
+// round from the message its action sends.
+bool CkDynTakesSysMsg(int ep);
 class LBManager;
 
 // An origin object's key for one target it uses: the owner (its incarnation,

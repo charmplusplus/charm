@@ -1853,7 +1853,6 @@ The origin opens the target once, and puts in every round:
    ...
    CkDynPutOpts o;
    memset(&o, 0, sizeof o);
-   o.local = -1;                          /* no counter; 0 would name counter 0 */
    o.done = source_free; o.arg = src;     /* src may be reused when this runs */
    CkDynPut(&me, target, src, n, &o);
 
@@ -1872,8 +1871,8 @@ The owner's entry ``halo`` runs once per round:
 - The action's callback has kind TARGET. If its ``refnum`` is not 0, the view
   carries that number and not the round. The round is cut to the width of the
   reference number (``CkDynRefnumBytes()``).
-- A put with ``local`` set to a counter of ``me`` lowers that counter when the
-  source may be reused. Give ``local`` or ``done``, not both.
+- A put with ``has_local`` set and ``local`` a counter of ``me`` lowers that
+  counter when the source may be reused. Give ``local`` or ``done``, not both.
 - ``CkDynGet`` reads a piece and does not lower its counter. ``CkDynSignal``
   lowers the counter of a target with no transfer. Region -1 in
   ``CkDynPutTargetMake`` makes a target for a counter only. Its capacity is 0.
@@ -1885,13 +1884,18 @@ The owner's entry ``halo`` runs once per round:
   packs that memory itself, and its ``unpack`` hook calls
   ``CkDynRegionReopen(target, region, buf)`` with the new address, where
   ``target`` is the hook's argument. A region from ``CkDynRegionAlloc``
-  needs nothing.
+  needs nothing. Every region of the binding's own memory must be reopened
+  before the ``unpack`` hook returns.
+- An object that made a region with ``CkDynRegionCreate`` destroys it, and
+  waits for ``done``, before the object is deleted. Otherwise the binding cannot
+  know when the runtime has stopped using the memory.
 - ``CkDynRegionDestroy`` and ``CkDynCounterDestroy`` free the integer at once.
   ``done`` receives an empty message when the memory is no longer used. Destroy
   regions and counters before deleting the objects that hold their targets.
 - A checkpoint does not preserve them for use. After a restart a restored
   region, counter or target aborts on use. Destroy them before the checkpoint,
-  or make new ones after the restart.
+  or destroy (close) the restored ones after the restart, which releases their
+  integers, and make new ones. ``done`` is then sent at once.
 
 .. _ckdyn-coro:
 

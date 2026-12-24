@@ -1145,9 +1145,6 @@ void ctlHandler(void* msg) {
 
 /****************************** counters ******************************/
 
-}  // namespace
-bool CkDynTakesSysMsg(int ep);  // ckdyn.C: an entry of a language binding, which reads the round from the message
-namespace {
 inline bool takesDataMsg(int ep) {
   const int m = _entryTable[ep]->msgIdx;
   return m == CMessage_CkDataMsg::__idx || m == -1;  // CkDataMsg* or CkMessage*

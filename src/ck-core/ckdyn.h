@@ -476,8 +476,9 @@ int  CkDynCreateGroup       (int chare_idx, CkDynMsg *ctor);
 int  CkDynCreateNodeGroup   (int chare_idx, CkDynMsg *ctor);
 /* Deletes a chare and calls the destruct hook, on the chare's PE; `me` is the
  * target the construct hook got. In a hook of the chare it must be the last use of
- * the chare. Nobody may send to it afterwards. CkDynCreateChare with out NULL
- * keeps no record of the chare on the creating PE, so nothing remains. */
+ * the chare. Nobody may send to it afterwards; a late message aborts. An empty
+ * entry of the PE's table of chares remains, and, unless CkDynCreateChare got
+ * out NULL, one on the creating PE. */
 void CkDynChareDestroy      (const CkDynTarget *me);
 int  CkDynCreateArray       (int chare_idx, CkDynMsg *ctor, const CkDynArrayOpts *o);        /* returns aid */
 /* The constructor message must have been finished with the class's constructor
@@ -695,18 +696,27 @@ int    CkDynDevPersistMode(const CkDynDevPersist *p, const void *handle);
 /* Memory from the runtime, freed when the destroy completes; its contents
  * migrate with the object. skip_dead: CkRegion::SkipDeadContents. */
 int    CkDynRegionAlloc(const CkDynTarget *me, uint64_t bytes, int mem, int device, int skip_dead);
-/* The binding's own memory. The unpack hook of a migrating object calls
- * CkDynRegionReopen with the buffer it unpacked. */
+/* The binding's own memory. The unpack hook of a migrating object must call
+ * CkDynRegionReopen, with the buffer it unpacked, for each such region before
+ * it returns; the arrival aborts otherwise. A device buffer may be on another
+ * device than before. The runtime uses buf until CkDynRegionDestroy's `done`
+ * arrives: destroy the region and wait for `done` before `me` is deleted.
+ * Deleting `me` first starts the destroy with no notice, and the binding cannot
+ * know when it may free buf. */
 int    CkDynRegionCreate(const CkDynTarget *me, void *buf, uint64_t bytes, int mem, int device);
 void   CkDynRegionReopen(const CkDynTarget *me, int region, void *buf);
 void  *CkDynRegionData(const CkDynTarget *me, int region);      /* changes when the object migrates */
 int    CkDynRegionAddPiece(const CkDynTarget *me, int region, uint64_t offset, uint64_t bytes);  /* 0, 1, ... */
-/* done (NULL: none) receives an empty message once the memory is no longer used. */
+/* done (NULL: none) receives an empty message once the memory is no longer used.
+ * Regions, counters and targets restored from a checkpoint cannot be used, but
+ * their destroy and close calls release the handles; `done` is then sent at
+ * once. In the destruct hook of the copy that a migration leaves behind the
+ * destroy calls do nothing and send no `done`: the object lives on elsewhere. */
 void   CkDynRegionDestroy(const CkDynTarget *me, int region, const CkDynCallback *done);
 
 /* The n-th transfer of a round runs `action`, a TARGET callback to an entry
  * method, normally of `me`. The hook sees a CKDYN_MSGKIND_SYS message whose
- * refnum is the round (1, 2, ...). NULL: no action, poll CkDynCounterValue. */
+ * refnum is the round (1, 2, ..., cut to CkDynRefnumBytes()). NULL: no action, poll CkDynCounterValue. */
 int    CkDynCounterCreate(const CkDynTarget *me, int n, const CkDynCallback *action, int flags);
 void   CkDynCounterRearm(const CkDynTarget *me, int counter, int n);
 int    CkDynCounterValue(const CkDynTarget *me, int counter);
@@ -728,11 +738,14 @@ typedef struct CkDynPutOpts {
   uint64_t     offset;       /* within the piece */
   uint64_t     stream;       /* cudaStream_t / hipStream_t the transfer follows; read when has_stream */
   int          has_stream;
-  int          local;        /* a counter of `me`, lowered when the source may be reused; -1: none */
+  int          has_local;
+  int          local;        /* a counter of `me`, lowered when the source may be reused; read when has_local */
+  int          flags;        /* must be 0 */
   CkDynBufDone done;         /* or a function, called on this PE at that time with arg; NULL: none */
   void        *arg;
+  uint64_t     reserved[2];  /* must be 0 */
 } CkDynPutOpts;
-/* opts NULL: offset 0, no stream, no notice. For a get, `local` and `done` say
+/* opts NULL or all zero: offset 0, no stream, no notice. For a get, `local` and `done` say
  * that dst holds the data. */
 void   CkDynPut(const CkDynTarget *me, int target, const void *src, uint64_t bytes, const CkDynPutOpts *opts);
 void   CkDynGet(const CkDynTarget *me, int target, void *dst, uint64_t bytes, const CkDynPutOpts *opts);

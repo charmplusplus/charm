@@ -3,6 +3,7 @@
  * doc/internals/ckdyn.md for how the pieces fit.
  */
 #include "ckdyn-impl.h"
+#include "ckpersistent-impl.h"
 #include "register.h"
 #include "ckcheckpoint.h"
 #include "LBManager.h"
@@ -2826,7 +2827,7 @@ struct PersistCall {
   CkDynPersist &ps;
   const char *what;
   PersistCall(const CkDynTarget *me, const char *w)
-    : obj(find(me, w)), scope(obj), ps(record(me, obj)), what(w) {}
+    : obj(find(me, w)), scope(obj), ps(record(me, obj, w)), what(w) {}
   CkRegion &region(int i) { return at(ps.regions, i, "region"); }
   CkCounter &counter(int i) { return at(ps.counters, i, "counter"); }
   CkTarget &target(int i) { return at(ps.targets, i, "put target"); }
@@ -2838,13 +2839,14 @@ private:
     if (c == nullptr) CkAbort("%s: the object it is called for is not on this PE", w);
     return c;
   }
-  static CkDynPersist &record(const CkDynTarget *me, Chare *c) {
+  static CkDynPersist &record(const CkDynTarget *me, Chare *c, const char *w) {
     CkDynObj *d = nullptr;
     switch (me->kind) {
       case CKDYN_MAINCHARE: d = &static_cast<MainchareDyn *>(c)->d; break;
       case CKDYN_CHARE:     d = &static_cast<ChareDyn *>(c)->d; break;
       case CKDYN_GROUP:     d = &static_cast<GroupDyn *>(c)->d; break;
-      default:              d = &static_cast<ArrayElemDyn *>(c)->d; break;
+      case CKDYN_ARRAY:     d = &static_cast<ArrayElemDyn *>(c)->d; break;
+      default: CkAbort("%s: called for a target of kind %d, which is not one object", w, (int)me->kind);
     }
     if (d->persist == nullptr) d->persist = new CkDynPersist;
     return *d->persist;
@@ -2857,6 +2859,13 @@ private:
 
 static CkCallback persistCallback(const CkDynCallback *cb) {
   return cb ? CkDynMakeCallback(cb, true) : CkCallback(CkCallback::ignore);
+}
+
+/* One restored from a checkpoint names nothing in the runtime (valid() is
+ * false), and its destroy() aborts: only its handle is released. */
+template <class T> static void destroyHeld(T &x, const CkDynCallback *done) {
+  if (x.valid()) x.destroy(persistCallback(done));
+  else if (done) persistCallback(done).send();
 }
 
 /* A counter's action may be any CkDyn entry: dispatch views its system message. */
@@ -2885,7 +2894,7 @@ extern "C" int CkDynRegionAddPiece(const CkDynTarget *me, int region, uint64_t o
 }
 extern "C" void CkDynRegionDestroy(const CkDynTarget *me, int region, const CkDynCallback *done) {
   PersistCall c(me, "CkDynRegionDestroy");
-  c.region(region).destroy(persistCallback(done));
+  destroyHeld(c.region(region), done);
   c.ps.regions.v[region].reset();
 }
 
@@ -2908,7 +2917,7 @@ extern "C" int CkDynCounterValue(const CkDynTarget *me, int counter) {
 }
 extern "C" void CkDynCounterDestroy(const CkDynTarget *me, int counter, const CkDynCallback *done) {
   PersistCall c(me, "CkDynCounterDestroy");
-  c.counter(counter).destroy(persistCallback(done));
+  destroyHeld(c.counter(counter), done);
   c.ps.counters.v[counter].reset();
 }
 
@@ -2968,9 +2977,11 @@ static CkPutOpts putOpts(PersistCall &c, const CkDynPutOpts &o) {
   CkPutOpts r;
   r.offset((size_t)o.offset);
   if (o.has_stream) r.stream((void *)(uintptr_t)o.stream);
-  if (o.local >= 0) r.local(&c.counter(o.local));
+  if (o.flags != 0 || o.reserved[0] != 0 || o.reserved[1] != 0)
+    CkAbort("%s: a field of CkDynPutOpts that must be 0 is not; zero the struct first", c.what);
+  if (o.has_local) r.local(&c.counter(o.local));
   if (o.done) {
-    if (o.local >= 0) CkAbort("%s: give local or done, not both", c.what);
+    if (o.has_local) CkAbort("%s: give local or done, not both", c.what);
     r.done(zcDoneCallback(o.done, o.arg));
   }
   return r;

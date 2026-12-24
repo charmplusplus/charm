@@ -1240,6 +1240,31 @@ static int64_t dmainCtor(Obj *o, const CkDynMsgView *v) {
   return 0;
 }
 
+/* Regions, a counter and a put target that DMain holds during the checkpoint.
+ * After a restart they cannot be used, but they can be destroyed or closed, which
+ * frees their handles. */
+static double g_dmainOwn[4];
+static void dmainPersistMake(Obj *o) {
+  const CkDynTarget *me = &o->t;
+  CHECK(CkDynRegionAlloc(me, 64, CKDYN_MEM_HOST, 0, 0) == 0 &&
+        CkDynRegionCreate(me, g_dmainOwn, sizeof g_dmainOwn, CKDYN_MEM_HOST, 0) == 1 &&
+        CkDynCounterCreate(me, 1, nullptr, 0) == 0, "checkpoint: handles of the main chare's regions and counter");
+  std::vector<char> b(CkDynPutTargetBytes());
+  CkDynPutTargetMake(me, -1, -1, 0, me, b.data());
+  CHECK(CkDynPutTargetOpen(me, b.data()) == 0, "checkpoint: handle of the main chare's put target");
+}
+static void dmainPersistDrop(Obj *o, std::function<void()> then) {
+  const CkDynTarget *me = &o->t;
+  int *left = new int(3);
+  auto done = [left, then] {
+    return cbFutureCb(CkMyPe(), cbNewFuture([left, then](const CkDynMsgView *) { if (--*left == 0) { delete left; then(); } }));
+  };
+  CkDynPutTargetClose(me, 0);
+  for (int i = 0; i < 2; i++) { CkDynCallback cb = done(); CkDynRegionDestroy(me, i, &cb); }
+  CkDynCallback cb = done();
+  CkDynCounterDestroy(me, 0, &cb);
+}
+
 /* resumed: the checkpoint callback, with the marker as its reference number.
  * In the checkpointing run it reports to TestMain; after +restart it is the
  * whole test. */
@@ -1247,7 +1272,10 @@ static int64_t dmainResumed(Obj *o, const CkDynMsgView *v) {
   CHECK(CkMyPe() == 0, "DMain.resumed on PE %d", CkMyPe());
   CHECK(v->refnum == CKPT_MARKER, "DMain.resumed: reference number %u, expected the marker %u", v->refnum, CKPT_MARKER);
   CHECK(o->s.counter == CKPT_STATE, "DMain.resumed: state %lld, expected %lld", (long long)o->s.counter, (long long)CKPT_STATE);
-  if (g_dmainBuiltHere) { CkDynFutureSet(0, (uint32_t)o->s.fid, emptyMsg()); return 0; }
+  if (g_dmainBuiltHere) {
+    dmainPersistDrop(o, [o] { CkDynFutureSet(0, (uint32_t)o->s.fid, emptyMsg()); });
+    return 0;
+  }
   bool staleRestart = false;
   for (char **a = CkGetArgv(); *a; a++) if (strcmp(*a, "-stalerestart") == 0) staleRestart = true;
   if (staleRestart) {
@@ -1271,8 +1299,12 @@ static int64_t dmainResumed(Obj *o, const CkDynMsgView *v) {
            v->refnum, (long long)o->s.counter, (int)v->kind);
   CHECK(cbUnpacks() > 0, "restart: no unpack call on PE 0");
   CkPrintf("PASS restart: unpack saw the registered chare index in the target (%lld objects on PE 0)\n", (long long)cbUnpacks());
-  CkPrintf("ALL DONE (restart)\n");
-  CkDynExit(0);
+  dmainPersistDrop(o, [o] {
+    dmainPersistMake(o);                     /* the same handles again */
+    CkPrintf("PASS restart: handles of restored regions, counters and targets were released and used again\n");
+    CkPrintf("ALL DONE (restart)\n");
+    CkDynExit(0);
+  });
   return 0;
 }
 
@@ -1557,8 +1589,8 @@ static int64_t regRound(Obj *o, const CkDynMsgView *v) {
       for (uint32_t k = 0; k < n; k++) src[k] = regByte(me, regNeighbour(me, s), g.round, k);
       CkDynPutOpts opt;
       memset(&opt, 0, sizeof opt);
-      opt.local = odd ? -1 : g.srcs;
       if (odd) { opt.done = regDone; opt.arg = o; }
+      else { opt.has_local = 1; opt.local = g.srcs; }
       if (g_regionPast && me == 0) {
         CkPrintf("  putting past the end of a piece; the put must abort\n");
         CkDynPut(&o->t, g.out[s], src, n + 1, &opt);
@@ -1606,7 +1638,7 @@ static int64_t regUse(Obj *o, const CkDynMsgView *v) {
   memset(o->order.data(), 0, REG_TOTAL);
   CkDynPutOpts opt;
   memset(&opt, 0, sizeof opt);
-  opt.local = -1; opt.done = regDone; opt.arg = o;
+  opt.done = regDone; opt.arg = o;
   CkDynGet(&o->t, g.out[1], regBuf(o, 0), REG_BYTES[0], &opt);
   opt.offset = REG_GET_OFF;
   CkDynGet(&o->t, g.outOwn, regBuf(o, 1), REG_OWN * sizeof(double) - REG_GET_OFF, &opt);
@@ -2430,6 +2462,7 @@ public:
   void runCheckpoint() {
     CHECK(g_dmain != nullptr, "checkpoint: DMain was not constructed on PE 0");
     g_dmain->s.counter = CKPT_STATE;
+    dmainPersistMake(g_dmain);
     /* the first section of the run (root PE 0, index 0, generation 1), for
        the -stalerestart restart run */
     if (sects.count("Aeven")) g_dmain->s.heldSid = sects["Aeven"].sid;

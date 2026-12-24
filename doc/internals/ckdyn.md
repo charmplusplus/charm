@@ -1189,7 +1189,8 @@ therefore already unpacked, and the hook can call `CkDynRegionReopen` for a
 region over memory that it has just unpacked. The array element is in its
 location record before its `pup` runs, so `localChare` finds it from the hook.
 A checkpoint writes the same data. A restored region, counter or target
-aborts on use, as in C++.
+aborts on use, as in C++. Its destroy or close call only empties the slot
+(`destroyHeld`) and sends `done` at once.
 
 **The object a call is made for.** `CkRegion` and `CkCounter` take the running
 object as the owner of a new region or counter. The first use of a target, and
