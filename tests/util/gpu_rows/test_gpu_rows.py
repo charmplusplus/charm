@@ -147,22 +147,27 @@ def check_callback_types(tmp):
     check("other types", [rows.IGNORE, rows.RESUME_THREAD, rows.SECTION],
           [TYPE[n] for n in ("ignore", "resumeThread", "bcastSection")])
 
-    # PE 0's poll sends to a section of three, answers a CCS request and sets a
-    # future (here: run()). The section's elements run on PE 2, in the other
-    # process, and on PEs 1 and 0: the callback starts with PE 0's, at 1250.
+    # PE 0's poll sends to a section of three and then a message to run(), for a
+    # completion seen in the microsecond of the section's last record. Later it
+    # answers a CCS request and sets a future (here: run()). The section's
+    # elements run on PE 2, in the other process, and on PEs 1 and 0: the
+    # callback starts with PE 0's, at 1250.
     folder = tmp + "/kinds"
     os.mkdir(folder)
     begin = "2 0 %d %d %d 0 64 0 0 0"
     end = "3 0 %d %d %d 0 64 0"
     write_logs(folder, {
         0: ["1 0 %d %d %d 0 64 0" % m for m in (
-            (DONE, 1200, 50), (DONE, 1201, 51), (DONE, 1202, 52), (RUN, 1212, 60))]
+            (DONE, 1200, 50), (DONE, 1201, 51), (DONE, 1202, 52), (RUN, 1203, 53),
+            (RUN, 1212, 60))]
            + [begin % (DONE, 1250, 52), end % (DONE, 1260, 52),
+              begin % (RUN, 1270, 53), end % (RUN, 1280, 53),
               begin % (RUN, 1400, 60), end % (RUN, 1410, 60)],
         1: [begin % (DONE, 1300, 51), end % (DONE, 1310, 51)],
         2: [begin % (DONE, 1230, 50), end % (DONE, 1240, 50)]})
     write_gputrace(folder, 0, more=[
-        (TYPE["bcastSection"], 7, 1019, 1200.2, 1203.6, 1190, 1192),
+        (TYPE["bcastSection"], 7, 1019, 1200.2, 1202.5, 1190, 1192),
+        (SEND_ARRAY, 7, 1022, 1202.7, 1203.3, 1197, 1198),
         (TYPE["replyCCS"], 7, 1020, 1210.0, 1210.4, 1194, 1195),
         (TYPE["sendFuture"], 7, 1021, 1212.1, 1212.5, 1205, 1206)])
     write_gputrace(folder, 1, kernels=False)
@@ -175,15 +180,16 @@ def check_callback_types(tmp):
           ("3", "70.0"))
     check("CCS reply", lines["(CCS reply)"],
           ["1", "1.0", "15.0", "15.0", "-", "-", "-", "-"])
+    # The future's stages are longer than those of the message after the section.
     check("future", lines["run()"],
-          ["1", "1.0", "6.1", "6.1", "187.9", "187.9", "195.0", "195.0"])
+          ["2", "1.0", "6.1", "6.1", "187.9", "187.9", "195.0", "195.0"])
 
     trace = rows.Trace(folder + "/app.sts")
     process = rows.Process(trace.path(trace.gpu[0]))
     rows.find_callbacks(trace, process, {pe: rows.PeLog(trace, pe) for pe in trace.logs})
-    check("the section's callback and its start",
-          [(c.callback, c.start) for c in process.completions if c.type == rows.SECTION],
-          [("done()", 1250.0)])
+    check("callback and start of the section and of the message after it",
+          [(c.callback, c.start) for c in process.completions
+           if 1200 < c.seen < 1204], [("done()", 1250.0), ("run()", 1270.0)])
 
 
 def main():

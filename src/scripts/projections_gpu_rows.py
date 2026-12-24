@@ -403,10 +403,9 @@ def find_callbacks(trace, process, logs):
             i += 1
             events = [event]
             if c.type == SECTION:  # starts with the first element to run
-                for t, event, e in sent[i:]:
-                    if t > last or e != entry:
-                        break
-                    events.append(event)
+                while i < len(sent) and sent[i][0] <= last and sent[i][2] == entry:
+                    events.append(sent[i][1])
+                    i += 1
             c.callback = trace.entry_names.get(entry, "entry %d" % entry)
             # Other processes have clocks of their own: no start from them.
             starts = [t for q in mine for event in events
