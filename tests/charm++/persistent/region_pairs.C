@@ -13,8 +13,9 @@
  * action checks the data, re-arms and starts the next round. Once the last
  * round's action has run and Q's last puts are done, the main chare destroys
  * Q's array whole and waits for quiescence, so the destruction has reached PE
- * 0 and erased P[0]'s origin records (CkPersistentArrayGone); checked: P[0]
- * asks no origin for counts at the step. P[0] then calls AtSync, RotateLB
+ * 0 and erased P[0]'s origin records (CkPersistentArrayGone); checked: PE 0
+ * erased one record per target Q held (originsErased), and P[0] asks no
+ * origin for counts at the step. P[0] then calls AtSync, RotateLB
  * migrates it (checked), and in its ResumeFromSync it destroys, without
  * waiting, in the mode's order:
  *
@@ -83,7 +84,7 @@ class Main : public CBase_Main {
   size_t nextMode = 0;
   int cur = -1, puts = 0, nTargets = 0, from = -1, to = -1;
   bool rounds = false;
-  uint64_t countRequests = 0;
+  uint64_t countRequests = 0, originsErased = 0;
   CProxy_P p;
   CProxy_Q q, q2;
 
@@ -91,6 +92,7 @@ class Main : public CBase_Main {
     if (!rounds || puts < nTargets) return;
     wdStage = "the destruction of the origin's array";
     countRequests = CkPersistentMigrationCountsHere().countRequests;
+    originsErased = CkPersistentMigrationCountsHere().originsErased;
     CProxy_CkArray(q.ckGetArrayID()).ckDestroy();
     CkStartQD(CkCallback(CkIndex_Main::originsGone(), thisProxy));
   }
@@ -149,7 +151,12 @@ public:
     puts++;
     maybeDestroyOrigins();
   }
+  // P[0] is on PE 0 with Main: its records of Q's targets are erased
   void originsGone() {
+    const uint64_t erased = CkPersistentMigrationCountsHere().originsErased - originsErased;
+    if (erased != (uint64_t)nTargets)
+      CkAbort("region_pairs: %s: destroying the origin's array erased %llu origin records on PE 0, expected %d\n",
+              modeNames[cur], (unsigned long long)erased, nTargets);
     wdStage = "the step and the destroys";
     p[0].step();
   }

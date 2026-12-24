@@ -3241,8 +3241,12 @@ void CkPersistentArrayGone(CkArrayID aid) {
     if (found == pe().byInc.end()) continue;
     CkPersistentObj* po = found->second;
     for (auto it = po->origins.begin(); it != po->origins.end();) {
-      if (inArray(it->origin)) it = po->origins.erase(it);
-      else ++it;
+      if (inArray(it->origin)) {
+        it = po->origins.erase(it);
+        pe().counts.originsErased++;
+      } else {
+        ++it;
+      }
     }
     // Kale's decision Q67
     for (const CkObjId& w : po->countsWaiting)
