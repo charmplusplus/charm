@@ -437,10 +437,11 @@ endif
 	# every element has a PE of its own, no placement is better, and nothing
 	# may move (-maxmig 0). Uniform loads that the elements on every fourth PE
 	# report 5% high, on PEs that change at every step (-noise), in one
-	# process of 8 PEs and, in the 2-process run, in two of 4; loads that
+	# process of 8 PEs and in two of 4; loads that
 	# differ and change at every step (-profile ramp) in one process (in
 	# several, the process loads change too, and moves between them are due).
-	$(call run, ./lbsweep +p8 -n 7 -steps 6 -profile uniform -nonmig 0 -noise 0.05 -expect improve -tol 1.01 -maxmig 0 +balancer DiffusionLB)
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p8 -n 7 -steps 6 -profile uniform -nonmig 0 -noise 0.05 -expect improve -tol 1.01 -maxmig 0 +balancer DiffusionLB)
+	$(RUN_PROCS) $(call run, ./lbsweep +p8 -n 7 -steps 6 -profile uniform -nonmig 0 -noise 0.05 -expect improve -tol 1.01 -maxmig 0 +balancer DiffusionLB)
 	TESTRUN_PROCS=1 $(call run, ./lbsweep +p8 -n 8 -steps 6 -profile ramp -nonmig 0 -expect improve -tol 1.01 -maxmig 0 +balancer DiffusionLB)
 	# The decision on a PE that leaves or stays; broadcast, scattered (threshold
 	# 2 reaches the copy loop of ScatterMigrationResults), in the search; and

@@ -309,8 +309,8 @@ that follow noise in the measured loads remain: an object that fits nowhere
 under the cap goes to a PE that its measured load makes the lightest, and a
 small change in the loads changes which one. On lbsweep with 15 or 23
 elements of equal load in one process of 8 PEs, reported 5% high on every
-fourth PE (`-noise 0.05`), 7 elements move at every step, with this rule and
-without it.
+fourth PE (`-noise 0.05`), several elements still move at every step, with
+this rule and without it (7 per step in the runs measured).
 
 When every load is zero (no instrumentation, no loads set), the cap is zero,
 every object stays, and nothing moves; DiffusionLB does not count objects as
