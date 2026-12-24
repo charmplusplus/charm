@@ -9,11 +9,34 @@
  * again until Q[1] has issued its two puts (a flag in the process), so the
  * puts are queued on PE 0 when it destroys C and the region in one entry method, in
  * that order (counter_first) or the other. The manual allows either order
- * without waiting. Checked: both destroy callbacks come, the two puts are
- * applied (none dropped), C's round does not run its action after the
- * destroys were called, and C's destroy waited for the region naming it
- * (counterWaits). Without that wait the puts find C's Converse destroy begun
- * and abort ("which is destroyed (+region_messages)").
+ * without waiting. C's Converse destroy begins before the puts arrive (in
+ * counter_first at once; in region_first once the region's detach has gone)
+ * and completes after the region's (Converse pairs them at the target's
+ * making), so the puts find the counter there, destroying, and are applied
+ * without its contribution. Checked: both destroy callbacks come, the two
+ * puts are applied (none dropped), C's round does not run its action after
+ * the destroys were called, and with -fifo (the lines without
+ * +randomized_msgq) at least one put was applied to the destroying counter
+ * (msgToDestroying) and C's destroy callback came after the region's (the
+ * manual's rule). Without the rule for a destroying counter the puts abort
+ * ("which is destroyed (+region_messages)").
+ *
+ * counter_first_migrated (+p3): as counter_first, but P[0] migrates to PE 2
+ * (migrateMe) once Q[1] has the targets, and Q[1] puts only after P[0]'s
+ * arrival. Converse's pairing of the region and C is made again at the
+ * arrival (sendUpdates), so C's destroy still waits for the region's.
+ * Checked as counter_first. Without the pairing C's destroy completes at once
+ * and a put finds C gone and aborts.
+ *
+ * origins_gone_migrated (+p3): Q[1] puts at once; once C's round fires, P[0]
+ * destroys Q's array, and once it is gone on PE 0 (which erases P[0]'s origin
+ * records) migrates to PE 2 and there destroys C and then the region. No
+ * origin record names the pair any more, so only the region's own list of
+ * counters (counterIds) pairs them again at the arrival. Checked with -fifo:
+ * C's destroy callback comes after the region's. Pairing from the origin
+ * records alone leaves C unpaired: its destroy completes at once (its
+ * callback first) and frees the Converse counter that the region's destroy
+ * still reads.
  *
  * lost_count (+p4): W[0] (PE 0) owns a region of two pieces with targets
  * without a counter: piece 0 for X[3] (PE 3, array X), piece 1 for Y[2]
@@ -55,8 +78,10 @@
 /*readonly*/ CProxy_Tally tally;
 /*readonly*/ int mode;
 
-enum { CounterFirst, RegionFirst, LostCount, LateReport, NModes };
-static const char* const modeNames[NModes] = {"counter_first", "region_first", "lost_count", "late_report"};
+enum { CounterFirst, RegionFirst, LostCount, LateReport, CounterFirstMigrated, OriginsGoneMigrated, NModes };
+static const char* const modeNames[NModes] = {"counter_first", "region_first", "lost_count", "late_report",
+                                              "counter_first_migrated", "origins_gone_migrated"};
+static bool fifo = false;  // -fifo: the scheduler's queue is FIFO (no +randomized_msgq)
 static const int W_INTS = 16;
 static std::atomic<int> putsIssued{0}, yReplied{0}, regionGone{0};
 
@@ -66,7 +91,7 @@ static void watchdog(void*, double) {
 
 static void detachReplied(const CkObjId&, const CkObjId&) { yReplied.store(1, std::memory_order_release); }
 
-enum { kApplied, kDropped, kWaits, kUnasked, kN };
+enum { kApplied, kDropped, kToDestroying, kUnasked, kN };
 
 class Main : public CBase_Main {
   int pes = 2;
@@ -78,13 +103,16 @@ class Main : public CBase_Main {
       int k = 0;
       while (k < NModes && strcmp(m->argv[a], modeNames[k])) k++;
       if (k < NModes) mode = k;
+      else if (!strcmp(m->argv[a], "-fifo")) fifo = true;
       else if (m->argv[a][0] != '+') CkAbort("region_msgdestroy: unknown argument %s\n", m->argv[a]);
     }
     delete m;
-    if (mode < 0) CkAbort("region_msgdestroy: give counter_first, region_first, lost_count or late_report\n");
+    if (mode < 0)
+      CkAbort("region_msgdestroy: give counter_first, region_first, counter_first_migrated, "
+              "origins_gone_migrated, lost_count or late_report\n");
     if (!CkPersistentMessageMode()) CkAbort("region_msgdestroy: run it with +region_messages\n");
     mainProxy = thisProxy;
-    pes = mode == LostCount ? 4 : 2;
+    pes = mode == LostCount ? 4 : mode == CounterFirstMigrated || mode == OriginsGoneMigrated ? 3 : 2;
     if (CkNumPes() < pes || CkNodeOf(pes - 1) != CkNodeOf(0)) {
       CkPrintf("region_msgdestroy: skipped: needs PEs 0 to %d in one process\nregion_msgdestroy: PASS\n", pes - 1);
       CkExit();
@@ -137,16 +165,16 @@ class Main : public CBase_Main {
   void quiet() { tally.report(); }
   void counted(CkReductionMsg* msg) {
     const uint64_t* v = (const uint64_t*)msg->getData();
-    CkPrintf("region_msgdestroy: applied %llu dropped %llu counter destroys that waited %llu unrequested count "
+    CkPrintf("region_msgdestroy: applied %llu (to a destroying counter %llu) dropped %llu unrequested count "
              "reports %llu\n",
-             (unsigned long long)v[kApplied], (unsigned long long)v[kDropped], (unsigned long long)v[kWaits],
+             (unsigned long long)v[kApplied], (unsigned long long)v[kToDestroying], (unsigned long long)v[kDropped],
              (unsigned long long)v[kUnasked]);
     const uint64_t applied = mode == LostCount ? 6 : 2;
     if (v[kApplied] != applied || v[kDropped] != 0) CkAbort("region_msgdestroy: FAIL: message counts\n");
     if (mode == LateReport && v[kUnasked] != 1)
       CkAbort("region_msgdestroy: FAIL: the origin's report did not come unrequested\n");
-    if ((mode == CounterFirst || mode == RegionFirst) && v[kWaits] != 1)
-      CkAbort("region_msgdestroy: FAIL: the counter's destroy did not wait for the region naming it\n");
+    if ((mode == CounterFirst || mode == RegionFirst || mode == CounterFirstMigrated) && fifo && v[kToDestroying] < 1)
+      CkAbort("region_msgdestroy: FAIL: no put was applied to the counter after its Converse destroy began\n");
     delete msg;
     CkPrintf("region_msgdestroy: PASS\n");
     CkExit();
@@ -158,31 +186,55 @@ class Tally : public CBase_Tally {
   Tally() {}
   void report() {
     const CkPersistentMigrationCounts& c = CkPersistentMigrationCountsHere();
-    uint64_t v[kN] = {c.msgApplied, c.msgDropped, c.counterWaits, c.countsUnasked};
+    uint64_t v[kN] = {c.msgApplied, c.msgDropped, c.msgToDestroying, c.countsUnasked};
     contribute(sizeof(v), v, CkReduction::sum_ulong_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
 };
 
-/* counter_first, region_first */
+/* counter_first, region_first, counter_first_migrated */
 
 class P : public CBase_P {
+  CProxy_Q q;
   CkRegion reg;
   CkCounter C;
   int destroys = 0;
-  bool tearing = false;  // the destroys were called
+  bool tearing = false;     // the destroys were called
+  bool regionDone = false;  // the region's destroy callback came
 
  public:
-  P(CkArrayID qid) {
-    CProxy_Q q(qid);
+  P(CkArrayID qid) : q(qid) {
     reg = CkRegion::alloc(2 * W_INTS * sizeof(int));
     reg.addPiece(0, W_INTS * sizeof(int));
     reg.addPiece(W_INTS * sizeof(int), W_INTS * sizeof(int));
     C = CkCounter(2, CkCallback(CkIndex_P::fired(NULL), thisProxy[thisIndex]));
     CkOrigin o(q[1]);
     q[1].take(reg.target(0, C, o), reg.target(1, C, o));
-    thisProxy[thisIndex].tear();
+    if (mode == CounterFirstMigrated) thisProxy[thisIndex].migrate();
+    else if (mode != OriginsGoneMigrated) thisProxy[thisIndex].tear();  // there: after the round (fired)
   }
   P(CkMigrateMessage*) {}
+  void pup(PUP::er& p) override {
+    p | q;
+    p | reg;
+    p | C;
+    p | destroys;
+    p | tearing;
+    p | regionDone;
+  }
+  // counter_first_migrated: to PE 2; Q[1] puts once P[0] is there.
+  // origins_gone_migrated: to PE 2 once Q's array is gone here.
+  void migrate() {
+    if (mode == OriginsGoneMigrated && !CkArrayGoneHere(q.ckGetArrayID())) {
+      thisProxy[thisIndex].migrate();
+      return;
+    }
+    migrateMe(2);
+  }
+  void ckJustMigrated() override {
+    ArrayElement::ckJustMigrated();
+    if (mode == CounterFirstMigrated) q[1].go();
+    thisProxy[thisIndex].tear();
+  }
   // Polls by sending itself a message until Q[1] has issued its puts, which
   // are then queued on this PE (sent to it directly) and arrive after the
   // destroys.
@@ -192,13 +244,14 @@ class P : public CBase_P {
       return;
     }
     tearing = true;
-    const CkCallback d(CkIndex_P::destroyed(), thisProxy[thisIndex]);
-    if (mode == CounterFirst) {
-      C.destroy(d);
-      reg.destroy(d);
+    const CkCallback dr(CkIndex_P::regionDestroyed(), thisProxy[thisIndex]);
+    const CkCallback dc(CkIndex_P::counterDestroyed(), thisProxy[thisIndex]);
+    if (mode != RegionFirst) {
+      C.destroy(dc);
+      reg.destroy(dr);
     } else {
-      reg.destroy(d);
-      C.destroy(d);
+      reg.destroy(dr);
+      C.destroy(dc);
     }
   }
   // Under +randomized_msgq both puts can be applied before tear() runs again,
@@ -206,6 +259,20 @@ class P : public CBase_P {
   void fired(CkDataMsg* m) {
     delete m;
     if (tearing) CkAbort("region_msgdestroy: FAIL: the counter's action ran after its destroy was called\n");
+    if (mode == OriginsGoneMigrated) {  // the origins' transfers have completed
+      CProxy_CkArray(q.ckGetArrayID()).ckDestroy();
+      thisProxy[thisIndex].migrate();
+    }
+  }
+  void regionDestroyed() {
+    regionDone = true;
+    destroyed();
+  }
+  // a counter's destroy completes after the destroys of the regions naming it
+  void counterDestroyed() {
+    if (fifo && !regionDone)
+      CkAbort("region_msgdestroy %s: FAIL: the counter's destroy completed before its region's\n", modeNames[mode]);
+    destroyed();
   }
   void destroyed() {
     if (++destroys == 2) mainProxy.done();
@@ -213,10 +280,21 @@ class P : public CBase_P {
 };
 
 class Q : public CBase_Q {
+  CkTarget a, b;
+
  public:
   Q() {}
   Q(CkMigrateMessage*) {}
-  void take(CkTarget a, CkTarget b) {
+  void take(CkTarget ta, CkTarget tb) {
+    a = ta;
+    b = tb;
+    if (mode != CounterFirstMigrated) go();
+  }
+  void go() {
+    if (!a.valid()) {  // the targets are still on their way (+randomized_msgq)
+      thisProxy[thisIndex].go();
+      return;
+    }
     int buf[W_INTS];
     for (int k = 0; k < W_INTS; k++) buf[k] = k;
     CkPut(a, buf, sizeof(buf));

@@ -651,9 +651,14 @@ void handleOwnerData(CkPersistentObj* po, const DataHdr* h) {
     r = it->second;
     CkAssert(r->kind == CkMem::Host && r->base != nullptr);
   }
+  // A counter whose Converse destroy has begun still takes a message through
+  // a region not yet destroyed: Converse keeps the counter until the regions
+  // paired with it are destroyed (makeTarget; sendUpdates at each arrival),
+  // and the message, applied without its contribution, lowers what that
+  // region's destroy waits for. A counter-only target's message is late.
   if (h->counterId != CkTarget::kNone) {
     auto it = po->counters.find(h->counterId);
-    if (it != po->counters.end() && !it->second->convDestroying) c = it->second;
+    if (it != po->counters.end() && (!it->second->convDestroying || r != nullptr)) c = it->second;
     else if (h->op != OpGet) return dataLate(po, h, "counter", h->counterId);
   }
   size_t off = 0, len = 0;
@@ -677,7 +682,9 @@ void handleOwnerData(CkPersistentObj* po, const DataHdr* h) {
     sendDataConverse(h->replyPe, a, (const char*)r->base + off + h->offset, h->bytes);
   } else {
     if (h->op == OpPut && h->bytes > 0) memcpy((char*)r->base + off + h->offset, h + 1, h->bytes);
-    if (c != nullptr) {
+    if (c != nullptr && c->convDestroying) {
+      pe().counts.msgToDestroying++;
+    } else if (c != nullptr) {
       c->stagedHere++;
       CmiCounterContribute(c->conv, 1);
     }
@@ -804,9 +811,6 @@ void deleteRegionImpl(CkRegionImpl* r) {
   delete r;
 }
 
-bool msgRegionNames(const CkCounterImpl* c);
-void counterDetached(CkCounterImpl* c);
-
 void regionConvDone(void* arg) {
   auto* r = static_cast<CkRegionImpl*>(arg);
   if (--r->convPending > 0) return;
@@ -822,11 +826,6 @@ void regionConvDone(void* arg) {
     r->own->obj = nullptr;
     po->counters.erase(r->own->id);
     po->live--;
-  }
-  for (uint32_t id : r->counterIds) {  // counter destroys that waited for it (msgRegionNames)
-    auto it = po->counters.find(id);
-    if (it != po->counters.end() && it->second->awaitRegions && !msgRegionNames(it->second))
-      counterDetached(it->second);
   }
   if (po->stepHeld) recheckStepHold(po);  // a migration outside a step waited for it
   maybeFree(po);
@@ -872,33 +871,11 @@ bool regionLanded(const CkRegionImpl* r) {
   return true;
 }
 
-// Message mode: a region whose targets go by message and name the counter is
-// not destroyed yet. Such a target's message contributes to the counter
-// (CmiCounterContribute needs it live), so the counter's Converse destroy
-// waits for those regions' destroys, as Converse makes a counter's destroy
-// wait for the regions paired with it, which covers direct puts.
-bool msgRegionNames(const CkCounterImpl* c) {
-  const CkPersistentObj* po = c->obj;
-  if (!g_messages || po == nullptr) return false;
-  for (const auto& kv : po->regions) {
-    const std::vector<uint32_t>& ids = kv.second->counterIds;
-    if (msgRec(po, kv.first) && std::find(ids.begin(), ids.end(), c->id) != ids.end()) return true;
-  }
-  return false;
-}
-
 void counterConvDone(void* arg);
 
-// The counter's reported transfers have landed: Converse's destroy, unless a
-// region naming it waits (msgRegionNames); regionConvDone then starts again
-// with counterDetached.
+// The counter's reported transfers have landed: Converse's destroy, which
+// completes after the destroys of the regions paired with it.
 void counterConvDestroy(CkCounterImpl* c) {
-  if (msgRegionNames(c)) {
-    if (!c->awaitRegions) pe().counts.counterWaits++;
-    c->awaitRegions = true;
-    return;
-  }
-  c->awaitRegions = false;
   c->convDestroying = true;
   CmiCounterDestroy(c->conv, 0, counterConvDone, c);
 }
@@ -3091,17 +3068,25 @@ void packOwner(CkPersistentObj* po, const char* cell) {
 // The access update: to each origin object, its targets' new CmiTargets. The
 // objects other than the owner itself are waited for (acksWaiting).
 void sendUpdates(CkPersistentObj* po, double arrived) {
+  // Message mode: each region is paired again with the counters its targets
+  // name (counterIds), as makeTarget paired them, also when no origin record
+  // of the pair is left, so that a counter's Converse destroy completes after
+  // those regions' destroys. Required: a message through them that comes
+  // after the counter's destroy began needs the counter (handleOwnerData),
+  // and regionLanded reads its landed count.
+  for (const auto& kv : po->regions) {
+    if (!msgRec(po, kv.first)) continue;
+    for (uint32_t id : kv.second->counterIds) {
+      auto it = po->counters.find(id);
+      if (it != po->counters.end()) CmiTargetMake(kv.second->conv, CMI_PIECE_ALL, it->second->conv);
+    }
+  }
   std::unordered_map<CkObjId, std::vector<AccessItem>, ObjHash, ObjEq> byObj;
   for (const CkOriginRec& o : po->origins) {
     // every region and counter its records name has arrived (CkPersistentArrived)
     CkRegionImpl* r = o.regionId != CkTarget::kNone ? po->regions.at(o.regionId) : nullptr;
     CkCounterImpl* c = o.counterId != CkTarget::kNone ? po->counters.at(o.counterId) : nullptr;
-    if (msgRec(po, o.regionId)) {
-      // its transfers find the owner by message; the region and counter are
-      // paired again, so that the counter's destroy waits for the region's
-      if (r != nullptr && c != nullptr) CmiTargetMake(r->conv, o.piece, c->conv);
-      continue;
-    }
+    if (msgRec(po, o.regionId)) continue;  // its transfers find the owner by message
     AccessItem it;
     it.key = keyOf(po->self, o.regionId, o.piece, o.counterId);
     it.conv = CmiTargetMake(r ? r->conv : nullptr, o.piece, c ? c->conv : nullptr);

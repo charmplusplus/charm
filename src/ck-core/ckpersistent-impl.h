@@ -115,8 +115,6 @@ struct CkCounterImpl {
   bool destroySent = false;      // a nodegroup's destroy, sent to the owner's PE
   bool ownedByRegion = false;    // the simple form's counter
   bool convDestroying = false;   // CmiCounterDestroy called: conv may be freed any time
-  bool awaitRegions = false;     // its destroy waits for regions whose targets go by message
-                                 // and name it (Message mode)
   int repliesPending = 0;        // detach replies the destroy waits for
   uint64_t token = 0;            // the destroy's entry in the PE's teardown table
   uint64_t expected = 0;         // transfers the origins reported (detach and count replies)
@@ -297,7 +295,8 @@ struct CkPersistentMigrationCounts {
   uint64_t holdGets;          // origin: migration holds raised for gets waiting for their replies
   uint64_t holdDestroys;      // owner: migrations outside a step held for a destroy in progress
   uint64_t packsAsync;        // owner: records packed by a migration outside a load-balancing step
-  uint64_t counterWaits;      // owner: counter destroys that waited for regions naming them
+  uint64_t msgToDestroying;   // owner: puts and signals applied through a region to a counter whose
+                              // Converse destroy had begun (not contributed)
   uint64_t countsUnasked;     // owner: count replies that answered no request (an origin deleted with
                               // its array)
 };

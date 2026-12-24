@@ -1489,25 +1489,34 @@ reported (`directLanded`: `counterLanded`, `ownerHoldCause`, `packOwner`'s
 test counts).
 
 **A counter destroyed before its region.** The manual allows destroying a
-region and its counter in either order without waiting. A message through
-a target naming both calls `CmiCounterContribute`, which needs a live
-Converse counter, so a counter's Converse destroy waits while a region
-whose targets go by message and name it (`counterIds`) is not destroyed
-(`msgRegionNames`, `counterConvDestroy`; `awaitRegions`, counted in
-`counterWaits`); `regionConvDone` starts the waiting counter's destroy
-again. This is Converse's own rule for a counter paired with a region
-(`tryCompleteCounter`), which covers direct puts. A round that fires
-meanwhile runs no action (`ckCounterFired` drops it once the destroy is
-called), as Converse does for a direct put after `CmiCounterDestroy`.
-Cell P3 (and M24, M40); test `region_msgdestroy counter_first` and
-`region_first`, each aborting in `dataLate` without the wait.
+region and its counter in either order without waiting. Converse completes a
+counter's destroy only after the destroys of the regions paired with it
+(`tryCompleteCounter`; `makeTarget` pairs them), so the counter stays in
+`po->counters` until then. A message through a region that still exists and
+a counter whose Converse destroy has begun (`convDestroying`) is applied
+without its contribution (`handleOwnerData`; counted in `msgToDestroying`):
+`CmiCounterContribute` needs a live Converse counter, and the counter's
+rounds are over (`ckCounterFired` drops a round once the destroy is called,
+as Converse does for a direct put after `CmiCounterDestroy`). Its balance
+is still recorded, which is what the region's destroy waits for through the
+counter's `stagedOwed`. A message through a counter-only target goes to
+`dataLate`. Cell P3 (and M24, M40); test `region_msgdestroy counter_first`,
+`region_first` and `counter_first_migrated` (with `-fifo`, at least one put
+applied to the destroying counter, and its destroy callback after the
+region's), each aborting in `dataLate` without the rule.
 
 **Pairing after a migration.** `CmiCounterCreateFrom` makes a counter that no
 `CmiTargetMake` has paired with a region, so its Converse destroy would not
-wait for the region's; a direct owner pairs them again in `sendUpdates`. For
-message-mode records `sendUpdates` sends no update but calls `CmiTargetMake`
-for each region and counter pair, so a counter's destroy still waits for its
-region's, and with it for the messages the region's destroy waits for.
+wait for the region's; a direct owner pairs them again in `sendUpdates`
+through its origin records. For message-mode regions `sendUpdates` sends no
+update but calls `CmiTargetMake` for each counter in the region's
+`counterIds` (the pairs `makeTarget` made), also when
+`CkPersistentArrayGone` has erased every origin record of the pair. The
+pairing is required: without it the counter's Converse destroy completes at
+once and frees the Converse counter, while a message through the region
+still needs it and `regionLanded` still reads its landed count (test
+`region_msgdestroy origins_gone_migrated`: "CmiCounterLanded: the counter
+belongs to PE 0" without it).
 
 **Migration at any time.** `msgOwner`: an array element under the option with
 no device region. `CkPersistentBeforeMigrate` refuses a migration outside a

@@ -17,18 +17,22 @@ mainmodule region_msgdestroy {
     entry void report();
   };
 
-  // counter_first, region_first: P[0] on PE 0 owns the region and counter,
-  // Q[1] on PE 1 puts.
+  // counter_first, region_first, counter_first_migrated,
+  // origins_gone_migrated: P[0] on PE 0 owns the region and counter (and
+  // migrates to PE 2 in the last two), Q[1] on PE 1 puts.
   array [1D] P {
     entry P(CkArrayID q);
+    entry void migrate();
     entry void tear();
     entry void fired(CkDataMsg *m);
-    entry void destroyed();
+    entry void regionDestroyed();
+    entry void counterDestroyed();
   };
 
   array [1D] Q {
     entry Q();
     entry void take(CkTarget a, CkTarget b);
+    entry void go();
   };
 
   // lost_count: W[0] owns the region (PE 0, then PE 1); X[3] (PE 3) and Y[2]
