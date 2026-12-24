@@ -3595,6 +3595,15 @@ static std::vector<std::vector<char> > s_args;
 static std::vector<char *> s_argv;
 void _registerConverseInitHooks();   /* init.C, C++ linkage */
 
+extern "C" void CkDynAddPollSource(int (*ready)(void), void (*run)(void), int weight) {
+  if (!CsdAddPollSource(ready, run, weight)) {
+    /* before ConverseInit, so CkAbort cannot be used */
+    fprintf(stderr, "CkDyn: CkDynAddPollSource needs two functions and a positive weight, before CkDynStart, at most 8 times\n");
+    abort();
+  }
+}
+extern "C" int CkDynPollSourcesActive(void) { return CsdPollSourcesActive(); }
+
 extern "C" void CkDynStart(int argc, char **argv) {
   if (!g_hooksSet) CkAbort("CkDyn: CkDynStart before CkDynInit");
   s_args.resize(argc);

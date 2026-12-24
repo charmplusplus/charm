@@ -410,6 +410,14 @@ int  CkDynHapiUseMyDevice(void);
 void CkDynInit(const CkDynHooks *hooks);
 /* Start the runtime (ConverseInit); never returns. Shared-library bindings only. */
 void CkDynStart(int argc, char **argv);
+
+/* Makes the binding's own task queue a source of work for every PE's scheduler,
+ * which calls ready() and, if that returns nonzero, run(). Before CkDynStart; the
+ * rules are those of CsdAddPollSource in converse.h, and a refusal aborts. */
+void CkDynAddPollSource(int (*ready)(void), void (*run)(void), int weight);
+/* Whether the sources are polled; 0 under +old-scheduler and +randomized_msgq.
+ * Valid from the mainchare hook on. */
+int  CkDynPollSourcesActive(void);
 /* Create the CkDynMgr group. MainchareDyn does this itself; a C++ main chare
  * that uses CkDyn without MainchareDyn calls it from its constructor. */
 void CkDynCreateManagers(void);

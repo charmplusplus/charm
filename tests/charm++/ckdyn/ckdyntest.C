@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <deque>
 #include <functional>
 #include <map>
@@ -1399,6 +1400,19 @@ void ckdynTestInitProc(void) {
 /* The main chare                                                          */
 /* ====================================================================== */
 
+/* pollsource phase: the source is added before main, because CkDynStart or
+   ConverseInit must come after it. Only the PE of the phase has work. */
+static const int SRC_ITEMS = 100;
+static std::atomic<int> srcItems(0), srcPe(-1);
+static int srcRan = 0;
+static std::function<void()> srcDone;
+static int srcReady(void) { return CkMyPe() == srcPe.load() && srcItems.load() > 0; }
+static void srcRun(void) {
+  srcItems--;
+  if (++srcRan == SRC_ITEMS) srcDone();
+}
+static const bool srcAdded = (CkDynAddPollSource(srcReady, srcRun, 1), true);
+
 static void bcastPing(int m, CkDynMsg *msg) { CkDynSendArray(aidPing, 1, nullptr, Ping.ep(m), msg, nullptr); }
 
 class TestMain : public CBase_TestMain {
@@ -1407,7 +1421,7 @@ class TestMain : public CBase_TestMain {
     "pingpong", "pingpong_inline", "bcast", "bcast_migrate",
     "reductions/table", "reductions/single", "reductions/single_any", "reductions/group_elem", "reductions/group_bcast",
     "reductions/array_elem", "reductions/array_bcast", "reductions/future", "reductions/foreign",
-    "future_return", "nodegroup", "qd", "priority", "coroutine", "builder", "callstack", "inline_chare",
+    "future_return", "nodegroup", "qd", "pollsource", "priority", "coroutine", "builder", "callstack", "inline_chare",
     "constrained",
     "ncpy/nonpost", "ncpy/post_before", "ncpy/post_after", "ncpy/samepe",
     "device/remote", "device/samepe", "device/migrate", "device/future", "hapi", "devpersist/remote", "devpersist/samepe",
@@ -1530,6 +1544,7 @@ public:
     else if (s == "future_return") runFutureReturn();
     else if (s == "nodegroup") runNodegroup();
     else if (s == "qd") runQD();
+    else if (s == "pollsource") runPollSource();
     else if (s == "priority") runPriority();
     else if (s == "coroutine") runCoroutine();
     else if (s == "builder") runBuilder();
@@ -1701,6 +1716,15 @@ public:
       pass("qd");
     }));
     CkDynStartQD(&cb);
+  }
+
+  /* pollsource: a thread outside the runtime adds to srcItems, and the
+     scheduler of this PE runs them (CkDynAddPollSource) */
+  void runPollSource() {
+    if (!CkDynPollSourcesActive()) { CkPrintf("  pollsource: not polled by this scheduler\n"); pass("pollsource"); return; }
+    srcPe = CkMyPe();
+    srcDone = [this] { CkPrintf("  pollsource: %d items ran\n", SRC_ITEMS); pass("pollsource"); };
+    std::thread([] { for (int i = 0; i < SRC_ITEMS; i++) srcItems++; }).detach();
   }
 
   void runPriority() {

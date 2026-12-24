@@ -1238,6 +1238,12 @@ A shared-library binding:
    size, and registers `ckdyn_ro` if the binding has readonly hooks. A
    mismatch prints to stderr and calls `abort()`, since this runs before
    `ConverseInit`.
+   `CkDynAddPollSource(ready, run, weight)`, if the binding uses it, also
+   comes here: it adds the binding's task queue to the scheduler's slot
+   table through reconverse's `CsdAddPollSource`, so a task that another
+   thread made runnable resumes without a timer. `+old-scheduler` and
+   `+randomized_msgq` do not poll sources; `CkDynPollSourcesActive()` tells
+   the binding to use a `CkDynCallAfter` timer instead.
 2. `CkDynStart(argc, argv)` copies argv into storage it owns, calls
    `_registerConverseInitHooks()` and `ConverseInit(argc, argv, _initCharm,
    0, 0)`, and never returns.
