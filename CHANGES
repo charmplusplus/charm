@@ -1,6 +1,22 @@
 This file describes the most significant changes. For more detail, use
 'git log' on a clone of the charm repository.
 ================================================================================
+What's new after Charm++ 9.0 (unreleased)
+================================================================================
+
+Changes on the 'recharm' branch for the release after 9.0.
+
+- DiffusionLB moves an object to a neighbouring process only if the
+  move lowers the larger of the two processes' loads, as the rounds of
+  diffusion plan them: the neighbour's load with the object must stay
+  below the sender's. Before, an object that fit the neighbour's share
+  could leave the neighbour at or above the sender's load, and groups of
+  objects went back and forth between processes from step to step
+  (SpECTRE on 16 processes of 8 PEs). The neighbour's planned load needs
+  one more exchange of loads between neighbouring processes per step,
+  after the last round of diffusion.
+
+================================================================================
 What's new in Charm++ 9.0.0-beta2
 ================================================================================
 

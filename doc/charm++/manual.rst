@@ -3429,7 +3429,10 @@ Listed below are the distributed load balancers:
   a heavy object on its boundary with that neighbour first and then objects
   that communicate with the ones already chosen, so that each neighbour
   receives a connected piece; objects that communicate with no other object
-  of the process are taken one after another. Last, each process places
+  of the process are taken one after another. An object goes to a neighbour
+  only if the neighbour's load with it stays below the process's own load,
+  both as the rounds plan them, so that the move lowers the larger of the
+  two loads. Last, each process places
   every object it now holds, staying or arriving, on one of its PEs:
   heaviest first, an object stays on its PE while that PE's load stays
   within the within-process tolerance of the process's mean, and the
