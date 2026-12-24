@@ -429,10 +429,10 @@ endif
 	# without room around them), a process whose partner has no room left
 	# (-graphcheck in lbsweep.C).
 	TESTRUN_PROCS=1 $(call run, ./lbsweep +p1 -graphcheck 1)
-	# DiffusionLB's selection between processes and placement within one on
-	# fixed inputs (-selectcheck in lbsweep.C): no move that cannot lower the
-	# larger of the two loads.
-	TESTRUN_PROCS=1 $(call run, ./lbsweep +p1 -selectcheck 1)
+	# DiffusionLB's placement within a process on fixed inputs (-withincheck in
+	# lbsweep.C): an object moves to another PE only when the move lowers the
+	# larger of the two PEs' loads.
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p1 -withincheck 1)
 	# DiffusionLB with fewer elements than PEs, or one per PE: after step 0
 	# every element has a PE of its own, no placement is better, and nothing
 	# may move (-maxmig 0). Uniform loads that the elements on every fourth PE

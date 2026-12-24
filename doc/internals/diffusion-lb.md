@@ -279,28 +279,6 @@ two processes), and a move that does not pay is not made. Each neighbour may
 also take only as much of the dimension not diffused as keeps it under the
 step target (`setReceiverCapacity`).
 
-An object goes to a neighbour only if the neighbour's load with it stays
-below this process's load before the object leaves (the improvement check,
-`setImprovementCheck`): a move that cannot lower the larger of the two loads
-is not made. The quota alone does not prevent such a move. A quota never
-exceeds the process's load above the target, but concentration can give one
-neighbour more than the rounds sent it: when no quota reaches one mean
-object, the largest takes the whole outflow, and an object that fits it can
-leave a neighbour that was only a little lighter above the sender. The
-receiver then sheds no more than its own plan, which did not count the extra
-load, so the larger of the two loads goes up.
-
-Both loads are the ones the rounds plan. The neighbour's is its notional load
-in the last round, less the flow this process planned to send it before that
-round, plus the objects the selection has given it so far. This process's is
-its load at the start of the step plus the flow the rounds plan into it, less
-what the selection has taken so far. The inflow counts because a process in
-the middle of a chain passes on its own objects in place of the ones it
-receives: on four processes in a path (lbsweep, `+LBDiffusionNumNbors 1`),
-process 1 receives from process 0 and hands its own objects to process 2,
-and measured against its load at the start alone it could hand over only
-half of them (step 0 ended at 2.000 of the bound instead of 1.731).
-
 **Within a process** (`diffusionWithinAllocate`, `DiffusionWithin.h`).
 Non-migratable objects stay where they are. The migratable ones, staying and
 arriving, are taken by decreasing host time: first each one that fits on its
@@ -323,12 +301,22 @@ the heaviest to the lowest-numbered empty PE. Any change in the measured
 loads then permuted the objects although no placement was better. SpECTRE on
 Anvil, with 48 or 64 elements on 8 or 16 processes of 8 PEs, moved 18 to 43
 elements inside their processes at every step; on lbsweep's rows for this
-case (under "Tests") nothing moves after the first step. When every load is zero (no
-instrumentation, no loads set), the cap is zero, every object stays, and
-nothing moves; DiffusionLB does not count objects as units as the greedy
-CentralLB balancers do. Host time is the
-measure because the PEs of a process share its devices: a move inside a
-process does not change device time.
+case (under "Tests") nothing moves after the first step.
+
+The rule covers PEs that hold one object or fewer. With more objects per PE
+than that, the cap and the order by measured load still decide, and moves
+that follow noise in the measured loads remain: an object that fits nowhere
+under the cap goes to a PE that its measured load makes the lightest, and a
+small change in the loads changes which one. On lbsweep with 15 or 23
+elements of equal load in one process of 8 PEs, reported 5% high on every
+fourth PE (`-noise 0.05`), 7 elements move at every step, with this rule and
+without it.
+
+When every load is zero (no instrumentation, no loads set), the cap is zero,
+every object stays, and nothing moves; DiffusionLB does not count objects as
+units as the greedy CentralLB balancers do. Host time is the measure because
+the PEs of a process share its devices: a move inside a process does not
+change device time.
 
 The cap has its own tolerance, separate from the threshold between processes
 (`+LBDiffusionMinImbalance`, default 0.10), because the two multiply. The
@@ -398,9 +386,8 @@ default within-process tolerance evens them, 0.10 leaves them), fewer
 elements than PEs with uniform loads that every fourth PE reports 5% high
 (`-n 7 -noise 0.05`, in one process of 8 PEs and in two of 4) and one element
 per PE with loads that change at every step (`-n 8 -profile ramp`, in one
-process), where nothing may move after the first step, the selection and the
-placement on fixed inputs (`-selectcheck 1`: no move that cannot lower the
-larger of the two loads), four
+process), where nothing may move after the first step, the placement within
+a process on fixed inputs (`-withincheck 1`), four
 processes with `+LBDiffusionNumNbors 1` whose last two are reached only
 through added edges (a path), two groups of processes with no bytes between them and
 all the load in one (`-clusters 2`: load must cross the added edge in step
