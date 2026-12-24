@@ -2,15 +2,21 @@
 
 #include "DiffusionMetric.h"
 
+#include <algorithm>
+
 namespace {
 // The band a seed is chosen in: objects carrying at least this fraction of
 // the heaviest load that fits the quota. Edge cut ranks within the band.
 const double kLoadBand = 0.5;
+// The improvement check's margin, a fraction of the sender's load: a tie is
+// refused however the planned loads were rounded.
+const double kImproveMargin = 1e-9;
 }  // namespace
 
 MetricComm::MetricComm(const std::vector<DiffusionObj>& objs_, const DiffusionCommGraph& comm,
-                       const std::vector<double>& quota_, const DiffusionCostConfig* cfg,
-                       DiffusionTier localTier_, const std::vector<DiffusionTier>& nborTier_)
+                       const std::vector<double>& quota_, const DiffusionPlannedLoads& planned,
+                       const DiffusionCostConfig* cfg, DiffusionTier localTier_,
+                       const std::vector<DiffusionTier>& nborTier_)
     : objs(objs_),
       internalComm(comm.internalBytes),
       internalMsgs(comm.internalMsgs),
@@ -21,13 +27,31 @@ MetricComm::MetricComm(const std::vector<DiffusionObj>& objs_, const DiffusionCo
       costCfg((cfg != nullptr && cfg->calibrated) ? cfg : nullptr),
       localTier(localTier_),
       nborTier(nborTier_),
-      nObjs((int)objs_.size())
+      nObjs((int)objs_.size()),
+      sendLoad(planned.sender),
+      recvLoad(planned.receiver)
 {
   const int nNbors = (int)quota.size();
   objAvailable.assign(nObjs, 1);
   movesTo.assign(nNbors, 0);
   nearPiece.assign(nNbors, std::vector<char>(nObjs, 0));
   nborTier.resize(nNbors, DIFF_TIER_INTER_NODE);
+  // A neighbour with no planned load receives nothing.
+  recvLoad.resize(nNbors, std::numeric_limits<double>::infinity());
+  improveRefused.assign(nObjs, 0);
+}
+
+double MetricComm::improveRoom(int nbor) const
+{
+  return sendLoad - recvLoad[nbor] -
+         kImproveMargin * std::max(sendLoad, std::numeric_limits<double>::min());
+}
+
+int MetricComm::improveRefusals() const
+{
+  int n = 0;
+  for (int i = 0; i < nObjs; i++) n += (improveRefused[i] && objAvailable[i]) ? 1 : 0;
+  return n;
 }
 
 // One pass over the candidates for neighbour nbor. asSeed: no object has gone
@@ -43,6 +67,13 @@ int MetricComm::selectPass(int nbor, bool asSeed, bool confine, double& bestScor
   const std::vector<double>& ext = externalComm[nbor];
   const std::vector<double>& extMsgs = externalMsgs[nbor];
   auto onPiece = [&](int i) { return !confine || nearPiece[nbor][i]; };
+  // The improvement check, which marks the objects it refuses.
+  const double room = improveRoom(nbor);
+  auto improves = [&](int i) {
+    if (objs[i].load < room) return true;
+    improveRefused[i] = 1;
+    return false;
+  };
 
   // A seed must border nbor (send it something) when any candidate does.
   bool seedOnBoundary = false;
@@ -50,7 +81,7 @@ int MetricComm::selectPass(int nbor, bool asSeed, bool confine, double& bestScor
     for (int i = 0; i < nObjs; i++)
     {
       if (!objAvailable[i] || !objs[i].migratable) continue;
-      if (objs[i].load > capacity || !slackFits(objs[i], nbor)) continue;
+      if (objs[i].load > capacity || !improves(i) || !slackFits(objs[i], nbor)) continue;
       if (ext[i] > 0.0)
       {
         seedOnBoundary = true;
@@ -67,7 +98,7 @@ int MetricComm::selectPass(int nbor, bool asSeed, bool confine, double& bestScor
     {
       if (!objAvailable[i] || !onPiece(i) || !objs[i].migratable) continue;
       if (seedOnBoundary && ext[i] <= 0.0) continue;
-      if (objs[i].load > capacity) continue;
+      if (objs[i].load > capacity || !improves(i)) continue;
       if (!slackFits(objs[i], nbor))
       {
         refused++;
@@ -89,7 +120,7 @@ int MetricComm::selectPass(int nbor, bool asSeed, bool confine, double& bestScor
   {
     if (!objAvailable[i] || !onPiece(i) || !objs[i].migratable) continue;
     const double objLoad = objs[i].load;
-    if (objLoad > capacity) continue;
+    if (objLoad > capacity || !improves(i)) continue;
     if (!slackFits(objs[i], nbor))
     {
       slackRefusals++;
@@ -156,6 +187,8 @@ void MetricComm::updateState(int obj, int nbor)
   if (obj < 0 || obj >= nObjs || nbor < 0 || nbor >= (int)quota.size()) return;
   quota[nbor] -= objs[obj].load;
   slackTake(objs[obj], nbor);
+  sendLoad -= objs[obj].load;
+  recvLoad[nbor] += objs[obj].load;
   movesTo[nbor]++;
   // The departing object's local edges now run between its partners and nbor.
   for (const DiffusionCommGraph::Edge& edge : localEdges[obj])

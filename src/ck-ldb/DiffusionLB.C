@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <string>
 #include <unordered_map>
 
 #include "DiffusionFlow.h"
@@ -412,10 +413,20 @@ void DiffusionLB::acrossProcess()
   std::vector<DiffusionTier> nborTier(neighborCount);
   for (int i = 0; i < neighborCount; i++)
     nborTier[i] = DiffusionCostConfig::tierBetween(procRoot, rootOf(neighbors[i]));
-  // The rounds' quotas, each at least about one object (diffusionConcentrateQuotas).
+  // The rounds' quotas, each at least about one object (diffusionConcentrateQuotas),
+  // and the planned loads of the improvement check, from the rounds' flows.
   const std::vector<double> quota = diffusionConcentrateQuotas(
       toSendLoad, objs.empty() ? 0.0 : diffusionMinQuotaObjects() * myLoad / objs.size());
-  MetricComm metric(objs, comm, quota, &diffusionCostCfg, DIFF_TIER_INTRA_PROCESS, nborTier);
+  const DiffusionPlannedLoads planned = diffusionPlannedLoads(myLoad, toSendLoad, nborFinalLoad);
+  if (_lb_args.debug() >= 2)
+  {
+    std::string s;
+    for (double r : planned.receiver) s += " " + std::to_string(r);
+    CkPrintf("[DiffusionLB] process %d: planned load %.6f, neighbours without this process%s\n",
+             myProc, planned.sender, s.c_str());
+  }
+  MetricComm metric(objs, comm, quota, planned, &diffusionCostCfg, DIFF_TIER_INTRA_PROCESS,
+                    nborTier);
 
   // What a neighbour may take in the dimension not diffused, up to the step
   // target.
@@ -462,9 +473,10 @@ void DiffusionLB::acrossProcess()
   crossOut = (int)moves.size();
   if (_lb_args.debug() >= 2)
     CkPrintf("[DiffusionLB] process %d: plan out %.6f, shed %.6f in %d object(s)%s; %d priced "
-             "out, %d refused by the receiver check\n",
+             "out, %d refused by the receiver check, %d object(s) kept by the improvement "
+             "check\n",
              myProc, planOut, shed, crossOut, capReached ? " (cap reached)" : "",
-             metric.rejectedCount(), metric.slackRefusals);
+             metric.rejectedCount(), metric.slackRefusals, metric.improveRefusals());
   for (int i = 0; i < neighborCount; i++)
     thisProxy[rootOf(neighbors[i])].ReceiveTokens(myProc, tokens[i]);
   acrossDone = true;

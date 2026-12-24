@@ -6,6 +6,7 @@
 // DiffusionMetric.C; the balancer fills the inputs from its statistics
 // (doc/internals/diffusion-lb.md).
 
+#include <algorithm>
 #include <limits>
 #include <vector>
 
@@ -44,6 +45,39 @@ struct DiffusionCommGraph
     localEdges.assign(nObjs, std::vector<Edge>());
   }
 };
+
+// The loads the improvement check compares, as the rounds plan them, before
+// the selection gives any object away, in the diffused dimension.
+struct DiffusionPlannedLoads
+{
+  double sender = 0.0;           // this process
+  std::vector<double> receiver;  // per neighbour
+};
+
+// The planned loads from the rounds' results:
+//   myLoad              this process's load at the start of the step
+//   toSendLoad          per neighbour, the net flow the rounds planned to it;
+//                       negative: flow from it
+//   finalNeighborLoads  per neighbour, its notional load after the last round
+// The sender's load is myLoad plus the net flow from each neighbour that sends
+// to this process; its own outflow is taken off as the selection gives objects
+// away. A neighbour's load is its final notional load less this process's net
+// planned flow to it: its plan with every other process, without this one. A
+// neighbour with no final load gets an infinite load, so it receives nothing.
+inline DiffusionPlannedLoads diffusionPlannedLoads(double myLoad,
+                                                   const std::vector<double>& toSendLoad,
+                                                   const std::vector<double>& finalNeighborLoads)
+{
+  DiffusionPlannedLoads p;
+  p.sender = myLoad;
+  p.receiver.assign(toSendLoad.size(), std::numeric_limits<double>::infinity());
+  for (size_t i = 0; i < toSendLoad.size(); i++)
+  {
+    p.sender += std::max(0.0, -toSendLoad[i]);
+    if (i < finalNeighborLoads.size()) p.receiver[i] = finalNeighborLoads[i] - toSendLoad[i];
+  }
+  return p;
+}
 
 class DiffusionMetric
 {
@@ -90,18 +124,28 @@ protected:
 // neighbour, and later ones are partners of objects already sent there. With a
 // cost table (cfg != nullptr) a move is made only when the load it sheds is
 // worth more than its migration and the communication it adds.
+//
+// The improvement check: an object goes to neighbour n only if n's planned
+// load with it stays below this process's planned load before it leaves, so
+// that the move lowers the larger of the two. Each move adds its load to the
+// receiver's and takes it off the sender's.
 class MetricComm : public DiffusionMetric
 {
 public:
-  // quota[n] is the load the rounds planned to send to neighbour n; nborTier[n]
-  // the tier the process reaches it over, localTier the one inside it.
+  // quota[n] is the load the rounds planned to send to neighbour n; planned
+  // the loads of the improvement check (diffusionPlannedLoads); nborTier[n]
+  // the tier the process reaches n over, localTier the one inside it.
   MetricComm(const std::vector<DiffusionObj>& objs, const DiffusionCommGraph& comm,
-             const std::vector<double>& quota, const DiffusionCostConfig* cfg,
-             DiffusionTier localTier, const std::vector<DiffusionTier>& nborTier);
+             const std::vector<double>& quota, const DiffusionPlannedLoads& planned,
+             const DiffusionCostConfig* cfg, DiffusionTier localTier,
+             const std::vector<DiffusionTier>& nborTier);
   int popBestObject(int nbor) override;
   void updateState(int obj, int nbor) override;
   void setRemainingShed(double r) override { remainingShed = r; }
   int rejectedCount() const override { return rejectedMoves; }
+  // Objects that fit a neighbour's quota, were refused by the improvement
+  // check and did not leave.
+  int improveRefusals() const;
 
 private:
   const std::vector<DiffusionObj>& objs;
@@ -120,7 +164,15 @@ private:
   std::vector<int> movesTo;
   std::vector<std::vector<char>> nearPiece;
   int rejectedMoves = 0;
+  // The improvement check: this process's planned load less the moves so far,
+  // each neighbour's plus the moves to it, and per object whether the check
+  // refused it.
+  double sendLoad;
+  std::vector<double> recvLoad;
+  std::vector<char> improveRefused;
 
+  // An object of a smaller load than this may go to nbor.
+  double improveRoom(int nbor) const;
   int selectPass(int nbor, bool asSeed, bool confine, double& bestScore);
 };
 
