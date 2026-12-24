@@ -3397,9 +3397,7 @@ Listed below are the distributed load balancers:
 
   DiffusionLB does not check device memory when it chooses the objects
   that move (planned for a later release), so for now it is meant for
-  CPU runs or runs with one GPU per process. It is not for runs that
-  restart from a checkpoint: the first step after ``+restart`` can hang
-  (issue #4565, which DistributedLB shares).
+  CPU runs or runs with one GPU per process.
 
   Each process has neighbours, chosen once, at the first step, from the
   bytes its objects sent: the candidates of a process are the up to
@@ -5504,6 +5502,11 @@ nokeep
    ``nokeep`` message is also an error, which the runtime does not
    detect. An example can be found in
    ``examples/charm++/histogram_group``.
+
+   An entry method that takes a message and that a ``when`` in SDAG code
+   waits for cannot be ``nokeep``, and charmxi rejects the combination:
+   the message stays buffered until the ``when`` runs, and the ``when``
+   body owns it and deletes it.
 
 inbox
    entry methods of a chare of any kind deliver to the chare's coroutine
