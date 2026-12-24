@@ -85,12 +85,14 @@ void LBDatabase::DoneRegisteringObjects(LDOMHandle omh)
 }
 
 
-// GetObjData iterates objs while program code runs (predictLBLoad).
+// GetObjData iterates objs while program code runs (predictLBLoad,
+// lbPosition, lbSfcKey).
 static void abortIfReading(bool readingObjs)
 {
   if (readingObjs)
     CkAbort("An element was created, destroyed or migrated while its PE's load statistics "
-            "were read: predictLBLoad must not create, destroy or migrate elements [combo M82]");
+            "were read: predictLBLoad, lbPosition and lbSfcKey must not create, destroy or "
+            "migrate elements [combo M82]");
 }
 
 LDObjHandle LBDatabase::RegisterObj(LDOMHandle omh, CmiUInt8 id,
@@ -224,8 +226,16 @@ int LBDatabase::GetObjDataSz()
 // changes. The device load is not scaled: it is the kernels an object launched
 // while its window was open, the same number of steps for every object, and a
 // per-object wall-clock factor would put a different error on each.
-void LBDatabase::GetObjData(LDObjData *dp)
+void LBDatabase::GetObjData(LDObjData *dp, LBUserDataBuffer* records)
 {
+  // The first collection ends the claims. With a buffer, each object's
+  // record is a copy in it (zeros where the program wrote none), which the
+  // slot hooks fill; without one there are no records.
+  LBUserDataLayout& layout = CkpvAccess(lbobjdatalayout);
+  layout.freeze();
+  const int recSize = records != nullptr ? layout.size() : 0;
+  char* rec = nullptr;
+  if (records != nullptr) rec = records->assign(recSize > 0 ? GetObjDataSz() : 0, recSize);
   const bool migOnly = _lb_args.migObjOnly();
   int scaled = 0, counted = 0, lateDeclared = 0;
   double maxScale = 1.0, sumScale = 0.0;
@@ -234,6 +244,13 @@ void LBDatabase::GetObjData(LDObjData *dp)
     if (!obj || (migOnly && !obj->data.migratable)) continue;
     if (obj->declaredWhileJoined) lateDeclared++;
     LDObjData d = obj->ObjData();
+    d.userData = nullptr;
+    if (rec != nullptr) {
+      if (obj->data.userData != nullptr)
+        memcpy(rec, obj->data.userData, std::min(obj->userRecordSize, recSize));
+      d.userData = rec;
+      rec += recSize;
+    }
     const double f = obj->sampleScale();
     if (f != 1.0) {
       d.wallTime *= f;
@@ -242,11 +259,11 @@ void LBDatabase::GetObjData(LDObjData *dp)
 #endif
     }
     // Replaces the load in the statistics only: obj_walltime, and so the
-    // background, keeps the measured time.
-    const LDStepLoadFn stepLoad = oms[obj->parentOM().handle]->callbacks.stepLoad;
-    if (stepLoad != nullptr) {
+    // background, keeps the measured time. The slot hooks write the copy.
+    const LDStepObjFn stepObj = oms[obj->parentOM().handle]->callbacks.stepObj;
+    if (stepObj != nullptr) {
       readingObjs = true;
-      d.wallTime = stepLoad(obj->getLocalUserData(), d.wallTime);
+      stepObj(obj->getLocalUserData(), d);
       readingObjs = false;
     }
     if (obj->data.migratable) {
@@ -471,4 +488,73 @@ void LBDatabase::EstObjGPULoad(const LDObjHandle &_h, double gputime)
 #else
   CmiAbort("LBDatabase::EstObjGPULoad called but CMK_GPU is not set");
 #endif
+}
+
+char* LBUserDataBuffer::assign(size_t n, int size)
+{
+  recSize = size;
+  bytes.assign(n * (size_t)size, 0);
+  return bytes.empty() ? nullptr : bytes.data();
+}
+
+void LBUserDataBuffer::adopt(std::vector<char>&& b, LDObjData* objs, size_t n)
+{
+  const int size = CkpvAccess(lbobjdatalayout).size();
+  if (b.size() != n * (size_t)size)
+    CkAbort("LB user data records differ between PEs: %zu bytes for %zu objects arrived, and "
+            "PE %d claims %d bytes per object; claim the same records and slots on every PE, "
+            "in the same order, before the first load balancing step [combo M107]\n",
+            b.size(), n, CkMyPe(), size);
+  recSize = size;
+  bytes = std::move(b);
+  for (size_t i = 0; i < n; i++) objs[i].userData = size > 0 ? bytes.data() + i * size : nullptr;
+}
+
+void LBUserDataBuffer::pup(PUP::er& p, LDObjData* objs, size_t n)
+{
+  LBUserDataLayout& layout = CkpvAccess(lbobjdatalayout);
+  // Records filled by GetObjData or unpacked here are this buffer, in order.
+  const bool own = n > 0 && recSize > 0 && bytes.size() == n * (size_t)recSize &&
+                   objs[0].userData == bytes.data();
+  int size = own ? recSize : layout.size(), posOff = layout.position(), keyOff = layout.sfcKey();
+  p|size;
+  p|posOff;
+  p|keyOff;
+  if (!p.isUnpacking()) {
+    if (size == 0 || n == 0) return;
+    if (own) {
+      p(bytes.data(), bytes.size());
+    } else {
+      std::vector<char> block = LBGatherUserData(objs, n);
+      p(block.data(), block.size());
+    }
+    return;
+  }
+  // A checkpoint restore (a pending statistics message in CentralLB::pup)
+  // keeps the records as saved, unchecked: later groups' migration
+  // constructors still claim. The receiver checks them when they are sent.
+  if (!p.isCheckpoint()) layout.freeze();
+  if (!p.isCheckpoint() &&
+      (size != layout.size() || posOff != layout.position() || keyOff != layout.sfcKey()))
+    CkAbort("LB user data records differ between PEs, or between a dump and this program: %d "
+            "bytes, position slot at %d, key slot at %d arrived, and PE %d has %d bytes, %d, %d; "
+            "claim the same "
+            "records and slots on every PE, in the same order, before the first load balancing "
+            "step, and read a dump with the program and balancers that wrote it [combo M107]\n",
+            size, posOff, keyOff, CkMyPe(), layout.size(), layout.position(), layout.sfcKey());
+  recSize = size;
+  bytes.clear();
+  if (size == 0) return;
+  bytes.resize(n * (size_t)size);
+  p(bytes.data(), bytes.size());
+  for (size_t i = 0; i < n; i++) objs[i].userData = bytes.data() + i * size;
+}
+
+std::vector<char> LBGatherUserData(const LDObjData* objs, size_t n)
+{
+  const int size = CkpvAccess(lbobjdatalayout).size();
+  std::vector<char> block(n * (size_t)size, 0);
+  for (size_t i = 0; i < n && size > 0; i++)
+    if (objs[i].userData != nullptr) memcpy(block.data() + i * size, objs[i].userData, size);
+  return block;
 }

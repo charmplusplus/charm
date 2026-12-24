@@ -249,6 +249,9 @@ protected:
   // The balancer's work() reads nothing but its stats and process-wide state
   // (no Ckpv, no PE-bound calls), so it may run on the LB helper thread; and it
   // does not override Strategy, which the helper path bypasses. Off by default.
+  // LDObjData::getPosition and getSfcKey read the slot offsets from a Cpv,
+  // which is null on the helper thread: a strategy that reads slots leaves
+  // this false.
   bool strategyOffThreadOk = false;
 private:  
   int myspeed;
@@ -329,6 +332,7 @@ public:
   LBRealType bg_cputime;
 #endif
   std::vector<LDObjData> objData;
+  LBUserDataBuffer userData;  // the records objData point into
   std::vector<LDCommData> commData;
 
   std::vector<char> avail_vector;  // PE 0's set_avail_vector vector, from PE 0 only

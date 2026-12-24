@@ -20,7 +20,7 @@ private:
   bool metaLBAheadStopped;  // stopped while ahead, at the credit's limit; pupped
   double prev_load;
   // The load UserSetLBLoad set (setObjTime) for an element with
-  // usesAutoMeasure false, until the PE's statistics read it (lbStepLoad).
+  // usesAutoMeasure false, until the PE's statistics read it (lbStepObj).
   double modelLoad = 0.0;
   enum state : uint8_t {
     OFF,
@@ -153,13 +153,18 @@ public:
   /// UserSetLBLoad set). Called once per step on its PE when the PE's
   /// statistics are read. Default: as is.
   virtual double predictLBLoad(double measuredLoad);
+  /// This element's position for balancers that place by position, as 3
+  /// floats; fill pos and return true. Called once per step on its PE, after
+  /// predictLBLoad, while the position slot is claimed (LBRegisterObjPosition)
+  /// and the balancer reads records (not TreeLB). Default: false, none.
+  virtual bool lbPosition(float pos[3]);
+  /// Its key on a space-filling curve, likewise (LBRegisterObjSfcKey).
+  virtual bool lbSfcKey(uint64_t& key);
   void setObjTime(double cputime);
   double getObjTime();
   void setObjGPUTime(double cputime);
   double getObjGPUTime();
-#if CMK_LB_USER_DATA
   void *getObjUserData(int idx);
-#endif
 
 #if CMK_LBDB_ON  //For load balancing:
   // AtSyncStart() followed by AtSyncWait(): the element stops until the step
@@ -230,9 +235,10 @@ private:
   void lbJoinStep(int waitForMigration);
   void recordLBSizes();
   void sampleMetaLBLoad();
-  // The element's part of its location's load in the PE's statistics
-  // (CkLocMgr::staticStepLoad); data is the load, a double.
-  void lbStepLoad(void* data);
+  // The element's part of its location's entry in the PE's statistics: its
+  // load, and its position and key when the entry has a record
+  // (CkLocMgr::staticStepObj).
+  void lbStepObj(void* data);
   friend class CkLocMgr;
 public:
 

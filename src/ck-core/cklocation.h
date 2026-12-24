@@ -986,8 +986,9 @@ public:
   void emigrate(CkLocRec* rec, int toPe);
   void informLBPeriod(CkLocRec* rec, int lb_ideal_period);
   void metaLBCallLB(CkLocRec* rec);
-  // LDCallbacks::stepLoad: a location's load in the PE's statistics.
-  static double staticStepLoad(void* rec, double measured);
+  // LDCallbacks::stepObj: a location's load, and its position and key, in
+  // the PE's statistics.
+  static void staticStepObj(void* rec, LDObjData& d);
   // The element's step back, if its PE has resumed it (CkMigratable::lbCheckWaitRelease).
   void lbCheckWaitRelease(CkLocRec* rec);
 

@@ -107,7 +107,6 @@ opt_error_checking= #undef
 opt_extra_opts=()
 opt_incdir=()
 opt_lbtime_type="double"
-opt_lbuserdata=0
 opt_libdir=()
 opt_lockless_queue=0
 opt_lrts_pmi=""
@@ -408,7 +407,8 @@ function processArgs() {
         opt_controlpoint=1
         ;;
       --enable-lbuserdata)
-        opt_lbuserdata=1
+        # Deprecated, does nothing: LB user data is always compiled.
+        echo "Note: --enable-lbuserdata is deprecated and does nothing; LB user data is always compiled." >&2
         ;;
       --enable-lockless-queue)
         opt_lockless_queue=1
@@ -768,7 +768,6 @@ CC=$opt_CC CXX=$opt_CXX FC=$opt_FC cmake "$my_srcdir" \
   -DERROR_CHECKING="$opt_error_checking" \
   -DEXTRA_OPTS="${opt_extra_opts[*]}" \
   -DLBTIME_TYPE="$opt_lbtime_type" \
-  -DLBUSERDATA="$opt_lbuserdata" \
   -DLOCKLESS_QUEUE="$opt_lockless_queue" \
   -DLRTS_PMI="$opt_lrts_pmi" \
   -DCMK_MEMPOOL_CUTOFFNUM="$opt_mempool_cutoff" \

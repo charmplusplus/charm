@@ -450,7 +450,7 @@ void CentralLB::BuildStatsMsg()
   DEBUGF(("Processor %d Total time (wall,cpu) = %f %f Idle = %f Bg = %f %f\n", CkMyPe(),msg->total_walltime,msg->total_cputime,msg->idletime,msg->bg_walltime,msg->bg_cputime));
 
   msg->objData.resize(osz);
-  lbmgr->GetObjData(msg->objData.data());
+  lbmgr->GetObjData(msg->objData.data(), &msg->userData);
   // After GetObjData: an element's predictLBLoad may send, adding a record.
   msg->commData.resize(lbmgr->GetCommDataSz());
   lbmgr->GetCommData(msg->commData.data());
@@ -538,6 +538,8 @@ void CentralLB::buildStats()
        CLBStatsMsg *msg = statsMsgsList[pe];
        if(msg == NULL) continue;
        statsData->objData.insert(statsData->objData.end(), msg->objData.begin(), msg->objData.end());
+       if (msg->userData.recordSize() > 0)
+         statsData->userDataBuffers.push_back(std::move(msg->userData));
        statsData->from_proc.insert(statsData->from_proc.end(), msg->objData.size(), pe);
        statsData->to_proc.insert(statsData->to_proc.end(), msg->objData.size(), pe);
        statsData->commData.insert(statsData->commData.end(), msg->commData.begin(), msg->commData.end());
@@ -593,6 +595,7 @@ void CentralLB::depositData(CLBStatsMsg *m)
 
   CmiAssert(statsData->objData.size() + n_objs <= statsData->objData.capacity());
   statsData->objData.insert(statsData->objData.end(), m->objData.begin(), m->objData.end());
+  if (m->userData.recordSize() > 0) statsData->userDataBuffers.push_back(std::move(m->userData));
   statsData->from_proc.insert(statsData->from_proc.end(), n_objs, pe);
   statsData->to_proc.insert(statsData->to_proc.end(), n_objs, pe);
 
@@ -2025,6 +2028,11 @@ void CentralLB::readStatsMsgs(const char* filename)
   if (_lb_args.lbversion() > 3) {
     int gpuLayout = 0;
     p|gpuLayout;
+    // GPU builds wrote each object's LB user data inline in format 4.
+    if (_lb_args.lbversion() == 4 && gpuLayout == 2)
+      CkAbort("LB> %s is a format 4 dump from a GPU build, with LB user data inline in each "
+              "object, which this build does not read; read it with a GPU build before format "
+              "5\n", filename);
     if (gpuLayout != kLBDumpGpuLayout)
       CkAbort("LB> %s was written by %s; this build is %s\n", filename,
               lbDumpLayoutName(gpuLayout), lbDumpLayoutName(kLBDumpGpuLayout));
@@ -2163,6 +2171,7 @@ void CLBStatsMsg::pup(PUP::er &p) {
   p|bg_cputime;
 #endif
   p|objData;
+  userData.pup(p, objData.data(), objData.size());
   p|commData;
 
   p|avail_vector;
