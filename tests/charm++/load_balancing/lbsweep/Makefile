@@ -307,6 +307,19 @@ define aborts
 	rm -f evacuate.out
 endef
 
+# The same for sync_resume_check.
+define src_aborts
+	@TESTRUN_PROCS=1 $(call run, ./sync_resume_check +p4 $(1)) > srcabort.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat srcabort.out; echo "sync_resume_check $(1): expected a nonzero exit"; exit 1; \
+	elif ! grep -q "$(2)" srcabort.out; then \
+	  cat srcabort.out; echo "sync_resume_check $(1): abort message missing"; exit 1; \
+	else \
+	  echo "sync_resume_check $(1) aborted as expected (exit $$rc)"; \
+	fi
+	rm -f srcabort.out
+endef
+
 # The LBDump run stops the program (CkExit) right after writing the step 1
 # data, and the LBSim run stops after simulating that step, so those two runs
 # check that the file was written and read rather than the placement.
@@ -327,7 +340,11 @@ test: lbsweep sync_resume_check
 	# Deterministic check of LBManager::syncResumeSteps() across element modes
 	# (0=atsync, 1=pinned, 2=aux, 3=bound, 4=trigger, 5=trigpin, 6=toggle, 7=manual).
 	# Under the default every mode resumes every step together; under +LBNoSyncResume
-	# every all-AtSync/pinned/bound/manual mode resumes 0 steps together.
+	# every all-AtSync/pinned/bound/manual mode resumes 0 steps together. Each run
+	# also counts the moves that started and landed: in one process a resume of
+	# a synchronized step with a move in transit fails, and a run that moved
+	# nothing fails (except mode 5 and -needmove 0, DistributedLB). -setasync 1
+	# calls CkLBSetAsync(true), which aborts under +LBNoSyncResume [combo M91].
 	for m in 0 1 2 3 4 5 6 7; do \
 	  $(call run, ./sync_resume_check +p4 -mode $$m -steps 4 -expectsync 4 +balancer RotateLB) || exit 1; \
 	done
@@ -342,11 +359,13 @@ test: lbsweep sync_resume_check
 	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +LBForceBatches 3 +balancer GreedyCentralLB)
 	$(call run, ./sync_resume_check +p4 -mode 7 -steps 4 -expectsync 4 +balancer GreedyCentralLB)
 	$(call run, ./sync_resume_check +p4 -mode 7 -steps 4 -expectsync 0 +LBNoSyncResume +balancer GreedyCentralLB)
-	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +balancer DistributedLB)
-	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer DistributedLB)
+	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 -needmove 0 +balancer DistributedLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 -needmove 0 +LBNoSyncResume +balancer DistributedLB)
 	$(call run, ./sync_resume_check +p4 -mode 4 -steps 4 -expectsync 4 +balancer DiffusionLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer DiffusionLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 4 +LBSyncResume +balancer RotateLB)
+	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 4 -setasync 1 +balancer GreedyCentralLB)
+	$(call src_aborts,-mode 0 -steps 4 -setasync 1 +LBNoSyncResume +balancer GreedyCentralLB,CkLBSetAsync(true) cannot be combined with +LBNoSyncResume \[combo M91\])
 	$(call aborts,-expect improve +LBAsync +LBNoSyncResume +balancer GreedyCentralLB,+LBAsync cannot be combined with +LBNoSyncResume \[combo M91\])
 	$(call aborts,-expect improve +LBSyncResume +LBNoSyncResume +balancer GreedyCentralLB,+LBSyncResume and +LBNoSyncResume cannot both be specified)
 	# +LBLoop back to a DistBaseLB balancer.
@@ -570,6 +589,6 @@ endif
 smptest: all
 
 clean:
-	rm -f *.decl.h *.def.h *.o lbsweep sync_resume_check charmrun lbdump.* lbsim.out batched.out groups.out \
+	rm -f *.decl.h *.def.h *.o lbsweep sync_resume_check charmrun lbdump.* lbsim.out batched.out groups.out srcabort.out \
 	  evacuate.out decider.out scale0.* scale20.* nbors.out loop.out evacmetis.out cutrule.out \
 	  priced.out

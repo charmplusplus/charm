@@ -3,17 +3,49 @@
 // single-trigger, pinned trigger, dynamic setMigratable toggle, and manual
 // CkStartLB), under the default synchronized resume and under +LBNoSyncResume.
 //
+// It also checks the resume itself. Each process counts the moves that
+// started (ckAboutToMigrate) and landed (the migration constructor) of every
+// migratable element. In one process with steps resumed together, every
+// ResumeFromSync must see the two equal: no move of the step is still in
+// transit. Under +LBNoSyncResume the program prints how many resumes ran
+// while a move was in transit. At the end the job must have moved something,
+// except in mode 5 (nothing is migratable) and with -needmove 0 (DistributedLB,
+// whose decisions are randomized).
+//
+// With -setasync 1 Main calls CkLBSetAsync(true), which needs synchronized
+// resume and aborts under +LBNoSyncResume [combo M91].
+//
 // Uses modelled loads (usesAutoMeasure = false) and uneven initial placement
 // (PackedMap leaves the upper half of PEs empty at startup) with zero timing
 // dependence.
 #include "sync_resume_check.decl.h"
 #include "LBManager.h"
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 
 /* readonly */ CProxy_Main mainProxy;
 /* readonly */ int mode;
 /* readonly */ int numSteps;
+/* readonly */ int expectSync;
+
+// Per process: moves of this test's elements that started here and landed here.
+static std::atomic<int> started{0}, landed{0};
+// Per process: resumes that ran while a move was in transit (one process only).
+static std::atomic<int> earlyResumes{0};
+
+// From every ResumeFromSync.
+static void checkResume(const char* who, int index)
+{
+  if (CkNumNodes() != 1) return;
+  const int s = started.load(), l = landed.load();
+  if (s == l) return;
+  if (expectSync > 0)
+    CkAbort("sync_resume_check: FAIL %s(%d) resumed on PE %d with %d move(s) in transit "
+            "(%d started, %d landed)",
+            who, index, CkMyPe(), s - l, s, l);
+  earlyResumes++;
+}
 
 enum Mode {
   MODE_ATSYNC = 0,   // all elements usesAtSync=true, migratable
@@ -63,6 +95,10 @@ class Main : public CBase_Main
   CProxy_Reporter reporter;
   int step = 0;
   int expectSyncArg = -1;
+  bool needMove = true;
+  bool setAsync = false;
+  int reports = 0;
+  int totalStarted = 0, totalLanded = 0, totalEarly = 0;
 
   static void watchdog(void* arg, double)
   {
@@ -89,12 +125,16 @@ class Main : public CBase_Main
       else if (!strcmp(m->argv[i], "-steps")) numSteps = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-n")) n = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-expectsync")) expectSyncArg = atoi(m->argv[i + 1]);
+      else if (!strcmp(m->argv[i], "-needmove")) needMove = atoi(m->argv[i + 1]) != 0;
+      else if (!strcmp(m->argv[i], "-setasync")) setAsync = atoi(m->argv[i + 1]) != 0;
     }
     delete m;
 
     if (mode < MODE_ATSYNC || mode > MODE_MANUAL)
       CkAbort("sync_resume_check: invalid -mode %d", mode);
 
+    if (setAsync) CkLBSetAsync(true);
+    expectSync = expectedSyncSteps();
     mainProxy = thisProxy;
     CcdCallFnAfter(watchdog, this, 120000.0);
 
@@ -162,7 +202,7 @@ class Main : public CBase_Main
   {
     const int syncMax = v[0], syncMin = -v[1];
     const int stepMax = v[2], stepMin = -v[3];
-    const int expect = expectedSyncSteps();
+    const int expect = expectSync;
     CkPrintf("sync_resume_check: mode=%s steps=%d syncResumeSteps min=%d max=%d "
              "(expect %d) lbstep min=%d max=%d\n",
              modeName[mode], numSteps, syncMin, syncMax, expect, stepMin, stepMax);
@@ -172,6 +212,31 @@ class Main : public CBase_Main
     if (stepMin != numSteps || stepMax != numSteps)
       CkAbort("sync_resume_check: FAIL mode=%s lbstep min=%d max=%d expected=%d",
               modeName[mode], stepMin, stepMax, numSteps);
+    if (++reports == 2) finish();
+  }
+
+  // Summed over the processes (rank 0 of each reports its process's counts).
+  void counted(int /*k*/, int* v)
+  {
+    totalStarted = v[0];
+    totalLanded = v[1];
+    totalEarly = v[2];
+    if (++reports == 2) finish();
+  }
+
+  void finish()
+  {
+    CkPrintf("sync_resume_check: mode=%s moves started=%d landed=%d\n", modeName[mode],
+             totalStarted, totalLanded);
+    if (totalStarted != totalLanded)
+      CkAbort("sync_resume_check: FAIL mode=%s %d move(s) started but %d landed",
+              modeName[mode], totalStarted, totalLanded);
+    if (totalStarted == 0 && mode != MODE_TRIGPIN && needMove)
+      CkAbort("sync_resume_check: FAIL mode=%s no element moved in %d steps", modeName[mode],
+              numSteps);
+    if (expectSync == 0 && CkNumNodes() == 1)
+      CkPrintf("sync_resume_check: mode=%s %d resume(s) ran while a move was in transit\n",
+               modeName[mode], totalEarly);
     CkExit();
   }
 };
@@ -186,7 +251,16 @@ class Work : public CBase_Work
     usesAtSync = (mode != MODE_TRIGGER && mode != MODE_TRIGPIN);
     if (mode == MODE_TRIGPIN) setMigratable(false);
   }
-  Work(CkMigrateMessage* m) : CBase_Work(m) { usesAutoMeasure = false; }
+  Work(CkMigrateMessage* m) : CBase_Work(m)
+  {
+    usesAutoMeasure = false;
+    landed++;
+  }
+  void ckAboutToMigrate() override
+  {
+    CBase_Work::ckAboutToMigrate();
+    started++;
+  }
   void pup(PUP::er& p) override
   {
     CBase_Work::pup(p);
@@ -209,6 +283,7 @@ class Work : public CBase_Work
   }
   void ResumeFromSync() override
   {
+    checkResume("Work", thisIndex);
     contribute(CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
   }
 };
@@ -222,7 +297,16 @@ class Helper : public CBase_Helper
     usesAtSync = false;
     if (mode == MODE_PINNED || mode == MODE_TOGGLE) setMigratable(false);
   }
-  Helper(CkMigrateMessage* m) : CBase_Helper(m) { usesAutoMeasure = false; }
+  Helper(CkMigrateMessage* m) : CBase_Helper(m)
+  {
+    usesAutoMeasure = false;
+    landed++;
+  }
+  void ckAboutToMigrate() override
+  {
+    CBase_Helper::ckAboutToMigrate();
+    started++;
+  }
   void pup(PUP::er& p) override { CBase_Helper::pup(p); }
   void setMig(bool mig)
   {
@@ -243,7 +327,11 @@ class Trigger : public CBase_Trigger
   Trigger(CkMigrateMessage* m) : CBase_Trigger(m) { usesAutoMeasure = false; }
   void UserSetLBLoad() override { setObjTime(0.0); }
   void go() { AtSync(); }
-  void ResumeFromSync() override { mainProxy.lbDone(); }
+  void ResumeFromSync() override
+  {
+    checkResume("Trigger", thisIndex);
+    mainProxy.lbDone();
+  }
 };
 
 class Reporter : public CBase_Reporter
@@ -256,6 +344,11 @@ class Reporter : public CBase_Reporter
     int v[4] = {lb->syncResumeSteps(), -lb->syncResumeSteps(), lb->step(), -lb->step()};
     contribute(sizeof(v), v, CkReduction::max_int,
                CkCallback(CkReductionTarget(Main, reported), mainProxy));
+    const bool first = CkMyRank() == 0;
+    int c[3] = {first ? started.load() : 0, first ? landed.load() : 0,
+                first ? earlyResumes.load() : 0};
+    contribute(sizeof(c), c, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, counted), mainProxy));
   }
 };
 

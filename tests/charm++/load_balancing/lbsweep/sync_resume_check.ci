@@ -2,6 +2,7 @@ mainmodule sync_resume_check {
   readonly CProxy_Main mainProxy;
   readonly int mode;
   readonly int numSteps;
+  readonly int expectSync;
 
   initproc void syncResumeCheckInitProc(void);
 
@@ -14,6 +15,7 @@ mainmodule sync_resume_check {
     entry void quiet();
     entry void allQuiet();
     entry [reductiontarget] void reported(int k, int v[k]);
+    entry [reductiontarget] void counted(int k, int v[k]);
   };
 
   group PackedMap : CkArrayMap {
