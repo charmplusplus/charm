@@ -703,7 +703,8 @@ number, index), so one set serves every array and every bound-array family.
 
 The messaging side keeps the per-array group `CkLocCache`, which no longer holds
 a map: it carries the manager pointer (for the home and the table key), the
-per-PE listeners (the array's `sendBufferedMsgs`), and the entry methods
+notification of a new location (`notifyListeners`, which calls `sendBufferedMsgs`
+of every array in the manager's list), and the entry methods
 `requestLocation(id, peToTell)`, `updateLocation(entry)` and `wake(id)`.
 `CkLocMgr` stays a per-PE group branch per array and keeps its record table,
 its compressor and bounds, its map, and its buffered index requests.

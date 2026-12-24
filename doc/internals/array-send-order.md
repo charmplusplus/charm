@@ -28,7 +28,9 @@ no object: the object is set before the constructor runs, the entry is marked
 ready after it, and `~IrrGroup` clears the object. `CkArray::ckDestroy`
 deletes the array's `CkArray` and its `CkMulticastMgr` (every array has one by
 default), and its `CkLocMgr` and `CkLocCache` when no other array is bound to
-them; CkIO deletes its `BufferNodeMap` and `ReadAssembler` groups. A message
+them; otherwise `CkLocMgr::deleteManager` removes the array from the manager's
+list, and the arrays bound to it go on, whichever of them was created first.
+CkIO deletes its `BufferNodeMap` and `ReadAssembler` groups. A message
 that reaches such a group can never be delivered, so
 `_lookupGroupAndBufferIfNotThere` frees it and counts it processed for
 quiescence. This needs every message passed to it to have been counted:

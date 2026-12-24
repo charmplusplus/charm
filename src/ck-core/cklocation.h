@@ -436,10 +436,8 @@ class CkLocCache : public CBase_CkLocCache
 {
 private:
   // The location entries live in the process-level table (cklocnode.h), shared by
-  // every PE and every array; this group carries the messages and the per-PE
-  // listeners. doc/internals/process-location-cache.md.
-  using Listener = std::function<void(CmiUInt8, int)>;
-  std::list<Listener> listeners;
+  // every PE and every array; this group carries the messages.
+  // doc/internals/process-location-cache.md.
 
   // The location manager this cache serves (created one-to-one with it; bound arrays
   // share both). Needed to compute the home of an id, which is not stored in the id,
@@ -504,14 +502,9 @@ public:
     return ck::objid::locTable().clear(key(id), ifPe, ifEpoch, keepOwn);
   }
 
-  void addListener(Listener l) { listeners.push_back(l); }
-  void notifyListeners(CmiUInt8 id, int pe) const
-  {
-    for (const Listener& l : listeners)
-    {
-      l(id, pe);
-    }
-  }
+  // New information about the location of id: the manager's arrays send what
+  // they hold for it.
+  void notifyListeners(CmiUInt8 id, int pe) const;  // defined after CkLocMgr
 };
 
 /**
@@ -535,9 +528,6 @@ private:
   using LocRecHash = std::unordered_map<CmiUInt8, CkLocRec*>;
   using ElemMap = std::unordered_map<CmiUInt8, CkMigratable*>;
 
-  using LocationListener = std::function<void(CmiUInt8, int)>;
-  using IndexListener = std::function<void(const CkArrayIndex&, CmiUInt8, int)>;
-
   // Map of an index to a location record, which only exists for local elements
   LocRecHash hash;
 
@@ -552,10 +542,6 @@ private:
 
   // Map array of CkArrayID to CkArray* for all arrays managed by this CkLocMgr
   ArrayIdMap managers;
-
-  // Listeners which need to be updated when there is new information about either index
-  // to location binding, or index to ID binding.
-  std::list<IndexListener> listeners;
 
   // Requests for locations of an index which did not have an ID at the time of the
   // request, so the request had to be buffered.
@@ -926,15 +912,10 @@ public:
   int getMapHandle() const { return mapHandle; }
   CkGroupID getMap() const { return mapID; }
 
-  void addLocationListener(LocationListener l) { cache->addListener(l); }
-  void addIndexListener(IndexListener l) { listeners.push_back(l); }
-  void notifyListeners(const CkArrayIndex& idx, CmiUInt8 id, int pe) const
-  {
-    for (const IndexListener& l : listeners)
-    {
-      l(idx, id, pe);
-    }
-  }
+  // New information about an index's id or location, or (notifyArrays) about
+  // an id's location: every array of this manager sends what it holds for it.
+  void notifyListeners(const CkArrayIndex& idx, CmiUInt8 id, int pe) const;
+  void notifyArrays(CmiUInt8 id, int pe) const;
 
   /// Return true if this array element lives on another processor
   bool isRemote(const CkArrayIndex& idx, int* onPe) const;
