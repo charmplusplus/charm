@@ -226,9 +226,10 @@ clients. An element that does not call `AtSync` is not asked for its load
 all balancers and modes (including TreeLB subtree steps, manual `CkStartLB`,
 and `+LBPeriod`), the single-trigger pattern and un-pinned non-AtSync helper
 arrays work without any extra flag and without per-step bit gathering. Under
-`+LBNoSyncResume`, each PE resumes on its own and the application guarantees no
-AtSync element resumes before migrations elsewhere land (ruling out the
-single-trigger pattern). `load_balancing/lbsweep` `-trigger 1` tests this
+`+LBNoSyncResume`, each PE resumes on its own. The flag is unsupported for
+programs with a single AtSync trigger or with migratable non-AtSync elements:
+the program must be correct when elements on one PE run after `ResumeFromSync`
+while elements on other PEs are still stopped or in transit. `load_balancing/lbsweep` `-trigger 1` tests this
 pattern under the default with GreedyRefineLB, RotateLB, and DiffusionLB in 1,
 2, and 3 processes (RotateLB in 3), checking balance, migrations, state
 survival, single-trigger resume, and post-resume message delivery;

@@ -3760,10 +3760,13 @@ The detailed APIs of these two methods are described as follows:
    as a single ``AtSync()`` trigger element or un-pinned non-``AtSync()``
    helper arrays work without an extra flag. Passing *+LBNoSyncResume*
    restores per-PE resume, where each processor resumes as soon as its
-   own migrations finish; when using *+LBNoSyncResume*, the application
-   guarantees that no ``AtSync()`` element is resumed before migrations
-   elsewhere land (which rules out the single-trigger pattern and
-   migratable non-``AtSync()`` helpers). Once migrations are
+   own migrations finish. *+LBNoSyncResume* is unsupported for programs
+   with a single ``AtSync()`` trigger or with migratable elements that
+   do not use ``AtSync()``: the program must be correct when elements on
+   one PE run after ``ResumeFromSync()`` while elements on other PEs are
+   still stopped or in transit; in particular, it starts no new step
+   from a single trigger and has no migratable non-``AtSync()``
+   objects. Once migrations are
    completed, the load balancer calls the virtual function
    ``ResumeFromSync()`` on each of the local array elements
    participating in the AtSync barrier. This function is usually
@@ -4226,10 +4229,14 @@ Below are the descriptions about the compiler and runtime options:
    -  | *+LBNoSyncResume*
       | Opt out of synchronized resume: each processor resumes
         computation once its own incoming migrations finish, without a
-        global barrier across PEs (the default through 9.0.0-beta2). The user then
-        guarantees that no ``AtSync()`` element is resumed before moves
-        elsewhere land (which rules out single-trigger balancing and
-        migratable non-``AtSync()`` helper arrays). Aborts if combined
+        global barrier across PEs (the default through 9.0.0-beta2).
+        Unsupported for programs with a single ``AtSync()`` trigger or
+        with migratable elements that do not use ``AtSync()``: the
+        program must be correct when elements on one PE run after
+        ``ResumeFromSync()`` while elements on other PEs are still
+        stopped or in transit; in particular, it starts no new step from
+        a single trigger and has no migratable non-``AtSync()``
+        objects. Aborts if combined
         with *+LBSyncResume*, *+LBAsync* / ``CkLBSetAsync(true)``, or
         persistent regions and counters (``CkRegion``, ``CkCounter``).
 
