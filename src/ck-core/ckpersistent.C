@@ -758,6 +758,7 @@ void regionConvDone(void* arg) {
     po->counters.erase(r->own->id);
     po->live--;
   }
+  if (po->stepHeld) recheckStepHold(po);  // a migration outside a step waited for it
   maybeFree(po);
   CkCallback cb = r->destroyCb;
   if (r->handleGone) deleteRegionImpl(r);
@@ -864,6 +865,7 @@ void counterConvDone(void* arg) {
   c->obj = nullptr;
   po->counters.erase(c->id);
   po->live--;
+  if (po->stepHeld) recheckStepHold(po);  // a migration outside a step waited for it
   maybeFree(po);
   CkCallback cb = c->destroyCb;
   if (c->handleGone) deleteCounterImpl(c);
@@ -2794,17 +2796,17 @@ namespace {
 // the record on this PE after the element leaves (maybeFree); its reply
 // needs only the record's id and the counts it carries.
 int heldBy(const CkPersistentObj* po) {
-  int n = po->detachInFlight;
+  int n = po->detachInFlight + (int)po->msgGets.size();  // gets by message (Message mode)
   for (const auto& kv : po->used)
     if (kv.second.state == CkTargetCache::Attached) n += CmiAttachmentInFlight(kv.second.handle);
   return n;
 }
 
-// The owner made targets for objects other than itself (whose access updates
-// it then waits for).
+// The owner made direct targets for objects other than itself (whose access
+// updates it then waits for); targets in message mode get none.
 bool hasOtherOrigins(const CkPersistentObj* po) {
   for (const CkOriginRec& o : po->origins)
-    if (!toSelf(po, o.origin) && !arrayGoneHere(o.origin)) return true;
+    if (!toSelf(po, o.origin) && !arrayGoneHere(o.origin) && !msgRec(po, o.regionId)) return true;
   return false;
 }
 
@@ -2837,7 +2839,7 @@ bool destroyInProgress(const CkPersistentObj* po) {
 
 // What delays an element's migration at its load-balancing step until it
 // clears (doc/internals/persistent-family.md, Step holds), described in buf.
-enum class StepHold { None, Transfers, Queued, Pending, Counts, Contributions };
+enum class StepHold { None, Transfers, Queued, Pending, Counts, Contributions, Gets, Destroying };
 
 // Once the owner has asked its origins for their counts (requestCounts):
 // Counts while a reply has not come, Contributions while a region has fewer
@@ -2891,14 +2893,18 @@ StepHold ownerHoldCause(const CkPersistentObj* po, char* buf, size_t n) {
   return countsCause(po, buf, n);
 }
 
-// The element's transfers in flight (heldBy), then the owner's part.
+// The element's direct transfers in flight (heldBy), the owner's part, then
+// its gets by message waiting for their replies.
 StepHold stepHoldCause(const CkPersistentObj* po, char* buf, size_t n) {
-  if (const int k = heldBy(po)) {
+  if (const int k = heldBy(po) - (int)po->msgGets.size()) {
     snprintf(buf, n, "%d of its transfers are in flight (counting those through targets whose owner is destroying "
              "them, until the destroy is confirmed done)", k);
     return StepHold::Transfers;
   }
-  return ownerHoldCause(po, buf, n);
+  const StepHold k = ownerHoldCause(po, buf, n);
+  if (k != StepHold::None || po->msgGets.empty()) return k;
+  snprintf(buf, n, "%zu of its gets by message have not had their replies", po->msgGets.size());
+  return StepHold::Gets;
 }
 
 // What makes an owner not quiet when it is packed at its load-balancing step,
@@ -2913,7 +2919,7 @@ const char* ownerNotQuiet(const CkPersistentObj* po, char* buf, size_t n) {
 void abortIfNotQuiet(const CkPersistentObj* po) {
   char b[96], why[160];
   if (const char* w = ownerNotQuiet(po, why, sizeof(why)))
-    CkAbort("Migration of %s at a load-balancing step: %s. A destroy in progress at the step aborts the migration "
+    CkAbort("Migration of %s: %s. A destroy in progress at a load-balancing step aborts the migration "
             "of an element that owns regions or counters; an action or a transfer in progress delays it "
             "until complete, but one begun in ckAboutToMigrate, after that check, aborts it\n",
             describe(po->self, b, sizeof(b)), w);
@@ -2993,6 +2999,12 @@ void sendUpdates(CkPersistentObj* po, double arrived) {
     // every region and counter its records name has arrived (CkPersistentArrived)
     CkRegionImpl* r = o.regionId != CkTarget::kNone ? po->regions.at(o.regionId) : nullptr;
     CkCounterImpl* c = o.counterId != CkTarget::kNone ? po->counters.at(o.counterId) : nullptr;
+    if (msgRec(po, o.regionId)) {
+      // its transfers find the owner by message; the region and counter are
+      // paired again, so that the counter's destroy waits for the region's
+      if (r != nullptr && c != nullptr) CmiTargetMake(r->conv, o.piece, c->conv);
+      continue;
+    }
     AccessItem it;
     it.key = keyOf(po->self, o.regionId, o.piece, o.counterId);
     it.conv = CmiTargetMake(r ? r->conv : nullptr, o.piece, c ? c->conv : nullptr);
@@ -3064,7 +3076,7 @@ void handleUpdateAck(const CtlHdr* h) {
 std::unordered_map<CkObjId, std::vector<CkTargetKey>, ObjHash, ObjEq> askedOrigins(const CkPersistentObj* po) {
   std::unordered_map<CkObjId, std::vector<CkTargetKey>, ObjHash, ObjEq> byObj;
   for (const CkOriginRec& o : po->origins)
-    if (!arrayGoneHere(o.origin))
+    if (!arrayGoneHere(o.origin) && !msgRec(po, o.regionId))
       byObj[o.origin].push_back(keyOf(po->self, o.regionId, o.piece, o.counterId));
   return byObj;
 }
@@ -3171,8 +3183,25 @@ void dropStepHold(CkPersistentObj* po) {
   v[k]->stepHeldIdx = k;
   v.pop_back();
   po->stepHeld = false;
+  po->heldAsync = false;
   po->stepHeldIdx = -1;
   qdProcess(1);
+}
+
+// For tests: a hold's cause, counted when the hold is raised and, outside a
+// step, when a recheck finds another cause.
+void countHold(CkPersistentObj* po, StepHold k) {
+  if ((uint8_t)k == po->heldCause) return;
+  po->heldCause = (uint8_t)k;
+  CkPersistentMigrationCounts& c = pe().counts;
+  switch (k) {
+    case StepHold::Transfers: c.holdTransfers++; break;
+    case StepHold::Queued: c.holdQueued++; break;
+    case StepHold::Pending: c.holdPending++; break;
+    case StepHold::Gets: c.holdGets++; break;
+    case StepHold::Destroying: c.holdDestroys++; break;
+    default: c.holdCounts++; break;
+  }
 }
 
 void raiseStepHold(CkLocRec* rec, CkPersistentObj* po, StepHold k) {
@@ -3182,12 +3211,8 @@ void raiseStepHold(CkLocRec* rec, CkPersistentObj* po, StepHold k) {
   po->stepHeldIdx = (int)p.stepHeld.size();
   p.stepHeld.push_back(po);
   qdCreate(1);  // dropStepHold processes it
-  switch (k) {
-    case StepHold::Transfers: p.counts.holdTransfers++; break;
-    case StepHold::Queued: p.counts.holdQueued++; break;
-    case StepHold::Pending: p.counts.holdPending++; break;
-    default: p.counts.holdCounts++; break;
-  }
+  po->heldCause = 0;
+  countHold(po, k);
   rec->noteMigrationHold(CkMigrationHoldKind::RegionWork);
   p.stepPollMs = kStepPollFirstMs;
   if (!p.stepPollOn) {
@@ -3199,9 +3224,16 @@ void raiseStepHold(CkLocRec* rec, CkPersistentObj* po, StepHold k) {
 // rec is set while a record is held: the sites that clear it drop the hold.
 void recheckStepHold(CkPersistentObj* po) {
   char why[200];
-  // a destroy begun meanwhile aborts the migration at its pack
-  if (!destroyInProgress(po)) {
-    if (stepHoldCause(po, why, sizeof(why)) != StepHold::None) return;
+  // a destroy begun meanwhile aborts a step's migration at its pack, and holds
+  // a migration outside a step (Message mode)
+  if (destroyInProgress(po)) {
+    if (po->heldAsync) return;
+  } else {
+    const StepHold k = stepHoldCause(po, why, sizeof(why));
+    if (k != StepHold::None) {
+      if (po->heldAsync) countHold(po, k);  // (a step's hold counts its first cause only)
+      return;
+    }
   }
   dropStepHold(po);
   pe().counts.holdsReleased++;
@@ -3272,18 +3304,53 @@ int CkPersistentLiveCount() {
   return n;
 }
 
+namespace {
+
+// Which migration outside a blocking step this is, as a cell id of the
+// feature matrix (doc/internals/feature-combinations.md): one the balancer did
+// not order (migrateMe, ckMigrate: P3), an asynchronous step (+LBAsync,
+// AtSync(0), AtSyncStart(0): M24), or a step the element or a bound element
+// did not join (AtSync by one element: M40).
+const char* asyncCell(CkLocRec* rec, int nAbsent) {
+#if CMK_LBDB_ON
+  if (!rec->isLBOrderedMigrate()) return "P3";
+  if (_lb_args.lbAsync() || rec->lbOrderedAsync) return "M24";
+  return nAbsent > 0 ? "M40" : "M24";
+#else
+  (void)rec;
+  (void)nAbsent;
+  return "P3";
+#endif
+}
+
+// The remedy +region_messages offers a record that a migration outside a
+// step refuses, or why it does not.
+const char* msgRemedy(const CkPersistentObj* po) {
+  if (!g_messages)
+    return " Or run with +region_messages, under which an array element whose regions are host memory, and that "
+           "holds no attachment of a direct target, migrates at any time";
+  if (po->self.kind == CkObjId::ArrayElement && po->live > 0 && !msgOwner(po))
+    return " (+region_messages does not cover it: it owns a region of device memory)";
+  return " (+region_messages does not cover it: it holds attachments of direct targets, those of device regions "
+         "or of owners that are not array elements)";
+}
+
+}  // namespace
+
 // The first step of an array element's migration (CkLocMgr::emigrate). An
 // element that owns live regions or counters, or holds attachments, migrates
 // only at a load-balancing step it joined with a blocking AtSync; an owner
 // with origins other than itself, only at a step that resumes every PE
 // together (LBManager::syncResumeStep), whose resume waits for the access
-// updates on every PE. At the step, a migration hold of the element waits
-// for its transfers, actions and rounds in progress (Step holds); emigrate
-// defers the migration while the element has holds and calls this again
-// when the last is released.
+// updates on every PE. Under +region_messages an owner whose targets all go by
+// messages, and an origin that holds no attachment, migrates at any time
+// (Message mode). At the step, or for such a migration, a migration hold of
+// the element waits for its transfers, actions and rounds in progress (Step
+// holds); emigrate defers the migration while the element has holds and calls
+// this again when the last is released.
 void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, int nAbsent) {
   for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next) {
-    if (po->live == 0 && po->handles == 0) continue;
+    if (po->handles == 0 && (po->live == 0 || msgOwner(po))) continue;
     char b[96], o[96];
     // Kale's decision Q38: every element of the location record joins the
     // step; when the element itself did not, the message below says so
@@ -3298,17 +3365,18 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, in
       partner.mgr = other;
       CkAbort("Migration of %s, which owns %d regions or counters not yet destroyed and holds %d attachments, at a "
               "load-balancing step: %s, bound to it, did not join the step with a blocking AtSync() (it did not "
-              "call AtSync, or called AtSync(0) or AtSyncStart(0)). Every element bound to such an element joins "
-              "the step with a blocking AtSync()\n",
-              describe(po->self, b, sizeof(b)), po->live, po->handles, describe(partner, o, sizeof(o)));
+              "call AtSync, or called AtSync(0) or AtSyncStart(0)) [combo M40]. Every element bound to such an "
+              "element joins the step with a blocking AtSync().%s\n",
+              describe(po->self, b, sizeof(b)), po->live, po->handles, describe(partner, o, sizeof(o)),
+              msgRemedy(po));
     }
     if (!atSync)
       CkAbort("Migration of %s, which owns %d regions or counters not yet destroyed and holds %d attachments: "
               "such an element migrates only at a load-balancing step it joined with AtSync() (not AtSync(0), "
-              "AtSyncStart(0) or +LBAsync). For migrateMe, ckMigrate or an asynchronous step, destroy them first "
-              "(wait for the destroy callbacks of its regions and counters and of those whose targets it holds), "
-              "and set them up again after the migration\n",
-              describe(po->self, b, sizeof(b)), po->live, po->handles);
+              "AtSyncStart(0) or +LBAsync) [combo %s]. For migrateMe, ckMigrate or an asynchronous step, destroy "
+              "them first (wait for the destroy callbacks of its regions and counters and of those whose targets "
+              "it holds), and set them up again after the migration.%s\n",
+              describe(po->self, b, sizeof(b)), po->live, po->handles, asyncCell(rec, nAbsent), msgRemedy(po));
 #if CMK_LBDB_ON
     // This PE's request (CkPersistentStepNeedsSync) is read when the balancer
     // builds its statistics, after the elements' AtSync: a target made for
@@ -3324,16 +3392,27 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, in
               describe(po->self, b, sizeof(b)));
 #endif
   }
-  if (!atSync) return;
+  if (!atSync && !g_messages) return;
   // At the step, transfers, actions and rounds in progress, and an owner's
   // contributions in flight from its origins, delay the migration until they
-  // complete (Step holds); a destroy in progress aborts it at the pack.
+  // complete (Step holds); a destroy in progress aborts it at the pack. Outside
+  // a step (Message mode) an action pending or queued, a get waiting for its
+  // reply and a destroy in progress delay it.
   for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next) {
-    if (po->stepHeld || destroyInProgress(po)) continue;
-    requestCounts(po);
+    if (po->stepHeld) continue;
+    if (!atSync && destroyInProgress(po)) {
+      raiseStepHold(rec, po, StepHold::Destroying);
+      po->heldAsync = true;
+      continue;
+    }
+    if (destroyInProgress(po)) continue;
+    if (atSync) requestCounts(po);
     char why[200];
     const StepHold k = stepHoldCause(po, why, sizeof(why));
-    if (k != StepHold::None) raiseStepHold(rec, po, k);
+    if (k != StepHold::None) {
+      raiseStepHold(rec, po, k);
+      po->heldAsync = !atSync;
+    }
   }
 }
 
@@ -3348,10 +3427,11 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync) {
   bool hold = false;
   for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next) {
     char b[96];
-    if (!atSync && (po->live > 0 || po->handles > 0))
+    if (!atSync && (po->handles > 0 || (po->live > 0 && !msgOwner(po))))
       CkAbort("Migration of %s: a region or counter made in ckAboutToMigrate, or a target first used there, cannot "
-              "migrate with the element outside a load-balancing step (AtSync); make it in ckJustMigrated\n",
-              describe(po->self, b, sizeof(b)));
+              "migrate with the element outside a load-balancing step (AtSync) [combo %s]; make it in "
+              "ckJustMigrated\n",
+              describe(po->self, b, sizeof(b)), asyncCell(rec, 0));
     if (po->live > 0) {
       const bool others = hasOtherOrigins(po);
 #if CMK_LBDB_ON
@@ -3376,7 +3456,10 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync) {
               "transfers through targets whose owner is destroying them, counted when the destroy reached this "
               "element and not yet confirmed done\n",
               describe(po->self, b, sizeof(b)), n);
-    if (po->live > 0) packOwner(po);
+    if (po->live > 0) {
+      packOwner(po);
+      if (!atSync) pe().counts.packsAsync++;
+    }
     std::vector<CmiAttachment> handles;
     for (auto& kv : po->used) takeHandle(po, kv.second, handles);
     if (!handles.empty()) CmiDetachTargets(handles.data(), (int)handles.size(), nullptr, nullptr);
@@ -3816,7 +3899,9 @@ void CkPersistentArrived(CkLocRec* rec) {
     po->arrivingRegions.clear();
     po->arrivingCounters.clear();
     po->arrivedAt = g_stats ? CkWallTimer() : 0.0;
-    po->stepArrived = po->live > 0;  // until its ResumeFromSync (CkPersistentResumeFromSync)
+    // until its ResumeFromSync (CkPersistentResumeFromSync); an owner in
+    // message mode sends no access updates, and may arrive outside a step
+    po->stepArrived = po->live > 0 && !msgOwner(po);
     sendUpdates(po, po->arrivedAt);
     if (!po->acksWaiting.empty() && rec->arrivalReportHeld) {
       pe().counts.heldArrivals++;

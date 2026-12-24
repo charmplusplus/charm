@@ -227,6 +227,9 @@ struct CkPersistentObj {
   // a migration hold of the element at its load-balancing step (Step holds):
   // a transfer in flight, a queued or pending action, contributions in flight
   bool stepHeld = false;
+  bool heldAsync = false;        // the held migration is outside a step (Message mode):
+                                 // a destroy in progress holds it too
+  uint8_t heldCause = 0;         // for tests: the cause last counted (countHold)
   int stepHeldIdx = -1;          // its index in the PE's list of held records
   double stepHeldSince = 0;
   // the owner's request for its origins' counts at a step migration (Step
