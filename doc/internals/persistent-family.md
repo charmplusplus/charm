@@ -529,8 +529,8 @@ for an index without an id). When the death notice adds the id to
 `homeDeadIds` (`CkLocMgr::homeNoteDeath`) and `homeKnowsDeleted` holds, each
 array of the location manager re-checks the messages it holds for that id and
 index (`CkArray::abortDeletedHeld`), and one sent with
-`CkArray_IfNotThere_abortdeleted` aborts as it would have on arriving after
-the notice; otherwise it would wait for a location that never comes. No test
+`CkArray_IfNotThere_abortdeleted` aborts (or is dropped, for an entry whose
+hook returns) as it would have on arriving after the notice; otherwise it would wait for a location that never comes. No test
 reaches this order deterministically in one process: the element's deletion
 sends its death notice to the home before the owner can learn of the
 deletion and destroy, so the notice is queued first.
@@ -1416,12 +1416,13 @@ build a `CkDataMsg` holding a `DataHdr` (op, piece, region and counter ids,
 the owner record's incarnation, offset, bytes, a get's token, the origin)
 and the put's bytes, and send it with `sendData`: an array message to
 `ArrayElement::ckPersistentData` (`ckarray.ci`), not expedited, with the
-policy `CkArray_IfNotThere_dropdeleted` (`charm.h`): as `abortdeleted`, the
-element's home decides, but a message for an element its home knows was
+policy `CkArray_IfNotThere_abortdeleted`, as the control messages: the
+element's home decides, and a message for an element its home knows was
 deleted is passed to the entry's `ifDeleted` hook (`dataDeleted`, which counts
-it, or aborts for a get) and freed (`CkArray::deletedAtHome`, also for
-messages the home held when it learned of the death, `abortDeletedHeld`). A
-message for an array destroyed on the sending PE is dropped there. The
+it, or aborts for a get). A hook that returns has the message dropped
+(`CkArray::abortDeleted` frees it; also for messages the home held when it
+learned of the death, `abortDeletedHeld`); the control messages' hook always
+aborts. A message for an array destroyed on the sending PE is dropped there. The
 location manager forwards a message to an element that migrated, so the
 same handler serves both.
 
@@ -1787,8 +1788,7 @@ and under 13 ns between processes on Anvil.
 - `src/ck-core/ckarray.ci`, `ckarray.h`, `ckarray.C`:
   `ArrayElement::ckPersistentControl`, the expedited option recorded in
   `msg_prepareSend` and restored in `CkArray::sendToPe`, `CkArrayElementConstructing`,
-  `ArrayElement::ckPersistentData` (Message mode) and the policy
-  `CkArray_IfNotThere_dropdeleted` (`deletedAtHome`),
+  `ArrayElement::ckPersistentData` (Message mode),
   `CkArrayGoneHere`, `CkPersistentElementDeleted` in `ckDestroy`,
   `CkPersistentElementDestroyed` in `~ArrayElement`, a `CkPersistentScope`
   around each element's `ckDestroy` in `CkArray::ckDestroy` and

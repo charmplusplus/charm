@@ -521,7 +521,7 @@ void sendData(const CkObjId& dest, CkDataMsg* m) {
   }
   CkGroupID g;
   g.idx = dest.mgr;
-  CkSetMsgArrayIfNotThere(m, CkArray_IfNotThere_dropdeleted);
+  CkSetMsgArrayIfNotThere(m, CkArray_IfNotThere_abortdeleted);
   CkSendMsgArray(CkIndex_ArrayElement::ckPersistentData((CkMessage*)NULL), m, CkArrayID(g), dest.idx.asChild());
 }
 
@@ -645,7 +645,8 @@ void dataHandler(void* msg) {
   CmiFree(msg);
 }
 
-// CkArray_IfNotThere_dropdeleted: the element's home knows it was deleted.
+// The ifDeleted hook of ckPersistentData: the element's home knows it was
+// deleted. A put or signal is dropped (CkArray::abortDeleted frees it on return).
 void dataDeleted(void* msg) {
   const DataHdr* h = static_cast<const DataHdr*>(static_cast<CkDataMsg*>(msg)->getData());
   if (h->op == OpGet) {

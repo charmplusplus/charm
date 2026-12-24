@@ -165,12 +165,9 @@ typedef enum{
 	CkArray_IfNotThere_buffer = 0,     // Wait for it to be created
 	CkArray_IfNotThere_createhere = 1, // Make it on sending Pe
 	CkArray_IfNotThere_createhome = 2, // Make it on (a) home Pe
-	CkArray_IfNotThere_abortdeleted = 3, // Abort if its home knows it was deleted, else wait.
+	CkArray_IfNotThere_abortdeleted = 3 // Abort if its home knows it was deleted, else wait.
 	                                    // Internal to the runtime system (the persistent family's
 	                                    // control messages, ckpersistent.C); not for programs.
-	CkArray_IfNotThere_dropdeleted = 4  // As abortdeleted, but the home drops the message (after
-	                                    // the entry's ifDeleted hook). Internal (ckpersistent.C's
-	                                    // message-mode data).
 } CkArray_IfNotThere;
 
 /** A "call function" to invoke a method on an object. See EntryInfo */
@@ -201,10 +198,10 @@ extern void CkRegisterGroupIrr(int chareIndex,int isIrr);
 extern void CkRegisterBase(int derivedIdx, int baseIdx);
 /** Sets the ifNotThere policy of an EP **/
 extern void CkRegisterIfNotThere(int epIdx, CkArray_IfNotThere policy);
-/** Called with the message before CkArray_IfNotThere_abortdeleted aborts for an
-    element its home knows was deleted; it may abort with its own message. Under
-    CkArray_IfNotThere_dropdeleted it is called before the message is dropped.
-    Internal to the runtime system, as CkArray_IfNotThere_abortdeleted
+/** Called with the message when a message sent with CkArray_IfNotThere_abortdeleted
+    reaches the home of an element the home knows was deleted. It may abort with its
+    own message; when it returns, the message is dropped (freed). With no hook the
+    job aborts. Internal to the runtime system, as CkArray_IfNotThere_abortdeleted
     (registered by ckpersistent.C); not for programs. **/
 typedef void (*CkIfDeletedFn)(void *msg);
 extern void CkRegisterIfDeleted(int epIdx, CkIfDeletedFn fn);

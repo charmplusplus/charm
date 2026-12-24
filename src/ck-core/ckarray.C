@@ -98,15 +98,7 @@ extern int _messageBufferingThreshold;
 // knows the element was deleted (CkArray::abortDeleted).
 static inline bool holdsIfNotThere(int policy)
 {
-  return policy == CkArray_IfNotThere_buffer || policy == CkArray_IfNotThere_abortdeleted ||
-         policy == CkArray_IfNotThere_dropdeleted;
-}
-
-// abortdeleted or dropdeleted: the element's home decides what a message for a
-// deleted element does.
-static inline bool homeDecidesDeleted(int policy)
-{
-  return policy == CkArray_IfNotThere_abortdeleted || policy == CkArray_IfNotThere_dropdeleted;
+  return policy == CkArray_IfNotThere_buffer || policy == CkArray_IfNotThere_abortdeleted;
 }
 
 /// This arrayListener is in charge of performing reductions on the array.
@@ -2190,7 +2182,7 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
 
   // abortdeleted: only the home decides, before any re-addressing below would
   // hand the message to a newer element of the index; other PEs forward it there.
-  if (homeDecidesDeleted(ifNotThere))
+  if (ifNotThere == CkArray_IfNotThere_abortdeleted)
   {
     if (CkMyPe() != home)
     {
@@ -2200,7 +2192,7 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
     CkArrayIndex idx;
     if (locMgr->homeKnowsDeleted(id) && locMgr->recoverIndex(id, idx))
     {
-      deletedAtHome(msg, idx);
+      abortDeleted(msg, idx);
       return;
     }
   }
@@ -2280,23 +2272,21 @@ void CkArray::handleUnknownByID(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t ty
 }
 
 // The element's home has processed its death and knows of no later element of
-// its index: the entry method's own message (CkRegisterIfDeleted), else this one.
+// its index: the entry method's hook (CkRegisterIfDeleted) sees the message
+// and may abort with its own text; when it returns, the message is dropped.
+// With no hook, this aborts.
 void CkArray::abortDeleted(CkArrayMessage* msg, const CkArrayIndex& idx)
 {
   const int ep = msg->array_ep();
-  if (CkIfDeletedFn fn = _entryTable[ep]->ifDeleted) fn(msg);
+  if (CkIfDeletedFn fn = _entryTable[ep]->ifDeleted)
+  {
+    fn(msg);
+    CkFreeMsg(msg);
+    return;
+  }
   CkAbort("A message for element %s of chare array %d (entry method %s) reached the element's home, PE %d, "
           "which knows the element was deleted; the message was sent with CkArray_IfNotThere_abortdeleted\n",
           idx2str(idx), ((CkGroupID)thisgroup).idx, _entryTable[ep]->name, CkMyPe());
-}
-
-// dropdeleted: the entry method's hook (CkRegisterIfDeleted) sees the message,
-// which is then freed.
-void CkArray::deletedAtHome(CkArrayMessage* msg, const CkArrayIndex& idx)
-{
-  if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted) abortDeleted(msg, idx);
-  if (CkIfDeletedFn fn = _entryTable[msg->array_ep()]->ifDeleted) fn(msg);
-  CkFreeMsg(msg);
 }
 
 void CkArray::abortDeletedHeld(CmiUInt8 id, const CkArrayIndex& idx)
@@ -2304,7 +2294,7 @@ void CkArray::abortDeletedHeld(CmiUInt8 id, const CkArrayIndex& idx)
   auto drain = [&idx, this](std::vector<CkArrayMessage*>& held) {
     std::vector<CkArrayMessage*> keep;
     for (CkArrayMessage* msg : held)
-      if (homeDecidesDeleted(msg->array_ifNotThere())) deletedAtHome(msg, idx);
+      if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted) abortDeleted(msg, idx);
       else keep.push_back(msg);
     held.swap(keep);
   };
@@ -2332,7 +2322,7 @@ void CkArray::handleUnknown(CkArrayMessage* msg, const CkArrayIndex& idx,
   bool hasID = env->getRecipientID() != 0;
   bool isSmall = env->getTotalsize() < _messageBufferingThreshold;
   int home = locMgr->homePe(idx);
-  if (homeDecidesDeleted(msg->array_ifNotThere()))
+  if (msg->array_ifNotThere() == CkArray_IfNotThere_abortdeleted)
   {
     // As handleUnknownByID: the home decides; a sender without the id (hashed
     // kind, an index its process never heard of) holds it, as buffer does.
@@ -2347,7 +2337,7 @@ void CkArray::handleUnknown(CkArrayMessage* msg, const CkArrayIndex& idx,
       if (hasID) id = msg->array_element_id();
       if (locMgr->homeKnowsDeleted(id))
       {
-        deletedAtHome(msg, idx);
+        abortDeleted(msg, idx);
         return;
       }
     }
