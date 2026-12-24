@@ -6902,7 +6902,7 @@ Supported:
 - disk checkpoint: written after waiting and in-flight messages complete (``ckpt``, ``ckpt_qd``).
 - destroying the whole array with waiting or unstarted posts and matches: dropped quietly (``whole_array``).
 - bound arrays: the hold is on the shared location record; destroying one bound array leaves none there
-  (``whole_array``); migrating the surviving array afterwards crashes (charm#4460), outside the post API.
+  (``whole_array``), and the surviving array can migrate afterwards.
 
 Supported with a rule:
 
@@ -7963,6 +7963,12 @@ those array elements. If a bound array element does not have the
 usesAtSync flag set to true, then it will migrate along with any
 elements it is bound to when they migrate. In this case, such an array
 element does not need to call *AtSync()* itself.
+
+One of several bound arrays can be destroyed
+(``CProxy_CkArray(b.ckGetArrayID()).ckDestroy()``) while the others live
+on, whichever of them was created first. After destroying it, wait (for
+quiescence, for example) before migrating elements of the others: a
+migration that meets the destruction in flight is not supported yet.
 
 .. _dynamic_insertion:
 

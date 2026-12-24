@@ -90,6 +90,8 @@ env:
   # no-broadcast-in-flight promise (#4072).
   # reduction_migrate_ahead: migrants that already contributed to later
   # reductions on their old PE (#4145).
+  # bound_destroy: one of two bound arrays destroyed, the other used and
+  # migrated afterwards (#4460).
   # reduction_empty_kid: a PE left with no element and the contributions its
   # migrated elements left behind must stay on its parent's inactive list.
   # reduction_while_inserting: migrations before doneInserting arrives, or an
@@ -180,6 +182,7 @@ env:
     tests/charm++/bcast_copies
     tests/charm++/reduction_migrate_ahead
     tests/charm++/reduction_empty_kid
+    tests/charm++/bound_destroy
     tests/charm++/reduction_while_inserting
     tests/charm++/immigrate_before_array
     tests/charm++/bcast_epoch_wrap

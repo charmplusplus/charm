@@ -176,7 +176,8 @@ Since beta1:
   uninitialized delegation fields (#4276); the addListener call of
   CkArrayOptions (#4454); the broadcast epoch after 2^31 broadcasts
   (#4322). HilbertArrayMap when the PEs of a host are not numbered
-  consecutively (#4531).
+  consecutively (#4531). Crashes after one of two bound arrays, or all
+  its elements by a broadcast of ckDestroy, was destroyed (#4460).
 
 - Fixed, zero-copy: a message leak per nocopy send between processes
   (#4281); a registration leak per post message (#4285); nocopypost
@@ -1593,9 +1594,6 @@ Known gaps in the beta:
   post message sent after a migration to another process, from a third
   process that still has the element's old location, aborts; build
   with -DCMK_GLOBAL_LOCATION_UPDATE=1 and migrate only at AtSync.
-
-- Migrating an element of a bound array after the other bound array
-  was destroyed crashes (#4460).
 
 - CUDA builds on InfiniBand: device data can arrive wrong after a
   cudaFree, because LCI's registration cache keeps the old
