@@ -56,8 +56,9 @@ and linking is done by MSVC, through the wrapper script
   builds are native ARM64.
 
 MSYS2, MinGW and Git Bash are not supported: `./build` stops with an error
-under them. You do not need Python, MPI, libfabric or hwloc, because a
-Windows build does not fetch or build LCI.
+under them. You do not need Python, MPI or libfabric, because a Windows build
+does not fetch or build LCI. hwloc is needed only for CPU affinity (see
+[CPU affinity](#cpu-affinity)).
 
 ## Get the source
 
@@ -223,6 +224,26 @@ for d in $TEST_DIRS; do make -C $d test RUN_PROCS=; done
 - **Stack sizes.** The main thread, on which PE 0 runs, and every other PE
   thread each reserve an 8 MB stack. The Windows default is 1 MB.
 
+## CPU affinity
+
+`+setcpuaffinity`, `+pemap` and `+showcpuaffinity` work when the build found
+[hwloc](https://www.open-mpi.org/projects/hwloc/). They bind each PE thread
+to a CPU, as on Linux.
+
+- **Get hwloc.** Download the Windows build for x64 from
+  <https://www.open-mpi.org/software/hwloc/> (`hwloc-win64-build-<version>.zip`)
+  and unpack it. There is no ARM64 build. hwloc 2.13.0 is the version CI uses.
+- **Point the build at it.** Set the environment variable `HWLOC` to the
+  unpacked directory (the one that holds `include\`, `lib\` and `bin\`), or
+  pass `-DHWLOC_ROOT=<that directory>` to CMake. Configure then reports "CPU
+  affinity enabled". If it reports that CPU affinity is DISABLED, hwloc was
+  not found.
+- **Run.** The hwloc DLL, `libhwloc-15.dll` in the unpacked `bin\`, must be
+  on `PATH` when the program starts.
+- **Oversubscription check.** A run with more PEs than logical processors
+  (`+pe` greater than the logical processor count) and without
+  `+setcpuaffinity` aborts, on Windows as on Linux, when hwloc is available.
+
 ## Limitations
 
 - **One process only.** There is no multi-process or multi-machine execution
@@ -230,10 +251,11 @@ for d in $TEST_DIRS; do make -C $d test RUN_PROCS=; done
 - **No `--enable-shmem`.** Reconverse has no shared-memory IPC pool on
   Windows. A program built with it aborts at startup with "the shared-memory
   IPC pool is not available on Windows".
-- **No CPU affinity.**
-  - hwloc is not built or used.
-  - `+setcpuaffinity`, `+pemap` and `+showcpuaffinity` are accepted but do
-    nothing.
+- **CPU affinity needs hwloc.** See [CPU affinity](#cpu-affinity). A build
+  that did not find hwloc aborts at startup when run with `+setcpuaffinity` or
+  `+pemap`. On a host with more than 64 logical processors (Windows splits
+  them into processor groups), placement across the groups has not been
+  tested.
 - **AMPI and Fortran.** Fortran is disabled, so Fortran AMPI is unavailable.
   C/C++ AMPI is not covered by the Windows CI tier.
 - **CCS** (`++server`, used by liveViz, PythonCCS and CharmDebug) is

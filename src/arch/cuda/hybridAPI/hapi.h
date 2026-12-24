@@ -100,12 +100,10 @@ typedef struct hapiWorkRequest {
   // hapi stream index provided by the user or assigned by GPUManager
   hapiStream_t stream;
 
-#ifdef HAPI_INSTRUMENT_WRS
   double phase_start_time;
   int chare_index;
   char comp_type;
   char comp_phase;
-#endif
 
   hapiWorkRequest();
 
@@ -202,7 +200,6 @@ typedef struct hapiWorkRequest hapiWorkRequest;
 #define hapiCheck(code) code
 #endif
 
-#ifdef HAPI_INSTRUMENT_WRS
 typedef struct hapiRequestTimeInfo {
   double transfer_time;
   double kernel_time;
@@ -214,7 +211,6 @@ typedef struct hapiRequestTimeInfo {
     n(0) {}
 #endif /* defined __cplusplus */
 } hapiRequestTimeInfo;
-#endif /* defined HAPI_INSTRUMENT_WRS */
 
 #ifndef AMPI_INTERNAL_SKIP_FUNCTIONS
 
