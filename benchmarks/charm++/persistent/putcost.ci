@@ -7,12 +7,19 @@ mainmodule putcost {
   };
 
   group Bench {
-    entry Bench(int n, int reps, int bytes, int originPe);
+    entry Bench(int n, int reps, int bytes, int originPe, int arrayOwner);
     entry void setup();
     entry void take(CkTarget t, int n, char ct[n]);
     entry void ckFired(CkDataMsg *m);
     entry void blockDone(int kind);
     entry void finish();
     entry void destroyed();
+  };
+
+  // -array: the CkRegion's owner is an array element on PE 0
+  array [1D] Own {
+    entry Own(CProxy_Bench b, int n, int bytes, int originPe, int len, char ct[len]);
+    entry void ckFired(CkDataMsg *m);
+    entry void finish();
   };
 };
