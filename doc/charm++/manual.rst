@@ -3754,11 +3754,15 @@ The detailed APIs of these two methods are described as follows:
    load balancer is triggered, it is triggered for all array elements,
    even those without ``usesAtSync`` set to true. If they are
    migratable, then they should have PUP routines suitable for anytime
-   migration.) By default, every load-balancing step resumes all
-   processors together after migrations finish on every processor (the
-   behavior previously requested with *+LBSyncResume*), so patterns such
-   as a single ``AtSync()`` trigger element or un-pinned non-``AtSync()``
-   helper arrays work without an extra flag. Passing *+LBNoSyncResume*
+   migration.) After Charm++ 9.0, every load-balancing step resumes all
+   processors together by default, after migrations finish on every
+   processor, so patterns such as a single ``AtSync()`` trigger element
+   or un-pinned non-``AtSync()`` helper arrays work without an extra
+   flag. Through 9.0 each processor resumed on its own by default, and a
+   program in which elements that do not call ``AtSync()`` are balanced
+   through another element's ``AtSync()``, for example a single trigger
+   element called after quiescence, had to run with *+LBSyncResume*,
+   which is still accepted. Passing *+LBNoSyncResume*
    restores per-PE resume, where each processor resumes as soon as its
    own migrations finish. *+LBNoSyncResume* is unsupported for programs
    with a single ``AtSync()`` trigger or with migratable elements that
@@ -3891,7 +3895,7 @@ The detailed APIs of these two methods are described as follows:
    names GreedyLB, GreedyRefineLB, RefineLB, RandCentLB, DummyLB and
    RotateLB select strategies of TreeLB, not CentralLB balancers.
 
-   On a GPU build with synchronized resume (the default), no PE resumes
+   On a GPU build with synchronized resume (the default after 9.0), no PE resumes
    the step until every migration on every PE has landed, so a receiver
    stopped in ``AtSync()`` will not run ``ResumeFromSync()`` to call
    ``release()`` while a sender's migration is held waiting for credit
@@ -4230,15 +4234,18 @@ Below are the descriptions about the compiler and runtime options:
         ``+LBNoBackground``.
 
    -  | *+LBSyncResume*
-      | Accepted as a no-op; synchronized resume is now the default. Every
-        load-balancing step performs a global reduction and broadcast
-        after migrations complete on every PE so that all PEs resume
-        computation together. Cannot be combined with *+LBNoSyncResume*.
+      | Every load-balancing step performs a global reduction and
+        broadcast after migrations complete on every PE so that all PEs
+        resume computation together. Through Charm++ 9.0 this was off by
+        default, and a program with a single ``AtSync()`` trigger
+        element needed it; after 9.0 it is the default, and the option
+        is accepted and does nothing. Cannot be combined with
+        *+LBNoSyncResume*.
 
    -  | *+LBNoSyncResume*
       | Opt out of synchronized resume: each processor resumes
         computation once its own incoming migrations finish, without a
-        global barrier across PEs (the default through 9.0.0-beta2).
+        global barrier across PEs (the default through Charm++ 9.0).
         Unsupported for programs with a single ``AtSync()`` trigger or
         with migratable elements that do not use ``AtSync()``: the
         program must be correct when elements on one PE run after

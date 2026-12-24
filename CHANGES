@@ -1,17 +1,16 @@
 This file describes the most significant changes. For more detail, use
 'git log' on a clone of the charm repository.
 ================================================================================
-Changes after 9.0.0-beta2
+What's new after Charm++ 9.0 (unreleased)
 ================================================================================
 
-What changed on the 'recharm' branch after the v9.0.0-beta2 tag. The
-next release's section takes these over.
+Changes on the 'recharm' branch for the release after 9.0.
 
 - Incompatible: every load-balancing step resumes all PEs together, in
   every mode (AtSync, CkStartLB, +LBPeriod) and with every balancer,
   including TreeLB steps that balance within a subtree (#4609). Through
-  9.0.0-beta2 each PE resumed once its own incoming migrations had
-  landed, unless +LBSyncResume was given. A program in which one element
+  9.0 each PE resumed once its own incoming migrations had landed,
+  unless +LBSyncResume was given. A program in which one element
   starts the next step after its ResumeFromSync, or that has migratable
   elements that do not use AtSync, no longer sees an element in the
   middle of a move. The cost, per balancing step: one global reduction
