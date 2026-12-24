@@ -1717,5 +1717,6 @@ and under 13 ns between processes on Anvil.
   `region_migrate` (migrations at steps, with `-measure`), `region_contents`,
   `region_holds` (step holds), `region_pairs` (a counter's destroy after its
   regions' once the owner migrated with no origin record of the pair left;
-  `mixed_origins`: a record left for the region and another counter).
+  `mixed_origins`: a record left for the region and another counter;
+  `-device`: the region is a device region, under the mock device).
   `benchmarks/charm++/persistent`: `putcost`.

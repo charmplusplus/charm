@@ -1,6 +1,10 @@
 mainmodule region_pairs {
   readonly CProxy_Main mainProxy;
   readonly int unordered;
+  readonly int device;
+
+  initnode void useMockDevice(void);
+  initproc void setMockDevice(void);
 
   mainchare Main {
     entry Main(CkArgMsg *m);

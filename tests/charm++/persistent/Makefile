@@ -281,7 +281,8 @@ endif
 #                             migrating at each step
 #   region_pairs +p2 all      a counter's destroy completes after its
 #                             regions' when the owner migrated after its
-#                             origins' array was destroyed
+#                             origins' array was destroyed; -device: the
+#                             region is a device region (mock device)
 #   refusals: a target used by another origin, a chare origin named by
 #     ckNew, migration outside a step, a region made in ckAboutToMigrate, a
 #     nodegroup origin, every use after a checkpoint restart (and a new setup
@@ -317,6 +318,7 @@ test-pr: all
 	$(call run, ./region_device +p4 -live $(STEP) )
 	$(call run, ./region_device +p4 -simple -live $(STEP) )
 	$(call run, ./region_pairs +p2 all $(STEP) )
+	$(call run, ./region_pairs +p2 all -device $(STEP) )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
 	$(call expect_abort,region_teardown,migrate_resumed,$(MIGRATE_MSG))

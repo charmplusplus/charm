@@ -4,7 +4,7 @@
  * every origin record of the pair was erased. Run with +balancer RotateLB and
  * 2 PEs or more.
  *
- * Usage: region_pairs [mode|all] [-unordered]
+ * Usage: region_pairs [mode|all] [-unordered] [-device]
  *
  * The owner P[0] starts on PE 0 with a region R of its own memory (reopened
  * in its pup) and a counter C with an action, of one contribution per target;
@@ -40,6 +40,12 @@
  * order check, for +randomized_msgq, which may reorder Converse's completion
  * messages.
  *
+ * -device: R is a device region from CkRegion::alloc under reconverse's mock
+ * device operations (CkPersistentUseMockDeviceForTest: device memory is host
+ * memory, so the action reads it directly; each PE's device is its rank
+ * modulo 2), into which Q puts from host memory; it migrates to the new PE's
+ * device. A CUDA or HIP build prints "skipped" and exits.
+ *
  * Converse makes a counter's destroy wait for the regions paired with it in
  * CmiTargetMake; at the arrival no origin record names (R, C), so only the
  * region's list of counters (counterIds) can pair them again. Without that,
@@ -51,7 +57,7 @@
  * C's destroy completes at once and its callback comes before R's.
  */
 #include "region_pairs.decl.h"
-#include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere
+#include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere, CkPersistentUseMockDeviceForTest
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -60,6 +66,23 @@
 
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ int unordered;
+/*readonly*/ int device;
+
+static bool deviceArg() {
+  for (char** a = CkGetArgv(); *a != nullptr; a++)
+    if (strcmp(*a, "-device") == 0) return true;
+  return false;
+}
+void useMockDevice() {
+#if !CMK_GPU
+  if (deviceArg()) CkPersistentUseMockDeviceForTest();
+#endif
+}
+void setMockDevice() {
+#if !CMK_GPU
+  if (deviceArg()) CmiDeviceOpsMockSetDevice(CkMyRank() % 2);
+#endif
+}
 
 enum Mode { COUNTER_FIRST, REGION_FIRST, TWO_REGIONS, OWNER_DELETED, MIXED_ORIGINS, NMODES };
 static const char* modeNames[NMODES] = {"counter_first", "region_first", "two_regions", "owner_deleted",
@@ -100,11 +123,22 @@ class Main : public CBase_Main {
 public:
   Main(CkArgMsg* m) {
     unordered = 0;
+    device = 0;
     std::string which = "all";
     for (int i = 1; i < m->argc; i++) {
       if (strcmp(m->argv[i], "-unordered") == 0) unordered = 1;
+      else if (strcmp(m->argv[i], "-device") == 0) device = 1;
       else which = m->argv[i];
     }
+#if CMK_GPU
+    if (device) {
+      CkPrintf("region_pairs: -device skipped: a CUDA or HIP build installs the native device operations, not the "
+               "mock this mode runs under\n");
+      delete m;
+      CkExit();
+      return;
+    }
+#endif
     for (int k = 0; k < NMODES; k++)
       if (which == "all" || which == modeNames[k]) modes.push_back(k);
     if (modes.empty()) CkAbort("region_pairs: unknown mode %s\n", which.c_str());
@@ -252,11 +286,11 @@ public:
     p | ctr2;
     p | q;
     p | order;
-    if (p.isUnpacking() && reg.valid()) reg.reopen(buf.data());
+    if (p.isUnpacking() && reg.valid() && !device) reg.reopen(buf.data());
   }
   void setup(CProxy_Q qp, CProxy_Q q2) {
     q = qp;
-    reg = CkRegion(buf.data(), B);
+    reg = device ? CkRegion::alloc(B, CkMem::Device, CkMyRank() % 2) : CkRegion(buf.data(), B);
     ctr = CkCounter(nTargets(), CkCallback(CkIndex_P::action(NULL), thisProxy[thisIndex]));
     if (mode == MIXED_ORIGINS) {  // first: R's counterIds is {C2, C}
       ctr2 = CkCounter(1);
@@ -272,7 +306,7 @@ public:
   // the round's puts have landed
   void action(CkDataMsg* m) {
     delete m;
-    check(buf.data(), 0);
+    check(device ? (const char*)reg.data() : buf.data(), 0);  // mock device memory is host memory
     if (mode == TWO_REGIONS) check((const char*)reg2.data(), 1);
     if (++round < ROUNDS) {
       ctr.rearm(nTargets());
@@ -290,6 +324,9 @@ public:
     if (CkMyPe() == startPe)
       CkAbort("region_pairs: %s: the owner did not migrate at the step (run with +balancer RotateLB)\n",
               modeNames[mode]);
+    if (device && CkPersistentMigrationCountsHere().deviceCopiesIn == 0)
+      CkAbort("region_pairs: %s: -device: no device region's contents arrived on PE %d\n", modeNames[mode],
+              CkMyPe());
     const CkCallback r(regionDoneFn, this), c(counterDoneFn, this), r2(region2DoneFn, this),
         c2(counter2DoneFn, this);
     switch (mode) {
