@@ -456,7 +456,7 @@ void CkPersistentExit();
 // ArrayElement::ckPersistentControl: a control message for this element.
 void CkPersistentControl(CkMigratable* elt, void* msg);
 // ArrayElement::ckPersistentData: under +region_messages, a put, signal or get
-// through a target of this element, or the reply to one of its gets.
+// through a target of this element.
 void CkPersistentData(CkMigratable* elt, void* msg);
 // CkLocMgr::pupElementsFor at a migration, before the element's own pup: an
 // int, then the entries it counts. When packing it is called only for an

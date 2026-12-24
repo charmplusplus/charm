@@ -1433,8 +1433,13 @@ checked against the piece, then the bytes are copied to `r->base`, the
 region's current address. A counted put or a signal calls
 `CmiCounterContribute(c->conv, 1)`, whose completing contribution queues the
 fire message (the action never runs inside the handler); a get replies with
-the piece's bytes, to an array origin with `sendData`, to a group branch or
-chare with a Converse message (`dataHandler`). A message whose region or
+the piece's bytes in a Converse message to the PE that issued it
+(`replyPe`), where `dataHandler` finds the origin's record by its
+incarnation (`origin.inc`, `byInc`) and the get by its token, and copies the
+get's own size (`CkMsgGet::bytes`, which the reply must match). The origin
+has not migrated meanwhile (the Gets hold below); a record or get no longer
+there (the origin was deleted, which drops its gets) drops the reply,
+counted. A message whose region or
 counter is gone, or whose Converse destroy has begun, is dropped if its
 origin's array is destroyed on this PE (the destroy stopped waiting for it,
 `CkPersistentArrayGone`) and aborts otherwise.

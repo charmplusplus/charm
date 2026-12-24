@@ -62,7 +62,7 @@ module CkArray {
     // targets (ckpersistent.C), delivered wherever the element lives.
     entry [expedited] void ckPersistentControl(CkMessage *);
     // +region_messages: puts, signals and gets through the targets of this
-    // element, and the replies to its gets (ckpersistent.C); not expedited.
+    // element (ckpersistent.C); not expedited.
     entry void ckPersistentData(CkMessage *);
   };
 

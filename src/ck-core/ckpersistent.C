@@ -489,10 +489,12 @@ struct DataHdr {
   int32_t piece;
   uint32_t regionId;   // kNone: a signal through a counter-only target
   uint32_t counterId;  // kNone: an uncounted put or get
+  int32_t replyPe;     // a get: the PE that issued it, where its reply goes
+  int32_t pad;
   CmiUInt8 ownerInc;   // the owner record the target names
   uint64_t offset, bytes;
   uint64_t token;      // a get and its reply: the origin's request
-  CkObjId origin;      // the origin object, which a reply goes to
+  CkObjId origin;      // the origin object (origin.inc: its record, for a reply)
 };
 
 CkDataMsg* newDataMsg(const DataHdr& h, const void* data, size_t n, const char* call) {
@@ -525,8 +527,9 @@ void sendData(const CkObjId& dest, CkDataMsg* m) {
   CkSendMsgArray(CkIndex_ArrayElement::ckPersistentData((CkMessage*)NULL), m, CkArrayID(g), dest.idx.asChild());
 }
 
-// A get's reply to an origin that is not an array element: a Converse message
-// to its PE (dataHandler).
+// A get's reply: a Converse message to the PE that issued the get
+// (dataHandler). The origin's migration is held until the reply comes (Gets),
+// so it is still there, unless it was deleted.
 void sendDataConverse(int destPe, const DataHdr& h, const void* data, size_t n) {
   size_t size = CmiMsgHeaderSizeBytes + sizeof(h) + n;
   char* m = (char*)CmiAlloc(size);
@@ -540,18 +543,22 @@ void sendDataConverse(int destPe, const DataHdr& h, const void* data, size_t n) 
 void recheckStepHold(CkPersistentObj* po);
 CmiCounter doneCounter(const CkCallback& cb);
 
-// At the origin: a get's reply. The destination is written, then .local's
-// counter or .done's callback completes, from the scheduler as a direct
-// get's completion does.
+// At the origin: a get's reply, to the record it names by incarnation. The
+// destination is written, then .local's counter or .done's callback
+// completes, from the scheduler as a direct get's completion does.
 void handleGetReply(CkPersistentObj* po, const DataHdr* h) {
-  if (po == nullptr || po->msgGets.count(h->token) == 0) {  // the origin was deleted with its array
+  // none: the origin was deleted, and its gets with it (CkPersistentElementDeleted)
+  if (po == nullptr || po->msgGets.count(h->token) == 0) {
     pe().counts.msgDropped++;
     return;
   }
   auto it = po->msgGets.find(h->token);
   CkMsgGet g = it->second;
   po->msgGets.erase(it);
-  if (h->bytes > 0) memcpy(g.dst, h + 1, h->bytes);
+  if (h->bytes != g.bytes)
+    CkAbort("ckpersistent: the reply to a get of %zu bytes carries %" PRIu64 " (+region_messages)\n", g.bytes,
+            h->bytes);
+  if (g.bytes > 0) memcpy(g.dst, h + 1, g.bytes);
   pe().counts.msgReplies++;
   if (g.local != nullptr) CmiCounterContribute(g.local->conv, 1);
   else if (g.done.type != CkCallback::ignore && g.done.type != CkCallback::invalid)
@@ -617,11 +624,7 @@ void handleOwnerData(CkPersistentObj* po, const DataHdr* h) {
   if (h->op == OpGet) {
     DataHdr a = *h;
     a.op = OpGetReply;
-    const char* src = (const char*)r->base + off + h->offset;
-    if (h->origin.kind == CkObjId::ArrayElement)
-      sendData(h->origin, newDataMsg(a, src, h->bytes, "CkGet"));
-    else
-      sendDataConverse(h->origin.kind == CkObjId::Chare ? h->origin.mgr : (int)h->origin.id, a, src, h->bytes);
+    sendDataConverse(h->replyPe, a, (const char*)r->base + off + h->offset, h->bytes);
     if (c != nullptr) c->stagedApplied++;
     else r->stagedApplied++;
   } else {
@@ -637,11 +640,12 @@ void handleOwnerData(CkPersistentObj* po, const DataHdr* h) {
   if (po->stepHeld) recheckStepHold(po);
 }
 
-// Converse handler: a get's reply to a group branch or chare.
+// Converse handler: a get's reply, on the PE that issued the get.
 void dataHandler(void* msg) {
   qdProcess(1);
   auto* h = reinterpret_cast<const DataHdr*>((char*)msg + CmiMsgHeaderSizeBytes);
-  handleGetReply(recordOfOther(h->origin, false), h);
+  auto it = pe().byInc.find(h->origin.inc);
+  handleGetReply(it != pe().byInc.end() ? it->second : nullptr, h);
   CmiFree(msg);
 }
 
@@ -1910,6 +1914,7 @@ struct CkTargetPath {
     CkPersistentObj* po = e->obj;
     DataHdr h = msgHdr(e, t, OpGet, offset, bytes);
     h.token = po->nextGet++;
+    h.replyPe = CkMyPe();
     po->msgGets.emplace(h.token, g);
     sendData(t.owner, newDataMsg(h, nullptr, 0, "CkGet"));
     e->staged++;
@@ -4072,8 +4077,6 @@ void CkPersistentData(CkMigratable* elt, void* msg) {
   const auto* h = static_cast<const DataHdr*>(m->getData());
   CkObjId me;
   objIdOf(elt, me);
-  CkPersistentObj* po = recordOfArray(elt->getCkLocRec(), me, false);
-  if (h->op == OpGetReply) handleGetReply(po, h);
-  else handleOwnerData(po, h);
+  handleOwnerData(recordOfArray(elt->getCkLocRec(), me, false), h);
   delete m;
 }
