@@ -275,13 +275,23 @@ Chare* runningObject(const char* call) {
   return a;
 }
 
-// The record of the running object, which makes an owner call.
+// The record of the running object, which makes an owner call. Every caller
+// creates a region or counter, which +LBNoSyncResume refuses (P52).
 CkPersistentObj* runningRecord(const char* call) {
   Chare* obj = runningObject(call);
   if (obj == nullptr)
     CkAbort("%s: called outside an entry method or constructor of the owner object\n", call);
   CkObjId id;
   objIdOf(obj, id);
+#if CMK_LBDB_ON
+  if (!_lb_args.syncResume()) {
+    char b[96];
+    CkAbort("%s: persistent regions and counters cannot be used with +LBNoSyncResume (owner %s) "
+            "[combo P52]: an owner's migration requires every PE to resume together so origins "
+            "receive the updated access before ResumeFromSync; drop +LBNoSyncResume\n",
+            call, describe(id, b, sizeof(b)));
+  }
+#endif
   return recordOf(obj, id, true);
 }
 
@@ -1295,15 +1305,6 @@ CkCounterImpl* newCounter(CkPersistentObj* po, int n, const CkCallback& action, 
                           const CkEntryOptions* opts, const char* call) {
   if (flags & ~(CkCounter::AutoRearm | CkCounter::CheckRounds))
     CkAbort("%s: unknown flags %#x\n", call, flags);
-#if CMK_LBDB_ON
-  if (!_lb_args.syncResume()) {
-    char b[96];
-    CkAbort("%s: persistent counters cannot be used with +LBNoSyncResume (owner %s) [combo P52]: "
-            "an owner's migration requires every PE to resume together so origins receive "
-            "the updated access before ResumeFromSync; drop +LBNoSyncResume\n",
-            call, describe(po->self, b, sizeof(b)));
-  }
-#endif
   const int ep = action.epIndex();
   if (ep >= 0) {
     const EntryInfo* e = _entryTable[ep];
@@ -2033,15 +2034,6 @@ CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, int device, bool al
   }
 #endif
   CkPersistentObj* po = runningRecord(call);
-#if CMK_LBDB_ON
-  if (!_lb_args.syncResume()) {
-    char b[96];
-    CkAbort("%s: persistent regions cannot be used with +LBNoSyncResume (owner %s) [combo P52]: "
-            "an owner's migration requires every PE to resume together so origins receive "
-            "the updated access before ResumeFromSync; drop +LBNoSyncResume\n",
-            call, describe(po->self, b, sizeof(b)));
-  }
-#endif
 #if CMK_GPU
   // P41 (Q140): HAPI's pool does not count this memory when it admits an
   // arriving element (needsReservation), so a new PE could lack it. Every

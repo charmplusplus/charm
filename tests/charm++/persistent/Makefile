@@ -137,7 +137,7 @@ MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
 # load-balancing step resumes every PE together by default, so no object uses
 # an owner's targets before its origins have the new access
 STEP = +balancer RotateLB
-NOSYNC_MSG = cannot be used with +LBNoSyncResume.*\[combo P52\]
+NOSYNC_MSG = persistent regions and counters cannot be used with +LBNoSyncResume.*\[combo P52\]
 NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
 NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 ORIGIN_MSG = a target can be used only by the origin object it was made for
@@ -274,7 +274,8 @@ endif
 #     does not reopen a region, ReadyMigrate(false), an action pending at the
 #     pack, destroy and delete at arrival, a bound partner absent, a target
 #     made after the step began, a held arrival that never ends, deleted
-#     holders of targets; and the modes that must pass at a step
+#     holders of targets, a region and a counter-only owner under
+#     +LBNoSyncResume (P52); and the modes that must pass at a step
 #     (partly_filled, held_owner_gone).
 test-pr: all
 	$(call run, ./region_basic +p4 all )
@@ -289,7 +290,15 @@ test-pr: all
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DiffusionLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json )
-	$(call expect_abort,region_migrate,owner_sync,$(NOSYNC_MSG),$(STEP) +LBNoSyncResume)
+	$(call expect_abort,region_migrate,owner_sync,CkRegion: $(NOSYNC_MSG),$(STEP) +LBNoSyncResume)
+	@TESTRUN_PROCS=1 $(call run, ./region_migrate +p2 -flip 2 $(STEP) +LBNoSyncResume ) > abort-flip.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-flip.out; echo "region_migrate -flip 2: expected a nonzero exit"; exit 1; \
+	elif ! grep "CkCounter: $(NOSYNC_MSG)" abort-flip.out > /dev/null; then \
+	  cat abort-flip.out; echo "region_migrate -flip 2: abort message missing"; exit 1; \
+	else \
+	  echo "region_migrate -flip 2 passed (exit $$rc)"; \
+	fi
 	$(call run, ./region_contents +p4 all $(STEP) )
 	$(call run, ./region_holds +p4 queued -exact $(STEP) )
 	$(call run, ./region_holds +p4 inflight -mayhold -delay 500 $(STEP) )

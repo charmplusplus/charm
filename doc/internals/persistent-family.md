@@ -1046,9 +1046,9 @@ hold, not 10 s after start-up.
 is resumed on every PE together by default (`_lb_args.syncResume()`, set true
 in `LBManager.C` unless `+LBNoSyncResume` is given), including `TreeLB`
 subtree steps (`barrier_after_lb` in `TreeLB.C`) and `HybridBaseLB`. Creating
-a `CkRegion` (`newRegion`) or `CkCounter` (`newCounter`) under
-`+LBNoSyncResume` aborts immediately (`[combo P52]`), naming the flag and
-explaining why.
+a `CkRegion` or `CkCounter` under `+LBNoSyncResume` aborts immediately
+(`[combo P52]`, in `runningRecord`, which every creation calls), naming the
+flag and explaining why.
 
 Previously, when per-PE resume was the default, each balancer gathered a
 per-step bit (`LBManager::stepSyncBit` / `CkPersistentStepNeedsSync`) through
