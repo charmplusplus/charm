@@ -5,15 +5,26 @@
 //
 // It also checks the resume itself. Each process counts the moves that
 // started (ckAboutToMigrate) and landed (the migration constructor) of every
-// migratable element. In one process with steps resumed together, every
-// ResumeFromSync must see the two equal: no move of the step is still in
-// transit. Under +LBNoSyncResume the program prints how many resumes ran
-// while a move was in transit. At the end the job must have moved something,
+// migratable element, in total and per destination PE. In one process with
+// steps resumed together, every ResumeFromSync must see every move to its PE
+// landed. (Only the PE's own: the destination reports an arrival when it
+// registers the element, before the migration constructor runs, so another
+// PE can resume while that constructor is still running on its thread.) Under
+// +LBNoSyncResume the program prints how many resumes saw the totals differ, a
+// count of moves anywhere still in transit that can include that window. At
+// the end the job must have moved something,
 // except in mode 5 (nothing is migratable) and with -needmove 0 (DistributedLB,
 // whose decisions are randomized).
 //
 // With -setasync 1 Main calls CkLBSetAsync(true), which needs synchronized
 // resume and aborts under +LBNoSyncResume [combo M91].
+//
+// With -stall 1 (mode 0, RotateLB, 2 PEs or more, run with
+// +LBStallReportDelay 0) element 0 calls ReadyMigrate(false) after its first
+// AtSync, so the move RotateLB orders for it stays in nextPe and no PE resumes
+// the step. Main polls every 50 ms whether PE 0 and PE 1 have printed their
+// stall reports (LBManager::arrivalWaitReportedForTest) and, once both have,
+// tells element 0 to call ReadyMigrate(true). The poll only reads the flags.
 //
 // Uses modelled loads (usesAutoMeasure = false) and uneven initial placement
 // (PackedMap leaves the upper half of PEs empty at startup) with zero timing
@@ -28,9 +39,13 @@
 /* readonly */ int mode;
 /* readonly */ int numSteps;
 /* readonly */ int expectSync;
+/* readonly */ int stall;
 
-// Per process: moves of this test's elements that started here and landed here.
+// Per process: moves of this test's elements that started here and landed here,
+// and per destination PE (PEs below kMaxPes).
 static std::atomic<int> started{0}, landed{0};
+static const int kMaxPes = 256;
+static std::atomic<int> startedTo[kMaxPes], landedOn[kMaxPes];
 // Per process: resumes that ran while a move was in transit (one process only).
 static std::atomic<int> earlyResumes{0};
 
@@ -38,13 +53,31 @@ static std::atomic<int> earlyResumes{0};
 static void checkResume(const char* who, int index)
 {
   if (CkNumNodes() != 1) return;
-  const int s = started.load(), l = landed.load();
-  if (s == l) return;
+  const int pe = CkMyPe();
   if (expectSync > 0)
-    CkAbort("sync_resume_check: FAIL %s(%d) resumed on PE %d with %d move(s) in transit "
-            "(%d started, %d landed)",
-            who, index, CkMyPe(), s - l, s, l);
-  earlyResumes++;
+  {
+    if (pe >= kMaxPes) return;
+    const int s = startedTo[pe].load(), l = landedOn[pe].load();
+    if (s != l)
+      CkAbort("sync_resume_check: FAIL %s(%d) resumed on PE %d with %d move(s) to it in transit "
+              "(%d started, %d landed)",
+              who, index, pe, s - l, s, l);
+  }
+  else if (started.load() != landed.load())
+    earlyResumes++;
+}
+
+static void noteStarted(CkMigratable* elt)
+{
+  started++;
+  const int to = elt->getCkLocRec()->lbOrderedTo;
+  if (to >= 0 && to < kMaxPes) startedTo[to]++;
+}
+
+static void noteLanded()
+{
+  landed++;
+  if (CkMyPe() < kMaxPes) landedOn[CkMyPe()]++;
 }
 
 enum Mode {
@@ -98,6 +131,11 @@ class Main : public CBase_Main
   bool needMove = true;
   bool setAsync = false;
   int reports = 0;
+
+  static void stallPoll(void* arg, double)
+  {
+    static_cast<Main*>(arg)->reporter[1].askStall();
+  }
   int totalStarted = 0, totalLanded = 0, totalEarly = 0;
 
   static void watchdog(void* arg, double)
@@ -118,6 +156,7 @@ class Main : public CBase_Main
   {
     mode = MODE_ATSYNC;
     numSteps = 4;
+    stall = 0;
     int n = 4 * CkNumPes();
     for (int i = 1; i + 1 < m->argc; i += 2)
     {
@@ -127,11 +166,14 @@ class Main : public CBase_Main
       else if (!strcmp(m->argv[i], "-expectsync")) expectSyncArg = atoi(m->argv[i + 1]);
       else if (!strcmp(m->argv[i], "-needmove")) needMove = atoi(m->argv[i + 1]) != 0;
       else if (!strcmp(m->argv[i], "-setasync")) setAsync = atoi(m->argv[i + 1]) != 0;
+      else if (!strcmp(m->argv[i], "-stall")) stall = atoi(m->argv[i + 1]);
     }
     delete m;
 
     if (mode < MODE_ATSYNC || mode > MODE_MANUAL)
       CkAbort("sync_resume_check: invalid -mode %d", mode);
+    if (stall && (mode != MODE_ATSYNC || CkNumPes() < 2))
+      CkAbort("sync_resume_check: -stall needs -mode 0 and 2 PEs or more");
 
     if (setAsync) CkLBSetAsync(true);
     expectSync = expectedSyncSteps();
@@ -179,7 +221,17 @@ class Main : public CBase_Main
       helper.setMig(step == 2);
       return;
     }
+    if (stall && step == 0) CcdCallFnAfter(stallPoll, this, 50.0);
     work.doStep(step++);
+  }
+
+  // PE 1's flag; PE 0's is read here
+  void stallSeen(bool pe1)
+  {
+    if (pe1 && LBManager::Object()->arrivalWaitReportedForTest())
+      work[0].release();
+    else
+      CcdCallFnAfter(stallPoll, this, 50.0);
   }
 
   void allQuiet() { reporter.report(); }
@@ -254,12 +306,12 @@ class Work : public CBase_Work
   Work(CkMigrateMessage* m) : CBase_Work(m)
   {
     usesAutoMeasure = false;
-    landed++;
+    noteLanded();
   }
   void ckAboutToMigrate() override
   {
     CBase_Work::ckAboutToMigrate();
-    started++;
+    noteStarted(this);
   }
   void pup(PUP::er& p) override
   {
@@ -277,10 +329,14 @@ class Work : public CBase_Work
       contribute(CkCallback(CkReductionTarget(Main, readyForLB), mainProxy));
     }
     else if (usesAtSync)
+    {
       AtSync();
+      if (stall && s == 0 && thisIndex == 0) ReadyMigrate(false);
+    }
     else
       contribute(CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
   }
+  void release() { ReadyMigrate(true); }
   void ResumeFromSync() override
   {
     checkResume("Work", thisIndex);
@@ -300,12 +356,12 @@ class Helper : public CBase_Helper
   Helper(CkMigrateMessage* m) : CBase_Helper(m)
   {
     usesAutoMeasure = false;
-    landed++;
+    noteLanded();
   }
   void ckAboutToMigrate() override
   {
     CBase_Helper::ckAboutToMigrate();
-    started++;
+    noteStarted(this);
   }
   void pup(PUP::er& p) override { CBase_Helper::pup(p); }
   void setMig(bool mig)
@@ -338,6 +394,7 @@ class Reporter : public CBase_Reporter
 {
  public:
   Reporter() {}
+  void askStall() { mainProxy.stallSeen(LBManager::Object()->arrivalWaitReportedForTest()); }
   void report()
   {
     LBManager* lb = LBManager::Object();
