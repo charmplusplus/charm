@@ -2474,8 +2474,9 @@ Runtime wrappers
    a null ``ready`` removes it. Returns 1, or 0 under ``+old-scheduler`` and
    ``+randomized_msgq``, which do not poll sources; a binding then uses
    ``CkDynCallAfter``. ``run`` is outside any entry method, quiescence
-   detection does not see work that waits in the source, and ``run`` can be
-   entered again while a hook is on the stack; ``ckdyn.h`` has the details.
+   detection does not see work that waits in the source, and ``run`` is never
+   entered while a hook or another ``run`` is on the stack; ``ckdyn.h`` has the
+   details.
 
 ``int CkDynIsRestarting(void)``
    1 in a program started with ``+restart``, from the start of the restart to

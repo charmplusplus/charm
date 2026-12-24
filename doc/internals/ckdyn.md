@@ -201,9 +201,9 @@ All hooks run on the PE that owns the object, inside the scheduler, except
 
 `CkDynSetPollSource(ready, run, arg)` is set per PE, not in the hook table. It
 passes the functions to reconverse's `CsdSetPollSource`, which rebuilds that
-PE's scheduler slot table with one more source. A binding calls it from a hook,
-so a source is never polled while the PE starts up (the CPU topology and
-Isomalloc steps run the scheduler before the main chare exists).
+PE's scheduler slot table with one more source. Only the PE's outermost
+`CsdScheduler` loop polls it, so neither the scheduler polls of start-up (CPU
+topology, Isomalloc) nor a scheduler loop inside a hook run the binding's work.
 
 ## Messages
 
