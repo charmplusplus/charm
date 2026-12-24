@@ -655,6 +655,8 @@ void ParamList::beginRednWrapperUnmarshall(XStr& str, bool needsClosure) {
   }
   if (needsClosure) {
     str << "  genClosure->setRefnum(CkGetRefNum((CkReductionMsg*)impl_msg));\n";
+    if (entry->closureOwnsRednMsg())
+      str << "  genClosure->_impl_redn = (CkReductionMsg*)impl_msg;\n";
   }
 }
 
@@ -911,6 +913,22 @@ void ParamList::beginUnmarshallSDAG(XStr& str) {
   }
 }
 
+/** The arrays of a closure that has just been unpacked with the CkReductionMsg
+ *  it was made from. The data is laid out as in beginRednWrapperUnmarshall: only
+ *  the array, for an array alone or with its length, else marshalled parameters. **/
+void ParamList::unmarshallRednSDAG(XStr& str) {
+  Parameter* array = NULL;
+  if (next == NULL)
+    array = param;
+  else if (next->next == NULL && !isArray() != !next->isArray())
+    array = isArray() ? param : next->param;
+  if (array)
+    str << "          " << array->name << " = (" << array->type->deref()
+        << " *)impl_buf;\n";
+  else
+    beginUnmarshallSDAG(str);
+}
+
 void Parameter::unmarshallRegArrayDataSDAG(XStr& str) {
   if (isArray()) {
     Type* dt = type->deref();  // Type, without &
@@ -1136,6 +1154,7 @@ ParamList::ParamList(Parameter* Nparam, ParamList* Nnext) : param(Nparam), next(
 int ParamList::isNamed(void) const { return param->type->isNamed(); }
 int ParamList::isBuiltin(void) const { return param->type->isBuiltin(); }
 int ParamList::isMessage(void) const { return (next == NULL) && param->isMessage(); }
+int ParamList::hasArray(void) { return orEach(&Parameter::isArray); }
 int ParamList::hasRdma(void) { return orEach(&Parameter::isRdma); }
 int ParamList::hasSendRdma(void) { return orEach(&Parameter::isSendRdma); }
 int ParamList::hasRecvRdma(void) { return orEach(&Parameter::isRecvRdma); }

@@ -3,6 +3,7 @@
 #include <random>
 
 #define MIGRATION_ELEMS 64
+#define SUMS 100
 #define REFNUM_ELEMS 8
 
 #define FOR_ITERATIONS 16
@@ -203,6 +204,21 @@ public:
               refs1, refs2);
     delete p1;
     delete p2;
+  }
+
+  void contributeSums() {
+    int v[SUMS];
+    for (int i = 0; i < SUMS; i++) v[i] = i;
+    contribute(sizeof(v), v, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(MigrationTest, sumsBefore), thisProxy));
+  }
+
+  // The result of contributeSums, after the element migrated with it
+  void checkSums(const int* v, int n) {
+    if (n != SUMS) CkAbort("SDAG migration test: %d reduced values, not %d\n", n, SUMS);
+    for (int i = 0; i < SUMS; i++)
+      if (v[i] != i * MIGRATION_ELEMS)
+        CkAbort("SDAG migration test: reduced value %d is %d\n", i, v[i]);
   }
 
   // The message the element kept in a member across the synchronized migration

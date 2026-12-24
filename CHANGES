@@ -205,7 +205,11 @@ Since beta1:
   the old PE was never freed (#4619). charmxi now rejects [nokeep] on
   an entry method that a when waits for and that takes a message: the
   when body deletes the message. A message kept in scope across a later
-  when is still freed twice after a migration (#4623).
+  when is still freed twice after a migration (#4623). An element that
+  has a [reductiontarget] call with an array parameter buffered for a
+  when no longer crashes when it migrates or restarts from disk
+  (#4635). The message of each reduction delivered to an SDAG entry is
+  now freed; it was leaked.
 
 - Fixed, other: CharmLibExit hang in user-driven interop (#4505); the
   MPI interop TCP rendezvous port race (#4371); CkIO reads above offset

@@ -28,6 +28,9 @@ module migration {
     // Packed messages: one sent before the synchronized migration, one after
     entry void packedBefore(PackedTestMessage* msg);
     entry void packedAfter(PackedTestMessage* msg);
+    // The result of a reduction over the array, there before the synchronized
+    // migration: the array points into the message of the reduction
+    entry [reductiontarget] void sumsBefore(int v[n], int n);
 
     // All three are sent at the start of the test and will be received
     // throughout the SDAG function after various types of migration.
@@ -51,6 +54,7 @@ module migration {
           thisProxy[thisIndex].sentBefore(msg);
           thisProxy[thisIndex].keep(new (thisIndex+1) TestMessage(thisIndex, CkMyPe()));
           thisProxy[thisIndex].packedBefore(new PackedTestMessage(thisIndex, CkMyPe()));
+          contributeSums();
         }
 
         // k stays in scope across the synchronized migration; the when body
@@ -86,6 +90,8 @@ module migration {
           }
           when packedBefore(PackedTestMessage* p1), packedAfter(PackedTestMessage* p2)
             serial { donePacked(p1, p2); }
+
+          when sumsBefore(int v[n], int n) serial { checkSums(v, n); }
 
           // Receive one of the calls, which should have been correctly pupped
           case {
@@ -155,6 +161,7 @@ module migration {
         when keep(TestMessage* msg) serial { CkAbort("Extra keep\n"); }
         when packedBefore(PackedTestMessage* msg) serial { CkAbort("Extra packedBefore\n"); }
         when packedAfter(PackedTestMessage* msg) serial { CkAbort("Extra packedAfter\n"); }
+        when sumsBefore(int v[n], int n) serial { CkAbort("Extra sumsBefore\n"); }
       }
     }
   }
