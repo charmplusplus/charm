@@ -77,16 +77,22 @@ struct CkDynPost {
   uint64_t len;
 };
 
+/* The regions, counters and put targets an object made or opened (ckdyn.h,
+ * "Regions and counters"); a handle is an index. They migrate with it. */
+struct CkDynPersist;
+void CkDynPersistDelete(CkDynPersist *p);
+
 struct CkDynObj {
   void *handle = nullptr;        /* the binding's object; never dereferenced by CkDyn */
   int   chareIdx = -1;           /* Charm++ chare index of the class */
   size_t sizedLen = 0;           /* pack_size of the sizing pass, checked on the packing pass */
   CkDynCookieMap *sectionCookies = nullptr;   /* this object's CkMulticast cookie per section */
   std::vector<CkDynPost> *posts = nullptr;     /* outstanding posts; not migrated or checkpointed */
+  CkDynPersist *persist = nullptr;             /* NULL until the first region, counter or target */
   CkDynObj() = default;
   CkDynObj(const CkDynObj &) = delete;
   CkDynObj &operator=(const CkDynObj &) = delete;
-  ~CkDynObj() { delete sectionCookies; delete posts; }
+  ~CkDynObj() { delete sectionCookies; delete posts; if (persist) CkDynPersistDelete(persist); }
 };
 
 /* ---- the chare kinds ---------------------------------------------------- */

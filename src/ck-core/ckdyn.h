@@ -668,6 +668,71 @@ void   CkDynDevPersistPut(const void *dst_handle, CkDynDevPersist *src, uint32_t
 /* The transfer mode a get or put between p and the handle would use:
  * 0 copy in one process, 1 IPC, 2 RDMA. */
 int    CkDynDevPersistMode(const CkDynDevPersist *p, const void *handle);
+/* Regions and counters (ckpersistent.h; the Charm++ manual's "Regions, Counters
+ * and Targets" gives the rules, which all apply; mechanism:
+ * doc/internals/ckdyn.md, "Regions and counters").
+ *
+ * An object receives rounds of data into a region of its memory with no
+ * message per transfer: other objects put into pieces of it, and a counter
+ * runs one entry method when a round's transfers have all arrived.
+ *
+ * Every call names the object it is made for, `me`, which must be on the
+ * calling PE. It need not be the running object: a binding whose threaded
+ * entry waited may call from the resumed code. Regions, counters and opened
+ * targets are named by small integers, unique within the object, which stay
+ * valid when it migrates; CkDyn carries them with the object. A handle that
+ * was destroyed or closed is reused. Nodegroups cannot make these calls. */
+#define CKDYN_MEM_HOST   0
+#define CKDYN_MEM_DEVICE 1            /* a CUDA or HIP build */
+#define CKDYN_COUNTER_AUTO_REARM   1  /* CkCounter::AutoRearm */
+#define CKDYN_COUNTER_CHECK_ROUNDS 2  /* CkCounter::CheckRounds */
+
+/* Memory from the runtime, freed when the destroy completes; its contents
+ * migrate with the object. skip_dead: CkRegion::SkipDeadContents. */
+int    CkDynRegionAlloc(const CkDynTarget *me, uint64_t bytes, int mem, int device, int skip_dead);
+/* The binding's own memory. The unpack hook of a migrating object calls
+ * CkDynRegionReopen with the buffer it unpacked. */
+int    CkDynRegionCreate(const CkDynTarget *me, void *buf, uint64_t bytes, int mem, int device);
+void   CkDynRegionReopen(const CkDynTarget *me, int region, void *buf);
+void  *CkDynRegionData(const CkDynTarget *me, int region);      /* changes when the object migrates */
+int    CkDynRegionAddPiece(const CkDynTarget *me, int region, uint64_t offset, uint64_t bytes);  /* 0, 1, ... */
+/* done (NULL: none) receives an empty message once the memory is no longer used. */
+void   CkDynRegionDestroy(const CkDynTarget *me, int region, const CkDynCallback *done);
+
+/* The n-th transfer of a round runs `action`, a TARGET callback to an entry
+ * method, normally of `me`. The hook sees a CKDYN_MSGKIND_SYS message whose
+ * refnum is the round (1, 2, ...). NULL: no action, poll CkDynCounterValue. */
+int    CkDynCounterCreate(const CkDynTarget *me, int n, const CkDynCallback *action, int flags);
+void   CkDynCounterRearm(const CkDynTarget *me, int counter, int n);
+int    CkDynCounterValue(const CkDynTarget *me, int counter);
+void   CkDynCounterDestroy(const CkDynTarget *me, int counter, const CkDynCallback *done);
+
+/* Permission for one object, `origin` (one element, not a broadcast), to
+ * transfer into a piece (-1: the whole region) and lower a counter (-1: none);
+ * region -1: a counter only, for CkDynSignal. Writes CkDynPutTargetBytes()
+ * bytes, which the binding sends to `origin` in a message. */
+size_t CkDynPutTargetBytes(void);
+void   CkDynPutTargetMake(const CkDynTarget *me, int region, int piece, int counter,
+                          const CkDynTarget *origin, void *out);
+/* In the origin, `me`: a handle for the calls below. */
+int      CkDynPutTargetOpen(const CkDynTarget *me, const void *bytes);
+void     CkDynPutTargetClose(const CkDynTarget *me, int target);
+uint64_t CkDynPutTargetCapacity(const CkDynTarget *me, int target);   /* the piece's bytes */
+
+typedef struct CkDynPutOpts {
+  uint64_t     offset;       /* within the piece */
+  uint64_t     stream;       /* cudaStream_t / hipStream_t the transfer follows; read when has_stream */
+  int          has_stream;
+  int          local;        /* a counter of `me`, lowered when the source may be reused; -1: none */
+  CkDynBufDone done;         /* or a function, called on this PE at that time with arg; NULL: none */
+  void        *arg;
+} CkDynPutOpts;
+/* opts NULL: offset 0, no stream, no notice. For a get, `local` and `done` say
+ * that dst holds the data. */
+void   CkDynPut(const CkDynTarget *me, int target, const void *src, uint64_t bytes, const CkDynPutOpts *opts);
+void   CkDynGet(const CkDynTarget *me, int target, void *dst, uint64_t bytes, const CkDynPutOpts *opts);
+void   CkDynSignal(const CkDynTarget *me, int target);
+
 /* cb receives an empty message, from this PE's scheduler, when the stream
  * reaches this point. Aborts in a build without CUDA or HIP. */
 void CkDynHapiAddCallback(uint64_t stream, const CkDynCallback *cb);

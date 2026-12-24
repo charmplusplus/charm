@@ -20,6 +20,7 @@
 #include <mutex>
 #include <atomic>
 #include <map>
+#include <memory>
 #include <type_traits>
 #if CMK_GPU
 #include "hapi.h"
@@ -1110,6 +1111,7 @@ void ChareDyn::callEntry(void *msg, void *obj) { dispatch(((ChareDyn *)obj)->d, 
 
 /* ---- pup shared by the migratable kinds --------------------------------- */
 
+static void persistPup(PUP::er &p, CkDynObj &d);
 static void pupObj(PUP::er &p, CkDynObj &d, CkDynTarget t) {
   p | d.chareIdx;
   t.chare_idx = d.chareIdx;   /* the caller's copy was filled before d.chareIdx was restored */
@@ -1124,6 +1126,7 @@ static void pupObj(PUP::er &p, CkDynObj &d, CkDynTarget t) {
     if (p.isUnpacking() && d.sectionCookies == nullptr) d.sectionCookies = new CkDynCookieMap;
     p | *d.sectionCookies;
   }
+  persistPup(p, d);          /* before the binding's object, whose unpack hook may reopen a region */
   bool hasHandle = d.handle != nullptr;   /* false on a branch outside a constrained group */
   p | hasHandle;
   if (!hasHandle) return;
@@ -2759,6 +2762,223 @@ extern "C" void CkDynTraceBeginEntry(int ep) {
   _TRACE_BEGIN_EXECUTE_DETAILED(-1, ForChareMsg, ep, CkMyPe(), 0, NULL, NULL);
 }
 extern "C" void CkDynTraceEndEntry(int ep) { (void)ep; _TRACE_END_EXECUTE(); }
+
+/* ====================================================================== */
+/* Regions and counters                                                    */
+/* ====================================================================== */
+
+/* doc/internals/ckdyn.md, "Regions and counters". */
+
+/* Slots with reuse; the index is the handle. */
+template <class T> struct CkDynSlots {
+  std::vector<std::unique_ptr<T>> v;
+  int add(T &&x) {
+    size_t i = 0;
+    while (i < v.size() && v[i]) i++;
+    if (i == v.size()) v.emplace_back();
+    v[i].reset(new T(std::move(x)));
+    return (int)i;
+  }
+  void pup(PUP::er &p) {
+    int n = (int)v.size();
+    p | n;
+    v.resize(n);
+    for (auto &x : v) {
+      bool used = x != nullptr;
+      p | used;
+      if (used && p.isUnpacking()) x.reset(new T);
+      if (used) x->pup(p);
+    }
+  }
+};
+struct CkDynPersist {
+  CkDynSlots<CkRegion> regions;
+  CkDynSlots<CkCounter> counters;
+  CkDynSlots<CkTarget> targets;
+};
+void CkDynPersistDelete(CkDynPersist *p) { delete p; }
+
+static void persistPup(PUP::er &p, CkDynObj &d) {
+  bool has = d.persist != nullptr;
+  p | has;
+  if (!has) return;
+  if (d.persist == nullptr) d.persist = new CkDynPersist;
+  d.persist->regions.pup(p);
+  d.persist->counters.pup(p);
+  d.persist->targets.pup(p);
+}
+
+/* A call made for `me`: finds its record and makes it the object that owner
+ * calls and first uses of targets belong to, whatever object is running. */
+struct PersistCall {
+  Chare *obj;
+  CkPersistentScope scope;
+  CkDynPersist &ps;
+  const char *what;
+  PersistCall(const CkDynTarget *me, const char *w)
+    : obj(find(me, w)), scope(obj), ps(record(me, obj)), what(w) {}
+  CkRegion &region(int i) { return at(ps.regions, i, "region"); }
+  CkCounter &counter(int i) { return at(ps.counters, i, "counter"); }
+  CkTarget &target(int i) { return at(ps.targets, i, "put target"); }
+private:
+  static Chare *find(const CkDynTarget *me, const char *w) {
+    if (me->kind == CKDYN_NODEGROUP || me->kind == CKDYN_ARRAYMAP)
+      CkAbort("%s: nodegroups and array maps cannot use regions and counters", w);
+    Chare *c = localChare(me);
+    if (c == nullptr) CkAbort("%s: the object it is called for is not on this PE", w);
+    return c;
+  }
+  static CkDynPersist &record(const CkDynTarget *me, Chare *c) {
+    CkDynObj *d = nullptr;
+    switch (me->kind) {
+      case CKDYN_MAINCHARE: d = &static_cast<MainchareDyn *>(c)->d; break;
+      case CKDYN_CHARE:     d = &static_cast<ChareDyn *>(c)->d; break;
+      case CKDYN_GROUP:     d = &static_cast<GroupDyn *>(c)->d; break;
+      default:              d = &static_cast<ArrayElemDyn *>(c)->d; break;
+    }
+    if (d->persist == nullptr) d->persist = new CkDynPersist;
+    return *d->persist;
+  }
+  template <class T> T &at(CkDynSlots<T> &s, int i, const char *kind) {
+    if (i < 0 || (size_t)i >= s.v.size() || !s.v[i]) CkAbort("%s: this object has no %s %d", what, kind, i);
+    return *s.v[i];
+  }
+};
+
+static CkCallback persistCallback(const CkDynCallback *cb) {
+  return cb ? CkDynMakeCallback(cb, true) : CkCallback(CkCallback::ignore);
+}
+
+/* A counter's action may be any CkDyn entry: dispatch views its system message. */
+bool CkDynTakesSysMsg(int ep) { return _entryTable[ep]->msgIdx == CkDynMsg::__idx; }
+
+extern "C" int CkDynRegionAlloc(const CkDynTarget *me, uint64_t bytes, int mem, int device, int skip_dead) {
+  PersistCall c(me, "CkDynRegionAlloc");
+  return c.ps.regions.add(CkRegion::alloc((size_t)bytes, mem == CKDYN_MEM_DEVICE ? CkMem::Device : CkMem::Host, device,
+                                          skip_dead ? CkRegion::SkipDeadContents : 0));
+}
+extern "C" int CkDynRegionCreate(const CkDynTarget *me, void *buf, uint64_t bytes, int mem, int device) {
+  PersistCall c(me, "CkDynRegionCreate");
+  return c.ps.regions.add(CkRegion(buf, (size_t)bytes, mem == CKDYN_MEM_DEVICE ? CkMem::Device : CkMem::Host, device));
+}
+extern "C" void CkDynRegionReopen(const CkDynTarget *me, int region, void *buf) {
+  PersistCall c(me, "CkDynRegionReopen");
+  c.region(region).reopen(buf);
+}
+extern "C" void *CkDynRegionData(const CkDynTarget *me, int region) {
+  PersistCall c(me, "CkDynRegionData");
+  return c.region(region).data();
+}
+extern "C" int CkDynRegionAddPiece(const CkDynTarget *me, int region, uint64_t offset, uint64_t bytes) {
+  PersistCall c(me, "CkDynRegionAddPiece");
+  return c.region(region).addPiece((size_t)offset, (size_t)bytes);
+}
+extern "C" void CkDynRegionDestroy(const CkDynTarget *me, int region, const CkDynCallback *done) {
+  PersistCall c(me, "CkDynRegionDestroy");
+  c.region(region).destroy(persistCallback(done));
+  c.ps.regions.v[region].reset();
+}
+
+extern "C" int CkDynCounterCreate(const CkDynTarget *me, int n, const CkDynCallback *action, int flags) {
+  PersistCall c(me, "CkDynCounterCreate");
+  if (action == nullptr) {
+    if (flags) CkAbort("CkDynCounterCreate: flags need an action");
+    return c.ps.counters.add(CkCounter(n));
+  }
+  if (action->kind != CKDYN_CB_TARGET) CkAbort("CkDynCounterCreate: the action must be a TARGET callback");
+  return c.ps.counters.add(CkCounter(n, CkDynMakeCallback(action, true), flags));
+}
+extern "C" void CkDynCounterRearm(const CkDynTarget *me, int counter, int n) {
+  PersistCall c(me, "CkDynCounterRearm");
+  c.counter(counter).rearm(n);
+}
+extern "C" int CkDynCounterValue(const CkDynTarget *me, int counter) {
+  PersistCall c(me, "CkDynCounterValue");
+  return c.counter(counter).value();
+}
+extern "C" void CkDynCounterDestroy(const CkDynTarget *me, int counter, const CkDynCallback *done) {
+  PersistCall c(me, "CkDynCounterDestroy");
+  c.counter(counter).destroy(persistCallback(done));
+  c.ps.counters.v[counter].reset();
+}
+
+extern "C" size_t CkDynPutTargetBytes(void) {
+  static const size_t n = [] { CkTarget t; PUP::sizer p; p | t; return p.size(); }();
+  return n;
+}
+static CkOrigin originOf(const CkDynTarget *t) {
+  switch (t->kind) {
+    case CKDYN_ARRAY:
+      return CkOrigin(CProxyElement_ArrayBase(CkArrayID(gidOf(t->u.array.aid)), mkIndex(t->u.array.ndims, t->u.array.index)));
+    case CKDYN_GROUP:
+      if (t->u.group.pe_or_node < 0) CkAbort("CkDynPutTargetMake: the origin must be one branch of the group");
+      return CkOrigin(CProxyElement_Group(gidOf(t->u.group.gid), t->u.group.pe_or_node));
+    case CKDYN_CHARE: case CKDYN_MAINCHARE: {
+      CkChareID cid; cid.onPE = t->u.chare.pe; cid.objPtr = t->u.chare.ptr;
+      return CkOrigin(CProxy_Chare(cid));
+    }
+    default: break;
+  }
+  CkAbort("CkDynPutTargetMake: the origin must be an array element, a group branch or a chare");
+}
+extern "C" void CkDynPutTargetMake(const CkDynTarget *me, int region, int piece, int counter,
+                                   const CkDynTarget *origin, void *out) {
+  PersistCall c(me, "CkDynPutTargetMake");
+  const CkOrigin o = originOf(origin);
+  CkTarget t;
+  if (region < 0) t = c.counter(counter).target(o);
+  else if (piece < 0) {
+    if (counter < 0) CkAbort("CkDynPutTargetMake: a target for the whole region needs a counter; add a piece for one without");
+    t = c.region(region).target(c.counter(counter), o);
+  }
+  else if (counter < 0) t = c.region(region).target(piece, o);
+  else t = c.region(region).target(piece, c.counter(counter), o);
+  PUP::toMem p(out);
+  p | t;
+}
+extern "C" int CkDynPutTargetOpen(const CkDynTarget *me, const void *bytes) {
+  PersistCall c(me, "CkDynPutTargetOpen");
+  CkTarget t;
+  PUP::fromMem p(bytes);
+  p | t;
+  if (!t.valid()) CkAbort("CkDynPutTargetOpen: these bytes are not a put target");
+  return c.ps.targets.add(std::move(t));
+}
+extern "C" void CkDynPutTargetClose(const CkDynTarget *me, int target) {
+  PersistCall c(me, "CkDynPutTargetClose");
+  c.target(target);
+  c.ps.targets.v[target].reset();
+}
+extern "C" uint64_t CkDynPutTargetCapacity(const CkDynTarget *me, int target) {
+  PersistCall c(me, "CkDynPutTargetCapacity");
+  return (uint64_t)c.target(target).capacity();
+}
+static CkCallback zcDoneCallback(CkDynBufDone done, void *arg);   /* below, Zero-copy */
+static CkPutOpts putOpts(PersistCall &c, const CkDynPutOpts &o) {
+  CkPutOpts r;
+  r.offset((size_t)o.offset);
+  if (o.has_stream) r.stream((void *)(uintptr_t)o.stream);
+  if (o.local >= 0) r.local(&c.counter(o.local));
+  if (o.done) {
+    if (o.local >= 0) CkAbort("%s: give local or done, not both", c.what);
+    r.done(zcDoneCallback(o.done, o.arg));
+  }
+  return r;
+}
+extern "C" void CkDynPut(const CkDynTarget *me, int target, const void *src, uint64_t bytes, const CkDynPutOpts *o) {
+  PersistCall c(me, "CkDynPut");
+  if (o) CkPut(c.target(target), src, (size_t)bytes, putOpts(c, *o));
+  else CkPut(c.target(target), src, (size_t)bytes);
+}
+extern "C" void CkDynGet(const CkDynTarget *me, int target, void *dst, uint64_t bytes, const CkDynPutOpts *o) {
+  PersistCall c(me, "CkDynGet");
+  if (o) CkGet(dst, (size_t)bytes, c.target(target), putOpts(c, *o));
+  else CkGet(dst, (size_t)bytes, c.target(target));
+}
+extern "C" void CkDynSignal(const CkDynTarget *me, int target) {
+  PersistCall c(me, "CkDynSignal");
+  CkSignal(c.target(target));
+}
 
 /* ====================================================================== */
 /* Zero-copy and devices                                                   */

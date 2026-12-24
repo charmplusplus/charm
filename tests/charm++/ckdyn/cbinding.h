@@ -40,6 +40,11 @@ struct CbClass {
 };
 
 /* The per-object state. Plain old data, so that pack/unpack is a memcpy. */
+struct RegState {     /* the regions phase: handles, and the events of the current stage */
+  int region, own, halo, srcs, sig;    /* own: over vec, reopened by the unpack hook when hasOwn */
+  int out[2], outSig, outOwn;          /* opened targets */
+  int hasOwn, stage, need, events, round, haloRound, srcRound, sigRound;
+};
 struct ObjState {
   int64_t counter;
   int64_t fid;        /* a future id an object reports to later */
@@ -54,14 +59,15 @@ struct ObjState {
   int64_t postPe;     /* device/migrate: the PE of the post, */
   int64_t moveTo;     /*   the migration's destination */
   int64_t postBuf;    /*   and the posted device buffer */
+  RegState reg;
 };
 
 struct Obj {
   const CbClass *cls;
   CkDynTarget t;
   ObjState s;
-  std::vector<double> vec;     /* migration test */
-  std::vector<int64_t> order;  /* priority test */
+  std::vector<double> vec;     /* migration test; regions: the object's own region memory */
+  std::vector<int64_t> order;  /* priority test; regions: sources and destinations of transfers */
 };
 
 /* ---- registration ------------------------------------------------------- */
@@ -105,6 +111,7 @@ struct MsgB {
   MsgB &user(uint32_t u) { CkDynMsgSetUserId(b, u); return *this; }
   MsgB &i64(int64_t v) { CkDynMsgAddI64(b, v); return *this; }
   MsgB &f64(double v) { CkDynMsgAddF64(b, v); return *this; }
+  MsgB &bytes(const void *p, uint32_t n) { CkDynMsgAddBytes(b, p, n, 0); return *this; }
   MsgB &fut(int pe, uint32_t id) { CkDynMsgAddFuture(b, pe, id); return *this; }
   MsgB &cb(const CkDynCallback &c) { CkDynMsgAddCallback(b, &c); return *this; }
   MsgB &sec(const CkDynSectionID &s) { CkDynMsgAddSection(b, &s); return *this; }

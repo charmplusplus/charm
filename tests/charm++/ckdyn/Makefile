@@ -27,8 +27,9 @@ clean:
 # section id from before +restart (the restart of the +p1 checkpoint), a
 # section of a charmxi array, a SECTION callback as checkpoint callback,
 # deleting a combined section that a combine waits on, and the reduction
-# number of a deleted section, a CkDynRegisterClass call after start-up, and
-# shaped contributions of two shapes to one reduction.
+# number of a deleted section, a CkDynRegisterClass call after start-up,
+# shaped contributions of two shapes to one reduction, and a CkDynPut past the
+# end of a piece.
 ABORT_stalerestart = CkDynSendSection: stale section id from before restart
 ABORT_stalesend = send to a deleted section .*stale generation
 ABORT_staleredno = CkDynSectionRedNo: .*was deleted
@@ -38,6 +39,7 @@ ABORT_xisection = a member is an element of class Plain, which is not a dynamic 
 ABORT_ckptsection = CkDynCheckpoint: the done callback is a SECTION callback
 ABORT_deletewaiting = combine\(s\) named it as a part
 ABORT_mixedshape = contributions to one reduction have different shapes, \((2, 3|3, 2)\) and \((2, 3|3, 2)\)
+ABORT_regionpast = CkPut: 6002 bytes at offset 0 do not fit in the target's piece of 6001 bytes
 
 # The run goes through testrun, so a batch launcher starts it like the other
 # runs. It must exit nonzero and its output must match ABORT_$(1) (an
@@ -72,6 +74,7 @@ test: all
 	$(call expect_abort,ckptsection,./ckdyntest +p1 -ckptsection -skip sections -skip pingpong -skip pingpong_inline)
 	$(call expect_abort,deletewaiting,./ckdyntest +p2 -deletewaiting -skip pingpong -skip pingpong_inline)
 	$(call expect_abort,mixedshape,./ckdyntest +p2 -mixedshape -skip pingpong -skip pingpong_inline)
+	$(call expect_abort,regionpast,./ckdyntest +p1 -regionpast -skip pingpong -skip pingpong_inline -skip ncpy -skip sections)
 
 testp: all
 	$(call run, ./ckdyntest +p$(P) +balancer RotateLB )

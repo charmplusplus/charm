@@ -1801,6 +1801,92 @@ There is no call that releases one peer's copy without closing the local
 buffer, so a binding that exposes persistent buffers passes this rule on to
 its users.
 
+.. _ckdyn-regions:
+
+Regions and counters
+--------------------
+
+An object can receive rounds of data into a region of its own memory with no
+message per transfer. Other objects put into pieces of the region. A counter
+runs one entry method of the owner when all transfers of a round have arrived.
+These functions wrap ``CkRegion``, ``CkCounter`` and ``CkTarget``. The section
+"Regions, Counters and Targets" of the Charm++ manual
+(``doc/charm++/manual.rst``) defines the terms and gives the rules. All of its
+rules apply, in particular those on when an origin may put again, on
+migration and on destroying.
+
+Every call takes ``me``, the object it is made for. ``me`` must be on the
+calling PE. It need not be the running object, so a resumed coroutine may make
+these calls outside a ``CkDynCoroResume`` bracket. Nodegroups and array maps
+cannot make them. Regions, counters and opened targets are named by integers
+that are unique within ``me``. The integer of a destroyed or closed one is used
+again.
+
+The owner sets up once, and sends each origin its target:
+
+.. code-block:: c
+
+   int region = CkDynRegionAlloc(&me, 2 * n, CKDYN_MEM_HOST, 0, 0);
+   CkDynCallback action;                  /* the entry "halo" of this object */
+   memset(&action, 0, sizeof action);     /* refnum 0: the view gets the round */
+   action.kind = CKDYN_CB_TARGET; action.t = me; action.ep = ep_halo;
+   int counter = CkDynCounterCreate(&me, 2, &action, 0);
+   for (int side = 0; side < 2; side++) {
+     int piece = CkDynRegionAddPiece(&me, region, side * n, n);
+     void *bytes = malloc(CkDynPutTargetBytes());
+     CkDynPutTargetMake(&me, region, piece, counter, &neighbour[side], bytes);
+     /* send bytes to neighbour[side], in a BYTES slot of an ordinary message */
+     free(bytes);
+   }
+
+The origin opens the target once, and puts in every round:
+
+.. code-block:: c
+
+   int target = CkDynPutTargetOpen(&me, CkDynViewBytesPtr(v, 0));
+   ...
+   CkDynPutOpts o;
+   memset(&o, 0, sizeof o);
+   o.local = -1;                          /* no counter; 0 would name counter 0 */
+   o.done = source_free; o.arg = src;     /* src may be reused when this runs */
+   CkDynPut(&me, target, src, n, &o);
+
+The owner's entry ``halo`` runs once per round:
+
+.. code-block:: c
+
+   /* v->kind is CKDYN_MSGKIND_SYS; v->refnum is the round, 1, 2, ... */
+   const char *data = CkDynRegionData(&me, region);
+   /* ... read both pieces ... */
+   CkDynCounterRearm(&me, counter, 2);
+   /* now tell the neighbours that they may put again, e.g. by a reduction */
+
+- The action can run as soon as the origins have their targets. The owner sets
+  the state that the action uses before it sends the targets.
+- The action's callback has kind TARGET. If its ``refnum`` is not 0, the view
+  carries that number and not the round. The round is cut to the width of the
+  reference number (``CkDynRefnumBytes()``).
+- A put with ``local`` set to a counter of ``me`` lowers that counter when the
+  source may be reused. Give ``local`` or ``done``, not both.
+- ``CkDynGet`` reads a piece and does not lower its counter. ``CkDynSignal``
+  lowers the counter of a target with no transfer. Region -1 in
+  ``CkDynPutTargetMake`` makes a target for a counter only. Its capacity is 0.
+- CkDyn migrates the regions, counters and opened targets with the object, and
+  the integers stay valid. Read ``CkDynRegionData`` again after a migration.
+  An owner, or an object that has used a target, migrates only in a step that
+  it joins with ``CkDynAtSync``. ``CkDynMigrateMe`` aborts for it.
+- ``CkDynRegionCreate`` makes a region of the binding's own memory. The binding
+  packs that memory itself, and its ``unpack`` hook calls
+  ``CkDynRegionReopen(target, region, buf)`` with the new address, where
+  ``target`` is the hook's argument. A region from ``CkDynRegionAlloc``
+  needs nothing.
+- ``CkDynRegionDestroy`` and ``CkDynCounterDestroy`` free the integer at once.
+  ``done`` receives an empty message when the memory is no longer used. Destroy
+  regions and counters before deleting the objects that hold their targets.
+- A checkpoint does not preserve them for use. After a restart a restored
+  region, counter or target aborts on use. Destroy them before the checkpoint,
+  or make new ones after the restart.
+
 .. _ckdyn-coro:
 
 Coroutines, Tracing and Load Balancing
@@ -2426,6 +2512,18 @@ See :ref:`ckdyn-zerocopy`.
 
 ``CkDynDevPersist *CkDynDevPersistOpen(const CkDynDevDesc *d, const CkDynCallback *done)``, ``CkDynDevPersistClose``, ``CkDynDevPersistHandleSize``, ``CkDynDevPersistHandle``, ``CkDynDevPersistGet``, ``CkDynDevPersistPut``, ``CkDynDevPersistMode``
    Persistent device buffers: :ref:`ckdyn-devpersist`.
+
+``CkDynRegionAlloc``, ``CkDynRegionCreate``, ``CkDynRegionReopen``, ``CkDynRegionData``, ``CkDynRegionAddPiece``, ``CkDynRegionDestroy``
+   Regions of an object's memory: :ref:`ckdyn-regions`.
+
+``CkDynCounterCreate``, ``CkDynCounterRearm``, ``CkDynCounterValue``, ``CkDynCounterDestroy``
+   Counters of transfers.
+
+``CkDynPutTargetBytes``, ``CkDynPutTargetMake``, ``CkDynPutTargetOpen``, ``CkDynPutTargetClose``, ``CkDynPutTargetCapacity``
+   Permission for one object to transfer.
+
+``CkDynPut``, ``CkDynGet``, ``CkDynSignal``
+   Transfers through an opened target.
 
 ``void CkDynHapiAddCallback(uint64_t stream, const CkDynCallback *cb)``
    Delivers an empty message to ``cb`` when the stream reaches this point.

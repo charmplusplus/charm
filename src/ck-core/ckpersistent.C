@@ -1145,6 +1145,9 @@ void ctlHandler(void* msg) {
 
 /****************************** counters ******************************/
 
+}  // namespace
+bool CkDynTakesSysMsg(int ep);  // ckdyn.C: an entry of a language binding, which reads the round from the message
+namespace {
 inline bool takesDataMsg(int ep) {
   const int m = _entryTable[ep]->msgIdx;
   return m == CMessage_CkDataMsg::__idx || m == -1;  // CkDataMsg* or CkMessage*
@@ -1298,7 +1301,7 @@ CkCounterImpl* newCounter(CkPersistentObj* po, int n, const CkCallback& action, 
   const int ep = action.epIndex();
   if (ep >= 0) {
     const EntryInfo* e = _entryTable[ep];
-    if (e->marshallUnpack != nullptr || (e->msgIdx != 0 && !takesDataMsg(ep)))
+    if (e->marshallUnpack != nullptr || (e->msgIdx != 0 && !takesDataMsg(ep) && !CkDynTakesSysMsg(ep)))
       CkAbort("%s: the action's entry method %s must take no parameters, a CkDataMsg* or a CkMessage*\n", call,
               e->name);
   }

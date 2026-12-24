@@ -1166,6 +1166,58 @@ new transfer is issued, and Close forgets all of them before closing its own
 buffer. Close aborts while a transfer is outstanding. In a build without CUDA
 or HIP every CkDyn function aborts.
 
+### Regions and counters
+
+`CkDynRegion*`, `CkDynCounter*`, `CkDynPutTarget*`, `CkDynPut`, `CkDynGet` and
+`CkDynSignal` wrap `CkRegion`, `CkCounter`, `CkTarget`, `CkPut`, `CkGet` and
+`CkSignal` ([persistent-family.md](persistent-family.md)). They add no protocol.
+
+**Handles.** `CkDynObj::persist` points to a `CkDynPersist`, which is NULL
+until the object's first call. It holds one vector each for regions, counters
+and opened targets (`CkDynSlots`). A handle is an index into its vector.
+Destroy and Close empty the slot, and the next `add` fills the lowest empty
+slot. The pup keeps empty slots, so a handle has the same value on every PE.
+
+**Pup.** `persistPup` runs in `pupObj` after the section cookie map and before
+the binding's bytes. When the `unpack` hook runs, the `CkRegion` objects are
+therefore already unpacked, and the hook can call `CkDynRegionReopen` for a
+region over memory that it has just unpacked. The array element is in its
+location record before its `pup` runs, so `localChare` finds it from the hook.
+A checkpoint writes the same data. A restored region, counter or target
+aborts on use, as in C++.
+
+**The object a call is made for.** `CkRegion` and `CkCounter` take the running
+object as the owner of a new region or counter. The first use of a target, and
+its unpacking, take the running object as the origin. A binding also calls
+from code where the object is not running: a task or coroutine resumed inside
+`CkDynMgr::deposit`, or a `done` function. There the running object is a
+runtime group or no object. So every call names its object, `me`.
+`PersistCall` finds it on this PE with `localChare` and holds a
+`CkPersistentScope` for it until the call returns. The scope makes `me` the
+object that the runtime's owner and origin checks see. It does not change
+`CkActiveObj()`, load attribution or tracing. `PersistCall` aborts if `me` is
+not on this PE, and for nodegroups and array maps.
+
+**Targets.** `CkDynPutTargetMake` pups a `CkTarget` into the caller's buffer
+of `CkDynPutTargetBytes()` bytes. The binding sends these bytes in a `BYTES`
+slot; CkDyn does not read them on the way. `CkDynPutTargetOpen` unpacks them
+under the scope of `me`, which registers the target in `me`, as when a C++
+entry method receives a `CkTarget` parameter.
+
+**The action.** `CkCounter` accepts as action only an entry method without
+parameters or with a `CkDataMsg*` or `CkMessage*` parameter. A CkDyn entry is
+registered with the message type `CkDynMsg`. `newCounter` therefore also
+accepts an entry for which `CkDynTakesSysMsg` is true, which is every CkDyn
+entry. The message that arrives is a system message (`CkAllocSysMsg`), not a
+`CkDynMsg`. `viewAny` finds that from the envelope's message index, and `viewSys` makes
+a view of kind `CKDYN_MSGKIND_SYS` with the round as its refnum.
+The callback must carry refnum 0, because a refnum of its own replaces the round.
+
+The `regions` phase of `tests/charm++/ckdyn` covers these calls: rounds before
+and after a migration with the same handles, a region reopened by the `unpack`
+hook, calls from a plain callback, and the destroy callbacks. The
+`-regionpast` run must abort on a put past the end of a piece.
+
 ### HAPI callbacks
 
 `CkDynHapiAddCallback(stream, cb)` builds a message with one `CALLBACK` slot
@@ -1201,8 +1253,9 @@ with the call's refnum.
 
 All six classes override `pup`: each calls its base class's `pup`, builds the
 object's target, and calls `pupObj(p, d, target)`. `pupObj` pups the chare
-index, the section cookie map (empty on a checkpoint; see Sections) and a
-`hasHandle` bool. A branch outside a constrained group has no handle and stops
+index, the section cookie map (empty on a checkpoint; see Sections), the
+regions, counters and opened targets (`persistPup`; see Regions and counters)
+and a `hasHandle` bool. A branch outside a constrained group has no handle and stops
 there, without calling the binding. Otherwise it pups the
 binding's bytes:
 
@@ -1393,6 +1446,8 @@ in the build system it selects `-build-shared` and leaves out
   `sectionContribute`), `CkDynCoroResume`,
   `CkDynCoroSuspend`, the reducer
   table and `ckdynForeignReduce`, `ckdynRoPup`, `CkDynInit`, `CkDynStart`,
+  the regions and counters (`CkDynPersist`, `persistPup`, `PersistCall`,
+  `CkDynTakesSysMsg`),
   and the zero-copy part (`zcBuildPrefix`, `dynPayload`, `zcPrefixLen`,
   `zcBeforeSend`, `zcDevicePrepare`, `zcArrive`, `zcApplyHostPosts`,
   `zcDeviceIssue`, `zcAfterDelivery`, `zcViewPtr`, the posts,

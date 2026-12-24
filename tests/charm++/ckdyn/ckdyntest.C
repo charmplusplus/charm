@@ -81,7 +81,7 @@ static CkDynCallback viewCb(const CkDynMsgView *v, int slot) { CkDynCallback c; 
 /* Classes                                                                 */
 /* ====================================================================== */
 
-extern CbClass Ping, Sec, Grp, NGrp, Single, DMain, Late, Tmp, Mig;
+extern CbClass Ping, Sec, Grp, NGrp, Single, DMain, Late, Tmp, Mig, Reg;
 
 enum { P_CTOR, P_RECV, P_RECVI, P_STARTPING, P_COUNT, P_DORED, P_FOREIGN, P_GOTRED, P_GOTREDB, P_COMPUTE, P_CORO, P_SYNCSTART, P_RESUMED,
        P_ZSTART, P_ZRECV, P_ZPOST, P_ZSPIN, P_ZACK, P_DSTART, P_DRECV, P_DCHECK,
@@ -1373,6 +1373,268 @@ CbClass Tmp = { "Tmp", CKDYN_ARRAY, 1, {
   { "Tmp.destroy", 0, tmpDestroy },
 } };
 
+/* ---- Reg (1-D array in a ring, the regions phase) ------------------------
+ * Each element owns a region of two pieces, piece 0 written by its left
+ * neighbour and piece 1 by its right one, a counter of 2 for them (halo), a
+ * second region over its own vector, which its right neighbour gets from, and
+ * a counter of 1 (sig), which its left neighbour signals. Side 0 is the left
+ * neighbour, side 1 the right one.
+ *
+ * The main chare runs stages; a stage ends in a reduction, so no element puts
+ * a round before every element has read and re-armed the one before. An event
+ * of a stage (a counter's action, for example) can arrive before the
+ * broadcast that starts it: events are counted, and the stage's start, itself
+ * an event, says how many there are. */
+enum { R_CTOR, R_SETUP, R_TAKE, R_ROUND, R_HALO, R_SRCFREE, R_USE, R_SIGNALLED, R_SYNCSTART, R_RESUMED, R_TEARDOWN, R_LEAVE };
+enum { ST_SETUP = 1, ST_ROUND, ST_USE };
+static const uint32_t REG_BYTES[2] = { 4096, 6001 };   /* the pieces; put sources use the same layout */
+static const uint32_t REG_OFF[2] = { 0, 4096 };
+static const uint32_t REG_TOTAL = 4096 + 6001;
+static const int REG_OWN = 300;                        /* doubles in the element's own region */
+static const uint32_t REG_GET_OFF = 100 * sizeof(double);
+static int regN() { return 2 * CkNumPes() + 1; }
+static int regNeighbour(int i, int side) { return (i + (side ? 1 : regN() - 1)) % regN(); }
+static unsigned char regByte(int from, int to, int round, uint32_t k) {
+  return (unsigned char)(from * 31 + to * 17 + round * 101 + k * 7 + (k >> 8));
+}
+static double regOwnVal(int i, int k) { return i * 1000.0 + k; }
+static unsigned char *regBuf(Obj *o, int side) { return (unsigned char *)o->order.data() + REG_OFF[side]; }
+
+static bool g_regionPast = false;   /* -regionpast: a put past the end of a piece, which must abort (+p1) */
+
+static void regContribute(Obj *o, int extra) {
+  int r[2] = { 1, extra };
+  contributeInts(o, r, 2, cbFutureCb(0, (uint32_t)o->s.fid));
+}
+/* Run fn from a plain callback, with an object of the runtime as the running
+ * object, as a binding resumes a coroutine. */
+static void regDefer(Obj *o, std::function<void()> fn) {
+  CkDynFutureSet(CkMyPe(), cbNewFuture([fn](const CkDynMsgView *) { fn(); }), emptyMsg());
+}
+
+static void regCheckBytes(Obj *o, const unsigned char *p, uint32_t n, int from, int to, int round, const char *what) {
+  for (uint32_t k = 0; k < n; k++)
+    CHECK(p[k] == regByte(from, to, round, k), "regions: element %d, round %d, %s: byte %u of %u is %d, expected %d",
+          myIndex(o), round, what, k, n, p[k], regByte(from, to, round, k));
+}
+
+static void regEvent(Obj *o) {
+  RegState &g = o->s.reg;
+  if (++g.events != g.need) return;
+  const int stage = g.stage;
+  g.stage = g.need = g.events = 0;
+  if (stage == ST_ROUND) {
+    memset(o->order.data(), 0xEE, REG_TOTAL);   /* every source is free */
+    CkDynCounterRearm(&o->t, g.halo, 2);
+    CHECK(CkDynCounterValue(&o->t, g.halo) == 2, "regions: a re-armed counter of 2 has value %d", CkDynCounterValue(&o->t, g.halo));
+    if (g.srcRound * 2 == g.round) CkDynCounterRearm(&o->t, g.srcs, 2);
+  } else if (stage == ST_USE) {
+    /* what this element put last into its right neighbour's piece 0, and the
+       left neighbour's own region from REG_GET_OFF on */
+    const int me = myIndex(o), left = regNeighbour(me, 0), right = regNeighbour(me, 1);
+    regCheckBytes(o, regBuf(o, 0), REG_BYTES[0], me, right, g.round, "get from the piece");
+    const double *d = (const double *)(o->order.data() + REG_BYTES[0] / 8);
+    for (int k = 0; k < REG_OWN - 100; k++)
+      CHECK(d[k] == regOwnVal(left, k + 100), "regions: element %d: get from the own-memory region: value %d is %g, expected %g",
+            me, k, d[k], regOwnVal(left, k + 100));
+    CkDynCounterRearm(&o->t, g.sig, 1);
+  }
+  regContribute(o, 0);
+}
+static void regStart(Obj *o, int stage, int need) {
+  o->s.reg.stage = stage;
+  o->s.reg.need = need;
+  regEvent(o);
+}
+static void regDone(void *arg) { regEvent((Obj *)arg); }   /* the elements do not move while a transfer is in flight */
+
+static int64_t regCtor(Obj *, const CkDynMsgView *) { return 0; }
+
+static void regMake(Obj *o, int region, int piece, int counter, int origin, std::vector<char> &out) {
+  CkDynTarget t = cbArrayTarget1(o->t.u.array.aid, Reg.chareIdx, origin);
+  out.resize(CkDynPutTargetBytes());
+  CkDynPutTargetMake(&o->t, region, piece, counter, &t, out.data());
+}
+/* setup(FUTURE) */
+static int64_t regSetup(Obj *o, const CkDynMsgView *v) {
+  int pe; uint32_t id;
+  CHECK(cbFindFuture(v, &pe, &id), "Reg.setup without a future");
+  o->s.fid = id;
+  regDefer(o, [o] {
+    RegState &g = o->s.reg;
+    const CkDynTarget *me = &o->t;
+    const int i = myIndex(o);
+    auto action = [o](int m) { return cbTargetCb(o->t, Reg.ep(m), 0, 0); };
+    CkDynCallback halo = action(R_HALO), srcs = action(R_SRCFREE), sig = action(R_SIGNALLED);
+    int polled = CkDynCounterCreate(me, 1, nullptr, 0);   /* destroyed below: handle 0 is free during the migration */
+    CHECK(polled == 0 && CkDynCounterValue(me, polled) == 1, "regions: the first counter has handle %d", polled);
+    g.halo = CkDynCounterCreate(me, 2, &halo, 0);
+    g.srcs = CkDynCounterCreate(me, 2, &srcs, 0);
+    g.sig = CkDynCounterCreate(me, 1, &sig, 0);
+    CkDynCounterDestroy(me, polled, nullptr);
+    g.region = CkDynRegionAlloc(me, REG_TOTAL, CKDYN_MEM_HOST, 0, 0);
+    for (int s = 0; s < 2; s++)
+      CHECK(CkDynRegionAddPiece(me, g.region, REG_OFF[s], REG_BYTES[s]) == s, "regions: piece %d has another number", s);
+    o->vec.resize(REG_OWN);
+    for (int k = 0; k < REG_OWN; k++) o->vec[k] = regOwnVal(i, k);
+    g.own = CkDynRegionCreate(me, o->vec.data(), REG_OWN * sizeof(double), CKDYN_MEM_HOST, 0);
+    g.hasOwn = 1;
+    CHECK(CkDynRegionAddPiece(me, g.own, 0, REG_OWN * sizeof(double)) == 0, "regions: the own region's piece");
+    o->order.assign(REG_TOTAL / 8 + 1, 0);
+    for (int s = 0; s < 2; s++) {
+      std::vector<char> piece, extra;
+      const int nb = regNeighbour(i, s);
+      regMake(o, g.region, s, g.halo, nb, piece);
+      if (s == 0) regMake(o, -1, -1, g.sig, nb, extra);
+      else regMake(o, g.own, 0, -1, nb, extra);
+      CkDynSendArray(o->t.u.array.aid, 1, &nb, Reg.ep(R_TAKE),
+                     MsgB().i64(1 - s).bytes(piece.data(), piece.size()).bytes(extra.data(), extra.size()).finish(0), nullptr);
+    }
+    regStart(o, ST_SETUP, 3);
+  });
+  return 0;
+}
+/* take(side, BYTES piece's target, BYTES signal target (side 1) or own region's target (side 0)) */
+static int64_t regTake(Obj *o, const CkDynMsgView *v) {
+  RegState &g = o->s.reg;
+  const int side = (int)cbI64(v, 0);
+  CHECK(v->nslots == 3 && v->slots[1].type == CKDYN_SLOT_BYTES && v->slots[1].len == CkDynPutTargetBytes() &&
+        v->slots[2].type == CKDYN_SLOT_BYTES && v->slots[2].len == CkDynPutTargetBytes(), "Reg.take: a malformed message");
+  const void *piece = CkDynViewBytesPtr(v, 1), *extra = CkDynViewBytesPtr(v, 2);
+  g.out[side] = CkDynPutTargetOpen(&o->t, piece);
+  int h = CkDynPutTargetOpen(&o->t, extra);
+  (side == 1 ? g.outSig : g.outOwn) = h;
+  uint64_t cap = CkDynPutTargetCapacity(&o->t, g.out[side]), capx = CkDynPutTargetCapacity(&o->t, h);
+  CHECK(cap == REG_BYTES[1 - side], "regions: capacity %llu of a piece of %u bytes", (unsigned long long)cap, REG_BYTES[1 - side]);
+  CHECK(capx == (side == 1 ? 0 : REG_OWN * sizeof(double)), "regions: capacity %llu of the %s target",
+        (unsigned long long)capx, side == 1 ? "counter-only" : "own region's");
+  regEvent(o);
+  return 0;
+}
+/* round(r, FUTURE): put into both neighbours. Odd rounds run from a plain
+ * callback and learn of their free sources through done functions, even
+ * rounds from this entry and through the counter srcs. */
+static int64_t regRound(Obj *o, const CkDynMsgView *v) {
+  int pe; uint32_t id;
+  CHECK(cbFindFuture(v, &pe, &id), "Reg.round without a future");
+  o->s.fid = id;
+  RegState &g = o->s.reg;
+  g.round++;
+  CHECK(g.round == cbI64(v, 0), "regions: element %d is at round %d, the main chare at %lld", myIndex(o), g.round, (long long)cbI64(v, 0));
+  const bool odd = g.round % 2 == 1;
+  auto put = [o, odd] {
+    RegState &g = o->s.reg;
+    const int me = myIndex(o);
+    for (int s = 0; s < 2; s++) {
+      const uint32_t n = REG_BYTES[1 - s];   /* this element is on side 1 - s of its neighbour s */
+      unsigned char *src = regBuf(o, 1 - s);
+      for (uint32_t k = 0; k < n; k++) src[k] = regByte(me, regNeighbour(me, s), g.round, k);
+      CkDynPutOpts opt;
+      memset(&opt, 0, sizeof opt);
+      opt.local = odd ? -1 : g.srcs;
+      if (odd) { opt.done = regDone; opt.arg = o; }
+      if (g_regionPast && me == 0) {
+        CkPrintf("  putting past the end of a piece; the put must abort\n");
+        CkDynPut(&o->t, g.out[s], src, n + 1, &opt);
+        CHECK(false, "a put past the end of a piece did not abort");
+      }
+      CkDynPut(&o->t, g.out[s], src, n, &opt);
+    }
+    regStart(o, ST_ROUND, odd ? 4 : 3);   /* this, halo, and two done functions or srcFree */
+  };
+  if (odd) regDefer(o, put); else put();
+  return 0;
+}
+/* The view of a counter's action: kind SYS, the round as refnum. */
+static void regCheckAction(Obj *o, const CkDynMsgView *v, int round, int counter, const char *what) {
+  CHECK(v->kind == CKDYN_MSGKIND_SYS, "regions: %s: view kind %d, expected SYS", what, (int)v->kind);
+  CHECK(v->refnum == (uint32_t)round, "regions: element %d, %s: refnum %u, expected round %d", myIndex(o), what, v->refnum, round);
+  CHECK(CkDynCounterValue(&o->t, counter) == 0, "regions: %s: the counter that fired has value %d", what,
+        CkDynCounterValue(&o->t, counter));
+}
+static int64_t regHalo(Obj *o, const CkDynMsgView *v) {
+  RegState &g = o->s.reg;
+  regCheckAction(o, v, ++g.haloRound, g.halo, "halo");
+  const unsigned char *p = (const unsigned char *)CkDynRegionData(&o->t, g.region);
+  for (int s = 0; s < 2; s++)
+    regCheckBytes(o, p + REG_OFF[s], REG_BYTES[s], regNeighbour(myIndex(o), s), myIndex(o), g.haloRound, s ? "right piece" : "left piece");
+  regEvent(o);
+  return 0;
+}
+static int64_t regSrcFree(Obj *o, const CkDynMsgView *v) {
+  regCheckAction(o, v, ++o->s.reg.srcRound, o->s.reg.srcs, "srcFree");
+  regEvent(o);
+  return 0;
+}
+static int64_t regSignalled(Obj *o, const CkDynMsgView *v) {
+  regCheckAction(o, v, ++o->s.reg.sigRound, o->s.reg.sig, "signalled");
+  regEvent(o);
+  return 0;
+}
+/* use(FUTURE): two gets and a signal */
+static int64_t regUse(Obj *o, const CkDynMsgView *v) {
+  int pe; uint32_t id;
+  CHECK(cbFindFuture(v, &pe, &id), "Reg.use without a future");
+  o->s.fid = id;
+  RegState &g = o->s.reg;
+  memset(o->order.data(), 0, REG_TOTAL);
+  CkDynPutOpts opt;
+  memset(&opt, 0, sizeof opt);
+  opt.local = -1; opt.done = regDone; opt.arg = o;
+  CkDynGet(&o->t, g.out[1], regBuf(o, 0), REG_BYTES[0], &opt);
+  opt.offset = REG_GET_OFF;
+  CkDynGet(&o->t, g.outOwn, regBuf(o, 1), REG_OWN * sizeof(double) - REG_GET_OFF, &opt);
+  CkDynSignal(&o->t, g.outSig);
+  regStart(o, ST_USE, 4);
+  return 0;
+}
+static int64_t regSyncStart(Obj *o, const CkDynMsgView *v) { return secSyncStart(o, v); }
+static int64_t regResumed(Obj *o, const CkDynMsgView *) {
+  regContribute(o, o->s.origPe != CkMyPe() ? 1 : 0);
+  return 0;
+}
+/* teardown(FUTURE): every destroy reports to its own future on this PE */
+static int64_t regTeardown(Obj *o, const CkDynMsgView *v) {
+  int pe; uint32_t id;
+  CHECK(cbFindFuture(v, &pe, &id), "Reg.teardown without a future");
+  o->s.fid = id;
+  RegState &g = o->s.reg;
+  const CkDynTarget *me = &o->t;
+  for (int h : { g.out[0], g.out[1], g.outSig, g.outOwn }) CkDynPutTargetClose(me, h);
+  int again = CkDynCounterCreate(me, 1, nullptr, 0);
+  CHECK(again == 0, "regions: a new counter has handle %d, expected the free handle 0", again);
+  int *left = new int(6);
+  auto done = [o, left] {
+    return cbFutureCb(CkMyPe(), cbNewFuture([o, left](const CkDynMsgView *) {
+      if (--*left == 0) { delete left; regContribute(o, 0); }
+    }));
+  };
+  for (int r : { g.region, g.own }) { CkDynCallback cb = done(); CkDynRegionDestroy(me, r, &cb); }
+  for (int c : { g.halo, g.srcs, g.sig, again }) { CkDynCallback cb = done(); CkDynCounterDestroy(me, c, &cb); }
+  g.hasOwn = 0;
+  return 0;
+}
+static int64_t regLeave(Obj *o, const CkDynMsgView *) {
+  CkDynTarget t = o->t;
+  CkDynArrayDestroyElement(t.u.array.aid, 1, t.u.array.index);
+  return 0;
+}
+
+CbClass Reg = { "Reg", CKDYN_ARRAY, 1, {
+  { "Reg.Reg", 0, regCtor },
+  { "Reg.setup", 0, regSetup },
+  { "Reg.take", 0, regTake },
+  { "Reg.round", 0, regRound },
+  { "Reg.halo", 0, regHalo },
+  { "Reg.srcFree", 0, regSrcFree },
+  { "Reg.use", 0, regUse },
+  { "Reg.signalled", 0, regSignalled },
+  { "Reg.syncStart", 0, regSyncStart },
+  { "Reg.resumed", 0, regResumed },
+  { "Reg.teardown", 0, regTeardown },
+  { "Reg.leave", 0, regLeave },
+} };
+
 /* ====================================================================== */
 /* Registration                                                            */
 /* ====================================================================== */
@@ -1388,6 +1650,7 @@ void ckdynRegister(void) {
   cbRegister(&Tmp);
   Mig.noMany = true;
   cbRegister(&Mig);
+  cbRegister(&Reg);
   CkDynAllowLateRegistration();   /* Late is registered by the late phase */
 }
 
@@ -1428,7 +1691,7 @@ class TestMain : public CBase_TestMain {
     "device/remote", "device/samepe", "device/migrate", "device/future", "hapi", "devpersist/remote", "devpersist/samepe",
     "sections/array", "sections/group", "sections/contribute", "sections/shaped", "sections/remote", "sections/combine_overlap",
     "sections/combine_arrays", "sections/delete", "sections/order", "sections/migration",
-    "migration", "migration_counts", "checkpoint", "late", "exit" };
+    "migration", "regions", "migration_counts", "checkpoint", "late", "exit" };
   std::string ckptDir = "ckdyntest.ckpt";
   int step = -1;
   int pending = 0;
@@ -1484,6 +1747,7 @@ public:
       else if (strcmp(m->argv[i], "-deletewaiting") == 0) deleteWaiting = true;
       else if (strcmp(m->argv[i], "-staleredno") == 0) staleRedNo = true;
       else if (strcmp(m->argv[i], "-mixedshape") == 0) g_mixedShape = true;
+      else if (strcmp(m->argv[i], "-regionpast") == 0) g_regionPast = true;
     delete m;
     mainProxy = thisProxy;
     numElems = 2 * CkNumPes();
@@ -1562,6 +1826,7 @@ public:
     else if (s.compare(0, 11, "devpersist/") == 0) runDevPersist(s);
     else if (s.compare(0, 9, "sections/") == 0) runSections(s);
     else if (s == "migration") runMigration();
+    else if (s == "regions") runRegions();
     else if (s == "migration_counts") thisProxy.runMigrationCounts();
     else if (s == "checkpoint") runCheckpoint();
     else if (s == "late") runLate();
@@ -2203,6 +2468,54 @@ public:
       CkDynSendArray(aid, 1, nullptr, Sec.ep(SC_SYNCSTART), MsgB().fut(0, f).finish(0), nullptr);
     }
   }
+
+  /* regions: a ring of Reg elements runs rounds of puts, gets and a signal, one
+     AtSync step (of all arrays that use it), and the same again with the same
+     handles; then it destroys its regions and counters, and itself. */
+  void regCast(int m, std::function<void(int)> then) {
+    uint32_t f = cbNewFuture([this, m, then](const CkDynMsgView *v) {
+      CHECK(redInt(v, 0) == regN(), "regions: %d contributions to stage %d, expected %d", redInt(v, 0), m, regN());
+      then(redInt(v, 1));
+    });
+    MsgB b;
+    if (m == R_ROUND) b.i64(++regRounds);
+    CkDynSendArray(regAid, 1, nullptr, Reg.ep(m), b.fut(0, f).finish(0), nullptr);
+  }
+  void qReg(int m) { q.push_back([this, m] { regCast(m, [this](int) { go(); }); }); }
+  void runRegions() {
+    cur = "regions";
+    q.clear();
+    q.push_back([this] {
+      uint32_t f = cbNewFuture([this](const CkDynMsgView *) { go(); });
+      int dims[1] = { regN() };
+      CkDynArrayOpts ao = { 1, dims, -1, 0, 0, -1 };
+      regAid = CkDynCreateArray(Reg.chareIdx, MsgB().flags(CKDYN_MSG_CREATION | CKDYN_MSG_USESATSYNC).fut(0, f).finish(Reg.ep(0)), &ao);
+    });
+    qReg(R_SETUP);
+    for (int half = 0; half < 2; half++) {
+      for (int r = 0; r < 4; r++) qReg(R_ROUND);
+      qReg(R_USE);
+      if (half == 0) q.push_back([this] {
+        int *left = new int(2);
+        auto fin = [this, left] { if (--*left == 0) { delete left; go(); } };
+        syncAll([](const CkDynMsgView *) {}, [fin](double) { fin(); });
+        regCast(R_SYNCSTART, [this, fin](int moved) {
+          CHECK(moved > 0 || !requireMoves, "regions: no owner changed PE at the load balancing step");
+          CkPrintf("  regions: %d of %d owners changed PE after round %d\n", moved, regN(), regRounds);
+          fin();
+        });
+      });
+    }
+    qReg(R_TEARDOWN);
+    q.push_back([this] {
+      CkDynSendArray(regAid, 1, nullptr, Reg.ep(R_LEAVE), emptyMsg(), nullptr);
+      uint32_t f = cbNewFuture([this](const CkDynMsgView *) { go(); });
+      CkDynCallback qd = cbFutureCb(0, f);
+      CkDynStartQD(&qd);
+    });
+    go();
+  }
+  int regAid = -1, regRounds = 0;
 
   void runMigration() {
     if (CkNumPes() == 1) { CkPrintf("SKIP migration (one PE)\n"); next(); return; }
