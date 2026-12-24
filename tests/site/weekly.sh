@@ -94,8 +94,9 @@ case "${1:-}" in
     ./build charm++ reconverse-linux-x86_64 -j32 --with-production \
       --with-cmake-args="-DRECONVERSE_ENABLE_CPU_AFFINITY=ON -DHWLOC_ROOT_DIR=$RCAC_HWLOC_ROOT" \
       > build.out 2>&1 || { echo "build failed; see $PWD/build.out" | tee site-run.out; exit 1; }
-    # One-process runs get a whole node's 16 cores: some tests run +p12.
-    SITE=anvil NODES=2 PROCS=2 LAUNCHER_ARGS_SINGLE="-N1 -c16" CHARM_BUILD=$PWD/reconverse-linux-x86_64 \
+    # One-process runs get 32 cores (the nodes are exclusive, 128 cores
+    # each): some tests run +p23, and the affinity check wants a core per PE.
+    SITE=anvil NODES=2 PROCS=2 LAUNCHER_ARGS_SINGLE="-N1 -c32" CHARM_BUILD=$PWD/reconverse-linux-x86_64 \
       tests/reconverse-site-run.sh 2>&1 | tee site-run.out
     ;;
 
