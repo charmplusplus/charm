@@ -106,6 +106,9 @@ class CkLBArgs
   // Steps at which a rescale request may be postponed before it is refused
   // (+rescale_max_postponements).
   int _lb_rescaleMaxPostponements;
+  // Seconds before a stall report (+LBStallReportDelay); negative: 120, 10
+  // with +LBDebug.
+  double _lb_stallReportDelay;
 
  public:
   CkLBArgs()
@@ -144,7 +147,9 @@ class CkLBArgs
     _lb_greedyRefineTolerance = 1.1;  // 10% over greedy; <=0 searches instead
     _lb_evacuateOnly = false;
     _lb_rescaleMaxPostponements = 10;
+    _lb_stallReportDelay = -1.0;
   }
+  inline double& stallReportDelay() { return _lb_stallReportDelay; }
   inline int& rescaleMaxPostponements() { return _lb_rescaleMaxPostponements; }
   inline char*& treeLBFile() { return _lb_treeLBFile; }
   inline double& lbperiod() { return _autoLbPeriod; }
@@ -555,6 +560,8 @@ class LBManager : public CBase_LBManager
   // this when the PE learns its moves; ResumeClients clears it. A step still
   // not resumed after the ledger's delay prints, once, this PE's outstanding
   // arrivals and the moves it ordered that have not left (ledgerWatch).
+  // A stall report was printed for the current or last step (tests).
+  bool arrivalWaitReportedForTest() const { return arrivalWaitReported; }
   void arrivalWaitBegin()
   {
     arrivalWaitSince = CkWallTimer();

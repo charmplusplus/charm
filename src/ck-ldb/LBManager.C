@@ -491,6 +491,10 @@ void _loadbalancerInit()
                    "it is refused (default 10)");
   if (_lb_args.rescaleMaxPostponements() < 1) _lb_args.rescaleMaxPostponements() = 1;
 
+  CmiGetArgDoubleDesc(argv, "+LBStallReportDelay", &_lb_args.stallReportDelay(),
+                      "Seconds a load balancing step may wait for its migrations before the "
+                      "stall reports print (default 120, 10 with +LBDebug)");
+
   // both +LBDebug and +LBDebug level should work
   if (!CmiGetArgIntDesc(argv, "+LBDebug", &_lb_args.debug(),
                         "Turn on LB debugging printouts"))
@@ -631,6 +635,7 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBPeerDecision");
   _registerCommandLineOpt("+LBScatterThreshold");
   _registerCommandLineOpt("+LBDebug");
+  _registerCommandLineOpt("+LBStallReportDelay");
   _registerCommandLineOpt("+rescale_max_postponements");
   _registerCommandLineOpt("+LBPrintSummary");
   _registerCommandLineOpt("+LBNoBackground");
@@ -981,6 +986,14 @@ void LBManager::maybeFireLedger()
   if (fn) fn();
 }
 
+// The wait before a stall report: +LBStallReportDelay, else 120 s (10 s with
+// +LBDebug).
+static double stallReportDelay()
+{
+  const double d = _lb_args.stallReportDelay();
+  return d >= 0 ? d : (_lb_args.debug() ? 10.0 : 120.0);
+}
+
 // Once a second: a ledger that stays non-empty is a step that cannot resume,
 // and it can name the moves holding it. Reported every ten seconds.
 void LBManager::ledgerWatch(void* arg)
@@ -988,10 +1001,10 @@ void LBManager::ledgerWatch(void* arg)
   LBManager* mgr = (LBManager*)arg;
   mgr->arrivalWatch();
   if (!mgr->ledgerActive || mgr->ledgerEntries.empty() || quietModeRequested) return;
-  // A slow step is not a stuck one: without +LBDebug the report waits two
-  // minutes, then repeats every minute while the ledger does not drain.
+  // A slow step is not a stuck one: the report waits stallReportDelay(), then
+  // repeats every minute (10 s with +LBDebug) while the ledger does not drain.
   const double now = CkWallTimer();
-  const double first = _lb_args.debug() ? 10.0 : 120.0;
+  const double first = stallReportDelay();
   const double every = _lb_args.debug() ? 10.0 : 60.0;
   if (now - mgr->ledgerOpenTime < first) return;
   if (mgr->ledgerLastWarn > mgr->ledgerOpenTime && now - mgr->ledgerLastWarn < every) return;
@@ -1014,24 +1027,31 @@ void LBManager::ledgerWatch(void* arg)
   fflush(stdout);
 }
 
-// Once per step, after the ledger's delay: the arrivals this PE waits for and
-// the moves it ordered that have not left (CkReportHeldLBMoves). Only prints.
+// Once per step, after stallReportDelay(): the arrivals this PE waits for and
+// the moves it ordered that have not left (CkReportHeldLBMoves). Only prints;
+// a PE with neither looks again at the next second.
 void LBManager::arrivalWatch()
 {
   if (arrivalWaitSince < 0 || arrivalWaitReported || quietModeRequested) return;
   const double waited = CkWallTimer() - arrivalWaitSince;
-  if (waited < (_lb_args.debug() ? 10.0 : 120.0)) return;
-  arrivalWaitReported = true;
+  if (waited < stallReportDelay()) return;
   const BaseLB* lb =
       currentLBIndex < (int)loadbalancers.size() ? loadbalancers[currentLBIndex] : nullptr;
   const int arrivals = lb ? lb->outstandingArrivals() : 0;
-  const int held = CkReportHeldLBMoves(0);
+  int waitedFor = 0;  // held moves the step waits for (not from AtSync(0))
+  const int held = CkReportHeldLBMoves(0, &waitedFor);
   if (arrivals <= 0 && held == 0) return;
+  arrivalWaitReported = true;
+  char async[96] = "";
+  if (held > waitedFor)
+    snprintf(async, sizeof(async), " (%d joined with AtSync(0); the step does not wait for them)",
+             held - waitedFor);
   CkPrintf("[%d] LBManager: step %d has not resumed after %.0f s; this PE waits for %d "
-           "arrival(s) and holds %d move(s) the step ordered that have not left%s\n",
-           CkMyPe(), arrivalWaitStep, waited, arrivals > 0 ? arrivals : 0, held, held ? ":" : "");
+           "arrival(s) and holds %d move(s) the step ordered that have not left%s%s\n",
+           CkMyPe(), arrivalWaitStep, waited, arrivals > 0 ? arrivals : 0, held, async,
+           held ? ":" : "");
   CkReportHeldLBMoves(8);
-  if (_lb_args.syncResume())
+  if (_lb_args.syncResume() && (arrivals > 0 || waitedFor > 0))
     CkPrintf("[%d]   no PE resumes until every move of the step has landed, so a move "
              "that leaves only after some ResumeFromSync never does; +LBNoSyncResume "
              "gives per-PE resume\n",

@@ -213,8 +213,9 @@ void CkTakePostedLBMoves();
 // LBManager::ResumeClients calls it with the step it resumes.
 void CkReportDroppedLBMoves(int step);
 // The elements on this PE whose balancer-ordered move has not left yet; prints
-// one line for each of the first maxLines. LBManager's stall report calls it.
-int CkReportHeldLBMoves(int maxLines);
+// one line for each of the first maxLines. *waited, if given, gets those the
+// step waits for (not joined with AtSync(0)). LBManager's stall report calls it.
+int CkReportHeldLBMoves(int maxLines, int* waited = nullptr);
 
 #include "cklocrec.h"
 

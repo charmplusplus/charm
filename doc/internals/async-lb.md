@@ -302,7 +302,8 @@ ends on the ledger in `LBManager`
 
 An ack that matches no entry aborts; `ledgerWatch` (once a second) prints the
 outstanding entries of a ledger that has not drained after two minutes, and
-every minute after (ten seconds with `+LBDebug`; never with `++quiet`). The
+every minute after (ten seconds with `+LBDebug`; the first wait is
+`+LBStallReportDelay` when given; never with `++quiet`). The
 key is (location manager group, element id) because element ids are unique
 only within one location manager. A source's MigrationDone no longer waits for
 its own arrivals; the global resume waits for every source's ledger, which
@@ -316,13 +317,19 @@ CentralLB and TreeLB have a stall report instead. Each calls
 (`ProcessReceiveMigration`, `ProcessMigrationDecision`, TreeLB's level-0
 `receiveDecision`), and `LBManager::ResumeClients` clears it. The same
 once-a-second callback (`arrivalWatch`, from `ledgerWatch`) prints once per
-step, after the ledger's delay, the arrivals this PE still waits for
+step, after the ledger's first delay, the arrivals this PE still waits for
 (`BaseLB::outstandingArrivals`) and the elements on this PE whose ordered
 move has not left (`lbOrderedTo` set; `CkReportHeldLBMoves`, with the reason:
-a closed migration window, migration holds, or a queued move). Under
-synchronized resume it adds that `+LBNoSyncResume` gives per-PE resume. A PE
-with neither prints nothing, so a slow step on many PEs prints only where the
-moves are. The report only prints; it changes no protocol state. Its usual
+a closed migration window, migration holds, a move left in `nextPe` after the
+window was opened outside an entry method, or a queued move). Moves of
+elements that joined with `AtSync(0)` are counted apart, since the step does
+not wait for them. Under synchronized resume, when the PE waits for an arrival
+or holds a move the step waits for, it adds that `+LBNoSyncResume` gives
+per-PE resume. A PE with neither prints nothing and looks again a second
+later, so a slow step on many PEs prints only where the moves are.
+`LBManager::arrivalWaitReportedForTest` says whether the report printed;
+lbsweep's `sync_resume_check -stall 1` (with `+LBStallReportDelay 0`) holds
+one move with `ReadyMigrate(false)` and checks the lines of both PEs. The report only prints; it changes no protocol state. Its usual
 cause is a move that leaves only after some `ResumeFromSync`: under
 synchronized resume no PE resumes until the step's moves have landed, so such
 a move never leaves. Under `+LBNoSyncResume` a source PE has usually resumed

@@ -3778,8 +3778,9 @@ The detailed APIs of these two methods are described as follows:
    device-channel put waiting for credit from a receiver that releases
    only in ``ResumeFromSync()`` is another case. Programs that need that
    order use *+LBNoSyncResume*. A step held this way prints, after two
-   minutes (ten seconds with *+LBDebug*), the elements on each processor
-   whose ordered moves have not left. Once migrations are
+   minutes (ten seconds with *+LBDebug*, or the seconds given with
+   *+LBStallReportDelay*), the elements on each processor whose ordered
+   moves have not left. Once migrations are
    completed, the load balancer calls the virtual function
    ``ResumeFromSync()`` on each of the local array elements
    participating in the AtSync barrier. This function is usually
@@ -4268,8 +4269,15 @@ Below are the descriptions about the compiler and runtime options:
         environment). Under synchronized resume a distributed balancer's
         step ends once every migration it ordered has been acknowledged
         by the element's registration at its destination; a move still
-        outstanding after two minutes (ten seconds with *+LBDebug*) is
-        reported by name.
+        outstanding after two minutes (ten seconds with *+LBDebug*, or
+        *+LBStallReportDelay*) is reported by name.
+
+   -  | *+LBStallReportDelay* <seconds>
+      | How long a load balancing step may wait for its migrations
+        before each waiting processor prints a stall report: the
+        arrivals it waits for and the elements whose ordered moves have
+        not left. Default 120 seconds, 10 with *+LBDebug*. The report
+        only prints.
 
    -  | *+LBPeerDecision*
       | A centralized balancer sends each PE only the moves it is the

@@ -2920,11 +2920,13 @@ struct HeldMoveLister : public CkLocIterator
 {
   int lines;
   int count = 0;
+  int waited = 0;  // not joined with AtSync(0)
   explicit HeldMoveLister(int l) : lines(l) {}
   void addLocation(CkLocation& loc) override
   {
     CkLocRec* rec = loc.getLocalRecord();
     if (rec == nullptr || rec->lbOrderedTo < 0) return;
+    if (!rec->lbOrderedAsync) waited++;
     if (count++ >= lines) return;
     char who[160];
     const char* why;
@@ -2932,6 +2934,9 @@ struct HeldMoveLister : public CkLocIterator
       why = "its migration window is closed; it leaves when the element calls ReadyMigrate(true)";
     else if (rec->pendingMigrateTo != -1 || rec->resumePosted)
       why = "it waits for its migration holds";
+    else if (rec->bufferedMoveTo() >= 0)
+      why = "its window was opened outside an entry method; it leaves after the element's next "
+            "entry method";
     else
       why = "its move is queued on this PE";
     CkPrintf("[%d]   %s -> PE %d: %s%s\n", CkMyPe(), describeHeldRecord(rec, who, sizeof(who)),
@@ -2941,7 +2946,7 @@ struct HeldMoveLister : public CkLocIterator
 }  // namespace
 #endif
 
-int CkReportHeldLBMoves(int maxLines)
+int CkReportHeldLBMoves(int maxLines, int* waited)
 {
 #if CMK_LBDB_ON
   HeldMoveLister lister(maxLines);
@@ -2953,8 +2958,10 @@ int CkReportHeldLBMoves(int maxLines)
   }
   if (maxLines > 0 && lister.count > maxLines)
     CkPrintf("[%d]   ... and %d more\n", CkMyPe(), lister.count - maxLines);
+  if (waited) *waited = lister.waited;
   return lister.count;
 #else
+  if (waited) *waited = 0;
   return 0;
 #endif
 }
