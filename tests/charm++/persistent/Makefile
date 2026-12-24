@@ -246,6 +246,12 @@ MULTI_PROCS = yes
 endif
 endif
 
+# +region_messages for the lines of make test that run in message mode, unless
+# TESTOPTS has it already (make test-messages): most programs take it once.
+ifeq ($(MSGMODE),)
+MSGOPT = +region_messages
+endif
+
 # make test runs every line: test-pr's, then test-full's. With TEST_TIER=pr
 # (CI on a pull request, doc/internals/ci-tiers.md) it runs test-pr's only;
 # with TEST_TIER unset or full, all of them. +p4 spreads owners and origins
@@ -334,9 +340,9 @@ endif
 	$(call run, ./region_device +p4 -live $(STEP) )
 	$(call run, ./region_device +p4 -simple -live $(STEP) )
 	$(call run, ./region_async +p4 -delete +region_messages )
-	$(call run, ./region_basic +p4 all +region_messages )
-	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) +region_messages )
-	TESTRUN_PROCS=1 $(call run, ./region_bound +p2 bound_absent $(STEP) +region_messages )
+	$(call run, ./region_basic +p4 all $(MSGOPT) )
+	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) $(MSGOPT) )
+	TESTRUN_PROCS=1 $(call run, ./region_bound +p2 bound_absent $(STEP) $(MSGOPT) )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 counter_first +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 region_first +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count +region_messages )

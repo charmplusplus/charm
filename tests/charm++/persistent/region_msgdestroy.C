@@ -10,8 +10,8 @@
  * puts are queued on PE 0 when it destroys C and the region in one entry method, in
  * that order (counter_first) or the other. The manual allows either order
  * without waiting. Checked: both destroy callbacks come, the two puts are
- * applied (none dropped), C's round never runs its action (its destroy was
- * called first), and C's destroy waited for the region naming it
+ * applied (none dropped), C's round does not run its action after the
+ * destroys were called, and C's destroy waited for the region naming it
  * (counterWaits). Without that wait the puts find C's Converse destroy begun
  * and abort ("which is destroyed (+region_messages)").
  *
@@ -135,6 +135,7 @@ class P : public CBase_P {
   CkRegion reg;
   CkCounter C;
   int destroys = 0;
+  bool tearing = false;  // the destroys were called
 
  public:
   P(CkArrayID qid) {
@@ -156,6 +157,7 @@ class P : public CBase_P {
       thisProxy[thisIndex].tear();
       return;
     }
+    tearing = true;
     const CkCallback d(CkIndex_P::destroyed(), thisProxy[thisIndex]);
     if (mode == CounterFirst) {
       C.destroy(d);
@@ -165,9 +167,11 @@ class P : public CBase_P {
       C.destroy(d);
     }
   }
+  // Under +randomized_msgq both puts can be applied before tear() runs again,
+  // and the round then fires, legally, before the destroys
   void fired(CkDataMsg* m) {
     delete m;
-    CkAbort("region_msgdestroy: FAIL: the counter's action ran after its destroy was called\n");
+    if (tearing) CkAbort("region_msgdestroy: FAIL: the counter's action ran after its destroy was called\n");
   }
   void destroyed() {
     if (++destroys == 2) mainProxy.done();
