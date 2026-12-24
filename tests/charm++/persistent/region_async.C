@@ -39,17 +39,28 @@
  * With -lbasync (run with +LBAsync +balancer RotateLB) no element calls
  * migrateMe: each calls AtSyncStart() as its round 2 starts, keeps going, and
  * AtSyncWait() after its last round; the balancer moves every element while
- * rounds are in flight. The teardown's migration stays.
+ * rounds are in flight. An element the balancer has not moved yet when its
+ * last round is due waits for its arrival (ckJustMigrated) before starting
+ * it, and the run checks that every element arrived that way, so each
+ * migration happened with rounds in flight. The teardown's migration stays.
  * A 120 s watchdog aborts a run that hangs (an action lost by a migration).
  * The counts of the run (summed over PEs: messages sent, applied and answered,
  * nothing dropped, the holds and the packs outside a step) are checked.
  *
  * With -delete (PEs 0 and 1 in one process; skipped otherwise): after the
  * ring, D[0] on PE 0 owns a region with a counter, whose target O[0] on PE 1
- * holds. D[0] keeps PE 0 busy until O[0] has issued K puts through it (a
- * flag in the process), then deletes itself: the puts reach a deleted owner
- * and are dropped and counted (K, checked), its region's destroy completes,
- * and the run reaches quiescence.
+ * holds. Tally's branch keeps PE 0 busy until O[0] has issued K puts through
+ * it (a flag in the process), then deletes D[0]: the puts reach a deleted
+ * owner and are dropped at its home and counted (K, checked), its region's
+ * destroy completes, and the run reaches quiescence.
+ * -delete-get: as -delete, with one CkGet instead of the puts: it reaches
+ * the deleted owner and aborts ("deleted before the get reached it").
+ * -reinsert: as -delete, but Tally's branch deletes D[0] and inserts a new
+ * D[0] on PE 0 (a region and a counter of its own, no target) before O[0]
+ * puts, then O[0] puts K times through the old target: each put reaches the
+ * new element, whose record is not the one the target names (incarnation),
+ * and is dropped (K, checked); the new D[0]'s counter never fires (its
+ * action aborts) and its region's bytes stay 0 (checked after quiescence).
  */
 #include "region_async.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere
@@ -65,17 +76,19 @@
 /*readonly*/ int every;
 /*readonly*/ int lbAsync;
 /*readonly*/ int prio;
+/*readonly*/ int delKind;  // -delete 0, -delete-get 1, -reinsert 2
 
 static const int W = 64;  // ints per piece
 static const int K = 8;   // -delete: puts into the deleted owner
-static std::atomic<int> putsIssued{0}, ownerHeld{0};
+static std::atomic<int> putsIssued{0}, ownerHeld{0}, newOwner{0};
 
 static int f(int j, int i, int r, int k) { return j * 1000003 + i * 1009 + r * 31 + k; }
 static int g(int i, int r, int k) { return i * 7919 + r * 104729 + k; }
 static int nextPe() { return (CkMyPe() + 1) % CkNumPes(); }
 
 // The counts Main checks, in this order.
-enum { kSent, kApplied, kReplies, kDropped, kGets, kPending, kQueued, kDestroys, kPacks, kN };
+enum { kSent, kApplied, kReplies, kDropped, kGets, kPending, kQueued, kDestroys, kPacks, kLbMoves, kN };
+static thread_local uint64_t lbMovesHere = 0;  // -lbasync: elements the balancer moved before their last round
 static void countsHere(uint64_t* v) {
   const CkPersistentMigrationCounts& c = CkPersistentMigrationCountsHere();
   v[kSent] = c.msgSent;
@@ -87,6 +100,7 @@ static void countsHere(uint64_t* v) {
   v[kQueued] = c.holdQueued;
   v[kDestroys] = c.holdDestroys;
   v[kPacks] = c.packsAsync;
+  v[kLbMoves] = lbMovesHere;
 }
 
 static void watchdog(void*, double) {
@@ -95,7 +109,7 @@ static void watchdog(void*, double) {
 }
 
 class Main : public CBase_Main {
-  bool deleteMode = false, deletePhase = false;
+  bool deleteMode = false, deletePhase = false, checked = false;
   CProxy_D dProxy;
   CProxy_O oProxy;
 
@@ -106,6 +120,7 @@ class Main : public CBase_Main {
     every = 3;
     lbAsync = 0;
     prio = 0;
+    delKind = 0;
     for (int a = 1; a < m->argc; a++) {
       if (!strcmp(m->argv[a], "-n") && a + 1 < m->argc) nElems = atoi(m->argv[++a]);
       else if (!strcmp(m->argv[a], "-r") && a + 1 < m->argc) nRounds = atoi(m->argv[++a]);
@@ -113,6 +128,8 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[a], "-lbasync")) lbAsync = 1;
       else if (!strcmp(m->argv[a], "-prio")) prio = 1;
       else if (!strcmp(m->argv[a], "-delete")) deleteMode = true;
+      else if (!strcmp(m->argv[a], "-delete-get")) deleteMode = true, delKind = 1;
+      else if (!strcmp(m->argv[a], "-reinsert")) deleteMode = true, delKind = 2;
       else if (m->argv[a][0] != '+') CkAbort("region_async: unknown argument %s\n", m->argv[a]);
     }
     delete m;
@@ -134,10 +151,11 @@ class Main : public CBase_Main {
     if (!deletePhase) {
       const uint64_t perRound = (uint64_t)nElems * nRounds;
       CkPrintf("region_async: sent %llu applied %llu replies %llu dropped %llu; holds: gets %llu pending %llu "
-               "queued %llu destroys %llu; packs outside a step %llu\n",
+               "queued %llu destroys %llu; packs outside a step %llu; moved by the balancer %llu\n",
                (unsigned long long)v[kSent], (unsigned long long)v[kApplied], (unsigned long long)v[kReplies],
                (unsigned long long)v[kDropped], (unsigned long long)v[kGets], (unsigned long long)v[kPending],
-               (unsigned long long)v[kQueued], (unsigned long long)v[kDestroys], (unsigned long long)v[kPacks]);
+               (unsigned long long)v[kQueued], (unsigned long long)v[kDestroys], (unsigned long long)v[kPacks],
+               (unsigned long long)v[kLbMoves]);
       // per owner and round: 2 puts, 2 signals, 1 get
       if (v[kSent] != 5 * perRound || v[kApplied] != 5 * perRound || v[kReplies] != perRound || v[kDropped] != 0)
         CkAbort("region_async: FAIL: message counts\n");
@@ -146,6 +164,9 @@ class Main : public CBase_Main {
         CkAbort("region_async: FAIL: no migration held for a get or a pending action\n");
       if (!lbAsync && prio && v[kQueued] == 0) CkAbort("region_async: FAIL: no migration held for a queued action\n");
       if (v[kDestroys] == 0) CkAbort("region_async: FAIL: no migration held for a destroy\n");
+      if (lbAsync && v[kLbMoves] != (uint64_t)nElems)
+        CkAbort("region_async: FAIL: -lbasync: %llu of %d elements were moved by the balancer before their last "
+                "round\n", (unsigned long long)v[kLbMoves], nElems);
       delete msg;
       if (deleteMode) {
         if (CkNodeOf(1) != CkNodeOf(0)) {
@@ -156,7 +177,7 @@ class Main : public CBase_Main {
           oProxy[0].insert(1);
           oProxy.doneInserting();
           dProxy = CProxy_D::ckNew();
-          dProxy[0].insert(oProxy.ckGetArrayID(), 0);
+          dProxy[0].insert(oProxy.ckGetArrayID(), 0, 0);
           dProxy.doneInserting();
           return;  // deletedDone, once D[0] is gone
         }
@@ -164,8 +185,8 @@ class Main : public CBase_Main {
       CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
       return;
     }
-    CkPrintf("region_async: -delete: dropped %llu of %d puts into the deleted owner\n",
-             (unsigned long long)v[kDropped], K);
+    CkPrintf("region_async: %s: dropped %llu of %d puts into the deleted owner\n",
+             delKind == 2 ? "-reinsert" : "-delete", (unsigned long long)v[kDropped], K);
     if (v[kDropped] != (uint64_t)K) CkAbort("region_async: FAIL: dropped messages\n");
     delete msg;
     CkPrintf("region_async: PASS\n");
@@ -173,6 +194,11 @@ class Main : public CBase_Main {
   }
   void deletedDone() { CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy)); }
   void quiet() {
+    if (deletePhase && delKind == 2 && !checked) {  // the new D[0]: nothing landed
+      checked = true;
+      dProxy[0].check();
+      return;
+    }
     if (deletePhase) {
       tally.report();
       return;
@@ -194,6 +220,8 @@ class Tally : public CBase_Tally {
   // -delete, on PE 0: keeps the PE busy from before O[0]'s first put until
   // D[0], here, is deleted, so that no put is delivered to it.
   void spin(CkArrayID d);
+  // -reinsert, on PE 0: D[0] deleted and a new D[0] inserted here
+  void reinsert(CkArrayID d, CkArrayID o);
 };
 
 class E : public CBase_E {
@@ -205,6 +233,7 @@ class E : public CBase_E {
   int pubRound = 0;                        // the round of the get in flight
   bool putsOk = false, sigsOk = false, gotOk = false, finished = false, tearing = false;
   bool getWaiting = false;  // a get issued, its .done not run yet
+  bool lbMoved = false, waitMove = false;  // -lbasync: moved by the balancer; the last round waits for it
   int targetsIn = 0, started = 0, sentRounds = 0, destroys = 0;
 
   int left() const { return (thisIndex + nElems - 1) % nElems; }
@@ -251,6 +280,18 @@ class E : public CBase_E {
     p | started;
     p | sentRounds;
     p | destroys;
+    p | lbMoved;
+    p | waitMove;
+  }
+  void ckJustMigrated() override {
+    ArrayElement::ckJustMigrated();
+    if (!lbAsync || tearing || lbMoved) return;
+    lbMoved = true;
+    lbMovesHere++;
+    if (waitMove) {
+      waitMove = false;
+      startRound(r + 1);
+    }
   }
 
   void takeTargets(int side, CkTarget put, CkTarget sig, CkTarget get) {
@@ -334,6 +375,10 @@ class E : public CBase_E {
   }
   void next() {
     if (!putsOk || !sigsOk || !gotOk) return;
+    if (lbAsync && r + 1 == nRounds && !lbMoved) {  // its last round starts after the balancer's move
+      waitMove = true;
+      return;
+    }
     if (r < nRounds) {
       startRound(r + 1);
       return;
@@ -374,22 +419,31 @@ class E : public CBase_E {
 // -delete
 class O : public CBase_O {
   CkTarget t;
+  int got[W];
 
  public:
   O() {}
   O(CkMigrateMessage*) {}
-  // Waits until PE 0 spins (Tally::spin), then puts.
+  // Waits until PE 0 spins (Tally::spin), or, for -reinsert, until the new
+  // D[0] is made (Tally::reinsert), then puts (-delete-get: gets).
   void takeTarget(CkTarget target, CkArrayID d) {
     t = target;
-    tally[0].spin(d);
-    while (ownerHeld.load(std::memory_order_acquire) == 0) {
+    if (delKind == 2) tally[0].reinsert(d, thisProxy.ckGetArrayID());
+    else tally[0].spin(d);
+    std::atomic<int>& go = delKind == 2 ? newOwner : ownerHeld;
+    while (go.load(std::memory_order_acquire) == 0) {
     }
     int buf[W];
-    for (int k = 0; k < K; k++) {
-      for (int x = 0; x < W; x++) buf[x] = k * W + x;
-      CkPut(t, buf, sizeof(buf));
+    if (delKind == 1) {
+      CkGet(got, sizeof(got), t);  // aborts at the deleted owner's home
+    } else {
+      for (int k = 0; k < K; k++) {
+        for (int x = 0; x < W; x++) buf[x] = k * W + x;
+        CkPut(t, buf, sizeof(buf));
+      }
     }
     putsIssued.store(K, std::memory_order_release);
+    if (delKind == 2) mainProxy.deletedDone();
   }
 };
 
@@ -398,17 +452,30 @@ class D : public CBase_D {
   CkCounter c;
 
  public:
-  D(CkArrayID id) {
+  // fresh (-reinsert): the new D[0], with no target
+  D(CkArrayID id, int fresh) {
     CProxy_O o(id);
     reg = CkRegion::alloc(W * sizeof(int));
     reg.addPiece(0, W * sizeof(int));
     c = CkCounter(1, CkCallback(CkIndex_D::got(NULL), thisProxy[thisIndex]), CkCounter::AutoRearm);
+    if (fresh) {
+      memset(reg.data(), 0, W * sizeof(int));
+      newOwner.store(1, std::memory_order_release);
+      return;
+    }
     o[0].takeTarget(reg.target(0, c, CkOrigin(o[0])), thisProxy.ckGetArrayID());
+  }
+  void check() {
+    const int* v = (const int*)reg.data();
+    for (int x = 0; x < W; x++)
+      if (v[x] != 0) CkAbort("region_async: FAIL: -reinsert: int %d of the new D[0]'s region is %d\n", x, v[x]);
+    CkPrintf("region_async: -reinsert: the new D[0]'s region is untouched\n");
+    tally.report();
   }
   D(CkMigrateMessage*) {}
   void got(CkDataMsg* m) {
     delete m;
-    CkAbort("region_async: FAIL: a put reached the owner -delete deletes\n");
+    CkAbort("region_async: FAIL: a put reached the owner -delete deletes, or the new one -reinsert makes\n");
   }
 };
 
@@ -421,6 +488,14 @@ void Tally::spin(CkArrayID id) {
   if (owner == nullptr) CkAbort("region_async: D[0] is not on PE %d\n", CkMyPe());
   owner->ckDestroy();
   mainProxy.deletedDone();
+}
+
+void Tally::reinsert(CkArrayID id, CkArrayID oid) {
+  CProxy_D d(id);
+  D* owner = d[0].ckLocal();
+  if (owner == nullptr) CkAbort("region_async: D[0] is not on PE %d\n", CkMyPe());
+  owner->ckDestroy();
+  d[0].insert(oid, 1, CkMyPe());
 }
 
 #include "region_async.def.h"

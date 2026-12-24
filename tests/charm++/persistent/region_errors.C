@@ -66,7 +66,10 @@
  *                   own counter, made for itself: the round fires (in the
  *                   process, at once) after the step's hold was checked, and
  *                   its action has not started at the pack (without the
- *                   check, CmiCounterMove aborts instead)
+ *                   check, CmiCounterMove aborts instead). Under
+ *                   +region_messages the put is a message that follows the
+ *                   owner; it names the same counter in .local, whose
+ *                   contribution, made inside CkPut, fires the round
  *   no_sync_resume  as not_reopened, with its pup correct, run without
  *                   +LBSyncResume: element 1 holds a target. Does not abort:
  *                   the step is resumed on every PE together (checked on
@@ -112,6 +115,14 @@
  *                   migrateMe(1)
  *   atsync_async    element 0, with its region live, joins with
  *                   AtSyncStart(0) and AtSyncWait(), element 1 with AtSync()
+ *   migrate_owner_device  (for +region_messages, mock device operations)
+ *                   element 0 owns a region of device memory and calls
+ *                   migrateMe(1): the refusal says the option does not cover
+ *                   a device region
+ *   migrate_origin_group  (for +region_messages) element 0 puts through a
+ *                   target of a region Helper's branch on PE 0 owns (direct,
+ *                   an attachment), then calls migrateMe(1): the refusal says
+ *                   the option does not cover direct attachments
  * partly_filled under +region_messages: the owner's puts to itself are
  * messages, so it calls AtSync once the first has been handled, and checks
  * the round once the second has.
@@ -227,7 +238,8 @@ enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECT
             ABOUT_TARGET, LATE_TARGET, NEVER_INSERTED, DELETED_USED, DELETED_KEPT, DELETED_UNUSED, DELETED_UNUSED_HASHED,
             DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED,
             HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, READY_MIGRATE_OFF,
-            NOT_READY_PUT, DEVICE_NO_DEVICE, DEVICE_NOREG, DEVICE_INFLIGHT, NMODES };
+            NOT_READY_PUT, DEVICE_NO_DEVICE, DEVICE_NOREG, DEVICE_INFLIGHT, MIGRATE_OWNER_DEVICE,
+            MIGRATE_ORIGIN_GROUP, NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
@@ -244,7 +256,8 @@ static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_pas
                                         "delete_justmigrated", "held_origin_gone",
                                         "held_owner_gone", "delete_array_justmigrated", "deferred_never_acked",
                                         "ready_migrate_off", "not_ready_put", "device_no_device",
-                                        "device_noreg", "device_inflight"};
+                                        "device_noreg", "device_inflight", "migrate_owner_device",
+                                        "migrate_origin_group"};
 // the modes in which both elements call AtSync
 static bool migrationMode(int m) {
   return (m >= NOT_PUPPED && m <= NO_SYNC_RESUME) || m == ATSYNC_ASYNC || (m >= INFLIGHT && m <= NEVER_INSERTED) ||
@@ -284,7 +297,7 @@ void useMockDevice() {
     CkPersistentUseDeviceOpsForTest(&noRegOps);
   }
   if (argv[1] != nullptr && (!strcmp(argv[1], "stream_host_remote") || !strcmp(argv[1], "device_no_device") ||
-                             !strcmp(argv[1], "device_inflight")))
+                             !strcmp(argv[1], "device_inflight") || !strcmp(argv[1], "migrate_owner_device")))
     CkPersistentUseMockDeviceForTest();
   if (argv[1] != nullptr && !strcmp(argv[1], "device_no_device")) CkPersistentSetPeDeviceForTest(noDeviceOnLastPe);
 #endif
@@ -316,7 +329,7 @@ public:
     // device checks the refusal of a build without CUDA or HIP; the other two
     // run under the mock device operations, which a GPU build does not install
     if (mode == STREAM_HOST_REMOTE || mode == DEVICE_NO_DEVICE || mode == DEVICE || mode == DEVICE_NOREG ||
-        mode == DEVICE_INFLIGHT) {
+        mode == DEVICE_INFLIGHT || mode == MIGRATE_OWNER_DEVICE) {
       CkPrintf("region_errors: %s skipped: a CUDA or HIP build installs the native device operations\n", m->argv[1]);
       delete m;
       CkExit();
@@ -456,7 +469,8 @@ static void busyHook(const CkObjId& origin, const CkObjId&) {
 // not_ready_put: the origin
 class Helper : public CBase_Helper {
   CkTarget tgt;
-  std::vector<char> src;
+  std::vector<char> src, hbuf;
+  CkRegion hreg;
   bool asked = false;
 
 public:
@@ -488,6 +502,15 @@ public:
              "acknowledgement on PE %d\n",
              CkMyPe());
     CkExit();
+  }
+  // migrate_origin_group, on PE 0: a region this branch owns, whose target
+  // goes to element 0
+  void ownFor(CkArrayID e) {
+    CProxy_E ep(e);
+    hbuf.assign(B, 0);
+    hreg = CkRegion(hbuf.data(), B);
+    hreg.addPiece(0, B);
+    ep[0].takeGroupTarget(hreg.target(0, CkOrigin(ep[0])));
   }
   void putThrough(CmiUInt8 target, CmiUInt8 src) {
     CkPut(*(const CkTarget*)(uintptr_t)target, (const void*)(uintptr_t)src, B);
@@ -538,7 +561,12 @@ public:
     ArrayElement::ckAboutToMigrate();
     if (mode == DESTROY_ABOUT && thisIndex == 0) reg.destroy();  // element 1's reply cannot come before the pack
     if (mode == DELETE_JUSTMIGRATED && thisIndex == 0) mainProxy.busy();  // runs on PE 0 after the pack
-    if (mode == ACTION_PENDING && thisIndex == 0) CkPut(self, src.data(), B);  // the round fires
+    if (mode == ACTION_PENDING && thisIndex == 0) {
+      // the round fires; under +region_messages the put is a message that
+      // follows the owner, and .local's contribution fires the round instead
+      if (CkPersistentMessageMode()) CkPut(self, src.data(), B, CkPutOpts().local(&ctr));
+      else CkPut(self, src.data(), B);
+    }
     // about_target: a target for element 1, after CkPersistentBeforeMigrate
     if (mode == ABOUT_TARGET && thisIndex == 0) tgt = reg.target(1, thisProxy[1]);
     if (mode == INFLIGHT && thisIndex == 1) {
@@ -713,6 +741,14 @@ public:
       case MIGRATE_OWNER:
         migrateMe(1);
         break;
+      case MIGRATE_OWNER_DEVICE:
+        dreg = CkRegion::alloc(B, CkMem::Device, 0);
+        dreg.addPiece(0, B);
+        migrateMe(1);  // aborts
+        break;
+      case MIGRATE_ORIGIN_GROUP:
+        helperProxy[0].ownFor(thisProxy.ckGetArrayID());  // takeGroupTarget
+        break;
       case ATSYNC_ASYNC:
         thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
         AtSyncStart(0);
@@ -763,6 +799,13 @@ public:
   }
 
   // element 1
+  // migrate_origin_group, element 0: a direct target of a group's region
+  void takeGroupTarget(CkTarget t) {
+    tgt = t;
+    CkPut(tgt, src.data(), B);  // an attachment
+    migrateMe(1);  // aborts
+  }
+
   void takeTarget(CkTarget t) {
     tgt = t;
     if (msgPassMode(mode) && mode == MIGRATE_OWNER) {

@@ -285,6 +285,8 @@ endif
 #                             filled at the step, an array origin
 #   region_device +p4, -step, -live   device regions under the mock device
 #                             operations; their contents across steps
+#   region_basic, region_migrate, region_bound bound_absent with
+#                             +region_messages: message mode in the PR tier
 #   region_msgdestroy         +region_messages: a counter and its region
 #                             destroyed in either order, and a destroy after
 #                             an origin's report was lost, with messages in
@@ -332,6 +334,9 @@ endif
 	$(call run, ./region_device +p4 -live $(STEP) )
 	$(call run, ./region_device +p4 -simple -live $(STEP) )
 	$(call run, ./region_async +p4 -delete +region_messages )
+	$(call run, ./region_basic +p4 all +region_messages )
+	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_bound +p2 bound_absent $(STEP) +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 counter_first +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 region_first +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count +region_messages )
@@ -372,11 +377,7 @@ ifeq ($(MSGMODE),)
 else
 	@echo "region_errors ready_migrate_off skipped under +region_messages: Q63 protects the count request"
 endif
-ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,action_pending,has fired and its action has not started,$(STEP))
-else
-	@echo "region_errors action_pending skipped under +region_messages: a put in ckAboutToMigrate is a message that follows the owner"
-endif
 ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,destroy_justmigrated,$(ARRIVING_MSG),$(STEP))
 else
@@ -500,6 +501,8 @@ test-full: test-pr
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 counter_first +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 region_first +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count +region_messages +randomized_msgq )
+	$(call run, ./region_async +p2 -reinsert +region_messages )
+	$(call expect_abort,region_async,-delete-get,deleted before the get reached it,+region_messages)
 ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_async +p4 -prio -delete +region_messages )
 	TESTRUN_PROCS=3 $(call run, ./region_async +p3 -n 4 +region_messages )
@@ -583,6 +586,10 @@ ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,atsync_async,$(MIGRATE_MSG),$(STEP))
 else
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 migrate_origin )
+	$(call expect_abort,region_errors,migrate_origin_group,does not cover it: it holds attachments of direct targets)
+ifeq ($(GPU_BUILD),)
+	$(call expect_abort,region_errors,migrate_owner_device,does not cover it: it owns a region of device memory)
+endif
 	@echo "region_errors atsync_async skipped under +region_messages: element 0 may migrate, and TreeLB refuses the arrival of an element that joined with AtSyncStart(0)"
 endif
 	$(call expect_abort,region_errors,deleted_kept,$(DELETED_MSG))

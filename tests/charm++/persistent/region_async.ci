@@ -7,6 +7,7 @@ mainmodule region_async {
   readonly int every;
   readonly int lbAsync;
   readonly int prio;
+  readonly int delKind;
 
   mainchare Main {
     entry Main(CkArgMsg *m);
@@ -21,6 +22,7 @@ mainmodule region_async {
     entry Tally();
     entry void report();
     entry void spin(CkArrayID d);
+    entry void reinsert(CkArrayID d, CkArrayID o);
   };
 
   array [1D] E {
@@ -39,8 +41,9 @@ mainmodule region_async {
 
   // The deleted-owner case: D[0] owns a region whose origin is O[0].
   array [1D] D {
-    entry D(CkArrayID o);
+    entry D(CkArrayID o, int fresh);
     entry void got(CkDataMsg *m);
+    entry void check();
   };
 
   array [1D] O {
