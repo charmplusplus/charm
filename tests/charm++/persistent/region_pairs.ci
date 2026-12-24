@@ -1,0 +1,30 @@
+mainmodule region_pairs {
+  readonly CProxy_Main mainProxy;
+  readonly int unordered;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void next();
+    entry void roundsDone();
+    entry void putDone();
+    entry void originsGone();
+    entry void modeDone(int fromPe, int toPe);
+    entry void ownerDeleted(int fromPe, int toPe);
+    entry void deletedQuiet();
+  };
+
+  // the origin, element 0 on PE 1
+  array [1D] Q {
+    entry Q();
+    entry void take(CkTarget a, CkTarget b);
+    entry void go(int r);
+  };
+
+  // the owner, element 0, starting on PE 0
+  array [1D] P {
+    entry P(int mode);
+    entry void setup(CProxy_Q q);
+    entry void action(CkDataMsg *m);
+    entry void step();
+  };
+};

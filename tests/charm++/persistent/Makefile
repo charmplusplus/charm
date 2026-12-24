@@ -8,7 +8,7 @@ CHARMC = ../../../bin/charmc $(OPTS)
 GPU_BUILD := $(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP))
 
 PROGS = region_basic region_teardown region_sdag region_qd region_errors region_ckpt region_bound \
-	region_arraygone region_migrate region_contents region_holds region_ready region_device
+	region_arraygone region_migrate region_contents region_holds region_ready region_device region_pairs
 
 all: $(PROGS)
 
@@ -129,6 +129,15 @@ region_device.decl.h: region_device.ci
 
 region_device.o: region_device.C region_device.decl.h
 	$(CHARMC) -c region_device.C
+
+region_pairs: region_pairs.o
+	$(CHARMC) -language charm++ -o $@ region_pairs.o -module CommonLBs
+
+region_pairs.decl.h: region_pairs.ci
+	$(CHARMC) region_pairs.ci
+
+region_pairs.o: region_pairs.C region_pairs.decl.h
+	$(CHARMC) -c region_pairs.C
 
 REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
 ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
@@ -270,6 +279,9 @@ endif
 #                             (CkRegion(buf, bytes, CkMem::Device, dev, cb)),
 #                             puts with and without a stream, its owner
 #                             migrating at each step
+#   region_pairs +p2 all      a counter's destroy completes after its
+#                             regions' when the owner migrated after its
+#                             origins' array was destroyed
 #   refusals: a target used by another origin, a chare origin named by
 #     ckNew, migration outside a step, a region made in ckAboutToMigrate, a
 #     nodegroup origin, every use after a checkpoint restart (and a new setup
@@ -304,6 +316,7 @@ test-pr: all
 	$(call run, ./region_device +p4 -step $(STEP) )
 	$(call run, ./region_device +p4 -live $(STEP) )
 	$(call run, ./region_device +p4 -simple -live $(STEP) )
+	$(call run, ./region_pairs +p2 all $(STEP) )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
 	$(call expect_abort,region_teardown,migrate_resumed,$(MIGRATE_MSG))
@@ -409,6 +422,8 @@ test-full: test-pr
 	$(call run, ./region_device +p4 -elems 4 -live $(STEP) )
 	$(call run, ./region_device +p1 -simple )
 	$(call run, ./region_device +p4 -simple -step $(STEP) +randomized_msgq )
+	$(call run, ./region_pairs +p4 all $(STEP) )
+	$(call run, ./region_pairs +p4 all -unordered $(STEP) +randomized_msgq )
 ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -live procs=2 $(STEP) )
 	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -simple -live procs=2 $(STEP) )
