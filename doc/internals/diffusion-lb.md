@@ -88,11 +88,16 @@ goes between neighbour roots, or from a root to the PEs of its process.
    "A round").
    Messages carry the round number as their SDAG reference, so a neighbour
    or a child one round ahead is buffered. Every root takes the same
-   decision on the same values, so all stop at the same round. After the
-   last round each root sends each neighbour its notional load
-   (`ReceiveFinalLoad`, with the step's counter `stepNo` as the reference)
-   and waits for every neighbour's: the improvement check of step 4 needs
-   them (under "Selection").
+   decision on the same values, so all stop at the same round. A root sends
+   the loads for the next round as soon as the flows of a round are in,
+   before the round's change goes up the tree, so when the rounds stop each
+   neighbour has already sent its notional load after the last round (the
+   reference is the number of rounds run). The root takes those into
+   `nborFinalLoad`, for the improvement check of step 4 (under
+   "Selection"); `loadNeighbors` keeps the loads from the start of the last
+   round, which `stepTarget` reads. Every root sends and takes the
+   references 0 to the number of rounds from each neighbour, so nothing is
+   left for the next step.
 4. **Across processes** (`acrossProcess`). The root builds the communication
    graph of its objects (`DiffusionCommGraph`: traffic with objects of its own
    process, and with each neighbour's), concentrates the rounds' quotas
@@ -288,8 +293,8 @@ step target (`setReceiverCapacity`).
 An object goes to a neighbour only if the neighbour's planned load with it
 stays below this process's planned load before the object leaves (the
 improvement check, in `MetricComm`): a move that cannot lower the larger of
-the two loads is not made, so objects do not go back and forth between two
-processes from one step to the next. The quota alone does not prevent such a
+the two planned loads is not made, so objects do not go back and forth
+between two processes from one step to the next. The quota alone does not prevent such a
 move. Concentration can give one neighbour more than the rounds sent it, and
 an object that fits the quota can then leave a neighbour that was only a
 little lighter above the sender; SpECTRE on 16 processes of 8 PEs moved
@@ -311,9 +316,10 @@ own objects in place of the ones it receives: on four processes in a path
 (lbsweep, `+LBDiffusionNumNbors 1`) process 1 receives from process 0 and
 hands its own objects to process 2, and measured against its load at the
 start alone it could hand over only half of them. The neighbour's notional
-load after the last round needs the extra exchange of step 3: a process does
-not know its neighbour's last-round flows to and from third processes, and
-the load the neighbour sent at the start of the last round leaves them out.
+load after the last round needs the load exchange after the last round (step
+3): a process does not know its neighbour's last-round flows to and from
+third processes, and the load the neighbour sent at the start of the last
+round leaves them out.
 That load less this process's planned flow before the last round would also
 count the neighbour's last-round flow back to this process as load the
 neighbour still holds. On a valley, process 0 at 4.5 between processes 1 and
@@ -325,14 +331,25 @@ selection over 4,000 random graphs of 3-6 processes, that formula was worse
 than no check at step 0 in 106 of them (objects of load 1) and 49 (mixed
 sizes); the final planned load, in 0 and 1.
 
-A tie is refused: the check refuses an object whose load is at least the
-room, the difference of the two loads, less a margin of 1e-9 of this
-process's load. The loads are sums accumulated in message arrival order, so
-without the margin a move that leaves the receiver exactly at the sender's
+In each pass of the selection the largest load a candidate may have is the
+smaller of the neighbour's remaining quota and the room, the difference of
+the two planned loads less a margin of 1e-9 of this process's load. The
+margin refuses a tie: the loads are sums accumulated in message arrival
+order, so without it a move that leaves the receiver exactly at the sender's
 load could be made or not depending on rounding (a room of 8 - (8.2 - 1.2) =
 1.0000000000000009 for an object of 1). `+LBDebug 2` prints, per process,
-its planned load and its neighbours' without its flow, and the objects that
-fit a quota, were refused by the check and stayed.
+its planned load and its neighbours' without its flow, and after the
+selection the objects that stay although they fit a neighbour's remaining
+quota, because they exceed its room.
+
+The check compares planned loads, not the loads that result. It can refuse a
+move that would lower the larger of the two actual loads when another sender
+to the same neighbour delivers less than its plan (objects are coarser than
+the flows), and a move it allows can leave the actual receiver above the
+actual sender. lbsweep's second valley row shows the first case: process 2
+plans 47.68 for process 0 and delivers 45, so process 1 sees process 0 at
+62.68 without its own flow and keeps an object that would have left process
+0 at 86.25 and itself at 78.75, below its 87.5.
 
 **Within a process** (`diffusionWithinAllocate`, `DiffusionWithin.h`).
 Non-migratable objects stay where they are. The migratable ones, staying and
@@ -429,12 +446,17 @@ bytes between them, processes that send nothing with and without room
 around them, a process whose partner has no room left; connected,
 symmetric, at most `+LBDiffusionNumNbors` neighbours by communication, the
 added edges marked), the selection on fixed inputs (`-selectcheck 1`: the
-room shrinks as objects go, the main scan of a pass refuses a candidate at
-the room, exact and rounded ties are refused, the valley's planned loads and
-moves, the inflow), the valley on three processes of one PE
-(`-blockweights 0.375/1/1`, `+LBDiffusionNumNbors 1`: step 0 must end at
-1.053 of the bound, and process 1 must see process 0 planned at 7 element
-loads without its flow), chains that start with DiffusionLB (with
+room shrinks as objects go, a candidate above the room is not chosen, also
+when it is on the boundary with the neighbour, exact and rounded ties are
+refused, the valley's planned loads and moves, the inflow), two valleys on
+three processes of one PE with `+LBDiffusionNumNbors 1` (graph 1-0-2):
+weights 0.375/1/1, where step 0 must end at 1.053 of the bound and process 1
+must see process 0 planned at 7 element loads without its flow, and weights
+0.125/0.875/1.125, where the check must refuse a move in the balancer (6
+migrations in step 0, 7 without it) and process 0 must list its neighbours'
+planned loads in its own order; in the six-process run with
+`+LBDiffusionNumNbors 4`, process 1's selection at step 0 (4 objects out, 3
+kept by the check), chains that start with DiffusionLB (with
 `+LBSyncResume`, and with `+LBLoop` back to it), manual load balancing with
 `CkStartLB` on every PE (`-manual 2`), and the refusal of an unavailable PE.
 `tests/charm++/load_balancing/async_arrival` runs DiffusionLB under
