@@ -2664,6 +2664,16 @@ void packOwner(CkPersistentObj* po) {
 // The access update: to each origin object, its targets' new CmiTargets. The
 // objects other than the owner itself are waited for (acksWaiting).
 void sendUpdates(CkPersistentObj* po, double arrived) {
+  // Each region is paired again with the counters its targets name
+  // (counterIds), as makeTarget paired them, also when no origin record of the
+  // pair is left (the origins' array was destroyed), so that a counter's
+  // Converse destroy completes after those regions' destroys: regionLanded
+  // reads the counter (doc/internals/persistent-family.md, Owner migration).
+  for (const auto& kv : po->regions)
+    for (uint32_t id : kv.second->counterIds) {
+      auto it = po->counters.find(id);
+      if (it != po->counters.end()) CmiTargetMake(kv.second->conv, CMI_PIECE_ALL, it->second->conv);
+    }
   std::unordered_map<CkObjId, std::vector<AccessItem>, ObjHash, ObjEq> byObj;
   for (const CkOriginRec& o : po->origins) {
     // every region and counter its records name has arrived (CkPersistentArrived)

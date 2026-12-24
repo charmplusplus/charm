@@ -471,9 +471,14 @@ check the owner call, and start the teardown:
    is gone (`handleGone`), and counts one processed.
 
 Converse's counter destroy completes after the regions paired with the
-counter in `CmiTargetMake` are destroyed, which gives the rule that a
-counter's destroy completes after its regions'; until then the counter's
-destroy also holds its quiescence count. A reply that answers no
+counter in `CmiTargetMake` are destroyed (by `makeTarget`, and again from
+each region's `counterIds` at a migrated owner's arrival, Owner migration
+step 4), which gives the rule that a counter's destroy completes after its
+regions'; until then the counter's destroy also holds its quiescence count.
+`regionLanded` reads the landed count of every counter in `counterIds` that
+is still in the owner record, so it relies on this pairing: a counter whose
+Converse destroy has completed is still in the record until its done
+callback runs. A reply that answers no
 waiting teardown (the origin's array was destroyed on the owner's PE since,
 `CkPersistentArrayGone`) is dropped, with its counts.
 
@@ -1183,7 +1188,18 @@ details 5.1). The steps:
    destroyed channel, so a pup may call it on every unpack.
 4. **The access update** (`CkPersistentArrived`). Every region and counter
    whose id travelled must have arrived, and every region of user memory must
-   have been reopened, or the migration aborts. Then each origin object in the
+   have been reopened, or the migration aborts. `sendUpdates` first pairs
+   each region again with every counter in its `counterIds` still in the
+   record (`CmiTargetMake` with `CMI_PIECE_ALL`; the target is not used),
+   also when no origin record names the pair any more because the origins'
+   array was destroyed (`CkPersistentArrayGone` erased the records): without
+   it the counter's Converse destroy completes at once and frees the Converse
+   counter that the region's later destroy reads (`regionLanded`;
+   `region_pairs`). For a device region the call also exports the region's
+   IPC handle when the process has the shared counter area, and marks the
+   counter to flush the device's network writes when it fires, as
+   `makeTarget` did before the migration and as the calls for the origin
+   records do. Then each origin object in the
    records gets one `OpUpdate` (`sendUpdates`) with the new epoch, the owner's
    PE and incarnation and, per target, a `CmiTarget` made from the new region
    and counter (`CmiTargetMake`, which pairs them in Converse again); the
@@ -1693,4 +1709,6 @@ and under 13 ns between processes on Anvil.
   `region_sdag`, `region_qd`, `region_errors` (with the deletion aborts),
   `region_ckpt`, `region_bound`, `region_arraygone` (arrays destroyed whole),
   `region_migrate` (migrations at steps, with `-measure`), `region_contents`,
-  `region_holds` (step holds). `benchmarks/charm++/persistent`: `putcost`.
+  `region_holds` (step holds), `region_pairs` (a counter's destroy after its
+  regions' once the owner migrated with no origin record left).
+  `benchmarks/charm++/persistent`: `putcost`.
