@@ -191,6 +191,12 @@ Since beta1:
   known location (#4309); pup_buffer with an empty buffer, and a
   duplicate device ack (#4540).
 
+- Fixed, regions: after the origins' array was destroyed and the owner
+  migrated at a load-balancing step, destroying a counter before its
+  region read freed memory and aborted; a region is now paired with its
+  counters again at the owner's arrival. A destroy from the owner's
+  unpacking pup aborts with the rule's message (Q36).
+
 - Fixed, GPU: CkChannel staged puts no longer register device memory
   when the reader uses IPC (#4369, #4373); the channel watchdog prints
   nothing in a program that never held a channel (#4539). GPUManager and

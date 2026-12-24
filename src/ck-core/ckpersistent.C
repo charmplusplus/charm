@@ -782,8 +782,9 @@ void checkNotArriving(const CkPersistentObj* po, const char* call) {
   char b[96];
   CkAbort("%s: %s migrated at a load-balancing step and has not reached its ResumeFromSync. An owner destroys no "
           "region or counter between its arrival at the step and its ResumeFromSync, its pup and ckJustMigrated "
-          "included (Q36): destroy before AtSync, or from ResumeFromSync on. A destroy another object asks for "
-          "meanwhile waits in the owner until its ResumeFromSync (for example, set a flag and destroy there)\n",
+          "included (Q36) [combo M4]: destroy before AtSync, or from ResumeFromSync on. A destroy another object "
+          "asks for meanwhile waits in the owner until its ResumeFromSync (for example, set a flag and destroy "
+          "there)\n",
           call, describe(po->self, b, sizeof(b)));
 }
 
