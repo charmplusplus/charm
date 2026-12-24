@@ -2996,14 +2996,16 @@ const char* ownerNotQuiet(const CkPersistentObj* po, char* buf, size_t n) {
   return ownerHoldCause(po, buf, n) != StepHold::None ? buf : nullptr;
 }
 
-// Aborts when the owner is not quiet (ownerNotQuiet) at its pack.
-void abortIfNotQuiet(const CkPersistentObj* po) {
+// Aborts when the owner is not quiet (ownerNotQuiet) at its pack; cell: the
+// matrix cell of the migration (M4 at a step; P3, M24 or M40 outside one).
+void abortIfNotQuiet(const CkPersistentObj* po, const char* cell) {
   char b[96], why[160];
   if (const char* w = ownerNotQuiet(po, why, sizeof(why)))
-    CkAbort("Migration of %s: %s. A destroy in progress at a load-balancing step aborts the migration "
-            "of an element that owns regions or counters; an action or a transfer in progress delays it "
-            "until complete, but one begun in ckAboutToMigrate, after that check, aborts it\n",
-            describe(po->self, b, sizeof(b)), w);
+    CkAbort("Migration of %s: %s [combo %s]. A destroy in progress at a load-balancing step aborts the migration "
+            "of an element that owns regions or counters (outside a step, under +region_messages, it delays it); "
+            "an action or a transfer in progress delays it until complete, but one begun in ckAboutToMigrate, "
+            "after that check, aborts it\n",
+            describe(po->self, b, sizeof(b)), w, cell);
 }
 
 // At the pack: the owner's regions and counters leave their Converse objects.
@@ -3012,9 +3014,9 @@ void abortIfNotQuiet(const CkPersistentObj* po) {
 // must come before CmiCounterMove, which refuses a counter paired with a live
 // region. Every origin detached at the count request (requestCounts), unless
 // +persistent_test_no_count_hold turned the request off.
-void packOwner(CkPersistentObj* po) {
+void packOwner(CkPersistentObj* po, const char* cell) {
   char b[96];
-  abortIfNotQuiet(po);
+  abortIfNotQuiet(po, cell);
   for (auto& kv : po->regions) {
     CkRegionImpl* r = kv.second;
     r->contentsLive = regionContentsLive(po, r);
@@ -3035,7 +3037,7 @@ void packOwner(CkPersistentObj* po) {
       r->base = r->packed;
     }
   }
-  abortIfNotQuiet(po);  // a round that fired while deviceCopyWait polled
+  abortIfNotQuiet(po, cell);  // a round that fired while deviceCopyWait polled
   if (po->countsAsked) {  // for tests: what landed matches what is owed
     bool exact = true, over = false;
     for (const auto& kv : po->counters) {
@@ -3335,6 +3337,18 @@ void stepHoldSoon(CkPersistentObj* po) {
                  kStepPollFirstMs);
 }
 
+// What a held migration waits for, in words, for stepHoldPoll's warning:
+// outside a step a destroy in progress holds it (Message mode), which
+// stepHoldCause does not describe.
+void holdText(const CkPersistentObj* po, char* buf, size_t n) {
+  buf[0] = '\0';
+  if (po->heldAsync && destroyInProgress(po)) {
+    snprintf(buf, n, "a destroy of one of its regions or counters is in progress");
+    return;
+  }
+  if (stepHoldCause(po, buf, n) == StepHold::None) snprintf(buf, n, "nothing now; released at the next check");
+}
+
 void stepHoldPoll(void*, double) {
   PersistentPe& p = pe();
   p.stepScratch.assign(p.stepHeld.begin(), p.stepHeld.end());  // recheck changes stepHeld
@@ -3348,13 +3362,13 @@ void stepHoldPoll(void*, double) {
     for (size_t k = 0; k < p.stepHeld.size() && k < 3; k++) {
       char b[96], why[200], line[400];
       CkPersistentObj* po = p.stepHeld[k];
-      stepHoldCause(po, why, sizeof(why));
-      snprintf(line, sizeof(line), "%s%s, for %.0f s: %s", k > 0 ? "; " : "", describe(po->self, b, sizeof(b)),
-               now - po->stepHeldSince, why);
+      holdText(po, why, sizeof(why));
+      snprintf(line, sizeof(line), "%s%s%s, for %.0f s: %s", k > 0 ? "; " : "", describe(po->self, b, sizeof(b)),
+               po->heldAsync ? " (outside a step, +region_messages)" : "", now - po->stepHeldSince, why);
       list += line;
     }
-    CkPrintf("[%d] Warning: %zu migration(s) at a load-balancing step are held, among them %s. The step does not "
-             "end until they are made\n",
+    CkPrintf("[%d] Warning: %zu migration(s) of owners or origins of regions are held, among them %s. A "
+             "load-balancing step does not end until its migrations are made\n",
              CkMyPe(), p.stepHeld.size(), list.c_str());
     fflush(stdout);  // the warning outlasts an abort that may follow
   }
@@ -3387,18 +3401,20 @@ int CkPersistentLiveCount() {
 
 namespace {
 
-// Which migration outside a blocking step this is, as a cell id of the
-// feature matrix (doc/internals/feature-combinations.md): one the balancer did
-// not order (migrateMe, ckMigrate: P3), an asynchronous step (+LBAsync,
-// AtSync(0), AtSyncStart(0): M24), or a step the element or a bound element
-// did not join (AtSync by one element: M40).
-const char* asyncCell(CkLocRec* rec, int nAbsent) {
+// Which migration to toPe outside a blocking step this is, as a cell id of
+// the feature matrix (doc/internals/feature-combinations.md): one the
+// balancer did not order, or to another PE than the one it ordered
+// (migrateMe, ckMigrate: P3), an asynchronous step (+LBAsync, AtSync(0),
+// AtSyncStart(0): M24), or a step the element or a bound element did not
+// join (AtSync by one element, nAbsent > 0: M40).
+const char* asyncCell(CkLocRec* rec, int toPe, int nAbsent) {
 #if CMK_LBDB_ON
-  if (!rec->isLBOrderedMigrate()) return "P3";
+  if (!rec->isLBOrderedMigrate() || rec->lbOrderedTo != toPe) return "P3";
   if (_lb_args.lbAsync() || rec->lbOrderedAsync) return "M24";
   return nAbsent > 0 ? "M40" : "M24";
 #else
   (void)rec;
+  (void)toPe;
   (void)nAbsent;
   return "P3";
 #endif
@@ -3429,7 +3445,7 @@ const char* msgRemedy(const CkPersistentObj* po) {
 // the element waits for its transfers, actions and rounds in progress (Step
 // holds); emigrate defers the migration while the element has holds and calls
 // this again when the last is released.
-void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, int nAbsent) {
+void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* absent, int nAbsent) {
   for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next) {
     if (po->handles == 0 && (po->live == 0 || msgOwner(po))) continue;
     char b[96], o[96];
@@ -3457,7 +3473,7 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, in
               "AtSyncStart(0) or +LBAsync) [combo %s]. For migrateMe, ckMigrate or an asynchronous step, destroy "
               "them first (wait for the destroy callbacks of its regions and counters and of those whose targets "
               "it holds), and set them up again after the migration.%s\n",
-              describe(po->self, b, sizeof(b)), po->live, po->handles, asyncCell(rec, nAbsent), msgRemedy(po));
+              describe(po->self, b, sizeof(b)), po->live, po->handles, asyncCell(rec, toPe, nAbsent), msgRemedy(po));
 #if CMK_LBDB_ON
     // This PE's request (CkPersistentStepNeedsSync) is read when the balancer
     // builds its statistics, after the elements' AtSync: a target made for
@@ -3504,15 +3520,16 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, const int* absent, in
 // counter goes), and its entries travel with it unattached
 // (CkPersistentPupElement). True when the arrival must wait for its origins'
 // acknowledgements before the balancer counts it.
-bool CkPersistentPack(CkLocRec* rec, bool atSync) {
+bool CkPersistentPack(CkLocRec* rec, bool atSync, int toPe, int nAbsent) {
   bool hold = false;
+  const char* cell = atSync ? "M4" : asyncCell(rec, toPe, nAbsent);
   for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next) {
     char b[96];
     if (!atSync && (po->handles > 0 || (po->live > 0 && !msgOwner(po))))
       CkAbort("Migration of %s: a region or counter made in ckAboutToMigrate, or a target first used there, cannot "
               "migrate with the element outside a load-balancing step (AtSync) [combo %s]; make it in "
               "ckJustMigrated\n",
-              describe(po->self, b, sizeof(b)), asyncCell(rec, 0));
+              describe(po->self, b, sizeof(b)), cell);
     if (po->live > 0) {
       const bool others = hasOtherOrigins(po);
 #if CMK_LBDB_ON
@@ -3532,13 +3549,13 @@ bool CkPersistentPack(CkLocRec* rec, bool atSync) {
     // before packOwner, whose device copies poll and could complete them
     if (const int n = heldBy(po))
       CkAbort("Migration of %s: %d of its transfers are in flight when it is packed, which frees their sources "
-              "and destinations. At a load-balancing step, transfers in flight delay the migration until they "
-              "complete, so these were issued in ckAboutToMigrate, after that check. The count may include "
-              "transfers through targets whose owner is destroying them, counted when the destroy reached this "
-              "element and not yet confirmed done\n",
-              describe(po->self, b, sizeof(b)), n);
+              "and destinations [combo %s]. At a load-balancing step, or for a migration outside one under "
+              "+region_messages, transfers in flight delay the migration until they complete, so these were issued "
+              "in ckAboutToMigrate, after that check. The count may include transfers through targets whose owner "
+              "is destroying them, counted when the destroy reached this element and not yet confirmed done\n",
+              describe(po->self, b, sizeof(b)), n, cell);
     if (po->live > 0) {
-      packOwner(po);
+      packOwner(po, cell);
       if (!atSync) pe().counts.packsAsync++;
     }
     std::vector<CmiAttachment> handles;
