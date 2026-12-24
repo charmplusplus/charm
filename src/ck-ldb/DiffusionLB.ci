@@ -29,13 +29,12 @@ module DiffusionLB
     entry[expedited] void roundDown(int itr, double change, double level);
 
     // The notional load of a neighbour for round itr, with its host time per PE,
-    // its device time, its PE count and its object count.
+    // its device time, its PE count and its object count; after the last round
+    // (itr = the number of rounds), its notional load after them.
     entry[expedited] void ReceiveLoadInfo(int itr, double load, int proc, double hostPerPe,
                                           double dev, int peCount, int objCount);
     // The flow a neighbour sends this process in round itr.
     entry[expedited] void PseudoLoad(int itr, double load, int proc);
-    // The notional load of a neighbour after the last round of step stp.
-    entry[expedited] void ReceiveFinalLoad(int stp, double load, int proc);
 
     entry[expedited] void ReceiveTokens(int fromProc, std::vector<DiffusionToken> tokens);
     entry[expedited] void ReceivePlacements(int fromProc,
@@ -93,20 +92,15 @@ module DiffusionLB
     };
 
     // The rounds of a root: exchange loads with the neighbours, plan the flows
-    // of the round, and stop on the verdict that comes down the tree; then
-    // exchange the notional loads after the last round with the neighbours.
+    // of the round, and stop on the verdict that comes down the tree. Each
+    // round sends the loads for the next one as soon as its flows are in, so
+    // after the last round every neighbour has the load of this root after
+    // the rounds (the loads for round 0 go out in initRounds).
     entry [expedited] void pseudoRounds()
     {
       serial { initRounds(); }
       while (pseudoItr < diffusionRoundCap(numProcs) && !pseudoConverged)
       {
-        serial "Send_load"
-        {
-          for (int i = 0; i < neighborCount; i++)
-            thisProxy[rootOf(neighbors[i])].ReceiveLoadInfo(
-                pseudoItr, myPseudoLoad, myProc, sumHost / procSize, sumDev, procSize,
-                (int)objs.size());
-        }
         for (tempItr = 0; tempItr < neighborCount; tempItr++)
         {
           when ReceiveLoadInfo[pseudoItr](int itr, double load, int proc, double hostPerPe,
@@ -132,6 +126,7 @@ module DiffusionLB
             toSendLoad[pos] -= load;
           }
         }
+        serial "Send_load" { sendLoadInfo(pseudoItr + 1); }
         serial "Convergence"
         {
           // As a share of the larger of the load of this process and the mean, so
@@ -172,17 +167,12 @@ module DiffusionLB
                      step(), pseudoItr, roundChange, roundLevel);
         }
       }
-      // The improvement check of the selection needs the notional load of
-      // each neighbour after the last round, which includes the flows of that
-      // round between the neighbour and its other neighbours.
-      serial "Send_final"
-      {
-        for (int i = 0; i < neighborCount; i++)
-          thisProxy[rootOf(neighbors[i])].ReceiveFinalLoad(stepNo, myPseudoLoad, myProc);
-      }
+      // The loads after the last round, for the improvement check of the
+      // selection; loadNeighbors keeps those from the start of the last round.
       for (tempItr = 0; tempItr < neighborCount; tempItr++)
       {
-        when ReceiveFinalLoad[stepNo](int stp, double load, int proc) serial
+        when ReceiveLoadInfo[pseudoItr](int itr, double load, int proc, double hostPerPe,
+                                        double dev, int peCount, int objCount) serial
         {
           const int pos = findNborIdx(proc);
           CkAssert(pos >= 0);

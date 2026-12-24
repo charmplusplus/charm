@@ -112,6 +112,7 @@ private:
   double stepTarget() const;
   void pseudoLoadBalancing();
   void initRounds();
+  void sendLoadInfo(int itr);
 
   // ---- root: across and within the process ----------------------------------
   std::vector<char> departing;          // per object

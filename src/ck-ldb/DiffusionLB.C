@@ -297,6 +297,16 @@ void DiffusionLB::initRounds()
     for (int n : neighbors) s += " " + std::to_string(n);
     CkPrintf("[DiffusionLB] process %d: load %.6f, neighbours%s\n", myProc, myLoad, s.c_str());
   }
+  sendLoadInfo(0);
+}
+
+// Root: this process's notional load, for round itr, to each neighbour.
+void DiffusionLB::sendLoadInfo(int itr)
+{
+  for (int i = 0; i < neighborCount; i++)
+    thisProxy[rootOf(neighbors[i])].ReceiveLoadInfo(itr, myPseudoLoad, myProc,
+                                                    sumHost / procSize, sumDev, procSize,
+                                                    (int)objs.size());
 }
 
 // Whether this process's objects sent anything to neighbour nbor's last
