@@ -66,16 +66,20 @@ inline std::vector<int> diffusionWithinAllocate(const std::vector<double>& load,
     if (rank[i] < 0 && valid(current[i])) pending[current[i]]++;
 
   // The least loaded rank, then the one with fewer objects placed or pending
-  // on it, then the lower rank: a min-heap of (load, count, rank), with stale
-  // entries skipped.
-  typedef std::tuple<double, int, int> Slot;
-  auto slot = [&](int r) { return Slot(rankLoad[r], rankCount[r] + pending[r], r); };
+  // on it, then the lower rank: a min-heap of (load, count, rank, version).
+  // Each change to a rank pushes a new entry with the next version of that
+  // rank; an entry with an older version is stale and skipped.
+  typedef std::tuple<double, int, int, int> Slot;
+  std::vector<int> version(pes, 0);
   std::priority_queue<Slot, std::vector<Slot>, std::greater<Slot>> least;
-  for (int r = 0; r < pes; r++) least.push(slot(r));
+  auto push = [&](int r) {
+    least.push(Slot(rankLoad[r], rankCount[r] + pending[r], r, ++version[r]));
+  };
+  for (int r = 0; r < pes; r++) push(r);
   for (int i : order)
   {
     if (rank[i] >= 0) continue;
-    while (least.top() != slot(std::get<2>(least.top()))) least.pop();
+    while (std::get<3>(least.top()) != version[std::get<2>(least.top())]) least.pop();
     const int c = current[i];
     int best = std::get<2>(least.top());
     if (valid(c))
@@ -85,8 +89,8 @@ inline std::vector<int> diffusionWithinAllocate(const std::vector<double>& load,
       if (rankLoad[c] <= rankLoad[best]) best = c;
     }
     place(i, best);
-    least.push(slot(best));
-    if (valid(c) && c != best) least.push(slot(c));
+    push(best);
+    if (valid(c) && c != best) push(c);
   }
   return rank;
 }
