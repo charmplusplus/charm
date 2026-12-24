@@ -48,7 +48,14 @@ private:
   CkArrayIndex idx;/// Element's array index
   CmiUInt8 id;
   CmiUInt8 life; /// CkLocEntry::life of the element held here
-  bool *deletedMarker; /// Set this if we're deleted during processing
+  // One per invokeEntry call in progress on this record, on that call's stack:
+  // what was deleted during the call.
+  struct InvokeFrame {
+    CkMigratable *obj;
+    bool recDeleted = false, objDeleted = false;
+    InvokeFrame *next;
+  };
+  InvokeFrame *frames = nullptr;
   bool running; /// True when inside a startTiming/stopTiming pair
 #if CMK_LBDB_ON
   bool  asyncMigrate;  /// if readyMove is inited
@@ -125,6 +132,8 @@ public:
    *    if false, the message can be reused.
    */
   bool invokeEntry(CkMigratable *obj,void *msg,int idx,bool doFree);
+  /// From ~CkMigratable: tells the invokeEntry calls in progress on el
+  void noteElementDeleted(CkMigratable *el);
 
 #if CMK_LBDB_ON  //For load balancing:
   /// Control the load balancer:

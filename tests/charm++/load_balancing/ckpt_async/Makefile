@@ -40,7 +40,7 @@ test: all
 	$(call run, $(RUN) A ckptA +p4 +LBAsync $(LB) +randomized_msgq )
 	-sync
 	$(call run, $(RUN) +p4 +LBAsync $(LB) +restart ckptA )
-	$(call restart_aborts,+LBNoSyncResume,ckptA,cannot be restarted with +LBNoSyncResume \[combo M91\])
+	$(call restart_aborts,+LBNoSyncResume,ckptA,cannot be restarted with +LBNoSyncResume \[combo M93\])
 	$(call run, $(RUN) B ckptB +p4 +LBAsync $(LB) +randomized_msgq )
 	-sync
 	$(call run, $(RUN) +p4 +LBAsync $(LB) +restart ckptB )
@@ -52,9 +52,50 @@ test: all
 	-sync
 	$(call run, $(RUN) +p4 +LBNoSyncResume $(LB) +restart ckptAn )
 	-rm -rf ckptA ckptB ckptAs ckptAn
+	# The DistBaseLB balancers: the restart's step at iteration 8 runs on the
+	# state their pup sets, must be the named balancer's step 1 and must move an
+	# element (-move8). At 2 PEs the rotating loads leave nothing for DiffusionLB
+	# to improve at iteration 8, so those rows load PE 0 instead (-heavy-pe0).
+	# The +p4 DistributedLB rows have no -move8: its random picks move nothing
+	# there in about 1 run in 1,500 (0.4^8).
+	-rm -rf $(DIST_CKPTS)
+	$(call run, $(RUN) A ckptD2 +p2 +balancer DistributedLB )
+	-sync
+	$(call restart_by,+p2 +balancer DistributedLB -heavy-pe0 -move8 +restart ckptD2,DistributedLB)
+	$(call run, $(RUN) A ckptD4 +p4 +balancer DistributedLB )
+	-sync
+	$(call restart_by,+p4 +balancer DistributedLB +restart ckptD4,DistributedLB)
+	$(call run, $(RUN) A ckptF2 +p2 +balancer DiffusionLB )
+	-sync
+	$(call restart_by,+p2 +balancer DiffusionLB -heavy-pe0 -move8 +restart ckptF2,DiffusionLB)
+	$(call run, $(RUN) A ckptF4 +p4 +balancer DiffusionLB )
+	-sync
+	$(call restart_by,+p4 +balancer DiffusionLB -move8 +restart ckptF4,DiffusionLB)
+	# Two +balancer entries. The first run's step at iteration 4 is
+	# DistributedLB's, which hands over to DiffusionLB. A restart starts the
+	# list again at its first entry (LBManager::pup does not save
+	# currentLBIndex), so the restarted step is DistributedLB's again, and it
+	# hands over through turnOff and turnOn. No row here runs Strategy on a
+	# restored balancer with seqno > 0; ckpt_restart's DistributedLB row does.
+	$(call run, $(RUN) A ckptC4 +p4 +balancer DistributedLB +balancer DiffusionLB )
+	-sync
+	$(call restart_by,+p4 +balancer DistributedLB +balancer DiffusionLB +restart ckptC4,DistributedLB)
+	-rm -rf $(DIST_CKPTS) restart-lb.out
+
+DIST_CKPTS = ckptD2 ckptD4 ckptF2 ckptF4 ckptC4
+
+# A restart, $(1) its arguments, whose step 1 must be balancer $(2)'s: under
+# +LBDebug 1 PE 0 prints the balancer's name when the step starts and ends.
+define restart_by
+	$(call run, $(RUN) $(1) +LBDebug 1 ) > restart-lb.out 2>&1; rc=$$?; cat restart-lb.out; \
+	if [ $$rc -ne 0 ]; then exit $$rc; fi; \
+	grep "\[$(2)\] Load balancing step 1 starting" restart-lb.out > /dev/null && \
+	grep "$(2)> step 1 finished" restart-lb.out > /dev/null || \
+	{ echo "ckpt_async $(1): no step 1 by $(2) in the output"; exit 1; }
+endef
 
 smptest: test
 
 clean:
 	rm -f *.decl.h *.def.h *.o ckpt_async charmrun restart-abort.out
-	rm -rf ckptA ckptB ckptAs ckptAn
+	rm -rf ckptA ckptB ckptAs ckptAn $(DIST_CKPTS) restart-lb.out

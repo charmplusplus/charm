@@ -17,7 +17,7 @@
 // whose decisions are randomized).
 //
 // With -setasync 1 Main calls CkLBSetAsync(true), which needs synchronized
-// resume and aborts under +LBNoSyncResume [combo M91].
+// resume and aborts under +LBNoSyncResume [combo M93].
 //
 // With -stall 1 (mode 0, RotateLB, 2 PEs or more, run with
 // +LBStallReportDelay 0) element 0 calls ReadyMigrate(false) after its first

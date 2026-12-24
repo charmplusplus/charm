@@ -93,9 +93,10 @@ Since beta1:
   CkPut, CkGet, CkSignal), for repeated transfers into memory an object
   registers once; owners migrate at AtSync load balancing steps (#4391,
   #4437, #4448; reconverse #343, #351). Device memory regions in CUDA
-  and HIP builds; across processes the NIC must register device memory,
-  or the run uses +lci_no_put_signal or +nordma (#4544; reconverse #390,
-  #391, #392, #405).
+  and HIP builds; across processes, where the NIC refuses to register a
+  region's memory, its transfers are staged through host memory, and a
+  zero-copy buffer it refuses aborts naming +nordma (#4544, #4601;
+  reconverse #390, #391, #392, #405, #421).
 
 - New: asynchronous load balancing. AtSyncStart() and AtSyncWait() split
   AtSync(), and with +LBAsync an element keeps running through the step;
@@ -113,8 +114,7 @@ Since beta1:
   PEs. Objects move once and in connected pieces, and each round's
   coordination uses a tree over the processes rather than PE 0. It does
   not yet check device memory, so use it on CPUs or with one GPU per
-  process, and not for runs that restart from a checkpoint (#4565).
-  +balancer DiffusionLB (#4566).
+  process. +balancer DiffusionLB (#4566).
 
 - New (#4563): load prediction for load balancing. An array
   element can override CkMigratable::predictLBLoad(double measuredLoad)
@@ -161,7 +161,9 @@ Since beta1:
   zero-copy receive buffers and CmiAlloc data start 64-byte aligned, which
   makes a NIC write into them 2 to 3.5 times faster on Slingshot (#4550,
   reconverse #402); zero-copy device buffers keep their registrations
-  between transfers (reconverse #418).
+  between transfers, one per allocation, and the registrations of freed
+  memory are released at later registrations (reconverse #418, #425,
+  #426).
 
 - Fixed: the hang from exhaustion of LCI's receive packet pool under
   heavy traffic at 8 to 32 nodes (reconverse #336, #257). A send to a
@@ -187,7 +189,10 @@ Since beta1:
   (#4548). A later migration request replaces a pending one, and
   migrateMe(CkMyPe()) cancels a pending one (#4512). With several
   +balancer options, DistributedLB hands over to the next balancer only
-  after its step's arrivals have landed (#4566).
+  after its step's arrivals have landed (#4566). After a restart from a
+  disk checkpoint, DistributedLB and DiffusionLB start from the state
+  their constructors set; before, the first step after +restart could
+  hang, and +LBDebug named the balancer "Unknown" (fixes #4565).
   An element with usesAutoMeasure = false is timed like
   any other; balancers no longer count its time twice, as PE background
   and as its set load (#4563).
@@ -206,7 +211,8 @@ Since beta1:
   uninitialized delegation fields (#4276); the addListener call of
   CkArrayOptions (#4454); the broadcast epoch after 2^31 broadcasts
   (#4322). HilbertArrayMap when the PEs of a host are not numbered
-  consecutively (#4531).
+  consecutively (#4531). Crashes after one of two bound arrays, or all
+  its elements by a broadcast of ckDestroy, was destroyed (#4460).
 
 - Fixed, zero-copy: a message leak per nocopy send between processes
   (#4281); a registration leak per post message (#4285); nocopypost
@@ -222,6 +228,14 @@ Since beta1:
   Under +gpumap none, HAPI uses the device the program selected on each
   PE for completion flags, not device 0; a callback whose event cannot
   be recorded aborts instead of running before its work ends (#4559).
+
+- Fixed, SDAG: a message buffered for a when keeps its three
+  references when the element migrates. Before, the when body's delete
+  of such a message was a second free on the new PE, and the copy on
+  the old PE was never freed (#4619). charmxi now rejects [nokeep] on
+  an entry method that a when waits for and that takes a message: the
+  when body deletes the message. A message kept in scope across a later
+  when is still freed twice after a migration (#4623).
 
 - Fixed, other: CharmLibExit hang in user-driven interop (#4505); the
   MPI interop TCP rendezvous port race (#4371); CkIO reads above offset
@@ -1092,9 +1106,7 @@ Arrays, reductions, multicast and load balancing:
   regions need, and aborts on a PE marked unavailable. Manual: the
   list of balancers; internals in doc/internals/diffusion-lb.md;
   tests: lbsweep (1 to 8 processes, -clusters, -graphcheck),
-  async_arrival, persistent (region_migrate). Not for runs that
-  restart from a checkpoint: the first step after +restart can hang
-  (#4565). (#4566)
+  async_arrival, persistent (region_migrate). (#4566)
 
 - TreeLB's +LBNoBackground now drops only the measured background load
   and keeps the load of non-migratable objects, as CentralLB does;
@@ -1252,7 +1264,9 @@ Checkpoint and fault tolerance:
   that arrives with pup_buffer contents (#4317, #4351). A message to a
   mainchare without [migratable], or to a singleton chare, that the
   restart did not restore aborts with a message instead of crashing
-  (#4468, #4475).
+  (#4468, #4475). A restart with DistributedLB or DiffusionLB sets the
+  balancer's state as its constructor did, so the first step after
+  +restart no longer hangs (fixes #4565).
 
 - Isomalloc (migratable threads, AMPI): the address region is rounded
   to a stable unit, recorded in disk checkpoints and honored on
@@ -1623,9 +1637,6 @@ Known gaps in the beta:
   post message sent after a migration to another process, from a third
   process that still has the element's old location, aborts; build
   with -DCMK_GLOBAL_LOCATION_UPDATE=1 and migrate only at AtSync.
-
-- Migrating an element of a bound array after the other bound array
-  was destroyed crashes (#4460).
 
 - CUDA builds on InfiniBand: device data can arrive wrong after a
   cudaFree, because LCI's registration cache keeps the old

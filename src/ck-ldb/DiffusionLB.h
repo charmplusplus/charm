@@ -31,6 +31,7 @@ public:
 
   DiffusionLB(const CkLBOptions&);
   DiffusionLB(CkMigrateMessage* m);
+  void pup(PUP::er& p) override;
 
   // Every PE: its statistics, to its process's root.
   void ReceiveStats(int pe, double walltime, std::vector<LDObjData> objs,
@@ -49,8 +50,6 @@ protected:
   void Strategy(const DistBaseLB::LDStats* const stats) override;
 
 private:
-  CProxy_DiffusionLB thisProxy;
-
   void initState();
 
   // The process layout: a Charm node is a process.

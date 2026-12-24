@@ -344,7 +344,7 @@ test: lbsweep sync_resume_check
 	# also counts the moves that started and landed: in one process a resume of
 	# a synchronized step with a move in transit fails, and a run that moved
 	# nothing fails (except mode 5 and -needmove 0, DistributedLB). -setasync 1
-	# calls CkLBSetAsync(true), which aborts under +LBNoSyncResume [combo M91].
+	# calls CkLBSetAsync(true), which aborts under +LBNoSyncResume [combo M93].
 	for m in 0 1 2 3 4 5 6 7; do \
 	  $(call run, ./sync_resume_check +p4 -mode $$m -steps 4 -expectsync 4 +balancer RotateLB) || exit 1; \
 	done
@@ -367,7 +367,7 @@ test: lbsweep sync_resume_check
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 0 +LBNoSyncResume +balancer DiffusionLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 4 +LBSyncResume +balancer RotateLB)
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 4 -expectsync 4 -setasync 1 +balancer GreedyCentralLB)
-	$(call src_aborts,-mode 0 -steps 4 -setasync 1 +LBNoSyncResume +balancer GreedyCentralLB,CkLBSetAsync(true) cannot be combined with +LBNoSyncResume \[combo M91\])
+	$(call src_aborts,-mode 0 -steps 4 -setasync 1 +LBNoSyncResume +balancer GreedyCentralLB,CkLBSetAsync(true) cannot be combined with +LBNoSyncResume \[combo M93\])
 ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	# -stall 1: element 0 holds its move with ReadyMigrate(false); the stall
 	# reports of PE 0 (the held move) and PE 1 (the missing arrival) must print.
@@ -382,7 +382,7 @@ ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	grep -qF "+LBNoSyncResume gives per-PE resume" stall.out
 	rm -f stall.out
 endif
-	$(call aborts,-expect improve +LBAsync +LBNoSyncResume +balancer GreedyCentralLB,+LBAsync cannot be combined with +LBNoSyncResume \[combo M91\])
+	$(call aborts,-expect improve +LBAsync +LBNoSyncResume +balancer GreedyCentralLB,+LBAsync cannot be combined with +LBNoSyncResume \[combo M93\])
 	$(call aborts,-expect improve +LBSyncResume +LBNoSyncResume +balancer GreedyCentralLB,+LBSyncResume and +LBNoSyncResume cannot both be specified)
 	# +LBLoop back to a DistBaseLB balancer.
 	$(call loopback,-expect distlb/rotate/distlb/rotate -steps 4 +balancer DistributedLB +balancer RotateLB +LBLoop,DistributedLB)

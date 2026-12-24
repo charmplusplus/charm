@@ -1,0 +1,23 @@
+mainmodule bound_destroy {
+  readonly CProxy_Ctl ctlProxy;
+  readonly CProxy_El aProxy;
+  readonly int N;
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+  };
+
+  array [1D] El {
+    entry El(int which);
+    entry void run(int stage, bool checkA);
+    entry void hop();
+  };
+
+  group Ctl {
+    entry Ctl();
+    entry void begin(CProxy_El b);
+    entry void done(CkReductionMsg* m);
+    entry void settled();
+    entry void died();
+  };
+};

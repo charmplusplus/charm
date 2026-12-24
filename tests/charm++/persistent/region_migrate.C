@@ -87,7 +87,7 @@
  *                R x PEs (with 2 PEs or more): every step resumes together,
  *                the K with owners and the rest without. Run it with any
  *                balancer. Under +LBNoSyncResume the first counter aborts
- *                (P52).
+ *                (P60).
  *
  *   late_target  A target made for another object after both called AtSync
  *                (run with +balancer RotateLB, 2 PEs or more). Element 0 of

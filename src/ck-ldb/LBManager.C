@@ -484,7 +484,7 @@ void _loadbalancerInit()
   // AtSyncWait() requires every PE to resume together; +LBAsync therefore
   // cannot be combined with +LBNoSyncResume.
   if (_lb_args.lbAsync() && optNoSyncResume)
-    CmiAbort("Charm++: +LBAsync cannot be combined with +LBNoSyncResume [combo M91]\n");
+    CmiAbort("Charm++: +LBAsync cannot be combined with +LBNoSyncResume [combo M93]\n");
 
   CmiGetArgIntDesc(argv, "+rescale_max_postponements", &_lb_args.rescaleMaxPostponements(),
                    "Load balancing steps at which a rescale request may be postponed before "
@@ -1147,7 +1147,7 @@ static void lbApplyAsync(bool on)
   if (on)
   {
     if (!_lb_args.syncResume())
-      CmiAbort("Charm++: CkLBSetAsync(true) cannot be combined with +LBNoSyncResume [combo M91]\n");
+      CmiAbort("Charm++: CkLBSetAsync(true) cannot be combined with +LBNoSyncResume [combo M93]\n");
     if (getenv("CHARM_LB_ASYNC_NO_PEER_DECISION") == NULL) _lb_args.lbPeerDecision() = true;
   }
 #if CMK_CUDA && CMK_LBDB_ON
@@ -1273,7 +1273,7 @@ void LBManager::pup(PUP::er& p)
   p | asyncMode;
   if (p.isUnpacking() && asyncMode && !_lb_args.syncResume())
     CmiAbort("Charm++: a checkpoint taken in asynchronous balancing mode (+LBAsync or "
-             "CkLBSetAsync(true)) cannot be restarted with +LBNoSyncResume [combo M91]\n");
+             "CkLBSetAsync(true)) cannot be restarted with +LBNoSyncResume [combo M93]\n");
   if (p.isUnpacking()) lbApplyAsync(asyncMode);
   if (p.isUnpacking())
   {

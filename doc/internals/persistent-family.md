@@ -718,7 +718,7 @@ fourth at the new PE.
    ledger, `TreeLB::lb_done`), so no object's `ResumeFromSync` runs before
    every origin has the new access. Every step with a region or counter is
    resumed together: under `+LBNoSyncResume`, where each PE resumes when its
-   own share is done, no region or counter can be made (P52). A group or chare origin is not stopped by the
+   own share is done, no region or counter can be made (P60). A group or chare origin is not stopped by the
    step; the manual tells the program to keep it from using the targets until
    the step is over.
 
@@ -1048,7 +1048,7 @@ is resumed on every PE together by default (`_lb_args.syncResume()`, set true
 in `LBManager.C` unless `+LBNoSyncResume` is given), including `TreeLB`
 subtree steps (`takeSyncResume` in `TreeLB::lb_done`). Creating
 a `CkRegion` or `CkCounter` under `+LBNoSyncResume` aborts immediately
-(`[combo P52]`, in `runningRecord`, which every creation calls), naming the
+(`[combo P60]`, in `runningRecord`, which every creation calls), naming the
 flag and explaining why.
 
 Previously, when per-PE resume was the default, each balancer gathered a
@@ -1417,7 +1417,7 @@ prints a warning: a put lands without a message and is not recorded.
   action that arose in `ckAboutToMigrate` (those present at the step are
   held: Step holds), `ReadyMigrate(false)` between the `AtSync` and the
   `ResumeFromSync` of an owner with other origins (Q63), and creating a region
-  or counter under `+LBNoSyncResume` (P52); a region or counter of the element that does
+  or counter under `+LBNoSyncResume` (P60); a region or counter of the element that does
   not arrive (its handle not pupped), a region of user memory not reopened in
   pup, `reopen` called twice or on a region not waiting for it, and a live
   handle packed by the migration of an object that does not own it.
