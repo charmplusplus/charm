@@ -6,9 +6,13 @@
  * counter_first, region_first (+p2): P[0] on PE 0 owns a region of two pieces
  * and a counter C of 2 that both pieces' targets name; Q[1] on PE 1 holds the
  * targets. P[0] sends itself tear() and Q[1] the targets; tear() sends itself
- * again until Q[1] has issued its two puts (a flag in the process), so the
- * puts are queued on PE 0 when it destroys C and the region in one entry method, in
- * that order (counter_first) or the other. The manual allows either order
+ * again until Q[1] has the targets, which then waits in take() until tear()
+ * spins (flags in the process); tear() spins until Q[1] has issued its two
+ * puts, so the puts are queued on PE 0, behind tear(), when it destroys C and
+ * the region in that entry method, in that order (counter_first) or the
+ * other (checked with
+ * -fifo: fewer than 2 puts applied when tear() runs; under +randomized_msgq
+ * tear() may run after them, legally). The manual allows either order
  * without waiting. C's Converse destroy begins before the puts arrive (in
  * counter_first at once; in region_first once the region's detach has gone)
  * and completes after the region's (Converse pairs them at the target's
@@ -42,8 +46,8 @@
  * without a counter: piece 0 for X[3] (PE 3, array X), piece 1 for Y[2]
  * (PE 2, array Y). X puts 4 times; once those are applied W migrates to PE 1
  * (migrateMe); then array X is destroyed whole, so X's report of its 4 puts
- * goes to W's old PE and epoch and is lost. Y puts twice; W's tear() sends
- * itself again until they are issued (they are then queued on PE 1), destroys
+ * goes to W's old PE and epoch and is lost. Y puts twice; W's tear() spins
+ * until they are issued (they are then queued on PE 1, behind it), destroys
  * the region, and spins until Y has replied to the detach with its count of 2
  * (the hook CkPersistentDetachReplyHookForTest). The reply, a Converse
  * message, is in PE 1's urgent queue, which the scheduler drains first, so
@@ -84,9 +88,18 @@ static const char* const modeNames[NModes] = {"counter_first", "region_first", "
 static bool fifo = false;  // -fifo: the scheduler's queue is FIFO (no +randomized_msgq)
 static const int W_INTS = 16;
 static std::atomic<int> putsIssued{0}, yReplied{0}, regionGone{0};
+static std::atomic<int> taken{0}, tearSpins{0};  // counter_first, region_first: the handshake
 
 static void watchdog(void*, double) {
   CkAbort("region_msgdestroy %s: FAIL: not finished after 60 s\n", modeNames[mode]);
+}
+
+// Spins until flag reaches n; aborts after 30 s.
+static void spinUntil(const std::atomic<int>& flag, int n, const char* what) {
+  const double t0 = CkWallTimer();
+  while (flag.load(std::memory_order_acquire) < n)
+    if (CkWallTimer() - t0 > 30.0)
+      CkAbort("region_msgdestroy %s: FAIL: %s did not happen within 30 s\n", modeNames[mode], what);
 }
 
 static void detachReplied(const CkObjId&, const CkObjId&) { yReplied.store(1, std::memory_order_release); }
@@ -235,14 +248,20 @@ class P : public CBase_P {
     if (mode == CounterFirstMigrated) q[1].go();
     thisProxy[thisIndex].tear();
   }
-  // Polls by sending itself a message until Q[1] has issued its puts, which
-  // are then queued on this PE (sent to it directly) and arrive after the
-  // destroys.
+  // Spins until Q[1] has issued its puts, which are then queued on this PE
+  // behind this entry and are applied after the destroys.
   void tear() {
-    if (putsIssued.load(std::memory_order_acquire) < 2) {
-      thisProxy[thisIndex].tear();
-      return;
+    if (mode == CounterFirst || mode == RegionFirst) {
+      if (taken.load(std::memory_order_acquire) == 0) {  // Q[1]'s take may need this PE
+        thisProxy[thisIndex].tear();
+        return;
+      }
+      tearSpins.store(1, std::memory_order_release);
     }
+    spinUntil(putsIssued, 2, "Q[1]'s puts");
+    const uint64_t applied = CkPersistentMigrationCountsHere().msgApplied;
+    if (fifo && mode != OriginsGoneMigrated && applied >= 2)
+      CkAbort("region_msgdestroy %s: FAIL: both puts were applied before the destroys\n", modeNames[mode]);
     tearing = true;
     const CkCallback dr(CkIndex_P::regionDestroyed(), thisProxy[thisIndex]);
     const CkCallback dc(CkIndex_P::counterDestroyed(), thisProxy[thisIndex]);
@@ -288,7 +307,12 @@ class Q : public CBase_Q {
   void take(CkTarget ta, CkTarget tb) {
     a = ta;
     b = tb;
-    if (mode != CounterFirstMigrated) go();
+    if (mode == CounterFirstMigrated) return;  // go(), after P[0]'s migration
+    if (mode == CounterFirst || mode == RegionFirst) {
+      taken.store(1, std::memory_order_release);
+      spinUntil(tearSpins, 1, "P[0]'s tear");  // the puts then queue behind it
+    }
+    go();
   }
   void go() {
     if (!a.valid()) {  // the targets are still on their way (+randomized_msgq)
@@ -336,15 +360,13 @@ class W : public CBase_W {
     ArrayElement::ckJustMigrated();
     mainProxy.moved();
   }
-  // Y has issued its puts (they wait on PE 0)
+  // Y's puts are then queued on this PE, behind this entry
   void tear() {
-    if (putsIssued.load(std::memory_order_acquire) < 2) {
-      thisProxy[thisIndex].tear();
-      return;
-    }
+    spinUntil(putsIssued, 2, "Y's puts");
+    if (fifo && CkPersistentMigrationCountsHere().msgApplied >= 2)  // this PE applies only Y's
+      CkAbort("region_msgdestroy lost_count: FAIL: both of Y's puts were applied before the destroy\n");
     reg.destroy(CkCallback(CkIndex_W::destroyed(), thisProxy[thisIndex]));
-    while (yReplied.load(std::memory_order_acquire) == 0) {  // Y's reply, after its puts
-    }
+    spinUntil(yReplied, 1, "Y's detach reply");  // after its puts
   }
   void destroyed() { mainProxy.done(); }
 };
@@ -433,10 +455,7 @@ class LOrigin : public CBase_LOrigin {
     for (int k = 0; k < W_INTS; k++) buf[k] = k;
     CkPut(t, buf, sizeof(buf));
     CkPut(t, buf, sizeof(buf));
-    const double t0 = CkWallTimer();
-    while (regionGone.load(std::memory_order_acquire) == 0)
-      if (CkWallTimer() - t0 > 30.0)
-        CkAbort("region_msgdestroy late_report: FAIL: the region's destroy did not complete within 30 s\n");
+    spinUntil(regionGone, 1, "the region's destroy");
   }
 };
 
