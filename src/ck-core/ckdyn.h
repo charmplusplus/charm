@@ -410,6 +410,7 @@ int  CkDynHapiUseMyDevice(void);
 void CkDynInit(const CkDynHooks *hooks);
 /* Start the runtime (ConverseInit); never returns. Shared-library bindings only. */
 void CkDynStart(int argc, char **argv);
+
 /* Create the CkDynMgr group. MainchareDyn does this itself; a C++ main chare
  * that uses CkDyn without MainchareDyn calls it from its constructor. */
 void CkDynCreateManagers(void);
@@ -695,6 +696,29 @@ int    CkDynGetPesOnPhysicalNode(int node, int *pes, int max);
 int    CkDynTopoTreeEdges(int pe, int root, const int *pes, int npes, int bfactor,
                           int *parent, int *children, int max);
 void   CkDynCallAfter(void (*fn)(void *arg, double now), void *arg, double msecs);
+/* Makes the binding's own task queue a source of work for this PE's scheduler,
+ * so that a task another thread made runnable needs no timer (added within
+ * version 2). The scheduler calls ready(arg) and, if that returns nonzero,
+ * run(arg). Call it on the PE from a hook; calling it again replaces the source,
+ * and a null ready removes it. Returns 1, or 0 if the scheduler in use does not
+ * poll sources (+old-scheduler, +randomized_msgq): use CkDynCallAfter then.
+ * - Both are called on the PE's thread, with no lock of the binding held. An
+ *   idle PE calls ready() all the time: it must be cheap and must not block.
+ * - run() is outside any entry method: its time is charged to no object and is
+ *   not traced. Bracket a coroutine it resumes with CkDynCoroResume and
+ *   CkDynCoroSuspend.
+ * - Quiescence detection does not see work that waits in the source or runs on
+ *   another thread.
+ * - run() is never entered while a hook or another run() of the PE is on the
+ *   stack. A hook that runs the scheduler (CkDynExit, or a send to a nodegroup
+ *   that is not created yet) does not poll the source, nor does a program's own
+ *   loop of CsdSchedulePoll. A source that stays ready takes turns with the
+ *   PE's messages.
+ * - Any hook may make the call, register_classes included (it runs on one PE of
+ *   each process). A source set there is first polled after the PE's start-up,
+ *   which can be before the readonly and mainchare hooks. On a PE where no hook
+ *   has run yet, make the call in the first hook that leaves work waiting. */
+int    CkDynSetPollSource(int (*ready)(void *arg), void (*run)(void *arg), void *arg);
 int    CkDynIsRestarting(void);
 int    CkDynHasLB(void);
 

@@ -16182,7 +16182,9 @@ Other general options:
 ``+randomized_msgq``
    Run the messages queued on each PE in uniformly random order instead
    of FIFO, as a test of a program's independence from message ordering.
-   ``+randomized_seed N`` repeats a particular run.
+   ``+randomized_seed N`` repeats a particular run. A work source that a
+   language binding adds to the scheduler is not polled; the binding falls
+   back to a timer. The same holds for ``+old-scheduler``.
 
 ``+old-scheduler``
    Use the original scheduler loop instead of the default one. Meant for

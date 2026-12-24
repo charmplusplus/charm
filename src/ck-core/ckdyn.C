@@ -3491,6 +3491,10 @@ extern "C" int CkDynTopoTreeEdges(int pe, int root, const int *pes, int npes, in
   if (count > 0 && kids) free(kids);   /* spanningTree.C mallocs the list only for a PE with children */
   return count;
 }
+extern "C" int CkDynSetPollSource(int (*ready)(void *arg), void (*run)(void *arg), void *arg) {
+  return CsdSetPollSource(ready, run, arg);
+}
+
 extern "C" void CkDynCallAfter(void (*fn)(void *arg, double now), void *arg, double msecs) {
   CcdCallFnAfter((CcdVoidFn)fn, arg, msecs);
 }

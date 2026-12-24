@@ -199,6 +199,12 @@ because main chares are not in `chare_objs`.
 All hooks run on the PE that owns the object, inside the scheduler, except
 `reduce`, which runs inside the reduction manager on whichever PE combines.
 
+`CkDynSetPollSource(ready, run, arg)` is set per PE, not in the hook table. It
+passes the functions to reconverse's `CsdSetPollSource`, which rebuilds that
+PE's scheduler slot table with one more source. Only the PE's outermost
+`CsdScheduler` loop polls it, so neither the scheduler polls of start-up (CPU
+topology, Isomalloc) nor a scheduler loop inside a hook run the binding's work.
+
 ## Messages
 
 ### Two message types
