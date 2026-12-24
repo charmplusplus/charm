@@ -515,6 +515,7 @@ test-full: test-pr
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 late_report +region_messages +randomized_msgq )
 	$(call run, ./region_async +p2 -reinsert +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -delete-origin-get +region_messages )
 	$(call expect_abort,region_async,-delete-get,deleted before the get reached it,+region_messages)
 ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_async +p4 -prio -delete +region_messages )

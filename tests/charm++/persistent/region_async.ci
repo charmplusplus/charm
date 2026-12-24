@@ -16,6 +16,7 @@ mainmodule region_async {
     entry [reductiontarget] void counted(CkReductionMsg *m);
     entry void quiet();
     entry void deletedDone();
+    entry void destroyOrigins(CkArrayID o);
   };
 
   group Tally {
@@ -23,6 +24,8 @@ mainmodule region_async {
     entry void report();
     entry void spin(CkArrayID d);
     entry void reinsert(CkArrayID d, CkArrayID o);
+    entry void spinGet();
+    entry void watchGone(CkArrayID o);
   };
 
   array [1D] E {
@@ -49,5 +52,6 @@ mainmodule region_async {
   array [1D] O {
     entry O();
     entry void takeTarget(CkTarget t, CkArrayID d);
+    entry void gotLate();
   };
 };

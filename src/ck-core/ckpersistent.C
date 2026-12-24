@@ -564,9 +564,7 @@ void handleGetReply(CkPersistentObj* po, const DataHdr* h) {
   auto it = po->msgGets.find(h->token);
   CkMsgGet g = it->second;
   po->msgGets.erase(it);
-  if (h->bytes != g.bytes)
-    CkAbort("ckpersistent: the reply to a get of %zu bytes carries %" PRIu64 " (+region_messages)\n", g.bytes,
-            h->bytes);
+  CkAssert(h->bytes == g.bytes);  // the reply's header is a copy of the request's
   if (g.bytes > 0) memcpy(g.dst, h + 1, g.bytes);
   pe().counts.msgReplies++;
   if (g.local != nullptr) CmiCounterContribute(g.local->conv, 1);
