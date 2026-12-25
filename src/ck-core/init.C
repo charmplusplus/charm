@@ -2083,7 +2083,7 @@ int charm_main(int argc, char **argv)
     return 0;
   }
   for (int i = 1; i < argc; i++)
-    if (!strcmp(argv[i], "+rescale_join") || !strcmp(argv[i], "+rescale_contact")) {
+    if (!strcmp(argv[i], "+newcomer") || !strcmp(argv[i], "+coordinator")) {
       fprintf(stderr, "Error: %s needs +rescalable\n", argv[i]);
       return 1;
     }

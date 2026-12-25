@@ -1,26 +1,36 @@
 #!/bin/sh
 # expand.sh <procs> <joining> <program> <args>: runs the job in <procs> processes
-# with +rescale_contact and starts <joining> processes that join it, each with
-# TESTRUN (bin/testrun of the build). A joining process that fails ends the job,
+# and starts <joining> processes that join it, each with TESTRUN (bin/testrun of
+# the build), all with the charm_coordinator that it starts first. A joining process that fails ends the job,
 # which would otherwise wait for it.
 procs=$1 joining=$2
 shift 2
 run=${TESTRUN:-../../../bin/testrun}
 dir=$(mktemp -d) || exit 1
-trap 'rm -rf "$dir"' EXIT
+CHARM_COORDINATOR_TOKEN=test-$$; export CHARM_COORDINATOR_TOKEN
+"$(dirname "$run")/charm_coordinator" --port 0 --initial-size $procs 2> "$dir/coord" &
+cpid=$!
+trap 'kill $cpid; wait $cpid 2>/dev/null; cat "$dir/coord"; rm -rf "$dir"' EXIT
+port=
+while [ -z "$port" ]; do
+  kill -0 $cpid 2>/dev/null || { echo "expand.sh: the coordinator has exited"; exit 1; }
+  port=$(sed -n 's/.*listening on port \([0-9]*\),.*/\1/p' "$dir/coord")
+  [ -n "$port" ] || sleep 0.1
+done
+at="+coordinator 127.0.0.1:$port"
 
 killtree() {
   for c in $(pgrep -P $1); do killtree $c; done
   kill $1 2>/dev/null
 }
 
-TESTRUN_PROCS=$procs $run "$@" +p$procs +rescalable +rescale_contact "$dir/contact" &
+TESTRUN_PROCS=$procs $run "$@" +p$procs +rescalable $at &
 job=$!
 pids=
 i=0
 while [ $i -lt $joining ]; do
   (
-    TESTRUN_PROCS=1 $run "$@" +p1 +rescalable +rescale_join "$dir/contact"
+    TESTRUN_PROCS=1 $run "$@" +p1 +rescalable $at +newcomer
     rc=$?
     [ $rc -eq 0 ] || killtree $job
     exit $rc

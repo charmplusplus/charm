@@ -3,8 +3,8 @@
  * with --enable-shrinkexpand can run a program started with +rescalable (one
  * PE per process) through a rescale point, after which every process runs
  * _initCharm again and keeps its state. A rescale keeps every PE (a no-op),
- * removes some of them or takes in processes started later (+rescale_contact,
- * +rescale_join). Usage is in the manual, section
+ * removes some of them or takes in processes started later (+coordinator,
+ * +newcomer). Usage is in the manual, section
  * "Malleability: Shrink/Expand Number of Processors"; the mechanism is in
  * doc/internals/rescale.md.
  */
@@ -69,8 +69,8 @@ struct CkRescaleReply {
 // processes that wait to join (CkRescaleWaiting) become the last PEs; the
 // request is refused if too few wait. It must not be smaller. The step
 // moves the array elements off the PEs that leave; everything else on them is
-// lost. With n PEs afterwards, a PE numbered below n keeps its number and the
-// others that stay take, in order, the numbers of those that left. A process
+// lost. The PEs that stay keep their order and are numbered from 0 without
+// gaps. A process
 // that leaves returns from charm_main. Under the test option
 // +rescale_test_evacuate the step only empties the PEs, which stay. Aborts off PE 0 and before startup has
 // finished. The manual, section "No-restart rescale", lists the refusals and
@@ -78,8 +78,8 @@ struct CkRescaleReply {
 int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply);
 
 // On PE 0: the number of processes that wait to join this job. They were
-// started with the same program and options plus +rescale_join <file>, and the
-// job with +rescale_contact <file>. A process that joins gets the readonlies
+// started with the same program and options plus +newcomer, and both they and
+// the job with +coordinator <host>:<port>. A process that joins gets the readonlies
 // and PE 0's copy of every group and nodegroup, as a restart on more PEs does,
 // so these need migration constructors and pup routines. Array
 // elements come to it in the load balancing step that takes it in.

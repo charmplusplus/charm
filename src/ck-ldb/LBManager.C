@@ -1747,8 +1747,8 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
   if (joining > 0 && CkRescaleWaiting() < joining)
   {
     snprintf(buf, n, "the request asks for %d PEs and keeps %d, and %d processes wait to join "
-             "[combo P26]: start the job with +rescale_contact <file> and the new processes with "
-             "+rescale_join <file>, and request again when CkRescaleWaiting() counts them",
+             "[combo P26]: start the job with +coordinator <host>:<port> and the new processes with "
+             "+newcomer too, and request again when CkRescaleWaiting() counts them",
              req.targetNumPes, kept, CkRescaleWaiting());
     return buf;
   }

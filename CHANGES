@@ -107,7 +107,7 @@ Since beta1:
   CkRescaleRequest, and a CCS handler of that name for requests from
   outside the job (#4458, #4482, #4491, #4510; reconverse #371, #376,
   #382). A request can remove PEs, and add processes started later with
-  +rescale_join.
+  +newcomer, which register with charm_coordinator (reconverse #368, #370).
 
 - New: Windows on ARM64, the target reconverse-win-arm8 (#4554,
   reconverse #403). sshrun, a launcher for machines reached by ssh with

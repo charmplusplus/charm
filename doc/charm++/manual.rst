@@ -15061,17 +15061,22 @@ run of one process, refuses the request.
   in progress is refused once the PEs have left, because its ``keep``
   uses the old numbers: request again.
 
-Adding PEs. The job must have been started with ``+rescale_contact <file>``:
-process 0 then writes to the file how to reach it. A process that is to join
-is the same program, started by itself at any time, on any node that can
-reach process 0, with the same options and ``+rescale_join <file>``:
+Adding PEs. The program ``charm_coordinator``, in the ``bin`` directory of
+the build, holds the membership of the job. Start it first, on any host
+that all processes can reach, with the number of processes the job starts
+with; it prints the port it listens on, and runs until it is killed. The
+job is then started with ``+coordinator <host>:<port>``. A process that is
+to join is the same program, started by itself at any time and on any
+node, with the same options and ``+newcomer``:
 
 .. code-block:: bash
 
-   $ srun -n 4 ./app args +pe 4 +rescalable +rescale_contact job.contact &
-   $ srun -n 1 ./app args +pe 1 +rescalable +rescale_join job.contact &
+   $ export CHARM_COORDINATOR_TOKEN=$(openssl rand -hex 16)
+   $ charm_coordinator --port 7777 --initial-size 4 &
+   $ srun -n 4 ./app args +pe 4 +rescalable +coordinator $HOST:7777 &
+   $ srun -n 1 ./app args +pe 1 +rescalable +coordinator $HOST:7777 +newcomer &
 
-It waits up to 60 s for the file, connects, and then waits until a request
+It registers with the coordinator, and then waits until a request
 takes it in. On PE 0, ``CkRescaleWaiting()`` returns the number of
 processes that wait. A request whose target is the number of PEs kept plus
 ``k`` takes in ``k`` of them:
@@ -15081,7 +15086,9 @@ processes that wait. A request whose target is the number of PEs kept plus
    if (CkRescaleWaiting() >= 1)
      CkRescaleRequest(CkNumPes() + 1, nullptr, reply);
 
-- The new PEs get the last numbers. One request can remove and add PEs.
+- The PEs that stay keep their order and close the gaps: when PEs 1 and 3
+  of 4 leave, 0 stays 0 and 2 becomes 1. The new PEs get the numbers after
+  them. One request can remove and add PEs.
 - A new PE runs no mainchare constructor. It receives the readonlies and
   the branches of all groups and nodegroups from PE 0, as a restart from a
   checkpoint on more PEs does, so each group and nodegroup needs a
@@ -15097,11 +15104,12 @@ processes that wait. A request whose target is the number of PEs kept plus
   group's ``pup`` registers it again: callbacks of ``CkRescaleOnRequest`` and
   CCS handlers. Converse handlers must not be registered in a mainchare
   (``CmiRegisterHandler`` in its constructor): a process that wants to join
-  is then refused, and PE 0 prints the reason.
+  then does not join, and prints the reason.
 - ``CkRescaleLeavingPes()`` returns, on any PE where a callback of
   ``CkRescaleOnRequest`` runs, the PEs that the announced request removes.
-- The file holds a key that lets a process join the job. It is created
-  readable by its owner only.
+- ``CHARM_COORDINATOR_TOKEN`` is a secret that lets a process join the
+  job. The coordinator and all processes need the same value in their
+  environment. Do not put it on a command line, which other users can see.
 - The processes that a request takes in must be waiting when it is made.
   If one has gone when the rescale point is reached, the request is
   postponed.
