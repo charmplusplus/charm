@@ -644,6 +644,17 @@ void dataLate(const CkPersistentObj* po, const DataHdr* h, const char* what, uin
           describe(h->origin, o, sizeof(o)), what, id, describe(po->self, b, sizeof(b)));
 }
 
+// A get that reaches an owner element deleted after the get was issued (at
+// the element's home, or an earlier owner at its index): its reply cannot
+// come, and the origin's destination would stay unwritten (M93, Q207).
+[[noreturn]] void getToDeleted(const DataHdr* h) {
+  char b[96];
+  CkAbort("CkGet: by %s, through a target of an array element deleted before the get reached it "
+          "(+region_messages) [combo M93]: the get cannot be answered. Delete an owner only after the destroy "
+          "callbacks of its regions, which wait for the gets issued before the destroy\n",
+          describe(h->origin, b, sizeof(b)));
+}
+
 // At the owner: a put, signal or get. The region and the piece are found by
 // id, wherever the owner is now, and the bounds checked against the piece; a
 // counted put or a signal contributes to the counter (CmiCounterContribute,
@@ -651,10 +662,7 @@ void dataLate(const CkPersistentObj* po, const DataHdr* h, const char* what, uin
 void handleOwnerData(CkPersistentObj* po, const DataHdr* h) {
   char b[96];
   if (po == nullptr || po->self.inc != h->ownerInc) {  // an earlier owner at this index, deleted
-    if (h->op == OpGet)
-      CkAbort("CkGet: by %s, through a target of an array element deleted before the get reached it "
-              "(+region_messages); delete an owner only after the destroy callbacks of its regions\n",
-              describe(h->origin, b, sizeof(b)));
+    if (h->op == OpGet) getToDeleted(h);
     pe().counts.msgDropped++;
     return;
   }
@@ -721,12 +729,7 @@ void dataHandler(void* msg) {
 // deleted. A put or signal is dropped (CkArray::abortDeleted frees it on return).
 void dataDeleted(void* msg) {
   const DataHdr* h = static_cast<const DataHdr*>(static_cast<CkDataMsg*>(msg)->getData());
-  if (h->op == OpGet) {
-    char b[96];
-    CkAbort("CkGet: by %s, through a target of an array element deleted before the get reached it "
-            "(+region_messages); delete an owner only after the destroy callbacks of its regions\n",
-            describe(h->origin, b, sizeof(b)));
-  }
+  if (h->op == OpGet) getToDeleted(h);
   pe().counts.msgDropped++;
 }
 

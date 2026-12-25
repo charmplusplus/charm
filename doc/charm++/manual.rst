@@ -12429,7 +12429,8 @@ the transport does:
 - **Deleting an owner.** A put or signal that reaches an owner element after
   its deletion is dropped (deleting an owner is legal); its region's destroy
   does not wait for it. A get that reaches a deleted owner aborts, naming the
-  origin.
+  origin (cell M93): delete an owner only after the destroy callbacks of its
+  regions, which wait for the gets issued before the destroy.
 - **Destroys.** Every transfer issued as a message is counted by its origin
   and reported to the owner's destroy, which waits until each of that
   origin's has been applied or answered; these counts travel with the owner
