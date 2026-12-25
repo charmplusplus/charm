@@ -73,7 +73,7 @@ Charm++ messages are not held during the survivor pass: in a no-op rescale nothi
 
 ### `CkRescaleResume`
 
-`CkRescaleResume` first resets the reduction managers (next section), so that a reduction started by `done` uses the new trees.
+`CkRescaleResume` first resets the reduction managers and the location managers (next sections), so that what `done` starts uses the new state.
 
 On PE 0, when a rescale point was ordered, `CkRescaleResume` clears the mark, releases a held exit request and sends `done` with `CK_RESCALE_CARRIED_OUT`. PE 0 sends `done` after its own survivor pass, without waiting for the other processes' passes; messages sent to them wait in their queues. Messages that were queued at the rescale point are in reconverse's queues and run once `_initCharm` has returned. A `done` callback that runs inline (`CkCallback` to a C function on PE 0) runs inside the survivor pass's `_initCharm`.
 
@@ -86,6 +86,16 @@ On PE 0, when a rescale point was ordered, `CkRescaleResume` clears the mark, re
 - These messages are counted in entry 1. A rescale point ordered before they have been handled is postponed.
 
 In a no-op rescale the tree is the same as before. `gcount` of a `CkReductionMgr` is not changed: elements that left a PE stay counted there, and an element whose creation message is in flight is counted on the PE that inserted it. A membership change must compute `_topoTree` again before the reset and set `gcount` to `lcount` on every survivor, which is correct only when no creation message is in flight.
+
+### Location managers
+
+`CkLocationRescaleReset` (`cklocation.C`) runs after the reduction managers' reset.
+
+- The process's location table (`process-location-cache.md`) keeps only the entries that this process's PE wrote about itself, that is, those of the elements that are here (`LocTable::clearRemote`). A send to any other element misses and goes to the element's home. Waiter bits and request flags stay, so a message that waits for a location is still released by the next write.
+- Each `CkLocMgr` clears `homeLives`, what it recorded as a home, and sends one `informHome` for each local element, with the element's epoch and life. A message that reaches a home before that notice waits there and is released by it.
+- Homes are computed from the current counts: `hashedHomePe` uses `CkNumNodes()`, and for a map-based array `homePe` wraps the map's PE modulo `CkNumPes()` when it is not below it, so an array map needs no change after a shrink.
+
+`deadLives` and `homeDeadIds` are kept. When a home moves, the new home does not know which elements died before the rescale, so a send to one of them waits instead of aborting. Before a rescale that changes the PEs, no message may wait in a location manager or a location request at a home (`bufferedLocationRequests`): the requester would not ask the new home again. Nothing checks this yet.
 
 ## The request and the load balancing step
 

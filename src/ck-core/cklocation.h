@@ -749,6 +749,10 @@ public:
   // TODO: This is currently only needed for checkpointing, but should be removed
   bool isLocMgr(void) { return true; }
 
+  // After a rescale point: forgets what this PE recorded as a home and tells every
+  // local element's home, under the current PE count, where it is.
+  void rescaleReset();
+
   CkGroupID getLocationCache() const { return cacheID; }
 
   bool isWideCollection() const { return wideCollection; }
@@ -791,7 +795,13 @@ public:
   int homePe(const CkArrayIndex& idx) const
   {
     if (compressor)
-      return CMK_RANK_0(map->homePe(mapHandle, idx));
+    {
+      // After a shrink a map may still name a PE that has left; every PE wraps it
+      // to the same one.
+      int pe = map->homePe(mapHandle, idx);
+      if (pe >= CkNumPes()) pe %= CkNumPes();
+      return CMK_RANK_0(pe);
+    }
     return hashedHomePe(ck::objid::indexHashKey(idx));
   }
   int homePe(const CmiUInt8 id) const
@@ -1080,5 +1090,10 @@ inline CmiUInt8 CkLocCache::key(const CmiUInt8 id) const
   CkAssert(mgr != nullptr);
   return mgr->makeID(id).getID();
 }
+
+/// After a rescale point, on every PE: the process's location table keeps only the
+/// elements that are here, and every location manager resets (rescaleReset). See
+/// doc/internals/rescale.md, "Location managers".
+void CkLocationRescaleReset();
 
 #endif /*def(thisHeader)*/

@@ -11,6 +11,7 @@
 #include "TopoManager.h"
 #include "charm++.h"
 #include "ck.h"
+#include "ckcheckpoint.h"
 #if CMK_GPU
 // For the staged device migration payload: hapiMalloc/hapiFree hold it, and
 // CkDeviceBuffer hands it to the device zerocopy layer.
@@ -4314,6 +4315,30 @@ void CkLocMgr::informHome(const CkArrayIndex& idx, const CkLocEntry& e)
     homeNoteLocation(idx, e);  // a move away from the home: recorded here, no message
   else if (home != e.pe)
     thisProxy[home].updateLocation(idx, e);
+}
+
+void CkLocMgr::rescaleReset()
+{
+  homeLives.clear();
+  for (const auto& entry : hash)
+  {
+    CkLocRec* rec = entry.second;
+    CkLocEntry e;
+    e.id = entry.first;
+    e.pe = CkMyPe();
+    e.epoch = cache->getEpoch(e.id);
+    e.life = rec->getLife();
+    informHome(rec->getIndex(), e);
+  }
+}
+
+void CkLocationRescaleReset()
+{
+  // Before any manager records a location again.
+  if (CkMyRank() == 0) ck::objid::locTable().clearRemote();
+  const int numGroups = CkpvAccess(_groupIDTable)->size();
+  int i;
+  CKLOCMGR_LOOP(mgr->rescaleReset(););
 }
 
 // Life tags (section 3.5): unique per creation in the run, so the home can tell a

@@ -117,6 +117,10 @@ public:
   bool claimRequest(uint64_t key);
   uint64_t takeWaiters(uint64_t key);
 
+  /// Forget every location that no PE of this process wrote about itself. Keys,
+  /// waiter bits and request flags stay. No concurrent writer (rescale point).
+  void clearRemote();
+
   Counters& counters() { return counts; }
   size_t slots() const;  // total capacity over all segments
   int segments() const;
