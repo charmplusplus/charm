@@ -2552,4 +2552,24 @@ void CkArray::sendBufferedMsgs(const CkArrayIndex& idx, CmiUInt8 id, int pe)
   CkAssert(bufferedCreationMsgs.find(idx) == bufferedCreationMsgs.end());
 }
 
+long CkArray::heldMessages() const
+{
+  long n = 0;
+  for (const auto& e : bufferedIDMsgs) n += e.second.size();
+  for (const auto& e : bufferedIndexMsgs) n += e.second.size();
+  for (const auto& e : bufferedCreationMsgs) n += e.second.size();
+  return n;
+}
+
+long CkArrayHeldMessages()
+{
+  long n = 0;
+  for (const CkGroupID& gid : *CkpvAccess(_groupIDTable))
+  {
+    IrrGroup* obj = CkpvAccess(_groupTable)->find(gid).getObj();
+    if (obj != nullptr && obj->isArrMgr()) n += ((CkArray*)obj)->heldMessages();
+  }
+  return n;
+}
+
 #include "CkArray.def.h"

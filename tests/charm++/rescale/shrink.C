@@ -20,6 +20,10 @@
  *
  * -section: Main first delegates a section of the Cells to CkMulticastMgr;
  * the first request must be refused for it, and no PE leaves.
+ *
+ * -early: Main sends a message to an Extra that it inserts only after the
+ * second load balancing step. The first request must be postponed until then,
+ * and the message must arrive.
  */
 #include "ckmulticast.h"
 #include "shrink.decl.h"
@@ -48,7 +52,7 @@ class Main : public CBase_Main {
   int it = -1, waiting = 0, after = 0, expectPes;
   size_t made = 0;
   int numExtras = 0, latePings = 0, numLate = 0;
-  bool quiet = false, section = false;
+  bool quiet = false, section = false, early = false, gotEarly = false;
   CProxySection_Cell sectionProxy;
 
   void part() {
@@ -58,6 +62,10 @@ class Main : public CBase_Main {
 public:
   Main(CkArgMsg *m) {
     for (int i = 1; i < m->argc; i++) {
+      if (!strcmp(m->argv[i], "-early")) {
+        early = true;
+        continue;
+      }
       if (!strcmp(m->argv[i], "-section")) {
         section = true;
         continue;
@@ -87,6 +95,8 @@ public:
     next();
   }
 
+  void earlyArrived() { gotEarly = true; }
+
   void next() {
     if (quiet) {
       if (waiting != 0 || latePings != numLate)
@@ -112,7 +122,15 @@ public:
       CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
       return;
     }
+    if (early && it == 3 && numExtras % EXTRAS == 0) {
+      extras.beginInserting();
+      extras(99, 0, 0, 1, 2, 3).insert();
+      numExtras++;
+      CkStartQD(CkCallback(CkIndex_Main::inserted(), thisProxy));
+      return;
+    }
     it++;
+    if (early && it == 0) extras(99, 0, 0, 1, 2, 3).early();
     if (it > 60) CkAbort("shrink: no reply after 60 iterations\n");
     if (requested == carried && requested < lists.size() && it > 0) {
       std::vector<char> keep(CkNumPes(), 1);
@@ -192,6 +210,9 @@ public:
     if (r.outcome != CK_RESCALE_CARRIED_OUT) CkAbort("shrink: the request was not carried out\n");
     if (CkNumPes() != expectPes || CkNumNodes() != expectPes)
       CkAbort("shrink: %d PEs, expected %d\n", CkNumPes(), expectPes);
+    if (early && carried == 0 && (r.postponements == 0 || !gotEarly))
+      CkAbort("shrink: %d postponements, early message %s\n", r.postponements,
+              gotEarly ? "arrived" : "not arrived");
     carried++;
   }
 };
@@ -240,6 +261,7 @@ class Extra : public CBase_Extra {
 public:
   Extra() { usesAtSync = true; }
   Extra(CkMigrateMessage *) {}
+  void early() { mainProxy.earlyArrived(); }
   void balance() { AtSync(); }
   void ResumeFromSync() {}
   void count() {

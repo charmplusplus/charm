@@ -1058,7 +1058,7 @@ void LBManager::stepAvailVector(std::vector<char>& bitmap) const
     available += bitmap[pe] != 0;
   }
   if (available == 0)
-    CkAbort("CkRescaleRequest: request %d (+rescale_test_evacuate) drops every PE that "
+    CkAbort("CkRescaleRequest: request %d drops every PE that "
             "set_avail_vector leaves available, so no PE is available at its load balancing "
             "step [combo P55]: keep one of those PEs in the request, or make another PE "
             "available with set_avail_vector\n",

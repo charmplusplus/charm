@@ -3675,7 +3675,7 @@ static int floorLog2(CmiUInt8 n)
 // grant) for tests that need to see refills.
 static CmiUInt8 initialTrancheSize(const ck::objid::Layout& l)
 {
-  int shareBits = l.uniqueBits - 1 - ck::objid::ceilLog2((CmiUInt8)CkNumNodes());
+  int shareBits = l.uniqueBits - 1 - ck::objid::ceilLog2((CmiUInt8)_ckRescaleStartCount());
   if (l.trancheLog2Cap > 0 && shareBits > l.trancheLog2Cap) shareBits = l.trancheLog2Cap;
   return shareBits > 0 ? ((CmiUInt8)1 << shareBits) : 1;
 }

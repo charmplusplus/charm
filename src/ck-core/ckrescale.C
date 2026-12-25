@@ -19,6 +19,7 @@ bool _ckInCkExit();
 void _ckReleaseHeldExit();
 extern bool _ckRescalable;
 extern int _ringtoken;
+long CkArrayHeldMessages();  // ckarray.C: this PE's
 extern CmiSpanningTreeInfo *_topoTree;
 #if CMK_GPU
 int CkDeviceChannelCount();
@@ -78,7 +79,8 @@ const int kCheckKinds[] = {CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_PAIR,
                            CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_OPEN,
                            CMI_RESCALE_POINT_PAIR, CMI_RESCALE_POINT_OPEN,
                            CMI_RESCALE_POINT_PAIR, CMI_RESCALE_POINT_OPEN,
-                           CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_OPEN};
+                           CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_OPEN,
+                           CMI_RESCALE_POINT_OPEN};
 const char *const kCheckNames[] = {"reduction rounds", "reduction messages",
                                    "section contributions", "migration holds",
                                    "migrations and post messages",
@@ -86,7 +88,8 @@ const char *const kCheckNames[] = {"reduction rounds", "reduction messages",
                                    "entry method messages",
                                    "quiescence detection",
                                    "section trees",
-                                   "elements on leaving PEs"};
+                                   "elements on leaving PEs",
+                                   "held array messages"};
 const int kCheckEntries = sizeof(kCheckKinds) / sizeof(kCheckKinds[0]);
 
 // Fills this process's values, in the order of kCheckKinds. Reads only.
@@ -116,6 +119,8 @@ void pointCheck(long *v) {
   char what[128];
   long buffered = 0;
   v[12] = g_leaves ? CkLocalElements(what, sizeof(what), &buffered) : 0;
+  // For elements not found yet: lost with this PE, or with the element's old home.
+  v[13] = g_removes ? CkArrayHeldMessages() : 0;
 }
 
 // Does nothing once PE 0 has started the exit or held an exit request.

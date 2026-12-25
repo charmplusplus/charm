@@ -10,6 +10,7 @@ mainmodule shrink {
     entry Main(CkArgMsg *m);
     entry void next();
     entry void inserted();
+    entry void earlyArrived();
     entry [reductiontarget] void sum(CmiInt8 s);
     entry [reductiontarget] void census(int n[len], int len);
     entry [reductiontarget] void branchCount(int n);
@@ -26,6 +27,7 @@ mainmodule shrink {
   };
   array [6D] Extra {
     entry Extra();
+    entry void early();
     entry void balance();
     entry void count();
   };

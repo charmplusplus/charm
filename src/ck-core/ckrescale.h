@@ -97,8 +97,7 @@ void _ckRescalePointHandler(void *msg);
 bool _ckRescalePointOrdered();
 // PE 0: orders a rescale point for a rescale request (LBManager.C), during
 // which a call of CkRescaleOrderPoint is answered with CK_RESCALE_POSTPONED
-// after the point ends.
-// after which the PEs whose entry in keep is zero have left (empty: all stay).
+// after the point ends. After it the PEs whose entry in keep is zero have left (empty: all stay).
 void _ckRescaleOrderRequestPoint(const CkCallback &done, const std::vector<char> &keep);
 // This PE's state that a rescale refuses: regions, counters, targets and
 // destroys in progress of the persistent family; device channel ends;
