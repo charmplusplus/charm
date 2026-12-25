@@ -15085,8 +15085,11 @@ processes that wait. A request whose target is the number of PEs kept plus
   migration constructor (``group [migratable]``) and a ``pup`` routine; a
   request that adds PEs is refused otherwise. In a branch's ``pup`` with
   ``p.isUnpacking()`` true, compute again what belongs to the PE.
-- It has no array elements until a balancing step moves some to it, or the
-  program inserts some.
+- It gets array elements at once: the step that carries the request moves
+  only elements that must leave their PE, and when the new PEs are there,
+  another balancing step runs before the elements receive
+  ``ResumeFromSync``. That step uses the loads measured before the request,
+  except for elements that the first step moved, which count as new.
 - ``CkRescaleLeavingPes()`` returns, on any PE where a callback of
   ``CkRescaleOnRequest`` runs, the PEs that the announced request removes.
 - The file holds a key that lets a process join the job. It is created

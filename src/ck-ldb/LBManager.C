@@ -1314,6 +1314,7 @@ void LBManager::ResumeClients()
   // the step is outstanding here: the global resume waits for every arrival.
   step_sync_resume = false;
   step_rescale = 0;
+  step_rescale_drops = step_rescale_adds = rescale_follow_up = false;
   if (_lb_args.metaLbOn())
   {
     if (metabalancer == NULL)
@@ -1974,6 +1975,15 @@ bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* 
   rescale_in_point = std::move(rescale_pending);
   rescale_pending = RescaleRequest();
   return true;
+}
+
+int LBManager::rescaleKindForStep() const
+{
+  const RescaleRequest& r = rescale_pending;
+  if (rescaleSeqForStep() == 0) return 0;
+  const int left = std::count(r.keep.begin(), r.keep.end(), 0);
+  return (left > 0 ? kRescaleDrops : 0) |
+         (r.targetNumPes > CkNumPes() - left ? kRescaleAdds : 0);
 }
 
 std::vector<char> LBManager::rescalePointKeep() const

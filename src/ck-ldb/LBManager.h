@@ -391,6 +391,8 @@ class LBManager : public CBase_LBManager
   int rescale_finished = 0;
   int step_rescale = 0;
   bool step_rescale_drops = false;
+  bool step_rescale_adds = false;
+  bool rescale_follow_up = false;  // PE 0: the current step follows one that took PEs in
   // PE 0: the request waiting for a step (pending) and the one whose rescale
   // point is ordered (inPoint).
   struct RescaleRequest {
@@ -451,9 +453,20 @@ class LBManager : public CBase_LBManager
   int rescaleArmed() const { return rescale_armed; }
   const std::vector<int>& rescaleLeaving() const { return rescale_leaving; }
   // PE 0: the request a step whose statistics are built now carries, or 0.
-  int rescaleSeqForStep() const { return rescale_pending.seq; }
-  // PE 0: ... and whether that request removes PEs.
-  bool rescaleDropsForStep() const { return rescale_pending.drops(); }
+  int rescaleSeqForStep() const { return rescale_follow_up ? 0 : rescale_pending.seq; }
+  // PE 0: ... and what that request does to the PEs, of kRescaleDrops and kRescaleAdds.
+  enum { kRescaleDrops = 1, kRescaleAdds = 2 };
+  int rescaleKindForStep() const;
+  // Every PE, after the rescale point of a request that added PEs: another step
+  // starts before the elements resume. It carries no request, and is resumed on
+  // every PE together.
+  void rescaleFollowUp()
+  {
+    step_rescale = 0;
+    step_rescale_drops = step_rescale_adds = false;
+    rescale_follow_up = true;
+    step_sync_resume = true;
+  }
   // PE 0: the PEs that stay after the rescale point ordered for a request;
   // empty when all do.
   std::vector<char> rescalePointKeep() const;
@@ -467,13 +480,15 @@ class LBManager : public CBase_LBManager
   void rescaleJoined(int resumeEpoch);
   // The request the current step carries (from its decision), until this PE's
   // ResumeClients. The step is resumed on every PE together.
-  void setStepRescale(int seq, bool drops = false)
+  void setStepRescale(int seq, int kind)
   {
     step_rescale = seq;
-    step_rescale_drops = drops;
+    step_rescale_drops = kind & kRescaleDrops;
+    step_rescale_adds = kind & kRescaleAdds;
     step_sync_resume = true;
   }
   int stepRescale() const { return step_rescale; }
+  bool stepRescaleAdds() const { return step_rescale != 0 && step_rescale_adds; }
   // The values every PE contributes at the end of a step that carries a
   // request (CentralLB::RescaleStepDone), summed over the PEs.
   enum RescaleStepValue

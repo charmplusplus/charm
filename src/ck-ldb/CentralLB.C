@@ -222,7 +222,6 @@ int CentralLB::GetPESpeed()
 void CentralLB::InvokeLB()
 {
 #if CMK_LBDB_ON
-  DEBUGF(("[%d] CentralLB AtSync step %d!!!!!\n",CkMyPe(),step()));
 #if CMK_MEM_CHECKPOINT	
   CkSetInLdb();
 #endif
@@ -232,7 +231,7 @@ void CentralLB::InvokeLB()
     // With one PE there is no decision to carry a rescale request: the step
     // takes PE 0's own.
     if (CkNumPes() == 1 && QueryBalanceNow(step()) && lbmgr->rescaleSeqForStep() != 0)
-      lbmgr->setStepRescale(lbmgr->rescaleSeqForStep());
+      lbmgr->setStepRescale(lbmgr->rescaleSeqForStep(), lbmgr->rescaleKindForStep());
     MigrationDone(0);
     return;
   }
@@ -482,7 +481,7 @@ void CentralLB::BuildStatsMsg()
   msg->sync_resume = LBManager::stepSyncBit();
   if (CkMyPe() == 0) {
     msg->rescale_seq = lbmgr->rescaleSeqForStep();
-    msg->rescale_drops = lbmgr->rescaleDropsForStep();
+    msg->rescale_kind = lbmgr->rescaleKindForStep();
   }
 
   CmiAssert(statsMsg == NULL);
@@ -666,7 +665,7 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
     if (pe == 0) {
       statsAvailVector = m->avail_vector;
       statsRescaleSeq = m->rescale_seq;
-      statsRescaleDrops = m->rescale_drops;
+      statsRescaleKind = m->rescale_kind;
     }
 
     if (statsMsgsList[pe] != 0) {
@@ -1017,7 +1016,7 @@ void CentralLB::sendDecision(LBMigrateMsg* migrateMsg)
 #endif
   migrateMsg->sync_resume = statsSyncResume;
   migrateMsg->rescale_seq = statsRescaleSeq;
-  migrateMsg->rescale_drops = statsRescaleDrops;
+  migrateMsg->rescale_kind = statsRescaleKind;
   if (scatter)
     InitiateScatter(migrateMsg);
   else
@@ -1083,7 +1082,7 @@ void CentralLB::InitiateScatter(LBMigrateMsg *msg) {
   leftMsg->lb_batch_pe = rightMsg->lb_batch_pe = msg->lb_batch_pe;
   leftMsg->sync_resume = rightMsg->sync_resume = msg->sync_resume;
   leftMsg->rescale_seq = rightMsg->rescale_seq = msg->rescale_seq;
-  leftMsg->rescale_drops = rightMsg->rescale_drops = msg->rescale_drops;
+  leftMsg->rescale_kind = rightMsg->rescale_kind = msg->rescale_kind;
 
   int *migrateTally = new int[CkNumPes()];
   memset(migrateTally, 0, CkNumPes() * sizeof(int));
@@ -1150,7 +1149,7 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
         msgCopy->lb_batch_pe = msg->lb_batch_pe;
         msgCopy->sync_resume = msg->sync_resume;
         msgCopy->rescale_seq = msg->rescale_seq;
-        msgCopy->rescale_drops = msg->rescale_drops;
+        msgCopy->rescale_kind = msg->rescale_kind;
         msgCopy->numMigrates = msg->numMigrates;
         msgCopy->avail_len = msg->avail_len;
         memcpy(msgCopy->avail_vector, msg->avail_vector, msg->avail_len);
@@ -1182,7 +1181,7 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
       rightMsg->lb_batch_pe = leftMsg->lb_batch_pe;
       rightMsg->sync_resume = leftMsg->sync_resume;
       rightMsg->rescale_seq = leftMsg->rescale_seq;
-      rightMsg->rescale_drops = leftMsg->rescale_drops;
+      rightMsg->rescale_kind = leftMsg->rescale_kind;
       leftMsg->numMigrates = 0;
       leftMsg->lastPeInSpan = middlePe - 1;
       for (int i = 0; i < numMigrates; i++) {
@@ -1332,7 +1331,7 @@ void CentralLB::ReceiveMigration(LBScatterMsg *m) {
   storedScatterMsg = m;
   if (m->avail_len > 0) lbmgr->setDecidedAvail(m->avail_vector);
   if (m->sync_resume) lbmgr->setStepSyncResume();
-  if (m->rescale_seq != 0) lbmgr->setStepRescale(m->rescale_seq, m->rescale_drops);
+  if (m->rescale_seq != 0) lbmgr->setStepRescale(m->rescale_seq, m->rescale_kind);
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
 #endif
@@ -1353,7 +1352,7 @@ void CentralLB::ReceiveMigration(LBMigrateMsg *m)
   storedMigrateMsg = m;
   lbmgr->setDecidedAvail(m->avail_vector);
   if (m->sync_resume) lbmgr->setStepSyncResume();
-  if (m->rescale_seq != 0) lbmgr->setStepRescale(m->rescale_seq, m->rescale_drops);
+  if (m->rescale_seq != 0) lbmgr->setStepRescale(m->rescale_seq, m->rescale_kind);
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
 #endif
@@ -1547,7 +1546,8 @@ void CentralLB::MigrationDoneImpl (int balancing)
   migrates_completed = 0;
   migrates_expected = -1;
   // clear load stats
-  if (balancing) lbmgr->ClearLoads();
+  // A step that takes PEs in keeps them for the step that follows it (ResumeAfterRescale).
+  if (balancing && !lbmgr->stepRescaleAdds()) lbmgr->ClearLoads();
 #if CMK_CUDA
   // Every PE of the process read this round's GPU loads before its stats left
   // (gpuLoadsReady), so the next round can build its own. From every PE: each
@@ -1611,7 +1611,7 @@ void CentralLB::RescaleStepDone(CkReductionMsg *m)
         CkCallback(CkIndex_CentralLB::RescalePointDone(nullptr), thisProxy[0]),
         lbmgr->rescalePointKeep(), lbmgr->rescalePointJoining());
   else
-    thisProxy.ResumeAfterRescale(rescaleBalancing, finished);
+    thisProxy.ResumeAfterRescale(rescaleBalancing, finished, false);
 #endif
 }
 
@@ -1634,15 +1634,35 @@ void CentralLB::RescalePointDone(CkDataMsg *m)
   const int outcome = *(int *)m->getData();
   delete m;
   const int finished = lbmgr->rescalePointDone(outcome, step() - 1);
-  thisProxy.ResumeAfterRescale(rescaleBalancing, finished);
+  thisProxy.ResumeAfterRescale(rescaleBalancing, finished,
+                               outcome == CK_RESCALE_CARRIED_OUT &&
+                                   CmiRescaleMembershipChanged() &&
+                                   CmiRescaleKeptNodes() < CkNumPes());
 #endif
 }
 
-// Every PE: the end of a step that carried a rescale request.
-void CentralLB::ResumeAfterRescale(int balancing, int finishedSeq)
+// Every PE: the end of a step that carried a rescale request. When PEs joined,
+// another step gives them elements before the clients resume.
+void CentralLB::ResumeAfterRescale(int balancing, int finishedSeq, bool addedPes)
 {
 #if CMK_LBDB_ON
   if (finishedSeq != 0) lbmgr->rescaleFinished(finishedSeq);
+  if (addedPes) {
+    lbdone = 0;
+    future_migrates_expected = -1;
+    future_migrates_completed = 0;
+    lbmgr->rescaleFollowUp();
+    // The first step's BuildStatsMsg, which a PE that joined did not run,
+    // switched the barrier off; it cannot fire here, as its step goes on.
+    if (balancing && CmiRescaleFirstPass() != CmiRescalePass()) {
+      LDOMHandle h;
+      h.id.id.idx = 0;
+      lbmgr->DoneRegisteringObjects(h);
+    }
+    InvokeLB();
+    return;
+  }
+  if (balancing && lbmgr->stepRescaleAdds()) lbmgr->ClearLoads();
   ResumeClients(balancing);
 #endif
 }
@@ -2212,7 +2232,7 @@ void CLBStatsMsg::pup(PUP::er &p) {
   p|sync_resume;
   if (from_pe == 0) {
     p|rescale_seq;
-    p|rescale_drops;
+    p|rescale_kind;
   }
 }
 

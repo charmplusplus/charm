@@ -13,7 +13,8 @@
  * the counts against CkNumPes(). Every second iteration ends with a load
  * balancing step, after which Main counts the Cells on each PE. A request is
  * made at the start of an iteration when none is waiting; after its reply Main
- * checks CkNumPes(). Every PE that joined must hold Cells at the end.
+ * checks CkNumPes(). Every PE that joined must hold Cells when the step that
+ * took it in ends, and at the end.
  *
  * At the start and after each rescale every PE creates a group (Late; PE 1 of
  * more than two creates three more) and inserts elements into an array whose
@@ -91,6 +92,7 @@ class Main : public CBase_Main {
   std::vector<CkGroupID> lateNodes;
   CProxy_Fresh fresh;  // the newest
   int joined = 0;            // the PEs from here on joined in the last rescale
+  bool joinedNow = false;    // ... whose balancing step has not ended yet
   size_t requested = 0, carried = 0;
   int it = -1, waiting = 0, after = 0, expectPes;
   size_t made = 0;
@@ -255,6 +257,9 @@ public:
       line += " " + std::to_string(n[pe]);
       total += n[pe];
     }
+    for (int pe = joined; joinedNow && pe < len; pe++)
+      if (n[pe] == 0) CkAbort("shrink: PE %d joined and got no Cells in that step\n", pe);
+    joinedNow = false;
     lastCensus.assign(n, n + len);
     CkPrintf("shrink: iteration %d, %d PEs, Cells per PE:%s\n", it, CkNumPes(), line.c_str());
     if (total != numCells || len != CkNumPes())
@@ -358,6 +363,7 @@ public:
     if (workerPe >= 0) workerPe = CmiRescaleNewNode(workerPe);
     latesOf = now;
     joined = CkNumPes() - c.join;
+    joinedNow = c.join > 0;
   }
 };
 

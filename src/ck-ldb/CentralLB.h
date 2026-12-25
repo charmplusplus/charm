@@ -120,7 +120,7 @@ public:
   // its outcome (doc/internals/rescale.md).
   void RescaleStepDone(CkReductionMsg *m);
   void RescalePointDone(CkDataMsg *m);
-  void ResumeAfterRescale(int balancing, int finishedSeq);
+  void ResumeAfterRescale(int balancing, int finishedSeq, bool addedPes);
   void rescaleReset() override;
   // The step has no arrivals here (ResumeClients).
   void rescaleJoined() override { future_migrates_expected = 0; }
@@ -247,11 +247,11 @@ protected:
                       LBMigrateMsg* msg, LBSimulation* simResults);
   void removeNonMigratable(LDStats* statsDataList, int count);
   void loadbalance_with_thread() { use_thread = true; }
-  // The step carries a rescale request that removes PEs, or any under
+  // The step carries a rescale request that removes or adds PEs, or any under
   // +rescale_test_evacuate.
   bool rescaleEvacuateStep() const
   {
-    return statsRescaleSeq != 0 && (statsRescaleDrops || _lb_args.rescaleTestEvacuate());
+    return statsRescaleSeq != 0 && (statsRescaleKind || _lb_args.rescaleTestEvacuate());
   }
   // The step places with +LBEvacuateOnly's rule: under that option, or at a
   // rescaleEvacuateStep.
@@ -267,7 +267,7 @@ private:
   int stats_msg_count;
   bool statsSyncResume = false;  // the OR of this step's CLBStatsMsg::sync_resume
   int statsRescaleSeq = 0;  // PE 0's CLBStatsMsg::rescale_seq of this step
-  int statsRescaleDrops = 0;  // PE 0's CLBStatsMsg::rescale_drops of this step
+  int statsRescaleKind = 0;  // PE 0's CLBStatsMsg::rescale_kind of this step
   int rescaleBalancing = 0;  // PE 0: MigrationDoneImpl's balancing at a rescale step
   // The availability vector in PE 0's statistics of this step, which the step
   // plans from and its decision carries.
@@ -347,7 +347,7 @@ public:
   std::vector<char> avail_vector;  // PE 0's set_avail_vector vector, from PE 0 only
   bool sync_resume = false;  // LBManager::stepSyncBit
   int rescale_seq = 0;  // PE 0 only: the rescale request the step carries (LBManager::rescaleSeqForStep)
-  int rescale_drops = 0;  // PE 0 only: ... which removes PEs
+  int rescale_kind = 0;  // PE 0 only: LBManager::rescaleKindForStep
 
 public:
   CLBStatsMsg(int osz, int csz);
