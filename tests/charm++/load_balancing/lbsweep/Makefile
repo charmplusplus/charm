@@ -203,7 +203,6 @@ LBS += GreedyRefineCentralLB:-expect,improve,-profile,zero,-n,8,-nonmig,0,-steps
 # step 0, DiffusionLB after it; and chains that start with DiffusionLB (with
 # +LBLoop in the loopback line under test).
 LBS += DiffusionLB:-expect,improve,-tol,1.5
-LBS += DiffusionLB,+LBDiffusionPasses,1:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBDebug,2:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBSyncResume:-expect,improve,-tol,1.5
 LBS += DiffusionLB,+LBDiffusionBeta,1.5,+LBDiffusionMaxMoveFrac,0.5:-expect,improve,-tol,1.5
@@ -430,6 +429,12 @@ endif
 	$(call aborts,-expect improve -nonmig 0 -leave 1 -availpe 1 +balancer GreedyRefineCentralLB,set_avail_vector must be called on PE 0)
 	# DiffusionLB refuses a PE marked unavailable.
 	$(call aborts,-expect improve -nonmig 0 -leave 1 +balancer DiffusionLB,combo M88)
+	# +LBDiffusionPasses takes a count of at least 1.
+	$(call aborts,-expect improve +LBDiffusionPasses 0 +balancer DiffusionLB,+LBDiffusionPasses takes a count of at least 1)
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
+	# The checks of DiffusionLB's decisions on fixed inputs run in one
+	# process and are the same in every tier, so they run in the
+	# one-process one only.
 	# DiffusionLB's graph builder on fixed inputs: two groups of processes
 	# with no bytes between them, processes that send nothing (with and
 	# without room around them), a process whose partner has no room left
@@ -450,6 +455,7 @@ endif
 	# keeps; a pass that raises the largest load stops the step at the pass
 	# before it.
 	TESTRUN_PROCS=1 $(call run, ./lbsweep +p1 -passcheck 1)
+endif
 	# DiffusionLB with fewer elements than PEs, or one per PE: after step 0
 	# every element has a PE of its own, no placement is better, and nothing
 	# may move (-maxmig 0). Uniform loads that the elements on every fourth PE
@@ -504,10 +510,9 @@ ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -trigger 1 -steps 4 +balancer DiffusionLB +LBSyncResume)
 ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# DiffusionLB in more processes, in the 2-process run only. Three processes
-	# of two PEs: one process holds no element at the start; and the processes
-	# even against each other, as above.
+	# of two PEs: one process holds no element at the start (the processes
+	# even against each other run with the pass rows below).
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -tol 1.5 +balancer DiffusionLB)
-	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -maxmig 0 -map process -inprocess 1 -profile uniform -nonmig 0 +balancer DiffusionLB)
 	# Four processes of two PEs: the tree of roots has depth 2 and process k's
 	# root is PE 2k, not PE k, so a message of the tree sent to a process id
 	# instead of its root's PE hangs.
@@ -519,6 +524,14 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# because processes 2 and 3 hold no objects (step 0 ends at 1.731 with one
 	# pass).
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -steps 6 -expect improve -tol 1.8 +LBDiffusionNumNbors 1 +LBDiffusionPasses 1 +balancer DiffusionLB)
+	# The same at the default of 4 passes: process 2, empty at the start,
+	# hands on objects it received in an earlier pass, and step 0 ends at
+	# 1.115 where one pass ends it at 1.731.
+	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -steps 6 -expect improve -tol 1.8 +LBDiffusionNumNbors 1 +LBDebug 2 +balancer DiffusionLB) > passes.out 2>&1 || { cat passes.out; exit 1; }
+	cat passes.out
+	grep -q "process 2: pass [0-9] hands on [0-9]* object(s) received in earlier passes$$" passes.out
+	grep -q "^lbsweep: step 0 (improve): max/avg 3.000 -> 1.115, global bound 1.000, migrations 54 of 60$$" passes.out
+	rm -f passes.out
 	# Two groups of two processes whose elements form one ring per group
 	# (-clusters 2), so no bytes go between the groups, and all the load in the
 	# first group (weights 1.9, 1.9, 0.1, 0.1): the graph is 0-1 and 2-3 by
@@ -584,6 +597,7 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	cat valley.out
 	grep -q "process 0: load [0-9.]*, neighbours 1 2$$" valley.out
 	grep -q "process 1: planned load 120.000000, neighbours without this process 70.000000$$" valley.out
+	grep -q "step 0: 1 pass(es), stop target, kept pass 1: largest process 1.052632 of the mean (pass 1 1.052632)$$" valley.out
 	rm -f valley.out
 	# Two senders of different loads into one valley: weights 0.125/0.875/1.125
 	# (loads 15, 105 and 135; graph 1-0-2; 3 rounds). The rounds plan process 2
@@ -603,6 +617,7 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	grep -q "process 0: load [0-9.]*, neighbours 1 2$$" valley.out
 	grep -q "^lbsweep: step 0 .*migrations 6 of 36$$" valley.out
 	grep -q "process 0: planned load 90.000000, neighbours without this process 105.000000 135.000000$$" valley.out
+	grep -q "step 0: 1 pass(es), stop target, kept pass 1: largest process 1.058824 of the mean (pass 1 1.058824)$$" valley.out
 	rm -f valley.out
 	# Passes (+LBDiffusionPasses, default 4). Eight processes of one PE whose
 	# elements form one ring; +LBDiffusionNumNbors 1 makes the graph the path
@@ -612,17 +627,16 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# over only what it holds at the start of a pass. One pass (the decisions
 	# from before the passes) ends step 0 at 1.275 with 56 migrations and
 	# prints no pass line. Four passes end step 0 at 1.125 with 86, where one
-	# pass needs a second step to reach 1.200; pass 4 moves nothing. Objects
-	# received in a pass are handed on in a later one, and their final holder
-	# places some for an origin that is not its neighbour. The awk line
-	# checks that the pass kept is no worse than pass 1. With
-	# +LBDiffusionPasses 2 the cap stops step 0 at pass 2 (1.200). With
-	# +LBDiffusionMaxMoveFrac 0.5 one pass leaves step 0 at 1.5 (process 3
-	# hands on half of its elements and receives as many from process 4, a
-	# first step that does not improve); the passes reach 1.125, pass 4 is
-	# undone as worse, and no process hands on more than half of its own load
-	# (10 elements) in a step (the second awk line). The step 0 lines were the
-	# same in 30 runs, half with +randomized_msgq.
+	# pass needs a second step to reach 1.200; pass 4 moves nothing. The
+	# lines of the four passes pin each pass's largest load, cut and objects
+	# handed on (a cut that rose would show here). Objects received in a pass
+	# are handed on in a later one, and their final holder places some for
+	# an origin that is not its neighbour. With +LBDiffusionPasses 2 the cap
+	# stops step 0 at pass 2 (1.200). The same path with two PEs per process
+	# (-map spread) gives the same passes; the placements the origins
+	# receive then name PEs that are not the process's first, which a
+	# relay's token must carry through. The step 0 lines were the same in 30
+	# runs, half with +randomized_msgq.
 	$(RUN_PROCS8) $(call run, ./lbsweep +p8 $(path8) +LBDiffusionPasses 1 +LBDebug 2) > passes.out 2>&1 || { cat passes.out; exit 1; }
 	cat passes.out
 	grep -q "process 3: load [0-9.]*, neighbours 2 4$$" passes.out
@@ -631,26 +645,67 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS8) $(call run, ./lbsweep +p8 $(path8) +LBDebug 2) > passes.out 2>&1 || { cat passes.out; exit 1; }
 	cat passes.out
 	grep -q "^lbsweep: step 0 (improve): max/avg 1.500 -> 1.125, global bound 1.000, migrations 86 of 160$$" passes.out
+	grep -q "step 0 pass 1: largest process 1.275000 of the mean, cut 3072 bytes, 56 object(s) handed on$$" passes.out
+	grep -q "step 0 pass 2: largest process 1.200000 of the mean, cut 3072 bytes, 30 object(s) handed on$$" passes.out
+	grep -q "step 0 pass 3: largest process 1.125000 of the mean, cut 3072 bytes, 7 object(s) handed on$$" passes.out
+	grep -q "step 0 pass 4: largest process 1.125000 of the mean, cut 3072 bytes, 0 object(s) handed on$$" passes.out
 	grep -q "step 0: 4 pass(es), stop nomove, kept pass 4: largest process 1.125000 of the mean (pass 1 1.275000)$$" passes.out
 	grep -q "hands on [0-9]* object(s) received in earlier passes$$" passes.out
 	grep -q "placement(s) to process [0-9]* (not a neighbour)$$" passes.out
-	awk '/kept pass/ { s = $$0; sub(/.*largest process /, "", s); k = s + 0; sub(/.*\(pass 1 /, "", s); if (k > s + 0) bad = 1 } END { exit bad }' passes.out
 	$(RUN_PROCS8) $(call run, ./lbsweep +p8 $(path8) +LBDiffusionPasses 2 +LBDebug 1) > passes.out 2>&1 || { cat passes.out; exit 1; }
 	cat passes.out
 	grep -q "^lbsweep: step 0 (improve): max/avg 1.500 -> 1.200, global bound 1.000, migrations 81 of 160$$" passes.out
 	grep -q "step 0: 2 pass(es), stop limit, kept pass 2: largest process 1.200000 of the mean (pass 1 1.275000)$$" passes.out
+	$(RUN_PROCS8) $(call run, ./lbsweep +p16 $(subst -map process,-map spread,$(path8)) +LBDebug 2) > passes.out 2>&1 || { cat passes.out; exit 1; }
+	cat passes.out
+	grep -q "^lbsweep: step 0 (improve): max/avg 1.500 -> 1.200, global bound 1.000, migrations 86 of 160$$" passes.out
+	grep -q "step 0: 4 pass(es), stop nomove, kept pass 4: largest process 1.125000 of the mean (pass 1 1.275000)$$" passes.out
+	grep -q "placement(s) to process [0-9]* (not a neighbour)$$" passes.out
+	# +LBDiffusionMaxMoveFrac on the same path. A process hands on at most
+	# that share of its own load in a step (the awk lines: 10 elements at
+	# 0.5, 8 at 0.4); once a relay has spent it, the objects it received in
+	# earlier passes may still go. At 0.5 one pass leaves step 0 at 1.5
+	# (process 3 hands on half of its elements and receives as many from
+	# process 4, a first step that does not improve, which the decisions from
+	# before the passes also give); the passes reach 1.150 and pass 4 moves
+	# nothing, so three passes give the same step 0 (the cmp line). At 0.4
+	# relays hand on received objects after their cap is spent, and the
+	# passes reach 1.125; with selection stopping at the cap, step 0 stays at
+	# 1.5.
 	$(RUN_PROCS8) $(call run, ./lbsweep +p8 $(path8) +LBDiffusionMaxMoveFrac 0.5 +LBDebug 1) > passes.out 2>&1 || { cat passes.out; exit 1; }
 	cat passes.out
-	grep -q "^lbsweep: step 0 (improve): max/avg 1.500 -> 1.125, global bound 1.000, migrations 55 of 160$$" passes.out
-	grep -q "step 0: 4 pass(es), stop worse (pass undone), kept pass 3: largest process 1.125000 of the mean (pass 1 1.500000)$$" passes.out
+	grep -q "^lbsweep: step 0 (improve): max/avg 1.500 -> 1.150, global bound 1.000, migrations 55 of 160$$" passes.out
+	grep -q "step 0: 4 pass(es), stop nomove, kept pass 4: largest process 1.150000 of the mean (pass 1 1.500000)$$" passes.out
 	awk '/step [0-9]+ process [0-9]+: load/ { for (i = 2; i <= NF; i++) if ($$i == "object(s)" && $$(i + 1) == "out,") { n++; if ($$(i - 1) + 0 > 10) bad = 1 } } END { exit bad || n != 16 }' passes.out
+	$(RUN_PROCS8) $(call run, ./lbsweep +p8 $(path8) +LBDiffusionMaxMoveFrac 0.5 +LBDiffusionPasses 3 +LBDebug 1) > passes3.out 2>&1 || { cat passes3.out; exit 1; }
+	cat passes3.out
+	grep -q "step 0: 3 pass(es), stop limit, kept pass 3: largest process 1.150000 of the mean (pass 1 1.500000)$$" passes3.out
+	grep -E "^lbsweep: step 0|step 0 process" passes.out | sort > passes.cmp
+	grep -E "^lbsweep: step 0|step 0 process" passes3.out | sort > passes3.cmp
+	cmp passes.cmp passes3.cmp
+	$(RUN_PROCS8) $(call run, ./lbsweep +p8 $(path8) +LBDiffusionMaxMoveFrac 0.4 +LBDebug 2) > passes.out 2>&1 || { cat passes.out; exit 1; }
+	cat passes.out
+	grep -q "^lbsweep: step 0 (improve): max/avg 1.500 -> 1.125, global bound 1.000, migrations 50 of 160$$" passes.out
+	grep -q "object(s) received in earlier passes after its cap was reached$$" passes.out
+	awk '/step [0-9]+ process [0-9]+: load/ { for (i = 2; i <= NF; i++) if ($$i == "object(s)" && $$(i + 1) == "out,") { n++; if ($$(i - 1) + 0 > 8) bad = 1 } } END { exit bad || n != 16 }' passes.out
+	# An undone pass: eight processes from PackedMap (half of them empty)
+	# end pass 1 of step 0 at the bound, and pass 2 cannot lower it, so it is
+	# undone (each root also checks that its plan is the one it held at the
+	# start of the pass). Step 0 must then equal one pass's, PE by PE.
+	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -n 160 -steps 1 -expect improve -tol 1.4 +LBDebug 1 +balancer DiffusionLB) > passes.out 2>&1 || { cat passes.out; exit 1; }
+	cat passes.out
+	grep -q "step 0: 2 pass(es), stop worse (pass undone), kept pass 1: " passes.out
+	$(RUN_PROCS8) $(call run, ./lbsweep +p8 -n 160 -steps 1 -expect improve -tol 1.4 +LBDebug 1 +LBDiffusionPasses 1 +balancer DiffusionLB) > passes3.out 2>&1 || { cat passes3.out; exit 1; }
+	grep -E "^lbsweep: step 0|step 0 process" passes.out | sort > passes.cmp
+	grep -E "^lbsweep: step 0|step 0 process" passes3.out | sort > passes3.cmp
+	cmp passes.cmp passes3.cmp
 	# Processes even against each other (as above): every step starts within
 	# the target and runs no pass and no round.
 	$(RUN_PROCS3) $(call run, ./lbsweep +p6 -expect improve -maxmig 0 -map process -inprocess 1 -profile uniform -nonmig 0 +LBDebug 1 +balancer DiffusionLB) > passes.out 2>&1 || { cat passes.out; exit 1; }
 	cat passes.out
 	test "$$(grep -c 'within the target: 0 passes$$' passes.out)" -eq 3
 	! grep -q "round(s)" passes.out
-	rm -f passes.out
+	rm -f passes.out passes3.out passes.cmp passes3.cmp
 endif
 endif
 
@@ -659,4 +714,4 @@ smptest: all
 clean:
 	rm -f *.decl.h *.def.h *.o lbsweep charmrun lbdump.* lbsim.out batched.out groups.out \
 	  evacuate.out decider.out scale0.* scale20.* nbors.out loop.out evacmetis.out cutrule.out \
-	  priced.out valley.out
+	  priced.out valley.out passes.out passes3.out passes.cmp passes3.cmp

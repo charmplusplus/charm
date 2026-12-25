@@ -646,9 +646,15 @@ static int diffusionPassCheck()
   // Pass 2 raises the cut and lowers the largest load by 0.002 of it (above
   // 0.001, below 0.005): undone.
   expect("the cut", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.2974, 120, 5}}, 4, 2, "cut", 1));
-  // The same gain with the cut falling goes on, to the cap.
+  // The same gain with the cut falling, or equal, goes on, to the cap.
   expect("a gain with a smaller cut", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.2974, 105, 5}}, 2, 2,
                                           "limit", 2));
+  expect("a gain with an equal cut", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.2974, 110, 5}}, 2, 2,
+                                         "limit", 2));
+  // A pass that reaches the target with the same small gain and a larger cut
+  // is kept: the target comes before the cut rule.
+  expect("the target before the cut", run({{1.5, 100, 0}, {1.103, 110, 10}, {1.0995, 120, 5}}, 4,
+                                          2, "target", 2));
   // The cap.
   expect("the cap", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.2, 120, 5}}, 2, 2, "limit", 2));
   // Pass 1 is never judged against the start: one that leaves the largest
