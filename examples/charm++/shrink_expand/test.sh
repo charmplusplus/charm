@@ -68,7 +68,7 @@ rescale)
   expect "^client: rescale: REFUSED seq=4 step=-1 postponements=0: the request asks for 0 PEs.*\[combo P26\]" rescale 0 all 60
   expect "^client: rescale: REFUSED seq=5 step=-1 postponements=0: the request asks for -1 PEs.*\[combo P26\]" rescale -1 all 60
   if [ "$npes" -gt 1 ]; then
-    expect "^client: rescale: REFUSED seq=6 step=-1 postponements=0: the request asks for $npes PEs and keeps $((npes - 1)) of the $npes.*\[combo P26\]" rescale "$npes" "1${all#??}0" 60
+    expect "^client: rescale: REFUSED seq=6 step=-1 postponements=0: the request asks for $npes PEs and keeps $((npes - 1)), and 0 processes wait to join.*\[combo P26\]" rescale "$npes" "1${all#??}0" 60
     expect "^client: rescale: REFUSED seq=7 step=-1 postponements=0: the request names PE 0 as leaving \[combo P25\]" rescale "$npes" "0${all#?}" 60
   else
     expect "^client: rescale: REFUSED seq=6 step=-1 postponements=0: the request names PE 0 as leaving \[combo P25\]" rescale 1 0 60

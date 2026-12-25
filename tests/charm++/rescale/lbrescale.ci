@@ -19,6 +19,7 @@ mainmodule lbrescale {
     entry void persistentMade();
     entry void refusalQuiet();
     entry void verifyAllFinal();
+    entry void next();
   };
 
   array [1D] Cell {

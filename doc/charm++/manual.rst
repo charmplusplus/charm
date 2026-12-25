@@ -14887,8 +14887,8 @@ Malleability: Shrink/Expand Number of Processors
 ------------------------------------------------
 
 This branch is gaining a shrink/expand that rescales a running job
-without restarting its processes. A rescale keeps every PE (a no-op) or
-removes some of them; this version cannot add PEs. Every PE leaves its
+without restarting its processes. A rescale keeps every PE (a no-op),
+removes some of them, adds some, or both. Every PE leaves its
 scheduler at a moment called the rescale point. A PE that is removed
 ends there. Every process that stays then runs Charm++'s initialization
 a second time, keeping all of its state (chares, array elements, groups,
@@ -14962,8 +14962,9 @@ before the ``pup``).
 A request is refused (its reply says why, with the remedy, and PE 0
 prints ``Charm++> Rescale request N refused: ...``) in a run that cannot
 rescale, after the exit has started, when it names PE 0 as leaving, when
-the target is not the number of PEs kept, when it removes PEs and the run
-cannot do that ("Removing PEs", below), and with: the meta-balancer
+the target is below the number of PEs kept, when it removes or adds PEs
+and the run cannot do that ("Removing PEs" and "Adding PEs", below), and
+with: the meta-balancer
 (``+MetaLB``); asynchronous load balancing (``+LBAsync``,
 ``CkLBSetAsync``); timer-driven load balancing (``+LBPeriod``,
 ``LBManager::SetLBPeriod``); a balancer that is not a ``CentralLB``,
@@ -15009,7 +15010,7 @@ run of one process, refuses the request.
   array elements receive ``ResumeFromSync`` after it.
 - What is lost. On a PE that is removed, everything but the array
   elements is lost: the state of its group and nodegroup branches,
-  chares that are not array elements, user-level threads, and timers. A
+  user-level threads, and timers. A
   program that needs data from a group's branch sends it to a PE that
   stays before the step, for example when the callback registered with
   ``CkRescaleOnRequest`` runs.
@@ -15029,6 +15030,10 @@ run of one process, refuses the request.
   unavailable with ``set_avail_vector``. The elements that the step moved
   are not moved back. If ``set_avail_vector`` leaves only PEs that the
   request removes, the run aborts at the step.
+- Chares that are not array elements cannot move. The request is refused
+  at the step while one is on a PE that it removes, or while one exists
+  that was created from there with an id (``CProxy_X::ckNew`` that returns
+  a proxy).
 - Sections. The request is refused while a section delegated to
   ``CkMulticastMgr`` exists anywhere in the job. Remove PEs before the
   program builds sections.
@@ -15037,12 +15042,48 @@ run of one process, refuses the request.
 - The program must be quiet at the step. The rescale point is postponed
   while an entry method message is in flight or waits in a queue, or
   while a quiescence detection (``CkStartQD``) is in progress (the list
-  of checks is below). A message to an array element that does not exist,
-  held by the runtime until the element is created, is not detected and
-  can be lost: do not remove PEs while one waits.
+  of checks is below), and while the runtime holds a message to an array
+  element that does not exist (yet).
 - A request made while the rescale point of a request that removes PEs is
   in progress is refused once the PEs have left, because its ``keep``
   uses the old numbers: request again.
+
+Adding PEs. The job must have been started with ``+rescale_contact <file>``:
+process 0 then writes to the file how to reach it. A process that is to join
+is the same program, started by itself at any time, on any node that can
+reach process 0, with the same options and ``+rescale_join <file>``:
+
+.. code-block:: bash
+
+   $ srun -n 4 ./app args +pe 4 +rescalable +rescale_contact job.contact &
+   $ srun -n 1 ./app args +pe 1 +rescalable +rescale_join job.contact &
+
+It waits up to 60 s for the file, connects, and then waits until a request
+takes it in. On PE 0, ``CkRescaleWaiting()`` returns the number of
+processes that wait. A request whose target is the number of PEs kept plus
+``k`` takes in ``k`` of them:
+
+.. code-block:: c++
+
+   if (CkRescaleWaiting() >= 1)
+     CkRescaleRequest(CkNumPes() + 1, nullptr, reply);
+
+- The new PEs get the last numbers. One request can remove and add PEs.
+- A new PE runs no mainchare constructor. It receives the readonlies and
+  the branches of all groups and nodegroups from PE 0, as a restart from a
+  checkpoint on more PEs does, so each group and nodegroup needs a
+  migration constructor (``group [migratable]``) and a ``pup`` routine; a
+  request that adds PEs is refused otherwise. In a branch's ``pup`` with
+  ``p.isUnpacking()`` true, compute again what belongs to the PE.
+- It has no array elements until a balancing step moves some to it, or the
+  program inserts some.
+- ``CkRescaleLeavingPes()`` returns, on any PE where a callback of
+  ``CkRescaleOnRequest`` runs, the PEs that the announced request removes.
+- The file holds a key that lets a process join the job. It is created
+  readable by its owner only.
+- The processes that a request takes in must be waiting when it is made.
+  If one has gone when the rescale point is reached, the request is
+  postponed.
 
 Requesting a rescale from a CCS client. A program started with
 ``++server`` (or ``++server-port N``) takes rescale requests from a

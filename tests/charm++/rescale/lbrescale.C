@@ -236,7 +236,7 @@ class Main : public CBase_Main {
   // -orderretry: the Ccd callback is armed; the program's orders and their
   // outcomes; rescales carried out at the program's own points.
   bool orderArmed = false, orderCcd = false;
-  int programOrders = 0, programCarried = 0, orderDepth = 0;
+  int programOrders = 0, programAnswers = 0, programCarried = 0, orderDepth = 0;
   std::vector<int> orderOutcomes;
 
   bool refusedAtStep() const {
@@ -413,6 +413,7 @@ public:
     self->orderOutcomes.push_back(outcome);
     CkPrintf("lbrescale: order %zu %s\n", self->orderOutcomes.size(),
              outcome == CK_RESCALE_POSTPONED ? "postponed" : outcomeName(outcome));
+    self->programAnswers++;
     if (outcome == CK_RESCALE_CARRIED_OUT) self->programCarried++;
     if (outcome == CK_RESCALE_POSTPONED) {
       if (self->programOrders > 3)
@@ -476,6 +477,10 @@ public:
 
   void next() {
     if (needVerify) {
+      if (programOrders > programAnswers) {  // the number of rescales is not final
+        thisProxy.next();
+        return;
+      }
       needVerify = false;
       verifyAll();
       return;
@@ -683,7 +688,9 @@ public:
       CkAbort("lbrescale: request %d carried out after %d postponements, expected %d\n", r.seq,
               r.postponements, wantPostponed);
     carried++;
-    if (CmiRescalePass() != carried + programCarried)
+    // The program's rescale is counted from its done, which comes after it.
+    const int uncounted = CmiRescalePass() - (carried + programCarried);
+    if (uncounted < 0 || uncounted > programOrders - programAnswers)
       CkAbort("lbrescale: CmiRescalePass() is %d after %d rescales and %d of the program's\n",
               CmiRescalePass(), carried, programCarried);
   }
