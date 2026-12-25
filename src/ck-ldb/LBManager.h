@@ -6,6 +6,7 @@
 #ifndef LBMANAGER_H
 #define LBMANAGER_H
 
+#include <algorithm>
 #include <cassert>
 #include <functional>
 #include <map>
@@ -388,6 +389,7 @@ class LBManager : public CBase_LBManager
   int rescale_armed = 0;
   int rescale_finished = 0;
   int step_rescale = 0;
+  bool step_rescale_drops = false;
   // PE 0: the request waiting for a step (pending) and the one whose rescale
   // point is ordered (inPoint).
   struct RescaleRequest {
@@ -396,6 +398,7 @@ class LBManager : public CBase_LBManager
     int targetNumPes = 0;
     std::vector<char> keep;  // empty: every PE stays
     int postponements = 0;
+    bool drops() const { return std::count(keep.begin(), keep.end(), 0) > 0; }
   };
   RescaleRequest rescale_pending, rescale_in_point;
   int rescale_next_seq = 1;
@@ -445,11 +448,19 @@ class LBManager : public CBase_LBManager
   int rescaleArmed() const { return rescale_armed; }
   // PE 0: the request a step whose statistics are built now carries, or 0.
   int rescaleSeqForStep() const { return rescale_pending.seq; }
+  // PE 0: ... and whether that request removes PEs.
+  bool rescaleDropsForStep() const { return rescale_pending.drops(); }
+  // PE 0: the PEs that stay after the rescale point ordered for a request;
+  // empty when all do.
+  std::vector<char> rescalePointKeep() const;
+  // On every PE that stayed, after PEs have left and before anything else runs.
+  void rescaleReset();
   // The request the current step carries (from its decision), until this PE's
   // ResumeClients. The step is resumed on every PE together.
-  void setStepRescale(int seq)
+  void setStepRescale(int seq, bool drops = false)
   {
     step_rescale = seq;
+    step_rescale_drops = drops;
     step_sync_resume = true;
   }
   int stepRescale() const { return step_rescale; }
@@ -462,7 +473,7 @@ class LBManager : public CBase_LBManager
     kRescaleHandles,
     kRescaleAsync,       // +LBAsync or CkLBSetAsync on the PE: refused
     kRescalePeriod,      // +LBPeriod or SetLBPeriod on the PE: refused
-    kRescaleLeft,        // elements on an unavailable PE (+rescale_test_evacuate): refused
+    kRescaleLeft,        // elements on a PE that a request removes: refused
     kRescaleRounds,      // open reduction rounds, the balancer's own left out: postponed
     kRescaleSections,    // open section contributions: postponed
     kRescaleHolds,       // held migration records: postponed

@@ -1,0 +1,30 @@
+mainmodule shrink {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Cell cells;
+  readonly CProxy_Branch branches;
+  readonly CProxy_NodeBranch nodeBranches;
+  readonly int numCells;
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void next();
+    entry [reductiontarget] void sum(CmiInt8 s);
+    entry [reductiontarget] void census(int n[len], int len);
+    entry [reductiontarget] void branchCount(int n);
+    entry [reductiontarget] void nodeBranchCount(int n);
+    entry void replied(CkDataMsg *m);
+  };
+  array [1D] Cell {
+    entry Cell();
+    entry void step(int it, bool balance);
+    entry void recv(int it, CmiInt8 v);
+    entry void balance();
+  };
+  group Branch {
+    entry Branch();
+    entry void ping(int it);
+  };
+  nodegroup NodeBranch {
+    entry NodeBranch();
+    entry [exclusive] void ping(int it);
+  };
+};

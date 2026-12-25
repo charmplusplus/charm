@@ -237,12 +237,15 @@ void CkReductionRescaleReset()
   for (const CkGroupID &gid : groups) {
     IrrGroup *obj = CkpvAccess(_groupTable)->find(gid).getObj();
     CkReductionMgr *mgr = obj != nullptr && obj->isReductionMgr() ? dynamic_cast<CkReductionMgr *>(obj) : nullptr;
+    if (Group *group = dynamic_cast<Group *>(obj)) group->thisIndex = CkMyPe();
     if (mgr != nullptr) mgr->rescaleReset();
   }
   if (CkMyRank() != 0) return;
   const GroupIDTable &nodeGroups = CksvAccess(_nodeGroupIDTable);
   for (const CkGroupID &gid : nodeGroups) {
-    CkNodeReductionMgr *mgr = dynamic_cast<CkNodeReductionMgr *>(CksvAccess(_nodeGroupTable)->find(gid).getObj());
+    IrrGroup *obj = CksvAccess(_nodeGroupTable)->find(gid).getObj();
+    CkNodeReductionMgr *mgr = dynamic_cast<CkNodeReductionMgr *>(obj);
+    if (NodeGroup *group = dynamic_cast<NodeGroup *>(obj)) group->thisIndex = CkMyNode();
     if (mgr != nullptr) mgr->rescaleReset();
   }
 }
@@ -259,6 +262,8 @@ void CkReductionMgr::rescaleReset()
 #else
   init_TopoTree();
 #endif
+  // The contributors that a PE that left had counted are counted where they are.
+  if (CmiRescaleMembershipChanged()) gcount = lcount;
   // The new parent waits for this PE until it is told that it is inactive.
   checkIsActive();
 }

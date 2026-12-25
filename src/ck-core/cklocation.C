@@ -3703,7 +3703,7 @@ ck::objid::Tranche* CkLocMgr::getTranche()
     {
       // A new array: this process's share of the initial region, no message needed.
       const CmiUInt8 size = initialTrancheSize(l);
-      const CmiUInt8 begin = (CmiUInt8)CkMyNode() * size;
+      const CmiUInt8 begin = (CmiUInt8)_ckRescaleStartNode() * size;
       t->len = size;
       t->cursor.store(begin, std::memory_order_relaxed);
       t->end.store(begin + size, std::memory_order_release);
@@ -4335,7 +4335,7 @@ void CkLocMgr::rescaleReset()
 void CkLocationRescaleReset()
 {
   // Before any manager records a location again.
-  if (CkMyRank() == 0) ck::objid::locTable().clearRemote();
+  if (CkMyRank() == 0) ck::objid::locTable().rescaleReset(_ckRescaleOldNode());
   const int numGroups = CkpvAccess(_groupIDTable)->size();
   int i;
   CKLOCMGR_LOOP(mgr->rescaleReset(););
@@ -4343,9 +4343,9 @@ void CkLocationRescaleReset()
 
 // Life tags (section 3.5): unique per creation in the run, so the home can tell a
 // re-created element's messages from a dead life's. Process number above a
-// process-wide count; CkMyNode() is below 2^24.
+// process-wide count; the process number is below 2^24.
 static std::atomic<CmiUInt8> lifeCounter{0};
-static CmiUInt8 newLife() { return ((CmiUInt8)CkMyNode() << 40) | ++lifeCounter; }
+static CmiUInt8 newLife() { return ((CmiUInt8)_ckRescaleStartNode() << 40) | ++lifeCounter; }
 
 CkLocRec* CkLocMgr::createLocal(const CkArrayIndex& idx, bool forMigration,
                                 bool ignoreArrival, bool notifyHome, int epoch,

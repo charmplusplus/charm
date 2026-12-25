@@ -642,6 +642,15 @@ CmiSpanningTreeInfo *ST_RecursivePartition_getTreeInfo(int root) {
   }
 }
 
+void ST_RecursivePartition_forgetTrees()
+{
+  for (auto &t : trees) {
+    free(t.second->children);
+    delete t.second;
+  }
+  trees.clear();
+}
+
 void get_topo_tree_nbs(int root, int *parent, int *child_count, int **children) {
   CmiSpanningTreeInfo *t = ST_RecursivePartition_getTreeInfo(root);
   *parent = t->parent;

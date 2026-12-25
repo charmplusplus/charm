@@ -496,7 +496,7 @@ class NodeGroup : public CkNodeReductionMgr {
     contributorInfo reductionInfo;//My reduction information
   public:
     CmiNodeLock __nodelock;
-    const int thisIndex;
+    int thisIndex;  // changed only by a rescale (CkRescaleResume)
     NodeGroup();
     NodeGroup(CkMigrateMessage* m):CkNodeReductionMgr(m),thisIndex(CkMyNode()) { __nodelock=CmiCreateLock(); }
     
@@ -767,7 +767,7 @@ class Group : public CkReductionMgr
 {
 	contributorInfo reductionInfo;//My reduction information
  public:
-    const int thisIndex;
+    int thisIndex;  // changed only by a rescale (CkRescaleResume)
 	Group();
 	Group(CkMigrateMessage *msg);
 	virtual bool isNodeGroup() { return false; }

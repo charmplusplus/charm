@@ -50,6 +50,7 @@ long long CkCheckpointMigrationWaits()
 {
   return _checkpointMigrationWaits.load(std::memory_order_relaxed);
 }
+void CkResetMigrationCounts() { CkpvAccess(peMigrations) = PeMigrations(); }
 void CkMigrationStarted() { CkpvAccess(peMigrations).started++; }
 void CkMigrationFinished() { CkpvAccess(peMigrations).finished++; }
 void CkMigrationCounts(long long *started, long long *finished)

@@ -480,7 +480,10 @@ void CentralLB::BuildStatsMsg()
   if (CkMyPe() == 0) lbmgr->stepAvailVector(msg->avail_vector);
 
   msg->sync_resume = LBManager::stepSyncBit();
-  if (CkMyPe() == 0) msg->rescale_seq = lbmgr->rescaleSeqForStep();
+  if (CkMyPe() == 0) {
+    msg->rescale_seq = lbmgr->rescaleSeqForStep();
+    msg->rescale_drops = lbmgr->rescaleDropsForStep();
+  }
 
   CmiAssert(statsMsg == NULL);
   statsMsg = msg;
@@ -663,6 +666,7 @@ void CentralLB::ReceiveStats(CkMarshalledCLBStatsMessage &&msg)
     if (pe == 0) {
       statsAvailVector = m->avail_vector;
       statsRescaleSeq = m->rescale_seq;
+      statsRescaleDrops = m->rescale_drops;
     }
 
     if (statsMsgsList[pe] != 0) {
@@ -1013,6 +1017,7 @@ void CentralLB::sendDecision(LBMigrateMsg* migrateMsg)
 #endif
   migrateMsg->sync_resume = statsSyncResume;
   migrateMsg->rescale_seq = statsRescaleSeq;
+  migrateMsg->rescale_drops = statsRescaleDrops;
   if (scatter)
     InitiateScatter(migrateMsg);
   else
@@ -1078,6 +1083,7 @@ void CentralLB::InitiateScatter(LBMigrateMsg *msg) {
   leftMsg->lb_batch_pe = rightMsg->lb_batch_pe = msg->lb_batch_pe;
   leftMsg->sync_resume = rightMsg->sync_resume = msg->sync_resume;
   leftMsg->rescale_seq = rightMsg->rescale_seq = msg->rescale_seq;
+  leftMsg->rescale_drops = rightMsg->rescale_drops = msg->rescale_drops;
 
   int *migrateTally = new int[CkNumPes()];
   memset(migrateTally, 0, CkNumPes() * sizeof(int));
@@ -1144,6 +1150,7 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
         msgCopy->lb_batch_pe = msg->lb_batch_pe;
         msgCopy->sync_resume = msg->sync_resume;
         msgCopy->rescale_seq = msg->rescale_seq;
+        msgCopy->rescale_drops = msg->rescale_drops;
         msgCopy->numMigrates = msg->numMigrates;
         msgCopy->avail_len = msg->avail_len;
         memcpy(msgCopy->avail_vector, msg->avail_vector, msg->avail_len);
@@ -1175,6 +1182,7 @@ void CentralLB::ScatterMigrationResults(LBScatterMsg *msg) {
       rightMsg->lb_batch_pe = leftMsg->lb_batch_pe;
       rightMsg->sync_resume = leftMsg->sync_resume;
       rightMsg->rescale_seq = leftMsg->rescale_seq;
+      rightMsg->rescale_drops = leftMsg->rescale_drops;
       leftMsg->numMigrates = 0;
       leftMsg->lastPeInSpan = middlePe - 1;
       for (int i = 0; i < numMigrates; i++) {
@@ -1324,7 +1332,7 @@ void CentralLB::ReceiveMigration(LBScatterMsg *m) {
   storedScatterMsg = m;
   if (m->avail_len > 0) lbmgr->setDecidedAvail(m->avail_vector);
   if (m->sync_resume) lbmgr->setStepSyncResume();
-  if (m->rescale_seq != 0) lbmgr->setStepRescale(m->rescale_seq);
+  if (m->rescale_seq != 0) lbmgr->setStepRescale(m->rescale_seq, m->rescale_drops);
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
 #endif
@@ -1345,7 +1353,7 @@ void CentralLB::ReceiveMigration(LBMigrateMsg *m)
   storedMigrateMsg = m;
   lbmgr->setDecidedAvail(m->avail_vector);
   if (m->sync_resume) lbmgr->setStepSyncResume();
-  if (m->rescale_seq != 0) lbmgr->setStepRescale(m->rescale_seq);
+  if (m->rescale_seq != 0) lbmgr->setStepRescale(m->rescale_seq, m->rescale_drops);
 #if CMK_MEM_CHECKPOINT
   CkResetInLdb();
 #endif
@@ -1600,9 +1608,22 @@ void CentralLB::RescaleStepDone(CkReductionMsg *m)
   int finished = 0;
   if (lbmgr->rescaleAtStep(lbmgr->stepRescale(), d, step() - 1, &finished))
     _ckRescaleOrderRequestPoint(
-        CkCallback(CkIndex_CentralLB::RescalePointDone(nullptr), thisProxy[0]));
+        CkCallback(CkIndex_CentralLB::RescalePointDone(nullptr), thisProxy[0]),
+        lbmgr->rescalePointKeep());
   else
     thisProxy.ResumeAfterRescale(rescaleBalancing, finished);
+#endif
+}
+
+void CentralLB::rescaleReset()
+{
+#if CMK_LBDB_ON
+  CkAssert(stats_msg_count == 0);
+  delete [] statsMsgsList;
+  statsMsgsList = NULL;
+  delete statsData;
+  statsData = NULL;
+  st = SpanningTree();
 #endif
 }
 
@@ -2189,7 +2210,10 @@ void CLBStatsMsg::pup(PUP::er &p) {
 
   p|avail_vector;
   p|sync_resume;
-  if (from_pe == 0) p|rescale_seq;
+  if (from_pe == 0) {
+    p|rescale_seq;
+    p|rescale_drops;
+  }
 }
 
 // CkMarshalledCLBStatsMessage is used in the marshalled parameter in

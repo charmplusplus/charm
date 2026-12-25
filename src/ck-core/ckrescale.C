@@ -7,6 +7,10 @@
 #include "ckcallback-ccs.h"
 #include "ckcheckpoint.h"
 #include "persistent.h"
+#include "qd.h"
+#include "spanningTree.h"
+#include "LBManager.h"
+#include <algorithm>
 
 // init.C
 bool _ckExitStarted();
@@ -14,6 +18,8 @@ bool _ckInitDone();
 bool _ckInCkExit();
 void _ckReleaseHeldExit();
 extern bool _ckRescalable;
+extern int _ringtoken;
+extern CmiSpanningTreeInfo *_topoTree;
 #if CMK_GPU
 int CkDeviceChannelCount();
 #endif
@@ -26,7 +32,15 @@ namespace {
 // detection does not count.
 struct RescalePointMsg {
   char header[CmiMsgHeaderSizeBytes];
+  int numKeep;   // the length of keep: CkNumPes(), or 0 when every PE stays
+  char keep[1];  // nonzero for a PE that stays
 };
+
+// The rescale point being reached removes PEs (every process).
+bool g_removes = false;
+
+int g_oldNode = 0, g_oldCount = 0;       // set at each point
+int g_startNode = -1, g_startCount = 0;  // set at the first point that removes PEs
 
 // PE 0: a rescale point is ordered, whether a rescale request ordered it
 // (_ckRescaleOrderRequestPoint), and the callback for its outcome.
@@ -61,11 +75,14 @@ void finishOrder(int outcome) {
 // "Charm++'s check at the rescale point".
 const int kCheckKinds[] = {CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_PAIR,
                            CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_OPEN,
+                           CMI_RESCALE_POINT_PAIR, CMI_RESCALE_POINT_OPEN,
                            CMI_RESCALE_POINT_PAIR, CMI_RESCALE_POINT_OPEN};
 const char *const kCheckNames[] = {"reduction rounds", "reduction messages",
                                    "section contributions", "migration holds",
                                    "migrations and post messages",
-                                   "regions and channels"};
+                                   "regions and channels",
+                                   "entry method messages",
+                                   "quiescence detection"};
 const int kCheckEntries = sizeof(kCheckKinds) / sizeof(kCheckKinds[0]);
 
 // Fills this process's values, in the order of kCheckKinds. Reads only.
@@ -80,22 +97,32 @@ void pointCheck(long *v) {
   v[4] = CkMigrationHeldRecords();
   v[5] = (long)started;
   v[6] = (long)finished;
-  // One entry for the three (reconverse takes at most 8 values).
+  // One entry for the three.
   int refused[3];
   _ckRescaleRefusedState(refused);
   v[7] = refused[0] + refused[1] + refused[2];
+  // Checked only when PEs leave: a message that is still counted would be lost
+  // or would name PEs that are gone, and the counts start again from zero.
+  const QdState *qd = CpvAccess(_qd);
+  v[8] = g_removes ? (long)CpvAccess(_qd)->getCreated() : 0;
+  v[9] = g_removes ? (long)CpvAccess(_qd)->getProcessed() : 0;
+  v[10] = g_removes && qd->active();
 }
 
 // Does nothing once PE 0 has started the exit or held an exit request.
-void orderPoint(const CkCallback &done, bool forRequest) {
+void orderPoint(const CkCallback &done, bool forRequest,
+                const std::vector<char> &keep = {}) {
   CkAssert(!g_ordered);
   if (_ckExitStarted()) return;
   g_ordered = true;
   g_forRequest = forRequest;
   g_done = done;
-  RescalePointMsg *m = (RescalePointMsg *)CmiAlloc(sizeof(RescalePointMsg));
+  const int size = sizeof(RescalePointMsg) + keep.size();
+  RescalePointMsg *m = (RescalePointMsg *)CmiAlloc(size);
+  m->numKeep = keep.size();
+  std::copy(keep.begin(), keep.end(), m->keep);
   CmiSetHandler(m, _ckRescalePointHandlerIdx);
-  CmiSyncBroadcastAllAndFree(sizeof(RescalePointMsg), (char *)m);
+  CmiSyncBroadcastAllAndFree(size, (char *)m);
 }
 
 } // namespace
@@ -104,6 +131,11 @@ void _ckRescaleInit() {
   if (_ckRescalable && CmiMyRank() == 0)
     CmiRescaleSetPointCheck(kCheckEntries, kCheckKinds, kCheckNames, pointCheck);
 }
+
+int _ckRescaleOldNode() { return g_oldNode; }
+bool _ckRescaleMoved() { return g_startNode >= 0; }
+int _ckRescaleStartNode() { return g_startNode >= 0 ? g_startNode : CmiMyNode(); }
+int _ckRescaleStartCount() { return g_startNode >= 0 ? g_startCount : CmiNumNodes(); }
 
 bool CkRescalable() { return CmiRescaleRefusal() == nullptr; }
 
@@ -119,8 +151,8 @@ void _ckRescaleRefusedState(int *counts) {
   counts[2] = CmiPersistentHandleCount();
 }
 
-void _ckRescaleOrderRequestPoint(const CkCallback &done) {
-  orderPoint(done, true);
+void _ckRescaleOrderRequestPoint(const CkCallback &done, const std::vector<char> &keep) {
+  orderPoint(done, true, keep);
 }
 
 void CkRescaleOrderPoint(const CkCallback &done) {
@@ -157,6 +189,8 @@ void CkRescaleOrderPoint(const CkCallback &done) {
 // On every PE. The message is freed before ConverseCleanup, which does not
 // return when the rescale is carried out.
 void _ckRescalePointHandler(void *msg) {
+  const RescalePointMsg *m = (RescalePointMsg *)msg;
+  std::vector<char> keep(m->keep, m->keep + m->numKeep);
   CmiFree(msg);
   if (!_ckInitDone())
     CkAbort("Rescale point: PE %d has not finished Charm++ startup: order the "
@@ -172,15 +206,41 @@ void _ckRescalePointHandler(void *msg) {
             "method while a rescale point is ordered; wait in a [threaded] "
             "entry method or with a callback instead\n",
             CkMyPe());
-  CmiRescaleRequest(nullptr, CmiNumNodes(), CmiNumNodes());
+  // One PE per process: a PE's number is its process's.
+  const int left = std::count(keep.begin(), keep.end(), 0);
+  g_removes = left > 0;
+  g_oldNode = CmiMyNode();
+  g_oldCount = CmiNumNodes();
+  CmiRescaleRequest(left > 0 ? keep.data() : nullptr, CmiNumNodes(), CmiNumNodes() - left);
+  std::vector<char>().swap(keep);  // ConverseCleanup may not return
   CmiSetRescalePending(1);
   if (ConverseCleanup() == CMI_RESCALE_POSTPONED) {
     CmiSetRescalePending(0);
+    g_removes = false;
     if (CkMyPe() == 0) finishOrder(CK_RESCALE_POSTPONED);
   }
 }
 
 void CkRescaleResume() {
+  g_removes = false;
+  if (CmiRescaleMembershipChanged()) {
+    if (g_startNode < 0) {
+      g_startNode = g_oldNode;
+      g_startCount = g_oldCount;
+    }
+    // The trees over the processes come first: the resets below use them.
+    if (CkMyRank() == 0) {
+      ST_RecursivePartition_forgetTrees();
+      _topoTree = ST_RecursivePartition_getTreeInfo(0);
+      _ringtoken = std::min(_ringtoken, CkNumPes());
+    }
+    CpvAccess(_qd)->rescaleReset();
+    CkpvAccess(_ckReductionCounts) = CkReductionCounts();
+    CkResetMigrationCounts();
+#if CMK_LBDB_ON
+    LBManager::Object()->rescaleReset();
+#endif
+  }
   // Before finishOrder: done may start a reduction or send to an element.
   CkReductionRescaleReset();
   CkLocationRescaleReset();
