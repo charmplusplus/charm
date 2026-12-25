@@ -727,6 +727,22 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
   }
 }
 
+// The name of a group or nodegroup of this PE that has no migration constructor,
+// or null.
+const char *CkGroupWithoutMigCtor()
+{
+  auto find = [](const GroupIDTable &ids, GroupTable *table) -> const char * {
+    for (const CkGroupID &id : ids) {
+      const ChareInfo *c = _chareTable[table->find(id).getcIdx()];
+      if (c->migCtor == -1) return c->name;
+    }
+    return nullptr;
+  };
+  const char *name = find(*CkpvAccess(_groupIDTable), CkpvAccess(_groupTable));
+  return name != nullptr ? name
+                         : find(CksvAccess(_nodeGroupIDTable), CksvAccess(_nodeGroupTable));
+}
+
 void CkPupGroupData(PUP::er &p
   )
 {

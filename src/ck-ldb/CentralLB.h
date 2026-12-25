@@ -122,6 +122,8 @@ public:
   void RescalePointDone(CkDataMsg *m);
   void ResumeAfterRescale(int balancing, int finishedSeq);
   void rescaleReset() override;
+  // The step has no arrivals here (ResumeClients).
+  void rescaleJoined() override { future_migrates_expected = 0; }
 
   // manual start load balancing
   inline void StartLB() { thisProxy.ProcessAtSync(); }

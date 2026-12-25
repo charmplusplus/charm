@@ -1609,7 +1609,7 @@ void CentralLB::RescaleStepDone(CkReductionMsg *m)
   if (lbmgr->rescaleAtStep(lbmgr->stepRescale(), d, step() - 1, &finished))
     _ckRescaleOrderRequestPoint(
         CkCallback(CkIndex_CentralLB::RescalePointDone(nullptr), thisProxy[0]),
-        lbmgr->rescalePointKeep());
+        lbmgr->rescalePointKeep(), lbmgr->rescalePointJoining());
   else
     thisProxy.ResumeAfterRescale(rescaleBalancing, finished);
 #endif

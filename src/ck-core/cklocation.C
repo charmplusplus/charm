@@ -3699,7 +3699,8 @@ ck::objid::Tranche* CkLocMgr::getTranche()
               l.nodesAtLaunch, l.expandFactor, l.keyBits, l.uniqueBits,
               (int)ck::ObjID::bits::PAYLOAD_BITS, thisgroup.idx);
     ck::objid::Tranche* t = new ck::objid::Tranche();
-    if (!restoredFromCheckpoint)
+    // A process that joined later has no share.
+    if (!restoredFromCheckpoint && _ckRescaleStartNode() < _ckRescaleStartCount())
     {
       // A new array: this process's share of the initial region, no message needed.
       const CmiUInt8 size = initialTrancheSize(l);

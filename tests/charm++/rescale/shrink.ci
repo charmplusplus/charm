@@ -31,17 +31,17 @@ mainmodule shrink {
     entry void balance();
     entry void count();
   };
-  group Late {
+  group [migratable] Late {
     entry Late();
     entry void ping();
   };
-  group Branch {
+  group [migratable] Branch {
     entry Branch();
     entry void make(int round);
     entry void pingLate();
     entry void ping(int it);
   };
-  nodegroup NodeBranch {
+  nodegroup [migratable] NodeBranch {
     entry NodeBranch();
     entry [exclusive] void ping(int it);
   };

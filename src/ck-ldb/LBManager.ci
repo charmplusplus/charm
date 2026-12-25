@@ -19,7 +19,7 @@ module LBManager {
     entry void collectObjLoads();
     entry void objLoadsCollected(CkReductionMsg* m);
     // A rescale request (CkRescaleRequest), announced to every PE.
-    entry void RescaleAnnounced(int seq);
+    entry void RescaleAnnounced(int seq, std::vector<char> keep);
     initnode void initnodeFn();
   };
 

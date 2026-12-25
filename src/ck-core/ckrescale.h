@@ -2,8 +2,9 @@
  * No-restart rescale: Charm++'s side of reconverse's rescale point. A build
  * with --enable-shrinkexpand can run a program started with +rescalable (one
  * PE per process) through a rescale point, after which every process runs
- * _initCharm again and keeps its state. A rescale keeps every PE (a no-op) or
- * removes some of them; it cannot add any yet. Usage is in the manual, section
+ * _initCharm again and keeps its state. A rescale keeps every PE (a no-op),
+ * removes some of them or takes in processes started later (+rescale_contact,
+ * +rescale_join). Usage is in the manual, section
  * "Malleability: Shrink/Expand Number of Processors"; the mechanism is in
  * doc/internals/rescale.md.
  */
@@ -64,7 +65,9 @@ struct CkRescaleReply {
 // (default 10) of them. Returns the request's number (1, 2, ...). reply is
 // sent once, with CK_RESCALE_CARRIED_OUT, CK_RESCALE_SUPERSEDED (a newer
 // request replaced this one before its rescale point) or CK_RESCALE_REFUSED.
-// targetNumPes must be the number of PEs kept, and PE 0 must stay. The step
+// PE 0 must stay. If targetNumPes is larger than the number of PEs kept,
+// processes that wait to join (CkRescaleWaiting) become the last PEs; the
+// request is refused if too few wait. It must not be smaller. The step
 // moves the array elements off the PEs that leave; everything else on them is
 // lost. With n PEs afterwards, a PE numbered below n keeps its number and the
 // others that stay take, in order, the numbers of those that left. A process
@@ -73,6 +76,18 @@ struct CkRescaleReply {
 // finished. The manual, section "No-restart rescale", lists the refusals and
 // the rule for programs.
 int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply);
+
+// On PE 0: the number of processes that wait to join this job. They were
+// started with the same program and options plus +rescale_join <file>, and the
+// job with +rescale_contact <file>. A process that joins gets the readonlies
+// and PE 0's copy of every group and nodegroup, as a restart on more PEs does,
+// so these need migration constructors and pup routines. It has no array
+// elements until a load balancing step moves some there.
+int CkRescaleWaiting();
+
+// On this PE: the PEs that the newest request announced here removes, in the
+// numbering of now; empty when no request is armed or none leaves.
+std::vector<int> CkRescaleLeavingPes();
 
 // On this PE: the number of the newest request announced here and not
 // carried out or refused since; 0 when none.
@@ -93,12 +108,17 @@ void CkRescaleOnRequest(const CkCallback &cb);
 void _ckRescaleInit();
 extern int _ckRescalePointHandlerIdx;
 void _ckRescalePointHandler(void *msg);
+// A PE that has just joined: the readonlies, groups and nodegroups from PE 0.
+extern int _ckRescaleStateHandlerIdx;
+void _ckRescaleStateHandler(void *msg);
 // PE 0: a rescale point is ordered and has not been carried out or postponed.
 bool _ckRescalePointOrdered();
 // PE 0: orders a rescale point for a rescale request (LBManager.C), during
 // which a call of CkRescaleOrderPoint is answered with CK_RESCALE_POSTPONED
-// after the point ends. After it the PEs whose entry in keep is zero have left (empty: all stay).
-void _ckRescaleOrderRequestPoint(const CkCallback &done, const std::vector<char> &keep);
+// after the point ends. After it the PEs whose entry in keep is zero have left
+// (empty: all stay), and joining processes that wait have become PEs.
+void _ckRescaleOrderRequestPoint(const CkCallback &done, const std::vector<char> &keep,
+                                 int joining);
 // This PE's state that a rescale refuses: regions, counters, targets and
 // destroys in progress of the persistent family; device channel ends;
 // Converse persistent channel ends.
@@ -109,9 +129,12 @@ void CkRescaleResume();
 // This process's number before the last rescale.
 int _ckRescaleOldNode();
 // Whether a rescale of this run has changed the set of processes, and this
-// process's number and the number of processes at the start of the run.
+// process's number and the number of processes at the start of the run. A
+// process that joined later has the next number not used by any before it.
 bool _ckRescaleMoved();
 int _ckRescaleStartNode();
 int _ckRescaleStartCount();
+// The process number in the ids of groups created on this process.
+int _ckRescaleGroupNode();
 
 #endif

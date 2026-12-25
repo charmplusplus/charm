@@ -1,18 +1,19 @@
 /*
- * Rescales that remove PEs from a running job (CkRescaleRequest), one PE per
- * process.
+ * Rescales that remove PEs from a running job and add PEs to it
+ * (CkRescaleRequest), one PE per process.
  *
  *   shrink <list> [<list> ...] +rescalable +balancer GreedyRefineCentralLB
  *
  * Each list names the PEs that leave in one rescale, in the numbering of that
- * moment ("3" or "1,3"). Main runs iterations. In each, every Cell of a 1D
+ * moment ("3" or "1,3"), and may end in :<n>: n processes join (":2", "1:1");
+ * expand.sh starts them. Main runs iterations. In each, every Cell of a 1D
  * array adds to its value, sends it to the next Cell and contributes the sum
  * of its own value and the one it received; every branch of a group and of a
  * nodegroup contributes 1. Main checks the sum against its own computation and
  * the counts against CkNumPes(). Every second iteration ends with a load
  * balancing step, after which Main counts the Cells on each PE. A request is
  * made at the start of an iteration when none is waiting; after its reply Main
- * checks CkNumPes(). At the start and after each rescale every PE creates a
+ * checks CkNumPes(). Every PE that joined must hold Cells at the end. At the start and after each rescale every PE creates a
  * group (Late) and inserts elements into an array whose ids are not packed
  * indices (Extra). Four iterations after the last rescale Main counts the
  * Extras and the branches of every Late whose creating PE is still there, waits
@@ -47,7 +48,14 @@ static CmiInt8 valueAfter(int index, int it) {
 }
 
 class Main : public CBase_Main {
-  std::vector<std::vector<int>> lists;
+  struct Change {
+    std::vector<int> leave;
+    int join;
+  };
+  std::vector<Change> lists;
+  std::vector<int> latesOf;  // the Late groups made on each PE
+  std::vector<int> lastCensus;
+  int joined = 0;            // the PEs from here on joined in the last rescale
   size_t requested = 0, carried = 0;
   int it = -1, waiting = 0, after = 0, expectPes;
   size_t made = 0;
@@ -70,13 +78,18 @@ public:
         section = true;
         continue;
       }
-      std::vector<int> l;
+      Change l = {{}, 0};
+      if (char *colon = strchr(m->argv[i], ':')) {
+        l.join = atoi(colon + 1);
+        *colon = 0;
+      }
       for (char *t = strtok(m->argv[i], ","); t != nullptr; t = strtok(nullptr, ","))
-        l.push_back(atoi(t));
+        l.leave.push_back(atoi(t));
       lists.push_back(l);
     }
     delete m;
-    expectPes = CkNumPes();
+    expectPes = joined = CkNumPes();
+    latesOf.assign(CkNumPes(), 0);
     mainProxy = thisProxy;
     numCells = 5 * CkNumPes() + 1;
     cells = CProxy_Cell::ckNew(numCells);
@@ -108,6 +121,7 @@ public:
     if (made <= carried) {  // the first time before any rescale
       if (made > 0) extras.beginInserting();
       branches.make(made++);
+      for (int &n : latesOf) n++;
       numExtras += EXTRAS * CkNumPes();
       CkStartQD(CkCallback(CkIndex_Main::inserted(), thisProxy));
       return;
@@ -115,6 +129,8 @@ public:
     if (carried == lists.size() && after++ == 4) {
       quiet = true;
       waiting = 1;
+      for (int pe = joined; pe < CkNumPes(); pe++)
+        if (lastCensus.at(pe) == 0) CkAbort("shrink: PE %d joined and holds no Cells\n", pe);
       extras.count();
       // Every PE has made one in each round it was there for.
       numLate = lateNow();
@@ -129,14 +145,19 @@ public:
       CkStartQD(CkCallback(CkIndex_Main::inserted(), thisProxy));
       return;
     }
+    if (requested == carried && requested < lists.size() && it >= 0 &&
+        CkRescaleWaiting() < lists[requested].join) {
+      thisProxy.next();
+      return;
+    }
     it++;
     if (early && it == 0) extras(99, 0, 0, 1, 2, 3).early();
     if (it > 60) CkAbort("shrink: no reply after 60 iterations\n");
     if (requested == carried && requested < lists.size() && it > 0) {
       std::vector<char> keep(CkNumPes(), 1);
-      for (int pe : lists[requested]) keep.at(pe) = 0;
-      requested++;
-      expectPes = CkNumPes() - lists[requested - 1].size();
+      const Change &c = lists[requested++];
+      for (int pe : c.leave) keep.at(pe) = 0;
+      expectPes = CkNumPes() - c.leave.size() + c.join;
       CkRescaleRequest(expectPes, keep.data(),
                        CkCallback(CkIndex_Main::replied(nullptr), thisProxy));
     }
@@ -167,6 +188,7 @@ public:
       line += " " + std::to_string(n[pe]);
       total += n[pe];
     }
+    lastCensus.assign(n, n + len);
     CkPrintf("shrink: iteration %d, %d PEs, Cells per PE:%s\n", it, CkNumPes(), line.c_str());
     if (total != numCells || len != CkNumPes())
       CkAbort("shrink: %d Cells on %d PEs, expected %d on %d\n", total, len, numCells,
@@ -184,7 +206,11 @@ public:
     part();
   }
 
-  int lateNow() const { return (int)made * CkNumPes(); }
+  int lateNow() const {
+    int n = 0;
+    for (int k : latesOf) n += k;
+    return n;
+  }
 
   void lateCount(int n) {
     if (n != CkNumPes()) CkAbort("shrink: a Late group counted %d, expected %d\n", n, CkNumPes());
@@ -213,7 +239,14 @@ public:
     if (early && carried == 0 && (r.postponements == 0 || !gotEarly))
       CkAbort("shrink: %d postponements, early message %s\n", r.postponements,
               gotEarly ? "arrived" : "not arrived");
-    carried++;
+    const Change &c = lists[carried++];
+    std::vector<int> now(CkNumPes(), 0);
+    for (int pe = 0; pe < (int)latesOf.size(); pe++) {
+      const int k = CmiRescaleNewNode(pe);
+      if (k >= 0) now.at(k) = latesOf[pe];
+    }
+    latesOf = now;
+    joined = CkNumPes() - c.join;
   }
 };
 
@@ -274,6 +307,7 @@ public:
 class Late : public CBase_Late {
 public:
   Late() {}
+  Late(CkMigrateMessage *m) : CBase_Late(m) {}
   void ping() {
     int one = 1;
     contribute(sizeof(int), &one, CkReduction::sum_int,
@@ -286,6 +320,7 @@ class Branch : public CBase_Branch {
 
 public:
   Branch() {}
+  Branch(CkMigrateMessage *m) : CBase_Branch(m) {}
   void make(int round) {
     if (thisIndex != CkMyPe()) CkAbort("shrink: branch %d on PE %d\n", thisIndex, CkMyPe());
     late.push_back(CProxy_Late::ckNew());
@@ -304,6 +339,7 @@ public:
 class NodeBranch : public CBase_NodeBranch {
 public:
   NodeBranch() {}
+  NodeBranch(CkMigrateMessage *m) : CBase_NodeBranch(m) {}
   void ping(int) {
     int one = 1;
     contribute(sizeof(int), &one, CkReduction::sum_int,

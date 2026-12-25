@@ -1080,7 +1080,7 @@ void _createNodeGroup(CkGroupID groupID, envelope *env)
 // The numbers in a group id made on another PE than 0: those of the start of the
 // run, which a rescale does not reuse. Equal to the current ones until PEs leave
 // (then one PE per process).
-static int startNumber(int now) { return _ckRescaleMoved() ? _ckRescaleStartNode() : now; }
+static int startNumber(int now) { return _ckRescaleMoved() ? _ckRescaleGroupNode() : now; }
 static int startCount(int now) { return _ckRescaleMoved() ? _ckRescaleStartCount() : now; }
 
 static CkGroupID _groupCreate(envelope *env)

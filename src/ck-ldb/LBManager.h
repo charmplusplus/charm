@@ -387,6 +387,7 @@ class LBManager : public CBase_LBManager
   // (RescaleAnnounced) and not finished since, the newest finished one, the
   // current step's.
   int rescale_armed = 0;
+  std::vector<int> rescale_leaving;  // the PEs that the armed request removes
   int rescale_finished = 0;
   int step_rescale = 0;
   bool step_rescale_drops = false;
@@ -443,9 +444,10 @@ class LBManager : public CBase_LBManager
   // "The request and the load balancing step"). PE 0 keeps the request; every
   // PE keeps the number of the newest request announced to it.
   int rescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply);
-  void RescaleAnnounced(int seq);  // entry, every PE
+  void RescaleAnnounced(int seq, std::vector<char> keep);  // entry, every PE
   void rescaleFinished(int seq);
   int rescaleArmed() const { return rescale_armed; }
+  const std::vector<int>& rescaleLeaving() const { return rescale_leaving; }
   // PE 0: the request a step whose statistics are built now carries, or 0.
   int rescaleSeqForStep() const { return rescale_pending.seq; }
   // PE 0: ... and whether that request removes PEs.
@@ -453,8 +455,14 @@ class LBManager : public CBase_LBManager
   // PE 0: the PEs that stay after the rescale point ordered for a request;
   // empty when all do.
   std::vector<char> rescalePointKeep() const;
-  // On every PE that stayed, after PEs have left and before anything else runs.
+  // PE 0: the number of processes that join at it.
+  int rescalePointJoining() const;
+  // On every PE that stayed, after the PEs have changed and before anything else
+  // runs.
   void rescaleReset();
+  // On a PE that has just joined, whose branch was unpacked from PE 0's in the
+  // middle of the step that carried the request.
+  void rescaleJoined();
   // The request the current step carries (from its decision), until this PE's
   // ResumeClients. The step is resumed on every PE together.
   void setStepRescale(int seq, bool drops = false)
