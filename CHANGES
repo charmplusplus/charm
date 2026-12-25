@@ -213,7 +213,9 @@ Since beta1:
   step counts and restart (#4329); charmxi crash on an entry
   X(CkMigrateMessage*) (#4314); --build-shared links (#4318); the AMPI
   example Cjacobi3D jacobi-get (#4396); CentralPredictor read past its
-  data (#4296).
+  data (#4296). A build with the nolb word (CMK_LBDB_ON=0) compiles; it
+  had not since 2021 (#XXXX; the classic line has the same fix since
+  8.1.1, #3904).
 
 Runtime (reconverse):
 
