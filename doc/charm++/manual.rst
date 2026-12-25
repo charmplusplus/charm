@@ -3572,8 +3572,9 @@ Options:
   load before it is within ``T`` times the mean process load of its
   target (default 0.005). With 0 the cuts are exact, which can take
   more rounds.
-- ``+LBSFCRounds R``: the most search rounds of a step (default 4);
-  after the last one the closest cut found is taken.
+- ``+LBSFCRounds R``: the most search rounds of a step (default 8);
+  after the last one the closest cut found is taken. A step from a
+  placement along the curve stops after 1 or 2 rounds.
 - ``+LBDebug 1`` prints, per step, the rounds, the messages of the step
   and the decision time; ``+LBDebug 2`` adds a line per process.
 
@@ -3590,14 +3591,14 @@ Limits:
   the curve (element i on PE i % P, as ``RRMap``, the default map of an
   array created without dimensions, places them; a random spread; or the
   step after another balancer), every process holds objects all along
-  the curve, the search for the cuts takes more rounds (2 to 7 in a
+  the curve, the search for the cuts needs more rounds (2 to 7 in a
   model of 4 to 64 processes, against 1 or 2 from a placement along the
   curve), PE 0 receives up to one record per object, and most objects
   move. When the rounds run out, a cut is taken at the closer side of
-  its last bracket: that step can end a little unbalanced (up to 9%
-  above the mean in the model, at 64 processes of one PE) and the next
-  one moves objects again. ``+LBSFCRounds 8`` avoids this in every case
-  of the model, and costs nothing at steps that need fewer rounds.
+  its last bracket: that step can end a little unbalanced and the next
+  one moves objects again. The default cap of 8 covered every case of
+  the model; at a cap of 4 a step ended up to 9% above the mean (64
+  processes of one PE).
 - Under manual load balancing (``TurnManualLBOn``) every PE must call
   ``CkStartLB``, as for DistributedLB and DiffusionLB; a call on one PE
   starts the step on that PE only, and the step does not finish.

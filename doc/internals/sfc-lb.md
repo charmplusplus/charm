@@ -41,7 +41,9 @@ statistics and the strategy (`DistBaseLB` reads the statistics in
 `gpuLoadsReady` and runs the strategy from a later message) is left out of the
 curve, since its `LBObj` is gone or belongs to another object. An object with a
 key or a position that left stays in the curve, and `DistBaseLB` turns an
-order for it into `MissMigrate` (M112). SFCLB keeps no copy of the slots of its own. The
+order for it into `MissMigrate` (M112); if its new PE's statistics hold it
+too, it is counted twice in that step's loads, and no wrong move follows,
+since the order from the PE it left becomes `MissMigrate`. SFCLB keeps no copy of the slots of its own. The
 accessors read the slot offsets from a Cpv, so the strategy runs on the PE's
 own thread; `DistBaseLB` has no helper-thread path (`strategyOffThreadOk` is a
 `CentralLB` member). An object with none of the three
@@ -119,7 +121,7 @@ since a process can be a step ahead of its parent.
    vector (empty when every PE is available). Each root then computes its
    objects' keys, sorts them, and computes the shares and targets.
 3. **Histogram rounds** (two collectives per round, at most `+LBSFCRounds`,
-   default 4). Skipped when there is one chunk or no object.
+   default 8). Skipped when there is one chunk or no object.
    - Probes: each root contributes probe points; PE 0 sorts them, drops
      duplicates and probes it already knows, and sends the new ones down.
    - Histogram: each root contributes, for every new probe, the load and the
@@ -127,7 +129,7 @@ since a process can be a step ahead of its parent.
      of each probe. PE 0 keeps every probe with its prefix, settles the
      targets it can (below), and sends the state of every target down: settled
      with its boundary, or open with its bracket.
-4. **Overlaps** (collective 4). Each root assigns its objects to chunks by
+4. **Overlaps** (the last collective). Each root assigns its objects to chunks by
    binary search on the boundaries and contributes (process, chunk, count) for
    each chunk it holds objects of, usually one to three. PE 0 relabels the
    chunks and sends down the process of each chunk and, per process, how many
@@ -209,17 +211,18 @@ random spread, or the step after a balancer that ignores the curve, costs more t
 step from an SFC placement, in three ways:
 
 - **Rounds.** Every process holds objects all along the curve, so every bracket
-  spans several roots and only sampling narrows it. In a Python model of the
-  decision (uniform loads, default options, the phases above), over 11 layouts
-  of 4 to 64 processes from an interleaved start and 5 random starts each: the
-  first step took 2 to 7 rounds (most 3 or 4); 10 of the 66 starts reached the
-  cap of 4 with a target open, which is then settled at the closer side of its
-  bracket: that step ended at most 8.6% above the mean (64 processes of one PE,
-  interleaved; the others within 1.2%), and the next step, on the same loads,
-  moved 308 objects over all 66. `+LBSFCRounds 8` settled every start of the
-  model's sweep within the tolerance, with no move at the next step; a step
-  from an SFC placement takes 1 or 2 rounds, so the larger cap costs nothing
-  there. Before the phases, the same sweep reached the cap in 387 targets and
+  spans several roots and only sampling narrows it, by about s + 1 per round
+  whatever the number of processes. In a Python model of the decision (uniform
+  loads, the phases above), over 11 layouts of 4 to 64 processes from an
+  interleaved start and 5 random starts each, the first step needs 2 to 7
+  rounds (most 3 or 4). At the default cap of 8 every start of the sweep
+  settles within the tolerance and the next step, on the same loads, moves
+  nothing. A step from an SFC placement stops after 1 or 2 rounds, so the cap
+  costs nothing there. A target still open at the cap is settled at the closer
+  side of its bracket: at a cap of 4, 10 of the 66 starts reached it, that step
+  ended at most 8.6% above the mean (64 processes of one PE, interleaved; the
+  others within 1.2%), and the next steps moved 308 objects over all 66. Before
+  the phases, at a cap of 4, the same sweep reached the cap in 387 targets and
   the next steps moved 38,136 objects (16 processes of one PE, interleaved,
   ended at 3.7 times the mean).
 - **Overlaps.** Each root sends PE 0 one pair per chunk it holds objects of: up
@@ -303,7 +306,8 @@ elements only, which mixes keys with array indices, and must abort.
 `-manual 2` runs it under manual load balancing, with every PE calling
 `CkStartLB`. `-map rr` (element i on PE i % P) starts it interleaved in 4
 processes, where the first step must settle within the round cap and the next
-move nothing. Two rows pin the relabels: `-sfckey 1 -map process -inprocess 1`
+move nothing (at `+LBSFCRounds 4`; the rows fail when no root samples at its
+own phase). Two rows pin the relabels: `-sfckey 1 -map process -inprocess 1`
 (the keys run against the index, so without the relabel between processes
 every object changes process) and `sfc/rotate/sfc` with `+LBLoop` in one
 process (after RotateLB the PE ranges must go to the PEs that now hold them).

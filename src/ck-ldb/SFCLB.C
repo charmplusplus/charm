@@ -157,7 +157,7 @@ PUPbytes(SFCLB::Target)
 // before the runtime checks argv for options nothing parsed).
 static int sfcSamples = 4;           // +LBSFCSamples: round-1 probes per process
 static double sfcTolerance = 0.005;  // +LBSFCTolerance: a share of the mean process load
-static int sfcRounds = 4;            // +LBSFCRounds: most histogram rounds per step
+static int sfcRounds = 8;            // +LBSFCRounds: most histogram rounds per step
 
 static void lbinit()
 {
@@ -171,7 +171,7 @@ static void lbinit()
                       "SFCLB: a splitter is accepted within this share of the mean process "
                       "load of its target (default 0.005)");
   CmiGetArgIntDesc(argv, "+LBSFCRounds", &sfcRounds,
-                   "SFCLB: the most histogram rounds of a step (default 4)");
+                   "SFCLB: the most histogram rounds of a step (default 8)");
   if (sfcSamples < 1 || sfcRounds < 1 || !(sfcTolerance >= 0.0))
     CmiAbort("SFCLB: +LBSFCSamples and +LBSFCRounds take 1 or more, +LBSFCTolerance 0 or more\n");
 }
