@@ -82,6 +82,9 @@
 // -selectcheck 1 does the same for its selection between processes
 // (diffusionPlannedLoads and MetricComm, in DiffusionMetric.h): an object goes
 // to a neighbour only when the move lowers the larger of the two planned loads.
+// -withincheck 1 does the same for its placement within a process
+// (diffusionWithinAllocate, in DiffusionWithin.h): an object moves to another
+// PE of its process only when the move lowers the larger of the two PEs' loads.
 //
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
@@ -167,12 +170,14 @@
 //       [-availnone 0] [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread]
 //       [-skew 0] [-blockweights 1/1] [-inprocess 0] [-ghosts 1|0|2] [-grid X] [-noise f]
-//       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-selectcheck 1] [-trigger 1]
+//       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-selectcheck 1]
+//       [-withincheck 1] [-trigger 1]
 //       +balancer GreedyLB
 #include "lbsweep.decl.h"
 
 #include "DiffusionGraph.h"
 #include "DiffusionSelect.h"
+#include "DiffusionWithin.h"
 #if CMK_GPU
 #include "hapi.h"
 #endif
@@ -556,6 +561,35 @@ static int diffusionSelectCheck()
   return bad;
 }
 
+// The cases of -withincheck 1.
+static int diffusionWithinCheck()
+{
+  int bad = 0;
+  auto expect = [&](const char* name, bool ok) {
+    if (!ok) { CkPrintf("lbsweep: within check %s failed\n", name); bad++; }
+  };
+  // A process of 4 PEs, cap = mean x 1.03.
+  auto place = [](const std::vector<double>& load, const std::vector<int>& cur) {
+    return diffusionWithinAllocate(load, cur, std::vector<char>(load.size(), 1), 4, 0.03);
+  };
+  // One object per PE, the two heavier ones above the cap, the heavier of
+  // them on the higher PE: each stays.
+  expect("one per PE stays",
+         place({1.0, 1.2, 0.9, 1.3}, {0, 1, 2, 3}) == std::vector<int>({0, 1, 2, 3}));
+  // Fewer objects than PEs (the cap is below every load): each stays.
+  expect("fewer than PEs stay",
+         place({1.1, 1.0, 1.2}, {3, 1, 2}) == std::vector<int>({3, 1, 2}));
+  // Two objects on PE 0 and PEs 2 and 3 empty: the lighter one moves, to the
+  // lowest empty PE.
+  expect("a doubled PE splits",
+         place({1.0, 0.9, 1.0}, {0, 0, 1}) == std::vector<int>({0, 2, 1}));
+  // An object arriving from another process (-1), heavier than the two that
+  // stay on PEs 0 and 1: it takes an empty PE, 2, not one of theirs.
+  expect("an arrival takes an empty PE",
+         place({1.5, 1.0, 1.0}, {-1, 0, 1}) == std::vector<int>({2, 0, 1}));
+  return bad;
+}
+
 static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
 
 // Reduction layout: fixed slots, then three blocks of CkNumPes() doubles.
@@ -865,6 +899,7 @@ class Main : public CBase_Main
     clusters = 1;
     int graphCheck = 0;
     int selectCheck = 0;
+    int withinCheck = 0;
     gridX = 0;
     noiseFrac = 0.0;
     noiseGroup = 0;
@@ -931,6 +966,7 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-clusters")) clusters = atoi(val);
       else if (!strcmp(o, "-graphcheck")) graphCheck = atoi(val);
       else if (!strcmp(o, "-selectcheck")) selectCheck = atoi(val);
+      else if (!strcmp(o, "-withincheck")) withinCheck = atoi(val);
       else if (!strcmp(o, "-trigger")) triggerMode = atoi(val);
       else if (!strcmp(o, "-evacuate"))
       {
@@ -984,6 +1020,14 @@ class Main : public CBase_Main
       const int bad = diffusionSelectCheck();
       CkPrintf("lbsweep: select check %s\n", bad ? "FAIL" : "PASS");
       if (bad) CkAbort("lbsweep: DiffusionLB's selection failed %d check(s)\n", bad);
+      CkExit();
+      return;
+    }
+    if (withinCheck)
+    {
+      const int bad = diffusionWithinCheck();
+      CkPrintf("lbsweep: within check %s\n", bad ? "FAIL" : "PASS");
+      if (bad) CkAbort("lbsweep: diffusionWithinAllocate failed %d check(s)\n", bad);
       CkExit();
       return;
     }
