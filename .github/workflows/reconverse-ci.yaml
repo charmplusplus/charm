@@ -337,8 +337,7 @@ jobs:
       # Miniapps the miniapps steps leave out until their defects are fixed:
       # amr: its +pe 1 run hits the 120 s watchdog, see issue #4621
       # fft-trans: segfaults in _processHandler at +pe 4, see issue #4620
-      # leanmd: -hop inflight segfaults unpacking a migrating Cell's SDAG buffer (seen on #4643, #4592)
-      MINIAPPS_EXCLUDED: amr fft-trans leanmd
+      MINIAPPS_EXCLUDED: amr fft-trans
     # ubuntu-24.04 (GCC 13), not ubuntu-latest. Since ubuntu-latest became
     # ubuntu-26.04 (GCC 15.2) on 2026-11-17, tests/charm++/ckcoro with
     # +ck_fakemigrate in 2 processes aborts with a double free when the
