@@ -52,7 +52,10 @@
  * C's destroy in counter_first and two_regions completes at once, its
  * callback comes first, and the region's destroy reads the freed Converse
  * counter (on macOS: "CmiCounterLanded: the counter belongs to PE 0"); in
- * owner_deleted the read is the only symptom. In mixed_origins Q2[0]'s record
+ * owner_deleted the read is the only symptom, so that mode fails without the
+ * fix only where the freed record's owner field is overwritten (macOS, and
+ * glibc's tcache key at that offset); the other modes fail by callback order.
+ * In mixed_origins Q2[0]'s record
  * pairs (R, C2) at the arrival, but only counterIds pairs (R, C): without it
  * C's destroy completes at once and its callback comes before R's.
  */

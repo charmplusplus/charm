@@ -195,7 +195,11 @@ Since beta1:
   migrated at a load-balancing step, destroying a counter before its
   region read freed memory and aborted; a region is now paired with its
   counters again at the owner's arrival. A destroy from the owner's
-  unpacking pup aborts with the rule's message (Q36) (#4648).
+  unpacking pup aborts with the rule's message (Q36). After such a
+  migration, a counter destroyed while one of its regions stays live
+  now completes only once that region is destroyed, as for an owner
+  that never migrated; a load-balancing step reached meanwhile aborts
+  with "a destroy is in progress" (#4648).
 
 - Fixed, GPU: CkChannel staged puts no longer register device memory
   when the reader uses IPC (#4369, #4373); the channel watchdog prints

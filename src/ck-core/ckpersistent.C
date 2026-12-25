@@ -775,7 +775,8 @@ void startDeferredDestroys(CkPersistentObj* po) {
 }
 
 // Kale's decision Q36: an owner that migrated at a load-balancing step makes
-// no destroy from its unpacking pup (arrived) to its ResumeFromSync
+// no destroy from its unpacking pup (arrived; until CkPersistentArrived, so
+// also while its zero-copy pup data is in flight) to its ResumeFromSync
 // (stepArrived). Its deletion clears stepArrived.
 void checkNotArriving(const CkPersistentObj* po, const char* call) {
   if (!po->stepArrived && !po->arrived) return;
@@ -784,7 +785,8 @@ void checkNotArriving(const CkPersistentObj* po, const char* call) {
           "region or counter between its arrival at the step and its ResumeFromSync, its pup and ckJustMigrated "
           "included (Q36) [combo M4]: destroy before AtSync, or from ResumeFromSync on. A destroy another object "
           "asks for meanwhile waits in the owner until its ResumeFromSync (for example, set a flag and destroy "
-          "there)\n",
+          "there). An owner deleted before its arrival completed (its array destroyed while its zero-copy pup "
+          "data was in flight) reaches this too\n",
           call, describe(po->self, b, sizeof(b)));
 }
 
