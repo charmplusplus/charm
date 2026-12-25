@@ -173,7 +173,7 @@ Since beta1:
   was resumed by that resume too and ran one iteration ahead; it is now
   resumed once, at the end of the step it joined. An element inserted
   from another element's ResumeFromSync on the same PE no longer
-  receives a ResumeFromSync before its first AtSync (test:
+  receives a ResumeFromSync before its first AtSync (#4652; test:
   load_balancing/resume_once).
 
 - Fixed, checkpoint: PEs that write later keep the directory name
