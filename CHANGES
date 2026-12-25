@@ -184,6 +184,12 @@ Since beta1:
   consecutively (#4531). Crashes after one of two bound arrays, or all
   its elements by a broadcast of ckDestroy, was destroyed (#4460).
 
+- Fixed: a synchronous ckNew of a chare array (and CkDynCreateArray)
+  called off PE 0 now aborts with a message naming the remedy. In a
+  production build, a call from another process, or calls on several
+  PEs of one process at once, could give the new array a collection
+  number already in use, so its elements got another array's ids.
+
 - Fixed, zero-copy: a message leak per nocopy send between processes
   (#4281); a registration leak per post message (#4285); nocopypost
   entry methods on singleton chares now compile (#4277); a [threaded]
