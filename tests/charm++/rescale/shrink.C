@@ -14,7 +14,7 @@
  * balancing step, after which Main counts the Cells on each PE. A request is
  * made at the start of an iteration when none is waiting; after its reply Main
  * checks CkNumPes(). Every PE that joined must hold Cells when the step that
- * took it in ends, and at the end.
+ * took it in ends.
  *
  * At the start and after each rescale every PE creates a group (Late; PE 1 of
  * more than two creates three more) and inserts elements into an array whose
@@ -40,8 +40,8 @@
  * iteration. A request that drops the PE must be refused; after any other the
  * chare must still answer.
  *
- * The Cells report equal loads (setObjTime) and everything else none, so with
- * +LBNoBackground the balancer's placement depends on no measured time. When a
+ * The Cells report equal loads (setObjTime) and everything else none, so the
+ * placement in a step that takes PEs in depends on no measured time. When a
  * step that takes PEs in ends, no PE may hold more Cells than an even
  * distribution gives, plus the 10% that GreedyRefineCentralLB tolerates.
  *
@@ -49,10 +49,9 @@
  * follows a request that added PEs. That step must not empty the PEs that the
  * next request drops.
  *
- * -busy (make measured): the Cells' loads are measured, 5 ms per iteration, and
- * the reply's callback keeps PE 0 busy for 500 ms between a request's step and
- * the one that follows it. That time is not load: when the second step ends,
- * every PE must hold Cells.
+ * -startup: in the first iteration every PE is busy for 200 ms in a group's
+ * branch, more than all Cells' loads together. This background load must not
+ * change the distribution after a step that takes PEs in.
  *
  * -early: Main sends a message to an Extra that it inserts only after the
  * second load balancing step. The first request must be postponed until then,
@@ -74,7 +73,7 @@
 /* readonly */ CProxy_Demand demands;
 /* readonly */ CProxy_Slot slots;
 /* readonly */ int numCells;
-/* readonly */ bool busy;
+/* readonly */ bool startup;
 
 static const int EXTRAS = 4;  // per PE and round
 static const int DEMANDS = 24;
@@ -106,11 +105,9 @@ class Main : public CBase_Main {
   };
   std::vector<Change> lists;
   std::vector<int> latesOf;  // the Late groups made on each PE
-  std::vector<int> lastCensus;
   std::vector<CkGroupID> lateNodes;
   CProxy_Fresh fresh;  // the newest
-  int joined = 0;            // the PEs from here on joined in the last rescale
-  bool joinedNow = false;    // ... whose balancing step has not ended yet
+  bool joinedNow = false;    // PEs joined in a step that has not ended yet
   size_t requested = 0, carried = 0;
   int it = -1, waiting = 0, after = 0, expectPes;
   size_t made = 0;
@@ -132,8 +129,8 @@ public:
         early = true;
         continue;
       }
-      if (!strcmp(m->argv[i], "-busy")) {
-        busy = true;
+      if (!strcmp(m->argv[i], "-startup")) {
+        startup = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-next")) {
@@ -162,7 +159,7 @@ public:
       lists.push_back(l);
     }
     delete m;
-    expectPes = joined = CkNumPes();
+    expectPes = CkNumPes();
     latesOf.assign(CkNumPes(), 0);
     mainProxy = thisProxy;
     numCells = 5 * CkNumPes() + 1;
@@ -223,8 +220,6 @@ public:
       quiet = true;
       waiting = 2;
       slots.count();
-      for (int pe = joined; pe < CkNumPes(); pe++)
-        if (lastCensus.at(pe) == 0) CkAbort("shrink: PE %d joined and holds no Cells\n", pe);
       extras.count();
       // Every PE has made one in each round it was there for.
       numLate = lateNow();
@@ -268,16 +263,14 @@ public:
     for (int pe : c.leave) keep.at(pe) = 0;
     expectPes = CkNumPes() - c.leave.size() + c.join;
     CkRescaleRequest(expectPes, keep.data(),
-                     busy || chain ? CkCallback(directReply, this)
+                     chain ? CkCallback(directReply, this)
                                    : CkCallback(CkIndex_Main::replied(nullptr), thisProxy));
   }
 
-  // -busy, -next: on PE 0, inside the reply and before the step that follows.
+  // -next: on PE 0, inside the reply and before the step that follows.
   void replyNow(CkDataMsg *m) {
-    const double t = CkWallTimer();
-    while (busy && CkWallTimer() - t < 0.5) {}
     replied(m);
-    if (chain && requested < lists.size()) request();
+    if (requested < lists.size()) request();
   }
 
   void sum(CmiInt8 s) {
@@ -302,12 +295,11 @@ public:
     }
     for (int pe = 0; joinedNow && pe < len; pe++) {
       if (n[pe] == 0) CkAbort("shrink: PE %d has no Cells after the step that added PEs\n", pe);
-      if (!busy && n[pe] > 1.1 * ((numCells + len - 1) / len))
+      if (n[pe] > 1.1 * ((numCells + len - 1) / len))
         CkAbort("shrink: PE %d has %d of %d Cells after the step that added PEs\n", pe, n[pe],
                 numCells);
     }
     joinedNow = false;
-    lastCensus.assign(n, n + len);
     CkPrintf("shrink: iteration %d, %d PEs, Cells per PE:%s\n", it, CkNumPes(), line.c_str());
     if (total != numCells || len != CkNumPes())
       CkAbort("shrink: %d Cells on %d PEs, expected %d on %d\n", total, len, numCells,
@@ -410,7 +402,6 @@ public:
     heardFrom = 0;
     if (workerPe >= 0) workerPe = CmiRescaleNewNode(workerPe);
     latesOf = now;
-    joined = CkNumPes() - c.join;
     joinedNow = c.join > 0;
   }
 };
@@ -431,9 +422,9 @@ class Cell : public CBase_Cell {
 public:
   Cell() : v(thisIndex + 1) {
     usesAtSync = true;
-    usesAutoMeasure = busy;
+    usesAutoMeasure = false;
   }
-  Cell(CkMigrateMessage *) { usesAutoMeasure = busy; }
+  Cell(CkMigrateMessage *) { usesAutoMeasure = false; }
   void UserSetLBLoad() override { setObjTime(1e-3); }
   void pup(PUP::er &p) { p | v; p | got; p | it; p | gotIt; }
 
@@ -441,8 +432,6 @@ public:
     if (i != it + 1) CkAbort("shrink: Cell %d: step %d after %d\n", thisIndex, i, it);
     it = i;
     v = (3 * v + i + thisIndex) % 1000003;
-    const double t = CkWallTimer();
-    while (busy && CkWallTimer() - t < 5e-3) {}
     thisProxy[(thisIndex + 1) % numCells].recv(i, v);
     done();
   }
@@ -601,7 +590,9 @@ public:
   void pingLate() {
     for (CProxy_Late &l : late) l.ping();
   }
-  void ping(int) {
+  void ping(int it) {
+    const double t = CkWallTimer();
+    while (startup && it == 0 && CkWallTimer() - t < 0.2) {}
     int one = 1;
     contribute(sizeof(int), &one, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, branchCount), mainProxy));

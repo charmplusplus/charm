@@ -231,7 +231,6 @@ void CentralLB::InvokeLB()
   if (!QueryBalanceNow(step()) || CkNumPes() == 1) {
     // With one PE there is no decision to carry a rescale request: the step
     // takes PE 0's own.
-    takeStepTimes();
     if (CkNumPes() == 1 && QueryBalanceNow(step()) && lbmgr->rescaleSeqForStep() != 0)
       lbmgr->setStepRescale(lbmgr->rescaleSeqForStep(), lbmgr->rescaleKindForStep());
     MigrationDone(0);
@@ -433,17 +432,18 @@ void CentralLB::ReceiveCounts(int *counts, int n)
   else thisProxy.SendStats(); // broadcast call to let everybody start to send stats
 }
 
-void CentralLB::takeStepTimes()
-{
-#if CMK_LBDB_ON
-  if (lbmgr->stepFollowsRescale()) return;
-  StepTimes& t = stepTimes;
-  lbmgr->GetTime(&t.wall, &t.cpu, &t.idle, &t.bgWall, &t.bgCpu);
-#endif
-}
-
 void CentralLB::useStepLoads()
 {
+  // The PEs that joined have measured no background load, and that of the others
+  // includes the rescale: this step balances the elements alone.
+  if (lbmgr->stepFollowsRescale())
+    for (int pe = 0; pe < CkNumPes(); pe++)
+    {
+      statsData->procs[pe].bg_walltime = 0;
+#if CMK_LB_CPUTIMER
+      statsData->procs[pe].bg_cputime = 0;
+#endif
+    }
   // With concurrent, every PE decides, and one that joined has no loads to use.
   if (concurrent) return;
   if (lbmgr->stepFollowsRescale() && !keptLoads.empty())
@@ -489,13 +489,12 @@ void CentralLB::BuildStatsMsg()
   msg->from_pe = CkMyPe();
   //msg->serial = CrnRand();
 
-  takeStepTimes();
-  msg->total_walltime = stepTimes.wall;
-  msg->idletime = stepTimes.idle;
-  msg->bg_walltime = stepTimes.bgWall;
 #if CMK_LB_CPUTIMER
-  msg->total_cputime = stepTimes.cpu;
-  msg->bg_cputime = stepTimes.bgCpu;
+  lbmgr->GetTime(&msg->total_walltime,&msg->total_cputime,
+		   &msg->idletime, &msg->bg_walltime,&msg->bg_cputime);
+#else
+  lbmgr->GetTime(&msg->total_walltime,&msg->total_walltime,
+		   &msg->idletime, &msg->bg_walltime,&msg->bg_walltime);
 #endif
 #if defined(TEMP_LDB)
 	float mytemp=getTemp(CkMyPe()%physicalCoresPerNode);
