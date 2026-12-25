@@ -79,8 +79,9 @@ PE fires a step only when every client's barrier epoch is above its fired
 count, before it resumes that step; so such a client's barrier epoch is at
 least its `lbResumedEpoch`, and its next join counts for a step whose resume
 makes `resumeEpoch()` greater than its `lbWaitEpoch`. (A `migrateMe()` in
-flight across a whole step, outside the manual's rule, can land with a barrier
-epoch below its `lbResumedEpoch`.) The fire of that step is attempted even when
+flight across a whole step, outside the manual's rule, lands with a barrier
+epoch below its new PE's fired count; that PE's resume then sets its
+`lbResumedEpoch` above its barrier epoch.) The fire of that step is attempted even when
 every client of the PE joined it before the PE's resume, so that the resume
 hands none back: `CkSyncBarrier::resumeClients` calls the end receivers before
 the client loop, where each array's location manager releases its
@@ -88,8 +89,9 @@ registration (`LBDatabase::DoneRegisteringObjects`), and the PE's last release
 calls `turnOn`, which calls `checkBarrier`. `CentralLB` and `DistBaseLB` hold
 an anonymous registration from the step's statistics until after the client
 loop (`CentralLB::CheckMigrationComplete`, `DistBaseLB::ResumeClients`), so
-their release is the last; under TreeLB it is the location managers', before
-the loop. resume_once's `twicesolo` runs that case under all three.
+their release is the last; under TreeLB and HybridBaseLB, in a CentralLB step
+that skips balancing, and in a step with no balancer it is the location
+managers', before the loop. resume_once's `twicesolo` runs that case under all three.
 
 On a GPU build `ResumeFromSyncHelper` also leaves joined an element whose move
 this step ordered, with
