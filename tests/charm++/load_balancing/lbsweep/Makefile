@@ -355,8 +355,11 @@ test: lbsweep
 	$(call loopback,-expect sfc/rotate/sfc/rotate -steps 4 -tol 1.3 +balancer SFCLB +balancer RotateLB +LBLoop,SFCLB)
 	# SFCLB's relabel within a process: RotateLB moves every element to the
 	# next PE, and the SFCLB step after it, on unchanged loads, must give each
-	# PE range to the PE that now holds it and move nothing. One process.
+	# PE range to the PE that now holds it and move nothing. One process, in
+	# the 1-process run only.
+ifeq ($(filter 2,$(TESTRUN_PROCS)),)
 	TESTRUN_PROCS=1 $(call run, ./lbsweep +p4 -expect sfc/rotate/sfc -steps 3 -tol 1.05 -profile uniform -nonmig 0 +balancer SFCLB +balancer RotateLB +LBLoop)
+endif
 	# Batches decided off PE 0: on PE 1 (+LBCentPE 1), with and without
 	# +LBAsync, and by the concurrent search of the GPU greedy-refine
 	# balancer, where the PE with the best solution decides.
@@ -591,11 +594,14 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS4) $(call run, ./lbsweep +p8 -expect sfc -tol 1.05 -sfckey 1 -map process -profile uniform -nonmig 0 -inprocess 1 -steps 2 +balancer SFCLB)
 	# SFCLB from an interleaved start (-map rr: element i on PE i % P), where
 	# every process holds objects all along the curve: the histogram rounds
-	# must reach the cuts within the round cap (4 here, below the default), or
-	# a cut is placed at the closer side of its bracket, the step ends above
-	# -tol 1.05, and the next step, on the same loads, moves objects.
+	# must reach the cuts within the round cap, or a cut is placed at the
+	# closer side of its bracket, the step ends above -tol 1.05, and the next
+	# step, on the same loads, moves objects. The first two rows fail when no
+	# root samples at its own phase; the third, with the cap at 3, fails when
+	# either the round-1 samples or the later rounds' samples lose their phase.
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -n 256 -map rr -profile uniform -nonmig 0 -expect sfc -tol 1.05 -steps 3 +balancer SFCLB +LBSFCRounds 4 +LBDebug 1)
 	$(RUN_PROCS4) $(call run, ./lbsweep +p8 -n 1024 -map rr -profile uniform -nonmig 0 -expect sfc -tol 1.05 -steps 3 +balancer SFCLB +LBSFCRounds 4 +LBDebug 1)
+	$(RUN_PROCS4) $(call run, ./lbsweep +p8 -n 1024 -map rr -profile uniform -nonmig 0 -expect sfc -tol 1.05 -steps 3 +balancer SFCLB +LBSFCRounds 3 +LBDebug 1)
 endif
 endif
 

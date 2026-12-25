@@ -306,8 +306,9 @@ elements only, which mixes keys with array indices, and must abort.
 `-manual 2` runs it under manual load balancing, with every PE calling
 `CkStartLB`. `-map rr` (element i on PE i % P) starts it interleaved in 4
 processes, where the first step must settle within the round cap and the next
-move nothing (at `+LBSFCRounds 4`; the rows fail when no root samples at its
-own phase). Two rows pin the relabels: `-sfckey 1 -map process -inprocess 1`
+move nothing: two rows at `+LBSFCRounds 4` fail when no root samples at its
+own phase, and one at `+LBSFCRounds 3` fails when either the round-1 samples
+or the later rounds' samples lose their phase. Two rows pin the relabels: `-sfckey 1 -map process -inprocess 1`
 (the keys run against the index, so without the relabel between processes
 every object changes process) and `sfc/rotate/sfc` with `+LBLoop` in one
 process (after RotateLB the PE ranges must go to the PEs that now hold them).
