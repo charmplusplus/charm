@@ -6,12 +6,13 @@
 #
 #   make CHARM_DIR=../../../../multicore-linux-x86_64-cuda
 
--include ../../../common.mk
-
 OPTS = -O2 -g
 
 CHARM_DIR ?= ../../../..
 CHARMC = $(CHARM_DIR)/bin/charmc $(OPTS)
+# Every run goes through testrun, so that TESTRUN_PROCS and TESTRUN_LAUNCHER
+# (a site run inside a batch allocation) take effect.
+run = $(CHARM_DIR)/bin/testrun $(PRETESTOPTS) $(1) $(TESTOPTS)
 
 LD_LIBS = -module CommonLBs
 
@@ -73,23 +74,26 @@ clean:
 # process and, through testrun, in two. -window 1 checks inside that window
 # in any order: from a put's source-done, called right after the kick is
 # posted, the element's ordered migration must still count as waiting.
+# Every line but one is written for one process (two PEs, on two GPUs where the
+# node has them), whatever TESTRUN_PROCS the caller sets.
+ONE_PROC = TESTRUN_PROCS=1
 RUN_PROCS = TESTRUN_PROCS=2
 CHANROT = -n 32 -rounds 8 -chan 1 -expectmoves 1 +balancer RotateLB +randomized_msgq
 LEAVE_MB = 128
 test: all
-	./$(TARGET) +pe 2 -expectmoves 1 +balancer RotateLB
-	./$(TARGET) +pe 2 -expectmoves 1 +balancer RotateLB +gpupool
-	./$(TARGET) +pe 2 -kb 0 -expectmoves 1 +balancer RotateLB
-	./$(TARGET) +pe 2 -kb 0 -expectmoves 1 +balancer RotateLB +gpupool
-	./$(TARGET) +pe 2 -n 16 -chan 1 -expectmoves 1 +balancer RotateLB
-	./$(TARGET) +pe 2 $(CHANROT)
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -expectmoves 1 +balancer RotateLB )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -expectmoves 1 +balancer RotateLB +gpupool )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -kb 0 -expectmoves 1 +balancer RotateLB )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -kb 0 -expectmoves 1 +balancer RotateLB +gpupool )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -n 16 -chan 1 -expectmoves 1 +balancer RotateLB )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 $(CHANROT) )
 	$(RUN_PROCS) $(call run, ./$(TARGET) +p2 $(CHANROT) )
-	./$(TARGET) +pe 2 -n 8 -window 1 -expectmoves 1 +balancer RotateLB
-	./$(TARGET) +pe 2 -n 16 -kb 8192 +balancer GreedyRefineCentralGPULB
-	./$(TARGET) +pe 2 -n 16 -kb 8192 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
-	./$(TARGET) +pe 2 -n 16 -kb 8192 -migrateme 1 +gpupool +gpupoolsize 16
-	./$(TARGET) +pe 2 -n 16 -kb 8192 -migrateme 1 -oneway 1 -rounds 1 -leave $(LEAVE_MB) -release 2000 +gpupool +gpupoolsize 16
-	./$(TARGET) +pe 2 -n 2 -kb 65536 -migrateme 1 -oneway 1 -rounds 1 -leave 290 -roundlimit 60 +gpupool
-	./$(TARGET) +pe 2 -n 16 -kb 8192 -dropmove 1 -leave 4 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
-	./$(TARGET) +pe 2 -n 16 -kb 8192 -dropmove 1 -chan 1 -leave 4 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
-	./$(TARGET) +pe 2 -n 16 -kb 8192 -dropmove 1 -chan 1 -putback 1 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -n 8 -window 1 -expectmoves 1 +balancer RotateLB )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -n 16 -kb 8192 +balancer GreedyRefineCentralGPULB )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -n 16 -kb 8192 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16 )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -n 16 -kb 8192 -migrateme 1 +gpupool +gpupoolsize 16 )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -n 16 -kb 8192 -migrateme 1 -oneway 1 -rounds 1 -leave $(LEAVE_MB) -release 2000 +gpupool +gpupoolsize 16 )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -n 2 -kb 65536 -migrateme 1 -oneway 1 -rounds 1 -leave 290 -roundlimit 60 +gpupool )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -n 16 -kb 8192 -dropmove 1 -leave 4 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16 )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -n 16 -kb 8192 -dropmove 1 -chan 1 -leave 4 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16 )
+	$(ONE_PROC) $(call run, ./$(TARGET) +p2 -n 16 -kb 8192 -dropmove 1 -chan 1 -putback 1 +balancer GreedyRefineCentralGPULB +gpupool +gpupoolsize 16 )

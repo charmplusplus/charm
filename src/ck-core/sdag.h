@@ -74,6 +74,10 @@ namespace SDAG {
       CkReferenceMsg(msg);
     }
 
+    // The unpacked copy gets this closure's reference and the one the when's
+    // end frees. Dependency::pup adds the third of a buffered message. For a
+    // message in scope in a when (in a continuation) the count is not exact:
+    // see #4623.
     void pup(PUP::er& p) {
       bool hasMsg = msg;
       p | hasMsg;
@@ -223,10 +227,43 @@ namespace SDAG {
 
     int curSpeculationIndex;
 
+    // A buffered message (not yet given to a when body) has three references:
+    // its closure's, the one the when's end frees, and the one it arrived
+    // with, which the when body's delete drops. extraRefs is the last two.
+    static const int extraRefs = 2;
+
+    template <typename F>
+    void forBufferedMsgs(F f) {
+      for (std::list<Buffer*>& lst : buffer)
+        for (Buffer* b : lst) {
+          MsgClosure* mc = dynamic_cast<MsgClosure*>(b->cl);
+          if (mc && mc->msg) f(mc);
+        }
+    }
+
     void pup(PUP::er& p) {
       p | curSpeculationIndex;
       p | entryToWhen;
+      std::vector<void*> before;
+      if (!p.isUnpacking())
+        forBufferedMsgs([&](MsgClosure* mc) { before.push_back(mc->msg); });
       p | buffer;
+      if (p.isUnpacking()) {
+        // MsgClosure::pup gave the copy two references
+        forBufferedMsgs([](MsgClosure* mc) { CkReferenceMsg(mc->msg); });
+      } else {
+        // The pack of a [packed] message freed the message once and
+        // CkPupMessage left a new one with one reference: move the rest.
+        size_t i = 0;
+        forBufferedMsgs([&](MsgClosure* mc) {
+          void* old = before[i++];
+          if (mc->msg == old) return;
+          for (int r = 0; r < extraRefs; r++) {
+            CmiFree(UsrToEnv(old));
+            CkReferenceMsg(mc->msg);
+          }
+        });
+      }
       p | whenToContinuation;
     }
 
@@ -240,8 +277,13 @@ namespace SDAG {
     // Default constructor for migration
     Dependency() { }
 
-    // after a migration free the structures
+    // Frees the structures (after a migration, or with the object). No when
+    // body will get the messages still buffered, so their extra references
+    // are dropped here; ~Buffer drops the closure's.
     ~Dependency() {
+      forBufferedMsgs([](MsgClosure* mc) {
+        for (int r = 0; r < extraRefs; r++) CmiFree(UsrToEnv(mc->msg));
+      });
       for (std::vector<std::list<Buffer*> >::iterator iter = buffer.begin();
            iter != buffer.end(); ++iter) {
         std::list<Buffer*> lst = *iter;

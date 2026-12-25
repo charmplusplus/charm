@@ -19,7 +19,13 @@
 // paragraph says not to.)
 // Iteration 8: AtSyncStart(); AtSyncWait(), a plain step, also after a restart.
 // Iteration 12: a final reduction; main checks the data, the iteration counts
-// and that an element moved, then exits.
+// and that an element moved, prints how many elements the step at iteration 8
+// moved, and exits. With -move8 (given to a restart) it also aborts when that
+// step moved none. A restart counts every restored element as moved
+// (ckJustMigrated), so only the count at iteration 8 shows the restart's step.
+// With -heavy-pe0 the elements on PE 0 carry the load at iteration 8 instead of
+// the rotating half; whether a step can improve either depends on where the
+// step at iteration 4 put the elements.
 // The first run runs all 12 iterations; a restart from the iteration-4
 // checkpoint runs 5..12 again. Each element carries 1024 ints filled with a
 // pattern of its index and checks them every iteration and at the end.
@@ -42,6 +48,14 @@ static const char* phaseName[] = {"RUNNING", "JOINED_AT4", "WAIT_STEP_AT4(in AtS
                                   "WAIT_CKPT_AT4", "STEP_AT8", "DONE"};
 
 static void abortFn(void*, double) { CkAbort("ckpt_async: no progress after the watchdog's report"); }
+
+// This run's arguments; a restart does not run the constructor.
+static bool hasArg(const char* a)
+{
+  for (char** v = CkGetArgv(); *v; v++)
+    if (!strcmp(*v, a)) return true;
+  return false;
+}
 
 class Main : public CBase_Main
 {
@@ -104,15 +118,26 @@ public:
     elems.afterCheckpoint();
   }
 
-  void finished(int allOk, int minIter, int negMaxIter, int negMaxMig)
+  void finished(CkReductionMsg* m)
   {
-    CkPrintf("[CK] final: allOk=%d iterations %d..%d, most migrations of one element %d\n",
-             allOk, minIter, -negMaxIter, -negMaxMig);
+    CkReduction::tupleElement* results = nullptr;
+    int n = 0;
+    m->toTuple(&results, &n);
+    const int* r = (const int*)results[0].data;  // allOk, minIter, -maxIter, -maxMigrations
+    const int moved8 = *(const int*)results[1].data;
+    const int allOk = r[0], minIter = r[1], negMaxIter = r[2], negMaxMig = r[3];
+    delete[] results;
+    delete m;
+    CkPrintf("[CK] final: allOk=%d iterations %d..%d, most migrations of one element %d, "
+             "moved at iteration 8: %d\n",
+             allOk, minIter, -negMaxIter, -negMaxMig, moved8);
     if (allOk != 1 || minIter != NITER || -negMaxIter != NITER)
       CkAbort("ckpt_async: final check failed");
     // The loads rotate, so with a balancer and more than one PE some element moves.
     if (CkNumPes() > 1 && -negMaxMig < 1)
       CkAbort("ckpt_async: no element migrated, so the steps tested nothing");
+    if (moved8 == 0 && hasArg("-move8"))
+      CkAbort("ckpt_async: the step at iteration 8 moved no element (-move8)");
     CkPrintf("[CK] PASS (%s)\n", fresh ? "first run" : "restart");
     CkExit();
   }
@@ -122,6 +147,7 @@ class Elem : public CBase_Elem
 {
   int iter = 0;
   int migrations = 0;
+  int movesAt8 = 0;  // arrivals from the step at iteration 8
   int phase = RUNNING;
   bool resumed4 = false;  // the iteration-4 step's ResumeFromSync happened
   bool ckptSeen = false;  // afterCheckpoint arrived
@@ -158,18 +184,27 @@ public:
     CBase_Elem::pup(p);
     p | iter;
     p | migrations;
+    p | movesAt8;
     p | phase;
     p | resumed4;
     p | ckptSeen;
     p | data;
   }
 
-  void UserSetLBLoad() override { setObjTime(hot() ? 100.0 : 1.0); }
+  void UserSetLBLoad() override
+  {
+    static const bool heavyPe0 = hasArg("-heavy-pe0");
+    if (iter == 8 && heavyPe0)
+      setObjTime(CkMyPe() == 0 ? 100.0 : 1.0);
+    else
+      setObjTime(hot() ? 100.0 : 1.0);
+  }
 
   void ckJustMigrated() override
   {
     CBase_Elem::ckJustMigrated();
     migrations++;
+    if (iter == 8) movesAt8++;
   }
 
   void iterate()
@@ -204,8 +239,13 @@ public:
     {
       phase = DONE;
       int r[4] = {dataOk() ? 1 : 0, iter, -iter, -migrations};
-      contribute(4 * sizeof(int), r, CkReduction::min_int,
-                 CkCallback(CkReductionTarget(Main, finished), mainProxy));
+      int moved8 = movesAt8;
+      CkReduction::tupleElement t[] = {
+          CkReduction::tupleElement(sizeof(r), r, CkReduction::min_int),
+          CkReduction::tupleElement(sizeof(int), &moved8, CkReduction::sum_int)};
+      CkReductionMsg* msg = CkReductionMsg::buildFromTuple(t, 2);
+      msg->setCallback(CkCallback(CkIndex_Main::finished(nullptr), mainProxy));
+      contribute(msg);
       return;
     }
     next();

@@ -17,6 +17,7 @@ DIRS = \
   ckAllocSysMsgTest \
   method_templates \
   demand_creation \
+  bound_destroy \
   createhere_race \
   array_destroy_qd \
   startupTest \

@@ -80,10 +80,6 @@ and is set as the default.
     Use CUDA callback based scheme for Charm++ callback support. Default scheme
     is based on CUDA events.
 
-  HAPI_TRACE
-    Time for invocation and completion of GPU events (e.g. memory allocation,
-    data transfer, kernel execution) are recorded.
-
   HAPI_INSTRUMENT_WRS
     Records work request start (WRS) and end times. This includes time spent in
     each phase (data in, kernel exec, and data out) and other relevant data

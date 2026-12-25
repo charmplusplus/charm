@@ -90,6 +90,8 @@ env:
   # no-broadcast-in-flight promise (#4072).
   # reduction_migrate_ahead: migrants that already contributed to later
   # reductions on their old PE (#4145).
+  # bound_destroy: one of two bound arrays destroyed, the other used and
+  # migrated afterwards (#4460).
   # reduction_empty_kid: a PE left with no element and the contributions its
   # migrated elements left behind must stay on its parent's inactive list.
   # reduction_while_inserting: migrations before doneInserting arrives, or an
@@ -152,6 +154,7 @@ env:
     tests/charm++/cxx_standard
     tests/charm++/ckdyn
     tests/charm++/anytime_migration
+    tests/charm++/sdag
     tests/charm++/amr_1d_simple
     tests/charm++/dynamic_insertion
     tests/charm++/dynamic_insertion_deletion
@@ -180,6 +183,7 @@ env:
     tests/charm++/bcast_copies
     tests/charm++/reduction_migrate_ahead
     tests/charm++/reduction_empty_kid
+    tests/charm++/bound_destroy
     tests/charm++/reduction_while_inserting
     tests/charm++/immigrate_before_array
     tests/charm++/bcast_epoch_wrap
@@ -222,6 +226,7 @@ env:
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority
     tests/util/rangeheap
+    tests/util/gpu_rows
     tests/charm++/persistent
     tests/charm++/array_destroy_qd
     tests/charm++/expedited_self
@@ -332,8 +337,7 @@ jobs:
       # Miniapps the miniapps steps leave out until their defects are fixed:
       # amr: its +pe 1 run hits the 120 s watchdog, see issue #4621
       # fft-trans: segfaults in _processHandler at +pe 4, see issue #4620
-      # leanmd: "CmiFree: duplicate free" in the -hop computes run, see issue #4619
-      MINIAPPS_EXCLUDED: amr fft-trans leanmd
+      MINIAPPS_EXCLUDED: amr fft-trans
     # ubuntu-24.04 (GCC 13), not ubuntu-latest. Since ubuntu-latest became
     # ubuntu-26.04 (GCC 15.2) on 2026-11-17, tests/charm++/ckcoro with
     # +ck_fakemigrate in 2 processes aborts with a double free when the

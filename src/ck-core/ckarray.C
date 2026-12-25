@@ -751,7 +751,12 @@ CK_REDUCTION_CLIENT_DEF(CProxy_ArrayBase, ckLocalBranch())
 
 static CkArrayID CkCreateArray(CkArrayMessage* m, int ctor, CkArrayOptions opts)
 {
-  CkAssert(CkMyPe() == 0);
+  // Collection numbers come from PE 0's counter, so check in every build.
+  if (CkMyPe() != 0)
+    CkAbort("A synchronous ckNew of a chare array (or CkDynCreateArray) runs on PE 0 only;"
+            " this one was called on PE %d. From another PE, use the ckNew form that takes a"
+            " CkCallback (the array id arrives in the callback), or ask PE 0 to create it.\n",
+            CkMyPe());
 
   CkGroupID locMgr = opts.getLocationManager();
   // The id layout is the location manager's: an array bound to another (bindTo)
@@ -1019,13 +1024,12 @@ CkArray::CkArray(CkArrayOptions&& opts, CkMarshalledMessage&& initMsg)
   // Register with our location manager. This delivers the elements that
   // migrated here before this branch existed (CkLocMgr::addManager): the
   // reducer counts each one, the broadcaster catches it up, and its
-  // ckJustMigrated may contribute, so the listeners above must exist first.
+  // ckJustMigrated may contribute, so the array listeners above (broadcaster,
+  // reducer) must exist first.
   // It also comes after ckBeginInserting: such a contribution must see the
   // reducer creating, or populateInitial below stamps this PE's initial
   // elements for the next reduction.
   locMgr->addManager(thisgroup, this);
-  locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
-  locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
 
   /// Set up initial elements (if any)
   CkGroupID mapID = opts.getMap();
@@ -1089,11 +1093,9 @@ void CkArray::pup(PUP::er& p)
     broadcaster = (CkArrayBroadcaster*)(CkArrayListener*)(listeners[0]);
     broadcaster->setOwner(this);
     reducer = (CkArrayReducer*)(CkArrayListener*)(listeners[1]);
-    // After the listeners, as in the constructor: addManager delivers any
-    // element that migrated here before this branch existed.
+    // After the broadcaster and reducer, as in the constructor: addManager
+    // delivers any element that migrated here before this branch existed.
     locMgr->addManager(thisgroup, this);
-    locMgr->addLocationListener([=](CmiUInt8 id, int pe) { this->sendBufferedMsgs(id, pe); });
-    locMgr->addIndexListener([=](const CkArrayIndex& idx, CmiUInt8 id, int pe) { this->sendBufferedMsgs(idx, id, pe); });
     setupSpringCleaning();
   }
 }

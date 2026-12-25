@@ -4,6 +4,8 @@ mainmodule restart_manual_lb {
   readonly int numElems;
   readonly int numSteps;
   readonly int ckptStep;
+  readonly int manualMode;
+  readonly CProxy_Starter starters;
 
   initproc void manualLBOn(void);
 
@@ -13,11 +15,17 @@ mainmodule restart_manual_lb {
     entry [reductiontarget] void atCheckpoint();
     entry void resumed();
     entry [reductiontarget] void done(int stepSum);
+    entry [reductiontarget] void readyForLB();
     entry void quiescence();
   };
 
   group [migratable] LBSwitch {
     entry LBSwitch();
+  };
+
+  group [migratable] Starter {
+    entry Starter();
+    entry void start();
   };
 
   array [1D] Elem {
