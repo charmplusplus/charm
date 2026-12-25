@@ -218,6 +218,14 @@ Since beta1:
   nocopy, nocopypost and nocopydevice parameters on a [reductiontarget]
   entry method.
 
+- Fixed, timers: CmiWallTimer, and with it CkWallTimer, uses a steady
+  clock (std::chrono::steady_clock), as classic Converse did. It read
+  the system clock, which steps when NTP sets the time and on macOS
+  under load sometimes read up to tens of milliseconds ahead, so
+  measured loads were short and Ccd timers fired early; its values were
+  also rounded to 238 ns. CmiInitTime still returns the system clock's
+  time at startup (reconverse #434).
+
 - Fixed, other: CharmLibExit hang in user-driven interop (#4505); the
   MPI interop TCP rendezvous port race (#4371); CkIO reads above offset
   0 and in the last reader's extra bytes (#4495, fixes #4494); Collide
