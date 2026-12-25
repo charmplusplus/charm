@@ -57,9 +57,9 @@
 //
 // With -insert resume (with -anylb, no -emptype), element 1 inserts an element
 // on its own PE from its ResumeFromSync after the first balancing step, while
-// that PE's resume hands back its elements. Under MetaBalancer's wall-time
-// path the new element is not handed that step's ResumeFromSync; without
-// MetaBalancer it is, once. The new element reports which.
+// that PE's resume hands back its elements. The new element must not be
+// handed that step's ResumeFromSync, with or without MetaBalancer; it reports
+// how many it was handed before its first AtSync.
 //
 // With -single (with -emptype and -anylb) the array has one element, on PE 1.
 //
@@ -327,12 +327,11 @@ public:
   // -insert resume: the new element got `resumes` ResumeFromSync calls before
   // its first AtSync.
   void childReport(int resumes) {
-    const int expected = _lb_args.metaLbOn() && !_lb_args.metaLbGpuTrigger() ? 0 : 1;
     CkPrintf("period_selection: -insert resume: the new element was handed %d ResumeFromSync "
              "before its first AtSync\n", resumes);
-    if (resumes != expected)
+    if (resumes != 0)
       CkAbort("period_selection: -insert resume: the new element was handed %d ResumeFromSync "
-              "for the step it was created in, expected %d\n", resumes, expected);
+              "for the step it was created in, expected 0\n", resumes);
     childReported = true;
   }
 

@@ -1798,17 +1798,20 @@ CkMigratable::CkMigratable(void)
   DEBC((AA "In CkMigratable constructor\n" AB));
   commonInit();
 #if CMK_LBDB_ON
+  // A new element counts as resumed at every step its PE has resumed: a
+  // resume in progress here (an insertion from another element's
+  // ResumeFromSync) skips it, as does a PE still in that step if the element
+  // moves there (ResumeFromSyncHelper).
+  lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
   // A new element starts at its PE's sample index on the wall-time path, a
-  // count of this resume epoch, which a move carries (metaLBJoinOnUnpack). A
-  // step this PE is resuming now does not resume it (ResumeFromSyncHelper).
-  // Under the GPU trigger it joins its PE's sample stream at its first sample
-  // (sampleMetaLBLoad): joining records the index it will first contribute
-  // to, which is true only of the instant it is done.
+  // count of this resume epoch, which a move carries with lbResumedEpoch
+  // (metaLBJoinOnUnpack). Under the GPU trigger it joins its PE's sample
+  // stream at its first sample (sampleMetaLBLoad): joining records the index
+  // it will first contribute to, which is true only of the instant it is done.
   if (_lb_args.metaLbOn() && !_lb_args.metaLbGpuTrigger())
   {
     atsync_iteration = myRec->getMetaBalancer()->get_iteration();
     myRec->getMetaBalancer()->AdjustCountForNewContributor(atsync_iteration);
-    lbResumedEpoch = myRec->getLBMgr()->resumeEpoch();
     myRec->getMetaBalancer()->NoteObjectArrived();
   }
 #endif
@@ -2563,10 +2566,11 @@ void CkMigratable::ResumeFromSyncHelper()
   if (lbStepPending && lbWaitEpoch >= myRec->getLBMgr()->resumeEpoch()) return;
   // This step was handed back to this element already, on the PE it then left
   // (a TCharm thread's own move at allow_migrate, or one the application
-  // made): it arrived here while this PE was still in the same step. Under
-  // wall-time MetaLB such an arrival is ahead (above), so this is also an
-  // element created during this resume (an insertion from another element's
-  // ResumeFromSync), whose count is already of this epoch and is kept.
+  // made), and it arrived here while this PE was still in the same step; or it
+  // was created during this resume (an insertion from another element's
+  // ResumeFromSync), or on a PE that had resumed this step. Under wall-time
+  // MetaLB such an arrival is ahead (above), and a new element's count is
+  // already of this epoch and is kept.
   if (!lbStepPending && !waitParked &&
       lbResumedEpoch >= myRec->getLBMgr()->resumeEpoch())
     return;

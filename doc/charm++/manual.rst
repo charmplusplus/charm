@@ -3913,7 +3913,11 @@ The detailed APIs of these two methods are described as follows:
 	     (:numref:`dynamic_insertion`). Insertions and/or deletions may begin again after
 	     load balancing is complete (i.e. ``ResumeFromSync()`` is called for
 	     an object on the given PE for insertions or for the object in
-	     question for deletions). The same rule applies to ``migrateMe()``:
+	     question for deletions). From ``ResumeFromSync()``, insert only
+	     onto the element's own PE, which has resumed the step, or onto
+	     another PE after the program's own synchronization, such as a
+	     reduction after ``ResumeFromSync()``: another PE may still be in
+	     the step. The same rule applies to ``migrateMe()``:
 	     an element that uses AtSync must not call it between ``AtSync()``
 	     and ``ResumeFromSync()``. PEs finish a step at different times, and
 	     an element that arrives on a PE still in a step is resumed with that

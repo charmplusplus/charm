@@ -19,7 +19,7 @@ Balancing Chare Arrays".
 | `lbStepPending` | the element has joined a step that has not been handed back |
 | `waitParked` | the element is stopped in `AtSyncWait()` |
 | `lbWaitEpoch` | the resume epoch it waits past: when it joined, the larger of `LBManager::resumeEpoch()` and its `lbResumedEpoch` |
-| `lbResumedEpoch` | `resumeEpoch()` when its last step ended here (`ResumeFromSyncHelper`, or on arrival in `lbCheckWaitRelease`), or -1; on MetaBalancer's wall-time path also when the element is created, and when it arrives from an epoch its new PE has finished (`metaLBJoinOnUnpack`) |
+| `lbResumedEpoch` | `resumeEpoch()` when its last step ended here (`ResumeFromSyncHelper`, or on arrival in `lbCheckWaitRelease`); for a new element, its PE's `resumeEpoch()` when it is created; -1 for one restored from a checkpoint; on MetaBalancer's wall-time path also set when the element arrives from an epoch its new PE has finished (`metaLBJoinOnUnpack`) |
 | `lbMeasurementClosed` | its measurement window is closed (below) |
 | `lbStepSeen`, `lbIterNo`, `lbStepBlocked`, `lbStepBlockedWait` | GPU trigger state (below) |
 | `atsync_iteration` | MetaBalancer's sample count (below) |
@@ -68,7 +68,14 @@ PE's resume, so its `lbWaitEpoch` is at least its `lbResumedEpoch`. It waits
 for its own step's resume. Nor does it resume an element with neither flag set whose
 `lbResumedEpoch` is not below `resumeEpoch()`: that step was handed back to it
 already, on the PE it left (a TCharm thread's own move at `allow_migrate`,
-say), and it arrived while this PE was still in the step. On a GPU build it
+say), and it arrived while this PE was still in the step; or it was created
+during this resume (an insertion from another element's `ResumeFromSync` on
+this PE), or on a PE that had resumed this step. Neither skip can hold an
+element past the step its join counts for: `lbResumedEpoch` is always some
+PE's `resumeEpoch()`, and a PE fires a step only when every client's barrier
+epoch is above its fired count, before it resumes that step, so a client's
+barrier epoch is at least its `lbResumedEpoch`; its next join counts for a
+step whose resume makes `resumeEpoch()` greater than its `lbWaitEpoch`. On a GPU build it
 also leaves joined an element whose move this step ordered, with
 `waitForMigration`, is still waiting for the element's migration holds, or
 for the message their release posted (`CkLocRec::orderedMoveWaiting`,
@@ -486,13 +493,12 @@ for the indices up to its count that are still open there, so they can close
 without it, and the PE's highest index (`get_iteration()`) becomes at least its
 count.
 
-A new element starts at its PE's index (below), and records the PE's resume
-epoch in `lbResumedEpoch`: its count belongs to that epoch, and a resume the
-PE is running when the element is created (one made inside another element's
-`ResumeFromSync`) neither resumes it nor resets its count: in
-`ResumeFromSyncHelper` the return for a step handed back already comes before
-the reset. Without MetaBalancer such an element is
-handed that resume's `ResumeFromSync` once, before its first `AtSync`.
+A new element starts at its PE's index (below). Its `lbResumedEpoch`, the
+PE's resume epoch when it is created (in every mode), places its count in that
+epoch, and a resume the PE is running when the element is created (one made
+inside another element's `ResumeFromSync`) neither resumes it nor resets its
+count: in `ResumeFromSyncHelper` the return for a step handed back already
+comes before the reset.
 
 An element that migrates carries its count (`CkMigratable::pup`), and its
 destination places it when the unpack is done (`metaLBJoinOnUnpack`), by the

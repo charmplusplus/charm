@@ -44,7 +44,8 @@ private:
   bool waitParked;
   int lbWaitEpoch;
   // The resume epoch at which this element's last step ended (it was handed
-  // back, or AtSyncWait was left to), or -1. Pupped across migration: an
+  // back, or AtSyncWait was left to), its PE's resume epoch when it was
+  // created, or -1 when restored from a checkpoint. Pupped across migration: an
   // element handed back on one PE and moved, by a move it made at its own safe
   // point, to a PE still in the same step must not be resumed for it again
   // there (ResumeFromSyncHelper).
