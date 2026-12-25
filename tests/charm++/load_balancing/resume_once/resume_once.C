@@ -192,7 +192,10 @@ class Main : public CBase_Main {
                   : scenario == kTwiceSolo ? CkNumPes() - 1
                                            : CkNumPes() + 1;
     resumedIn.assign(scenario == kInsert ? 2 * numOriginal : numOriginal, 0);
+    // insert: bounds that cover the inserted indices numOriginal + i, which an
+    // error-checking build checks at every lookup.
     CkArrayOptions opts(numOriginal);
+    opts.setBounds(scenario == kInsert ? 2 * numOriginal : numOriginal);
     opts.setMap(CProxy_PlaceMap::ckNew());
     arr = CProxy_Elem::ckNew(opts);
     if (scenario == kTwiceSolo) {
