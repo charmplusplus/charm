@@ -1442,7 +1442,20 @@ there (the origin was deleted, which drops its gets) drops the reply,
 counted. A message whose region or
 counter is gone, or whose Converse destroy has begun, is dropped if its
 origin's array is destroyed on this PE (the destroy stopped waiting for it,
-`CkPersistentArrayGone`) and aborts otherwise.
+`CkPersistentArrayGone`), or if the owner stopped waiting for that array's
+origins on an earlier PE, and aborts otherwise. Under `+region_messages` an
+origin's transfer has completed once its `.local` or `.done` has fired, so
+the program may destroy the origin's array while its messages are in flight,
+and the owner may migrate to a PE that the array's destruction has not yet
+reached. The owner record therefore keeps the ids of the origin arrays it
+stopped waiting for (`goneOriginArrays`, filled where
+`CkPersistentArrayGone` erases the array's origin records or ends a
+teardown's wait for its elements, and where `sendDetaches` skips an origin
+whose array is gone; packed with the owner next to `msgBal`; never pruned),
+and `dataLate` drops a message from such an array wherever the owner is
+(`originArrayGone`; tests `region_msgdestroy array_gone_migrated`,
+`detach_gone_migrated` and `teardown_gone_migrated`, one per site, in
+two processes). A late message from an origin of a live array still aborts.
 
 **Completions.** `.local` and `.done` mean that the source (a get's
 destination) may be used again. A put's source is copied into the message,
@@ -1480,7 +1493,10 @@ lost when an origin deleted with its array sends it (`CkPersistentElementDeleted
 to its entry's `ownerPe` and `epoch`, which no access update refreshes in
 message mode, after the owner has migrated (`handleCountReply` drops it);
 that origin's messages are then waited for by no destroy, which is right:
-the array may be destroyed only after its transfers have completed.
+the array may be destroyed only after its transfers have completed, which in
+message mode means after their `.local` or `.done` fired, so messages of it
+still in flight are dropped at the owner, wherever it has migrated
+(`dataLate`).
 `stagedHere` counts the
 contributions `CmiCounterContribute` made since this PE's
 `CmiCounterCreateFrom`, which `CmiCounterLanded` includes, and is subtracted

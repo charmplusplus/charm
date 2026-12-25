@@ -12075,7 +12075,10 @@ or after a reduction that decides to stop.
   destroy it while any of their owners can be between its ``AtSync`` and
   ``ResumeFromSync``, or before their last transfers have completed; normally destroy it at the
   end of a phase, after the reduction that ends it, or destroy those regions
-  and counters first. Then each element's targets are detached as the destruction
+  and counters first. Under ``+region_messages`` ("Message Mode" below) a
+  transfer has completed once its ``.local`` or ``.done`` has fired; its
+  message may still be on its way, and the owner drops it, wherever the
+  owner has migrated. Then each element's targets are detached as the destruction
   reaches its PE, the owners' destroys and arrivals stop waiting for the
   array's elements once the destruction reaches the owner's PE, and the
   elements that own regions and counters destroy them in their destructors
@@ -12392,7 +12395,10 @@ the transport does:
   is lowered, and ``.done``'s callback sent, at once, from the scheduler (not
   inside ``CkPut``), as for a direct put within a process; a get's at its
   reply. Neither says that the data has landed at the owner; the owner's
-  counter says that, as before.
+  counter says that, as before. They are what "completed" means in the rule
+  for destroying an origin's whole array: once they have fired the array may
+  be destroyed, and messages from it still in flight are dropped at the
+  owner, wherever it has migrated.
 - **Streams.** A transfer through a target in message mode with
   ``CkPutOpts::stream`` aborts (cell P35): give no stream.
 - **Migration.** An owner whose targets all go by messages (no region of
@@ -12444,7 +12450,9 @@ The tests are ``region_async`` in ``tests/charm++/persistent`` (owners and
 origins migrating in the middle of rounds, under ``migrateMe`` and
 ``+LBAsync``, a deleted owner, and a get's reply to a deleted origin),
 ``region_msgdestroy`` there (destroys with messages in flight, before and
-after a migration of the owner, and after an origin's late count report),
+after a migration of the owner, after an origin's late count report, and
+an origin's whole array destroyed with its messages in flight while the
+owner migrates to another process),
 and ``make test-messages`` there, which runs every
 line of ``make test`` again under ``+region_messages``.
 

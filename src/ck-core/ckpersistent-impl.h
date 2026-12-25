@@ -245,6 +245,11 @@ struct CkPersistentObj {
   // without one (stagedOwed). Kept apart per origin, so that messages of an
   // origin no destroy asked cannot make up for another's. Travels with the owner.
   std::unordered_map<CkOriginRec, int64_t, CkOriginRecHash, CkOriginRecEq> msgBal;
+  // Message mode: the ids of origin arrays whose origins it stopped waiting
+  // for because the array was destroyed (CkPersistentArrayGone, sendDetaches),
+  // so that their late messages are dropped wherever it has migrated
+  // (dataLate). Array ids only, never pruned. Travels with the owner.
+  std::vector<int32_t> goneOriginArrays;
   std::unordered_map<uint32_t, CkRegionImpl*> regions;    // not yet destroyed, by id
   std::unordered_map<uint32_t, CkCounterImpl*> counters;  // not yet destroyed, by id
   std::vector<uint64_t> teardowns;  // this owner's destroys waiting for replies
