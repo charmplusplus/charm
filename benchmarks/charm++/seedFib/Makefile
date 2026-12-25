@@ -1,24 +1,26 @@
 -include ../../common.mk
 CHARMC=../../../bin/charmc $(OPTS)
 
-OBJS = seedFib.o
+all: seedFib seedLoop
 
-all: seedFib
+seedFib seedLoop: %: %.o
+	$(CHARMC) -language charm++ -o $@ $<
 
-seedFib: $(OBJS)
-	$(CHARMC) -language charm++ -o seedFib $(OBJS)
+%.decl.h: %.ci
+	$(CHARMC) $<
 
-seedFib.decl.h: seedFib.ci
-	$(CHARMC)  seedFib.ci
+seedFib.o seedLoop.o: %.o: %.C %.decl.h
+	$(CHARMC) -c $<
 
 clean:
-	rm -f *.decl.h *.def.h *.o seedFib charmrun
-
-seedFib.o: seedFib.C seedFib.decl.h
-	$(CHARMC) -c seedFib.C
+	rm -f *.decl.h *.def.h *.o seedFib seedLoop charmrun
 
 test: all
 	$(call run, ./seedFib +p4 32 18 )
+	$(call run, ./seedLoop +p4 20 100 )
+	$(call run, ./seedLoop +p4 20 100 3 )
 
 testp: all
 	$(call run, ./seedFib +p$(P) 38 20)
+	$(call run, ./seedLoop +p$(P) 20 1000 )
+	$(call run, ./seedLoop +p$(P) 20 100 10 )

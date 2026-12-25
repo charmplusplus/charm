@@ -71,8 +71,8 @@ public:
     long long a = 0, b = 1;
     for (int i = 0; i < n_; i++) { long long c = a + b; a = b; b = c; }
     if (value != a) CkAbort("seedFib: fib(%d) = %lld, expected %lld", n_, value, a);
-    CkPrintf("seedFib: n %d threshold %d PEs %d time %.6f s\n",
-             n_, threshold, CkNumPes(), elapsed);
+    CkPrintf("seedFib: %s n %d threshold %d PEs %d time %.6f s\n",
+             CldGetStrategy(), n_, threshold, CkNumPes(), elapsed);
     statsProxy.report();
   }
 
