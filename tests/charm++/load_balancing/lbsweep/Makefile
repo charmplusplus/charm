@@ -252,7 +252,11 @@ LBS += DiffusionLB,+LBSyncResume:-expect,improve,-tol,1.5,-trigger,1,-steps,4
 # position and key slots SFCLB claims). -trigger 1 as above. -n 24 leaves 6
 # elements per PE, where one element is a large part of a PE's load.
 # Non-migratable load counts within a process but not between processes,
-# which the check's process-share bound allows for. The rows in 2, 3 and 4
+# which the check's process-share bound allows for. The -map process
+# -inprocess 1 row pins the relabel between processes: the keys of -sfckey 1
+# run against the index, so chunk c of the curve holds the objects of process
+# C-1-c, and without the relabel every object would change process (in 2
+# processes; in one process the row only balances). The rows in 2, 3 and 4
 # processes are further down.
 LBS += SFCLB:-expect,sfc,-tol,1.3
 LBS += SFCLB:-expect,sfc,-tol,1.05,-profile,uniform,-steps,4
@@ -266,6 +270,7 @@ LBS += SFCLB:-expect,sfc,-tol,1.05,-cells,4x4x4,-profile,uniform,-steps,4
 LBS += SFCLB:-expect,sfc,-tol,1.3,-sfckey,1
 LBS += SFCLB,+balancer,DistributedLB:-expect,sfc/distlb,-tol,1.3
 LBS += SFCLB,+balancer,GreedyRefineCentralLB:-expect,sfc/improve,-tol,1.3
+LBS += SFCLB:-expect,sfc,-tol,1.05,-sfckey,1,-map,process,-profile,uniform,-nonmig,0,-inprocess,1,-steps,2
 
 comma = ,
 lbargs = $(subst $(comma), ,$(word $(1),$(subst :, ,$(2))))
@@ -347,6 +352,11 @@ test: lbsweep
 	# +LBLoop back to a DistBaseLB balancer.
 	$(call loopback,-expect distlb/rotate/distlb/rotate -steps 4 +balancer DistributedLB +balancer RotateLB +LBLoop,DistributedLB)
 	$(call loopback,-expect improve/rotate/improve/rotate -steps 4 -tol 1.5 +balancer DiffusionLB +balancer RotateLB +LBLoop,DiffusionLB)
+	$(call loopback,-expect sfc/rotate/sfc/rotate -steps 4 -tol 1.3 +balancer SFCLB +balancer RotateLB +LBLoop,SFCLB)
+	# SFCLB's relabel within a process: RotateLB moves every element to the
+	# next PE, and the SFCLB step after it, on unchanged loads, must give each
+	# PE range to the PE that now holds it and move nothing. One process.
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p4 -expect sfc/rotate/sfc -steps 3 -tol 1.05 -profile uniform -nonmig 0 +balancer SFCLB +balancer RotateLB +LBLoop)
 	# Batches decided off PE 0: on PE 1 (+LBCentPE 1), with and without
 	# +LBAsync, and by the concurrent search of the GPU greedy-refine
 	# balancer, where the PE with the best solution decides.
@@ -504,7 +514,9 @@ ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -trigger 1 -steps 4 +balancer DiffusionLB +LBSyncResume)
 	# SFCLB across processes: the histogram rounds between the process roots,
 	# objects that change process sent to the root of their new process. Two
-	# processes here; three and four in the 2-process run below.
+	# processes, in the 1-process run only (the 2-process run runs the LBS
+	# rows above in two); three and four in the 2-process run below.
+ifeq ($(filter 2,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc -tol 1.3 +balancer SFCLB)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc -tol 1.05 -profile uniform -steps 4 +balancer SFCLB)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc -tol 1.3 -trigger 1 -steps 4 +balancer SFCLB +LBSyncResume)
@@ -513,6 +525,8 @@ ifneq ($(RUN_PROCS),)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc -tol 1.3 -cells 4x4x4 +balancer SFCLB)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc -tol 1.3 -sfckey 1 +balancer SFCLB)
 	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc/distlb -tol 1.3 +balancer SFCLB +balancer DistributedLB)
+	$(RUN_PROCS) $(call run, ./lbsweep +p4 -expect sfc -tol 1.05 -sfckey 1 -map process -profile uniform -nonmig 0 -inprocess 1 -steps 2 +balancer SFCLB)
+endif
 ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	# DiffusionLB in more processes, in the 2-process run only. Three processes
 	# of two PEs: one process holds no element at the start; and the processes
@@ -574,6 +588,7 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect sfc -tol 1.1 -nonmig 0 -leave 1 -profile tail -steps 4 +balancer SFCLB)
 	$(RUN_PROCS4) $(call run, ./lbsweep +p8 -expect sfc -tol 1.7 -n 48 +balancer SFCLB)
 	$(RUN_PROCS4) $(call run, ./lbsweep +p8 -expect sfc -tol 1.3 -cells 4x4x4 +balancer SFCLB)
+	$(RUN_PROCS4) $(call run, ./lbsweep +p8 -expect sfc -tol 1.05 -sfckey 1 -map process -profile uniform -nonmig 0 -inprocess 1 -steps 2 +balancer SFCLB)
 	# SFCLB from an interleaved start (-map rr: element i on PE i % P), where
 	# every process holds objects all along the curve: the histogram rounds
 	# must reach the cuts within +LBSFCRounds (4), or a cut is placed at the
