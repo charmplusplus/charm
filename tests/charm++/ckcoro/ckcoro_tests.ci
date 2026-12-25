@@ -72,6 +72,8 @@ mainmodule ckcoro_tests {
     entry [inbox, reductiontarget] void total(int sum);
     entry [inbox] void arr(int iter, int n, double data[n], std::vector<int> tail);
     entry [inbox, reductiontarget] void arrTotal(int n, double sums[n]);
+    // The reduction's message itself: the coroutine owns it.
+    entry [inbox, reductiontarget] void msgTotal(CkReductionMsg* m);
     // Called directly from the coroutine, inside the delivery of a reduction.
     entry [inbox] void tick(int it, double v);
     // A coroutine entry taking a message with a custom pack: the state owns

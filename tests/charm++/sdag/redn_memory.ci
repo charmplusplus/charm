@@ -1,0 +1,31 @@
+// Tests that the message of a reduction whose target a when waits for is freed.
+// Element 0 is the only receiver: an array keeps the messages of its broadcasts
+// for a while, which would hide a leak.
+
+module redn_memory {
+  array [1D] RednMemoryTest {
+    entry RednMemoryTest();
+
+    // The closure owns the message and frees it
+    entry [reductiontarget] void arrayBlock(int v[n], int n);
+    // The value is copied into the closure, and the wrapper frees the message
+    entry [reductiontarget] void valueBlock(RednBlock b);
+    entry void next();
+
+    entry void run() {
+      for (round = 0; round < MEMORY_ROUNDS; ++round) {
+        serial { contributeBlocks(); }
+        if (thisIndex == 0) {
+          when arrayBlock(int v[n], int n) serial { check(v, n); }
+          when valueBlock(RednBlock b) serial { check(b.data, MEMORY_BLOCK); }
+          serial {
+            sample();
+            thisProxy.next();
+          }
+        }
+        when next() {}
+      }
+      serial { contributePair(); }
+    }
+  }
+}

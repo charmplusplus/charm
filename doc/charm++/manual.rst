@@ -1547,7 +1547,11 @@ is made with ``CkReductionTarget``, the generated wrapper deletes the
 ``CkReductionMsg`` after the method returns, so the method must not
 delete it; a plain entry method taking a ``CkReductionMsg*`` (callback
 made with ``CkIndex_SomeClass::reductionTargetMethod(NULL)``) owns its
-message and is responsible for deleting it.
+message and is responsible for deleting it. So does the code that waits
+for a ``[reductiontarget]`` method taking a ``CkReductionMsg*``: the body
+of a ``when`` in SDAG code (Section :numref:`sec:sdag`), or the coroutine
+that waits for an ``inbox`` entry (Section :numref:`sec:ckcoro`), deletes
+the message.
 
 The reduction set order is undefined. You should add a source field to
 the contributed elements if you need to know which array element gave a
@@ -1845,6 +1849,9 @@ made up of the statement or block following it. The variables declared
 as arguments to the entry method triggering the when are available in
 the scope of the body, including inside any ``when`` nested in it: the
 generated code keeps them with the element, and they migrate with it.
+An array parameter points into the message that brought it, which may be
+the result of a reduction. That message is freed when the body of the
+``when`` ends, so data needed later must be copied.
 All other state that lives across a ``when`` is a member of the chare,
 pupped as usual; a local variable of a surrounding C++ method does not
 exist inside SDAG code. By using the sequenced execution of SDAG code and
@@ -5633,7 +5640,8 @@ python
 reductiontarget
    entry methods can be used as the target of reductions while taking
    arguments of the same type specified in the contribute call rather
-   than a message of type CkReductionMsg. See
+   than a message of type CkReductionMsg. They cannot take nocopy,
+   nocopypost or nocopydevice parameters. See
    section :numref:`reductions` for more information.
 
 aggregate

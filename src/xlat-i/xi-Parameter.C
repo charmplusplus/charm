@@ -557,9 +557,9 @@ void ParamList::beginRednWrapperUnmarshall(XStr& str, bool needsClosure) {
     print(str, 0);
     str << "*/\n";
     str << "  PUP::fromMem implP(impl_buf);\n";
-    if (next != NULL && next->next == NULL) {
+    if (next != NULL && next->next == NULL && !isArray() != !next->isArray()) {
       // 2 argument case - special cases for an array and its length, in either order
-      if (isArray() && !next->isArray()) {
+      if (isArray()) {
         if (!needsClosure) {
           Type* dtLen = next->param->type->deref();
           str << "  PUP::detail::TemporaryObjectHolder<" << dtLen << "> "
@@ -576,7 +576,7 @@ void ParamList::beginRednWrapperUnmarshall(XStr& str, bool needsClosure) {
           Type* dt = param->type->deref();
           str << "  genClosure->" << param->name << " = (" << dt << "*)impl_buf;\n";
         }
-      } else if (!isArray() && next->isArray()) {
+      } else {
         if (!needsClosure) {
           Type* dt = param->type->deref();
           str << "  PUP::detail::TemporaryObjectHolder<" << dt << "> " << param->name
@@ -593,31 +593,6 @@ void ParamList::beginRednWrapperUnmarshall(XStr& str, bool needsClosure) {
           Type* dt = next->param->type->deref();
           str << "  genClosure->" << next->param->name << " = (" << dt << "*)impl_buf;\n";
         }
-      } else {
-        if (!needsClosure) {
-          if (hasRdma()) {
-            if (hasDevice()) {
-              str << "  int impl_num_device_rdma_fields; implP|impl_num_device_rdma_fields;\n";
-              callEach(&Parameter::beginUnmarshallRdma, str, true);
-            } else {
-              str << "  char *impl_buf_begin = impl_buf;\n";
-              str << "  int impl_num_rdma_fields; implP|impl_num_rdma_fields;\n";
-              str << "  int impl_num_root_node; implP|impl_num_root_node;\n";
-              callEach(&Parameter::beginUnmarshallRdma, str, false);
-            }
-          }
-          callEach(&Parameter::beginUnmarshall, str);
-        } else {
-          if (hasRdma()) {
-            if (hasDevice()) {
-              callEach(&Parameter::beginUnmarshallSDAGCallRdma, str, true);
-            } else {
-              str << "  char *impl_buf_begin = impl_buf;\n";
-              callEach(&Parameter::beginUnmarshallSDAGCallRdma, str, false);
-            }
-          }
-          callEach(&Parameter::beginUnmarshallSDAGCall, str);
-        }
       }
     } else if (next == NULL && isArray()) {
       // 1 argument case - special case for a standalone array
@@ -629,21 +604,11 @@ void ParamList::beginRednWrapperUnmarshall(XStr& str, bool needsClosure) {
         str << "  genClosure->" << param->name << " = (" << dt << "*)impl_buf;\n";
       }
     } else {
-      str << "  /* non two-param case */\n";
-      if (!needsClosure) {
-        if (hasRdma()) {
-          if (hasDevice()) {
-            str << "  int impl_num_device_rdma_fields; implP|impl_num_device_rdma_fields;\n";
-            callEach(&Parameter::beginUnmarshallRdma, str, true);
-          } else {
-            str << "  char *impl_buf_begin = impl_buf;\n";
-            str << "  int impl_num_rdma_fields; implP|impl_num_rdma_fields;\n";
-            str << "  int impl_num_root_node; implP|impl_num_root_node;\n";
-            callEach(&Parameter::beginUnmarshallRdma, str, false);
-          }
-        }
+      // Any other list: laid out as marshalled parameters
+      str << "  /* marshalled layout */\n";
+      if (!needsClosure)
         callEach(&Parameter::beginUnmarshall, str);
-      } else
+      else
         callEach(&Parameter::beginUnmarshallSDAGCall, str);
       str << "  impl_buf+=CK_ALIGN(implP.size(),16);\n";
       str << "  /*Unmarshall arrays:*/\n";
