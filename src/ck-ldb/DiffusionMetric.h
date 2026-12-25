@@ -55,7 +55,7 @@ struct DiffusionPlannedLoads
 };
 
 // The planned loads from the rounds' results:
-//   myLoad              this process's load at the start of the step
+//   myLoad              this process's load at the start of the pass
 //   toSendLoad          per neighbour, the net flow the rounds planned to it;
 //                       negative: flow from it
 //   finalNeighborLoads  per neighbour, its notional load after the last round
@@ -159,7 +159,7 @@ private:
   double remainingShed = 0.0;
   int nObjs;
   std::vector<char> objAvailable;
-  // Per neighbour: objects already sent to it this step; partners of those
+  // Per neighbour: objects already sent to it this pass; partners of those
   // objects (the piece's frontier).
   std::vector<int> movesTo;
   std::vector<std::vector<char>> nearPiece;

@@ -5,6 +5,7 @@
 // leave, for which neighbour, in what order. No runtime calls; the balancer
 // sends a token for each move it returns (doc/internals/diffusion-lb.md).
 
+#include <limits>
 #include <vector>
 
 #include "DiffusionMetric.h"
@@ -54,16 +55,19 @@ inline std::vector<double> diffusionConcentrateQuotas(const std::vector<double>&
 }
 
 // Takes objects from the metric until the process has shed `remaining`, the
-// step's cap `maxShed` is reached, or no neighbour accepts a candidate. It
-// stays with one neighbour until that one takes nothing more.
+// cap `maxShed` is reached, or no neighbour accepts a candidate. It stays with
+// one neighbour until that one takes nothing more.
 //
 //   toSendLoad    the quota per neighbour from the rounds; only its sign is read
 //   remaining     IN/OUT: the load the process still has to shed
 //   moves         OUT: accepted moves, in order
-//   shed          IN/OUT: load accepted so far this step
-//   capReached    OUT: whether maxShed stopped the loop
-//   capped        the objects whose load counts toward maxShed; null: all
-inline void diffusionSelectMoves(DiffusionMetric& metric, const std::vector<DiffusionObj>& objs,
+//   shed          IN/OUT: load accepted, added to the value passed in
+//   capReached    OUT: whether maxShed was reached
+//   capped        the objects whose load counts toward maxShed; null: all.
+//                 When the cap is reached, these become non-migratable in
+//                 objs and the others may still go; with no other object, the
+//                 loop ends there.
+inline void diffusionSelectMoves(DiffusionMetric& metric, std::vector<DiffusionObj>& objs,
                                  const std::vector<double>& toSendLoad, double& remaining,
                                  double maxShed, std::vector<DiffusionMove>& moves, double& shed,
                                  bool& capReached, const std::vector<char>* capped = nullptr)
@@ -83,7 +87,13 @@ inline void diffusionSelectMoves(DiffusionMetric& metric, const std::vector<Diff
     if ((capped ? capShed : shed) >= maxShed)
     {
       capReached = true;
-      break;
+      bool uncapped = false;
+      for (size_t i = 0; capped && i < capped->size() && !uncapped; i++) uncapped = !(*capped)[i];
+      if (!uncapped) break;
+      for (size_t i = 0; i < objs.size() && i < capped->size(); i++)
+        if ((*capped)[i]) objs[i].migratable = false;
+      maxShed = std::numeric_limits<double>::max();
+      continue;
     }
     metric.setRemainingShed(remaining);
     int obj = metric.popBestObject(nid);

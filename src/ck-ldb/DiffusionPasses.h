@@ -44,10 +44,11 @@ inline bool diffusionPassesNeeded(double maxLoad, double mean, double minImbalan
 //   nomove  the pass moved nothing;
 //   worse   (pass >= 2) the largest load fell by less than
 //           diffusionPassMinGain() of it;
+//   target  the largest load is at or below the target;
 //   cut     (pass >= 2) the cut rose and the largest load fell by less than
 //           diffusionPassCutGain() of it;
-//   target  the largest load is at or below the target;
 //   limit   pass reached cap.
+// A pass that reaches the target is kept, whatever it did to the cut.
 // A worse pass, or one that raises the cut for too little, is undone and the
 // step keeps the pass before it. Pass 1 is never undone, so the passes kept
 // after it lower the largest load each time, and the step never ends above
@@ -69,17 +70,17 @@ inline DiffusionPassVerdict diffusionPassVerdict(const DiffusionPassStats& prev,
     v.undo = true;
     v.rule = "worse";
   }
+  else if (cur.maxLoad <= target)
+  {
+    v.stop = true;
+    v.rule = "target";
+  }
   else if (pass >= 2 && cur.cut > prev.cut &&
            prev.maxLoad - cur.maxLoad < diffusionPassCutGain() * prev.maxLoad)
   {
     v.stop = true;
     v.undo = true;
     v.rule = "cut";
-  }
-  else if (cur.maxLoad <= target)
-  {
-    v.stop = true;
-    v.rule = "target";
   }
   else if (pass >= cap)
   {

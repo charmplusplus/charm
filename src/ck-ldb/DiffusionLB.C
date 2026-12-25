@@ -78,7 +78,6 @@ void DiffusionLB::initState()
   startLoad = 0.0;
   passCap = 1;
   runPasses = false;
-  startMax = 0.0;
   passNo = 0;
   passesDone = true;
   keepPass = 0;
@@ -86,10 +85,9 @@ void DiffusionLB::initState()
   roundBase = 0;
   passHost = passDev = 0.0;
   migLoad = ownAwayLoad = 0.0;
-  startInternal = 0.0;
   pass1Max = heldBytesAll = 0.0;
   placementsExpected = placementsReceived = 0;
-  withinDone = false;
+  withinDone = ordersSent = false;
   crossOut = crossIn = withinMoves = 0;
 }
 
@@ -159,7 +157,7 @@ void DiffusionLB::ReceiveStats(int pe, double walltime, int syncBit,
   passLog.clear();
   placementsExpected = placementsReceived = 0;
   placedCount.assign(objData.size(), 0);
-  withinDone = false;
+  withinDone = ordersSent = false;
   ordersByRank.assign(procSize, std::vector<DiffusionPlacement>());
   arrivalsByRank.assign(procSize, 0);
   crossOut = crossIn = withinMoves = 0;
@@ -240,18 +238,17 @@ void DiffusionLB::stepVerdict()
                "0 passes\n",
                step(), avg > 0.0 ? smax / avg : 0.0);
   }
-  applyStepVerdict(device ? 1 : 0, avg, rootSync, smax, passes ? 1 : 0);
+  applyStepVerdict(device ? 1 : 0, avg, rootSync, passes ? 1 : 0);
 }
 
 // Root: the step's verdict, passed on to this root's children in the tree.
-void DiffusionLB::applyStepVerdict(int device, double avg, int syncBit, double smax, int passes)
+void DiffusionLB::applyStepVerdict(int device, double avg, int syncBit, int passes)
 {
   for (int c = 2 * myProc + 1; c <= 2 * myProc + 2 && c < numProcs; c++)
-    thisProxy[rootOf(c)].stepDown(stepNo, device, avg, syncBit, smax, passes);
+    thisProxy[rootOf(c)].stepDown(stepNo, device, avg, syncBit, passes);
   deviceDim = (device != 0);
   globalAvg = avg;
   stepSync = syncBit;
-  startMax = smax;
   runPasses = (passes != 0);
 }
 
@@ -265,7 +262,6 @@ void DiffusionLB::startRounds()
   objs.assign(objData.size(), DiffusionObj());
   myLoad = 0.0;
   migLoad = 0.0;
-  ownIndex.clear();
   for (size_t i = 0; i < objData.size(); i++)
   {
     const LDObjData& od = objData[i];
@@ -277,10 +273,6 @@ void DiffusionLB::startRounds()
     o.migrateCost = priced ? model.migrateCost(od) / lifetime : 0.0;
     myLoad += o.load;
     if (o.migratable) migLoad += o.load;
-    LDObjKey k;
-    k.omID() = od.omID();
-    k.objID() = od.objID();
-    ownIndex[k] = (int)i;
   }
   startLoad = myLoad;
   passCap = _lb_args.diffusionPasses();
@@ -300,18 +292,38 @@ void DiffusionLB::startRounds()
     return;
   }
 
-  // Each own object's sent records, and this process's internal bytes at the
-  // start.
-  ownRecs.assign(objData.size(), std::vector<int>());
-  startInternal = 0.0;
-  for (int k = 0; k < (int)commData.size(); k++)
+  // Key -> own object. An object can appear in the statistics of two PEs of
+  // the process when it migrated between them while their statistics were
+  // taken (DistBaseLB takes each PE's at its own barrier). Its placement and
+  // its return are found by key, so only the later entry may leave the
+  // process; the earlier one stays where it is and in the sums, as before.
+  ownIndex.clear();
+  ownIndex.reserve(objData.size());
+  for (int i = 0; i < (int)objData.size(); i++)
   {
-    const LDCommData& rec = commData[k];
-    if (rec.from_proc() || rec.recv_type() != LD_OBJ_MSG) continue;
-    const auto from = ownIndex.find(rec.sender);
-    if (from == ownIndex.end()) continue;
-    ownRecs[from->second].push_back(k);
-    if (ownIndex.count(rec.receiver.get_destObj())) startInternal += rec.bytes;
+    LDObjKey k;
+    k.omID() = objData[i].omID();
+    k.objID() = objData[i].objID();
+    const auto ins = ownIndex.emplace(k, i);
+    if (ins.second) continue;
+    DiffusionObj& earlier = objs[ins.first->second];
+    if (earlier.migratable) migLoad -= earlier.load;
+    earlier.migratable = false;
+    ins.first->second = i;
+  }
+  // With more than one pass, each own object's sent records, for its tokens
+  // and the plan's bytes.
+  ownRecs.clear();
+  if (passCap > 1)
+  {
+    ownRecs.assign(objData.size(), std::vector<int>());
+    for (int k = 0; k < (int)commData.size(); k++)
+    {
+      const LDCommData& rec = commData[k];
+      if (rec.from_proc() || rec.recv_type() != LD_OBJ_MSG) continue;
+      const auto from = ownIndex.find(rec.sender);
+      if (from != ownIndex.end()) ownRecs[from->second].push_back(k);
+    }
   }
   neighborCount = (int)neighbors.size();
   tokensIn.assign(neighborCount, std::vector<DiffusionToken>());
@@ -505,7 +517,9 @@ int DiffusionLB::edgeProc(const DiffusionTokenEdge& e) const
 }
 
 // The sent records of plan entry h, with the process this root places each
-// partner on, for the token that hands it on.
+// partner on, for the token that hands it on: where this root moved it, else
+// here if it is in the plan, else where the statistics (or the record the
+// token brought) say.
 std::vector<DiffusionTokenEdge> DiffusionLB::tokenEdges(int h) const
 {
   std::vector<DiffusionTokenEdge> edges;
@@ -514,7 +528,8 @@ std::vector<DiffusionTokenEdge> DiffusionLB::tokenEdges(int h) const
     {
       const LDCommData& rec = commData[k];
       const LDObjKey partner = rec.receiver.get_destObj();
-      const int proc = heldIndex.count(partner) ? myProc : recordProc(rec);
+      const int proc =
+          !knownProc.count(partner) && heldIndex.count(partner) ? myProc : recordProc(rec);
       edges.push_back(DiffusionTokenEdge{partner, (double)rec.bytes, (double)rec.messages, proc});
     }
   else
@@ -530,7 +545,10 @@ void DiffusionLB::beginPass()
   passNo++;
   roundBase = passNo == 1 ? 0 : pseudoItr + 1;
   passLog.clear();
-  buildHeld();
+  // From pass 2 the plan is the one applyPass built at the end of the pass
+  // before.
+  if (passNo == 1) buildHeld();
+  if (passCap > 1) heldRefAtStart = heldRef;
   if (passNo > 1)
   {
     bytesTo.assign(numProcs, 0.0);
@@ -625,20 +643,13 @@ void DiffusionLB::acrossProcess()
 
   // +LBDiffusionMaxMoveFrac caps the load of this process's own objects that
   // leave it in the step; objects received in an earlier pass are counted
-  // where they started. Once the cap is spent, own objects stay.
+  // where they started. Once the cap is spent, own objects stay and received
+  // ones may still leave (diffusionSelectMoves).
   double maxShed = std::numeric_limits<double>::max();
   std::vector<char> capped(n, 0);
   for (int h = 0; h < n; h++) capped[h] = heldRef[h] >= 0 ? 1 : 0;
   if (_lb_args.diffusionMaxMoveFrac() < 1.0)
-  {
     maxShed = _lb_args.diffusionMaxMoveFrac() * migLoad - ownAwayLoad;
-    if (maxShed <= 0.0)
-    {
-      for (int h = 0; h < n; h++)
-        if (capped[h]) heldObjs[h].migratable = false;
-      maxShed = std::numeric_limits<double>::max();
-    }
-  }
   MetricComm metric(heldObjs, comm, quota, planned, &diffusionCostCfg, DIFF_TIER_INTRA_PROCESS,
                     nborTier);
 
@@ -672,6 +683,7 @@ void DiffusionLB::acrossProcess()
   // The tokens; the moved objects leave the plan here and join the
   // neighbours' plans when their tokens arrive.
   std::vector<std::vector<DiffusionToken>> tokens(neighborCount);
+  std::vector<std::vector<int>> tokenHeld(neighborCount);
   int forwarded = 0;
   for (const DiffusionMove& mv : moves)
   {
@@ -682,7 +694,6 @@ void DiffusionLB::acrossProcess()
     t.host = o.host;
     t.dev = o.dev;
     t.migrateCost = o.migrateCost;
-    if (passCap > 1) t.edges = tokenEdges(h);
     if (heldRef[h] >= 0)
     {
       const int i = heldRef[h];
@@ -699,10 +710,17 @@ void DiffusionLB::acrossProcess()
       forwarded++;
     }
     knownProc[keyOf(t.handle)] = neighbors[mv.nbor];
-    passLog.push_back(PassEvent{true, heldRef[h] >= 0,
-                                heldRef[h] >= 0 ? heldRef[h] : -heldRef[h] - 1, mv.nbor});
+    passLog.push_back(
+        PassEvent{true, heldRef[h] >= 0, heldRef[h] >= 0 ? heldRef[h] : -heldRef[h] - 1});
     tokens[mv.nbor].push_back(std::move(t));
+    tokenHeld[mv.nbor].push_back(h);
   }
+  // The records, once every move of the pass is in knownProc, so that a
+  // partner handed on in this pass is placed where it goes.
+  if (passCap > 1)
+    for (int nb = 0; nb < neighborCount; nb++)
+      for (size_t k = 0; k < tokens[nb].size(); k++)
+        tokens[nb][k].edges = tokenEdges(tokenHeld[nb][k]);
   if (_lb_args.debug() >= 2)
   {
     char pass[32] = "";
@@ -716,6 +734,24 @@ void DiffusionLB::acrossProcess()
       CkPrintf("[DiffusionLB] process %d: pass %d hands on %d object(s) received in earlier "
                "passes\n",
                myProc, passNo, forwarded);
+    // Received objects handed on after the cap on own objects was spent.
+    int afterCap = 0;
+    double own = 0.0;
+    bool spent = own >= maxShed;
+    for (const DiffusionMove& mv : moves)
+    {
+      if (capped[mv.obj])
+      {
+        own += mv.shedLoad;
+        spent = own >= maxShed;
+      }
+      else if (spent)
+        afterCap++;
+    }
+    if (afterCap > 0)
+      CkPrintf("[DiffusionLB] process %d: pass %d hands on %d object(s) received in earlier "
+               "passes after its cap was reached\n",
+               myProc, passNo, afterCap);
   }
   for (int i = 0; i < neighborCount; i++)
     thisProxy[rootOf(neighbors[i])].ReceiveTokens(passNo, myProc, tokens[i]);
@@ -742,12 +778,12 @@ void DiffusionLB::applyPass()
           CkAbort("DiffusionLB: process %d got back an object it did not hand on\n", myProc);
         departing[it->second] = 0;
         knownProc.erase(k);
-        passLog.push_back(PassEvent{false, true, it->second, nb});
+        passLog.push_back(PassEvent{false, true, it->second});
       }
       else
       {
         knownProc[k] = myProc;
-        passLog.push_back(PassEvent{false, false, (int)received.size(), nb});
+        passLog.push_back(PassEvent{false, false, (int)received.size()});
         received.push_back(std::move(t));
         receivedHere.push_back(1);
       }
@@ -762,7 +798,6 @@ void DiffusionLB::applyPass()
   r.maxLoad = myLoad;
   r.moved = moved;
   r.load = myLoad;
-  r.startInternal = startInternal;
   for (int h = 0; h < (int)heldRef.size(); h++)
   {
     if (heldRef[h] >= 0)
@@ -800,18 +835,17 @@ void DiffusionLB::passVerdict()
 {
   for (int c = 2 * myProc + 1; c <= 2 * myProc + 2 && c < numProcs; c++)
     thisProxy[rootOf(c)].passDown(passNo, passTotal);
-  if (passNo == 1)
-  {
-    prevStats = DiffusionPassStats();
-    prevStats.maxLoad = startMax;
-    prevStats.cut = passTotal.heldBytes - passTotal.startInternal;
-    heldBytesAll = passTotal.heldBytes;
-  }
   DiffusionPassStats s;
   s.maxLoad = passTotal.maxLoad;
   s.cut = passTotal.heldBytes - passTotal.internalBytes;
   s.moved = passTotal.moved;
-  if (passNo == 1) pass1Max = s.maxLoad;
+  // The verdict reads the plan before the pass only from pass 2 on.
+  if (passNo == 1)
+  {
+    prevStats = s;
+    pass1Max = s.maxLoad;
+    heldBytesAll = passTotal.heldBytes;
+  }
   // The plan holds every object's load and every record once.
   const double total = globalAvg * numProcs;
   if (myProc == 0 && (std::fabs(passTotal.load - total) > 1e-9 * std::max(total, 1e-300) ||
@@ -846,37 +880,16 @@ void DiffusionLB::passVerdict()
 
 // Root: undoes this root's side of the current pass. Both ends of every
 // token logged it, so every root undoes the same moves without a message.
+// It runs only when the step ends, and nothing reads knownProc after it.
 void DiffusionLB::undoPass()
 {
   for (int k = (int)passLog.size() - 1; k >= 0; k--)
   {
     const PassEvent& e = passLog[k];
-    if (e.sent && e.own)
-    {
-      departing[e.idx] = 0;
-      LDObjKey key;
-      key.omID() = objData[e.idx].omID();
-      key.objID() = objData[e.idx].objID();
-      knownProc.erase(key);
-    }
-    else if (e.sent)
-    {
-      receivedHere[e.idx] = 1;
-      knownProc[keyOf(received[e.idx].handle)] = myProc;
-    }
-    else if (e.own)
-    {
-      departing[e.idx] = 1;
-      LDObjKey key;
-      key.omID() = objData[e.idx].omID();
-      key.objID() = objData[e.idx].objID();
-      knownProc[key] = neighbors[e.nbor];
-    }
+    if (e.own)
+      departing[e.idx] = e.sent ? 0 : 1;
     else
-    {
-      receivedHere[e.idx] = 0;
-      knownProc[keyOf(received[e.idx].handle)] = neighbors[e.nbor];
-    }
+      receivedHere[e.idx] = e.sent ? 1 : 0;
   }
   passLog.clear();
 }
@@ -886,7 +899,15 @@ void DiffusionLB::undoPass()
 // plan, from the process that holds it at the end.
 void DiffusionLB::finishPasses()
 {
-  if (keepPass < passNo) undoPass();
+  if (keepPass < passNo)
+  {
+    undoPass();
+    buildHeld();
+    if (heldRef != heldRefAtStart)
+      CkAbort("DiffusionLB: process %d: the plan after undoing pass %d is not its plan at the "
+              "start of the pass\n",
+              myProc, passNo);
+  }
   placementsExpected = 0;
   for (char d : departing) placementsExpected += d;
   withinProcess();
@@ -956,13 +977,16 @@ void DiffusionLB::withinProcess()
 // process that left it.
 void DiffusionLB::ReceivePlacements(int fromProc, std::vector<DiffusionPlacement> placements)
 {
+  if (ordersSent)
+    CkAbort("DiffusionLB: process %d got a placement after it sent its orders\n", myProc);
   for (const DiffusionPlacement& p : placements)
   {
-    CkAssert(p.fromPe >= procRoot && p.fromPe < procRoot + procSize &&
-             CkNodeOf(p.toPe) == fromProc);
+    CkAssert(CkNodeOf(p.toPe) == fromProc);
     const auto it = ownIndex.find(keyOf(p.handle));
-    if (it == ownIndex.end())
-      CkAbort("DiffusionLB: process %d got a placement for an object it does not hold\n", myProc);
+    if (it == ownIndex.end() || p.fromPe != objPe[it->second])
+      CkAbort("DiffusionLB: process %d got a placement for an object it does not hold on PE "
+              "%d\n",
+              myProc, p.fromPe);
     placedCount[it->second]++;
     ordersByRank[p.fromPe - procRoot].push_back(p);
   }
@@ -977,6 +1001,7 @@ void DiffusionLB::maybeSendOrders()
 {
   if (!withinDone || placementsReceived < placementsExpected) return;
   withinDone = false;
+  ordersSent = true;
   for (size_t i = 0; i < departing.size(); i++)
     if (placedCount[i] != departing[i])
       CkAbort("DiffusionLB: process %d has %d placement(s) for object %d, which %s\n", myProc,

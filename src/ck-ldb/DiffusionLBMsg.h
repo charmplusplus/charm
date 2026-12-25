@@ -73,7 +73,6 @@ struct DiffusionPassReport
   double heldBytes = 0.0;      // bytes of every held record
   double moved = 0.0;          // objects handed on in the pass
   double load = 0.0;           // sum of the loads
-  double startInternal = 0.0;  // internalBytes at the start of the step
   void add(const DiffusionPassReport& o)
   {
     maxLoad = std::max(maxLoad, o.maxLoad);
@@ -81,7 +80,6 @@ struct DiffusionPassReport
     heldBytes += o.heldBytes;
     moved += o.moved;
     load += o.load;
-    startInternal += o.startInternal;
   }
   void pup(PUP::er& p)
   {
@@ -90,7 +88,6 @@ struct DiffusionPassReport
     p | heldBytes;
     p | moved;
     p | load;
-    p | startInternal;
   }
 };
 

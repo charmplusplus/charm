@@ -21,14 +21,13 @@ module DiffusionLB
     // The collectives of the roots over the binary tree of processes (process
     // k's root is the parent of those of 2k+1 and 2k+2): the step's totals,
     // the largest process totals and the sync bit up; the dimension, the mean,
-    // the bit, the largest process load and whether any pass runs down; each
+    // the bit and whether any pass runs down; each
     // round's largest change and level up, and back down; each pass's plan
     // up (children combined in child order), and its totals back down.
     entry[expedited] void stepUp(int stp, double sumHost, double maxHost, double sumDev,
                                  double maxDev, int peCount, int procs, double period, int syncBit,
                                  double maxProcHost, double maxProcDev);
-    entry[expedited] void stepDown(int stp, int device, double globalAvg, int syncBit,
-                                   double startMax, int passes);
+    entry[expedited] void stepDown(int stp, int device, double globalAvg, int syncBit, int passes);
     entry[expedited] void roundUp(int itr, double change, double level);
     entry[expedited] void roundDown(int itr, double change, double level);
     entry[expedited] void passUp(int pass, int child, DiffusionPassReport report);
@@ -84,10 +83,9 @@ module DiffusionLB
               dimCrit.pes, dimCrit.gpus, dimCrit.period, rootSync, subMaxProcHost,
               subMaxProcDev);
         }
-        when stepDown[stepNo](int stp, int device, double avg, int syncBit, double smax,
-                              int passes) serial
+        when stepDown[stepNo](int stp, int device, double avg, int syncBit, int passes) serial
         {
-          applyStepVerdict(device, avg, syncBit, smax, passes);
+          applyStepVerdict(device, avg, syncBit, passes);
         }
       }
       if (!graphCached)
