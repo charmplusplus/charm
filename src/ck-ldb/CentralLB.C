@@ -4,6 +4,7 @@
 */
 /*@{*/
 
+#include <unordered_map>
 #include <algorithm>
 #include <string>
 #include <charm++.h>
@@ -230,6 +231,7 @@ void CentralLB::InvokeLB()
   if (!QueryBalanceNow(step()) || CkNumPes() == 1) {
     // With one PE there is no decision to carry a rescale request: the step
     // takes PE 0's own.
+    takeStepTimes();
     if (CkNumPes() == 1 && QueryBalanceNow(step()) && lbmgr->rescaleSeqForStep() != 0)
       lbmgr->setStepRescale(lbmgr->rescaleSeqForStep(), lbmgr->rescaleKindForStep());
     MigrationDone(0);
@@ -431,6 +433,53 @@ void CentralLB::ReceiveCounts(int *counts, int n)
   else thisProxy.SendStats(); // broadcast call to let everybody start to send stats
 }
 
+void CentralLB::takeStepTimes()
+{
+#if CMK_LBDB_ON
+  if (lbmgr->stepFollowsRescale()) return;
+  StepTimes& t = stepTimes;
+  lbmgr->GetTime(&t.wall, &t.cpu, &t.idle, &t.bgWall, &t.bgCpu);
+#endif
+}
+
+void CentralLB::keepEvacuatedLoads()
+{
+  // With concurrent, every PE decides, and one that joined has no loads to use.
+  if (concurrent) return;
+  if (lbmgr->stepFollowsRescale() && !evacuatedLoads.empty())
+  {
+    std::unordered_map<LDObjKey, const LDObjData*, LDObjKeyHash> kept;
+    auto key = [](const LDObjData& o) {
+      LDObjKey k;
+      k.omID() = o.omID();
+      k.objID() = o.objID();
+      return k;
+    };
+    for (const LDObjData& o : evacuatedLoads) kept[key(o)] = &o;
+    for (LDObjData& o : statsData->objData)
+    {
+      const auto it = kept.find(key(o));
+      if (it == kept.end()) continue;
+      o.wallTime = it->second->wallTime;
+#if CMK_GPU
+      o.gpuTime = it->second->gpuTime;
+#endif
+#if CMK_LB_CPUTIMER
+      o.cpuTime = it->second->cpuTime;
+#endif
+#if !COMPRESS_LDB
+      o.minWall = it->second->minWall;
+      o.maxWall = it->second->maxWall;
+#endif
+    }
+  }
+  evacuatedLoads.clear();
+  if (statsRescaleSeq != 0 && (statsRescaleKind & LBManager::kRescaleAdds))
+    for (size_t i = 0; i < statsData->objData.size(); i++)
+      if (!statsData->procs[statsData->from_proc[i]].available)
+        evacuatedLoads.push_back(statsData->objData[i]);
+}
+
 void CentralLB::BuildStatsMsg()
 {
 #if CMK_LBDB_ON
@@ -442,12 +491,13 @@ void CentralLB::BuildStatsMsg()
   msg->from_pe = CkMyPe();
   //msg->serial = CrnRand();
 
+  takeStepTimes();
+  msg->total_walltime = stepTimes.wall;
+  msg->idletime = stepTimes.idle;
+  msg->bg_walltime = stepTimes.bgWall;
 #if CMK_LB_CPUTIMER
-  lbmgr->GetTime(&msg->total_walltime,&msg->total_cputime,
-		   &msg->idletime, &msg->bg_walltime,&msg->bg_cputime);
-#else
-  lbmgr->GetTime(&msg->total_walltime,&msg->total_walltime,
-		   &msg->idletime, &msg->bg_walltime,&msg->bg_walltime);
+  msg->total_cputime = stepTimes.cpu;
+  msg->bg_cputime = stepTimes.bgCpu;
 #endif
 #if defined(TEMP_LDB)
 	float mytemp=getTemp(CkMyPe()%physicalCoresPerNode);
@@ -792,7 +842,7 @@ void CentralLB::LoadBalance()
     CkAbort("CentralLB: no availability vector in PE 0's statistics of step %d\n", step());
   for(proc = 0; proc < clients; proc++)
       statsData->procs[proc].available = (bool)statsAvailVector[proc];
-
+  keepEvacuatedLoads();
 
   removeCommDataOfDeletedObjs(statsData);
   preprocess(statsData);

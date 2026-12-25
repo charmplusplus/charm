@@ -268,6 +268,16 @@ private:
   bool statsSyncResume = false;  // the OR of this step's CLBStatsMsg::sync_resume
   int statsRescaleSeq = 0;  // PE 0's CLBStatsMsg::rescale_seq of this step
   int statsRescaleKind = 0;  // PE 0's CLBStatsMsg::rescale_kind of this step
+  // This PE's times when the last step that is no follow-up began. A follow-up
+  // (LBManager::rescaleFollowUp) uses them: its own would count the rescale as
+  // background load. Zero on a PE that joined.
+  struct StepTimes { LBRealType wall = 0, cpu = 0, idle = 0, bgWall = 0, bgCpu = 0; };
+  StepTimes stepTimes;
+  void takeStepTimes();
+  // The deciding PE: the loads of the elements that a step moves off leaving
+  // PEs, for the follow-up. Their new PEs have measured none.
+  std::vector<LDObjData> evacuatedLoads;
+  void keepEvacuatedLoads();
   int rescaleBalancing = 0;  // PE 0: MigrationDoneImpl's balancing at a rescale step
   // The availability vector in PE 0's statistics of this step, which the step
   // plans from and its decision carries.

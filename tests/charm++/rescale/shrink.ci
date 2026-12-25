@@ -8,6 +8,7 @@ mainmodule shrink {
   readonly CProxy_Demand demands;
   readonly CProxy_Slot slots;
   readonly int numCells;
+  readonly double cellTime;
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void next();

@@ -392,7 +392,7 @@ class LBManager : public CBase_LBManager
   int step_rescale = 0;
   bool step_rescale_drops = false;
   bool step_rescale_adds = false;
-  bool rescale_follow_up = false;  // PE 0: the current step follows one that took PEs in
+  bool rescale_follow_up = false;  // the current step follows one that took PEs in
   // PE 0: the request waiting for a step (pending) and the one whose rescale
   // point is ordered (inPoint).
   struct RescaleRequest {
@@ -457,6 +457,7 @@ class LBManager : public CBase_LBManager
   // PE 0: ... and what that request does to the PEs, of kRescaleDrops and kRescaleAdds.
   enum { kRescaleDrops = 1, kRescaleAdds = 2 };
   int rescaleKindForStep() const;
+  bool stepFollowsRescale() const { return rescale_follow_up; }
   // Every PE, after the rescale point of a request that added PEs: another step
   // starts before the elements resume. It carries no request, and is resumed on
   // every PE together.

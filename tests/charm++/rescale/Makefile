@@ -152,6 +152,7 @@ endef
 
 # shrink in $(1) processes, one PE each, with options $(3), while $(2) more
 # processes wait to join; it ends with $(4) PEs.
+comma := ,
 define expands
 	@LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
 	cat shrink.out; \
@@ -343,6 +344,8 @@ endif
 	$(call shrinks,4,1 $(SHRINK_OPTS) +LBCentPE 3,3)
 	$(call expands,1,1,:1 $(EXPAND_OPTS),2)
 	$(call expands,3,1,1:1 $(EXPAND_OPTS),3)
+	$(call expands,2,2,-busy :1 :1 $(EXPAND_OPTS),4)
+	$(call expands,4,2,-busy 1$(comma)2:2 $(EXPAND_OPTS),4)
 	$(call expands,1,2,:1 :1 $(EXPAND_OPTS),3)
 	$(call expands,2,3,:1 1 :2 $(EXPAND_OPTS),4)
 	$(call expands,1,3,:3 1$(COMMA)2$(COMMA)3 $(EXPAND_OPTS),1)

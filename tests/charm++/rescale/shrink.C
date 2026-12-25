@@ -40,6 +40,12 @@
  * iteration. A request that drops the PE must be refused; after any other the
  * chare must still answer.
  *
+ * -busy: the Cells compute 5 ms per iteration, and the reply's callback keeps
+ * PE 0 busy for 500 ms between a request's step and the one that follows it.
+ * That time is not load: when the second step ends, every PE must hold Cells,
+ * and none three times as many as another (Cells moved off a leaving PE count
+ * with the load they had there).
+ *
  * -early: Main sends a message to an Extra that it inserts only after the
  * second load balancing step. The first request must be postponed until then,
  * and the message must arrive.
@@ -60,6 +66,7 @@
 /* readonly */ CProxy_Demand demands;
 /* readonly */ CProxy_Slot slots;
 /* readonly */ int numCells;
+/* readonly */ double cellTime;
 
 static const int EXTRAS = 4;  // per PE and round
 static const int DEMANDS = 24;
@@ -81,6 +88,13 @@ static int ceilLog2(int n) {
 // The Late groups that a PE makes in one round.
 static int latesPerRound(int pe) { return pe == 1 && CkNumPes() > 2 ? 1 + MORE_LATES : 1; }
 
+// -busy: the reply's callback. It runs on PE 0 before the step that follows.
+static void busyReply(void *, void *m) {
+  const double t = CkWallTimer();
+  while (CkWallTimer() - t < 0.5) {}
+  mainProxy.replied((CkDataMsg *)m);
+}
+
 class Main : public CBase_Main {
   struct Change {
     std::vector<int> leave;
@@ -100,7 +114,7 @@ class Main : public CBase_Main {
   int freshCounts = 0, lateNodePings = 0;
   int numDemands = 0, heardFrom = 0, workerPe = -1;
   CProxy_Worker worker;
-  bool quiet = false, section = false, fixed = false, early = false, gotEarly = false;
+  bool quiet = false, busy = false, section = false, fixed = false, early = false, gotEarly = false;
   CProxySection_Cell sectionProxy;
 
   void part() {
@@ -112,6 +126,11 @@ public:
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-early")) {
         early = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-busy")) {
+        busy = true;
+        cellTime = 5e-3;
         continue;
       }
       if (!strcmp(m->argv[i], "-fixed")) {
@@ -139,6 +158,7 @@ public:
     expectPes = joined = CkNumPes();
     latesOf.assign(CkNumPes(), 0);
     mainProxy = thisProxy;
+    if (cellTime == 0) cellTime = 1e-3;
     numCells = 5 * CkNumPes() + 1;
     cells = CProxy_Cell::ckNew(numCells);
     branches = CProxy_Branch::ckNew();
@@ -227,7 +247,8 @@ public:
       for (int pe : c.leave) keep.at(pe) = 0;
       expectPes = CkNumPes() - c.leave.size() + c.join;
       CkRescaleRequest(expectPes, keep.data(),
-                       CkCallback(CkIndex_Main::replied(nullptr), thisProxy));
+                       busy ? CkCallback(busyReply, nullptr)
+                            : CkCallback(CkIndex_Main::replied(nullptr), thisProxy));
     }
     const bool balance = it % 2 == 1;
     waiting = (balance ? 4 : 3) + (workerPe >= 0);
@@ -257,8 +278,10 @@ public:
       line += " " + std::to_string(n[pe]);
       total += n[pe];
     }
-    for (int pe = joined; joinedNow && pe < len; pe++)
-      if (n[pe] == 0) CkAbort("shrink: PE %d joined and got no Cells in that step\n", pe);
+    for (int pe = busy ? 0 : joined; joinedNow && pe < len; pe++)
+      if (n[pe] == 0) CkAbort("shrink: PE %d has no Cells after the step that added PEs\n", pe);
+    if (busy && joinedNow && *std::max_element(n, n + len) >= 3 * *std::min_element(n, n + len))
+      CkAbort("shrink: the Cells are uneven after the step that added PEs\n");
     joinedNow = false;
     lastCensus.assign(n, n + len);
     CkPrintf("shrink: iteration %d, %d PEs, Cells per PE:%s\n", it, CkNumPes(), line.c_str());
@@ -388,7 +411,7 @@ public:
     it = i;
     v = (3 * v + i + thisIndex) % 1000003;
     const double t = CkWallTimer();
-    while (CkWallTimer() - t < 1e-3) {}
+    while (CkWallTimer() - t < cellTime) {}
     thisProxy[(thisIndex + 1) % numCells].recv(i, v);
     done();
   }
