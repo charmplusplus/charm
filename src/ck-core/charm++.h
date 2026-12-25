@@ -406,6 +406,10 @@ class IrrGroup : public Chare {
     virtual char *ckDebugChareName();
     virtual int ckDebugChareID(char *, int);
 
+    // A group that cannot stay when a rescale changes the PEs returns the reason;
+    // such a request is then refused. Asked on PE 0.
+    virtual const char *ckRescaleRefusal() const { return nullptr; }
+
     // Silly run-time type information
     virtual bool isNodeGroup() { return false; };
     virtual bool isArrMgr(void){ return false; }

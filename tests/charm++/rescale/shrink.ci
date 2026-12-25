@@ -49,6 +49,9 @@ mainmodule shrink {
     entry void balance();
     entry void count();
   };
+  group [migratable] Fixed {
+    entry Fixed();
+  };
   group [migratable] Late {
     entry Late();
     entry void ping();

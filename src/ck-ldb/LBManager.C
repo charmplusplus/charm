@@ -1609,6 +1609,7 @@ int LBRegisterObjUserData(int size) { return CkpvAccess(lbobjdatalayout).claim(s
    load balancing step"). */
 
 const char* CkGroupWithoutMigCtor();  // ckcheckpoint.C
+const char* CkGroupRescaleRefusal(const char** name);  // ckcheckpoint.C
 
 // init.C
 bool _ckInitDone();
@@ -1762,6 +1763,13 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
     {
       snprintf(buf, n, "the request keeps %d of the %d PEs, and this run cannot change its PEs: %s "
                "[combo P26]", kept, CkNumPes(), why);
+      return buf;
+    }
+    const char* name = nullptr;
+    if ((why = CkGroupRescaleRefusal(&name)) != nullptr)
+    {
+      snprintf(buf, n, "the request changes the PEs, and the group or nodegroup %s does not "
+               "support that: %s [combo P26]", name, why);
       return buf;
     }
     if (!req.keep.empty() && !req.keep[_lb_args.central_pe()])

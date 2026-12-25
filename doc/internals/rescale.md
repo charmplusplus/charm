@@ -147,6 +147,7 @@ A request refused at the request changes nothing. One refused or superseded at a
 | the request drops PEs: section tree entries of `CkMulticastMgr` anywhere in the job | at the step, summed over the PEs (`kRescaleTrees`) | P49 |
 | the request drops PEs, or any request under `+rescale_test_evacuate`: an element on a PE unavailable at the step, after its migrations, or a singleton chare there or the id of one | at the step, after the postponements (`rescaleAtStep`) | P54 |
 | the request adds PEs: fewer processes wait to join than it asks for, or a group or nodegroup has no migration constructor | on PE 0 | P26 |
+| the request removes or adds PEs, and a group or nodegroup returns a reason from `ckRescaleRefusal()` (TRAM's streamers do) | on PE 0 | P26 |
 
 A request refused at the request is not announced and does not supersede a pending one. The exit, once started, refuses the request at its next step. The three counts of the persistent family and the channels are entry 5 of the vote, and the section trees entry 8, so state created after the step's reduction postpones the rescale point and the next step refuses the request.
 

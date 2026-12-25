@@ -27,6 +27,9 @@
  * -section: Main first delegates a section of the Cells to CkMulticastMgr;
  * the first request must be refused for it, and no PE leaves.
  *
+ * -fixed: Main creates a group that refuses a change of the PEs
+ * (ckRescaleRefusal); the first request must be refused with its reason.
+ *
  * -chare=<pe>: Main creates a singleton chare there and calls it in every
  * iteration. A request that drops the PE must be refused; after any other the
  * chare must still answer.
@@ -76,7 +79,7 @@ class Main : public CBase_Main {
   int numExtras = 0, latePings = 0, numLate = 0;
   int numDemands = 0, heardFrom = 0, workerPe = -1;
   CProxy_Worker worker;
-  bool quiet = false, section = false, early = false, gotEarly = false;
+  bool quiet = false, section = false, fixed = false, early = false, gotEarly = false;
   CProxySection_Cell sectionProxy;
 
   void part() {
@@ -88,6 +91,10 @@ public:
     for (int i = 1; i < m->argc; i++) {
       if (!strcmp(m->argv[i], "-early")) {
         early = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-fixed")) {
+        fixed = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-section")) {
@@ -121,6 +128,7 @@ public:
     slots = CProxy_Slot::ckNew(opts);
     demands = CProxy_Demand::ckNew(DEMANDS);
     if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
+    if (fixed) CProxy_Fixed::ckNew();
     if (section) {
       sectionProxy = CProxySection_Cell::ckNew(cells, 0, numCells - 1, 2);
       sectionProxy.ckSectionDelegate(CProxy_CkMulticastMgr(CProxy_CkMulticastMgr::ckNew()).ckLocalBranch());
@@ -285,9 +293,10 @@ public:
       requested = 0;
       return;
     }
-    if (section) {
-      if (r.outcome != CK_RESCALE_REFUSED || !strstr(r.text, "[combo P49]"))
-        CkAbort("shrink: the request was not refused for the section\n");
+    if (section || fixed) {
+      if (r.outcome != CK_RESCALE_REFUSED ||
+          !strstr(r.text, section ? "[combo P49]" : "Fixed does not support that: it is fixed"))
+        CkAbort("shrink: the request was not refused for the section or the group\n");
       expectPes = CkNumPes();
       lists.clear();
       requested = 0;
@@ -395,6 +404,13 @@ public:
     contribute(sizeof(int), &one, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, slotCount), mainProxy));
   }
+};
+
+class Fixed : public CBase_Fixed {
+public:
+  Fixed() {}
+  Fixed(CkMigrateMessage *m) : CBase_Fixed(m) {}
+  const char *ckRescaleRefusal() const override { return "it is fixed"; }
 };
 
 class Late : public CBase_Late {

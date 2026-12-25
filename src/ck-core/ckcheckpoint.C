@@ -743,6 +743,22 @@ const char *CkGroupWithoutMigCtor()
                          : find(CksvAccess(_nodeGroupIDTable), CksvAccess(_nodeGroupTable));
 }
 
+const char *CkGroupRescaleRefusal(const char **name)
+{
+  auto find = [name](const GroupIDTable &ids, GroupTable *table) -> const char * {
+    for (const CkGroupID &id : ids) {
+      const IrrGroup *obj = table->find(id).getObj();
+      const char *why = obj != nullptr ? obj->ckRescaleRefusal() : nullptr;
+      if (why == nullptr) continue;
+      *name = _chareTable[table->find(id).getcIdx()]->name;
+      return why;
+    }
+    return nullptr;
+  };
+  const char *why = find(*CkpvAccess(_groupIDTable), CkpvAccess(_groupTable));
+  return why != nullptr ? why : find(CksvAccess(_nodeGroupIDTable), CksvAccess(_nodeGroupTable));
+}
+
 void CkPupGroupData(PUP::er &p
   )
 {

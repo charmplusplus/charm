@@ -15037,6 +15037,11 @@ run of one process, refuses the request.
 - Sections. The request is refused while a section delegated to
   ``CkMulticastMgr`` exists anywhere in the job. Remove PEs before the
   program builds sections.
+- Groups that depend on the number of PEs at their creation. A group or
+  nodegroup can refuse a change of the PEs: it overrides
+  ``const char *ckRescaleRefusal() const`` and returns the reason, and a
+  request that removes or adds PEs is refused with it. TRAM's streamers
+  (``NDMeshStreamer``) do this.
 - With ``+LBCentPE``, the PE it names must stay; otherwise the request
   is refused.
 - The program must be quiet at the step. The rescale point is postponed

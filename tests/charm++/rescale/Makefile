@@ -335,6 +335,7 @@ endif
 	$(call shrinks,4,2 $(SHRINK_OPTS) +LBPeerDecision +LBScatterThreshold 1,3)
 	$(call shrinks,4,-early 3 1 $(SHRINK_OPTS),2)
 	$(call shrinks,3,-section 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-fixed 1 $(SHRINK_OPTS),3)
 	$(call shrinks,4,-chare=3 1 $(SHRINK_OPTS),3)
 	$(call shrinks,3,-chare=1 1 $(SHRINK_OPTS),3)
 	$(call shrinks,6,1$(COMMA)2 1 $(SHRINK_OPTS),3)

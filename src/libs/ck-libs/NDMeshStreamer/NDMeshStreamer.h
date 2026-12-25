@@ -239,6 +239,13 @@ protected:
                   int cfn, int cfd);
 
 public:
+
+  // The route of an item is computed from the PEs at construction.
+  const char *ckRescaleRefusal() const override {
+    return "TRAM's mesh is made for the PEs at its creation; remove or add PEs before "
+           "creating the streamer";
+  }
+
   MeshStreamer() {}
   MeshStreamer(CkMigrateMessage *) {}
 
