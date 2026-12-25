@@ -649,7 +649,13 @@ void DiffusionLB::acrossProcess()
   std::vector<char> capped(n, 0);
   for (int h = 0; h < n; h++) capped[h] = heldRef[h] >= 0 ? 1 : 0;
   if (_lb_args.diffusionMaxMoveFrac() < 1.0)
-    maxShed = _lb_args.diffusionMaxMoveFrac() * migLoad - ownAwayLoad;
+  {
+    // A remainder within rounding of zero counts as spent: the product and
+    // the difference can be fused, which leaves 0.4 x 200 - 80 at 4e-15.
+    const double cap = _lb_args.diffusionMaxMoveFrac() * migLoad;
+    maxShed = cap - ownAwayLoad;
+    if (maxShed <= 1e-9 * cap) maxShed = 0.0;
+  }
   MetricComm metric(heldObjs, comm, quota, planned, &diffusionCostCfg, DIFF_TIER_INTRA_PROCESS,
                     nborTier);
 

@@ -663,8 +663,9 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	grep -q "placement(s) to process [0-9]* (not a neighbour)$$" passes.out
 	# +LBDiffusionMaxMoveFrac on the same path. A process hands on at most
 	# that share of its own load in a step (the awk lines: 10 elements at
-	# 0.5, 8 at 0.4); once a relay has spent it, the objects it received in
-	# earlier passes may still go. At 0.5 one pass leaves step 0 at 1.5
+	# 0.5, 8 at 0.4, where a remainder of 4e-15 once let a ninth go); once a
+	# relay has spent it, the objects it received in earlier passes may
+	# still go. At 0.5 one pass leaves step 0 at 1.5
 	# (process 3 hands on half of its elements and receives as many from
 	# process 4, a first step that does not improve, which the decisions from
 	# before the passes also give); the passes reach 1.150 and pass 4 moves
@@ -685,7 +686,7 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	cmp passes.cmp passes3.cmp
 	$(RUN_PROCS8) $(call run, ./lbsweep +p8 $(path8) +LBDiffusionMaxMoveFrac 0.4 +LBDebug 2) > passes.out 2>&1 || { cat passes.out; exit 1; }
 	cat passes.out
-	grep -q "^lbsweep: step 0 (improve): max/avg 1.500 -> 1.125, global bound 1.000, migrations 50 of 160$$" passes.out
+	grep -q "^lbsweep: step 0 (improve): max/avg 1.500 -> 1.125, global bound 1.000, migrations 45 of 160$$" passes.out
 	grep -q "object(s) received in earlier passes after its cap was reached$$" passes.out
 	awk '/step [0-9]+ process [0-9]+: load/ { for (i = 2; i <= NF; i++) if ($$i == "object(s)" && $$(i + 1) == "out,") { n++; if ($$(i - 1) + 0 > 8) bad = 1 } } END { exit bad || n != 16 }' passes.out
 	# An undone pass: eight processes from PackedMap (half of them empty)
