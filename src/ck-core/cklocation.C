@@ -2147,6 +2147,10 @@ void CkMigratable::metaLBCallLB()
     // before the join, which can finish the step inside the call.
     waitParked = true;
     lbStepPending = true;
+    // The max never changes the value here: MetaLBCallLBOnChares joins only on
+    // a PE with no step in flight that is not past PE 0's resume epoch, and an
+    // element whose lbResumedEpoch is above its PE's is ahead (metaLBAhead),
+    // not in PAUSE or LOAD_BALANCE. It keeps lbJoinStep's rule.
     lbWaitEpoch = std::max(myRec->getLBMgr()->resumeEpoch(), lbResumedEpoch);
     if (_lb_args.lbAsync()) lbSetMeasurementClosed(true);
   }

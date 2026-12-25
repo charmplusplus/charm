@@ -70,13 +70,29 @@ for its own step's resume. Nor does it resume an element with neither flag set w
 already, on the PE it left (a TCharm thread's own move at `allow_migrate`,
 say), and it arrived while this PE was still in the step; or it was created
 during this resume (an insertion from another element's `ResumeFromSync` on
-this PE), or on a PE that had resumed this step. Neither skip can hold an
-element past the step its join counts for: `lbResumedEpoch` is always some
-PE's `resumeEpoch()`, and a PE fires a step only when every client's barrier
-epoch is above its fired count, before it resumes that step, so a client's
-barrier epoch is at least its `lbResumedEpoch`; its next join counts for a
-step whose resume makes `resumeEpoch()` greater than its `lbWaitEpoch`. On a GPU build it
-also leaves joined an element whose move this step ordered, with
+this PE), or on a PE that had resumed this step.
+
+Neither skip holds an element past the step its join counts for, when the
+element moved by a balancer's order or outside a step after the program's own
+synchronization. `lbResumedEpoch` is always some PE's `resumeEpoch()`, and a
+PE fires a step only when every client's barrier epoch is above its fired
+count, before it resumes that step; so such a client's barrier epoch is at
+least its `lbResumedEpoch`, and its next join counts for a step whose resume
+makes `resumeEpoch()` greater than its `lbWaitEpoch`. (A `migrateMe()` in
+flight across a whole step, outside the manual's rule, can land with a barrier
+epoch below its `lbResumedEpoch`.) The fire of that step is attempted even when
+every client of the PE joined it before the PE's resume, so that the resume
+hands none back: `CkSyncBarrier::resumeClients` calls the end receivers before
+the client loop, where each array's location manager releases its
+registration (`LBDatabase::DoneRegisteringObjects`), and the PE's last release
+calls `turnOn`, which calls `checkBarrier`. `CentralLB` and `DistBaseLB` hold
+an anonymous registration from the step's statistics until after the client
+loop (`CentralLB::CheckMigrationComplete`, `DistBaseLB::ResumeClients`), so
+their release is the last; under TreeLB it is the location managers', before
+the loop. resume_once's `twicesolo` runs that case under all three.
+
+On a GPU build `ResumeFromSyncHelper` also leaves joined an element whose move
+this step ordered, with
 `waitForMigration`, is still waiting for the element's migration holds, or
 for the message their release posted (`CkLocRec::orderedMoveWaiting`,
 `pendingMigrateTo`, `resumePosted`): handed back on the
