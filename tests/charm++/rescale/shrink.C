@@ -53,6 +53,9 @@
  * branch, more than all Cells' loads together. This background load must not
  * change the distribution after a step that takes PEs in.
  *
+ * -run: the iterations go on while the next request waits for processes to
+ * join, with at most one line of output per second.
+ *
  * -early: Main sends a message to an Extra that it inserts only after the
  * second load balancing step. The first request must be postponed until then,
  * and the message must arrive.
@@ -113,9 +116,11 @@ class Main : public CBase_Main {
   size_t made = 0;
   int numExtras = 0, latePings = 0, numLate = 0;
   int freshCounts = 0, lateNodePings = 0;
+  int lastIt = 60;         // with no reply by then the test fails
+  double printed = -1;     // when -run printed last
   int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1;
   CProxy_Worker worker;
-  bool quiet = false, chain = false, section = false, fixed = false, early = false, gotEarly = false;
+  bool quiet = false, chain = false, run = false, section = false, fixed = false, early = false, gotEarly = false;
   CProxySection_Cell sectionProxy;
 
   void part() {
@@ -135,6 +140,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-next")) {
         chain = true;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-run")) {
+        run = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-fixed")) {
@@ -240,15 +249,17 @@ public:
       CkStartQD(CkCallback(CkIndex_Main::inserted(), thisProxy));
       return;
     }
-    if (requested == carried && requested < lists.size() && it >= 0 &&
-        CkRescaleWaiting() < lists[requested].join) {
+    const bool tooFew = requested == carried && requested < lists.size() && it >= 0 &&
+                        CkRescaleWaiting() < lists[requested].join;
+    if (tooFew && !run) {
       thisProxy.next();
       return;
     }
+    if (tooFew) lastIt++;
     it++;
     if (early && it == 0) extras(99, 0, 0, 1, 2, 3).early();
-    if (it > 60) CkAbort("shrink: no reply after 60 iterations\n");
-    if (requested == carried && requested < lists.size() && it > 0) request();
+    if (it > lastIt) CkAbort("shrink: no reply after 60 iterations\n");
+    if (!tooFew && requested == carried && requested < lists.size() && it > 0) request();
     const bool balance = it % 2 == 1;
     waiting = (balance ? 4 : 3) + (workerPe >= 0);
     if (workerPe >= 0) worker.ping();
@@ -300,7 +311,10 @@ public:
                 numCells);
     }
     joinedNow = false;
-    CkPrintf("shrink: iteration %d, %d PEs, Cells per PE:%s\n", it, CkNumPes(), line.c_str());
+    if (!run || CkWallTimer() - printed > 1) {
+      printed = CkWallTimer();
+      CkPrintf("shrink: iteration %d, %d PEs, Cells per PE:%s\n", it, CkNumPes(), line.c_str());
+    }
     if (total != numCells || len != CkNumPes())
       CkAbort("shrink: %d Cells on %d PEs, expected %d on %d\n", total, len, numCells,
               CkNumPes());
