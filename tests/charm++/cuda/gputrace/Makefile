@@ -11,6 +11,7 @@
 
 CHARM_DIR ?= ../../../..
 CHARMC = $(CHARM_DIR)/bin/charmc -O2 $(OPTS)
+run = $(CHARM_DIR)/bin/testrun $(PRETESTOPTS) $(1) $(TESTOPTS)
 CUDATOOLKIT_HOME ?= $(if $(CUDA_HOME),$(CUDA_HOME),/usr/local/cuda)
 CUDA_ARCH ?= sm_80
 NVCC = $(CUDATOOLKIT_HOME)/bin/nvcc -O2 -arch=$(CUDA_ARCH) -I$(CUDATOOLKIT_HOME)/include
@@ -31,31 +32,66 @@ $(TARGET)CUDA.o: $(TARGET).cu
 	$(NVCC) -c $< -o $@
 
 # check.py gets the callbacks whose kernels must be recorded; no other may be.
-# on, events   1 PE; completions by HAPI's flag, and by event (as with CUDA
-#              older than 12.8, where the first line does not use flags either)
+# on           1 PE
 # threads      2 PEs: tracing goes off on PE 0 first, and stays on in the
-#              process until the worker's PE stops too
+#              process until the worker's PE stops too; at the end it is off on
+#              the worker's PE only, whose kernels are still recorded
 # processes    2 processes: the kernels are in the second one's file
 # off          the part after traceBegin() only
+# legacy, thread   the work is on one of CUDA's two default streams
+# shared       2 PEs of one device use one stream in turns
+# kernel, sharedkernel   the completion flags are written by a kernel of HAPI's
 # limit        at most 50 kernels of the first line's 80
+# exit         a kernel that still runs at CkExit, with its callback pending, on
+#              a device that HAPI does not know: complete in the file
+# events and *events   completions by event, not by HAPI's flag (with CUDA older
+#              than 12.8 no line uses flags)
 ON = idleDone busyDone queuedDone againDone
-RUNS = on events threads processes off limit
+RUNS = on events threads processes off legacy legacyevents thread threadevents \
+       shared sharedevents kernel sharedkernel limit exit
+
+# $(call traced,run,options): one process
+traced = TESTRUN_PROCS=1 $(call run, ./$(TARGET) +gputrace +traceroot out/$(1) $(2) ) > out/$(1).txt
+check = python3 check.py out/$(1) out/$(1).txt $(2)
+BY_KERNEL = grep -E "written by a flag kernel|this runtime cannot name a stream"
+comma := ,
+ONE_GPU = CUDA_VISIBLE_DEVICES=$(firstword $(subst $(comma), ,$(CUDA_VISIBLE_DEVICES)) 0)
 
 test: all
 	rm -rf out && mkdir -p $(RUNS:%=out/%)
-	./$(TARGET) +p1 +gputrace +traceroot out/on > out/on.txt
-	python3 check.py out/on out/on.txt $(ON)
-	./$(TARGET) +p1 +gputrace +gpueventquery +traceroot out/events > out/events.txt
-	python3 check.py out/events out/events.txt $(ON)
-	./$(TARGET) +p2 +gputrace +traceroot out/threads > out/threads.txt
-	python3 check.py out/threads out/threads.txt $(ON) partlyDone
+	$(call traced,on,+p1)
+	$(call check,on,$(ON))
+	$(call traced,events,+p1 +gpueventquery)
+	$(call check,events,$(ON))
+	$(call traced,threads,+p2)
+	$(call check,threads,$(ON) partlyDone unloggedDone=kernels)
 	TESTRUN_PROCS=2 $(call run, ./$(TARGET) +p2 +gputrace +traceroot out/processes ) > out/processes.txt
-	python3 check.py out/processes out/processes.txt $(ON) partlyDone
-	./$(TARGET) +p1 +gputrace +traceoff +traceroot out/off > out/off.txt
-	python3 check.py out/off out/off.txt againDone
-	./$(TARGET) +p1 +gputrace +gputracelimit 50 +traceroot out/limit > out/limit.txt
+	$(call check,processes,$(ON) partlyDone)
+	$(call traced,off,+p1 +traceoff)
+	$(call check,off,againDone)
+	$(call traced,legacy,+p1 -stream legacy)
+	$(call check,legacy,$(ON))
+	$(call traced,legacyevents,+p1 -stream legacy +gpueventquery)
+	$(call check,legacyevents,$(ON))
+	$(call traced,thread,+p1 -stream thread)
+	$(call check,thread,$(ON))
+	$(call traced,threadevents,+p1 -stream thread +gpueventquery)
+	$(call check,threadevents,$(ON))
+	$(ONE_GPU) $(call traced,shared,+p2 -shared)
+	$(call check,shared,idleDone busyDone)
+	$(ONE_GPU) $(call traced,sharedevents,+p2 -shared +gpueventquery)
+	$(call check,sharedevents,idleDone busyDone)
+	$(call traced,kernel,+p1 +gpuflagkernel)
+	$(BY_KERNEL) out/kernel.txt
+	$(call check,kernel,$(ON))
+	$(ONE_GPU) $(call traced,sharedkernel,+p2 -shared +gpuflagkernel)
+	$(BY_KERNEL) out/sharedkernel.txt
+	$(call check,sharedkernel,idleDone busyDone)
+	$(call traced,limit,+p1 +gputracelimit 50)
 	grep "left out its last 30 kernels" out/limit.txt
 	grep "^END 50 " out/limit/$(TARGET).0.gputrace
+	$(call traced,exit,+p1 -exit +gpumap none)
+	grep "^END 1 0 0 0 1 0$$" out/exit/$(TARGET).0.gputrace
 
 clean:
 	rm -rf *.decl.h *.def.h *.o $(TARGET) out __pycache__

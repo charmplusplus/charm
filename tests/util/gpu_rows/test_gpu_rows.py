@@ -66,8 +66,9 @@ def write_logs(folder, more={}):
             f.write("PROJECTIONS-RECORD %d\n%s\n" % (len(log), "\n".join(log)))
 
 
-def write_gputrace(folder, node, kernels=True, more=()):
-    """more: completions after the usual ones."""
+def write_gputrace(folder, node, kernels=True, more=(), legacy={}):
+    """more: completions after the usual ones. legacy: {stream of a completion:
+    the other default stream that its work can be on}."""
     offset = 5 * 10**15 + node * 123456789
 
     def ns(us):
@@ -100,8 +101,9 @@ def write_gputrace(folder, node, kernels=True, more=()):
                 (IGNORE, 7, 1017, 1112.0, 1112.2, 1064, 1066),
                 (C_FUNCTION, 7, 1018, 1113.0, 1113.4, 1066, 1069)] + list(more)
     for kind, stream, added, seen, sent, a, b in done:
-        out.append("DONE %d 0 %d %d %.3f %.3f %.3f %d %d" % (
-            pe, stream, kind, added, seen, sent, ns(a) if a else 0, ns(b) if b else 0))
+        out.append("DONE %d 0 %d %d %.3f %.3f %.3f %d %d %d" % (
+            pe, stream, kind, added, seen, sent, ns(a) if a else 0, ns(b) if b else 0,
+            legacy.get(stream, stream)))
     out.append("END %d 0 0 %d %d 0" % (len(rows), 1 if rows else 0, len(done)))
     with open("%s/app.%d.gputrace" % (folder, node), "w") as f:
         f.write("\n".join(out) + "\n")
@@ -192,9 +194,29 @@ def check_callback_types(tmp):
            if 1200 < c.seen < 1204], [("done()", 1250.0), ("run()", 1270.0)])
 
 
+def check_default_streams(tmp):
+    """Callbacks on stream 0, by event: the work can be on either default stream.
+    One that its PE did not see before its tracing ended is only counted."""
+    folder = tmp + "/default"
+    os.mkdir(folder)
+    write_logs(folder)
+    # Streams 7 and 8 have kernels that end at 1060 and 1090 (launched by 1012)
+    # and at 5600 (launched at 5400); 9 has none.
+    write_gputrace(folder, 0, legacy={9: 7, 7: 8, 8: 7, 10: 11}, more=[
+        (IGNORE, stream, added, 1120 + i, 1120.1 + i, None, None) for i, (stream, added) in
+        enumerate([(9, 1015), (7, 1016), (8, 1017), (10, 1018), (9, 1011)])]
+        + [(IGNORE, 7, 1019, 0, 0, None, None)])
+    process = rows.Process(folder + "/app.0.gputrace")
+    check("end of the work on a default stream",
+          [c.done and round(c.done, 1) for c in process.completions[4:]],
+          [1060.0, 1090.0, 1090.0, None, 1060.0])
+    check("pending completions", process.unseen, 1)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         check_callback_types(tmp)
+        check_default_streams(tmp)
         trace = tmp + "/trace"
         os.mkdir(trace)
         write_logs(trace)

@@ -13,8 +13,9 @@
 // The records come from the CUPTI buffers that hapi_impl.cpp owns. The load
 // balancer reads the same buffers, so this only reads them and never frees one.
 //
-// It records while a PE of the process is tracing (traceBegin, traceEnd,
-// +traceoff, +traceprocessors); such a stretch is a window.
+// It records kernels while any PE of the process is tracing (traceBegin,
+// traceEnd, +traceoff, +traceprocessors); such a stretch is a window. A PE's
+// completions are recorded only while that PE is tracing, as its log is.
 
 // Every PE: reads +gputrace, notes this PE's thread and, after a barrier in it,
 // follows the PE's tracing from now on.
@@ -34,10 +35,11 @@ void hapiGpuTraceCloseWindow();
 
 // The three stages of a completion on its PE: queued behind the stream's work,
 // found complete by the poll, callback sent. Added returns the completion's
-// number for the other two, or 0 outside a window. flagSeq is
-// the value its pinned flag will take, 0 for an event.
+// number for the other two, or 0 if this PE is not tracing. flagSeq is the value
+// its pinned flag will take, 0 for an event; flagKernel says that a kernel,
+// launched just before this call, writes it.
 size_t hapiGpuTraceCompletionAdded(void* stream, int device, uint32_t flagSeq,
-                                   int callbackType);
+                                   bool flagKernel, int callbackType);
 void hapiGpuTraceCompletionSeen(size_t completion);
 void hapiGpuTraceCompletionSent(size_t completion);
 

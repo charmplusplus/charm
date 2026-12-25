@@ -7,6 +7,7 @@
 
 #if CMK_CUDA && CMK_LBDB_ON && CMK_TRACE_ENABLED && defined HAPI_CUPTI_LB
 
+#include <cuda.h>
 #include <cupti.h>
 #include <cxxabi.h>
 #include <sys/syscall.h>
@@ -44,14 +45,23 @@ struct Write {
   uint64_t start_ns, end_ns;
 };
 
+// HAPI's own kernel that writes a flag (+gpuflagkernel).
+struct FlagKernel {
+  Write write;
+  uint32_t correlation;
+};
+
 struct Completion {
   double added_s, seen_s, sent_s;  // trace clock; 0: did not happen
-  uint32_t stream, flag_seq;
+  uint64_t flag_launched_ns;  // CUPTI's clock, after a flag kernel's launch; or 0
+  // The legacy stream differs from the other for hapiAddCallback(0, ...) only.
+  uint32_t stream, legacy_stream, flag_seq;
   int device, callback_type;
 };
 
 // One PE's completions, touched by its own thread only until the exit barrier.
 struct alignas(64) PeCompletions {
+  bool tracing = false;
   std::vector<Completion> list;
 };
 
@@ -81,6 +91,7 @@ struct Recorder {
   std::unordered_map<uint32_t, Launch> launches;  // by correlation id
   // By device (stream ids repeat between devices), then writeKey.
   std::map<uint32_t, std::unordered_map<uint64_t, std::vector<Write>>> writes;
+  std::vector<FlagKernel> flag_kernels;
   std::vector<std::string> names;
   std::unordered_map<std::string, uint32_t> name_ids;
   uint64_t incomplete = 0;
@@ -97,6 +108,24 @@ constexpr uint32_t kUnknownStream = UINT32_MAX;
 
 uint64_t writeKey(uint32_t stream, uint32_t value) {
   return (uint64_t)stream << 32 | value;
+}
+
+// hapiFlagKernel(unsigned int*, unsigned int) in hapi_kernels.cu.
+bool isFlagKernel(const char* name) {
+  return name != nullptr && strcmp(name, "_Z14hapiFlagKernelPjj") == 0;
+}
+
+// The id that CUPTI's records carry for a stream of the current device.
+uint32_t streamId(CUstream stream, bool perThreadDefault) {
+  // CUPTI knows a created stream by its handle alone, but a default stream only
+  // together with a context.
+  CUcontext context = nullptr;
+  if (stream == nullptr || stream == CU_STREAM_LEGACY || stream == CU_STREAM_PER_THREAD)
+    (void)cuCtxGetCurrent(&context);
+  uint32_t id = kUnknownStream;
+  if (cuptiGetStreamIdEx(context, stream, perThreadDefault, &id) != CUPTI_SUCCESS)
+    return kUnknownStream;
+  return id;
 }
 
 // Runtime calls that launch kernels, so that the other calls' records (memory
@@ -142,6 +171,7 @@ class TraceGpu : public Trace {
   void follow(bool on) {
     if (on != on_) hapiGpuTraceSwitch(on);
     on_ = on;
+    recorder().completions[CmiMyRank()].tracing = on;
   }
 
  public:
@@ -223,29 +253,38 @@ void hapiGpuTraceCloseWindow() {
 }
 
 size_t hapiGpuTraceCompletionAdded(void* stream, int device, uint32_t flagSeq,
-                                   int callbackType) {
+                                   bool flagKernel, int callbackType) {
   if (!hapiGpuTraceWindowOpen()) return 0;
   Recorder& r = recorder();
-  std::vector<Completion>& list = r.completions[CmiMyRank()].list;
-  if (list.size() >= r.limit / r.completions.size()) return 0;
-  // The id CUPTI's records carry. A stream handle can be reused, so it is asked
-  // for each time.
-  uint32_t id = kUnknownStream;
-  if (cuptiGetStreamIdEx(nullptr, static_cast<CUstream>(stream), 0, &id) !=
-      CUPTI_SUCCESS)
-    id = kUnknownStream;
-  list.push_back({TraceTimer(), 0.0, 0.0, id, flagSeq, device, callbackType});
-  return list.size();
+  PeCompletions& mine = r.completions[CmiMyRank()];
+  // Another PE's tracing can keep the window open. This PE's log would not have
+  // the callback's message.
+  if (!mine.tracing) return 0;
+  if (mine.list.size() >= r.limit / r.completions.size()) return 0;
+  uint64_t launched = 0;
+  if (flagKernel) (void)cuptiGetTimestamp(&launched);
+  // A handle can be reused, so its id is asked for each time. Stream 0 is the
+  // thread's default stream to HAPI, which writes the flag there, and can be the
+  // legacy one to the program, which launched its kernels there.
+  CUstream s = static_cast<CUstream>(stream);
+  const uint32_t id = streamId(s, true);
+  const uint32_t legacy = s == nullptr ? streamId(s, false) : id;
+  mine.list.push_back({TraceTimer(), 0.0, 0.0, launched, id, legacy, flagSeq, device,
+                       callbackType});
+  return mine.list.size();
 }
 
 void hapiGpuTraceCompletionSeen(size_t completion) {
-  if (completion != 0)
-    recorder().completions[CmiMyRank()].list[completion - 1].seen_s = TraceTimer();
+  if (completion == 0) return;
+  PeCompletions& mine = recorder().completions[CmiMyRank()];
+  if (mine.tracing) mine.list[completion - 1].seen_s = TraceTimer();
 }
 
 void hapiGpuTraceCompletionSent(size_t completion) {
-  if (completion != 0)
-    recorder().completions[CmiMyRank()].list[completion - 1].sent_s = TraceTimer();
+  if (completion == 0) return;
+  // An inline callback can have switched tracing.
+  Completion& c = recorder().completions[CmiMyRank()].list[completion - 1];
+  if (c.seen_s != 0.0) c.sent_s = TraceTimer();
 }
 
 void hapiGpuTraceRead(void* cuContext, uint32_t streamId, uint8_t* buffer,
@@ -278,6 +317,11 @@ void hapiGpuTraceRead(void* cuContext, uint32_t streamId, uint8_t* buffer,
       // The version hapi_impl.cpp reads; later ones only add fields at the end.
       const CUpti_ActivityKernel4* k =
           reinterpret_cast<CUpti_ActivityKernel4*>(record);
+      if (isFlagKernel(k->name)) {
+        if (k->start != 0 && k->end >= k->start && r.flag_kernels.size() < r.limit)
+          r.flag_kernels.push_back({{k->start, k->end}, k->correlationId});
+        continue;
+      }
       // A forced flush returns kernels that have not finished.
       if (k->start == 0 || k->end < k->start) {
         r.incomplete++;
@@ -320,9 +364,8 @@ void hapiGpuTraceWrite() {
   for (const Window& w : r.windows)
     fprintf(f, "WINDOW %llu %llu\n", (unsigned long long)w.start_ns,
             (unsigned long long)w.end_ns);
-  std::unordered_map<uint32_t, int> pe_of;
-  for (size_t i = 0; i < r.pe_threads.size(); i++)
-    pe_of[r.pe_threads[i]] = CmiNodeFirst(CmiMyNode()) + (int)i;
+  std::unordered_map<uint32_t, int> rank_of;
+  for (size_t i = 0; i < r.pe_threads.size(); i++) rank_of[r.pe_threads[i]] = (int)i;
   for (size_t i = 0; i < r.names.size(); i++)
     fprintf(f, "NAME %zu %s\n", i, demangled(r.names[i]).c_str());
 
@@ -335,8 +378,8 @@ void hapiGpuTraceWrite() {
     if (l != r.launches.end()) {
       ls = l->second.start_ns;
       le = l->second.end_ns;
-      auto p = pe_of.find(l->second.thread);
-      if (p != pe_of.end()) pe = p->second;
+      auto p = rank_of.find(l->second.thread);
+      if (p != rank_of.end()) pe = CmiNodeFirst(CmiMyNode()) + p->second;
     } else {
       no_launch++;
     }
@@ -346,25 +389,42 @@ void hapiGpuTraceWrite() {
             (unsigned long long)le);
   }
 
-  // DONE PE device stream callbackType added seen sent flagStart flagEnd
-  // The first three in microseconds of the trace clock, the flag's write in
+  // By rank: the flag kernels by the time of their launch.
+  std::vector<std::map<uint64_t, Write>> flag_kernels(r.completions.size());
+  for (const FlagKernel& k : r.flag_kernels) {
+    auto l = r.launches.find(k.correlation);
+    if (l == r.launches.end()) continue;
+    auto p = rank_of.find(l->second.thread);
+    if (p != rank_of.end()) flag_kernels[p->second][l->second.start_ns] = k.write;
+  }
+
+  // DONE PE device stream callbackType added seen sent flagStart flagEnd legacyStream
+  // The first three times in microseconds of the trace clock, the flag's write in
   // CUPTI's nanoseconds; 0 for what did not happen or was not recorded.
   size_t completions = 0;
   for (size_t rank = 0; rank < r.completions.size(); rank++) {
+    uint64_t previous_ns = 0;
     for (const Completion& c : r.completions[rank].list) {
       Write flag{0, 0};
       auto device = r.writes.find(static_cast<uint32_t>(c.device));
-      if (c.flag_seq != 0 && c.stream != kUnknownStream &&
-          device != r.writes.end()) {
+      if (c.flag_launched_ns != 0) {
+        // The PE's last flag kernel by then, unless an earlier completion had it.
+        auto k = flag_kernels[rank].upper_bound(c.flag_launched_ns);
+        if (k != flag_kernels[rank].begin() && (--k)->first > previous_ns)
+          flag = k->second;
+        previous_ns = c.flag_launched_ns;
+      } else if (c.flag_seq != 0 && c.stream != kUnknownStream &&
+                 device != r.writes.end()) {
         auto w = device->second.find(writeKey(c.stream, c.flag_seq));
         // A memset of the program's can look like a flag: a value written twice
         // on a stream names neither.
         if (w != device->second.end() && w->second.size() == 1) flag = w->second[0];
       }
-      fprintf(f, "DONE %d %d %u %d %.3f %.3f %.3f %llu %llu\n",
+      fprintf(f, "DONE %d %d %u %d %.3f %.3f %.3f %llu %llu %u\n",
               CmiNodeFirst(CmiMyNode()) + (int)rank, c.device, c.stream,
               c.callback_type, c.added_s * 1e6, c.seen_s * 1e6, c.sent_s * 1e6,
-              (unsigned long long)flag.start_ns, (unsigned long long)flag.end_ns);
+              (unsigned long long)flag.start_ns, (unsigned long long)flag.end_ns,
+              c.legacy_stream);
       completions++;
     }
   }
@@ -402,7 +462,7 @@ bool hapiGpuTraceEnabled() { return false; }
 bool hapiGpuTraceWindowOpen() { return false; }
 void hapiGpuTraceOpenWindow() {}
 void hapiGpuTraceCloseWindow() {}
-size_t hapiGpuTraceCompletionAdded(void*, int, uint32_t, int) { return 0; }
+size_t hapiGpuTraceCompletionAdded(void*, int, uint32_t, bool, int) { return 0; }
 void hapiGpuTraceCompletionSeen(size_t) {}
 void hapiGpuTraceCompletionSent(size_t) {}
 void hapiGpuTraceRead(void*, uint32_t, uint8_t*, size_t) {}
