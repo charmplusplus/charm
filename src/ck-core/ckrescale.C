@@ -47,6 +47,7 @@ struct RescaleStateMsg {
   char header[CmiMsgHeaderSizeBytes];
   int startNode, startCount;  // g_startNode and g_startCount
   int barrierEpoch;           // CkSyncBarrier's
+  int resumeEpoch;            // LBManager's
   int centralPe;              // +LBCentPE's, in the present numbering
   size_t size;
 };
@@ -283,6 +284,7 @@ static void sendState() {
     m->startNode = g_nextStartNode++;
     m->startCount = g_startCount;
     m->barrierEpoch = CkSyncBarrier::object() != nullptr ? CkSyncBarrier::object()->epoch() : 0;
+    m->resumeEpoch = LBManager::Object() != nullptr ? LBManager::Object()->resumeEpoch() : 0;
     m->centralPe = _lb_args.central_pe();
     m->size = s.size();
     PUP::toMem p(m + 1, PUP::er::IS_CHECKPOINT);
@@ -326,7 +328,7 @@ void _ckRescaleStateHandler(void *msg) {
   _inrestart = false;
   if (CkSyncBarrier::object() != nullptr) CkSyncBarrier::object()->setEpoch(m->barrierEpoch);
 #if CMK_LBDB_ON
-  if (LBManager::Object() != nullptr) LBManager::Object()->rescaleJoined();
+  if (LBManager::Object() != nullptr) LBManager::Object()->rescaleJoined(m->resumeEpoch);
 #endif
   setGroupNumbers();
   CmiFree(msg);

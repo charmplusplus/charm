@@ -1998,8 +1998,9 @@ int LBManager::rescalePointJoining() const
   return rescale_in_point.targetNumPes - kept;
 }
 
-void LBManager::rescaleJoined()
+void LBManager::rescaleJoined(int resumeEpoch)
 {
+  resume_epoch = resumeEpoch;
   for (BaseLB* lb : loadbalancers)
     if (lb != nullptr) lb->rescaleJoined();
 }
