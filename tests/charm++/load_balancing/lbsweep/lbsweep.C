@@ -115,7 +115,9 @@
 // of its process instead, and with -skew k the first k elements dealt to the
 // second PE of each process go to its first PE: on a uniform profile with
 // -n 100 on 4 PEs, in one process or in two, the first PE of each process
-// holds 27 elements and the second 23, 8% above and below the mean.
+// holds 27 elements and the second 23, 8% above and below the mean. With
+// -map rr element i starts on PE i % P: each process holds every P-th
+// element, interleaved with the other processes' along a 1-D curve.
 //
 // With -blockweights w0/w1/... the elements are split into as many equal
 // blocks as weights, and every load of block b is multiplied by wb: with
@@ -187,7 +189,7 @@
 //       [-profile heavy|distinct|ramp|uniform|zero|tail] [-nonmig 16] [-maxmig 0.5]
 //       [-localfreq 1] [-manual 0] [-leave p] [-return k] [-availpe q] [-availlen P]
 //       [-availnone 0] [-evacuate only]
-//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread]
+//       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread|rr]
 //       [-skew 0] [-blockweights 1/1] [-inprocess 0] [-ghosts 1|0|2] [-grid X] [-noise f]
 //       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-trigger 1]
 //       [-cells XxYxZ] [-sfckey 1|2] [-nokey 1] [-printmap 1] +balancer GreedyLB
@@ -331,6 +333,7 @@ static uint64_t elemAppKey(int i) { return (uint64_t)(numElems - 1 - i) / 2; }
 
 static int initialPe(int i)
 {
+  if (mapByProcess == 3) return i % CkNumPes();
   if (mapByProcess)
   {
     const int N = CkNumNodes();
@@ -980,7 +983,8 @@ class Main : public CBase_Main
       {
         if (!strcmp(val, "process")) mapByProcess = 1;
         else if (!strcmp(val, "spread")) mapByProcess = 2;
-        else if (strcmp(val, "packed")) CkAbort("lbsweep: -map takes packed, process or spread\n");
+        else if (!strcmp(val, "rr")) mapByProcess = 3;
+        else if (strcmp(val, "packed")) CkAbort("lbsweep: -map takes packed, process, spread or rr\n");
       }
       else if (!strcmp(o, "-grid")) gridX = atoi(val);
       else if (!strcmp(o, "-noise")) noiseFrac = atof(val);

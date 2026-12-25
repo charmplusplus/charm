@@ -691,9 +691,15 @@ void SFCLB::onDown(int seq, int kind, std::vector<char>& data)
   }
 }
 
+// Where this root's samples fall within each sampling interval, as a fraction
+// of it: (myProc + 1/2) / numProcs, a different place on every root. The same
+// place on every root would put the probes of roots whose objects interleave
+// along the curve into s clusters (doc/internals/sfc-lb.md, "New probes").
+static double samplePhase(int myProc, int numProcs) { return (myProc + 0.5) / numProcs; }
+
 // Round 1: the first object of this process's order, which is where its range
 // starts if the objects already lie along the curve, and s objects at this
-// process's load quantiles.
+// process's load quantiles, (i + phase) / s.
 void SFCLB::sendInitialProbes()
 {
   std::vector<SfcPoint> pts;
@@ -705,16 +711,17 @@ void SFCLB::sendInitialProbes()
     pts.push_back(f);
     const int s = _lb_args.sfcSamples();
     const double L = prefix[n];
+    const double phase = samplePhase(myProc, numProcs);
     size_t k = 0;
     for (int i = 0; i < s; i++)
     {
       if (L > 0)
       {
-        const double t = (i + 0.5) / s * L;
+        const double t = (i + phase) / s * L;
         while (k + 1 < n && prefix[k + 1] < t) k++;
       }
       else
-        k = std::min(n - 1, (size_t)((i + 0.5) / s * n));
+        k = std::min(n - 1, (size_t)((i + phase) / s * n));
       pts.push_back(objs[k].pt);
     }
   }
@@ -724,7 +731,7 @@ void SFCLB::sendInitialProbes()
 // Later rounds. A bracket whose objects are all on this process: its exact
 // splitter and the object before it. Other brackets: one probe every lambda of
 // load, over this process's objects in them (sampling in proportion to the
-// bracket's load, as in the paper).
+// bracket's load, as in the paper), the first at phase x lambda.
 void SFCLB::sendRoundProbes(const std::vector<Target>& ts, double lambda)
 {
   std::vector<SfcPoint> pts;
@@ -759,7 +766,7 @@ void SFCLB::sendRoundProbes(const std::vector<Target>& ts, double lambda)
   sampled.erase(std::unique(sampled.begin(), sampled.end()), sampled.end());
   if (lambda > 0)
   {
-    double cum = 0.0, next = 0.5 * lambda;
+    double cum = 0.0, next = samplePhase(myProc, numProcs) * lambda;
     for (const auto& r : sampled)
       for (size_t i = r.first; i < r.second; i++)
       {

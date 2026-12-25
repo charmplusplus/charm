@@ -574,6 +574,13 @@ ifneq ($(filter 2,$(TESTRUN_PROCS)),)
 	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -expect sfc -tol 1.1 -nonmig 0 -leave 1 -profile tail -steps 4 +balancer SFCLB)
 	$(RUN_PROCS4) $(call run, ./lbsweep +p8 -expect sfc -tol 1.7 -n 48 +balancer SFCLB)
 	$(RUN_PROCS4) $(call run, ./lbsweep +p8 -expect sfc -tol 1.3 -cells 4x4x4 +balancer SFCLB)
+	# SFCLB from an interleaved start (-map rr: element i on PE i % P), where
+	# every process holds objects all along the curve: the histogram rounds
+	# must reach the cuts within +LBSFCRounds (4), or a cut is placed at the
+	# closer side of its bracket, the step ends above -tol 1.05, and the next
+	# step, on the same loads, moves objects.
+	$(RUN_PROCS4) $(call run, ./lbsweep +p4 -n 256 -map rr -profile uniform -nonmig 0 -expect sfc -tol 1.05 -steps 3 +balancer SFCLB +LBDebug 1)
+	$(RUN_PROCS4) $(call run, ./lbsweep +p8 -n 1024 -map rr -profile uniform -nonmig 0 -expect sfc -tol 1.05 -steps 3 +balancer SFCLB +LBDebug 1)
 endif
 endif
 
