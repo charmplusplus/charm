@@ -15044,6 +15044,9 @@ run of one process, refuses the request.
   (``NDMeshStreamer``) do this.
 - With ``+LBCentPE``, the PE it names must stay; otherwise the request
   is refused.
+- Traces (Projections). A PE writes its log under the number it had at the
+  start, and a PE that left writes no end of its log, so a trace of a run
+  whose PEs changed is not usable.
 - The program must be quiet at the step. The rescale point is postponed
   while an entry method message is in flight or waits in a queue, or
   while a quiescence detection (``CkStartQD``) is in progress (the list
