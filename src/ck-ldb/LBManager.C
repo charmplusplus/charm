@@ -1230,7 +1230,9 @@ void LBManager::pup(PUP::er& p)
 
 void configureTreeLB(const char* json_str)
 {
+#if CMK_LBDB_ON
   ((LBManager*)CkLocalBranch(_lbmgr))->configureTreeLB(json_str);
+#endif
 }
 
 void LBManager::configureTreeLB(const char* json_str)
