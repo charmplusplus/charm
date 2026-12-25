@@ -3419,7 +3419,7 @@ Listed below are the distributed load balancers:
   neighbour a share of the difference, until every process is within the
   target; load goes only to a neighbour the process's objects
   communicate with, to one that holds no objects, or along an added
-  edge, unless it communicates with none. A step runs at most 40 rounds, or 10 x log2 of
+  edge, unless it communicates with none. A pass runs at most 40 rounds, or 10 x log2 of
   the process count when that is more (90 on 512 processes), and never
   more than 200. In one pass a process hands over only objects it held at
   the start of the pass. A neighbour's share below the mean object load of the
@@ -3441,8 +3441,8 @@ Listed below are the distributed load balancers:
   when a pass moves nothing, or after ``n`` passes; and a pass after the
   first that does not lower the largest process load (by 0.1%), or that
   raises the bytes sent between processes while lowering it by less
-  than 0.5%, is undone and ends the step, so that each pass kept lowers
-  it. In most steps that balance, one pass reaches the target and the
+  than 0.5% without reaching the target, is undone and ends the step, so
+  that each pass kept lowers it. In most steps that balance, one pass reaches the target and the
   others do not run; more passes help load patterns that are far from
   even, such as half of the objects on one side suddenly twice as heavy.
   With ``+LBDiffusionPasses 1`` the decisions are those of one pass. Each

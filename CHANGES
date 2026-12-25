@@ -13,7 +13,7 @@ Changes on the 'recharm' branch for the release after 9.0.
   could leave the neighbour at or above the sender's load, and groups of
   objects went back and forth between processes from step to step
   (SpECTRE on 16 processes of 8 PEs). The neighbour's planned load needs
-  one more exchange of loads between neighbouring processes per step,
+  one more exchange of loads between neighbouring processes per pass,
   after the last round of diffusion.
 
 - DiffusionLB can repeat the rounds of diffusion and the choice of

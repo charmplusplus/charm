@@ -78,6 +78,7 @@ goes between neighbour roots, or from a root to the PEs of its process.
    (`ReceiveGraph`). Each root prices its objects in the chosen dimension
    (`DiffusionObj`, `startRounds`) and keeps its neighbours for the rest of
    the run (`graphCached`).
+
 Steps 3 and 4 form a pass, repeated up to `+LBDiffusionPasses` times on a
 plan of the objects that migrates nothing (under "Passes" below).
 
@@ -181,8 +182,11 @@ and a partner elsewhere is counted at the process the root knows for it
 it; else the statistics' `lastKnown`). Moves between third processes are
 not seen, which affects only the choice of objects. The plan is ordered by
 own objects, then received ones by neighbour and by position in the token
-message, so the selection and the sums do not depend on the order in which
-messages arrive. With N = 1 the tokens carry no records.
+message, so the plan's order and its sums do not depend on the order in
+which tokens arrive. The rounds still add the flows a root receives in a
+round in the order they arrive (`PseudoLoad`), as with one pass, so a
+notional load can differ in its last bit from run to run. With N = 1 the
+tokens carry no records.
 
 **The verdict.** After each pass every root reports its plan's load, the
 bytes of the records it holds (those whose sender is in its plan) and of
@@ -198,13 +202,16 @@ every pass. Every root then applies `diffusionPassVerdict`
 1. no object moved: stop;
 2. from pass 2, the largest process load fell by less than 0.1%
    (`diffusionPassMinGain`): stop, undo the pass;
-3. from pass 2, the cut rose and the largest load fell by less than 0.5%
+3. the largest load is at or below the target (the floor): stop, keeping
+   the pass whatever it did to the cut;
+4. from pass 2, the cut rose and the largest load fell by less than 0.5%
    (`diffusionPassCutGain`): stop, undo the pass;
-4. the largest load is at or below the target (the floor): stop;
 5. the pass was the N-th: stop.
 
 Undoing a pass is local: each root reverses its log of the pass (tokens
-sent and received), and both ends of every token logged it. The passes
+sent and received), and both ends of every token logged it; the root then
+checks that its plan is the one it held at the start of the pass, and
+aborts if not. The passes
 kept lower the largest load each time, so the step keeps the last pass or
 the one before it; pass 1 is never undone, so N = 1 gives the decisions of
 one pass and N > 1 never ends a step with a larger process load than
@@ -219,8 +226,15 @@ placement of an arrival goes to the root of the process it started on,
 which may be several hops away; a root expects one placement for each own
 object the kept plan has taken from it (`placementsExpected`), counts them
 per object (`placedCount`), and aborts on a placement for an object it does
-not hold or a count other than one. Each object migrates once, from its PE
-at the start of the step to its final PE.
+not hold on the PE the placement names, on a count other than one, and on
+a placement after it has sent its orders. Each object migrates once, from
+its PE at the start of the step to its final PE.
+
+An object can appear in the statistics of two PEs of one process, when it
+migrated between them while the PEs took their statistics (each at its own
+barrier). Placements and returns are found by key, so the root keeps only
+the later entry selectable; the earlier one stays on its PE and in the
+sums, as with one pass.
 
 **`+LBDiffusionMaxMoveFrac`** caps the load of a root's own objects that
 leave it in the step (`capped` in `diffusionSelectMoves`); an object
@@ -320,7 +334,7 @@ whose lighter neighbours are all closed keeps its load, and the rounds end
 once no notional load changes by more than 0.1%. A closed neighbour does not
 count in the weight, so it does not reduce the share of the open ones.
 
-The rounds stop at the cap `diffusionRoundCap(P)` on P processes: 40, or
+The rounds of a pass stop at the cap `diffusionRoundCap(P)` on P processes: 40, or
 10 x ceil(log2 P) above that (60 at 64 processes, 90 at 512, 120 at 4,096),
 never more than `diffusionRoundBudget()`, 200. First-order diffusion moves a
 difference about one hop per round, and in lbsim the rounds a step needed
@@ -347,7 +361,7 @@ after the totals. The first step's candidates and graph are P messages to
 and P from PE 0, once per run.
 
 **Quotas** (`diffusionConcentrateQuotas`, `DiffusionSelect.h`). The rounds'
-flows to each neighbour, summed over the step, are the selection's quotas.
+flows to each neighbour, summed over the pass, are the selection's quotas.
 Before the selection, a quota below one mean object load of the process
 (`diffusionMinQuotaObjects()` objects) is dropped and its load added to the
 quotas that reach it, in proportion to their size; when none reaches it, the
@@ -404,7 +418,7 @@ groups of 2-4 elements whose receiver ended at the sender's former load.
 The two loads are those the rounds plan (`diffusionPlannedLoads`,
 `DiffusionMetric.h`, a required argument of `MetricComm`):
 
-- this process's: its load at the start of the step plus the net flow from
+- this process's: its load at the start of the pass plus the net flow from
   each neighbour that sends to it, less what the selection has given away
   so far, to any neighbour;
 - the neighbour's: its notional load after the last round less this
