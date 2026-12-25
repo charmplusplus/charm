@@ -137,7 +137,7 @@ MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
 # load-balancing step resumes every PE together by default, so no object uses
 # an owner's targets before its origins have the new access
 STEP = +balancer RotateLB
-NOSYNC_MSG = persistent regions and counters cannot be used with +LBNoSyncResume.*\[combo P60\]
+NOSYNC_MSG = persistent regions and counters cannot be used with +LBNoSyncResume.*\[combo P62\]
 NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
 NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 ORIGIN_MSG = a target can be used only by the origin object it was made for
@@ -278,7 +278,7 @@ endif
 #     pack, destroy and delete at arrival, a bound partner absent, a held
 #     arrival that never ends, deleted holders of targets, a region and a
 #     counter-only owner under
-#     +LBNoSyncResume (P60); and the modes that must pass at a step
+#     +LBNoSyncResume (P62); and the modes that must pass at a step
 #     (partly_filled, held_owner_gone).
 test-pr: all
 	$(call run, ./region_basic +p4 all )

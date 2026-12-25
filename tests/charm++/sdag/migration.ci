@@ -28,6 +28,16 @@ module migration {
     // Packed messages: one sent before the synchronized migration, one after
     entry void packedBefore(PackedTestMessage* msg);
     entry void packedAfter(PackedTestMessage* msg);
+    // Results of reductions over the array, there before the synchronized
+    // migration: the arrays point into the message of the reduction. charmxi
+    // has a case for an array alone, one for an array and its length in either
+    // order, and one for every other list (marshalled layout).
+    entry [reductiontarget] void sumsBefore(int v[n], int n);
+    entry [reductiontarget] void lengthFirstBefore(int n, int v[n]);
+    entry [reductiontarget] void aloneBefore(int v[SUMS]);
+    entry [reductiontarget] void mixedBefore(int a, int v[n], int n);
+    entry [reductiontarget] void pairBefore(int v[SUMS], int w[SUMS]);
+    entry [reductiontarget] void messageBefore(CkReductionMsg* msg);
 
     // All three are sent at the start of the test and will be received
     // throughout the SDAG function after various types of migration.
@@ -51,6 +61,7 @@ module migration {
           thisProxy[thisIndex].sentBefore(msg);
           thisProxy[thisIndex].keep(new (thisIndex+1) TestMessage(thisIndex, CkMyPe()));
           thisProxy[thisIndex].packedBefore(new PackedTestMessage(thisIndex, CkMyPe()));
+          contributeSums();
         }
 
         // k stays in scope across the synchronized migration; the when body
@@ -86,6 +97,22 @@ module migration {
           }
           when packedBefore(PackedTestMessage* p1), packedAfter(PackedTestMessage* p2)
             serial { donePacked(p1, p2); }
+
+          when sumsBefore(int v[n], int n) serial { checkSums(v, n, MIGRATION_ELEMS); }
+          when lengthFirstBefore(int n, int v[n]) serial { checkSums(v, n, MIGRATION_ELEMS); }
+          when aloneBefore(int v[SUMS]) serial { checkSums(v, SUMS, MIGRATION_ELEMS); }
+          when mixedBefore(int a, int v[n], int n) serial {
+            if (a != MIGRATION_ELEMS) CkAbort("SDAG migration test: reduced scalar is wrong\n");
+            checkSums(v, n, MIGRATION_ELEMS);
+          }
+          when pairBefore(int v[SUMS], int w[SUMS]) serial {
+            checkSums(v, SUMS, MIGRATION_ELEMS);
+            checkSums(w, SUMS, MIGRATION_ELEMS);
+          }
+          when messageBefore(CkReductionMsg* msg) serial {
+            checkSums((int*)msg->getData(), msg->getSize() / sizeof(int), MIGRATION_ELEMS);
+            delete msg;
+          }
 
           // Receive one of the calls, which should have been correctly pupped
           case {
@@ -155,6 +182,12 @@ module migration {
         when keep(TestMessage* msg) serial { CkAbort("Extra keep\n"); }
         when packedBefore(PackedTestMessage* msg) serial { CkAbort("Extra packedBefore\n"); }
         when packedAfter(PackedTestMessage* msg) serial { CkAbort("Extra packedAfter\n"); }
+        when sumsBefore(int v[n], int n) serial { CkAbort("Extra sumsBefore\n"); }
+        when lengthFirstBefore(int n, int v[n]) serial { CkAbort("Extra lengthFirstBefore\n"); }
+        when aloneBefore(int v[SUMS]) serial { CkAbort("Extra aloneBefore\n"); }
+        when mixedBefore(int a, int v[n], int n) serial { CkAbort("Extra mixedBefore\n"); }
+        when pairBefore(int v[SUMS], int w[SUMS]) serial { CkAbort("Extra pairBefore\n"); }
+        when messageBefore(CkReductionMsg* msg) serial { CkAbort("Extra messageBefore\n"); }
       }
     }
   }

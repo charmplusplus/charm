@@ -276,7 +276,7 @@ Chare* runningObject(const char* call) {
 }
 
 // The record of the running object, which makes an owner call. Every caller
-// creates a region or counter, which +LBNoSyncResume refuses (P60).
+// creates a region or counter, which +LBNoSyncResume refuses (P62).
 CkPersistentObj* runningRecord(const char* call) {
   Chare* obj = runningObject(call);
   if (obj == nullptr)
@@ -287,7 +287,7 @@ CkPersistentObj* runningRecord(const char* call) {
   if (!_lb_args.syncResume()) {
     char b[96];
     CkAbort("%s: persistent regions and counters cannot be used with +LBNoSyncResume (owner %s) "
-            "[combo P60]: an owner's migration requires every PE to resume together so origins "
+            "[combo P62]: an owner's migration requires every PE to resume together so origins "
             "receive the updated access before ResumeFromSync; drop +LBNoSyncResume\n",
             call, describe(id, b, sizeof(b)));
   }

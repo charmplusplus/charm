@@ -214,6 +214,12 @@ Since beta1:
   consecutively (#4531). Crashes after one of two bound arrays, or all
   its elements by a broadcast of ckDestroy, was destroyed (#4460).
 
+- Fixed: a synchronous ckNew of a chare array (and CkDynCreateArray)
+  called off PE 0 now aborts with a message naming the remedy. In a
+  production build, a call from another process, or calls on several
+  PEs of one process at once, could give the new array a collection
+  number already in use, so its elements got another array's ids.
+
 - Fixed, zero-copy: a message leak per nocopy send between processes
   (#4281); a registration leak per post message (#4285); nocopypost
   entry methods on singleton chares now compile (#4277); a [threaded]
@@ -235,7 +241,18 @@ Since beta1:
   the old PE was never freed (#4619). charmxi now rejects [nokeep] on
   an entry method that a when waits for and that takes a message: the
   when body deletes the message. A message kept in scope across a later
-  when is still freed twice after a migration (#4623).
+  when is still freed twice after a migration (#4623). An element that
+  has a [reductiontarget] call with an array parameter buffered for a
+  when no longer crashes when it migrates or restarts from disk
+  (#4635). The message of each reduction delivered to an SDAG entry is
+  now freed; it was leaked. So an array parameter is valid only until
+  the body of its when ends, as for other messages.
+
+- Fixed, reduction targets: one with two array parameters did not
+  compile, or read unset pointers in a when. An [inbox] one that takes
+  a CkReductionMsg* had its message freed twice. charmxi now rejects
+  nocopy, nocopypost and nocopydevice parameters on a [reductiontarget]
+  entry method.
 
 - Fixed, other: CharmLibExit hang in user-driven interop (#4505); the
   MPI interop TCP rendezvous port race (#4371); CkIO reads above offset
@@ -440,6 +457,12 @@ Runtime (reconverse):
   and destroy(cb) detaches the sender before the buffer may be freed.
   CkDyn's persistent device buffers run on the channels' transport.
   Manual: "GPU Channels".
+
+- +gputrace records the kernels that run on NVIDIA GPUs, and how long
+  finished GPU work waits for its hapiAddCallback callback;
+  projections_gpu_rows.py adds them to the run's Projections trace.
+  Projections manual: "GPU Kernels". HAPI_TRACE, whose recording no
+  longer worked, is gone.
 
 - HAPI reports completions per stream: a callback given to
   hapiAddCallback runs once its own stream's work completes, no

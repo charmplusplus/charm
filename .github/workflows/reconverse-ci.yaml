@@ -18,10 +18,10 @@ name: reconverse-ci
 
 on:
   push:
-    branches: [reviewed-with-reconverse, recharm, objid-redesign]
+    branches: [reviewed-with-reconverse, recharm, next, objid-redesign]
   pull_request:
     # objid-pr*: the PRs stacked on objid-redesign (their base is the previous PR's branch)
-    branches: [reviewed-with-reconverse, recharm, objid-redesign, 'objid-pr*']
+    branches: [reviewed-with-reconverse, recharm, next, objid-redesign, 'objid-pr*']
   schedule:
     - cron: '37 8 * * *'  # nightly, 08:37 UTC
   workflow_dispatch:
@@ -226,6 +226,7 @@ env:
     tests/charm++/proxy_delctor
     tests/charm++/bcast_priority
     tests/util/rangeheap
+    tests/util/gpu_rows
     tests/charm++/persistent
     tests/charm++/array_destroy_qd
     tests/charm++/expedited_self
@@ -336,8 +337,7 @@ jobs:
       # Miniapps the miniapps steps leave out until their defects are fixed:
       # amr: its +pe 1 run hits the 120 s watchdog, see issue #4621
       # fft-trans: segfaults in _processHandler at +pe 4, see issue #4620
-      # leanmd: "CmiFree: duplicate free" in the -hop computes run, see issue #4619
-      MINIAPPS_EXCLUDED: amr fft-trans leanmd
+      MINIAPPS_EXCLUDED: amr fft-trans
     # ubuntu-24.04 (GCC 13), not ubuntu-latest. Since ubuntu-latest became
     # ubuntu-26.04 (GCC 15.2) on 2026-11-17, tests/charm++/ckcoro with
     # +ck_fakemigrate in 2 processes aborts with a double free when the
