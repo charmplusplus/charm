@@ -15,6 +15,7 @@ mainmodule region_msgdestroy {
   group Tally {
     entry Tally();
     entry void report();
+    entry void killArray(CkArrayID a);
   };
 
   // counter_first, region_first, counter_first_migrated,
@@ -69,5 +70,23 @@ mainmodule region_msgdestroy {
   array [1D] LOrigin {
     entry LOrigin();
     entry void take(CkTarget t);
+  };
+
+  // array_gone_migrated, detach_gone_migrated, teardown_gone_migrated:
+  // GOwner[0] (PE 0) owns regions R1 (its target for GOrigin[1], PE 1) and
+  // R2, and migrates to the last PE (another process); in the other two
+  // modes through PE 2.
+  array [1D] GOwner {
+    entry GOwner(CkArrayID a);
+    entry void tear();
+    entry void r1Destroyed();
+    entry void waitDrops();
+    entry void r2Destroyed();
+  };
+
+  array [1D] GOrigin {
+    entry GOrigin();
+    entry void take(CkTarget t);
+    entry void putDone();
   };
 };
