@@ -14,9 +14,11 @@ inline void LBMachineUtil::IdleStart(double curWallTime)
 
 inline void LBMachineUtil::IdleEnd(double curWallTime)
 {
-  if (state == on) {
+  // Without a start: the PE was idle when StatsOn or Clear ran.
+  if (state == on && start_idle >= 0) {
     const double stop_idle = curWallTime;
     total_idletime += (stop_idle - start_idle);
+    start_idle = -1.;
   }
 }
 
