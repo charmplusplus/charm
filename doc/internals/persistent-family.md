@@ -1432,6 +1432,24 @@ aborts. A message for an array destroyed on the sending PE is dropped there. The
 location manager forwards a message to an element that migrated, so the
 same handler serves both.
 
+**Priority** (Kale's decision Q206). A put or signal through a target whose
+counter has an action with a priority (`CkCounterImpl::prio`, the
+`CkEntryOptions` given to `CkCounter`) is sent at that priority, so the
+message that completes a round is handled where the round's action would
+be, and an action at a high priority is not delayed behind ordinary
+messages. The owner copies the priority into the target when it makes it
+(`CkTargetPath::setPrio`, from `CkRegion::makeTarget` and
+`CkCounter::target`; `CkTarget::prioSet`, `prioQueueing`, `prioBits`,
+`prioWords`, packed with the target), so the origin learns it with no
+message of its own; `newDataMsg` puts it in the message's envelope
+(`MsgPrio`). A bitvector priority keeps its first 64 bits. A put without a
+counter, a signal or put through a counter without an action (or one
+whose action has no priority), and a get's request go at the default
+priority; a get's reply is a Converse message. Test: `region_sdag
+priority` under `+region_messages` (the action at priority -1000 runs
+before entry methods at -100, as without the option; it runs after them
+when the put's message goes at the default priority).
+
 **Owner apply** (`handleOwnerData`, from `CkPersistentData`). The record must
 be the one the target names (incarnation); one of a newer element at the
 index drops the message. The region and piece are found by id and the bounds

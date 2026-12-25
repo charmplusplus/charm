@@ -514,12 +514,22 @@ struct DataHdr {
   CkObjId origin;      // the origin object (origin.inc: its record, for a reply)
 };
 
-CkDataMsg* newDataMsg(const DataHdr& h, const void* data, size_t n, const char* call) {
+// The priority a put or signal by message carries (Q206): its counter's
+// action's, from the target (CkTarget::prioSet); bits 0 and queueing 0: none.
+struct MsgPrio {
+  int queueing = 0;
+  int bits = 0;
+  const uint32_t* words = nullptr;
+};
+
+CkDataMsg* newDataMsg(const DataHdr& h, const void* data, size_t n, const char* call, const MsgPrio& prio = {}) {
   if (n > (size_t)INT_MAX - sizeof(h))
     CkAbort("%s: %zu bytes do not fit in one message (+region_messages)\n", call, n);
   int len = (int)(sizeof(h) + n);
-  CkDataMsg* m = new (&len, 0) CkDataMsg;
+  CkDataMsg* m = new (&len, prio.bits) CkDataMsg;
   m->length = len;
+  if (prio.bits > 0) memcpy(CkPriorityPtr(m), prio.words, UsrToEnv(m)->getPrioBytes());
+  if (prio.queueing != 0) CkSetQueueing(m, prio.queueing);
 #if CMK_ERROR_CHECKING
   m->checkTag = 0x7ed2beef;  // as CkDataMsg::buildNew
 #endif
@@ -1945,6 +1955,26 @@ struct CkTargetPath {
     return e;
   }
   static bool msg(const CkTarget& t) { return msgMode(t.owner.kind, t.regionId, t.conv.memKind); }
+  // The priority of the action of t's counter c, which a put or signal by
+  // message carries (Q206): set where the owner makes the target.
+  static void setPrio(CkTarget& t, const CkCounterImpl* c) {
+    if (c == nullptr || !hasAction(c->action) || c->prio == nullptr) return;
+    const CkEntryOptions* o = c->prio;
+    t.prioSet = 1;
+    t.prioQueueing = (uint8_t)o->getQueueing();
+    const int bits = o->getPriorityPtr() != nullptr ? std::min(o->getPriorityBits(), 64) : 0;
+    t.prioBits = (uint16_t)bits;
+    if (bits > 0) memcpy(t.prioWords, o->getPriorityPtr(), (size_t)(bits + 31) / 32 * sizeof(uint32_t));
+  }
+  static MsgPrio prioOf(const CkTarget& t) {
+    MsgPrio p;
+    if (t.prioSet) {
+      p.queueing = t.prioQueueing;
+      p.bits = t.prioBits;
+      p.words = t.prioWords;
+    }
+    return p;
+  }
   // A message-mode transfer with a stream is refused (P35's message).
   static void msgStream(const CkTarget& t, const CkPutOpts* opts, const char* call) {
     if (opts == nullptr || opts->stream_ == nullptr) return;
@@ -1979,7 +2009,7 @@ struct CkTargetPath {
       local = opts->local_->impl;
       checkLocal(local, "CkPut");
     }
-    sendStaged(e, t.owner, newDataMsg(msgHdr(e, t, OpPut, offset, bytes), src, bytes, "CkPut"));
+    sendStaged(e, t.owner, newDataMsg(msgHdr(e, t, OpPut, offset, bytes), src, bytes, "CkPut", prioOf(t)));
     if (local != nullptr) {
       local->localIssued++;  // as a direct put's: its destroy counts the completion
       CmiCounterContribute(local->conv, 1);
@@ -2076,7 +2106,8 @@ void CkSignal(const CkTarget& t) {
 #if CMK_TRACE_ENABLED
     traceUserEvent(pe().evSignal);
 #endif
-    sendStaged(e, t.owner, newDataMsg(CkTargetPath::msgHdr(e, t, OpSignal, 0, 0), nullptr, 0, "CkSignal"));
+    sendStaged(e, t.owner,
+               newDataMsg(CkTargetPath::msgHdr(e, t, OpSignal, 0, 0), nullptr, 0, "CkSignal", CkTargetPath::prioOf(t)));
     return;
   }
   if (e->state != CkTargetCache::Attached) prepare(e, t.owner, "CkSignal");
@@ -2276,6 +2307,7 @@ CkTarget CkCounter::target(const CkOrigin& origin) const {
   t.piece = CMI_PIECE_ALL;
   t.counterId = impl->id;
   t.epoch = impl->obj->epoch;
+  CkTargetPath::setPrio(t, impl);
   addOrigin(impl->obj, origin.id, CkTarget::kNone, CMI_PIECE_ALL, impl->id);
   return t;
 }
@@ -2545,6 +2577,7 @@ CkTarget CkRegion::makeTarget(int piece, const CkCounterImpl* c, const CkOrigin&
   t.counterId = c ? c->id : CkTarget::kNone;
   t.epoch = impl->obj->epoch;
   t.flags = (c != nullptr && c == impl->own) ? CkTarget::SimpleForm : 0;
+  CkTargetPath::setPrio(t, c);
   addOrigin(impl->obj, origin.id, t.regionId, piece, t.counterId);
   if (c == nullptr) impl->uncountedTargets = true;
   else if (std::find(impl->counterIds.begin(), impl->counterIds.end(), c->id) == impl->counterIds.end())
@@ -2762,7 +2795,8 @@ void CkRegion::pup(PUP::er& p) {
 /****************************** CkTarget ******************************/
 
 CkTarget::CkTarget()
-    : regionId(kNone), piece(CMI_PIECE_ALL), counterId(kNone), epoch(0), flags(0), cache(nullptr) {
+    : regionId(kNone), piece(CMI_PIECE_ALL), counterId(kNone), epoch(0), flags(0), prioSet(0), prioQueueing(0),
+      prioBits(0), prioWords{0, 0}, cache(nullptr) {
   memset(&conv, 0, sizeof(conv));
   memset(&owner, 0, sizeof(owner));
   memset(&origin, 0, sizeof(origin));
@@ -2777,6 +2811,11 @@ void CkTarget::copyData(const CkTarget& o) {
   counterId = o.counterId;
   epoch = o.epoch;
   flags = o.flags;
+  prioSet = o.prioSet;
+  prioQueueing = o.prioQueueing;
+  prioBits = o.prioBits;
+  prioWords[0] = o.prioWords[0];
+  prioWords[1] = o.prioWords[1];
 }
 
 CkTarget::CkTarget(const CkTarget& o) : cache(o.cache) {
@@ -2843,6 +2882,10 @@ void CkTarget::pup(PUP::er& p) {
   p | counterId;
   p | epoch;
   p | flags;
+  p | prioSet;
+  p | prioQueueing;
+  p | prioBits;
+  p(prioWords, 2);
   if (p.isUnpacking()) {
     if (cache != nullptr) CkTargetRelease(cache);
     cache = nullptr;

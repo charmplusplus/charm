@@ -112,7 +112,10 @@
  * A watchdog aborts after -watchdog S seconds (60).
  *
  * Under +region_messages (make test-messages) the elements' regions go by
- * messages (inflight's group owner stays direct): in halo no owner asks for
+ * messages (inflight's group owner stays direct). In queued the put to
+ * itself is a message at Q's priority (Q206), so the element calls AtSync
+ * from an entry method it sends itself after the put at that priority: the
+ * round has fired then, and its action is queued. In halo no owner asks for
  * counts (checked: none) and no halo hold exists, since the puts and gets
  * follow the owner. halo -nocounter without -get is skipped: nothing tells
  * the owner that an uncounted put issued before AtSync has landed by its
@@ -350,7 +353,7 @@ public:
 class Helper : public CBase_Helper {
   double spinEnd = 0;
   int blocked = 0;
-  int goRound = 0, localGo = 0;
+  int goRound = 0, localGo = 0, synced = 0;
   uint64_t base = 0;
 
 public:
@@ -361,15 +364,25 @@ public:
     if (getMode) CkPersistentCountRequestHookForTest = requestHook;
   }
   // queued: an element of this PE starts round r; the first starts the spin
+  // (under +region_messages the last to call AtSync: syncedGo)
   void noteGo(int r) {
     if (goRound != r) {
       goRound = r;
-      localGo = 0;
+      localGo = synced = 0;
       base = CkPersistentMigrationCountsHere().holdQueued;
+      spinEnd = CkWallTimer() + spinMs / 1000.0;
+      if (!CkPersistentMessageMode()) thisProxy[CkMyPe()].spin(r);
+    }
+    localGo++;
+  }
+  // queued under +region_messages: an element of this PE calls AtSync once
+  // its put's message has fired its round; the spin starts after the last,
+  // so that it does not keep the others' puts (at Q's priority) waiting
+  void syncedGo(int r) {
+    if (++synced == localGo) {
       spinEnd = CkWallTimer() + spinMs / 1000.0;
       thisProxy[CkMyPe()].spin(r);
     }
-    localGo++;
   }
   // messages at the default priority, ahead of a queued action (priority
   // 1000), until this PE has held each of its elements or one has resumed
@@ -551,6 +564,15 @@ public:
       fill(src.data(), B, thisIndex, r);
       CkPut(tQ, src.data(), B);  // the round fires; its action is queued behind the step
       if (r < rounds) helpers.ckLocalBranch()->noteGo(r);
+      if (r < rounds && CkPersistentMessageMode()) {
+        // the put is a message at Q's priority (1000): AtSync once it has
+        // fired the round (sent after it at that priority), so that the
+        // helper's messages then keep the queued action behind the step
+        CkEntryOptions low;
+        low.setPriority(1000);
+        thisProxy[thisIndex].syncQueued(r, &low);
+        return;
+      }
     } else if (mode == HALO) {
       if (CkNumNodes() > 1 && CkMyNode() != CkNumNodes() - 1 && r < rounds) {
         // into the last process once it spins (blocksHere)
@@ -571,6 +593,11 @@ public:
       low.setPriority(1000);  // after the balancer's messages that send the statistics
       helpers[CkMyPe()].block(r, delayMs, &low);
     }
+  }
+  // queued under +region_messages: the put's message has fired the round
+  void syncQueued(int r) {
+    AtSync();
+    helpers.ckLocalBranch()->syncedGo(r);
   }
   struct HaloLater {
     CProxyElement_H e;

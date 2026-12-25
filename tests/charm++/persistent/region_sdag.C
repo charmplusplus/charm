@@ -34,12 +34,16 @@
  *              region an array element writes, round after round.
  *
  * Under +region_messages (make test-messages) an element's puts into its own
- * region are Charm++ messages at the default priority, which the scheduler
- * runs after the fillers at priority -100: in priority every action of an
- * element then sees all the fillers (the group, chare and main-chare owners
- * stay direct), and in dropped the round fires when the put's message is
- * handled, so the entry method at priority 0, sent after it, sends itself
- * again until the round has fired.
+ * region are Charm++ messages at the priority of the counter's action, or
+ * the default priority for a counter whose action has none (Q206): in
+ * priority the put through the counter without a priority is handled after
+ * the fillers at priority -100, so its action sees them all, while the
+ * actions at priority -1000 and 100 run where they do without the option
+ * (the group, chare and main-chare owners stay direct). In dropped the
+ * put's message goes at the action's priority, 100, and the round fires when
+ * it is handled: the entry method that destroys the region and the counter
+ * is sent at that priority after it (and sends itself again until the round
+ * has fired), so it runs after the message and before the action.
  *
  * Must abort (run alone, 2 PEs in one process): ng_wrong_pe, a nodegroup's
  * owner call on another PE of its node than the one that created the region;
@@ -446,11 +450,12 @@ class Blk : public CBase_Blk {
   }
   void priorityDone() {
     if (ranDefault < 0 || ranHigh < 0 || ranLow < 0) return;
-    const int pre = CkPersistentMessageMode() ? nFillers : 0;  // the puts' messages run after the fillers
-    if (ranDefault != pre || ranHigh != pre || ranLow != nFillers)
+    // the put without an action priority is a message at the default priority, after the fillers
+    const int pre = CkPersistentMessageMode() ? nFillers : 0;
+    if (ranDefault != pre || ranHigh != 0 || ranLow != nFillers)
       CkAbort("region_sdag: element %d: fillers run before the actions: default %d (expected %d), priority -1000 "
-              "%d (expected %d), priority 100 %d (expected %d)\n",
-              me, ranDefault, pre, ranHigh, pre, ranLow, nFillers);
+              "%d (expected 0), priority 100 %d (expected %d)\n",
+              me, ranDefault, pre, ranHigh, ranLow, nFillers);
     mainProxy.event();
   }
 
@@ -572,14 +577,18 @@ public:
     }
   }
 
+  // dropped: destroyQueued's priority
+  static int dropPrio() { return CkPersistentMessageMode() ? 100 : 0; }
   // priority
   void start() {
     if (mode == DROPPED) {
       put(0, 1);
       // after the round fires (before entry methods at priority -100, as in
-      // priority) and before its action at priority 100
+      // priority) and before its action at priority 100; under
+      // +region_messages after the put's message, which goes at the action's
+      // priority
       CkEntryOptions mid;
-      mid.setPriority(0);
+      mid.setPriority(dropPrio());
       thisProxy[me].destroyQueued(&mid);
     }
     if (mode != PRIORITY) return;
@@ -592,9 +601,9 @@ public:
   }
   // dropped: the round has fired and its action is queued
   void destroyQueued() {
-    if (CkPersistentMessageMode() && cLow.round() == 0) {  // the put's message is handled, its round not fired yet
+    if (CkPersistentMessageMode() && cLow.round() == 0) {  // the put's message is not handled yet
       CkEntryOptions mid;
-      mid.setPriority(0);
+      mid.setPriority(dropPrio());
       thisProxy[me].destroyQueued(&mid);
       return;
     }

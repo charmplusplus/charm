@@ -382,6 +382,13 @@ private:
   uint32_t counterId; // kNone for a target without a counter
   uint32_t epoch;     // the owner's migrations when conv was made
   uint32_t flags;
+  // +region_messages: the priority of the action of the target's counter,
+  // which a put or signal by message carries (doc/internals/persistent-family.md,
+  // Message mode); prioSet 0: none. A bitvector priority keeps its first 64 bits.
+  uint8_t prioSet;
+  uint8_t prioQueueing;
+  uint16_t prioBits;
+  uint32_t prioWords[2];
   mutable CkTargetCache* cache;  // not packed: this object's entry for the target
 
   friend class CkRegion;

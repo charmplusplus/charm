@@ -12387,7 +12387,12 @@ the transport does:
   its current address, and checked against the piece) and counts it on the
   target's counter, whose action runs as for a direct put. ``CkSignal`` is a
   message too. Messages are ordinary, not expedited: they keep the order and
-  fairness of the program's other messages.
+  fairness of the program's other messages. A put or signal through a target
+  whose counter's action has a priority (the ``CkEntryOptions`` given to
+  ``CkCounter``) is sent at that priority (a bitvector priority as its first
+  64 bits); other puts and signals, and a get's request, go at the default
+  priority. So a put that completes a round with a high-priority action is
+  handled before ordinary messages, as its action is.
 - **Gets.** ``CkGet`` sends a request to the owner element, which answers
   with the piece's bytes; the reply is written into ``dst`` on the origin's
   PE. The origin does not migrate until the reply has arrived, since ``dst``
