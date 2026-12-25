@@ -15051,7 +15051,9 @@ run of one process, refuses the request.
   while an entry method message is in flight or waits in a queue, or
   while a quiescence detection (``CkStartQD``) is in progress (the list
   of checks is below), and while the runtime holds a message to an array
-  element that does not exist (yet).
+  element that does not exist (yet). A message sent to an element after it
+  was destroyed can be held for the rest of the run; every request is then
+  refused in the end.
 - A request made while the rescale point of a request that removes PEs is
   in progress is refused once the PEs have left, because its ``keep``
   uses the old numbers: request again.

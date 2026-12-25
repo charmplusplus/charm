@@ -1636,7 +1636,7 @@ const char* const kRemedyProgramPoint =
 const char* const kRemedyVote =
     "close what that warning names before the step: pause reductions (CkRescaleOnRequest), "
     "release held zero-copy post transfers, let migrations and post messages finish, "
-    "destroy regions and channels";
+    "destroy regions and channels, create elements that held messages wait for";
 
 // Sends a reply. The caller has updated its state: the callback may run
 // inline and request again.
