@@ -65,6 +65,7 @@ void LBDatabase::DoneRegisteringObjects(LDOMHandle omh)
 {
   // for an unregistered anonymous OM to join and control the barrier
   if (omh.id.id.idx == 0) {
+    CkAssert(omsRegistering > 0);
     omsRegistering--;
     if (omsRegistering == 0)
       syncBarrier->turnOn();

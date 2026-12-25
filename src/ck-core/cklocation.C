@@ -1551,7 +1551,14 @@ int arrInfo::getMap(const CkArrayIndex& i)
 
 // Speeds maps processor number to "speed" (some sort of iterations per second counter)
 // It is initialized by processor 0.
-static int* globalSpeeds;
+static std::vector<int> globalSpeeds;
+
+// A PE added by a rescale has speed 1.
+static int* speedsNow()
+{
+  if ((int)globalSpeeds.size() < CkNumPes()) globalSpeeds.resize(CkNumPes(), 1);
+  return globalSpeeds.data();
+}
 
 #if CMK_USE_PROP_MAP
 typedef struct _speedmsg
@@ -1573,7 +1580,7 @@ static void _speedHdlr(void* m)
 // initnode call
 void _propMapInit(void)
 {
-  globalSpeeds = new int[CkNumPes()];
+  globalSpeeds.assign(CkNumPes(), 1);
   int hdlr = CkRegisterHandler(_speedHdlr);
   CmiPrintf("[%d]Measuring processor speed for prop. mapping...\n", CkMyPe());
   int s = LBManager::ProcessorSpeed();
@@ -1587,9 +1594,7 @@ void _propMapInit(void)
 #else
 void _propMapInit(void)
 {
-  globalSpeeds = new int[CkNumPes()];
-  int i;
-  for (i = 0; i < CkNumPes(); i++) globalSpeeds[i] = 1;
+  globalSpeeds.assign(CkNumPes(), 1);
 }
 #endif
 /**
@@ -1614,7 +1619,7 @@ public:
   {
     int idx = arrs.size();
     arrs.resize(idx + 1);
-    arrs[idx] = new arrInfo(numElements, globalSpeeds);
+    arrs[idx] = new arrInfo(numElements, speedsNow());
     return idx;
   }
   void unregisterArray(int idx) { arrs[idx].destroy(); }
@@ -1632,7 +1637,7 @@ public:
     {
       for (int idx = 0; idx < arrs.length(); ++idx)
       {
-        arrs[idx]->distrib(globalSpeeds);
+        arrs[idx]->distrib(speedsNow());
       }
     }
   }
@@ -3683,10 +3688,8 @@ static int floorLog2(CmiUInt8 n)
 
 // Size of a process's initial tranche: the lower half of the unique space split
 // evenly among the processes present at launch. The upper half is the allocator's
-// pool for refills and for every process after a restart. Divided by the current
-// process count, not the launch count: an array created after an expand splits its
-// (untouched) initial region among the processes that exist now, and a larger launch
-// share would run into the allocator's half. +objid_tranche_log2 caps it (and every
+// pool for refills, for every process after a restart and for processes that joined
+// in a rescale. +objid_tranche_log2 caps it (and every
 // grant) for tests that need to see refills.
 static CmiUInt8 initialTrancheSize(const ck::objid::Layout& l)
 {

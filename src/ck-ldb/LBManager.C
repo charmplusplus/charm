@@ -1050,7 +1050,9 @@ void LBManager::set_avail_vector(const std::vector<char>& bitmap)
 void LBManager::stepAvailVector(std::vector<char>& bitmap) const
 {
   get_avail_vector(bitmap);
-  const std::vector<char>& keep = rescale_pending.keep;  // empty when none is pending
+  // Empty when none is pending. A step that follows a rescale carries no request.
+  static const std::vector<char> none;
+  const std::vector<char>& keep = rescale_follow_up ? none : rescale_pending.keep;
   int available = 0;
   for (int pe = 0; pe < (int)bitmap.size(); pe++)
   {
@@ -2031,9 +2033,15 @@ int LBManager::rescalePointJoining() const
   return rescale_in_point.targetNumPes - kept;
 }
 
-void LBManager::rescaleJoined(int resumeEpoch)
+void LBManager::rescaleJoined(int resumeEpoch, int lbIndex)
 {
   resume_epoch = resumeEpoch;
+  if (lbIndex != currentLBIndex)
+  {
+    loadbalancers.at(currentLBIndex)->turnOff();
+    currentLBIndex = lbIndex;
+    loadbalancers.at(currentLBIndex)->turnOn();
+  }
   for (BaseLB* lb : loadbalancers)
     if (lb != nullptr) lb->rescaleJoined();
 }

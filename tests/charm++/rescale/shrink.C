@@ -40,11 +40,19 @@
  * iteration. A request that drops the PE must be refused; after any other the
  * chare must still answer.
  *
- * -busy: the Cells compute 5 ms per iteration, and the reply's callback keeps
- * PE 0 busy for 500 ms between a request's step and the one that follows it.
- * That time is not load: when the second step ends, every PE must hold Cells,
- * and none three times as many as another (Cells moved off a leaving PE count
- * with the load they had there).
+ * The Cells report equal loads (setObjTime) and everything else none, so with
+ * +LBNoBackground the balancer's placement depends on no measured time. When a
+ * step that takes PEs in ends, no PE may hold more Cells than an even
+ * distribution gives, plus the 10% that GreedyRefineCentralLB tolerates.
+ *
+ * -next: the reply's callback makes the next request, before the step that
+ * follows a request that added PEs. That step must not empty the PEs that the
+ * next request drops.
+ *
+ * -busy (make measured): the Cells' loads are measured, 5 ms per iteration, and
+ * the reply's callback keeps PE 0 busy for 500 ms between a request's step and
+ * the one that follows it. That time is not load: when the second step ends,
+ * every PE must hold Cells.
  *
  * -early: Main sends a message to an Extra that it inserts only after the
  * second load balancing step. The first request must be postponed until then,
@@ -66,10 +74,11 @@
 /* readonly */ CProxy_Demand demands;
 /* readonly */ CProxy_Slot slots;
 /* readonly */ int numCells;
-/* readonly */ double cellTime;
+/* readonly */ bool busy;
 
 static const int EXTRAS = 4;  // per PE and round
 static const int DEMANDS = 24;
+static const int PROPS = 4;
 static const int MORE_LATES = 3;
 static const int SLOTS = 40;  // indices of Slots
 
@@ -88,12 +97,7 @@ static int ceilLog2(int n) {
 // The Late groups that a PE makes in one round.
 static int latesPerRound(int pe) { return pe == 1 && CkNumPes() > 2 ? 1 + MORE_LATES : 1; }
 
-// -busy: the reply's callback. It runs on PE 0 before the step that follows.
-static void busyReply(void *, void *m) {
-  const double t = CkWallTimer();
-  while (CkWallTimer() - t < 0.5) {}
-  mainProxy.replied((CkDataMsg *)m);
-}
+static void directReply(void *main, void *m);
 
 class Main : public CBase_Main {
   struct Change {
@@ -112,9 +116,9 @@ class Main : public CBase_Main {
   size_t made = 0;
   int numExtras = 0, latePings = 0, numLate = 0;
   int freshCounts = 0, lateNodePings = 0;
-  int numDemands = 0, heardFrom = 0, workerPe = -1;
+  int numProps = 0, numDemands = 0, heardFrom = 0, workerPe = -1;
   CProxy_Worker worker;
-  bool quiet = false, busy = false, section = false, fixed = false, early = false, gotEarly = false;
+  bool quiet = false, chain = false, section = false, fixed = false, early = false, gotEarly = false;
   CProxySection_Cell sectionProxy;
 
   void part() {
@@ -130,7 +134,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-busy")) {
         busy = true;
-        cellTime = 5e-3;
+        continue;
+      }
+      if (!strcmp(m->argv[i], "-next")) {
+        chain = true;
         continue;
       }
       if (!strcmp(m->argv[i], "-fixed")) {
@@ -158,7 +165,6 @@ public:
     expectPes = joined = CkNumPes();
     latesOf.assign(CkNumPes(), 0);
     mainProxy = thisProxy;
-    if (cellTime == 0) cellTime = 1e-3;
     numCells = 5 * CkNumPes() + 1;
     cells = CProxy_Cell::ckNew(numCells);
     branches = CProxy_Branch::ckNew();
@@ -193,6 +199,8 @@ public:
       if (freshCounts != (int)made || lateNodePings != (int)made)
         CkAbort("shrink: %d Fresh arrays and %d LateNodes answered, expected %d\n", freshCounts,
                 lateNodePings, (int)made);
+      if (numProps != PROPS * CkNumPes())
+        CkAbort("shrink: %d Props, expected %d\n", numProps, PROPS * CkNumPes());
       CkPrintf("shrink: PASSED, %d PEs at the end\n", CkNumPes());
       CkExit();
       return;
@@ -222,6 +230,10 @@ public:
       numLate = lateNow();
       branches.pingLate();
       thisProxy.pingLateNodes();
+      // Created now, with PropMap: every PE has speed 1, so gets PROPS elements.
+      CkArrayOptions opts(PROPS * CkNumPes());
+      opts.setMap(CProxy_PropMap::ckNew());
+      CProxy_Prop::ckNew(opts);
       CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
       return;
     }
@@ -241,21 +253,31 @@ public:
     it++;
     if (early && it == 0) extras(99, 0, 0, 1, 2, 3).early();
     if (it > 60) CkAbort("shrink: no reply after 60 iterations\n");
-    if (requested == carried && requested < lists.size() && it > 0) {
-      std::vector<char> keep(CkNumPes(), 1);
-      const Change &c = lists[requested++];
-      for (int pe : c.leave) keep.at(pe) = 0;
-      expectPes = CkNumPes() - c.leave.size() + c.join;
-      CkRescaleRequest(expectPes, keep.data(),
-                       busy ? CkCallback(busyReply, nullptr)
-                            : CkCallback(CkIndex_Main::replied(nullptr), thisProxy));
-    }
+    if (requested == carried && requested < lists.size() && it > 0) request();
     const bool balance = it % 2 == 1;
     waiting = (balance ? 4 : 3) + (workerPe >= 0);
     if (workerPe >= 0) worker.ping();
     cells.step(it, balance);
     branches.ping(it);
     nodeBranches.ping(it);
+  }
+
+  void request() {
+    std::vector<char> keep(CkNumPes(), 1);
+    const Change &c = lists[requested++];
+    for (int pe : c.leave) keep.at(pe) = 0;
+    expectPes = CkNumPes() - c.leave.size() + c.join;
+    CkRescaleRequest(expectPes, keep.data(),
+                     busy || chain ? CkCallback(directReply, this)
+                                   : CkCallback(CkIndex_Main::replied(nullptr), thisProxy));
+  }
+
+  // -busy, -next: on PE 0, inside the reply and before the step that follows.
+  void replyNow(CkDataMsg *m) {
+    const double t = CkWallTimer();
+    while (busy && CkWallTimer() - t < 0.5) {}
+    replied(m);
+    if (chain && requested < lists.size()) request();
   }
 
   void sum(CmiInt8 s) {
@@ -278,10 +300,12 @@ public:
       line += " " + std::to_string(n[pe]);
       total += n[pe];
     }
-    for (int pe = busy ? 0 : joined; joinedNow && pe < len; pe++)
+    for (int pe = 0; joinedNow && pe < len; pe++) {
       if (n[pe] == 0) CkAbort("shrink: PE %d has no Cells after the step that added PEs\n", pe);
-    if (busy && joinedNow && *std::max_element(n, n + len) >= 3 * *std::min_element(n, n + len))
-      CkAbort("shrink: the Cells are uneven after the step that added PEs\n");
+      if (!busy && n[pe] > 1.1 * ((numCells + len - 1) / len))
+        CkAbort("shrink: PE %d has %d of %d Cells after the step that added PEs\n", pe, n[pe],
+                numCells);
+    }
     joinedNow = false;
     lastCensus.assign(n, n + len);
     CkPrintf("shrink: iteration %d, %d PEs, Cells per PE:%s\n", it, CkNumPes(), line.c_str());
@@ -336,6 +360,7 @@ public:
   void demandMade() {
     if (++numDemands > DEMANDS) CkAbort("shrink: a Demand that exists was created again\n");
   }
+  void propMade() { numProps++; }
   void workerAnswered(int pe) {
     if (pe != workerPe) CkAbort("shrink: the Worker is on PE %d, expected %d\n", pe, workerPe);
     part();
@@ -390,6 +415,8 @@ public:
   }
 };
 
+static void directReply(void *main, void *m) { ((Main *)main)->replyNow((CkDataMsg *)m); }
+
 class Cell : public CBase_Cell {
   CmiInt8 v, got = 0;
   int it = -1, gotIt = -1;
@@ -402,8 +429,12 @@ class Cell : public CBase_Cell {
   }
 
 public:
-  Cell() : v(thisIndex + 1) { usesAtSync = true; }
-  Cell(CkMigrateMessage *) {}
+  Cell() : v(thisIndex + 1) {
+    usesAtSync = true;
+    usesAutoMeasure = busy;
+  }
+  Cell(CkMigrateMessage *) { usesAutoMeasure = busy; }
+  void UserSetLBLoad() override { setObjTime(1e-3); }
   void pup(PUP::er &p) { p | v; p | got; p | it; p | gotIt; }
 
   void step(int i, bool) {
@@ -411,7 +442,7 @@ public:
     it = i;
     v = (3 * v + i + thisIndex) % 1000003;
     const double t = CkWallTimer();
-    while (CkWallTimer() - t < cellTime) {}
+    while (busy && CkWallTimer() - t < 5e-3) {}
     thisProxy[(thisIndex + 1) % numCells].recv(i, v);
     done();
   }
@@ -433,8 +464,12 @@ public:
 
 class Extra : public CBase_Extra {
 public:
-  Extra() { usesAtSync = true; }
-  Extra(CkMigrateMessage *) {}
+  Extra() {
+    usesAtSync = true;
+    usesAutoMeasure = false;
+  }
+  Extra(CkMigrateMessage *) { usesAutoMeasure = false; }
+  void UserSetLBLoad() override { setObjTime(0); }
   void early() { mainProxy.earlyArrived(); }
   void balance() { AtSync(); }
   void ResumeFromSync() {}
@@ -453,24 +488,38 @@ public:
 
 class Demand : public CBase_Demand {
 public:
-  Demand() { mainProxy.demandMade(); }
-  Demand(CkMigrateMessage *) {}
+  Demand() {
+    usesAutoMeasure = false;
+    mainProxy.demandMade();
+  }
+  Demand(CkMigrateMessage *) { usesAutoMeasure = false; }
   void poke() {}
 };
 
 class Slot : public CBase_Slot {
 public:
   Slot() {
+    usesAutoMeasure = false;
     // The default map puts the last SLOTS / PEs indices on the last PE.
     if (thisIndex >= SLOTS - SLOTS / CkNumPes() && CkMyPe() != CkNumPes() - 1)
       CkAbort("shrink: Slot %d was created on PE %d of %d\n", thisIndex, CkMyPe(), CkNumPes());
   }
-  Slot(CkMigrateMessage *) {}
+  Slot(CkMigrateMessage *) { usesAutoMeasure = false; }
   void count() {
     int one = 1;
     contribute(sizeof(int), &one, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, slotCount), mainProxy));
   }
+};
+
+class Prop : public CBase_Prop {
+public:
+  Prop() {
+    if (thisIndex / PROPS != CkMyPe())
+      CkAbort("shrink: Prop %d was created on PE %d\n", thisIndex, CkMyPe());
+    mainProxy.propMade();
+  }
+  Prop(CkMigrateMessage *) {}
 };
 
 class Fixed : public CBase_Fixed {
@@ -499,6 +548,7 @@ class Fresh : public CBase_Fresh {
 public:
   // start: the number at the start of the process that makes it, or -1 if it joined
   Fresh(int start) {
+    usesAutoMeasure = false;
     const ck::objid::Layout &l = ck::objid::getLayout();
     const int bits = l.uniqueBits - 1 - ceilLog2(l.nodesAtLaunch);
     const CmiUInt8 unique = ckGetID().getElementID() & (((CmiUInt8)1 << l.uniqueBits) - 1);
@@ -509,7 +559,7 @@ public:
     contribute(sizeof(int), &one, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, freshCount), mainProxy));
   }
-  Fresh(CkMigrateMessage *) {}
+  Fresh(CkMigrateMessage *) { usesAutoMeasure = false; }
 };
 
 class LateNode : public CBase_LateNode {

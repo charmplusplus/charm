@@ -133,6 +133,11 @@ private:
 
 public:
 
+    const char *ckRescaleRefusal() const {
+      return "its mesh is made for the PEs at its creation; remove or add PEs before creating "
+             "the streamer";
+    }
+
     MeshStreamer(int totalBufferCapacity, int numRows, 
 		 int numColumns, int numPlanes, 
 		 const CProxy_MeshStreamerClient<dtype> &clientProxy,

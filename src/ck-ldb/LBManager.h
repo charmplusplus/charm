@@ -477,8 +477,9 @@ class LBManager : public CBase_LBManager
   // runs.
   void rescaleReset();
   // On a PE that has just joined, whose branch was unpacked from PE 0's in the
-  // middle of the step that carried the request; resumeEpoch is PE 0's.
-  void rescaleJoined(int resumeEpoch);
+  // middle of the step that carried the request; resumeEpoch and lbIndex (the
+  // current balancer) are PE 0's.
+  void rescaleJoined(int resumeEpoch, int lbIndex);
   // The request the current step carries (from its decision), until this PE's
   // ResumeClients. The step is resumed on every PE together.
   void setStepRescale(int seq, int kind)

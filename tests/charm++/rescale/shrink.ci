@@ -8,7 +8,7 @@ mainmodule shrink {
   readonly CProxy_Demand demands;
   readonly CProxy_Slot slots;
   readonly int numCells;
-  readonly double cellTime;
+  readonly bool busy;
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void next();
@@ -29,6 +29,7 @@ mainmodule shrink {
     entry void heard(int pe, int leaving);
     entry void workerAnswered(int pe);
     entry void demandMade();
+    entry void propMade();
   };
   array [1D] Cell {
     entry Cell();
@@ -43,6 +44,9 @@ mainmodule shrink {
   array [1D] Demand {
     entry Demand();
     entry [createhere] void poke();
+  };
+  array [1D] Prop {
+    entry Prop();
   };
   array [1D] Slot {
     entry Slot();

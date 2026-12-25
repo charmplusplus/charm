@@ -442,11 +442,11 @@ void CentralLB::takeStepTimes()
 #endif
 }
 
-void CentralLB::keepEvacuatedLoads()
+void CentralLB::useStepLoads()
 {
   // With concurrent, every PE decides, and one that joined has no loads to use.
   if (concurrent) return;
-  if (lbmgr->stepFollowsRescale() && !evacuatedLoads.empty())
+  if (lbmgr->stepFollowsRescale() && !keptLoads.empty())
   {
     std::unordered_map<LDObjKey, const LDObjData*, LDObjKeyHash> kept;
     auto key = [](const LDObjData& o) {
@@ -455,7 +455,7 @@ void CentralLB::keepEvacuatedLoads()
       k.objID() = o.objID();
       return k;
     };
-    for (const LDObjData& o : evacuatedLoads) kept[key(o)] = &o;
+    for (const LDObjData& o : keptLoads) kept[key(o)] = &o;
     for (LDObjData& o : statsData->objData)
     {
       const auto it = kept.find(key(o));
@@ -473,11 +473,9 @@ void CentralLB::keepEvacuatedLoads()
 #endif
     }
   }
-  evacuatedLoads.clear();
+  keptLoads.clear();
   if (statsRescaleSeq != 0 && (statsRescaleKind & LBManager::kRescaleAdds))
-    for (size_t i = 0; i < statsData->objData.size(); i++)
-      if (!statsData->procs[statsData->from_proc[i]].available)
-        evacuatedLoads.push_back(statsData->objData[i]);
+    keptLoads = statsData->objData;
 }
 
 void CentralLB::BuildStatsMsg()
@@ -842,7 +840,7 @@ void CentralLB::LoadBalance()
     CkAbort("CentralLB: no availability vector in PE 0's statistics of step %d\n", step());
   for(proc = 0; proc < clients; proc++)
       statsData->procs[proc].available = (bool)statsAvailVector[proc];
-  keepEvacuatedLoads();
+  useStepLoads();
 
   removeCommDataOfDeletedObjs(statsData);
   preprocess(statsData);

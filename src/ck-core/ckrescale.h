@@ -81,8 +81,8 @@ int CkRescaleRequest(int targetNumPes, const char *keep, const CkCallback &reply
 // started with the same program and options plus +rescale_join <file>, and the
 // job with +rescale_contact <file>. A process that joins gets the readonlies
 // and PE 0's copy of every group and nodegroup, as a restart on more PEs does,
-// so these need migration constructors and pup routines. It has no array
-// elements until a load balancing step moves some there.
+// so these need migration constructors and pup routines. Array
+// elements come to it in the load balancing step that takes it in.
 int CkRescaleWaiting();
 
 // On this PE: the PEs that the newest request announced here removes, in the

@@ -15018,7 +15018,10 @@ run of one process, refuses the request.
   covers a PE number in the program's data; a proxy or a callback to one
   branch of a group (``groupProxy[pe]``); and a proxy or a callback to a
   chare that is not an array element, on a PE whose number changed or
-  that left, since it holds the PE's number.
+  that left, since it holds the PE's number; a future (``CkFuture``) or a
+  semaphore (``CkSemaID``); and a callback of that kind registered as a CCS
+  handler. When the same request adds PEs, an old number can be that of a
+  new PE, and the message goes there without an error.
 - What a removed process does. ``charm_main`` returns in it, so its
   ``main`` returns 0 and the process exits while the others go on.
   Charm++'s own exit sequence does not run in it.
@@ -15085,11 +15088,16 @@ processes that wait. A request whose target is the number of PEs kept plus
   migration constructor (``group [migratable]``) and a ``pup`` routine; a
   request that adds PEs is refused otherwise. In a branch's ``pup`` with
   ``p.isUnpacking()`` true, compute again what belongs to the PE.
-- It gets array elements at once: the step that carries the request moves
-  only elements that must leave their PE, and when the new PEs are there,
-  another balancing step runs before the elements receive
-  ``ResumeFromSync``. That step uses the loads measured before the request,
-  except for elements that the first step moved, which count as new.
+- It gets array elements at once: after the step that carries the request,
+  when the new PEs are there, another balancing step runs before the
+  elements receive ``ResumeFromSync``. It uses the loads measured before
+  the request (with ``+LBGreedyRefineTolerance 0``, an element that the first
+  step moved counts with no load).
+- What the program registered while it ran is missing on a new PE unless a
+  group's ``pup`` registers it again: callbacks of ``CkRescaleOnRequest`` and
+  CCS handlers. Converse handlers must not be registered in a mainchare
+  (``CmiRegisterHandler`` in its constructor): a process that wants to join
+  is then refused, and PE 0 prints the reason.
 - ``CkRescaleLeavingPes()`` returns, on any PE where a callback of
   ``CkRescaleOnRequest`` runs, the PEs that the announced request removes.
 - The file holds a key that lets a process join the job. It is created

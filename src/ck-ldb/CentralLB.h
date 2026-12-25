@@ -274,10 +274,10 @@ private:
   struct StepTimes { LBRealType wall = 0, cpu = 0, idle = 0, bgWall = 0, bgCpu = 0; };
   StepTimes stepTimes;
   void takeStepTimes();
-  // The deciding PE: the loads of the elements that a step moves off leaving
-  // PEs, for the follow-up. Their new PEs have measured none.
-  std::vector<LDObjData> evacuatedLoads;
-  void keepEvacuatedLoads();
+  // The deciding PE: the loads of a step whose request adds PEs, for the
+  // follow-up. An element that moved has none on its new PE.
+  std::vector<LDObjData> keptLoads;
+  void useStepLoads();
   int rescaleBalancing = 0;  // PE 0: MigrationDoneImpl's balancing at a rescale step
   // The availability vector in PE 0's statistics of this step, which the step
   // plans from and its decision carries.
