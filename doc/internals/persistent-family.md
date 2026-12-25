@@ -1406,8 +1406,13 @@ run). The choice is static, made from
 the target alone on both sides: `msgMode` at the origin (owner kind, region
 id, `conv.memKind`), `msgRec` at the owner (owner kind, the region's
 `CkMem`). A target goes by messages when its owner is an array element and
-it names a counter alone or a host region. Device regions (stage S1b) and
-owners that are group branches, nodegroup branches or chares stay direct.
+it names a counter alone or a host region. Under the option an array element
+owns no region of device memory: `newRegion` aborts at its creation (cell
+M94, Kale's decision Q209, until stage S1b), since its host regions would go
+by messages while the device region kept it from migrating outside a step.
+So every target of an array element goes by messages; device regions of
+group branches, nodegroup branches and chares, and all their other targets,
+stay direct.
 
 **Transport.** `CkTargetPath::enter` branches before `prepare`, so a
 message-mode entry never attaches and never records an LB edge (the array
@@ -1534,15 +1539,15 @@ still needs it and `regionLanded` still reads its landed count (test
 `region_msgdestroy origins_gone_migrated`: "CmiCounterLanded: the counter
 belongs to PE 0" without it).
 
-**Migration at any time.** `msgOwner`: an array element under the option with
-no device region. `CkPersistentBeforeMigrate` refuses a migration outside a
+**Migration at any time.** `msgOwner`: an array element under the option
+(it owns no device region, M94). `CkPersistentBeforeMigrate` refuses a migration outside a
 blocking step only for a record with direct attachments (`handles`) or one
 that owns live regions or counters and is not a `msgOwner`; the refusal
 names its cell (`asyncCell`, from the destination PE and the arrays that
 did not join: P3 when the balancer did not order the move or ordered it to
 another PE, M24 under `+LBAsync` or `AtSync(0)`, M40 when an element or a
 bound element did not join the step) and, without the option, names it as the remedy
-(`msgRemedy`). `CkPersistentPack` lets such a record be packed outside a
+(`msgRemedy`; under the option it says that direct attachments are not covered). `CkPersistentPack` lets such a record be packed outside a
 step (`packsAsync` counts it). `hasOtherOrigins`, `askedOrigins` and
 `sendUpdates` ignore message-mode records, so a `msgOwner` asks no counts,
 sends no access updates, needs no synchronized resume, has no held arrival,

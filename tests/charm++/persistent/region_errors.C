@@ -115,10 +115,11 @@
  *                   migrateMe(1)
  *   atsync_async    element 0, with its region live, joins with
  *                   AtSyncStart(0) and AtSyncWait(), element 1 with AtSync()
- *   migrate_owner_device  (for +region_messages, mock device operations)
- *                   element 0 owns a region of device memory and calls
- *                   migrateMe(1): the refusal says the option does not cover
- *                   a device region
+ *   migrate_owner_device  (run with +region_messages, mock device
+ *                   operations) element 0 makes a region of device memory
+ *                   (CkRegion::alloc), which aborts at once: under the option
+ *                   an array element owns no device region (M94, until stage
+ *                   S1b); the migrateMe(1) after it is not reached
  *   migrate_origin_group  (for +region_messages) element 0 puts through a
  *                   target of a region Helper's branch on PE 0 owns (direct,
  *                   an attachment), then calls migrateMe(1): the refusal says
@@ -742,9 +743,9 @@ public:
         migrateMe(1);
         break;
       case MIGRATE_OWNER_DEVICE:
-        dreg = CkRegion::alloc(B, CkMem::Device, 0);
+        dreg = CkRegion::alloc(B, CkMem::Device, 0);  // aborts under +region_messages (M94)
         dreg.addPiece(0, B);
-        migrateMe(1);  // aborts
+        migrateMe(1);
         break;
       case MIGRATE_ORIGIN_GROUP:
         helperProxy[0].ownFor(thisProxy.ckGetArrayID());  // takeGroupTarget

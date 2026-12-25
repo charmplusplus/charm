@@ -12373,11 +12373,14 @@ for the targets the option covers. The program's calls do not change; only
 the transport does:
 
 - **Which targets.** A target goes by messages when its owner is an array
-  element and it names a counter alone or a region of host memory. Regions
-  of device memory stay direct (zero-copy) in this release, and so do the
-  regions and counters of group, nodegroup and chare owners, which never
-  migrate. Origins of any kind (array elements, group branches, chares) use
-  the targets they hold as the target decides.
+  element and it names a counter alone or a region of host memory. In this
+  release an array element cannot own a region of device memory under the
+  option: creating one aborts (feature-combination cell M94); run without
+  the option, make the region host memory, or give it to a group or
+  nodegroup owner. The regions and counters of group, nodegroup and chare
+  owners, which never migrate, stay direct (zero-copy), device regions
+  included. Origins of any kind (array elements, group branches, chares)
+  use the targets they hold as the target decides.
 - **Puts and signals.** ``CkPut`` copies the data into a message to the owner
   element, which the location manager delivers wherever the element is; the
   owner's runtime copies it into the piece of the region (found by its id, at
@@ -12401,9 +12404,8 @@ the transport does:
   owner, wherever it has migrated.
 - **Streams.** A transfer through a target in message mode with
   ``CkPutOpts::stream`` aborts (cell P35): give no stream.
-- **Migration.** An owner whose targets all go by messages (no region of
-  device memory), and an origin that holds no direct attachment, migrate at
-  any time. A migration then waits (a hold) while the element has a counter
+- **Migration.** An array element owner, and an origin that holds no direct
+  attachment, migrate at any time. A migration then waits (a hold) while the element has a counter
   action that has fired and not started, or is queued at the counter's
   priority; while its own gets wait for their replies; and, outside a step,
   while a destroy of its regions or counters is in progress. Each of these

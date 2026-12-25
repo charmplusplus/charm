@@ -168,6 +168,7 @@ CHARE_MSG = name a chare origin by the chare's own thisProxy
 NG_PE_MSG = the owner, nodegroup
 NG_ORIGIN_MSG = a nodegroup cannot be a target's origin
 DELETED_MSG = which holds targets of live regions or counters of
+DEVICE_MSG_MSG = a region of device memory owned by an array element .* under +region_messages \[combo M94\]
 DELETED_HOME_MSG = was deleted while it held a target of a live region or counter
 ARRIVING_MSG = has not reached its ResumeFromSync. An owner destroys no region or counter
 READY_OFF_MSG = ReadyMigrate(false) called by an element of array [0-9]* element (0) between its AtSync and its ResumeFromSync
@@ -545,13 +546,20 @@ endif
 	$(call expect_abort,region_errors,destroyed_use,is destroyed)
 ifeq ($(GPU_BUILD),)
 	$(call expect_abort,region_errors,device,device regions need a CUDA or HIP build \[combo P34\])
+	$(call expect_abort,region_errors,migrate_owner_device,$(DEVICE_MSG_MSG),$(MSGOPT))
+ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,device_no_device,an owner of a device region migrates only to PEs with a device.*\[combo P36\]: map and balance,$(STEP))
 	$(call expect_abort,region_errors,device_inflight,2 of its transfers are in flight when it is packed,$(STEP))
+else
+	@echo "region_errors device_no_device, device_inflight, device_noreg skipped under +region_messages: an array element's device region is refused at its creation (M94)"
+endif
 ifneq ($(MULTI_PROCS),)
 	$(call expect_abort2,region_errors,stream_host_remote,a stream with a host region of another process.*\[combo P35\]; give no stream)
+ifeq ($(MSGMODE),)
 	$(call expect_abort2,region_errors,device_noreg,the device transfer cannot be carried \[combo P37\]; see the notice above)
 	@grep "cannot be registered with the network: the device operations. allocationId failed" abort-device_noreg.out > /dev/null || \
 	  { cat abort-device_noreg.out; echo "region_errors device_noreg: reconverse's notice missing"; exit 1; }
+endif
 endif
 else
 	@echo "region_errors device, device_no_device, device_inflight, stream_host_remote, device_noreg skipped (a CUDA or HIP build)"
@@ -607,9 +615,6 @@ ifeq ($(MSGMODE),)
 else
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 migrate_origin )
 	$(call expect_abort,region_errors,migrate_origin_group,does not cover it: it holds attachments of direct targets)
-ifeq ($(GPU_BUILD),)
-	$(call expect_abort,region_errors,migrate_owner_device,does not cover it: it owns a region of device memory)
-endif
 	@echo "region_errors atsync_async skipped under +region_messages: element 0 may migrate, and TreeLB refuses the arrival of an element that joined with AtSyncStart(0)"
 endif
 	$(call expect_abort,region_errors,deleted_kept,$(DELETED_MSG))

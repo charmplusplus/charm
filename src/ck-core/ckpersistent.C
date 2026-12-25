@@ -2431,6 +2431,15 @@ CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, int device, bool al
   }
 #endif
   CkPersistentObj* po = runningRecord(call);
+  // M94 (Q209): message mode carries host regions only, so an array element
+  // under the option owns none of device memory (until stage S1b)
+  if (g_messages && kind == CkMem::Device && po->self.kind == CkObjId::ArrayElement) {
+    char b[96];
+    CkAbort("%s: a region of device memory owned by an array element (%s) under +region_messages [combo M94]: "
+            "message mode does not carry device regions yet. Run without +region_messages, make the region host "
+            "memory, or give it to a group or nodegroup owner\n",
+            call, describe(po->self, b, sizeof(b)));
+  }
 #if CMK_GPU
   // P41 (Q140): HAPI's pool does not count this memory when it admits an
   // arriving element (needsReservation), so a new PE could lack it. Every
@@ -3454,13 +3463,12 @@ const char* asyncCell(CkLocRec* rec, int toPe, int nAbsent) {
 }
 
 // The remedy +region_messages offers a record that a migration outside a
-// step refuses, or why it does not.
-const char* msgRemedy(const CkPersistentObj* po) {
+// step refuses, or why it does not: under the option an array element owns
+// no device region (M94), so only direct attachments are refused.
+const char* msgRemedy() {
   if (!g_messages)
     return " Or run with +region_messages, under which an array element whose regions are host memory, and that "
            "holds no attachment of a direct target, migrates at any time";
-  if (po->self.kind == CkObjId::ArrayElement && po->live > 0 && !msgOwner(po))
-    return " (+region_messages does not cover it: it owns a region of device memory)";
   return " (+region_messages does not cover it: it holds attachments of direct targets, those of device regions "
          "or of owners that are not array elements)";
 }
@@ -3498,7 +3506,7 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* 
               "call AtSync, or called AtSync(0) or AtSyncStart(0)) [combo M40]. Every element bound to such an "
               "element joins the step with a blocking AtSync().%s\n",
               describe(po->self, b, sizeof(b)), po->live, po->handles, describe(partner, o, sizeof(o)),
-              msgRemedy(po));
+              msgRemedy());
     }
     if (!atSync)
       CkAbort("Migration of %s, which owns %d regions or counters not yet destroyed and holds %d attachments: "
@@ -3506,7 +3514,7 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* 
               "AtSyncStart(0) or +LBAsync) [combo %s]. For migrateMe, ckMigrate or an asynchronous step, destroy "
               "them first (wait for the destroy callbacks of its regions and counters and of those whose targets "
               "it holds), and set them up again after the migration.%s\n",
-              describe(po->self, b, sizeof(b)), po->live, po->handles, asyncCell(rec, toPe, nAbsent), msgRemedy(po));
+              describe(po->self, b, sizeof(b)), po->live, po->handles, asyncCell(rec, toPe, nAbsent), msgRemedy());
 #if CMK_LBDB_ON
     // This PE's request (CkPersistentStepNeedsSync) is read when the balancer
     // builds its statistics, after the elements' AtSync: a target made for
