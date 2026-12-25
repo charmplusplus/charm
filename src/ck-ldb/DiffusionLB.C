@@ -285,6 +285,9 @@ void DiffusionLB::startRounds()
     CkPrintf("[DiffusionLB] process %d: load %.6f, neighbours%s\n", myProc, myLoad, s.c_str());
   }
 
+  // Cleared on every step, so that a placement on a step without passes
+  // meets the abort for an object the root does not hold.
+  ownIndex.clear();
   if (numProcs == 1 || !runPasses)
   {
     neighborCount = numProcs == 1 ? 0 : (int)neighbors.size();
@@ -297,7 +300,6 @@ void DiffusionLB::startRounds()
   // taken (DistBaseLB takes each PE's at its own barrier). Its placement and
   // its return are found by key, so only the later entry may leave the
   // process; the earlier one stays where it is and in the sums, as before.
-  ownIndex.clear();
   ownIndex.reserve(objData.size());
   for (int i = 0; i < (int)objData.size(); i++)
   {
@@ -650,11 +652,12 @@ void DiffusionLB::acrossProcess()
   for (int h = 0; h < n; h++) capped[h] = heldRef[h] >= 0 ? 1 : 0;
   if (_lb_args.diffusionMaxMoveFrac() < 1.0)
   {
-    // A remainder within rounding of zero counts as spent: the product and
-    // the difference can be fused, which leaves 0.4 x 200 - 80 at 4e-15.
+    // The remainder less a tolerance of 1e-9 of the cap: the product and the
+    // difference can be fused, which leaves 0.4 x 200 - 80 at 4e-15 and
+    // 0.4 x 600 - 210 at 30.000000000000014, and lets one more object go.
     const double cap = _lb_args.diffusionMaxMoveFrac() * migLoad;
-    maxShed = cap - ownAwayLoad;
-    if (maxShed <= 1e-9 * cap) maxShed = 0.0;
+    maxShed = cap - ownAwayLoad - 1e-9 * cap;
+    if (maxShed < 0.0) maxShed = 0.0;
   }
   MetricComm metric(heldObjs, comm, quota, planned, &diffusionCostCfg, DIFF_TIER_INTRA_PROCESS,
                     nborTier);
@@ -935,7 +938,7 @@ void DiffusionLB::withinProcess()
     local.push_back(i);
     load.push_back(objs[i].host);
     current.push_back(objPe[i] - procRoot);
-    movable.push_back(objData[i].migratable ? 1 : 0);
+    movable.push_back(objs[i].migratable ? 1 : 0);
   }
   for (int r = 0; r < (int)received.size(); r++)
   {

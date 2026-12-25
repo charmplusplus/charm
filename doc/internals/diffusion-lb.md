@@ -238,9 +238,14 @@ sums, as with one pass.
 
 **`+LBDiffusionMaxMoveFrac`** caps the load of a root's own objects that
 leave it in the step (`capped` in `diffusionSelectMoves`); an object
-received in an earlier pass and handed on counts at its origin. Once the
-cap is spent, the root's own objects stay and received ones may still
-leave. With the cap, one pass can leave a process at its start load (it
+received in an earlier pass and handed on counts at its origin. The
+selection checks the cap before each object, so it stops once the cap is
+reached (the object that reaches it goes). From pass 2 the cap left is the
+cap less the own load away, less a tolerance of 1e-9 of the cap, so that a
+remainder that rounding leaves above its true value (the product and the
+difference may be fused) lets no further object go. Once the cap is spent,
+the root's own objects stay and received ones may still leave. With the
+cap, one pass can leave a process at its start load (it
 hands on its share and receives as much); the next pass continues from
 there, since pass 1 is not judged against the start.
 
@@ -604,18 +609,27 @@ kept by the check), chains that start with DiffusionLB (with
 `+LBSyncResume`, and with `+LBLoop` back to it), manual load balancing with
 `CkStartLB` on every PE (`-manual 2`), and the refusal of an unavailable PE.
 The rows that quote one-pass results run with `+LBDiffusionPasses 1`. For the
-passes: the verdict on fixed sequences (`-passcheck 1`: the target, a worse
-pass, a pass with no gain, a rise then a fall that stops at the pass before
-the rise, the cut rule, the cap, pass 1 not judged against the start, no
-move, the start rule); eight processes of one PE on a path whose heavy end
-must pass on more than its relay holds (`-blockweights 1/1/1/3/3/3/3/1`),
-where one pass ends step 0 at 1.275 (the decisions from before the passes),
-four end it at 1.125 with objects handed on in later passes and placed for
-origins that are not neighbours, the cap of 2 stops at 1.200, and
-`+LBDiffusionMaxMoveFrac 0.5` reaches 1.125 with no process handing on more
-than half of its own load; processes even against each other, which run no
-pass; and on every step lbsweep checks that no element migrated twice. The
-other rows run at the default of 4 passes.
+passes: the verdict on fixed sequences (`-passcheck 1`, in the one-process
+tier: the target, a worse pass, a pass with no gain, a rise then a fall that
+stops at the pass before the rise, the cut rule, a gain with a smaller or an
+equal cut, a pass that reaches the target with a larger cut (kept), the cap,
+pass 1 not judged against the start, no move, the start rule); eight
+processes of one PE on a path whose heavy end must pass on more than its
+relay holds (`-blockweights 1/1/1/3/3/3/3/1`), where one pass ends step 0 at
+1.275 (the decisions from before the passes), four end it at 1.125 (each
+pass's largest load, cut and objects handed on pinned) with objects handed
+on in later passes and placed for origins that are not neighbours, the cap
+of 2 stops at 1.200, the same path on two PEs per process (`+p16 -map
+spread`) ends at 1.200 on the PEs, `+LBDiffusionMaxMoveFrac 0.5` reaches
+1.150 (three passes give the same step 0) and 0.4 reaches 1.125 with relays
+handing on received objects after their cap is spent, no process handing on
+more of its own load than its cap; eight processes from PackedMap, whose
+pass 2 is undone and whose step 0 must equal one pass's, PE by PE; the
+four-process path whose relay is empty at the start, at the default number
+of passes; the valley rows, which stop at the target after pass 1;
+processes even against each other, which run no pass; the refusal of
+`+LBDiffusionPasses 0`; and on every step lbsweep checks that no element
+migrated twice. The other rows run at the default of 4 passes.
 `tests/charm++/load_balancing/async_arrival` runs DiffusionLB under
 `+LBSyncResume`, `+LBAsync`, asynchronous arrivals, elements destroyed or
 moved elsewhere with a move still to be made, and `+MetaLB`.

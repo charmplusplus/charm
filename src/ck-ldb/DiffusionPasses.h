@@ -14,7 +14,7 @@ inline double diffusionPassMinGain() { return 0.001; }
 // load by at least this fraction of it.
 inline double diffusionPassCutGain() { return 0.005; }
 
-// The plan after a pass, over every process; for pass 0, the start of the step.
+// The plan after a pass, over every process.
 struct DiffusionPassStats
 {
   double maxLoad = 0.0;  // the largest process load
