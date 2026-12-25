@@ -3,6 +3,7 @@ DIRS = \
   coro_pingpong \
   xcastredn \
   migrate \
+  seedFib \
   taskSpawn \
   taskSpawnRecursive \
   kNeighbor \

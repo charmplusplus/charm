@@ -1,0 +1,27 @@
+mainmodule seedFib {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Stats statsProxy;
+  readonly int threshold;
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry [reductiontarget] void start();
+    entry void done(long long value);
+    entry [reductiontarget] void seedSum(long v);
+    entry [reductiontarget] void seedMin(long v);
+    entry [reductiontarget] void seedMax(long v);
+  };
+
+  // Per-PE seed-count instrumentation: how many Fib chares ran on each PE.
+  group Stats {
+    entry Stats();
+    entry void report();   // increment() is a plain method via ckLocalBranch()
+  };
+
+  // One chare per fib(n) node above the threshold: a "seed" created with
+  // CK_PE_ANY so placement flows through the Cld seed-balancing path.
+  chare Fib {
+    entry Fib(int n, bool isRoot, CProxy_Fib parent);
+    entry void response(long long value);
+  };
+};
