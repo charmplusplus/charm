@@ -14996,10 +14996,9 @@ the program with ``LCI_ATTR_BACKEND=ofi`` in the environment where LCI
 chooses another backend by default. A run that uses another backend, or a
 run of one process, refuses the request.
 
-- Numbering. With ``n`` PEs afterwards, a PE numbered below ``n`` keeps
-  its number, and the others that stay take, in order, the numbers of
-  the PEs that left. When PEs 1 and 3 of 4 are removed, PE 0 stays 0 and
-  PE 2 becomes 1. PE 0 is always the same process.
+- Numbering. The PEs that stay keep their order and are numbered from 0
+  without gaps. When PE 1 of 4 is removed, PE 0 stays 0, PE 2 becomes 1
+  and PE 3 becomes 2. PE 0 is always the same process.
 - What changes on the PEs that stay. ``CkMyPe()``, ``CkNumPes()``,
   ``CkMyNode()`` and ``CkNumNodes()`` return the new values, and
   ``thisIndex`` of a group's or nodegroup's branch is its new number.
@@ -15020,8 +15019,9 @@ run of one process, refuses the request.
   chare that is not an array element, on a PE whose number changed or
   that left, since it holds the PE's number; a future (``CkFuture``) or a
   semaphore (``CkSemaID``); and a callback of that kind registered as a CCS
-  handler. When the same request adds PEs, an old number can be that of a
-  new PE, and the message goes there without an error.
+  handler. An old number can now be that of another PE (when PE 1 of 4
+  leaves, 2 is the PE that was 3), and the message goes there without an
+  error.
 - What a removed process does. ``charm_main`` returns in it, so its
   ``main`` returns 0 and the process exits while the others go on.
   Charm++'s own exit sequence does not run in it.
@@ -15086,9 +15086,8 @@ processes that wait. A request whose target is the number of PEs kept plus
    if (CkRescaleWaiting() >= 1)
      CkRescaleRequest(CkNumPes() + 1, nullptr, reply);
 
-- The PEs that stay keep their order and close the gaps: when PEs 1 and 3
-  of 4 leave, 0 stays 0 and 2 becomes 1. The new PEs get the numbers after
-  them. One request can remove and add PEs.
+- The new PEs get the numbers after those of the PEs that stay. One
+  request can remove and add PEs.
 - A new PE runs no mainchare constructor. It receives the readonlies and
   the branches of all groups and nodegroups from PE 0, as a restart from a
   checkpoint on more PEs does, so each group and nodegroup needs a
@@ -15112,7 +15111,8 @@ processes that wait. A request whose target is the number of PEs kept plus
   environment. Do not put it on a command line, which other users can see.
 - The processes that a request takes in must be waiting when it is made.
   If one has gone when the rescale point is reached, the request is
-  postponed.
+  postponed. If one ends after that, while the PEs change, the job aborts
+  or hangs.
 
 Requesting a rescale from a CCS client. A program started with
 ``++server`` (or ``++server-port N``) takes rescale requests from a
@@ -15124,8 +15124,8 @@ is ``ccs-client.h`` with ``-lccs-client``). The CCS handler
 - two 4-byte integers in network byte order (big-endian, as ``htonl``
   writes them): the target number of PEs, and the number of entries
   that follow, which must be ``CkNumPes()``;
-- one ``char`` per PE, nonzero for a PE that stays. The target must be
-  the number of these.
+- one ``char`` per PE, nonzero for a PE that stays. The target is the
+  number of these plus the number of waiting processes to take in.
 
 Send the request to PE 0 (the ``pe`` argument of ``CcsSendRequest`` is
 0). On any other PE the handler is not registered: reconverse prints

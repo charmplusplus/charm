@@ -1744,12 +1744,13 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
              "least the number of PEs kept [combo P26]", req.targetNumPes, kept, CkNumPes());
     return buf;
   }
-  if (joining > 0 && CkRescaleWaiting() < joining)
+  const int waiting = joining > 0 ? CkRescaleWaiting() : 0;
+  if (waiting < joining)
   {
     snprintf(buf, n, "the request asks for %d PEs and keeps %d, and %d processes wait to join "
              "[combo P26]: start the job with +coordinator <host>:<port> and the new processes with "
              "+newcomer too, and request again when CkRescaleWaiting() counts them",
-             req.targetNumPes, kept, CkRescaleWaiting());
+             req.targetNumPes, kept, waiting);
     return buf;
   }
   if (joining > 0 && (why = CkGroupWithoutMigCtor()) != nullptr)

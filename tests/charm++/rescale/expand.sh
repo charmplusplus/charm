@@ -17,7 +17,10 @@ while [ -z "$port" ]; do
   port=$(sed -n 's/.*listening on port \([0-9]*\),.*/\1/p' "$dir/coord")
   [ -n "$port" ] || sleep 0.1
 done
-at="+coordinator 127.0.0.1:$port"
+# A site launcher may put the job on other hosts.
+host=127.0.0.1
+[ -z "$TESTRUN_LAUNCHER" ] || host=$(hostname)
+at="+coordinator $host:$port"
 
 killtree() {
   for c in $(pgrep -P $1); do killtree $c; done
@@ -30,8 +33,11 @@ pids=
 i=0
 while [ $i -lt $joining ]; do
   (
-    TESTRUN_PROCS=1 $run "$@" +p1 +rescalable $at +newcomer
+    TESTRUN_PROCS=1 $run "$@" +p1 +rescalable $at +newcomer > "$dir/join$i" 2>&1
     rc=$?
+    cat "$dir/join$i"
+    # a process that the job refuses exits with status 0
+    ! grep -q "this process did not join" "$dir/join$i" || rc=1
     [ $rc -eq 0 ] || killtree $job
     exit $rc
   ) &

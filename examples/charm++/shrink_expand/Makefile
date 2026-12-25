@@ -41,7 +41,7 @@ else ifneq ($(TEST_TIER),pr)
 ifeq ($(TESTRUN_PROCS),2)
 test: all
 	sh test.sh rescale $(call run, $(SERVER) +p2 +rescalable)
-	LCI_ATTR_BACKEND=ofi COORD=$(dir $(CHARMC))charm_coordinator \
+	LCI_ATTR_BACKEND=ofi COORD=$(dir $(firstword $(CHARMC)))charm_coordinator \
 	  JOIN="env TESTRUN_PROCS=1 $(call run, $(SERVER) +p1 +rescalable)" \
 	  sh test.sh resize $(call run, $(SERVER) +p2 +rescalable)
 else
