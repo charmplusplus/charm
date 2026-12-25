@@ -131,8 +131,11 @@ void GreedyCentralLB::work(LDStats* stats)
       if (!oData.migratable)  {
         int pe = stats->from_proc[obj];
         pe = map[pe];
-        if (pe==-1)
+        if (pe==-1) {
+          // A rescale request's step (rescaleEvacuateStep): it stays there, out of every load.
+          if (rescaleEvacuateStep()) continue;
           CmiAbort("GreedyCentralLB: nonmigratable object on an unavail processor!\n");
+        }
         procs[pe].setOverhead(procs[pe].getOverhead() +
                               (useUnitWeights ? 1.0 : objLoad(oData)));
         hostLoad[pe] += hostObjLoad(oData);
