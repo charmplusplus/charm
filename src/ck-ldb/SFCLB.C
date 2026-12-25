@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <numeric>
 
@@ -27,10 +28,6 @@ enum
   kHist = 2,    // the load and count below each probe
   kPairs = 3    // (process, chunk, objects) overlaps, for the relabel
 };
-
-// Two PE shares within a process are the same share when they differ by at
-// most this fraction of the larger: only those exchange labels.
-const double kSameShare = 1e-6;
 
 struct BoxPart
 {
@@ -102,6 +99,53 @@ void unpackBlob(const std::vector<char>& b, T& t)
 }
 
 bool lessObj(const SfcPoint& a, const SfcPoint& b) { return a < b; }
+
+// A part (a chunk of the curve, or a PE range of a chunk) and an owner (a
+// process, or a PE of the process): the part's objects the owner holds.
+struct Overlap
+{
+  int owner, part;
+  double count;
+};
+
+// Gives each part an owner, as lbsimRelabel does: heaviest overlap first (then
+// lower owner, then lower part), a part goes to a free owner of its default
+// owner's class; a part left over keeps its default owner if that one is
+// free, else takes the lowest free owner of the class. Only default owners
+// own a part, each is the default of one part, and sameClass is an
+// equivalence, so every class has as many owners as parts.
+std::vector<int> relabelGreedy(const std::vector<int>& defaultOwner, int numOwners,
+                               std::vector<Overlap> overlaps,
+                               const std::function<bool(int, int)>& sameClass)
+{
+  const int n = (int)defaultOwner.size();
+  std::vector<char> canOwn(numOwners, 0), taken(numOwners, 0);
+  for (int o : defaultOwner) canOwn[o] = 1;
+  std::sort(overlaps.begin(), overlaps.end(), [](const Overlap& a, const Overlap& b) {
+    if (a.count != b.count) return a.count > b.count;
+    if (a.owner != b.owner) return a.owner < b.owner;
+    return a.part < b.part;
+  });
+  std::vector<int> owner(n, -1);
+  for (const Overlap& v : overlaps)
+    if (owner[v.part] < 0 && canOwn[v.owner] && !taken[v.owner] &&
+        sameClass(v.owner, defaultOwner[v.part]))
+    {
+      owner[v.part] = v.owner;
+      taken[v.owner] = 1;
+    }
+  for (int p = 0; p < n; p++)
+  {
+    if (owner[p] >= 0) continue;
+    int pick = taken[defaultOwner[p]] ? -1 : defaultOwner[p];
+    for (int o = 0; o < numOwners && pick < 0; o++)
+      if (canOwn[o] && !taken[o] && sameClass(o, defaultOwner[p])) pick = o;
+    CkAssert(pick >= 0);
+    owner[p] = pick;
+    taken[pick] = 1;
+  }
+  return owner;
+}
 
 }  // namespace
 
@@ -456,40 +500,12 @@ void SFCLB::complete(int seq, int kind, const std::vector<std::vector<char>>& pa
       std::vector<SfcPair> pairs;
       unpackBlob(all, pairs);
       const int C = (int)eligible.size();
-      // Chunks to processes, heaviest overlap first, between equal shares only.
-      std::sort(pairs.begin(), pairs.end(), [](const SfcPair& a, const SfcPair& b) {
-        if (a.count != b.count) return a.count > b.count;
-        if (a.proc != b.proc) return a.proc < b.proc;
-        return a.chunk < b.chunk;
-      });
+      // Chunks to processes, between processes of equal shares.
       Labels lb;
-      lb.label.assign(C, -1);
-      std::vector<char> taken(numProcs, 0);
-      for (const SfcPair& p : pairs)
-        if (lb.label[p.chunk] < 0 && !taken[p.proc] && share[p.proc] > 0 &&
-            share[p.proc] == share[eligible[p.chunk]])
-        {
-          lb.label[p.chunk] = p.proc;
-          taken[p.proc] = 1;
-        }
-      // The rest keep their own number if it is free, else take the lowest free
-      // process of their share, else the lowest free process.
-      for (int c = 0; c < C; c++)
-      {
-        if (lb.label[c] >= 0) continue;
-        int pick = eligible[c];
-        if (taken[pick])
-        {
-          pick = -1;
-          for (int q = 0; q < numProcs && pick < 0; q++)
-            if (!taken[q] && share[q] == share[eligible[c]]) pick = q;
-          for (int q = 0; q < numProcs && pick < 0; q++)
-            if (!taken[q] && share[q] > 0) pick = q;
-        }
-        CkAssert(pick >= 0);
-        lb.label[c] = pick;
-        taken[pick] = 1;
-      }
+      std::vector<Overlap> ovs;
+      for (const SfcPair& p : pairs) ovs.push_back(Overlap{p.proc, p.chunk, p.count});
+      lb.label = relabelGreedy(eligible, numProcs, ovs,
+                               [&](int a, int b) { return share[a] == share[b]; });
       chunkRelabels = 0;
       for (int c = 0; c < C; c++)
         if (lb.label[c] != eligible[c]) chunkRelabels++;
@@ -807,6 +823,8 @@ void SFCLB::computeTargets(bool final, double& lambda)
     });
     t.hasLo = it != known.begin();
     t.hasHi = it != known.end();
+    // known holds every root's first object from round 1 on.
+    CkAssert(t.hasLo || t.hasHi);
     if (t.hasLo)
     {
       const Known& lo = *(it - 1);
@@ -846,10 +864,8 @@ void SFCLB::computeTargets(bool final, double& lambda)
     {
       if (t.hasHi)
         settle(t, t.hi, 0, t.hiPre);
-      else if (t.hasLo)
-        settle(t, t.lo, 1, t.loEnd);
       else
-        settle(t, sfcEndPoint(), 1, totalLoad);
+        settle(t, t.lo, 1, t.loEnd);
       continue;
     }
     // Any probe within the tolerance: a bound before it, or after it.
@@ -885,10 +901,8 @@ void SFCLB::computeTargets(bool final, double& lambda)
     {
       if (t.hasHi && (!t.hasLo || std::fabs(t.hiPre - T) <= std::fabs(t.loEnd - T)))
         settle(t, t.hi, 0, t.hiPre);
-      else if (t.hasLo)
-        settle(t, t.lo, 1, t.loEnd);
       else
-        settle(t, sfcEndPoint(), 1, totalLoad);
+        settle(t, t.lo, 1, t.loEnd);
       continue;
     }
     // Still open; brackets of neighbouring targets can be the same one.
@@ -1013,46 +1027,16 @@ void SFCLB::cut()
       sub[i] = j;
       cum += items[i].pt.load;
     }
-    // Ranges to PEs: heaviest overlap with this process's own objects first,
-    // between PEs of the same share.
-    auto sameShare = [&](int a, int b) {
-      const double s = std::max(std::fabs(want[a]), std::fabs(want[b]));
-      return std::fabs(want[a] - want[b]) <= kSameShare * std::max(s, 1e-300);
-    };
+    // Ranges to PEs, by the overlap with this process's own objects, between
+    // PEs of equal shares (PEs of equal fixed load get equal shares).
     std::map<std::pair<int, int>, int> overlap;  // (rank, range) -> objects
     for (size_t i = 0; i < items.size(); i++)
       if (CkNodeOf(items[i].pe) == myProc) overlap[std::make_pair(items[i].pe - procRoot, sub[i])]++;
-    struct Ov
-    {
-      int n, rank, range;
-    };
-    std::vector<Ov> ovs;
-    for (const auto& kv : overlap) ovs.push_back(Ov{kv.second, kv.first.first, kv.first.second});
-    std::sort(ovs.begin(), ovs.end(), [](const Ov& a, const Ov& b) {
-      if (a.n != b.n) return a.n > b.n;
-      if (a.rank != b.rank) return a.rank < b.rank;
-      return a.range < b.range;
-    });
-    std::vector<int> rankOf(m, -1);
-    std::vector<char> taken(procSize, 0), ok(procSize, 0);
-    for (int r : ranks) ok[r] = 1;
-    for (const Ov& o : ovs)
-      if (rankOf[o.range] < 0 && ok[o.rank] && !taken[o.rank] && sameShare(o.rank, ranks[o.range]))
-      {
-        rankOf[o.range] = o.rank;
-        taken[o.rank] = 1;
-      }
-    for (int jj = 0; jj < m; jj++)
-    {
-      if (rankOf[jj] >= 0) continue;
-      int pick = taken[ranks[jj]] ? -1 : ranks[jj];
-      for (int r : ranks)
-        if (pick < 0 && !taken[r] && sameShare(r, ranks[jj])) pick = r;
-      for (int r : ranks)
-        if (pick < 0 && !taken[r]) pick = r;
-      rankOf[jj] = pick;
-      taken[pick] = 1;
-    }
+    std::vector<Overlap> ovs;
+    for (const auto& kv : overlap)
+      ovs.push_back(Overlap{kv.first.first, kv.first.second, (double)kv.second});
+    const std::vector<int> rankOf =
+        relabelGreedy(ranks, procSize, ovs, [&](int a, int b) { return want[a] == want[b]; });
     for (int jj = 0; jj < m; jj++)
       if (rankOf[jj] != ranks[jj]) subRelabels++;
     for (size_t i = 0; i < items.size(); i++)
