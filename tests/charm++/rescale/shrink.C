@@ -13,9 +13,14 @@
  * the counts against CkNumPes(). Every second iteration ends with a load
  * balancing step, after which Main counts the Cells on each PE. A request is
  * made at the start of an iteration when none is waiting; after its reply Main
- * checks CkNumPes(). Every PE that joined must hold Cells at the end. At the start and after each rescale every PE creates a
- * group (Late) and inserts elements into an array whose ids are not packed
- * indices (Extra). Four iterations after the last rescale Main counts the
+ * checks CkNumPes(). Every PE that joined must hold Cells at the end.
+ *
+ * At the start and after each rescale every PE creates a group (Late; PE 1 of
+ * more than two creates three more) and inserts elements into an array whose
+ * ids are not packed indices (Extra); the last PE creates a nodegroup
+ * (LateNode), and Main an array (Fresh) into which every PE inserts one
+ * element. The id of a Fresh made by a process of the start must come from that
+ * process's own share, and no Late may get the id of another. Four iterations after the last rescale Main counts the
  * Extras and the branches of every Late whose creating PE is still there, waits
  * for quiescence and exits. Main also inserts two Slots without naming a PE at
  * the start and after each rescale; the default map
@@ -42,6 +47,7 @@
 #include "shrink.decl.h"
 #include <algorithm>
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -56,6 +62,7 @@
 
 static const int EXTRAS = 4;  // per PE and round
 static const int DEMANDS = 24;
+static const int MORE_LATES = 3;
 static const int SLOTS = 40;  // indices of Slots
 
 static CmiInt8 valueAfter(int index, int it) {
@@ -63,6 +70,15 @@ static CmiInt8 valueAfter(int index, int it) {
   for (int k = 0; k <= it; k++) v = (3 * v + k + index) % 1000003;
   return v;
 }
+
+static int ceilLog2(int n) {
+  int b = 0;
+  while ((1 << b) < n) b++;
+  return b;
+}
+
+// The Late groups that a PE makes in one round.
+static int latesPerRound(int pe) { return pe == 1 && CkNumPes() > 2 ? 1 + MORE_LATES : 1; }
 
 class Main : public CBase_Main {
   struct Change {
@@ -72,11 +88,14 @@ class Main : public CBase_Main {
   std::vector<Change> lists;
   std::vector<int> latesOf;  // the Late groups made on each PE
   std::vector<int> lastCensus;
+  std::vector<CkGroupID> lateNodes;
+  CProxy_Fresh fresh;  // the newest
   int joined = 0;            // the PEs from here on joined in the last rescale
   size_t requested = 0, carried = 0;
   int it = -1, waiting = 0, after = 0, expectPes;
   size_t made = 0;
   int numExtras = 0, latePings = 0, numLate = 0;
+  int freshCounts = 0, lateNodePings = 0;
   int numDemands = 0, heardFrom = 0, workerPe = -1;
   CProxy_Worker worker;
   bool quiet = false, section = false, fixed = false, early = false, gotEarly = false;
@@ -139,6 +158,7 @@ public:
   void inserted() {
     extras.doneInserting();
     slots.doneInserting();
+    fresh.doneInserting();
     next();
   }
 
@@ -148,6 +168,9 @@ public:
     if (quiet) {
       if (waiting != 0 || latePings != numLate)
         CkAbort("shrink: %d of %d Late groups answered\n", latePings, numLate);
+      if (freshCounts != (int)made || lateNodePings != (int)made)
+        CkAbort("shrink: %d Fresh arrays and %d LateNodes answered, expected %d\n", freshCounts,
+                lateNodePings, (int)made);
       CkPrintf("shrink: PASSED, %d PEs at the end\n", CkNumPes());
       CkExit();
       return;
@@ -159,8 +182,9 @@ public:
       }
       slots[(int)made].insert();
       slots[SLOTS - 1 - (int)made].insert();
-      branches.make(made++);
-      for (int &n : latesOf) n++;
+      fresh = CProxy_Fresh::ckNew();
+      branches.make(made++, fresh);
+      for (int pe = 0; pe < CkNumPes(); pe++) latesOf[pe] += latesPerRound(pe);
       numExtras += EXTRAS * CkNumPes();
       CkStartQD(CkCallback(CkIndex_Main::inserted(), thisProxy));
       return;
@@ -175,6 +199,7 @@ public:
       // Every PE has made one in each round it was there for.
       numLate = lateNow();
       branches.pingLate();
+      thisProxy.pingLateNodes();
       CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
       return;
     }
@@ -257,6 +282,19 @@ public:
   void lateCount(int n) {
     if (n != CkNumPes()) CkAbort("shrink: a Late group counted %d, expected %d\n", n, CkNumPes());
     latePings++;
+  }
+  void freshCount(int n) {
+    if (n != CkNumPes()) CkAbort("shrink: a Fresh array has %d elements, expected %d\n", n, CkNumPes());
+    freshCounts++;
+  }
+  void lateNodeMade(CkGroupID g) { lateNodes.push_back(g); }
+  void pingLateNodes() {
+    for (CkGroupID g : lateNodes) CProxy_LateNode(g).ping();
+  }
+  void lateNodeCount(int n) {
+    if (n != CkNumNodes())
+      CkAbort("shrink: a LateNode counted %d, expected %d\n", n, CkNumNodes());
+    lateNodePings++;
   }
   void extraCount(int n) {
     if (n != numExtras) CkAbort("shrink: %d Extras, expected %d\n", n, numExtras);
@@ -415,7 +453,11 @@ public:
 
 class Late : public CBase_Late {
 public:
-  Late() {}
+  Late() {
+    static std::set<int> ids;  // one PE per process
+    if (!ids.insert(thisgroup.idx).second)
+      CkAbort("shrink: the id of Late group %d was used before\n", thisgroup.idx);
+  }
   Late(CkMigrateMessage *m) : CBase_Late(m) {}
   void ping() {
     int one = 1;
@@ -424,11 +466,41 @@ public:
   }
 };
 
+class Fresh : public CBase_Fresh {
+public:
+  // start: the number at the start of the process that makes it, or -1 if it joined
+  Fresh(int start) {
+    const ck::objid::Layout &l = ck::objid::getLayout();
+    const int bits = l.uniqueBits - 1 - ceilLog2(l.nodesAtLaunch);
+    const CmiUInt8 unique = ckGetID().getElementID() & (((CmiUInt8)1 << l.uniqueBits) - 1);
+    if (start >= 0 && (unique >> bits) != (CmiUInt8)start)
+      CkAbort("shrink: a Fresh made by process %d of the start has unique part %llx\n", start,
+              (unsigned long long)unique);
+    int one = 1;
+    contribute(sizeof(int), &one, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, freshCount), mainProxy));
+  }
+  Fresh(CkMigrateMessage *) {}
+};
+
+class LateNode : public CBase_LateNode {
+public:
+  LateNode() {}
+  LateNode(CkMigrateMessage *m) : CBase_LateNode(m) {}
+  void ping() {
+    if (thisIndex != CkMyNode()) CkAbort("shrink: LateNode %d on node %d\n", thisIndex, CkMyNode());
+    int one = 1;
+    contribute(sizeof(int), &one, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, lateNodeCount), mainProxy));
+  }
+};
+
 class Branch : public CBase_Branch {
   std::vector<CProxy_Late> late;
+  int start = -1;
 
 public:
-  Branch() { listen(); }
+  Branch() : start(CkMyPe()) { listen(); }
   Branch(CkMigrateMessage *m) : CBase_Branch(m) {}
   void pup(PUP::er &p) {
     if (p.isUnpacking()) listen();
@@ -440,9 +512,11 @@ public:
     delete m;
     mainProxy.heard(CkMyPe(), (int)CkRescaleLeavingPes().size());
   }
-  void make(int round) {
+  void make(int round, CProxy_Fresh fresh) {
     if (thisIndex != CkMyPe()) CkAbort("shrink: branch %d on PE %d\n", thisIndex, CkMyPe());
-    late.push_back(CProxy_Late::ckNew());
+    for (int k = 0; k < latesPerRound(CkMyPe()); k++) late.push_back(CProxy_Late::ckNew());
+    if (CkMyPe() == CkNumPes() - 1) mainProxy.lateNodeMade(CProxy_LateNode::ckNew());
+    fresh(CkMyPe(), 0, 0, 1, 2, 3).insert(start, CkMyPe());
     for (int k = 0; k < EXTRAS; k++) extras(round, CkMyPe(), k, 1, 2, 3).insert();
   }
   void pingLate() {
@@ -460,6 +534,8 @@ public:
   NodeBranch() {}
   NodeBranch(CkMigrateMessage *m) : CBase_NodeBranch(m) {}
   void ping(int) {
+    if (thisIndex != CkMyNode())
+      CkAbort("shrink: NodeBranch %d on node %d\n", thisIndex, CkMyNode());
     int one = 1;
     contribute(sizeof(int), &one, CkReduction::sum_int,
                CkCallback(CkReductionTarget(Main, nodeBranchCount), mainProxy));

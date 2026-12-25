@@ -21,6 +21,10 @@ mainmodule shrink {
     entry [reductiontarget] void lateCount(int n);
     entry [reductiontarget] void extraCount(int n);
     entry [reductiontarget] void slotCount(int n);
+    entry [reductiontarget] void freshCount(int n);
+    entry [reductiontarget] void lateNodeCount(int n);
+    entry void lateNodeMade(CkGroupID g);
+    entry void pingLateNodes();
     entry void heard(int pe, int leaving);
     entry void workerAnswered(int pe);
     entry void demandMade();
@@ -49,6 +53,13 @@ mainmodule shrink {
     entry void balance();
     entry void count();
   };
+  array [6D] Fresh {
+    entry Fresh(int start);
+  };
+  nodegroup [migratable] LateNode {
+    entry LateNode();
+    entry [exclusive] void ping();
+  };
   group [migratable] Fixed {
     entry Fixed();
   };
@@ -58,7 +69,7 @@ mainmodule shrink {
   };
   group [migratable] Branch {
     entry Branch();
-    entry void make(int round);
+    entry void make(int round, CProxy_Fresh fresh);
     entry void pingLate();
     entry void ping(int it);
     entry void announced(CkDataMsg *m);

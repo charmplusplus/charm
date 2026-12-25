@@ -339,6 +339,8 @@ endif
 	$(call shrinks,4,-chare=3 1 $(SHRINK_OPTS),3)
 	$(call shrinks,3,-chare=1 1 $(SHRINK_OPTS),3)
 	$(call shrinks,6,1$(COMMA)2 1 $(SHRINK_OPTS),3)
+	$(call shrinks,4,1$(COMMA)2$(COMMA)3 $(SHRINK_OPTS),1)
+	$(call shrinks,4,1 $(SHRINK_OPTS) +LBCentPE 3,3)
 	$(call expands,1,1,:1 $(EXPAND_OPTS),2)
 	$(call expands,3,1,1:1 $(EXPAND_OPTS),3)
 	$(call expands,1,2,:1 :1 $(EXPAND_OPTS),3)
