@@ -246,7 +246,8 @@ start of the callback's entry method, in three parts:
 
 Recording follows ``traceBegin()``, ``traceEnd()``, ``+traceoff`` and
 ``+traceprocessors``: a process records the kernels that start while at least
-one of its PEs is tracing. The cost depends on the rate of kernels: on a node
+one of its PEs is tracing, and the callbacks that a PE adds while that PE is
+tracing itself. The cost depends on the rate of kernels: on a node
 with four GB200 GPUs, a program slowed down by 5% at 160,000 kernels per second
 in one process, and by 20% at 480,000; while tracing is off there is none. As
 CUPTI serves one tool at a time in most versions of CUDA, run the program

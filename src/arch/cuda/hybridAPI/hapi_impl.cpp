@@ -577,12 +577,24 @@ static void hapiGpuTraceFinish() {
   if (!hapiGpuTraceEnabled()) return;
   GPUManager& gm = CsvAccess(gpu_manager);
   std::lock_guard<std::mutex> lk(gm.cupti_tracing_lock_);
-  // A kernel still running at the forced flush would come back without an end.
-  for (DeviceManager& dm : gm.device_managers) {
-    hapiCheck(hapiSetDevice(dm.global_index));
+  // A kernel still running at the forced flush would come back without an end,
+  // and CUPTI could write it into the buffer after that is freed. The program
+  // may have used other devices than the mapped ones, so every device in use is
+  // waited for.
+  int current = 0, devices = 0;
+  hapiCheck(hapiGetDevice(&current));
+  hapiCheck(hapiGetDeviceCount(&devices));
+  for (int i = 0; i < devices; i++) {
+    hapiDrvDevice device;
+    unsigned int flags;
+    int in_use = 0;
+    if (hapiDrvDeviceGet(&device, i) != hapiDrvSuccess ||
+        cuDevicePrimaryCtxGetState(device, &flags, &in_use) != hapiDrvSuccess || !in_use)
+      continue;
+    hapiCheck(hapiSetDevice(i));
     hapiCheck(hapiDeviceSynchronize());
   }
-  hapiCheck(hapiSetDevice(CpvAccess(my_device)));
+  hapiCheck(hapiSetDevice(current));
   if (hapiGpuTraceWindowOpen()) hapiGpuTraceStopActivities(gm);
   if (gm.cupti_initialized_)
     CUPTI_SAFE_CALL(cuptiActivityFlushAll(CUPTI_ACTIVITY_FLAG_FLUSH_FORCED));
@@ -815,6 +827,11 @@ void hapiExit() {
   // Ensure all PEs have finished GPU work
   CmiNodeBarrier();
 
+  // Waits for the GPUs, which can still write completion flags: before any PE
+  // frees its flags.
+  if (CmiMyRank() == 0) hapiGpuTraceFinish();
+  CmiNodeBarrier();
+
 #ifndef HAPI_CUDA_CALLBACK
   if (!CmiInCommThread() && hapi_completion_stats) {
     const hapiCompletionQueues& cq = CpvAccess(hapi_event_queue);
@@ -835,7 +852,6 @@ void hapiExit() {
    * with the shrink/expand series (plan item 10) if not superseded. */
 
   if (CmiMyRank() == 0) {
-    hapiGpuTraceFinish();
     shmCleanup();
 
     hapiExitCsv();
@@ -1359,7 +1375,9 @@ static void hapiInitCpv() {
   CpvInitialize(unsigned char*, hapi_flag_busy);
   CpvAccess(hapi_flag_slots) = NULL;
   CpvAccess(hapi_flag_slots_dev) = NULL;
-  CpvAccess(hapi_flag_seq) = 0;
+  // PEs that share a stream write different values on it, so that +gputrace can
+  // tell their flags apart.
+  CpvAccess(hapi_flag_seq) = UINT32_MAX / CmiMyNodeSize() * CmiMyRank();
   CpvAccess(hapi_flag_inflight) = 0;
   CpvAccess(hapi_flag_busy) = NULL;
   // for(int i = 0; i < 8; i++) {
@@ -1852,7 +1870,8 @@ void recordEvent(hapiStream_t stream, const CkCallback& cb, void* cb_msg, hapiWo
       CpvAccess(hapi_flag_inflight)++;
       hapiEvent hev(NULL, cb, cb_msg, wr);
       hev.flag_seq = seq;
-      hev.trace = hapiGpuTraceCompletionAdded((void*)stream, dev, seq, cb.type);
+      hev.trace = hapiGpuTraceCompletionAdded((void*)stream, dev, seq,
+                                              hapi_flag_use_memset && hapi_flag_kernel, cb.type);
       cq.by_flag++;
       hapiQueuePush(sq, hev);
       return;
@@ -1913,7 +1932,7 @@ void recordEvent(hapiStream_t stream, const CkCallback& cb, void* cb_msg, hapiWo
     // current one, as hapiAddCallback requires (see the abort above).
     int dev = sq.device;
     if (dev < 0) hapiCheck(hapiGetDevice(&dev));
-    hev.trace = hapiGpuTraceCompletionAdded((void*)stream, dev, 0, cb.type);
+    hev.trace = hapiGpuTraceCompletionAdded((void*)stream, dev, 0, false, cb.type);
   }
 
   // push event information in this stream's queue; the scheduler polls it

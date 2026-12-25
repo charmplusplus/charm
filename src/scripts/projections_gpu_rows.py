@@ -71,8 +71,8 @@ Kernel = collections.namedtuple(
 
 class Completion:
     """One hapiAddCallback. Times in us of the trace clock, None if unknown."""
-    __slots__ = ("pe", "device", "stream", "type", "added", "seen", "sent",
-                 "flag_start", "flag_end", "done", "start", "callback")
+    __slots__ = ("pe", "device", "stream", "legacy_stream", "type", "added", "seen",
+                 "sent", "flag_start", "flag_end", "done", "start", "callback")
 
     def stages(self):
         """flag, notice, queue, total; None for a stage that is not known."""
@@ -188,11 +188,12 @@ class Process:
             c.pe, c.device, c.stream, c.type = map(int, w[:4])
             c.added, c.seen, c.sent = map(float, w[4:7])
             flag = (int(w[7]), int(w[8]))
+            c.legacy_stream = int(w[9]) if len(w) > 9 else c.stream
             c.flag_start = c.flag_end = c.start = c.callback = None
             if flag[0]:
                 c.flag_start, c.flag_end = us(flag[0]), us(flag[1])
             c.done = c.flag_start
-            if c.seen == 0:  # still pending when the run ended
+            if c.seen == 0:  # still pending when its PE's tracing or the run ended
                 self.unseen += 1
             else:
                 self.completions.append(c)
@@ -214,10 +215,14 @@ class Process:
                 running.append(latest)
             ends[key] = ([k[0] for k in ks], running)
         for c in self.completions:
-            if c.done is None and (c.device, c.stream) in ends:
-                launched, running = ends[c.device, c.stream]
+            if c.done is not None:
+                continue
+            # For a callback on stream 0 the kernels can be on either default
+            # stream, and one waits for the other.
+            for stream in {c.stream, c.legacy_stream}:
+                launched, running = ends.get((c.device, stream), ([], []))
                 i = bisect.bisect_right(launched, c.added) - 1
-                if i >= 0:
+                if i >= 0 and (c.done is None or running[i] > c.done):
                     c.done = running[i]
 
     def between(self, first, last):
@@ -578,7 +583,8 @@ def completion_summary(processes, logs, entry_names):
                          no_flag, len(every)))
     unseen = sum(p.unseen for p in processes)
     if unseen:
-        lines.append("%d completions were still pending when the run ended." % unseen)
+        lines.append("%d completions were still pending when their PE's tracing or the "
+                     "run ended." % unseen)
 
     running = collections.defaultdict(lambda: [0, 0.0])
     for c in every:

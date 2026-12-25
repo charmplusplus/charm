@@ -4,9 +4,20 @@
 // entry method is running when the work ends, and what is queued by then.
 //
 // The worker is on the last PE, Main on PE 0. After every callback the worker
-// prints the callback's name and its time, in us of the trace clock.
+// prints the callback's name, its PE and its time, in us of the trace clock.
+//
+//   -stream legacy, -stream thread   launch on one of CUDA's default streams,
+//                                    and name it to hapiAddCallback as stream 0
+//   -shared                          a second worker, on PE 0, takes turns with
+//                                    the first on one stream (one device only)
+//   -exit                            only a kernel that still runs at CkExit,
+//                                    with a callback that never does
 #include "hapi.h"
 #include "gputrace.decl.h"
+#include <cstdlib>
+#include <cstring>
+#include <thread>
+#include <unistd.h>
 
 extern double CmiTraceTimer();
 void launchGated(const int* gate, int turn, hapiStream_t stream);  // gputrace.cu
@@ -14,6 +25,7 @@ void launchGated(const int* gate, int turn, hapiStream_t stream);  // gputrace.c
 static const int kEach = 20;
 static const int kFillers = 5;
 static CProxy_Main mainProxy;
+/*readonly*/ int streamKind;  // 0: created, 1: legacy default, 2: per-thread default
 
 static double us() { return CmiTraceTimer() * 1e6; }
 
@@ -24,23 +36,82 @@ static void margin() {
   while (us() - start < 100) {}
 }
 
+// The stream and the gate of the process's workers.
+struct Gated {
+  hapiStream_t launch, callback;
+  int* gate;
+  int turn = 0;
+
+  Gated() {
+    launch = streamKind == 1 ? cudaStreamLegacy : cudaStreamPerThread;
+    callback = 0;
+    if (streamKind == 0) {
+      hapiCheck(hapiStreamCreate(&launch));
+      callback = launch;
+    }
+    hapiCheck(hapiMallocHost((void**)&gate, sizeof(*gate)));
+    *gate = 0;
+  }
+  void start() { launchGated(gate, ++turn, launch); }
+  void open() { __atomic_store_n(gate, turn, __ATOMIC_SEQ_CST); }
+  static bool busy(hapiStream_t s) { return hapiStreamQuery(s) == hapiErrorNotReady; }
+  // HAPI writes the flag of stream 0 on the thread's default stream.
+  bool busy() const { return busy(launch) || busy(cudaStreamPerThread); }
+};
+static Gated& gated() {
+  static Gated g;
+  return g;
+}
+
 struct Main : CBase_Main {
   int step = 0;
+  bool shared = false;
   CProxy_Worker worker;
 
   Main(CkArgMsg* m) {
+    bool atExit = false;
+    streamKind = 0;
+    for (int i = 1; i < m->argc; i++) {
+      if (!strcmp(m->argv[i], "-shared")) shared = true;
+      else if (!strcmp(m->argv[i], "-exit")) atExit = true;
+      else if (!strcmp(m->argv[i], "-stream") && i + 1 < m->argc)
+        streamKind = strcmp(m->argv[++i], "legacy") ? 2 : 1;
+    }
     delete m;
+    if (atExit) {
+      stillRunning();
+      return;
+    }
     mainProxy = thisProxy;
     worker = CProxy_Worker::ckNew();
     worker[0].insert(CkNumPes() - 1);
+    if (shared) worker[1].insert(0);
     worker.doneInserting();
     thisProxy.next();
+  }
+
+  // On the last device, which +gpumap none leaves to the program. If the exit
+  // does not wait for the kernel, it comes long before the gate opens.
+  void stillRunning() {
+    int devices;
+    hapiCheck(hapiGetDeviceCount(&devices));
+    hapiCheck(hapiSetDevice(devices - 1));
+    gated().start();
+    hapiAddCallback(gated().callback, new CkCallback(CkCallback::ignore));
+    std::thread([] { sleep(2); gated().open(); }).detach();
+    CkExit();
   }
 
   void next() {
     const int phase = step / kEach;
     const bool first = step % kEach == 0;
     step++;
+    if (shared) {
+      if (phase == 0) worker[step % 2].idle();
+      else if (phase == 1) worker[step % 2].busy();
+      else CkExit();
+      return;
+    }
     switch (phase) {
       case 0: worker[0].idle(); break;
       case 1: worker[0].busy(); break;
@@ -54,32 +125,25 @@ struct Main : CBase_Main {
         if (first) traceBegin();
         worker[0].again(first);
         break;
+      case 6: worker[0].unlogged(first); break;
       default: CkExit();
     }
   }
 };
 
 struct Worker : CBase_Worker {
-  hapiStream_t stream;
-  int* gate;
-  int turn = 0;
-
-  Worker() {
-    hapiCheck(hapiStreamCreate(&stream));
-    hapiCheck(hapiMallocHost((void**)&gate, sizeof(*gate)));
-    *gate = 0;
-  }
+  Worker() {}
 
   void launch(int callback) {
-    launchGated(gate, ++turn, stream);
-    hapiAddCallback(stream, new CkCallback(callback, thisProxy[thisIndex]));
+    gated().start();
+    hapiAddCallback(gated().callback, new CkCallback(callback, thisProxy[thisIndex]));
   }
-  void open() { __atomic_store_n(gate, turn, __ATOMIC_SEQ_CST); }
+  void open() { gated().open(); }
   // The kernel ends, and HAPI's flag is written, inside the caller.
   void finish() {
     margin();
     open();
-    while (hapiStreamQuery(stream) == hapiErrorNotReady) {}
+    while (gated().busy()) {}
     margin();
   }
 
@@ -114,9 +178,18 @@ struct Worker : CBase_Worker {
     launch(CkIndex_Worker::againDone());
     open();
   }
+  // If another PE of the process is still tracing, its kernels are recorded,
+  // and the first callback is pending when this PE stops.
+  void unlogged(bool first) {
+    const bool others = CkMyNodeSize() > 1;
+    if (first && !others) traceEnd();
+    launch(CkIndex_Worker::unloggedDone());
+    if (first && others) traceEnd();
+    open();
+  }
 
   void done(const char* name) {
-    CkPrintf("SAW %s %.3f\n", name, us());
+    CkPrintf("SAW %s %d %.3f\n", name, CkMyPe(), us());
     margin();
     mainProxy.next();
   }
@@ -126,6 +199,7 @@ struct Worker : CBase_Worker {
   void partlyDone() { done("partlyDone"); }
   void untracedDone() { done("untracedDone"); }
   void againDone() { done("againDone"); }
+  void unloggedDone() { done("unloggedDone"); }
 };
 
 #include "gputrace.def.h"
