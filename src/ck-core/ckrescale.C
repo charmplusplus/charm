@@ -314,6 +314,18 @@ static void setGroupNumbers() {
   CksvAccess(_numNodeGroups) = first;
 }
 
+// Notices to homes not answered yet, and one while the PE is in its resets.
+static int g_notices = 0;
+
+void _ckRescaleComplete() { finishOrder(CK_RESCALE_CARRIED_OUT); }
+
+void _ckRescaleHomeNotice(int n) {
+  g_notices += n;
+  if (g_notices != 0) return;
+  LBManager *mgr = LBManager::Object();
+  mgr->contribute(CkCallback(CkIndex_LBManager::RescaleHomesInformed(nullptr), 0, mgr->ckGetGroupID()));
+}
+
 // On a PE that has just joined, whose other Charm++ messages are buffered until
 // _initDone.
 void _ckRescaleStateHandler(void *msg) {
@@ -333,6 +345,8 @@ void _ckRescaleStateHandler(void *msg) {
   setGroupNumbers();
   CmiFree(msg);
   _initDone();
+  g_notices = 1;
+  _ckRescaleHomeNotice(-1);
 }
 
 void CkRescaleResume() {
@@ -358,10 +372,13 @@ void CkRescaleResume() {
 #if CMK_LBDB_ON
     LBManager::Object()->rescaleReset();
 #endif
+    CkSingletonRescaleReset();
+    g_waitingDone.rescaleRenumber();
   }
-  // Before finishOrder: done may start a reduction or send to an element.
   CkReductionRescaleReset();
+  g_notices = 1;
   CkLocationRescaleReset();
   if (CkMyPe() == 0 && CmiRescaleKeptNodes() < CkNumPes()) sendState();
-  if (CkMyPe() == 0 && g_ordered) finishOrder(CK_RESCALE_CARRIED_OUT);
+  // PE 0 calls finishOrder when every PE has got here and has its answers.
+  _ckRescaleHomeNotice(-1);
 }

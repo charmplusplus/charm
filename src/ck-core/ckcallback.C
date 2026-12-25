@@ -566,5 +566,23 @@ void CkCallbackInit() {
   CpvAccess(nextThreadCB)=1;
 }
 
+void CkCallback::rescaleRenumber() {
+  int *pe = nullptr;
+  switch (type) {
+  case resumeThread: pe = &d.thread.onPE; break;
+  case callCFn: pe = &d.cfn.onPE; break;
+  case sendChare: case isendChare: pe = &d.chare.id.onPE; break;
+  case sendGroup: case isendGroup:
+  case sendNodeGroup: case isendNodeGroup: pe = &d.group.onPE; break;
+  case sendFuture: pe = &d.future.fut.pe; break;
+  default: return;  // names no PE
+  }
+  // The id that ckNew returns has -(PE+1).
+  const bool isVirtual = *pe < 0;
+  const int now = CmiRescaleNewNode(isVirtual ? -*pe - 1 : *pe);
+  if (now < 0) type = invalid;
+  else *pe = isVirtual ? -now - 1 : now;
+}
+
 #include "CkCallback.def.h"
 

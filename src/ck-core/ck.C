@@ -893,6 +893,28 @@ static inline void _invokeEntry(int epIdx,envelope *env,void *obj)
 
 }
 
+// Singleton chares on this PE, and chares elsewhere whose id names this PE.
+long CkLocalSingletons()
+{
+  long n = 0;
+#ifndef CMK_CHARE_USE_PTR
+  for (void *obj : CkpvAccess(chare_objs)) n += obj != NULL;
+  for (VidBlock *v : CkpvAccess(vidblocks)) n += v != NULL && v->getLocalChare() == NULL;
+#endif
+  return n;
+}
+
+void CkSingletonRescaleReset()
+{
+#ifndef CMK_CHARE_USE_PTR
+  for (void *obj : CkpvAccess(chare_objs))
+    if (obj != NULL) ((Chare *)obj)->ckRescaleRenumber();
+  for (VidBlock *v : CkpvAccess(vidblocks))
+    if (v != NULL) v->rescaleRenumber();
+  for (auto &e : CkpvAccess(vmap)) e.second.onPE = CmiRescaleNewNode(e.second.onPE);
+#endif
+}
+
 /********************* Creation ********************/
 
 void CkCreateChare(int cIdx, int eIdx, void *msg, CkChareID *pCid, int destPE)

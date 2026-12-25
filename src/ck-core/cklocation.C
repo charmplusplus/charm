@@ -803,18 +803,20 @@ public:
       return (flati % CkNumPes());
   }
 
+  void rescaleReset() override
+  {
+    for (int i = 0; i < amaps.size(); i++)
+      if (amaps[i])
+        amaps[i]->compute_binsize();
+  }
+
   void pup(PUP::er& p)
   {
     RRMap::pup(p);
     int npes = CkNumPes();
     p | npes;
     p | amaps;
-    if (p.isUnpacking() && npes != CkNumPes())
-    {  // binSize needs update
-      for (int i = 0; i < amaps.size(); i++)
-        if (amaps[i])
-          amaps[i]->compute_binsize();
-    }
+    if (p.isUnpacking() && npes != CkNumPes()) DefaultArrayMap::rescaleReset();
   }
 };
 
@@ -1036,12 +1038,21 @@ public:
     p | bounds;
     p | procList;
     // On a restart with a different PE count, DefaultArrayMap::pup has already
-    // recomputed _binSizeCeil; the blocks and the PE order follow from it.
-    if (p.isUnpacking() && (int)procList.size() != CkNumPes())
-    {
-      buildProcList();
-      for (int idx = 0; idx < (int)amaps.size(); idx++) buildBounds(idx);
-    }
+    // recomputed _binSizeCeil.
+    if (p.isUnpacking() && (int)procList.size() != CkNumPes()) rebuild();
+  }
+
+  void rescaleReset() override
+  {
+    DefaultArrayMap::rescaleReset();
+    rebuild();
+  }
+
+  // The PE order and the blocks, from _binSizeCeil.
+  void rebuild()
+  {
+    buildProcList();
+    for (int idx = 0; idx < (int)amaps.size(); idx++) buildBounds(idx);
   }
 };
 
@@ -2861,7 +2872,11 @@ long CkLocalElements(char* b, size_t n, long* buffered)
     if (obj && obj->isLocMgr()) ((CkLocMgr*)obj)->iterate(namer);
   }
   *buffered = namer.buffered;
-  return namer.count;
+  const long singletons = CkLocalSingletons();
+  if (singletons > 0 && namer.count == 0 && n > 0)
+    snprintf(b, n, "a singleton chare, or the id of one, of PE %d (a singleton chare "
+             "cannot move)", CkMyPe());
+  return namer.count + singletons;
 }
 
 static void holdPoll(void*, double);
@@ -4320,7 +4335,9 @@ void CkLocMgr::informHome(const CkArrayIndex& idx, const CkLocEntry& e)
 
 void CkLocMgr::rescaleReset()
 {
+  if (CmiRescaleMembershipChanged()) map->rescaleReset();
   homeLives.clear();
+  std::map<int, std::pair<std::vector<CkArrayIndex>, std::vector<CkLocEntry>>> notices;
   for (const auto& entry : hash)
   {
     CkLocRec* rec = entry.second;
@@ -4329,9 +4346,30 @@ void CkLocMgr::rescaleReset()
     e.pe = CkMyPe();
     e.epoch = cache->getEpoch(e.id);
     e.life = rec->getLife();
-    informHome(rec->getIndex(), e);
+    const int home = homePe(rec->getIndex());
+    if (home == CkMyPe())
+    {
+      homeNoteLocation(rec->getIndex(), e);
+      continue;
+    }
+    notices[home].first.push_back(rec->getIndex());
+    notices[home].second.push_back(e);
+  }
+  for (const auto& n : notices)
+  {
+    _ckRescaleHomeNotice(1);
+    thisProxy[n.first].rescaleInformHome(CkMyPe(), (int)n.second.first.size(),
+                                         n.second.first.data(), n.second.second.data());
   }
 }
+
+void CkLocMgr::rescaleInformHome(int from, int n, const CkArrayIndex* idx, const CkLocEntry* e)
+{
+  for (int i = 0; i < n; i++) updateLocation(idx[i], e[i]);
+  thisProxy[from].rescaleHomeInformed();
+}
+
+void CkLocMgr::rescaleHomeInformed() { _ckRescaleHomeNotice(-1); }
 
 void CkLocationRescaleReset()
 {

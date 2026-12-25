@@ -91,6 +91,7 @@ struct CkLocEntry {
 };
 PUPbytes(CkLocEntry);
 
+bool _ckRescaleMoved();  // ckrescale.h
 #include "cklocnode.h"
 #include "CkLocation.decl.h"
 
@@ -189,6 +190,11 @@ public:
   }
 
   virtual void pup(PUP::er& p);
+
+  // The number of PEs changed: recompute what depends on it, the same on every
+  // PE. Called once per array, so more than once for a map that arrays share.
+  // CkLocMgr wraps the answers of a map that does not.
+  virtual void rescaleReset() {}
 
   CkArrayOptions storeOpts;
   std::unordered_map<int, bool> dynamicIns;
@@ -812,7 +818,9 @@ public:
   }
   int procNum(const CkArrayIndex& idx) const
   {
-    return CMK_RANK_0(map->procNum(mapHandle, idx));
+    int pe = map->procNum(mapHandle, idx);
+    if (pe >= CkNumPes() && _ckRescaleMoved()) pe %= CkNumPes();
+    return CMK_RANK_0(pe);
   }
   bool isHome(const CkArrayIndex& idx) const { return homePe(idx) == CkMyPe(); }
   int whichPe(const CmiUInt8 id) const { return cache->getPe(id); }
@@ -1046,6 +1054,9 @@ public:
   void requestLocation(const CkArrayIndex& idx);
   bool requestLocation(const CkArrayIndex& idx, int peToTell);
   void updateLocation(const CkArrayIndex& idx, const CkLocEntry& e);
+  // rescaleReset's notices to a home, and the home's answer.
+  void rescaleInformHome(int from, int n, const CkArrayIndex* idx, const CkLocEntry* e);
+  void rescaleHomeInformed();
 #if CMK_LBDB_ON && CMK_GLOBAL_LOCATION_UPDATE
   /// A migration the load balancer decided (UpdateLocation): record, by id, that the
   /// element is about to live on pe, before the move is acted on.

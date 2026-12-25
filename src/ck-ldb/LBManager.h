@@ -444,7 +444,9 @@ class LBManager : public CBase_LBManager
   // "The request and the load balancing step"). PE 0 keeps the request; every
   // PE keeps the number of the newest request announced to it.
   int rescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply);
-  void RescaleAnnounced(int seq, std::vector<char> keep);  // entry, every PE
+  void RescaleAnnounced(int seq, std::vector<char> keep);
+  // PE 0, after a rescale: every PE's elements are known at their homes.
+  void RescaleHomesInformed(CkReductionMsg* m);  // entry, every PE
   void rescaleFinished(int seq);
   int rescaleArmed() const { return rescale_armed; }
   const std::vector<int>& rescaleLeaving() const { return rescale_leaving; }

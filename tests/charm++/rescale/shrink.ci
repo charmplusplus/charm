@@ -5,6 +5,8 @@ mainmodule shrink {
   readonly CProxy_Branch branches;
   readonly CProxy_NodeBranch nodeBranches;
   readonly CProxy_Extra extras;
+  readonly CProxy_Demand demands;
+  readonly CProxy_Slot slots;
   readonly int numCells;
   mainchare Main {
     entry Main(CkArgMsg *m);
@@ -18,12 +20,28 @@ mainmodule shrink {
     entry void replied(CkDataMsg *m);
     entry [reductiontarget] void lateCount(int n);
     entry [reductiontarget] void extraCount(int n);
+    entry [reductiontarget] void slotCount(int n);
+    entry void heard(int pe, int leaving);
+    entry void workerAnswered(int pe);
+    entry void demandMade();
   };
   array [1D] Cell {
     entry Cell();
     entry void step(int it, bool balance);
     entry void recv(int it, CmiInt8 v);
     entry void balance();
+  };
+  chare Worker {
+    entry Worker();
+    entry void ping();
+  };
+  array [1D] Demand {
+    entry Demand();
+    entry [createhere] void poke();
+  };
+  array [1D] Slot {
+    entry Slot();
+    entry void count();
   };
   array [6D] Extra {
     entry Extra();
@@ -40,6 +58,7 @@ mainmodule shrink {
     entry void make(int round);
     entry void pingLate();
     entry void ping(int it);
+    entry void announced(CkDataMsg *m);
   };
   nodegroup [migratable] NodeBranch {
     entry NodeBranch();

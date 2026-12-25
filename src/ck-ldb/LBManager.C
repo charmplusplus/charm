@@ -1877,6 +1877,12 @@ void LBManager::RescaleAnnounced(int seq, std::vector<char> keep)
   for (const CkCallback& cb : callbacks) cb.send(CkDataMsg::buildNew(sizeof(int), &seq));
 }
 
+void LBManager::RescaleHomesInformed(CkReductionMsg* m)
+{
+  delete m;
+  _ckRescaleComplete();
+}
+
 void LBManager::rescaleFinished(int seq)
 {
   if (seq > rescale_finished) rescale_finished = seq;
@@ -1949,7 +1955,8 @@ bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* 
     rescale_pending = RescaleRequest();
     *finished = r.seq;
     rescaleReply(r.reply, CK_RESCALE_REFUSED, r.seq, step, r.postponements,
-                 "%s, an element is on a PE that is unavailable at the step (%d in all): %s "
+                 "%s, an element or singleton chare is on a PE that is unavailable at the step "
+                 "(%d in all): %s "
                  "[combo P54]: the PEs that a request drops must be "
                  "empty after the step; make those elements migratable (setMigratable) and "
                  "balance with +balancer GreedyRefineCentralLB, or keep their PEs",
@@ -1987,6 +1994,14 @@ void LBManager::rescaleReset()
   _lb_args.central_pe() = CmiRescaleNewNode(_lb_args.central_pe());
   for (BaseLB* lb : loadbalancers)
     if (lb != nullptr) lb->rescaleReset();
+
+  rescale_pending.reply.rescaleRenumber();
+  rescale_in_point.reply.rescaleRenumber();
+  auto& onRequest = *CkpvAccess(_rescaleOnRequest);
+  for (CkCallback& cb : onRequest) cb.rescaleRenumber();
+  onRequest.erase(std::remove_if(onRequest.begin(), onRequest.end(),
+                                 [](const CkCallback& cb) { return cb.type == CkCallback::invalid; }),
+                  onRequest.end());
 }
 
 int LBManager::rescalePointJoining() const

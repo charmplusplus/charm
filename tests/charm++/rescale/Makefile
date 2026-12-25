@@ -150,6 +150,19 @@ define shrinks
 	rm -f shrink.out
 endef
 
+# shrink in $(1) processes, one PE each, with options $(3), while $(2) more
+# processes wait to join; it ends with $(4) PEs.
+define expands
+	@LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
+	cat shrink.out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "shrink $(3) in $(1) processes and $(2) that join: exit $$rc"; exit 1; \
+	elif ! grep -q "shrink: PASSED, $(4) PEs at the end" shrink.out; then \
+	  echo "shrink $(3) in $(1) processes and $(2) that join: did not pass with $(4) PEs"; exit 1; \
+	fi
+	rm -f shrink.out
+endef
+
 # lbrescale in $(1) processes, one PE each, with options $(2): exits with a
 # nonzero status and prints $(3).
 define lbaborts
@@ -210,9 +223,10 @@ LB_EMPTIED = lbrescale: PE 2 was empty after step 0, which carried out its reque
 LB_EMPTIED_AT = lbrescale: PE 2 was empty after step $(1), which carried out its request
 LB_READYLATE = Warning: rescale request 1 postponed at LB step 0 (1 of 10): 7 moves off an unavailable PE had not left (ReadyMigrate(false)
 # The P54 refusal at step $(1), $(2) elements in all, naming Cell(8) on PE 2.
-lb_pinned = $(LB_REFUSED)at step $(1), an element is on a PE that is unavailable at the step ($(2) in all): Cell(8) of array [0-9]* on PE 2, which is not migratable \[combo P54\]
+lb_pinned = $(LB_REFUSED)at step $(1), an element or singleton chare is on a PE that is unavailable at the step ($(2) in all): Cell(8) of array [0-9]* on PE 2, which is not migratable \[combo P54\]
 COMMA := ,
-SHRINK_OPTS = +rescalable +balancer GreedyRefineCentralLB
+EXPAND_OPTS = +balancer GreedyRefineCentralLB
+SHRINK_OPTS = +rescalable $(EXPAND_OPTS)
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
@@ -321,6 +335,14 @@ endif
 	$(call shrinks,4,2 $(SHRINK_OPTS) +LBPeerDecision +LBScatterThreshold 1,3)
 	$(call shrinks,4,-early 3 1 $(SHRINK_OPTS),2)
 	$(call shrinks,3,-section 1 $(SHRINK_OPTS),3)
+	$(call shrinks,4,-chare=3 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-chare=1 1 $(SHRINK_OPTS),3)
+	$(call shrinks,6,1$(COMMA)2 1 $(SHRINK_OPTS),3)
+	$(call expands,1,1,:1 $(EXPAND_OPTS),2)
+	$(call expands,3,1,1:1 $(EXPAND_OPTS),3)
+	$(call expands,1,2,:1 :1 $(EXPAND_OPTS),3)
+	$(call expands,2,3,:1 1 :2 $(EXPAND_OPTS),4)
+	$(call expands,1,3,:3 1$(COMMA)2$(COMMA)3 $(EXPAND_OPTS),1)
 	$(call lbaborts,2,$(LB) -requestinmain,$(LB_NOT_STARTUP))
 	$(call lbaborts,2,$(LB) -requestoffpe0,$(LB_OFF_PE0))
 	$(call passes,2,-withhold,$(POSTPONED),$(WARN_ROUNDS))

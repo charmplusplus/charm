@@ -126,6 +126,12 @@ void _ckRescaleRefusedState(int *counts);
 // The end of the survivor pass of _initCharm, on every PE.
 void CkRescaleResume();
 
+// Counts this PE's notices to homes that have not been answered (1: sent,
+// -1: answered). The rescale is complete when no PE has any.
+void _ckRescaleHomeNotice(int n);
+// PE 0: no PE has any.
+void _ckRescaleComplete();
+
 // This process's number before the last rescale.
 int _ckRescaleOldNode();
 // Whether a rescale of this run has changed the set of processes, and this

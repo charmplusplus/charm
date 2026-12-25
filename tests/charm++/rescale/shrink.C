@@ -17,10 +17,19 @@
  * group (Late) and inserts elements into an array whose ids are not packed
  * indices (Extra). Four iterations after the last rescale Main counts the
  * Extras and the branches of every Late whose creating PE is still there, waits
- * for quiescence and exits.
+ * for quiescence and exits. Main also inserts two Slots without naming a PE at
+ * the start and after each rescale; the default map
+ * must place them for the new number of PEs. Every branch asks to hear
+ * of each request (CkRescaleOnRequest) through a callback that names its PE.
+ * When a balancing step ends, every Cell calls Demands with a [createhere]
+ * entry; they all exist, so none may be created.
  *
  * -section: Main first delegates a section of the Cells to CkMulticastMgr;
  * the first request must be refused for it, and no PE leaves.
+ *
+ * -chare=<pe>: Main creates a singleton chare there and calls it in every
+ * iteration. A request that drops the PE must be refused; after any other the
+ * chare must still answer.
  *
  * -early: Main sends a message to an Extra that it inserts only after the
  * second load balancing step. The first request must be postponed until then,
@@ -28,6 +37,7 @@
  */
 #include "ckmulticast.h"
 #include "shrink.decl.h"
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -37,9 +47,13 @@
 /* readonly */ CProxy_Branch branches;
 /* readonly */ CProxy_NodeBranch nodeBranches;
 /* readonly */ CProxy_Extra extras;
+/* readonly */ CProxy_Demand demands;
+/* readonly */ CProxy_Slot slots;
 /* readonly */ int numCells;
 
 static const int EXTRAS = 4;  // per PE and round
+static const int DEMANDS = 24;
+static const int SLOTS = 40;  // indices of Slots
 
 static CmiInt8 valueAfter(int index, int it) {
   CmiInt8 v = index + 1;
@@ -60,6 +74,8 @@ class Main : public CBase_Main {
   int it = -1, waiting = 0, after = 0, expectPes;
   size_t made = 0;
   int numExtras = 0, latePings = 0, numLate = 0;
+  int numDemands = 0, heardFrom = 0, workerPe = -1;
+  CProxy_Worker worker;
   bool quiet = false, section = false, early = false, gotEarly = false;
   CProxySection_Cell sectionProxy;
 
@@ -76,6 +92,10 @@ public:
       }
       if (!strcmp(m->argv[i], "-section")) {
         section = true;
+        continue;
+      }
+      if (!strncmp(m->argv[i], "-chare=", 7)) {
+        workerPe = atoi(m->argv[i] + 7);
         continue;
       }
       Change l = {{}, 0};
@@ -96,6 +116,11 @@ public:
     branches = CProxy_Branch::ckNew();
     nodeBranches = CProxy_NodeBranch::ckNew();
     extras = CProxy_Extra::ckNew();
+    CkArrayOptions opts;
+    opts.setBounds(SLOTS).setStart(CkArrayIndex1D(SLOTS)).setEnd(CkArrayIndex1D(SLOTS));  // none is created yet
+    slots = CProxy_Slot::ckNew(opts);
+    demands = CProxy_Demand::ckNew(DEMANDS);
+    if (workerPe >= 0) worker = CProxy_Worker::ckNew(workerPe);
     if (section) {
       sectionProxy = CProxySection_Cell::ckNew(cells, 0, numCells - 1, 2);
       sectionProxy.ckSectionDelegate(CProxy_CkMulticastMgr(CProxy_CkMulticastMgr::ckNew()).ckLocalBranch());
@@ -105,6 +130,7 @@ public:
 
   void inserted() {
     extras.doneInserting();
+    slots.doneInserting();
     next();
   }
 
@@ -119,7 +145,12 @@ public:
       return;
     }
     if (made <= carried) {  // the first time before any rescale
-      if (made > 0) extras.beginInserting();
+      if (made > 0) {
+        extras.beginInserting();
+        slots.beginInserting();
+      }
+      slots[(int)made].insert();
+      slots[SLOTS - 1 - (int)made].insert();
       branches.make(made++);
       for (int &n : latesOf) n++;
       numExtras += EXTRAS * CkNumPes();
@@ -128,7 +159,8 @@ public:
     }
     if (carried == lists.size() && after++ == 4) {
       quiet = true;
-      waiting = 1;
+      waiting = 2;
+      slots.count();
       for (int pe = joined; pe < CkNumPes(); pe++)
         if (lastCensus.at(pe) == 0) CkAbort("shrink: PE %d joined and holds no Cells\n", pe);
       extras.count();
@@ -140,6 +172,7 @@ public:
     }
     if (early && it == 3 && numExtras % EXTRAS == 0) {
       extras.beginInserting();
+      slots.beginInserting();
       extras(99, 0, 0, 1, 2, 3).insert();
       numExtras++;
       CkStartQD(CkCallback(CkIndex_Main::inserted(), thisProxy));
@@ -162,7 +195,8 @@ public:
                        CkCallback(CkIndex_Main::replied(nullptr), thisProxy));
     }
     const bool balance = it % 2 == 1;
-    waiting = balance ? 4 : 3;
+    waiting = (balance ? 4 : 3) + (workerPe >= 0);
+    if (workerPe >= 0) worker.ping();
     cells.step(it, balance);
     branches.ping(it);
     nodeBranches.ping(it);
@@ -221,10 +255,36 @@ public:
     waiting--;
   }
 
+  void slotCount(int n) {
+    if (n != 2 * (int)made) CkAbort("shrink: %d Slots, expected %d\n", n, 2 * (int)made);
+    waiting--;
+  }
+  void demandMade() {
+    if (++numDemands > DEMANDS) CkAbort("shrink: a Demand that exists was created again\n");
+  }
+  void workerAnswered(int pe) {
+    if (pe != workerPe) CkAbort("shrink: the Worker is on PE %d, expected %d\n", pe, workerPe);
+    part();
+  }
+  void heard(int pe, int leaving) {
+    if (pe >= CkNumPes() || leaving != (int)lists[requested - 1].leave.size())
+      CkAbort("shrink: PE %d heard of a request that drops %d PEs\n", pe, leaving);
+    heardFrom++;
+  }
+
   void replied(CkDataMsg *m) {
     const CkRescaleReply r = *(CkRescaleReply *)m->getData();
     delete m;
     CkPrintf("shrink: request %d: %s\n", r.seq, r.text);
+    const std::vector<int> &leave = lists.at(carried).leave;
+    if (std::find(leave.begin(), leave.end(), workerPe) != leave.end()) {
+      if (r.outcome != CK_RESCALE_REFUSED || !strstr(r.text, "singleton chare"))
+        CkAbort("shrink: the request was not refused for the chare\n");
+      expectPes = CkNumPes();
+      lists.clear();
+      requested = 0;
+      return;
+    }
     if (section) {
       if (r.outcome != CK_RESCALE_REFUSED || !strstr(r.text, "[combo P49]"))
         CkAbort("shrink: the request was not refused for the section\n");
@@ -245,6 +305,10 @@ public:
       const int k = CmiRescaleNewNode(pe);
       if (k >= 0) now.at(k) = latesOf[pe];
     }
+    if (heardFrom != (int)latesOf.size())
+      CkAbort("shrink: %d of %d PEs heard of the request\n", heardFrom, (int)latesOf.size());
+    heardFrom = 0;
+    if (workerPe >= 0) workerPe = CmiRescaleNewNode(workerPe);
     latesOf = now;
     joined = CkNumPes() - c.join;
   }
@@ -286,6 +350,7 @@ public:
   void ResumeFromSync() {
     std::vector<int> n(CkNumPes(), 0);
     n[CkMyPe()] = 1;
+    for (int i = thisIndex % 2; i < DEMANDS; i += 2) demands[i].poke();
     contribute(n, CkReduction::sum_int, CkCallback(CkReductionTarget(Main, census), mainProxy));
   }
 };
@@ -304,6 +369,34 @@ public:
   }
 };
 
+class Worker : public CBase_Worker {
+public:
+  Worker() {}
+  void ping() { mainProxy.workerAnswered(CkMyPe()); }
+};
+
+class Demand : public CBase_Demand {
+public:
+  Demand() { mainProxy.demandMade(); }
+  Demand(CkMigrateMessage *) {}
+  void poke() {}
+};
+
+class Slot : public CBase_Slot {
+public:
+  Slot() {
+    // The default map puts the last SLOTS / PEs indices on the last PE.
+    if (thisIndex >= SLOTS - SLOTS / CkNumPes() && CkMyPe() != CkNumPes() - 1)
+      CkAbort("shrink: Slot %d was created on PE %d of %d\n", thisIndex, CkMyPe(), CkNumPes());
+  }
+  Slot(CkMigrateMessage *) {}
+  void count() {
+    int one = 1;
+    contribute(sizeof(int), &one, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, slotCount), mainProxy));
+  }
+};
+
 class Late : public CBase_Late {
 public:
   Late() {}
@@ -319,8 +412,18 @@ class Branch : public CBase_Branch {
   std::vector<CProxy_Late> late;
 
 public:
-  Branch() {}
+  Branch() { listen(); }
   Branch(CkMigrateMessage *m) : CBase_Branch(m) {}
+  void pup(PUP::er &p) {
+    if (p.isUnpacking()) listen();
+  }
+  void listen() {
+    CkRescaleOnRequest(CkCallback(CkIndex_Branch::announced(nullptr), CkMyPe(), thisgroup));
+  }
+  void announced(CkDataMsg *m) {
+    delete m;
+    mainProxy.heard(CkMyPe(), (int)CkRescaleLeavingPes().size());
+  }
   void make(int round) {
     if (thisIndex != CkMyPe()) CkAbort("shrink: branch %d on PE %d\n", thisIndex, CkMyPe());
     late.push_back(CProxy_Late::ckNew());

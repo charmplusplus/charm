@@ -253,6 +253,10 @@ void CkReductionRescaleReset()
 void CkReductionMgr::rescaleReset()
 {
   CkAssert(!roundOpen());
+  if (CmiRescaleMembershipChanged()) {
+    storedCallback.rescaleRenumber();
+    barrier_storedCallback.rescaleRenumber();
+  }
   kids.clear();
   // Its keys are PE numbers of the old tree.
   inactiveList.clear();
@@ -2093,6 +2097,7 @@ bool CkNodeReductionMgr::roundOpen()
 void CkNodeReductionMgr::rescaleReset()
 {
   CkAssert(!roundOpen());
+  if (CmiRescaleMembershipChanged() && storedCallback != NULL) storedCallback->rescaleRenumber();
   kids.clear();
 #ifdef BINOMIAL_TREE
   init_BinomialTree();
