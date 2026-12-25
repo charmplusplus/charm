@@ -1259,6 +1259,9 @@ static void _nullFn(void *, void *)
 extern void _registerLBManager(void);
 extern void _registerTreeLevel(void);
 extern void _registerMetaBalancer(void);
+#if CMK_LIBCHARM_SHARED
+extern void _registerCommonLBs(void);
+#endif
 extern void _registerPathHistory(void);
 #if CMK_WITH_CONTROLPOINT
 extern void _registerControlPoints(void);
@@ -1737,10 +1740,10 @@ void _initCharm(int unused_argc, char **argv)
        Load balancers are currently registered in Charm++ through a C file that is generated and
        and compiled by charmc when making an executable. That file contains appropriate calls to
        register whatever load balancers are being linked in.
-       Without an executable (a binding such as charm4py loads libcharm as a shared library), the load balancers in libcharm
-       have to somehow be registered during init.
+       A binding such as charm4py loads libcharm without an executable, so the balancers that
+       CMakeLists.txt links into it, those of CommonLBs, are registered here.
     */
-    _registerTreeLB();
+    _registerCommonLBs();
 
 #if CMK_TRACE_ENABLED
       _registerTraceProjections();

@@ -365,6 +365,10 @@ jobs:
             echo "::error::libcharm.so has an undefined CUDA device-runtime symbol and cannot be loaded"
             exit 1
           fi
+          for lb in TreeLB GreedyCentralLB GreedyRefineCentralLB MetisLB RecBipartLB DistributedLB DiffusionLB; do
+            nm -DC --defined-only $d/lib/libcharm.so | grep -q "_register$lb()" ||
+              { echo "::error::libcharm.so has no $lb; see moduleCommonLBs in the charm4py block of CMakeLists.txt"; exit 1; }
+          done
       - name: ckdyntest compiles
         # CkDyn's device slots (device/*, devpersist/*, hapi phases), which
         # only a CUDA or HIP build compiles; running them needs a device.

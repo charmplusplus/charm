@@ -44,15 +44,13 @@ if(CMK_CAN_LINK_FORTRAN)
     set(ck-h-sources ${ck-h-sources} charmf.h ../ck-cp/controlPointsf.h)
 endif()
 
+# Nothing here may also be a source of ck: the charm4py target links both
+# whole into libcharm.
 set(ldb-cxx-sources
     ../ck-ldb/CommonLBs.C  ../ck-ldb/DistributedLB.C
     ../ck-ldb/EveryLB.C
-    ../ck-ldb/LButil.C
     ../ck-ldb/RecBipartLB.C
-    ../ck-ldb/Refiner.C ../ck-ldb/RefinerTemp.C
-    ../ck-ldb/TempAwareRefineLB.C
-    ../ck-ldb/ckgraph.C ../ck-ldb/ckheap.C
-    ../ck-ldb/ckset.C)
+    ../ck-ldb/TempAwareRefineLB.C)
 
 
 set(ldb-h-sources ../ck-ldb/BaseLB.h ../ck-ldb/CentralLBMsg.h
