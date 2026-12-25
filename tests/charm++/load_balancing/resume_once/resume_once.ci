@@ -1,0 +1,37 @@
+mainmodule resume_once {
+  extern module CentralLB;
+  readonly CProxy_Main mainProxy;
+  readonly int scenario;
+  readonly int destPe;
+  readonly int numOriginal;
+
+  initnode void registerResumeOnceLB(void);
+
+  // CentralLB that, in the twice scenario, moves every object on PE 0 to the
+  // last PE at its first step, and moves nothing otherwise.
+  group [migratable] ResumeOnceLB : CentralLB {
+    entry void ResumeOnceLB(const CkLBOptions&);
+  };
+
+  group PlaceMap : CkArrayMap {
+    entry PlaceMap();
+  };
+
+  mainchare Main {
+    entry Main(CkArgMsg*);
+    entry void resumed(int idx, int pe, int resumes, int orderedTo);
+    entry void arrived(int idx, int pe);
+    entry void joined(int idx, int pe);
+    entry void checked(int idx, int resumes);
+    entry void created(int idx, int pe, int inserter);
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void step1();
+    entry void release();
+    entry void join2();
+    entry void check();
+    entry void step2();
+  };
+};
