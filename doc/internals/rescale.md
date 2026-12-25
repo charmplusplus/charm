@@ -73,7 +73,19 @@ Charm++ messages are not held during the survivor pass: in a no-op rescale nothi
 
 ### `CkRescaleResume`
 
+`CkRescaleResume` first resets the reduction managers (next section), so that a reduction started by `done` uses the new trees.
+
 On PE 0, when a rescale point was ordered, `CkRescaleResume` clears the mark, releases a held exit request and sends `done` with `CK_RESCALE_CARRIED_OUT`. PE 0 sends `done` after its own survivor pass, without waiting for the other processes' passes; messages sent to them wait in their queues. Messages that were queued at the rescale point are in reconverse's queues and run once `_initCharm` has returned. A `done` callback that runs inline (`CkCallback` to a C function on PE 0) runs inside the survivor pass's `_initCharm`.
+
+### Reduction managers
+
+`CkReductionRescaleReset` (`ckreduction.C`) calls `rescaleReset` on every `CkReductionMgr` and `CkNodeReductionMgr` of the PE. The vote's entries 0 and 1 guarantee that no round is open and that no manager message is in flight, so every PE is at the same `redNo`, which is kept.
+
+- Both kinds build their tree again from `_topoTree`; a nodegroup's `gcount` is set to `CkNumNodes()` again.
+- A `CkReductionMgr` also clears `inactiveList`, whose keys are PE numbers of the old tree, and `is_inactive`, and calls `checkIsActive`. A leaf with no contributor (`lcount` 0) thereby informs its new parent with `AddToInactiveList`; an interior PE with none does so once all its kids have. Without this the next round waits for that PE forever, because its parent no longer knows that it must be asked to start.
+- These messages are counted in entry 1. A rescale point ordered before they have been handled is postponed.
+
+In a no-op rescale the tree is the same as before. `gcount` of a `CkReductionMgr` is not changed: elements that left a PE stay counted there, and an element whose creation message is in flight is counted on the PE that inserted it. A membership change must compute `_topoTree` again before the reset and set `gcount` to `lcount` on every survivor, which is correct only when no creation message is in flight.
 
 ## The request and the load balancing step
 

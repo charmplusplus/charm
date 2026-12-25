@@ -231,6 +231,38 @@ long CkReductionOpenRounds(const IrrGroup *except)
   return open;
 }
 
+void CkReductionRescaleReset()
+{
+  const GroupIDTable &groups = *CkpvAccess(_groupIDTable);
+  for (const CkGroupID &gid : groups) {
+    IrrGroup *obj = CkpvAccess(_groupTable)->find(gid).getObj();
+    CkReductionMgr *mgr = obj != nullptr && obj->isReductionMgr() ? dynamic_cast<CkReductionMgr *>(obj) : nullptr;
+    if (mgr != nullptr) mgr->rescaleReset();
+  }
+  if (CkMyRank() != 0) return;
+  const GroupIDTable &nodeGroups = CksvAccess(_nodeGroupIDTable);
+  for (const CkGroupID &gid : nodeGroups) {
+    CkNodeReductionMgr *mgr = dynamic_cast<CkNodeReductionMgr *>(CksvAccess(_nodeGroupTable)->find(gid).getObj());
+    if (mgr != nullptr) mgr->rescaleReset();
+  }
+}
+
+void CkReductionMgr::rescaleReset()
+{
+  CkAssert(!roundOpen());
+  kids.clear();
+  // Its keys are PE numbers of the old tree.
+  inactiveList.clear();
+  is_inactive = false;
+#ifdef BINOMIAL_TREE
+  init_BinomialTree();
+#else
+  init_TopoTree();
+#endif
+  // The new parent waits for this PE until it is told that it is inactive.
+  checkIsActive();
+}
+
 bool CkReductionMgr::roundOpen()
 {
   return inProgress || msgs.length() > 0 || futureMsgs.length() > 0 || futureRemoteMsgs.length() > 0 ||
@@ -2051,6 +2083,18 @@ bool CkNodeReductionMgr::roundOpen()
 {
   return inProgress || msgs.length() > 0 || futureMsgs.length() > 0 || futureRemoteMsgs.length() > 0 ||
          futureLateMigrantMsgs.length() > 0;
+}
+
+void CkNodeReductionMgr::rescaleReset()
+{
+  CkAssert(!roundOpen());
+  kids.clear();
+#ifdef BINOMIAL_TREE
+  init_BinomialTree();
+#else
+  init_TopoTree();
+#endif
+  gcount = CkNumNodes();
 }
 
 void CkNodeReductionMgr::flushStates()

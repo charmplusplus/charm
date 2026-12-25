@@ -181,5 +181,7 @@ void _ckRescalePointHandler(void *msg) {
 }
 
 void CkRescaleResume() {
+  // Before finishOrder: done may start a reduction.
+  CkReductionRescaleReset();
   if (CkMyPe() == 0 && g_ordered) finishOrder(CK_RESCALE_CARRIED_OUT);
 }
