@@ -52,8 +52,8 @@ test: all
 	$(call run, $(RUN) A ckptF4 +p4 +balancer DiffusionLB )
 	-sync
 	$(call restart_by,+p4 +balancer DiffusionLB -move8 +restart ckptF4,DiffusionLB)
-	# SFCLB claims the position and key slots again in its migration
-	# constructor: the restarted step must read every element's position
+	# SFCLB claims the position and key slots again at a restart (initState,
+	# from its pup): the restarted step must read every element's position
 	# (-pos) from its slot, not fall back to the array index.
 	$(call run, $(RUN) A ckptS4 +p4 +balancer SFCLB -pos )
 	-sync

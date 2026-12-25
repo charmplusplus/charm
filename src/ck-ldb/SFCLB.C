@@ -153,35 +153,38 @@ PUPbytes(BoxPart)
 PUPbytes(SfcPair)
 PUPbytes(SFCLB::Target)
 
+// The options, read once per process in lbinit (an initnode call, which runs
+// before the runtime checks argv for options nothing parsed).
+static int sfcSamples = 4;           // +LBSFCSamples: round-1 probes per process
+static double sfcTolerance = 0.005;  // +LBSFCTolerance: a share of the mean process load
+static int sfcRounds = 4;            // +LBSFCRounds: most histogram rounds per step
+
 static void lbinit()
 {
   LBRegisterBalancer<SFCLB>("SFCLB",
                             "Cuts the space-filling-curve order of the objects into one range "
                             "per process, then per PE");
-}
-
-// Claims the position and key slots of the LB user data record on this PE,
-// before its first statistics collection. The layout is per PE (a Ckpv), so
-// every PE of a process claims its own; each slot is claimed once.
-static void claimSfcSlots()
-{
-  const LBUserDataLayout& layout = CkpvAccess(lbobjdatalayout);
-  if (layout.position() < 0) LBRegisterObjPosition();
-  if (layout.sfcKey() < 0) LBRegisterObjSfcKey();
+  char** argv = CkGetArgv();
+  CmiGetArgIntDesc(argv, "+LBSFCSamples", &sfcSamples,
+                   "SFCLB: initial probes each process contributes (default 4)");
+  CmiGetArgDoubleDesc(argv, "+LBSFCTolerance", &sfcTolerance,
+                      "SFCLB: a splitter is accepted within this share of the mean process "
+                      "load of its target (default 0.005)");
+  CmiGetArgIntDesc(argv, "+LBSFCRounds", &sfcRounds,
+                   "SFCLB: the most histogram rounds of a step (default 4)");
+  if (sfcSamples < 1 || sfcRounds < 1 || !(sfcTolerance >= 0.0))
+    CmiAbort("SFCLB: +LBSFCSamples and +LBSFCRounds take 1 or more, +LBSFCTolerance 0 or more\n");
 }
 
 // The place on the curve of a migratable object: the key its element gave
 // (lbSfcKey), else the position it gave (lbPosition), both read from its
 // record in the statistics; else its array index, when it has 1 to 3 integer
-// dimensions. -1 when the object has left this PE since its statistics were
-// read.
+// dimensions. -1 when the array index is needed and the object has left this
+// PE since its statistics were read.
 static int sfcSourceOf(LBManager* lbmgr, const LDObjData& od, uint64_t& key, double pos[3])
 {
-  LDObjHandle h = od.handle;
   key = 0;
   pos[0] = pos[1] = pos[2] = 0.0;
-  LBObj* obj = lbmgr->getLBDB()->LbObj(h);
-  if (obj == nullptr || obj->GetLDObjHandle().id != h.id) return -1;
   if (od.getSfcKey(key)) return kSfcKey;
   float p[3];
   if (od.getPosition(p))
@@ -189,6 +192,9 @@ static int sfcSourceOf(LBManager* lbmgr, const LDObjData& od, uint64_t& key, dou
     for (int a = 0; a < 3; a++) pos[a] = p[a];
     return kSfcPosition;
   }
+  LDObjHandle h = od.handle;
+  LBObj* obj = lbmgr->getLBDB()->LbObj(h);
+  if (obj == nullptr || obj->GetLDObjHandle().id != h.id) return -1;
   CkLocRec* rec = (CkLocRec*)obj->getLocalUserData();
   if (rec == nullptr) return kSfcNone;
   const CkArrayIndex& idx = rec->getIndex();
@@ -197,15 +203,11 @@ static int sfcSourceOf(LBManager* lbmgr, const LDObjData& od, uint64_t& key, dou
   return kSfcIndex;
 }
 
-SFCLB::SFCLB(const CkLBOptions& opt) : CBase_SFCLB(opt)
-{
-  claimSfcSlots();
-  initState();
-}
+SFCLB::SFCLB(const CkLBOptions& opt) : CBase_SFCLB(opt) { initState(); }
 
-// Claims the slots, as a restart starts with none; the state is set in pup,
-// after the base classes' pups have set seqno, lbmgr and lbname.
-SFCLB::SFCLB(CkMigrateMessage* m) : CBase_SFCLB(m) { claimSfcSlots(); }
+// Sets nothing: seqno, lbmgr, the start handle and lbname come from the base
+// classes' pups, which run after it, so initState runs from pup.
+SFCLB::SFCLB(CkMigrateMessage* m) : CBase_SFCLB(m) {}
 
 // The unpack at a restart sets what the constructor sets: no step is in
 // flight at a checkpoint.
@@ -214,8 +216,14 @@ void SFCLB::pup(PUP::er& p)
   if (p.isUnpacking()) initState();
 }
 
+// The name, the layout and the counters, at construction and restart. The
+// position and key slots are claimed here too, on every PE before its first
+// statistics collection; a restart starts with no claims. The claims are
+// idempotent.
 void SFCLB::initState()
 {
+  LBRegisterObjPosition();
+  LBRegisterObjSfcKey();
   lbname = "SFCLB";
   myProc = CkMyNode();
   numProcs = CkNumNodes();
@@ -472,7 +480,7 @@ void SFCLB::complete(int seq, int kind, const std::vector<std::vector<char>>& pa
       round++;
       RoundState rs;
       rs.round = round;
-      computeTargets(round >= _lb_args.sfcRounds(), rs.lambda);
+      computeTargets(round >= sfcRounds, rs.lambda);
       rs.done = 1;
       for (const Target& t : tstate)
         if (!t.resolved) rs.done = 0;
@@ -626,8 +634,11 @@ void SFCLB::onDown(int seq, int kind, std::vector<char>& data)
       // One chunk per process with an available PE, its share the number of
       // its available PEs, in process order.
       share.assign(numProcs, 0);
-      for (int pe = 0; pe < CkNumPes(); pe++)
-        if (avail.empty() || avail[pe]) share[CkNodeOf(pe)]++;
+      if (avail.empty())
+        for (int q = 0; q < numProcs; q++) share[q] = CkNodeSize(q);
+      else
+        for (int pe = 0; pe < CkNumPes(); pe++)
+          if (avail[pe]) share[CkNodeOf(pe)]++;
       eligible.clear();
       int S = 0;
       for (int q = 0; q < numProcs; q++)
@@ -725,7 +736,7 @@ void SFCLB::sendInitialProbes()
     SfcPoint f = objs[0].pt;
     f.flags = kSfcBoundaryProbe;
     pts.push_back(f);
-    const int s = _lb_args.sfcSamples();
+    const int s = sfcSamples;
     const double L = prefix[n];
     const double phase = samplePhase(myProc, numProcs);
     size_t k = 0;
@@ -805,7 +816,7 @@ void SFCLB::sendRoundProbes(const std::vector<Target>& ts, double lambda)
 void SFCLB::computeTargets(bool final, double& lambda)
 {
   const double mean = totalLoad / eligible.size();
-  const double tolAbs = _lb_args.sfcTolerance() * mean;
+  const double tolAbs = sfcTolerance * mean;
   lambda = 0.0;
   const Target* prev = nullptr;
   auto settle = [](Target& t, const SfcPoint& p, int after, double pre) {
@@ -911,7 +922,7 @@ void SFCLB::computeTargets(bool final, double& lambda)
     if (!same) lambda += t.hiPre - t.loEnd;
     prev = &t;
   }
-  lambda /= (double)_lb_args.sfcSamples() * numProcs;
+  lambda /= (double)sfcSamples * numProcs;
 }
 
 // The splitters are known: each object's chunk, and this process's overlap

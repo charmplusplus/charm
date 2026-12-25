@@ -79,9 +79,6 @@ class CkLBArgs
   int _lb_maxDistPhases;   // Specifies the max number of LB phases in DistributedLB
   double _lb_targetRatio;  // Specifies the target load ratio for LBs that aim for a
                            // particular load ratio
-  int _lb_sfcSamples;        // SFCLB: initial probes per process (+LBSFCSamples)
-  double _lb_sfcTolerance;   // SFCLB: splitter tolerance, a share of the mean (+LBSFCTolerance)
-  int _lb_sfcRounds;         // SFCLB: most histogram rounds per step (+LBSFCRounds)
   bool _lb_async;          // AtSyncStart returns without waiting for the step
   bool _lb_asyncFromFlag;  // +LBAsync was on the command line, so CkLBSetAsync changes nothing
   bool _lb_peerDecision;   // scatter a centralized decision instead of broadcasting it
@@ -138,9 +135,6 @@ class CkLBArgs
     _lb_testDevices = 0;
     _lb_maxDistPhases = 10;
     _lb_targetRatio = 1.05;
-    _lb_sfcSamples = 4;
-    _lb_sfcTolerance = 0.005;
-    _lb_sfcRounds = 4;
     _lb_async = false;
     _lb_asyncFromFlag = false;
     _lb_peerDecision = false;
@@ -185,9 +179,6 @@ class CkLBArgs
   inline double& beta() { return _lb_beta; }
   inline int& maxDistPhases() { return _lb_maxDistPhases; }
   inline double& targetRatio() { return _lb_targetRatio; }
-  inline int& sfcSamples() { return _lb_sfcSamples; }
-  inline double& sfcTolerance() { return _lb_sfcTolerance; }
-  inline int& sfcRounds() { return _lb_sfcRounds; }
   inline bool& lbAsync() { return _lb_async; }
   inline bool& asyncFromFlag() { return _lb_asyncFromFlag; }
   inline bool& lbPeerDecision() { return _lb_peerDecision; }
