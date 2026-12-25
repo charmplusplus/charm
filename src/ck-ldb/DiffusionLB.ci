@@ -19,14 +19,20 @@ module DiffusionLB
     entry[expedited] void ReceiveGraph(std::vector<int> nbors, std::vector<int> bridged);
 
     // The collectives of the roots over the binary tree of processes (process
-    // k's root is the parent of those of 2k+1 and 2k+2): the step's totals and
-    // sync bit up, the dimension, the mean and the bit down; each round's
-    // largest change and level up, and back down.
+    // k's root is the parent of those of 2k+1 and 2k+2): the step's totals,
+    // the largest process totals and the sync bit up; the dimension, the mean,
+    // the bit, the largest process load and whether any pass runs down; each
+    // round's largest change and level up, and back down; each pass's plan
+    // up (children combined in child order), and its totals back down.
     entry[expedited] void stepUp(int stp, double sumHost, double maxHost, double sumDev,
-                                 double maxDev, int peCount, int procs, double period, int syncBit);
-    entry[expedited] void stepDown(int stp, int device, double globalAvg, int syncBit);
+                                 double maxDev, int peCount, int procs, double period, int syncBit,
+                                 double maxProcHost, double maxProcDev);
+    entry[expedited] void stepDown(int stp, int device, double globalAvg, int syncBit,
+                                   double startMax, int passes);
     entry[expedited] void roundUp(int itr, double change, double level);
     entry[expedited] void roundDown(int itr, double change, double level);
+    entry[expedited] void passUp(int pass, int child, DiffusionPassReport report);
+    entry[expedited] void passDown(int pass, DiffusionPassReport total);
 
     // The notional load of a neighbour for round itr, with its host time per PE,
     // its device time, its PE count and its object count; after the last round
@@ -36,21 +42,22 @@ module DiffusionLB
     // The flow a neighbour sends this process in round itr.
     entry[expedited] void PseudoLoad(int itr, double load, int proc);
 
-    entry[expedited] void ReceiveTokens(int fromProc, std::vector<DiffusionToken> tokens);
+    // The objects a neighbour hands this process in a pass.
+    entry[expedited] void ReceiveTokens(int pass, int fromProc, std::vector<DiffusionToken> tokens);
     entry[expedited] void ReceivePlacements(int fromProc,
                                             std::vector<DiffusionPlacement> placements);
     entry[expedited] void ReceiveOrders(std::vector<DiffusionPlacement> moves, int arrivals,
                                         int syncBit);
 
     // A root's step after its statistics: the step's totals over the tree, at
-    // the first step the graph, then the rounds or, with one process, the
-    // placement within it.
+    // the first step the graph, then the passes or, with one process or no
+    // pass to run, the placement within the process.
     entry [expedited] void runStep()
     {
       for (tempItr = 0; tempItr < treeChildren(); tempItr++)
       {
         when stepUp[stepNo](int stp, double sH, double mH, double sD, double mD, int peCount,
-                            int procs, double per, int syncBit) serial
+                            int procs, double per, int syncBit, double mpH, double mpD) serial
         {
           dimCrit.sumHost += sH;
           dimCrit.maxHost = std::max(dimCrit.maxHost, mH);
@@ -60,6 +67,8 @@ module DiffusionLB
           dimCrit.gpus += procs;
           dimCrit.period = std::max(dimCrit.period, per);
           rootSync |= syncBit;
+          subMaxProcHost = std::max(subMaxProcHost, mpH);
+          subMaxProcDev = std::max(subMaxProcDev, mpD);
         }
       }
       if (myProc == 0)
@@ -72,11 +81,13 @@ module DiffusionLB
         {
           thisProxy[rootOf((myProc - 1) / 2)].stepUp(
               stepNo, dimCrit.sumHost, dimCrit.maxHost, dimCrit.sumDev, dimCrit.maxDev,
-              dimCrit.pes, dimCrit.gpus, dimCrit.period, rootSync);
+              dimCrit.pes, dimCrit.gpus, dimCrit.period, rootSync, subMaxProcHost,
+              subMaxProcDev);
         }
-        when stepDown[stepNo](int stp, int device, double avg, int syncBit) serial
+        when stepDown[stepNo](int stp, int device, double avg, int syncBit, double smax,
+                              int passes) serial
         {
-          applyStepVerdict(device, avg, syncBit);
+          applyStepVerdict(device, avg, syncBit, smax, passes);
         }
       }
       if (!graphCached)
@@ -91,16 +102,101 @@ module DiffusionLB
       serial { startRounds(); }
     };
 
-    // The rounds of a root: exchange loads with the neighbours, plan the flows
-    // of the round, and stop on the verdict that comes down the tree. Each
-    // round sends the loads for the next one as soon as its flows are in, so
-    // after the last round every neighbour has the load of this root after
-    // the rounds (the loads for round 0 go out in initRounds).
+    // The passes of a root (doc/internals/diffusion-lb.md, "Passes"). Each
+    // pass runs the rounds on the plan, chooses the objects that leave and
+    // hands them to the neighbours as tokens; nothing migrates until the step
+    // ends. In the rounds a root exchanges loads with its neighbours, plans
+    // the flows of the round and stops on the verdict that comes down the
+    // tree; each round sends the loads for the next one as soon as its flows
+    // are in, so after the last round every neighbour has the load of this
+    // root after the rounds (the loads for round 0 go out in beginPass). The
+    // round counter runs on across the passes of a step, so every reference
+    // is used once per step. With more than one pass, each pass ends with the
+    // totals of the plan up and down the tree, and every root takes the same
+    // verdict on them (diffusionPassVerdict).
     entry [expedited] void pseudoRounds()
     {
-      serial { initRounds(); }
-      while (pseudoItr < diffusionRoundCap(numProcs) && !pseudoConverged)
+      while (!passesDone)
       {
+        serial { beginPass(); }
+        while (pseudoItr - roundBase < diffusionRoundCap(numProcs) && !pseudoConverged)
+        {
+          for (tempItr = 0; tempItr < neighborCount; tempItr++)
+          {
+            when ReceiveLoadInfo[pseudoItr](int itr, double load, int proc, double hostPerPe,
+                                            double dev, int peCount, int objCount) serial
+            {
+              const int pos = findNborIdx(proc);
+              CkAssert(pos >= 0);
+              loadNeighbors[pos] = load;
+              nborHostPerPe[pos] = hostPerPe;
+              nborDev[pos] = dev;
+              nborPes[pos] = peCount;
+              nborObjs[pos] = objCount;
+            }
+          }
+          serial "Plan" { pseudoLoadBalancing(); }
+          for (tempItr = 0; tempItr < neighborCount; tempItr++)
+          {
+            when PseudoLoad[pseudoItr](int itr, double load, int proc) serial
+            {
+              const int pos = findNborIdx(proc);
+              CkAssert(pos >= 0);
+              myPseudoLoad += load;
+              toSendLoad[pos] -= load;
+            }
+          }
+          serial "Send_load" { sendLoadInfo(pseudoItr + 1); }
+          serial "Convergence"
+          {
+            // As a share of the larger of the load of this process and the mean, so
+            // that a nearly empty process does not keep the rounds going.
+            const double denom = std::max(std::max(myLoad, globalAvg), 1e-12);
+            roundChange = fabs(myPseudoLoad - prevPseudoLoad) / denom;
+            roundLevel = globalAvg > 0.0 ? myPseudoLoad / globalAvg : 0.0;
+            prevPseudoLoad = myPseudoLoad;
+          }
+          for (tempItr = 0; tempItr < treeChildren(); tempItr++)
+          {
+            when roundUp[pseudoItr](int itr, double change, double level) serial
+            {
+              roundChange = std::max(roundChange, change);
+              roundLevel = std::max(roundLevel, level);
+            }
+          }
+          if (myProc != 0)
+          {
+            serial { thisProxy[rootOf((myProc - 1) / 2)].roundUp(pseudoItr, roundChange, roundLevel); }
+            when roundDown[pseudoItr](int itr, double change, double level) serial
+            {
+              roundChange = change;
+              roundLevel = level;
+            }
+          }
+          serial "Verdict"
+          {
+            for (int c = 2 * myProc + 1; c <= 2 * myProc + 2 && c < numProcs; c++)
+              thisProxy[rootOf(c)].roundDown(pseudoItr, roundChange, roundLevel);
+            pseudoConverged =
+                diffusionRoundsDone(roundChange, roundLevel, _lb_args.diffusionMinImbalance());
+            pseudoItr++;
+            const int rounds = pseudoItr - roundBase;
+            if (myProc == 0 && _lb_args.debug() >= 1 &&
+                (pseudoConverged || rounds == diffusionRoundCap(numProcs)))
+            {
+              if (passNo > 1)
+                CkPrintf("[DiffusionLB] step %d pass %d: %d round(s), last change %.3g of the "
+                         "load, largest process %.3f of the mean\n",
+                         step(), passNo, rounds, roundChange, roundLevel);
+              else
+                CkPrintf("[DiffusionLB] step %d: %d round(s), last change %.3g of the load, "
+                         "largest process %.3f of the mean\n",
+                         step(), rounds, roundChange, roundLevel);
+            }
+          }
+        }
+        // The loads after the last round, for the improvement check of the
+        // selection; loadNeighbors keeps those from the start of the last round.
         for (tempItr = 0; tempItr < neighborCount; tempItr++)
         {
           when ReceiveLoadInfo[pseudoItr](int itr, double load, int proc, double hostPerPe,
@@ -108,78 +204,52 @@ module DiffusionLB
           {
             const int pos = findNborIdx(proc);
             CkAssert(pos >= 0);
-            loadNeighbors[pos] = load;
-            nborHostPerPe[pos] = hostPerPe;
-            nborDev[pos] = dev;
-            nborPes[pos] = peCount;
-            nborObjs[pos] = objCount;
+            nborFinalLoad[pos] = load;
           }
         }
-        serial "Plan" { pseudoLoadBalancing(); }
+        serial { acrossProcess(); }
+        // One token message from each neighbour per pass, empty or not; the
+        // tokens join the plan after the selection of this root in the pass.
         for (tempItr = 0; tempItr < neighborCount; tempItr++)
         {
-          when PseudoLoad[pseudoItr](int itr, double load, int proc) serial
+          when ReceiveTokens[passNo](int pass, int fromProc, std::vector<DiffusionToken> tokens)
+              serial
           {
-            const int pos = findNborIdx(proc);
-            CkAssert(pos >= 0);
-            myPseudoLoad += load;
-            toSendLoad[pos] -= load;
+            const int nb = findNborIdx(fromProc);
+            CkAssert(nb >= 0);
+            tokensIn[nb] = std::move(tokens);
           }
         }
-        serial "Send_load" { sendLoadInfo(pseudoItr + 1); }
-        serial "Convergence"
+        serial { applyPass(); }
+        if (passCap > 1)
         {
-          // As a share of the larger of the load of this process and the mean, so
-          // that a nearly empty process does not keep the rounds going.
-          const double denom = std::max(std::max(myLoad, globalAvg), 1e-12);
-          roundChange = fabs(myPseudoLoad - prevPseudoLoad) / denom;
-          roundLevel = globalAvg > 0.0 ? myPseudoLoad / globalAvg : 0.0;
-          prevPseudoLoad = myPseudoLoad;
-        }
-        for (tempItr = 0; tempItr < treeChildren(); tempItr++)
-        {
-          when roundUp[pseudoItr](int itr, double change, double level) serial
+          for (tempItr = 0; tempItr < treeChildren(); tempItr++)
           {
-            roundChange = std::max(roundChange, change);
-            roundLevel = std::max(roundLevel, level);
+            when passUp[passNo](int pass, int child, DiffusionPassReport report) serial
+            {
+              childReport[child == 2 * myProc + 1 ? 0 : 1] = report;
+            }
           }
-        }
-        if (myProc != 0)
-        {
-          serial { thisProxy[rootOf((myProc - 1) / 2)].roundUp(pseudoItr, roundChange, roundLevel); }
-          when roundDown[pseudoItr](int itr, double change, double level) serial
+          serial "Pass_up" { combinePassReports(); }
+          if (myProc != 0)
           {
-            roundChange = change;
-            roundLevel = level;
+            when passDown[passNo](int pass, DiffusionPassReport total) serial
+            {
+              passTotal = total;
+            }
           }
+          serial "Pass_verdict" { passVerdict(); }
         }
-        serial "Verdict"
+        else
         {
-          for (int c = 2 * myProc + 1; c <= 2 * myProc + 2 && c < numProcs; c++)
-            thisProxy[rootOf(c)].roundDown(pseudoItr, roundChange, roundLevel);
-          pseudoConverged =
-              diffusionRoundsDone(roundChange, roundLevel, _lb_args.diffusionMinImbalance());
-          pseudoItr++;
-          if (myProc == 0 && _lb_args.debug() >= 1 &&
-              (pseudoConverged || pseudoItr == diffusionRoundCap(numProcs)))
-            CkPrintf("[DiffusionLB] step %d: %d round(s), last change %.3g of the load, "
-                     "largest process %.3f of the mean\n",
-                     step(), pseudoItr, roundChange, roundLevel);
+          serial
+          {
+            passesDone = true;
+            keepPass = 1;
+          }
         }
       }
-      // The loads after the last round, for the improvement check of the
-      // selection; loadNeighbors keeps those from the start of the last round.
-      for (tempItr = 0; tempItr < neighborCount; tempItr++)
-      {
-        when ReceiveLoadInfo[pseudoItr](int itr, double load, int proc, double hostPerPe,
-                                        double dev, int peCount, int objCount) serial
-        {
-          const int pos = findNborIdx(proc);
-          CkAssert(pos >= 0);
-          nborFinalLoad[pos] = load;
-        }
-      }
-      serial { acrossProcess(); }
+      serial { finishPasses(); }
     };
   };
 };

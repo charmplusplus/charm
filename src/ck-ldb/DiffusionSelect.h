@@ -62,12 +62,14 @@ inline std::vector<double> diffusionConcentrateQuotas(const std::vector<double>&
 //   moves         OUT: accepted moves, in order
 //   shed          IN/OUT: load accepted so far this step
 //   capReached    OUT: whether maxShed stopped the loop
+//   capped        the objects whose load counts toward maxShed; null: all
 inline void diffusionSelectMoves(DiffusionMetric& metric, const std::vector<DiffusionObj>& objs,
                                  const std::vector<double>& toSendLoad, double& remaining,
                                  double maxShed, std::vector<DiffusionMove>& moves, double& shed,
-                                 bool& capReached)
+                                 bool& capReached, const std::vector<char>* capped = nullptr)
 {
   capReached = false;
+  double capShed = 0.0;
   const int neighborCount = (int)toSendLoad.size();
   int loadReceivers = 0;
   for (double q : toSendLoad)
@@ -78,7 +80,7 @@ inline void diffusionSelectMoves(DiffusionMetric& metric, const std::vector<Diff
   int nid = 0;
   while (remaining > 0)
   {
-    if (shed >= maxShed)
+    if ((capped ? capShed : shed) >= maxShed)
     {
       capReached = true;
       break;
@@ -100,6 +102,7 @@ inline void diffusionSelectMoves(DiffusionMetric& metric, const std::vector<Diff
     const double shedLoad = objs[obj].load;
     remaining -= shedLoad;
     shed += shedLoad;
+    if (capped && (*capped)[obj]) capShed += shedLoad;
     metric.updateState(obj, nid);
     moves.push_back(DiffusionMove{obj, nid, shedLoad});
   }

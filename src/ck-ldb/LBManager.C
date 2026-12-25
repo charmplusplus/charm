@@ -548,6 +548,10 @@ void _loadbalancerInit()
                       "DiffusionLB moves at most this fraction of a process's migratable load to other processes per step (default 1.0)");
   CmiGetArgDoubleDesc(argv, "+LBDiffusionWithinTolerance", &_lb_args.diffusionWithinTolerance(),
                       "DiffusionLB keeps an object on its PE while the PE stays within this fraction above its process's mean (default 0.03)");
+  CmiGetArgIntDesc(argv, "+LBDiffusionPasses", &_lb_args.diffusionPasses(),
+                   "DiffusionLB repeats the rounds and the choice of objects at most this many times per step, on a plan that moves nothing until the end (default 4; 1: one pass)");
+  if (_lb_args.diffusionPasses() < 1)
+    CmiAbort("+LBDiffusionPasses takes a count of at least 1 (1: one pass per step)\n");
 
   // set alpha and beta
   _lb_args.alpha() = PER_MESSAGE_SEND_OVERHEAD_DEFAULT;
@@ -641,6 +645,7 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBDiffusionMinImbalance");
   _registerCommandLineOpt("+LBDiffusionMaxMoveFrac");
   _registerCommandLineOpt("+LBDiffusionWithinTolerance");
+  _registerCommandLineOpt("+LBDiffusionPasses");
   _registerCommandLineOpt("+MetaLB");
   _registerCommandLineOpt("+MetaLBGpuTrigger");
   _registerCommandLineOpt("+MetaLBGpuTolerance");
