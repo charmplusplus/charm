@@ -85,6 +85,11 @@
 // -withincheck 1 does the same for its placement within a process
 // (diffusionWithinAllocate, in DiffusionWithin.h): an object moves to another
 // PE of its process only when the move lowers the larger of the two PEs' loads.
+// -passcheck 1 does the same for the verdict after each of its passes
+// (diffusionPassVerdict, in DiffusionPasses.h): which rule stops the step and
+// which pass it keeps.
+//
+// Every step also checks that no element migrated more than once.
 //
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
@@ -171,11 +176,12 @@
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread]
 //       [-skew 0] [-blockweights 1/1] [-inprocess 0] [-ghosts 1|0|2] [-grid X] [-noise f]
 //       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-selectcheck 1]
-//       [-withincheck 1] [-trigger 1]
+//       [-withincheck 1] [-passcheck 1] [-trigger 1]
 //       +balancer GreedyLB
 #include "lbsweep.decl.h"
 
 #include "DiffusionGraph.h"
+#include "DiffusionPasses.h"
 #include "DiffusionSelect.h"
 #include "DiffusionWithin.h"
 #if CMK_GPU
@@ -590,11 +596,82 @@ static int diffusionWithinCheck()
   return bad;
 }
 
+// The cases of -passcheck 1: the plans after successive passes (the largest
+// load, the cut, the objects moved; entry 0 the start), mean 1, so the target
+// at a floor of 0.10 is 1.1. Each case runs the verdict after every pass in
+// turn and checks the pass that stops the step, its rule and the pass kept.
+static int diffusionPassCheck()
+{
+  int bad = 0;
+  auto expect = [&](const char* name, bool ok) {
+    if (!ok) { CkPrintf("lbsweep: pass check %s failed\n", name); bad++; }
+  };
+  const double target = 1.0 * (1.0 + 0.10);
+  // Runs the verdicts over rows {maxLoad, cut, moved} with cap passes; true
+  // when the step stops after pass `stopAt` with `rule`, keeping pass `keep`
+  // (stopAt 0: no row stops it).
+  auto run = [&](std::initializer_list<std::initializer_list<double>> rows, int cap, int stopAt,
+                 const char* rule, int keep) {
+    std::vector<DiffusionPassStats> h;
+    for (const auto& r : rows)
+    {
+      const double* v = r.begin();
+      DiffusionPassStats s;
+      s.maxLoad = v[0];
+      s.cut = v[1];
+      s.moved = v[2];
+      h.push_back(s);
+    }
+    for (int p = 1; p < (int)h.size(); p++)
+    {
+      const DiffusionPassVerdict v = diffusionPassVerdict(h[p - 1], h[p], p, cap, target);
+      if (!v.stop) continue;
+      return p == stopAt && std::string(v.rule) == rule && v.keep == keep &&
+             v.undo == (keep < p);
+    }
+    return stopAt == 0;
+  };
+  // Pass 1 above the target goes on; pass 2 reaches it.
+  expect("the target", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.05, 120, 5}}, 4, 2, "target", 2));
+  // Pass 3 lowers the largest load by less than 0.001 of it: worse, undone.
+  expect("worse", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.25, 112, 5}, {1.2499, 113, 2}}, 4, 3,
+                      "worse", 2));
+  // A pass that leaves the largest load where it was is worse too.
+  expect("no gain", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.3, 108, 4}}, 4, 2, "worse", 1));
+  // A pass that raises the largest load (a relay that received more than it
+  // handed on), even when the next one would lower it further: the step
+  // stops at the rise and keeps the pass before it.
+  expect("a rise, then a fall", run({{1.354, 20000, 0}, {1.265, 20144, 9}, {1.288, 21172, 8},
+                                     {1.155, 21414, 7}, {1.136, 21556, 6}}, 4, 2, "worse", 1));
+  // Pass 2 raises the cut and lowers the largest load by 0.002 of it (above
+  // 0.001, below 0.005): undone.
+  expect("the cut", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.2974, 120, 5}}, 4, 2, "cut", 1));
+  // The same gain with the cut falling goes on, to the cap.
+  expect("a gain with a smaller cut", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.2974, 105, 5}}, 2, 2,
+                                          "limit", 2));
+  // The cap.
+  expect("the cap", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.2, 120, 5}}, 2, 2, "limit", 2));
+  // Pass 1 is never judged against the start: one that leaves the largest
+  // load where it was (an outflow cap reached, say) or raises the cut for
+  // little goes on to pass 2, which is then judged against pass 1.
+  expect("pass 1 not worse", run({{1.5, 100, 0}, {1.5, 100, 3}, {1.3, 110, 4}}, 4, 0, "", 0));
+  expect("pass 1 no gain, pass 2 none", run({{1.5, 100, 0}, {1.5, 100, 3}, {1.5, 100, 4}}, 4, 2,
+                                            "worse", 1));
+  expect("pass 1 cut", run({{1.5, 100, 0}, {1.497, 120, 3}, {1.3, 125, 4}}, 4, 0, "", 0));
+  // A pass that moves nothing stops the step.
+  expect("no move", run({{1.5, 100, 0}, {1.3, 110, 10}, {1.3, 110, 0}}, 4, 2, "nomove", 2));
+  // The start: a pass runs only when a process is above the target.
+  expect("start at the target", !diffusionPassesNeeded(1.1, 1.0, 0.10));
+  expect("start above the target", diffusionPassesNeeded(1.2, 1.0, 0.10));
+  expect("start with no load", !diffusionPassesNeeded(0.0, 0.0, 0.10));
+  return bad;
+}
+
 static double ghostValue(int from, int ref) { return from * 7.0 + ref * 0.25; }
 
 // Reduction layout: fixed slots, then three blocks of CkNumPes() doubles.
 enum { R_COUNT, R_INDEXSUM, R_BAD, R_MOVED, R_NONMIG_MOVED, R_ROTATE_BAD, R_STAYER_MOVED,
-       R_AVAIL_BAD, R_CROSS_PROCESS, R_RUNTIME_RESUMED, R_FIXED };
+       R_AVAIL_BAD, R_CROSS_PROCESS, R_RUNTIME_RESUMED, R_MOVED_TWICE, R_FIXED };
 static int rBefore() { return R_FIXED; }
 static int rAfter() { return R_FIXED + CkNumPes(); }
 static int rNonmig() { return R_FIXED + 2 * CkNumPes(); }
@@ -620,6 +697,7 @@ class Elem : public CBase_Elem
   int prevPE = -1;
   int bad = 0;
   int runtimeResumes = 0;  // -trigger: calls of ResumeFromSync, which must be none
+  int arrivals = 0;        // migrations into this element since its last report
   std::vector<double> payload;
 
  public:
@@ -645,6 +723,8 @@ class Elem : public CBase_Elem
     p | bad;
     p | runtimeResumes;
     p | payload;
+    p | arrivals;
+    if (p.isUnpacking()) arrivals++;
   }
 
   // The runtime's resume. With -trigger the elements do not use AtSync and
@@ -718,6 +798,8 @@ class Elem : public CBase_Elem
     v[R_MOVED] = moved;
     v[R_CROSS_PROCESS] = moved && CkNodeOf(pe) != CkNodeOf(prevPE);
     v[R_RUNTIME_RESUMED] = runtimeResumes;
+    v[R_MOVED_TWICE] = arrivals > 1;
+    arrivals = 0;
     if (isNonmig(thisIndex))
     {
       v[R_NONMIG_MOVED] = moved;
@@ -900,6 +982,7 @@ class Main : public CBase_Main
     int graphCheck = 0;
     int selectCheck = 0;
     int withinCheck = 0;
+    int passCheck = 0;
     gridX = 0;
     noiseFrac = 0.0;
     noiseGroup = 0;
@@ -967,6 +1050,7 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-graphcheck")) graphCheck = atoi(val);
       else if (!strcmp(o, "-selectcheck")) selectCheck = atoi(val);
       else if (!strcmp(o, "-withincheck")) withinCheck = atoi(val);
+      else if (!strcmp(o, "-passcheck")) passCheck = atoi(val);
       else if (!strcmp(o, "-trigger")) triggerMode = atoi(val);
       else if (!strcmp(o, "-evacuate"))
       {
@@ -1028,6 +1112,14 @@ class Main : public CBase_Main
       const int bad = diffusionWithinCheck();
       CkPrintf("lbsweep: within check %s\n", bad ? "FAIL" : "PASS");
       if (bad) CkAbort("lbsweep: diffusionWithinAllocate failed %d check(s)\n", bad);
+      CkExit();
+      return;
+    }
+    if (passCheck)
+    {
+      const int bad = diffusionPassCheck();
+      CkPrintf("lbsweep: pass check %s\n", bad ? "FAIL" : "PASS");
+      if (bad) CkAbort("lbsweep: diffusionPassVerdict failed %d check(s)\n", bad);
       CkExit();
       return;
     }
@@ -1163,6 +1255,12 @@ class Main : public CBase_Main
     }
     if (lround(v[R_RUNTIME_RESUMED]) != 0)
       fail("the runtime resumed an element that does not use AtSync");
+    if (lround(v[R_MOVED_TWICE]) != 0)
+    {
+      snprintf(msg, sizeof(msg), "%ld element(s) migrated more than once in the step",
+               lround(v[R_MOVED_TWICE]));
+      fail(msg);
+    }
 
     double total = 0, maxB = 0, maxA = 0;
     int avail = 0;
