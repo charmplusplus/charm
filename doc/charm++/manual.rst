@@ -3421,9 +3421,8 @@ Listed below are the distributed load balancers:
   communicate with, to one that holds no objects, or along an added
   edge, unless it communicates with none. A step runs at most 40 rounds, or 10 x log2 of
   the process count when that is more (90 on 512 processes), and never
-  more than 200. A process hands over only objects it held at the
-  start of the step, so load that has to cross several processes takes
-  several steps. A neighbour's share below the mean object load of the
+  more than 200. In one pass a process hands over only objects it held at
+  the start of the pass. A neighbour's share below the mean object load of the
   process is given to the larger shares (to the largest when none
   reaches it). The process then chooses the objects that leave, for each neighbour
   a heavy object on its boundary with that neighbour first and then objects
@@ -3432,8 +3431,23 @@ Listed below are the distributed load balancers:
   of the process are taken one after another. An object goes to a neighbour
   only if the neighbour's load with it stays below the process's own load,
   both as the rounds plan them, so that the move lowers the larger of the
-  two loads. Last, each process places
-  every object it now holds, staying or arriving, on one of its PEs:
+  two loads. Nothing migrates yet: the rounds and the choice of objects
+  form one pass over a plan, and a step runs up to
+  ``+LBDiffusionPasses n`` of them (default 4), each starting from the
+  plan the one before left, so that load can cross several processes in
+  one step; an object received in one pass can be handed on in the next.
+  A step whose processes are all within the target (below) runs no pass.
+  The passes stop once the largest process load is within the target,
+  when a pass moves nothing, or after ``n`` passes; and a pass after the
+  first that does not lower the largest process load (by 0.1%), or that
+  raises the bytes sent between processes while lowering it by less
+  than 0.5%, is undone and ends the step, so that each pass kept lowers
+  it. In most steps that balance, one pass reaches the target and the
+  others do not run; more passes help load patterns that are far from
+  even, such as half of the objects on one side suddenly twice as heavy.
+  With ``+LBDiffusionPasses 1`` the decisions are those of one pass. Each
+  object migrates once, to where the plan left it. Last, each process
+  places every object it now holds, staying or arriving, on one of its PEs:
   heaviest first, an object stays on its PE while that PE's load stays
   within the within-process tolerance of the process's mean, and the
   others go to the least loaded PE, or stay on their own PE when it is
@@ -3453,8 +3467,9 @@ Listed below are the distributed load balancers:
   mean; a move inside a process is a local copy, so this tolerance is
   tighter, and with both at 0.10 a PE could stay up to 1.1 x 1.1 = 1.21
   times the mean. ``+LBDiffusionMaxMoveFrac f`` (default 1.0) caps the
-  load a process hands to other processes in one step at that fraction of
-  its migratable load. ``+LBDiffusionBeta b`` in [1, 2) adds momentum to
+  load of its own objects a process hands to other processes in one step
+  at that fraction of its migratable load; objects it received in an
+  earlier pass and hands on count where they started. ``+LBDiffusionBeta b`` in [1, 2) adds momentum to
   the rounds (second-order diffusion; default 1.0, none). With a
   transfer-cost table (``+LBCostConfig <file>``, the format MetisLB reads
   above), a move to another process is made only when the load it sheds is
