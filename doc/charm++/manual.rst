@@ -8181,11 +8181,11 @@ A simple example of demand creation ``tests/charm++/demand_creation``.
 Asynchronous Array Creation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Normally, CProxy_Array::ckNew call must always be made from PE 0.
-However, asynchronous array creation can be used to lift this
-restriction and let the array creation be made from any PE. To do this,
-CkCallback must be given as an argument for ckNew to provide the created
-chare array’s CkArrayID to the callback function.
+The synchronous form of CProxy_Array::ckNew, which returns the new
+array's id, must be called on PE 0; called on any other PE it aborts.
+The asynchronous form works from any PE: give ckNew a CkCallback as an
+argument, and the created chare array's CkArrayID is delivered to the
+callback.
 
 .. code-block:: c++
 
