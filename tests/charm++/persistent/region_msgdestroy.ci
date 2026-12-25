@@ -8,6 +8,7 @@ mainmodule region_msgdestroy {
     entry void moved();
     entry void originGone();
     entry void done();
+    entry void stepPart();
     entry void quiet();
     entry [reductiontarget] void counted(CkReductionMsg *m);
   };
@@ -82,6 +83,21 @@ mainmodule region_msgdestroy {
     entry void r1Destroyed();
     entry void waitDrops();
     entry void r2Destroyed();
+  };
+
+  // step_report: SOwner[0] (PE 0) owns the region, SOrigin[1] (PE 1) puts
+  // and calls AtSync.
+  array [1D] SOwner {
+    entry SOwner(CkArrayID a);
+    entry void hold();
+    entry void tear();
+    entry void filler();
+    entry void destroyed();
+  };
+
+  array [1D] SOrigin {
+    entry SOrigin();
+    entry void take(CkTarget t, CkArrayID w);
   };
 
   array [1D] GOrigin {

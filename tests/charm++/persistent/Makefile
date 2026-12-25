@@ -141,7 +141,7 @@ region_device.o: region_device.C region_device.decl.h
 	$(CHARMC) -c region_device.C
 
 region_msgdestroy: region_msgdestroy.o
-	$(CHARMC) -language charm++ -o $@ region_msgdestroy.o
+	$(CHARMC) -language charm++ -o $@ region_msgdestroy.o -module CommonLBs
 
 region_msgdestroy.decl.h: region_msgdestroy.ci
 	$(CHARMC) region_msgdestroy.ci
@@ -287,7 +287,9 @@ endif
 #   region_contents +p4 all   which alloc regions' contents a migration carries
 #   region_holds queued -exact, inflight, halo: the three step holds;
 #                             halo -nocounter -get -deferred: a count reply
-#                             waiting for a get (#4470)
+#                             waiting for a get (#4470); halo -nocounter with
+#                             +region_messages: the step's guarantee (Q205),
+#                             owners migrating at every step
 #   region_ready -split, -element   whenReady across steps, a round partly
 #                             filled at the step, an array origin
 #   region_device +p4, -step, -live   device regions under the mock device
@@ -335,6 +337,7 @@ endif
 	$(call run, ./region_holds +p4 inflight -mayhold -delay 500 $(STEP) )
 	$(call run, ./region_holds +p4 halo -mayhold -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -get -deferred -delay 0 +nordma $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -delay 0 $(STEP) $(MSGOPT) )
 	$(call run, ./region_ready +p4 -split $(STEP) )
 	$(call run, ./region_ready +p4 -element $(STEP) )
 	$(call run, ./region_device +p4 )
@@ -487,6 +490,7 @@ test-full: test-pr
 	$(call run, ./region_holds +p4 halo -nocounter -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -delay 0 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -get -delay 0 $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -get -delay 0 $(STEP) +randomized_msgq $(MSGOPT) )
 	$(call run, ./region_holds +p4 halo -origins 2 -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -origins 2 -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -prior -delay 500 +nordma $(STEP) )
@@ -515,6 +519,7 @@ test-full: test-pr
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p3 origins_gone_migrated +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p4 lost_count +region_messages +randomized_msgq )
 	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 late_report +region_messages +randomized_msgq )
+	TESTRUN_PROCS=1 $(call run, ./region_msgdestroy +p2 step_report +region_messages +randomized_msgq $(STEP) )
 	$(call run, ./region_async +p2 -reinsert +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p4 -delete-origin-get +region_messages )
 	$(call expect_abort,region_async,-delete-get,deleted before the get reached it (+region_messages) \[combo M93\],+region_messages)

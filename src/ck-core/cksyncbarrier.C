@@ -189,7 +189,7 @@ void CkSyncBarrier::kick(int kickEpoch, const int sourceNode, const int sourcePe
 
 void CkSyncBarrier::checkBarrier()
 {
-  if (!on)
+  if (!on || holds > 0)
     return;
 
   const auto clientCount = clients.size();

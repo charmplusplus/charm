@@ -171,6 +171,16 @@ struct CkMsgGet {
   CkCallback done;               // .done's callback
 };
 
+// +region_messages: an owner's acknowledgement owed to an origin's count
+// report at its AtSync (Message mode, the step's guarantee): sent to ackPe
+// once none of the origin's balances (msgBal) is negative.
+struct CkStepAck {
+  CkObjId origin;
+  int32_t ackPe;
+  int32_t pad;
+  uint64_t token;      // the report's
+};
+
 // The owner's record of a target it made.
 struct CkOriginRec {
   CkObjId origin;
@@ -250,6 +260,12 @@ struct CkPersistentObj {
   // so that their late messages are dropped wherever it has migrated
   // (dataLate). Array ids only, never pruned. Travels with the owner.
   std::vector<int32_t> goneOriginArrays;
+  // Message mode, the step's guarantee: as an owner, the acknowledgements
+  // owed to origins' count reports (travel with the owner); as an origin,
+  // its reports not yet acknowledged, which keep the record and hold its
+  // detach replies (CkPersistentStepJoin)
+  std::vector<CkStepAck> stepAcks;
+  int stepDue = 0;
   std::unordered_map<uint32_t, CkRegionImpl*> regions;    // not yet destroyed, by id
   std::unordered_map<uint32_t, CkCounterImpl*> counters;  // not yet destroyed, by id
   std::vector<uint64_t> teardowns;  // this owner's destroys waiting for replies
@@ -304,6 +320,12 @@ struct CkPersistentMigrationCounts {
                               // Converse destroy had begun (not contributed)
   uint64_t countsUnasked;     // owner: count replies that answered no request (an origin deleted with
                               // its array)
+  uint64_t stepReports;       // origin: count reports sent at a blocking AtSync (the step's guarantee)
+  uint64_t stepAcked;         // origin's PE: their acknowledgements received
+  uint64_t stepAcksSent;      // owner: acknowledgements sent
+  uint64_t stepAcksWaited;    // owner: reports whose acknowledgement waited for messages still on their way
+  uint64_t stepBarrierHolds;  // PE: holds of its load-balancing barrier until the acknowledgements came
+  uint64_t detachesDeferred;  // origin: detach replies held until its reports were acknowledged
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
 // For tests: whether +region_messages is on (Message mode).
