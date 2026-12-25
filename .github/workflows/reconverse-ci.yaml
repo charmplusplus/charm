@@ -142,7 +142,9 @@ env:
   # entry freeing its message.
   # load_balancing/resume_once: an element is resumed once per step it joins
   # when it joins the next step on a PE still in a step that already resumed
-  # it elsewhere, and when another element inserts it during a resume.
+  # it elsewhere (also as that PE's only AtSync element, and with AtSync(0)),
+  # under CentralLB, DistBaseLB and TreeLB, and when another element inserts it
+  # during a resume.
   # readonly_zc: readonlies of at least 1 MiB are broadcast at startup by gets
   # down the node spanning tree; every byte checked on every PE, small ones
   # still in the message; 2 and 6 processes cross the network.

@@ -1,29 +1,39 @@
 mainmodule resume_once {
   extern module CentralLB;
+  extern module DistBaseLB;
   readonly CProxy_Main mainProxy;
   readonly int scenario;
   readonly int destPe;
   readonly int numOriginal;
 
-  initnode void registerResumeOnceLB(void);
+  initnode void registerResumeOnceLBs(void);
 
-  // CentralLB that, in the twice scenario, moves every object on PE 0 to the
-  // last PE at its first step, and moves nothing otherwise.
+  // Test balancers with one plan (resume_once.C): in the twice scenarios,
+  // PE 0's objects move to the last PE at the first step, and the last PE's
+  // objects move to PE 0 at the second; nothing moves otherwise.
   group [migratable] ResumeOnceLB : CentralLB {
     entry void ResumeOnceLB(const CkLBOptions&);
+  };
+  group [migratable] ResumeOnceDistLB : DistBaseLB {
+    entry void ResumeOnceDistLB(const CkLBOptions&);
+    entry [reductiontarget] void issue();
   };
 
   group PlaceMap : CkArrayMap {
     entry PlaceMap();
+  };
+  group Pe0Map : CkArrayMap {
+    entry Pe0Map();
   };
 
   mainchare Main {
     entry Main(CkArgMsg*);
     entry void resumed(int idx, int pe, int resumes, int orderedTo);
     entry void arrived(int idx, int pe);
+    entry void holderArrived(int pe);
     entry void joined(int idx, int pe);
-    entry void checked(int idx, int resumes);
     entry void created(int idx, int pe, int inserter);
+    entry void insertStep2();
   };
 
   array [1D] Elem {
@@ -31,7 +41,12 @@ mainmodule resume_once {
     entry void step1();
     entry void release();
     entry void join2();
-    entry void check();
     entry void step2();
+  };
+
+  // twicesolo: a migratable element that does not use AtSync.
+  array [1D] Holder {
+    entry Holder();
+    entry void release();
   };
 };
