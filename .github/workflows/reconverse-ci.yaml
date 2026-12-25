@@ -18,10 +18,10 @@ name: reconverse-ci
 
 on:
   push:
-    branches: [reviewed-with-reconverse, recharm, objid-redesign]
+    branches: [reviewed-with-reconverse, recharm, next, objid-redesign]
   pull_request:
     # objid-pr*: the PRs stacked on objid-redesign (their base is the previous PR's branch)
-    branches: [reviewed-with-reconverse, recharm, objid-redesign, 'objid-pr*']
+    branches: [reviewed-with-reconverse, recharm, next, objid-redesign, 'objid-pr*']
   schedule:
     - cron: '37 8 * * *'  # nightly, 08:37 UTC
   workflow_dispatch:
