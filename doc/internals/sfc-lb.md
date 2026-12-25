@@ -1,24 +1,26 @@
 # SFCLB: load balancing along a space-filling curve
 
 SFCLB orders the migratable objects along a space-filling curve and cuts the
-order into one contiguous range per process, of equal migratable load, and
-then each process's range into one contiguous range per PE. It is a
-distributed balancer built on `DistBaseLB`: no PE gathers the objects of the
-job. The splitters between processes come from histogram sort with sampling
-(V. Harsh, L. Kale and E. Solomonik, "Histogram Sort with Sampling", SPAA 2019,
-arXiv:1803.01237), run among one root per process, and no key moves to find
-them. The design follows the SFC strategies of the load-balancing simulator
-(`tests/charm++/load_balancing/lbsim`, `lbsim_sfc.C` on the `lbsim-sim` branch), whose
-from-scratch split with relabelling SFCLB reproduces (section "The simulator").
+order into one contiguous range per process, of equal migratable load, and then
+each process's range into one contiguous range per PE. It is a distributed
+balancer built on `DistBaseLB`: no PE gathers the objects of the job, though PE
+0 receives one 16-byte (process, chunk, count) pair for each chunk a process
+holds objects of, which from a scattered start can approach one pair per object
+(section "Scattered starts"). The splitters between processes come from
+histogram sort with sampling (V. Harsh, L. Kale and E. Solomonik, "Histogram
+Sort with Sampling", SPAA 2019, arXiv:1803.01237), run among one root per
+process, and no key moves to find them. The design follows the SFC strategies
+of the load-balancing simulator (`tests/charm++/load_balancing/lbsim`,
+`lbsim_sfc.C` on the `lbsim-sim` branch), whose from-scratch split with
+relabelling SFCLB reproduces (section "The simulator").
 
 Files:
 
 | file | what |
 |---|---|
-| `src/ck-ldb/SFCLB.ci`, `SFCLB.h`, `SFCLB.C` | the balancer: statistics, the collectives over the roots, the histogram rounds, the relabel, the cut within a process, the orders |
+| `src/ck-ldb/SFCLB.ci`, `SFCLB.h`, `SFCLB.C` | the balancer: its options (read in `lbinit`), the statistics, the collectives over the roots, the histogram rounds, the relabel, the cut within a process, the orders |
 | `src/ck-ldb/SFCLBTypes.h` | the records the PEs and roots send: `SfcPoint` (key, manager, id, load), `SfcBound`, `SfcObj`, `SfcToken`, `SfcMove` |
 | `src/ck-ldb/SFCKey.h` | curve keys from positions (Hilbert by Skilling's transform, or Morton), plain C++ so that the simulator can share it |
-| `src/ck-ldb/LBManager.{h,C}` | the options `+LBSFCSamples`, `+LBSFCTolerance`, `+LBSFCRounds` |
 
 ## The decision
 
@@ -27,18 +29,19 @@ application key (`CkMigratable::lbSfcKey`), its position
 (`CkMigratable::lbPosition`, 3 floats), or its array index when the index has 1
 to 3 integer dimensions, taken as a position. The key and the position are the
 two well-known slots of the LB user data record ([lb-measurement.md](lb-measurement.md)):
-SFCLB claims both on every PE in both of its constructors (`claimSfcSlots`;
-each claim is idempotent per PE, since the record layout is a Ckpv), so a
-restart, which builds the group through the migration constructor, claims them
-again. The runtime calls the two hooks when `DistBaseLB::AssembleStats` reads
+SFCLB claims both on every PE in `initState`, which runs from the constructor
+and, at a restart, from `pup` (the claims are idempotent, and the record layout
+is per PE). The runtime calls the two hooks when `DistBaseLB::AssembleStats` reads
 the PE's statistics (`GetObjData`, with `myStats.userData` as the records'
 buffer), and `SFCLB::Strategy` reads them from `myStats` with
 `LDObjData::getSfcKey` and `getPosition` (`sfcSourceOf`). Only for an object
-with neither does it look up the object's `CkLocRec` for the array index. An
-object that left its PE between the statistics and the strategy (`DistBaseLB`
-reads the statistics in `gpuLoadsReady` and runs the strategy from a later
-message) is left out of the curve, whatever its source; its `LBObj` is gone or
-belongs to another object. SFCLB keeps no copy of the slots of its own. The
+with neither does it look the object up in the load database, for its
+`CkLocRec` and array index; such an object that left its PE between the
+statistics and the strategy (`DistBaseLB` reads the statistics in
+`gpuLoadsReady` and runs the strategy from a later message) is left out of the
+curve, since its `LBObj` is gone or belongs to another object. An object with a
+key or a position that left stays in the curve, and `DistBaseLB` turns an
+order for it into `MissMigrate` (M112). SFCLB keeps no copy of the slots of its own. The
 accessors read the slot offsets from a Cpv, so the strategy runs on the PE's
 own thread; `DistBaseLB` has no helper-thread path (`strategyOffThreadOk` is a
 `CentralLB` member). An object with none of the three
@@ -73,12 +76,15 @@ point, or just after it).
 
 **Relabel.** The chunks are numbered along the curve. PE 0 gives each chunk to
 a process greedily, heaviest overlap first: the overlap of process p and
-chunk c is the number of p's objects in c (the order of `lbsimRelabel` and
-of MetisLB's `relabelByWeight`: count descending, then process, then chunk).
-A chunk goes only to a process of its own share. A chunk left over keeps its
-own process (the c-th process with a share) when that one is free, else takes
-the lowest free process of its share, else the lowest free process. With equal
-shares any relabel keeps the balance.
+chunk c is the number of p's objects in c, in the order of `lbsimRelabel`
+(count descending, then process, then chunk; MetisLB's `relabelByWeight` also
+takes the heaviest pair first, but breaks ties by part before label and
+compares shares within a tolerance). A chunk goes only to a process of its own
+share. A chunk left over keeps its own process (the c-th process with a share)
+when that one is free, else takes the lowest free process of its share; every
+share class has as many processes as chunks, so one is free (a `CkAssert`).
+With equal shares any relabel keeps the balance. The same function,
+`relabelGreedy`, relabels the PE ranges within a process (below).
 
 **Within a process.** The root of the process that takes a chunk has, after
 the tokens below, every object of the chunk. It sorts them and cuts them into
@@ -88,8 +94,8 @@ chunk's load (filling up to a common level); the ranges follow the PEs in rank
 order, and an object goes to the range that holds its midpoint. The ranges are
 then relabelled to the PEs as at the process level, by the overlap with the
 objects the process already holds; two PEs exchange ranges only when their
-shares are equal to a relative 1e-6 (`kSameShare`), so a PE with fixed load
-keeps the range cut for it.
+shares are equal (exactly: PEs of equal fixed load get the same share), so a PE
+with fixed load keeps the range cut for it.
 
 **All loads zero.** When W is 0, every migratable object weighs 1 and every
 non-migratable object 1 of its PE's fixed load, so the objects are spread by
@@ -142,7 +148,7 @@ since a process can be a step ahead of its parent.
    ledger (under `+LBSyncResume` or a sync bit) or on the arrival count.
 
 Messages per step, with N processes and P PEs: P statistics messages, 2(N - 1)
-per collective (4 + 2 x rounds collectives), one token and one placement message
+per collective (2 + 2 x rounds collectives), one token and one placement message
 per pair of processes that exchange objects, and P order messages. `+LBDebug 1`
 prints these counts, the rounds, the probes, the largest boundary error and the
 decision time on PE 0; `+LBDebug 2` adds one line per process (objects out, in,
@@ -161,7 +167,7 @@ settled by the first of:
    chunk load, default 0.005): the boundary goes before it. When the objects
    already lie along the curve, these probes are the current boundaries
    between processes, so a step on unchanged loads keeps them and moves
-   nothing;
+   nothing (for loads the program sets; measured loads, below);
 2. an empty bracket (no object between its two probes) or one of zero load:
    the boundary goes before its upper probe, which is the midpoint rule
    exactly;
@@ -173,7 +179,9 @@ Boundaries are then made non-decreasing along the curve (one settled within
 the tolerance can fall before the previous target's).
 
 **New probes.** Round 1: each root's first object and `+LBSFCSamples` (default
-4) objects at its local load quantiles. Later rounds, for each open target:
+4) objects at its local load quantiles (i + phase) / s, with phase = (process +
+1/2) / processes, a different place on every root. Later rounds, for each open
+target:
 
 - when every object of the bracket is on one root (its count of objects in the
   bracket equals the global count, from the ranks of the bracket's probes),
@@ -183,10 +191,61 @@ the tolerance can fall before the previous target's).
   objects lie along the curve, so every bracket is on one or two roots and a
   step needs at most two rounds;
 - otherwise each root samples its objects in the open brackets at one probe
-  every lambda of load, lambda = (load in the open brackets) / (samples x
-  processes), which samples each bracket in proportion to its load, as the
-  paper's sampling phase does, with about `+LBSFCSamples` probes per process per
-  round in all.
+  every lambda of load, the first at phase x lambda, lambda = (load in the open
+  brackets) / (samples x processes), which samples each bracket in proportion
+  to its load, as the paper's sampling phase does, with about `+LBSFCSamples`
+  probes per process per round in all.
+
+With the same phase on every root, roots whose objects interleave along the
+curve contribute nearly the same objects: the samples x processes probes of a
+round fall into about `+LBSFCSamples` clusters, each round narrows a bracket by
+about that factor, and the targets reach the round cap.
+
+## Scattered starts
+
+A step from a layout that does not follow the curve, such as element i on PE
+i % P (`RRMap`, the default map of an array created without dimensions), a
+random spread, or the step after a balancer that ignores the curve, costs more than a
+step from an SFC placement, in three ways:
+
+- **Rounds.** Every process holds objects all along the curve, so every bracket
+  spans several roots and only sampling narrows it. In a Python model of the
+  decision (uniform loads, default options, the phases above), over 11 layouts
+  of 4 to 64 processes from an interleaved start and 5 random starts each: the
+  first step took 2 to 7 rounds (most 3 or 4); 10 of the 66 starts reached the
+  cap of 4 with a target open, which is then settled at the closer side of its
+  bracket: that step ended at most 8.6% above the mean (64 processes of one PE,
+  interleaved; the others within 1.2%), and the next step, on the same loads,
+  moved 308 objects over all 66. `+LBSFCRounds 8` settled every start of the
+  model's sweep within the tolerance, with no move at the next step; a step
+  from an SFC placement takes 1 or 2 rounds, so the larger cap costs nothing
+  there. Before the phases, the same sweep reached the cap in 387 targets and
+  the next steps moved 38,136 objects (16 processes of one PE, interleaved,
+  ended at 3.7 times the mean).
+- **Overlaps.** Each root sends PE 0 one pair per chunk it holds objects of: up
+  to min(its objects, processes), about C(1 - e^(-n/C)) for n objects per
+  process and C chunks, against one to three from an SFC placement. With 1000
+  processes of 1000 objects that is about 630,000 pairs, 10 MB, sorted on PE 0
+  while every PE waits for the labels.
+- **Moves.** Most objects change PE, and most change process.
+
+## Measured loads
+
+"A step on unchanged loads moves nothing" holds for loads that do not change
+from step to step, as the program's own (`setObjTime`, `predictLBLoad`) or
+lbsweep's modelled loads. A measured load varies from step to step, and a
+boundary moves when the variation moves a prefix by more than the tolerance:
+between processes, at the middle boundary, by about eps C / (2 tau sqrt N)
+times the tolerance, for a relative variation eps per object, C chunks, N
+objects and tolerance tau; within a process the PE ranges are recut exactly,
+so a PE boundary moves when the variation carries a prefix across the midpoint
+of the object at the boundary. In the Python model,
+objects moved per step on unchanged expected loads: 1 process of 100 PEs with
+1000 equal objects, eps 1%: none; 4 processes of 32 PEs with 10,000 objects,
+1%: 21-28; 64 processes of one PE with 64,000 objects, 5%: 70-430; 1000
+processes of one PE with 100,000 objects, 1%: 1,100-4,500. The balance does
+not need these moves (follow-up: keep a boundary while both of its chunks stay
+within the tolerance).
 
 ## Sequences and other balancers
 
@@ -216,10 +275,12 @@ when one element's `AtSync` starts the step, as SpECTRE does; lbsweep's
 
 ## Restart
 
-At `+restart` the group is rebuilt by its migration constructor, which claims
-the slots, and then its `pup`, which on unpacking sets what the constructor
-sets (`initState`: the name, the process layout, the counters), after the base
-classes' pups have set `seqno`, `lbmgr` and the start handle (#4612). SFCLB
+At `+restart` the group is rebuilt by its migration constructor, which sets
+nothing, and then its `pup`, which on unpacking sets what the constructor sets
+(`initState`: the slot claims, the name, the process layout, the counters),
+after the base classes' pups have set `seqno`, `lbmgr` and the start handle
+(#4612); a restart starts with no claims, and this runs before the first
+statistics collection. SFCLB
 keeps no proxy of its own: `CBase_SFCLB::thisProxy` is restored by the parent
 pup. A checkpoint waits for the step, so no step state is saved; a restart in
 another number of processes or PEs works from the new layout. Tested by
@@ -240,7 +301,13 @@ a 4-D index (`-nokey`). `-cells 4x4x4` gives 3-D positions through
 two elements per key (1 and 2 processes); `-sfckey 2` gives keys on the even
 elements only, which mixes keys with array indices, and must abort.
 `-manual 2` runs it under manual load balancing, with every PE calling
-`CkStartLB`. `async_arrival` runs SFCLB under `+LBAsync`, `+LBSyncResume` and
+`CkStartLB`. `-map rr` (element i on PE i % P) starts it interleaved in 4
+processes, where the first step must settle within the round cap and the next
+move nothing. Two rows pin the relabels: `-sfckey 1 -map process -inprocess 1`
+(the keys run against the index, so without the relabel between processes
+every object changes process) and `sfc/rotate/sfc` with `+LBLoop` in one
+process (after RotateLB the PE ranges must go to the PEs that now hold them).
+A loopback row runs SFCLB and RotateLB in turn. `async_arrival` runs SFCLB under `+LBAsync`, `+LBSyncResume` and
 `+MetaLB` and with moves that are not made; `persistent` runs it with a region
 owner's sync bit; `ckpt_async` restarts it from a checkpoint.
 

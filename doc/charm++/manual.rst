@@ -3512,8 +3512,12 @@ into one contiguous range per PE, so that each PE's total load,
 including its non-migratable objects, is as equal as the objects allow.
 Each range then goes to the process, and within it the PE, that already
 holds most of its objects, so a step on loads that have not changed
-moves nothing. The steps are distributed: one PE per process takes part
-in finding the cuts, and no PE gathers the objects of the whole job.
+moves nothing (loads the program sets; measured loads vary from step to
+step, and the variation can move objects near the cuts). The steps are
+distributed: one PE per process takes part in finding the cuts, and no
+PE gathers the objects of the whole job; PE 0 receives one 16-byte
+record per chunk of the curve that a process holds objects of, which
+after a scattered start (below) can approach one per object.
 
 Each migratable object needs a place on the curve, taken from the first
 of:
@@ -3531,9 +3535,10 @@ of:
 
 The key and the position are the two well-known slots of the object's
 LB user data record (see :ref:`lbPositionKey`). SFCLB claims both on
-every PE in its constructors, which run at startup for every balancer
-the program uses (named with ``+balancer``, or with ``-balancer`` when
-linking), and reads them from the statistics of each step. While they are claimed the runtime calls ``lbPosition`` and
+every PE when it is created, at startup for every balancer the program
+uses (named with ``+balancer``, or with ``-balancer`` when linking), and
+again at a restart, and reads them from the statistics of each step.
+While they are claimed the runtime calls ``lbPosition`` and
 ``lbSfcKey`` at every balancing step, also at the steps of the other
 balancers of a ``+balancer`` list, and each object's statistics carry
 the 32 bytes of the two slots. An element may write a slot into its
@@ -3581,6 +3586,21 @@ Limits:
   curve keeps neighbours together.
 - PEs marked unavailable with ``set_avail_vector`` get no range, and a
   process with no available PE gets none.
+- A scattered start costs more: from a placement that does not follow
+  the curve (element i on PE i % P, as ``RRMap``, the default map of an
+  array created without dimensions, places them; a random spread; or the
+  step after another balancer), every process holds objects all along
+  the curve, the search for the cuts takes more rounds (2 to 7 in a
+  model of 4 to 64 processes, against 1 or 2 from a placement along the
+  curve), PE 0 receives up to one record per object, and most objects
+  move. When the rounds run out, a cut is taken at the closer side of
+  its last bracket: that step can end a little unbalanced (up to 9%
+  above the mean in the model, at 64 processes of one PE) and the next
+  one moves objects again. ``+LBSFCRounds 8`` avoids this in every case
+  of the model, and costs nothing at steps that need fewer rounds.
+- Under manual load balancing (``TurnManualLBOn``) every PE must call
+  ``CkStartLB``, as for DistributedLB and DiffusionLB; a call on one PE
+  starts the step on that PE only, and the step does not finish.
 
 SFCLB starts the way every balancer does: at ``AtSync``. Elements with
 ``usesAtSync`` false are moved too, so a program that lets one element
@@ -11499,7 +11519,7 @@ The pool's free blocks are tried first, and the pool grows into free device
 memory when they do not fit. An arrival that does not fit waits, and after
 120 seconds is admitted anyway with a warning. This check is what bounds the
 migrations of balancers that do not plan against device memory (the
-strategies of ``TreeLB``, ``DistributedLB`` and ``DiffusionLB``) and of
+strategies of ``TreeLB``, ``DistributedLB``, ``DiffusionLB`` and ``SFCLB``) and of
 ``migrateMe``.
 
 A move needs device memory beyond the chare's own state: at its source, a
@@ -11517,7 +11537,7 @@ ordered): that move takes its staging block at the safe point, and if the
 device has no room it is dropped and the chare stays where it is. The first
 drop on a PE prints a message; with *+LBDebug* each PE also prints, as it
 resumes a step, how many moves it dropped since its previous resume. Balancers
-built on ``CentralLB`` or ``DistBaseLB`` (``DistributedLB``, ``DiffusionLB``), with or without
+built on ``CentralLB`` or ``DistBaseLB`` (``DistributedLB``, ``DiffusionLB``, ``SFCLB``), with or without
 *+LBSyncResume*, carry on without the move; the others abort. Two nearly full devices that exchange chares can wait on each
 other, each one's memory held by payloads staged for the other: only the
 timeout ends that wait, and the run then aborts if the receive buffer still
@@ -12297,7 +12317,7 @@ global reduction after every arrival has been counted, as ``+LBSyncResume``
 does for every step: every origin has the new access before any
 ``ResumeFromSync``. The balancer learns this from the statistics it gathers
 (one bit per PE), with no flag; other steps resume as they otherwise would.
-The CentralLB balancers, TreeLB, DistributedLB and DiffusionLB gather it. Two
+The CentralLB balancers, TreeLB, DistributedLB, DiffusionLB and SFCLB gather it. Two
 kinds of step do not gather the bit, and there such an owner still needs
 ``+LBSyncResume``; without it its migration aborts, saying to add the flag: a
 TreeLB step that balances only within subtrees (a tree level with
@@ -13814,8 +13834,8 @@ Rules:
 - It covers the host (CPU) load only. A device load is set with
   *setObjGPUTime()* before the element joins the step.
 - A step that reads no statistics does not call it: on one PE, balancers
-  derived from ``CentralLB``, ``DistBaseLB`` (``DistributedLB``) and
-  ``HybridBaseLB`` read none; TreeLB balancers read them and call it.
+  derived from ``CentralLB``, ``DistBaseLB`` (``DistributedLB``,
+  ``DiffusionLB``, ``SFCLB``) and ``HybridBaseLB`` read none; TreeLB balancers read them and call it.
 - Under ``+LBObjOnly`` an element that is not migratable is not in
   the statistics, and its hook is not called.
 - An element that moves to another PE during a step, between the reads

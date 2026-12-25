@@ -341,8 +341,10 @@ reaches the other processes with the decisions.
   never writes PE 0's process's vector. Each PE calls it in `ReceiveMigration`,
   before it contributes to the reduction that starts the moves, so every PE
   holds the new vector before any PE resumes and sends the next step's
-  statistics. Only a CentralLB decision carries the vector: a TreeLB or
-  DistributedLB step under `+LBLoop` leaves `decided_avail` as it was.
+  statistics. A CentralLB decision carries the vector, and so does an SFCLB
+  step: every PE calls `setDecidedAvail` in `SFCLB::ReceiveOrders` with the
+  vector PE 0 read at the step. A TreeLB, DistributedLB or DiffusionLB step
+  under `+LBLoop` leaves `decided_avail` as it was.
 - The deciding PE (`cur_ld_balancer`) is derived from `decided_avail`:
   `+LBCentPE` while it is available, else the lowest available PE. No message
   carries it. `CentralLB::setDecidingPe` derives it in `ProcessAtSync` and
@@ -626,7 +628,11 @@ and sets `myStats.pe_speed` and `myStats.from_pe`. `DistributedLB::pup` sets
 the strategy's name and constants again (`InitLB`), and `DiffusionLB::pup` its
 name, the process layout and the counters (`initState`), along with the
 communication recording that a run of several processes needs. The neighbour
-graph is built again at the first step after the restart.
+graph is built again at the first step after the restart. `SFCLB::pup` calls
+its `initState`, which claims the position and key slots of the LB user data
+(a restart starts with no claims, and the unpack runs before the first
+statistics collection), and sets the name, the process layout and the
+counters ([sfc-lb.md](sfc-lb.md), Restart).
 
 The position in the `+balancer` list is not saved: `LBManager::pup` does not
 save `currentLBIndex`, and TreeLB's `current_strategy` is rebuilt at 0. A
@@ -669,7 +675,7 @@ on it for a balancer with `strategyOffThreadOk` (MetisLB) and continues in
   the ledger, `+LBPeerDecision`, `+LBScatterThreshold`, `+MetaLBGpuTrigger`,
   `set_avail_vector`, `setDecidedAvail`.
 - src/ck-ldb/DistBaseLB.C: barrier hold, ledger use, `initLB` and `pup`
-  (restart); DistributedLB.C, DiffusionLB.C: their `pup`.
+  (restart); DistributedLB.C, DiffusionLB.C, SFCLB.C: their `pup`.
 - src/ck-ldb/CentralLB.C, BaseLB.{h,ci}: scatter, helper thread, the
   availability vector's hand-off.
 - src/ck-ldb/MetaBalancer.{h,C,ci}: GPU sample stream and vote.
