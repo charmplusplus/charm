@@ -38,6 +38,7 @@ struct RescalePointMsg {
 
 // The rescale point being reached removes PEs (every process).
 bool g_removes = false;
+bool g_leaves = false;  // ... this one among them
 
 int g_oldNode = 0, g_oldCount = 0;       // set at each point
 int g_startNode = -1, g_startCount = 0;  // set at the first point that removes PEs
@@ -76,13 +77,16 @@ void finishOrder(int outcome) {
 const int kCheckKinds[] = {CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_PAIR,
                            CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_OPEN,
                            CMI_RESCALE_POINT_PAIR, CMI_RESCALE_POINT_OPEN,
-                           CMI_RESCALE_POINT_PAIR, CMI_RESCALE_POINT_OPEN};
+                           CMI_RESCALE_POINT_PAIR, CMI_RESCALE_POINT_OPEN,
+                           CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_OPEN};
 const char *const kCheckNames[] = {"reduction rounds", "reduction messages",
                                    "section contributions", "migration holds",
                                    "migrations and post messages",
                                    "regions and channels",
                                    "entry method messages",
-                                   "quiescence detection"};
+                                   "quiescence detection",
+                                   "section trees",
+                                   "elements on leaving PEs"};
 const int kCheckEntries = sizeof(kCheckKinds) / sizeof(kCheckKinds[0]);
 
 // Fills this process's values, in the order of kCheckKinds. Reads only.
@@ -103,10 +107,15 @@ void pointCheck(long *v) {
   v[7] = refused[0] + refused[1] + refused[2];
   // Checked only when PEs leave: a message that is still counted would be lost
   // or would name PEs that are gone, and the counts start again from zero.
-  const QdState *qd = CpvAccess(_qd);
-  v[8] = g_removes ? (long)CpvAccess(_qd)->getCreated() : 0;
-  v[9] = g_removes ? (long)CpvAccess(_qd)->getProcessed() : 0;
+  QdState *qd = CpvAccess(_qd);
+  v[8] = g_removes ? (long)qd->getCreated() : 0;
+  v[9] = g_removes ? (long)qd->getProcessed() : 0;
   v[10] = g_removes && qd->active();
+  v[11] = g_removes ? r.sectionTrees : 0;
+  // One can have arrived after the step counted them.
+  char what[128];
+  long buffered = 0;
+  v[12] = g_leaves ? CkLocalElements(what, sizeof(what), &buffered) : 0;
 }
 
 // Does nothing once PE 0 has started the exit or held an exit request.
@@ -209,6 +218,7 @@ void _ckRescalePointHandler(void *msg) {
   // One PE per process: a PE's number is its process's.
   const int left = std::count(keep.begin(), keep.end(), 0);
   g_removes = left > 0;
+  g_leaves = left > 0 && !keep[CmiMyNode()];
   g_oldNode = CmiMyNode();
   g_oldCount = CmiNumNodes();
   CmiRescaleRequest(left > 0 ? keep.data() : nullptr, CmiNumNodes(), CmiNumNodes() - left);
@@ -216,13 +226,13 @@ void _ckRescalePointHandler(void *msg) {
   CmiSetRescalePending(1);
   if (ConverseCleanup() == CMI_RESCALE_POSTPONED) {
     CmiSetRescalePending(0);
-    g_removes = false;
+    g_removes = g_leaves = false;
     if (CkMyPe() == 0) finishOrder(CK_RESCALE_POSTPONED);
   }
 }
 
 void CkRescaleResume() {
-  g_removes = false;
+  g_removes = g_leaves = false;
   if (CmiRescaleMembershipChanged()) {
     if (g_startNode < 0) {
       g_startNode = g_oldNode;

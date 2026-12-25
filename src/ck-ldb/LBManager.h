@@ -471,6 +471,7 @@ class LBManager : public CBase_LBManager
     kRescaleRegions,     // _ckRescaleRefusedState: refused
     kRescaleChannels,
     kRescaleHandles,
+    kRescaleTrees,       // CkMulticastMgr section trees, if the request removes PEs: refused
     kRescaleAsync,       // +LBAsync or CkLBSetAsync on the PE: refused
     kRescalePeriod,      // +LBPeriod or SetLBPeriod on the PE: refused
     kRescaleLeft,        // elements on a PE that a request removes: refused

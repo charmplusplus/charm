@@ -1,17 +1,22 @@
 mainmodule shrink {
+  extern module CkMulticast;
   readonly CProxy_Main mainProxy;
   readonly CProxy_Cell cells;
   readonly CProxy_Branch branches;
   readonly CProxy_NodeBranch nodeBranches;
+  readonly CProxy_Extra extras;
   readonly int numCells;
   mainchare Main {
     entry Main(CkArgMsg *m);
     entry void next();
+    entry void inserted();
     entry [reductiontarget] void sum(CmiInt8 s);
     entry [reductiontarget] void census(int n[len], int len);
     entry [reductiontarget] void branchCount(int n);
     entry [reductiontarget] void nodeBranchCount(int n);
     entry void replied(CkDataMsg *m);
+    entry [reductiontarget] void lateCount(int n);
+    entry [reductiontarget] void extraCount(int n);
   };
   array [1D] Cell {
     entry Cell();
@@ -19,8 +24,19 @@ mainmodule shrink {
     entry void recv(int it, CmiInt8 v);
     entry void balance();
   };
+  array [6D] Extra {
+    entry Extra();
+    entry void balance();
+    entry void count();
+  };
+  group Late {
+    entry Late();
+    entry void ping();
+  };
   group Branch {
     entry Branch();
+    entry void make(int round);
+    entry void pingLate();
     entry void ping(int it);
   };
   nodegroup NodeBranch {

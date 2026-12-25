@@ -1692,6 +1692,7 @@ void LBManager::rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer,
   v[kRescalePeriod] = _lb_args.lbperiod() != -1.0 ? 1 : 0;
   v[kRescaleRounds] = (int)CkReductionOpenRounds(balancer);
   const CkReductionCounts& r = CkpvAccess(_ckReductionCounts);
+  v[kRescaleTrees] = step_rescale_drops ? (int)r.sectionTrees : 0;
   v[kRescaleSections] = (int)(r.sectionContributed - r.sectionReduced);
   v[kRescaleHolds] = (int)CkMigrationHeldRecords();
   v[kRescaleArrivals] = pendingArrivals;
@@ -1804,6 +1805,10 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
              "are live in the job: a rescale (+rescalable) with regions, counters or targets "
              "is not supported [combo M30]; destroy them (wait for their destroy callbacks) "
              "before requesting a rescale", when, v[kRescaleRegions]);
+  else if (v[kRescaleTrees] > 0)
+    snprintf(buf, n, "%s, sections delegated to CkMulticastMgr have %d tree entries [combo P49]: "
+             "their trees name the PEs of now, and this version cannot rebuild them: remove PEs "
+             "before the program builds sections", when, v[kRescaleTrees]);
   else if (v[kRescaleChannels] > 0)
     snprintf(buf, n, "%s, %d device channel ends (CkChannel) exist in the job: a rescale "
              "(+rescalable) with device channels is not supported [combo M32]; destroy the "

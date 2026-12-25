@@ -12,9 +12,16 @@
  * the counts against CkNumPes(). Every second iteration ends with a load
  * balancing step, after which Main counts the Cells on each PE. A request is
  * made at the start of an iteration when none is waiting; after its reply Main
- * checks CkNumPes(). Four iterations after the last rescale, Main waits for
- * quiescence and exits.
+ * checks CkNumPes(). At the start and after each rescale every PE creates a
+ * group (Late) and inserts elements into an array whose ids are not packed
+ * indices (Extra). Four iterations after the last rescale Main counts the
+ * Extras and the branches of every Late whose creating PE is still there, waits
+ * for quiescence and exits.
+ *
+ * -section: Main first delegates a section of the Cells to CkMulticastMgr;
+ * the first request must be refused for it, and no PE leaves.
  */
+#include "ckmulticast.h"
 #include "shrink.decl.h"
 #include <cstring>
 #include <string>
@@ -24,7 +31,10 @@
 /* readonly */ CProxy_Cell cells;
 /* readonly */ CProxy_Branch branches;
 /* readonly */ CProxy_NodeBranch nodeBranches;
+/* readonly */ CProxy_Extra extras;
 /* readonly */ int numCells;
+
+static const int EXTRAS = 4;  // per PE and round
 
 static CmiInt8 valueAfter(int index, int it) {
   CmiInt8 v = index + 1;
@@ -36,7 +46,10 @@ class Main : public CBase_Main {
   std::vector<std::vector<int>> lists;
   size_t requested = 0, carried = 0;
   int it = -1, waiting = 0, after = 0, expectPes;
-  bool quiet = false;
+  size_t made = 0;
+  int numExtras = 0, latePings = 0, numLate = 0;
+  bool quiet = false, section = false;
+  CProxySection_Cell sectionProxy;
 
   void part() {
     if (--waiting == 0) next();
@@ -45,6 +58,10 @@ class Main : public CBase_Main {
 public:
   Main(CkArgMsg *m) {
     for (int i = 1; i < m->argc; i++) {
+      if (!strcmp(m->argv[i], "-section")) {
+        section = true;
+        continue;
+      }
       std::vector<int> l;
       for (char *t = strtok(m->argv[i], ","); t != nullptr; t = strtok(nullptr, ","))
         l.push_back(atoi(t));
@@ -57,17 +74,41 @@ public:
     cells = CProxy_Cell::ckNew(numCells);
     branches = CProxy_Branch::ckNew();
     nodeBranches = CProxy_NodeBranch::ckNew();
+    extras = CProxy_Extra::ckNew();
+    if (section) {
+      sectionProxy = CProxySection_Cell::ckNew(cells, 0, numCells - 1, 2);
+      sectionProxy.ckSectionDelegate(CProxy_CkMulticastMgr(CProxy_CkMulticastMgr::ckNew()).ckLocalBranch());
+    }
     CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
+  }
+
+  void inserted() {
+    extras.doneInserting();
+    next();
   }
 
   void next() {
     if (quiet) {
+      if (waiting != 0 || latePings != numLate)
+        CkAbort("shrink: %d of %d Late groups answered\n", latePings, numLate);
       CkPrintf("shrink: PASSED, %d PEs at the end\n", CkNumPes());
       CkExit();
       return;
     }
+    if (made <= carried) {  // the first time before any rescale
+      if (made > 0) extras.beginInserting();
+      branches.make(made++);
+      numExtras += EXTRAS * CkNumPes();
+      CkStartQD(CkCallback(CkIndex_Main::inserted(), thisProxy));
+      return;
+    }
     if (carried == lists.size() && after++ == 4) {
       quiet = true;
+      waiting = 1;
+      extras.count();
+      // Every PE has made one in each round it was there for.
+      numLate = lateNow();
+      branches.pingLate();
       CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
       return;
     }
@@ -94,7 +135,10 @@ public:
     if (s != expected)
       CkAbort("shrink: iteration %d: sum %lld, expected %lld\n", it, (long long)s,
               (long long)expected);
-    if (it % 2 == 1) cells.balance();
+    if (it % 2 == 1) {
+      cells.balance();
+      extras.balance();
+    }
     part();
   }
 
@@ -122,10 +166,29 @@ public:
     part();
   }
 
+  int lateNow() const { return (int)made * CkNumPes(); }
+
+  void lateCount(int n) {
+    if (n != CkNumPes()) CkAbort("shrink: a Late group counted %d, expected %d\n", n, CkNumPes());
+    latePings++;
+  }
+  void extraCount(int n) {
+    if (n != numExtras) CkAbort("shrink: %d Extras, expected %d\n", n, numExtras);
+    waiting--;
+  }
+
   void replied(CkDataMsg *m) {
     const CkRescaleReply r = *(CkRescaleReply *)m->getData();
     delete m;
     CkPrintf("shrink: request %d: %s\n", r.seq, r.text);
+    if (section) {
+      if (r.outcome != CK_RESCALE_REFUSED || !strstr(r.text, "[combo P49]"))
+        CkAbort("shrink: the request was not refused for the section\n");
+      expectPes = CkNumPes();
+      lists.clear();
+      requested = 0;
+      return;
+    }
     if (r.outcome != CK_RESCALE_CARRIED_OUT) CkAbort("shrink: the request was not carried out\n");
     if (CkNumPes() != expectPes || CkNumNodes() != expectPes)
       CkAbort("shrink: %d PEs, expected %d\n", CkNumPes(), expectPes);
@@ -173,9 +236,42 @@ public:
   }
 };
 
+class Extra : public CBase_Extra {
+public:
+  Extra() { usesAtSync = true; }
+  Extra(CkMigrateMessage *) {}
+  void balance() { AtSync(); }
+  void ResumeFromSync() {}
+  void count() {
+    int one = 1;
+    contribute(sizeof(int), &one, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, extraCount), mainProxy));
+  }
+};
+
+class Late : public CBase_Late {
+public:
+  Late() {}
+  void ping() {
+    int one = 1;
+    contribute(sizeof(int), &one, CkReduction::sum_int,
+               CkCallback(CkReductionTarget(Main, lateCount), mainProxy));
+  }
+};
+
 class Branch : public CBase_Branch {
+  std::vector<CProxy_Late> late;
+
 public:
   Branch() {}
+  void make(int round) {
+    if (thisIndex != CkMyPe()) CkAbort("shrink: branch %d on PE %d\n", thisIndex, CkMyPe());
+    late.push_back(CProxy_Late::ckNew());
+    for (int k = 0; k < EXTRAS; k++) extras(round, CkMyPe(), k, 1, 2, 3).insert();
+  }
+  void pingLate() {
+    for (CProxy_Late &l : late) l.ping();
+  }
   void ping(int) {
     int one = 1;
     contribute(sizeof(int), &one, CkReduction::sum_int,

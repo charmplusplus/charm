@@ -170,12 +170,14 @@ class mCastEntry
         char flag;
 	char grpSec;
     public:
+        static void countTree(int n) { CkpvAccess(_ckReductionCounts).sectionTrees += n; }
+        ~mCastEntry() { countTree(-1); }
         mCastEntry(CkArrayID _aid): aid(_aid), numChild(0), localGrpElem(0), asm_msg(NULL),
                    asm_fill(0), oldc(NULL), newc(NULL), needRebuild(0), received(0), injected(0),
-                   expected(-1), freeRequested(0), flag(COOKIE_NOTREADY), grpSec(0) {}
+                   expected(-1), freeRequested(0), flag(COOKIE_NOTREADY), grpSec(0) { countTree(1); }
         mCastEntry(CkGroupID _gid): aid(_gid), numChild(0), localGrpElem(0), asm_msg(NULL),
                    asm_fill(0), oldc(NULL), newc(NULL), needRebuild(0), received(0), injected(0),
-                   expected(-1), freeRequested(0), flag(COOKIE_NOTREADY), grpSec(1) {}
+                   expected(-1), freeRequested(0), flag(COOKIE_NOTREADY), grpSec(1) { countTree(1); }
         mCastEntry(mCastEntry *);
         /// Check if this tree is only a branch and has a parent
         inline int hasParent() { return parentGrp.get_val()?1:0; }
@@ -394,6 +396,7 @@ mCastEntry::mCastEntry (mCastEntry *old):
   numChild(0), oldc(NULL), newc(NULL), received(0), injected(0), expected(-1), freeRequested(0),
   flag(COOKIE_NOTREADY), grpSec(old->isGrpSec())
 {
+  countTree(1);
   aid = old->aid;
   parentGrp = old->parentGrp;
   allElem = old->allElem;

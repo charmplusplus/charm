@@ -17,7 +17,7 @@ lbrescale.o: lbrescale.C lbrescale.decl.h
 	$(CHARMC) -c $<
 
 shrink: shrink.o
-	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
 
 shrink.decl.h shrink.def.h: shrink.ci
 	$(CHARMC) $<
@@ -319,6 +319,7 @@ endif
 	$(call shrinks,4,3 2 1 $(SHRINK_OPTS),1)
 	$(call shrinks,4,1 1 1 $(SHRINK_OPTS),1)
 	$(call shrinks,4,2 $(SHRINK_OPTS) +LBPeerDecision +LBScatterThreshold 1,3)
+	$(call shrinks,3,-section 1 $(SHRINK_OPTS),3)
 	$(call lbaborts,2,$(LB) -requestinmain,$(LB_NOT_STARTUP))
 	$(call lbaborts,2,$(LB) -requestoffpe0,$(LB_OFF_PE0))
 	$(call passes,2,-withhold,$(POSTPONED),$(WARN_ROUNDS))
