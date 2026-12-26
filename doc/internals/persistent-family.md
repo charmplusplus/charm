@@ -1606,7 +1606,17 @@ the manual's, in both modes ("What a program may rely on at
 `ResumeFromSync`"): a counter's action (for puts without a counter,
 quiescence detection or a destroy) says that puts have landed, and the owner
 changes a piece only after the origins that read it have signalled that
-their gets are done.
+their gets are done. `region_holds halo -nocounter` and `-nocounter -get`
+follow these rules with any balancer, in `make test` and `make
+test-messages`, and check that no transfer is lost across a migration: each
+owner checks its piece once quiescence is detected after the round (and,
+without the option, in `ckAboutToMigrate`, after the wait), counting the
+puts still on their way at its migration under the option; each getter
+checks its bytes at its get's `.done`, then signals the owner, whose action
+writes the next round's bytes. Without `requestCounts` the direct lines fail
+in two processes (a piece or a get without the round's bytes), and with a
+forwarded data message dropped the message-mode lines fail in two processes
+(a piece without its put; a get or signal lost, the watchdog).
 
 **Known limits of the home's decision.** A message for a deleted owner is
 dropped only where the element's home knows of the death

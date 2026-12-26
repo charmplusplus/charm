@@ -21,6 +21,8 @@ mainmodule region_holds {
     entry void roundDone(int i, int r, int fromPe, int pe);
     entry void ownerDone(int r);
     entry void nextRound();
+    entry void quiet();
+    entry [reductiontarget] void checked();
     entry void counted(CkReductionMsg *m);
   };
 
@@ -41,11 +43,15 @@ mainmodule region_holds {
     entry H();
     entry void take(CkTarget t);
     entry void takeHalo(int j, CkTarget t);
+    entry void takeSig(CkTarget t);
     entry void priorGone();
     entry void go(int r);
     entry void syncQueued(int r);
     entry void haloPut(int r);
     entry void qAction(CkDataMsg *m);
     entry void cAction(CkDataMsg *m);
+    entry void gAction(CkDataMsg *m);
+    entry void getDone();
+    entry void checkPiece(int r);
   };
 };

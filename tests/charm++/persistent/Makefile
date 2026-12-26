@@ -287,7 +287,9 @@ endif
 #   region_contents +p4 all   which alloc regions' contents a migration carries
 #   region_holds queued -exact, inflight, halo: the three step holds;
 #                             halo -nocounter -get -deferred: a count reply
-#                             waiting for a get (#4470)
+#                             waiting for a get (#4470); each get checked at
+#                             its .done, the owner's piece rewritten only after
+#                             its getter's signal (Q219)
 #   region_ready -split, -element   whenReady across steps, a round partly
 #                             filled at the step, an array origin
 #   region_device +p4, -step, -live   device regions under the mock device
@@ -487,6 +489,11 @@ test-full: test-pr
 	$(call run, ./region_holds +p4 halo -nocounter -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -delay 0 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -get -delay 0 $(STEP) )
+	$(call run, ./region_holds +p4 halo -nocounter -delay 0 +nordma $(STEP) +randomized_msgq )
+	$(call run, ./region_holds +p4 halo -nocounter -get -delay 0 $(STEP) +randomized_msgq )
+	$(call run, ./region_holds +p4 halo -nocounter -anylb -delay 500 +nordma +balancer GreedyRefineCentralLB )
+	$(call run, ./region_holds +p4 halo -nocounter -anylb -delay 0 -r 12 $(STEP) +MetaLB )
+	$(call run, ./region_holds +p4 halo -nocounter -get -anylb -delay 0 +balancer GreedyRefineCentralLB )
 	$(call run, ./region_holds +p4 halo -origins 2 -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -nocounter -origins 2 -delay 500 +nordma $(STEP) )
 	$(call run, ./region_holds +p4 halo -prior -delay 500 +nordma $(STEP) )

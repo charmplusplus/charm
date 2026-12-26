@@ -59,17 +59,25 @@
  *            before its round's action ran, and ckAboutToMigrate aborts
  *            (make test-holds-timing). Options:
  *            -nocounter  the target names no counter (puts without a
- *                        counter, the case of Ritvik's probe): the owner
- *                        checks its piece in ResumeFromSync (RotateLB only,
- *                        which migrates every owner, whose migration then
- *                        waits for the puts its origins reported)
+ *                        counter, the case of Ritvik's probe). An owner
+ *                        learns that such puts have landed only from
+ *                        quiescence detection (the manual), so each owner
+ *                        checks its piece once quiescence is detected after
+ *                        every element has resumed, with any balancer, in
+ *                        both modes. Without +region_messages an owner that
+ *                        migrates also checks its piece in ckAboutToMigrate:
+ *                        its migration waited for the puts its origins
+ *                        reported. Under the option a put still on its way
+ *                        at the owner's migration follows it (counted at
+ *                        ckAboutToMigrate, printed) and must be in the piece
+ *                        after quiescence
  *            -get        with -nocounter: the element gets the owner's piece
- *                        (B bytes, CkGet without a counter) instead of
- *                        putting, and calls AtSync at once; as the owner's
- *                        count request reaches it, it gets the piece again
- *                        (a hook, CkPersistentCountRequestHookForTest), so a
- *                        get is in flight at the request whenever the owner
- *                        is in another process: the reply goes once the
+ *                        (B bytes, CkGet without a counter, with .done)
+ *                        instead of putting, and calls AtSync at once; as the
+ *                        owner's count request reaches it, it gets the piece
+ *                        again (a hook, CkPersistentCountRequestHookForTest),
+ *                        so a get is in flight at the request whenever the
+ *                        owner is in another process: the reply goes once the
  *                        owner has applied the detach, after the get's data
  *                        is in place, so the owner is not packed under it
  *                        (checked with two processes and +nordma,
@@ -80,9 +88,13 @@
  *                        process, and with two when the origin migrated
  *                        into the owner's process (its own step decision
  *                        came first) before the request reached it. The
- *                        element checks
- *                        the bytes in ResumeFromSync; the owner writes the
- *                        next round's bytes there
+ *                        element checks the bytes of each get at its .done;
+ *                        once its gets are done and it has resumed, it
+ *                        signals the owner (a counter of 1 with no region,
+ *                        CkGet's rule), whose action writes the next round's
+ *                        bytes: the owner changes the piece only after its
+ *                        getter is done, so every get must read exactly the
+ *                        round's bytes, with any balancer, in both modes
  *            -origins K  K pieces (1 or 2), the j-th filled by the element
  *                        P / 2 + j indices further on, and a counter of K:
  *                        each owner has K origins (checked: K count replies
@@ -117,15 +129,8 @@
  * from an entry method it sends itself after the put at that priority: the
  * round has fired then, and its action is queued. In halo no owner asks for
  * counts (checked: none) and no halo hold exists, since the puts and gets
- * follow the owner. halo -nocounter without -get is skipped: nothing tells
- * the owner that an uncounted put issued before AtSync has landed by its
- * ResumeFromSync, where it checks the piece. With -get the element's
- * migration waits for its get's reply (a hold, holdGets, printed), so the get
- * completes before its ResumeFromSync, but the owner may answer it after its
- * own ResumeFromSync has refilled the piece (each PE resumes on its own): the
- * element accepts the owner's bytes of the round or of the next round (the
- * runs that read the next round's are printed), and anything else, an
- * untouched buffer included, fails.
+ * follow the owner; with -get the element's migration waits for its get's
+ * reply (a hold, holdGets, printed).
  */
 #include "region_holds.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere
@@ -230,7 +235,7 @@ public:
     }
     if (mode < 0) CkAbort("region_holds: give a mode\n");
     if (nOrigins < 1 || nOrigins > 2) CkAbort("region_holds: -origins is 1 or 2\n");
-    if (noCounter && (anyLb || prior)) CkAbort("region_holds: -nocounter goes with RotateLB and without -prior\n");
+    if (noCounter && prior) CkAbort("region_holds: -nocounter goes without -prior\n");
     if (getMode && (!noCounter || nOrigins != 1)) CkAbort("region_holds: -get goes with -nocounter and one origin\n");
     delete m;
     const int P = CkNumPes();
@@ -238,13 +243,6 @@ public:
     if (getMode && nElts > kMaxGetElts) CkAbort("region_holds: -get takes at most %d elements\n", kMaxGetElts);
     CkPrintf("region_holds: %s: %d elements, %d rounds, %d PEs, %d processes\n", modeNames[mode], nElts, rounds, P,
              CkNumNodes());
-    if (mode == HALO && noCounter && !getMode && CkPersistentMessageMode()) {
-      CkPrintf("region_holds: halo -nocounter skipped under +region_messages: a put without a counter issued before "
-               "AtSync follows the owner and may land after its ResumeFromSync, where the owner checks it (the step "
-               "does not order them; open question Q205)\n");
-      CkExit();
-      return;
-    }
     mainProxy = thisProxy;
     helpers = CProxy_Helper::ckNew();
     own = CProxy_Own::ckNew();
@@ -285,6 +283,14 @@ public:
   }
   void maybeNext() {
     if (doneN < nElts || (mode == INFLIGHT && !ownerRan)) return;
+    // halo -nocounter: the owners learn that the round's puts have landed
+    // from quiescence detection, then check their pieces (checkPiece)
+    if (mode == HALO && noCounter && !getMode) CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+    else next();
+  }
+  void quiet() { hProxy.checkPiece(round); }
+  void checked() { next(); }
+  void next() {
     if (round == rounds) helpers.count();
     else if (anyLb) CkStartQD(CkCallback(CkIndex_Main::nextRound(), thisProxy));  // MetaLB's samples
     else startRound(round + 1);
@@ -307,10 +313,9 @@ public:
       if (c[5] != 0 || c[6] != 0 || c[8] != 0)
         CkAbort("region_holds: halo: %llu count requests, %llu replies, %llu exact packs under +region_messages\n",
                 c[5], c[6], c[8]);
-      if (getMode)
-        CkPrintf("region_holds: halo -get: %llu migrations held for a get's reply, %llu gets read the next round's "
-                 "bytes\n",
-                 c[12], c[13]);
+      if (getMode) CkPrintf("region_holds: halo -get: %llu migrations held for a get's reply\n", c[12]);
+      else if (noCounter)
+        CkPrintf("region_holds: halo -nocounter: %llu puts were on their way at their owner's migration\n", c[13]);
     } else if (mode == HALO) {
       // every element owns a region fed by other elements, whose origins are
       // asked also in one process (there every contribution has landed when
@@ -359,7 +364,7 @@ class Helper : public CBase_Helper {
 public:
   int resumedRound = 0;  // queued: an element of this PE resumed in this round
   unsigned long long getsInFlight = 0;  // halo -get: requests here that met a get in flight
-  unsigned long long getsNext = 0;      // halo -get, +region_messages: gets that read the next round's bytes
+  unsigned long long putsCrossed = 0;   // halo -nocounter, +region_messages: puts not landed at the owner's pack
   Helper() {
     if (getMode) CkPersistentCountRequestHookForTest = requestHook;
   }
@@ -405,7 +410,7 @@ public:
     unsigned long long v[14] = {k.holdTransfers, k.holdQueued,    k.holdPending,     k.holdsReleased,
                                 k.holdCounts,    k.countRequests, k.countsReported,  k.repliesDeferred,
                                 k.packsExact,    k.packsOver,     getsInFlight,      k.holdGets + k.holdDestroys,
-                                k.holdGets,      getsNext};
+                                k.holdGets,      putsCrossed};
     contribute(sizeof(v), v, CkReduction::sum_ulong_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
 };
@@ -439,9 +444,12 @@ class H : public CBase_H {
   std::vector<char> buf, src, src2, priorBuf, gbuf;  // gbuf: -get, the get's destination
   CkRegion reg, priorReg;
   CkCounter Q, C;
+  CkCounter G;            // halo -get: the getter's signal that its gets of the round are done
   CkTarget tQ, tSelf, t;  // t: inflight, the owner's piece; halo: piece 0
   CkTarget t2;            // halo -origins 2: piece 1 of the element P / 2 + 1 indices back
+  CkTarget tSig;          // halo -get: the owner's G
   int round = 0, fromPe = -1, resumed = 0, qRound = 0, cRound = 0, reported = 0, readyParts = 0;
+  int gRound = 0, sigRound = 0, getsOut = 0;  // halo -get: G's round, the round signalled, gets not done
 
   CkCallback cbOf(int ep) const { return CkCallback(ep, thisProxy[thisIndex]); }
   // halo: P / 2 PEs away
@@ -450,16 +458,36 @@ class H : public CBase_H {
   int haloOwner(int j) const { return (thisIndex + 2 * nElts - half() - j) % nElts; }
   static int haloPat(int owner, int j) { return 1000 + 2 * owner + j; }
   void partReady() {
-    if (++readyParts == nOrigins + (prior ? 1 : 0)) mainProxy.ready();
+    if (++readyParts == nOrigins + (prior ? 1 : 0) + (getMode ? 1 : 0)) mainProxy.ready();
   }
   void checkHalo(int r) {
     for (int j = 0; j < nOrigins; j++)
       check(buf.data() + (size_t)j * bigBytes, bigBytes, haloPat(thisIndex, j), r, "the halo");
   }
+  bool haloLanded(int r) const {
+    for (int j = 0; j < nOrigins; j++)
+      if (!matches(buf.data() + (size_t)j * bigBytes, bigBytes, haloPat(thisIndex, j), r)) return false;
+    return true;
+  }
   bool actionsRan() const {
     if (mode == QUEUED) return qRound == round;
+    if (mode == HALO && getMode) return gRound == round && sigRound == round;
     if (mode == HALO) return cRound == round;
     return true;
+  }
+  // -get: a get of the owner's piece, checked at its .done (getDone)
+  void getPiece() {
+    getsOut++;
+    CkGet(gbuf.data(), bigBytes, t, CkPutOpts().done(cbOf(CkIndex_H::getDone())));
+  }
+  // -get: once the round's gets are done and the element has resumed (no get
+  // is issued after its ResumeFromSync), it tells the owner, which may then
+  // change its piece (CkGet's rule)
+  void maybeSignal() {
+    if (getsOut > 0 || sigRound == round || (round < rounds && resumed != round)) return;
+    sigRound = round;
+    CkSignal(tSig);
+    maybeDone();
   }
   void maybeDone() {
     if (reported == round || !actionsRan() || (round < rounds && resumed != round)) return;
@@ -482,6 +510,11 @@ public:
       for (int j = 0; j < nOrigins; j++) {
         const int o = (thisIndex + half() + j) % nElts;
         thisProxy[o].takeHalo(j, noCounter ? reg.target(j, thisProxy[o]) : reg.target(j, C, thisProxy[o]));
+      }
+      if (getMode) {  // the getter signals G once its gets of the round are done
+        const int o = (thisIndex + half()) % nElts;
+        G = CkCounter(1, cbOf(CkIndex_H::gAction(NULL)));
+        thisProxy[o].takeSig(G.target(thisProxy[o]));
       }
       if (prior) {
         // a contribution through a second region, which is then destroyed (cAction)
@@ -512,6 +545,11 @@ public:
     p | reg;
     p | Q;
     p | C;
+    p | G;
+    p | tSig;
+    p | gRound;
+    p | sigRound;
+    p | getsOut;
     p | tQ;
     p | tSelf;
     p | t;
@@ -540,7 +578,15 @@ public:
   // the migration came after the cause cleared
   void ckAboutToMigrate() override {
     ArrayElement::ckAboutToMigrate();
-    if (mode == HALO && noCounter) return;  // checked in ResumeFromSync
+    if (mode == HALO && noCounter) {
+      if (getMode) return;  // each get is checked at its .done
+      // without the option the migration waited for the puts its origins
+      // reported; under it a put on its way follows the owner, and every
+      // piece is checked after quiescence (checkPiece)
+      if (!CkPersistentMessageMode()) checkHalo(round);
+      else if (!haloLanded(round)) helpers.ckLocalBranch()->putsCrossed++;
+      return;
+    }
     // message mode: a put may still be on its way (in queued, a message to
     // itself not yet handled at the step), and follows the owner
     if (CkPersistentMessageMode()) return;
@@ -555,6 +601,10 @@ public:
   }
   void takeHalo(int j, CkTarget tg) {
     (j == 0 ? t : t2) = tg;
+    partReady();
+  }
+  void takeSig(CkTarget tg) {
+    tSig = tg;
     partReady();
   }
   void go(int r) {
@@ -615,13 +665,13 @@ public:
       s.assign(bigBytes, 0);
       if (getMode) {  // reads the owner's piece, which the owner's migration then waits for
         gbuf.assign(bigBytes, 0);
-        CkGet(gbuf.data(), bigBytes, t);
+        getPiece();
         continue;
       }
       fill(s.data(), bigBytes, haloPat(haloOwner(j), j), r);
       CkPut(j == 0 ? t : t2, s.data(), bigBytes);
     }
-    if (r == rounds && noCounter) cRound = r;  // nothing to wait for in the last round
+    if (r == rounds && noCounter && !getMode) cRound = r;  // nothing to wait for in the last round
     if (getMode) syncRoundHere[thisIndex].store(r);
     if (r < rounds) AtSync();
     else maybeDone();
@@ -635,24 +685,24 @@ public:
   // unless the owner is in this process (syncRoundHere)
   void getAgain(int owner) {
     if (round >= rounds) return;
-    CkGet(gbuf.data(), bigBytes, t);
+    getPiece();
     if (syncRoundHere[owner].load() != round) helpers.ckLocalBranch()->getsInFlight++;
+  }
+  void getDone() {
+    check(gbuf.data(), bigBytes, haloPat(haloOwner(0), 0), round, "the get");
+    getsOut--;
+    maybeSignal();
+  }
+  // halo -nocounter: quiescence was detected after the round, so its puts have landed
+  void checkPiece(int r) {
+    checkHalo(r);
+    contribute(CkCallback(CkReductionTarget(Main, checked), mainProxy));
   }
   void ResumeFromSync() override {
     resumed = round;
-    if (mode == HALO && noCounter) {  // every reported put has landed before the migration
-      if (getMode) {
-        // +region_messages: the owner may have answered after its own ResumeFromSync
-        const int p = haloPat(haloOwner(0), 0);
-        if (CkPersistentMessageMode() && matches(gbuf.data(), bigBytes, p, round + 1))
-          helpers.ckLocalBranch()->getsNext++;
-        else
-          check(gbuf.data(), bigBytes, p, round, "the get");
-        fill(buf.data(), bigBytes, haloPat(thisIndex, 0), round + 1);  // read in the next round
-      } else {
-        checkHalo(round);
-      }
-      cRound = round;
+    if (mode == HALO && noCounter) {
+      if (getMode) maybeSignal();
+      else cRound = round;  // its piece is checked after quiescence (checkPiece)
     }
     if (mode == QUEUED) helpers.ckLocalBranch()->resumedRound = round;
     maybeDone();
@@ -670,6 +720,18 @@ public:
   void priorGone() {
     tSelf = CkTarget();
     partReady();
+  }
+  // -get: the getter's gets of round r are done; the next round's get reads
+  // the bytes written here (the last round's signal can come before go)
+  void gAction(CkDataMsg* m) {
+    const int r = (int)CkGetRefNum(m);
+    delete m;
+    if (r != round && r != round + 1)
+      CkAbort("region_holds: element %d: G's round %d in round %d\n", thisIndex, r, round);
+    fill(buf.data(), bigBytes, haloPat(thisIndex, 0), r + 1);
+    gRound = r;
+    G.rearm(1);
+    maybeDone();
   }
   void cAction(CkDataMsg* m) {
     const int r = (int)CkGetRefNum(m) - (prior ? 1 : 0);
