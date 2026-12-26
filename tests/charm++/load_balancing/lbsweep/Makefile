@@ -371,12 +371,13 @@ test: lbsweep sync_resume_check
 ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	# -stall 1: element 0 holds its move with ReadyMigrate(false); the stall
 	# reports of PE 0 (the held move) and PE 1 (the missing arrival) must print.
-	# PE 1's count is taken when its report prints, so other arrivals may still
-	# be in flight then: it waits for one or more.
+	# Each PE's arrival count is taken when its report prints, so arrivals may
+	# still be in flight then: PE 0's line may count any number of them, PE 1's
+	# one or more.
 	$(call run, ./sync_resume_check +p4 -mode 0 -steps 2 -expectsync 2 -stall 1 +LBStallReportDelay 0 +balancer RotateLB) > stall.out 2>&1 || { cat stall.out; exit 1; }
 	cat stall.out
 	grep -qF "[0] LBManager: step 0 has not resumed" stall.out
-	grep -qF "waits for 0 arrival(s) and holds 1 move(s)" stall.out
+	grep -qE "^\[0\] LBManager: step 0 has not resumed .* waits for [0-9]+ arrival\(s\) and holds 1 move\(s\)" stall.out
 	grep -qE "^\[1\] LBManager: step 0 has not resumed .* waits for [1-9][0-9]* arrival\(s\) and holds 0 move\(s\)" stall.out
 	grep -qF -- "-> PE 1: its migration window is closed" stall.out
 	grep -qF "+LBNoSyncResume gives per-PE resume" stall.out
