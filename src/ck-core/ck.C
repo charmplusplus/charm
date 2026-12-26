@@ -2287,7 +2287,6 @@ void CkSendMsgBranchMultiImmediate(int eIdx,void *msg,CkGroupID gID,int npes,con
   _TRACE_CREATION_DONE(1);      // since it only creates one creation event.
 #else
   _sendMsgBranchMulti(eIdx, msg, gID, npes, pes);
-  CpvAccess(_qd)->create(-npes);
 #endif
   _STATS_RECORD_SEND_BRANCH_N(npes);
   CpvAccess(_qd)->create(npes);
@@ -2365,9 +2364,16 @@ static inline void _sendMsgNodeBranchMulti(int eIdx, void *msg, CkGroupID gID,
 {
   envelope *env = _prepareMsgBranch(eIdx,msg,gID,ForNodeBocMsg);
   _TRACE_CREATION_N(env, npes);
-  for (int i=0; i<npes; i++) {
-    _CldNodeEnqueue(nodes[i], env, _infoIdx);
+  // Each enqueue consumes its message: all nodes but the last get a copy of the packed message.
+  if (npes > 1) CkPackMessage(&env);
+  const int len = env->getTotalsize();
+  for (int i=0; i<npes-1; i++) {
+    envelope *copy = (envelope *)CmiAlloc(len);
+    CmiMemcpy(copy, env, len);
+    _CldNodeEnqueue(nodes[i], copy, _infoIdx);
   }
+  if (npes > 0) _CldNodeEnqueue(nodes[npes-1], env, _infoIdx);
+  else CmiFree(env);
   _TRACE_CREATION_DONE(1);  // since it only creates one creation event.
 }
 
@@ -2443,7 +2449,6 @@ void CkSendMsgNodeBranchMultiImmediate(int eIdx,void *msg,CkGroupID gID,int npes
   _noCldEnqueueMulti(npes, nodes, env);
 #else
   _sendMsgNodeBranchMulti(eIdx, msg, gID, npes, nodes);
-  CpvAccess(_qd)->create(-npes);
 #endif
   _STATS_RECORD_SEND_NODE_BRANCH_N(npes);
   CpvAccess(_qd)->create(npes);

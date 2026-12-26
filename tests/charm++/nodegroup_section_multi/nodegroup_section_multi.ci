@@ -1,0 +1,19 @@
+mainmodule nodegroup_section_multi {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_NG ngProxy;
+  readonly int rounds;
+  readonly int payloadLen;
+
+  mainchare Main {
+    entry Main(CkArgMsg* m);
+    entry void delivered(int kase, int round, int node);
+    entry void quiet();
+  };
+
+  nodegroup NG {
+    entry NG();
+    entry void send(int kase, int round);
+    entry void recv(int kase, int round, int sender, int n, int data[n]);
+    entry [immediate] void recvImmediate(int kase, int round, int sender, int n, int data[n]);
+  };
+};

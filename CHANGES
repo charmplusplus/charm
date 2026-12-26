@@ -182,7 +182,14 @@ Since beta1:
   CkArrayOptions (#4454); the broadcast epoch after 2^31 broadcasts
   (#4322). HilbertArrayMap when the PEs of a host are not numbered
   consecutively (#4531). Crashes after one of two bound arrays, or all
-  its elements by a broadcast of ckDestroy, was destroyed (#4460).
+  its elements by a broadcast of ckDestroy, was destroyed (#4460). A
+  nodegroup section multicast to two or more nodes sends each node its
+  own copy of the message; every node after the first was sent the same,
+  already consumed message, which crashed or delivered it corrupted or
+  twice. Quiescence detection now fires after an immediate group or
+  nodegroup section multicast (an [immediate] entry sent through a
+  section proxy, or CkDynSendGroupMulti with CKDYN_SEND_IMMEDIATE); the
+  multicast counted no messages created, so it never fired.
 
 - Fixed: a synchronous ckNew of a chare array (and CkDynCreateArray)
   called off PE 0 now aborts with a message naming the remedy. In a
