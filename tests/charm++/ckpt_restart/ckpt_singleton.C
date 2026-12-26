@@ -1,24 +1,32 @@
 // Restart of singleton (plain) chares when some were deleted before the
 // checkpoint.
 //
-// Main creates kChares singleton chares, the last two on PE 1; their ids have
-// their home on PE 0. One on each PE (tags 2 and 4) deletes itself; then Main
-// writes a disk checkpoint. A restart on the same PE count must restore every
-// surviving chare under its id, and the home's record of the chares on PE 1.
-// Main holds the chares' own handles (id and PE) and the ones ckNew returned
-// (the same ids, without the PE). After the restart it asks each surviving
-// chare for its tag and value through both, and through the second from the
-// last PE (group R).
+// Main creates kMain chares, the last two on PE 1; their ids have their home on
+// PE 0. Group R's last branch creates one more on PE 0, whose home is that
+// branch's PE. One on each PE (tags 2 and 4) deletes itself; then Main writes a
+// disk checkpoint. A restart on the same PE count must restore every surviving
+// chare under its id, and each home's record of the chares on other PEs, and
+// nothing else. Main holds the chares' own handles (id and PE) and the ones
+// ckNew returned (the same ids, without the PE). After the restart it asks each
+// surviving chare for its tag and value through both, and through the second
+// from the last PE, and each PE for its number of table entries.
 //
-// Main's migration constructor creates one more chare (tag kChares), as
+// Main's migration constructor creates one more chare (tag kFresh), as
 // ChaNGa's does: its id must differ from the restored ones, also after a
 // restart from a checkpoint that a restarted run wrote (-again).
 //
 //   ./ckpt_singleton +p2                    writes the checkpoint to singleton.log
+//   ... -twice                              then deletes chare 3, the last on PE 1,
+//                                           and R's, the last whose home that
+//                                           is, and writes a second checkpoint
+//                                           over the first; restart it with
+//                                           -twice too
 //   ./ckpt_singleton +p2 +restart singleton.log
 //                                           checks the surviving chares
 //   ... -again                              then writes a checkpoint to
 //                                           singleton2.log
+//   ... -greet                              chares 0 and 1 send to each other
+//                                           while they are restored
 //   ... -send-deleted                       then sends to a deleted chare by its
 //                                           own handle: must abort ("no longer
 //                                           exists")
@@ -35,18 +43,16 @@
 //                                           or with -own-ids by the chare's own
 //                                           handle) must abort with a message
 //                                           that says so
+//   ... -fresh-only [-again]                sends only to the chares restarted
+//                                           runs created
 #include "ckpt_singleton.decl.h"
+#include "cksingleton.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ CProxy_R relays;
-
-static const int kChares = 5;  // tags 2, 4 deleted; 0, 1, 3 survive
-static bool deadTag(int tag) { return tag == 2 || tag == 4; }
-static int peOf(int tag) { return tag == 3 || tag == 4 ? 1 : 0; }
-static int valueOf(int tag) { return 1000 + 7 * tag; }
 
 static bool hasArg(const char *flag) {
   char **argv = CkGetArgv();
@@ -55,15 +61,25 @@ static bool hasArg(const char *flag) {
   return false;
 }
 
+static const int kMain = 5, kChares = kMain + 1;  // the last is R's
+static const int kFresh = kChares, kNested = kChares + 1;
+static bool deadTag(int tag) { return tag == 2 || tag == 4 || (tag >= 3 && tag < kChares && hasArg("-twice")); }
+static int peOf(int tag) { return tag == 3 || tag == 4 ? 1 : 0; }
+static int valueOf(int tag) { return 1000 + 7 * tag; }
+
 class Main : public CBase_Main {
   std::vector<CProxy_S> s;  // the chares' own handles
   std::vector<CProxy_S> v;  // the handles ckNew returned
   std::vector<CProxy_S> older;  // the chares earlier restarts created
-  int died_ = 0;
+  int known = 0;     // handles that arrived
+  int pending = 0;   // answers to wait for before a checkpoint
+  int checkpoints = 0;
   int replies = 0;
   bool restarted = false;  // not pupped: true only in the restarted run
   bool again = false;      // not pupped: writing a second checkpoint
   CProxy_S fresh;          // not pupped: the chare the restarted Main creates
+
+  static CProxy_S make(int tag) { return CProxy_S(CProxy_S::ckNew(tag, valueOf(tag), peOf(tag))); }
 
  public:
   Main(CkArgMsg *m) {
@@ -72,47 +88,59 @@ class Main : public CBase_Main {
     relays = CProxy_R::ckNew();
     s.resize(kChares);
     v.resize(kChares);
-    v[0] = CProxy_S(CProxy_S::ckNew(0, valueOf(0), 0));
+    for (int t = 0; t < kMain; t++) v[t] = make(t);
+    relays[CkNumPes() - 1].create(kMain);
   }
-  Main(CkMigrateMessage *m) : CBase_Main(m), restarted(true) {
-    fresh = CProxy_S(CProxy_S::ckNew(kChares, valueOf(kChares), 0));
-  }
+  Main(CkMigrateMessage *m) : CBase_Main(m), restarted(true) { fresh = make(kFresh); }
 
   void pup(PUP::er &p) {
     p | s;
     p | v;
     p | older;
-    p | died_;
+    p | checkpoints;
   }
 
   void created(int tag, CProxy_S proxy) {
-    if (tag == kChares) return;  // the restarted Main's chare
-    if (tag == kChares + 1) {    // a restored chare's (-nested)
+    if (tag == kFresh) return;  // the restarted Main's chare
+    if (tag == kNested) {       // a restored chare's (-nested)
       checkNew(proxy);
+      if (sameChare(proxy, fresh)) CkAbort("ckpt_singleton: two new chares have one id\n");
       CkPrintf("ckpt_singleton: the chare created during the restore runs\n");
+      replied();
       return;
     }
     s[tag] = proxy;
-    if (tag + 1 < kChares) {
-      v[tag + 1] = CProxy_S(CProxy_S::ckNew(tag + 1, valueOf(tag + 1), peOf(tag + 1)));
-      return;
-    }
-    for (int t = 0; t < kChares; t++)
-      if (deadTag(t)) s[t].die();
+    haveHandle();
+  }
+  void handle(int tag, CProxy_S proxy) {
+    v[tag] = proxy;
+    haveHandle();
+  }
+  void haveHandle() {
+    if (++known < kChares + 1) return;
+    pending = 4;
+    s[0].setPeer(v[1], 1);  // one through each kind of handle
+    s[1].setPeer(s[0], 0);
+    s[2].die();
+    s[4].die();
   }
 
-  void died(int tag) {
-    int want = 0;
-    for (int t = 0; t < kChares; t++) want += deadTag(t);
-    if (++died_ < want) return;
-    CkPrintf("ckpt_singleton: %d chares, %d deleted; writing a checkpoint to "
-             "singleton.log\n", kChares, died_);
+  void done() {
+    if (--pending > 0) return;
+    checkpoints++;
+    CkPrintf("ckpt_singleton: writing checkpoint %d to singleton.log\n", checkpoints);
     CkStartCheckpoint("singleton.log", CkCallback(CkIndex_Main::checkpointed(), thisProxy));
   }
 
   void checkpointed() {
     if (!restarted) {
       CkPrintf("ckpt_singleton: checkpoint written\n");
+      if (hasArg("-twice") && checkpoints == 1) {
+        pending = 2;
+        s[3].die();
+        s[kMain].die();
+        return;
+      }
       CkExit();
       return;
     }
@@ -123,38 +151,63 @@ class Main : public CBase_Main {
     }
     CkPrintf("ckpt_singleton: restarted on %d PEs\n", CkNumPes());
     checkNew(fresh);
-    for (CProxy_S &o : older) o.report(kChares);
-    for (int t = 0; t < kChares; t++)
-      if (!deadTag(t)) {
-        if (!ownIdsOnly()) {
-          v[t].report(t);
-          relays[CkNumPes() - 1].relay(v[t], t);
+    for (CProxy_S &o : older) o.report(kFresh);
+    if (!hasArg("-fresh-only")) {
+      for (int t = 0; t < kChares; t++)
+        if (!deadTag(t)) {
+          if (!ownIdsOnly()) {
+            v[t].report(t);
+            relays[CkNumPes() - 1].relay(v[t], t);
+          }
+          s[t].report(t);
         }
-        s[t].report(t);
-      }
-    if (!ownIdsOnly()) fresh.report(kChares);
+      relays.entries();
+    }
+    if (!ownIdsOnly()) fresh.report(kFresh);
   }
 
   static bool ownIdsOnly() { return hasArg("-own-ids"); }
+  static bool sameChare(const CProxy_S &a, const CProxy_S &b) {
+    return a.ckGetChareID().objPtr == b.ckGetChareID().objPtr;
+  }
 
   // A chare created in the restarted run: no restored chare has its id.
   void checkNew(CProxy_S p) {
-    const void *id = p.ckGetChareID().objPtr;
     for (const std::vector<CProxy_S> *l : {&v, &older})
       for (const CProxy_S &o : *l)
-        if (o.ckGetChareID().objPtr == id)
-          CkAbort("ckpt_singleton: a new chare has the id of a restored one\n");
+        if (sameChare(o, p)) CkAbort("ckpt_singleton: a new chare has the id of a restored one\n");
+  }
+
+  // On 2 PEs: PE 0 has its own chares and is the home of all but R's; PE 1 has
+  // its own and is the home of R's.
+  void entriesAre(int pe, int n) {
+    int want = 0;
+    for (int t = 0; t < kChares; t++)
+      if (!deadTag(t)) want += peOf(t) == pe || (t == kMain ? CkNumPes() - 1 : 0) == pe;
+    if (pe == 0) want += 1 + older.size() + hasArg("-nested");  // a nested chare's creation message is held here or it is alive
+    if (n != want)
+      CkAbort("ckpt_singleton: PE %d has %d singleton table entries after the restart, not %d\n",
+              pe, n, want);
+    replied();
   }
 
   void reported(int want, int tag, int value, int pe) {
     if (tag != want || deadTag(tag) || value != valueOf(tag) || pe != peOf(tag))
       CkAbort("ckpt_singleton: the chare sent to as tag %d reported tag %d, value %d, "
               "PE %d\n", want, tag, value, pe);
-    int expect = 0;
-    for (int t = 0; t < kChares; t++) expect += !deadTag(t);
-    if (!ownIdsOnly()) expect = 3 * expect + 1 + older.size();  // + the restarted Main's chare
+    replied();
+  }
+
+  void replied() {
+    int expect = older.size() + 1;  // + the restarted Main's chare
+    if (!hasArg("-fresh-only")) {
+      for (int t = 0; t < kChares; t++) expect += deadTag(t) ? 0 : 3;
+      expect += CkNumPes();
+      expect += hasArg("-nested") ? 1 : 0;
+      expect += hasArg("-greet") ? 2 : 0;
+    }
     if (++replies < expect) return;
-    CkPrintf("ckpt_singleton: %d replies from the restored chares and the one "
+    CkPrintf("ckpt_singleton: %d replies from the restored chares and those "
              "created in the restart, each from the right chare with its state\n",
              replies);
     if (hasArg("-again")) {
@@ -188,18 +241,18 @@ class Main : public CBase_Main {
 class S : public CBase_S {
   int tag = -1;
   int value = -1;
+  int peerTag = -1;
+  CProxy_S peer;
 
  public:
-  S(int t, int v) : tag(t), value(v) {
-    mainProxy.created(tag, CProxy_S(thishandle));
-  }
+  S(int t, int v) : tag(t), value(v) { mainProxy.created(tag, CProxy_S(thishandle)); }
   S(CkMigrateMessage *m) : CBase_S(m) {
     // -nested: the first restored chare creates one more while the others are
     // still being restored.
     static bool created = false;
     if (CkMyPe() == 0 && !created && hasArg("-nested")) {
       created = true;
-      CProxy_S::ckNew(kChares + 1, valueOf(kChares + 1), 0);
+      CProxy_S::ckNew(kNested, valueOf(kNested), 0);
     }
   }
 
@@ -207,10 +260,20 @@ class S : public CBase_S {
     CBase_S::pup(p);
     p | tag;
     p | value;
+    p | peerTag;
+    p | peer;
+    // Of chares 0 and 1, one is not restored yet when the other sends to it.
+    if (p.isUnpacking() && peerTag >= 0 && hasArg("-greet")) peer.report(peerTag);
+  }
+
+  void setPeer(CProxy_S p, int t) {
+    peer = p;
+    peerTag = t;
+    mainProxy.done();
   }
 
   void die() {
-    mainProxy.died(tag);
+    mainProxy.done();
     delete this;
   }
 
@@ -221,7 +284,11 @@ class R : public CBase_R {
  public:
   R() {}
   R(CkMigrateMessage *m) : CBase_R(m) {}
+  void create(int tag) {
+    mainProxy.handle(tag, CProxy_S(CProxy_S::ckNew(tag, valueOf(tag), peOf(tag))));
+  }
   void relay(CProxy_S s, int want) { s.report(want); }
+  void entries() { mainProxy.entriesAre(CkMyPe(), CkSingletonEntries()); }
 };
 
 #include "ckpt_singleton.def.h"

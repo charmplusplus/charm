@@ -4,19 +4,27 @@
 // entry left:
 //  0 messages sent before the chares are placed, from the creator and, with
 //    the ids ckNew returned, from every PE;
-//  1 chares that delete themselves in the constructor, so that the death
-//    notice can reach the home before the location notice (counted);
-//  2 a PE that is neither the home nor the chare's learns where it is: one
-//    forward by the home, then none;
+//  1 a death notice handled before the location notice, and chares that delete
+//    themselves in the constructor, where that can happen (counted);
+//  2 a PE that is neither the home nor the chare's learns where it is: a burst
+//    of messages through the home causes one location notice, and none goes
+//    through the home after it;
 //  3 chares created with a null CkChareID*, addressed by their own proxies;
-//  4 many short-lived chares: the table stays small;
+//  4 many short-lived chares: the table shrinks to its smallest size;
 //  5 queens search: an unknown number of answers from children to parents;
 //  6 the same, where the root terminates the tree after a few answers, before
-//    most of it exists.
+//    most of it exists;
+//  7 a chare whose class has another base before Chare, and which copies
+//    itself by value, is addressable until it is deleted, and then gone;
+//  8 a zero-copy message through a home that is neither the sender's PE nor
+//    the chare's.
 //
 //   ./singleton_ids +pN [-churn <batches>]
 //   ./singleton_ids +pN -late [-own]     a message to a deleted chare: must
 //                                        abort ("no longer exists")
+//   ./singleton_ids +pN -late -mixed     the same for phase 7's class
+//   ./singleton_ids +pN -badhandle <pe>  a send through a handle without an id
+//                                        that names this PE: must abort
 #include "singleton_ids.decl.h"
 #include "cksingleton.h"
 #include <cstdlib>
@@ -26,7 +34,7 @@
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ CProxy_Mgr mgr;
 
-static const int kTargets = 40, kHits = 5, kRounds = 50, kBatch = 1000;
+static const int kTargets = 40, kHits = 5, kRounds = 50, kBurst = 20, kBatch = 1000;
 static const int kQueens = 7, kSolutions = 40, kEnough = 3;
 
 static CmiUInt8 idOfHandle(const CkChareID &c) { return CkSingletonId(c.objPtr); }
@@ -34,8 +42,9 @@ static CmiUInt8 idOfHandle(const CkChareID &c) { return CkSingletonId(c.objPtr);
 class Main : public CBase_Main {
   int phase = -1, churn = 20, batch = 0;
   int answers = 0, owns = 0;
-  bool late = false, own = false, isInPlace = false;
+  bool late = false, own = false, mixed = false, sentLate = false;
   CProxy_Target target, ownHandle;
+  CProxy_Mixed mixedChare;
 
  public:
   Main(CkArgMsg *m) {
@@ -43,21 +52,38 @@ class Main : public CBase_Main {
       if (!strcmp(m->argv[i], "-churn") && i + 1 < m->argc) churn = atoi(m->argv[++i]);
       else if (!strcmp(m->argv[i], "-late")) late = true;
       else if (!strcmp(m->argv[i], "-own")) own = true;
+      else if (!strcmp(m->argv[i], "-mixed")) mixed = true;
+      else if (!strcmp(m->argv[i], "-badhandle") && i + 1 < m->argc) {
+        CkChareID c;
+        c.onPE = atoi(m->argv[++i]);
+        c.objPtr = (void *)3;  // as an older checkpoint's: a table index
+        phase = 100;
+        sentLate = true;
+        CProxy_Target(c).hit(0);
+      }
     }
     delete m;
     mainProxy = thisProxy;
     mgr = CProxy_Mgr::ckNew();
     if (late) {
-      target = CProxy_Target::ckNew(1, CkNumPes() - 1);
       phase = 100;
-      target.hit(0);  // its last
+      if (mixed) {
+        mixedChare = CProxy_Mixed::ckNew(CkNumPes() - 1);
+        mixedChare.die();
+      } else {
+        target = CProxy_Target::ckNew(1, CkNumPes() - 1);
+        target.hit(0);  // its last
+      }
     }
     CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
   }
 
   void next() {
     if (phase == 100) {
-      (own ? ownHandle : target).hit(0);
+      if (sentLate) CkAbort("singleton_ids: a message that must abort was dropped or delivered\n");
+      sentLate = true;
+      if (mixed) mixedChare.copy();
+      else (own ? ownHandle : target).hit(0);
       CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
       return;
     }
@@ -73,7 +99,8 @@ class Main : public CBase_Main {
     if (phase == 3) CkPrintf("phase 3: %d chares without an id at the creator\n", owns);
     if (phase == 4 && ++batch < churn) phase--;
     else if (phase == 4) CkPrintf("phase 4: %d chares on each PE, the table shrinks to %ld slots\n", churn * kBatch, v[2]);
-    if (phase == 4 && v[2] > 16 * kBatch * CkNumPes()) CkAbort("singleton_ids: a table grew to %ld slots\n", v[2]);
+    if (phase == 4 && v[2] != 1L << ck::singleton::Table::MIN_LOG2)
+      CkAbort("singleton_ids: an empty table has %ld slots\n", v[2]);
     if (phase == 5 && answers != kSolutions) CkAbort("singleton_ids: %d solutions, not %d\n", answers, kSolutions);
     if (phase == 5) CkPrintf("phase 5: %d answers\n", answers);
     if (phase == 6 && answers < kEnough) CkAbort("singleton_ids: %d answers\n", answers);
@@ -99,6 +126,7 @@ class Main : public CBase_Main {
         break;
       }
       case 1:
+        deathFirst();
         for (int i = 0; i < kTargets; i++)
           for (int pe = 0; pe < P; pe++) CProxy_Brief::ckNew(2, pe);
         break;
@@ -108,7 +136,6 @@ class Main : public CBase_Main {
           break;
         }
         target = CProxy_Target::ckNew(-1, 1);
-        target.hit(-2);  // answers with inPlace
         return CkStartQD(CkCallback(CkIndex_Main::inPlace(), thisProxy));
       case 3: mgr.makeOwn(kTargets); break;
       case 4: mgr.spawn(kBatch); break;
@@ -116,6 +143,11 @@ class Main : public CBase_Main {
         answers = 0;
         CProxy_Node::ckNew(thishandle, true, std::vector<int>(), ph == 5 ? kQueens : kQueens + 1);
         break;
+      case 7:
+        mixedChare = CProxy_Mixed::ckNew(P - 1);
+        mixedChare.copy();
+        return CkStartQD(CkCallback(CkIndex_Main::mixedCreated(), thisProxy));
+      case 8: mgr[P - 1].sendZc(CProxy_Zc::ckNew(P > 1 ? 1 : 0)); break;
       default:
         CkPrintf("singleton_ids: PASS\n");
         CkExit();
@@ -124,16 +156,49 @@ class Main : public CBase_Main {
     CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
   }
 
+  // PE 0 is the home of an id whose death notice arrives first. The table is empty.
+  void deathFirst() {
+    const CmiUInt8 id = CkSingletonReserve();
+    auto notice = [&](int type) {
+      envelope *e = UsrToEnv(_allocMsg(type, 0));
+      e->setVidPtr((void *)(uintptr_t)id);
+      e->setNoticePe(CkMyPe());
+      e->setSrcPe(CkMyPe());
+      CkMigrationStarted();  // as the sender counts it
+      return e;
+    };
+    envelope *death = notice(DeleteVidMsg), *location = notice(FillVidMsg);
+    const CmiUInt8 first = CkpvAccess(_singletons).deathsFirst;
+    CkSingletonDeathNotice(death);
+    if (CkSingletonEntries() != 1 || CkpvAccess(_singletons).deathsFirst != first + 1)
+      CkAbort("singleton_ids: the home forgot a chare before its location notice\n");
+    CkSingletonLocationNotice(location);
+    if (CkSingletonEntries() != 0) CkAbort("singleton_ids: the home kept a dead chare\n");
+    CmiFree(death);
+    CmiFree(location);
+  }
+
   long forwards = 0;
+  long forwarded() const { return CkpvAccess(_singletons).homeForwards - forwards; }
   void inPlace() {
     forwards = CkpvAccess(_singletons).homeForwards;
+    mgr[2].burst(target, kBurst);
+    CkStartQD(CkCallback(CkIndex_Main::burstDone(), thisProxy));
+  }
+  void burstDone() {
+    if (forwarded() != kBurst) CkAbort("singleton_ids: the home forwarded %ld of the first %d messages\n", forwarded(), kBurst);
     mgr[2].ping(target, kRounds);
   }
-  void learned() {
-    const long n = CkpvAccess(_singletons).homeForwards - forwards;
-    if (n != 1) CkAbort("singleton_ids: the home forwarded %ld of %d messages, not 1\n", n, kRounds);
-    CkPrintf("phase 2: the home forwarded %ld of %d messages from a third PE\n", n, kRounds);
+  void learned(int notices) {
+    if (notices != 1) CkAbort("singleton_ids: %d location notices for a burst, not 1\n", notices);
+    if (forwarded() != kBurst) CkAbort("singleton_ids: the home still forwards after its notice\n");
+    CkPrintf("phase 2: one location notice for a burst of %d from a third PE; %d later messages went directly\n", kBurst, kRounds);
     target.die();
+    CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
+  }
+
+  void mixedCreated() {
+    mixedChare.die();
     CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
   }
 
@@ -152,6 +217,8 @@ class Main : public CBase_Main {
 class Mgr : public CBase_Mgr {
   CProxy_Target target;
   int left = 0;
+  CmiUInt8 repairs = 0;
+  std::vector<double> zc;
 
  public:
   Mgr() {}
@@ -162,6 +229,15 @@ class Mgr : public CBase_Mgr {
   void makeOwn(int n) {
     for (int i = 0; i < n; i++) CProxy_Own::ckNew((CkChareID *)nullptr, (CkMyPe() + i) % CkNumPes());
   }
+  void burst(CProxy_Target p, int n) {
+    repairs = CkpvAccess(_singletons).repairs;
+    for (int i = 0; i < n; i++) p.hit(CkMyPe());
+  }
+  void sendZc(CProxy_Zc p) {
+    zc.resize(5000);
+    for (size_t i = 0; i < zc.size(); i++) zc[i] = 3.0 * i;
+    p.take(zc.size(), CkSendBuffer(zc.data()));
+  }
   void ping(CProxy_Target p, int rounds) {
     target = p;
     left = rounds;
@@ -169,7 +245,7 @@ class Mgr : public CBase_Mgr {
   }
   void pong() {
     if (--left > 0) target.pingBack(CkMyPe());
-    else mainProxy.learned();
+    else mainProxy.learned(CkpvAccess(_singletons).repairs - repairs);
   }
   void spawn(int n) {
     for (int i = 0; i < n; i++) CProxy_Brief::ckNew(0);
@@ -193,6 +269,35 @@ class Target : public CBase_Target {
   }
   void pingBack(int from) { mgr[from].pong(); }
   void die() { delete this; }
+};
+
+struct Extra {
+  virtual ~Extra() {}
+  virtual int extra() { return 17; }
+};
+class Mixed : public Extra, public CBase_Mixed {
+ public:
+  Mixed() {
+    if ((void *)static_cast<Chare *>(this) == (void *)this) CkAbort("singleton_ids: Chare is the first base\n");
+    if (idOfHandle(thishandle) == 0) CkAbort("singleton_ids: the chare has no id\n");
+  }
+  void copy() {
+    { Chare byValue(*this); }  // has the same handle; its end is not the chare's
+    if (CkSingletonLocal(idOfHandle(thishandle)) == nullptr)
+      CkAbort("singleton_ids: destroying a copy of a chare removed the chare\n");
+  }
+  void die() { delete this; }
+};
+
+class Zc : public CBase_Zc {
+ public:
+  Zc() {}
+  void take(int n, double *a) {
+    for (int i = 0; i < n; i++)
+      if (a[i] != 3.0 * i) CkAbort("singleton_ids: zero-copy element %d is %g\n", i, a[i]);
+    CkPrintf("phase 8: %d doubles arrived\n", n);
+    delete this;
+  }
 };
 
 class Brief : public CBase_Brief {

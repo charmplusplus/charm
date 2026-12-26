@@ -18,15 +18,25 @@ test: singleton_ids
 	for s in 1 2 3 4; do \
 	  $(call run, ./singleton_ids +p4 -churn 5 +randomized_msgq +randomized_seed $$s ) || exit 1; \
 	done
-	$(call late,+p1 -late)
-	$(call late,+p2 -late)
-	$(call late,+p2 -late -own)
+	$(call aborts,+p1 -late,$(GONE))
+	$(call aborts,+p2 -late,$(GONE))
+	$(call aborts,+p2 -late -own,$(GONE))
+	$(call aborts,+p1 -late -mixed,$(GONE))
+	$(call aborts,+p2 -late -mixed,$(GONE))
+	$(call aborts,+p2 -badhandle -1,$(NO_ID))
+	$(call aborts,+p2 -badhandle -2,$(NO_ID))
+	$(call aborts,+p2 -badhandle 2,$(NO_ID))
 
-# A message to a deleted chare must abort and say so. One process: an abort in
+GONE = no longer exists: it was deleted
+NO_ID = through a handle that holds no chare.s id and names PE
+
+# $(1): arguments of a run that must abort; $(2): text it must print. A message
+# to a deleted chare, or through a handle that a checkpoint of an older version
+# or an unassigned proxy can hold, must abort and say so. One process: an abort in
 # one process of an lcrun job may leave the other running.
-define late
+define aborts
 	@TESTRUN_PROCS=1 $(call run, ./singleton_ids $(1) ) > late.out 2>&1; rc=$$?; \
-	if [ $$rc -eq 0 ] || ! grep "no longer exists: it was deleted" late.out > /dev/null; then \
+	if [ $$rc -eq 0 ] || ! grep "$(2)" late.out > /dev/null; then \
 	  cat late.out; echo "singleton_ids $(1): expected an abort"; exit 1; \
 	else \
 	  echo "singleton_ids $(1) passed (exit $$rc)"; rm -f late.out; \

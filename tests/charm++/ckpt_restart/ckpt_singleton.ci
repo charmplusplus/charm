@@ -7,21 +7,25 @@ mainmodule ckpt_singleton {
   // before Main, whose entry takes a CProxy_S.
   chare [migratable] S {
     entry S(int tag, int value);
+    entry void setPeer(CProxy_S p, int peerTag);
     entry void die();
     entry void report(int want);
   };
 
-  // Sends to a chare from another PE.
   group [migratable] R {
     entry R();
+    entry void create(int tag);  // a chare on PE 0 whose home is this PE
     entry void relay(CProxy_S s, int want);
+    entry void entries();
   };
 
   mainchare [migratable] Main {
     entry Main(CkArgMsg *m);
     entry void created(int tag, CProxy_S s);
-    entry void died(int tag);
+    entry void handle(int tag, CProxy_S s);
+    entry void done();
     entry void checkpointed();
     entry void reported(int want, int tag, int value, int pe);
+    entry void entriesAre(int pe, int n);
   };
 };
