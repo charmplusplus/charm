@@ -162,7 +162,11 @@ Since beta1:
   after its step's arrivals have landed (#4566). After a restart from a
   disk checkpoint, DistributedLB and DiffusionLB start from the state
   their constructors set; before, the first step after +restart could
-  hang, and +LBDebug named the balancer "Unknown" (fixes #4565).
+  hang, and +LBDebug named the balancer "Unknown" (fixes #4565). Under
+  +LBTestPESpeed, TreeLB's GreedyRefine and Refine strategies
+  (GreedyRefineLB, RefineLB) compare an object's load with PE loads in
+  seconds; they compared the load scaled by the measured speed, so
+  GreedyRefine kept no object on its PE and Refine moved none (#4675).
   An element with usesAutoMeasure = false is timed like
   any other; balancers no longer count its time twice, as PE background
   and as its set load (#4563).

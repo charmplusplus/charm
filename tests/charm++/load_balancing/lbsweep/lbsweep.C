@@ -82,6 +82,10 @@
 // -withincheck 1 does the same for its placement within a process
 // (diffusionWithinAllocate, in DiffusionWithin.h): an object moves to another
 // PE of its process only when the move lowers the larger of the two PEs' loads.
+// -speedcheck 1 does the same for TreeLB's GreedyRefine, RefineA and RefineB
+// (greedy.h, refine.h) with PE speeds as under +LBTestPESpeed: an object's load
+// is its time times the speed of the PE that measured it, and the strategies
+// must compare it in seconds on each PE. Run it on 4 PEs.
 //
 // With -manual 1 load balancing is manual (TurnManualLBOn on every PE): AtSync
 // does not start a step; after every element has called AtSync a reduction
@@ -167,12 +171,16 @@
 //       [-availnone 0] [-evacuate only]
 //       [-scale 0] [-spin 0] [-device 1] [-hostshare 0.0625] [-map packed|process|spread]
 //       [-skew 0] [-blockweights 1/1] [-inprocess 0] [-ghosts 1|0|2] [-grid X] [-noise f]
-//       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-withincheck 1] [-trigger 1]
+//       [-noisegroup g] [-edges 0] [-clusters c] [-graphcheck 1] [-withincheck 1]
+//       [-speedcheck 1] [-trigger 1]
 //       +balancer GreedyLB
 #include "lbsweep.decl.h"
 
 #include "DiffusionGraph.h"
 #include "DiffusionWithin.h"
+#include "json.hpp"
+using json = nlohmann::json;
+#include "refine.h"
 #if CMK_GPU
 #include "hapi.h"
 #endif
@@ -476,6 +484,114 @@ static int diffusionWithinCheck()
   // stay on PEs 0 and 1: it takes an empty PE, 2, not one of theirs.
   expect("an arrival takes an empty PE",
          place({1.5, 1.0, 1.0}, {-1, 0, 1}) == std::vector<int>({2, 0, 1}));
+  return bad;
+}
+
+// The cases of -speedcheck 1. PE speeds are multiples of 2^20, so that
+// time x speed and back are exact in float. Object i takes times[i] seconds on
+// PE oldPe[i]; its load is that time times the PE's speed, as TreeLB's PE level
+// reports it under +LBTestPESpeed. Run on 4 PEs or more.
+static int treeSpeedCheck()
+{
+  using O = TreeStrategy::Obj<1>;
+  using P = TreeStrategy::Proc<1, true>;
+  struct Sol
+  {
+    std::vector<int> pe;
+    void assign(const O& o, P& p)
+    {
+      p.assign(o);
+      pe[o.id] = p.id;
+    }
+  };
+  int bad = 0;
+  auto expect = [&](const std::string& name, bool ok) {
+    if (!ok) { CkPrintf("lbsweep: speed check %s failed\n", name.c_str()); bad++; }
+  };
+  const float unit = 1048576.0f;
+  const char* names[] = {"GreedyRefine", "RefineA", "RefineB"};
+  // Strategy kind on PEs 0..nprocs-1 with speeds sp[] and backgrounds bg[] (s);
+  // an old PE at or above nprocs lies outside the strategy's PEs.
+  auto place = [&](int kind, int nprocs, const std::vector<float>& sp,
+                   const std::vector<float>& bg, const std::vector<float>& times,
+                   const std::vector<int>& oldPe) {
+    std::vector<P> procs(nprocs);
+    for (int p = 0; p < nprocs; p++)
+    {
+      float b = bg[p], s = sp[p] * unit;
+      procs[p].populate(p, &b, &s);
+      procs[p].resetLoad();  // populate sets only the background
+    }
+    std::vector<O> objs(times.size());
+    for (int i = 0; i < (int)times.size(); i++)
+    {
+      float w = times[i] * sp[oldPe[i]] * unit;
+      objs[i].populate(i, &w, oldPe[i]);
+    }
+    Sol sol;
+    sol.pe.assign(objs.size(), -1);
+    json config = json::object();
+    if (kind == 0)
+      TreeStrategy::GreedyRefine<O, P, Sol>(config).solve(objs, procs, sol, false);
+    else if (kind == 1)
+      TreeStrategy::RefineA<O, P, Sol>().solve(objs, procs, sol, false);
+    else
+      TreeStrategy::RefineB<O, P, Sol>().solve(objs, procs, sol, false);
+    return sol.pe;
+  };
+  const std::vector<float> sp = {1, 1, 2, 2};
+  const std::vector<float> nobg = {0, 0, 0, 0};
+  // Balanced in seconds: 4 objects of 1 s on each slow PE, 8 of 0.5 s on each
+  // fast PE, 4 s on every PE. No strategy moves an object.
+  std::vector<float> times;
+  std::vector<int> oldPe;
+  for (int p = 0; p < 4; p++)
+    for (int k = 0; k < (p < 2 ? 4 : 8); k++)
+    {
+      times.push_back(p < 2 ? 1.0f : 0.5f);
+      oldPe.push_back(p);
+    }
+  for (int kind = 0; kind < 3; kind++)
+    expect(std::string(names[kind]) + ": balanced, every object stays",
+           place(kind, 4, sp, nobg, times, oldPe) == oldPe);
+  // 12 objects of 1 s on slow PE 0. The best is 2 s on every PE: 2 objects on
+  // each slow PE and 4 on each fast one, so 10 objects move.
+  times.assign(12, 1.0f);
+  oldPe.assign(12, 0);
+  for (int kind = 0; kind < 3; kind++)
+  {
+    const std::vector<int> pe = place(kind, 4, sp, nobg, times, oldPe);
+    std::vector<double> t(4, 0.0);
+    int moved = 0;
+    for (int i = 0; i < (int)pe.size(); i++)
+    {
+      if (pe[i] >= 0) t[pe[i]] += times[i] * sp[oldPe[i]] / sp[pe[i]];
+      moved += pe[i] != oldPe[i];
+    }
+    const double m = *std::max_element(t.begin(), t.end());
+    if (_lb_args.debug() > 0)
+      CkPrintf("lbsweep: speed check %s: one slow PE: %d moved, largest %.3f s\n",
+               names[kind], moved, m);
+    expect(std::string(names[kind]) + ": one slow PE, 2 s on every PE", m <= 2.0 + 1e-6);
+    expect(std::string(names[kind]) + ": one slow PE, 10 objects move", moved == 10);
+  }
+  // GreedyRefine places objects of equal load in order of their old PE's load
+  // in seconds. Equal work, old PEs at 1, 2, 1 and 0 s: only PE 1's second
+  // object moves, to PE 3.
+  expect("GreedyRefine: equal work, old PE loads in seconds",
+         place(0, 4, sp, nobg, {1, 1, 1, 0.5f, 0.5f}, {0, 1, 1, 2, 2}) ==
+             std::vector<int>({0, 1, 3, 2, 2}));
+  // One speed, backgrounds 1, 1, 2 and 0 s, 1 s objects on PEs 2, 3 and 3: the
+  // old PE's load includes its background, so PE 3's objects stay and PE 2's
+  // moves, to PE 0.
+  expect("GreedyRefine: background in the old PE's load",
+         place(0, 4, {1, 1, 1, 1}, {1, 1, 2, 0}, {1, 1, 1}, {2, 3, 3}) ==
+             std::vector<int>({0, 3, 3}));
+  // An object from PE 3, outside PEs 0-2, of the same work as the local ones:
+  // it is placed after them, they stay, and it goes to PE 1.
+  expect("GreedyRefine: an object from outside goes after local ones",
+         place(0, 3, sp, nobg, {1, 0.5f, 0.5f, 0.5f}, {0, 2, 2, 3}) ==
+             std::vector<int>({0, 2, 2, 1}));
   return bad;
 }
 
@@ -788,6 +904,7 @@ class Main : public CBase_Main
     clusters = 1;
     int graphCheck = 0;
     int withinCheck = 0;
+    int speedCheck = 0;
     gridX = 0;
     noiseFrac = 0.0;
     noiseGroup = 0;
@@ -854,6 +971,7 @@ class Main : public CBase_Main
       else if (!strcmp(o, "-clusters")) clusters = atoi(val);
       else if (!strcmp(o, "-graphcheck")) graphCheck = atoi(val);
       else if (!strcmp(o, "-withincheck")) withinCheck = atoi(val);
+      else if (!strcmp(o, "-speedcheck")) speedCheck = atoi(val);
       else if (!strcmp(o, "-trigger")) triggerMode = atoi(val);
       else if (!strcmp(o, "-evacuate"))
       {
@@ -907,6 +1025,15 @@ class Main : public CBase_Main
       const int bad = diffusionWithinCheck();
       CkPrintf("lbsweep: within check %s\n", bad ? "FAIL" : "PASS");
       if (bad) CkAbort("lbsweep: diffusionWithinAllocate failed %d check(s)\n", bad);
+      CkExit();
+      return;
+    }
+    if (speedCheck)
+    {
+      if (CkNumPes() < 4) CkAbort("lbsweep: -speedcheck needs at least 4 PEs\n");
+      const int bad = treeSpeedCheck();
+      CkPrintf("lbsweep: speed check %s\n", bad ? "FAIL" : "PASS");
+      if (bad) CkAbort("lbsweep: TreeLB strategies failed %d speed check(s)\n", bad);
       CkExit();
       return;
     }

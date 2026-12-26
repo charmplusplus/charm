@@ -148,6 +148,7 @@ class Proc
   float getLoad() const;         // returns current load of processor
   void assign(const Obj<N>* o);  // add object loads to this processor's loads
   void assign(const Obj<N>& o);  // add object loads to this processor's loads
+  float objLoad(const Obj<N>* o) const;  // load o would add, in getLoad()'s units
   void resetLoad();              // sets processor loads to background loads
 };
 
@@ -191,6 +192,9 @@ class Proc<N, false, multi>
   }
   inline void assign(const Obj<N>& o) { assign(&o); }
 
+  inline float objLoad(const Obj<N>* o) const { return o->getLoad(); }
+  inline float objLoad(const Obj<N>& o) const { return objLoad(&o); }
+
   inline void resetLoad()
   {
     this->maxload = 0;
@@ -203,23 +207,23 @@ class Proc<N, false, multi>
 };
 
 template <>
-void Proc<1, false>::populate(int _id, float* _bgload, float* _speed)
+inline void Proc<1, false>::populate(int _id, float* _bgload, float* _speed)
 {
   id = _id;
   this->bgload = *_bgload;
 }
 template <>
-float Proc<1, false>::getLoad() const
+inline float Proc<1, false>::getLoad() const
 {
   return this->load;
 }
 template <>
-void Proc<1, false>::assign(const Obj<1>* o)
+inline void Proc<1, false>::assign(const Obj<1>* o)
 {
   this->load += o->load;
 }
 template <>
-void Proc<1, false>::resetLoad()
+inline void Proc<1, false>::resetLoad()
 {
   this->load = this->bgload;
 }
@@ -255,6 +259,16 @@ class Proc<N, true, multi>
   }
   inline void assign(const Obj<N>& o) { assign(&o); }
 
+  // An object's loads are work (time on the PE that measured it times that PE's
+  // speed); on this processor they take load / speed, the units of getLoad().
+  inline float objLoad(const Obj<N>* o) const
+  {
+    float l = 0;
+    for (int i = 0; i < N; i++) l = std::max(l, o->load[i] / speed[i]);
+    return l;
+  }
+  inline float objLoad(const Obj<N>& o) const { return objLoad(&o); }
+
   inline void resetLoad()
   {
     this->maxload = 0;
@@ -267,24 +281,29 @@ class Proc<N, true, multi>
 };
 
 template <>
-void Proc<1, true>::populate(int _id, float* _bgload, float* _speed)
+inline void Proc<1, true>::populate(int _id, float* _bgload, float* _speed)
 {
   id = _id;
   this->bgload = *_bgload;
   speed[0] = _speed[0];
 }
 template <>
-float Proc<1, true>::getLoad() const
+inline float Proc<1, true>::getLoad() const
 {
   return this->load;
 }
 template <>
-void Proc<1, true>::assign(const Obj<1>* o)
+inline void Proc<1, true>::assign(const Obj<1>* o)
 {
   this->load += (o->load / speed[0]);
 }
 template <>
-void Proc<1, true>::resetLoad()
+inline float Proc<1, true>::objLoad(const Obj<1>* o) const
+{
+  return o->load / speed[0];
+}
+template <>
+inline void Proc<1, true>::resetLoad()
 {
   this->load = this->bgload;
 }

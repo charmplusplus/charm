@@ -72,7 +72,8 @@ set(ldb-h-sources ../ck-ldb/BaseLB.h ../ck-ldb/CentralLBMsg.h
     ../ck-ldb/RefinerTemp.h
     ../ck-ldb/ScotchLB.h ../ck-ldb/ScotchRefineLB.h
     ../ck-ldb/ScotchTopoLB.h ../ck-ldb/TempAwareRefineLB.h
-    ../ck-ldb/TreeLB.h
+    ../ck-ldb/TreeLB.h ../ck-ldb/TreeStrategyBase.h ../ck-ldb/greedy.h ../ck-ldb/pheap.h
+    ../ck-ldb/refine.h
     ../ck-ldb/ZoltanLB.h ../ck-ldb/ckgraph.h
     ../ck-ldb/ckheap.h ../ck-ldb/ckset.h
     ../ck-ldb/elements.h

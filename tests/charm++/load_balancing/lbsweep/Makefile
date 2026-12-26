@@ -433,6 +433,17 @@ endif
 	# lbsweep.C): an object moves to another PE only when the move lowers the
 	# larger of the two PEs' loads.
 	TESTRUN_PROCS=1 $(call run, ./lbsweep +p1 -withincheck 1)
+	# TreeLB's GreedyRefine, RefineA and RefineB with PE speeds as under
+	# +LBTestPESpeed, on fixed inputs (-speedcheck in lbsweep.C).
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p4 -speedcheck 1)
+	# RefineA and RefineB through TreeLB under +LBTestPESpeed, in one process:
+	# every PE has the process's measured speed, which cancels except for float
+	# rounding, and both runs end at max/avg 1.0 with 10 or fewer migrations per
+	# step, far from the bounds. GreedyRefineLB has no such row: with these loads
+	# its test for keeping an object sits on exact ties, which rounding of the
+	# measured speed can tip; -speedcheck covers it.
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -maxmig 0.5 +balancer RefineLB +LBTestPESpeed)
+	TESTRUN_PROCS=1 $(call run, ./lbsweep +p4 -expect improve -tol 1.5 -maxmig 0.5 +balancer TreeLB +TreeLBFile refineb.json +LBTestPESpeed)
 	# DiffusionLB with fewer elements than PEs, or one per PE: after step 0
 	# every element has a PE of its own, no placement is better, and nothing
 	# may move (-maxmig 0). Uniform loads that the elements on every fourth PE
