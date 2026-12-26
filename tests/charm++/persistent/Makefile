@@ -8,7 +8,7 @@ CHARMC = ../../../bin/charmc $(OPTS)
 GPU_BUILD := $(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP))
 
 PROGS = region_basic region_teardown region_sdag region_qd region_errors region_ckpt region_bound \
-	region_arraygone region_migrate region_contents region_holds region_ready region_device
+	region_arraygone region_migrate region_contents region_holds region_ready region_device region_pairs
 
 all: $(PROGS)
 
@@ -130,18 +130,23 @@ region_device.decl.h: region_device.ci
 region_device.o: region_device.C region_device.decl.h
 	$(CHARMC) -c region_device.C
 
+region_pairs: region_pairs.o
+	$(CHARMC) -language charm++ -o $@ region_pairs.o -module CommonLBs
+
+region_pairs.decl.h: region_pairs.ci
+	$(CHARMC) region_pairs.ci
+
+region_pairs.o: region_pairs.C region_pairs.decl.h
+	$(CHARMC) -c region_pairs.C
+
 REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
 ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
 MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
-# a load-balancing step that moves every element (TreeLB's RotateLB); a step
-# that can migrate an owner whose targets other objects hold is resumed on
-# every PE together without +LBSyncResume, so no object uses the owner's
-# targets before its origins have the new access
+# a load-balancing step that moves every element (TreeLB's RotateLB); every
+# load-balancing step resumes every PE together by default, so no object uses
+# an owner's targets before its origins have the new access
 STEP = +balancer RotateLB
-# tree3-cutoff.json balances within each process at every other step
-SUBTREE_MSG = at a load-balancing step that resumes each PE on its own
-ABOUT_TARGET_MSG = it made a target for another object in ckAboutToMigrate
-LATE_TARGET_MSG = the element made a target for another object after its AtSync
+NOSYNC_MSG = persistent regions and counters cannot be used with +LBNoSyncResume.*\[combo P62\]
 NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
 NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 ORIGIN_MSG = a target can be used only by the origin object it was made for
@@ -253,11 +258,14 @@ endif
 #                             each mode ending in quiescence (#4399)
 #   region_migrate -d         a forwarded expedited message
 #   region_migrate origin_sync owner_sync, and owner_sync -anylb with
-#                             GreedyRefineCentralLB, DiffusionLB and SFCLB:
+#                             GreedyRefineCentralLB, DiffusionLB, SFCLB and
+#                             TreeLB (tree3-cutoff.json: subtree steps):
 #                             origins and owners migrating at RotateLB steps
 #                             and at a balancer that need not move every
-#                             element (DiffusionLB and SFCLB gather the sync
-#                             bit through their process roots)
+#                             element; every step resumes on all PEs together
+#                             (DiffusionLB's on its move ledger)
+#   region_migrate late_target   a target made for another object after both
+#                             called AtSync, its owner moving at the step
 #   region_contents +p4 all   which alloc regions' contents a migration carries
 #   region_holds queued -exact, inflight, halo: the three step holds;
 #                             halo -nocounter -get -deferred: a count reply
@@ -270,16 +278,21 @@ endif
 #                             (CkRegion(buf, bytes, CkMem::Device, dev, cb)),
 #                             puts with and without a stream, its owner
 #                             migrating at each step
+#   region_pairs +p2 all      a counter's destroy completes after its
+#                             regions' when the owner migrated after its
+#                             origins' array was destroyed; -device: the
+#                             region is a device region (mock device)
 #   refusals: a target used by another origin, a chare origin named by
 #     ckNew, migration outside a step, a region made in ckAboutToMigrate, a
 #     nodegroup origin, every use after a checkpoint restart (and a new setup
 #     after it), transfers past a piece, a missing counter, use after and a
 #     second destroy, an early re-arm, .local with .done, a pup that drops or
 #     does not reopen a region, ReadyMigrate(false), an action pending at the
-#     pack, destroy and delete at arrival, a bound partner absent, a target
-#     made after the step began, a held arrival that never ends, deleted
-#     holders of targets; and the modes that must pass at a step
-#     (partly_filled, held_owner_gone, no_sync_resume).
+#     pack, destroy and delete at arrival, a bound partner absent, a held
+#     arrival that never ends, deleted holders of targets, a region and a
+#     counter-only owner under
+#     +LBNoSyncResume (P62); and the modes that must pass at a step
+#     (partly_filled, held_owner_gone).
 test-pr: all
 	$(call run, ./region_basic +p4 all )
 	$(call run, ./region_teardown +p4 all )
@@ -293,7 +306,17 @@ test-pr: all
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer DiffusionLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer SFCLB )
-	$(call expect_abort,region_migrate,owner_sync,$(SUBTREE_MSG),-anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json)
+	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer TreeLB +TreeLBFile tree3-cutoff.json )
+	$(call run, ./region_migrate +p2 late_target $(STEP) )
+	$(call expect_abort,region_migrate,owner_sync,CkRegion: $(NOSYNC_MSG),$(STEP) +LBNoSyncResume)
+	@TESTRUN_PROCS=1 $(call run, ./region_migrate +p2 -flip 2 $(STEP) +LBNoSyncResume ) > abort-flip.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat abort-flip.out; echo "region_migrate -flip 2: expected a nonzero exit"; exit 1; \
+	elif ! grep "CkCounter: $(NOSYNC_MSG)" abort-flip.out > /dev/null; then \
+	  cat abort-flip.out; echo "region_migrate -flip 2: abort message missing"; exit 1; \
+	else \
+	  echo "region_migrate -flip 2 passed (exit $$rc)"; \
+	fi
 	$(call run, ./region_contents +p4 all $(STEP) )
 	$(call run, ./region_holds +p4 queued -exact $(STEP) )
 	$(call run, ./region_holds +p4 inflight -mayhold -delay 500 $(STEP) )
@@ -305,6 +328,8 @@ test-pr: all
 	$(call run, ./region_device +p4 -step $(STEP) )
 	$(call run, ./region_device +p4 -live $(STEP) )
 	$(call run, ./region_device +p4 -simple -live $(STEP) )
+	$(call run, ./region_pairs +p2 all $(STEP) )
+	$(call run, ./region_pairs +p2 all -device $(STEP) )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
 	$(call expect_abort,region_teardown,migrate_resumed,$(MIGRATE_MSG))
@@ -335,13 +360,11 @@ test-pr: all
 	$(call expect_abort,region_errors,ready_migrate_off,$(READY_OFF_MSG),$(STEP))
 	$(call expect_abort,region_errors,action_pending,has fired and its action has not started,$(STEP))
 	$(call expect_abort,region_errors,destroy_justmigrated,$(ARRIVING_MSG),$(STEP))
+	$(call expect_abort,region_errors,destroy_in_pup,CkCounter::destroy: .*$(ARRIVING_MSG),$(STEP))
 	$(call expect_abort,region_errors,delete_justmigrated,$(DELETE_ARRIVING_MSG),$(STEP))
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 held_owner_gone $(STEP) +persistent_test_no_count_hold )
 	$(call expect_abort,region_bound,bound_absent,$(BOUND_ABSENT_MSG),$(STEP))
 	$(call expect_abort,region_bound,bound_owner_absent,$(MIGRATE_MSG),$(STEP))
-	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 no_sync_resume +balancer RotateLB )
-	$(call expect_abort,region_errors,about_target,$(ABOUT_TARGET_MSG),$(STEP))
-	$(call expect_abort,region_errors,late_target,$(LATE_TARGET_MSG),$(STEP))
 	$(call expect_abort,region_errors,never_inserted,$(NEVER_INSERTED_MSG),$(STEP))
 	$(call expect_abort,region_errors,migrate_owner,$(MIGRATE_MSG))
 	$(call expect_abort,region_errors,deleted_used,$(DELETED_MSG))
@@ -369,6 +392,7 @@ test-full: test-pr
 	$(call run, ./region_migrate +p4 origin_sync owner_sync $(STEP) +LBSyncResume )
 	$(call run, ./region_migrate +p6 origin_sync owner_sync $(STEP) )
 	$(call run, ./region_migrate +p4 -flip 2 $(STEP) )
+	$(call run, ./region_migrate +p4 late_target $(STEP) +randomized_msgq )
 	$(call run, ./region_migrate +p4 -flip 2 +balancer GreedyRefineCentralLB )
 	$(call run, ./region_migrate +p4 -flip 2 +balancer DistributedLB )
 	$(call run, ./region_migrate +p4 owner_sync -anylb -cells 12 +balancer GreedyRefineCentralLB +randomized_msgq )
@@ -410,6 +434,8 @@ test-full: test-pr
 	$(call run, ./region_device +p4 -elems 4 -live $(STEP) )
 	$(call run, ./region_device +p1 -simple )
 	$(call run, ./region_device +p4 -simple -step $(STEP) +randomized_msgq )
+	$(call run, ./region_pairs +p4 all $(STEP) )
+	$(call run, ./region_pairs +p4 all -unordered $(STEP) +randomized_msgq )
 ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -live procs=2 $(STEP) )
 	TESTRUN_PROCS=2 $(call run, ./region_device +p4 -simple -live procs=2 $(STEP) )
@@ -450,6 +476,7 @@ endif
 	$(call expect_abort,region_errors,destroy_about,a destroy is in progress,$(STEP))
 	$(call expect_abort,region_errors,not_ready_put,$(NOT_READY_MSG),$(STEP))
 	$(call expect_abort,region_errors,release_justmigrated,$(ARRIVING_MSG),$(STEP))
+	$(call expect_abort,region_errors,release_in_pup,CkCounter (its handle released: assigned over or destroyed): .*$(ARRIVING_MSG),$(STEP))
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 destroy_resumed $(STEP) )
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p3 delete_array_justmigrated $(STEP) )
 	$(call expect_abort,region_errors,deferred_never_acked,$(DEFERRED_NEVER_MSG),$(STEP) +persistent_test_no_count_hold)

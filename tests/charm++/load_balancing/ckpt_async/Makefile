@@ -16,15 +16,31 @@ ckpt_async.o: ckpt_async.C ckpt_async.decl.h
 # after the step ends. Variant A calls AtSyncWait() before the checkpoint
 # completes, variant B after; each first run is followed by a restart from its
 # checkpoint. The +LBAsync lines use +randomized_msgq, since the order of the
-# step's resume, the checkpoint's completion and the moves varies.
+# step's resume, the checkpoint's completion and the moves varies. The
+# +LBNoSyncResume pair runs the split calls with per-PE resume. A checkpoint
+# taken under +LBAsync must not restart with +LBNoSyncResume (restart_aborts).
 RUN = ./ckpt_async
 LB = +balancer GreedyRefineCentralGPULB
 
+# A restart from $(2) with $(1) that must exit nonzero and print $(3).
+define restart_aborts
+	@$(call run, $(RUN) +p4 $(1) $(LB) +restart $(2) ) > restart-abort.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat restart-abort.out; echo "restart from $(2) with $(1): expected a nonzero exit"; exit 1; \
+	elif ! grep -q "$(3)" restart-abort.out; then \
+	  cat restart-abort.out; echo "restart from $(2) with $(1): abort message missing"; exit 1; \
+	else \
+	  echo "restart from $(2) with $(1) aborted as expected (exit $$rc)"; \
+	fi
+	rm -f restart-abort.out
+endef
+
 test: all
-	-rm -rf ckptA ckptB ckptAs
+	-rm -rf ckptA ckptB ckptAs ckptAn
 	$(call run, $(RUN) A ckptA +p4 +LBAsync $(LB) +randomized_msgq )
 	-sync
 	$(call run, $(RUN) +p4 +LBAsync $(LB) +restart ckptA )
+	$(call restart_aborts,+LBNoSyncResume,ckptA,cannot be restarted with +LBNoSyncResume \[combo M93\])
 	$(call run, $(RUN) B ckptB +p4 +LBAsync $(LB) +randomized_msgq )
 	-sync
 	$(call run, $(RUN) +p4 +LBAsync $(LB) +restart ckptB )
@@ -32,7 +48,10 @@ test: all
 	$(call run, $(RUN) A ckptAs +p4 $(LB) )
 	-sync
 	$(call run, $(RUN) +p4 $(LB) +restart ckptAs )
-	-rm -rf ckptA ckptB ckptAs
+	$(call run, $(RUN) A ckptAn +p4 +LBNoSyncResume $(LB) )
+	-sync
+	$(call run, $(RUN) +p4 +LBNoSyncResume $(LB) +restart ckptAn )
+	-rm -rf ckptA ckptB ckptAs ckptAn
 	# The DistBaseLB balancers: the restart's step at iteration 8 runs on the
 	# state their pup sets, must be the named balancer's step 1 and must move an
 	# element (-move8). At 2 PEs the rotating loads leave nothing for DiffusionLB
@@ -52,6 +71,13 @@ test: all
 	$(call run, $(RUN) A ckptF4 +p4 +balancer DiffusionLB )
 	-sync
 	$(call restart_by,+p4 +balancer DiffusionLB -move8 +restart ckptF4,DiffusionLB)
+	# Under +LBNoSyncResume a DistBaseLB step ends on arrival counts instead of
+	# the move ledger: a restarted DiffusionLB step must still end there and
+	# move an element. (LoadBalance zeroes the counts at every step, so this
+	# row does not check initLB's reset.)
+	$(call run, $(RUN) A ckptFn4 +p4 +LBNoSyncResume +balancer DiffusionLB )
+	-sync
+	$(call restart_by,+p4 +LBNoSyncResume +balancer DiffusionLB -move8 +restart ckptFn4,DiffusionLB)
 	# SFCLB claims the position and key slots again at a restart (initState,
 	# from its pup): the restarted step must read every element's position
 	# (-pos) from its slot, not fall back to the array index.
@@ -71,7 +97,7 @@ test: all
 	$(call restart_by,+p4 +balancer DistributedLB +balancer DiffusionLB +restart ckptC4,DistributedLB)
 	-rm -rf $(DIST_CKPTS) restart-lb.out
 
-DIST_CKPTS = ckptD2 ckptD4 ckptF2 ckptF4 ckptS4 ckptC4
+DIST_CKPTS = ckptD2 ckptD4 ckptF2 ckptF4 ckptFn4 ckptS4 ckptC4
 
 # A restart, $(1) its arguments, whose step 1 must be balancer $(2)'s: under
 # +LBDebug 1 PE 0 prints the balancer's name when the step starts and ends.
@@ -86,5 +112,5 @@ endef
 smptest: test
 
 clean:
-	rm -f *.decl.h *.def.h *.o ckpt_async charmrun
-	rm -rf ckptA ckptB ckptAs $(DIST_CKPTS) restart-lb.out
+	rm -f *.decl.h *.def.h *.o ckpt_async charmrun restart-abort.out
+	rm -rf ckptA ckptB ckptAs ckptAn $(DIST_CKPTS) restart-lb.out
