@@ -12464,10 +12464,15 @@ the transport does:
   memory and two host copies, besides the message (the staged path's
   costs).
 - **Migration.** An array element owner, and an origin that holds no direct
-  attachment, migrate at any time. A migration then waits (a hold) while the element has a counter
+  attachment, migrate at any time, except an owner of a device region that
+  the balancer moves at a step it did not join (cell M122, "Device regions"
+  above). A migration then waits (a hold) while the element has a counter
   action that has fired and not started, or is queued at the counter's
-  priority; while its own gets wait for their replies; and, outside a step,
-  while a destroy of its regions or counters is in progress. Each of these
+  priority; while its own gets wait for their replies (and a reply's copy
+  into device memory); while a copy between host and device memory of one
+  of its transfers is in flight (a put's source at the origin, the owner's
+  copy into or out of its device region); and, outside a step, while a
+  destroy of its regions or counters is in progress. Each of these
   ends without the program's help, except one: a counter's destroy ends only
   after the destroys of the regions whose targets name it, so a program that
   destroys a counter and then migrates its owner destroys those regions
