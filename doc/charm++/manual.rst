@@ -3925,10 +3925,14 @@ The detailed APIs of these two methods are described as follows:
 	     for, unless that step already resumed it on the PE it left, or it
 	     was created on a PE that had resumed that step. There is currently no notification that every PE has resumed,
 	     so a program that mixes ``migrateMe()`` with load balancing must
-	     keep the two apart by its own synchronization, for example a
-	     reduction after ``ResumeFromSync()`` before any element moves (see
-	     issue #4195). Outside a step, that is after such a reduction and
-	     before the next ``AtSync()``, ``migrateMe()`` is fully supported.
+	     keep the two apart by its own synchronization: a reduction after
+	     ``ResumeFromSync()`` before any element moves, and a second one,
+	     which each moved element joins after it has landed, before any
+	     element calls ``AtSync()`` again (see issues #4195 and #4440).
+	     Without the second, a PE can finish the next step while an element
+	     is still on its way to it, and the element then stays one step
+	     behind. Between the two reductions ``migrateMe()`` is fully
+	     supported.
 
 	     Under *+LBAsync* elements keep running through a step, so one
 	     may be deleted during it. A balancer derived from CentralLB,
