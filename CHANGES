@@ -870,10 +870,9 @@ Object ids and element location:
   marker. A restart, on fewer PEs in particular, put an element's
   data into another bound array of the same index when the bound
   arrays had been created from several PEs at once; nothing
-  reported it. Checkpoints written without the marker are read as
-  before; a checkpoint written by this version cannot be restarted by
-  an older one. objid_boundmany checkpoints and restarts on other PE
-  counts (#4267).
+  reported it. A checkpoint written by this version cannot be
+  restarted by an older one. objid_boundmany checkpoints and restarts
+  on other PE counts (#4267).
 
 - A send to an array element from a PE that has not yet processed
   the array manager's creation is held until the manager exists, as
@@ -1111,6 +1110,13 @@ Arrays, reductions, multicast and load balancing:
   list of balancers; internals in doc/internals/diffusion-lb.md;
   tests: lbsweep (1 to 8 processes, -clusters, -graphcheck),
   async_arrival, persistent (region_migrate). (#4566)
+
+- DiffusionLB no longer moves objects between the PEs of a process when
+  no placement is better: with one object or fewer per PE it moved
+  objects at every step (18 to 43 of SpECTRE's 48 or 64 elements on 8 or
+  16 processes of 8 PEs). An object that does not fit on its PE now stays
+  there when that PE is among the least loaded. With more objects per
+  PE, moves that follow noise in the measured loads remain. (#4627)
 
 - TreeLB's +LBNoBackground now drops only the measured background load
   and keeps the load of non-migratable objects, as CentralLB does;
