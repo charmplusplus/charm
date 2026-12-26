@@ -81,7 +81,14 @@ struct DoneSlot {
   CkCallback cb;
 };
 
+struct MsgCopy;
 struct PersistentPe {
+  // +region_messages: message mode's device copies that have completed, whose
+  // next steps copyHandler runs; those the test gate holds; whether a
+  // copyHandler message is on its way
+  std::vector<MsgCopy*> copiesDone, copiesParked;
+  unsigned copyGate = 0;  // the kinds held (CkPersistentGateCopiesForTest), a bit each
+  bool copyHandlerSent = false;
   // the records of objects that are not array elements, by object
   std::unordered_map<CkObjId, CkPersistentObj*, ObjHash, ObjEq> objs;
   // every record on this PE, by incarnation
@@ -116,6 +123,7 @@ const bool g_stats = getenv("CHARM_PERSISTENT_STATS") != nullptr;
 void (*CkPersistentCountReplyHookForTest)(const CkObjId& origin, const CkObjId& owner) = nullptr;
 void (*CkPersistentDetachReplyHookForTest)(const CkObjId& origin, const CkObjId& owner) = nullptr;
 void (*CkPersistentCountRequestHookForTest)(const CkObjId& origin, const CkObjId& owner) = nullptr;
+void (*CkPersistentCopyParkedHookForTest)(const CkObjId& obj, int kind) = nullptr;
 namespace {
 // +persistent_test_no_count_hold: an owner's step migration does not wait for
 // contributions in flight (tests show that they reach the case)
@@ -138,6 +146,7 @@ int (*g_peDeviceForTest)() = nullptr;
 CkpvStaticDeclare(int, persistentCtlHandlerIdx);
 CkpvStaticDeclare(int, persistentActionHandlerIdx);
 CkpvStaticDeclare(int, persistentDataHandlerIdx);
+CkpvStaticDeclare(int, persistentCopyHandlerIdx);
 
 inline PersistentPe& pe() { return *CkpvAccess(persistentPe); }
 
@@ -465,9 +474,8 @@ void sendToObject(const CkObjId& dest, const void* payload, size_t bytes) {
 /****************************** message mode ******************************/
 
 // +region_messages (doc/internals/persistent-family.md, Message mode): every
-// target of an array element goes by messages, since under the option an
-// array element owns no region of device memory (newRegion aborts, M94).
-// Owners that never migrate stay direct.
+// target of an array element goes by messages, of its host and its device
+// regions alike. Owners that never migrate stay direct.
 inline bool msgKind(int32_t ownerKind) { return g_messages && ownerKind == CkObjId::ArrayElement; }
 
 // An owner whose targets go by messages: it may migrate at any time.
@@ -562,6 +570,9 @@ void sendDataConverse(int destPe, const DataHdr& h, const void* data, size_t n) 
 
 void recheckStepHold(CkPersistentObj* po);
 CmiCounter doneCounter(const CkCallback& cb);
+// Message mode's device copies (below, before the origin calls)
+void ownerCopy(CkPersistentObj* po, CkRegionImpl* r, size_t at, const DataHdr* h);
+void getDstCopy(CkPersistentObj* po, const CkMsgGet& g, const DataHdr* h);
 
 // At the origin, once a get's destination holds its bytes: the get leaves
 // msgGets, and .local's counter or .done's callback completes, from the
@@ -586,8 +597,9 @@ void handleGetReply(CkPersistentObj* po, const DataHdr* h) {
   auto it = po->msgGets.find(h->token);
   const CkMsgGet& g = it->second;
   CkAssert(h->bytes == g.bytes);  // the reply's header is a copy of the request's
-  if (g.bytes > 0) memcpy(g.dst, h + 1, g.bytes);
   pe().counts.msgReplies++;
+  if (g.dstDev >= 0 && g.bytes > 0) return getDstCopy(po, g, h);  // completes at the copy's completion
+  if (g.bytes > 0) memcpy(g.dst, h + 1, g.bytes);
   getComplete(po, it);
 }
 
@@ -696,7 +708,7 @@ void handleOwnerData(CkPersistentObj* po, const DataHdr* h) {
     auto it = po->regions.find(h->regionId);
     if (it == po->regions.end() || it->second->convPending > 0) return dataLate(po, h, "region", h->regionId);
     r = it->second;
-    CkAssert(r->kind == CkMem::Host && r->base != nullptr);
+    CkAssert(r->base != nullptr);
   }
   // A counter whose Converse destroy has begun still takes a message through
   // a region not yet destroyed: Converse keeps the counter until the regions
@@ -722,6 +734,10 @@ void handleOwnerData(CkPersistentObj* po, const DataHdr* h) {
       CkAbort("ckpersistent: a message of %" PRIu64 " bytes at offset %" PRIu64 " past its piece of %zu bytes, of %s\n",
               h->bytes, h->offset, len, describe(po->self, b, sizeof(b)));
   }
+  // a device region's bytes are copied on its device's runtime stream, and
+  // the message applied at the copy's completion
+  if (r != nullptr && r->kind == CkMem::Device && h->op != OpSignal && h->bytes > 0)
+    return ownerCopy(po, r, off + h->offset, h);
   if (h->op == OpGet) {
     DataHdr a = *h;
     a.op = OpGetReply;
@@ -897,6 +913,7 @@ bool counterLanded(const CkCounterImpl* c) {
 }
 
 bool regionLanded(const CkRegionImpl* r) {
+  if (r->msgCopies > 0) return false;  // also for a deleted owner: the copies write or read r
   if (CmiRegionLandedUncounted(r->conv) < r->expectedUncounted ||
       !stagedDone(r->stagedOwed, r->obj))
     return false;
@@ -1934,6 +1951,179 @@ void CkTargetRelease(CkTargetCache* e) {
   maybeFree(po);
 }
 
+/****************************** message mode: device copies ******************************/
+
+namespace {
+// Message mode's copies between host and device memory (doc/internals/
+// persistent-family.md, Message mode, "Device regions"). Each is a
+// CmiDeviceCopyNotify in the PE's device batch, whose completion (copyDone)
+// only queues it, since a batch can complete inside a poll of the device
+// table (deviceCopyWait's at a pack or unpack); copyHandler then runs its
+// next step (runCopy) from the scheduler. A copy is counted for quiescence
+// detection from its issue until that step has run.
+struct MsgCopy {
+  CkPersistentCopyKind kind;
+  CkObjId self;            // the record it belongs to: the origin's, or the owner's
+  CkObjId owner;           // CkCopyPutSource, CkCopyGetWait: where the message goes
+  DataHdr h;               // the header made at the call, or the message's
+  int prioQueueing = 0;    // CkCopyPutSource: the message's priority (MsgPrio)
+  int prioBits = 0;
+  uint32_t prioWords[2] = {0, 0};
+  const void* src = nullptr;  // CkCopyPutSource from host memory: the source
+  void* bounce = nullptr;     // the pinned buffer (CmiDeviceStagingAcquire), or null
+  CkCounterImpl* local = nullptr;  // CkCopyPutSource: .local's counter, or null
+  CkCallback done;            // CkCopyPutSource: .done's callback
+};
+
+void copyDone(void* arg) {
+  PersistentPe& p = pe();
+  p.copiesDone.push_back(static_cast<MsgCopy*>(arg));
+  if (p.copyHandlerSent) return;
+  p.copyHandlerSent = true;
+  char* msg = (char*)CmiAlloc(CmiMsgHeaderSizeBytes);
+  CmiSetHandler(msg, CkpvAccess(persistentCopyHandlerIdx));
+  CmiSyncSendAndFree(CkMyPe(), CmiMsgHeaderSizeBytes, msg);
+}
+
+// Issues m's copy (n = 0: a wait for the work queued on stream).
+void issueCopy(MsgCopy* m, void* dst, const void* src, size_t n, void* stream) {
+  qdCreate(1);  // runCopy processes it
+  pe().counts.msgDeviceCopies++;
+  CmiDeviceCopyNotify(dst, src, n, stream, copyDone, m);
+}
+
+// A put's source may be used again: .local's counter gets its contribution
+// (localIssued was counted at the call), or .done's callback is sent, both
+// from the scheduler, as a direct put's completion is.
+void putSourceDone(CkCounterImpl* local, const CkCallback* done) {
+  if (local != nullptr) CmiCounterContribute(local->conv, 1);
+  else if (done != nullptr && hasAction(*done)) CmiCounterContribute(doneCounter(*done), 1);
+}
+
+// An owner copy's record and region: kept there by the migration hold
+// (heldBy) and by the region's destroy (regionLanded), so their absence is
+// a runtime error.
+CkRegionImpl* copyRegion(CkPersistentObj* po, const MsgCopy* m) {
+  if (po != nullptr) {
+    auto it = po->regions.find(m->h.regionId);
+    if (it != po->regions.end()) return it->second;
+  }
+  char b[96];
+  CkAbort("ckpersistent: a device copy of a message for region %u of %s completed on PE %d, where the %s is gone "
+          "(+region_messages)\n",
+          m->h.regionId, describe(m->self, b, sizeof(b)), CkMyPe(), po == nullptr ? "owner's record" : "region");
+}
+
+// The step after m's copy: at the origin, the put's message is sent from the
+// pinned buffer (or its host source) and its source completes, a get's
+// request is sent, or a get into device memory completes; at the owner, the
+// put is applied (ownerApply), or the get's reply is sent from the buffer.
+void runCopy(MsgCopy* m) {
+  PersistentPe& p = pe();
+  auto pi = p.byInc.find(m->self.inc);
+  CkPersistentObj* po = pi != p.byInc.end() ? pi->second : nullptr;
+  switch (m->kind) {
+    case CkCopyPutSource: {
+      const MsgPrio prio{m->prioQueueing, m->prioBits, m->prioWords};
+      sendStaged(m->owner, newDataMsg(m->h, m->bounce ? m->bounce : m->src, m->h.bytes, "CkPut", prio));
+      putSourceDone(m->local, &m->done);
+      if (po != nullptr) {  // none: the origin was deleted
+        po->msgCopies--;
+        if (po->stepHeld) recheckStepHold(po);
+      }
+      break;
+    }
+    case CkCopyGetWait:  // sent also for a deleted origin, whose reply is dropped
+      sendStaged(m->owner, newDataMsg(m->h, nullptr, 0, "CkGet"));
+      break;
+    case CkCopyOwnerPut:
+    case CkCopyOwnerGet: {
+      CkRegionImpl* r = copyRegion(po, m);
+      r->msgCopies--;
+      po->msgCopies--;
+      CkCounterImpl* c = nullptr;
+      if (m->kind == CkCopyOwnerGet) {
+        DataHdr a = m->h;
+        a.op = OpGetReply;
+        sendDataConverse(m->h.replyPe, a, m->bounce, m->h.bytes);
+      } else if (m->h.counterId != CkTarget::kNone) {
+        // a counter paired with a region outlives the region's destroy
+        auto ci = po->counters.find(m->h.counterId);
+        CkAssert(ci != po->counters.end());
+        c = ci->second;
+      }
+      ownerApply(po, c, m->h);
+      break;
+    }
+    case CkCopyGetDst: {
+      auto g = po != nullptr ? po->msgGets.find(m->h.token) : decltype(po->msgGets)::iterator();
+      if (po != nullptr && g != po->msgGets.end()) getComplete(po, g);
+      else p.counts.msgDropped++;  // the origin was deleted, and its gets with it
+      break;
+    }
+  }
+  if (m->bounce != nullptr) CmiDeviceStagingRelease(m->bounce, m->h.bytes);
+  delete m;
+  qdProcess(1);
+}
+
+// Converse handler, on the PE whose copies completed.
+void copyHandler(void* msg) {
+  CmiFree(msg);
+  PersistentPe& p = pe();
+  p.copyHandlerSent = false;
+  if (g_exited.load(std::memory_order_relaxed)) return;
+  std::vector<MsgCopy*> run;
+  run.swap(p.copiesDone);
+  for (MsgCopy* m : run) {
+    if (p.copyGate & (1u << m->kind)) {  // for tests (CkPersistentGateCopiesForTest)
+      p.copiesParked.push_back(m);
+      p.counts.msgCopiesParked++;
+      if (CkPersistentCopyParkedHookForTest != nullptr) CkPersistentCopyParkedHookForTest(m->self, m->kind);
+      continue;
+    }
+    runCopy(m);
+  }
+}
+
+// At the owner: a put into its device region (copied from the message into a
+// pinned buffer, then into the region), or a get from it (copied out into a
+// pinned buffer), on the runtime stream of the region's device; at offset at
+// of the region. The message is applied at the copy's completion.
+void ownerCopy(CkPersistentObj* po, CkRegionImpl* r, size_t at, const DataHdr* h) {
+  const CmiDeviceOps* ops = needDeviceOps("A message to a device region", "a device region");
+  auto* m = new MsgCopy();
+  m->kind = h->op == OpPut ? CkCopyOwnerPut : CkCopyOwnerGet;
+  m->self = po->self;
+  m->h = *h;
+  m->bounce = CmiDeviceStagingAcquire(h->bytes);
+  r->msgCopies++;
+  po->msgCopies++;
+  char* p = (char*)r->base + at;
+  void* stream = ops->runtimeStream(r->device);
+  if (h->op == OpPut) {
+    memcpy(m->bounce, h + 1, h->bytes);
+    issueCopy(m, p, m->bounce, h->bytes, stream);
+  } else {
+    issueCopy(m, m->bounce, p, h->bytes, stream);
+  }
+}
+
+// At the origin: a get's reply into device memory, through a pinned buffer
+// and a copy on the runtime stream of dst's device; the get completes at the
+// copy's completion (its migration hold, Gets, lasts until then).
+void getDstCopy(CkPersistentObj* po, const CkMsgGet& g, const DataHdr* h) {
+  const CmiDeviceOps* ops = needDeviceOps("CkGet", "device memory as its destination");
+  auto* m = new MsgCopy();
+  m->kind = CkCopyGetDst;
+  m->self = po->self;
+  m->h = *h;
+  m->bounce = CmiDeviceStagingAcquire(g.bytes);
+  memcpy(m->bounce, h + 1, g.bytes);
+  issueCopy(m, g.dst, m->bounce, g.bytes, ops->runtimeStream(g.dstDev));
+}
+}  // namespace
+
 /****************************** origin calls ******************************/
 
 // The paths of CkPut, CkGet and CkSignal; the overloads without options build
@@ -2023,15 +2213,10 @@ struct CkTargetPath {
     h.origin = e->obj->self;
     return h;
   }
-  // A put's source may be used again: .local's counter gets its
-  // contribution (localIssued was counted at the call), or .done's callback
-  // is sent, both from the scheduler, as a direct put's completion is.
-  static void putSourceDone(CkCounterImpl* local, const CkCallback* done) {
-    if (local != nullptr) CmiCounterContribute(local->conv, 1);
-    else if (done != nullptr && hasAction(*done)) CmiCounterContribute(doneCounter(*done), 1);
-  }
   // A put by message: its source is free once copied into the message, so it
-  // completes at once (putSourceDone).
+  // completes at once (putSourceDone). Through a device region the message is
+  // made once the work queued on the stream (the NULL stream if none) has
+  // completed, from a pinned copy of a device source (putStaged).
   static void putMsg(CkTargetCache* e, const CkTarget& t, const void* src, size_t bytes, size_t offset,
                      const CkPutOpts* opts) {
     msgStream(t, opts, "CkPut");
@@ -2046,12 +2231,43 @@ struct CkTargetPath {
     }
     if (local != nullptr) local->localIssued++;  // as a direct put's: its destroy counts the completion
     const DataHdr h = stagedHdr(e, t, OpPut, offset, bytes);
+    if (t.conv.memKind == CMI_MEM_DEVICE && bytes > 0) return putStaged(e, t, h, src, opts, local);
     sendStaged(t.owner, newDataMsg(h, src, bytes, "CkPut", prioOf(t)));
     putSourceDone(local, opts != nullptr ? &opts->done_ : nullptr);
   }
+  // A put through a device region: the message waits for the stream, and a
+  // source in device memory is copied on it to a pinned buffer first; the
+  // origin's migration is held until the message is sent (heldBy).
+  static void putStaged(CkTargetCache* e, const CkTarget& t, const DataHdr& h, const void* src,
+                        const CkPutOpts* opts, CkCounterImpl* local) {
+    const CmiDeviceOps* ops = needDeviceOps("CkPut", "a device region");
+    checkMsgBytes(h.bytes, "CkPut");
+    auto* m = new MsgCopy();
+    m->kind = CkCopyPutSource;
+    m->self = e->obj->self;
+    m->owner = t.owner;
+    m->h = h;
+    const MsgPrio prio = prioOf(t);
+    m->prioQueueing = prio.queueing;
+    m->prioBits = prio.bits;
+    if (prio.bits > 0) memcpy(m->prioWords, prio.words, sizeof(m->prioWords));
+    m->local = local;
+    if (opts != nullptr) m->done = opts->done_;
+    void* stream = opts != nullptr ? opts->stream_ : nullptr;
+    e->obj->msgCopies++;
+    if (ops->pointerDevice(src) >= 0) {
+      m->bounce = CmiDeviceStagingAcquire(h.bytes);
+      issueCopy(m, m->bounce, src, h.bytes, stream);
+    } else {  // host (or managed) memory, read once the stream's work is done
+      m->src = src;
+      issueCopy(m, nullptr, nullptr, 0, stream);
+    }
+  }
   // A get by message: a request to the owner and a reply to this object
   // (handleGetReply); the object's migration is held until it comes (heldBy),
-  // since dst is its memory.
+  // since dst is its memory. Through a device region the request waits for
+  // the stream (the NULL stream if none), and a reply into device memory is
+  // copied in at the origin (getDstCopy).
   static void getMsg(CkTargetCache* e, void* dst, size_t bytes, const CkTarget& t, size_t offset,
                      const CkPutOpts* opts) {
     msgStream(t, opts, "CkGet");
@@ -2075,8 +2291,19 @@ struct CkTargetPath {
     DataHdr h = stagedHdr(e, t, OpGet, offset, bytes);
     h.token = po->nextGet++;
     h.replyPe = CkMyPe();
+    const bool device = t.conv.memKind == CMI_MEM_DEVICE && bytes > 0;
+    if (device) {
+      const int dev = needDeviceOps("CkGet", "a device region")->pointerDevice(dst);
+      g.dstDev = dev >= 0 ? dev : -1;  // host or managed memory: copied in with memcpy
+    }
     po->msgGets.emplace(h.token, g);
-    sendStaged(t.owner, newDataMsg(h, nullptr, 0, "CkGet"));
+    if (!device) return sendStaged(t.owner, newDataMsg(h, nullptr, 0, "CkGet"));
+    auto* m = new MsgCopy();
+    m->kind = CkCopyGetWait;
+    m->self = po->self;
+    m->owner = t.owner;
+    m->h = h;
+    issueCopy(m, nullptr, nullptr, 0, opts != nullptr ? opts->stream_ : nullptr);
   }
   // The stream, or null; a stream or a device region needs device operations.
   static void* streamOf(const CkTarget& t, const CkPutOpts* opts, const char* call) {
@@ -2504,15 +2731,6 @@ CkRegionImpl* newRegion(void* buf, size_t bytes, CkMem kind, int device, bool al
   }
 #endif
   CkPersistentObj* po = runningRecord(call);
-  // M94 (Q209): message mode carries host regions only, so an array element
-  // under the option owns none of device memory (until stage S1b)
-  if (g_messages && kind == CkMem::Device && po->self.kind == CkObjId::ArrayElement) {
-    char b[96];
-    CkAbort("%s: a region of device memory owned by an array element (%s) under +region_messages [combo M94]: "
-            "message mode does not carry device regions yet. Run without +region_messages, make the region host "
-            "memory, or give it to a group or nodegroup owner\n",
-            call, describe(po->self, b, sizeof(b)));
-  }
 #if CMK_GPU
   // P41 (Q140): HAPI's pool does not count this memory when it admits an
   // arriving element (needsReservation), so a new PE could lack it. Every
@@ -2700,9 +2918,10 @@ namespace {
 // bytes in the migration message, copied from the device at the pack and to
 // the new PE's device at the unpack. Each copy runs on the device's runtime
 // stream and the PE waits for it, running the table's poll: the only other
-// completions registered with the table are reconverse's own, which only
-// enqueue messages or issue network operations, so no entry method or
-// action runs inside the wait.
+// completions registered with the table are reconverse's own batch
+// completions, which only enqueue messages or issue network operations
+// (message mode's copies, copyDone, only queue themselves for copyHandler),
+// so no entry method or action runs inside the wait.
 void deviceCopyWait(void* dst, const void* src, size_t n, int dev, const CkPersistentObj* po, const CkRegionImpl* r) {
   const CmiDeviceOps* ops = needDeviceOps("Migration", "the contents of a device region");
   char b[96];
@@ -2950,6 +3169,8 @@ void CkPersistentInit(char** argv) {
   CkpvAccess(persistentActionHandlerIdx) = CmiRegisterHandler((CmiHandler)queuedActionHandler);
   CkpvInitialize(int, persistentDataHandlerIdx);
   CkpvAccess(persistentDataHandlerIdx) = CmiRegisterHandler((CmiHandler)dataHandler);
+  CkpvInitialize(int, persistentCopyHandlerIdx);
+  CkpvAccess(persistentCopyHandlerIdx) = CmiRegisterHandler((CmiHandler)copyHandler);
   // process-wide; before any contribution
   CmiRegionSetQdHook(qdHook);
 #if CMK_GPU
@@ -2978,7 +3199,8 @@ namespace {
 // the record on this PE after the element leaves (maybeFree); its reply
 // needs only the record's id and the counts it carries.
 int heldBy(const CkPersistentObj* po) {
-  int n = po->detachInFlight + (int)po->msgGets.size();  // gets by message (Message mode)
+  // gets by message, and message mode's device copies (Message mode)
+  int n = po->detachInFlight + (int)po->msgGets.size() + po->msgCopies;
   for (const auto& kv : po->used)
     if (kv.second.state == CkTargetCache::Attached) n += CmiAttachmentInFlight(kv.second.handle);
   return n;
@@ -3547,14 +3769,44 @@ const char* asyncCell(CkLocRec* rec, int toPe, int nAbsent) {
 }
 
 // The remedy +region_messages offers a record that a migration outside a
-// step refuses, or why it does not: under the option an array element owns
-// no device region (M94), so only direct attachments are refused.
+// step refuses, or why it does not: under the option only direct
+// attachments are refused.
 const char* msgRemedy() {
   if (!g_messages)
-    return " Or run with +region_messages, under which an array element whose regions are host memory, and that "
-           "holds no attachment of a direct target, migrates at any time";
-  return " (+region_messages does not cover it: it holds attachments of direct targets, those of device regions "
-         "or of owners that are not array elements)";
+    return " Or run with +region_messages, under which an array element that holds no attachment of a direct "
+           "target migrates at any time";
+  return " (+region_messages does not cover it: it holds attachments of direct targets, those of regions of "
+         "owners that are not array elements)";
+}
+
+// M122 (Kale's decision Q224): under +region_messages, an owner of a device
+// region that the balancer migrates at a step it did not join (it did not
+// call AtSync; M40's step) cannot have finished its device work on the
+// region before the migration (rule P32), which the runtime's copies do not
+// wait for.
+void refuseUnjoinedDevice(CkLocRec* rec, int toPe, const CkPersistentObj* po) {
+#if CMK_LBDB_ON
+  if (_lb_args.lbAsync() || !rec->isLBOrderedMigrate() || rec->lbOrderedTo != toPe) return;
+  bool device = false;
+  for (const auto& kv : po->regions) device = device || kv.second->kind == CkMem::Device;
+  if (!device) return;
+  CkGroupID g;
+  g.idx = po->self.mgr;
+  auto* a = static_cast<CkArray*>(CkLocalBranch(g));
+  CkMigratable* el = a != nullptr ? a->lookup(rec->getID()) : nullptr;
+  if (el == nullptr || el->AtSyncStepInFlight()) return;  // it joined, with AtSync() or AtSync(0)
+  char b[96];
+  CkAbort("Migration of %s, which owns a region of device memory, at a load-balancing step it did not join (it did "
+          "not call AtSync) under +region_messages [combo M122]: its device work on the region may still be "
+          "running, and the runtime system's copy of the region does not wait for it. Have the element join the "
+          "step with AtSync() or AtSync(0) before the balancer may move it, make the region host memory, or give "
+          "it to a group or nodegroup owner\n",
+          describe(po->self, b, sizeof(b)));
+#else
+  (void)rec;
+  (void)toPe;
+  (void)po;
+#endif
 }
 
 }  // namespace
@@ -3572,6 +3824,7 @@ const char* msgRemedy() {
 // this again when the last is released.
 void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* absent, int nAbsent) {
   for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next) {
+    if (!atSync && msgOwner(po)) refuseUnjoinedDevice(rec, toPe, po);
     if (po->handles == 0 && (po->live == 0 || msgOwner(po))) continue;
     char b[96], o[96];
     // Kale's decision Q38: every element of the location record joins the
@@ -4255,6 +4508,17 @@ void CkPersistentUseMockDeviceForTest() {
 #else
   CkPersistentUseDeviceOpsForTest(CmiDeviceOpsMock());
 #endif
+}
+
+void CkPersistentGateCopiesForTest(unsigned kinds) {
+  PersistentPe& p = pe();
+  p.copyGate = kinds;
+  std::vector<MsgCopy*> parked;
+  parked.swap(p.copiesParked);
+  for (MsgCopy* m : parked) {
+    if (kinds & (1u << m->kind)) p.copiesParked.push_back(m);
+    else copyDone(m);  // run from the scheduler
+  }
 }
 
 void CkPersistentSetPeDeviceForTest(int (*fn)()) {
