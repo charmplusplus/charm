@@ -43,7 +43,10 @@
  * put's message goes at the action's priority, 100, and the round fires when
  * it is handled: the entry method that destroys the region and the counter
  * is sent at that priority after it (and sends itself again until the round
- * has fired), so it runs after the message and before the action.
+ * has fired), so it runs after the message and before the action. In
+ * priority the element's three targets are packed and unpacked (CkTarget::pup)
+ * before the puts, as a target sent to its origin is: the copies carry the
+ * actions' priorities.
  *
  * Must abort (run alone, 2 PEs in one process): ng_wrong_pe, a nodegroup's
  * owner call on another PE of its node than the one that created the region;
@@ -443,6 +446,18 @@ class Blk : public CBase_Blk {
   std::vector<int> owners;
 
   CkCallback cbOf(int ep) const { return CkCallback(ep, thisProxy[thisIndex]); }
+  // a copy through CkTarget::pup, as an entry method's parameter makes one
+  static CkTarget pupCopy(CkTarget t) {
+    PUP::sizer ps;
+    ps | t;
+    std::vector<char> b(ps.size());
+    PUP::toMem pt(b.data());
+    pt | t;
+    CkTarget u;
+    PUP::fromMem pf(b.data());
+    pf | u;
+    return u;
+  }
   void put(int slot, int round, size_t offset = 0) {
     srcs[slot].resize(B);
     fill(srcs[slot].data(), B, owners[slot], me, round);
@@ -595,6 +610,7 @@ public:
     CkEntryOptions opts;
     opts.setPriority(-100);
     for (int f = 0; f < nFillers; f++) thisProxy[me].filler(&opts);
+    for (int s = 0; s < 3; s++) tgt[s] = pupCopy(tgt[s]);
     put(0, 1);
     put(1, 1, 0);
     put(2, 1, 0);

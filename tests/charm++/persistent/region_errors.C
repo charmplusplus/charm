@@ -128,6 +128,11 @@
  *                   target of a region Helper's branch on PE 0 owns (direct,
  *                   an attachment), then calls migrateMe(1): the refusal says
  *                   the option does not cover direct attachments
+ *   migrate_origin_group_device  (for +region_messages, mock device
+ *                   operations) the same with a region of device memory
+ *                   (CkRegion::alloc): a group branch may own one under the
+ *                   option (M94 refuses array elements only), and the
+ *                   refusal is the direct attachment's, not M94's
  * partly_filled under +region_messages: the owner's puts to itself are
  * messages, so it calls AtSync once the first has been handled, and checks
  * the round once the second has.
@@ -244,7 +249,7 @@ enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECT
             DESTROY_JUSTMIGRATED, RELEASE_JUSTMIGRATED, DESTROY_RESUMED, DELETE_JUSTMIGRATED,
             HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, READY_MIGRATE_OFF,
             NOT_READY_PUT, DEVICE_NO_DEVICE, DEVICE_NOREG, DEVICE_INFLIGHT, MIGRATE_OWNER_DEVICE,
-            MIGRATE_ORIGIN_GROUP, MSG_TOO_BIG, MSG_TOO_BIG_GET, NMODES };
+            MIGRATE_ORIGIN_GROUP, MSG_TOO_BIG, MSG_TOO_BIG_GET, MIGRATE_ORIGIN_GROUP_DEVICE, NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
@@ -262,7 +267,8 @@ static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_pas
                                         "held_owner_gone", "delete_array_justmigrated", "deferred_never_acked",
                                         "ready_migrate_off", "not_ready_put", "device_no_device",
                                         "device_noreg", "device_inflight", "migrate_owner_device",
-                                        "migrate_origin_group", "msg_too_big", "msg_too_big_get"};
+                                        "migrate_origin_group", "msg_too_big", "msg_too_big_get",
+                                        "migrate_origin_group_device"};
 // the modes in which both elements call AtSync
 static bool migrationMode(int m) {
   return (m >= NOT_PUPPED && m <= NO_SYNC_RESUME) || m == ATSYNC_ASYNC || (m >= INFLIGHT && m <= NEVER_INSERTED) ||
@@ -303,7 +309,8 @@ void useMockDevice() {
     CkPersistentUseDeviceOpsForTest(&noRegOps);
   }
   if (argv[1] != nullptr && (!strcmp(argv[1], "stream_host_remote") || !strcmp(argv[1], "device_no_device") ||
-                             !strcmp(argv[1], "device_inflight") || !strcmp(argv[1], "migrate_owner_device")))
+                             !strcmp(argv[1], "device_inflight") || !strcmp(argv[1], "migrate_owner_device") ||
+                             !strcmp(argv[1], "migrate_origin_group_device")))
     CkPersistentUseMockDeviceForTest();
   if (argv[1] != nullptr && !strcmp(argv[1], "device_no_device")) CkPersistentSetPeDeviceForTest(noDeviceOnLastPe);
 #endif
@@ -335,7 +342,7 @@ public:
     // device checks the refusal of a build without CUDA or HIP; the other two
     // run under the mock device operations, which a GPU build does not install
     if (mode == STREAM_HOST_REMOTE || mode == DEVICE_NO_DEVICE || mode == DEVICE || mode == DEVICE_NOREG ||
-        mode == DEVICE_INFLIGHT || mode == MIGRATE_OWNER_DEVICE) {
+        mode == DEVICE_INFLIGHT || mode == MIGRATE_OWNER_DEVICE || mode == MIGRATE_ORIGIN_GROUP_DEVICE) {
       CkPrintf("region_errors: %s skipped: a CUDA or HIP build installs the native device operations\n", m->argv[1]);
       delete m;
       CkExit();
@@ -514,7 +521,8 @@ public:
   void ownFor(CkArrayID e) {
     CProxy_E ep(e);
     hbuf.assign(B, 0);
-    hreg = CkRegion(hbuf.data(), B);
+    if (mode == MIGRATE_ORIGIN_GROUP_DEVICE) hreg = CkRegion::alloc(B, CkMem::Device, 0);  // not M94: a group
+    else hreg = CkRegion(hbuf.data(), B);
     hreg.addPiece(0, B);
     ep[0].takeGroupTarget(hreg.target(0, CkOrigin(ep[0])));
   }
@@ -760,6 +768,7 @@ public:
         migrateMe(1);
         break;
       case MIGRATE_ORIGIN_GROUP:
+      case MIGRATE_ORIGIN_GROUP_DEVICE:
         helperProxy[0].ownFor(thisProxy.ckGetArrayID());  // takeGroupTarget
         break;
       case ATSYNC_ASYNC:

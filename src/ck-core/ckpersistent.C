@@ -652,7 +652,7 @@ void dataLate(const CkPersistentObj* po, const DataHdr* h, const char* what, uin
           describe(origin, b, sizeof(b)), how);
 }
 
-// At the element's home, or an earlier owner at its index.
+// At the element's home.
 [[noreturn]] void getToDeleted(const DataHdr* h) { getUnanswered(h->origin, "deleted before the get reached it"); }
 
 // At the owner: a put, signal or get. The region and the piece are found by
@@ -662,7 +662,8 @@ void dataLate(const CkPersistentObj* po, const DataHdr* h, const char* what, uin
 void handleOwnerData(CkPersistentObj* po, const DataHdr* h) {
   char b[96];
   if (po == nullptr || po->self.inc != h->ownerInc) {  // an earlier owner at this index, deleted
-    if (h->op == OpGet) getToDeleted(h);
+    if (h->op == OpGet)
+      getUnanswered(h->origin, "deleted, and a new element made at its index, before the get reached it");
     pe().counts.msgDropped++;
     return;
   }

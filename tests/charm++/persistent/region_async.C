@@ -80,6 +80,10 @@
  * new element, whose record is not the one the target names (incarnation),
  * and is dropped (K, checked); the new D[0]'s counter never fires (its
  * action aborts) and its region's bytes stay 0 (checked after quiescence).
+ * -reinsert-get: as -reinsert, with one CkGet instead of the puts: it reaches
+ * the new element, whose record is not the one the target names, and aborts
+ * ("deleted, and a new element made at its index, before the get reached
+ * it").
  */
 #include "region_async.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere
@@ -96,7 +100,7 @@
 /*readonly*/ int lbAsync;
 /*readonly*/ int prio;
 /*readonly*/ int delKind;  // -delete 0, -delete-get 1, -reinsert 2, -delete-origin-get 3, -destroy-get 4,
-                          // -gone-get 5
+                          // -gone-get 5, -reinsert-get 6
 
 static const int W = 64;  // ints per piece
 static const int K = 8;   // -delete: puts into the deleted owner
@@ -154,6 +158,7 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[a], "-delete-get")) deleteMode = true, delKind = 1;
       else if (!strcmp(m->argv[a], "-delete-origin-get")) deleteMode = true, delKind = 3;
       else if (!strcmp(m->argv[a], "-reinsert")) deleteMode = true, delKind = 2;
+      else if (!strcmp(m->argv[a], "-reinsert-get")) deleteMode = true, delKind = 6;
       else if (!strcmp(m->argv[a], "-destroy-get")) deleteMode = true, delKind = 4;
       else if (!strcmp(m->argv[a], "-gone-get")) deleteMode = true, delKind = 5;
       else if (m->argv[a][0] != '+') CkAbort("region_async: unknown argument %s\n", m->argv[a]);
@@ -527,14 +532,15 @@ class O : public CBase_O {
       thisProxy[thisIndex].getGone(d);
       return;
     }
-    if (delKind == 2) tally[0].reinsert(d, thisProxy.ckGetArrayID());
+    const bool reinsert = delKind == 2 || delKind == 6;
+    if (reinsert) tally[0].reinsert(d, thisProxy.ckGetArrayID());
     else tally[0].spin(d);
-    std::atomic<int>& go = delKind == 2 ? newOwner : ownerHeld;
+    std::atomic<int>& go = reinsert ? newOwner : ownerHeld;
     while (go.load(std::memory_order_acquire) == 0) {
     }
     int buf[W];
-    if (delKind == 1) {
-      CkGet(got, sizeof(got), t);  // aborts at the deleted owner's home
+    if (delKind == 1 || delKind == 6) {
+      CkGet(got, sizeof(got), t);  // aborts at the deleted owner's home, or at the new owner
     } else {
       for (int k = 0; k < K; k++) {
         for (int x = 0; x < W; x++) buf[x] = k * W + x;

@@ -1452,7 +1452,9 @@ whose action has no priority), and a get's request go at the default
 priority; a get's reply is a Converse message. Test: `region_sdag
 priority` under `+region_messages` (the action at priority -1000 runs
 before entry methods at -100, as without the option; it runs after them
-when the put's message goes at the default priority).
+when the put's message goes at the default priority). The element's targets
+go through `CkTarget::pup` before its puts, so the check covers the
+priority an unpacked target carries.
 
 **Owner apply** (`handleOwnerData`, from `CkPersistentData`). The record must
 be the one the target names (incarnation); one of a newer element at the

@@ -162,6 +162,8 @@ SUBTREE_MSG = at a load-balancing step that resumes each PE on its own \[combo P
 ABOUT_TARGET_MSG = on its own \[combo P4\]: it made a target for another object in ckAboutToMigrate
 LATE_TARGET_MSG = on its own \[combo P4\]: .*the element made a target for another object after its AtSync
 SIZE_MSG = bytes do not fit in one message under +region_messages \[combo M121\]
+REINSERT_GET_MSG = deleted, and a new element made at its index, before the get reached it (+region_messages) \[combo M120\]
+GROUP_DIRECT_MSG = does not cover it: it holds attachments of direct targets
 NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
 NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 ORIGIN_MSG = a target can be used only by the origin object it was made for
@@ -529,6 +531,7 @@ test-full: test-pr
 	$(call expect_abort,region_async,-destroy-get,whose array was destroyed before the get completed (+region_messages) \[combo M120\],+region_messages)
 	$(call expect_abort,region_errors,msg_too_big,$(SIZE_MSG),+region_messages)
 	$(call expect_abort,region_errors,msg_too_big_get,$(SIZE_MSG),+region_messages)
+	$(call expect_abort,region_async,-reinsert-get,$(REINSERT_GET_MSG),+region_messages)
 	$(call expect_abort,region_async,-gone-get,whose array is destroyed where the get is issued (+region_messages) \[combo M120\],+region_messages)
 ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages )
@@ -559,6 +562,7 @@ endif
 ifeq ($(GPU_BUILD),)
 	$(call expect_abort,region_errors,device,device regions need a CUDA or HIP build \[combo P34\])
 	$(call expect_abort,region_errors,migrate_owner_device,$(DEVICE_MSG_MSG),$(MSGOPT))
+	$(call expect_abort,region_errors,migrate_origin_group_device,$(GROUP_DIRECT_MSG),$(MSGOPT))
 ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,device_no_device,an owner of a device region migrates only to PEs with a device.*\[combo P36\]: map and balance,$(STEP))
 	$(call expect_abort,region_errors,device_inflight,2 of its transfers are in flight when it is packed,$(STEP))
@@ -626,7 +630,7 @@ ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,atsync_async,$(MIGRATE_MSG),$(STEP))
 else
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 migrate_origin )
-	$(call expect_abort,region_errors,migrate_origin_group,does not cover it: it holds attachments of direct targets)
+	$(call expect_abort,region_errors,migrate_origin_group,$(GROUP_DIRECT_MSG))
 	@echo "region_errors atsync_async skipped under +region_messages: element 0 may migrate, and TreeLB refuses the arrival of an element that joined with AtSyncStart(0)"
 endif
 	$(call expect_abort,region_errors,deleted_kept,$(DELETED_MSG))
