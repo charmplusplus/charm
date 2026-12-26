@@ -30,13 +30,17 @@
 // K calls ReadyMigrate(false): in mode 0 right after its AtSync, in mode 4
 // before the trigger's AtSync. The moves the balancer orders from PE 0 then
 // stay in nextPe. Main waits for quiescence and reduces, over the PEs, the
-// steps each has resumed (LBManager::resumeEpoch) and the ordered moves each
-// holds (CkReportHeldLBMoves). Some PE must hold a move, and the most steps
-// resumed on any PE must be K when steps resume together (no PE resumes step
-// K before the held moves land), K + 1 under +LBNoSyncResume (a PE that
-// waits for none of them resumes it). Main then tells the elements to call
-// ReadyMigrate(true) and the run goes on. PE 0 starts with most elements, so
-// at step 0 every balancer that improves the balance moves some of them.
+// steps each has resumed (LBManager::resumeEpoch, also per PE) and the ordered
+// moves each holds (CkReportHeldLBMoves). Some element on PE 0 must hold a
+// move, and the destination of each held move (its lbOrderedTo) must still be
+// at K, since it waits for that arrival. The most steps resumed on any PE must
+// be K when steps resume together (no PE resumes step K before the held moves
+// land), K + 1 under +LBNoSyncResume (a PE that waits for none of them resumes
+// it). Main then tells the elements to call ReadyMigrate(true) and the run
+// goes on; step K + 1 starts only after that, since under +LBNoSyncResume
+// every Work element can be handed back at step K and step K + 1's AtSync
+// would reopen the held windows. PE 0 starts with most elements, so at step 0
+// every balancer that improves the balance moves some of them.
 //
 // Uses modelled loads (usesAutoMeasure = false) and uneven initial placement
 // (PackedMap leaves the upper half of PEs empty at startup) with zero timing
@@ -46,6 +50,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 /* readonly */ CProxy_Main mainProxy;
 /* readonly */ int mode;
@@ -140,10 +145,13 @@ class Main : public CBase_Main
   CProxy_Trigger trigger;
   CProxy_Reporter reporter;
   int step = 0;
+  int numWork = 0;
   int expectSyncArg = -1;
   bool needMove = true;
   bool setAsync = false;
   int reports = 0;
+  bool holdReleased = false;  // -hold: the check ran and released the held moves
+  bool holdNextWaits = false;  // -hold: step K + 1 waits for that
 
   static void stallPoll(void* arg, double)
   {
@@ -177,6 +185,7 @@ class Main : public CBase_Main
       else if (!strcmp(m->argv[i], "-hold")) hold = atoi(m->argv[i + 1]);
     }
     delete m;
+    numWork = n;
 
     if (mode < MODE_ATSYNC || mode > MODE_MANUAL)
       CkAbort("sync_resume_check: invalid -mode %d", mode);
@@ -222,6 +231,13 @@ class Main : public CBase_Main
 
   void lbDone()
   {
+    // -hold: step K + 1 starts only after the hold check has released the held
+    // moves, since its AtSync would reopen their windows
+    if (hold >= 0 && step == hold + 1 && !holdReleased)
+    {
+      holdNextWaits = true;
+      return;
+    }
     if (step == numSteps)
     {
       CkStartQD(CkCallback(CkIndex_Main::allQuiet(), thisProxy));
@@ -241,21 +257,19 @@ class Main : public CBase_Main
   // -hold: the step is stuck on the held moves, or resumed where it could be
   void holdQuiet() { reporter.holdCheck(); }
 
-  // v: the most steps resumed on a PE, minus the fewest, the most moves held on a PE
-  void holdChecked(int /*k*/, int* v)
+  void holdChecked(int k, int* v);  // after class Work
+
+  void holdRelease()
   {
-    const int maxEpoch = v[0], minEpoch = -v[1], held = v[2];
-    const int expect = expectSync > 0 ? hold : hold + 1;
-    CkPrintf("sync_resume_check: -hold %d: at quiescence the PEs have resumed %d to %d "
-             "step(s) (the most must be %d) and one holds %d move(s)\n",
-             hold, minEpoch, maxEpoch, expect, held);
-    if (held == 0)
-      CkAbort("sync_resume_check: FAIL -hold %d: no PE holds a move at step %d", hold, hold);
-    if (maxEpoch != expect)
-      CkAbort("sync_resume_check: FAIL -hold %d: a PE has resumed %d step(s) while a move of "
-              "step %d is held; expected %d",
-              hold, maxEpoch, hold, expect);
     work.release();
+    holdReleased = true;
+    // Under +LBNoSyncResume step K can be over everywhere already: start step
+    // K + 1 once the released moves have landed.
+    if (holdNextWaits)
+    {
+      holdNextWaits = false;
+      CkStartQD(CkCallback(CkIndex_Main::lbDone(), thisProxy));
+    }
   }
 
   // PE 1's flag; PE 0's is read here
@@ -391,12 +405,49 @@ class Work : public CBase_Work
     holding = false;
     ReadyMigrate(true);
   }
+  bool isHolding() const { return holding; }
   void ResumeFromSync() override
   {
     checkResume("Work", thisIndex);
     contribute(CkCallback(CkReductionTarget(Main, stepDone), mainProxy));
   }
 };
+
+// v: the most steps resumed on a PE, minus the fewest, the most moves held on a
+// PE, then each PE's steps resumed. Every held move is checked at its
+// destination: that PE waits for it, so it must not have resumed step K.
+void Main::holdChecked(int k, int* v)
+{
+  CkAssert(k == 3 + CkNumPes());
+  const int maxEpoch = v[0], minEpoch = -v[1], held = v[2];
+  const int* epochOf = v + 3;
+  const int expect = expectSync > 0 ? hold : hold + 1;
+  int checked = 0;
+  for (int i = 0; i < numWork; i++)
+  {
+    const Work* w = work[i].ckLocal();  // the holders are on PE 0, Main's PE
+    if (w == nullptr || !w->isHolding()) continue;
+    const int to = w->getCkLocRec()->lbOrderedTo;
+    if (to < 0) continue;  // no move ordered for it
+    checked++;
+    if (epochOf[to] != hold)
+      CkAbort("sync_resume_check: FAIL -hold %d: PE %d has resumed %d step(s) while the move "
+              "of Work(%d) to it is held; expected %d",
+              hold, to, epochOf[to], i, hold);
+  }
+  CkPrintf("sync_resume_check: -hold %d: at quiescence the PEs have resumed %d to %d "
+           "step(s) (the most must be %d), one PE holds %d move(s), and the destinations "
+           "of the %d held moves of PE 0's elements have resumed %d\n",
+           hold, minEpoch, maxEpoch, expect, held, checked, hold);
+  if (checked == 0)
+    CkAbort("sync_resume_check: FAIL -hold %d: no move of PE 0's elements is held at step %d",
+            hold, hold);
+  if (maxEpoch != expect)
+    CkAbort("sync_resume_check: FAIL -hold %d: a PE has resumed %d step(s) while a move of "
+            "step %d is held; expected %d",
+            hold, maxEpoch, hold, expect);
+  holdRelease();
+}
 
 class Helper : public CBase_Helper
 {
@@ -452,8 +503,12 @@ class Reporter : public CBase_Reporter
   void holdCheck()
   {
     const int epoch = LBManager::Object()->resumeEpoch();
-    int v[3] = {epoch, -epoch, CkReportHeldLBMoves(0)};
-    contribute(sizeof(v), v, CkReduction::max_int,
+    std::vector<int> v(3 + CkNumPes(), 0);
+    v[0] = epoch;
+    v[1] = -epoch;
+    v[2] = CkReportHeldLBMoves(0);
+    v[3 + CkMyPe()] = epoch;
+    contribute(v.size() * sizeof(int), v.data(), CkReduction::max_int,
                CkCallback(CkReductionTarget(Main, holdChecked), mainProxy));
   }
   void report()
