@@ -503,15 +503,51 @@ has the destination process mark the entry as arriving when it learns of the
 move (from the balancer's decision, or from the migration message's first
 fragment on branches that stream payloads): value {destination PE, epoch+1,
 state = arriving}. The first version does not write this state. Across
-processes nothing learns of a move before the migration message lands (the
-balancer's global update is compiled out and payloads are not split), and the
-bounce is the one described above. Within one process the destination does
+processes only the home's process hears of a move before the landing (the home is
+told at departure; the balancer's global update is compiled out), and for the
+others the bounce is the one described above. Within one process the destination does
 learn of it, from the source's W2: a message that reaches the destination PE
-before the landing finds its own PE in the shared entry and requeues itself
-there (`CkArray::sendToPe` to this PE with queue delivery; with inline delivery
-it is buffered under the id and the landing flushes it). The requeue repeats
-until the scheduler reaches the migration message, which is in the same queue;
-the TLA+ check of this version (PR #4123) shows the loop and that it ends. The
+before the landing finds its own PE in the shared entry and is held there under
+the id (`CkArray::sendToPe`); the landing releases it. A message with a
+creation policy (`createhere`, `createhome`) is held too, since creating the
+element then would make a second one.
+
+A message is held this way when the entry is this process's own write (not
+`byMessage`): then a landing is certain. An entry that names this PE and came by
+message can be out of date, or ahead of the landing. Three orders lead there.
+An element dies on a PE of its home's process before the home handles its
+creation update, which then writes the dead life's PE into the cleared entry. Or
+a location reply older than this process's forwarding entry clears it (the
+conflict rule), and the next reply names the PE the element has left. Or the home
+hears of a move between processes, at departure, before the element lands. What
+the PE does depends on where the home is:
+
+- The home is in another process: the message goes to the home, at any hop count.
+- The home is in this process: the home would follow the same entry back here, so
+  the message is held under the id with this rank's waiter bit set, and the next
+  location written for the id releases it: the landing, or a later life's update
+  (which the home installs once it has handled the death notice). Messages with
+  another policy than `buffer` go to the home, since they are waiting for a
+  decision there (create, or abort) and not for a location; they pass between the
+  two PEs until the home has handled the notice.
+
+Until 12-2026 the message was held without the bit, and lost if the element was
+created or landed elsewhere (test `objid_heldmsg`).
+
+For this to work the home's process must not take back an entry that a death
+cleared. A by-index update is therefore written only by the home PE there, which
+judges it by its life tag; another PE of the home's process that receives one (the
+home's answer to its request by index) takes the index binding from it and sends
+what it holds to where the table points now, or to the home
+(`CkLocMgr::updateLocation`).
+
+Bound arrays: a record can stand on a PE without this array's element. A message
+held there for that element follows the record when it leaves, and goes to the home
+when it dies. An insertion that reaches the destination of a sibling's move before
+the landing is tried again later (`CkArray::retryInsertion`), since a second record
+would be replaced by the landing's.
+
+The
 state bit is reserved in the value word, and the device-payload split of
 Aditya's branch is where the first writer belongs. A PE of that process that
 reads an arriving entry parks the message in its own buffered queue and

@@ -792,6 +792,9 @@ public:
                      int listenerData[CK_ARRAYLISTENER_MAXLEN], bool homeApproved = false);
   void insertElement(CkMarshalledMessage&&, const CkArrayIndex& idx,
                      int listenerData[CK_ARRAYLISTENER_MAXLEN]);
+  /// insertElement again, for an insertion that met its sibling's landing
+  void retryInsertion(CkMarshalledMessage&&, const CkArrayIndex& idx,
+                     int listenerData[CK_ARRAYLISTENER_MAXLEN]);
 
   /// Broadcast communication:
   void sendBroadcast(CkMessage* msg);

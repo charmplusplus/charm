@@ -1204,6 +1204,12 @@ void CkArray::insertElement(CkMarshalledMessage&& m, const CkArrayIndex& idx,
   insertElement((CkArrayMessage*)m.getMessage(), idx, listenerData);
 }
 
+void CkArray::retryInsertion(CkMarshalledMessage&& m, const CkArrayIndex& idx,
+                             int listenerData[CK_ARRAYLISTENER_MAXLEN])
+{
+  insertElement((CkArrayMessage*)m.getMessage(), idx, listenerData);
+}
+
 /// This method is called by ck.C or the user to add an element.
 bool CkArray::insertElement(CkArrayMessage* m, const CkArrayIndex& idx,
                             int listenerData[CK_ARRAYLISTENER_MAXLEN], bool homeApproved)
@@ -1218,6 +1224,15 @@ bool CkArray::insertElement(CkArrayMessage* m, const CkArrayIndex& idx,
   if (!homeApproved && locMgr->servesBoundArrays() && locMgr->isRemote(idx, &onPe))
   {
     thisProxy[onPe].insertElement(m, idx, listenerData);
+    return false;
+  }
+  CmiUInt8 siblingId;
+  if (!homeApproved && locMgr->servesBoundArrays() && locMgr->lookupID(idx, siblingId) &&
+      locMgr->isRemote(siblingId) && locMgr->isHereOrLanding(siblingId))
+  {
+    // The sibling is on its way here: a record made now would be replaced by the
+    // landing's. Try again after the messages queued here.
+    thisProxy[CkMyPe()].retryInsertion(m, idx, listenerData);
     return false;
   }
 
@@ -2024,7 +2039,7 @@ void CkArray::sendMsg(CkArrayMessage* msg, const CkArrayIndex& idx, CkDeliver_t 
 // similar logic as sendMsg to forward the message, buffer it, or trigger demand creation.
 void CkArray::recvMsg(CkArrayMessage* msg, CmiUInt8 id, CkDeliver_t type, int opts)
 {
-  msg->array_hops()++;
+  if (msg->array_hops() < 255) msg->array_hops()++;  // an unsigned char
 
   // First, if this is the actual location of the element, just deliver the message
   // right away and completely avoid location management.
@@ -2113,9 +2128,31 @@ void CkArray::sendToPe(CkArrayMessage* msg, int pe, CkDeliver_t type, int opts)
     ArrayElement* elem = lookup(id);
     if (elem == nullptr)
     {
-      // The element has not yet been created but the location is known. This means the
-      // element is bound to a sibling that has already been created here.
-      if (holdsIfNotThere(msg->array_ifNotThere()))
+      const bool landing = locMgr->isRemote(id);  // no sibling here either
+      if (landing && !locMgr->isHereOrLanding(id))
+      {
+        // The entry that named this PE came by message: the element has left or died,
+        // or has not landed yet; or the entry has changed since it was read. Nothing
+        // here would release a held message, so the home decides. In the home's own
+        // process this table is what the home would follow, back to this PE: hold the
+        // message with this rank's waiter bit set, and the next location written
+        // releases it (process-location-cache.md, section 3.4).
+        const int home = locMgr->homePe(id);
+        if (home != CkMyPe() && (CkNodeOf(home) != CkMyNode() ||
+                                 msg->array_ifNotThere() != CkArray_IfNotThere_buffer))
+        {
+          CkArrayManagerDeliver(home, msg, opts);
+          return;
+        }
+        bufferedIDMsgs[id].push_back(msg);
+        const int now = locMgr->requestLocation(id);
+        if (now != -1 && now != CkMyPe()) sendBufferedMsgs(id, now);
+        return;
+      }
+      // Otherwise the element is on its way here (its landing releases what is held,
+      // and creating it now would make a second one), or it is bound to a sibling
+      // that has already been created here.
+      if (landing || holdsIfNotThere(msg->array_ifNotThere()))
       {
         // Directly buffer. Since we are the location of a sibling, we don't need to make
         // a location request. (abortdeleted too: an element in transit to this PE, or a
@@ -2128,7 +2165,6 @@ void CkArray::sendToPe(CkArrayMessage* msg, int pe, CkDeliver_t type, int opts)
         // Directly demand create. Since we are the location of a sibling, we don't need
         // to request permission from home.
         const CkArrayIndex& idx = locMgr->lookupIdx(id);
-        CkAssert(!locMgr->isRemote(id));
         int chareType = _entryTable[msg->array_ep()]->chareIdx;
         int ctor = _chareTable[chareType]->getDefaultCtor();
         CkAssertMsg(ctor != -1,

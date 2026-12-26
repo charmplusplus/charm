@@ -490,6 +490,11 @@ public:
     return e;
   }
   int getPe(const CmiUInt8 id) const { return ck::objid::locTable().pe(key(id)); }
+  bool isHereOrLanding(const CmiUInt8 id) const
+  {
+    const ck::objid::LocTable::Value v = ck::objid::locTable().lookup(key(id));
+    return v.pe() == CkMyPe() && !v.byMessage();
+  }
   int getEpoch(const CmiUInt8 id) const { return ck::objid::locTable().epoch(key(id)); }
   int homePe(const CmiUInt8 id) const;  // via the manager; defined after CkLocMgr
 
@@ -806,6 +811,9 @@ public:
   }
   bool isHome(const CkArrayIndex& idx) const { return homePe(idx) == CkMyPe(); }
   int whichPe(const CmiUInt8 id) const { return cache->getPe(id); }
+  /// This process's own write (not a received update) names this PE: the element is
+  /// here or its migration message is on the way here.
+  bool isHereOrLanding(const CmiUInt8 id) const { return cache->isHereOrLanding(id); }
   int whichPe(const CkArrayIndex& idx) const
   {
     CmiUInt8 id;

@@ -1,0 +1,388 @@
+#include <atomic>
+#include "heldmsg.decl.h"
+
+// Messages that reach a PE the location table names, where the element is not
+// (doc/internals/process-location-cache.md, section 3.4). The spins and the order of
+// messages between two PEs make each case certain. PEs 0 and 1 are in one process;
+// PE 2 may be in another.
+//
+// reborn: the table names the old PE because of an update that arrived after the
+//   element died there. The home PE is kept busy while the element is created and
+//   deleted on another PE of its process; the creation update is expedited, so the
+//   home handles it first, then sends, then handles the death notice. The element is
+//   created again on a third PE. The message must reach it.
+// late answer: a PE of the home's process asks the home by index (ids not packed) and
+//   handles the answer after the element died at the home. The message must neither
+//   circulate (quiescence would never come) nor be lost when the element is created
+//   again.
+//   Likewise for the answer that follows a [createhere] request, when the element died
+//   on the PE that asked: the message must create the element again.
+// landing: the table names the destination of a move whose element is still being
+//   packed. A [createhere] message handled there must wait for the element, not
+//   create a second one.
+// bound arrays (sib is bound to lead): a message held for sib[i] on lead[i]'s PE must
+//   follow when lead[i] leaves or dies before sib[i] is created; and an insertion of
+//   sib[i] during lead[i]'s landing must join the landed element.
+
+/*readonly*/ CProxy_Main mainProxy;
+/*readonly*/ CProxy_Driver driver;
+/*readonly*/ CProxy_Elem arr;   // bounded: packed ids
+/*readonly*/ CProxy_Elem uarr;  // unbounded: ids from the allocator
+/*readonly*/ CProxy_Elem lead;
+/*readonly*/ CProxy_Sib sib;
+
+static std::atomic<bool> releaseHome{false};
+static std::atomic<bool> holdSeen{false};
+static std::atomic<bool> killed{false};
+static std::atomic<bool> noticeSeen{false};
+static std::atomic<int> dieWithHome{-1};  // the next element made dies at once
+static std::atomic<bool> packing{false};
+static std::atomic<bool> releasePack{false};
+
+enum { HOLD, CREATE, SIB, NKINDS };
+static const int Seconds = 60;  // a message that circulates prevents quiescence
+
+class Elem : public CBase_Elem
+{
+  bool waitInPack = false;
+
+public:
+  Elem();
+  Elem(CkMigrateMessage*) {}
+  void hold() { mainProxy.hit(HOLD, CkMyPe()); }
+  void create() { mainProxy.hit(CREATE, CkMyPe()); }
+  void moveTo(int pe, bool wait)
+  {
+    waitInPack = wait;
+    migrateMe(pe);
+  }
+  void die() { ckDestroy(); }
+  void pup(PUP::er& p)
+  {
+    if (waitInPack && p.isSizing())
+    {
+      packing = true;  // the table already names the destination
+      while (!releasePack.load()) {}
+    }
+    p | waitInPack;
+    if (p.isUnpacking()) waitInPack = false;
+  }
+};
+
+class Sib : public CBase_Sib
+{
+public:
+  Sib() {}
+  Sib(CkMigrateMessage*) {}
+  void hold() { mainProxy.hit(SIB, CkMyPe()); }
+};
+
+class Driver : public CBase_Driver
+{
+public:
+  Driver() {}
+
+  void spinAsHome(int idx, int oldPe, int newPe)
+  {
+    thisProxy[oldPe].firstLife(idx, CkMyPe(), newPe);
+    while (!releaseHome.load()) {}
+  }
+  void firstLife(int idx, int home, int newPe)
+  {
+    arr[idx].insert(CkMyPe());
+    thisProxy[CkMyPe()].killFirst(idx, home, newPe);
+  }
+  void killFirst(int idx, int home, int newPe)
+  {
+    Elem* e = arr[idx].ckLocal();
+    if (e == nullptr)
+    {
+      thisProxy[CkMyPe()].killFirst(idx, home, newPe);  // not constructed yet
+      return;
+    }
+    thisProxy[home].sendAsHome(idx, CkMyPe(), newPe);  // ahead of the death notice
+    e->ckDestroy();
+    releaseHome = true;
+  }
+  void sendAsHome(int idx, int oldPe, int newPe)
+  {
+    arr[idx].hold();
+    // The old PE must handle that message while the table still names it: the death
+    // notice is next in this PE's queue and clears the entry.
+    thisProxy[oldPe].afterHold();
+    while (!holdSeen.load()) {}
+    thisProxy[CkMyPe()].secondLife(idx, newPe);  // after the death notice
+  }
+  void afterHold() { holdSeen = true; }
+  void secondLife(int idx, int newPe) { arr[idx].insert(newPe); }
+
+  void askThenSpin(int idx, int home)
+  {
+    uarr[idx].hold();  // no id here: held by index, and the home is asked
+    thisProxy[home].makeAndKill(idx);
+    while (!killed.load()) {}  // the home's answer waits in this PE's queue
+  }
+  void makeAndKill(int idx)
+  {
+    uarr[idx].insert(CkMyPe());
+    thisProxy[CkMyPe()].killNow(idx);
+  }
+  void killNow(int idx)
+  {
+    Elem* e = uarr[idx].ckLocal();
+    if (e == nullptr)
+    {
+      thisProxy[CkMyPe()].killNow(idx);
+      return;
+    }
+    e->ckDestroy();
+    killed = true;
+  }
+
+  void createTwice(int idx, int home)
+  {
+    dieWithHome = home;
+    uarr[idx].create();  // the home approves; the element is created here
+  }
+  void noticeHandled() { noticeSeen = true; }
+
+  void place(int idx, int to, bool bound)
+  {
+    packing = releasePack = false;
+    CProxy_Elem& a = bound ? lead : arr;
+    a[idx].insert(CkMyPe());
+    thisProxy[to].sendWhileLanding(idx, bound);
+    a[idx].moveTo(to, true);
+  }
+  void sendWhileLanding(int idx, bool bound)
+  {
+    while (!packing.load()) {}
+    if (bound)
+      sib[idx].insert(CkMyPe());
+    else
+      arr[idx].create();              // queued here, handled next
+    thisProxy[CkMyPe()].letItLand();  // then the element may leave
+  }
+  void letItLand() { releasePack = true; }
+  void checkBoth(int idx)
+  {
+    mainProxy.bothThere(lead[idx].ckLocal() != nullptr && sib[idx].ckLocal() != nullptr,
+                    CkMyPe());
+  }
+
+  void sendToSib(int idx) { sib[idx].hold(); }
+};
+
+Elem::Elem()
+{
+  mainProxy.constructed(CkMyPe());
+  const int home = dieWithHome.exchange(-1);
+  if (home == -1) return;
+  // The home answers this PE's location request when it hears of the creation. That
+  // answer waits here until the home has handled the death notice too.
+  ckDestroy();
+  driver[home].noticeHandled();
+  while (!noticeSeen.load()) {}
+}
+
+class Main : public CBase_Main
+{
+  int hits[NKINDS], hitPe[NKINDS], made = 0, phase = 0, idx = 0;
+  bool created = false;
+  int third = 2;  // the PE that may be in another process
+  const char* what = "";
+
+  void next() { CkStartQD(CkCallback(CkIndex_Main::step(), thisProxy)); }
+  void begin(const char* name, int i)
+  {
+    what = name;
+    idx = i;
+    made = 0;
+    for (int k = 0; k < NKINDS; k++)
+    {
+      hits[k] = 0;
+      hitPe[k] = -1;
+    }
+    CkPrintf("objid_heldmsg: %s, index %d\n", what, idx);
+  }
+  void expect(int kind, int pe)
+  {
+    if (hits[kind] != 1 || hitPe[kind] != pe)
+      CkAbort("objid_heldmsg: %s: message delivered %d times (last on PE %d), expected"
+              " once on PE %d\n", what, hits[kind], hitPe[kind], pe);
+  }
+  void expectMade(int n)
+  {
+    if (made != n) CkAbort("objid_heldmsg: %s: %d elements made, not %d\n", what, made, n);
+  }
+  static int homedAt(CProxy_Elem& a, int pe)
+  {
+    for (int i = 0; i < 4 * CkNumPes(); i++)
+      if (a.ckLocMgr()->homePe(CkArrayIndex1D(i)) == pe) return i;
+    CkAbort("objid_heldmsg: no index has its home on PE %d\n", pe);
+    return -1;
+  }
+
+public:
+  Main(CkArgMsg* m)
+  {
+    delete m;
+    mainProxy = thisProxy;
+    CkArrayOptions opts;
+    opts.setBounds(4 * CkNumPes());
+    arr = CProxy_Elem::ckNew(opts);
+    uarr = CProxy_Elem::ckNew();
+    lead = CProxy_Elem::ckNew(opts);
+    CkArrayOptions bound;
+    bound.setBounds(4 * CkNumPes());
+    bound.bindTo(lead);
+    sib = CProxy_Sib::ckNew(bound);
+    driver = CProxy_Driver::ckNew();
+    next();
+  }
+
+  void step()
+  {
+    switch (phase++)
+    {
+      case 0:
+        if (CkNodeSize(0) < 2 || CkNumPes() < 3)
+        {
+          CkPrintf("objid_heldmsg: needs 3 PEs, two of them in process 0; skipped\n");
+          break;
+        }
+        CcdCallFnAfter(
+            [](void* self, double) {
+              CkAbort("objid_heldmsg: %s: no quiescence in %d s\n", ((Main*)self)->what,
+                      Seconds);
+            },
+            this, Seconds * 1000);
+        begin("reborn", homedAt(arr, 1));
+        driver[1].spinAsHome(idx, 0, third);
+        next();
+        return;
+      case 1:
+        expectMade(2);
+        expect(HOLD, third);
+        {
+          int i = 0;
+          while (i < 1000 && uarr.ckLocMgr()->homePe(CkArrayIndex1D(i)) != 1) i++;
+          begin("late answer", i < 1000 ? i : -1);
+        }
+        if (idx < 0)
+        {
+          // ids not packed have their homes on some PEs only, here not on PE 1
+          CkPrintf("objid_heldmsg: no index has its home on PE 1; case skipped\n");
+          phase++;
+          next();
+          return;
+        }
+        driver[0].askThenSpin(idx, 1);
+        next();
+        return;
+      case 2:
+        expectMade(1);
+        if (hits[HOLD]) CkAbort("objid_heldmsg: late answer: delivered to no element\n");
+        uarr[idx].insert(third);
+        next();
+        return;
+      case 3:
+        if (idx >= 0 && !created)
+        {
+          expect(HOLD, third);
+          created = true;
+          int i = idx + 1;
+          while (i < 1000 && uarr.ckLocMgr()->homePe(CkArrayIndex1D(i)) != 1) i++;
+          if (i < 1000)
+          {
+            begin("late answer to a creation request", i);
+            driver[0].createTwice(i, 1);
+            phase--;
+            next();
+            return;
+          }
+        }
+        else if (created)
+        {
+          expectMade(2);  // the message outlives the first element and makes another
+          expect(CREATE, 0);
+        }
+        begin("landing", homedAt(arr, 2));
+        driver[1].place(idx, 0, false);
+        next();
+        return;
+      case 4:
+        expectMade(1);
+        expect(CREATE, 0);
+        begin("sibling leaves", homedAt(lead, 2));
+        lead[idx].insert(1);
+        next();
+        return;
+      case 5:
+        driver[1].sendToSib(idx);
+        next();
+        return;
+      case 6:
+        lead[idx].moveTo(third, false);
+        next();
+        return;
+      case 7:
+        sib[idx].insert(third);
+        next();
+        return;
+      case 8:
+        expect(SIB, third);
+        begin("sibling dies", homedAt(lead, 2) + 1);
+        lead[idx].insert(1);
+        next();
+        return;
+      case 9:
+        driver[1].sendToSib(idx);
+        next();
+        return;
+      case 10:
+        lead[idx].die();
+        next();
+        return;
+      case 11:
+        sib[idx].insert(third);
+        next();
+        return;
+      case 12:
+        expect(SIB, third);
+        begin("insertion during a sibling's landing", homedAt(lead, 1));
+        driver[1].place(idx, 0, true);
+        next();
+        return;
+      case 13:
+        driver[0].checkBoth(idx);
+        return;  // bothThere() goes on
+      case 14:
+        lead[idx].moveTo(third, false);  // takes the sibling along
+        next();
+        return;
+      case 15:
+        driver[third].checkBoth(idx);
+        return;
+      default:
+        break;
+    }
+    CkPrintf("All done\n");
+    CkExit();
+  }
+
+  void constructed(int) { made++; }
+  void hit(int kind, int pe)
+  {
+    hits[kind]++;
+    hitPe[kind] = pe;
+  }
+  void bothThere(bool both, int pe)
+  {
+    if (!both)
+      CkAbort("objid_heldmsg: %s: the bound elements are not both on PE %d\n", what, pe);
+    step();
+  }
+};
+
+#include "heldmsg.def.h"

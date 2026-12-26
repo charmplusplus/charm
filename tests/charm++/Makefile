@@ -66,6 +66,7 @@ DIRS = \
   objid_recreate \
   objid_boundrecreate \
   objid_detour \
+  objid_heldmsg \
   objid_bindasync \
   objid_boundmany \
   objid_homebuffer \
