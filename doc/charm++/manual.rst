@@ -8501,6 +8501,19 @@ the reduction counter). Subsequent invocations of CkGetSectionInfo()
 only updates part of the data in the cookie, rather than creating a
 brand new one.
 
+A member may also contribute with a copy of the section proxy's own
+cookie, ``sectProxy.ckGetSectionInfo()``, which a section that only
+reduces and never receives a multicast has to do. Such a reduction is
+not combined along the spanning tree: every member sends its
+contribution to the section's home PE, which receives one message per
+member, and prints a warning once per section. Calling
+``CkGetSectionInfo()`` in an entry method that receives a section
+multicast gives tree reductions. All members of one reduction must use
+the same kind of cookie; mixing the two can stall the reduction. A copy
+counts the contributions made with it, starting at 0, so it must be
+taken before the section's first reduction: a copy taken after
+reductions have completed is refused (the contribution aborts).
+
 Similar to array reductions, to use section-based reductions, a
 reduction client CkCallback object must be created. You may pass the
 client callback as an additional parameter to contribute. If different

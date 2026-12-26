@@ -1,0 +1,22 @@
+mainmodule section_proxycookie {
+  readonly CProxy_Main mainProxy;
+  readonly int mode;
+  readonly int burst;
+
+  message WorkMsg;
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void primed();
+    entry void moved();
+    entry void result(CkReductionMsg *m);
+  };
+
+  array [1D] Elem {
+    entry Elem();
+    entry void prime(WorkMsg *m);
+    entry void take(CProxySection_Elem a, CProxySection_Elem b);
+    entry void again();
+    entry void move();
+  };
+};
