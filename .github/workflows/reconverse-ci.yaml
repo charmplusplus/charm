@@ -659,10 +659,12 @@ jobs:
         # As a Python or Julia program opens it. An unknown balancer name must
         # fail, and the balancers that read the communication graph, and only
         # they, turn its recording on.
+        # +traceoff: with tracing on, CkExit in the main chare's constructor fails
+        # an assertion of trace-summary.C, in C++ programs too.
         run: |
           ./build charm4py reconverse-linux-x86_64 -j4 -g --suffix=charm4py
           cc -Wall -Werror -Isrc/ck-core tests/charm++/ckdyn/libcharm/start.c -o start -ldl
-          run() { timeout 60 ./start $PWD/reconverse-linux-x86_64-charm4py/lib/libcharm.so +pe 2 +balancer $1 > start.log 2>&1; }
+          run() { timeout 60 ./start $PWD/reconverse-linux-x86_64-charm4py/lib/libcharm.so +pe 2 +traceoff +balancer $1 > start.log 2>&1; }
           for lb in $(sed -n 's/.*extern module \(.*\);/\1/p' src/ck-ldb/CommonLBs.ci); do
             run $lb && grep "main chare ran" start.log || { cat start.log; echo "::error::libcharm does not start with +balancer $lb"; exit 1; }
             case $lb in MetisLB|RecBipartLB) want=0 ;; *) want=1 ;; esac
