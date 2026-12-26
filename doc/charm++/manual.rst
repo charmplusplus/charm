@@ -15051,13 +15051,13 @@ run of one process, refuses the request.
   at the step while one is on a PE that it removes, or while one exists
   that was created from there with an id (``CProxy_X::ckNew`` that returns
   a proxy).
-- Sections. An array section is kept, with its reduction client, wherever it
-  was created: its proxies stay valid, and the runtime builds its multicast
-  tree again. After PEs were removed, a member's first contribution to the
-  section must follow a multicast to it, from which the member takes its
-  cookie with ``CkGetSectionInfo``; one with an older cookie aborts. A
-  request that removes PEs is refused while there is a group section
-  delegated to ``CkMulticastMgr``, a cross-array section, a section made by a
+- Sections. An array section, also one over several arrays, is kept, with
+  its reduction client, wherever it was created: its proxies stay valid, and
+  the runtime builds its multicast tree again. After PEs were removed, a
+  member's first contribution to the section must follow a multicast to it,
+  from which the member takes its cookie with ``CkGetSectionInfo``; one with
+  an older cookie aborts. A request that removes PEs is refused while there
+  is a group section delegated to ``CkMulticastMgr``, a section made by a
   program in another language through CkDyn, or a section whose reduction
   client runs on a PE that leaves: a C function there, or an entry method of
   one group branch or chare there. An entry method of an array element or of

@@ -148,7 +148,8 @@ from PE 0.
 
 A PE that leaves hands its sections over. At the end of a step that carries a
 request to remove PEs, every unavailable PE sends the records of its array
-sections (name, members, branching factor, reduction number, client) to one
+sections (name, members, branching factor, reduction number, client; the
+records of a cross-array section together, with its final client) to one
 of the available PEs, `heirOf`, which every PE computes from the step's
 availability vector (`CkSectionsSend`). It contributes its values for the
 step (`CentralLB::RescaleSectionsArrived`) after the answer, so the rescale
@@ -160,6 +161,12 @@ At the rescale point a PE that leaves packs its records once more; if the
 bytes differ from those it sent (a section was made, given another client or
 used for a reduction), the point is postponed (vote entry 8), and the next
 step sends them again.
+
+The sub-sections of a cross-array section have the same home, so they get the
+same next home, which makes a new final reducer and shared callback for them
+(`pupSection`). The result of one sub-section can wait in the reducer
+for the others. Each result counts there as a section contribution until the
+last one arrives, so the vote postpones the point while one waits.
 
 After a rescale that removes PEs, `rescaleReset` runs on every PE that stays.
 Nothing is in flight then: the vote at the rescale point has found no section contribution open
@@ -178,8 +185,8 @@ and no entry method message (entries 2 and 6). It
 `sectionsRefusingRemoval` counts the sections that cannot be kept, and the
 request is refused at its step ([combo P49],
 [feature-combinations.md](feature-combinations.md)): group sections, whose
-member list is PE numbers, cross-array sections, and sections whose client
-runs on a PE that is unavailable at the step (a C function there, or an entry
+member list is PE numbers, and sections whose client runs on a PE that is
+unavailable at the step (a C function there, or an entry
 method of one group branch, nodegroup branch or chare there; `clientStays`).
 It is refused too on any PE that has made a CkDyn section ([ckdyn.md](ckdyn.md),
 "Sections"): `CkDynMgr`'s table and its section ids hold PE numbers.

@@ -2,6 +2,7 @@ mainmodule shrink {
   extern module CkMulticast;
   readonly CProxy_Main mainProxy;
   readonly CProxy_Cell cells;
+  readonly CProxy_Cell twins;
   readonly CProxy_Branch branches;
   readonly CProxy_NodeBranch nodeBranches;
   readonly CProxy_Extra extras;
@@ -10,6 +11,8 @@ mainmodule shrink {
   readonly int numCells;
   readonly bool startup;
   readonly bool setClientOften;
+  readonly bool cross;
+  readonly bool half;
   readonly CkGroupID mcastId;
   readonly CProxySection_Cell sectionProxy;
   message SectionMsg;
@@ -17,9 +20,11 @@ mainmodule shrink {
     entry Main(CkArgMsg *m);
     entry void next();
     entry void inserted();
+    entry void halfDone();
     entry void earlyArrived();
     entry [reductiontarget] void sum(CmiInt8 s);
     entry [reductiontarget] void sectionSum(CmiInt8 s);
+    entry [reductiontarget] void partSum(CmiInt8 s);
     entry [reductiontarget] void ownDone();
     entry [reductiontarget] void lateSectionSum(CmiInt8 s);
     entry void passed();
@@ -40,7 +45,7 @@ mainmodule shrink {
     entry void propMade();
   };
   array [1D] Cell {
-    entry Cell();
+    entry Cell(bool twin);
     entry void step(int it, bool balance);
     entry void recv(int it, CmiInt8 v);
     entry void balance();
@@ -48,6 +53,7 @@ mainmodule shrink {
     entry void contributeAgain();
     entry void multicastOwn();
     entry void ownSection(SectionMsg *m);
+    entry void release();
     entry [reductiontarget] void ownSum(CmiInt8 s);
   };
   chare Worker {
@@ -91,7 +97,7 @@ mainmodule shrink {
     entry void pingLate();
     entry void ping(int it);
     entry void announced(CkDataMsg *m);
-    entry void makeSection(int cClient, bool lateClient);
+    entry void makeSection(int cClient, bool lateClient, bool partClients);
     entry void dynSection(int run);
     entry void haveSection(CProxySection_Cell s);
     entry [reductiontarget] void sectionSum(CmiInt8 s);

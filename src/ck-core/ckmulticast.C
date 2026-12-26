@@ -245,7 +245,8 @@ static int homeName() { return sectionHomes.empty() ? CkMyPe() : _ckRescaleStart
 static int homePe(const CkSectionInfo &s) { return sectionHomes.empty() ? s.pe : sectionHomes.at(s.pe); }
 
 /// Give the sub-sections recs of one cross-array section their final reducer.
-/// Neither object is freed: a section is never destroyed.
+/// Neither object is freed: a section is never destroyed. The callback runs on
+/// this PE.
 static void makeXReducer(const std::vector<mCastRoot *> &recs)
 {
   ck::impl::XArraySectionReducer *red = new ck::impl::XArraySectionReducer((int)recs.size());
@@ -1873,9 +1874,11 @@ static int heirOf(int pe) { return heirs[pe % heirs.size()]; }
 
 /// The PE on which the client of a section homed here runs is one of those with
 /// a nonzero stays, or it names no PE
-static bool clientStays(const sectionRedInfo &red, const std::vector<char> &stays)
+static bool clientStays(const mCastRoot *rec, const std::vector<char> &stays)
 {
+  const sectionRedInfo &red = rec->cur->red;
   const CkCallback *cb = red.storedCallback;
+  if (cb != NULL && cb == rec->xcb) cb = rec->xred->getFinalCB();
   if (red.storedClient != NULL || (cb != NULL && cb->type == CkCallback::call1Fn))
     return stays[CkMyPe()];
   const int pe = cb != NULL ? cb->rescalePe() : -1;
@@ -1888,12 +1891,23 @@ int CkMulticastMgr::sectionsRefusingRemoval(const std::vector<char> &stays) cons
 {
   int n = 0;
   for (const mCastRoot *rec : homes)
-    n += rec->xred != NULL || rec->cur->isGrpSec() || !clientStays(rec->cur->red, stays);
+    n += rec->cur->isGrpSec() || !clientStays(rec, stays);
   return n;
 }
 
-/// What a section's next home needs; r is NULL when unpacking, which makes the record.
-static mCastRoot *pupRecord(PUP::er &p, mCastRoot *r)
+static void pupClient(PUP::er &p, CkCallback *&cb)
+{
+  bool client = cb != NULL;
+  p | client;
+  if (!client) return;
+  if (p.isUnpacking()) cb = new CkCallback;
+  p | *cb;
+}
+
+/// What a section's next home needs of the record of one array; r is NULL when
+/// unpacking, which makes the record. shared is set if its results go to the
+/// final reducer of a cross-array section, whose callback is not packed.
+static mCastRoot *pupRecord(PUP::er &p, mCastRoot *r, bool &shared)
 {
   int home = 0;
   CmiUInt8 name = 0;
@@ -1914,20 +1928,47 @@ static mCastRoot *pupRecord(PUP::er &p, mCastRoot *r)
   p | e->bfactor;
   p | e->allElem;
   p | e->red.redNo;
-  bool client = e->red.storedCallback != NULL;
-  p | client;
-  if (client) {
-    if (p.isUnpacking()) e->red.storedCallback = new CkCallback;
-    p | *e->red.storedCallback;
-  }
+  p | shared;
+  if (!shared) pupClient(p, e->red.storedCallback);
   return r;
+}
+
+/// The records of one section, one for each array; empty when unpacking
+static void pupSection(PUP::er &p, std::vector<mCastRoot *> &recs)
+{
+  int n = recs.size();
+  p | n;
+  recs.resize(n, NULL);
+  std::vector<CkCallback *> own(n, NULL);
+  std::vector<char> shared(n, 0);
+  for (int i = 0; i < n; i++) {
+    bool s = recs[i] != NULL && recs[i]->xcb != NULL && recs[i]->cur->red.storedCallback == recs[i]->xcb;
+    recs[i] = pupRecord(p, recs[i], s);
+    shared[i] = s;
+    own[i] = recs[i]->cur->red.storedCallback;
+  }
+  if (n == 1) return;
+  CkCallback *final = p.isUnpacking() ? NULL : recs[0]->xred->getFinalCB();
+  pupClient(p, final);
+  if (!p.isUnpacking()) return;
+  for (mCastRoot *rec : recs) rec->cur->red.storedCallback = NULL;
+  makeXReducer(recs);
+  for (int i = 0; i < n; i++)
+    if (!shared[i]) recs[i]->cur->red.storedCallback = own[i];
+  recs[0]->xred->setFinalCB(final);
+  delete final;
 }
 
 std::vector<char> CkMulticastMgr::packRecords() const
 {
   auto pupAll = [this](PUP::er &p) {
-    for (mCastRoot *rec : homes)
-      if (rec->xred == NULL && !rec->cur->isGrpSec()) pupRecord(p, rec);
+    for (size_t i = 0; i < homes.size();) {
+      // The records of a cross-array section follow each other.
+      std::vector<mCastRoot *> recs;
+      do recs.push_back(homes[i++]);
+      while (i < homes.size() && recs[0]->xred != NULL && homes[i]->xred == recs[0]->xred);
+      if (!recs[0]->cur->isGrpSec()) pupSection(p, recs);
+    }
   };
   PUP::sizer s;
   pupAll(s);
@@ -1969,19 +2010,30 @@ void CkMulticastMgr::rescaleReset()
     if (CmiRescaleNewNode(r.first) >= 0 || heirOf(r.first) != _ckRescaleOldNode()) continue;
     PUP::fromMem p(r.second.data());
     while (p.size() < r.second.size()) {
-      homes.push_back(pupRecord(p, NULL));
-      keepEntry(homes.back()->cur);
-      inherited[std::make_pair(homes.back()->home, homes.back()->name)] = homes.back();
+      std::vector<mCastRoot *> recs;
+      pupSection(p, recs);
+      for (mCastRoot *rec : recs) {
+        homes.push_back(rec);
+        keepEntry(rec->cur);
+        inherited[std::make_pair(rec->home, rec->name)] = rec;
+      }
     }
   }
   records.clear();
+  const ck::impl::XArraySectionReducer *last = NULL;
   for (mCastRoot *rec : homes) {
     mCastEntry *old = rec->cur;
     CkAssert(!old->notReady() && old->msgBuf.isEmpty() && old->red.futureMsgs.empty());
     rec->cur = new mCastEntry(old);
     rec->cur->setReady();
     rec->cur->needRebuild = 2;
-    if (rec->cur->red.storedCallback != NULL) rec->cur->red.storedCallback->rescaleRenumber();
+    CkCallback *cb = rec->cur->red.storedCallback;
+    if (cb != NULL && cb != rec->xcb) cb->rescaleRenumber();
+    if (rec->xred == NULL || rec->xred == last) continue;
+    // Once for the sub-sections that share them
+    last = rec->xred;
+    *rec->xcb = CkCallback(ck::impl::processSectionContribution, rec->xred);
+    if (rec->xred->getFinalCB() != NULL) rec->xred->getFinalCB()->rescaleRenumber();
   }
   for (mCastEntry *e : entries) delete e;
   entries.clear();

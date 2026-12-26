@@ -1844,7 +1844,7 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
              "before requesting a rescale", when, v[kRescaleRegions]);
   else if (v[kRescaleTrees] > 0)
     snprintf(buf, n, "%s, %d sections delegated to CkMulticastMgr cannot be kept when these PEs leave "
-             "[combo P49]: they are group, cross-array or CkDyn sections, or their "
+             "[combo P49]: they are group or CkDyn sections, or their "
              "reduction client is on a PE that is unavailable at the step: a C function there, or "
              "an entry method of one group branch or chare there", when, v[kRescaleTrees]);
   else if (v[kRescaleChannels] > 0)

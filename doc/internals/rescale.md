@@ -145,7 +145,7 @@ A request refused at the request changes nothing. One refused or superseded at a
 | the request drops PEs (without `+rescale_test_evacuate`) and reconverse cannot remove processes (`CmiRescaleMembershipRefusal()`: a run of one process, or a backend other than LCI over libfabric), or the request drops the PE where the central balancer runs (`+LBCentPE`) | on PE 0 | P26 |
 | `+LBAsync` or `CkLBSetAsync`; timer load balancing (`+LBPeriod`, `LBManager::SetLBPeriod`) | on PE 0, and at the step from every PE's bit (`SetLBPeriod` is per process, and `CkLBSetAsync` reaches PE 0 by a message) | M23, M37 |
 | regions, counters, targets or destroys of the persistent family; device channel ends (`CkChannel`); Converse persistent channel ends | at the step, summed over the PEs (`_ckRescaleRefusedState`) | M30, M32, M33 |
-| the request drops PEs: a `CkMulticastMgr` group section or cross-array section, a section whose client runs on a PE that is unavailable at the step, or a CkDyn section | at the step, summed over the PEs (`kRescaleTrees`) | P49 |
+| the request drops PEs: a `CkMulticastMgr` group section, a section whose client runs on a PE that is unavailable at the step, or a CkDyn section | at the step, summed over the PEs (`kRescaleTrees`) | P49 |
 | the request drops PEs, or any request under `+rescale_test_evacuate`: an element on a PE unavailable at the step, after its migrations, or a singleton chare there or the id of one | at the step, after the postponements (`rescaleAtStep`) | P54 |
 | the request adds PEs: fewer processes wait to join than it asks for, or a group or nodegroup has no migration constructor | on PE 0 | P26 |
 | the request removes or adds PEs, and a group or nodegroup returns a reason from `ckRescaleRefusal()` (TRAM's streamers do) | on PE 0 | P26 |
@@ -261,7 +261,7 @@ Which message PE 0 handles first decides whether the hold is used. `CkRescaleOrd
 
 - No check of user-level threads waiting or of Ccd timers. In a no-op rescale they survive unchanged, as do messages in a PE's own queues and a quiescence detection in progress. When PEs leave, those of a leaving PE are lost.
 - No check of a `migrateMe` that migration holds deferred and whose element closed its migration window before they were released: it keeps its destination by the old number.
-- Group sections, cross-array sections, CkDyn sections, and sections whose client runs on a PE that leaves are not carried over: a request that drops PEs is refused for them (P49).
+- Group sections, CkDyn sections, and sections whose client runs on a PE that leaves are not carried over: a request that drops PEs is refused for them (P49).
 - No new gather of the CPU topology after PEs have left (section "Keeping the handler registrations").
 - No deferral of `migrateMe` from the step to the rescale point (C2a-5).
 - No wait, in a step that carries a request, for the arrivals of elements that joined with `AtSync(0)`: such a step is postponed instead.

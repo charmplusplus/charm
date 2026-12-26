@@ -33,6 +33,8 @@ class XArraySectionReducer
             finalCB = cb ? new CkCallback(*cb) : nullptr;
         }
 
+        CkCallback *getFinalCB() const { return finalCB; }
+
         ///
         ~XArraySectionReducer()
         {
@@ -43,6 +45,8 @@ class XArraySectionReducer
         void acceptSectionContribution(CkReductionMsg *msg)
         {
             int redNo = msg->redNo;
+            // Open, for the rescale point, until the last subsection's arrives
+            CkpvAccess(_ckReductionCounts).sectionContributed++;
             msgMap[redNo].push_back(msg);
             // Check if partialReduction is possible (streamable) across subsections
             if (msgMap[redNo].size() > 1 && CkReduction::reducerTable()[msg->reducer].streamable) {
@@ -66,6 +70,7 @@ class XArraySectionReducer
         /// Triggered after all subsections have completed their reductions for a particular redNo
         void finalReducer(int redNo)
         {
+            CkpvAccess(_ckReductionCounts).sectionReduced += numSubSections;
             // Get a handle on the reduction function for this message
             CkReduction::checkSameReducer((int)msgMap[redNo].size(), msgMap[redNo].data());
             CkReductionMsg *first = msgMap[redNo][0];
