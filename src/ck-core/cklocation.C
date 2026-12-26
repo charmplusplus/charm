@@ -2847,10 +2847,13 @@ static void printHeldRecord(CkLocRec* rec, double waited)
   const bool post = rec->holdKinds & (unsigned char)CkMigrationHoldKind::PostTransfer;
   bool chanSync = false;
 #if CMK_LBDB_ON
-  // A balancer's move under synchronized resume: no receiver runs ResumeFromSync
-  // before it lands.
+  // A balancer's move the step waits for, under synchronized resume: no receiver
+  // runs ResumeFromSync before it lands. The step waits for a move in a
+  // DistBaseLB move ledger, and for any move but one of an element that joined
+  // with AtSync(0) under CentralLB (TreeLB refuses those).
   chanSync = (rec->holdKinds & (unsigned char)CkMigrationHoldKind::DeviceChannel) &&
-             rec->lbOrderedTo >= 0 && _lb_args.syncResume();
+             rec->lbOrderedTo >= 0 && (rec->lbLedgerStep >= 0 || !rec->lbOrderedAsync) &&
+             _lb_args.syncResume();
 #endif
   CkPrintf("[%d] Warning: the migration of %s to PE %d has waited %.0f s for %d migration hold%s (%s); it "
            "proceeds when they are released%s%s\n",
