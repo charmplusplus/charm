@@ -1975,6 +1975,12 @@ struct MsgCopy {
   CkCallback done;            // CkCopyPutSource: .done's callback
 };
 
+// Only queues: a batch can complete inside deviceCopyWait's poll, during
+// another device owner's pack or unpack on this PE, where nothing may run an
+// action or apply a message. No test makes the next step fail inline: the
+// put's message comes from the origin's copyHandler, so nothing orders the
+// pack of another owner right behind the owner's copy without a hook in
+// handleOwnerData; the queue is kept by this rule, not by a test.
 void copyDone(void* arg) {
   PersistentPe& p = pe();
   p.copiesDone.push_back(static_cast<MsgCopy*>(arg));

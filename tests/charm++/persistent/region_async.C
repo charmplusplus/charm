@@ -105,32 +105,51 @@
  * M122 must not refuse it (cell M24 under +region_messages): the moves are
  * counted, and at least one is required.
  *
- * -gate owner|origin|get|delete (with -device; 2 PEs): one hold each, with
- * the test gate (CkPersistentGateCopiesForTest) holding one kind of copy's
- * completion and the hook (CkPersistentCopyParkedHookForTest) saying when it
- * is held; no ring. X[0] on PE 0 owns a device region of one piece, with a
- * counter of 1; X[1] on PE 1 is its origin. Each mode fails without its hold:
+ * -gate <kind> (mock device operations; 2 PEs): one check each, mostly of a
+ * hold, with the test gate (CkPersistentGateCopiesForTest) holding one kind
+ * of copy's next step and the hook (CkPersistentCopyParkedHookForTest,
+ * installed in every process) saying when it is held; no ring. X[0] on PE 0
+ * owns a device region of one piece, with a counter of 1; X[1] on the last PE
+ * is its origin. Each mode fails without what it checks:
  *   owner   X[1] puts; the owner's copy is held on PE 0; X[0] then calls
  *           ckMigrate: the migration must be held (Transfers, heldBy's
  *           msgCopies) until the copy completes, the action checks the bytes,
  *           and the bytes are at the new PE (without the hold the migration
- *           leaves and the completion finds no owner record: abort)
+ *           leaves inside ckMigrate: the test crashes there, or the
+ *           completion finds no owner record)
+ *   ownerget  X[1] gets into host memory; the owner's copy out of its region
+ *           is held; X[0] calls ckMigrate: held the same way until the reply
+ *           has been sent from the copy
  *   origin  X[1] puts from device memory with .local; its copy to the pinned
- *           buffer is held on PE 1; X[1] then calls ckMigrate: held until the
- *           message is sent and .local's counter has its contribution, then
- *           it migrates (without the hold .local's counter migrates first and
- *           the contribution aborts)
+ *           buffer is held on its PE; the hook checks that .local has not
+ *           run yet (it completes at the copy's next step); X[1] then calls
+ *           ckMigrate, held until the message is sent. Here .local's counter
+ *           alone (Contributions) would hold the element too, so the hold of
+ *           msgCopies has its own test, origin-done
+ *   origin-done  no gate: X[1] puts from device memory with .done (no counter
+ *           of its own) and calls ckMigrate in the same entry; the migration
+ *           waits for the copy of the source, which X[1]'s destructor
+ *           scribbles: without the hold X[0]'s action finds 0xEE bytes
  *   get     X[1] gets into device memory with .done; the reply's copy into
  *           it is held; X[1] calls ckMigrate: held (Gets) until the copy
  *           completes, and .done finds the bytes in dev, which X[1]'s pup
  *           carries (completed at the reply, the get would let X[1] migrate
  *           before the copy, and the bytes carried would be the old ones)
+ *   streamorder  no gate: round 1 puts from device memory that only a copy
+ *           queued on the put's stream before the CkPut fills; round 2 puts,
+ *           at an offset inside the piece, from host memory that a copy on
+ *           the stream fills. The action checks each round (a put that read
+ *           its source at the call would carry zeros). Round 3 puts 0 bytes
+ *           with the stream after a copy on it that sets a mark: its .done
+ *           must find the mark set
  *   delete  X[1] puts; the owner's copy is held; X[0] is deleted; the gate
  *           opens once X[1] has answered the region's detach (and PE 0 has
- *           handled the reply): the region's destroy waits for the copy
- *           (regionLanded's msgCopies), which completes, and the run reaches
- *           quiescence (without the wait the region is destroyed first, and
- *           the completion aborts)
+ *           handled the reply), after checking that the region is not yet
+ *           destroyed: its destroy waits for the copy (regionLanded's
+ *           msgCopies), which completes, and the run reaches quiescence
+ *   origin-gone  X[1]'s device put with .done is held as for origin; the
+ *           hook destroys X's whole array: X[1]'s deletion aborts (M123: an
+ *           origin's array destroyed before its transfers completed)
  */
 #include "region_async.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere, the gate
@@ -155,8 +174,10 @@
 /*readonly*/ CProxy_X xProxy;
 /*readonly*/ CProxy_Y yProxy;
 static const int kHeld = 4;  // -async-held: elements
-enum { GateOwner, GateOrigin, GateGet, GateDelete };
-static const char* kGates[] = {"owner", "origin", "get", "delete"};
+enum { GateOwner, GateOrigin, GateGet, GateDelete, GateOwnerGet, GateOriginDone, GateStreamOrder, GateOriginGone,
+       kGateKinds };
+static const char* kGates[] = {"owner",    "origin",      "get",         "delete",
+                               "ownerget", "origin-done", "streamorder", "origin-gone"};
 
 static const int W = 64;  // ints per piece
 static const int K = 8;   // -delete: puts into the deleted owner
@@ -170,14 +191,17 @@ static void* devAlloc(size_t n) { return CmiDeviceOpsMock()->allocDevice(n, 0); 
 static bool argGiven(const char* a) {
   char** argv = CkGetArgv();
   for (int i = 1; argv[i] != nullptr; i++)
-    if (!strcmp(argv[i], a)) return true;
+    if (!strcmp(argv[i], a) || (!strcmp(a, "-gate") && !strncmp(argv[i], "-gate=", 6))) return true;
   return false;
 }
 static void parkedHook(const CkObjId& obj, int kind);
+static void detachReplied(const CkObjId&, const CkObjId&);
 void useMockDevice() {
+  setvbuf(stdout, nullptr, _IOLBF, 0);  // what was printed survives an abort
 #if !CMK_GPU
   if (argGiven("-device") || argGiven("-gate") || argGiven("-async-held")) CkPersistentUseMockDeviceForTest();
   CkPersistentCopyParkedHookForTest = parkedHook;
+  if (argGiven("delete")) CkPersistentDetachReplyHookForTest = detachReplied;  // -gate delete, every process
 #endif
 }
 static int g(int i, int r, int k) { return i * 7919 + r * 104729 + k; }
@@ -246,11 +270,11 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[a], "-gone-get")) deleteMode = true, delKind = 5;
       else if (!strcmp(m->argv[a], "-device")) device = 1;
       else if (!strcmp(m->argv[a], "-async-held")) asyncHeld = true;
-      else if (!strcmp(m->argv[a], "-gate") && a + 1 < m->argc) {
-        a++;
-        for (int k = 0; k < 4; k++)
-          if (!strcmp(m->argv[a], kGates[k])) gateKind = k;
-        if (gateKind < 0) CkAbort("region_async: -gate owner, origin, get or delete\n");
+      else if ((!strcmp(m->argv[a], "-gate") && a + 1 < m->argc) || !strncmp(m->argv[a], "-gate=", 6)) {
+        const char* kind = m->argv[a][5] == '=' ? m->argv[a] + 6 : m->argv[++a];  // -gate k, or -gate=k
+        for (int k = 0; k < kGateKinds; k++)
+          if (!strcmp(kind, kGates[k])) gateKind = k;
+        if (gateKind < 0) CkAbort("region_async: -gate: unknown kind %s\n", kind);
       }
       else if (m->argv[a][0] != '+') CkAbort("region_async: unknown argument %s\n", m->argv[a]);
     }
@@ -281,10 +305,10 @@ class Main : public CBase_Main {
       CkPrintf("region_async: -gate %s\n", kGates[gateKind]);
       // the owner's copy is held on its PE, PE 0 (this one)
       if (gateKind == GateOwner || gateKind == GateDelete) CkPersistentGateCopiesForTest(1u << CkCopyOwnerPut);
-      if (gateKind == GateDelete) CkPersistentDetachReplyHookForTest = detachReplied;
+      if (gateKind == GateOwnerGet) CkPersistentGateCopiesForTest(1u << CkCopyOwnerGet);
       xProxy = CProxy_X::ckNew();
       xProxy[0].insert(0);
-      xProxy[1].insert(1);
+      xProxy[1].insert(CkNumPes() - 1);  // in another process with 2 processes
       xProxy.doneInserting();
       CcdCallFnAfter(watchdog, nullptr, 120000.0);
       return;
@@ -379,7 +403,7 @@ class Main : public CBase_Main {
   // also the source's completion), then quiescence and the counts
   int gateEvents = 0;
   void gateEvent() {
-    const int want = gateKind == GateOrigin ? 3 : 2;
+    const int want = gateKind == GateOrigin || gateKind == GateOriginDone ? 3 : 2;
     if (++gateEvents == want) CkStartQD(CkCallback(CkIndex_Main::gateQuiet(), thisProxy));
   }
   void gateQuiet() { tally.gateReport(); }
@@ -389,8 +413,12 @@ class Main : public CBase_Main {
              "counter %llu\n",
              kGates[gateKind], (unsigned long long)v[kCopies], (unsigned long long)v[kParked],
              (unsigned long long)v[kTransfers], (unsigned long long)v[kGets], (unsigned long long)v[kToDestroying]);
-    if (v[kParked] != 1) CkAbort("region_async: FAIL: -gate: %llu copies held, not 1\n", (unsigned long long)v[kParked]);
-    if (gateKind == GateGet ? v[kGets] == 0 : gateKind != GateDelete && v[kTransfers] == 0)
+    const uint64_t parked = gateKind == GateOriginDone || gateKind == GateStreamOrder ? 0 : 1;
+    if (v[kParked] != parked)
+      CkAbort("region_async: FAIL: -gate: %llu copies held, not %llu\n", (unsigned long long)v[kParked],
+              (unsigned long long)parked);
+    if (gateKind == GateGet ? v[kGets] == 0
+                            : gateKind != GateDelete && gateKind != GateStreamOrder && v[kTransfers] == 0)
       CkAbort("region_async: FAIL: -gate %s: no migration held\n", kGates[gateKind]);
     delete msg;
     CkPrintf("region_async: PASS\n");
@@ -450,6 +478,9 @@ class Tally : public CBase_Tally {
   // scheduler, then the gate opens
   void afterReply() { thisProxy[CkMyPe()].openGate(); }
   void openGate() {
+    // X[0] is deleted; its region's destroy must still wait for the held copy
+    if (CkPersistentLiveCount() == 0)
+      CkAbort("region_async: FAIL: -gate delete: the region's destroy did not wait for its copy\n");
     CkPersistentGateCopiesForTest(0);
     CkStartQD(CkCallback(CkIndex_Main::gateQuiet(), mainProxy));
   }
@@ -839,15 +870,18 @@ class X : public CBase_X {
   int src[W];
   void* dev = nullptr;  // X[1]: the device source or destination (this process's mock memory),
                         // whose bytes its pup carries
-  bool moved = false;
+  int round = 0;        // X[0], -gate streamorder: C's rounds
 
   CkCallback cbOf(int ep) const { return CkCallback(ep, thisProxy[thisIndex]); }
-  void check(const int* v, const char* what) const {
-    for (int k = 0; k < W; k++)
-      if (v[k] != xv(k)) CkAbort("region_async: FAIL: -gate %s: %s: int %d is %d\n", kGates[gateKind], what, k, v[k]);
+  void check(const int* v, int from, int to, int plus, const char* what) const {
+    for (int k = from; k < to; k++)
+      if (v[k] != xv(k) + plus)
+        CkAbort("region_async: FAIL: -gate %s: %s: int %d is %d\n", kGates[gateKind], what, k, v[k]);
   }
 
  public:
+  bool srcCompleted = false;  // X[1]: its put's .local or .done has run
+
   X() {
     if (thisIndex == 1) {
       dev = devAlloc(sizeof(src));
@@ -855,15 +889,20 @@ class X : public CBase_X {
     }
     reg = CkRegion::alloc(sizeof(src), CkMem::Device, 0);
     reg.addPiece(0, sizeof(src));
-    if (gateKind == GateGet)
+    if (gateKind == GateGet || gateKind == GateOwnerGet)
       for (int k = 0; k < W; k++) ((int*)reg.data())[k] = xv(k);  // the bytes the get reads (mock memory)
     // GateDelete: no action, since its element is deleted
     c = gateKind == GateDelete ? CkCounter(1) : CkCounter(1, cbOf(CkIndex_X::landed(NULL)));
     thisProxy[1].takeTarget(reg.target(0, c, CkOrigin(thisProxy[1])));
   }
   X(CkMigrateMessage*) {}
+  // a device source left behind is scribbled, so that a copy that reads it
+  // after the element left (no hold) reads 0xEE; under origin-done it is not
+  // freed either, since the mock hands a freed block of that size out again
   ~X() {
-    if (dev != nullptr) CmiDeviceOpsMock()->freeDevice(dev);
+    if (dev == nullptr) return;
+    memset(dev, 0xEE, sizeof(src));
+    if (gateKind != GateOriginDone) CmiDeviceOpsMock()->freeDevice(dev);
   }
   void pup(PUP::er& p) {
     p | reg;
@@ -871,7 +910,8 @@ class X : public CBase_X {
     p | local;
     p | t;
     PUParray(p, src, W);
-    p | moved;
+    p | round;
+    p | srcCompleted;
     if (thisIndex == 1) {
       if (p.isUnpacking()) dev = devAlloc(sizeof(src));
       p((char*)dev, sizeof(src));
@@ -888,14 +928,65 @@ class X : public CBase_X {
         local = CkCounter(1, cbOf(CkIndex_X::srcDone(NULL)));
         CkPut(t, dev, sizeof(src), CkPutOpts().local(&local).stream(&strm));
         break;
+      case GateOriginGone:  // the same, with .done; the hook destroys the array (aborts, M123)
+        CkPersistentGateCopiesForTest(1u << CkCopyPutSource);
+        memcpy(dev, src, sizeof(src));
+        CkPut(t, dev, sizeof(src), CkPutOpts().done(cbOf(CkIndex_X::srcDoneCb())).stream(&strm));
+        break;
       case GateGet:  // the reply's copy into device memory is held
         CkPersistentGateCopiesForTest(1u << CkCopyGetDst);
         memset(dev, 0, sizeof(src));
         CkGet(dev, sizeof(src), t, CkPutOpts().done(cbOf(CkIndex_X::gotDone())).stream(&strm));
         break;
+      case GateOwnerGet:  // the owner's copy out of its region is held (Main closed PE 0's gate)
+        memset(src, 0, sizeof(src));
+        CkGet(src, sizeof(src), t, CkPutOpts().done(cbOf(CkIndex_X::gotDone())));
+        break;
+      case GateOriginDone: {
+        // no gate, and .done (no counter of the element's to hold it): the
+        // migration in this entry must wait for the copy of dev, which reads
+        // it on strm; X[0]'s action checks the bytes, and Main the hold
+        memcpy(dev, src, sizeof(src));
+        CkPut(t, dev, sizeof(src), CkPutOpts().done(cbOf(CkIndex_X::srcDoneCb())).stream(&strm));
+        ckMigrate(1 - CkMyPe());  // last: without the hold the element is gone here
+        break;
+      }
+      case GateStreamOrder:
+        // dev gets its bytes only through a copy queued on strm before the
+        // put, which must read dev after it (the mock runs a PE's copies in
+        // their order of issue)
+        memset(dev, 0, sizeof(src));
+        CmiDeviceOpsMock()->copyAsync(dev, src, sizeof(src), &strm);
+        CkPut(t, dev, sizeof(src), CkPutOpts().stream(&strm).done(cbOf(CkIndex_X::srcDoneCb())));
+        break;
       default:  // owner, delete: the owner's copy is held (Main closed PE 0's gate)
         CkPut(t, src, sizeof(src));
     }
+  }
+  // -gate streamorder, round 2: from host memory written through a copy on
+  // strm, into the second half of the piece (an offset inside it)
+  void again() {
+    static int host[W];
+    memset(host, 0, sizeof(host));
+    for (int k = W / 2; k < W; k++) ((int*)dev)[k] = xv(k) + 1;
+    const size_t half = W / 2 * sizeof(int);
+    CmiDeviceOpsMock()->copyAsync(host + W / 2, (int*)dev + W / 2, half, &strm);
+    CkPut(t, host + W / 2, half, CkPutOpts().stream(&strm).offset(half));
+  }
+  // -gate streamorder, round 3: 0 bytes with a stream, after a copy on it
+  // that sets mark: .done must follow the stream's work (C13)
+  int mark = 0;
+  void zeroPut() {
+    static const int one = 1;
+    mark = 0;
+    CmiDeviceOpsMock()->copyAsync(&mark, &one, sizeof(mark), &strm);
+    CkPut(t, nullptr, 0, CkPutOpts().stream(&strm).done(cbOf(CkIndex_X::zeroDone())));
+  }
+  void zeroDone() {
+    if (mark != 1)
+      CkAbort("region_async: FAIL: -gate streamorder: a 0-byte put's .done ran before the work queued on its "
+              "stream\n");
+    mainProxy.gateEvent();
   }
   // from the hook: the held copy is this element's; it migrates to the other
   // PE, which a hold must keep it from until the copy's next step has run
@@ -911,33 +1002,69 @@ class X : public CBase_X {
   }
   void ckJustMigrated() override {
     ArrayElement::ckJustMigrated();
-    moved = true;
-    if (thisIndex == 0) check((const int*)reg.data(), "the region at the owner's new PE");
+    if (thisIndex == 0) check((const int*)reg.data(), 0, W, 0, "the region at the owner's new PE");
     mainProxy.gateEvent();
   }
   // X[0]: C's action
   void landed(CkDataMsg* m) {
     delete m;
-    check((const int*)reg.data(), "the region at the action");
+    const int* v = (const int*)reg.data();
+    if (gateKind == GateStreamOrder && ++round == 1) {
+      check(v, 0, W, 0, "round 1 (a device source written on its stream)");
+      c.rearm(1);
+      thisProxy[1].again();
+      return;
+    }
+    if (gateKind == GateStreamOrder && round == 2) {
+      check(v, 0, W / 2, 0, "round 2, the first half (round 1's)");
+      check(v, W / 2, W, 1, "round 2, the second half (a host source written on its stream, at an offset)");
+      c.rearm(1);
+      thisProxy[1].zeroPut();
+      return;
+    }
+    if (gateKind != GateStreamOrder) {
+      check(v, 0, W, 0, "the region at the action");
+    }
     mainProxy.gateEvent();
   }
   // X[1]: .local of the device put (its contribution was made before the
   // migration; the action may run on either PE)
   void srcDone(CkDataMsg* m) {
     delete m;
+    srcCompleted = true;
     mainProxy.gateEvent();
   }
-  // X[1]: .done of the get, on either PE: the bytes were copied into dev
-  // before the migration, whose pup carried them
+  // X[1]: .done of a put
+  void srcDoneCb() {
+    srcCompleted = true;
+    if (gateKind == GateOriginDone) mainProxy.gateEvent();
+  }
+  // X[1]: .done of the get, on either PE: the bytes were copied into dev (or
+  // src, from host memory) before the migration, whose pup carried them
   void gotDone() {
-    check((const int*)dev, "the get's destination at .done");
+    check((const int*)(gateKind == GateOwnerGet ? (void*)src : dev), 0, W, 0, "the get's destination at .done");
     mainProxy.gateEvent();
   }
 };
 
 static void parkedHook(const CkObjId&, int kind) {
-  if (gateKind == GateDelete) tally[0].deleteOwner();
-  else if (kind == CkCopyOwnerPut) xProxy[0].migrateNow();
+  switch (gateKind) {
+    case GateDelete:
+      tally[0].deleteOwner();
+      return;
+    case GateOriginGone:  // the array's destruction finds the copy in flight (M123)
+      CProxy_CkArray(xProxy.ckGetArrayID()).ckDestroy();
+      return;
+    case GateOrigin: {  // the put's .local waits for its source's copy
+      X* x = xProxy[1].ckLocal();
+      if (x != nullptr && x->srcCompleted)
+        CkAbort("region_async: FAIL: -gate origin: .local completed before the source's copy\n");
+      break;
+    }
+    default:
+      break;
+  }
+  if (kind == CkCopyOwnerPut || kind == CkCopyOwnerGet) xProxy[0].migrateNow();
   else xProxy[1].migrateNow();
 }
 

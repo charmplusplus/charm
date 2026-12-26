@@ -1594,7 +1594,7 @@ holds (`raiseStepHold`, `heldAsync` set), for these causes:
 | `Pending`, `Queued` (existing causes, now raised outside a step too) | `CmiCounterMove` aborts while a round's action is pending; a queued action is dropped by the pack | `ckCounterFired`, `queuedActionHandler`, the poll | P3, M24: `region_async` (a neighbor migrates with `ckMigrate` right after a put whose `.local` counter's round fired; `-prio` queues it) |
 | `Gets` | a reply writes into the origin's memory (`dst`) | `handleGetReply`, the poll | P3, M24: `region_async` (the same migration, right after a get) |
 | `Destroying` (outside a step only) | the pack aborts while a destroy is in progress; the destroy's replies come to this PE | `regionConvDone`, `counterConvDone`, the poll | P3: `region_async` (each element migrates at once after starting its destroys) |
-| `Transfers`, from `msgCopies` in `heldBy` (also at a step) | a device copy of a message in flight: the owner's into or out of its region, or the origin's of a put's source; its completion needs the record, its counters and the region on this PE | `runCopy` (from `copyHandler`) | P3, M24 (device regions, M123): `region_async -gate owner` and `-gate origin` (without it the migration leaves inside `ckMigrate`) |
+| `Transfers`, from `msgCopies` in `heldBy` (also at a step) | a device copy of a message in flight: the owner's into or out of its region, or the origin's of a put's source; its completion needs the record, its counters and the region on this PE | `runCopy` (from `copyHandler`) | P3, M24 (device regions, M123): `region_async -gate owner`, `-gate ownerget` (the owner's copies in and out) and `-gate origin-done` (a put's source; without the hold the migration leaves inside `ckMigrate`, and a source the destructor scribbles reaches the owner) |
 | `Gets`, until a reply's copy into device memory completes | the copy writes into the origin's memory | `runCopy` (`getComplete`) | P3, M24 (M123): `region_async -gate get` (released at the reply, the element leaves before the copy) |
 
 `heldBy` counts the gets waiting, so `CkPersistentPack` aborts for a get
@@ -1759,9 +1759,15 @@ copy's completion.
   element's whole array is destroyed while one is in flight, since its
   `.local` or `.done` has not fired: test `region_async -gate=origin-gone`.
 - **Tests:** `region_async -device` (every scenario of `region_async` with
-  device regions, sources and destinations), the four `-gate` modes (one per
-  hold; the test gate `CkPersistentGateCopiesForTest` holds a kind of copy's
-  next step, and `CkPersistentCopyParkedHookForTest` says when),
+  device regions, sources and destinations), the `-gate` modes (the test
+  gate `CkPersistentGateCopiesForTest` holds a kind of copy's next step, and
+  `CkPersistentCopyParkedHookForTest` says when): `owner`, `ownerget`,
+  `origin-done` and `get` one per hold, `origin` (`.local` only after the
+  source's copy), `delete` (the region's destroy waits for its copy, checked
+  when the gate opens), `streamorder` (a put reads its source only after the
+  work queued on its stream, also at an offset inside the piece, and a
+  0-byte put's `.done` follows its stream) and
+  `origin-gone` (M123's abort),
   `region_device` and `region_errors migrate_owner_device` under the option,
   and `cuda/persistent`'s `test-messages`, `test-2nodes-messages` and
   `test-mock-messages`.

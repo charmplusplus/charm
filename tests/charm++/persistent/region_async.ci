@@ -79,6 +79,10 @@ mainmodule region_async {
     entry void landed(CkDataMsg *m);
     entry void srcDone(CkDataMsg *m);
     entry void gotDone();
+    entry void srcDoneCb();
+    entry void again();
+    entry void zeroPut();
+    entry void zeroDone();
   };
 
   array [1D] O {

@@ -165,6 +165,7 @@ SIZE_MSG = bytes do not fit in one message under +region_messages \[combo M121\]
 REINSERT_GET_MSG = deleted, and a new element made at its index, before the get reached it (+region_messages) \[combo M120\]
 GROUP_DIRECT_MSG = does not cover it: it holds attachments of direct targets
 MSG_DEVICE_PTR_MSG = with a host region, device memory needs a stream, and under +region_messages
+ORIGIN_GONE_MSG = have not completed \[combo M123\]: their .local or .done had not fired
 UNJOINED_DEVICE_MSG = which owns a region of device memory, at a load-balancing step it did not join .* \[combo M122\]
 NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
 NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
@@ -313,14 +314,18 @@ endif
 #                             that cannot be answered); a device source or
 #                             destination through a host region
 #                             (error-checking builds)
-#   region_errors migrate_owner_device, region_async -device and -gate
-#                             owner/origin/get/delete, region_bound
-#                             bound_owner_absent_device: device regions of
-#                             array elements under +region_messages, an owner
-#                             of one migrating mid-round, each hold on its
-#                             device copies (the test gate), and the refusal
-#                             of M122; and a group's device region staying
-#                             direct (migrate_origin_group_device)
+#   region_errors migrate_owner_device, region_async -device, -gate
+#                             (owner, ownerget, origin, origin-done, get,
+#                             delete, streamorder, origin-gone) and
+#                             -async-held, region_bound bound_owner_absent_device
+#                             and bound_absent_device: device regions of array
+#                             elements under +region_messages, an owner of one
+#                             migrating mid-round, each hold on its device
+#                             copies (the test gate), a put's wait for its
+#                             stream, M123's abort for an origin array
+#                             destroyed early, M122's refusal and the cases it
+#                             must let pass; and a group's device region
+#                             staying direct (migrate_origin_group_device)
 #   region_device -simple -live   a simple-form device region
 #                             (CkRegion(buf, bytes, CkMem::Device, dev, cb)),
 #                             puts with and without a stream, its owner
@@ -387,6 +392,11 @@ ifeq ($(GPU_BUILD),)
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate origin +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate get +region_messages )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate delete +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate ownerget +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate origin-done +region_messages )
+	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -gate streamorder +region_messages )
+	$(call run, ./region_async +p4 -gate streamorder +region_messages )
+	$(call expect_abort,region_async,-gate=origin-gone,$(ORIGIN_GONE_MSG),+region_messages)
 	$(call expect_abort,region_bound,bound_owner_absent_device,$(UNJOINED_DEVICE_MSG),$(STEP) $(MSGOPT))
 	TESTRUN_PROCS=1 $(call run, ./region_bound +p2 bound_absent_device $(STEP) $(MSGOPT) )
 	TESTRUN_PROCS=1 $(call run, ./region_async +p2 -async-held +balancer GreedyCentralLB +region_messages )
