@@ -4106,12 +4106,14 @@ Below are the descriptions about the compiler and runtime options:
        used Charm++ built-in load balancers. This set includes the
        following commonly used load balancers: *TreeLB (usable with
        Greedy, GreedyRefine, RefineA, RefineB, Dummy, Random, and
-       Rotate), DistributedLB and DiffusionLB*.
+       Rotate), GreedyCentralLB, GreedyRefineCentralLB,
+       GreedyRefineCentralGPULB, MetisLB, RecBipartLB, DistributedLB
+       and DiffusionLB*.
 
    - | *-module EveryLB*
      | links a special module EveryLB which includes all Charm++ load
-       balancers built by default. This set includes everything
-       specified in CommonLBs plus *MetisLB and RecBipartLB*.
+       balancers built by default: at present the same set as
+       CommonLBs.
 
    - | *-balancer MetisLB*
      | links the given load balancer *and activates* it for use at
@@ -4249,10 +4251,15 @@ Below are the descriptions about the compiler and runtime options:
       | This option turns off load balancing instrumentation of both CPU
         and communication usage at startup time.
 
-   -  | *+LBCommOff*
-      | This option turns off load balancing instrumentation of
-        communication at startup time. The instrument of CPU usage is
-        left on.
+   -  | *+LBCommOn*
+      | This option turns on the recording of communication between
+        objects, which costs a little on every send to an array element.
+        It is off by default. The balancers that use the communication
+        graph turn it on themselves: MetisLB, RecBipartLB and, with
+        several processes, DiffusionLB. Give this option for a balancer
+        of your own that reads the graph and does not call
+        ``LBTurnCommOn()`` in its constructors, and for the
+        communication features of ``+MetaLB``.
 
 .. _seedlb:
 

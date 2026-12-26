@@ -193,6 +193,10 @@ LBMgrInit::LBMgrInit(CkArgMsg* m)
     }
   }
 
+  // After the balancers: the ones that use the communication graph turn it on.
+  if (_lb_args.traceComm() == 0 && !quietModeRequested)
+    CkPrintf("CharmLB> Load balancing instrumentation for communication is off.\n");
+
   // +LBEvacuateOnly: only GreedyRefineCentralLB reads it.
   if (_lb_args.evacuateOnly())
   {
@@ -714,9 +718,6 @@ void LBManager::init(void)
     CcsRegisterHandler("LBObjLoads", (CmiHandler)LBObjLoadsCcsHandler);
     rescaleCcsInit();
   }
-
-  if (CkMyPe()==0 && _lb_args.traceComm() == 0 && !quietModeRequested)
-      CkPrintf("CharmLB> Load balancing instrumentation for communication is off.\n");
 
   if (_lb_args.lbperiod() > 0.0)
   {

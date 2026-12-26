@@ -78,9 +78,6 @@ never be excluded...
 #include "spanningTree.h"
 #include "CkSyncBarrier.decl.h"
 #include "converse.h"
-#if CMK_LIBCHARM_SHARED
-#include "TreeLB.h"
-#endif
 
 #if CMK_GPU
 #include "hapi_impl.h"

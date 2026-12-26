@@ -15,7 +15,7 @@ name: reconverse-cuda
 
 on:
   push:
-    branches: [reviewed-with-reconverse, recharm, objid-redesign]
+    branches: [reviewed-with-reconverse, recharm, next, objid-redesign]
     paths:
       - 'src/arch/cuda/**'
       # NOT 'tests/charm++/cuda/**' or 'examples/charm++/cuda/**': in GitHub's
@@ -77,7 +77,7 @@ on:
       - '.github/workflows/reconverse-cuda.yaml'
   pull_request:
     # objid-pr*: the PRs stacked on objid-redesign (their base is the previous PR's branch)
-    branches: [reviewed-with-reconverse, recharm, objid-redesign, 'objid-pr*']
+    branches: [reviewed-with-reconverse, recharm, next, objid-redesign, 'objid-pr*']
     paths:
       - 'src/arch/cuda/**'
       # NOT 'tests/charm++/cuda/**' or 'examples/charm++/cuda/**': in GitHub's
@@ -365,10 +365,10 @@ jobs:
             echo "::error::libcharm.so has an undefined CUDA device-runtime symbol and cannot be loaded"
             exit 1
           fi
-          for lb in TreeLB GreedyCentralLB GreedyRefineCentralLB MetisLB RecBipartLB DistributedLB DiffusionLB; do
-            nm -DC --defined-only $d/lib/libcharm.so | grep -q "_register$lb()" ||
-              { echo "::error::libcharm.so has no $lb; see moduleCommonLBs in the charm4py block of CMakeLists.txt"; exit 1; }
-          done
+          if nm -DC --undefined-only $d/lib/libcharm.so | grep -E ' _register[A-Za-z0-9]+\(\)'; then
+            echo "::error::libcharm.so registers a module it does not contain; see CHARM4PY_RUNTIME_TARGETS in CMakeLists.txt"
+            exit 1
+          fi
       - name: ckdyntest compiles
         # CkDyn's device slots (device/*, devpersist/*, hapi phases), which
         # only a CUDA or HIP build compiles; running them needs a device.

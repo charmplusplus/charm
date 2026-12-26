@@ -29,7 +29,7 @@ _createTraces. A shared libcharm has no such executable, so:
 
 - init.C defines a weak _createTraces (with the projections and summary
   traces in a CMK_LIBCHARM_SHARED build with tracing enabled);
-- init.C registers TreeLB and the traces itself in a CMK_LIBCHARM_SHARED
+- init.C registers the balancers of CommonLBs and the traces itself in a CMK_LIBCHARM_SHARED
   build (the section of _initCharm under #if CMK_LIBCHARM_SHARED); a module
   added to libcharm needs its _register call added there, and the module's
   library needs to be added to the target_link_libraries lines of the

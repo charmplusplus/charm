@@ -34,7 +34,6 @@ static void metisReadOptions();
 static void lbinit()
 {
   LBRegisterBalancer<MetisLB>("MetisLB", "Use Metis(tm) to partition object graph");
-  LBTurnCommOn();
   // The +LBMetis* options, read here: an initnode call runs before the runtime
   // checks argv for options nothing parsed, and before the application sees
   // argv, which a constructor would not.
@@ -123,6 +122,7 @@ MetisLB::MetisLB(CkMigrateMessage* m) : CBase_MetisLB(m)
   lbname = "MetisLB";
   strategyOffThreadOk = true;  // as in the other constructor
   metisCostConfig();
+  LBTurnCommOn();
 }
 
 MetisLB::MetisLB(const CkLBOptions& opt) : CBase_MetisLB(opt)
@@ -135,8 +135,8 @@ MetisLB::MetisLB(const CkLBOptions& opt) : CBase_MetisLB(opt)
   // A partitioner is only as good as its edges. Communication instrumentation
   // is off by default, and MetisLB run on its own had been partitioning a
   // graph with no edges at all (every cut reported 0.0): its output was an
-  // arbitrary balanced permutation. Every other comm-aware balancer here
-  // switches it on from its constructor too.
+  // arbitrary balanced permutation. In the constructors, not in lbinit, which
+  // runs whether or not this balancer is selected.
   LBTurnCommOn();
   if (CkMyPe() == 0 && !quietModeRequested)
     CkPrintf("CharmLB> MetisLB created.\n");
