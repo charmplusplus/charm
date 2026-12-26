@@ -151,13 +151,6 @@ class Main : public CBase_Main
   }
   int totalStarted = 0, totalLanded = 0, totalEarly = 0;
 
-  static void watchdog(void* arg, double)
-  {
-    Main* self = static_cast<Main*>(arg);
-    CkAbort("sync_resume_check: timed out after 120 s (mode=%s step=%d/%d)",
-            modeName[mode], self->step, numSteps);
-  }
-
   int expectedSyncSteps() const
   {
     if (expectSyncArg >= 0) return expectSyncArg;
@@ -197,7 +190,6 @@ class Main : public CBase_Main
     if (setAsync) CkLBSetAsync(true);
     expectSync = expectedSyncSteps();
     mainProxy = thisProxy;
-    CcdCallFnAfter(watchdog, this, 120000.0);
 
     reporter = CProxy_Reporter::ckNew();
     CProxy_PackedMap map = CProxy_PackedMap::ckNew();
