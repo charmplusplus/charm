@@ -2029,6 +2029,7 @@ void runCopy(MsgCopy* m) {
       putSourceDone(m->local, &m->done);
       if (po != nullptr) {  // none: the origin was deleted
         po->msgCopies--;
+        po->originCopies--;
         if (po->stepHeld) recheckStepHold(po);
       }
       break;
@@ -2056,6 +2057,7 @@ void runCopy(MsgCopy* m) {
       break;
     }
     case CkCopyGetDst: {
+      if (po != nullptr) po->originCopies--;
       auto g = po != nullptr ? po->msgGets.find(m->h.token) : decltype(po->msgGets)::iterator();
       if (po != nullptr && g != po->msgGets.end()) getComplete(po, g);
       else p.counts.msgDropped++;  // the origin was deleted, and its gets with it
@@ -2120,6 +2122,7 @@ void getDstCopy(CkPersistentObj* po, const CkMsgGet& g, const DataHdr* h) {
   m->h = *h;
   m->bounce = CmiDeviceStagingAcquire(g.bytes);
   memcpy(m->bounce, h + 1, g.bytes);
+  po->originCopies++;
   issueCopy(m, g.dst, m->bounce, g.bytes, ops->runtimeStream(g.dstDev));
 }
 }  // namespace
@@ -2257,6 +2260,7 @@ struct CkTargetPath {
     if (opts != nullptr) m->done = opts->done_;
     void* stream = opts != nullptr ? opts->stream_ : nullptr;
     e->obj->msgCopies++;
+    e->obj->originCopies++;
     if (h.bytes > 0 && ops->pointerDevice(src) >= 0) {
       m->bounce = CmiDeviceStagingAcquire(h.bytes);
       issueCopy(m, m->bounce, src, h.bytes, stream);
@@ -4094,6 +4098,16 @@ void CkPersistentElementDeleted(CkMigratable* elt) {
               "whole array\n",
               describe(po->self, b, sizeof(b)), list);
     }
+  }
+  // its whole array: a put's source or a get's destination of its device
+  // transfers by message must have completed (.local or .done), rule M123
+  if (po->originCopies > 0 && arrayGoneHere(me)) {
+    char b[96];
+    CkAbort("Destroying the array of %s while %d of its puts or gets by message through a device region "
+            "(+region_messages) have not completed [combo M123]: their .local or .done had not fired, so a put's "
+            "source is still to be read or a get's destination still to be written. Destroy an origin's array only "
+            "after the .local or .done of its transfers\n",
+            describe(po->self, b, sizeof(b)), po->originCopies);
   }
   po->stepArrived = false;  // its whole array: its destructor's destroys wait for the acknowledgements
   // its gets by message: their replies are dropped, so their .local counters

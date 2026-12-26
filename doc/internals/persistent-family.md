@@ -1752,6 +1752,12 @@ copy's completion.
   GreedyCentralLB whose moves leave after the resume: pass; on the earlier
   code, which read the element's step flag at the departure, M122 refused
   them).
+- **An origin's array destroyed early** (M123, rule-checked): a put's copy
+  of its source and a reply's copy into the destination are the origin's
+  (`originCopies`, counted apart from the owner's copies, which a deleted
+  owner may legally have); `CkPersistentElementDeleted` aborts when the
+  element's whole array is destroyed while one is in flight, since its
+  `.local` or `.done` has not fired: test `region_async -gate=origin-gone`.
 - **Tests:** `region_async -device` (every scenario of `region_async` with
   device regions, sources and destinations), the four `-gate` modes (one per
   hold; the test gate `CkPersistentGateCopiesForTest` holds a kind of copy's

@@ -267,6 +267,11 @@ struct CkPersistentObj {
   // into or out of a device region); the element's migration is held while
   // one is (heldBy)
   int msgCopies = 0;
+  // of those and of the copies of gets' replies into device memory, the
+  // origin's: they read the program's source or write its destination, so
+  // the destruction of the element's array aborts while one is in flight
+  // (CkPersistentElementDeleted), the program's .local or .done not yet fired
+  int originCopies = 0;
   // the balancer's last order to migrate the element (CkPersistentMoveOrdered),
   // for M122: whether it had joined the step (-1: no order recorded), and
   // whether its window was closed (ReadyMigrate(false)), so that the move
