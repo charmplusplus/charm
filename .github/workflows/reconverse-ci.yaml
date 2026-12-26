@@ -627,7 +627,8 @@ jobs:
 
   # --build-shared: libreconverse and LCI's libraries are in lib_so/. Links one
   # program against the static Charm++ libraries and once with -charm-shared,
-  # and runs both without LD_LIBRARY_PATH.
+  # and runs both without LD_LIBRARY_PATH. Also builds the shared library of the
+  # charm4py target and starts it with each balancer.
   reconverse-linux-x86_64-shared:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.code != 'false' && needs.plan.outputs.shared != 'false' }}
@@ -653,6 +654,23 @@ jobs:
           make -C benchmarks/charm++/pingpong OPTS=-charm-shared
           ldd benchmarks/charm++/pingpong/pingpong | grep -E 'libck\.so.*lib_so'
           TESTRUN_VA_RANDOMIZATION=1 timeout 600 make -C benchmarks/charm++/pingpong test OPTS=-charm-shared
+      - name: libcharm (charm4py target) loads and starts with each balancer
+        # As a Python or Julia program opens it. An unknown balancer name must
+        # fail, and the balancers that read the communication graph, and only
+        # they, turn its recording on.
+        # +traceoff: with tracing on, CkExit outside an entry method fails an
+        # assertion of trace-summary.C (#4668).
+        run: |
+          ./build charm4py reconverse-linux-x86_64 -j4 -g --suffix=charm4py
+          cc -Wall -Werror -Isrc/ck-core tests/charm++/ckdyn/libcharm/start.c -o start -ldl
+          run() { timeout 60 ./start $PWD/reconverse-linux-x86_64-charm4py/lib/libcharm.so +pe 2 +traceoff +balancer $1 > start.log 2>&1; }
+          for lb in $(sed -n 's/.*extern module \(.*\);/\1/p' src/ck-ldb/CommonLBs.ci); do
+            run $lb && grep "main chare ran" start.log || { cat start.log; echo "::error::libcharm does not start with +balancer $lb"; exit 1; }
+            case $lb in MetisLB|RecBipartLB) want=0 ;; *) want=1 ;; esac
+            test $(grep -c "instrumentation for communication is off" start.log) = $want ||
+              { cat start.log; echo "::error::$lb: wrong setting of the recording of communication"; exit 1; }
+          done
+          if run NoSuchLB; then echo "::error::an unknown balancer was accepted"; exit 1; fi
 
   # ARM64 Linux (Grace-class systems). Replaces the coverage CircleCI's
   # arm.medium jobs provided on the classic line; -Werror=vla carried over
