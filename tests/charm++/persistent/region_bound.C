@@ -46,7 +46,9 @@
  *                     owning a region of device memory: the migration
  *                     aborts (cell M122), since Own[0] cannot have finished
  *                     its device work for a step it did not join; so it does
- *                     under +LBAsync
+ *                     under +LBAsync. Without the option (+LBAsync) the
+ *                     abort is M24's, whose remedy says the option would
+ *                     refuse this owner too
  *   bound_absent_device  (the same) as bound_absent, with that device region:
  *                     Own[0] joined, so its migration is not refused, and the
  *                     pair's region and a round are checked at the new PE
@@ -334,7 +336,8 @@ public:
       CkExit();
       return;
 #endif
-      if (!CkPersistentMessageMode()) CkAbort("region_bound: %s needs +region_messages\n", which.c_str());
+      if (which == "bound_absent_device" && !CkPersistentMessageMode())
+        CkAbort("region_bound: %s needs +region_messages\n", which.c_str());
       which = which == "bound_absent_device" ? "bound_absent" : "bound_owner_absent";
     }
     for (int k = 0; k < NMODES; k++)

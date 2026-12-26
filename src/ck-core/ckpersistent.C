@@ -3827,12 +3827,12 @@ bool unjoinedDeviceMove(CkLocRec* rec, int toPe, const CkPersistentObj* po) {
 // The remedy +region_messages offers a record that a migration outside a
 // step refuses, or why it does not: under the option only direct
 // attachments are refused, and an owner of a device region that did not join
-// a step that moves it (selfAbsent) is refused there too (M122).
-const char* msgRemedy(const CkPersistentObj* po, bool selfAbsent) {
+// the step that moves it is refused there too (M122).
+const char* msgRemedy(CkLocRec* rec, int toPe, const CkPersistentObj* po) {
   if (g_messages)
     return " (+region_messages does not cover it: it holds attachments of direct targets, those of regions of "
            "owners that are not array elements)";
-  if (selfAbsent && ownsDeviceRegion(po))
+  if (unjoinedDeviceMove(rec, toPe, po))
     return " Or run with +region_messages, under which an array element that holds no attachment of a direct "
            "target migrates at any time; but an element that owns a region of device memory and does not join "
            "the step that moves it is refused there too [combo M122]";
@@ -3886,7 +3886,7 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* 
               "call AtSync, or called AtSync(0) or AtSyncStart(0)) [combo M40]. Every element bound to such an "
               "element joins the step with a blocking AtSync().%s\n",
               describe(po->self, b, sizeof(b)), po->live, po->handles, describe(partner, o, sizeof(o)),
-              msgRemedy(po, self));
+              msgRemedy(rec, toPe, po));
     }
     if (!atSync)
       CkAbort("Migration of %s, which owns %d regions or counters not yet destroyed and holds %d attachments: "
@@ -3895,7 +3895,7 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* 
               "them first (wait for the destroy callbacks of its regions and counters and of those whose targets "
               "it holds), and set them up again after the migration.%s\n",
               describe(po->self, b, sizeof(b)), po->live, po->handles, asyncCell(rec, toPe, nAbsent),
-              msgRemedy(po, self));
+              msgRemedy(rec, toPe, po));
 #if CMK_LBDB_ON
     // This PE's request (CkPersistentStepNeedsSync) is read when the balancer
     // builds its statistics, after the elements' AtSync: a target made for

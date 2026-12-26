@@ -1750,7 +1750,8 @@ copy's completion.
   `lbOrderAtSafePoint`) is refused too, for now: Kale's question Q228;
   accepting it is the constant `kSafePointCountsAsJoined`, and would also
   need the bit recorded where a move is parked later (`takeDeferredMove`,
-  `resumeDeferredMigration`).
+  `resumeDeferredMigration`). Without the option, the remedy of P3, M24 and
+  M40's aborts reads the same record (`msgRemedy`).
   Tests: `region_bound bound_owner_absent_device`, with and without
   `+LBAsync` (aborts), `bound_absent_device` (its bound partner did not
   join: passes), and `region_async -async-held` (`AtSync(0)` joiners under
