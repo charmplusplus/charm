@@ -37,6 +37,7 @@ test: section_restart
 	$(call run, ./section_restart +p4 )
 	-sync
 	$(call run, ./section_restart +p4 +restart section_restart.log )
+	$(call run, ./section_restart +p4 +restart section_restart.log -copy )
 ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(call run, ./section_restart +p3 +restart section_restart.log )
 	$(call expect_abort,+p4 +restart section_restart.log -stale,CkMulticastMgr multicast: $(EMPTY))

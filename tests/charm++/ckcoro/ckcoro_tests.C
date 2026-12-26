@@ -745,6 +745,7 @@ class MarshallTest : public CBase_MarshallTest {
   std::vector<int> values;
   double x;
   int sum;
+  CkReductionMsg* totalMsg;
   // Array parameters: a pointer out borrows the message until the next
   // wait; a container out copies.
   int n, n2;
@@ -859,6 +860,12 @@ public:
       CK_WHEN(inbox::arrTotal(), n, dvec);
       check(n == 3 && dvec.size() == 3, "arrTotal: wrong length");
       check(dvec[0] == sum && dvec[1] == 2 * sum && dvec[2] == MARSHALL_ELEMS, "arrTotal: wrong sums");
+      // A reduction target that takes the message, which the coroutine deletes.
+      contribute(sizeof(int), &thisIndex, CkReduction::sum_int,
+                 CkCallback(CkReductionTarget(MarshallTest, msgTotal), thisProxy));
+      CK_WHEN(inbox::msgTotal(), totalMsg);
+      check(totalMsg->getSize() == sizeof(int) && *(int*)totalMsg->getData() == sum, "msgTotal: wrong message");
+      delete totalMsg;
       // The block form on a message entry's twin: the broadcast tag again.
       thisProxy[thisIndex].tag(9, 4.5);
       CK_WHEN_BLOCK(inbox::tag(9), t9, x9) {

@@ -1132,14 +1132,30 @@ void startDeferredDestroys(CkPersistentObj* po) {
 }
 
 // Kale's decision Q36: an owner that migrated at a load-balancing step makes
-// no destroy before its ResumeFromSync (stepArrived). Its deletion clears it.
+// no destroy from its unpacking pup (arrived; until CkPersistentArrived, so
+// also while its zero-copy pup data is in flight) to its ResumeFromSync
+// (stepArrived). Its deletion clears stepArrived. An owner in message mode
+// (msgOwner) has no such window after CkPersistentArrived (no access update),
+// but its pup is refused too, at a step or outside one: a counter destroyed
+// there would complete its Converse destroy at once, and the pairing at the
+// arrival (sendUpdates) would read it.
 void checkNotArriving(const CkPersistentObj* po, const char* call) {
-  if (!po->stepArrived) return;
+  if (!po->stepArrived && !po->arrived) return;
   char b[96];
+  if (po->arrived && msgOwner(po))
+    CkAbort("%s: %s is arriving at its new PE by a migration and its arrival has not completed. Under "
+            "+region_messages an owner destroys no region or counter, and releases no live handle, in its unpacking "
+            "pup, at a load-balancing step or outside one (Q36) [combo P3]: its arrival pairs each region again "
+            "with the counters it names. Destroy before the migration, or from ckJustMigrated on. An owner deleted "
+            "before its arrival completed (its array destroyed while its zero-copy pup data was in flight) reaches "
+            "this too\n",
+            call, describe(po->self, b, sizeof(b)));
   CkAbort("%s: %s migrated at a load-balancing step and has not reached its ResumeFromSync. An owner destroys no "
-          "region or counter between its arrival at the step and its ResumeFromSync (ckJustMigrated included): "
-          "destroy before AtSync, or from ResumeFromSync on. A destroy another object asks for meanwhile waits in "
-          "the owner until its ResumeFromSync (for example, set a flag and destroy there)\n",
+          "region or counter between its arrival at the step and its ResumeFromSync, its pup and ckJustMigrated "
+          "included (Q36) [combo M4]: destroy before AtSync, or from ResumeFromSync on. A destroy another object "
+          "asks for meanwhile waits in the owner until its ResumeFromSync (for example, set a flag and destroy "
+          "there). An owner deleted before its arrival completed (its array destroyed while its zero-copy pup "
+          "data was in flight) reaches this too\n",
           call, describe(po->self, b, sizeof(b)));
 }
 
@@ -3414,18 +3430,18 @@ void packOwner(CkPersistentObj* po, const char* cell) {
 // The access update: to each origin object, its targets' new CmiTargets. The
 // objects other than the owner itself are waited for (acksWaiting).
 void sendUpdates(CkPersistentObj* po, double arrived) {
-  // Message mode: each region is paired again with the counters its targets
-  // name (counterIds), as makeTarget paired them, also when no origin record
-  // of the pair is left, so that a counter's Converse destroy completes after
-  // those regions' destroys. Required: a message through them that comes
-  // after the counter's destroy began needs the counter (handleOwnerData),
-  // and regionLanded reads its landed count.
-  if (msgOwner(po))
-    for (const auto& kv : po->regions)
-      for (uint32_t id : kv.second->counterIds) {
-        auto it = po->counters.find(id);
-        if (it != po->counters.end()) CmiTargetMake(kv.second->conv, CMI_PIECE_ALL, it->second->conv);
-      }
+  // Each region is paired again with the counters its targets name
+  // (counterIds), as makeTarget paired them, also when no origin record of the
+  // pair is left (the origins' array was destroyed), so that a counter's
+  // Converse destroy completes after those regions' destroys: regionLanded
+  // reads the counter (doc/internals/persistent-family.md, Owner migration).
+  // In message mode a message through them that comes after the counter's
+  // destroy began needs the counter too (handleOwnerData).
+  for (const auto& kv : po->regions)
+    for (uint32_t id : kv.second->counterIds) {
+      auto it = po->counters.find(id);
+      if (it != po->counters.end()) CmiTargetMake(kv.second->conv, CMI_PIECE_ALL, it->second->conv);
+    }
   std::unordered_map<CkObjId, std::vector<AccessItem>, ObjHash, ObjEq> byObj;
   for (const CkOriginRec& o : po->origins) {
     if (msgOwner(po)) break;  // its origins' transfers find it by message: no update
@@ -4177,6 +4193,7 @@ void CkPersistentArrayGone(CkArrayID aid) {
       if (inArray(it->origin)) {
         it = po->origins.erase(it);
         erased = true;
+        pe().counts.originsErased++;
       } else {
         ++it;
       }

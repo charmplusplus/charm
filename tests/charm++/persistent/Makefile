@@ -9,7 +9,7 @@ GPU_BUILD := $(filter 1 ON,$(BUILD_CUDA) $(BUILD_HIP))
 
 PROGS = region_basic region_teardown region_sdag region_qd region_errors region_ckpt region_bound \
 	region_arraygone region_migrate region_contents region_holds region_ready region_device region_async \
-	region_msgdestroy
+	region_msgdestroy region_pairs
 
 all: $(PROGS)
 
@@ -149,6 +149,15 @@ region_msgdestroy.decl.h: region_msgdestroy.ci
 region_msgdestroy.o: region_msgdestroy.C region_msgdestroy.decl.h
 	$(CHARMC) -c region_msgdestroy.C
 
+region_pairs: region_pairs.o
+	$(CHARMC) -language charm++ -o $@ region_pairs.o -module CommonLBs
+
+region_pairs.decl.h: region_pairs.ci
+	$(CHARMC) region_pairs.ci
+
+region_pairs.o: region_pairs.C region_pairs.decl.h
+	$(CHARMC) -c region_pairs.C
+
 REOPEN_MSG = was not reopened; call r.reopen(buf) in pup
 ABOUT_MSG = made in ckAboutToMigrate, or a target first used there, cannot migrate
 MIGRATE_MSG = migrates only at a load-balancing step it joined with AtSync()
@@ -177,6 +186,12 @@ NG_ORIGIN_MSG = a nodegroup cannot be a target's origin
 DELETED_MSG = which holds targets of live regions or counters of
 DELETED_HOME_MSG = was deleted while it held a target of a live region or counter
 ARRIVING_MSG = has not reached its ResumeFromSync. An owner destroys no region or counter
+# Q36 in the owner's unpacking pup: message mode's text (any migration, cell P3)
+ifeq ($(MSGMODE),)
+PUP_ARRIVING_MSG = $(ARRIVING_MSG)
+else
+PUP_ARRIVING_MSG = in its unpacking pup, at a load-balancing step or outside one (Q36) \[combo P3\]
+endif
 READY_OFF_MSG = ReadyMigrate(false) called by an element of array [0-9]* element (0) between its AtSync and its ResumeFromSync
 NOT_READY_MSG = and ResumeFromSync) and before its new access came
 BOUND_ABSENT_MSG = bound to it, did not join the step with a blocking AtSync
@@ -331,6 +346,10 @@ endif
 #                             (CkRegion(buf, bytes, CkMem::Device, dev, cb)),
 #                             puts with and without a stream, its owner
 #                             migrating at each step
+#   region_pairs +p2 all      a counter's destroy completes after its
+#                             regions' when the owner migrated after its
+#                             origins' array was destroyed; -device: the
+#                             region is a device region (mock device)
 #   refusals: a target used by another origin, a chare origin named by
 #     ckNew, migration outside a step, a region made in ckAboutToMigrate, a
 #     nodegroup origin, every use after a checkpoint restart (and a new setup
@@ -416,6 +435,8 @@ endif
 ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages )
 endif
+	$(call run, ./region_pairs +p2 all $(STEP) )
+	$(call run, ./region_pairs +p2 all -device $(STEP) )
 	$(call expect_abort,region_basic,wrong_origin,$(ORIGIN_MSG))
 	$(call expect_abort,region_basic,chare_cknew,$(CHARE_MSG))
 ifeq ($(MSGMODE),)
@@ -459,6 +480,7 @@ ifeq ($(MSGMODE),)
 else
 	@echo "region_errors destroy_justmigrated skipped under +region_messages: Q36 protects the access update"
 endif
+	$(call expect_abort,region_errors,destroy_in_pup,CkCounter::destroy: .*$(PUP_ARRIVING_MSG),$(STEP))
 ifeq ($(MSGMODE),)
 	$(call expect_abort,region_errors,delete_justmigrated,$(DELETE_ARRIVING_MSG),$(STEP))
 else
@@ -595,6 +617,8 @@ ifeq ($(GPU_BUILD),)
 endif
 	$(call expect_abort,region_errors,msg_too_big,$(SIZE_MSG),+region_messages)
 	$(call expect_abort,region_errors,msg_too_big_get,$(SIZE_MSG),+region_messages)
+	$(call run, ./region_pairs +p4 all $(STEP) )
+	$(call run, ./region_pairs +p4 all -unordered $(STEP) +randomized_msgq )
 ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages +randomized_msgq )
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p6 detach_gone_migrated +region_messages )
@@ -664,6 +688,7 @@ ifeq ($(MSGMODE),)
 else
 	@echo "region_errors release_justmigrated skipped under +region_messages: Q36 protects the access update"
 endif
+	$(call expect_abort,region_errors,release_in_pup,CkCounter (its handle released: assigned over or destroyed): .*$(PUP_ARRIVING_MSG),$(STEP))
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p2 destroy_resumed $(STEP) )
 ifeq ($(MSGMODE),)
 	TESTRUN_PROCS=1 $(call run, ./region_errors +p3 delete_array_justmigrated $(STEP) )
