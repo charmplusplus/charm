@@ -200,6 +200,11 @@ Since beta1:
   section proxy, or CkDynSendGroupMulti with CKDYN_SEND_IMMEDIATE); the
   multicast counted no messages created, so it never fired.
 
+- Fixed, sections: a member may again contribute to a CkMulticast
+  section reduction with a copy of the section proxy's cookie, as in 8.x;
+  9.0.0-beta2 refused it (#4522). Every member then sends to the home PE,
+  which prints a warning once per section (#3351).
+
 - Fixed: a synchronous ckNew of a chare array (and CkDynCreateArray)
   called off PE 0 now aborts with a message naming the remedy. In a
   production build, a call from another process, or calls on several
@@ -212,6 +217,16 @@ Since beta1:
   nocopypost entry (#4471); a nocopydevice send to an element with no
   known location (#4309); pup_buffer with an empty buffer, and a
   duplicate device ack (#4540).
+
+- Fixed, regions: after the origins' array was destroyed and the owner
+  migrated at a load-balancing step, destroying a counter before its
+  region read freed memory and aborted; a region is now paired with its
+  counters again at the owner's arrival. A destroy from the owner's
+  unpacking pup aborts with the rule's message (Q36). After such a
+  migration, a counter destroyed while one of its regions stays live
+  now completes only once that region is destroyed, as for an owner
+  that never migrated; a load-balancing step reached meanwhile aborts
+  with "a destroy is in progress" (#4648).
 
 - Fixed, GPU: CkChannel staged puts no longer register device memory
   when the reader uses IPC (#4369, #4373); the channel watchdog prints
