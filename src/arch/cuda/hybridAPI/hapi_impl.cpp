@@ -317,6 +317,7 @@ extern const size_t hapiGPUManagerSize = sizeof(GPUManager);
 CpvDeclare(int, my_device); // GPU device that this thread is mapped to
 CpvDeclare(int, my_device_id); // index to the deviceManager that stores info about the device
 CpvDeclare(bool, device_rep); // Is this PE a device representative thread? (1 per device)
+CpvDeclare(int, ipc_event_slot); // This PE's slice of its device's IPC event pool (gpumanager.h)
 
 // +gpumap none: the program selects each PE's device (hapiSetDevice). Written
 // by rank 0 during startup.
@@ -1379,6 +1380,8 @@ static void hapiInitCpv() {
   CpvAccess(my_device) = 0;
   CpvInitialize(bool, device_rep);
   CpvAccess(device_rep) = false;
+  CpvInitialize(int, ipc_event_slot);
+  CpvAccess(ipc_event_slot) = 0;
 }
 
 // Clean up per-process data
@@ -1590,6 +1593,8 @@ static void hapiMapping(char** argv) {
       cpv_my_device      = csv_gpu_manager.device_managers[cpv_my_device_id].global_index;
       cpv_device_rep     = hapi_map::blockIsRep(my_rank, csv_gpu_manager.device_count,
                                                 CmiNodeSize(CmiMyNode()));
+      CpvAccess(ipc_event_slot) = hapi_map::blockSlot(my_rank, csv_gpu_manager.device_count,
+                                                      CmiNodeSize(CmiMyNode()));
       firstRankForDevice = cpv_my_device;
     }
       break;
@@ -1597,6 +1602,7 @@ static void hapiMapping(char** argv) {
       cpv_my_device_id   = hapi_map::roundRobinDeviceId(my_rank, csv_gpu_manager.device_count);
       cpv_my_device      = csv_gpu_manager.device_managers[cpv_my_device_id].global_index;
       cpv_device_rep     = hapi_map::roundRobinIsRep(my_rank, csv_gpu_manager.device_count);
+      CpvAccess(ipc_event_slot) = hapi_map::roundRobinSlot(my_rank, csv_gpu_manager.device_count);
       firstRankForDevice = cpv_my_device;
     }
       break;
@@ -1706,7 +1712,9 @@ static void hapiMapping(char** argv) {
 
     if (CmiMyRank() == 0) {
       csv_gpu_manager.hapi_ipc_event_pool_size_pe = input_hapi_ipc_event_pool_size;
-      csv_gpu_manager.hapi_ipc_event_pool_size_total = input_hapi_ipc_event_pool_size * csv_gpu_manager.pes_per_device;
+      // One slice per PE of the device with the most PEs of this process
+      csv_gpu_manager.hapi_ipc_event_pool_size_total = input_hapi_ipc_event_pool_size *
+          hapi_map::maxPesPerDevice(CmiNodeSize(CmiMyNode()), csv_gpu_manager.device_count);
     }
 
     if (CmiMyPe() == 0) {
@@ -1729,15 +1737,18 @@ static void hapiMapping(char** argv) {
     if (CmiMyPe() == 0) {
       CmiPrintf("HAPI> Enabling P2P access between devices\n");
     }
+    // From this PE's device, current since hapiSetDevice above, to each other
+    // device of this process
     if (cpv_device_rep) {
-      for (int i = 0; i < csv_gpu_manager.device_count; i++) {
-        if (i != cpv_my_device) {
-          int can_access_peer;
+      std::vector<int> process_devices;
+      for (const DeviceManager& dm : csv_gpu_manager.device_managers)
+        process_devices.push_back(dm.global_index);
+      for (int peer : hapi_map::peerDevices(process_devices, cpv_my_device)) {
+        int can_access_peer;
 
-          hapiCheck(hapiDeviceCanAccessPeer(&can_access_peer, cpv_my_device, i));
-          if (can_access_peer) {
-            hapiDeviceEnablePeerAccess(i, 0);
-          }
+        hapiCheck(hapiDeviceCanAccessPeer(&can_access_peer, cpv_my_device, peer));
+        if (can_access_peer && hapiDeviceEnablePeerAccess(peer, 0) != hapiSuccess) {
+          (void)hapiGetLastError(); // runs without peer access; leaves no error pending
         }
       }
     }
@@ -3377,7 +3388,7 @@ void hapiReclaimCommBlocks(DeviceManager* dm, bool all_pes) {
   const int device_index = gm.device_count * CmiMyNodeRankLocal() + CpvAccess(my_device_id);
   hapi_ipc_device_info& info = gm.hapi_ipc_device_infos[device_index];
   const int slice = gm.hapi_ipc_event_pool_size_pe;
-  const int begin = all_pes ? 0 : CmiMyRank() * slice;
+  const int begin = all_pes ? 0 : hapiIpcEventSlot() * slice;
   const int end = all_pes ? (int)info.event_pool_flags.size() : begin + slice;
   hapi_ipc_event_shared* shared = (hapi_ipc_event_shared*)((char*)gm.shm_ptr
       + gm.shm_chunk_size * device_index + sizeof(hapiIpcMemHandle_t));

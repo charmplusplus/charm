@@ -1,21 +1,28 @@
-// Host-only test of the +gpumap block and roundrobin rules and of the +gpushm
-// segment name (hapi_mapping.h): no CUDA, no Charm++, runs anywhere.
+// Host-only test of the +gpumap block and roundrobin rules, the +gpushm IPC
+// event slices and the +gpushm segment name (hapi_mapping.h): no CUDA, no
+// Charm++, runs anywhere.
 //
 // Fixed cases first: the device each process drives for 4 devices and 2
 // processes (block gave both processes' device managers one device each), 2
 // devices shared by 4 processes, 8 devices with 2 PEs per process, one
 // process; the representatives of 4, 6 and 3 PEs over 2 devices (block gave
-// the first device of a process every representative); round robin; segment
-// names with and without Slurm, PMIx and lcrun ids. Then sweeps over host
-// shapes that check the properties the runtime relies on: device indices in
-// range, a process's devices distinct, processes on distinct devices when
-// there are at least as many devices as processes, one representative per
-// device of a process.
+// the first device of a process every representative); round robin; the IPC
+// event slices of PEs and the slices a device's pool holds (the slice was the
+// PE's rank in its process, past the pool's end for PEs on a process's second
+// device); the devices a representative enables peer access to (local device
+// indices were used as device numbers); segment names with and without Slurm,
+// PMIx and lcrun ids. Then sweeps over host shapes that check the properties
+// the runtime relies on: device indices in range, a process's devices
+// distinct, processes on distinct devices when there are at least as many
+// devices as processes, one representative per device of a process, and, in
+// both mappings, each PE's slice inside its device's pool and no two PEs of a
+// device on one slice.
 #include "hapi_mapping.h"
 
 #include <cstdio>
 #include <initializer_list>
 #include <set>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -105,6 +112,37 @@ static void testRoundRobin() {
     CHECK(roundRobinDeviceId(r, 2) == r % 2);
     CHECK(roundRobinIsRep(r, 2) == (r < 2));
   }
+}
+
+static void testSlots() {
+  std::vector<int> slots;
+  for (int r = 0; r < 4; r++) slots.push_back(blockSlot(r, 2, 4));
+  CHECK(slots == v({0, 1, 0, 1}));
+  slots.clear();
+  for (int r = 0; r < 6; r++) slots.push_back(blockSlot(r, 2, 6));
+  CHECK(slots == v({0, 1, 2, 0, 1, 2}));
+  slots.clear();
+  for (int r = 0; r < 3; r++) slots.push_back(blockSlot(r, 2, 3));
+  CHECK(slots == v({0, 1, 0}));
+  slots.clear();
+  for (int r = 0; r < 4; r++) slots.push_back(roundRobinSlot(r, 2));
+  CHECK(slots == v({0, 0, 1, 1}));
+  // the slices a device's pool holds: the most PEs of a process on a device
+  CHECK(maxPesPerDevice(4, 2) == 2);
+  CHECK(maxPesPerDevice(3, 2) == 2);
+  CHECK(maxPesPerDevice(5, 2) == 3);
+  CHECK(maxPesPerDevice(6, 4) == 2);
+  CHECK(maxPesPerDevice(4, 1) == 4);
+}
+
+static void testPeers() {
+  // 4 devices, 2 processes: process 1 drives 2 and 3
+  CHECK(peerDevices(v({2, 3}), 2) == v({3}));
+  CHECK(peerDevices(v({2, 3}), 3) == v({2}));
+  // 8 devices, 2 processes of 2 PEs: process 1 drives 4 and 5
+  CHECK(peerDevices(v({4, 5}), 5) == v({4}));
+  CHECK(peerDevices(v({0, 1, 2, 3}), 1) == v({0, 2, 3}));
+  CHECK(peerDevices(v({1}), 1).empty());
 }
 
 static void testSegmentNames() {
@@ -200,14 +238,45 @@ static void sweepBlockReps() {
   CHECK(bad == 0);
 }
 
+// Over 1-16 PEs per process and 1 to that many devices, both mappings: each
+// PE's slice lies inside its device's pool, and no two PEs of a device share
+// a slice.
+static void sweepSlots() {
+  int bad = 0;
+  for (int rr = 0; rr <= 1; rr++)
+    for (int pes = 1; pes <= 16; pes++)
+      for (int devices = 1; devices <= pes; devices++) {
+        const int slices = maxPesPerDevice(pes, devices);
+        std::set<std::pair<int, int>> used;
+        bool ok = true;
+        for (int r = 0; r < pes; r++) {
+          const int id = rr ? roundRobinDeviceId(r, devices) : blockDeviceId(r, devices, pes);
+          const int slot = rr ? roundRobinSlot(r, devices) : blockSlot(r, devices, pes);
+          if (slot < 0 || slot >= slices) ok = false;
+          if (!used.insert(std::make_pair(id, slot)).second) ok = false;
+        }
+        if (!ok) {
+          if (bad < 5)
+            fprintf(stderr, "sweep: %s slices wrong for %d PEs, %d devices\n",
+                    rr ? "roundrobin" : "block", pes, devices);
+          bad++;
+        }
+      }
+  if (bad) fprintf(stderr, "sweep: slices wrong for %d shapes\n", bad);
+  CHECK(bad == 0);
+}
+
 int main() {
   testDevicesPerProcess();
   testBlockDevices();
   testBlockReps();
   testRoundRobin();
+  testSlots();
+  testPeers();
   testSegmentNames();
   sweepBlockDevices();
   sweepBlockReps();
+  sweepSlots();
   printf("gpumap_test: %d checks, %d failed\n", checks, fails);
   if (fails) return 1;
   printf("gpumap_test PASS\n");

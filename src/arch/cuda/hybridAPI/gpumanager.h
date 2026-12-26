@@ -41,6 +41,12 @@ void hapiRefreshTopologyCache();
 
 inline int CmiMyNodeRankLocal() { return CpvAccess(my_node_rank_local); }
 
+// This PE's index among the PEs of its process on its device, set by the
+// mapping (hapi_mapping.h): under +gpushm its slice of the device's IPC event
+// pool is slots [slot * hapi_ipc_event_pool_size_pe, (slot + 1) * ...).
+CpvExtern(int, ipc_event_slot);
+inline int hapiIpcEventSlot() { return CpvAccess(ipc_event_slot); }
+
 // Under +gpushm: returns to dm's communication buffer every block a receiver
 // has finished reading, and frees its IPC event slot. Covers the calling PE's
 // slots, or with all_pes those of every PE of this process on dm's device: a

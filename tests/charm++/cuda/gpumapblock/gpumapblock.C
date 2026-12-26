@@ -19,7 +19,13 @@
 // all, with representatives at ranks 0 and 2.
 //
 // -shm (run with +gpushm): each PE also checks that the host's segment exists
-// under /dev/shm with the name hapi_mapping.h gives for this job.
+// under /dev/shm with the name hapi_mapping.h gives for this job. Then, when
+// processes 0 and 1 share a host, the last PE of process 0 sends one device
+// buffer to the last PE of process 1, which checks its contents. With 4 PEs
+// per process on 2 devices that sender is rank 3, on the process's second
+// device, whose slice of the device's IPC event pool is its index among that
+// device's PEs (1), not its rank. The sender checks that the IPC path to the
+// receiver's process is open and that the send did not fall back to RDMA.
 
 #include "gpumapblock.decl.h"
 #include "hapi.h"
@@ -34,6 +40,7 @@
 #include <vector>
 
 /*readonly*/ CProxy_Main mainProxy;
+/*readonly*/ CProxy_Probe probeProxy;
 /*readonly*/ int roundRobin;
 /*readonly*/ int checkShm;
 
@@ -42,10 +49,14 @@ struct PeInfo {
   std::string bus;
 };
 
+static int pattern(int src, int i) { return src * 1000003 + i; }
+
 class Main : public CBase_Main {
   std::vector<PeInfo> pes;
   int arrived = 0;
   int visible = 0;
+  int errors = 0;
+  int pending = 0;
 
  public:
   Main(CkArgMsg* m) {
@@ -59,7 +70,7 @@ class Main : public CBase_Main {
     hapiCheck(hapiGetDeviceCount(&visible));
     pes.resize(CkNumPes());
     mainProxy = thisProxy;
-    CProxy_Probe::ckNew();
+    probeProxy = CProxy_Probe::ckNew();
   }
 
   void report(int pe, int node, int rank, int host, int rep, int shm, int n, char* bus) {
@@ -73,6 +84,13 @@ class Main : public CBase_Main {
     if (++arrived == CkNumPes()) check();
   }
 
+  // Whether process node is the first process of its host.
+  bool firstProcessOfHost(int node) {
+    for (int n = 0; n < node; n++)
+      if (pes[CkNodeFirst(n)].host == pes[CkNodeFirst(node)].host) return false;
+    return true;
+  }
+
   void check() {
     const int procsPerHost = CkNumNodes() / CkNumPhysicalNodes();
     for (int pe = 0; pe < CkNumPes(); pe++) {
@@ -82,7 +100,6 @@ class Main : public CBase_Main {
                p.shm == 1 ? " segment found" : p.shm == 0 ? " segment missing" : "");
     }
 
-    int errors = 0;
     // host -> process -> devices
     std::map<int, std::map<int, std::set<std::string>>> hostDevices;
     for (int node = 0; node < CkNumNodes(); node++) {
@@ -119,6 +136,11 @@ class Main : public CBase_Main {
         }
         hostDevices[pes[first].host][node].insert(d.first);
       }
+      if (checkShm && firstProcessOfHost(node))
+        CkPrintf("gpumapblock: host %d segment /dev/shm/%s\n", pes[first].host,
+                 hapi_map::shmSegmentName(pes[first].host, getenv("SLURM_JOB_ID"),
+                     getenv("SLURM_STEP_ID"), getenv("PMIX_NAMESPACE"),
+                     getenv("LCT_PMI_FILE_DIR")).c_str());
       if (checkShm)
         for (int r = 0; r < size; r++)
           if (pes[first + r].shm != 1) {
@@ -142,18 +164,62 @@ class Main : public CBase_Main {
           }
       }
 
+    if (checkShm && CkNumNodes() >= 2 && pes[CkNodeFirst(1)].host == pes[0].host) {
+      const int src = CkNodeFirst(0) + CkNodeSize(0) - 1;
+      const int dst = CkNodeFirst(1) + CkNodeSize(1) - 1;
+      const int devices = hapi_map::devicesPerProcess(visible, procsPerHost, CkNodeSize(0));
+      CkPrintf("gpumapblock: IPC send from PE %d (process 0, rank %d, %d device(s) per "
+               "process) to PE %d (process 1)\n", src, CkNodeSize(0) - 1, devices, dst);
+      pending = 2;
+      probeProxy[src].send(dst);
+      return;
+    }
+    finish();
+  }
+
+  void sent(int ipc, int fallbacks) {
+    if (!ipc) {
+      CkPrintf("gpumapblock FAIL: the IPC path to process 1 is not open\n");
+      errors++;
+    }
+    if (fallbacks != 0) {
+      CkPrintf("gpumapblock FAIL: the send fell back to RDMA (%d)\n", fallbacks);
+      errors++;
+    }
+    if (--pending == 0) finish();
+  }
+
+  void received(int pe, int bad) {
+    if (bad) {
+      CkPrintf("gpumapblock FAIL: PE %d received %d wrong value(s)\n", pe, bad);
+      errors++;
+    } else {
+      CkPrintf("gpumapblock: PE %d received the device buffer intact\n", pe);
+    }
+    if (--pending == 0) finish();
+  }
+
+  void finish() {
     if (errors) {
       CkPrintf("gpumapblock FAIL: %d error(s)\n", errors);
       CkExit(1);
     }
     CkPrintf("gpumapblock PASS (%s%s): %d process(es) of %d PEs, %d per host, %d device(s) "
              "visible\n", roundRobin ? "roundrobin" : "block", checkShm ? ", +gpushm" : "",
-             CkNumNodes(), CkNodeSize(0), procsPerHost, visible);
+             CkNumNodes(), CkNodeSize(0), CkNumNodes() / CkNumPhysicalNodes(), visible);
     CkExit();
   }
 };
 
 class Probe : public CBase_Probe {
+  hapiStream_t stream = 0;
+  int* d_send = nullptr;
+  int* d_recv = nullptr;
+
+  void openStream() {
+    if (!stream) hapiCheck(hapiStreamCreate(&stream));
+  }
+
  public:
   Probe() {
     const int device = (int)(hapiMyDevice() & 0xffffffffu);
@@ -170,6 +236,42 @@ class Probe : public CBase_Probe {
     }
     mainProxy.report(CkMyPe(), CkMyNode(), CkMyRank(), host, hapiIsDeviceRep() ? 1 : 0, shm,
                      (int)strlen(bus) + 1, bus);
+  }
+
+  void send(int dst) {
+    const int n = 1 << 18;
+    std::vector<int> h(n);
+    for (int i = 0; i < n; i++) h[i] = pattern(CkMyPe(), i);
+    openStream();
+    hapiCheck(hapiMalloc((void**)&d_send, sizeof(int) * n));
+    hapiCheck(hapiMemcpyAsync(d_send, h.data(), sizeof(int) * n, hapiMemcpyHostToDevice, stream));
+    hapiCheck(hapiStreamSynchronize(stream));
+    size_t devFree = 0, commFree = 0;
+    int slots = 0;
+    std::vector<int> ipcDests;
+    hapiLBDeviceMemory(&devFree, &commFree, &slots, &ipcDests);
+    int ipc = 0;
+    for (int node : ipcDests) ipc |= (node == CkNodeOf(dst));
+    CkRdmaDeviceTakeCommFallbacks();
+    probeProxy[dst].recv(CkMyPe(), n, CkDeviceBuffer(d_send, stream));
+    mainProxy.sent(ipc, CkRdmaDeviceTakeCommFallbacks());
+  }
+
+  // Post entry method: the buffer the data lands in, on this PE's device.
+  void recv(int& srcPe, int& n, int*& data, CkDeviceBufferPost* post) {
+    openStream();
+    hapiCheck(hapiMalloc((void**)&d_recv, sizeof(int) * n));
+    data = d_recv;
+    post[0].hapi_stream = stream;
+  }
+
+  void recv(int srcPe, int n, int* data) {
+    std::vector<int> h(n);
+    hapiCheck(hapiMemcpyAsync(h.data(), data, sizeof(int) * n, hapiMemcpyDeviceToHost, stream));
+    hapiCheck(hapiStreamSynchronize(stream));
+    int bad = 0;
+    for (int i = 0; i < n; i++) bad += (h[i] != pattern(srcPe, i));
+    mainProxy.received(CkMyPe(), bad);
   }
 };
 

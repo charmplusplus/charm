@@ -216,8 +216,12 @@ Since beta1:
   drove one), and each device of a process has one representative PE
   (the first device had them all, so the others got no +gpushm
   communication buffer); the +gpushm segment is named per job and step,
-  so jobs on one host no longer share it (fixes from Aditya Bhosale's
-  branch rate-aware-gpu-lb).
+  so jobs on one host no longer share it. Under +gpushm, a PE's IPC
+  event slots are its own slice of its device's pool when its process
+  drives two or more devices (they lay past the end of the pool), and
+  each device's representative enables peer access to the other devices
+  of its process, not to devices numbered by their local index (fixes
+  from Aditya Bhosale's branch rate-aware-gpu-lb).
 
 - Fixed, SDAG: a message buffered for a when keeps its three
   references when the element migrates. Before, the when body's delete
