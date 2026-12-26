@@ -2,11 +2,13 @@ mainmodule sdag_tests {
   extern module basic;
   extern module refnum;
   extern module migration;
+  extern module redn_memory;
 
   readonly CProxy_Main mainProxy;
   readonly CProxy_BasicTest basicTestProxy;
   readonly CProxy_RefnumTest refnumTestProxy;
   readonly CProxy_MigrationTest migrationTestProxy;
+  readonly CProxy_RednMemoryTest rednMemoryTestProxy;
 
   mainchare Main {
     entry Main(CkArgMsg* msg);
@@ -18,5 +20,7 @@ mainmodule sdag_tests {
     entry void basicTestDone();
     entry [reductiontarget] void refnumTestDone();
     entry [reductiontarget] void migrationTestDone();
+    // Two arrays, for a target that no when waits for
+    entry [reductiontarget] void rednMemoryTestDone(int v[SUMS], int w[SUMS]);
   }
 }

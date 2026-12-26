@@ -20,8 +20,8 @@ mainmodule model_load {
   };
 
   array [1D] Elem {
-    entry Elem(int nm, int n, bool predict, bool negative, bool charge, bool send,
-               bool destroy);
+    entry Elem(int nm, int n, bool predict, bool flat, bool negative, bool charge,
+               bool send, bool destroy);
     entry void step(int s);
     entry void atSync();
     entry void note();
