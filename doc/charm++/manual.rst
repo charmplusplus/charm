@@ -12484,9 +12484,11 @@ the transport does:
   is sent, and the step rules above for owners whose targets other objects
   hold (resume together, ``ReadyMigrate(false)`` between ``AtSync`` and
   ``ResumeFromSync``, no destroy before ``ResumeFromSync``) do not apply to
-  such an owner, except that it destroys nothing in its ``pup`` at the new
-  PE, at a step or outside one (that aborts): destroy before the migration,
-  or from ``ckJustMigrated`` on. Nor does the step's wait for the transfers issued before
+  such an owner, except that it destroys nothing before its arrival at the
+  new PE completes (in its ``pup``, or in an ``[inline]`` or ``[local]``
+  call while its ``pup_buffer`` data is still being fetched), at a step or
+  outside one (that aborts): destroy before the migration, or from
+  ``ckJustMigrated`` on. Nor does the step's wait for the transfers issued before
   ``AtSync``: they follow the owner and may land after its migration. The
   rules of "What a program may rely on at ``ResumeFromSync``" above hold in
   both modes: a counter's action says that puts have landed, and an owner

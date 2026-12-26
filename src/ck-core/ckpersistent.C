@@ -1104,19 +1104,22 @@ void startDeferredDestroys(CkPersistentObj* po) {
 // also while its zero-copy pup data is in flight) to its ResumeFromSync
 // (stepArrived). Its deletion clears stepArrived. An owner in message mode
 // (msgOwner) has no such window after CkPersistentArrived (no access update),
-// but its pup is refused too, at a step or outside one: a counter destroyed
-// there would complete its Converse destroy at once, and the pairing at the
-// arrival (sendUpdates) would read it.
+// but is refused until then too, at a step or outside one: in its unpacking
+// pup, or in an [inline] or [local] call while its pup_buffer data is still
+// being fetched (multi-process only). A counter destroyed there would
+// complete its Converse destroy at once, and the pairing at the arrival
+// (sendUpdates) would read it.
 void checkNotArriving(const CkPersistentObj* po, const char* call) {
   if (!po->stepArrived && !po->arrived) return;
   char b[96];
   if (po->arrived && msgOwner(po))
     CkAbort("%s: %s is arriving at its new PE by a migration and its arrival has not completed. Under "
-            "+region_messages an owner destroys no region or counter, and releases no live handle, in its unpacking "
-            "pup, at a load-balancing step or outside one (Q36) [combo P3]: its arrival pairs each region again "
-            "with the counters it names. Destroy before the migration, or from ckJustMigrated on. An owner deleted "
-            "before its arrival completed (its array destroyed while its zero-copy pup data was in flight) reaches "
-            "this too\n",
+            "+region_messages an owner destroys no region or counter, and releases no live handle, before its "
+            "arrival completed (in its unpacking pup, or in an [inline] or [local] call while its pup_buffer data "
+            "is still being fetched), at a load-balancing step or outside one (Q36) [combo P3]: its arrival pairs "
+            "each region again with the counters it names. Destroy before the migration, or from ckJustMigrated "
+            "on. An owner deleted before its arrival completed (its array destroyed while its zero-copy pup data "
+            "was in flight) reaches this too\n",
             call, describe(po->self, b, sizeof(b)));
   CkAbort("%s: %s migrated at a load-balancing step and has not reached its ResumeFromSync. An owner destroys no "
           "region or counter between its arrival at the step and its ResumeFromSync, its pup and ckJustMigrated "

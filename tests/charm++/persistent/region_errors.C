@@ -98,6 +98,10 @@
  *                   the new PE (before CkPersistentArrived): aborts
  *   release_in_pup  element 0 assigns an empty CkCounter over its counter in
  *                   its pup, at the unpack on the new PE: aborts
+ *   destroy_in_pup_migrateme  under +region_messages, without a step:
+ *                   element 1 holds the target and does nothing; element 0
+ *                   calls migrateMe(1) and calls ctr.destroy() in its pup at
+ *                   PE 1: aborts with message mode's Q36 text ([combo P3])
  *   destroy_resumed element 0 destroys both in ResumeFromSync: the destroys
  *                   complete and the run exits normally
  *   delete_justmigrated  element 1 is not migratable (it stays on PE 0). In
@@ -261,7 +265,7 @@ enum Mode { PAST_PIECE, PAST_OFFSET, GET_PAST, NO_REGION, NO_COUNTER, TWO_OBJECT
             HELD_ORIGIN_GONE, HELD_OWNER_GONE, DELETE_ARRAY_JUSTMIGRATED, DEFERRED_NEVER_ACKED, READY_MIGRATE_OFF,
             NOT_READY_PUT, DEVICE_NO_DEVICE, DEVICE_NOREG, DEVICE_INFLIGHT, MIGRATE_OWNER_DEVICE,
             MIGRATE_ORIGIN_GROUP, MSG_TOO_BIG, MSG_TOO_BIG_GET, MIGRATE_ORIGIN_GROUP_DEVICE, MSG_DEVICE_SRC,
-            MSG_DEVICE_DST, DESTROY_IN_PUP, RELEASE_IN_PUP, NMODES };
+            MSG_DEVICE_DST, DESTROY_IN_PUP, RELEASE_IN_PUP, DESTROY_IN_PUP_MIGRATEME, NMODES };
 static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_past",      "no_region",
                                         "no_counter",  "two_objects",   "after_destroy", "rearm_early",
                                         "rearm_auto",  "destroyed_use", "destroy_twice", "device",
@@ -281,7 +285,7 @@ static const char* modeNames[NMODES] = {"past_piece",  "past_offset",   "get_pas
                                         "device_noreg", "device_inflight", "migrate_owner_device",
                                         "migrate_origin_group", "msg_too_big", "msg_too_big_get",
                                         "migrate_origin_group_device", "msg_device_src", "msg_device_dst",
-                                        "destroy_in_pup", "release_in_pup"};
+                                        "destroy_in_pup", "release_in_pup", "destroy_in_pup_migrateme"};
 // the modes in which both elements call AtSync
 static bool migrationMode(int m) {
   return (m >= NOT_PUPPED && m <= NO_SYNC_RESUME) || m == ATSYNC_ASYNC || (m >= INFLIGHT && m <= NEVER_INSERTED) ||
@@ -586,7 +590,8 @@ public:
       reg.reopen(buf.data());
       if (mode == REOPEN_TWICE) reg.reopen(buf.data());
     }
-    if (p.isUnpacking() && thisIndex == 0 && mode == DESTROY_IN_PUP) ctr.destroy();  // aborts (Q36)
+    if (p.isUnpacking() && thisIndex == 0 && (mode == DESTROY_IN_PUP || mode == DESTROY_IN_PUP_MIGRATEME))
+      ctr.destroy();  // aborts (Q36)
     if (p.isUnpacking() && thisIndex == 0 && mode == RELEASE_IN_PUP) ctr = CkCounter();  // aborts (Q36)
   }
   void ckAboutToMigrate() {
@@ -835,6 +840,11 @@ public:
         thisProxy[1].ckDestroy();
         CkStartQD(CkCallback(CkIndex_E::destroyAfter(), thisProxy[0]));
         break;
+      case DESTROY_IN_PUP_MIGRATEME:  // message mode: the owner migrates outside a step
+        if (!CkPersistentMessageMode()) CkAbort("region_errors: %s needs +region_messages\n", modeNames[mode]);
+        thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
+        migrateMe(1);  // its pup at PE 1 destroys ctr: aborts (Q36, [combo P3])
+        break;
       default:
         thisProxy[1].takeTarget(reg.target(0, ctr, thisProxy[1]));
     }
@@ -850,6 +860,7 @@ public:
 
   void takeTarget(CkTarget t) {
     tgt = t;
+    if (mode == DESTROY_IN_PUP_MIGRATEME) return;  // holds it; the watchdog ends a run that does not abort
     if (msgPassMode(mode) && mode == MIGRATE_OWNER) {
       if (putWaiting) msgPut();
       return;

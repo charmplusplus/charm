@@ -185,10 +185,11 @@ DEVICE_MSG_MSG = a region of device memory owned by an array element .* under +r
 DELETED_HOME_MSG = was deleted while it held a target of a live region or counter
 ARRIVING_MSG = has not reached its ResumeFromSync. An owner destroys no region or counter
 # Q36 in the owner's unpacking pup: message mode's text (any migration, cell P3)
+MSG_PUP_ARRIVING_MSG = before its arrival completed (in its unpacking pup, .*), at a load-balancing step or outside one (Q36) \[combo P3\]
 ifeq ($(MSGMODE),)
 PUP_ARRIVING_MSG = $(ARRIVING_MSG)
 else
-PUP_ARRIVING_MSG = in its unpacking pup, at a load-balancing step or outside one (Q36) \[combo P3\]
+PUP_ARRIVING_MSG = $(MSG_PUP_ARRIVING_MSG)
 endif
 READY_OFF_MSG = ReadyMigrate(false) called by an element of array [0-9]* element (0) between its AtSync and its ResumeFromSync
 NOT_READY_MSG = and ResumeFromSync) and before its new access came
@@ -401,6 +402,7 @@ endif
 ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages )
 endif
+	$(call expect_abort,region_errors,destroy_in_pup_migrateme,CkCounter::destroy: .*$(MSG_PUP_ARRIVING_MSG),$(MSGOPT))
 	$(call run, ./region_pairs +p2 all $(STEP) )
 ifeq ($(MSGMODE),)
 	$(call run, ./region_pairs +p2 all -device $(STEP) )

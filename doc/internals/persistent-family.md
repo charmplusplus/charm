@@ -1590,10 +1590,13 @@ completes at once and frees the Converse counter, while a message through
 the region still needs it and `regionLanded` still reads its landed count
 (tests `region_msgdestroy origins_gone_migrated`, and `region_pairs` in both
 modes: "CmiCounterLanded: the counter belongs to PE 0" without it). The Q36
-refusal in the owner's unpacking pup (`arrived`) holds in message mode too,
-for a migration at a step or outside one: a counter destroyed there would
-complete its Converse destroy at once and the pairing would read it (test
-`region_errors destroy_in_pup` and `release_in_pup` in both modes).
+refusal before the owner's arrival completes (`arrived`: its unpacking pup,
+or an `[inline]` or `[local]` call while its `pup_buffer` data is still
+being fetched) holds in message mode too, for a migration at a step or
+outside one: a counter destroyed there would complete its Converse destroy
+at once and the pairing would read it (tests `region_errors destroy_in_pup`
+and `release_in_pup` in both modes, and `destroy_in_pup_migrateme`, a
+`migrateMe` under the option, in the PR tier).
 
 **Migration at any time.** `msgOwner`: an array element under the option
 (it owns no device region, M94). `CkPersistentBeforeMigrate` refuses a migration outside a
