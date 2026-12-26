@@ -149,8 +149,9 @@ env:
   # shrink_expand: a CCS client's rescale requests (CkRescaleRequest) and
   # their replies; in a build without the option, the refusal.
   # nodegroup_section_multi: nodegroup section multicasts to every node, to
-  # the nodes but the sender's and to a subset with the sender's node last;
-  # each listed node gets the payload once (2 and 3 processes reach it).
+  # the nodes but the sender's, to a subset with the sender's node last, to
+  # every node twice, to no node and to an [immediate] entry; each node gets
+  # the payload once per listing (2 and 3 processes reach other nodes).
   TEST_DIRS: >-
     tests/charm++/megatest
     tests/charm++/simplearrayhello

@@ -2287,7 +2287,6 @@ void CkSendMsgBranchMultiImmediate(int eIdx,void *msg,CkGroupID gID,int npes,con
   _TRACE_CREATION_DONE(1);      // since it only creates one creation event.
 #else
   _sendMsgBranchMulti(eIdx, msg, gID, npes, pes);
-  CpvAccess(_qd)->create(-npes);
 #endif
   _STATS_RECORD_SEND_BRANCH_N(npes);
   CpvAccess(_qd)->create(npes);
@@ -2450,7 +2449,6 @@ void CkSendMsgNodeBranchMultiImmediate(int eIdx,void *msg,CkGroupID gID,int npes
   _noCldEnqueueMulti(npes, nodes, env);
 #else
   _sendMsgNodeBranchMulti(eIdx, msg, gID, npes, nodes);
-  CpvAccess(_qd)->create(-npes);
 #endif
   _STATS_RECORD_SEND_NODE_BRANCH_N(npes);
   CpvAccess(_qd)->create(npes);

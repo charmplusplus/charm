@@ -14,5 +14,6 @@ mainmodule nodegroup_section_multi {
     entry NG();
     entry void send(int kase, int round);
     entry void recv(int kase, int round, int sender, int n, int data[n]);
+    entry [immediate] void recvImmediate(int kase, int round, int sender, int n, int data[n]);
   };
 };
