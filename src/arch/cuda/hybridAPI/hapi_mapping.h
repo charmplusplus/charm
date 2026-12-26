@@ -41,7 +41,7 @@ inline int blockDevice(int localRank, int i, int visible, int procsPerHost) {
 // processes per host, numProcesses / numHosts: true exactly when the hosts run
 // different numbers of processes. Its block devices (blockDevice) and its
 // +gpushm slots would then lie past the host's devices and segment, so
-// +gpumap block and +gpushm refuse it [combo M120].
+// +gpumap block and +gpushm refuse it [combo M125].
 inline bool outsideProcsPerHost(int localRank, int numProcesses, int numHosts) {
   return localRank >= numProcesses / numHosts;
 }

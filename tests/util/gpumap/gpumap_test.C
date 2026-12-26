@@ -148,7 +148,7 @@ static void testSlots() {
 }
 
 // The processes of a job whose hosts run counts[h] processes each: which are
-// refused by +gpumap block and +gpushm [combo M120].
+// refused by +gpumap block and +gpushm [combo M125].
 static int refusedProcesses(const std::vector<int>& counts) {
   int procs = 0;
   for (int c : counts) procs += c;
@@ -159,7 +159,7 @@ static int refusedProcesses(const std::vector<int>& counts) {
   return refused;
 }
 
-// The expected-abort test of [combo M120]: CI runs on one host, so the uneven
+// The expected-abort test of [combo M125]: CI runs on one host, so the uneven
 // layouts are checked through the predicate the refusal calls.
 static void testUnevenHosts() {
   CHECK(refusedProcesses(v({2, 1})) == 1);     // srun -N 2 -n 3
