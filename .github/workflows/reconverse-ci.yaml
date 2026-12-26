@@ -659,8 +659,8 @@ jobs:
         # As a Python or Julia program opens it. An unknown balancer name must
         # fail, and the balancers that read the communication graph, and only
         # they, turn its recording on.
-        # +traceoff: with tracing on, CkExit in the main chare's constructor fails
-        # an assertion of trace-summary.C, in C++ programs too.
+        # +traceoff: with tracing on, CkExit outside an entry method fails an
+        # assertion of trace-summary.C (#4668).
         run: |
           ./build charm4py reconverse-linux-x86_64 -j4 -g --suffix=charm4py
           cc -Wall -Werror -Isrc/ck-core tests/charm++/ckdyn/libcharm/start.c -o start -ldl
