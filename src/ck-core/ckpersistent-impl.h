@@ -267,6 +267,12 @@ struct CkPersistentObj {
   // into or out of a device region); the element's migration is held while
   // one is (heldBy)
   int msgCopies = 0;
+  // the balancer's last order to migrate the element (CkPersistentMoveOrdered),
+  // for M122: whether it had joined the step (-1: no order recorded), and
+  // whether its window was closed (ReadyMigrate(false)), so that the move
+  // departs at its own safe point
+  int8_t orderJoined = -1;
+  bool orderAtSafePoint = false;
 };
 
 // For tests (tests/charm++/persistent), which check that the case under test

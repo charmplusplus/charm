@@ -3768,33 +3768,60 @@ const char* asyncCell(CkLocRec* rec, int toPe, int nAbsent) {
 #endif
 }
 
-// The remedy +region_messages offers a record that a migration outside a
-// step refuses, or why it does not: under the option only direct
-// attachments are refused.
-const char* msgRemedy() {
-  if (!g_messages)
-    return " Or run with +region_messages, under which an array element that holds no attachment of a direct "
-           "target migrates at any time";
-  return " (+region_messages does not cover it: it holds attachments of direct targets, those of regions of "
-         "owners that are not array elements)";
+bool ownsDeviceRegion(const CkPersistentObj* po) {
+  for (const auto& kv : po->regions)
+    if (kv.second->kind == CkMem::Device) return true;
+  return false;
 }
 
-// M122 (Kale's decision Q224): under +region_messages, an owner of a device
-// region that the balancer migrates at a step it did not join (it did not
-// call AtSync; M40's step) cannot have finished its device work on the
-// region before the migration (rule P32), which the runtime's copies do not
-// wait for.
-void refuseUnjoinedDevice(CkLocRec* rec, int toPe, const CkPersistentObj* po) {
-#if CMK_LBDB_ON
-  if (_lb_args.lbAsync() || !rec->isLBOrderedMigrate() || rec->lbOrderedTo != toPe) return;
-  bool device = false;
-  for (const auto& kv : po->regions) device = device || kv.second->kind == CkMem::Device;
-  if (!device) return;
+// The remedy +region_messages offers a record that a migration outside a
+// step refuses, or why it does not: under the option only direct
+// attachments are refused, and an owner of a device region that did not join
+// a step that moves it (selfAbsent) is refused there too (M122).
+const char* msgRemedy(const CkPersistentObj* po, bool selfAbsent) {
+  if (g_messages)
+    return " (+region_messages does not cover it: it holds attachments of direct targets, those of regions of "
+           "owners that are not array elements)";
+  if (selfAbsent && ownsDeviceRegion(po))
+    return " Or run with +region_messages, under which an array element that holds no attachment of a direct "
+           "target migrates at any time; but an element that owns a region of device memory and does not join "
+           "the step that moves it is refused there too [combo M122]";
+  return " Or run with +region_messages, under which an array element that holds no attachment of a direct "
+         "target migrates at any time";
+}
+
+// The element of po's record on this PE (rec's), or null.
+CkMigratable* elementOf(CkLocRec* rec, const CkPersistentObj* po) {
   CkGroupID g;
   g.idx = po->self.mgr;
   auto* a = static_cast<CkArray*>(CkLocalBranch(g));
-  CkMigratable* el = a != nullptr ? a->lookup(rec->getID()) : nullptr;
-  if (el == nullptr || el->AtSyncStepInFlight()) return;  // it joined, with AtSync() or AtSync(0)
+  return a != nullptr ? a->lookup(rec->getID()) : nullptr;
+}
+
+// M122, Kale's decision Q228 (open): whether a move the element takes at its
+// own safe point (its window was closed, ReadyMigrate(false), when the
+// balancer ordered it, and it reopened it once its device work was done)
+// counts as joined. Not yet: such a move is refused.
+constexpr bool kSafePointCountsAsJoined = false;
+
+// M122 (Kale's decision Q224): under +region_messages, an owner of a device
+// region that the balancer migrates at a step it did not join (it did not
+// call AtSync or AtSync(0); M40's step, also under +LBAsync) cannot have
+// finished its device work on the region before the migration (rule P32),
+// which the runtime's copies do not wait for. Whether it joined is read as
+// the balancer's order found it (CkPersistentMoveOrdered), since a move held
+// past the step's resume no longer sees the element in the step.
+void refuseUnjoinedDevice(CkLocRec* rec, int toPe, const CkPersistentObj* po) {
+#if CMK_LBDB_ON
+  if (!rec->isLBOrderedMigrate() || rec->lbOrderedTo != toPe || !ownsDeviceRegion(po)) return;
+  bool joined;
+  if (po->orderJoined >= 0) {
+    joined = po->orderJoined != 0;
+  } else {  // a record made after the order
+    CkMigratable* el = elementOf(rec, po);
+    joined = el == nullptr || el->AtSyncStepInFlight();
+  }
+  if (joined || (kSafePointCountsAsJoined && po->orderAtSafePoint)) return;
   char b[96];
   CkAbort("Migration of %s, which owns a region of device memory, at a load-balancing step it did not join (it did "
           "not call AtSync) under +region_messages [combo M122]: its device work on the region may still be "
@@ -3811,6 +3838,14 @@ void refuseUnjoinedDevice(CkLocRec* rec, int toPe, const CkPersistentObj* po) {
 
 }  // namespace
 
+void CkPersistentMoveOrdered(CkLocRec* rec) {
+  for (CkPersistentObj* po = rec->persistent; po != nullptr; po = po->next) {
+    CkMigratable* el = elementOf(rec, po);
+    po->orderJoined = el != nullptr && el->AtSyncStepInFlight();  // AtSync() or AtSync(0)
+    po->orderAtSafePoint = !rec->isReadyMigrate();
+  }
+}
+
 // The first step of an array element's migration (CkLocMgr::emigrate). An
 // element that owns live regions or counters, or holds attachments, migrates
 // only at a load-balancing step it joined with a blocking AtSync; an owner
@@ -3818,7 +3853,8 @@ void refuseUnjoinedDevice(CkLocRec* rec, int toPe, const CkPersistentObj* po) {
 // together (LBManager::syncResumeStep), whose resume waits for the access
 // updates on every PE. Under +region_messages an owner whose targets all go by
 // messages, and an origin that holds no attachment, migrates at any time
-// (Message mode). At the step, or for such a migration, a migration hold of
+// (Message mode), except an owner of a device region that the balancer moves
+// at a step it did not join (M122). At the step, or for such a migration, a migration hold of
 // the element waits for its transfers, actions and rounds in progress (Step
 // holds); emigrate defers the migration while the element has holds and calls
 // this again when the last is released.
@@ -3843,7 +3879,7 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* 
               "call AtSync, or called AtSync(0) or AtSyncStart(0)) [combo M40]. Every element bound to such an "
               "element joins the step with a blocking AtSync().%s\n",
               describe(po->self, b, sizeof(b)), po->live, po->handles, describe(partner, o, sizeof(o)),
-              msgRemedy());
+              msgRemedy(po, self));
     }
     if (!atSync)
       CkAbort("Migration of %s, which owns %d regions or counters not yet destroyed and holds %d attachments: "
@@ -3851,7 +3887,8 @@ void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* 
               "AtSyncStart(0) or +LBAsync) [combo %s]. For migrateMe, ckMigrate or an asynchronous step, destroy "
               "them first (wait for the destroy callbacks of its regions and counters and of those whose targets "
               "it holds), and set them up again after the migration.%s\n",
-              describe(po->self, b, sizeof(b)), po->live, po->handles, asyncCell(rec, toPe, nAbsent), msgRemedy());
+              describe(po->self, b, sizeof(b)), po->live, po->handles, asyncCell(rec, toPe, nAbsent),
+              msgRemedy(po, self));
 #if CMK_LBDB_ON
     // This PE's request (CkPersistentStepNeedsSync) is read when the balancer
     // builds its statistics, after the elements' AtSync: a target made for

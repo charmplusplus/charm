@@ -12445,7 +12445,8 @@ the transport does:
   that runs before the migration finishes its device work on the region
   before it returns, as at ``AtSync`` (Device Memory, Migration). An element
   that owns a device region and that the balancer migrates at a step it did
-  not join (it did not call ``AtSync``) aborts (cell M122): join the step,
+  not join (it had not called ``AtSync`` or ``AtSync(0)`` when the balancer
+  ordered the move; also under ``+LBAsync``) aborts (cell M122): join the step,
   make the region host memory, or give the region to a group or nodegroup
   owner. Each device put costs two copies between host and device memory
   and two host copies, besides the message (the staged path's costs).

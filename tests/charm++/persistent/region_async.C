@@ -95,6 +95,16 @@
  * checks that copies were made and, without -lbasync, that a migration was
  * held for transfers in flight (the neighbor's ckMigrate right after a put).
  *
+ * -async-held (mock device operations; 2 PEs; run with +balancer
+ * GreedyCentralLB, a CentralLB strategy, since TreeLB refuses the arrival of
+ * an element that joined with AtSync(0)): 4 elements on PE 0, each owning a
+ * device region and reporting a heavy load, join with AtSync(0) and close
+ * their window (ReadyMigrate(false)), so the moves the balancer orders are
+ * buffered past the step's resume; at ResumeFromSync each reopens it and an
+ * ordered move leaves. Each joined the step when its move was ordered, so
+ * M122 must not refuse it (cell M24 under +region_messages): the moves are
+ * counted, and at least one is required.
+ *
  * -gate owner|origin|get|delete (with -device; 2 PEs): one hold each, with
  * the test gate (CkPersistentGateCopiesForTest) holding one kind of copy's
  * completion and the hook (CkPersistentCopyParkedHookForTest) saying when it
@@ -125,6 +135,7 @@
 #include "region_async.decl.h"
 #include "ckpersistent-impl.h"  // CkPersistentMigrationCountsHere, the gate
 #include "conv-region.h"        // CmiDeviceOpsMock
+#include "cklocrec.h"           // CkLocRec::lbOrderedTo (-async-held)
 #include <atomic>
 #include <cstring>
 #include <vector>
@@ -142,6 +153,8 @@
 /*readonly*/ int device;    // -device
 /*readonly*/ int gateKind;  // -gate: GateOwner .. GateDelete; else -1
 /*readonly*/ CProxy_X xProxy;
+/*readonly*/ CProxy_Y yProxy;
+static const int kHeld = 4;  // -async-held: elements
 enum { GateOwner, GateOrigin, GateGet, GateDelete };
 static const char* kGates[] = {"owner", "origin", "get", "delete"};
 
@@ -163,7 +176,7 @@ static bool argGiven(const char* a) {
 static void parkedHook(const CkObjId& obj, int kind);
 void useMockDevice() {
 #if !CMK_GPU
-  if (argGiven("-device") || argGiven("-gate")) CkPersistentUseMockDeviceForTest();
+  if (argGiven("-device") || argGiven("-gate") || argGiven("-async-held")) CkPersistentUseMockDeviceForTest();
   CkPersistentCopyParkedHookForTest = parkedHook;
 #endif
 }
@@ -232,6 +245,7 @@ class Main : public CBase_Main {
       else if (!strcmp(m->argv[a], "-destroy-get")) deleteMode = true, delKind = 4;
       else if (!strcmp(m->argv[a], "-gone-get")) deleteMode = true, delKind = 5;
       else if (!strcmp(m->argv[a], "-device")) device = 1;
+      else if (!strcmp(m->argv[a], "-async-held")) asyncHeld = true;
       else if (!strcmp(m->argv[a], "-gate") && a + 1 < m->argc) {
         a++;
         for (int k = 0; k < 4; k++)
@@ -254,6 +268,15 @@ class Main : public CBase_Main {
     if (gateKind >= 0) device = 1;
     mainProxy = thisProxy;
     tally = CProxy_Tally::ckNew();
+    if (asyncHeld) {
+      CkPrintf("region_async: -async-held: %d elements on PE 0, %d PEs\n", kHeld, CkNumPes());
+      yProxy = CProxy_Y::ckNew();
+      for (int i = 0; i < kHeld; i++) yProxy[i].insert(0);
+      yProxy.doneInserting();
+      yProxy.start();
+      CcdCallFnAfter(watchdog, nullptr, 120000.0);
+      return;
+    }
     if (gateKind >= 0) {
       CkPrintf("region_async: -gate %s\n", kGates[gateKind]);
       // the owner's copy is held on its PE, PE 0 (this one)
@@ -340,6 +363,18 @@ class Main : public CBase_Main {
     CkExit();
   }
   void deletedDone() { CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy)); }
+  // -async-held: each element's end (moved: it arrived on pe)
+  bool asyncHeld = false;
+  int heldIn = 0, heldMoved = 0;
+  void heldReport(int moved, int pe) {
+    if (moved && pe == 0) CkAbort("region_async: FAIL: -async-held: a move to PE 0, where it was\n");
+    heldMoved += moved;
+    if (++heldIn < kHeld) return;
+    CkPrintf("region_async: -async-held: %d of %d elements moved after the step's resume\n", heldMoved, kHeld);
+    if (heldMoved == 0) CkAbort("region_async: FAIL: -async-held: the balancer ordered no move\n");
+    CkPrintf("region_async: PASS\n");
+    CkExit();
+  }
   // -gate: the mode's events (owner, get: the check and the arrival; origin:
   // also the source's completion), then quiescence and the counts
   int gateEvents = 0;
@@ -750,6 +785,48 @@ class D : public CBase_D {
   void got(CkDataMsg* m) {
     delete m;
     CkAbort("region_async: FAIL: a put reached the owner -delete deletes, or the new one -reinsert makes\n");
+  }
+};
+
+// -async-held (see the top of the file)
+class Y : public CBase_Y {
+  CkRegion reg;
+  bool moving = false;
+
+ public:
+  Y() {
+    usesAtSync = true;
+    usesAutoMeasure = false;
+    reg = CkRegion::alloc(W * sizeof(int), CkMem::Device, 0);
+  }
+  Y(CkMigrateMessage*) {}
+  void pup(PUP::er& p) {
+    p | reg;
+    p | moving;
+  }
+  // every element is heavy and on PE 0: the balancer moves some to PE 1
+  void UserSetLBLoad() override { setObjTime(10.0); }
+  // joins without waiting, its window closed: an ordered move is buffered and
+  // leaves only after the step's resume, at ReadyMigrate(true) below
+  void start() {
+    AtSync(0);
+    ReadyMigrate(false);
+  }
+  void ResumeFromSync() override {
+    const int to = getCkLocRec()->lbOrderedTo;
+    if (to >= 0 && to != CkMyPe()) {
+      moving = true;
+      thisProxy[thisIndex].leave();  // an entry method, after which the buffered move leaves
+      return;
+    }
+    ReadyMigrate(true);
+    mainProxy.heldReport(0, CkMyPe());
+  }
+  void leave() { ReadyMigrate(true); }
+  void ckJustMigrated() override {
+    ArrayElement::ckJustMigrated();
+    if (moving) mainProxy.heldReport(1, CkMyPe());
+    moving = false;
   }
 };
 

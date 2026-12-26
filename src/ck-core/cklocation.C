@@ -3253,6 +3253,7 @@ void CkLocRec::recvMigrate(int toPe)
   lbOrderedTo = toPe;
   lbOrderedAsync = asyncMigrate;
   lbOrderedBy = lbmgr->currentLB();
+  if (persistent != nullptr) CkPersistentMoveOrdered(this);  // whether it joined (M122)
   // The one point every move a balancer orders passes through, before any
   // deferral (the readyMigrate buffer, the +LBAsync post, migration
   // holds). If a step is recording its moves, enter this one in its ledger and

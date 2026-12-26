@@ -421,13 +421,19 @@ void CkPersistentInit(char** argv);
 // for an owner whose targets other objects hold, at a step resumed on every
 // PE together (LBManager::syncResumeStep); under +region_messages, also an
 // owner whose targets all go by messages and an origin with no attachment,
-// at any time. At such a step, or for such a migration outside one, raises
+// at any time, except an owner of a device region that the balancer moves at
+// a step it did not join (M122). At such a step, or for such a migration outside one, raises
 // a migration hold of rec while the element has transfers, actions, rounds,
 // gets or (outside a step) a destroy in progress (emigrate then defers the
 // migration). toPe: the destination, which names the refusal's cell. absent:
 // the arrays whose element of rec did not join the step with a blocking
 // AtSync, when that is why atSync is false.
 void CkPersistentBeforeMigrate(CkLocRec* rec, bool atSync, int toPe, const int* absent = nullptr, int nAbsent = 0);
+// The balancer orders rec's element to migrate (CkLocRec::recvMigrate, before
+// any deferral): records, for each of its records, whether the element had
+// joined the step, which CkPersistentBeforeMigrate reads at the departure
+// (cell M122).
+void CkPersistentMoveOrdered(CkLocRec* rec);
 // Whether this PE has an owner whose targets other objects hold: its balancer
 // then resumes the step on every PE together (LBManager::stepSyncBit).
 bool CkPersistentStepNeedsSync();

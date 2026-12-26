@@ -23,6 +23,7 @@ mainmodule region_async {
     entry void deletedDone();
     entry void destroyOrigins(CkArrayID o);
     entry void gateEvent();
+    entry void heldReport(int moved, int pe);
     entry void gateQuiet();
     entry [reductiontarget] void gateCounted(CkReductionMsg *m);
   };
@@ -60,6 +61,15 @@ mainmodule region_async {
     entry void got(CkDataMsg *m);
     entry void check();
   };
+
+  // -async-held: elements that own device regions, joined with AtSync(0),
+  // whose ordered moves leave after the step's resume.
+  array [1D] Y {
+    entry Y();
+    entry void start();
+    entry void leave();
+  };
+  readonly CProxy_Y yProxy;
 
   // -gate: X[0] owns a device region whose origin is X[1].
   array [1D] X {

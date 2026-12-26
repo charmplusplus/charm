@@ -1729,11 +1729,25 @@ copy's completion.
   region is complete when the element calls `migrateMe` or `ckMigrate`, or
   `AtSync(0)`/`AtSyncStart(0)`, and entry methods that run before the
   migration finish theirs before returning (rule-unchecked). An element
-  the balancer migrates at a step it did not join (it did not call `AtSync`;
-  M40's step) cannot follow that rule, and its migration aborts when it
-  owns a device region (`refuseUnjoinedDevice` in
-  `CkPersistentBeforeMigrate`, cell M122, Kale's decision Q224): test
-  `region_bound bound_owner_absent_device`.
+  the balancer migrates at a step it did not join (it did not call `AtSync`
+  or `AtSync(0)`; M40's step, with or without `+LBAsync`) cannot follow that
+  rule, and its migration aborts when it owns a device region
+  (`refuseUnjoinedDevice` in `CkPersistentBeforeMigrate`, cell M122, Kale's
+  decision Q224). Whether it joined is recorded when the balancer orders
+  the move (`CkPersistentMoveOrdered`, from `CkLocRec::recvMigrate`, the one
+  point every ordered move passes before any deferral; `orderJoined` per
+  record, so per element of a bound set) and read at the departure, since a
+  move held past the step's resume (an `AtSync(0)` joiner with its window
+  closed) no longer sees the element in the step. A move the element takes
+  at its own safe point (its window closed with `ReadyMigrate(false)` when
+  the order came, `orderAtSafePoint`) is refused too, for now: Kale's
+  question Q228; accepting it is the constant `kSafePointCountsAsJoined`.
+  Tests: `region_bound bound_owner_absent_device`, with and without
+  `+LBAsync` (aborts), `bound_absent_device` (its bound partner did not
+  join: passes), and `region_async -async-held` (`AtSync(0)` joiners under
+  GreedyCentralLB whose moves leave after the resume: pass; on the earlier
+  code, which read the element's step flag at the departure, M122 refused
+  them).
 - **Tests:** `region_async -device` (every scenario of `region_async` with
   device regions, sources and destinations), the four `-gate` modes (one per
   hold; the test gate `CkPersistentGateCopiesForTest` holds a kind of copy's
