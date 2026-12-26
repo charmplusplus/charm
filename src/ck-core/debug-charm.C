@@ -401,7 +401,7 @@ void CpdPupMessage(PUP::er &p, void *msg)
   } else if (envType == BocInitMsg || envType == NodeBocInitMsg) {
     int groupID = env->getGroupNum().idx;
     PUPn(groupID);
-  } else if (envType == NewVChareMsg || envType == FillVidMsg) {
+  } else if (envType == NewChareMsg || envType == FillVidMsg || envType == DeleteVidMsg) {
     p.comment("ptr");
     void *ptr = env->getVidPtr();
     pup_pointer(&p, &ptr);

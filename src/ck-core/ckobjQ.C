@@ -108,8 +108,8 @@ Chare * CkFindObjectPtr(envelope *env)
     case NodeBocInitMsg:
     case ArrayEltInitMsg:
     case NewChareMsg:
-    case NewVChareMsg:
     case FillVidMsg:
+    case DeleteVidMsg:
       break;
     case ForArrayEltMsg:
       obj = CkArrayMessageObjectPtr(env);

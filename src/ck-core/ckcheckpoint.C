@@ -36,7 +36,8 @@ void noopit(const char*, ...)
 CkGroupID _sysChkptWriteMgr;
 CkGroupID _sysChkptMgr;
 
-// On this PE: migrateMe requests sent and handled, array elements sent and received.
+// On this PE: migrateMe requests sent and handled, array elements sent and received,
+// notices sent to and handled by a singleton chare's home (cksingleton.C).
 struct PeMigrations
 {
   long long started = 0, finished = 0;
@@ -417,10 +418,9 @@ void CkCheckpointMgr::Checkpoint(const char *dirname, CkCallback cb, bool _reque
     success &= checkpointOne(dirname, cb, requestStatus);
   }
 
-  // only create chare checkpoint file if this PE actually has data
-  if (CkSingletonEntries() > 0)
+  // save singleton chares into Chares.dat, also when there are none: the
+  // directory may hold an earlier checkpoint's file
   {
-    // save singleton chares into Chares.dat
     FILE* fChares = openCheckpointFile(dirname, "Chares", "wb", CkMyPe());
     PUP::toDisk pChares(fChares, PUP::er::IS_CHECKPOINT);
     CkPupChareData(pChares);
@@ -723,10 +723,10 @@ void CkPupProcessorData(PUP::er &p)
     CkPupArrayElementsData(p);
 }
 
-// called only on pe 0
 // At the end of the RO file, before CkSingletonKeysUsed(); absent in older checkpoints.
 static const CmiUInt8 SINGLETON_KEYS_MARK = 0x5359454b474e4953ull;  // "SINGKEYS"
 
+// called only on pe 0
 static bool checkpointOne(const char* dirname, CkCallback& cb, bool requestStatus){
 	CmiAssert(CkMyPe()==0);
 	
@@ -870,9 +870,7 @@ void CkRestartMain(const char* dirname, CkArgMsg *args){
         // restore chares only when number of pes is the same
         if (CkNumPes() == _numPes)
         {
-          // A chare checkpoint file only exists when the PE actually contained singleton
-          // chares at checkpoint time, so check to see if the file exists before trying
-          // to restore
+          // Older checkpoints have no file for a PE without singleton chares.
           std::string filename = getCheckpointFileName(dirname, "Chares", CkMyPe());
           FILE* fChares = CmiFopen(filename.c_str(), "rb");
           if (fChares)

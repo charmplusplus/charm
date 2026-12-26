@@ -14594,8 +14594,8 @@ initialization, so a more typical use would be:
      finishCommLib(p,...); // Calls ckUndelegate on proxy
      p.someEntry4(...); //Back to foo
 
-Sync entry methods, group and nodegroup multicast messages, and messages
-for virtual chares that have not yet been created are never delegated.
+Sync entry methods and group and nodegroup multicast messages are never
+delegated.
 Instead, these kinds of entry methods execute as usual, even if the
 proxy is delegated.
 
@@ -15084,7 +15084,9 @@ parentheses):
   balancing step (``migration holds``);
 - a migration: a ``migrateMe`` request, an element on its way to its new
   PE, a migration that waits for holds, or a zero-copy post message
-  waiting for its buffer (``migrations and post messages``);
+  waiting for its buffer (``migrations and post messages``, which also
+  counts the runtime's own messages about singleton chares just created
+  or deleted);
 - regions, counters or targets of the persistent family, device channels
   (``CkChannel``) or Converse persistent channels that exist
   (``regions and channels``). A rescale point ordered with

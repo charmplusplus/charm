@@ -30,7 +30,10 @@ class Table {
   size_t used = 0;
 
   size_t mask() const { return ((size_t)1 << log2) - 1; }
-  size_t start(CmiUInt8 id) const { return (size_t)((id * 0x9e3779b97f4a7c15ull) >> (64 - log2)); }
+  size_t start(CmiUInt8 id) const {
+    id ^= id >> 32;  // the key sits at bit 33: bring it down to where the multiplier spreads it
+    return (size_t)((id * 0x9e3779b97f4a7c15ull) >> (64 - log2));
+  }
   void resize(int newLog2);
 
  public:
@@ -65,19 +68,28 @@ class Table {
   }
 };
 
+/// The chare whose constructor runs: every Chare base inside its memory takes
+/// its id (Chare::ckSetHandle; a chare that inherits from two has two bases).
+struct Constructing {
+  CmiUInt8 id = 0;
+  char *lo = nullptr, *hi = nullptr;
+};
+
 struct PeState {
   Table table;
   CmiUInt8 nextSerial = 1;
-  // Where chares with another home were last reported to be: direct mapped, of
-  // fixed size, so an entry that is overwritten costs one trip through the home.
-  struct CacheSlot { CmiUInt8 id = 0; int pe = -1; };
-  enum { CACHE_LOG2 = 10 };
-  std::vector<CacheSlot> cache;  // allocated at the first fill
-  // The id the next Chare constructor on this PE takes, or 0 (Chare::Chare).
-  CmiUInt8 constructing = 0;
+  // Where chares with another home are, for handles without a PE: direct mapped;
+  // a displaced entry costs one more trip through the home, and the cache doubles
+  // when that is frequent.
+  struct CacheSlot { CmiUInt8 id = 0; int pe = -1; };  // pe -1: the home was asked
+  enum { CACHE_MIN_LOG2 = 10, CACHE_MAX_LOG2 = 16 };
+  std::vector<CacheSlot> cache;  // allocated at the first question
+  size_t displaced = 0;          // since the cache last grew
+  Constructing constructing;
   // Counted for tests:
   CmiUInt8 homeForwards = 0;  // messages this PE forwarded as a home
   CmiUInt8 deathsFirst = 0;   // death notices ahead of the location notice
+  CmiUInt8 repairs = 0;       // location notices this PE got as a sender
 };
 
 }}  // namespace ck::singleton
@@ -96,26 +108,33 @@ int CkSingletonHome(CmiUInt8 id);
 /// ckNew: an id for a chare that is not placed yet, with this PE as its home.
 CmiUInt8 CkSingletonReserve();
 /// obj, of this type, is about to be constructed on this PE. id: the one its
-/// creator reserved, or 0 to mint one here.
-void CkSingletonPlaced(CmiUInt8 id, Chare* obj, int type);
-/// From ~Chare.
-void CkSingletonDestroyed(CmiUInt8 id, Chare* obj);
+/// creator reserved, or 0 to mint one here. Returns the id.
+CmiUInt8 CkSingletonPlaced(CmiUInt8 id, Chare* obj, int type);
+/// Around the call of a singleton chare's constructor. The constructor may run
+/// the scheduler, and so another chare's, or delete the chare.
+class CkSingletonConstruction {
+  ck::singleton::Constructing outer;
+ public:
+  CkSingletonConstruction(CmiUInt8 id, Chare* obj, int type);
+  ~CkSingletonConstruction();
+};
+/// From ~Chare, whose this is base.
+void CkSingletonDestroyed(CmiUInt8 id, Chare* base);
 
 inline Chare* CkSingletonLocal(CmiUInt8 id)
 {
   ck::singleton::Entry* e = CkpvAccess(_singletons).table.find(id);
   return e ? e->obj : nullptr;
 }
-/// Where to send env, for the chare id with the handle's onPE as a hint; -1 if
-/// this PE is the home, the chare is not placed yet, and env is now held here.
-int CkSingletonDest(CmiUInt8 id, int hint, envelope* env);
+/// The PE to send a message for the chare id to; hint: the handle's onPE. Sets
+/// *ask if the message should ask the home for a location notice (null: a
+/// preview, which must not ask).
+int CkSingletonDest(CmiUInt8 id, int hint, bool* ask);
 /// env reached this PE, and the chare id is not here: pass env on or hold it.
 void CkSingletonForward(CmiUInt8 id, envelope* env);
 /// A FillVidMsg (a chare's location) and a DeleteVidMsg (its death).
 void CkSingletonLocationNotice(envelope* env);
 void CkSingletonDeathNotice(envelope* env);
-
-void CkDeleteSingletons();
 
 /// Aborts: a message for entry ep of a chare that does not exist.
 CMK_NORETURN void CkSingletonGone(int ep, CmiUInt8 id);

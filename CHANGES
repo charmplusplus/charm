@@ -14,12 +14,15 @@ What's new on the branch 'next' (after Charm++ 9.0)
 
 - A restart on the checkpoint's number of PEs restores singleton chares under
   their ids, and the chares it creates always get other ids (#4474). A
-  singleton chare's migration constructor may now create singleton chares.
+  singleton chare's migration constructor may now create singleton chares
+  and send to them.
 
 - Incompatible: a checkpoint with singleton chares written by an earlier
-  version cannot be restarted; the restart stops with a message. The member
-  Chare::chareIdx is gone: remove "chareIdx = -1" workarounds from array
-  elements' constructors. The macro CMK_CHARE_USE_PTR is gone.
+  version cannot be restarted; the restart stops with a message. A message
+  through a singleton chare's handle that holds no id and names no PE of the
+  run aborts at the sender. The member Chare::chareIdx is gone: remove
+  "chareIdx = -1" workarounds from array elements' constructors. The macro
+  CMK_CHARE_USE_PTR is gone.
 
 ================================================================================
 What's new in Charm++ 9.0.0-beta2

@@ -136,10 +136,10 @@ namespace ck {
        These structures store the type-specific message information.
     */
     union u_type {
-      struct s_chare {  // NewChareMsg, NewVChareMsg, ForChareMsg, FillVidMsg, DeleteVidMsg
+      struct s_chare {  // NewChareMsg, ForChareMsg, FillVidMsg, DeleteVidMsg
         void *ptr;      ///< object pointer, or a singleton chare's id (cksingleton.h)
-        UInt forAnyPe;  ///< New*: any PE may take it. ForChareMsg: forwarded by the chare's home
-        int  bype;      ///< New*: created by this pe. FillVidMsg: the PE the chare is on
+        UInt forAnyPe;  ///< NewChareMsg: any PE may take it. ForChareMsg: the sender wants a location notice
+        int  bype;      ///< FillVidMsg: the PE the chare is on
       } chare;
       struct s_group {         // NodeBocInitMsg, BocInitMsg, ForNodeBocMsg, ForBocMsg, ArrayBcastMsg, ArrayBcastFwdMsg
         CkGroupID g;           ///< GroupID
@@ -348,27 +348,27 @@ public:
     
  // Chare-specific fields
     UInt isForAnyPE(void) const {
-      CkAssert(getMsgtype()==NewChareMsg || getMsgtype()==NewVChareMsg); 
+      CkAssert(getMsgtype()==NewChareMsg); 
       return type.chare.forAnyPe; 
     }
     void setForAnyPE(UInt f) { 
-      CkAssert(getMsgtype()==NewChareMsg || getMsgtype()==NewVChareMsg); 
+      CkAssert(getMsgtype()==NewChareMsg); 
       type.chare.forAnyPe = f; 
     }
     void*  getVidPtr(void) const {
-      CkAssert(getMsgtype()==NewVChareMsg
+      CkAssert(getMsgtype()==NewChareMsg
           || getMsgtype()==FillVidMsg ||  getMsgtype()==DeleteVidMsg);
       return type.chare.ptr;
     }
-    bool   isHomeForwarded(void) const { CkAssert(getMsgtype()==ForChareMsg); return type.chare.forAnyPe; }
-    void   setHomeForwarded(bool f) { CkAssert(getMsgtype()==ForChareMsg); type.chare.forAnyPe = f; }
+    bool   wantsLocation(void) const { CkAssert(getMsgtype()==ForChareMsg); return type.chare.forAnyPe; }
+    void   setWantsLocation(bool f) { CkAssert(getMsgtype()==ForChareMsg); type.chare.forAnyPe = f; }
     int    getNoticePe(void) const { CkAssert(getMsgtype()==FillVidMsg); return type.chare.bype; }
     void   setNoticePe(int pe) {
       CkAssert(getMsgtype()==FillVidMsg || getMsgtype()==DeleteVidMsg);
       type.chare.bype = pe;
     }
     void   setVidPtr(void *p) {
-      CkAssert(getMsgtype()==NewVChareMsg
+      CkAssert(getMsgtype()==NewChareMsg
           || getMsgtype()==FillVidMsg ||  getMsgtype()==DeleteVidMsg);
       type.chare.ptr = p;
     }
@@ -377,14 +377,6 @@ public:
     }
     void   setObjPtr(void *p) { 
       CkAssert(getMsgtype()==ForChareMsg); type.chare.ptr = p; 
-    }
-    UInt getByPe(void) const {
-      CkAssert(getMsgtype()==NewChareMsg || getMsgtype()==NewVChareMsg); 
-      return type.chare.bype; 
-    }
-    void setByPe(UInt pe) { 
-      CkAssert(getMsgtype()==NewChareMsg || getMsgtype()==NewVChareMsg); 
-      type.chare.bype = pe; 
     }
 
 // Group-specific fields

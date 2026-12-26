@@ -109,15 +109,13 @@ void _initChareTables()
   CkpvInitialize(ArrayObjMap, array_objs);
 }
 
-// A singleton chare's handle holds the id the runtime set for the constructor
-// it is about to call; the first Chare constructor to run takes it, so an
-// object made inside that constructor does not. Any other object's holds its
-// address.
+// A singleton chare's handle holds the id of the chare whose constructor is
+// running if this base is part of it; any other object's holds its address.
 void Chare::ckSetHandle() {
-  CmiUInt8 &id = CkpvAccess(_singletons).constructing;
+  const ck::singleton::Constructing &c = CkpvAccess(_singletons).constructing;
+  char *at = (char *)this;
   thishandle.onPE = CkMyPe();
-  thishandle.objPtr = id != 0 ? (void *)(uintptr_t)id : this;
-  id = 0;
+  thishandle.objPtr = c.id != 0 && at >= c.lo && at < c.hi ? (void *)(uintptr_t)c.id : this;
 }
 
 //Charm++ virtual functions: declaring these here results in a smaller executable
@@ -832,19 +830,17 @@ void CkCreateChare(int cIdx, int eIdx, void *msg, CkChareID *pCid, int destPE)
   CkAssert(cIdx == _entryTable[eIdx]->chareIdx);
   envelope *env = UsrToEnv(msg);
   _CHECK_USED(env);
-  if(pCid == 0) {
-    env->setMsgtype(NewChareMsg);
-  } else {
+  env->setMsgtype(NewChareMsg);
+  CmiUInt8 id = 0;  // no handle wanted: the constructing PE mints the id
+  if(pCid != 0) {
     // The hint: this PE, the id's home, as a negative number because the chare
     // may be anywhere (CkOrigin needs a chare's own PE, for example).
-    const CmiUInt8 id = CkSingletonReserve();
+    id = CkSingletonReserve();
     pCid->onPE = (-(CkMyPe()+1));
     pCid->objPtr = (void *)(uintptr_t)id;
-    env->setMsgtype(NewVChareMsg);
-    env->setVidPtr(pCid->objPtr);
   }
+  env->setVidPtr((void *)(uintptr_t)id);
   env->setEpIdx(eIdx);
-  env->setByPe(CkMyPe());
   env->setSrcPe(CkMyPe());
   CmiSetHandler(env, _charmHandlerIdx);
   _TRACE_CREATION_1(env);
@@ -1083,7 +1079,7 @@ inline bool isGroupDepUnsatisfied(CkCoreState *ck, envelope *env) {
   return false;
 }
 
-// NewChareMsg, and NewVChareMsg, whose sender reserved the chare's id.
+// The message holds the id its sender reserved for the chare, or 0.
 static void _processNewChareMsg(CkCoreState *ck,envelope *env)
 {
   if(isGroupDepUnsatisfied(ck, env))
@@ -1091,9 +1087,11 @@ static void _processNewChareMsg(CkCoreState *ck,envelope *env)
   ck->process(); // ck->process() updates mProcessed count used in QD
   const int type = _entryTable[env->getEpIdx()]->chareIdx;
   Chare *obj = CkAllocateChare(type);
-  CkSingletonPlaced(env->getMsgtype() == NewVChareMsg ? (CmiUInt8)(uintptr_t)env->getVidPtr() : 0,
-                    obj, type);
-  _invokeEntry(env->getEpIdx(),env,obj);
+  const CmiUInt8 id = CkSingletonPlaced((CmiUInt8)(uintptr_t)env->getVidPtr(), obj, type);
+  {
+    CkSingletonConstruction constructing(id, obj, type);
+    _invokeEntry(env->getEpIdx(),env,obj);
+  }
   _STATS_RECORD_PROCESS_CHARE_1();
 }
 
@@ -1394,11 +1392,6 @@ void _processHandler(void *converseMsg,CkCoreState *ck)
 // Chare support
     case NewChareMsg : // Singleton chare creation message
       TELLMSGTYPE(CkPrintf("proc[%d]: _processHandler with msg type: NewChareMsg\n", CkMyPe());)
-      if(env->isPacked()) CkUnpackMessage(&env);
-      _processNewChareMsg(ck,env);
-      break;
-    case NewVChareMsg : // Singleton chare creation message with the id of the chare
-      TELLMSGTYPE(CkPrintf("proc[%d]: _processHandler with msg type: NewVChareMsg\n", CkMyPe());)
       if(env->isPacked()) CkUnpackMessage(&env);
       _processNewChareMsg(ck,env);
       break;
@@ -1758,7 +1751,9 @@ void _noCldNodeEnqueue(int node, envelope *env)
 #error "Building with Record/Replay support requires tracing support!"
 #endif
 
-static inline int _prepareMsg(int eIdx,void *msg,const CkChareID *pCid)
+// The PE to send msg to. send false: only a preview for a delegation manager,
+// which prepares the message again to send it.
+static inline int _prepareMsg(int eIdx,void *msg,const CkChareID *pCid,bool send=true)
 {
   envelope *env = UsrToEnv(msg);
   _CHECK_USED(env);
@@ -1784,25 +1779,19 @@ static inline int _prepareMsg(int eIdx,void *msg,const CkChareID *pCid)
 #endif
   env->setObjPtr(pCid->objPtr);
   if (const CmiUInt8 id = CkSingletonId(pCid->objPtr)) {
-    env->setHomeForwarded(0);
-    return CkSingletonDest(id, pCid->onPE, env);
+    bool ask = false;
+    const int destPE = CkSingletonDest(id, pCid->onPE, send ? &ask : nullptr);
+    env->setWantsLocation(ask);
+    return destPE;
   }
+  // Also a negative Converse destination, such as a broadcast, must not get out.
+  if (pCid->onPE < 0 || pCid->onPE >= CkNumPes())
+    CkAbort("Message to entry %s of chare %s through a handle that holds no chare's id and "
+            "names PE %d of %d: a handle from a checkpoint written by an older Charm++ "
+            "build, or one that was never assigned.\n",
+            _entryTable[eIdx]->name, _chareTable[_entryTable[eIdx]->chareIdx]->name,
+            pCid->onPE, CkNumPes());
   return pCid->onPE;
-}
-
-static inline int _prepareImmediateMsg(int eIdx,void *msg,const CkChareID *pCid)
-{
-  int destPE = _prepareMsg(eIdx, msg, pCid);
-  if (destPE != -1) {
-    envelope *env = UsrToEnv(msg);
-    //criticalPath_send(env);
-#if USE_CRITICAL_PATH_HEADER_ARRAY
-    CK_CRITICALPATH_SEND(env)
-    //CK_AUTOMATE_PRIORITY(env)
-#endif
-    CmiBecomeImmediate(env);
-  }
-  return destPE;
 }
 
 void CkSendMsg(int entryIdx, void *msg,const CkChareID *pCid, int opts)
@@ -1819,15 +1808,12 @@ void CkSendMsg(int entryIdx, void *msg,const CkChareID *pCid, int opts)
       CmiAbort("Immediate message is not allowed in Chare!");
 #endif
   int destPE=_prepareMsg(entryIdx,msg,pCid);
-  // Also traced when destPE is -1: the message is held until the chare exists.
   _TRACE_CREATION_1(env);
-  if (destPE!=-1) {
-    CpvAccess(_qd)->create();
-    if (opts & CK_MSG_SKIP_OR_IMM)
-      _noCldEnqueue(destPE, env);
-    else
-      _CldEnqueue(destPE, env, _infoIdx);
-  }
+  CpvAccess(_qd)->create();
+  if (opts & CK_MSG_SKIP_OR_IMM)
+    _noCldEnqueue(destPE, env);
+  else
+    _CldEnqueue(destPE, env, _infoIdx);
   _TRACE_CREATION_DONE(1);
 }
 
@@ -2242,7 +2228,7 @@ void CkBroadcastMsgNodeBranch(int eIdx, void *msg, CkGroupID gID, int opts)
 
 //Needed by delegation manager:
 int CkChareMsgPrep(int eIdx, void *msg,const CkChareID *pCid)
-{ return _prepareMsg(eIdx,msg,pCid); }
+{ return _prepareMsg(eIdx,msg,pCid,false); }
 void CkGroupMsgPrep(int eIdx, void *msg, CkGroupID gID)
 { _prepareMsgBranch(eIdx,msg,gID,ForBocMsg); }
 void CkNodeGroupMsgPrep(int eIdx, void *msg, CkGroupID gID)
@@ -2280,52 +2266,6 @@ void CkArrayManagerDeliver(int pe,void *msg, int opts) {
   else
     _skipCldEnqueue(pe, env, _infoIdx);
 }
-
-class ElementDestroyer : public CkLocIterator {
-public:
-        ElementDestroyer(CkLocMgr* mgr_){}
-        void addLocation(CkLocation &loc) {
-	  loc.destroyAll();
-        }
-};
-
-void CkDeleteChares() {
-  int i;
-  int numGroups = CkpvAccess(_groupIDTable)->size();
-
-  // delete all singleton chares
-  CkDeleteSingletons();
-
-  // delete all array elements
-  for(i=0;i<numGroups;i++) {
-    IrrGroup *obj = CkpvAccess(_groupTable)->find((*CkpvAccess(_groupIDTable))[i]).getObj();
-    if(obj && obj->isLocMgr())  {
-      CkLocMgr *mgr = (CkLocMgr*)obj;
-      ElementDestroyer destroyer(mgr);
-      mgr->iterate(destroyer);
-    }
-  }
-
-  // delete all groups
-  CmiImmediateLock(CkpvAccess(_groupTableImmLock));
-  for(i=0;i<numGroups;i++) {
-    CkGroupID gID = (*CkpvAccess(_groupIDTable))[i];
-    IrrGroup *obj = CkpvAccess(_groupTable)->find(gID).getObj();
-    if (obj) delete obj;
-  }
-  CmiImmediateUnlock(CkpvAccess(_groupTableImmLock));
-
-  // delete all node groups
-  if (CkMyRank() == 0) {
-    int numNodeGroups = CksvAccess(_nodeGroupIDTable).size();
-    for(i=0;i<numNodeGroups;i++) {
-      CkGroupID gID = CksvAccess(_nodeGroupIDTable)[i];
-      IrrGroup *obj = CksvAccess(_nodeGroupTable)->find(gID).getObj();
-      if (obj) delete obj;
-    }
-  }
-}
-
 
 //------------------- External client support (e.g. Charm4py) ----------------
 

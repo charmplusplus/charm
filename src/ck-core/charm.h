@@ -298,8 +298,8 @@ extern void CkCreateLocalNodeGroup(CkGroupID groupID, int constructorIdx, envelo
  *   Make sure the two remain synchronized if changing this one.
  ***/
 typedef enum {
-  NewChareMsg          =1,               // Singleton chare creation message
-  NewVChareMsg         =2,               // Singleton chare creation message with the id its sender reserved
+  NewChareMsg          =1,               // Singleton chare creation message, with the chare's id or 0
+  NewVChareMsg         =2,               // Not used (was: creation with a virtual id); keeps the numbering
   BocInitMsg           =3,               // Group creation message
   ForChareMsg          =4,               // Singleton chare entry method message (non creation)
   ForBocMsg            =5,               // Group entry method message (non creation)

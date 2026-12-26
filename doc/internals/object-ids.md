@@ -302,32 +302,48 @@ dies, so the table's size follows the number of live chares, not the number
 created.
 
 **Creation.** `ckNew` mints an id, enters it as not placed, and sends the
-creation message with the id in it (`NewVChareMsg`). The PE that constructs the
+creation message (`NewChareMsg`) with the id in it. The PE that constructs the
 chare enters it in its table before it calls the constructor and, if it is not
 the home, sends the home a location notice (`FillVidMsg`); the home then sends
-on the messages it held. The form with a null `CkChareID*` sends a creation
-message without an id (`NewChareMsg`): the constructing PE mints one and is the
-home, and no notice is sent. The constructor takes the id from
-`PeState::constructing` (`Chare::ckSetHandle`), which the first `Chare`
-constructor that runs clears, so objects made inside a chare's constructor do
-not take it.
+on the messages it held. The form with a null `CkChareID*` sends id 0: the
+constructing PE mints one and is the home, and no notice is sent.
 
-**Sending.** `CkSingletonDest` picks the PE: this PE's table; else the sender's
-cache; else the hint; else the home. A message that reaches a PE without the
-chare goes to the home (`CkSingletonForward`), and the home sends it to the
-chare's PE, or holds it. The home also sends the location to the PE that sent
-the message, in a location notice, which that PE keeps in its cache. The cache
-is a direct-mapped array of 1024 entries per PE, allocated at the first notice;
-a lost entry costs one more trip through the home. A message carries a flag
-(`isHomeForwarded`) so that it causes at most one such notice.
+While the constructor runs, `PeState::constructing` has the chare's id and
+memory range, and every `Chare` base inside the range takes the id
+(`Chare::ckSetHandle`): a chare that inherits from two chares has two. Objects
+the constructor makes elsewhere do not. `CkSingletonConstruction` saves and
+restores it, because a constructor may run the scheduler and so another chare's
+constructor. A restart does the same around the migration constructor.
+
+**Sending.** `CkSingletonDest` only picks the PE, in this order: another PE that
+the handle names (chares do not move, so it is right; the stage that moves
+chares has to put the table and the cache first); this PE's table; the sender's
+cache; the home. A message for a chare that is not placed yet, or not restored
+yet, is therefore a queued message like any other. A PE that is handed a message
+without having the chare passes it to the home (`CkSingletonForward`), and the
+home sends it to the chare's PE, or holds it.
+
+The first message that a PE sends through the home of an id asks for the
+location (`envelope::wantsLocation`, and a cache slot marked as asked); the home
+answers with one location notice when it forwards that message, and later sends
+go directly. So a burst, or messages held before the placement, cause one notice
+per sender. The cache is direct mapped, 1024 slots per PE allocated at the first
+question; it doubles, up to 65536 slots, when more than a quarter of its size
+has been displaced since it last grew. A displaced entry costs one more trip
+through the home and one more notice.
 
 **Death.** `~Chare` erases the entry; if the PE is not the home it sends a death
-notice (`DeleteVidMsg`), at which the home erases its own. A death notice can
-reach the home before the location notice: the home then marks the entry dead,
-and the location notice erases it. A message to a chare whose id is not at the
-home aborts there (`CkSingletonGone`), naming the entry, the chare and the id.
-Until the death notice arrives, such a message can go back and forth between
-the home and the chare's last PE.
+notice (`DeleteVidMsg`), at which the home erases its own. `CkSingletonDestroyed`
+acts only for a `Chare` base inside the memory of the chare in the table: a copy
+of a chare by value has the same handle. A death notice can reach the home
+before the location notice: the home then marks the entry dead, and the location
+notice erases it. A message to a chare whose id is not at the home aborts there
+(`CkSingletonGone`), naming the entry, the chare and the id. Until the death
+notice arrives, such a message can go back and forth between the home and the
+chare's last PE.
+
+A chare message through a handle without an id aborts in `_prepareMsg` if it does
+not name a PE of this run: checkpoints of versions without ids have such handles.
 
 **Quiescence.** The notices are counted as messages. A message counts as created
 when it is sent, also if it is held at once, and as processed when it is
@@ -335,15 +351,19 @@ delivered, so one that is held or on its way through the home keeps quiescence
 from being detected.
 
 **Checkpoint and restart.** Each PE writes its chares, with their ids and types,
-and the locations it keeps as a home (`CkPupChareData`). A chare that is not
-constructed yet is not written, and neither is its creation message. The number
-of keys used so far is at the end of the `RO` file; a restart, on any number of
-PEs, takes its `base` above it, so the chares it creates have ids that no
-earlier run used, also those created during the restore (a main chare's or
-singleton chare's migration constructor may create some). On the same PE count
-the restart restores the chares under their ids; on another it does not restore
-them, and a message to one aborts and says so. An older checkpoint's singleton
-chares are refused with a message.
+and the locations it keeps as a home (`CkPupChareData`), also when it has none:
+the directory may hold an earlier checkpoint. A chare that is not constructed yet
+is not written, and neither is its creation message. The notices on their way to
+a home count as migrations in progress (`CkMigrationStarted`), so the checkpoint
+waits for them, and a rescale point does too. The number of keys used so far is
+at the end of the `RO` file; a restart, on any number of PEs, takes its `base`
+above it, so the chares it creates have ids that no earlier run used, also those
+created during the restore (a main chare's or singleton chare's migration
+constructor may create some). On the same PE count the restart restores the
+chares under their ids, and a message that one sends while it is restored is
+delivered after the restart; on another count it does not restore them, and a
+message to one aborts and says so. An older version's singleton chares are
+refused with a message.
 
 Singleton chares do not migrate. Groups and nodegroups are addressed by
 `CkGroupID` alone; no `ObjID` is minted for them.

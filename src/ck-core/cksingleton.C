@@ -6,6 +6,7 @@
 #include "cksingleton.h"
 
 using ck::ObjID;
+using ck::singleton::Constructing;
 using ck::singleton::Entry;
 using ck::singleton::PeState;
 using ck::singleton::Table;
@@ -64,13 +65,7 @@ void CkSingletonRekey(CmiUInt8 keysUsed)
             (int)ObjID::SINGLETON_KEY_BITS, (unsigned long long)keysUsed, CkNumPes());
 }
 
-int CkSingletonHome(CmiUInt8 id)
-{
-  const CmiUInt8 key = ObjID(id).getSingletonKey();
-  const CmiUInt8 P = CkNumPes();
-  const CmiUInt8 pe = key - keyBase;  // this run's keys, without a division
-  return (int)(pe < P ? pe : key % P);
-}
+int CkSingletonHome(CmiUInt8 id) { return (int)(ObjID(id).getSingletonKey() % CkNumPes()); }
 
 static inline CmiUInt8 mint()
 {
@@ -81,15 +76,33 @@ static inline CmiUInt8 mint()
   return ObjID::singleton(keyBase + CkMyPe(), serial).getID();
 }
 
-static inline size_t cacheSlot(CmiUInt8 id)
+static inline size_t cacheHash(CmiUInt8 id)
 {
   const ObjID o(id);
-  return (o.getSingletonSerial() + 97 * o.getSingletonKey()) & (((size_t)1 << PeState::CACHE_LOG2) - 1);
+  return o.getSingletonSerial() + 97 * o.getSingletonKey();
+}
+
+static inline PeState::CacheSlot& cacheSlot(CmiUInt8 id)
+{
+  std::vector<PeState::CacheSlot>& cache = state().cache;
+  return cache[cacheHash(id) & (cache.size() - 1)];
+}
+
+static void growCache()
+{
+  std::vector<PeState::CacheSlot> old;
+  old.swap(state().cache);
+  state().cache.resize(2 * old.size());
+  state().displaced = 0;
+  for (const PeState::CacheSlot& c : old)
+    if (c.id != 0) cacheSlot(c.id) = c;  // two of old never share a slot
 }
 
 /****************************** Messages ******************************/
 
-// A notice of mtype about id, to pe; at: the PE a FillVidMsg names.
+// A notice of mtype about id, to pe; at: the PE a FillVidMsg names. A disk
+// checkpoint and a rescale point wait for the notices on their way to a home,
+// which count as migrations do (ckcheckpoint.C).
 static void sendNotice(int mtype, int pe, CmiUInt8 id, int at)
 {
   envelope* env = UsrToEnv(_allocMsg(mtype, 0));
@@ -98,18 +111,21 @@ static void sendNotice(int mtype, int pe, CmiUInt8 id, int at)
   env->setSrcPe(CkMyPe());
   CmiSetHandler(env, _charmHandlerIdx);
   CpvAccess(_qd)->create();
+  if (CkSingletonHome(id) == pe) CkMigrationStarted();
   CmiSyncSendAndFree(pe, env->getTotalsize(), (char*)env);
 }
 
 // This PE is the home: send env on to the chare at pe, and tell the PE that
-// sent it, once per message, so that its next message goes there directly.
+// sent it where that is if env asks (CkSingletonDest).
 // Quiescence: env stays counted as created and not processed until delivery.
 static void forwardFromHome(CmiUInt8 id, int pe, envelope* env)
 {
-  const int me = CkMyPe(), src = env->getSrcPe();
-  if (pe != me) state().homeForwards++;
-  if (!env->isHomeForwarded() && pe != me && src != me && src != pe) sendNotice(FillVidMsg, src, id, pe);
-  env->setHomeForwarded(1);
+  if (pe != CkMyPe()) {
+    state().homeForwards++;
+    const int src = env->getSrcPe();
+    if (env->wantsLocation() && src != pe) sendNotice(FillVidMsg, src, id, pe);
+  }
+  env->setWantsLocation(false);
   _CldEnqueue(pe, env, _infoIdx);
 }
 
@@ -148,35 +164,39 @@ void CkSingletonGone(int ep, CmiUInt8 id)
           key < keyBase ? ", or not constructed yet when the checkpoint was written" : "");
 }
 
-int CkSingletonDest(CmiUInt8 id, int hint, envelope* env)
+int CkSingletonDest(CmiUInt8 id, int hint, bool* ask)
 {
   const int me = CkMyPe();
-  if (Entry* e = table().find(id)) {
-    if (e->obj != nullptr) return me;
-    if (e->pe >= 0) return e->pe;
-    if (e->pe == Entry::NOT_PLACED) {
-      CpvAccess(_qd)->create();
-      hold(e, env);
-      return -1;
-    }
-    CkSingletonGone(env->getEpIdx(), id);
-  }
+  // A chare stays where it was constructed, so a handle that names a PE is
+  // right (if the chare is dead, that PE sends the message to the home, which
+  // aborts). When chares can move, the table and the cache must come first.
+  if (hint >= 0 && hint < CkNumPes() && hint != me) return hint;
+  if (const Entry* e = table().find(id)) return e->obj == nullptr && e->pe >= 0 ? e->pe : me;
   const int home = CkSingletonHome(id);
-  if (home == me) CkSingletonGone(env->getEpIdx(), id);
-  const std::vector<PeState::CacheSlot>& cache = state().cache;
+  if (home == me) return me;  // dead, or not restored yet: CkSingletonForward
+  std::vector<PeState::CacheSlot>& cache = state().cache;
   if (!cache.empty()) {
-    const PeState::CacheSlot& c = cache[cacheSlot(id)];
-    if (c.id == id) return c.pe;
+    const PeState::CacheSlot& c = cacheSlot(id);
+    if (c.id == id) return c.pe >= 0 ? c.pe : home;
   }
-  return (hint >= 0 && hint < CkNumPes() && hint != me) ? hint : home;
+  if (ask == nullptr) return home;
+  // The first message through the home asks where the chare is.
+  *ask = true;
+  if (cache.empty()) cache.resize((size_t)1 << PeState::CACHE_MIN_LOG2);
+  if (cacheSlot(id).id != 0 && ++state().displaced > cache.size() / 4 &&
+      cache.size() < ((size_t)1 << PeState::CACHE_MAX_LOG2))
+    growCache();
+  PeState::CacheSlot& c = cacheSlot(id);
+  c.id = id;
+  c.pe = -1;
+  return home;
 }
 
 void CkSingletonForward(CmiUInt8 id, envelope* env)
 {
   const int home = CkSingletonHome(id);
   if (home != CkMyPe()) {
-    // The handle or the cache was out of date, or the chare died here; in the
-    // latter case env can come back until the home has the death notice.
+    // The chare died here. env can come back until the home has the death notice.
     _CldEnqueue(home, env, _infoIdx);
     return;
   }
@@ -190,14 +210,13 @@ void CkSingletonLocationNotice(envelope* env)
 {
   const CmiUInt8 id = (CmiUInt8)(uintptr_t)env->getVidPtr();
   const int pe = env->getNoticePe();
-  if (CkSingletonHome(id) != CkMyPe()) {  // from the home: a repair of this sender
-    std::vector<PeState::CacheSlot>& cache = state().cache;
-    if (cache.empty()) cache.resize((size_t)1 << PeState::CACHE_LOG2);
-    PeState::CacheSlot& c = cache[cacheSlot(id)];
-    c.id = id;
-    c.pe = pe;
+  if (CkSingletonHome(id) != CkMyPe()) {  // from the home, which this PE asked
+    state().repairs++;
+    PeState::CacheSlot& c = cacheSlot(id);
+    if (c.id == id) c.pe = pe;  // else displaced since: the next message asks again
     return;
   }
+  CkMigrationFinished();
   Entry* e = table().find(id);
   if (e == nullptr) CkAbort("Singleton chare placed on PE %d is unknown at its home PE %d\n", pe, CkMyPe());
   if (e->pe == Entry::DEAD) table().erase(e);  // the death notice came first
@@ -206,6 +225,7 @@ void CkSingletonLocationNotice(envelope* env)
 
 void CkSingletonDeathNotice(envelope* env)
 {
+  CkMigrationFinished();
   const CmiUInt8 id = (CmiUInt8)(uintptr_t)env->getVidPtr();
   Entry* e = table().find(id);
   if (e == nullptr) CkAbort("Singleton chare deleted on PE %d is unknown at its home PE %d\n",
@@ -229,7 +249,7 @@ CmiUInt8 CkSingletonReserve()
   return id;
 }
 
-void CkSingletonPlaced(CmiUInt8 id, Chare* obj, int type)
+CmiUInt8 CkSingletonPlaced(CmiUInt8 id, Chare* obj, int type)
 {
   const int me = CkMyPe();
   Entry* e;
@@ -247,26 +267,38 @@ void CkSingletonPlaced(CmiUInt8 id, Chare* obj, int type)
   }
   e->obj = obj;
   e->type = type;
-  state().constructing = id;
+  return id;
 }
 
-void CkSingletonDestroyed(CmiUInt8 id, Chare* obj)
+CkSingletonConstruction::CkSingletonConstruction(CmiUInt8 id, Chare* obj, int type)
+  : outer(state().constructing)
+{
+  Constructing& c = state().constructing;
+  c.id = id;
+  c.lo = (char*)obj;
+  c.hi = c.lo + _chareTable[type]->size;
+}
+
+CkSingletonConstruction::~CkSingletonConstruction()
+{
+  // The outer chare may have been deleted meanwhile, and its memory reused.
+  if (outer.id != 0 && CkSingletonLocal(outer.id) == nullptr) outer = Constructing();
+  state().constructing = outer;
+}
+
+void CkSingletonDestroyed(CmiUInt8 id, Chare* base)
 {
   Entry* e = table().find(id);
-  if (e == nullptr || e->obj != obj) return;  // CkDeleteChares
+  // No chare: the second Chare base of one that inherits from two chares.
+  if (e == nullptr || e->obj == nullptr) return;
+  // Outside the chare's memory: a copy of it by value. Inside but not at the
+  // start: a class with another base first.
+  const char *at = (char*)base, *lo = (char*)e->obj;
+  if (at < lo || at >= lo + _chareTable[e->type]->size) return;
+  if (state().constructing.id == id) state().constructing = Constructing();
   const bool atHome = e->pe != Entry::NOT_HOME;
   table().erase(e);
   if (!atHome) sendNotice(DeleteVidMsg, CkSingletonHome(id), id, CkMyPe());
-}
-
-void CkDeleteSingletons()
-{
-  std::vector<Chare*> chares;
-  table().each([&](Entry& e) {
-    if (e.obj != nullptr) chares.push_back(e.obj);
-    e.obj = nullptr;  // CkSingletonDestroyed then sends nothing
-  });
-  for (Chare* c : chares) delete c;
 }
 
 size_t CkSingletonEntries() { return table().size(); }
@@ -285,14 +317,7 @@ void CkPupChareData(PUP::er& p)
     CkAbort("Restart: the singleton chares of this checkpoint were written by an older "
             "Charm++ build, without object ids, and cannot be restored.\n");
 
-  CmiUInt8 base = keyBase, next = state().nextSerial;
-  p | base;
-  p | next;
-  if (p.isUnpacking() && !_inrestart) {  // a new process in place of a failed one
-    if (CkMyRank() == 0) keyBase = base;
-    state().nextSerial = next;
-  }
-
+  // Neither the key nor the serial is saved: a restart takes new keys (CkRestartMain).
   std::vector<Entry> local, remote;
   if (!p.isUnpacking())
     table().each([&](const Entry& e) {
@@ -324,11 +349,10 @@ void CkPupChareData(PUP::er& p)
       e->obj = obj;
       e->type = type;
       if (CkSingletonHome(id) == CkMyPe()) e->pe = CkMyPe();
-      state().constructing = id;
+      CkSingletonConstruction constructing(id, obj, type);
       void* m = CkAllocSysMsg();
       CkInvokeEP(obj, migCtor, m);
       CkFreeSysMsg(m);
-      state().constructing = 0;
     }
     obj->virtual_pup(p);
   }

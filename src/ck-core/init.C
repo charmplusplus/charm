@@ -924,7 +924,7 @@ static inline void _processBufferedMsgs(void)
   CkNumberHandlerEx(_charmHandlerIdx, _processHandler, CkpvAccess(_coreState));
   envelope *env;
   while(NULL!=(env=(envelope*)CkpvAccess(_buffQ)->deq())) {
-    if(env->getMsgtype()==NewChareMsg || env->getMsgtype()==NewVChareMsg) {
+    if(env->getMsgtype()==NewChareMsg) {
       if(env->isForAnyPE())
         _CldEnqueue(CLD_ANYWHERE, env, _infoIdx);
       else
