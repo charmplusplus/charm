@@ -255,6 +255,7 @@ struct CkPersistentMigrationCounts {
   uint64_t packsOver;         // owner: such packs with more landed than reported
   uint64_t deviceCopiesOut;   // owner: device regions' contents copied to host memory at the pack
   uint64_t deviceCopiesIn;    // owner: device regions' contents copied to the device at the unpack
+  uint64_t originsErased;     // owner: origin records erased because their origin's array was destroyed
 };
 CkPersistentMigrationCounts& CkPersistentMigrationCountsHere();
 // For tests: called on the origin's PE once an origin object has answered an
