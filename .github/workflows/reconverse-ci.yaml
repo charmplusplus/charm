@@ -369,7 +369,7 @@ jobs:
           submodules: true
       # libfftw3-dev: the fft-trans miniapp, once it is no longer excluded.
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libfftw3-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev libfftw3-dev
       - name: build
         id: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
@@ -460,7 +460,7 @@ jobs:
         with:
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         id: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
@@ -533,7 +533,7 @@ jobs:
         with:
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         run: ./build AMPI reconverse-linux-x86_64 syncft -j4 -g
       - name: test (single process)
@@ -574,7 +574,7 @@ jobs:
         with:
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         id: build
         run: ./build charm++ reconverse-linux-x86_64 --enable-shrinkexpand -j4 -g
@@ -607,7 +607,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libopenmpi-dev openmpi-bin
+        run: .github/ci/apt-install.sh cmake libfabric-dev libopenmpi-dev openmpi-bin
       - name: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g
       - name: build test
@@ -654,7 +654,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g --build-shared
       - name: pingpong (static Charm++ libraries; 1 and 2 processes)
@@ -687,7 +687,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build
         # --enable-tracing: tests/charm++/objloads needs libtrace-utilization.
         id: build
@@ -953,7 +953,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev
       - name: build (error checking on)
         run: ./build charm++ reconverse-linux-x86_64 -j4 -g --enable-error-checking
       - name: build stress tests
@@ -1027,7 +1027,8 @@ jobs:
             relink.script \
             src/scripts/commitid.sh \
             src/scripts/testrun \
-            .github/ci/run-tests.sh
+            .github/ci/run-tests.sh \
+            .github/ci/apt-install.sh
 
   # AMPI tier: TCharm and AMPI on reconverse, with migratable threads and
   # isomalloc. tests/ampi is driven by its own Makefile, which on reconverse
@@ -1058,7 +1059,7 @@ jobs:
           # reconverse is the contrib/reconverse submodule.
           submodules: true
       - name: install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake libfabric-dev libjpeg-dev
+        run: .github/ci/apt-install.sh cmake libfabric-dev libjpeg-dev
       - name: build LIBS (Charm++, TCharm, AMPI and the libraries)
         run: ./build LIBS reconverse-linux-x86_64 -j4 -g
       - name: tests/ampi (single process)
