@@ -235,11 +235,12 @@ The array data of a checkpoint is written per location record in the
 migration layout (section 1), after the marker -2, which is not a chare type.
 The order of the `managers` map differs between the writing PE and the
 restoring PE when bound arrays were created from several PEs at once, and
-restoring on fewer PEs reads one PE's records in another's order. A checkpoint
-without the marker was written in the older layout, one chare type per manager
-in the writing PE's map order; it is still read that way, by position in the
-restoring PE's order, and can put an element's data into another bound array
-in such programs. In-memory checkpoints, including the on-disk copy kept by
+restoring on fewer PEs reads one PE's records in another's order. Only builds
+before 9.0.0-beta1 wrote records without the -2 marker (one chare type per
+manager, in map order), and the restart refuses such a checkpoint at the layout
+record ("OBJ3", `ck::objid::pupLayout`, read from RO.dat by `CkRestartMain`
+before any group or array data); a record without the marker aborts.
+In-memory checkpoints, including the on-disk copy kept by
 `CkDiskCheckPTInfo`, use the same code and so the same layout; the out-of-core
 swap file pups each element directly and does not reach it.
 
