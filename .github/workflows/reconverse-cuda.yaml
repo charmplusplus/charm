@@ -338,6 +338,11 @@ jobs:
         run: |
           make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/gpumigrate \
             OPTS="-g"
+      - name: gputrace compiles
+        # +gputrace and its test; running it needs a device.
+        run: |
+          make -j4 -C ${{ matrix.target }}-cuda/tests/charm++/cuda/gputrace \
+            CUDATOOLKIT_HOME=${{ matrix.cuda_home }} OPTS="-g"
       - name: memcontract compiles
         # The memory contract's verifier and batch planner, which only a GPU
         # build compiles; running it needs a device.

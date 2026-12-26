@@ -68,9 +68,12 @@ scheduled run, in `charmplusplus/charm` only. For each failing test directory it
 `CI failure: <directory>` (label `ci-failure`), or opens it. Pushes to
 `recharm` do not cancel each other's runs: while one runs, only the newest
 of the waiting ones is kept. A job that
-failed outside a test directory, never started, or had more than 10 failing
-directories (a broken build or runner) is reported once, under the job's
-name. After a scheduled run it also posts a table of the jobs on the
+failed outside a test directory, or had more than 10 failing
+directories (a broken build or runner), is reported once, under the job's
+name. A job that GitHub gave no runner (it ends cancelled without having run
+a step; most often the macOS job) gets no issue: the table shows it as
+"no runner", and `.github/workflows/ci-rerun.yaml` starts such jobs again,
+once, when they are a run's only failures. After a scheduled run it also posts a table of the jobs on the
 issue named by the repository variable `CI_STATUS_ISSUE`, if that is set.
 A pull request that changes the workflow or `.github/ci/`, and a manual run
 with `report: dry`, print the reports without posting them.

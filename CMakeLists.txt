@@ -795,10 +795,6 @@ if(BUILD_CUDA OR BUILD_HIP)
       target_include_directories(hybridapi PRIVATE "${CUPTI_INCLUDE_DIR}")
       target_link_libraries(hybridapi ${CUPTI_LIBRARY})
     endif()
-
-    if(TRACING)
-      target_compile_definitions(hybridapi PRIVATE HAPI_TRACE)
-    endif()
   endif()
 
   if (BUILD_HIP)
@@ -854,10 +850,6 @@ if(BUILD_CUDA OR BUILD_HIP)
     target_compile_definitions(hybridapi PRIVATE HAPI_FLAG_KERNEL=1)
     add_dependencies(hybridapi ci-generated)
     target_include_directories(hybridapi PRIVATE "${ROCM_PATH}/include")
-
-    if(TRACING)
-      target_compile_definitions(hybridapi PRIVATE HAPI_TRACE)
-    endif()
   endif()
 
 
@@ -939,6 +931,10 @@ add_dependencies(modulecompletion ck)
 
 # testrun
 configure_file(src/scripts/testrun bin/ COPYONLY)
+
+# GPU rows for Projections traces (+gputrace)
+configure_file(src/scripts/projections_gpu_rows.py bin/ COPYONLY)
+
 # sshrun: launcher for reconverse programs on machines reached by ssh
 configure_file(src/scripts/sshrun bin/ COPYONLY)
 
