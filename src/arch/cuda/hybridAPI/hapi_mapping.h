@@ -32,9 +32,18 @@ inline int devicesPerProcess(int visible, int procsPerHost, int pesPerProc) {
 // its share, which starts at localRank * visible / procsPerHost. With fewer
 // devices than processes, consecutive processes share one device. The index
 // is below `visible` when localRank < procsPerHost, that is, when every host
-// runs the same number of processes (hapiMapping refuses other jobs).
+// runs the same number of processes (outsideProcsPerHost).
 inline int blockDevice(int localRank, int i, int visible, int procsPerHost) {
   return (int)((long long)localRank * visible / procsPerHost) + i;
+}
+
+// Whether the process of local rank localRank lies outside the job's
+// processes per host, numProcesses / numHosts: true exactly when the hosts run
+// different numbers of processes. Its block devices (blockDevice) and its
+// +gpushm slots would then lie past the host's devices and segment, so
+// +gpumap block and +gpushm refuse it [combo M120].
+inline bool outsideProcsPerHost(int localRank, int numProcesses, int numHosts) {
+  return localRank >= numProcesses / numHosts;
 }
 
 // +gpumap block: the device (0 .. devices-1, among the process's devices) of

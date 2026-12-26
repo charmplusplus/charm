@@ -9,7 +9,8 @@
 // the first device of a process every representative); round robin; the IPC
 // event slices of PEs and the slices a device's pool holds (the slice was the
 // PE's rank in its process, past the pool's end for PEs on a process's second
-// device); segment names with and without Slurm, PMIx and lcrun ids, and two
+// device); the processes refused on hosts that run different numbers of
+// processes; segment names with and without Slurm, PMIx and lcrun ids, and two
 // launches in one Slurm step. Then sweeps over host shapes that check the properties
 // the runtime relies on: device indices in range, a process's devices
 // distinct, processes on distinct devices when there are at least as many
@@ -144,6 +145,52 @@ static void testSlots() {
   CHECK(maxPesPerDevice(5, 2) == 3);
   CHECK(maxPesPerDevice(6, 4) == 2);
   CHECK(maxPesPerDevice(4, 1) == 4);
+}
+
+// The processes of a job whose hosts run counts[h] processes each: which are
+// refused by +gpumap block and +gpushm [combo M120].
+static int refusedProcesses(const std::vector<int>& counts) {
+  int procs = 0;
+  for (int c : counts) procs += c;
+  int refused = 0;
+  for (int c : counts)
+    for (int localRank = 0; localRank < c; localRank++)
+      refused += outsideProcsPerHost(localRank, procs, (int)counts.size());
+  return refused;
+}
+
+// The expected-abort test of [combo M120]: CI runs on one host, so the uneven
+// layouts are checked through the predicate the refusal calls.
+static void testUnevenHosts() {
+  CHECK(refusedProcesses(v({2, 1})) == 1);     // srun -N 2 -n 3
+  CHECK(refusedProcesses(v({3, 2})) == 1);
+  CHECK(refusedProcesses(v({2, 2, 1})) == 2);
+  CHECK(refusedProcesses(v({1, 3})) == 1);
+  CHECK(refusedProcesses(v({2, 2})) == 0);
+  CHECK(refusedProcesses(v({1, 1, 1})) == 0);
+  CHECK(refusedProcesses(v({4})) == 0);
+  // Over every layout of 1-4 hosts with 1-4 processes each: some process is
+  // refused exactly when the counts differ, and in an accepted layout every
+  // process's block devices are below the devices it sees.
+  int bad = 0;
+  for (int hosts = 1; hosts <= 4; hosts++) {
+    int layouts = 1;
+    for (int h = 0; h < hosts; h++) layouts *= 4;
+    for (int code = 0; code < layouts; code++) {
+      std::vector<int> counts;
+      for (int h = 0, c = code; h < hosts; h++, c /= 4) counts.push_back(c % 4 + 1);
+      bool even = true;
+      for (int c : counts) even = even && c == counts[0];
+      if ((refusedProcesses(counts) > 0) == even) bad++;
+      if (even)
+        for (int visible = 1; visible <= 8; visible++)
+          for (int localRank = 0; localRank < counts[0]; localRank++)
+            for (int d : blockDevices(localRank, visible, counts[0], 4))
+              if (d >= visible) bad++;
+    }
+  }
+  if (bad) fprintf(stderr, "uneven hosts: %d layouts wrong\n", bad);
+  CHECK(bad == 0);
 }
 
 static void testSegmentNames() {
@@ -283,6 +330,7 @@ int main() {
   testBlockReps();
   testRoundRobin();
   testSlots();
+  testUnevenHosts();
   testSegmentNames();
   sweepBlockDevices();
   sweepBlockReps();

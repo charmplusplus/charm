@@ -1403,20 +1403,20 @@ static void hapiExitCsv() {
 #endif
 }
 
-// Aborts in a process whose rank among its host's processes reaches the job's
-// processes per host, CmiNumNodes() / CmiNumPhysicalNodes(): its block device
-// indices and its +gpushm segment slots would lie past the host's devices and
-// segment. That happens exactly when hosts run different numbers of processes.
+// Refuses what (+gpumap block or +gpushm) in a process outside the job's
+// processes per host (hapi_map::outsideProcsPerHost), which happens exactly
+// when hosts run different numbers of processes [combo M120].
 static void hapiRequireEvenHosts(const char* what) {
-  const int per_host = CmiNumNodes() / CmiNumPhysicalNodes();
-  if (CmiMyNodeRankLocal() < per_host) return;
+  if (!hapi_map::outsideProcsPerHost(CmiMyNodeRankLocal(), CmiNumNodes(), CmiNumPhysicalNodes()))
+    return;
   const int host = CmiPhysicalNodeID(CmiMyPe());
   int on_host = 0;
   for (int n = 0; n < CmiNumNodes(); n++)
     if (CmiPhysicalNodeID(CmiNodeFirst(n)) == host) on_host++;
-  CmiAbort("HAPI> %s: this host runs %d processes, but the job runs %d processes on %d hosts, "
-           "%d per host; run the same number of processes on every host (for example with "
-           "srun --ntasks-per-node)", what, on_host, CmiNumNodes(), CmiNumPhysicalNodes(), per_host);
+  CmiAbort("HAPI> %s on hosts that run different numbers of processes [combo M120]: this host "
+           "runs %d processes, and the job %d processes on %d hosts, %d per host; run the same "
+           "number of processes on every host (for example with srun --ntasks-per-node)", what,
+           on_host, CmiNumNodes(), CmiNumPhysicalNodes(), CmiNumNodes() / CmiNumPhysicalNodes());
 }
 
 // Set up PE to GPU mapping, invoked from all PEs
