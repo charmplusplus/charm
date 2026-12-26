@@ -155,27 +155,35 @@ test-singleton: ckpt_singleton
 	$(call run, ./ckpt_singleton +p2 +restart singleton.log -again )
 	-sync
 	$(call run, ./ckpt_singleton +p2 +restart singleton2.log )
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	$(call singleton_abort,+p2 +restart singleton.log -send-deleted,$(SINGLETON_DELETED_MSG))
 	$(call singleton_abort,+p2 +restart singleton.log -send-deleted-new,$(SINGLETON_DELETED_MSG))
 	$(call singleton_abort,+p2 +restart singleton.log -relay-deleted-new,$(SINGLETON_DELETED_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log,$(SINGLETON_PES_MSG))
 	$(call singleton_abort,+p3 +restart singleton.log -own-ids,$(SINGLETON_PES_MSG))
 	-rm -rf singleton2.log
-ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
 	# Two restarts in a row on another PE count: 3 is not a multiple of 2. One
 	# process only: 3 PEs do not divide into 2.
 	$(call run, ./ckpt_singleton +p3 +restart singleton.log -fresh-only -again )
 	-sync
 	$(call run, ./ckpt_singleton +p3 +restart singleton2.log -fresh-only )
-endif
 	# A version without ids wrote the size of a table first.
 	printf '\005\000\000\000' | dd of=singleton.log/sub0/Chares_0.dat bs=1 conv=notrunc 2>/dev/null
 	$(call singleton_abort,+p2 +restart singleton.log,$(SINGLETON_OLD_MSG))
+endif
 	# A second checkpoint into one directory, when PE 1 has no chares any more.
 	-rm -rf singleton.log singleton2.log
 	$(call run, ./ckpt_singleton +p2 -twice )
 	-sync
 	$(call run, ./ckpt_singleton +p2 +restart singleton.log -twice )
+	# A creation message, or a death notice, that arrives only when the
+	# checkpoint waits for it.
+	for w in -late-creation -late-notice; do \
+	  rm -rf singleton.log; \
+	  $(call run, ./ckpt_singleton +p2 $$w ) || exit 1; \
+	  sync; \
+	  $(call run, ./ckpt_singleton +p2 +restart singleton.log ) || exit 1; \
+	done
 	-rm -rf singleton.log abort-singleton.out
 
 # Checkpoint on $(P) PEs, restart on $(P) and $(P)/2 PEs; then on $(P)/2, restart on $(P).

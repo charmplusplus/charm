@@ -18,6 +18,8 @@ test: singleton_ids
 	for s in 1 2 3 4; do \
 	  $(call run, ./singleton_ids +p4 -churn 5 +randomized_msgq +randomized_seed $$s ) || exit 1; \
 	done
+ifeq ($(filter-out 0 1,$(TESTRUN_PROCS)),)
+	# One process in either pass of CI, so once.
 	$(call aborts,+p1 -late,$(GONE))
 	$(call aborts,+p2 -late,$(GONE))
 	$(call aborts,+p2 -late -own,$(GONE))
@@ -26,6 +28,7 @@ test: singleton_ids
 	$(call aborts,+p2 -badhandle -1,$(NO_ID))
 	$(call aborts,+p2 -badhandle -2,$(NO_ID))
 	$(call aborts,+p2 -badhandle 2,$(NO_ID))
+endif
 
 GONE = no longer exists: it was deleted
 NO_ID = through a handle that holds no chare.s id and names PE

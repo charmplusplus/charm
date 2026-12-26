@@ -1,7 +1,7 @@
 // Singleton chares by object id (doc/internals/object-ids.md, section 8).
 //
 // Phases, each ended by quiescence, after which no PE's table may have an
-// entry left:
+// entry left and no home may still wait for a location or a death notice:
 //  0 messages sent before the chares are placed, from the creator and, with
 //    the ids ckNew returned, from every PE;
 //  1 a death notice handled before the location notice, and chares that delete
@@ -17,7 +17,10 @@
 //  7 a chare whose class has another base before Chare, and which copies
 //    itself by value, is addressable until it is deleted, and then gone;
 //  8 a zero-copy message through a home that is neither the sender's PE nor
-//    the chare's.
+//    the chare's;
+//  9 the location cache: which messages ask the home, and its growth;
+// 10 a chare that inherits from two chares, where the constructor of the first
+//    runs another chare's: one id, and one deletion.
 //
 //   ./singleton_ids +pN [-churn <batches>]
 //   ./singleton_ids +pN -late [-own]     a message to a deleted chare: must
@@ -26,6 +29,7 @@
 //   ./singleton_ids +pN -badhandle <pe>  a send through a handle without an id
 //                                        that names this PE: must abort
 #include "singleton_ids.decl.h"
+#include "ckcheckpoint.h"
 #include "cksingleton.h"
 #include <cstdlib>
 #include <cstring>
@@ -45,6 +49,14 @@ class Main : public CBase_Main {
   bool late = false, own = false, mixed = false, sentLate = false;
   CProxy_Target target, ownHandle;
   CProxy_Mixed mixedChare;
+  CProxy_Both both;
+  int parts = 0;  // of a phase's two checks
+
+  void checkedPart() {
+    if (++parts < 2) return;
+    parts = 0;
+    run(++phase);
+  }
 
  public:
   Main(CkArgMsg *m) {
@@ -106,7 +118,15 @@ class Main : public CBase_Main {
     if (phase == 6 && answers < kEnough) CkAbort("singleton_ids: %d answers\n", answers);
     if (phase == 6) CkPrintf("phase 6: tree terminated after %d answers\n", answers);
     delete m;
-    run(++phase);
+    checkedPart();
+  }
+  void counted(CkReductionMsg *m) {
+    const long long *c = (const long long *)m->getData();
+    if (c[0] != c[1] || (phase >= 0 && c[0] == 0))
+      CkAbort("singleton_ids: phase %d: homes waited for %lld locations and deaths, and got %lld\n",
+              phase, c[0], c[1]);
+    delete m;
+    checkedPart();
   }
 
   void run(int ph) {
@@ -148,6 +168,13 @@ class Main : public CBase_Main {
         mixedChare.copy();
         return CkStartQD(CkCallback(CkIndex_Main::mixedCreated(), thisProxy));
       case 8: mgr[P - 1].sendZc(CProxy_Zc::ckNew(P > 1 ? 1 : 0)); break;
+      case 9:
+        if (P > 1) mgr[P - 1].cacheGrowth();
+        else CkPrintf("phase 9: skipped, it needs 2 PEs\n");
+        break;
+      case 10:
+        both = CProxy_Both::ckNew(P - 1);
+        return CkStartQD(CkCallback(CkIndex_Main::bothCreated(), thisProxy));
       default:
         CkPrintf("singleton_ids: PASS\n");
         CkExit();
@@ -164,11 +191,11 @@ class Main : public CBase_Main {
       e->setVidPtr((void *)(uintptr_t)id);
       e->setNoticePe(CkMyPe());
       e->setSrcPe(CkMyPe());
-      CkMigrationStarted();  // as the sender counts it
       return e;
     };
     envelope *death = notice(DeleteVidMsg), *location = notice(FillVidMsg);
     const CmiUInt8 first = CkpvAccess(_singletons).deathsFirst;
+    CkMigrationStarted();  // as the sender of a death notice counts it
     CkSingletonDeathNotice(death);
     if (CkSingletonEntries() != 1 || CkpvAccess(_singletons).deathsFirst != first + 1)
       CkAbort("singleton_ids: the home forgot a chare before its location notice\n");
@@ -199,6 +226,11 @@ class Main : public CBase_Main {
 
   void mixedCreated() {
     mixedChare.die();
+    CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
+  }
+
+  void bothCreated() {
+    both.die();
     CkStartQD(CkCallback(CkIndex_Main::next(), thisProxy));
   }
 
@@ -250,10 +282,63 @@ class Mgr : public CBase_Mgr {
   void spawn(int n) {
     for (int i = 0; i < n; i++) CProxy_Brief::ckNew(0);
   }
+  // Looks up made-up ids whose home is PE 0, and sends nothing. The numbers
+  // follow from CACHE_MIN_LOG2, CACHE_MAX_LOG2 and growth after a quarter of the
+  // slots was displaced; consecutive serials take consecutive slots.
+  void cacheGrowth() {
+    ck::singleton::PeState &s = CkpvAccess(_singletons);
+    std::vector<ck::singleton::PeState::CacheSlot> saved;
+    saved.swap(s.cache);
+    const size_t displaced = s.displaced;
+    s.displaced = 0;
+    auto id = [](int i) { return ck::ObjID::singleton(0, (1 << 20) + i).getID(); };
+    auto asks = [&](int from, int to) {
+      int n = 0;
+      for (int i = from; i < to; i++) {
+        bool ask = false;
+        CkSingletonDest(id(i), -1, &ask);
+        n += ask;
+      }
+      return n;
+    };
+    auto want = [](long got, long is, const char *what) {
+      if (got != is) CkAbort("singleton_ids: location cache: %s: %ld, not %ld\n", what, got, is);
+    };
+    want(asks(0, 1280), 1280, "first messages that ask");
+    want(asks(1279, 1280), 0, "second messages that ask");
+    want(s.cache.size(), 1024, "slots before growth");
+    envelope *e = UsrToEnv(_allocMsg(FillVidMsg, 0));
+    e->setVidPtr((void *)(uintptr_t)id(1279));
+    e->setNoticePe(1);
+    e->setSrcPe(0);
+    CkSingletonLocationNotice(e);
+    CmiFree(e);
+    want(asks(1280, 1281), 1, "first message that asks and makes the cache grow");
+    want(s.cache.size(), 2048, "slots after growth");
+    bool ask = false;
+    want(CkSingletonDest(id(1279), -1, &ask), 1, "location kept by the growth");
+    want(asks(1281, 3000), 1719, "more first messages that ask");
+    want(asks(0, 3000), 768, "displaced ids that ask again");
+    want(asks(0, 3000), 0, "ids that ask when all fit");
+    want(s.cache.size(), 4096, "slots for 3000 ids");
+    if (CkNumPes() > 2) {  // the PE that a handle names comes first
+      ask = false;
+      want(CkSingletonDest(id(500000), 1, &ask), 1, "PE that the handle names");
+      want(ask, 0, "messages to the handle's PE that ask");
+    }
+    asks(0, 200000);
+    want(s.cache.size(), 65536, "largest size");
+    s.cache.swap(saved);
+    s.displaced = displaced;
+    CkPrintf("phase 9: the location cache grows, keeps locations and stops at its largest size\n");
+  }
   void check(int phase) {
     long v[3] = {(long)CkSingletonEntries(), (long)CkpvAccess(_singletons).deathsFirst,
                  (long)CkpvAccess(_singletons).table.capacity()};
     contribute(sizeof(v), v, CkReduction::max_long, CkCallback(CkIndex_Main::checked(NULL), mainProxy));
+    long long c[2];
+    CkMigrationCounts(&c[0], &c[1]);
+    contribute(sizeof(c), c, CkReduction::sum_long_long, CkCallback(CkIndex_Main::counted(NULL), mainProxy));
   }
 };
 
@@ -296,6 +381,38 @@ class Zc : public CBase_Zc {
     for (int i = 0; i < n; i++)
       if (a[i] != 3.0 * i) CkAbort("singleton_ids: zero-copy element %d is %g\n", i, a[i]);
     CkPrintf("phase 8: %d doubles arrived\n", n);
+    delete this;
+  }
+};
+
+static bool innerRan = false;  // one Both in the run, with its Inner on the same PE
+class Inner : public CBase_Inner {
+ public:
+  Inner() {
+    innerRan = true;
+    delete this;
+  }
+};
+class First : public CBase_First {
+ public:
+  First() {
+    CProxy_Inner::ckNew(CkMyPe());
+    while (!innerRan) CsdSchedulePoll();
+  }
+  CmiUInt8 id() const { return idOfHandle(thishandle); }
+};
+class Second : public CBase_Second {
+ public:
+  Second() {}
+  CmiUInt8 id() const { return idOfHandle(thishandle); }
+};
+class Both : public CBase_Both {
+ public:
+  Both() {
+    if (First::id() == 0 || First::id() != Second::id()) CkAbort("singleton_ids: the two parents of a chare have different ids\n");
+  }
+  void die() {
+    CkPrintf("phase 10: a chare with two parents has one id\n");
     delete this;
   }
 };

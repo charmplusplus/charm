@@ -21,12 +21,22 @@
 //                                           is, and writes a second checkpoint
 //                                           over the first; restart it with
 //                                           -twice too
+//   ... -late-notice                        PE 0 handles the death notice of
+//                                           chare 4 only when the checkpoint
+//                                           has counted it as in progress
+//   ... -late-creation                      Main creates one more chare (tag
+//                                           kLate), on PE 1, and starts the
+//                                           checkpoint in the same entry method;
+//                                           PE 1 constructs it only when the
+//                                           checkpoint has counted it. A restart
+//                                           then sends to it and deletes it
 //   ./ckpt_singleton +p2 +restart singleton.log
 //                                           checks the surviving chares
 //   ... -again                              then writes a checkpoint to
 //                                           singleton2.log
-//   ... -greet                              chares 0 and 1 send to each other
-//                                           while they are restored
+//   ... -greet                              chares 0 and 1 send to each other,
+//                                           and chare 3 to R's, whose home is
+//                                           chare 3's PE, while they are restored
 //   ... -send-deleted                       then sends to a deleted chare by its
 //                                           own handle: must abort ("no longer
 //                                           exists")
@@ -46,6 +56,8 @@
 //   ... -fresh-only [-again]                sends only to the chares restarted
 //                                           runs created
 #include "ckpt_singleton.decl.h"
+#include "ck.h"
+#include "ckcheckpoint.h"
 #include "cksingleton.h"
 #include <cstdio>
 #include <cstring>
@@ -62,14 +74,14 @@ static bool hasArg(const char *flag) {
 }
 
 static const int kMain = 5, kChares = kMain + 1;  // the last is R's
-static const int kFresh = kChares, kNested = kChares + 1;
+static const int kFresh = kChares, kNested = kChares + 1, kLate = kChares + 2;
 static bool deadTag(int tag) { return tag == 2 || tag == 4 || (tag >= 3 && tag < kChares && hasArg("-twice")); }
-static int peOf(int tag) { return tag == 3 || tag == 4 ? 1 : 0; }
+static int peOf(int tag) { return tag == 3 || tag == 4 || tag == kLate ? 1 : 0; }
 static int valueOf(int tag) { return 1000 + 7 * tag; }
 
 class Main : public CBase_Main {
   std::vector<CProxy_S> s;  // the chares' own handles
-  std::vector<CProxy_S> v;  // the handles ckNew returned
+  std::vector<CProxy_S> v;  // the handles ckNew returned; with -late-creation one more
   std::vector<CProxy_S> older;  // the chares earlier restarts created
   int known = 0;     // handles that arrived
   int pending = 0;   // answers to wait for before a checkpoint
@@ -78,6 +90,10 @@ class Main : public CBase_Main {
   bool restarted = false;  // not pupped: true only in the restarted run
   bool again = false;      // not pupped: writing a second checkpoint
   CProxy_S fresh;          // not pupped: the chare the restarted Main creates
+  bool held = false;       // a message is held back until the checkpoint waits for it
+  size_t entries = 0;      // PE 0's table entries before the late chare is deleted
+
+  bool hasLate() const { return v.size() > (size_t)kChares; }
 
   static CProxy_S make(int tag) { return CProxy_S(CProxy_S::ckNew(tag, valueOf(tag), peOf(tag))); }
 
@@ -101,7 +117,7 @@ class Main : public CBase_Main {
   }
 
   void created(int tag, CProxy_S proxy) {
-    if (tag == kFresh) return;  // the restarted Main's chare
+    if (tag == kFresh || tag == kLate) return;
     if (tag == kNested) {       // a restored chare's (-nested)
       checkNew(proxy);
       if (sameChare(proxy, fresh)) CkAbort("ckpt_singleton: two new chares have one id\n");
@@ -118,21 +134,60 @@ class Main : public CBase_Main {
   }
   void haveHandle() {
     if (++known < kChares + 1) return;
-    pending = 4;
+    if (hasArg("-late-notice")) CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+    else change();
+  }
+  void change() {
+    pending = 5;
     s[0].setPeer(v[1], 1);  // one through each kind of handle
     s[1].setPeer(s[0], 0);
+    s[3].setPeer(v[kMain], kMain);
     s[2].die();
     s[4].die();
   }
 
   void done() {
     if (--pending > 0) return;
+    if (hasArg("-late-creation") || restarted) CkStartQD(CkCallback(CkIndex_Main::quiet(), thisProxy));
+    else checkpoint();
+  }
+
+  // Nothing is in flight, so what the checkpoint waits for is the held message.
+  void quiet() {
+    if (restarted) {  // the late chare is deleted
+      if (CkSingletonEntries() != entries - 1)
+        CkAbort("ckpt_singleton: PE 0 still has its record of the deleted late chare\n");
+      pass();
+    } else if (hasArg("-late-notice")) relays[0].hold(DeleteVidMsg);
+    else relays[1].hold(NewChareMsg);
+  }
+  void holding() {
+    held = true;
+    if (hasArg("-late-notice")) {
+      change();
+      return;
+    }
+    v.push_back(make(kLate));
+    checkpoint();
+  }
+  void releaseWhenCounted() {
+    if (CkCheckpointMigrationWaits() == 0) {
+      CcdCallFnAfter([](void *m, double) { ((Main *)m)->releaseWhenCounted(); }, this, 5);
+      return;
+    }
+    held = false;
+    relays[hasArg("-late-notice") ? 0 : 1].release();
+  }
+
+  void checkpoint() {
     checkpoints++;
     CkPrintf("ckpt_singleton: writing checkpoint %d to singleton.log\n", checkpoints);
     CkStartCheckpoint("singleton.log", CkCallback(CkIndex_Main::checkpointed(), thisProxy));
+    if (held) releaseWhenCounted();
   }
 
   void checkpointed() {
+    if (held) CkAbort("ckpt_singleton: the checkpoint did not wait for a chare's creation or death\n");
     if (!restarted) {
       CkPrintf("ckpt_singleton: checkpoint written\n");
       if (hasArg("-twice") && checkpoints == 1) {
@@ -161,6 +216,10 @@ class Main : public CBase_Main {
           }
           s[t].report(t);
         }
+      if (hasLate()) {
+        v[kChares].report(kLate);
+        relays[CkNumPes() - 1].relay(v[kChares], kLate);
+      }
       relays.entries();
     }
     if (!ownIdsOnly()) fresh.report(kFresh);
@@ -184,6 +243,7 @@ class Main : public CBase_Main {
     int want = 0;
     for (int t = 0; t < kChares; t++)
       if (!deadTag(t)) want += peOf(t) == pe || (t == kMain ? CkNumPes() - 1 : 0) == pe;
+    if (hasLate()) want++;  // the chare on PE 1, its home's record on PE 0
     if (pe == 0) want += 1 + older.size() + hasArg("-nested");  // a nested chare's creation message is held here or it is alive
     if (n != want)
       CkAbort("ckpt_singleton: PE %d has %d singleton table entries after the restart, not %d\n",
@@ -204,7 +264,8 @@ class Main : public CBase_Main {
       for (int t = 0; t < kChares; t++) expect += deadTag(t) ? 0 : 3;
       expect += CkNumPes();
       expect += hasArg("-nested") ? 1 : 0;
-      expect += hasArg("-greet") ? 2 : 0;
+      expect += hasArg("-greet") ? 3 : 0;
+      expect += hasLate() ? 2 : 0;
     }
     if (++replies < expect) return;
     CkPrintf("ckpt_singleton: %d replies from the restored chares and those "
@@ -233,6 +294,15 @@ class Main : public CBase_Main {
       relays[CkNumPes() - 1].relay(v[2], 2);
       return;
     }
+    if (hasLate() && !hasArg("-fresh-only")) {
+      entries = CkSingletonEntries();
+      pending = 1;
+      v[kChares].die();
+      return;
+    }
+    pass();
+  }
+  void pass() {
     CkPrintf("ckpt_singleton: PASS\n");
     CkExit();
   }
@@ -281,8 +351,31 @@ class S : public CBase_S {
 };
 
 class R : public CBase_R {
+  int heldType = 0;  // not pupped; a message type to keep, or 0
+  envelope *kept = nullptr;
+
+  static void handler(void *msg, void *ck) {
+    R *r = relays.ckLocalBranch();
+    envelope *env = (envelope *)msg;
+    if (r->heldType != 0 && env->getMsgtype() == r->heldType) {
+      r->heldType = 0;
+      r->kept = env;
+    } else _processHandler(msg, (CkCoreState *)ck);
+  }
+
  public:
   R() {}
+  void hold(int msgtype) {
+    heldType = msgtype;
+    CmiNumberHandlerEx(_charmHandlerIdx, handler, CkpvAccess(_coreState));
+    mainProxy.holding();
+  }
+  void release() {  // or it has not arrived yet: let it pass
+    heldType = 0;
+    envelope *env = kept;
+    kept = nullptr;
+    if (env != nullptr) _processHandler(env, CkpvAccess(_coreState));
+  }
   R(CkMigrateMessage *m) : CBase_R(m) {}
   void create(int tag) {
     mainProxy.handle(tag, CProxy_S(CProxy_S::ckNew(tag, valueOf(tag), peOf(tag))));

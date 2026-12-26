@@ -17,6 +17,8 @@ mainmodule ckpt_singleton {
     entry void create(int tag);  // a chare on PE 0 whose home is this PE
     entry void relay(CProxy_S s, int want);
     entry void entries();
+    entry void hold(int msgtype);  // keep the next message of this type
+    entry void release();
   };
 
   mainchare [migratable] Main {
@@ -24,6 +26,8 @@ mainmodule ckpt_singleton {
     entry void created(int tag, CProxy_S s);
     entry void handle(int tag, CProxy_S s);
     entry void done();
+    entry void quiet();
+    entry void holding();
     entry void checkpointed();
     entry void reported(int want, int tag, int value, int pe);
     entry void entriesAre(int pe, int n);

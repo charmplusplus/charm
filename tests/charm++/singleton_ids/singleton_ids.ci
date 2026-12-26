@@ -18,6 +18,15 @@ mainmodule singleton_ids {
     entry Zc();
     entry void take(int n, nocopy double a[n]);
   };
+  // Both takes one id for its two Chare bases, also when the constructor of the
+  // first runs that of another chare.
+  chare Inner { entry Inner(); };
+  chare First { entry First(); };
+  chare Second { entry Second(); };
+  chare Both : First, Second {
+    entry Both();
+    entry void die();
+  };
   chare Brief { entry Brief(int depth); };   // deletes itself in its constructor
   chare Own {                                // created without an id for the creator
     entry Own();
@@ -29,7 +38,9 @@ mainmodule singleton_ids {
     entry void next();                       // quiescence
     entry void burstDone();
     entry void mixedCreated();
+    entry void bothCreated();
     entry void checked(CkReductionMsg *m);   // the table of each PE
+    entry void counted(CkReductionMsg *m);   // what homes wait for
     entry void idOf(CProxy_Target p, int pe);
     entry void ownId(CProxy_Own p, int pe);
     entry void answer(int n);
@@ -46,6 +57,7 @@ mainmodule singleton_ids {
     entry void sendZc(CProxy_Zc p);
     entry void pong();
     entry void spawn(int n);
+    entry void cacheGrowth();
     entry void check(int phase);
   };
 
