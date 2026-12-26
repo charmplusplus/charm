@@ -1,0 +1,48 @@
+mainmodule singleton_ids {
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Mgr mgr;
+
+  // Counts messages; deletes itself after the last one it expects.
+  chare Target {
+    entry Target(int expect);
+    entry void hit(int from);
+    entry void pingBack(int from);
+    entry void die();
+  };
+  chare Brief { entry Brief(int depth); };   // deletes itself in its constructor
+  chare Own {                                // created without an id for the creator
+    entry Own();
+    entry void bye();
+  };
+
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void next();                       // quiescence
+    entry void checked(CkReductionMsg *m);   // the table of each PE
+    entry void idOf(CProxy_Target p, int pe);
+    entry void ownId(CProxy_Own p, int pe);
+    entry void answer(int n);
+    entry void learned();
+    entry void inPlace();
+  };
+
+  group Mgr {
+    entry Mgr();
+    entry void sendAll(std::vector<CProxy_Target> v, int n);
+    entry void makeOwn(int n);
+    entry void ping(CProxy_Target p, int rounds);
+    entry void pong();
+    entry void spawn(int n);
+    entry void check(int phase);
+  };
+
+  // Queens: a node per safe partial board, placed anywhere.
+  chare Node {
+    entry Node(CkChareID parent, bool root, std::vector<int> board, int n);
+    entry void answer(int n);
+    entry void expand();
+    entry void finished();
+    entry void terminate();
+    entry void gone(int sent);
+  };
+};

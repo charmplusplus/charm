@@ -61,6 +61,8 @@ tests/charm++/megatest/megatest
 tests/charm++/migratable_threads/migthread
 tests/charm++/simplearrayhello/hello
 tests/charm++/memckpt_rollback/memckpt_rollback
+tests/charm++/singleton_ids/late.out
+tests/charm++/singleton_ids/singleton_ids
 tests/charm++/memckpt_rollback/restriction.out
 
 # Output of coverage/run.sh and coverage/report.sh
