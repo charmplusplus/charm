@@ -398,6 +398,7 @@ mCastEntry::mCastEntry (mCastEntry *old):
   parentGrp = old->parentGrp;
   allElem = old->allElem;
   allGrpElem = old->allGrpElem;
+  bfactor = old->bfactor;
   pe = old->pe;
   red.storedCallback = old->red.storedCallback;
   red.storedClient = old->red.storedClient;
