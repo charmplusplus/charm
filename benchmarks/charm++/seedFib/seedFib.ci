@@ -2,6 +2,7 @@ mainmodule seedFib {
   readonly CProxy_Main mainProxy;
   readonly CProxy_Stats statsProxy;
   readonly int threshold;
+  readonly int lifo;
 
   mainchare Main {
     entry Main(CkArgMsg* m);
@@ -10,6 +11,7 @@ mainmodule seedFib {
     entry [reductiontarget] void seedSum(long v);
     entry [reductiontarget] void seedMin(long v);
     entry [reductiontarget] void seedMax(long v);
+    entry [reductiontarget] void peak(double mb);
   };
 
   // Per-PE seed-count instrumentation: how many Fib chares ran on each PE.
@@ -22,6 +24,6 @@ mainmodule seedFib {
   // CK_PE_ANY so placement flows through the Cld seed-balancing path.
   chare Fib {
     entry Fib(int n, bool isRoot, CProxy_Fib parent);
-    entry void response(long long value);
+    entry [expedited] void response(long long value);
   };
 };
