@@ -549,7 +549,7 @@ replaced by the landing's. The process's own write says that the migration messa
 on its way, so the wait ends with that message; a wait over 5 s prints a warning, and
 again every 10 s. That covers moves within a process, which the shared table
 shows. After a move between processes the destination cannot tell, and the landing
-aborts with the message of combo M93 (feature-combinations.md) if an insertion made a
+aborts with the message of combo M95 (feature-combinations.md) if an insertion made a
 record there first (until 12-2026 it deleted that
 record, which the inserted element still used).
 

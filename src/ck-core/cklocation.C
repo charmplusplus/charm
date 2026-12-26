@@ -5665,7 +5665,7 @@ void CkLocMgr::immigrateWithDevice(CkArrayElementMigrateMessage* msg)
     CkAbort("Array element %s arrived on PE %d after an element of an array bound to its"
             " array was inserted there. Do not insert a bound element while the other"
             " elements of its index may be migrating between processes; insert it before,"
-            " or after the migration has completed [combo M93].",
+            " or after the migration has completed [combo M95].",
             idx2str(idx), CkMyPe());
 
   // Create a record for this element. The record tells the balancer of an

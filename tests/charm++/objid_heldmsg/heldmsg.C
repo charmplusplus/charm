@@ -26,7 +26,7 @@
 //   sib[i] during lead[i]'s landing must join the landed element.
 // With the argument "refused" (needs PE 2 in another process): sib[i] is inserted on the
 //   destination PE while lead[i] is on its way there from another process, whose table
-//   that PE does not see. The landing must abort with the message of combo M93.
+//   that PE does not see. The landing must abort with the message of combo M95.
 
 /*readonly*/ CProxy_Main mainProxy;
 /*readonly*/ CProxy_Driver driver;
