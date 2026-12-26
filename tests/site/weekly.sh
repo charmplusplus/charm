@@ -23,7 +23,7 @@ REF=${WEEKLY_REF:-origin/recharm}
 CPU_ACCOUNT=${CPU_ACCOUNT:-asc050025}
 GPU_ACCOUNT=${GPU_ACCOUNT:-asc050025-gpu}
 CPU_PARTITION=${CPU_PARTITION:-wholenode,standard}
-GPU_PARTITION=${GPU_PARTITION:-gpu-debug,gpu}
+GPU_PARTITION=${GPU_PARTITION:-gpu}   # one name: sbatch refuses a partition list for the GPU account
 URL=https://github.com/charmplusplus/charm
 export PATH=$HOME/.local/bin:$PATH   # cmake 3.21 or newer, and gh
 
