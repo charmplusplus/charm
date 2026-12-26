@@ -150,6 +150,15 @@ void Entry::check() {
                        first_line_);
   }
 
+  // The reduction wrapper would read the buffer descriptors out of the reduced
+  // data, where no reducer puts them.
+  if (isReductionTarget() && param && param->hasRdma())
+    XLAT_ERROR_NOCOL("a 'reductiontarget' entry method cannot take nocopy, nocopypost or "
+                     "nocopydevice parameters: the result of a reduction is not a zero-copy "
+                     "buffer; use a plain parameter, and another entry method for zero-copy "
+                     "sends [combo P61]",
+                     first_line_);
+
   // ckNew marks a collection's creation message CMK_ZC_BCAST_SEND_MSG, but the
   // creation paths never call CkRdmaPrepareZCMsg. A chare constructor is a
   // point-to-point send and is not affected.
@@ -1815,6 +1824,24 @@ void Entry::genClosure(XStr& decls, bool isDef) {
     initCode << "        _impl_buf_in = 0;\n";
     initCode << "        _impl_buf_size = 0;\n";
 
+    // Called by a reduction, the arrays are in the CkReductionMsg, which the
+    // closure then owns (set by the reduction wrapper) and takes along.
+    bool ownsRedn = closureOwnsRednMsg();
+    if (ownsRedn) {
+      structure << "      "
+                << "CkReductionMsg* _impl_redn;\n";
+      dealloc << "        if (_impl_redn) delete _impl_redn;\n";
+      initCode << "        _impl_redn = 0;\n";
+      toPup << "        bool hasRedn = (_impl_redn != 0); __p | hasRedn;\n";
+      toPup << "        if (hasRedn) {\n";
+      toPup << "          CkPupMessage(__p, (void**)&_impl_redn);\n";
+      toPup << "          if (__p.isUnpacking()) {\n";
+      toPup << "          char *impl_buf = (char*)_impl_redn->getData();\n";
+      param->unmarshallRednSDAG(toPup);
+      toPup << "          }\n";
+      toPup << "        } else {\n";
+    }
+
     toPup << "        __p | _impl_buf_size;\n";
     toPup << "        bool hasMsg = (_impl_marshall != 0); __p | hasMsg;\n";
     toPup << "        "
@@ -1828,6 +1855,7 @@ void Entry::genClosure(XStr& decls, bool isDef) {
              "_impl_buf_in;\n";
     param->beginUnmarshallSDAG(toPup);
     toPup << "        }\n";
+    if (ownsRedn) toPup << "        }\n";
   }
 
   // Generate code for ensuring we don't migrate active local closures
@@ -2247,7 +2275,11 @@ void Entry::genDefs(XStr& str) {
       XStr precall;
       genCall(str, precall, true, false);
       if (isExclusive()) str << "  CmiUnlock(impl_obj->__nodelock);\n";
-      if (!(sdagCon || isWhenEntry))
+      // The wrapper frees the message, unless the closure of an SDAG entry
+      // owns it, or the message itself went to an SDAG entry or to the inbox:
+      // the code that waits for it then owns it.
+      bool waiterOwnsMsg = param->isMessage() && (sdagCon || isWhenEntry || isInbox());
+      if (!waiterOwnsMsg && !closureOwnsRednMsg())
         str << "  delete (CkReductionMsg*)impl_msg;\n}\n\n";
       else
         str << "  \n}\n\n";
@@ -2777,6 +2809,11 @@ int Entry::isAccel(void) { return (hasAttribute(SACCEL)); }
 
 int Entry::isMemCritical(void) { return (hasAttribute(SMEM)); }
 int Entry::isReductionTarget(void) { return (hasAttribute(SREDUCE)); }
+// The array parameters of an SDAG entry's closure point into the message that
+// brought them, so the closure of a reduction target keeps the CkReductionMsg.
+bool Entry::closureOwnsRednMsg(void) {
+  return isReductionTarget() && (sdagCon || isWhenEntry) && param->hasArray();
+}
 int Entry::isInbox(void) { return (hasAttribute(SINBOX)); }
 int Entry::isCoroutine(void) { return (hasAttribute(SCOROUTINE)); }
 
