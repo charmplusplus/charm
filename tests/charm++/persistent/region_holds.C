@@ -21,8 +21,10 @@
  *            itself: the round fires at once and its action is queued
  *            (QueuedAction). The branch of Helper on its PE keeps the PE busy
  *            with messages at the default priority until the PE has raised a
- *            hold for each of its elements, or one of them has resumed (a
- *            balancer other than RotateLB may migrate none of them), so the
+ *            hold for each of its elements (or one, under -anylb, where a
+ *            balancer may migrate only some of them and synchronized resume
+ *            waits for their migration before resuming any element), or one
+ *            of them has resumed, so the
  *            step's decision comes first: the migration is held until the
  *            queued action has run. -exact checks that every migration was
  *            held (RotateLB). -spinms MS spins for MS instead (DistributedLB,
@@ -335,10 +337,13 @@ public:
     localGo++;
   }
   // messages at the default priority, ahead of a queued action (priority
-  // 1000), until this PE has held each of its elements or one has resumed
+  // 1000), until this PE has held its migrating elements (all of them for
+  // RotateLB; at least one under -anylb, where synchronized resume waits for
+  // any held move before resuming staying elements) or one has resumed
   void spin(int r) {
+    const uint64_t want = anyLb ? 1 : (uint64_t)localGo;
     const bool done = spinMs > 0 ? CkWallTimer() >= spinEnd
-                                 : CkPersistentMigrationCountsHere().holdQueued - base >= (uint64_t)localGo ||
+                                 : CkPersistentMigrationCountsHere().holdQueued - base >= want ||
                                        resumedRound == r;
     if (!done) thisProxy[CkMyPe()].spin(r);
   }

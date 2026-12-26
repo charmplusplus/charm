@@ -1,6 +1,36 @@
 This file describes the most significant changes. For more detail, use
 'git log' on a clone of the charm repository.
 ================================================================================
+What's new after Charm++ 9.0 (unreleased)
+================================================================================
+
+Changes on the 'recharm' branch for the release after 9.0.
+
+- Incompatible: every load-balancing step resumes all PEs together, in
+  every mode (AtSync, CkStartLB, +LBPeriod) and with every balancer,
+  including TreeLB steps that balance within a subtree (#4609). Through
+  9.0 each PE resumed once its own incoming migrations had landed,
+  unless +LBSyncResume was given. A program in which one element
+  starts the next step after its ResumeFromSync, or that has migratable
+  elements that do not use AtSync, no longer sees an element in the
+  middle of a move. The cost, per balancing step: one global reduction
+  and broadcast; every PE waits for the slowest PE's migrations;
+  DistributedLB and DiffusionLB have each moved element acknowledged to
+  its source (the move ledger); and TreeLB's subtree steps synchronize
+  globally. A move the step counts must now be able to leave without any
+  ResumeFromSync running: an element that calls ReadyMigrate(false)
+  after its AtSync returns, and opens the window again only from a
+  ResumeFromSync, keeps the step from finishing. +LBSyncResume is
+  accepted and does nothing. +LBNoSyncResume gives per-PE resume back.
+  It is unsupported for programs with a single AtSync trigger or with
+  migratable elements that do not use AtSync: the program must be
+  correct when elements on one PE run after ResumeFromSync while
+  elements on other PEs are still stopped or in transit. It aborts if
+  combined with +LBAsync, CkLBSetAsync(true), or persistent regions and
+  counters, and on a restart from a checkpoint taken in asynchronous
+  mode.
+
+================================================================================
 What's new in Charm++ 9.0.0-beta2
 ================================================================================
 

@@ -112,10 +112,14 @@ step joined with `AtSyncStart(0)` leaves readiness to the application (TCharm
 moves its thread only at `allow_migrate`).
 
 Every PE runs `LBManager::ResumeClients` once per step, in every mode: at a
-step resumed together (`LBManager::takeSyncResume`: `+LBSyncResume`, which
-`+LBAsync` forces, or a step whose gathered bit asks for it, for owners of the
-persistent family; see persistent-family.md, "Synchronized resume") from a
-global reduction, otherwise when its own share of the step is done. So `resume_epoch` counts the same steps
+step resumed together (`LBManager::takeSyncResume`: the default `_lb_args.syncResume()`
+set in `LBManager.C` unless `+LBNoSyncResume` is given; a rescale step always,
+through `CentralLB::RescaleStepDone`) from a
+global reduction, otherwise (under `+LBNoSyncResume`) when its own share of the
+step is done. `+LBSyncResume` is accepted as a no-op; `+LBNoSyncResume` aborts
+if combined with `+LBSyncResume`, `+LBAsync` / `CkLBSetAsync(true)`, or
+persistent regions and counters. TreeLB's `lb_done` asks `takeSyncResume` at
+every step (`TreeLB.C`), so subtree steps resume every PE together too. So `resume_epoch` counts the same steps
 on every PE. An element moved by the step it joined carries
 `lbStepPending`/`waitParked`/`lbWaitEpoch`; on arrival (`immigrateWithDevice`,
 `processAfterActiveRgetsCompleted`) `lbCheckWaitRelease` hands it back if its
@@ -245,15 +249,32 @@ clients), the statistics hold every registered migratable element whether it
 uses AtSync or not, and the resume calls `ResumeFromSync` only on the barrier's
 clients. An element that does not call `AtSync` is not asked for its load
 (`recordLBSizes` runs at the join), so a model-loaded one sets it with
-`setObjTime` before the step. Without `+LBSyncResume` the client's PE resumes
-once its own arrivals are in, so a message sent from the client's
-`ResumeFromSync` can reach an element whose PE has not moved it yet; the
-element runs it and moves afterwards. `load_balancing/lbsweep` `-trigger 1`
-tests this pattern, with `+LBSyncResume`, with GreedyRefineLB and RotateLB in
-1 and 2 processes. It checks the balance, that the elements that did not call
-AtSync moved, that their state survived, that only the one element was
-resumed, and that a message from `Main` to every element right after the
-resume is delivered.
+`setObjTime` before the step. Because synchronized resume is the default across
+all balancers and modes (including TreeLB subtree steps, manual `CkStartLB`,
+and `+LBPeriod`), the single-trigger pattern and un-pinned non-AtSync helper
+arrays work without any extra flag and without per-step bit gathering. Under
+`+LBNoSyncResume`, each PE resumes on its own. The flag is unsupported for
+programs with a single AtSync trigger or with migratable non-AtSync elements:
+the program must be correct when elements on one PE run after `ResumeFromSync`
+while elements on other PEs are still stopped or in transit. `load_balancing/lbsweep` `-trigger 1` tests this
+pattern under the default with GreedyRefineLB, RotateLB, and DiffusionLB in 1,
+2, and 3 processes (RotateLB in 3), checking balance, migrations, state
+survival, single-trigger resume, and post-resume message delivery;
+`load_balancing/lbsweep/sync_resume_check` deterministically checks
+`LBManager::syncResumeSteps()` across element modes, manual `CkStartLB`,
+`TreeLB` (`3level.json` and default 3-level tree), `+LBPeerDecision`,
+`+LBForceBatches`, `DistributedLB`, and `DiffusionLB`, both under the default
+and under `+LBNoSyncResume`. Its `-hold 0` rows (one process x 4 PEs and 2 x 2;
+GreedyCentralLB with every element calling AtSync and with a single trigger,
+TreeLB, DiffusionLB) check the resume on every PE: the elements on PE 0 hold
+the moves of step 0 with `ReadyMigrate(false)`, and at quiescence the
+destination of each held move must not have resumed step 0
+(`LBManager::resumeEpoch`, per PE) in either mode, and the most steps any PE
+has resumed must be 0, or 1 under `+LBNoSyncResume`. Under `+LBNoSyncResume`
+the destination check is what tests a balancer's arrival counts (DiffusionLB's
+`arrivalsByRank`, read only in that mode). DistributedLB cannot run `-hold`:
+it starts its own quiescence detection inside the step, and one detection
+runs every pending callback.
 
 A CentralLB decision can run in batches, one after another
 (`CentralLB::batchDecision`, `ReleaseNextBatch`): on a GPU build when the
@@ -318,7 +339,8 @@ ends on the ledger in `LBManager`
 
 An ack that matches no entry aborts; `ledgerWatch` (once a second) prints the
 outstanding entries of a ledger that has not drained after two minutes, and
-every minute after (ten seconds with `+LBDebug`; never with `++quiet`). The
+every minute after (ten seconds with `+LBDebug`; the first wait is
+`+LBStallReportDelay` when given; never with `++quiet`). The
 key is (location manager group, element id) because element ids are unique
 only within one location manager. A source's MigrationDone no longer waits for
 its own arrivals; the global resume waits for every source's ledger, which
@@ -326,6 +348,37 @@ covers every arrival. At other steps, DistBaseLB counts its own
 arrivals as before, a dropped move's `MissMigrate` among them; a dropped move
 under the ledger is retired there and never reaches `MoveDropped`. CentralLB
 and TreeLB never open a ledger.
+
+CentralLB and TreeLB have a stall report instead. Each calls
+`LBManager::arrivalWaitBegin` when the PE learns its moves
+(`ProcessReceiveMigration`, `ProcessMigrationDecision`, TreeLB's level-0
+`receiveDecision`), and `LBManager::ResumeClients` clears it. The same
+once-a-second callback (`arrivalWatch`, from `ledgerWatch`) prints once per
+step, after the ledger's first delay, the arrivals this PE still waits for
+(`BaseLB::outstandingArrivals`) and the elements on this PE whose ordered
+move has not left (`lbOrderedTo` set; `CkReportHeldLBMoves`, with the reason:
+a closed migration window, migration holds, a move left in `nextPe` after the
+window was opened outside an entry method, or a queued move). Moves of
+elements that joined with `AtSync(0)` are counted apart, since the step does
+not wait for them. At a step resumed together (under synchronized resume, and
+at a step that carries a rescale request whatever the flag, `step_rescale`),
+when the PE waits for an arrival or holds a move the step waits for, it adds
+that no PE resumes before the step's moves have landed, and either that
+`+LBNoSyncResume` gives per-PE resume or, at a rescale step, that the step
+resumes together under `+LBNoSyncResume` too. A PE with neither prints
+nothing and looks again a second later, so a slow step on many PEs prints only
+where the moves are.
+`LBManager::arrivalWaitReportedForTest` says whether the report printed;
+lbsweep's `sync_resume_check -stall 1` (with `+LBStallReportDelay 0`) holds
+one move with `ReadyMigrate(false)` and checks the lines of both PEs. The report only prints; it changes no protocol state. Its usual
+cause is a move that leaves only after some `ResumeFromSync`: under
+synchronized resume no PE resumes until the step's moves have landed, so such
+a move never leaves. Under `+LBNoSyncResume` a source PE has usually resumed
+and cleared its report by then, so only the destination's outstanding
+arrivals are printed, not the held elements; DistributedLB and DiffusionLB
+then end the step on arrival counts and print no stall report. HybridBaseLB
+opens no ledger and does not call `arrivalWaitBegin`, so it has neither
+report.
 
 ## Peer decision
 
@@ -603,7 +656,7 @@ record by its sender's factor (`LBCommTable::GetCommData(data, scale)`). Under
 the barrier span and window coincide. Device load is not scaled.
 
 Every PE ends its CUPTI round (`hapiCuptiRoundOver`, from `MigrationDoneImpl`):
-without `+LBSyncResume` a PE can take its next sample before another PE of its
+under `+LBNoSyncResume` a PE can take its next sample before another PE of its
 process ends the round, and would read the round's map. The first call resets
 the round's build; a sampler's build since then stays.
 
