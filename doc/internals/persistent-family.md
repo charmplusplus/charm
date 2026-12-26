@@ -1424,9 +1424,9 @@ and the put's bytes, and send it with `sendData`: an array message to
 policy `CkArray_IfNotThere_abortdeleted`, as the control messages: the
 element's home decides, and a message for an element its home knows was
 deleted is passed to the entry's `ifDeleted` hook (`dataDeleted`, which counts
-it, or aborts for a get: `getToDeleted`, rule M93, Kale's decision Q207, as
+it, or aborts for a get: `getToDeleted`, rule M120, Kale's decision Q207, as
 `handleOwnerData` does for a get that finds a newer owner at the index).
-Rule M93 also aborts at the origin (`getUnanswered`, one function for every
+Rule M120 also aborts at the origin (`getUnanswered`, one function for every
 site): in `getMsg` when the owner's array is destroyed on the get's PE
 (`sendData` would drop the request), and in `CkPersistentArrayGone` for a get
 in `msgGets` whose target's entry (`CkMsgGet::key`) is not yet ended by its

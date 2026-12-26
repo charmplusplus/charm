@@ -656,10 +656,10 @@ void dataLate(const CkPersistentObj* po, const DataHdr* h, const char* what, uin
 
 // A get whose owner element was deleted, or whose array was destroyed,
 // before the get was answered: its reply may never come, and the origin's
-// destination would stay unwritten (M93, Q207).
+// destination would stay unwritten (M120, Q207).
 [[noreturn]] void getUnanswered(const CkObjId& origin, const char* how) {
   char b[96];
-  CkAbort("CkGet: by %s, through a target of an array element %s (+region_messages) [combo M93]: the get may "
+  CkAbort("CkGet: by %s, through a target of an array element %s (+region_messages) [combo M120]: the get may "
           "never be answered. Delete an owner, or destroy its array, only after the destroy callbacks of its "
           "regions, which wait for the gets issued before the destroy\n",
           describe(origin, b, sizeof(b)), how);
@@ -3842,7 +3842,7 @@ void CkPersistentArrayGone(CkArrayID aid) {
       }
     }
     if (erased) noteOriginArrayGone(po, mgr);
-    // M93: a get through a target of that array whose region's destroy has not
+    // M120: a get through a target of that array whose region's destroy has not
     // reached the origin (an entry not ended) may be lost; one whose destroy
     // did was waited for by that destroy, and its reply is on its way
     for (const auto& kv : po->msgGets) {

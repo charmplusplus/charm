@@ -12452,7 +12452,7 @@ the transport does:
 - **Deleting an owner.** A put or signal that reaches an owner element after
   its deletion is dropped (deleting an owner is legal); its region's destroy
   does not wait for it. A get that reaches a deleted owner aborts, naming the
-  origin (cell M93), and so does a get through a target of an array that is
+  origin (cell M120), and so does a get through a target of an array that is
   destroyed before the get completes, or before it is issued: delete an
   owner, or destroy its array, only after the destroy callbacks of its
   regions, which wait for the gets issued before the destroy.
