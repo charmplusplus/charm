@@ -145,6 +145,12 @@ public:
 	callbackType type;
 	callbackData d;
 
+	// After a rescale that changed the PEs: gives the target its new PE or
+	// process number. If the target left, the callback becomes invalid.
+	void rescaleRenumber();
+	// The PE that rescaleRenumber would renumber, or -1.
+	int rescalePe() const;
+
 	bool operator==(const CkCallback & other) const {
 	  if(type != other.type)
 	    return false;

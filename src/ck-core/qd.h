@@ -20,6 +20,13 @@ class QdState {
     int nChildren;
     int parent;
     std::vector<int> children;
+    int nWaiting = 0; // QD messages that wait for the PE to be idle
+    void buildTree() {
+      nChildren = CmiNumSpanTreeChildren(CmiMyPe());
+      parent = CmiSpanTreeParent(CmiMyPe());
+      children.resize(nChildren);
+      if (nChildren != 0) CmiSpanTreeChildren(CmiMyPe(), children.data());
+    }
   public:
     CmiInt8 oldCount;
 
@@ -29,13 +36,7 @@ class QdState {
       oldCount = -1; // should not match the first time
       callbacks = new PtrQ();
       _MEMCHECK(callbacks);
-      nChildren = CmiNumSpanTreeChildren(CmiMyPe());
-      parent = CmiSpanTreeParent(CmiMyPe());
-      if (nChildren != 0) {
-	children.resize(nChildren);
-	_MEMCHECK(children.data());
-	CmiSpanTreeChildren(CmiMyPe(), children.data());
-      }
+      buildTree();
       /* CmiPrintf("[%d] n:%d parent:%d - %d %d %d %d %d %d.\n", CmiMyPe(), nChildren, parent, nChildren?children[0]:-1, nChildren?children[1]:-1, nChildren?children[2]:-1, nChildren?children[3]:-1, nChildren?children[4]:-1, nChildren?children[5]:-1); */
     }
     void propagate(QdMsg *msg) {
@@ -75,6 +76,16 @@ class QdState {
     void markProcessed(void) { oProcessed = mProcessed; }
     int isDirty(void) { return ((mProcessed > oProcessed) || cDirty); }
     void subtreeSetDirty(char d) { cDirty = cDirty || d; }
+    void waiting(int n) { nWaiting += n; }
+    // A quiescence detection is in progress on this PE.
+    bool active() const { return stage != 0 || nWaiting != 0; }
+    // The number of PEs changed, with no message counted anywhere and no
+    // detection in progress.
+    void rescaleReset() {
+      flushStates();
+      oldCount = -1;
+      buildTree();
+    }
     void flushStates() {
       stage = mCreated = mProcessed = nReported = 0;
       cCreated = 0; cProcessed = 0; cDirty = 0;

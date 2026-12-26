@@ -1616,6 +1616,7 @@ void _initCharm(int unused_argc, char **argv)
 	// Registered in every run, so that handler indices do not depend on
 	// +rescalable or the build option.
 	CmiAssignOnce(&_ckRescalePointHandlerIdx, CmiRegisterHandler((CmiHandler)_ckRescalePointHandler));
+	CmiAssignOnce(&_ckRescaleStateHandlerIdx, CmiRegisterHandler((CmiHandler)_ckRescaleStateHandler));
 	_ckModuleInit();
 
 	CldRegisterEstimator((CldEstimator)_charmLoadEstimator);
@@ -1939,6 +1940,9 @@ void _initCharm(int unused_argc, char **argv)
                   faultFunc(_restartDir, msg);
                   CkFreeMsg(msg);
                 }
+	}else if (CmiRescaleJoining()) {
+		// The job that takes this process in sends what the main chares
+		// created (ckrescale.C).
 	}else if(CkMyPe()==0){
 #if CMK_WITH_STATS
 		_allStats = new Stats*[CkNumPes()];
@@ -2078,6 +2082,11 @@ int charm_main(int argc, char **argv)
     ConverseInitRescalable(argc, argv, (CmiStartFn) _initCharm);
     return 0;
   }
+  for (int i = 1; i < argc; i++)
+    if (!strcmp(argv[i], "+newcomer") || !strcmp(argv[i], "+coordinator")) {
+      fprintf(stderr, "Error: %s needs +rescalable\n", argv[i]);
+      return 1;
+    }
   ConverseInit(argc, argv, (CmiStartFn) _initCharm, 0, 0);
 
   return 0;

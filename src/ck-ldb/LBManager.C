@@ -26,6 +26,7 @@ void LBObjLoadsCcsHandler(char* msg);
 
 #include "CentralLB.h"
 #include <cstdarg>
+#include <climits>
 
 CkGroupID _lbmgr;
 // CkLBSetAsync called before the LBManager group exists (see LBMgrInit):
@@ -484,6 +485,11 @@ void _loadbalancerInit()
                    "Load balancing steps at which a rescale request may be postponed before "
                    "it is refused (default 10)");
   if (_lb_args.rescaleMaxPostponements() < 1) _lb_args.rescaleMaxPostponements() = 1;
+  // A test option, not in the manual (doc/internals/rescale.md).
+  _lb_args.rescaleTestEvacuate() =
+      CmiGetArgFlagDesc(argv, "+rescale_test_evacuate",
+                        "A rescale request may drop PEs; its step empties them and the PE count "
+                        "stays (test option)");
 
   // both +LBDebug and +LBDebug level should work
   if (!CmiGetArgIntDesc(argv, "+LBDebug", &_lb_args.debug(),
@@ -625,6 +631,7 @@ void LBManager::initnodeFn()
   _registerCommandLineOpt("+LBScatterThreshold");
   _registerCommandLineOpt("+LBDebug");
   _registerCommandLineOpt("+rescale_max_postponements");
+  _registerCommandLineOpt("+rescale_test_evacuate");
   _registerCommandLineOpt("+LBPrintSummary");
   _registerCommandLineOpt("+LBNoBackground");
   _registerCommandLineOpt("+LBObjOnly");
@@ -1042,6 +1049,26 @@ void LBManager::set_avail_vector(const std::vector<char>& bitmap)
   set_avail_vector(bitmap.data());
 }
 
+void LBManager::stepAvailVector(std::vector<char>& bitmap) const
+{
+  get_avail_vector(bitmap);
+  // Empty when none is pending. A step that follows a rescale carries no request.
+  static const std::vector<char> none;
+  const std::vector<char>& keep = rescale_follow_up ? none : rescale_pending.keep;
+  int available = 0;
+  for (int pe = 0; pe < (int)bitmap.size(); pe++)
+  {
+    if (pe < (int)keep.size() && !keep[pe]) bitmap[pe] = 0;
+    available += bitmap[pe] != 0;
+  }
+  if (available == 0)
+    CkAbort("CkRescaleRequest: request %d drops every PE that "
+            "set_avail_vector leaves available, so no PE is available at its load balancing "
+            "step [combo P55]: keep one of those PEs in the request, or make another PE "
+            "available with set_avail_vector\n",
+            rescale_pending.seq);
+}
+
 // Outside PE 0's process the process's vector follows the decisions.
 void LBManager::setDecidedAvail(const char* bitmap)
 {
@@ -1293,6 +1320,7 @@ void LBManager::ResumeClients()
   // the step is outstanding here: the global resume waits for every arrival.
   step_sync_resume = false;
   step_rescale = 0;
+  step_rescale_drops = step_rescale_adds = rescale_follow_up = false;
   if (_lb_args.metaLbOn())
   {
     if (metabalancer == NULL)
@@ -1587,6 +1615,9 @@ int LBRegisterObjUserData(int size) { return CkpvAccess(lbobjdatalayout).claim(s
 /* No-restart rescale requests (doc/internals/rescale.md, "The request and the
    load balancing step"). */
 
+const char* CkGroupWithoutMigCtor();  // ckcheckpoint.C
+const char* CkGroupRescaleRefusal(const char** name);  // ckcheckpoint.C
+
 // init.C
 bool _ckInitDone();
 bool _ckExitStarted();
@@ -1604,13 +1635,15 @@ const char* const kRemedyHolds =
 const char* const kRemedyAsync =
     "join the steps with AtSync() instead of AtSync(0) or AtSyncStart(0) while a request "
     "is pending [combo M57]";
+const char* const kRemedyReady =
+    "call ReadyMigrate(true) before the step in the elements on the PEs a request drops";
 const char* const kRemedyProgramPoint =
     "do not order rescale points with CkRescaleOrderPoint while a request is pending";
 // Reconverse's vote returns only that it postponed; its warning names the entry.
 const char* const kRemedyVote =
     "close what that warning names before the step: pause reductions (CkRescaleOnRequest), "
     "release held zero-copy post transfers, let migrations and post messages finish, "
-    "destroy regions and channels";
+    "destroy regions and channels, create elements that held messages wait for";
 
 // Sends a reply. The caller has updated its state: the callback may run
 // inline and request again.
@@ -1652,21 +1685,40 @@ bool rescaleStepCause(const int* v, char* buf, size_t n, const char** remedy)
   add(v[LBManager::kRescaleArrivals],
       "%s%d elements that joined with AtSync(0) or AtSyncStart(0) were still migrating",
       kRemedyAsync);
+  add(v[LBManager::kRescaleBuffered],
+      "%s%d moves off an unavailable PE had not left (ReadyMigrate(false), or a released "
+      "migration hold's resume)", kRemedyReady);
   return *remedy != nullptr;
 }
 
 }  // namespace
 
-void LBManager::rescaleStepValues(int* v, const IrrGroup* balancer, int pendingArrivals)
+int LBManager::rescaleSendSections(const CkCallback& arrived) const
 {
+  return step_rescale_drops ? CkSectionsSend(decided_avail, arrived) : 0;
+}
+
+void LBManager::rescaleStepValues(RescaleStepData* d, const IrrGroup* balancer,
+                                   int pendingArrivals) const
+{
+  int* v = d->values;
   _ckRescaleRefusedState(v + kRescaleRegions);
   v[kRescaleAsync] = _lb_args.lbAsync() ? 1 : 0;
   v[kRescalePeriod] = _lb_args.lbperiod() != -1.0 ? 1 : 0;
   v[kRescaleRounds] = (int)CkReductionOpenRounds(balancer);
   const CkReductionCounts& r = CkpvAccess(_ckReductionCounts);
+  v[kRescaleTrees] = step_rescale_drops ? CkSectionsRefusingRemoval(decided_avail) : 0;
   v[kRescaleSections] = (int)(r.sectionContributed - r.sectionReduced);
   v[kRescaleHolds] = (int)CkMigrationHeldRecords();
   v[kRescaleArrivals] = pendingArrivals;
+  d->left[0] = 0;
+  long buffered = 0;
+  v[kRescaleLeft] = (step_rescale_drops || _lb_args.rescaleTestEvacuate()) &&
+                            !decided_avail[CkMyPe()]
+                        ? (int)CkLocalElements(d->left, sizeof(d->left), &buffered)
+                        : 0;
+  v[kRescaleBuffered] = (int)buffered;
+  d->leftPe = v[kRescaleLeft] > 0 ? CkMyPe() : INT_MAX;
 }
 
 // The reason a request is refused, or nullptr: from what PE 0 knows by itself,
@@ -1694,12 +1746,51 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
     return "the request names PE 0 as leaving [combo P25]: PE 0 stays in every rescale; keep it";
   int kept = 0;
   for (int pe = 0; pe < CkNumPes(); pe++) kept += req.keep.empty() || req.keep[pe] != 0;
-  if (req.targetNumPes != CkNumPes() || kept != CkNumPes())
+  const int joining = req.targetNumPes - kept;
+  if (joining < 0)
   {
-    snprintf(buf, n, "the request asks for %d PEs and keeps %d of the %d: this version carries "
-             "out the no-op rescale only (%d PEs, every PE kept) [combo P26]",
-             req.targetNumPes, kept, CkNumPes(), CkNumPes());
+    snprintf(buf, n, "the request asks for %d PEs and keeps %d of the %d: the target must be at "
+             "least the number of PEs kept [combo P26]", req.targetNumPes, kept, CkNumPes());
     return buf;
+  }
+  const int waiting = joining > 0 ? CkRescaleWaiting() : 0;
+  if (waiting < joining)
+  {
+    snprintf(buf, n, "the request asks for %d PEs and keeps %d, and %d processes wait to join "
+             "[combo P26]: start the job with +coordinator <host>:<port> and the new processes with "
+             "+newcomer too, and request again when CkRescaleWaiting() counts them",
+             req.targetNumPes, kept, waiting);
+    return buf;
+  }
+  if (joining > 0 && (why = CkGroupWithoutMigCtor()) != nullptr)
+  {
+    snprintf(buf, n, "the request adds PEs, and the group or nodegroup %s cannot be created there "
+             "[combo P26]: give it a migration constructor and a pup routine", why);
+    return buf;
+  }
+  // +rescale_test_evacuate only empties the PEs.
+  if ((kept < CkNumPes() || joining > 0) && !_lb_args.rescaleTestEvacuate())
+  {
+    why = CmiRescaleMembershipRefusal();
+    if (why != nullptr)
+    {
+      snprintf(buf, n, "the request keeps %d of the %d PEs, and this run cannot change its PEs: %s "
+               "[combo P26]", kept, CkNumPes(), why);
+      return buf;
+    }
+    const char* name = nullptr;
+    if ((why = CkGroupRescaleRefusal(&name)) != nullptr)
+    {
+      snprintf(buf, n, "the request changes the PEs, and the group or nodegroup %s does not "
+               "support that: %s [combo P26]", name, why);
+      return buf;
+    }
+    if (!req.keep.empty() && !req.keep[_lb_args.central_pe()])
+    {
+      snprintf(buf, n, "the request removes PE %d, where the central balancer runs (+LBCentPE) "
+               "[combo P26]: keep it, or run without +LBCentPE", _lb_args.central_pe());
+      return buf;
+    }
   }
 #if CMK_MEM_CHECKPOINT
   return "a rescale request (+rescalable) in a build with the in-memory checkpoint "
@@ -1751,6 +1842,11 @@ const char* LBManager::rescaleRefusal(const RescaleRequest& req, const int* v, c
              "are live in the job: a rescale (+rescalable) with regions, counters or targets "
              "is not supported [combo M30]; destroy them (wait for their destroy callbacks) "
              "before requesting a rescale", when, v[kRescaleRegions]);
+  else if (v[kRescaleTrees] > 0)
+    snprintf(buf, n, "%s, %d sections delegated to CkMulticastMgr cannot be kept when these PEs leave "
+             "[combo P49]: they are group or CkDyn sections, or their "
+             "reduction client is on a PE that is unavailable at the step: a C function there, or "
+             "an entry method of one group branch or chare there", when, v[kRescaleTrees]);
   else if (v[kRescaleChannels] > 0)
     snprintf(buf, n, "%s, %d device channel ends (CkChannel) exist in the job: a rescale "
              "(+rescalable) with device channels is not supported [combo M32]; destroy the "
@@ -1783,27 +1879,40 @@ int LBManager::rescaleRequest(int targetNumPes, const char* keep, const CkCallba
   }
   RescaleRequest old = std::move(rescale_pending);
   rescale_pending = std::move(req);
-  thisProxy.RescaleAnnounced(seq);
+  thisProxy.RescaleAnnounced(seq, rescale_pending.keep);
   if (old.seq != 0)
     rescaleReply(old.reply, CK_RESCALE_SUPERSEDED, old.seq, -1, old.postponements,
                  "superseded by request %d", seq);
   return seq;
 }
 
-void LBManager::RescaleAnnounced(int seq)
+void LBManager::RescaleAnnounced(int seq, std::vector<char> keep)
 {
   // An older request's announcement, or one already answered here: nothing
   // to run.
   if (seq <= rescale_armed || seq <= rescale_finished) return;
   rescale_armed = seq;
+  rescale_leaving.clear();
+  for (int pe = 0; pe < (int)keep.size(); pe++)
+    if (!keep[pe]) rescale_leaving.push_back(pe);
   const std::vector<CkCallback> callbacks = *CkpvAccess(_rescaleOnRequest);
   for (const CkCallback& cb : callbacks) cb.send(CkDataMsg::buildNew(sizeof(int), &seq));
+}
+
+void LBManager::RescaleHomesInformed(CkReductionMsg* m)
+{
+  delete m;
+  _ckRescaleComplete();
 }
 
 void LBManager::rescaleFinished(int seq)
 {
   if (seq > rescale_finished) rescale_finished = seq;
-  if (rescale_armed <= rescale_finished) rescale_armed = 0;
+  if (rescale_armed <= rescale_finished)
+  {
+    rescale_armed = 0;
+    rescale_leaving.clear();
+  }
 }
 
 int LBManager::rescalePostpone(int step, const char* cause, const char* remedy)
@@ -1825,8 +1934,9 @@ int LBManager::rescalePostpone(int step, const char* cause, const char* remedy)
   return r.seq;
 }
 
-bool LBManager::rescaleAtStep(int seq, const int* v, int step, int* finished)
+bool LBManager::rescaleAtStep(int seq, const RescaleStepData& d, int step, int* finished)
 {
+  const int* v = d.values;
   *finished = 0;
   if (rescale_pending.seq != seq)
   {
@@ -1859,9 +1969,92 @@ bool LBManager::rescaleAtStep(int seq, const int* v, int step, int* finished)
                                 "CkRescaleOrderPoint was in progress", kRemedyProgramPoint);
     return false;
   }
+  // Checked after the postponements: an element whose move off an
+  // unavailable PE waits for its holds is still there.
+  if (v[kRescaleLeft] > 0)
+  {
+    RescaleRequest r = std::move(rescale_pending);
+    rescale_pending = RescaleRequest();
+    *finished = r.seq;
+    rescaleReply(r.reply, CK_RESCALE_REFUSED, r.seq, step, r.postponements,
+                 "%s, an element or singleton chare is on a PE that is unavailable at the step "
+                 "(%d in all): %s "
+                 "[combo P54]: the PEs that a request drops must be "
+                 "empty after the step; make those elements migratable (setMigratable) and "
+                 "balance with +balancer GreedyRefineCentralLB, or keep their PEs",
+                 when, v[kRescaleLeft], d.left);
+    return false;
+  }
   rescale_in_point = std::move(rescale_pending);
   rescale_pending = RescaleRequest();
   return true;
+}
+
+int LBManager::rescaleKindForStep() const
+{
+  const RescaleRequest& r = rescale_pending;
+  if (rescaleSeqForStep() == 0) return 0;
+  const int left = std::count(r.keep.begin(), r.keep.end(), 0);
+  return (left > 0 ? kRescaleDrops : 0) |
+         (r.targetNumPes > CkNumPes() - left ? kRescaleAdds : 0);
+}
+
+std::vector<char> LBManager::rescalePointKeep() const
+{
+  if (_lb_args.rescaleTestEvacuate() || !rescale_in_point.drops()) return {};
+  return rescale_in_point.keep;
+}
+
+void LBManager::rescaleReset()
+{
+  const int n = CkNumPes();
+  // One PE per process: the entry of each PE that stayed moves to its new number.
+  auto renumber = [n](const std::vector<char>& old) {
+    std::vector<char> v(n, 1);
+    for (int pe = 0; pe < (int)old.size(); pe++)
+    {
+      const int now = CmiRescaleNewNode(pe);
+      if (now >= 0) v[now] = old[pe];
+    }
+    return v;
+  };
+  decided_avail = renumber(decided_avail);
+  CmiLock(avail_vector_lock);
+  avail_vector = renumber(avail_vector);
+  CmiUnlock(avail_vector_lock);
+  _lb_args.central_pe() = CmiRescaleNewNode(_lb_args.central_pe());
+  for (BaseLB* lb : loadbalancers)
+    if (lb != nullptr) lb->rescaleReset();
+
+  rescale_pending.reply.rescaleRenumber();
+  rescale_in_point.reply.rescaleRenumber();
+  auto& onRequest = *CkpvAccess(_rescaleOnRequest);
+  for (CkCallback& cb : onRequest) cb.rescaleRenumber();
+  onRequest.erase(std::remove_if(onRequest.begin(), onRequest.end(),
+                                 [](const CkCallback& cb) { return cb.type == CkCallback::invalid; }),
+                  onRequest.end());
+}
+
+int LBManager::rescalePointJoining() const
+{
+  if (_lb_args.rescaleTestEvacuate()) return 0;
+  const auto& keep = rescale_in_point.keep;
+  const int kept = keep.empty() ? CkNumPes()
+                                : keep.size() - std::count(keep.begin(), keep.end(), 0);
+  return rescale_in_point.targetNumPes - kept;
+}
+
+void LBManager::rescaleJoined(int resumeEpoch, int lbIndex)
+{
+  resume_epoch = resumeEpoch;
+  if (lbIndex != currentLBIndex)
+  {
+    loadbalancers.at(currentLBIndex)->turnOff();
+    currentLBIndex = lbIndex;
+    loadbalancers.at(currentLBIndex)->turnOn();
+  }
+  for (BaseLB* lb : loadbalancers)
+    if (lb != nullptr) lb->rescaleJoined();
 }
 
 int LBManager::rescalePointDone(int outcome, int step)
@@ -1871,8 +2064,19 @@ int LBManager::rescalePointDone(int outcome, int step)
   if (outcome == CK_RESCALE_CARRIED_OUT)
   {
     const int seq = r.seq;
+    // A request made meanwhile names the PEs by their old numbers. One made by the
+    // reply callback, which can run inside rescaleReply, does not.
+    RescaleRequest p;
+    if (CmiRescaleMembershipChanged()) std::swap(p, rescale_pending);
     rescaleReply(r.reply, CK_RESCALE_CARRIED_OUT, seq, step, r.postponements,
                  "carried out at step %d, after %d postponements", step, r.postponements);
+    if (p.seq != 0)
+    {
+      rescaleReply(p.reply, CK_RESCALE_REFUSED, p.seq, step, p.postponements,
+                   "request %d changed the number of PEs to %d first: request again", seq,
+                   CkNumPes());
+      return p.seq;
+    }
     return seq;
   }
   if (rescale_pending.seq != 0)
@@ -1896,6 +2100,12 @@ int CkRescaleRequest(int targetNumPes, const char* keep, const CkCallback& reply
             "mainchare constructor) [combo P23]: request the rescale from an entry method "
             "after startup\n");
   return LBManager::Object()->rescaleRequest(targetNumPes, keep, reply);
+}
+
+std::vector<int> CkRescaleLeavingPes()
+{
+  LBManager* m = LBManager::Object();
+  return m != nullptr ? m->rescaleLeaving() : std::vector<int>();
 }
 
 int CkRescaleArmed()

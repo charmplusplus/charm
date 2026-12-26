@@ -18,6 +18,7 @@ module CkMulticast {
     entry void teardown(CkSectionInfo sid);
     entry void freeup(CkSectionInfo sid, int expected);
     entry [expedited] void recvSectionClient(std::vector<CkSectionInfo> secs, bool hasCb, CkCallback cb, int srcPe, unsigned int seq);
+    entry void recvRecords(int srcPe, std::vector<char> bytes, CkCallback arrived);
     // multicast
     entry [expedited, notrace] void recvMsg(multicastGrpMsg *m);
     entry [expedited, notrace] void recvFromRemote(multicastGrpMsg *m);

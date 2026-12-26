@@ -1,0 +1,110 @@
+mainmodule shrink {
+  extern module CkMulticast;
+  readonly CProxy_Main mainProxy;
+  readonly CProxy_Cell cells;
+  readonly CProxy_Cell twins;
+  readonly CProxy_Branch branches;
+  readonly CProxy_NodeBranch nodeBranches;
+  readonly CProxy_Extra extras;
+  readonly CProxy_Demand demands;
+  readonly CProxy_Slot slots;
+  readonly int numCells;
+  readonly bool startup;
+  readonly bool setClientOften;
+  readonly bool cross;
+  readonly bool half;
+  readonly CkGroupID mcastId;
+  readonly CProxySection_Cell sectionProxy;
+  message SectionMsg;
+  mainchare Main {
+    entry Main(CkArgMsg *m);
+    entry void next();
+    entry void inserted();
+    entry void halfDone();
+    entry void earlyArrived();
+    entry [reductiontarget] void sum(CmiInt8 s);
+    entry [reductiontarget] void sectionSum(CmiInt8 s);
+    entry [reductiontarget] void partSum(CmiInt8 s);
+    entry [reductiontarget] void ownDone();
+    entry [reductiontarget] void lateSectionSum(CmiInt8 s);
+    entry void passed();
+    entry [reductiontarget] void census(int n[len], int len);
+    entry [reductiontarget] void branchCount(int n);
+    entry [reductiontarget] void nodeBranchCount(int n);
+    entry void replied(CkDataMsg *m);
+    entry [reductiontarget] void lateCount(int n);
+    entry [reductiontarget] void extraCount(int n);
+    entry [reductiontarget] void slotCount(int n);
+    entry [reductiontarget] void freshCount(int n);
+    entry [reductiontarget] void lateNodeCount(int n);
+    entry void lateNodeMade(CkGroupID g);
+    entry void pingLateNodes();
+    entry void heard(int pe, int leaving);
+    entry void workerAnswered(int pe);
+    entry void demandMade();
+    entry void propMade();
+  };
+  array [1D] Cell {
+    entry Cell(bool twin);
+    entry void step(int it, bool balance);
+    entry void recv(int it, CmiInt8 v);
+    entry void balance();
+    entry void section(SectionMsg *m);
+    entry void contributeAgain();
+    entry void multicastOwn();
+    entry void ownSection(SectionMsg *m);
+    entry void release();
+    entry [reductiontarget] void ownSum(CmiInt8 s);
+  };
+  chare Worker {
+    entry Worker();
+    entry void ping();
+  };
+  array [1D] Demand {
+    entry Demand();
+    entry [createhere] void poke();
+  };
+  array [1D] Prop {
+    entry Prop();
+  };
+  array [1D] Slot {
+    entry Slot();
+    entry void count();
+  };
+  array [6D] Extra {
+    entry Extra();
+    entry void early();
+    entry void balance();
+    entry void count();
+  };
+  array [6D] Fresh {
+    entry Fresh(int start);
+  };
+  nodegroup [migratable] LateNode {
+    entry LateNode();
+    entry [exclusive] void ping();
+  };
+  group [migratable] Fixed {
+    entry Fixed();
+  };
+  group [migratable] Late {
+    entry Late();
+    entry void ping();
+  };
+  group [migratable] Branch {
+    entry Branch();
+    entry void make(int round, CProxy_Fresh fresh);
+    entry void pingLate();
+    entry void ping(int it);
+    entry void announced(CkDataMsg *m);
+    entry void makeSection(int cClient, bool lateClient, bool partClients);
+    entry void dynSection(int run);
+    entry void haveSection(CProxySection_Cell s);
+    entry [reductiontarget] void sectionSum(CmiInt8 s);
+    entry void multicast(int it);
+  };
+  nodegroup [migratable] NodeBranch {
+    entry NodeBranch();
+    entry [exclusive] void ping(int it);
+  };
+};

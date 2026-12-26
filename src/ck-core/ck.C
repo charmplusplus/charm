@@ -490,7 +490,7 @@ void CkSectionID::operator=(const CkSectionID &sid) {
 // the restart and its reduction numbers start again at 0.
 void CkSectionInfo::pup(PUP::er &p) {
   p((char *)this, sizeof(*this));
-  if (p.isUnpacking() && _inrestart) {
+  if (p.isUnpacking() && _inrestart && !_ckRescaleJoining()) {
     val = NULL;
     redNo = 0;
   }
@@ -893,6 +893,28 @@ static inline void _invokeEntry(int epIdx,envelope *env,void *obj)
 
 }
 
+// Singleton chares on this PE, and chares elsewhere whose id names this PE.
+long CkLocalSingletons()
+{
+  long n = 0;
+#ifndef CMK_CHARE_USE_PTR
+  for (void *obj : CkpvAccess(chare_objs)) n += obj != NULL;
+  for (VidBlock *v : CkpvAccess(vidblocks)) n += v != NULL && v->getLocalChare() == NULL;
+#endif
+  return n;
+}
+
+void CkSingletonRescaleReset()
+{
+#ifndef CMK_CHARE_USE_PTR
+  for (void *obj : CkpvAccess(chare_objs))
+    if (obj != NULL) ((Chare *)obj)->ckRescaleRenumber();
+  for (VidBlock *v : CkpvAccess(vidblocks))
+    if (v != NULL) v->rescaleRenumber();
+  for (auto &e : CkpvAccess(vmap)) e.second.onPE = CmiRescaleNewNode(e.second.onPE);
+#endif
+}
+
 /********************* Creation ********************/
 
 void CkCreateChare(int cIdx, int eIdx, void *msg, CkChareID *pCid, int destPE)
@@ -1077,6 +1099,12 @@ void _createNodeGroup(CkGroupID groupID, envelope *env)
 
 // new _groupCreate
 
+// The numbers in a group id made on another PE than 0: those of the start of the
+// run, which a rescale does not reuse. Equal to the current ones until PEs leave
+// (then one PE per process).
+static int startNumber(int now) { return _ckRescaleMoved() ? _ckRescaleGroupNode() : now; }
+static int startCount(int now) { return _ckRescaleMoved() ? _ckRescaleStartCount() : now; }
+
 static CkGroupID _groupCreate(envelope *env)
 {
   CkGroupID groupNum;
@@ -1086,7 +1114,7 @@ static CkGroupID _groupCreate(envelope *env)
   if(CkMyPe() == 0)
      groupNum.idx = CkpvAccess(_numGroups)++;
   else
-     groupNum.idx = _getGroupIdx(CkNumPes(),CkMyPe(),CkpvAccess(_numGroups)++);
+     groupNum.idx = _getGroupIdx(startCount(CkNumPes()),startNumber(CkMyPe()),CkpvAccess(_numGroups)++);
   _createGroup(groupNum, env);
   return groupNum;
 }
@@ -1099,7 +1127,7 @@ static CkGroupID _nodeGroupCreate(envelope *env)
   if(CkMyNode() == 0)				// should this be CkMyPe() or CkMyNode()?
           groupNum.idx = CksvAccess(_numNodeGroups)++;
    else
-          groupNum.idx = _getGroupIdx(CkNumNodes(),CkMyNode(),CksvAccess(_numNodeGroups)++);
+          groupNum.idx = _getGroupIdx(startCount(CkNumNodes()),startNumber(CkMyNode()),CksvAccess(_numNodeGroups)++);
   CmiImmediateUnlock(CksvAccess(_nodeGroupTableImmLock));
   _createNodeGroup(groupNum, env);
   return groupNum;

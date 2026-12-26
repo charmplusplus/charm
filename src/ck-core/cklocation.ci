@@ -31,6 +31,9 @@ module CkLocation {
 #endif
     entry [expedited] void requestLocation(const CkArrayIndex& idx, int peToTell);
     entry [expedited] void updateLocation(const CkArrayIndex& idx, const CkLocEntry& e);
+    entry [expedited] void rescaleInformHome(int from, int n, CkArrayIndex idx[n],
+                                             CkLocEntry e[n]);
+    entry [expedited] void rescaleHomeInformed();
     entry void reclaimRemote(const CkArrayIndex& idx, CmiUInt8 id, int deletedOnPe, int epoch,
                              CmiUInt8 life);
     // Tranche allocator for hashed-kind element ids (PE 0 is the allocator).

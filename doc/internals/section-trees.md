@@ -131,14 +131,70 @@ seeds with the order switched off; with 40 rounds, 10 of 20). The same test cove
 while sub-section results are arriving, a client set from inside an inline
 client, and the load balancer's record of a multicast sent off home.
 
-Rescaling (`rescale.md`) carries out only the no-op rescale, in which every
-PE stays, so a home PE is never removed. A rescale that removes PEs will
-have to move the records and root entries of the sections homed there. It
-will also have to reset the forwarding order (`seqTo`, `seqFrom`, `early`),
-which is keyed by PE number: after a renumbering a survivor's `seqTo` no
-longer matches the home's `seqFrom` for its new number, and a newcomer that
-reuses a number starts below it. Until then such a rescale is refused at
-the request ([feature-combinations.md](feature-combinations.md), P26 and P49).
+## Rescale
+
+A proxy's cookie, whose copies are anywhere in the program's data, names the
+section by a pair that never changes: the address of its record on its first
+home PE, and the number that PE's process had at the start of the run
+(`_ckRescaleStartNode`; a process that joined has the next number no process
+had before). `sectionHomes`, the same on every PE, gives for each such number
+the PE that has its sections now; it is empty, and the number is the PE,
+until a rescale changes the PEs. On that PE the record is at the address in
+the cookie if the PE made the section, else in `inherited`.
+
+A rescale (`rescale.md`) in which every PE stays leaves the sections as they
+are. One that adds PEs only adds them to `sectionHomes`; they get the table
+from PE 0.
+
+A PE that leaves hands its sections over. At the end of a step that carries a
+request to remove PEs, every unavailable PE sends the records of its array
+sections (name, members, branching factor, reduction number, client; the
+records of a cross-array section together, with its final client) to one
+of the available PEs, `heirOf`, which every PE computes from the step's
+availability vector (`CkSectionsSend`). It contributes its values for the
+step (`CentralLB::RescaleSectionsArrived`) after the answer, so the rescale
+point is ordered when every record has arrived. The receiver keeps them
+packed, and unpacks them only in a rescale in which the sender leaves and it
+is the sender's heir: a request can be refused after its step has sent the
+records, and at the next request the heir of the same PE can be another one.
+At the rescale point a PE that leaves packs its records once more; if the
+bytes differ from those it sent (a section was made, given another client or
+used for a reduction), the point is postponed (vote entry 8), and the next
+step sends them again.
+
+The sub-sections of a cross-array section have the same home, so they get the
+same next home, which makes a new final reducer and shared callback for them
+(`pupSection`). The result of one sub-section can wait in the reducer
+for the others. Each result counts there as a section contribution until the
+last one arrives, so the vote postpones the point while one waits.
+
+After a rescale that removes PEs, `rescaleReset` runs on every PE that stays.
+Nothing is in flight then: the vote at the rescale point has found no section contribution open
+and no entry method message (entries 2 and 6). It
+
+- unpacks the records from PEs that left into `homes` and `inherited`;
+- replaces each section's root entry by a new one, as a rebuild does, with
+  `needRebuild` 2, so that the section's next multicast builds a tree over the
+  PEs of now. The new entry has the old one's member list, branching factor,
+  reduction number and client, whose PE is renumbered;
+- frees every other tree entry;
+- clears `seqTo` and `seqFrom`, which are keyed by PE number;
+- adds 1 to `_ckSectionEpoch`, the number of rescales that removed PEs. A PE
+  that joins gets the number from PE 0.
+
+`sectionsRefusingRemoval` counts the sections that cannot be kept, and the
+request is refused at its step ([combo P49],
+[feature-combinations.md](feature-combinations.md)): group sections, whose
+member list is PE numbers, and sections whose client runs on a PE that is
+unavailable at the step (a C function there, or an entry
+method of one group branch, nodegroup branch or chare there; `clientStays`).
+It is refused too on any PE that has made a CkDyn section ([ckdyn.md](ckdyn.md),
+"Sections"): `CkDynMgr`'s table and its section ids hold PE numbers.
+
+A member's cookie names a tree entry that is gone. The cookie holds the epoch
+it was made in, and `contribute` aborts when that is not the present one: the
+first contribution to a section after PEs were removed follows a multicast.
+Later contributions need none.
 
 The proxy itself holds the manager's group id, not a pointer to a branch
 (`CProxy::ckDelegatedTo` in `charm++.h` looks the calling PE's branch up at

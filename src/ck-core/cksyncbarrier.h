@@ -52,6 +52,13 @@ private:
   int atCount = 0;
   int curEpoch = 0;
   int curKickEpoch = 0;
+
+public:
+  // For a PE that joins a running job (ckrescale.C): the epoch of the others.
+  int epoch() const { return curEpoch; }
+  void setEpoch(int e) { curEpoch = curKickEpoch = e; }
+
+private:
   bool on = false;
   bool isRank0pe = CkMyRank() == 0;
   bool receivedFromLeft = false;

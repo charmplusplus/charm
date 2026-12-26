@@ -19,6 +19,9 @@
 
 // ----------- CkSectionInfo -----------
 
+/// The number of rescales of this run that removed PEs
+extern int _ckSectionEpoch;
+
 /**
  * Contains array/group ID for a section, and state information for CkMulticast
  * to manage the section. This object is also referred to as the section "cookie".
@@ -31,18 +34,21 @@ public:
   void *val;
   /// Array/group ID of the array/group that has been sectioned
   CkGroupID aid;
-  /// The PE that val is valid on
+  /// The PE that val is valid on. In a section proxy, with val, the section's
+  /// name: the number its first home PE had at the start of the run.
   int pe;
   /// Counter tracking the last reduction that has traversed this section (used by CkMulticast)
   int redNo;
+  /// _ckSectionEpoch when val was made: a tree entry of an older one is gone
+  int epoch;
 
-  CkSectionInfo() : val(NULL), pe(-1), redNo(0) { aid.setZero(); }
+  CkSectionInfo() : val(NULL), pe(-1), redNo(0), epoch(_ckSectionEpoch) { aid.setZero(); }
 
   CkSectionInfo(CkArrayID _aid, void *p = NULL)
-    : val(p), aid(_aid), pe(CkMyPe()), redNo(0) { }
+    : val(p), aid(_aid), pe(CkMyPe()), redNo(0), epoch(_ckSectionEpoch) { }
 
   CkSectionInfo(int e, void *p, int r, CkArrayID _aid)
-    : val(p), aid(_aid), pe(e), redNo(r) { }
+    : val(p), aid(_aid), pe(e), redNo(r), epoch(_ckSectionEpoch) { }
 
   bool operator==(const CkSectionInfo &other) const {
     return (val == other.val && aid == other.aid && pe == other.pe && redNo == other.redNo);

@@ -5,7 +5,9 @@
 #include <functional>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 class mCastEntry;
 struct mCastRoot;
 
@@ -46,6 +48,20 @@ class CkMulticastMgr: public CkDelegateMgr
         /// pupped, like the entries and records.
         std::unordered_map<int, unsigned int> seqTo, seqFrom;
         std::map<std::pair<int, unsigned int>, std::function<void()> > early;
+        /// The records of the sections homed here, and every tree entry on this PE
+        std::vector<mCastRoot *> homes;
+        /// Those of homes that came from a PE that left, by the section's name
+        std::map<std::pair<int, void *>, mCastRoot *> inherited;
+        /// Packed records from PEs that may leave (recvRecords)
+        std::map<int, std::vector<char> > records;
+        std::vector<char> sentRecords;  // what sendRecords last sent
+        std::vector<char> packRecords() const;
+        std::unordered_set<mCastEntry *> entries;
+        mCastEntry *keepEntry(mCastEntry *e) { entries.insert(e); return e; }
+        void setProxyCookie(CkSectionInfo &c, mCastEntry *entry);
+        mCastRoot *findRecord(int home, void *name, const char *what);
+        mCastRoot *homeRecord(const CkSectionInfo &s, const char *what);
+        mCastRoot *localRecord(const CkSectionInfo &s, const char *what);
         void inOrder(int srcPe, unsigned int seq, std::function<void()> op);
 
     public:
@@ -62,6 +78,14 @@ class CkMulticastMgr: public CkDelegateMgr
 		p|split_size;
 		p|split_threshold;
 	}
+
+        // ------------------------- Rescale (doc/internals/section-trees.md) ------------------------
+        int sectionsRefusingRemoval(const std::vector<char> &stays) const;
+        bool sectionsChanged() const { return packRecords() != sentRecords; }
+        int sendRecords(const CkCallback &arrived);
+        /// entry
+        void recvRecords(int srcPe, const std::vector<char> &bytes, const CkCallback &arrived);
+        void rescaleReset();
 
         // ------------------------- Spanning Tree Setup ------------------------
         /// Stuff section member info into CkSectionInfo and call initCookie for the tree building

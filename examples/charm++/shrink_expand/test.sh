@@ -11,6 +11,10 @@
 #                 payloads are refused with seq=0;
 #   rescale-short the run can rescale: a same-size request is carried out
 #                 and a request for one more PE is refused with [combo P26];
+#   resize        the run has 2 processes and a coordinator, which this script
+#                 starts: PE 1 is removed, a process that joins makes it 2 PEs
+#                 again, and PE 1 is removed again. JOIN is the command that
+#                 starts the server on one process, COORD the coordinator;
 #   supersede     the server holds its Cells until request 2 is announced
 #                 (-hold 2): a first client's request is superseded by a
 #                 second client's, which is carried out;
@@ -22,6 +26,19 @@
 # exited 60 s after quit.
 mode=$1; shift
 out=server.out
+if [ "$mode" = resize ]; then
+  CHARM_COORDINATOR_TOKEN=test-$$; export CHARM_COORDINATOR_TOKEN
+  $COORD --port 0 --initial-size 2 2> coord.out &
+  cpid=$!
+  trap 'kill $cpid; wait $cpid 2>/dev/null; rm -f coord.out join.out' EXIT
+  cport=
+  while [ -z "$cport" ]; do
+    kill -0 $cpid 2>/dev/null || { cat coord.out; echo "test.sh: no coordinator"; exit 1; }
+    cport=$(sed -n 's/.*listening on port \([0-9]*\),.*/\1/p' coord.out)
+    [ -n "$cport" ] || sleep 0.1
+  done
+  set -- "$@" +coordinator 127.0.0.1:$cport
+fi
 "$@" ++server-port 0 > "$out" 2>&1 &
 spid=$!
 # The launcher (testrun) runs the server as its child; in a 2-process run the
@@ -68,13 +85,33 @@ rescale)
   expect "^client: rescale: REFUSED seq=4 step=-1 postponements=0: the request asks for 0 PEs.*\[combo P26\]" rescale 0 all 60
   expect "^client: rescale: REFUSED seq=5 step=-1 postponements=0: the request asks for -1 PEs.*\[combo P26\]" rescale -1 all 60
   if [ "$npes" -gt 1 ]; then
-    expect "^client: rescale: REFUSED seq=6 step=-1 postponements=0: the request asks for $npes PEs and keeps $((npes - 1)) of the $npes.*\[combo P26\]" rescale "$npes" "1${all#??}0" 60
+    expect "^client: rescale: REFUSED seq=6 step=-1 postponements=0: the request asks for $npes PEs and keeps $((npes - 1)), and 0 processes wait to join.*\[combo P26\]" rescale "$npes" "1${all#??}0" 60
     expect "^client: rescale: REFUSED seq=7 step=-1 postponements=0: the request names PE 0 as leaving \[combo P25\]" rescale "$npes" "0${all#?}" 60
   else
     expect "^client: rescale: REFUSED seq=6 step=-1 postponements=0: the request names PE 0 as leaving \[combo P25\]" rescale 1 0 60
   fi
   expect "^client: raw: REFUSED seq=0 step=-1 postponements=0: the payload has 3 bytes" raw 3 60
   expect "^client: raw: REFUSED seq=0 step=-1 postponements=0: the payload has $((8 + npes)) bytes and an entry count of 0" raw $((8 + npes)) 60
+  ;;
+resize)
+  rescales=3
+  expect "^client: rescale: CARRIED_OUT seq=1 " rescale 1 10 60
+  $JOIN +coordinator 127.0.0.1:$cport +newcomer > join.out 2>&1 &
+  jpid=$!
+  # refused until the new process has registered
+  while line=$(./client 127.0.0.1 "$port" rescale 2 all 60)
+        echo "$line" | grep -q "REFUSED.*0 processes wait to join"; do
+    kill -0 $jpid 2>/dev/null || { cat join.out; echo "test.sh: the new process has exited"; rc=1; break; }
+    sleep 0.1
+  done
+  echo "$line"
+  echo "$line" | grep -q "^client: rescale: CARRIED_OUT" || rc=1
+  expect "^client: rescale: CARRIED_OUT" rescale 1 10 60
+  if [ $rc -eq 0 ]; then
+    wait $jpid || { cat join.out; echo "test.sh: the process that joined failed"; rc=1; }
+  else
+    kill $jpid 2>/dev/null
+  fi
   ;;
 supersede)
   rescales=1

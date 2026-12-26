@@ -50,6 +50,7 @@ long long CkCheckpointMigrationWaits()
 {
   return _checkpointMigrationWaits.load(std::memory_order_relaxed);
 }
+void CkResetMigrationCounts() { CkpvAccess(peMigrations) = PeMigrations(); }
 void CkMigrationStarted() { CkpvAccess(peMigrations).started++; }
 void CkMigrationFinished() { CkpvAccess(peMigrations).finished++; }
 void CkMigrationCounts(long long *started, long long *finished)
@@ -724,6 +725,38 @@ static void CkPupPerPlaceData(PUP::er &p, GroupIDTable *idTable, GroupTable *obj
     else
       numObjects = 1;
   }
+}
+
+// The name of a group or nodegroup of this PE that has no migration constructor,
+// or null.
+const char *CkGroupWithoutMigCtor()
+{
+  auto find = [](const GroupIDTable &ids, GroupTable *table) -> const char * {
+    for (const CkGroupID &id : ids) {
+      const ChareInfo *c = _chareTable[table->find(id).getcIdx()];
+      if (c->migCtor == -1) return c->name;
+    }
+    return nullptr;
+  };
+  const char *name = find(*CkpvAccess(_groupIDTable), CkpvAccess(_groupTable));
+  return name != nullptr ? name
+                         : find(CksvAccess(_nodeGroupIDTable), CksvAccess(_nodeGroupTable));
+}
+
+const char *CkGroupRescaleRefusal(const char **name)
+{
+  auto find = [name](const GroupIDTable &ids, GroupTable *table) -> const char * {
+    for (const CkGroupID &id : ids) {
+      const IrrGroup *obj = table->find(id).getObj();
+      const char *why = obj != nullptr ? obj->ckRescaleRefusal() : nullptr;
+      if (why == nullptr) continue;
+      *name = _chareTable[table->find(id).getcIdx()]->name;
+      return why;
+    }
+    return nullptr;
+  };
+  const char *why = find(*CkpvAccess(_groupIDTable), CkpvAccess(_groupTable));
+  return why != nullptr ? why : find(CksvAccess(_nodeGroupIDTable), CksvAccess(_nodeGroupTable));
 }
 
 void CkPupGroupData(PUP::er &p

@@ -2,7 +2,7 @@
 -include ../../../include/conv-mach-opt.mak
 CHARMC = ../../../bin/charmc $(OPTS)
 
-all: rescale lbrescale
+all: rescale lbrescale shrink
 
 rescale: rescale.o
 	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
@@ -14,6 +14,15 @@ lbrescale.decl.h lbrescale.def.h: lbrescale.ci
 	$(CHARMC) $<
 
 lbrescale.o: lbrescale.C lbrescale.decl.h
+	$(CHARMC) -c $<
+
+shrink: shrink.o
+	$(CHARMC) -language charm++ -o $@ $< -module CommonLBs -module CkMulticast
+
+shrink.decl.h shrink.def.h: shrink.ci
+	$(CHARMC) $<
+
+shrink.o: shrink.C shrink.decl.h
 	$(CHARMC) -c $<
 
 rescale.decl.h rescale.def.h: rescale.ci
@@ -128,6 +137,46 @@ define lbpasses
 	rm -f lbrescale.out
 endef
 
+# shrink in $(1) processes, one PE each, with options $(2): PEs leave, and it
+# ends with $(3) PEs. LCI can remove a process with its OFI backend only.
+define shrinks
+	@LCI_ATTR_BACKEND=ofi TESTRUN_PROCS=$(1) $(call run, ./shrink +p$(1) $(2)) > shrink.out 2>&1; rc=$$?; \
+	cat shrink.out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "shrink $(2) in $(1) processes: exit $$rc"; exit 1; \
+	elif ! grep -q "shrink: PASSED, $(3) PEs at the end" shrink.out; then \
+	  echo "shrink $(2) in $(1) processes: did not pass with $(3) PEs"; exit 1; \
+	fi
+	rm -f shrink.out
+endef
+
+# shrink in $(1) processes, one PE each, with options $(2): exits with a
+# nonzero status and prints $(3).
+define shrinkaborts
+	@LCI_ATTR_BACKEND=ofi TESTRUN_PROCS=$(1) $(call run, ./shrink +p$(1) $(2)) > shrink.out 2>&1; rc=$$?; \
+	if [ $$rc -eq 0 ]; then \
+	  cat shrink.out; echo "shrink $(2) in $(1) processes: expected a nonzero exit"; exit 1; \
+	elif ! grep -q "$(3)" shrink.out; then \
+	  cat shrink.out; echo "shrink $(2) in $(1) processes: abort message missing"; exit 1; \
+	else \
+	  echo "shrink $(2) in $(1) processes aborted as expected (exit $$rc)"; \
+	fi
+	rm -f shrink.out
+endef
+
+# shrink in $(1) processes, one PE each, with options $(3), while $(2) more
+# processes wait to join; it ends with $(4) PEs.
+define expands
+	@LCI_ATTR_BACKEND=ofi sh ./expand.sh $(1) $(2) ./shrink $(3) $(TESTOPTS) > shrink.out 2>&1; rc=$$?; \
+	cat shrink.out; \
+	if [ $$rc -ne 0 ]; then \
+	  echo "shrink $(3) in $(1) processes and $(2) that join: exit $$rc"; exit 1; \
+	elif ! grep -q "shrink: PASSED, $(4) PEs at the end" shrink.out; then \
+	  echo "shrink $(3) in $(1) processes and $(2) that join: did not pass with $(4) PEs"; exit 1; \
+	fi
+	rm -f shrink.out
+endef
+
 # lbrescale in $(1) processes, one PE each, with options $(2): exits with a
 # nonzero status and prints $(3).
 define lbaborts
@@ -182,10 +231,20 @@ LB_INLINE = lbrescale: request 2 made inside the reply to request 1
 LB_ORDERRETRY = lbrescale: CkRescaleOrderPoint during request 1's rescale point: postponed once, then carried out
 LB_ASYNC = Warning: rescale request 1 postponed at LB step 0 (1 of 10): [0-9]* elements that joined with AtSync(0)
 LB_NOT_STARTUP = CkRescaleRequest: called before Charm++ startup finished.*\[combo P23\]
+LB_EVACUATE = $(LB) +rescale_test_evacuate
+LB_EVACUATED = evacuate only (host time): moved 7 object(s) off 1 unavailable PE(s)
+LB_EMPTIED = lbrescale: PE 2 was empty after step 0, which carried out its request, and held Cells after each of the 2 steps after it
+LB_EMPTIED_AT = lbrescale: PE 2 was empty after step $(1), which carried out its request
+LB_READYLATE = Warning: rescale request 1 postponed at LB step 0 (1 of 10): 7 moves off an unavailable PE had not left (ReadyMigrate(false)
+# The P54 refusal at step $(1), $(2) elements in all, naming Cell(8) on PE 2.
+lb_pinned = $(LB_REFUSED)at step $(1), an element or singleton chare is on a PE that is unavailable at the step ($(2) in all): Cell(8) of array [0-9]* on PE 2, which is not migratable \[combo P54\]
+COMMA := ,
+EXPAND_OPTS = +balancer GreedyRefineCentralLB
+SHRINK_OPTS = +rescalable $(EXPAND_OPTS)
 LB_OFF_PE0 = CkRescaleRequest: called on PE 1 \[combo P23\]
 
 ifeq ($(CMK_SHRINK_EXPAND),1)
-test: rescale lbrescale
+test: rescale lbrescale shrink
 	$(call passes,1,-raw,rescale: 3 rescales carried out)
 	$(call passes,1,-exit,Reconverse> Rescale 1: continuing)
 	$(call passes,1,-exitthreaded,Reconverse> Rescale 1: continuing)
@@ -262,7 +321,86 @@ ifneq ($(RUN_PROCS),)
 	$(call lbpasses,2,$(LB) -refuseregion,$(LB_REFUSED)at step 0.* regions.*\[combo M30\],$(LB_PASSED))
 	$(call lbpasses,3,$(LB) -refusepersistent,$(LB_REFUSED)at step 0.* Converse persistent.*\[combo M33\],$(LB_PASSED))
 	$(call lbpasses,2,$(LB) -asyncelsewhere,$(LB_REFUSED)at step [0-9]*.*CkLBSetAsync.*\[combo M23\],$(LB_PASSED))
-	$(call lbpasses,2,$(LB) -refuse -keeplast,$(LB_REFUSED)the request asks for 2 PEs and keeps 1 of the 2.*\[combo P26\])
+	$(call lbpasses,2,$(LB) -refuse -keeplast,$(LB_REFUSED)the request asks for 2 PEs and keeps 1, and 0 processes wait to join.*\[combo P26\])
+	$(call lbpasses,3,$(LB_EVACUATE) +LBDebug 1 -keeplast,$(LB_EVACUATED),$(LB_EMPTIED))
+ifneq ($(TEST_TIER),pr)
+	$(call lbpasses,4,$(LB_EVACUATE) +LBDebug 1 -keepmid,$(LB_EVACUATED),$(LB_EMPTIED))
+	$(call lbpasses,2,$(LB_EVACUATE) -refuse -keeplast -target 2,$(LB_REFUSED)the request asks for 2 PEs and keeps 1, and 0 processes wait to join.*\[combo P26\])
+	$(call lbpasses,2,$(LB_EVACUATE) -refuse -keep0,$(LB_REFUSED)the request names PE 0 as leaving \[combo P25\])
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinnedonly +LBGreedyRefineTolerance 0,$(LB_PASSED),$(call lb_pinned,0,1))
+	$(call lbpasses,3,+rescalable +rescale_test_evacuate +balancer GreedyCentralLB -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
+	$(call lbpasses,3,+rescalable +rescale_test_evacuate +balancer GreedyRefineCentralGPULB -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,1))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -pinned -withhold,$(LB_PASSED),$(call lb_pinned,1,1))
+	$(call lbpasses,4,$(LB_EVACUATE) -keepmid -keeplast -pinned,$(LB_PASSED),$(call lb_pinned,0,2))
+	$(call lbpasses,4,$(LB_EVACUATE) -keepmid +LBPeerDecision +LBScatterThreshold 1 +LBCentPE 2,$(LB_PASSED),$(LB_EMPTIED))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -oneatsync,$(LB_PASSED),$(LB_EMPTIED))
+	$(call lbpasses,3,$(LB_EVACUATE) -keeplast -oneatsync -readylate,$(LB_READYLATE),$(call LB_EMPTIED_AT,1))
+	$(call lbpasses,3,$(LB_EVACUATE) +LBNoBackground -keeplast -asyncjoin,$(call LB_EMPTIED_AT,1),$(LB_ASYNC))
+	$(call lbpasses,4,$(LB_EVACUATE) -avail 1 -keeplast -keepall,$(LB_PASSED),lbrescale: PE 1 was empty after each of the 4 steps, and PE 0's vector is the program's)
+	$(call lbaborts,2,$(LB_EVACUATE) -avail 0 -keeplast,CkRescaleRequest: request 1 drops every PE that set_avail_vector leaves available.*\[combo P55\])
+endif
+# These set their own numbers of processes: once is enough.
+ifneq ($(TESTRUN_PROCS),2)
+	$(call shrinks,2,1 $(SHRINK_OPTS),1)
+	$(call shrinks,4,3 $(SHRINK_OPTS),3)
+	$(call shrinks,4,1 $(SHRINK_OPTS),3)
+	$(call shrinks,4,1$(COMMA)3 $(SHRINK_OPTS),2)
+	$(call shrinks,4,3 2 1 $(SHRINK_OPTS),1)
+	$(call shrinks,4,1 1 1 $(SHRINK_OPTS),1)
+	$(call shrinks,4,2 $(SHRINK_OPTS) +LBPeerDecision +LBScatterThreshold 1,3)
+	$(call shrinks,4,-early 3 1 $(SHRINK_OPTS),2)
+	$(call shrinks,3,-section 1 $(SHRINK_OPTS),2)
+	$(call shrinks,6,-section 1$(COMMA)4 2 1 $(SHRINK_OPTS),2)
+	$(call shrinks,4,-section -client=3 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-homed=1 1 $(SHRINK_OPTS),2)
+	$(call shrinks,3,-homed=2 1 $(SHRINK_OPTS),2)
+	$(call shrinks,6,-homed=4 4$(COMMA)5 1 1 $(SHRINK_OPTS),2)
+	$(call shrinks,4,-own 3 1 1 $(SHRINK_OPTS),1)
+	$(call shrinks,3,-homed=1 -cclient 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-homed=2 -cclient 1 $(SHRINK_OPTS),2)
+	$(call shrinks,3,-homed=1 -cclient=fn 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-section -client=1 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-homed=1 -lateclient 1 $(SHRINK_OPTS),2)
+	$(call shrinks,5,-homed=3 -lateclient -refusedfirst 3 1$(COMMA)3 2 $(SHRINK_OPTS) +rescale_max_postponements 1,2)
+	$(call shrinks,5,-homed=2 -setclient 2 2 2 $(SHRINK_OPTS),2)
+	$(call shrinks,4,-own 2 1 $(SHRINK_OPTS) +LBPeerDecision +LBScatterThreshold 1,2)
+	$(call shrinks,4,-section -cross -client=3 2 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-homed=2 -cross 1 $(SHRINK_OPTS),2)
+	$(call shrinks,6,-homed=4 -cross 4$(COMMA)5 1 1 $(SHRINK_OPTS),2)
+	$(call shrinks,3,-homed=1 -cross -half 1 $(SHRINK_OPTS),2)
+	$(call shrinks,3,-homed=1 -cross -lateclient 1 $(SHRINK_OPTS),2)
+	$(call shrinks,5,-homed=2 -cross -setclient 2 2 2 $(SHRINK_OPTS),2)
+	$(call shrinks,3,-homed=1 -cross -partclients 1 $(SHRINK_OPTS),2)
+	$(call shrinks,3,-section -cross -client=1 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-dyn 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-groupsection 1 $(SHRINK_OPTS),3)
+	$(call shrinkaborts,3,-stale 1 $(SHRINK_OPTS),the cookie is from before a rescale that removed PEs \[combo P49\])
+	$(call shrinks,3,-fixed 1 $(SHRINK_OPTS),3)
+	$(call shrinks,4,-chare=3 1 $(SHRINK_OPTS),3)
+	$(call shrinks,3,-chare=1 1 $(SHRINK_OPTS),3)
+	$(call shrinks,6,1$(COMMA)2 1 $(SHRINK_OPTS),3)
+	$(call shrinks,4,1$(COMMA)2$(COMMA)3 $(SHRINK_OPTS),1)
+	$(call shrinks,4,1 $(SHRINK_OPTS) +LBCentPE 3,3)
+	$(call expands,1,1,:1 $(EXPAND_OPTS),2)
+	$(call expands,3,1,1:1 $(EXPAND_OPTS),3)
+	$(call expands,4,1,1:1 $(EXPAND_OPTS),4)
+	$(call expands,2,1,-run :1 $(EXPAND_OPTS),3)
+	$(call expands,1,2,:1 :1 $(EXPAND_OPTS),3)
+	$(call expands,2,3,:1 1 :2 $(EXPAND_OPTS),4)
+	$(call expands,2,3,-section :1 1 :2 $(EXPAND_OPTS),4)
+	$(call expands,3,2,-again 1:1 :1 $(EXPAND_OPTS),4)
+	$(call expands,4,2,-section 1$(COMMA)2:2 $(EXPAND_OPTS),4)
+	$(call expands,2,3,-own 1:2 1:1 1 $(EXPAND_OPTS),2)
+	$(call expands,3,2,-homed=2 2:1 1:1 $(EXPAND_OPTS),3)
+	$(call expands,2,1,-dyn :1 $(EXPAND_OPTS),3)
+	$(call expands,1,3,:3 1$(COMMA)2$(COMMA)3 $(EXPAND_OPTS),1)
+	$(call expands,4,2,1$(COMMA)2:2 $(EXPAND_OPTS),4)
+	$(call expands,2,2,:2 +balancer GreedyCentralLB,4)
+	$(call expands,2,2,:1 :1 $(EXPAND_OPTS) +balancer GreedyCentralLB,4)
+	$(call expands,2,2,-next :2 1 $(EXPAND_OPTS),3)
+	$(call expands,4,2,-startup :2 $(EXPAND_OPTS),6)
+endif
 	$(call lbaborts,2,$(LB) -requestinmain,$(LB_NOT_STARTUP))
 	$(call lbaborts,2,$(LB) -requestoffpe0,$(LB_OFF_PE0))
 	$(call passes,2,-withhold,$(POSTPONED),$(WARN_ROUNDS))
@@ -295,7 +433,7 @@ endif
 	$(call refused,1,+rescalable +randomized_msgq -raw,cannot be combined with +randomized_msgq: drop one of the two options)
 	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: this run was not started with ConverseInitRescalable (Charm++: +rescalable): start the program with +rescalable)
 else
-test: rescale lbrescale
+test: rescale lbrescale shrink
 	$(call refused,1,+rescalable -raw,+rescalable: this Charm++ was built without --enable-shrinkexpand: build it with --enable-shrinkexpand)
 	$(call refused,1,-raw,CkRescaleOrderPoint: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)
 	$(call lbpasses,1,+balancer GreedyRefineCentralLB -refuse,lbrescale: request 1 refused: this run cannot rescale: reconverse was built without RECONVERSE_SHRINK_EXPAND.*build it with --enable-shrinkexpand)
@@ -306,4 +444,5 @@ smptest: all
 
 clean:
 	rm -rf rescale rescale.o rescale.decl.h rescale.def.h rescale.out rescale.ckpt charmrun \
-	  lbrescale lbrescale.o lbrescale.decl.h lbrescale.def.h lbrescale.out
+	  lbrescale lbrescale.o lbrescale.decl.h lbrescale.def.h lbrescale.out \
+	  shrink shrink.o shrink.decl.h shrink.def.h shrink.out

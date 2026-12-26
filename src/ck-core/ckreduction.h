@@ -417,6 +417,8 @@ public:
 
 	// A round has started here and not finished, or contributions wait.
 	bool roundOpen();
+	// After a rescale point, with no round open: builds the tree again.
+	void rescaleReset();
 
 private:
 //Data members
@@ -494,7 +496,7 @@ class NodeGroup : public CkNodeReductionMgr {
     contributorInfo reductionInfo;//My reduction information
   public:
     CmiNodeLock __nodelock;
-    const int thisIndex;
+    int thisIndex;  // changed only by a rescale (CkRescaleResume)
     NodeGroup();
     NodeGroup(CkMigrateMessage* m):CkNodeReductionMgr(m),thisIndex(CkMyNode()) { __nodelock=CmiCreateLock(); }
     
@@ -576,6 +578,10 @@ public:
 	// A round or a barrier has started here and not finished, or
 	// contributions wait.
 	bool roundOpen();
+	// After a rescale point, with no round open and no manager message in
+	// flight: builds the tree again and, on a PE with no contributor below
+	// it, informs the new parent.
+	void rescaleReset();
 	/*FAULT_EVAC: used to get the gcount on a processor when 
 		it is evacuated.
 		TODO: It needs to be fixed as it should return the gcount
@@ -761,7 +767,7 @@ class Group : public CkReductionMgr
 {
 	contributorInfo reductionInfo;//My reduction information
  public:
-    const int thisIndex;
+    int thisIndex;  // changed only by a rescale (CkRescaleResume)
 	Group();
 	Group(CkMigrateMessage *msg);
 	virtual bool isNodeGroup() { return false; }
@@ -825,6 +831,9 @@ CkpvExtern(CkReductionCounts, _ckReductionCounts);
 // The reduction managers on this PE (groups, arrays, nodegroups) with a round
 // or a barrier open (roundOpen), leaving out the group except.
 long CkReductionOpenRounds(const IrrGroup *except = nullptr);
+// Calls rescaleReset on every reduction manager on this PE (groups, arrays,
+// nodegroups). See doc/internals/rescale.md, "Reduction managers".
+void CkReductionRescaleReset();
 // A message to entry ep was dropped because its group was destroyed: one that
 // a reduction manager counts (CkReductionCounts) is counted as handled.
 void CkReductionNoteDropped(int ep);

@@ -542,7 +542,7 @@ jobs:
   # RECONVERSE_SHRINK_EXPAND): the same lists as the other platforms in both
   # steps, because the option adds handler-registration bookkeeping to the
   # first pass of every program, and tests/charm++/rescale, which in this build carries out
-  # no-op rescales in 1, 2 and 3 processes (see doc/internals/rescale.md).
+  # no-op rescales in 1 to 4 processes (see doc/internals/rescale.md).
   reconverse-linux-x86_64-shrinkexpand:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.code != 'false' }}

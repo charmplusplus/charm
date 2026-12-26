@@ -118,9 +118,13 @@ public:
   // A step that carries a rescale request: PE 0 orders the rescale point once
   // every PE has finished the step's migrations, and resumes the clients after
   // its outcome (doc/internals/rescale.md).
-  void RescaleStepDone(int *values, int n);
+  void RescaleSectionsArrived();
+  void RescaleStepDone(CkReductionMsg *m);
   void RescalePointDone(CkDataMsg *m);
-  void ResumeAfterRescale(int balancing, int finishedSeq);
+  void ResumeAfterRescale(int balancing, int finishedSeq, bool addedPes);
+  void rescaleReset() override;
+  // The step has no arrivals here (ResumeClients).
+  void rescaleJoined() override { future_migrates_expected = 0; }
 
   // manual start load balancing
   inline void StartLB() { thisProxy.ProcessAtSync(); }
@@ -244,6 +248,15 @@ protected:
                       LBMigrateMsg* msg, LBSimulation* simResults);
   void removeNonMigratable(LDStats* statsDataList, int count);
   void loadbalance_with_thread() { use_thread = true; }
+  // The step carries a rescale request that removes or adds PEs, or any under
+  // +rescale_test_evacuate.
+  bool rescaleEvacuateStep() const
+  {
+    return statsRescaleSeq != 0 && (statsRescaleKind || _lb_args.rescaleTestEvacuate());
+  }
+  // The step places with +LBEvacuateOnly's rule: under that option, or at a
+  // rescaleEvacuateStep.
+  bool evacuateOnlyStep() const { return _lb_args.evacuateOnly() || rescaleEvacuateStep(); }
 
   bool concurrent;
   // The balancer's work() reads nothing but its stats and process-wide state
@@ -255,7 +268,13 @@ private:
   int stats_msg_count;
   bool statsSyncResume = false;  // the OR of this step's CLBStatsMsg::sync_resume
   int statsRescaleSeq = 0;  // PE 0's CLBStatsMsg::rescale_seq of this step
+  int statsRescaleKind = 0;  // PE 0's CLBStatsMsg::rescale_kind of this step
+  // The deciding PE: the loads of a step whose request adds PEs, for the
+  // follow-up. An element that moved has none on its new PE.
+  std::vector<LDObjData> keptLoads;
+  void useStepLoads();
   int rescaleBalancing = 0;  // PE 0: MigrationDoneImpl's balancing at a rescale step
+  int rescaleAwaited = 0;    // RescaleSectionsArrived calls to come
   // The availability vector in PE 0's statistics of this step, which the step
   // plans from and its decision carries.
   std::vector<char> statsAvailVector;
@@ -334,6 +353,7 @@ public:
   std::vector<char> avail_vector;  // PE 0's set_avail_vector vector, from PE 0 only
   bool sync_resume = false;  // LBManager::stepSyncBit
   int rescale_seq = 0;  // PE 0 only: the rescale request the step carries (LBManager::rescaleSeqForStep)
+  int rescale_kind = 0;  // PE 0 only: LBManager::rescaleKindForStep
 
 public:
   CLBStatsMsg(int osz, int csz);

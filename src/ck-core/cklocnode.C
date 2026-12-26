@@ -192,6 +192,20 @@ static inline bool ownWrite(const LocTable::Value& c)
   return c.hasLocation() && !c.byMessage() && CmiNodeOf(c.pe()) == CmiMyNode();
 }
 
+void LocTable::rescaleReset(int oldPe)
+{
+  for (Segment* seg = head.load(std::memory_order_acquire); seg; seg = seg->older)
+    for (uint64_t i = 0; i <= seg->mask; ++i)
+    {
+      Value c;
+      c.raw = seg->slots[i].value.load(std::memory_order_acquire);
+      if (!c.hasLocation()) continue;
+      const bool own = !c.byMessage() && c.pe() == oldPe;
+      seg->slots[i].value.store(own ? Value::make(CmiMyPe(), c.epoch(), c.arriving()).raw : 0,
+                                std::memory_order_release);
+    }
+}
+
 uint64_t LocTable::update(uint64_t key, int pe, int epoch, bool arriving, bool* written,
                           bool received, bool clearOnConflict)
 {

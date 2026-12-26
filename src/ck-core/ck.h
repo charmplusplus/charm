@@ -237,6 +237,10 @@ class VidBlock {
       }
       delete msgQ; msgQ=0;
     }
+    // After a rescale that changed the PEs.
+    void rescaleRenumber() {
+      if (state==FILLED) actualID.onPE = CmiRescaleNewNode(actualID.onPE);
+    }
     void *getLocalChare(void) {
       if (state==FILLED && actualID.onPE==CkMyPe()) 
           return actualID.objPtr;

@@ -7,6 +7,12 @@
 #include "ckcallback-ccs.h"
 #include "ckcheckpoint.h"
 #include "persistent.h"
+#include "qd.h"
+#include "spanningTree.h"
+#include "LBManager.h"
+#include "cksyncbarrier.h"
+#include "TopoManager.h"
+#include <algorithm>
 
 // init.C
 bool _ckExitStarted();
@@ -14,11 +20,16 @@ bool _ckInitDone();
 bool _ckInCkExit();
 void _ckReleaseHeldExit();
 extern bool _ckRescalable;
+void _initDone();
+extern int _ringtoken;
+long CkArrayHeldMessages();  // ckarray.C: this PE's
+extern CmiSpanningTreeInfo *_topoTree;
 #if CMK_GPU
 int CkDeviceChannelCount();
 #endif
 
 int _ckRescalePointHandlerIdx;
+int _ckRescaleStateHandlerIdx;
 
 namespace {
 
@@ -26,7 +37,34 @@ namespace {
 // detection does not count.
 struct RescalePointMsg {
   char header[CmiMsgHeaderSizeBytes];
+  int joining;   // the number of processes to take in
+  int numKeep;   // the length of keep: CkNumPes(), or 0 when every PE stays
+  char keep[1];  // nonzero for a PE that stays
 };
+
+// What a PE that joins gets from PE 0; the PUP::er data follows.
+struct RescaleStateMsg {
+  char header[CmiMsgHeaderSizeBytes];
+  int startNode, startCount;  // g_startNode and g_startCount
+  int barrierEpoch;           // CkSyncBarrier's
+  int resumeEpoch;            // LBManager's
+  int lbIndex;                // LBManager's current balancer
+  int centralPe;              // +LBCentPE's, in the present numbering
+  size_t size;
+};
+
+// The rescale point being reached changes the set of PEs, and removes some
+// (every process).
+bool g_changes = false;
+bool g_removes = false;
+bool g_leaves = false;  // ... this one among them
+std::vector<char> g_keep;  // the PEs that stay, if g_removes
+bool g_joining = false;    // _ckRescaleJoining
+
+int g_oldNode = 0, g_oldCount = 0;       // set at each point
+int g_startNode = -1, g_startCount = 0;  // set at the first point that changes the PEs
+int g_groupNode = -1;                    // _ckRescaleGroupNode, if it differs
+int g_nextStartNode = 0;                 // PE 0: for the next process that joins
 
 // PE 0: a rescale point is ordered, whether a rescale request ordered it
 // (_ckRescaleOrderRequestPoint), and the callback for its outcome.
@@ -61,11 +99,19 @@ void finishOrder(int outcome) {
 // "Charm++'s check at the rescale point".
 const int kCheckKinds[] = {CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_PAIR,
                            CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_OPEN,
-                           CMI_RESCALE_POINT_PAIR, CMI_RESCALE_POINT_OPEN};
+                           CMI_RESCALE_POINT_PAIR, CMI_RESCALE_POINT_OPEN,
+                           CMI_RESCALE_POINT_PAIR, CMI_RESCALE_POINT_OPEN,
+                           CMI_RESCALE_POINT_OPEN, CMI_RESCALE_POINT_OPEN,
+                           CMI_RESCALE_POINT_OPEN};
 const char *const kCheckNames[] = {"reduction rounds", "reduction messages",
                                    "section contributions", "migration holds",
                                    "migrations and post messages",
-                                   "regions and channels"};
+                                   "regions and channels",
+                                   "entry method messages",
+                                   "quiescence detection",
+                                   "sections",
+                                   "elements on leaving PEs",
+                                   "held array messages"};
 const int kCheckEntries = sizeof(kCheckKinds) / sizeof(kCheckKinds[0]);
 
 // Fills this process's values, in the order of kCheckKinds. Reads only.
@@ -80,22 +126,41 @@ void pointCheck(long *v) {
   v[4] = CkMigrationHeldRecords();
   v[5] = (long)started;
   v[6] = (long)finished;
-  // One entry for the three (reconverse takes at most 8 values).
+  // One entry for the three.
   int refused[3];
   _ckRescaleRefusedState(refused);
   v[7] = refused[0] + refused[1] + refused[2];
+  // Checked only when the PEs change: a message that is still counted would be
+  // lost or would name PEs by old numbers, and the counts start again from zero.
+  QdState *qd = CpvAccess(_qd);
+  v[8] = g_changes ? (long)qd->getCreated() : 0;
+  v[9] = g_changes ? (long)qd->getProcessed() : 0;
+  v[10] = g_changes && qd->active();
+  v[11] = g_removes ? CkSectionsRefusingRemoval(g_keep) : 0;
+  if (g_leaves) v[11] += CkSectionsChanged();
+  // One can have arrived after the step counted them.
+  char what[128];
+  long buffered = 0;
+  v[12] = g_leaves ? CkLocalElements(what, sizeof(what), &buffered) : 0;
+  // For elements not found yet: lost with this PE, or with the element's old home.
+  v[13] = g_changes ? CkArrayHeldMessages() : 0;
 }
 
 // Does nothing once PE 0 has started the exit or held an exit request.
-void orderPoint(const CkCallback &done, bool forRequest) {
+void orderPoint(const CkCallback &done, bool forRequest,
+                const std::vector<char> &keep = {}, int joining = 0) {
   CkAssert(!g_ordered);
   if (_ckExitStarted()) return;
   g_ordered = true;
   g_forRequest = forRequest;
   g_done = done;
-  RescalePointMsg *m = (RescalePointMsg *)CmiAlloc(sizeof(RescalePointMsg));
+  const int size = sizeof(RescalePointMsg) + keep.size();
+  RescalePointMsg *m = (RescalePointMsg *)CmiAlloc(size);
+  m->joining = joining;
+  m->numKeep = keep.size();
+  std::copy(keep.begin(), keep.end(), m->keep);
   CmiSetHandler(m, _ckRescalePointHandlerIdx);
-  CmiSyncBroadcastAllAndFree(sizeof(RescalePointMsg), (char *)m);
+  CmiSyncBroadcastAllAndFree(size, (char *)m);
 }
 
 } // namespace
@@ -104,6 +169,15 @@ void _ckRescaleInit() {
   if (_ckRescalable && CmiMyRank() == 0)
     CmiRescaleSetPointCheck(kCheckEntries, kCheckKinds, kCheckNames, pointCheck);
 }
+
+int CkRescaleWaiting() { return CmiRescaleWaiting(); }
+
+int _ckRescaleGroupNode() { return g_groupNode >= 0 ? g_groupNode : _ckRescaleStartNode(); }
+int _ckRescaleOldNode() { return g_oldNode; }
+bool _ckRescaleJoining() { return g_joining; }
+bool _ckRescaleMoved() { return g_startNode >= 0; }
+int _ckRescaleStartNode() { return g_startNode >= 0 ? g_startNode : CmiMyNode(); }
+int _ckRescaleStartCount() { return g_startNode >= 0 ? g_startCount : CmiNumNodes(); }
 
 bool CkRescalable() { return CmiRescaleRefusal() == nullptr; }
 
@@ -119,8 +193,9 @@ void _ckRescaleRefusedState(int *counts) {
   counts[2] = CmiPersistentHandleCount();
 }
 
-void _ckRescaleOrderRequestPoint(const CkCallback &done) {
-  orderPoint(done, true);
+void _ckRescaleOrderRequestPoint(const CkCallback &done, const std::vector<char> &keep,
+                                 int joining) {
+  orderPoint(done, true, keep, joining);
 }
 
 void CkRescaleOrderPoint(const CkCallback &done) {
@@ -157,6 +232,9 @@ void CkRescaleOrderPoint(const CkCallback &done) {
 // On every PE. The message is freed before ConverseCleanup, which does not
 // return when the rescale is carried out.
 void _ckRescalePointHandler(void *msg) {
+  const RescalePointMsg *m = (RescalePointMsg *)msg;
+  std::vector<char> keep(m->keep, m->keep + m->numKeep);
+  const int joining = m->joining;
   CmiFree(msg);
   if (!_ckInitDone())
     CkAbort("Rescale point: PE %d has not finished Charm++ startup: order the "
@@ -172,14 +250,144 @@ void _ckRescalePointHandler(void *msg) {
             "method while a rescale point is ordered; wait in a [threaded] "
             "entry method or with a callback instead\n",
             CkMyPe());
-  CmiRescaleRequest(nullptr, CmiNumNodes(), CmiNumNodes());
+  // One PE per process: a PE's number is its process's.
+  const int left = std::count(keep.begin(), keep.end(), 0);
+  g_removes = left > 0;
+  if (g_removes) g_keep = keep;
+  g_changes = left > 0 || joining > 0;
+  g_leaves = left > 0 && !keep[CmiMyNode()];
+  g_oldNode = CmiMyNode();
+  g_oldCount = CmiNumNodes();
+  CmiRescaleRequest(left > 0 ? keep.data() : nullptr, CmiNumNodes(),
+                    CmiNumNodes() - left + joining);
+  std::vector<char>().swap(keep);  // ConverseCleanup may not return
   CmiSetRescalePending(1);
   if (ConverseCleanup() == CMI_RESCALE_POSTPONED) {
     CmiSetRescalePending(0);
+    g_changes = g_removes = g_leaves = false;
     if (CkMyPe() == 0) finishOrder(CK_RESCALE_POSTPONED);
   }
 }
 
+// PE 0's readonlies, groups and nodegroups, in the order of a checkpoint.
+static void pupState(PUP::er &p) {
+  CkPupSectionHomes(p);
+  CkPupROData(p);
+  CkPupGroupData(p);
+  CkPupNodeGroupData(p);
+}
+
+// PE 0, after its resets and before anything else runs: sends the state to
+// every PE that has just joined.
+static void sendState() {
+  PUP::sizer s(PUP::er::IS_CHECKPOINT);
+  pupState(s);
+  for (int pe = CmiRescaleKeptNodes(); pe < CkNumPes(); pe++) {
+    const size_t bytes = sizeof(RescaleStateMsg) + s.size();
+    if (bytes > INT_MAX)
+      CkAbort("Rescale: the readonlies and groups for a new PE take %zu bytes; at most %d\n",
+              s.size(), INT_MAX);
+    RescaleStateMsg *m = (RescaleStateMsg *)CmiAlloc((int)bytes);
+    m->startNode = g_nextStartNode++;
+    m->startCount = g_startCount;
+    m->barrierEpoch = CkSyncBarrier::object() != nullptr ? CkSyncBarrier::object()->epoch() : 0;
+    m->resumeEpoch = LBManager::Object() != nullptr ? LBManager::Object()->resumeEpoch() : 0;
+    m->lbIndex = LBManager::Object() != nullptr ? LBManager::Object()->currentLB() : 0;
+    m->centralPe = _lb_args.central_pe();
+    m->size = s.size();
+    PUP::toMem p(m + 1, PUP::er::IS_CHECKPOINT);
+    pupState(p);
+    CkAssert(p.size() == s.size());
+    CmiSetHandler(m, _ckRescaleStateHandlerIdx);
+    CmiSyncSendAndFree(pe, (int)bytes, (char *)m);
+  }
+}
+
+// The group ids that a process which joined creates: it takes the number of a
+// process of the start of the run, and a part of the upper half of the numbers
+// that process has (_getGroupIdx, ck.C), which it does not reach itself.
+static void setGroupNumbers() {
+  const int later = g_startNode - g_startCount;
+  int nodeBits = 0;
+  while ((1 << nodeBits) < g_startCount) nodeBits++;
+  const int half = 1 << (30 - nodeBits);
+  const int parts = std::min(1024, half);
+  const int part = later / g_startCount;
+  if (part >= parts)
+    CkAbort("Rescale: %d processes have joined this run; at most %lld can\n", later + 1,
+            (long long)parts * g_startCount);
+  g_groupNode = later % g_startCount;
+  const int first = half + part * (half / parts);
+  CkpvAccess(_numGroups) = first;
+  CksvAccess(_numNodeGroups) = first;
+}
+
+// Notices to homes not answered yet, and one while the PE is in its resets.
+static int g_notices = 0;
+
+void _ckRescaleComplete() { finishOrder(CK_RESCALE_CARRIED_OUT); }
+
+void _ckRescaleHomeNotice(int n) {
+  g_notices += n;
+  if (g_notices != 0) return;
+  LBManager *mgr = LBManager::Object();
+  mgr->contribute(CkCallback(CkIndex_LBManager::RescaleHomesInformed(nullptr), 0, mgr->ckGetGroupID()));
+}
+
+// On a PE that has just joined, whose other Charm++ messages are buffered until
+// _initDone.
+void _ckRescaleStateHandler(void *msg) {
+  RescaleStateMsg *m = (RescaleStateMsg *)msg;
+  g_startNode = m->startNode;
+  g_startCount = m->startCount;
+  _lb_args.central_pe() = m->centralPe;
+  _inrestart = g_joining = true;
+  PUP::fromMem p(m + 1, PUP::er::IS_CHECKPOINT);
+  pupState(p);
+  CkAssert(p.size() == m->size);
+  _inrestart = g_joining = false;
+  if (CkSyncBarrier::object() != nullptr) CkSyncBarrier::object()->setEpoch(m->barrierEpoch);
+#if CMK_LBDB_ON
+  if (LBManager::Object() != nullptr) LBManager::Object()->rescaleJoined(m->resumeEpoch, m->lbIndex);
+#endif
+  setGroupNumbers();
+  CmiFree(msg);
+  _initDone();
+  g_notices = 1;
+  _ckRescaleHomeNotice(-1);
+}
+
 void CkRescaleResume() {
-  if (CkMyPe() == 0 && g_ordered) finishOrder(CK_RESCALE_CARRIED_OUT);
+  g_changes = g_removes = g_leaves = false;
+  const bool joined = CmiRescaleFirstPass() == CmiRescalePass();
+  if (CmiRescaleMembershipChanged()) {
+    if (g_startNode < 0 && !joined) {
+      g_startNode = g_oldNode;
+      g_startCount = g_nextStartNode = g_oldCount;
+    }
+    TopoManager_reset();
+    // The trees over the processes come first: the resets below use them.
+    if (CkMyRank() == 0) {
+      ST_RecursivePartition_forgetTrees();
+      _topoTree = ST_RecursivePartition_getTreeInfo(0);
+      _ringtoken = std::min(_ringtoken, CkNumPes());
+    }
+    CpvAccess(_qd)->rescaleReset();
+    CkpvAccess(_ckReductionCounts) = CkReductionCounts();
+    CkResetMigrationCounts();
+    // The rest of its state comes from PE 0 (_ckRescaleStateHandler).
+    if (joined) return;
+#if CMK_LBDB_ON
+    LBManager::Object()->rescaleReset();
+#endif
+    CkSingletonRescaleReset();
+    g_waitingDone.rescaleRenumber();
+  }
+  CkReductionRescaleReset();
+  if (CmiRescaleMembershipChanged()) CkSectionRescaleReset(g_oldCount);
+  g_notices = 1;
+  CkLocationRescaleReset();
+  if (CkMyPe() == 0 && CmiRescaleKeptNodes() < CkNumPes()) sendState();
+  // PE 0 calls finishOrder when every PE has got here and has its answers.
+  _ckRescaleHomeNotice(-1);
 }
