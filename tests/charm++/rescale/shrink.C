@@ -145,11 +145,11 @@ static int latesPerRound(int pe) { return pe == 1 && CkNumPes() > 2 ? 1 + MORE_L
 static void directReply(void *main, void *m);
 static void sectionSumHere(void *m);
 
-// A section of an element that does not exist, so that no Cell gets its messages.
+// A section of a Slot that is never created, so that no element gets its messages.
 static CkDynSectionID dynSection() {
-  const int index = numCells;
+  const int index = SLOTS / 2;
   CkDynSectionID sid;
-  CkDynSectionCreateArray(((CkGroupID)cells.ckGetArrayID()).idx, 1, 1, &index, 2, nullptr, &sid);
+  CkDynSectionCreateArray(((CkGroupID)slots.ckGetArrayID()).idx, 1, 1, &index, 2, nullptr, &sid);
   return sid;
 }
 
