@@ -164,6 +164,7 @@ LATE_TARGET_MSG = on its own \[combo P4\]: .*the element made a target for anoth
 SIZE_MSG = bytes do not fit in one message under +region_messages \[combo M121\]
 REINSERT_GET_MSG = deleted, and a new element made at its index, before the get reached it (+region_messages) \[combo M120\]
 GROUP_DIRECT_MSG = does not cover it: it holds attachments of direct targets
+MSG_DEVICE_PTR_MSG = with a host region, device memory needs a stream, and under +region_messages
 NEVER_INSERTED_MSG = issued by 1 of its origin objects have not come, among them array [0-9]* element (5)
 NEVER_ACKED_MSG = has waited [0-9]* s for 1 origin object(s) to acknowledge its new access, among them array [0-9]* element (5)
 ORIGIN_MSG = a target can be used only by the origin object it was made for
@@ -311,7 +312,9 @@ endif
 #                             re-inserted owner; the refusals of M120 (a get
 #                             that cannot be answered) and M94 (a device
 #                             region of an array element), and its companion
-#                             (a group's device region is not refused)
+#                             (a group's device region is not refused); a
+#                             device source or destination through a host
+#                             region (error-checking builds)
 #   region_device -simple -live   a simple-form device region
 #                             (CkRegion(buf, bytes, CkMem::Device, dev, cb)),
 #                             puts with and without a stream, its owner
@@ -373,6 +376,8 @@ endif
 ifeq ($(GPU_BUILD),)
 	$(call expect_abort,region_errors,migrate_owner_device,$(DEVICE_MSG_MSG),$(MSGOPT))
 	$(call expect_abort,region_errors,migrate_origin_group_device,$(GROUP_DIRECT_MSG),$(MSGOPT))
+	$(call expect_abort,region_errors,msg_device_src,$(MSG_DEVICE_PTR_MSG),$(MSGOPT))
+	$(call expect_abort,region_errors,msg_device_dst,$(MSG_DEVICE_PTR_MSG),$(MSGOPT))
 endif
 ifneq ($(MULTI_PROCS),)
 	TESTRUN_PROCS=2 $(call run, ./region_msgdestroy +p4 array_gone_migrated +region_messages )

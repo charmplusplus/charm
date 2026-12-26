@@ -12426,7 +12426,9 @@ the transport does:
   be destroyed, and messages from it still in flight are dropped at the
   owner, wherever it has migrated.
 - **Streams.** A transfer through a target in message mode with
-  ``CkPutOpts::stream`` aborts (cell P35): give no stream.
+  ``CkPutOpts::stream`` aborts (cell P35): give no stream. Its source (a
+  get's destination) is then host memory, as for a host region without a
+  stream; error-checking builds abort on device memory.
 - **Migration.** An array element owner, and an origin that holds no direct
   attachment, migrate at any time. A migration then waits (a hold) while the element has a counter
   action that has fired and not started, or is queued at the counter's

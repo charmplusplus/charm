@@ -1974,6 +1974,22 @@ struct CkTargetPath {
             "(%s), cannot be carried [combo P35]; give no stream, or make the region device memory\n",
             call, describe(t.owner, b, sizeof(b)));
   }
+#if CMK_ERROR_CHECKING
+  // A message-mode transfer through a host region copies with memcpy, so its
+  // source (a get's destination) must be host memory; direct mode makes the
+  // same check in reconverse (CmiPut, CmiGet).
+  static void msgHostPointer(const CkTarget& t, const void* p, size_t bytes, const char* call, const char* what) {
+    const CmiDeviceOps* ops = g_deviceOps.load(std::memory_order_acquire);
+    if (ops == nullptr || bytes == 0 || t.conv.memKind == CMI_MEM_DEVICE) return;
+    const int dev = ops->pointerDevice(p);
+    if (dev < 0) return;
+    char b[96];
+    CkAbort("%s: %s %p is memory of device %d; with a host region, device memory needs a stream, and under "
+            "+region_messages a target of an array element's host region carries none (a usage error): copy the "
+            "data through host memory, or run without +region_messages (region of %s)\n",
+            call, what, p, dev, describe(t.owner, b, sizeof(b)));
+  }
+#endif
   // The message's header for a transfer through t.
   static DataHdr msgHdr(CkTargetCache* e, const CkTarget& t, int32_t op, size_t offset, size_t bytes) {
     DataHdr h;
@@ -1994,6 +2010,9 @@ struct CkTargetPath {
   static void putMsg(CkTargetCache* e, const CkTarget& t, const void* src, size_t bytes, size_t offset,
                      const CkPutOpts* opts) {
     msgStream(t, opts, "CkPut");
+#if CMK_ERROR_CHECKING
+    msgHostPointer(t, src, bytes, "CkPut", "src");
+#endif
     CkCounterImpl* local = nullptr;
     if (opts != nullptr && opts->local_ != nullptr) {
       if (hasAction(opts->done_)) CkAbort("CkPut: give .local or .done, not both\n");
@@ -2014,6 +2033,9 @@ struct CkTargetPath {
   static void getMsg(CkTargetCache* e, void* dst, size_t bytes, const CkTarget& t, size_t offset,
                      const CkPutOpts* opts) {
     msgStream(t, opts, "CkGet");
+#if CMK_ERROR_CHECKING
+    msgHostPointer(t, dst, bytes, "CkGet", "dst");
+#endif
     checkMsgBytes(bytes, "CkGet");  // its reply carries them
     // sendData would drop the request
     if (arrayGoneHere(t.owner)) getUnanswered(e->obj->self, "whose array is destroyed where the get is issued");

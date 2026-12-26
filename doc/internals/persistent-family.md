@@ -1654,8 +1654,11 @@ transfers to them may be in flight should not also bind their arrays or
 re-create them at the same index.
 
 **What the mode does not cover.** A message-mode transfer with a stream aborts
-with P35's message. One transfer moves at most `INT_MAX` bytes less the
-`DataHdr` and 1 KiB for the other headers (`kMsgMaxBytes`; `checkMsgBytes`
+with P35's message, and error-checking builds abort on a device source or
+destination, which `memcpy` cannot read or write (`msgHostPointer`, from
+`putMsg` and `getMsg`; direct mode checks it in reconverse; tests
+`region_errors msg_device_src` and `msg_device_dst`). One transfer moves at
+most `INT_MAX` bytes less the `DataHdr` and 1 KiB for the other headers (`kMsgMaxBytes`; `checkMsgBytes`
 aborts above that with M121's message, in `newDataMsg` for a put and in
 `getMsg` for a get, whose reply carries the bytes), and a large put is copied twice:
 into the message at the origin and into the region at the owner's PE, where
